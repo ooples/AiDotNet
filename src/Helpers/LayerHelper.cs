@@ -854,8 +854,8 @@ public static partial class LayerHelper<T>
     /// <summary>
     /// Creates layers for a VGG network based on the specified configuration.
     /// </summary>
-    /// <param name="architecture">The neural network architecture configuration.</param>
     /// <param name="configuration">The VGG-specific configuration.</param>
+    /// <param name="options">The size of the pooled image and of the hidden layers, and the seed; null for the published values.</param>
     /// <returns>A collection of layers forming a VGG network.</returns>
     /// <remarks>
     /// <para>
@@ -869,109 +869,74 @@ public static partial class LayerHelper<T>
     /// <item>5 convolutional blocks with increasing number of filters (64 -> 128 -> 256 -> 512 -> 512)</item>
     /// <item>Max pooling after each block to reduce spatial dimensions by half</item>
     /// <item>Optional batch normalization after each convolution (in _BN variants)</item>
-    /// <item>3 fully connected layers (4096 -> 4096 -> numClasses)</item>
-    /// <item>Dropout regularization in the fully connected layers</item>
+    /// <item>Average pooling to a fixed 7x7, so that images of any size fit the layers after it</item>
+    /// <item>3 fully connected layers (4096 -> 4096 -> numClasses), with dropout after the first two</item>
     /// </list>
     /// </para>
+    /// <para>The layers draw their starting weights when they are first used: convolutions N(0, 2 / fan-out), linear layers
+    /// N(0, 0.01²), biases 0. With <see cref="NeuralNetworks.Options.ImageClassifierOptions.WeightsFile"/> set they start at 0, because the file
+    /// replaces them.</para>
     /// </remarks>
     public static IEnumerable<ILayer<T>> CreateDefaultVGGLayers(
-        NeuralNetworkArchitecture<T> architecture,
-        Configuration.VGGConfiguration configuration)
+        Configuration.VGGConfiguration configuration, NeuralNetworks.Options.VGGOptions? options = null)
     {
         if (configuration == null)
         {
             throw new ArgumentNullException(nameof(configuration));
         }
+        options ??= new NeuralNetworks.Options.VGGOptions();
+        int seed = options.Seed ?? 42;
+        IInitializationStrategy<T> Normal(double deviation) => options.WeightsFile is null
+            ? new NormalInitializationStrategy<T>(RandomHelper.CreateSeededRandom(unchecked(seed++)), 0, deviation)
+            : new ZeroInitializationStrategy<T>();
 
-        var inputShape = architecture.GetInputShape();
-        int currentChannels = inputShape[0];
-        int currentHeight = inputShape[1];
-        int currentWidth = inputShape[2];
-
-        var blockConfig = configuration.BlockConfiguration;
-
-        // Process each VGG block
-        for (int blockIdx = 0; blockIdx < blockConfig.Length; blockIdx++)
+        foreach (var block in configuration.BlockConfiguration)
         {
-            var block = blockConfig[blockIdx];
-
-            // Add convolutional layers in this block
-            for (int convIdx = 0; convIdx < block.Length; convIdx++)
+            foreach (int channels in block)
             {
-                int outputChannels = block[convIdx];
-
-                // Convolutional layer with 3x3 kernel. Lazy weight init defers the
-                // kernel tensor allocation to first Forward() — VGG16BN at 224×224×3
-                // production defaults is ~1.1 GB of weights, and eager allocation at
-                // ctor time OOMs CI before tests even run.
                 // With batch normalization the block is conv -> BN -> ReLU, as torchvision's vgg*_bn builds it
                 // (make_layers: Conv2d, BatchNorm2d, ReLU); without it, conv -> ReLU.
                 yield return new ConvolutionalLayer<T>(
-                    outputDepth: outputChannels,
+                    outputDepth: channels,
                     kernelSize: 3,
                     stride: 1,
-                    padding: 1,  // Same padding to preserve spatial dimensions
+                    padding: 1,
                     activationFunction: configuration.UseBatchNormalization
                         ? (IActivationFunction<T>)new IdentityActivation<T>()
                         : new ReLUActivation<T>(),
-                    initializationStrategy: InitializationStrategies<T>.Lazy
+                    initializationStrategy: Normal(Math.Sqrt(2.0 / (channels * 3 * 3)))
                 );
-
-                // BatchNormalizationLayer only needs the number of channels - spatial dimensions
-                // are handled dynamically in the forward pass via Engine.BatchNorm
                 if (configuration.UseBatchNormalization)
                 {
-                    yield return new BatchNormalizationLayer<T>();
+                    yield return new BatchNormalizationLayer<T>(1e-5, 0.9);
                     yield return new ActivationLayer<T>((IActivationFunction<T>)new ReLUActivation<T>());
                 }
-
-                currentChannels = outputChannels;
             }
 
-            // Max pooling after each block (2x2, stride 2)
-            yield return new MaxPoolingLayer<T>(
-                poolSize: 2,
-                stride: 2
-            );
-
-            currentHeight /= 2;
-            currentWidth /= 2;
+            yield return new MaxPoolingLayer<T>(poolSize: 2, stride: 2);
         }
 
-        // Flatten before fully connected layers
-        int flattenedSize = currentChannels * currentHeight * currentWidth;
-        yield return new FlattenLayer<T>();
-
-        // Classifier (fully connected layers) - only if included. The three FC
-        // layers are the dominant memory cost of VGG (FC1 alone is ~822 MB at
-        // 224×224 input → 7×7×512 = 25088 × 4096 float64 weights); lazy init
-        // defers those allocations to first Forward().
         if (configuration.IncludeClassifier)
         {
-            // FC1: flattenedSize -> 4096
-            yield return new DenseLayer<T>(
-                outputSize: 4096,
-                activationFunction: new ReLUActivation<T>(),
-                initializationStrategy: InitializationStrategies<T>.Lazy
-            );
-            yield return new DropoutLayer<T>((float)configuration.DropoutRate);
+            yield return new AdaptiveAveragePoolingLayer<T>(options.ClassifierPoolSize, options.ClassifierPoolSize);
+            yield return new FlattenLayer<T>();
+            for (int i = 0; i < 2; i++)
+            {
+                yield return new DenseLayer<T>(
+                    outputSize: options.ClassifierWidth,
+                    activationFunction: new ReLUActivation<T>(),
+                    initializationStrategy: Normal(0.01));
+                yield return new DropoutLayer<T>(configuration.DropoutRate);
+            }
 
-            // FC2: 4096 -> 4096
-            yield return new DenseLayer<T>(
-                outputSize: 4096,
-                activationFunction: new ReLUActivation<T>(),
-                initializationStrategy: InitializationStrategies<T>.Lazy
-            );
-            yield return new DropoutLayer<T>((float)configuration.DropoutRate);
-
-            // FC3 (Output): 4096 -> numClasses, raw logits (as torchvision's VGG); VGGNetwork's default loss is the
-            // with-logits form, which applies the softmax itself.
+            // Raw logits (as torchvision's VGG); VGGNetwork's default loss is the with-logits form, which applies the
+            // softmax itself.
             yield return new DenseLayer<T>(
                 outputSize: configuration.NumClasses,
                 activationFunction: new IdentityActivation<T>() as IActivationFunction<T>,
-                initializationStrategy: InitializationStrategies<T>.Lazy
-            );
+                initializationStrategy: Normal(0.01));
         }
+        else yield return new FlattenLayer<T>();
     }
 
     /// <summary>

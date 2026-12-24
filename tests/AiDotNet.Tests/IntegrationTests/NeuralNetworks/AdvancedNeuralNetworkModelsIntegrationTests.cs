@@ -3121,7 +3121,7 @@ public class AdvancedNeuralNetworkModelsIntegrationTests
             inputDepth: 3,
             outputSize: 10);
 
-        var vgg = new VGGNetwork<float>(architecture, config);
+        var vgg = new VGGNetwork<float>(architecture, config, options: new AiDotNet.NeuralNetworks.Options.VGGOptions { ClassifierPoolSize = 1, ClassifierWidth = 64 });
 
         var imageInput = CreateRandomTensor([3, 32, 32]); // [channels, height, width]
 
@@ -3149,7 +3149,7 @@ public class AdvancedNeuralNetworkModelsIntegrationTests
             inputDepth: 3,
             outputSize: 10);
 
-        var vgg = new VGGNetwork<float>(architecture, config);
+        var vgg = new VGGNetwork<float>(architecture, config, options: new AiDotNet.NeuralNetworks.Options.VGGOptions { ClassifierPoolSize = 1, ClassifierWidth = 64 });
 
         // Act
         int parameterCount = (int)vgg.ParameterCount;

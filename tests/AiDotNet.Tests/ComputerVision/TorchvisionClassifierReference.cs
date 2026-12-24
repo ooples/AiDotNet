@@ -98,7 +98,8 @@ internal static class TorchvisionClassifierReference
     /// <summary>Output, loss, gradients, running statistics, one SGD step, and one step of the default recipe.</summary>
     /// <param name="build">Builds the network with its default optimizer and loss, and no dropout.</param>
     /// <param name="name">The fixture's case.</param>
-    internal static void Matches(Func<ConvolutionalClassifierBase<double>> build, string name)
+    /// <param name="smoothing">The label smoothing of the default recipe.</param>
+    internal static void Matches(Func<ConvolutionalClassifierBase<double>> build, string name, double smoothing = 0.1)
     {
         var expected = Load().GetProperty("cases").GetProperty(name);
         var images = Images();
@@ -118,10 +119,14 @@ internal static class TorchvisionClassifierReference
             Close(expected.GetProperty("loss").GetDouble(), loss[0], 1e-9, "loss");
         }
         var norms = Norms(net.Layers).ToList();
-        Close(expected.GetProperty("first_running_mean"), norms[0].GetRunningMean(), 1e-10, "first running mean");
-        Close(expected.GetProperty("first_running_var"), norms[0].GetRunningVariance(), 1e-10, "first running variance");
-        Close(expected.GetProperty("last_running_mean"), norms[^1].GetRunningMean(), 1e-10, "last running mean");
-        Close(expected.GetProperty("last_running_var"), norms[^1].GetRunningVariance(), 1e-10, "last running variance");
+        if (norms.Count > 0)
+        {
+            Close(expected.GetProperty("first_running_mean"), norms[0].GetRunningMean(), 1e-10, "first running mean");
+            Close(expected.GetProperty("first_running_var"), norms[0].GetRunningVariance(), 1e-10, "first running variance");
+            Close(expected.GetProperty("last_running_mean"), norms[^1].GetRunningMean(), 1e-10, "last running mean");
+            Close(expected.GetProperty("last_running_var"), norms[^1].GetRunningVariance(), 1e-10, "last running variance");
+        }
+        else Assert.False(expected.TryGetProperty("first_running_mean", out _));
 
         // One norm per parameter, in size order: the two sides list the parameters in different orders.
         var wanted = expected.GetProperty("gradient_norms").EnumerateObject().OrderBy(p => p.Value.GetDouble()).ToList();
@@ -129,10 +134,11 @@ internal static class TorchvisionClassifierReference
         Assert.Equal(wanted.Count, found.Count);
         for (int i = 0; i < found.Count; i++) Close(wanted[i].Value.GetDouble(), found[i], 1e-8, "gradient of " + wanted[i].Name);
 
+        double rate = expected.GetProperty("sgd_rate").GetDouble();
         foreach (var p in parameters)
         {
             var g = gradients[p];
-            for (int i = 0; i < p.Length; i++) p[i] -= 0.05 * g[i];
+            for (int i = 0; i < p.Length; i++) p[i] -= rate * g[i];
             AiDotNetEngine.Current.InvalidatePersistentTensor(p);
         }
         Close(expected.GetProperty("loss_after_sgd").GetDouble(), TrainingLoss(net, images, targets, 0), 1e-8, "loss after one SGD step");
@@ -140,7 +146,7 @@ internal static class TorchvisionClassifierReference
         var trained = build();
         trained.LoadTorchWeights(TorchTensorSource.Generated(Fill));
         trained.Train(images, targets);
-        Close(expected.GetProperty("loss_after_recipe_step").GetDouble(), TrainingLoss(trained, images, targets, 0.1), 1e-7,
+        Close(expected.GetProperty("loss_after_recipe_step").GetDouble(), TrainingLoss(trained, images, targets, smoothing), 1e-7,
             "loss after one step of the published recipe");
     }
 

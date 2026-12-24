@@ -31550,3 +31550,21 @@ AiDotNet.NeuralNetworks.Options.MobileNetV3Options.MobileNetV3Options(AiDotNet.N
 AiDotNet.ActivationFunctions.HardSigmoidActivation<T>.HardSigmoidActivation(double alpha) -> void
 AiDotNet.ActivationFunctions.HardSigmoidActivation<T>.Alpha.get -> double
 AiDotNet.NeuralNetworks.Layers.SqueezeAndExcitationLayer<T>.SqueezeAndExcitationLayer(int channels, int reductionRatio, AiDotNet.Interfaces.IActivationFunction<T>? firstActivation = null, AiDotNet.Interfaces.IActivationFunction<T>? secondActivation = null, AiDotNet.Initialization.IInitializationStrategy<T>? initializationStrategy = null, int reducedChannels = 0) -> void
+*REMOVED*AiDotNet.Configuration.VGGConfiguration.UseAutodiff.get -> bool
+*REMOVED*AiDotNet.Configuration.VGGConfiguration.UseAutodiff.set -> void
+*REMOVED*AiDotNet.NeuralNetworks.VGGNetwork<T>.Forward(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*AiDotNet.NeuralNetworks.VGGNetwork<T>.GetParameterCount() -> long
+*REMOVED*override AiDotNet.NeuralNetworks.VGGNetwork<T>.PredictCore(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*override AiDotNet.NeuralNetworks.VGGNetwork<T>.PredictEager(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*override AiDotNet.NeuralNetworks.VGGNetwork<T>.PrepareTrainingPair(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input, AiDotNet.Tensors.LinearAlgebra.Tensor<T>? target, long draw) -> (AiDotNet.Tensors.LinearAlgebra.Tensor<T>! Input, AiDotNet.Tensors.LinearAlgebra.Tensor<T>? Target)
+*REMOVED*override sealed AiDotNet.NeuralNetworks.VGGNetwork<T>.InitializeLayers() -> void
+*REMOVED*static AiDotNet.Configuration.VGGConfiguration.CreateForCIFAR(AiDotNet.Enums.VGGVariant variant, int numClasses) -> AiDotNet.Configuration.VGGConfiguration!
+*REMOVED*static AiDotNet.Configuration.VGGConfiguration.CreateVGG16BN(int numClasses) -> AiDotNet.Configuration.VGGConfiguration!
+*REMOVED*static AiDotNet.Helpers.LayerHelper<T>.CreateDefaultVGGLayers(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, AiDotNet.Configuration.VGGConfiguration! configuration) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
+static AiDotNet.Helpers.LayerHelper<T>.CreateDefaultVGGLayers(AiDotNet.Configuration.VGGConfiguration! configuration, AiDotNet.NeuralNetworks.Options.VGGOptions? options = null) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
+AiDotNet.NeuralNetworks.Options.VGGOptions.VGGOptions(AiDotNet.NeuralNetworks.Options.VGGOptions! other) -> void
+AiDotNet.NeuralNetworks.Options.VGGOptions.ClassifierPoolSize.get -> int
+AiDotNet.NeuralNetworks.Options.VGGOptions.ClassifierPoolSize.set -> void
+AiDotNet.NeuralNetworks.Options.VGGOptions.ClassifierWidth.get -> int
+AiDotNet.NeuralNetworks.Options.VGGOptions.ClassifierWidth.set -> void
+override AiDotNet.NeuralNetworks.Options.VGGOptions.Validate() -> void

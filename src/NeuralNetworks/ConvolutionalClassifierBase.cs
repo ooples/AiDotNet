@@ -37,6 +37,13 @@ public abstract class ConvolutionalClassifierBase<T> : ImageClassifierModelLayou
     /// <summary>The first part of the final layer's names in torchvision, such as <c>classifier.1.</c></summary>
     private protected abstract string ClassifierName { get; }
 
+    /// <summary>Whether the layers draw the published starting weights themselves when they are first used, instead of in
+    /// the constructor.</summary>
+    private protected virtual bool StartsOnFirstUse => false;
+
+    /// <summary>Whether the network, as configured, has no place for this tensor of a published checkpoint.</summary>
+    private protected virtual bool HasNoPlaceFor(string name) => false;
+
     /// <inheritdoc/>
     protected sealed override void InitializeLayers()
     {
@@ -51,15 +58,23 @@ public abstract class ConvolutionalClassifierBase<T> : ImageClassifierModelLayou
         {
             Layers.AddRange(BuildLayers());
             RecordGeneratedLayerTypes();
-            UseEvaluationMode();
-            // One pass gives every layer its size.
-            using (new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>())
-                Forward(new Tensor<T>(new[] { 1 }.Concat(ImageShape).ToArray()));
-            var random = AiDotNet.Tensors.Helpers.RandomHelper.CreateSeededRandom(Settings.Seed ?? 42);
-            ReadWeights(TorchTensorSource.Generated((name, shape, _, values) => Start(random, name, shape, values)));
+            if (!StartsOnFirstUse)
+            {
+                SizeLayers();
+                var random = AiDotNet.Tensors.Helpers.RandomHelper.CreateSeededRandom(Settings.Seed ?? 42);
+                ReadWeights(TorchTensorSource.Generated((name, shape, _, values) => Start(random, name, shape, values)));
+            }
             LoadWeightsFile();
         }
         UseEvaluationMode();
+    }
+
+    // One pass gives every layer its size.
+    private void SizeLayers()
+    {
+        UseEvaluationMode();
+        using var _ = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
+        Forward(new Tensor<T>(new[] { 1 }.Concat(ImageShape).ToArray()));
     }
 
     // The published starting weights: convolutions N(0, 2 / fan-out), linear layers N(0, 0.01²), batch normalization the
@@ -86,16 +101,21 @@ public abstract class ConvolutionalClassifierBase<T> : ImageClassifierModelLayou
         {
             var random = AiDotNet.Tensors.Helpers.RandomHelper.CreateSeededRandom(unchecked((Settings.Seed ?? 42) + 1));
             var fresh = TorchTensorSource.Generated((name, shape, _, values) => Start(random, name, shape, values));
+            if (StartsOnFirstUse) SizeLayers();
             ReadWeights(file.WithNames(name => Final(name) ? "\0" + name : name).Or(fresh));
         }
         file.RequireAllUsed(GetType().Name.Split('`')[0], name =>
-            name.EndsWith("num_batches_tracked", StringComparison.Ordinal) || (!Settings.LoadClassifier && Final(name)));
+            name.EndsWith("num_batches_tracked", StringComparison.Ordinal) || (!Settings.LoadClassifier && Final(name)) || HasNoPlaceFor(name));
         // From here on the weights belong to the network: a copy or a saved network must not read the file again.
         Settings.WeightsFile = null;
     }
 
     /// <summary>Loads a torchvision state dict.</summary>
-    internal void LoadTorchWeights(TorchTensorSource source) => ReadWeights(source);
+    internal void LoadTorchWeights(TorchTensorSource source)
+    {
+        if (StartsOnFirstUse) SizeLayers();
+        ReadWeights(source);
+    }
 
     private void UseEvaluationMode()
     {
@@ -111,8 +131,21 @@ public abstract class ConvolutionalClassifierBase<T> : ImageClassifierModelLayou
     {
         if (input is null) throw new ArgumentNullException(nameof(input));
         bool single = input.Rank == 3;
+        if (!single && input.Rank != 4 || input.Shape[input.Rank - 3] != ImageShape[0])
+            throw new TensorShapeMismatchException(
+                $"The network takes images [{ImageShape[0]}, height, width] or a batch of them, not [{string.Join(", ", input.Shape.ToArray())}].");
         var output = single ? PromoteToBatchedTensor(input) : input;
-        foreach (var layer in Layers) output = layer.Forward(output);
+        for (int i = 0; i < Layers.Count; i++)
+        {
+            // In inference a convolution, its batch normalization and a ReLU run as one convolution
+            // (InferenceFusionSettings.FoldBatchNormIntoConvolution).
+            if (ConvolutionBatchNormFolding<T>.TryForwardSequence(Layers, i, output, out var folded, out int consumed))
+            {
+                output = folded;
+                i += consumed - 1;
+            }
+            else output = Layers[i].Forward(output);
+        }
         return single && output.Rank > 1 && output.Shape[0] == 1 ? Engine.Reshape(output, output.Shape.ToArray().Skip(1).ToArray()) : output;
     }
 
@@ -145,11 +178,20 @@ public abstract class ConvolutionalClassifierBase<T> : ImageClassifierModelLayou
         return (images, labels);
     }
 
-    /// <summary>The declared RMSProp recipe as the official TensorFlow code runs it.</summary>
-    private protected IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> TensorFlowRmsProp()
+    /// <summary>The declared recipe. It clips no gradients, as published.</summary>
+    private protected IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> PublishedRecipe()
     {
         var optimizer = PaperOptimizerFactory.CreateFor<T, Tensor<T>, Tensor<T>>(this)
             ?? throw new InvalidOperationException("The network declares its published training recipe.");
+        if (optimizer.GetOptions() is GradientBasedOptimizerOptions<T, Tensor<T>, Tensor<T>> settings)
+            settings.EnableGradientClipping = false;
+        return optimizer;
+    }
+
+    /// <summary>The declared RMSProp recipe as the official TensorFlow code runs it.</summary>
+    private protected IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> TensorFlowRmsProp()
+    {
+        var optimizer = PublishedRecipe();
         // TensorFlow 1's RMSProp starts its mean square at 1 and adds epsilon inside the root. From 0, the first steps
         // divide by almost nothing and move every weight by several times the learning rate.
         if (optimizer.GetOptions() is RootMeanSquarePropagationOptimizerOptions<T, Tensor<T>, Tensor<T>> rmsProp)
@@ -159,10 +201,7 @@ public abstract class ConvolutionalClassifierBase<T> : ImageClassifierModelLayou
         }
         // Its weight decay is part of the loss, so a clip that the caller turns on bounds the decay too.
         if (optimizer.GetOptions() is GradientBasedOptimizerOptions<T, Tensor<T>, Tensor<T>> settings)
-        {
             settings.RegularizationOrder = RegularizationOrder.RegularizeThenClip;
-            settings.EnableGradientClipping = false;
-        }
         return optimizer;
     }
 
@@ -176,6 +215,8 @@ public abstract class ConvolutionalClassifierBase<T> : ImageClassifierModelLayou
     {
         var excluded = base.DecayExcludedParameters();
         foreach (var layer in Layers.OfType<DenseLayer<T>>()) excluded.Add(layer.GetBiases());
+        foreach (var layer in Layers.OfType<ConvolutionalLayer<T>>())
+            if (layer.GetBiases() is { } biases) excluded.Add(biases);
         foreach (var block in Layers.OfType<InvertedResidualBlock<T>>())
             if (block.SqueezeAndExcitation is { } gate) excluded.UnionWith(gate.Biases);
         return excluded;

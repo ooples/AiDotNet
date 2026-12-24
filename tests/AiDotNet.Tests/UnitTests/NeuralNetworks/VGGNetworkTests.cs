@@ -12,6 +12,9 @@ namespace AiDotNet.Tests.UnitTests.NeuralNetworks;
 /// </summary>
 public class VGGNetworkTests
 {
+    // The published classifier has 120 million weights for images of any size.
+    private static AiDotNet.NeuralNetworks.Options.VGGOptions SmallClassifier() => new() { ClassifierPoolSize = 1, ClassifierWidth = 64 };
+
     #region VGGConfiguration Tests
 
     /// <summary>A batch-normalized VGG block is conv, BatchNorm, ReLU (torchvision's make_layers); the plain one conv with ReLU.</summary>
@@ -19,15 +22,13 @@ public class VGGNetworkTests
     public async Task BatchNormVariant_NormalizesBeforeTheReLU()
     {
         await Task.Yield();
-        var architecture = new NeuralNetworkArchitecture<double>(InputType.ThreeDimensional, NeuralNetworkTaskType.MultiClassClassification,
-            inputHeight: 32, inputWidth: 32, inputDepth: 3, outputSize: 10);
-        var bn = AiDotNet.Helpers.LayerHelper<double>.CreateDefaultVGGLayers(architecture,
+        var bn = AiDotNet.Helpers.LayerHelper<double>.CreateDefaultVGGLayers(
             new VGGConfiguration(VGGVariant.VGG11_BN, numClasses: 10, inputHeight: 32, inputWidth: 32)).Take(4).ToList();
         Assert.IsType<AiDotNet.NeuralNetworks.Layers.ConvolutionalLayer<double>>(bn[0]);
         Assert.IsType<AiDotNet.ActivationFunctions.IdentityActivation<double>>(((AiDotNet.NeuralNetworks.Layers.LayerBase<double>)bn[0]).ScalarActivation);
         Assert.IsType<AiDotNet.NeuralNetworks.Layers.BatchNormalizationLayer<double>>(bn[1]);
         Assert.IsType<AiDotNet.NeuralNetworks.Layers.ActivationLayer<double>>(bn[2]);
-        var plain = AiDotNet.Helpers.LayerHelper<double>.CreateDefaultVGGLayers(architecture,
+        var plain = AiDotNet.Helpers.LayerHelper<double>.CreateDefaultVGGLayers(
             new VGGConfiguration(VGGVariant.VGG11, numClasses: 10, inputHeight: 32, inputWidth: 32)).Take(2).ToList();
         Assert.IsType<AiDotNet.ActivationFunctions.ReLUActivation<double>>(((AiDotNet.NeuralNetworks.Layers.LayerBase<double>)plain[0]).ScalarActivation);
         Assert.IsNotType<AiDotNet.NeuralNetworks.Layers.BatchNormalizationLayer<double>>(plain[1]);
@@ -152,27 +153,10 @@ public class VGGNetworkTests
     }
 
     [Fact(Timeout = 120000)]
-    public async Task VGGConfiguration_CreateVGG16BN_CreatesCorrectConfiguration()
+    public async Task VGGConfiguration_WithoutClassifier_CountsConvolutionsOnly()
     {
-        // Act
-        var config = VGGConfiguration.CreateVGG16BN(numClasses: 1000);
-
-        // Assert
-        Assert.Equal(VGGVariant.VGG16_BN, config.Variant);
-        Assert.Equal(1000, config.NumClasses);
-        Assert.True(config.UseBatchNormalization);
-    }
-
-    [Fact(Timeout = 120000)]
-    public async Task VGGConfiguration_CreateForCIFAR_Creates32x32Input()
-    {
-        // Act
-        var config = VGGConfiguration.CreateForCIFAR(VGGVariant.VGG16, numClasses: 10);
-
-        // Assert
-        Assert.Equal(32, config.InputHeight);
-        Assert.Equal(32, config.InputWidth);
-        Assert.Equal(10, config.NumClasses);
+        await Task.Yield();
+        Assert.Equal(13, new VGGConfiguration(VGGVariant.VGG16, numClasses: 10, includeClassifier: false).NumWeightLayers);
     }
 
     #endregion
@@ -195,7 +179,7 @@ public class VGGNetworkTests
         );
 
         // Act
-        var network = new VGGNetwork<float>(architecture, config);
+        var network = new VGGNetwork<float>(architecture, config, options: SmallClassifier());
 
         // Assert
         Assert.NotNull(network);
@@ -221,7 +205,7 @@ public class VGGNetworkTests
         );
 
         // Act
-        var network = new VGGNetwork<float>(architecture, config);
+        var network = new VGGNetwork<float>(architecture, config, options: SmallClassifier());
 
         // Assert
         Assert.True(network.UsesBatchNormalization);
@@ -303,7 +287,7 @@ public class VGGNetworkTests
             outputSize: 10,
             taskType: NeuralNetworkTaskType.MultiClassClassification
         );
-        var network = new VGGNetwork<float>(architecture, config);
+        var network = new VGGNetwork<float>(architecture, config, options: SmallClassifier());
 
         // Create input tensor [channels, height, width]
         var input = new Tensor<float>([3, 32, 32]);
@@ -334,7 +318,7 @@ public class VGGNetworkTests
             outputSize: 10,
             taskType: NeuralNetworkTaskType.MultiClassClassification
         );
-        var network = new VGGNetwork<float>(architecture, config);
+        var network = new VGGNetwork<float>(architecture, config, options: SmallClassifier());
 
         var input = new Tensor<float>([3, 32, 32]);
         for (int i = 0; i < input.Length; i++)
@@ -363,7 +347,7 @@ public class VGGNetworkTests
             outputSize: 10,
             taskType: NeuralNetworkTaskType.MultiClassClassification
         );
-        var network = new VGGNetwork<float>(architecture, config);
+        var network = new VGGNetwork<float>(architecture, config, options: SmallClassifier());
 
         // Create 4D input with batch size 1: [1, 3, 32, 32]
         var input = new Tensor<float>([1, 3, 32, 32]);
@@ -403,7 +387,7 @@ public class VGGNetworkTests
             outputSize: 10,
             taskType: NeuralNetworkTaskType.MultiClassClassification
         );
-        var network = new VGGNetwork<float>(architecture, config);
+        var network = new VGGNetwork<float>(architecture, config, options: SmallClassifier());
 
         var input = new Tensor<float>([3, 32, 32]);
         var target = new Tensor<float>([10]);
@@ -429,7 +413,7 @@ public class VGGNetworkTests
             outputSize: 10,
             taskType: NeuralNetworkTaskType.MultiClassClassification
         );
-        var network = new VGGNetwork<float>(architecture, config);
+        var network = new VGGNetwork<float>(architecture, config, options: SmallClassifier());
 
         var input = new Tensor<float>([3, 32, 32]);
         var target = new Tensor<float>([10]);
@@ -468,7 +452,7 @@ public class VGGNetworkTests
             outputSize: 10,
             taskType: NeuralNetworkTaskType.MultiClassClassification
         );
-        var network = new VGGNetwork<float>(architecture, config);
+        var network = new VGGNetwork<float>(architecture, config, options: SmallClassifier());
 
         // Act
         var metadata = network.GetModelMetadata();
@@ -498,7 +482,7 @@ public class VGGNetworkTests
             outputSize: 10,
             taskType: NeuralNetworkTaskType.MultiClassClassification
         );
-        var network = new VGGNetwork<float>(architecture, config);
+        var network = new VGGNetwork<float>(architecture, config, options: SmallClassifier());
 
         // Act
         var paramCount = network.GetParameterCount();

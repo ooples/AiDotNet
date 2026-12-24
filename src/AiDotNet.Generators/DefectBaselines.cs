@@ -1038,7 +1038,6 @@ internal static class DefectBaselines
             "global::AiDotNet.NeuralNetworks.TransformerEmbeddingNetwork<T>",
             "global::AiDotNet.NeuralNetworks.UNet3D<T>",
             "global::AiDotNet.NeuralNetworks.UnifiedMultimodalNetwork<T>",
-            "global::AiDotNet.NeuralNetworks.VGGNetwork<T>",
             "global::AiDotNet.NeuralNetworks.VariationalAutoencoder<T>",
             "global::AiDotNet.NeuralNetworks.VideoCLIPNeuralNetwork<T>",
             "global::AiDotNet.NeuralNetworks.VisionMambaModel<T>",

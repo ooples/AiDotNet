@@ -142,7 +142,7 @@ public class ArchitectureSharingGuardTests
         // NeuralNetworkBase nevertheless consumed it, so even a corrected model type could not retry.
         Assert.Throws<InvalidInputTypeException>(() => new VGGNetwork<double>(
             architecture,
-            VGGConfiguration.CreateVGG16BN(numClasses: 2)));
+            new VGGConfiguration(VGGVariant.VGG16_BN, numClasses: 2)));
 
         var correctedRetry = new NeuralNetwork<double>(architecture);
         Assert.NotNull(correctedRetry);

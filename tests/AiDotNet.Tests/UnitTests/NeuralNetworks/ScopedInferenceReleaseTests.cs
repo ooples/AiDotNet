@@ -62,7 +62,8 @@ public class ScopedInferenceReleaseTests
                 variant: DenseNetVariant.Custom, numClasses: Classes, inputHeight: Size, inputWidth: Size,
                 inputChannels: 3, growthRate: 12, compressionFactor: 0.5, customBlockLayers: [2, 2])),
             CnnFamily.ResNet => new ResNetNetwork<float>(arch, new ResNetConfiguration(ResNetVariant.ResNet18, Classes, Size, Size)),
-            CnnFamily.Vgg => new VGGNetwork<float>(arch, new VGGConfiguration(VGGVariant.VGG11, Classes, Size, Size)),
+            CnnFamily.Vgg => new VGGNetwork<float>(arch, new VGGConfiguration(VGGVariant.VGG11, Classes, Size, Size),
+                options: new AiDotNet.NeuralNetworks.Options.VGGOptions { ClassifierPoolSize = 1, ClassifierWidth = 64 }),
             _ => throw new ArgumentOutOfRangeException(nameof(family)),
         };
     }

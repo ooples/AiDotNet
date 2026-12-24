@@ -333,7 +333,7 @@ internal static class Program
                     taskType: NeuralNetworkTaskType.MultiClassClassification,
                     inputHeight: 32, inputWidth: 32, inputDepth: 3,
                     outputSize: 10);
-                var config = VGGConfiguration.CreateForCIFAR(VGGVariant.VGG11, numClasses: 10);
+                var config = new VGGConfiguration(VGGVariant.VGG11, numClasses: 10, inputHeight: 32, inputWidth: 32);
                 var net = new VGGNetwork<float>(arch, config);
                 var input = new Tensor<float>(new[] { 1, 3, 32, 32 });
                 for (int i = 0; i < input.Length; i++) input[i] = (float)rng.NextDouble();
@@ -392,7 +392,7 @@ internal static class Program
                     taskType: NeuralNetworkTaskType.MultiClassClassification,
                     inputHeight: 32, inputWidth: 32, inputDepth: 3,
                     outputSize: 10);
-                var config = VGGConfiguration.CreateForCIFAR(VGGVariant.VGG11, numClasses: 10);
+                var config = new VGGConfiguration(VGGVariant.VGG11, numClasses: 10, inputHeight: 32, inputWidth: 32);
                 var net = new VGGNetwork<double>(arch, config);
                 var input = new Tensor<double>(new[] { 1, 3, 32, 32 });
                 for (int i = 0; i < input.Length; i++) input[i] = rng.NextDouble();

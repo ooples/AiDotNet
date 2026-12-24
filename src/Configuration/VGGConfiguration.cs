@@ -137,21 +137,6 @@ public class VGGConfiguration
     public bool IncludeClassifier { get; }
 
     /// <summary>
-    /// Gets or sets whether to use automatic differentiation for backpropagation.
-    /// </summary>
-    /// <remarks>
-    /// <para>
-    /// Default is false, which uses the optimized manual backward implementation.
-    /// </para>
-    /// <para>
-    /// <b>For Beginners:</b> Backpropagation is how neural networks learn from their mistakes.
-    /// Autodiff automatically computes gradients, which is more flexible but slightly slower.
-    /// The manual implementation is optimized for VGG's specific architecture.
-    /// </para>
-    /// </remarks>
-    public bool UseAutodiff { get; set; }
-
-    /// <summary>
     /// Gets the computed input shape as [channels, height, width].
     /// </summary>
     public int[] InputShape => [InputChannels, InputHeight, InputWidth];
@@ -176,7 +161,7 @@ public class VGGConfiguration
     /// <summary>
     /// Gets the total number of weight layers (conv + FC).
     /// </summary>
-    public int NumWeightLayers => NumConvLayers + 3; // 3 fully connected layers
+    public int NumWeightLayers => NumConvLayers + (IncludeClassifier ? 3 : 0);
 
     /// <summary>
     /// Gets the layer configuration for each VGG block.
@@ -300,38 +285,5 @@ public class VGGConfiguration
         // Determine if batch normalization should be used based on variant
         UseBatchNormalization = variant is VGGVariant.VGG11_BN or VGGVariant.VGG13_BN
             or VGGVariant.VGG16_BN or VGGVariant.VGG19_BN;
-    }
-
-    /// <summary>
-    /// Creates a new configuration for VGG16 with batch normalization.
-    /// </summary>
-    /// <param name="numClasses">The number of output classes.</param>
-    /// <returns>A VGGConfiguration for VGG16_BN.</returns>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> This is the recommended VGG configuration for most use cases.
-    /// VGG16 with batch normalization provides a good balance of accuracy and training stability.
-    /// </para>
-    /// </remarks>
-    public static VGGConfiguration CreateVGG16BN(int numClasses)
-    {
-        return new VGGConfiguration(VGGVariant.VGG16_BN, numClasses);
-    }
-
-    /// <summary>
-    /// Creates a configuration optimized for CIFAR-10/CIFAR-100 datasets.
-    /// </summary>
-    /// <param name="variant">The VGG variant to use.</param>
-    /// <param name="numClasses">The number of output classes (10 for CIFAR-10, 100 for CIFAR-100).</param>
-    /// <returns>A VGGConfiguration optimized for CIFAR datasets.</returns>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> CIFAR images are 32x32 pixels, which is smaller than ImageNet's 224x224.
-    /// This configuration adjusts the input size accordingly while maintaining the VGG architecture.
-    /// </para>
-    /// </remarks>
-    public static VGGConfiguration CreateForCIFAR(VGGVariant variant, int numClasses)
-    {
-        return new VGGConfiguration(variant, numClasses, inputHeight: 32, inputWidth: 32);
     }
 }

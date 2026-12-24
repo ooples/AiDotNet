@@ -1,4 +1,8 @@
+using AiDotNet.LossFunctions;
+using AiDotNet.ModelLoading;
+using AiDotNet.NeuralNetworks.Layers;
 using AiDotNet.Optimizers;
+using AiDotNet.TextToSpeech.CodecBased;
 using AiDotNet.LearningRateSchedulers;
 using AiDotNet.Attributes;
 using AiDotNet.Configuration;
@@ -35,6 +39,7 @@ namespace AiDotNet.NeuralNetworks;
 /// <item>Multiple blocks of 3x3 convolutional layers with ReLU activation</item>
 /// <item>Max pooling (2x2, stride 2) after each block to reduce spatial dimensions</item>
 /// <item>Optional batch normalization after each convolution (in _BN variants)</item>
+/// <item>Average pooling to 7x7, so that images of any size fit</item>
 /// <item>Three fully connected layers (4096 -> 4096 -> num_classes)</item>
 /// <item>Dropout regularization in the fully connected layers</item>
 /// </list>
@@ -66,7 +71,7 @@ namespace AiDotNet.NeuralNetworks;
 [PaperOptimizer(OptimizerKind.SgdMomentum, LearningRate = 0.01, Momentum = 0.9, WeightDecay = 5e-4, ReferenceBatchSize = 256,
                 Schedule = LearningRateSchedulerType.ReduceOnPlateau,
                 Source = "Simonyan and Zisserman 2015, Sec. 3.1 (Training): SGD, initial lr 0.01 divided by 10 on plateau, momentum 0.9, weight decay 5e-4.")]
-public partial class VGGNetwork<T> : ImageClassifierModelLayoutBase<T>
+public partial class VGGNetwork<T> : ConvolutionalClassifierBase<T>
 {
     /// <summary>
     /// The generated feed-forward CNN keeps nothing between calls, so each Predict frees its GPU intermediates when it
@@ -78,11 +83,6 @@ public partial class VGGNetwork<T> : ImageClassifierModelLayoutBase<T>
         GetType() == typeof(VGGNetwork<T>) && Architecture.Layers is not { Count: > 0 } && LayersMatchTheGeneratedStack();
 
     private readonly VGGOptions _options;
-
-    /// <summary>
-    /// The loss function used to calculate the error between predicted and expected outputs.
-    /// </summary>
-    private readonly ILossFunction<T> _lossFunction;
 
     /// <summary>
     /// The optimization algorithm used to update the network's parameters during training.
@@ -152,7 +152,7 @@ public partial class VGGNetwork<T> : ImageClassifierModelLayoutBase<T>
             taskType: Enums.NeuralNetworkTaskType.MultiClassClassification,
             inputHeight: 224, inputWidth: 224, inputDepth: 3,
             outputSize: 1000),
-            configuration: VGGConfiguration.CreateVGG16BN(1000))
+            configuration: new VGGConfiguration(VGGVariant.VGG16_BN, 1000))
     {
     }
 
@@ -163,7 +163,8 @@ public partial class VGGNetwork<T> : ImageClassifierModelLayoutBase<T>
         VGGOptions? options = null)
         : base(architecture, lossFunction ?? NeuralNetworkHelper<T>.GetDefaultLossForGeneratedLogitsHead(architecture), (options ??= new VGGOptions()).MaxGradNorm)
     {
-        _options = options;
+        _options = new VGGOptions(options);
+        _options.Validate();
         Options = _options;
 
         Guard.NotNull(configuration);
@@ -177,10 +178,7 @@ public partial class VGGNetwork<T> : ImageClassifierModelLayoutBase<T>
         // Validate that architecture matches configuration
         ValidateArchitectureMatchesConfiguration(architecture, configuration);
 
-        _optimizer = optimizer
-            ?? PaperOptimizerFactory.CreateFor<T, Tensor<T>, Tensor<T>>(this)
-            ?? new AdamOptimizer<T, Tensor<T>, Tensor<T>>(this);
-        _lossFunction = lossFunction ?? NeuralNetworkHelper<T>.GetDefaultLossForGeneratedLogitsHead(architecture);
+        _optimizer = optimizer ?? PublishedRecipe();
 
         InitializeLayers();
     }
@@ -213,199 +211,46 @@ public partial class VGGNetwork<T> : ImageClassifierModelLayoutBase<T>
         }
     }
 
-    /// <summary>
-    /// Initializes the layers of the VGG network based on the configuration.
-    /// </summary>
-    /// <remarks>
-    /// <para>
-    /// This method either uses custom layers provided in the architecture or creates
-    /// the standard VGG layers based on the configuration.
-    /// </para>
-    /// <para>
-    /// <b>For Beginners:</b> This method builds the VGG network layer by layer. If you've
-    /// provided custom layers, it uses those. Otherwise, it creates the standard VGG
-    /// architecture with the appropriate number of convolutional blocks for your chosen variant.
-    /// </para>
-    /// </remarks>
-    protected sealed override void InitializeLayers()
+    private protected override ImageClassifierOptions Settings => _options;
+
+    private protected override int ClassCount => _configuration.NumClasses;
+
+    private protected override int[] ImageShape => _configuration.InputShape;
+
+    private protected override string ClassifierName => "classifier.6.";
+
+    // The published network has 138 million weights: they are drawn when they are needed, not in the constructor.
+    private protected override bool StartsOnFirstUse => true;
+
+    private protected override bool HasNoPlaceFor(string name) =>
+        !_configuration.IncludeClassifier && name.StartsWith("classifier.", StringComparison.Ordinal);
+
+    private protected override IEnumerable<ILayer<T>> BuildLayers() => LayerHelper<T>.CreateDefaultVGGLayers(_configuration, _options);
+
+    private protected override void ReadWeights(TorchTensorSource source)
     {
-        if (Architecture.Layers != null && Architecture.Layers.Count > 0)
-        {
-            // Use the layers provided by the user
-            Layers.AddRange(Architecture.Layers);
-            ValidateCustomLayers(Layers);
-        }
-        else
-        {
-            // Use VGG-specific layer configuration
-            Layers.AddRange(LayerHelper<T>.CreateDefaultVGGLayers(Architecture, _configuration));
-            RecordGeneratedLayerTypes();
-        }
-    }
-
-    /// <summary>
-    /// Performs a forward pass through the VGG network with the given input tensor.
-    /// </summary>
-    /// <param name="input">The input tensor to process (shape: [channels, height, width] for a single example, or [batch, channels, height, width] for a batch; a missing batch dimension is added internally).</param>
-    /// <returns>The output tensor after processing through all layers.</returns>
-    /// <exception cref="TensorShapeMismatchException">Thrown when the input shape doesn't match expected shape.</exception>
-    /// <remarks>
-    /// <para>
-    /// The forward pass sequentially processes the input through each layer of the network:
-    /// convolution blocks, pooling, and fully connected layers. Generated heads produce raw logits.
-    /// </para>
-    /// <para>
-    /// <b>For Beginners:</b> This is how the network makes predictions. You give it an image
-    /// (as a tensor), and it processes it through all the VGG layers to produce a prediction.
-    /// Generated heads return raw logits. For mutually exclusive classes, softmax gives probabilities and
-    /// the largest score selects the class. For binary or multi-label tasks, apply sigmoid to each logit
-    /// and threshold each probability independently. Supplied layers define their own output contract and
-    /// may already return probabilities; do not apply an activation twice.
-    /// </para>
-    /// </remarks>
-    public Tensor<T> Forward(Tensor<T> input)
-    {
-
-
-        var expectedShape = Architecture.GetInputShape();
-
-        // Validate input shape - accept both 3D [C,H,W] and 4D [B,C,H,W]
-        bool addedBatch = false;
-        Tensor<T> processedInput;
-
-        if (input.Rank == 3)
-        {
-            // 3D input: validate against expected shape directly
-            TensorValidator.ValidateShape(
-                input,
-                expectedShape,
-                nameof(VGGNetwork<T>),
-                "forward pass");
-            addedBatch = true;
-            processedInput = PromoteToBatchedTensor(input);
-        }
-        else if (input.Rank == 4)
-        {
-            // 4D input: validate the non-batch dimensions [C,H,W] match expected shape
-            var actualNonBatch = new int[] { input.Shape[1], input.Shape[2], input.Shape[3] };
-            if (!actualNonBatch.SequenceEqual(expectedShape))
+        int feature = 0, linear = 0;
+        foreach (var layer in Layers)
+            switch (layer)
             {
-                throw new TensorShapeMismatchException(
-                    $"Shape mismatch in VGGNetwork during forward pass: Expected non-batch dimensions [{string.Join(", ", expectedShape)}], but got [{string.Join(", ", actualNonBatch)}].");
+                case ConvolutionalLayer<T> convolution:
+                    TorchParameters.Conv2d(convolution, source, $"features.{feature}.weight",
+                        new[] { convolution.OutputDepth, convolution.InputDepth, convolution.KernelSize, convolution.KernelSize }, $"features.{feature}.bias");
+                    // Without batch normalization the ReLU is part of the convolution here, and a module of its own there.
+                    feature += _configuration.UseBatchNormalization ? 1 : 2;
+                    break;
+                case BatchNormalizationLayer<T> norm:
+                    TorchParameters.BatchNorm(norm, source, $"features.{feature}.", ((ConvolutionalLayer<T>)Layers[Layers.IndexOf(layer) - 1]).OutputDepth);
+                    feature++;
+                    break;
+                case ActivationLayer<T> or MaxPoolingLayer<T>:
+                    feature++;
+                    break;
+                case DenseLayer<T>:
+                    ReadLinear(source, layer, $"classifier.{linear}.");
+                    linear += 3;
+                    break;
             }
-            processedInput = input;
-        }
-        else
-        {
-            throw new TensorShapeMismatchException(
-                $"Shape mismatch in VGGNetwork during forward pass: Expected 3D [C,H,W] or 4D [B,C,H,W] input, but got rank {input.Rank}.");
-        }
-
-        Tensor<T> output = processedInput;
-        for (int i = 0; i < Layers.Count; i++)
-        {
-            // Each convolution, batch norm and ReLU runs as one folded convolution in inference
-            // (InferenceFusionSettings.FoldBatchNormIntoConvolution).
-            if (ConvolutionBatchNormFolding<T>.TryForwardSequence(Layers, i, output, out var folded, out int consumed))
-            {
-                output = folded;
-                i += consumed - 1;
-                continue;
-            }
-            output = Layers[i].Forward(output);
-        }
-
-        // Remove batch dimension if we added it
-        if (addedBatch && output.Rank == 2 && output.Shape[0] == 1)
-        {
-            output = output.Reshape([output.Shape[1]]);
-        }
-
-        return output;
-    }
-
-    // UpdateParameters re-sliced the flat vector across Layers by hand -- the base walks
-    // exactly the same enumeration, so this said nothing the base does not already say.
-    /// <summary>
-    /// Makes a prediction using the VGG network for the given input.
-    /// </summary>
-    /// <param name="input">The input tensor to make a prediction for.</param>
-    /// <returns>The output tensor: raw logits for generated heads; the supplied head's output otherwise.</returns>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> This is the main method you'll use after training. Give it an
-    /// image and interpret the output according to the task and head, as described in <see cref="Forward"/>.
-    /// </para>
-    /// </remarks>
-    /// <summary>
-    /// Routes inference through <see cref="NeuralNetworkBase{T}.PredictCompiled"/> for
-    /// compiled-plan replay; <see cref="Forward"/> remains the eager fallback.
-    /// </summary>
-    protected override Tensor<T> PredictEager(Tensor<T> input) => Forward(input);
-
-    // Hotfix: bypass the compiled-replay path in NeuralNetworkBase.Predict
-    // because Forward has shape-conditional control flow (batch-dim
-    // promotion, post-pipeline reshape) that the tracer does not capture
-    // correctly — routing through PredictCompiled returned an intermediate
-    // feature-map shape instead of the final logits, and also cached the
-    // first input so Predict(x2) returned Predict(x1)'s output. Tracked at
-    // ooples/AiDotNet.Tensors#228; remove this override once that lands.
-    //
-    // Also force eval mode here (matches PyTorch model.eval() before
-    // inference). NeuralNetworkBase defaults IsTrainingMode=true at
-    // construction, so a fresh-out-of-ctor VGG runs Predict with the
-    // classifier-head DropoutLayers actively dropping random units —
-    // Clone()'s deserialized copy ends up in eval mode (the deserializer
-    // calls SetTrainingMode(false)), so original and clone diverge by the
-    // dropout mask.
-    /// <inheritdoc />
-    protected override Tensor<T> PredictCore(Tensor<T> input)
-    {
-        using var _ = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
-        SetTrainingMode(false);
-        // #1622 verify-then-trust compiled gate; no-op unless acceleration is engaged.
-        return Accelerate(input, () => Forward(input));
-    }
-
-    /// <inheritdoc/>
-    /// <remarks>A single <c>[C, H, W]</c> image is batched for training; its target is batched with it when it is a label vector.</remarks>
-    protected override (Tensor<T> Input, Tensor<T>? Target) PrepareTrainingPair(Tensor<T> input, Tensor<T>? target, long draw)
-    {
-        if (target is null) return (input.Rank == 3 ? PromoteToBatchedTensor(input) : input, null);
-        var (batchedInput, batchedTarget) = EnsureBatchForCnnTraining(input, target);
-        return (batchedInput, batchedTarget);
-    }
-    /// <summary>
-    /// Calculates the gradient of the loss with respect to the network's output.
-    /// </summary>
-    private Vector<T> CalculateOutputGradient(Tensor<T> prediction, Tensor<T> expectedOutput)
-    {
-        return _lossFunction.ComputeGradient(prediction.ToVector(), expectedOutput.ToVector());
-    }
-
-    /// <summary>
-    /// Gets the total number of trainable parameters in the network.
-    /// </summary>
-    /// <returns>The total parameter count.</returns>
-    /// <remarks>
-    /// <para>
-    /// VGG networks are known for having a large number of parameters, primarily in the
-    /// fully connected layers. For example:
-    /// <list type="bullet">
-    /// <item>VGG16: ~138 million parameters</item>
-    /// <item>VGG19: ~144 million parameters</item>
-    /// </list>
-    /// </para>
-    /// <para>
-    /// <b>For Beginners:</b> Parameters are the learnable weights in the network. More
-    /// parameters means more capacity to learn complex patterns, but also requires more
-    /// memory and training data. VGG networks have many parameters because of their
-    /// large fully connected layers.
-    /// </para>
-    /// </remarks>
-    public new long GetParameterCount()
-    {
-        return base.GetParameterCount();
     }
 
     /// <summary>
@@ -439,14 +284,4 @@ public partial class VGGNetwork<T> : ImageClassifierModelLayoutBase<T>
             ModelDataProvider = () => SerializeForMetadata()
         };
     }
-
-    /// <summary>
-    /// Serializes VGG network-specific data to a binary writer.
-    /// </summary>
-
-
-    /// <summary>
-    /// Deserializes VGG network-specific data from a binary reader.
-    /// </summary>
-
 }

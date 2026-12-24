@@ -176,10 +176,7 @@ public class ConvolutionBatchNormFoldingTests
     [Fact]
     public void Vgg_with_batch_norm_orders_convolution_batch_norm_relu()
     {
-        var architecture = new NeuralNetworkArchitecture<float>(InputType.ThreeDimensional,
-            NeuralNetworkTaskType.MultiClassClassification, NetworkComplexity.Simple, inputHeight: 32, inputWidth: 32,
-            inputDepth: 3, outputSize: 10);
-        var withBn = LayerHelper<float>.CreateDefaultVGGLayers(architecture,
+        var withBn = LayerHelper<float>.CreateDefaultVGGLayers(
             new VGGConfiguration(VGGVariant.VGG11_BN, numClasses: 10, inputHeight: 32, inputWidth: 32)).ToList();
         int convs = 0;
         for (int i = 0; i < withBn.Count; i++)
@@ -193,7 +190,7 @@ public class ConvolutionBatchNormFoldingTests
         }
         Assert.Equal(8, convs);
 
-        var withoutBn = LayerHelper<float>.CreateDefaultVGGLayers(architecture,
+        var withoutBn = LayerHelper<float>.CreateDefaultVGGLayers(
             new VGGConfiguration(VGGVariant.VGG11, numClasses: 10, inputHeight: 32, inputWidth: 32)).ToList();
         foreach (var conv in withoutBn.OfType<ConvolutionalLayer<float>>())
             Assert.IsType<ReLUActivation<float>>(conv.ScalarActivation);

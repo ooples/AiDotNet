@@ -1,14 +1,15 @@
-"""Image classifier reference: torchvision's MobileNetV2 and MobileNetV3, run in float64 on CPU.
+"""Image classifier reference: torchvision's MobileNetV2, MobileNetV3 and VGG, run in float64 on CPU.
 
 These are the full networks, too large to store. Both sides therefore fill every weight and buffer, and the images, from
 the same integer hash of the tensor's name and the element's index (`values` below), and the fixture holds results only.
 Dropout is off. Per network, for two 3x64x64 images and 10 classes:
 - the logits in eval mode;
-- the cross-entropy in training mode against classes (1, 3), and that loss after one plain SGD step (lr 0.05);
+- the cross-entropy in training mode against classes (1, 3), and that loss after one plain SGD step (lr 0.05; 0.0005 for VGG);
 - the norm of every parameter's gradient, and the first and the last batch normalization's running statistics;
 - the loss after one step of the published recipe: label smoothing 0.1, weight decay on the weights of ordinary
   convolutions and linear layers, and TensorFlow's RMSProp (mean square from 1, epsilon inside the root), written out
-  here from its documentation.
+  here from its documentation; for VGG no smoothing, and the first step of SGD with weight decay.
+VGG's classifier is narrowed to 64 outputs and pools to 3x3, which 64x64 images reach with 2x2 features.
 It also holds the full networks' parameter counts for 1000 classes.
 Default: verify; --write: regenerate tests/AiDotNet.Tests/ComputerVision/ReferenceData/torchvision_classifiers_reference.json.
 """
@@ -20,6 +21,7 @@ from torch import nn
 from torch.nn import functional as F
 from torchvision.models import mobilenet_v2
 from torchvision.models.mobilenetv3 import MobileNetV3, _mobilenet_v3_conf
+from torchvision.models.vgg import VGG, cfgs, make_layers, vgg16_bn
 
 from _fixture import Comparison, load, parse_args, save
 
@@ -68,6 +70,15 @@ def v3(arch, classes, **conf):
     return MobileNetV3(settings, last, num_classes=classes)
 
 
+def vgg(name, classes=10, width=64, pool=3):
+    model = VGG(make_layers(cfgs[{"11": "A", "13": "B", "16": "D", "19": "E"}[name[:2]]], batch_norm=name.endswith("bn")))
+    model.avgpool = nn.AdaptiveAvgPool2d(pool)
+    model.classifier[0] = nn.Linear(512 * pool * pool, width)
+    model.classifier[3] = nn.Linear(width, width)
+    model.classifier[6] = nn.Linear(width, classes)
+    return model
+
+
 def decayed(model):
     names = set()
     for name, module in model.named_modules():
@@ -76,7 +87,7 @@ def decayed(model):
     return names
 
 
-def case(build, rate, decay, epsilon):
+def case(build, rate, decay, epsilon, smoothing=0.1, sgd_rate=0.05):
     images = torch.from_numpy(uniform("images", 2 * 3 * 64 * 64).reshape(2, 3, 64, 64))
     targets = torch.tensor([1, 3])
     model = fill(build())
@@ -85,24 +96,25 @@ def case(build, rate, decay, epsilon):
     loss = F.cross_entropy(model(images), targets)
     loss.backward()
     norms = [m for m in model.modules() if isinstance(m, nn.BatchNorm2d)]
-    for key, norm in (("first", norms[0]), ("last", norms[-1])):
+    for key, norm in (("first", norms[0]), ("last", norms[-1])) if norms else ():
         result[key + "_running_mean"] = norm.running_mean.tolist()
         result[key + "_running_var"] = norm.running_var.tolist()
     result["loss"] = loss.item()
+    result["sgd_rate"] = sgd_rate
     result["gradient_norms"] = {k: p.grad.norm().item() for k, p in model.named_parameters()}
     with torch.no_grad():
         for p in model.parameters():
-            p -= 0.05 * p.grad
+            p -= sgd_rate * p.grad
         result["loss_after_sgd"] = F.cross_entropy(model(images), targets).item()
 
     model = fill(build()).train()
-    F.cross_entropy(model(images), targets, label_smoothing=0.1).backward()
+    F.cross_entropy(model(images), targets, label_smoothing=smoothing).backward()
     regularized = decayed(model)
     with torch.no_grad():
         for name, p in model.named_parameters():
             g = p.grad + (decay * p if name in regularized else 0)
-            p -= rate * g / torch.sqrt(0.9 + 0.1 * g * g + epsilon)
-        result["loss_after_recipe_step"] = F.cross_entropy(model(images), targets, label_smoothing=0.1).item()
+            p -= rate * (g if epsilon is None else g / torch.sqrt(0.9 + 0.1 * g * g + epsilon))
+        result["loss_after_recipe_step"] = F.cross_entropy(model(images), targets, label_smoothing=smoothing).item()
     return result
 
 
@@ -116,11 +128,15 @@ def compute():
             "mobilenet_v3_small": case(lambda: v3("mobilenet_v3_small", 10), 0.1, 1e-5, 0.002),
             "mobilenet_v3_large_075_reduced": case(
                 lambda: v3("mobilenet_v3_large", 10, width_mult=0.75, reduced_tail=True), 0.1, 1e-5, 0.002),
+            "vgg11": case(lambda: vgg("11"), 0.01, 5e-4, None, 0, 5e-4),
+            "vgg13_bn": case(lambda: vgg("13_bn"), 0.01, 5e-4, None, 0, 5e-4),
         },
         "parameter_counts": {
             **{f"mobilenet_v2_{round(100 * w):03d}": count(mobilenet_v2(width_mult=w)) for w in (.35, .5, .75, 1.0, 1.25, 1.3, 1.4)},
             **{f"mobilenet_v3_{size}_{round(100 * w):03d}": count(v3(f"mobilenet_v3_{size}", 1000, width_mult=w))
                for size in ("small", "large") for w in (.75, 1.0)},
+            "vgg16_bn": count(vgg16_bn()),
+            **{f"vgg{name}_narrow": count(vgg(name)) for depth in (11, 13, 16, 19) for name in (f"{depth}", f"{depth}_bn")},
         },
     }
 
