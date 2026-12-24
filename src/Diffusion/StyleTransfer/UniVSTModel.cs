@@ -235,11 +235,13 @@ public partial class UniVSTModel<T> : LatentDiffusionModelBase<T>, IVideoMaskPro
     // Each frame's features [rows, columns, channels].
     private List<Tensor<T>> MaskFeatures(Tensor<T> frames)
     {
-        int count = frames.Shape[0];
+        // GetOptions exposes the same mutable configuration used for this call.
+        _univstOptions.Validate();
+        int count = frames.Shape[0], batchSize = _univstOptions.NumFrames;
         var features = new List<Tensor<T>>(count);
-        for (int start = 0; start < count; start += _univstOptions.NumFrames)
+        for (int start = 0; start < count; start += batchSize)
         {
-            int batch = Math.Min(_univstOptions.NumFrames, count - start);
+            int batch = Math.Min(batchSize, count - start);
             var maps = Engine.TensorPermute(
                 InversionFeatures(Engine.TensorNarrow(frames, 0, start, batch).Contiguous()), new[] { 0, 2, 3, 1 }).Contiguous();
             var shape = new[] { maps.Shape[1], maps.Shape[2], maps.Shape[3] };

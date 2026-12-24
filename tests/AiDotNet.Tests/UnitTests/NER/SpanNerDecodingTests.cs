@@ -120,8 +120,10 @@ public class SpanNerDecodingTests
         var options = Options();
         options.NegativeSpansPerSentence = 30;
         var model = new SpERTNER<double>(Architecture(), options);
-        var original = SpanTargets().ToArray();
-        var sampled = model.SampleNegatives(SpanTargets(), seqLen: 12);
+        var targets = SpanTargets();
+        var original = targets.ToArray();
+        var sampled = model.SampleNegatives(targets, seqLen: 12);
+        Assert.Equal(original, targets.ToArray());
         var resampled = model.SampleNegatives(SpanTargets(), seqLen: 12);
         foreach (var draw in new[] { sampled, resampled })
         {

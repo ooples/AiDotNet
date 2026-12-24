@@ -81,7 +81,7 @@ public partial class SAM2<T> : NeuralNetworkBase<T>, ITrainingObjectiveProvider<
     /// <summary>The decoder's mask selection and the memory bank are data-dependent, so training stays on the eager tape.</summary>
     protected override bool SupportsFusedCompiledTraining => false;
 
-    private Sam2Runtime<T> Runtime => _runtime ?? throw new InvalidOperationException("The network is not initialized.");
+    internal Sam2Runtime<T> Runtime => _runtime ?? throw new InvalidOperationException("The network is not initialized.");
 
     /// <summary>The network.</summary>
     internal Sam2Network<T> Network => Runtime.Network;

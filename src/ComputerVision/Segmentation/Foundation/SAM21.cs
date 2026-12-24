@@ -74,7 +74,7 @@ public partial class SAM21<T> : Common.PromptableSegmentationBase<T>, ITrainingO
 
     internal SAM21ModelSize ModelSize => _options.ModelSize;
 
-    private Sam2Runtime<T> Runtime => _runtime ?? throw new InvalidOperationException("The network is not initialized.");
+    internal Sam2Runtime<T> Runtime => _runtime ?? throw new InvalidOperationException("The network is not initialized.");
 
     /// <summary>The network.</summary>
     internal Sam2Network<T> Network => Runtime.Network;

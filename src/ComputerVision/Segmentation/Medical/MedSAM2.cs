@@ -68,7 +68,7 @@ public partial class MedSAM2<T> : Common.MedicalSegmentationBase<T>, ITrainingOb
 
     private static readonly string[] MedSAM2Modalities = ["CT", "MRI", "PET", "Ultrasound", "Endoscopy"];
 
-    private Sam2Runtime<T> Runtime => _runtime ?? throw new InvalidOperationException("The network is not initialized.");
+    internal Sam2Runtime<T> Runtime => _runtime ?? throw new InvalidOperationException("The network is not initialized.");
 
     /// <summary>The network.</summary>
     internal Sam2Network<T> Network => Runtime.Network;

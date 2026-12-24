@@ -721,9 +721,12 @@ public class UniVSTComponentTests
 
     [Theory]
     [InlineData(0.0, 0, 0)]
+    [InlineData(0.0, 0, 1)]
     [InlineData(0.25, 0, 1)]
+    [InlineData(0.25, 0, 2)]
     [InlineData(0.5, 1, 1)]
     [InlineData(1.0, 3, 0)]
+    [InlineData(1.0, 3, 2)]
     public void PropagateMask_ExtractsTheConfiguredStepAndDecoderLevel(double fraction, int step, int level)
     {
         var (frames, mask) = StillVideo(2);
@@ -731,7 +734,7 @@ public class UniVSTComponentTests
         options.MaskFeatureTimestepFraction = fraction;
         options.MaskFeatureUpBlockIndex = level;
         var predictor = new RecordingPredictor();
-        var model = SmallModel(options, predictor);
+        using var model = SmallModel(options, predictor);
 
         model.PropagateMask(frames, mask);
 
@@ -739,6 +742,7 @@ public class UniVSTComponentTests
         var schedule = model.Scheduler.Timesteps;
         Assert.Equal(options.DdimSteps, schedule.Length);
         Assert.Equal((schedule[schedule.Length - 1 - step], level), Assert.Single(predictor.Extractions));
+        if (fraction > 0.0) Assert.Equal(fraction, model.TimestepFraction(step));
     }
 
     [Fact]
@@ -753,7 +757,10 @@ public class UniVSTComponentTests
         var expected = SmallModel(FewSteps()).PropagateMask(frames, mask).ToArray();
         options = FewSteps();
         options.NumFrames = 3;
-        Assert.Equal(expected, SmallModel(options).PropagateMask(frames, mask).ToArray());
+        using var model = SmallModel(options);
+        Assert.Equal(expected, model.PropagateMask(frames, mask).ToArray());
+        options.NumFrames = 0;
+        Assert.Throws<ArgumentOutOfRangeException>(() => model.PropagateMask(frames, mask));
         Assert.Throws<ArgumentException>(() => SmallModel(FewSteps()).PropagateMask(frames, new Tensor<double>(new[] { 8, 8 })));
     }
 }

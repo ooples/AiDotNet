@@ -361,13 +361,13 @@ public partial class Cutie<T> : NeuralNetworkBase<T>, AiDotNet.Interfaces.IVideo
     }
 
     /// <inheritdoc/>
-    Tensor<T> AiDotNet.Interfaces.IVideoMaskPropagation<T>.PropagateMask(Tensor<T> frames, Tensor<T> mask, int maskFrame) =>
-        ComputerVision.Segmentation.Common.VideoMaskOps.Run(frames, mask, maskFrame, anyFrame: false, nameof(Cutie<T>), (video, regions) =>
-        {
-            if (!_useNativeMode)
-                throw new NotSupportedException(
-                    "Mask propagation requires native mode because the ONNX model accepts only frame images.");
+    Tensor<T> AiDotNet.Interfaces.IVideoMaskPropagation<T>.PropagateMask(Tensor<T> frames, Tensor<T> mask, int maskFrame)
+    {
+        if (!_useNativeMode)
+            throw new NotSupportedException("The Cutie ONNX adapter accepts only an image. Use the native model to propagate a mask.");
 
+        return ComputerVision.Segmentation.Common.VideoMaskOps.Run(frames, mask, maskFrame, anyFrame: false, nameof(Cutie<T>), (video, regions) =>
+        {
             // The memory of another video is put back afterwards.
             var banks = new[] { _memoryBank };
             var kept = banks.Select(bank => bank.ToArray()).ToArray();
@@ -388,6 +388,7 @@ public partial class Cutie<T> : NeuralNetworkBase<T>, AiDotNet.Interfaces.IVideo
                 }
             }
         });
+    }
 
     /// <summary>
     /// Segments a single frame using the current memory state.

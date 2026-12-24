@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Linq;
 using System.Threading.Tasks;
 using AiDotNet.ComputerVision.Segmentation;
@@ -28,11 +29,11 @@ public class VideoMaskPropagationTests
     private static NeuralNetworkArchitecture<double> Architecture(int channels = 3) => new(inputType: InputType.ThreeDimensional,
         taskType: NeuralNetworkTaskType.BinaryClassification, inputHeight: Side, inputWidth: Side, inputDepth: channels, outputSize: 1);
 
-    private static EfficientTAM<double> Tam() => new(Architecture(), options: new EfficientTAMOptions
+    private static EfficientTAM<double> Tam(int seed = 2) => new(Architecture(), options: new EfficientTAMOptions
     {
         ModelSize = EfficientTAMModelSize.Tiny, ImageSize = 32, VitEmbeddingDimension = 16, VitDepth = 2, VitHeadCount = 2, VitWindowSize = 2,
         VitGlobalAttentionBlockIndexes = new[] { 1 }, ModelDimension = 32, MemoryDimension = 16, DecoderHeadCount = 2, MaskDecoderMlpDimension = 32,
-        MemoryAttentionLayerCount = 1, MemoryAttentionFeedForwardDimension = 32, MemoryFuserDimension = 32, MemoryBankSize = 3, Seed = 2,
+        MemoryAttentionLayerCount = 1, MemoryAttentionFeedForwardDimension = 32, MemoryFuserDimension = 32, MemoryBankSize = 3, Seed = seed,
         MemoryCrossAttention = MemoryCrossAttention.PooledScores,
     });
 
@@ -129,13 +130,32 @@ public class VideoMaskPropagationTests
         int channels = Channels(name), size = channels * Side * Side;
         using var model = Create(name);
         var result = Result(model);
+        var runtime = result.Model switch
+        {
+            EfficientTAM<double> tam => tam.Runtime,
+            SAM2<double> sam => sam.Runtime,
+            SAM21<double> sam => sam.Runtime,
+            MedSAM2<double> medical => medical.Runtime,
+            _ => throw new InvalidOperationException(name)
+        };
         var video = Video(4, channels);
+        runtime.Network.Training = true;
         var masks = result.PropagateMask(video, Masks(1), maskFrame: 2);
+        Assert.True(runtime.Network.Training);
+        // A bad frame fails during encoding, after Follow has disabled stochastic depth.
+        var invalid = new Tensor<double>(new[] { 1, 2, Side, Side });
+        Assert.Throws<ArgumentException>(() => runtime.Follow(new[] { invalid }, Masks(1), 0));
+        Assert.True(runtime.Network.Training);
+        runtime.Network.Training = false;
         Assert.Equal(new[] { 4, 1, Side, Side }, masks.Shape.ToArray());
         Assert.Equal(Binary(Masks(1)), Part(masks, 2));
-        // An empty reference mask would let a skipped backward pass go unnoticed.
-        Assert.Contains(1.0, Part(masks, 1));
-        Assert.Contains(1.0, Part(masks, 0));
+        // A uniform reference would let a missing or constant backward pass go unnoticed.
+        for (int i = 0; i < 2; i++)
+        {
+            var earlier = Part(masks, i);
+            Assert.Contains(1.0, earlier);
+            Assert.Contains(0.0, earlier);
+        }
 
         // After the mask's frame it equals a video that starts there.
         var rest = new Tensor<double>(video.ToArray().Skip(2 * size).ToArray(), new[] { 2, channels, Side, Side });
@@ -152,14 +172,7 @@ public class VideoMaskPropagationTests
         }
         else
         {
-            var network = model switch
-            {
-                EfficientTAM<double> tam => tam.Network,
-                SAM2<double> sam => sam.Network,
-                SAM21<double> sam21 => sam21.Network,
-                _ => throw new ArgumentOutOfRangeException(nameof(name)),
-            };
-            CheckBackwardFrames(network, video, masks);
+            CheckBackwardFrames(runtime.Network, video, masks);
         }
     }
 
@@ -265,12 +278,59 @@ public class VideoMaskPropagationTests
         Assert.All(Part(result, 1), value => Assert.True(value is 0.0 or 1.0));
     }
 
-    [Fact(Timeout = 600000)]
-    public async Task RunningTracking_IsNotDiscarded()
+    [Theory(Timeout = 120000)]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ImageOnlyOnnxAdapters_RefuseMaskPropagation(bool cutie)
     {
         await Task.Yield();
-        using var model = Tam();
-        using var control = Tam();
+        const string file = "segmentation_onnx_image.onnx";
+        string path = Path.Combine("ComputerVision", "ReferenceData", file);
+        string? onnx = null;
+        for (var directory = new DirectoryInfo(AppContext.BaseDirectory); directory is not null; directory = directory.Parent)
+        {
+            var candidate = Path.Combine(directory.FullName, path);
+            if (!File.Exists(candidate)) candidate = Path.Combine(directory.FullName, "tests", "AiDotNet.Tests", path);
+            if (!File.Exists(candidate)) continue;
+            onnx = candidate;
+            break;
+        }
+        if (onnx is null) throw new FileNotFoundException(file);
+        var architecture = new NeuralNetworkArchitecture<double>(inputType: InputType.ThreeDimensional,
+            taskType: NeuralNetworkTaskType.BinaryClassification, inputHeight: 8, inputWidth: 10, inputDepth: 1, outputSize: 1);
+        using var result = Result(cutie ? new Cutie<double>(architecture, onnx) : new XMem<double>(architecture, onnx));
+        var video = new Tensor<double>(new[] { 2, 1, 8, 10 });
+        var mask = new Tensor<double>(new[] { 8, 10 });
+        mask[2, 3] = 1.0;
+        Assert.Contains("ONNX", Assert.Throws<NotSupportedException>(() => result.PropagateMask(video, mask)).Message);
+    }
+
+    [Fact(Timeout = 120000)]
+    public async Task XMem_TrimsStridePaddingOnBothAxesWithoutChangingThePrompt()
+    {
+        await Task.Yield();
+        const int height = 33, width = 47;
+        var architecture = new NeuralNetworkArchitecture<double>(inputType: InputType.ThreeDimensional,
+            taskType: NeuralNetworkTaskType.BinaryClassification, inputHeight: height, inputWidth: width, inputDepth: 3, outputSize: 1);
+        using var result = Result(new XMem<double>(architecture, new XMemOptions { NumFeatures = 16 }));
+        var video = new Tensor<double>(new[] { 2, 3, height, width });
+        var mask = new Tensor<double>(new[] { height, width });
+        mask[height - 1, width - 1] = 1.0;
+        var followed = result.PropagateMask(video, mask);
+        Assert.Equal(new[] { 2, height, width }, followed.Shape.ToArray());
+        Assert.Equal(mask.ToArray(), Part(followed, 0));
+    }
+
+    [Theory(Timeout = 600000)]
+    [InlineData(0, 8)]
+    [InlineData(2, 2)]
+    public async Task RunningTracking_IsNotDiscarded(int maskFrame, int seed)
+    {
+        await Task.Yield();
+        using var model = Tam(seed);
+        using var control = Tam(seed);
+        model.SetTrainingMode(false);
+        control.SetTrainingMode(false);
         var tracking = (IVideoSegmentation<double>)model;
         var uninterrupted = (IVideoSegmentation<double>)control;
         var video = Video(4);
@@ -280,12 +340,13 @@ public class VideoMaskPropagationTests
         Assert.Equal(uninterrupted.PropagateToFrame(Frame(1)).Masks.ToArray(), tracking.PropagateToFrame(Frame(1)).Masks.ToArray());
 
         var otherRegion = new Tensor<double>(Part(Masks(2), 1), new[] { 1, Side, Side });
-        Result(model).PropagateMask(video, otherRegion, maskFrame: 2);
+        Result(model).PropagateMask(video, otherRegion, maskFrame);
         for (int frame = 2; frame < 4; frame++)
         {
             var expected = uninterrupted.PropagateToFrame(Frame(frame));
             var actual = tracking.PropagateToFrame(Frame(frame));
             Assert.Equal(expected.FrameIndex, actual.FrameIndex);
+            Assert.Equal(expected.Masks.Shape.ToArray(), actual.Masks.Shape.ToArray());
             Assert.Equal(expected.Masks.ToArray(), actual.Masks.ToArray());
         }
     }
