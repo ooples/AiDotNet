@@ -114,7 +114,10 @@ public class AmortizedCDAlgorithm<T> : DeepCausalBase<T>
         // Precompute features for each pair (row i*d + j): cov[i,j], corr[i,j], cov[i,i], cov[j,j]
         var c = Tensor<T>.FromMatrix(cov);
         var r = Tensor<T>.FromMatrix(corr);
-        var variance = Engine.TensorDiagonal(c);
+        // Population variance after standardization is one for a varying column and zero
+        // for a constant column. Preserve those exact features so rounding from a change
+        // of units cannot spuriously distinguish the two directions of a symmetric pair.
+        var variance = Engine.TensorSign(Engine.TensorDiagonal(c));
         var shape = new[] { d, d };
         var features = Engine.TensorStack(new[]
         {
@@ -145,7 +148,11 @@ public class AmortizedCDAlgorithm<T> : DeepCausalBase<T>
         // Pairwise direction tie-breaks rule out only 2-cycles; project the asymmetric learned
         // probabilities through their net out-flow ordering to guarantee a DAG without assuming
         // that raw marginal variance determines causal direction.
-        return BuildFinalAdjacency(ProjectToDag(learnedProbabilities, d), cov, d);
+        // Subtract each reverse edge before reducing. Row and column reductions may
+        // otherwise sum in different orders and give a symmetric pair a spurious direction.
+        var imbalance = Engine.TensorSubtract(learnedProbabilities, Engine.TensorTranspose(learnedProbabilities));
+        var outflow = Engine.ReduceSum(imbalance, new[] { 1 }, false);
+        return BuildFinalAdjacency(ProjectToDag(learnedProbabilities, d, outflow), cov, d);
     }
 
     /// <summary>

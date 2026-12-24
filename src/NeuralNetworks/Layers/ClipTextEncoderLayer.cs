@@ -206,7 +206,7 @@ internal sealed partial class ClipTextEncoderLayer<T> : LayerBase<T>, IShapeCont
         }
 
         int headWidth = _hidden / _numHeads;
-        double dropout = IsTrainingMode && GradientTape<T>.Current is not null ? _attentionDropout : 0.0;
+        double dropout = TextEncoderMath<T>.TrainingDropout(IsTrainingMode, _attentionDropout);
         Tensor<T> State(Tensor<T> flat) => Engine.Reshape(flat, new[] { batch, length, _hidden });
         var x = Engine.TensorAdd(TextEncoderMath<T>.Lookup(Engine, _tokens, ids), TextEncoderMath<T>.Lookup(Engine, _positions, positionIds));
         hiddenStates?.Add(State(x));
