@@ -60,6 +60,9 @@ public partial class CapsuleNetwork<T> : ImageClassifierModelLayoutBase<T>, IDia
 {
     private readonly CapsuleNetworkOptions _options;
     private readonly bool _usesDefaultOptimizer;
+    // Whether this instance owns its loss is a caller choice. Restoring the source's flag would
+    // overwrite a loss configured on the destination when refreshing the saved margin settings.
+    [Scratch]
     private bool _usesDefaultLoss;
     private IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? _optimizer;
 

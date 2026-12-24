@@ -172,6 +172,14 @@ public class CapsuleNetworkPaperTests
         configured.SetLossFunction(custom);
         configured.Deserialize(saved);
         Assert.Same(custom, configured.DefaultLossFunction);
+        // Positive class: (0.7 - 0.4)^2. Absent classes: 0.1 * ((0.3 - 0.2)^2 + (0.5 - 0.2)^2).
+        const double customMean = (0.09 + 0.1 * (0.01 + 0.09)) / 3;
+        Assert.Equal(customMean, configured.DefaultLossFunction.CalculateLoss(scores, labels), 12);
+
+        using var supplied = new CapsuleNetwork<double>(Architecture<double>(9, 3), lossFunction: custom, options: SmallOptions());
+        supplied.Deserialize(saved);
+        Assert.Same(custom, supplied.DefaultLossFunction);
+        Assert.Equal(customMean, supplied.DefaultLossFunction.CalculateLoss(scores, labels), 12);
     }
 
     [Fact(Timeout = 120000)]
