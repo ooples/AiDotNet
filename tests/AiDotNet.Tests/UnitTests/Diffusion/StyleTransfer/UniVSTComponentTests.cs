@@ -738,8 +738,10 @@ public class UniVSTComponentTests
 
         model.PropagateMask(frames, mask);
 
-        // The scheduler lists the noisiest step first. UniVST inversion starts at the clean end.
-        var schedule = model.Scheduler.Timesteps;
+        // Inversion owns a separate DDIM schedule so propagation leaves the generation scheduler untouched.
+        var expectedScheduler = new AiDotNet.Diffusion.Schedulers.DDIMScheduler<double>(model.Scheduler.Config);
+        expectedScheduler.SetTimesteps(options.DdimSteps);
+        var schedule = expectedScheduler.Timesteps;
         Assert.Equal(options.DdimSteps, schedule.Length);
         Assert.Equal((schedule[schedule.Length - 1 - step], level), Assert.Single(predictor.Extractions));
         if (fraction > 0.0) Assert.Equal(fraction, model.TimestepFraction(step));
