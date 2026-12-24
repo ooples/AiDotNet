@@ -67,9 +67,17 @@ internal sealed class ModelEngineLease : IDisposable
 
         // A DirectGpuTensorEngine constructed with an explicit backend borrows it.
         // On a drain timeout the wrapper can still have live work on that backend.
-        (Engine as IDisposable)?.Dispose();
-        if (Engine is not DirectGpuTensorEngine gpu || gpu.IsDisposed)
-            _shared.OwnedBackend?.Dispose();
+        try
+        {
+            (Engine as IDisposable)?.Dispose();
+        }
+        finally
+        {
+            // The wrapper can close successfully and then report a cache cleanup failure.
+            // A drain timeout, on the other hand, leaves operations using the backend.
+            if (Engine is not DirectGpuTensorEngine gpu || gpu.IsDisposed)
+                _shared.OwnedBackend?.Dispose();
+        }
     }
 
     private sealed class SharedEngine
