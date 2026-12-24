@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using AiDotNet.Enums;
 
 namespace AiDotNet.Models.Options;
@@ -41,13 +42,14 @@ namespace AiDotNet.Models.Options;
 /// ICML 2024. https://arxiv.org/abs/2402.03885
 /// </para>
 /// </remarks>
-public class MOMENTOptions<T> : TimeSeriesRegressionOptions<T>
+public class MOMENTOptions<T> : TimeSeriesFoundationModelOptions
 {
     /// <summary>
     /// Initializes a new instance with default values.
     /// </summary>
     public MOMENTOptions()
     {
+        DropoutRate = 0.1;
     }
 
     /// <summary>
@@ -55,15 +57,8 @@ public class MOMENTOptions<T> : TimeSeriesRegressionOptions<T>
     /// </summary>
     /// <param name="other">The options instance to copy from.</param>
     /// <exception cref="ArgumentNullException">Thrown when other is null.</exception>
-    public MOMENTOptions(MOMENTOptions<T> other)
+    public MOMENTOptions(MOMENTOptions<T> other) : base(other)
     {
-        if (other == null)
-            throw new ArgumentNullException(nameof(other));
-
-        // Seed is declared on ModelOptions rather than in this file, so a copy constructor
-        // written from the local declarations alone misses it. Losing it on a clone silently
-        // changes deterministic initialization.
-        Seed = other.Seed;
         ContextLength = other.ContextLength;
         ForecastHorizon = other.ForecastHorizon;
         PatchLength = other.PatchLength;
@@ -71,10 +66,10 @@ public class MOMENTOptions<T> : TimeSeriesRegressionOptions<T>
         NumLayers = other.NumLayers;
         NumHeads = other.NumHeads;
         IntermediateSize = other.IntermediateSize;
-        DropoutRate = other.DropoutRate;
         ModelSize = other.ModelSize;
         Task = other.Task;
         NumClasses = other.NumClasses;
+        NumFeatures = other.NumFeatures;
         MaskRatio = other.MaskRatio;
     }
 
@@ -154,12 +149,6 @@ public class MOMENTOptions<T> : TimeSeriesRegressionOptions<T>
     public int IntermediateSize { get; set; } = 4096;
 
     /// <summary>
-    /// Gets or sets the dropout rate for regularization.
-    /// </summary>
-    /// <value>Defaults to 0.1.</value>
-    public double DropoutRate { get; set; } = 0.1;
-
-    /// <summary>
     /// Gets or sets the model size variant.
     /// </summary>
     /// <value>Defaults to <see cref="FoundationModelSize.Base"/>.</value>
@@ -177,8 +166,10 @@ public class MOMENTOptions<T> : TimeSeriesRegressionOptions<T>
     /// </summary>
     /// <value>Defaults to <see cref="TimeSeriesFoundationModelTask.Forecasting"/>.</value>
     /// <remarks>
-    /// <para><b>For Beginners:</b> MOMENT supports multiple tasks. Set this to control
-    /// which task-specific head is used for inference.
+    /// <para><b>For Beginners:</b> MOMENT supports multiple tasks. The task picks the output head that Predict and
+    /// training use: forecasting gives the next <see cref="ForecastHorizon"/> values, classification one score per class
+    /// (<see cref="NumClasses"/>), imputation and anomaly detection a reconstruction of the input window, and embedding
+    /// one vector per series.
     /// </para>
     /// </remarks>
     public TimeSeriesFoundationModelTask Task { get; set; } = TimeSeriesFoundationModelTask.Forecasting;
@@ -190,19 +181,68 @@ public class MOMENTOptions<T> : TimeSeriesRegressionOptions<T>
     /// <remarks>
     /// <para><b>For Beginners:</b> Only needed when <see cref="Task"/> is
     /// <see cref="TimeSeriesFoundationModelTask.Classification"/>. Set this to the
-    /// number of categories you want to classify into.
+    /// number of categories you want to classify into. When it is set, Classify must be asked for the same number.
     /// </para>
     /// </remarks>
     public int? NumClasses { get; set; }
 
     /// <summary>
-    /// Gets or sets the mask ratio for pretraining and imputation tasks.
+    /// Gets or sets the number of variables in the series.
+    /// </summary>
+    /// <value>Defaults to 1.</value>
+    /// <remarks>
+    /// <para><b>For Beginners:</b> A single price history has 1 feature; open, high, low, close and volume together have
+    /// 5. The encoder reads each variable on its own; the classification head joins them, as in the published code.</para>
+    /// </remarks>
+    public int NumFeatures { get; set; } = 1;
+
+    /// <summary>
+    /// Gets or sets the share of patches hidden in each training step of the imputation task.
     /// </summary>
     /// <value>Defaults to 0.3 (30% of patches are masked).</value>
     /// <remarks>
+    /// <para>The loss then covers the hidden patches only. 0 trains on the reconstruction of the whole window.</para>
     /// <para><b>For Beginners:</b> During pretraining and imputation, a portion of patches
     /// are masked and the model learns to reconstruct them. 0.3 means 30% are masked.
     /// </para>
     /// </remarks>
     public double MaskRatio { get; set; } = 0.3;
+
+    /// <inheritdoc/>
+    /// <exception cref="ArgumentException">Thrown when the model dimensions, mask ratio or task are invalid.</exception>
+    public override void Validate()
+    {
+        base.Validate();
+        var errors = new List<string>();
+
+        if (ContextLength < 1)
+            errors.Add("ContextLength must be at least 1.");
+        if (NumFeatures < 1)
+            errors.Add("NumFeatures must be at least 1.");
+        if (ForecastHorizon < 1)
+            errors.Add("ForecastHorizon must be at least 1.");
+        if (PatchLength < 1)
+            errors.Add("PatchLength must be at least 1.");
+        else if (ContextLength % PatchLength != 0)
+            errors.Add("ContextLength must be divisible by PatchLength.");
+        if (HiddenDimension < 1)
+            errors.Add("HiddenDimension must be at least 1.");
+        if (NumLayers < 1)
+            errors.Add("NumLayers must be at least 1.");
+        if (NumHeads < 1)
+            errors.Add("NumHeads must be at least 1.");
+        else if (HiddenDimension % NumHeads != 0)
+            errors.Add("HiddenDimension must be divisible by NumHeads.");
+        if (IntermediateSize < 1)
+            errors.Add("IntermediateSize must be at least 1.");
+        if (!(MaskRatio >= 0 && MaskRatio < 1))
+            errors.Add("MaskRatio must be in [0, 1).");
+        if (!Enum.IsDefined(typeof(TimeSeriesFoundationModelTask), Task))
+            errors.Add("Unknown MOMENT task.");
+        if (NumClasses is < 2 || (Task == TimeSeriesFoundationModelTask.Classification && NumClasses is null))
+            errors.Add("Classification requires NumClasses. When supplied, it must be at least 2.");
+
+        if (errors.Count > 0)
+            throw new ArgumentException($"Invalid MOMENT options: {string.Join(", ", errors)}");
+    }
 }

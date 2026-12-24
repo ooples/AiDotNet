@@ -119,6 +119,8 @@ public class GARCHModelOptions<T> : TimeSeriesRegressionOptions<T>
     /// here to predict stock prices, and then GARCH to predict how volatile those prices will be. This combined
     /// approach (often called ARIMA-GARCH) is common in financial forecasting because it handles both the
     /// direction and the uncertainty of the forecast.</para>
+    /// <para>The default forecasts a flat line. For a series that keeps rising or falling, use a mean model with a drift:
+    /// <c>new ARIMAModel&lt;double&gt;(new ARIMAOptions&lt;double&gt; { P = 1, D = 1, Q = 1, Trend = AutoRegressiveTrend.ConstantAndLinear })</c>.</para>
     /// </remarks>
     public ITimeSeriesModel<T>? MeanModel { get; set; }
 }

@@ -86,10 +86,8 @@ public partial class DecisionTreeClassifier<T> : ProbabilisticClassifierBase<T>,
     /// Initializes a new instance of the DecisionTreeClassifier class.
     /// </summary>
     /// <param name="options">Configuration options for the decision tree.</param>
-    /// <param name="regularization">Optional regularization strategy.</param>
-    public DecisionTreeClassifier(DecisionTreeClassifierOptions<T>? options = null,
-        IRegularization<T, Matrix<T>, Vector<T>>? regularization = null)
-        : base(options ?? new DecisionTreeClassifierOptions<T>(), regularization, new CrossEntropyWithLogitsLoss<T>())
+    public DecisionTreeClassifier(DecisionTreeClassifierOptions<T>? options = null)
+        : base(options ?? new DecisionTreeClassifierOptions<T>(), null, new CrossEntropyWithLogitsLoss<T>())
     {
     }
 

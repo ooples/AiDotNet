@@ -12,8 +12,8 @@ internal sealed class StreamingNesterov8Bit<T> : BlockQuantizedStreamingOptimize
 
     protected override double UpdateElement(double parameter, double gradient, ReadOnlySpan<double> moments, Span<double> nextMoments, int index)
     {
-        double velocity = _momentum * moments[0] + LearningRate * gradient;
-        double nesterovUpdate = _momentum * velocity + LearningRate * gradient;
+        double velocity = _momentum * moments[0] + gradient;
+        double nesterovUpdate = LearningRate * (gradient + _momentum * velocity);
         nextMoments[0] = velocity;
         return parameter - ClampUpdate(nesterovUpdate);
     }

@@ -309,14 +309,56 @@ public partial class AiModelBuilder<T, TInput, TOutput>
     /// <b>For Beginners:</b> This is the main "brain" of your AI model - the algorithm that will
     /// learn patterns from your data and make predictions. Different algorithms work better for
     /// different types of problems, so you can choose the one that fits your needs.
+    /// <para>Supplying an instance replaces any model factory. If a constructor saves the current
+    /// engine, use <c>ConfigureModelFactory(() =&gt; new MyModel())</c> so the constructor runs
+    /// on the device selected for the build. An existing instance keeps its original references.</para>
     /// </remarks>
     public IAiModelBuilder<T, TInput, TOutput> ConfigureModel(IFullModel<T, TInput, TOutput> model)
     {
         _trainingCore.ConfigureModel(model);
         _model = _trainingCore.Model;
+        _modelFactory = null;
         // A hand-supplied model has no config; stop ids from an earlier ConfigureModel(PretrainedSource) don't apply.
         _generationStopTokenIds = Array.Empty<int>();
         return this;
+    }
+
+    private Func<IFullModel<T, TInput, TOutput>>? _modelFactory;
+
+    internal void SetModelFactory(Func<IFullModel<T, TInput, TOutput>> factory)
+    {
+        _modelFactory = factory;
+        _model = null;
+        _generationStopTokenIds = Array.Empty<int>();
+    }
+
+    // Construct only after entering the engine scope. A reusable builder must not hold the
+    // generated model after its result takes ownership of the engine, or after a failed build.
+    private FactoryModelScope? CreateFactoryModel() =>
+        _modelFactory is { } factory ? new FactoryModelScope(this, factory() ??
+            throw new InvalidOperationException("ConfigureModelFactory returned null. Return a new model for each build.")) : null;
+
+    private sealed class FactoryModelScope : IDisposable
+    {
+        private readonly AiModelBuilder<T, TInput, TOutput> _builder;
+        private readonly IFullModel<T, TInput, TOutput> _model;
+        private bool _transferred;
+
+        internal FactoryModelScope(AiModelBuilder<T, TInput, TOutput> builder, IFullModel<T, TInput, TOutput> model)
+        {
+            _builder = builder;
+            _model = model;
+            _builder._model = model;
+        }
+
+        internal void TransferToResult() => _transferred = true;
+
+        public void Dispose()
+        {
+            _builder._model = null;
+            _builder._memorySettingsBeforeBuilder = null;
+            if (!_transferred) Helpers.DisposeOnceGuard.TryDispose(_model);
+        }
     }
 
     /// <summary>
@@ -1471,7 +1513,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         var callingThread = AiDotNet.Configuration.CompilationRuntimeSettings.SaveThread();
         try
         {
-            return BuildCoreAsync(cancellationToken);
+            return BuildReportingEagerStepsAsync(cancellationToken);
         }
         finally
         {
@@ -1487,6 +1529,15 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             "BuildAsync does not support a TransformedDataLoader, because the built model would not apply its transform to " +
             $"new rows. Pass the loader it wraps to {nameof(ConfigureDataLoader)} and configure the preparation with " +
             $"{nameof(ConfigurePreprocessing)}: that applies to the training rows and to every new row in Predict.");
+    }
+
+    private async Task<AiModelResult<T, TInput, TOutput>> BuildReportingEagerStepsAsync(CancellationToken cancellationToken)
+    {
+        var eagerSteps = Training.EagerTrainingLog.Collect();
+        var result = await BuildCoreAsync(cancellationToken).ConfigureAwait(false);
+        result.EagerTrainingReason = eagerSteps.Reason;
+        result.EagerTrainingStepCount = eagerSteps.StepCount;
+        return result;
     }
 
     // No error: a caller may already transform new images.
@@ -1506,7 +1557,21 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         RefuseTransformedDataLoader();
         ResetTrainingReport();
         ResetPerBuildRobustnessState();
+
+        // The scope flows through every build route and its workers. Only the result retains the engine on success.
+        using var lease = ApplyGpuConfigurationCore();
+        using var engineScope = lease.Enter();
+        using var created = CreateFactoryModel();
         ThrowIfRowDataNeverReachesTraining();
+        ReportAccelerationIfRequested();
+        var result = await BuildOnSelectedEngineAsync(cancellationToken).ConfigureAwait(false);
+        result.BindModelEngine(lease, _gpuAccelerationConfig?.EnableForInference ?? true);
+        created?.TransferToResult();
+        return result;
+    }
+
+    private async Task<AiModelResult<T, TInput, TOutput>> BuildOnSelectedEngineAsync(CancellationToken cancellationToken)
+    {
 
         // Propagate the builder's license key to ModelPersistenceGuard so it can
         // validate during serialize/deserialize operations within BuildAsync.
@@ -1728,9 +1793,6 @@ public partial class AiModelBuilder<T, TInput, TOutput>
 
         // Wire document transformers for inference-only builds
         ConfigureDocumentTransformers(_model);
-
-        // Ensure inference-only builds still honor configured GPU acceleration.
-        ApplyGpuConfiguration();
 
         var optimizationResult = new OptimizationResult<T, TInput, TOutput>
         {
@@ -2096,9 +2158,6 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         var profilerSession = CreateProfilerSession();
         using var _ = profilerSession?.Scope("BuildMetaLearningInternalAsync");
 
-        // Apply GPU configuration first
-        ApplyGpuConfiguration();
-
         // Apply memory management configuration (gradient checkpointing, etc.)
         ApplyMemoryConfiguration();
 
@@ -2240,7 +2299,6 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         var profilerSession = CreateProfilerSession();
         using var _ = profilerSession?.Scope("BuildSelfSupervisedInternalAsync");
 
-        ApplyGpuConfiguration();
         ApplyMemoryConfiguration();
 
         if (_model is not IFullModel<T, TInput, TOutput> model)
@@ -2584,9 +2642,6 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         // Create profiler session if profiling is enabled
         var profilerSession = CreateProfilerSession();
         using var _ = profilerSession?.Scope("BuildRLInternalAsync");
-
-        // Apply GPU configuration first (before any operations that might use GPU)
-        ApplyGpuConfiguration();
 
         // Apply memory management configuration (gradient checkpointing, etc.)
         ApplyMemoryConfiguration();
@@ -2978,6 +3033,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             throw new ArgumentException("File path cannot be null or empty.", nameof(filePath));
         }
 
+        using var engineScope = modelResult.EnterModelEngine(training: true);
         if (modelResult.Model is not Interfaces.IModelSerializer serializer)
         {
             throw new InvalidOperationException(
@@ -3126,6 +3182,16 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             throw new FileNotFoundException($"Model file not found: {filePath}", filePath);
         }
 
+        using var lease = AcquireInferenceEngine();
+        using var engineScope = lease.Enter();
+        var loaded = LoadOnSelectedEngine(filePath);
+        loaded.BindModelEngine(lease);
+        return loaded;
+    }
+
+    private AiModelResult<T, TInput, TOutput> LoadOnSelectedEngine(string filePath)
+    {
+
         // Resolve encryption key and validate license/trial
         string? resolvedKey = LicenseKeyResolver.Resolve(_licenseKey);
         byte[]? decryptionToken = null;
@@ -3238,7 +3304,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
 
         using (ModelPersistenceGuard.InternalOperation())
         {
-            return DeserializeModel(decryptedPayload);
+            return DeserializeOnSelectedEngine(decryptedPayload);
         }
     }
 
@@ -3255,5 +3321,39 @@ public partial class AiModelBuilder<T, TInput, TOutput>
 
         _licenseValidator ??= new LicenseValidator(_licenseKey);
         return _licenseValidator.Validate();
+    }
+}
+
+/// <summary>Configures model construction inside the device scope of a build.</summary>
+public static class ModelFactoryBuilderExtensions
+{
+    /// <summary>Creates a new model on the selected engine each time the builder runs.</summary>
+    /// <typeparam name="T">The numeric type used by the model.</typeparam>
+    /// <typeparam name="TInput">The model's input type.</typeparam>
+    /// <typeparam name="TOutput">The model's output type.</typeparam>
+    /// <param name="builder">The builder that selects the engine.</param>
+    /// <param name="factory">Constructs a fresh model and transfers ownership to the build.</param>
+    /// <returns>The same builder for further configuration.</returns>
+    /// <remarks>
+    /// <para>Use this when a model or one of its layers keeps the engine it sees in its constructor.
+    /// Construct those layers inside the factory too. Returning an existing instance cannot change
+    /// the engine it captured. The last call to <c>ConfigureModel</c> or <c>ConfigureModelFactory</c> wins.</para>
+    /// <para>The factory runs once inside the selected engine scope for <c>BuildForInference()</c>,
+    /// loader-based builds, supervised builds and sample-objective training. The specialized
+    /// clustering, survival and causal overloads require an existing instance via <c>ConfigureModel</c>.
+    /// Each concurrent build needs its own builder. Dispose the result when finished with its model.</para>
+    /// </remarks>
+    /// <exception cref="ArgumentNullException">The builder or factory is null.</exception>
+    /// <exception cref="NotSupportedException">The builder does not support scoped model construction.</exception>
+    public static IAiModelBuilder<T, TInput, TOutput> ConfigureModelFactory<T, TInput, TOutput>(
+        this IAiModelBuilder<T, TInput, TOutput> builder, Func<IFullModel<T, TInput, TOutput>> factory)
+    {
+        if (builder is null) throw new ArgumentNullException(nameof(builder));
+        if (factory is null) throw new ArgumentNullException(nameof(factory));
+        if (builder is not AiModelBuilder<T, TInput, TOutput> facade)
+            throw new NotSupportedException(
+                $"{builder.GetType().Name} does not support ConfigureModelFactory. Use AiModelBuilder to construct a model inside the selected engine scope.");
+        facade.SetModelFactory(factory);
+        return builder;
     }
 }

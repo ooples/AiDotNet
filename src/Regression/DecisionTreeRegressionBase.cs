@@ -1,5 +1,7 @@
 using AiDotNet.Helpers;
 using AiDotNet.Tensors.LinearAlgebra;
+using AiDotNet.Enums;
+using AiDotNet.TreeBoosting;
 
 namespace AiDotNet.Regression;
 
@@ -124,19 +126,15 @@ public abstract partial class DecisionTreeRegressionBase<T> : IRecordsUsedSeed, 
     /// </remarks>
     protected DecisionTreeOptions Options { get; private set; }
 
+    // This tree's soft-prediction settings, copied from the options at construction (see UseSoftTree).
+    private SoftTreeSettings _soft;
+
+    // An ensemble keeps the column spreads once for all its trees, so its members do not save them.
+    private bool _isEnsembleMember;
+
     /// <inheritdoc/>
     public virtual ModelOptions GetOptions() => Options;
 
-    /// <summary>
-    /// Gets the regularization strategy applied to the model to prevent overfitting.
-    /// </summary>
-    /// <remarks>
-    /// <para>
-    /// This property provides access to the regularization strategy used to prevent the model from overfitting
-    /// to the training data. Regularization helps improve the model's ability to generalize to new, unseen data.
-    /// </para>
-    /// </remarks>
-    protected IRegularization<T, Matrix<T>, Vector<T>> Regularization { get; private set; }
 
     /// <summary>
     /// Gets the default loss function for this tree-based regression model.
@@ -237,19 +235,16 @@ public abstract partial class DecisionTreeRegressionBase<T> : IRecordsUsedSeed, 
     /// Initializes a new instance of the <see cref="DecisionTreeRegressionBase{T}"/> class.
     /// </summary>
     /// <param name="options">Optional configuration options for the decision tree algorithm.</param>
-    /// <param name="regularization">Optional regularization strategy to prevent overfitting.</param>
     /// <param name="lossFunction">Loss function for gradient computation. If null, defaults to Mean Squared Error.</param>
     /// <remarks>
     /// <para>
-    /// This constructor initializes a new base class for decision tree regression with the specified options
-    /// and regularization strategy. If no options are provided, default values are used. If no regularization
-    /// is specified, no regularization is applied.
+    /// This constructor initializes a new base class for decision tree regression with the specified options.
+    /// If no options are provided, default values are used.
     /// </para>
     /// <para><b>For Beginners:</b> This sets up the foundation for a decision tree model.
     ///
-    /// When creating a decision tree, you can specify three main things:
+    /// When creating a decision tree, you can specify two main things:
     /// - Options: Controls how the tree grows (like its maximum depth or minimum samples needed to split)
-    /// - Regularization: Helps prevent the model from becoming too complex and "memorizing" the training data
     /// - Loss Function: Determines how prediction errors are measured (defaults to Mean Squared Error)
     ///
     /// If you don't specify these parameters, the model will use reasonable default settings.
@@ -258,14 +253,14 @@ public abstract partial class DecisionTreeRegressionBase<T> : IRecordsUsedSeed, 
     /// of decision tree models.
     /// </para>
     /// </remarks>
-    protected DecisionTreeRegressionBase(DecisionTreeOptions? options, IRegularization<T, Matrix<T>, Vector<T>>? regularization, ILossFunction<T>? lossFunction = null)
+    protected DecisionTreeRegressionBase(DecisionTreeOptions? options, ILossFunction<T>? lossFunction = null)
     {
         Options = options ?? new();
+        _soft = new SoftTreeSettings(Options.UseSoftTree, Options.SoftTreeTemperature, Options.ScaleSoftTreeTemperature,
+            Options.SoftTreeSpread, null);
         NumOps = MathHelper.GetNumericOperations<T>();
         FeatureImportances = new Vector<T>(0);
-        Regularization = regularization ?? new NoRegularization<T, Matrix<T>, Vector<T>>();
         _defaultLossFunction = lossFunction ?? new MeanSquaredErrorLoss<T>();
-        SoftTreeTemperature = NumOps.One; // Default temperature = 1.0
     }
 
     /// <summary>
@@ -392,6 +387,9 @@ public abstract partial class DecisionTreeRegressionBase<T> : IRecordsUsedSeed, 
     /// </remarks>
     protected abstract void CalculateFeatureImportances(int featureCount);
 
+    // Version 1 added every tree setting and the side missing values take; the unversioned layout before it had neither.
+    private const int SavedFormatVersion = 1;
+
     /// <summary>
     /// Serializes the decision tree model to a byte array for storage or transmission.
     /// </summary>
@@ -430,13 +428,17 @@ public abstract partial class DecisionTreeRegressionBase<T> : IRecordsUsedSeed, 
         ModelPersistenceGuard.EnforceBeforeSerialize();
         using var ms = new MemoryStream();
         using var writer = new BinaryWriter(ms);
+        SavedModelFormat.Write(writer, SavedFormatVersion);
         // Serialize options
         writer.Write(Options.MaxDepth);
         writer.Write(Options.MinSamplesSplit);
-        // Write MaxFeatures as int (-1 for NaN, cast to int otherwise)
-        writer.Write(double.IsNaN(Options.MaxFeatures) ? -1 : (int)Options.MaxFeatures);
-        writer.Write(Options.Seed ?? -1);
+        writer.Write(Options.MinSamplesLeaf);
+        writer.Write(Options.MinImpurityDecrease);
+        writer.Write(Options.MaxFeatures);
+        writer.Write(Options.Seed.HasValue);
+        writer.Write(Options.Seed ?? 0);
         writer.Write((int)Options.SplitCriterion);
+        _soft.Write(writer, withColumns: !_isEnsembleMember);
         // Serialize feature importances
         writer.Write(FeatureImportances.Length);
         foreach (var importance in FeatureImportances)
@@ -487,17 +489,26 @@ public abstract partial class DecisionTreeRegressionBase<T> : IRecordsUsedSeed, 
         // Strips and applies any declared-state trailer, so the body below reads the payload
         // exactly as it did before this existed.
         ModelPersistenceGuard.EnforceBeforeDeserialize();
+        SavedModelFormat.Check(modelData, GetType(), SavedFormatVersion);
         modelData = AiDotNet.Models.ModelStateEnvelope.ExtractOwned(DeclaredState, modelData);
         using var ms = new MemoryStream(modelData);
         using var reader = new BinaryReader(ms);
+        SavedModelFormat.Skip(reader);
         // Deserialize options
         Options.MaxDepth = reader.ReadInt32();
         Options.MinSamplesSplit = reader.ReadInt32();
-        int maxFeatures = reader.ReadInt32();
-        Options.MaxFeatures = maxFeatures == -1 ? double.NaN : maxFeatures;
+        Options.MinSamplesLeaf = reader.ReadInt32();
+        Options.MinImpurityDecrease = reader.ReadDouble();
+        Options.MaxFeatures = reader.ReadDouble();
+        bool hasSeed = reader.ReadBoolean();
         int seed = reader.ReadInt32();
-        Options.Seed = seed == -1 ? null : seed;
+        Options.Seed = hasSeed ? seed : null;
         Options.SplitCriterion = (SplitCriterion)reader.ReadInt32();
+        _soft = SoftTreeSettings.Read(reader);
+        Options.UseSoftTree = _soft.Enabled;
+        Options.SoftTreeTemperature = _soft.Temperature;
+        Options.ScaleSoftTreeTemperature = _soft.Scaled;
+        Options.SoftTreeSpread = _soft.Spread;
         // Deserialize feature importances
         int featureCount = reader.ReadInt32();
         var importances = new T[featureCount];
@@ -546,7 +557,7 @@ public abstract partial class DecisionTreeRegressionBase<T> : IRecordsUsedSeed, 
         // 1. Feature index (as converted double)
         // 2. Split value 
         // 3. Prediction value
-        // 4. IsLeaf flag (as converted double: 1.0 for leaf, 0.0 for non-leaf)
+        // 4. IsLeaf flag (1 for a leaf, 0 for a split, 2 for a split that sends missing values left)
         // Plus we need one additional parameter for the node count
         Vector<T> parameters = new(nodeCount * 4 + 1);
 
@@ -624,8 +635,9 @@ public abstract partial class DecisionTreeRegressionBase<T> : IRecordsUsedSeed, 
     /// <inheritdoc />
     public virtual IFullModel<T, Matrix<T>, Vector<T>> WithParameters(Vector<T> parameters)
     {
-        // Create a new instance with the same options
+        // Create a new instance with the same options, and this tree's own soft-prediction settings
         var newModel = CreateNewInstance();
+        CopySoftSettingsTo(newModel);
 
         // If the parameter vector is empty or invalid, return the empty model
         if (parameters.Length < 1)
@@ -830,8 +842,9 @@ public abstract partial class DecisionTreeRegressionBase<T> : IRecordsUsedSeed, 
     /// </remarks>
     public virtual IFullModel<T, Matrix<T>, Vector<T>> Clone()
     {
-        // Create a new instance with the same options
+        // Create a new instance with the same options, and this tree's own soft-prediction settings
         var clone = CreateNewInstance();
+        CopySoftSettingsTo(clone);
 
         // Deep copy the tree structure
         if (Root != null)
@@ -911,7 +924,7 @@ public abstract partial class DecisionTreeRegressionBase<T> : IRecordsUsedSeed, 
         parameters[currentIndex++] = NumOps.FromDouble(node.FeatureIndex);
         parameters[currentIndex++] = node.SplitValue;
         parameters[currentIndex++] = node.Prediction;
-        parameters[currentIndex++] = NumOps.FromDouble(node.IsLeaf ? 1.0 : 0.0);
+        parameters[currentIndex++] = NumOps.FromDouble(node.IsLeaf ? 1.0 : node.MissingGoesLeft ? 2.0 : 0.0);
 
         // Recursively serialize child nodes
         if (node.Left != null)
@@ -933,7 +946,8 @@ public abstract partial class DecisionTreeRegressionBase<T> : IRecordsUsedSeed, 
         int featureIndex = NumOps.ToInt32(parameters[currentIndex++]);
         T splitValue = parameters[currentIndex++];
         T prediction = parameters[currentIndex++];
-        bool isLeaf = NumOps.ToInt32(parameters[currentIndex++]) == 1;
+        int kind = NumOps.ToInt32(parameters[currentIndex++]);
+        bool isLeaf = kind == 1;
 
         // Create the node
         var node = new DecisionTreeNode<T>
@@ -941,7 +955,8 @@ public abstract partial class DecisionTreeRegressionBase<T> : IRecordsUsedSeed, 
             FeatureIndex = featureIndex,
             SplitValue = splitValue,
             Prediction = prediction,
-            IsLeaf = isLeaf
+            IsLeaf = isLeaf,
+            MissingGoesLeft = kind == 2
         };
 
         // If it's not a leaf node, recursively deserialize child nodes
@@ -1008,6 +1023,7 @@ public abstract partial class DecisionTreeRegressionBase<T> : IRecordsUsedSeed, 
             SplitValue = node.SplitValue,
             Prediction = node.Prediction,
             IsLeaf = node.IsLeaf,
+            MissingGoesLeft = node.MissingGoesLeft,
             LinearModel = node.LinearModel // M5 tree stores linear regression at leaves
         };
 
@@ -1109,7 +1125,7 @@ public abstract partial class DecisionTreeRegressionBase<T> : IRecordsUsedSeed, 
 
             Deserialize(data);
         }
-        catch (Exception ex)
+        catch (Exception ex) when (ex is not InvalidDataException)
         {
             throw new InvalidOperationException($"Failed to load or deserialize model from file '{filePath}'.", ex);
         }
@@ -1275,7 +1291,13 @@ public abstract partial class DecisionTreeRegressionBase<T> : IRecordsUsedSeed, 
     /// <item><description>Higher temperature = softer (more averaged) decisions</description></item>
     /// </list>
     /// </remarks>
-    public bool UseSoftTree { get; set; } = false;
+    public bool UseSoftTree
+    {
+        // Starts from DecisionTreeOptions.UseSoftTree (which ensembles copy into their member trees) and is this tree's
+        // own from then on: the options object may be shared with other trees, which must not change mode with it.
+        get => _soft.Enabled;
+        set => _soft = _soft.With(enabled: value);
+    }
 
     /// <summary>
     /// Gets or sets the temperature parameter for soft decision tree mode.
@@ -1284,7 +1306,88 @@ public abstract partial class DecisionTreeRegressionBase<T> : IRecordsUsedSeed, 
     /// The temperature for sigmoid gating. Lower values produce sharper decisions.
     /// Default is 1.0.
     /// </value>
-    public T SoftTreeTemperature { get; set; }
+    public T SoftTreeTemperature
+    {
+        get => NumOps.FromDouble(_soft.Temperature);
+        set => _soft = _soft.With(temperature: NumOps.ToDouble(value));
+    }
+
+    /// <summary>
+    /// Gets or sets whether <see cref="SoftTreeTemperature"/> is relative to the spread of each column.
+    /// </summary>
+    /// <value>Default is false: the temperature is in the units of the column a split tests.</value>
+    /// <remarks>
+    /// <para>
+    /// When true, the temperature at a split is <see cref="SoftTreeTemperature"/> times the spread of that split's column
+    /// in the training data (see <see cref="SoftTreeSpread"/>), so one value suits columns on very different scales. The
+    /// spreads are saved with the model, and the setting can be changed after training.
+    /// </para>
+    /// <para><b>For Beginners:</b> Turn this on when some columns hold large numbers (such as income) and others small
+    /// ones (such as age), and you want the same amount of smoothing for all of them.</para>
+    /// </remarks>
+    public bool ScaleSoftTreeTemperature
+    {
+        get => _soft.Scaled;
+        set => _soft = _soft.With(scaled: value);
+    }
+
+    /// <summary>
+    /// Gets or sets how the spread of a column is measured for <see cref="ScaleSoftTreeTemperature"/>.
+    /// </summary>
+    /// <value>Default is the standard deviation. It has no effect while the temperature is not relative.</value>
+    /// <remarks>
+    /// Missing and infinite values do not count. A column with extreme outliers has a large standard deviation, and so
+    /// very soft splits; the interquartile range avoids that.
+    /// </remarks>
+    /// <exception cref="ArgumentOutOfRangeException">The value is not defined.</exception>
+    public SoftTreeSpread SoftTreeSpread
+    {
+        get => _soft.Spread;
+        set => _soft = _soft.With(spread: value);
+    }
+
+    private protected SoftTreeSettings SoftSettings => _soft;
+
+    /// <summary>Gives this tree its ensemble's soft-prediction settings, leaving its options object alone.</summary>
+    internal void SetSoftPrediction(SoftTreeSettings settings)
+    {
+        _soft = settings;
+        _isEnsembleMember = true;
+    }
+
+    private protected void SetColumnSpreads(ColumnSpreads spreads) => _soft = _soft.WithColumns(spreads);
+
+    // A copy predicts as this tree does, though its options object holds the settings the tree was built with.
+    private void CopySoftSettingsTo(IFullModel<T, Matrix<T>, Vector<T>> copy)
+    {
+        if (copy is DecisionTreeRegressionBase<T> tree) tree._soft = _soft;
+    }
+
+    /// <summary>
+    /// The soft-tree prediction of one row: at every split the row goes left with weight
+    /// <c>sigma((threshold - x[feature]) / temperature)</c> and right with the rest, so the output is the leaf values
+    /// weighted by the products of the gates on their paths.
+    /// </summary>
+    [AiDotNet.Attributes.ScalarKernel("A soft tree walk visits every node once per row and blends the two children by a scalar gate.")]
+    private protected T SoftPredict(DecisionTreeNode<T>? node, ReadOnlySpan<T> features, GateTemperatures gates)
+    {
+        if (node == null)
+        {
+            return NumOps.Zero;
+        }
+
+        if (node.IsLeaf)
+        {
+            return node.Prediction;
+        }
+
+        double left = SoftSplit.LeftWeight(NumOps.ToDouble(node.SplitValue), NumOps.ToDouble(features[node.FeatureIndex]),
+            gates.Of(node.FeatureIndex), node.MissingGoesLeft);
+        if (left >= 1.0) return SoftPredict(node.Left, features, gates);
+        if (left <= 0.0) return SoftPredict(node.Right, features, gates);
+        return NumOps.FromDouble(left * NumOps.ToDouble(SoftPredict(node.Left, features, gates))
+            + (1.0 - left) * NumOps.ToDouble(SoftPredict(node.Right, features, gates)));
+    }
 
     // --- IDisposable (issue #1136 plan part 3) ---
 

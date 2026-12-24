@@ -63,27 +63,35 @@ public sealed partial class FlowMatchingScheduler<T> : NoiseSchedulerBase<T>, IN
     [AiDotNet.Attributes.TrainableParameter]
     private Vector<T> _timeValues;
 
+    // The names below are the saved form, which the private constructor reads back.
     /// <summary>
     /// The timestep shift: the noise level t of the linear schedule becomes shift * t / (1 + (shift - 1) * t).
     /// </summary>
+    [JsonProperty("shift")]
     private readonly double _shift;
 
     /// <summary>Whether the shift is resolution-dependent (diffusers' <c>use_dynamic_shifting</c>).</summary>
+    [JsonProperty("useDynamicShifting")]
     private readonly bool _useDynamicShifting;
 
     /// <summary>The <c>mu</c> at <see cref="_baseImageSequenceLength"/> tokens (diffusers' <c>base_shift</c>).</summary>
+    [JsonProperty("baseShift")]
     private readonly double _baseShift;
 
     /// <summary>The <c>mu</c> at <see cref="_maxImageSequenceLength"/> tokens (diffusers' <c>max_shift</c>).</summary>
+    [JsonProperty("maxShift")]
     private readonly double _maxShift;
 
     /// <summary>diffusers' <c>base_image_seq_len</c>.</summary>
+    [JsonProperty("baseImageSequenceLength")]
     private readonly int _baseImageSequenceLength;
 
     /// <summary>diffusers' <c>max_image_seq_len</c>.</summary>
+    [JsonProperty("maxImageSequenceLength")]
     private readonly int _maxImageSequenceLength;
 
     /// <summary>How mu follows from the token count (and step count) with dynamic shifting.</summary>
+    [JsonProperty("dynamicShiftRule")]
     private readonly FlowMatchingDynamicShiftRule _dynamicShiftRule;
 
     /// <summary>The token count of the sample being generated, set by the model before each schedule.</summary>
@@ -96,12 +104,14 @@ public sealed partial class FlowMatchingScheduler<T> : NoiseSchedulerBase<T>, IN
     private double[]? _scheduleTimes;
 
     /// <summary>diffusers' <c>shift_terminal</c>, or null.</summary>
+    [JsonProperty("shiftTerminal")]
     private readonly double? _shiftTerminal;
 
     /// <summary>
     /// Which unshifted noise-level grid the schedule starts from; each diffusers pipeline builds its own (internal: the
     /// model that owns the scheduler sets it).
     /// </summary>
+    [JsonProperty("sigmaGrid")]
     internal FlowMatchingSigmaGrid SigmaGrid { get; init; } = FlowMatchingSigmaGrid.OneOverSteps;
 
     /// <summary>
@@ -133,6 +143,19 @@ public sealed partial class FlowMatchingScheduler<T> : NoiseSchedulerBase<T>, IN
     /// </example>
     public FlowMatchingScheduler(SchedulerConfig<T> config)
         : this(config, shift: 1.0, useDynamicShifting: false)
+    {
+    }
+
+    /// <summary>
+    /// Reads a saved scheduler. Up to 0.237.0 there was no shift setting, so a file without one describes an unshifted schedule.
+    /// </summary>
+    [JsonConstructor]
+    private FlowMatchingScheduler(SchedulerConfig<T> config, double? shift, bool? useDynamicShifting, double? baseShift,
+        double? maxShift, int? baseImageSequenceLength, int? maxImageSequenceLength,
+        FlowMatchingDynamicShiftRule? dynamicShiftRule, double? shiftTerminal)
+        : this(config, shift ?? 1.0, useDynamicShifting ?? false, baseShift ?? 0.5, maxShift ?? 1.15,
+            baseImageSequenceLength ?? 256, maxImageSequenceLength ?? 4096,
+            dynamicShiftRule ?? FlowMatchingDynamicShiftRule.Linear, shiftTerminal)
     {
     }
 

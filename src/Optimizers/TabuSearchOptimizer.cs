@@ -81,7 +81,7 @@ public partial class TabuSearchOptimizer<T, TInput, TOutput> : OptimizerBase<T, 
 
             _geneticAlgorithm = new StandardGeneticAlgorithm<T, TInput, TOutput>(
                 ModelFactory,
-                fitnessCalculator ?? new MeanSquaredErrorFitnessCalculator<T, TInput, TOutput>());
+                fitnessCalculator ?? new MeanSquaredErrorFitnessCalculator<T, TInput, TOutput> { IsDefault = true });
         }
         else
         {

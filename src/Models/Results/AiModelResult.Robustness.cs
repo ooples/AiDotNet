@@ -204,6 +204,7 @@ public partial class AiModelResult<T, TInput, TOutput>
     /// </exception>
     public CertifiedPrediction<T> PredictCertified(TInput input)
     {
+        using var modelEngineScope = EnterModelEngine();
         if (Model == null)
         {
             throw new InvalidOperationException("Model is not initialized.");
@@ -252,6 +253,7 @@ public partial class AiModelResult<T, TInput, TOutput>
     /// <returns>The model's prediction after defensive preprocessing.</returns>
     public TOutput PredictWithDefense(TInput input)
     {
+        using var modelEngineScope = EnterModelEngine();
         if (Model == null)
         {
             throw new InvalidOperationException("Model is not initialized.");
@@ -303,6 +305,7 @@ public partial class AiModelResult<T, TInput, TOutput>
         TOutput[] testLabels,
         IAdversarialAttack<T, TInput, TOutput> attack)
     {
+        using var modelEngineScope = EnterModelEngine();
         if (Model == null)
         {
             throw new InvalidOperationException("Model is not initialized.");
@@ -468,6 +471,7 @@ public partial class AiModelResult<T, TInput, TOutput>
         TInput[] testInputs,
         TOutput[] testLabels)
     {
+        using var modelEngineScope = EnterModelEngine();
         var attack = new PGDAttack<T, TInput, TOutput>(ConfiguredAttackOptions(null));
         return EvaluateRobustness(testInputs, testLabels, attack);
     }
@@ -488,6 +492,7 @@ public partial class AiModelResult<T, TInput, TOutput>
         TOutput[] testLabels,
         double epsilon)
     {
+        using var modelEngineScope = EnterModelEngine();
         var attack = new PGDAttack<T, TInput, TOutput>(ConfiguredAttackOptions(epsilon));
         return EvaluateRobustness(testInputs, testLabels, attack);
     }
@@ -512,6 +517,7 @@ public partial class AiModelResult<T, TInput, TOutput>
         TOutput[] testLabels,
         double? epsilon = null)
     {
+        using var modelEngineScope = EnterModelEngine();
         // Without configured options this is the paper's standard AutoAttack (Croce and Hein 2020): 100 APGD/FAB
         // iterations and 5000 Square queries at the requested budget.
         var options = ConfiguredAttackOptions(epsilon);
@@ -545,6 +551,7 @@ public partial class AiModelResult<T, TInput, TOutput>
         TInput[] testInputs,
         TOutput[] testLabels)
     {
+        using var modelEngineScope = EnterModelEngine();
         var configured = AdversarialRobustnessOptions
             ?? throw new InvalidOperationException(
                 "No adversarial robustness options are configured. Call ConfigureAdversarialRobustness on the builder " +
@@ -598,6 +605,7 @@ public partial class AiModelResult<T, TInput, TOutput>
         TOutput trueLabel,
         double? epsilon = null)
     {
+        using var modelEngineScope = EnterModelEngine();
         if (Model == null)
         {
             throw new InvalidOperationException("Model is not initialized.");

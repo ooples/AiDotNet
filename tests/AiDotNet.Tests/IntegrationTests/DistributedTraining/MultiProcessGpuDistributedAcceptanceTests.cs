@@ -527,7 +527,11 @@ public sealed partial class MultiProcessGpuDistributedAcceptanceTests : IDisposa
                 builder.ConfigureDistributedTraining(backend, strategy, shardingCfg);
             }
 
-            await builder.BuildAsync().ConfigureAwait(false);
+            using var trained = await builder.BuildAsync().ConfigureAwait(false);
+
+            // BuildAsync restores the worker's caller engine. Read the training diagnostics
+            // and evaluate the final model on the engine that this result retained.
+            using var trainingEngine = trained.EnterModelEngine(training: true);
 
             result.EngineName = AiDotNetEngine.Current.Name;
             result.DeterministicMode = AiDotNet.Tensors.Engines.AiDotNetEngine.DeterministicMode;
@@ -2794,4 +2798,23 @@ public static class Program
     #endregion
 
 #endif
+}
+
+/// <summary>Checks the dense bias a tensor-parallel partition receives on the CPU.</summary>
+public sealed class TensorParallelDenseShardTests
+{
+    [Theory]
+    [InlineData(BiasMode.Never)]
+    [InlineData(BiasMode.Always)]
+    public void DenseShard_CopiesOnlyTheConfiguredBias(BiasMode mode)
+    {
+        var dense = new DenseLayer<double>(2, biasMode: mode);
+        using var input = new Tensor<double>(new[] { 1, 3 });
+        using var output = dense.Forward(input);
+        dense.GetWeights().AsWritableSpan().Fill(9.0);
+        if (dense.UseBias) dense.GetBiases().AsWritableSpan().Fill(3.0);
+
+        using var bias = TensorParallelPartitioner<double>.DenseBias(dense, 2);
+        Assert.Equal(mode == BiasMode.Never ? new[] { 0.0, 0.0 } : new[] { 3.0, 3.0 }, bias.ToArray());
+    }
 }

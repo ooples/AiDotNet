@@ -35,7 +35,7 @@ namespace AiDotNet.Finance.Forecasting.Foundation;
 /// like a conveyor belt rather than looking at everything at once, making it very efficient
 /// with long sequences of data like years of daily stock prices.</para>
 /// <para>
-/// <b>Reference:</b> IBM Research, "SSM Time Series Model", 2025.
+/// <b>Reference:</b> Graf et al., "FlowState: Sampling-Rate-Equivariant Time-Series Forecasting", 2025.
 /// </para>
 /// </remarks>
 /// <example>
@@ -60,15 +60,15 @@ namespace AiDotNet.Finance.Forecasting.Foundation;
 [ModelCategory(ModelCategory.FoundationModel)]
 [ModelTask(ModelTask.Forecasting)]
 [ModelComplexity(ModelComplexity.High)]
-[ResearchPaper("Flow-Based Generative Models for Financial Time Series", "https://arxiv.org/abs/2312.01236")]
+[ResearchPaper("FlowState: Sampling-Rate-Equivariant Time-Series Forecasting", "https://arxiv.org/abs/2508.05287", Year = 2025, Authors = "Lars Graf, Thomas Ortner, Stanisław Woźniak, Angeliki Pantazi")]
     [ModelInput(typeof(Tensor<>), typeof(Tensor<>))]
-[PaperOptimizer(OptimizerKind.Sgd, LearningRate = 0.001,
-                Source = "Coletta et al. 2023, Sec. 4: each model is trained for 70 epochs using "
-                        + "stochastic gradient descent with a learning rate of 0.001 and a binary cross "
-                        + "entropy loss. The model keeps its own optimizer and is verified against this "
-                        + "record rather than built from it: plain SGD at 0.001 is a 70-epoch recipe and "
-                        + "leaves the loss flat over the handful of steps a conformance run performs, "
-                        + "which the model's own adaptive optimizer does not.")]
+[PaperOptimizer(OptimizerKind.AdamW, LearningRate = 1.5e-4, WeightDecay = 0.05, ReferenceBatchSize = 64,
+                WarmupSteps = 38000, MaxGradientNorm = 5.0, MinLearningRate = 0,
+                Schedule = LearningRateSchedulerType.CosineAnnealing, Phase = TrainingPhase.PreTraining,
+                Source = "Graf et al. 2025, Table 7: AdamW at 1.5e-4 with weight decay 0.05, a batch size of 64, "
+                        + "38,000 warmup steps of 800,000 under cosine annealing, gradients clipped at 5.0. The state "
+                        + "space parameters use 5e-5 and no weight decay there. The model keeps its own optimizer and is "
+                        + "verified against this record rather than built from it.")]
 public partial class FlowState<T> : TimeSeriesFoundationModelBase<T>
 {
     #region Fields
@@ -90,7 +90,6 @@ public partial class FlowState<T> : TimeSeriesFoundationModelBase<T>
     private double _dropout;
     private int _ssmRank;
     private bool _useDiscretization;
-    private FoundationModelSize _modelSize;
 
     // RevIN (reversible instance normalization, Kim et al. 2022) statistics.
     // FlowState normalizes each input series before the SSM; without restoring
@@ -118,8 +117,6 @@ public partial class FlowState<T> : TimeSeriesFoundationModelBase<T>
     public override bool IsChannelIndependent => true;
     /// <inheritdoc/>
     public override bool UseNativeMode => _useNativeMode;
-    /// <inheritdoc/>
-    public override FoundationModelSize ModelSize => _modelSize;
     /// <inheritdoc/>
     public override int MaxContextLength => _contextLength;
     /// <inheritdoc/>
@@ -196,7 +193,6 @@ public partial class FlowState<T> : TimeSeriesFoundationModelBase<T>
         _dropout = options.DropoutRate;
         _ssmRank = options.SSMRank;
         _useDiscretization = options.UseDiscretization;
-        _modelSize = options.ModelSize;
     }
 
     #endregion
@@ -267,7 +263,6 @@ public partial class FlowState<T> : TimeSeriesFoundationModelBase<T>
                 { "StateDimension", _stateDimension },
                 { "HiddenDimension", _hiddenDimension },
                 { "NumLayers", _numLayers },
-                { "ModelSize", _modelSize.ToString() },
                 { "UseNativeMode", _useNativeMode },
                 { "ParameterCount", GetParameterCount() }
             },
