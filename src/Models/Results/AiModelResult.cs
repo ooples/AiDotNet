@@ -6469,7 +6469,9 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
     /// </remarks>
     public void Deserialize(byte[] data) => DeserializeCore(data, hasFactoryModel: false);
 
-    private void DeserializeCore(byte[] data, bool hasFactoryModel)
+    // The builder may supply an explicit import policy. Keep the model type and fitted state from
+    // the file, and never apply the policy to a different model family.
+    internal void DeserializeCore(byte[] data, bool hasFactoryModel, IFullModel<T, TInput, TOutput>? configuredModel = null)
     {
         using var modelEngineScope = EnterModelEngine(training: true);
         if (data is null || data.Length == 0)
@@ -6571,6 +6573,14 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
 
                 if (Model != null && modelBytes.Length > 0)
                 {
+                    if (configuredModel is AiDotNet.Regression.RegressionBase<T> configured &&
+                        Model is AiDotNet.Regression.RegressionBase<T> restored && restored.GetType() == configured.GetType() &&
+                        configured.GetOptions() is AiDotNet.Models.Options.ILegacyGlmOptions { LegacyLinearPrediction: { } linear } &&
+                        restored.GetOptions() is AiDotNet.Models.Options.ILegacyGlmOptions import)
+                    {
+                        import.LegacyLinearPrediction = linear;
+                    }
+
                     // Neural network descriptors can restore an architecture. Diffusion checkpoints
                     // need the original components when their dimensions differ from the defaults.
                     using (AiDotNet.NeuralNetworks.SerializedArchitectureAdoption.Begin())
