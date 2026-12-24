@@ -31,7 +31,6 @@ namespace AiDotNet.CurriculumLearning.DifficultyEstimators;
 public class LossBasedDifficultyEstimator<T, TInput, TOutput> : DifficultyEstimatorBase<T, TInput, TOutput>
 {
     private readonly ILossFunction<T>? _lossFunction;
-    private readonly bool _useModelLoss;
     private readonly bool _normalize;
 
     /// <summary>
@@ -54,7 +53,6 @@ public class LossBasedDifficultyEstimator<T, TInput, TOutput> : DifficultyEstima
         bool normalize = true)
     {
         _lossFunction = lossFunction;
-        _useModelLoss = lossFunction == null;
         _normalize = normalize;
     }
 
@@ -75,25 +73,16 @@ public class LossBasedDifficultyEstimator<T, TInput, TOutput> : DifficultyEstima
         // Get model prediction
         var prediction = model.Predict(input);
 
-        // Calculate loss
-        if (_useModelLoss)
-        {
-            if (model.DefaultLossFunction is AiDotNet.Interfaces.ITensorSampleLoss<T> tensorLoss &&
-                prediction is Tensor<T> predictedTensor && expectedOutput is Tensor<T> targetTensor)
-                return tensorLoss.Score(predictedTensor, targetTensor);
+        // One calculation for both paths: the given loss, or the model's own, scores the sample the same way.
+        var lossFunction = _lossFunction ?? model.DefaultLossFunction;
+        if (lossFunction is AiDotNet.Interfaces.ITensorSampleLoss<T> tensorLoss &&
+            prediction is Tensor<T> predictedTensor && expectedOutput is Tensor<T> targetTensor)
+            return tensorLoss.Score(predictedTensor, targetTensor);
 
-            // Vector-based losses use flattened samples.
-            var predictionVec = ConversionsHelper.ConvertToVector<T, TOutput>(prediction);
-            var expectedVec = ConversionsHelper.ConvertToVector<T, TOutput>(expectedOutput);
-            return model.DefaultLossFunction.CalculateLoss(predictionVec, expectedVec);
-        }
-        else
-        {
-            // Use provided loss function - convert TOutput to Vector<T>
-            var predictionVector = ConversionsHelper.ConvertToVector<T, TOutput>(prediction);
-            var expectedVector = ConversionsHelper.ConvertToVector<T, TOutput>(expectedOutput);
-            return (_lossFunction ?? throw new InvalidOperationException("_lossFunction has not been initialized.")).CalculateLoss(predictionVector, expectedVector);
-        }
+        // Vector-based losses use flattened samples.
+        var predictionVec = ConversionsHelper.ConvertToVector<T, TOutput>(prediction);
+        var expectedVec = ConversionsHelper.ConvertToVector<T, TOutput>(expectedOutput);
+        return lossFunction.CalculateLoss(predictionVec, expectedVec);
     }
 
     /// <summary>

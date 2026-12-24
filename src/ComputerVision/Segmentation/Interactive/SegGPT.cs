@@ -114,7 +114,7 @@ public partial class SegGPT<T> : Common.PromptableSegmentationBase<T>
         IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null,
         ILossFunction<T>? lossFunction = null,
         SegGPTOptions? options = null)
-        : base(architecture, optimizer, ResolveLoss(lossFunction, options ??= new SegGPTOptions()), options.NumClasses)
+        : base(architecture, optimizer, ResolveLoss(lossFunction, options = new SegGPTOptions(options ?? new SegGPTOptions())), options.NumClasses)
     {
         _options = options; Options = new SegGPTOptions(_options);
         ApplyCanvasFallback(architecture);
@@ -138,7 +138,7 @@ public partial class SegGPT<T> : Common.PromptableSegmentationBase<T>
     public SegGPT(NeuralNetworkArchitecture<T> architecture,
         string onnxModelPath,
         SegGPTOptions? options = null)
-        : base(architecture, onnxModelPath, Validated(options ??= new SegGPTOptions()).NumClasses)
+        : base(architecture, onnxModelPath, Validated(options = new SegGPTOptions(options ?? new SegGPTOptions())).NumClasses)
     {
         _options = options; Options = new SegGPTOptions(_options);
         ApplyCanvasFallback(architecture);
@@ -609,7 +609,8 @@ internal sealed class SegGPTInContextLoss<T> : LossFunctionBase<T>, AiDotNet.Int
                 nameof(target));
         int c = predicted.Shape[1], h = predicted.Shape[2], w = predicted.Shape[3];
         if (h % _patchSize != 0 || w % _patchSize != 0)
-            throw new ArgumentException($"The canvas {h}x{w} is not a whole number of {_patchSize}-pixel patches.", nameof(predicted));
+            throw new ArgumentException(
+                $"The canvas {h}x{w} is not a whole number of {_patchSize}-pixel patches. SegGPT's in-context loss is defined on whole patches, as in the official SegGptLoss, whose processor first resizes every canvas to whole patches; resize the canvas and its target to whole patches (for example {(h + _patchSize - 1) / _patchSize * _patchSize}x{(w + _patchSize - 1) / _patchSize * _patchSize}) before scoring it.", nameof(predicted));
 
         var (weights, count) = MaskedPixelWeights(h, w, _patchSize);
         var loss = Engine.TensorMultiply(SmoothL1(predicted, target), Engine.TensorBroadcastTo(weights, predicted.Shape.ToArray()));

@@ -2,7 +2,11 @@ using System;
 using System.IO;
 using System.Linq;
 using System.Text.Json;
+using AiDotNet.ActiveLearning.Core;
+using AiDotNet.ActiveLearning.Data;
+using AiDotNet.ActiveLearning.Strategies.Uncertainty;
 using AiDotNet.ComputerVision.Segmentation.Interactive;
+using AiDotNet.CurriculumLearning.DifficultyEstimators;
 using AiDotNet.Enums;
 using AiDotNet.Interfaces;
 using AiDotNet.ModelLoading;
@@ -196,6 +200,66 @@ public class SegGPTArchitectureTests
         // Sample ranking can retain a batch of one on one side and remove it on the other.
         var unbatched = new Tensor<double>(target.ToArray(), new[] { 3, 64, 32 });
         Assert.Equal(score, scorer.Score(predicted, unbatched));
+    }
+
+    [Fact]
+    public void Evaluate_NamesASampleItCannotScore_InsteadOfDroppingIt()
+    {
+        // 30 is not a whole number of 8-pixel patches, so the in-context loss cannot score the second sample. Skipping it
+        // used to leave a zero in the average, reporting half the loss of the first sample without an error.
+        using var model = new SegGPT<double>(Architecture(64, 32), options: Small());
+        var learner = new ActiveLearner<double, Tensor<double>, Tensor<double>>(model,
+            new UncertaintySamplingStrategy<double, Tensor<double>, Tensor<double>>());
+        var aligned = Canvas(1, 6, 64, 32);
+        var alignedTarget = Pattern(i => 0.3 * Math.Cos(0.05 * i), 1, 3, 64, 32);
+        var unaligned = Canvas(1, 6, 30, 30);
+        var unalignedTarget = Pattern(i => 0.3 * Math.Cos(0.05 * i), 1, 3, 30, 30);
+        var mixed = new InMemoryDataset<double, Tensor<double>, Tensor<double>>(
+            new[] { aligned, unaligned }, new[] { alignedTarget, unalignedTarget });
+        var error = Assert.Throws<InvalidOperationException>(() => learner.Evaluate(mixed));
+        Assert.Contains("test sample 1", error.Message);
+        Assert.IsType<ArgumentException>(error.InnerException);
+        Assert.Contains("whole number of 8-pixel patches", error.Message);
+
+        // Every scored sample counts: the average is the mean of the per-sample scores.
+        var scorer = Assert.IsAssignableFrom<ITensorSampleLoss<double>>(model.DefaultLossFunction);
+        var second = Canvas(1, 6, 64, 32);
+        second[0, 0, 0, 0] = 0.9;
+        var secondTarget = Pattern(i => 0.2 * Math.Sin(0.07 * i), 1, 3, 64, 32);
+        double expected = (scorer.Score(model.Predict(aligned), alignedTarget) + scorer.Score(model.Predict(second), secondTarget)) / 2;
+        var scored = learner.Evaluate(new InMemoryDataset<double, Tensor<double>, Tensor<double>>(
+            new[] { aligned, second }, new[] { alignedTarget, secondTarget }));
+        Assert.Equal(expected, scored.Loss, 12);
+    }
+
+    [Fact]
+    public void DifficultyEstimate_IsTheSame_ForTheModelLossGivenExplicitlyOrTakenAsTheDefault()
+    {
+        // The explicit loss used to take the flattened-vector path (every pixel, prompt half included), while the default
+        // loss scored only the masked patches, so the same loss gave two difficulties.
+        using var model = new SegGPT<double>(Architecture(64, 32), options: Small());
+        var input = Canvas(1, 6, 64, 32);
+        var target = Pattern(i => 0.3 * Math.Cos(0.05 * i), 1, 3, 64, 32);
+        double byDefault = new LossBasedDifficultyEstimator<double, Tensor<double>, Tensor<double>>(normalize: false)
+            .EstimateDifficulty(input, target, model);
+        double explicitly = new LossBasedDifficultyEstimator<double, Tensor<double>, Tensor<double>>(model.DefaultLossFunction, normalize: false)
+            .EstimateDifficulty(input, target, model);
+        Assert.Equal(byDefault, explicitly);
+        var scorer = Assert.IsAssignableFrom<ITensorSampleLoss<double>>(model.DefaultLossFunction);
+        Assert.Equal(scorer.Score(model.Predict(input), target), byDefault);
+    }
+
+    [Fact]
+    public void Options_AreCopied_SoTheCallersLaterChangesDoNotReachTheModel()
+    {
+        var options = Small();
+        using var model = new SegGPT<double>(Architecture(40, 24), options: options);
+        using var reference = new SegGPT<double>(Architecture(40, 24), options: Small());
+        // A 16-pixel patch would round the 40x24 canvas to 64x32 instead of the network's 48x24.
+        options.PatchSize = 16;
+        options.Seed = 99;
+        var canvas = Canvas(1, 6, 40, 24);
+        Assert.Equal(reference.Predict(canvas).ToArray(), model.Predict(canvas).ToArray());
     }
 
     [Fact]
