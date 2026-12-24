@@ -2847,6 +2847,12 @@ public sealed class ModelStateRegistry<T>
                         byName.TryGetValue(propertyName, out var target);
                         var value = ReadOption(r, target?.PropertyType);
                         if (ReferenceEquals(value, LeftOut)) notRestored.Add(propertyName);
+                        else if (value is null && options is not null && target is not null && IsMarkedNotSaved(target))
+                        {
+                            // The setting was empty when the model was saved. It is not the file's to decide, so a value
+                            // the loading model has stays, and is reported like any other setting left out.
+                            if (target.GetValue(options) is not null) notRestored.Add(propertyName);
+                        }
                         else if (options is not null && target is not null) assignments.Add((target, value));
                     }
 
@@ -2945,8 +2951,11 @@ public sealed class ModelStateRegistry<T>
             && (IsCarriedScalar(element) || IsCarriedArray(element));
 
     private static bool MaySave(System.Reflection.PropertyInfo property)
-        => !Attribute.IsDefined(property, typeof(NotSavedWithModelAttribute))
+        => !IsMarkedNotSaved(property)
             && (IsCarriedScalar(property.PropertyType) || IsCarriedArray(property.PropertyType));
+
+    private static bool IsMarkedNotSaved(System.Reflection.PropertyInfo property)
+        => Attribute.IsDefined(property, typeof(NotSavedWithModelAttribute));
 
     private static bool SameOption(object? a, object? b)
         => a is Array first && b is Array second
