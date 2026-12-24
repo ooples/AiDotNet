@@ -39,8 +39,9 @@ public class APNet2PaperTests
 
         public void CheckPeriodOnlyLoss(Tensor<double> real, Tensor<double> generated)
         {
-            Assert.True(double.IsFinite(DiscriminatorLoss(real, generated)[0]));
-            Assert.True(double.IsFinite(AdversarialTerms(generated, real)[0]));
+            // double.IsFinite does not exist on net471.
+            Assert.InRange(DiscriminatorLoss(real, generated)[0], double.MinValue, double.MaxValue);
+            Assert.InRange(AdversarialTerms(generated, real)[0], double.MinValue, double.MaxValue);
         }
 
         public Tensor<double> AntiWrapping(Tensor<double> difference) => PhaseError(difference);

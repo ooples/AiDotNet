@@ -1479,11 +1479,22 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         }
     }
 
+    // The built model could not repeat the loader's transform on new rows, so its predictions would be wrong.
+    private void RefuseTransformedDataLoader()
+    {
+        if (_dataLoader is not Data.Loaders.TransformedDataLoader<T>) return;
+        throw new NotSupportedException(
+            "BuildAsync does not support a TransformedDataLoader, because the built model would not apply its transform to " +
+            $"new rows. Pass the loader it wraps to {nameof(ConfigureDataLoader)} and configure the preparation with " +
+            $"{nameof(ConfigurePreprocessing)}: that applies to the training rows and to every new row in Predict.");
+    }
+
     private async Task<AiModelResult<T, TInput, TOutput>> BuildCoreAsync(CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
         if (_dataLoader is not IStreamingDataLoader<T, TInput, TOutput>)
             ThrowIfStreamingTrainingConfigured("BuildAsync without a streaming data loader");
+        RefuseTransformedDataLoader();
         ResetTrainingReport();
         ResetPerBuildRobustnessState();
         ApplyForecastSampling();
@@ -1582,27 +1593,30 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         // DATA LOADER PATH - check if data loader is configured and provides input/output data
         if (_dataLoader is IInputOutputDataLoader<T, TInput, TOutput> inputOutputLoader)
         {
-            // Load data if not already loaded
-            if (!_dataLoader.IsLoaded)
+            result = await BuildOnAllProcessesAsync(async () =>
             {
-                await _dataLoader.LoadAsync(cancellationToken).ConfigureAwait(false);
-            }
+                // Load data if not already loaded
+                if (!_dataLoader.IsLoaded)
+                {
+                    await _dataLoader.LoadAsync(cancellationToken).ConfigureAwait(false);
+                }
 
-            cancellationToken.ThrowIfCancellationRequested();
+                cancellationToken.ThrowIfCancellationRequested();
 
-            // Get features and labels from the typed loader
-            var features = inputOutputLoader.Features;
-            var labels = inputOutputLoader.Labels;
+                // Get features and labels from the typed loader
+                var features = inputOutputLoader.Features;
+                var labels = inputOutputLoader.Labels;
 
-            // Delegate to the internal supervised training method
-            try
-            {
-                result = await BuildSupervisedInternalAsync(features, labels, cancellationToken).ConfigureAwait(false);
-            }
-            finally
-            {
-                ReleaseModelOptimizer();
-            }
+                // Delegate to the internal supervised training method
+                try
+                {
+                    return await BuildSupervisedInternalAsync(features, labels, cancellationToken).ConfigureAwait(false);
+                }
+                finally
+                {
+                    ReleaseModelOptimizer();
+                }
+            }).ConfigureAwait(false);
 
             await RunBenchmarksIfConfiguredAsync(result).ConfigureAwait(false);
             return result;
@@ -1611,23 +1625,26 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         // STREAMING DATA LOADER PATH - check if data loader is a streaming loader
         if (_dataLoader is IStreamingDataLoader<T, TInput, TOutput> streamingLoader)
         {
-            // Load/prepare the streaming loader if not already loaded
-            if (!_dataLoader.IsLoaded)
+            result = await BuildOnAllProcessesAsync(async () =>
             {
-                await _dataLoader.LoadAsync(cancellationToken).ConfigureAwait(false);
-            }
+                // Load/prepare the streaming loader if not already loaded
+                if (!_dataLoader.IsLoaded)
+                {
+                    await _dataLoader.LoadAsync(cancellationToken).ConfigureAwait(false);
+                }
 
-            cancellationToken.ThrowIfCancellationRequested();
+                cancellationToken.ThrowIfCancellationRequested();
 
-            // True streaming training - train on batches without materializing all data
-            try
-            {
-                result = await BuildStreamingSupervisedAsync(streamingLoader, cancellationToken).ConfigureAwait(false);
-            }
-            finally
-            {
-                ReleaseModelOptimizer();
-            }
+                // True streaming training - train on batches without materializing all data
+                try
+                {
+                    return await BuildStreamingSupervisedAsync(streamingLoader, cancellationToken).ConfigureAwait(false);
+                }
+                finally
+                {
+                    ReleaseModelOptimizer();
+                }
+            }, streaming: true).ConfigureAwait(false);
 
             await RunBenchmarksIfConfiguredAsync(result).ConfigureAwait(false);
             return result;
