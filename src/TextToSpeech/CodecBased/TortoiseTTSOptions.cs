@@ -100,6 +100,9 @@ public class TortoiseTTSOptions : CodecTtsOptions
     public int ClvpSpeechLength { get; set; } = 430;
     /// <summary>Token dropout used while training CLVP (15%).</summary>
     public double ClvpTokenDropout { get; set; } = 0.15;
+    /// <summary>The examples a CLVP training step compares with each other when AiModelBuilder drives the training: 32, this
+    /// library's choice, since the release does not state its own. At least two.</summary>
+    public int ClvpBatchSize { get; set; } = 32;
     /// <summary>Diffusion model width (1,024).</summary>
     public int DiffusionDim { get; set; } = 1024;
     /// <summary>Alternating attention/convolution diffusion layers (10).</summary>

@@ -117,16 +117,18 @@ public partial class RelativePositionTransformerBlock<T> : LayerBase<T>
         _positional = positional;
 
         IActivationFunction<T> identity = new IdentityActivation<T>();
-        _query = new DenseLayer<T>(hidden, identity);
-        _key = new DenseLayer<T>(hidden, identity);
-        _value = new DenseLayer<T>(hidden, identity);
-        _output = new DenseLayer<T>(hidden, identity);
+        _query = new DenseLayer<T>(hidden, identity, new AiDotNet.Initialization.XavierTorchBiasInitializationStrategy<T>());
+        _key = new DenseLayer<T>(hidden, identity, new AiDotNet.Initialization.XavierTorchBiasInitializationStrategy<T>());
+        _value = new DenseLayer<T>(hidden, identity, new AiDotNet.Initialization.XavierTorchBiasInitializationStrategy<T>());
+        _output = new DenseLayer<T>(hidden, identity, new AiDotNet.Initialization.TorchDefaultInitializationStrategy<T>());
         if (normalizationEpsilon <= 0 || double.IsNaN(normalizationEpsilon) || double.IsInfinity(normalizationEpsilon))
             throw new ArgumentOutOfRangeException(nameof(normalizationEpsilon));
         _normalizationEpsilon = normalizationEpsilon;
         _attentionNorm = new LayerNormalizationLayer<T>(hidden, normalizationEpsilon);
-        _conv1 = new Conv1DLayer<T>(inputChannels: hidden, outputChannels: filter, kernelSize: kernelSize, activation: new ReLUActivation<T>());
-        _conv2 = new Conv1DLayer<T>(inputChannels: filter, outputChannels: hidden, kernelSize: kernelSize);
+        _conv1 = new Conv1DLayer<T>(inputChannels: hidden, outputChannels: filter, kernelSize: kernelSize, activation: new ReLUActivation<T>(),
+            initializationStrategy: new AiDotNet.Initialization.TorchDefaultInitializationStrategy<T>());
+        _conv2 = new Conv1DLayer<T>(inputChannels: filter, outputChannels: hidden, kernelSize: kernelSize,
+            initializationStrategy: new AiDotNet.Initialization.TorchDefaultInitializationStrategy<T>());
         _ffnNorm = new LayerNormalizationLayer<T>(hidden, normalizationEpsilon);
         if (dropoutRate > 0) _dropout = new DropoutLayer<T>(dropoutRate);
 

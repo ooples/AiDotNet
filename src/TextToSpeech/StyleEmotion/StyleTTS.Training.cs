@@ -21,7 +21,13 @@ public partial class StyleTTS<T>
     {
         Tensor<T> mel;
         if (sample.Mel is not null) mel = MelsFirst(sample.Mel);
-        else if (sample.Audio is not null) mel = ComputeMel(sample.Audio);
+        else if (sample.Audio is not null)
+        {
+            int pad = _options.WavePadding, length = sample.Audio.Length;
+            var wave = new Tensor<T>(new[] { length + 2 * pad });
+            sample.Audio.ToArray().AsSpan().CopyTo(wave.AsWritableSpan().Slice(pad, length));
+            mel = ComputeMel(wave);
+        }
         else throw new ArgumentException($"{GetType().Name} trains on a mel spectrogram or the recording.", nameof(sample));
         int frames = mel.Shape[1] / 2 * 2;
         return frames == mel.Shape[1] ? mel : Engine.TensorSlice(mel, new[] { 0, 0 }, new[] { _options.MelChannels, frames });

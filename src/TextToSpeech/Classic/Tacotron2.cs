@@ -174,7 +174,10 @@ public partial class Tacotron2<T> : TtsModelBase<T>, IAcousticModel<T>, ITrainin
             throw new ArgumentException("The encoder width is split over two LSTM directions; it must be even.");
         int mel = o.MelChannels, group = mel * o.OutputsPerStep;
         IActivationFunction<T> identity = new IdentityActivation<T>();
-        _embedding = new EmbeddingLayer<T>(o.VocabSize, o.EmbeddingDim);
+        _embedding = new EmbeddingLayer<T>(o.VocabSize, o.EmbeddingDim)
+        {
+            TableStart = new AiDotNet.Initialization.GlorotUniformInitializationStrategy<T>(),       // ±√(6 / (symbols + width))
+        };
         _encoderConvolutions = new ConvBatchNormStackLayer<T>(o.EmbeddingDim, Enumerable.Repeat(o.EmbeddingDim, o.NumEncoderLayers).ToArray(),
             5, useTanh: false, linearLast: false, dropoutRate: o.ConvolutionDropout);
         _encoderLstm = new BidirectionalRecurrentLayer<T>(o.EmbeddingDim, o.EncoderDim / 2, RecurrentCellType.Lstm);
@@ -184,12 +187,14 @@ public partial class Tacotron2<T> : TtsModelBase<T>, IAcousticModel<T>, ITrainin
         _attention = new LocationSensitiveAttentionLayer<T>(o.AttentionRnnDim, o.EncoderDim, o.AttentionDimension,
             o.AttentionLocationChannels, o.AttentionKernelSize);
         _decoderRnn = new LSTMCellLayer<T>(o.AttentionRnnDim + o.EncoderDim, o.DecoderRnnDim);
-        _melProjection = new DenseLayer<T>(group, identity);
-        _stopProjection = new DenseLayer<T>(1, identity);
+        _melProjection = new DenseLayer<T>(group, identity, Xavier());
+        _stopProjection = new DenseLayer<T>(1, identity, Xavier());                        // the sigmoid's gain is 1
         _melProjection.ResolveShapesOnly(new[] { o.DecoderRnnDim + o.EncoderDim });
         _stopProjection.ResolveShapesOnly(new[] { o.DecoderRnnDim + o.EncoderDim });
         var postnet = Enumerable.Repeat(o.PostnetDim, Math.Max(0, o.PostnetLayers - 1)).Append(mel).ToArray();
         _postnet = new ConvBatchNormStackLayer<T>(mel, postnet, 5, useTanh: true, linearLast: true, dropoutRate: o.ConvolutionDropout);
+
+        StartAsTheReference();
 
         AddEncoderDecoderLayers(new List<ILayer<T>> { _embedding, _encoderConvolutions, _encoderLstm }, Array.Empty<ILayer<T>>());
         ComponentLayers.AddRange(new LayerBase<T>[]
@@ -199,6 +204,32 @@ public partial class Tacotron2<T> : TtsModelBase<T>, IAcousticModel<T>, ITrainin
     }
 
     private bool HasPaperLayers => _attention is not null;
+
+    private static AiDotNet.Initialization.InitializationStrategyBase<T> Xavier(double gain = 1.0)
+        => new AiDotNet.Initialization.XavierTorchBiasInitializationStrategy<T>(gain);
+
+    // NVIDIA's LinearNorm and ConvNorm: Xavier uniform times the gain of the activation that follows; PyTorch's LSTMs.
+    private void StartAsTheReference()
+    {
+        const double tanh = 5.0 / 3.0;
+        void Convolutions(LayerBase<T>? stack, double gain, double last)
+        {
+            var layers = stack?.GetSubLayers().OfType<Conv1DLayer<T>>().ToArray() ?? Array.Empty<Conv1DLayer<T>>();
+            for (int i = 0; i < layers.Length; i++) TorchStart<T>.Redraw(layers[i], Xavier(i == layers.Length - 1 ? last : gain));
+        }
+
+        double relu = Math.Sqrt(2.0);
+        Convolutions(_encoderConvolutions, relu, relu);
+        Convolutions(_postnet, tanh, 1.0);
+        if (_prenet1 is not null) TorchStart<T>.Redraw(_prenet1, Xavier());
+        if (_prenet2 is not null) TorchStart<T>.Redraw(_prenet2, Xavier());
+        var attention = _attention?.GetSubLayers().OfType<BiasFreeLinearLayer<T>>().ToArray() ?? Array.Empty<BiasFreeLinearLayer<T>>();
+        for (int i = 0; i < attention.Length; i++)                                       // query, memory, location, energy
+            TorchStart<T>.Redraw(attention[i], Xavier(i == attention.Length - 1 ? 1.0 : tanh));
+        if (_encoderLstm is not null) TorchStart<T>.Recurrent(_encoderLstm);
+        if (_attentionRnn is not null) TorchStart<T>.Recurrent(_attentionRnn);
+        if (_decoderRnn is not null) TorchStart<T>.Recurrent(_decoderRnn);
+    }
 
     private Tensor<T> Tokens(Tensor<T> characters)
         => characters.Rank == 2 && characters.Shape[0] == 1 ? Engine.Reshape(characters, new[] { characters.Shape[1] }) : characters;

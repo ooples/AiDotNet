@@ -134,7 +134,7 @@ public partial class VarianceAdaptorLayer<T> : LayerBase<T>, IShapeContract
         {
             _pitchPredictor = new VariancePredictorLayer<T>(hiddenSize, filterSize, PitchWaveletTransform.ScaleCount, kernelSize, dropoutRate);
             _pitchStatistics = new DenseLayer<T>(2, new IdentityActivation<T>() as IActivationFunction<T>);
-            _pitchEmbedding = new EmbeddingLayer<T>(pitchBins, hiddenSize);
+            _pitchEmbedding = AiDotNet.TextToSpeech.TorchStart<T>.Embedding(pitchBins, hiddenSize, 1.0 / Math.Sqrt(hiddenSize));
             RegisterSubLayer(_pitchPredictor);
             RegisterSubLayer(_pitchStatistics);
             RegisterSubLayer(_pitchEmbedding);
@@ -142,7 +142,7 @@ public partial class VarianceAdaptorLayer<T> : LayerBase<T>, IShapeContract
         if (useEnergy)
         {
             _energyPredictor = new VariancePredictorLayer<T>(hiddenSize, filterSize, 1, kernelSize, dropoutRate);
-            _energyEmbedding = new EmbeddingLayer<T>(energyBins, hiddenSize);
+            _energyEmbedding = AiDotNet.TextToSpeech.TorchStart<T>.Embedding(energyBins, hiddenSize, 1.0 / Math.Sqrt(hiddenSize));
             RegisterSubLayer(_energyPredictor);
             RegisterSubLayer(_energyEmbedding);
         }

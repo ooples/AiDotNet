@@ -69,6 +69,50 @@ internal sealed class TwoWayTransformer<T>
         foreach (var (layer, inputs, outputs) in _linears) InitializeLinear(_engine, layer, inputs, outputs, random);
     }
 
+    /// <summary>Fixes every projection's sizes and gives it PyTorch's default initialization, drawn when its weights are
+    /// first used.</summary>
+    internal void DeferInitialization()
+    {
+        foreach (var (layer, inputs, _) in _linears)
+        {
+            layer.InitializationStrategy = new TorchDefaultInitializationStrategy<T>();
+            LayerBase<T>.RunShapeInference(() => layer.Forward(new Tensor<T>(new[] { 1, inputs })));
+        }
+    }
+
+    /// <summary>Loads a state dict with the names of SAM's <c>TwoWayTransformer</c>.</summary>
+    internal void Load(ModelLoading.TorchTensorSource source)
+    {
+        var sizes = _linears.ToDictionary(entry => entry.Layer, entry => (entry.Inputs, entry.Outputs));
+        void Projection(DenseLayer<T> layer, string name) => AiDotNet.TextToSpeech.CodecBased.TorchParameters.Linear(
+            _engine, layer, sizes[layer].Inputs, sizes[layer].Outputs, source, name + ".weight", name + ".bias");
+        void Norm(LayerNormalizationLayer<T> layer, string name) => AiDotNet.TextToSpeech.CodecBased.TorchParameters.LayerNorm(
+            _engine, layer, source, name + ".weight", name + ".bias");
+        void Projections(Attention attention, string name)
+        {
+            Projection(attention.Query, name + ".q_proj");
+            Projection(attention.Key, name + ".k_proj");
+            Projection(attention.Value, name + ".v_proj");
+            Projection(attention.Output, name + ".out_proj");
+        }
+        for (int i = 0; i < Blocks.Count; i++)
+        {
+            var block = Blocks[i];
+            string name = $"layers.{i}.";
+            Projections(block.SelfAttention, name + "self_attn");
+            Norm(block.Norm1, name + "norm1");
+            Projections(block.TokenToImage, name + "cross_attn_token_to_image");
+            Norm(block.Norm2, name + "norm2");
+            Projection(block.Mlp1, name + "mlp.lin1");
+            Projection(block.Mlp2, name + "mlp.lin2");
+            Norm(block.Norm3, name + "norm3");
+            Norm(block.Norm4, name + "norm4");
+            Projections(block.ImageToToken, name + "cross_attn_image_to_token");
+        }
+        Projections(FinalAttention, "final_attn_token_to_image");
+        Norm(FinalNorm, "norm_final_attn");
+    }
+
     /// <summary>PyTorch's default <c>nn.Linear</c> initialization of <paramref name="layer"/>, materializing it.</summary>
     internal static void InitializeLinear(IEngine engine, DenseLayer<T> layer, int inputs, int outputs, Random random)
     {

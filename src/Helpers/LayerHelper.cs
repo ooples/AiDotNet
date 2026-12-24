@@ -29764,7 +29764,7 @@ public static partial class LayerHelper<T>
         double dropoutRate = 0.1,
         int maxSequenceLength = 1000)
     {
-        yield return new EmbeddingLayer<T>(vocabSize, encoderDim);
+        yield return AiDotNet.TextToSpeech.TorchStart<T>.Embedding(vocabSize, encoderDim);
         yield return new PositionalEncodingLayer<T>(maxSequenceLength, encoderDim);
         for (int i = 0; i < numLayers; i++)
             yield return new FeedForwardTransformerBlock<T>(encoderDim, numHeads, filterSize, firstKernelSize, secondKernelSize, dropoutRate);

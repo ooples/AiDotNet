@@ -12,6 +12,17 @@ public sealed class MgieJointMapperTests
 {
     public MgieJointMapperTests() => TestModuleInitializer.EnsureInitialized();
 
+    [Theory]
+    [InlineData("ImageMean")]
+    [InlineData("ImageStd")]
+    public void MissingNormalizationNamesTheInvalidOption(string name)
+    {
+        var options = new MGIEOptions<float>();
+        typeof(MGIEOptions<float>).GetProperty(name)?.SetValue(options, null);
+        Assert.Throws<ArgumentException>(name, () => new MGIEOptions<float>(options));
+        Assert.Throws<ArgumentException>(name, () => new MGIE<float>(options: options));
+    }
+
     [Fact]
     public void Mapper_UsesRealMemoryAndQueries_WithNonzeroGradientsAndFixedOutputTokens()
     {
@@ -190,23 +201,21 @@ public sealed class MgieJointMapperTests
     }
 
     [Fact]
-    public void OptionsAreOwned_AndMapperGeometryIsValidatedBeforeConstruction()
+    public void GetOptions_ReturnsTheObjectInUse_AndMapperGeometryIsValidatedBeforeConstruction()
     {
         var options = MgieConditioningContractTests.CreateOptions();
         options.EditNumHeads = 3;
         var invalid = Assert.Throws<ArgumentOutOfRangeException>(() => new MGIE<float>(options: options));
-        Assert.Equal(nameof(MGIEOptions.EditNumHeads), invalid.ParamName);
+        Assert.Equal(nameof(MGIEOptions<float>.EditNumHeads), invalid.ParamName);
         options = MgieConditioningContractTests.CreateOptions();
         using var unet = new MgieConditioningContractTests.RecordingUnet();
         using var vae = MgieConditioningContractTests.CreateVae();
         using var model = new MGIE<float>(options: options, unet: unet, vae: vae, seed: 397525);
-        options.ImageMean[0] = 999;
-        options.EditQueryCount = 1;
-        var first = Assert.IsType<MGIEOptions>(model.GetOptions());
-        Assert.NotEqual(999, first.ImageMean[0]);
-        Assert.Equal(3, first.EditQueryCount);
-        first.ImageMean[0] = 555;
-        Assert.NotEqual(555, Assert.IsType<MGIEOptions>(model.GetOptions()).ImageMean[0]);
+        Assert.Same(options, model.GetOptions());
+
+        var copy = new MGIEOptions<float>(options);
+        copy.ImageMean[0] = 555;
+        Assert.NotEqual(555, options.ImageMean[0]);
     }
 
     internal static TValue Field<TValue>(object owner, string name)

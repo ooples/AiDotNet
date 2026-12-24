@@ -85,6 +85,14 @@ public static class LayerCloning
 
         var clone = Reconstruct(source, constructionSeed);
 
+        // These reference initializers are configured after construction, before the
+        // first forward. Copy them even when no parameter tensors are being installed.
+        if (source is EmbeddingLayer<T> embedding && clone is EmbeddingLayer<T> newEmbedding)
+            newEmbedding.TableStart = embedding.TableStart;
+        if (source is LearnedPositionalEmbeddingLayer<T> positions && clone is LearnedPositionalEmbeddingLayer<T> newPositions)
+            newPositions.PositionTable.TableStart = positions.PositionTable.TableStart;
+        CopyRecurrentStarts(source, clone);
+
         // Post-construction configuration that changes the parameter layout must be on the clone before the
         // tensors are installed, or the clone is one weight short of the original.
         if (source is AiDotNet.NeuralNetworks.Attention.IAttentionSinkFreeGatedLayer gatedSource
@@ -127,6 +135,26 @@ public static class LayerCloning
         return clone;
     }
 
+    // Bidirectional layers configure both direction cells after construction. Pair registered
+    // children in the same order as CopyChildren before any lazy cell can initialize its weights.
+    private static void CopyRecurrentStarts<T>(LayerBase<T> source, LayerBase<T> clone)
+    {
+        if (source is GRULayer<T> gru && clone is GRULayer<T> newGru)
+            newGru.CellStart = gru.CellStart;
+        if (source is LSTMLayer<T> lstm && clone is LSTMLayer<T> newLstm)
+            newLstm.CellStart = lstm.CellStart;
+
+        var children = source.GetSubLayers();
+        if (children is null || children.Count == 0) return;
+        var copies = clone.GetSubLayers();
+        if (copies is null || children.Count != copies.Count) return;
+        for (int i = 0; i < children.Count; i++)
+        {
+            if (children[i] is LayerBase<T> child && copies[i] is LayerBase<T> copy)
+                CopyRecurrentStarts(child, copy);
+        }
+    }
+
     private static void CopyHostedCausalMasks<T>(LayerBase<T> source, ILayer<T> clone)
     {
         // A rebuilt attention layer has only its constructor's settings: the causal mask, the positional encoding and
@@ -151,6 +179,7 @@ public static class LayerCloning
         if (source is MultiHeadAttentionLayer<T> sourceAttention && clone is MultiHeadAttentionLayer<T> cloneAttention)
         {
             cloneAttention.UseCausalMask = sourceAttention.UseCausalMask;
+            cloneAttention.StartsAsFairseq = sourceAttention.StartsAsFairseq;
             sourceAttention.CopyPositionalEncodingTo(cloneAttention);
         }
     }

@@ -946,11 +946,27 @@ public partial class MultiHeadAttentionLayer<T> : LayerBase<T>, IAuxiliaryLossLa
         return _isInitialized;
     }
 
+    /// <summary>Whether the projections start as fairseq's attention does: Xavier uniform, the query, key and value
+    /// projections drawn as one matrix three times as tall. Models whose reference trains from it set this.</summary>
+    [Scratch]
+    internal bool StartsAsFairseq { get; set; }
+
     /// <summary>
     /// Initializes the weights and biases of the layer.
     /// </summary>
     private void InitializeParameters()
     {
+        if (StartsAsFairseq)
+        {
+            var xavier = new AiDotNet.Initialization.GlorotUniformInitializationStrategy<T>(
+                RandomSeed is int seed ? RandomHelper.CreateSeededRandom(seed) : null);
+            foreach (var projection in new[] { _queryWeights, _keyWeights, _valueWeights })
+                xavier.InitializeWeights(projection, projection.Shape[0], 3 * projection.Shape[1]);
+            xavier.InitializeWeights(_outputWeights, _outputWeights.Shape[0], _outputWeights.Shape[1]);
+            _outputBias.Fill(NumOps.Zero);
+            return;
+        }
+
         // As torch.nn.MultiheadAttention: Xavier uniform over query, key and value as the one [3 * width, width] matrix
         // torch stores, and nn.Linear's default, uniform within 1 / sqrt(width), for the output projection.
         // FillTensorRandomScaled draws within half its scale.
