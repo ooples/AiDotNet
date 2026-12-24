@@ -504,7 +504,10 @@ internal sealed partial class BigGanGeneratorBody<T> : LayerBase<T>, IShapeContr
             : _classEmbedding.Forward(Engine.TensorNarrow(rows, 1, _latentSize, _numClasses));
         Tensor<T> Noise(int piece) => Engine.TensorNarrow(rows, 1, piece * _chunk, _chunk);
 
-        var maps = Engine.Reshape(_projection.Forward(Noise(0)), new[] { batch, -1, _imageHeight >> _stages, _imageWidth >> _stages });
+        var projected = _projection.Forward(Noise(0));
+        int height = _imageHeight >> _stages;
+        int width = _imageWidth >> _stages;
+        var maps = Engine.Reshape(projected, new[] { batch, projected.Shape[1] / (height * width), height, width });
         for (int stage = 0; stage < _stages; stage++)
         {
             var condition = _hierarchicalLatent ? Engine.TensorConcatenate(new[] { embedding, Noise(stage + 1) }, 1) : embedding;

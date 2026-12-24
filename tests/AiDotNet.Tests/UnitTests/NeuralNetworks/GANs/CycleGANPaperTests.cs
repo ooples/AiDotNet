@@ -50,7 +50,7 @@ public class CycleGANPaperTests
             Assert.Equal(step.GetProperty("lossD").GetDouble(), discriminatorLoss, 7);
             Assert.Equal(step.GetProperty("cycle").GetDouble(), cycle, 8);
             foreach (var (name, network) in networks)
-                AssertClose(Values(step.GetProperty("after").GetProperty(name)), network.GetParameters().ToArray(), name + " weights");
+                AssertClose(Values(step.GetProperty("after").GetProperty(name)), TrainableWeights(network), name + " weights");
         }
 
         var image = Images(reference.GetProperty("image"), 1, options.InputChannels, options);

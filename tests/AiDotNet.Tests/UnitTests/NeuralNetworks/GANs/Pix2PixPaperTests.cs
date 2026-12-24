@@ -80,8 +80,8 @@ public class Pix2PixPaperTests
             Assert.Equal(step.GetProperty("lossD").GetDouble(), discriminatorLoss, 8);
             Assert.Equal(step.GetProperty("lossG").GetDouble(), generatorLoss, 7);
             Assert.Equal(step.GetProperty("l1").GetDouble(), l1, 8);
-            AssertClose(Values(step.GetProperty("after").GetProperty("D")), model.Discriminator.GetParameters().ToArray(), "discriminator weights");
-            AssertClose(Values(step.GetProperty("after").GetProperty("G")), model.Generator.GetParameters().ToArray(), "generator weights");
+            AssertClose(Values(step.GetProperty("after").GetProperty("D")), TrainableWeights(model.Discriminator), "discriminator weights");
+            AssertClose(Values(step.GetProperty("after").GetProperty("G")), TrainableWeights(model.Generator), "generator weights");
         }
 
         var image = Images(reference.GetProperty("image"), 1, options.InputChannels, options);
@@ -106,8 +106,10 @@ public class Pix2PixPaperTests
         Assert.Equal(100.0, options.L1Lambda);
         var model = new Pix2Pix<float>(options);
         // The parameter counts networks.py prints for unet_256 and the 70x70 PatchGAN on RGB pairs.
-        Assert.Equal(54_413_955, model.Generator.Architecture.Layers.Sum(layer => layer.ParameterCount));
-        Assert.Equal(2_768_705, model.Discriminator.Architecture.Layers.Sum(layer => layer.ParameterCount));
+        model.Generator.MaterializeParameters();
+        model.Discriminator.MaterializeParameters();
+        Assert.Equal(54_413_955L, model.Generator.TrainableParameterCount);
+        Assert.Equal(2_768_705L, model.Discriminator.TrainableParameterCount);
     }
 
     [Fact(Timeout = 120000)]
@@ -119,6 +121,7 @@ public class Pix2PixPaperTests
         options.ImageHeight = options.ImageWidth = 64;
         var model = new Pix2Pix<double>(options);
         var image = Random(3, 1, 3, 64, 64);
+        model.Generator.SetTrainingMode(false);
         var statistics = model.Generator.GetParameters().ToArray();
         Assert.NotEqual(model.Predict(image).ToArray(), model.Predict(image).ToArray());
         Assert.False(model.Generator.IsTrainingMode);
@@ -207,8 +210,9 @@ public class Pix2PixPaperTests
         string path = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N") + ".aidn");
         try
         {
-            result.SaveModel(path);
-            var loaded = new AiModelBuilder<double, Tensor<double>, Tensor<double>>().LoadModel(path);
+            var builder = new AiModelBuilder<double, Tensor<double>, Tensor<double>>();
+            builder.SaveModel(result, path);
+            var loaded = builder.LoadModel(path);
             Assert.Equal(expected, loaded.Predict(image).ToArray());
         }
         finally
@@ -221,6 +225,7 @@ public class Pix2PixPaperTests
     public void PredictWithGradients_UsesBatchStatisticsWithoutUpdatingThem()
     {
         var model = new Pix2Pix<double>(Small());
+        model.Generator.SetTrainingMode(false);
         var norms = model.Generator.Layers[0].GetSubLayers().OfType<BatchNormalizationLayer<double>>().ToArray();
         Assert.NotEmpty(norms);
         double[] Statistics() => norms.SelectMany(n => n.GetRunningMean().ToArray().Concat(n.GetRunningVariance().ToArray())).ToArray();

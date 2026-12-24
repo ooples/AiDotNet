@@ -105,12 +105,22 @@ internal static class ImageTranslationReference
         return new Tensor<double>(shape, new Vector<double>(Enumerable.Range(0, shape.Aggregate(1, (a, b) => a * b)).Select(_ => random.NextDouble() * 2 - 1).ToArray()));
     }
 
+    // The authors' fixtures include optimizer parameters only. Running statistics are saved separately.
+    internal static double[] TrainableWeights(NeuralNetworkBase<double> network)
+        => network.CollectTrainableParameters().SelectMany(parameter => parameter.ToArray()).ToArray();
+
     internal static void SetWeights(NeuralNetworkBase<double> network, JsonElement weights)
     {
         network.MaterializeParameters();
         var values = Values(weights);
-        Assert.Equal(values.Length, network.GetParameters().Length);
-        network.SetParameters(new Vector<double>(values));
+        var parameters = network.CollectTrainableParameters();
+        Assert.Equal(values.Length, parameters.Sum(p => p.Length));
+        int offset = 0;
+        foreach (var parameter in parameters)
+        {
+            parameter.CopyFromArray(values.AsSpan(offset, parameter.Length).ToArray());
+            offset += parameter.Length;
+        }
     }
 
     internal static void AssertClose(double[] expected, double[] actual, string what, double tolerance = Tolerance)

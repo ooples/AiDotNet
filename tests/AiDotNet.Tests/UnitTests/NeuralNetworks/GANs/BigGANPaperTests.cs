@@ -157,8 +157,10 @@ public class BigGANPaperTests
     {
         await Task.Yield();
         var model = new BigGAN<float>(new BigGANOptions { Initialization = ImageTranslationInitialization.Normal, AverageDecay = 0.0 });
-        Assert.Equal(70_433_988, model.Generator.GetParameterCount());
-        Assert.Equal(87_982_370, model.Discriminator.GetParameterCount());
+        model.Generator.MaterializeParameters();
+        model.Discriminator.MaterializeParameters();
+        Assert.Equal(70_433_988L, model.Generator.TrainableParameterCount);
+        Assert.Equal(87_982_370L, model.Discriminator.TrainableParameterCount);
     }
 
     [Fact(Timeout = 120000)]
