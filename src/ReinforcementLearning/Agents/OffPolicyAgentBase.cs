@@ -37,8 +37,6 @@ public abstract partial class OffPolicyAgentBase<T> : DeepReinforcementLearningA
     [ExternalState]
     private readonly List<IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>> _optimizers = new();
 
-    [ExternalState]
-    private readonly List<ScalarAdam> _scalarOptimizers = new();
     private readonly Dictionary<INeuralNetwork<T>, IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>> _optimizerOf = new();
 
     private long _environmentSteps;
@@ -108,18 +106,12 @@ public abstract partial class OffPolicyAgentBase<T> : DeepReinforcementLearningA
     protected override void RegisterState(AiDotNet.Models.ModelStateRegistry<T> state)
     {
         base.RegisterState(state);
-        if (_offPolicyOptions.SaveReplayBuffer)
-            ReplayBufferPersistence.Declare(state, "OffPolicyAgentBase.replay", () => _replay);
+        ReplayBufferPersistence.Declare(state, "OffPolicyAgentBase.replay", () => _replay,
+            restored => _replay = restored, _offPolicyOptions.Seed, _offPolicyOptions.SaveReplayBuffer);
         for (int i = 0; i < _optimizers.Count; i++)
         {
             var optimizer = _optimizers[i];
             state.DeclareChild($"OffPolicyAgentBase.optimizer{i}", () => optimizer);
-        }
-
-        for (int i = 0; i < _scalarOptimizers.Count; i++)
-        {
-            var optimizer = _scalarOptimizers[i];
-            state.Declare($"OffPolicyAgentBase.scalarOptimizer{i}", () => optimizer.Averages, values => optimizer.Averages = values);
         }
     }
 
@@ -127,14 +119,6 @@ public abstract partial class OffPolicyAgentBase<T> : DeepReinforcementLearningA
     private protected void SaveOptimizerOf(INeuralNetwork<T> network)
     {
         if (_optimizerOf.TryGetValue(network, out var optimizer)) _optimizers.Add(optimizer);
-    }
-
-    /// <summary>An optimizer of one number, such as a temperature, whose running averages are saved with the agent.</summary>
-    private protected ScalarAdam CreateScalarOptimizer(T learningRate)
-    {
-        var optimizer = new ScalarAdam(NumOps.ToDouble(learningRate));
-        _scalarOptimizers.Add(optimizer);
-        return optimizer;
     }
 
     /// <summary>Stores a transition; <paramref name="done"/> means a terminal state was reached.</summary>
@@ -148,15 +132,27 @@ public abstract partial class OffPolicyAgentBase<T> : DeepReinforcementLearningA
     public override void StoreExperience(
         Vector<T> state, Vector<T> action, T reward, Vector<T> nextState, bool terminated, bool truncated)
     {
+        CheckWidth(state, _offPolicyOptions.StateSize, nameof(state));
+        CheckWidth(action, _offPolicyOptions.ActionSize, nameof(action));
+        CheckWidth(nextState, _offPolicyOptions.StateSize, nameof(nextState));
         // Updates need stored experience, so an empty buffer after some means that it was not saved or was replaced.
         if (_updates > 0 && _replay.Count == 0)
             _replayNotice ??= $"{GetType().Name} was trained before, but its replay buffer was empty when this training started: " +
                 "OffPolicyAgentOptions.SaveReplayBuffer was off, or the buffer was replaced. It learned from new experience only.";
-        AddToReplay(new Experience<T, Vector<T>, Vector<T>>(state, action, reward, nextState, terminated)
+        // Environments can reuse their vectors on the very next step. The replay buffer
+        // and Rainbow's unfinished n-step returns must both see the values at this step.
+        AddToReplay(new Experience<T, Vector<T>, Vector<T>>(state.Clone(), action.Clone(), reward, nextState.Clone(), terminated)
         {
             Truncated = truncated && !terminated,
         });
         _environmentSteps++;
+
+        static void CheckWidth(Vector<T> vector, int width, string name)
+        {
+            if (vector is null) throw new ArgumentNullException(name);
+            if (vector.Length != width)
+                throw new ArgumentException($"Expected {width} elements, received {vector.Length}.", name);
+        }
     }
 
     /// <summary>Puts a new one-step transition into the buffer.</summary>
@@ -301,7 +297,20 @@ public abstract partial class OffPolicyAgentBase<T> : DeepReinforcementLearningA
             _priorityBetaFinal = NumOps.ToDouble(priority.FinalBeta);
             _priorityBetaSteps = Positive(priority.BetaAnnealingSteps, nameof(priority.BetaAnnealingSteps));
             _priorityEpsilon = NumOps.ToDouble(priority.PriorityEpsilon);
-            _replay = new PrioritizedReplayBuffer<T>(_replay.Capacity, _offPolicyOptions.Seed, NumOps.ToDouble(priority.Alpha));
+            double alpha = NumOps.ToDouble(priority.Alpha);
+            if (_replay is PrioritizedReplayBuffer<T> current)
+            {
+                current.SetAlpha(alpha);
+            }
+            else
+            {
+                var replacement = new PrioritizedReplayBuffer<T>(_replay.Capacity, _offPolicyOptions.Seed, alpha);
+                if (_replay is IReplayBufferState<T, Vector<T>, Vector<T>> previous)
+                    replacement.Restore(previous.Entries, previous.Cursor, maximum: null);
+                else if (_replay.Count != 0)
+                    throw new InvalidOperationException("Cannot switch a nonempty custom replay buffer to prioritized replay without access to its entries.");
+                _replay = replacement;
+            }
         }
 
         if (options.TargetNetworkConfig is { } target)
@@ -393,4 +402,59 @@ public abstract partial class OffPolicyAgentBase<T> : DeepReinforcementLearningA
 
     private protected static int Positive(int value, string name)
         => value > 0 ? value : throw new ArgumentOutOfRangeException(name, value, $"{name} must be positive.");
+}
+
+/// <summary>A batch drawn from a replay buffer, laid out for the networks.</summary>
+internal sealed class ReplaySample<T>
+{
+    internal ReplaySample(
+        IReadOnlyList<Experience<T, Vector<T>, Vector<T>>> entries, Vector<T>? weights, int stateSize, int actionSize, T gamma)
+    {
+        Entries = entries;
+        Weights = weights;
+        foreach (var entry in entries)
+            if (entry.State.Length != stateSize || entry.NextState.Length != stateSize || entry.Action.Length != actionSize)
+                throw new InvalidOperationException(
+                    $"A stored experience has a state of {entry.State.Length}, a next state of {entry.NextState.Length} and an " +
+                    $"action of {entry.Action.Length} values; {stateSize}, {stateSize} and {actionSize} were expected.");
+
+        States = RLTensorOps.Batch(entries.Select(entry => entry.State), stateSize);
+        Actions = RLTensorOps.Batch(entries.Select(entry => entry.Action), actionSize);
+        NextStates = RLTensorOps.Batch(entries.Select(entry => entry.NextState), stateSize);
+        Rewards = Vector<T>.FromEnumerable(entries.Select(entry => entry.Reward));
+        var powers = RLTensorOps.DiscountPowers(gamma, entries.Max(entry => entry.Steps) + 1).ToArray();
+        T zero = MathHelper.GetNumericOperations<T>().Zero;
+        Discounts = Vector<T>.FromEnumerable(entries.Select(entry => entry.Done ? zero : powers[entry.Steps]));
+    }
+
+    internal IReadOnlyList<Experience<T, Vector<T>, Vector<T>>> Entries { get; }
+
+    internal int Count => Entries.Count;
+
+    internal Tensor<T> States { get; }
+
+    internal Tensor<T> Actions { get; }
+
+    internal Tensor<T> NextStates { get; }
+
+    internal Vector<T> Rewards { get; }
+
+    /// <summary>What the value of the next state is multiplied by: gamma^n, or 0 after a terminal transition.</summary>
+    internal Vector<T> Discounts { get; }
+
+    /// <summary>The importance weights of a prioritized batch, or null.</summary>
+    internal Vector<T>? Weights { get; }
+
+    /// <summary>The new priority of every entry before the constant is added; set by the agent when it can.</summary>
+    internal List<double>? Priorities { get; set; }
+
+    /// <summary>The index of the taken action, for one-hot actions.</summary>
+    internal IReadOnlyList<int> TakenActions => Entries.Select(entry => RLTensorOps.ArgMax(entry.Action)).ToList();
+
+    /// <summary>The bootstrapped targets r + discount * <paramref name="nextValues"/>.</summary>
+    internal Vector<T> Targets(Vector<T> nextValues)
+    {
+        var engine = AiDotNetEngine.Current;
+        return engine.Add(Rewards, engine.Multiply(Discounts, nextValues));
+    }
 }

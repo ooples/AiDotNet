@@ -54,7 +54,7 @@ internal static class ModelFamilyTestGcGate
         // registration behind too). Reset the registry here — in the between-tests hook EVERY
         // model-family base already calls — after every test. This is the
         // generic cross-test fix for all foundation-scale streaming models (Phi3Vision, SmolVLM,
-        // GrokVision, …) across every shard, replacing per-model opt-ins. It is unconditional so a
+        // …) across every shard, replacing per-model opt-ins. It is unconditional so a
         // broken registry state cannot make the readable-report pre-check fail closed.
         lock (LohCompaction)
         {
@@ -93,7 +93,7 @@ internal static class ModelFamilyTestGcGate
 /// Tests mathematical invariants: training loss decrease, gradient flow,
 /// parameter sensitivity, output stability, and architecture consistency.
 /// </summary>
-public abstract class NeuralNetworkModelTestBase<T> : IAsyncLifetime
+public abstract partial class NeuralNetworkModelTestBase<T> : IAsyncLifetime
 {
     /// <summary>
     /// Describes the public target domain accepted by a model family. This belongs on the shared
@@ -2873,6 +2873,9 @@ public abstract class NeuralNetworkModelTestBase<T> : IAsyncLifetime
         for (int i = 0; i < iterations; i++)
             TrainOn(network, trainInput, trainTarget);
 
+        // Before any other input runs through the network and replaces what its layers cached.
+        AssertSavedNetworkHasNoTrainingExample(network, trainInput, trainTarget);
+
         // Force eval mode before capturing the trained baseline so layers
         // like Dropout / GaussianNoise / BatchNorm-with-running-stats
         // produce deterministic outputs. Without this, the post-clone
@@ -5519,7 +5522,7 @@ public abstract class NeuralNetworkModelTestBase<T> : IAsyncLifetime
 
         // Forward-cost gate: a single forward this slow means ComputeGradients (one backward,
         // ~2-3x a forward) plus even a 2-sample finite difference cannot fit the 120 s xUnit
-        // budget — huge VLM / segmentation models (GrokVision) at their fixture scale. Skip
+        // budget — huge VLM / segmentation models at their fixture scale. Skip
         // cleanly rather than time out; such models need a smaller CI fixture to be gradcheckable.
         if (forwardSeconds > 10.0) return;
 
@@ -5675,7 +5678,7 @@ public abstract class NeuralNetworkModelTestBase<T> : IAsyncLifetime
 
         // Cost cap: each sampled parameter costs two forward passes. Large vision / segmentation /
         // VLM models have multi-second forwards, so a fixed sweep blows the 120 s xUnit budget
-        // (InternImage, GrokVision timed out — not a correctness failure). Scale the sample count
+        // (InternImage timed out — not a correctness failure). Scale the sample count
         // to a finite-difference wall-clock budget so the check stays a bounded smoke test; a
         // hard elapsed break below is the backstop when even the reduced sweep runs long.
         const double GradCheckBudgetSeconds = 60.0;
@@ -8178,15 +8181,17 @@ public abstract class NeuralNetworkModelTestBase<T> : IAsyncLifetime
         Tensor<T> input;
         Tensor<T> target;
         string controlGroup;
+        bool hasReplaceableDefaults;
         using (var shapeProbe = CreateNetwork())
         {
             input = CreateRandomTensor(EffectiveInputShape, rng);
             target = CreateLossCompatibleTarget(shapeProbe, ShapeCheckedOutputShape, rng);
             controlGroup = OptionSensitivityFixtureSetup.ResolveEffectiveControlGroup(shapeProbe, option, steps);
+            hasReplaceableDefaults = OptionSensitivityFixtureSetup.UseConstructorDefaults(shapeProbe);
         }
 
-        OptionSensitivityProbe<INeuralNetworkModel<T>> BuildProbe(string probeOption, string group) => new(
-            () => CreateOptionSensitivityNetwork(probeOption),
+        OptionSensitivityProbe<INeuralNetworkModel<T>> BuildProbe(string probeOption, string group, bool constructorDefaults = false) => new(
+            () => CreateOptionSensitivityNetwork(probeOption, constructorDefaults),
             network => OptionSensitivityFixtureSetup.Observe(network, input, probeOption, ObserveNetwork),
             network =>
             {
@@ -8310,14 +8315,19 @@ public abstract class NeuralNetworkModelTestBase<T> : IAsyncLifetime
 
         var probe = BuildProbe(option, controlGroup);
         var controlProbe = controlGroup.Length == 0 ? BuildProbe(string.Empty, string.Empty) : null;
-        OptionSensitivityHarness.AssertChangesObservableBehaviour(GetType(), option, probe, controlProbe);
+        var defaultsProbe = hasReplaceableDefaults ? BuildProbe(option, controlGroup, constructorDefaults: true) : null;
+        var defaultsControlProbe = hasReplaceableDefaults && controlGroup.Length == 0
+            ? BuildProbe(string.Empty, string.Empty, constructorDefaults: true) : null;
+        OptionSensitivityHarness.AssertChangesObservableBehaviour(GetType(), option, probe, controlProbe,
+            defaultsProbe, defaultsControlProbe);
     }
 
-    private INeuralNetworkModel<T> CreateOptionSensitivityNetwork(string option)
+    private INeuralNetworkModel<T> CreateOptionSensitivityNetwork(string option, bool constructorDefaults)
     {
         var network = CreateNetwork();
         OptionSensitivityFixtureSetup.PrepareConstruction(network, option);
         OptionSensitivityFixtureSetup.UseConfiguredOptimizer(network, option);
+        if (constructorDefaults) OptionSensitivityFixtureSetup.UseConstructorDefaults(network);
         return network;
     }
 

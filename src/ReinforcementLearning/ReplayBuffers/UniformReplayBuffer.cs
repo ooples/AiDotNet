@@ -41,6 +41,8 @@ public class UniformReplayBuffer<T, TState, TAction> : IReplayBuffer<T, TState, 
     /// <inheritdoc/>
     public int Count => _buffer.Count;
 
+    internal bool SampleWithReplacement => _sampleWithReplacement;
+
     /// <summary>
     /// Initializes a new instance with default settings.
     /// </summary>

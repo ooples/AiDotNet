@@ -9,7 +9,8 @@ namespace AiDotNet.Tests.IntegrationTests.ReinforcementLearning;
 /// Lets a test prove the RL training loop actually routes action selection through the configured
 /// exploration strategy (and drives its Reset/Update schedule), rather than dropping it in a field.
 /// </summary>
-internal sealed class RecordingExplorationStrategy<T> : IExplorationStrategy<T>
+internal sealed class RecordingExplorationStrategy<T> : IExplorationStrategy<T>,
+    IEpisodeAwareExploration, IRewardAwareExploration<T>
 {
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
     private readonly int _forcedActionIndex;
@@ -45,8 +46,6 @@ internal sealed class RecordingExplorationStrategy<T> : IExplorationStrategy<T>
     public void StartEpisode() => StartEpisodeCalls++;
 
     public void ObserveReward(Vector<T> action, T reward) => ObservedRewards++;
-
-    public bool UsesActionValues => false;
 }
 
 internal sealed class DeterministicBanditEnvironment<T> : IEnvironment<T>
