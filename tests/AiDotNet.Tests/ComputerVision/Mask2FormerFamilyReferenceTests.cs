@@ -841,6 +841,88 @@ public class Mask2FormerFamilyReferenceTests
     }
 
     [Fact]
+    public void U2Seg_InPlaceRestoreRollsBackEarlierLayersWhenTheFinalClassifierShapeDiffers()
+    {
+        U2Seg<double> Build(int classes, int seed) => new(Architecture(), options: new U2SegOptions
+        {
+            NumClasses = classes, NumInstanceClasses = 0, Seed = seed,
+            ArchitectureOverride = new U2SegConfiguration
+            {
+                Backbone = TinySwin(), FpnDim = 16, SemanticDim = 8, Groups = 4,
+                SemanticClasses = classes, InstanceClasses = 0,
+            }
+        });
+
+        using var destination = Build(Classes, 13);
+        using var incompatible = Build(Classes + 1, 29);
+        var image = Image(6);
+        var prediction = destination.Predict(image).ToArray();
+        Assert.Equal(new[] { 1, Classes + 1, Size, Size }, incompatible.Predict(image).Shape.ToArray());
+        var parameters = destination.GetParameters().ToArray();
+        var original = destination.Layers.ToArray();
+        var last = original.Length - 1;
+        Assert.Equal(original.Select(l => l.GetType()), incompatible.Layers.Select(l => l.GetType()));
+        Assert.NotEqual(original[last].GetParameters().Length, incompatible.Layers[last].GetParameters().Length);
+        Assert.True(original.Take(last).Select((layer, i) =>
+            !layer.GetParameters().ToArray().SequenceEqual(incompatible.Layers[i].GetParameters().ToArray())).Any(changed => changed),
+            "An earlier layer must carry different weights for the rollback check.");
+
+        var checkpoint = incompatible.Serialize();
+        var error = Assert.Throws<System.IO.InvalidDataException>(() => destination.Deserialize(checkpoint));
+        Assert.Contains($"Checkpoint layer {last} cannot be restored", error.Message);
+        Assert.Equal(original.Length, destination.Layers.Count);
+        for (int i = 0; i < original.Length; i++) Assert.Same(original[i], destination.Layers[i]);
+        Assert.Equal(parameters, destination.GetParameters().ToArray());
+        Assert.Equal(prediction, destination.Predict(image).ToArray());
+    }
+
+    private sealed class DistributedClipProbe : FeedForwardNeuralNetwork<double>
+    {
+        private readonly Tensor<double> _extra = new Tensor<double>(new[] { 1.0 }, new[] { 1, 1 });
+
+        internal DistributedClipProbe() : base(new NeuralNetworkArchitecture<double>(
+            inputType: InputType.OneDimensional, taskType: NeuralNetworkTaskType.Regression,
+            inputSize: 1, outputSize: 1, layers: new List<ILayer<double>> { new BiasFreeLinearLayer<double>(1, 1) }))
+            => MaxGradNorm = 1.0;
+
+        protected override IEnumerable<Tensor<double>> GetExtraTrainableTensors()
+        {
+            yield return _extra;
+        }
+
+        internal void Step()
+        {
+            var one = new Tensor<double>(new[] { 1.0 }, new[] { 1, 1 });
+            TrainWithCustomObjective(one, one, (x, _) => Engine.TensorAdd(
+                Engine.TensorMultiplyScalar(ForwardForTraining(x), 3.0),
+                Engine.TensorMultiplyScalar(_extra, 4.0)));
+        }
+    }
+
+    [Fact]
+    public void DistributedCustomObjective_ClipsModelAndLayerGradientsTogether()
+    {
+        var backend = new AiDotNet.DistributedTraining.InMemoryCommunicationBackend<double>(0, 1, Guid.NewGuid().ToString("N"));
+        try
+        {
+            using var model = new DistributedClipProbe();
+            using var coordinator = new AiDotNet.DistributedTraining.DistributedTapeCoordinator<double>(backend, DistributedStrategy.DDP);
+            model.DistributedCoordinator = coordinator;
+            var previous = coordinator.ReducedGradientClip;
+
+            model.Step();
+
+            // dL/dW = 3 for the layer, dL/dExtra = 4 for the model. Dropping the latter reports a norm of 3.
+            Assert.Equal(5.0, model.TryGetLastGradientNorm(allowDeviceRead: true) ?? double.NaN, 10);
+            Assert.Same(previous, coordinator.ReducedGradientClip);
+        }
+        finally
+        {
+            if (backend.IsInitialized) backend.Shutdown();
+        }
+    }
+
+    [Fact]
     public void U2Seg_TinyConfiguration_CountShapeAndTrainingStep()
     {
         var configuration = new U2SegConfiguration
