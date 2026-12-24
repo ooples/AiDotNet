@@ -82,12 +82,6 @@ public partial class WebRTCVad<T> : AudioNeuralNetworkBase<T>, IVoiceActivityDet
 
     #endregion
 
-    /// <summary>A recording's samples are not columns to choose from: the detector always reads whole frames.</summary>
-    public override void SetActiveFeatureIndices(IEnumerable<int> featureIndices)
-    {
-        if (Network is null) base.SetActiveFeatureIndices(featureIndices);
-    }
-
     #region Constructors
 
     /// <summary>

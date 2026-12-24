@@ -17,8 +17,12 @@ computation in the model's dtype), so the comparison isolates the networks. The 
 drop, the prompt length, the mask, the S2A layer) are fixed by replacing torch's samplers while they run, and decoding's
 Gumbel draws are taken from a seeded generator and recorded in order (the uniforms, before the Gumbel transform).
 
-Usage: python maskgct_reference.py, with transformers 4.41.2 (the release's pin), torch, einops and librosa, and Amphion
-cloned next to this repository (../refsrc/Amphion). Writes tests/AiDotNet.Tests/TextToSpeech/ReferenceData/maskgct_reference.json.
+start: how the three generators start, from the same classes (_weight_start.py). Amphion publishes neither MaskGCT's trainer
+nor its duration predictor, so the start as a whole is recorded as assumed. --start rewrites only this part and works with
+later transformers versions, whose Llama starts the same way.
+
+Usage: python maskgct_reference.py [--start], with transformers 4.41.2 (the release's pin), torch, einops and librosa, and Amphion
+cloned next to this repository (../refsrc/Amphion) or named by the environment variable AMPHION. Writes tests/AiDotNet.Tests/TextToSpeech/ReferenceData/maskgct_reference.json.
 """
 import json
 import math
@@ -28,10 +32,11 @@ import sys
 import torch
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-sys.path.insert(0, os.path.join(HERE, "..", "..", "..", "refsrc", "Amphion"))
+sys.path.insert(0, os.environ.get("AMPHION") or os.path.join(HERE, "..", "..", "..", "refsrc", "Amphion"))
 torch.set_default_dtype(torch.float64)
 
 import transformers.models.llama.modeling_llama as llama  # noqa: E402
+import _weight_start  # noqa: E402
 import models.tts.maskgct.llama_nar as llama_nar  # noqa: E402
 import models.tts.maskgct.maskgct_s2a as s2a_module  # noqa: E402
 import models.tts.maskgct.maskgct_t2s as t2s_module  # noqa: E402
@@ -129,13 +134,50 @@ def recording_gumbel(module, generator, draws):
     module.gumbel_noise = gumbel_noise
 
 
+PATH = os.path.join(HERE, "..", "..", "tests", "AiDotNet.Tests", "TextToSpeech", "ReferenceData", "maskgct_reference.json")
+
+
+def text_to_semantic(c):
+    return MaskGCT_T2S(hidden_size=c["hidden"], num_layers=c["layers"], num_heads=c["heads"], cfg_scale=0.15,
+                       cond_codebook_size=c["semantic_codes"], cond_dim=c["hidden"])
+
+
+def semantic_to_acoustic(c, quantizers, first):
+    return MaskGCT_S2A(num_quantizer=quantizers, hidden_size=c["hidden"], num_layers=c["layers"], num_heads=c["heads"],
+                       codebook_size=c["acoustic_codes"], cond_codebook_size=c["semantic_codes"], cond_dim=c["hidden"],
+                       predict_layer_1=first)
+
+
+def starts(c):
+    def build():
+        return {**_weight_start.weights_of(text_to_semantic(c), "t2s."),
+                **_weight_start.weights_of(semantic_to_acoustic(c, 1, True), "first."),
+                **_weight_start.weights_of(semantic_to_acoustic(c, c["quantizers"], False), "full.")}
+
+    return {"source": "assumed",
+            "reason": "no code is published for the duration predictor and the paper does not say how it starts; "
+                      "the three generators are compared with the released classes",
+            "weights": _weight_start.collect(build, 100)}
+
+
+def write(result):
+    with open(PATH, "w", encoding="utf-8", newline="\n") as handle:
+        json.dump(result, handle)
+        handle.write("\n")
+
+
 def main():
     c = CONFIG
+    if sys.argv[1:] == ["--start"]:
+        with open(PATH, encoding="utf-8") as handle:
+            result = json.load(handle)
+        result["start"] = starts(c)
+        write(result)
+        return
     result = {"config": c}
 
     # ---- T2S
-    t2s = MaskGCT_T2S(hidden_size=c["hidden"], num_layers=c["layers"], num_heads=c["heads"], cfg_scale=0.15,
-                      cond_codebook_size=c["semantic_codes"], cond_dim=c["hidden"]).eval()
+    t2s = text_to_semantic(c).eval()
     result["t2s_shapes"] = fill(t2s)
     phones = [5, 17, 3, 900, 42, 7]
     x0 = [3, 61, 212, 12, 140, 7, 0, 233, 25, 9]
@@ -158,9 +200,7 @@ def main():
     s2a_shapes = {}
     models = {}
     for key, quantizers, first in [("s2a_1layer", 1, True), ("s2a_full", c["quantizers"], False)]:
-        model = MaskGCT_S2A(num_quantizer=quantizers, hidden_size=c["hidden"], num_layers=c["layers"], num_heads=c["heads"],
-                            codebook_size=c["acoustic_codes"], cond_codebook_size=c["semantic_codes"], cond_dim=c["hidden"],
-                            predict_layer_1=first).eval()
+        model = semantic_to_acoustic(c, quantizers, first).eval()
         s2a_shapes[key] = fill(model)
         models[key] = model
     result["s2a_shapes"] = s2a_shapes
@@ -221,10 +261,8 @@ def main():
     print("t2s tokens", result["t2s_generation"]["tokens"], "s2a full", result["s2a_generation"]["full"][:3],
           "semantic codes", result["semantic_codec"]["codes"], "acoustic codes", acoustic_codes.tolist()[:3],
           "distinct acoustic", len({tuple(r) for r in acoustic_codes.tolist()}))
-    path = os.path.join(HERE, "..", "..", "tests", "AiDotNet.Tests", "TextToSpeech", "ReferenceData", "maskgct_reference.json")
-    with open(path, "w", encoding="utf-8", newline="\n") as handle:
-        json.dump(result, handle)
-        handle.write("\n")
+    result["start"] = starts(c)
+    write(result)
 
 
 if __name__ == "__main__":

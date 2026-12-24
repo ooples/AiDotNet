@@ -313,7 +313,7 @@ public class MusicGenPaperTests
     [Theory(Timeout = 60000)]
     [InlineData(false)]
     [InlineData(true)]
-    public async Task PerSampleTrainingAdvancesWarmupAndDecay(bool useDAdaptation)
+    public async Task PerSampleTraining_FollowsAudiocraftsSchedule(bool useDAdaptation)
     {
         await Task.Yield();
         using var model = Create(o =>
@@ -325,14 +325,16 @@ public class MusicGenPaperTests
             o.ConditionDropout = 0;
         });
         var tokens = model.TextToTokens("strings and drums");
-        var rates = new List<double>();
-        for (int i = 0; i < 4; i++)
+        // audiocraft's CosineLRScheduler(total_steps=6, warmup_steps=2) at a rate of 1e-3, one value per update.
+        var expected = new[] { 0.0, 0.0005, 0.001, 0.0008535533905932737, 0.0005 };
+        var start = model.GetParameters();
+        for (int i = 0; i < expected.Length; i++)
         {
+            Assert.Equal(expected[i], model.OptimizerForTests.GetCurrentLearningRate(), 15);
             model.Train(tokens, Codes(6));
-            rates.Add(model.OptimizerForTests.GetCurrentLearningRate());
+            if (i == 0) Assert.Equal(start.ToArray(), model.GetParameters().ToArray());
         }
-        Assert.True(rates[1] > rates[0], $"Warmup did not advance: {string.Join(", ", rates)}");
-        Assert.True(rates[3] < rates[1], $"Decay did not advance: {string.Join(", ", rates)}");
+        Assert.NotEqual(start.ToArray(), model.GetParameters().ToArray());
     }
 
     [Fact(Timeout = 300000)]

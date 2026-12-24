@@ -112,7 +112,7 @@ internal sealed class StagedObjectivePlans<T>
         }
 
         var plan = CompiledTapeTrainingStep<T>.CompileClosurePlan(objective, _parameters, out var guard, out var planLeaves,
-            out var shapes, out string? reason);
+            out var shapes, out _, out string? reason);
         if (guard is null)
         {
             plan.Dispose();
