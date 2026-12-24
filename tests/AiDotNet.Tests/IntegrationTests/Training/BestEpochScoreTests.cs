@@ -118,10 +118,15 @@ public sealed class BestEpochScoreTests
         if (!higher) options.FitnessCalculator = new MeanSquaredErrorFitnessCalculator<float, Tensor<float>, Tensor<float>>();
         var ants = new AiDotNet.Optimizers.AntColonyOptimizer<float, Tensor<float>, Tensor<float>>(null, options);
         var scores = new[] { -2f, -1f, 1f };
-        var amounts = scores.Select(score => ants.DepositAmount(score, scores)).ToArray();
+        var amounts = ants.DepositAmounts(scores);
         Assert.All(amounts, a => Assert.InRange(a, 0.01f, 1f));
         Assert.Equal(higher, amounts[2] > amounts[1]);
         Assert.Equal(higher, amounts[1] > amounts[0]);
+        var mixed = ants.DepositAmounts(new[] { -2f, -1f, 1f, float.NaN, float.PositiveInfinity, float.NegativeInfinity });
+        Assert.Equal(amounts, mixed.Take(3));
+        Assert.All(mixed.Skip(3), a => Assert.Equal(0f, a));
+        var tied = ants.DepositAmounts(new[] { -2f, -2f, 1f });
+        Assert.Equal(tied[0], tied[1]);
     }
 
     [Fact]
