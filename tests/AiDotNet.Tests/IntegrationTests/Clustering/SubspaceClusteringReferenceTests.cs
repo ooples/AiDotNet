@@ -63,13 +63,21 @@ public class SubspaceClusteringReferenceTests
         Assert.Equal(new[] { 0, 2 }, largest.Dimensions);
         Assert.True(Enumerable.Range(0, 60).All(largest.Points.Contains));
         Assert.DoesNotContain(clusters, cluster => cluster.Dimensions.Contains(1));
-        Assert.All(Labels(model.Labels), label => Assert.Equal(-1, label)); // no cluster in all three columns
 
-        // With the clusters of two columns as labels.
-        var pairs = new CLIQUE<double>(new CLIQUEOptions<double> { DensityThreshold = 0.3, MaxSubspaceDimensions = 2 });
-        pairs.Train(data);
-        Assert.Equal(1, pairs.NumClusters);
-        Assert.True(Enumerable.Range(0, 60).All(i => Labels(pairs.Labels)[i] == 0));
+        // The two columns hold at least half of the rows in their cluster, so they give the labels.
+        Assert.Equal(1, model.NumClusters);
+        Assert.Equal(Enumerable.Range(0, 100).Select(row => largest.Points.Contains(row) ? 0 : -1), Labels(model.Labels));
+        Assert.Equal(Labels(model.Labels), Labels(model.Predict(data)));
+
+        // With a higher share, one column does, with more rows in its clusters.
+        double share = (largest.Points.Count + 1) / 100.0;
+        var single = new CLIQUE<double>(new CLIQUEOptions<double> { DensityThreshold = 0.3, MinLabelCoverage = share });
+        single.Train(data);
+        int most = clusters.Where(cluster => cluster.Dimensionality == 1).GroupBy(cluster => cluster.Dimensions[0])
+            .Max(column => column.Sum(cluster => cluster.Points.Count));
+        Assert.True(most > largest.Points.Count);
+        Assert.Equal(most, Labels(single.Labels).Count(label => label >= 0));
+        Assert.Equal(Labels(single.Labels), Labels(single.Predict(data)));
     }
 
     [Fact(Timeout = 120000)]
@@ -100,7 +108,7 @@ public class SubspaceClusteringReferenceTests
         // 95 rows: 9 of them are 9.5 percent, which is not above 10 percent.
         var data = new Matrix<double>(95, 1);
         for (int i = 0; i < 95; i++) data[i, 0] = i < 9 ? 0 : i < 20 ? 5 : 10 + i;
-        var model = new CLIQUE<double>(new CLIQUEOptions<double> { NumIntervals = 100 });
+        var model = new CLIQUE<double>(new CLIQUEOptions<double> { NumIntervals = 100, DensityThreshold = 0.1 });
         model.Train(data);
         Assert.Equal(1, model.NumClusters);
         Assert.Equal(new[] { -1, 0, -1, -1 }, Labels(model.Predict(new Matrix<double>(new[,] { { 0.0 }, { 5 }, { -3 }, { 1e9 } }))));
@@ -121,7 +129,7 @@ public class SubspaceClusteringReferenceTests
             Assert.Equal(model.Predict(data).ToArray(), model.DeepCopy().Predict(data).ToArray());
         }
 
-        Keeps(new CLIQUE<double>(new CLIQUEOptions<double> { MinPoints = 4 }), new CLIQUE<double>(), Case("clique", "defaults"));
+        Keeps(new CLIQUE<double>(new CLIQUEOptions<double> { NumIntervals = 10, MinPoints = 4, MinLabelCoverage = 0 }), new CLIQUE<double>(), Case("clique", "defaults"));
         Keeps(new SUBCLU<double>(), new SUBCLU<double>(), Case("subclu", "defaults"));
     }
 
@@ -153,6 +161,9 @@ public class SubspaceClusteringReferenceTests
         Rejects(new CLIQUE<double>(new() { DensityThreshold = double.NaN }));
         Rejects(new CLIQUE<double>(new() { MinPoints = -1 }));
         Rejects(new CLIQUE<double>(new() { MaxSubspaceDimensions = -1 }));
+        Rejects(new CLIQUE<double>(new() { MinLabelCoverage = -0.1 }));
+        Rejects(new CLIQUE<double>(new() { MinLabelCoverage = 1.1 }));
+        Rejects(new CLIQUE<double>(new() { MinLabelCoverage = double.NaN }));
         Rejects(new CLIQUE<double>(new() { DistanceMetric = new ManhattanDistance<double>() })); // it would have no effect
         Rejects(new CLIQUE<double>(), withNaN);
         Rejects(new SUBCLU<double>(new() { Epsilon = 0 }));
@@ -167,7 +178,11 @@ public class SubspaceClusteringReferenceTests
     {
         var reference = Case("clique", name);
         var data = Matrix<T>(reference, "data");
-        var model = new CLIQUE<T>(new CLIQUEOptions<T> { NumIntervals = Integer(reference, "intervals"), MinPoints = Integer(reference, "sparse") + 1 });
+        // pyclustering labels rows in the space of all columns.
+        var model = new CLIQUE<T>(new CLIQUEOptions<T>
+        {
+            NumIntervals = Integer(reference, "intervals"), MinPoints = Integer(reference, "sparse") + 1, MinLabelCoverage = 0
+        });
         model.Train(data, new Vector<T>(data.Rows));
 
         // pyclustering numbers its clusters in another order.

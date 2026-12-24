@@ -78,4 +78,24 @@ public class CLIQUEOptions<T> : ClusteringOptions<T>
     /// </remarks>
     [PaperDefault(0, Source = "Agrawal et al. 1998: units grow until none is dense")]
     public int MaxSubspaceDimensions { get; set; } = 0;
+
+    /// <summary>
+    /// Gets or sets the share of the rows that must be in clusters of the subspace that gives the labels.
+    /// </summary>
+    /// <value>
+    /// Between 0 and 1. Default is 0.5. The labels come from the subspace with the most rows in clusters, with one dimension more
+    /// for as long as the best subspace still reaches this share. With 0 they come from the largest number of
+    /// dimensions that has clusters. If no single dimension reaches the share, the best single dimension is used.
+    /// </value>
+    /// <remarks>
+    /// <para>
+    /// The paper does not label rows: it reports the clusters of every subspace and prefers subspaces whose clusters hold many
+    /// rows. The limit of one half is this library's choice.
+    /// </para>
+    /// <para><b>For Beginners:</b> More features describe a group better, but fewer rows then fall in crowded cells.
+    /// - Raise this to get fewer rows without a group (label -1)
+    /// - Lower it to describe the groups by more features
+    /// </para>
+    /// </remarks>
+    public double MinLabelCoverage { get; set; } = 0.5;
 }

@@ -24,9 +24,9 @@ namespace AiDotNet.Clustering.Subspace;
 /// 4. Merge connected dense units into clusters
 /// </para>
 /// <para>
-/// A row's label is its cluster in the space of all columns (or of <see cref="CLIQUEOptions{T}.MaxSubspaceDimensions"/>
-/// columns, if that is set), and -1 without one. The clusters of smaller subspaces can overlap, so a row can be in several:
-/// <see cref="SubspaceClusters"/> has all of them.
+/// A row's label is its cluster in one subspace, and -1 without one. That is the subspace with the most rows in its clusters, with
+/// as many columns as <see cref="CLIQUEOptions{T}.MinLabelCoverage"/> allows. The clusters of different subspaces can
+/// overlap, so a row can be in several: <see cref="SubspaceClusters"/> has all of them.
 /// </para>
 /// <para><b>For Beginners:</b> CLIQUE solves "the curse of dimensionality":
 ///
@@ -157,19 +157,15 @@ public partial class CLIQUE<T> : ClusteringBase<T>
         // Group dense units into clusters
         _subspaceClustersInternal = MergeIntoSubspaceClusters(allDenseUnits);
 
-        // Labels are the clusters of the deepest space searched (the full space unless MaxSubspaceDimensions stops
-        // earlier, as pyclustering's CLIQUE labels points); a point in none of them is noise. Clusters of
-        // lower-dimensional subspaces stay in SubspaceClusters: they may overlap, so they cannot be one label per point.
-        _labelDimensions = maxDim;
+        // Clusters of different subspaces can overlap, so the labels come from one subspace. A row outside its clusters is
+        // noise. The clusters of the same number of dimensions in other subspaces get no number.
+        var labelSubspace = LabelSubspace(n);
+        _labelDimensions = labelSubspace.Length;
         var labelClusters = LabelClusters();
-        var labelIds = AssignLabels(n, labelClusters, Enumerable.Range(0, labelClusters.Count).ToArray());
-
-        // A cluster whose rows all have another one labels nothing, and gets no number
-        var used = labelIds.Where(label => label >= 0).Distinct().OrderBy(label => label).ToArray();
-        _clusterLabels = Enumerable.Range(0, labelClusters.Count).Select(cluster => Math.Max(-1, Array.BinarySearch(used, cluster))).ToArray();
-        for (int i = 0; i < n; i++) labelIds[i] = labelIds[i] < 0 ? -1 : _clusterLabels[labelIds[i]];
-        Labels = ClusteringTensorOps.FromIntArray<T>(labelIds);
-        NumClusters = used.Length;
+        int next = 0;
+        _clusterLabels = labelClusters.Select(cluster => cluster.Dimensions.SequenceEqual(labelSubspace) ? next++ : -1).ToArray();
+        Labels = ClusteringTensorOps.FromIntArray<T>(AssignLabels(n, labelClusters, _clusterLabels));
+        NumClusters = next;
 
         // Compute cluster centers
         ComputeClusterCenters(x);
@@ -420,13 +416,31 @@ public partial class CLIQUE<T> : ClusteringBase<T>
         return clusters;
     }
 
-    /// <summary>The clusters that label points: those of the deepest space searched, in order of discovery.</summary>
+    // The paper prefers subspaces whose dense units hold many rows (their coverage). This takes the subspace with the highest
+    // coverage at the largest number of dimensions that is reached without falling below MinLabelCoverage.
+    private int[] LabelSubspace(int n)
+    {
+        var chosen = Array.Empty<int>();
+        foreach (var level in (_subspaceClustersInternal ?? new List<SubspaceClusterInternal>())
+            .GroupBy(cluster => cluster.Dimensions.Length).OrderBy(level => level.Key))
+        {
+            var (dimensions, rows) = level.GroupBy(cluster => string.Join(",", cluster.Dimensions))
+                .Select(subspace => (subspace.First().Dimensions, Rows: subspace.Sum(cluster => cluster.Points.Count)))
+                .OrderByDescending(subspace => subspace.Rows).First();
+            if (chosen.Length > 0 && rows < _options.MinLabelCoverage * n) break;
+            chosen = dimensions;
+        }
+
+        return chosen;
+    }
+
+    /// <summary>The clusters with as many dimensions as the subspace that labels rows, in order of discovery.</summary>
     private List<SubspaceClusterInternal> LabelClusters()
         => (_subspaceClustersInternal ?? new List<SubspaceClusterInternal>())
             .Where(c => c.Dimensions.Length == _labelDimensions)
             .ToList();
 
-    /// <summary>The label of the first cluster containing each point, or -1.</summary>
+    /// <summary>The label of the cluster with a number that contains each point, or -1.</summary>
     private static int[] AssignLabels(int n, List<SubspaceClusterInternal> clusters, int[] clusterLabels)
     {
         var labels = Enumerable.Repeat(-1, n).ToArray();
@@ -434,7 +448,7 @@ public partial class CLIQUE<T> : ClusteringBase<T>
         {
             for (int c = 0; c < clusters.Count; c++)
             {
-                if (clusters[c].Points.Contains(i))
+                if (clusterLabels[c] >= 0 && clusters[c].Points.Contains(i))
                 {
                     labels[i] = clusterLabels[c];
                     break;
@@ -472,6 +486,11 @@ public partial class CLIQUE<T> : ClusteringBase<T>
         if (_options.MaxSubspaceDimensions < 0)
         {
             throw new ArgumentException($"MaxSubspaceDimensions must be 0 (no limit) or more, not {_options.MaxSubspaceDimensions}.");
+        }
+
+        if (!(_options.MinLabelCoverage >= 0 && _options.MinLabelCoverage <= 1))
+        {
+            throw new ArgumentException($"MinLabelCoverage must be between 0 and 1, not {_options.MinLabelCoverage}.");
         }
     }
 
