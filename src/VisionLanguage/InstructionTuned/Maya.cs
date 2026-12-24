@@ -202,6 +202,7 @@ public partial class Maya<T> : VisionLanguageModelBase<T>, IInstructionTunedVLM<
                 )
             );
         }
+        CaptureEncoderBoundary();
     }
 
     /// <inheritdoc />

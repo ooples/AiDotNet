@@ -169,6 +169,32 @@ public class VisionTowerReferenceTests
         Assert.True(Math.Abs(expectedAfter - after) < 1e-10, $"{expectedAfter} vs {after}");
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ClassPooling_FollowsTheClassTokenWhenHooksInsertBeforeAndAfterIt(bool prepend)
+    {
+        var engine = AiDotNetEngine.Current;
+        var tower = new VisionTower<double>(engine, new List<LayerBase<double>>(), Small);
+        tower.InitializeLikeReference(new Random(3));
+        using var noGrad = new NoGradScope<double>();
+        var result = tower.Forward(new Tensor<double>(new[] { 1, 3, 16, 16 }), new VisionTowerCall<double>
+        {
+            BeforeBlock = (i, x, cls) =>
+            {
+                var extra = new Tensor<double>(new[] { 1, 1, 16 });
+                if (i == 0) return prepend ? (engine.TensorConcatenate(new[] { extra, x }, 1), cls + 1) : (x, cls);
+                // Insert a token between the class token and the patches without moving the class token.
+                int start = cls + 1;
+                var prefix = engine.TensorSlice(x, new[] { 0, 0, 0 }, new[] { 1, start, 16 });
+                var patches = engine.TensorSlice(x, new[] { 0, start, 0 }, new[] { 1, 16, 16 });
+                return (engine.TensorConcatenate(new[] { prefix, extra, patches }, 1), cls);
+            },
+        });
+        var cls = engine.TensorSlice(result.Tokens, new[] { 0, prepend ? 1 : 0, 0 }, new[] { 1, 1, 16 });
+        AssertClose(cls.Contiguous().ToArray(), result.Pooled!, "class token after both hooks");
+    }
+
     [Fact]
     public void BlockHooks_AddTokensAndBlockAttention()
     {
@@ -182,6 +208,10 @@ public class VisionTowerReferenceTests
         using var noGrad = new NoGradScope<double>();
         var plain = tower.Forward(images, new VisionTowerCall<double> { HiddenStates = true });
         Assert.Equal(configuration.Layers + 1, plain.HiddenStates.Count);
+        Assert.Throws<ArgumentException>(() => tower.Forward(images, new VisionTowerCall<double>
+        {
+            BeforeBlock = (_, x, _) => (x, 1), // The first patch is not a class token.
+        }));
 
         // Pixels beyond the last whole patch are ignored.
         var wider = engine.TensorConcatenate(new[] { images, Tensor<double>.CreateDefault(new[] { 1, 3, 16, 3 }, 7.0) }, 3);
@@ -197,7 +227,8 @@ public class VisionTowerReferenceTests
             for (int column = 0; column < 2; column++) blocked[0, row, column] = -1e30;
         var added = tower.Forward(images, new VisionTowerCall<double>
         {
-            BeforeBlock = (i, x) => i > 0 ? x : engine.TensorConcatenate(new[] { new Tensor<double>(new[] { 1, 2, 16 }), x }, 1),
+            BeforeBlock = (i, x, cls) => i > 0 ? (x, cls) :
+                (engine.TensorConcatenate(new[] { new Tensor<double>(new[] { 1, 2, 16 }), x }, 1), cls + 2),
             AttentionBias = _ => blocked,
         });
         Assert.Equal(new[] { 1, 19, 16 }, added.Tokens.Shape.ToArray());

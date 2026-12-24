@@ -191,6 +191,7 @@ public partial class LLaVAOneVision15<T> : VisionLanguageModelBase<T>, IInstruct
                 )
             );
         }
+        CaptureEncoderBoundary();
     }
 
     /// <inheritdoc />

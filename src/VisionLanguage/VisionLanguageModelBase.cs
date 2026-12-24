@@ -243,24 +243,36 @@ public abstract partial class VisionLanguageModelBase<T> : NeuralNetworkBase<T>,
     /// </summary>
     private protected virtual InstructionTuned.InstructionTunedVLMOptions? ConnectorOptions => null;
 
-    // The connector's first layer: after the patch embedding, its normalization and the vision blocks. Null when the caller
-    // supplied the layers, also when the model was loaded from a file that holds such layers.
-    private int? ConnectorLayer
+    // These indices describe the layers actually built or loaded. Legacy files can carry
+    // a boundary one layer short, so never restore the indices from model state.
+    [Scratch] private int? _connectorLayer;
+    [Scratch] private int _builtEncoderEnd;
+
+    /// <summary>The first layer after the vision encoder and connector, or halfway through caller-supplied layers.</summary>
+    private protected int EncoderLayerEnd => _builtEncoderEnd;
+
+    /// <summary>Records the image path once, before options can change or layers can be appended.</summary>
+    private protected void CaptureEncoderBoundary()
     {
-        get
+        _connectorLayer = null;
+        _builtEncoderEnd = Layers.Count / 2;
+        if (ConnectorOptions is null || Architecture.Layers is { Count: > 0 }) return;
+
+        // CreateDefaultLLaVAMLPProjectorLayers starts with the patch embedding and normalization.
+        // Only the vision blocks start with attention before the connector's two dense layers.
+        int first = 2;
+        while (first < Layers.Count && Layers[first] is MultiHeadAttentionLayer<T>)
         {
-            if (Architecture.Layers is { Count: > 0 } || ConnectorOptions is not { } options) return null;
-            int perBlock = options.DropoutRate > 0 ? 6 : 5, first = 2 + options.NumVisionLayers * perBlock;
-            return Layers.Count == first + 3 + options.NumDecoderLayers * perBlock
-                && Layers[first] is DenseLayer<T> && Layers[first + 1] is DenseLayer<T> ? first : null;
+            first += TransformerBlockLayerCount(0);
+            if (first < Layers.Count && Layers[first] is DropoutLayer<T>) first++;
+        }
+        if (first + 2 < Layers.Count && Layers[first] is DenseLayer<T>
+            && Layers[first + 1] is DenseLayer<T> && Layers[first + 2] is LayerNormalizationLayer<T>)
+        {
+            _connectorLayer = first;
+            _builtEncoderEnd = first + 3;
         }
     }
-
-    /// <summary>
-    /// The number of layers up to and including the MLP connector, or half of the layers the caller supplied. Computed, not
-    /// saved: files up to version 0.236.1 hold a value that is one layer too small.
-    /// </summary>
-    private protected int EncoderLayerEnd => ConnectorLayer + 3 ?? Layers.Count / 2;
 
     // The ProjectionDim the caller created this model with, while a file is loaded: the file's options replace the model's
     // before the layers are read. Null for a model the loader created itself, whose options are only the type's defaults.
@@ -271,7 +283,7 @@ public abstract partial class VisionLanguageModelBase<T> : NeuralNetworkBase<T>,
     /// created with, or the saved connector's own layers disagree on it.</exception>
     public override void Deserialize(Stream source)
     {
-        _callerConnectorWidth = IsOnnxMode || SerializedArchitectureAdoption.IsActive || ConnectorLayer is null
+        _callerConnectorWidth = IsOnnxMode || SerializedArchitectureAdoption.IsActive || _connectorLayer is null
             ? null : ConnectorOptions?.ProjectionDim;
         try
         {
@@ -287,7 +299,9 @@ public abstract partial class VisionLanguageModelBase<T> : NeuralNetworkBase<T>,
     protected override void DeserializeNetworkSpecificData(BinaryReader reader)
     {
         base.DeserializeNetworkSpecificData(reader);
-        if (IsOnnxMode || ConnectorLayer is not { } first || ConnectorOptions is not { } options) return;
+        if (IsOnnxMode || ConnectorOptions is not { } options) return;
+        CaptureEncoderBoundary();
+        if (_connectorLayer is not { } first) return;
 
         // The width sizes these two layers and no other. An input below 1 means the layer has no weights yet.
         int saved = Layers[first].GetOutputShape()[^1], read = Layers[first + 1].GetInputShape()[^1];

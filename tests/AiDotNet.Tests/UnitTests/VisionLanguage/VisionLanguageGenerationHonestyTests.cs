@@ -109,6 +109,35 @@ public class VisionLanguageGenerationHonestyTests
         Assert.Contains("image decoder", error.Message);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void EncodeImage_StopsAtTheOriginalConnectorAfterConstruction(bool appendLayer)
+    {
+        var options = new LLaVA15Options
+        {
+            ImageSize = 28, VisionDim = 8, DecoderDim = 8, ProjectionDim = 32, NumVisionLayers = 1,
+            NumDecoderLayers = 4, NumHeads = 2, VocabSize = 16, MaxSequenceLength = 8, DropoutRate = 0,
+        };
+        using var model = new LLaVA15<double>(new NeuralNetworkArchitecture<double>(
+            inputType: InputType.ThreeDimensional, taskType: NeuralNetworkTaskType.Regression,
+            inputHeight: 28, inputWidth: 28, inputDepth: 3, outputSize: 8), options);
+        model.SetTrainingMode(false);
+        var image = new Tensor<double>(new[] { 1, 3, 28, 28 });
+        for (int i = 0; i < image.Length; i++) image[i] = (i % 13) / 13.0;
+        double[] expected = model.EncodeImage(image).ToArray();
+
+        // Half of this model's layers would include a full decoder block.
+        if (appendLayer) model.AddDropoutLayer(0.2);
+        else
+        {
+            options.DropoutRate = 0.1;
+            options.NumVisionLayers = 2;
+            options.NumDecoderLayers = 1;
+        }
+        Assert.Equal(expected, model.EncodeImage(image).ToArray());
+    }
+
     /// <summary>The models whose MLP connector <c>ProjectionDim</c> sizes.</summary>
     public static IEnumerable<object[]> ConnectorModels() => new[]
     {
@@ -221,6 +250,9 @@ public class VisionLanguageGenerationHonestyTests
         Assert.IsType<LayerNormalizationLayer<double>>(matching.Layers[9]);
         Assert.True(Cosine(features) < 0.9999, "The last connector layer changes nothing here, so this test cannot see whether it ran.");
         Assert.Equal(1, Cosine(matching.Layers[9].Forward(features)), 1e-9);
+        var encoded = matching.EncodeImage(image).ToArray();
+        matching.AddDropoutLayer(0.2);
+        Assert.Equal(encoded, matching.EncodeImage(image).ToArray());
 
         // The loader's way: it creates the model from the type's defaults and lets it adopt the file. The corrected width is
         // saved from then on, so the file it writes loads into a model created with that width.

@@ -16,8 +16,11 @@ import copy
 import json
 import os
 import sys
+from pathlib import Path
 
-FIXTURE = "tests/AiDotNet.Tests/NeuralNetworks/ReferenceData/dinov2_reference.json"
+from vision_tower_reference import verify
+
+FIXTURE = Path(__file__).resolve().parents[2] / "tests/AiDotNet.Tests/NeuralNetworks/ReferenceData/dinov2_reference.json"
 WIDTH, HEADS, DEPTH, PATCH, SIDE = 16, 2, 2, 4, 16
 
 
@@ -112,9 +115,11 @@ def main():
         return
     with open(FIXTURE, encoding="utf-8") as f:
         stored = json.load(f)
-    same = all(abs(stored["cases"][n][k] - case[k]) < 1e-12 for n, case in result["cases"].items() for k in ("loss", "loss_after_sgd"))
-    print("fixture matches" if same else "fixture differs")
-    sys.exit(0 if same else 1)
+    try:
+        verify(stored, result)
+    except ValueError as error:
+        raise SystemExit(f"fixture differs: {error}") from None
+    print("fixture matches")
 
 
 if __name__ == "__main__":

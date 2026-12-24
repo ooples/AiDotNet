@@ -195,6 +195,7 @@ public partial class VILAU<T> : VisionLanguageModelBase<T>, IInstructionTunedVLM
                 )
             );
         }
+        CaptureEncoderBoundary();
     }
 
     /// <inheritdoc />

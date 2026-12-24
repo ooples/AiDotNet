@@ -194,6 +194,7 @@ public partial class VILA<T> : VisionLanguageModelBase<T>, IInstructionTunedVLM<
                 )
             );
         }
+        CaptureEncoderBoundary();
     }
 
     /// <inheritdoc />

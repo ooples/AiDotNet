@@ -191,6 +191,7 @@ public partial class Cambrian1<T> : VisionLanguageModelBase<T>, IInstructionTune
                 )
             );
         }
+        CaptureEncoderBoundary();
     }
 
     /// <inheritdoc />

@@ -205,6 +205,7 @@ public partial class Monkey<T> : VisionLanguageModelBase<T>, IInstructionTunedVL
                 )
             );
         }
+        CaptureEncoderBoundary();
     }
 
     /// <inheritdoc />

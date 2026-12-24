@@ -209,6 +209,7 @@ public partial class Dragonfly<T> : VisionLanguageModelBase<T>, IInstructionTune
                 )
             );
         }
+        CaptureEncoderBoundary();
     }
 
     /// <inheritdoc />
