@@ -370,10 +370,12 @@ public partial class ARIMAModel<T> : TimeSeriesModelBase<T>, IRegressionErrorMod
         double constant = RecursionConstant();
         double level = history[history.Length - 1];
         var differences = new List<double>(Differences(history));
+        double limit = GuardThreshold();
         var forecasts = new double[steps];
         for (int h = 0; h < steps; h++)
         {
-            double next = NumOps.ToDouble(GuardPrediction(NumOps.FromDouble(NextDifference(differences, differences.Count, constant, ar))));
+            double next = NextDifference(differences, differences.Count, constant, ar);
+            next = double.IsNaN(next) ? 0.0 : MathPolyfill.Clamp(next, -limit, limit);
             differences.Add(next);
             forecasts[h] = level += next;
         }

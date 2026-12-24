@@ -89,13 +89,12 @@ public class ARIMAXParameterRoundTripTests
     public void DistinctParameters_RoundTripThroughSetAndWith_InOneOrder()
     {
         var model = Trained();
-        var (x, _) = Data();
+        var (x, y) = Data();
         int count = model.GetParameters().Length;
 
-        // AR, MA, exogenous coefficients and the intercept: 1 + 1 + 1 + 1
-        // Then the state the forecast continues from (buffers): the training series and its regression errors, N each
-        // (no differencing, so no regressor tail).
-        Assert.Equal(4 + 2 * N, count);
+        // AR, MA, exogenous coefficients and the intercept: 1 + 1 + 1 + 1. The training series and its regression
+        // errors are state, not parameters.
+        Assert.Equal(4, count);
 
         // Pack by durable field identity: resizable sources can occupy the manifest tail.
         // The expected coefficients and forecast remain independent of their flat offsets.
@@ -123,10 +122,23 @@ public class ARIMAXParameterRoundTripTests
         model.SetParameters(distinct);
         AssertSame(distinct, model.GetParameters());
         Assert.Equal(0.3, Convert.ToDouble(model.GetModelMetadata().AdditionalInfo["Intercept"]));
-        // The buffers were set to zero, so the errors the forecast continues from are zero: it is the regression alone.
+        // The forecast continues from what the new coefficients leave of the training series: e(t) = 0.1 e(t-1) + a(t)
+        // + 0.4 a(t-1). The start value of a no longer matters after N steps (0.4^40).
+        double error = 0.0, shock = 0.0;
+        for (int t = 0; t < N; t++)
+        {
+            double next = y[t] - 0.3 - 0.2 * x[t, 0];
+            shock = next - 0.1 * error - 0.4 * shock;
+            error = next;
+        }
+
+        double expected = 0.1 * error + 0.4 * shock;
         var forecast = model.Predict(x);
         for (int i = 0; i < x.Rows; i++)
-            Assert.Equal(0.3 + 0.2 * x[i, 0], forecast[i], 12);
+        {
+            Assert.Equal(0.3 + 0.2 * x[i, 0] + expected, forecast[i], 12);
+            expected *= 0.1;
+        }
 
         // Both paths hold the same coefficients, so they forecast the same values
         AssertSame(model.Predict(x), viaWith.Predict(x));

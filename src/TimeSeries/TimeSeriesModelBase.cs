@@ -1266,7 +1266,7 @@ public abstract partial class TimeSeriesModelBase<T> : IRecordsUsedSeed, ITimeSe
     /// </summary>
     internal bool IsCombinedComponent { get; set; }
 
-    private double GuardThreshold(double maxAbsValue)
+    private protected double GuardThreshold(double maxAbsValue = -1)
         => maxAbsValue > 0
             ? maxAbsValue
             : (IsCombinedComponent ? null : Options.MaxPredictionAbsValue) ?? _autoGuardThreshold;
