@@ -32,6 +32,9 @@ internal static class ModelText
     internal static List<int> Tacotron(TextTable table, string text, TextCleaner cleaner, bool dictionary, bool end = false, bool endMark = false)
     {
         var ids = Cut(table.Encoder().EncodeTacotronText(text, cleaner, dictionary, endMark), table.Maximum);
+        // Preserve an empty encoding for PreprocessText to reject. EOS and blanks
+        // describe a sequence and cannot supply its missing content.
+        if (ids.Count == 0) return ids;
         int endId = Array.IndexOf(table.Symbols, "~");
         if (end && endId >= 0) ids.Add(endId);
         return table.Blank ? SymbolTextEncoder.Intersperse(ids, table.Symbols.Length) : ids;
@@ -39,19 +42,19 @@ internal static class ModelText
 
     /// <summary>janvainer/speedyspeech's <c>TextProcessor</c>: g2p_en's phones of the lower-case text.</summary>
     internal static List<int> SpeedySpeech(TextTable table, string text)
-        => Cut(table.Encoder().Encode(G2pEn.Default.Word(text.ToLowerInvariant()), Unknown(table, "<unk>")), table.Maximum);
+        => Cut(table.Encoder().Encode(G2pEn.Default.Sentence(text.ToLowerInvariant()), Unknown(table, "<unk>")), table.Maximum);
 
     /// <summary>NATSpeech's English phones with word boundaries (PortaSpeech, ProDiff).</summary>
     internal static List<int> NatSpeech(TextTable table, string text)
         => Cut(table.Encoder().Encode(NatSpeechFrontEnd.EnglishPhonesOf(text), Unknown(table, "<UNK>")), table.Maximum);
 
     /// <summary>VITS's and Matcha-TTS's <c>english_cleaners2</c>: the phonemizer reads the text in ASCII and lower case with
-    /// abbreviations expanded. Matcha-TTS also removes brackets; a multilingual model keeps the accents.</summary>
-    internal static List<int> Vits(TextTable table, string text, Func<string, string>? phonemizer, bool removeBrackets = false,
-        bool keepAccents = false)
+    /// abbreviations expanded. Matcha-TTS also removes brackets. YourTTS keeps accents.</summary>
+    internal static List<int> Vits(TextTable table, string text, Func<string, string>? phonemizer, bool removeBrackets = false, bool preserveAccents = false)
     {
+        string input = preserveAccents ? text : EnglishTextCleaner.ToAscii(text);
         string phonemes = SymbolTextEncoder.Phonemize(table.Model, phonemizer,
-            EnglishTextCleaner.ExpandAbbreviations((keepAccents ? text : EnglishTextCleaner.ToAscii(text)).ToLowerInvariant()));
+            EnglishTextCleaner.ExpandAbbreviations(input.ToLowerInvariant()));
         if (removeBrackets) phonemes = Brackets.Replace(phonemes, "");
         return Cut(table.Encoder().EncodeCharacters(EnglishTextCleaner.CollapseWhiteSpace(phonemes)), table.Maximum);
     }
@@ -59,11 +62,11 @@ internal static class ModelText
     /// <summary>ForwardTacotron's cleaner: numbers and abbreviations in words, then the phonemes the table has.</summary>
     internal static List<int> ForwardTacotron(TextTable table, string text, Func<string, string>? phonemizer)
     {
+        string phonemes = SymbolTextEncoder.Phonemize(table.Model, phonemizer,
+            EnglishTextCleaner.ExpandAbbreviations(G2pEnNumbers.Normalize(EnglishTextCleaner.ToAscii(text))));
         var encoder = table.Encoder();
-        // The official cleaner drops the other characters before it merges and trims the spaces they leave behind.
-        string phonemes = encoder.KnownCharacters(SymbolTextEncoder.Phonemize(table.Model, phonemizer,
-            EnglishTextCleaner.ExpandAbbreviations(G2pEnNumbers.Normalize(EnglishTextCleaner.ToAscii(text)))));
-        return Cut(encoder.EncodeCharacters(EnglishTextCleaner.CollapseWhiteSpace(phonemes).Trim()), table.Maximum);
+        string known = encoder.FilterCharacters(phonemes);
+        return Cut(encoder.EncodeCharacters(EnglishTextCleaner.CollapseWhiteSpace(known).Trim()), table.Maximum);
     }
 
     /// <summary>piper-phonemize's ids: one per code point of the decomposed phonemes. The embedding may have more rows than
@@ -72,8 +75,7 @@ internal static class ModelText
         => Cut(table.Encoder(exact: false).EncodeCharacters(
             SymbolTextEncoder.Phonemize(table.Model, phonemizer, text).Normalize(NormalizationForm.FormD)), table.Maximum);
 
-    /// <summary>F5-TTS's characters and pinyin; an unknown one reads as the table's space (id 0 in the published table), or is
-    /// left out when the table has none.</summary>
+    /// <summary>F5-TTS reads unknown symbols as the table's space (id 0 for the published table), or skips them if absent.</summary>
     internal static List<int> Pinyin(TextTable table, string text)
         => Cut(table.Encoder().Encode(PinyinCharacters.Convert(text), Unknown(table, " ")), table.Maximum);
 
@@ -86,13 +88,7 @@ internal static class ModelText
         return Cut(new TextTable(model, symbols, vocabSize, maximum).Encoder().EncodeCharacters(text), maximum);
     }
 
-    // Checked here, before blanks and an end symbol make a text without a single known symbol look like one that has some.
-    private static List<int> Cut(List<int> ids, int maximum)
-    {
-        if (ids.Count == 0)
-            throw new ArgumentException("The text has no symbol that the model's symbol table contains.", "text");
-        return ids.Count <= maximum ? ids : ids.GetRange(0, maximum);
-    }
+    private static List<int> Cut(List<int> ids, int maximum) => ids.Count <= maximum ? ids : ids.GetRange(0, maximum);
 
     private static int? Unknown(TextTable table, string symbol)
         => Array.IndexOf(table.Symbols, symbol) is int id and >= 0 ? id : null;

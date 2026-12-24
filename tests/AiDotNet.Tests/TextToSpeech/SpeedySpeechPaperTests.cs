@@ -103,12 +103,30 @@ public class SpeedySpeechPaperTests
     public async Task Synthesis_ProducesAFiniteMelSpectrogram_OfThePredictedLength()
     {
         await Task.Yield();
-        var mel = CreateModel().Synthesize("hello");
+        var model = CreateModel();
+        int phonemes = model.TextToTokens("hello").Length;
+        Assert.Equal(4, phonemes);
+        var mel = model.Synthesize("hello");
         Assert.Equal(2, mel.Rank);
         Assert.Equal(MelBins, mel.Shape[1]);
-        // "hello" is HH AH0 L OW1.
-        Assert.True(mel.Shape[0] >= 4, $"Every phoneme lasts at least one frame; got {mel.Shape[0]} frames for 4 phonemes.");
+        Assert.True(mel.Shape[0] >= phonemes, $"Got {mel.Shape[0]} frames for {phonemes} phonemes.");
         for (int i = 0; i < mel.Length; i++) Assert.True(AiDotNet.Helpers.NumericalStabilityHelper.IsFinite(mel[i]), $"mel[{i}] = {mel[i]}");
+    }
+
+    [Fact]
+    public void PredictedDurations_BoundExtremeValuesAndPreserveOrdinaryRounding()
+    {
+        using var model = CreateModel();
+        var ordinary = new Tensor<double>(new[] { -20.0, Math.Log(2.1), Math.Log(3.8) }, new[] { 3 });
+        Assert.Equal(new[] { 1, 2, 4 }, model.InferenceDurations(ordinary));
+
+        int limit = new SpeedySpeechOptions().MaxMelLength;
+        var extreme = new Tensor<double>(new[] { 1000.0, -20.0, 1000.0 }, new[] { 3 });
+        int[] bounded = model.InferenceDurations(extreme);
+        Assert.Equal(limit, bounded.Sum());
+        Assert.Equal(1, bounded[1]);
+        Assert.InRange(Math.Abs(bounded[0] - bounded[2]), 0, 1);
+        Assert.Throws<ArgumentOutOfRangeException>(() => model.InferenceDurations(new Tensor<double>(new[] { limit + 1 })));
     }
 
     [Fact(Timeout = 60000)]

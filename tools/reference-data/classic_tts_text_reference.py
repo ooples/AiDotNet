@@ -7,10 +7,11 @@ ForwardTacotron, speedyspeech (its TextProcessor over g2p_en) and SWivid/F5-TTS'
 The phonemizer of the four phoneme models is replaced by `fake_phonemizer`, which the C# test repeats: it rewrites a few
 letters, so the ids still show the text the official code hands to a phonemizer.
 Default: verify; --write: regenerate. Pass --official, a directory with the checkouts named as in REPOSITORIES. Needs
-unidecode, inflect, pypinyin 0.55.0, rjieba, g2p_en 2.1.0.
+Unidecode 1.3.8 (the embedded AsciiTransliterator table), inflect, pypinyin 0.55.0, rjieba, g2p_en 2.1.0.
 """
 import argparse
 import importlib
+from importlib.metadata import version
 import json
 import os
 import re
@@ -92,6 +93,8 @@ def source(path, start, end=None):
 
 
 def compute(official):
+    if version("Unidecode") != "1.3.8":
+        raise RuntimeError("Use Unidecode 1.3.8 to match the embedded ASCII replacement table")
     out = {}
     english = ["english_cleaners"]
     for name, folder in (("Tacotron", "tacotron"), ("DeepVoice3", "deepvoice3/deepvoice3_pytorch/frontend"), ("TransformerTTS", "transformer-tts")):

@@ -115,7 +115,7 @@ public interface IAudioDiffusionModel<T> : IDiffusionModel<T>
     /// <param name="prompt">Text description of the desired music.</param>
     /// <param name="negativePrompt">What to avoid in the music.</param>
     /// <param name="durationSeconds">Length of music to generate.</param>
-    /// <param name="numInferenceSteps">Number of denoising steps.</param>
+    /// <param name="numInferenceSteps">Denoising steps. Omit to use the configured count or the model default.</param>
     /// <param name="guidanceScale">Classifier-free guidance scale.</param>
     /// <param name="seed">Optional random seed.</param>
     /// <returns>Audio waveform tensor.</returns>
@@ -129,7 +129,7 @@ public interface IAudioDiffusionModel<T> : IDiffusionModel<T>
         string prompt,
         string? negativePrompt = null,
         double? durationSeconds = null,
-        int numInferenceSteps = 100,
+        int? numInferenceSteps = null,
         double guidanceScale = 3.0,
         int? seed = null);
 

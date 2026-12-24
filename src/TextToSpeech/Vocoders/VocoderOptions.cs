@@ -1,5 +1,7 @@
 using AiDotNet.Models.Options;
 using AiDotNet.Onnx;
+using Newtonsoft.Json;
+using Newtonsoft.Json.Linq;
 
 namespace AiDotNet.TextToSpeech.Vocoders;
 
@@ -60,16 +62,41 @@ public class VocoderOptions : ModelOptions, AiDotNet.Models.ISavedOptionsUpgrade
     {
         if (savedNames is null) throw new ArgumentNullException(nameof(savedNames));
         if (savedNames.Any(n => n.Equals("NumDiffusionSteps", StringComparison.OrdinalIgnoreCase)))
-            UseSettingsOfOlderRelease(savedNames);
+            UseSettingsOfOlderRelease(new HashSet<string>(savedNames, StringComparer.OrdinalIgnoreCase));
     }
 
-    /// <summary>Whether a file holds a setting under this name, which then stays.</summary>
-    private protected static bool Holds(ICollection<string> savedNames, string name)
-        => savedNames.Any(n => n.Equals(name, StringComparison.OrdinalIgnoreCase));
-
-    /// <summary>Sets the options added after release 0.236, except those the file holds, to what that release did.</summary>
+    /// <summary>Sets the options added after release 0.236 to what that release did.</summary>
     /// <param name="savedNames">The settings the file holds.</param>
     private protected virtual void UseSettingsOfOlderRelease(ICollection<string> savedNames)
     {
     }
+}
+
+/// <summary>Reads vocoder options, and gives options saved by an older release the settings their network was built and
+/// trained with, where a later release added an option whose default is another network.</summary>
+internal sealed class SavedVocoderOptionsConverter : JsonConverter
+{
+    public override bool CanWrite => false;
+    public override bool CanConvert(Type objectType) => typeof(VocoderOptions).IsAssignableFrom(objectType);
+
+    /// <summary>Applies <see cref="AiDotNet.Models.ISavedOptionsUpgrade"/> for the settings the file names.</summary>
+    internal static void Upgrade(object options, IEnumerable<string> names)
+    {
+        if (options is AiDotNet.Models.ISavedOptionsUpgrade saved) saved.UpgradeSaved(names.ToList());
+    }
+
+    public override object? ReadJson(JsonReader reader, Type objectType, object? existingValue, JsonSerializer serializer)
+    {
+        if (reader.TokenType == JsonToken.Null) return null;
+        var data = JObject.Load(reader);
+        var options = existingValue ?? serializer.ContractResolver.ResolveContract(objectType).DefaultCreator?.Invoke()
+            ?? throw new JsonSerializationException($"Cannot construct {objectType.FullName} options.");
+        using var saved = data.CreateReader();
+        serializer.Populate(saved, options);
+        Upgrade(options, data.Properties().Select(p => p.Name));
+        return options;
+    }
+
+    public override void WriteJson(JsonWriter writer, object? value, JsonSerializer serializer)
+        => throw new NotSupportedException("Serialization uses the default options contract.");
 }

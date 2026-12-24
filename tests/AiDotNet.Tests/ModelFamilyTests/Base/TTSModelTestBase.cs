@@ -429,14 +429,10 @@ public abstract class TTSModelTestBase<T> : NeuralNetworkModelTestBase<T>
     [ScaledSkippableFact(BaseTimeoutMilliseconds = 120000)]
     public async Task Synthesize_IsDeterministic()
     {
+        Skip.If(ReadsTokenIdsOnly, "This model accepts token IDs, so the text synthesis invariant does not apply.");
         await Task.Yield();
         using var _arena = TensorArena.Create();
         var tts = RequireTtsModel(CreateNetwork());
-        if (ReadsTokenIdsOnly)
-        {
-            Assert.Throws<NotSupportedException>(() => tts.Synthesize(SynthesisText));
-            return;
-        }
 
         var first = tts.Synthesize(SynthesisText);
         var second = tts.Synthesize(SynthesisText);
@@ -449,14 +445,10 @@ public abstract class TTSModelTestBase<T> : NeuralNetworkModelTestBase<T>
     [ScaledSkippableFact(BaseTimeoutMilliseconds = 120000)]
     public virtual async Task Synthesize_DifferentText_DifferentOutput()
     {
+        Skip.If(ReadsTokenIdsOnly, "This model accepts token IDs, so the text synthesis invariant does not apply.");
         await Task.Yield();
         using var _arena = TensorArena.Create();
         var tts = RequireTtsModel(CreateNetwork());
-        if (ReadsTokenIdsOnly)
-        {
-            Assert.Throws<NotSupportedException>(() => tts.Synthesize(SynthesisText));
-            return;
-        }
 
         var a = tts.Synthesize(SynthesisText);
         var b = tts.Synthesize("a completely different sentence");

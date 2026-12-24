@@ -66,10 +66,6 @@ public partial class YourTTS<T> : StochasticDurationVitsBase<T>
 {
     private HaspSpeakerEncoder<T>? _speakerEncoder;
 
-    /// <inheritdoc/>
-    /// <remarks>The model is multilingual: Portuguese "avó" and "avô" are different words.</remarks>
-    private protected override bool KeepsAccents => true;
-
     /// <summary>Creates a YourTTS model that runs an exported ONNX graph.</summary>
     public YourTTS(NeuralNetworkArchitecture<T> architecture, string modelPath, YourTTSOptions? options = null)
         : base(architecture, modelPath, Configure(options))
@@ -84,6 +80,12 @@ public partial class YourTTS<T> : StochasticDurationVitsBase<T>
     }
 
     private YourTTSOptions PaperOptions => (YourTTSOptions)VitsOptions;
+
+    /// <inheritdoc />
+    /// <remarks>YourTTS is multilingual. The phonemizer needs the distinction between words such as avó and avô.</remarks>
+    private protected override List<int> ReadText(string text)
+        => FrontEnd.ModelText.Vits(new FrontEnd.TextTable("YourTTS", PaperOptions.TextSymbols ?? FrontEnd.TextSymbolTables.Vits,
+            PaperOptions.VocabSize, MaxTextTokens), text, PaperOptions.TextPhonemizer, preserveAccents: true);
 
     private static YourTTSOptions Configure(YourTTSOptions? options)
     {

@@ -122,7 +122,7 @@ public class FreGradOptions : PriorGradOptions
 
     private protected override void UseSettingsOfOlderRelease(ICollection<string> savedNames)
     {
-        if (!Holds(savedNames, nameof(FilterPrior))) FilterPrior = false;
-        if (!Holds(savedNames, nameof(FilterSubBands))) FilterSubBands = false;
+        if (!savedNames.Contains(nameof(FilterPrior))) FilterPrior = false;
+        if (!savedNames.Contains(nameof(FilterSubBands))) FilterSubBands = false;
     }
 }

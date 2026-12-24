@@ -1,5 +1,6 @@
 using AiDotNet.Enums;
 using AiDotNet.NeuralNetworks;
+using AiDotNet.NeuralNetworks.Layers;
 using AiDotNet.TextToSpeech;
 using AiDotNet.TextToSpeech.Classic;
 using AiDotNet.TextToSpeech.EndToEnd;
@@ -71,6 +72,29 @@ public sealed class ClassicTtsTextReferenceTests
     }
 
     [Fact]
+    public void UnknownCharacters_CannotBecomeBlankOrEndOnlySequences()
+    {
+        var glow = Table(TextSymbolTables.Tacotron2, blank: true);
+        var deepVoice = Table(TextSymbolTables.Tacotron);
+        Assert.Empty(ModelText.Tacotron(glow, "\u2603", TextCleaner.None, dictionary: false));
+        Assert.Empty(ModelText.Tacotron(deepVoice, "\u2603", TextCleaner.None, dictionary: false, end: true, endMark: true));
+        Assert.Empty(SymbolTextEncoder.Intersperse(Array.Empty<int>(), 0));
+        Assert.Equal(new[] { 0, 7, 0 }, SymbolTextEncoder.Intersperse(new[] { 7 }, 0));
+    }
+
+    [Fact]
+    public void PortaSpeech_UsesLegacySpaceForUnmatchedVocabulariesAndSilenceForKnownPhones()
+    {
+        var symbols = TextSymbolTables.NatSpeech;
+        Assert.Equal(new[] { 1, 1, 1 }, PortaSpeech<double>.InferWordLengths(
+            new[] { 10, 32, 20 }, symbols, 256, LayerInputDomain.Indices(256)));
+        Assert.Equal(new[] { 2, 1, 1, 1 }, PortaSpeech<double>.InferWordLengths(
+            new[] { 6, 7, 5, 5, 8 }, symbols, 16, LayerInputDomain.Indices(5, 21)));
+        Assert.Equal(new[] { 2, 1, 1 }, PortaSpeech<double>.InferWordLengths(
+            new[] { 1, 2, 0, 1 }, new[] { "<EOS>", "AA", "B" }, 3, LayerInputDomain.Indices(3)));
+    }
+
+    [Fact]
     public void PinyinSymbols_MatchTheOfficialCode()
     {
         var expected = Fixture.Value["PinyinSymbols"]?.ToObject<string[][]>() ?? throw new InvalidDataException("PinyinSymbols");
@@ -123,16 +147,6 @@ public sealed class ClassicTtsTextReferenceTests
         return new MatchaTTS<double>(Architecture(), options);
     }
 
-    [Theory]
-    [InlineData("Tacotron")]
-    [InlineData("Tacotron2")]
-    [InlineData("GradTTS")]
-    [InlineData("VITS")]
-    [InlineData("MatchaTTS")]
-    [InlineData("ForwardTacotron")]
-    public void ATextWithoutAnyKnownSymbol_IsRejected_NotReadAsBlanks(string model)
-        => Assert.Throws<ArgumentException>(() => Read(model, "\u4F60\u597D"));
-
     private static PortaSpeech<double> CreatePortaSpeech(string[]? symbols, int vocabSize) => new(Architecture(), new PortaSpeechOptions
     {
         TextSymbols = symbols, VocabSize = vocabSize, HiddenDim = 8, EncoderDim = 8, NumHeads = 2, NumEncoderLayers = 1, NumWordEncoderLayers = 1,
@@ -141,43 +155,8 @@ public sealed class ClassicTtsTextReferenceTests
         PostNetShareGroupSize = 1, MelChannels = 8,
     });
 
-    // The table the error message names: words end at the space only, as they did up to release 0.237.
-    private static string[] CharacterCodes() => Enumerable.Range(0, 256).Select(id => id == 32 ? " " : "c" + id).ToArray();
-
     [Fact]
-    public void PortaSpeech_FindsWordsWithTheTableOfItsOptions()
-    {
-        var tokens = new Tensor<double>(new[] { 4 });
-        tokens[0] = 2; tokens[1] = 3; tokens[2] = 1; tokens[3] = 2;
-
-        using var own = CreatePortaSpeech(new[] { "<pad>", " ", "a", "b" }, 4);
-        Assert.Equal(new[] { 2, 1, 1 }, own.ResolveWords(tokens, null));
-
-        using var unknown = CreatePortaSpeech(null, 40);
-        var error = Assert.Throws<InvalidOperationException>(() => unknown.ResolveWords(tokens, null));
-        Assert.Contains("TextSymbols", error.Message);
-        Assert.Contains("40", error.Message);
-        Assert.Equal(new[] { 3, 1 }, unknown.ResolveWords(tokens, new[] { 3, 1 }));
-
-        // A model of character codes: the table the error names can be set on a loaded model.
-        string path = Path.Combine(Path.GetTempPath(), $"aidn-{Guid.NewGuid():N}.bin");
-        using var saved = CreatePortaSpeech(null, 256);
-        using var loaded = CreatePortaSpeech(null, 256);
-        try
-        {
-            saved.SaveModel(path);
-            loaded.LoadModel(path);
-        }
-        finally { File.Delete(path); }
-        var codes = new Tensor<double>("ab c.d".Select(c => (double)c).ToArray(), new[] { 6 });
-        Assert.Throws<InvalidOperationException>(() => loaded.Predict(codes));
-        Assert.IsType<PortaSpeechOptions>(loaded.GetOptions()).TextSymbols = CharacterCodes();
-        Assert.Equal(new[] { 2, 1, 3 }, loaded.ResolveWords(codes, null));
-        Assert.Equal(8, loaded.Predict(codes).Shape[1]);
-    }
-
-    [Fact]
-    public void PortaSpeech_SavedThroughTheBuilder_GetsItsTableFromTheFactorysModel()
+    public void PortaSpeech_SavedThroughTheBuilder_KeepsTheWordsOfItsCharacterCodes()
     {
         using var trained = CreatePortaSpeech(null, 256);
         var result = ((AiModelBuilder<double, Tensor<double>, Tensor<double>>)new AiModelBuilder<double, Tensor<double>, Tensor<double>>()
@@ -192,13 +171,11 @@ public sealed class ClassicTtsTextReferenceTests
         }
         finally { File.Delete(path); }
 
+        // 256 character codes have no symbol table: the space alone ends a word, as when the model was trained.
         var codes = new Tensor<double>("ab c.d".Select(c => (double)c).ToArray(), new[] { 6 });
-        var error = Assert.ThrowsAny<Exception>(() => loaded.Predict(codes));
-        Assert.Contains("TextSymbols", error.ToString());
-
-        Assert.IsType<PortaSpeechOptions>(created.GetOptions()).TextSymbols = CharacterCodes();
-        Assert.Equal(new[] { 2, 1, 3 }, created.ResolveWords(codes, null));
-        Assert.Equal(8, loaded.Predict(codes).Shape[1]);
+        var expected = trained.Predict(codes);
+        Assert.Equal(8, expected.Shape[1]);
+        Assert.Equal(expected.ToArray(), loaded.Predict(codes).ToArray());
     }
 
     [Fact]
@@ -217,28 +194,18 @@ public sealed class ClassicTtsTextReferenceTests
         Assert.Equal("av\u00F3  av\u00F4", seen);
     }
 
-    [Fact]
-    public void AnUnknownSymbolOfF5AndE2_ReadsAsTheTablesSpace()
-    {
-        Assert.Equal(new[] { 1 }, ModelText.Pinyin(new TextTable("Test", new[] { "a", " ", "b" }, 3, 100), "c").ToArray());
-        Assert.Equal(new[] { 1 }, ModelText.Pinyin(new TextTable("Test", new[] { "a", "b" }, 2, 100), "cb").ToArray());
-    }
-
-    [Fact]
-    public void ASymbolOutsideTheBasicPlane_IsOneSymbol()
-    {
-        var encoder = new SymbolTextEncoder("Test", new[] { "a", "\U00010400", "b" });
-        const string text = "a\U00010400b";
-        Assert.Equal(new[] { 0, 1, 2 }, encoder.EncodeCharacters(text).ToArray());
-        Assert.Equal(new[] { 0, 1, 2 }, encoder.EncodeTacotronText(text, TextCleaner.None, false).ToArray());
-        Assert.Equal(text, encoder.KnownCharacters(text + "c"));
-    }
-
     [Theory]
-    [InlineData("SpeedySpeech")]
-    [InlineData("Tacotron")]
-    [InlineData("Tacotron2")]
-    [InlineData("TransformerTTS")]
+    [InlineData("DeepVoice3")]
+    [InlineData("ForwardTacotron")]
+    [InlineData("GlowTTS")]
+    [InlineData("GradTTS")]
+    [InlineData("NonAttentiveTacotron")]
+    [InlineData("ProDiff")]
+    [InlineData("PromptTTS")]
+    [InlineData("VITS")]
+    [InlineData("CoMoSpeech")]
+    [InlineData("E2TTS")]
+    [InlineData("F5TTS")]
     [InlineData("MatchaTTS")]
     public void AWrongTable_IsRejectedBeforeTheOnnxFileIsOpened(string name)
     {
@@ -252,10 +219,17 @@ public sealed class ClassicTtsTextReferenceTests
             {
                 using IDisposable model = name switch
                 {
-                    "SpeedySpeech" => new SpeedySpeech<double>(Architecture(), path, new SpeedySpeechOptions { TextSymbols = symbols }),
-                    "Tacotron" => new Tacotron<double>(Architecture(), path, new TacotronOptions { TextSymbols = symbols }),
-                    "Tacotron2" => new Tacotron2<double>(Architecture(), path, new Tacotron2Options { TextSymbols = symbols }),
-                    "TransformerTTS" => new TransformerTTS<double>(Architecture(), path, new TransformerTTSOptions { TextSymbols = symbols }),
+                    "DeepVoice3" => new DeepVoice3<double>(Architecture(), path, new DeepVoice3Options { TextSymbols = symbols }),
+                    "ForwardTacotron" => new ForwardTacotron<double>(Architecture(), path, new ForwardTacotronOptions { TextSymbols = symbols }),
+                    "GlowTTS" => new GlowTTS<double>(Architecture(), path, new GlowTTSOptions { TextSymbols = symbols }),
+                    "GradTTS" => new GradTTS<double>(Architecture(), path, new GradTTSOptions { TextSymbols = symbols }),
+                    "NonAttentiveTacotron" => new NonAttentiveTacotron<double>(Architecture(), path, new NonAttentiveTacotronOptions { TextSymbols = symbols }),
+                    "ProDiff" => new ProDiff<double>(Architecture(), path, new ProDiffOptions { TextSymbols = symbols }),
+                    "PromptTTS" => new AiDotNet.TextToSpeech.DescriptionBased.PromptTTS<double>(Architecture(), path, new AiDotNet.TextToSpeech.DescriptionBased.PromptTTSOptions { TextSymbols = symbols }),
+                    "VITS" => new VITS<double>(Architecture(), path, new VITSOptions { TextSymbols = symbols }),
+                    "CoMoSpeech" => new CoMoSpeech<double>(Architecture(), path, new CoMoSpeechOptions { TextSymbols = symbols }),
+                    "E2TTS" => new E2TTS<double>(Architecture(), path, new E2TTSOptions { TextSymbols = symbols }),
+                    "F5TTS" => new F5TTS<double>(Architecture(), path, new F5TTSOptions { TextSymbols = symbols }),
                     _ => new MatchaTTS<double>(Architecture(), path, new MatchaTTSOptions { TextSymbols = symbols }),
                 };
             });
@@ -328,5 +302,85 @@ public sealed class ClassicTtsTextReferenceTests
         var glow = new GlowTTSOptions(new GlowTTSOptions { TextCleaner = TextCleaner.Basic, UsePronunciationDictionary = false, AddBlank = true });
         Assert.Equal((TextCleaner.Basic, false, true), (glow.TextCleaner, glow.UsePronunciationDictionary, glow.AddBlank));
         Assert.DoesNotContain("TextPhonemizer", Newtonsoft.Json.JsonConvert.SerializeObject(vits));
+    }
+
+    [Fact]
+    public void Transliteration_UsesCompleteUnidecodeReplacements()
+    {
+        Assert.Equal("moskva", EnglishTextCleaner.Clean("Москва", TextCleaner.Transliteration));
+        Assert.Equal("cafe", EnglishTextCleaner.Clean("café", TextCleaner.Transliteration));
+        Assert.Equal("strasse", EnglishTextCleaner.Clean("Straße", TextCleaner.Transliteration));
+        Assert.Equal("Москва", EnglishTextCleaner.Clean("Москва", TextCleaner.None));
+    }
+
+    [Fact]
+    public void CharacterEncoders_PreserveSupplementarySymbols()
+    {
+        var encoder = new SymbolTextEncoder("Unicode", new[] { "a", "\U00010400", "b" });
+        Assert.Equal(new[] { 0, 1, 2 }, encoder.EncodeCharacters("a\U00010400b"));
+        Assert.Equal(new[] { 0, 1, 2 }, encoder.EncodeTacotronText("a_\U00010400~b", TextCleaner.None, false));
+    }
+
+    [Fact]
+    public void Pinyin_UsesTheConfiguredSpaceOrSkipsUnknownSymbols()
+    {
+        Assert.Equal(new[] { 1 }, ModelText.Pinyin(Table(new[] { "a", " ", "b" }), "c"));
+        Assert.Empty(ModelText.Pinyin(Table(new[] { "a", "b" }), "c"));
+        Assert.Equal(new[] { 0, 1, 2 }, ModelText.Pinyin(Table(new[] { "a", " ", "b" }), "acb"));
+    }
+
+    [Fact]
+    public void MultilingualPhonemizer_ReceivesAccents()
+    {
+        var table = Table(new[] { "a", "v", "ó", "ô", "o" });
+        Assert.Equal(new[] { 0, 1, 2 }, ModelText.Vits(table, "AVÓ", x => x, preserveAccents: true));
+        Assert.Equal(new[] { 0, 1, 3 }, ModelText.Vits(table, "avô", x => x, preserveAccents: true));
+        Assert.Equal(new[] { 0, 1, 4 }, ModelText.Vits(table, "avô", x => x));
+    }
+
+    [Fact]
+    public void SpeedySpeech_TokenizesTheWholeSentence()
+    {
+        // g2p_en 2.1.0, nltk.tokenize.TweetTokenizer on the normalized text.
+        Assert.Equal(new[] { "hello", ",", "world", "!" }, G2pEn.SentenceTokens("hello,world!"));
+        Assert.Equal(new[] { "don't", "re-enter", "...", "example.com", "?", "?", "?" },
+            G2pEn.SentenceTokens("Don't re-enter... example.com????"));
+        string[] phones = { "HH", "AH0", "L", "OW1", " ", ",", " ", "W", "ER1", "L", "D", " ", "!" };
+        var symbols = TextSymbolTables.SpeedySpeech;
+        Assert.Equal(phones.Select(phone => Array.IndexOf(symbols, phone)), ModelText.SpeedySpeech(Table(symbols), "hello,world!"));
+    }
+
+    [Fact]
+    public void InvalidTextTables_AreRejectedBeforeOpeningAnOnnxSession()
+    {
+        // A real path to a non-ONNX file distinguishes option validation from loading the model.
+        string path = typeof(ClassicTtsTextReferenceTests).Assembly.Location;
+        string[] empty = Array.Empty<string>();
+        Assert.Throws<ArgumentException>("symbols", () => new SpeedySpeech<double>(Architecture(), path, new SpeedySpeechOptions { TextSymbols = empty }));
+        Assert.Throws<ArgumentException>("symbols", () => new Tacotron<double>(Architecture(), path, new TacotronOptions { TextSymbols = empty }));
+        Assert.Throws<ArgumentException>("symbols", () => new Tacotron2<double>(Architecture(), path, new Tacotron2Options { TextSymbols = empty }));
+        Assert.Throws<ArgumentException>("symbols", () => new TransformerTTS<double>(Architecture(), path, new TransformerTTSOptions { TextSymbols = empty }));
+    }
+}
+
+/// <summary>Symbol tables for test models whose text embedding is smaller than the official one.</summary>
+internal static class TinyTextTable
+{
+    private const string Characters = " abcdefghijklmnopqrstuvwxyz.,!?'";
+
+    /// <summary>A table of <paramref name="count"/> symbols: the space, letters and punctuation, then symbols no text has.</summary>
+    internal static string[] Letters(int count) => Enumerable.Range(0, count)
+        .Select(i => i < Characters.Length ? Characters[i].ToString() : $"<{i}>").ToArray();
+
+    /// <summary>Keeps a test's own table as long as its embedding, and the embedding as long as the blank needs.</summary>
+    internal static void Reconcile(object options, string option)
+    {
+        if (options is not AiDotNet.TextToSpeech.TtsModelOptions tts) return;
+        var symbols = options.GetType().GetProperty("TextSymbols");
+        if (option == "VocabSize" && tts.VocabSize > 0 && symbols?.GetValue(options) is string[] table && table.Length != tts.VocabSize)
+            symbols.SetValue(options, Letters(tts.VocabSize));
+        if (option == "AddBlank" && options is AiDotNet.TextToSpeech.Classic.GlowTTSOptions or AiDotNet.TextToSpeech.Classic.GradTTSOptions
+            or AiDotNet.TextToSpeech.FlowDiffusion.CoMoSpeechOptions)
+            tts.VocabSize += options.GetType().GetProperty(option)?.GetValue(options) is true ? 1 : -1;
     }
 }

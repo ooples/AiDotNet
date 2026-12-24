@@ -36,23 +36,23 @@ internal sealed class SymbolTextEncoder
                 continue;
             }
             if (unknown is int unknownId) result.Add(unknownId);
-            Report(token, unknown is not null);
+            ReportUnknown(token, unknown);
         }
         return result;
     }
 
-    private void Report(string token, bool asUnknown)
+    private void ReportUnknown(string token, int? unknown)
     {
         if (Reported.TryAdd((_model, token), true))
             Trace.TraceWarning($"{_model}'s symbol table does not have '{token}': the model "
-                + (asUnknown ? "reads it as its unknown symbol." : "does not read it.") + " This is reported once per symbol.");
+                + (unknown is null ? "does not read it." : "reads it as its unknown symbol.") + " This is reported once per symbol.");
     }
 
-    /// <summary><paramref name="text"/> without the characters outside the table.</summary>
-    internal string KnownCharacters(string text) => string.Concat(ChineseText.Codepoints(text).Where(c =>
+    /// <summary>ForwardTacotron filters invalid phones before it collapses internal spaces and trims both ends.</summary>
+    internal string FilterCharacters(string text) => string.Concat(ChineseText.Codepoints(text).Where(symbol =>
     {
-        if (_ids.ContainsKey(c)) return true;
-        Report(c, asUnknown: false);
+        if (_ids.ContainsKey(symbol)) return true;
+        ReportUnknown(symbol, null);
         return false;
     }));
 
@@ -93,6 +93,7 @@ internal sealed class SymbolTextEncoder
     /// <summary><paramref name="blank"/> between and around the ids (the official <c>intersperse</c>).</summary>
     internal static List<int> Intersperse(IReadOnlyList<int> ids, int blank)
     {
+        if (ids.Count == 0) return new List<int>();
         var result = new List<int>(2 * ids.Count + 1) { blank };
         foreach (int id in ids)
         {

@@ -104,11 +104,11 @@ internal sealed class AveragedPerceptronTagger
 
 /// <summary>
 /// g2p_en 2.1.0 (Kyubyong Park; Apache-2.0), the English grapheme-to-phoneme converter MeloTTS falls back on: numbers
-/// spelled out, accents stripped, lower case and only <c>a–z ' . , ? ! -</c> kept, NLTK's tweet tokenizer and part-of-speech
+/// spelled out, accents stripped, lower case and only <c>a–z ' . , ? ! -</c> kept, NLTK's tokenizer and part-of-speech
 /// tagger, then per word its homograph pronunciation for the tagged part of speech, else its CMU dictionary (0.7b)
 /// pronunciation, else the prediction of g2p_en's GRU encoder–decoder.
 /// </summary>
-/// <remarks>The tokenizer is NLTK's TweetTokenizer, as in g2p_en 2.1.0: a word keeps its apostrophes and dashes.</remarks>
+/// tokenizer leaves the word whole; <see cref="Word"/> is that use.</remarks>
 internal sealed class G2pEn
 {
     private static readonly Lazy<G2pEn> Shared = new(() => new G2pEn());
@@ -181,18 +181,34 @@ internal sealed class G2pEn
     /// </summary>
     public bool TryGetCmu(string word, out string[] phones) => _cmu.TryGetValue(word, out phones!);
 
-    /// <summary>
-    /// <c>G2p()(text)</c>: the phones (ARPAbet with stress) of the text's words, separated by " "; a token without a
-    /// letter stays as it is.
-    /// </summary>
-    public List<string> Word(string text)
+    // After g2p_en removes everything except a-z, space and '.,?!-, TweetTokenizer can
+    // recognize only bare domains, hyphenated or apostrophized words, plain words, ellipses
+    // and single marks. Its repeated-punctuation guard runs before tokenization.
+    private static readonly Regex RepeatMark = new(@"([^a-z])\1{3,}", RegexOptions.CultureInvariant);
+    private static readonly Regex TweetToken = new(
+        @"[a-z]+(?:[.-][a-z]+){0,126}\.[a-z]{2,13}\b|[a-z][a-z'-]+[a-z]|[a-z]+|\.(?: *\.)+|\S",
+        RegexOptions.CultureInvariant);
+
+    internal static string[] SentenceTokens(string text)
+    {
+        string normalized = RepeatMark.Replace(Normalize(text), "$1$1$1");
+        return TweetToken.Matches(normalized).Cast<Match>().Select(match => match.Value).ToArray();
+    }
+
+    /// <summary><c>G2p()(text)</c> of g2p_en 2.1.0, for a word or a sentence: the pronunciation's phones (ARPAbet with
+    /// stress), a token without letters as itself, and a space between tokens.</summary>
+    public List<string> Word(string text) => Words(SentenceTokens(text));
+
+    /// <summary>g2p_en 2.1.0 over the full sentence, including the context used to tag homographs.</summary>
+    internal List<string> Sentence(string text) => Word(text);
+
+    private static string Normalize(string text)
     {
         text = G2pEnNumbers.Normalize(text);
         text = new string(text.Normalize(NormalizationForm.FormD)
             .Where(c => System.Globalization.CharUnicodeInfo.GetUnicodeCategory(c) != System.Globalization.UnicodeCategory.NonSpacingMark).ToArray());
         text = Keep.Replace(text.ToLowerInvariant(), "");
-        text = text.Replace("i.e.", "that is").Replace("e.g.", "for example");
-        return Words(GptSoVitsEnglishFrontEnd.TweetTokenize(text));
+        return text.Replace("i.e.", "that is").Replace("e.g.", "for example");
     }
 
     /// <summary>

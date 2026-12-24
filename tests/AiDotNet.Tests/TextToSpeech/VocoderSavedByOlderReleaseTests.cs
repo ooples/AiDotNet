@@ -1,4 +1,5 @@
 using AiDotNet.Enums;
+using AiDotNet.Models;
 using AiDotNet.NeuralNetworks;
 using AiDotNet.Tensors.LinearAlgebra;
 using AiDotNet.TextToSpeech;
@@ -100,6 +101,66 @@ public class VocoderSavedByOlderReleaseTests
     }
 
     [Theory]
+    [InlineData("resolutionfftsizes", "[2048,1024,512]")]
+    [InlineData("resolutionhopsizes", "[512,256,128]")]
+    [InlineData("resolutionwindowsizes", "[2048,1024,512]")]
+    public void ExplicitResolution_PreservesTheEntireSet(string setting, string sizes)
+    {
+        var json = new JObject { ["numdiffusionsteps"] = 50, [setting] = JArray.Parse(sizes) };
+        var saved = JsonConvert.DeserializeObject<VocosOptions>(json.ToString());
+        var defaults = new VocosOptions();
+        Assert.NotNull(saved);
+        Assert.Equal(defaults.ResolutionFftSizes, saved.ResolutionFftSizes);
+        Assert.Equal(defaults.ResolutionHopSizes, saved.ResolutionHopSizes);
+        Assert.Equal(defaults.ResolutionWindowSizes, saved.ResolutionWindowSizes);
+        AssertOldSettings(saved);
+    }
+
+    [Fact]
+    public void LegacyMarker_OnlyFillsMissingSettings()
+    {
+        const string json = """{"NumDiffusionSteps":50,"snakebeta":true,"ResidualOutputKernelSize":1,"FilterPrior":true,"multiBandResolutionDiscriminators":true,"averageFeatureLayers":false}""";
+        Assert.True(JsonConvert.DeserializeObject<BigVGANOptions>(json)!.SnakeBeta);
+        Assert.Equal(1, JsonConvert.DeserializeObject<MelGANOptions>(json)!.ResidualOutputKernelSize);
+        Assert.Equal(1, JsonConvert.DeserializeObject<MultiBandMelGANOptions>(json)!.ResidualOutputKernelSize);
+        var freGrad = JsonConvert.DeserializeObject<FreGradOptions>(json)!;
+        Assert.True(freGrad.FilterPrior);
+        Assert.False(freGrad.FilterSubBands);
+        var vocos = JsonConvert.DeserializeObject<VocosOptions>(json)!;
+        Assert.True(vocos.MultiBandResolutionDiscriminators);
+        Assert.False(vocos.AverageFeatureLayers);
+    }
+
+    [Fact]
+    public void Vocos_UpgradedResolutionsSurviveNamedBinaryRoundTrips()
+    {
+        var source = JsonConvert.DeserializeObject<VocosOptions>("""{"NumDiffusionSteps":50}""")!;
+        for (int generation = 0; generation < 2; generation++)
+        {
+            var options = new VocosOptions { MultiBandResolutionDiscriminators = false };
+            string before = options.AddedNetworkSettings;
+            var saving = new ModelStateRegistry<double>();
+            saving.DeclareOptions("vocoder", () => source);
+            using var stream = new MemoryStream();
+            using (var writer = new BinaryWriter(stream, System.Text.Encoding.UTF8, leaveOpen: true))
+                saving.WriteAll(writer);
+            stream.Position = 0;
+            var loading = new ModelStateRegistry<double>();
+            loading.DeclareOptions("vocoder", () => options);
+            using var reader = new BinaryReader(stream);
+            loading.ReadAll(reader);
+            Assert.Equal(stream.Length, stream.Position);
+            AssertOldSettings(options);
+            Assert.Equal(new[] { 1024, 2048, 512 }, options.ResolutionFftSizes);
+            Assert.Equal(new[] { 120, 240, 50 }, options.ResolutionHopSizes);
+            Assert.Equal(new[] { 600, 1200, 240 }, options.ResolutionWindowSizes);
+            Assert.NotEqual(before, options.AddedNetworkSettings);
+            Assert.Equal(source.AddedNetworkSettings, options.AddedNetworkSettings);
+            source = options;
+        }
+    }
+
+    [Theory]
     [InlineData(typeof(MelGANOptions))]
     [InlineData(typeof(MultiBandMelGANOptions))]
     [InlineData(typeof(BigVGANOptions))]
@@ -119,32 +180,5 @@ public class VocoderSavedByOlderReleaseTests
         var replace = new JsonSerializerSettings { ObjectCreationHandling = ObjectCreationHandling.Replace };
         var current = JsonConvert.SerializeObject(Activator.CreateInstance(type));
         Assert.Equal(current, JsonConvert.SerializeObject(JsonConvert.DeserializeObject(current, type, replace)));
-    }
-
-    [Fact]
-    public void ASettingTheOldFileNames_Stays()
-    {
-        T Read<T>(string settings) => JsonConvert.DeserializeObject<T>("{\"NumDiffusionSteps\":50," + settings + "}")
-            ?? throw new InvalidDataException(settings);
-        Assert.True(Read<BigVGANOptions>("\"SnakeBeta\":true").SnakeBeta);
-        Assert.Equal(7, Read<MelGANOptions>("\"ResidualOutputKernelSize\":7").ResidualOutputKernelSize);
-        Assert.Equal(7, Read<MultiBandMelGANOptions>("\"ResidualOutputKernelSize\":7").ResidualOutputKernelSize);
-        var fregrad = Read<FreGradOptions>("\"FilterPrior\":true");
-        Assert.True(fregrad.FilterPrior);
-        Assert.False(fregrad.FilterSubBands);
-        var vocos = Read<VocosOptions>("\"MultiBandResolutionDiscriminators\":true,\"ResolutionHopSizes\":[512,256,128]");
-        Assert.True(vocos.MultiBandResolutionDiscriminators);
-        Assert.True(vocos.AverageFeatureLayers);
-        Assert.Equal(new[] { 512, 256, 128 }, vocos.ResolutionHopSizes);
-    }
-
-    [Fact]
-    public void OldResolutionsOfVocos_AskForANewNetwork()
-    {
-        var options = new VocosOptions { MultiBandResolutionDiscriminators = false };
-        string before = options.AddedNetworkSettings;
-        ((AiDotNet.Models.ISavedOptionsUpgrade)options).UpgradeSaved(new[] { "NumDiffusionSteps" });
-        Assert.Equal(new[] { 1024, 2048, 512 }, options.ResolutionFftSizes);
-        Assert.NotEqual(before, options.AddedNetworkSettings);
     }
 }

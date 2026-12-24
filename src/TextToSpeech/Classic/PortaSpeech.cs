@@ -131,7 +131,6 @@ public partial class PortaSpeech<T> : TtsModelBase<T>, IAcousticModel<T>
         if (!File.Exists(modelPath))
             throw new FileNotFoundException($"ONNX model not found: {modelPath}", modelPath);
         _options.ModelPath = modelPath;
-        FrontEnd.SymbolTextEncoder.Validate(nameof(PortaSpeechOptions), _options.TextSymbols, _options.VocabSize);
         OnnxModel = new OnnxModel<T>(modelPath, _options.OnnxOptions);
         InitializeLayers();
     }
@@ -239,9 +238,9 @@ public partial class PortaSpeech<T> : TtsModelBase<T>, IAcousticModel<T>
     // ---------------------------------------------------------------- linguistic encoder
 
     /// <summary>Tokens per word: the caller's, or, as NATSpeech counts them, runs of phones with every separator,
-    /// punctuation mark and text end its own word. The symbol table says which ids those are.</summary>
-    /// <exception cref="InvalidOperationException">No word lengths are given and the vocabulary has no symbol table.</exception>
-    internal int[] ResolveWords(Tensor<T> tokens, int[]? wordLengths)
+    /// punctuation mark and text end its own word. A legacy token vocabulary without a matching table
+    /// uses the space ID from its input domain.</summary>
+    private int[] ResolveWords(Tensor<T> tokens, int[]? wordLengths)
     {
         int count = tokens.Length;
         if (wordLengths is not null)
@@ -252,20 +251,24 @@ public partial class PortaSpeech<T> : TtsModelBase<T>, IAcousticModel<T>
         }
         var symbols = _options.TextSymbols ?? FrontEnd.TextSymbolTables.NatSpeech;
         var ids = Engine.Reshape(tokens, new[] { count }).Cast<int>().ToArray();
-        if (symbols.Length != _options.VocabSize)
-            throw new InvalidOperationException($"PortaSpeech needs to know where words end, but PortaSpeechOptions.VocabSize is {_options.VocabSize} and "
-                + $"the published symbol table has {symbols.Length} symbols, so the ids of spaces and punctuation are unknown. Set TextSymbols to the "
-                + $"{_options.VocabSize} symbols the model was trained on, in the order of their ids, in the options you build the model with or, after "
-                + "loading a file, with ((PortaSpeechOptions)model.GetOptions()).TextSymbols = symbols. A model that release 0.236 or older trained on "
-                + "character codes ended words at the space only. This table does the same: Enumerable.Range(0, "
-                + $"{_options.VocabSize}).Select(id => id == {' ' % Math.Max(1, _options.VocabSize)} ? \" \" : \"c\" + id).ToArray(). "
-                + "To train, WordLengths in the sample is enough.");
-        var isSeparator = ids.Select(id => id >= 0 && id < symbols.Length && FrontEnd.NatSpeechFrontEnd.IsSilence(symbols[id])).ToArray();
+        var domain = symbols.Length == _options.VocabSize ? default : GetInputDomain(new[] { count });
+        return InferWordLengths(ids, symbols, _options.VocabSize, domain);
+    }
+
+    internal static int[] InferWordLengths(int[] ids, string[] symbols, int vocabularySize, LayerInputDomain domain)
+    {
+        // Older token inputs mapped the character code for space into the resolved
+        // index interval, including its offset for a shifted vocabulary.
+        int range = Math.Max(1, domain.MaxExclusive - domain.MinInclusive);
+        int space = domain.IsResolved ? domain.MinInclusive + ' ' % range : ' ';
         var words = new List<int>();
         int run = 0;
-        for (int i = 0; i < count; i++)
+        foreach (int id in ids)
         {
-            if (isSeparator[i])
+            bool separator = symbols.Length == vocabularySize
+                ? id >= 0 && id < symbols.Length && FrontEnd.NatSpeechFrontEnd.IsSilence(symbols[id])
+                : id == space;
+            if (separator)
             {
                 if (run > 0) words.Add(run);
                 words.Add(1);

@@ -119,10 +119,7 @@ public abstract partial class VitsTtsModelBase<T> : TtsModelBase<T>, IEndToEndTt
     /// <remarks>VITS's symbols and cleaning; Piper has its own.</remarks>
     private protected override List<int> ReadText(string text)
         => FrontEnd.ModelText.Vits(new FrontEnd.TextTable(GetType().Name.Split('`')[0], _vits.TextSymbols ?? FrontEnd.TextSymbolTables.Vits,
-            _vits.VocabSize, MaxTextTokens), text, _vits.TextPhonemizer, keepAccents: KeepsAccents);
-
-    /// <summary>Whether the phonemizer gets the text with its accents. VITS's English cleaner removes them.</summary>
-    private protected virtual bool KeepsAccents => false;
+            _vits.VocabSize, MaxTextTokens), text, _vits.TextPhonemizer);
 
     /// <summary>Gets the text encoder's width.</summary>
     public new int HiddenDim => _vits.HiddenDim;
