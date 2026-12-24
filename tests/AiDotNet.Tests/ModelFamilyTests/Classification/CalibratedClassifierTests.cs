@@ -21,6 +21,7 @@ public class CalibratedClassifierTests : ClassificationModelTestBase
             {
                 CalibrationMethod = ProbabilityCalibrationMethod.IsotonicRegression,
                 CrossValidationFolds = 5,
+                Ensemble = CalibrationEnsemble.Off,
                 Seed = 0,
             });
 

@@ -47,6 +47,31 @@ Each case's reference string must equal the `Reference` property of its `{Model}
 `LinearRegression`, `Ridge`, `Lasso` and `ElasticNet` fits on uncentred, unscaled, collinear, wide, constant-feature and
 tiny-target data. `LinearModelReferenceTests` reads it.
 
+## Logistic regression
+
+`logistic.py` writes `ModelFamilyTests/Regression/ReferenceData/logistic.json`: scikit-learn 1.10.0's `LogisticRegression`
+with every penalty, with and without an intercept, sample weights and class weights, for two and three classes. The
+script checks the optimality conditions of every fit before writing it. `LogisticRegressionReferenceTests` reads it.
+
+`logistic-0.236.1.json` next to it is not generated: it holds files written by the published AiDotNet 0.236.1 package, the last
+with `MultinomialLogisticRegression`, to test that they are refused with a clear message.
+
+## Support vector classifiers
+
+`svm.py` writes `ModelFamilyTests/Classification/ReferenceData/svm.json`: scikit-learn 1.10.0's `SVC` and `NuSVC` with every
+kernel, sample weights, class weights and both ways to handle more than two classes, at the smallest tolerance LIBSVM reaches.
+The probabilities depend on random folds, so the file holds their mean and spread over 400 seeds. `SupportVectorClassifierPaperTests`
+and `NuSupportVectorClassifierPaperTests` read it. `svm-0.236.1.json` holds files written by the published AiDotNet 0.236.1
+package and what that version predicted, for the tests that load older files.
+
+## Linear support vector classifier
+
+`linear_svm.py` writes `ModelFamilyTests/Classification/ReferenceData/linear-svm.json`: scikit-learn 1.10.0's `LinearSVC` with
+both losses, both penalties, sample weights, class weights, the intercept options and Crammer and Singer's method. The hinge
+loss with a penalty on absolute weights and the mixed penalty are not in scikit-learn; SciPy solves those.
+It also holds `CalibratedClassifierCV` with both values of `ensemble` around `LinearSVC` and `SVC`, with the folds of `CalibratedClassifier`.
+`LinearSupportVectorClassifierPaperTests` reads it.
+
 ## Robust, beta and isotonic regression
 
 `robust_beta_isotonic.py` writes `ModelFamilyTests/Regression/ReferenceData/robust_beta_isotonic.json`: statsmodels'

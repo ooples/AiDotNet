@@ -1,6 +1,7 @@
 using System;
 using AiDotNet.Classification.Linear;
 using AiDotNet.Classification.SVM;
+using AiDotNet.Enums;
 using AiDotNet.Models.Options;
 using AiDotNet.Tensors.LinearAlgebra;
 using Xunit;
@@ -48,7 +49,12 @@ public class LinearMarginPenaltyScaleTests
     public void LinearSvc_PenalizesWithC_NotCSquared()
     {
         var (x, y) = Data();
-        var model = new LinearSupportVectorClassifier<double>(new SVMOptions<double> { C = 0.1, Seed = 42 });
+        var model = new LinearSupportVectorClassifier<double>(new LinearSupportVectorClassifierOptions<double>
+        {
+            C = 0.1,
+            Loss = LinearSvmLoss.Hinge,
+            InterceptScaling = 1000.0,
+        });
         model.Train(x, y);
 
         double norm = WeightNorm(probe =>
@@ -57,8 +63,9 @@ public class LinearMarginPenaltyScaleTests
             return new[] { scores[0, 0], scores[1, 0], scores[2, 0] };
         });
 
+        // The large intercept scaling takes the penalty off the intercept, as in SVC.
         const double exactAtC = 1.3656044913508787;
-        Assert.True(Math.Abs(norm - exactAtC) < 0.15 * exactAtC,
+        Assert.True(Math.Abs(norm - exactAtC) < 1e-4,
             $"||w|| = {norm:R}; scikit-learn's SVC at C = 0.1 has {exactAtC}, at C^2 = 0.01 it has 0.7003");
     }
 

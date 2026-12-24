@@ -182,7 +182,8 @@ public static class ModelLoader
         var openGenericType = ModelTypeRegistry.Resolve(info.TypeName, info.AssemblyQualifiedName);
         if (openGenericType is null)
         {
-            throw new InvalidOperationException(
+            throw new InvalidOperationException(ModelTypeRegistry.ExplainRemoved(
+                string.IsNullOrWhiteSpace(info.AssemblyQualifiedName) ? info.TypeName : info.AssemblyQualifiedName) ??
                 $"Cannot resolve model type '{info.TypeName}'. " +
                 $"Assembly-qualified name: '{info.AssemblyQualifiedName}'. " +
                 (RemovedModels.Advice(info.TypeName)

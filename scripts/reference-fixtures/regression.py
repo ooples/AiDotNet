@@ -568,11 +568,11 @@ def build_statistical(datasets):
         raise SystemExit("MNLogit: a held-out row is a near tie between two classes; the label is not one answer")
     mn_tol = tol_iterative(1e-6, "Unpenalized maximum likelihood by Newton on both sides (statsmodels to score 1e-8, "
                                  " AiDotNet to step 1e-12).")
-    entry("statsmodels.MNLogit(bins [100, 200]) [labels]", "MultinomialLogisticRegression", classes,
+    entry("statsmodels.MNLogit(bins [100, 200]) [labels]", "LogisticRegression", classes,
           proba.argmax(axis=1).astype(float),
           tol_exact("The arg-max class of the same maximum-likelihood fit; no held-out row is within 1e-3 of a tie."))
     for k in range(proba.shape[1]):
-        entry(f"statsmodels.MNLogit(bins [100, 200]) [P(class {k})]", "MultinomialLogisticRegression", classes,
+        entry(f"statsmodels.MNLogit(bins [100, 200]) [P(class {k})]", "LogisticRegression", classes,
               proba[:, k], mn_tol)
 
     # ---- beta, zero-inflated and GAMLSS likelihoods --------------------------------------------
