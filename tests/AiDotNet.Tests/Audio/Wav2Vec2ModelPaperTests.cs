@@ -26,6 +26,8 @@ public class Wav2Vec2ModelPaperTests
     private static JsonElement Load()
     {
         string relative = Path.Combine("Audio", "ReferenceData", "wav2vec2_ctc_reference.json");
+        string copied = Path.Combine(AppContext.BaseDirectory, relative);
+        if (File.Exists(copied)) return JsonDocument.Parse(File.ReadAllText(copied)).RootElement;
         var dir = new DirectoryInfo(AppContext.BaseDirectory);
         while (dir is not null && !File.Exists(Path.Combine(dir.FullName, "tests", "AiDotNet.Tests", relative))) dir = dir.Parent;
         string root = dir?.FullName ?? throw new FileNotFoundException(relative);
