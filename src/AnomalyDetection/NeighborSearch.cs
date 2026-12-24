@@ -18,6 +18,11 @@ internal sealed class NeighborSearch
     // scikit-learn's algorithm='auto' limits: a tree up to 15 dimensions, and only when k is below n / 2.
     private const int MaxTreeDimensions = 15;
     private const int LeafSize = 16;
+    // Below four leaves, traversing a tree is more work than scanning. For larger trees, estimate
+    // four initial leaves and one more per requested neighbour when deciding whether to parallelize.
+    private const int MinimumTreeLeaves = 4;
+    private const int EstimatedInitialLeaves = 4;
+    private const int EstimatedLeavesPerNeighbor = 1;
 
     private readonly double[] _points;
     private readonly int[] _rows;
@@ -90,11 +95,12 @@ internal sealed class NeighborSearch
         }
 
         bool boxed = metric == DistanceMetricType.Euclidean || metric == DistanceMetricType.Manhattan;
-        bool useTree = boxed && d <= MaxTreeDimensions && k < n / 2 && n > 4 * LeafSize;
+        bool useTree = boxed && d <= MaxTreeDimensions && k < n / 2 && n > MinimumTreeLeaves * LeafSize;
         var search = new NeighborSearch(reference, n, d, useTree, metric);
         var distances = new double[checked(m * k)];
         var rows = new int[m * k];
-        long work = (long)m * d * (useTree ? Math.Min(n, 64L + 16L * k) : n);
+        long visited = LeafSize * (EstimatedInitialLeaves + (long)EstimatedLeavesPerNeighbor * k);
+        long work = (long)m * d * (useTree ? Math.Min(n, visited) : n);
         CpuParallelSettings.ParallelForOrSerial(0, m, work, i =>
         {
             var nearest = new Nearest(query, i * d, distances, rows, i * k, k, excludeSelf ? i : -1);

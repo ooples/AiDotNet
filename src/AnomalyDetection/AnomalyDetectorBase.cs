@@ -402,7 +402,10 @@ public abstract partial class AnomalyDetectorBase<T> : ModelBase<T, Matrix<T>, V
 
         double lo = NumOps.ToDouble(sortedScores[lower]);
         double hi = NumOps.ToDouble(sortedScores[upper]);
-        _threshold = NumOps.FromDouble(lo + fraction * (hi - lo));
+        // Opposite finite extremes can overflow when subtracted. A typed bound may also round out of
+        // range on a double round trip, even for two identical scores.
+        double threshold = lo < 0 && hi > 0 ? (1 - fraction) * lo + fraction * hi : lo + fraction * (hi - lo);
+        _threshold = AnomalyTensorOps.SaturatingFromDouble<T>(threshold);
     }
 
     // === ModelBase abstract implementations ===

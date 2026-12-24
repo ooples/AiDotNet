@@ -7,6 +7,13 @@ namespace AiDotNet.AnomalyDetection.AngleBased;
 /// </summary>
 internal static class AngleVariance
 {
+    // The moment reduction builds a d-by-d matrix. Prefer direct pairs until that setup is amortized.
+    private const int MomentCrossoverFactor = 4;
+    // Allow several double ulps per accumulated term. Fall back to pairs if subtracting moments
+    // could lose the ten significant digits used by the reference comparison.
+    private const double MomentRoundoffFactor = 1e-15;
+    private const double MomentRelativeTolerance = 1e-10;
+
     /// <summary>
     /// The variance of &lt;PA, PB&gt; / (|PA|^2 |PB|^2) over the pairs of points A, B (Kriegel et al. 2008).
     /// </summary>
@@ -50,7 +57,7 @@ internal static class AngleVariance
         }
 
         if (m < 2) return double.PositiveInfinity;
-        return m > 4 * d && TryFromMoments(u, norms, weights, m, d, out double variance)
+        return m > MomentCrossoverFactor * d && TryFromMoments(u, norms, weights, m, d, out double variance)
             ? variance
             : OverPairs(u, weights, m, d);
     }
@@ -116,7 +123,7 @@ internal static class AngleVariance
         double pairs = weightSum * weightSum - weightSelf;
         double mean = (firstAll - firstSelf) / pairs;
         variance = (secondAll - secondSelf) / pairs - mean * mean;
-        double rounding = 1e-15 * m * ((secondAll + secondSelf) / pairs + 2.0 * Math.Abs(mean) * (firstAll + firstSelf) / pairs);
-        return rounding <= 1e-10 * variance;
+        double rounding = MomentRoundoffFactor * m * ((secondAll + secondSelf) / pairs + 2.0 * Math.Abs(mean) * (firstAll + firstSelf) / pairs);
+        return rounding <= MomentRelativeTolerance * variance;
     }
 }

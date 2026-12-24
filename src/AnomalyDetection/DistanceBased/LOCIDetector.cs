@@ -20,7 +20,7 @@ namespace AiDotNet.AnomalyDetection.DistanceBased;
 /// </para>
 /// <para>
 /// The algorithm works by:
-/// 1. For every radius r at which a point's neighbourhood changes, count the neighbours within alpha * r
+/// 1. At each change of the sampling neighbourhood or of any member's count, count neighbours within alpha * r
 /// 2. MDEF(p, r) = 1 - n(p, alpha r) / mean of n(q, alpha r) over the sampling neighbourhood N(p, r)
 ///    (Papadimitriou et al. 2003), and sigma_MDEF the standard deviation of those counts over that mean
 /// 3. The score is the largest MDEF / sigma_MDEF over the radii whose sampling neighbourhood holds at least
@@ -60,8 +60,8 @@ namespace AiDotNet.AnomalyDetection.DistanceBased;
 [ResearchPaper("LOCI: Fast Outlier Detection Using the Local Correlation Integral", "https://doi.org/10.1109/ICDE.2003.1260802", Year = 2003, Authors = "Spiros Papadimitriou, Hiroyuki Kitagawa, Phillip B. Gibbons, Christos Faloutsos")]
 public partial class LOCIDetector<T> : AnomalyDetectorBase<T>
 {
-    // Version 1: every critical radius is examined instead of 60 evenly spaced ones.
-    private protected override int ScoringVersion => 1;
+    // Version 2: count changes between neighbours also affect the maximum and calibrated threshold.
+    private protected override int ScoringVersion => 2;
 
     private readonly double _alpha;
     private readonly int _minNeighbors;
@@ -162,9 +162,7 @@ public partial class LOCIDetector<T> : AnomalyDetectorBase<T>
         }
 
         var rows = RowDistances.Create(X);
-        var sorted = SortedDistances(rows);
-        var scores = new double[X.Rows];
-        ForEachRow(rows, rows.Fitted, (i, distances) => scores[i] = Score(distances, sorted, false));
+        var scores = Score(rows, rows.Fitted, fitting: true);
 
         // A copy: changing the caller's matrix afterwards must not change the fitted model
         _trainingData = X.Clone();
@@ -188,44 +186,177 @@ public partial class LOCIDetector<T> : AnomalyDetectorBase<T>
 
         var rows = RowDistances.Create(trainingData);
         var query = rows.Prepare(X);
-        var sorted = SortedDistances(rows);
-        var scores = new double[X.Rows];
-        ForEachRow(rows, query, (q, distances) => scores[q] = Score(distances, sorted, rows.FirstEqual(query, q) < 0));
-        return RowDistances.ToVector<T>(scores);
+        return RowDistances.ToVector<T>(Score(rows, query, fitting: false));
     }
 
-    private static void ForEachRow(RowDistances rows, RowDistances.Query query, Action<int, double[]> action)
+    // Bound storage independently of the number of queries. Each centre retains only its own distances,
+    // their order and one count per row. A batch shares the ordered stream of training-pair distances.
+    private const int QueryBatchSize = 32;
+    private const int NeighborsPerRun = 128;
+
+    private double[] Score(RowDistances rows, RowDistances.Query query, bool fitting)
     {
-        // Scoring one row visits n points at each of 2 n radii
-        long work = (long)Math.Min(1e18, 2.0 * query.Count * rows.Count * rows.Count);
-        CpuParallelSettings.ParallelForOrSerial(0, query.Count, work, i =>
+        var scores = new double[query.Count];
+        for (int start = 0; start < query.Count; start += QueryBatchSize)
         {
-            var distances = new double[rows.Count];
-            rows.Fill(query, i, distances);
-            action(i, distances);
-        });
+            var batch = new RadiusSweep[Math.Min(QueryBatchSize, query.Count - start)];
+            for (int i = 0; i < batch.Length; i++)
+            {
+                int q = start + i;
+                var distances = new double[rows.Count];
+                rows.Fill(query, q, distances);
+                int center = fitting ? q : rows.FirstEqual(query, q);
+                if (_allRadii)
+                    batch[i] = new RadiusSweep(distances, center, _alpha, Math.Min(_minNeighbors, rows.Count));
+                else
+                    scores[q] = PyodScore(distances, rows, center < 0);
+            }
+            if (!_allRadii) continue;
+
+            // Both endpoints gain a neighbour when the counting radius reaches their distance.
+            foreach (var (distance, a, b) in OrderedPairs(rows))
+            {
+                double radius = distance / _alpha;
+                foreach (var sweep in batch) sweep.CountPair(radius, a, b);
+            }
+            for (int i = 0; i < batch.Length; i++) scores[start + i] = batch[i].Finish();
+        }
+        return scores;
     }
 
-    // Every training row's distances to all training rows, itself included, in ascending order and ended by NaN.
-    private static double[][] SortedDistances(RowDistances rows)
+    // Merge the lower triangle row by row. Retain at most NeighborsPerRun entries per row rather
+    // than the full distance matrix. On a refill, sort into the same scratch row and resume by rank.
+    // The column breaks ties, so a run boundary can never drop or repeat a pair.
+    private static IEnumerable<(double Distance, int A, int B)> OrderedPairs(RowDistances rows)
     {
-        var sorted = new double[rows.Count][];
-        ForEachRow(rows, rows.Fitted, (i, distances) =>
+        var pending = new PriorityQueue<int, double>();
+        var buffer = new (double Distance, int Column)[rows.Count][];
+        var scratch = new (double Distance, int Column)[rows.Count];
+        var next = new int[rows.Count];
+        for (int row = 1; row < rows.Count; row++)
         {
-            Array.Sort(distances);
-            var ended = new double[distances.Length + 1];
-            Array.Copy(distances, ended, distances.Length);
-            ended[distances.Length] = double.NaN;
-            sorted[i] = ended;
-        });
-        return sorted;
+            buffer[row] = new (double, int)[Math.Min(NeighborsPerRun, row)];
+            Refill(row);
+            pending.Enqueue(row, buffer[row][0].Distance);
+        }
+
+        while (pending.TryDequeue(out int row, out double distance))
+        {
+            var run = buffer[row];
+            yield return (distance, row, run[next[row] % run.Length].Column);
+            if (++next[row] == row) continue;
+            if (next[row] % run.Length == 0) Refill(row);
+            pending.Enqueue(row, run[next[row] % run.Length].Distance);
+        }
+
+        void Refill(int row)
+        {
+            for (int col = 0; col < row; col++) scratch[col] = (rows.Between(row, col), col);
+            Array.Sort(scratch, 0, row);
+            Array.Copy(scratch, next[row], buffer[row], 0, Math.Min(row - next[row], buffer[row].Length));
+        }
     }
 
-    // The largest MDEF(p, r) / sigma_MDEF(p, r) over the radii where the neighbourhood of p or its count changes: the
-    // distances d from p and d / alpha (Papadimitriou et al. 2003, section 4). With counts c over the N points within r
-    // it equals (sum c - N c_p) / sqrt(N sum c^2 - (sum c)^2), and the sums are whole numbers, so nothing is lost to
-    // rounding. When joins is set, p is a new point next to the training rows: it adds 1 to the counts it falls in.
-    private double Score(double[] distances, double[][] sorted, bool joins)
+    // At radius r, the sample contains points up to r away from the centre. Each member's count
+    // includes the points up to alpha*r away from that member. Maintain their first two raw moments
+    // as points enter the sample and as counts change, evaluating only after every tie at r is applied.
+    private sealed class RadiusSweep
+    {
+        private readonly double[] _distances;
+        private readonly int[] _order;
+        private readonly int[] _counts;
+        private readonly int _center;
+        private readonly double _alpha;
+        private readonly int _minimum;
+        private int _entered;
+        private int _joined;
+        private double _radius;
+        private double _sum;
+        private double _squares;
+        private double _best;
+
+        internal RadiusSweep(double[] distances, int center, double alpha, int minimum)
+        {
+            _distances = distances;
+            _alpha = alpha;
+            _minimum = minimum;
+            _order = Enumerable.Range(0, distances.Length).OrderBy(i => distances[i]).ToArray();
+            // A novel query contributes one more point to every count it falls in, including its own.
+            bool joins = center < 0;
+            _center = joins ? distances.Length : center;
+            _counts = Enumerable.Repeat(1, distances.Length + (joins ? 1 : 0)).ToArray();
+            _joined = joins ? 0 : distances.Length;
+            if (joins) _sum = _squares = 1;
+        }
+
+        internal void CountPair(double radius, int a, int b)
+        {
+            Advance(radius);
+            Begin(radius);
+            Increment(a);
+            Increment(b);
+        }
+
+        internal double Finish()
+        {
+            Advance(double.PositiveInfinity);
+            Evaluate();
+            return _best;
+        }
+
+        private void Advance(double through)
+        {
+            int n = _order.Length;
+            while (_entered < n || _joined < n)
+            {
+                double sampling = _entered < n ? _distances[_order[_entered]] : double.PositiveInfinity;
+                double counting = _joined < n ? _distances[_order[_joined]] / _alpha : double.PositiveInfinity;
+                double next = Math.Min(sampling, counting);
+                if (next > through) break;
+                Begin(next);
+                if (_entered < n && sampling <= counting)
+                {
+                    double count = _counts[_order[_entered++]];
+                    _sum += count;
+                    _squares += count * count;
+                }
+                else
+                {
+                    Increment(_order[_joined++]);
+                    Increment(_center);
+                }
+            }
+        }
+
+        private void Begin(double radius)
+        {
+            if (radius == _radius) return;
+            Evaluate();
+            _radius = radius;
+        }
+
+        private void Increment(int row)
+        {
+            int previous = _counts[row]++;
+            if (row != _center && _distances[row] > _radius) return;
+            _sum++;
+            _squares += 2.0 * previous + 1.0;
+        }
+
+        private void Evaluate()
+        {
+            int size = _entered + (_center == _order.Length ? 1 : 0);
+            if (_radius <= 0 || size < _minimum) return;
+            double spread = size * _squares - _sum * _sum;
+            // At the largest radius all counts are equal, so the maximum always includes zero.
+            if (spread > 0)
+                _best = Math.Max(_best, (_sum - size * (double)_counts[_center]) / Math.Sqrt(spread));
+        }
+    }
+
+    // PyOD examines only the centre's own radii, uses a strict counting boundary and stops at the
+    // first score beyond the threshold. Stream two sorted rows at a time into the per-radius sums.
+    private double PyodScore(double[] distances, RowDistances rows, bool joins)
     {
         int n = distances.Length;
         var order = new int[n];
@@ -233,29 +364,25 @@ public partial class LOCIDetector<T> : AnomalyDetectorBase<T>
         var own = (double[])distances.Clone();
         Array.Sort(own, order);
 
-        // The counting radius alpha * r is kept beside r, so that d / alpha counts exactly the points within d
         var radii = new double[2 * n];
         var limits = new double[2 * n + 1];
         for (int i = 0; i < n; i++)
         {
             radii[2 * i] = own[i];
-            limits[2 * i] = _alpha * own[i];
             radii[2 * i + 1] = own[i] / _alpha;
-            limits[2 * i + 1] = own[i];
         }
 
-        Array.Sort(radii, limits, 0, 2 * n);
+        Array.Sort(radii);
         int zeros = 0;
         while (zeros < radii.Length && !(radii[zeros] > 0.0)) zeros++;
         int events = radii.Length - zeros;
         Array.Copy(radii, zeros, radii, 0, events);
-        Array.Copy(limits, zeros, limits, 0, events);
         double limit = 0.0;
         for (int e = 0; e < events; e++)
         {
-            limit = Math.Max(limit, _allRadii ? limits[e] : radii[e] * _alpha);
+            limit = Math.Max(limit, radii[e] * _alpha);
             // Leaving out the points at the limit is the same as counting up to the number just below it
-            limits[e] = _allRadii ? limit : BitConverter.Int64BitsToDouble(BitConverter.DoubleToInt64Bits(limit) - 1);
+            limits[e] = BitConverter.Int64BitsToDouble(BitConverter.DoubleToInt64Bits(limit) - 1);
         }
 
         limits[events] = double.PositiveInfinity;
@@ -265,6 +392,10 @@ public partial class LOCIDetector<T> : AnomalyDetectorBase<T>
         var squares = new double[events];
         var firstCounts = new double[events + 1];
         var secondCounts = new double[events + 1];
+        var firstRow = new double[n + 1];
+        var secondRow = new double[n + 1];
+        firstRow[n] = secondRow[n] = double.NaN;
+        var fitted = rows.Fitted;
         int enters = 0;
         int counted = 0;
         for (int point = 0; point < n; point += 2)
@@ -272,7 +403,11 @@ public partial class LOCIDetector<T> : AnomalyDetectorBase<T>
             while (enters < events && radii[enters] < own[point]) enters++;
             if (enters == events) break;
             int second = point + 1 < n ? point + 1 : point;
-            CountBoth(sorted[order[point]], sorted[order[second]], limits, enters, events, firstCounts, secondCounts);
+            rows.Fill(fitted, order[point], firstRow);
+            rows.Fill(fitted, order[second], secondRow);
+            Array.Sort(firstRow, 0, n);
+            Array.Sort(secondRow, 0, n);
+            CountBoth(firstRow, secondRow, limits, enters, events, firstCounts, secondCounts);
             Collect(firstCounts, point);
             if (second > point)
             {
@@ -289,7 +424,6 @@ public partial class LOCIDetector<T> : AnomalyDetectorBase<T>
         }
 
         long joined = joins ? 1 : 0;
-        long minimum = Math.Min(_minNeighbors, n);
         int within = 0;
         int ownCount = 0;
         double best = double.NegativeInfinity;
@@ -298,18 +432,13 @@ public partial class LOCIDetector<T> : AnomalyDetectorBase<T>
             while (within < n && own[within] <= radii[e]) within++;
             while (ownCount < n && own[ownCount] <= limits[e]) ownCount++;
             long size = within + joined;
-            if (_allRadii && size < minimum) continue;
 
             // A new point is a member of its own neighbourhood
             long center = ownCount + joined;
             long total = (long)sums[e] + joined * center;
             long spread = size * ((long)squares[e] + joined * center * center) - total * total;
             double ratio = spread > 0 ? (total - size * center) / Math.Sqrt(spread) : 0.0;
-            if (_allRadii)
-            {
-                best = Math.Max(best, ratio);
-            }
-            else if (total >= _minNeighbors * size)
+            if (total >= _minNeighbors * size)
             {
                 best = ratio;
                 if (ratio > _deviations) break;
