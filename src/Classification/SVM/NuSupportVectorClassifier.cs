@@ -173,6 +173,7 @@ public partial class NuSupportVectorClassifier<T> : SVMBase<T>
         if (NumClasses > 2)
         {
             TrainMultiClass(y);
+            KeepSupportingRows(ref _xTrain, ref _yTrain, ref _alphas);
             return;
         }
 
@@ -181,6 +182,7 @@ public partial class NuSupportVectorClassifier<T> : SVMBase<T>
 
         // Train using Nu-SMO variant
         TrainNuSMO();
+        KeepSupportingRows(ref _xTrain, ref _yTrain, ref _alphas);
     }
 
     /// <summary>
