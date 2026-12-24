@@ -144,6 +144,20 @@ class ScheduleTests(unittest.TestCase):
         self.assertEqual(rm.DEFAULT_LAUNCHES, 9)
 
 
+class DeepCoralTests(unittest.TestCase):
+    def test_default_fit_has_one_full_batch_per_update_and_both_domains(self):
+        self.assertEqual(rm.schedule(rm.row_arguments("deep-coral", smoke=False)), (
+            3, 20, [("train", 32), ("inference", 1), ("inference", 8), ("inference", 32)]))
+        self.assertNotIn("deep-coral", rm.CROSS_ENTROPY_MODELS)
+
+    def test_one_mismatched_launch_invalidates_an_otherwise_falling_objective(self):
+        rows = (launch_rows("deep-coral", "aidotnet", [1] * 9, batch=32)
+                + launch_rows("deep-coral", "torch-compile", [1] * 9, batch=32))
+        self.assertNotIn("objective-mismatch", rm.summarize(rows, 9)[0]["flags"])
+        rows[-1]["last_loss"] = 1.1
+        self.assertIn("objective-mismatch", rm.summarize(rows, 9)[0]["flags"])
+
+
 class SummaryTests(unittest.TestCase):
     def test_median_and_iqr_over_launches(self):
         ai = list(range(1, 10))

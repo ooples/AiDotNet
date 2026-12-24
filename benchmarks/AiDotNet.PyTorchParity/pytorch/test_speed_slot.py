@@ -196,6 +196,13 @@ class ReceiptTests(unittest.TestCase):
             for path in ("Directory.Packages.props", "benchmarks/AiDotNet.PyTorchParity/New-SpeedEnvironment.ps1",
                          "benchmarks/AiDotNet.PyTorchParity/pytorch/requirements.txt"):
                 self.assertIn(path, sources, model)
+            if "deep-coral" in rows:
+                for path in ("src/TransferLearning/DomainAdaptation/DomainAdaptationClassifierBase.cs",
+                             "src/Models/Options/DomainAdaptationClassifierOptions.cs",
+                             "src/Helpers/TrainingWeights.cs", "src/AnomalyDetection/AnomalyTensorOps.cs",
+                             "benchmarks/AiDotNet.PyTorchParity/DeepCoralBench.cs",
+                             "benchmarks/AiDotNet.PyTorchParity/pytorch/deep_coral.py"):
+                    self.assertIn(path, sources)
             if "hifigan-v1" in rows:
                 self.assertIn("src/TextToSpeech/Vocoders/HiFiGanModules.cs", sources)
                 self.assertIn("src/TextToSpeech/Vocoders/HiFiGANOptions.cs", sources)

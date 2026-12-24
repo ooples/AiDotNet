@@ -54,6 +54,7 @@ FAMILIES = {
     "faster-rcnn": dict(family="detection", batch=1, inference=[1], train_batches=10, iterations=10),
     "gcn": dict(family="GNN (GCN)"),
     "gat": dict(family="GNN (GAT)", batch=1, inference=[1]),
+    "deep-coral": dict(family="Domain adaptation", batch=32, inference=[1, 8, 32]),
 }
 MODELS = CORE_MODELS + list(FAMILIES)
 # --models accepts these group names as well as row names.
@@ -674,6 +675,11 @@ def summarize(rows, launches):
                 losses.update({f"{name}_first_loss": first, f"{name}_last_loss": last})
                 if not last < first:
                     flags.add("loss-not-falling")
+            if model == "deep-coral" and any(
+                not math.isclose(ai[i["launch"]][field], i[field], rel_tol=1e-4, abs_tol=1e-5)
+                for i in items if i["launch"] in ai for field in ("first_loss", "last_loss")
+            ):
+                flags.add("objective-mismatch")
         clocks = [i["sm_mhz"] for i in items if i.get("sm_mhz")]
         ratio = spread(ratios) if ratios else {}
         summary.append(dict(

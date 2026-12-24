@@ -19,6 +19,16 @@
     "benchmarks/AiDotNet.PyTorchParity/*.py"
   ],
   "models": {
+    "DeepCoralClassifier": [
+      "src/TransferLearning/DomainAdaptation/DomainAdaptationClassifierBase.cs",
+      "src/Classification/ClassifierBase.cs",
+      "src/Classification/ProbabilisticClassifierBase.cs",
+      "src/Models/Options/ClassifierOptions.cs",
+      "src/Models/Options/DomainAdaptationClassifierOptions.cs",
+      "src/AnomalyDetection/AnomalyTensorOps.cs",
+      "src/Helpers/TrainingWeights.cs",
+      "benchmarks/AiDotNet.PyTorchParity/pytorch/deep_coral.py"
+    ],
     "GraphAttentionNetwork": ["src/LossFunctions/MaskedRowLoss.cs"],
     "ResNetNetwork": ["src/NeuralNetworks/ResNetTrunk.cs"],
     "HiFiGAN": ["src/TextToSpeech/Vocoders/HiFiGan*.cs", "src/TextToSpeech/Vocoders/HiFiGANOptions.cs"],

@@ -269,6 +269,8 @@ class TransformerClassifier(nn.Module):
 GRU_NOTE = ("Same reset-after recurrence and weight shapes; nn.GRU has a second (recurrent) bias per gate that "
             "AiDotNet's GRULayer folds into one, so a timing comparison rather than bitwise parity.")
 MODEL_NOTES = {
+    "deep-coral": "Full-batch SGD with momentum, source classification and target-domain CORAL. "
+                  "First and last loss refer to the initial and fitted objective.",
     "gru": GRU_NOTE,
     "gat": "One sample is the whole Cora-sized graph (2,708 nodes); run at --batch-size 1 --inference-batches 1. "
            "Dense masked attention on both sides.",
@@ -1969,6 +1971,9 @@ VISION_MODELS = ("resnet18", "resnet50", "vgg11", "mobilenetv2", "densenet121", 
 
 
 def make_model(name: str) -> tuple[nn.Module, tuple[int, ...]]:
+    if name == "deep-coral":
+        from deep_coral import DeepCoral, FEATURES
+        return DeepCoral(torch.initial_seed()), (FEATURES,)
     if name == "gru":
         return GRUClassifier(), (32, 32)
     if name == "gcn":
@@ -2064,6 +2069,8 @@ def benchmark_training(model: nn.Module, shape: tuple[int, ...], device: torch.d
     # optimizer_impl "fused" selects AdamW's single-kernel implementation (CPU and CUDA); "default" lets PyTorch pick
     # (foreach on CUDA).
     adamw_options = {"fused": True} if optimizer_impl == "fused" else {}
+    if model_name == "deep-coral":
+        model.prepare_fit(batch_size, device, fused=optimizer_impl == "fused")
     optimizer = (None if hasattr(model, "train_step")
                  else model.make_optimizer() if hasattr(model, "make_optimizer")
                  else torch.optim.AdamW(model.parameters(), **getattr(model, "optimizer_settings", {"lr": 1e-3}), **adamw_options))
@@ -2145,6 +2152,8 @@ def benchmark_training(model: nn.Module, shape: tuple[int, ...], device: torch.d
                 torch.cuda.profiler.stop()
     total = time.perf_counter() - start_total
     first_loss_value = json_loss(float(first_loss.item())) if first_loss is not None else None
+    if model_name == "deep-coral":
+        loss = model.fitted_loss()
     last_loss_value = json_loss(float(loss.item())) if first_loss is not None else None
     # Steady state excludes epoch 0 (warmup), exactly as the AiDotNet twin does.
     steady_epochs = epoch_seconds[1:] if len(epoch_seconds) > 1 else epoch_seconds
@@ -2347,6 +2356,8 @@ def _run(args: argparse.Namespace) -> dict[str, object]:
         dataset = scale_data.ScaleDataset(args.data)
     for name in [item.strip() for item in args.models.split(",") if item.strip()]:
         mark_phase(name, "construction")
+        if name == "deep-coral" and (args.precision != "fp32" or not 0 <= args.seed <= 2147483647):
+            raise ValueError("Deep CORAL requires FP32 and a nonnegative 32-bit seed")
         model, shape = make_model(name)
         model.to(device)
         fixture = None

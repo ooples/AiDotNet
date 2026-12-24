@@ -30,6 +30,7 @@ ROWS = {
     "AiDotNet.NeuralNetworks.MobileNetV2Network`1": ["mobilenetv2"],
     "AiDotNet.NeuralNetworks.DenseNetNetwork`1": ["densenet121"],
     "AiDotNet.NeuralNetworks.VisionTransformer`1": ["vit"],
+    "AiDotNet.TransferLearning.DomainAdaptation.DeepCoralClassifier`1": ["deep-coral"],
     "AiDotNet.NeuralNetworks.GraphNeuralNetwork`1": ["gcn"],
     "AiDotNet.NeuralNetworks.GraphAttentionNetwork`1": ["gat"],
     "AiDotNet.Diffusion.DDPMModel`1": ["ddpm"],
