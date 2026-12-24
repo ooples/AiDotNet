@@ -5,6 +5,8 @@ using AiDotNet.Interfaces;
 using AiDotNet.LinearAlgebra;
 using AiDotNet.LossFunctions;
 using AiDotNet.NeuralNetworks;
+using AiDotNet.NeuralNetworks.Layers;
+using AiDotNet.Audio.Foundations;
 using AiDotNet.Onnx;
 using AiDotNet.Optimizers;
 using AiDotNet.Audio.Classification;
@@ -31,7 +33,7 @@ namespace AiDotNet.Audio.Emotion;
 ///
 /// <b>Usage:</b>
 /// <code>
-/// var arch = new NeuralNetworkArchitecture&lt;float&gt;(inputFeatures: 80, outputSize: 7);
+/// var arch = new NeuralNetworkArchitecture&lt;float&gt;(inputFeatures: 1, outputSize: 7);
 /// var model = new WavLMSER&lt;float&gt;(arch, "wavlm_ser.onnx");
 /// var result = model.RecognizeEmotion(speechAudio);
 /// // Result is available in the returned value
@@ -50,6 +52,9 @@ internal partial class WavLMSER<T> : AudioClassifierBase<T>, IEmotionRecognizer<
     #region Fields
 
     private readonly WavLMSEROptions _options;
+    private WavLmNetwork<T>? _network;
+    private UtteranceHead<T>? _head;
+    private Random _random = Tensors.Helpers.RandomHelper.CreateSeededRandom(43);
     private readonly IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? _optimizer;
     private bool _useNativeMode;
     private bool _disposed;
@@ -83,7 +88,6 @@ internal partial class WavLMSER<T> : AudioClassifierBase<T>, IEmotionRecognizer<
         _options = options ?? new WavLMSEROptions();
         Options = _options;
         _useNativeMode = true;
-        ValidateOptions(_options);
         // Train raw logits with the classifier objective and honor the public optimization options.
         // A caller-supplied optimizer remains the full-customization path for alternate schedules.
         _optimizer = optimizer ?? new AdamWOptimizer<T, Tensor<T>, Tensor<T>>(this,
@@ -112,8 +116,7 @@ internal partial class WavLMSER<T> : AudioClassifierBase<T>, IEmotionRecognizer<
             throw new ArgumentOutOfRangeException(nameof(options.LearningRate));
         if (options.WeightDecay < 0 || double.IsNaN(options.WeightDecay) || double.IsInfinity(options.WeightDecay))
             throw new ArgumentOutOfRangeException(nameof(options.WeightDecay));
-        if (options.DropoutRate < 0 || options.DropoutRate >= 1)
-            throw new ArgumentOutOfRangeException(nameof(options.DropoutRate));
+        UtteranceHead<T>.ValidateDropout(options.DropoutRate, nameof(options.DropoutRate));
     }
 
     internal static async Task<WavLMSER<T>> CreateAsync(WavLMSEROptions? options = null, IProgress<double>? progress = null, CancellationToken cancellationToken = default)
@@ -126,7 +129,7 @@ internal partial class WavLMSER<T> : AudioClassifierBase<T>, IEmotionRecognizer<
             mp = await dl.DownloadAsync("wavlm_ser", $"wavlm_ser_{options.Variant}.onnx", progress: progress, cancellationToken).ConfigureAwait(false);
             options.ModelPath = mp;
         }
-        var arch = new NeuralNetworkArchitecture<T>(inputFeatures: options.NumMels, outputSize: options.NumClasses);
+        var arch = new NeuralNetworkArchitecture<T>(inputFeatures: 1, outputSize: options.NumClasses);
         return new WavLMSER<T>(arch, mp, options);
     }
 
@@ -268,18 +271,13 @@ internal partial class WavLMSER<T> : AudioClassifierBase<T>, IEmotionRecognizer<
         return NumOps.FromDouble(Math.Max(-1, Math.Min(1, valence)));
     }
 
+    /// <remarks>The utterance in one vector, <c>[ClassifierHiddenDim]</c>: what the classifier reads. In ONNX mode, what the graph returns.</remarks>
     public Vector<T> ExtractEmotionFeatures(Tensor<T> audio)
     {
         ThrowIfDisposed();
-        var features = PreprocessAudio(audio);
-        // Route BOTH modes through Predict so the returned vector has one consistent contract: the
-        // emotion-class distribution PredictCore/PostprocessOutput produce (native runs the softmax head;
-        // the ONNX branch applies PostprocessOutput to OnnxEncoder.Run). The old code special-cased ONNX
-        // to return OnnxEncoder.Run directly — bypassing PostprocessOutput — so this method silently
-        // returned probabilities for native models but raw ONNX logits for ONNX models. Mirrors the
-        // sibling GetEmotionProbabilities, which likewise reads Predict(features) for both modes.
-        Tensor<T> output = Predict(features);
-        return output.ToVector();
+        if (IsOnnxMode && OnnxEncoder is not null) return OnnxEncoder.Run(audio).ToVector();
+        using var noGrad = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
+        return Described(Engine.Reshape(audio, new[] { audio.Length }), training: false, pooled: true).ToVector();
     }
 
     #endregion
@@ -289,51 +287,124 @@ internal partial class WavLMSER<T> : AudioClassifierBase<T>, IEmotionRecognizer<
     protected override void InitializeLayers()
     {
         if (!_useNativeMode) return;
-        if (Architecture.Layers is not null && Architecture.Layers.Count > 0) Layers.AddRange(Architecture.Layers);
-        else Layers.AddRange(LayerHelper<T>.CreateDefaultWavLMSERLayers(
-            hiddenDim: _options.HiddenDim, numLayers: _options.NumLayers,
-            numAttentionHeads: _options.NumAttentionHeads, feedForwardDim: _options.FeedForwardDim,
-            featureEncoderDim: _options.FeatureEncoderDim, numClasses: _options.NumClasses,
-            dropoutRate: _options.DropoutRate));
+        var native = BuildNativeLayers(Architecture, _options, Engine);
+        _network = native.Network;
+        _head = native.Head;
+        _random = Tensors.Helpers.RandomHelper.CreateSeededRandom(unchecked(ResolveWaveformSeed(Architecture, _options.Seed) + 1));
+        Layers.AddRange(native.Layers);
     }
 
-    protected override Tensor<T> PredictCore(Tensor<T> input)
+    /// <summary>Constructs the native encoder and head in parameter order for the model and its layer factory.</summary>
+    internal static (List<LayerBase<T>> Layers, WavLmNetwork<T> Network, UtteranceHead<T> Head) BuildNativeLayers(
+        NeuralNetworkArchitecture<T> architecture, WavLMSEROptions options, IEngine engine)
     {
-        ThrowIfDisposed();
-        if (IsOnnxMode && OnnxEncoder is not null) return PostprocessOutput(OnnxEncoder.Run(input));
-        // Public inference returns a probability distribution; training uses RunLayersRaw directly so
-        // CrossEntropyWithLogitsLoss applies its stable softmax exactly once.
-        bool wasTraining = IsTrainingMode;
-        if (wasTraining) SetTrainingMode(false);
+        if (architecture is null) throw new ArgumentNullException(nameof(architecture));
+        ValidateOptions(options);
+        UtteranceHead<T>.ValidateProbability(options.LayerDropRate, nameof(options.LayerDropRate));
+        UtteranceHead<T>.ValidateProbability(options.MaskTimeProbability, nameof(options.MaskTimeProbability));
+        if (architecture.Layers is not null && architecture.Layers.Count > 0)
+            throw new ArgumentException("WavLMForSequenceClassification builds its published network; custom layers in the architecture are not supported.");
+        var layers = new List<LayerBase<T>>();
+        // Extract waveform features and encode their context across the clip.
+        var network = new WavLmNetwork<T>(engine, layers, new WavLmConfiguration
+        {
+            ConvDims = Enumerable.Repeat(options.FeatureEncoderDim, 7).ToArray(), HiddenSize = options.HiddenDim, Layers = options.NumLayers,
+            Heads = options.NumAttentionHeads, IntermediateSize = options.FeedForwardDim, UseMaskEmbedding = true,
+        });
+
+        // Combine encoder states and classify the pooled utterance.
+        var head = new UtteranceHead<T>(engine, layers, options.NumLayers + 1, options.HiddenDim, options.ClassifierHiddenDim, options.NumClasses);
+        var seed = Tensors.Helpers.RandomHelper.CreateSeededRandom(ResolveWaveformSeed(architecture, options.Seed));
+        network.InitializeLikeReference(seed);
+        head.InitializeLikeReference(seed);
+        return (layers, network, head);
+    }
+
+    internal WavLmNetwork<T> Network => _network ?? throw new InvalidOperationException("The native network is not initialized.");
+    internal UtteranceHead<T> Head => _head ?? throw new InvalidOperationException("The native network is not initialized.");
+
+    /// <summary>Loads WavLMForSequenceClassification weights using the parametrized positional convolution names
+    /// <c>parametrizations.weight.original0</c> and <c>parametrizations.weight.original1</c>.</summary>
+    /// <remarks>Use the overload accepting a key lookup for checkpoints storing <c>weight_g</c> and <c>weight_v</c>.</remarks>
+    /// <param name="read">Gives a tensor's values by its name and shape.</param>
+    public void LoadTorchWeights(Func<string, int[], double[]> read)
+        => LoadTorchWeights(read, null);
+
+    /// <summary>Loads a WavLM checkpoint with either legacy or parametrized weight normalization.</summary>
+    /// <param name="read">Reads a tensor by its full checkpoint key and expected shape.</param>
+    /// <param name="has">Tests a full checkpoint key for existence. Omit for modern parametrized checkpoints.</param>
+    public void LoadTorchWeights(Func<string, int[], double[]> read, Func<string, bool>? has)
+    {
+        if (read is null) throw new ArgumentNullException(nameof(read));
+        const string prefix = "wavlm.encoder.pos_conv_embed.conv.";
+        bool modern = has is null || has(prefix + "parametrizations.weight.original0");
+        if (has is not null && (modern
+            ? !has(prefix + "parametrizations.weight.original1")
+            : !has(prefix + "weight_g") || !has(prefix + "weight_v")))
+            throw new ArgumentException("The positional convolution weight normalization pair is incomplete.", nameof(has));
+
         try
         {
-            return PostprocessOutput(RunLayersRaw(input));
+            Network.LoadTorchWeights((name, shape) => read("wavlm." + name, shape),
+                name => has?.Invoke("wavlm." + name) ?? true);
+            Head.LoadTorchWeights(read);
         }
         finally
         {
-            if (wasTraining) SetTrainingMode(true);
+            // A later invalid tensor can interrupt the import after earlier weights were already replaced.
+            InvalidateCachesAfterParameterWrite();
         }
     }
 
-    /// <summary>Runs the WavLM encoder and emotion head without inference softmax.</summary>
-    public override Tensor<T> ForwardForTraining(Tensor<T> input) => RunLayersRaw(input);
-
-    private Tensor<T> RunLayersRaw(Tensor<T> input)
+    // Every waveform's hidden states, [1 or B, L, H] each.
+    private IEnumerable<IReadOnlyList<Tensor<T>>> States(Tensor<T> audio, bool training)
     {
-        var output = input;
-        foreach (var layer in Layers) output = layer.Forward(output);
-
-        // WavLM downstream classification pools frame representations into one utterance-level
-        // prediction. Reduce every leading axis while preserving the final class axis.
-        if (output.Shape.Length >= 2)
+        var (rows, samples) = MonoWaveformDimensions(audio);
+        var clips = Engine.Reshape(audio, new[] { rows, samples });
+        double dropout = _options.DropoutRate;
+        if (training) UtteranceHead<T>.ValidateDropout(dropout, nameof(_options.DropoutRate));
+        var regularization = training ? new WavLmRegularization(_random, dropout, dropout, 0, dropout, _options.LayerDropRate, _options.MaskTimeProbability) : null;
+        for (int r = 0; r < rows; r++)
         {
-            int classAxis = output.Shape.Length - 1;
-            int[] poolAxes = Enumerable.Range(0, classAxis).ToArray();
-            output = Engine.ReduceMean(output, poolAxes, keepDims: false);
+            var clip = Engine.Reshape(Engine.TensorSlice(clips, new[] { r, 0 }, new[] { 1, samples }), new[] { samples });
+            yield return Network.HiddenStates(clip, regularization).Select(h => Engine.Reshape(h, new[] { 1, h.Shape[0], h.Shape[1] })).ToArray();
         }
-
-        return output;
     }
+
+    private Tensor<T> Described(Tensor<T> audio, bool training, bool pooled = false)
+    {
+        var clips = States(audio, training).Select(s => pooled ? Head.Pool(s) : Head.Forward(s)).ToArray();
+        return audio.Rank == 1 ? Engine.Reshape(clips[0], new[] { clips[0].Length }) : Engine.TensorConcatenate(clips, 0);
+    }
+
+
+    /// <inheritdoc />
+    /// <remarks>The emotions' probabilities, <c>[NumClasses]</c> for a waveform and <c>[B, NumClasses]</c> for several.</remarks>
+    protected override Tensor<T> PredictCore(Tensor<T> input)
+    {
+        ThrowIfDisposed();
+        return PostprocessOutput(IsOnnxMode && OnnxEncoder is not null ? OnnxEncoder.Run(input) : Described(input, training: false));
+    }
+
+    /// <inheritdoc />
+    /// <remarks>True when LayerDrop is positive: a skipped layer is not stepped that step.</remarks>
+    private protected override bool TrainingForwardSkipsLayersPerStep => _options.LayerDropRate > 0;
+
+    /// <summary>The emotions' scores before the softmax, which the loss applies itself.</summary>
+    public override Tensor<T> ForwardForTraining(Tensor<T> input)
+    {
+        ThrowIfDisposed();
+        return IsOnnxMode && OnnxEncoder is not null ? OnnxEncoder.Run(input) : Described(input, training: true);
+    }
+
+    /// <inheritdoc />
+    /// <remarks>The forward is not a fold of <c>Layers</c>; the activations are those the network computes.</remarks>
+    public override Dictionary<string, Tensor<T>> GetNamedLayerActivations(Tensor<T> input)
+        => _useNativeMode ? ObservedLayerActivations(input) : new Dictionary<string, Tensor<T>>();
+
+    /// <inheritdoc />
+    /// <remarks>The network reads the waveform itself.</remarks>
+    protected override Tensor<T> PreprocessAudio(Tensor<T> rawAudio) => rawAudio;
 
     /// <inheritdoc />
     /// <remarks>In this mode the weights belong to the loaded graph. The base refuses the
