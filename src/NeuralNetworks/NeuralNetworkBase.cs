@@ -16379,7 +16379,8 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
             static (loss, _) => loss,
             objective.Optimizer,
             objective.Parameters,
-            sessionPerOptimizer: true);
+            sessionPerOptimizer: true,
+            eagerReason: objective.EagerReason);
     }
 
     private Dictionary<string, int>? _declaredObjectiveLayouts;
@@ -18362,11 +18363,12 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         Tensor<T> target,
         Func<Tensor<T>, Tensor<T>> forward,
         Func<Tensor<T>, Tensor<T>, Tensor<T>> lossFunction,
-        out T loss)
+        out T loss,
+        string? eagerReason = null)
     {
         var sink = new System.Runtime.CompilerServices.StrongBox<Tensor<T>?>();
         loss = TrainCustomTapeStep(input, target, forward, lossFunction, optimizer: null, parameterProvider: null,
-            sessionPerOptimizer: false, deferredLoss: sink);
+            sessionPerOptimizer: false, eagerReason: eagerReason, deferredLoss: sink);
         return sink.Value;
     }
 
@@ -18476,6 +18478,13 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         var resolvedOptimizer = ResolveCustomStepOptimizer(optimizer);
         var session = sessionPerOptimizer ? ObjectiveSession(resolvedOptimizer) : FusedSession;
         var layerGraphBreak = eagerReason ?? LayerGraphBreakReason();
+        if (eagerReason is not null && closureObjective is null)
+        {
+            // Nested derivatives need a live tape. Keep the moments wherever the first step put
+            // them, using the configured plan to apply the tape's gradients after a fused step.
+            if (session.IsCommitted) closureObjective = () => loss(forward(input), target);
+            else session.Disable(eagerReason);
+        }
         bool declaredClosureBreak = closureObjective is not null && layerGraphBreak is not null;
 
         // Lazily shaped layers own no parameters until their first forward, and a plan holds only the tensors that
@@ -18489,7 +18498,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         // for a gradient penalty, which records nothing under the warm-up's no-grad scope), and the eager step it
         // replaces never ran it twice. If it cannot run there, the objective trains on its eager step.
         bool objective = warmupKey is not null;
-        if (!declaredClosureBreak && input.Length > 0 && (!objective || HasUninitializedParameters)
+        if (!declaredClosureBreak && input.Length > 0 && ((!objective && eagerReason is null) || HasUninitializedParameters)
             && _warmedCustomForwards.Add(warmupKey ?? forward.Method))
         {
             bool wasTraining = IsTrainingMode;
@@ -18499,8 +18508,17 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
                 // An objective can also run another network (e.g. a discriminator) still in training mode.
                 // A shape probe must not update its BatchNorm statistics or consume its random draws.
                 using (AiDotNet.Training.CompiledStepRandom<T>.SuppressDraws())
-                using (new NoGradScope<T>())
-                    forward(input);
+                {
+                    if (eagerReason is null)
+                    {
+                        using (new NoGradScope<T>()) forward(input);
+                    }
+                    else
+                    {
+                        using (AiDotNet.Tensors.Helpers.TensorArena.Suspend())
+                        using (new GradientTape<T>()) forward(input);
+                    }
+                }
                 AfterShapeWarmupForward?.Invoke();
             }
             catch (Exception ex) when (objective && eagerFallback is not null && ex is not OutOfMemoryException)
@@ -18562,7 +18580,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
                 ? "model opts out of fused compiled training (per-step host state)"
                 : TrainingForwardSkipsLayersPerStep ? PerStepLayerSkipReason
                 : layerGraphBreak,
-            // Only an explicit layer declaration may bridge a committed closure step to the plan's optimizer.
+            // Only an explicit graph break may route gradients through the plan's optimizer.
             ClosureGraphBreakPolicy = declaredClosureBreak && session.IsCommitted
                 ? Training.ClosureGraphBreakPolicy.UseConfiguredOptimizer
                 : Training.ClosureGraphBreakPolicy.Disallow,

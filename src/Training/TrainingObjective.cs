@@ -78,6 +78,9 @@ public sealed class TrainingObjective<T>
     /// <summary>Builds the scalar loss from views of <see cref="Data"/>.</summary>
     public Func<IReadOnlyList<Tensor<T>>, Tensor<T>> Loss { get; }
 
+    /// <summary>Why this loss must run on the tape even if its optimizer already owns a compiled plan.</summary>
+    internal string? EagerReason { get; init; }
+
     /// <summary>The optimizer for this step, or null for the model's training optimizer.</summary>
     public IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? Optimizer { get; init; }
 

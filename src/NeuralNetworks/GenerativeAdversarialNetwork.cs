@@ -950,7 +950,7 @@ public partial class GenerativeAdversarialNetwork<T> : ImageGeneratorModelLayout
                     images => DiscriminatorLoss(
                         Engine.TensorNarrow(images, 0, 0, batchSize), Engine.TensorNarrow(images, 0, batchSize, batchSize)),
                     static (loss, _) => loss,
-                    out T loss);
+                    out T loss, GradientPenaltyEagerReason);
                 _lastDiscriminatorLoss = loss;
                 // The compiled step reuses its loss tensor, so an unread loss is kept as a copy.
                 if (deferred is not null)
@@ -984,6 +984,9 @@ public partial class GenerativeAdversarialNetwork<T> : ImageGeneratorModelLayout
     }
 
     private bool HasAuxiliaryTerm => UseAuxiliaryLoss && (_useGradientPenalty || UseFeatureMatching);
+
+    internal string? GradientPenaltyEagerReason => UseAuxiliaryLoss && _useGradientPenalty
+        ? "Gradient penalty differentiates a nested tape (createGraph: true)." : null;
 
     private Tensor<T> DiscriminatorLoss(Tensor<T> realImages, Tensor<T> fakeImages)
     {
@@ -1065,6 +1068,9 @@ public partial class GenerativeAdversarialNetwork<T> : ImageGeneratorModelLayout
     internal Tensor<T> WithFeatureMatching(Tensor<T> loss, Tensor<T> realImages, List<Tensor<T>> fakeFeatures)
     {
         if (!MatchesFeatures) return loss;
+        // The real-image pass only supplies a reference. It must not advance the discriminator's
+        // running statistics a second time or change the features used in the next iteration.
+        using var hold = CompiledStepRandom<T>.HoldStepState();
         var (_, realFeatures) = DiscriminatorFeatures(realImages, FeatureLayers());
         return Engine.TensorAdd(loss, Engine.TensorMultiplyScalar(
             FeatureDistance(realFeatures, fakeFeatures),
@@ -1462,8 +1468,8 @@ public partial class GenerativeAdversarialNetwork<T> : ImageGeneratorModelLayout
             throw new ArgumentOutOfRangeException(nameof(lambda), "λ must be finite and > 0.");
         if (_useGradientPenalty == enable && (!enable || _gradientPenaltyLambda == lambda)) return;
 
-        // Both settings are captured during tracing. Keep the discriminator optimizer's moments across the change.
-        CompiledTapeTrainingStep<T>.RetraceObjective(Discriminator);
+        // Penalized steps evaluate the current coefficient on the tape. The plain plan remains
+        // available for its optimizer and for subsequent steps after disabling the penalty.
         if (enable) _gradientPenaltyLambda = lambda;
         _useGradientPenalty = enable;
     }

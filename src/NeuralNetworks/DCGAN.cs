@@ -120,9 +120,12 @@ public partial class DCGAN<T> : GenerativeAdversarialNetwork<T>
         => new(0.0, options.InitializationDeviation);
 
     // The scale of a batch normalization starts at N(1, deviation), its shift at 0.
-    private static BatchNormalizationLayer<T> Normalization(DCGANOptions options, int features, int position)
+    private static BatchNormalizationLayer<T> Normalization(DCGANOptions options, int features, int position,
+        int height = 0, int width = 0)
     {
-        var layer = new BatchNormalizationLayer<T>(features, 1e-8, 0.9);
+        // Image batches keep their per-sample [C,H,W] shape while learning one scale and shift per channel.
+        var layer = new BatchNormalizationLayer<T>(epsilon: 1e-8, momentum: 0.9);
+        layer.ResolveFromShape(height > 0 ? [features, height, width] : [features]);
         InitializationStrategyBase<T> scale = new NormalInitializationStrategy<T>(1.0, options.InitializationDeviation);
         var strategy = options.Seed is { } seed
             ? scale.WithSeededRandom(RandomHelper.CreateSeededRandom(unchecked(seed * 31 + position)))
@@ -150,7 +153,7 @@ public partial class DCGAN<T> : GenerativeAdversarialNetwork<T>
             int next = last ? options.ImageChannels : channels / 2;
             layers.Add(new ImageUpsamplingLayer<T>(channels, next, options.KernelSize, 2, (options.KernelSize - 1) / 2,
                 options.KernelSize % 2, useBias: false, Weights(options)));
-            if (!last) layers.Add(Normalization(options, next, stage));
+            if (!last) layers.Add(Normalization(options, next, stage, height << stage, width << stage));
             layers.Add(new ActivationLayer<T>(last ? (IActivationFunction<T>)new TanhActivation<T>() : new ReLUActivation<T>()));
             channels = next;
         }
@@ -171,7 +174,8 @@ public partial class DCGAN<T> : GenerativeAdversarialNetwork<T>
             int next = options.DiscriminatorChannels << stage;
             layers.Add(ConvolutionalLayer<T>.WithInputDepth(channels, next, options.KernelSize, 2, (options.KernelSize - 1) / 2,
                 initializationStrategy: Weights(options), biasMode: BiasMode.Never));
-            if (stage > 0) layers.Add(Normalization(options, next, 100 + stage));
+            if (stage > 0) layers.Add(Normalization(options, next, 100 + stage,
+                options.ImageHeight >> (stage + 1), options.ImageWidth >> (stage + 1)));
             layers.Add(new ActivationLayer<T>((IActivationFunction<T>)new LeakyReLUActivation<T>(options.LeakySlope)));
             channels = next;
         }

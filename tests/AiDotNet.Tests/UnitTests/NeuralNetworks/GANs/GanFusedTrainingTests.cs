@@ -103,7 +103,7 @@ public class GanFusedTrainingTests
     }
 
     [Fact(Timeout = 120000)]
-    public async Task ChangedPenalty_RetracesOnlyTheDiscriminatorAndKeepsItsOptimizerStep()
+    public async Task ChangedPenalty_RunsNestedGradientsOnTapeAndKeepsTheOptimizerStep()
     {
         await Task.Yield();
         var original = TensorCodecOptions.Current;
@@ -124,16 +124,18 @@ public class GanFusedTrainingTests
             var generator = Assert.Single(CompiledTapeTrainingStep<double>.ConfiguredPlansOf(gan.Generator));
             gan.EnableGradientPenalty(false);
             Assert.Same(first, RunStep(2));
+            Assert.Equal(0, gan.Discriminator.CustomOutsidePlanStepCount);
             gan.EnableGradientPenalty(true, 2.0);
-            var enabled = RunStep(3);
-            Assert.NotSame(first, enabled);
+            Assert.Same(first, RunStep(3));
             gan.EnableGradientPenalty(true);
-            Assert.Same(enabled, RunStep(4));
+            Assert.Same(first, RunStep(4));
             gan.EnableGradientPenalty(true, 5.0);
-            var changed = RunStep(5);
-            Assert.NotSame(enabled, changed);
+            Assert.Same(first, RunStep(5));
+            Assert.Equal(3, gan.Discriminator.CustomOutsidePlanStepCount);
             gan.EnableGradientPenalty(false);
-            Assert.NotSame(changed, RunStep(6));
+            Assert.Same(first, RunStep(6));
+            Assert.Equal(3, gan.Discriminator.CustomOutsidePlanStepCount);
+            Assert.Equal(3, gan.Discriminator.CustomFusedStepCount);
             Assert.Same(generator, Assert.Single(CompiledTapeTrainingStep<double>.ConfiguredPlansOf(gan.Generator)));
         }
         finally

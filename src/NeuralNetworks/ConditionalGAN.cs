@@ -461,6 +461,7 @@ public partial class ConditionalGAN<T> : GenerativeAdversarialNetwork<T>
         {
             Network = Discriminator,
             Optimizer = DiscriminatorOptimizer,
+            EagerReason = GradientPenaltyEagerReason,
             OnLoss = loss => _lastDiscriminatorLoss = loss,
         };
 

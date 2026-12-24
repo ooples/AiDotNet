@@ -49,7 +49,11 @@ public class DerivedGanTrainingTests
     {
         network.MaterializeParameters();
         int count = network.GetParameters().Length;
-        network.UpdateParameters(seed is { } value ? new Vector<double>(Random(value, count).ToArray()) : new Vector<double>(count));
+        // Keep the dense conditional discriminator away from the BCE saturation floor so the
+        // unclipped generator actually has a gradient to compare against.
+        network.UpdateParameters(seed is { } value
+            ? new Vector<double>(Random(value, count).ToArray().Select(v => 0.1 * v).ToArray())
+            : new Vector<double>(count));
     }
 
     private static (double Discriminator, double Generator) Step(GenerativeAdversarialNetwork<double> gan, string model)
