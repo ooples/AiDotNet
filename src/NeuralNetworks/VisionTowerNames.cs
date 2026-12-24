@@ -46,6 +46,8 @@ internal sealed record VisionTowerNames
 
     public string Up { get; init; } = "encoder.layers.{0}.mlp.fc1";
 
+    public string FeedForwardNorm { get; init; } = "encoder.layers.{0}.mlp.norm";
+
     public string Down { get; init; } = "encoder.layers.{0}.mlp.fc2";
 
     public string Scale2 { get; init; } = "encoder.layers.{0}.layer_scale2";
@@ -135,5 +137,33 @@ internal sealed record VisionTowerNames
         Down = "blocks.{0}.mlp.fc2",
         Scale2 = "blocks.{0}.ls2.gamma",
         FinalNorm = "norm",
+    };
+
+    /// <summary>InternViT inside the InternVL checkpoints, after their <c>vision_model.</c> prefix. It has no final norm.</summary>
+    public static VisionTowerNames InternVit { get; } = new()
+    {
+        Positions = "embeddings.position_embedding",
+        Norm1 = "encoder.layers.{0}.norm1",
+        QueryKeyValue = "encoder.layers.{0}.attn.qkv",
+        Output = "encoder.layers.{0}.attn.proj",
+        QueryNorm = "encoder.layers.{0}.attn.q_norm",
+        KeyNorm = "encoder.layers.{0}.attn.k_norm",
+        Scale1 = "encoder.layers.{0}.ls1",
+        Norm2 = "encoder.layers.{0}.norm2",
+        Up = "encoder.layers.{0}.mlp.fc1",
+        Down = "encoder.layers.{0}.mlp.fc2",
+        Scale2 = "encoder.layers.{0}.ls2",
+    };
+
+    /// <summary>timm's EVA-02 (<c>eva02_large_patch14_224</c>), whose query, key and value are separate.</summary>
+    public static VisionTowerNames Eva02 { get; } = Timm with
+    {
+        QueryKeyValue = null,
+        Query = "blocks.{0}.attn.q_proj",
+        Key = "blocks.{0}.attn.k_proj",
+        Value = "blocks.{0}.attn.v_proj",
+        Gate = "blocks.{0}.mlp.fc1_g",
+        Up = "blocks.{0}.mlp.fc1_x",
+        FeedForwardNorm = "blocks.{0}.mlp.norm",
     };
 }

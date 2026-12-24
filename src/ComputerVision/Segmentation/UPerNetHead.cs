@@ -100,13 +100,15 @@ internal static class SpatialResampling
     /// (<c>F.interpolate(..., mode="bicubic", align_corners=False)</c> without antialiasing): Keys' cubic kernel with
     /// a = −0.75 on the four taps around source (o + ½)·in/out − ½, out-of-range taps clamped to the border.
     /// </summary>
-    public static double[,] Bicubic(int input, int output)
+    public static double[,] Bicubic(int input, int output) => Bicubic(input, output, (double)input / output);
+
+    /// <summary>The same with the step between sample points given, as PyTorch computes it from a <c>scale_factor</c>.</summary>
+    public static double[,] Bicubic(int input, int output, double scale)
     {
         const double a = -0.75;
         static double Near(double x) => ((a + 2) * x - (a + 3)) * x * x + 1;
         static double Far(double x) => ((a * x - 5 * a) * x + 8 * a) * x - 4 * a;
         var m = new double[output, input];
-        double scale = (double)input / output;
         for (int o = 0; o < output; o++)
         {
             double real = (o + 0.5) * scale - 0.5;
