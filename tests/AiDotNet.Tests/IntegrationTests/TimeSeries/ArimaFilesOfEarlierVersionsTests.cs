@@ -132,12 +132,35 @@ public class ArimaFilesOfEarlierVersionsTests
         Assert.Throws<InvalidOperationException>(() => model.Predict(Times(5)));
     }
 
-    [Fact]
-    public void A_regression_is_refused_because_its_inputs_were_zeros_in_training()
+    private const string Zeros = "trained on inputs set to zero";
+    private const string Changed = "trained on inputs that its regularization had changed";
+    private const string Layout = "With a regularization strength of 0, this version no longer reads that file layout";
+    private const string NoHistory = "lacks the last training inputs";
+    private const string LeastSquares = "plain least-squares fit";
+
+    [Theory]
+    [InlineData("regression", false, Zeros, Layout, NoHistory)]
+    [InlineData("regressionL2", false, Changed)]
+    [InlineData("regressionL2zero", false, Layout, NoHistory)]
+    [InlineData("regressionL2zeroNoLags", false, Layout)]
+    [InlineData("regressionL2", true, LeastSquares)]
+    public void A_regression_is_refused_with_the_reason_that_holds_for_it(string name, bool leastSquares, params string[] reasons)
     {
+        byte[] file = SavedFile(name);
+        if (leastSquares)
+        {
+            // The flag of releases before 0.236.1: the byte after the inner model.
+            int options = sizeof(int) + BitConverter.ToInt32(file, 0);
+            int inner = options + 3 * sizeof(int) + 2;
+            file[inner + sizeof(int) + BitConverter.ToInt32(file, inner)] = 1;
+        }
+
         var model = new TimeSeriesRegression<double>(new TimeSeriesRegressionOptions<double> { LagOrder = 1 });
-        var error = Assert.Throws<InvalidDataException>(() => model.Deserialize(SavedFile("regression")));
-        Assert.Contains("by default to zeros", error.Message);
+        var error = Assert.Throws<InvalidDataException>(() => model.Deserialize(file));
         Assert.Contains("Train the model again", error.Message);
+        foreach (string reason in new[] { Zeros, Changed, Layout, NoHistory, LeastSquares })
+        {
+            Assert.Equal(reasons.Contains(reason), error.Message.Contains(reason));
+        }
     }
 }

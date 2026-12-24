@@ -1155,7 +1155,7 @@ public partial class TimeSeriesRegression<T> : RegressionBase<T>
                 // IncludeTrend, which is what Trend = Auto does.
                 _options.Trend = AutoRegressiveTrend.Auto;
                 legacyModelDataLength = afterModelType;
-                RefuseWronglyFittedFile(modelData, ms.Position + afterModelType);
+                RefuseEarlierLayout(modelData, baseData, ms.Position + afterModelType);
             }
             else
             {
@@ -1242,16 +1242,40 @@ public partial class TimeSeriesRegression<T> : RegressionBase<T>
 
     // After the inner model, 0.237.1 and earlier wrote one byte (whether the fit was plain least squares) and then, except
     // in their oldest files, a count, that many 8-byte targets and another count. No later layout has such a length.
-    private void RefuseWronglyFittedFile(byte[] file, long afterInnerModel)
+    private void RefuseEarlierLayout(byte[] file, byte[] baseData, long afterInnerModel)
     {
         if (afterInnerModel >= file.Length || (file.Length - afterInnerModel) % sizeof(double) != 1) return;
 
+        string reason = file[afterInnerModel] != 0
+            ? "It holds a plain least-squares fit without lags, trend or seasons, which is not the model TimeSeriesRegression is now."
+            : ReasonFromRegularization(baseData);
         throw new InvalidDataException(
-            $"This {GetType().Name} was saved by AiDotNet 0.237.1 or earlier, " +
-            (file[afterInnerModel] != 0
-                ? "which fitted plain least squares without the lags, the trend and the seasons."
-                : "which trained on inputs that its regularization had changed (by default to zeros) but predicted from the unchanged ones.") +
-            " Train the model again and save it.");
+            $"This {GetType().Name} was saved by AiDotNet 0.237.1 or earlier. {reason} Train the model again and save it.");
+    }
+
+    private string ReasonFromRegularization(byte[] baseData)
+    {
+        string layout = "this version no longer reads that file layout" + (_options.LagOrder > 0
+            ? ", and the file lacks the last training inputs, which the first forecasts need."
+            : ".");
+
+        byte[] model = Newtonsoft.Json.Linq.JObject.Parse(System.Text.Encoding.UTF8.GetString(baseData))["ModelData"]?.ToObject<byte[]>()
+            ?? Array.Empty<byte>();
+        RegularizationOptions? regularization = model.Length == 0
+            ? null
+            : Newtonsoft.Json.Linq.JObject.Parse(System.Text.Encoding.UTF8.GetString(model))["RegularizationOptions"]?.ToObject<RegularizationOptions>();
+        if (regularization is null) throw new InvalidDataException("The file does not hold the regularization options.");
+
+        if (regularization.Strength != 0.0)
+        {
+            return "The model was trained on inputs that its regularization had changed but predicted from the unchanged ones.";
+        }
+
+        if (regularization.Type != RegularizationType.None) return "With a regularization strength of 0, " + layout;
+
+        // An L1 or L2 regularization whose options leave Type unset is saved exactly as no regularization is.
+        return "Without regularization, the model was trained on inputs set to zero but predicted from the real ones. " +
+            $"With a regularization strength of 0, {layout}";
     }
 
 }
