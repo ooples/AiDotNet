@@ -2,6 +2,7 @@ using System;
 using System.Threading;
 using System.Threading.Tasks;
 using AiDotNet.Extensions.Telemetry;
+using AiDotNet.Helpers;
 using AiDotNet.Interfaces;
 using AiDotNet.LinearAlgebra;
 
@@ -122,11 +123,16 @@ public static class AiModelResultDiffusionExtensions
     }
 
     /// <summary>
-    /// Batched Generate: generates <paramref name="batchCount"/> independent samples. Each
-    /// sample can carry its own seed for diversity (or leave <paramref name="seeds"/> null
-    /// for the model's default). Omit the step count to use the configured or published
-    /// schedule. Samples run in order because they share the model's scheduler.
+    /// Batched Generate: generates <paramref name="batchCount"/> independent samples. Omit the
+    /// step count to use the configured or published schedule. Samples run in order because
+    /// they share the model's scheduler.
     /// </summary>
+    /// <remarks>
+    /// A sample without a seed in <paramref name="seeds"/> gets its own, derived from the model's
+    /// configured seed and the sample's position, so the samples differ and the batch can be
+    /// repeated. The first sample uses the configured seed itself. Without a configured seed, the
+    /// batch starts from the seed the model drew and recorded when it was created.
+    /// </remarks>
     public static Tensor<T>[] GenerateBatch<T, TInput, TOutput>(
         this AiModelResult<T, TInput, TOutput> result,
         int[] shape,
@@ -141,14 +147,21 @@ public static class AiModelResultDiffusionExtensions
         return AiModelResultInferenceTelemetry.TimeAndLog(result, nameof(GenerateBatch), () =>
         {
             var outputs = new Tensor<T>[batchCount];
+            int baseSeed = BatchBaseSeed(model);
             for (int i = 0; i < batchCount; i++)
             {
-                int? seed = seeds is not null && i < seeds.Length ? seeds[i] : (int?)null;
+                int seed = seeds is not null && i < seeds.Length ? seeds[i]
+                    : i == 0 ? baseSeed : FitSeed.Derive(baseSeed, $"batch/{i}");
                 outputs[i] = model.Generate(shape, numInferenceSteps, seed);
             }
             return outputs;
         }, resultCount: StepCountForTelemetry(model, numInferenceSteps));
     }
+
+    private static int BatchBaseSeed<T>(IDiffusionModel<T> model)
+        => model is DiffusionModelBase<T> diffusion
+            ? diffusion.BatchBaseSeed
+            : FitSeed.Choose((model as IRecordsUsedSeed)?.UsedSeed);
 
     // A third-party IDiffusionModel can choose its own default. Leave the metric absent
     // when that default is unknown, and preserve null in the call to the model.

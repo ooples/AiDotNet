@@ -858,6 +858,12 @@ public abstract partial class DiffusionModelBase<T> : IRecordsUsedSeed, IDiffusi
             ? DiffusionOptions.DefaultInferenceSteps
             : fallback ?? PublishedInferenceSteps);
 
+    /// <summary>
+    /// The seed a batch without seeds derives its samples from: the configured one, else the one this model drew and
+    /// recorded, else a new random one (a model loaded from a file without a recorded seed).
+    /// </summary>
+    internal int BatchBaseSeed => AiDotNet.Helpers.FitSeed.Choose(_options.Seed ?? UsedSeed);
+
     /// <inheritdoc />
     public virtual Tensor<T> Generate(int[] shape, int? numInferenceSteps = null, int? seed = null)
         => GenerateCore(shape, InferenceSteps(numInferenceSteps), seed, initialSample: null);

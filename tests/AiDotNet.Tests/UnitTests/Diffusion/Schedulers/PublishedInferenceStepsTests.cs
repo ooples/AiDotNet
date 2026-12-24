@@ -158,6 +158,56 @@ public class PublishedInferenceStepsTests
     }
 
     [Theory]
+    [InlineData(11)]
+    [InlineData(null)]
+    public void ABatchWithoutSeeds_HasDifferentSamplesAndCanBeRepeated(int? configured)
+    {
+        using var model = BatchModel(configured);
+        var result = ResultOf(model);
+        var first = Batch(result, null);
+        for (int i = 0; i < first.Length; i++)
+            for (int j = i + 1; j < first.Length; j++)
+                Assert.NotEqual(first[i], first[j]);
+        Assert.Equal(first, Batch(result, null));
+
+        int seed = Assert.IsType<int>(model.UsedSeed);
+        Assert.Equal(model.Generate(BatchShape, 3, seed).ToArray(), first[0]);
+        if (configured is null) return;
+        Assert.Equal(model.Generate(BatchShape, 3).ToArray(), first[0]);
+        using var again = BatchModel(configured);
+        Assert.Equal(first, Batch(ResultOf(again), null));
+    }
+
+    [Fact]
+    public void ABatchWithSeeds_EqualsSingleGenerationsWithThem()
+    {
+        using var model = BatchModel(11);
+        var result = ResultOf(model);
+        int[] seeds = [5, 0, 5, 9];
+        var batch = Batch(result, seeds);
+        Assert.Equal(seeds.Select(seed => model.Generate(BatchShape, 3, seed).ToArray()), batch);
+
+        // Samples the list is too short for differ from each other and equal those of a batch without seeds.
+        var partly = Batch(result, [5]);
+        Assert.Equal(batch[0], partly[0]);
+        Assert.Equal(Batch(result, null).Skip(1), partly.Skip(1));
+    }
+
+    private static readonly int[] BatchShape = [1, 4, 4, 4];
+
+    private static ThreeStepModel BatchModel(int? seed) =>
+        new(new DiffusionModelOptions<double> { Seed = seed }, new DDIMScheduler<double>(SchedulerConfig<double>.CreateStableDiffusion()));
+
+    private static AiModelResult<double, Tensor<double>, Tensor<double>> ResultOf(ThreeStepModel model) =>
+        new(new AiModelResultOptions<double, Tensor<double>, Tensor<double>>
+        {
+            OptimizationResult = new OptimizationResult<double, Tensor<double>, Tensor<double>> { BestSolution = model }
+        });
+
+    private static double[][] Batch(AiModelResult<double, Tensor<double>, Tensor<double>> result, int[]? seeds) =>
+        result.GenerateBatch(BatchShape, 4, 3, seeds).Select(sample => sample.ToArray()).ToArray();
+
+    [Theory]
     [InlineData(0, 100, 200)]
     [InlineData(5, 5, 5)]
     public void AudioLdmReturnsTheAlreadyDecodedResult(int configured, int audioSteps, int musicSteps)
