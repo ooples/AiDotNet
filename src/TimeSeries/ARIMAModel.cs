@@ -67,6 +67,9 @@ public partial class ARIMAModel<T> : TimeSeriesModelBase<T>, IRegressionErrorMod
     private T _anomalyThreshold;
     private bool _hasAnomalyThreshold;
 
+    // Files written before the flag existed carry only the threshold, which was zero without a calibration.
+    private bool HasAnomalyThreshold => _hasAnomalyThreshold || !NumOps.Equals(_anomalyThreshold, NumOps.Zero);
+
     /// <summary>The standard deviation of the absolute one-step prediction errors of the training series.</summary>
     private T _residualStdDev;
 
@@ -207,7 +210,11 @@ public partial class ARIMAModel<T> : TimeSeriesModelBase<T>, IRegressionErrorMod
     {
         base.RegisterState(state);
         // A file saved before the flag existed must not inherit a previous fit's threshold.
-        state.ResetWhenAbsent("ARIMAModel._hasAnomalyThreshold", () => _hasAnomalyThreshold = false);
+        state.ResetWhenAbsent("ARIMAModel._hasAnomalyThreshold", () =>
+        {
+            _hasAnomalyThreshold = false;
+            _anomalyThreshold = NumOps.Zero;
+        });
     }
 
     /// <inheritdoc/>
@@ -828,7 +835,7 @@ public partial class ARIMAModel<T> : TimeSeriesModelBase<T>, IRegressionErrorMod
             throw new InvalidOperationException("Model must be trained before detecting anomalies.");
         }
 
-        if (!_arimaOptions.EnableAnomalyDetection || !_hasAnomalyThreshold)
+        if (!_arimaOptions.EnableAnomalyDetection || !HasAnomalyThreshold)
         {
             throw new InvalidOperationException("Anomaly detection was not enabled during training. " +
                 "Set EnableAnomalyDetection = true in ARIMAOptions and retrain the model.");
@@ -913,7 +920,7 @@ public partial class ARIMAModel<T> : TimeSeriesModelBase<T>, IRegressionErrorMod
             throw new InvalidOperationException("Model must be trained before detecting anomalies.");
         }
 
-        if (!_arimaOptions.EnableAnomalyDetection || !_hasAnomalyThreshold)
+        if (!_arimaOptions.EnableAnomalyDetection || !HasAnomalyThreshold)
         {
             throw new InvalidOperationException("Anomaly detection was not enabled during training.");
         }
@@ -945,7 +952,7 @@ public partial class ARIMAModel<T> : TimeSeriesModelBase<T>, IRegressionErrorMod
     /// </remarks>
     public T GetAnomalyThreshold()
     {
-        if (!_arimaOptions.EnableAnomalyDetection || !_hasAnomalyThreshold)
+        if (!_arimaOptions.EnableAnomalyDetection || !HasAnomalyThreshold)
         {
             throw new InvalidOperationException("Anomaly detection was not enabled during training.");
         }
