@@ -9,6 +9,14 @@ internal static class RcnnBoxes
     /// <summary>The bound of dw and dh before exponentiation, log(1000 / 16) (<c>BoxCoder.bbox_xform_clip</c>).</summary>
     internal static readonly double DeltaClamp = Math.Log(1000.0 / 16);
 
+    /// <summary>Half-extents of one base anchor, including the preset's rounding.</summary>
+    internal static (double Width, double Height) AnchorHalfExtents(double size, double ratio, bool torchvision)
+    {
+        double root = Math.Sqrt(ratio);
+        double width = size / root / 2, height = size * root / 2;
+        return torchvision ? (Math.Round(width), Math.Round(height)) : (width, height);
+    }
+
     /// <summary>
     /// <c>AnchorGenerator</c>: for every cell in row-major order one anchor per aspect ratio (height / width), rounded to
     /// whole pixels around the cell's top-left corner, with a stride of the image size over the map size. Without
@@ -27,14 +35,7 @@ internal static class RcnnBoxes
             var halfWidths = new double[ratios];
             var halfHeights = new double[ratios];
             for (int r = 0; r < ratios; r++)
-            {
-                double root = Math.Sqrt(aspectRatios[r]);
-                halfWidths[r] = sizes[level] / root / 2;
-                halfHeights[r] = sizes[level] * root / 2;
-                if (!torchvision) continue;
-                halfWidths[r] = Math.Round(halfWidths[r]);
-                halfHeights[r] = Math.Round(halfHeights[r]);
-            }
+                (halfWidths[r], halfHeights[r]) = AnchorHalfExtents(sizes[level], aspectRatios[r], torchvision);
             var (height, width) = maps[level];
             int strideY = torchvision ? imageHeight / height : 4 << level, strideX = torchvision ? imageWidth / width : 4 << level;
             for (int y = 0; y < height; y++)

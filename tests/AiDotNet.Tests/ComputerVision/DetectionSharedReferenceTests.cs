@@ -1,4 +1,5 @@
 using System;
+using System.IO;
 using System.Linq;
 using System.Reflection;
 using System.Text.Json;
@@ -7,6 +8,7 @@ using AiDotNet.ComputerVision.Detection;
 using AiDotNet.ComputerVision.Detection.ObjectDetection;
 using AiDotNet.ComputerVision.Detection.ObjectDetection.RCNN;
 using AiDotNet.ComputerVision.Detection.ObjectDetection.YOLO;
+using AiDotNet.ComputerVision.Segmentation.InstanceSegmentation;
 using AiDotNet.ComputerVision.Weights;
 using AiDotNet.Models.Options;
 using AiDotNet.Tensors.LinearAlgebra;
@@ -118,6 +120,83 @@ public class DetectionSharedReferenceTests
         var image = new Tensor<double>(new[] { 1, 3, height, width });
         for (int i = 0; i < image.Length; i++) image[i] = scale * (0.5 + (0.5 * Math.Sin((0.1 * i) + 0.3)));
         return image;
+    }
+
+    [Fact]
+    public void Stretch_PreservesTheSelectedInterpolation()
+    {
+        var image = Wave(37, 43, 255.0);
+        for (int i = 0; i < image.Length; i++) image[i] = Math.Round(image[i]);
+        double[] Resize(PixelInterpolation mode)
+            => DetectionImageTransform.Create(ImageResizeMode.Stretch, 37, 43, 32, 32, mode).Resize(image).ToArray();
+
+        Assert.Equal(CvTensorOps<double>.ResizeBilinearHalfPixel(image, 32, 32).ToArray(), Resize(PixelInterpolation.Exact));
+        Assert.Equal(CvTensorOps<double>.ResizePixels(image, 32, 32).ToArray(), Resize(PixelInterpolation.OpenCv));
+        var pillow = CvTensorOps<double>.ResizePillow(image, 32, 32).ToArray();
+        Assert.Equal(pillow, Resize(PixelInterpolation.Pillow));
+        Assert.Equal(pillow, Resize(PixelInterpolation.PillowUnpadded));
+    }
+
+    [Fact]
+    public void InstanceInputSize_RecognizesBothInPlaceEditsAndExplicitDefaults()
+    {
+        var options = new InstanceSegmentationOptions<double>();
+        Assert.False(options.HasInputSize);
+        options.InputSize[0] = 320;
+        Assert.True(options.HasInputSize);
+        options.InputSize = new[] { 640, 640 };
+        Assert.True(options.HasInputSize);
+    }
+
+    [Fact]
+    public void CheckpointCache_DistinguishesPathsAndQueriesAndKeepsTheFileType()
+    {
+        const string path = "https://weights.example/a_b.pth";
+        string name = DetectorCheckpoint.CacheName(path);
+        Assert.Equal(name, DetectorCheckpoint.CacheName(path));
+        Assert.NotEqual(name, DetectorCheckpoint.CacheName("https://weights.example/a/b.pth"));
+        string versioned = DetectorCheckpoint.CacheName(path + "?version=2");
+        Assert.NotEqual(name, versioned);
+        Assert.EndsWith(".pth", versioned);
+        Assert.True(DetectorCheckpoint.CacheName(path + "?" + new string('x', 4096)).Length < 100);
+    }
+
+    private static string WritePickle(string base64)
+    {
+        string path = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N") + ".pkl");
+        File.WriteAllBytes(path, Convert.FromBase64String(base64));
+        return path;
+    }
+
+    [Fact]
+    public void NumpyPickle_ProtocolTwoLoadsLatin1PayloadsAndSharedDictionaries()
+    {
+        // d = {"w": np.array([1.25, -2.5], dtype="<f4")}
+        // pickle.dumps({"left": d, "right": d}, protocol=2)
+        string path = WritePickle(
+            "gAJ9cQAoWAQAAABsZWZ0cQF9cQJYAQAAAHdxA2NudW1weS5fY29yZS5tdWx0aWFycmF5Cl9yZWNvbnN0cnVjdApxBGNudW1weQpu" +
+            "ZGFycmF5CnEFSwCFcQZjX2NvZGVjcwplbmNvZGUKcQdYAQAAAGJxCFgGAAAAbGF0aW4xcQmGcQpScQuHcQxScQ0oSwFLAoVxDmNudW1w" +
+            "eQpkdHlwZQpxD1gCAAAAZjRxEImIh3ERUnESKEsDWAEAAAA8cRNOTk5K/////0r/////SwB0cRRiiWgHWAoAAAAAAMKgPwAAIMOAcRVoCYZxFlJxF3RxGGJzWAUAAAByaWdodHEZaAJ1Lg==");
+        try
+        {
+            var weights = new WeightLoader().LoadWeights(path);
+            Assert.Equal(new[] { 1.25f, -2.5f }, weights["left.w"].ToArray());
+            Assert.Equal(new[] { 1.25f, -2.5f }, weights["right.w"].ToArray());
+        }
+        finally { File.Delete(path); }
+    }
+
+    [Fact]
+    public void NumpyPickle_RejectsAReferenceToAnAncestor()
+    {
+        // d = {} ; d["self"] = d ; pickle.dumps(d, protocol=2)
+        string path = WritePickle("gAJ9cQBYBAAAAHNlbGZxAWgAcy4=");
+        try
+        {
+            var error = Assert.Throws<InvalidDataException>(() => new WeightLoader().LoadWeights(path));
+            Assert.Contains("cycle", error.Message);
+        }
+        finally { File.Delete(path); }
     }
 
     [Fact]

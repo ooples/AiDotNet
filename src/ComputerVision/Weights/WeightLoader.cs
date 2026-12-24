@@ -165,46 +165,67 @@ public class WeightLoader
         using (var reader = new BinaryReader(stream))
             root = new PickleParser(reader).Parse();
         var weights = new Dictionary<string, Tensor<float>>();
-        CollectArrays(root, string.Empty, weights);
+        CollectArrays(root, string.Empty, weights, new HashSet<Dictionary<string, object?>>());
         if (weights.Count == 0) throw new InvalidDataException($"The pickle {filePath} holds no NumPy arrays.");
         return weights;
     }
 
-    private void CollectArrays(object? node, string prefix, Dictionary<string, Tensor<float>> weights)
+    private void CollectArrays(object? node, string prefix, Dictionary<string, Tensor<float>> weights,
+        HashSet<Dictionary<string, object?>> ancestors)
     {
         if (node is not Dictionary<string, object?> dict) return;
-        foreach (var pair in dict)
+        // Memoized dictionaries can appear under several names. Only a back edge to an ancestor is a cycle.
+        if (!ancestors.Add(dict)) throw new InvalidDataException("A checkpoint dictionary contains a cycle.");
+        try
         {
-            string name = prefix.Length == 0 ? pair.Key : prefix + "." + pair.Key;
-            if (PickleParser.ReadArray(pair.Value) is { } array) weights[name] = MaterializeStrided(array.Bytes, array.Data);
-            else CollectArrays(pair.Value, name, weights);
+            foreach (var pair in dict)
+            {
+                string name = prefix.Length == 0 ? pair.Key : prefix + "." + pair.Key;
+                if (PickleParser.ReadArray(pair.Value) is { } array) weights[name] = MaterializeStrided(array.Bytes, array.Data);
+                else CollectArrays(pair.Value, name, weights, ancestors);
+            }
+        }
+        finally
+        {
+            ancestors.Remove(dict);
         }
     }
 
     // Every tensor of a (possibly nested) state dictionary, with dotted names; a file holding one bare tensor
     // (torch.save(tensor)) gives it under the empty name.
-    private static void CollectTensors(object? node, string prefix, List<(string Name, TensorData Data)> tensors)
+    private static void CollectTensors(object? node, string prefix, List<(string Name, TensorData Data)> tensors,
+        HashSet<Dictionary<string, object?>>? ancestors = null)
     {
         if (node is TensorData bare && prefix.Length == 0)
         {
             tensors.Add((string.Empty, bare));
             return;
         }
-        if (node is PickleParser.NewObjResult { State: { } state } && state.ContainsKey("_modules"))
+        var module = node as PickleParser.NewObjResult;
+        var dict = module?.State ?? node as Dictionary<string, object?>;
+        if (dict is null || (module is not null && !dict.ContainsKey("_modules"))) return;
+        ancestors ??= new HashSet<Dictionary<string, object?>>();
+        if (!ancestors.Add(dict)) throw new InvalidDataException("A checkpoint dictionary contains a cycle.");
+        try
         {
-            // A pickled nn.Module (torch.save(model)): its own parameters and
-            // buffers, then its children, under the names state_dict() gives them.
-            CollectTensors(state.TryGetValue("_parameters", out var parameters) ? parameters : null, prefix, tensors);
-            CollectTensors(state.TryGetValue("_buffers", out var buffers) ? buffers : null, prefix, tensors);
-            CollectTensors(state["_modules"], prefix, tensors);
-            return;
+            if (module is not null)
+            {
+                // A pickled nn.Module: its parameters and buffers, then children, under state_dict() names.
+                CollectTensors(dict.TryGetValue("_parameters", out var parameters) ? parameters : null, prefix, tensors, ancestors);
+                CollectTensors(dict.TryGetValue("_buffers", out var buffers) ? buffers : null, prefix, tensors, ancestors);
+                CollectTensors(dict["_modules"], prefix, tensors, ancestors);
+                return;
+            }
+            foreach (var kvp in dict)
+            {
+                string name = prefix.Length == 0 ? kvp.Key : prefix + "." + kvp.Key;
+                if (kvp.Value is TensorData data) tensors.Add((name, data));
+                else CollectTensors(kvp.Value, name, tensors, ancestors);
+            }
         }
-        if (node is not Dictionary<string, object?> dict) return;
-        foreach (var kvp in dict)
+        finally
         {
-            string name = prefix.Length == 0 ? kvp.Key : prefix + "." + kvp.Key;
-            if (kvp.Value is TensorData data) tensors.Add((name, data));
-            else CollectTensors(kvp.Value, name, tensors);
+            ancestors.Remove(dict);
         }
     }
 
@@ -1123,22 +1144,7 @@ internal class PickleParser
     // Opt-in metadata mode preserves byte-keyed tokenizer vocabularies without executing Python reducers.
     private string DictionaryKey(object key)
     {
-        if (_preserveByteKeys)
-        {
-            if (key is byte[] bytes) return "bytes:" + Convert.ToBase64String(bytes);
-            if (key is ReduceResult reduced && reduced.Func is GlobalRef function && function.Module == "_codecs" &&
-                function.Name == "encode" && reduced.Args is object?[] arguments && arguments.Length >= 2 &&
-                arguments[0] is string text && arguments[1] is string encoding && (encoding == "latin1" || encoding == "latin-1"))
-            {
-                var value = new byte[text.Length];
-                for (int i = 0; i < text.Length; i++)
-                {
-                    if (text[i] > 255) throw new InvalidDataException("A Latin-1 byte key contains an out-of-range character.");
-                    value[i] = (byte)text[i];
-                }
-                return "bytes:" + Convert.ToBase64String(value);
-            }
-        }
+        if (_preserveByteKeys && key is byte[] bytes) return "bytes:" + Convert.ToBase64String(bytes);
         return key.ToString() ?? throw new InvalidDataException("A pickle dictionary key has no string representation.");
     }
 
@@ -1147,6 +1153,20 @@ internal class PickleParser
     {
         if (func is GlobalRef gref)
         {
+            // Protocol 2 spells a byte string as this exact reduction. Decode the data here without
+            // resolving or invoking a Python callable, for both NumPy payloads and byte-keyed vocabularies.
+            if (gref.Module == "_codecs" && gref.Name == "encode" && args is object?[] { Length: 2 } encoded
+                && encoded[0] is string text && encoded[1] is "latin1" or "latin-1")
+            {
+                var bytes = new byte[text.Length];
+                for (int i = 0; i < text.Length; i++)
+                {
+                    if (text[i] > byte.MaxValue) throw new InvalidDataException("Invalid Latin-1 byte in pickle.");
+                    bytes[i] = (byte)text[i];
+                }
+                return bytes;
+            }
+
             // Handle PyTorch tensor reconstruction
             if (gref.Module == "torch._tensor" && gref.Name == "_rebuild_from_type_v2" &&
                 args is object?[] wrapped && wrapped.Length >= 3 &&
@@ -1327,7 +1347,6 @@ internal class PickleParser
         };
         if (type.State is object?[] { Length: > 1 } layout && layout[1] is ">")
             throw new NotSupportedException("Big-endian NumPy arrays are not supported.");
-        // Python 2 wrote the values as a string and protocol 2 as text encoded in Latin-1; both would arrive as text.
         byte[] bytes = state[4] as byte[] ?? throw new NotSupportedException("The NumPy array's values are not stored as bytes.");
         long count = shape.Aggregate(1L, (a, b) => a * b);
         int size = dtype switch { "float64" or "int64" => 8, "float32" or "int32" => 4, "float16" or "int16" => 2, _ => 1 };
