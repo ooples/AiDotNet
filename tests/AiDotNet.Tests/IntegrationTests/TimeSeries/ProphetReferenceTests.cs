@@ -605,4 +605,19 @@ public class ProphetReferenceTests
         Assert.NotNull(draws);
         Assert.True((draws ?? Array.Empty<double[]>()).Select(draw => draw[0]).Distinct().Count() > 20);
     }
+
+    [Fact]
+    public void Anomalies_need_a_threshold_from_the_last_fit_or_from_the_caller()
+    {
+        Vector<double> y = WeeklySeries(60, 9);
+        var model = new ProphetModel<double, Matrix<double>, Vector<double>>();
+        model.Train(Days(60), y);
+        Assert.IsType<ProphetOptions<double, Matrix<double>, Vector<double>>>(model.GetOptions()).EnableAnomalyDetection = true;
+
+        Assert.Throws<InvalidOperationException>(() => model.DetectAnomalies(Days(60), y));
+        model.SetAnomalyThreshold(100.0);
+        Assert.DoesNotContain(true, model.DetectAnomalies(Days(60), y));
+        model.Train(Days(60), y);
+        Assert.InRange(model.GetAnomalyThreshold(), 0.1, 10.0);
+    }
 }
