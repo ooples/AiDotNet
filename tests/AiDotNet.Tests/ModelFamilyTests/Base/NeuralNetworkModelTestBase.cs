@@ -6527,6 +6527,79 @@ public abstract class NeuralNetworkModelTestBase<T> : IAsyncLifetime
     protected virtual double TargetDependenceSelfSimilarityFloor => 0.5;
 
     /// <summary>
+    /// Compiled training must be the same training as uncompiled training when the data changes from step to step.
+    /// </summary>
+    /// <remarks>
+    /// A compiled step is traced once and replayed. Whatever the model prepares per step without telling the plan (a
+    /// decoder target, a noise tensor, a graph, a loss weight) would stay the first step's. Three batches of one shape,
+    /// and a changed auxiliary loss weight before the third, are trained by the same model with and without
+    /// compilation. A second uncompiled run gives the difference that belongs to the model's own unseeded randomness.
+    /// </remarks>
+    [ScaledFact(120000)]
+    public async Task CompiledTraining_MatchesUncompiledTraining_WhenEveryBatchDiffers()
+    {
+        await Task.Yield();
+        var batches = new List<(Tensor<T> Input, Tensor<T> Target)>();
+        using (var shapes = CreateNetwork())
+        {
+            if (TrainingInvariantsNotApplicable(shapes)) return;
+            if (shapes.ParameterCount > GradientCorrectnessMaxParameters)
+            {
+                ReportGradientFinding(GradientReportFile, GetType().Name,
+                    $"SKIPPED: {shapes.ParameterCount} parameters; the compiled comparison trains the model three times.");
+                return;
+            }
+
+            var rng = ModelTestHelpers.CreateSeededRandom();
+            for (int step = 0; step < 3; step++)
+            {
+                var input = CreateRandomTensor(EffectiveInputShape, rng);
+                var target = ResolveTrainingObjectiveTarget(shapes, input,
+                    CreateLossCompatibleTarget(shapes, ShapeCheckedOutputShape, rng));
+                batches.Add((input, target));
+            }
+        }
+
+        double[] Losses(bool compiled)
+        {
+            var before = AiDotNet.Tensors.Engines.Optimization.TensorCodecOptions.Current;
+            AiDotNet.Tensors.Engines.Optimization.TensorCodecOptions.SetCurrent(
+                new AiDotNet.Tensors.Engines.Optimization.TensorCodecOptions { EnableCompilation = compiled });
+            try
+            {
+                using var network = CreateNetwork();
+                PrepareForSupervisedTrainingInvariant(network, batches[0].Input);
+                var losses = new double[batches.Count];
+                for (int step = 0; step < batches.Count; step++)
+                {
+                    if (step == 2 && network is AiDotNet.Interfaces.IAuxiliaryLossLayer<T> { UseAuxiliaryLoss: true } auxiliary)
+                        auxiliary.AuxiliaryLossWeight = NumOps.Multiply(auxiliary.AuxiliaryLossWeight, NumOps.FromDouble(10.0));
+                    TrainOn(network, batches[step].Input, batches[step].Target);
+                    losses[step] = ConvertToDouble(network.GetLastLoss());
+                }
+                return losses;
+            }
+            finally
+            {
+                AiDotNet.Tensors.Engines.Optimization.TensorCodecOptions.SetCurrent(before);
+            }
+        }
+
+        var expected = Losses(compiled: false);
+        var repeated = Losses(compiled: false);
+        var actual = Losses(compiled: true);
+        double relative = typeof(T) == typeof(double) ? 1e-6 : 1e-3;
+        for (int step = 0; step < expected.Length; step++)
+        {
+            double allowed = relative * System.Math.Max(1.0, System.Math.Abs(expected[step]))
+                + 10.0 * System.Math.Abs(expected[step] - repeated[step]);
+            Assert.True(System.Math.Abs(actual[step] - expected[step]) <= allowed,
+                $"step {step + 1}: loss {actual[step]:G9} with compilation, {expected[step]:G9} without (allowed difference "
+                + $"{allowed:G3}). The compiled step does not train on this step's data.");
+        }
+    }
+
+    /// <summary>
     /// A training step must move the parameters somewhere that DEPENDS ON THE TARGET.
     /// </summary>
     /// <remarks>
