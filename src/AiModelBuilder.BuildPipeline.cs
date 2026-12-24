@@ -3342,6 +3342,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
     /// <param name="stepProgressReported">True when a step reporter already published optimizer-step progress at this
     /// epoch boundary; the epoch-count progress write is then skipped so it does not overwrite the step counts.</param>
     /// <param name="extraMetrics">Metrics beyond the loss for this epoch, or null.</param>
+    /// <param name="noLossReason">Why this epoch has no loss to report, or null when it has one.</param>
     /// <returns><c>true</c> to continue training; <c>false</c> to abort.</returns>
     private bool InvokeTrainingEpoch(
         int epoch,
