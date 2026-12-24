@@ -195,6 +195,9 @@ public partial class NODENetwork<T> : TabularNeuralNetworkBase<T>
     }
 
     /// <inheritdoc/>
+    private protected override bool PreparesWholeBatch => true;
+
+    /// <inheritdoc/>
     protected override void OnTrainingStepStarting(Tensor<T> input, Tensor<T> target)
     {
         base.OnTrainingStepStarting(input, target);

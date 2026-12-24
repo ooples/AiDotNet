@@ -8931,6 +8931,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         _trainMutationStarted = false;
         using var __reentrancyGuard = AcquireTrainSentinel();
 
+        OnSplitTrainingStepStarting(microBatches);
         if (rankInvariant)
             RunWithOptimizerStepHooks(() => TrainRankInvariantStep(microBatches, ResolveAccumulatedOptimizer(learningRate, optimizer)));
         else
@@ -10719,7 +10720,10 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         if (reuseHooks)
             TrainWithGradientAccumulationStep(input, target, batchSize);
         else
+        {
+            OnSplitTrainingStepStarting(new[] { (input, target) });
             RunWithOptimizerStepHooks(() => TrainWithGradientAccumulationStep(input, target, batchSize));
+        }
     }
 
     private void TrainWithGradientAccumulationStep(Tensor<T> input, Tensor<T> target, int batchSize)
@@ -16446,6 +16450,16 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
     /// <param name="input">The training input.</param>
     /// <param name="target">The training target.</param>
     protected virtual void OnTrainingStepStarting(Tensor<T> input, Tensor<T> target)
+    {
+    }
+
+    /// <summary>
+    /// Runs before a step whose gradient is added up over parts of the batch, outside
+    /// <see cref="Train(Tensor{T}, Tensor{T})"/>. <see cref="OnTrainingStepStarting"/> doesn't run for such a step, so a model
+    /// that needs the whole batch before the first part overrides this too.
+    /// </summary>
+    /// <param name="parts">The parts of the batch, in order. A part can be empty when training is distributed.</param>
+    private protected virtual void OnSplitTrainingStepStarting(IReadOnlyList<(Tensor<T> Input, Tensor<T> Target)> parts)
     {
     }
 
