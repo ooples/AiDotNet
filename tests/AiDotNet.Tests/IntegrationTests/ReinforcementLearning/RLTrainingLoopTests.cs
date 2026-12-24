@@ -334,6 +334,31 @@ public class RLTrainingLoopTests
         Assert.NotEqual(continued.Predict(raw).ToArray(), loaded.Predict(raw).ToArray());
     }
 
+    /// <summary>An agent saved without its stored experience trains on from an empty buffer, and the result says so.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ContinuedTraining_ReportsAReplayBufferThatWasNotSaved(bool saved)
+    {
+        RLTrainingOptions<double> Options() => new() { Environment = new ScriptedEnvironment(5), Episodes = 3, LogFrequency = 0 };
+        var options = SmallDqn();
+        options.SaveReplayBuffer = saved;
+        var agent = new DQNAgent<double>(options);
+        var first = await Build(agent, Options());
+        Assert.DoesNotContain(first.TrainingNotices, notice => notice.Contains("SaveReplayBuffer"));
+
+        // The reader has experience of its own, which must not be mixed with the loaded agent.
+        var loaded = new DQNAgent<double>(SmallDqn());
+        await Build(loaded, Options());
+        loaded.Deserialize(agent.Serialize());
+        Assert.Equal(saved ? 15.0 : 0.0, loaded.GetMetrics()["ReplayBufferSize"]);
+
+        var result = await Build(loaded, Options());
+
+        Assert.Equal(saved ? 0 : 1, result.TrainingNotices.Count(notice => notice.Contains("SaveReplayBuffer")));
+        Assert.Equal(saved ? 30.0 : 15.0, loaded.GetMetrics()["ReplayBufferSize"]);
+    }
+
     [Fact]
     public async Task AnotherObservationScaling_IsRefusedForATrainedAgent()
     {
