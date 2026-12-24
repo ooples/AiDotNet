@@ -259,7 +259,14 @@ public class UsedSeedTests : IDisposable
         var original = new AiDotNet.Diffusion.DDPMModel<double>(unet: Predictor(), channels: 2, imageSize: 8);
 
         Assert.NotNull(original.UsedSeed);
-        Assert.Equal(original.UsedSeed, Assert.IsType<AiDotNet.Diffusion.DDPMModel<double>>(original.DeepCopy()).UsedSeed);
+        var copy = Assert.IsType<AiDotNet.Diffusion.DDPMModel<double>>(original.DeepCopy());
+        Assert.Equal(original.UsedSeed, copy.UsedSeed);
+
+        // It also draws from that seed: two copies draw the same, and so does a stream started from the seed.
+        var field = typeof(AiDotNet.Diffusion.DiffusionModelBase<double>).GetField("RandomGenerator",
+            System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+        var random = Assert.IsAssignableFrom<Random>(field?.GetValue(copy));
+        Assert.Equal(AiDotNet.Tensors.Helpers.RandomHelper.CreateSeededRandom(original.UsedSeed ?? -1).Next(), random.Next());
     }
 
     private static OptimizerBase<double, Matrix<double>, Vector<double>> Search(string name, int? seed)
