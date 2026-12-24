@@ -143,6 +143,25 @@ public class GroundingDino15ReferenceTests
         NumSamplingPoints = 2, NumQueryPositions = 10, MaxSequenceLength = 16, MaxDetections = 10, FusionDropPathRate = 0, Seed = 3,
     };
 
+    [Theory]
+    [InlineData(0)]
+    [InlineData(3)]
+    public void NegativeStemAndStageDepthsAreRejected(int stage)
+    {
+        var options = Small();
+        options.BackboneDepths[stage] = -1;
+        var error = Assert.Throws<ArgumentException>(() => new GroundingDINO15<double>(Architecture(), options));
+        Assert.Contains("non-negative", error.Message);
+    }
+
+    [Fact]
+    public void ZeroDepthDoesNotRequireResidualBlocks()
+    {
+        var options = Small();
+        options.BackboneDepths = new[] { 0, 1, 1, 0, 1 };
+        using var model = new GroundingDINO15<double>(Architecture(), options);
+    }
+
     [Fact]
     public void Defaults_BuildTheEdgeModelOfThePaper()
     {

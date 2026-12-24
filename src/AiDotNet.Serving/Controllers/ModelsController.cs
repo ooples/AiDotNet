@@ -114,6 +114,12 @@ public class ModelsController : ControllerBase
                 });
             }
 
+            if (LoadModelRequest.ValidateGenerationCache(request.EnableTextGeneration,
+                request.EnablePagedKvCache, request.PagedKvCacheBlockSize) is { } cacheError)
+            {
+                return BadRequest(new LoadModelResponse { Success = false, Error = cacheError });
+            }
+
             // Check if model already exists
             if (_modelRepository.ModelExists(request.Name))
             {
@@ -199,11 +205,11 @@ public class ModelsController : ControllerBase
                 // native token-ID endpoint.
                 try
                 {
-                    var tokenizerPath = Path.GetFullPath(Path.Combine(modelsRoot, request.TokenizerPath));
-                    if (!IsWithinRoot(tokenizerPath, modelsRoot))
+                    var tokenizerPath = ModelStartupService.ResolveTokenizerSource(modelsRoot, request.TokenizerPath);
+                    if (tokenizerPath is null)
                     {
                         _logger.LogWarning(
-                            "Attempted path traversal: tokenizer path '{TokenizerPath}' resolves outside the model directory; skipping tokenizer registration.",
+                            "Invalid or unavailable tokenizer source '{TokenizerPath}', skipping tokenizer registration.",
                             LogSanitizer.Sanitize(request.TokenizerPath));
                     }
                     else

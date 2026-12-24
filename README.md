@@ -201,7 +201,9 @@ Full runnable version (inline Iris dataset, train/test split, accuracy report):
 **Migrating PointLLM generation.** `GenerateFrom3D(cloud, prompt)` follows `IThreeDVisionLanguageModel` and returns
 unnormalized scores with shape `[steps, vocabulary]`. Each row uses the greedy choices from earlier rows as context.
 If you used the preview that returned a vector of token IDs, take the index of the largest score along each row and
-drop the final end-of-sentence token when present. Use `Chat(cloud, prompt)` for decoded text.
+drop the final end-of-sentence token when present. For decoded text, obtain Vicuna's SentencePiece
+`tokenizer.model` separately. Before calling `Chat(cloud, prompt)`, provide its path in
+`PointLLMOptions.TokenizerPath` or its bytes in `PointLLMOptions.TokenizerModel` when constructing the model.
 
 **Existing ONNX deployments.** The native PointLLM and GroundingDINO15 constructors initialize new weights.
 They do not import your ONNX graphs. Keep the previous provider or serve the graphs directly through

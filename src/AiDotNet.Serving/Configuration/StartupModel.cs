@@ -59,13 +59,8 @@ public class StartupModel
     /// that allocates KV memory in fixed-size blocks. Only takes effect when
     /// <see cref="EnableTextGeneration"/> is <c>true</c>.
     /// </summary>
-    /// <remarks>
-    /// <para>
-    /// This is the industry-standard high-throughput serving default, so it is <c>true</c> out of the
-    /// box — paged KV cache is wired transparently with no configuration required. Set to <c>false</c>
-    /// only to force the traditional contiguous KV cache (e.g. for debugging or memory-tiny models).
-    /// </para>
-    /// </remarks>
+    /// <remarks>Incremental text generation requires a paged cache. Startup rejects <c>false</c>
+    /// when <see cref="EnableTextGeneration"/> is enabled.</remarks>
     public bool EnablePagedKvCache { get; set; } = true;
 
     /// <summary>
@@ -84,8 +79,8 @@ public class StartupModel
     public string? TokenizerPath { get; set; }
 
     /// <summary>
-    /// Gets or sets an optional chat template identifier or template string associated with this
-    /// startup model (e.g. <c>chatml</c>, <c>llama3</c>, or a custom template).
+    /// Overrides tokenizer template detection for the OpenAI and Anthropic chat endpoints.
+    /// Use <c>chatml</c>, <c>llama3</c> or <c>legacy</c>. Unsupported templates fail startup.
     /// </summary>
     public string? ChatTemplate { get; set; }
 }

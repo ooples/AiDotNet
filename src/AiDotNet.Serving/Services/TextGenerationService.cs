@@ -153,10 +153,13 @@ public sealed class TextGenerationService : ITextGenerationService
                 SingleWriter = true
             });
 
-        var fallbackTask = Task.Run(() =>
+        using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        var producerToken = lifetime.Token;
+        var fallbackTask = Task.Run(async () =>
         {
             try
             {
+                producerToken.ThrowIfCancellationRequested();
                 var fallbackConfig = new ContinuousBatcherConfig
                 {
                     AutoStart = false,
@@ -167,25 +170,26 @@ public sealed class TextGenerationService : ITextGenerationService
                 streamRequest.OnTokenGenerated = tok => channel.Writer.TryWrite(tok);
 
                 using var streamBatcher = new ContinuousBatcher<T>(fallbackConfig, tokens => gm.Forward(tokens));
-                var streamTask = streamBatcher.GenerateAsync(streamRequest, ct);
+                var streamTask = streamBatcher.GenerateAsync(streamRequest, producerToken);
 
                 int stepBudget = request.MaxNewTokens + request.InputTokens.Length + 8;
                 while (!streamTask.IsCompleted && stepBudget-- > 0)
                 {
-                    if (ct.IsCancellationRequested) break;
+                    if (producerToken.IsCancellationRequested) break;
                     streamBatcher.Step();
                 }
 
-                if (streamTask.IsFaulted)
-                {
-                    channel.Writer.TryComplete(streamTask.Exception?.GetBaseException());
-                }
-                else
-                {
-                    channel.Writer.TryComplete();
-                }
+                producerToken.ThrowIfCancellationRequested();
+                if (!streamTask.IsCompleted)
+                    throw new InvalidOperationException("Text generation did not complete within the allotted budget.");
+
+                // Batchers report per-sequence failures through the result, even if the task succeeded.
+                var result = await streamTask.ConfigureAwait(false);
+                if (result.FinishReason == StopReason.Error)
+                    throw new InvalidOperationException(result.Error ?? "Text generation failed.");
+                channel.Writer.TryComplete();
             }
-            catch (OperationCanceledException)
+            catch (OperationCanceledException) when (producerToken.IsCancellationRequested)
             {
                 channel.Writer.TryComplete();
             }
@@ -195,15 +199,22 @@ public sealed class TextGenerationService : ITextGenerationService
             }
         }, CancellationToken.None);
 
-        int streamed = 0;
-        await foreach (int tok in channel.Reader.ReadAllAsync(ct).ConfigureAwait(false))
+        try
         {
-            if (IsStopToken(tok, eosTokenId, request.StopTokenIds) || streamed >= request.MaxNewTokens) yield break;
-            streamed++;
-            yield return tok;
+            int streamed = 0;
+            await foreach (int tok in channel.Reader.ReadAllAsync(ct).ConfigureAwait(false))
+            {
+                if (IsStopToken(tok, eosTokenId, request.StopTokenIds) || streamed >= request.MaxNewTokens) yield break;
+                streamed++;
+                yield return tok;
+            }
         }
-
-        await fallbackTask.ConfigureAwait(false);
+        finally
+        {
+            // A controller can stop enumerating at a textual stop without cancelling its request.
+            try { await lifetime.CancelAsync().ConfigureAwait(false); }
+            finally { await fallbackTask.ConfigureAwait(false); }
+        }
     }
 
     /// <summary>

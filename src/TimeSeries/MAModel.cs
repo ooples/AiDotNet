@@ -120,9 +120,9 @@ public partial class MAModel<T> : TimeSeriesModelBase<T>
     /// If you don't provide options, default values will be used, but it's usually best
     /// to choose values that make sense for your specific data.
     /// </remarks>
-    public MAModel(MAModelOptions<T>? options = null) : base(options ?? new MAModelOptions<T>())
+    public MAModel(MAModelOptions<T>? options = null) : base(options ??= new MAModelOptions<T>())
     {
-        _maOptions = options ?? new MAModelOptions<T>();
+        _maOptions = options;
         _mean = NumOps.Zero;
         _maCoefficients = new Vector<T>(_maOptions.MAOrder);
         _recentErrors = new Vector<T>(_maOptions.MAOrder);
@@ -454,6 +454,6 @@ public partial class MAModel<T> : TimeSeriesModelBase<T>
     protected override IFullModel<T, Matrix<T>, Vector<T>> CreateInstance()
     {
         // Create a new instance with the same options
-        return new MAModel<T>(_maOptions);
+        return new MAModel<T>(TimeSeriesRegressionOptions<T>.CopyForModel(_maOptions));
     }
 }
