@@ -156,8 +156,10 @@ public class GeneralizedAdditiveModelPaperTests
         var model = new GeneralizedAdditiveModel<double>(new() { Distribution = AdditiveModelDistribution.Poisson, NumSplines = 6 });
         model.Train(x, y);
         double[] gradient = model.ComputeGradients(x, y).ToArray();
-        double[] parameters = model.GetParameters().ToArray();
+        double[] state = model.GetParameters().ToArray();
+        double[] parameters = state.Take(model.Coefficients.Length + 1).ToArray();
         Assert.Equal(parameters.Length, gradient.Length);
+        Assert.Equal(model.Predict(x).ToArray(), model.WithParameters(new Vector<double>(state)).Predict(x).ToArray());
 
         double HalfMeanSquare(double[] at)
         {
@@ -173,6 +175,12 @@ public class GeneralizedAdditiveModelPaperTests
             down[j] -= 1e-5;
             Assert.Equal((HalfMeanSquare(up) - HalfMeanSquare(down)) / 2e-5, gradient[j], 5);
         }
+
+        model.ApplyGradients(new Vector<double>(gradient), 0.001);
+        double[] updated = model.GetParameters().ToArray();
+        Assert.Equal(state.Skip(parameters.Length), updated.Skip(parameters.Length));
+        for (int j = 0; j < parameters.Length; j++)
+            Assert.Equal(parameters[j] - 0.001 * gradient[j], updated[j], 12);
     }
 
     [Fact]

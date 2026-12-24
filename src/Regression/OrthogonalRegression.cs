@@ -168,11 +168,7 @@ public partial class OrthogonalRegression<T> : RegressionBase<T>
         {
             var penalized = PenalizedTotalLeastSquares.Fit(
                 Tensor<T>.FromMatrix(centeredX).Cast<double>().ToMatrix(), centeredY.AsTensor().Cast<double>().ToVector(), l2);
-            Coefficients = ZeroWhereConstant(
-                Engine.Multiply(
-                    new Vector<double>(penalized).AsTensor().Cast<T>().ToVector(),
-                    Engine.Divide(Engine.Fill(p, scaleY), scaleX)),
-                scaleX, NumOps.FromDouble(1e-14));
+            Coefficients = Unscale(new Vector<double>(penalized).AsTensor().Cast<T>().ToVector(), scaleX, scaleY);
             Intercept = NumOps.Subtract(meanY, Coefficients.DotProduct(meanX));
             return;
         }
@@ -201,15 +197,12 @@ public partial class OrthogonalRegression<T> : RegressionBase<T>
             T vLast = vt[lastRow, p];
             if (NumOps.GreaterThan(NumOps.Abs(vLast), NumOps.FromDouble(1e-14)))
             {
-                T zeroVarianceTol = NumOps.FromDouble(1e-14);
-
                 // TLS coefficient in scaled space: -v_j / v_last, unscaled by scaleY / scaleX[j].
                 // Zero-variance feature: scaleX[j] ~ 0 means the column is constant and contributes no
                 // information; its coefficient is 0 rather than an Inf/NaN.
                 var scaledCoeffs = Engine.Divide(
                     Engine.Multiply(vt.GetRow(lastRow).GetSubVector(0, p), NumOps.Negate(NumOps.One)), vLast);
-                var tlsCoeffs = ZeroWhereConstant(
-                    Engine.Multiply(scaledCoeffs, Engine.Divide(Engine.Fill(p, scaleY), scaleX)), scaleX, zeroVarianceTol);
+                var tlsCoeffs = Unscale(scaledCoeffs, scaleX, scaleY);
 
                 Coefficients = tlsCoeffs;
                 Intercept = NumOps.Subtract(meanY, tlsCoeffs.DotProduct(meanX));
@@ -237,22 +230,19 @@ public partial class OrthogonalRegression<T> : RegressionBase<T>
         xTx = Engine.MatrixAdd(xTx, Matrix<T>.CreateDiagonal(Engine.Fill(xTx.Rows, NumOps.FromDouble(1e-8))));
         var xTy = centeredX.Transpose().Multiply(centeredY);
         var ridge = xTx.Inverse().Multiply(xTy);
-        T zeroVarianceTol = NumOps.FromDouble(1e-14);
-
-        // Zero-variance unscale guard: see the matching note in
-        // ComputeTLS for why constant columns must yield zero coefficient.
-        var unscaled = Engine.Multiply(Engine.Divide(ridge.GetSubVector(0, p), scaleX), scaleY);
-        return ZeroWhereConstant(unscaled, scaleX, zeroVarianceTol);
+        return Unscale(ridge.GetSubVector(0, p), scaleX, scaleY);
     }
 
     /// <summary>
-    /// Replaces coefficients[j] with 0 wherever |scaleX[j]| is below <paramref name="tolerance"/>.
+    /// Map coefficients to the original units. Mask constant columns before dividing by their scale.
     /// </summary>
-    private Vector<T> ZeroWhereConstant(Vector<T> coefficients, Vector<T> scaleX, T tolerance)
+    private Vector<T> Unscale(Vector<T> coefficients, Vector<T> scaleX, T scaleY)
     {
-        return Engine.TensorWhere(
-            Engine.TensorLessThan(Engine.TensorAbs(Tensor<T>.FromVector(scaleX)), tolerance),
-            Tensor<T>.FromVector(Engine.FillZero<T>(coefficients.Length)),
-            Tensor<T>.FromVector(coefficients)).ToVector();
+        var scales = Tensor<T>.FromVector(scaleX);
+        var constant = Engine.TensorLessThan(Engine.TensorAbs(scales), NumOps.FromDouble(1e-14));
+        var divisors = Engine.TensorWhere(constant, Tensor<T>.FromVector(Engine.Fill(scaleX.Length, NumOps.One)), scales);
+        var active = Engine.TensorWhere(constant, Tensor<T>.FromVector(Engine.FillZero<T>(coefficients.Length)),
+            Tensor<T>.FromVector(coefficients));
+        return Engine.Multiply(Engine.Divide(active.ToVector(), divisors.ToVector()), scaleY);
     }
 }
