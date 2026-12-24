@@ -203,6 +203,7 @@ namespace AiDotNet.NeuralNetworks
             return EmbedTokenIds(ids, prefix.Count + keepInstruction, keepText);
         }
 
+        [Scratch]
         private (List<int> Prefix, List<int> Suffix)? _template;
 
         /// <summary>

@@ -3290,6 +3290,59 @@ public sealed class ModelStateRegistry<T>
             w => w.Write(Ops.ToDouble(get())),
             r => Assign(set, Ops.FromDouble(r.ReadDouble())));
 
+    /// <summary>Declares a value that can be unset. The file keeps null apart from zero, in the format of an option.</summary>
+    internal void DeclareNullable<TValue>(string name, Func<TValue?> get, Action<TValue?> set)
+        where TValue : struct
+        => Add(name,
+            w => WriteOption(w, get()),
+            r => Assign<TValue?>(set, ReadOption(r, typeof(TValue)) switch
+            {
+                null => null,
+                TValue value => value,
+                _ => throw new InvalidDataException($"State '{name}' does not hold a single {typeof(TValue).Name}."),
+            }));
+
+    /// <summary>Declares a number of the model's own type that can be unset.</summary>
+    internal void DeclareNullableScalar(string name, Func<T?> get, Action<T?> set)
+        => Add(name,
+            w =>
+            {
+                var current = get();
+                w.Write(current is not null);
+                if (current is not null) w.Write(Ops.ToDouble(current));
+            },
+            r => Assign(set, r.ReadBoolean() ? Ops.FromDouble(r.ReadDouble()) : default(T?)));
+
+    /// <summary>Declares matrices keyed by a pair of numbers, such as the joint effect of two features.</summary>
+    internal void DeclarePairs(
+        string name, Func<Dictionary<(int, int), Matrix<T>>?> get, Action<Dictionary<(int, int), Matrix<T>>?> set)
+        => Add(name,
+            w =>
+            {
+                var pairs = get();
+                if (pairs is null) { w.Write(-1); return; }
+                w.Write(pairs.Count);
+                foreach (var pair in pairs)
+                {
+                    w.Write(pair.Key.Item1);
+                    w.Write(pair.Key.Item2);
+                    WriteMatrix(w, pair.Value);
+                }
+            },
+            r =>
+            {
+                int count = r.ReadInt32();
+                if (count < 0) return Assign(set, null);
+                var pairs = new Dictionary<(int, int), Matrix<T>>();
+                for (int i = 0; i < count; i++)
+                {
+                    var key = (r.ReadInt32(), r.ReadInt32());
+                    pairs.Add(key, ReadMatrix(r) ?? throw new InvalidDataException($"State '{name}' has no matrix for pair {key}."));
+                }
+
+                return Assign(set, pairs);
+            });
+
     // Keep the original nullable-string wire format. Parse during staging, before any setters run.
     internal void DeclareSeed(string name, Func<int?> get, Action<int?> set)
         => Add(name,

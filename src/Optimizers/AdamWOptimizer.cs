@@ -792,6 +792,7 @@ public partial class AdamWOptimizer<T, TInput, TOutput> : GradientBasedOptimizer
     }
 
     private IReadOnlyList<Tensor<T>>? _maskOffsetsFor;
+    [Scratch]
     private (Dictionary<Tensor<T>, int> Offsets, int Length)? _maskOffsets;
 
     /// <summary>Each of <see cref="AdamWOptimizerOptions{T, TInput, TOutput}.MaskParameters"/>' offset into the masks, and

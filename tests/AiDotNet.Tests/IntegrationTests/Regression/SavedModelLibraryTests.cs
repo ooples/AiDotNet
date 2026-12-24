@@ -1,15 +1,23 @@
 using System;
+using System.Collections;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Globalization;
+using System.IO;
 using System.Linq;
 using System.Reflection;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading.Tasks;
+using AiDotNet.Attributes;
+using AiDotNet.Classification.Boosting;
 using AiDotNet.Interfaces;
 using AiDotNet.Kernels;
 using AiDotNet.Models.Options;
+using AiDotNet.Regression;
 using AiDotNet.Tensors.LinearAlgebra;
+using Newtonsoft.Json;
 using Xunit;
 
 namespace AiDotNet.Tests.IntegrationTests.Regression;
@@ -194,6 +202,282 @@ public class SavedModelLibraryTests : IDisposable
         }
 
         Assert.Fail($"{name} was not checked, because it trained on none of the data. {string.Join(" | ", failures)}");
+    }
+
+    /// <summary>
+    /// Everything training changes in a model must come back from its file, loaded in a new process, and be in its clone. A
+    /// field that differs is a field the model lost, whether or not predictions show it here.
+    /// </summary>
+    [Theory(Timeout = 600000)]
+    [MemberData(nameof(CheckedModels))]
+    public async Task A_loaded_model_and_a_clone_have_everything_the_training_learned(string name)
+    {
+        await Task.Yield();
+        var failures = new List<string>();
+        foreach (string shape in ShapesFor(name))
+        {
+            var (x, y) = Data(shape);
+            var model = Create(Models[name]);
+            string path = Path.GetTempFileName();
+            try
+            {
+                var untrained = Fields(model);
+                try
+                {
+                    model.Train(x, y);
+                    File.WriteAllBytes(path, model.Serialize());
+                }
+                catch (Exception failure)
+                {
+                    failures.Add($"{shape}: {failure.Message}");
+                    continue;
+                }
+
+                var trained = Fields(model);
+                var learned = trained.Where(field => !untrained.TryGetValue(field.Key, out var before) || before != field.Value).ToList();
+                var clone = model.Clone();
+                var cloned = Fields(clone);
+                (clone as IDisposable)?.Dispose();
+                double[] answers = model.Predict(x).ToArray();
+                bool repeatable = Same(answers, model.Predict(x).ToArray());
+
+                var loaded = JsonConvert.DeserializeObject<LoadedModel>(
+                    await InNewProcess(typeof(SavedModelLibraryTests), nameof(Load), name, shape, path));
+                Assert.NotNull(loaded);
+                Assert.True(learned.Count > 0, $"{name}: training changed no field.");
+                Assert.Equal(Array.Empty<string>(), Lost(learned, loaded.Fields).Select(field => "not in the file: " + field)
+                    .Concat(Lost(learned, cloned).Select(field => "not in the clone: " + field)));
+                Assert.True(!repeatable || Same(answers, loaded.Answers), $"{name}: the loaded model answers differently.");
+                return;
+            }
+            finally
+            {
+                (model as IDisposable)?.Dispose();
+                File.Delete(path);
+            }
+        }
+
+        Assert.Fail($"{name} was not checked, because it trained on none of the data. {string.Join(" | ", failures)}");
+    }
+
+    /// <summary>
+    /// Files of versions before 0.238.0 lack the interaction terms of <see cref="ExplainableBoostingClassifier{T}"/>. Such a
+    /// model loads, refuses to answer, stays that way when it is saved again, and answers once its terms are put back.
+    /// </summary>
+    [Fact]
+    public void A_classifier_file_without_its_interaction_terms_refuses_to_answer_until_they_are_put_back()
+    {
+        var (x, y) = Data("binary");
+        var model = new ExplainableBoostingClassifier<double>(SmallClassifier(interactions: 2));
+        model.Train(x, y);
+        double[] answers = model.PredictProbabilities(x).ToArray();
+        Assert.NotEmpty(model.InteractionTerms);
+
+        var complete = new ExplainableBoostingClassifier<double>();
+        complete.Deserialize(model.Serialize());
+        Assert.Equal(answers, complete.PredictProbabilities(x).ToArray());
+
+        var old = new ExplainableBoostingClassifier<double>();
+        old.Deserialize(WithoutEntries(model.Serialize(), "ExplainableBoostingClassifier._interactionTerms"));
+        Assert.Contains("Train it again", Assert.Throws<InvalidOperationException>(() => old.PredictProbabilities(x)).Message);
+        Assert.Throws<InvalidOperationException>(() => old.ExplainPrediction(x.GetRow(0)));
+
+        var savedAgain = new ExplainableBoostingClassifier<double>();
+        savedAgain.Deserialize(old.Serialize());
+        Assert.Throws<InvalidOperationException>(() => savedAgain.PredictProbabilities(x));
+
+        var terms = Assert.IsType<Dictionary<(int, int), Matrix<double>>>(old.InteractionTerms);
+        for (int time = 0; time < 2; time++)
+        {
+            foreach (var term in model.InteractionTerms) terms[term.Key] = term.Value;
+            Assert.Equal(answers, old.PredictProbabilities(x).ToArray());
+        }
+
+        old.Train(x, y);
+        Assert.Equal(answers.Length, old.PredictProbabilities(x).ToArray().Length);
+    }
+
+    [Fact]
+    public void A_classifier_file_without_interaction_terms_answers_when_none_were_asked_for()
+    {
+        var (x, y) = Data("binary");
+        var model = new ExplainableBoostingClassifier<double>(SmallClassifier(interactions: 0));
+        model.Train(x, y);
+        var old = new ExplainableBoostingClassifier<double>();
+        old.Deserialize(WithoutEntries(model.Serialize(), "ExplainableBoostingClassifier._interactionTerms"));
+        Assert.Equal(model.PredictProbabilities(x).ToArray(), old.PredictProbabilities(x).ToArray());
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void A_regression_file_without_its_interaction_terms_refuses_to_answer(bool interactions)
+    {
+        var (x, y) = Data("continuous");
+        var model = new ExplainableBoostingMachineRegression<double>(new ExplainableBoostingMachineOptions
+        {
+            NumberOfOuterIterations = 5, DetectInteractions = interactions, Seed = 3
+        });
+        model.Train(x, y);
+        double[] answers = model.Predict(x).ToArray();
+        var old = new ExplainableBoostingMachineRegression<double>();
+        old.Deserialize(WithoutEntries(model.Serialize(), "ExplainableBoostingMachineRegression._interactionPairs",
+            "ExplainableBoostingMachineRegression._interactionMatrices"));
+        if (interactions) Assert.Contains("Train it again", Assert.Throws<InvalidOperationException>(() => old.Predict(x)).Message);
+        else Assert.Equal(answers, old.Predict(x).ToArray());
+
+        var complete = new ExplainableBoostingMachineRegression<double>();
+        complete.Deserialize(model.Serialize());
+        Assert.Equal(answers, complete.Predict(x).ToArray());
+    }
+
+    private static ExplainableBoostingClassifierOptions<double> SmallClassifier(int interactions)
+        => new() { MaxRounds = 5, OuterBags = 2, MaxInteractions = interactions, Seed = 3 };
+
+    /// <summary>
+    /// A file as it is without these entries: their names, and that of the flag that marks such files, are changed to unknown
+    /// ones of the same length, which loading ignores.
+    /// </summary>
+    private static byte[] WithoutEntries(byte[] file, params string[] names)
+    {
+        file = (byte[])file.Clone();
+        foreach (string name in names.Append(names[0].Split('.')[0] + "._interactionTermsNotInFile"))
+        {
+            // BinaryWriter puts the length in front of a name, so a longer name that starts the same is not touched.
+            byte[] entry = new[] { (byte)name.Length }.Concat(Encoding.UTF8.GetBytes(name)).ToArray();
+            int at = Enumerable.Range(0, file.Length - entry.Length).First(start => entry.Select((value, i) => file[start + i] == value).All(same => same));
+            file[at + entry.Length - 1] = (byte)'?';
+        }
+
+        return file;
+    }
+
+    private sealed class LoadedModel
+    {
+        public Dictionary<string, string> Fields { get; set; } = new();
+
+        public double[] Answers { get; set; } = Array.Empty<double>();
+    }
+
+    /// <summary>Runs in the new process.</summary>
+    private static string Load(string name, string shape, string path)
+    {
+        var model = Create(Models[name]);
+        model.Deserialize(File.ReadAllBytes(path));
+        return JsonConvert.SerializeObject(new LoadedModel { Fields = Fields(model), Answers = model.Predict(Data(shape).X).ToArray() });
+    }
+
+    /// <summary>Calls a static method of this assembly in a new process. .NET Framework has no worker and calls it here.</summary>
+    internal static async Task<string> InNewProcess(Type type, string method, params string[] arguments)
+    {
+#if NET10_0_OR_GREATER
+        var output = new DirectoryInfo(AppContext.BaseDirectory.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar));
+        string worker = Path.Combine(output.Parent?.Parent?.Parent?.Parent?.FullName ?? string.Empty, "AiDotNet.ParameterSweepWorker",
+            "bin", output.Parent?.Name ?? "Release", "net10.0", "AiDotNet.ParameterSweepWorker.dll");
+        Assert.True(File.Exists(worker), $"Build the worker first: {worker}");
+        var start = new ProcessStartInfo("dotnet")
+        {
+            UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true, CreateNoWindow = true
+        };
+        foreach (string argument in new[] { worker, "call", type.Assembly.Location, type.FullName ?? type.Name, method }.Concat(arguments))
+            start.ArgumentList.Add(argument);
+        using var process = Process.Start(start) ?? throw new InvalidOperationException("Could not start the worker.");
+        var text = process.StandardOutput.ReadToEndAsync();
+        var errors = process.StandardError.ReadToEndAsync();
+        await process.WaitForExitAsync();
+        Assert.True(process.ExitCode == 0, await errors);
+        return (await text).Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries).Last();
+#else
+        await Task.Yield();
+        return (string)(type.GetMethod(method, BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public)
+            ?.Invoke(null, arguments.ToArray<object>()) ?? string.Empty);
+#endif
+    }
+
+    private static IEnumerable<string> Lost(List<KeyValuePair<string, string>> learned, Dictionary<string, string> found)
+        => learned.Where(field => !found.TryGetValue(field.Key, out var value) || value != field.Value).Select(field => field.Key);
+
+    private static bool Same(double[] a, double[] b)
+        => a.Length == b.Length && a.Zip(b, (p, q) => p.Equals(q) || Math.Abs(p - q) <= 1e-12 * Math.Max(Math.Abs(p), Math.Abs(q))).All(same => same);
+
+    /// <summary>Every value a model holds, by the path of its field, without what is marked as not being part of the file.</summary>
+    private static Dictionary<string, string> Fields(object model)
+    {
+        var fields = new Dictionary<string, string>();
+        Describe(model, string.Empty, fields, new HashSet<object>(new ByReference()), depth: 0);
+        return fields;
+    }
+
+    private static void Describe(object? value, string path, Dictionary<string, string> fields, HashSet<object> seen, int depth)
+    {
+        switch (value)
+        {
+            case null: fields[path] = "null"; return;
+            case double number: fields[path] = Text(new[] { number }); return;
+            case string or bool or decimal or Enum: fields[path] = value.ToString() ?? string.Empty; return;
+            case Vector<double> vector: fields[path] = Text(vector.ToArray()); return;
+            case Matrix<double> matrix: fields[path] = $"{matrix.Rows}x{matrix.Columns} " + Text(matrix.ToArray()); return;
+            case Tensor<double> tensor: fields[path] = string.Join("x", tensor.Shape.ToArray()) + " " + Text(tensor.ToArray()); return;
+            case double[] numbers: fields[path] = Text(numbers); return;
+        }
+
+        var type = value.GetType();
+        if (type.IsPrimitive)
+        {
+            fields[path] = Convert.ToString(value, CultureInfo.InvariantCulture) ?? string.Empty;
+            return;
+        }
+
+        bool own = type.Namespace?.StartsWith("AiDotNet", StringComparison.Ordinal) == true
+            && !type.Namespace.StartsWith("AiDotNet.Tensors", StringComparison.Ordinal);
+        bool tuple = type.Name.StartsWith("ValueTuple", StringComparison.Ordinal);
+        if (depth > 12 || value is Delegate or Random || type.Name.Contains("Registry") || (!type.IsValueType && !seen.Add(value))) return;
+        if (!own && value is IDictionary dictionary)
+        {
+            fields[path + ".Count"] = dictionary.Count.ToString(CultureInfo.InvariantCulture);
+            foreach (DictionaryEntry entry in dictionary) Describe(entry.Value, $"{path}[{entry.Key}]", fields, seen, depth + 1);
+        }
+        else if (!own && value is IEnumerable items and ICollection)
+        {
+            int index = 0;
+            foreach (var item in items) Describe(item, $"{path}[{index++}]", fields, seen, depth + 1);
+            fields[path + ".Count"] = index.ToString(CultureInfo.InvariantCulture);
+        }
+        else if (own || tuple)
+        {
+            for (var declaring = type; declaring is not null && declaring != typeof(object); declaring = declaring.BaseType)
+            {
+                foreach (var field in declaring.GetFields(BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly))
+                {
+                    var property = field.Name[0] == '<'
+                        ? declaring.GetProperty(field.Name.Substring(1, field.Name.IndexOf('>') - 1),
+                            BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly)
+                        : null;
+                    if (IsLeftOut(field) || property is not null && IsLeftOut(property)) continue;
+                    Describe(field.GetValue(value), $"{path}/{declaring.Name.Split('`')[0]}.{property?.Name ?? field.Name}", fields, seen, depth + 1);
+                }
+            }
+        }
+    }
+
+    private static bool IsLeftOut(MemberInfo member)
+        => member.IsDefined(typeof(ScratchAttribute), false) || member.IsDefined(typeof(TrainingRowsAttribute), false)
+            || member.IsDefined(typeof(NotSavedWithModelAttribute), false);
+
+    private static string Text(double[] numbers)
+    {
+        if (numbers.Length <= 4) return string.Join(" ", numbers.Select(number => number.ToString("R", CultureInfo.InvariantCulture)));
+        var bytes = new byte[8 * numbers.Length];
+        Buffer.BlockCopy(numbers, 0, bytes, 0, bytes.Length);
+        using var hash = SHA256.Create();
+        return $"{numbers.Length} values {Convert.ToBase64String(hash.ComputeHash(bytes))}";
+    }
+
+    private sealed class ByReference : IEqualityComparer<object>
+    {
+        bool IEqualityComparer<object>.Equals(object? a, object? b) => ReferenceEquals(a, b);
+
+        int IEqualityComparer<object>.GetHashCode(object value) => System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(value);
     }
 
     private static string[] ShapesFor(string name)

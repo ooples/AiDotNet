@@ -13,17 +13,21 @@ public sealed class ModelStateDisposeBindingTests
         {
             public sealed class FittedParameterAttribute : System.Attribute { }
             public sealed class ScratchAttribute : System.Attribute { }
+            public sealed class NotSavedWithModelAttribute : System.Attribute { public NotSavedWithModelAttribute(string reason = null) { } }
         }
         namespace AiDotNet.Models
         {
             public sealed class ModelStateRegistry<T>
             {
                 public void DeclareBoolean(string name, System.Func<bool> get, System.Action<bool> set) { }
+                public void DeclareNullable<V>(string name, System.Func<V?> get, System.Action<V?> set) where V : struct { }
+                public void ResetWhenAbsent(string name, System.Action reset) { }
             }
         }
         public abstract class StateBase
         {
             protected virtual void RegisterGeneratedState(AiDotNet.Models.ModelStateRegistry<float> state) { }
+            protected virtual void RegisterState(AiDotNet.Models.ModelStateRegistry<float> state) { }
         }
         """;
 
@@ -46,6 +50,40 @@ public sealed class ModelStateDisposeBindingTests
         Assert.Empty(result.Diagnostics);
         Assert.Equal(persisted, Generated(result).IndexOf("Probe.value", StringComparison.Ordinal) >= 0);
     }
+
+    [Theory]
+    [InlineData("private int? value;", true)]
+    [InlineData("private System.DayOfWeek? value;", true)]
+    [InlineData("public double? value { get; private set; }", true)]
+    [InlineData("private bool? _held; public bool? value { get => _held; set => _held = value; }", false)]
+    [InlineData("[AiDotNet.Attributes.Scratch] private int? value;", false)]
+    [InlineData("[AiDotNet.Attributes.NotSavedWithModel(\"training data\")] private int? value;", false)]
+    [InlineData("private int? value; protected override void RegisterState(AiDotNet.Models.ModelStateRegistry<float> state) => state.DeclareBoolean(\"own\", () => value == 1, v => value = v ? 1 : 0);", false)]
+    [InlineData("[AiDotNet.Attributes.NotSavedWithModel(\"rebuilt\")] private System.DateTime? value;", false)]
+    public void NullableMembersAreSavedUnlessTheyAreMarkedOrSavedByHand(string member, bool declared)
+    {
+        var result = Run(CreateCompilation($"public partial class Probe : StateBase {{ {member} }}"));
+        Assert.Empty(result.Diagnostics);
+        Assert.Equal(declared, Generated(result).IndexOf("(\"Probe.value\"", StringComparison.Ordinal) >= 0);
+    }
+
+    [Theory]
+    [InlineData("private System.DateTime? value;")]
+    [InlineData("private (int, int)? value;")]
+    [InlineData("[AiDotNet.Attributes.NotSavedWithModel] private int? value;")]
+    [InlineData("private System.DateTime? value; public void Deserialize(byte[] data) { value = null; }")]
+    public void ANullableMemberThatWouldBeLostIsABuildError(string member)
+    {
+        var diagnostic = Assert.Single(Run(CreateCompilation($"public partial class Probe : StateBase {{ {member} }}")).Diagnostics);
+        Assert.Equal("ADN0069", diagnostic.Id);
+        Assert.Equal(DiagnosticSeverity.Error, diagnostic.Severity);
+        Assert.Contains("Probe.value", diagnostic.GetMessage(), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void ANullableMemberOfATypeThatIsNotPartialIsABuildError()
+        => Assert.Contains("partial", Assert.Single(Run(CreateCompilation(
+            "public class Probe : StateBase { private int? value; }")).Diagnostics).GetMessage(), StringComparison.Ordinal);
 
     [Fact]
     public void OtherTypesAndNestedDisposeMethodsDoNotExcludeOwnerState()
@@ -138,6 +176,9 @@ public sealed class ModelStateDisposeBindingTests
                         public partial class ConsumerSeries : AiDotNet.TimeSeries.TimeSeriesModelBase<double>
                         {
                             private AiDotNet.NeuralNetworks.Layers.DenseLayer<double> _head = null!;
+                            private int? _steps;
+                            private System.DateTime? _fittedAt;
+                            private System.Collections.Generic.Dictionary<(int, int), AiDotNet.Tensors.LinearAlgebra.Matrix<double>> _pairs = new();
                         }
                     }
                     """)
@@ -148,6 +189,8 @@ public sealed class ModelStateDisposeBindingTests
         GeneratorDriver driver = CSharpGeneratorDriver.Create(new AiDotNet.Generators.ModelStateGenerator());
         driver = driver.RunGeneratorsAndUpdateCompilation(compilation, out var output, out _);
         var generated = driver.GetRunResult().GeneratedTrees;
+        // The declarations of nullable values and pair matrices are internal, so this assembly gets none and no error.
+        Assert.DoesNotContain(driver.GetRunResult().Diagnostics, diagnostic => diagnostic.Id == "ADN0069");
         Assert.Contains("ReadOnlyFromLegacyPayloads(\"ConsumerSeries._head\")",
             string.Join("\n", generated.Select(tree => tree.ToString())), StringComparison.Ordinal);
 

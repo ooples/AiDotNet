@@ -93,6 +93,10 @@ public partial class ExplainableBoostingMachineRegression<T> : AsyncDecisionTree
     /// </summary>
     private List<Matrix<T>> _interactionMatrices;
 
+    // Whether the loaded file lacks the interaction terms, as files of versions before 0.238.0 do. Saved, so that saving
+    // such a model again does not make it look complete.
+    private bool _interactionTermsNotInFile;
+
     /// <summary>
     /// The intercept (baseline prediction).
     /// </summary>
@@ -324,6 +328,7 @@ public partial class ExplainableBoostingMachineRegression<T> : AsyncDecisionTree
             _shapeFunctions.Add(new Vector<double>(shapes[f]).AsTensor().Cast<T>().ToVector());
         }
 
+        _interactionTermsNotInFile = false;
         _interactionPairs = new int[2 * pairs.Count];
         _interactionMatrices = new List<Matrix<T>>(pairs.Count);
         for (int p = 0; p < pairs.Count; p++)
@@ -339,6 +344,18 @@ public partial class ExplainableBoostingMachineRegression<T> : AsyncDecisionTree
     }
 
     /// <inheritdoc/>
+    protected override void RegisterState(AiDotNet.Models.ModelStateRegistry<T> state)
+    {
+        base.RegisterState(state);
+        state.ResetWhenAbsent($"{nameof(ExplainableBoostingMachineRegression<T>)}.{nameof(_interactionPairs)}", () =>
+        {
+            _interactionPairs = [];
+            _interactionMatrices = [];
+            _interactionTermsNotInFile = true;
+        });
+    }
+
+    /// <inheritdoc/>
     public override async Task<Vector<T>> PredictAsync(Matrix<T> input)
     {
         return await Task.Run(() => PredictBatch(input)).ConfigureAwait(false);
@@ -350,6 +367,13 @@ public partial class ExplainableBoostingMachineRegression<T> : AsyncDecisionTree
     /// </summary>
     private Vector<T> PredictBatch(Matrix<T> input)
     {
+        if (_interactionTermsNotInFile && _options.DetectInteractions && _options.MaxInteractionBins > 0 && _numFeatures > 1)
+        {
+            throw new InvalidOperationException(
+                "This model was saved by a version before 0.238.0, which left its feature interactions out of the file. It "
+                + "would give wrong answers without them. Train it again.");
+        }
+
         int rows = input.Rows;
         var prediction = Engine.Fill(rows, _intercept);
         if (rows == 0)

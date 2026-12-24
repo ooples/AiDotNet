@@ -233,6 +233,7 @@ public partial class ProximalGradientDescentOptimizer<T, TInput, TOutput> : Grad
         = new NoRegularization<T, TInput, TOutput>();
 
     /// <summary>Strength the cached proximal operator was built from, for staleness detection.</summary>
+    [Scratch]
     private double? _regularizationBuiltForStrength;
 
     /// <summary>

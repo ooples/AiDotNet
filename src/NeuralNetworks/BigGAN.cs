@@ -340,6 +340,7 @@ public partial class BigGAN<T> : GenerativeAdversarialNetwork<T>
         return (_lastConditionalDiscriminatorLoss, _lastConditionalGeneratorLoss);
     }
 
+    [Scratch]
     private (Tensor<T> RealImages, Tensor<T> RealLabels, Tensor<T> Noise, Tensor<T> FakeLabels)? _pendingStep;
     private T _lastConditionalDiscriminatorLoss = MathHelper.GetNumericOperations<T>().Zero;
     private T _lastConditionalGeneratorLoss = MathHelper.GetNumericOperations<T>().Zero;

@@ -48,7 +48,7 @@ namespace AiDotNet.UncertaintyQuantification.BayesianNeuralNetworks;
 [ModelComplexity(ModelComplexity.High)]
 [ModelInput(typeof(Tensor<>), typeof(Tensor<>))]
     [ResearchPaper("Dropout as a Bayesian Approximation: Representing Model Uncertainty in Deep Learning", "https://arxiv.org/abs/1506.02142")]
-public class MCDropoutNeuralNetwork<T> : NeuralNetwork<T>, IUncertaintyEstimator<T>
+public partial class MCDropoutNeuralNetwork<T> : NeuralNetwork<T>, IUncertaintyEstimator<T>
 {
     /// <summary>The options this network was built with; a clone rebuilds from them.</summary>
     private readonly MCDropoutNeuralNetworkOptions? _options;

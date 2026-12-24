@@ -77,6 +77,7 @@ public partial class OuteTTS<T> : TtsModelBase<T>, ICodecTts<T>
     private ByteLevelBpeTokenizer? _tokenizer;
     private Dictionary<int, int>? _c1, _c2;
     private IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? _optimizer;
+    [Scratch]
     private (Tensor<T> Audio, OuteTTSSpeaker Speaker)? _voiceSpeaker;
 
     private readonly List<LayerBase<T>> _lmLayers = new();

@@ -155,6 +155,7 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IRecordsUsedSeed, IOpt
     /// used to report per-epoch loss to <see cref="_epochProgressCallback"/> instead of the
     /// monotonic best-so-far fitness. <c>_hasObservedFitness</c> guards the initial state.
     /// </summary>
+    [AiDotNet.Attributes.Scratch]
     private T? _lastObservedFitness;
     private bool _hasObservedFitness;
 
@@ -2083,6 +2084,7 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IRecordsUsedSeed, IOpt
     private protected void ReturnCurrentEpoch() => _bestChanged = true;
 
     /// <summary>The epoch, counted from 1, of the solution the last run returns; null when none was recorded.</summary>
+    [AiDotNet.Attributes.Scratch]
     internal int? ReturnedEpoch { get; private set; }
 
     /// <summary>
@@ -2731,6 +2733,7 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IRecordsUsedSeed, IOpt
     }
 
     // The best fitness RecordEpochAndCheckEarlyStopping scored in the current run.
+    [AiDotNet.Attributes.Scratch]
     private T? _directBest;
     private bool _hasDirectBest;
 

@@ -370,6 +370,7 @@ namespace AiDotNet.AutoML.NAS
         /// The sub-network the last search returned: the best of the coarse grid and of the layer-wise variations
         /// sampled around it.
         /// </summary>
+        [NotSavedWithModel("a report on the last search; the network it chose is SearchedModel")]
         internal ElasticSubnet? SelectedSubnet { get; private set; }
 
         /// <summary>The validation loss of every fine-grained variation of the last search, in sampling order.</summary>

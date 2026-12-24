@@ -163,6 +163,7 @@ public abstract partial class GeneticBase<T, TInput, TOutput> :
     /// The training input data, stored before population initialization so derived classes
     /// can use it to determine proper parameter dimensions when models have empty parameters.
     /// </summary>
+    [AiDotNet.Attributes.NotSavedWithModel("training data, which a saved model does not contain")]
     protected TInput? TrainingInputForInitialization { get; set; }
 
     /// <summary>

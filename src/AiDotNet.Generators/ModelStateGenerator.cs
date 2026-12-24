@@ -81,6 +81,16 @@ public class ModelStateGenerator : IIncrementalGenerator
         DiagnosticSeverity.Error,
         isEnabledByDefault: true);
 
+    /// <summary>A nullable member that is neither saved nor marked, so a loaded model would silently miss it.</summary>
+    private static readonly DiagnosticDescriptor NullableStateNotSaved = new(
+        "ADN0069",
+        "Nullable state is not saved with the model",
+        "'{0}.{1}' has type '{2}', which is not saved with the model: {3}. Hold the value in a type that is saved, declare "
+            + "it in RegisterState, or mark it [Scratch] if the next call rebuilds it, or [NotSavedWithModel(\"reason\")]",
+        "AiDotNet.Serialization",
+        DiagnosticSeverity.Error,
+        isEnabledByDefault: true);
+
     /// <inheritdoc/>
     public void Initialize(IncrementalGeneratorInitializationContext context)
     {
@@ -210,6 +220,10 @@ public class ModelStateGenerator : IIncrementalGenerator
         // GetDisposeAssignedMembers for why a checkpoint must not carry them. Resolved in the transform, which
         // has the semantic model this binding needs.
         var disposeAssigned = new HashSet<string>(disposeAssignedMembers, StringComparer.Ordinal);
+        var savedByHand = NamesInHandWrittenSaving(type);
+        // The declarations for these are internal. A model in an assembly that cannot reach them is generated as before.
+        bool savesNullableState = SymbolEqualityComparer.Default.Equals(registry.ContainingAssembly, type.ContainingAssembly)
+            || registry.ContainingAssembly?.GivesAccessTo(type.ContainingAssembly) == true;
 
         foreach (var member in type.GetMembers())
         {
@@ -405,6 +419,23 @@ public class ModelStateGenerator : IIncrementalGenerator
                 continue;
             }
 
+            if (NotSavedReason(member) is { } notSavedReason)
+            {
+                if (notSavedReason.Trim().Length == 0)
+                {
+                    spc.ReportDiagnostic(Diagnostic.Create(NullableStateNotSaved, member.Locations.FirstOrDefault(), type.Name,
+                        member.Name, memberType.ToDisplayString(), "its [NotSavedWithModel] gives no reason"));
+                }
+
+                continue;
+            }
+
+            // The model's own RegisterState or Serialize already writes the value. A property with its own accessors
+            // stands for the field behind it, which is handled itself.
+            bool isNullableState = savesNullableState && IsNullableState(memberType);
+            if (isNullableState && (savedByHand.Contains(member.Name) || member is IPropertySymbol property && !IsAutoProperty(property)))
+                continue;
+
             // Whether somebody ASKED for this member to be state, as opposed to it being swept in by
             // the default. It decides how loudly an unsupported shape is reported, below.
             var annotated = classification.Kind is ParameterMemberSemanticModel.Kind.Fitted
@@ -426,12 +457,32 @@ public class ModelStateGenerator : IIncrementalGenerator
                 exactPrecisionShadow: carryNativePrecisionShadow,
                 childFactory: ChildFactoryExpression(type, memberType));
 
+            if (!savesNullableState && call is not null
+                && (call.StartsWith("state.DeclareNullable", StringComparison.Ordinal) || call.StartsWith("state.DeclarePairs", StringComparison.Ordinal)))
+            {
+                call = null;
+            }
+
             if (readOnlyLegacyEntry)
             {
                 if (call is not null)
                     members.Add((member.Name, $"{call} state.ReadOnlyFromLegacyPayloads(\"{type.Name}.{member.Name}\");"));
                 continue;
             }
+
+            if (call is null && isNullableState && !annotated)
+            {
+                spc.ReportDiagnostic(Diagnostic.Create(NullableStateNotSaved, member.Locations.FirstOrDefault(), type.Name,
+                    member.Name, memberType.ToDisplayString(), "the registry has no declaration for it"));
+                continue;
+            }
+
+            // In a type that is not partial nothing would be generated and the value would be lost, so that is an error.
+            hasExplicitState |= isNullableState && call is not null;
+
+            // A learned value a file does not contain must not keep what an earlier fit left in the loading instance.
+            if (call is not null && isNullableState && annotated)
+                call = $"{call} state.ResetWhenAbsent(\"{type.Name}.{member.Name}\", () => {member.Name} = default);";
 
             if (call is null)
             {
@@ -881,26 +932,22 @@ public class ModelStateGenerator : IIncrementalGenerator
         bool exactPrecisionShadow,
         string? childFactory)
     {
-        // A nullable value type has a state the registry cannot express: "not set" is not a number,
-        // and the getter cannot hand an int? to something expecting an int. MOMENT proved it -- the
-        // display string had its '?' trimmed before matching, so an int? matched the int case and the
-        // generated lambda would not compile. Declining is the honest answer; inventing a zero for it
-        // would silently turn "never configured" into "configured to zero" on every round trip.
-        if (memberType is INamedTypeSymbol { OriginalDefinition.SpecialType: SpecialType.System_Nullable_T })
+        // "Not set" is not a number: a nullable value has its own declaration, which keeps null apart from zero.
+        if (memberType is INamedTypeSymbol { OriginalDefinition.SpecialType: SpecialType.System_Nullable_T } nullable)
         {
-            return null;
+            var value = nullable.TypeArguments[0];
+            return value.TypeKind == TypeKind.Enum || value.SpecialType is SpecialType.System_Boolean or SpecialType.System_Int32
+                    or SpecialType.System_Int64 or SpecialType.System_Single or SpecialType.System_Double
+                ? $"state.DeclareNullable<{value.ToDisplayString()}>(\"{id}\", () => {name}, v => {name} = v);"
+                : null;
         }
 
-        // A NULLABLE `T?` IS THE SAME SITUATION. DeclareScalar takes Func<T>, and no Func<T?> overload
-        // can sit beside it because for an unconstrained T the two differ only by nullability. A getter
-        // for a `T?` member therefore returns a possible null into a non-null contract, and the registry
-        // has no way to say "not set" for it. Declining is the same honest answer given to Nullable<T>
-        // above: ClusteringBase.Inertia and NeuralNetworkBase.LastLoss are exactly this shape and
-        // neither was persisted before.
         if (memberType is ITypeParameterSymbol
             && memberType.NullableAnnotation == NullableAnnotation.Annotated)
         {
-            return null;
+            return memberType.Name == numeric
+                ? $"state.DeclareNullableScalar(\"{id}\", () => {name}, v => {name} = v);"
+                : null;
         }
 
         // Namespaces stripped before matching. The display string is fully qualified, so
@@ -1013,6 +1060,7 @@ public class ModelStateGenerator : IIncrementalGenerator
             "Vector<int>" => $"state.Declare(\"{id}\", {getter}, {setter});",
             "Dictionary<string, Vector<T>>" => $"state.Declare(\"{id}\", {getter}, {setter});",
             "Dictionary<int, Vector<T>>" => $"state.Declare(\"{id}\", {getter}, {setter});",
+            "Dictionary<(int, int), Matrix<T>>" => $"state.DeclarePairs(\"{id}\", {getter}, {setter});",
             "Vector<T>[]" => $"state.Declare(\"{id}\", {getter}, {setter});",
             "int[]" => $"state.Declare(\"{id}\", {getter}, {setter});",
             "double[]" => $"state.Declare(\"{id}\", {getter}, {setter});",
@@ -1806,6 +1854,37 @@ public class ModelStateGenerator : IIncrementalGenerator
 
         return Machinery(type.Name) || type.AllInterfaces.Any(i => Machinery(i.Name));
     }
+
+    private static bool IsNullableState(ITypeSymbol type)
+        => type is INamedTypeSymbol { OriginalDefinition.SpecialType: SpecialType.System_Nullable_T }
+            || (type is ITypeParameterSymbol && type.NullableAnnotation == NullableAnnotation.Annotated);
+
+    private static bool IsAutoProperty(IPropertySymbol property)
+        => property.ContainingType.GetMembers().OfType<IFieldSymbol>()
+            .Any(field => SymbolEqualityComparer.Default.Equals(field.AssociatedSymbol, property));
+
+    /// <summary>The reason a member's [NotSavedWithModel] gives, empty without one; null when it is not marked.</summary>
+    private static string? NotSavedReason(ISymbol member)
+    {
+        var mark = member.GetAttributes().FirstOrDefault(a =>
+            a.AttributeClass?.ToDisplayString() == "AiDotNet.Attributes.NotSavedWithModelAttribute");
+        if (mark is null) return null;
+        return mark.ConstructorArguments.Length > 0 && mark.ConstructorArguments[0].Value is string reason ? reason : string.Empty;
+    }
+
+    /// <summary>
+    /// Every name the type's own saving methods mention. Only the writing side counts: a Deserialize that merely clears a
+    /// member says nothing about whether the file contains it.
+    /// </summary>
+    private static HashSet<string> NamesInHandWrittenSaving(INamedTypeSymbol type)
+        => new(type.DeclaringSyntaxReferences
+            .Select(reference => reference.GetSyntax())
+            .OfType<ClassDeclarationSyntax>()
+            .SelectMany(declaration => declaration.Members.OfType<MethodDeclarationSyntax>())
+            .Where(method => method.Identifier.ValueText is "RegisterState" or "GetAdditionalModelData"
+                || method.Identifier.ValueText.StartsWith("Serialize", StringComparison.Ordinal))
+            .SelectMany(method => method.DescendantNodes().OfType<IdentifierNameSyntax>())
+            .Select(identifier => identifier.Identifier.ValueText), StringComparer.Ordinal);
 
     private static bool IsRandom(ITypeSymbol type)
         => type.ToDisplayString().TrimEnd('?') == "System.Random";

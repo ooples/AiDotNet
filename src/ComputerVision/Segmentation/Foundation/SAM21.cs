@@ -70,6 +70,7 @@ public partial class SAM21<T> : Common.PromptableSegmentationBase<T>, ITrainingO
 
     // The image set by SetImage: its size and features (the embedding is also the base's field).
     private int _originalHeight, _originalWidth;
+    [Scratch]
     private (Tensor<T> Embedding, Tensor<T>? HighRes0, Tensor<T>? HighRes1)? _features;
 
     internal SAM21ModelSize ModelSize => _options.ModelSize;

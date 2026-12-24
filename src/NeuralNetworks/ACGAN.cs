@@ -294,6 +294,7 @@ public partial class ACGAN<T> : ImageGeneratorModelLayoutBase<T>
         return (_lastDiscriminatorLoss, _lastGeneratorLoss);
     }
 
+    [Scratch]
     private (Tensor<T> RealImages, Tensor<T>? RealLabels, Tensor<T> Noise, Tensor<T> FakeLabels)? _pendingStep;
     private T _lastDiscriminatorLoss = MathHelper.GetNumericOperations<T>().Zero;
     private T _lastGeneratorLoss = MathHelper.GetNumericOperations<T>().Zero;

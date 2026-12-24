@@ -371,6 +371,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
 
     // The seed the construction scope was armed with (the architecture seed, else the ambient fallback), or null when
     // construction armed no sequence; components built on first use derive their own sequences from it.
+    [AiDotNet.Attributes.Scratch]
     private int? _componentSeedBase;
 
     private void RecordConstructionScope(int? constructionSeed)
@@ -615,6 +616,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         }
     }
 
+    [AiDotNet.Attributes.Scratch]
     private T? _lastLoss;
     private bool _lastLossRecorded;
 
@@ -5896,6 +5898,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
     /// </summary>
     protected virtual double GradientValueClip => 0.0;
 
+    [AiDotNet.Attributes.Scratch]
     private bool? _hasCustomGradientClippingGroups;
 
     // Whether this model overrides GradientClippingGroups, so a caller can skip collecting the tensors to ask it.
@@ -5912,6 +5915,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         return _hasCustomGradientClippingGroups.Value;
     }
 
+    [AiDotNet.Attributes.Scratch]
     private bool? _hasCustomTrainableParameterSelection;
 
     private bool HasCustomTrainableParameterSelection()
@@ -7644,6 +7648,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
     /// so an auxiliary term that is a constant of the whole batch (such as a weight prior's KL divergence) must be
     /// divided by this count, not by the forward's own, to keep the objective of one full-batch step.
     /// </summary>
+    [AiDotNet.Attributes.Scratch]
     internal int? AccumulationLogicalBatchExamples { get; private set; }
 
     [ThreadStatic]
@@ -7745,6 +7750,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
 
     // The data-parallel training-set total of the fit _globalTrainingSetFit, summed across ranks once per fit.
     private object? _globalTrainingSetFit;
+    [AiDotNet.Attributes.Scratch]
     private int? _globalTrainingSetExamples;
 
     /// <summary>
@@ -11125,6 +11131,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
     /// The seed from this model's options (<see cref="Models.Options.ModelOptions.Seed"/>), applied by
     /// <see cref="ApplyOptionsSeed"/> when the architecture carries no explicit seed of its own.
     /// </summary>
+    [AiDotNet.Attributes.Scratch]
     private int? _optionsSeed;
 
     /// <summary>
@@ -11137,13 +11144,16 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
             : _optionsSeed ?? OwnOptionsSeed ?? _runSeed ?? Architecture?.RandomSeed ?? _drawnSeed;
 
     // The random seed this model drew when it was built, because nothing gave it one.
+    [AiDotNet.Attributes.Scratch]
     private int? _drawnSeed;
 
     // The seed a builder gave this model for its run, because the model had none of its own.
+    [AiDotNet.Attributes.Scratch]
     private int? _runSeed;
 
     // The seed a loaded model was originally built with; this instance drew another when it was constructed.
     // Null with the flag set: the file did not record one.
+    [AiDotNet.Attributes.Scratch]
     private int? _restoredUsedSeed;
     private bool _usedSeedIsRestored;
 
@@ -11338,6 +11348,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
     }
 
     // The seed and layer count the layers were last wired for by a read; see WireLayerSeedsBeforeMaterializing.
+    [AiDotNet.Attributes.Scratch]
     private int? _readWiredSeed;
     private int _readWiredLayerCount = -1;
 
@@ -11619,6 +11630,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
 
     // The seed this model's construction scope was armed with (RecordConstructionScope): the seed its layers took when
     // they were built or registered.
+    [AiDotNet.Attributes.Scratch]
     private int? _constructionSeed;
 
     /// <summary>
@@ -14881,6 +14893,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
     /// <c>WeightStreamingConfig.ThresholdParameters</c>. Null falls back
     /// to <see cref="s_streamingThresholdParams"/>.
     /// </summary>
+    [AiDotNet.Attributes.Scratch]
     private long? _streamingThresholdOverride;
 
     /// <summary>
@@ -17257,6 +17270,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
     }
 
     /// <summary>The clip mode the most recent streaming step ran with (after automatic selection).</summary>
+    [AiDotNet.Attributes.Scratch]
     internal StreamingGradientClipMode? LastSelectedStreamingClipMode { get; private set; }
 
     /// <summary>
@@ -19902,6 +19916,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
     private AiDotNet.Tensors.Engines.Gpu.DeviceGradientNorm? _lastDeviceGradientNorm;
 
     // The latest global-norm clip's pre-clip squared norm when it was reduced on the host; null otherwise.
+    [AiDotNet.Attributes.Scratch]
     private double? _lastHostGradientNormSq;
 
     // False after a grouped clip, whose per-group norms are not one global norm.
@@ -22560,6 +22575,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         => _declaresTrainingObjectives ??= IsOverridden(
             new Func<Tensor<T>, Tensor<T>, IReadOnlyList<Training.TrainingObjective<T>>?>(DefineTrainingObjectives));
 
+    [AiDotNet.Attributes.Scratch]
     private bool? _declaresTrainingObjectives;
 
     private static bool IsOverridden(Delegate method)
@@ -22573,6 +22589,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
     private protected virtual bool LearningRuleTakesStep(Tensor<T> input, Tensor<T> target)
         => _hasLearningRule ??= IsOverridden(new Func<Tensor<T>, Tensor<T>, bool>(TryApplyLearningRule));
 
+    [AiDotNet.Attributes.Scratch]
     private bool? _hasLearningRule;
 
     /// <summary>
@@ -22598,6 +22615,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         || IsOverridden(new Func<Tensor<T>, Tensor<T>, bool>(TryApplyLearningRule))
         || IsOverridden(new Func<Tensor<T>, Tensor<T>, bool>(TrainTakesOwnStep));
 
+    [AiDotNet.Attributes.Scratch]
     private bool? _mayTrainOwnObjective;
 
     /// <summary>
@@ -22903,6 +22921,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
     /// <summary>G8 micro-batch chunk size: the per-step batch processed at once when accumulating.</summary>
     private const int MicroBatchChunkSize = 8;
 
+    [AiDotNet.Attributes.Scratch]
     private bool? _hasCrossBatchNormCached;
 
     /// <summary>
@@ -23550,6 +23569,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
     /// Requested rate used to create the persistent optimizer for the learning-rate overload.
     /// Null for the normal default path and for an explicitly configured user optimizer.
     /// </summary>
+    [AiDotNet.Attributes.Scratch]
     private double? _baseTrainOptimizerLearningRate;
 
     /// <summary>
@@ -28270,6 +28290,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
             ? input
             : NormalizeInputBatchDim(input);
 
+    [AiDotNet.Attributes.Scratch]
     private bool? _predictCoreOwnsPublicInputPreparation;
 
     /// <summary>
@@ -28289,6 +28310,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         return ownsPreparation;
     }
 
+    [AiDotNet.Attributes.Scratch]
     private bool? _forwardForTrainingOwnsPublicInputPreparation;
 
     /// <summary>

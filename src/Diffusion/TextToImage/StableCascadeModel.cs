@@ -160,6 +160,7 @@ public partial class StableCascadeModel<T> : LatentDiffusionModelBase<T>
     /// The pixel size the running <see cref="GenerateFromText"/> call asked for, read by
     /// <see cref="DecodeFromLatent"/> to size the Stage B grid; null outside such a call.
     /// </summary>
+    [Scratch]
     private (int Height, int Width)? _requestedImageSize;
 
     #endregion

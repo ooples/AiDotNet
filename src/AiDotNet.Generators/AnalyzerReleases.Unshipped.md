@@ -113,3 +113,4 @@ ADNOPT004 | AiDotNet.OptionsFidelity | Error | OptionsFidelityAnalyzer, Option-s
 ADNOPT005 | AiDotNet.OptionsFidelity | Error | OptionsFidelityAnalyzer, Options fidelity baseline entry is stale
 ADN0065 | AiDotNet.Performance | Error | ActivationCacheGuardAnalyzer, Backward-activation cache written without a training-pass guard (fields baselined in ModelDefectBaselines.UnguardedActivationCaches; a stale entry is ADNDEF004)
 ADN0068 | AiDotNet.Performance | Error | ActivationCacheGuardAnalyzer, [KeepsActivation] declared without a reason
+ADN0069 | AiDotNet.Serialization | Error | ModelStateGenerator, Nullable state is not saved with the model

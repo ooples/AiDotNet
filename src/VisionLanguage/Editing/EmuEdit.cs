@@ -263,6 +263,7 @@ public partial class EmuEdit<T> : LatentDiffusionModelBase<T>, IImageEditingVLM<
     }
 
     // The source latent and instruction of the edit being trained; null outside TrainEdit.
+    [Scratch]
     private (Tensor<T> SourceLatent, string Instruction)? _editTraining;
 
     /// <summary>

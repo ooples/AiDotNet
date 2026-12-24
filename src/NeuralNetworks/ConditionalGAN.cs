@@ -355,6 +355,7 @@ public partial class ConditionalGAN<T> : GenerativeAdversarialNetwork<T>
     }
 
     private Tensor<T>? _pendingConditions;
+    [Scratch]
     private (bool Generator, bool Discriminator)? _savedModes;
 
     /// <inheritdoc/>

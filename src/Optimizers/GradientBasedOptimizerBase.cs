@@ -515,15 +515,19 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
     private Dictionary<Tensor<T>, Tensor<T>>? _gradientsClippedAhead;
 
     // Post-clip global squared norm computed by ClipTapeGradientsAhead when no post-clip regularizer mutates gradients.
+    [Scratch]
     private double? _clippedAheadNormSq;
 
     // Active step's pre-computed global squared norm while StepCore executes on _gradientsClippedAhead.
+    [Scratch]
     private double? _activeStepClippedAheadNormSq;
 
     // Pre-clip global squared norm ClipTapeGradientsAhead computed, handed to the Step that consumes its dictionary.
+    [Scratch]
     private double? _clippedAheadPreClipNormSq;
 
     // Pre-clip global squared norm of the most recent tape Step's gradients, or null when that step computed none.
+    [Scratch]
     private double? _lastStepGradientNormSq;
 
     // Pending GPU-side global gradient norm handle from the most recent tape clip (read lazily on demand).
@@ -1806,6 +1810,7 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
     #region DataLoader Integration
 
     // The row count of the training set the latest batcher was built over; null before any.
+    [Scratch]
     private int? _fitTrainingSetExamples;
     // Identity of the training set the current fit runs over. Held weakly: the optimizer outlives its fits, and a
     // strong reference would keep the last training set (XTrain, YTrain and the rest) alive with it.
@@ -7884,6 +7889,7 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
 
     // The counter after the last step. Another value means the counter was reset without Reset(), so the counts are
     // stale; null means the counter was just restored and its value is taken as it is.
+    [Scratch]
     private int? _stepCounterAfterLastStep;
 
     // Identifies the logical step that marks parameters as updated; 0 marks none.
@@ -7892,6 +7898,7 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
     private bool _steppingParameterGroup;
     private int _missedByActiveParameters;
     private IReadOnlyList<Tensor<T>>? _groupedStepParameters;
+    [Scratch]
     private int? _streamingStepTarget;
 
     /// <summary>

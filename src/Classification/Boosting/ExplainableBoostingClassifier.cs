@@ -95,6 +95,10 @@ public partial class ExplainableBoostingClassifier<T> : EnsembleClassifierBase<T
     /// </summary>
     private Dictionary<(int, int), Matrix<T>> _interactionTerms;
 
+    // Whether the loaded file lacks the interaction terms, as files of versions before 0.238.0 do. Saved, so that saving
+    // such a model again does not make it look complete.
+    private bool _interactionTermsNotInFile;
+
     /// <summary>
     /// The intercept (baseline log-odds).
     /// </summary>
@@ -156,9 +160,30 @@ public partial class ExplainableBoostingClassifier<T> : EnsembleClassifierBase<T
             : RandomHelper.CreateSecureRandom();
     }
 
+    /// <inheritdoc/>
+    protected override void RegisterState(AiDotNet.Models.ModelStateRegistry<T> state)
+    {
+        base.RegisterState(state);
+        state.ResetWhenAbsent($"{nameof(ExplainableBoostingClassifier<T>)}.{nameof(_interactionTerms)}", () =>
+        {
+            _interactionTerms = new Dictionary<(int, int), Matrix<T>>();
+            _interactionTermsNotInFile = true;
+        });
+    }
+
     /// <summary>
-    /// Returns the model type identifier.
+    /// Refuses to answer from an old file without the terms its model had learned. A fit that looks for interactions always
+    /// finds some with two features or more, so none at all means that they are missing. A caller that kept them can put
+    /// them back into <see cref="InteractionTerms"/>.
     /// </summary>
+    private void RequireInteractionTerms()
+    {
+        if (!_interactionTermsNotInFile || _interactionTerms.Count > 0 || _options.MaxInteractions <= 0
+            || Math.Min(_numFeatures, _options.MaxInteractionFeatures) < 2) return;
+        throw new InvalidOperationException(
+            "This model was saved by a version before 0.238.0, which left its feature interactions out of the file. It would "
+            + "give wrong answers without them. Train it again.");
+    }
 
     /// <summary>
     /// Trains the EBM classifier using cyclic gradient boosting.
@@ -211,6 +236,7 @@ public partial class ExplainableBoostingClassifier<T> : EnsembleClassifierBase<T
 
         // Initialize interaction terms
         _interactionTerms = new Dictionary<(int, int), Matrix<T>>();
+        _interactionTermsNotInFile = false;
 
         // Map samples to bins for each feature
         var sampleBins = new Tensor<int>[_numFeatures];
@@ -266,6 +292,8 @@ public partial class ExplainableBoostingClassifier<T> : EnsembleClassifierBase<T
                 $"Input has {input.Columns} columns but model requires at least {_numFeatures} features.");
         }
 
+        RequireInteractionTerms();
+
         int n = input.Rows;
         if (n == 0)
         {
@@ -299,6 +327,7 @@ public partial class ExplainableBoostingClassifier<T> : EnsembleClassifierBase<T
     /// <returns>Dictionary mapping feature index to its contribution.</returns>
     public Dictionary<string, T> ExplainPrediction(Vector<T> sample)
     {
+        RequireInteractionTerms();
         var contributions = new Dictionary<string, T>
         {
             // Include intercept so contributions sum to the full log-odds

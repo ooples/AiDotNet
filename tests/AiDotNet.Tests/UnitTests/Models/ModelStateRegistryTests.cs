@@ -478,6 +478,58 @@ public sealed class ModelStateRegistryTests
         Assert.Throws<ArgumentException>(() => reader.RequiredInPayload("undeclared"));
     }
 
+    [Theory]
+    [InlineData(null, null, null, null)]
+    [InlineData(0, 0.0, false, DayOfWeek.Sunday)]
+    [InlineData(-7, 1.0 / 3, true, DayOfWeek.Friday)]
+    public void NullableValues_KeepNullApartFromZero(int? whole, double? number, bool? flag, DayOfWeek? day)
+    {
+        using var payload = Write(Declare(() => whole, _ => { }, () => number, _ => { }, () => flag, _ => { }, () => day, _ => { }));
+
+        (int? Whole, double? Number, bool? Flag, DayOfWeek? Day) read = (99, 99, true, DayOfWeek.Monday);
+        using (var reader = new BinaryReader(payload))
+        {
+            Declare(() => read.Whole, v => read.Whole = v, () => read.Number, v => read.Number = v,
+                () => read.Flag, v => read.Flag = v, () => read.Day, v => read.Day = v).ReadAll(reader);
+        }
+
+        Assert.Equal((whole, number, flag, day), read);
+
+        static ModelStateRegistry<double> Declare(Func<int?> whole, Action<int?> setWhole, Func<double?> number, Action<double?> setNumber,
+            Func<bool?> flag, Action<bool?> setFlag, Func<DayOfWeek?> day, Action<DayOfWeek?> setDay)
+        {
+            var registry = new ModelStateRegistry<double>();
+            registry.DeclareNullable("whole", whole, setWhole);
+            registry.DeclareNullable("number", number, setNumber);
+            registry.DeclareNullable("flag", flag, setFlag);
+            registry.DeclareNullable("day", day, setDay);
+            return registry;
+        }
+    }
+
+    [Fact]
+    public void PairMatrices_ComeBackByTheirPair()
+    {
+        Dictionary<(int, int), Matrix<double>>? saved = new() { [(0, 2)] = new Matrix<double>(new double[,] { { 1, 2 }, { 3, 4 } }), [(2, 0)] = new Matrix<double>(1, 3) };
+        Dictionary<(int, int), Matrix<double>>? read = null;
+        var writing = new ModelStateRegistry<double>();
+        writing.DeclarePairs("pairs", () => saved, _ => { });
+        var reading = new ModelStateRegistry<double>();
+        reading.DeclarePairs("pairs", () => read, value => read = value);
+
+        using (var payload = Write(writing))
+        using (var reader = new BinaryReader(payload)) reading.ReadAll(reader);
+        Assert.NotNull(read);
+        Assert.Equal(2, read.Count);
+        Assert.Equal(new double[] { 1, 2, 3, 4 }, read[(0, 2)].ToArray());
+        Assert.Equal(3, read[(2, 0)].Columns);
+
+        saved = null;
+        using (var payload = Write(writing))
+        using (var reader = new BinaryReader(payload)) reading.ReadAll(reader);
+        Assert.Null(read);
+    }
+
     private static MemoryStream Write(ModelStateRegistry<double> registry)
     {
         var stream = new MemoryStream();
