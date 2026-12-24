@@ -425,14 +425,19 @@ public abstract partial class ObjectDetectorBase<T> : VisionTaskModelBase<T>
         => DetectorCheckpoint.ResolveFileAsync(WeightDownloader, pathOrUrl, cancellationToken);
 
     /// <summary>
-    /// Loads default pre-trained weights for this architecture and size.
+    /// Loads the published weights for this architecture and size, or those at <see cref="ObjectDetectionOptions{T}.WeightsUrl"/>
+    /// when it is set. A download is kept in the weight cache.
     /// </summary>
     /// <param name="cancellationToken">Cancellation token.</param>
+    /// <exception cref="InvalidOperationException">No address is known for this architecture and size.</exception>
+    /// <exception cref="System.Net.Http.HttpRequestException">The download failed.</exception>
+    /// <exception cref="InvalidDataException">The file is damaged or belongs to another model.</exception>
     public virtual async Task LoadPretrainedWeightsAsync(CancellationToken cancellationToken = default)
     {
         // Get the appropriate weights URL from the registry
         string? url = Options.WeightsUrl;
-        if (string.IsNullOrEmpty(url))
+        bool published = string.IsNullOrEmpty(url);
+        if (published)
         {
             var modelKey = PretrainedRegistry.GetDetectionModelKey(PublishedArchitecture, Options.Size);
             url = PretrainedRegistry.GetUrl(modelKey);
@@ -445,8 +450,9 @@ public abstract partial class ObjectDetectorBase<T> : VisionTaskModelBase<T>
                 "Please provide a WeightsUrl in the options.");
         }
 
-        var fileName = $"{PublishedArchitecture}_{Options.Size}.weights";
-        var localPath = await WeightDownloader.DownloadIfNeededAsync(url, fileName, cancellationToken: cancellationToken).ConfigureAwait(false);
+        // The cached file is named after its address and keeps the extension, which older PyTorch files are recognized by.
+        var localPath = await ResolveWeightsFileAsync(url, cancellationToken).ConfigureAwait(false);
+        if (published) DetectorCheckpoint.VerifyDownload(url, localPath);
         await LoadWeightsAsync(localPath, cancellationToken).ConfigureAwait(false);
     }
 

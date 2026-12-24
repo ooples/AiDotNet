@@ -220,7 +220,7 @@ public static class PretrainedRegistry
         // Two-stage detectors (torchvision, COCO category ids: NumClasses = 90)
         ["fasterrcnnm-coco"] = "https://download.pytorch.org/models/fasterrcnn_resnet50_fpn_coco-258fb6c6.pth",
 
-        // DETR (COCO category ids: NumClasses = 91)
+        // DETR (Apache License 2.0, COCO category ids: NumClasses = 91)
         ["detrm-coco"] = "https://dl.fbaipublicfiles.com/detr/detr-r50-e632da11.pth",
         ["detrl-coco"] = "https://dl.fbaipublicfiles.com/detr/detr-r101-2c7b67e5.pth",
 

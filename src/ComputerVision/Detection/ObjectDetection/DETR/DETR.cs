@@ -247,7 +247,9 @@ public partial class DETR<T> : ObjectDetectorBase<T>, IDetectionTrainingModel<T>
     /// <inheritdoc/>
     /// <remarks>
     /// Reads this library's own files and the authors' checkpoints (detr-r50, detr-r101). Those number the classes by COCO
-    /// category id and need <see cref="ObjectDetectionOptions{T}.NumClasses"/> = 91.
+    /// category id and need <see cref="ObjectDetectionOptions{T}.NumClasses"/> = 91. The authors release DETR and its model zoo
+    /// under the Apache License 2.0. This library doesn't ship the weights: <c>LoadPretrainedWeightsAsync</c> downloads them from
+    /// the authors' server (167 MB for Medium, 243 MB for Large).
     /// </remarks>
     public override async Task LoadWeightsAsync(string pathOrUrl, CancellationToken cancellationToken = default)
     {

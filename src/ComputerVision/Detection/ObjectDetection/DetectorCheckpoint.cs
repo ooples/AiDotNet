@@ -1,5 +1,6 @@
 using System.IO;
 using System.Linq;
+using System.Net.Http;
 using AiDotNet.ComputerVision.Weights;
 using AiDotNet.ModelLoading;
 
@@ -22,7 +23,45 @@ internal static class DetectorCheckpoint
             && !pathOrUrl.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
             return pathOrUrl;
 
-        return await downloader.DownloadIfNeededAsync(pathOrUrl, CacheName(pathOrUrl), cancellationToken: cancellationToken).ConfigureAwait(false);
+        try
+        {
+            return await downloader.DownloadIfNeededAsync(pathOrUrl, CacheName(pathOrUrl), cancellationToken: cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception error) when (error is HttpRequestException or IOException
+            || (error is OperationCanceledException && !cancellationToken.IsCancellationRequested))
+        {
+            throw new HttpRequestException($"Could not download the weights from {WithoutQuery(pathOrUrl)}: {error.Message} "
+                + "Try again, or download the file yourself and pass its path to LoadWeightsAsync.", error);
+        }
+    }
+
+    /// <summary>
+    /// Checks a downloaded file against its published name, which by PyTorch's convention ends in the first eight digits of
+    /// its SHA-256 (<c>detr-r50-e632da11.pth</c>). A file that differs is removed from the cache. Other names are not checked.
+    /// </summary>
+    /// <exception cref="InvalidDataException">The file is not the published one.</exception>
+    internal static void VerifyDownload(string address, string path)
+    {
+        string name = Path.GetFileNameWithoutExtension(new Uri(address, UriKind.Absolute).AbsolutePath);
+        string expected = name.Substring(name.LastIndexOf('-') + 1);
+        if (expected.Length != 8 || expected.Length == name.Length || !expected.All(c => c is >= '0' and <= '9' or >= 'a' and <= 'f')) return;
+
+        string actual;
+        using (var stream = File.OpenRead(path))
+        using (var hash = System.Security.Cryptography.SHA256.Create())
+            actual = BitConverter.ToString(hash.ComputeHash(stream)).Replace("-", string.Empty).ToLowerInvariant();
+        if (actual.StartsWith(expected, StringComparison.Ordinal)) return;
+
+        File.Delete(path);
+        throw new InvalidDataException($"The file downloaded from {WithoutQuery(address)} is damaged or not the published one: its SHA-256 "
+            + $"starts with {actual.Substring(0, 8)}, not {expected}. It was removed from the cache; load the weights again to download it anew.");
+    }
+
+    // A query can hold an access token, which does not belong in an error message.
+    private static string WithoutQuery(string address)
+    {
+        var uri = new Uri(address, UriKind.Absolute);
+        return $"{uri.Scheme}://{uri.Authority}{uri.AbsolutePath}";
     }
 
     // Hash the entire address (including query parameters), but keep a short file-type suffix for the loader.
