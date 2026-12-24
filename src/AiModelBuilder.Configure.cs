@@ -3224,6 +3224,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 result.AttachTokenizer(_tokenizer, _tokenizationConfig, _generationStopTokenIds);
             }
 
+            Tokenization.ClipTokenIdNotice.AfterLoading(fullModel, ModelFileHeader.ReadHeader(data).Metadata, _tokenizer);
             return result;
         }
 

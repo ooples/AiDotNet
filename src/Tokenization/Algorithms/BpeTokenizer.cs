@@ -74,6 +74,9 @@ namespace AiDotNet.Tokenization.Algorithms
         // decoders) when the tokenizer was loaded from one; null keeps the plain behavior of the public constructor.
         private readonly BpePipelineOptions? _pipeline;
 
+        /// <summary>Whether the vocabulary marks the last symbol of a word, as CLIP's does with <c>&lt;/w&gt;</c>.</summary>
+        internal bool MarksWordEnds => _pipeline is { EndOfWordSuffix.Length: > 0 };
+
         /// <summary>
         /// Creates a new BPE tokenizer with the specified vocabulary and merge rules.
         /// </summary>
@@ -746,6 +749,13 @@ namespace AiDotNet.Tokenization.Algorithms
             if (tokens == null || tokens.Count == 0)
                 return string.Empty;
 
+            var text = JoinTokens(tokens);
+            // The marker stands for the space the pre-tokenizer dropped (Hugging Face's CLIPTokenizer decodes it so).
+            return _pipeline?.EndOfWordSuffix is { Length: > 0 } suffix && text.Contains(suffix) ? text.Replace(suffix, " ").Trim() : text;
+        }
+
+        private string JoinTokens(List<string> tokens)
+        {
             // The tokenizer.json decoders run in order whenever the file has any (e.g. Llama's Replace "\u2581" -> " ",
             // ByteFallback, Fuse, Strip; GPT-2's ByteLevel; or a ByteLevel followed by a Replace).
             if (_pipeline?.Decoders is { Count: > 0 } decoders)
