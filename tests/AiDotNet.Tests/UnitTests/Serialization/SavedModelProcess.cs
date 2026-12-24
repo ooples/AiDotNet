@@ -33,10 +33,13 @@ internal static class SavedModelProcess
         internal const string Same = "same", Different = "different", Refused = "refused", NotBuilt = "not built";
     }
 
-    /// <summary>Loads a file in a new process and returns its predictions for these rows.</summary>
-    internal static async Task<double[]> PredictAsync(string path, bool throughBuilder, bool tensors, double[][] rows)
+    /// <summary>What the model takes: all rows in one matrix or tensor, or one vector per row.</summary>
+    internal enum InputKind { Matrix, Tensor, Vector }
+
+    /// <summary>Loads a file in a new process and returns its predictions for these rows, one after the other.</summary>
+    internal static async Task<double[]> PredictAsync(string path, bool throughBuilder, InputKind input, double[][] rows)
         => await RunAsync<double[]>(TimeSpan.FromMinutes(4), "predict", path, throughBuilder ? "builder" : "result",
-            tensors ? "tensor" : "matrix", JsonSerializer.Serialize(rows));
+            input.ToString(), JsonSerializer.Serialize(rows));
 
     /// <summary>Builds, saves and loads a network in a new process.</summary>
     internal static async Task<Outcome> CheckAsync(Type network, TimeSpan timeout)
@@ -62,7 +65,7 @@ internal static class SavedModelProcess
         if (Environment.GetEnvironmentVariable(PublicKeyVariable) is { Length: > 0 } publicKey) UseParentLicense(publicKey);
         Console.WriteLine(args[0] == "check"
             ? JsonSerializer.Serialize(Check(Type.GetType(args[1], throwOnError: true) ?? throw new TypeLoadException(args[1])))
-            : JsonSerializer.Serialize(Predict(args[1], args[2] == "builder", args[3] == "tensor", args[4])));
+            : JsonSerializer.Serialize(Predict(args[1], args[2] == "builder", (InputKind)Enum.Parse(typeof(InputKind), args[3]), args[4])));
         return 0;
     }
 
@@ -76,14 +79,20 @@ internal static class SavedModelProcess
         Environment.SetEnvironmentVariable("AIDOTNET_LICENSE_KEY", Environment.GetEnvironmentVariable(LicenseVariable));
     }
 
-    private static double[] Predict(string path, bool throughBuilder, bool tensors, string json)
+    private static double[] Predict(string path, bool throughBuilder, InputKind kind, string json)
     {
         var rows = JsonSerializer.Deserialize<double[][]>(json) ?? throw new ArgumentException("No input rows.");
+        if (kind == InputKind.Vector)
+        {
+            var model = Load<Vector<double>, Vector<double>>(path, throughBuilder);
+            return rows.SelectMany(row => model.Predict(new Vector<double>(row)).ToArray()).ToArray();
+        }
+
         var matrix = new Matrix<double>(rows.Length, rows[0].Length);
         var tensor = new Tensor<double>(new[] { rows.Length, rows[0].Length });
         for (int i = 0; i < rows.Length; i++)
             for (int j = 0; j < rows[i].Length; j++) matrix[i, j] = tensor[i, j] = rows[i][j];
-        return tensors
+        return kind == InputKind.Tensor
             ? Load<Tensor<double>, Tensor<double>>(path, throughBuilder).Predict(tensor).ToArray()
             : Load<Matrix<double>, Vector<double>>(path, throughBuilder).Predict(matrix).ToArray();
     }

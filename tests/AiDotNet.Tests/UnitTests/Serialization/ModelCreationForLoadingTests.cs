@@ -307,7 +307,7 @@ public class ModelCreationForLoadingTests
         }
 
         Assert.Equal(result.Predict(X).ToArray(),
-            await SavedModelProcess.PredictAsync(path, loadedBy == "builder", tensors: false, Rows));
+            await SavedModelProcess.PredictAsync(path, loadedBy == "builder", SavedModelProcess.InputKind.Matrix, Rows));
     });
 
     [Theory(Timeout = 300000)]
@@ -317,7 +317,7 @@ public class ModelCreationForLoadingTests
     {
         var result = ResultOf(NBeats());
         result.SaveModel(path);
-        Assert.Equal(Answers(result), await SavedModelProcess.PredictAsync(path, loadedByBuilder, tensors: true, NBeatsInput));
+        Assert.Equal(Answers(result), await SavedModelProcess.PredictAsync(path, loadedByBuilder, SavedModelProcess.InputKind.Tensor, NBeatsInput));
     });
 #endif
 }

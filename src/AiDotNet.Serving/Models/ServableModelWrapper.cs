@@ -614,7 +614,9 @@ public class ServableModelWrapper<T> : IServableModel<T>, IServableModelInferenc
         _enableBatching = enableBatching;
         _enableSpeculativeDecoding = enableSpeculativeDecoding;
 
-        if (model is IModelShape shapeModel)
+        // A complete result has no shape of its own; its model does.
+        object? shapeSource = model is AiDotNet.Models.Results.AiModelResult<T, Vector<T>, Vector<T>> result ? result.Model : model;
+        if (shapeSource is IModelShape shapeModel)
         {
             var inShape = shapeModel.GetInputShape();
             var outShape = shapeModel.GetOutputShape();
