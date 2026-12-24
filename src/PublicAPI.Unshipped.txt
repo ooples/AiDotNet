@@ -32080,6 +32080,8 @@ virtual AiDotNet.Optimizers.GradientBasedOptimizerBase<T, TInput, TOutput>.Creat
 virtual AiDotNet.Optimizers.GradientBasedOptimizerBase<T, TInput, TOutput>.OnLayerStatisticsStepBegin(AiDotNet.Tensors.Engines.Autodiff.LayerStatisticsCapture<T>! capture) -> void
 virtual AiDotNet.Optimizers.GradientBasedOptimizerBase<T, TInput, TOutput>.RequiresLayerStatistics.get -> bool
 override AiDotNet.Optimizers.ExactWriteOptimizer<T, TInput, TOutput>.ValidateRestoredOptions(AiDotNet.Models.Options.OptimizationAlgorithmOptions<T, TInput, TOutput>! options) -> void
+override AiDotNet.Optimizers.MomentumOptimizer<T, TInput, TOutput>.ValidateRestoredOptions(AiDotNet.Models.Options.OptimizationAlgorithmOptions<T, TInput, TOutput>! options) -> void
+override AiDotNet.Optimizers.RootMeanSquarePropagationOptimizer<T, TInput, TOutput>.ValidateRestoredOptions(AiDotNet.Models.Options.OptimizationAlgorithmOptions<T, TInput, TOutput>! options) -> void
 AiDotNet.Models.Options.GradientBasedOptimizerOptions<T, TInput, TOutput>.VarianceReduction.get -> AiDotNet.Models.Options.VarianceReductionOptions?
 AiDotNet.Models.Options.GradientBasedOptimizerOptions<T, TInput, TOutput>.VarianceReduction.set -> void
 AiDotNet.Models.Options.VarianceReductionOptions
