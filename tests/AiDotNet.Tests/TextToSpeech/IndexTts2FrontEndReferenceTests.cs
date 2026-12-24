@@ -1,7 +1,9 @@
 using System;
 using System.IO;
 using System.Linq;
+using AiDotNet.NeuralNetworks;
 using AiDotNet.TextToSpeech.FrontEnd;
+using AiDotNet.TextToSpeech.Latest;
 using AiDotNet.Tokenization.Algorithms;
 using Newtonsoft.Json.Linq;
 using Xunit;
@@ -199,4 +201,43 @@ public class IndexTts2FrontEndReferenceTests
         Assert.Equal(tokens, segments.SelectMany(segment => segment));
         Assert.Throws<ArgumentOutOfRangeException>(() => IndexTtsTokenizer.SplitSegments(tokens, 0));
     }
+
+    /// <summary>Models saved by earlier versions name the layer groups <c>_t2eLayers</c> and <c>_trainingAdapter</c>, and
+    /// loading refuses a group the model does not declare. The saved data must keep both names, and load.</summary>
+    [Fact]
+    public void SavedModel_KeepsTheLayerGroupsOfEarlierVersionsAndLoads()
+    {
+        using var saved = SmallModel(1);
+        using var loaded = SmallModel(2);
+        var values = saved.GetParameters();
+        for (int i = 0; i < values.Length; i++) values[i] = values[i] * 1.01 + 1e-4 * Math.Sin(i);
+        saved.SetParameters(values);
+        var expected = saved.GetParameters().ToArray();
+        Assert.NotEqual(expected, loaded.GetParameters().ToArray());
+
+        byte[] data = saved.Serialize();
+        string text = System.Text.Encoding.GetEncoding("iso-8859-1").GetString(data);
+        Assert.Contains("IndexTTS2<T>::_t2eLayers", text);
+        Assert.Contains("IndexTTS2<T>::_trainingAdapter", text);
+
+        loaded.Deserialize(data);
+        Assert.Equal(expected, loaded.GetParameters().ToArray());
+    }
+
+    private static IndexTTS2<double> SmallModel(int seed) => new(
+        new NeuralNetworkArchitecture<double>(inputType: AiDotNet.Enums.InputType.OneDimensional,
+            taskType: AiDotNet.Enums.NeuralNetworkTaskType.Regression, inputSize: 1, outputSize: 1),
+        new IndexTTS2Options
+        {
+            Seed = seed,
+            HiddenDim = 16, NumHeads = 2, Layers = 1, MaxTextLength = 16, MaxMelTokens = 64, VocabSize = 64, MelCodes = 34,
+            ConditionLatents = 4, ConditionDim = 8, ConditionLinearUnits = 16, ConditionHeads = 2, ConditionBlocks = 1,
+            EmotionConditionDim = 8, EmotionConditionLinearUnits = 16, EmotionConditionHeads = 2, EmotionConditionBlocks = 1,
+            SemanticHiddenSize = 32, SemanticHeads = 4, SemanticIntermediateSize = 64, SemanticLayer = 2,
+            SemanticCodebookSize = 32, SemanticCodebookDim = 4, SemanticCodecDim = 16, SemanticCodecIntermediate = 32,
+            SemanticCodecLayers = 1, MelChannels = 16, DitHidden = 16, DitHeads = 2, DitDepth = 3, StyleDim = 16,
+            RegulatorChannels = 16, RegulatorStages = 1, WavenetHidden = 16, WavenetLayers = 2, DiffusionSteps = 2,
+            SpeakerEncoderGrowthRate = 8, SpeakerEncoderChannels = 16, VocoderInitialChannels = 64,
+            VocoderResBlockKernels = new[] { 3 }, VocoderResBlockDilations = new[] { new[] { 1 } }, MaxGeneratedTokens = 8,
+        });
 }

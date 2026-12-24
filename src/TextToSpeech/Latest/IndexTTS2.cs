@@ -97,6 +97,11 @@ public partial class IndexTTS2<T> : TtsModelBase<T>
     private readonly List<LayerBase<T>> _speakerEncoderLayers = new();
     private readonly List<LayerBase<T>> _classifierLayers = new();
 
+    // Every saved IndexTTS2 names these two layer groups, and loading refuses a group the model does not declare. They stay
+    // empty here; a model saved with a text-to-emotion model keeps its layers when it is loaded and saved again.
+    private readonly List<LayerBase<T>> _t2eLayers = new();
+    private List<LayerBase<T>>? _trainingAdapter;
+
     private IndexTtsTokenizer? _tokenizer;
     private KaldiFbank<T>? _fbank;
     private DifferentiableMel<T>? _mel;

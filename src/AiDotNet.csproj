@@ -308,6 +308,14 @@
 	  </ItemGroup>
 	</Target>
 
+	<!-- Every pack fails when NOTICE is not among the package's files. -->
+	<Target Name="CheckNoticeInPackage" AfterTargets="_GetPackageFiles">
+	  <ItemGroup>
+	    <_NoticeInPackage Include="@(_PackageFiles)" Condition="'%(_PackageFiles.Filename)%(_PackageFiles.Extension)' == 'NOTICE' And Exists('%(_PackageFiles.FullPath)')" />
+	  </ItemGroup>
+	  <Error Condition="'@(_NoticeInPackage)' == ''" Text="The package does not contain NOTICE." />
+	</Target>
+
 	<!-- Emit generated source files to disk for inspection/debugging (Debug only) -->
 	<PropertyGroup Condition="'$(Configuration)'=='Debug'">
 	  <EmitCompilerGeneratedFiles>true</EmitCompilerGeneratedFiles>

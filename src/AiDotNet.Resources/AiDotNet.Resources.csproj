@@ -38,6 +38,14 @@
     <None Include="..\..\NOTICE" Pack="True" PackagePath="\" />
   </ItemGroup>
 
+  <!-- Fails when NOTICE is not among the package's files; after Build too, because pull requests build but do not pack this. -->
+  <Target Name="CheckNoticeInPackage" AfterTargets="Build;_GetPackageFiles" DependsOnTargets="_GetPackageFiles">
+    <ItemGroup>
+      <_NoticeInPackage Include="@(_PackageFiles)" Condition="'%(_PackageFiles.Filename)%(_PackageFiles.Extension)' == 'NOTICE' And Exists('%(_PackageFiles.FullPath)')" />
+    </ItemGroup>
+    <Error Condition="'@(_NoticeInPackage)' == ''" Text="The package does not contain NOTICE." />
+  </Target>
+
   <!-- The files stay beside the code that reads them (tools/reference-data writes them there); only
        the assembly they are embedded in changed. Logical names are unchanged.
        English G2P data, built by tools/reference-data/g2p_resources.py: the CMU Pronouncing Dictionary
