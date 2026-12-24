@@ -664,6 +664,10 @@ public class LogisticRegressionReferenceTests
         var model = new LogisticRegression<double>(new LogisticRegressionOptions<double> { L1Ratio = l1Ratio });
         model.Train(x, y);
 
+        // Reading the parameters initializes the writer's registry. Every copy needs
+        // its own accessors for the conditional class matrix, even after this read.
+        var parameters = model.GetParameters().ToArray();
+        if (name == "threeClass") Assert.Equal(4 * (x.Columns + 1), parameters.Length);
         var loaded = new LogisticRegression<double>();
         loaded.Deserialize(model.Serialize());
         var copies = new[]
@@ -673,6 +677,8 @@ public class LogisticRegressionReferenceTests
         };
         foreach (var copy in copies)
         {
+            Assert.Equal(parameters, copy.GetParameters().ToArray());
+            copy.SetParameters(new Vector<double>(parameters));
             Assert.Equal(model.Predict(x).ToArray(), copy.Predict(x).ToArray());
             Assert.Equal(DoubleArrays.From(model.PredictProbabilities(x)), DoubleArrays.From(copy.PredictProbabilities(x)));
             Assert.Equal(model.ClassLabels, copy.ClassLabels);
