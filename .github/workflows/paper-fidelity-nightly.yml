@@ -38,6 +38,10 @@ on:
         description: 'Test classes per test-host process.'
         required: false
         default: '10'
+      tests:
+        description: 'Only tests whose names contain one of these, separated by commas; empty runs all.'
+        required: false
+        default: ''
 
 concurrency:
   group: paper-fidelity-${{ inputs.ref || github.ref }}
@@ -174,11 +178,13 @@ jobs:
           AIDOTNET_LICENSE_KEY: ${{ secrets.AIDOTNET_LICENSE_KEY }}
           PAPER_FIDELITY_SLICE: ${{ matrix.slice }}
           PAPER_FIDELITY_CHUNK_SIZE: ${{ inputs.chunk_size || '10' }}
+          PAPER_FIDELITY_TESTS: ${{ inputs.tests }}
         run: |
           # Serialized collections and workstation GC, as every job that builds models from this library must.
           ./.github/scripts/harden-xunit-runner.ps1 -RunnerJson 'tests/AiDotNet.Tests/bin/Release/net10.0/xunit.runner.json'
           ./tools/PaperFidelity/Invoke-PaperFidelitySlice.ps1 -Slice ([int] $env:PAPER_FIDELITY_SLICE) -SliceCount 20 `
-            -ClassListFile 'paper-fidelity-plan/classes.txt' -ChunkSize ([int] $env:PAPER_FIDELITY_CHUNK_SIZE)
+            -ClassListFile 'paper-fidelity-plan/classes.txt' -ChunkSize ([int] $env:PAPER_FIDELITY_CHUNK_SIZE) `
+            -Tests @("$env:PAPER_FIDELITY_TESTS".Split(',', [StringSplitOptions]'RemoveEmptyEntries, TrimEntries'))
 
       - name: Upload results
         if: always()

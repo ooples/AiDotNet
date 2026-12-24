@@ -38,7 +38,9 @@ param(
     [int] $HangTimeoutMinutes = 60,
     # The slice's own budget, inside the job's timeout-minutes; a chunk that could not finish inside it is
     # recorded as not run rather than cancelled mid-way with no summary.
-    [int] $BudgetMinutes = 330
+    [int] $BudgetMinutes = 330,
+    # Only tests whose names contain one of these; none runs every paper-fidelity test.
+    [ValidatePattern('^\w+$')] [string[]] $Tests = @()
 )
 
 Set-StrictMode -Version Latest
@@ -94,6 +96,7 @@ for ($i = 0; $i -lt $classes.Count; $i += $ChunkSize) {
     }
 
     $filter = "Category=$category&(" + (($chunk | ForEach-Object { "FullyQualifiedName~$_." }) -join '|') + ')'
+    if ($Tests.Count -gt 0) { $filter += '&(' + (($Tests | ForEach-Object { "FullyQualifiedName~$_" }) -join '|') + ')' }
     $started = Get-Date
     Write-Host "::group::$label ($($chunk.Count)): $($chunk -join ', ')"
     & timeout --kill-after=60s "$($ChunkCapMinutes)m" `
@@ -114,7 +117,7 @@ for ($i = 0; $i -lt $classes.Count; $i += $ChunkSize) {
             $counters = ([xml](Get-Content -Raw $trx)).TestRun.ResultSummary.Counters
             if ($counters) { $total = [int]$counters.total }
         }
-        if ($total -eq 0) {
+        if ($total -eq 0 -and $Tests.Count -eq 0) {
             Write-Host "::error::$label matched no paper-fidelity test (filter: $filter)"
             $exit = 3
         }
