@@ -61,6 +61,16 @@ internal sealed partial class ForecasterTimeSeriesView<T> : TimeSeriesModelBase<
             throw new ArgumentException(
                 $"{nameof(options.LagOrder)} and {nameof(options.LossFunction)} do not apply here: " +
                 "the network sets its own input length and loss.", nameof(options));
+        if (options.IncludeTrend != defaults.IncludeTrend)
+            throw new ArgumentException(
+                $"{nameof(options.IncludeTrend)} does not apply here; set {nameof(options.Trend)} to None to leave the trend in the series.",
+                nameof(options));
+        if (options.NumFeatures != defaults.NumFeatures || options.AutocorrelationCorrection != defaults.AutocorrelationCorrection
+            || options.ModelType != defaults.ModelType || options.DecompositionMethod is not null || options.UseIntercept != defaults.UseIntercept)
+            throw new ArgumentException(
+                $"{nameof(options.NumFeatures)}, {nameof(options.AutocorrelationCorrection)}, {nameof(options.ModelType)}, " +
+                $"{nameof(options.DecompositionMethod)} and {nameof(options.UseIntercept)} are settings of statistical models and have " +
+                "no effect on a neural forecaster.", nameof(options));
         if (network.ReadsRawValues && options.Trend is not (AiDotNet.Enums.AutoRegressiveTrend.Auto or AiDotNet.Enums.AutoRegressiveTrend.None))
             throw new ArgumentException(
                 $"{network.GetType().Name} reads the raw series, so {nameof(options.Trend)} = {options.Trend} would have no " +

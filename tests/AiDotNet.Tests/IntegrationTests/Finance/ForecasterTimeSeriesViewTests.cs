@@ -477,7 +477,17 @@ public class ForecasterTimeSeriesViewTests
                 inputHeight: Lookback, inputWidth: 2, outputSize: Horizon * 2),
             Settings(), Optimizer(1));
         Assert.Throws<NotSupportedException>(() => two.AsTimeSeriesModel());
-        Assert.Throws<ArgumentException>(() => Network().AsTimeSeriesModel(new TimeSeriesRegressionOptions<double> { LagOrder = 4 }));
+        foreach (var options in new[]
+        {
+            new TimeSeriesRegressionOptions<double> { LagOrder = 4 },
+            new TimeSeriesRegressionOptions<double> { LossFunction = new MeanAbsoluteErrorLoss<double>() },
+            new TimeSeriesRegressionOptions<double> { IncludeTrend = false },
+            new TimeSeriesRegressionOptions<double> { NumFeatures = 2 },
+            new TimeSeriesRegressionOptions<double> { AutocorrelationCorrection = false },
+            new TimeSeriesRegressionOptions<double> { ModelType = TimeSeriesModelType.SARIMA },
+            new TimeSeriesRegressionOptions<double> { UseIntercept = false },
+        })
+            Assert.Throws<ArgumentException>(() => Network().AsTimeSeriesModel(options));
         var (times, series) = Data();
         Assert.Throws<ArgumentException>(() => Network().AsTimeSeriesModel()
             .Train(times.GetSubMatrix(0, 0, 5, 1), series.GetSubVector(0, 5)));
