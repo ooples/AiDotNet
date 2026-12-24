@@ -97,7 +97,8 @@ public class ProbabilisticAnomalyDetectionTests
     [Fact(Timeout = 120000)]
     public async Task GMM_OutlierGetsHighestScore()
     {
-        var detector = new GMMDetector<double>(nComponents: 2);
+        // One component: with two, one of them fits the single outlier and scores it lowest (-8.576), in PyOD as here
+        var detector = new GMMDetector<double>();
         var data = CreateTestData();
         detector.Fit(data);
         var scores = detector.ScoreAnomalies(data);
@@ -108,7 +109,8 @@ public class ProbabilisticAnomalyDetectionTests
     [Fact(Timeout = 120000)]
     public async Task GMM_PredictClassifiesOutlierAsAnomaly()
     {
-        var detector = new GMMDetector<double>(nComponents: 2);
+        // One component: with two, one of them fits the single outlier and scores it lowest (-8.576), in PyOD as here
+        var detector = new GMMDetector<double>();
         var data = CreateTestData();
         detector.Fit(data);
         var predictions = detector.Predict(data);
@@ -190,6 +192,23 @@ public class ProbabilisticAnomalyDetectionTests
     #endregion
 
     #region ECOD / COPOD Reference Value Tests
+
+    [Theory(Timeout = 120000)]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task EmpiricalTails_FiniteExtremeQueriesKeepTheirTailProbabilities(bool copula)
+    {
+        await Task.Yield();
+        AnomalyDetectorBase<double> detector = copula ? new COPODDetector<double>() : new ECODDetector<double>();
+        detector.Fit(new Matrix<double>(new[,] { { -1.0 }, { 0.0 }, { 1.0 } }));
+        var scores = detector.ScoreAnomalies(new Matrix<double>(new[,] { { -1e110 }, { 1e110 } }));
+        Assert.Equal(Math.Log(5), scores[0], 12);
+        Assert.Equal(Math.Log(5), scores[1], 12);
+
+        // The mean itself would overflow without scaling before summing the fitted sample.
+        detector.Fit(new Matrix<double>(new[,] { { -double.MaxValue }, { -double.MaxValue }, { double.MaxValue } }));
+        Assert.All(detector.TrainingScores!.ToArray(), score => Assert.True(!double.IsNaN(score) && !double.IsInfinity(score)));
+    }
 
     // Data 1, 2, 3, 4, 10 (n = 5). F_left = #{v <= x} / 5 = .2, .4, .6, .8, 1 and F_right = #{v >= x} / 5
     // = 1, .8, .6, .4, .2, so U_left = ln 5, ln 2.5, ln(5/3), ln 1.25, 0 and U_right = 0, ln 1.25, ln(5/3),

@@ -43,6 +43,37 @@ namespace AiDotNet.AnomalyDetection.Statistical;
 [ResearchPaper("Analysis of Extreme Values", "https://doi.org/10.1214/aoms/1177729747", Year = 1950, Authors = "Wilfrid J. Dixon")]
 public partial class DixonQTestDetector<T> : AnomalyDetectorBase<T>
 {
+    // Version 1: a file of version 0 can come from a release that labelled rows by the cut-off of the test, not by the
+    // threshold it saved.
+    private protected override int ScoringVersion => 1;
+
+    /// <inheritdoc/>
+    private protected override bool CanLoad(int savedVersion) => true;
+
+    /// <inheritdoc/>
+    /// <remarks>The file does not contain <see cref="Alpha"/>: the setting of this detector applies.</remarks>
+    private protected override void AdoptOldFile(int savedVersion)
+    {
+        if (LoadedFromRelease) _threshold = NumOps.FromDouble(ReleasedCriticalValue(_nSamples, _alpha));
+    }
+
+    // The critical value up to 0.237.1. Its table is the one for a two-sided level of 0.10, and it was used for 0.05.
+    private static double ReleasedCriticalValue(int n, double alpha)
+    {
+        double[] table =
+        {
+            0.941, 0.765, 0.642, 0.560, 0.507, 0.468, 0.437, 0.412, 0.392, 0.376, 0.361, 0.349, 0.338, 0.329, 0.320, 0.313, 0.306,
+            0.300, 0.295, 0.290, 0.285, 0.281, 0.277,
+        };
+        double value = n > 25 ? 0.27 + 1.0 / n : table[n - 3];
+        return alpha == 0.05 ? value : Math.Min(1.0, value * (Math.Log(0.05) / Math.Log(alpha)));
+    }
+
+    private protected override bool HasOwnThreshold => true;
+
+    // The two-sided critical value of Dixon's Q for the fitted sample size.
+    private protected override double OwnThreshold => GetQCritical(_nSamples);
+
     private readonly double _alpha;
     [Buffer]
     private Vector<T>? _minValues;
@@ -55,6 +86,7 @@ public partial class DixonQTestDetector<T> : AnomalyDetectorBase<T>
     [Buffer]
     private Vector<T>? _secondMax;
     private int _nFeatures;
+    private int _nSamples;
 
     /// <summary>
     /// Gets the significance level (alpha) for the test.
@@ -68,15 +100,15 @@ public partial class DixonQTestDetector<T> : AnomalyDetectorBase<T>
     /// The significance level for the test. Default is 0.05 (5%).
     /// </param>
     /// <param name="contamination">
-    /// The expected proportion of anomalies in the data. Default is 0.1 (10%).
+    /// The share of training rows to flag. Null (the default) flags by the critical value at <paramref name="alpha"/> instead.
     /// </param>
     /// <param name="randomSeed">
     /// Random seed for reproducibility. Default is 42.
     /// </param>
-    public DixonQTestDetector(double alpha = 0.05, double contamination = 0.1, int randomSeed = 42)
+    public DixonQTestDetector(double alpha = 0.05, double? contamination = null, int randomSeed = 42)
         : base(contamination, randomSeed)
     {
-        if (alpha <= 0 || alpha >= 1)
+        if (!(alpha > 0 && alpha < 1))
         {
             throw new ArgumentOutOfRangeException(nameof(alpha),
                 "Alpha must be between 0 and 1. Recommended value is 0.05.");
@@ -98,6 +130,7 @@ public partial class DixonQTestDetector<T> : AnomalyDetectorBase<T>
         }
 
         _nFeatures = X.Columns;
+        _nSamples = X.Rows;
 
         // Smallest, second smallest, second largest and largest value of each feature
         var engine = Engine;
@@ -147,56 +180,23 @@ public partial class DixonQTestDetector<T> : AnomalyDetectorBase<T>
     }
 
     /// <summary>
-    /// Gets the critical Q value for Dixon's test based on sample size and alpha level.
-    /// It is reported for reference only (compare ScoreAnomalies with it for the fixed-alpha test):
-    /// <see cref="AnomalyDetectorBase{T}.Predict"/> flags the scores above <see cref="AnomalyDetectorBase{T}.Threshold"/>,
-    /// which Fit sets from the contamination.
+    /// Gets the two-sided critical value of Dixon's Q = gap / range for a normal sample.
     /// </summary>
-    /// <param name="n">Sample size.</param>
-    /// <returns>Critical Q value.</returns>
+    /// <param name="n">The sample size, at least 3.</param>
+    /// <returns>The Q that a clean sample exceeds, at either end, with probability <see cref="Alpha"/>.</returns>
+    /// <remarks>
+    /// Numerically integrates the probability that either end exceeds the cutoff, counting simultaneous
+    /// exceedances once. At 5% the cutoffs round to 0.710 for n = 5 and 0.466 for n = 10.
+    /// Accuracy can decrease for extreme significance levels as normal probabilities round to zero or one.
+    /// </remarks>
+    /// <exception cref="ArgumentOutOfRangeException">Thrown when n is below 3.</exception>
     public double GetQCritical(int n)
     {
-        // For n > 25, use approximation (must check before dictionary lookup)
-        if (n > 25)
+        if (n < 3)
         {
-            double approxValue = 0.27 + 1.0 / n;
-            if (_alpha != 0.05)
-            {
-                // Adjust for different alpha
-                double adjustmentFactor = Math.Log(0.05) / Math.Log(_alpha);
-                return Math.Min(1.0, approxValue * adjustmentFactor);
-            }
-            return approxValue;
+            throw new ArgumentOutOfRangeException(nameof(n), "Dixon's Q test needs at least 3 samples.");
         }
 
-        // Critical values for Dixon's Q test at alpha = 0.05
-        // Source: Dixon (1950)
-        var criticalValues = new Dictionary<int, double>
-        {
-            { 3, 0.941 }, { 4, 0.765 }, { 5, 0.642 }, { 6, 0.560 }, { 7, 0.507 },
-            { 8, 0.468 }, { 9, 0.437 }, { 10, 0.412 }, { 11, 0.392 }, { 12, 0.376 },
-            { 13, 0.361 }, { 14, 0.349 }, { 15, 0.338 }, { 16, 0.329 }, { 17, 0.320 },
-            { 18, 0.313 }, { 19, 0.306 }, { 20, 0.300 }, { 21, 0.295 }, { 22, 0.290 },
-            { 23, 0.285 }, { 24, 0.281 }, { 25, 0.277 }
-        };
-
-        if (_alpha != 0.05)
-        {
-            // Adjust critical value for different alpha
-            // This is an approximation
-            double adjustmentFactor = Math.Log(0.05) / Math.Log(_alpha);
-            if (criticalValues.TryGetValue(n, out double baseValue))
-            {
-                return Math.Min(1.0, baseValue * adjustmentFactor);
-            }
-        }
-
-        if (criticalValues.TryGetValue(n, out double value))
-        {
-            return value;
-        }
-
-        // Fallback for n < 3 (shouldn't happen due to validation)
-        return 1.0;
+        return DixonQDistribution.TwoSidedCriticalValue(n, _alpha);
     }
 }

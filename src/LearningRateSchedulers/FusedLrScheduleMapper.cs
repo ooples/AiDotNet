@@ -81,6 +81,8 @@ internal static class FusedLrScheduleMapper
             case MultiStepLRScheduler multi when Is<MultiStepLRScheduler>(multi):
                 return LrSchedule.MultiStep(multi.BaseLearningRate, multi.Milestones.ToArray(), multi.Gamma, multi.MinLearningRate);
             case TriStageScheduler tri when Is<TriStageScheduler>(tri):
+                // The built-in tensor schedule shares one floor across warmup and decay.
+                if (tri.HasSeparateScales) return new FormulaLrSchedule(tri, tri.CurrentLearningRate);
                 return LrSchedule.TriStage(tri.BaseLearningRate, tri.WarmupSteps, tri.HoldSteps, tri.TotalSteps, tri.MinLearningRate, tri.DecayPower);
             case NoamHoldAnnealingScheduler hold:   // sealed
                 return LrSchedule.NoamHoldAnnealing(hold.PeakLearningRate, hold.WarmupSteps, hold.HoldSteps, hold.DecayRate);

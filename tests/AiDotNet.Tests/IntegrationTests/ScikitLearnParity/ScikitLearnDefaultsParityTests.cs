@@ -1,6 +1,7 @@
 using System.Globalization;
 using AiDotNet.Classification.Ensemble;
 using AiDotNet.Classification.SVM;
+using AiDotNet.Models.Options;
 using AiDotNet.Regression;
 using Xunit;
 using Xunit.Abstractions;
@@ -67,7 +68,7 @@ public class ScikitLearnDefaultsParityTests
     {
         await Task.Yield();
         var data = ReferenceDataset.Load("iris.csv");
-        var model = new SupportVectorClassifier<double>();
+        var model = new SupportVectorClassifier<double>(new SVMOptions<double> { Probability = true, Seed = 1 });
         model.Train(data.TrainX, data.TrainY);
 
         var probabilities = model.PredictProbabilities(data.TestX);

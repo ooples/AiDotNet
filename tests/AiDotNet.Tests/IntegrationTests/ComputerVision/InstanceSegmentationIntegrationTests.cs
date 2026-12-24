@@ -213,7 +213,7 @@ public class InstanceSegmentationIntegrationTests
         int[] anchorSizes = { 32, 64, 128, 256, 512 };
         Assert.Equal(imageSize / 4, fpnFeatures[0].Shape[2]);
         Assert.Equal(strides.Length, levelAnchorCounts.Length);
-        Assert.Equal(anchors.Count, levelAnchorCounts.Sum());
+        Assert.Equal(anchors.Length / 4, levelAnchorCounts.Sum());
 
         int start = 0;
         for (int level = 0; level < strides.Length; level++)
@@ -224,39 +224,35 @@ public class InstanceSegmentationIntegrationTests
 
             for (int i = start; i < start + levelAnchorCounts[level]; i++)
             {
-                var a = anchors[i];
-                double cx = (a.X1 + a.X2) / 2 / stride - 0.5;
-                double cy = (a.Y1 + a.Y2) / 2 / stride - 0.5;
+                // torchvision centres the anchors on whole multiples of the stride and rounds their corners.
+                double x1 = anchors[4 * i], y1 = anchors[(4 * i) + 1], x2 = anchors[(4 * i) + 2], y2 = anchors[(4 * i) + 3];
+                double cx = (x1 + x2) / 2 / stride;
+                double cy = (y1 + y2) / 2 / stride;
                 Assert.InRange(cx, 0, cells - 1);
                 Assert.InRange(cy, 0, cells - 1);
                 Assert.Equal(Math.Round(cx), cx, 9);
                 Assert.Equal(Math.Round(cy), cy, 9);
-                Assert.Equal(anchorSizes[level], Math.Sqrt((a.X2 - a.X1) * (a.Y2 - a.Y1)), 6);
+                Assert.InRange(Math.Sqrt((x2 - x1) * (y2 - y1)), anchorSizes[level] - 1.0, anchorSizes[level] + 1.0);
             }
 
             start += levelAnchorCounts[level];
         }
 
-        Assert.Equal(4, proposals.Shape[1]);
-        Assert.True(proposals.Shape[0] > 0, "The RPN produced no proposals, so the bounds checks below would be vacuous.");
-        Assert.True(proposals.Shape[0] <= 1000, $"{proposals.Shape[0]} proposals exceed the requested 1000.");
-        for (int p = 0; p < proposals.Shape[0]; p++)
+        int count = proposals.Length / 4;
+        Assert.True(count > 1, "Need more than one proposal to exercise the bounds and the cap.");
+        Assert.True(count <= 1000, $"{count} proposals exceed the requested 1000.");
+        for (int p = 0; p < count; p++)
         {
-            Assert.InRange(proposals[p, 0], 0, proposals[p, 2]);
-            Assert.InRange(proposals[p, 1], 0, proposals[p, 3]);
-            Assert.InRange(proposals[p, 2], proposals[p, 0], imageSize);
-            Assert.InRange(proposals[p, 3], proposals[p, 1], imageSize);
+            Assert.InRange(proposals[4 * p], 0, proposals[(4 * p) + 2]);
+            Assert.InRange(proposals[(4 * p) + 1], 0, proposals[(4 * p) + 3]);
+            Assert.InRange(proposals[(4 * p) + 2], proposals[4 * p], imageSize);
+            Assert.InRange(proposals[(4 * p) + 3], proposals[(4 * p) + 1], imageSize);
         }
 
-        // The cap keeps the highest-scoring proposals: with a cap below the uncapped count, the result
-        // is exactly the first rows of the uncapped ranking.
-        int cap = Math.Max(1, proposals.Shape[0] / 2);
-        Assert.True(cap < proposals.Shape[0], "Need more than one proposal to exercise the cap.");
+        // The cap keeps the highest-scoring proposals: the first rows of the uncapped ranking.
+        int cap = count / 2;
         var (_, capped, _, _) = model.ProposeRegions(Rand(1, 3, imageSize, imageSize), cap);
-        Assert.Equal(new[] { cap, 4 }, capped.Shape.ToArray());
-        for (int p = 0; p < cap; p++)
-            for (int k = 0; k < 4; k++)
-                Assert.Equal(proposals[p, k], capped[p, k]);
+        Assert.Equal(proposals.Take(4 * cap), capped);
     }
 
     [Fact(Timeout = 120000)]

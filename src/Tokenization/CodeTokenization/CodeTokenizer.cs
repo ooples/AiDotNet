@@ -39,6 +39,11 @@ namespace AiDotNet.Tokenization.CodeTokenization
             _keywords = GetLanguageKeywords(language);
         }
 
+        // What a saved model records to build the same tokenizer.
+        internal ITokenizer BaseTokenizer => _baseTokenizer;
+        internal ProgrammingLanguage Language => _language;
+        internal bool SplitIdentifiers => _splitIdentifiers;
+
         /// <summary>
         /// Gets keywords for a programming language.
         /// </summary>

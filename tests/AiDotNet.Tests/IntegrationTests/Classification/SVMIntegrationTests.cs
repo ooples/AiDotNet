@@ -193,6 +193,7 @@ public class SVMIntegrationTests
         {
             Kernel = KernelType.Linear,
             C = 1.0,
+            Probability = true,
             Seed = 42
         };
         var svc = new SupportVectorClassifier<double>(options);
@@ -323,7 +324,7 @@ public class SVMIntegrationTests
             }
         }
 
-        var options = new SVMOptions<double>
+        var options = new LinearSupportVectorClassifierOptions<double>
         {
             C = 1.0,
             MaxIterations = 500,
@@ -359,7 +360,7 @@ public class SVMIntegrationTests
         x[4, 0] = 1; x[4, 1] = 0; y[4] = 1;
         x[5, 0] = 0.5; x[5, 1] = 0; y[5] = 1;
 
-        var options = new SVMOptions<double>
+        var options = new LinearSupportVectorClassifierOptions<double>
         {
             C = 1.0,
             MaxIterations = 500,
@@ -392,45 +393,6 @@ public class SVMIntegrationTests
     }
 
     [Fact(Timeout = 120000)]
-    public async Task LinearSVC_PredictProbabilities_SigmoidTransform()
-    {
-        // Arrange
-        var x = new Matrix<double>(6, 2);
-        var y = new Vector<double>(6);
-
-        x[0, 0] = -2; x[0, 1] = 0; y[0] = 0;
-        x[1, 0] = -1; x[1, 1] = 0; y[1] = 0;
-        x[2, 0] = -0.5; x[2, 1] = 0; y[2] = 0;
-        x[3, 0] = 2; x[3, 1] = 0; y[3] = 1;
-        x[4, 0] = 1; x[4, 1] = 0; y[4] = 1;
-        x[5, 0] = 0.5; x[5, 1] = 0; y[5] = 1;
-
-        var options = new SVMOptions<double>
-        {
-            C = 1.0,
-            MaxIterations = 500,
-            Seed = 42
-        };
-        var linearSvc = new LinearSupportVectorClassifier<double>(options);
-        linearSvc.Train(x, y);
-
-        // Act
-        var probs = linearSvc.PredictProbabilities(x);
-
-        // Assert: Probabilities should be valid
-        for (int i = 0; i < 6; i++)
-        {
-            double sum = probs[i, 0] + probs[i, 1];
-            Assert.True(Math.Abs(sum - 1.0) < Tolerance,
-                $"Probabilities at row {i} should sum to 1, got {sum}");
-            Assert.True(probs[i, 0] >= 0 && probs[i, 0] <= 1,
-                $"P(class 0) should be in [0,1], got {probs[i, 0]}");
-            Assert.True(probs[i, 1] >= 0 && probs[i, 1] <= 1,
-                $"P(class 1) should be in [0,1], got {probs[i, 1]}");
-        }
-    }
-
-    [Fact(Timeout = 120000)]
     public async Task LinearSVC_HigherC_MoreAggressive()
     {
         // Arrange
@@ -443,8 +405,8 @@ public class SVMIntegrationTests
             x[5 + i, 0] = 0.5 + 0.1 * i; x[5 + i, 1] = 0; y[5 + i] = 1;
         }
 
-        var optionsLow = new SVMOptions<double> { C = 0.01, MaxIterations = 300, Seed = 42 };
-        var optionsHigh = new SVMOptions<double> { C = 100.0, MaxIterations = 300, Seed = 42 };
+        var optionsLow = new LinearSupportVectorClassifierOptions<double> { C = 0.01, MaxIterations = 300, Seed = 42 };
+        var optionsHigh = new LinearSupportVectorClassifierOptions<double> { C = 100.0, MaxIterations = 300, Seed = 42 };
 
         var svcLow = new LinearSupportVectorClassifier<double>(optionsLow);
         var svcHigh = new LinearSupportVectorClassifier<double>(optionsHigh);
@@ -622,7 +584,7 @@ public class SVMIntegrationTests
         x[4, 0] = 1; x[4, 1] = 0; y[4] = 1;
         x[5, 0] = 0.5; x[5, 1] = 0; y[5] = 1;
 
-        var options = new SVMOptions<double>
+        var options = new LinearSupportVectorClassifierOptions<double>
         {
             C = 1.0,
             MaxIterations = 300,
@@ -750,7 +712,7 @@ public class SVMIntegrationTests
         x[4, 0] = 2e-5; x[4, 1] = 0; y[4] = 1;
         x[5, 0] = 3e-5; x[5, 1] = 0; y[5] = 1;
 
-        var options = new SVMOptions<double>
+        var options = new LinearSupportVectorClassifierOptions<double>
         {
             C = 1.0,
             MaxIterations = 500,
@@ -792,7 +754,7 @@ public class SVMIntegrationTests
             MaxIterations = 500,
             Seed = 42
         };
-        var nuSvc = new NuSupportVectorClassifier<double>(options, null, nu: 0.5);
+        var nuSvc = new NuSupportVectorClassifier<double>(options, nu: 0.5);
 
         // Act
         nuSvc.Train(x, y);
@@ -812,9 +774,9 @@ public class SVMIntegrationTests
     public async Task NuSVC_NuParameterValidation_ThrowsOnInvalidNu()
     {
         // Arrange & Act & Assert: Nu must be in (0, 1]
-        Assert.Throws<ArgumentException>(() => new NuSupportVectorClassifier<double>(null, null, nu: 0.0));
-        Assert.Throws<ArgumentException>(() => new NuSupportVectorClassifier<double>(null, null, nu: -0.5));
-        Assert.Throws<ArgumentException>(() => new NuSupportVectorClassifier<double>(null, null, nu: 1.5));
+        Assert.Throws<ArgumentException>(() => new NuSupportVectorClassifier<double>(null, nu: 0.0));
+        Assert.Throws<ArgumentException>(() => new NuSupportVectorClassifier<double>(null, nu: -0.5));
+        Assert.Throws<ArgumentException>(() => new NuSupportVectorClassifier<double>(null, nu: 1.5));
     }
 
     [Fact(Timeout = 120000)]
@@ -831,13 +793,13 @@ public class SVMIntegrationTests
         }
 
         // Act & Assert: nu = 1.0 is valid (edge case)
-        var nuSvc1 = new NuSupportVectorClassifier<double>(null, null, nu: 1.0);
+        var nuSvc1 = new NuSupportVectorClassifier<double>(null, nu: 1.0);
         nuSvc1.Train(x, y);
         var pred1 = nuSvc1.Predict(x);
         Assert.Equal(10, pred1.Length);
 
         // nu = 0.01 is valid (edge case)
-        var nuSvc2 = new NuSupportVectorClassifier<double>(null, null, nu: 0.01);
+        var nuSvc2 = new NuSupportVectorClassifier<double>(null, nu: 0.01);
         nuSvc2.Train(x, y);
         var pred2 = nuSvc2.Predict(x);
         Assert.Equal(10, pred2.Length);
@@ -859,8 +821,8 @@ public class SVMIntegrationTests
         var optionsLowNu = new SVMOptions<double> { Kernel = KernelType.Linear, MaxIterations = 300, Seed = 42 };
         var optionsHighNu = new SVMOptions<double> { Kernel = KernelType.Linear, MaxIterations = 300, Seed = 42 };
 
-        var svcLowNu = new NuSupportVectorClassifier<double>(optionsLowNu, null, nu: 0.1);
-        var svcHighNu = new NuSupportVectorClassifier<double>(optionsHighNu, null, nu: 0.9);
+        var svcLowNu = new NuSupportVectorClassifier<double>(optionsLowNu, nu: 0.1);
+        var svcHighNu = new NuSupportVectorClassifier<double>(optionsHighNu, nu: 0.9);
 
         // Act
         svcLowNu.Train(x, y);
@@ -893,7 +855,7 @@ public class SVMIntegrationTests
             MaxIterations = 300,
             Seed = 42
         };
-        var nuSvc = new NuSupportVectorClassifier<double>(options, null, nu: 0.5);
+        var nuSvc = new NuSupportVectorClassifier<double>(options, nu: 0.5);
         nuSvc.Train(x, y);
 
         // Act
@@ -927,9 +889,10 @@ public class SVMIntegrationTests
         {
             Kernel = KernelType.Linear,
             MaxIterations = 300,
+            Probability = true,
             Seed = 42
         };
-        var nuSvc = new NuSupportVectorClassifier<double>(options, null, nu: 0.5);
+        var nuSvc = new NuSupportVectorClassifier<double>(options, nu: 0.5);
         nuSvc.Train(x, y);
 
         // Act
@@ -968,7 +931,7 @@ public class SVMIntegrationTests
             MaxIterations = 500,
             Seed = 42
         };
-        var nuSvc = new NuSupportVectorClassifier<double>(options, null, nu: 0.5);
+        var nuSvc = new NuSupportVectorClassifier<double>(options, nu: 0.5);
 
         // Act
         nuSvc.Train(x, y);
@@ -1006,7 +969,7 @@ public class SVMIntegrationTests
             MaxIterations = 300,
             Seed = 42
         };
-        var nuSvc = new NuSupportVectorClassifier<double>(options, null, nu: 0.5);
+        var nuSvc = new NuSupportVectorClassifier<double>(options, nu: 0.5);
         nuSvc.Train(x, y);
 
         // Act
@@ -1067,7 +1030,7 @@ public class SVMIntegrationTests
             MaxIterations = 200,
             Seed = 42
         };
-        var nuSvc = new NuSupportVectorClassifier<double>(options, null, nu: 0.3);
+        var nuSvc = new NuSupportVectorClassifier<double>(options, nu: 0.3);
         nuSvc.Train(x, y);
 
         // Act
@@ -1100,7 +1063,7 @@ public class SVMIntegrationTests
             MaxIterations = 500,
             Seed = 42
         };
-        var nuSvc = new NuSupportVectorClassifier<double>(options, null, nu: 0.5);
+        var nuSvc = new NuSupportVectorClassifier<double>(options, nu: 0.5);
 
         // Act
         nuSvc.Train(x, y);
@@ -1138,7 +1101,7 @@ public class SVMIntegrationTests
             MaxIterations = 300,
             Seed = 42
         };
-        var nuSvc = new NuSupportVectorClassifier<double>(options, null, nu: 0.5);
+        var nuSvc = new NuSupportVectorClassifier<double>(options, nu: 0.5);
 
         // Act
         nuSvc.Train(x, y);
@@ -1167,7 +1130,7 @@ public class SVMIntegrationTests
         x[2, 0] = 1; x[2, 1] = 0; y[2] = 1;
         x[3, 0] = 2; x[3, 1] = 0; y[3] = 1;
 
-        var options = new SVMOptions<double> { C = 1.0, Seed = 42 };
+        var options = new LinearSupportVectorClassifierOptions<double> { C = 1.0, Seed = 42 };
         var svc = new LinearSupportVectorClassifier<double>(options);
         svc.Train(x, y);
 
@@ -1175,8 +1138,8 @@ public class SVMIntegrationTests
         var metadata = svc.GetModelMetadata();
 
         // Assert
-        Assert.True(metadata.AdditionalInfo.ContainsKey("Algorithm"));
-        Assert.Equal("SGD", metadata.AdditionalInfo["Algorithm"]);
+        Assert.True(metadata.AdditionalInfo.ContainsKey("Loss"));
+        Assert.Equal("SquaredHinge", metadata.AdditionalInfo["Loss"]);
     }
 
     #endregion

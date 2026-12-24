@@ -152,20 +152,32 @@ public static class ModelLoader
     /// <exception cref="ArgumentNullException">Thrown when data is null.</exception>
     /// <exception cref="InvalidOperationException">
     /// Thrown when the data does not have an AIMF header, the model type cannot be resolved,
-    /// or the model is encrypted and no license key is provided.
+    /// the model is encrypted and no license key is provided, or the file also holds the scaling of an agent's
+    /// observations, which only <c>AiModelBuilder.LoadModel</c> applies.
     /// </exception>
     /// <exception cref="CryptographicException">
     /// Thrown when the license key is incorrect or the encrypted data has been tampered with.
     /// </exception>
     public static IModelSerializer LoadFromBytes<T>(byte[] data, string? licenseKey = null, byte[]? decryptionToken = null)
-        => LoadFromBytes<T>(data, licenseKey, decryptionToken, into: null);
+    {
+        var model = LoadWithPreprocessing<T>(data, licenseKey, decryptionToken, out string? observationPipeline);
+        // The model alone would act on raw observations and choose wrong actions without any sign of it.
+        if (observationPipeline is not null)
+            throw new InvalidOperationException(
+                "The file holds an agent together with the scaling of its observations, which this method cannot return. " +
+                "Load it with AiModelBuilder.LoadModel.");
+        return model;
+    }
 
     /// <summary>
-    /// <see cref="LoadFromBytes{T}(byte[], string, byte[])"/>, restoring into <paramref name="into"/> when that is a
-    /// model of the saved type.
+    /// <see cref="LoadFromBytes{T}(byte[], string, byte[])"/> that also returns the saved scaling of an agent's observations,
+    /// and restores into <paramref name="into"/> when that is a model of the saved type. An agent saved with its options is
+    /// built from those instead.
     /// </summary>
-    internal static IModelSerializer LoadFromBytes<T>(byte[] data, string? licenseKey, byte[]? decryptionToken, IModelSerializer? into)
+    internal static IModelSerializer LoadWithPreprocessing<T>(
+        byte[] data, string? licenseKey, byte[]? decryptionToken, out string? observationPipeline, IModelSerializer? into = null)
     {
+        observationPipeline = null;
         if (data is null)
         {
             throw new ArgumentNullException(nameof(data));
@@ -194,7 +206,8 @@ public static class ModelLoader
         var openGenericType = ModelTypeRegistry.Resolve(info.TypeName, info.AssemblyQualifiedName);
         if (openGenericType is null)
         {
-            throw new InvalidOperationException(
+            throw new InvalidOperationException(ModelTypeRegistry.ExplainRemoved(
+                string.IsNullOrWhiteSpace(info.AssemblyQualifiedName) ? info.TypeName : info.AssemblyQualifiedName) ??
                 $"Cannot resolve model type '{info.TypeName}'. " +
                 $"Assembly-qualified name: '{info.AssemblyQualifiedName}'. " +
                 (RemovedModels.Advice(info.TypeName)
@@ -241,8 +254,15 @@ public static class ModelLoader
 
         // Created only now: for an encrypted file the payload has been authenticated (the type name is part of
         // the AAD), so no model constructor runs for a header that was not written by the key holder.
+        var restored = info.IsEncrypted
+            ? ReinforcementLearning.Training.NormalizedAgentArtifact<T>.Unpack(openGenericType, ref payload, out observationPipeline)
+            : null;
         IModelSerializer model;
-        if (into is not null && IsSameModel(into.GetType(), openGenericType))
+        if (restored is not null)
+        {
+            model = restored;
+        }
+        else if (into is not null && IsSameModel(into.GetType(), openGenericType))
         {
             model = into;
         }
@@ -309,7 +329,8 @@ public static class ModelLoader
         SerializationFormat format,
         DynamicShapeInfo? dynamicShapeInfo,
         byte[]? decryptionToken,
-        ModelFileMetadata? metadata)
+        ModelFileMetadata? metadata,
+        Func<byte[], byte[]>? packModel = null)
     {
         if (model is null)
         {
@@ -346,6 +367,7 @@ public static class ModelLoader
         using (ModelPersistenceGuard.InternalOperation())
         {
             plaintext = model.Serialize();
+            if (packModel is not null) plaintext = packModel(plaintext);
         }
 
         // Build AAD from model metadata

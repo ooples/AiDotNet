@@ -27,7 +27,7 @@ public class Pr2010ReviewFollowUpTests
         var x = Column(Enumerable.Range(0, 10).Select(i => (double)i).ToArray());
         var y = Vector<double>.FromArray(new[] { 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0 });
         var model = new NuSupportVectorClassifier<double>(
-            new SVMOptions<double> { Kernel = KernelType.Linear, Seed = 42 }, null, nu: 0.5);
+            new SVMOptions<double> { Kernel = KernelType.Linear, Seed = 42 }, nu: 0.5);
 
         var exception = Assert.Throws<ArgumentException>(() => model.Train(x, y));
 
@@ -43,7 +43,6 @@ public class Pr2010ReviewFollowUpTests
         var y = Vector<double>.FromArray(new[] { 0.0, 0.0, 0.0, 1.0, 1.0, 1.0 });
         var model = new NuSupportVectorClassifier<double>(
             new SVMOptions<double> { Kernel = KernelType.Linear, MaxIterations = 1000, Seed = 42 },
-            null,
             nu: 0.5);
 
         model.Train(x, y);
