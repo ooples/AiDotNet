@@ -252,8 +252,8 @@ internal static class InpaintingImages<T>
         return weights;
     }
 
-    private static double[] Doubles(Tensor<T> tensor) => tensor.ToArray().Select(value => Ops.ToDouble(value)).ToArray();
+    private static double[] Doubles(Tensor<T> tensor) => ConversionsHelper.ToDoubles<T>(tensor.ToArray());
 
     private static Tensor<T> FromDoubles(double[] values, int[] shape) =>
-        new(shape, new Vector<T>(values.Select(value => Ops.FromDouble(value)).ToArray()));
+        new(ConversionsHelper.FromDoubles<T>(values), shape);
 }

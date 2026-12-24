@@ -718,7 +718,7 @@ public abstract partial class LatentDiffusionModelBase<T> : DiffusionModelBase<T
         Tensor<T> mask,
         string prompt,
         string? negativePrompt,
-        int numInferenceSteps,
+        int? numInferenceSteps,
         double? guidanceScale,
         int? seed)
     {
