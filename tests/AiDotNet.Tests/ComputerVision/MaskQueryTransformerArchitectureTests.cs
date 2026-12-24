@@ -1323,6 +1323,89 @@ public class MaskQueryTransformerArchitectureTests
         Assert.Equal(expected, optimizer.TapeStepGradientClipNorm, 12);
         Assert.Equal(expected, NeuralNetworkBase<double>.EffectiveGlobalGradNormClip(optimizer, model.MaxGradNormValue), 12);
     }
+
+    /// <summary>
+    /// ODISE's paper states no gradient clipping and its official code is not readable here (non-commercial licence),
+    /// so the library's 1.0 stays; the network and the default optimizer both clip at <c>MaxGradNorm</c>, so a user's
+    /// value (0 turns clipping off) reaches both, for the panoptic model and the shared semantic network.
+    /// </summary>
+    [Theory]
+    [InlineData(null, 1.0)]
+    [InlineData(0.25, 0.25)]
+    [InlineData(0.0, 0.0)]
+    public void ODISE_GradientClip_IsOneNormOnTheNetworkAndTheOptimizer(double? userNorm, double expected)
+    {
+        var panoptic = ODISEAndOMGLLaVAArchitectureTests.TinyPanopticODISE(3);
+        var semantic = ODISEAndOMGLLaVAArchitectureTests.TinyODISE(3);
+        if (userNorm is { } norm)
+        {
+            panoptic.MaxGradNorm = norm;
+            semantic.MaxGradNorm = norm;
+        }
+
+        var architecture = new NeuralNetworkArchitecture<double>(InputType.ThreeDimensional, NeuralNetworkTaskType.MultiClassClassification,
+            inputHeight: 32, inputWidth: 32, inputDepth: 3, outputSize: 3);
+        using var odise = new ODISE<double>(architecture, new AiDotNet.Tests.Helpers.DeterministicTextEncoder<double>(16),
+            new AiDotNet.Tests.Helpers.DeterministicVisualEncoder<double>(16), options: panoptic);
+        using var segmentation = new ODISESegmentation<double>(architecture, options: semantic);
+        foreach (SegmentationModelBase<double> model in new SegmentationModelBase<double>[] { odise, segmentation })
+        {
+            var optimizer = model.TrainingOptimizer as AiDotNet.Optimizers.GradientBasedOptimizerBase<double, Tensor<double>, Tensor<double>>
+                ?? throw new InvalidOperationException("The model built no gradient-based optimizer.");
+            Assert.Equal(expected, model.MaxGradNormValue, 12);
+            Assert.Equal(expected, optimizer.TapeStepGradientClipNorm, 12);
+            Assert.Equal(expected, NeuralNetworkBase<double>.EffectiveGlobalGradNormClip(optimizer, model.MaxGradNormValue), 12);
+        }
+    }
+
+    [Fact]
+    public void ODISE_MemorizesBothRegionsOfOneTrainingImage()
+    {
+        const int size = 32, pixels = size * size;
+        var architecture = new NeuralNetworkArchitecture<double>(InputType.ThreeDimensional, NeuralNetworkTaskType.MultiClassClassification,
+            inputHeight: size, inputWidth: size, inputDepth: 3, outputSize: 2);
+        using var model = new ODISESegmentation<double>(architecture, options: ODISEAndOMGLLaVAArchitectureTests.TinyODISE(2));
+        var image = new Tensor<double>(Enumerable.Range(0, 3 * pixels).Select(i => 0.5 + 0.5 * Math.Sin(0.29 * i + 0.1)).ToArray(),
+            new[] { 1, 3, size, size });
+        var target = new Tensor<double>(new[] { 1, size, size });
+        for (int i = pixels / 2; i < pixels; i++) target[i] = 1.0;
+
+        // Exercise the same set-prediction objective as the full model. A uniform classifier cannot
+        // pass by learning only the majority class or reducing the training loss without fitting the mask.
+        double initialLoss = model.SetPredictionLoss(image, target).ToArray()[0];
+        for (int step = 0; step < 12; step++) model.Train(image, target);
+        Assert.True(model.SetPredictionLoss(image, target).ToArray()[0] < initialLoss);
+
+        var scores = model.Predict(image).ToArray();
+        Assert.Equal(2 * pixels, scores.Length);
+        int top = 0, bottom = 0;
+        for (int i = 0; i < pixels; i++)
+        {
+            if (i < pixels / 2 && scores[i] > scores[i + pixels]) top++;
+            if (i >= pixels / 2 && scores[i + pixels] > scores[i]) bottom++;
+        }
+        Assert.True(top >= 0.95 * (pixels / 2), $"Only {top} correct pixels in the top half.");
+        Assert.True(bottom >= 0.95 * (pixels / 2), $"Only {bottom} correct pixels in the bottom half.");
+    }
+
+
+    [Fact]
+    public void UniVS_PromptMemory_RejectsInvalidUpdatesAndCanShrink()
+    {
+        var first = new Tensor<double>(new[] { 1, 2 });
+        var second = new Tensor<double>(new[] { 1, 2 });
+        var latest = new Tensor<double>(new[] { 1, 2 });
+        var pool = new List<Tensor<double>> { first, second };
+        Assert.Throws<ArgumentNullException>(() => UniVS<double>.AppendToMemory(pool, null!, 1));
+        var error = Assert.Throws<ArgumentOutOfRangeException>(() => UniVS<double>.AppendToMemory(pool, latest, 0));
+        Assert.Equal(0, error.ActualValue);
+        Assert.Equal(2, pool.Count);
+        Assert.Same(first, pool[0]);
+        Assert.Same(second, pool[1]);
+
+        UniVS<double>.AppendToMemory(pool, latest, 1);
+        Assert.Same(latest, Assert.Single(pool));
+    }
 }
 
 public class SegmentationHeadOptionsTests

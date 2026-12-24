@@ -515,18 +515,39 @@ public partial class UniVS<T> : Common.VideoSegmentationBase<T>, AiDotNet.Interf
         AppendToMemory(pool, tokens, _options.PromptMemoryLength);
     }
 
-    /// <summary>
-    /// Appends a visual prompt to an object's memory pool and keeps only the <paramref name="length"/> most recent
-    /// prompts, as the official UniVS code does (<c>prompt_memory[:, -num_prev_frames_memory:]</c> with
-    /// <c>NUM_PREV_FRAMES_MEMORY = 5</c>); no earlier prompt is pinned.
-    /// </summary>
+    /// <summary>Adds a new prompt's tokens to an object's memory pool and keeps only the newest prompts.</summary>
+    /// <param name="pool">The object's pool, oldest prompt first. It is changed in place.</param>
+    /// <param name="tokens">The tokens of the new prompt.</param>
+    /// <param name="length">The largest number of prompts the pool may hold afterwards.</param>
+    /// <remarks>
+    /// Each target has its own pool. A mask predicted for a frame supplies the next visual prompt.
+    /// This implementation bounds memory on long videos by dropping the oldest prompts, including the first.
+    /// </remarks>
+    /// <exception cref="ArgumentNullException"><paramref name="pool"/> or <paramref name="tokens"/> is null.</exception>
+    /// <exception cref="ArgumentOutOfRangeException"><paramref name="length"/> is below 1.</exception>
     internal static void AppendToMemory(List<Tensor<T>> pool, Tensor<T> tokens, int length)
     {
-        if (pool is null) throw new ArgumentNullException(nameof(pool));
-        if (tokens is null) throw new ArgumentNullException(nameof(tokens));
-        if (length < 1) throw new ArgumentOutOfRangeException(nameof(length), "The prompt memory keeps at least one prompt.");
+        if (pool is null)
+        {
+            throw new ArgumentNullException(nameof(pool));
+        }
+
+        if (tokens is null)
+        {
+            throw new ArgumentNullException(nameof(tokens));
+        }
+
+        if (length < 1)
+        {
+            throw new ArgumentOutOfRangeException(nameof(length), length, "The memory must hold at least one prompt.");
+        }
+
         pool.Add(tokens);
-        if (pool.Count > length) pool.RemoveRange(0, pool.Count - length);
+        int excess = pool.Count - length;
+        if (excess > 0)
+        {
+            pool.RemoveRange(0, excess);
+        }
     }
 
     /// <summary>Feeds the masks <c>[O, H, W]</c> back to the prompt memory as visual prompts.</summary>
