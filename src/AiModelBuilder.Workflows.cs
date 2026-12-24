@@ -68,7 +68,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         var result = new AiModelResult<T, TInput, TOutput>();
         using (ModelPersistenceGuard.InternalOperation())
         {
-            result.Deserialize(modelData, _model);
+            result.DeserializeCore(modelData, hasFactoryModel: false, configuredModel: _model);
         }
         // After the model is deserialized: the loss-attribution report measures it.
         AttachDiagnostics(result, trained: false);
@@ -999,7 +999,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         };
     }
 
-    private static bool IsHigherBetter(MetricType metric)
+    internal static bool IsHigherBetter(MetricType metric)
     {
         return metric switch
         {
@@ -1029,6 +1029,16 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             MetricType.KLDivergence => false,
             MetricType.LevenshteinDistance => false,
             MetricType.BhattacharyyaDistance => false,
+            MetricType.EuclideanDistance => false,
+            MetricType.ManhattanDistance => false,
+            MetricType.HammingDistance => false,
+            MetricType.MahalanobisDistance => false,
+            MetricType.VariationOfInformation => false,
+            MetricType.DaviesBouldinIndex => false,
+            MetricType.ChamferDistance => false,
+            MetricType.EarthMoversDistance => false,
+            MetricType.LPIPS => false,
+            MetricType.AbsoluteRelativeError => false,
             _ => true
         };
     }
