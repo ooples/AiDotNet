@@ -1161,7 +1161,7 @@ public abstract partial class TtsModelBase<T> : NeuralNetworkBase<T>, IShapeCont
 }
 
 /// <summary>Options that remember that their model comes from a file of a release that trained on another mel spectrogram.</summary>
-internal interface IMelHistory : AiDotNet.Models.ISavedOptionsNote
+internal interface IMelHistory : AiDotNet.Models.IPendingOptionsMigration
 {
     /// <summary>Whether the loaded weights belong to the older mel spectrogram.</summary>
     bool TrainedOnOlderMel { get; }

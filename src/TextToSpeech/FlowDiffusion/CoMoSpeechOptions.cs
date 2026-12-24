@@ -23,7 +23,7 @@ public class CoMoSpeechOptions : EndToEndTtsOptions, IMelHistory, AiDotNet.Model
 
     bool IMelHistory.TrainedOnOlderMel => _trainedOnOlderMel;
 
-    string? AiDotNet.Models.ISavedOptionsNote.Note => _trainedOnOlderMel ? MelHistory.OlderNote : null;
+    string? AiDotNet.Models.IPendingOptionsMigration.PendingMigrationKey => _trainedOnOlderMel ? MelHistory.OlderNote : null;
 
     /// <summary>A file that does not name <see cref="MelMaxFrequency"/> was trained on the mel spectrogram of an older release.</summary>
     void AiDotNet.Models.ISavedOptionsUpgrade.UpgradeSaved(ICollection<string> savedNames)

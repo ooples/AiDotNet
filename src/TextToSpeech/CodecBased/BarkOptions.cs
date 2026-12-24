@@ -232,7 +232,8 @@ public class BarkOptions : CodecTtsOptions
     /// <summary>Fine transformer window stride.</summary>
     public int FineWindowStride { get; set; } = 512;
 
-    /// <summary>Maximum semantic tokens generated for one request.</summary>
+    /// <summary>Default limit on semantic tokens per request. Generating more than one token requires
+    /// room in the semantic block for the merged prompt, the inference marker and one preceding token.</summary>
     public int MaxSemanticNewTokens { get; set; } = 768;
 
     /// <summary>
@@ -346,7 +347,7 @@ public class BarkOptions : CodecTtsOptions
             throw new ArgumentException(
                 "CoarseSemanticContextLength + inference token + CoarseHistoryLength + CoarseSlidingWindowLength "
                 + "must fit Coarse.BlockSize.");
-        if (MaxSemanticNewTokens <= 0 || MaxTextLength <= 0 || Math.Max(MaxTextLength, SemanticHistoryLength) + 1 > Semantic.BlockSize)
+        if (MaxSemanticNewTokens <= 0 || MaxTextLength <= 0 || Math.Max(MaxTextLength, SemanticHistoryLength) >= Semantic.BlockSize)
             throw new ArgumentException(
                 "The semantic prompt (the longer of MaxTextLength and SemanticHistoryLength, and the inference marker) must fit Semantic.BlockSize.");
     }

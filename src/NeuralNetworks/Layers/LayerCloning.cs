@@ -85,6 +85,14 @@ public static class LayerCloning
 
         var clone = Reconstruct(source, constructionSeed);
 
+        // These reference initializers are configured after construction, before the
+        // first forward. Copy them even when no parameter tensors are being installed.
+        if (source is EmbeddingLayer<T> embedding && clone is EmbeddingLayer<T> newEmbedding)
+            newEmbedding.TableStart = embedding.TableStart;
+        if (source is LearnedPositionalEmbeddingLayer<T> positions && clone is LearnedPositionalEmbeddingLayer<T> newPositions)
+            newPositions.PositionTable.TableStart = positions.PositionTable.TableStart;
+        CopyRecurrentStarts(source, clone);
+
         // Post-construction configuration that changes the parameter layout must be on the clone before the
         // tensors are installed, or the clone is one weight short of the original.
         if (source is AiDotNet.NeuralNetworks.Attention.IAttentionSinkFreeGatedLayer gatedSource
@@ -97,9 +105,6 @@ public static class LayerCloning
         // and the construction values the block is rebuilt from do not carry that flag: copy it, or the clone could
         // attend to future positions while the source cannot.
         CopyHostedCausalMasks(source, clone);
-
-        // A layer that has not drawn its weights yet, and an architecture-only clone, draw them later: from the same start.
-        CopyStartingDistributions(source, clone);
 
         // A shared stream must restart from the same deterministic seed. The default derives a
         // different, reproducible stream so two independently-trained clones do not receive the
@@ -130,21 +135,24 @@ public static class LayerCloning
         return clone;
     }
 
-    private static void CopyStartingDistributions<T>(LayerBase<T> source, LayerBase<T> clone)
+    // Bidirectional layers configure both direction cells after construction. Pair registered
+    // children in the same order as CopyChildren before any lazy cell can initialize its weights.
+    private static void CopyRecurrentStarts<T>(LayerBase<T> source, LayerBase<T> clone)
     {
-        if (source is EmbeddingLayer<T> table && clone is EmbeddingLayer<T> tableClone) tableClone.TableStart = table.TableStart;
-        else if (source is LearnedPositionalEmbeddingLayer<T> positions && clone is LearnedPositionalEmbeddingLayer<T> positionsClone)
-            positionsClone.PositionTable.TableStart = positions.PositionTable.TableStart;
-        else if (source is LSTMLayer<T> lstm && clone is LSTMLayer<T> lstmClone) lstmClone.CellStart = lstm.CellStart;
-        else if (source is GRULayer<T> gru && clone is GRULayer<T> gruClone) gruClone.CellStart = gru.CellStart;
-        else if (source is MultiHeadAttentionLayer<T> attention && clone is MultiHeadAttentionLayer<T> attentionClone)
-            attentionClone.StartsAsFairseq = attention.StartsAsFairseq;
+        if (source is GRULayer<T> gru && clone is GRULayer<T> newGru)
+            newGru.CellStart = gru.CellStart;
+        if (source is LSTMLayer<T> lstm && clone is LSTMLayer<T> newLstm)
+            newLstm.CellStart = lstm.CellStart;
 
         var children = source.GetSubLayers();
-        var cloneChildren = clone.GetSubLayers();
-        if (children.Count != cloneChildren.Count) return;
+        if (children is null || children.Count == 0) return;
+        var copies = clone.GetSubLayers();
+        if (copies is null || children.Count != copies.Count) return;
         for (int i = 0; i < children.Count; i++)
-            if (children[i] is LayerBase<T> child && cloneChildren[i] is LayerBase<T> childClone) CopyStartingDistributions(child, childClone);
+        {
+            if (children[i] is LayerBase<T> child && copies[i] is LayerBase<T> copy)
+                CopyRecurrentStarts(child, copy);
+        }
     }
 
     private static void CopyHostedCausalMasks<T>(LayerBase<T> source, ILayer<T> clone)
@@ -171,6 +179,7 @@ public static class LayerCloning
         if (source is MultiHeadAttentionLayer<T> sourceAttention && clone is MultiHeadAttentionLayer<T> cloneAttention)
         {
             cloneAttention.UseCausalMask = sourceAttention.UseCausalMask;
+            cloneAttention.StartsAsFairseq = sourceAttention.StartsAsFairseq;
             sourceAttention.CopyPositionalEncodingTo(cloneAttention);
         }
     }

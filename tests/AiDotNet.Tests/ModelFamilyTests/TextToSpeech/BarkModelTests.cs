@@ -97,6 +97,40 @@ public sealed class BarkModelTests
             Assert.Equal(full[0, finalPosition, token], cached[token], precision: 4);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task SemanticGeneration_RequiresPreviousTokenSpaceOnlyForMultiTokenRequests(bool useCache)
+    {
+        await Task.Yield();
+        var options = BarkOptions.TinyForTests();
+        options.Semantic.BlockSize = 5; // Four merged positions and the inference marker.
+        options.UseKeyValueCache = useCache;
+        using var model = new BarkModel<float>(options, new TestCodec(options));
+
+        var error = Assert.Throws<ArgumentException>(() => model.GenerateSemanticTokens([1, 2]));
+        Assert.Equal("generationOptions", error.ParamName);
+        Assert.Single(model.GenerateSemanticTokens([1, 2], new BarkGenerationOptions
+        {
+            MaxSemanticTokens = 1,
+            AllowEarlyStop = false,
+            SemanticSampling = AiDotNet.NeuralNetworks.Generation.SamplingOptions.Greedy,
+        }));
+
+        // The history can be the longer side of the merged prompt. A request can also raise the default.
+        options.MaxTextLength = 2;
+        options.SemanticHistoryLength = 4;
+        options.MaxSemanticNewTokens = 1;
+        using var single = new BarkModel<float>(options, new TestCodec(options));
+        Assert.Single(single.GenerateSemanticTokens([1, 2], new BarkGenerationOptions
+        {
+            AllowEarlyStop = false,
+            SemanticSampling = AiDotNet.NeuralNetworks.Generation.SamplingOptions.Greedy,
+        }));
+        Assert.Throws<ArgumentException>(() => single.GenerateSemanticTokens([1, 2],
+            new BarkGenerationOptions { MaxSemanticTokens = 2 }));
+    }
+
     [Fact]
     public async Task SemanticGeneration_UsesBoundedSlidingCacheAndValidVocabulary()
     {

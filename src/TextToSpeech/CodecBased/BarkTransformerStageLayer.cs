@@ -432,7 +432,9 @@ internal partial class BarkTransformerStageLayer<T> : LayerBase<T>, IShapeContra
             source.Read(name + ".weight", new[] { width }), Bias(name + ".bias", width));
         void Fill(Tensor<T> target, double[] values)
         {
-            for (int index = 0; index < values.Length; index++) target[index] = NumOps.FromDouble(values[index]);
+            using var sourceValues = new Tensor<double>(values, target.Shape.ToArray());
+            using var converted = Engine.TensorCast<double, T>(sourceValues);
+            Engine.TensorCopy(converted, target);
             Engine.InvalidatePersistentTensor(target);
         }
         // The library's matrices are [in, out], PyTorch's [out, in].

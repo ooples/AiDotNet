@@ -27,9 +27,7 @@ public class PointCloudClassificationLossTests
         // Seeded: unseeded weights sometimes start with a confidently correct prediction (loss ~1e-11), after which
         // any step raises the loss, so the run-to-run outcome was random.
         var pn = new PointNet<double>(
-            new PointNetOptions { NumClasses = 3 },
-            lossFunction: null,
-            modelOptions: new AiDotNet.PointCloud.Options.PointNetOptions { Seed = 42 });
+            new PointNetOptions { NumClasses = 3, Seed = 42 });
         Assert.IsType<CrossEntropyWithLogitsLoss<double>>(pn.DefaultLossFunction);
 
         var cloud = Cloud();

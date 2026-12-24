@@ -177,15 +177,33 @@ public partial class ProDiff<T> : VarianceAdaptorTtsModelBase<T>, IAcousticModel
     /// <summary>
     /// Starts distillation from a separately trained teacher: this model is initialized with a copy of the teacher's
     /// parameters (§4.3) and the teacher's denoiser is frozen as the distillation target.
+    /// The teacher must use the same recipe, noise schedule and teacher time grid. The student's
+    /// number of sampling steps may differ.
     /// </summary>
     public void BeginDistillation(ProDiff<T> teacher)
     {
         Guard.NotNull(teacher);
         ThrowIfDisposed();
+        teacher.ThrowIfDisposed();
         if (teacher._denoiser is null || _denoiser is null)
             throw new NotSupportedException("Distillation needs the paper's denoiser on both models.");
+        if (_builtForRelease != FollowsRelease || teacher._builtForRelease != teacher.FollowsRelease)
+            throw new InvalidOperationException("The ProDiff recipe was changed after construction. Build the graph for the intended recipe first.");
+        ValidateTeacher(_options, teacher._options);
         SetParameters(teacher.GetParameters());
         BeginDistillation();
+    }
+
+    private static void ValidateTeacher(ProDiffOptions student, ProDiffOptions teacher)
+    {
+        if (student.Recipe != teacher.Recipe)
+            throw new ArgumentException("The ProDiff teacher and student must use the same recipe.", nameof(teacher));
+        if (student.TeacherDiffusionSteps != teacher.TeacherDiffusionSteps)
+            throw new ArgumentException("The ProDiff teacher and student must use the same TeacherDiffusionSteps.", nameof(teacher));
+        if (student.NoiseSchedule != teacher.NoiseSchedule || (student.NoiseSchedule == ProDiffNoiseSchedule.VpSde
+            ? student.MinBeta != teacher.MinBeta || student.MaxBeta != teacher.MaxBeta
+            : student.CosineScheduleOffset != teacher.CosineScheduleOffset))
+            throw new ArgumentException("The ProDiff teacher and student must use the same noise schedule and schedule parameters.", nameof(teacher));
     }
 
     private ProDiffDenoiser<T> CreateDenoiser()
@@ -217,6 +235,11 @@ public partial class ProDiff<T> : VarianceAdaptorTtsModelBase<T>, IAcousticModel
             return;
         }
 
+        InitializePaperLayers();
+    }
+
+    private void InitializePaperLayers()
+    {
         var o = _options;
         _builtForRelease = FollowsRelease;
         // The released encoder scales its looked-up symbols by √width; the paper does not mention it.
@@ -241,29 +264,68 @@ public partial class ProDiff<T> : VarianceAdaptorTtsModelBase<T>, IAcousticModel
         ComponentLayers.AddRange(_denoiser.Layers);
     }
 
-    [AiDotNet.Attributes.Scratch] private bool _loading;
     [AiDotNet.Attributes.Scratch] private bool _builtForRelease;
 
     /// <inheritdoc />
-    public override void Deserialize(Stream source)
+    private protected override (Action Prepare, Action<bool> Finish)? BeginCheckpointGraphRebuild()
     {
-        _loading = true;
-        try { base.Deserialize(source); }
-        finally { _loading = false; }
-    }
+        var restoreOptions = AiDotNet.Models.ModelStateRegistry<T>.CaptureOptionsRollback(_options);
+        if (!HasPaperLayers)
+            return (() => { }, accepted => { if (!accepted) restoreOptions(); });
 
-    /// <inheritdoc />
-    /// <remarks>A file's options are restored before its weights. If they name the other recipe, the network is built again,
-    /// since the two scale the looked-up symbols differently.</remarks>
-    protected override void EnsureParametersReady()
-    {
-        base.EnsureParametersReady();
-        if (!_loading || !HasPaperLayers || _builtForRelease == FollowsRelease) return;
-        foreach (var layer in Layers.Concat(ComponentLayers).OfType<IDisposable>().ToArray()) layer.Dispose();
-        ClearLayers();
-        ComponentLayers.Clear();
-        _optimizer?.Reset();
-        InitializeLayers();
+        // Both the main stack and the denoiser components restore in place. Even a file with
+        // the same recipe must write into its own graph until the last trailer is accepted.
+        var previous = Layers.ToArray();
+        var components = ComponentLayers.ToArray();
+        int split = EncoderLayerCount;
+        var denoiser = _denoiser;
+        var teacher = _teacher;
+        var phase = CurrentPhase;
+        bool released = _builtForRelease, training = IsTrainingMode;
+        HashSet<ILayer<T>>? staged = null;
+        return (Prepare, Finish);
+
+        void Prepare()
+        {
+            ValidateOptions(_options);
+            staged = new HashSet<ILayer<T>>(ReferenceEqualityComparer<ILayer<T>>.Instance);
+            ClearLayers();
+            ComponentLayers.Clear();
+            BuildFromConstructionSequence("ProDiff.Checkpoint", InitializePaperLayers);
+            // The base reader clears Layers before restoring the first layer. Retain even
+            // unvisited layers for disposal on a short read, and any that it replaces.
+            staged.UnionWith(Layers);
+            staged.UnionWith(ComponentLayers);
+        }
+
+        void Finish(bool accepted)
+        {
+            if (!accepted) restoreOptions();
+            if (staged is null) return;
+            if (accepted)
+            {
+                if (_builtForRelease != released) _optimizer?.Reset();
+                staged.UnionWith(previous);
+                staged.UnionWith(components);
+            }
+            else
+            {
+                staged.UnionWith(Layers);
+                staged.UnionWith(ComponentLayers);
+                ClearLayers();
+                ComponentLayers.Clear();
+                AddEncoderDecoderLayers(previous.Take(split), previous.Skip(split));
+                ComponentLayers.AddRange(components);
+                _denoiser = denoiser;
+                _teacher = teacher;
+                CurrentPhase = phase;
+                _builtForRelease = released;
+                SetTrainingMode(training);
+            }
+            staged.ExceptWith(Layers);
+            staged.ExceptWith(ComponentLayers);
+            foreach (var layer in staged.OfType<IDisposable>()) layer.Dispose();
+        }
     }
 
     private bool HasPaperLayers => _denoiser is not null;
@@ -301,8 +363,7 @@ public partial class ProDiff<T> : VarianceAdaptorTtsModelBase<T>, IAcousticModel
         {
             product *= 1.0 - Beta(i, count);
             if (!(product > 0.0 && product < 1.0))
-                throw new ArgumentException($"The noise schedule leaves {product} of the signal at step {i}; every noisy step needs a share between 0 and 1. "
-                    + $"Check {nameof(ProDiffOptions.MinBeta)} and {nameof(ProDiffOptions.MaxBeta)}.");
+                throw new ArgumentException("Noisy steps must have a cumulative alpha strictly between zero and one.");
             alphaBar[i - 1 + first] = product;
         }
         return alphaBar;
