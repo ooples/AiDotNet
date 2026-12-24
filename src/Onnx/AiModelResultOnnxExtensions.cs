@@ -32,6 +32,7 @@ public static class AiModelResultOnnxExtensions
         OnnxExportOptions? options = null)
     {
         if (result is null) throw new ArgumentNullException(nameof(result));
+        using var modelEngineScope = result.EnterModelEngine();
         if (string.IsNullOrWhiteSpace(filePath)) throw new ArgumentNullException(nameof(filePath));
 
         var directory = Path.GetDirectoryName(filePath);
@@ -51,6 +52,7 @@ public static class AiModelResultOnnxExtensions
         OnnxExportOptions? options = null)
     {
         if (result is null) throw new ArgumentNullException(nameof(result));
+        using var modelEngineScope = result.EnterModelEngine();
         if (stream is null) throw new ArgumentNullException(nameof(stream));
 
         // The model card configured with ConfigureExport fills whatever the caller's options leave unset.
@@ -124,6 +126,7 @@ public static class AiModelResultOnnxExtensions
         this AiModelResult<T, TInput, TOutput> result)
     {
         if (result is null) throw new ArgumentNullException(nameof(result));
+        using var modelEngineScope = result.EnterModelEngine();
 
         if (result.Model is IOnnxExportableModel selfDescribing)
         {

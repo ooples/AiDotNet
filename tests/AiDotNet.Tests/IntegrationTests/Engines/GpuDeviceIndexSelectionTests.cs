@@ -3,6 +3,11 @@ using System.Collections.Generic;
 using System.Threading.Tasks;
 using AiDotNet.ActivationFunctions;
 using AiDotNet.Data.Loaders;
+using AiDotNet.Diffusion.Extensions;
+using AiDotNet.Graphs.Extensions;
+using AiDotNet.NeuralRadianceFields.Extensions;
+using AiDotNet.Onnx;
+using AiDotNet.Transformers.Extensions;
 using AiDotNet.Engines;
 using AiDotNet.Enums;
 using AiDotNet.Interfaces;
@@ -279,6 +284,113 @@ public class ModelEngineLeaseTests
         };
         result.BindModelEngine(handle, inference);
         return result;
+    }
+
+    // The same probe checks each facade path, including work deferred until enumeration or Task.Run.
+    private sealed class ExtensionProbe : FeedForwardNeuralNetwork<float>, IFeatureAware,
+        IGraphInferenceModel<float>, ILanguageModel<float>, IDiffusionModel<float>,
+        AiDotNet.NeuralRadianceFields.Interfaces.IRadianceField<float>, AiDotNet.Onnx.IOnnxExportableModel
+    {
+        private readonly Action _inspect;
+        internal ExtensionProbe(Action inspect) : base(new NeuralNetworkArchitecture<float>(
+            inputType: InputType.OneDimensional, taskType: NeuralNetworkTaskType.Regression,
+            inputSize: 1, outputSize: 1)) => _inspect = inspect;
+
+        IEnumerable<int> IFeatureAware.GetActiveFeatureIndices()
+        {
+            _inspect();
+            yield return 0;
+            _inspect();
+            yield return 1;
+        }
+
+        public void SetAdjacencyMatrix(Tensor<float> adjacencyMatrix) => _inspect();
+        public Tensor<float> ForwardOnGraph(Tensor<float> nodeFeatures) { _inspect(); return nodeFeatures; }
+
+        public Tensor<float> ForwardLogits(Tensor<float> tokenIds)
+        {
+            _inspect();
+            return new Tensor<float>(new[] { 0f, 1f }, new[] { 1, 1, 2 });
+        }
+
+        public INoiseScheduler<float> Scheduler => throw new NotSupportedException();
+        public Tensor<float> Generate(int[] shape, int? numInferenceSteps = null, int? seed = null)
+        {
+            _inspect();
+            return new Tensor<float>(shape);
+        }
+        public Tensor<float> PredictNoise(Tensor<float> noisySample, int timestep) { _inspect(); return noisySample; }
+        public float ComputeLoss(Tensor<float> cleanSamples, Tensor<float> noise, int[] timesteps) => throw new NotSupportedException();
+
+        public Tensor<float> RenderImage(Vector<float> cameraPosition, Matrix<float> cameraRotation, int imageWidth, int imageHeight, float focalLength)
+        {
+            _inspect();
+            return new Tensor<float>(new[] { 1 });
+        }
+        public Tensor<float> RenderRays(Tensor<float> rayOrigins, Tensor<float> rayDirections, int numSamples, float nearBound, float farBound)
+            => throw new NotSupportedException();
+        public (Tensor<float> rgb, Tensor<float> density) QueryField(Tensor<float> positions, Tensor<float> viewingDirections)
+        {
+            _inspect();
+            return (positions, viewingDirections);
+        }
+
+        int AiDotNet.Onnx.IOnnxExportableModel.OnnxInputFeatureCount { get { _inspect(); return 0; } }
+        AiDotNet.Onnx.OnnxLayerOutputs AiDotNet.Onnx.IOnnxExportableModel.ConvertToOnnx(
+            AiDotNet.Onnx.OnnxGraphBuilder builder, AiDotNet.Onnx.OnnxLayerInputs inputs) => throw new NotSupportedException();
+    }
+
+    [Fact]
+    public async Task InferenceExtensionsAndDeferredIndicesUseTheResultEngine()
+    {
+        using var caller = ModelEngineLease.Create(new CpuEngine(), ownsEngine: true, options: new GpuExecutionOptions());
+        using var outer = caller.Enter();
+        var original = ModelEngineLease.CurrentOptions;
+        var options = new GpuExecutionOptions();
+        using var selected = ModelEngineLease.Create(new CpuEngine(), ownsEngine: true, options: options);
+        bool fail = false;
+        void Inspect()
+        {
+            Assert.Same(selected.Engine, AiDotNetEngine.Current);
+            Assert.Same(options, ModelEngineLease.CurrentOptions);
+            if (fail) throw new ArithmeticException();
+        }
+
+        using var result = new AiModelResult<float, Tensor<float>, Tensor<float>> { Model = new ExtensionProbe(Inspect) };
+        result.BindModelEngine(selected);
+        var data = new Tensor<float>(new[] { 1, 1 });
+        var indices = result.GetActiveFeatureIndices();
+        Assert.Same(caller.Engine, AiDotNetEngine.Current);
+        Assert.Equal(new[] { 0, 1 }, indices);
+        Assert.Same(data, result.PredictOnGraph(data, data));
+        Assert.Same(data, await result.PredictOnGraphAsync(data, data));
+        IEnumerable<(Tensor<float>, Tensor<float>)> Graphs()
+        {
+            Inspect();
+            yield return (data, data);
+        }
+        Assert.Same(data, Assert.Single(result.PredictOnGraphBatch(Graphs())));
+        Assert.Same(data, result.PredictNoise(data, 0));
+        await result.GenerateAsync(new[] { 1 });
+        Assert.Same(data, result.QueryField(data, data).rgb);
+        var camera = new Vector<float>(3);
+        var rotation = new Matrix<float>(3, 3);
+        await result.RenderImageAsync(camera, rotation, 1, 1, 1f);
+        var view = (camera, rotation, 1, 1, 1f);
+        Assert.Equal(2, result.RenderImageBatch(new[] { view, view }).Length);
+        Assert.False(result.CanExportToOnnx());
+        Assert.Equal(2, (await result.GenerateGreedyAsync(data, 1)).Length);
+        Assert.Equal(2, result.GenerateGreedyBatch(new[] { data, data }, 1).Length);
+        Assert.Same(caller.Engine, AiDotNetEngine.Current);
+        Assert.Same(original, ModelEngineLease.CurrentOptions);
+
+        fail = true;
+        Assert.Throws<ArithmeticException>(() => result.PredictOnGraph(data, data));
+        Assert.Same(caller.Engine, AiDotNetEngine.Current);
+        Assert.Same(original, ModelEngineLease.CurrentOptions);
+        await Assert.ThrowsAsync<ArithmeticException>(() => result.GenerateGreedyAsync(data, 1));
+        Assert.Same(caller.Engine, AiDotNetEngine.Current);
+        Assert.Same(original, ModelEngineLease.CurrentOptions);
     }
 
     [Fact]

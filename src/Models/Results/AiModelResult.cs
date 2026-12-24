@@ -4409,7 +4409,8 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
             throw new InvalidOperationException("Model is not initialized.");
         }
 
-        return InterfaceGuard.FeatureAware(Model).GetActiveFeatureIndices();
+        // A model may yield feature indices lazily. Finish enumeration under its own engine.
+        return InterfaceGuard.FeatureAware(Model).GetActiveFeatureIndices().ToArray();
     }
 
     /// <summary>
