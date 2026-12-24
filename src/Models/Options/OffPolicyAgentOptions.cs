@@ -80,6 +80,10 @@ public abstract class OffPolicyAgentOptions<T> : ModelOptions
     /// Whether saving or cloning the agent includes the stored experience, so that training continues exactly where it
     /// stopped. Turn it off for a smaller file when the agent will only be used, not trained further.
     /// </summary>
+    /// <remarks>
+    /// Without it, further training of a loaded agent starts with an empty buffer, waits until a batch is stored and
+    /// says so in the result's TrainingNotices. A replay buffer class of your own is never saved with the agent.
+    /// </remarks>
     public bool SaveReplayBuffer { get; set; } = true;
 
     /// <summary>Whether experiences are drawn by their last error (Schaul et al., 2016) instead of uniformly.</summary>
