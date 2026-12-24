@@ -182,5 +182,9 @@ public class ExponentialSmoothingOptions<T> : TimeSeriesRegressionOptions<T>
     /// Null by default: the exponent is estimated by maximum likelihood, as <c>scipy.stats.boxcox</c> does for statsmodels.
     /// 0 is the logarithm and 1 leaves the shape of the series unchanged.
     /// </value>
+    /// <remarks>
+    /// <para><b>For Beginners:</b> Leave this null and the model finds the exponent that suits your series. Set a number only
+    /// to fix it yourself, for example 0 to work with logarithms. It has no effect while <see cref="UseBoxCox"/> is false.</para>
+    /// </remarks>
     public double? BoxCoxLambda { get; set; }
 }
