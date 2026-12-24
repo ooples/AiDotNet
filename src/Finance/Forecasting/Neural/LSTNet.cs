@@ -403,6 +403,8 @@ public partial class LSTNet<T> : ForecastingModelBase<T>
         {
             Layers.AddRange(Architecture.Layers);
             ValidateCustomLayersWithOwnershipRollback(Layers);
+            ExtractLayerReferences();
+            PinRecurrentInputWidths();
         }
         else if (_useNativeMode)
         {
@@ -425,10 +427,11 @@ public partial class LSTNet<T> : ForecastingModelBase<T>
     {
         int convSteps = _lookbackWindow - _convolutionKernelSize + 1;
         if (convSteps < 1) return;
-        (_gruLayer as LayerBase<T>)?.ResolveShapesOnly(new[] { 1, convSteps, _convolutionFilters });
+        int channels = _convLayer is Conv1DLayer<T> convolution ? convolution.OutputChannels : _convolutionFilters;
+        (_gruLayer as LayerBase<T>)?.ResolveShapesOnly(new[] { 1, convSteps, channels });
         int skipSteps = (_lookbackWindow - _convolutionKernelSize) / _skipPeriod;
         if (skipSteps > 0)
-            (_skipGruLayer as LayerBase<T>)?.ResolveShapesOnly(new[] { 1, skipSteps, _convolutionFilters });
+            (_skipGruLayer as LayerBase<T>)?.ResolveShapesOnly(new[] { 1, skipSteps, channels });
     }
 
     /// <summary>
@@ -470,10 +473,18 @@ public partial class LSTNet<T> : ForecastingModelBase<T>
     protected override void ValidateCustomLayers(List<ILayer<T>> layers)
     {
         base.ValidateCustomLayers(layers);
-        if (layers.Count < 4)
+        // ExtractLayerReferences gives each layer its role by position, so another count would leave a role empty or a
+        // layer unused.
+        bool hasSkip = (_lookbackWindow - _convolutionKernelSize) / _skipPeriod > 0, hasDropout = _dropout > 0;
+        int required = 4 + (hasDropout ? 2 : 0) + (hasSkip ? hasDropout ? 2 : 1 : 0);
+        if (layers.Count != required)
         {
+            string after = hasDropout ? ", dropout" : "";
             throw new ArgumentException(
-                "LSTNet requires at least 4 layers: convolution, GRU, skip-GRU, and output.",
+                $"LSTNet with these options takes exactly {required} layers, in this order: convolution{after}, recurrent" +
+                $"{after}{(hasSkip ? $", skip recurrent{after}" : "")}, autoregressive (highway), output. Got {layers.Count}. " +
+                "DropoutRate decides about the dropout layers, and LookbackWindow, ConvolutionKernelSize and SkipPeriod about " +
+                "the skip layer.",
                 nameof(layers));
         }
     }

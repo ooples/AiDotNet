@@ -50,6 +50,10 @@ public partial class Conv1DLayer<T> : LayerBase<T>, IShapeContract
 {
     private int _inputChannels;
     private readonly int _outputChannels;
+
+    /// <summary>The channels this layer writes.</summary>
+    internal int OutputChannels => _outputChannels;
+
     private readonly int _kernelSize;
     private readonly int _stride;
     private readonly int _padding;
