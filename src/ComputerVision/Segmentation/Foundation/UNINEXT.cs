@@ -749,6 +749,15 @@ public partial class UNINEXT<T> : Common.PanopticSegmentationBase<T>, AiDotNet.I
     protected override void RegisterState(AiDotNet.Models.ModelStateRegistry<T> state)
     {
         base.RegisterState(state);
+        // Layout 1 saves the class names beside the class prompts. A checkpoint without the entry predates them, so its
+        // prompts cannot be matched to this model's classes: it is refused before anything is installed rather than
+        // pairing its prompts with whatever class list this instance has.
+        state.DeclareLayoutVersion(PromptLayoutEntry, PromptLayoutVersion, _ => { });
+        state.RefuseLayoutsBelow(PromptLayoutEntry, PromptLayoutVersion, saved =>
+            $"This UNINEXT file was saved without the class names of its class prompts (prompt layout version {saved}; this " +
+            $"release reads layout {PromptLayoutVersion}), so its prompts cannot be matched to this model's classes. Build the " +
+            "model with its class names and text encoder, train it with this release (or load the weights it was trained " +
+            "from), and save it again.");
         state.DeclareByteVector("UNINEXT.ClassNames",
             () => _promptClassNames is null ? null : new Vector<byte>(ClassNamesSignature(_promptClassNames)),
             value =>
@@ -773,6 +782,10 @@ public partial class UNINEXT<T> : Common.PanopticSegmentationBase<T>, AiDotNet.I
                 _classPrompts = new Tensor<double>(value.ToArray(), prompts.Shape.ToArray()).Cast<T>();
             });
     }
+
+    private const string PromptLayoutEntry = "UNINEXT.$promptLayout";
+
+    private const int PromptLayoutVersion = 1;
 
     /// <summary>The class names as UTF-8 bytes, each preceded by its byte length (4 bytes, little-endian).</summary>
     private static byte[] ClassNamesSignature(string[] names)

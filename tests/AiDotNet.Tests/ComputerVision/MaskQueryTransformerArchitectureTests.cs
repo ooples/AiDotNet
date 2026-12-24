@@ -859,6 +859,37 @@ public class MaskQueryTransformerArchitectureTests
         Assert.Equal(saved.Predict(image).ToArray(), same.Predict(image).ToArray());
     }
 
+    [Fact]
+    public void UNINEXT_PromptsSavedWithoutClassNames_AreRefused()
+    {
+        // A file written before the class names were saved: the two entries renamed, so the loader does not see them.
+        // Its prompts used to load by length alone, whatever this model's classes are.
+        UNINEXT<double> Build(string[] names) => new(Arch(), new AiDotNet.Tests.Helpers.DeterministicTextEncoder<double>(16),
+            options: new UNINEXTOptions { NumClasses = Classes, ClassNames = names, ArchitectureOverride = TinyUninext(), Seed = 7 });
+        using var saved = Build(new[] { "left", "right", "bottom" });
+        var payload = saved.Serialize();
+        foreach (var name in new[] { "UNINEXT.ClassNames", "UNINEXT.$promptLayout" })
+        {
+            var from = System.Text.Encoding.UTF8.GetBytes(name);
+            var to = System.Text.Encoding.UTF8.GetBytes("X" + name.Substring(1));
+            int found = 0;
+            for (int i = 0; i + from.Length <= payload.Length; i++)
+            {
+                if (!payload.Skip(i).Take(from.Length).SequenceEqual(from)) continue;
+                Array.Copy(to, 0, payload, i, to.Length);
+                found++;
+            }
+            Assert.Equal(1, found);
+        }
+
+        using var other = Build(new[] { "left", "bottom", "right" });
+        var image = Image(5);
+        var before = other.Predict(image).ToArray();
+        var error = Assert.ThrowsAny<Exception>(() => other.Deserialize(payload));
+        Assert.Contains("prompt layout version 0", Messages(error));
+        Assert.Equal(before, other.Predict(image).ToArray());
+    }
+
     private static string Messages(Exception error)
     {
         var text = new System.Text.StringBuilder();
