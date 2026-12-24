@@ -278,7 +278,8 @@ public partial class DFPOptimizer<T, TInput, TOutput> : GradientBasedOptimizerBa
     {
         // === Partially Vectorized DFP Hessian Update using IEngine (Phase B: US-GPU-015) ===
 
-        if (_previousGradient == null)
+        // The first step of a run has no gradient to compare with; the field is empty then, not null.
+        if (_previousGradient.Length != gradient.Length)
         {
             _previousGradient = gradient;
             return;
