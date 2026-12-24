@@ -65,7 +65,21 @@ public abstract partial class ClusteringBase<T> : IClustering<T>, IConfigurableM
     protected virtual void RegisterGeneratedState(AiDotNet.Models.ModelStateRegistry<T> state)
     {
         RegisterGeneratedStateCore(state);
+        state.Declare(
+            $"{nameof(ClusteringBase<T>)}.{nameof(TrainingDataRef)}",
+            () => WritesTrainingRows || PredictsFromTrainingRows ? TrainingDataRef : null,
+            rows => TrainingDataRef = rows);
     }
+
+    /// <summary>
+    /// Whether state from which training rows can be read is written now: because
+    /// <see cref="ClusteringOptions{T}.SaveTrainingRows"/> asks for it, or because the caller that serializes this
+    /// model does (a copy in memory, or a result saved with its training data).
+    /// </summary>
+    private protected bool WritesTrainingRows => SavedTrainingRows.Included || Options.SaveTrainingRows;
+
+    /// <summary>Whether the rule for new rows compares them with training rows, so that a saved model needs those.</summary>
+    private protected virtual bool PredictsFromTrainingRows => false;
 
     /// <summary>The declared state, registered once and lazily so it runs after the constructor.</summary>
     protected AiDotNet.Models.ModelStateRegistry<T> DeclaredState
@@ -97,6 +111,7 @@ public abstract partial class ClusteringBase<T> : IClustering<T>, IConfigurableM
     /// <see cref="PredictKeepingTrainingLabels"/> store a private copy here instead (see
     /// <see cref="RetainLabelledTrainingRows"/>), because that method compares query rows with these rows' values.
     /// </summary>
+    [AiDotNet.Attributes.Scratch] // declared in RegisterGeneratedState, which leaves it out of shared files
     protected Matrix<T>? TrainingDataRef { get; set; }
 
     /// <summary>
@@ -318,7 +333,10 @@ public abstract partial class ClusteringBase<T> : IClustering<T>, IConfigurableM
         var modelMetadata = GetModelMetadata();
         modelMetadata.ModelData = Encoding.UTF8.GetBytes(JsonConvert.SerializeObject(modelData));
 
-        return AiDotNet.Models.ModelStateEnvelope.AppendOwned(DeclaredState, Encoding.UTF8.GetBytes(JsonConvert.SerializeObject(modelMetadata)));
+        using (SavedTrainingRows.Include(Options.SaveTrainingRows))
+        {
+            return AiDotNet.Models.ModelStateEnvelope.AppendOwned(DeclaredState, Encoding.UTF8.GetBytes(JsonConvert.SerializeObject(modelMetadata)));
+        }
     }
 
     /// <inheritdoc/>
@@ -759,7 +777,12 @@ public abstract partial class ClusteringBase<T> : IClustering<T>, IConfigurableM
         // so the persistence guard does not treat this as a billable op.
         using (ModelPersistenceGuard.InternalOperation())
         {
-            byte[] data = Serialize();
+            byte[] data;
+            using (SavedTrainingRows.Include())
+            {
+                data = Serialize();
+            }
+
             var copy = CreateNewInstance();
             copy.Deserialize(data);
             return copy;
