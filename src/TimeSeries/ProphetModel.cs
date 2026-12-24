@@ -86,6 +86,9 @@ public partial class ProphetModel<T, TInput, TOutput> : TimeSeriesModelBase<T>
 
     private T _anomalyThreshold;
     private bool _hasAnomalyThreshold;
+
+    // Files written before the flag existed carry only the threshold, which was zero without a calibration.
+    private bool HasAnomalyThreshold => _hasAnomalyThreshold || !NumOps.Equals(_anomalyThreshold, NumOps.Zero);
     private T _residualStdDev;
     private T _residualMean;
 
@@ -390,7 +393,7 @@ public partial class ProphetModel<T, TInput, TOutput> : TimeSeriesModelBase<T>
     /// <exception cref="InvalidOperationException"><c>EnableAnomalyDetection</c> is off, or the model is not trained.</exception>
     public T GetAnomalyThreshold()
     {
-        if (!_prophetOptions.EnableAnomalyDetection || !_hasAnomalyThreshold)
+        if (!_prophetOptions.EnableAnomalyDetection || !HasAnomalyThreshold)
         {
             throw new InvalidOperationException("Anomaly detection was not enabled. Set EnableAnomalyDetection = true in ProphetOptions and train the model.");
         }
@@ -414,7 +417,11 @@ public partial class ProphetModel<T, TInput, TOutput> : TimeSeriesModelBase<T>
     {
         base.RegisterState(state);
         // A file saved before the flag existed must not inherit a previous fit's threshold.
-        state.ResetWhenAbsent("ProphetModel._hasAnomalyThreshold", () => _hasAnomalyThreshold = false);
+        state.ResetWhenAbsent("ProphetModel._hasAnomalyThreshold", () =>
+        {
+            _hasAnomalyThreshold = false;
+            _anomalyThreshold = NumOps.Zero;
+        });
     }
 
     /// <inheritdoc/>

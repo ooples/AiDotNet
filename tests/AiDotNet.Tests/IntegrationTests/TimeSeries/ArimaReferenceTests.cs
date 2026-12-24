@@ -53,6 +53,24 @@ public class ArimaReferenceTests
     }
 
     [Fact]
+    public void A_file_from_before_the_threshold_flag_keeps_its_own_threshold()
+    {
+        var model = new ARIMAModel<double>(new ARIMAOptions<double> { P = 1, EnableAnomalyDetection = true });
+        model.Train(Times(0, 80), new Vector<double>(AutoRegression(80, 0.5, 14)));
+        byte[] file = model.Serialize();
+
+        // An entry with an unknown name is skipped on loading, as if it had never been written.
+        byte[] name = System.Text.Encoding.UTF8.GetBytes("ARIMAModel._hasAnomalyThreshold");
+        int at = Assert.Single(Enumerable.Range(0, file.Length - name.Length), i => name.Select((letter, k) => file[i + k] == letter).All(same => same));
+        file[at + name.Length - 1] = (byte)'?';
+
+        var used = new ARIMAModel<double>(new ARIMAOptions<double> { P = 1, EnableAnomalyDetection = true });
+        used.SetAnomalyThreshold(100.0);
+        used.Deserialize(file);
+        Assert.Equal(model.GetAnomalyThreshold(), used.GetAnomalyThreshold());
+    }
+
+    [Fact]
     public void Garch_FitsOnlyObservedShocks_AfterDifferencing()
     {
         double[] shocks = { -3, 2, 5, -1, 1, 6, -2, 1, -4, 3, -1, 2, -3, -1, 1, 2 };
