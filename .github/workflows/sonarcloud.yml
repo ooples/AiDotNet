@@ -753,7 +753,8 @@ jobs:
       # PRs compile tests for net471 and skip the separate pack/upload steps; the build still validates
       # its automatically generated packages. Master pushes explicitly pack every framework.
       - name: Build (Release, compat frameworks)
-        run: dotnet build -c Release --no-restore -m:2 -p:RunAnalyzers=false -p:CompatBuildOnly=true ${{ steps.validation-package-version.outputs.argument }} ${{ github.event_name == 'pull_request' && '-p:CompatNet471Only=true' || '' }}
+        # Avoid overlapping large framework compilers. One was killed with exit 137 on a full build.
+        run: dotnet build -c Release --no-restore -m:1 -p:RunAnalyzers=false -p:CompatBuildOnly=true ${{ steps.validation-package-version.outputs.argument }} ${{ github.event_name == 'pull_request' && '-p:CompatNet471Only=true' || '' }}
 
       - name: Build NuGet package
         if: github.event_name != 'pull_request'
@@ -1030,11 +1031,10 @@ jobs:
       # Rolling map refresh (TEST_IMPACT_ROLLING_MAP): the heavy shards tonight's scheduled run instruments.
       # '[]' on every other event and whenever the flag is off.
       coverage_rolling: ${{ steps.select.outputs.coverage_rolling }}
-      # Where build and build-compat run: JSON runs-on values (Resolve-ControlRunsOn.ps1 -Kind Build), hosted when unset.
-      # Full dispatches need an isolated VM for the analyzer-heavy net10 build.
-      # Other events and the compatibility build keep their normal routing.
+      # Full dispatches need isolated VMs for both memory-intensive build jobs.
+      # Other events keep their normal routing.
       build_runs_on: ${{ github.event_name == 'workflow_dispatch' && '"ubuntu-latest"' || steps.build-route.outputs.build_runs_on }}
-      build_compat_runs_on: ${{ steps.build-route.outputs.build_compat_runs_on }}
+      build_compat_runs_on: ${{ github.event_name == 'workflow_dispatch' && '"ubuntu-latest"' || steps.build-route.outputs.build_compat_runs_on }}
     steps:
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v4
