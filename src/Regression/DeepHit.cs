@@ -107,15 +107,19 @@ public partial class DeepHit<T> : AsyncDecisionTreeRegressionBase<T>
     /// The batch-normalization scale of every hidden layer, in <see cref="FlattenParameters"/> order: the shared layers,
     /// then each cause's. Empty when <see cref="DeepHitOptions{T}.UseBatchNormalization"/> is false.
     /// </summary>
+    [AiDotNet.Attributes.FittedParameter]
     private List<Vector<T>> _bnGamma = new List<Vector<T>>();
 
     /// <summary>The batch-normalization shift of every hidden layer, in the same order.</summary>
+    [AiDotNet.Attributes.FittedParameter]
     private List<Vector<T>> _bnBeta = new List<Vector<T>>();
 
     /// <summary>The running means that predictions normalize with, in the same order.</summary>
+    [AiDotNet.Attributes.FittedParameter]
     private List<Vector<T>> _bnRunningMean = new List<Vector<T>>();
 
     /// <summary>The running variances that predictions normalize with, in the same order.</summary>
+    [AiDotNet.Attributes.FittedParameter]
     private List<Vector<T>> _bnRunningVariance = new List<Vector<T>>();
 
 
@@ -538,14 +542,12 @@ public partial class DeepHit<T> : AsyncDecisionTreeRegressionBase<T>
         T minTime = Engine.TensorMinValue(timeTensor);
         T maxTime = Engine.TensorMaxValue(timeTensor);
 
-        // Add small buffer
-        T range = NumOps.Subtract(maxTime, minTime);
-        maxTime = NumOps.Add(maxTime, NumOps.Multiply(range, NumOps.FromDouble(0.01)));
-
-        // edge[i] = min + i * width, for i = 0..NumTimeBins.
+        // Only interior edges assign bins, so the maximum needs no padding. Keep the observed
+        // endpoint exactly for the contribution of subjects with no event during follow-up.
         T binWidth = NumOps.Divide(NumOps.Subtract(maxTime, minTime), NumOps.FromDouble(NumTimeBins));
         _timeBinEdges = Engine.TensorAddScalar(
             Engine.TensorMultiplyScalar(Engine.TensorArange<T>(0, NumTimeBins + 1, 1), binWidth), minTime).ToVector();
+        _timeBinEdges[NumTimeBins] = maxTime;
     }
 
     /// <summary>
@@ -1133,7 +1135,9 @@ public partial class DeepHit<T> : AsyncDecisionTreeRegressionBase<T>
     {
         var (order, heldOut) = SurvivalNetworkOps.HoldOut(eventCodes, _options.ValidationFraction, _random);
         int n = order.Length;
-        int batchSize = Math.Max(1, Math.Min(_options.BatchSize, n));
+        if (_options.UseBatchNormalization && n < 2)
+            throw new InvalidOperationException("DeepHit batch normalization needs at least two training rows.");
+        int batchSize = Math.Max(_options.UseBatchNormalization ? 2 : 1, Math.Min(_options.BatchSize, n));
         var (weights, biases) = FlattenParameters();
         var (mW, mB) = AllocateLike(weights, biases);
         var (vW, vB) = AllocateLike(weights, biases);

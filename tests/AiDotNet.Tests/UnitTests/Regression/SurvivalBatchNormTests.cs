@@ -33,9 +33,9 @@ public class SurvivalBatchNormTests
     }
 
     // Batches of 16 leave one row over, which cannot be normalized on its own.
-    private static DeepHit<double> DeepHit(bool normalize, double[]? horizons = null) => new(new DeepHitOptions<double>
+    private static DeepHit<double> DeepHit(bool normalize, double[]? horizons = null, int batchSize = 16) => new(new DeepHitOptions<double>
     {
-        NumTimeBins = 8, HiddenLayerSize = 6, NumSharedLayers = 1, NumCauseLayers = 1, BatchSize = 16, Epochs = 15, Seed = 3,
+        NumTimeBins = 8, HiddenLayerSize = 6, NumSharedLayers = 1, NumCauseLayers = 1, BatchSize = batchSize, Epochs = 15, Seed = 3,
         DropoutRate = 0, EarlyStoppingPatience = null, UseBatchNormalization = normalize, EvaluationHorizons = horizons,
     });
 
@@ -117,13 +117,29 @@ public class SurvivalBatchNormTests
         }
     }
 
-    [Fact(Timeout = 60000)]
+    [Theory(Timeout = 60000)]
+    [InlineData(0.25)]
+    [InlineData(0.75)]
     [Trait("category", "unit")]
-    public async Task ASavedDeepHit_KeepsItsNormalization()
+    public async Task DeepSurv_RequiresARiskComparisonInBothPartitions(double validationFraction)
+    {
+        var model = new DeepSurv<double>(new DeepSurvOptions<double> { ValidationFraction = validationFraction, Epochs = 1 });
+        var times = new Vector<double>(new double[] { 1, 2, 3, 4 });
+        var events = new Vector<double>(new double[] { 1, 1, 1, 1 });
+        await Assert.ThrowsAsync<InvalidOperationException>(() => model.TrainAsync(new Matrix<double>(4, 1), times, events));
+    }
+
+    [Theory(Timeout = 60000)]
+    [InlineData(1)]
+    [InlineData(16)]
+    [Trait("category", "unit")]
+    public async Task ASavedDeepHit_KeepsItsNormalization(int batchSize)
     {
         var (x, times, events) = Data();
-        var model = DeepHit(normalize: true);
+        var model = DeepHit(normalize: true, batchSize: batchSize);
         await model.TrainAsync(x, times, events);
+        double endpoint = times.ToArray().Max();
+        Assert.All(model.PredictExpectedTime(x).ToArray(), value => Assert.InRange(value, 0.0, endpoint));
         var loaded = DeepHit(normalize: true);
         loaded.Deserialize(model.Serialize());
         Assert.Equal(model.PredictPMF(x).ToArray(), loaded.PredictPMF(x).ToArray());

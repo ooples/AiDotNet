@@ -106,7 +106,10 @@ internal static class HistogramBooster
                 {
                     double learningRate = settings.LearningRate;
                     grower.ForEachLeaf((leaf, rows) =>
-                        leaf.Value = learningRate * RenewedLeaf(objective, y, weights, scores, leaf, rows));
+                    {
+                        double value = RenewedLeaf(objective, y, weights, scores, leaf, rows);
+                        leaf.Value = learningRate * Math.Max(leaf.Lower, Math.Min(leaf.Upper, value));
+                    });
                 }
 
                 grown[k] = grower.ToTree();

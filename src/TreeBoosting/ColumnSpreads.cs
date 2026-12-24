@@ -71,7 +71,7 @@ internal sealed class ColumnSpreads
             int below = (int)position;
             double low = values[below];
             double high = values[Math.Min(values.Length - 1, below + 1)];
-            return low + (position - below) * (high - low);
+            return Interpolate(low, high, position - below);
         }
 
         Set(feature, Deviation(sorted), Quantile(sorted, 0.75) - Quantile(sorted, 0.25));
@@ -182,7 +182,17 @@ internal sealed class ColumnSpreads
             if (values[i] < high) high = values[i];
         }
 
-        return low + fraction * (high - low);
+        return Interpolate(low, high, fraction);
+    }
+
+    internal static double Interpolate(double low, double high, double fraction)
+    {
+        // Subtracting opposite-sign extremes can overflow even when the result lies between them.
+        if (fraction == 0 || low == high) return low;
+        if (fraction == 1) return high;
+        return low < 0 && high > 0
+            ? (1 - fraction) * low + fraction * high
+            : low + fraction * (high - low);
     }
 
     private static void Select(double[] values, int left, int right, int rank)

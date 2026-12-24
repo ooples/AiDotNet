@@ -15,7 +15,7 @@ internal static class SoftSplit
     /// <param name="x">The row's value of the split feature.</param>
     /// <param name="temperature">The gate's temperature. At 0, a column without spread, the split is hard.</param>
     /// <param name="missingGoesLeft">The side the hard split sends a missing value (NaN) to; it goes there whole.</param>
-    internal static double LeftWeight(double threshold, double x, double temperature, bool missingGoesLeft)
+    internal static double LeftWeight(double threshold, double x, double temperature, bool missingGoesLeft, bool inclusive = false)
     {
         if (double.IsNaN(x))
         {
@@ -25,7 +25,7 @@ internal static class SoftSplit
         // No distance to an infinite threshold (a split of the missing values from the rest) or from an infinite value.
         if (temperature == 0 || double.IsInfinity(threshold) || double.IsInfinity(x))
         {
-            return x < threshold ? 1.0 : 0.0;
+            return x < threshold || (inclusive && x == threshold) ? 1.0 : 0.0;
         }
 
         double z = (threshold - x) / temperature;

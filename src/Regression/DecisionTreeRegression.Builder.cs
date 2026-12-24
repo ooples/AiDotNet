@@ -120,9 +120,10 @@ public partial class DecisionTreeRegression<T>
     }
 
     /// <summary>The totals of one node.</summary>
-    private readonly struct NodeTotals(double weight, double sum, double sumSquares, double impurity, double value)
+    private readonly struct NodeTotals(double weight, double sum, double sumSquares, double impurity, double value, double origin = 0)
     {
         public double Weight { get; } = weight;
+        public double Origin { get; } = origin;
         public double Sum { get; } = sum;
         public double SumSquares { get; } = sumSquares;
         public double Impurity { get; } = impurity;
@@ -234,11 +235,13 @@ public partial class DecisionTreeRegression<T>
 
     private NodeTotals Measure(TreeFit fit, ReadOnlySpan<int> rows)
     {
+        // Center both the node and its split scans to preserve small differences on large target offsets.
+        double origin = fit.Target[rows[0]];
         double weight = 0.0, sum = 0.0, squares = 0.0;
         foreach (int row in rows)
         {
             double w = fit.WeightOf(row);
-            double y = fit.Target[row];
+            double y = fit.Target[row] - origin;
             weight += w;
             sum += w * y;
             squares += w * y * y;
@@ -251,7 +254,7 @@ public partial class DecisionTreeRegression<T>
         }
 
         double mean = sum / weight;
-        return new NodeTotals(weight, sum, squares, (squares / weight) - (mean * mean), mean);
+        return new NodeTotals(weight, sum, squares, (squares / weight) - (mean * mean), origin + mean, origin);
     }
 
     private DecisionTreeNode<T> MakeLeaf(NodeTotals totals) => new()
@@ -332,7 +335,7 @@ public partial class DecisionTreeRegression<T>
 
             int row = order[p];
             double w = fit.WeightOf(row);
-            double y = fit.Target[row];
+            double y = fit.Target[row] - totals.Origin;
             leftWeight += w;
             leftSum += w * y;
             leftSquares += w * y * y;
@@ -374,7 +377,7 @@ public partial class DecisionTreeRegression<T>
             }
 
             double w = fit.WeightOf(row);
-            double y = fit.Target[row];
+            double y = fit.Target[row] - totals.Origin;
             leftWeight += w;
             leftSum += w * y;
             leftSquares += w * y * y;

@@ -200,6 +200,8 @@ public class DecisionTreeOptions : ModelOptions
     /// <remarks>
     /// Missing and infinite values do not count. A column with extreme outliers has a large standard deviation, and so
     /// very soft splits; the interquartile range avoids that.
+    /// <para><b>For Beginners:</b> When scaling the temperature by each column, use standard deviation for typical
+    /// data or the interquartile range to reduce the influence of outliers.</para>
     /// </remarks>
     /// <exception cref="ArgumentOutOfRangeException">The value is not defined.</exception>
     public SoftTreeSpread SoftTreeSpread

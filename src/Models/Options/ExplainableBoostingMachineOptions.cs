@@ -182,12 +182,20 @@ public class ExplainableBoostingMachineOptions : DecisionTreeOptions
     /// value and the gain of a cut are computed. A leaf whose sum is smaller than this adds nothing.
     /// </summary>
     /// <value>Default is 0, InterpretML's reg_alpha default. Negative values and NaN are refused at training.</value>
+    /// <remarks>
+    /// <para><b>For Beginners:</b> Raise L1 to suppress small corrections entirely. L2 instead reduces the size of
+    /// corrections gradually.</para>
+    /// </remarks>
     public double L1Regularization { get; set; }
 
     /// <summary>
     /// Gets or sets the L2 regularization strength, added to each leaf's row count.
     /// </summary>
     /// <value>Default is 0, InterpretML's reg_lambda default. Negative values and NaN are refused at training.</value>
+    /// <remarks>
+    /// <para><b>For Beginners:</b> Raise L2 to reduce large corrections, especially in leaves with few rows. Too
+    /// much can hide useful patterns.</para>
+    /// </remarks>
     public double L2Regularization { get; set; }
 
     /// <summary>

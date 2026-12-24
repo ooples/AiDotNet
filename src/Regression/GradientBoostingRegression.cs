@@ -206,7 +206,8 @@ public partial class GradientBoostingRegression<T> : AsyncDecisionTreeRegression
         var residuals = DecisionTreeRegression<T>.ToDoubles(y);
         double mean = residuals.Average();
         _initialPrediction = NumOps.FromDouble(mean);
-        for (int i = 0; i < residuals.Length; i++) residuals[i] -= mean;
+        double baseline = NumOps.ToDouble(_initialPrediction);
+        for (int i = 0; i < residuals.Length; i++) residuals[i] -= baseline;
 
         FeatureImportances = new Vector<T>(x.Columns);
         _trees = new List<DecisionTreeRegression<T>>(_options.NumberOfTrees);

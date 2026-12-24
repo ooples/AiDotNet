@@ -56,6 +56,9 @@ public partial class HistGradientBoostingRegression<T> : ModelBase<T, Matrix<T>,
     [Scratch]
     private BoostedTreeModel? _model;
 
+    [Scratch] // Persisted alongside the fitted trees in RegisterState.
+    private HistGradientBoostingLoss? _fittedLoss;
+
     /// <summary>Creates the model.</summary>
     /// <param name="options">The settings, or null for the defaults.</param>
     public HistGradientBoostingRegression(HistGradientBoostingOptions? options = null)
@@ -78,7 +81,7 @@ public partial class HistGradientBoostingRegression<T> : ModelBase<T, Matrix<T>,
     public override bool SupportsParameterInitialization => false;
 
     // The gamma and Poisson trees add up to the logarithm of the prediction.
-    private bool PredictsLogarithm => _options.Loss is HistGradientBoostingLoss.Gamma or HistGradientBoostingLoss.Poisson;
+    private bool PredictsLogarithm => (_fittedLoss ?? _options.Loss) is HistGradientBoostingLoss.Gamma or HistGradientBoostingLoss.Poisson;
 
     /// <summary>Trains the model, replacing any earlier fit.</summary>
     /// <param name="x">The features, one row per sample; NaN marks a missing value.</param>
@@ -90,7 +93,10 @@ public partial class HistGradientBoostingRegression<T> : ModelBase<T, Matrix<T>,
         if (x.Rows != y.Length) throw new ArgumentException($"There are {x.Rows} rows and {y.Length} targets.");
 
         double[] targets = y.Select(NumOps.ToDouble).ToArray();
-        _model = HistogramBooster.Fit(DecisionTreeRegression<T>.ToColumns(x), targets, null, Objective(targets), Settings(), stratify: false);
+        var loss = _options.Loss;
+        var fitted = HistogramBooster.Fit(DecisionTreeRegression<T>.ToColumns(x), targets, null, Objective(targets), Settings(), stratify: false);
+        _model = fitted;
+        _fittedLoss = loss;
     }
 
     /// <summary>Predicts the target of each row.</summary>
@@ -111,7 +117,7 @@ public partial class HistGradientBoostingRegression<T> : ModelBase<T, Matrix<T>,
         AdditionalInfo = new Dictionary<string, object>
         {
             { "NumberOfTrees", _model?.Trees.Count ?? 0 },
-            { "Loss", _options.Loss.ToString() },
+            { "Loss", (_fittedLoss ?? _options.Loss).ToString() },
             { "NumberOfIterations", _options.NumberOfIterations },
             { "LearningRate", _options.LearningRate },
             { "MaxBins", _options.MaxBins },
@@ -157,6 +163,7 @@ public partial class HistGradientBoostingRegression<T> : ModelBase<T, Matrix<T>,
     protected override void RegisterState(ModelStateRegistry<T> state)
     {
         base.RegisterState(state);
+        state.DeclareInt32("fitted-loss", () => (int)(_fittedLoss ?? _options.Loss), value => _fittedLoss = (HistGradientBoostingLoss)value);
         BoostedModelBinding.Declare(state, GetType(), () => _model, model => _model = model,
             () => _options.CategoricalFeatures, value => _options.CategoricalFeatures = value,
             () => _options.MonotonicConstraints, value => _options.MonotonicConstraints = value,

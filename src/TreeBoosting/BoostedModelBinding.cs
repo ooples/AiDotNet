@@ -92,7 +92,16 @@ internal static class BoostedModelBinding
     {
         if (data is null) return null;
         var groups = new List<int[]>();
-        for (int i = 0; i < data.Length; i += data[i] + 1) groups.Add(data.Skip(i + 1).Take(data[i]).ToArray());
+        for (int i = 0; i < data.Length;)
+        {
+            int count = data[i++];
+            if (count < 0 || count > data.Length - i)
+                throw new InvalidDataException("Invalid interaction group length.");
+            var group = new int[count];
+            Array.Copy(data, i, group, 0, count);
+            groups.Add(group);
+            i += count;
+        }
         return groups.ToArray();
     }
 }

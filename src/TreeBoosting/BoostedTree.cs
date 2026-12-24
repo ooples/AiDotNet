@@ -77,7 +77,7 @@ internal sealed class BoostedTree
         double value = columns[node.Feature][row];
         double left = node.CategorySet >= 0
             ? CategoryGoesLeft(node, categories[node.Feature], value) ? 1.0 : 0.0
-            : SoftSplit.LeftWeight(node.Value, value, gates.Of(node.Feature), node.MissingGoesLeft);
+            : SoftSplit.LeftWeight(node.Value, value, gates.Of(node.Feature), node.MissingGoesLeft, inclusive: true);
         double score = 0;
         if (left > 0) score += left * PredictSoft(columns, categories, row, gates, node.Left);
         if (left < 1) score += (1 - left) * PredictSoft(columns, categories, row, gates, node.Right);
@@ -284,7 +284,7 @@ internal sealed class BoostedTreeModel
         for (int i = 0; i < iterations; i++)
         {
             var iteration = new BoostedTree[scores.Length];
-            for (int k = 0; k < iteration.Length; k++) iteration[k] = ReadTree(reader);
+            for (int k = 0; k < iteration.Length; k++) iteration[k] = ReadTree(reader, categories);
             trees.Add(iteration);
         }
 
@@ -314,9 +314,13 @@ internal sealed class BoostedTreeModel
         }
     }
 
-    private static BoostedTree ReadTree(BinaryReader reader)
+    private static BoostedTree ReadTree(BinaryReader reader, double[]?[] categories)
     {
-        var nodes = new BoostedTree.Node[reader.ReadInt32()];
+        int count = reader.ReadInt32();
+        const int bytesPerNode = 5 * sizeof(int) + 2 * sizeof(double) + sizeof(bool);
+        if (count <= 0 || count > (reader.BaseStream.Length - reader.BaseStream.Position) / bytesPerNode)
+            throw new InvalidDataException("Invalid boosted tree node count.");
+        var nodes = new BoostedTree.Node[count];
         for (int i = 0; i < nodes.Length; i++)
         {
             nodes[i] = new BoostedTree.Node
@@ -330,13 +334,41 @@ internal sealed class BoostedTreeModel
                 Gain = reader.ReadDouble(),
                 Rows = reader.ReadInt32(),
             };
+            var node = nodes[i];
+            if (node.Feature == -1) continue;
+            // The grower writes parents before children. Forward edges rule out every cycle.
+            if (node.Feature < 0 || node.Feature >= categories.Length || node.Left <= i || node.Left >= count
+                || node.Right <= i || node.Right >= count || node.Left == node.Right)
+                throw new InvalidDataException($"Invalid feature or child reference at boosted tree node {i}.");
         }
 
-        var sets = new ulong[reader.ReadInt32()][];
+        int setCount = reader.ReadInt32();
+        if (setCount < 0 || setCount > count)
+            throw new InvalidDataException("Invalid boosted tree category set count.");
+        var sets = new ulong[setCount][];
         for (int s = 0; s < sets.Length; s++)
         {
-            sets[s] = new ulong[reader.ReadInt32()];
+            int words = reader.ReadInt32();
+            if (words < 0 || words > (reader.BaseStream.Length - reader.BaseStream.Position) / sizeof(ulong))
+                throw new InvalidDataException("Invalid boosted tree category mask length.");
+            sets[s] = new ulong[words];
             for (int i = 0; i < sets[s].Length; i++) sets[s][i] = reader.ReadUInt64();
+        }
+
+        foreach (var node in nodes)
+        {
+            if (node.Feature < 0) continue;
+            if (categories[node.Feature] is not { } known)
+            {
+                if (node.CategorySet != -1) throw new InvalidDataException("A numeric split has a category set.");
+                continue;
+            }
+
+            // The grower may reserve one extra bit for the missing bin.
+            if (node.CategorySet < 0 || node.CategorySet >= sets.Length
+                || sets[node.CategorySet].Length < (known.Length + 63L) / 64
+                || sets[node.CategorySet].Length > (known.Length + 64L) / 64)
+                throw new InvalidDataException("Invalid category set for a boosted tree split.");
         }
 
         return new BoostedTree(nodes, sets);

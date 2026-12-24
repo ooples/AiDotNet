@@ -116,6 +116,8 @@ public class DeepHitOptions<T> : ModelOptions
     /// <remarks>
     /// The authors' code uses 0 here, 1e-4 for <see cref="L2Regularization"/> and 1e-4 for
     /// <see cref="OutputL1Regularization"/>.
+    /// <para><b>For Beginners:</b> This affects the final layer only. Leave it null to reuse the general L2
+    /// strength or raise it to discourage large output weights.</para>
     /// </remarks>
     public double? OutputL2Regularization { get; set; }
 
@@ -126,6 +128,8 @@ public class DeepHitOptions<T> : ModelOptions
     /// <remarks>
     /// The loss grows by this number times the sum of the absolute output weights. Training with Adam makes unneeded weights
     /// small, but not exactly 0.
+    /// <para><b>For Beginners:</b> Raise this to push weak connections in the output layer closer to zero. A value
+    /// of zero leaves this penalty off.</para>
     /// </remarks>
     public double OutputL1Regularization { get; set; }
 

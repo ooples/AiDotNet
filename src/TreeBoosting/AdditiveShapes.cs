@@ -30,12 +30,17 @@ internal static class AdditiveShapes
         }
 
         int last = shape.Length - 1;
+        // Scale the denominator first so even two very large neighbour weights cannot overflow.
+        double scale = Math.Max(1, strength);
+        double total = 1 / scale + 2 * (strength / scale);
+        double own = (1 / scale) / total;
+        double neighbour = (strength / scale) / total;
         var smoothed = new double[shape.Length];
         for (int b = 0; b <= last; b++)
         {
             double left = shape[Math.Max(0, b - 1)];
             double right = shape[Math.Min(last, b + 1)];
-            smoothed[b] = (shape[b] + strength * (left + right)) / (1 + 2 * strength);
+            smoothed[b] = own * shape[b] + neighbour * left + neighbour * right;
         }
 
         return smoothed;
