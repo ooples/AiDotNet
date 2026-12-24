@@ -1,6 +1,8 @@
 using AiDotNet.Helpers;
 using AiDotNet.Tensors.Helpers;
 using AiDotNet.Tensors.LinearAlgebra;
+using AiDotNet.Enums;
+using AiDotNet.TreeBoosting;
 
 namespace AiDotNet.Regression;
 
@@ -106,20 +108,6 @@ public abstract partial class AsyncDecisionTreeRegressionBase<T> : IRecordsUsedS
     /// <inheritdoc/>
     public virtual ModelOptions GetOptions() => Options;
 
-    /// <summary>
-    /// Gets the regularization method used to prevent overfitting.
-    /// </summary>
-    /// <remarks>
-    /// <para><b>For Beginners:</b> Regularization is a technique used to prevent the model from becoming
-    /// too complex and fitting the training data too closely. This helps the model generalize better
-    /// to new, unseen data.
-    ///
-    /// Think of it like learning to ride a bike:
-    /// - Without regularization, you might only learn to ride on one specific path.
-    /// - With regularization, you learn general bike-riding skills that work on many different paths.
-    /// </para>
-    /// </remarks>
-    protected IRegularization<T, Matrix<T>, Vector<T>> Regularization { get; private set; }
 
     /// <summary>
     /// Gets the default loss function for this async tree-based regression model.
@@ -191,14 +179,12 @@ public abstract partial class AsyncDecisionTreeRegressionBase<T> : IRecordsUsedS
     /// Initializes a new instance of the AsyncDecisionTreeRegressionBase class.
     /// </summary>
     /// <param name="options">The options for configuring the decision tree.</param>
-    /// <param name="regularization">The regularization method to use.</param>
     /// <param name="lossFunction">Loss function for gradient computation. If null, defaults to Mean Squared Error.</param>
-    protected AsyncDecisionTreeRegressionBase(DecisionTreeOptions? options, IRegularization<T, Matrix<T>, Vector<T>>? regularization, ILossFunction<T>? lossFunction = null)
+    protected AsyncDecisionTreeRegressionBase(DecisionTreeOptions? options, ILossFunction<T>? lossFunction = null)
     {
         Options = options ?? new();
         NumOps = MathHelper.GetNumericOperations<T>();
         FeatureImportances = new Vector<T>(0);
-        Regularization = regularization ?? new NoRegularization<T, Matrix<T>, Vector<T>>();
         _defaultLossFunction = lossFunction ?? new MeanSquaredErrorLoss<T>();
     }
 
@@ -287,6 +273,7 @@ public abstract partial class AsyncDecisionTreeRegressionBase<T> : IRecordsUsedS
     /// </remarks>
     public void Train(Matrix<T> x, Vector<T> y)
     {
+        ThrowIfSoftTreeUnsupported(SoftOptions.Enabled);
         Task.Run(() => TrainAsync(x, y)).GetAwaiter().GetResult();
     }
 
@@ -334,6 +321,9 @@ public abstract partial class AsyncDecisionTreeRegressionBase<T> : IRecordsUsedS
         return Task.Run(() => PredictAsync(input)).GetAwaiter().GetResult();
     }
 
+    // Version 1 added every tree setting and the side missing values take; the unversioned layout before it had neither.
+    private const int SavedFormatVersion = 1;
+
     /// <summary>
     /// Serializes the model to a byte array.
     /// </summary>
@@ -357,13 +347,17 @@ public abstract partial class AsyncDecisionTreeRegressionBase<T> : IRecordsUsedS
         using var ms = new MemoryStream();
         using var writer = new BinaryWriter(ms);
 
+        SavedModelFormat.Write(writer, SavedFormatVersion);
         // Serialize options
         writer.Write(Options.MaxDepth);
         writer.Write(Options.MinSamplesSplit);
-        // Write MaxFeatures as int (-1 for NaN, cast to int otherwise)
-        writer.Write(double.IsNaN(Options.MaxFeatures) ? -1 : (int)Options.MaxFeatures);
-        writer.Write(Options.Seed ?? -1);
+        writer.Write(Options.MinSamplesLeaf);
+        writer.Write(Options.MinImpurityDecrease);
+        writer.Write(Options.MaxFeatures);
+        writer.Write(Options.Seed.HasValue);
+        writer.Write(Options.Seed ?? 0);
         writer.Write((int)Options.SplitCriterion);
+        SoftOptions.Write(writer);
 
         // Serialize feature importances
         writer.Write(FeatureImportances.Length);
@@ -398,18 +392,25 @@ public abstract partial class AsyncDecisionTreeRegressionBase<T> : IRecordsUsedS
         // Strips and applies any declared-state trailer, so the body below reads the payload
         // exactly as it did before this existed.
         ModelPersistenceGuard.EnforceBeforeDeserialize();
+        SavedModelFormat.Check(modelData, GetType(), SavedFormatVersion);
         modelData = AiDotNet.Models.ModelStateEnvelope.ExtractOwned(DeclaredState, modelData);
         using var ms = new MemoryStream(modelData);
         using var reader = new BinaryReader(ms);
 
+        SavedModelFormat.Skip(reader);
         // Deserialize options
         Options.MaxDepth = reader.ReadInt32();
         Options.MinSamplesSplit = reader.ReadInt32();
-        int maxFeatures = reader.ReadInt32();
-        Options.MaxFeatures = maxFeatures == -1 ? double.NaN : maxFeatures;
+        Options.MinSamplesLeaf = reader.ReadInt32();
+        Options.MinImpurityDecrease = reader.ReadDouble();
+        Options.MaxFeatures = reader.ReadDouble();
+        bool hasSeed = reader.ReadBoolean();
         int seed = reader.ReadInt32();
-        Options.Seed = seed == -1 ? null : seed;
+        Options.Seed = hasSeed ? seed : null;
         Options.SplitCriterion = (SplitCriterion)reader.ReadInt32();
+        SoftTreeSettings soft = SoftTreeSettings.Read(reader);
+        _trainedSpreads = soft.Columns;
+        ChangeSoftOptions(soft);
 
         // Deserialize feature importances
         int featureCount = reader.ReadInt32();
@@ -453,31 +454,66 @@ public abstract partial class AsyncDecisionTreeRegressionBase<T> : IRecordsUsedS
     /// </remarks>
     public virtual Vector<T> GetParameters()
     {
-        // Get the total number of nodes in the tree
-        int nodeCount = CountNodes(Root);
-
-        // For each node, we store:
-        // 1. Feature index (as converted double)
-        // 2. Split value 
-        // 3. Prediction value
-        // 4. IsLeaf flag (as converted double: 1.0 for leaf, 0.0 for non-leaf)
-        // Plus we need one additional parameter for the node count
-        Vector<T> parameters = new(nodeCount * 4 + 1);
-
-        // Store the node count as the first parameter
-        parameters[0] = NumOps.FromDouble(nodeCount);
-
-        // If the tree is empty, return just the node count
-        if (Root == null)
+        // One block per tree: the node count, then four values per node (split feature, split value, prediction, and
+        // 1 for a leaf, 0 for a split, 2 for a split that sends missing values left). A model without trees is a single 0.
+        var roots = FittedTrees;
+        Vector<T> parameters = new(ParameterCountHelper.ToFlatVectorSize(ParameterCount));
+        int currentIndex = 0;
+        if (roots.Count == 0)
         {
-            return parameters;
+            parameters[0] = NumOps.Zero;
         }
 
-        // Traverse the tree and store each node's parameters
-        int currentIndex = 1;
-        SerializeNodeToVector(Root, parameters, ref currentIndex);
+        var nodeCounts = ConversionsHelper.FromDoubles<T>(roots.Select(root => (double)CountNodes(root)).ToArray());
+        for (int t = 0; t < roots.Count; t++)
+        {
+            nodeCounts.AsSpan(t, 1).CopyTo(parameters.AsWritableSpan().Slice(currentIndex, 1));
+            currentIndex++;
+            SerializeNodeToVector(roots[t], parameters, ref currentIndex);
+        }
 
         return parameters;
+    }
+
+    /// <summary>
+    /// The fitted trees. A single-tree model has its <see cref="Root"/>; an ensemble returns its members' roots, so the
+    /// feature and parameter methods of this class describe the whole ensemble.
+    /// </summary>
+    private protected virtual IReadOnlyList<DecisionTreeNode<T>> FittedTrees =>
+        Root is null ? Array.Empty<DecisionTreeNode<T>>() : new[] { Root };
+
+    /// <summary>Replaces the fitted trees, one root per tree.</summary>
+    private protected virtual void ReplaceFittedTrees(IReadOnlyList<DecisionTreeNode<T>> roots)
+    {
+        if (roots.Count != 1)
+        {
+            throw new ArgumentException($"{GetType().Name} holds one tree; the parameters describe {roots.Count}.", nameof(roots));
+        }
+
+        Root = roots[0];
+    }
+
+    /// <summary>Puts <paramref name="roots"/> into <paramref name="trees"/>, whose settings are kept; the counts must match.</summary>
+    private protected static void ReplaceRoots(List<DecisionTreeRegression<T>> trees, IReadOnlyList<DecisionTreeNode<T>> roots)
+    {
+        if (roots.Count != trees.Count)
+        {
+            throw new ArgumentException($"The model has {trees.Count} trees; the parameters describe {roots.Count}.", nameof(roots));
+        }
+
+        for (int i = 0; i < trees.Count; i++) trees[i].SetRoot(roots[i]);
+    }
+
+    /// <summary>The roots of an ensemble's fitted trees, in order.</summary>
+    private protected static IReadOnlyList<DecisionTreeNode<T>> RootsOf(List<DecisionTreeRegression<T>> trees)
+    {
+        var roots = new List<DecisionTreeNode<T>>(trees.Count);
+        foreach (var tree in trees)
+        {
+            if (tree.GetRoot() is { } root) roots.Add(root);
+        }
+
+        return roots;
     }
 
     /// <summary>
@@ -538,42 +574,37 @@ public abstract partial class AsyncDecisionTreeRegressionBase<T> : IRecordsUsedS
     /// <inheritdoc />
     public virtual IFullModel<T, Matrix<T>, Vector<T>> WithParameters(Vector<T> parameters)
     {
-        // Create a new instance with the same options
-        var newModel = CreateNewInstance();
+        if (parameters is null) throw new ArgumentNullException(nameof(parameters));
 
-        // If the parameter vector is empty or invalid, return the empty model
-        if (parameters.Length < 1)
+        // A copy of this model, so everything the vector does not hold (an ensemble's starting value, learning rate and
+        // tree weights) is kept, with the trees replaced by the vector's.
+        var copy = (AsyncDecisionTreeRegressionBase<T>)Clone();
+        var roots = new List<DecisionTreeNode<T>>();
+        // Each tree's node count says where the next tree's is, so all values are converted once and the counts read from there.
+        double[] values = ConversionsHelper.ToDoubles<T>(parameters.ToArray());
+        int currentIndex = 0;
+        while (currentIndex < values.Length)
         {
-            return newModel;
+            double count = values[currentIndex++];
+            if (!(count >= 0 && count <= (values.Length - currentIndex) / 4 && count == Math.Truncate(count)))
+            {
+                throw new ArgumentException("Invalid parameter vector length", nameof(parameters));
+            }
+
+            int nodeCount = (int)count;
+            if (nodeCount == 0) continue;
+            int end = currentIndex + (4 * nodeCount);
+            if (DeserializeNodeFromVector(parameters, ref currentIndex, end) is not { } root || currentIndex != end)
+            {
+                throw new ArgumentException("The parameter vector does not describe complete trees.", nameof(parameters));
+            }
+
+            roots.Add(root);
         }
 
-        // Get the node count from the first parameter
-        int nodeCount = NumOps.ToInt32(parameters[0]);
-
-        // If there are no nodes, return the empty model
-        if (nodeCount == 0)
-        {
-            return newModel;
-        }
-
-        // Check if the parameter vector has the expected length
-        if (parameters.Length != nodeCount * 4 + 1)
-        {
-            throw new ArgumentException("Invalid parameter vector length");
-        }
-
-        // Reconstruct the tree from the parameter vector
-        int currentIndex = 1;
-        ((AsyncDecisionTreeRegressionBase<T>)newModel).Root = DeserializeNodeFromVector(parameters, ref currentIndex);
-
-        // Assume the feature importances are already calculated and stored in the parameters
-        // or recalculate them based on the reconstructed tree
-        if (FeatureImportances.Length > 0)
-        {
-            ((AsyncDecisionTreeRegressionBase<T>)newModel).FeatureImportances = new Vector<T>(FeatureImportances);
-        }
-
-        return newModel;
+        if (roots.Count == 0 && FittedTrees.Count == 0) return copy;
+        copy.ReplaceFittedTrees(roots);
+        return copy;
     }
 
     /// <summary>
@@ -603,7 +634,7 @@ public abstract partial class AsyncDecisionTreeRegressionBase<T> : IRecordsUsedS
     public virtual IEnumerable<int> GetActiveFeatureIndices()
     {
         var activeFeatures = new HashSet<int>();
-        CollectActiveFeatures(Root, activeFeatures);
+        foreach (var root in FittedTrees) CollectActiveFeatures(root, activeFeatures);
 
         // Models that don't use tree structure (EBM, DeepHit, DeepSurv, etc.)
         // have null Root. Return all feature indices based on FeatureImportances.
@@ -639,7 +670,7 @@ public abstract partial class AsyncDecisionTreeRegressionBase<T> : IRecordsUsedS
     /// </remarks>
     public virtual bool IsFeatureUsed(int featureIndex)
     {
-        return IsFeatureUsedInSubtree(Root, featureIndex);
+        return FittedTrees.Any(root => IsFeatureUsedInSubtree(root, featureIndex));
     }
 
     /// <summary>
@@ -650,7 +681,15 @@ public abstract partial class AsyncDecisionTreeRegressionBase<T> : IRecordsUsedS
     {
         if (Root == null)
         {
-            return new Dictionary<string, T>();
+            // An ensemble has no root of its own: its importances are the ones it aggregated over its trees.
+            var ensemble = new Dictionary<string, T>();
+            var importances = FeatureImportances.AsSpan();
+            for (int f = 0; f < importances.Length; f++)
+            {
+                ensemble[FeatureNames != null && f < FeatureNames.Length ? FeatureNames[f] : $"Feature_{f}"] = importances[f];
+            }
+
+            return ensemble;
         }
 
         var importanceScores = new Dictionary<int, T>();
@@ -821,7 +860,7 @@ public abstract partial class AsyncDecisionTreeRegressionBase<T> : IRecordsUsedS
         parameters[currentIndex++] = NumOps.FromDouble(node.FeatureIndex);
         parameters[currentIndex++] = node.SplitValue;
         parameters[currentIndex++] = node.Prediction;
-        parameters[currentIndex++] = NumOps.FromDouble(node.IsLeaf ? 1.0 : 0.0);
+        parameters[currentIndex++] = NumOps.FromDouble(node.IsLeaf ? 1.0 : node.MissingGoesLeft ? 2.0 : 0.0);
 
         // Recursively serialize child nodes
         if (node.Left != null)
@@ -836,14 +875,20 @@ public abstract partial class AsyncDecisionTreeRegressionBase<T> : IRecordsUsedS
     /// </summary>
     /// <param name="parameters">The parameter vector to read from.</param>
     /// <param name="currentIndex">The current index in the parameter vector.</param>
+    /// <param name="end">Exclusive end of this tree's block.</param>
     /// <returns>The reconstructed node.</returns>
-    private DecisionTreeNode<T>? DeserializeNodeFromVector(Vector<T> parameters, ref int currentIndex)
+    private DecisionTreeNode<T>? DeserializeNodeFromVector(Vector<T> parameters, ref int currentIndex, int end)
     {
+        if (end - currentIndex < 4)
+            throw new ArgumentException("A split is missing a child in its tree block.", nameof(parameters));
+
         // Read the node's parameters
         int featureIndex = NumOps.ToInt32(parameters[currentIndex++]);
         T splitValue = parameters[currentIndex++];
         T prediction = parameters[currentIndex++];
-        bool isLeaf = NumOps.ToInt32(parameters[currentIndex++]) == 1;
+        int kind = NumOps.ToInt32(parameters[currentIndex++]);
+        if (kind is < 0 or > 2) throw new ArgumentException("Unknown tree node type.", nameof(parameters));
+        bool isLeaf = kind == 1;
 
         // Create the node
         var node = new DecisionTreeNode<T>
@@ -851,14 +896,15 @@ public abstract partial class AsyncDecisionTreeRegressionBase<T> : IRecordsUsedS
             FeatureIndex = featureIndex,
             SplitValue = splitValue,
             Prediction = prediction,
-            IsLeaf = isLeaf
+            IsLeaf = isLeaf,
+            MissingGoesLeft = kind == 2
         };
 
         // If it's not a leaf node, recursively deserialize child nodes
         if (!isLeaf)
         {
-            node.Left = DeserializeNodeFromVector(parameters, ref currentIndex);
-            node.Right = DeserializeNodeFromVector(parameters, ref currentIndex);
+            node.Left = DeserializeNodeFromVector(parameters, ref currentIndex, end);
+            node.Right = DeserializeNodeFromVector(parameters, ref currentIndex, end);
         }
 
         return node;
@@ -918,6 +964,7 @@ public abstract partial class AsyncDecisionTreeRegressionBase<T> : IRecordsUsedS
             SplitValue = node.SplitValue,
             Prediction = node.Prediction,
             IsLeaf = node.IsLeaf,
+            MissingGoesLeft = node.MissingGoesLeft,
             LinearModel = node.LinearModel // M5 tree stores linear regression at leaves
         };
 
@@ -1010,7 +1057,7 @@ public abstract partial class AsyncDecisionTreeRegressionBase<T> : IRecordsUsedS
 
             Deserialize(data);
         }
-        catch (Exception ex)
+        catch (Exception ex) when (ex is not InvalidDataException)
         {
             throw new InvalidOperationException($"Failed to load or deserialize model from file '{filePath}'.", ex);
         }
@@ -1019,7 +1066,12 @@ public abstract partial class AsyncDecisionTreeRegressionBase<T> : IRecordsUsedS
     /// <inheritdoc />
     public virtual long ParameterCount
     {
-        get { return CountNodes(Root) * 4 + 1; }
+        get
+        {
+            long count = 0;
+            foreach (var root in FittedTrees) count += (4L * CountNodes(root)) + 1;
+            return Math.Max(1, count);
+        }
     }
 
     /// <inheritdoc/>
@@ -1189,8 +1241,80 @@ public abstract partial class AsyncDecisionTreeRegressionBase<T> : IRecordsUsedS
     /// </remarks>
     public bool UseSoftTree
     {
-        get => Options.UseSoftTree;
-        set => Options.UseSoftTree = value;
+        get => SoftOptions.Enabled;
+        set
+        {
+            ThrowIfSoftTreeUnsupported(value);
+            ChangeSoftOptions(SoftOptions.With(enabled: value));
+        }
+    }
+
+    /// <summary>
+    /// The soft-prediction options with the column spreads of the last fit. A model whose options do not derive from
+    /// <see cref="DecisionTreeOptions"/> reads and writes its own.
+    /// </summary>
+    private protected virtual SoftTreeSettings SoftOptions
+    {
+        get => new(Options.UseSoftTree, Options.SoftTreeTemperature, Options.ScaleSoftTreeTemperature,
+            Options.SoftTreeSpread, TrainedSpreads);
+        set
+        {
+            Options.UseSoftTree = value.Enabled;
+            Options.SoftTreeTemperature = value.Temperature;
+            Options.ScaleSoftTreeTemperature = value.Scaled;
+            Options.SoftTreeSpread = value.Spread;
+        }
+    }
+
+    /// <summary>The spread of every training column; null before training.</summary>
+    private protected ColumnSpreads? TrainedSpreads => _trainedSpreads;
+
+    private ColumnSpreads? _trainedSpreads;
+
+    /// <summary>Records the training columns' spreads and hands them to the member trees. Called at the end of a fit.</summary>
+    private protected void RecordColumnSpreads(double[][] columns)
+    {
+        _trainedSpreads = ColumnSpreads.Measure(columns);
+        CopySoftOptionsToMemberTrees();
+    }
+
+    private void ChangeSoftOptions(SoftTreeSettings settings)
+    {
+        SoftOptions = settings;
+        CopySoftOptionsToMemberTrees();
+    }
+
+    // The members predict with their own copy.
+    private void CopySoftOptionsToMemberTrees()
+    {
+        SoftTreeSettings settings = SoftOptions;
+        foreach (var tree in FittedMemberTrees)
+        {
+            tree.SetSoftPrediction(settings);
+        }
+    }
+
+    /// <summary>
+    /// The fitted member trees, which predict from their own copies of <see cref="UseSoftTree"/> and
+    /// <see cref="SoftTreeTemperature"/>; changing either here passes it on to them. Empty for a model without member
+    /// trees.
+    /// </summary>
+    private protected virtual IEnumerable<DecisionTreeRegression<T>> FittedMemberTrees => Array.Empty<DecisionTreeRegression<T>>();
+
+    /// <summary>
+    /// Whether this model predicts with soft trees when <see cref="UseSoftTree"/> is set. A model without splits to
+    /// soften returns false and refuses the option.
+    /// </summary>
+    private protected virtual bool SupportsSoftTree => false;
+
+    private protected void ThrowIfSoftTreeUnsupported(bool useSoftTree)
+    {
+        if (useSoftTree && !SupportsSoftTree)
+        {
+            throw new NotSupportedException(
+                $"{GetType().Name} does not support UseSoftTree: its predictions do not come from trees whose leaves can be "
+                + "blended by sigmoid gates. Leave UseSoftTree false.");
+        }
     }
 
     /// <summary>
@@ -1212,8 +1336,42 @@ public abstract partial class AsyncDecisionTreeRegressionBase<T> : IRecordsUsedS
     /// </remarks>
     public T SoftTreeTemperature
     {
-        get => NumOps.FromDouble(Options.SoftTreeTemperature);
-        set => Options.SoftTreeTemperature = Convert.ToDouble(value);
+        get => NumOps.FromDouble(SoftOptions.Temperature);
+        set => ChangeSoftOptions(SoftOptions.With(temperature: Convert.ToDouble(value)));
+    }
+
+    /// <summary>
+    /// Gets or sets whether <see cref="SoftTreeTemperature"/> is relative to the spread of each column.
+    /// </summary>
+    /// <value>Default is false: the temperature is in the units of the column a split tests.</value>
+    /// <remarks>
+    /// <para>
+    /// When true, the temperature at a split is <see cref="SoftTreeTemperature"/> times the spread of that split's column
+    /// in the training data (see <see cref="SoftTreeSpread"/>), so one value suits columns on very different scales. The
+    /// spreads are saved with the model, and the setting can be changed after training.
+    /// </para>
+    /// <para><b>For Beginners:</b> Turn this on when some columns hold large numbers (such as income) and others small
+    /// ones (such as age), and you want the same amount of smoothing for all of them.</para>
+    /// </remarks>
+    public bool ScaleSoftTreeTemperature
+    {
+        get => SoftOptions.Scaled;
+        set => ChangeSoftOptions(SoftOptions.With(scaled: value));
+    }
+
+    /// <summary>
+    /// Gets or sets how the spread of a column is measured for <see cref="ScaleSoftTreeTemperature"/>.
+    /// </summary>
+    /// <value>Default is the standard deviation. It has no effect while the temperature is not relative.</value>
+    /// <remarks>
+    /// Missing and infinite values do not count. A column with extreme outliers has a large standard deviation, and so
+    /// very soft splits; the interquartile range avoids that.
+    /// </remarks>
+    /// <exception cref="ArgumentOutOfRangeException">The value is not defined.</exception>
+    public SoftTreeSpread SoftTreeSpread
+    {
+        get => SoftOptions.Spread;
+        set => ChangeSoftOptions(SoftOptions.With(spread: value));
     }
 
     #endregion

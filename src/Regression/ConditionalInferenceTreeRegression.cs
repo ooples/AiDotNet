@@ -1,5 +1,6 @@
 using AiDotNet.Attributes;
 using AiDotNet.Enums;
+using AiDotNet.TreeBoosting;
 
 namespace AiDotNet.Regression;
 
@@ -89,6 +90,9 @@ public partial class ConditionalInferenceTreeRegression<T> : AsyncDecisionTreeRe
     /// <inheritdoc/>
     public override ModelOptions GetOptions() => _options;
 
+    /// <summary>The tree predicts with sigmoid-gated splits when UseSoftTree is set.</summary>
+    private protected override bool SupportsSoftTree => true;
+
     /// <summary>
     /// The root node of the decision tree.
     /// </summary>
@@ -116,12 +120,10 @@ public partial class ConditionalInferenceTreeRegression<T> : AsyncDecisionTreeRe
     /// Initializes a new instance of the <see cref="ConditionalInferenceTreeRegression{T}"/> class.
     /// </summary>
     /// <param name="options">The options that control the tree building process.</param>
-    /// <param name="regularization">Optional regularization to apply to input data to prevent overfitting.</param>
     /// <remarks>
     /// <para>
-    /// The constructor initializes a new conditional inference tree regression model with the specified options
-    /// and optional regularization. The options control various aspects of tree building, such as the maximum
-    /// depth, minimum number of samples required to split a node, and the significance level for statistical tests.
+    /// The constructor initializes a new conditional inference tree regression model with the specified options.
+    /// The options control various aspects of tree building, such as the maximum depth, minimum number of samples required to split a node, and the significance level for statistical tests.
     /// </para>
     /// <para><b>For Beginners:</b> This creates a new prediction model with your chosen settings.
     /// 
@@ -129,14 +131,10 @@ public partial class ConditionalInferenceTreeRegression<T> : AsyncDecisionTreeRe
     /// - How deep (complex) the tree can grow
     /// - How many data points are needed before making a split
     /// - How confident the model must be before creating a split
-    /// 
-    /// The regularization parameter is optional and helps prevent "overfitting" - a problem where
-    /// the model learns the training data too perfectly and performs poorly on new data.
-    /// Think of it like teaching a student the principles rather than just memorizing specific examples.
     /// </para>
     /// </remarks>
-    public ConditionalInferenceTreeRegression(ConditionalInferenceTreeOptions options, IRegularization<T, Matrix<T>, Vector<T>>? regularization = null)
-        : base(options, regularization)
+    public ConditionalInferenceTreeRegression(ConditionalInferenceTreeOptions options)
+        : base(options)
     {
         _options = options;
     }
@@ -180,6 +178,7 @@ public partial class ConditionalInferenceTreeRegression<T> : AsyncDecisionTreeRe
         var columns = DecisionTreeRegression<T>.ToColumns(x);
         var target = DecisionTreeRegression<T>.ToDoubles(y);
         _root = BuildTree(columns, target, Enumerable.Range(0, x.Rows).ToArray(), 0);
+        RecordColumnSpreads(columns);
         await CalculateFeatureImportancesAsync(x.Columns).ConfigureAwait(false);
     }
 
@@ -424,8 +423,7 @@ public partial class ConditionalInferenceTreeRegression<T> : AsyncDecisionTreeRe
     /// <remarks>
     /// <para>
     /// This method asynchronously predicts target values for new input data by traversing the decision tree
-    /// for each input sample. It first applies regularization to the input data if specified, then uses
-    /// parallel processing to make predictions for multiple samples simultaneously.
+    /// for each input sample, several samples at a time.
     /// </para>
     /// <para><b>For Beginners:</b> This method uses the trained model to make predictions on new data.
     /// 
@@ -441,10 +439,10 @@ public partial class ConditionalInferenceTreeRegression<T> : AsyncDecisionTreeRe
     /// </remarks>
     public override async Task<Vector<T>> PredictAsync(Matrix<T> input)
     {
-        // Note: Tree-based methods handle regularization through tree structure parameters
-        // (MaxDepth, MinSamplesSplit, etc.), not through data transformation
+        SoftTreeSettings soft = SoftOptions;
+        GateTemperatures? gates = soft.Enabled ? soft.Gates() : null;
         var tasks = Enumerable.Range(0, input.Rows)
-            .Select(i => new Func<T>(() => PredictSingle(input.GetRow(i))));
+            .Select(i => new Func<T>(() => PredictSingle(input.GetRow(i), gates)));
 
         return new Vector<T>(await ParallelProcessingHelper.ProcessTasksInParallel(tasks, _options.MaxDegreeOfParallelism).ConfigureAwait(false));
     }
@@ -472,8 +470,14 @@ public partial class ConditionalInferenceTreeRegression<T> : AsyncDecisionTreeRe
     /// Think of it like following a flowchart until you reach a final result.
     /// </para>
     /// </remarks>
-    private T PredictSingle(Vector<T> input)
+    [AiDotNet.Attributes.ScalarKernel("Follows one row from the root to a leaf: each comparison depends on the one before it.")]
+    private T PredictSingle(Vector<T> input, GateTemperatures? gates)
     {
+        if (gates is { } temperatures)
+        {
+            return SoftPredict(_root, input, temperatures);
+        }
+
         var node = _root;
         while (node != null && !node.IsLeaf)
         {
@@ -488,6 +492,32 @@ public partial class ConditionalInferenceTreeRegression<T> : AsyncDecisionTreeRe
         }
 
         return node != null ? node.Prediction : NumOps.Zero;
+    }
+
+    /// <summary>
+    /// The soft-tree prediction of one row, as documented on <see cref="DecisionTreeOptions.UseSoftTree"/>: at every
+    /// split the row goes left (x &lt;= threshold) with weight <c>sigma((threshold - x[feature]) / temperature)</c>, and
+    /// the leaf values are blended by the products of the gates on their paths.
+    /// </summary>
+    [AiDotNet.Attributes.ScalarKernel("A soft tree walk visits every node once per row and blends the two children by a scalar gate.")]
+    private T SoftPredict(DecisionTreeNode<T>? node, Vector<T> input, GateTemperatures gates)
+    {
+        if (node == null)
+        {
+            return NumOps.Zero;
+        }
+
+        if (node.IsLeaf)
+        {
+            return node.Prediction;
+        }
+
+        double left = SoftSplit.LeftWeight(NumOps.ToDouble(node.Threshold), NumOps.ToDouble(input[node.FeatureIndex]),
+            gates.Of(node.FeatureIndex), missingGoesLeft: false);
+        if (left >= 1.0) return SoftPredict(node.Left, input, gates);
+        if (left <= 0.0) return SoftPredict(node.Right, input, gates);
+        return NumOps.FromDouble(left * NumOps.ToDouble(SoftPredict(node.Left, input, gates))
+            + (1.0 - left) * NumOps.ToDouble(SoftPredict(node.Right, input, gates)));
     }
 
     /// <summary>
