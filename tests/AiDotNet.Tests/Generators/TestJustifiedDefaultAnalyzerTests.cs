@@ -57,6 +57,10 @@ public sealed class TestJustifiedDefaultAnalyzerTests
     [InlineData("// Kingma and Ba 2015, algorithm 1.\npublic double Beta1 { get; set; } = 0.9;")]
     [InlineData("public void Reset()\n{\n    // Without this, Predict_ShouldBeDeterministic found stale state.\n    _state = null;\n}\nprivate object? _state;")]
     [InlineData("// Clone_ShouldProduceIdenticalOutput caught the shared array.\npublic int[] Copy(int[] a) => (int[])a.Clone();")]
+    [InlineData("/// <summary>The shape for the generated tests.</summary>\npublic string TestInputShape { get; set; } = \"\";")]
+    [InlineData("/// <summary>256 made the training probes slow.</summary>\n[PaperDefault(64, Source = \"Section 3\")]\npublic int Width { get; set; } = 64;")]
+    [InlineData("/// <summary>Lower it for a fast smoke test.</summary>\npublic int Depth { get; set; } = 6;")]
+    [InlineData("// Three times the usual 10-second limit.\npublic const double MaxDuration = 30.0;")]
     [InlineData("// Seconds before the request times out.\npublic int TimeoutSeconds { get; set; } = 30;")]
     public async Task OtherComments_AreNotReported(string members) => Assert.Empty(await RunAsync(members));
 

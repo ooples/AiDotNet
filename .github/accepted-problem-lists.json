@@ -1,1 +1,10 @@
-[]
+[
+  {
+    "list": "src/TestJustifiedDefaultBaseline.txt",
+    "acceptedBecause": "ADNDEFAULT001 is a new rule. These defaults were explained by a test before it existed; each one is removed when it gets the value of its paper or reference implementation."
+  },
+  {
+    "list": "tests/AiDotNet.Tests/ModelDone/ModelGateBaseline.txt",
+    "acceptedBecause": "The checks of defaults, saved models and changed settings are new. The list holds what they found on the models that existed before them."
+  }
+]

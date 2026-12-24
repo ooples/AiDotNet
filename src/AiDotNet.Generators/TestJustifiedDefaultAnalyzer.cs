@@ -55,9 +55,9 @@ public sealed class TestJustifiedDefaultAnalyzer : DiagnosticAnalyzer
         @"\w+_Should[A-Z]\w*"
         + @"|\b[A-Z]\w+(?:Tests|TestBase)\b"
         + @"|\b(?:MoreData|ScaledInput|DifferentInputs|LossStrictlyDecreases\w*|TrainingError)\b"
-        + @"|\b(?i:unit|integration|generated|scaffold|scaffolded|model-family|invariant|smoke|conformance|memorization|training)[ -](?i:tests?|probes?|fixtures?|invariants?)\b"
+        + @"|\b(?i:unit|integration|generated|scaffold|scaffolded|model-family|invariant|conformance|memorization|training)[ -](?i:tests?|probes?|fixtures?|invariants?)\b"
         + @"|\b(?i:xunit|test|CI|shard)(?:'s)?[ -](?i:gate|budget|time ?-?outs?|time[ -]limits?|harness)\b"
-        + @"|\b[0-9]+[ -]?(?:s|sec|seconds?)[ -](?:gate|budget|time ?-?out|limit)\b",
+        + @"|\b[0-9]+[ -]?(?:s|sec|seconds?)[ -](?:gate|budget|time ?-?out)\b",
         RegexOptions.CultureInvariant);
 
     private static readonly string[] SettingTypeSuffixes = { "Options", "Optimizer", "Scheduler", "Config", "Configuration" };
@@ -114,9 +114,23 @@ public sealed class TestJustifiedDefaultAnalyzer : DiagnosticAnalyzer
             var match = TestReference.Match(trivia.ToFullString());
             if (!match.Success) continue;
             var target = Target(trivia);
-            if (target is null || !SetsDefault(target) || !reported.Add(target)) continue;
+            if (target is null || !SetsDefault(target) || IsForTestsOrHasASource(target) || !reported.Add(target)) continue;
             yield return (MemberName(target), trivia.GetLocation(), match.Value);
         }
+    }
+
+    /// <summary>
+    /// A property that configures the generated tests (LayerPropertyAttribute.TestInputShape) speaks of them by design, and a
+    /// value with [PaperDefault(..., Source = "...")] states its source; its comment may tell what the wrong value cost.
+    /// </summary>
+    private static bool IsForTestsOrHasASource(SyntaxNode target)
+    {
+        if (target.AncestorsAndSelf().OfType<PropertyDeclarationSyntax>().FirstOrDefault() is not { } property) return false;
+        return property.Identifier.ValueText.StartsWith("Test", StringComparison.Ordinal)
+            || property.AttributeLists.SelectMany(list => list.Attributes).Any(attribute =>
+                attribute.Name.ToString().Split('.').Last() is "PaperDefault" or "PaperDefaultAttribute"
+                && attribute.ArgumentList is { } arguments
+                && arguments.Arguments.Any(argument => argument.NameEquals?.Name.Identifier.ValueText == "Source"));
     }
 
     private static bool IsComment(SyntaxTrivia trivia) => trivia.Kind() is SyntaxKind.SingleLineCommentTrivia
