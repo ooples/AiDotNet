@@ -11935,6 +11935,10 @@ public abstract class LayerBase<T> : ILayer<T>, ITrainableLayer<T>, IParameterSo
     /// to the appropriate default for their activation function.
     /// </summary>
     protected void InitializeLayerWeights(Tensor<T> tensor, int fanIn, int fanOut)
+        => InitializeLayerWeightsCore(tensor, fanIn, fanOut);
+
+    /// <summary>Returns the strategy that drew the weights so a paired bias can use its fan-in and RNG state.</summary>
+    private protected IInitializationStrategy<T> InitializeLayerWeightsCore(Tensor<T> tensor, int fanIn, int fanOut)
     {
         // An interface-only strategy owns its initialization semantics. Without a reseeding
         // contract, substituting Xavier would silently discard custom fills and failure behavior.
@@ -11942,7 +11946,7 @@ public abstract class LayerBase<T> : ILayer<T>, ITrainableLayer<T>, IParameterSo
             && custom is not Initialization.InitializationStrategyBase<T>)
         {
             custom.InitializeWeights(tensor, fanIn, fanOut);
-            return;
+            return custom;
         }
 
         // Closes #1383, #1539: when this layer has a RandomSeed pinned (set by
@@ -11967,7 +11971,7 @@ public abstract class LayerBase<T> : ILayer<T>, ITrainableLayer<T>, IParameterSo
             && (configured.LoadFromExternal || configured is not Initialization.InitializationStrategyBase<T>))
         {
             configured.InitializeWeights(tensor, fanIn, fanOut);
-            return;
+            return configured;
         }
 
         if (RandomSeed.HasValue)
@@ -11995,7 +11999,7 @@ public abstract class LayerBase<T> : ILayer<T>, ITrainableLayer<T>, IParameterSo
                     ? sb.WithSeededRandom(rng)
                     : new Initialization.EagerInitializationStrategy<T>(rng);
             seeded.InitializeWeights(tensor, fanIn, fanOut);
-            return;
+            return seeded;
         }
 
         // No pinned seed: use the configured non-lazy strategy as-is (its own
@@ -12003,10 +12007,11 @@ public abstract class LayerBase<T> : ILayer<T>, ITrainableLayer<T>, IParameterSo
         if (InitializationStrategy is not null && !InitializationStrategy.IsLazy)
         {
             InitializationStrategy.InitializeWeights(tensor, fanIn, fanOut);
-            return;
+            return InitializationStrategy;
         }
 
         DefaultStrategy.Value.InitializeWeights(tensor, fanIn, fanOut);
+        return DefaultStrategy.Value;
     }
 
     /// <summary>

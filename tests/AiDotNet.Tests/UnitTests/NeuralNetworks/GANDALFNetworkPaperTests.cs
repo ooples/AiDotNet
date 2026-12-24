@@ -111,7 +111,10 @@ public class GANDALFNetworkPaperTests
         await Task.Yield();
         const int categories = 200, width = 50, features = width + 14;
         var options = new GANDALFOptions<double> { NumStages = 1, CategoricalCardinalities = [categories], Seed = 9 };
-        var weights = TrainedWeights(new GANDALFNetwork<double>(Architecture(NeuralNetworkTaskType.Regression, 15, 40), options));
+        double[] Build() => TrainedWeights(new GANDALFNetwork<double>(
+            Architecture(NeuralNetworkTaskType.Regression, 15, 40), options.Clone()));
+        var weights = Build();
+        Assert.Equal(weights, Build());
         int position = 0;
         double[] Next(int count) => weights.Skip((position += count) - count).Take(count).ToArray();
         AssertDeviation(Next(categories * width), 1.0);
