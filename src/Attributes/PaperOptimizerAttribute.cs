@@ -227,6 +227,14 @@ public sealed class PaperOptimizerAttribute : Attribute
     /// <summary>Whether the paper uses Nesterov momentum.</summary>
     public bool UseNesterov { get; set; }
 
+    /// <summary>
+    /// Whether the authors' training code keeps the learning rate inside the momentum velocity
+    /// (<c>v = μ·v + η·g; θ = θ − v</c>, as Caffe and TensorFlow's RMSProp do) instead of applying it to the whole
+    /// velocity (<c>v = μ·v + g; θ = θ − η·v</c>, PyTorch's form and the default). For SGD with momentum and RMSProp;
+    /// it matters only when the rate changes.
+    /// </summary>
+    public bool VelocityIncludesLearningRate { get; set; }
+
     /// <summary>RMSProp's decay / smoothing constant (often written rho or alpha). Unset means unstated.</summary>
     public double Rho { get; set; } = double.NaN;
 
@@ -415,6 +423,7 @@ public sealed class PaperOptimizerAttribute : Attribute
         || !double.IsNaN(MinLearningRate)
         || !double.IsNaN(MaxGradientNorm)
         || UseNesterov
+        || VelocityIncludesLearningRate
         || WarmupSteps > 0
         || !double.IsNaN(WarmupFraction)
         || !double.IsNaN(HoldFraction)

@@ -1695,6 +1695,12 @@ public abstract partial class TimeSeriesModelBase<T> : IRecordsUsedSeed, ITimeSe
     }
 
     /// <summary>
+    /// The number of first training rows the fitted model cannot predict from what came before them, because the level they
+    /// start from is unknown.
+    /// </summary>
+    internal virtual int StartUpRows => 0;
+
+    /// <summary>
     /// Evaluates the performance of the trained model on test data.
     /// </summary>
     /// <param name="xTest">The input features matrix for testing.</param>

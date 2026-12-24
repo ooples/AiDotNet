@@ -42,6 +42,7 @@ public partial class AiModelResult<T, TInput, TOutput>
         Func<TOutput, Vector<T>> convertFromModelOutput,
         IAugmentationPolicy<T, TAugData>? augmentationPipeline = null)
     {
+        using var modelEngineScope = EnterModelEngine();
         var augConfig = Options?.AugmentationConfig;
         if (augConfig == null)
         {
@@ -130,6 +131,7 @@ public partial class AiModelResult<T, TInput, TOutput>
         TInput data,
         IAugmentationPolicy<T, TInput>? augmentationPipeline = null)
     {
+        using var modelEngineScope = EnterModelEngine();
         // This overload requires TInput to be the same as TAugData
         // Use the generic version for type conversions
         return PredictWithTestTimeAugmentation(
