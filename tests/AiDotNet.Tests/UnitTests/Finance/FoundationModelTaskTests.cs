@@ -212,7 +212,7 @@ public class FoundationModelTaskTests
             HiddenDimension = 8, NumLayers = 1, NumHeads = 2, DropoutRate = 0, Seed = 3
         };
         var model = new TimesFM<double>(Arch(), options);
-        var input = Series(1, 1).Reshape(new[] { 1, Context });
+        var input = Series(1, 1);
         var before = model.Predict(input).ToArray();
         Assert.Equal(8, before.Length);
         options.MaxContextLength = Context;
@@ -234,7 +234,7 @@ public class FoundationModelTaskTests
 
         var values = Enumerable.Range(0, Context).Select(i => 5 + Math.Sin(0.4 * i)).ToArray();
         var older = values.Select((value, i) => i < Context / 2 ? 100 - 3 * value : value).ToArray();
-        Tensor<double> Row(double[] row) => new(new[] { 1, row.Length }, new Vector<double>(row));
+        Tensor<double> Row(double[] row) => new(new[] { 1, row.Length, 1 }, new Vector<double>(row));
 
         var limited = Build(Context, Context / 2);
         Assert.Equal(2, limited.NumPatches);
@@ -262,7 +262,7 @@ public class FoundationModelTaskTests
         Assert.Equal(3, model.Layers.OfType<MLPMixerBlockLayer<double>>().Count());
         Assert.Throws<ArgumentException>(() => Build(true, hidden: 30));
 
-        var input = new Tensor<double>(new[] { 1, Context }, new Vector<double>(
+        var input = new Tensor<double>(new[] { 1, Context, 1 }, new Vector<double>(
             Enumerable.Range(0, Context).Select(i => 5 + Math.Sin(0.4 * i)).ToArray()));
         var target = new Tensor<double>(new[] { 1, 2 }, new Vector<double>(new[] { 5.5, 4.5 }));
         double Error() => model.Predict(input).ToArray().Zip(target.ToArray(), (p, t) => (p - t) * (p - t)).Sum();
