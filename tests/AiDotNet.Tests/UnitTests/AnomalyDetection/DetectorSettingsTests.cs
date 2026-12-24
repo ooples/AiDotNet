@@ -5,6 +5,7 @@ using AiDotNet.AnomalyDetection.DistanceBased;
 using AiDotNet.AnomalyDetection.Ensemble;
 using AiDotNet.AnomalyDetection.Linear;
 using AiDotNet.Enums;
+using AiDotNet.Interfaces;
 using AiDotNet.Models.Options;
 using AiDotNet.Tensors.LinearAlgebra;
 using Xunit;
@@ -99,26 +100,173 @@ public class DetectorSettingsTests
         Assert.Equal(trained.Predict(rows).ToArray(), loaded.Predict(rows).ToArray());
     }
 
-    /// <summary>A file without settings, as older versions wrote it, is scored with those of the detector it is loaded into.</summary>
+    /// <summary>
+    /// A file without settings, as older versions wrote it, loaded into a default detector: the same scores, a refusal, or a
+    /// notice that names the settings. Never other scores without a word.
+    /// </summary>
+    [Theory(Timeout = 600000)]
+    [MemberData(nameof(Detectors))]
+    public async Task OldFileOfOtherSettings_ScoresTheSame_IsRefused_OrGivesANotice(string name)
+    {
+        await Task.Yield();
+        var type = Definitions[name].MakeGenericType(typeof(double));
+        var rows = Rows(SeriesOnly.Contains(name) ? 1 : 4);
+        var trained = Create(type, name, useDefaults: false);
+        trained.Fit(rows);
+        var loaded = Create(type, name, useDefaults: true);
+
+        if (Refused(loaded, WithoutSettings(trained.Serialize()))) return;
+
+        Assert.False(MustRefuse.Contains(name), $"{name}: the file shows that it was trained with other settings.");
+        bool same = trained.ScoreAnomalies(rows).ToArray().SequenceEqual(loaded.ScoreAnomalies(rows).ToArray());
+        Assert.True(same || ((ITrainingNoticeSource)loaded).TrainingNotices.Count == 1, $"{name}: other scores without a notice.");
+    }
+
+    // With the values of this test, something fitted in the file contradicts the default settings
+    private static readonly string[] MustRefuse =
+    {
+        "CBLOFDetector", "COFDetector", "DAGMMDetector", "FastABODDetector", "FeatureBaggingDetector", "GMMDetector", "INFLODetector",
+        "KernelPCADetector", "LoOPDetector", "LSCPDetector", "MatrixProfileDetector", "RandomSubspaceDetector", "SOSDetector",
+        "XGBODDetector",
+    };
+
+    /// <summary>An old file of a default detector still loads into a default detector and scores the same.</summary>
+    [Theory(Timeout = 600000)]
+    [MemberData(nameof(Detectors))]
+    public async Task OldFileOfDefaultSettings_StillLoads(string name)
+    {
+        await Task.Yield();
+        var type = Definitions[name].MakeGenericType(typeof(double));
+        var rows = Rows(SeriesOnly.Contains(name) ? 1 : 4);
+        var trained = Create(type, name, useDefaults: true);
+        trained.Fit(rows);
+        var loaded = Create(type, name, useDefaults: true);
+        loaded.Deserialize(WithoutSettings(trained.Serialize()));
+        Assert.Equal(trained.ScoreAnomalies(rows).ToArray(), loaded.ScoreAnomalies(rows).ToArray());
+        Assert.Equal(trained.Predict(rows).ToArray(), loaded.Predict(rows).ToArray());
+    }
+
+    /// <summary>Gamma follows from the support vectors, or the file is refused.</summary>
+    [Theory(Timeout = 600000)]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task OldOneClassSvmFile_ScoresTheSame_OrIsRefused(bool linear)
+    {
+        await Task.Yield();
+        int loadedFiles = 0;
+        foreach (double nu in new[] { 0.05, 0.1, 1.0 / 3.0, 0.5 })
+            foreach (double gamma in new[] { 0.001, 0.02, 0.25, 0.7, 2.0, 10.0, 1000.0 })
+            {
+                loadedFiles += Check(OneClass<double>(linear, nu, gamma), OneClass<double>(linear, 0.1, null), Rows(4), 1e-9);
+                loadedFiles += Check(OneClass<float>(linear, nu, gamma), OneClass<float>(linear, 0.1, null), Floats(Rows(4)), 1e-3);
+            }
+
+        Assert.True(loadedFiles >= 30, $"Only {loadedFiles} of 56 files were loaded.");
+    }
+
+    // 1 if the old file was loaded, 0 if it was refused
+    private static int Check<T>(AnomalyDetectorBase<T> trained, AnomalyDetectorBase<T> loaded, Matrix<T> rows, double tolerance)
+    {
+        trained.Fit(rows);
+        if (Refused(loaded, WithoutSettings(trained.Serialize()))) return 0;
+        double[] before = trained.ScoreAnomalies(rows).Select(value => Convert.ToDouble(value)).ToArray();
+        double[] after = loaded.ScoreAnomalies(rows).Select(value => Convert.ToDouble(value)).ToArray();
+        double spread = before.Max() - before.Min(), threshold = Convert.ToDouble(trained.Threshold);
+        for (int i = 0; i < before.Length; i++)
+        {
+            Assert.True(Math.Abs(before[i] - after[i]) <= tolerance * spread, $"Row {i}: {before[i]} became {after[i]}.");
+            // A row whose score is the threshold up to rounding can fall on either side
+            if (Math.Abs(before[i] - threshold) > tolerance * spread) Assert.Equal(before[i] > threshold, after[i] > threshold);
+        }
+
+        return 1;
+    }
+
+    /// <summary>No two rows are similar at this gamma, so the file does not show it; the user can still name it.</summary>
     [Theory(Timeout = 120000)]
-    [InlineData(0.7, true)]
-    [InlineData(0.2, false)]
-    public async Task FileWithoutSettings_KeepsThoseOfTheInstance(double gamma, bool same)
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task OldOneClassSvmFileWithoutATraceOfGamma_NeedsTheGamma(bool linear)
     {
         await Task.Yield();
         var rows = Rows(4);
-        var trained = new OCSVMDetector<double>(nu: 0.2, gamma: 0.7);
+        var trained = OneClass<double>(linear, 0.1, 1000.0);
         trained.Fit(rows);
-        byte[] file = trained.Serialize();
-        // Under another name the entry is unknown, and the file reads as one without it
-        byte[] name = System.Text.Encoding.UTF8.GetBytes("AnomalyDetectorBase.$settings");
-        int at = Enumerable.Range(0, file.Length - name.Length).Single(i => file.Skip(i).Take(name.Length).SequenceEqual(name));
-        file[at + name.Length - 1] = (byte)'z';
+        byte[] file = WithoutSettings(trained.Serialize());
 
-        var loaded = new OCSVMDetector<double>(nu: 0.2, gamma: gamma);
+        Assert.True(Refused(OneClass<double>(linear, 0.1, null), file));
+        var loaded = OneClass<double>(linear, 0.1, 1000.0);
         loaded.Deserialize(file);
+        Assert.Equal(trained.ScoreAnomalies(rows).ToArray(), loaded.ScoreAnomalies(rows).ToArray());
+    }
 
-        Assert.Equal(same, trained.ScoreAnomalies(rows).ToArray().SequenceEqual(loaded.ScoreAnomalies(rows).ToArray()));
+    /// <summary>A notice from an old file does not outlive a new training or a file with settings.</summary>
+    [Fact(Timeout = 120000)]
+    public async Task NoticeOfAnOldFile_EndsWithTheNextTrainingOrFile()
+    {
+        await Task.Yield();
+        var rows = Rows(1);
+        var detector = new AiDotNet.AnomalyDetection.TimeSeries.MovingAverageDetector<double>(windowSize: 5);
+        detector.Fit(rows);
+        byte[] file = detector.Serialize();
+        var source = (ITrainingNoticeSource)detector;
+        Assert.Empty(source.TrainingNotices);
+
+        detector.Deserialize(WithoutSettings(file));
+        Assert.Contains("windowSize", Assert.Single(source.TrainingNotices));
+        detector.Deserialize(file);
+        Assert.Empty(source.TrainingNotices);
+        detector.Deserialize(WithoutSettings(file));
+        detector.Train(rows, new Vector<double>(rows.Rows));
+        Assert.Empty(source.TrainingNotices);
+    }
+
+    private static AnomalyDetectorBase<T> OneClass<T>(bool linear, double nu, double? gamma) => linear
+        ? gamma is double g ? new OneClassSVM<T>(nu: nu, gamma: g) : new OneClassSVM<T>(nu: nu)
+        : gamma is double h ? new OCSVMDetector<T>(nu: nu, gamma: h) : new OCSVMDetector<T>(nu: nu);
+
+    private static bool Refused<T>(AnomalyDetectorBase<T> detector, byte[] file)
+    {
+        try
+        {
+            detector.Deserialize(file);
+            return false;
+        }
+        catch (InvalidDataException)
+        {
+            Assert.False(detector.IsFitted);
+            return true;
+        }
+    }
+
+    // Under another name an entry is unknown, and the file reads as one without it. Members of an ensemble have their own.
+    private static byte[] WithoutSettings(byte[] saved)
+    {
+        byte[] file = (byte[])saved.Clone();
+        int found = 0;
+        foreach (string entry in new[] { "AnomalyDetectorBase.$settings", "OCSVMDetector._fittedGamma", "OneClassSVM._fittedGamma" })
+        {
+            byte[] name = System.Text.Encoding.UTF8.GetBytes(entry);
+            for (int i = 0; i + name.Length <= file.Length; i++)
+            {
+                int k = 0;
+                while (k < name.Length && file[i + k] == name[k]) k++;
+                if (k < name.Length) continue;
+                file[i + k - 1] = (byte)'~';
+                found++;
+            }
+        }
+
+        Assert.True(found > 0);
+        return file;
+    }
+
+    private static Matrix<float> Floats(Matrix<double> rows)
+    {
+        var result = new Matrix<float>(rows.Rows, rows.Columns);
+        for (int i = 0; i < rows.Rows; i++)
+            for (int j = 0; j < rows.Columns; j++) result[i, j] = (float)rows[i, j];
+        return result;
     }
 
     [Fact(Timeout = 120000)]

@@ -146,6 +146,9 @@ public partial class DeepSVDDDetector<T> : AnomalyDetectorBase<T>
     }
 
     /// <inheritdoc/>
+    private protected override string? SettingsAnOldFileCannotShow => "the hiddenDim and outputDim";
+
+    /// <inheritdoc/>
     public override void Fit(Matrix<T> X)
     {
         ValidateInput(X);

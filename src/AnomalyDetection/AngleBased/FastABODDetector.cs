@@ -74,6 +74,14 @@ public partial class FastABODDetector<T> : AnomalyDetectorBase<T>
     }
 
     /// <inheritdoc/>
+    private protected override void CheckSettingsOfOldFile()
+    {
+        if (_trainingData is not { } rows) return;
+        if (rows.Rows <= _k) throw OtherSettings("k");
+        RequireThresholdOf(ScoreAnomaliesInternal(rows, excludeSelf: true), "k");
+    }
+
+    /// <inheritdoc/>
     public override void Fit(Matrix<T> X)
     {
         ValidateInput(X);

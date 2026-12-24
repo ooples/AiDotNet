@@ -97,6 +97,16 @@ public partial class LSCPDetector<T> : AnomalyDetectorBase<T>
     }
 
     /// <inheritdoc/>
+    private protected override string? SettingsAnOldFileCannotShow => "the localRegionSize and randomSeed";
+
+    /// <inheritdoc/>
+    private protected override void CheckSettingsOfOldFile()
+    {
+        if (_baseDetectors?.Count != _nEstimators) throw OtherSettings("nEstimators");
+        if (_trainingData is { } rows) RequireThresholdOf(ScoreAnomaliesInternal(rows), "localRegionSize or randomSeed");
+    }
+
+    /// <inheritdoc/>
     public override void Fit(Matrix<T> X)
     {
         ValidateInput(X);

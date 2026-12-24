@@ -86,6 +86,17 @@ public partial class SOSDetector<T> : AnomalyDetectorBase<T>
     }
 
     /// <inheritdoc/>
+    private protected override void CheckSettingsOfOldFile()
+    {
+        if (_trainingData is not { } rows) return;
+        int n = rows.Rows;
+        if (_perplexity > n - 1) throw OtherSettings("perplexity");
+        var training = AnomalyTensorOps.ToTensor(rows);
+        var offDiagonal = Engine.ScalarMinusTensor(NumOps.One, Engine.TensorEye<T>(n));
+        RequireSame(_sigmas, SearchSigmas(AnomalyTensorOps.PairwiseSquaredDistances(training, training), offDiagonal).ToVector(), "perplexity");
+    }
+
+    /// <inheritdoc/>
     public override void Fit(Matrix<T> X)
     {
         ValidateInput(X);

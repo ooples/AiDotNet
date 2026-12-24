@@ -142,6 +142,9 @@ public partial class VAEDetector<T> : AnomalyDetectorBase<T>
     }
 
     /// <inheritdoc/>
+    private protected override string? SettingsAnOldFileCannotShow => "the latentDim and hiddenDim";
+
+    /// <inheritdoc/>
     public override void Fit(Matrix<T> X)
     {
         ValidateInput(X);

@@ -105,6 +105,12 @@ public partial class GMMDetector<T> : AnomalyDetectorBase<T>
     }
 
     /// <inheritdoc/>
+    private protected override void CheckSettingsOfOldFile()
+    {
+        if (_weights.Length != _nComponents) throw OtherSettings("nComponents");
+    }
+
+    /// <inheritdoc/>
     public override void Fit(Matrix<T> X)
     {
         // Fitting is not a training step of the caller: the fitted mixture outlives the call, and an engine result

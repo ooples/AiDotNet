@@ -6377,6 +6377,9 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
                     // Model is the JSON skeleton built from the type's defaults, so it adopts the saved architecture.
                     using (AiDotNet.NeuralNetworks.SerializedArchitectureAdoption.Begin())
                         Model.Deserialize(modelBytes);
+                    // A model can have something to say about an older file it just loaded
+                    if (Model is ITrainingNoticeSource source)
+                        TrainingNotices = TrainingNotices.Union(source.TrainingNotices).ToArray();
                 }
 
                 if (Model != null)

@@ -104,6 +104,14 @@ public partial class MatrixProfileDetector<T> : AnomalyDetectorBase<T>
     }
 
     /// <inheritdoc/>
+    private protected override void CheckSettingsOfOldFile()
+    {
+        if (_trainingValues is not { } values) return;
+        if (_matrixProfile?.Length != values.Length - _subsequenceLength + 1) throw OtherSettings("subsequenceLength");
+        RequireSame(_matrixProfile, ComputeMatrixProfile(values.AsTensor()).ToVector(), "exclusion zone");
+    }
+
+    /// <inheritdoc/>
     public override void Fit(Matrix<T> X)
     {
         ValidateInput(X);

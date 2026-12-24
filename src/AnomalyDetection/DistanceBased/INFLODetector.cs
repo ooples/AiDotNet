@@ -80,6 +80,16 @@ public partial class INFLODetector<T> : AnomalyDetectorBase<T>
     }
 
     /// <inheritdoc/>
+    private protected override void CheckSettingsOfOldFile()
+    {
+        if (_trainingData is not { } rows) return;
+        if (rows.Rows <= _k) throw OtherSettings("k");
+        var data = AnomalyTensorOps.ToTensor(rows);
+        var distances = AnomalyTensorOps.NearestNeighbors(data, data, _k, true, out _);
+        RequireSame(_kDistances, Engine.ReduceMax(distances, new[] { 1 }, false).ToVector(), "k");
+    }
+
+    /// <inheritdoc/>
     public override void Fit(Matrix<T> X)
     {
         ValidateInput(X);

@@ -62,6 +62,9 @@ public partial class OneClassSVM<T> : AnomalyDetectorBase<T>
     private Vector<T>? _alphas;
     private T _rho;
 
+    // The gamma of the last fit; it saves with the model
+    private double _fittedGamma;
+
     /// <summary>
     /// Gets the nu parameter (upper bound on outlier fraction).
     /// </summary>
@@ -163,6 +166,15 @@ public partial class OneClassSVM<T> : AnomalyDetectorBase<T>
     }
 
     /// <inheritdoc/>
+    private protected override void CheckSettingsOfOldFile()
+    {
+        if (_supportVectors is { } supportVectors && _alphas is { } alphas)
+        {
+            _fittedGamma = OneClassSvmGamma.Recover(supportVectors, alphas, _rho, _gamma > 0 ? _gamma : null);
+        }
+    }
+
+    /// <inheritdoc/>
     public override void Fit(Matrix<T> X)
     {
         ValidateInput(X);
@@ -180,6 +192,7 @@ public partial class OneClassSVM<T> : AnomalyDetectorBase<T>
 
         // Auto-detect gamma if not specified
         double effectiveGamma = _gamma > 0 ? _gamma : 1.0 / numFeatures;
+        _fittedGamma = effectiveGamma;
 
         // Solve the one-class dual exactly as LIBSVM (and so scikit-learn's OneClassSVM) does. The solver works
         // in LIBSVM's scale (0 <= alpha_i <= 1, sum(alpha) = nu*n); dividing alpha and rho by nu*n gives the
@@ -224,8 +237,7 @@ public partial class OneClassSVM<T> : AnomalyDetectorBase<T>
             throw new InvalidOperationException("Model not properly fitted.");
         }
 
-        double effectiveGamma = _gamma > 0 ? _gamma : 1.0 / supportVectors.Columns;
-        return ScoreAnomaliesInternal(X, effectiveGamma);
+        return ScoreAnomaliesInternal(X, _fittedGamma);
     }
 
     private Vector<T> ScoreAnomaliesInternal(Matrix<T> X, double gamma)

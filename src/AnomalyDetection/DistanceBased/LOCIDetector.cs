@@ -105,6 +105,15 @@ public partial class LOCIDetector<T> : AnomalyDetectorBase<T>
     }
 
     /// <inheritdoc/>
+    private protected override string? SettingsAnOldFileCannotShow => "the alpha and kMax";
+
+    /// <inheritdoc/>
+    private protected override void CheckSettingsOfOldFile()
+    {
+        if (_trainingData is { } rows) RequireThresholdOf(ScoreAnomaliesInternal(rows), "alpha or kMax");
+    }
+
+    /// <inheritdoc/>
     public override void Fit(Matrix<T> X)
     {
         ValidateInput(X);

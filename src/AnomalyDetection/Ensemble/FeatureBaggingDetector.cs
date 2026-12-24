@@ -110,6 +110,13 @@ public partial class FeatureBaggingDetector<T> : AnomalyDetectorBase<T>
     }
 
     /// <inheritdoc/>
+    private protected override void CheckSettingsOfOldFile()
+    {
+        if (_baseDetectors?.Count != _nEstimators) throw OtherSettings("nEstimators");
+        if (_trainingData is { } rows) RequireThresholdOf(ScoreAnomaliesInternal(rows), "combination");
+    }
+
+    /// <inheritdoc/>
     public override void Fit(Matrix<T> X)
     {
         ValidateInput(X);

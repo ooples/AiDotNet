@@ -169,6 +169,15 @@ public partial class DAGMMDetector<T> : AnomalyDetectorBase<T>
     }
 
     /// <inheritdoc/>
+    private protected override string? SettingsAnOldFileCannotShow => "the latentDim and hiddenDim";
+
+    /// <inheritdoc/>
+    private protected override void CheckSettingsOfOldFile()
+    {
+        if (_phi is { } weights && weights.Length != _numMixtures) throw OtherSettings("numMixtures");
+    }
+
+    /// <inheritdoc/>
     public override void Fit(Matrix<T> X)
     {
         // Fitting is not a training step of the caller: the fitted mixture outlives the call, and an engine result

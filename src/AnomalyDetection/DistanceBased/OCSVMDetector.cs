@@ -64,6 +64,9 @@ public partial class OCSVMDetector<T> : AnomalyDetectorBase<T>
 
     private T _rho;
 
+    // The gamma of the last fit; it saves with the model
+    private double _fittedGamma;
+
 
     /// <summary>
     /// Gets the nu parameter.
@@ -113,17 +116,24 @@ public partial class OCSVMDetector<T> : AnomalyDetectorBase<T>
     }
 
     /// <inheritdoc/>
+    private protected override void CheckSettingsOfOldFile()
+    {
+        if (_supportVectors is { } supportVectors && _alphas is { } alphas)
+        {
+            _fittedGamma = OneClassSvmGamma.Recover(supportVectors, alphas, _rho, _gamma > 0 ? _gamma : null);
+        }
+    }
+
+    /// <inheritdoc/>
     public override void Fit(Matrix<T> X)
     {
         ValidateInput(X);
 
         int d = X.Columns;
-        T effectiveGamma = _gamma > 0
-            ? NumOps.FromDouble(_gamma)
-            : NumOps.Divide(NumOps.One, NumOps.FromDouble(d));
+        _fittedGamma = _gamma > 0 ? _gamma : 1.0 / d;
 
         // Solve the one-class dual as LIBSVM does
-        TrainOCSVM(X, effectiveGamma);
+        TrainOCSVM(X, NumOps.FromDouble(_fittedGamma));
 
         // Calculate scores for training data to set threshold
         var trainingScores = ScoreAnomaliesInternal(X);
@@ -194,9 +204,7 @@ public partial class OCSVMDetector<T> : AnomalyDetectorBase<T>
             throw new InvalidOperationException("Model not properly fitted.");
         }
 
-        T effectiveGamma = _gamma > 0
-            ? NumOps.FromDouble(_gamma)
-            : NumOps.Divide(NumOps.One, NumOps.FromDouble(X.Columns));
+        T effectiveGamma = NumOps.FromDouble(_fittedGamma);
         var engine = Engine;
         int svCount = supportVectors.Rows;
 

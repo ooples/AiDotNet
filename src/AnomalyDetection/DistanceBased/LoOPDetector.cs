@@ -94,6 +94,15 @@ public partial class LoOPDetector<T> : AnomalyDetectorBase<T>
     }
 
     /// <inheritdoc/>
+    private protected override void CheckSettingsOfOldFile()
+    {
+        if (_trainingData is not { } rows) return;
+        if (rows.Rows <= _k) throw OtherSettings("k");
+        RequireSame(_probabilisticDistances, ComputeProbabilisticDistances(rows), "k");
+        RequireThresholdOf(ScoreAnomaliesInternal(rows), "lambda");
+    }
+
+    /// <inheritdoc/>
     public override void Fit(Matrix<T> X)
     {
         ValidateInput(X);

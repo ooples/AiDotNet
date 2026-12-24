@@ -28,7 +28,7 @@ namespace AiDotNet.AnomalyDetection;
 /// - Random Seed: 42 - for reproducibility
 /// </para>
 /// </remarks>
-public abstract partial class AnomalyDetectorBase<T> : ModelBase<T, Matrix<T>, Vector<T>>, IAnomalyDetector<T>
+public abstract partial class AnomalyDetectorBase<T> : ModelBase<T, Matrix<T>, Vector<T>>, IAnomalyDetector<T>, ITrainingNoticeSource
 {
 
     /// <inheritdoc />
@@ -61,9 +61,9 @@ public abstract partial class AnomalyDetectorBase<T> : ModelBase<T, Matrix<T>, V
     {
         base.RegisterState(state);
 
-        // The settings score too (a kernel coefficient, a number of neighbours), so a file brings its own. One saved before they
-        // were recorded is scored with the settings of the detector it is loaded into.
-        state.DeclareString("AnomalyDetectorBase.$settings", () => DetectorSettings.Write(this),
+        // The settings score too (a kernel coefficient, a number of neighbours), so a file brings its own. Deserialize checks a
+        // file saved before they were recorded against the settings of the detector it is loaded into.
+        state.DeclareString(SettingsStateName, () => DetectorSettings.Write(this),
             settings => { if (settings is not null) DetectorSettings.Read(this, settings); });
         state.DeclareAfterRestore("AnomalyDetectorBase.$fittedShapes", () =>
         {
@@ -82,6 +82,8 @@ public abstract partial class AnomalyDetectorBase<T> : ModelBase<T, Matrix<T>, V
             state.DeclareInt32(ScoringVersionStateName, () => ScoringVersion, _ => { });
         }
     }
+
+    private const string SettingsStateName = "AnomalyDetectorBase.$settings";
 
     private const string ScoringVersionStateName = "AnomalyDetectorBase.$scoringVersion";
 
@@ -102,12 +104,19 @@ public abstract partial class AnomalyDetectorBase<T> : ModelBase<T, Matrix<T>, V
     /// (including a checkpoint saved before the version was recorded) is refused with an
     /// <see cref="System.IO.InvalidDataException"/> before any state is restored: its threshold was calibrated on
     /// scores the current algorithm no longer computes, so the detector must be refitted.
+    /// <para>
+    /// A file from a version that did not save the constructor settings is scored with the settings of this instance. If the
+    /// file shows that it was trained with others, it is refused with an <see cref="System.IO.InvalidDataException"/> and this
+    /// instance is left unfitted. If it cannot show that, a notice names the settings to check.
+    /// </para>
     /// </remarks>
     public override void Deserialize(byte[] data)
     {
-        if (data is not null && ScoringVersion > 0)
+        if (data is null) throw new ArgumentNullException(nameof(data));
+        if (ScoringVersion > 0)
         {
-            int? saved = SavedScoringVersion(data, GetType().FullName ?? GetType().Name, out bool isThisModelsState);
+            byte[]? entry = SavedEntry(data, GetType().FullName ?? GetType().Name, ScoringVersionStateName, out bool isThisModelsState);
+            int? saved = entry is { Length: >= sizeof(int) } ? BitConverter.ToInt32(entry, 0) : null;
             if (isThisModelsState && saved != ScoringVersion)
             {
                 throw new System.IO.InvalidDataException(
@@ -117,13 +126,118 @@ public abstract partial class AnomalyDetectorBase<T> : ModelBase<T, Matrix<T>, V
             }
         }
 
-        base.Deserialize(data!);
+        _loadNotices.Clear();
+        bool hasSettings = SavedEntry(data, GetType().FullName ?? GetType().Name, SettingsStateName, out bool isOwnState) is not null
+            || !isOwnState;
+        try
+        {
+            base.Deserialize(data);
+            if (hasSettings || !_isFitted) return;
+            CheckSettingsOfOldFile();
+        }
+        catch (Exception error) when (!hasSettings && error is System.IO.InvalidDataException or ArgumentException
+            or InvalidOperationException or IndexOutOfRangeException)
+        {
+            _isFitted = false;
+            if (error is System.IO.InvalidDataException) throw;
+            throw OtherSettings("constructor settings", error);
+        }
+
+        if (SettingsAnOldFileCannotShow is not { } settings) return;
+        string notice = $"{GetType().Name.Split('`')[0]}: the file was saved by a version that did not store the constructor " +
+            $"settings, so it is scored with {settings} of the detector it was loaded into. If it was trained with other " +
+            "values, create the detector with those and load the file again.";
+        _loadNotices.Add(notice);
+        System.Diagnostics.Trace.TraceWarning(notice);
     }
 
-    // The scoring version a payload written by ModelBase.Serialize records, or null when it records none. Reads the
+    // Not saved: it is about the file that was loaded last
+    [AiDotNet.Attributes.Scratch]
+    private readonly List<string> _loadNotices = new();
+
+    /// <inheritdoc/>
+    IReadOnlyList<string> ITrainingNoticeSource.TrainingNotices => _loadNotices.ToArray();
+
+    /// <summary>
+    /// The settings that change scores and that <see cref="CheckSettingsOfOldFile"/> cannot check completely, or null.
+    /// </summary>
+    private protected virtual string? SettingsAnOldFileCannotShow => null;
+
+    /// <summary>
+    /// Compares the settings of this instance with what a file without settings shows about them, after it was restored.
+    /// </summary>
+    /// <exception cref="System.IO.InvalidDataException">The file was trained with other settings.</exception>
+    private protected virtual void CheckSettingsOfOldFile()
+    {
+    }
+
+    /// <summary>The refusal of a file that was trained with other values of the named settings.</summary>
+    private protected System.IO.InvalidDataException OtherSettings(string settings, Exception? cause = null) => new(
+        $"{GetType().Name.Split('`')[0]}: the file was saved by a version that did not store the constructor settings, and it " +
+        $"was trained with another {settings} than this detector has. Create the detector with the settings it was trained " +
+        "with, contamination included, and load the file again, or train it again.", cause);
+
+    /// <summary>Refuses an old file if a fitted value differs from the one that the settings of this instance give.</summary>
+    private protected void RequireSame(Vector<T>? saved, Vector<T> expected, string settings)
+    {
+        if (saved is null || saved.Length != expected.Length) throw OtherSettings(settings);
+        double tolerance = typeof(T) == typeof(double) ? 1e-7 : 1e-3;
+        double[] a = saved.Select(value => NumOps.ToDouble(value)).ToArray();
+        double[] b = expected.Select(value => NumOps.ToDouble(value)).ToArray();
+        // Values such as MaxValue stand for "none" and say nothing about the scale
+        double typical = a.Select(Math.Abs).Where(value => value < 1e30).DefaultIfEmpty(0.0).Average();
+        for (int i = 0; i < a.Length; i++)
+        {
+            if (a[i].Equals(b[i])) continue;
+            if (!(Math.Abs(a[i] - b[i]) <= tolerance * Math.Max(typical, Math.Max(Math.Abs(a[i]), Math.Abs(b[i])))))
+            {
+                throw OtherSettings(settings);
+            }
+        }
+    }
+
+    /// <summary>
+    /// Refuses an old file if its threshold cannot follow from the training scores that the settings of this instance give.
+    /// </summary>
+    /// <remarks>
+    /// The threshold is a percentile of the training scores. The contamination is not in the file either, so the threshold has to
+    /// fit this instance's contamination, a multiple of 0.0001 (0.001 for float), or a whole number of training rows. Scores from
+    /// other settings practically never do.
+    /// </remarks>
+    private protected void RequireThresholdOf(Vector<T> trainingScores, string settings)
+    {
+        double threshold = NumOps.ToDouble(_threshold);
+        double[] sorted = trainingScores.Select(value => NumOps.ToDouble(value)).ToArray();
+        if (sorted.Length == 0 || double.IsNaN(threshold) || double.IsInfinity(threshold)) return;
+        Array.Sort(sorted);
+        bool isDouble = typeof(T) == typeof(double);
+        double relative = isDouble ? 1e-9 : 3e-6;
+        int steps = isDouble ? 10000 : 1000;
+        int n = sorted.Length;
+
+        bool Fits(double contamination)
+        {
+            double position = Math.Max(0.0, Math.Min((1.0 - contamination) * (n - 1), n - 1));
+            int lower = (int)position;
+            double low = sorted[lower], high = sorted[Math.Min(lower + 1, n - 1)];
+            double expected = low.Equals(high) ? low : low + (position - lower) * (high - low);
+            return Math.Abs(expected - threshold) <= relative * Math.Max(Math.Abs(threshold), Math.Max(Math.Abs(low), Math.Abs(high)));
+        }
+
+        if (Fits(_contamination)
+            || Enumerable.Range(1, steps / 2).Any(i => Fits((double)i / steps))
+            || Enumerable.Range(1, n / 2).Any(i => Fits((double)i / n)))
+        {
+            return;
+        }
+
+        throw OtherSettings(settings);
+    }
+
+    // One state entry of a payload written by ModelBase.Serialize, or null when it has none of that name. Reads the
     // layout only (magic, type name, parameter count, parameters, then the name-framed state block); whether the
     // payload is this model's state at all is left to ModelBase.Deserialize, which reports a mismatch itself.
-    private static int? SavedScoringVersion(byte[] data, string liveType, out bool isThisModelsState)
+    private static byte[]? SavedEntry(byte[] data, string liveType, string entryName, out bool isThisModelsState)
     {
         isThisModelsState = false;
         try
@@ -145,8 +259,7 @@ public abstract partial class AnomalyDetectorBase<T> : ModelBase<T, Matrix<T>, V
                 string name = reader.ReadString();
                 int length = reader.ReadInt32();
                 if (length < 0) return null;
-                if (string.Equals(name, ScoringVersionStateName, StringComparison.Ordinal))
-                    return length >= sizeof(int) ? reader.ReadInt32() : null;
+                if (string.Equals(name, entryName, StringComparison.Ordinal)) return reader.ReadBytes(length);
                 stream.Position += length;
             }
 
@@ -358,6 +471,7 @@ public abstract partial class AnomalyDetectorBase<T> : ModelBase<T, Matrix<T>, V
         // result rented from the caller's TensorArena would be reissued after Reset/Dispose (as CausalDiscoveryBase
         // does for a structure search).
         using var noArena = AiDotNet.Tensors.Helpers.TensorArena.Suspend();
+        _loadNotices.Clear();
         Fit(input);
     }
 

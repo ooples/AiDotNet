@@ -114,6 +114,12 @@ public partial class CBLOFDetector<T> : AnomalyDetectorBase<T>
     }
 
     /// <inheritdoc/>
+    private protected override void CheckSettingsOfOldFile()
+    {
+        if (_centroids?.Rows != _nClusters) throw OtherSettings("nClusters");
+    }
+
+    /// <inheritdoc/>
     public override void Fit(Matrix<T> X)
     {
         ValidateInput(X);

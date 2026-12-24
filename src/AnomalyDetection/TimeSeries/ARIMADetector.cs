@@ -129,6 +129,15 @@ public partial class ARIMADetector<T> : AnomalyDetectorBase<T>
         _q = q;
     }
 
+    /// <inheritdoc/>
+    private protected override string? SettingsAnOldFileCannotShow => "the differencing order d";
+
+    /// <inheritdoc/>
+    private protected override void CheckSettingsOfOldFile()
+    {
+        if (_arCoeffs is { } coefficients && coefficients.Length != _p) throw OtherSettings("p");
+    }
+
     public override void Fit(Matrix<T> X)
     {
         ValidateInput(X);

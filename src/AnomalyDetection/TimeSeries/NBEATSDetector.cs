@@ -147,6 +147,9 @@ public partial class NBEATSDetector<T> : AnomalyDetectorBase<T>
     }
 
     /// <inheritdoc/>
+    private protected override string? SettingsAnOldFileCannotShow => "the lookback";
+
+    /// <inheritdoc/>
     public override void Fit(Matrix<T> X)
     {
         // Fitting is not a training step of the caller: the fitted blocks outlive the call, and an engine result

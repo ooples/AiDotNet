@@ -94,6 +94,12 @@ public partial class RandomSubspaceDetector<T> : AnomalyDetectorBase<T>
     }
 
     /// <inheritdoc/>
+    private protected override void CheckSettingsOfOldFile()
+    {
+        if (_baseDetectors?.Count != _nEstimators) throw OtherSettings("nEstimators");
+    }
+
+    /// <inheritdoc/>
     public override void Fit(Matrix<T> X)
     {
         ValidateInput(X);

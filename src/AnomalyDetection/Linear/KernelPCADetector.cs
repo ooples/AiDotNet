@@ -121,6 +121,36 @@ public partial class KernelPCADetector<T> : AnomalyDetectorBase<T>
     }
 
     /// <inheritdoc/>
+    private protected override void CheckSettingsOfOldFile()
+    {
+        if (_trainingData is not { } rows || _kernelMatrix is not { } saved) return;
+        var engine = Engine;
+        var data = AnomalyTensorOps.ToTensor(rows);
+        double gamma = _gamma > 0 ? _gamma : 1.0 / rows.Columns;
+        double tolerance = typeof(T) == typeof(double) ? 1e-12 : 3e-7;
+
+        // The largest difference between the saved centered kernel matrix and the one of a gamma, relative to its largest value
+        double Difference(double value)
+        {
+            var centered = CenterKernelMatrix(ComputeKernel(data, data, NumOps.FromDouble(value))).centered;
+            var expected = AnomalyTensorOps.ToTensor(saved);
+            double scale = NumOps.ToDouble(engine.TensorMaxValue(engine.TensorAbs(expected)));
+            double difference = NumOps.ToDouble(engine.TensorMaxValue(engine.TensorAbs(engine.TensorSubtract(centered, expected))));
+            return scale > 0 ? difference / scale : difference;
+        }
+
+        if (!(Difference(gamma) <= tolerance)) throw OtherSettings("gamma or kernel");
+        // A gamma so large that no two training rows are similar leaves no trace; only one given on purpose is then accepted
+        if (_kernel == KernelType.RBF && _gamma <= 0 && Difference(2.0 * gamma) <= 100.0 * tolerance)
+        {
+            throw new System.IO.InvalidDataException(
+                "KernelPCADetector: the file was saved by a version that did not store gamma, and it does not show which one it " +
+                "was trained with. Create the detector with that gamma (1 / columns if none was given) and load the file again, " +
+                "or train it again.");
+        }
+    }
+
+    /// <inheritdoc/>
     public override void Fit(Matrix<T> X)
     {
         ValidateInput(X);

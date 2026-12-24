@@ -110,6 +110,14 @@ public partial class LSTMDetector<T> : AnomalyDetectorBase<T>
     }
 
     /// <inheritdoc/>
+    private protected override void CheckSettingsOfOldFile()
+    {
+        if (_normalizedSeries is not { } series) return;
+        if (series.Rows < _seqLength + 1) throw OtherSettings("seqLength");
+        RequireThresholdOf(ScoreNormalized(AnomalyTensorOps.ToTensor(series)), "seqLength");
+    }
+
+    /// <inheritdoc/>
     public override void Fit(Matrix<T> X)
     {
         ValidateInput(X);
@@ -316,12 +324,16 @@ public partial class LSTMDetector<T> : AnomalyDetectorBase<T>
         if (_forecaster is null || means is null || stds is null)
             throw new InvalidOperationException("Model not properly fitted.");
 
-        var engine = Engine;
-        int n = X.Rows;
-
         // Normalize the incoming data with the learned statistics.
-        var normalized = AnomalyTensorOps.DivideRow(
-            AnomalyTensorOps.SubtractRow(AnomalyTensorOps.ToTensor(X), means.AsTensor()), stds.AsTensor());
+        return ScoreNormalized(AnomalyTensorOps.DivideRow(
+            AnomalyTensorOps.SubtractRow(AnomalyTensorOps.ToTensor(X), means.AsTensor()), stds.AsTensor()));
+    }
+
+    private Vector<T> ScoreNormalized(Tensor<T> normalized)
+    {
+        var forecaster = _forecaster ?? throw new InvalidOperationException("Model not properly fitted.");
+        var engine = Engine;
+        int n = normalized.Shape[0];
 
         // Insufficient history (and no forecaster windows): score by distance from the (normalized) mean.
         var squaredNorm = engine.ReduceSum(engine.TensorSquare(normalized), new[] { 1 }, false);
@@ -335,7 +347,7 @@ public partial class LSTMDetector<T> : AnomalyDetectorBase<T>
             return squaredNorm.ToVector();
         }
 
-        var windowOut = _forecaster.Predict(Windows(normalized, numWindows, 0));
+        var windowOut = forecaster.Predict(Windows(normalized, numWindows, 0));
         var actual = engine.TensorSlice(normalized, new[] { _seqLength, 0 }, new[] { numWindows, _inputDim });
         var errors = engine.ReduceSum(engine.TensorSquare(engine.TensorSubtract(actual, LastStep(windowOut))), new[] { 1 }, false);
         var warmUp = engine.TensorSlice(squaredNorm, new[] { 0 }, new[] { _seqLength });

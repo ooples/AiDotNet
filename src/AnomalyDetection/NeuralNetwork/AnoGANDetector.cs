@@ -184,6 +184,9 @@ public partial class AnoGANDetector<T> : AnomalyDetectorBase<T>
     private readonly double _discriminationWeight;
 
     /// <inheritdoc/>
+    private protected override string? SettingsAnOldFileCannotShow => "the latentDim, hiddenDim, inferenceSteps, discriminationWeight and randomSeed";
+
+    /// <inheritdoc/>
     public override void Fit(Matrix<T> X)
     {
         ValidateInput(X);

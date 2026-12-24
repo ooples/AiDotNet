@@ -56,6 +56,14 @@ public partial class COFDetector<T> : AnomalyDetectorBase<T>
     }
 
     /// <inheritdoc/>
+    private protected override void CheckSettingsOfOldFile()
+    {
+        if (_trainingDistanceMatrix is not { } distances) return;
+        if (distances.Shape[0] <= _k) throw OtherSettings("k");
+        RequireSame(_chainingDistances, ComputeAverageChainDistances(distances, distances, excludeSameIndex: true, out _).ToVector(), "k");
+    }
+
+    /// <inheritdoc/>
     public override void Fit(Matrix<T> X)
     {
         ValidateInput(X);
