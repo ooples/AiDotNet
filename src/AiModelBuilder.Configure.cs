@@ -2636,7 +2636,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         if (trained.Normalizer is not null)
         {
             if (trained.Normalizer is not IDataTransformer<T, TInput, TInput> normalizer)
-                throw new NotSupportedException("RLTrainingOptions.NormalizeObservations needs a model whose input is a Vector<T>.");
+                throw new NotSupportedException("RLTrainingOptions.NormalizeObservations and ObservationLimits need a model whose input is a Vector<T>.");
             preprocessingInfo = new PreprocessingInfo<T, TInput, TOutput>(
                 new PreprocessingPipeline<T, TInput, TInput>().AddFitted("observation_normalizer", normalizer));
         }

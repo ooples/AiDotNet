@@ -157,6 +157,187 @@ public class RLTrainingLoopTests
     }
 
     [Fact]
+    public async Task ObservationLimits_DivideWhatTheAgentSees_AndBelongToTheTrainedModel()
+    {
+        var agent = new RecordingAgent(SmallDqn());
+        var result = await Build(agent, new RLTrainingOptions<double>
+        {
+            Environment = new ScriptedEnvironment(4), Episodes = 3, LogFrequency = 0, ObservationLimits = new[] { 200.0, 0.5 },
+        });
+
+        Assert.Equal(12, agent.Stored.Count);
+        for (int i = 0; i < agent.Stored.Count; i++)
+        {
+            Assert.Equal((100.0 + 10.0 * (i % 4)) / 200.0, agent.Stored[i].State[0], 12);
+            Assert.Equal(Math.Sin(i % 4) / 0.5, agent.Stored[i].State[1], 12);
+        }
+
+        var expected = agent.Predict(new Vector<double>(new[] { 0.6, 1.4 }));
+        Assert.Equal(expected.ToArray(), result.Predict(new Vector<double>(new[] { 120.0, 0.7 })).ToArray());
+    }
+
+    [Fact]
+    public async Task RewardScale_ChangesWhatTheAgentLearnsFrom_NotWhatIsReported()
+    {
+        var agent = new RecordingAgent(SmallDqn());
+        var reported = new List<double>();
+        await Build(agent, new RLTrainingOptions<double>
+        {
+            Environment = new ScriptedEnvironment(3), Episodes = 1, LogFrequency = 0, RewardScale = 0.1,
+            OnEpisodeComplete = m => reported.Add(m.TotalReward),
+        });
+
+        Assert.Equal(6.0, Assert.Single(reported));
+        for (int i = 0; i < 3; i++) Assert.Equal(0.1 * (i + 1), agent.Stored[i].Reward, 12);
+    }
+
+    [Fact]
+    public async Task OptionsThatCannotWork_AreRejected()
+    {
+        var errors = new List<string>();
+        async Task Rejects(Action<RLTrainingOptions<double>> set)
+        {
+            var options = new RLTrainingOptions<double> { Environment = new ScriptedEnvironment(3), Episodes = 1, LogFrequency = 0 };
+            set(options);
+            errors.Add((await Assert.ThrowsAnyAsync<ArgumentException>(() => Build(new DQNAgent<double>(SmallDqn()), options))).Message);
+        }
+
+        await Rejects(o => o.ObservationLimits = new[] { 1.0, 1.0, 1.0 });
+        Assert.Contains("3 values", errors[0]);
+        Assert.Contains("observes 2", errors[0]);
+        foreach (double bad in new[] { 0.0, -1.0, double.NaN, double.PositiveInfinity })
+        {
+            await Rejects(o => o.ObservationLimits = new[] { 1.0, bad });
+            await Rejects(o => o.RewardScale = bad);
+        }
+
+        await Rejects(o => { o.ObservationLimits = new[] { 1.0, 1.0 }; o.NormalizeObservations = true; });
+        await Rejects(o => { o.RewardScale = 0.1; o.NormalizeRewards = true; });
+        await Rejects(o => o.KeepBestPolicy = true);
+    }
+
+    /// <summary>The scaling is saved with the model: a loaded one takes raw observations too.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ObservationScaling_SurvivesSavingAndLoading(bool fixedLimits)
+    {
+        var agent = new DQNAgent<double>(SmallDqn());
+        var trained = await Build(agent, new RLTrainingOptions<double>
+        {
+            Environment = new ScriptedEnvironment(4), Episodes = 5, LogFrequency = 0,
+            ObservationLimits = fixedLimits ? new[] { 200.0, 0.5 } : null, NormalizeObservations = !fixedLimits,
+        });
+        var loaded = new AiModelBuilder<double, Vector<double>, Vector<double>>().DeserializeModel(trained.Serialize());
+
+        var random = new Random(3);
+        for (int i = 0; i < 200; i++)
+        {
+            var raw = new Vector<double>(new[] { 90.0 + 60.0 * random.NextDouble(), 2.0 * random.NextDouble() - 1.0 });
+            Assert.Equal(trained.Predict(raw).ToArray(), loaded.Predict(raw).ToArray());
+        }
+    }
+
+    /// <summary>Pays less in every episode, whatever the agent does.</summary>
+    private sealed class DecliningEnvironment : IEnvironment<double>
+    {
+        private int _episodes;
+        private int _step;
+
+        public int ObservationSpaceDimension => 2;
+        public int ActionSpaceSize => 2;
+        public bool IsContinuousActionSpace => false;
+
+        public Vector<double> Reset()
+        {
+            _episodes++;
+            _step = 0;
+            return new Vector<double>(new[] { 1.0, 0.0 });
+        }
+
+        public (Vector<double> NextState, double Reward, bool Done, Dictionary<string, object> Info) Step(Vector<double> action)
+        {
+            _step++;
+            return (new Vector<double>(new[] { 1.0, _step }), 100.0 - _episodes, _step >= 5, new Dictionary<string, object>());
+        }
+
+        public void Seed(int seed)
+        {
+        }
+
+        public void Close()
+        {
+        }
+    }
+
+    [Theory]
+    [InlineData(true, 2)]
+    [InlineData(false, 6)]
+    public async Task KeepBestPolicy_ReturnsTheAgentOfTheBestEvaluation(bool keep, int expectedEpisode)
+    {
+        var agent = new DQNAgent<double>(SmallDqn());
+        var weights = new Dictionary<int, double[]>();
+        await Build(agent, new RLTrainingOptions<double>
+        {
+            Environment = new DecliningEnvironment(), Episodes = 6, LogFrequency = 0, KeepBestPolicy = keep,
+            EvaluationConfig = new RLEvaluationConfig { EvaluateEveryEpisodes = 2, EvaluationEpisodes = 1 },
+            OnEpisodeComplete = m => weights[m.Episode] = agent.GetParameters().ToArray(),
+        });
+
+        Assert.NotEqual(weights[2], weights[6]);
+        Assert.Equal(weights[expectedEpisode], agent.GetParameters().ToArray());
+    }
+
+    /// <summary>
+    /// DQN with rl-baselines3-zoo's schedule for CartPole (256 steps, then 128 updates) must hold the pole for at least 475
+    /// steps on average, Gymnasium's threshold for CartPole-v1, over 100 episodes it has not seen.
+    /// </summary>
+    [Fact]
+    public async Task Dqn_SolvesCartPole()
+    {
+        var options = new DQNOptions<double>
+        {
+            StateSize = 4, ActionSize = 2, HiddenLayers = new List<int> { 32, 32 }, BatchSize = 64, ReplayBufferSize = 50000,
+            WarmupSteps = 1024, TrainFrequency = 256, GradientSteps = 128, TargetUpdateFrequency = 256, SumLossOverBatch = false,
+            EpsilonStart = 1.0, EpsilonEnd = 0.05, EpsilonDecay = 0.9996, DiscountFactor = 0.99, Seed = 23,
+            OptimizerFactory = () => new AiDotNet.Optimizers.AdamOptimizer<double, Tensor<double>, Tensor<double>>(
+                null, new AdamOptimizerOptions<double, Tensor<double>, Tensor<double>> { InitialLearningRate = 0.0023, UseAdaptiveLearningRate = false }),
+        };
+        var result = await Build(new DQNAgent<double>(options), new RLTrainingOptions<double>
+        {
+            Environment = new CartPoleEnvironment<double>(500), Episodes = 600, MaxStepsPerEpisode = 500, Seed = 23, LogFrequency = 0,
+            ObservationLimits = new[] { 2.4, 3.0, Math.PI / 15.0, 3.0 }, RewardScale = 0.1, KeepBestPolicy = true,
+            EvaluationConfig = new RLEvaluationConfig { EvaluateEveryEpisodes = 5, EvaluationEpisodes = 20 },
+            EarlyStoppingConfig = new RLEarlyStoppingConfig<double> { RewardThreshold = 495.0, PatienceEpisodes = 600 },
+        });
+
+        // The loaded model plays one episode on raw observations exactly like the trained one, using both actions.
+        var loaded = new AiModelBuilder<double, Vector<double>, Vector<double>>().DeserializeModel(result.Serialize());
+        var actions = new HashSet<double>();
+        var world = new CartPoleEnvironment<double>(500, 4_000_000);
+        var seen = world.Reset();
+        for (bool done = false; !done;)
+        {
+            var action = result.Predict(seen);
+            Assert.Equal(action.ToArray(), loaded.Predict(seen).ToArray());
+            actions.Add(action[0]);
+            (seen, _, done, _) = world.Step(action);
+        }
+
+        Assert.Equal(2, actions.Count);
+
+        int steps = 0;
+        for (int episode = 0; episode < 100; episode++)
+        {
+            var environment = new CartPoleEnvironment<double>(500, 5_000_000 + episode);
+            var state = environment.Reset();
+            for (bool done = false; !done; steps++) (state, _, done, _) = environment.Step(result.Predict(state));
+        }
+
+        Assert.True(steps / 100.0 >= 475.0, $"mean of {steps / 100.0} steps");
+    }
+
+    [Fact]
     public async Task Seed_ReachesTheEnvironment()
     {
         var environment = new ScriptedEnvironment(2);

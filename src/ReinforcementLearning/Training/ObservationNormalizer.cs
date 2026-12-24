@@ -4,8 +4,8 @@ using Newtonsoft.Json;
 namespace AiDotNet.ReinforcementLearning.Training;
 
 /// <summary>
-/// Scales observations to mean 0 and variance 1 and clips them to [-10, 10]. During training the statistics follow the
-/// observations; afterwards they are fixed, and the trained model applies them to its inputs.
+/// Scales observations to mean 0 and variance 1, or divides them by fixed limits, and clips them to [-10, 10]. During
+/// training the statistics follow the observations; afterwards they are fixed, and the trained model applies them to its inputs.
 /// </summary>
 /// <typeparam name="T">The numeric type used for calculations.</typeparam>
 internal sealed class ObservationNormalizer<T> : TransformerBase<T, Vector<T>, Vector<T>>
@@ -28,6 +28,14 @@ internal sealed class ObservationNormalizer<T> : TransformerBase<T, Vector<T>, V
         _deviation = moments.Deviation(Epsilon).ToArray();
         IsFitted = true;
     }
+
+    /// <summary>A scaling that divides every value by its limit and never changes.</summary>
+    internal static ObservationNormalizer<T> DividingBy(double[] limits) => new()
+    {
+        _mean = new double[limits.Length],
+        _deviation = (double[])limits.Clone(),
+        IsFitted = true,
+    };
 
     /// <summary>One observation has no spread, so fitting on it only centers.</summary>
     protected override void FitCore(Vector<T> data)
