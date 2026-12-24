@@ -667,6 +667,41 @@ public class Mask2FormerFamilyReferenceTests
     }
 
     [Fact]
+    public void OMGSeg_EmbeddingsSurviveTrainingArenaReset()
+    {
+        var configuration = Tiny(MultiScaleBackboneConfiguration.ConvNeXt(8, new[] { 1, 1, 2, 1 })) with
+        {
+            LinearClassHead = false,
+            InputProjectionBias = false,
+        };
+        using var model = new OMGSeg<double>(Architecture(), options: new OMGSegOptions
+        {
+            NumClasses = Classes,
+            NumQueries = configuration.Queries,
+            ArchitectureOverride = configuration,
+            TextDimOverride = 12,
+            Seed = 11,
+        });
+
+        var network = model.Network ?? throw new InvalidOperationException();
+        using var arena = AiDotNet.Tensors.Helpers.TensorArena.Create();
+        network.ClassEmbeddings = OMGSegNetwork<double>.FixedClassEmbeddings(Classes, 12, new Random(42));
+        Assert.Null(AiDotNet.Tests.ModelFamilyTests.Base.ArenaResidency.Describe(network));
+        var original = network.ClassEmbeddings.ToArray();
+        arena.Reset();
+        Assert.Equal(original, network.ClassEmbeddings.ToArray());
+
+        var text = new Tensor<double>(new[] { Classes, 12 });
+        for (int i = 0; i < Classes; i++) text[i, i % 12] = 2;
+        network.SetClassTextEmbeddings(text);
+        Assert.Null(AiDotNet.Tests.ModelFamilyTests.Base.ArenaResidency.Describe(network));
+        var replacement = network.ClassEmbeddings.ToArray();
+        Assert.NotEqual(original, replacement);
+        arena.Reset();
+        Assert.Equal(replacement, network.ClassEmbeddings.ToArray());
+    }
+
+    [Fact]
     public void OMGSeg_TinyConfiguration_CountShapeAndTrainingStep()
     {
         var configuration = Tiny(MultiScaleBackboneConfiguration.ConvNeXt(8, new[] { 1, 1, 2, 1 })) with
