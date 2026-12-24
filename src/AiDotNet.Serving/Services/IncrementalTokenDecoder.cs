@@ -13,10 +13,10 @@ namespace AiDotNet.Serving.Services;
 /// <remarks>
 /// <para>
 /// Naive streaming loops call <c>tokenizer.Decode(allIds)</c> on every emitted token, which is
-/// O(T²) over a generation of length T. This decoder maintains a bounded trailing token window
-/// and advances the committed prefix only at verified concatenation-invariant boundaries where
-/// <c>Decode(left) + Decode(right) == Decode(left + right)</c> and the left prefix does not end
-/// with the UTF-8 replacement character (<c>'\uFFFD'</c>).
+/// O(T²) over a generation of length T. This decoder commits a prefix only when decoding
+/// both sides reproduces the window exactly, allowing for a boundary space removed by
+/// SentencePiece. A prefix ending with the UTF-8 replacement character (<c>'\uFFFD'</c>)
+/// remains in the window until its bytes are complete.
 /// </para>
 /// </remarks>
 public sealed class IncrementalTokenDecoder
@@ -196,6 +196,15 @@ public sealed class IncrementalTokenDecoder
 
             var rightIds = _windowIds.GetRange(split, _windowIds.Count - split);
             string rightText = _tokenizer.Decode(rightIds, skipSpecialTokens: _skipSpecialTokens) ?? string.Empty;
+
+            // SentencePiece removes the dummy leading space when decoding the right
+            // half independently. Commit that space with the left half only if the
+            // complete window proves it was present and both sides match exactly.
+            if (leftText.Length + rightText.Length + 1 == _currentWindowText.Length
+                && _currentWindowText[leftText.Length] == ' ')
+            {
+                leftText += " ";
+            }
 
             if (leftText.Length + rightText.Length == _currentWindowText.Length
                 && _currentWindowText.StartsWith(leftText, StringComparison.Ordinal)

@@ -112,6 +112,7 @@ public sealed class CausalLanguageModelServableAdapter<T> : IServableModel<T>, I
         _sequenceGate.Wait();
         try
         {
+            ThrowIfDisposed();
             return _model.NextTokenLogits(tokenIds);
         }
         finally
@@ -136,6 +137,7 @@ public sealed class CausalLanguageModelServableAdapter<T> : IServableModel<T>, I
         _sequenceGate.Wait();
         try
         {
+            ThrowIfDisposed();
             for (int r = 0; r < inputs.Rows; r++)
             {
                 for (int c = 0; c < inputs.Columns; c++)
@@ -182,6 +184,7 @@ public sealed class CausalLanguageModelServableAdapter<T> : IServableModel<T>, I
         _sequenceGate.Wait();
         try
         {
+            ThrowIfDisposed();
             logits = _model.NextTokenLogits(tokenIds);
         }
         finally
@@ -206,15 +209,7 @@ public sealed class CausalLanguageModelServableAdapter<T> : IServableModel<T>, I
         Guard.NotNull(request);
         ThrowIfDisposed();
 
-        if (_incrementalModel is null)
-        {
-            throw new NotSupportedException($"Model '{ModelName}' does not implement IIncrementalCausalLanguageModel<T>.");
-        }
-
-        if (request.PromptTokenIds is null || request.PromptTokenIds.Count == 0)
-        {
-            throw new ArgumentException("PromptTokenIds must be non-empty.", nameof(request));
-        }
+        ValidateIncrementalRequest(request);
 
         long seqId = Interlocked.Increment(ref _sequenceCounter);
         var queueSw = Stopwatch.StartNew();
@@ -223,6 +218,7 @@ public sealed class CausalLanguageModelServableAdapter<T> : IServableModel<T>, I
 
         try
         {
+            ThrowIfDisposed();
             return await Task.Run(() => RunIncrementalCore(seqId, queueTime, request, cancellationToken), cancellationToken)
                 .ConfigureAwait(false);
         }
@@ -241,17 +237,12 @@ public sealed class CausalLanguageModelServableAdapter<T> : IServableModel<T>, I
         Guard.NotNull(request);
         ThrowIfDisposed();
 
-        if (_incrementalModel is null)
-        {
-            yield break;
-        }
+        ValidateIncrementalRequest(request);
 
-        if (request.PromptTokenIds is null || request.PromptTokenIds.Count == 0)
-        {
-            yield break;
-        }
-
-        var channel = Channel.CreateUnbounded<int>(new UnboundedChannelOptions
+        // Limit lookahead so a slow consumer (or one that stops after a match) cannot
+        // accumulate a whole unused response while holding the shared cache.
+        using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        var channel = Channel.CreateBounded<int>(new BoundedChannelOptions(1)
         {
             SingleReader = true,
             SingleWriter = true
@@ -259,32 +250,54 @@ public sealed class CausalLanguageModelServableAdapter<T> : IServableModel<T>, I
 
         var producerTask = Task.Run(async () =>
         {
-            await _sequenceGate.WaitAsync(cancellationToken).ConfigureAwait(false);
             try
             {
-                ProduceIncrementalTokens(request, eosTokenId, channel.Writer, cancellationToken);
-                channel.Writer.TryComplete();
-            }
-            catch (OperationCanceledException)
-            {
+                await _sequenceGate.WaitAsync(lifetime.Token).ConfigureAwait(false);
+                try
+                {
+                    ThrowIfDisposed();
+                    await ProduceIncrementalTokensAsync(request, eosTokenId, channel.Writer, lifetime.Token)
+                        .ConfigureAwait(false);
+                }
+                finally
+                {
+                    _sequenceGate.Release();
+                }
                 channel.Writer.TryComplete();
             }
             catch (Exception ex)
             {
+                // Includes cancellation while queued. Never leave the reader waiting.
                 channel.Writer.TryComplete(ex);
             }
-            finally
-            {
-                _sequenceGate.Release();
-            }
-        }, CancellationToken.None);
+        });
 
-        await foreach (int token in channel.Reader.ReadAllAsync(cancellationToken).ConfigureAwait(false))
+        try
         {
-            yield return token;
+            await foreach (int token in channel.Reader.ReadAllAsync(cancellationToken).ConfigureAwait(false))
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                yield return token;
+            }
+        }
+        finally
+        {
+            lifetime.Cancel();
+            await producerTask.ConfigureAwait(false);
+        }
+    }
+
+    private void ValidateIncrementalRequest(GenerationRequest<T> request)
+    {
+        if (_incrementalModel is null)
+        {
+            throw new NotSupportedException($"Model '{ModelName}' does not implement IIncrementalCausalLanguageModel<T>.");
         }
 
-        await producerTask.ConfigureAwait(false);
+        if (request.PromptTokenIds is null || request.PromptTokenIds.Count == 0)
+        {
+            throw new ArgumentException("PromptTokenIds must be non-empty.", nameof(request));
+        }
     }
 
     private GenerationResult<T> RunIncrementalCore(
@@ -370,7 +383,7 @@ public sealed class CausalLanguageModelServableAdapter<T> : IServableModel<T>, I
         return BuildResult(sequenceId, allTokens, generated, logProbs, finishReason, queueTime, genSw.Elapsed);
     }
 
-    private void ProduceIncrementalTokens(
+    private async Task ProduceIncrementalTokensAsync(
         GenerationRequest<T> request,
         int eosTokenId,
         ChannelWriter<int> writer,
@@ -404,8 +417,9 @@ public sealed class CausalLanguageModelServableAdapter<T> : IServableModel<T>, I
                     break;
                 }
 
-                writer.TryWrite(nextToken);
+                await writer.WriteAsync(nextToken, cancellationToken).ConfigureAwait(false);
                 request.OnTokenGenerated?.Invoke(nextToken);
+                cancellationToken.ThrowIfCancellationRequested();
 
                 if (request.Constraint is not null)
                 {
@@ -487,21 +501,30 @@ public sealed class CausalLanguageModelServableAdapter<T> : IServableModel<T>, I
         request.Constraint?.ApplyMask(scores.AsSpan(0, vocab));
 
         float temperature = request.Temperature;
-        int chosen;
+        int chosen = -1;
+        float best = float.NegativeInfinity;
+        for (int i = 0; i < vocab; i++)
+        {
+            if (!float.IsFinite(scores[i]))
+            {
+                // Keep unusable logits out of both the sampler and log probabilities.
+                scores[i] = float.NegativeInfinity;
+            }
+            else if (scores[i] > best)
+            {
+                best = scores[i];
+                chosen = i;
+            }
+        }
+
+        if (chosen < 0)
+        {
+            throw new InvalidOperationException(
+                $"Model '{ModelName}' produced no selectable token after penalties, bias, and constraints.");
+        }
 
         if (temperature <= 0.0f)
         {
-            chosen = 0;
-            float best = float.NegativeInfinity;
-            for (int i = 0; i < vocab; i++)
-            {
-                if (scores[i] > best)
-                {
-                    best = scores[i];
-                    chosen = i;
-                }
-            }
-
             positionLogProbs = request.IncludeLogProbs
                 ? ComputePositionLogProbs(scores, vocab, chosen, 1.0f, request.TopLogProbs)
                 : null;
@@ -509,22 +532,11 @@ public sealed class CausalLanguageModelServableAdapter<T> : IServableModel<T>, I
         }
 
         // Temperature-scaled softmax with optional TopK, MinP, TopP filtering.
-        double maxLogit = double.NegativeInfinity;
-        for (int i = 0; i < vocab; i++)
-        {
-            double scaled = scores[i] / temperature;
-            if (scaled > maxLogit)
-            {
-                maxLogit = scaled;
-            }
-        }
-
         var candidates = new List<(int Id, double Prob)>(vocab);
         double sum = 0.0;
         for (int i = 0; i < vocab; i++)
         {
-            double scaled = scores[i] / temperature;
-            double p = double.IsNegativeInfinity(scaled) ? 0.0 : Math.Exp(scaled - maxLogit);
+            double p = Math.Exp(((double)scores[i] - best) / temperature);
             if (p > 0.0)
             {
                 candidates.Add((i, p));
@@ -534,14 +546,15 @@ public sealed class CausalLanguageModelServableAdapter<T> : IServableModel<T>, I
 
         if (candidates.Count == 0 || sum <= 0.0)
         {
-            chosen = 0;
-            positionLogProbs = request.IncludeLogProbs
-                ? ComputePositionLogProbs(scores, vocab, chosen, temperature, request.TopLogProbs)
-                : null;
-            return chosen;
+            throw new InvalidOperationException($"Model '{ModelName}' produced no selectable token after temperature scaling.");
         }
 
-        candidates.Sort((a, b) => b.Prob.CompareTo(a.Prob));
+        if ((request.TopK > 0 && request.TopK < candidates.Count)
+            || request.MinP > 0.0f
+            || (request.TopP > 0.0f && request.TopP < 1.0f))
+        {
+            candidates.Sort((a, b) => b.Prob.CompareTo(a.Prob));
+        }
 
         if (request.TopK > 0 && request.TopK < candidates.Count)
         {
@@ -711,12 +724,11 @@ public sealed class CausalLanguageModelServableAdapter<T> : IServableModel<T>, I
         }
     }
 
-    /// <summary>Releases synchronization resources held by this adapter.</summary>
+    /// <summary>Rejects new and queued requests while allowing the active request to finish.</summary>
     public void Dispose()
     {
-        if (Interlocked.Exchange(ref _disposed, 1) == 0)
-        {
-            _sequenceGate.Dispose();
-        }
+        // We never access AvailableWaitHandle. Let the managed gate drain naturally.
+        // Disposing it concurrently could strand waiters and break the active Release.
+        Interlocked.Exchange(ref _disposed, 1);
     }
 }
