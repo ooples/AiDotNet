@@ -53,13 +53,30 @@ def fit_glm(x, y, family, intercept, weights):
     start = None
     if intercept:
         start = np.zeros(exog.shape[1])
-        start[0] = family.link(np.average(y, weights=weights))
+        # For the inverse Gamma link the first working response is eta * (2 - y * eta).
+        # Starting at the largest response keeps it positive, even on the weighted data.
+        inverse_gamma = isinstance(family, sm.families.Gamma) and isinstance(family.link, LINKS.InversePower)
+        start[0] = family.link(y.max() if inverse_gamma else np.average(y, weights=weights))
     fit = model.fit(start_params=start, maxiter=2000, tol=1e-14, tol_criterion="params", scale="X2")
     params = np.asarray(fit.params)
+    means = np.asarray(fit.fittedvalues)
+    if not np.all(np.isfinite(means)) or (not isinstance(family, sm.families.Gaussian) and np.any(means <= 0)):
+        raise ValueError(f"Invalid fitted means for {family}, intercept={intercept}, minimum={means.min()}")
     residual = np.abs(model.score(params, scale=1.0) / np.linalg.norm(exog, axis=0)).max()
     if not residual < 1e-7 or not np.isfinite(fit.scale):
         raise ValueError(f"Invalid GLM fit for {family}, intercept={intercept}, scaled score={residual}")
     return params, float(fit.scale)
+
+
+def log_link_residual(model, x, y, weights, power):
+    """Scaled score of a log-link Tweedie fit including the penalty on slopes only."""
+    means = model.predict(x)
+    score = weights * (means - y) * means ** (1.0 - power)
+    gradient = x.T @ score + model.alpha * weights.sum() * model.coef_
+    residual = np.abs(gradient / np.linalg.norm(x, axis=0)).max()
+    if model.fit_intercept:
+        residual = max(residual, abs(score.sum()) / np.sqrt(len(y)))
+    return residual
 
 
 def check_poisson_kkt(exog, y, params, penalties, l1_ratio):
@@ -95,11 +112,18 @@ def main():
                         ("InverseGaussian", "positive", 3.0, lambda **k: TweedieRegressor(power=3, link="log", **k)),
                         ("Tweedie", "amounts", 1.5, lambda **k: TweedieRegressor(power=1.5, link="log", **k)),
                         ("Tweedie", "amounts", 0.0, lambda **k: TweedieRegressor(power=0, link="log", **k))):
-                    # Gaussian and inverse Gaussian log links can have negative pointwise curvature. Use L-BFGS
-                    # directly there instead of allowing Newton to issue a fallback warning.
+                    # Gaussian and inverse Gaussian log links can have negative pointwise curvature.
+                    # Start those fits with L-BFGS. It can stop on a small change in loss while the
+                    # scaled score is still large, so refine such fits with Newton from that point.
                     solver = "lbfgs" if power in (0.0, 3.0) else "newton-cholesky"
                     m = make(alpha=alpha, fit_intercept=intercept, solver=solver, tol=1e-13, max_iter=10000)
                     m.fit(x, targets[target], sample_weight=w)
+                    residual = log_link_residual(m, x, targets[target], w, power)
+                    if solver == "lbfgs" and residual >= 1e-7:
+                        m.set_params(warm_start=True, solver="newton-cholesky").fit(x, targets[target], sample_weight=w)
+                        residual = log_link_residual(m, x, targets[target], w, power)
+                    if not residual < 1e-7:
+                        raise ValueError(f"Invalid {model} fit at power={power}, alpha={alpha}, scaled score={residual}")
                     cases.append(case(source="sklearn", model=model, target=target, power=power, link="Log", l1=0.0,
                                       l2=alpha * float(w.sum()), weighted=weighted, intercept=intercept, alpha=None,
                                       coefficients=m.coef_.tolist(), interceptValue=float(m.intercept_), dispersion=None))

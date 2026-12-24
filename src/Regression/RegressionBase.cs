@@ -834,6 +834,18 @@ public abstract partial class RegressionBase<T> : IRecordsUsedSeed, IRegression<
     /// </remarks>
     public virtual IFullModel<T, Matrix<T>, Vector<T>> WithParameters(Vector<T> parameters)
     {
+        // Fitted basis functions can depend on buffers such as the spline boundaries.
+        // A new instance has neither those buffers nor their layout.
+        if (Coefficients.Length > 0 && AdditionalParameterRegistry.HasComponents)
+        {
+            var copy = (RegressionBase<T>)Clone();
+            if (parameters.Length == ExpectedParameterCount)
+                copy.SetCoreParameters(parameters);
+            else
+                copy.SetParameters(parameters);
+            return copy;
+        }
+
         // Handle untrained models: if Coefficients are empty, infer coefficient count from parameters
         int coefficientCount = Coefficients.Length;
         if (coefficientCount == 0)
@@ -1357,7 +1369,13 @@ public abstract partial class RegressionBase<T> : IRecordsUsedSeed, IRegression<
             throw new ArgumentException($"Expected {ExpectedParameterCount} gradients, but got {gradients.Length}", nameof(gradients));
         }
 
-        // Get current parameters
+        // ComputeGradients returns only coefficients and the optional intercept.
+        // A step must leave the fitted buffers in the registry intact.
+        if (AdditionalParameterRegistry.HasComponents)
+        {
+            SetCoreParameters(Engine.Subtract(GetCoreParameters(), Engine.Multiply(gradients, learningRate)));
+            return;
+        }
         var currentParams = GetParameters();
 
         // Apply gradient descent: params = params - learningRate * gradients
