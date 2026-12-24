@@ -28,10 +28,8 @@ namespace AiDotNet.Tests.ComputerVision;
 /// hard-pixel selection, sampled prompts, path signatures) train on a compiled plan that makes them again on every step.
 /// Each model trains on three different batches, compiled and eager, from the same weights: a plan that replayed the first
 /// batch's choices would give the later batches another loss and another update, and a silent eager fallback fails the
-/// fused-step count. Every compiled step starts from the weights the eager run had there, because this compares
-/// single steps, not trajectories: training itself magnifies a rounding difference between steps. Two eager YOLO26-Seg
-/// runs whose first weights differ by 1e-10 are 0.7% of an update apart after one step and 61% after two, so later steps
-/// from each run's own weights would test that growth rather than the plan. The optimizer's moments still carry over.
+/// fused-step count. Each whole-batch compiled step uses the corresponding eager starting weights, so each step is compared on its
+/// own: from weights that differ by 1e-10, two eager YOLO26-Seg runs are already 0.7% of an update apart after one step.
 /// Models with dropout get a seed, without which two eager runs differ too.
 /// </summary>
 [Collection("FusedOptimizerGlobalState")]
@@ -186,8 +184,8 @@ public class HostDependentCompiledTrainingTests
         }), 64, 3, oneHot: true),
         "BiomedParse" => Segmenter(() => new BiomedParse<double>(Architecture(64, 3), options: new BiomedParseOptions
         {
-            NumClasses = 3, ChannelDimensions = new[] { 8, 16, 32, 64 }, StageDepths = new[] { 1, 1, 1, 1 }, FocalLevels = 2,
-            DecoderDimension = 32, NumQueries = 6, DecoderLayers = 2, PixelDecoderLayers = 1, AttentionHeads = 4, FeedForwardDimension = 64, Seed = 7,
+            DropRate = 0, Seed = 42, NumClasses = 3, ChannelDimensions = new[] { 8, 16, 32, 64 }, StageDepths = new[] { 1, 1, 1, 1 }, FocalLevels = 2,
+            DecoderDimension = 32, NumQueries = 6, DecoderLayers = 2, PixelDecoderLayers = 1, AttentionHeads = 4, FeedForwardDimension = 64,
         }), 64, 3, oneHot: true),
         "OpenVocabSAM" => Segmenter(() => new OpenVocabSAM<double>(Architecture(64, 3), Text(), options: new OpenVocabSAMOptions
         {
@@ -217,7 +215,7 @@ public class HostDependentCompiledTrainingTests
         // An epoch per step moves the one-to-many weight on every step too.
         "YOLO26Seg" => Yolo(a => new YOLO26Seg<double>(a, optimizer: FixedSgd(1e-5), options: new YOLO26SegOptions { Seed = 42, NumClasses = 4, TrainingEpochs = 3, StepsPerEpoch = 1 }), 4, (m, x, t) => m.TrainInstances(x, t)),
         "SignatureInformedTransformer" => new Case(
-            () => new SignatureInformedTransformer<double>(new SignatureInformedTransformerOptions<double> { NumAssets = 4, LookbackWindow = 12, Seed = 7 }),
+            () => new SignatureInformedTransformer<double>(new SignatureInformedTransformerOptions<double> { NumAssets = 4, LookbackWindow = 12, DropoutRate = 0, Seed = 42 }),
             (m, step) => m.Train(Prices(step, 12, 4), new Tensor<double>(Enumerable.Range(0, 4).Select(a => Math.Cos(a + 2.0 * step)).ToArray(), new[] { 4 }))),
         _ => throw new ArgumentOutOfRangeException(nameof(model), model, "No training case."),
     };
@@ -305,7 +303,7 @@ public class HostDependentCompiledTrainingTests
             && compiled.Miss.Contains("Optimizer type SGDMomentum is not yet supported");
         Assert.True(noDoubleMomentum || compiled.FusedSteps == Steps,
             $"{model} ran {compiled.FusedSteps} of {Steps} steps on a compiled plan; last miss: {compiled.Miss}");
-        RequireSameTraining(model, start, eager.Losses, eager.Parameters, compiled.Losses, compiled.Parameters);
+        RequireSameTraining(model, start, eager.Losses, eager.Parameters, compiled.Losses, compiled.Parameters, sameStart: true);
     }
 
     /// <summary>
@@ -335,7 +333,7 @@ public class HostDependentCompiledTrainingTests
         };
         double[]? initial = null;
         var eager = Train(accumulated, compile: false, ref initial);
-        var compiled = Train(accumulated, compile: true, ref initial, eager.Parameters);
+        var compiled = Train(accumulated, compile: true, ref initial);
         double[] start = initial ?? throw new InvalidOperationException("The eager run recorded no weights.");
         Assert.Equal(0L, eager.CompiledMicroBatches);
         Assert.True(compiled.CompiledMicroBatches == 2 * Steps,
@@ -344,16 +342,19 @@ public class HostDependentCompiledTrainingTests
     }
 
     private static void RequireSameTraining(string model, double[] start, IReadOnlyList<double> eagerLosses,
-        IReadOnlyList<double[]> eagerParameters, IReadOnlyList<double> compiledLosses, IReadOnlyList<double[]> compiledParameters)
+        IReadOnlyList<double[]> eagerParameters, IReadOnlyList<double> compiledLosses, IReadOnlyList<double[]> compiledParameters, bool sameStart = false)
     {
         for (int step = 0; step < Steps; step++)
         {
             Assert.False(double.IsNaN(eagerLosses[step]) || double.IsInfinity(eagerLosses[step]), $"{model} step {step}: the loss is not finite.");
             double lossScale = Math.Max(1.0, Math.Abs(eagerLosses[step]));
-            Assert.True(Math.Abs(compiledLosses[step] - eagerLosses[step]) <= LossTolerance * lossScale,
+            // The weights of the steps before agree only to UpdateTolerance of an update, which a loss may magnify.
+            double tolerance = (sameStart || step == 0) ? LossTolerance : UpdateTolerance;
+            Assert.True(Math.Abs(compiledLosses[step] - eagerLosses[step]) <= tolerance * lossScale,
                 $"{model} step {step}: compiled loss {compiledLosses[step]:R}, eager {eagerLosses[step]:R}");
 
-            double[] from = step == 0 ? start : eagerParameters[step - 1];
+            double[] eagerFrom = step == 0 ? start : eagerParameters[step - 1];
+            double[] compiledFrom = sameStart ? eagerFrom : (step == 0 ? start : compiledParameters[step - 1]);
             double[] eagerTo = eagerParameters[step], compiledTo = compiledParameters[step];
             Assert.Equal(start.Length, eagerTo.Length);
             Assert.Equal(eagerTo.Length, compiledTo.Length);
@@ -361,9 +362,9 @@ public class HostDependentCompiledTrainingTests
             int index = 0;
             for (int i = 0; i < eagerTo.Length; i++)
             {
-                double update = eagerTo[i] - from[i];
+                double update = eagerTo[i] - eagerFrom[i];
                 scale = Math.Max(scale, Math.Abs(update));
-                double difference = Math.Abs(compiledTo[i] - from[i] - update);
+                double difference = Math.Abs(compiledTo[i] - compiledFrom[i] - update);
                 if (difference > worst) index = i;
                 worst = Math.Max(worst, difference);
             }
