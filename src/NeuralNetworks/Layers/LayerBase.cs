@@ -7721,6 +7721,47 @@ public abstract class LayerBase<T> : ILayer<T>, ITrainableLayer<T>, IParameterSo
     }
 
     /// <summary>
+    /// A copy of the registered buffers whose size follows the input, such as a carried recurrent state. They are not
+    /// part of <see cref="GetOwnTrainedState"/>, because a later forward may replace them by ones of another size.
+    /// </summary>
+    internal IReadOnlyList<(string Name, int[] Shape, T[] Values)> CopyInputSizedBuffers()
+    {
+        var copies = new List<(string Name, int[] Shape, T[] Values)>();
+        foreach (var (name, tensor) in GetRegisteredBuffers())
+        {
+            if (tensor is null || GetRegisteredBufferStateRole(name) != ParameterSlotRole.InputSizedState) continue;
+            var slot = new TrainableParameterValueSlot(tensor, null);
+            var values = new T[slot.ScalarCount];
+            slot.CopyTo(values);
+            copies.Add((name, tensor.Shape.ToArray(), values));
+        }
+
+        return copies;
+    }
+
+    /// <summary>Puts back what <see cref="CopyInputSizedBuffers"/> returned.</summary>
+    internal void RestoreInputSizedBuffers(IReadOnlyList<(string Name, int[] Shape, T[] Values)> copies)
+    {
+        if (copies.Count == 0) return;
+        var live = GetRegisteredBuffers().ToDictionary(buffer => buffer.Name, buffer => buffer.Tensor, StringComparer.Ordinal);
+        foreach (var (name, shape, values) in copies)
+        {
+            if (live.TryGetValue(name, out var tensor) && tensor is not null && tensor.Shape.ToArray().SequenceEqual(shape))
+            {
+                var slot = new TrainableParameterValueSlot(tensor, null);
+                if (slot.ScalarCount == values.Length)
+                {
+                    slot.CopyFrom((ReadOnlySpan<T>)values);
+                    AiDotNetEngine.Current.InvalidatePersistentTensor(tensor);
+                    continue;
+                }
+            }
+
+            TryRestoreBufferField(name, new Tensor<T>((T[])values.Clone(), shape));
+        }
+    }
+
+    /// <summary>
     /// The layers inside this one, frozen ones included: a frozen layer's running statistics can still change.
     /// </summary>
     internal IReadOnlyList<ILayer<T>> GetTrainedStateSubLayers()

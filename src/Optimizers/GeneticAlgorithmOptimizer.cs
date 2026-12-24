@@ -149,6 +149,9 @@ public partial class GeneticAlgorithmOptimizer<T, TInput, TOutput> : OptimizerBa
         _currentMutationRate = NumOps.FromDouble(_geneticOptions.MutationRate);
     }
 
+    /// <summary>Puts the adapted crossover and mutation rates back to the configured ones.</summary>
+    private protected override void ResetSolverState() => InitializeAdaptiveParameters();
+
     /// <summary>
     /// Performs the main optimization process using the genetic algorithm.
     /// </summary>
@@ -169,6 +172,9 @@ public partial class GeneticAlgorithmOptimizer<T, TInput, TOutput> : OptimizerBa
     /// <returns>The result of the optimization process.</returns>
     public override OptimizationResult<T, TInput, TOutput> Optimize(OptimizationInputData<T, TInput, TOutput> inputData)
     {
+        // First, because the rates below are the ones it puts back.
+        Random = StartRun();
+
         // Initialize genetic algorithm parameters
         var geneticParams = _geneticAlgorithm.GetGeneticParameters();
         geneticParams.PopulationSize = _geneticOptions.PopulationSize;
@@ -179,7 +185,6 @@ public partial class GeneticAlgorithmOptimizer<T, TInput, TOutput> : OptimizerBa
 
         _geneticAlgorithm.ConfigureGeneticParameters(geneticParams);
 
-        Random = StartRunSeed();
         if (UsedSeed is int runSeed) _geneticAlgorithm.UseSeed(runSeed);
         _geneticAlgorithm.BeginSearch();
 
