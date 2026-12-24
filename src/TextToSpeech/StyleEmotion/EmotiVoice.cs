@@ -59,13 +59,12 @@ namespace AiDotNet.TextToSpeech.StyleEmotion;
     Year = 2023,
     Authors = "NetEase Youdao"
 )]
-[PaperOptimizer(OptimizerKind.Adam, LearningRate = 1.25e-5, Beta1 = 0.5, Beta2 = 0.9, Epsilon = 1e-9, WeightDecay = 0.0,
+[PaperOptimizer(OptimizerKind.Adam, LearningRate = 1.25e-5, Beta1 = 0.5, Beta2 = 0.9, Epsilon = 1e-8, WeightDecay = 0.0,
     Component = "generator", Provenance = RecipeProvenance.Stated,
-    Source = "config/joint/config.yaml (optimizer: lr 1.25e-5, betas [0.5, 0.9], eps 1e-9, weight decay 0); "
-             + "train_am_vocoder_joint.py builds torch.optim.Adam with them and decays the rate by 0.999875 per epoch.")]
-[PaperOptimizer(OptimizerKind.Adam, LearningRate = 1.25e-5, Beta1 = 0.5, Beta2 = 0.9, Epsilon = 1e-9, WeightDecay = 0.0,
+    Source = "train_am_vocoder_joint.py: Adam uses lr 1.25e-5, betas [0.5, 0.9], default eps 1e-8, no weight decay, and 0.999875 decay per epoch.")]
+[PaperOptimizer(OptimizerKind.Adam, LearningRate = 1.25e-5, Beta1 = 0.5, Beta2 = 0.9, Epsilon = 1e-8, WeightDecay = 0.0,
     Component = "discriminator", Provenance = RecipeProvenance.Stated,
-    Source = "train_am_vocoder_joint.py: the discriminator's Adam has the generator's settings.")]
+    Source = "train_am_vocoder_joint.py: the discriminator uses the generator's Adam settings, including default eps 1e-8.")]
 public partial class EmotiVoice<T> : TtsModelBase<T>, IEndToEndTts<T>
 {
     /// <summary>Calls the fully specified overload with the omitted parameters' defaults.</summary>
