@@ -105,7 +105,7 @@ public partial class OrthogonalRegression<T> : RegressionBase<T>
     /// <remarks>
     /// <para>
     /// This method performs the following steps:
-    /// 1. Centers the data by subtracting the mean from each feature and the target
+    /// 1. Centers the data by subtracting the mean from each feature and the target, unless there is no intercept
     /// 2. Optionally scales the variables to have unit variance
     /// 3. Finds the solution from the singular vectors of the augmented matrix [X y], or, with an L2 penalty, from those of X
     /// 4. Maps the coefficients back to the units of the data and computes the intercept
@@ -131,11 +131,22 @@ public partial class OrthogonalRegression<T> : RegressionBase<T>
                 "L1 penalty. Use L2Regularization, or a Lasso or Elastic Net regression.");
         }
 
-        // Center the data
+        bool eigen = _options.DecompositionType switch
+        {
+            MatrixDecompositionType.Svd => false,
+            MatrixDecompositionType.Eigen => true,
+            _ => throw new NotSupportedException(
+                $"{nameof(OrthogonalRegression<T>)} finds its solution among singular vectors or eigenvectors; " +
+                $"{_options.DecompositionType} gives neither. Use Svd or Eigen."),
+        };
+
+        // Center the data; without an intercept the fit goes through the origin
         var xTensor = Tensor<T>.FromMatrix(x);
-        var meanRow = Engine.ReduceMean(xTensor, new[] { 0 }, keepDims: true);
+        var meanRow = _options.UseIntercept
+            ? Engine.ReduceMean(xTensor, new[] { 0 }, keepDims: true)
+            : new Tensor<T>(new[] { 1, p });
         Vector<T> meanX = meanRow.Reshape(new[] { p }).ToVector();
-        T meanY = y.Mean();
+        T meanY = _options.UseIntercept ? y.Mean() : NumOps.Zero;
 
         Matrix<T> centeredX = Engine.TensorSubtract(xTensor, Engine.TensorBroadcastTo(meanRow, new[] { n, p })).ToMatrix();
         Vector<T> centeredY = y.Subtract(meanY);
@@ -148,8 +159,9 @@ public partial class OrthogonalRegression<T> : RegressionBase<T>
         {
             // Penalized TLS uses sample standard deviations. A common scaling changes the size of the
             // residual relative to the penalty, even though it cancels in the unpenalized fit.
-            T correction = l2 > 0.0 && n > 1 ? NumOps.FromDouble((double)n / (n - 1)) : NumOps.One;
-            var columnVariances = new Vector<T>(centeredX.Transpose().GetRows().Select(column => column.Variance()));
+            // Without an intercept the scale is the root mean square.
+            T correction = l2 > 0.0 && n > 1 && _options.UseIntercept ? NumOps.FromDouble((double)n / (n - 1)) : NumOps.One;
+            var columnVariances = new Vector<T>(centeredX.Transpose().GetRows().Select(Spread));
             scaleX = Engine.Sqrt(Engine.Multiply(columnVariances, correction));
             var scaleTensor = Tensor<T>.FromVector(scaleX);
             var divisors = Engine.TensorWhere(
@@ -161,7 +173,7 @@ public partial class OrthogonalRegression<T> : RegressionBase<T>
                 Engine.TensorBroadcastTo(divisors.Reshape(new[] { 1, p }), new[] { n, p })).ToMatrix();
 
             // Scale Y as well to keep the augmented matrix in consistent units
-            T yVariance = NumOps.Multiply(centeredY.Variance(), correction);
+            T yVariance = NumOps.Multiply(Spread(centeredY), correction);
             scaleY = NumOps.Sqrt(yVariance);
             if (!NumOps.Equals(scaleY, NumOps.Zero))
             {
@@ -172,7 +184,8 @@ public partial class OrthogonalRegression<T> : RegressionBase<T>
         if (l2 > 0.0)
         {
             var penalized = PenalizedTotalLeastSquares.Fit(
-                Tensor<T>.FromMatrix(centeredX).Cast<double>().ToMatrix(), centeredY.AsTensor().Cast<double>().ToVector(), l2);
+                Tensor<T>.FromMatrix(centeredX).Cast<double>().ToMatrix(), centeredY.AsTensor().Cast<double>().ToVector(), l2,
+                _options.Tolerance, _options.MaxIterations, eigen);
             Coefficients = Unscale(new Vector<double>(penalized).AsTensor().Cast<T>().ToVector(), scaleX, scaleY);
             Intercept = NumOps.Subtract(meanY, Coefficients.DotProduct(meanX));
             return;
@@ -195,18 +208,15 @@ public partial class OrthogonalRegression<T> : RegressionBase<T>
 
         try
         {
-            var svd = new SvdDecomposition<T>(augmentedMatrix);
-            var vt = svd.Vt;
-            int lastRow = vt.Rows - 1;
-
-            T vLast = vt[lastRow, p];
+            var direction = eigen ? SmallestEigenvector(augmentedMatrix) : SmallestSingularVector(augmentedMatrix);
+            T vLast = direction[p];
             if (NumOps.GreaterThan(NumOps.Abs(vLast), NumOps.FromDouble(1e-14)))
             {
                 // TLS coefficient in scaled space: -v_j / v_last, unscaled by scaleY / scaleX[j].
                 // Zero-variance feature: scaleX[j] ~ 0 means the column is constant and contributes no
                 // information; its coefficient is 0 rather than an Inf/NaN.
                 var scaledCoeffs = Engine.Divide(
-                    Engine.Multiply(vt.GetRow(lastRow).GetSubVector(0, p), NumOps.Negate(NumOps.One)), vLast);
+                    Engine.Multiply(direction.GetSubVector(0, p), NumOps.Negate(NumOps.One)), vLast);
                 var tlsCoeffs = Unscale(scaledCoeffs, scaleX, scaleY);
 
                 Coefficients = tlsCoeffs;
@@ -225,6 +235,29 @@ public partial class OrthogonalRegression<T> : RegressionBase<T>
             System.Diagnostics.Debug.WriteLine(
                 $"[OrthogonalRegression] TLS fallback to ridge OLS: {ex.GetType().Name}: {ex.Message}");
         }
+    }
+
+    /// <summary>The variance, or the mean square when there is no intercept.</summary>
+    private T Spread(Vector<T> values) => _options.UseIntercept
+        ? values.Variance()
+        : NumOps.Divide(values.DotProduct(values), NumOps.FromDouble(Math.Max(1, values.Length)));
+
+    private static Vector<T> SmallestSingularVector(Matrix<T> matrix)
+    {
+        var vt = new SvdDecomposition<T>(matrix).Vt;
+        return vt.GetRow(vt.Rows - 1);
+    }
+
+    private Vector<T> SmallestEigenvector(Matrix<T> matrix)
+    {
+        var decomposition = new EigenDecomposition<T>(matrix.Transpose().Multiply(matrix));
+        int smallest = 0;
+        for (int i = 1; i < decomposition.EigenValues.Length; i++)
+        {
+            if (NumOps.LessThan(decomposition.EigenValues[i], decomposition.EigenValues[smallest])) smallest = i;
+        }
+
+        return decomposition.EigenVectors.GetColumn(smallest);
     }
 
     private Vector<T> ComputeRidgeCoefficients(

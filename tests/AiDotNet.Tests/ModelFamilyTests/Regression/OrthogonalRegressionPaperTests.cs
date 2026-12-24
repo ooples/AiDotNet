@@ -162,4 +162,85 @@ public class OrthogonalRegressionPaperTests
         clone.Train(x, y);
         Assert.Equal(model.Coefficients.ToArray(), clone.Coefficients.ToArray());
     }
+
+    private static (Matrix<double> X, Vector<double> Y) NoisyLine()
+    {
+        const int n = 40;
+        var x = new Matrix<double>(n, 2);
+        var y = new Vector<double>(n);
+        for (int i = 0; i < n; i++)
+        {
+            x[i, 0] = 3.0 + Math.Sin(1.3 * i);
+            x[i, 1] = 2.0 * Math.Cos((0.7 * i) + 0.2);
+            y[i] = 4.0 + (1.5 * x[i, 0]) - (0.5 * x[i, 1]) + (0.3 * Math.Sin((12.9898 * i) + 0.3));
+        }
+
+        return (x, y);
+    }
+
+    private static OrthogonalRegression<double> Fit(OrthogonalRegressionOptions<double> options, double penalty = 0.0)
+    {
+        var (x, y) = NoisyLine();
+        var model = new OrthogonalRegression<double>(options, penalty > 0.0 ? L2<double>(penalty) : null);
+        model.Train(x, y);
+        return model;
+    }
+
+    [Theory]
+    [InlineData(0.0)]
+    [InlineData(2.0)]
+    public void Eigenvectors_GiveTheFitOfTheSingularVectors(double penalty)
+    {
+        var expected = Fit(new OrthogonalRegressionOptions<double>(), penalty);
+        var actual = Fit(new OrthogonalRegressionOptions<double> { DecompositionType = MatrixDecompositionType.Eigen }, penalty);
+        Assert.Equal(expected.Coefficients[0], actual.Coefficients[0], 7);
+        Assert.Equal(expected.Coefficients[1], actual.Coefficients[1], 7);
+        Assert.Equal(expected.Intercept, actual.Intercept, 6);
+        Assert.Contains("Eigen", Assert.Throws<NotSupportedException>(
+            () => Fit(new OrthogonalRegressionOptions<double> { DecompositionType = MatrixDecompositionType.Qr })).Message);
+    }
+
+    [Theory]
+    [InlineData(false, 0.0)]
+    [InlineData(true, 0.0)]
+    [InlineData(false, 2.0)]
+    public void WithoutAnIntercept_ThePlaneGoesThroughTheOrigin(bool scaled, double penalty)
+    {
+        var model = Fit(new OrthogonalRegressionOptions<double> { UseIntercept = false, ScaleVariables = scaled }, penalty);
+        Assert.Equal(0.0, model.Intercept);
+
+        // At a minimum of 1/2 |y - Xb|^2 / (1 + |b|^2) + k/2 |b|^2 the gradient is zero, in the units of the fit.
+        var (x, y) = NoisyLine();
+        double Scale(Func<int, double> value) => scaled ? Math.Sqrt(Enumerable.Range(0, x.Rows).Average(i => value(i) * value(i))) : 1.0;
+        double ys = Scale(i => y[i]);
+        double[] xs = { Scale(i => x[i, 0]), Scale(i => x[i, 1]) };
+        double[] b = { model.Coefficients[0] * xs[0] / ys, model.Coefficients[1] * xs[1] / ys };
+        double[] r = Enumerable.Range(0, x.Rows).Select(i => (y[i] / ys) - (b[0] * x[i, 0] / xs[0]) - (b[1] * x[i, 1] / xs[1])).ToArray();
+        double norm = 1.0 + (b[0] * b[0]) + (b[1] * b[1]);
+        double squares = r.Sum(v => v * v);
+        for (int j = 0; j < 2; j++)
+        {
+            double slope = (-Enumerable.Range(0, x.Rows).Sum(i => x[i, j] / xs[j] * r[i]) / norm)
+                - (squares * b[j] / (norm * norm)) + (penalty * b[j]);
+            Assert.InRange(slope, -1e-7, 1e-7);
+        }
+
+        Assert.True(squares < Enumerable.Range(0, x.Rows).Sum(i => y[i] * y[i] / (ys * ys)));
+    }
+
+    [Fact]
+    public void ToleranceAndIterations_LimitThePenalizedSearch()
+    {
+        double exact = Fit(new OrthogonalRegressionOptions<double>(), 2.0).Coefficients[0];
+        double coarse = Fit(new OrthogonalRegressionOptions<double> { Tolerance = 0.5 }, 2.0).Coefficients[0];
+        double three = Fit(new OrthogonalRegressionOptions<double> { MaxIterations = 3 }, 2.0).Coefficients[0];
+        double close = Fit(new OrthogonalRegressionOptions<double> { Tolerance = 1e-6 }, 2.0).Coefficients[0];
+
+        Assert.NotEqual(exact, coarse);
+        Assert.NotEqual(exact, three);
+        Assert.NotEqual(exact, close);
+        Assert.InRange(close, exact - 1e-5, exact + 1e-5);
+        Assert.Throws<ArgumentOutOfRangeException>(() => new OrthogonalRegressionOptions<double> { Tolerance = 0.0 });
+        Assert.Throws<ArgumentOutOfRangeException>(() => new OrthogonalRegressionOptions<double> { MaxIterations = 0 });
+    }
 }

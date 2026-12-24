@@ -42,89 +42,51 @@ namespace AiDotNet.Models.Options;
 public class OrthogonalRegressionOptions<T> : RegressionOptions<T>
 {
     /// <summary>
-    /// Gets or sets the convergence tolerance that determines when the iterative optimization algorithm should stop.
+    /// Gets or sets how exactly the fit with an L2 penalty determines its solution.
     /// </summary>
-    /// <value>The convergence tolerance, defaulting to 0.000001 (1e-6).</value>
+    /// <value>The relative precision, defaulting to 1e-14.</value>
     /// <remarks>
     /// <para>
-    /// This parameter defines the threshold for determining when the optimization has converged. The algorithm
-    /// will stop when the improvement between consecutive iterations falls below this tolerance value. A smaller
-    /// tolerance requires more precision in the parameter estimates, potentially leading to better model fit but
-    /// requiring more iterations. This is particularly important in orthogonal regression where finding the optimal
-    /// solution often requires iterative approaches. The appropriate value depends on the scale of your variables
-    /// and the required precision of your model.
+    /// With a penalty the coefficients depend on one number, the shift of the diagonal of X'X. It is found by halving an
+    /// interval until its relative width is below this value. Without a penalty the solution is computed directly, and this
+    /// setting has no effect.
     /// </para>
-    /// <para><b>For Beginners:</b> This setting controls how precise the algorithm should be
-    /// before deciding it has found the best solution.
-    /// 
-    /// The default value of 0.000001 (one millionth) means:
-    /// - If consecutive iterations of the algorithm improve the solution by less than one millionth
-    /// - The algorithm decides it's "close enough" and stops
-    /// 
-    /// Think of it like measuring ingredients for a recipe:
-    /// - A small tolerance is like measuring to the nearest milligram (very precise)
-    /// - A larger tolerance is like measuring to the nearest gram (less precise)
-    /// 
-    /// You might want a smaller value (like 1e-8) if:
-    /// - Your application requires extremely high precision
-    /// - You have well-conditioned data with minimal noise
-    /// - You're using the results for sensitive scientific calculations
-    /// 
-    /// You might want a larger value (like 1e-4) if:
-    /// - You need faster computations
-    /// - Your data contains substantial noise anyway
-    /// - You're doing exploratory analysis rather than final modeling
-    /// 
-    /// Finding the right tolerance balances precision with computational efficiency.
-    /// Too strict (too small) and the algorithm might take unnecessarily long;
-    /// too loose (too large) and you might get suboptimal results.
+    /// <para><b>For Beginners:</b> Smaller values give more correct digits. The default gives almost all digits a double can
+    /// hold and still takes no noticeable time, so there is rarely a reason to change it.
     /// </para>
     /// </remarks>
-    public double Tolerance { get; set; } = 1e-6;
+    public double Tolerance
+    {
+        get => _tolerance;
+        set => _tolerance = value > 0.0 && !double.IsInfinity(value)
+            ? value
+            : throw new ArgumentOutOfRangeException(nameof(Tolerance), "Tolerance must be a positive number.");
+    }
+
+    private double _tolerance = 1e-14;
 
     /// <summary>
-    /// Gets or sets the maximum number of iterations allowed for the optimization algorithm.
+    /// Gets or sets how often the fit with an L2 penalty may halve its interval.
     /// </summary>
-    /// <value>The maximum number of iterations, defaulting to 100.</value>
+    /// <value>The maximum number of halvings, defaulting to 100.</value>
     /// <remarks>
     /// <para>
-    /// This parameter sets an upper limit on how many iterations the optimization algorithm will perform
-    /// when fitting the orthogonal regression model. Each iteration refines the model parameters to better
-    /// minimize the sum of squared perpendicular distances. The algorithm may terminate earlier if
-    /// convergence is achieved based on the tolerance value. Orthogonal regression often requires an
-    /// iterative approach, especially for nonlinear models. The appropriate number of iterations depends
-    /// on the complexity of the relationship, the number of data points, and the initial parameter values.
+    /// About fifty reach the default <see cref="Tolerance"/>. Without a penalty the solution is computed directly, and this
+    /// setting has no effect.
     /// </para>
-    /// <para><b>For Beginners:</b> This setting limits how many attempts the algorithm
-    /// makes to improve its solution before stopping.
-    /// 
-    /// The default value of 100 means:
-    /// - The algorithm will make at most 100 attempts to refine the solution
-    /// - It might stop earlier if it reaches the desired precision (set by Tolerance)
-    /// 
-    /// Imagine polishing a surface:
-    /// - Each iteration is like one pass with the polishing cloth
-    /// - You want enough passes to get a good finish, but not waste time after it's already smooth
-    /// 
-    /// You might want more iterations (like 500) if:
-    /// - You're working with complex relationships
-    /// - You notice the algorithm is still improving significantly at 100 iterations
-    /// - You have a very strict tolerance setting
-    /// 
-    /// You might want fewer iterations (like 50) if:
-    /// - You need faster results
-    /// - Your data is well-behaved and converges quickly
-    /// - You're doing preliminary analysis
-    /// 
-    /// This setting works together with Tolerance - the algorithm stops when either:
-    /// - It reaches the maximum number of iterations, OR
-    /// - The improvement between iterations becomes smaller than the tolerance
-    /// 
-    /// For most applications, the default of 100 iterations provides a good balance
-    /// between thorough optimization and reasonable computation time.
+    /// <para><b>For Beginners:</b> Every step doubles the precision of the solution. The fit stops when it is precise enough
+    /// or after this many steps.
     /// </para>
     /// </remarks>
-    public int MaxIterations { get; set; } = 100;
+    public int MaxIterations
+    {
+        get => _maxIterations;
+        set => _maxIterations = value > 0
+            ? value
+            : throw new ArgumentOutOfRangeException(nameof(MaxIterations), "MaxIterations must be positive.");
+    }
+
+    private int _maxIterations = 100;
 
     /// <summary>
     /// Gets or sets whether to standardize variables before fitting the model.
@@ -171,18 +133,18 @@ public class OrthogonalRegressionOptions<T> : RegressionOptions<T>
     public bool ScaleVariables { get; set; } = true;
 
     /// <summary>
-    /// Gets or sets the matrix decomposition type to use when solving the linear system.
+    /// Gets or sets the matrix decomposition that finds the solution.
     /// </summary>
     /// <value>The matrix decomposition type, defaulting to SVD decomposition.</value>
     /// <remarks>
     /// <para>
-    /// The decomposition type determines how the system of linear equations is solved during optimization.
-    /// SVD (Singular Value Decomposition) is particularly well-suited for orthogonal regression as it
-    /// naturally handles the total least squares formulation.
+    /// <see cref="MatrixDecompositionType.Svd"/> uses the singular vectors of the data. <see
+    /// cref="MatrixDecompositionType.Eigen"/> uses the eigenvectors of the matrix of cross-products instead, which is faster
+    /// for many rows and few features but loses about half of the digits when features are almost collinear. Training refuses
+    /// the other types, which give neither.
     /// </para>
-    /// <para><b>For Beginners:</b> This setting controls the mathematical method used to solve equations
-    /// during model fitting. The default SVD method is ideal for orthogonal regression as it handles
-    /// measurement errors in all variables properly.
+    /// <para><b>For Beginners:</b> This setting controls the mathematical method behind the fit. Keep the default unless you
+    /// have a very large number of rows.
     /// </para>
     /// </remarks>
     public MatrixDecompositionType DecompositionType { get; set; } = MatrixDecompositionType.Svd;
