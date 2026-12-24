@@ -111,14 +111,15 @@ public partial class SUBCLU<T> : ClusteringBase<T>
     /// <inheritdoc />
     private protected override void RegisterOlderFiles(AiDotNet.Models.ModelStateRegistry<T> state)
     {
-        ClearInOlderFiles(state, "SUBCLU._coreRows", () => (_coreRows, _clusterLabels) = (null, null));
+        ClearInOlderFiles(state, "SUBCLU._coreRows", () => _coreRows = null);
+        state.ResetWhenAbsent("SUBCLU._clusterLabels", () => _clusterLabels = null);
         state.ResetWhenAbsent("SUBCLU._normMeans", () => _normMeans = null);
         state.ResetWhenAbsent("SUBCLU._normStds", () => _normStds = null);
         state.ResetWhenAbsent("SUBCLU._trainingData", () => _trainingData = null);
         state.DeclareLayoutVersion("SUBCLU.Layout", 1, _ => KeepOnlyCoreRows());
     }
 
-    // Files of releases up to 0.236 have all scaled training rows. Keeps the core points and gives every cluster its own number as label.
+    // Older files have all scaled training rows. Keeps the core points. If the file has no labels, every cluster gets its own number as label.
     private void KeepOnlyCoreRows()
     {
         if (_trainingData is not { } rows) return;
@@ -131,7 +132,7 @@ public partial class SUBCLU<T> : ClusteringBase<T>
             cluster.CorePoints = Array.ConvertAll(cluster.CorePoints, row => Array.BinarySearch(cores, row));
         }
 
-        _clusterLabels = Enumerable.Range(0, clusters.Count == 0 ? 0 : clusters.Max(cluster => cluster.ClusterId) + 1).ToArray();
+        _clusterLabels ??= Enumerable.Range(0, clusters.Count == 0 ? 0 : clusters.Max(cluster => cluster.ClusterId) + 1).ToArray();
     }
 
     /// <inheritdoc />
@@ -153,15 +154,28 @@ public partial class SUBCLU<T> : ClusteringBase<T>
         // Kailing, Kriegel and Kroeger (2004): the clusters of a subspace lie in the clusters of each subspace with one column
         // less, so a subspace is searched only if all of those have clusters, and only in the rows of the smallest of them.
         var found = new List<SubspaceClusterInfo>();
+        int searched = 0;
         int most = _options.MaxSubspaceDimensions > 0 ? Math.Min(_options.MaxSubspaceDimensions, d) : d;
         var level = new Dictionary<string, (int[] Dimensions, int[] Rows)>();
         var candidates = Enumerable.Range(0, d).Select(c => (Dimensions: new[] { c }, Rows: Enumerable.Range(0, n).ToArray())).ToList();
         for (int size = 1; size <= most && candidates.Count > 0; size++)
         {
-            level = new Dictionary<string, (int[] Dimensions, int[] Rows)>();
-            foreach (var (dimensions, rows) in candidates)
+            searched += candidates.Count;
+            if (_options.MaxSubspaces > 0 && searched > _options.MaxSubspaces)
             {
-                var clusters = Clusters(x, dimensions, rows);
+                throw new ArgumentException(
+                    $"SUBCLU stopped: with {size} features at a time it has to search {searched} subspaces, more than MaxSubspaces " +
+                    $"({_options.MaxSubspaces}). To train on this data, lower Epsilon, set MaxSubspaceDimensions to {size - 1} or less, use " +
+                    "fewer features, or raise MaxSubspaces if there is time and memory for a longer search.");
+            }
+
+            var searches = new List<SubspaceClusterInfo>[candidates.Count];
+            Parallel.For(0, searches.Length, i => searches[i] = Clusters(x, candidates[i].Dimensions, candidates[i].Rows));
+            level = new Dictionary<string, (int[] Dimensions, int[] Rows)>();
+            for (int i = 0; i < searches.Length; i++)
+            {
+                var clusters = searches[i];
+                var dimensions = candidates[i].Dimensions;
                 if (clusters.Count == 0) continue;
                 foreach (var cluster in clusters)
                 {
@@ -331,6 +345,8 @@ public partial class SUBCLU<T> : ClusteringBase<T>
         {
             throw new ArgumentException($"MaxSubspaceDimensions must be 0 (no limit) or more, not {_options.MaxSubspaceDimensions}.");
         }
+
+        if (_options.MaxSubspaces < 0) throw new ArgumentException($"MaxSubspaces must be 0 (no limit) or more, not {_options.MaxSubspaces}.");
 
         if (_options.DistanceMetric is not (null or EuclideanDistance<T> or ManhattanDistance<T> or ChebyshevDistance<T> or MinkowskiDistance<T>))
         {

@@ -260,6 +260,31 @@ public class SubspaceClusteringReferenceTests
     }
 
     [Fact(Timeout = 120000)]
+    public async Task Subclu_StopsBeforeASearchAboveTheLimit()
+    {
+        await Task.Yield();
+        // One dense group: all 2^6 - 1 = 63 subspaces have it.
+        var data = new Matrix<double>(20, 6);
+        for (int i = 0; i < 20; i++)
+        {
+            for (int j = 0; j < 6; j++) data[i, j] = 0.01 * ((i * (j + 3)) % 20);
+        }
+
+        SUBCLU<double> Fit(int limit)
+        {
+            var model = new SUBCLU<double>(new SUBCLUOptions<double> { MaxSubspaces = limit });
+            model.Train(data, new Vector<double>(20));
+            return model;
+        }
+
+        Assert.Equal(1, Fit(63).NumClusters);
+        Assert.Equal(1, Fit(0).NumClusters);
+        string message = Assert.Throws<ArgumentException>(() => Fit(62)).Message;
+        Assert.Contains("MaxSubspaces (62)", message);
+        Assert.Throws<ArgumentException>(() => Fit(-1));
+    }
+
+    [Fact(Timeout = 120000)]
     public async Task InvalidSettingsAndData_AreRejected()
     {
         await Task.Yield();

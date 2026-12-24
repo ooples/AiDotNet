@@ -32152,6 +32152,8 @@ AiDotNet.Clustering.Options.GaussianMixtureOptions<T>.RegularizationCovariance.g
 AiDotNet.Clustering.Options.GaussianMixtureOptions<T>.RegularizationCovariance.set -> void
 AiDotNet.Clustering.Options.GaussianMixtureOptions<T>.WarmStart.get -> bool
 AiDotNet.Clustering.Options.GaussianMixtureOptions<T>.WarmStart.set -> void
+AiDotNet.Clustering.Options.SUBCLUOptions<T>.MaxSubspaces.get -> int
+AiDotNet.Clustering.Options.SUBCLUOptions<T>.MaxSubspaces.set -> void
 AiDotNet.Clustering.Probabilistic.GaussianMixtureBase<T>.Covariances.get -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>?
 AiDotNet.Clustering.Probabilistic.GaussianMixtureBase<T>.LowerBound.get -> T
 AiDotNet.Clustering.Probabilistic.GaussianMixtureBase<T>.Means.get -> AiDotNet.Tensors.LinearAlgebra.Matrix<T>?

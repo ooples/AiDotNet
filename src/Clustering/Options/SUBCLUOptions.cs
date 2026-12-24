@@ -57,6 +57,17 @@ public class SUBCLUOptions<T> : ClusteringOptions<T>
     public int MaxSubspaceDimensions { get; set; } = 0;
 
     /// <summary>
+    /// Gets or sets how many subspaces the training may search. Before a level that would exceed this number, it stops with an error.
+    /// </summary>
+    /// <value>Default is 20000. 0 means no limit.</value>
+    /// <remarks>
+    /// <para>The number of subspaces can double with every feature, and each one takes a DBSCAN run.</para>
+    /// <para><b>For Beginners:</b> If you see this error, lower Epsilon, limit the search with MaxSubspaceDimensions or use fewer
+    /// features. Raise this limit only if you have the time for a longer search.</para>
+    /// </remarks>
+    public int MaxSubspaces { get; set; } = 20000;
+
+    /// <summary>
     /// Gets or sets the minimum cluster size to keep.
     /// </summary>
     /// <value>Minimum points in a cluster. Default is 2.</value>
