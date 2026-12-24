@@ -192,6 +192,10 @@ public partial class TimeGPT<T> : ForecastingModelBase<T>
     /// </summary>
     private int _fineTuningSteps;
 
+    // How many fine-tunings without a set seed this instance has run.
+    [AiDotNet.Attributes.Scratch]
+    private int _unseededFineTunings;
+
     /// <summary>
     /// Learning rate for fine-tuning.
     /// </summary>
@@ -948,7 +952,9 @@ public partial class TimeGPT<T> : ForecastingModelBase<T>
         if (_fineTuningSteps <= 0)
             return;
 
-        var rand = (_options.Seed ?? UsedSeed) is int seed
+        // A set seed repeats the order on every call; a drawn one continues, so repeated short calls reach other examples.
+        int? orderSeed = _options.Seed ?? (UsedSeed is int drawn ? unchecked(drawn + _unseededFineTunings++) : (int?)null);
+        var rand = orderSeed is int seed
             ? RandomHelper.CreateSeededRandom(seed)
             : RandomHelper.CreateSecureRandom();
 

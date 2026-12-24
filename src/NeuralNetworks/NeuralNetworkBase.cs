@@ -16443,9 +16443,13 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
     {
     }
 
-    // Whether RunWithOptimizerStepHooks is running a step. A model whose own Train calls a step method directly gets the
-    // hooks from that method, and the standard path, which opened them already, does not get them twice.
-    private bool _insideOptimizerStep;
+    // The thread that is running a step in RunWithOptimizerStepHooks, or 0. A model whose own Train calls a step method
+    // directly gets the hooks from that method, and the standard path, which opened them already, does not get them twice.
+    // Other threads are refused until the constraints and the pruning after the step are finished.
+    [AiDotNet.Attributes.Scratch]
+    private int _optimizerStepThread;
+
+    private bool InsideOptimizerStep => Volatile.Read(ref _optimizerStepThread) == Environment.CurrentManagedThreadId;
 
     private T RunLossStepWithOptimizerStepHooks(Func<T> step)
     {
@@ -16460,22 +16464,30 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
     /// </summary>
     private void RunWithOptimizerStepHooks(Action step)
     {
-        OnOptimizerStepStarting();
-        bool succeeded = false, outerStep = _insideOptimizerStep;
-        _insideOptimizerStep = true;
+        int thread = Environment.CurrentManagedThreadId;
+        int running = Interlocked.CompareExchange(ref _optimizerStepThread, thread, 0);
+        if (running != 0 && running != thread) throw ConcurrentTrainingException();
         try
         {
-            step();
-            succeeded = true;
-            foreach (var layer in Layers)
-                (layer as LayerBase<T>)?.ConstrainParametersAfterOptimizerStep();
-            // Structured pruning counts the step, prunes on its schedule and zeroes pruned channels again.
-            PruningSchedule?.AfterOptimizerStep(this);
+            OnOptimizerStepStarting();
+            bool succeeded = false;
+            try
+            {
+                step();
+                succeeded = true;
+                foreach (var layer in Layers)
+                    (layer as LayerBase<T>)?.ConstrainParametersAfterOptimizerStep();
+                // Structured pruning counts the step, prunes on its schedule and zeroes pruned channels again.
+                PruningSchedule?.AfterOptimizerStep(this);
+            }
+            finally
+            {
+                OnOptimizerStepEnded(succeeded);
+            }
         }
         finally
         {
-            _insideOptimizerStep = outerStep;
-            OnOptimizerStepEnded(succeeded);
+            if (running == 0) Volatile.Write(ref _optimizerStepThread, 0);
         }
     }
 
@@ -17065,20 +17077,24 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
     /// </summary>
     private protected TrainSentinel AcquireTrainSentinel()
     {
-        if (Interlocked.CompareExchange(ref _trainInFlight, 1, 0) != 0)
+        int stepThread = Volatile.Read(ref _optimizerStepThread);
+        if ((stepThread != 0 && stepThread != Environment.CurrentManagedThreadId)
+            || Interlocked.CompareExchange(ref _trainInFlight, 1, 0) != 0)
         {
-            throw new InvalidOperationException(
-                "Concurrent TrainWithTape invocations on the same NeuralNetwork instance " +
-                "are not supported. Per-tensor optimizer state (Adam m/v, AdaMax u, " +
-                "AdaDelta E[g^2]/E[Δx^2], etc.) is thread-safe via ConcurrentDictionary, " +
-                "but the training step interleaves forward/backward/optimizer-step in a " +
-                "way that requires step-level mutual exclusion. To train in parallel, " +
-                "create one NeuralNetwork instance per worker and aggregate gradients via " +
-                "a distributed trainer (HOGWILD!-style lock-free or DDP-style all-reduce). " +
-                "See issue ooples/AiDotNet#1369 for the multi-thread training design.");
+            throw ConcurrentTrainingException();
         }
         return new TrainSentinel(this);
     }
+
+    private static InvalidOperationException ConcurrentTrainingException() => new(
+        "Concurrent TrainWithTape invocations on the same NeuralNetwork instance " +
+        "are not supported. Per-tensor optimizer state (Adam m/v, AdaMax u, " +
+        "AdaDelta E[g^2]/E[Δx^2], etc.) is thread-safe via ConcurrentDictionary, " +
+        "but the training step interleaves forward/backward/optimizer-step in a " +
+        "way that requires step-level mutual exclusion. To train in parallel, " +
+        "create one NeuralNetwork instance per worker and aggregate gradients via " +
+        "a distributed trainer (HOGWILD!-style lock-free or DDP-style all-reduce). " +
+        "See issue ooples/AiDotNet#1369 for the multi-thread training design.");
 
     /// <summary>
     /// IDisposable struct released at the end of <see cref="TrainWithTape"/>'s
@@ -18672,7 +18688,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         // sentinel on every return path — early returns, exceptions, normal
         // exit. See AcquireTrainSentinel for the contract.
         ThrowIfCannotTrain();
-        if (!_insideOptimizerStep)
+        if (!InsideOptimizerStep)
         {
             RunWithOptimizerStepHooks(() => TrainWithTape(input, expected, optimizer));
             return;
@@ -21522,7 +21538,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
     {
         if (input is null) throw new ArgumentNullException(nameof(input));
         if (computeLoss is null) throw new ArgumentNullException(nameof(computeLoss));
-        if (!_insideOptimizerStep) return RunLossStepWithOptimizerStepHooks(() => TrainWithCustomLoss(input, computeLoss, optimizer));
+        if (!InsideOptimizerStep) return RunLossStepWithOptimizerStepHooks(() => TrainWithCustomLoss(input, computeLoss, optimizer));
 
         if (CustomObjectiveCanTryFused(optimizer))
             return TrainCustomObjectiveFused(input, input, (stepInput, _) => computeLoss(GuardedTrainingForward(stepInput)), optimizer,
@@ -21717,7 +21733,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         Guard.NotNull(expected);
         Guard.NotNull(objectives);
         if (objectives.Count == 0) throw new ArgumentException("Provide at least one loss term.", nameof(objectives));
-        if (!_insideOptimizerStep)
+        if (!InsideOptimizerStep)
             return RunLossStepWithOptimizerStepHooks(() => TrainWithSummedCustomObjectives(input, expected, objectives, optimizer));
         using var trainSentinel = AcquireTrainSentinel();
         SetTrainingMode(true);
@@ -21898,7 +21914,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         if (input is null) throw new ArgumentNullException(nameof(input));
         if (expected is null) throw new ArgumentNullException(nameof(expected));
         if (computeObjective is null) throw new ArgumentNullException(nameof(computeObjective));
-        if (!_insideOptimizerStep)
+        if (!InsideOptimizerStep)
             return RunLossStepWithOptimizerStepHooks(() => TrainWithCustomObjective(input, expected, computeObjective, optimizer));
 
         if (CustomObjectiveCanTryFused(optimizer))
