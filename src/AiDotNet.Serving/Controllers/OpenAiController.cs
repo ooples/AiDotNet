@@ -222,9 +222,7 @@ public sealed class OpenAiController : ControllerBase
                 string text; int genCount; string finish; ChatLogProbs? logProbs = null;
                 try
                 {
-                    // Route all non-streaming completions through async GenerateAsync so the ASP.NET
-                    // request thread is never blocked synchronously and engine errors surface as 500s.
-                    (text, genCount, finish, logProbs) = await CollectWithLogProbsAsync(ctx, choiceSdr, stops, ct);
+                    (text, genCount, finish, logProbs) = await CollectAsync(ctx, choiceSdr, stops, ct);
                 }
                 catch (GenerationFailedException gfe)
                 {
@@ -275,7 +273,7 @@ public sealed class OpenAiController : ControllerBase
             string toolFinish;
             try
             {
-                (toolText, toolGenCount, toolFinish, _) = await CollectWithLogProbsAsync(ctx, sdr, stops, ct);
+                (toolText, toolGenCount, toolFinish, _) = await CollectAsync(ctx, sdr, stops, ct);
             }
             catch (GenerationFailedException gfe)
             {
@@ -500,7 +498,7 @@ public sealed class OpenAiController : ControllerBase
             string text; int genCount; string finish;
             try
             {
-                (text, genCount, finish, _) = await CollectWithLogProbsAsync(ctx, sdr, stops, ct);
+                (text, genCount, finish, _) = await CollectAsync(ctx, sdr, stops, ct);
             }
             catch (GenerationFailedException gfe)
             {
@@ -660,11 +658,39 @@ public sealed class OpenAiController : ControllerBase
         };
     }
 
-    /// <summary>Runs the batch (non-streaming) generation path, which surfaces per-token log-probabilities,
-    /// applies stop strings to the text, and builds the OpenAI <c>logprobs</c> structure.</summary>
-    private async Task<(string Text, int Count, string Finish, ChatLogProbs? LogProbs)> CollectWithLogProbsAsync(
+    /// <summary>Stops plain generation at a decoded stop string. Log probabilities and constrained
+    /// generation use the batch response, which includes the requested per-token details.</summary>
+    private async Task<(string Text, int Count, string Finish, ChatLogProbs? LogProbs)> CollectAsync(
         GenContext ctx, SpeculativeDecodingRequest sdr, IReadOnlyList<string> stops, CancellationToken ct)
     {
+        if (stops.Count > 0 && !sdr.Logprobs && sdr.Constraint is null)
+        {
+            var decoder = new IncrementalTokenDecoder(ctx.Tokenizer, skipSpecialTokens: true);
+            var tokens = new List<int>();
+            var output = new StringBuilder();
+            try
+            {
+                await foreach (int token in _textGeneration.GenerateStreamAsync(ctx.ModelName, ctx.NumericType, sdr, ct)
+                    .ConfigureAwait(false))
+                {
+                    tokens.Add(token);
+                    output.Append(decoder.AppendAndGetDelta(token, stops, out bool matched));
+                    if (matched)
+                        return (output.ToString(), TokensCoveringPrefix(ctx, tokens, output.Length), "stop", null);
+                }
+            }
+            catch (Exception ex) when (ex is not (OperationCanceledException or GenerationFailedException))
+            {
+                ct.ThrowIfCancellationRequested();
+                _logger.LogError(ex, "Text generation failed for model {ModelName}", ctx.ModelName);
+                throw new GenerationFailedException("Text generation failed.");
+            }
+
+            ct.ThrowIfCancellationRequested();
+            output.Append(decoder.FlushRemaining());
+            return (output.ToString(), tokens.Count, tokens.Count >= sdr.MaxNewTokens ? "length" : "stop", null);
+        }
+
         var resp = await _textGeneration.GenerateAsync(ctx.ModelName, ctx.NumericType, sdr, ct).ConfigureAwait(false);
 
         // Propagate engine/generation failures instead of building a successful (but truncated) 200. A client
