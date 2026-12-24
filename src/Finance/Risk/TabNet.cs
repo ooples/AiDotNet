@@ -115,7 +115,6 @@ public partial class TabNet<T> : RiskModelBase<T>
             architecture,
             (options ?? DefaultOptionsFor<TabNetOptions<T>>(architecture)).NumFeatures,
             options?.ConfidenceLevel ?? 0.95,
-            options?.TimeHorizon ?? 1,
             lossFunction)
     {
         _options = options ?? DefaultOptionsFor<TabNetOptions<T>>(architecture);
@@ -159,8 +158,7 @@ public partial class TabNet<T> : RiskModelBase<T>
             architecture,
             onnxModelPath,
             (options ?? DefaultOptionsFor<TabNetOptions<T>>(architecture)).NumFeatures,
-            options?.ConfidenceLevel ?? 0.95,
-            options?.TimeHorizon ?? 1)
+            options?.ConfidenceLevel ?? 0.95)
     {
         _options = options ?? DefaultOptionsFor<TabNetOptions<T>>(architecture);
         Options = _options;

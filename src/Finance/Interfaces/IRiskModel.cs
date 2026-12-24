@@ -30,6 +30,10 @@ namespace AiDotNet.Finance.Interfaces;
 /// - Adapt to changing market conditions
 /// - Process high-dimensional data
 /// </para>
+/// <para>
+/// A risk holds for the period of the losses or returns it was learned or calculated from. Use ten-day losses for a ten-day
+/// risk; nothing is scaled to another period.
+/// </para>
 /// </remarks>
 [AiDotNet.Configuration.YamlConfigurable("RiskModel")]
 public interface IRiskModel<T> : IFinancialModel<T>
@@ -44,17 +48,6 @@ public interface IRiskModel<T> : IFinancialModel<T>
     /// </para>
     /// </remarks>
     double ConfidenceLevel { get; }
-
-    /// <summary>
-    /// Gets the time horizon for risk calculations in days.
-    /// </summary>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> How far ahead to measure risk. 1 day is common for trading,
-    /// 10 days for regulatory capital, 1 year for strategic planning.
-    /// </para>
-    /// </remarks>
-    int TimeHorizon { get; }
 
     /// <summary>
     /// Calculates Value at Risk (VaR) for the given portfolio.

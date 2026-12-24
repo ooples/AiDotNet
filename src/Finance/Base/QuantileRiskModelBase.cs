@@ -33,7 +33,7 @@ public abstract partial class QuantileRiskModelBase<T> : RiskModelBase<T>
     /// <param name="architecture">The number of features and outputs.</param>
     /// <param name="options">The settings.</param>
     private protected QuantileRiskModelBase(NeuralNetworkArchitecture<T> architecture, QuantileRiskOptions<T> options)
-        : base(architecture, Checked(options).NumFeatures, options.ConfidenceLevel, options.TimeHorizon,
+        : base(architecture, Checked(options).NumFeatures, options.ConfidenceLevel,
             new QuantileLoss<T>(options.ConfidenceLevel))
     {
         Options = options;
@@ -45,7 +45,7 @@ public abstract partial class QuantileRiskModelBase<T> : RiskModelBase<T>
     /// <param name="onnxModelPath">The path of the file.</param>
     /// <param name="options">The settings.</param>
     private protected QuantileRiskModelBase(NeuralNetworkArchitecture<T> architecture, string onnxModelPath, QuantileRiskOptions<T> options)
-        : base(architecture, onnxModelPath, Checked(options).NumFeatures, options.ConfidenceLevel, options.TimeHorizon)
+        : base(architecture, onnxModelPath, Checked(options).NumFeatures, options.ConfidenceLevel)
     {
         Options = options;
         MaxGradNorm = NumOps.FromDouble(options.MaxGradNorm);

@@ -7,8 +7,8 @@ namespace AiDotNet.Models.Options;
 /// <remarks>
 /// <para>
 /// <b>For Beginners:</b> <see cref="RiskModelOptions{T}.ConfidenceLevel"/> is the share of cases whose loss should stay below
-/// the prediction: 0.95 means that about 5 of 100 losses are larger. <see cref="RiskModelOptions{T}.TimeHorizon"/> says over
-/// how many periods the losses you train with were measured.
+/// the prediction: 0.95 means that about 5 of 100 losses are larger. There is no setting for the horizon: train
+/// with losses over ten days to predict a value at risk over ten days.
 /// </para>
 /// </remarks>
 public abstract class QuantileRiskOptions<T> : RiskModelOptions<T>
@@ -33,7 +33,6 @@ public abstract class QuantileRiskOptions<T> : RiskModelOptions<T>
     public void Validate()
     {
         Require(NumFeatures, nameof(NumFeatures));
-        Require(TimeHorizon, nameof(TimeHorizon));
         if (!(ConfidenceLevel > 0 && ConfidenceLevel < 1))
             throw new ArgumentException($"ConfidenceLevel is {ConfidenceLevel}, but it must be between 0 and 1.");
         RequireNonNegative(MaxGradNorm, nameof(MaxGradNorm));

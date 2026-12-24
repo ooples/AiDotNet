@@ -91,7 +91,6 @@ public partial class NeuralStressTest<T> : RiskModelBase<T>
             architecture,
             (options ?? DefaultOptionsFor<NeuralStressTestOptions<T>>(architecture)).NumFeatures,
             options?.ConfidenceLevel ?? 0.95,
-            options?.TimeHorizon ?? 1,
             lossFunction)
     {
         _options = options ?? DefaultOptionsFor<NeuralStressTestOptions<T>>(architecture);
@@ -126,8 +125,7 @@ public partial class NeuralStressTest<T> : RiskModelBase<T>
             architecture,
             onnxModelPath,
             (options ?? DefaultOptionsFor<NeuralStressTestOptions<T>>(architecture)).NumFeatures,
-            options?.ConfidenceLevel ?? 0.95,
-            options?.TimeHorizon ?? 1)
+            options?.ConfidenceLevel ?? 0.95)
     {
         _options = options ?? DefaultOptionsFor<NeuralStressTestOptions<T>>(architecture);
         Options = _options;
