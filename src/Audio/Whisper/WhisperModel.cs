@@ -789,7 +789,7 @@ public partial class WhisperModel<T> : AudioNeuralNetworkBase<T>, ISpeechRecogni
         return new[] { features }.Concat(Enumerable.Range(0, rows).SelectMany(r =>
         {
             var row = SliceBatchTargetRow(target, r, rows, width => width == Recognizer.Vocabulary);
-            var (read, said) = Recognizer.TeacherForcingTarget(row, _language ?? "en");
+            var (read, said) = Recognizer.TrainingRows(row, _language ?? "en");
             return new[] { read, said };
         })).ToArray();
     }
@@ -798,7 +798,8 @@ public partial class WhisperModel<T> : AudioNeuralNetworkBase<T>, ISpeechRecogni
     private Tensor<T> TranscriptLoss(IReadOnlyList<Tensor<T>> data)
     {
         int rows = (data.Count - 1) / 2;
-        Tensor<T> Row(int r) => Engine.Reshape(Recognizer.TranscriptLoss(WindowRow(data[0], r), data[(2 * r) + 1], data[(2 * r) + 2], _lossFunction), new[] { 1 });
+        int promptLength = Recognizer.Prompt(_language ?? "en").Length;
+        Tensor<T> Row(int r) => Engine.Reshape(Recognizer.TranscriptLoss(WindowRow(data[0], r), data[(2 * r) + 1], data[(2 * r) + 2], promptLength, _lossFunction), new[] { 1 });
         var total = Row(0);
         for (int r = 1; r < rows; r++) total = Engine.TensorAdd(total, Row(r));
         return rows == 1 ? total : Engine.TensorMultiplyScalar(total, NumOps.FromDouble(1.0 / rows));

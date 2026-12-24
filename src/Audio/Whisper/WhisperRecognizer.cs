@@ -97,47 +97,59 @@ internal sealed class WhisperRecognizer<T>
         return TranscriptLoss(window, input, labels, loss);
     }
 
+    /// <summary>Teacher-forced loss with integer token IDs, including the language prompt.</summary>
+    public Tensor<T> TranscriptLoss(Tensor<T> window, Tensor<int> input, Tensor<T> labels, ILossFunction<T>? loss = null)
+        => LogitLoss(_model.Logits(input.ToArray(), _model.Encode(window)), labels, loss);
+
     /// <summary>
     /// What the decoder reads, the start tokens and the transcript's ids <c>[n]</c>, and what it has to say, the transcript and the
     /// end token as one row per token <c>[length + 1, vocabulary]</c>.
     /// </summary>
-    public (Tensor<T> Input, Tensor<T> Labels) TeacherForcing(IReadOnlyList<int> transcript, string language)
+    public (Tensor<int> Input, Tensor<T> Labels) TeacherForcing(IReadOnlyList<int> transcript, string language)
     {
         var ids = Prompt(language).Concat(transcript).ToArray();
         int predicted = transcript.Count + 1, vocabulary = _model.Dimensions.Vocabulary;
-        var labels = new T[predicted * vocabulary];
-        for (int i = 0; i < predicted; i++) labels[(i * vocabulary) + (i < transcript.Count ? transcript[i] : Transcriber.Eot)] = NumOps.One;
-        return (DecoderInputs(ids), new Tensor<T>(labels, new[] { predicted, vocabulary }));
+        var labels = new T[checked(predicted * vocabulary)];
+        for (int i = 0; i < transcript.Count; i++)
+        {
+            if ((uint)transcript[i] >= (uint)Transcriber.Eot)
+                throw new ArgumentOutOfRangeException(nameof(transcript), transcript[i], "Expected a Whisper text token.");
+            labels[i * vocabulary + transcript[i]] = NumOps.One;
+        }
+        labels[transcript.Count * vocabulary + Transcriber.Eot] = NumOps.One;
+        return (new Tensor<int>(ids, new[] { ids.Length }), new Tensor<T>(labels, new[] { predicted, vocabulary }));
     }
 
-    // A training objective transports Tensor<T> data, including inputs to a replayed step.
-    // Keep integer IDs as exact category positions when T cannot encode the vocabulary.
-    // The native decoder reads this selector on every step, so a new transcript of the
-    // same length does not reuse indices materialized while the first step was traced.
-    private Tensor<T> DecoderInputs(int[] ids)
+    // The packed objective carries only model-precision tensors. Carry categories as column
+    // positions, never as floating-point token IDs. Hard transcript labels already provide
+    // those columns, so only the prompt needs additional rows. Soft labels remain intact.
+    internal (Tensor<T> Input, Tensor<T> Labels) TrainingRows(Tensor<T> target, string language)
     {
-        if (!NeedsTokenSelectors)
-            return new Tensor<int>(ids, new[] { ids.Length }).Cast<T>();
-        if (_model is not OpenAiWhisperNetwork<T>)
-            throw new NotSupportedException("This Whisper decoder accepts only scalar token IDs. Use float or double for the decoder.");
-
-        var rows = new T[checked(ids.Length * Vocabulary)];
-        for (int i = 0; i < ids.Length; i++)
+        var (ids, labels) = TeacherForcingTarget(target, language, out bool reuseLabels);
+        if (_model is WhisperLayerBackend<T> custom)
+            return (custom.DecoderInput(ids), labels);
+        int count = reuseLabels ? ids.Length - (labels.Shape[0] - 1) : ids.Length;
+        var rows = new T[checked(count * Vocabulary)];
+        var tokens = ids.AsSpan();
+        for (int i = 0; i < count; i++)
         {
-            if ((uint)ids[i] >= (uint)Vocabulary)
-                throw new ArgumentOutOfRangeException(nameof(ids), ids[i], "Invalid Whisper token ID.");
-            rows[i * Vocabulary + ids[i]] = NumOps.One;
+            if ((uint)tokens[i] >= (uint)Vocabulary)
+                throw new ArgumentOutOfRangeException(nameof(target), tokens[i], "Invalid Whisper token ID.");
+            rows[i * Vocabulary + tokens[i]] = NumOps.One;
         }
-        return new Tensor<T>(rows, new[] { ids.Length, Vocabulary });
+        return (new Tensor<T>(rows, new[] { count, Vocabulary }), labels);
     }
 
     private static readonly int FirstAmbiguousId = NumOps.ToDouble(NumOps.FromDouble(257)) == 257 ? 2048 : 256;
     internal static readonly bool NeedsTokenSelectors = NumOps.ToDouble(NumOps.FromDouble(50259)) != 50259;
 
     /// <summary>Only decoder inputs use the most likely tokens. Keep the entire distribution for the loss.</summary>
-    public (Tensor<T> Input, Tensor<T> Labels) TeacherForcingTarget(Tensor<T> target, string language)
+    public (Tensor<int> Input, Tensor<T> Labels) TeacherForcingTarget(Tensor<T> target, string language)
+        => TeacherForcingTarget(target, language, out _);
+
+    private (Tensor<int> Input, Tensor<T> Labels) TeacherForcingTarget(Tensor<T> target, string language, out bool reuseLabels)
     {
-        var tokens = TranscriptTokens(target);
+        var tokens = TranscriptTokens(target, out reuseLabels);
         if (target.Rank < 2 || target.Shape[^1] != Vocabulary)
             return TeacherForcing(tokens, language);
 
@@ -145,14 +157,24 @@ internal sealed class WhisperRecognizer<T>
         var labels = new T[target.Length + Vocabulary];
         target.AsSpan().CopyTo(labels);
         labels[target.Length + Transcriber.Eot] = NumOps.One;
-        return (DecoderInputs(ids), new Tensor<T>(labels, new[] { tokens.Length + 1, Vocabulary }));
+        return (new Tensor<int>(ids, new[] { ids.Length }), new Tensor<T>(labels, new[] { tokens.Length + 1, Vocabulary }));
     }
 
-    /// <summary>The loss of one window from <see cref="TeacherForcing"/>'s tensors, built from engine operations alone.</summary>
-    public Tensor<T> TranscriptLoss(Tensor<T> window, Tensor<T> input, Tensor<T> labels, ILossFunction<T>? loss = null)
+    /// <summary>Restore the full teacher input from the current step's rows, omitting the EOT target.</summary>
+    internal Tensor<T> DecoderRows(Tensor<T> input, Tensor<T> labels, int promptLength)
+    {
+        if (input.Rank == 1 || input.Shape[0] != promptLength || labels.Shape[0] == 1) return input;
+        var text = _engine.TensorSlice(labels, new[] { 0, 0 }, new[] { labels.Shape[0] - 1, Vocabulary });
+        return _engine.TensorConcatenate(new[] { input, text }, axis: 0);
+    }
+
+    /// <summary>The loss of one window from the current training step's data.</summary>
+    public Tensor<T> TranscriptLoss(Tensor<T> window, Tensor<T> input, Tensor<T> labels, int promptLength, ILossFunction<T>? loss = null)
+        => LogitLoss(_model.Logits(DecoderRows(input, labels, promptLength), _model.Encode(window)), labels, loss);
+
+    private Tensor<T> LogitLoss(Tensor<T> logits, Tensor<T> labels, ILossFunction<T>? loss)
     {
         int predicted = labels.Shape[0], vocabulary = labels.Shape[1];
-        var logits = _model.Logits(input, _model.Encode(window));
         var spoken = _engine.TensorSlice(logits, new[] { logits.Shape[0] - predicted, 0 }, new[] { predicted, vocabulary });
         // Only the default objective can use the fused reduction. Respect subclasses
         // that override ComputeTapeLoss and explicitly configured class axes.
@@ -168,7 +190,11 @@ internal sealed class WhisperRecognizer<T>
     /// <c>[length, vocabulary]</c> (the shape <see cref="PromptLogits"/> returns), read as its most likely tokens.
     /// </summary>
     public int[] TranscriptTokens(Tensor<T> target)
+        => TranscriptTokens(target, out _);
+
+    private int[] TranscriptTokens(Tensor<T> target, out bool reuseLabels)
     {
+        reuseLabels = true;
         int vocabulary = _model.Dimensions.Vocabulary;
         double[] values = target.Cast<double>().ToArray();
         if (target.Rank >= 2 && target.Shape[^1] == vocabulary)
@@ -179,11 +205,21 @@ internal sealed class WhisperRecognizer<T>
             {
                 int best = 0;
                 int rowOffset = r * vocabulary;
+                bool unique = true;
                 for (int v = 1; v < vocabulary; v++)
                 {
-                    if (values[rowOffset + v] > values[rowOffset + best])
+                    double current = values[rowOffset + v], maximum = values[rowOffset + best];
+                    if (current > maximum)
+                    {
                         best = v;
+                        unique = true;
+                    }
+                    else if (current == maximum)
+                        unique = false;
                 }
+                // TopK's tie order need not be the first maximum. A special-token maximum
+                // also needs an explicit text selector to retain the decoder's clamp below.
+                if (!unique || best >= Transcriber.Eot) reuseLabels = false;
                 tokens[r] = Math.Min(best, Transcriber.Eot - 1);
             }
             return tokens;

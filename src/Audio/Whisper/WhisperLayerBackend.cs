@@ -55,12 +55,20 @@ internal sealed class WhisperLayerBackend<T> : IWhisperNetwork<T>
         return _engine.Reshape(logits, new[] { tokens.Length, logits.Shape[^1] });
     }
 
+    // Only externally supplied decoder layers have a scalar Tensor<T> input contract.
+    // Reject any lossy conversion at that boundary before it reaches the layer.
+    internal Tensor<T> DecoderInput(Tensor<int> tokens)
+    {
+        var ids = tokens.Cast<T>();
+        if (WhisperRecognizer<T>.NeedsTokenSelectors && !tokens.ToArray().SequenceEqual(ids.Cast<int>().ToArray()))
+            throw new NotSupportedException("Whisper decoder token IDs must be exact. Use float or double for the decoder.");
+        return ids;
+    }
+
     // The logits of the last `count` positions, [count, vocabulary].
     private Tensor<T> Run(IReadOnlyList<int> tokens, Tensor<T> audio, int count)
     {
-        var ids = new Tensor<int>(tokens.ToArray(), new[] { 1, tokens.Count }).Cast<T>();
-        if (WhisperRecognizer<T>.NeedsTokenSelectors && !tokens.SequenceEqual(ids.Cast<int>().ToArray()))
-            throw new NotSupportedException("Whisper decoder token IDs must be exact. Use float or double for the decoder.");
+        var ids = DecoderInput(new Tensor<int>(tokens.ToArray(), new[] { 1, tokens.Count }));
         var logits = _decode(ids, audio);
         int vocabulary = logits.Shape[^1];
         var all = _engine.Reshape(logits, new[] { tokens.Count, vocabulary });

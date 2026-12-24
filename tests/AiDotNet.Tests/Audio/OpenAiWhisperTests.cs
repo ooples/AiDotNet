@@ -225,31 +225,81 @@ public class OpenAiWhisperTests
         }
     }
 
-    [Fact]
-    public void TeacherForcing_PreservesAdjacentIdsInHalfAndFloat()
+    [Fact(Timeout = 120000)]
+    public async Task TeacherForcing_PreservesAdjacentIdsInHalfAndFloat()
+    {
+        await Task.Yield();
+        CheckTrainingIds<Half>();
+        CheckTrainingIds<float>();
+    }
+
+    private static void CheckTrainingIds<T>()
     {
         var engine = new CpuEngine();
         var dims = Dimensions();
-        var half = new WhisperRecognizer<Half>(engine, new List<LayerBase<Half>>(), dims, seed: 1);
-        var single = new WhisperRecognizer<float>(engine, new List<LayerBase<float>>(), dims, seed: 1);
+        var recognizer = new WhisperRecognizer<T>(engine, new List<LayerBase<T>>(), dims, seed: 1);
+        int[] prompt = { 50258, 50259, 50360, 50364 };
         int[] transcript = { 50000, 50001 };
-        var expected = half.Prompt("en").Concat(transcript).ToArray();
-        var (selectors, labels) = half.TeacherForcing(transcript, "en");
-        Assert.Equal(new[] { expected.Length, dims.Vocabulary }, selectors.Shape.ToArray());
-        Assert.Equal(expected, engine.TensorArgMax(selectors, 1).ToArray());
-        Assert.Equal(expected, single.TeacherForcing(transcript, "en").Input.Cast<int>().ToArray());
-        var soft = engine.TensorSlice(labels, new[] { 0, 0 }, new[] { 2, dims.Vocabulary });
-        Assert.Equal(expected, engine.TensorArgMax(half.TeacherForcingTarget(soft, "en").Input, 1).ToArray());
-        Assert.Throws<ArgumentException>(() => half.TranscriptTokens(new Tensor<int>(transcript, new[] { 2 }).Cast<Half>()));
+        Assert.Equal(prompt, recognizer.Prompt("en"));
+        var expected = prompt.Concat(transcript).ToArray();
+        (Tensor<int> input, Tensor<T> labels) = recognizer.TeacherForcing(transcript, "en");
+        Assert.Equal(expected, input.ToArray());
+        Assert.Equal(new[] { 50000, 50001, 50257 }, engine.TensorArgMax(labels, 1).ToArray());
 
-        // A different input at the same shape must read different rows of the shared token table.
+        var scalar = new Tensor<int>(transcript, new[] { 2 }).Cast<T>();
+        var custom = new WhisperLayerBackend<T>(engine, dims, t => t, (ids, _) => ids);
+        if (typeof(T) == typeof(Half))
+        {
+            Assert.Throws<ArgumentException>(() => recognizer.TranscriptTokens(scalar));
+            Assert.Throws<NotSupportedException>(() => custom.DecoderInput(input));
+        }
+        else
+        {
+            Assert.Equal(expected, recognizer.TeacherForcingTarget(scalar, "en").Input.ToArray());
+            Assert.Equal(expected, custom.DecoderInput(input).Cast<int>().ToArray());
+        }
+
+        // Keep the distribution for the loss even though the decoder uses its integer argmax.
+        var probabilities = new float[2 * dims.Vocabulary];
+        probabilities[50000] = probabilities[dims.Vocabulary + 50001] = 0.75f;
+        probabilities[50001] = probabilities[dims.Vocabulary + 50000] = 0.25f;
+        var soft = new Tensor<float>(probabilities, new[] { 2, dims.Vocabulary }).Cast<T>();
+        Assert.Equal(expected, recognizer.TeacherForcingTarget(soft, "en").Input.ToArray());
+        var (prefix, targets) = recognizer.TrainingRows(soft, "en");
+        Assert.Equal(new[] { prompt.Length, dims.Vocabulary }, prefix.Shape.ToArray());
+        Assert.Equal(soft.ToArray(), engine.TensorSlice(targets, new[] { 0, 0 }, soft.Shape.ToArray()).ToArray());
+
+        // Distinct prompt and transcript rows contribute 1+2*2+3+2*7 = 22. A same-shape
+        // transcript swap must change the compiled loss to 1+2*2+7+2*3 = 18 on replay.
         var table = new float[dims.Vocabulary];
+        table[50258] = 1;
+        table[50259] = 2;
         table[50000] = 3;
         table[50001] = 7;
-        var weights = new Tensor<float>(table, new[] { dims.Vocabulary, 1 }).Cast<Half>();
-        var reversed = half.TeacherForcing(new[] { 50001, 50000 }, "en").Input;
-        Assert.Equal(new[] { 3, 7 }, engine.TensorMatMul(selectors, weights).Cast<int>().ToArray().Skip(expected.Length - 2));
-        Assert.Equal(new[] { 7, 3 }, engine.TensorMatMul(reversed, weights).Cast<int>().ToArray().Skip(expected.Length - 2));
+        var weights = new Tensor<float>(table, new[] { dims.Vocabulary, 1 }).Cast<T>();
+        var factors = new Tensor<int>(new[] { 1, 2, 0, 0, 1, 2 }, new[] { expected.Length, 1 }).Cast<T>();
+        Tensor<T> Loss()
+        {
+            var rows = recognizer.DecoderRows(prefix, targets, prompt.Length);
+            var embedded = recognizer.Network.TrainingEmbeddings(weights, rows);
+            return engine.Reshape(engine.ReduceSum(engine.TensorMultiply(embedded, factors), null), new[] { 1 });
+        }
+
+        using var cache = new AiDotNet.Tensors.Engines.Compilation.CompiledModelCache<T>();
+        var plan = cache.GetOrCompileTraining(soft.Shape.ToArray(), Loss, new[] { weights });
+        Assert.Equal(22f, Loss().Cast<float>()[0]);
+        Assert.Equal(22f, plan.Step().Cast<float>()[0]);
+        var reverse = recognizer.TeacherForcing(new[] { 50001, 50000 }, "en").Labels;
+        reverse.AsSpan().CopyTo(targets.AsWritableSpan());
+        Assert.Equal(18f, Loss().Cast<float>()[0]);
+        Assert.Equal(18f, plan.Step().Cast<float>()[0]);
+
+        probabilities[50000] = probabilities[50001] = 0.5f;
+        var tied = new Tensor<float>(probabilities, new[] { 2, dims.Vocabulary }).Cast<T>();
+        var (selectors, tiedTargets) = recognizer.TrainingRows(tied, "en");
+        var tiedRows = recognizer.DecoderRows(selectors, tiedTargets, prompt.Length);
+        Assert.Equal(expected, engine.TensorArgMax(tiedRows, 1).ToArray());
+        Assert.Equal(tied.ToArray(), engine.TensorSlice(tiedTargets, new[] { 0, 0 }, tied.Shape.ToArray()).ToArray());
     }
 
     // whisper clamps the mel power at 1e-10 before log10, so silence reads (log10(1e-10) + 4) / 4 = -1.5 in every

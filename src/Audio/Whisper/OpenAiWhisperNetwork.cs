@@ -43,7 +43,7 @@ internal interface IWhisperNetwork<T>
     /// <summary>The logits <c>[tokens, vocabulary]</c> of tokens that follow those in <paramref name="cache"/>.</summary>
     Tensor<T> Logits(IReadOnlyList<int> tokens, Tensor<T> audio, OpenAiWhisperNetwork<T>.Cache? cache = null, List<Tensor<T>>? crossScores = null);
 
-    /// <summary>Logits from the step's token IDs [n], or exact token selectors [n, vocabulary] on the native low-precision path.</summary>
+    /// <summary>Logits from the step's categorical rows on the native path, or the supplied decoder's input.</summary>
     Tensor<T> Logits(Tensor<T> tokens, Tensor<T> audio);
 
     /// <summary>One more token for every beam: the logits <c>[beams, vocabulary]</c>.</summary>
@@ -317,9 +317,17 @@ internal sealed class OpenAiWhisperNetwork<T> : IWhisperNetwork<T>
     /// <inheritdoc/>
     public Tensor<T> Logits(Tensor<T> tokens, Tensor<T> audio)
     {
-        if (tokens.Rank == 2 && tokens.Shape[1] == Dimensions.Vocabulary)
-            return Decode(table => _engine.TensorMatMul(tokens, table), tokens.Shape[0], 1, audio, null, null);
-        return Decode(table => _engine.TensorEmbeddingLookupFromFloatIndices(table, tokens), tokens.Length, 1, audio, null, null);
+        return Decode(table => TrainingEmbeddings(table, tokens), tokens.Shape[0], 1, audio, null, null);
+    }
+
+    // TopK refreshes its integer indices on every replay. IndexSelect consumes that exact
+    // tensor, so a same-length transcript cannot reuse the first step's token indices.
+    internal Tensor<T> TrainingEmbeddings(Tensor<T> table, Tensor<T> rows)
+    {
+        if (rows.Rank != 2 || rows.Shape[1] != Dimensions.Vocabulary)
+            throw new ArgumentException("Expected one vocabulary row per Whisper token.", nameof(rows));
+        _engine.TensorTopK(rows, 1, 1, out Tensor<int> ids);
+        return _engine.TensorIndexSelect(table, ids, 0);
     }
 
     private Tensor<T> Decode(Func<Tensor<T>, Tensor<T>> embed, int total, int batch, Tensor<T> audio, Cache? cache, List<Tensor<T>>? crossScores)
