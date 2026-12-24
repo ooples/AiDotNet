@@ -145,6 +145,22 @@ public partial class ExplainableBoostingMachineRegression<T> : AsyncDecisionTree
     /// </remarks>
     private protected override bool SupportsSoftTree => true;
 
+    /// <inheritdoc/>
+    private protected override void RestoreEarlierVersion()
+    {
+        // MaxInteractionBins was the number of pairs, not the bins per feature in a pair.
+        int pairs = _options.MaxInteractionBins;
+        _options.MaxInteractionBins = new ExplainableBoostingMachineOptions().MaxInteractionBins;
+        _options.MaxInteractions = Math.Max(0, pairs);
+        _interactionPairs = Array.Empty<int>();
+        _interactionMatrices = new List<Matrix<T>>();
+        if (_options.DetectInteractions && pairs > 0 && _numFeatures > 1)
+        {
+            throw SavedModelFormat.EarlierVersion(GetType(),
+                "It was trained with feature pairs, but that version did not save their part of the score.");
+        }
+    }
+
     /// <summary>
     /// Initializes a new instance of ExplainableBoostingMachineRegression.
     /// </summary>

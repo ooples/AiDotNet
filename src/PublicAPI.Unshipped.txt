@@ -32109,6 +32109,9 @@ override AiDotNet.Classification.Boosting.HistGradientBoostingClassifier<T>.GetA
 override AiDotNet.Classification.Boosting.HistGradientBoostingClassifier<T>.IsFeatureUsed(int featureIndex) -> bool
 override AiDotNet.Classification.Boosting.HistGradientBoostingClassifier<T>.RegisterComponents() -> void
 override AiDotNet.Classification.Boosting.HistGradientBoostingClassifier<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
+override AiDotNet.Classification.Boosting.DARTClassifier<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
+override AiDotNet.Classification.Ensemble.AdaBoostClassifier<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
+override AiDotNet.Classification.Ensemble.GradientBoostingClassifier<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
 override AiDotNet.Regression.HistGradientBoostingRegression<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
 *REMOVED*AiDotNet.Classification.Boosting.HistGradientBoostingClassifier<T>.HistGradientBoostingClassifier(int maxBins = 256, int maxDepth = 6, int nEstimators = 100, double learningRate = 0.1, int minSamplesLeaf = 20, double l2Regularization = 0, int? seed = null) -> void
 *REMOVED*AiDotNet.Models.Options.HistGradientBoostingOptions.ColsampleByTree.get -> double

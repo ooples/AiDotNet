@@ -124,6 +124,25 @@ public partial class M5ModelTree<T> : AsyncDecisionTreeRegressionBase<T>
     /// </remarks>
     private protected override bool SupportsSoftTree => true;
 
+    /// <summary>The models of 0.236.1 and earlier sat on the leaves; this version keeps them in leaf order.</summary>
+    private protected override void RestoreEarlierVersion()
+    {
+        var leaves = new Dictionary<DecisionTreeNode<T>, int>();
+        NumberLeaves(Root, leaves);
+        _leafModels = leaves.OrderBy(leaf => leaf.Value).Select(leaf =>
+        {
+            var model = new Vector<T>(FeatureImportances.Length + 1);
+            model[0] = leaf.Key.Prediction;
+            if (_options.UseLinearRegressionAtLeaves && leaf.Key.LinearModel is { } linear)
+            {
+                model[0] = linear.Intercept;
+                linear.Coefficients.AsSpan().CopyTo(model.AsWritableSpan().Slice(1));
+            }
+
+            return model;
+        }).ToList();
+    }
+
     /// <summary>Training-time facts about one node of the growing tree.</summary>
     private sealed class M5NodeInfo
     {

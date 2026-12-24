@@ -66,6 +66,10 @@ namespace AiDotNet.Regression;
 [ResearchPaper("DeepHit: A Deep Learning Approach to Survival Analysis with Competing Risks", "https://ojs.aaai.org/index.php/AAAI/article/view/11842", Year = 2018, Authors = "Changhee Lee, William R. Zame, Jinsung Yoon, Mihaela van der Schaar")]
 public partial class DeepHit<T> : AsyncDecisionTreeRegressionBase<T>
 {
+    /// <inheritdoc/>
+    private protected override string? EarlierVersionProblem =>
+        "Its expected times left out the chance of having no event, so subjects were ranked without regard to it.";
+
     /// <summary>
     /// Shared network weights.
     /// </summary>

@@ -392,6 +392,19 @@ public abstract partial class AsyncDecisionTreeRegressionBase<T> : IRecordsUsedS
         // Strips and applies any declared-state trailer, so the body below reads the payload
         // exactly as it did before this existed.
         ModelPersistenceGuard.EnforceBeforeDeserialize();
+        if (SavedModelFormat.IsEarlierLayout(modelData))
+        {
+            if (EarlierVersionProblem is { } problem) throw SavedModelFormat.EarlierVersion(GetType(), problem);
+
+            // The state block repeats the settings and importances in front of it, without the rounding of MaxFeatures.
+            AiDotNet.Models.ModelStateEnvelope.ExtractOwned(DeclaredState, modelData);
+            // Those versions had the soft-tree settings but predicted with hard splits whatever they were.
+            _trainedSpreads = null;
+            ChangeSoftOptions(new SoftTreeSettings(false, 1.0, scaled: false, default, columns: null));
+            RestoreEarlierVersion();
+            return;
+        }
+
         SavedModelFormat.Check(modelData, GetType(), SavedFormatVersion);
         modelData = AiDotNet.Models.ModelStateEnvelope.ExtractOwned(DeclaredState, modelData);
         using var ms = new MemoryStream(modelData);
@@ -424,6 +437,19 @@ public abstract partial class AsyncDecisionTreeRegressionBase<T> : IRecordsUsedS
     }
 
 
+
+    /// <summary>
+    /// Why a model saved by 0.236.1 or earlier cannot be loaded: its scores were wrong or the file lacks something. A
+    /// full sentence; null when such a model loads and predicts as it did.
+    /// </summary>
+    private protected virtual string? EarlierVersionProblem => null;
+
+    /// <summary>
+    /// Maps the state of a model saved by 0.236.1 or earlier onto this version's. Runs after that state is restored.
+    /// </summary>
+    private protected virtual void RestoreEarlierVersion()
+    {
+    }
 
     /// <summary>
     /// Gets the model parameters as a vector representation.

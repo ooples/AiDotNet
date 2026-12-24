@@ -43,6 +43,15 @@ public static class ModelStateEnvelope
     private const int Magic = unchecked((int)0xA1D057A7);
     private const int TrailerLength = sizeof(int) * 2;
 
+    /// <summary>Whether a payload ends with a declared-state block.</summary>
+    /// <param name="payload">The whole payload.</param>
+    internal static bool HasState(byte[] payload)
+    {
+        if (payload.Length < TrailerLength || BitConverter.ToInt32(payload, payload.Length - sizeof(int)) != Magic) return false;
+        int blockLength = BitConverter.ToInt32(payload, payload.Length - TrailerLength);
+        return blockLength >= 0 && blockLength <= payload.Length - TrailerLength;
+    }
+
     /// <summary>Appends the declared state to a payload, or returns it unchanged when none exists.</summary>
     /// <typeparam name="T">The model's numeric type.</typeparam>
     /// <param name="state">The model's declared state.</param>
