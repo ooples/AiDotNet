@@ -46,6 +46,20 @@ public class EMDDecompositionTests
     }
 
     [Fact]
+    public void Rounding_in_a_constant_companion_changes_nothing()
+    {
+        double[] y = Enumerable.Range(0, 41).Select(t => 5.0 + 2 * (t % 2)).ToArray();
+        double[][] Modes(Func<int, double> companion) => new EMDDecomposition<double>(new Vector<double>(y), new EMDDecompositionOptions<double>
+        {
+            Algorithm = EMDAlgorithmType.Multivariate,
+            MultivariateSeries = Matrix<double>.FromColumns(Enumerable.Range(0, y.Length).Select(companion).ToArray()),
+        }).IntrinsicModeFunctions.Select(mode => mode.ToArray()).ToArray();
+
+        // 0.1 + 0.2 is one rounding step above 0.3.
+        Assert.Equal(Modes(_ => 0.3), Modes(t => t % 3 == 0 ? 0.1 + 0.2 : 0.3));
+    }
+
+    [Fact]
     public void Complete_ensemble_extracts_only_genuine_first_modes()
     {
         var options = new EMDDecompositionOptions<double>
