@@ -212,10 +212,10 @@ public class PublishedInferenceStepsTests
         public List<int> BlendLevels { get; } = new();
 
         protected override Tensor<double> BlendLatentsWithMask(Tensor<double> generated, Tensor<double> original,
-            Tensor<double> mask, int timestep)
+            Tensor<double> noise, Tensor<double> mask, int? nextTimestep)
         {
-            BlendLevels.Add(timestep);
-            return base.BlendLatentsWithMask(generated, original, mask, timestep);
+            BlendLevels.Add(nextTimestep ?? -1);
+            return base.BlendLatentsWithMask(generated, original, noise, mask, nextTimestep);
         }
 
         protected override int PublishedInferenceSteps => 3;
