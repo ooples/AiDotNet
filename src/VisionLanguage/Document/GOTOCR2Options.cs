@@ -169,7 +169,9 @@ public class GOTOCR2Options : DocumentVLMOptions
             throw new ArgumentException("VocabSize must be positive.", nameof(VocabSize));
         if (!(DropoutRate >= 0 && DropoutRate < 1))
             throw new ArgumentException($"DropoutRate ({DropoutRate}) must be at least 0 and below 1.", nameof(DropoutRate));
-        if (!(LearningRate > 0) || double.IsInfinity(LearningRate) || !(WeightDecay >= 0) || double.IsInfinity(WeightDecay))
+        // Null uses the paper's value.
+        if (LearningRate is { } rate && (!(rate > 0) || double.IsInfinity(rate))
+            || WeightDecay is { } decay && (!(decay >= 0) || double.IsInfinity(decay)))
             throw new ArgumentException("LearningRate must be positive and WeightDecay must not be negative.", nameof(LearningRate));
         if (ImageMean is not { Length: 3 } || ImageMean.Any(v => double.IsNaN(v) || double.IsInfinity(v)))
             throw new ArgumentException("ImageMean needs three finite values.", nameof(ImageMean));
