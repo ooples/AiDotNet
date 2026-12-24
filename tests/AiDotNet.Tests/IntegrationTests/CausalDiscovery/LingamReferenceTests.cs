@@ -18,6 +18,52 @@ namespace AiDotNet.Tests.IntegrationTests.CausalDiscovery;
 /// </summary>
 public class LingamReferenceTests
 {
+    private static Matrix<double> OrthogonalSigns(double first, double second)
+    {
+        var data = new Matrix<double>(8, 2);
+        for (int i = 0; i < data.Rows; i++)
+        {
+            data[i, 0] = (i % 4 < 2 ? -1 : 1) * first;
+            data[i, 1] = (i % 2 == 0 ? -1 : 1) * second;
+        }
+        return data;
+    }
+
+    [Fact]
+    public void DirectLingam_ZeroEffectRemainsZeroAcrossExtremeUnits()
+    {
+        var model = new DirectLiNGAMAlgorithm<double>();
+        var graph = model.DiscoverStructure(OrthogonalSigns(1e-200, 1e200));
+        Assert.Equal(0.0, graph.AdjacencyMatrix[0, 1]);
+        Assert.Equal(0.0, graph.AdjacencyMatrix[1, 0]);
+    }
+
+    [Fact]
+    public void IcaLingam_RejectsWhiteningUnderflowBeforeAssignment()
+    {
+        var model = new ICALiNGAMAlgorithm<double>();
+        var error = Assert.Throws<ArgumentException>(() => model.DiscoverStructure(OrthogonalSigns(1e100, 1e-100)));
+        Assert.Contains("whitening", error.Message);
+    }
+
+    [Fact]
+    public void IcaLingam_LargeInterceptPreservesCausalEffects()
+    {
+        var centered = OrthogonalSigns(1, 1);
+        var shifted = new Matrix<double>(8, 2);
+        for (int i = 0; i < 8; i++)
+        {
+            centered[i, 1] += 2 * centered[i, 0];
+            for (int j = 0; j < 2; j++) shifted[i, j] = 1e13 + centered[i, j];
+        }
+        var model = new ICALiNGAMAlgorithm<double>();
+        var expected = model.DiscoverStructure(centered).AdjacencyMatrix;
+        var actual = model.DiscoverStructure(shifted).AdjacencyMatrix;
+        Assert.True(expected[0, 1] != 0 || expected[1, 0] != 0);
+        Assert.Equal(expected[0, 1], actual[0, 1], 12);
+        Assert.Equal(expected[1, 0], actual[1, 0], 12);
+    }
+
     private sealed class Case
     {
         public string Algorithm { get; set; } = "";

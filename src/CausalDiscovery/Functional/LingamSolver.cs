@@ -320,9 +320,17 @@ internal static class LingamSolver
             for (int k = 0; k < sources.Length; k++)
             {
                 int source = sources[k];
+                // A zero effect stays zero even when the ratio of units overflows.
+                if (effects[k] == 0) continue;
                 standardized[(target * d) + source] = effects[k];
-                raw[(target * d) + source] =
-                    effects[k] * (spread[target] / spread[source]) * (scale[target] / scale[source]);
+                double coefficient = effects[k] * (spread[target] / spread[source]);
+                double ratio = scale[target] / scale[source];
+                double effect = double.IsInfinity(ratio) || ratio == 0
+                    ? coefficient * scale[target] / scale[source]
+                    : coefficient * ratio;
+                if (double.IsNaN(effect) || double.IsInfinity(effect))
+                    throw new InvalidOperationException("The fitted effect is not finite in the supplied units. Rescale the variables.");
+                raw[(target * d) + source] = effect;
             }
         }
 
@@ -540,6 +548,8 @@ internal static class LingamSolver
         double tolerance)
     {
         var unmixing = FastIca(data, n, d, initialUnmixing, maxIterations, tolerance);
+        if (unmixing.Any(value => double.IsNaN(value) || double.IsInfinity(value)))
+            throw new InvalidOperationException("FastICA produced non-finite coefficients. Rescale the variables.");
         var cost = new double[d, d];
         for (int i = 0; i < d; i++)
             for (int j = 0; j < d; j++) cost[i, j] = Math.Min(1 / Math.Abs(unmixing[(i * d) + j]), 1e150);
@@ -550,6 +560,8 @@ internal static class LingamSolver
         {
             int variable = assigned[row];
             double diagonal = unmixing[(row * d) + variable];
+            if (diagonal == 0)
+                throw new InvalidOperationException("The ICA assignment has a zero diagonal and cannot be normalized.");
             for (int j = 0; j < d; j++)
                 effects[(variable * d) + j] = j == variable ? 0 : -unmixing[(row * d) + j] / diagonal;
         }
@@ -592,14 +604,12 @@ internal static class LingamSolver
         double tolerance)
     {
         // One common scale keeps the squares finite and leaves the directions of the whitening unchanged.
-        double largest = data.Max(v => Math.Abs(v));
-        var columns = new double[d][];
+        var columns = ScaledCentredColumns(data, n, d, out var scale);
+        double largest = scale.Max();
         for (int j = 0; j < d; j++)
         {
-            columns[j] = new double[n];
-            for (int i = 0; i < n; i++) columns[j][i] = data[(i * d) + j] / largest;
-            double mean = columns[j].Average();
-            for (int i = 0; i < n; i++) columns[j][i] -= mean;
+            double relative = scale[j] / largest;
+            for (int i = 0; i < n; i++) columns[j][i] *= relative;
         }
 
         var covariance = new double[d, d];
@@ -612,6 +622,8 @@ internal static class LingamSolver
         for (int c = 0; c < d; c++)
         {
             int k = descending[c];
+            if (!(values[k] > 0) || double.IsInfinity(values[k]))
+                throw new ArgumentException("ICA whitening requires positive, finite covariance eigenvalues. Rescale the variables.", nameof(data));
             double divisor = Math.Sqrt(values[k]) * (vectors[0, k] < 0 ? -1 : 1);
             white[c] = new double[n];
             for (int j = 0; j < d; j++)
@@ -703,6 +715,8 @@ internal static class LingamSolver
                     if (slack[j] < delta) { delta = slack[j]; nextColumn = j; }
                 }
 
+                if (nextColumn == 0 || double.IsInfinity(delta))
+                    throw new InvalidOperationException("ICA assignment cannot advance to a finite unvisited cost.");
                 for (int j = 0; j <= d; j++)
                 {
                     if (visited[j]) { rowPrice[rowOfColumn[j]] += delta; columnPrice[j] -= delta; }
@@ -926,20 +940,15 @@ internal static class LingamSolver
     private static double[][] ScaledCentredColumns(double[] data, int n, int d)
         => ScaledCentredColumns(data, n, d, out _);
 
-    /// <summary>Every column divided by its largest absolute value, so that squares stay finite, and centred.</summary>
+    /// <summary>Centre and scale each column before computing its spread or fitting the ordered graph.</summary>
     private static double[][] ScaledCentredColumns(double[] data, int n, int d, out double[] scale)
     {
         var columns = new double[d][];
         scale = new double[d];
         for (int j = 0; j < d; j++)
         {
-            double largest = 0;
-            for (int i = 0; i < n; i++) largest = Math.Max(largest, Math.Abs(data[(i * d) + j]));
-            scale[j] = largest == 0 ? 1 : largest;
             columns[j] = new double[n];
-            for (int i = 0; i < n; i++) columns[j][i] = data[(i * d) + j] / scale[j];
-            double mean = columns[j].Average();
-            for (int i = 0; i < n; i++) columns[j][i] -= mean;
+            scale[j] = CausalColumns.Center(data, d, j, columns[j]);
         }
 
         return columns;

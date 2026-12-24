@@ -116,7 +116,7 @@ public class FCIAlgorithm<T> : ConstraintBasedBase<T>
     /// A partial ancestral graph under construction. <c>marks[i, j]</c> is the mark at the j end of the edge between
     /// i and j, or None when they are not adjacent.
     /// </summary>
-    private sealed class Pag
+    internal sealed class Pag
     {
         private readonly EdgeEndpoint[,] _marks;
         private readonly Dictionary<(int, int), HashSet<int>> _separators;
@@ -313,7 +313,10 @@ public class FCIAlgorithm<T> : ConstraintBasedBase<T>
                 {
                     if (c == a || c == x || c == y || !Adjacent(b, c)) continue;
                     previous[c].Add(b);
-                    if (((Arrow(a, b) && Arrow(c, b)) || Adjacent(a, c)) && visited.Add((a, c))) queue.Enqueue((a, c));
+                    // Continue along the actual edge b-c. A triangle also permits the shortcut a-c.
+                    bool triangle = Adjacent(a, c);
+                    if ((triangle || (Arrow(a, b) && Arrow(c, b))) && visited.Add((b, c))) queue.Enqueue((b, c));
+                    if (triangle && visited.Add((a, c))) queue.Enqueue((a, c));
                 }
             }
 

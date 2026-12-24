@@ -165,7 +165,7 @@ internal sealed class PartialCorrelationTest
         // The matrix is accurate enough when the residuals stand far above the rounding error of the data.
         if (Observations - size >= 1 && tolerance * tolerance < SmallestSafePivot && TestByCholesky(order, size) is { } result)
             return result;
-        return TestByQr(order, size, tolerance);
+        return TestByQr(order, size);
     }
 
     /// <summary>The test from the correlation matrix, or null when a pivot is too small to be accurate.</summary>
@@ -196,27 +196,28 @@ internal sealed class PartialCorrelationTest
     }
 
     /// <summary>The test by Gram-Schmidt with reorthogonalization on the standardized samples.</summary>
-    private (double Statistic, double PValue) TestByQr(int[] order, int size, double tolerance)
+    private (double Statistic, double PValue) TestByQr(int[] order, int size)
     {
-        var basis = new List<double[]>(size);
+        var basis = new List<(double[] Direction, double Error)>(size);
         for (int i = 0; i < size - 2; i++)
         {
             // Once the basis spans every centred column, the test has no degrees of freedom left.
             if (Observations - 2 - basis.Count < 1) return (0.0, 1.0);
-            double[] residual = Residual(order[i], basis);
-            if (Normalize(residual, tolerance)) basis.Add(residual);
+            var (residual, error) = Residual(order[i], basis);
+            if (Normalize(residual, ref error)) basis.Add((residual, error));
         }
 
         int degreesOfFreedom = Observations - 2 - basis.Count;
         if (degreesOfFreedom < 1) return (0.0, 1.0);
 
-        double[] x = Residual(order[size - 2], basis);
-        double[] y = Residual(order[size - 1], basis);
-        if (!Normalize(x, tolerance) || !Normalize(y, tolerance)) return (0.0, 1.0);
+        var (x, xError) = Residual(order[size - 2], basis);
+        var (y, yError) = Residual(order[size - 1], basis);
+        if (!Normalize(x, ref xError) || !Normalize(y, ref yError)) return (0.0, 1.0);
 
         double along = Dot(x, y);
         Subtract(y, along, x);
         double across = Math.Sqrt(Dot(y, y));
+        double tolerance = RoundingSafety * (yError + Math.Abs(along) * xError + MachineEpsilon);
         return across <= tolerance ? (Math.Sign(along), 0.0) : Result(along, across, degreesOfFreedom);
     }
 
@@ -234,21 +235,28 @@ internal sealed class PartialCorrelationTest
         => Math.Min(1.0, 2.0 * StatisticalSpecialFunctions.StudentTSurvival(
             ratio * Math.Sqrt(degreesOfFreedom), degreesOfFreedom));
 
-    private double[] Residual(int variable, List<double[]> basis)
+    private (double[] Values, double Error) Residual(int variable, List<(double[] Direction, double Error)> basis)
     {
         var residual = (double[])_columns[variable].Clone();
+        double error = _rounding[variable];
         for (int pass = 0; pass < 2; pass++)
-            foreach (double[] direction in basis)
-                Subtract(residual, Dot(residual, direction), direction);
-        return residual;
+            foreach (var (direction, directionError) in basis)
+            {
+                // A nearly orthogonal direction contributes almost none of its own uncertainty.
+                double projection = Dot(residual, direction);
+                Subtract(residual, projection, direction);
+                error += Math.Abs(projection) * directionError + MachineEpsilon;
+            }
+        return (residual, error);
     }
 
     /// <summary>Scales a vector to unit length; false when its length is no more than the rounding error.</summary>
-    private static bool Normalize(double[] vector, double tolerance)
+    private static bool Normalize(double[] vector, ref double error)
     {
         double length = Math.Sqrt(Dot(vector, vector));
-        if (length <= tolerance) return false;
+        if (length <= RoundingSafety * error) return false;
         for (int i = 0; i < vector.Length; i++) vector[i] /= length;
+        error = (error / length) + MachineEpsilon;
         return true;
     }
 
@@ -263,29 +271,10 @@ internal sealed class PartialCorrelationTest
     /// </summary>
     private static (bool Constant, double Rounding) Standardize(double[] column)
     {
-        double largest = 0.0, low = column[0], high = column[0];
-        foreach (double value in column)
-        {
-            largest = Math.Max(largest, Math.Abs(value));
-            low = Math.Min(low, value);
-            high = Math.Max(high, value);
-        }
-
-        if (low == high)
-        {
-            Array.Clear(column, 0, column.Length);
-            return (true, 0.0);
-        }
-
-        // Dividing by the largest magnitude keeps the sums below in range for any finite data.
-        for (int i = 0; i < column.Length; i++) column[i] /= largest;
-        for (int pass = 0; pass < 2; pass++)
-        {
-            double sum = 0.0;
-            foreach (double value in column) sum += value;
-            double mean = sum / column.Length;
-            for (int i = 0; i < column.Length; i++) column[i] -= mean;
-        }
+        if (CausalColumns.Center(column, 1, 0, column) == 0) return (true, 0.0);
+        // Remove any rounding error in the first centering pass before constructing the QR basis.
+        double mean = column.Average();
+        for (int i = 0; i < column.Length; i++) column[i] -= mean;
 
         double length = Math.Sqrt(Dot(column, column));
         double error = Math.Sqrt(column.Length) * MachineEpsilon;
