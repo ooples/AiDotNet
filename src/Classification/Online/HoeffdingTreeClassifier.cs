@@ -242,7 +242,13 @@ public partial class HoeffdingTreeClassifier<T> : ClassifierBase<T>, IOnlineClas
     /// <summary>
     /// Updates the model with a single training sample.
     /// </summary>
-    public void PartialFit(Vector<T> features, T label)
+    public void PartialFit(Vector<T> features, T label) => PartialFit(features, label, 0);
+
+    /// <summary>
+    /// Updates the model with a single training sample; every leaf splits on the best of
+    /// <paramref name="splitFeatures"/> features drawn for that leaf, or of all features when it is 0.
+    /// </summary>
+    internal void PartialFit(Vector<T> features, T label, int splitFeatures)
     {
         var root = _root ?? throw new InvalidOperationException("Root node has not been initialized.");
 
@@ -264,7 +270,7 @@ public partial class HoeffdingTreeClassifier<T> : ClassifierBase<T>, IOnlineClas
         var leaf = SortToLeaf(root, features);
 
         // Update the leaf's class weights and, while it may still split, its Gaussian estimators
-        LearnAtLeaf(leaf, features, classIdx, 1.0);
+        LearnAtLeaf(leaf, features, classIdx, 1.0, StreamingCandidates(root, features, splitFeatures));
         SamplesSeen++;
 
         // As river's VFDT: a leaf at the depth limit stops growing; otherwise it attempts a split each time the
@@ -332,7 +338,10 @@ public partial class HoeffdingTreeClassifier<T> : ClassifierBase<T>, IOnlineClas
     /// class counts estimated from its parent's bins and no feature statistics of its own, so it could never be
     /// split again: a batch fit stopped at the first split it made and told at most two classes apart.
     /// </summary>
-    internal void GrowBatch(Matrix<T> x, Vector<T> y)
+    /// <param name="x">The rows of the batch.</param>
+    /// <param name="y">Their labels.</param>
+    /// <param name="splitFeatures">How many features to draw for each split, or 0 to consider all of them.</param>
+    internal void GrowBatch(Matrix<T> x, Vector<T> y, int splitFeatures = 0)
     {
         if (_root is null || x.Rows == 0 || NumFeatures == 0 || x.Columns != NumFeatures || x.Rows != y.Length)
         {
@@ -349,12 +358,53 @@ public partial class HoeffdingTreeClassifier<T> : ClassifierBase<T>, IOnlineClas
         double[] values = Tensor<T>.FromMatrix(x).Contiguous().Cast<double>().ToArray();
         var rows = new int[x.Rows];
         for (int i = 0; i < rows.Length; i++) rows[i] = i;
-        GrowFromRows(_root, x, values, classIndices, rows);
+        GrowFromRows(_root, x, values, classIndices, rows, splitFeatures, RootPath);
+    }
+
+    // The place of a node in the tree: the root is 1, and the children of node n are 2n (left) and 2n + 1 (right).
+    private const ulong RootPath = 1;
+
+    // The features the leaf at this place may split on: all of them (null), or a random draw of count usable ones. The
+    // draw follows from the tree's seed and the place alone, so a leaf keeps its features for as long as it grows.
+    private int[]? SplitCandidates(ulong path, int count, Func<int, bool>? usable)
+    {
+        if (count <= 0 || count >= NumFeatures) return null;
+
+        var random = RandomHelper.CreateSeededRandom(FitSeed.Derive(
+            _options.Seed ?? 0, "leaf/" + path.ToString(System.Globalization.CultureInfo.InvariantCulture)));
+        var pool = new int[NumFeatures];
+        for (int i = 0; i < pool.Length; i++) pool[i] = i;
+        var drawn = new List<int>(count);
+        for (int i = 0; i < pool.Length && drawn.Count < count; i++)
+        {
+            int j = random.Next(i, pool.Length);
+            (pool[i], pool[j]) = (pool[j], pool[i]);
+            if (usable is null || usable(pool[i])) drawn.Add(pool[i]);
+        }
+
+        drawn.Sort();
+        return drawn.ToArray();
+    }
+
+    private int[]? StreamingCandidates(HoeffdingNode root, Vector<T> features, int count)
+    {
+        if (count <= 0 || count >= NumFeatures) return null;
+
+        ulong path = RootPath;
+        for (var node = root; !node.IsLeaf;)
+        {
+            bool left = NumOps.ToDouble(features[node.SplitFeature]) <= node.SplitThreshold;
+            path = unchecked(2 * path + (left ? 0UL : 1UL));
+            node = (left ? node.Left : node.Right) ?? throw new InvalidOperationException("A split has no child node.");
+        }
+
+        return SplitCandidates(path, count, usable: null);
     }
 
     // Rebuilds a leaf's statistics from exactly the rows that reach it, splits it on the best candidate, and does
     // the same for each child with its share of the rows.
-    private void GrowFromRows(HoeffdingNode node, Matrix<T> x, double[] values, int[] classIndices, int[] rows)
+    private void GrowFromRows(
+        HoeffdingNode node, Matrix<T> x, double[] values, int[] classIndices, int[] rows, int splitFeatures, ulong path)
     {
         if (rows.Length == 0)
         {
@@ -388,13 +438,16 @@ public partial class HoeffdingTreeClassifier<T> : ClassifierBase<T>, IOnlineClas
                 }
             }
 
+            // A feature with one value here cannot split, so it does not take up a place in the draw.
+            var rebuilt = node.FeatureStatistics;
+            var candidates = SplitCandidates(path, splitFeatures,
+                f => rebuilt is null || rebuilt[f].Max - rebuilt[f].Min >= 1e-10);
             foreach (int row in rows)
             {
-                UpdateLeafStats(node, x.GetRow(row), classIndices[row]);
+                UpdateLeafStats(node, x.GetRow(row), classIndices[row], candidates);
             }
 
-            var rebuilt = node.FeatureStatistics;
-            ForceBestSplit(node);
+            ForceBestSplit(node, candidates);
             if (node.IsLeaf)
             {
                 return;
@@ -412,21 +465,22 @@ public partial class HoeffdingTreeClassifier<T> : ClassifierBase<T>, IOnlineClas
                 return;
             }
 
-            GrowChild(node.Left, x, values, classIndices, leftRows);
-            GrowChild(node.Right, x, values, classIndices, rightRows);
+            GrowChild(node.Left, x, values, classIndices, leftRows, splitFeatures, unchecked(2 * path));
+            GrowChild(node.Right, x, values, classIndices, rightRows, splitFeatures, unchecked(2 * path + 1));
             return;
         }
 
         var (left, right) = PartitionRows(node, values, x.Columns, rows);
-        GrowChild(node.Left, x, values, classIndices, left);
-        GrowChild(node.Right, x, values, classIndices, right);
+        GrowChild(node.Left, x, values, classIndices, left, splitFeatures, unchecked(2 * path));
+        GrowChild(node.Right, x, values, classIndices, right, splitFeatures, unchecked(2 * path + 1));
     }
 
-    private void GrowChild(HoeffdingNode? child, Matrix<T> x, double[] values, int[] classIndices, int[] rows)
+    private void GrowChild(
+        HoeffdingNode? child, Matrix<T> x, double[] values, int[] classIndices, int[] rows, int splitFeatures, ulong path)
     {
         if (child is not null)
         {
-            GrowFromRows(child, x, values, classIndices, rows);
+            GrowFromRows(child, x, values, classIndices, rows, splitFeatures, path);
         }
     }
 
@@ -454,7 +508,7 @@ public partial class HoeffdingTreeClassifier<T> : ClassifierBase<T>, IOnlineClas
     /// Performs the best split on a leaf node if it has positive information gain,
     /// without requiring the Hoeffding bound to be satisfied.
     /// </summary>
-    private void ForceBestSplit(HoeffdingNode leaf)
+    private void ForceBestSplit(HoeffdingNode leaf, int[]? candidates)
     {
         if (_options.MaxDepth > 0 && leaf.Depth >= _options.MaxDepth)
             return;
@@ -465,8 +519,10 @@ public partial class HoeffdingTreeClassifier<T> : ClassifierBase<T>, IOnlineClas
         var splitCandidates = new List<(int Feature, double Threshold, double Gain)>();
         double currentEntropy = CalculateEntropy(leaf.ClassCounts, leaf.TotalCount);
 
-        for (int f = 0; f < NumFeatures; f++)
+        int considered = candidates?.Length ?? NumFeatures;
+        for (int k = 0; k < considered; k++)
         {
+            int f = candidates is null ? k : candidates[k];
             var stats = leaf.FeatureStatistics[f];
             if (Math.Abs(stats.Max - stats.Min) < 1e-10) continue;
 
@@ -606,7 +662,7 @@ public partial class HoeffdingTreeClassifier<T> : ClassifierBase<T>, IOnlineClas
         return _knownClasses.Count - 1;
     }
 
-    private void UpdateLeafStats(HoeffdingNode leaf, Vector<T> features, int classIdx)
+    private void UpdateLeafStats(HoeffdingNode leaf, Vector<T> features, int classIdx, int[]? candidates)
     {
         // Update class count
         if (!leaf.ClassCounts.ContainsKey(classIdx))
@@ -623,8 +679,10 @@ public partial class HoeffdingTreeClassifier<T> : ClassifierBase<T>, IOnlineClas
         }
 
         var featureStatistics = leaf.FeatureStatistics ?? throw new InvalidOperationException("FeatureStatistics has not been initialized.");
-        for (int f = 0; f < features.Length; f++)
+        int considered = candidates?.Length ?? features.Length;
+        for (int k = 0; k < considered; k++)
         {
+            int f = candidates is null ? k : candidates[k];
             double value = NumOps.ToDouble(features[f]);
             var stats = featureStatistics[f];
 
@@ -659,14 +717,23 @@ public partial class HoeffdingTreeClassifier<T> : ClassifierBase<T>, IOnlineClas
             return 0;
         }
 
-        int bin = (int)(((value - min) / (max - min)) * (_options.NumBins - 1));
+        // Bin b holds the values above threshold b and up to threshold b + 1, where threshold b is
+        // min + (max - min) * b / NumBins: the split at threshold b sends exactly the bins below b to the left.
+        double position = (value - min) / (max - min) * _options.NumBins;
+        double nearest = Math.Round(position);
+        if (Math.Abs(position - nearest) < 1e-9)
+        {
+            position = nearest;
+        }
+
+        int bin = (int)Math.Ceiling(position) - 1;
         return Math.Max(0, Math.Min(_options.NumBins - 1, bin));
     }
 
     // Updates a leaf with one sample: its class weights, and while it is active the Gaussian estimator of the
     // sample's class for every feature (river's HTLeaf.learn_one).
     [AiDotNet.Attributes.ScalarKernel("Streams one sample into per-feature, per-class Gaussian estimators; each feature updates a separate estimator.")]
-    private void LearnAtLeaf(HoeffdingNode leaf, Vector<T> features, int classIdx, double weight)
+    private void LearnAtLeaf(HoeffdingNode leaf, Vector<T> features, int classIdx, double weight, int[]? candidates)
     {
         leaf.ClassCounts.TryGetValue(classIdx, out double current);
         leaf.ClassCounts[classIdx] = current + weight;
@@ -678,8 +745,10 @@ public partial class HoeffdingTreeClassifier<T> : ClassifierBase<T>, IOnlineClas
         }
 
         leaf.Splitters ??= new Dictionary<int, Dictionary<int, GaussianObserver>>();
-        for (int f = 0; f < features.Length; f++)
+        int considered = candidates?.Length ?? features.Length;
+        for (int k = 0; k < considered; k++)
         {
+            int f = candidates is null ? k : candidates[k];
             if (!leaf.Splitters.TryGetValue(f, out var perClass))
             {
                 perClass = new Dictionary<int, GaussianObserver>();

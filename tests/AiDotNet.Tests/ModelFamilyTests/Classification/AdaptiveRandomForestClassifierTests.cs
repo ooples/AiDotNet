@@ -18,6 +18,45 @@ public class AdaptiveRandomForestClassifierTests : ClassificationModelTestBase
         => new AdaptiveRandomForestClassifier<double>();
 
     [Fact]
+    public void Train_TreesFindTheTwoFeaturesThatMatterAmongSixteen()
+    {
+        // The signs of two of 16 features give the class. Each tree used to see 4 features of its own only, so most trees
+        // could not learn it. A Python copy of the forest had 0.41 to 0.81 of the held-out rows right on eight such data
+        // sets before and 0.95 to 0.97 now; scikit-learn's RandomForestClassifier with 10 trees had at least 0.98.
+        const int trainRows = 400, testRows = 200, features = 16;
+        var random = new Random(5);
+        var x = new Matrix<double>(trainRows, features);
+        var y = new Vector<double>(trainRows);
+        var held = new Matrix<double>(testRows, features);
+        var expected = new double[testRows];
+        for (int i = 0; i < trainRows + testRows; i++)
+        {
+            var row = new double[features];
+            for (int j = 0; j < features; j++)
+            {
+                row[j] = Math.Sqrt(-2.0 * Math.Log(1.0 - random.NextDouble())) * Math.Cos(2.0 * Math.PI * random.NextDouble());
+            }
+
+            double label = (row[0] > 0 ? 1 : 0) + (row[1] > 0 ? 2 : 0);
+            for (int j = 0; j < features; j++)
+            {
+                if (i < trainRows) x[i, j] = row[j];
+                else held[i - trainRows, j] = row[j];
+            }
+
+            if (i < trainRows) y[i] = label;
+            else expected[i - trainRows] = label;
+        }
+
+        var forest = new AdaptiveRandomForestClassifier<double>(new AdaptiveRandomForestOptions<double> { Seed = 3 });
+        forest.Train(x, y);
+
+        var predicted = forest.Predict(held).ToArray();
+        double right = predicted.Zip(expected, (p, e) => p == e ? 1.0 : 0.0).Average();
+        Assert.True(right >= 0.9, $"{right:P1} of the held-out rows are right.");
+    }
+
+    [Fact]
     public void Clone_PreservesIndependentDriftDetectorStateAndContinuation()
     {
         var options = new AdaptiveRandomForestOptions<double>
