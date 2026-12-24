@@ -40,7 +40,30 @@ internal sealed class StableDiffusionCheckpoint
     #region Noise schedule
 
     /// <summary>Puts the published noise schedule into <paramref name="options"/>.</summary>
+    /// <exception cref="ArgumentException">A schedule setting was changed to a value the published model doesn't have.</exception>
     public void ApplySchedule<T>(DiffusionModelOptions<T> options)
+    {
+        var chosen = Schedule(options);
+        var defaults = Schedule(new StableDiffusion15Options<T>());
+        ReadSchedule(options);
+        var published = Schedule(options);
+        for (int i = 0; i < chosen.Length; i++)
+            if (!chosen[i].Value.Equals(published[i].Value) && !chosen[i].Value.Equals(defaults[i].Value))
+                throw new ArgumentException(
+                    $"{chosen[i].Name} is {chosen[i].Value}, but the {nameof(StableDiffusion15Options<T>.Pretrained)} source was trained with "
+                    + $"{published[i].Value}. Leave {chosen[i].Name} unset. A scheduler passed to the constructor may use another value.", nameof(options));
+    }
+
+    private static (string Name, object Value)[] Schedule<T>(DiffusionModelOptions<T> options) => new (string, object)[]
+    {
+        (nameof(options.TrainTimesteps), options.TrainTimesteps), (nameof(options.BetaStart), options.BetaStart),
+        (nameof(options.BetaEnd), options.BetaEnd), (nameof(options.BetaSchedule), options.BetaSchedule),
+        (nameof(options.PredictionType), options.PredictionType), (nameof(options.TimestepSpacing), options.TimestepSpacing),
+        (nameof(options.StepsOffset), options.StepsOffset), (nameof(options.RescaleBetasZeroSnr), options.RescaleBetasZeroSnr),
+        (nameof(options.ClipSample), options.ClipSample),
+    };
+
+    private void ReadSchedule<T>(DiffusionModelOptions<T> options)
     {
         Require(_scheduler, "trained_betas", null);
         Require(_scheduler, "thresholding", false);

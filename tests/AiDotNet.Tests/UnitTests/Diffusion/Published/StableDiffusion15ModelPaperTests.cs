@@ -248,6 +248,29 @@ public class StableDiffusion15ModelPaperTests
         Assert.Throws<ArgumentOutOfRangeException>(() => own.UnconditionalProbability = double.NaN);
     }
 
+    [Fact]
+    public void ScheduleSettingThatContradictsTheCheckpoint_Throws()
+    {
+        using var reference = new StableDiffusionReference();
+        var source = reference.Checkpoint();
+        void Refused(string setting, Action<StableDiffusion15Options<double>> change)
+        {
+            var options = Options(source);
+            change(options);
+            var error = Assert.Throws<ArgumentException>(() => new StableDiffusion15Model<double>(options: options));
+            Assert.Contains(setting, error.Message);
+            Assert.Contains("Pretrained", error.Message);
+        }
+
+        Refused("TrainTimesteps", o => o.TrainTimesteps = 500);
+        Refused("BetaStart", o => o.BetaStart = 0.001);
+        Refused("BetaEnd", o => o.BetaEnd = 0.03);
+        Refused("BetaSchedule", o => o.BetaSchedule = BetaSchedule.Linear);
+        Refused("PredictionType", o => o.PredictionType = DiffusionPredictionType.VPrediction);
+        Refused("TimestepSpacing", o => o.TimestepSpacing = TimestepSpacing.Trailing);
+        Refused("StepsOffset", o => o.StepsOffset = 3);
+    }
+
     // ----- training on captions -----
 
     private static Tensor<double> Images(int count) => StableDiffusionReference.Tensor("images", count, 3, 16, 16);
