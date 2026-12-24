@@ -389,7 +389,14 @@ public class BaseClassWave95HotpathTests
             return s.FitTransform(dcorData, dcorTarget);
         });
 
-        RunBench("CorrelationClusterSelector.FitTransform", 5, 512, 16, () =>
+        var corrPreflight = new CorrelationClusterSelector<double>(nFeaturesToSelect: 16, correlationThreshold: 0.8);
+        var corrOut = corrPreflight.FitTransform(data, contTarget);
+        Assert.NotNull(corrPreflight.SelectedIndices);
+        Assert.InRange(corrPreflight.SelectedIndices.Length, 1, 16);
+        Assert.Equal(512, corrOut.Rows);
+        Assert.Equal(corrPreflight.SelectedIndices.Length, corrOut.Columns);
+
+        RunBench("CorrelationClusterSelector.FitTransform", 5, 512, corrOut.Columns, () =>
         {
             var s = new CorrelationClusterSelector<double>(nFeaturesToSelect: 16, correlationThreshold: 0.8);
             return s.FitTransform(data, contTarget);

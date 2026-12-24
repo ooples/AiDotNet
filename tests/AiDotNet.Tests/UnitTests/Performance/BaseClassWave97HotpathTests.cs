@@ -407,7 +407,15 @@ public class BaseClassWave97HotpathTests
             return sel.Transform(xReg);
         });
 
-        RunBench("SparseGroupLassoSelector", 3, xReg.Rows, 8, () =>
+        var sglPreflight = new SparseGroupLassoSelector<double>(nFeaturesToSelect: 8, alpha: 0.1, groupRatio: 0.5, groupIndices: groups);
+        sglPreflight.Fit(xReg, yReg);
+        var sglOut = sglPreflight.Transform(xReg);
+        Assert.NotNull(sglPreflight.SelectedIndices);
+        Assert.InRange(sglPreflight.SelectedIndices.Length, 1, 8);
+        Assert.Equal(xReg.Rows, sglOut.Rows);
+        Assert.Equal(sglPreflight.SelectedIndices.Length, sglOut.Columns);
+
+        RunBench("SparseGroupLassoSelector", 3, xReg.Rows, sglOut.Columns, () =>
         {
             var sel = new SparseGroupLassoSelector<double>(nFeaturesToSelect: 8, alpha: 0.1, groupRatio: 0.5, groupIndices: groups);
             sel.Fit(xReg, yReg);
