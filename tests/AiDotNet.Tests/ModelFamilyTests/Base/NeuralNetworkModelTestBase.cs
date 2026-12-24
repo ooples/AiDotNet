@@ -2874,10 +2874,7 @@ public abstract partial class NeuralNetworkModelTestBase<T> : IAsyncLifetime
             TrainOn(network, trainInput, trainTarget);
 
         // Before any other input runs through the network and replaces what its layers cached.
-        if (trainInput.Length < 4)
-            Console.WriteLine("Training input is too short to identify in the saved network. Continuing with the clone comparison.");
-        else
-            AssertSavedNetworkHasNoTrainingExample(network, trainInput, trainTarget);
+        AssertSavedNetworkHasNoTrainingExample(network, trainInput, trainTarget);
 
         // Force eval mode before capturing the trained baseline so layers
         // like Dropout / GaussianNoise / BatchNorm-with-running-stats

@@ -158,6 +158,15 @@ public sealed class UncertaintyQuantificationFacadeTests
         Assert.NotNull(second.Variance);
         AssertTensorEqual(first.Variance, second.Variance);
 
+        // The original two training features occupy columns 2 and 0 in this request.
+        using var mapped = Assert.IsType<AiModelResult<double, Tensor<double>, Tensor<double>>>(result.DeepCopy());
+        mapped.OptimizationResult.SelectedFeatureIndices = [2, 0];
+        var wider = new Tensor<double>(new double[] { 2, 99, 1, 4, 99, 3 }, new[] { 2, 3 });
+        var mappedResult = mapped.PredictWithUncertainty(wider);
+        AssertTensorEqual(first.Prediction, mappedResult.Prediction);
+        Assert.NotNull(mappedResult.Variance);
+        AssertTensorEqual(first.Variance, mappedResult.Variance);
+
         Assert.True(first.Metrics.ContainsKey("predictive_entropy"));
         Assert.True(first.Metrics.ContainsKey("mutual_information"));
         Assert.True(second.Metrics.ContainsKey("predictive_entropy"));
@@ -485,6 +494,14 @@ public sealed class UncertaintyQuantificationFacadeTests
         var uq = result.PredictWithUncertainty(xCal);
         Assert.Equal(UncertaintyQuantificationMethod.LaplaceApproximation, uq.MethodUsed);
         Assert.NotNull(uq.Variance);
+
+        using var mapped = Assert.IsType<AiModelResult<double, Tensor<double>, Tensor<double>>>(result.DeepCopy());
+        mapped.OptimizationResult.SelectedFeatureIndices = [1];
+        var wider = new Tensor<double>(new double[] { 99, 4, 99, 5, 99, 6 }, new[] { 3, 2 });
+        var mappedResult = mapped.PredictWithUncertainty(wider);
+        AssertTensorEqual(uq.Prediction, mappedResult.Prediction);
+        Assert.NotNull(mappedResult.Variance);
+        AssertTensorEqual(uq.Variance, mappedResult.Variance);
         Assert.Equal(ConversionsHelper.ConvertToTensor<double>(uq.Prediction).Shape.ToArray(), ConversionsHelper.ConvertToTensor<double>(uq.Variance).Shape.ToArray());
     }
 
@@ -762,6 +779,12 @@ public sealed class UncertaintyQuantificationFacadeTests
         Assert.Equal(uq.Prediction.Shape.ToArray(), uq.Variance.Shape.ToArray());
         Assert.True(uq.Metrics.ContainsKey("predictive_entropy"));
         Assert.True(uq.Metrics.ContainsKey("mutual_information"));
+
+        using var mapped = Assert.IsType<AiModelResult<double, Tensor<double>, Tensor<double>>>(result.DeepCopy());
+        mapped.OptimizationResult.SelectedFeatureIndices = [1];
+        var wider = new Tensor<double>(new double[] { 99, 0, 99, 1, 99, 2 }, new[] { 3, 2 });
+        var mappedResult = mapped.PredictWithUncertainty(wider);
+        Assert.Equal(uq.Prediction.Shape.ToArray(), mappedResult.Prediction.Shape.ToArray());
     }
 
     [Fact(Timeout = 120000)]
