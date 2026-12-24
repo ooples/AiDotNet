@@ -324,10 +324,7 @@ internal static class LingamSolver
                 if (effects[k] == 0) continue;
                 standardized[(target * d) + source] = effects[k];
                 double coefficient = effects[k] * (spread[target] / spread[source]);
-                double ratio = scale[target] / scale[source];
-                double effect = double.IsInfinity(ratio) || ratio == 0
-                    ? coefficient * scale[target] / scale[source]
-                    : coefficient * ratio;
+                double effect = CausalColumns.RescaleCoefficient(coefficient, scale[target], scale[source]);
                 if (double.IsNaN(effect) || double.IsInfinity(effect))
                     throw new InvalidOperationException("The fitted effect is not finite in the supplied units. Rescale the variables.");
                 raw[(target * d) + source] = effect;
@@ -827,14 +824,16 @@ internal static class LingamSolver
                 double effect = coefficients[(target * d * lag) + k];
                 for (int via = 0; via < d; via++)
                     effect -= sameTime[(target * d) + via] * coefficients[(via * d * lag) + k];
+                if (double.IsNaN(effect) || double.IsInfinity(effect))
+                    throw new InvalidOperationException("The fitted VAR effect is not finite in the supplied units. Rescale the variables.");
                 raw[(target * width) + d + k] = effect;
             }
 
             for (int column = 0; column < width && spread[target] > 0; column++)
             {
                 int source = column % d;
-                standardized[(target * width) + column] = raw[(target * width) + column]
-                    * (spread[source] / spread[target]) * (scale[source] / scale[target]);
+                double coefficient = raw[(target * width) + column] * (spread[source] / spread[target]);
+                standardized[(target * width) + column] = CausalColumns.RescaleCoefficient(coefficient, scale[source], scale[target]);
             }
         }
 
@@ -889,7 +888,17 @@ internal static class LingamSolver
                 for (int k = 0; k < p; k++)
                 {
                     AddScaled(error, -step[k], predictors[k]);
-                    coefficients[(target * p) + k] += step[k] * scale[target] / scale[k % d];
+                    // Preserve the original rounding when the product fits. A large target
+                    // scale can overflow the product even if the final update is finite.
+                    double product = step[k] * scale[target];
+                    double change = double.IsInfinity(product)
+                        ? CausalColumns.RescaleCoefficient(step[k], scale[target], scale[k % d])
+                        : product / scale[k % d];
+                    int position = (target * p) + k;
+                    double updated = coefficients[position] + change;
+                    if (double.IsNaN(updated) || double.IsInfinity(updated))
+                        throw new InvalidOperationException("The VAR coefficient is not finite in the supplied units. Rescale the variables.");
+                    coefficients[position] = updated;
                 }
             }
 

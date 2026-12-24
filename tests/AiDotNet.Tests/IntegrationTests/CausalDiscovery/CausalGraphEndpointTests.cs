@@ -190,7 +190,10 @@ public class CausalGraphEndpointTests
         Assert.Equal(new[] { 1 }, graph.GetParents(0));
         Assert.Equal(new[] { 0 }, graph.GetParents(1));
         Assert.Equal(0.4, graph.AdjacencyMatrix[1, 0]);
-        Assert.Throws<ArgumentException>(() => graph.SetDirectedEdge(0, 2, 0.0));
+        graph.SetDirectedEdge(0, 2, 0.0);
+        Assert.True(graph.HasEdge(0, 2));
+        Assert.Equal(new[] { 0 }, graph.GetParents(2));
+        Assert.Throws<ArgumentException>(() => graph.SetDirectedEdge(0, 0, 0.0));
         Assert.Throws<ArgumentException>(() => graph.SetUndirectedEdge(2, 2, 1.0));
     }
 
@@ -231,10 +234,13 @@ public class CausalGraphEndpointTests
         var (oneEndSource, oneEndTarget) = Marks(3, (0, 1, EdgeEndpoint.None, EdgeEndpoint.Arrow));
         Assert.Throws<ArgumentException>(() => new CausalGraph<double>(weights, names, oneEndSource, oneEndTarget));
 
-        // A directed edge without a weight.
+        // An explicitly marked directed edge can have a zero coefficient.
         var (extraSource, extraTarget) = Marks(3,
             (0, 1, EdgeEndpoint.Tail, EdgeEndpoint.Arrow), (1, 2, EdgeEndpoint.Tail, EdgeEndpoint.Arrow));
-        Assert.Throws<ArgumentException>(() => new CausalGraph<double>(weights, names, extraSource, extraTarget));
+        var marked = new CausalGraph<double>(weights, names, extraSource, extraTarget);
+        Assert.True(marked.HasEdge(1, 2));
+        Assert.Equal(0.0, marked.GetEdgeWeight(1, 2));
+        Assert.Equal(new[] { 1 }, marked.GetParents(2));
 
         // (Arrow, Tail) at [0, 1]: the directed edge 1 -> 0 must be recorded at [1, 0].
         var (againstSource, againstTarget) = Marks(3, (0, 1, EdgeEndpoint.Arrow, EdgeEndpoint.Tail));

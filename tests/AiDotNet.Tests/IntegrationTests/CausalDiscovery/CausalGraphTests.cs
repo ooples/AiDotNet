@@ -1,5 +1,8 @@
 using System;
 using AiDotNet.CausalDiscovery;
+using AiDotNet.Enums;
+using AiDotNet.Serialization;
+using Newtonsoft.Json;
 using AiDotNet.LinearAlgebra;
 using AiDotNet.Models.Options;
 using Xunit;
@@ -14,6 +17,30 @@ namespace AiDotNet.Tests.IntegrationTests.CausalDiscovery;
 /// </summary>
 public class CausalGraphTests
 {
+    [Fact]
+    public void MarkedZeroWeights_RoundTripWithoutTurningAbsentPairsIntoEdges()
+    {
+        var graph = new CausalGraph<double>(new Matrix<double>(4, 4), ["A", "B", "C", "D"]);
+        Assert.Empty(graph.GetEdges());
+        graph.SetDirectedEdge(1, 0, 0.0);
+        graph.SetUndirectedEdge(1, 2, 0.0);
+        graph.SetDirectedEdge(1, 3, -2.0);
+        var settings = new JsonSerializerSettings { Converters = JsonConverterRegistry.GetAllConverters() };
+        var json = JsonConvert.SerializeObject(graph, settings);
+        var restored = Assert.IsType<CausalGraph<double>>(JsonConvert.DeserializeObject<CausalGraph<double>>(json, settings));
+
+        Assert.Equal(CausalGraphKind.Cpdag, restored.Kind);
+        Assert.Equal(4, restored.EdgeCount);
+        Assert.Equal(new[] { 1 }, restored.GetParents(0));
+        Assert.Equal(new[] { 2 }, restored.GetNeighbors(1));
+        Assert.False(restored.HasEdge(0, 1));
+        Assert.False(restored.HasEdge(0, 2));
+        Assert.Equal(new[] { ("B", "A", 0.0), ("B", "C", 0.0), ("B", "D", -2.0), ("C", "B", 0.0) },
+            restored.GetNamedEdges());
+        Assert.Equal((1, 3, -2.0), Assert.Single(restored.GetEdges(0.1)));
+        CausalDiscoveryTestHelper.AssertGraphAPIConsistency(restored);
+    }
+
     [Fact]
     public void ErrorIndependence_SkipsSelfWeightsAndChecksAllObservationsForVariation()
     {

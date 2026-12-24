@@ -39,6 +39,58 @@ public class LingamReferenceTests
     }
 
     [Fact]
+    public void VarLingam_RejectsUnrepresentableLagInsteadOfDroppingOtherLinks()
+    {
+        var data = new Matrix<double>(17, 2);
+        for (int i = 0; i < 16; i++)
+        {
+            data[i, 0] = (i % 4 < 2 ? -1 : 1) * 1e200;
+            data[i, 1] = (i % 2 == 0 ? -1 : 1) * 1e-200;
+        }
+        // The normalized y -> x coefficient is 1/8. Converting it to input units
+        // overflows and would contaminate even the representable y -> y lag of -1.
+        data[16, 0] = 1e200;
+        data[16, 1] = -1e-200;
+        var model = new VARLiNGAMAlgorithm<double>(new CausalDiscoveryOptions
+        {
+            MaxLag = 1, PruneLaggedEffects = false, CentreSeries = false
+        });
+
+        var error = Assert.Throws<InvalidOperationException>(() => model.DiscoverStructure(data));
+        Assert.Contains("VAR", error.Message);
+        Assert.Null(model.LaggedGraph);
+    }
+
+    [Fact]
+    public void VarLingam_ZeroCrossLagStaysZeroAcrossExtremeUnits()
+    {
+        var data = new double[17 * 2];
+        for (int i = 0; i < 17; i++)
+        {
+            data[2 * i] = (i % 4 < 2 ? -1 : 1) * 1e200;
+            data[2 * i + 1] = (i % 2 == 0 ? -1 : 1) * 1e-200;
+        }
+
+        var (_, raw, standardized) = LingamSolver.VarEffects(data, 17, 2, 1, prune: false, centre: false);
+        // Row y contains x(t), y(t), x(t-1), y(t-1) in that order.
+        Assert.Equal(0.0, standardized[6]);
+        Assert.Equal(-1.0, raw[7], 12);
+        Assert.Equal(-1.0, standardized[7], 12);
+    }
+
+    [Fact]
+    public void VarLingam_RecoversFiniteLagWhenOnlyTheIntermediateProductOverflows()
+    {
+        var data = new double[8];
+        data[0] = 1e306;
+        for (int i = 1; i < data.Length; i++) data[i] = 2 * data[i - 1];
+
+        var (_, raw, standardized) = LingamSolver.VarEffects(data, data.Length, 1, 1, prune: false, centre: false);
+        Assert.Equal(2.0, raw[1], 12);
+        Assert.Equal(2.0, standardized[1], 12);
+    }
+
+    [Fact]
     public void IcaLingam_RejectsWhiteningUnderflowBeforeAssignment()
     {
         var model = new ICALiNGAMAlgorithm<double>();
