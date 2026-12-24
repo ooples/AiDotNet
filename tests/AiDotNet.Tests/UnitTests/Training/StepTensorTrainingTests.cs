@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Reflection;
 using System.Threading.Tasks;
 using AiDotNet.ActivationFunctions;
 using AiDotNet.Enums;
@@ -85,7 +86,7 @@ public class StepTensorTrainingTests
         List<double> Outputs()
         {
             var layer = new GRULayer<double>(4, returnSequences: false);
-            var network = Network(5, layer, new DenseLayer<double>(1, (IActivationFunction<double>)new IdentityActivation<double>()));
+            var network = Network(5, 1, layer, new DenseLayer<double>(1, (IActivationFunction<double>)new IdentityActivation<double>()));
             var losses = new List<double>();
             for (int step = 0; step < 3; step++)
             {
@@ -123,7 +124,7 @@ public class StepTensorTrainingTests
         };
         foreach (var layers in cases)
         {
-            var network = Network(6, layers);
+            var network = Network(6, 2, layers);
             // The low-rank output factor starts at zero, so the rank matters only once it has been trained.
             for (int step = 0; step < 5; step++) network.Train(x, y);
             var weights = network.GetParameters();
@@ -137,6 +138,192 @@ public class StepTensorTrainingTests
             }
             Assert.True(CompiledTapeTrainingStep<double>.GetFusedStepCount() > before, "no compiled step ran");
             Assert.True(losses.Count > 1, "every compiled step used the same draw");
+        }
+    }
+
+    // Trains a small network on batches that all differ: each step's loss.
+    private static double[] LossesOnChangingBatches(Func<ILayer<double>> create, bool compiled, int steps, bool sameBatchAndWeights = false)
+        => Compiled(compiled, () =>
+        {
+            var network = Network(6, 2, create(), new DenseLayer<double>(2, (IActivationFunction<double>)new IdentityActivation<double>()));
+            var losses = new double[steps];
+            // A low-rank output factor starts at zero: what depends on the adapter shows only once it has been trained.
+            for (int step = 0; step < 3; step++) network.Train(Wave<double>(step, 4, 6), Wave<double>(2.0 * step, 4, 2));
+            var weights = network.GetParameters();
+            for (int step = 0; step < steps; step++)
+            {
+                int batch = sameBatchAndWeights ? 0 : step;
+                if (sameBatchAndWeights) network.SetParameters(weights);
+                network.Train(Wave<double>(0.2 + batch, 4, 6), Wave<double>(1.4 * batch, 4, 2));
+                losses[step] = network.GetLastLoss();
+            }
+            return losses;
+        });
+
+    private static string? Disagreement(string name, Func<ILayer<double>> create)
+    {
+        try
+        {
+            var expected = LossesOnChangingBatches(create, compiled: false, steps: 4);
+            var repeated = LossesOnChangingBatches(create, compiled: false, steps: 4);
+            bool random = expected.Zip(repeated, (a, b) => Math.Abs(a - b) > 1e-9 * Math.Max(1.0, Math.Abs(a))).Any(differs => differs);
+            if (random)
+            {
+                // Unseeded draws: the losses cannot be compared, but one batch on the same weights must not repeat one loss.
+                var redrawn = LossesOnChangingBatches(create, compiled: true, steps: 10, sameBatchAndWeights: true);
+                return redrawn.Select(loss => Math.Round(loss, 12)).Distinct().Count() > 1
+                    ? null
+                    : name + ": every compiled step used the same draw";
+            }
+
+            var actual = LossesOnChangingBatches(create, compiled: true, steps: 4);
+            for (int step = 0; step < expected.Length; step++)
+                if (!(Math.Abs(actual[step] - expected[step]) <= 1e-7 * Math.Max(1.0, Math.Abs(expected[step]))))
+                    return $"{name}: step {step + 1} has loss {actual[step]:G9} with compilation, {expected[step]:G9} without";
+            return null;
+        }
+        catch (Exception error) when (error is not OutOfMemoryException)
+        {
+            return $"{name}: {error.GetType().Name}: {error.Message}";
+        }
+    }
+
+    private static object? Argument(ParameterInfo parameter) => parameter.Name switch
+    {
+        "rank" or "maxRank" or "weightRank" or "ttRank" or "defaultRank" or "expertRank" => 2,
+        "activeRanks" => new[] { 1, 2 },
+        "dropoutRate" => 0.5,
+        "defaultTaskName" => "task",
+        "numBasis" or "bankSizeA" or "bankSizeB" or "groupSize" => 4,
+        "numberOfExperts" => 2,
+        "quantizationBits" => 4,
+        "originalContextLength" => 4,
+        "extendedContextLength" => 8,
+        "freezeBaseLayer" => false,
+        _ when parameter.HasDefaultValue => parameter.DefaultValue,
+        _ => throw new NotSupportedException($"Give a value for {parameter.Member.DeclaringType?.Name}({parameter.Name})."),
+    };
+
+    private static IEnumerable<Type> Concrete(Type definition)
+        => definition.Assembly.GetTypes()
+            .Where(type => type.IsPublic && !type.IsAbstract && type.IsGenericTypeDefinition && type.GetGenericArguments().Length == 1)
+            .Where(type => type.Namespace == definition.Namespace)
+            .OrderBy(type => type.Name, StringComparer.Ordinal)
+            .Select(type => type.MakeGenericType(typeof(double)));
+
+    [Fact(Timeout = 600000)]
+    public async Task EveryAdapter_TrainsTheSameWithAndWithoutCompilation()
+    {
+        await Task.Yield();
+        var failures = new List<string>();
+        int covered = 0;
+        foreach (var type in Concrete(typeof(StandardLoRAAdapter<>)).Where(type => typeof(ILayer<double>).IsAssignableFrom(type)))
+        {
+            var constructor = type.GetConstructors().First(c => c.GetParameters()[0].ParameterType == typeof(ILayer<double>));
+            ILayer<double> Create()
+            {
+                ILayer<double> inner = new DenseLayer<double>(8, (IActivationFunction<double>)new IdentityActivation<double>());
+                var arguments = constructor.GetParameters().Select((p, i) => i == 0 ? inner : Argument(p)).ToArray();
+                return (ILayer<double>)constructor.Invoke(arguments);
+            }
+            covered++;
+            if (Disagreement(type.Name, Create) is { } failure) failures.Add(failure);
+        }
+
+        Assert.True(covered >= 30, $"only {covered} adapters were found");
+        Assert.True(failures.Count == 0, string.Join(Environment.NewLine, failures));
+    }
+
+    [Fact(Timeout = 600000)]
+    public async Task EveryActivation_TrainsTheSameWithAndWithoutCompilation()
+    {
+        await Task.Yield();
+        var failures = new List<string>();
+        int covered = 0;
+        foreach (var type in Concrete(typeof(ReLUActivation<>)).Where(type => typeof(IActivationFunction<double>).IsAssignableFrom(type)))
+        {
+            var constructor = type.GetConstructors().OrderBy(c => c.GetParameters().Length).First();
+            var arguments = constructor.GetParameters().Select(p => p.Name switch
+            {
+                "numClasses" => 8,
+                "numPieces" => 2,
+                _ => p.HasDefaultValue ? p.DefaultValue : throw new NotSupportedException($"Give a value for {type.Name}({p.Name})."),
+            }).ToArray();
+            ILayer<double> Create() => new DenseLayer<double>(8, (IActivationFunction<double>)constructor.Invoke(arguments));
+            covered++;
+            if (Disagreement(type.Name, Create) is { } failure) failures.Add(failure);
+        }
+
+        Assert.True(covered >= 30, $"only {covered} activations were found");
+        Assert.True(failures.Count == 0, string.Join(Environment.NewLine, failures));
+    }
+
+    [Fact(Timeout = 120000)]
+    public async Task ChangedSetting_IsUsedFromTheNextStepOn()
+    {
+        await Task.Yield();
+        double[] Losses()
+        {
+            var attention = new MultiHeadAttentionLayer<double>(2, 4);
+            var network = Network(8, 1, attention, new DenseLayer<double>(1, (IActivationFunction<double>)new IdentityActivation<double>()));
+            return Enumerable.Range(0, 6).Select(step =>
+            {
+                attention.UseCausalMask = step is 2 or 3;
+                network.Train(Wave<double>(0.3 + step, 2, 4, 8), Wave<double>(0.7 * step, 2, 4, 1));
+                return network.GetLastLoss();
+            }).ToArray();
+        }
+
+        var expected = Compiled(false, Losses);
+        var actual = Compiled(true, Losses);
+        for (int step = 0; step < expected.Length; step++) Assert.Equal(expected[step], actual[step], 8);
+    }
+
+    [Fact(Timeout = 120000)]
+    public async Task NonFiniteGradients_AreWarnedAboutOnce()
+    {
+        await Task.Yield();
+        var listener = new WarningListener();
+        System.Diagnostics.Trace.Listeners.Add(listener);
+        try
+        {
+            foreach (bool compiled in new[] { true, false })
+            {
+                listener.Messages.Clear();
+                Compiled(compiled, () =>
+                {
+                    var network = Network(4, 1, new DenseLayer<double>(1, (IActivationFunction<double>)new IdentityActivation<double>()));
+                    var x = Wave<double>(0.3, 3, 4);
+                    var bad = Wave<double>(1.7, 3, 1);
+                    bad[1] = double.NaN;
+                    network.Train(x, Wave<double>(1.7, 3, 1));
+                    for (int step = 0; step < 3; step++) network.Train(x, bad);
+                    return 0;
+                });
+                var warning = Assert.Single(listener.Messages, message => message.Contains("NaN or infinite values"));
+                Assert.Contains("training step 2.", warning);
+            }
+        }
+        finally
+        {
+            System.Diagnostics.Trace.Listeners.Remove(listener);
+        }
+    }
+
+    private sealed class WarningListener : System.Diagnostics.TraceListener
+    {
+        private readonly int _thread = Environment.CurrentManagedThreadId;
+
+        public List<string> Messages { get; } = new();
+
+        public override void Write(string? message)
+        {
+        }
+
+        public override void WriteLine(string? message)
+        {
+            // Tests run in parallel and share the listeners: only this test's own thread counts.
+            if (message is not null && Environment.CurrentManagedThreadId == _thread) Messages.Add(message);
         }
     }
 
@@ -199,7 +386,7 @@ public class StepTensorTrainingTests
         Assert.InRange(actual.GetValueOrDefault() / expected, 1.0 - 1e-6, 1.0 + 1e-6);
     }
 
-    private static FeedForwardNeuralNetwork<double> Network(int inputs, params ILayer<double>[] layers)
+    private static FeedForwardNeuralNetwork<double> Network(int inputs, int outputs, params ILayer<double>[] layers)
         => new(new NeuralNetworkArchitecture<double>(InputType.OneDimensional, NeuralNetworkTaskType.Regression,
-            inputSize: inputs, outputSize: 1, layers: layers.ToList()) { RandomSeed = 7 });
+            inputSize: inputs, outputSize: outputs, layers: layers.ToList()) { RandomSeed = 7 });
 }
