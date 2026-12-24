@@ -20,7 +20,7 @@ public sealed class MgieEditTrainingTests
     [Fact]
     public void PublishedTrainingRecipe_IsTheDefault()
     {
-        var options = new MGIEOptions();
+        var options = new MGIEOptions<float>();
         Assert.Equal(0.05, options.ConditionDropoutProbability); // 5% of data drops v, U or both.
         Assert.Equal(1.0, options.InstructionLossWeight);        // L_all = L_ins + 0.5 L_edit.
         Assert.Equal(0.5, options.EditLossWeight);
@@ -112,6 +112,29 @@ public sealed class MgieEditTrainingTests
             + $"weight 1.0 gave {full.Loss:R}, ratio {full.Loss / half.Loss:R}.");
     }
 
+    /// <summary>
+    /// The objective is what the scheduler reads the denoiser's output as. A denoiser that answers zero has the mean square
+    /// of that target as its loss: for clean samples, the latent of the edited image.
+    /// </summary>
+    [Fact]
+    public void EditLoss_UsesTheTargetOfTheConfiguredPredictionType()
+    {
+        var options = CreateOptions();
+        options.PredictionType = DiffusionPredictionType.Sample;
+        options.EditLossWeight = 1;
+        options.ConditionDropoutProbability = 0;
+        using var unet = new RecordingUnet();
+        unet.SetParameters(new Vector<float>(unet.GetParameters().Length));
+        using var vae = CreateVae();
+        using var model = new MGIE<float>(options: options, unet: unet, vae: vae, seed: 397525);
+        var image = CreateImage();
+
+        double expected = model.EncodeToLatent(image).ToArray().Average(value => (double)value * value);
+        double actual = model.TrainEdit(image, Instruction, image);
+
+        Assert.True(Math.Abs(expected - actual) <= 1e-4 * expected, $"Expected {expected:R}; TrainEdit reported {actual:R}.");
+    }
+
     /// <summary>Restarts the model's training draw sequence from a known seed.</summary>
     private static void ReseedTrainingDraws(MGIE<float> model, int seed)
     {
@@ -124,6 +147,20 @@ public sealed class MgieEditTrainingTests
         }
 
         throw new InvalidOperationException("The diffusion base no longer exposes RandomGenerator.");
+    }
+
+    [Fact]
+    public void TrainEdit_RejectsChangingTheLanguageScopeAfterConstruction()
+    {
+        var options = CreateOptions();
+        using var unet = new RecordingUnet();
+        using var vae = CreateVae();
+        using var model = new MGIE<float>(options: options, unet: unet, vae: vae, seed: 397525);
+        options.TrainableLanguageModelScope = LanguageModelTrainableScope.None;
+        var image = CreateImage();
+
+        var failure = Assert.Throws<InvalidOperationException>(() => model.TrainEdit(image, Instruction, image, Expressive));
+        Assert.Contains(nameof(options.TrainableLanguageModelScope), failure.Message);
     }
 
     [Fact]
@@ -169,13 +206,13 @@ public sealed class MgieEditTrainingTests
     }
 
     [Theory]
-    [InlineData(nameof(MGIEOptions.ConditionDropoutProbability), 1.5)]
-    [InlineData(nameof(MGIEOptions.EditLossWeight), double.NaN)]
-    [InlineData(nameof(MGIEOptions.InstructionLossWeight), -1.0)]
+    [InlineData(nameof(MGIEOptions<float>.ConditionDropoutProbability), 1.5)]
+    [InlineData(nameof(MGIEOptions<float>.EditLossWeight), double.NaN)]
+    [InlineData(nameof(MGIEOptions<float>.InstructionLossWeight), -1.0)]
     public void InvalidTrainingOptions_AreRejectedAtConstruction(string property, double value)
     {
         var options = CreateOptions();
-        var info = typeof(MGIEOptions).GetProperty(property);
+        var info = typeof(MGIEOptions<float>).GetProperty(property);
         Assert.NotNull(info);
         info.SetValue(options, value);
         using var unet = new RecordingUnet();

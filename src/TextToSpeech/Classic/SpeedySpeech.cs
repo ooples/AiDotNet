@@ -169,7 +169,7 @@ public partial class SpeedySpeech<T> : TtsModelBase<T>, IAcousticModel<T>
 
         int c = _options.HiddenDim;
         IActivationFunction<T> identity = new IdentityActivation<T>();
-        _embedding = new EmbeddingLayer<T>(_options.VocabSize, c);
+        _embedding = TorchStart<T>.Embedding(_options.VocabSize, c);
         _prenet = new DenseLayer<T>(c, new ReLUActivation<T>() as IActivationFunction<T>);
         foreach (int d in _options.EncoderDilations)
             _encoderBlocks.Add(new DilatedResidualConvBlock<T>(c, _options.EncoderKernelSize, d, 2));

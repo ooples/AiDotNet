@@ -16,6 +16,13 @@ using Newtonsoft.Json.Serialization;
 
 namespace AiDotNet.Models;
 
+/// <summary>A diagnostic about the origin of saved weights that must survive another save.
+/// Named options readers already consume and ignore unknown keys.</summary>
+internal interface IPendingOptionsMigration
+{
+    string? PendingMigrationKey { get; }
+}
+
 internal interface IValidatableModelState
 {
     void ValidateModelState();
@@ -2832,8 +2839,9 @@ public sealed class ModelStateRegistry<T>
                 if (options is null) { w.Write(-1); return; }
 
                 var properties = SavedOptionProperties(options.GetType());
+                string? marker = (options as IPendingOptionsMigration)?.PendingMigrationKey;
                 w.Write(NamedOptionsFormat);
-                w.Write(properties.Count);
+                w.Write(properties.Count + (marker is null ? 0 : 1));
                 foreach (var property in properties)
                 {
                     w.Write(property.Name);
@@ -2841,6 +2849,11 @@ public sealed class ModelStateRegistry<T>
                     else if (property.IsDefined(typeof(SavedIntArrayAttribute), inherit: true) && property.GetValue(options) is int[] list)
                         WriteOption(w, string.Join(",", list.Select(v => v.ToString(System.Globalization.CultureInfo.InvariantCulture))));
                     else WriteOption(w, property.GetValue(options));
+                }
+                if (marker is not null)
+                {
+                    w.Write(marker);
+                    WriteOption(w, true);
                 }
             },
             r =>
@@ -2941,6 +2954,18 @@ public sealed class ModelStateRegistry<T>
                 for (int i = 0; i < properties.Count; i++) properties[i].SetValue(options, liveBefore[i]);
                 return new FallibleCommit(commit).Run;
             }).IsConfiguration = true;
+
+    /// <summary>Captures exactly the option fields that a checkpoint reader may replace, preserving
+    /// the identity of the model's options object if a graph replacement subsequently fails.</summary>
+    internal static Action CaptureOptionsRollback(object options)
+    {
+        var entries = SavedOptionProperties(options.GetType()).Select(p => (Property: p, Value: p.GetValue(options))).ToArray();
+        return () =>
+        {
+            foreach (var (property, old) in entries)
+                if (!Equals(property.GetValue(options), old)) property.SetValue(options, old);
+        };
+    }
 
     /// <summary>The settings carried by an options payload in stable name order.</summary>
     /// <param name="type">The options type.</param>

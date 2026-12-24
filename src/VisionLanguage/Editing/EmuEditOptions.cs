@@ -1,3 +1,6 @@
+using AiDotNet.Enums;
+using AiDotNet.Models.Options;
+
 namespace AiDotNet.VisionLanguage.Editing;
 
 /// <summary>
@@ -5,39 +8,40 @@ namespace AiDotNet.VisionLanguage.Editing;
 /// </summary>
 /// <remarks>
 /// <para><b>For Beginners:</b> These options configure the EmuEdit model. Default values follow the original paper settings.</para>
+/// <para>
+/// The settings of the diffusion process itself, such as the noise schedule, come from
+/// <see cref="DiffusionModelOptions{T}"/>.
+/// </para>
 /// </remarks>
-public class EmuEditOptions : EditingVLMOptions
+/// <typeparam name="T">The numeric type used for calculations.</typeparam>
+public class EmuEditOptions<T> : DiffusionModelOptions<T>
 {
+    /// <summary>Initializes a new instance with default values.</summary>
+    public EmuEditOptions()
+    {
+        LearningRate = 1e-4;
+        TrainTimesteps = 1000;
+        BetaStart = 0.00085;
+        BetaEnd = 0.012;
+        BetaSchedule = BetaSchedule.ScaledLinear;
+    }
+
     /// <summary>Initializes a new instance by copying from another instance.</summary>
     /// <param name="other">The options instance to copy from.</param>
     /// <exception cref="ArgumentNullException">Thrown when other is null.</exception>
-    public EmuEditOptions(EmuEditOptions other)
+    public EmuEditOptions(EmuEditOptions<T> other)
+        : base(other)
     {
-        if (other == null)
-            throw new ArgumentNullException(nameof(other));
-
-        Seed = other.Seed;
         ImageSize = other.ImageSize;
-        VisionDim = other.VisionDim;
-        DecoderDim = other.DecoderDim;
-        NumVisionLayers = other.NumVisionLayers;
-        NumDecoderLayers = other.NumDecoderLayers;
         EditHeadLayers = other.EditHeadLayers;
         NumHeads = other.NumHeads;
         VocabSize = other.VocabSize;
         MaxSequenceLength = other.MaxSequenceLength;
-        MaxGenerationLength = other.MaxGenerationLength;
         DropoutRate = other.DropoutRate;
-        ArchitectureType = other.ArchitectureType;
-        ImageMean = other.ImageMean;
-        ImageStd = other.ImageStd;
-        ModelPath = other.ModelPath;
-        OnnxOptions = other.OnnxOptions;
-        LearningRate = other.LearningRate;
-        WeightDecay = other.WeightDecay;
         OutputImageSize = other.OutputImageSize;
         NumDiffusionSteps = other.NumDiffusionSteps;
         GuidanceScale = other.GuidanceScale;
+        WeightDecay = other.WeightDecay;
         EnablePreciseEditing = other.EnablePreciseEditing;
         UNetBaseChannels = other.UNetBaseChannels;
         UNetChannelMultipliers = (int[])other.UNetChannelMultipliers.Clone();
@@ -49,20 +53,46 @@ public class EmuEditOptions : EditingVLMOptions
         VaeNumResBlocksPerLevel = other.VaeNumResBlocksPerLevel;
     }
 
-    /// <summary>Initializes a new instance with default values.</summary>
-    public EmuEditOptions()
-    {
-        VisionDim = 1024;
-        DecoderDim = 4096;
-        NumVisionLayers = 24;
-        NumDecoderLayers = 32;
-        EditHeadLayers = 4;
-        NumHeads = 32;
-        ImageSize = 512;
-        VocabSize = 32000;
-    }
+    /// <summary>
+    /// Gets or sets the edge length of the input images the model reports to its callers, in pixels. Images of any
+    /// size are resized to OutputImageSize.
+    /// </summary>
+    public int ImageSize { get; set; } = 512;
 
-    /// <summary>Gets or sets whether to use recognition-guided precise editing.</summary>
+    /// <summary>Gets or sets the number of transformer layers between the instruction and the diffusion model.</summary>
+    public int EditHeadLayers { get; set; } = 4;
+
+    /// <summary>Gets or sets the number of attention heads.</summary>
+    public int NumHeads { get; set; } = 32;
+
+    /// <summary>Gets or sets the number of tokens the instruction vocabulary holds.</summary>
+    public int VocabSize { get; set; } = 32000;
+
+    /// <summary>Gets or sets the longest token sequence the model reads.</summary>
+    public int MaxSequenceLength { get; set; } = 512;
+
+    /// <summary>Gets or sets the dropout rate of the instruction layers during training.</summary>
+    public double DropoutRate { get; set; } = 0.1;
+
+    /// <summary>Gets or sets the edge length of the edited image, in pixels.</summary>
+    public int OutputImageSize { get; set; } = 512;
+
+    /// <summary>Gets or sets the number of denoising steps of an edit.</summary>
+    public int NumDiffusionSteps { get; set; } = 50;
+
+    /// <summary>Gets or sets how strongly the instruction steers the edit (classifier-free guidance).</summary>
+    public double GuidanceScale { get; set; } = 7.5;
+
+    /// <summary>
+    /// Gets or sets the weight decay of the default optimizer, AdamW. An OptimizerFactory brings its own setting.
+    /// </summary>
+    public double WeightDecay { get; set; } = 0.01;
+
+    /// <summary>
+    /// Gets or sets whether the model works out which of the paper's sixteen editing and recognition tasks an instruction
+    /// asks for, and steers the edit with that task's learned embedding (Sec. 3.2).
+    /// </summary>
+    /// <remarks>False leaves the task classifier and the task embeddings out of the model.</remarks>
     public bool EnablePreciseEditing { get; set; } = true;
 
     /// <summary>

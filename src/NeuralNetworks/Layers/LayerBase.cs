@@ -12111,6 +12111,9 @@ public abstract class LayerBase<T> : ILayer<T>, ITrainableLayer<T>, IParameterSo
                     ? sb.WithSeededRandom(rng)
                     : new Initialization.EagerInitializationStrategy<T>(rng);
             seeded.InitializeWeights(tensor, fanIn, fanOut);
+            // The bias that follows may depend on the weight just drawn (PyTorch's bound uses its fan-in), which only this
+            // copy knows; the configured strategy would start the bias at zero.
+            _seededBiasStrategy = InitializationStrategy is null || InitializationStrategy.IsLazy ? null : seeded;
             return;
         }
 
@@ -12131,11 +12134,17 @@ public abstract class LayerBase<T> : ILayer<T>, ITrainableLayer<T>, IParameterSo
     /// </summary>
     protected void InitializeLayerBiases(Tensor<T> tensor)
     {
-        if (InitializationStrategy is not null)
-            InitializationStrategy.InitializeBiases(tensor);
+        var strategy = _seededBiasStrategy ?? InitializationStrategy;
+        _seededBiasStrategy = null;
+        if (strategy is not null)
+            strategy.InitializeBiases(tensor);
         else
             tensor.AsWritableSpan().Clear();
     }
+
+    // The seeded copy that drew the last weight, until the bias beside it is drawn.
+    [Scratch]
+    private IInitializationStrategy<T>? _seededBiasStrategy;
 
     #endregion
 

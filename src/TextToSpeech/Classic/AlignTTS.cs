@@ -167,7 +167,7 @@ public partial class AlignTTS<T> : TtsModelBase<T>, IAcousticModel<T>, ITraining
                 _options.FftFilterSize, k, k, _options.DropoutRate, _options.MaxTextLength),
             AlignTTSDecoderLayers(k));
 
-        _durationPredictor.Add(new EmbeddingLayer<T>(_options.VocabSize, _options.DurationPredictorDim));
+        _durationPredictor.Add(TorchStart<T>.Embedding(_options.VocabSize, _options.DurationPredictorDim));
         _durationPredictor.Add(new PositionalEncodingLayer<T>(_options.MaxTextLength, _options.DurationPredictorDim));
         for (int i = 0; i < _options.DurationPredictorLayers; i++)
             _durationPredictor.Add(new FeedForwardTransformerBlock<T>(_options.DurationPredictorDim, _options.NumHeads,

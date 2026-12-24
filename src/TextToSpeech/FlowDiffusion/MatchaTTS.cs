@@ -164,7 +164,7 @@ public partial class MatchaTTS<T> : TtsModelBase<T>, IEndToEndTts<T>, IAcousticM
 
         var o = _options;
         int h = o.HiddenDim;
-        _embedding = new EmbeddingLayer<T>(o.VocabSize, h);
+        _embedding = TorchStart<T>.Embedding(o.VocabSize, h, 1.0 / Math.Sqrt(h));
         _prenet = new ResidualConvReluNormLayer<T>(h, o.PrenetKernelSize, o.PrenetLayers, o.PrenetDropout);
         for (int i = 0; i < o.NumEncoderLayers; i++)
             _encoderBlocks.Add(new RelativePositionTransformerBlock<T>(h, o.NumHeads, o.FilterChannels, o.EncoderKernelSize,
@@ -305,6 +305,14 @@ public partial class MatchaTTS<T> : TtsModelBase<T>, IEndToEndTts<T>, IAcousticM
     // The condition under which the rule above takes the step.
     private protected override bool LearningRuleTakesStep(Tensor<T> input, Tensor<T> expectedOutput)
         => HasPaperLayers;
+
+    /// <inheritdoc />
+    protected override int TargetFftSize => _options.FftSize;
+
+    /// <inheritdoc />
+    /// <remarks>HiFi-GAN's mel spectrogram, as Matcha-TTS's <c>utils/audio.py</c> computes it; the mel statistics belong to it.</remarks>
+    private protected override Tensor<T> TargetMel(Tensor<T> audio, Tensor<T> magnitude, TacotronSpectrogram spectrogram)
+        => HiFiGanMel(audio, _options.MelMinFrequency, _options.MelMaxFrequency);
 
     /// <inheritdoc />
     /// <remarks>Matcha-TTS finds its own alignment with monotonic alignment search, so a token/mel pair is its whole supervision.</remarks>
