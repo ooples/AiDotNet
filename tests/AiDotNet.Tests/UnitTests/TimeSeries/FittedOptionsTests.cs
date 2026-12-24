@@ -49,11 +49,14 @@ public class FittedOptionsTests
     {
         var model = new ProphetModel<double, Matrix<double>, Vector<double>>();
         var options = (ProphetOptions<double, Matrix<double>, Vector<double>>)model.GetOptions();
-        options.SeasonalPeriods = new() { 6, 8 };
-        options.FourierOrder = 2;
+        options.WeeklySeasonality = false;
+        options.Seasonalities = new()
+        {
+            new ProphetSeasonality { Name = "six", Period = 6, FourierOrder = 2 },
+            new ProphetSeasonality { Name = "eight", Period = 8, FourierOrder = 2 }
+        };
         options.EnableAnomalyDetection = false;
-        options.ComputePredictionIntervals = false;
-        CheckForecast(model, () => options.FourierOrder = 1);
+        CheckForecast(model, () => options.Seasonalities.ForEach(season => season.FourierOrder = 1));
         options.EnableAnomalyDetection = true;
         Assert.Throws<InvalidOperationException>(() => model.GetAnomalyThreshold());
     }
@@ -153,23 +156,20 @@ public class FittedOptionsTests
         var options = Assert.IsType<ProphetOptions<double, Matrix<double>, Vector<double>>>(model.GetOptions());
         var x = Times(0, Count);
         var y = Observations();
-        options.EnableAnomalyDetection = false;
-        options.ComputePredictionIntervals = true;
-        model.Train(x, y);
         options.EnableAnomalyDetection = true;
+        model.Train(x, y);
         Assert.True(model.GetAnomalyThreshold() > 0);
         model.SetAnomalyThreshold(0);
         Assert.Equal(0d, model.GetAnomalyThreshold());
         Assert.Equal(Count, model.DetectAnomalies(x, y).Length);
 
         options.EnableAnomalyDetection = false;
-        options.ComputePredictionIntervals = false;
         model.Train(x, y);
         options.EnableAnomalyDetection = true;
         Assert.Throws<InvalidOperationException>(() => model.GetAnomalyThreshold());
         Assert.Throws<InvalidOperationException>(() => model.DetectAnomalies(x, y));
         Assert.Throws<InvalidOperationException>(() => model.DetectAnomaliesDetailed(x, y));
-        Assert.Throws<InvalidOperationException>(() => model.PredictWithIntervals(x));
+        Assert.Equal(Count, model.PredictWithIntervals(x).LowerBound.Length);
 
         model.Train(x, y);
         Assert.Equal(Count, model.DetectAnomalies(x, y).Length);
@@ -232,20 +232,21 @@ public class FittedOptionsTests
     {
         var model = new ProphetModel<double, Matrix<double>, Vector<double>>();
         var options = Assert.IsType<ProphetOptions<double, Matrix<double>, Vector<double>>>(model.GetOptions());
-        options.SeasonalPeriods.AddRange(new[] { 7, 11 });
-        options.FourierOrder = 2;
+        options.WeeklySeasonality = false;
+        options.Seasonalities.Add(new ProphetSeasonality { Name = "seven", Period = 7, FourierOrder = 2 });
+        options.Seasonalities.Add(new ProphetSeasonality { Name = "eleven", Period = 11, FourierOrder = 2 });
         var history = Observations();
         var future = Times(Count, 5);
         model.Train(Times(0, Count), history);
         double[] predicted = model.Predict(future).ToArray();
         Assert.NotEqual(predicted[0], predicted[1]);
 
-        options.FourierOrder = 1;
+        options.Seasonalities.ForEach(season => season.FourierOrder = 1);
         Assert.Equal(predicted, model.Predict(future).ToArray());
-        Assert.Equal(2, model.GetModelMetadata().AdditionalInfo["FourierOrder"]);
+        Assert.Equal(new[] { "seven (2)", "eleven (2)" }, model.GetModelMetadata().AdditionalInfo["Seasonalities"]);
 
         model.Train(Times(0, Count), history);
-        Assert.Equal(1, model.GetModelMetadata().AdditionalInfo["FourierOrder"]);
+        Assert.Equal(new[] { "seven (1)", "eleven (1)" }, model.GetModelMetadata().AdditionalInfo["Seasonalities"]);
         Assert.NotEqual(predicted, model.Predict(future).ToArray());
     }
 
