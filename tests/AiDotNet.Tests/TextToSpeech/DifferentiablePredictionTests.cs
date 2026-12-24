@@ -15,12 +15,6 @@ namespace AiDotNet.Tests.TextToSpeech;
 [Collection("FusedTrainingSerial")]
 public sealed class DifferentiablePredictionTests
 {
-    // Their own pull request (#3264) removes the scope; drop these names once it is merged.
-    private static readonly HashSet<string> RepairedElsewhere = new(StringComparer.Ordinal)
-    {
-        "VGGNetwork.cs", "ResNetNetwork.cs", "MobileNetV2Network.cs",
-    };
-
     private static readonly Regex Header =
         new(@"^(?<indent>\s+)protected override Tensor<T> PredictCore\(", RegexOptions.CultureInvariant);
 
@@ -37,7 +31,6 @@ public sealed class DifferentiablePredictionTests
         var offenders = new List<string>();
         foreach (string file in Directory.EnumerateFiles(root, "*.cs", SearchOption.AllDirectories))
         {
-            if (RepairedElsewhere.Contains(Path.GetFileName(file))) continue;
             string[] lines = File.ReadAllLines(file);
             for (int i = 0; i + 1 < lines.Length; i++)
             {
