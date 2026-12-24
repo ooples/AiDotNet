@@ -895,13 +895,73 @@ public class Mask2FormerFamilyReferenceTests
             yield return _extra;
         }
 
-        internal void Step()
+        /// <summary>The model-owned parameter's values.</summary>
+        internal double[] Extra => _extra.ToArray();
+
+        internal void Step(IGradientBasedOptimizer<double, Tensor<double>, Tensor<double>>? optimizer = null)
         {
             var one = new Tensor<double>(new[] { 1.0 }, new[] { 1, 1 });
             TrainWithCustomObjective(one, one, (x, _) => Engine.TensorAdd(
                 Engine.TensorMultiplyScalar(ForwardForTraining(x), 3.0),
-                Engine.TensorMultiplyScalar(_extra, 4.0)));
+                Engine.TensorMultiplyScalar(_extra, 4.0)), optimizer);
         }
+    }
+
+    // One SGD step of the custom objective moves the layer weight and the model-owned parameter by the same amounts
+    // distributed (one rank) as in one process: both gradients (3 and 4, norm 5) are clipped together to MaxGradNorm.
+    // The gradients do not depend on the weights, so the moves are compared. Before the owner's c0ee09d4a1, the reduced
+    // clip covered the layer-owned tensor only, at MaxGradNormValue, and the model-owned parameter moved by its full
+    // gradient.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void DistributedCustomObjective_StepsAsOneProcessIncludingTheModelOwnedParameter(bool enableFused)
+    {
+        (double[] Layer, double[] Extra) Moves(bool distributed)
+        {
+            using var model = new DistributedClipProbe(enableFused);
+            var optimizer = new AiDotNet.Optimizers.StochasticGradientDescentOptimizer<double, Tensor<double>, Tensor<double>>(null,
+                new StochasticGradientDescentOptimizerOptions<double, Tensor<double>, Tensor<double>>
+                {
+                    InitialLearningRate = 0.05,
+                    UseAdaptiveLearningRate = false,
+                });
+            var layer = model.Layers[0].GetParameters().ToArray();
+            var extra = model.Extra;
+            var backend = distributed
+                ? new AiDotNet.DistributedTraining.InMemoryCommunicationBackend<double>(0, 1, Guid.NewGuid().ToString("N"))
+                : null;
+            try
+            {
+                using var coordinator = backend is null
+                    ? null
+                    : new AiDotNet.DistributedTraining.DistributedTapeCoordinator<double>(backend, DistributedStrategy.DDP);
+                model.DistributedCoordinator = coordinator;
+                model.Step(optimizer);
+                model.DistributedCoordinator = null;
+            }
+            finally
+            {
+                if (backend is { IsInitialized: true }) backend.Shutdown();
+            }
+
+            return (model.Layers[0].GetParameters().ToArray().Zip(layer, (after, before) => after - before).ToArray(),
+                model.Extra.Zip(extra, (after, before) => after - before).ToArray());
+        }
+
+        var local = Moves(distributed: false);
+        var reduced = Moves(distributed: true);
+        Assert.Contains(local.Extra, v => v != 0);
+        Assert.Equal(local.Layer, reduced.Layer, new ToleranceComparer(1e-12));
+        Assert.Equal(local.Extra, reduced.Extra, new ToleranceComparer(1e-12));
+    }
+
+    private sealed class ToleranceComparer : IEqualityComparer<double>
+    {
+        private readonly double _tolerance;
+        internal ToleranceComparer(double tolerance) => _tolerance = tolerance;
+        public bool Equals(double a, double b) => Math.Abs(a - b) <= _tolerance * Math.Max(1.0, Math.Abs(a));
+        public int GetHashCode(double value) => 0;
     }
 
     [Theory]
