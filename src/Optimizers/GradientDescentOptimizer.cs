@@ -60,11 +60,6 @@ public partial class GradientDescentOptimizer<T, TInput, TOutput> : GradientBase
     private GradientDescentOptimizerOptions<T, TInput, TOutput> _gdOptions => (GradientDescentOptimizerOptions<T, TInput, TOutput>)Options;
 
     /// <summary>
-    /// The regularization technique used to prevent overfitting.
-    /// </summary>
-    private readonly IRegularization<T, TInput, TOutput> _regularization;
-
-    /// <summary>
     /// Initializes a new instance of the GradientDescentOptimizer class.
     /// </summary>
     /// <remarks>
@@ -81,7 +76,6 @@ public partial class GradientDescentOptimizer<T, TInput, TOutput> : GradientBase
         IEngine? engine = null)
         : base(model, options ?? new GradientDescentOptimizerOptions<T, TInput, TOutput>())
     {
-        _regularization = _gdOptions.Regularization ?? CreateRegularization(_gdOptions);
     }
 
     /// <summary>
@@ -110,7 +104,6 @@ public partial class GradientDescentOptimizer<T, TInput, TOutput> : GradientBase
     private GradientDescentOptimizer(GradientDescentOptimizerOptions<T, TInput, TOutput>? options)
         : base(null, options ?? new())
     {
-        _regularization = _gdOptions.Regularization ?? CreateRegularization(_gdOptions);
     }
 
     // ApplyMomentum uses the configured coefficient throughout; it does not follow the adaptive one.
@@ -257,45 +250,6 @@ public partial class GradientDescentOptimizer<T, TInput, TOutput> : GradientBase
             }
         }
     }
-
-    /// <summary>
-    /// Calculates the loss for a given solution and input data.
-    /// </summary>
-    /// <remarks>
-    /// <para><b>For Beginners:</b> This method measures how well the current solution performs.
-    /// It's like checking your altitude to see how close you are to the bottom of the valley.
-    /// The method also includes a regularization term to prevent overfitting.
-    /// </para>
-    /// </remarks>
-    /// <param name="solution">The current solution to evaluate.</param>
-    /// <param name="X">The input features.</param>
-    /// <param name="y">The target values.</param>
-    /// <returns>The calculated loss value.</returns>
-    private T CalculateLoss(IFullModel<T, TInput, TOutput> solution, TInput X, TOutput y)
-    {
-        TOutput predictions = solution.Predict(X);
-        var parameters = InterfaceGuard.Parameterizable(solution).GetParameters();
-        T loss;
-
-        if (predictions is Tensor<T> tensorPredictions && y is Tensor<T> tensorY)
-        {
-            loss = LossFunction.CalculateLoss(tensorPredictions.ToVector(), tensorY.ToVector());
-        }
-        else if (predictions is Vector<T> vectorPredictions && y is Vector<T> vectorY)
-        {
-            loss = LossFunction.CalculateLoss(vectorPredictions, vectorY);
-        }
-        else
-        {
-            throw new ArgumentException("Unsupported prediction or target type");
-        }
-
-        Vector<T> regularizedCoefficients = _regularization.Regularize(parameters);
-        T regularizationTerm = regularizedCoefficients.Subtract(parameters).Transform(NumOps.Abs).Sum();
-
-        return NumOps.Add(loss, regularizationTerm);
-    }
-
 
     /// <summary>
     /// Retrieves the current options for the Gradient Descent optimizer.

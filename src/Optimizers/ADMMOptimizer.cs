@@ -472,7 +472,7 @@ public partial class ADMMOptimizer<T, TInput, TOutput> : GradientBasedOptimizerB
         if (options is ADMMOptimizerOptions<T, TInput, TOutput> admmOptions)
         {
             _options = admmOptions;
-            Regularization = admmOptions.Regularization;
+            AdoptRegularizationOf(admmOptions);
         }
         else
         {

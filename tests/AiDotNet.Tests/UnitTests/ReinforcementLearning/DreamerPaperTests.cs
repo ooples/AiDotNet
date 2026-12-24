@@ -500,7 +500,7 @@ public class DreamerPaperTests
                 InitialLearningRate = rate,
                 UseAdaptiveLearningRate = false,
                 EnableGradientClipping = false,
-                RegularizationOptions = new RegularizationOptions { Type = RegularizationType.None, Strength = 0.0 },
+                Regularization = new AiDotNet.Regularization.NoRegularization<double, Tensor<double>, Tensor<double>>(),
             });
 
     [Fact]

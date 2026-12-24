@@ -119,6 +119,9 @@ override AiDotNet.ComputerVision.Segmentation.Semantic.DiffSeg<T>.OnMutableConst
 *REMOVED*override AiDotNet.VisionLanguage.Proprietary.GrokVision<T>.ThrowIfCannotTrain() -> void
 *REMOVED*override AiDotNet.VisionLanguage.Proprietary.GrokVision<T>.TrainingOptimizer.get -> AiDotNet.Interfaces.IGradientBasedOptimizer<T, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>?
 *REMOVED*override AiDotNet.VisionLanguage.Proprietary.GrokVision<T>.TrainingUnavailableReason.get -> string?
+*REMOVED*AiDotNet.Models.Options.GradientDescentOptimizerOptions<T, TInput, TOutput>.RegularizationOptions.get -> AiDotNet.Models.RegularizationOptions!
+*REMOVED*AiDotNet.Models.Options.GradientDescentOptimizerOptions<T, TInput, TOutput>.RegularizationOptions.set -> void
+*REMOVED*AiDotNet.Optimizers.GradientBasedOptimizerBase<T, TInput, TOutput>.CreateRegularization(AiDotNet.Models.Options.GradientDescentOptimizerOptions<T, TInput, TOutput>! options) -> AiDotNet.Interfaces.IRegularization<T, TInput, TOutput>!
 *REMOVED*AiDotNet.Models.Options.ADMMOptimizerOptions<T, TInput, TOutput>.ElasticNetMixing.get -> double
 *REMOVED*AiDotNet.Models.Options.ADMMOptimizerOptions<T, TInput, TOutput>.ElasticNetMixing.set -> void
 *REMOVED*AiDotNet.Models.Options.ADMMOptimizerOptions<T, TInput, TOutput>.RegularizationStrength.get -> double

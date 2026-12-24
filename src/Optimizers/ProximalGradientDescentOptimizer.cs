@@ -91,10 +91,10 @@ public partial class ProximalGradientDescentOptimizer<T, TInput, TOutput> : Grad
 
         // A zero-strength L1 or L2 prox is the identity function, exactly like no regularizer at all:
         // sign(x)*max(|x| - 0, 0) == x and x*(1 - 0) == x.
-        bool identityProx = _regularization is NoRegularization<T, TInput, TOutput>
-            || ((_regularization is L1Regularization<T, TInput, TOutput>
-                    || _regularization is L2Regularization<T, TInput, TOutput>)
-                && _regularization.GetOptions().Strength == 0.0);
+        bool identityProx = ProximalOperator is NoRegularization<T, TInput, TOutput>
+            || ((ProximalOperator is L1Regularization<T, TInput, TOutput>
+                    || ProximalOperator is L2Regularization<T, TInput, TOutput>)
+                && ProximalOperator.GetOptions().Strength == 0.0);
 
         if (identityProx)
         {
@@ -105,13 +105,13 @@ public partial class ProximalGradientDescentOptimizer<T, TInput, TOutput> : Grad
             return true;
         }
 
-        if (_regularization is L1Regularization<T, TInput, TOutput>)
+        if (ProximalOperator is L1Regularization<T, TInput, TOutput>)
         {
             // The threshold conversion below only holds for the lr the kernel is configured with.
             if (schedule is not null) return false;
             if (!(lr > 0.0) || double.IsInfinity(lr)) return false;
 
-            double strength = _regularization.GetOptions().Strength;
+            double strength = ProximalOperator.GetOptions().Strength;
             float l1Lr = (float)lr;
             float l1Threshold = (float)(strength / lr);
             if (!IsRepresentableFusedRate(l1Lr) || !IsRepresentableFusedWeight(l1Threshold)) return false;
@@ -130,7 +130,7 @@ public partial class ProximalGradientDescentOptimizer<T, TInput, TOutput> : Grad
             return true;
         }
 
-        if (_regularization is L2Regularization<T, TInput, TOutput>)
+        if (ProximalOperator is L2Regularization<T, TInput, TOutput>)
         {
             // The eager step is w' = s * (w - lr * g) with s = 1 - strength (L2Regularization's shrink). The fused SGD
             // kernel applies L2 weight decay as w' = w * (1 - lr' * wd) - lr' * g, which is the same update exactly when
@@ -138,7 +138,7 @@ public partial class ProximalGradientDescentOptimizer<T, TInput, TOutput> : Grad
             // maps, and s = 0 (the prox zeroes every weight) has no finite weight decay.
             if (schedule is not null) return false;
             if (!(lr > 0.0) || double.IsInfinity(lr)) return false;
-            double shrink = 1.0 - _regularization.GetOptions().Strength;
+            double shrink = 1.0 - ProximalOperator.GetOptions().Strength;
             if (!(shrink > 0.0) || shrink > 1.0) return false;
             // Checked AFTER narrowing to float, which is what the kernel receives: a tiny lr underflows to 0 and
             // (1 - s) / (s * lr) overflows to infinity, and either would make the fused step differ from the eager one.
@@ -204,65 +204,46 @@ public partial class ProximalGradientDescentOptimizer<T, TInput, TOutput> : Grad
     /// </remarks>
     private int _iteration;
 
+    // The penalty at the options' own strength, and the penalty it was built from.
+    private IRegularization<T, TInput, TOutput>? _rescaledPenalty;
+    private IRegularization<T, TInput, TOutput>? _rescaledFrom;
+
     /// <summary>
-    /// The regularization strategy applied to the optimization process.
+    /// The penalty this optimizer's step applies: the optimizer's own <c>Regularization</c>, at the options'
+    /// <c>RegularizationStrength</c> when that is set.
     /// </summary>
     /// <remarks>
     /// <para>
-    /// This field stores the regularization component that is applied after each gradient step.
-    /// Regularization helps prevent overfitting by penalizing certain properties of the solution,
-    /// such as large coefficient values or complexity. Different regularization strategies can
-    /// enforce different properties in the optimized solution.
+    /// Both are read on every access. The builder replaces the penalty after construction, and restoring a saved
+    /// optimizer writes the strength onto the existing options, so a copy made at construction would go stale.
     /// </para>
-    /// <para><b>For Beginners:</b> This is like a set of rules that keeps the solution well-behaved.
-    /// 
-    /// The regularization:
-    /// - Acts as a constraint on what kinds of solutions are acceptable
-    /// - Prevents solutions that are too complex or extreme
-    /// - For example, it might penalize solutions with very large numbers
-    /// - Helps the model generalize better to new data rather than just memorizing the training data
-    /// 
-    /// Think of it as adding a preference for simpler, more stable solutions that are less likely to overfit.
+    /// <para>
+    /// The strength applies to an L1 or L2 penalty. Any other penalty is used as configured, because its strength may
+    /// not be its only parameter (the elastic net's ratio, for instance).
+    /// </para>
+    /// <para><b>For Beginners:</b> This is the rule that keeps the solution simple: after every step it pulls the
+    /// model's numbers toward zero.
     /// </para>
     /// </remarks>
-    // Initialized at declaration so the backing field is definitely assigned: the constructor
-    // assigns through the property below, which the compiler cannot see through. The identity
-    // operator is the correct stand-in -- it is what BuildProximalOperator returns for options
-    // carrying no regularization -- and the constructor overwrites it either way.
-    private IRegularization<T, TInput, TOutput> _regularizationOperator
-        = new NoRegularization<T, TInput, TOutput>();
-
-    /// <summary>Strength the cached proximal operator was built from, for staleness detection.</summary>
-    private double? _regularizationBuiltForStrength;
-
-    /// <summary>
-    /// The proximal operator, rebuilt whenever the options it derives from have moved underneath it.
-    /// </summary>
-    /// <remarks>
-    /// A property rather than a plain field because RESTORE MUTATES THE OPTIONS IN PLACE. The state
-    /// registry carries RegularizationStrength as a scalar and writes it straight onto the existing
-    /// options object; it never reassigns the options or routes through UpdateOptions, so a field
-    /// cached at construction would survive a restore describing a different strength and the
-    /// optimizer would resume training with the algorithm it was built with rather than the one that
-    /// was saved. The hand-written Deserialize this replaces rebuilt the operator explicitly; deriving
-    /// it here keeps that guarantee no matter which restore path runs.
-    /// </remarks>
-    private IRegularization<T, TInput, TOutput> _regularization
+    private IRegularization<T, TInput, TOutput> ProximalOperator
     {
         get
         {
-            if (_options is not null
-                && !Nullable.Equals(_regularizationBuiltForStrength, _options.RegularizationStrength))
+            if (_options.RegularizationStrength is not { } strength) return Regularization;
+            if (_rescaledPenalty is not null && ReferenceEquals(_rescaledFrom, Regularization)
+                && _rescaledPenalty.GetOptions().Strength.Equals(strength))
             {
-                _regularizationOperator = BuildProximalOperator(_options);
-                _regularizationBuiltForStrength = _options.RegularizationStrength;
+                return _rescaledPenalty;
             }
-            return _regularizationOperator;
-        }
-        set
-        {
-            _regularizationOperator = value;
-            _regularizationBuiltForStrength = _options?.RegularizationStrength;
+
+            var rescaled = CloneWithStrength(Regularization.GetOptions(), strength);
+            _rescaledFrom = Regularization;
+            return _rescaledPenalty = Regularization switch
+            {
+                L1Regularization<T, TInput, TOutput> => new L1Regularization<T, TInput, TOutput>(rescaled),
+                L2Regularization<T, TInput, TOutput> => new L2Regularization<T, TInput, TOutput>(rescaled),
+                _ => Regularization,
+            };
         }
     }
 
@@ -295,8 +276,7 @@ public partial class ProximalGradientDescentOptimizer<T, TInput, TOutput> : Grad
         IEngine? engine = null)
         : base(model, options ?? new())
     {
-        _options = options ?? new ProximalGradientDescentOptimizerOptions<T, TInput, TOutput>();
-        _regularization = BuildProximalOperator(_options);
+        _options = (ProximalGradientDescentOptimizerOptions<T, TInput, TOutput>)GradientOptions;
 
         InitializeAdaptiveParameters();
     }
@@ -327,54 +307,9 @@ public partial class ProximalGradientDescentOptimizer<T, TInput, TOutput> : Grad
     private ProximalGradientDescentOptimizer(ProximalGradientDescentOptimizerOptions<T, TInput, TOutput>? options)
         : base(null, options ?? new())
     {
-        _options = options ?? new ProximalGradientDescentOptimizerOptions<T, TInput, TOutput>();
-        _regularization = BuildProximalOperator(_options);
+        _options = (ProximalGradientDescentOptimizerOptions<T, TInput, TOutput>)GradientOptions;
 
         InitializeAdaptiveParameters();
-    }
-
-    /// <summary>
-    /// Resolves the proximal operator from the options, applying <c>RegularizationStrength</c> when the
-    /// caller set one.
-    /// </summary>
-    /// <param name="options">The optimizer's options.</param>
-    /// <returns>The regularizer whose <c>Regularize</c> is this optimizer's proximal operator.</returns>
-    /// <remarks>
-    /// <para>
-    /// <c>RegularizationStrength</c> used to be read by nothing at all. A caller who set it — or who tuned
-    /// the facade's <c>regularization</c> hyperparameter, which maps onto exactly this property — got the
-    /// default L2 operator at strength 0.01 regardless, which is the failure mode where the knob turns and
-    /// the model does not change.
-    /// </para>
-    /// <para>
-    /// It is nullable so that the two ways of expressing a strength cannot contradict each other: the
-    /// regularizer carries its own, and this overrides it only when explicitly set. A non-null value
-    /// rebuilds the L1 or L2 operator at that strength; any other regularizer is used as configured,
-    /// because its strength may not be its only parameter (ElasticNet's L1/L2 ratio, for instance) and
-    /// silently reconstructing it would drop the rest.
-    /// </para>
-    /// </remarks>
-    private static IRegularization<T, TInput, TOutput> BuildProximalOperator(
-        ProximalGradientDescentOptimizerOptions<T, TInput, TOutput> options)
-    {
-        var configured = options.Regularization ?? new NoRegularization<T, TInput, TOutput>();
-        double? strength = options.RegularizationStrength;
-        if (strength is null)
-        {
-            return configured;
-        }
-
-        // Copy the configured options and override only Strength. Constructing a fresh
-        // RegularizationOptions would reset Type to None and L1Ratio to its default, so anything reading
-        // GetOptions() for metadata would see a regularizer that describes itself wrongly — harmless while
-        // only Strength is read, and a trap the moment something else is.
-        var rescaled = CloneWithStrength(configured.GetOptions(), strength.Value);
-        return configured switch
-        {
-            L1Regularization<T, TInput, TOutput> => new L1Regularization<T, TInput, TOutput>(rescaled),
-            L2Regularization<T, TInput, TOutput> => new L2Regularization<T, TInput, TOutput>(rescaled),
-            _ => configured,
-        };
     }
 
     /// <summary>
@@ -616,9 +551,7 @@ public partial class ProximalGradientDescentOptimizer<T, TInput, TOutput> : Grad
         if (options is ProximalGradientDescentOptimizerOptions<T, TInput, TOutput> pgdOptions)
         {
             _options = pgdOptions;
-            // The proximal operator is derived from the options, so it has to be re-derived with them —
-            // otherwise a reconfigured optimizer keeps running the regularizer it was constructed with.
-            _regularization = BuildProximalOperator(_options);
+            AdoptRegularizationOf(_options);
         }
         else
         {
@@ -678,7 +611,7 @@ public partial class ProximalGradientDescentOptimizer<T, TInput, TOutput> : Grad
     protected override string GenerateGradientCacheKey(IFullModel<T, TInput, TOutput> model, TInput X, TOutput y)
     {
         var baseKey = base.GenerateGradientCacheKey(model, X, y);
-        return $"{baseKey}_PGD_{_options.InitialLearningRate}_{_regularization.GetType().Name}_{_options.Tolerance}_{_iteration}";
+        return $"{baseKey}_PGD_{_options.InitialLearningRate}_{ProximalOperator.GetType().Name}_{_options.Tolerance}_{_iteration}";
     }
 
     /// <inheritdoc />
@@ -691,8 +624,8 @@ public partial class ProximalGradientDescentOptimizer<T, TInput, TOutput> : Grad
         // exactly. Other regularizers (or non-GPU-resident tensors) fall back to CPU.
         bool gpuL1 = typeof(T) == typeof(float)
             && AiDotNet.Tensors.Engines.AiDotNetEngine.Current is AiDotNet.Tensors.Engines.DirectGpuTensorEngine
-            && _regularization is AiDotNet.Regularization.L1Regularization<T, TInput, TOutput>;
-        float l1Strength = gpuL1 ? (float)_regularization.GetOptions().Strength : 0f;
+            && ProximalOperator is AiDotNet.Regularization.L1Regularization<T, TInput, TOutput>;
+        float l1Strength = gpuL1 ? (float)ProximalOperator.GetOptions().Strength : 0f;
 
         double learningRateValue = NumOps.ToDouble(CurrentLearningRate);
         // One whole-parameter-list GPU step for every eligible parameter; the loop below skips the ones it
@@ -709,14 +642,14 @@ public partial class ProximalGradientDescentOptimizer<T, TInput, TOutput> : Grad
             // indices. Only used when the regularizer is L1 (otherwise the proximal
             // operator may need to inspect every element).
             bool useSparseL1 = !gpuL1
-                && _regularization is AiDotNet.Regularization.L1Regularization<T, TInput, TOutput>
+                && ProximalOperator is AiDotNet.Regularization.L1Regularization<T, TInput, TOutput>
                 && SparseEmbeddingOptimizerHelpers.HasUnprocessedSparseEmbeddingGrad(context, param);
             if (useSparseL1)
             {
                 if (SparseEmbeddingOptimizerHelpers.TryApplyProximalL1Sparse(
                         param,
                         learningRateValue,
-                        _regularization.GetOptions().Strength))
+                        ProximalOperator.GetOptions().Strength))
                 {
                     continue;
                 }
@@ -736,7 +669,7 @@ public partial class ProximalGradientDescentOptimizer<T, TInput, TOutput> : Grad
 
             // Apply proximal operator (regularization) via Vector<T> interface
             var paramVec = param.ToVector();
-            var regularized = _regularization.Regularize(paramVec);
+            var regularized = ProximalOperator.Regularize(paramVec);
             if (regularized.Length == param.Length)
             {
                 Engine.TensorCopy(Engine.Reshape(regularized.AsTensor(), param._shape), param);

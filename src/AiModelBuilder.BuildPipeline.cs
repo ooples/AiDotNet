@@ -2781,7 +2781,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         IOptimizer<T, TInput, TOutput> configured, IFullModel<T, TInput, TOutput> model, Dictionary<string, object> values)
     {
         var draft = CreateFoldOptimizer(model, configured);
-        ApplyTrialHyperparameters(draft.GetOptions(), values);
+        ApplyTrialHyperparameters(draft, values);
         var searched = ReferenceEquals(draft, configured) ? configured : CreateFoldOptimizer(model, draft);
         searched.Reset();
         searched.SetModel(model);
@@ -2842,7 +2842,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
 
         copy.CallerChoseModelLoss = _configuredLossFunction is not null;
         if (_cacheConfig is not null) copy.ApplyCacheConfiguration(_cacheConfig);
-        if (_regularization is not null) copy.SetRegularization(_regularization);
+        // From the optimizer, not from the builder: a search can have replaced the configured penalty with a tuned one.
+        if (trained.RegularizationExplicitlyConfigured) copy.SetRegularization(trained.ActiveRegularization);
         if (_mixedPrecisionConfig is not null && trained.IsMixedPrecisionEnabled)
         {
             copy.EnableMixedPrecision(ResolveMixedPrecisionConfig(_mixedPrecisionConfig));
@@ -6871,6 +6872,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
 
         if (_hyperparameterOptimizer is not null && _hyperparameterSearchSpace is not null)
         {
+            RequireTunableSettings(finalOptimizer, model, _hyperparameterSearchSpace);
             var numOps = MathHelper.GetNumericOperations<T>();
 
             try
@@ -7003,7 +7005,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 // the build reads its options.
                 if (bestHyperparameters is not null)
                 {
-                    ApplyTrialHyperparameters(finalOptimizer.GetOptions(), bestHyperparameters);
+                    ApplyTrialHyperparameters(finalOptimizer, bestHyperparameters);
                     finalOptimizer = CreateSearchedOptimizer(finalOptimizer, model, bestHyperparameters);
                     // Direct steps, batch sizing and checkpoints must all see the same live optimizer.
                     // Leave the adopted optimizer's restore callback in place for ReleaseModelOptimizer.

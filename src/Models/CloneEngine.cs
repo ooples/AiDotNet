@@ -307,6 +307,7 @@ public static partial class CloneEngine
         // other parameter take its declared default.
         var constructors = type.GetConstructors(BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic)
             .OrderByDescending(c => c.GetParameters().Length);
+        Exception? rejection = null;
         foreach (var constructor in constructors)
         {
             var parameters = constructor.GetParameters();
@@ -329,14 +330,15 @@ public static partial class CloneEngine
             {
                 return constructor.Invoke(arguments);
             }
-            catch (TargetInvocationException)
+            catch (TargetInvocationException ex)
             {
                 // A constructor that rejects these arguments: try the next shape.
+                rejection ??= ex.InnerException;
             }
         }
         throw new InvalidOperationException(
             $"Cannot give the copy its own {type.Name}: no constructor accepts the model with its options or defaults. " +
-            "Sharing the source's optimizer would train the copy with the original's state.");
+            "Sharing the source's optimizer would train the copy with the original's state.", rejection);
     }
 
     /// <summary>

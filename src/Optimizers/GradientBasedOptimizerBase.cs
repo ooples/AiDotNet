@@ -448,6 +448,19 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
         Guard.NotNull(regularization);
         Regularization = regularization;
         RegularizationExplicitlyConfigured = true;
+        _regularizationReplaced = true;
+    }
+
+    private bool _regularizationReplaced;
+
+    /// <summary>
+    /// Takes the penalty of options that replace the current ones, unless <see cref="SetRegularization"/> chose another.
+    /// </summary>
+    private protected void AdoptRegularizationOf(GradientBasedOptimizerOptions<T, TInput, TOutput> options)
+    {
+        if (_regularizationReplaced) return;
+        Regularization = options.Regularization;
+        RegularizationExplicitlyConfigured = options.RegularizationExplicitlySet;
     }
 
     /// <summary>
@@ -2090,21 +2103,6 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
     }
 
     /// <summary>
-    /// Creates a regularization technique based on the provided options.
-    /// </summary>
-    /// <remarks>
-    /// <para><b>For Beginners:</b> This method sets up a way to prevent the model from becoming too complex.
-    /// It's like adding rules to your hiking strategy to avoid taking unnecessarily complicated paths.
-    /// </para>
-    /// </remarks>
-    /// <param name="options">The options specifying the regularization technique to use.</param>
-    /// <returns>An instance of the specified regularization technique.</returns>
-    protected IRegularization<T, TInput, TOutput> CreateRegularization(GradientDescentOptimizerOptions<T, TInput, TOutput> options)
-    {
-        return RegularizationFactory.CreateRegularization<T, TInput, TOutput>(options.RegularizationOptions);
-    }
-
-    /// <summary>
     /// Calculates the gradient for the given model and input data.
     /// </summary>
     /// <remarks>
@@ -2352,10 +2350,12 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
     /// <summary>Whether this optimizer's gradient of <paramref name="solution"/> includes the regularizer's.</summary>
     /// <remarks>
     /// A neural network trains with only the regularization its caller chose, on every path: its own step, the fused
-    /// step and the streaming loop never apply the options' implicit L2 default, so this path does not either.
+    /// step and the streaming loop never apply the options' implicit L2 default, so this path does not either. An
+    /// optimizer that applies its penalty in its own step gets the gradient without it, or it would count twice.
     /// </remarks>
     private bool AppliesRegularizationTo(IFullModel<T, TInput, TOutput> solution) =>
-        RegularizationExplicitlyConfigured || solution is not NeuralNetworks.NeuralNetworkBase<T>;
+        !AppliesRegularizationInStep
+        && (RegularizationExplicitlyConfigured || solution is not NeuralNetworks.NeuralNetworkBase<T>);
 
     /// <summary>Adds the regularizer's gradient at <paramref name="parameters"/> to <paramref name="gradient"/>.</summary>
     private Vector<T> AddRegularizationGradient(Vector<T> gradient, Vector<T> parameters)

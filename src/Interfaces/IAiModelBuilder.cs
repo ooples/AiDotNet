@@ -2306,7 +2306,13 @@ public interface IAiModelBuilder<T, TInput, TOutput>
     /// <remarks>
     /// <para>
     /// <b>For Beginners:</b> Hyperparameter optimization automatically finds the best settings
-    /// for your model (like learning rate, number of layers, etc.) instead of you having to guess.
+    /// for training (like the learning rate or the batch size) instead of you having to guess.
+    /// </para>
+    /// <para>
+    /// The search tunes the settings of the configured optimizer. Each name is the name of an option of that optimizer,
+    /// in any spelling (<c>learning_rate</c>, <c>batch_size</c>). <c>weight_decay</c> sets the optimizer's own weight
+    /// decay, or the strength of its L2 penalty when it has none; <c>regularization</c> sets the strength of its penalty.
+    /// A name or a value that the optimizer cannot take is an error before the first trial.
     /// </para>
     /// <para>
     /// Key features include:
@@ -2320,7 +2326,7 @@ public interface IAiModelBuilder<T, TInput, TOutput>
     /// <code>
     /// var searchSpace = new HyperparameterSearchSpace();
     /// searchSpace.AddContinuous("learning_rate", 0.0001, 0.1, logScale: true);
-    /// searchSpace.AddInteger("hidden_units", 32, 256);
+    /// searchSpace.AddInteger("batch_size", 16, 128);
     ///
     /// var optimizer = new RandomSearchOptimizer&lt;double, Matrix&lt;double&gt;, Vector&lt;double&gt;&gt;(maximize: false);
     /// var result = builder

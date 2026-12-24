@@ -342,7 +342,7 @@ var result = await new AiModelBuilder<double, double[], double>()
         new BayesianOptimizer<double>(),
         searchSpace: new HyperparameterSearchSpace()
             .AddContinuous("learning_rate", 0.01, 0.3)
-            .AddInteger("max_depth", 3, 10),
+            .AddInteger("max_iterations", 50, 500),
         trials: 50)
     .BuildAsync(features, targets);
 ```
