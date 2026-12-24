@@ -167,8 +167,8 @@ public async Task ConfigureYourMethod_DefaultConfig_ProducesNonDegenerateOutput(
 For perf claims (FlashAttention, Quantization, JIT), add a speedup assertion:
 
 ```csharp
-double baselineTime = TimeAction(() => baselineResult.Predict(probe));
-double featTime = TimeAction(() => featureResult.Predict(probe));
+var (baselineTime, featTime) = TimeInTurns(
+    () => baselineResult.Predict(probe), () => featureResult.Predict(probe));
 double speedup = baselineTime / featTime;
 AssertSpeedupBetween(speedup, lowerBound: 0.8, upperBound: 10.0, "ConfigureYourMethod");
 ```
