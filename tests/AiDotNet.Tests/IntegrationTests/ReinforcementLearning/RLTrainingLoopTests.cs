@@ -7,11 +7,14 @@ using AiDotNet.Configuration;
 using AiDotNet.Interfaces;
 using AiDotNet.Models.Options;
 using AiDotNet.Models.Results;
+using AiDotNet.ReinforcementLearning.Agents;
 using AiDotNet.ReinforcementLearning.Agents.DQN;
+using AiDotNet.ReinforcementLearning.Agents.SAC;
 using AiDotNet.ReinforcementLearning.Environments;
 using AiDotNet.ReinforcementLearning.Policies.Exploration;
 using AiDotNet.ReinforcementLearning.Training;
 using AiDotNet.Tensors.LinearAlgebra;
+using AiDotNet.Tests.UnitTests.Serialization;
 using Xunit;
 
 namespace AiDotNet.Tests.IntegrationTests.ReinforcementLearning;
@@ -238,6 +241,111 @@ public class RLTrainingLoopTests
             Assert.Equal(trained.Predict(raw).ToArray(), loaded.Predict(raw).ToArray());
         }
     }
+
+#if NET10_0_OR_GREATER
+    public enum SavedAgent { Dqn, Sac }
+
+    // Sizes and settings other than the defaults: loading creates the agent before it reads its state.
+    private static IFullModel<double, Vector<double>, Vector<double>> NewSavedAgent(SavedAgent kind) => kind == SavedAgent.Dqn
+        ? new DQNAgent<double>(new DQNOptions<double>
+        {
+            StateSize = 3, ActionSize = 5, HiddenLayers = new List<int> { 8, 6 }, LearningRate = 0.02, DiscountFactor = 0.9,
+            BatchSize = 4, ReplayBufferSize = 16, WarmupSteps = 4, TrainFrequency = 1, TargetUpdateFrequency = 5, Seed = 7,
+        })
+        : new SACAgent<double>(new SACOptions<double>
+        {
+            StateSize = 3, ActionSize = 2, PolicyHiddenLayers = new List<int> { 8, 6 }, QHiddenLayers = new List<int> { 7 },
+            DiscountFactor = 0.9, BatchSize = 4, ReplayBufferSize = 16, WarmupSteps = 4, Seed = 7,
+        });
+
+    private static RLTrainingOptions<double> SavedAgentTraining(SavedAgent kind, bool scaled) => new()
+    {
+        Environment = new ThreeValueEnvironment(kind == SavedAgent.Dqn ? 5 : 2, kind == SavedAgent.Sac), Episodes = 6, LogFrequency = 0,
+        NormalizeObservations = scaled, RewardScale = scaled ? 0.1 : 1.0,
+    };
+
+    /// <summary>
+    /// A trained agent gives the same actions for raw observations after loading in a new process, whichever way it was saved
+    /// and is opened, and training that goes on from the file ends like training that goes on without it.
+    /// </summary>
+    [Theory(Timeout = 600000)]
+    [InlineData(SavedAgent.Dqn, true)]
+    [InlineData(SavedAgent.Dqn, false)]
+    [InlineData(SavedAgent.Sac, true)]
+    [InlineData(SavedAgent.Sac, false)]
+    public async Task SavedAgent_ActsTheSameInANewProcess_AndTrainsOn(SavedAgent kind, bool savedByBuilder)
+    {
+        var agent = NewSavedAgent(kind);
+        var trained = await Build(agent, SavedAgentTraining(kind, scaled: true));
+        var random = new Random(3);
+        var rows = Enumerable.Range(0, 20)
+            .Select(_ => new[] { 500.0 + 40.0 * random.NextDouble(), random.NextDouble() - 0.5, 0.01 * random.NextDouble() }).ToArray();
+        double[] Actions(IFullModel<double, Vector<double>, Vector<double>> model)
+            => rows.SelectMany(row => model.Predict(new Vector<double>(row)).ToArray()).ToArray();
+        double[] Weights(IFullModel<double, Vector<double>, Vector<double>> model)
+            => ((DeepReinforcementLearningAgentBase<double>)model).GetParameters().ToArray();
+        var expected = Actions(trained);
+        // A discrete agent answers with the chosen action, which can be the right one without the scaling, too.
+        if (kind == SavedAgent.Sac) Assert.NotEqual(expected, Actions(agent));
+
+        string path = Path.Combine(Path.GetTempPath(), $"aidnrl-{Guid.NewGuid():N}.model");
+        try
+        {
+            if (savedByBuilder) new AiModelBuilder<double, Vector<double>, Vector<double>>().SaveModel(trained, path);
+            else trained.SaveModel(path);
+
+            foreach (bool throughBuilder in new[] { true, false })
+                Assert.Equal(expected, await SavedModelProcess.PredictAsync(path, throughBuilder, SavedModelProcess.InputKind.Vector, rows));
+            using (var served = AiDotNet.Serving.Models.ServableModelWrapper<double>.LoadServable(path, "agent"))
+                Assert.Equal(expected, rows.SelectMany(row => served.Predict(new Vector<double>(row)).ToArray()));
+
+            var loaded = new AiModelBuilder<double, Vector<double>, Vector<double>>().LoadModel(path);
+            var continuedAgent = loaded.Model ?? throw new InvalidOperationException("The file held no agent.");
+            var whole = await Build(agent, SavedAgentTraining(kind, scaled: false));
+            var continued = await Build(continuedAgent, SavedAgentTraining(kind, scaled: false));
+            Assert.Equal(Actions(whole), Actions(continued));
+            Assert.Equal(Weights(agent), Weights(continuedAgent));
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
+
+    /// <summary>Three observed values of very different size, moving at random.</summary>
+    private sealed class ThreeValueEnvironment(int actions, bool continuous) : IEnvironment<double>
+    {
+        private readonly Random _random = new(11);
+        private int _step;
+
+        public int ObservationSpaceDimension => 3;
+        public int ActionSpaceSize => actions;
+        public bool IsContinuousActionSpace => continuous;
+
+        public Vector<double> Reset()
+        {
+            _step = 0;
+            return Observation();
+        }
+
+        public (Vector<double> NextState, double Reward, bool Done, Dictionary<string, object> Info) Step(Vector<double> action)
+        {
+            _step++;
+            return (Observation(), 10.0 * action[0] - _step, _step >= 6, new Dictionary<string, object>());
+        }
+
+        public void Seed(int seed)
+        {
+        }
+
+        public void Close()
+        {
+        }
+
+        private Vector<double> Observation()
+            => new(new[] { 500.0 + 40.0 * _random.NextDouble(), _random.NextDouble() - 0.5, 0.01 * _random.NextDouble() });
+    }
+#endif
 
     /// <summary>Pays less in every episode, whatever the agent does.</summary>
     private sealed class DecliningEnvironment : IEnvironment<double>
