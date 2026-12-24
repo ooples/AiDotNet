@@ -195,6 +195,7 @@ public partial class MiniCPMV<T> : VisionLanguageModelBase<T>, IInstructionTuned
                 )
             );
         }
+        CaptureEncoderBoundary();
     }
 
     /// <inheritdoc />

@@ -194,6 +194,7 @@ public partial class Aria<T> : VisionLanguageModelBase<T>, IInstructionTunedVLM<
                 )
             );
         }
+        CaptureEncoderBoundary();
     }
 
     /// <inheritdoc />
