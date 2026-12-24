@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Net.Http;
 using System.Reflection;
 using System.Text.Json;
 using System.Threading.Tasks;
@@ -10,6 +11,7 @@ using AiDotNet.ComputerVision.Detection;
 using AiDotNet.ComputerVision.Detection.ObjectDetection;
 using AiDotNet.ComputerVision.Detection.ObjectDetection.DETR;
 using AiDotNet.ComputerVision.Detection.ObjectDetection.YOLO;
+using AiDotNet.ComputerVision.Weights;
 using AiDotNet.ModelLoading;
 using AiDotNet.Models.Options;
 using AiDotNet.Tensors.Engines.Autodiff;
@@ -271,6 +273,69 @@ public class DetrReferenceTests
 
         PublishedDetectionCheckpoints.AssertDetections(expected.GetProperty("detections"), detections, "DETR");
         Assert.All(detections, d => Assert.Equal(model.ClassNames[d.ClassId], d.ClassName));
+    }
+
+    /// <summary>
+    /// The layout files have the names and shapes of every tensor in the authors' two releases, in the same old PyTorch format.
+    /// Tensor i holds the value i + 1 throughout, so each value must arrive in the model as often as its tensor has elements.
+    /// </summary>
+    [Theory]
+    [InlineData(ModelSize.Medium, "detr-r50-e632da11.pth", "detr_r50_layout.pth")]
+    [InlineData(ModelSize.Large, "detr-r101-2c7b67e5.pth", "detr_r101_layout.pth")]
+    public async Task PublishedLayout_FillsTheModel(ModelSize size, string release, string layout)
+    {
+        Assert.Equal(Release + release, PretrainedRegistry.GetUrl(PretrainedRegistry.GetDetectionModelKey(DetectionArchitecture.DETR, size)));
+        string file = PublishedDetectionCheckpoints.DataFile(layout);
+        using var model = new DETR<float>(new ObjectDetectionOptions<float> { Size = size, NumClasses = 91, WeightsUrl = file });
+        await model.LoadPretrainedWeightsAsync();
+
+        var counts = new Dictionary<float, int>();
+        foreach (float value in model.GetParameters().ToArray())
+            counts[value] = counts.TryGetValue(value, out int count) ? count + 1 : 1;
+        var stored = new WeightLoader().LoadWeights(file);
+        Assert.NotEmpty(stored);
+        // The running statistics of the batch norms are buffers, not parameters.
+        foreach (var tensor in stored.Where(entry => !entry.Key.Contains(".running_")))
+            Assert.True(counts.TryGetValue(tensor.Value[0], out int count) && count == tensor.Value.Length, $"{tensor.Key} did not arrive whole.");
+    }
+
+    [Fact]
+    public async Task PublishedLayout_InAnotherModel_NamesWhatDiffers()
+    {
+        string file = PublishedDetectionCheckpoints.DataFile("detr_r50_layout.pth");
+        using var coco80 = new DETR<float>(new ObjectDetectionOptions<float> { WeightsUrl = file });
+        Assert.Contains("NumClasses = 91", (await Assert.ThrowsAsync<InvalidDataException>(() => coco80.LoadPretrainedWeightsAsync())).Message);
+
+        using var fewer = new DETR<float>(new ObjectDetectionOptions<float> { NumClasses = 91, WeightsUrl = file, Detr = new DetrOptions { Queries = 50 } });
+        Assert.Contains("'query_embed.weight' is [100, 256]", (await Assert.ThrowsAsync<InvalidDataException>(() => fewer.LoadPretrainedWeightsAsync())).Message);
+    }
+
+    [Fact]
+    public async Task Download_ThatFailsOrDiffers_SaysSo()
+    {
+        // Nothing listens on port 1 of this computer.
+        const string unreachable = "http://127.0.0.1:1/detr-r50-e632da11.pth";
+        using var model = new DETR<double>(new ObjectDetectionOptions<double> { NumClasses = 91, WeightsUrl = unreachable + "?token=secret" });
+        string message = (await Assert.ThrowsAsync<HttpRequestException>(() => model.LoadPretrainedWeightsAsync())).Message;
+        Assert.Contains($"Could not download the weights from {unreachable}:", message);
+        Assert.DoesNotContain("secret", message);
+
+        string path = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N") + ".pth");
+        try
+        {
+            File.WriteAllText(path, "abc");
+            // SHA-256("abc") starts with ba7816bf. A name without such an ending promises nothing.
+            DetectorCheckpoint.VerifyDownload(Release + "detr-ba7816bf.pth", path);
+            DetectorCheckpoint.VerifyDownload(Release + "detr.pth", path);
+            Assert.True(File.Exists(path));
+            message = Assert.Throws<InvalidDataException>(() => DetectorCheckpoint.VerifyDownload(Release + "detr-r50-e632da11.pth", path)).Message;
+            Assert.Contains("starts with ba7816bf, not e632da11", message);
+            Assert.False(File.Exists(path));
+        }
+        finally
+        {
+            File.Delete(path);
+        }
     }
 
     [Fact]
