@@ -12,6 +12,8 @@ using AiDotNet.Models.Inputs;
 using AiDotNet.Models.Options;
 using AiDotNet.NeuralNetworks;
 using AiDotNet.NeuralNetworks.Layers;
+using AiDotNet.Onnx;
+using AiDotNet.Tensors.Engines.Autodiff;
 using AiDotNet.Tensors.LinearAlgebra;
 using AiDotNet.Tests.ModelFamilyTests.Base;
 using Xunit;
@@ -136,6 +138,99 @@ public class DeepFactorReferenceTests
         Assert.Throws<ArgumentException>(() => new DeepFactor<double>(Architecture(Steps, Horizon), options));
     }
 
+    [Theory]
+    [InlineData(false, 8)]
+    [InlineData(false, 10)]
+    [InlineData(true, 8)]
+    [InlineData(true, 10)]
+    public void OnnxForecastUsesTheGraphsWindowAndJoinsOnTheStepAxis(bool trailingChannel, int steps)
+    {
+        // This graph predicts the first feature of the first four steps. Sliding the window
+        // exposes the next four, then the predictions wrap around to the first four again.
+        var graph = new OnnxGraphBuilder(new OnnxExportOptions { OpsetVersion = 17 });
+        graph.AddFloatInput("window", new[] { 2, 8, 3 });
+        string starts = graph.AddInt64Initializer("starts", new long[] { 0, 0, 0 }, new[] { 3 });
+        string ends = graph.AddInt64Initializer("ends", new long[] { 2, 4, 1 }, new[] { 3 });
+        graph.AddOp("Slice", new[] { "window", starts, ends }, new[] { "chunk" });
+        if (trailingChannel)
+            graph.AddFloatOutput("chunk", new[] { 2, 4, 1 });
+        else
+        {
+            string axes = graph.AddInt64Initializer("axes", new long[] { 2 }, new[] { 1 });
+            graph.AddOp("Squeeze", new[] { "chunk", axes }, new[] { "forecast" });
+            graph.AddFloatOutput("forecast", new[] { 2, 4 });
+        }
+
+        string path = Path.Combine(Path.GetTempPath(), $"deepfactor-{Guid.NewGuid():N}.onnx");
+        try
+        {
+            using (var stream = File.Create(path)) graph.WriteTo(stream);
+            var options = new DeepFactorOptions<double> { LookbackWindow = 8, NumFeatures = 3, ForecastHorizon = 4 };
+            var window = new Tensor<double>(new[] { 2, 8, 3 }, new Vector<double>(
+                Enumerable.Range(0, 48).Select(i => (double)i).ToArray()));
+            // A placeholder can open the ONNX graph. FinancialModelBase still checks sizes on first use.
+            using (var placeholder = new DeepFactor<double>(Architecture(1, 4), path, options))
+                Assert.Throws<ArgumentException>(() => placeholder.Forecast(window));
+
+            using var model = new DeepFactor<double>(Architecture(3, 4), path, options);
+            var forecast = model.AutoregressiveForecast(window, steps);
+            Assert.Equal(trailingChannel ? new[] { 2, steps, 1 } : new[] { 2, steps }, forecast.Shape.ToArray());
+            var expected = Enumerable.Range(0, 2).SelectMany(b =>
+                Enumerable.Range(0, steps).Select(i => (double)(b * 24 + i % 8 * 3)));
+            Assert.Equal(expected.ToArray(), forecast.ToArray());
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
+
+    [Theory]
+    [InlineData(0.0)]
+    [InlineData(-40.0)]
+    [InlineData(-1000.0)]
+    public void ZeroMinimumNoiseScaleKeepsFiniteLikelihoodGradientsAndDistinctQuantiles(double bias)
+    {
+        Check<float>();
+        Check<double>();
+
+        void Check<T>()
+        {
+            var options = new DeepFactorOptions<T>
+            {
+                LookbackWindow = 4, ForecastHorizon = 2, NumFactors = 2, FactorHiddenDimension = 4,
+                LocalHiddenDimension = 4, MinimumNoiseScale = 0, Seed = 1,
+            };
+            using var model = new DeepFactor<T>(new NeuralNetworkArchitecture<T>(
+                InputType.OneDimensional, NeuralNetworkTaskType.TimeSeriesForecasting, inputSize: 1, outputSize: 2), options);
+            // Zero the mean and every feature coefficient. The final scalar is the local output bias.
+            var parameters = new double[model.GetParameters().Length];
+            parameters[parameters.Length - 1] = bias;
+            model.SetParameters(new Vector<T>(ConversionsHelper.FromDoubles<T>(parameters)));
+            var input = new Tensor<T>(new[] { 1, 4, 1 });
+            var target = new Tensor<T>(new[] { 1, 2 }, new Vector<T>(ConversionsHelper.FromDoubles<T>(new[] { 1.0, 1.0 })));
+            var bounds = ConversionsHelper.ToDoubles<T>(model.Forecast(input, new[] { 0.025, 0.975 }).ToArray());
+            Assert.All(bounds, value => Assert.True(double.IsFinite(value)));
+            Assert.True(bounds[0] < 0 && bounds[1] > 0);
+            // Inspect the gradient before any optimizer clipping or sanitization. At a regular
+            // logit the noise bias must still learn. At the floor its derivative is zero.
+            var sources = model.CollectModelTrainableTensors();
+            using var tape = new GradientTape<T>();
+            var loss = model.TrainingLoss(input, target);
+            Assert.True(double.IsFinite(Convert.ToDouble(loss.GetFlat(0))));
+            var gradients = tape.ComputeGradients(loss, sources: sources);
+            foreach (var gradient in gradients.Values)
+                Assert.All(ConversionsHelper.ToDoubles<T>(gradient.ToArray()), value => Assert.True(double.IsFinite(value)));
+            var noiseBias = gradients[sources[sources.Count - 1]];
+            Assert.Equal(1, noiseBias.Length);
+            double derivative = Convert.ToDouble(noiseBias.GetFlat(0));
+            if (bias == 0)
+                Assert.True(derivative < 0);
+            else
+                Assert.Equal(0.0, derivative);
+        }
+    }
+
     /// <summary>The reference model with the reference's initial weights.</summary>
     private static DeepFactor<double> Model(int horizon, Action<DeepFactorOptions<double>>? change = null)
     {
@@ -252,15 +347,27 @@ public class DeepFactorReferenceTests
         options.NumFactorLayers = factorLayers;
         options.NumLocalLayers = localLayers;
         options.DropoutRate = dropout;
-        var model = new DeepFactor<double>(Architecture((int)Setting("features") + 1, Horizon), options);
-        double[] before = model.GetParameters().ToArray();
+        // A penalty alone can move weights even when recurrent backpropagation returns zero.
+        options.WeightDecay = 0;
+        using var model = new DeepFactor<double>(Architecture((int)Setting("features") + 1, Horizon), options);
+        var before = model.Layers.Select(layer => layer.GetParameters().ToArray()).ToArray();
 
         model.Train(Window(), Target());
 
-        double[] after = model.GetParameters().ToArray();
-        Assert.Equal(before.Length, after.Length);
-        // The embedding of the series that is not in the batch gets no gradient, only weight decay; every other weight moves.
-        Assert.All(before.Zip(after, (a, b) => b - a), change => Assert.NotEqual(0.0, change));
+        Assert.Equal(before.Length, model.Layers.Count);
+        int trainedLayers = 0;
+        for (int i = 0; i < before.Length; i++)
+        {
+            var after = model.Layers[i].GetParameters().ToArray();
+            Assert.Equal(before[i].Length, after.Length);
+            if (after.Length == 0) continue;
+            Assert.All(after, value => Assert.True(!double.IsNaN(value) && !double.IsInfinity(value)));
+            // An unused series receives no embedding gradient. Each trainable layer must still learn.
+            Assert.True(before[i].Where((value, j) => value != after[j]).Any(),
+                $"Layer {i} ({model.Layers[i].GetType().Name}) did not learn.");
+            trainedLayers++;
+        }
+        Assert.Equal(4 + factorLayers + localLayers, trainedLayers);
     }
 
     [Fact]

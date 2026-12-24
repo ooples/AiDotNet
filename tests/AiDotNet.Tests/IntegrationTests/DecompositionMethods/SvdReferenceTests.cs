@@ -132,6 +132,35 @@ public class SvdReferenceTests
     }
 
     [Theory]
+    [InlineData(2, 2, 1e-160)]
+    [InlineData(4, 2, 1e-160)]
+    [InlineData(2, 4, 1e-200)]
+    [InlineData(4, 2, 1e-310)]
+    public void RandomizedSvd_PreservesTinyTrailingDirections(int rows, int columns, double tiny)
+    {
+        var matrix = new Matrix<double>(rows, columns);
+        matrix[0, 0] = 1;
+        matrix[1, 1] = tiny;
+        if (rows > 2) matrix[2, 1] = 2 * tiny;
+        if (columns > 2) matrix[1, 2] = 2 * tiny;
+        var svd = new SvdDecomposition<double>(matrix, SvdAlgorithmType.Randomized);
+
+        Assert.Equal((rows, 2, 2, 2, columns), (svd.U.Rows, svd.U.Columns, svd.S.Length, svd.Vt.Rows, svd.Vt.Columns));
+        AssertOrthonormal(2, rows, (r, c) => svd.U[r, c], DoubleTolerance);
+        AssertOrthonormal(2, columns, (r, c) => svd.Vt[c, r], DoubleTolerance);
+        Assert.Equal(1, svd.S[0], 12);
+        // A tolerance relative to the largest value would accept losing the entire small direction.
+        double expected = rows == columns ? 1 : Math.Sqrt(5);
+        Assert.InRange(Math.Abs(svd.S[1] / tiny - expected), 0, DoubleTolerance);
+        for (int i = 1; i < rows; i++)
+        for (int j = 1; j < columns; j++)
+        {
+            double reconstructed = svd.U[i, 0] * svd.S[0] * svd.Vt[0, j] + svd.U[i, 1] * svd.S[1] * svd.Vt[1, j];
+            Assert.InRange(Math.Abs((reconstructed - matrix[i, j]) / tiny), 0, DoubleTolerance);
+        }
+    }
+
+    [Theory]
     [InlineData(1e-310)]
     [InlineData(-1e-310)]
     [InlineData(double.Epsilon)]

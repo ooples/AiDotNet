@@ -394,7 +394,7 @@ public class SvdDecomposition<T> : MatrixDecompositionBase<T>
         }
 
         // The projection works on the tall orientation, so the test matrix has the smaller dimension.
-        // Dividing by the largest entry keeps the squares in the QR steps in range.
+        // Normalize before the matrix products. Each QR also scales individual residuals.
         bool transposed = matrix.Rows < matrix.Columns;
         // Even a subnormal input has a representable reciprocal square root.
         // Split the normalization so neither the multiplier nor the intermediate overflows.
@@ -420,15 +420,22 @@ public class SvdDecomposition<T> : MatrixDecompositionBase<T>
 
         var range = new Tensor<double>(gaussian, new[] { columns, samples });
 
+        Tensor<double> RangeBasis(Tensor<double> sketch)
+        {
+            var values = ToColumnMajor(sketch);
+            DenseSvd.Orthonormalize(values, sketch.Shape[0], sketch.Shape[1]);
+            return FromColumnMajor(values, sketch.Shape[0], sketch.Shape[1]);
+        }
+
         // scikit-learn's "auto": seven iterations when few values are wanted, otherwise four.
         int iterations = k < 0.1 * columns ? 7 : 4;
         for (int i = 0; i < iterations; i++)
         {
-            range = LinalgDispatch<double>.QR(Engine.TensorMatMul(a, range), "reduced").Q;
-            range = LinalgDispatch<double>.QR(Engine.TensorMatMul(aTransposed, range), "reduced").Q;
+            range = RangeBasis(Engine.TensorMatMul(a, range));
+            range = RangeBasis(Engine.TensorMatMul(aTransposed, range));
         }
 
-        var q = LinalgDispatch<double>.QR(Engine.TensorMatMul(a, range), "reduced").Q;
+        var q = RangeBasis(Engine.TensorMatMul(a, range));
         var projected = Engine.TensorMatMul(Engine.TensorTranspose(q), a);
         var (uSmall, s, v) = DenseSvd.Compute(ToColumnMajor(projected), samples, columns, full: false);
         int computed = s.Length;

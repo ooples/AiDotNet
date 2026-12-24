@@ -1,6 +1,7 @@
 using System;
 using AiDotNet.Enums;
 using AiDotNet.Models.Options;
+using AiDotNet.Models.Results;
 using AiDotNet.Regression;
 using AiDotNet.SurvivalAnalysis;
 using AiDotNet.Tensors.LinearAlgebra;
@@ -95,6 +96,34 @@ public class SurvivalBuildOverloadTests
         var predictions = result.Predict(features);
 
         Assert.Equal(features.Rows, predictions.Length);
+    }
+
+    [Fact]
+    public void DeepCopy_ScoresOnlyTheTrainingCohortWhenEventsWereSuppliedSeparately()
+    {
+        var result = new AiModelBuilder<double, Matrix<double>, Vector<double>>()
+            .ConfigureModel(KaplanMeier())
+            .Build(Features(), Times(), Events());
+        var clone = Assert.IsType<AiModelResult<double, Matrix<double>, Vector<double>>>(result.DeepCopy());
+
+        // Recompute the score from fresh arrays instead of reading the cached evaluation.
+        double? Score(AiModelResult<double, Matrix<double>, Vector<double>> model,
+            Matrix<double> x, Vector<double> times)
+        {
+            var stats = model.GetDataSetStats(x, times).SurvivalStats;
+            Assert.NotNull(stats);
+            return stats.ConcordanceIndex;
+        }
+
+        double original = Assert.IsType<double>(Score(result, Features(), Times()));
+        Assert.Equal(original, Score(clone, Features(), Times()));
+
+        var otherRows = Features();
+        otherRows[0, 0] += 1;
+        Assert.Null(Score(clone, otherRows, Times()));
+        var otherTimes = Times();
+        otherTimes[0] += 1;
+        Assert.Null(Score(clone, Features(), otherTimes));
     }
 
     /// <summary>

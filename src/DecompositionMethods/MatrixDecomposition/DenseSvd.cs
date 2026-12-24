@@ -145,6 +145,36 @@ internal static class DenseSvd
     }
 
     /// <summary>
+    /// Replaces a tall column-major sketch by the thin Q from its Householder QR. A zero residual
+    /// gives the identity reflector, completing the basis even for a rank-deficient sketch.
+    /// </summary>
+    internal static void Orthonormalize(double[] a, int m, int n)
+    {
+        if (n > m) throw new ArgumentException("The sketch must have at least as many rows as columns.", nameof(n));
+        var tau = new double[n];
+        for (int k = 0; k < n; k++)
+        {
+            int offset = k * m + k;
+            tau[k] = MakeReflector(a, offset, m - k).Tau;
+            for (int j = k + 1; j < n; j++)
+                Reflect(a, offset, tau[k], a, j * m + k, m - k);
+        }
+
+        // Form H_0 ... H_(n-1) I[:, :n] in place. After applying H_k to the later columns
+        // we can replace its stored vector with H_k e_k = e_k - tau_k v_k.
+        for (int k = n - 1; k >= 0; k--)
+        {
+            int offset = k * m + k;
+            for (int j = k + 1; j < n; j++)
+                Reflect(a, offset, tau[k], a, j * m + k, m - k);
+            Array.Clear(a, k * m, k);
+            a[offset] = 1.0 - tau[k];
+            for (int i = offset + 1; i < (k + 1) * m; i++)
+                a[i] *= -tau[k];
+        }
+    }
+
+    /// <summary>
     /// Reduces A to upper bidiagonal form; the reflectors replace the entries they eliminate.
     /// </summary>
     private static void Bidiagonalize(double[] a, int m, int n, double[] d, double[] e, double[] tauLeft, double[] tauRight)
@@ -226,16 +256,18 @@ internal static class DenseSvd
             sum += ratio * ratio;
         }
 
-        double norm = largest * Math.Sqrt(sum);
-        double beta = alpha >= 0.0 ? -norm : norm;
-        double head = alpha - beta;
+        // Build the reflector entirely in scaled coordinates: a trailing residual can be
+        // subnormal even when the original matrix's largest entry is one.
+        double scaledAlpha = alpha / largest;
+        double beta = alpha >= 0.0 ? -Math.Sqrt(sum) : Math.Sqrt(sum);
+        double head = scaledAlpha - beta;
         for (int i = 1; i < length; i++)
         {
-            x[offset + i] /= head;
+            x[offset + i] = (x[offset + i] / largest) / head;
         }
 
         x[offset] = 1.0;
-        return (beta, (beta - alpha) / beta);
+        return (beta * largest, (beta - scaledAlpha) / beta);
     }
 
     /// <summary>

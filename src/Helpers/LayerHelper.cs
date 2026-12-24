@@ -13902,10 +13902,15 @@ public static partial class LayerHelper<T>
         if (!(dropout >= 0 && dropout < 1))
             throw new ArgumentOutOfRangeException(nameof(dropout), dropout, "Dropout must be at least 0 and below 1.");
 
+        // Map each series ID to a learned embedding and its weights for the global factors.
         yield return new EmbeddingLayer<T>(numSeries, seriesEmbeddingDim);
         yield return new DenseLayer<T>(numFactors, (IActivationFunction<T>?)null, biasMode: BiasMode.Never);
+
+        // Learn the time-varying factors shared across all series.
         foreach (var layer in Recurrent(factorHiddenDim, numFactorLayers)) yield return layer;
         yield return new DenseLayer<T>(numFactors, (IActivationFunction<T>?)null);
+
+        // Estimate the local noise scale for each series and time step.
         foreach (var layer in Recurrent(localHiddenDim, numLocalLayers)) yield return layer;
         yield return new DenseLayer<T>(1, (IActivationFunction<T>?)null);
 

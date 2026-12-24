@@ -158,7 +158,9 @@ public partial class DeepFactor<T> : ForecastingModelBase<T>, ITrainingObjective
     /// <summary>
     /// Creates a DeepFactor model using pretrained ONNX model.
     /// </summary>
-    /// <param name="architecture">The neural network architecture configuration.</param>
+    /// <param name="architecture">The architecture may be a placeholder when opening the graph.
+    /// Before prediction or forecasting, the financial model checks any stated input size against
+    /// the configured window length and feature count.</param>
     /// <param name="onnxModelPath">Path to the ONNX model file.</param>
     /// <param name="options">Configuration options for the model.</param>
     /// <param name="optimizer">Optional optimizer for fine-tuning.</param>
@@ -229,7 +231,7 @@ public partial class DeepFactor<T> : ForecastingModelBase<T>, ITrainingObjective
         _optimizer = optimizer ?? CreateOptimizer();
 
         CopyOptionsToFields();
-
+        ArchitectureAgreement.RequireSequenceInput(Architecture, nameof(DeepFactor<T>), _lookbackWindow, _numFeatures);
         InitializeLayers();
     }
 
@@ -246,7 +248,6 @@ public partial class DeepFactor<T> : ForecastingModelBase<T>, ITrainingObjective
         _numFeatures = _options.NumFeatures == 1
             ? Math.Max(1, ArchitectureAgreement.SequenceFeatureCount(Architecture))
             : _options.NumFeatures;
-        ArchitectureAgreement.RequireSequenceInput(Architecture, nameof(DeepFactor<T>), _lookbackWindow, _numFeatures);
         _options.NumFeatures = _numFeatures;
         _numFactors = _options.NumFactors;
         _factorHiddenDim = _options.FactorHiddenDimension;
@@ -675,6 +676,13 @@ public partial class DeepFactor<T> : ForecastingModelBase<T>, ITrainingObjective
         foreach (var layer in _localLayers) local = layer.Forward(local);
         var scale = Engine.Softplus(Engine.Reshape(_localOutput.Forward(local), [batch, steps]));
         if (_minimumNoiseScale > 0) scale = Engine.TensorAddScalar(scale, NumOps.FromDouble(_minimumNoiseScale));
+
+        // Softplus can round to zero. Clamp after adding the caller's offset, keeping
+        // ordinary scales and their gradients unchanged. Leave room for the inverse
+        // cube in the likelihood gradient even for a reduced-precision element type.
+        double epsilon = typeof(T) == typeof(double) ? NumericalStabilityHelper.SmallEpsilon : NumericalStabilityHelper.DefaultEpsilon;
+        double floor = Math.Max(epsilon, 1.0 / Math.Sqrt(Math.Sqrt(NumOps.ToDouble(NumOps.MaxValue))));
+        scale = Engine.TensorClamp(scale, NumOps.FromDouble(floor), NumOps.MaxValue);
         return (mean, scale);
     }
 
@@ -703,7 +711,7 @@ public partial class DeepFactor<T> : ForecastingModelBase<T>, ITrainingObjective
     /// gradient the official trainer descends. The target holds either every step of the window, as there, or only the
     /// steps to forecast.
     /// </summary>
-    private Tensor<T> TrainingLoss(Tensor<T> input, Tensor<T> target)
+    internal Tensor<T> TrainingLoss(Tensor<T> input, Tensor<T> target)
     {
         var (window, _) = ToWindow(input);
         int batch = window.Shape[0], steps = window.Shape[1];
@@ -863,7 +871,8 @@ public partial class DeepFactor<T> : ForecastingModelBase<T>, ITrainingObjective
     protected override Tensor<T> ConcatenatePredictions(List<Tensor<T>> predictions, int totalSteps)
     {
         using var noGrad = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
-        int axis = predictions[0].Rank - 1;
+        var first = predictions[0];
+        int axis = first.Rank == 3 && first.Shape[2] == 1 ? 1 : first.Rank - 1;
         var joined = predictions.Count == 1 ? predictions[0] : Engine.TensorConcatenate(predictions.ToArray(), axis);
         return joined.Shape[axis] == totalSteps ? joined : Engine.TensorNarrow(joined, axis, 0, totalSteps).Contiguous();
     }

@@ -1629,6 +1629,12 @@ public abstract partial class SurvivalModelBase<T> : IRecordsUsedSeed, ISurvival
                 copyBase._importanceSample.Times = _importanceSample.Times;
                 copyBase._importanceSample.Events = _importanceSample.Events;
 
+                // Separately supplied events belong only to this training cohort. The saved
+                // state excludes these rows, so retain an independent snapshot for the clone.
+                copyBase._suppliedRows.Features = _suppliedRows.Features?.ToArray();
+                copyBase._suppliedRows.Times = _suppliedRows.Times?.ToArray();
+                copyBase._suppliedRows.Events = _suppliedRows.Events?.ToArray();
+
                 // Declared state is restored first because it materializes fitted vector lengths;
                 // the flat parameter vector then remains authoritative for every registered value.
                 if (IsFitted)
