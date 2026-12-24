@@ -1221,21 +1221,29 @@ public class MaskQueryTransformerArchitectureTests
     }
 
     [Fact]
+    // U2Seg's panoptic objective cannot be split over accumulated parts (its FPN's BatchNorms, and its unfrozen backbone's,
+    // normalize with the whole batch's statistics, and no setting freezes the FPN's), so gradient accumulation refuses it,
+    // naming the model and the reason, before any update. On c0ee09d4a1 each part trained the cascade objective with its
+    // own one-image BatchNorm statistics and the step went ahead.
     [Fact]
-    public void U2Seg_AccumulationUpdatesCascadeAlongsideTheSemanticHead()
+    public void U2Seg_AccumulationRefusesThePanopticObjectiveBeforeUpdating()
     {
         using var model = Mask2FormerFamilyReferenceTests.TinyPanopticU2Seg();
-        var head = model.Network?.InstanceHead ?? throw new InvalidOperationException("No cascade head.");
-        var predictor = model.Layers[model.Layers.Count - 1];
-        var before = head.GetParameters().ToArray();
-        var semantic = predictor.GetParameters().ToArray();
+        Assert.NotNull(model.Network?.InstanceHead);
         var y = Mask2FormerFamilyReferenceTests.PanopticTarget();
         var engine = AiDotNetEngine.Current;
         var x = engine.TensorConcatenate(new[] { Mask2FormerFamilyReferenceTests.FloatImage(3),
             Mask2FormerFamilyReferenceTests.FloatImage(4) }, 0);
-        model.TrainWithGradientAccumulation(x, engine.TensorConcatenate(new[] { y, y }, 0), batchSize: 1);
-        Assert.NotEqual(before, head.GetParameters().ToArray());
-        Assert.NotEqual(semantic, predictor.GetParameters().ToArray());
+        var before = model.GetParameters().ToArray();
+        var prediction = model.Predict(Mask2FormerFamilyReferenceTests.FloatImage(3)).ToArray();
+
+        var error = Assert.Throws<NotSupportedException>(
+            () => model.TrainWithGradientAccumulation(x, engine.TensorConcatenate(new[] { y, y }, 0), batchSize: 1));
+
+        Assert.Contains("U2Seg", error.Message);
+        Assert.Contains("BatchNorm", error.Message);
+        Assert.Equal(before, model.GetParameters().ToArray());
+        Assert.Equal(prediction, model.Predict(Mask2FormerFamilyReferenceTests.FloatImage(3)).ToArray());
     }
 
     private sealed class SemanticPairProbe : U2Seg<double>

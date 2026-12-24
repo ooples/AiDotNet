@@ -296,8 +296,20 @@ public partial class U2Seg<T> : Common.PanopticSegmentationBase<T>, IPredictionT
         return (pair.Input, ((IPredictionTargetProjection<T>)this).PredictionTarget(pair.Target));
     }
 
+    /// <remarks>
+    /// The panoptic objective cannot be split over the parts of an accumulated step: each FPN lateral and output
+    /// convolution is followed by a trainable BatchNorm (and the ResNet's BatchNorms train too, with
+    /// <c>FrozenBatchNorm = false</c>), so a training forward normalizes every image with the statistics of the whole batch
+    /// and one part's loss depends on the images of the other parts. No setting freezes the FPN's BatchNorms, so
+    /// accumulation is refused here, before the step's first forward and before anything is updated.
+    /// </remarks>
     private protected override Func<Tensor<T>>? DeclaredMicroBatchObjective(Tensor<T> input, Tensor<T> target)
-        => LearningRuleTakesStep(input, target) ? () => PanopticLoss(input, target) : null;
+        => LearningRuleTakesStep(input, target)
+            ? throw new NotSupportedException(
+                "U2Seg cannot train its panoptic objective with gradient accumulation: the trainable BatchNorm layers of its "
+                + "FPN normalize a training forward with the statistics of the whole batch, so the loss of one part of the batch depends on the images of the other "
+                + "parts. Train the batch in one step.")
+            : (Func<Tensor<T>>?)null;
 
     /// <inheritdoc/>
     private protected override bool LearningRuleTakesStep(Tensor<T> input, Tensor<T> target)
