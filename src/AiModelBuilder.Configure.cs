@@ -1471,7 +1471,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         var callingThread = AiDotNet.Configuration.CompilationRuntimeSettings.SaveThread();
         try
         {
-            return BuildCoreAsync(cancellationToken);
+            return BuildReportingEagerStepsAsync(cancellationToken);
         }
         finally
         {
@@ -1487,6 +1487,15 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             "BuildAsync does not support a TransformedDataLoader, because the built model would not apply its transform to " +
             $"new rows. Pass the loader it wraps to {nameof(ConfigureDataLoader)} and configure the preparation with " +
             $"{nameof(ConfigurePreprocessing)}: that applies to the training rows and to every new row in Predict.");
+    }
+
+    private async Task<AiModelResult<T, TInput, TOutput>> BuildReportingEagerStepsAsync(CancellationToken cancellationToken)
+    {
+        var eagerSteps = Training.EagerTrainingLog.Collect();
+        var result = await BuildCoreAsync(cancellationToken).ConfigureAwait(false);
+        result.EagerTrainingReason = eagerSteps.Reason;
+        result.EagerTrainingStepCount = eagerSteps.StepCount;
+        return result;
     }
 
     // No error: a caller may already transform new images.

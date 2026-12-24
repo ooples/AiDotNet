@@ -27,7 +27,7 @@ namespace AiDotNet.Kernels;
 /// Product kernels can capture stronger interactions but are less interpretable.
 /// </para>
 /// </remarks>
-public class ProductStructureKernel<T> : IKernelFunction<T>
+public class ProductStructureKernel<T> : IKernelFunction<T>, IColumnKernel<T>
 {
     /// <summary>
     /// Kernels for each feature group.
@@ -93,6 +93,18 @@ public class ProductStructureKernel<T> : IKernelFunction<T>
     /// Gets the feature indices for each group.
     /// </summary>
     public int[][] FeatureGroups => _featureGroups.Select(g => (int[])g.Clone()).ToArray();
+
+    /// <inheritdoc/>
+    IKernelFunction<T> IColumnKernel<T>.SelectColumns(int[] active, int inputFeatures)
+    {
+        var groups = _featureGroups
+            .Select(group => KernelColumnSelection.SelectGroup(this, group, active, inputFeatures)).ToArray();
+        int[] left = Enumerable.Range(0, groups.Length).Where(i => groups[i].Columns.Length > 0).ToArray();
+        if (left.Length == 0) throw KernelColumnSelection.NothingLeft(this);
+        return new ProductStructureKernel<T>(
+            Array.ConvertAll(left, i => _groupKernels[i].SelectColumns(groups[i].Members, _featureGroups[i].Length)),
+            Array.ConvertAll(left, i => groups[i].Columns));
+    }
 
     /// <summary>
     /// Calculates the product kernel value.

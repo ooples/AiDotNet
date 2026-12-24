@@ -137,6 +137,12 @@ public partial class SparseGaussianProcess<T> : GaussianProcessBase<T>
         _numOps = MathHelper.GetNumericOperations<T>();
     }
 
+    /// <inheritdoc/>
+    private protected override void ValidateKernelSelection(int[] active, int width)
+    {
+        Kernels.KernelColumnSelection.SelectColumns(_kernel, active, width);
+    }
+
     /// <summary>
     /// Trains the Gaussian Process model on the provided data.
     /// </summary>
@@ -157,7 +163,7 @@ public partial class SparseGaussianProcess<T> : GaussianProcessBase<T>
     /// After calling this method, your model is ready to make predictions on new data points.
     /// </para>
     /// </remarks>
-    public override void Fit(Matrix<T> X, Vector<T> y)
+    protected override void FitCore(Matrix<T> X, Vector<T> y)
     {
         _X = X;
         _y = y;
@@ -348,10 +354,10 @@ public partial class SparseGaussianProcess<T> : GaussianProcessBase<T>
     /// like in scientific experiments, medical diagnoses, or financial forecasting.
     /// </para>
     /// </remarks>
-    public override (T mean, T variance) Predict(Vector<T> x)
+    protected override (T mean, T variance) PredictCore(Vector<T> x)
     {
         var Kus = CalculateKernelVector(_inducingPoints, x);
-        var Kss = _kernel.Calculate(x, x);
+        var Kss = OnSelection(_kernel).Calculate(x, x);
 
         var f_mean = Kus.DotProduct(_alpha);
 
@@ -390,10 +396,11 @@ public partial class SparseGaussianProcess<T> : GaussianProcessBase<T>
     public override void UpdateKernel(IKernelFunction<T> kernel)
     {
         if (_X.IsEmpty && !_inducingPoints.IsEmpty) throw WithoutTrainingRows(nameof(UpdateKernel));
+        ResetSelectedKernels();
         _kernel = kernel;
-        if (!_X.IsEmpty && !_y.IsEmpty)
+        if (TrainingDataIsCurrent && !_X.IsEmpty && !_y.IsEmpty)
         {
-            Fit(_X, _y);
+            FitCore(_X, _y);
         }
     }
 
@@ -467,11 +474,12 @@ public partial class SparseGaussianProcess<T> : GaussianProcessBase<T>
     private Matrix<T> CalculateKernelMatrix(Matrix<T> X1, Matrix<T> X2)
     {
         var K = new Matrix<T>(X1.Rows, X2.Rows);
+        var selectedKernel = OnSelection(_kernel);
         for (int i = 0; i < X1.Rows; i++)
         {
             for (int j = 0; j < X2.Rows; j++)
             {
-                K[i, j] = _kernel.Calculate(X1.GetRow(i), X2.GetRow(j));
+                K[i, j] = selectedKernel.Calculate(X1.GetRow(i), X2.GetRow(j));
             }
         }
 
@@ -501,9 +509,10 @@ public partial class SparseGaussianProcess<T> : GaussianProcessBase<T>
     private Vector<T> CalculateKernelVector(Matrix<T> X, Vector<T> x)
     {
         var k = new Vector<T>(X.Rows);
+        var selectedKernel = OnSelection(_kernel);
         for (int i = 0; i < X.Rows; i++)
         {
-            k[i] = _kernel.Calculate(X.GetRow(i), x);
+            k[i] = selectedKernel.Calculate(X.GetRow(i), x);
         }
 
         return k;
@@ -534,9 +543,10 @@ public partial class SparseGaussianProcess<T> : GaussianProcessBase<T>
     private Vector<T> CalculateKernelDiagonal(Matrix<T> X)
     {
         var diag = new Vector<T>(X.Rows);
+        var selectedKernel = OnSelection(_kernel);
         for (int i = 0; i < X.Rows; i++)
         {
-            diag[i] = _kernel.Calculate(X.GetRow(i), X.GetRow(i));
+            diag[i] = selectedKernel.Calculate(X.GetRow(i), X.GetRow(i));
         }
 
         return diag;

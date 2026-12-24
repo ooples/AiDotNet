@@ -462,6 +462,7 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IRecordsUsedSeed, IOpt
 
         var selectedFeatures = new List<int>();
         int numFeatures = Random.Next(min, max + 1);
+        if (numFeatures == totalFeatures) return Enumerable.Range(0, totalFeatures).ToList();
 
         while (selectedFeatures.Count < numFeatures)
         {
@@ -532,6 +533,11 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IRecordsUsedSeed, IOpt
         if (model is IRadianceField<T>)
             return true;
 
+        // A waveform is a sequence even when its first layer advertises a flat shape.
+        // Never sample its time positions as tabular features or cut the input to those positions.
+        if (model is AiDotNet.Audio.AudioNeuralNetworkBase<T> { Layers.Count: > 0 })
+            return true;
+
         return model is NeuralNetworks.NeuralNetworkBase<T> nn
             && nn.Layers.Count > 0
             && nn.Layers[0].GetInputShape() is { Length: > 1 };
@@ -556,6 +562,13 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IRecordsUsedSeed, IOpt
         // exceed the first layer's input-shape axis (#1113 / #1468).
         if (IsEmbeddingBasedModel(model) || HasNonFlatNeuralInput(model))
             return;
+
+        // Direct parameter searches evaluate their current candidate without calling Train.
+        if (SkipTrainingInEvaluation && model is AiDotNet.Models.VectorModel<T> vector)
+        {
+            vector.SelectFeatures(selectedFeatures, retainParameters: true);
+            return;
+        }
 
         // Apply features if model supports it
         if (model is IFeatureAware featureAwareModel)
@@ -756,7 +769,10 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IRecordsUsedSeed, IOpt
         // received flat per-sample indices (0..sequenceLength-1) as though they
         // were tabular columns. Keep the actual-input-rank decision consistent
         // for both model masking and data slicing.
-        if (!hasNonFlatInput)
+        // Selecting every feature asks nothing of the model, so a model that cannot select is only refused a real choice.
+        // A model still narrowed by an earlier step is told, so that it uses every feature again.
+        if (!hasNonFlatInput
+            && (!IsIdentitySelection(selectedFeaturesIndices, totalFeatures) || HasNarrowedFeatures(solution, totalFeatures)))
         {
             ApplyFeatureSelection(solution, selectedFeaturesIndices);
         }
@@ -849,6 +865,13 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IRecordsUsedSeed, IOpt
         if (cacheKey is not null) ModelCache.CacheStepData(cacheKey, stepData);
 
         return stepData;
+    }
+
+    private static bool HasNarrowedFeatures(IFullModel<T, TInput, TOutput> model, int totalFeatures)
+    {
+        if (model is not IFeatureAware featureAware) return false;
+        int active = featureAware.GetActiveFeatureIndices().Count();
+        return active > 0 && active < totalFeatures;
     }
 
     private static bool IsIdentitySelection(List<int> selected, int totalFeatures)

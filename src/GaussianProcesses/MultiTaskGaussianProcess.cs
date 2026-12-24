@@ -220,7 +220,9 @@ public partial class MultiTaskGaussianProcess<T> : GaussianProcessBase<T>
     /// After training, the model can predict all tasks at new input points.
     /// </para>
     /// </remarks>
-    public void Fit(Matrix<T> X, Matrix<T> Y)
+    public void Fit(Matrix<T> X, Matrix<T> Y) => FitSelected(X, selected => FitMultiTaskCore(selected, Y));
+
+    private void FitMultiTaskCore(Matrix<T> X, Matrix<T> Y)
     {
         if (Y.Columns != _numTasks)
             throw new ArgumentException($"Y must have {_numTasks} columns (one per task).", nameof(Y));
@@ -343,12 +345,13 @@ public partial class MultiTaskGaussianProcess<T> : GaussianProcessBase<T>
 
         // Input kernel matrix Kx[i, j] = k(x_i, x_j) over the training inputs
         var inputKernelMatrix = new Matrix<T>(_X.Rows, _X.Rows);
+        var selectedKernel = OnSelection(_kernel);
         for (int ri = 0; ri < _X.Rows; ri++)
         {
             var rowA = _X.GetRow(ri);
             for (int cj = 0; cj < _X.Rows; cj++)
             {
-                inputKernelMatrix[ri, cj] = _kernel.Calculate(rowA, _X.GetRow(cj));
+                inputKernelMatrix[ri, cj] = selectedKernel.Calculate(rowA, _X.GetRow(cj));
             }
         }
 
@@ -556,12 +559,13 @@ public partial class MultiTaskGaussianProcess<T> : GaussianProcessBase<T>
 
         // Compute input kernel matrix
         var Kx = new Matrix<T>(_X.Rows, _X.Rows);
+        var selectedKernel = OnSelection(_kernel);
         for (int ri = 0; ri < _X.Rows; ri++)
         {
             var rowA = _X.GetRow(ri);
             for (int cj = 0; cj < _X.Rows; cj++)
             {
-                Kx[ri, cj] = _kernel.Calculate(rowA, _X.GetRow(cj));
+                Kx[ri, cj] = selectedKernel.Calculate(rowA, _X.GetRow(cj));
             }
         }
 
@@ -623,6 +627,9 @@ public partial class MultiTaskGaussianProcess<T> : GaussianProcessBase<T>
     /// </para>
     /// </remarks>
     public (Vector<T> means, Vector<T> variances) PredictMultiTask(Vector<T> x)
+        => PredictMultiTaskCore(SelectInput(x));
+
+    private (Vector<T> means, Vector<T> variances) PredictMultiTaskCore(Vector<T> x)
     {
         if (_X.IsEmpty || _alpha.IsEmpty)
         {
@@ -633,14 +640,15 @@ public partial class MultiTaskGaussianProcess<T> : GaussianProcessBase<T>
 
         // Compute kernel vector between test point and training points
         var kStar = new Vector<T>(_X.Rows);
+        var selectedKernel = OnSelection(_kernel);
         for (int ri = 0; ri < _X.Rows; ri++)
         {
-            kStar[ri] = _kernel.Calculate(x, _X.GetRow(ri));
+            kStar[ri] = selectedKernel.Calculate(x, _X.GetRow(ri));
         }
 
         var engine = Engine;
         var taskCovariance = Tensor<T>.FromMatrix(_taskCovariance);
-        T kStarStar = _kernel.Calculate(x, x);
+        T kStarStar = selectedKernel.Calculate(x, x);
 
         // Mean_t = Σ_t2 B[t, t2] Σ_i k*_i α[t2·n + i] = (B · (A k*))_t with A = α reshaped to [tasks, n].
         // The prior explains deviations from the task mean; add the mean back.
@@ -702,8 +710,9 @@ public partial class MultiTaskGaussianProcess<T> : GaussianProcessBase<T>
     public override void UpdateKernel(IKernelFunction<T> kernel)
     {
         Guard.NotNull(kernel);
+        ResetSelectedKernels();
         _kernel = kernel;
-        if (!_X.IsEmpty && !_Y.IsEmpty)
+        if (TrainingDataIsCurrent && !_X.IsEmpty && !_Y.IsEmpty)
         {
             // A new kernel moves the marginal-likelihood optimum, so re-learn from the current estimates.
             OptimizeHyperparameters();
@@ -717,22 +726,28 @@ public partial class MultiTaskGaussianProcess<T> : GaussianProcessBase<T>
         return Engine.TensorEye<T>(size).ToMatrix();
     }
 
+    /// <inheritdoc/>
+    private protected override void ValidateKernelSelection(int[] active, int width)
+    {
+        Kernels.KernelColumnSelection.SelectColumns(_kernel, active, width);
+    }
+
     /// <summary>
     /// IFullModel compliance: Fit with single-output vector (uses first task only).
     /// For multi-task, prefer Fit(Matrix, Matrix) directly.
     /// </summary>
-    public override void Fit(Matrix<T> X, Vector<T> y)
+    protected override void FitCore(Matrix<T> X, Vector<T> y)
     {
         var yMatrix = Tensor<T>.FromVector(y).Reshape(new[] { y.Length, 1 }).ToMatrix();
-        Fit(X, yMatrix);
+        FitMultiTaskCore(X, yMatrix);
     }
 
     /// <summary>
     /// IFullModel compliance: Predict single point returning first task's mean.
     /// </summary>
-    public override (T mean, T variance) Predict(Vector<T> x)
+    protected override (T mean, T variance) PredictCore(Vector<T> x)
     {
-        var (means, variances) = PredictMultiTask(x);
+        var (means, variances) = PredictMultiTaskCore(x);
         return (means[0], variances[0]);
     }
 }
