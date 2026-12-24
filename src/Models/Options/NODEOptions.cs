@@ -102,7 +102,6 @@ public class NODEOptions<T> : TabularNetworkOptions
     /// both parameters. Above 1 they gather around the median, below 1 at the extremes.
     /// </summary>
     /// <value>Defaults to 1, every percentile equally likely.</value>
-    [AiDotNet.Attributes.OptionBehaviourExempt("The generated test trains on a single row, which has only one percentile; ThresholdInitBeta_GathersTheSplitPoints of NODENetworkPaperTests cover it.")]
     [AiDotNet.Attributes.PaperDefault(1.0, Source = "Popov et al. 2019, Sec. 4.1 (one layer of 2048 trees of depth six) and the authors' notebooks")]
     public double ThresholdInitBeta { get; set; } = 1.0;
 
@@ -110,7 +109,6 @@ public class NODEOptions<T> : TabularNetworkOptions
     /// Gets or sets the share of the rows that start on both sides of a split at once. Above 1 all do, and by a margin.
     /// </summary>
     /// <value>Defaults to 1.</value>
-    [AiDotNet.Attributes.OptionBehaviourExempt("The generated test trains on a single row, which has only one percentile; the reference values of NODENetworkPaperTests cover it.")]
     [AiDotNet.Attributes.PaperDefault(1.0, Source = "Popov et al. 2019, Sec. 4.1 (one layer of 2048 trees of depth six) and the authors' notebooks")]
     public double ThresholdInitCutoff { get; set; } = 1.0;
 
@@ -147,13 +145,11 @@ public class NODEOptions<T> : TabularNetworkOptions
     /// Gets or sets after how many training steps the network keeps a copy of its weights for <c>AverageCheckpoints()</c>.
     /// </summary>
     /// <value>Defaults to 100, as in the authors' notebooks. 0 keeps none.</value>
-    [AiDotNet.Attributes.OptionBehaviourExempt("It only changes AverageCheckpoints(), which the generated test doesn't call; AverageCheckpoints_SetsTheMeanOfTheLastOnes covers it.")]
     [AiDotNet.Attributes.PaperDefault(100, Source = "Popov et al. 2019, Sec. 4.1 (one layer of 2048 trees of depth six) and the authors' notebooks")]
     public int CheckpointInterval { get; set; } = 100;
 
     /// <summary>Gets or sets how many of the last copies <c>AverageCheckpoints()</c> averages.</summary>
     /// <value>Defaults to 5.</value>
-    [AiDotNet.Attributes.OptionBehaviourExempt("It only changes AverageCheckpoints(), which the generated test doesn't call; AverageCheckpoints_SetsTheMeanOfTheLastOnes covers it.")]
     [AiDotNet.Attributes.PaperDefault(5, Source = "Popov et al. 2019, Sec. 4.1 (one layer of 2048 trees of depth six) and the authors' notebooks")]
     public int AveragedCheckpoints { get; set; } = 5;
 

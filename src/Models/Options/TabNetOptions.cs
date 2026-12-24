@@ -106,7 +106,6 @@ public class TabNetOptions<T> : TabularNetworkOptions
     /// One group number per column of the table; columns with the same number share a mask value. Null, the default, treats
     /// every column on its own.
     /// </value>
-    [AiDotNet.Attributes.OptionBehaviourExempt("The generated test doesn't know the number of columns, which this needs one entry for; the grouped cases of TabNetNetworkPaperTests cover it.")]
     public int[]? ColumnGroups { get; set; }
 
     /// <summary>Gets or sets the length of the vector that stands for a category, for each categorical column.</summary>
@@ -123,13 +122,11 @@ public class TabNetOptions<T> : TabularNetworkOptions
     /// Defaults to 512. 0 normalizes the whole batch at once. A batch that is no multiple is split into about equal parts
     /// of at most this size.
     /// </value>
-    [AiDotNet.Attributes.OptionBehaviourExempt("The generated test trains on a single row, which can't be split; the ghost batch case of TabNetNetworkPaperTests covers it.")]
     [AiDotNet.Attributes.PaperDefault(512, Source = "Arik and Pfister 2021, appendix: the Forest Cover Type experiment and its published code")]
     public int VirtualBatchSize { get; set; } = 512;
 
     /// <summary>Gets or sets the weight of a new batch in the averages that batch norm uses for predictions.</summary>
     /// <value>Defaults to 0.3. The paper writes this as m_B = 0.7, the weight of the old average.</value>
-    [AiDotNet.Attributes.OptionBehaviourExempt("The generated test trains on a single row, for which batch norm keeps its averages; the reference values of TabNetNetworkPaperTests cover it.")]
     [AiDotNet.Attributes.PaperDefault(0.3, Source = "Arik and Pfister 2021, appendix: the Forest Cover Type experiment and its published code")]
     public double BatchNormalizationMomentum { get; set; } = 0.3;
 
@@ -172,12 +169,10 @@ public class TabNetOptions<T> : TabularNetworkOptions
 
     /// <summary>Gets or sets how often pre-training goes through the rows.</summary>
     /// <value>Defaults to 100, as in the pytorch-tabnet package.</value>
-    [AiDotNet.Attributes.OptionBehaviourExempt("The generated test trains with answers; this setting belongs to TabNetNetwork.Pretrain, which TabNetNetworkPaperTests covers.")]
     public int PretrainingEpochs { get; set; } = 100;
 
     /// <summary>Gets or sets the number of rows in a step of pre-training.</summary>
     /// <value>Defaults to 1024, as in the pytorch-tabnet package.</value>
-    [AiDotNet.Attributes.OptionBehaviourExempt("The generated test trains with answers; this setting belongs to TabNetNetwork.Pretrain, which TabNetNetworkPaperTests covers.")]
     public int PretrainingBatchSize { get; set; } = 1024;
 
     /// <summary>Gets or sets the share of cells that pre-training hides and the network has to recover.</summary>
@@ -185,17 +180,14 @@ public class TabNetOptions<T> : TabularNetworkOptions
     /// Defaults to 0.2, as in the pytorch-tabnet package; the paper gives no value. The columns of a group are hidden
     /// together.
     /// </value>
-    [AiDotNet.Attributes.OptionBehaviourExempt("The generated test trains with answers; this setting belongs to TabNetNetwork.Pretrain, which TabNetNetworkPaperTests covers.")]
     public double PretrainingMaskingRate { get; set; } = 0.2;
 
     /// <summary>Gets or sets the number of layers that the steps of the pre-training decoder share.</summary>
     /// <value>Defaults to 1, as in the pytorch-tabnet package.</value>
-    [AiDotNet.Attributes.OptionBehaviourExempt("The generated test trains with answers; this setting belongs to TabNetNetwork.Pretrain, which TabNetNetworkPaperTests covers.")]
     public int PretrainingNumSharedLayers { get; set; } = 1;
 
     /// <summary>Gets or sets the number of layers that each step of the pre-training decoder has for itself.</summary>
     /// <value>Defaults to 1, as in the pytorch-tabnet package.</value>
-    [AiDotNet.Attributes.OptionBehaviourExempt("The generated test trains with answers; this setting belongs to TabNetNetwork.Pretrain, which TabNetNetworkPaperTests covers.")]
     public int PretrainingNumStepSpecificLayers { get; set; } = 1;
 
     /// <inheritdoc/>
