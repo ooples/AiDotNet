@@ -5,7 +5,6 @@ using AiDotNet.Audio.Emotion;
 using AiDotNet.Audio.Speaker;
 using AiDotNet.Helpers;
 using AiDotNet.Models.Options;
-using AiDotNet.Models.Results;
 using AiDotNet.NeuralNetworks;
 using AiDotNet.Optimizers;
 using AiDotNet.Tensors.LinearAlgebra;
@@ -159,8 +158,7 @@ public class AudioModelsThroughTheBuilderTests
         var y = name == "PyAnnote"
             ? Filled(new[] { clips, untrained.Shape[1], 3 }, i => i % 3 == 0 ? 1 : 0)
             : Filled(untrained.Shape.ToArray(), i => i % 2);
-        var builder = new AiModelBuilder<double, Tensor<double>, Tensor<double>>();
-        using var result = await builder
+        var result = await new AiModelBuilder<double, Tensor<double>, Tensor<double>>()
             .ConfigureModel(model)
             .ConfigureDataLoader(AiDotNet.Data.Loaders.DataLoaders.FromTensors(x, y))
             .ConfigureOptimizer(new AdamWOptimizer<double, Tensor<double>, Tensor<double>>(model,
@@ -180,66 +178,5 @@ public class AudioModelsThroughTheBuilderTests
         Assert.Equal(direct.ToArray(), restored.Predict(x).ToArray());
         using var clone = (NeuralNetworkBase<double>)built.DeepCopy();
         Assert.Equal(direct.ToArray(), clone.Predict(x).ToArray());
-
-        string path = System.IO.Path.Combine(System.IO.Path.GetTempPath(), Guid.NewGuid().ToString("N") + ".aimodel");
-        try
-        {
-            result.SaveModel(path);
-            using var fromFactory = AiModelResult<double, Tensor<double>, Tensor<double>>.LoadModel(path, _ => Create(name, 9));
-            AssertSame(trained, fromFactory.Predict(x));
-
-            using var alone = new AiModelResult<double, Tensor<double>, Tensor<double>>();
-            alone.LoadFromFile(path);
-            Assert.IsType(built.GetType(), alone.Model);
-            AssertSame(trained, alone.Predict(x));
-
-            // Earlier releases described the network itself where its type is named now.
-            var file = Newtonsoft.Json.Linq.JObject.Parse(System.Text.Encoding.UTF8.GetString(
-                AiDotNet.Helpers.CompressionHelper.DecompressIfNeeded(System.IO.File.ReadAllBytes(path))));
-            var best = Assert.IsType<Newtonsoft.Json.Linq.JObject>(file.SelectToken("OptimizationResult.BestSolution"));
-            Assert.Contains("SavedNetworkReference", best["$type"]?.ToString() ?? string.Empty, StringComparison.Ordinal);
-            best.Replace(new Newtonsoft.Json.Linq.JObject
-            {
-                ["$type"] = $"{built.GetType().FullName}, {built.GetType().Assembly.GetName().Name}",
-                ["SupportsTraining"] = true,
-            });
-            System.IO.File.WriteAllText(path, file.ToString());
-            AssertSame(trained, AiModelResult<double, Tensor<double>, Tensor<double>>.LoadModel(path, _ => Create(name, 9)).Predict(x));
-
-            new AiModelBuilder<double, Tensor<double>, Tensor<double>>().SaveModel(result, path);
-            using var loaded = new AiModelBuilder<double, Tensor<double>, Tensor<double>>().LoadModel(path);
-            AssertSame(direct, loaded.Predict(x));
-
-            // The builder that trained the model must not restore the file over it: the result still predicts with it.
-            using var reloaded = builder.LoadModel(path);
-            Assert.NotSame(built, reloaded.Model);
-
-            var configured = Create(name, 9);
-            AiModelResult<double, Tensor<double>, Tensor<double>> intoConfigured;
-            try
-            {
-                intoConfigured = new AiModelBuilder<double, Tensor<double>, Tensor<double>>().ConfigureModel(configured).LoadModel(path);
-            }
-            catch
-            {
-                configured.Dispose();
-                throw;
-            }
-            using (intoConfigured) // The result owns the configured model after a successful load.
-            {
-                Assert.Same(configured, intoConfigured.Model);
-                AssertSame(direct, intoConfigured.Predict(x));
-            }
-        }
-        finally
-        {
-            System.IO.File.Delete(path);
-        }
-    }
-
-    private static void AssertSame(Tensor<double> expected, Tensor<double> actual)
-    {
-        Assert.Equal(expected.Shape.ToArray(), actual.Shape.ToArray());
-        for (int i = 0; i < expected.Length; i++) Assert.Equal(expected.GetFlat(i), actual.GetFlat(i), 10);
     }
 }

@@ -1,11 +1,18 @@
 using System;
 using System.IO;
+using System.Linq;
+using System.Text;
+using System.Threading.Tasks;
 using AiDotNet.Enums;
 using AiDotNet.Helpers;
 using AiDotNet.Interfaces;
 using AiDotNet.LossFunctions;
 using AiDotNet.NeuralNetworks;
+using AiDotNet.Models.Options;
+using AiDotNet.Models.Results;
+using AiDotNet.Optimizers;
 using AiDotNet.Tensors.LinearAlgebra;
+using Newtonsoft.Json.Linq;
 using Xunit;
 
 namespace AiDotNet.Tests.UnitTests.NeuralNetworks;
@@ -50,6 +57,42 @@ public class SavedNetworkPartsTests
         using var network = new FeedForwardNeuralNetwork<double>(Architecture());
         using var rebuilt = Rebuild(network);
         Assert.IsType(network.DefaultLossFunction.GetType(), rebuilt.DefaultLossFunction);
+    }
+
+    [Fact(Timeout = 120000)]
+    public async Task AResultFileOfAnEarlierRelease_StillLoads()
+    {
+        var x = new Tensor<double>(new[] { 12, 3 }, new Vector<double>(Enumerable.Range(0, 36).Select(i => Math.Sin(0.7 * i)).ToArray()));
+        var y = new Tensor<double>(new[] { 12, 1 }, new Vector<double>(Enumerable.Range(0, 12).Select(i => i % 2 * 1.0).ToArray()));
+        using var network = new FeedForwardNeuralNetwork<double>(Architecture());
+        using var result = await new AiModelBuilder<double, Tensor<double>, Tensor<double>>()
+            .ConfigureModel(network)
+            .ConfigureDataLoader(AiDotNet.Data.Loaders.DataLoaders.FromTensors(x, y))
+            .ConfigureOptimizer(new AdamWOptimizer<double, Tensor<double>, Tensor<double>>(network,
+                new AdamWOptimizerOptions<double, Tensor<double>, Tensor<double>> { InitialLearningRate = 1e-2, MaxIterations = 3, BatchSize = 4 }))
+            .BuildAsync();
+        var type = result.Model!.GetType();
+        string path = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N") + ".aimodel");
+        try
+        {
+            result.SaveModel(path);
+            // Earlier releases described the network itself where its type is named now.
+            var file = JObject.Parse(Encoding.UTF8.GetString(CompressionHelper.DecompressIfNeeded(File.ReadAllBytes(path))));
+            var best = Assert.IsType<JObject>(file.SelectToken("OptimizationResult.BestSolution"));
+            Assert.Contains("SavedNetworkReference", best["$type"]?.ToString() ?? string.Empty, StringComparison.Ordinal);
+            best.Replace(new JObject { ["$type"] = $"{type.FullName}, {type.Assembly.GetName().Name}", ["SupportsTraining"] = true });
+            File.WriteAllText(path, file.ToString());
+
+            using var loaded = AiModelResult<double, Tensor<double>, Tensor<double>>.LoadModel(
+                path, _ => new FeedForwardNeuralNetwork<double>(Architecture()));
+            var expected = result.Predict(x);
+            var actual = loaded.Predict(x);
+            for (int i = 0; i < expected.Length; i++) Assert.Equal(expected.GetFlat(i), actual.GetFlat(i), 10);
+        }
+        finally
+        {
+            File.Delete(path);
+        }
     }
 
     private sealed class WeightedLoss : LossFunctionBase<double>
