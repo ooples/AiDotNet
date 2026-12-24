@@ -62,9 +62,13 @@ internal sealed class PartialCorrelationTest
     /// <param name="values">The table row by row; one row per observation, one column per variable.</param>
     /// <param name="observations">The number of rows.</param>
     /// <param name="variables">The number of columns.</param>
+    /// <param name="precision">
+    /// The relative rounding error of the values: 2^-52 for data computed in double, 2^-23 for data computed in
+    /// float. It decides which variations count as rounding error.
+    /// </param>
     /// <exception cref="ArgumentException">When the sizes don't fit together or a value is not finite.</exception>
-    public PartialCorrelationTest(double[] values, int observations, int variables)
-        : this(observations, variables, ColumnsOf(values, observations, variables))
+    public PartialCorrelationTest(double[] values, int observations, int variables, double precision = MachineEpsilon)
+        : this(observations, variables, ColumnsOf(values, observations, variables), precision)
     {
     }
 
@@ -74,11 +78,18 @@ internal sealed class PartialCorrelationTest
     /// <param name="column">
     /// Gives a new array with the values of a variable. It is called once per variable, by several threads.
     /// </param>
-    public PartialCorrelationTest(int observations, int variables, Func<int, double[]> column)
+    /// <param name="precision">
+    /// The relative rounding error of the values: 2^-52 for data computed in double, 2^-23 for data computed in
+    /// float. It decides which variations count as rounding error.
+    /// </param>
+    public PartialCorrelationTest(int observations, int variables, Func<int, double[]> column,
+        double precision = MachineEpsilon)
     {
         Guard.NotNull(column);
         if (observations < 1) throw new ArgumentOutOfRangeException(nameof(observations), "At least one observation is needed.");
         if (variables < 1) throw new ArgumentOutOfRangeException(nameof(variables), "At least one variable is needed.");
+        if (!(precision >= MachineEpsilon && precision < 1.0))
+            throw new ArgumentOutOfRangeException(nameof(precision), "The precision must be from 2^-52 to below 1.");
         Observations = observations;
         Variables = variables;
         _columns = new double[variables][];
@@ -89,7 +100,7 @@ internal sealed class PartialCorrelationTest
         Parallel.For(0, variables, i =>
         {
             double[] values = column(i);
-            (_constant[i], _rounding[i]) = Standardize(values);
+            (_constant[i], _rounding[i]) = Standardize(values, precision);
             _columns[i] = values;
         });
         Parallel.For(0, variables, i =>
@@ -160,12 +171,16 @@ internal sealed class PartialCorrelationTest
 
         double rounding = 0.0;
         for (int i = 0; i < size; i++) rounding = Math.Max(rounding, _rounding[order[i]]);
-        double tolerance = RoundingSafety * size * rounding;
+        double largestError = RoundingSafety * size * rounding;
 
         // The matrix is accurate enough when the residuals stand far above the rounding error of the data.
-        if (Observations - size >= 1 && tolerance * tolerance < SmallestSafePivot && TestByCholesky(order, size) is { } result)
+        if (Observations - size >= 1 && largestError * largestError < SmallestSafePivot
+            && TestByCholesky(order, size) is { } result)
+        {
             return result;
-        return TestByQr(order, size, tolerance);
+        }
+
+        return TestByQr(order, size);
     }
 
     /// <summary>The test from the correlation matrix, or null when a pivot is too small to be accurate.</summary>
@@ -196,28 +211,36 @@ internal sealed class PartialCorrelationTest
     }
 
     /// <summary>The test by Gram-Schmidt with reorthogonalization on the standardized samples.</summary>
-    private (double Statistic, double PValue) TestByQr(int[] order, int size, double tolerance)
+    /// <remarks>
+    /// Each residual is compared with its own rounding error. One limit for all would let a single inexact
+    /// condition, such as a nearly constant one, hide residuals that don't depend on it.
+    /// </remarks>
+    private (double Statistic, double PValue) TestByQr(int[] order, int size)
     {
-        var basis = new List<double[]>(size);
+        var basis = new List<Direction>(size);
         for (int i = 0; i < size - 2; i++)
         {
             // Once the basis spans every centred column, the test has no degrees of freedom left.
             if (Observations - 2 - basis.Count < 1) return (0.0, 1.0);
-            double[] residual = Residual(order[i], basis);
-            if (Normalize(residual, tolerance)) basis.Add(residual);
+            if (ResidualDirection(order[i], basis) is { } direction) basis.Add(direction);
         }
 
         int degreesOfFreedom = Observations - 2 - basis.Count;
         if (degreesOfFreedom < 1) return (0.0, 1.0);
 
-        double[] x = Residual(order[size - 2], basis);
-        double[] y = Residual(order[size - 1], basis);
-        if (!Normalize(x, tolerance) || !Normalize(y, tolerance)) return (0.0, 1.0);
+        if (ResidualDirection(order[size - 2], basis) is not { } x
+            || ResidualDirection(order[size - 1], basis) is not { } y)
+        {
+            return (0.0, 1.0);
+        }
 
-        double along = Dot(x, y);
-        Subtract(y, along, x);
-        double across = Math.Sqrt(Dot(y, y));
-        return across <= tolerance ? (Math.Sign(along), 0.0) : Result(along, across, degreesOfFreedom);
+        double along = Dot(x.Vector, y.Vector);
+        Subtract(y.Vector, along, x.Vector);
+        double across = Math.Sqrt(Dot(y.Vector, y.Vector));
+        double rounding = y.Rounding + Math.Abs(along) * x.Rounding;
+        return across <= RoundingSafety * rounding
+            ? (Math.Sign(along), 0.0)
+            : Result(along, across, degreesOfFreedom);
     }
 
     /// <summary>
@@ -234,22 +257,32 @@ internal sealed class PartialCorrelationTest
         => Math.Min(1.0, 2.0 * StatisticalSpecialFunctions.StudentTSurvival(
             ratio * Math.Sqrt(degreesOfFreedom), degreesOfFreedom));
 
-    private double[] Residual(int variable, List<double[]> basis)
+    /// <summary>
+    /// The unit vector along the residual of a variable after projection on the basis, or null when the residual
+    /// is no longer than its rounding error, i.e. the basis determines the variable.
+    /// </summary>
+    private Direction? ResidualDirection(int variable, List<Direction> basis)
     {
         var residual = (double[])_columns[variable].Clone();
+        var coefficients = new double[basis.Count];
         for (int pass = 0; pass < 2; pass++)
-            foreach (double[] direction in basis)
-                Subtract(residual, Dot(residual, direction), direction);
-        return residual;
-    }
+        {
+            for (int k = 0; k < coefficients.Length; k++)
+            {
+                double coefficient = Dot(residual, basis[k].Vector);
+                Subtract(residual, coefficient, basis[k].Vector);
+                coefficients[k] += coefficient;
+            }
+        }
 
-    /// <summary>Scales a vector to unit length; false when its length is no more than the rounding error.</summary>
-    private static bool Normalize(double[] vector, double tolerance)
-    {
-        double length = Math.Sqrt(Dot(vector, vector));
-        if (length <= tolerance) return false;
-        for (int i = 0; i < vector.Length; i++) vector[i] /= length;
-        return true;
+        // The error of a basis vector enters in proportion to how much of the vector was subtracted.
+        double rounding = _rounding[variable];
+        for (int k = 0; k < coefficients.Length; k++) rounding += Math.Abs(coefficients[k]) * basis[k].Rounding;
+
+        double length = Math.Sqrt(Dot(residual, residual));
+        if (length <= RoundingSafety * rounding) return null;
+        for (int i = 0; i < residual.Length; i++) residual[i] /= length;
+        return new Direction(residual, rounding / length);
     }
 
     private static void Subtract(double[] target, double factor, double[] vector)
@@ -261,7 +294,7 @@ internal sealed class PartialCorrelationTest
     /// Centres a column and scales it to unit length. A column whose variation is no more than rounding error is
     /// constant and becomes zero.
     /// </summary>
-    private static (bool Constant, double Rounding) Standardize(double[] column)
+    private static (bool Constant, double Rounding) Standardize(double[] column, double precision)
     {
         double largest = 0.0, low = column[0], high = column[0];
         foreach (double value in column)
@@ -288,7 +321,7 @@ internal sealed class PartialCorrelationTest
         }
 
         double length = Math.Sqrt(Dot(column, column));
-        double error = Math.Sqrt(column.Length) * MachineEpsilon;
+        double error = Math.Sqrt(column.Length) * precision;
         if (length <= RoundingSafety * error)
         {
             Array.Clear(column, 0, column.Length);
@@ -326,5 +359,19 @@ internal sealed class PartialCorrelationTest
             for (int row = 0; row < observations; row++) column[row] = values[row * variables + variable];
             return column;
         };
+    }
+
+    /// <summary>A unit vector with the length of its rounding error.</summary>
+    private sealed class Direction
+    {
+        public Direction(double[] vector, double rounding)
+        {
+            Vector = vector;
+            Rounding = rounding;
+        }
+
+        public double[] Vector { get; }
+
+        public double Rounding { get; }
     }
 }

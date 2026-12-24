@@ -55,6 +55,90 @@ public class PartialCorrelationTestTests
         Assert.Equal((0.0, 1.0), test.Test(4, 0, new[] { 2 }));
     }
 
+    /// <summary>The columns as one table, first rounded to float when asked.</summary>
+    private static PartialCorrelationTest TestOn(bool asFloat, params double[][] columns)
+    {
+        int rows = columns[0].Length;
+        var table = new double[rows * columns.Length];
+        for (int row = 0; row < rows; row++)
+        {
+            for (int column = 0; column < columns.Length; column++)
+            {
+                double value = columns[column][row];
+                table[row * columns.Length + column] = asFloat ? (float)value : value;
+            }
+        }
+
+        return asFloat
+            ? new PartialCorrelationTest(table, rows, columns.Length, Math.Pow(2, -23))
+            : new PartialCorrelationTest(table, rows, columns.Length);
+    }
+
+    [Theory]
+    [InlineData(false, -47)]
+    [InlineData(true, -18)]
+    public void Test_NearlyConstantCondition_DoesNotHideDependence(bool asFloat, int exponent)
+    {
+        // The condition 1 +- 2^exponent varies by little more than its rounding error. Removing its mean first
+        // must not change any result.
+        double[] x = { -1, -1, 1, 1, -1, -1, 1, 1 };
+        double[] y = { -1, -2, 1, 1, -1, -1, 3, 1 };
+        double delta = Math.Pow(2, exponent);
+        double[] centred = { delta, -delta, delta, -delta, delta, -delta, delta, -delta };
+        double[] shifted = Array.ConvertAll(centred, value => 1 + value);
+        foreach (double[] z in new[] { shifted, centred })
+        {
+            var test = TestOn(asFloat, x, x, y, z);
+            Assert.Equal((1.0, 0.0), test.Test(0, 1, new[] { 3 }));
+
+            // The part of y - 0.125 orthogonal to z has squared length 17.75 and product 11 with x.
+            var (statistic, pValue) = test.Test(0, 2, new[] { 3 });
+            Assert.Equal(11 / Math.Sqrt(8 * 17.75), statistic, 12);
+            Assert.Equal(PartialCorrelationTest.PValue(statistic, 5), pValue, 12);
+        }
+    }
+
+    [Theory]
+    [InlineData(false, 1048576)]
+    [InlineData(true, 8192)]
+    public void Test_VariableDeterminedByNearlyCollinearConditions_ShowsNoDependence(bool asFloat, double factor)
+    {
+        // The conditions c and factor * c + a determine x = 3 c - a exactly. All values are integers that the
+        // number type holds without rounding.
+        const int n = 40;
+        long state = 77;
+        double Next()
+        {
+            state = (state * 1103515245 + 12345) % 2147483648;
+            return (state >> 16) % 1001 - 500;
+        }
+
+        double[] c = new double[n], a = new double[n], y = new double[n];
+        for (int i = 0; i < n; i++) (c[i], a[i], y[i]) = (Next(), Next(), Next());
+        double[] x = new double[n], mixed = new double[n];
+        for (int i = 0; i < n; i++) (x[i], mixed[i]) = (3 * c[i] - a[i], factor * c[i] + a[i]);
+
+        var test = TestOn(asFloat, x, y, c, mixed);
+        Assert.Equal((0.0, 1.0), test.Test(0, 1, new[] { 2, 3 }));
+        Assert.Equal((0.0, 1.0), test.Test(1, 0, new[] { 3, 2 }));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Test_RoundedCombinationOfConditions_IsDetermined(bool asFloat)
+    {
+        // x = 0.1 c + 0.3 a is rounded, so its residual is not zero but as small as the rounding error.
+        double[] c = { 3, -7, 12, 5, -9, 1, 8, -4 }, a = { 2, 11, -6, 7, -3, -8, 4, 9 };
+        double[] y = { 1, 4, -2, 6, 3, -5, 7, 2 }, x = new double[8];
+        for (int i = 0; i < 8; i++) x[i] = 0.1 * c[i] + 0.3 * a[i];
+        Assert.Equal((0.0, 1.0), TestOn(asFloat, x, y, c, a).Test(0, 1, new[] { 2, 3 }));
+
+        // Rounding noise on a constant is no variation either.
+        double[] constant = Array.ConvertAll(c, value => asFloat ? 1 + value * 1e-8 : 1 + value * 1e-17);
+        Assert.Equal((0.0, 1.0), TestOn(asFloat, constant, y).Test(0, 1, Array.Empty<int>()));
+    }
+
     [Fact]
     public void PValue_ByHand()
     {
