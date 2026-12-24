@@ -16195,8 +16195,6 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
                 });
                 return true;
             }
-            // One network's objective can read the weights another one trains (a GAN's generator and discriminator).
-            OwnTrainableWeights();
             foreach (var objective in objectives)
             {
                 Guard.NotNull(objective);

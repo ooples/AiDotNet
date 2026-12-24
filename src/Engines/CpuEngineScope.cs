@@ -11,15 +11,7 @@ internal static class CpuEngineScope
 {
     // The process default can differ from the enclosing model's engine. Writing either one to
     // Current would also affect unrelated models and could retain an engine past its lifetime.
-    // A caller already on the plain CPU engine keeps that instance; an engine derived from it is replaced.
-    internal static IDisposable Enter()
-        => AiDotNetEngine.Current.GetType() == typeof(CpuEngine) ? NoScope.Instance : ModelEngineLease.EnterCpu();
-
-    private sealed class NoScope : IDisposable
-    {
-        internal static readonly NoScope Instance = new();
-        public void Dispose() { }
-    }
+    internal static IDisposable Enter() => ModelEngineLease.EnterCpu();
 }
 
 /// <summary>
