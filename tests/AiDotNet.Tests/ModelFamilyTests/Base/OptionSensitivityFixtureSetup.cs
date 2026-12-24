@@ -1739,6 +1739,10 @@ internal static class OptionSensitivityFixtureSetup
 
     private static bool TryTrainOptionCore<T>(INeuralNetworkModel<T> network, Tensor<T> input, string option)
     {
+        if (network is AiDotNet.NeuralNetworks.Tabular.TabularNeuralNetworkBase<T> table
+            && table.GetOptions() is AiDotNet.Models.Options.TabularNetworkOptions
+            && TabularOptionFixture.TryTrain(table, input.Shape[input.Rank - 1], option))
+            return true;
         if (network is AiDotNet.Audio.LanguageIdentification.Wav2Vec2LanguageIdentifier<T> lid && option == "FeatureProjectionDropout")
         {
             // The projection dropout acts before SpecAugment's time masks (10-frame spans, at least two). The fixture's
@@ -2173,6 +2177,7 @@ internal static class OptionSensitivityFixtureSetup
     {
         options.CategoricalColumns = [0, 1];
         options.CategoricalCardinalities = [3, 4];
+        TabularOptionFixture.Prepare(options, option, (name, value) => SetOption(options, name, value));
         if (options is AiDotNet.Models.Options.FTTransformerOptions<double> or AiDotNet.Models.Options.FTTransformerOptions<float>
             && option == "ShareKeyValueCompression")
             SetOption(options, "KeyValueCompressionRatio", 0.5);
