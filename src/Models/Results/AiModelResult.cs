@@ -6179,7 +6179,7 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
                     throw new InvalidOperationException("This result holds no model, so there is nothing to save.");
 
                 var flags = ModelResultFileFlags.HasBestSolution;
-                if (PreprocessingInfo is { } preprocessing && (preprocessing.IsFitted || preprocessing.IsTargetFitted))
+                if (PredictionsNeedResult)
                     flags |= ModelResultFileFlags.PredictionsNeedResult;
                 if (ModelMetaData is { OffersModelData: true })
                     flags |= ModelResultFileFlags.HasMetadataModelData;
@@ -6320,19 +6320,77 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
     /// This method will throw an exception if the deserialization process fails for any component.
     /// </para>
     /// </remarks>
-    public void Deserialize(byte[] data) => DeserializeCore(data, hasFactoryModel: false);
-
-    private void DeserializeCore(byte[] data, bool hasFactoryModel)
+    public void Deserialize(byte[] data)
     {
         if (data is null || data.Length == 0)
             throw new ArgumentException("Deserialization data cannot be null or empty.", nameof(data));
         ModelPersistenceGuard.EnforceBeforeDeserialize();
         try
         {
-            // Decompress if needed (CompressionHelper automatically detects compressed data)
-            var decompressedData = CompressionHelper.DecompressIfNeeded(data);
-            var jsonString = Encoding.UTF8.GetString(decompressedData);
+            // CompressionHelper automatically detects compressed data
+            string json = Encoding.UTF8.GetString(CompressionHelper.DecompressIfNeeded(data));
+            RestoreFrom(json, created: null, modelBytes: null, offersModelData: false);
+        }
+        catch (Exception ex) when (!IsLoadFailure(ex))
+        {
+            throw LoadFailure(ex);
+        }
+    }
 
+    private const string LoadFailurePrefix = "Failed to deserialize the model: ";
+
+    private static bool IsLoadFailure(Exception ex)
+        => ex is InvalidOperationException && ex.Message.StartsWith(LoadFailurePrefix, StringComparison.Ordinal);
+
+    private static InvalidOperationException LoadFailure(Exception ex) => new(LoadFailurePrefix + ex.Message, ex);
+
+    /// <summary>Whether predictions need more than the model: preprocessing or target scaling.</summary>
+    internal bool PredictionsNeedResult
+        => PreprocessingInfo is { } preprocessing && (preprocessing.IsFitted || preprocessing.IsTargetFitted);
+
+    /// <summary>Takes over the model from a file that holds nothing else.</summary>
+    internal void RestoreFromModelOnly(IFullModel<T, TInput, TOutput> model, string notice)
+    {
+        Model = model;
+        TrainingNotices = [notice];
+    }
+
+    /// <summary>
+    /// Opens a file for a caller that has no builder: with the key this machine is configured for, as the builder does
+    /// when it has none of its own.
+    /// </summary>
+    private static AiModelResult<T, TInput, TOutput> Open(
+        string filePath, Func<ModelMetadata<T>, IFullModel<T, TInput, TOutput>>? modelFactory,
+        AiModelResult<T, TInput, TOutput> into)
+    {
+        if (ModelFileHeader.HasHeader(filePath) && ModelLoader.Inspect(filePath).IsEncrypted)
+        {
+            var key = ModelFileKey.ForLoading(null);
+            key.Open((licenseKey, token) => ModelResultLoader.Load(filePath, licenseKey, token, modelFactory, into));
+            key.RecordSuccess();
+            return into;
+        }
+
+        ModelPersistenceGuard.EnforceBeforeLoad();
+        using (ModelPersistenceGuard.InternalOperation())
+        {
+            return ModelResultLoader.Load(filePath, null, null, modelFactory, into);
+        }
+    }
+
+    /// <summary>Takes over what a file holds, once its JSON has been read and its empty model created.</summary>
+    /// <param name="json">The result as <see cref="Serialize()"/> writes it.</param>
+    /// <param name="created">
+    /// The empty model, already set as <see cref="Model"/>; <c>null</c> to use the model this result holds, or else the one
+    /// the JSON describes.
+    /// </param>
+    /// <param name="modelBytes">The model's own bytes; <c>null</c> when they are in the JSON.</param>
+    /// <param name="offersModelData">Whether the metadata offered the model's bytes when the file was written.</param>
+    internal void RestoreFrom(
+        string json, ModelCreation.CreatedModel? created, Stream? modelBytes, bool offersModelData)
+    {
+        try
+        {
             // Create JSON settings with custom converters and safe type binding
             // Use TypeNameHandling.Auto to match serialization and minimize type info exposure
             var settings = new JsonSerializerSettings
@@ -6340,11 +6398,11 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
                 TypeNameHandling = TypeNameHandling.Auto,
                 SerializationBinder = new SafeSerializationBinder(),
                 Converters = JsonConverterRegistry.GetAllConverters(),
-                ContractResolver = new AiModelResultContractResolver(skipsModel: hasFactoryModel || Model is not null)
+                ContractResolver = new AiModelResultContractResolver(skipsModel: Model is not null)
             };
 
             // Deserialize the object
-            var deserializedObject = JsonConvert.DeserializeObject<AiModelResult<T, TInput, TOutput>>(jsonString, settings);
+            var deserializedObject = JsonConvert.DeserializeObject<AiModelResult<T, TInput, TOutput>>(json, settings);
 
             if (deserializedObject != null)
             {
@@ -6413,17 +6471,19 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
 
                 // Restore the model's internal state from the model-owned serialized payload when available.
                 // Fall back to metadata.ModelData for older payloads that stored the snapshot there.
-                var modelBytes = SerializedModelData;
-                if (modelBytes == null || modelBytes.Length == 0)
+                if (Model is { } empty)
                 {
-                    modelBytes = ModelMetaData?.ModelData ?? [];
-                }
-
-                if (Model != null && modelBytes.Length > 0)
-                {
-                    // Model is the JSON skeleton built from the type's defaults, so it adopts the saved architecture.
-                    using (AiDotNet.NeuralNetworks.SerializedArchitectureAdoption.Begin())
-                        Model.Deserialize(modelBytes);
+                    created ??= new ModelCreation.CreatedModel(empty, constructorRan: true);
+                    if (modelBytes is not null)
+                    {
+                        created.Restore(model => StreamingModelPersistence.ReaderFor(model)(modelBytes));
+                        if (offersModelData) ModelMetaData?.SetModelDataProvider(empty.Serialize);
+                    }
+                    else
+                    {
+                        byte[] saved = SerializedModelData is { Length: > 0 } own ? own : ModelMetaData?.ModelData ?? [];
+                        if (saved.Length > 0) created.Restore(model => model.Deserialize(saved));
+                    }
                 }
 
                 if (Model != null)
@@ -6470,9 +6530,9 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
                 throw new InvalidOperationException("Deserialization resulted in a null object.");
             }
         }
-        catch (Exception ex)
+        catch (Exception ex) when (!IsLoadFailure(ex))
         {
-            throw new InvalidOperationException($"Failed to deserialize the model: {ex.Message}", ex);
+            throw LoadFailure(ex);
         }
     }
 
@@ -6576,13 +6636,20 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
             throw new FileNotFoundException($"Model file not found at path: {filePath}", filePath);
         }
 
-        Helpers.ModelPersistenceGuard.EnforceBeforeLoad();
-
-        var data = File.ReadAllBytes(filePath);
-        using (Helpers.ModelPersistenceGuard.InternalOperation())
+        if (!ModelFileHeader.HasHeader(filePath))
         {
-            Deserialize(data);
+            Helpers.ModelPersistenceGuard.EnforceBeforeLoad();
+
+            var data = File.ReadAllBytes(filePath);
+            using (Helpers.ModelPersistenceGuard.InternalOperation())
+            {
+                Deserialize(data);
+            }
+
+            return;
         }
+
+        Open(filePath, Model is { } existing ? _ => existing : null, into: this);
     }
 
     /// <summary>
@@ -6628,54 +6695,13 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
         string filePath,
         Func<ModelMetadata<T>, IFullModel<T, TInput, TOutput>> modelFactory)
     {
-        // First, we need to read the file
-        byte[] data = File.ReadAllBytes(filePath);
+        if (string.IsNullOrWhiteSpace(filePath))
+            throw new ArgumentException("File path cannot be null or empty.", nameof(filePath));
+        if (modelFactory is null) throw new ArgumentNullException(nameof(modelFactory));
+        if (!File.Exists(filePath))
+            throw new FileNotFoundException($"Model file not found at path: {filePath}", filePath);
 
-        // Extract metadata to determine model type
-        var metadata = ExtractMetadataFromSerializedData(data);
-
-        // Create a new model instance of the appropriate type
-        var model = modelFactory(metadata);
-
-        // Create a new AiModelResult with the model
-        var result = new AiModelResult<T, TInput, TOutput>
-        {
-            Model = model
-        };
-
-        // Use the factory instance for the model-owned bytes, including networks without a JSON constructor.
-        result.DeserializeCore(data, hasFactoryModel: true);
-
-        return result;
-    }
-
-    private static ModelMetadata<T> ExtractMetadataFromSerializedData(byte[] data)
-    {
-        // Decompress if needed (CompressionHelper automatically detects compressed data)
-        var decompressedData = CompressionHelper.DecompressIfNeeded(data);
-        var jsonString = Encoding.UTF8.GetString(decompressedData);
-        var serializer = JsonSerializer.Create(new JsonSerializerSettings
-        {
-            // Matches serialization and minimizes type info exposure
-            TypeNameHandling = TypeNameHandling.Auto,
-            SerializationBinder = new SafeSerializationBinder(),
-            Converters = JsonConverterRegistry.GetAllConverters(),
-            ConstructorHandling = ConstructorHandling.AllowNonPublicDefaultConstructor
-        });
-
-        // Only the metadata: creating the model in the file is what the caller's factory is for.
-        using var reader = new JsonTextReader(new StringReader(jsonString));
-        while (reader.Read())
-        {
-            if (reader.Depth == 1 && reader.TokenType == JsonToken.PropertyName
-                && string.Equals(reader.Value as string, nameof(ModelMetaData), StringComparison.Ordinal))
-            {
-                reader.Read();
-                return serializer.Deserialize<ModelMetadata<T>>(reader) ?? new();
-            }
-        }
-
-        return new();
+        return Open(filePath, modelFactory, into: new AiModelResult<T, TInput, TOutput>());
     }
 
     /// <summary>

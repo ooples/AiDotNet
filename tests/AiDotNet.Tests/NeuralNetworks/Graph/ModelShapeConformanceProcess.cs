@@ -107,7 +107,7 @@ internal static class ModelShapeConformanceProcess
     /// Runs the worker and returns its last stdout line, or a non-null <c>Status</c> saying why there
     /// is none.
     /// </summary>
-    private static async Task<(string? Status, string? Error, string? Json)> RunWorkerAsync(
+    internal static async Task<(string? Status, string? Error, string? Json)> RunWorkerAsync(
         IReadOnlyList<string> arguments,
         TimeSpan timeout)
     {

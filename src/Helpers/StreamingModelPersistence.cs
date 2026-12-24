@@ -245,6 +245,12 @@ internal static class StreamingModelPersistence
         };
     }
 
+    /// <summary>Reads a payload into a model in the way the model supports.</summary>
+    // Chosen from the instance, not from its registered type: a factory may hand back a byte-only serializer, or a
+    // subclass that overrides Deserialize(byte[]), and that instance receives the payload as one array.
+    internal static Action<Stream> ReaderFor(IModelSerializer model)
+        => SelectReader(model, model is IStreamingModelSerializer streaming ? (Action<Stream>)streaming.Deserialize : null);
+
     /// <summary>
     /// Returns the reader a file load must use for <paramref name="model"/>: the streaming reader, unless the model is
     /// not a streaming serializer at all or its type overrides <c>Deserialize(byte[])</c> below the type that supplies

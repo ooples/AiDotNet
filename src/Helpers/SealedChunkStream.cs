@@ -125,72 +125,97 @@ internal sealed class SealedChunkWriter : Stream
     }
 }
 
-/// <summary>Decrypts chunks written by <see cref="SealedChunkWriter"/>, checking each before any of it is returned.</summary>
+/// <summary>
+/// Decrypts chunks written by <see cref="SealedChunkWriter"/>, checking each before any of it is returned. It can move to
+/// any position, which models need to find the end of their own data.
+/// </summary>
 internal sealed class SealedChunkReader : Stream
 {
     private readonly Stream _source;
+    private readonly long _start;
+    private readonly long _sealedLength;
+    private readonly long _length;
+    private readonly long _chunkCount;
+    private readonly int _chunkSize;
     private readonly AesGcm _cipher;
     private readonly byte[] _noncePrefix;
     private readonly byte[] _associatedData;
     private readonly byte[] _sealed;
     private readonly byte[] _plain;
     private readonly byte[] _nonce = new byte[SealedChunks.NonceSize];
-    private readonly int _chunkSize;
-    private long _remaining;
-    private int _position;
-    private int _count;
-    private uint _number;
-    private bool _last;
+    private long _loaded = -1;
+    private int _loadedLength;
+    private long _position;
 
+    /// <param name="source">A stream that can seek; the payload starts at its current position.</param>
     /// <param name="length">The number of encrypted bytes, tags included, that belong to the payload.</param>
     internal SealedChunkReader(
         Stream source, long length, byte[] key, byte[] noncePrefix, byte[] associatedData, int chunkSize)
     {
         SealedChunks.CheckArguments(noncePrefix, associatedData, chunkSize);
         _source = source ?? throw new ArgumentNullException(nameof(source));
-        if (length < SealedChunks.TagSize)
-            throw new InvalidDataException("The encrypted payload is too short to hold a chunk.");
-        _remaining = length;
+        _start = source.Position;
+        if (length < SealedChunks.TagSize || length > source.Length - _start)
+            throw new InvalidDataException("The encrypted payload is cut off.");
+
+        long full = (long)chunkSize + SealedChunks.TagSize;
+        _chunkCount = (length + full - 1) / full;
+        if (length - (_chunkCount - 1) * full < SealedChunks.TagSize)
+            throw new InvalidDataException("The encrypted payload is cut off.");
+        if (_chunkCount - 1 > uint.MaxValue)
+            throw new InvalidDataException("The encrypted payload has more chunks than a file can have.");
+
+        _sealedLength = length;
+        _length = length - _chunkCount * SealedChunks.TagSize;
         _noncePrefix = noncePrefix;
         _associatedData = associatedData;
         _chunkSize = chunkSize;
         // Never more than the payload holds, so a forged chunk size can't force a large allocation.
-        int capacity = (int)Math.Min(chunkSize, length - SealedChunks.TagSize);
-        _plain = new byte[capacity];
-        _sealed = new byte[checked(capacity + SealedChunks.TagSize)];
+        int capacity = (int)Math.Min(full, length);
+        _sealed = new byte[capacity];
+        _plain = new byte[capacity - SealedChunks.TagSize];
         _cipher = new AesGcm(key, SealedChunks.TagSize);
     }
 
     public override bool CanRead => true;
-    public override bool CanSeek => false;
+    public override bool CanSeek => true;
     public override bool CanWrite => false;
-    public override long Length => throw new NotSupportedException();
-    public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
+    public override long Length => _length;
+
+    public override long Position
+    {
+        get => _position;
+        set => _position = value >= 0 ? value : throw new ArgumentOutOfRangeException(nameof(value));
+    }
+
+    /// <summary>Checks every chunk, so nothing is used from a file that was changed anywhere.</summary>
+    internal void Verify()
+    {
+        for (long chunk = 0; chunk < _chunkCount; chunk++) Load(chunk);
+    }
 
     public override int Read(byte[] buffer, int offset, int count)
     {
         if (buffer is null) throw new ArgumentNullException(nameof(buffer));
         if (offset < 0 || count < 0 || offset > buffer.Length - count) throw new ArgumentOutOfRangeException(nameof(count));
-        if (count == 0) return 0;
-        while (_position == _count)
-        {
-            if (_last) return 0;
-            Open();
-        }
+        if (count == 0 || _position >= _length) return 0;
 
-        int take = Math.Min(count, _count - _position);
-        Buffer.BlockCopy(_plain, _position, buffer, offset, take);
+        long chunk = _position / _chunkSize;
+        if (chunk != _loaded) Load(chunk);
+        int within = (int)(_position - chunk * _chunkSize);
+        int take = Math.Min(count, _loadedLength - within);
+        Buffer.BlockCopy(_plain, within, buffer, offset, take);
         _position += take;
         return take;
     }
 
-    private void Open()
+    private void Load(long chunk)
     {
+        _loaded = -1;
         long full = (long)_chunkSize + SealedChunks.TagSize;
-        bool last = _remaining <= full;
-        int size = (int)Math.Min(full, _remaining);
-        if (size < SealedChunks.TagSize) throw new InvalidDataException("The encrypted payload is cut off.");
-
+        long at = chunk * full;
+        int size = (int)Math.Min(full, _sealedLength - at);
+        _source.Position = _start + at;
         int read = 0;
         while (read < size)
         {
@@ -200,18 +225,22 @@ internal sealed class SealedChunkReader : Stream
         }
 
         int length = size - SealedChunks.TagSize;
-        SealedChunks.FillNonce(_nonce, _noncePrefix, _number, last);
+        SealedChunks.FillNonce(_nonce, _noncePrefix, (uint)chunk, last: chunk == _chunkCount - 1);
         _cipher.Decrypt(_nonce, _sealed.AsSpan(0, length), _sealed.AsSpan(length, SealedChunks.TagSize),
             _plain.AsSpan(0, length), _associatedData);
-        _remaining -= size;
-        _position = 0;
-        _count = length;
-        _last = last;
-        if (!last) _number = checked(_number + 1);
+        _loaded = chunk;
+        _loadedLength = length;
     }
 
+    public override long Seek(long offset, SeekOrigin origin) => Position = origin switch
+    {
+        SeekOrigin.Begin => offset,
+        SeekOrigin.Current => _position + offset,
+        SeekOrigin.End => _length + offset,
+        _ => throw new ArgumentOutOfRangeException(nameof(origin)),
+    };
+
     public override void Flush() { }
-    public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
     public override void SetLength(long value) => throw new NotSupportedException();
     public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
 

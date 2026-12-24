@@ -1,9 +1,5 @@
 using System.Collections.Concurrent;
 using System.Reflection;
-using System.Runtime.CompilerServices;
-#if AIDN_LEGACY_TFM
-using System.Runtime.Serialization;
-#endif
 using AiDotNet.Interfaces;
 
 namespace AiDotNet.Helpers;
@@ -214,158 +210,23 @@ internal static class ModelTypeRegistry
         return null;
     }
 
-    // The value an omitted optional argument takes: its declared default, or default(T) when the default is
-    // not representable in metadata (DBNull/Missing), which C# only allows for null / default(struct).
-    private static object? OptionalArgument(ParameterInfo parameter)
-    {
-        object? value = parameter.DefaultValue;
-        if (value is DBNull || value == Type.Missing)
-        {
-            return parameter.ParameterType.IsValueType ? Activator.CreateInstance(parameter.ParameterType) : null;
-        }
-
-        return value;
-    }
-
     /// <summary>
-    /// Creates an instance of the given model type, closing the generic with the specified numeric type T.
+    /// Creates a model with the factory registered for its type, or returns <c>null</c> when there is none.
     /// </summary>
-    /// <typeparam name="T">The numeric type to use (e.g., double, float).</typeparam>
-    /// <param name="openGenericType">
-    /// The open generic type from the registry (e.g., typeof(ConvolutionalNeuralNetwork&lt;&gt;)).
-    /// If the type is already closed, it is used directly.
-    /// </param>
-    /// <returns>An IModelSerializer instance ready for deserialization.</returns>
-    /// <exception cref="InvalidOperationException">Thrown when the instance cannot be created.</exception>
-    public static IModelSerializer CreateInstance<T>(Type openGenericType)
+    /// <param name="registeredType">The type as it is registered, open if it is generic.</param>
+    /// <param name="closedType">The type to create.</param>
+    internal static IModelSerializer? CreateFromFactory(Type registeredType, Type closedType)
     {
-        if (openGenericType is null)
+        // By the type's short name first, then by any registered alias of the same type.
+        if (!Factories.TryGetValue(registeredType.Name, out var factory))
         {
-            throw new ArgumentNullException(nameof(openGenericType));
-        }
-
-        // Close the generic type if needed
-        Type closedType;
-        if (openGenericType.IsGenericTypeDefinition)
-        {
-            try
+            foreach (var entry in TypesByName)
             {
-                closedType = openGenericType.MakeGenericType(typeof(T));
-            }
-            catch (ArgumentException ex)
-            {
-                throw new InvalidOperationException(
-                    $"Cannot close generic type '{openGenericType.Name}' with type argument '{typeof(T).Name}'. " +
-                    "The type parameter may have constraints that are not satisfied.", ex);
-            }
-        }
-        else
-        {
-            closedType = openGenericType;
-        }
-
-        // Only model types are ever constructed: the type name comes from a model file header, and a
-        // constructor of an arbitrary type must not run for it.
-        if (!typeof(IModelSerializer).IsAssignableFrom(closedType))
-        {
-            throw new InvalidOperationException(
-                $"Type '{closedType.FullName}' does not implement IModelSerializer. " +
-                "Ensure the type is a valid AiDotNet model.");
-        }
-
-        // Strategy 1: Try registered factory
-        // Look up by the type's short name first, then check any registered alias
-        // that maps to the same type (e.g., plugin-registered names).
-        string typeName = openGenericType.Name;
-        Func<Type, IModelSerializer>? factory = null;
-        if (!Factories.TryGetValue(typeName, out factory))
-        {
-            // Search for any registered name that maps to this type
-            foreach (var kvp in TypesByName)
-            {
-                if (kvp.Value == openGenericType && Factories.TryGetValue(kvp.Key, out factory))
-                {
-                    break;
-                }
+                if (entry.Value == registeredType && Factories.TryGetValue(entry.Key, out factory)) break;
             }
         }
 
-        if (factory is not null)
-        {
-            var factoryResult = factory(closedType);
-            if (factoryResult is not null)
-            {
-                return factoryResult;
-            }
-        }
-
-        // Strategy 2: Try parameterless constructor
-        var ctor = closedType.GetConstructor(
-            BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance,
-            null, Type.EmptyTypes, null);
-
-        if (ctor is not null)
-        {
-            var instance = ctor.Invoke(null);
-            if (instance is IModelSerializer serializer)
-            {
-                return serializer;
-            }
-        }
-
-        // Strategy 2b: a constructor whose parameters are ALL optional (e.g. RidgeRegression(options = null,
-        // regularization = null)). GetConstructor(Type.EmptyTypes) does not match it, and skipping it falls
-        // through to an uninitialized object whose field initializers never ran (a null state registry, so
-        // Deserialize throws). Prefer the constructor with the fewest parameters.
-        ConstructorInfo? optionalCtor = null;
-        foreach (var candidate in closedType.GetConstructors(BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance))
-        {
-            var parameters = candidate.GetParameters();
-            if (parameters.Length == 0 || !Array.TrueForAll(parameters, p => p.IsOptional)) continue;
-            if (optionalCtor is null || parameters.Length < optionalCtor.GetParameters().Length) optionalCtor = candidate;
-        }
-
-        if (optionalCtor is not null)
-        {
-            var parameters = optionalCtor.GetParameters();
-            var args = new object?[parameters.Length];
-            for (int i = 0; i < parameters.Length; i++)
-            {
-                args[i] = OptionalArgument(parameters[i]);
-            }
-
-            if (optionalCtor.Invoke(args) is IModelSerializer optionalSerializer)
-            {
-                return optionalSerializer;
-            }
-        }
-
-        // Strategy 3: Create uninitialized object (no constructor called)
-        // Deserialize() will populate all state. This works because Deserialize()
-        // is designed to fully reconstruct the model from serialized bytes.
-        try
-        {
-#if AIDN_LEGACY_TFM
-            var uninitializedObj = FormatterServices.GetUninitializedObject(closedType);
-#else
-            var uninitializedObj = RuntimeHelpers.GetUninitializedObject(closedType);
-#endif
-            if (uninitializedObj is IModelSerializer uninitializedSerializer)
-            {
-                return uninitializedSerializer;
-            }
-        }
-        catch (Exception ex)
-        {
-            throw new InvalidOperationException(
-                $"Failed to create an instance of '{closedType.FullName}'. " +
-                "The type must have either a parameterless constructor, a registered factory, " +
-                "or support uninitialized object creation.", ex);
-        }
-
-        throw new InvalidOperationException(
-            $"Type '{closedType.FullName}' does not implement IModelSerializer. " +
-            "Ensure the type is a valid AiDotNet model.");
+        return factory?.Invoke(closedType);
     }
 
     /// <summary>

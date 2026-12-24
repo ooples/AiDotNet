@@ -269,6 +269,7 @@ public class ModelStartupService : IHostedService
             enableTextGeneration: true,
             quantizeKvCacheWeights: quantizeKvCacheWeights,
             servingInferenceConfig: servingConfig);
+        if (servableModel.LoadNotice is { } notice) _logger.LogWarning("Model '{Name}': {Notice}", name, notice);
 
         var success = _modelRepository.LoadModel(name, servableModel, path);
         if (!success)

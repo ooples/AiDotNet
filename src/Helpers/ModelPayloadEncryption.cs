@@ -404,6 +404,26 @@ internal static class ModelPayloadEncryption
             PayloadEncryptionScheme.AesGcm256Signed);
     }
 
+    /// <summary>Makes the key again for a file written with <see cref="CreateFileKey"/>.</summary>
+    internal static byte[] RecreateFileKey(
+        string licenseKey, byte[]? decryptionToken, byte[] salt, PayloadEncryptionScheme scheme)
+    {
+        if (scheme == PayloadEncryptionScheme.AesGcm256) return DeriveKey(ModelKeyMaterial(licenseKey), salt);
+        if (scheme != PayloadEncryptionScheme.AesGcm256Signed)
+        {
+            throw new InvalidOperationException(
+                $"Unknown encryption scheme '{scheme}'. Please update AiDotNet to the latest version.");
+        }
+
+        if (!AssemblyIntegrityChecker.VerifyIntegrity())
+        {
+            throw new CryptographicException(
+                "Assembly integrity check failed. The library may have been tampered with.");
+        }
+
+        return DeriveSignedKey(ModelKeyMaterial(licenseKey), salt, decryptionToken);
+    }
+
     /// <summary>
     /// Derives a 256-bit AES key from a license key string and salt using PBKDF2-SHA256.
     /// </summary>

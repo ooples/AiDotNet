@@ -21,11 +21,13 @@ namespace AiDotNet.Serving.Tests.Controllers;
 public sealed class ModelFileLoadingTests
 {
     [Theory]
-    [InlineData(false, false)]
-    [InlineData(false, true)]
-    [InlineData(true, false)]
-    [InlineData(true, true)]
-    public async Task Registered_file_predicts_every_output_for_each_row(bool startup, bool facade)
+    [InlineData(false, false, false)]
+    [InlineData(false, true, false)]
+    [InlineData(false, true, true)]
+    [InlineData(true, false, false)]
+    [InlineData(true, true, false)]
+    [InlineData(true, true, true)]
+    public async Task Registered_file_predicts_every_output_for_each_row(bool startup, bool facade, bool json)
     {
         var directory = Directory.CreateTempSubdirectory();
         try
@@ -42,8 +44,14 @@ public sealed class ModelFileLoadingTests
                     new Vector<double>(new double[] { 3, 5, 7 }));
                 var result = new AiModelResult<double, Matrix<double>, Vector<double>> { Model = regression };
                 result.OptimizationResult.BestSolution = regression;
-                using (ModelPersistenceGuard.InternalOperation()) result.SaveModel(path);
-                Assert.False(ModelLoader.IsSelfDescribing(path));
+                using (ModelPersistenceGuard.InternalOperation())
+                {
+                    // Before results had a file format of their own, SaveModel wrote these bytes.
+                    if (json) File.WriteAllBytes(path, result.Serialize());
+                    else result.SaveModel(path);
+                }
+
+                Assert.Equal(!json, ModelLoader.IsSelfDescribing(path));
                 var predictions = result.Predict(batch);
                 for (int i = 0; i < batch.Rows; i++) expected[i] = new[] { predictions[i] };
             }
@@ -88,6 +96,53 @@ public sealed class ModelFileLoadingTests
             for (int i = 0; i < batch.Rows; i++)
                 for (int j = 0; j < actual.Columns; j++)
                     Assert.Equal(expected[i][j], actual[i, j], 10);
+        }
+        finally
+        {
+            directory.Delete(recursive: true);
+        }
+    }
+
+    /// <summary>A served model answers in the units it was trained on: with its feature scaling and target scaling.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Result_with_scaling_is_served_with_its_scaling(bool json)
+    {
+        var directory = Directory.CreateTempSubdirectory();
+        try
+        {
+            string path = Path.Combine(directory.FullName, "scaled.bin");
+            var x = new Matrix<double>(20, 2);
+            var y = new Vector<double>(20);
+            for (int i = 0; i < 20; i++)
+            {
+                x[i, 0] = 1000 + 10 * i;
+                x[i, 1] = 0.01 * (i % 5);
+                y[i] = 50000 + 30 * x[i, 0] - 4000 * x[i, 1];
+            }
+
+            var builder = new AiModelBuilder<double, Matrix<double>, Vector<double>>();
+            builder.ConfigureModel(new RidgeRegression<double>());
+            builder.ConfigurePreprocessing(pipeline => pipeline.Add(new AiDotNet.Preprocessing.Scalers.StandardScaler<double>()));
+            builder.ConfigureTargetScaling();
+            builder.ConfigureDataLoader(AiDotNet.Data.Loaders.DataLoaders.FromMatrixVector(x, y));
+            var result = await builder.BuildAsync();
+            using (ModelPersistenceGuard.InternalOperation())
+            {
+                if (json) File.WriteAllBytes(path, result.Serialize());
+                else result.SaveModel(path);
+            }
+
+            var expected = result.Predict(x);
+            using var served = ServableModelWrapper<double>.LoadServable(path, "scaled");
+            Assert.Null(served.LoadNotice);
+            var actual = served.PredictBatch(x);
+            for (int i = 0; i < 20; i++)
+            {
+                Assert.Equal(expected[i], actual[i, 0], 8);
+                Assert.Equal(expected[i], served.Predict(x.GetRow(i))[0], 8);
+            }
         }
         finally
         {

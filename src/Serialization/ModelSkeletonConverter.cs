@@ -1,8 +1,10 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using AiDotNet.Helpers;
 using AiDotNet.Interfaces;
 using Newtonsoft.Json;
+using Newtonsoft.Json.Linq;
 using Newtonsoft.Json.Serialization;
 
 namespace AiDotNet.Serialization;
@@ -14,7 +16,7 @@ namespace AiDotNet.Serialization;
 /// A saved result holds the model's state as the bytes of the model's own serializer. The JSON next to it exists to
 /// create an instance that can read those bytes. Writing the model's public properties there as well stored a second
 /// copy of its state, which ignored what the model itself decides to save. Files that still hold that copy load as
-/// before: this converter only writes.
+/// before: the state they hold is ignored once the model has been created.
 /// </remarks>
 internal sealed class ModelSkeletonConverter : JsonConverter
 {
@@ -23,12 +25,17 @@ internal sealed class ModelSkeletonConverter : JsonConverter
 
     internal ModelSkeletonConverter(Type declaredType) => _declaredType = declaredType;
 
-    public override bool CanRead => false;
-
     public override bool CanConvert(Type objectType) => _declaredType.IsAssignableFrom(objectType);
 
     public override object? ReadJson(JsonReader reader, Type objectType, object? existingValue, JsonSerializer serializer)
-        => throw new NotSupportedException("The skeleton of a model is read by the default JSON contract.");
+    {
+        if (reader.TokenType == JsonToken.Null) return null;
+        var skeleton = JObject.Load(reader);
+        var model = ModelCreation.CreateModelForLoading(typeof(double), header: null, skeleton, callerFactory: null).Model;
+        return objectType.IsInstanceOfType(model)
+            ? model
+            : throw new JsonSerializationException($"The {model.GetType().Name} in the file cannot be used as {objectType.Name}.");
+    }
 
     public override void WriteJson(JsonWriter writer, object? value, JsonSerializer serializer)
     {

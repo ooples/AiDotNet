@@ -117,6 +117,7 @@ public class ModelRegistryLoader<T, TInput, TOutput>
             {
                 var autoWrapper = ServableModelWrapper<T>.LoadServable(
                     registeredModel.StoragePath, name, enableBatching: true);
+                LogNotice(name, autoWrapper);
                 return _repository.LoadModelFromRegistry(
                     name,
                     autoWrapper,
@@ -372,13 +373,11 @@ public class ModelRegistryLoader<T, TInput, TOutput>
                 $"Model file not found: {registeredModel.StoragePath}", registeredModel.StoragePath);
         }
 
-        // Load via ModelLoader which handles AIMF detection, type resolution, decryption, and deserialization
-        var model = ModelLoader.Load<T>(registeredModel.StoragePath, licenseKey);
-
         var name = string.IsNullOrWhiteSpace(servingName) ? modelName : servingName;
 
-        // Auto-detect model type and create appropriate ServableModelWrapper
-        var servableModel = ServableModelWrapper<T>.FromModel(name, model);
+        // Opens every kind of saved model, and serves a complete result with its preprocessing
+        var servableModel = ServableModelWrapper<T>.LoadServable(registeredModel.StoragePath, name, licenseKey: licenseKey);
+        LogNotice(name, servableModel);
 
         return _repository.LoadModelFromRegistry(
             name,
@@ -386,6 +385,11 @@ public class ModelRegistryLoader<T, TInput, TOutput>
             registeredModel.Version,
             registeredModel.Stage.ToString(),
             registeredModel.StoragePath);
+    }
+
+    private void LogNotice(string name, ServableModelWrapper<T> model)
+    {
+        if (model.LoadNotice is { } notice) _logger.LogWarning("Model '{ModelName}': {Notice}", name, notice);
     }
 
     /// <summary>

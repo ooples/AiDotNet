@@ -65,73 +65,16 @@ public static class ModelLoader
             throw new FileNotFoundException($"Model file not found: {filePath}", filePath);
         }
 
-        // An unencrypted file for a model that streams its payload is read from disk on demand. Reading the
-        // whole file into one array first capped every loadable model at ~2 GB, whatever memory was free.
-        using (var file = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.Read, 1 << 20))
-        {
-            if (TryLoadStreaming<T>(file, decryptionToken) is { } streamed)
-                return streamed;
-        }
-
-        byte[] data = File.ReadAllBytes(filePath);
-        return LoadFromBytes<T>(data, licenseKey, decryptionToken);
-    }
-
-    /// <summary>
-    /// Loads an unencrypted AIMF file straight from <paramref name="file"/> when the model it names implements
-    /// <see cref="IStreamingModelSerializer"/>. Returns null, having loaded nothing, for anything else.
-    /// </summary>
-    private static IModelSerializer? TryLoadStreaming<T>(Stream file, byte[]? decryptionToken)
-    {
-        var magic = new byte[sizeof(int)];
-        int read = 0;
-        while (read < magic.Length)
-        {
-            int n = file.Read(magic, read, magic.Length - read);
-            if (n == 0) return null;
-            read += n;
-        }
-        if (!ModelFileHeader.HasHeader(magic)) return null;
-
-        file.Position = 0;
-        var info = ModelFileHeader.ReadHeaderFromStream(file);
-        if (info.IsEncrypted) return null;
-
-        var openGenericType = ModelTypeRegistry.Resolve(info.TypeName, info.AssemblyQualifiedName);
-        // Decided from the type before the licence gate runs, so a fallback to LoadFromBytes is not counted twice.
-        if (openGenericType is null || !typeof(IStreamingModelSerializer).IsAssignableFrom(openGenericType)) return null;
-
-        // Same gate as LoadFromBytes, checked before any instance is built.
+        // A server-issued decryption token is proof of server-side validation (server keys are escrow-
+        // signed and cannot be verified offline). When present, skip the offline guard — the token gates
+        // decryption. No token → full enforcement (build-key offline / trial), fail-closed preserved.
         if (decryptionToken is null || decryptionToken.Length == 0)
         {
             ModelPersistenceGuard.EnforceBeforeLoad();
         }
 
-        var instance = ModelTypeRegistry.CreateInstance<T>(openGenericType);
-        // Chosen from the instance the registered factory returned, not from the registered type: a factory may
-        // hand back a byte-only serializer (or a subclass that overrides Deserialize(byte[])), and that instance
-        // receives the payload as one array, under the same scopes and without running the factory or gate again.
-        var readPayload = StreamingModelPersistence.SelectReader(
-            instance, instance is IStreamingModelSerializer streaming ? (Action<Stream>)streaming.Deserialize : null);
-
-        using (var digestWindow = new PayloadWindowStream(file, info.HeaderLength, info.PayloadLength))
-        {
-            ModelFileHeader.VerifyPayloadDigest(info, digestWindow);
-        }
-
-        using (var payload = new PayloadWindowStream(file, info.HeaderLength, info.PayloadLength))
-        using (ModelPersistenceGuard.InternalOperation())
-        using (AiDotNet.NeuralNetworks.SerializedArchitectureAdoption.Begin())
-        {
-            readPayload(payload);
-        }
-
-        if (instance is IModelShape shapeModel)
-        {
-            ValidateShapes(shapeModel, info);
-        }
-
-        return instance;
+        using var file = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.Read, 1 << 20);
+        return Read<T>(file, licenseKey, decryptionToken);
     }
 
     /// <summary>
@@ -167,85 +110,109 @@ public static class ModelLoader
             ModelPersistenceGuard.EnforceBeforeLoad();
         }
 
-        if (!ModelFileHeader.HasHeader(data))
+        using var stream = new MemoryStream(data, writable: false);
+        return Read<T>(stream, licenseKey, decryptionToken);
+    }
+
+    private static IModelSerializer Read<T>(Stream file, string? licenseKey, byte[]? decryptionToken)
+    {
+        // Refuses data without an AIMF header.
+        var info = ModelFileHeader.ReadHeaderFromStream(file);
+        if (info.EnvelopeVersion < ModelFileHeader.ResultEnvelopeVersion)
+            return ReadModel(file, info, typeof(T), licenseKey, decryptionToken, callerFactory: null);
+
+        if ((info.ResultFlags & ModelResultFileFlags.PredictionsNeedResult) != 0)
         {
             throw new InvalidOperationException(
-                "The data does not contain an AIMF envelope header. " +
-                "This is not a valid AIMF model file. " +
-                "Models must be saved with the AIMF envelope format.");
+                "This file holds a model with preprocessing or target scaling, and the model alone would give wrong " +
+                "answers. Load the complete result with AiModelBuilder.LoadModel or AiModelResult.LoadModel.");
         }
 
-        // Read header
-        var info = ModelFileHeader.ReadHeader(data);
+        return ModelResultFile.Read(file, info, licenseKey, decryptionToken, (json, modelBytes) =>
+        {
+            var created = ModelCreation.CreateModelForLoading(
+                typeof(T), info, ModelResultJson.FindSkeleton(json), callerFactory: null);
+            return Restore(created, info, modelBytes);
+        });
+    }
 
-        // Resolve the model type
-        var openGenericType = ModelTypeRegistry.Resolve(info.TypeName, info.AssemblyQualifiedName);
-        if (openGenericType is null)
+    /// <summary>
+    /// Reads a file that holds only a model, after its header. The caller has checked the licence.
+    /// </summary>
+    internal static IModelSerializer ReadModel(
+        Stream file, ModelFileInfo info, Type numericType, string? licenseKey, byte[]? decryptionToken,
+        Func<IModelSerializer>? callerFactory)
+    {
+        if (!info.IsEncrypted)
+        {
+            // The payload is read from the file on demand. Reading the whole file into one array first capped every
+            // loadable model at ~2 GB, whatever memory was free.
+            using var payload = OpenPayload(file, info);
+            ModelFileHeader.VerifyPayloadDigest(info, payload);
+            return Restore(ModelCreation.CreateModelForLoading(numericType, info, skeleton: null, callerFactory), info, payload);
+        }
+
+        if (licenseKey is null || string.IsNullOrWhiteSpace(licenseKey))
         {
             throw new InvalidOperationException(
-                $"Cannot resolve model type '{info.TypeName}'. " +
-                $"Assembly-qualified name: '{info.AssemblyQualifiedName}'. " +
-                (RemovedModels.Advice(info.TypeName)
-                    ?? "The model type may not be available in the current assembly. " +
-                       "Register external model types using ModelTypeRegistry.Register() or ModelTypeRegistry.RegisterAssembly()."));
+                "This model is encrypted. Provide a license key to load it.");
         }
 
-        // Extract payload (raw bytes, possibly encrypted)
-        byte[] payload = ModelFileHeader.ExtractPayload(data, info);
-
-        // Handle encryption
-        if (info.IsEncrypted)
+        byte[] salt = info.Salt ?? throw new InvalidOperationException(
+            "Encrypted AIMF file is missing required salt parameter.");
+        byte[] nonce = info.Nonce ?? throw new InvalidOperationException(
+            "Encrypted AIMF file is missing required nonce parameter.");
+        byte[] tag = info.Tag ?? throw new InvalidOperationException(
+            "Encrypted AIMF file is missing required tag parameter.");
+        byte[] sealedBytes;
+        using (var window = OpenPayload(file, info))
+        using (var copy = new MemoryStream(checked((int)info.PayloadLength)))
         {
-            if (licenseKey is null || string.IsNullOrWhiteSpace(licenseKey))
-            {
-                throw new InvalidOperationException(
-                    "This model is encrypted. Provide a license key to load it.");
-            }
-
-            byte[] salt = info.Salt ?? throw new InvalidOperationException(
-                "Encrypted AIMF file is missing required salt parameter.");
-            byte[] nonce = info.Nonce ?? throw new InvalidOperationException(
-                "Encrypted AIMF file is missing required nonce parameter.");
-            byte[] tag = info.Tag ?? throw new InvalidOperationException(
-                "Encrypted AIMF file is missing required tag parameter.");
-
-            var aad = ModelPayloadEncryption.BuildAad(info.TypeName, info.InputShape, info.OutputShape);
-
-            if (info.EncryptionScheme == PayloadEncryptionScheme.AesGcm256Signed)
-            {
-                payload = ModelPayloadEncryption.DecryptSigned(payload, licenseKey, salt, nonce, tag, aad, decryptionToken);
-            }
-            else if (info.EncryptionScheme == PayloadEncryptionScheme.AesGcm256)
-            {
-                payload = ModelPayloadEncryption.Decrypt(payload, licenseKey, salt, nonce, tag, aad);
-            }
-            else
-            {
-                throw new InvalidOperationException(
-                    $"Unknown encryption scheme '{info.EncryptionScheme}'. " +
-                    "Cannot decrypt this model. Please update AiDotNet to the latest version.");
-            }
+            window.CopyTo(copy);
+            sealedBytes = copy.ToArray();
         }
 
-        // Created only now: for an encrypted file the payload has been authenticated (the type name is part of
-        // the AAD), so no model constructor runs for a header that was not written by the key holder.
-        var model = ModelTypeRegistry.CreateInstance<T>(openGenericType);
-
-        // The persistence check already ran. The registry created the deserialization target,
-        // so a network restores its saved architecture along with its fitted layers.
-        using (ModelPersistenceGuard.InternalOperation())
-        using (AiDotNet.NeuralNetworks.SerializedArchitectureAdoption.Begin())
+        ModelFileHeader.VerifyPayloadDigest(info, sealedBytes);
+        var aad = ModelPayloadEncryption.BuildAad(info.TypeName, info.InputShape, info.OutputShape);
+        byte[] plain = info.EncryptionScheme switch
         {
-            model.Deserialize(payload);
+            PayloadEncryptionScheme.AesGcm256Signed =>
+                ModelPayloadEncryption.DecryptSigned(sealedBytes, licenseKey, salt, nonce, tag, aad, decryptionToken),
+            PayloadEncryptionScheme.AesGcm256 =>
+                ModelPayloadEncryption.Decrypt(sealedBytes, licenseKey, salt, nonce, tag, aad),
+            _ => throw new InvalidOperationException(
+                $"Unknown encryption scheme '{info.EncryptionScheme}'. " +
+                "Cannot decrypt this model. Please update AiDotNet to the latest version.")
+        };
+
+        // Created only now: the payload has been authenticated (the type name is part of the AAD), so no model
+        // constructor runs for a header that was not written by the key holder.
+        var created = ModelCreation.CreateModelForLoading(numericType, info, skeleton: null, callerFactory);
+        using var decrypted = new MemoryStream(plain, writable: false);
+        return Restore(created, info, decrypted);
+    }
+
+    private static PayloadWindowStream OpenPayload(Stream file, ModelFileInfo info)
+    {
+        if (info.PayloadLength > file.Length - info.HeaderLength)
+        {
+            throw new InvalidDataException(
+                $"The AIMF file is truncated: the header declares a {info.PayloadLength}-byte payload but only " +
+                $"{file.Length - info.HeaderLength} bytes follow it.");
         }
 
-        // Optional shape validation if the model implements IModelShape
-        if (model is IModelShape shapeModel)
+        return new PayloadWindowStream(file, info.HeaderLength, info.PayloadLength);
+    }
+
+    private static IModelSerializer Restore(ModelCreation.CreatedModel created, ModelFileInfo info, Stream payload)
+    {
+        created.Restore(model => StreamingModelPersistence.ReaderFor(model)(payload));
+        if (created.Model is IModelShape shapeModel)
         {
             ValidateShapes(shapeModel, info);
         }
 
-        return model;
+        return created.Model;
     }
 
     /// <summary>

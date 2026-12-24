@@ -33,19 +33,22 @@ internal enum ModelResultFileCompression
 }
 
 /// <summary>
-/// Writes a complete result to a file: the model together with the preprocessing and target scaling its answers
+/// Writes and reads a file that holds a complete result: the model together with the preprocessing and target scaling its answers
 /// depend on.
 /// </summary>
 /// <remarks>
 /// The payload starts with a byte that names its compression. Two sections follow, compressed together: the result as
-/// JSON and the model's own bytes. Each section is a run of blocks (a
-/// 32-bit length and that many bytes) that ends with a length of zero, so neither has to be held in memory to learn
-/// its size.
+/// JSON and the model's own bytes. The JSON is a run of blocks (a 32-bit length and that many bytes) that ends with a
+/// length of zero, so it needn't be held in memory to learn its size. The model's bytes run to the end of the payload in
+/// one piece, because models look for the end of their data first.
 /// </remarks>
 internal static class ModelResultFile
 {
     internal const int ContentVersion = 1;
     internal const int ChunkSize = 4 * 1024 * 1024;
+    internal const int MaxChunkSize = 64 * 1024 * 1024;
+    internal const ModelResultFileFlags KnownFlags = ModelResultFileFlags.PredictionsNeedResult
+        | ModelResultFileFlags.HasBestSolution | ModelResultFileFlags.HasMetadataModelData;
 
     /// <param name="licenseKey">The key to encrypt with; <c>null</c> writes the payload unencrypted.</param>
     internal static void Save(
@@ -66,8 +69,8 @@ internal static class ModelResultFile
         void WriteContent(Stream payload)
         {
             using var content = new CompressingWriter(payload, compression);
-            WriteSection(content, writeResult);
-            WriteSection(content, WriterFor(model));
+            WriteBlocks(content, writeResult);
+            WriterFor(model)(content);
             content.Complete();
         }
 
@@ -120,6 +123,132 @@ internal static class ModelResultFile
 #endif
     }
 
+    /// <summary>
+    /// Checks the whole payload, then passes the result's JSON and a stream with the model's bytes to
+    /// <paramref name="use"/>. The stream can seek and is closed afterwards.
+    /// </summary>
+    internal static TRead Read<TRead>(
+        Stream file, ModelFileInfo header, string? licenseKey, byte[]? decryptionToken, Func<string, Stream, TRead> use)
+    {
+        if (header.PayloadLength > file.Length - header.HeaderLength)
+        {
+            throw new InvalidDataException(
+                $"The AIMF file is truncated: the header declares a {header.PayloadLength}-byte payload but only " +
+                $"{file.Length - header.HeaderLength} bytes follow it.");
+        }
+
+        if (!header.IsEncrypted)
+        {
+            if (header.PayloadSha256 is null)
+                throw new InvalidDataException("The AIMF file holds a result without the digest that protects it.");
+            using var payload = new PayloadWindowStream(file, header.HeaderLength, header.PayloadLength);
+            ModelFileHeader.VerifyPayloadDigest(header, payload);
+            return ReadContent(payload, use);
+        }
+
+        if (licenseKey is null || string.IsNullOrWhiteSpace(licenseKey))
+            throw new InvalidOperationException("This model is encrypted. Provide a license key to load it.");
+
+#if AIDN_LEGACY_TFM
+        throw new PlatformNotSupportedException(
+            "AIMF payload encryption requires .NET Core 3.0 or later (the net8.0 or net10.0 build of AiDotNet).");
+#else
+        if (header.Salt is not { } salt || header.Nonce is not { Length: SealedChunks.NonceSize } nonce)
+            throw new InvalidDataException("The encrypted AIMF file is missing its salt or nonce.");
+
+        var associatedData = ModelFileHeader.HashResultHeader(file, header);
+        byte[] key = ModelPayloadEncryption.RecreateFileKey(licenseKey, decryptionToken, salt, header.EncryptionScheme);
+        try
+        {
+            file.Position = header.HeaderLength;
+            using var chunks = new SealedChunkReader(file, header.PayloadLength, key,
+                nonce.AsSpan(0, SealedChunks.NoncePrefixSize).ToArray(), associatedData, header.ChunkSize);
+            chunks.Verify();
+            return ReadContent(chunks, use);
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(key);
+        }
+#endif
+    }
+
+    private static TRead ReadContent<TRead>(Stream payload, Func<string, Stream, TRead> use)
+    {
+        payload.Position = 0;
+        int codec = payload.ReadByte();
+        if (codec == (int)ModelResultFileCompression.None)
+        {
+            string json = ReadJson(payload);
+            using var model = new PayloadWindowStream(payload, payload.Position, payload.Length - payload.Position);
+            return use(json, model);
+        }
+
+        using var plain = Decompress(payload, codec);
+        string text = ReadJson(plain);
+        // Compressed data can't seek, so the model's bytes are unpacked first.
+        using var unpacked = new ChunkedMemoryStream();
+        plain.CopyTo(unpacked);
+        unpacked.Position = 0;
+        return use(text, unpacked);
+    }
+
+    private static Stream Decompress(Stream payload, int codec)
+    {
+        switch ((ModelResultFileCompression)codec)
+        {
+            case ModelResultFileCompression.Deflate:
+                return new DeflateStream(payload, CompressionMode.Decompress, leaveOpen: true);
+            case ModelResultFileCompression.GZip:
+                return new GZipStream(payload, CompressionMode.Decompress, leaveOpen: true);
+#if NET6_0_OR_GREATER
+            case ModelResultFileCompression.Brotli:
+                return new BrotliStream(payload, CompressionMode.Decompress, leaveOpen: true);
+#else
+            case ModelResultFileCompression.Brotli:
+                throw new PlatformNotSupportedException(
+                    "This file is compressed with Brotli, which needs the net8.0 or net10.0 build of AiDotNet.");
+#endif
+            default:
+                throw new InvalidDataException($"The file uses an unknown compression ({codec}).");
+        }
+    }
+
+    private static string ReadJson(Stream content)
+    {
+        using var json = new ChunkedMemoryStream();
+        var buffer = new byte[1 << 16];
+        while (true)
+        {
+            Fill(content, buffer, 4);
+            int left = buffer[0] | (buffer[1] << 8) | (buffer[2] << 16) | (buffer[3] << 24);
+            if (left < 0) throw new InvalidDataException("The result in the file has a block of negative length.");
+            if (left == 0) break;
+            while (left > 0)
+            {
+                int take = Math.Min(left, buffer.Length);
+                Fill(content, buffer, take);
+                json.Write(buffer, 0, take);
+                left -= take;
+            }
+        }
+
+        json.Position = 0;
+        using var text = new StreamReader(json, System.Text.Encoding.UTF8);
+        return text.ReadToEnd();
+    }
+
+    private static void Fill(Stream source, byte[] buffer, int count)
+    {
+        int read = 0;
+        while (read < count)
+        {
+            int n = source.Read(buffer, read, count - read);
+            if (n == 0) throw new EndOfStreamException("The result in the file ends too early.");
+            read += n;
+        }
+    }
+
     private static Action<Stream> WriterFor(IModelSerializer model)
     {
         if (model is IStreamingModelSerializer streaming)
@@ -132,7 +261,7 @@ internal static class ModelResultFile
         };
     }
 
-    private static void WriteSection(Stream destination, Action<Stream> write)
+    private static void WriteBlocks(Stream destination, Action<Stream> write)
     {
         using var blocks = new BlockWriter(destination);
         // Serializers may write many small pieces; the buffer turns them into blocks of a useful size.

@@ -119,14 +119,14 @@ public class ModelTypeRegistryTests
     public async Task CreateInstance_ThrowsOnNull()
     {
         Assert.Throws<ArgumentNullException>(() =>
-            ModelTypeRegistry.CreateInstance<double>(global::AiDotNet.Tests.TestNull.Of<System.Type>()));
+            ModelCreation.CreateInstance(typeof(double), global::AiDotNet.Tests.TestNull.Of<System.Type>()));
     }
 
     [Fact(Timeout = 60000)]
     public async Task CreateInstance_NonGenericType_ReturnsInstance()
     {
         // StubModelSerializer is non-generic and has a parameterless constructor
-        var instance = ModelTypeRegistry.CreateInstance<double>(typeof(StubModelSerializer));
+        var instance = ModelCreation.CreateInstance(typeof(double), typeof(StubModelSerializer)).Model;
         Assert.NotNull(instance);
         Assert.IsType<StubModelSerializer>(instance);
     }
@@ -142,7 +142,7 @@ public class ModelTypeRegistryTests
         ModelTypeRegistry.Register(typeName, typeof(StubModelSerializer));
         ModelTypeRegistry.RegisterFactory(typeName, t => stubInstance);
 
-        var result = ModelTypeRegistry.CreateInstance<double>(typeof(StubModelSerializer));
+        var result = ModelCreation.CreateInstance(typeof(double), typeof(StubModelSerializer)).Model;
         Assert.Same(stubInstance, result);
 
         // Clean up: remove the factory so other tests aren't affected
@@ -167,7 +167,7 @@ public class ModelTypeRegistryTests
             bytes = trained.Serialize();
         }
 
-        var created = ModelTypeRegistry.CreateInstance<double>(typeof(AiDotNet.Regression.RidgeRegression<>));
+        var created = ModelCreation.CreateInstance(typeof(double), typeof(AiDotNet.Regression.RidgeRegression<>)).Model;
         using (ModelPersistenceGuard.InternalOperation())
         {
             created.Deserialize(bytes);
@@ -182,7 +182,7 @@ public class ModelTypeRegistryTests
     {
         await Task.Yield();
         ConstructionProbe.Constructed = 0;
-        var ex = Assert.Throws<InvalidOperationException>(() => ModelTypeRegistry.CreateInstance<double>(typeof(ConstructionProbe)));
+        var ex = Assert.Throws<InvalidOperationException>(() => ModelCreation.CreateInstance(typeof(double), typeof(ConstructionProbe)));
         Assert.Contains("does not implement IModelSerializer", ex.Message);
         Assert.Equal(0, ConstructionProbe.Constructed);
     }

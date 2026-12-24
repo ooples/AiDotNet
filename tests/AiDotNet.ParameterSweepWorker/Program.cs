@@ -3,6 +3,9 @@ using System.Reflection;
 using System.Text.Json;
 using AiDotNet.Models.Parameters;
 
+if (args.Length == 5 && string.Equals(args[0], "load-model", StringComparison.Ordinal))
+    return AiDotNet.ParameterSweepWorker.ModelLoadWorker.Run(args[1..]);
+
 return args.Length > 0 && string.Equals(args[0], "shape", StringComparison.Ordinal)
     ? ShapeConformanceWorker.Run(args.Skip(1).ToArray())
     : args.Length > 0 && string.Equals(args[0], "observe", StringComparison.Ordinal)

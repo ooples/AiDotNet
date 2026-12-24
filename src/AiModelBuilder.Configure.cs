@@ -2983,113 +2983,17 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             throw new InvalidOperationException("The result holds no model, so there is nothing to save.");
         }
 
-        // Resolve encryption key: license key > build key > trial key
-        string? resolvedKey = LicenseKeyResolver.Resolve(_licenseKey);
-        byte[]? decryptionToken = null;
-        bool isTrialOperation = false;
-
-        if (_licenseKey is not null && resolvedKey is null)
-        {
-            // A license key was configured but could not be resolved — fail closed
-            throw new InvalidOperationException(
-                "A license key was configured but could not be resolved. " +
-                "Verify the license key is valid. Cannot save model without a resolved key.");
-        }
-
-        if (resolvedKey is not null)
-        {
-            // Licensed user — always validate through LicenseValidator
-            // This ensures env/file keys are also validated, not just keys with a ServerUrl
-            var effectiveLicenseKey = _licenseKey ?? new AiDotNetLicenseKey(resolvedKey);
-            var validator = new LicenseValidator(effectiveLicenseKey);
-            var validationResult = validator.Validate();
-
-            if (IsLicensedPersistence(validationResult, resolvedKey, LicenseCapabilities.ModelSave))
-            {
-                decryptionToken = validationResult.DecryptionToken;
-            }
-            else
-            {
-                // Active, but the license does not grant saving: the trial allowance applies, exactly as in
-                // ModelPersistenceGuard.
-                isTrialOperation = true;
-                resolvedKey = GenerateTrialEncryptionKey();
-            }
-        }
-        else
-        {
-            // No license key — this is a trial save
-            isTrialOperation = true;
-            // Use a deterministic trial encryption key derived from the machine fingerprint.
-            resolvedKey = GenerateTrialEncryptionKey();
-        }
-
-        // A spent trial must refuse BEFORE anything is written: the operation is only counted after a successful
-        // save, so checking afterwards would leave the file on disk even though the call throws.
-        if (isTrialOperation && new TrialStateManager().GetStatus().IsExpired)
-        {
-            new TrialStateManager().RecordOperationOrThrow();
-        }
-
+        var key = ModelFileKey.ForSaving(_licenseKey);
+        key.ThrowIfTrialIsSpent();
         using (ModelPersistenceGuard.InternalOperation())
         {
             // The complete result, not only the model: without the preprocessing and the target scaling the loaded
             // model would answer from unscaled inputs, or on the scaled target.
-            modelResult.SaveToFile(filePath, options: null, resolvedKey, decryptionToken,
+            modelResult.SaveToFile(filePath, options: null, key.Key, key.DecryptionToken,
                 ModelFileMetadata.FromExportConfig(_exportConfig, typeof(T)));
         }
 
-        // Record trial operation only after save succeeded
-        if (isTrialOperation)
-        {
-            var trialManager = new TrialStateManager();
-            trialManager.RecordOperationOrThrow();
-        }
-    }
-
-    /// <summary>
-    /// Applies the persistence licensing rule (<see cref="ModelPersistenceGuard.IsLicensedFor"/>) to a
-    /// builder save or load: true when the license grants <paramref name="capability"/> (or, while the
-    /// server is unreachable, a recent signed online-validation receipt for this key granted it); false when
-    /// the license is Active but does not grant it, so the caller falls back to the trial allowance; and a
-    /// <see cref="Exceptions.LicenseRequiredException"/> for every other outcome.
-    /// </summary>
-    private static bool IsLicensedPersistence(LicenseValidationResult validationResult, string licenseKey, string capability)
-    {
-        if (ModelPersistenceGuard.IsLicensedFor(validationResult, licenseKey, capability))
-        {
-            LicensingTelemetryCollector.Instance.RecordLicensedOperation("persistence");
-            return true;
-        }
-
-        if (validationResult.Status == LicenseKeyStatus.Active)
-        {
-            return false;
-        }
-
-        throw new Exceptions.LicenseRequiredException(
-            validationResult.Status switch
-            {
-                LicenseKeyStatus.Expired => Exceptions.TrialExpirationReason.LicenseExpired,
-                LicenseKeyStatus.SeatLimitReached => Exceptions.TrialExpirationReason.SeatLimitReached,
-                _ => Exceptions.TrialExpirationReason.LicenseInvalid
-            });
-    }
-
-    /// <summary>
-    /// Generates a deterministic encryption key for trial-mode saves.
-    /// The key is derived from the machine fingerprint so that trial models
-    /// can be loaded on the same machine during the trial period.
-    /// </summary>
-    private static string GenerateTrialEncryptionKey()
-    {
-        string machineId = MachineFingerprint.GetMachineId();
-        byte[] keyMaterial = System.Text.Encoding.UTF8.GetBytes("AiDotNet.Trial.EncKey.v1:" + machineId);
-
-        using var sha = System.Security.Cryptography.SHA256.Create();
-        byte[] hash = sha.ComputeHash(keyMaterial);
-
-        return Convert.ToBase64String(hash);
+        key.RecordSuccess();
     }
 
     /// <summary>
@@ -3101,10 +3005,9 @@ public partial class AiModelBuilder<T, TInput, TOutput>
     /// <b>For Beginners:</b> This method lets you load a model that you previously saved using the SaveModel method.
     /// Once loaded, you can immediately use the model to make predictions without having to train it again.
     ///
-    /// <b>Design Note:</b> SaveModel requires the model to implement <c>IModelSerializer</c> for encrypted saves,
-    /// while LoadModel auto-detects the model type from the AIMF header via <c>ModelTypeRegistry</c>.
-    /// This asymmetry is intentional: the save path needs the serializer to produce bytes,
-    /// while the load path uses the type name embedded in the header to reconstruct the model.
+    /// It opens files from <see cref="SaveModel"/> and from <c>AiModelResult.SaveModel</c>, and gives back everything the
+    /// predictions depend on, such as feature and target scaling. Files saved by earlier versions of <see cref="SaveModel"/>
+    /// hold only the model; the result's training notices then say what that means.
     /// </remarks>
     public AiModelResult<T, TInput, TOutput> LoadModel(string filePath)
     {
@@ -3118,119 +3021,13 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             throw new FileNotFoundException($"Model file not found: {filePath}", filePath);
         }
 
-        // Resolve encryption key and validate license/trial
-        string? resolvedKey = LicenseKeyResolver.Resolve(_licenseKey);
-        byte[]? decryptionToken = null;
-        bool isTrialLoad = false;
+        var key = ModelFileKey.ForLoading(_licenseKey);
+        var result = key.Open((licenseKey, token) =>
+            ModelResultLoader.Load(filePath, licenseKey, token, modelFactory: null, new AiModelResult<T, TInput, TOutput>()));
+        key.RecordSuccess();
 
-        if (_licenseKey is not null && resolvedKey is null)
-        {
-            throw new InvalidOperationException(
-                "A license key was configured but could not be resolved. " +
-                "Verify the license key is valid.");
-        }
-
-        if (resolvedKey is not null)
-        {
-            // Licensed user — always validate through LicenseValidator
-            // This ensures env/file keys are also validated, not just keys with a ServerUrl
-            var effectiveLicenseKey = _licenseKey ?? new AiDotNetLicenseKey(resolvedKey);
-            var validator = new LicenseValidator(effectiveLicenseKey);
-            var validationResult = validator.Validate();
-
-            // LicenseCapabilities.None, as ModelPersistenceGuard.EnforceBeforeLoad: any valid license may load.
-            if (IsLicensedPersistence(validationResult, resolvedKey, LicenseCapabilities.None))
-            {
-                decryptionToken = validationResult.DecryptionToken;
-            }
-            else
-            {
-                // Unreachable for loads (no capability is required); kept so the rule stays symmetrical.
-                isTrialLoad = true;
-                resolvedKey = GenerateTrialEncryptionKey();
-            }
-        }
-        else
-        {
-            // No license key — this is a trial load
-            isTrialLoad = true;
-            resolvedKey = GenerateTrialEncryptionKey();
-        }
-
-        // All models must be encrypted AIMF format
-        if (!ModelFileHeader.HasHeader(filePath))
-        {
-            throw new InvalidOperationException(
-                "This file is not in the encrypted AIMF format. " +
-                "Only models saved with AiModelBuilder.SaveModel() can be loaded. " +
-                "Re-save your model using AiModelBuilder.SaveModel() to convert it.");
-        }
-
-        byte[] data = File.ReadAllBytes(filePath);
-        IModelSerializer model;
-        using (ModelPersistenceGuard.InternalOperation())
-        {
-            try
-            {
-                model = ModelLoader.LoadFromBytes<T>(data, resolvedKey, decryptionToken);
-            }
-            catch (System.Security.Cryptography.CryptographicException) when (resolvedKey is not null)
-            {
-                // If decryption fails with the license key, try the trial key as fallback.
-                // This handles the migration case where a user saved during trial and later upgraded.
-                string trialKey = GenerateTrialEncryptionKey();
-                if (trialKey != resolvedKey)
-                {
-                    model = ModelLoader.LoadFromBytes<T>(data, trialKey);
-                }
-                else
-                {
-                    throw;
-                }
-            }
-        }
-
-        if (model is Interfaces.IFullModel<T, TInput, TOutput> fullModel)
-        {
-            // Record trial operation only after successful load
-            if (isTrialLoad)
-            {
-                var trialManager = new TrialStateManager();
-                trialManager.RecordOperationOrThrow();
-            }
-
-            var result = new AiModelResult<T, TInput, TOutput>();
-            result.Model = fullModel;
-            // After the model is set: the loss-attribution report measures it.
-            AttachDiagnostics(result, trained: false);
-
-            // Reattach Graph RAG components if configured
-            if (_knowledgeGraph != null || _graphStore != null || _hybridGraphRetriever != null)
-            {
-                result.AttachGraphComponents(_knowledgeGraph, _graphStore, _hybridGraphRetriever);
-            }
-
-            // Reattach tokenizer if configured
-            if (_tokenizer != null)
-            {
-                result.AttachTokenizer(_tokenizer, _tokenizationConfig, _generationStopTokenIds);
-            }
-
-            return result;
-        }
-
-        // Fallback: serialize through the builder's format for non-IFullModel serializers.
-        // Wrap in InternalOperation to avoid double-counting (LoadModel already enforced above)
-        byte[] decryptedPayload;
-        using (ModelPersistenceGuard.InternalOperation())
-        {
-            decryptedPayload = model.Serialize();
-        }
-
-        using (ModelPersistenceGuard.InternalOperation())
-        {
-            return DeserializeModel(decryptedPayload);
-        }
+        AttachBuilderComponents(result);
+        return result;
     }
 
     /// <summary>

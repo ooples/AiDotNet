@@ -59,20 +59,16 @@ internal sealed class NestedModelJsonConverter : JsonConverter
             throw new JsonSerializationException($"The model at '{reader.Path}' has no type or no state.");
         }
 
-        var type = serializer.SerializationBinder.BindToType(saved.Value<string>("assembly"), name);
-        if (!objectType.IsAssignableFrom(type) || DefaultConstructor(type) is not { } constructor)
+        var created = ModelCreation.CreateModelForLoading(typeof(double), header: null,
+            new JObject { [ModelCreation.TypeMember] = saved.Value<string>("assembly") is { } assembly ? $"{name}, {assembly}" : name },
+            callerFactory: null);
+        if (!objectType.IsInstanceOfType(created.Model))
         {
             throw new JsonSerializationException($"'{name}' cannot be loaded as the {objectType.Name} at '{reader.Path}'.");
         }
 
-        var model = (IModelSerializer)constructor.Invoke(
-            constructor.GetParameters().Select(parameter => parameter.DefaultValue).ToArray());
-        using (ModelPersistenceGuard.InternalOperation())
-        {
-            model.Deserialize(Convert.FromBase64String(state));
-        }
-
-        return model;
+        created.Restore(model => model.Deserialize(Convert.FromBase64String(state)));
+        return created.Model;
     }
 
     private static System.Reflection.ConstructorInfo? DefaultConstructor(Type type) => type.IsAbstract

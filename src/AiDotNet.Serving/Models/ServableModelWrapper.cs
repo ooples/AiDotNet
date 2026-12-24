@@ -698,7 +698,9 @@ public class ServableModelWrapper<T> : IServableModel<T>, IServableModelInferenc
                 draftModel = facade.GetDraftModelForServing();
                 if (facade.Model is IFullModel<T, Tensor<T>, Tensor<T>> innerTensorModel)
                 {
-                    servableModel = innerTensorModel;
+                    // Token ids are never scaled, so text generation always runs on the network itself. Any other
+                    // prediction goes through the facade when it was trained with preprocessing or target scaling.
+                    if (enableTextGeneration || !facade.PredictionsNeedResult) servableModel = innerTensorModel;
                     if (innerTensorModel is IModelShape innerShape)
                     {
                         shapeSource = innerShape;
@@ -764,9 +766,73 @@ public class ServableModelWrapper<T> : IServableModel<T>, IServableModelInferenc
         bool quantizeKvCacheWeights = false,
         AiDotNet.Configuration.InferenceOptimizationConfig? servingInferenceConfig = null)
     {
-        var model = ModelLoader.Load<T>(filePath, licenseKey, decryptionToken);
-        return FromModel(modelName, model, enableBatching, enableSpeculativeDecoding, enableTextGeneration,
-            quantizeKvCacheWeights, servingInferenceConfig);
+        if (string.IsNullOrWhiteSpace(filePath))
+            throw new ArgumentException("File path cannot be null or empty.", nameof(filePath));
+        if (!System.IO.File.Exists(filePath))
+            throw new System.IO.FileNotFoundException($"Model file not found: {filePath}", filePath);
+
+        // The same licence rule as ModelLoader.Load: a server-issued token is proof of validation.
+        if (decryptionToken is null || decryptionToken.Length == 0) ModelPersistenceGuard.EnforceBeforeLoad();
+
+        IModelSerializer loaded;
+        using (ModelPersistenceGuard.InternalOperation())
+        {
+            loaded = ModelResultLoader.LoadUntyped<T>(filePath, licenseKey, decryptionToken);
+        }
+
+        // Without preprocessing or target scaling the model itself gives the same answers and knows its own shape.
+        IModelSerializer? served = loaded;
+        IReadOnlyList<string> notices = Array.Empty<string>();
+        if (loaded is AiDotNet.Models.Results.AiModelResult<T, Matrix<T>, Vector<T>> tabular)
+        {
+            notices = tabular.TrainingNotices;
+            if (!tabular.PredictionsNeedResult) served = tabular.Model;
+        }
+        else if (loaded is AiDotNet.Models.Results.AiModelResult<T, Vector<T>, Vector<T>> vector)
+        {
+            notices = vector.TrainingNotices;
+            if (!vector.PredictionsNeedResult) served = vector.Model;
+        }
+        else if (loaded is AiDotNet.Models.Results.AiModelResult<T, Tensor<T>, Tensor<T>> tensor)
+        {
+            // FromModel looks inside this one itself: it also carries inference settings.
+            notices = tensor.TrainingNotices;
+        }
+
+        if (served is null) throw new InvalidOperationException($"The file '{filePath}' holds no model.");
+
+        var wrapper = served is AiDotNet.Models.Results.AiModelResult<T, Matrix<T>, Vector<T>> result
+            ? FromTabularResult(modelName, result, enableBatching, enableSpeculativeDecoding)
+            : FromModel(modelName, served, enableBatching, enableSpeculativeDecoding, enableTextGeneration,
+                quantizeKvCacheWeights, servingInferenceConfig);
+        // The other notices are about the training and don't concern whoever serves the model.
+        if (notices.Contains(ModelResultLoader.ModelOnlyNotice)) wrapper.LoadNotice = ModelResultLoader.ModelOnlyNotice;
+        return wrapper;
+    }
+
+    /// <summary>What the operator should know about the file the model came from, or <c>null</c>.</summary>
+    internal string? LoadNotice { get; private set; }
+
+    /// <summary>Serves a result whose preprocessing and target scaling belong to every prediction.</summary>
+    private static ServableModelWrapper<T> FromTabularResult(
+        string name, AiDotNet.Models.Results.AiModelResult<T, Matrix<T>, Vector<T>> result, bool enableBatching,
+        bool enableSpeculativeDecoding)
+    {
+        int inputs = Math.Max(1, result.GetModelMetadata().FeatureCount);
+        // This facade's Matrix -> Vector prediction returns one value per row. A forecasting
+        // model may also publish a horizon or a variable count under OutputDimension.
+        Vector<T> PredictRows(Matrix<T> rows)
+        {
+            var values = result.Predict(rows);
+            if (values.Length != rows.Rows)
+                throw new InvalidOperationException($"Model '{name}' returned {values.Length} values for {rows.Rows} rows.");
+            return values;
+        }
+
+        return new ServableModelWrapper<T>(name, inputs, 1,
+            input => PredictRows(Matrix<T>.FromRows(input)),
+            batch => Matrix<T>.FromColumns(PredictRows(batch)),
+            enableBatching, enableSpeculativeDecoding);
     }
 
     /// <inheritdoc/>

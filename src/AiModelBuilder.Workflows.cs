@@ -70,6 +70,13 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         {
             result.Deserialize(modelData);
         }
+        AttachBuilderComponents(result);
+        return result;
+    }
+
+    /// <summary>Attaches to a loaded result what this builder has configured and a file can't hold.</summary>
+    private void AttachBuilderComponents(AiModelResult<T, TInput, TOutput> result)
+    {
         // After the model is deserialized: the loss-attribution report measures it.
         AttachDiagnostics(result, trained: false);
 
@@ -86,8 +93,6 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         {
             result.AttachTokenizer(_tokenizer, _tokenizationConfig, _generationStopTokenIds);
         }
-
-        return result;
     }
 
     /// <summary>

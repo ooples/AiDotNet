@@ -57,6 +57,24 @@ public class SealedChunkStreamTests
         Assert.Equal(data, Open(payload));
     }
 
+    /// <summary>Models look for the end of their data first, so the reader has to be able to move.</summary>
+    [Fact]
+    public void CanReadFromAnyPosition()
+    {
+        var data = Data(200);
+        var payload = Seal(data);
+        using var reader = new SealedChunkReader(new MemoryStream(payload), payload.Length, Key, Prefix, Header, Chunk);
+        Assert.Equal(data.Length, reader.Length);
+        foreach (int at in new[] { 199, 0, 100, 31, 32, 64 })
+        {
+            reader.Position = at;
+            Assert.Equal(data[at], reader.ReadByte());
+        }
+
+        reader.Position = 200;
+        Assert.Equal(-1, reader.ReadByte());
+    }
+
     [Theory]
     [InlineData(0)]
     [InlineData(Sealed + 3)]

@@ -97,6 +97,12 @@ public sealed class ModelFileInfo
     /// </summary>
     public byte[]? PayloadSha256 { get; }
 
+    /// <summary>What a file that holds a complete result says about it; none for other files.</summary>
+    internal ModelResultFileFlags ResultFlags { get; set; }
+
+    /// <summary>The number of bytes encrypted together in a file that holds a complete result.</summary>
+    internal int ChunkSize { get; set; }
+
     /// <summary>
     /// Creates a new ModelFileInfo with the specified header values.
     /// </summary>
@@ -504,6 +510,10 @@ public static class ModelFileHeader
         return new ResultHeaderPositions(start, digest, payloadLength);
     }
 
+    /// <summary>The same hash for a header that has been read.</summary>
+    internal static byte[] HashResultHeader(Stream file, ModelFileInfo info)
+        => HashResultHeader(file, new ResultHeaderPositions(0, null, info.HeaderLength - sizeof(long)));
+
     /// <summary>Hashes the header up to the payload length, to bind an encrypted payload to it.</summary>
     internal static byte[] HashResultHeader(Stream file, ResultHeaderPositions positions)
     {
@@ -713,11 +723,11 @@ public static class ModelFileHeader
             throw new InvalidOperationException($"AIMF envelope version {envelopeVersion} is not valid.");
         }
 
-        if (envelopeVersion > CurrentEnvelopeVersion)
+        if (envelopeVersion > ResultEnvelopeVersion)
         {
             throw new InvalidOperationException(
                 $"AIMF envelope version {envelopeVersion} is not supported. " +
-                $"Maximum supported version is {CurrentEnvelopeVersion}. " +
+                $"Maximum supported version is {ResultEnvelopeVersion}. " +
                 "Please update AiDotNet to the latest version.");
         }
 
@@ -850,6 +860,31 @@ public static class ModelFileHeader
             }
         }
 
+        var resultFlags = ModelResultFileFlags.None;
+        int chunkSize = 0;
+        if (envelopeVersion >= ResultEnvelopeVersion)
+        {
+            int contentVersion = reader.ReadInt32();
+            if (contentVersion != ModelResultFile.ContentVersion)
+            {
+                throw new InvalidOperationException(
+                    $"The file holds a result in format {contentVersion}; this version of AiDotNet reads format " +
+                    $"{ModelResultFile.ContentVersion}. Please update AiDotNet to the latest version.");
+            }
+
+            resultFlags = (ModelResultFileFlags)reader.ReadInt32();
+            if ((resultFlags & ~ModelResultFile.KnownFlags) != 0)
+            {
+                throw new InvalidOperationException(
+                    $"The file needs something this version of AiDotNet doesn't know (flags {(int)resultFlags}). " +
+                    "Please update AiDotNet to the latest version.");
+            }
+
+            chunkSize = reader.ReadInt32();
+            if (chunkSize <= 0 || chunkSize > ModelResultFile.MaxChunkSize)
+                throw new InvalidOperationException($"AIMF header has invalid chunk size {chunkSize}.");
+        }
+
         // Payload length
         long payloadLength = reader.ReadInt64();
         if (payloadLength < 0)
@@ -874,7 +909,11 @@ public static class ModelFileHeader
             nonce,
             tag,
             metadata,
-            payloadSha256);
+            payloadSha256)
+        {
+            ResultFlags = resultFlags,
+            ChunkSize = chunkSize
+        };
     }
 
     /// <summary>
@@ -891,6 +930,12 @@ public static class ModelFileHeader
         }
 
         info ??= ReadHeader(data);
+        if (info.EnvelopeVersion >= ResultEnvelopeVersion)
+        {
+            throw new InvalidOperationException(
+                "This file holds a complete result, not only a model. Load it with AiModelBuilder.LoadModel or " +
+                "AiModelResult.LoadModel.");
+        }
 
         if (info.PayloadLength > data.Length - (long)info.HeaderLength)
         {

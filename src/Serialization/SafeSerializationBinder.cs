@@ -107,6 +107,9 @@ public class SafeSerializationBinder : ISerializationBinder
         _defaultBinder.BindToName(serializedType, out assemblyName, out typeName);
     }
 
+    /// <summary>Whether a file may name this type.</summary>
+    internal static bool Allows(Type type) => IsAllowedType(type);
+
     /// <summary>
     /// Checks if a resolved type is allowed for deserialization.
     /// This method recursively validates generic type arguments, array elements, and nullable types.
