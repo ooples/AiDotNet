@@ -19725,11 +19725,18 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
         else
         {
             nonFinite = LastStepHadNonFiniteGradients;
+            // Without a clip nothing looked at the gradients. A loss already on the host tells the same story for free;
+            // one still on the device is read by whoever asks for it.
+            if (!nonFinite && _pendingLossTensor is null && _lastLoss is { } lossValue)
+            {
+                double value = NumOps.ToDouble(lossValue);
+                nonFinite = double.IsNaN(value) || double.IsInfinity(value);
+            }
         }
 
         _nonFiniteObservations = nonFinite ? _nonFiniteObservations + 1 : 0;
         if (_nonFiniteObservations < needed) return;
-        System.Diagnostics.Trace.TraceWarning($"[AiDotNet] {GetType().Name}: the gradients contained NaN or infinite values "
+        System.Diagnostics.Trace.TraceWarning($"[AiDotNet] {GetType().Name}: the loss or the gradients contained NaN or infinite values "
             + $"by training step {step}. Check the learning rate, the input data and the loss. "
             + "This is reported once per training; LastStepHadNonFiniteGradients tells it for every step.");
     }

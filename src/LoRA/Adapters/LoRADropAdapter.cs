@@ -93,6 +93,7 @@ public partial class LoRADropAdapter<T> : LoRAAdapterBase<T>
     /// During learning (training), we apply dropout. During use (inference), we turn it off.
     /// </para>
     /// </remarks>
+    [AiDotNet.Training.StepSetting]
     private bool _isTraining;
 
     /// <summary>
