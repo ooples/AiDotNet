@@ -231,8 +231,14 @@ public class CsmReferenceTests
 
         // Without a watermark model, generating may still fail after the key has been accepted.
         static bool AsksForKey(CSM<double> model)
-            => Record.Exception(() => model.Generate("Hello.", 0, Array.Empty<CsmSegment<double>>())) is InvalidOperationException error
-                && error.Message.Contains("its own watermark key");
+        {
+            var failure = Record.Exception(() => model.Generate("Hello.", 0, Array.Empty<CsmSegment<double>>()));
+            if (failure is null) return false;
+            var error = Assert.IsType<InvalidOperationException>(failure);
+            if (error.Message.Contains("its own watermark key")) return true;
+            Assert.Contains("CSMOptions.WatermarkModelPath", error.Message);
+            return false;
+        }
 
         int[] own = { 1, 2, 3, 4, 5 };
         var original = Create(own);

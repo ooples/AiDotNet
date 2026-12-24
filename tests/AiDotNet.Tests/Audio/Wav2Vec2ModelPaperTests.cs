@@ -26,6 +26,8 @@ public class Wav2Vec2ModelPaperTests
     private static JsonElement Load()
     {
         string relative = Path.Combine("Audio", "ReferenceData", "wav2vec2_ctc_reference.json");
+        string copied = Path.Combine(AppContext.BaseDirectory, relative);
+        if (File.Exists(copied)) return JsonDocument.Parse(File.ReadAllText(copied)).RootElement;
         var dir = new DirectoryInfo(AppContext.BaseDirectory);
         while (dir is not null && !File.Exists(Path.Combine(dir.FullName, "tests", "AiDotNet.Tests", relative))) dir = dir.Parent;
         string root = dir?.FullName ?? throw new FileNotFoundException(relative);
@@ -228,6 +230,47 @@ public class Wav2Vec2ModelPaperTests
         Assert.NotNull(kept);
         kept.MaxAudioLengthSeconds = 0;
         Assert.Throws<InvalidOperationException>(() => model.Transcribe(Recording(1, 3200)));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void FinalLayerAndWeightedFeatures_UseTheEncoderOutput(bool stable)
+    {
+        using var model = Create(large: stable);
+        var input = Recording(1, 3200);
+        var expected = model.ExtractEmbeddings(input).ToArray();
+        Assert.Equal(expected, model.ExtractLayerFeatures(input, -1).ToArray());
+        Assert.Equal(expected, model.ExtractLayerFeatures(input, 1).ToArray());
+        Assert.Equal(expected, model.ExtractWeightedFeatures(input, new[] { 0.0, 1.0 }).ToArray());
+        var first = model.ExtractLayerFeatures(input, 0).ToArray();
+        Assert.NotEqual(expected, first);
+        Assert.Equal(first, model.ExtractWeightedFeatures(input, new[] { 1.0, 0.0 }).ToArray());
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ShortInputs_ProduceOneFramePerRowAcrossPredictionAndExtraction(bool stable)
+    {
+        using var model = Create(large: stable);
+        var batch = Recording(2, 100);
+        Assert.Equal(new[] { 2, 1, 32 }, model.Predict(batch).Shape.ToArray());
+        foreach (var extract in new Func<Tensor<double>, Tensor<double>>[]
+        {
+            model.ExtractEmbeddings, x => model.ExtractLayerFeatures(x, 0), x => model.ExtractWeightedFeatures(x)
+        })
+        {
+            var grouped = extract(batch);
+            Assert.Equal(new[] { 2, 1, 16 }, grouped.Shape.ToArray());
+            for (int i = 0; i < 2; i++)
+            {
+                var row = new Tensor<double>(batch.ToArray().Skip(i * 100).Take(100).ToArray(), new[] { 100 });
+                var single = extract(row);
+                Assert.Equal(new[] { 1, 16 }, single.Shape.ToArray());
+                AssertClose(single.ToArray(), grouped.ToArray().Skip(i * 16).Take(16).ToArray(), 1e-9);
+            }
+        }
     }
 
     [Fact]
