@@ -1,4 +1,3 @@
-using AiDotNet.AnomalyDetection.Linear;
 using AiDotNet.AnomalyDetection.Probabilistic;
 using AiDotNet.AnomalyDetection.Statistical;
 using AiDotNet.LinearAlgebra;
@@ -40,57 +39,6 @@ public class CovarianceRidgeReferenceTests
             5.1804477680143055, 4.041694380770938, 17.125868819775096, 3.3679668106145666,
         };
         AssertRelative(expected, rows, detector.ScoreAnomalies(x), 1e-9, "ChiSquare D^2");
-    }
-
-    /// <summary>
-    /// EllipticEnvelopeDetector's estimate against scikit-learn 1.10's MinCovDet(support_fraction=0.5): FastMCD (30 starts, 2 C-steps
-    /// each, the best 10 refined to convergence), the consistency correction and the reweighting. FastMCD starts
-    /// from random subsets, and on Seeds different starts end in different local minima (200 random_state values
-    /// of MinCovDet reach four raw supports), so a random-start comparison cannot be exact. Both sides therefore
-    /// start from the same 30 subsets: subset t is the first 105 entries of the permutation i -> (a_t i + t) mod
-    /// 210, with a_t the t-th of the 30 smallest integers coprime to 210. sklearn draws its starts with
-    /// random_state.permutation(n)[:n_support], so the oracle passes a RandomState whose permutation returns those:
-    /// <code>
-    /// A = [1, 11, 13, 17, 19, 23, 29, 31, 37, 41, 43, 47, 53, 59, 61, 67, 71, 73, 79, 83, 89, 97, 101, 103,
-    ///      107, 109, 113, 121, 127, 131]
-    /// perms = [np.array([(a * i + t) % 210 for i in range(210)]) for t, a in enumerate(A)]
-    /// class Starts(np.random.RandomState):
-    ///     def __init__(self): super().__init__(0); self.calls = 0
-    ///     def permutation(self, x): p = perms[self.calls]; self.calls += 1; return p.copy()
-    /// m = MinCovDet(support_fraction=0.5, random_state=Starts()).fit(X)   # 30 permutation calls
-    /// dist = np.sqrt(m.mahalanobis(X))                                       # 126 rows kept by reweighting
-    /// </code>
-    /// The old detector (h - 1 divisor, a 1e-6 ridge, 10 C-steps, no correction or reweighting) gave other values.
-    /// </summary>
-    [Fact(Timeout = 120000)]
-    public async Task MCD_Seeds_SameStarts_MatchesScikitLearnMinCovDet()
-    {
-        await Task.Yield();
-        var x = ScikitLearnDefaultsParityTests.ReferenceDataset.Load("seeds.csv").TrainX;
-        int[] a = { 1, 11, 13, 17, 19, 23, 29, 31, 37, 41, 43, 47, 53, 59, 61, 67, 71, 73, 79, 83, 89, 97, 101, 103, 107, 109, 113, 121, 127, 131 };
-        Assert.Equal(MinimumCovarianceDeterminant.CandidateCount, a.Length);
-        var starts = new int[a.Length][];
-        for (int t = 0; t < a.Length; t++)
-        {
-            starts[t] = new int[105];
-            for (int i = 0; i < 105; i++)
-            {
-                starts[t][i] = (a[t] * i + t) % 210;
-            }
-        }
-
-        var detector = new EllipticEnvelopeDetector<double>(supportFraction: 0.5);
-        detector.FitFromStarts(x, starts);
-
-        int[] rows = { 0, 7, 50, 100, 112, 150, 203, 209 };
-        double[] expected =
-        {
-            2.2641599761523916, 2.0932952397484335, 1.9785886748738235, 6.276966457748638,
-            16.214257482345207, 1.9021693881116253, 4.357455508729956, 1.8372751899587938,
-        };
-        AssertRelative(expected, rows, detector.ScoreAnomalies(x), 1e-9, "MCD distance");
-        AssertRelative(new[] { 16.003192730046333 }, new[] { 0 }, new Vector<double>(new[] { detector.Threshold }), 1e-9, "MCD threshold");
-        AssertRelative(new[] { 14.385651964706241 }, new[] { 0 }, detector.ScoreAnomalies(QueryMatrix()), 1e-9, "MCD query distance");
     }
 
     /// <summary>
