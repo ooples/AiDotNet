@@ -535,9 +535,6 @@ public partial class VariationalAutoencoder<T> : VectorModelLayoutBase<T>, IAuxi
     public override bool SupportsGpuTraining => false;
 
     /// <inheritdoc/>
-    internal override int AuxiliaryObjectiveKey => UseAuxiliaryLoss ? 1 : 0;
-
-    /// <inheritdoc/>
     protected override Tensor<T>? ConsumeAuxiliaryTapeLoss()
     {
         var term = _pendingKlLoss;

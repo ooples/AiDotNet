@@ -415,6 +415,10 @@ public partial class SACAgent<T> : DeepReinforcementLearningAgentBase<T>, IGradi
 
         // --- Update actor (minimize alpha * log_pi - Q via engine ops) ---
         var trainableActor = (NeuralNetworkBase<T>)_policyNetwork;
+        // A learned temperature changes on every step. As a tensor it is this step's data, which a compiled step takes in;
+        // as a scalar it would be part of the plan and each new value would compile another one.
+        var temperature = new Tensor<T>([1]);
+        temperature[0] = alpha;
         T policyLoss = trainableActor.TrainWithCustomLoss(batchStates, actorOutput =>
         {
             // actorOutput = [batchCount, actionSize*2] for continuous = [means, logStds].
@@ -464,7 +468,7 @@ public partial class SACAgent<T> : DeepReinforcementLearningAgentBase<T>, IGradi
 
             // policy loss = mean(alpha * log_pi - min_Q). min_Q stays on the tape rather than being
             // copied element by element into a new tensor, which severed it a second time.
-            var alphaLogPi = Engine.TensorMultiplyScalar(logProbs, alpha);
+            var alphaLogPi = Engine.TensorBroadcastMultiply(logProbs, temperature);
             var flatMinQ = Engine.ReduceSum(minQ, [1], keepDims: false);
             var loss = Engine.TensorSubtract(alphaLogPi, flatMinQ);
             return Engine.ReduceMean(loss, [0], keepDims: false);

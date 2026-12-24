@@ -6651,9 +6651,10 @@ public abstract partial class NeuralNetworkModelTestBase<T> : IAsyncLifetime
     /// </summary>
     /// <remarks>
     /// A compiled step is traced once and replayed. Whatever the model prepares per step without telling the plan (a
-    /// decoder target, a noise tensor, a graph, a loss weight) would stay the first step's. Three batches of one shape,
-    /// and a changed auxiliary loss weight before the third, are trained by the same model with and without
-    /// compilation. A second uncompiled run gives the difference that belongs to the model's own unseeded randomness.
+    /// decoder target, a noise tensor, a graph, a loss weight) would stay the first step's. Batches of one shape, and a
+    /// changed auxiliary loss weight before the third, are trained by the same model with and without compilation. When
+    /// they disagree, a second uncompiled run gives the difference that belongs to the model's own unseeded randomness.
+    /// A model above the size limit of the gradient invariants trains two batches instead of three.
     /// </remarks>
     [ScaledFact(120000)]
     public async Task CompiledTraining_MatchesUncompiledTraining_WhenEveryBatchDiffers()
@@ -6663,15 +6664,9 @@ public abstract partial class NeuralNetworkModelTestBase<T> : IAsyncLifetime
         using (var shapes = CreateNetwork())
         {
             if (TrainingInvariantsNotApplicable(shapes)) return;
-            if (shapes.ParameterCount > GradientCorrectnessMaxParameters)
-            {
-                ReportGradientFinding(GradientReportFile, GetType().Name,
-                    $"SKIPPED: {shapes.ParameterCount} parameters; the compiled comparison trains the model three times.");
-                return;
-            }
-
+            int steps = shapes.ParameterCount > GradientCorrectnessMaxParameters ? 2 : 3;
             var rng = ModelTestHelpers.CreateSeededRandom();
-            for (int step = 0; step < 3; step++)
+            for (int step = 0; step < steps; step++)
             {
                 var input = CreateRandomTensor(EffectiveInputShape, rng);
                 var target = ResolveTrainingObjectiveTarget(shapes, input,
@@ -6697,6 +6692,8 @@ public abstract partial class NeuralNetworkModelTestBase<T> : IAsyncLifetime
                     TrainOn(network, batches[step].Input, batches[step].Target);
                     losses[step] = ConvertToDouble(network.GetLastLoss());
                 }
+
+                if (compiled) ReportCheckCost(network);
                 return losses;
             }
             finally
@@ -6705,14 +6702,34 @@ public abstract partial class NeuralNetworkModelTestBase<T> : IAsyncLifetime
             }
         }
 
+        // How much of a replayed step goes into checking that the plan still fits it (reported, not asserted).
+        void ReportCheckCost(INeuralNetworkModel<T> network)
+        {
+            const int measured = 5;
+            var last = batches[batches.Count - 1];
+            TrainOn(network, last.Input, last.Target);
+            long check = AiDotNet.Training.CompiledTapeTrainingStep<T>.CheckTicks;
+            long start = System.Diagnostics.Stopwatch.GetTimestamp();
+            for (int i = 0; i < measured; i++) TrainOn(network, last.Input, last.Target);
+            long total = System.Diagnostics.Stopwatch.GetTimestamp() - start;
+            check = AiDotNet.Training.CompiledTapeTrainingStep<T>.CheckTicks - check;
+            double toMilliseconds = 1000.0 / (System.Diagnostics.Stopwatch.Frequency * (double)measured);
+            string path = (network as NeuralNetworkBase<T>)?.FusedSession.LastMissReason ?? "compiled";
+            ReportGradientFinding(GradientReportFile, GetType().Name,
+                $"COMPILED CHECK: {100.0 * check / total:F2} % of a {total * toMilliseconds:F3} ms step "
+                + $"({check * toMilliseconds:F4} ms), {network.ParameterCount} parameters, {path}");
+        }
+
         var expected = Losses(compiled: false);
-        var repeated = Losses(compiled: false);
         var actual = Losses(compiled: true);
         double relative = typeof(T) == typeof(double) ? 1e-6 : 1e-3;
+        double Allowed(int step) => relative * System.Math.Max(1.0, System.Math.Abs(expected[step]));
+        if (Enumerable.Range(0, expected.Length).All(step => System.Math.Abs(actual[step] - expected[step]) <= Allowed(step))) return;
+
+        var repeated = Losses(compiled: false);
         for (int step = 0; step < expected.Length; step++)
         {
-            double allowed = relative * System.Math.Max(1.0, System.Math.Abs(expected[step]))
-                + 10.0 * System.Math.Abs(expected[step] - repeated[step]);
+            double allowed = Allowed(step) + 10.0 * System.Math.Abs(expected[step] - repeated[step]);
             Assert.True(System.Math.Abs(actual[step] - expected[step]) <= allowed,
                 $"step {step + 1}: loss {actual[step]:G9} with compilation, {expected[step]:G9} without (allowed difference "
                 + $"{allowed:G3}). The compiled step does not train on this step's data.");

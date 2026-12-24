@@ -7636,14 +7636,6 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
     protected virtual Tensor<T>? ConsumeAuxiliaryTapeLoss() => null;
 
     /// <summary>
-    /// Which auxiliary terms the training objective has now. A compiled plan contains the terms its trace had, so when
-    /// this changes the step is compiled again and the optimizer's state moves to the new plan.
-    /// </summary>
-    internal virtual int AuxiliaryObjectiveKey => 0;
-
-    private int _fusedAuxiliaryObjectiveKey;
-
-    /// <summary>
     /// The number of examples in the current step's logical batch when a forward sees only part of it: across an
     /// accumulated step's micro-batches, and across the ranks of data-parallel training. Null when each forward is the
     /// whole batch. Micro-batch and rank losses are means over their own examples, combined by weights that sum to one,
@@ -16448,6 +16440,8 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
     // Re-enables (or keeps off) the fused path of the model's session and every declared objective's.
     private void RestartFusedSessions(bool disabled)
     {
+        _stepsInTraining = 0;
+        _nonFiniteObservations = 0;
         FusedSession.Restart(disabled: disabled);
         if (_objectiveSessions is null) return;
         foreach (var session in _objectiveSessions.Values) session.Restart(disabled: disabled);
@@ -17109,6 +17103,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
                 "a distributed trainer (HOGWILD!-style lock-free or DDP-style all-reduce). " +
                 "See issue ooples/AiDotNet#1369 for the multi-thread training design.");
         }
+        BeginGradientVerdict();
         return new TrainSentinel(this);
     }
 
@@ -17132,6 +17127,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         {
             t_activeTrainingNetwork = _previousActiveNetwork;
             Volatile.Write(ref _owner._trainInFlight, 0);
+            _owner.WarnOnNonFiniteGradients();
         }
     }
 
@@ -19896,22 +19892,53 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
     // read from it on request, so a step pays nothing for it and a device step is not waited for.
     private WeakReference<object>? _lastSteppedPlan;
 
-    /// <summary>Records which compiled plan took the latest training step (<see cref="LastStepHadNonFiniteGradients"/>).</summary>
-    /// <param name="plan">The plan, or null when it is not known.</param>
-    /// <param name="clippedOutsidePlan">The step's gradients were reduced and clipped by this network's own clip, whose
-    /// verdict stays.</param>
-    internal void NoteCompiledStep(object? plan, bool clippedOutsidePlan)
+    /// <summary>Records which compiled plan took this training step (<see cref="LastStepHadNonFiniteGradients"/>). A clip
+    /// this network ran in the same step, on reduced gradients, keeps its own verdict beside the plan's.</summary>
+    internal void NoteCompiledStep(object? plan) => _lastSteppedPlan = plan is null ? null : new WeakReference<object>(plan);
+
+    // Every training step starts here (AcquireTrainSentinel), so no verdict or norm of an earlier step outlives it.
+    private void BeginGradientVerdict()
     {
-        if (!clippedOutsidePlan)
+        LastStepHadNonFiniteGradients = false;
+        _lastDeviceGradientNorm?.Dispose();
+        _lastDeviceGradientNorm = null;
+        _lastHostGradientNormSq = null;
+    }
+
+    private long _stepsInTraining;
+    private int _nonFiniteObservations;
+
+    // Under loss scaling an occasional overflow is routine: the scaler skips the update and lowers its scale.
+    private const int NonFiniteObservationsUnderLossScaling = 10;
+
+    // Every training step ends here. One warning per training: a run whose gradients are NaN otherwise looks like a run
+    // that does not learn.
+    private void WarnOnNonFiniteGradients()
+    {
+        long step = ++_stepsInTraining;
+        int needed = ActiveMixedPrecisionContext is null ? 1 : NonFiniteObservationsUnderLossScaling;
+        if (_nonFiniteObservations >= needed) return;
+
+        bool nonFinite;
+        if (_lastSteppedPlan is { } stepped && stepped.TryGetTarget(out var plan))
         {
-            _lastStepHadNonFiniteGradients = false;
-            _lastDeviceGradientNorm?.Dispose();
-            _lastDeviceGradientNorm = null;
-            _lastHostGradientNormSq = null;
+            // A device plan's verdict waits for the device: look at steps 1, 2, 4, ... 32 and then every 50th. The plan
+            // counts its skipped steps, so none in between is missed.
+            if (Engine.SupportsGpu && step % 50 != 0 && (step > 32 || (step & (step - 1)) != 0)) return;
+            nonFinite = ActiveMixedPrecisionContext is null
+                ? Training.CompiledTapeTrainingStep<T>.PlanSkippedUpdates(plan) > 0
+                : LastStepHadNonFiniteGradients;
         }
-        if (plan is null) _lastSteppedPlan = null;
-        else if (_lastSteppedPlan is null || !_lastSteppedPlan.TryGetTarget(out var known) || !ReferenceEquals(known, plan))
-            _lastSteppedPlan = new WeakReference<object>(plan);
+        else
+        {
+            nonFinite = LastStepHadNonFiniteGradients;
+        }
+
+        _nonFiniteObservations = nonFinite ? _nonFiniteObservations + 1 : 0;
+        if (_nonFiniteObservations < needed) return;
+        System.Diagnostics.Trace.TraceWarning($"[AiDotNet] {GetType().Name}: the gradients contained NaN or infinite values "
+            + $"by training step {step}. Check the learning rate, the input data and the loss. "
+            + "This is reported once per training; LastStepHadNonFiniteGradients tells it for every step.");
     }
 
     private bool _lastStepHadNonFiniteGradients;
@@ -21060,14 +21087,6 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
             }
         }
 
-        int auxiliaryObjectiveKey = AuxiliaryObjectiveKey;
-        if (FusedSession.IsCommitted && auxiliaryObjectiveKey != _fusedAuxiliaryObjectiveKey)
-        {
-            (resolvedOptimizer as Optimizers.GradientBasedOptimizerBase<T, Tensor<T>, Tensor<T>>)?.CarryLiveFusedStateToNextPlan();
-            FusedSession.Reset(stickyDisable: false);
-        }
-        _fusedAuxiliaryObjectiveKey = auxiliaryObjectiveKey;
-
         _lastFusedForwardInput = input;
         Func<Tensor<T>, Tensor<T>> stepForward;
         Func<Tensor<T>, Tensor<T>, Tensor<T>> stepLossFn;
@@ -21494,6 +21513,8 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         bool clipCustomObjective = false,
         IReadOnlyList<Func<Tensor<T>>>? objectiveTerms = null)
     {
+        // A custom step without compilation holds no step lock, so its verdict starts here.
+        BeginGradientVerdict();
         bool isDistributed = _distributedCoordinator is not null;
         var probe = TapeReachabilityProbe<T>.Current;
         var hooks = new Training.TapeTrainingStepper<T>.EagerStepHooks
