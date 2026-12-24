@@ -52,6 +52,13 @@ public partial class ADMMOptimizer<T, TInput, TOutput> : GradientBasedOptimizerB
     [AiDotNet.Attributes.Buffer]
     private Vector<T> _u;
 
+    /// <summary>What the last run made of the penalty; <c>null</c> before anything changed it. The options keep the configured
+    /// value, because another optimizer may use the same options object.</summary>
+    [AiDotNet.Attributes.Buffer]
+    private double? _adaptedRho;
+
+    private double CurrentRho => _adaptedRho ?? _options.Rho;
+
     /// <summary>
     /// Initializes a new instance of the ADMMOptimizer class.
     /// </summary>
@@ -121,6 +128,7 @@ public partial class ADMMOptimizer<T, TInput, TOutput> : GradientBasedOptimizerB
     protected override void InitializeAdaptiveParameters()
     {
         base.InitializeAdaptiveParameters();
+        _adaptedRho = null;
         _iteration = 0;
     }
 
@@ -206,14 +214,14 @@ public partial class ADMMOptimizer<T, TInput, TOutput> : GradientBasedOptimizerB
         var matrix = ConversionsHelper.ConvertToMatrix<T, TInput>(X);
         var XTranspose = matrix.Transpose();
         var XTX = XTranspose.Multiply(matrix);
-        var rhoI = Matrix<T>.CreateIdentity(XTX.Rows).Multiply(NumOps.FromDouble(_options.Rho));
+        var rhoI = Matrix<T>.CreateIdentity(XTX.Rows).Multiply(NumOps.FromDouble(CurrentRho));
         var leftSide = XTX.Add(rhoI);
 
         var XTy = XTranspose.Multiply(ConversionsHelper.ConvertToVector<T, TOutput>(y));
 
         // Vectorized right-hand side computation
         var zMinusU = (Vector<T>)Engine.Subtract(_z, _u);
-        var rho = NumOps.FromDouble(_options.Rho);
+        var rho = NumOps.FromDouble(CurrentRho);
         var rhoZMinusU = (Vector<T>)Engine.Multiply(zMinusU, rho);
         var rightSide = XTy.Add(rhoZMinusU);
 
@@ -275,7 +283,7 @@ public partial class ADMMOptimizer<T, TInput, TOutput> : GradientBasedOptimizerB
         // ElasticNet and custom regularizers keep their existing behaviour.
         if (_regularization is L2Regularization<T, TInput, TOutput>)
         {
-            double rho = _options.Rho;
+            double rho = CurrentRho;
             double strength = _regularization.GetOptions().Strength;
             double scaled = (rho > 0.0 && !double.IsInfinity(rho)) ? strength / rho : strength;
             _z = (Vector<T>)Engine.Multiply(xPlusU, NumOps.FromDouble(1.0 / (1.0 + scaled)));
@@ -298,7 +306,7 @@ public partial class ADMMOptimizer<T, TInput, TOutput> : GradientBasedOptimizerB
     {
         get
         {
-            double rho = _options.Rho;
+            double rho = CurrentRho;
             if (!(rho > 0.0) || double.IsInfinity(rho))
             {
                 return _regularization;
@@ -382,11 +390,11 @@ public partial class ADMMOptimizer<T, TInput, TOutput> : GradientBasedOptimizerB
 
             if (NumOps.GreaterThan(primalNorm, NumOps.Multiply(NumOps.FromDouble(_options.AdaptiveRhoFactor), dualNorm)))
             {
-                _options.Rho *= _options.AdaptiveRhoIncrease;
+                _adaptedRho = CurrentRho * _options.AdaptiveRhoIncrease;
             }
             else if (NumOps.GreaterThan(dualNorm, NumOps.Multiply(NumOps.FromDouble(_options.AdaptiveRhoFactor), primalNorm)))
             {
-                _options.Rho /= _options.AdaptiveRhoDecrease;
+                _adaptedRho = CurrentRho / _options.AdaptiveRhoDecrease;
             }
         }
     }
@@ -406,6 +414,7 @@ public partial class ADMMOptimizer<T, TInput, TOutput> : GradientBasedOptimizerB
         if (options is ADMMOptimizerOptions<T, TInput, TOutput> admmOptions)
         {
             _options = admmOptions;
+            _adaptedRho = null;
             _regularization = GetRegularizationFromOptions(admmOptions);
         }
         else
@@ -464,7 +473,7 @@ public partial class ADMMOptimizer<T, TInput, TOutput> : GradientBasedOptimizerB
     protected override string GenerateGradientCacheKey(IFullModel<T, TInput, TOutput> model, TInput X, TOutput y)
     {
         var baseKey = base.GenerateGradientCacheKey(model, X, y);
-        return $"{baseKey}_ADMM_{_options.Rho}_{_regularization?.GetType().Name}_{_options.AbsoluteTolerance}_{_iteration}";
+        return $"{baseKey}_ADMM_{CurrentRho}_{_regularization?.GetType().Name}_{_options.AbsoluteTolerance}_{_iteration}";
     }
 
     /// <inheritdoc />
@@ -541,7 +550,7 @@ public partial class ADMMOptimizer<T, TInput, TOutput> : GradientBasedOptimizerB
         if (_z.Length != n) _z = Vector<T>.CreateDefault(n, NumOps.Zero);
         if (_u.Length != n) _u = Vector<T>.CreateDefault(n, NumOps.Zero);
 
-        var rho = NumOps.FromDouble(_options.Rho);
+        var rho = NumOps.FromDouble(CurrentRho);
 
         // Linearized x-update on the augmented Lagrangian:
         //   x <- x - lr * ( grad L(x) + rho * (x - z + u) )

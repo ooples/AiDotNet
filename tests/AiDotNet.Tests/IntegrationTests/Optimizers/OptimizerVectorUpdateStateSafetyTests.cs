@@ -179,14 +179,146 @@ public class OptimizerVectorUpdateStateSafetyTests
         Assert.Equal(discovered, covered);
     }
 
+    /// <summary>Several optimizers may use one options object, so a run must never write what it adapts into it.</summary>
+    [Fact]
+    public void Run_LeavesTheOptionsOfEveryOptimizerAlone()
+    {
+        var wrong = new List<string>();
+        foreach ((string name, var create) in EveryFactory())
+        {
+            var optimizer = create();
+            Configure(optimizer.GetOptions());
+            string before = SettingsOf(optimizer.GetOptions());
+            RunOnce(optimizer, new AiDotNet.Tests.IntegrationTests.MetaLearning.LinearVectorModel(4));
+            string after = SettingsOf(optimizer.GetOptions());
+            if (before != after) wrong.Add($"{name}: {before} became {after}");
+        }
+
+        Assert.True(wrong.Count == 0, string.Join(Environment.NewLine, wrong));
+    }
+
+    public static IEnumerable<object[]> SelfAdaptingOptimizers() => SharedOptionFactories().Select(factory => new object[] { factory.Name });
+
+    /// <summary>
+    /// One options object serves two optimizers, one of them running in the middle of the other's run, and then a second
+    /// run of the first. Each gives what an optimizer with options of its own gives.
+    /// </summary>
+    [Theory]
+    [MemberData(nameof(SelfAdaptingOptimizers))]
+    public void OverlappingRunsWithOneOptionsObject_GiveWhatSeparateOptionsGive(string name)
+    {
+        var createPair = SharedOptionFactories().Single(factory => factory.Name == name).Create;
+        var start = new AiDotNet.Tests.IntegrationTests.MetaLearning.LinearVectorModel(4).GetParameters();
+        string expected = RunOnce(createPair()(), new AiDotNet.Tests.IntegrationTests.MetaLearning.LinearVectorModel(4));
+
+        var create = createPair();
+        var outer = create();
+        var inner = create();
+        Assert.Same(outer.GetOptions(), inner.GetOptions());
+        Configure(outer.GetOptions());
+        string settings = SettingsOf(outer.GetOptions());
+
+        string? innerResult = null;
+        string? settingsDuringTheRun = null;
+        outer.SetEpochProgressCallback((iteration, _) =>
+        {
+            if (iteration != 2) return true;
+            settingsDuringTheRun = SettingsOf(outer.GetOptions());
+            innerResult = RunOnce(inner, new AiDotNet.Tests.IntegrationTests.MetaLearning.LinearVectorModel(4));
+            return true;
+        });
+        var model = new AiDotNet.Tests.IntegrationTests.MetaLearning.LinearVectorModel(4);
+        string outerResult = RunOnce(outer, model);
+        outer.SetEpochProgressCallback(null);
+        model.SetParameters(start);
+        string secondResult = RunOnce(outer, model);
+
+        Assert.Equal(expected, innerResult);
+        Assert.Equal(expected, outerResult);
+        Assert.Equal(expected, secondResult);
+        Assert.Equal(settings, settingsDuringTheRun);
+        Assert.Equal(settings, SettingsOf(outer.GetOptions()));
+    }
+
+    /// <summary>A run that ends with an exception leaves the options alone, and nothing of it reaches the next run.</summary>
+    [Theory]
+    [MemberData(nameof(SelfAdaptingOptimizers))]
+    public void FailedRun_LeavesTheOptionsAndTheNextRunAlone(string name)
+    {
+        var createPair = SharedOptionFactories().Single(factory => factory.Name == name).Create;
+        string expected = RunOnce(createPair()(), new AiDotNet.Tests.IntegrationTests.MetaLearning.LinearVectorModel(4));
+
+        var create = createPair();
+        var failing = create();
+        Configure(failing.GetOptions());
+        string settings = SettingsOf(failing.GetOptions());
+        var model = new AiDotNet.Tests.IntegrationTests.MetaLearning.LinearVectorModel(4);
+        var start = model.GetParameters();
+        failing.SetEpochProgressCallback((iteration, _) =>
+            iteration == 2 ? throw new InvalidOperationException("stopped by the test") : true);
+
+        var failure = Assert.Throws<InvalidOperationException>(() => RunOnce(failing, model));
+
+        Assert.Equal("stopped by the test", failure.Message);
+        Assert.Equal(settings, SettingsOf(failing.GetOptions()));
+        Assert.Equal(expected, RunOnce(create(), new AiDotNet.Tests.IntegrationTests.MetaLearning.LinearVectorModel(4)));
+        failing.SetEpochProgressCallback(null);
+        model.SetParameters(start);
+        Assert.Equal(expected, RunOnce(failing, model));
+    }
+
+    // The optimizers that change one of their own settings while they run. Each call of Create makes one options object
+    // and returns what builds optimizers on it.
+    private static (string Name, Func<Func<OptimizerBase<double, Matrix<double>, Vector<double>>>> Create)[] SharedOptionFactories() =>
+    [
+        ("ADMM", () =>
+        {
+            var options = new ADMMOptimizerOptions<double, Matrix<double>, Vector<double>> { AdaptiveRhoFactor = 1.0 };
+            return () => new ADMMOptimizer<double, Matrix<double>, Vector<double>>(null, options);
+        }),
+        ("AdaDelta", () =>
+        {
+            var options = new AdaDeltaOptimizerOptions<double, Matrix<double>, Vector<double>> { InitialLearningRate = 0.01 };
+            return () => new AdaDeltaOptimizer<double, Matrix<double>, Vector<double>>(null, options);
+        }),
+        ("Normal", () =>
+        {
+            var options = new GeneticAlgorithmOptimizerOptions<double, Matrix<double>, Vector<double>>
+            {
+                MinimumFeatures = 1, MaximumFeatures = 3,
+            };
+            return () => new NormalOptimizer<double, Matrix<double>, Vector<double>>(null, options);
+        }),
+        ("SimulatedAnnealing", () =>
+        {
+            var options = new SimulatedAnnealingOptions<double, Matrix<double>, Vector<double>>();
+            return () => new SimulatedAnnealingOptimizer<double, Matrix<double>, Vector<double>>(null, options);
+        }),
+    ];
+
+    private static void Configure(OptimizationAlgorithmOptions<double, Matrix<double>, Vector<double>> options)
+    {
+        options.Seed = 17;
+        options.MaxIterations = 5;
+        options.UseEarlyStopping = false;
+    }
+
+    private static string SettingsOf(OptimizationAlgorithmOptions<double, Matrix<double>, Vector<double>> options) =>
+        string.Join("; ", options.GetType().GetProperties()
+            .Where(property => property.CanRead && property.GetIndexParameters().Length == 0
+                && (property.PropertyType.IsValueType || property.PropertyType == typeof(string)))
+            .OrderBy(property => property.Name, StringComparer.Ordinal)
+            .Select(property =>
+            {
+                object? value = property.GetValue(options);
+                return $"{property.Name}={(value is double number ? number.ToString("R") : value)}";
+            }));
+
     private static string RunOnce(
         IOptimizer<double, Matrix<double>, Vector<double>> created, IFullModel<double, Matrix<double>, Vector<double>> model)
     {
         var optimizer = (OptimizerBase<double, Matrix<double>, Vector<double>>)created;
-        var options = optimizer.GetOptions();
-        options.Seed = 17;
-        options.MaxIterations = 5;
-        options.UseEarlyStopping = false;
+        Configure(optimizer.GetOptions());
 
         var x = new Matrix<double>(24, 4);
         var y = new Vector<double>(24);

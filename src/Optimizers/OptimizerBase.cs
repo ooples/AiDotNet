@@ -185,9 +185,14 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IRecordsUsedSeed, IOpt
     private int _plateauReductionsUsed;
     private int _earlyStopHistoryFloor;
 
-    // Whether Optimize ran since this instance was made or loaded; what puts back the settings that run changes.
+    // Whether Optimize ran since this instance was made or loaded.
     private bool _hasRun;
-    private Action? _restoreRunSettings;
+
+    // The settings a search may move while it runs. A method that does so keeps its own value and overrides these; it
+    // never writes the options, which another optimizer may share.
+    private protected virtual int MinimumFeaturesInUse => Options.MinimumFeatures;
+    private protected virtual int MaximumFeaturesInUse => Options.MaximumFeatures;
+    private protected virtual double ExplorationRateInUse => Options.ExplorationRate;
 
     // Whether the current window holds losses (lower is better) recorded by a loop outside Optimize, rather than
     // scores from FitnessCalculator, whose direction may differ.
@@ -418,7 +423,7 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IRecordsUsedSeed, IOpt
         // Create new parameters by applying random adjustments
         var newParameters = AdjustParameters(
             currentParameters,
-            adjustmentScale * Options.ExplorationRate,
+            adjustmentScale * ExplorationRateInUse,
             signFlipProbability);
 
         // Apply the new parameters to the model
@@ -441,16 +446,16 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IRecordsUsedSeed, IOpt
         int? minFeatures = null,
         int? maxFeatures = null)
     {
-        int min = minFeatures ?? Options.MinimumFeatures;
+        int min = minFeatures ?? MinimumFeaturesInUse;
         // MaximumFeatures = 0 means "use all features" (default behavior)
-        int configMax = Options.MaximumFeatures > 0 ? Options.MaximumFeatures : totalFeatures;
+        int configMax = MaximumFeaturesInUse > 0 ? MaximumFeaturesInUse : totalFeatures;
         int max = maxFeatures ?? Math.Min(configMax, totalFeatures);
 
         // The no-selection path must preserve column order. Some optimizers resolve the
         // default 0/0 bounds to totalFeatures/totalFeatures before reaching this helper;
         // randomly enumerating all columns in that case trains against a permutation even
         // though no feature selection was requested.
-        if ((Options.MinimumFeatures == 0 && Options.MaximumFeatures == 0)
+        if ((MinimumFeaturesInUse == 0 && MaximumFeaturesInUse == 0)
             || (min >= totalFeatures && max >= totalFeatures))
         {
             return Enumerable.Range(0, totalFeatures).ToList();
@@ -750,7 +755,7 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IRecordsUsedSeed, IOpt
         else
         {
             selectedFeaturesIndices = RandomlySelectFeatures(
-                totalFeatures, Options.MinimumFeatures, Options.MaximumFeatures);
+                totalFeatures, MinimumFeaturesInUse, MaximumFeaturesInUse);
             if (DataParallel is { } processes) selectedFeaturesIndices = processes.ShareIndices(selectedFeaturesIndices);
         }
 
@@ -1824,7 +1829,6 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IRecordsUsedSeed, IOpt
     protected OptimizationResult<T, TInput, TOutput> CreateOptimizationResult(OptimizationStepData<T, TInput, TOutput> bestStepData, OptimizationInputData<T, TInput, TOutput> input)
     {
         ReleaseRunScratch();
-        RestoreRunSettings();
         // Single-trajectory contract (Adam, SGD, RMSProp, etc.): the working
         // solution IS the user's model — already trained in place by the
         // optimizer's per-iteration UpdateSolution. ReferenceEquals returns
@@ -1945,8 +1949,8 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IRecordsUsedSeed, IOpt
         // Randomly select features
         var selectedFeatures = RandomlySelectFeatures(
             totalFeatures,
-            Options.MinimumFeatures,
-            Options.MaximumFeatures);
+            MinimumFeaturesInUse,
+            MaximumFeaturesInUse);
 
         // Apply the selected features to the model using the base class method
         ApplyFeatureSelection(model, selectedFeatures);
@@ -3006,7 +3010,6 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IRecordsUsedSeed, IOpt
 
             // The next run starts from the state just loaded.
             _hasRun = false;
-            _restoreRunSettings = null;
         }
         catch (Exception failure) when (snapshot is not null)
         {
@@ -3997,33 +4000,8 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IRecordsUsedSeed, IOpt
     /// </remarks>
     private void BeginRun()
     {
-        RestoreRunSettings();
         if (_hasRun && !WarmStartFromBoundModel) Reset();
         _hasRun = true;
-
-        // Some methods adapt a setting itself while they run (ADMM's penalty, for example).
-        var options = Options;
-        var settings = options.GetType()
-            .GetProperties(System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Instance)
-            .Where(p => p.CanRead && p.CanWrite && p.GetIndexParameters().Length == 0
-                && (p.PropertyType == typeof(double) || p.PropertyType == typeof(int)))
-            .Select(p => (Property: p, Value: p.GetValue(options)))
-            .ToArray();
-        _restoreRunSettings = () =>
-        {
-            foreach (var (property, value) in settings)
-            {
-                if (!Equals(property.GetValue(options), value)) property.SetValue(options, value);
-            }
-        };
-    }
-
-    /// <summary>Puts back the settings that a run changed, once.</summary>
-    private void RestoreRunSettings()
-    {
-        var restore = _restoreRunSettings;
-        _restoreRunSettings = null;
-        restore?.Invoke();
     }
 
     /// <summary>

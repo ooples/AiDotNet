@@ -77,6 +77,13 @@ public partial class SimulatedAnnealingOptimizer<T, TInput, TOutput> : Optimizer
     /// </remarks>
     private T _currentTemperature;
 
+    /// <summary>What the last run made of the search radius; <c>null</c> before anything changed it. The options keep the configured
+    /// value, because another optimizer may use the same options object.</summary>
+    [AiDotNet.Attributes.Buffer]
+    private double? _adaptedNeighborRange;
+
+    private double NeighborRange => _adaptedNeighborRange ?? _saOptions.NeighborGenerationRange;
+
     /// <summary>
     /// Initializes a new instance of the <see cref="SimulatedAnnealingOptimizer{T}"/> class with the specified options and components.
     /// </summary>
@@ -270,14 +277,14 @@ public partial class SimulatedAnnealingOptimizer<T, TInput, TOutput> : Optimizer
     {
         if (FitnessCalculator.IsBetterFitness(currentFitness, previousFitness))
         {
-            _saOptions.NeighborGenerationRange *= 0.95;
+            _adaptedNeighborRange = NeighborRange * 0.95;
         }
         else
         {
-            _saOptions.NeighborGenerationRange *= 1.05;
+            _adaptedNeighborRange = NeighborRange * 1.05;
         }
 
-        _saOptions.NeighborGenerationRange = MathHelper.Clamp(_saOptions.NeighborGenerationRange,
+        _adaptedNeighborRange = MathHelper.Clamp(NeighborRange,
             _saOptions.MinNeighborGenerationRange,
             _saOptions.MaxNeighborGenerationRange);
     }
@@ -395,6 +402,7 @@ public partial class SimulatedAnnealingOptimizer<T, TInput, TOutput> : Optimizer
     protected override void InitializeAdaptiveParameters()
     {
         base.InitializeAdaptiveParameters();
+        _adaptedNeighborRange = null;
         _currentTemperature = NumOps.FromDouble(_saOptions.InitialTemperature);
     }
 
@@ -428,7 +436,7 @@ public partial class SimulatedAnnealingOptimizer<T, TInput, TOutput> : Optimizer
         var perturbations = new Vector<T>(parameters.Length);
         for (int i = 0; i < parameters.Length; i++)
         {
-            perturbations[i] = NumOps.FromDouble((Random.NextDouble() * 2 - 1) * _saOptions.NeighborGenerationRange);
+            perturbations[i] = NumOps.FromDouble((Random.NextDouble() * 2 - 1) * NeighborRange);
         }
 
         // Add perturbations to parameters using vectorized Engine operation

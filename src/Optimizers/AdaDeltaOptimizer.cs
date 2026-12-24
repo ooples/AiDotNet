@@ -48,7 +48,7 @@ public partial class AdaDeltaOptimizer<T, TInput, TOutput> : GradientBasedOptimi
         config = new Fused.FusedOptimizerConfig(
             Tensors.Engines.Compilation.OptimizerType.AdaDelta,
             GetCurrentLearningRate(),
-            0f, _options.Rho, _options.Epsilon, 0f, schedule);
+            0f, CurrentRho, _options.Epsilon, 0f, schedule);
         return true;
     }
 
@@ -70,6 +70,13 @@ public partial class AdaDeltaOptimizer<T, TInput, TOutput> : GradientBasedOptimi
     /// <summary>Read from the single instance OptimizerBase.Options holds, so there is
     /// no second copy that could disagree with it.</summary>
     private AdaDeltaOptimizerOptions<T, TInput, TOutput> _options => (AdaDeltaOptimizerOptions<T, TInput, TOutput>)Options;
+
+    /// <summary>What the last run made of the decay rate; <c>null</c> before anything changed it. The options keep the configured
+    /// value, because another optimizer may use the same options object.</summary>
+    [AiDotNet.Attributes.Buffer]
+    private double? _adaptedRho;
+
+    private double CurrentRho => _adaptedRho ?? _options.Rho;
 
     /// <summary>
     /// Initializes a new instance of the <see cref="AdaDeltaOptimizer{T}"/> class.
@@ -149,6 +156,7 @@ public partial class AdaDeltaOptimizer<T, TInput, TOutput> : GradientBasedOptimi
     protected override void InitializeAdaptiveParameters()
     {
         base.InitializeAdaptiveParameters();
+        _adaptedRho = null;
         ResetLearningRateToSchedule();
     }
 
@@ -288,8 +296,8 @@ public partial class AdaDeltaOptimizer<T, TInput, TOutput> : GradientBasedOptimi
     {
         PrepareTapeState(context);
 
-        T rho = NumOps.FromDouble(_options.Rho);
-        T oneMinusRho = NumOps.FromDouble(1 - _options.Rho);
+        T rho = NumOps.FromDouble(CurrentRho);
+        T oneMinusRho = NumOps.FromDouble(1 - CurrentRho);
         T epsilon = NumOps.FromDouble(_options.Epsilon);
 
         bool gpuAdam = typeof(T) == typeof(float)
@@ -306,7 +314,7 @@ public partial class AdaDeltaOptimizer<T, TInput, TOutput> : GradientBasedOptimi
                     GpuListOptimizerStep<T>.GetOrAddState(_tapeAccSqGrad, p, q => CreateOptimizerStateTensor(q._shape, gpuAdam)),
                     GpuListOptimizerStep<T>.GetOrAddState(_tapeAccSqUpd, p, q => CreateOptimizerStateTensor(q._shape, gpuAdam))
                 },
-                (float)_options.Rho, (float)_options.Epsilon, 0f)
+                (float)CurrentRho, (float)_options.Epsilon, 0f)
             : null;
         foreach (var param in context.Parameters)
         {
@@ -320,7 +328,7 @@ public partial class AdaDeltaOptimizer<T, TInput, TOutput> : GradientBasedOptimi
                 if (SparseEmbeddingOptimizerHelpers.TryApplyAdaDeltaSparse(
                         param, agSp, auSp,
                         lr: learningRateValue,
-                        _options.Rho, _options.Epsilon, weightDecay: 0.0))
+                        CurrentRho, _options.Epsilon, weightDecay: 0.0))
                 {
                     continue;
                 }
@@ -335,7 +343,7 @@ public partial class AdaDeltaOptimizer<T, TInput, TOutput> : GradientBasedOptimi
             // The fused kernel applies an unscaled update (learning rate one).
             if (gpuAdam && unitLearningRate && param.Length == grad.Length
                 && AiDotNet.Tensors.Engines.Gpu.GpuOptimizer.TryAdadeltaStep((Tensor<float>)(object)param, (Tensor<float>)(object)grad, (Tensor<float>)(object)accSqGrad, (Tensor<float>)(object)accSqUpd,
-                    (float)_options.Rho, (float)_options.Epsilon, 0f))
+                    (float)CurrentRho, (float)_options.Epsilon, 0f))
                 continue;
 
             // accSqGrad = rho * accSqGrad + (1 - rho) * grad^2
@@ -388,11 +396,11 @@ public partial class AdaDeltaOptimizer<T, TInput, TOutput> : GradientBasedOptimi
         {
             if (FitnessCalculator.IsBetterFitness(currentStepData.FitnessScore, previousStepData.FitnessScore))
             {
-                _options.Rho = Math.Min(_options.Rho * _options.RhoIncreaseFactor, _options.MaxRho);
+                _adaptedRho = Math.Min(CurrentRho * _options.RhoIncreaseFactor, _options.MaxRho);
             }
             else
             {
-                _options.Rho = Math.Max(_options.Rho * _options.RhoDecreaseFactor, _options.MinRho);
+                _adaptedRho = Math.Max(CurrentRho * _options.RhoDecreaseFactor, _options.MinRho);
             }
         }
     }
@@ -442,7 +450,7 @@ public partial class AdaDeltaOptimizer<T, TInput, TOutput> : GradientBasedOptimi
     protected override string GenerateGradientCacheKey(IFullModel<T, TInput, TOutput> model, TInput X, TOutput y)
     {
         var baseKey = base.GenerateGradientCacheKey(model, X, y);
-        return $"{baseKey}_AdaDelta_{_options.Rho}_{_options.Epsilon}";
+        return $"{baseKey}_AdaDelta_{CurrentRho}_{_options.Epsilon}";
     }
 
     #endregion

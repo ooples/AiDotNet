@@ -42,6 +42,19 @@ public partial class NormalOptimizer<T, TInput, TOutput> : OptimizerBase<T, TInp
     // builder roundtrips (Integration R).
     private int _configuredMaxFeatures;
 
+    // What the last run made of these settings; null before the first run. The options keep the configured values,
+    // because another optimizer may use the same options object.
+    [AiDotNet.Attributes.Buffer]
+    private int? _minimumFeatures;
+    [AiDotNet.Attributes.Buffer]
+    private int? _maximumFeatures;
+    [AiDotNet.Attributes.Buffer]
+    private double? _explorationRate;
+
+    private protected override int MinimumFeaturesInUse => _minimumFeatures ?? Options.MinimumFeatures;
+    private protected override int MaximumFeaturesInUse => _maximumFeatures ?? Options.MaximumFeatures;
+    private protected override double ExplorationRateInUse => _explorationRate ?? Options.ExplorationRate;
+
     /// <summary>
     /// Initializes a new instance of the NormalOptimizer class.
     /// </summary>
@@ -100,19 +113,12 @@ public partial class NormalOptimizer<T, TInput, TOutput> : OptimizerBase<T, TInp
 
         // Initialize feature bounds if not explicitly configured
         int totalFeatures = InputHelper<T, TInput>.GetInputSize(inputData.XTrain);
-        if (Options.MaximumFeatures <= 0)
-            Options.MaximumFeatures = totalFeatures;
-        if (Options.MinimumFeatures <= 0)
-            Options.MinimumFeatures = Math.Max(1, totalFeatures);
-        // Store the configured bounds so adaptive updates don't drift past them.
-        // Capture them AFTER the default-fill above so the adaptive caps reflect
-        // the actual operating range (totalFeatures), not the user's pre-default
-        // zero. Without this, UpdateFeatureSelectionParameters' "else" branch
-        // wrote `MinimumFeatures = Math.Min(..., _normalOptions.MaximumFeatures - 1)`
-        // which is -1 when the user didn't configure a max, and that negative
-        // value cascaded into RandomlySelectFeatures' min/max as a 1..(N-1) range.
-        _configuredMinFeatures = Options.MinimumFeatures;
-        _configuredMaxFeatures = Options.MaximumFeatures;
+        // These bounds also cap the adaptive updates, which move this run's own copies and leave the options alone.
+        _configuredMaxFeatures = Options.MaximumFeatures > 0 ? Options.MaximumFeatures : totalFeatures;
+        _configuredMinFeatures = Options.MinimumFeatures > 0 ? Options.MinimumFeatures : Math.Max(1, totalFeatures);
+        _maximumFeatures = _configuredMaxFeatures;
+        _minimumFeatures = _configuredMinFeatures;
+        _explorationRate = null;
 
         var bestStepData = new OptimizationStepData<T, TInput, TOutput>
         {
@@ -138,7 +144,7 @@ public partial class NormalOptimizer<T, TInput, TOutput> : OptimizerBase<T, TInp
         // running best stalls whenever an iteration merely fails to improve — which
         // would otherwise trip the plateau break prematurely.
         bool degenerateFeatureSearch =
-            Options.MaximumFeatures >= totalFeatures && Options.MinimumFeatures >= totalFeatures;
+            _configuredMaxFeatures >= totalFeatures && _configuredMinFeatures >= totalFeatures;
         T lastIterationFitness = bestStepData.FitnessScore;
         bool haveLastIterationFitness = false;
 
@@ -184,8 +190,8 @@ public partial class NormalOptimizer<T, TInput, TOutput> : OptimizerBase<T, TInp
     /// <remarks>
     /// <para>
     /// This method adjusts various parameters of the optimization process based on the performance
-    /// of the current solution compared to the previous one. It updates feature selection,
-    /// mutation rate, exploration/exploitation balance, population size, and crossover rate.
+    /// of the current solution compared to the previous one. It updates feature selection and the
+    /// exploration/exploitation balance.
     /// </para>
     /// <para><b>For Beginners:</b>
     /// This is like adjusting your hiking strategy based on your recent experiences. If you're finding higher peaks,
@@ -202,17 +208,8 @@ public partial class NormalOptimizer<T, TInput, TOutput> : OptimizerBase<T, TInp
         // Adaptive feature selection
         UpdateFeatureSelectionParameters(currentStepData, previousStepData);
 
-        // Adaptive mutation rate
-        UpdateMutationRate(currentStepData, previousStepData);
-
         // Adaptive exploration vs exploitation balance
         UpdateExplorationExploitationBalance(currentStepData, previousStepData);
-
-        // Adaptive population size
-        UpdatePopulationSize(currentStepData, previousStepData);
-
-        // Adaptive crossover rate
-        UpdateCrossoverRate(currentStepData, previousStepData);
     }
 
     /// <summary>
@@ -234,19 +231,19 @@ public partial class NormalOptimizer<T, TInput, TOutput> : OptimizerBase<T, TInp
     {
         if (FitnessCalculator.IsBetterFitness(currentStepData.FitnessScore, previousStepData.FitnessScore))
         {
-            Options.MinimumFeatures = Math.Max(_configuredMinFeatures, Options.MinimumFeatures - 1);
-            Options.MaximumFeatures = Math.Min(Options.MaximumFeatures + 1, _configuredMaxFeatures);
+            _minimumFeatures = Math.Max(_configuredMinFeatures, MinimumFeaturesInUse - 1);
+            _maximumFeatures = Math.Min(MaximumFeaturesInUse + 1, _configuredMaxFeatures);
         }
         else
         {
-            // Cap by _configuredMaxFeatures (not _normalOptions.MaximumFeatures): the
+            // Cap by _configuredMaxFeatures (not the option): the
             // latter is the raw user-configured value which is 0 when no feature search
             // was requested, and `0 - 1 = -1` then makes the next-iteration RandomlySelectFeatures
             // pick 1..(N-1)-feature subsets that destroy closed-form regression fits.
             // _configuredMaxFeatures captured the effective bound (totalFeatures by default)
             // after the Optimize-entry defaulting, so the adaptive range never escapes it.
-            Options.MinimumFeatures = Math.Min(Options.MinimumFeatures + 1, _configuredMaxFeatures);
-            Options.MaximumFeatures = Math.Max(Options.MaximumFeatures - 1, Options.MinimumFeatures);
+            _minimumFeatures = Math.Min(MinimumFeaturesInUse + 1, _configuredMaxFeatures);
+            _maximumFeatures = Math.Max(MaximumFeaturesInUse - 1, MinimumFeaturesInUse);
         }
     }
 
@@ -269,137 +266,13 @@ public partial class NormalOptimizer<T, TInput, TOutput> : OptimizerBase<T, TInp
     {
         if (FitnessCalculator.IsBetterFitness(currentStepData.FitnessScore, previousStepData.FitnessScore))
         {
-            Options.ExplorationRate *= 0.98; // Decrease exploration if improving
+            _explorationRate = ExplorationRateInUse * 0.98; // Decrease exploration if improving
         }
         else
         {
-            Options.ExplorationRate *= 1.02; // Increase exploration if not improving
+            _explorationRate = ExplorationRateInUse * 1.02; // Increase exploration if not improving
         }
-        Options.ExplorationRate = MathHelper.Clamp(Options.ExplorationRate, Options.MinExplorationRate, Options.MaxExplorationRate);
-    }
-
-    /// <summary>
-    /// Updates the mutation rate based on the current and previous optimization steps.
-    /// </summary>
-    /// <remarks>
-    /// <para>
-    /// This method adjusts the mutation rate. If the current solution is better, it decreases the mutation rate.
-    /// Otherwise, it increases the mutation rate.
-    /// </para>
-    /// <para><b>For Beginners:</b>
-    /// This is like deciding how much to vary your path as you explore. If you're finding better peaks,
-    /// you might make smaller, more careful adjustments. If not, you might make bigger, more random changes to your path.
-    /// </para>
-    /// </remarks>
-    /// <param name="currentStepData">Data from the current optimization step.</param>
-    /// <param name="previousStepData">Data from the previous optimization step.</param>
-    private void UpdateMutationRate(OptimizationStepData<T, TInput, TOutput> currentStepData, OptimizationStepData<T, TInput, TOutput> previousStepData)
-    {
-        if (FitnessCalculator.IsBetterFitness(currentStepData.FitnessScore, previousStepData.FitnessScore))
-        {
-            _normalOptions.MutationRate *= 0.95; // Decrease mutation rate if improving
-        }
-        else
-        {
-            _normalOptions.MutationRate *= 1.05; // Increase mutation rate if not improving
-        }
-
-        _normalOptions.MutationRate = MathHelper.Clamp(_normalOptions.MutationRate, _normalOptions.MinMutationRate, _normalOptions.MaxMutationRate);
-    }
-
-    /// <summary>
-    /// Updates the population size based on the current and previous optimization steps.
-    /// </summary>
-    /// <remarks>
-    /// <para>
-    /// This method adjusts the population size. If the current solution is better, it decreases the population size.
-    /// Otherwise, it increases the population size, always staying within the defined limits.
-    /// </para>
-    /// <para><b>For Beginners:</b>
-    /// This is like deciding how many different paths to try at once. If you're finding better peaks,
-    /// you might focus on fewer paths. If not, you might try more paths to increase your chances of finding a good one.
-    /// </para>
-    /// </remarks>
-    /// <param name="currentStepData">Data from the current optimization step.</param>
-    /// <param name="previousStepData">Data from the previous optimization step.</param>
-    private void UpdatePopulationSize(OptimizationStepData<T, TInput, TOutput> currentStepData, OptimizationStepData<T, TInput, TOutput> previousStepData)
-    {
-        if (FitnessCalculator.IsBetterFitness(currentStepData.FitnessScore, previousStepData.FitnessScore))
-        {
-            _normalOptions.PopulationSize = Math.Max(_normalOptions.MinPopulationSize, _normalOptions.PopulationSize - 1);
-        }
-        else
-        {
-            _normalOptions.PopulationSize = Math.Min(_normalOptions.PopulationSize + 1, _normalOptions.MaxPopulationSize);
-        }
-    }
-
-    /// <summary>
-    /// Updates the crossover rate based on the current and previous optimization steps.
-    /// </summary>
-    /// <remarks>
-    /// <para>
-    /// This method adjusts the crossover rate. If the current solution is better, it increases the crossover rate.
-    /// Otherwise, it decreases the crossover rate, always staying within the defined limits.
-    /// </para>
-    /// <para><b>For Beginners:</b>
-    /// This is like deciding how often to combine good paths you've found. If you're finding better peaks,
-    /// you might try combining good paths more often. If not, you might try combining them less and explore more independently.
-    /// </para>
-    /// </remarks>
-    /// <param name="currentStepData">Data from the current optimization step.</param>
-    /// <param name="previousStepData">Data from the previous optimization step.</param>
-    private void UpdateCrossoverRate(OptimizationStepData<T, TInput, TOutput> currentStepData, OptimizationStepData<T, TInput, TOutput> previousStepData)
-    {
-        if (FitnessCalculator.IsBetterFitness(currentStepData.FitnessScore, previousStepData.FitnessScore))
-        {
-            _normalOptions.CrossoverRate *= 1.02; // Increase crossover rate if improving
-        }
-        else
-        {
-            _normalOptions.CrossoverRate *= 0.98; // Decrease crossover rate if not improving
-        }
-
-        _normalOptions.CrossoverRate = MathHelper.Clamp(_normalOptions.CrossoverRate, _normalOptions.MinCrossoverRate, _normalOptions.MaxCrossoverRate);
-    }
-
-    /// <summary>
-    /// Randomly selects a subset of features to use in the model.
-    /// </summary>
-    /// <remarks>
-    /// <para>
-    /// This method chooses a random number of features between the minimum and maximum allowed,
-    /// and then randomly selects specific features to include.
-    /// </para>
-    /// <para><b>For Beginners:</b>
-    /// This is like deciding which specific landmarks or terrain features you'll use to guide your climb.
-    /// You're randomly picking a set of things to pay attention to, which will influence how you explore the area.
-    /// </para>
-    /// </remarks>
-    /// <param name="totalFeatures">The total number of available features.</param>
-    /// <returns>A list of indices representing the selected features.</returns>
-    private List<int> RandomlySelectFeatures(int totalFeatures)
-    {
-        // When neither MinimumFeatures nor MaximumFeatures is explicitly configured,
-        // use all features to avoid random subset selection on small feature sets.
-        if (Options.MinimumFeatures == 0 && Options.MaximumFeatures == 0)
-        {
-            return Enumerable.Range(0, totalFeatures).ToList();
-        }
-
-        var selectedFeatures = new List<int>();
-        int numFeatures = Random.Next(Math.Max(1, Options.MinimumFeatures), Math.Min(Options.MaximumFeatures, totalFeatures) + 1);
-
-        while (selectedFeatures.Count < numFeatures)
-        {
-            int feature = Random.Next(totalFeatures);
-            if (!selectedFeatures.Contains(feature))
-            {
-                selectedFeatures.Add(feature);
-            }
-        }
-
-        return selectedFeatures;
+        _explorationRate = MathHelper.Clamp(ExplorationRateInUse, Options.MinExplorationRate, Options.MaxExplorationRate);
     }
 
     /// <summary>
