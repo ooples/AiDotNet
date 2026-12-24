@@ -126,7 +126,7 @@ for ($i = 0; $i -lt $classes.Count; $i += $ChunkSize) {
             & timeout --kill-after=60s "$($ChunkCapMinutes)m" `
                 dotnet test $project -c Release --framework $framework --no-build --no-restore `
                 --blame-hang --blame-hang-timeout "$($HangTimeoutMinutes)m" --blame-hang-dump-type none `
-                --filter ($filter + '&FullyQualifiedName~SavedModel_AnswersLikeTheOriginal') `
+                --filter ($filter + '&FullyQualifiedName~AnswersLikeTheOriginal') `
                 --logger "trx;LogFileName=$label-load.trx" `
                 --logger 'console;verbosity=normal' `
                 --results-directory $resultsRoot

@@ -4,6 +4,7 @@ using System.Globalization;
 using System.Linq;
 using System.Reflection;
 using System.Text.RegularExpressions;
+using AiDotNet.Interfaces;
 using AiDotNet.NeuralNetworks;
 using AiDotNet.Optimizers;
 using AiDotNet.Tensors.Engines.Optimization;
@@ -23,7 +24,8 @@ namespace AiDotNet.Tests.ModelFamilyTests.Base;
 /// </para>
 /// <para>
 /// Changed are the learning rate of the network's optimizer and the network's own settable loss weights, temperatures,
-/// betas and rates. Values that only a layer holds are not covered.
+/// betas and rates, and those of its layers. A layer's auxiliary weight counts only where the network switched that loss
+/// on. A dropout rate is fixed when its layer is built, so nothing can change it between two steps.
 /// </para>
 /// </remarks>
 internal static class ChangedSettingsGate
@@ -32,7 +34,7 @@ internal static class ChangedSettingsGate
     private const int StepsAfter = 4;
 
     // Each network trains four times and twice more per setting; above this size that does not fit the lane.
-    private const long MaximumParameters = 20_000_000;
+    internal const long MaximumParameters = 20_000_000;
 
     private const string LearningRate = "LearningRate";
 
@@ -48,6 +50,7 @@ internal static class ChangedSettingsGate
     {
         string model;
         List<PropertyInfo> properties;
+        List<string> layerValues;
         List<double[]> start;
         using (var sample = create())
         {
@@ -59,11 +62,9 @@ internal static class ChangedSettingsGate
                 return;
             }
 
-            properties = sample.GetType().GetProperties(BindingFlags.Instance | BindingFlags.Public)
-                .Where(p => p.GetMethod is { IsPublic: true } && p.SetMethod is { IsPublic: true } && p.GetIndexParameters().Length == 0
-                    && (p.PropertyType == typeof(T) || p.PropertyType == typeof(double) || p.PropertyType == typeof(float))
-                    && p.DeclaringType != typeof(NeuralNetworkBase<T>) && TrainingValue.IsMatch(p.Name))
-                .GroupBy(p => p.Name, StringComparer.Ordinal).Select(g => g.First()).ToList();
+            properties = Changeable<T>(sample.GetType()).Where(p => p.DeclaringType != typeof(NeuralNetworkBase<T>)).ToList();
+            layerValues = AllLayers(sample).SelectMany(layer => InUse<T>(layer).Select(p => LayerValue(layer, p)))
+                .Distinct(StringComparer.Ordinal).OrderBy(name => name, StringComparer.Ordinal).ToList();
             start = Weights(sample);
         }
 
@@ -127,11 +128,16 @@ internal static class ChangedSettingsGate
             });
             foreach (var property in properties)
             {
-                Check(property.Name, network =>
+                Check(property.Name, network => Halve(property, network));
+            }
+
+            foreach (string name in layerValues)
+            {
+                Check(name, network =>
                 {
-                    double value = Convert.ToDouble(property.GetValue(network), CultureInfo.InvariantCulture);
-                    double next = value == 0 ? 0.5 : value * 0.5;
-                    property.SetValue(network, Convert.ChangeType(next, property.PropertyType, CultureInfo.InvariantCulture));
+                    foreach (var layer in AllLayers(network))
+                        foreach (var property in InUse<T>(layer).Where(p => LayerValue(layer, p) == name))
+                            Halve(property, layer);
                 });
             }
 
@@ -146,6 +152,43 @@ internal static class ChangedSettingsGate
         }
 
         ModelGateRecords.Enforce(ModelGateRecords.ChangedSettingsGate, model, failures, measured.Contains);
+    }
+
+    private static IEnumerable<PropertyInfo> Changeable<T>(Type type) => type.GetProperties(BindingFlags.Instance | BindingFlags.Public)
+        .Where(p => p.GetMethod is { IsPublic: true } && p.SetMethod is { IsPublic: true } && p.GetIndexParameters().Length == 0
+            && (p.PropertyType == typeof(T) || p.PropertyType == typeof(double) || p.PropertyType == typeof(float))
+            && TrainingValue.IsMatch(p.Name))
+        .GroupBy(p => p.Name, StringComparer.Ordinal).Select(g => g.First());
+
+    /// <summary>The changeable values of a layer, without the weight of a loss that is switched off.</summary>
+    private static IEnumerable<PropertyInfo> InUse<T>(ILayer<T> layer)
+    {
+        bool lossIsOff = layer.GetType().GetProperty("UseAuxiliaryLoss")?.GetValue(layer) is false;
+        return lossIsOff ? Enumerable.Empty<PropertyInfo>() : Changeable<T>(layer.GetType());
+    }
+
+    private static string LayerValue<T>(ILayer<T> layer, PropertyInfo property) => layer.GetType().Name.Split('`')[0] + "." + property.Name;
+
+    private static List<ILayer<T>> AllLayers<T>(NeuralNetworkBase<T> network)
+    {
+        var found = new List<ILayer<T>>();
+        var seen = new HashSet<object>();
+        var open = new Queue<ILayer<T>>(network.Layers);
+        while (open.Count > 0)
+        {
+            var layer = open.Dequeue();
+            if (!seen.Add(layer)) continue;
+            found.Add(layer);
+            foreach (var child in layer.GetSubLayers()) open.Enqueue(child);
+        }
+
+        return found;
+    }
+
+    private static void Halve(PropertyInfo property, object owner)
+    {
+        double value = Convert.ToDouble(property.GetValue(owner), CultureInfo.InvariantCulture);
+        property.SetValue(owner, Convert.ChangeType(value == 0 ? 0.5 : value * 0.5, property.PropertyType, CultureInfo.InvariantCulture));
     }
 
     private static List<double[]> Weights<T>(NeuralNetworkBase<T> network) => network.GetParameterChunks()

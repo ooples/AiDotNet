@@ -49,28 +49,60 @@ internal static class ModelLifecycleGate
     /// <param name="loader">The training rows.</param>
     /// <param name="probe">Rows to predict, the same in every process.</param>
     /// <param name="rowsAreIndependent">Whether a row's answer must not depend on the rows beside it.</param>
-    internal static async Task CheckRowsAsync<T, TOutput>(Type fixture, string testMethod,
+    internal static Task CheckRowsAsync<T, TOutput>(Type fixture, string testMethod,
         Func<IFullModel<T, Matrix<T>, TOutput>> create, IDataLoader<T> loader, Matrix<T> probe, bool rowsAreIndependent)
     {
+        Matrix<T> Row(int row)
+        {
+            var single = new Matrix<T>(1, probe.Columns);
+            for (int column = 0; column < probe.Columns; column++) single[0, column] = probe[row, column];
+            return single;
+        }
+
+        Func<int, Matrix<T>>? singleRow = rowsAreIndependent ? Row : null;
+        return CheckThroughBuilderAsync(fixture, testMethod, string.Empty, create, loader, probe, probe.Rows, singleRow);
+    }
+
+    /// <summary>Checks a network through AiModelBuilder and AiModelResult, trained with its own optimizer for a few passes.</summary>
+    internal static Task CheckNetworkThroughBuilderAsync<T>(Type fixture, string testMethod, Func<NeuralNetworkBase<T>> create,
+        Tensor<T> inputs, Tensor<T> targets)
+    {
+        IFullModel<T, Tensor<T>, Tensor<T>> Create()
+        {
+            var network = create();
+            // The default number of passes is a setting of its own (TrainingDefaultsGate); here only the path matters.
+            if (network.ResolveTrainingOptimizer() is IOptimizer<T, Tensor<T>, Tensor<T>> optimizer) optimizer.GetOptions().MaxIterations = 2;
+            return network;
+        }
+
+        return CheckThroughBuilderAsync(fixture, testMethod, "Builder.", Create, DataLoaders.FromTensors(inputs, targets), inputs,
+            inputs.Shape[0], singleRow: null);
+    }
+
+    private static async Task CheckThroughBuilderAsync<T, TInput, TOutput>(Type fixture, string testMethod, string prefix,
+        Func<IFullModel<T, TInput, TOutput>> create, IDataLoader<T> loader, TInput probe, int rows, Func<int, TInput>? singleRow)
+    {
         using var first = create();
-        var run = new Run(fixture, testMethod, first.GetType(), typeof(T));
+        var run = new Run(fixture, testMethod, first.GetType(), typeof(T), prefix);
         if (LoadOnly)
         {
             run.CompareWithSavedAnswers(path =>
-                Values<T, TOutput>(AiModelResult<T, Matrix<T>, TOutput>.LoadModel(path, _ => create()).Predict(probe)));
+                Values<T, TOutput>(AiModelResult<T, TInput, TOutput>.LoadModel(path, _ => create()).Predict(probe)));
             run.Enforce();
             return;
         }
 
-        AiModelResult<T, Matrix<T>, TOutput>? result = null;
+        AiModelResult<T, TInput, TOutput>? result = null;
         var answers = Array.Empty<double>();
         byte[]? untrained = null;
+        double[]? startWeights = null;
         await run.AttemptAsync("Train", async () =>
         {
+            startWeights = Weights(first);
             try { untrained = first.Serialize(); }
             catch (InvalidOperationException) { /* A model without a state yet refuses to be saved. */ }
 
-            result = await new AiModelBuilder<T, Matrix<T>, TOutput>().ConfigureDataLoader(loader).ConfigureModel(create()).BuildAsync();
+            result = await new AiModelBuilder<T, TInput, TOutput>().ConfigureDataLoader(loader).ConfigureModel(create()).BuildAsync();
             answers = Values<T, TOutput>(result.Predict(probe));
             return null;
         });
@@ -82,12 +114,15 @@ internal static class ModelLifecycleGate
 
         var trained = result;
         run.Attempt("TrainingChangesTheModel", () =>
-            trained.Model is { } model && untrained is not null && model.Serialize().SequenceEqual(untrained)
-                ? "the trained model is byte for byte the untrained one" : null);
+        {
+            if (trained.Model is not { } model) return "the result holds no model";
+            if (startWeights is { Length: > 0 } && Weights(model) is { } weights && weights.SequenceEqual(startWeights)) return "training changed no weight";
+            return untrained is not null && model.Serialize().SequenceEqual(untrained) ? "the trained model is byte for byte the untrained one" : null;
+        });
         run.Attempt("Reload", () => run.InTemporaryFile(path =>
         {
             trained.SaveModel(path);
-            var loaded = AiModelResult<T, Matrix<T>, TOutput>.LoadModel(path, _ => create());
+            var loaded = AiModelResult<T, TInput, TOutput>.LoadModel(path, _ => create());
             return Difference(answers, Values<T, TOutput>(loaded.Predict(probe)), 0);
         }));
         run.Attempt("SavingLeavesTheModelAlone", () => Difference(answers, Values<T, TOutput>(trained.Predict(probe)), 0));
@@ -98,17 +133,15 @@ internal static class ModelLifecycleGate
             using var copy = model.DeepCopy();
             return Difference(original, Values<T, TOutput>(copy.Predict(probe)), 0);
         });
-        if (rowsAreIndependent)
+        if (singleRow is not null)
         {
             run.Attempt("OneRowAlone", () =>
             {
                 double tolerance = typeof(T) == typeof(float) ? 1e-5 : 1e-10;
-                int width = answers.Length / probe.Rows;
-                foreach (int row in new[] { 0, probe.Rows - 1 })
+                int width = answers.Length / rows;
+                foreach (int row in new[] { 0, rows - 1 })
                 {
-                    var single = new Matrix<T>(1, probe.Columns);
-                    for (int column = 0; column < probe.Columns; column++) single[0, column] = probe[row, column];
-                    var alone = Values<T, TOutput>(trained.Predict(single));
+                    var alone = Values<T, TOutput>(trained.Predict(singleRow(row)));
                     if (Difference(answers.Skip(row * width).Take(width).ToArray(), alone, tolerance) is { } difference)
                         return $"row {row}: {difference}";
                 }
@@ -171,6 +204,13 @@ internal static class ModelLifecycleGate
         run.Enforce();
     }
 
+    /// <summary>The weights, or null for a model that has none or none yet.</summary>
+    private static double[]? Weights<T, TInput, TOutput>(IFullModel<T, TInput, TOutput> model)
+    {
+        try { return model.GetParameters().ToArray().Select(value => Convert.ToDouble(value, CultureInfo.InvariantCulture)).ToArray(); }
+        catch (Exception error) when (error is InvalidOperationException or NotSupportedException) { return null; }
+    }
+
     private static double[] Values<T, TOutput>(TOutput output) => output switch
     {
         Vector<T> vector => vector.ToArray().Select(value => Convert.ToDouble(value, CultureInfo.InvariantCulture)).ToArray(),
@@ -213,13 +253,13 @@ internal static class ModelLifecycleGate
         private readonly Dictionary<string, string> _failures = new(StringComparer.Ordinal);
         private readonly HashSet<string> _attempted = new(StringComparer.Ordinal);
 
-        internal Run(Type fixture, string testMethod, Type modelType, Type precision)
+        internal Run(Type fixture, string testMethod, Type modelType, Type precision, string prefix = "")
         {
             _fixture = fixture;
             _testMethod = testMethod;
             _modelType = modelType;
             _model = PaperFidelityResultLog.ModelKey(modelType);
-            _precision = precision.Name;
+            _precision = prefix + precision.Name;
         }
 
         internal bool HasFailed => _failures.Count > 0;

@@ -2986,6 +2986,37 @@ public abstract partial class NeuralNetworkModelTestBase<T> : IAsyncLifetime
 
     [ScaledFact(300000)]
     [Trait("Category", "PaperFidelity")]
+    public async Task ModelTrainedByTheBuilder_AnswersLikeTheOriginal()
+    {
+        const int rows = 8;
+        await Task.Yield();
+        var rng = ModelTestHelpers.CreateSeededRandom();
+        using var created = CreateNetwork();
+        if (created is not NeuralNetworkBase<T> network || TrainingInvariantsNotApplicable(created)) return;
+        int[] inputShape = EffectiveInputShape, outputShape = ShapeCheckedOutputShape;
+        // A family that trains through a richer entry point takes more than an input and a target per row.
+        bool plainTargets = new Action<INeuralNetworkModel<T>, Tensor<T>, Tensor<T>>(TrainOn).Method.DeclaringType == typeof(NeuralNetworkModelTestBase<T>);
+        string? reason = !plainTargets ? "trains on more than one target per row"
+            : inputShape.Length < 2 || outputShape.Length < 1 || inputShape[0] != outputShape[0] ? "its answers are not one per input row"
+            : network.ParameterCount > ChangedSettingsGate.MaximumParameters ? $"{network.ParameterCount} parameters, too many for this lane"
+            : null;
+        if (reason is not null)
+        {
+            PaperFidelityResultLog.Record(PaperFidelityCheck.Lifecycle, GetType(), PaperFidelityResultLog.ModelKey(created.GetType()),
+                "Builder", "NotMeasured", reason, nameof(ModelTrainedByTheBuilder_AnswersLikeTheOriginal));
+            return;
+        }
+
+        inputShape = (int[])inputShape.Clone();
+        outputShape = (int[])outputShape.Clone();
+        inputShape[0] = outputShape[0] = rows;
+        await ModelLifecycleGate.CheckNetworkThroughBuilderAsync(GetType(), nameof(ModelTrainedByTheBuilder_AnswersLikeTheOriginal),
+            () => (NeuralNetworkBase<T>)CreateNetwork(), CreateRandomTensor(inputShape, rng),
+            CreateLossCompatibleTarget(created, outputShape, rng));
+    }
+
+    [ScaledFact(300000)]
+    [Trait("Category", "PaperFidelity")]
     public async Task ChangedSetting_ReachesTheCompiledStep()
     {
         await Task.Yield();
