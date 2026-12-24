@@ -35,7 +35,7 @@ namespace AiDotNet.TimeSeries;
 /// PyTorch transcription): an LSTM over the previous value divided by the series scale ν and the covariates, whose top
 /// state parametrizes the likelihood. Training maximizes the log-likelihood over whole windows of conditioning and
 /// prediction range (§3.2); forecasts are medians and quantiles of ancestral sample paths (§2). The paper's age
-/// covariate is added when <see cref="DeepAROptions{T}.UseAgeFeature"/> is set; its time-of-day and calendar
+/// covariate is added when <see cref="DeepAROptions{T}.UseAgeFeature"/> is not false; its time-of-day and calendar
 /// covariates need timestamps, which the time-series interface does not carry, so pass them as covariates.
 /// </para>
 /// <para><b>For Beginners:</b> DeepAR is like a weather forecaster that doesn't just say
@@ -111,7 +111,9 @@ public partial class DeepARModel<T> : TimeSeriesModelBase<T>
     }
 
     // The network's covariates: the age feature, then the caller's.
-    private int Covariates => (_options.UseAgeFeature ? 1 : 0) + _options.CovariateSize;
+    private int Covariates => (UsesAge ? 1 : 0) + _options.CovariateSize;
+
+    private bool UsesAge => _options.UseAgeFeature ?? true;
 
     /// <inheritdoc />
     protected override void RegisterComponents()
@@ -126,7 +128,7 @@ public partial class DeepARModel<T> : TimeSeriesModelBase<T>
     private void FillCovariates(double[,,] target, int row, int step, int index, Func<int, double>? userCovariate)
     {
         int k = 0;
-        if (_options.UseAgeFeature) target[row, step, k++] = (index - _ageMean) / _ageStd;
+        if (UsesAge) target[row, step, k++] = (index - _ageMean) / _ageStd;
         for (int c = 0; c < _options.CovariateSize; c++)
             target[row, step, k++] = (userCovariate!(c) - _covariateMean[c]) / _covariateStd[c];
     }

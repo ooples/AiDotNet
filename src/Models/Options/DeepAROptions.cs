@@ -178,14 +178,15 @@ public class DeepAROptions<T> : TimeSeriesRegressionOptions<T>
     /// Gets or sets whether the network reads the paper's "age" covariate, the standardized distance to the series' first
     /// observation (§3.4: used in all experiments).
     /// </summary>
-    /// <value>True by default, following the paper. False disables the age feature.</value>
+    /// <value>Null by default: on, following the paper, and not applicable to an ONNX model, which refuses true and false.
+    /// False disables the age feature.</value>
     /// <remarks>
     /// <para><b>For Beginners:</b> Age tells the model how far the series has progressed. DeepAR generates it
     /// from the start of the input window unless you supply it. To use the true age of an older series, provide
     /// columns in the order series, standardized age, then the <see cref="CovariateSize"/> covariates. Include age
     /// for all historical and forecast rows. If the input contains only series columns, supply only the history.</para>
     /// </remarks>
-    public bool UseAgeFeature { get; set; } = true;
+    public bool? UseAgeFeature { get; set; }
 
     /// <summary>The likelihood named by <see cref="LikelihoodType"/>.</summary>
     /// <exception cref="ArgumentException">For any other name.</exception>

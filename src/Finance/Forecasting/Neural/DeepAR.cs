@@ -112,7 +112,7 @@ public partial class DeepAR<T> : ForecastingModelBase<T>, ITrainingObjectiveProv
 
     internal override int CovariateCount => _options.CovariateSize;
 
-    internal override bool ReadsAge => _options.UseAgeFeature;
+    internal override bool ReadsAge => UsesAge;
 
     internal override bool SamplesFutures => UseNativeMode;
 
@@ -134,7 +134,7 @@ public partial class DeepAR<T> : ForecastingModelBase<T>, ITrainingObjectiveProv
     }
 
     /// <summary>
-    /// Creates a DeepAR that runs a pre-trained ONNX model. Set CovariateSize to zero.
+    /// Creates a DeepAR that runs a pre-trained ONNX model. Set CovariateSize to zero and leave UseAgeFeature unset.
     /// Use the native model for covariates known over the forecast horizon.
     /// </summary>
     public DeepAR(
@@ -197,7 +197,13 @@ public partial class DeepAR<T> : ForecastingModelBase<T>, ITrainingObjectiveProv
     {
         if (options is { CovariateSize: > 0 })
             throw new NotSupportedException("DeepAR ONNX models require CovariateSize = 0. Use native DeepAR with known covariates.");
+        if (options?.UseAgeFeature is bool age)
+            throw new NotSupportedException(
+                $"UseAgeFeature = {age} has no effect on a DeepAR ONNX model, which reads its input as it is. Leave it unset (null).");
     }
+
+    // Unset means on for the native network and not applicable to an ONNX model.
+    private bool UsesAge => _options.UseAgeFeature ?? UseNativeMode;
 
     private static DeepARLikelihood Validate(DeepAROptions<T> options)
     {
@@ -236,6 +242,8 @@ public partial class DeepAR<T> : ForecastingModelBase<T>, ITrainingObjectiveProv
     protected override void OnMutableConstructorConfigurationRestored()
     {
         base.OnMutableConstructorConfigurationRestored();
+        // Files from before the setting could be unset hold true or false for an ONNX model too, where it never did anything.
+        if (!UseNativeMode) _options.UseAgeFeature = null;
         _likelihood = Validate(_options);
         if (UseNativeMode)
             _network = DeepARNetwork<T>.FromLayers(Engine, NetworkConfiguration(), Layers);
@@ -278,13 +286,13 @@ public partial class DeepAR<T> : ForecastingModelBase<T>, ITrainingObjectiveProv
     private DeepARNetwork<T> Network => _network ?? throw new InvalidOperationException("The native network is not initialized.");
 
     // What the network reads beside the series: the age, then the caller's covariates (§3.4).
-    private int Covariates => (_options.UseAgeFeature ? 1 : 0) + _options.CovariateSize;
+    private int Covariates => (UsesAge ? 1 : 0) + _options.CovariateSize;
 
     private Tensor<T> Batched(Tensor<T> input)
     {
         var x = input.Rank == 2 ? Engine.Reshape(input, new[] { 1, input.Shape[0], input.Shape[1] }) : input;
         int extra = x.Rank == 3 ? x.Shape[2] - NumFeatures : -1;
-        if (extra != _options.CovariateSize && !(_options.UseAgeFeature && extra == Covariates))
+        if (extra != _options.CovariateSize && !(UsesAge && extra == Covariates))
             throw new ArgumentException(
                 $"DeepAR expects [batch, length, {NumFeatures + _options.CovariateSize}]: {NumFeatures} series, then {_options.CovariateSize} " +
                 $"covariates. It got [{string.Join(", ", input.Shape.ToArray())}].", nameof(input));
@@ -306,7 +314,7 @@ public partial class DeepAR<T> : ForecastingModelBase<T>, ITrainingObjectiveProv
         if (Covariates == 0) return (values, null);
 
         var parts = new List<Tensor<T>>();
-        if (_options.UseAgeFeature && given == _options.CovariateSize) parts.Add(Age(batch, steps));
+        if (UsesAge && given == _options.CovariateSize) parts.Add(Age(batch, steps));
         if (given > 0) parts.Add(Engine.TensorSlice(x, new[] { 0, 0, series }, new[] { batch, steps, given }));
         var covariates = parts.Count == 1 ? parts[0] : Engine.TensorConcatenate(parts.ToArray(), 2);
         if (series > 1)

@@ -13486,7 +13486,7 @@ AiDotNet.Models.Options.DAdaptAdamOptimizerOptions<T, TInput, TOutput>.InitialDi
 AiDotNet.Models.Options.DAdaptAdamOptimizerOptions<T, TInput, TOutput>.InitialDistance.set -> void
 AiDotNet.Models.Options.DAdaptAdamOptimizerOptions<T, TInput, TOutput>.GrowthRate.get -> double
 AiDotNet.Models.Options.DAdaptAdamOptimizerOptions<T, TInput, TOutput>.GrowthRate.set -> void
-AiDotNet.Models.Options.DeepAROptions<T>.UseAgeFeature.get -> bool
+AiDotNet.Models.Options.DeepAROptions<T>.UseAgeFeature.get -> bool?
 AiDotNet.Models.Options.DeepAROptions<T>.UseAgeFeature.set -> void
 AiDotNet.Models.Options.DeepAROptions<T>.ResolveLikelihood() -> AiDotNet.TimeSeries.DeepARLikelihood
 AiDotNet.Models.Options.ChronosFinanceOptions<T>.ChronosFinanceOptions(AiDotNet.TimeSeries.ChronosOptions<T>! other) -> void
