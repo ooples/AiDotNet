@@ -59,7 +59,8 @@ public class BigGANOptions : GanOptions
     /// <summary>Gets or sets whether weights are divided by their largest singular value. Default: true.</summary>
     public bool UseSpectralNormalization { get; set; } = true;
 
-    /// <summary>Gets or sets how many power iterations estimate the singular value in every pass. Default: 1.</summary>
+    /// <summary>Gets or sets how many power iterations update the singular vector per training pass. The default is 1.</summary>
+    /// <remarks>Evaluation estimates the singular value once from the stored vector and leaves it unchanged.</remarks>
     public int PowerIterations { get; set; } = 1;
 
     /// <summary>Gets or sets the shortest length the power iteration divides by. Default: 0.000001.</summary>

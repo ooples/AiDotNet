@@ -25,7 +25,8 @@ internal enum SpectralMapKind
 /// et al. 2018), as BigGAN-PyTorch's <c>SNConv2d</c>, <c>SNLinear</c> and <c>SNEmbedding</c>.
 /// </summary>
 /// <remarks>
-/// Every pass runs the power iteration from the stored vector; only training passes store the result.
+/// Training advances the stored vector by the configured number of iterations. Evaluation estimates
+/// the norm with one iteration from that vector and leaves it unchanged.
 /// </remarks>
 [TensorLayout(TensorAxis.Batch, TensorAxis.Features, Direction = TensorLayoutDirection.Input)]
 [TensorLayout(TensorAxis.Batch, TensorAxis.Features, Direction = TensorLayoutDirection.Output)]
@@ -140,7 +141,10 @@ internal sealed partial class SpectralMapLayer<T> : LayerBase<T>, IShapeContract
             var values = Engine.StopGradient(matrix);
             left = _singularVector;
             right = left;
-            for (int i = 0; i < _powerIterations; i++)
+            // BigGAN-PyTorch's SN.W_ reads the stored vector again on every iteration.
+            // Only training updates it, so evaluation repeats the same estimate each time.
+            int iterations = IsTrainingMode ? _powerIterations : 1;
+            for (int i = 0; i < iterations; i++)
             {
                 right = UnitLength(Engine.TensorMatMul(left, values));
                 left = UnitLength(Engine.TensorMatMul(right, Engine.TensorTranspose(values)));

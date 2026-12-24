@@ -175,6 +175,32 @@ public class BigGANPaperTests
         Assert.Equal(87_982_370L, model.Discriminator.TrainableParameterCount);
     }
 
+    [Fact]
+    public void SpectralNormalization_OnlyTrainingAdvancesTheStoredVector()
+    {
+        var layer = new SpectralMapLayer<double>(SpectralMapKind.Linear, 2, 2, 1, false, 2, 1e-6,
+            BigGanArchitecture.Initialization<double>(ImageTranslationInitialization.Normal));
+        Fill([layer.Weights], [2.0, 0.0, 0.0, 1.0]);
+        Fill([layer.SingularVector], [1.0, 1.0]);
+        var input = new Tensor<double>([1, 2], new Vector<double>(new[] { 1.0, 0.0 }));
+
+        // With W = diag(2, 1) each power iteration multiplies the ratio of the left
+        // vector's coordinates by four. The spectral estimate is the length of W v.
+        layer.SetTrainingMode(false);
+        Assert.Equal(2 * Math.Sqrt(5.0 / 17), layer.Forward(input)[0, 0], 10);
+        Assert.Equal(new[] { 1.0, 1.0 }, layer.SingularVector.ToArray());
+
+        layer.SetTrainingMode(true);
+        Assert.Equal(2 * Math.Sqrt(65.0 / 257), layer.Forward(input)[0, 0], 10);
+        var trained = layer.SingularVector.ToArray();
+        Assert.Equal(16 / Math.Sqrt(257), trained[0], 10);
+        Assert.Equal(1 / Math.Sqrt(257), trained[1], 10);
+
+        layer.SetTrainingMode(false);
+        Assert.Equal(2 * Math.Sqrt(1025.0 / 4097), layer.Forward(input)[0, 0], 10);
+        Assert.Equal(trained, layer.SingularVector.ToArray());
+    }
+
     [Fact(Timeout = 120000)]
     public async Task OrthogonalWeights_HaveOrthonormalRowsOrColumns()
     {
