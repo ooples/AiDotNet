@@ -1,6 +1,10 @@
 using System;
 using System.IO;
 using System.Linq;
+using AiDotNet.Enums;
+using AiDotNet.NeuralNetworks;
+using AiDotNet.NeuralNetworks.Layers;
+using AiDotNet.TextToSpeech.CodecBased;
 using AiDotNet.TextToSpeech.FrontEnd;
 using Newtonsoft.Json.Linq;
 using Xunit;
@@ -34,10 +38,24 @@ public class FireRedTtsTextTests
     [Fact]
     public void TextEntryPoints_GiveAClearError()
     {
-        var model = FireRedTtsFixture.Create<double>();
-        foreach (var call in new Action[] { () => model.SplitText("Hello."), () => model.TokenizeText("Hello."), () => model.Synthesize("Hello.") })
+        using var model = FireRedTtsFixture.CreateUntrained<double>();
+        foreach (var call in new Action[] { () => model.SplitText("Hello."), () => model.TokenizeText("Hello."),
+            () => model.TextToTokens("Hello."), () => model.Synthesize("Hello.") })
             Assert.Contains("Predict", Assert.Throws<NotSupportedException>(call).Message);
         Assert.Throws<ArgumentException>(() => model.TokenizeText("Hello.", "xx"));
+    }
+
+    [Fact]
+    public void CallerSuppliedLayers_DoNotFallBackToCharacterEncoding()
+    {
+        var architecture = new NeuralNetworkArchitecture<double>(InputType.OneDimensional,
+            NeuralNetworkTaskType.Generative, inputSize: 1, outputSize: 1, layers: [new DenseLayer<double>(1)]);
+        using var model = new FireRedTTS<double>(architecture, FireRedTtsFixture.Options());
+
+        Assert.Contains("Predict", Assert.Throws<NotSupportedException>(() => model.TextToTokens("Hello.")).Message);
+        Assert.Contains("Predict", Assert.Throws<NotSupportedException>(() => model.Synthesize("Hello.")).Message);
+        Assert.Throws<ArgumentNullException>(() => model.TextToTokens(null!));
+        Assert.Throws<ArgumentNullException>(() => model.Synthesize(null!));
     }
 
     [Fact]

@@ -50,12 +50,17 @@ internal static class SpiritLmFixture
     {
         if (option == "MaxGradientNorm") options.MaxGradientNorm = 0.01;
         if (option == "MaxTextLength") options.MaxTextLength = 10;
-        bool pitchTraining = option is "VocoderLearningRate" or "VocoderLearningRateDecay" or "VocoderUpdatesPerEpoch";
-        if (pitchTraining) options.VocoderUpdatesPerEpoch = 1;
+        bool vocoderTraining = option is "VocoderLearningRate" or "VocoderLearningRateDecay" or "VocoderUpdatesPerEpoch";
+        if (vocoderTraining)
+        {
+            // The discriminator stack is built in the constructor, before either probe can train.
+            options.IncludeVocoderDiscriminators = true;
+            options.VocoderUpdatesPerEpoch = 1;
+        }
         bool speechProp = option.StartsWith("SpeechProp", StringComparison.Ordinal)
             || option.StartsWith("Sonar", StringComparison.Ordinal)
             || option is "ExpressoStyles" or "IncludeSonarTextEncoder" or "DropoutRate";
-        bool expressive = speechProp || pitchTraining || option.StartsWith("StyleEncoder", StringComparison.Ordinal)
+        bool expressive = speechProp || vocoderTraining || option.StartsWith("StyleEncoder", StringComparison.Ordinal)
             || option.StartsWith("Fcpe", StringComparison.Ordinal)
             || option.StartsWith("Pitch", StringComparison.Ordinal)
             || option is "StyleTokens" or "StyleTokenizer";

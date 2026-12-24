@@ -7,6 +7,20 @@ namespace AiDotNet.Tests.TextToSpeech;
 public class SpiritLmOptionContextTests
 {
     [Theory]
+    [InlineData("VocoderLearningRate")]
+    [InlineData("VocoderLearningRateDecay")]
+    [InlineData("VocoderUpdatesPerEpoch")]
+    public void VocoderTrainingProbes_EnableDiscriminatorsBeforeConstruction(string option)
+    {
+        var options = SpiritLmFixture.Options();
+        SpiritLmFixture.PrepareOptions(options, option);
+
+        Assert.True(options.IncludeVocoderDiscriminators);
+        Assert.Equal(1, options.VocoderUpdatesPerEpoch);
+        Assert.Equal(AiDotNet.TextToSpeech.MultiModal.SpiritLmVariant.Expressive, options.Variant);
+    }
+
+    [Theory]
     [InlineData(2560, 4)]
     [InlineData(5120, 8)]
     [InlineData(100000, 12)]
