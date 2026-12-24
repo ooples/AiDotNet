@@ -221,13 +221,24 @@ internal sealed class LisaNetwork<T> : ILayerAliasOwner<T>
         return _engine.Reshape(y, shape);
     }
 
+    /// <summary>The size images of the given size get before the centre crop.</summary>
+    private (int Height, int Width) ClipSize(int h, int w)
+    {
+        int side = Configuration.Clip.ImageSize;
+        return (h <= w ? side : (int)(side * (double)h / w), h <= w ? (int)(side * (double)w / h) : side);
+    }
+
+    /// <summary>Whether <see cref="ClipInput"/> resizes images of the given size. Pillow's rounding resize runs outside the
+    /// recorded operations, so a compiled step would keep the first image's pixels.</summary>
+    public bool ResizesForClip(int h, int w) => ClipSize(h, w) != (h, w);
+
     /// <summary><c>CLIPImageProcessor</c> on images <c>[B, 3, h, w]</c> in 0..1: the shorter side resized to the tower's
     /// side (bicubic), centre-cropped and normalized.</summary>
     public Tensor<T> ClipInput(Tensor<T> image)
     {
         int b = image.Shape[0], h = image.Shape[2], w = image.Shape[3], side = Configuration.Clip.ImageSize;
-        int newH = h <= w ? side : (int)(side * (double)h / w), newW = h <= w ? (int)(side * (double)w / h) : side;
-        var resized = newH == h && newW == w ? image : SpatialResampling.ResizeBicubicAntialias(_engine, image, newH, newW);
+        var (newH, newW) = ClipSize(h, w);
+        var resized = newH == h && newW == w ? image : AiDotNet.VisionLanguage.VisualPixels<T>.ResizeScaled(_engine, image, newH, newW);
         int top = (newH - side) / 2, left = (newW - side) / 2;
         var cropped = newH == side && newW == side ? resized : _engine.TensorSlice(resized, new[] { 0, 0, top, left }, new[] { b, image.Shape[1], side, side });
         var mean = new Tensor<double>(ClipMean, new[] { 1, 3, 1, 1 }).Cast<T>();

@@ -2358,6 +2358,9 @@ public abstract partial class NoisePredictorBase<T> : IRecordsUsedSeed, INoisePr
     [Scratch]
     private Func<int, double>? _continuousTimestepMap;
 
+    /// <summary>Whether timesteps are embedded through a map instead of as integers.</summary>
+    internal bool HasContinuousTimestepMap => _continuousTimestepMap is not null;
+
     /// <summary>
     /// Installs (or, with null, removes) the integer-to-continuous timestep map every <see cref="GetTimestepEmbedding(int)"/>
     /// reads, so each predictor path that embeds its timestep through the base embeds the continuous value.
@@ -2848,6 +2851,9 @@ public abstract partial class NoisePredictorBase<T> : IRecordsUsedSeed, INoisePr
         writer.Flush();
         stream.Flush();
     }
+
+    /// <summary>The side of the square latent patch the network reads as one token; the latent's sides are multiples of it.</summary>
+    internal virtual int SpatialPatchSize => 1;
 
     /// <summary>What the error about a save of another network adds, such as which older saves are refused and why.</summary>
     internal virtual string SavedArchitectureNote => string.Empty;

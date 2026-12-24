@@ -117,10 +117,12 @@ public partial class SAGAN<T> : GenerativeAdversarialNetwork<T>
         int[]? attentionLayers = null,
         ILossFunction<T>? lossFunction = null)
         : base(
-            CreateSAGANGeneratorArchitecture(latentSize, imageChannels, imageHeight, imageWidth, options?.GeneratorChannels ?? 64,
-                options?.UseSpectralNormalization ?? true, attentionLayers ?? DefaultAttentionLayers),
-            CreateSAGANDiscriminatorArchitecture(imageChannels, imageHeight, imageWidth, options?.DiscriminatorChannels ?? 64,
-                options?.UseSpectralNormalization ?? true, attentionLayers ?? DefaultAttentionLayers),
+            GanArchitectureSeed.Build(options?.Seed, "generator", () =>
+                CreateSAGANGeneratorArchitecture(latentSize, imageChannels, imageHeight, imageWidth, options?.GeneratorChannels ?? 64,
+                    options?.UseSpectralNormalization ?? true, attentionLayers ?? DefaultAttentionLayers)),
+            GanArchitectureSeed.Build(options?.Seed, "discriminator", () =>
+                CreateSAGANDiscriminatorArchitecture(imageChannels, imageHeight, imageWidth, options?.DiscriminatorChannels ?? 64,
+                    options?.UseSpectralNormalization ?? true, attentionLayers ?? DefaultAttentionLayers)),
             InputType.ThreeDimensional,
             generatorOptimizer: null,
             discriminatorOptimizer: null,
@@ -131,11 +133,16 @@ public partial class SAGAN<T> : GenerativeAdversarialNetwork<T>
             // the moment the deep Conv/BN/LeakyReLU stack saturates the sigmoid — the
             // "parameters did not change after training" failure mode.
             lossFunction ?? new BinaryCrossEntropyWithLogitsLoss<T>(),
-            options: null,
+            options: new GenerativeAdversarialNetworkOptions
+            {
+                MaxGradNorm = (options ??= new SAGANOptions()).MaxGradNorm,
+                DiscriminatorSteps = options.CriticIterations,
+                Seed = options.Seed,
+            },
             defaultGeneratorOptimizerOptions: CreateAdamOptimizerOptions(0.0001, 0.0, 0.9),
             defaultDiscriminatorOptimizerOptions: CreateAdamOptimizerOptions(0.0004, 0.0, 0.9))
     {
-        _options = options ?? new SAGANOptions();
+        _options = options;
         _options.Validate();
         Options = _options;
         _latentSize = latentSize;
@@ -199,6 +206,23 @@ public partial class SAGAN<T> : GenerativeAdversarialNetwork<T>
     {
     }
 
+    // 4 for images of 4 * 2^k pixels, otherwise the size from 2 to 8 that leaves a whole number of doubling stages.
+    private static int InitialSpatialSize(int targetSize)
+    {
+        if (targetSize <= 0)
+            throw new ArgumentOutOfRangeException(nameof(targetSize), targetSize, "Target image size must be positive.");
+        if (targetSize % 4 == 0 && (targetSize / 4 & (targetSize / 4 - 1)) == 0) return 4;
+        for (int stages = 2; stages <= 6; stages++)
+        {
+            if (targetSize % (1 << stages) == 0 && targetSize >> stages is >= 2 and <= 8) return targetSize >> stages;
+        }
+
+        return 4;
+    }
+
+    private static ILayer<T> Normalized(ILayer<T> layer, bool spectralNormalization)
+        => spectralNormalization ? new SpectralNormalizationLayer<T>(layer) : layer;
+
     /// <summary>
     /// Builds the generator (Zhang et al. 2019 on the DCGAN backbone of Radford et al. 2015, section 3): a dense
     /// projection of the latent reshaped into a small feature map, then transposed convolutions that double it to the
@@ -216,14 +240,14 @@ public partial class SAGAN<T> : GenerativeAdversarialNetwork<T>
     {
         ValidateAttentionStages(attentionStages);
         int targetSize = Math.Min(imageHeight, imageWidth);
-        int initialSpatialSize = BigGanArchitecture.InitialSpatialSize(targetSize);
+        int initialSpatialSize = InitialSpatialSize(targetSize);
         int initialChannels = featureMaps * 8;
         int initialFeatureMapSize = initialChannels * initialSpatialSize * initialSpatialSize;
 
         var layers = new List<ILayer<T>>
         {
             // Project & reshape the latent into the initial feature map.
-            BigGanArchitecture.Normalized(
+            Normalized(
                 new FullyConnectedLayer<T>(latentSize, initialFeatureMapSize, (IActivationFunction<T>)new IdentityActivation<T>()),
                 spectralNormalization),
             new ReshapeLayer<T>([initialChannels, initialSpatialSize, initialSpatialSize]),
@@ -242,7 +266,7 @@ public partial class SAGAN<T> : GenerativeAdversarialNetwork<T>
                 ? new TanhActivation<T>()
                 : new ReLUActivation<T>();
 
-            layers.Add(BigGanArchitecture.Normalized(
+            layers.Add(Normalized(
                 DeconvolutionalLayer<T>.WithInputDepth(currentChannels, nextChannels, kernelSize: 4, stride: 2, padding: 1,
                     activationFunction: activation),
                 spectralNormalization));
@@ -291,7 +315,7 @@ public partial class SAGAN<T> : GenerativeAdversarialNetwork<T>
         int currentChannels = featureMaps;
 
         // First Conv: imageChannels → featureMaps, no BatchNorm on the input layer.
-        layers.Add(BigGanArchitecture.Normalized(
+        layers.Add(Normalized(
             ConvolutionalLayer<T>.WithInputDepth(imageChannels, featureMaps, kernelSize: 4, stride: 2, padding: 1,
                 activationFunction: new LeakyReLUActivation<T>(0.2)),
             spectralNormalization));
@@ -303,7 +327,7 @@ public partial class SAGAN<T> : GenerativeAdversarialNetwork<T>
         for (int stage = 1; currentSize > 4; stage++)
         {
             int nextChannels = currentChannels * 2;
-            layers.Add(BigGanArchitecture.Normalized(
+            layers.Add(Normalized(
                 ConvolutionalLayer<T>.WithInputDepth(currentChannels, nextChannels, kernelSize: 4, stride: 2, padding: 1,
                     activationFunction: new IdentityActivation<T>()),
                 spectralNormalization));
@@ -317,7 +341,7 @@ public partial class SAGAN<T> : GenerativeAdversarialNetwork<T>
 
         // Final Conv collapses [currentChannels, 4, 4] → [1, 1, 1]; identity activation
         // (raw logit), no BatchNorm on the output layer.
-        layers.Add(BigGanArchitecture.Normalized(
+        layers.Add(Normalized(
             ConvolutionalLayer<T>.WithInputDepth(currentChannels, 1, kernelSize: 4, stride: 1, padding: 0,
                 activationFunction: new IdentityActivation<T>()),
             spectralNormalization));

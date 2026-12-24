@@ -47,6 +47,56 @@ Each case's reference string must equal the `Reference` property of its `{Model}
 `LinearRegression`, `Ridge`, `Lasso` and `ElasticNet` fits on uncentred, unscaled, collinear, wide, constant-feature and
 tiny-target data. `LinearModelReferenceTests` reads it.
 
+## Bayesian and isotonic regression
+
+`bayesian_isotonic.py` writes `ModelFamilyTests/Regression/ReferenceData/bayesian_isotonic.json`: scikit-learn 1.10.0's
+`BayesianRidge` with estimated and fixed precisions on the data of `linear_models.py`, and its `IsotonicRegression` with every
+direction, bounds, weights and ties. `BayesianRegressionPaperTests` and `IsotonicRegressionPaperTests` read it.
+
+## Total least squares with a penalty
+
+`penalized_total_least_squares.py` writes `ModelFamilyTests/Regression/ReferenceData/penalized_total_least_squares.json`: the
+minimum of the L2-penalized total least squares objective on the data of `linear_models.py`, found by SciPy 1.18.1's
+general-purpose optimizers. `OrthogonalRegressionPaperTests` reads it.
+
+## Generalized linear models
+
+`generalized_linear_models.py` writes `ModelFamilyTests/Regression/ReferenceData/generalized_linear_models.json`:
+scikit-learn 1.10.0's `PoissonRegressor`, `GammaRegressor` and `TweedieRegressor`, and statsmodels 0.15.0's `GLM` with every
+link, its L1 penalty and `NegativeBinomial`, each with and without an intercept and row weights.
+`GeneralizedLinearModelReferenceTests` reads it.
+
+## Generalized additive models
+
+`generalized_additive_models.py` writes `ModelFamilyTests/Regression/ReferenceData/generalized_additive_models.json`: pyGAM
+0.12.0's predictions, degrees of freedom, dispersion and chosen smoothing for five distributions, and Bayesian intervals of
+the mean from the same matrices. `GeneralizedAdditiveModelPaperTests` reads it.
+
+## Logistic regression
+
+`logistic.py` writes `ModelFamilyTests/Regression/ReferenceData/logistic.json`: scikit-learn 1.10.0's `LogisticRegression`
+with every penalty, with and without an intercept, sample weights and class weights, for two and three classes. The
+script checks the optimality conditions of every fit before writing it. `LogisticRegressionReferenceTests` reads it.
+
+`logistic-0.236.1.json` next to it is not generated: it holds files written by the published AiDotNet 0.236.1 package, the last
+with `MultinomialLogisticRegression`, to test that they are refused with a clear message.
+
+## Support vector classifiers
+
+`svm.py` writes `ModelFamilyTests/Classification/ReferenceData/svm.json`: scikit-learn 1.10.0's `SVC` and `NuSVC` with every
+kernel, sample weights, class weights and both ways to handle more than two classes, at the smallest tolerance LIBSVM reaches.
+The probabilities depend on random folds, so the file holds their mean and spread over 400 seeds. `SupportVectorClassifierPaperTests`
+and `NuSupportVectorClassifierPaperTests` read it. `svm-0.236.1.json` holds files written by the published AiDotNet 0.236.1
+package and what that version predicted, for the tests that load older files.
+
+## Linear support vector classifier
+
+`linear_svm.py` writes `ModelFamilyTests/Classification/ReferenceData/linear-svm.json`: scikit-learn 1.10.0's `LinearSVC` with
+both losses, both penalties, sample weights, class weights, the intercept options and Crammer and Singer's method. The hinge
+loss with a penalty on absolute weights and the mixed penalty are not in scikit-learn; SciPy solves those.
+It also holds `CalibratedClassifierCV` with both values of `ensemble` around `LinearSVC` and `SVC`, with the folds of `CalibratedClassifier`.
+`LinearSupportVectorClassifierPaperTests` reads it.
+
 ## Robust, beta and isotonic regression
 
 `robust_beta_isotonic.py` writes `ModelFamilyTests/Regression/ReferenceData/robust_beta_isotonic.json`: statsmodels'
@@ -60,6 +110,21 @@ prediction between training points. `RobustBetaIsotonicReferenceTests` reads it.
 exact results option by option (given centers for k-means, every metric for DBSCAN, every deterministic solver for
 PCA, both weight priors of the Bayesian mixture), and the inertias of 1000 k-means seeds. It needs scikit-learn, scipy and
 numpy at the versions above.
+
+## Anomaly detection: `anomaly_detectors.py`
+
+Writes `tests/AiDotNet.Tests/UnitTests/AnomalyDetection/ReferenceData/anomaly_detector_reference.json`: thresholds,
+scores and labels of the tabular detectors from scikit-learn, PyOD, SciPy and numpy (the papers' definitions where no
+library follows them: COF, SOS, LOCI, INFLO, LoOP and the weighted ABOD), on plain, constant-column,
+duplicated, high-dimensional and missing-value data. The isolation forest is stored as the mean and standard deviation of
+each row's score over 50 seeds. `AnomalyDetectorLibraryReferenceTests` compares every case.
+
+```sh
+python -m venv .venv-anomaly
+.venv-anomaly/Scripts/pip install numpy==2.5.5 scipy==1.18.1 scikit-learn==1.10.0 pyod==3.6.10 hdbscan==0.8.44
+.venv-anomaly/Scripts/python -I scripts/reference-fixtures/anomaly_detectors.py --write   # rewrite the JSON (minutes)
+.venv-anomaly/Scripts/python -I scripts/reference-fixtures/anomaly_detectors.py           # verify the stored JSON
+```
 
 ## Clustering evaluation
 
@@ -233,6 +298,24 @@ reference or exemption, and when a stored case is checked by no test.
 matrices (zero columns, low rank, repeated singular values, bad scaling, 1x1, wide, tall) with NumPy's
 singular values, ranks in double and float, and least-squares solutions. It needs numpy 2.5.5.
 A solution is stored as null when the condition number is 1e11 or more. Read by `SvdReferenceTests`.
+
+## Time-series decompositions: `timeseries_decompositions.py`
+
+Writes `tests/AiDotNet.Tests/IntegrationTests/DecompositionMethods/ReferenceData/timeseries_decompositions.json`: five
+generated series and their components by statsmodels `seasonal_decompose` and `STL` under several settings.
+`ClassicalDecompositionReferenceTests` compares with them. It needs only numpy 2.5.5 and statsmodels 0.15.0:
+
+```sh
+.venv/Scripts/python -I scripts/reference-fixtures/timeseries_decompositions.py
+```
+
+`ssa.py` writes `ssa.json` beside it for `SSADecompositionTests`, with numpy 2.5.5 and pyts 0.14.2.
+`wavelets.py` writes `wavelets.json` for `WaveletDecompositionTests`, with numpy 2.5.5 and PyWavelets 1.10.0.
+`wavelet_functions.py` writes `wavelet_functions.json` for `WaveletFunctionReferenceTests`, with numpy 2.5.5, scipy 1.18.1 and
+PyWavelets 1.10.0.
+`hodrick_prescott.py` writes `hodrick_prescott.json` for `HodrickPrescottDecompositionTests`, with numpy 2.5.5 and
+statsmodels 0.15.0.
+`emd.py` writes `emd.json` for `EMDDecompositionTests`, with numpy 2.5.5, scipy 1.18.1 and EMD-signal 1.10.16.
 
 ## Scalers saved by a published release
 

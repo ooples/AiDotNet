@@ -15,7 +15,8 @@ namespace AiDotNet.CausalDiscovery.ScoreBased;
 /// <item><b>Backward phase:</b> Greedily applies the Delete operator that most improves the BIC score.</item>
 /// </list>
 /// The result is the CPDAG of the selected equivalence class: edges whose direction is not identifiable
-/// from observational data are returned in both directions.
+/// from observational data are returned in both directions. An edge weight is the signed linear effect: the
+/// coefficient of the cause in the regression of the effect on all its parents.
 /// </para>
 /// <para>
 /// <b>For Beginners:</b> GES builds a causal graph by first adding edges that improve the
@@ -45,22 +46,11 @@ public class GESAlgorithm<T> : ScoreBasedBase<T>
 
     public GESAlgorithm(CausalDiscoveryOptions? options = null)
     {
+        MaxIterations = int.MaxValue;
         ApplyScoreOptions(options);
     }
 
     /// <inheritdoc/>
-    /// <remarks>
-    /// Returns the CPDAG found by the equivalence-class search: a compelled edge i -&gt; j has a weight only
-    /// at [i, j], and an edge whose direction the data cannot identify (i — j) has a weight at both [i, j]
-    /// and [j, i], the same convention as the PC algorithm. Weights are max(|simple regression slope|, 0.01).
-    /// </remarks>
     protected override Matrix<T> DiscoverStructureCore(Matrix<T> data)
-    {
-        int d = data.Columns;
-        var incoming = GreedyEquivalenceSearch(d, (node, parents) => ComputeBIC(data, node, parents));
-
-        // Use symmetric correlation weights (matching FGESAlgorithm) so undirected CPDAG edges
-        // (i — j, where both i -> j and j -> i are present) carry equal weight in both directions.
-        return CorrelationWeightedAdjacency(data, incoming, 1e-10);
-    }
+        => WeighParents(data, GreedyEquivalenceSearch(data.Columns, (node, parents) => ComputeBIC(data, node, parents)));
 }

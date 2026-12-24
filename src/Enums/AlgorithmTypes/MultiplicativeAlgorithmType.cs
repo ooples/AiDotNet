@@ -33,38 +33,13 @@ namespace AiDotNet.Enums.AlgorithmTypes;
 public enum MultiplicativeAlgorithmType
 {
     /// <summary>
-    /// Uses a Geometric Moving Average to analyze and forecast time series data.
+    /// Divides the series by a moving average over one seasonal period, and averages what is left per phase.
     /// </summary>
     /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> A Geometric Moving Average (GMA) is like a regular moving average, but instead of adding 
-    /// values and dividing (arithmetic mean), it multiplies values and takes the nth root (geometric mean).
-    /// 
-    /// Imagine you're tracking the growth of an investment:
-    /// - A regular average might tell you the average value over time
-    /// - A geometric average tells you the consistent growth rate that would achieve the same final result
-    /// 
-    /// For example, if an investment grows by 10% one year and 20% the next:
-    /// - The arithmetic average is (10% + 20%)/2 = 15%
-    /// - The geometric average is v(1.10 × 1.20) - 1 = 14.89%
-    /// 
-    /// The geometric average is slightly lower but more accurate for compounding growth.
-    /// 
-    /// The Geometric Moving Average:
-    /// 
-    /// 1. Is better than simple averages for data with growth rates (like financial returns)
-    /// 
-    /// 2. Reduces the impact of outliers and volatility
-    /// 
-    /// 3. Preserves the multiplicative relationships in the data
-    /// 
-    /// 4. Is commonly used in financial analysis and stock market technical indicators
-    /// 
-    /// In machine learning applications, GMA is useful for preprocessing financial time series data, 
-    /// analyzing growth patterns, or creating features that capture multiplicative trends.
-    /// </para>
+    /// <para><b>For Beginners:</b> The classical method, and the same calculation as statsmodels' seasonal_decompose. The seasonal
+    /// pattern is the same in every cycle.</para>
     /// </remarks>
-    GeometricMovingAverage,
+    MovingAverage,
 
     /// <summary>
     /// Uses Multiplicative Exponential Smoothing to analyze and forecast time series data.

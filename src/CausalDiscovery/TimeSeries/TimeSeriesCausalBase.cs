@@ -55,6 +55,7 @@ public abstract class TimeSeriesCausalBase<T> : CausalDiscoveryBase<T>
         _pendingLaggedGraph = null;
         if (lagged is null) return;
         lagged.SetFeatureNames(graph.FeatureNames);
+        graph.IsLaggedSummary = true;
         LaggedGraph = lagged;
     }
 
@@ -79,6 +80,7 @@ public abstract class TimeSeriesCausalBase<T> : CausalDiscoveryBase<T>
     /// </summary>
     protected void ApplyTimeSeriesOptions(Models.Options.CausalDiscoveryOptions? options)
     {
+        RejectForeignOptions(options);
         if (options == null) return;
         if (options.MaxLag.HasValue)
         {

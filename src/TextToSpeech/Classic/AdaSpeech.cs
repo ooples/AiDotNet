@@ -258,7 +258,7 @@ public partial class AdaSpeech<T> : VarianceAdaptorTtsModelBase<T>, IAcousticMod
         // (kernel 5, stride 3, mean pooling), phoneme-level encoder and predictor (kernel 3, stride 1, linear to 4).
         // The 4-dimensional phoneme-level vectors are "added element-wisely into the hidden sequence" (Fig. 2a), which
         // needs a projection back to the hidden width; the paper does not name one, so a linear layer does it.
-        _speakerEmbedding = new EmbeddingLayer<T>(_options.NumSpeakers, hidden);
+        _speakerEmbedding = TorchStart<T>.Embedding(_options.NumSpeakers, hidden);
         _utteranceEncoder = new AcousticConditionEncoderLayer<T>(_options.MelChannels, hidden,
             _options.UtteranceEncoderKernelSize, _options.UtteranceEncoderStride, 0, meanPool: true,
             _options.AcousticConditionDropout);

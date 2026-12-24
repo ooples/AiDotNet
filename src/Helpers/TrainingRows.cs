@@ -4,6 +4,73 @@ using AiDotNet.Models.Inputs;
 namespace AiDotNet.Helpers;
 
 /// <summary>
+/// A model that learns from a 0/1 value per row besides the features and the targets: who was treated, or whose event
+/// was observed.
+/// </summary>
+internal interface IRowIndicatorModel
+{
+    /// <summary>
+    /// The values waiting for the next Train, which uses and clears them, or null. Without them Train reads them from the
+    /// features.
+    /// </summary>
+    Vector<int>? GetWaitingIndicators();
+
+    /// <summary>Sets or clears the values for the next Train.</summary>
+    void SetWaitingIndicators(Vector<int>? indicators);
+}
+
+/// <summary>
+/// A model whose predictions cannot be compared with the targets it was trained on, so that an error, R² or accuracy
+/// would mean nothing.
+/// </summary>
+internal interface IModelWithoutScores
+{
+    /// <summary>Why there is no score, and what to use instead.</summary>
+    string NoScoreReason { get; }
+}
+
+/// <summary>
+/// Scores that don't exist: reading one throws an error with the reason instead of returning a number without meaning.
+/// </summary>
+internal static class MissingScores
+{
+    /// <summary>Why the model has no scores, or <c>null</c> when it has them.</summary>
+    internal static string? ReasonFor(object? model) => (model as IModelWithoutScores)?.NoScoreReason;
+
+    /// <summary>The value, or an error with the reason why there is none.</summary>
+    /// <exception cref="InvalidOperationException">There is a reason.</exception>
+    internal static TValue Read<TValue>(TValue value, string? reason, string name)
+        => reason is null ? value : throw new InvalidOperationException($"{name} is not available. {reason}");
+
+    /// <summary>Stops a search that would have to rank models by a score that doesn't exist.</summary>
+    /// <exception cref="NotSupportedException">The model has no score.</exception>
+    internal static void RefuseRanking(object? model, string search)
+    {
+        if (ReasonFor(model) is { } reason)
+        {
+            throw new NotSupportedException(
+                $"{search} compares models by their score, and {NameOf(model?.GetType())} has none. {reason}");
+        }
+    }
+
+    /// <summary>Stops a search over model types when one of them has no score.</summary>
+    /// <exception cref="NotSupportedException">A type has no score.</exception>
+    internal static void RefuseRanking(IEnumerable<Type> modelTypes, string search)
+    {
+        var without = modelTypes.Where(typeof(IModelWithoutScores).IsAssignableFrom).Select(NameOf).Distinct().ToList();
+        if (without.Count > 0)
+        {
+            throw new NotSupportedException(
+                $"{search} compares models by their score, and these have none: {string.Join(", ", without)}. Their " +
+                "predictions are effects or chances of treatment, which cannot be compared with the targets.");
+        }
+    }
+
+    // "TLearner" rather than "TLearner`1".
+    private static string NameOf(Type? type) => type?.Name.Split('`')[0] ?? "the model";
+}
+
+/// <summary>
 /// The rules for <see cref="TrainingRowData{T, TInput, TOutput}"/>, shared by the builder and cross-validation: what
 /// is valid, how it follows its rows, and how it reaches a model.
 /// </summary>
@@ -17,6 +84,7 @@ internal static class TrainingRows
         RequireLength(data.QueryGroups?.Length, rows, nameof(data.QueryGroups));
         RequireLength(data.LabelLowerBounds?.Length, rows, nameof(data.LabelLowerBounds));
         RequireLength(data.LabelUpperBounds?.Length, rows, nameof(data.LabelUpperBounds));
+        RequireLength(data.Indicators?.Length, rows, IndicatorsName);
 
         if ((data.ValidationFeatures is null) != (data.ValidationLabels is null))
         {
@@ -57,6 +125,7 @@ internal static class TrainingRows
             QueryGroups = data.QueryGroups,
             LabelLowerBounds = data.LabelLowerBounds,
             LabelUpperBounds = data.LabelUpperBounds,
+            Indicators = data.Indicators,
             ValidationFeatures = data.ValidationFeatures,
             ValidationLabels = data.ValidationLabels,
             ValidationRowData = data.ValidationRowData,
@@ -72,6 +141,7 @@ internal static class TrainingRows
             QueryGroups = data.QueryGroups is null ? null : rows.Select(r => data.QueryGroups[r]).ToArray(),
             LabelLowerBounds = data.LabelLowerBounds is null ? null : Data.BatchGather.Elements(data.LabelLowerBounds, rows),
             LabelUpperBounds = data.LabelUpperBounds is null ? null : Data.BatchGather.Elements(data.LabelUpperBounds, rows),
+            Indicators = data.Indicators is null ? null : Data.BatchGather.Elements(data.Indicators, rows),
             ValidationFeatures = data.ValidationFeatures,
             ValidationLabels = data.ValidationLabels,
             ValidationRowData = data.ValidationRowData,
@@ -181,6 +251,11 @@ internal static class TrainingRows
     /// <summary>Throws when <paramref name="model"/> has no way to receive the settings.</summary>
     public static void RequireSupport<T, TInput, TOutput>(object model, TrainingRowData<T, TInput, TOutput> data)
     {
+        if (data.Indicators is not null && model is not IRowIndicatorModel)
+        {
+            throw new NotSupportedException($"{TrainingWeights.NameOf(model)} does not support {IndicatorsName}.");
+        }
+
         if (model is IRowDataModel<T, TInput, TOutput>) return;
         string? other = SettingsBesidesWeights(data).FirstOrDefault();
         if (other is not null)
@@ -206,6 +281,23 @@ internal static class TrainingRows
         }
 
         RequireSupport(model, data);
+        if (data.Indicators is { } indicators && model is IRowIndicatorModel receiver)
+        {
+            receiver.SetWaitingIndicators(indicators);
+            try
+            {
+                var others = Copy(data);
+                others.Indicators = null;
+                Train(model, x, y, others);
+            }
+            finally
+            {
+                receiver.SetWaitingIndicators(null);
+            }
+
+            return;
+        }
+
         if (data.SampleWeights is { } weights && !SettingsBesidesWeights(data).Any()
             && model is ISampleWeightedModel<T, TInput, TOutput> { SupportsSampleWeights: true } weighted)
         {
@@ -218,7 +310,7 @@ internal static class TrainingRows
     }
 
     public static bool IsEmpty<T, TInput, TOutput>(TrainingRowData<T, TInput, TOutput> data)
-        => data.SampleWeights is null && !SettingsBesidesWeights(data).Any();
+        => data.SampleWeights is null && data.Indicators is null && !SettingsBesidesWeights(data).Any();
 
     private static bool HasValidationSet<T, TInput, TOutput>(TrainingRowData<T, TInput, TOutput> data)
         => data.ValidationFeatures is not null || data.ValidationLabels is not null || data.ValidationRowData is not null;
@@ -231,6 +323,8 @@ internal static class TrainingRows
         if (data.LabelUpperBounds is not null) yield return nameof(data.LabelUpperBounds);
         if (HasValidationSet(data)) yield return nameof(data.ValidationFeatures);
     }
+
+    private const string IndicatorsName = "the treatment or event of each row";
 
     private static void RequireLength(int? length, int rows, string name)
     {

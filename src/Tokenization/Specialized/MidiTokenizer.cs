@@ -153,6 +153,11 @@ namespace AiDotNet.Tokenization.Specialized
             _numVelocityBins = numVelocityBins;
         }
 
+        // What a saved model records to build the same tokenizer.
+        internal TokenizationStrategy Strategy => _strategy;
+        internal int TicksPerBeat => _ticksPerBeat;
+        internal int NumVelocityBins => _numVelocityBins;
+
         /// <summary>
         /// Tokenizes text representation of MIDI.
         /// Format: "NOTE:pitch:duration:velocity" or "REST:duration" or "BAR"

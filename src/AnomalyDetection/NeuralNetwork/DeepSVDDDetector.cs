@@ -56,6 +56,11 @@ public partial class DeepSVDDDetector<T> : AnomalyDetectorBase<T>
     /// pretraining, affine-free batch normalization, LeakyReLU and weight decay as in the reference implementation.</remarks>
     private protected override int ScoringVersion => 2;
 
+    /// <inheritdoc/>
+    private protected override string? RetrainReason(int savedVersion) => savedVersion == 0
+        ? "The network had bias terms and its centre was moved after training, so every point could map to the centre."
+        : "The network was trained without the autoencoder pretraining, batch normalization and weight decay of the authors' program.";
+
     private readonly int _hiddenDim;
     private readonly int _outputDim;
     private readonly int _epochs;

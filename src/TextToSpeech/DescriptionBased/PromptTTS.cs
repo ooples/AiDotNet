@@ -109,6 +109,7 @@ public partial class PromptTTS<T> : VarianceAdaptorTtsModelBase<T>, IAcousticMod
         if (!File.Exists(modelPath))
             throw new FileNotFoundException($"ONNX model not found: {modelPath}", modelPath);
         _options.ModelPath = modelPath;
+        FrontEnd.SymbolTextEncoder.Validate(nameof(PromptTTSOptions), _options.TextSymbols, _options.VocabSize);
         OnnxModel = new OnnxModel<T>(modelPath, _options.OnnxOptions);
         InitializeLayers();
     }
@@ -146,6 +147,12 @@ public partial class PromptTTS<T> : VarianceAdaptorTtsModelBase<T>, IAcousticMod
 
     /// <inheritdoc />
     public int MaxTextLength => _options.MaxTextLength;
+
+    /// <inheritdoc/>
+    /// <remarks>The paper publishes no symbol table, so this needs <see cref="AcousticModelOptions.TextSymbols"/>, and the text
+    /// is written in those symbols.</remarks>
+    private protected override List<int> ReadText(string text)
+        => FrontEnd.ModelText.Characters(nameof(PromptTTS<T>), _options.TextSymbols, _options.VocabSize, MaxTextTokens, text);
 
     /// <inheritdoc />
     public new int MelChannels => _options.MelChannels;
@@ -190,6 +197,7 @@ public partial class PromptTTS<T> : VarianceAdaptorTtsModelBase<T>, IAcousticMod
     /// <inheritdoc />
     protected override void InitializeLayers()
     {
+        FrontEnd.SymbolTextEncoder.Validate(nameof(PromptTTSOptions), _options.TextSymbols, _options.VocabSize);
         if (!_useNativeMode)
             return;
         if (Architecture.Layers is not null && Architecture.Layers.Count > 0)
@@ -206,7 +214,7 @@ public partial class PromptTTS<T> : VarianceAdaptorTtsModelBase<T>, IAcousticMod
         // Content encoder: FastSpeech 2's phoneme embedding, positions and blocks, each block reading the style first.
         var encoder = new List<ILayer<T>>
         {
-            new EmbeddingLayer<T>(o.VocabSize, d),
+            TorchStart<T>.Embedding(o.VocabSize, d),
             new PositionalEncodingLayer<T>(o.MaxTextLength, d),
         };
         for (int i = 0; i < o.NumEncoderLayers; i++)

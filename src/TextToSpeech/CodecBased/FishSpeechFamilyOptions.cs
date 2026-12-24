@@ -103,10 +103,12 @@ public abstract class FishSpeechFamilyOptions : TtsModelOptions
 
     /// <summary>Whether text is read through the Chinese number normalizer first (the 1.4 API's
     /// <c>ChnNormedText</c>, its <c>normalize</c> default; the 1.5 engine ignores the flag).</summary>
+    [AiDotNet.Attributes.OptionBehaviourExempt("Text input of Fish Speech 1.4, where this acts, is not available in this version; it throws NotSupportedException.", ModelType = typeof(FishSpeech<>))]
     public bool NormalizeChineseText { get; set; }
 
     /// <summary>The text is split into segments of at most this many UTF-8 bytes, each generated in turn
     /// (<c>chunk_length</c>; 0 speaks the whole text as one segment).</summary>
+    [AiDotNet.Attributes.OptionBehaviourExempt("Text input of Fish Speech 1.4, where this acts, is not available in this version; it throws NotSupportedException.", ModelType = typeof(FishSpeech<>))]
     public int ChunkLength { get; set; } = 200;
 
     // ---------------------------------------------------------------- decoding
@@ -125,6 +127,7 @@ public abstract class FishSpeechFamilyOptions : TtsModelOptions
 
     /// <summary>The token budget <c>generate_long</c> keeps earlier segments within (<c>max_length</c>: what remains after
     /// 1,024 tokens for the new segment and the references).</summary>
+    [AiDotNet.Attributes.OptionBehaviourExempt("Text input of Fish Speech 1.4, where this acts, is not available in this version; it throws NotSupportedException.", ModelType = typeof(FishSpeech<>))]
     public int ContextLength { get; set; } = 4096;
 
     /// <summary>Whether every generated frame is speech: the token is sampled among the semantic tokens only (1.4: and each

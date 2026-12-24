@@ -122,8 +122,8 @@ public partial class TransUNet<T> : Common.MedicalSegmentationBase<T>
             (options ??= new TransUNetOptions()).NumClasses, ModalitiesSupported)
     {
         options.Validate();
-        // GetOptions() returns a copy: the model runs on the validated snapshot, which callers cannot edit.
-        _options = options; Options = new TransUNetOptions(_options);
+        // GetOptions() reports the options the model reads.
+        _options = options; Options = _options;
         // TransUNet defaults to 224x224, not the base's 512x512, so the geometry fallback stays here.
         _height = architecture.InputHeight > 0 ? architecture.InputHeight : 224;
         _width = architecture.InputWidth > 0 ? architecture.InputWidth : 224;
@@ -156,8 +156,8 @@ public partial class TransUNet<T> : Common.MedicalSegmentationBase<T>
         : base(architecture, onnxModelPath, (options ??= new TransUNetOptions()).NumClasses, ModalitiesSupported)
     {
         options.Validate();
-        // GetOptions() returns a copy: the model runs on the validated snapshot, which callers cannot edit.
-        _options = options; Options = new TransUNetOptions(_options);
+        // GetOptions() reports the options the model reads.
+        _options = options; Options = _options;
         _height = architecture.InputHeight > 0 ? architecture.InputHeight : 224;
         _width = architecture.InputWidth > 0 ? architecture.InputWidth : 224;
         InitializeLayers();

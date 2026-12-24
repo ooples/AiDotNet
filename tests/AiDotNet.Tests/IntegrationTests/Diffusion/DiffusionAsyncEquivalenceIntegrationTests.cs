@@ -33,7 +33,7 @@ public class DiffusionAsyncEquivalenceIntegrationTests
         // alpha/beta values; same shape → same per-step plan key.
         const int seed = 42;
         const int steps = 10;
-        var shape = new[] { 1, 4, 8, 8 };
+        var shape = new[] { 1, 3, 8, 8 };
 
         var sync = new DDPMModel<float>(seed);
         var async_ = new DDPMModel<float>(seed);
@@ -60,7 +60,7 @@ public class DiffusionAsyncEquivalenceIntegrationTests
         // calls (compile-cache contamination, scheduler-step mutation
         // leaking into the next generation).
         const int seed = 7;
-        var shape = new[] { 1, 4, 4, 4 };
+        var shape = new[] { 1, 3, 8, 8 };
         var model = new DDPMModel<float>(seed);
 
         var first = await model.GenerateAsync(shape, numInferenceSteps: 5, seed: seed);
@@ -78,7 +78,7 @@ public class DiffusionAsyncEquivalenceIntegrationTests
         // GenerateAsyncCore — should propagate as OperationCanceledException
         // rather than completing the full denoising loop.
         var model = new DDPMModel<float>(seed: 1);
-        var shape = new[] { 1, 4, 16, 16 };
+        var shape = new[] { 1, 3, 16, 16 };
         using var cts = new System.Threading.CancellationTokenSource();
         cts.Cancel(); // Pre-cancelled.
 

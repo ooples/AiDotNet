@@ -9,6 +9,7 @@ using AiDotNet.NeuralNetworks;
 using AiDotNet.ReinforcementLearning.Agents;
 using AiDotNet.ReinforcementLearning.Agents.A2C;
 using AiDotNet.ReinforcementLearning.Agents.A3C;
+using AiDotNet.ReinforcementLearning.Agents.DQN;
 using AiDotNet.ReinforcementLearning.Agents.DynamicProgramming;
 using AiDotNet.ReinforcementLearning.Agents.IQL;
 using AiDotNet.ReinforcementLearning.Agents.PPO;
@@ -27,6 +28,97 @@ namespace AiDotNet.Tests.UnitTests.ReinforcementLearning;
 public class RLAgentTrainingBehaviourTests
 {
     private const int StateSize = 4;
+
+    private static DQNOptions<double> SmallDqn() => new()
+    {
+        StateSize = 2, ActionSize = 2, HiddenLayers = new List<int>(), Seed = 13,
+        BatchSize = 1, WarmupSteps = 0, TrainFrequency = 1, ReplayBufferSize = 8,
+        LearningRate = 0.01, LossFunction = new MeanSquaredErrorLoss<double>()
+    };
+
+    [Fact]
+    public void DqnGradients_IncludeTheTargetBufferBeforeOnlineParameters()
+    {
+        using var agent = new DQNAgent<double>(SmallDqn());
+        var online = agent.GetNetworks()[0];
+        var target = agent.GetNetworks()[1];
+        var before = online.GetParameters().ToArray();
+        var gradients = agent.ComputeGradients(new Vector<double>(new[] { 0.5, 1.0 }),
+            new Vector<double>(new[] { 2.0, -3.0 }));
+        int offset = target.GetParameters().Length;
+        Assert.Equal(agent.GetParameters().Length, gradients.Length);
+        Assert.Equal(offset + before.Length, gradients.Length);
+        Assert.All(gradients.ToArray().Take(offset), value => Assert.Equal(0d, value));
+        Assert.Contains(gradients.ToArray().Skip(offset), value => Math.Abs(value) > 0);
+
+        agent.ApplyGradients(gradients, 0.01);
+        var after = online.GetParameters();
+        for (int i = 0; i < before.Length; i++)
+            Assert.Equal(before[i] - 0.01 * gradients[offset + i], after[i], 12);
+    }
+
+    private sealed class LabelledDqn : DQNAgent<double>
+    {
+        public LabelledDqn() : base(SmallDqn()) { }
+
+        public Vector<double>? StoredAction { get; private set; }
+        public double StoredReward { get; private set; }
+
+        public override Vector<double> SelectAction(Vector<double> state, bool training = true)
+            => new(new[] { 0.0, 1.0 });
+
+        protected override void StoreSupervisedExperience(Vector<double> state, Vector<double> action, double reward,
+            Vector<double> nextState, bool done)
+        {
+            StoredAction = action;
+            StoredReward = reward;
+            base.StoreSupervisedExperience(state, action, reward, nextState, done);
+        }
+    }
+
+    [Fact]
+    public void DqnSupervisedTraining_UsesTheWinningLabelOnlyWhenItNamesAnAction()
+    {
+        using var agent = new LabelledDqn();
+        var state = new Vector<double>(new[] { 0.25, 0.5 });
+        agent.Train(state, new Vector<double>(new[] { 3.0 }));
+        Assert.Equal(new[] { 1.0, 0.0 }, agent.StoredAction!.ToArray());
+        Assert.Equal(3.0, agent.StoredReward);
+        agent.Train(state, new Vector<double>(new[] { 1.0, 4.0, 0.0 }));
+        Assert.Equal(new[] { 0.0, 1.0 }, agent.StoredAction!.ToArray());
+        Assert.Equal(4.0, agent.StoredReward);
+
+        var error = Assert.Throws<ArgumentException>(() => agent.Train(state, new Vector<double>(new[] { 1.0, 0.0, 5.0 })));
+        Assert.Equal("target", error.ParamName);
+        Assert.Equal(2.0, agent.GetMetrics()["Steps"]);
+    }
+
+    [Fact]
+    public void DqnTarget_FollowsOnceAcrossSeveralGradientsAndOnStepsWithoutTraining()
+    {
+        var options = SmallDqn();
+        options.TrainFrequency = 2;
+        options.GradientSteps = 2;
+        options.TargetUpdateFrequency = 1;
+        options.TargetUpdateTau = 0.25;
+        using var agent = new DQNAgent<double>(options);
+        var online = agent.GetNetworks()[0];
+        var target = agent.GetNetworks()[1];
+        var state = new Vector<double>(new[] { 0.25, 0.5 });
+        var action = new Vector<double>(new[] { 1.0, 0.0 });
+        var previous = target.GetParameters().ToArray();
+        for (int step = 1; step <= 3; step++)
+        {
+            agent.StoreExperience(state, action, 2.0, state, done: true);
+            agent.Train();
+            var weights = online.GetParameters();
+            var updated = target.GetParameters().ToArray();
+            for (int i = 0; i < updated.Length; i++)
+                Assert.Equal(0.75 * previous[i] + 0.25 * weights[i], updated[i], 12);
+            if (step > 1) Assert.NotEqual(previous, updated);
+            previous = updated;
+        }
+    }
 
     private static List<(Vector<double> State, Vector<double> Action, double Reward, Vector<double> Next, bool Done)>
         Data(int count, int actionSize, int seed)
@@ -280,7 +372,7 @@ public class RLAgentTrainingBehaviourTests
                 StateSize = StateSize,
                 ActionSize = 2,
                 BatchSize = 8,
-                BufferSize = 64,
+                ReplayBufferSize = 64,
                 QLossFunction = loss,
                 Seed = 9,
             });

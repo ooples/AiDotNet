@@ -424,6 +424,8 @@ internal sealed class OMGSegNetwork<T>
         int k = ClassEmbeddings.Shape[1] - 1, e = ClassEmbeddings.Shape[0];
         if (embeddings.Rank != 2 || embeddings.Shape[0] != k || embeddings.Shape[1] != e)
             throw new ArgumentException($"Expected class text embeddings [{k}, {e}].", nameof(embeddings));
+        // Class embeddings are part of the model and outlive the caller's training arena.
+        using var noArena = AiDotNet.Tensors.Helpers.TensorArena.Suspend();
         var normalized = Common.MaskClassificationOps.NormalizeAxis(embeddings, 1);
         ClassEmbeddings = _engine.TensorConcatenate(new[] { _engine.TensorTranspose(normalized), new Tensor<T>(new[] { e, 1 }) }, 1);
     }
@@ -469,6 +471,8 @@ internal sealed class OMGSegNetwork<T>
     internal static Tensor<T> FixedClassEmbeddings(int classes, int dim, Random random)
     {
         var engine = AiDotNetEngine.Current;
+        // Class embeddings are part of the model and outlive the caller's training arena.
+        using var noArena = AiDotNet.Tensors.Helpers.TensorArena.Suspend();
         var columns = Common.TextEmbeddingClassifier.FixedUnitColumns<T>(classes, dim, random);
         return engine.TensorConcatenate(new[] { columns, new Tensor<T>(new[] { dim, 1 }) }, 1);       // zero background column
     }

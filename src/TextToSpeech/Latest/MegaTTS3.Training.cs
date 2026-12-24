@@ -123,9 +123,16 @@ public partial class MegaTTS3<T>
         int promptFrames = Math.Min(Math.Max((int)(fraction * frames), 0), frames - 1);
         bool dropSpeaker = random.NextDouble() < o.SpeakerDropProbability;
         bool dropText = dropSpeaker && random.NextDouble() < o.TextDropProbability;
-        double time = random.NextDouble();
+        double time = DrawFlowTime(random);
         var shape = new[] { 1, frames, o.LatentChannels };
         return new TrainingDraws(map, promptFrames, dropSpeaker, dropText, time, Gaussian(shape, random), Gaussian(shape, random));
+    }
+
+    /// <summary>The released <c>LogitNormalTrainingTimesteps</c>: the sigmoid of a standard normal draw.</summary>
+    internal static double DrawFlowTime(Random random)
+    {
+        double normal = Math.Sqrt(-2.0 * Math.Log(1.0 - random.NextDouble())) * Math.Cos(2.0 * Math.PI * random.NextDouble());
+        return 1.0 / (1.0 + Math.Exp(-normal));
     }
 
     /// <summary>The rectified-flow loss: the squared error between the predicted velocity and z₁ − z₀ at

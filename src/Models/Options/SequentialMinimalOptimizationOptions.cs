@@ -117,10 +117,6 @@ public class SequentialMinimalOptimizationOptions : ModelOptions
     /// even when those exceed the budget; zero, a negative value or NaN therefore means "two rows". The budget
     /// changes how often the kernel is evaluated, never the solution.
     /// </para>
-    /// <para>
-    /// The support-vector classifiers (<c>SupportVectorClassifier</c>, <c>NuSupportVectorClassifier</c>) set it from
-    /// their <c>SVMOptions.CacheSize</c>.
-    /// </para>
     /// <para><b>For Beginners:</b> SVM training keeps asking for the same similarity values; this is how much memory
     /// it may use to remember them instead of recomputing them.</para>
     /// </remarks>

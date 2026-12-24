@@ -35,13 +35,48 @@ namespace AiDotNet.Models;
 public class DataSetStats<T, TInput, TOutput>
 {
     /// <summary>
+    /// Why there are no scores, or <c>null</c> when there are.
+    /// </summary>
+    /// <remarks>
+    /// <para>The predictions of causal models cannot be compared with the targets. For them
+    /// <see cref="ErrorStats"/> and <see cref="PredictionStats"/> throw an error with this text. Check this property
+    /// first to avoid the error.</para>
+    /// <para><b>For Beginners:</b> If this has a text, the usual scores don't exist for your model, and the text says what
+    /// to look at instead.</para>
+    /// </remarks>
+    [JsonProperty(NullValueHandling = NullValueHandling.Ignore)]
+    public string? NoScoreReason { get; internal set; }
+
+    // A file holds the statistics as they are; reading one that doesn't exist throws only for the caller.
+    [JsonProperty(nameof(ErrorStats))]
+    private ErrorStats<T>? StoredErrorStats
+    {
+        get => NoScoreReason is null ? _errorStats : null;
+        set => _errorStats = value ?? ErrorStats<T>.Empty();
+    }
+
+    [JsonProperty(nameof(PredictionStats))]
+    private PredictionStats<T>? StoredPredictionStats
+    {
+        get => NoScoreReason is null ? _predictionStats : null;
+        set => _predictionStats = value ?? PredictionStats<T>.Empty();
+    }
+
+    /// <summary>
     /// Gets or sets the error statistics for the model's predictions.
     /// </summary>
     /// <value>An ErrorStats&lt;T&gt; object containing various error metrics.</value>
     /// <remarks>
     /// [Existing remarks for ErrorStats]
     /// </remarks>
-    public ErrorStats<T> ErrorStats { get; set; } = ErrorStats<T>.Empty();
+    /// <exception cref="InvalidOperationException">There are no scores; <see cref="NoScoreReason"/> says why.</exception>
+    [JsonIgnore]
+    public ErrorStats<T> ErrorStats
+    {
+        get => MissingScores.Read(_errorStats, NoScoreReason, nameof(ErrorStats));
+        set => _errorStats = value;
+    }
+    private ErrorStats<T> _errorStats = ErrorStats<T>.Empty();
 
     /// <summary>
     /// Gets or sets the basic descriptive statistics for the actual target values.
@@ -68,7 +103,14 @@ public class DataSetStats<T, TInput, TOutput>
     /// <remarks>
     /// [Existing remarks for PredictionStats]
     /// </remarks>
-    public PredictionStats<T> PredictionStats { get; set; } = PredictionStats<T>.Empty();
+    /// <exception cref="InvalidOperationException">There are no scores; <see cref="NoScoreReason"/> says why.</exception>
+    [JsonIgnore]
+    public PredictionStats<T> PredictionStats
+    {
+        get => MissingScores.Read(_predictionStats, NoScoreReason, nameof(PredictionStats));
+        set => _predictionStats = value;
+    }
+    private PredictionStats<T> _predictionStats = PredictionStats<T>.Empty();
 
     /// <summary>
     /// Gets the scores of a survival model on these rows.

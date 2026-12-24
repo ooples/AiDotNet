@@ -23,19 +23,62 @@ public class FoldResult<T, TInput, TOutput>
     public int FoldIndex { get; private set; }
 
     /// <summary>
+    /// Why there are no scores, or <c>null</c> when there are.
+    /// </summary>
+    /// <remarks>
+    /// <para>The predictions of causal models cannot be compared with the targets. For them
+    /// <see cref="TrainingErrors"/>, <see cref="ValidationErrors"/> and <see cref="ValidationPredictionStats"/> throw
+    /// an error with this text. Check this property first to avoid the error.</para>
+    /// <para><b>For Beginners:</b> If this has a text, the usual scores don't exist for your model, and the text says what
+    /// to look at instead.</para>
+    /// </remarks>
+    [JsonProperty(NullValueHandling = NullValueHandling.Ignore)]
+    public string? NoScoreReason { get; private set; }
+
+    /// <summary>
     /// Gets the error statistics for the training data.
     /// </summary>
-    public ErrorStats<T> TrainingErrors { get; private set; }
+    /// <exception cref="InvalidOperationException">There are no scores; <see cref="NoScoreReason"/> says why.</exception>
+    [JsonIgnore]
+    public ErrorStats<T> TrainingErrors
+    {
+        get => MissingScores.Read(_trainingErrors, NoScoreReason, "The TrainingErrors of this fold");
+        private set => _trainingErrors = value;
+    }
+    private ErrorStats<T> _trainingErrors = ErrorStats<T>.Empty();
+
+    [JsonProperty(nameof(TrainingErrors))]
+    private ErrorStats<T>? StoredTrainingErrors { get => NoScoreReason is null ? _trainingErrors : null; set => _trainingErrors = value ?? ErrorStats<T>.Empty(); }
 
     /// <summary>
     /// Gets the error statistics for the validation data.
     /// </summary>
-    public ErrorStats<T> ValidationErrors { get; private set; }
+    /// <exception cref="InvalidOperationException">There are no scores; <see cref="NoScoreReason"/> says why.</exception>
+    [JsonIgnore]
+    public ErrorStats<T> ValidationErrors
+    {
+        get => MissingScores.Read(_validationErrors, NoScoreReason, "The ValidationErrors of this fold");
+        private set => _validationErrors = value;
+    }
+    private ErrorStats<T> _validationErrors = ErrorStats<T>.Empty();
+
+    [JsonProperty(nameof(ValidationErrors))]
+    private ErrorStats<T>? StoredValidationErrors { get => NoScoreReason is null ? _validationErrors : null; set => _validationErrors = value ?? ErrorStats<T>.Empty(); }
 
     /// <summary>
     /// Gets the prediction statistics for the validation data.
     /// </summary>
-    public PredictionStats<T> ValidationPredictionStats { get; private set; }
+    /// <exception cref="InvalidOperationException">There are no scores; <see cref="NoScoreReason"/> says why.</exception>
+    [JsonIgnore]
+    public PredictionStats<T> ValidationPredictionStats
+    {
+        get => MissingScores.Read(_validationPredictionStats, NoScoreReason, "The ValidationPredictionStats of this fold");
+        private set => _validationPredictionStats = value;
+    }
+    private PredictionStats<T> _validationPredictionStats = PredictionStats<T>.Empty();
+
+    [JsonProperty(nameof(ValidationPredictionStats))]
+    private PredictionStats<T>? StoredValidationPredictionStats { get => NoScoreReason is null ? _validationPredictionStats : null; set => _validationPredictionStats = value ?? PredictionStats<T>.Empty(); }
 
     /// <summary>
     /// Gets the scores of a survival model on the validation rows.
@@ -123,9 +166,6 @@ public class FoldResult<T, TInput, TOutput>
     [JsonConstructor]
     private FoldResult()
     {
-        TrainingErrors = ErrorStats<T>.Empty();
-        ValidationErrors = ErrorStats<T>.Empty();
-        ValidationPredictionStats = PredictionStats<T>.Empty();
         FeatureImportance = new Dictionary<string, T>();
         ActualValues = Vector<T>.Empty();
         PredictedValues = Vector<T>.Empty();
@@ -139,9 +179,10 @@ public class FoldResult<T, TInput, TOutput>
         var copy = new FoldResult<T, TInput, TOutput>
         {
             FoldIndex = FoldIndex,
-            TrainingErrors = TrainingErrors.WithoutRows(),
-            ValidationErrors = ValidationErrors.WithoutRows(),
-            ValidationPredictionStats = ValidationPredictionStats,
+            NoScoreReason = NoScoreReason,
+            TrainingErrors = _trainingErrors.WithoutRows(),
+            ValidationErrors = _validationErrors.WithoutRows(),
+            ValidationPredictionStats = _validationPredictionStats,
             FeatureImportance = FeatureImportance,
             TrainingTime = TrainingTime,
             EvaluationTime = EvaluationTime,
@@ -306,28 +347,32 @@ public class FoldResult<T, TInput, TOutput>
         ActualValues = validationActual;
         PredictedValues = validationPredicted;
 
-        TrainingErrors = new ErrorStats<T>(new ErrorStatsInputs<T>
+        NoScoreReason = MissingScores.ReasonFor(model);
+        if (NoScoreReason is null)
         {
-            Actual = trainingActual,
-            Predicted = trainingPredicted,
-            FeatureCount = featureCount
-        });
+            TrainingErrors = new ErrorStats<T>(new ErrorStatsInputs<T>
+            {
+                Actual = trainingActual,
+                Predicted = trainingPredicted,
+                FeatureCount = featureCount
+            });
 
-        ValidationErrors = new ErrorStats<T>(new ErrorStatsInputs<T>
-        {
-            Actual = validationActual,
-            Predicted = validationPredicted,
-            FeatureCount = featureCount
-        });
+            ValidationErrors = new ErrorStats<T>(new ErrorStatsInputs<T>
+            {
+                Actual = validationActual,
+                Predicted = validationPredicted,
+                FeatureCount = featureCount
+            });
 
-        ValidationPredictionStats = new PredictionStats<T>(new PredictionStatsInputs<T>
-        {
-            Actual = validationActual,
-            Predicted = validationPredicted,
-            NumberOfParameters = featureCount,
-            ConfidenceLevel = 0.95,
-            LearningCurveSteps = 5
-        });
+            ValidationPredictionStats = new PredictionStats<T>(new PredictionStatsInputs<T>
+            {
+                Actual = validationActual,
+                Predicted = validationPredicted,
+                NumberOfParameters = featureCount,
+                ConfidenceLevel = 0.95,
+                LearningCurveSteps = 5
+            });
+        }
 
         if (model is SurvivalModelBase<T>)
         {

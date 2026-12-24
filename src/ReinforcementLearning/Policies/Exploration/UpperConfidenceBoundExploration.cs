@@ -110,8 +110,11 @@ namespace AiDotNet.ReinforcementLearning.Policies.Exploration
         }
 
         /// <summary>
-        /// Gets the current exploration constant.
+        /// The bonus is added to the value of every action, so the values are needed.
         /// </summary>
+        public override bool UsesActionValues => true;
+
+        /// <summary>The weight of the bonus for rarely taken actions.</summary>
         public double ExplorationConstant => _explorationConstant;
 
         /// <summary>
