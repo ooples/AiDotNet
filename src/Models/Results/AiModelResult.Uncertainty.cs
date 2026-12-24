@@ -24,8 +24,22 @@ public partial class AiModelResult<T, TInput, TOutput>
     private readonly object _monteCarloDropoutLock = new();
     private readonly object _parameterSamplingLock = new();
 
-    [JsonProperty]
-    private List<IFullModel<T, TInput, TOutput>>? _deepEnsembleModels;
+    [JsonIgnore]
+    private List<(IFullModel<T, TInput, TOutput> Model, List<int>? Features)>? _deepEnsembleModels;
+
+    // Each member as the bytes of its own serializer. They used to be written as JSON of their public properties, which
+    // left out private state and could not be loaded again.
+    [JsonProperty("DeepEnsemble", NullValueHandling = NullValueHandling.Ignore)]
+    private List<SavedModel<T, TInput, TOutput>>? SavedDeepEnsemble
+    {
+        get => _deepEnsembleModels?.Select(member => SavedModel<T, TInput, TOutput>.Of(
+            member.Model, ReferenceEquals(member.Model, Model), member.Features)).ToList() ?? _loadedDeepEnsemble;
+        set => _loadedDeepEnsemble = value;
+    }
+
+    // What a file held, until the result that loads it takes it over.
+    [JsonIgnore]
+    private List<SavedModel<T, TInput, TOutput>>? _loadedDeepEnsemble;
 
     [JsonProperty]
     internal UncertaintyQuantificationOptions? UncertaintyQuantificationOptions { get; private set; }
@@ -144,8 +158,95 @@ public partial class AiModelResult<T, TInput, TOutput>
         ExpectedCalibrationError = artifacts.ExpectedCalibrationError;
     }
 
+    /// <summary>Takes over the uncertainty state that <paramref name="loaded"/> read from a file.</summary>
+    /// <remarks>Called once <see cref="Model"/> is restored, because it can be a member of the ensemble.</remarks>
+    private void RestoreUncertaintyStateFrom(AiModelResult<T, TInput, TOutput> loaded)
+    {
+        var snapshots = loaded._loadedDeepEnsemble;
+        List<(IFullModel<T, TInput, TOutput> Model, List<int>? Features)>? replacement = null;
+        if (snapshots is not null)
+        {
+            replacement = new(snapshots.Count);
+            try
+            {
+                foreach (var snapshot in snapshots)
+                {
+                    if (snapshot is null) throw new InvalidOperationException("The saved ensemble contains a null entry.");
+                    var model = snapshot.Restore() ?? Model
+                        ?? throw new InvalidOperationException("An ensemble entry refers to a missing primary model.");
+                    // Older self-reference entries have no mapping of their own.
+                    var features = snapshot.SelectedFeatureIndices ??
+                        (ReferenceEquals(model, Model) ? OptimizationResult?.SelectedFeatureIndices : null);
+                    replacement.Add((model, features?.ToList()));
+                }
+            }
+            catch
+            {
+                DisposeOnceGuard.DisposeAll(snapshots.Select(entry => entry?.Skeleton)
+                    .Where(member => !ReferenceEquals(member, Model)), nameof(AiModelResult<T, TInput, TOutput>));
+                throw;
+            }
+        }
+
+        var previous = _deepEnsembleModels;
+        CopyUncertaintySettings(loaded, this);
+        _deepEnsembleModels = replacement;
+        if (previous is not null)
+            DisposeOnceGuard.DisposeAll(previous.Select(member => member.Model)
+                .Where(member => !ReferenceEquals(member, Model)), nameof(AiModelResult<T, TInput, TOutput>));
+    }
+
+    /// <summary>Gives a copy of this result the uncertainty state, with its own ensemble members.</summary>
+    private void CopyUncertaintyStateTo(AiModelResult<T, TInput, TOutput> copy)
+    {
+        CopyUncertaintySettings(this, copy);
+        copy._deepEnsembleModels = _deepEnsembleModels?.Select(member =>
+            (Model: ReferenceEquals(member.Model, Model) ? copy.Model! : member.Model.DeepCopy(),
+             Features: member.Features?.ToList())).ToList();
+    }
+
+    private static void CopyUncertaintySettings(
+        AiModelResult<T, TInput, TOutput> from, AiModelResult<T, TInput, TOutput> to)
+    {
+        to.UncertaintyQuantificationOptions = from.UncertaintyQuantificationOptions;
+        to.HasConformalRegression = from.HasConformalRegression;
+        to.ConformalRegressionQuantile = from.ConformalRegressionQuantile;
+        to.HasConformalClassification = from.HasConformalClassification;
+        to.ConformalClassificationThreshold = from.ConformalClassificationThreshold;
+        to.ConformalClassificationNumClasses = from.ConformalClassificationNumClasses;
+        to.HasAdaptiveConformalClassification = from.HasAdaptiveConformalClassification;
+        to.ConformalClassificationAdaptiveBinEdges = from.ConformalClassificationAdaptiveBinEdges;
+        to.ConformalClassificationAdaptiveThresholds = from.ConformalClassificationAdaptiveThresholds;
+        to.HasTemperatureScaling = from.HasTemperatureScaling;
+        to.TemperatureScalingTemperature = from.TemperatureScalingTemperature;
+        to.HasPlattScaling = from.HasPlattScaling;
+        to.PlattScalingA = from.PlattScalingA;
+        to.PlattScalingB = from.PlattScalingB;
+        to.HasIsotonicRegressionCalibration = from.HasIsotonicRegressionCalibration;
+        to.IsotonicCalibrationX = from.IsotonicCalibrationX;
+        to.IsotonicCalibrationY = from.IsotonicCalibrationY;
+        to.HasLaplacePosterior = from.HasLaplacePosterior;
+        to.LaplacePosteriorMean = from.LaplacePosteriorMean;
+        to.LaplacePosteriorVarianceDiag = from.LaplacePosteriorVarianceDiag;
+        to.HasSwagPosterior = from.HasSwagPosterior;
+        to.SwagPosteriorMean = from.SwagPosteriorMean;
+        to.SwagPosteriorVarianceDiag = from.SwagPosteriorVarianceDiag;
+        to.HasExpectedCalibrationError = from.HasExpectedCalibrationError;
+        to.ExpectedCalibrationError = from.ExpectedCalibrationError;
+    }
+
     internal void SetDeepEnsembleModels(List<IFullModel<T, TInput, TOutput>> models)
-        { Guard.NotNull(models); _deepEnsembleModels = models; }
+    {
+        Guard.NotNull(models);
+        SetDeepEnsembleModels(models.Select(member => (member,
+            ReferenceEquals(member, Model) ? OptimizationResult?.SelectedFeatureIndices : null)).ToList());
+    }
+
+    internal void SetDeepEnsembleModels(List<(IFullModel<T, TInput, TOutput> Model, List<int>? Features)> members)
+    {
+        Guard.NotNull(members);
+        _deepEnsembleModels = members.Select(member => (member.Model, member.Features?.ToList())).ToList();
+    }
 
     /// <summary>
     /// Makes a prediction together with an estimate of how uncertain the model is about it.
@@ -277,6 +378,7 @@ public partial class AiModelResult<T, TInput, TOutput>
                 metrics: metrics);
         }
 
+        normalizedNewData = ApplySelectedFeaturesForPrediction(normalizedNewData);
         lock (_monteCarloDropoutLock)
         {
             SetMonteCarloMode(mcDropoutLayers, enabled: true);
@@ -426,7 +528,11 @@ public partial class AiModelResult<T, TInput, TOutput>
 
         for (int i = 0; i < _deepEnsembleModels.Count; i++)
         {
-            var normalizedPrediction = _deepEnsembleModels[i].Predict(normalizedNewData);
+            var member = _deepEnsembleModels[i];
+            // Different members can select different column orders. The primary model's cached identity
+            // check says nothing about this member's mapping.
+            var features = ApplySelectedFeaturesForPrediction(normalizedNewData, member.Features, cachePrimary: false);
+            var normalizedPrediction = member.Model.Predict(features);
             samples.Add(ConvertToTensorSafe(normalizedPrediction, "normalized prediction"));
         }
 
@@ -504,6 +610,7 @@ public partial class AiModelResult<T, TInput, TOutput>
         var normalizedNewData = PreprocessingInfo?.IsFitted == true
             ? PreprocessingInfo.TransformFeatures(newData)
             : newData;
+        normalizedNewData = ApplySelectedFeaturesForPrediction(normalizedNewData);
         var rng = uq.RandomSeed.HasValue ? RandomHelper.CreateSeededRandom(uq.RandomSeed.Value) : RandomHelper.CreateSecureRandom();
 
         var samples = new List<Tensor<T>>(effectiveSamples);
@@ -610,6 +717,7 @@ public partial class AiModelResult<T, TInput, TOutput>
         var normalizedNewData = PreprocessingInfo?.IsFitted == true
             ? PreprocessingInfo.TransformFeatures(newData)
             : newData;
+        normalizedNewData = ApplySelectedFeaturesForPrediction(normalizedNewData);
         var inputTensor = ConvertToTensorSafe(normalizedNewData, "normalized input data");
 
         var uqResult = estimator.PredictWithUncertainty(inputTensor);
