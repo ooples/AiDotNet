@@ -228,6 +228,9 @@ internal class Dense<T> : IParameterSource<T>, IParameterChunkSource<T>, IParame
     private readonly int _inDim;
     private readonly int _outDim;
 
+    /// <summary>The wrapped layer, for loaders that copy a checkpoint into its weights.</summary>
+    internal DenseLayer<T> Layer => _layer;
+
     public int InputSize => _inDim;
     public int OutputSize => _outDim;
 
@@ -595,6 +598,9 @@ internal class ConvTranspose2D<T> : IParameterSource<T>, IParameterChunkSource<T
 {
     private readonly DeconvolutionalLayer<T> _layer;
     private readonly int _inChannels;
+
+    /// <summary>The wrapped layer, for loaders that copy a checkpoint into its weights.</summary>
+    internal DeconvolutionalLayer<T> Layer => _layer;
 
     public ConvTranspose2D(int inChannels, int outChannels, int kernelSize, int stride)
     {

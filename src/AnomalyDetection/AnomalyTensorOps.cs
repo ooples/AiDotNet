@@ -1,6 +1,7 @@
 using System.Buffers;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
+using AiDotNet.Enums;
 using AiDotNet.Tensors.Engines;
 using AiDotNet.Tensors.Engines.Autodiff;
 using AiDotNet.Tensors.Engines.Compilation;
@@ -10,12 +11,18 @@ namespace AiDotNet.AnomalyDetection;
 
 /// <summary>
 /// Whole-array engine building blocks shared by the anomaly detectors (row broadcasting, column
-/// statistics, sliding windows, row selection). Everything stays generic in <typeparamref name="T"/>.
+/// statistics, sliding windows, row selection). Everything stays generic in the numeric type.
 /// </summary>
 internal static class AnomalyTensorOps
 {
     // Upper bound on the elements of one block of row pairs materialised by the pairwise helpers.
     private const int PairBlockElements = 1 << 22;
+
+    // Student and chi-square quantiles use the same bisection. Bound doubling for probabilities
+    // rounded to one. Two hundred halvings cover tiny tails while 1e-13 leaves room for CDF roundoff.
+    private const double QuantileBracketLimit = 1e15;
+    private const int QuantileMaxIterations = 200;
+    private const double QuantileRelativeTolerance = 1e-13;
 
     private static IEngine Engine => AiDotNetEngine.Current;
 
@@ -51,134 +58,6 @@ internal static class AnomalyTensorOps
         }
 
         return Engine.TensorConcatenate(blocks.ToArray(), 0);
-    }
-
-    /// <summary>
-    /// The k-means update step shared by the k-means based detectors: the mean of every cluster's points
-    /// (rows of <paramref name="points"/> [n, d] grouped by <paramref name="assignments"/>), with every empty
-    /// cluster re-initialized from the point at <c>random.Next(n)</c>, drawn in cluster order.
-    /// </summary>
-    internal static Tensor<T> KMeansUpdate<T>(Tensor<T> points, int[] assignments, int k, Random random)
-    {
-        if (IsDirectCpu<T>() && IsDirectTensor(points) && points.Rank == 2
-            && (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
-        {
-            int nPts = points.Shape[0];
-            int dPts = points.Shape[1];
-            var centroids = new Tensor<T>(new[] { k, dPts });
-            if (k == 0) return centroids;
-            var cnts = ArrayPool<int>.Shared.Rent(k);
-            try
-            {
-                Array.Clear(cnts, 0, k);
-                if (typeof(T) == typeof(double))
-                {
-                    if (nPts > 0 && dPts > 0)
-                    {
-                        ref double src = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(points.AsSpan()));
-                        ref double dst = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(centroids.AsWritableSpan()));
-                        for (int i = 0; i < assignments.Length; i++)
-                        {
-                            int c = assignments[i];
-                            cnts[c]++;
-                            int sOff = i * dPts;
-                            int dOff = c * dPts;
-                            for (int j = 0; j < dPts; j++) Unsafe.Add(ref dst, dOff + j) += Unsafe.Add(ref src, sOff + j);
-                        }
-                        for (int c = 0; c < k; c++)
-                        {
-                            int dOff = c * dPts;
-                            int cnt = cnts[c];
-                            if (cnt > 0)
-                            {
-                                double inv = 1.0 / cnt;
-                                for (int j = 0; j < dPts; j++) Unsafe.Add(ref dst, dOff + j) *= inv;
-                            }
-                            else
-                            {
-                                int sOff = random.Next(nPts) * dPts;
-                                for (int j = 0; j < dPts; j++) Unsafe.Add(ref dst, dOff + j) = Unsafe.Add(ref src, sOff + j);
-                            }
-                        }
-                    }
-                    else
-                    {
-                        for (int i = 0; i < assignments.Length; i++) cnts[assignments[i]]++;
-                        for (int c = 0; c < k; c++) if (cnts[c] == 0) random.Next(nPts);
-                    }
-                }
-                else
-                {
-                    if (nPts > 0 && dPts > 0)
-                    {
-                        ref float src = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(points.AsSpan()));
-                        ref float dst = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(centroids.AsWritableSpan()));
-                        for (int i = 0; i < assignments.Length; i++)
-                        {
-                            int c = assignments[i];
-                            cnts[c]++;
-                            int sOff = i * dPts;
-                            int dOff = c * dPts;
-                            for (int j = 0; j < dPts; j++) Unsafe.Add(ref dst, dOff + j) += Unsafe.Add(ref src, sOff + j);
-                        }
-                        for (int c = 0; c < k; c++)
-                        {
-                            int dOff = c * dPts;
-                            int cnt = cnts[c];
-                            if (cnt > 0)
-                            {
-                                float inv = 1.0f / cnt;
-                                for (int j = 0; j < dPts; j++) Unsafe.Add(ref dst, dOff + j) *= inv;
-                            }
-                            else
-                            {
-                                int sOff = random.Next(nPts) * dPts;
-                                for (int j = 0; j < dPts; j++) Unsafe.Add(ref dst, dOff + j) = Unsafe.Add(ref src, sOff + j);
-                            }
-                        }
-                    }
-                    else
-                    {
-                        for (int i = 0; i < assignments.Length; i++) cnts[assignments[i]]++;
-                        for (int c = 0; c < k; c++) if (cnts[c] == 0) random.Next(nPts);
-                    }
-                }
-                return centroids;
-            }
-            finally
-            {
-                ArrayPool<int>.Shared.Return(cnts);
-            }
-        }
-
-        var engine = Engine;
-        var numOps = MathHelper.GetNumericOperations<T>();
-        int n = points.Shape[0];
-        int d = points.Shape[1];
-        var counts = new int[k];
-        foreach (int cluster in assignments)
-        {
-            counts[cluster]++;
-        }
-
-        var replacement = new int[k];
-        var empty = new int[k];
-        for (int c = 0; c < k; c++)
-        {
-            if (counts[c] == 0)
-            {
-                replacement[c] = random.Next(n);
-                empty[c] = 1;
-            }
-        }
-
-        var labels = Tensor<int>.FromVector(Vector<int>.Wrap(assignments), new[] { n }).Cast<T>();
-        var membership = engine.TensorEquals(
-            BroadcastColumn(engine.TensorArange<T>(0, k, 1), n), BroadcastRow(labels, k));
-        var means = DivideColumn(engine.TensorMatMul(membership, points),
-            engine.TensorMax(engine.ReduceSum(membership, new[] { 1 }, false), numOps.One));
-        var emptyMask = BroadcastColumn(Tensor<int>.FromVector(Vector<int>.Wrap(empty), new[] { k }).Cast<T>(), d);
-        return engine.TensorWhere(emptyMask, SelectRows(points, replacement), means);
     }
 
     /// <summary>Copies a matrix into a [rows, columns] tensor.</summary>
@@ -467,7 +346,17 @@ internal static class AnomalyTensorOps
     /// <summary>Per-column mean and population (divide by n) standard deviation of a matrix.</summary>
     internal static (Vector<T> Means, Vector<T> Stds) ColumnMeanStd<T>(Matrix<T> x, int correction = 0)
     {
-        var (std, mean) = Engine.TensorStdMean(ToTensor(x), new[] { 0 }, correction, false);
+        var engine = Engine;
+        var data = ToTensor(x);
+        var (std, mean) = engine.TensorStdMean(data, new[] { 0 }, correction, false);
+
+        // A constant column has exactly its value as the mean and a zero deviation. Summing and dividing can round
+        // the mean away from the value and leave a deviation around 1e-17, which would turn rounding into scores.
+        var highest = engine.ReduceMax(data, new[] { 0 }, false);
+        var lowest = engine.TensorNegate(engine.ReduceMax(engine.TensorNegate(data), new[] { 0 }, false));
+        var constant = engine.TensorEquals(highest, lowest);
+        mean = engine.TensorWhere(constant, highest, mean);
+        std = engine.TensorWhere(constant, Tensor<T>.CreateZeros(new[] { x.Columns }), std);
         return (mean.ToVector(), std.ToVector());
     }
 
@@ -481,13 +370,13 @@ internal static class AnomalyTensorOps
         var distribution = new AiDotNet.Distributions.StudentTDistribution<double>(degreesOfFreedom);
         double lo = 0;
         double hi = 1;
-        while (distribution.Cdf(hi) < p && hi < 1e15)
+        while (distribution.Cdf(hi) < p && hi < QuantileBracketLimit)
         {
             lo = hi;
             hi *= 2;
         }
 
-        for (int i = 0; i < 200 && hi - lo > 1e-13 * hi; i++)
+        for (int i = 0; i < QuantileMaxIterations && hi - lo > QuantileRelativeTolerance * hi; i++)
         {
             double mid = 0.5 * (lo + hi);
             if (distribution.Cdf(mid) < p)
@@ -503,19 +392,45 @@ internal static class AnomalyTensorOps
         return 0.5 * (lo + hi);
     }
 
-    /// <summary>
-    /// Per row, the largest |x_ij - mean_j| / std_j over the columns whose std is non-zero, or 0 when
-    /// there is none. A NaN ratio never wins the comparison.
-    /// </summary>
-    internal static Vector<T> MaxStandardizedDeviation<T>(Matrix<T> x, Vector<T> means, Vector<T> stds)
-        => MaxScaledDeviation(x, means, stds, false, MathHelper.GetNumericOperations<T>().One);
+    /// <summary>The chi-square quantile: a gamma distribution with shape df / 2 and rate 1 / 2.</summary>
+    internal static double ChiSquareQuantile(int degreesOfFreedom, double p)
+    {
+        // Bisection on the exact CDF. The mean is df and the variance 2 df, so doubling from there brackets it.
+        var distribution = new AiDotNet.Distributions.GammaDistribution<double>(degreesOfFreedom / 2.0, 0.5);
+        double lo = 0;
+        double hi = degreesOfFreedom + 1.0;
+        while (distribution.Cdf(hi) < p && hi < QuantileBracketLimit)
+        {
+            lo = hi;
+            hi *= 2;
+        }
+
+        for (int i = 0; i < QuantileMaxIterations && hi - lo > QuantileRelativeTolerance * hi; i++)
+        {
+            double mid = 0.5 * (lo + hi);
+            if (distribution.Cdf(mid) < p) lo = mid;
+            else hi = mid;
+        }
+
+        return 0.5 * (lo + hi);
+    }
 
     /// <summary>
-    /// As <see cref="MaxStandardizedDeviation{T}(Matrix{T}, Vector{T}, Vector{T})"/> with the deviation
+    /// Per row, the largest |x_ij - mean_j| / std_j over the columns. In a column whose std is zero a row on the
+    /// mean contributes 0 and any other row the largest finite value, as PyOD's MAD does with
+    /// <c>nan_to_num</c>. A NaN ratio never wins the comparison. <paramref name="skipsConstant"/> gives every row 0 in such a
+    /// column, as the releases up to 0.237.1 did.
+    /// </summary>
+    internal static Vector<T> MaxStandardizedDeviation<T>(Matrix<T> x, Vector<T> means, Vector<T> stds, bool skipsConstant = false)
+        => MaxScaledDeviation(x, means, stds, false, MathHelper.GetNumericOperations<T>().One, skipsConstant);
+
+    /// <summary>
+    /// As <see cref="MaxStandardizedDeviation{T}(Matrix{T}, Vector{T}, Vector{T}, bool)"/> with the deviation
     /// multiplied by <paramref name="factor"/> first (when <paramref name="scaled"/>):
     /// |factor * (x_ij - center_j)| / scale_j.
     /// </summary>
-    internal static Vector<T> MaxScaledDeviation<T>(Matrix<T> x, Vector<T> means, Vector<T> stds, bool scaled, T factor)
+    internal static Vector<T> MaxScaledDeviation<T>(Matrix<T> x, Vector<T> means, Vector<T> stds, bool scaled, T factor,
+        bool skipsConstant = false)
     {
         var engine = Engine;
         var numOps = MathHelper.GetNumericOperations<T>();
@@ -526,11 +441,21 @@ internal static class AnomalyTensorOps
             deviation = engine.TensorMultiplyScalar(deviation, factor);
         }
 
-        // Zero-std columns are skipped: they are divided by 1 instead of 0 (no division by zero for types such
-        // as decimal) and then zeroed; NaN entries (NaN inputs) become 0.
+        // Zero-std columns are divided by 1 instead of 0 (no division by zero for types such as decimal) and then
+        // zeroed; NaN entries (NaN inputs) become 0.
         var nonZeroStd = engine.TensorNotEquals(stdTensor, numOps.Zero);
         var safeStd = engine.TensorAdd(stdTensor, engine.TensorEquals(stdTensor, numOps.Zero));
-        var ratio = MultiplyRow(DivideRow(engine.TensorAbs(deviation), safeStd), nonZeroStd);
+        var magnitude = engine.TensorAbs(deviation);
+        var ratio = MultiplyRow(DivideRow(magnitude, safeStd), nonZeroStd);
+        // A column that never varied in training has no scale: a row on the constant scores 0, and a row off it is
+        // infinitely many deviations away, reported as the largest finite value so that scores stay comparable.
+        if (!skipsConstant)
+        {
+            var offConstant = MultiplyRow(engine.TensorGreaterThan(magnitude, numOps.Zero),
+                engine.TensorEquals(stdTensor, numOps.Zero));
+            ratio = engine.TensorAdd(ratio, engine.TensorMultiplyScalar(offConstant, numOps.MaxValue));
+        }
+
         ratio = engine.TensorMaskedFill(ratio, engine.TensorIsNan(ratio), numOps.Zero);
         return engine.ReduceMax(ratio, new[] { 1 }, false).ToVector();
     }
@@ -567,6 +492,107 @@ internal static class AnomalyTensorOps
         var counts = engine.ReduceSum(engine.Reshape(mask, new[] { rows, period }), new[] { 0 }, false);
         var numOps = MathHelper.GetNumericOperations<T>();
         return engine.TensorDivide(sums, engine.TensorMax(counts, numOps.One));
+    }
+
+    /// <summary>
+    /// The values of a contiguous tensor as doubles, refusing NaN and infinity: a distance to such a row is not
+    /// defined, and scikit-learn and PyOD refuse them too.
+    /// </summary>
+    internal static double[] ToFiniteDoubles<T>(Tensor<T> values, string parameterName)
+    {
+        var result = ToDoubles(values);
+        foreach (double value in result)
+        {
+            if (double.IsNaN(value) || double.IsInfinity(value))
+            {
+                throw new ArgumentException(
+                    "The data contains NaN or infinity. Impute or remove those values first.", parameterName);
+            }
+        }
+
+        return result;
+    }
+
+    /// <summary>A copy of the values of a contiguous tensor as doubles, in row-major order.</summary>
+    internal static double[] ToDoubles<T>(Tensor<T> values) => values.Contiguous().Cast<double>().ToArray();
+
+    /// <summary>
+    /// A tensor of the numeric type from doubles. Values beyond its range, infinity included, become its largest or
+    /// smallest finite value, so that thresholds interpolated between scores stay finite.
+    /// </summary>
+    internal static Tensor<T> FromDoubles<T>(double[] values, params int[] shape)
+    {
+        var bounded = new T[values.Length];
+        for (int i = 0; i < bounded.Length; i++) bounded[i] = SaturatingFromDouble<T>(values[i]);
+        return Tensor<T>.FromVector(Vector<T>.Wrap(bounded), shape);
+    }
+
+    /// <summary>Return typed bounds directly. For example, decimal.MaxValue rounds up to 2^96 as a double.</summary>
+    internal static T SaturatingFromDouble<T>(double value)
+    {
+        var ops = MathHelper.GetNumericOperations<T>();
+        if (value >= ops.ToDouble(ops.MaxValue)) return ops.MaxValue;
+        if (value <= ops.ToDouble(ops.MinValue)) return ops.MinValue;
+        return ops.FromDouble(value);
+    }
+
+    /// <summary>
+    /// The k nearest reference rows of every query row under a metric. The Mahalanobis metric uses the sample
+    /// covariance of the reference rows.
+    /// </summary>
+    internal static Tensor<T> NearestNeighbors<T>(Matrix<T> query, Matrix<T> reference, int k, bool excludeSelf,
+        DistanceMetricType metric, out Tensor<int> indices)
+    {
+        var referenceRows = ToTensor(reference);
+        var queryRows = excludeSelf ? referenceRows : ToTensor(query);
+        if (metric == DistanceMetricType.Euclidean)
+        {
+            return NearestNeighbors(queryRows, referenceRows, k, excludeSelf, out indices);
+        }
+
+        var engine = Engine;
+        var numOps = MathHelper.GetNumericOperations<T>();
+        if (metric == DistanceMetricType.Mahalanobis)
+        {
+            // (x - y)' P (x - y) with P = L L' is the squared Euclidean distance between x'L and y'L
+            _ = ToFiniteDoubles(referenceRows, nameof(reference));
+            var centered = SubtractRow(referenceRows, engine.ReduceMean(referenceRows, new[] { 0 }, false));
+            var precision = InvertCovariance(
+                Covariance(centered, numOps.FromDouble(Math.Max(1, reference.Rows - 1))), "The Mahalanobis distance");
+            var (factor, _) = LinalgDispatch<T>.CholeskyEx(precision);
+            var whitened = engine.TensorMatMul(referenceRows, factor);
+            return NearestNeighbors(excludeSelf ? whitened : engine.TensorMatMul(queryRows, factor), whitened, k,
+                excludeSelf, out indices);
+        }
+
+        int m = queryRows.Shape[0];
+        var distances = NeighborSearch.Find(ToFiniteDoubles(queryRows, nameof(query)), m,
+            ToFiniteDoubles(referenceRows, nameof(reference)), reference.Rows, reference.Columns, k, excludeSelf,
+            out var rows, metric);
+        indices = new Tensor<int>(rows, new[] { m, k });
+        return FromDoubles<T>(distances, m, k);
+    }
+
+    /// <summary>One score per row from its k neighbour distances in ascending order ([m, k]).</summary>
+    internal static Vector<T> NeighborScores<T>(Tensor<T> ascending, KNNScoreMethod method)
+    {
+        var engine = Engine;
+        var numOps = MathHelper.GetNumericOperations<T>();
+        int k = ascending.Shape[1];
+        switch (method)
+        {
+            case KNNScoreMethod.Mean:
+                return engine.TensorDivideScalar(
+                    engine.ReduceSum(ascending, new[] { 1 }, false), numOps.FromDouble(k)).ToVector();
+            case KNNScoreMethod.Median:
+                var upper = engine.TensorSliceAxis(ascending, 1, k / 2);
+                if (k % 2 == 1) return upper.ToVector();
+                var half = numOps.FromDouble(0.5);
+                return engine.TensorAdd(engine.TensorMultiplyScalar(engine.TensorSliceAxis(ascending, 1, k / 2 - 1), half),
+                    engine.TensorMultiplyScalar(upper, half)).ToVector();
+            default:
+                return engine.TensorSliceAxis(ascending, 1, k - 1).ToVector();
+        }
     }
 
     /// <summary>The columns of a matrix as separate 1-D tensors.</summary>
@@ -753,10 +779,13 @@ internal static class AnomalyTensorOps
         var below = engine.TensorSubtract(BroadcastRow(low, rows), data);
         var above = SubtractRow(data, high);
         var outside = engine.TensorMax(engine.TensorMax(below, above), numOps.Zero);
-        // Zero-scale columns are skipped: they are divided by 1 instead of 0 (no division by zero for types
-        // such as decimal) and then zeroed; NaN entries (NaN inputs) become 0.
+        // A zero-scale column is divided by 1 instead of 0 (no division by zero for types such as decimal). It has no
+        // unit to measure a distance in, so a row outside its band gets the largest finite value and a row on it 0.
+        // NaN entries (NaN inputs) become 0.
         var safeScale = engine.TensorAdd(scale, engine.TensorEquals(scale, numOps.Zero));
         var score = MultiplyRow(DivideRow(outside, safeScale), engine.TensorNotEquals(scale, numOps.Zero));
+        var offScale = MultiplyRow(engine.TensorGreaterThan(outside, numOps.Zero), engine.TensorEquals(scale, numOps.Zero));
+        score = engine.TensorAdd(score, engine.TensorMultiplyScalar(offScale, numOps.MaxValue));
         score = engine.TensorMaskedFill(score, engine.TensorIsNan(score), numOps.Zero);
         return engine.ReduceMax(score, new[] { 1 }, false).ToVector();
     }
@@ -1016,6 +1045,21 @@ internal static class AnomalyTensorOps
             return Tensor<T>.CreateZeros(new[] { 0, k });
         }
 
+        if (IsDirectCpu<T>() && IsDirectTensor(query) && IsDirectTensor(reference)
+            && (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            var referenceValues = ToFiniteDoubles(reference, nameof(reference));
+            var queryValues = ReferenceEquals(query, reference) ? referenceValues : ToFiniteDoubles(query, nameof(query));
+            var nearest = NeighborSearch.Find(queryValues, m, referenceValues, n, d, k, excludeSelf, out var rows);
+            for (int i = 0; i < nearest.Length && !squared; i++)
+            {
+                nearest[i] = Math.Sqrt(nearest[i]);
+            }
+
+            indices = new Tensor<int>(rows, new[] { m, k });
+            return FromDoubles<T>(nearest, m, k);
+        }
+
         int rowsPerBlock = (int)Math.Max(1, Math.Min(m, PairBlockElements / Math.Max(1L, n)));
         var valueParts = new List<Tensor<T>>();
         var indexParts = new List<Tensor<int>>();
@@ -1146,12 +1190,22 @@ internal static class AnomalyTensorOps
         return Engine.TensorGather(v.AsTensor(), Vector<int>.Wrap(indices).AsTensor(), 0).ToVector();
     }
 
+    // The largest matrix left to the library's Jacobi solver, whose time grows much faster with the size
+    private const int JacobiMaxSize = 32;
+
     /// <summary>
     /// Symmetric eigendecomposition with the eigenvalues in descending order ([d]) and the matching
     /// eigenvectors as the rows of a [d, d] tensor.
     /// </summary>
     internal static (Tensor<T> Values, Tensor<T> Vectors) SymmetricEigenDescending<T>(Tensor<T> symmetric)
     {
+        int n = symmetric.Shape[0];
+        if (n > JacobiMaxSize)
+        {
+            var solver = new SymmetricEigenSolver(ToDoubles(symmetric), n);
+            return (FromDoubles<T>(solver.Values, n), WithLargestComponentPositive(FromDoubles<T>(solver.Vectors(n), n, n)));
+        }
+
         var engine = Engine;
         var (values, vectors) = AiDotNet.Helpers.LinalgDispatch<T>.Eigh(symmetric);
         var order = StableOrder(values, descending: true);
@@ -1379,55 +1433,6 @@ internal static class AnomalyTensorOps
             }
         }
         return bestJ;
-    }
-
-    /// <summary>
-    /// The per-feature tail terms of ECOD / COPOD as the PyOD reference implementation computes them, for
-    /// the rows of <paramref name="query"/> ([q, d]) against the empirical distribution of the reference
-    /// sample (the training columns, plus the query rows when <paramref name="includeQuery"/>, as PyOD's
-    /// decision_function concatenates X_train and X):
-    /// left = -log(#{v &lt;= x} / N), right = -log(#{v &gt;= x} / N) ([q, d]) and the skewness weights
-    /// skewLeft = -sign(s - 1), skewRight = sign(s + 1) ([d]) with s the sign of the sample skewness, so that
-    /// U_skew = skewLeft * left + skewRight * right.
-    /// </summary>
-    internal static (Tensor<T> Left, Tensor<T> Right, Tensor<T> SkewLeft, Tensor<T> SkewRight) EcdfTails<T>(
-        Vector<T>[] trainingColumns, Tensor<T> query, bool includeQuery)
-    {
-        var engine = Engine;
-        var numOps = MathHelper.GetNumericOperations<T>();
-        int q = query.Shape[0];
-        int d = trainingColumns.Length;
-        T eps = numOps.FromDouble(1e-10);
-
-        // Every training column holds the same training rows, so the reference sample size N is shared
-        int referenceLength = (d > 0 ? trainingColumns[0].Length : 0) + (includeQuery ? q : 0);
-        T count = numOps.FromDouble(referenceLength);
-        var lefts = new Tensor<T>[d];
-        var rights = new Tensor<T>[d];
-        var thirdMoments = new Tensor<T>[d];
-
-        for (int j = 0; j < d; j++)
-        {
-            var column = engine.TensorSliceAxis(query, 1, j);
-            var reference = includeQuery
-                ? engine.TensorSort(engine.TensorConcatenate(new[] { trainingColumns[j].AsTensor(), column }, 0), 0, false).Item1
-                : trainingColumns[j].AsTensor();
-            var atMost = engine.TensorDivideScalar(engine.TensorSearchSorted(reference, column, true).Cast<T>(), count);
-            var below = engine.TensorDivideScalar(engine.TensorSearchSorted(reference, column, false).Cast<T>(), count);
-            var atLeast = engine.ScalarMinusTensor(numOps.One, below);
-            lefts[j] = engine.Reshape(engine.TensorNegate(engine.TensorLog(engine.TensorMax(atMost, eps))), new[] { q, 1 });
-            rights[j] = engine.Reshape(engine.TensorNegate(engine.TensorLog(engine.TensorMax(atLeast, eps))), new[] { q, 1 });
-
-            // The skewness m3 / m2^1.5 has the sign of the third central moment m3
-            var deviations = engine.TensorSubtractScalar(reference, engine.TensorMean(reference));
-            thirdMoments[j] = engine.ReduceMean(engine.TensorMultiply(engine.TensorSquare(deviations), deviations), new[] { 0 }, true);
-        }
-
-        // -sign(s - 1) is 1 unless s = 1; sign(s + 1) is 1 unless s = -1
-        var m3 = engine.TensorConcatenate(thirdMoments, 0);
-        var skewLeft = engine.ScalarMinusTensor(numOps.One, engine.TensorGreaterThan(m3, numOps.Zero));
-        var skewRight = engine.ScalarMinusTensor(numOps.One, engine.TensorLessThan(m3, numOps.Zero));
-        return (engine.TensorConcatenate(lefts, 1), engine.TensorConcatenate(rights, 1), skewLeft, skewRight);
     }
 
     /// <summary>
