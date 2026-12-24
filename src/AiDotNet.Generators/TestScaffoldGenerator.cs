@@ -4923,8 +4923,8 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
          // a step away from the 1x1 collapse that made a 32px XDecoder fixture produce silently zero
          // gradients. 112 keeps it at 7x7, which is a real test.
          : className == "Phi3Vision" ? 28
-         : className is "ClaudeVision" or "DEVA" or "DepthAnythingV2" or "FLIP" or "GeminiVision"
-             or "GrokVision" or "LLaVAVideo" or "Gemma3" or "ImageBindNeuralNetwork"
+         : className is "DEVA" or "DepthAnythingV2" or "FLIP"
+             or "LLaVAVideo" or "Gemma3" or "ImageBindNeuralNetwork"
              or "InternVL" or "InternVL2" or "InternVL25" or "InternVL3"
              or "OneFormer" or "OpenCLIP" or "Pix2Struct"
              or "SEEM" or "ShowO" or "ShowO2" or "SigLIP2" or "MetaCLIP" ? 32
@@ -6035,7 +6035,9 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                     + "AiDotNet.Tokenization.ClipTokenizerFactory.CreateShapeCompatibleForTesting(), "
                     + $"options: new AiDotNet.Diffusion.Conditioning.{model.ClassName}Options "
                     + "{ HiddenSize = 16, NumLayers = 1, NumHeads = 2"
-                    + (groupedQuery ? ", NumKvHeads = 2" : string.Empty) + " })";
+                    + (groupedQuery ? ", NumKvHeads = 2" : string.Empty)
+                    // The published T5 trains with dropout 0.1; the invariants compare deterministic objectives.
+                    + (model.ClassName is "T5TextConditioner" or "DistilledT5TextConditioner" ? ", DropoutRate = 0.0" : string.Empty) + " })";
             }
             else if (model.ClassName == "FastText" && model.TypeParameterCount == 1)
             {
@@ -6204,15 +6206,13 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
             }
             else if (model.ClassName == "HuBERTSER" && model.TypeParameterCount == 1)
             {
-                // Preserve HuBERT's transformer encoder plus the SER classification
-                // head at reduced public width/depth for the generated timeout probe.
+                // The published network, narrower and with two layers. The 2,048 samples of the input give six frames.
                 constructorExpr = $"new {typeName}<double>(new AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<double>(" +
                     "inputType: AiDotNet.Enums.InputType.TwoDimensional, " +
                     "taskType: AiDotNet.Enums.NeuralNetworkTaskType.MultiClassClassification, " +
                     "inputHeight: 64, inputWidth: 32, inputDepth: 1, outputSize: 4), " +
-                    "new AiDotNet.Audio.Emotion.HuBERTSEROptions { NumMels = 32, " +
-                    "TransformerDim = 32, NumTransformerLayers = 1, NumAttentionHeads = 4, " +
-                    "FeedForwardDim = 64, ClassifierHiddenDim = 16 })";
+                    "new AiDotNet.Audio.Emotion.HuBERTSEROptions { TransformerDim = 32, NumTransformerLayers = 2, NumAttentionHeads = 4, FeedForwardDim = 64, FeatureEncoderDim = 16, ClassifierHiddenDim = 16, NumClasses = 4, DropoutRate = 0.0, LayerDropRate = 0.0, " +
+                    "MaskTimeProbability = 0.0, EmotionLabels = new[] { \"neutral\", \"happy\", \"sad\", \"angry\" } })";
             }
             else if (model.ClassName == "RoomImpulseResponse" && model.TypeParameterCount == 1)
             {
@@ -6496,32 +6496,6 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                     "UpsampleRates = new[] { 4, 4 }, UpsampleKernelSizes = new[] { 8, 8 }, UpsampleInitialChannels = 16, " +
                     "ResblockKernelSizes = new[] { 3 }, ResblockDilationSizes = new[] { new[] { 1, 3, 5 } }, " +
                     "BertChannels = 16, JaBertChannels = 16, BertLayers = 2, BertHeads = 2, BertIntermediate = 32, DiscriminatorWidthDivisor = 16 })";
-            }
-            else if ((model.ClassName is "ClaudeVision" or "GeminiVision" or "GrokVision")
-                     && model.TypeParameterCount == 1)
-            {
-                // The proprietary VLM references share CreateDefaultProprietaryAPILayers and the
-                // same 1024/8192-wide, 32+64-layer defaults. The all-model fresh-process census
-                // proved the former split policy was unsafe: Gemini happened to use a bounded
-                // fixture, while Claude and the hand-written Grok fixture caused their hosted
-                // runners to shut down during a single cold forward. Exercise the complete shared
-                // projection -> vision transformer -> decoder topology at one block per side.
-                // Production defaults remain full scale; generated correctness and performance
-                // coverage now use one family policy instead of three drifting per-provider rules.
-                string proprietaryOptionsType = model.ClassName switch
-                {
-                    "ClaudeVision" => "AiDotNet.VisionLanguage.Proprietary.ClaudeVisionOptions",
-                    "GrokVision" => "AiDotNet.VisionLanguage.Proprietary.GrokVisionOptions",
-                    _ => "AiDotNet.VisionLanguage.Proprietary.GeminiVisionOptions",
-                };
-                constructorExpr = $"new {typeName}<double>(new AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<double>(" +
-                    "inputType: AiDotNet.Enums.InputType.ThreeDimensional, " +
-                    "taskType: AiDotNet.Enums.NeuralNetworkTaskType.Regression, " +
-                    "inputHeight: 32, inputWidth: 32, inputDepth: 3, outputSize: 4), " +
-                    $"new {proprietaryOptionsType} {{ ImageSize = 32, " +
-                    "VisionDim = 32, DecoderDim = 32, NumVisionLayers = 1, NumDecoderLayers = 1, " +
-                    "NumHeads = 4, VocabSize = 64, MaxSequenceLength = 16, MaxGenerationLength = 8, " +
-                    "MaxContextLength = 16, DropoutRate = 0.0 })";
             }
             else if ((model.ClassName is "KOSMOS1" or "KOSMOS2")
                      && model.TypeParameterCount == 1)
@@ -8590,15 +8564,14 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
             }
             else if (model.ClassName == "Emotion2Vec" && model.TypeParameterCount == 1)
             {
-                // Keep the native emotion2vec topology while bounding the
-                // generated audio fixture to a four-wide utterance embedding.
+                // The published network, narrower and with two layers. The 2,048 samples of the input give six frames.
                 constructorExpr = $"new {typeName}<double>(new AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<double>(" +
                     "inputType: AiDotNet.Enums.InputType.TwoDimensional, " +
                     "taskType: AiDotNet.Enums.NeuralNetworkTaskType.MultiClassClassification, " +
-                    "inputHeight: 4, inputWidth: 16, inputDepth: 1, outputSize: 4), " +
-                    "new AiDotNet.Audio.Emotion.Emotion2VecOptions { NumMels = 4, TransformerDim = 4, " +
-                    "NumTransformerLayers = 1, NumAttentionHeads = 1, FeedForwardDim = 8, NumClasses = 4, " +
-                    "SampleRate = 16000, FftSize = 16, HopLength = 8, DropoutRate = 0.0 })";
+                    "inputHeight: 64, inputWidth: 32, inputDepth: 1, outputSize: 4), " +
+                    "new AiDotNet.Audio.Emotion.Emotion2VecOptions { TransformerDim = 32, NumTransformerLayers = 2, NumAttentionHeads = 4, " +
+                    "FeedForwardDim = 64, NumUtteranceTokens = 2, NumClasses = 4, ConvChannels = new[] { 16, 16, 16, 16, 16, 16, 16 }, " +
+                    "EmotionLabels = new[] { \"angry\", \"happy\", \"neutral\", \"sad\" }, DropoutRate = 0.0, LayerDropRate = 0.0 })";
             }
             else if (model.ClassName == "MusicGenModel" && model.TypeParameterCount == 1)
             {
@@ -8606,12 +8579,12 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                 // the 32 kHz codec, at CI-smoke widths. Its input is T5 token ids (the text encoder's embedding comes
                 // first), and Predict generates DurationSeconds = 0.1 s (five frames) seeded by Seed. The paper's 4000-step
                 // linear warm-up holds the rate under 2.5 % of its value through any probe here (the memorization probe moved
-                // 3.3695 -> 3.3689 in 100 steps), so the fixture warms up for one step through the public option.
+                // 3.3695 -> 3.3689 in 100 steps), so the fixture turns the warm-up off through the public option.
                 constructorExpr = $"new {typeName}<double>(new AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<double>(" +
                     "inputType: AiDotNet.Enums.InputType.OneDimensional, " +
                     "taskType: AiDotNet.Enums.NeuralNetworkTaskType.Generative, inputSize: 8, outputSize: 3200), " +
                     "new AiDotNet.Audio.MusicGen.MusicGenOptions { ModelSize = AiDotNet.Audio.MusicGen.MusicGenModelSize.Small, " +
-                    "WarmupSteps = 1, ModelDim = 16, NumHeads = 2, NumLayers = 2, TextVocabularySize = 64, TextModelDim = 8, TextLayers = 2, " +
+                    "WarmupSteps = 0, ModelDim = 16, NumHeads = 2, NumLayers = 2, TextVocabularySize = 64, TextModelDim = 8, TextLayers = 2, " +
                     "TextHeads = 2, TextKeyValueDim = 4, TextFeedForwardDim = 16, DurationSeconds = 0.1, Seed = 42, " +
                     "Codec = new AiDotNet.Audio.Generation.EnCodecOptions { SampleRate = 32000, Filters = 4, Ratios = new[] { 8, 5, 4, 4 }, " +
                     "Dimension = 8, ResidualKernelSizes = new[] { 3, 1 }, TrueSkip = true, Causal = false, ReflectPadding = false, " +
@@ -10799,20 +10772,13 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
             }
             else if (model.ClassName == "WavLMSER" && model.TypeParameterCount == 1)
             {
-                // The paper-scale WavLM Base encoder remains the production default (768 hidden,
-                // 12 layers, 12 heads, 3072 FFN). FP32 was applied first and measured insufficient:
-                // its exact generated class still took 98 seconds and failed four training/clone
-                // invariants. Exercise the same feature-projection -> Transformer -> emotion-head
-                // topology at CI-smoke scale through public options; only this generated fixture shrinks.
+                // The published network, narrower and with two layers. The 2,048 samples of the input give six frames.
                 constructorExpr = $"new {typeName}<double>(new AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<double>(" +
-                    "inputType: AiDotNet.Enums.InputType.ThreeDimensional, " +
+                    "inputType: AiDotNet.Enums.InputType.TwoDimensional, " +
                     "taskType: AiDotNet.Enums.NeuralNetworkTaskType.MultiClassClassification, " +
                     "inputHeight: 64, inputWidth: 32, inputDepth: 1, outputSize: 4), " +
-                    "new AiDotNet.Audio.Emotion.WavLMSEROptions { NumMels = 64, HiddenDim = 32, " +
-                    "NumLayers = 1, NumAttentionHeads = 2, FeedForwardDim = 64, FeatureEncoderDim = 16, " +
-                    "NumClasses = 4, EmotionLabels = new[] { \"neutral\", \"happy\", \"sad\", \"angry\" }, " +
-                    // WavLM Table IX: Base emotion recognition uses lr=1e-4 (batch size 32).
-                    "LearningRate = 0.0001, DropoutRate = 0.0 })";
+                    "new AiDotNet.Audio.Emotion.WavLMSEROptions { HiddenDim = 32, NumLayers = 2, NumAttentionHeads = 4, FeedForwardDim = 64, FeatureEncoderDim = 16, ClassifierHiddenDim = 16, NumClasses = 4, DropoutRate = 0.0, LayerDropRate = 0.0, " +
+                    "MaskTimeProbability = 0.0, EmotionLabels = new[] { \"neutral\", \"happy\", \"sad\", \"angry\" } })";
             }
             else if (model.ClassName == "PSRT" && model.TypeParameterCount == 1)
             {
@@ -11417,7 +11383,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                 // file). Training reads the harness's codec tokens, as the release trains on extracted codes (an untrained
                 // Firefly-GAN saturates every frame to one code, measured). Decoding keeps to speech, stops after eight frames
                 // and samples at temperature 0.1 (an untrained model's logits are nearly uniform, so at the release's 0.7 the
-                // same seeded draws pick the same codes for any text); the warm-up is one step and the rate 1e-3 so fifteen
+                // same seeded draws pick the same codes for any text); there is no warm-up and the rate is 1e-3 so fifteen
                 // steps descend.
                 bool v15 = model.ClassName == "FishSpeechV15";
                 constructorExpr = $"new {typeName}<double>(new AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<double>(" +
@@ -11431,7 +11397,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                     "CodecEncoderDims = new[] { 8, 8, 8, 16 }, CodecLevels = new[] { 15 }, " +
                     "CodecDownsampleFactors = new[] { 2, 2 }, CodecUpsampleRates = new[] { 2, 2, 2, 2 }, CodecUpsampleKernels = new[] { 4, 4, 4, 4 }, " +
                     "CodecResBlockKernels = new[] { 3, 7 }, CodecResBlockDilations = new[] { new[] { 1, 3, 5 }, new[] { 1, 3, 5 } }, " +
-                    "CodecChannels = 16, MaxNewTokens = 8, ConstrainToSemanticTokens = true, Temperature = 0.1, WarmupSteps = 1, LearningRate = 1e-3 })";
+                    "CodecChannels = 16, MaxNewTokens = 8, ConstrainToSemanticTokens = true, Temperature = 0.1, WarmupSteps = 0, LearningRate = 1e-3 })";
             }
             else if (model.ClassName == "UniAudio" && model.TypeParameterCount == 1
                      && typeName.StartsWith(
@@ -11493,8 +11459,8 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                 // 30-block Vocos; keep every one at width 4-16 with one or two layers: HuBERT's three-layer feature encoder hops 20
                 // samples at 16 kHz and the mel 30 at 24 kHz (both 800 frames a second), 16 content-style and 4 content tokens.
                 // Decoding is restricted to content-style tokens (the untrained model would emit others) and stops at 900
-                // positions (the harness's one-second voice is 799 tokens of prompt); the flow takes two steps. The schedule's warm-up is one step and the rates 1e-3 so fifteen steps
-                // of the objective descend.
+                // positions (the harness's one-second voice is 799 tokens of prompt); the flow takes two steps. There is no warm-up and
+                // the rates are 1e-3 so fifteen steps of the objective descend.
                 constructorExpr = $"new {typeName}<double>(new AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<double>(" +
                     "inputType: AiDotNet.Enums.InputType.OneDimensional, " +
                     "taskType: AiDotNet.Enums.NeuralNetworkTaskType.Regression, " +
@@ -11507,7 +11473,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                     "ContentCodes = 4, ContentCodecChannels = 16, TextArHidden = 16, TextArIntermediate = 32, TextArLayers = 1, TextArHeads = 2, " +
                     "VoiceArHidden = 16, VoiceArIntermediate = 32, VoiceArLayers = 1, VoiceArHeads = 2, FlowLayers = 1, FlowHeads = 2, FlowSteps = 2, " +
                     "VocoderDim = 16, VocoderIntermediate = 32, VocoderLayers = 1, MinNewTokens = 2, MaxLength = 900, " +
-                    "ConstrainToContentStyleTokens = true, WarmupSteps = 1, LearningRate = 1e-3, FlowLearningRate = 1e-3 })";
+                    "ConstrainToContentStyleTokens = true, WarmupSteps = 0, LearningRate = 1e-3, FlowLearningRate = 1e-3 })";
             }
             else if (model.ClassName == "IndexTTS" && model.TypeParameterCount == 1)
             {
@@ -13253,7 +13219,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                     $"new {kimiOptionsType} {{ ImageSize = 32, " +
                     "VisionDim = 32, DecoderDim = 32, ProjectionDim = 32, NumVisionLayers = 1, " +
                     "NumDecoderLayers = 1, NumHeads = 2, MaxVisualTokens = 4, VocabSize = 64, " +
-                    "MaxSequenceLength = 8, MaxGenerationLength = 8, MaxReasoningTokens = 8, " +
+                    "MaxSequenceLength = 8, MaxGenerationLength = 8, " +
                     $"{kimiLongContextFlag}, DropoutRate = 0.0 }})";
             }
             else if (model.ClassName == "Llama32Vision"
@@ -14989,11 +14955,8 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
         // default per-test gate (a single forward at their paper-scale width exceeds
         // the 120 s [Fact(Timeout)] envelope). Tag them HeavyTimeout so the default
         // sharded run (which filters Category!=HeavyTimeout) skips them and they run
-        // in the nightly lane. Two disjoint sources feed this: the canonical
-        // HeavyTimeoutTestClassNames set (foundation A-M / diffusion / TTS models) and
-        // the proprietary-VLM helper (ClaudeVision/GeminiVision/GrokVision, a1f1da95a),
-        // which ADDITIONALLY serializes those onto dedicated cores via the
-        // FoundationScaleSerial collection. Emit the trait once regardless of source.
+        // in the nightly lane. The HeavyTimeoutTestClassNames set (foundation A-M /
+        // diffusion / TTS models) feeds this.
         bool heavyTimeout = HeavyTimeoutTestClassNames.Contains(model.ClassName);
         // ELECTRA's bounded fixture passes repeatably in isolation, but its loss trajectory is
         // corrupted when another ModelFamily test invalidates process-wide training state while
@@ -18097,6 +18060,18 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
             }
             else
             {
+                if (model.ClassName == "Emotion2Vec")
+                {
+                    // Waveform normalization removes the difference between two constant levels. Vary the tone instead.
+                    string emotionScalar = useFloat ? "float" : "double";
+                    sb.AppendLine($"    protected override AiDotNet.Tensors.LinearAlgebra.Tensor<{emotionScalar}> CreateDistinctProbe(int[] shape, double level)");
+                    sb.AppendLine("    {");
+                    sb.AppendLine($"        var audio = new AiDotNet.Tensors.LinearAlgebra.Tensor<{emotionScalar}>(shape);");
+                    sb.AppendLine("        for (int i = 0; i < audio.Length; i++)");
+                    sb.AppendLine($"            audio[i] = ({emotionScalar})System.Math.Sin((0.07 + (level * 0.31)) * i);");
+                    sb.AppendLine("        return audio;");
+                    sb.AppendLine("    }");
+                }
                 // The generic audio fixture is [1, 64, 32], but a model whose constructor was
                 // pinned per-model carries its own bounded geometry - MedicalASR at 64x16 with
                 // NumMels = 16, Emotion2Vec at 4x16, MT3 at 32x32. Emitting
