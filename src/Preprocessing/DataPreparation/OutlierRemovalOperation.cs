@@ -63,6 +63,7 @@ public class OutlierRemovalOperation<T> : IRowOperation<T>
 
     private readonly IAnomalyDetector<T> _detector;
     private readonly OutlierHandlingMode _mode;
+    private bool _fitOnCurrentRows;
 
     // Fitted statistics for replacement modes
     private Vector<T>? _columnMedians;
@@ -105,6 +106,14 @@ public class OutlierRemovalOperation<T> : IRowOperation<T>
         _mode = mode;
     }
 
+    // A detector supplied by a caller can be pre-fitted. In a validation fold, however,
+    // the only permissible fit is on that fold's own rows, after preceding operations.
+    internal OutlierRemovalOperation<T> CopyForFold()
+        => new((IAnomalyDetector<T>)AiDotNet.Models.CloneEngine.CopyConfiguration(_detector), _mode)
+        {
+            _fitOnCurrentRows = true
+        };
+
     /// <inheritdoc/>
     public (Matrix<T> X, Vector<T> y) FitResample(Matrix<T> X, Vector<T> y)
     {
@@ -118,8 +127,7 @@ public class OutlierRemovalOperation<T> : IRowOperation<T>
                 nameof(y));
         }
 
-        // Fit the detector if not already fitted
-        if (!_detector.IsFitted)
+        if (_fitOnCurrentRows || !_detector.IsFitted)
         {
             _detector.Fit(X);
         }
@@ -174,8 +182,7 @@ public class OutlierRemovalOperation<T> : IRowOperation<T>
             FlattenSampleToRow(X, i, matrixX, i, ref flatIdx);
         }
 
-        // Fit the detector if not already fitted
-        if (!_detector.IsFitted)
+        if (_fitOnCurrentRows || !_detector.IsFitted)
         {
             _detector.Fit(matrixX);
         }
