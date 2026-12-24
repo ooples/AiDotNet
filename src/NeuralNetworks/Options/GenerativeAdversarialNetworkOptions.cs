@@ -23,7 +23,8 @@ public class GenerativeAdversarialNetworkOptions : NeuralNetworkOptions
     }
 
     /// <summary>
-    /// Gets or sets the global norm above which either network's gradients are scaled down; 0 leaves them alone. Default: 0.
+    /// Gets or sets the global norm above which either network's gradients are scaled down.
+    /// A finite value of zero or less disables clipping. The default is zero.
     /// </summary>
     /// <remarks>
     /// The published GANs train without clipping.
@@ -47,8 +48,8 @@ public class GenerativeAdversarialNetworkOptions : NeuralNetworkOptions
     /// <exception cref="ArgumentException">Thrown when a setting is out of its range.</exception>
     public void Validate()
     {
-        if (MaxGradNorm < 0.0 || double.IsNaN(MaxGradNorm) || double.IsInfinity(MaxGradNorm))
-            throw new ArgumentException($"MaxGradNorm must be 0 or more; got {MaxGradNorm}.", nameof(MaxGradNorm));
+        if (double.IsNaN(MaxGradNorm) || double.IsInfinity(MaxGradNorm))
+            throw new ArgumentException($"MaxGradNorm must be finite. Received {MaxGradNorm}.", nameof(MaxGradNorm));
         if (DiscriminatorSteps < 1)
             throw new ArgumentException($"DiscriminatorSteps must be 1 or more; got {DiscriminatorSteps}.", nameof(DiscriminatorSteps));
     }
