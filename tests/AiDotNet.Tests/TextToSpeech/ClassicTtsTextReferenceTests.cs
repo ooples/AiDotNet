@@ -133,22 +133,27 @@ public sealed class ClassicTtsTextReferenceTests
     public void ATextWithoutAnyKnownSymbol_IsRejected_NotReadAsBlanks(string model)
         => Assert.Throws<ArgumentException>(() => Read(model, "\u4F60\u597D"));
 
+    private static PortaSpeech<double> CreatePortaSpeech(string[]? symbols, int vocabSize) => new(Architecture(), new PortaSpeechOptions
+    {
+        TextSymbols = symbols, VocabSize = vocabSize, HiddenDim = 8, EncoderDim = 8, NumHeads = 2, NumEncoderLayers = 1, NumWordEncoderLayers = 1,
+        FilterChannels = 8, DurationPredictorDropout = 0, GeneratorChannels = 8, ProsodyDim = 2, GeneratorEncoderLayers = 1, GeneratorDecoderLayers = 1,
+        PriorFlowSteps = 2, PriorFlowLayers = 1, PriorFlowChannels = 4, PostNetChannels = 8, PostNetLayers = 1, NumFlowLayers = 2,
+        PostNetShareGroupSize = 1, MelChannels = 8,
+    });
+
+    // The table the error message names: words end at the space only, as they did up to release 0.237.
+    private static string[] CharacterCodes() => Enumerable.Range(0, 256).Select(id => id == 32 ? " " : "c" + id).ToArray();
+
     [Fact]
     public void PortaSpeech_FindsWordsWithTheTableOfItsOptions()
     {
-        PortaSpeech<double> Create(string[]? symbols, int vocabSize) => new(Architecture(), new PortaSpeechOptions
-        {
-            TextSymbols = symbols, VocabSize = vocabSize, HiddenDim = 8, EncoderDim = 8, NumHeads = 2, NumEncoderLayers = 1, NumWordEncoderLayers = 1,
-            FilterChannels = 8, GeneratorChannels = 8, ProsodyDim = 2, GeneratorEncoderLayers = 1, GeneratorDecoderLayers = 1, PriorFlowSteps = 2,
-            PriorFlowLayers = 1, PriorFlowChannels = 4, PostNetChannels = 8, PostNetLayers = 1, NumFlowLayers = 2, PostNetShareGroupSize = 1, MelChannels = 8,
-        });
         var tokens = new Tensor<double>(new[] { 4 });
         tokens[0] = 2; tokens[1] = 3; tokens[2] = 1; tokens[3] = 2;
 
-        using var own = Create(new[] { "<pad>", " ", "a", "b" }, 4);
+        using var own = CreatePortaSpeech(new[] { "<pad>", " ", "a", "b" }, 4);
         Assert.Equal(new[] { 2, 1, 1 }, own.ResolveWords(tokens, null));
 
-        using var unknown = Create(null, 40);
+        using var unknown = CreatePortaSpeech(null, 40);
         var error = Assert.Throws<InvalidOperationException>(() => unknown.ResolveWords(tokens, null));
         Assert.Contains("TextSymbols", error.Message);
         Assert.Contains("40", error.Message);
@@ -156,8 +161,8 @@ public sealed class ClassicTtsTextReferenceTests
 
         // A model of character codes: the table the error names can be set on a loaded model.
         string path = Path.Combine(Path.GetTempPath(), $"aidn-{Guid.NewGuid():N}.bin");
-        using var saved = Create(null, 256);
-        using var loaded = Create(null, 256);
+        using var saved = CreatePortaSpeech(null, 256);
+        using var loaded = CreatePortaSpeech(null, 256);
         try
         {
             saved.SaveModel(path);
@@ -166,8 +171,33 @@ public sealed class ClassicTtsTextReferenceTests
         finally { File.Delete(path); }
         var codes = new Tensor<double>("ab c.d".Select(c => (double)c).ToArray(), new[] { 6 });
         Assert.Throws<InvalidOperationException>(() => loaded.Predict(codes));
-        Assert.IsType<PortaSpeechOptions>(loaded.GetOptions()).TextSymbols = Enumerable.Range(0, 256).Select(id => id == 32 ? " " : "c" + id).ToArray();
+        Assert.IsType<PortaSpeechOptions>(loaded.GetOptions()).TextSymbols = CharacterCodes();
         Assert.Equal(new[] { 2, 1, 3 }, loaded.ResolveWords(codes, null));
+        Assert.Equal(8, loaded.Predict(codes).Shape[1]);
+    }
+
+    [Fact]
+    public void PortaSpeech_SavedThroughTheBuilder_GetsItsTableFromTheFactorysModel()
+    {
+        using var trained = CreatePortaSpeech(null, 256);
+        var result = ((AiModelBuilder<double, Tensor<double>, Tensor<double>>)new AiModelBuilder<double, Tensor<double>, Tensor<double>>()
+            .ConfigureModel(trained)).BuildForInference();
+        using var created = CreatePortaSpeech(null, 256);
+        string path = Path.Combine(Path.GetTempPath(), $"aidn-{Guid.NewGuid():N}.bin");
+        AiDotNet.Models.Results.AiModelResult<double, Tensor<double>, Tensor<double>> loaded;
+        try
+        {
+            result.SaveModel(path);
+            loaded = AiDotNet.Models.Results.AiModelResult<double, Tensor<double>, Tensor<double>>.LoadModel(path, _ => created);
+        }
+        finally { File.Delete(path); }
+
+        var codes = new Tensor<double>("ab c.d".Select(c => (double)c).ToArray(), new[] { 6 });
+        var error = Assert.ThrowsAny<Exception>(() => loaded.Predict(codes));
+        Assert.Contains("TextSymbols", error.ToString());
+
+        Assert.IsType<PortaSpeechOptions>(created.GetOptions()).TextSymbols = CharacterCodes();
+        Assert.Equal(new[] { 2, 1, 3 }, created.ResolveWords(codes, null));
         Assert.Equal(8, loaded.Predict(codes).Shape[1]);
     }
 
