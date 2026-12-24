@@ -140,10 +140,13 @@ public class DeepAROptions<T> : TimeSeriesRegressionOptions<T>
     /// </summary>
     /// <remarks>
     /// The input is then <c>[batch, LookbackWindow + ForecastHorizon, series + CovariateSize]</c>, the covariates after the
-    /// series. The series columns of the forecast steps are never read; leave them zero. The paper standardizes every covariate.
+    /// series: the last ForecastHorizon rows are the steps to forecast, so an input needs more rows than that. Their series
+    /// columns are never read; leave them zero. The paper standardizes every covariate. A negative number is refused, and so
+    /// is any but 0 for an ONNX model, which reads its input as it is.
     /// <para><b>For Beginners:</b> Covariates are things you already know about the future that affect the series, such as
     /// holidays or planned promotions.</para>
     /// </remarks>
+    /// <value>0 by default: no covariates beside the age.</value>
     public int CovariateSize { get; set; } = 0;
 
     /// <summary>
@@ -177,8 +180,12 @@ public class DeepAROptions<T> : TimeSeriesRegressionOptions<T>
     /// </summary>
     /// <remarks>
     /// An input tensor holds one window, so the age is counted from its first step. To give the real age, put it in one more
-    /// column right after the series, over the history and the steps to forecast.
+    /// column over the history and the steps to forecast. The columns are then the series, the age, the covariates. An ONNX model
+    /// reads its input as it is, so this does nothing there.
+    /// <para><b>For Beginners:</b> The age tells the network how long a series has been running, so it can learn that new
+    /// products behave differently from old ones.</para>
     /// </remarks>
+    /// <value>True by default, as in the paper.</value>
     public bool UseAgeFeature { get; set; } = true;
 
     /// <summary>The likelihood named by <see cref="LikelihoodType"/>.</summary>
