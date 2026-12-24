@@ -590,12 +590,20 @@ internal static class FinanceModelTestFactory
         var featureImportance = model.GetFeatureImportance();
         Assert.NotNull(featureImportance);
 
-        var activeFeatures = InterfaceGuard.FeatureAware(model).GetActiveFeatureIndices()?.ToList() ?? new List<int>();
-        InterfaceGuard.FeatureAware(model).SetActiveFeatureIndices(activeFeatures.Take(1));
-
-        if (activeFeatures.Count > 0)
+        // A volatility model reads one series of returns, so it has no input columns to select.
+        if (model is IFeatureAware featureAware)
         {
-            Assert.True(InterfaceGuard.FeatureAware(model).IsFeatureUsed(activeFeatures[0]));
+            var activeFeatures = featureAware.GetActiveFeatureIndices().ToList();
+            featureAware.SetActiveFeatureIndices(activeFeatures.Take(1));
+
+            if (activeFeatures.Count > 0)
+            {
+                Assert.True(featureAware.IsFeatureUsed(activeFeatures[0]));
+            }
+        }
+        else
+        {
+            Assert.IsAssignableFrom<AiDotNet.Finance.Volatility.ClassicalVolatilityModelBase<T>>(model);
         }
 
         // Parameterized cloning is exact and readiness-aware. Materialize every shape that the
@@ -1160,6 +1168,16 @@ internal static class FinanceModelTestFactory
 
     private static void NormalizeOptions(object options)
     {
+        if (options.GetType().GetProperty(nameof(ChronosFinanceOptions<double>.T5))?.GetValue(options)
+            is ChronosT5Settings settings)
+        {
+            NormalizeOptions(settings);
+            settings.KeyValueDim = settings.ModelDim / settings.NumHeads;
+            settings.TrainingSteps = 1;
+            settings.MinPast = 2;
+            settings.NumSamples = 2;
+        }
+
         SetInt(options, "LookbackWindow", 8);
         SetInt(options, "SequenceLength", 8);
         SetInt(options, "ContextLength", 8);

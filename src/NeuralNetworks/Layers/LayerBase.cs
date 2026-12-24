@@ -3099,6 +3099,13 @@ public abstract class LayerBase<T> : ILayer<T>, ITrainableLayer<T>, IParameterSo
     internal virtual string? CompiledTrainingGraphBreakReason => null;
 
     /// <summary>
+    /// Sub-layers whose tables are indexed by position (sequence position, 2-D coordinate) rather than by token. Optimizers
+    /// that treat token embeddings specially (Muon's <c>OrthogonalizeEmbeddingAndHead</c>) keep these on their elementwise
+    /// step whatever the layer types are named. Empty by default.
+    /// </summary>
+    internal virtual IEnumerable<ILayer<T>> PositionIndexedSubLayers => Array.Empty<ILayer<T>>();
+
+    /// <summary>
     /// Why this layer's inference forward cannot be traced once and replayed, or null when it can.
     /// </summary>
     /// <remarks>
@@ -5697,13 +5704,22 @@ public abstract class LayerBase<T> : ILayer<T>, ITrainableLayer<T>, IParameterSo
     /// </summary>
     /// <remarks>
     /// <para>
-    /// Returns true when both the layer supports GPU training AND a GPU engine is currently active.
+    /// Returns true when both the layer supports GPU training AND a GPU engine is currently active. It is false for
+    /// <c>double</c>, which the GPU kernels would compute in single precision.
     /// </para>
     /// <para><b>For Beginners:</b> Check this before attempting GPU-resident training.
     /// If false, training will fall back to CPU operations.
     /// </para>
     /// </remarks>
-    public virtual bool CanTrainOnGpu => SupportsGpuTraining && Engine is DirectGpuTensorEngine;
+    public virtual bool CanTrainOnGpu => SupportsGpuTraining && DeviceKernelEngine is not null;
+
+    /// <summary>
+    /// The GPU engine when this layer may call its device-only methods (<c>SgdMomentumUpdateGpu</c> and the like), or
+    /// null when it must use the ordinary engine operations. Those methods compute in single precision and have no CPU
+    /// version, so they refuse <c>double</c>; the ordinary operations compute it on the CPU.
+    /// </summary>
+    private protected DirectGpuTensorEngine? DeviceKernelEngine =>
+        GpuTensorHelper.NarrowsToSinglePrecision<T>() ? null : Engine as DirectGpuTensorEngine;
 
     /// <summary>
     /// Performs the forward pass of the layer on GPU: the same computation as <see cref="Forward(Tensor{T}[])"/>.

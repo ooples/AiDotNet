@@ -52,12 +52,10 @@ public abstract partial class EnsembleClassifierBase<T> : ProbabilisticClassifie
     /// Initializes a new instance of the EnsembleClassifierBase class.
     /// </summary>
     /// <param name="options">Configuration options for the ensemble classifier.</param>
-    /// <param name="regularization">Optional regularization strategy.</param>
     /// <param name="lossFunction">Optional loss function.</param>
     protected EnsembleClassifierBase(ClassifierOptions<T>? options = null,
-        IRegularization<T, Matrix<T>, Vector<T>>? regularization = null,
         ILossFunction<T>? lossFunction = null)
-        : base(options ?? new ClassifierOptions<T>(), regularization, lossFunction ?? new CrossEntropyWithLogitsLoss<T>())
+        : base(options ?? new ClassifierOptions<T>(), null, lossFunction ?? new CrossEntropyWithLogitsLoss<T>())
     {
     }
 

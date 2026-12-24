@@ -140,23 +140,30 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 "training data one way only.");
         }
 
-        if (_model is null)
+        Interfaces.ISampleObjectiveModel<T, TSample> RequireSampleModel()
         {
-            throw new InvalidOperationException(
-                $"Build(samples) needs a model. Call ConfigureModel with a model that trains on {typeof(TSample).Name} " +
-                "before building.");
+            if (_model is null)
+            {
+                throw new InvalidOperationException(
+                    $"Build(samples) needs a model. Call ConfigureModel with a model that trains on {typeof(TSample).Name} " +
+                    "before building.");
+            }
+
+            if (_model is not Interfaces.ISampleObjectiveModel<T, TSample> trainable)
+            {
+                throw new InvalidOperationException(
+                    $"The configured model, {_model.GetType().Name}, does not train on {typeof(TSample).Name}. " +
+                    "Build(samples) is for models whose paper trains them on typed samples (ISampleObjectiveModel); " +
+                    "train other models with Build(features, labels).");
+            }
+
+            return trainable;
         }
 
-        if (_model is not Interfaces.ISampleObjectiveModel<T, TSample> trainable)
-        {
-            throw new InvalidOperationException(
-                $"The configured model, {_model.GetType().Name}, does not train on {typeof(TSample).Name}. " +
-                "Build(samples) is for models whose paper trains them on typed samples (ISampleObjectiveModel); " +
-                "train other models with Build(features, labels).");
-        }
-
+        // A factory's model is only available once the shared build has entered its engine scope.
+        var configured = _modelFactory is null ? RequireSampleModel() : null;
         var options = _sampleObjectiveTrainingOptions ?? new SampleObjectiveTrainingOptions();
-        _sampleObjectiveBuild = token => Task.FromResult(TrainOnSampleObjective(trainable, samples, options, token));
+        _sampleObjectiveBuild = token => Task.FromResult(TrainOnSampleObjective(configured ?? RequireSampleModel(), samples, options, token));
         try
         {
             return await BuildAsync(cancellationToken).ConfigureAwait(false);
@@ -192,7 +199,6 @@ public partial class AiModelBuilder<T, TInput, TOutput>
 
         var profilerSession = CreateProfilerSession();
         using var profilerScope = profilerSession?.Scope(nameof(TrainOnSampleObjective));
-        ApplyGpuConfiguration();
         ApplyMemoryConfiguration();
 
         var numOps = MathHelper.GetNumericOperations<T>();

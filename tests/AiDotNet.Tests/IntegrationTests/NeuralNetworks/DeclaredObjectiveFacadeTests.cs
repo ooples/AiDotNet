@@ -39,7 +39,7 @@ public class DeclaredObjectiveFacadeTests
 
     private static readonly string[] Names =
     {
-        "CCDM", "TEST", "TFC", "TSDiff", "TimeDiff", "DeepAR", "DeepFactor", "DeepState", "MQCNN",
+        "CCDM", "TEST", "TFC", "TSDiff", "TimeDiff", "DeepAR", "DeepFactor", "DeepState", "MQCNN", "MOMENT",
         "FloRNN", "ShiftNet", "UDVD",
     };
 
@@ -99,6 +99,12 @@ public class DeclaredObjectiveFacadeTests
             LookbackWindow = 16, ForecastHorizon = 4, EncoderChannels = 8, DecoderChannels = 8, NumEncoderLayers = 1,
             NumDecoderLayers = 1, DropoutRate = 0.0, Seed = 42,
         }), new[] { 16, 1 }, new[] { 4 }),
+        // Only the imputation task declares an objective: it hides patches and scores the hidden values.
+        "MOMENT" => (new MOMENT<double>(Series(16, 16), new MOMENTOptions<double>
+        {
+            ContextLength = 16, ForecastHorizon = 4, PatchLength = 4, HiddenDimension = 8, NumLayers = 1, NumHeads = 2,
+            IntermediateSize = 16, MaskRatio = 0.5, Task = TimeSeriesFoundationModelTask.Imputation, DropoutRate = 0.0, Seed = 42,
+        }), new[] { 16, 1 }, new[] { 16, 1 }),
         "FloRNN" => (new FloRNN<double>(Clip(4, 16), new FloRNNOptions
         {
             Seed = 1, NumFeatures = 8, NumResBlocks = 1, ForwardCount = 1, FlowPyramidLevels = 3,
@@ -603,20 +609,40 @@ public class DeclaredObjectiveFacadeTests
         await Task.Yield();
         await OnCpu(() =>
         {
-            var (model, _) = Regression(declared: true, null);
+            var (model, start) = Regression(declared: true, null);
             var x = Varied(4, 4, 0.0);
             var y = Varied(4, 2, 0.4);
-            var optimizer = Assert.IsType<StochasticGradientDescentOptimizer<double, Tensor<double>, Tensor<double>>>(CreateOptimizer(model, "SGD"));
-            optimizer.Optimize(new AiDotNet.Models.Inputs.OptimizationInputData<double, Tensor<double>, Tensor<double>>
+            // Whole batches: the order of the rows then only changes the rounding.
+            var optimizer = new StochasticGradientDescentOptimizer<double, Tensor<double>, Tensor<double>>(model,
+                new StochasticGradientDescentOptimizerOptions<double, Tensor<double>, Tensor<double>>
+                {
+                    MaxIterations = 3, BatchSize = 4, UseEarlyStopping = false, Seed = 5,
+                });
+
+            // The momentum is held by the optimizer or by the compiled plan; the steps show it in both cases.
+            double[] TrainFromStart()
             {
-                XTrain = x, YTrain = y, XValidation = x, YValidation = y, XTest = x, YTest = y,
-            });
-            var field = typeof(GradientBasedOptimizerBase<double, Tensor<double>, Tensor<double>>)
-                .GetField("_loopVelocities", BindingFlags.Instance | BindingFlags.NonPublic);
-            var velocities = Assert.IsAssignableFrom<System.Collections.IDictionary>(field?.GetValue(optimizer));
-            Assert.NotEmpty(velocities);
+                model.SetParameters(start);
+                optimizer.Optimize(new AiDotNet.Models.Inputs.OptimizationInputData<double, Tensor<double>, Tensor<double>>
+                {
+                    XTrain = x, YTrain = y, XValidation = x, YValidation = y, XTest = x, YTest = y,
+                });
+                return model.GetParameters().ToArray();
+            }
+
+            static double Difference(double[] a, double[] b) => a.Zip(b, (p, q) => Math.Abs(p - q)).Max();
+
+            var first = TrainFromStart();
+            Assert.True(Difference(start.ToArray(), first) > 1e-6, "the model was not trained");
+            var continued = TrainFromStart();
+            Assert.True(Difference(first, continued) > 1e-6, "the momentum did not carry over without a reset");
+
             optimizer.Reset();
-            Assert.Empty(velocities);
+            var field = typeof(GradientBasedOptimizerBase<double, Tensor<double>, Tensor<double>>)
+                .GetField("_tapeLoopVelocity", BindingFlags.Instance | BindingFlags.NonPublic);
+            Assert.Empty(Assert.IsAssignableFrom<System.Collections.IDictionary>(field?.GetValue(optimizer)));
+            double left = Difference(first, TrainFromStart());
+            Assert.True(left <= 1e-9, $"after a reset a weight differs by {left:E2}");
             return Task.CompletedTask;
         });
     }

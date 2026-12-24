@@ -59,6 +59,7 @@ public partial class AiModelResult<T, TInput, TOutput>
 
     private ModelEvaluationData<T, TInput, TOutput> BuildCachedEvaluationInternal()
     {
+        using var modelEngineScope = EnterModelEngine();
         var evaluation = new ModelEvaluationData<T, TInput, TOutput>();
 
         var optimizationResult = OptimizationResult;
@@ -96,6 +97,7 @@ public partial class AiModelResult<T, TInput, TOutput>
             PredictionStats = datasetResult.PredictionStats ?? PredictionStats<T>.Empty(),
             ActualBasicStats = datasetResult.ActualBasicStats ?? BasicStats<T>.Empty(),
             PredictedBasicStats = datasetResult.PredictedBasicStats ?? BasicStats<T>.Empty(),
+            SurvivalStats = datasetResult.SurvivalStats,
             IsDataProvided = hasData
         };
         stats.SetRows(features, actual, predicted);
@@ -177,6 +179,7 @@ public partial class AiModelResult<T, TInput, TOutput>
         OptimizationInputData<T, TInput, TOutput> inputData,
         PredictionType? predictionTypeOverride = null)
     {
+        using var modelEngineScope = EnterModelEngine();
         var inferredPredictionType = predictionTypeOverride
             ?? PredictionTypeInference.InferFromTargets<T, TOutput>(inputData.YTrain);
 
@@ -244,6 +247,7 @@ public partial class AiModelResult<T, TInput, TOutput>
         TOutput y,
         PredictionType? predictionType = null)
     {
+        using var modelEngineScope = EnterModelEngine();
         var inferredPredictionType = predictionType
             ?? PredictionTypeInference.InferFromTargets<T, TOutput>(y);
 
@@ -264,6 +268,12 @@ public partial class AiModelResult<T, TInput, TOutput>
         }
 
         var predictions = Model.Predict(X);
+        if (SurvivalStats.TryScore(Model, X, y, predictions) is { } survivalSet)
+        {
+            TryPopulateUncertaintyStatsInternal(survivalSet, X);
+            return survivalSet;
+        }
+
         var inputSize = InputHelper<T, TInput>.GetInputSize(X);
 
         if (!TryGetAlignedVectorsInternal(y, predictions, predictionType, out var actual, out var predicted))

@@ -1,5 +1,6 @@
 ﻿using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
+using AiDotNet.Tensors.Engines.Autodiff;
 using AiDotNet.Tensors.Engines.Gpu;
 using AiDotNet.Helpers;
 
@@ -107,6 +108,22 @@ public abstract class LossFunctionBase<T> : ILossFunction<T>
     }
 
     /// <summary>
+    /// The value of a scalar tape loss and its gradient for each of <paramref name="inputs"/>, for losses that take
+    /// more than one embedding.
+    /// </summary>
+    private protected static (T Loss, Tensor<T>[] Gradients) DifferentiateTapeLoss(Func<Tensor<T>> loss, params Tensor<T>[] inputs)
+    {
+        // A self-contained tape, as in LossFunctionExtensions.ComputeLossAndGradient.
+        using var noArena = AiDotNet.Tensors.Helpers.TensorArena.Suspend();
+        using var tape = new GradientTape<T>(new GradientTapeOptions { SuppressArenaScope = true });
+        var value = loss();
+        var gradients = tape.ComputeGradients(value, inputs);
+        return (value[0], inputs.Select(input => gradients.TryGetValue(input, out var gradient) && gradient is not null
+            ? gradient
+            : throw new InvalidOperationException("The loss does not depend on one of its embeddings.")).ToArray());
+    }
+
+    /// <summary>
     /// Calculates both loss and gradient on GPU in a single pass.
     /// Default implementation differentiates <see cref="ComputeTapeLoss"/> on the CPU and uploads
     /// the result; override to compute both in a single GPU kernel invocation.
@@ -131,6 +148,21 @@ public abstract class LossFunctionBase<T> : ILossFunction<T>
     {
         if (predicted is null) throw new ArgumentNullException(nameof(predicted));
         if (actual is null) throw new ArgumentNullException(nameof(actual));
+
+        // Each output has one target. Broadcasting [N, 1] against [N] would instead pair
+        // every output with every example. Leave class-index and structured losses alone.
+        if ((this is HingeLoss<T> or HuberLoss<T> or LogCoshLoss<T> or MeanAbsoluteErrorLoss<T>
+            or PoissonLoss<T> or SquaredHingeLoss<T> or MeanSquaredErrorLoss<T>)
+            && predicted._shape.Length == actual._shape.Length + 1
+            && predicted._shape[predicted._shape.Length - 1] == 1
+            && predicted.Length == actual.Length)
+        {
+            actual = Engine.Reshape(actual, predicted._shape);
+        }
+
+        // The upload below would reduce a double gradient to single precision, so it stays where it was computed.
+        if (GpuTensorHelper.NarrowsToSinglePrecision<T>())
+            return LossFunctionExtensions.ComputeLossAndGradient<T>(this, predicted, actual);
 
         var engine = AiDotNetEngine.Current as DirectGpuTensorEngine;
         var backend = engine?.GetBackend() ?? throw new InvalidOperationException("GPU backend not available");
