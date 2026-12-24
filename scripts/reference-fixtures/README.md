@@ -168,6 +168,9 @@ reference or exemption, and when a stored case is checked by no test.
 `kernels.py` writes `tests/AiDotNet.Tests/IntegrationTests/Kernels/ReferenceData/kernels.json` for `KernelReferenceTests`, with
 GPyTorch, scikit-learn and SciPy at the versions in its `PINNED`.
 
+`wavelets.py` writes `tests/AiDotNet.Tests/IntegrationTests/WaveletFunctions/ReferenceData/wavelets.json` for
+`WaveletReferenceValueTests`, with PyWavelets 1.10.0.
+
 ## Scalers saved by a published release
 
 `released_scalers/` writes

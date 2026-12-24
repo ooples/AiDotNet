@@ -236,7 +236,7 @@ def main():
         "Sigmoid defaults": pairwise.sigmoid_kernel,
         **{f"PiecewisePolynomial {q}": torch_kernel(gk.PiecewisePolynomialKernel(q=q), lengthscale=4.0) for q in (0, 1, 3)},
         "PiecewisePolynomial 2": wendland(2, 4.0),
-        "Wavelet": of_pairs(lambda p, q: float(np.prod((2 - ((p - q) / 1.3) ** 2) * np.exp(-((p - q) / 1.3) ** 2 / 2)))),
+        "Wavelet": of_pairs(lambda p, q: float(np.prod(2 / (math.sqrt(3) * math.pi ** 0.25) * (1 - ((p - q) / 1.3) ** 2) * np.exp(-((p - q) / 1.3) ** 2 / 2)))),
         "ArcCosine 0": arc_cosine(0),
         "ArcCosine 1": arc_cosine(1),
         "ArcCosine 2": arc_cosine(2),

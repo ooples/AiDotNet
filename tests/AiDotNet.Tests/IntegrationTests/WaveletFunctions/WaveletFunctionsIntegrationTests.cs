@@ -992,33 +992,32 @@ public class WaveletFunctionsIntegrationTests
     #region Mathematical Correctness Tests - Mexican Hat Wavelet
 
     [Fact(Timeout = 120000)]
-    public async Task MexicanHatWavelet_Calculate_AtZero_ReturnsTwoWithDefaultSigma()
+    public async Task MexicanHatWavelet_Calculate_AtZero_ReturnsItsFactor()
     {
-        // Arrange - Mexican Hat: (2 - x²/σ²) * exp(-x²/2σ²)
-        // At x=0 with σ=1: (2 - 0) * exp(0) = 2
+        // Arrange - Mexican Hat: 2 / (√(3σ) π^¼) * (1 - x²/σ²) * exp(-x²/2σ²)
         var wavelet = new MexicanHatWavelet<double>(sigma: 1.0);
 
         // Act
         var result = wavelet.Calculate(0.0);
 
         // Assert
-        Assert.Equal(2.0, result, Tolerance);
+        Assert.Equal(2.0 / (Math.Sqrt(3.0) * Math.Pow(Math.PI, 0.25)), result, Tolerance);
     }
 
     [Fact(Timeout = 120000)]
     public async Task MexicanHatWavelet_Calculate_ZeroCrossings()
     {
-        // Arrange - Zero crossings occur where 2 - x²/σ² = 0, i.e., x = ±√2σ
+        // Arrange - Zero crossings occur where 1 - x²/σ² = 0, i.e., x = ±σ
         var wavelet = new MexicanHatWavelet<double>(sigma: 1.0);
-        double zeroCrossing = Math.Sqrt(2);
+        double zeroCrossing = 1.0;
 
         // Act
         var result1 = wavelet.Calculate(zeroCrossing);
         var result2 = wavelet.Calculate(-zeroCrossing);
 
-        // Assert - Should be approximately zero at x = ±√2
-        Assert.True(Math.Abs(result1) < 0.01, $"Expected ~0 at x=√2, got {result1}");
-        Assert.True(Math.Abs(result2) < 0.01, $"Expected ~0 at x=-√2, got {result2}");
+        // Assert - Should be approximately zero at x = ±1
+        Assert.True(Math.Abs(result1) < 1e-12, $"Expected ~0 at x=1, got {result1}");
+        Assert.True(Math.Abs(result2) < 1e-12, $"Expected ~0 at x=-1, got {result2}");
     }
 
     [Fact(Timeout = 120000)]
@@ -1059,13 +1058,12 @@ public class WaveletFunctionsIntegrationTests
         var wavelet1 = new MexicanHatWavelet<double>(sigma: 1.0);
         var wavelet2 = new MexicanHatWavelet<double>(sigma: 2.0);
 
-        // Act - Both should have peak value 2 at x=0
+        // Act
         var peak1 = wavelet1.Calculate(0.0);
         var peak2 = wavelet2.Calculate(0.0);
 
-        // Assert - Peak value is always 2 regardless of sigma
-        Assert.Equal(2.0, peak1, Tolerance);
-        Assert.Equal(2.0, peak2, Tolerance);
+        // Assert - A wavelet twice as wide has the same energy, so its peak is lower by √2
+        Assert.Equal(peak1 / Math.Sqrt(2.0), peak2, Tolerance);
     }
 
     #endregion

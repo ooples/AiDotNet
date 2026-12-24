@@ -213,22 +213,23 @@ public class WaveletDeepMathIntegrationTests
     // MEXICAN HAT WAVELET - Calculate
     // ================================================================
 
+    /// <summary>2 / (sqrt(3) pi^(1/4)), the factor of the Mexican hat with sigma = 1.</summary>
+    private static readonly double HatFactor = 2.0 / (Math.Sqrt(3.0) * Math.Pow(Math.PI, 0.25));
+
     [Fact(Timeout = 120000)]
     public async Task MexicanHat_AtOrigin_HandValue()
     {
-        // f(0) = (2 - 0) * exp(0) = 2.0 for sigma=1
+        // f(0) = c * (1 - 0) * exp(0) = c for sigma=1
         var mh = new MexicanHatWavelet<double>(sigma: 1.0);
-        Assert.Equal(2.0, mh.Calculate(0.0), Tolerance);
+        Assert.Equal(HatFactor, mh.Calculate(0.0), Tolerance);
     }
 
     [Fact(Timeout = 120000)]
-    public async Task MexicanHat_AtSqrt2Sigma_IsZero()
+    public async Task MexicanHat_AtSigma_IsZero()
     {
-        // f(x) = 0 when 2 - x^2/sigma^2 = 0, i.e., x = sqrt(2) * sigma
-        // For sigma=1: x = sqrt(2)
+        // f(x) = 0 when 1 - x^2/sigma^2 = 0, i.e., x = sigma
         var mh = new MexicanHatWavelet<double>(sigma: 1.0);
-        double x = Math.Sqrt(2);
-        Assert.Equal(0.0, mh.Calculate(x), Tolerance);
+        Assert.Equal(0.0, mh.Calculate(1.0), Tolerance);
     }
 
     [Fact(Timeout = 120000)]
@@ -244,38 +245,36 @@ public class WaveletDeepMathIntegrationTests
     }
 
     [Fact(Timeout = 120000)]
-    public async Task MexicanHat_HandValue_AtX1_Sigma1()
+    public async Task MexicanHat_HandValue_AtHalf_Sigma1()
     {
-        // f(1) = (2 - 1) * exp(-0.5) = exp(-0.5) = 0.60653...
+        // f(0.5) = c * (1 - 0.25) * exp(-0.125)
         var mh = new MexicanHatWavelet<double>(sigma: 1.0);
-        Assert.Equal(Math.Exp(-0.5), mh.Calculate(1.0), Tolerance);
+        Assert.Equal(HatFactor * 0.75 * Math.Exp(-0.125), mh.Calculate(0.5), Tolerance);
     }
 
     [Fact(Timeout = 120000)]
     public async Task MexicanHat_HandValue_AtX2_Sigma1()
     {
-        // f(2) = (2 - 4) * exp(-2) = -2 * exp(-2) = -0.27067...
+        // f(2) = c * (1 - 4) * exp(-2)
         var mh = new MexicanHatWavelet<double>(sigma: 1.0);
-        double expected = -2.0 * Math.Exp(-2.0);
+        double expected = HatFactor * -3.0 * Math.Exp(-2.0);
         Assert.Equal(expected, mh.Calculate(2.0), Tolerance);
     }
 
     [Fact(Timeout = 120000)]
     public async Task MexicanHat_SigmaScaling_WidthEffect()
     {
-        // Larger sigma should stretch the wavelet: f_s2(2x) ~ f_s1(x) after normalization
-        // More precisely: with sigma=2, zero crossing at x = sqrt(2)*2 = 2*sqrt(2)
+        // Larger sigma stretches the wavelet: with sigma=2, zero crossing at x = 2
         var mh2 = new MexicanHatWavelet<double>(sigma: 2.0);
-        double zeroCrossing = Math.Sqrt(2) * 2.0;
-        Assert.Equal(0.0, mh2.Calculate(zeroCrossing), Tolerance);
+        Assert.Equal(0.0, mh2.Calculate(2.0), Tolerance);
     }
 
     [Fact(Timeout = 120000)]
     public async Task MexicanHat_HandValue_Sigma2_AtX1()
     {
-        // f(1, sigma=2) = (2 - 1/4) * exp(-1/8) = 1.75 * exp(-0.125)
+        // f(1, sigma=2) = c / sqrt(2) * (1 - 1/4) * exp(-1/8)
         var mh = new MexicanHatWavelet<double>(sigma: 2.0);
-        double expected = 1.75 * Math.Exp(-0.125);
+        double expected = HatFactor / Math.Sqrt(2.0) * 0.75 * Math.Exp(-0.125);
         Assert.Equal(expected, mh.Calculate(1.0), Tolerance);
     }
 
@@ -302,15 +301,15 @@ public class WaveletDeepMathIntegrationTests
     [Fact(Timeout = 120000)]
     public async Task MexicanHat_Derivative_HandFormula_Sigma1()
     {
-        // True derivative: f'(x) = (-4x/sigma^2 + x^3/sigma^4) * exp(-x^2/(2*sigma^2))
-        // For sigma=1, f'(x) = x * (x^2 - 4) * exp(-x^2/2)
-        // At x=1: f'(1) = 1 * (1 - 4) * exp(-0.5) = -3 * exp(-0.5) = -1.81940...
+        // True derivative: f'(x) = c * (-3x/sigma^2 + x^3/sigma^4) * exp(-x^2/(2*sigma^2))
+        // For sigma=1, f'(x) = c * x * (x^2 - 3) * exp(-x^2/2)
+        // At x=1: f'(1) = c * 1 * (1 - 3) * exp(-0.5) = -2c * exp(-0.5)
         // Verify by numerical differentiation of Calculate
         var mh = new MexicanHatWavelet<double>(sigma: 1.0);
         double x = 1.0;
         double h = 1e-7;
         double numericalDeriv = (mh.Calculate(x + h) - mh.Calculate(x - h)) / (2 * h);
-        double analyticalDeriv = 1.0 * (1.0 - 4.0) * Math.Exp(-0.5); // = -3 * exp(-0.5)
+        double analyticalDeriv = HatFactor * (1.0 - 3.0) * Math.Exp(-0.5);
 
         Assert.Equal(analyticalDeriv, numericalDeriv, 1e-4);
     }
@@ -772,16 +771,16 @@ public class WaveletDeepMathIntegrationTests
     [Fact(Timeout = 120000)]
     public async Task MexicanHat_Decompose_CenterPoint_HandVerification()
     {
-        // At center (i = size/2), x=0, waveletValue = 2.0, derivativeValue should be 0
-        // approx[center] = 2.0 * input[center], detail[center] should be ~0
+        // At center (i = size/2), x=0, waveletValue = c, derivativeValue should be 0
+        // approx[center] = c * input[center], detail[center] should be 0
         var mh = new MexicanHatWavelet<double>(sigma: 1.0);
         int size = 7;
         var input = new Vector<double>(new[] { 1.0, 1.0, 1.0, 5.0, 1.0, 1.0, 1.0 });
         var (approx, detail) = mh.Decompose(input);
 
         int center = size / 2;
-        // At center: x = center - size/2.0 = 0, Calculate(0) = 2.0
-        Assert.Equal(10.0, approx[center], Tolerance); // 2.0 * 5.0
+        Assert.Equal(HatFactor * 5.0, approx[center], Tolerance);
+        Assert.Equal(0.0, detail[center], Tolerance);
     }
 
     // ================================================================
@@ -822,26 +821,14 @@ public class WaveletDeepMathIntegrationTests
     [Fact(Timeout = 120000)]
     public async Task MexicanHat_DOGOrder2_SameShapeUpToScaling()
     {
-        // MexicanHat psi(x) = (2 - x^2/sigma^2) * exp(-x^2/(2*sigma^2)) with sigma=1
-        // DOG order 2 psi(x) = (x^2 - 1) * exp(-x^2/2) * norm
-        // These differ by sign and normalization:
-        // MH(x) = (2-x^2)*exp(-x^2/2) = -(x^2-2)*exp(-x^2/2)
-        // DOG2(x) = (x^2-1)*exp(-x^2/2) * norm
-        // Different formulas! MH uses (2-x^2), DOG2 uses (x^2-1)
-        // They have same zero crossings only if 2-x^2=0 vs x^2-1=0 -> different!
-        // But DOG order2 is the true d^2/dx^2 of Gaussian: (x^2-1)*exp(-x^2/2)
-        // MexicanHat uses formula (2-x^2/sigma^2)*exp(-x^2/(2sigma^2)) which is NOT the standard Mexican Hat
-        // Standard: (1-x^2) * exp(-x^2/2) for sigma=1
-        // Code uses: (2-x^2) * exp(-x^2/2) for sigma=1
-
-        // Let's verify the relationship: shapes should have same zero crossings at different points
+        // Both are the second derivative of a Gaussian, so their ratio is the same everywhere.
         var mh = new MexicanHatWavelet<double>(sigma: 1.0);
         var dog = new DOGWavelet<double>(order: 2);
-
-        // MH zeros at x = +/- sqrt(2)
-        Assert.Equal(0.0, mh.Calculate(Math.Sqrt(2.0)), Tolerance);
-        // DOG order 2 zeros at x = +/- 1
-        Assert.Equal(0.0, dog.Calculate(1.0), Tolerance);
+        double ratio = dog.Calculate(0.0) / mh.Calculate(0.0);
+        foreach (double x in new[] { -3.0, -1.0, 0.4, 1.0, 1.7, 2.5 })
+        {
+            Assert.Equal(ratio * mh.Calculate(x), dog.Calculate(x), Tolerance);
+        }
     }
 
     [Fact(Timeout = 120000)]

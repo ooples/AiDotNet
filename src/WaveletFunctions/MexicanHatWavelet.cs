@@ -6,7 +6,9 @@ namespace AiDotNet.WaveletFunctions;
 /// <remarks>
 /// <para>
 /// The Mexican Hat wavelet, also known as the Ricker wavelet or the second derivative of the Gaussian function,
-/// is a wavelet consisting of a negative normalized second derivative of a Gaussian function.
+/// is the negative second derivative of a Gaussian function, scaled to unit energy:
+/// 2 / (sqrt(3 sigma) pi^(1/4)) (1 - x^2 / sigma^2) exp(-x^2 / (2 sigma^2)). With sigma = 1 it is <c>mexh</c> in PyWavelets.
+/// Its integral is 0, as that of every wavelet must be, so a constant signal gives no response.
 /// It is commonly used in image processing, computer vision, and various signal analysis applications
 /// due to its ability to detect transitions and edges at multiple scales.
 /// </para>
@@ -49,6 +51,11 @@ public class MexicanHatWavelet<T> : WaveletFunctionBase<T>
     /// </remarks>
     private readonly T _sigma;
 
+    /// <summary>
+    /// The factor that gives the wavelet unit energy.
+    /// </summary>
+    private readonly T _factor;
+
     // A subclass that overrides the scalar Calculate must shape every filter, as the element loops did.
     private readonly bool _overridesScalarCalculate;
 
@@ -56,6 +63,7 @@ public class MexicanHatWavelet<T> : WaveletFunctionBase<T>
     /// Initializes a new instance of the <see cref="MexicanHatWavelet{T}"/> class with the specified sigma.
     /// </summary>
     /// <param name="sigma">The standard deviation that controls the width of the Mexican Hat wavelet. Defaults to 1.0.</param>
+    /// <exception cref="ArgumentOutOfRangeException"><paramref name="sigma"/> isn't a finite number above 0.</exception>
     /// <remarks>
     /// <para>
     /// This constructor initializes the Mexican Hat wavelet with the specified sigma parameter,
@@ -76,7 +84,11 @@ public class MexicanHatWavelet<T> : WaveletFunctionBase<T>
     /// </remarks>
     public MexicanHatWavelet(double sigma = 1.0)
     {
+        if (!(sigma > 0.0) || double.IsInfinity(sigma))
+            throw new ArgumentOutOfRangeException(nameof(sigma), sigma, "The width must be a finite number above 0.");
+
         _sigma = NumOps.FromDouble(sigma);
+        _factor = NumOps.FromDouble(2.0 / (Math.Sqrt(3.0 * sigma) * Math.Pow(Math.PI, 0.25)));
         _overridesScalarCalculate = OverridesScalarCalculateBelow(typeof(MexicanHatWavelet<T>));
     }
 
@@ -88,8 +100,8 @@ public class MexicanHatWavelet<T> : WaveletFunctionBase<T>
     /// <remarks>
     /// <para>
     /// This method computes the value of the Mexican Hat wavelet function at the given input point.
-    /// The Mexican Hat wavelet is defined as (2 - x²/s²) * e^(-x²/2s²), which is proportional to
-    /// the second derivative of a Gaussian function. This wavelet has a distinctive shape with a
+    /// The Mexican Hat wavelet is defined as 2 / (sqrt(3s) * pi^(1/4)) * (1 - x²/s²) * e^(-x²/2s²), the negative
+    /// second derivative of a Gaussian function with unit energy. This wavelet has a distinctive shape with a
     /// central peak flanked by two symmetric valleys.
     /// </para>
     /// <para><b>For Beginners:</b> This method calculates the height of the sombrero shape at a specific point.
@@ -108,9 +120,9 @@ public class MexicanHatWavelet<T> : WaveletFunctionBase<T>
     {
         T x2 = NumOps.Square(x);
         T sigma2 = NumOps.Square(_sigma);
-        T term1 = NumOps.Subtract(NumOps.FromDouble(2.0), NumOps.Divide(x2, sigma2));
+        T term1 = NumOps.Subtract(NumOps.One, NumOps.Divide(x2, sigma2));
         T term2 = NumOps.Exp(NumOps.Negate(NumOps.Divide(x2, NumOps.Multiply(NumOps.FromDouble(2.0), sigma2))));
-        return NumOps.Multiply(term1, term2);
+        return NumOps.Multiply(_factor, NumOps.Multiply(term1, term2));
     }
 
     /// <summary>
@@ -233,17 +245,17 @@ public class MexicanHatWavelet<T> : WaveletFunctionBase<T>
     /// </remarks>
     private T CalculateDerivative(T x)
     {
-        // Derivative of f(x) = (2 - x²/σ²) * exp(-x²/(2σ²))
-        // f'(x) = (x³/σ⁴ - 4x/σ²) * exp(-x²/(2σ²))
+        // Derivative of f(x) = c * (1 - x²/σ²) * exp(-x²/(2σ²))
+        // f'(x) = c * (x³/σ⁴ - 3x/σ²) * exp(-x²/(2σ²))
         T x2 = NumOps.Square(x);
         T sigma2 = NumOps.Square(_sigma);
         T sigma4 = NumOps.Square(sigma2);
         T cubicTerm = NumOps.Divide(NumOps.Multiply(x, x2), sigma4); // x³/σ⁴
-        T linearTerm = NumOps.Divide(NumOps.Multiply(NumOps.FromDouble(4.0), x), sigma2); // 4x/σ²
-        T polynomial = NumOps.Subtract(cubicTerm, linearTerm); // x³/σ⁴ - 4x/σ²
+        T linearTerm = NumOps.Divide(NumOps.Multiply(NumOps.FromDouble(3.0), x), sigma2); // 3x/σ²
+        T polynomial = NumOps.Subtract(cubicTerm, linearTerm); // x³/σ⁴ - 3x/σ²
         T expTerm = NumOps.Exp(NumOps.Negate(NumOps.Divide(x2, NumOps.Multiply(NumOps.FromDouble(2.0), sigma2))));
 
-        return NumOps.Multiply(polynomial, expTerm);
+        return NumOps.Multiply(_factor, NumOps.Multiply(polynomial, expTerm));
     }
 
     /// <summary>
@@ -295,10 +307,10 @@ public class MexicanHatWavelet<T> : WaveletFunctionBase<T>
         var engine = AiDotNetEngine.Current;
         var x2 = engine.TensorSquare(x);
         T sigma2 = NumOps.Square(_sigma);
-        var term1 = engine.ScalarMinusTensor(NumOps.FromDouble(2.0), engine.TensorDivideScalar(x2, sigma2));
+        var term1 = engine.ScalarMinusTensor(NumOps.One, engine.TensorDivideScalar(x2, sigma2));
         var term2 = engine.TensorExp(engine.TensorNegate(
             engine.TensorDivideScalar(x2, NumOps.Multiply(NumOps.FromDouble(2.0), sigma2))));
-        return engine.TensorMultiply(term1, term2);
+        return engine.TensorMultiplyScalar(engine.TensorMultiply(term1, term2), _factor);
     }
 
     /// <summary>
@@ -311,10 +323,10 @@ public class MexicanHatWavelet<T> : WaveletFunctionBase<T>
         T sigma2 = NumOps.Square(_sigma);
         T sigma4 = NumOps.Square(sigma2);
         var cubicTerm = engine.TensorDivideScalar(engine.TensorMultiply(x, x2), sigma4); // x^3/s^4
-        var linearTerm = engine.TensorDivideScalar(engine.TensorMultiplyScalar(x, NumOps.FromDouble(4.0)), sigma2); // 4x/s^2
+        var linearTerm = engine.TensorDivideScalar(engine.TensorMultiplyScalar(x, NumOps.FromDouble(3.0)), sigma2); // 3x/s^2
         var polynomial = engine.TensorSubtract(cubicTerm, linearTerm);
         var expTerm = engine.TensorExp(engine.TensorNegate(
             engine.TensorDivideScalar(x2, NumOps.Multiply(NumOps.FromDouble(2.0), sigma2))));
-        return engine.TensorMultiply(polynomial, expTerm);
+        return engine.TensorMultiplyScalar(engine.TensorMultiply(polynomial, expTerm), _factor);
     }
 }

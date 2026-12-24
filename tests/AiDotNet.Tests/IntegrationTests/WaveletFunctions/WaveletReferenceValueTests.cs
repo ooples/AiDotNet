@@ -1,5 +1,8 @@
 using AiDotNet.Tensors.LinearAlgebra;
 using System;
+using System.IO;
+using System.Linq;
+using System.Text.Json;
 using AiDotNet.WaveletFunctions;
 using Xunit;
 using System.Threading.Tasks;
@@ -304,6 +307,51 @@ public class WaveletReferenceValueTests
         Assert.Equal(3.0, approximation[0], Tolerance);
         Assert.Equal(6.0, approximation[1], Tolerance);
     }
+
+    [Fact]
+    public void MexicanHat_HasTheValuesOfPyWavelets()
+    {
+        // scripts/reference-fixtures/wavelets.py
+        using JsonDocument document = JsonDocument.Parse(File.ReadAllText(Path.Combine(
+            AppContext.BaseDirectory, "IntegrationTests", "WaveletFunctions", "ReferenceData", "wavelets.json")));
+        double[] Numbers(string name) => document.RootElement.GetProperty(name).EnumerateArray().Select(v => v.GetDouble()).ToArray();
+        double[] x = Numbers("x"), expected = Numbers("mexicanHat");
+        foreach (double sigma in new[] { 1.0, 2.0, 0.3 })
+        {
+            // A wavelet of width sigma is the stretched one divided by the square root of sigma.
+            var wavelet = new MexicanHatWavelet<double>(sigma);
+            var single = new MexicanHatWavelet<float>(sigma);
+            Tensor<double> tensor = wavelet.Calculate(Tensor<double>.FromVector(new Vector<double>(x.Select(v => v * sigma).ToArray())));
+            for (int i = 0; i < x.Length; i++)
+            {
+                double value = expected[i] / Math.Sqrt(sigma);
+                Assert.Equal(value, wavelet.Calculate(x[i] * sigma), 1e-12);
+                Assert.Equal(value, tensor[i], 1e-12);
+                Assert.Equal(value, single.Calculate((float)(x[i] * sigma)), 1e-5);
+            }
+        }
+    }
+
+    [Theory]
+    [InlineData(0.7)]
+    [InlineData(1.0)]
+    [InlineData(2.5)]
+    public void MexicanHat_HasIntegralZeroAndUnitEnergy(double sigma)
+    {
+        var wavelet = new MexicanHatWavelet<double>(sigma);
+        double step = sigma / 50.0;
+        double[] values = Enumerable.Range(-600, 1201).Select(i => wavelet.Calculate(i * step)).ToArray();
+        Assert.Equal(0.0, values.Sum() * step, 1e-12);
+        Assert.Equal(1.0, values.Sum(v => v * v) * step, 1e-12);
+    }
+
+    [Theory]
+    [InlineData(0.0)]
+    [InlineData(-1.0)]
+    [InlineData(double.NaN)]
+    [InlineData(double.PositiveInfinity)]
+    public void MexicanHat_RefusesAWidthThatIsNotPositive(double sigma)
+        => Assert.Throws<ArgumentOutOfRangeException>(() => new MexicanHatWavelet<double>(sigma));
 
     [Fact(Timeout = 120000)]
     public async Task GaussianWavelet_TensorCalculate_MatchesScalarCalculate()
