@@ -96,6 +96,7 @@ public static class AiModelResultTransformerExtensions
 
         // Use the ILanguageModel<T> interface (Transformer implements it) so custom
         // transformer subclasses can plug in — no more shape-heuristic gating.
+        using var modelEngineScope = result.EnterModelEngine();
         var lm = result.Model as AiDotNet.Interfaces.ILanguageModel<T>
             ?? throw new InvalidOperationException(
                 $"AiModelResult.{nameof(GenerateInternal)}: model does not implement " +

@@ -59,6 +59,7 @@ public partial class AiModelResult<T, TInput, TOutput>
 
     private ModelEvaluationData<T, TInput, TOutput> BuildCachedEvaluationInternal()
     {
+        using var modelEngineScope = EnterModelEngine();
         var evaluation = new ModelEvaluationData<T, TInput, TOutput>();
 
         var optimizationResult = OptimizationResult;
@@ -183,6 +184,7 @@ public partial class AiModelResult<T, TInput, TOutput>
         OptimizationInputData<T, TInput, TOutput> inputData,
         PredictionType? predictionTypeOverride = null)
     {
+        using var modelEngineScope = EnterModelEngine();
         var inferredPredictionType = predictionTypeOverride
             ?? PredictionTypeInference.InferFromTargets<T, TOutput>(inputData.YTrain);
 
@@ -252,6 +254,7 @@ public partial class AiModelResult<T, TInput, TOutput>
         TOutput y,
         PredictionType? predictionType = null)
     {
+        using var modelEngineScope = EnterModelEngine();
         var inferredPredictionType = predictionType
             ?? PredictionTypeInference.InferFromTargets<T, TOutput>(y);
 

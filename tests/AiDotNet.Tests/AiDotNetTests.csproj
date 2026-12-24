@@ -150,6 +150,7 @@
     <Content Include="IntegrationTests\Preprocessing\ReferenceData\*.json" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="ModelFamilyTests\Clustering\ReferenceData\*.json" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="IntegrationTests\ScikitLearnParity\ReferenceData\*.csv" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="IntegrationTests\Regression\ReferenceData\*.json" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="ModelFamilyTests\Classification\ReferenceData\*.json" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="ModelFamilyTests\Regression\ReferenceData\*.csv;ModelFamilyTests\Regression\ReferenceData\*.json" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="IntegrationTests\Regression\ReferenceData\saved-0.236.1\*" CopyToOutputDirectory="PreserveNewest" />
