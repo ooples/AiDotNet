@@ -392,19 +392,19 @@ public partial class Wav2Vec2Model<T> : AudioNeuralNetworkBase<T>, ISpeechRecogn
         Layers.AddRange(_stack.Layers);
     }
 
-    /// <summary>Loads the unprefixed encoder weights of a transformers <c>Wav2Vec2Model</c> checkpoint.</summary>
-    /// <remarks>The CTC or pretraining head keeps its current weights. Use <c>LoadTorchWeights</c>
-    /// to load a checkpoint that includes a head.</remarks>
-    public void LoadEncoderTorchWeights(Func<string, int[], double[]> read)
-    {
-        ThrowIfDisposed();
-        var encoder = Encoder ?? throw new InvalidOperationException("Encoder weights require a native Wav2Vec2 model.");
-        encoder.LoadTorchWeights(read);
-    }
-
     /// <summary>Loads a transformers <c>Wav2Vec2ForCTC</c> state dict (<c>wav2vec2.*</c> and <c>lm_head.*</c>), or a
     /// <c>Wav2Vec2ForPreTraining</c> one when <see cref="Wav2Vec2ModelOptions.Pretraining"/> is set.</summary>
     public void LoadTorchWeights(Func<string, int[], double[]> read) => LoadTorchWeights(AiDotNet.ModelLoading.TorchTensorSource.From(read));
+
+    /// <summary>Loads a bare transformers Wav2Vec2Model checkpoint for embedding extraction.</summary>
+    /// <param name="read">Reads unprefixed encoder tensors by name and shape.</param>
+    /// <remarks>The CTC and pretraining heads retain their existing weights.</remarks>
+    public void LoadEncoderWeights(Func<string, int[], double[]> read)
+    {
+        ThrowIfDisposed();
+        var encoder = Encoder ?? throw new InvalidOperationException("Weights load into the native network.");
+        encoder.LoadTorchWeights(read);
+    }
 
     /// <summary>Loads a transformers <c>Wav2Vec2ForCTC</c> state dict straight from <paramref name="source"/>.</summary>
     internal void LoadTorchWeights(AiDotNet.ModelLoading.TorchTensorSource source)
@@ -770,6 +770,7 @@ public partial class Wav2Vec2Model<T> : AudioNeuralNetworkBase<T>, ISpeechRecogn
     {
         if (_pretraining is not null) return Pretrain(PreprocessAudio(input));
         if (!_useNativeMode || _stack is null || target.Rank != input.Rank || target.Rank > 2) return false;
+        // Decode label IDs outside the trace. The labels are host-side metadata for CTC.
         var labels = Transcripts(input, target);
         TrainWithCustomLossCore(input, logits => TranscriptLoss(logits, labels), _optimizer,
             clipCustomObjective: EffectiveMaxGradNormValue > 0.0);
