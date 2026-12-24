@@ -167,11 +167,11 @@ public sealed class FinanceRoundFiveRegressionTests
             { SequenceLength = 12, PredictionHorizon = 4, NumFeatures = 1, LabelLength = 6, ModelDimension = 16, FeedForwardDimension = 32,
               NumHeads = 2, ProjectionDimension = 16, NumEncoderLayers = 1, NumDecoderLayers = 1, Seed = seed }), History(12, 1)),
         "TSDiff" => (new TSDiff<double>(SeqArch(12, 1), new TSDiffOptions<double>
-            { SequenceLength = 12, ForecastHorizon = 4, HiddenDimension = 16, NumResidualBlocks = 1, NumDiffusionSteps = 5, NumSamples = 2, NumAttentionHeads = 2, Seed = seed }), History(12, 1)),
+            { SequenceLength = 12, ForecastHorizon = 4, HiddenDimension = 16, NumResidualBlocks = 1, NumDiffusionSteps = 5, NumSamples = 2, Seed = seed }), History(12, 1)),
         "ScoreGrad" => (new ScoreGrad<double>(SeqArch(12, 1), new ScoreGradOptions<double>
             { SequenceLength = 12, ForecastHorizon = 4, HiddenDimension = 16, NumLayers = 1, NumNoiseScales = 2, NumLangevinSteps = 2, NumSamples = 2, Seed = seed }), History(12, 1)),
         "TimeDiff" => (new TimeDiff<double>(SeqArch(12, 1), new TimeDiffOptions<double>
-            { ContextLength = 12, ForecastHorizon = 4, HiddenDimension = 16, NumLayers = 1, NumHeads = 2, DiffusionSteps = 5, Seed = seed }), History(12, 1)),
+            { ContextLength = 12, ForecastHorizon = 4, HiddenDimension = 16, NumLayers = 1, DiffusionSteps = 5, Seed = seed }), History(12, 1)),
         "CCDM" => (new CCDM<double>(SeqArch(12, 1), new CCDMOptions<double>
             { ContextLength = 12, ForecastHorizon = 4, HiddenDimension = 16, NumLayers = 1, NumHeads = 2, EmbeddingLayers = 1, DiffusionSteps = 5, NumSamples = 2, Seed = seed }), History(12, 1)),
         "MTGNN" => (new MTGNN<double>(SeqArch(12, 1), new MTGNNOptions<double>
