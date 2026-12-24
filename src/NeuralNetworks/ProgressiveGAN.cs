@@ -364,7 +364,13 @@ public partial class ProgressiveGAN<T> : GenerativeAdversarialNetwork<T>
     /// <param name="input">The noise, [batch, <see cref="LatentSize"/>] or one row.</param>
     /// <returns>The images.</returns>
     protected override Tensor<T> PredictCore(Tensor<T> input)
-        => GeneratorBody(AveragedGenerator ?? Generator).Forward(WithBatchAxis(input, InputType.OneDimensional));
+    {
+        var body = GeneratorBody(AveragedGenerator ?? Generator);
+        var rows = WithBatchAxis(input, InputType.OneDimensional);
+        if (DifferentiablePrediction) return body.Forward(rows);
+        using var noGradient = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
+        return body.Forward(rows).Clone();
+    }
 
     /// <inheritdoc/>
     public override ModelMetadata<T> GetModelMetadata()

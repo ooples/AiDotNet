@@ -30,6 +30,35 @@ public class Pix2PixPaperTests
         ImageHeight = 32, ImageWidth = 32, UNetDepth = 5, GeneratorChannels = 2, DiscriminatorChannels = 2, DiscriminatorLayers = 1,
     };
 
+    [Fact]
+    public void InvalidArchitecturesAndNonFiniteWeights_AreRejectedBeforeTraining()
+    {
+        var options = Small();
+        options.Generator = ImageTranslationGeneratorType.ResNet;
+        options.ImageWidth = 18;
+        Assert.Throws<ArgumentException>(() => options.Validate());
+        options.ImageWidth = 32;
+        options.Generator = (ImageTranslationGeneratorType)42;
+        Assert.Throws<ArgumentException>(() => options.Validate());
+        Assert.Throws<ArgumentException>(() => new BigGANOptions { GeneratorOrthogonalPenalty = double.PositiveInfinity }.Validate());
+        Assert.Throws<ArgumentException>(() => new DCGANOptions { WeightDecay = double.PositiveInfinity }.Validate());
+        Assert.Throws<ArgumentException>(() => new ProgressiveGANOptions { DriftPenalty = double.PositiveInfinity }.Validate());
+    }
+
+    [Fact(Timeout = 120000)]
+    public async Task TrainingModePrediction_RecordsTheInputGradient()
+    {
+        await Task.Yield();
+        using var model = new Pix2Pix<double>(Small());
+        var image = Random(3, 2, 3, 32, 32);
+        using var tape = new AiDotNet.Tensors.Engines.Autodiff.GradientTape<double>();
+        var translated = model.PredictWithGradients(image);
+        var sum = AiDotNet.Tensors.Engines.AiDotNetEngine.Current.ReduceSum(translated, new[] { 0, 1, 2, 3 }, keepDims: false);
+        var gradients = tape.ComputeGradients(sum, new[] { image });
+        Assert.True(gradients.ContainsKey(image));
+        Assert.Equal(image.Shape.ToArray(), gradients[image].Shape.ToArray());
+    }
+
     [Theory(Timeout = 300000)]
     [InlineData("published")]
     [InlineData("resnet_instance_pixel_lsgan")]

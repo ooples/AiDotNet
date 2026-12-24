@@ -104,8 +104,8 @@ public class ProgressiveGANPaperTests
         var images = new Tensor<double>([4, reference.GetProperty("options").GetProperty("channels").GetInt32(), side, side],
             new Vector<double>(Values(reference.GetProperty("penaltyImages"))));
         var alpha = new Tensor<double>([1], new Vector<double>([last.GetProperty("alpha").GetDouble()]));
-        var parameters = model.Discriminator.CollectModelTrainableTensors();
-        using var tape = new GradientTape<double>();
+        var parameters = model.Discriminator.CollectModelTrainableTensors().ToArray();
+        using var tape = new AiDotNet.Tensors.Engines.Autodiff.GradientTape<double>();
         var penalty = WassersteinCriticStep<double>.GradientPenalty(AiDotNetEngine.Current, images, images,
             points => body.Score(points, alpha, level, alpha[0] < 1.0, null), new Random(1));
         Assert.Equal(reference.GetProperty("penalty").GetDouble(), penalty.ToArray().Single(), 6);
@@ -113,6 +113,28 @@ public class ProgressiveGANPaperTests
         var flat = parameters.SelectMany(parameter => gradients.TryGetValue(parameter, out var gradient)
             ? gradient.ToArray() : new double[parameter.Length]).ToArray();
         AssertClose(Values(reference.GetProperty("penaltyGradient")), flat, "gradient penalty parameter derivatives", 1e-6);
+    }
+
+    [Fact(Timeout = 120000)]
+    public async Task ManualGrowth_SynchronizesTheCriticAndKeepsPriorPenaltyMeasurable()
+    {
+        await Task.Yield();
+        var options = Small();
+        options.AutomaticGrowth = false;
+        options.StartResolutionLevel = 1;
+        using var model = new ProgressiveGAN<double>(options);
+        model.Alpha = 0.5;
+        var body = (ProgressiveDiscriminatorBody<double>)model.Discriminator.Layers[0];
+        Assert.Equal(1, body.Level);
+        Assert.Equal(0.5, body.Alpha);
+        var real = Random(10, 4, 1, 16, 16);
+        model.DiscriminateImages(real);
+        model.EnableGradientPenalty(true, 1.0);
+        model.Train(Random(11, 4, 6), real);
+        model.Grow();
+        Assert.Equal(2, body.Level);
+        Assert.Equal(0.0, body.Alpha);
+        Assert.True(model.ComputeAuxiliaryLoss() >= 0.0);
     }
 
     [Fact]

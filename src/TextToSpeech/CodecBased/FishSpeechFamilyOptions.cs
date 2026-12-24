@@ -153,6 +153,8 @@ public abstract class FishSpeechFamilyOptions : TtsModelOptions
     public double Epsilon { get; set; }
 
     /// <summary>Linear warm-up steps.</summary>
+    /// <remarks>As in the official code, the rate rises from zero: the first update moves nothing. Set 0 to start at the
+    /// full rate.</remarks>
     public int WarmupSteps { get; set; }
 
     /// <summary>The schedule's length; with <see cref="CosineDecay"/>, the step at which the rate reaches its floor.</summary>

@@ -111,6 +111,7 @@ class ScheduleTests(unittest.TestCase):
             ["--batch-size", "32"], ["--models", "families", "--batch-size", "32"],
             ["--models", "cnn", "vit", "--batch-size", "32"], ["--models", "vit", "--batch-size", "0"],
             *[["--models", model, "--batch-size", "2"] for model in ("hifigan-v1", "gat", "faster-rcnn")],
+            ["--models", "dcgan", "--batch-size", "1"],
             ["--models", "faster-rcnn", "--inference-batches", "1,2"],
             *[["--models", "vit", "--inference-batches", value] for value in ("1,1", "1,0", "1,x", "")],
             *[["--models", "cnn", "--batch-size", "32", mode, "."] for mode in ("--resume", "--summarize", "--scale")],

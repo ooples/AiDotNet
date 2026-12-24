@@ -200,7 +200,8 @@ public class DerivedGanTrainingTests
         }
         Assert.Equal(gan.Predict(noise).ToArray(), gan.GenerateImages(noise).ToArray());
         Assert.Equal(gan.GenerateConditional(noise, classes).ToArray(), gan.GenerateImages(packed).ToArray());
-        Assert.Throws<ArgumentException>(() => gan.Predict(packed));
+        Assert.Equal(gan.GenerateConditional(noise, classes).ToArray(), gan.Predict(packed).ToArray());
+        Assert.Throws<ArgumentException>(() => gan.Predict(Random(2, Batch, 10)));
     }
 
     [Fact(Timeout = 120000)]
@@ -226,5 +227,39 @@ public class DerivedGanTrainingTests
         gan.Train(Random(2, Batch, 8), Random(1, Batch, 1, 4, 4));
         Assert.Equal(1, Steps(gan.Generator));
         Assert.NotEqual(before, gan.Generator.GetParameters().ToArray());
+    }
+
+    [Theory(Timeout = 300000)]
+    [InlineData("SAGAN")]
+    [InlineData("ConditionalGAN")]
+    public async Task PenaltyAndClipping_AffectTheRequestedUpdates(string model)
+    {
+        await Task.Yield();
+        (double Loss, double Movement) Measure(bool penalty, double norm)
+        {
+            using var gan = Create(model, maxGradNorm: norm);
+            Fill(gan.Generator, 11);
+            Fill(gan.Discriminator, 12);
+            double[] Weights() => gan.Discriminator.CollectTrainableParameters().SelectMany(p => p.ToArray()).ToArray();
+            var before = Weights();
+            gan.TrainStep(Real(model), Random(2, Batch, 8));
+            var after = Weights();
+            if (penalty) gan.EnableGradientPenalty(true, 10.0);
+            var loss = gan.TrainStep(Real(model), Random(3, Batch, 8)).discriminatorLoss;
+            return (loss, before.Zip(after, (a, b) => Math.Abs(a - b)).Sum());
+        }
+
+        var plain = Measure(false, 0.0);
+        Assert.True(Measure(true, 0.0).Loss > plain.Loss);
+        Assert.True(plain.Movement > 0);
+        Assert.True(Measure(false, 1e-16).Movement < plain.Movement * 0.1);
+    }
+
+    [Fact]
+    public void ConditionalGan_GenerateImagesAcceptsFullGeneratorRows()
+    {
+        using var gan = Create("ConditionalGAN");
+        var input = Random(1, Batch, 11);
+        Assert.Equal(gan.Generator.Predict(input).ToArray(), gan.GenerateImages(input).ToArray());
     }
 }

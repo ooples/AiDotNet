@@ -244,7 +244,7 @@ public sealed class MultiResolutionStftLoss<T> : LossFunctionBase<T>
             {
                 for (int b = 0; b < bins; b++)
                 {
-                    built[b] = Engine.TensorSelect(basis, 1, b).Contiguous();
+                    built[b] = Owned(Engine.TensorSelect(basis, 1, b));
                 }
             }
 
@@ -320,7 +320,7 @@ public sealed class MultiResolutionStftLoss<T> : LossFunctionBase<T>
             (cos, sin) = DftBasis<T>.Build(frameSize, bins, negateSine: true);
         }
 
-        return (window, cos, sin);
+        return (Owned(window), Owned(cos), Owned(sin));
     }
 
     /// <inheritdoc />

@@ -28,6 +28,22 @@ public class BigGANPaperTests
         GeneratorChannels = 2, DiscriminatorChannels = 2, AttentionResolutions = [8],
     };
 
+    [Theory]
+    [InlineData(0.0)]
+    [InlineData(0.5)]
+    public void ConditionalGeneration_KeepsTheConstructedDimensions(double decay)
+    {
+        var options = Small();
+        options.AverageDecay = decay;
+        using var model = new BigGAN<double>(options);
+        options.LatentSize = 9;
+        options.NumClasses = 4;
+        Assert.Equal(6, model.LatentSize);
+        Assert.Equal(3, model.NumClasses);
+        var generated = model.GenerateConditional(Random(4, 2, 6), model.CreateOneHotLabels(2, 1));
+        Assert.Equal(new[] { 2, 1, 16, 16 }, generated.Shape.ToArray());
+    }
+
     private static Tensor<double> Tensor(JsonElement values, params int[] shape) => new(shape, new Vector<double>(Values(values)));
 
     private static Tensor<double> Classes(JsonElement classes, int count)

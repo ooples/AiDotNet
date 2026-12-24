@@ -21,8 +21,8 @@ namespace AiDotNet.NeuralNetworks;
 /// generator reads rows of noise followed by a one-hot class; the discriminator scores an image together with its class.
 /// Images are generated with an average of the generator's weights over the training steps.
 /// </para>
-/// <para><b>Reference</b> Andrew Brock, Jeff Donahue, and Karen Simonyan,
-/// "Large Scale GAN Training for High Fidelity Natural Image Synthesis", ICLR 2019.</para>
+/// <para><b>Reference:</b> Brock, Donahue and Simonyan, <i>Large Scale GAN Training for High Fidelity Natural
+/// Image Synthesis</i>, ICLR 2019. <see href="https://arxiv.org/abs/1809.11096">Paper</see>.</para>
 /// <para><b>For Beginners:</b> You tell BigGAN which kind of picture you want, such as "cat" or "dog", and it invents one.
 /// Train it with pictures and their classes through <see cref="TrainStep(Tensor{T}, Tensor{T}, Tensor{T}, Tensor{T})"/>, or
 /// give the builder rows made by <see cref="JoinNoiseAndClasses"/> as the inputs and the pictures as the targets.</para>
