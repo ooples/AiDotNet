@@ -83,6 +83,10 @@ public partial class ImprovedConsistencyModel<T> : LatentDiffusionModelBase<T>
 
     #region Properties
 
+    // The paper's one step.
+    /// <inheritdoc />
+    protected override int PublishedInferenceSteps => 1;
+
     /// <inheritdoc />
     public override INoisePredictor<T> NoisePredictor => _predictor;
 

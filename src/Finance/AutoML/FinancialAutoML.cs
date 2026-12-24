@@ -93,7 +93,7 @@ public partial class FinancialAutoML<T> : SupervisedAutoMLModelBase<T, Tensor<T>
         if (_options.OptimizationMetricOverride.HasValue)
         {
             var metric = _options.OptimizationMetricOverride.Value;
-            SetOptimizationMetric(metric, maximize: IsHigherBetter(metric));
+            SetOptimizationMetric(metric, maximize: AiModelBuilder<T, Tensor<T>, Tensor<T>>.IsHigherBetter(metric));
         }
 
         if (_options.CandidateModels is not null && _options.CandidateModels.Count > 0)
@@ -293,7 +293,7 @@ public partial class FinancialAutoML<T> : SupervisedAutoMLModelBase<T, Tensor<T>
             ? MetricType.MAE
             : MetricType.RMSE;
 
-        SetOptimizationMetric(metric, maximize: IsHigherBetter(metric));
+        SetOptimizationMetric(metric, maximize: AiModelBuilder<T, Tensor<T>, Tensor<T>>.IsHigherBetter(metric));
         _optimizationMetricExplicitlySet = false;
     }
 
@@ -352,39 +352,6 @@ public partial class FinancialAutoML<T> : SupervisedAutoMLModelBase<T, Tensor<T>
                 typeof(Risk.TabTransformer<>)
             },
             _ => new List<Type>()
-        };
-    }
-
-    /// <summary>
-    /// Determines whether a metric should be maximized or minimized.
-    /// </summary>
-    /// <param name="metric">The metric to evaluate.</param>
-    /// <returns>True if higher is better, otherwise false.</returns>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> Some metrics are errors (lower is better) and some are scores
-    /// (higher is better). AutoML needs to know which direction to optimize.
-    /// </para>
-    /// </remarks>
-    private static bool IsHigherBetter(MetricType metric)
-    {
-        return metric switch
-        {
-            MetricType.MeanSquaredError => false,
-            MetricType.RootMeanSquaredError => false,
-            MetricType.MeanAbsoluteError => false,
-            MetricType.MSE => false,
-            MetricType.RMSE => false,
-            MetricType.MAE => false,
-            MetricType.MAPE => false,
-            MetricType.SMAPE => false,
-            MetricType.MeanSquaredLogError => false,
-            MetricType.CrossEntropyLoss => false,
-            MetricType.AIC => false,
-            MetricType.BIC => false,
-            MetricType.AICAlt => false,
-            MetricType.Perplexity => false,
-            _ => true
         };
     }
 }

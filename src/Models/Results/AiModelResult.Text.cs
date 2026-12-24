@@ -332,7 +332,7 @@ public partial class AiModelResult<T, TInput, TOutput>
                 AttentionMasking = AttentionMaskingMode.Causal
             };
 
-            InferenceSequence? sequence = null;
+            var sequence = new InferenceSequence(this, seqConfig, multiLoRATask: null);
             Vector<T> Read(InferenceSequence open, IReadOnlyList<int> ids)
             {
                 var rawOut = open.Predict((TInput)(object)TokenIdTensor(ids));
@@ -342,12 +342,11 @@ public partial class AiModelResult<T, TInput, TOutput>
             }
 
             return new CausalReader(
-                ids => Read(sequence = new InferenceSequence(this, seqConfig, multiLoRATask: null), ids),
-                id => sequence is { } open
-                    ? Read(open, new[] { id })
-                    : throw new InvalidOperationException("No sequence was started."),
-                () => { sequence?.Dispose(); sequence = null; },
-                () => sequence is { IsKvCacheActive: true });
+                ids => Read(sequence, ids),
+                id => Read(sequence, new[] { id }),
+                () => { if (sequence.IsKvCacheActive) sequence.Reset(); },
+                () => sequence.IsKvCacheActive,
+                sequence.Dispose);
         }
 
         if (Model is ILanguageModel<T> languageModel)
@@ -365,14 +364,17 @@ public partial class AiModelResult<T, TInput, TOutput>
         private readonly Func<IReadOnlyList<int>, Vector<T>> _start;
         private readonly Func<int, Vector<T>>? _append;
         private readonly Action? _reset;
+        private readonly Action? _dispose;
         private readonly Func<bool>? _caches;
         private int[] _read = Array.Empty<int>();
 
-        public CausalReader(Func<IReadOnlyList<int>, Vector<T>> start, Func<int, Vector<T>>? append, Action? reset, Func<bool>? caches = null)
+        public CausalReader(Func<IReadOnlyList<int>, Vector<T>> start, Func<int, Vector<T>>? append, Action? reset,
+            Func<bool>? caches = null, Action? dispose = null)
         {
             _start = start;
             _append = append;
             _reset = reset;
+            _dispose = dispose ?? reset;
             _caches = caches;
         }
 
@@ -394,7 +396,7 @@ public partial class AiModelResult<T, TInput, TOutput>
             return logits;
         }
 
-        public void Dispose() => _reset?.Invoke();
+        public void Dispose() => _dispose?.Invoke();
     }
 
     // Sequences side by side over a CausalReader.
@@ -451,7 +453,7 @@ public partial class AiModelResult<T, TInput, TOutput>
     /// <param name="count">How many continuations.</param>
     /// <param name="options">How to write. Needs sampling, or a beam count of at least <paramref name="count"/>.</param>
     /// <returns>The continuations: best first with beam search, otherwise in the order drawn.</returns>
-    /// <exception cref="InvalidOperationException">Sampling did not find enough different texts.</exception>
+    /// <exception cref="InvalidOperationException">Sampling or beam search found too few distinct texts.</exception>
     public IReadOnlyList<GeneratedText> GenerateTextAlternatives(string prompt, int count, TextGenerationOptions options)
     {
         var (sequences, tokenizer, decoding) = Continue(prompt, options, count, reportsTokens: true);

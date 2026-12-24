@@ -1,5 +1,7 @@
 """Reference inputs of models whose official code resizes 8-bit images with Pillow (bicubic).
 
+Regenerate with Pillow 13.0.0 as pinned in requirements.txt.
+
 - sam2: a frame resized to 32x32 and divided by 255, as SAM 2's video loader does (_load_img_as_tensor);
 - clip: an image whose shorter side is resized to 28 and whose centre is cut out, as CLIPImageProcessor does for LISA and GLaMM.
 Both are recorded as bytes, before the mean and the deviation are applied.

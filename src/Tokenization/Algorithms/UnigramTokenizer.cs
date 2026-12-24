@@ -27,7 +27,6 @@ namespace AiDotNet.Tokenization.Algorithms
         // Metaspace pre-tokenizer settings from a tokenizer.json; null replacement keeps the legacy behavior
         // (spaces become U+2581 with no prefix and no word split).
         private readonly string? _metaspaceReplacement;
-        private readonly bool _metaspacePrependPrefix;
         private readonly bool _metaspaceSplit;
 
         // Specials the tokenizer.json post-processor wraps around a single sequence; null uses the base policy.
@@ -38,13 +37,28 @@ namespace AiDotNet.Tokenization.Algorithms
         private readonly IReadOnlyList<TextNormalizerStep> _normalizers = Array.Empty<TextNormalizerStep>();
         private readonly bool _byteFallback;
 
-        // The tokenizer.json added tokens. Each is cut out of the text before the other stages, and the text between two of
-        // them is a sequence of its own.
-        private readonly Dictionary<string, (bool StripLeft, bool StripRight)> _addedTokens = new(StringComparer.Ordinal);
-        private readonly Regex? _addedTokenPattern;
+        // Raw matches are removed before normalization, then normalized matches are removed before segmentation.
+        private sealed class AddedTokens
+        {
+            internal readonly Dictionary<string, (string Content, bool Left, bool Right, bool SingleWord)> Rules = new(StringComparer.Ordinal);
+            internal Regex? Pattern { get; private set; }
 
-        // Whether Metaspace prepends its replacement only where the text begins (prepend_scheme "first").
-        private readonly bool _metaspacePrefixFirstOnly;
+            internal void Build()
+            {
+                if (Rules.Count == 0) return;
+                var alternatives = Rules.Keys.OrderByDescending(key => key.Length)
+                    .Select(key => Rules[key].SingleWord ? @"(?<!\w)" + Regex.Escape(key) + @"(?!\w)" : Regex.Escape(key));
+                Pattern = new Regex(string.Join("|", alternatives), RegexOptions.CultureInvariant, TimeSpan.FromSeconds(1));
+            }
+        }
+
+        private readonly AddedTokens _raw = new();
+        private readonly AddedTokens _normalized = new();
+
+        // Metaspace runs after added tokens have been removed, retaining the original character spans.
+        private readonly ReplaceNormalizer? _metaspace;
+        private readonly PrependNormalizer? _metaspacePrefix;
+        private readonly IReadOnlyList<TokenDecoderStep>? _decoders;
 
         /// <summary>
         /// Creates a new unigram tokenizer.
@@ -79,6 +93,7 @@ namespace AiDotNet.Tokenization.Algorithms
         /// <param name="byteFallback">Whether text no piece covers becomes byte pieces.</param>
         /// <param name="addedTokens">The added tokens, and whether each takes the whitespace to its left and right with it.</param>
         /// <param name="metaspacePrefixFirstOnly">Whether only the beginning of the text gets the prefix (prepend_scheme first).</param>
+        /// <param name="decoders">Decoder stages from tokenizer.json in execution order.</param>
         internal UnigramTokenizer(
             IVocabulary vocabulary,
             Dictionary<string, double> tokenScores,
@@ -91,14 +106,14 @@ namespace AiDotNet.Tokenization.Algorithms
             IReadOnlyList<string> postProcessorSuffix,
             IReadOnlyList<TextNormalizerStep> normalizers,
             bool byteFallback,
-            IReadOnlyList<(string Content, bool StripLeft, bool StripRight)> addedTokens,
-            bool metaspacePrefixFirstOnly)
+            IReadOnlyList<(string Content, bool StripLeft, bool StripRight, bool Normalized, bool SingleWord)> addedTokens,
+            bool metaspacePrefixFirstOnly,
+            IReadOnlyList<TokenDecoderStep> decoders)
             : this(vocabulary, tokenScores, specialTokens, maxTokenLength)
         {
             Guard.NotNull(postProcessorPrefix);
             Guard.NotNull(postProcessorSuffix);
             _metaspaceReplacement = string.IsNullOrEmpty(metaspaceReplacement) ? null : metaspaceReplacement;
-            _metaspacePrependPrefix = metaspacePrependPrefix;
             _metaspaceSplit = metaspaceSplit;
             _postProcessorPrefix = postProcessorPrefix;
             _postProcessorSuffix = postProcessorSuffix;
@@ -106,13 +121,21 @@ namespace AiDotNet.Tokenization.Algorithms
             _normalizers = normalizers;
             _byteFallback = byteFallback;
             Guard.NotNull(addedTokens);
-            foreach (var (content, left, right) in addedTokens)
-                if (content.Length > 0) _addedTokens[content] = (left, right);
-            if (_addedTokens.Count > 0)
-                _addedTokenPattern = new Regex(
-                    string.Join("|", _addedTokens.Keys.OrderByDescending(token => token.Length).Select(Regex.Escape)),
-                    RegexOptions.CultureInvariant, TimeSpan.FromSeconds(1));
-            _metaspacePrefixFirstOnly = metaspacePrefixFirstOnly;
+            foreach (var (content, left, right, normalized, singleWord) in addedTokens)
+            {
+                string key = normalized ? Normalize(content, 0, true).Text : content;
+                if (key.Length > 0)
+                    (normalized ? _normalized : _raw).Rules[key] = (content, left, right, singleWord);
+            }
+            _raw.Build();
+            _normalized.Build();
+            _decoders = decoders;
+            if (_metaspaceReplacement is not null)
+            {
+                _metaspace = new ReplaceNormalizer(new Regex(" ", RegexOptions.CultureInvariant, TimeSpan.FromSeconds(1)), _metaspaceReplacement);
+                if (metaspacePrependPrefix)
+                    _metaspacePrefix = new PrependNormalizer(_metaspaceReplacement, onlyIfMissing: true, firstSegmentOnly: metaspacePrefixFirstOnly);
+            }
         }
 
         // What a saved model records to build the same tokenizer; one with a pipeline is recorded by its files instead.
@@ -123,80 +146,95 @@ namespace AiDotNet.Tokenization.Algorithms
         /// <summary>
         /// Tokenizes text using Viterbi algorithm for optimal segmentation.
         /// </summary>
-        public override List<string> Tokenize(string text)
+        public override List<string> Tokenize(string text) => TokenizeCore(text, null);
+
+        private protected override List<(int Start, int End)> ComputeTokenOffsets(string text, List<string> tokens)
         {
-            if (string.IsNullOrEmpty(text))
-                return new List<string>();
-            if (_addedTokenPattern is null)
-                return TokenizeSection(text, isFirst: true);
+            var offsets = new List<(int Start, int End)>(tokens.Count);
+            TokenizeCore(text, offsets);
+            return offsets;
+        }
 
+        private AlignedText Normalize(string text, int offset, bool first)
+        {
+            var aligned = AlignedText.FromOriginal(text, offset);
+            foreach (var normalizer in _normalizers) aligned = normalizer.Apply(aligned, first);
+            return aligned;
+        }
+
+        private List<string> TokenizeCore(string text, List<(int Start, int End)>? offsets)
+        {
             var tokens = new List<string>();
-            int at = 0;
-            bool stripStart = false;
-            void Section(int end, bool stripEnd)
+            if (string.IsNullOrEmpty(text)) return tokens;
+            void Section(AlignedText aligned, int start, int end, bool raw)
             {
-                string section = text.Substring(at, end - at);
-                if (stripStart) section = section.TrimStart();
-                if (stripEnd) section = section.TrimEnd();
-                tokens.AddRange(TokenizeSection(section, isFirst: at == 0));
+                if (end <= start) return;
+                string part = aligned.Text.Substring(start, end - start);
+                if (raw)
+                {
+                    Split(Normalize(part, start, start == 0), _normalized, false);
+                    return;
+                }
+
+                // Slice the source alignment along with the text. Matching token strings back to
+                // the normalized text loses spans for fused unknowns and UTF-8 byte pieces.
+                var section = start == 0 && end == aligned.Text.Length ? aligned : new AlignedText(
+                    part, aligned.Start.Skip(start).Take(end - start).ToArray(), aligned.End.Skip(start).Take(end - start).ToArray());
+                TokenizeSection(section, tokens, offsets);
             }
 
-            foreach (Match match in _addedTokenPattern.Matches(text))
+            void Split(AlignedText aligned, AddedTokens added, bool raw)
             {
-                var (left, right) = _addedTokens[match.Value];
-                Section(match.Index, left);
-                tokens.Add(match.Value);
-                at = match.Index + match.Length;
-                stripStart = right;
+                int at = 0;
+                if (added.Pattern is { } pattern)
+                {
+                    foreach (Match match in pattern.Matches(aligned.Text))
+                    {
+                        var rule = added.Rules[match.Value];
+                        int start = match.Index, end = start + match.Length;
+                        if (start < at) continue;
+                        if (rule.Left)
+                            while (start > at && char.IsWhiteSpace(aligned.Text[start - 1])) start--;
+                        if (rule.Right)
+                            while (end < aligned.Text.Length && char.IsWhiteSpace(aligned.Text[end])) end++;
+                        Section(aligned, at, start, raw);
+                        tokens.Add(rule.Content);
+                        offsets?.Add((aligned.Start[start], aligned.End[end - 1]));
+                        at = end;
+                    }
+                }
+                Section(aligned, at, aligned.Text.Length, raw);
             }
 
-            Section(text.Length, stripEnd: false);
+            if (_raw.Pattern is null) Split(Normalize(text, 0, true), _normalized, false);
+            else Split(AlignedText.FromOriginal(text, 0), _raw, true);
             return tokens;
         }
 
-        // The tokens of text without added tokens; isFirst says whether the whole text begins with it.
-        private List<string> TokenizeSection(string text, bool isFirst)
+        // Each ordinary section has already been normalized once.
+        private void TokenizeSection(AlignedText section, List<string> tokens, List<(int Start, int End)>? offsets)
         {
-            if (text.Length == 0)
-                return new List<string>();
-
-            if (_normalizers.Count > 0)
+            bool first = tokens.Count == 0;
+            if (_metaspace is not null) section = _metaspace.Apply(section, first);
+            if (_metaspacePrefix is not null) section = _metaspacePrefix.Apply(section, first);
+            var text = section.Text;
+            if (_metaspaceReplacement is null || !_metaspaceSplit)
             {
-                var aligned = AlignedText.FromOriginal(text, 0);
-                foreach (var normalizer in _normalizers) aligned = normalizer.Apply(aligned, isFirst);
-                text = aligned.Text;
-                if (text.Length == 0) return new List<string>();
+                ViterbiSegment(_metaspaceReplacement is null ? text.Replace(" ", "\u2581") : text, 0, section, tokens, offsets);
+                return;
             }
 
-            if (_metaspaceReplacement is null)
-            {
-                return ViterbiSegment(text.Replace(" ", "\u2581"));
-            }
-
-            // Hugging Face Metaspace: replace spaces, prepend the replacement unless the text already starts
-            // with it, then (split = true) cut before every replacement so pieces never span words.
-            string replacement = _metaspaceReplacement;
-            var normalized = text.Replace(" ", replacement);
-            if (_metaspacePrependPrefix && (isFirst || !_metaspacePrefixFirstOnly) && !normalized.StartsWith(replacement, StringComparison.Ordinal))
-                normalized = replacement + normalized;
-
-            if (!_metaspaceSplit)
-                return ViterbiSegment(normalized);
-
-            var tokens = new List<string>();
             int wordStart = 0;
-            while (wordStart < normalized.Length)
+            while (wordStart < text.Length)
             {
-                int next = normalized.IndexOf(replacement, wordStart + 1, StringComparison.Ordinal);
-                int wordEnd = next < 0 ? normalized.Length : next;
-                tokens.AddRange(ViterbiSegment(normalized.Substring(wordStart, wordEnd - wordStart)));
+                int next = text.IndexOf(_metaspaceReplacement, wordStart + 1, StringComparison.Ordinal);
+                int wordEnd = next < 0 ? text.Length : next;
+                ViterbiSegment(text.Substring(wordStart, wordEnd - wordStart), wordStart, section, tokens, offsets);
                 wordStart = wordEnd;
             }
-
-            return tokens;
         }
 
-        /// <inheritdoc />
+        /// <inheritdoc/>
         protected override List<string> AddSpecialTokensToSequence(List<string> tokens)
         {
             if (_postProcessorPrefix is null || _postProcessorSuffix is null)
@@ -222,7 +260,8 @@ namespace AiDotNet.Tokenization.Algorithms
         /// multi-character out-of-vocabulary substring is never a candidate. Consecutive unknown characters are
         /// fused into one unknown token (the <c>fuse_unk</c> behavior of the Hugging Face Unigram model).
         /// </summary>
-        private List<string> ViterbiSegment(string text)
+        private void ViterbiSegment(string text, int wordStart, AlignedText? aligned, List<string> tokens,
+            List<(int Start, int End)>? offsets)
         {
             int n = text.Length;
             var bestScore = new double[n + 1];
@@ -272,7 +311,7 @@ namespace AiDotNet.Tokenization.Algorithms
                 }
             }
 
-            var tokens = new List<string>();
+            int firstToken = tokens.Count;
             bool previousWasUnk = false;
             int unkEnd = 0;
             int pos = n;
@@ -281,6 +320,7 @@ namespace AiDotNet.Tokenization.Algorithms
                 int prevPos = bestPrev[pos];
                 string token = text.Substring(prevPos, pos - prevPos);
                 bool isUnk = bestIsUnk[pos] || !Vocabulary.ContainsToken(token);
+                int before = tokens.Count;
                 if (isUnk && !previousWasUnk) unkEnd = pos;
                 if (!isUnk)
                     tokens.Add(token);
@@ -288,12 +328,21 @@ namespace AiDotNet.Tokenization.Algorithms
                 else if (prevPos == 0 || !(bestIsUnk[prevPos] || !Vocabulary.ContainsToken(text.Substring(bestPrev[prevPos], prevPos - bestPrev[prevPos]))))
                     AddUnknownReversed(tokens, text.Substring(prevPos, unkEnd - prevPos));
 
+                if (offsets is not null && aligned is not null && tokens.Count > before)
+                {
+                    // Every byte of a fused unknown run shares the run's original span.
+                    int start = aligned.Start[wordStart + prevPos];
+                    int end = aligned.End[wordStart + (isUnk ? unkEnd : pos) - 1];
+                    for (int i = before; i < tokens.Count; i++)
+                        offsets.Add((start, end));
+                }
+
                 previousWasUnk = isUnk;
                 pos = prevPos;
             }
 
-            tokens.Reverse();
-            return tokens;
+            tokens.Reverse(firstToken, tokens.Count - firstToken);
+            offsets?.Reverse(firstToken, tokens.Count - firstToken);
         }
 
         // The unknown token, or with byte fallback the run's UTF-8 bytes when every one of them is a piece.
@@ -315,6 +364,33 @@ namespace AiDotNet.Tokenization.Algorithms
         /// <inheritdoc />
         protected override string CleanupTokens(List<string> tokens)
         {
+            if (_decoders is { Count: > 0 }) return TokenDecoderStep.Decode(tokens, _decoders);
+            if (_byteFallback)
+            {
+                var decoded = new System.Text.StringBuilder();
+                var bytes = new List<byte>();
+                void Flush()
+                {
+                    if (bytes.Count == 0) return;
+                    decoded.Append(System.Text.Encoding.UTF8.GetString(bytes.ToArray()));
+                    bytes.Clear();
+                }
+
+                foreach (string token in tokens)
+                {
+                    if (token.Length == 6 && token.StartsWith("<0x", StringComparison.Ordinal) && token[5] == '>'
+                        && byte.TryParse(token.Substring(3, 2), System.Globalization.NumberStyles.HexNumber,
+                            System.Globalization.CultureInfo.InvariantCulture, out byte value))
+                        bytes.Add(value);
+                    else
+                    {
+                        Flush();
+                        decoded.Append(token);
+                    }
+                }
+                Flush();
+                return decoded.ToString().Replace(_metaspaceReplacement ?? "\u2581", " ").TrimStart();
+            }
             return string.Concat(tokens).Replace("\u2581", " ").TrimStart();
         }
 
