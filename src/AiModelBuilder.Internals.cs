@@ -643,12 +643,6 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         return null;
     }
 
-    private void ApplyGpuConfiguration()
-    {
-        ApplyGpuConfigurationCore();
-        ReportAccelerationIfRequested();
-    }
-
     private void ReportAccelerationIfRequested()
     {
         if (!_reportAccelerationAtBuild)
@@ -694,230 +688,23 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         return result;
     }
 
-    private void ApplyGpuConfigurationCore()
-    {
-        // No GPU configuration: the builder does not choose the device. The engine the process is on stays, which is
-        // the CPU engine unless the caller opted in to the GPU (ConfigureGpuAcceleration on this builder, or at the
-        // engine: EngineOptions.AutoDetectGpu, AiDotNetEngine.AutoDetectAndConfigureGpu() or an assigned engine).
-        // The builder used to auto-detect here on every build, so the same code trained on CUDA on one machine, on
-        // OpenCL or Vulkan on the next and on the CPU on a third, with results (and failures) that followed the
-        // hardware (#2761). It also made a tiny model pay a host-device copy per op and left the GPU engine
-        // installed for whatever ran next in the process.
-        if (_gpuAccelerationConfig == null)
-        {
-            // AIDOTNET_DISABLE_GPU still forces the CPU engine over one adopted earlier in the process.
-            var disableGpu = Environment.GetEnvironmentVariable("AIDOTNET_DISABLE_GPU");
-            if (!string.IsNullOrEmpty(disableGpu))
+    private AiDotNet.Engines.ModelEngineLease ApplyGpuConfigurationCore()
+        => AiDotNet.Engines.GpuDeviceSelection.Acquire(_gpuAccelerationConfig, ValidatedGpuExecutionOptions());
+
+    private AiDotNet.Engines.ModelEngineLease AcquireInferenceEngine()
+        => _gpuAccelerationConfig is { EnableForInference: false }
+            ? AiDotNet.Engines.GpuDeviceSelection.Acquire(new AiDotNet.Engines.GpuAccelerationConfig
             {
-                UseCpuEngine();
-            }
+                UsageLevel = AiDotNet.Engines.GpuUsageLevel.AlwaysCpu
+            })
+            : ApplyGpuConfigurationCore();
 
-            return;
-        }
-
-        if (_gpuAccelerationConfig.UsageLevel == AiDotNet.Engines.GpuUsageLevel.AlwaysCpu)
-        {
-            UseCpuEngine();
-            return;
-        }
-
-        if (_gpuAccelerationConfig.DeviceType == AiDotNet.Engines.GpuDeviceType.CPU)
-        {
-            UseCpuEngine();
-            return;
-        }
-
-        if (_gpuAccelerationConfig.DeviceType == AiDotNet.Engines.GpuDeviceType.CUDA)
-        {
-            Environment.SetEnvironmentVariable("AIDOTNET_DIRECTGPU_BACKENDS", "cuda");
-        }
-        else if (_gpuAccelerationConfig.DeviceType == AiDotNet.Engines.GpuDeviceType.OpenCL)
-        {
-            Environment.SetEnvironmentVariable("AIDOTNET_DIRECTGPU_BACKENDS", "opencl");
-        }
-
-        // Apply configuration based on usage level
-        switch (_gpuAccelerationConfig.UsageLevel)
-        {
-            case AiDotNet.Engines.GpuUsageLevel.AlwaysCpu:
-                // Force CPU-only execution (useful for debugging, testing, or CPU-only servers)
-                UseCpuEngine();
-                break;
-
-            case AiDotNet.Engines.GpuUsageLevel.Default:
-                // Balanced GPU usage - recommended mode for most users
-                // Auto-detect GPU with intelligent fallback for typical desktop GPUs
-                try
-                {
-                    bool gpuDetected = AiDotNetEngine.AutoDetectAndConfigureGpu();
-                    if (!gpuDetected)
-                    {
-                        // No GPU detected - system already fell back to CPU
-                        // No error needed, CPU fallback is expected behavior
-                    }
-                }
-                catch (Exception ex)
-                {
-                    // GPU initialization failed - fall back to CPU
-                    System.Diagnostics.Trace.TraceWarning($"[AiDotNet] GPU initialization failed: {ex}");
-                    System.Diagnostics.Trace.TraceWarning("[AiDotNet] Falling back to CPU execution");
-                    UseCpuEngine();
-                }
-                break;
-
-            case AiDotNet.Engines.GpuUsageLevel.Conservative:
-                // Use GPU conservatively - auto-detect but use higher thresholds and more frequent CPU fallback
-                // This is for older/slower GPUs or systems where GPU reliability is a concern
-                try
-                {
-                    bool gpuDetected = AiDotNetEngine.AutoDetectAndConfigureGpu();
-                    if (gpuDetected)
-                    {
-                        Console.WriteLine($"[AiDotNet] Conservative GPU mode enabled: {AiDotNetEngine.Current.Name}");
-                        Console.WriteLine("[AiDotNet] GPU will be used only for very large operations (100K+ elements)");
-                    }
-                    else
-                    {
-                        // No GPU detected - fall back to CPU (expected behavior in Conservative mode)
-                        Console.WriteLine("[AiDotNet] No GPU detected - using CPU (Conservative mode)");
-                    }
-                }
-                catch (Exception ex)
-                {
-                    // GPU initialization failed in Conservative mode - fall back to CPU silently
-                    System.Diagnostics.Trace.TraceWarning($"[AiDotNet] GPU initialization failed in Conservative mode: {ex}");
-                    System.Diagnostics.Trace.TraceWarning("[AiDotNet] Falling back to CPU execution");
-                    UseCpuEngine();
-                }
-                break;
-
-            case AiDotNet.Engines.GpuUsageLevel.Aggressive:
-                // Force GPU with minimal fallback - throw exception if GPU is not available
-                // This is for users with high-end GPUs who want maximum performance and need to know if GPU fails
-                try
-                {
-                    bool gpuDetected = AiDotNetEngine.AutoDetectAndConfigureGpu();
-                    if (!gpuDetected)
-                    {
-                        throw new InvalidOperationException(
-                            "GPU acceleration is set to Aggressive mode but no compatible GPU was detected. " +
-                            "Aggressive mode requires a GPU to be available. " +
-                            "Options: (1) Install a compatible GPU (NVIDIA/AMD/Intel), " +
-                            "(2) Install GPU drivers, " +
-                            "(3) Use GpuUsageLevel.Default for automatic CPU fallback, " +
-                            "(4) Use GpuUsageLevel.AlwaysCpu for CPU-only execution.");
-                    }
-
-                    // Verify GPU is actually being used
-                    if (!AiDotNetEngine.Current.SupportsGpu)
-                    {
-                        throw new InvalidOperationException(
-                            "GPU acceleration is set to Aggressive mode but the current engine does not support GPU. " +
-                            "This may indicate a GPU initialization failure. Check GPU drivers and compatibility.");
-                    }
-
-                    Console.WriteLine($"[AiDotNet] Aggressive GPU mode enabled: {AiDotNetEngine.Current.Name}");
-                }
-                catch (InvalidOperationException)
-                {
-                    // Re-throw our explicit exceptions
-                    throw;
-                }
-                catch (Exception ex)
-                {
-                    // GPU initialization failed in Aggressive mode - this is an error
-                    throw new InvalidOperationException(
-                        $"GPU acceleration is set to Aggressive mode but GPU initialization failed: {ex.Message}. " +
-                        $"Aggressive mode requires a working GPU. " +
-                        $"Options: (1) Fix GPU drivers/setup, " +
-                        $"(2) Use GpuUsageLevel.Default for automatic CPU fallback, " +
-                        $"(3) Use GpuUsageLevel.AlwaysCpu for CPU-only execution.",
-                        ex);
-                }
-                break;
-
-            case AiDotNet.Engines.GpuUsageLevel.AlwaysGpu:
-                // Force all operations to GPU - maximize GPU utilization
-                // Similar to Aggressive but even more strict
-                try
-                {
-                    bool gpuDetected = AiDotNetEngine.AutoDetectAndConfigureGpu();
-                    if (!gpuDetected)
-                    {
-                        throw new InvalidOperationException(
-                            "GPU acceleration is set to AlwaysGpu mode but no compatible GPU was detected. " +
-                            "AlwaysGpu mode requires a GPU to be available. " +
-                            "Options: (1) Install a compatible GPU (NVIDIA/AMD/Intel), " +
-                            "(2) Install GPU drivers, " +
-                            "(3) Use GpuUsageLevel.Default for automatic CPU fallback, " +
-                            "(4) Use GpuUsageLevel.AlwaysCpu for CPU-only execution.");
-                    }
-
-                    // Verify GPU is actually being used
-                    if (!AiDotNetEngine.Current.SupportsGpu)
-                    {
-                        throw new InvalidOperationException(
-                            "GPU acceleration is set to AlwaysGpu mode but the current engine does not support GPU. " +
-                            "This may indicate a GPU initialization failure. Check GPU drivers and compatibility.");
-                    }
-
-                    Console.WriteLine($"[AiDotNet] AlwaysGpu mode enabled: {AiDotNetEngine.Current.Name}");
-                    Console.WriteLine("[AiDotNet] All operations will run on GPU for maximum GPU utilization");
-                }
-                catch (InvalidOperationException)
-                {
-                    // Re-throw our explicit exceptions
-                    throw;
-                }
-                catch (Exception ex)
-                {
-                    // GPU initialization failed in AlwaysGpu mode - this is an error
-                    throw new InvalidOperationException(
-                        $"GPU acceleration is set to AlwaysGpu mode but GPU initialization failed: {ex.Message}. " +
-                        $"AlwaysGpu mode requires a working GPU. " +
-                        $"Options: (1) Fix GPU drivers/setup, " +
-                        $"(2) Use GpuUsageLevel.Default for automatic CPU fallback, " +
-                        $"(3) Use GpuUsageLevel.AlwaysCpu for CPU-only execution.",
-                        ex);
-                }
-                break;
-
-            default:
-                throw new ArgumentException($"Unknown GPU usage level: {_gpuAccelerationConfig.UsageLevel}");
-        }
-
-        if (_gpuAccelerationConfig.DeviceType != AiDotNet.Engines.GpuDeviceType.Auto)
-        {
-            Console.WriteLine($"[AiDotNet] DirectGpu backend order forced to {_gpuAccelerationConfig.DeviceType}.");
-        }
-
-        if (_gpuAccelerationConfig.DeviceIndex != 0)
-        {
-            Console.WriteLine("[AiDotNet] Warning: GPU DeviceIndex selection is not implemented for DirectGpu backends.");
-        }
-
-        // Apply advanced GPU execution options (Phase 2-3)
-        ApplyAdvancedGpuExecutionOptions();
-    }
-
-    /// <summary>
-    /// Applies advanced GPU execution options from the configuration.
-    /// </summary>
-    /// <remarks>
-    /// <para><b>Phase 2-3: GPU Execution Optimization</b></para>
-    /// <para>
-    /// Configures advanced execution features:
-    /// - Execution mode (eager, deferred, scoped-deferred)
-    /// - Graph compilation and kernel fusion
-    /// - Multi-stream compute/transfer overlap
-    /// - Memory management and prefetching
-    /// </para>
-    /// </remarks>
-    private void ApplyAdvancedGpuExecutionOptions()
+    // Retain advanced settings with the selected engine. Process environment defaults also affect unrelated builds.
+    private AiDotNet.Tensors.Engines.Gpu.GpuExecutionOptions? ValidatedGpuExecutionOptions()
     {
         if (_gpuAccelerationConfig == null)
         {
-            return;
+            return null;
         }
 
         // Convert to internal execution options
@@ -931,7 +718,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         catch (ArgumentException ex)
         {
             System.Diagnostics.Trace.TraceWarning($"[AiDotNet] Warning: Invalid GPU execution option: {ex}");
-            return;
+            return null;
         }
 
         // Log advanced options if verbose logging is enabled
@@ -949,31 +736,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             Console.WriteLine($"  Graph Caching: {(_gpuAccelerationConfig.CacheCompiledGraphs ? "Enabled" : "Disabled")}");
             Console.WriteLine($"  Profiling: {(_gpuAccelerationConfig.EnableProfiling ? "Enabled" : "Disabled")}");
         }
-
-        // Set environment variables for GPU execution options
-        // These are read by GpuExecutionOptions.FromEnvironment() when creating execution contexts
-        SetGpuExecutionEnvironmentVariables(executionOptions);
-    }
-
-    /// <summary>
-    /// Sets environment variables for GPU execution options.
-    /// </summary>
-    /// <param name="options">The execution options to set.</param>
-    private static void SetGpuExecutionEnvironmentVariables(AiDotNet.Tensors.Engines.Gpu.GpuExecutionOptions options)
-    {
-        Environment.SetEnvironmentVariable("AIDOTNET_GPU_MIN_ELEMENTS", options.MinGpuElements.ToString());
-        Environment.SetEnvironmentVariable("AIDOTNET_GPU_STREAMS", options.MaxComputeStreams.ToString());
-        Environment.SetEnvironmentVariable("AIDOTNET_GPU_FORCE_GPU", options.ForceGpu.ToString().ToLowerInvariant());
-        Environment.SetEnvironmentVariable("AIDOTNET_GPU_FORCE_CPU", options.ForceCpu.ToString().ToLowerInvariant());
-        Environment.SetEnvironmentVariable("AIDOTNET_GPU_ENABLE_GRAPH", options.EnableGraphCompilation.ToString().ToLowerInvariant());
-        Environment.SetEnvironmentVariable("AIDOTNET_GPU_ENABLE_FUSION", options.EnableAutoFusion.ToString().ToLowerInvariant());
-        Environment.SetEnvironmentVariable("AIDOTNET_GPU_MAX_MEMORY", options.MaxMemoryUsage.ToString("F2", System.Globalization.CultureInfo.InvariantCulture));
-        Environment.SetEnvironmentVariable("AIDOTNET_GPU_ENABLE_PREFETCH", options.EnablePrefetch.ToString().ToLowerInvariant());
-        Environment.SetEnvironmentVariable("AIDOTNET_GPU_ENABLE_OVERLAP", options.EnableComputeTransferOverlap.ToString().ToLowerInvariant());
-        Environment.SetEnvironmentVariable("AIDOTNET_GPU_EXECUTION_MODE", options.ExecutionMode.ToString());
-        Environment.SetEnvironmentVariable("AIDOTNET_GPU_RESIDENT", options.EnableGpuResidency.ToString().ToLowerInvariant());
-        Environment.SetEnvironmentVariable("AIDOTNET_GPU_PROFILING", options.EnableProfiling.ToString().ToLowerInvariant());
-        Environment.SetEnvironmentVariable("AIDOTNET_GPU_CACHE_GRAPHS", options.CacheCompiledGraphs.ToString().ToLowerInvariant());
+        return executionOptions;
     }
 
     /// <summary>
@@ -2001,21 +1764,6 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         }
 
         return (quantizedModel, info, retentionReport);
-    }
-
-    /// <summary>
-    /// Puts the process on the CPU engine, replacing <see cref="AiDotNetEngine.Current"/> only when it is not one already.
-    /// </summary>
-    /// <remarks>
-    /// The engine is process-wide and every model reads it on each operation. <see cref="AiDotNetEngine.ResetToCpu"/> installs a
-    /// new <see cref="CpuEngine"/> even when the process already runs on one, and swapping engines under a model that is
-    /// training on another thread loses that step's update (measured: 3 of 20 FTTransformer steps moved under half of the
-    /// network while another thread kept resetting the engine). Every BuildAsync on a CPU configuration did that swap.
-    /// </remarks>
-    private static void UseCpuEngine()
-    {
-        if (AiDotNetEngine.Current.GetType() == typeof(CpuEngine)) return;
-        AiDotNetEngine.ResetToCpu();
     }
 
     /// <summary>

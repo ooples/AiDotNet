@@ -294,6 +294,9 @@ internal sealed class FusedTrainingSession<T>
     /// <summary>True once a fused step has trained the model; later steps must stay fused or fail loudly.</summary>
     public bool IsCommitted { get; private set; }
 
+    // The training loop's momentum in the last step (see GradientBasedOptimizerBase.ActiveLoopMomentum).
+    private double _loopMomentum;
+
     /// <summary>True when the fused path is off for this model (it proved unusable, or the model opts out);
     /// steps go to the eager tape.</summary>
     public bool IsDisabled { get; set; }
@@ -442,6 +445,7 @@ internal sealed class FusedTrainingSession<T>
         lossTensor = null;
         LastFallbackException = null;
         LastStepRanOutsidePlan = false;
+        LastDeclineWasUnmappedOptimizer = false;
         // Draws a declined plan's step left for the eager step that followed it; that step has run by now.
         CompiledStepRandom<T>.DisarmReplay(this);
 
@@ -495,10 +499,23 @@ internal sealed class FusedTrainingSession<T>
 
         var optimizer = request.Optimizer;
         if (OverridesStepBelowFusedSpec(optimizer.GetType()))
+        {
+            LastDeclineWasUnmappedOptimizer = !isDistributed && _mixedPrecision is null;
             return Decline($"optimizer {optimizer.GetType().Name} overrides its step below its fused mapping; the fused "
                 + "kernel would run the base algorithm and bypass that step");
+        }
+        // A training loop with momentum of its own runs another update than the optimizer's plain step. Going from one to
+        // the other starts a new plan: the plain step has no optimizer state to carry, and the loop's velocity ends with it.
+        double loopMomentum = (optimizer as Optimizers.GradientBasedOptimizerBase<T, Tensor<T>, Tensor<T>>)?.ActiveLoopMomentum ?? 0.0;
+        if (IsCommitted && !loopMomentum.Equals(_loopMomentum)) Reset(stickyDisable: false);
+        _loopMomentum = loopMomentum;
         if (!TryMapToFusedOptimizerConfig(optimizer, out var config))
+        {
+            // Every gate above passed: only the optimizer has no fused kernel. The model may still run the compiled
+            // forward and backward and hand the gradients to the optimizer (NeuralNetworkBase's compiled-gradients step).
+            LastDeclineWasUnmappedOptimizer = !isDistributed && _mixedPrecision is null;
             return Decline($"optimizer {optimizer.GetType().Name} not compatible with fused kernel");
+        }
         if (request.Layers.Count == 0 && (request.ExtraParameters is null || request.ExtraParameters.Count == 0))
             return Decline("no trainable layers");
 
@@ -1074,6 +1091,13 @@ internal sealed class FusedTrainingSession<T>
         Reset(stickyDisable: true);
         return kind;
     }
+    /// <summary>
+    /// Whether the last step was declined only because its optimizer's update cannot run in the plan (it has no fused
+    /// kernel, or overrides its step below its fused mapping) while every model gate passed and the step is neither
+    /// distributed nor mixed precision, so a compiled forward and backward with the optimizer's own step may run.
+    /// </summary>
+    internal bool LastDeclineWasUnmappedOptimizer { get; private set; }
+
     private FusedStepOutcome Decline(string reason)
     {
         LastMissReason = reason;
