@@ -3089,13 +3089,21 @@ public static partial class LayerHelper<T>
     }
 
     /// <summary>
-    /// Creates a default Radial Basis Function (RBF) neural network layer configuration.
+    /// Creates default radial basis function (RBF) network layers that require standardized inputs.
     /// </summary>
     /// <param name="architecture">The neural network architecture specification.</param>
     /// <param name="hiddenSize">The size of the hidden layer. If set to 0 or negative, a default size will be calculated.</param>
     /// <param name="rbfFunction">The radial basis function to use. If null, a default Gaussian RBF will be used.</param>
     /// <returns>A collection of layers configured for RBF network processing.</returns>
     /// <remarks>
+    /// <para>
+    /// <b>Standardize features before using these layers.</b> Fit a scaler on the training set to give each varying
+    /// feature mean zero and unit variance. Apply the same transformation at prediction time. These layers
+    /// initialize centers independently of the data and use a width of the square root of the input dimension.
+    /// Unscaled inputs far from the centers can make every Gaussian response round to zero, so only the output
+    /// bias learns. For a scaling example and an opt-in alternative that uses training rows as centers, see
+    /// <see cref="AiDotNet.NeuralNetworks.RadialBasisFunctionNetwork{T}"/>.
+    /// </para>
     /// <para>
     /// <b>For Beginners:</b> A Radial Basis Function (RBF) Network is a special type of neural network that uses
     /// "distance" to make predictions. Instead of gradually learning patterns through weights like standard

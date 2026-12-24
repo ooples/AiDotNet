@@ -4995,13 +4995,15 @@ jobs:
         shell: pwsh
         env:
           SCOPE_RESULT: ${{ needs.two-gpu-distributed-scope.result }}
+          REQUIRES_VALIDATION: ${{ needs.select-shards.outputs.requires_validation || 'true' }}
           REQUIRED: ${{ needs.two-gpu-distributed-scope.outputs.run }}
           RESULT: ${{ needs.two-gpu-distributed-acceptance.result }}
         run: |
           if ($env:SCOPE_RESULT -cne 'success' -or $env:REQUIRED -cnotin @('true', 'false')) {
             throw 'Two-GPU acceptance scope did not return a valid decision.'
           }
-          if ($env:REQUIRED -ceq 'true' -and $env:RESULT -cne 'success') {
+          # A scoped path can be documentation-only. Only an explicit non-runtime decision waives acceptance.
+          if ($env:REQUIRES_VALIDATION -cne 'false' -and $env:REQUIRED -ceq 'true' -and $env:RESULT -cne 'success') {
             throw "Two-GPU acceptance was required but reported '$env:RESULT'."
           }
 

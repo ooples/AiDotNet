@@ -6,7 +6,7 @@ using AiDotNet.Optimizers;
 namespace AiDotNet.NeuralNetworks;
 
 /// <summary>
-/// Represents a Radial Basis Function Network, which is a type of neural network that uses radial basis functions as activation functions.
+/// A radial basis function network. The default layers require standardized input features.
 /// </summary>
 /// <remarks>
 /// <para>
@@ -16,10 +16,17 @@ namespace AiDotNet.NeuralNetworks;
 /// function approximation, classification, and systems control problems.
 /// </para>
 /// <para>
-/// For standardized inputs, the default network uses independent unit-normal centers and an initial
-/// width equal to the square root of the input dimension. It never copies input rows into its centers.
-/// <see cref="RadialBasisFunctionNetworkOptions.UseTrainingExamplesAsCenters"/> opts into placing
-/// centers on training examples. Those rows may appear verbatim in a saved model or clone.
+/// <b>Standardize each input feature before training and prediction.</b> Fit a scaler on the training rows only,
+/// so each varying feature has mean zero and unit variance. Reuse the same scaler for validation and prediction.
+/// The default layers do not scale inputs. They draw independent unit-normal centers and start each width at
+/// the square root of the input dimension. Far from those centers, all Gaussian responses can round to zero,
+/// leaving only the output bias able to learn.
+/// </para>
+/// <para>
+/// If inputs must stay in their original units, you can set
+/// <see cref="RadialBasisFunctionNetworkOptions.UseTrainingExamplesAsCenters"/> to place centers on rows from
+/// the first training batch and derive widths from their spread. Choose this only if those rows may be shared
+/// verbatim in a saved model or clone. The default never copies input rows into its centers.
 /// </para>
 /// <para><b>For Beginners:</b> A Radial Basis Function Network is a special type of neural network designed to learn patterns differently than standard networks.
 /// 
@@ -41,14 +48,17 @@ namespace AiDotNet.NeuralNetworks;
 /// </remarks>
 /// <example>
 /// <code>
-/// var architecture = new NeuralNetworkArchitecture&lt;float&gt;(inputFeatures: 8, outputSize: 4);
-/// var input = Tensor&lt;float&gt;.CreateRandom(new[] { 1, 10 });
-/// var trainX = Tensor&lt;float&gt;.CreateRandom(4, 8);
-/// var trainY = Tensor&lt;float&gt;.CreateRandom(4, 2);
+/// var raw = new Matrix&lt;float&gt;(new float[,] { { 98, 10 }, { 102, 30 }, { 101, 10 }, { 99, 30 } });
+/// var scaler = new AiDotNet.Preprocessing.Scalers.StandardScaler&lt;float&gt;();
+/// var trainX = Tensor&lt;float&gt;.FromMatrix(scaler.FitTransform(raw));
+/// var trainY = Tensor&lt;float&gt;.FromMatrix(new Matrix&lt;float&gt;(new float[,] { { 1 }, { 4 }, { 3 }, { 2 } }));
+/// var architecture = new NeuralNetworkArchitecture&lt;float&gt;(
+///     InputType.OneDimensional, NeuralNetworkTaskType.Regression, inputSize: 2, outputSize: 1);
 /// var result = new AiModelBuilder&lt;float, Tensor&lt;float&gt;, Tensor&lt;float&gt;&gt;()
 ///     .ConfigureModel(new RadialBasisFunctionNetwork&lt;float&gt;(architecture))
 ///     .Build(trainX, trainY);
-/// var output = result.Predict(input);
+/// var next = new Matrix&lt;float&gt;(new float[,] { { 100, 20 } });
+/// var output = result.Predict(Tensor&lt;float&gt;.FromMatrix(scaler.Transform(next)));
 /// </code>
 /// </example>
 /// <typeparam name="T">The numeric type used for calculations, typically float or double.</typeparam>
