@@ -29,12 +29,17 @@ namespace AiDotNet.Training;
 /// is (<see cref="BuiltByForward"/>). Such a step trains through the closure guard, which does that and copies the new
 /// data in.
 /// </para>
+/// <para>
+/// A plain number, flag or enum is a constant of the plan. The record therefore also holds the value of every setting
+/// (<see cref="ModelSetting"/>) the model had when it was traced; a step that finds another value is traced again.
+/// </para>
 /// </remarks>
 internal sealed class StepTensorTrace<T>
 {
     private static readonly ConditionalWeakTable<object, StepTensorTrace<T>> ByPlan = new();
 
     private readonly List<HeldTensor> _held = new();
+    private List<ModelSetting> _settings = new();
 
     private StepTensorTrace()
     {
@@ -50,6 +55,22 @@ internal sealed class StepTensorTrace<T>
     /// <summary>Tensors read from fields of the model or its layers.</summary>
     internal int HeldCount => _held.Count;
 
+    /// <summary>What the trace computed, scalar operands included; null outside a trace.</summary>
+    internal ObjectiveSignature? Signature { get; private set; }
+
+    /// <summary>The settings that no longer have the value the plan was traced with, or null when all still do.</summary>
+    internal List<ModelSetting>? ChangedSettings()
+    {
+        List<ModelSetting>? changed = null;
+        foreach (var setting in _settings)
+            if (setting.Changed) (changed ??= new List<ModelSetting>()).Add(setting);
+        return changed;
+    }
+
+    /// <summary>Stops comparing settings that turned out not to change what the step computes.</summary>
+    internal void Forget(IReadOnlyCollection<ModelSetting> settings)
+        => _settings.RemoveAll(setting => settings.Any(setting.IsSameSetting));
+
     /// <summary>The record attached to a plan, or null.</summary>
     internal static StepTensorTrace<T>? For(object plan) => ByPlan.TryGetValue(plan, out var trace) ? trace : null;
 
@@ -57,7 +78,7 @@ internal sealed class StepTensorTrace<T>
     internal void AttachTo(object plan)
     {
         ByPlan.Remove(plan);
-        if (_held.Count > 0) ByPlan.Add(plan, this);
+        if (_held.Count > 0 || _settings.Count > 0) ByPlan.Add(plan, this);
     }
 
     /// <summary>
@@ -69,10 +90,13 @@ internal sealed class StepTensorTrace<T>
     /// <param name="input">The plan's input tensor.</param>
     /// <param name="target">The plan's target tensor.</param>
     /// <param name="loss">The traced loss.</param>
+    /// <param name="settings">The model's settings, collected before the forward ran.</param>
     internal static StepTensorTrace<T> Read(
-        IReadOnlyList<TensorHolder> before, Func<IReadOnlyList<TensorHolder>> after, Tensor<T>[] parameters, Tensor<T> input, Tensor<T> target, Tensor<T> loss)
+        IReadOnlyList<TensorHolder> before, Func<IReadOnlyList<TensorHolder>> after, Tensor<T>[] parameters, Tensor<T> input, Tensor<T> target, Tensor<T> loss,
+        IEnumerable<ModelSetting> settings)
     {
-        var result = new StepTensorTrace<T>();
+        // A value the forward itself wrote is state it reports, not a setting it was given.
+        var result = new StepTensorTrace<T> { _settings = settings.Where(setting => !setting.Changed).ToList() };
         if (GraphMode.Current is not { } scope) return result;
         result.HostRead = scope.HostReadOp;
 
@@ -102,7 +126,7 @@ internal sealed class StepTensorTrace<T>
         }
 
         var seen = new HashSet<object>(TensorReferenceComparer<object>.Instance);
-        foreach (var read in ExternalReads(scope, parameters, loss))
+        foreach (var read in ExternalReads(scope, parameters, loss, out var signature))
         {
             if (read is not ISignatureTensor tensor || tensor.SignatureShape.Any(d => d == 0)) continue;
             var storage = tensor.SignatureStorageIdentity;
@@ -112,13 +136,15 @@ internal sealed class StepTensorTrace<T>
             else
                 result.BuiltByForward++;
         }
+        result.Signature = signature;
         return result;
     }
 
     // Everything the traced operations read that no traced operation produced. The signature's leaves include tensors an
     // operation's delegate captured (an index tensor, say); when an operation has a capture that cannot be compared, the
     // walk stops there, so the operations' declared inputs and saved state are added for all of them.
-    private static IEnumerable<object> ExternalReads(LazyTensorScope scope, Tensor<T>[] parameters, Tensor<T> loss)
+    private static IEnumerable<object> ExternalReads(
+        LazyTensorScope scope, Tensor<T>[] parameters, Tensor<T> loss, out ObjectiveSignature signature)
     {
         var produced = new HashSet<object>(TensorReferenceComparer<object>.Instance);
         var reads = new List<object>();
@@ -133,7 +159,7 @@ internal sealed class StepTensorTrace<T>
             produced.Add(signable.OutputTensor);
             if (signable.AuxiliaryOutput is { } auxiliary) produced.Add(auxiliary);
         }
-        ObjectiveSignature.Build(scope.Nodes, parameters, out var leaves, loss);
+        signature = ObjectiveSignature.Build(scope.Nodes, parameters, out var leaves, loss);
         reads.AddRange(leaves);
         return reads.Where(read => !produced.Contains(read));
     }
@@ -249,7 +275,10 @@ internal static class TensorHolders
     private static readonly ConcurrentDictionary<Type, FieldInfo[]> FieldsOf = new();
 
     /// <summary>Every tensor reachable from <paramref name="owner"/> through fields, arrays, lists and dictionaries.</summary>
-    internal static IReadOnlyList<TensorHolder> Collect(object? owner, IEnumerable<object> also)
+    /// <param name="owner">The model.</param>
+    /// <param name="also">Further objects the step reads, such as its layers.</param>
+    /// <param name="settings">Receives the settings of every object visited, when given.</param>
+    internal static IReadOnlyList<TensorHolder> Collect(object? owner, IEnumerable<object> also, List<ModelSetting>? settings = null)
     {
         var found = new List<TensorHolder>();
         var visited = new HashSet<object>(TensorReferenceComparer<object>.Instance);
@@ -281,6 +310,7 @@ internal static class TensorHolders
                     foreach (var item in items.Cast<object?>().ToArray()) Visit(item, () => item, refilled);
                     break;
                 default:
+                    settings?.AddRange(ModelSetting.Of(current));
                     foreach (var field in FieldsOf.GetOrAdd(current.GetType(), ReferenceFields))
                         Visit(field.GetValue(current), () => field.GetValue(current), refilled);
                     break;

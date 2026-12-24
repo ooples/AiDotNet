@@ -548,7 +548,7 @@ internal sealed class FusedTrainingSession<T>
             LastStepRanOutsidePlan = true;
             LastMissReason = request.GraphBreakReason;
             if (_owner is NeuralNetworks.NeuralNetworkBase<T> broken)
-                broken.NoteCompiledStep(CompiledTapeTrainingStep<T>.ConfiguredPlanIdentity, clippedOutsidePlan: false);
+                broken.NoteCompiledStep(CompiledTapeTrainingStep<T>.ConfiguredPlanIdentity);
             lossTensor = hybridLoss!;
             loss = hybridLoss!.Length > 0 ? hybridLoss[0] : NumOps.Zero;
             InvalidateDerivedWeightCaches();
@@ -885,7 +885,7 @@ internal sealed class FusedTrainingSession<T>
         loss = stepLoss;
         lossTensor = deferredLoss.Value;
         if (_owner is NeuralNetworks.NeuralNetworkBase<T> stepped)
-            stepped.NoteCompiledStep(CompiledTapeTrainingStep<T>.ConfiguredPlanIdentity, clippedOutsidePlan: isDistributed);
+            stepped.NoteCompiledStep(CompiledTapeTrainingStep<T>.ConfiguredPlanIdentity);
 
         // The plan wrote the weights in place, past the version counters an eager optimizer step bumps, so every
         // derived weight copy (CPU packed inference weights, GPU-resident uploads) is stale. Inference read those

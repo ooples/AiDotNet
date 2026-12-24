@@ -148,6 +148,10 @@ public static partial class CompiledTapeTrainingStep<T>
         // The forward builds tensors itself every step (StepTensorTrace.BuiltByForward), so an ordinary step goes through
         // the closure guard, which copies each step's data into the plan.
         internal bool guardsStepTensors;
+        // Settings whose change left the traced step the same: not compared again in this lifecycle.
+        internal readonly List<ModelSetting> unreadSettings = new();
+        // Traces made because a setting changed, for the warning about one that changes on every step.
+        internal int settingRetraces;
         internal int cachedParameterSurfaceEpoch = -1;
         internal bool cachedHasUnversionedLayer;
         internal bool cachedHasExtras;
@@ -582,6 +586,10 @@ public static partial class CompiledTapeTrainingStep<T>
     /// were. For a step still running on the device, asking waits for it.</summary>
     internal static bool PlanSkippedLastUpdate(object plan)
         => plan is CompiledTrainingPlan<T> { LastStepSkippedNonFiniteGradients: true };
+
+    /// <summary>How many of <paramref name="plan"/>'s steps found NaN or infinite gradients.</summary>
+    internal static int PlanSkippedUpdates(object plan)
+        => plan is CompiledTrainingPlan<T> compiled ? compiled.NonFiniteStepsSkipped : 0;
 
     internal static bool TryConsumeDistributedReplayDisagreement(
         [System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out string? reason)
@@ -1381,6 +1389,8 @@ public static partial class CompiledTapeTrainingStep<T>
         CurrentState.closureState?.Clear(keepAlive: null);
         CurrentState.closureState = null;
         CurrentState.guardsStepTensors = false;
+        CurrentState.unreadSettings.Clear();
+        CurrentState.settingRetraces = 0;
         // Reset the fused-engagement counter — from this point on, any
         // assertion about "fused ran at least N times" should reflect the
         // new lifecycle.
@@ -1740,6 +1750,7 @@ public static partial class CompiledTapeTrainingStep<T>
         {
             if (!closure.IsDynamic)
             {
+                long checkStarted = System.Diagnostics.Stopwatch.GetTimestamp();
                 ClosureGuardResult probe;
                 ObjectiveSignature? signature;
                 object[] leaves;
@@ -1820,6 +1831,7 @@ public static partial class CompiledTapeTrainingStep<T>
                 }
 
                 closure.RecordStep(failed: entry is null, reason: reason);
+                t_checkTicks += System.Diagnostics.Stopwatch.GetTimestamp() - checkStarted;
                 if (entry is null) Fd("closure objective plan cache miss, compiling this step: " + reason);
                 if (closure.IsDynamic)
                     ReportClosureFallback(closure, ClosureFallbackReason.Dynamic,
@@ -1877,10 +1889,30 @@ public static partial class CompiledTapeTrainingStep<T>
         out StepTensorTrace<T>? reads)
     {
         IReadOnlyList<TensorHolder> Held() => TensorHolders.Collect(owner, layers);
-        var before = Held();
+        var settings = new List<ModelSetting>();
+        var before = TensorHolders.Collect(owner, layers, settings);
+        var unread = CurrentState.unreadSettings;
         var loss = computeLoss(forward(input), target);
-        reads = StepTensorTrace<T>.Read(before, Held, parameters, input, target, loss);
+        reads = StepTensorTrace<T>.Read(before, Held, parameters, input, target, loss,
+            settings.Where(setting => !unread.Any(setting.IsSameSetting)));
         return loss;
+    }
+
+    /// <summary>After a step was traced again for changed settings: when it still computes the same, those settings do
+    /// not belong to it and stop being compared.</summary>
+    private static void LearnFromRetrace(List<ModelSetting> changed, StepTensorTrace<T> previous, StepTensorTrace<T> now)
+    {
+        var state = CurrentState;
+        if (previous.Signature is { } old && now.Signature is { } current && old.Equals(current))
+        {
+            state.unreadSettings.AddRange(changed);
+            now.Forget(changed);
+            return;
+        }
+
+        if (++state.settingRetraces == 4)
+            System.Diagnostics.Trace.TraceWarning($"[AiDotNet] The setting {changed[0]} has changed on several training steps. "
+                + "Each change compiles the training step again, which can take longer than the step itself.");
     }
 
     private static string? UnreplayableStep(StepTensorTrace<T> reads)
@@ -1942,6 +1974,12 @@ public static partial class CompiledTapeTrainingStep<T>
         guard?.AttachTo(plan);
         return plan;
     }
+
+    [ThreadStatic] private static long t_checkTicks;
+
+    /// <summary>Stopwatch ticks this thread has spent finding out whether a plan still fits its step and giving it the
+    /// step's data (diagnostics and tests: the cost of the check itself).</summary>
+    internal static long CheckTicks => t_checkTicks;
 
     [ThreadStatic] private static int t_lastClosurePlanCount;
     [ThreadStatic] private static bool t_lastClosureIsDynamic;
@@ -2390,20 +2428,30 @@ public static partial class CompiledTapeTrainingStep<T>
                 plan = SelectOrTrace();
                 if (!compiledThisCall && StepTensorTrace<T>.For(plan) is { } reads)
                 {
-                    if (reads.TryLoad())
+                    long checkStarted = System.Diagnostics.Stopwatch.GetTimestamp();
+                    var changedSettings = reads.ChangedSettings();
+                    bool replayable = changedSettings is null && reads.TryLoad();
+                    t_checkTicks += System.Diagnostics.Stopwatch.GetTimestamp() - checkStarted;
+                    if (replayable)
                     {
                         loadedReads = reads;
                     }
                     else
                     {
-                        // A tensor the model holds changed its shape or went away: trace this step; the new plan takes
-                        // the optimizer over as it does for a new batch shape.
-                        Fd("a tensor the plan reads from the model no longer fits; tracing the step again");
+                        // A setting changed, or a tensor the model holds changed its shape or went away: trace this
+                        // step; the new plan takes the optimizer over as it does for a new batch shape.
+                        Fd((changedSettings is null
+                            ? "a tensor the plan reads from the model no longer fits"
+                            : "changed: " + string.Join(", ", changedSettings)) + "; tracing the step again");
                         _shapeSwitchFrom ??= _configuredPlan;
                         _retiringCache?.Invalidate();
                         _retiringCache = cache;
                         _cache = cache = new CompiledModelCache<T>();
-                        plan = SelectOrTrace();
+                        // As for any new plan: it keeps the buffers it is traced on.
+                        using (FirstCompiledStepAllocationScope.Enter(true))
+                            plan = SelectOrTrace();
+                        if (changedSettings is not null && tracedReads is not null)
+                            LearnFromRetrace(changedSettings, reads, tracedReads);
                     }
                 }
 
@@ -3193,7 +3241,7 @@ public static partial class CompiledTapeTrainingStep<T>
                 StepTensorTrace<T>? tracedReads = null;
                 using (var stepRandom = CompiledStepRandom<T>.BeginRecording())
                 {
-                    plan = cache.GetOrCompileTraining(
+                    ICompiledTrainingPlan<T> SelectOrTrace() => cache.GetOrCompileTraining(
                         compositeKey,
                         () =>
                         {
@@ -3205,6 +3253,18 @@ public static partial class CompiledTapeTrainingStep<T>
                             return traced;
                         },
                         parameters);
+                    plan = SelectOrTrace();
+                    // The coordinator holds the optimizer unless the update runs in the plan, so a plan traced with other
+                    // settings can simply be replaced.
+                    if (!compiledNow && engaged is null && StepTensorTrace<T>.For(plan) is { } earlier
+                        && earlier.ChangedSettings() is { } changedSettings)
+                    {
+                        Fd("changed: " + string.Join(", ", changedSettings) + "; tracing the step again");
+                        cache.Invalidate();
+                        using (FirstCompiledStepAllocationScope.EnterOnThisThread(true))
+                            plan = SelectOrTrace();
+                        if (tracedReads is not null) LearnFromRetrace(changedSettings, earlier, tracedReads);
+                    }
                     if (compiledNow)
                     {
                         CompiledStepRandom<T>.Attach(plan, stepRandom);
@@ -3222,6 +3282,8 @@ public static partial class CompiledTapeTrainingStep<T>
                     else if (StepTensorTrace<T>.For(plan) is { } reads)
                     {
                         loadedReads = reads;
+                        if (reads.ChangedSettings() is { } changed)
+                            throw new NotSupportedException($"The setting {changed[0]} changed, which the plan holding the optimizer cannot follow.");
                         if (!reads.TryLoad())
                             throw new NotSupportedException("A tensor the compiled plan reads from the model no longer fits it.");
                     }
