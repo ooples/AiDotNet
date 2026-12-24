@@ -14,29 +14,18 @@ using AiDotNet.NeuralNetworks;
 namespace AiDotNet.Diffusion.ImageEditing;
 
 /// <summary>
-/// Step1X-Edit model for one-step image editing using consistency distillation.
+/// Step1X-Edit applies text instructions to an image.
 /// </summary>
 /// <typeparam name="T">The numeric type used for calculations.</typeparam>
 /// <remarks>
 /// <para>
-/// Step1X-Edit achieves single-step image editing through consistency distillation,
-/// mapping directly from the source image and edit instruction to the edited result
-/// in one forward pass. Built on a DiT backbone distilled from a multi-step teacher.
+/// The default generation schedule has 28 denoising steps. The model uses a
+/// 16-channel latent representation and a flow matching scheduler.
 /// </para>
 /// <para>
-/// <b>For Beginners:</b> Step1X-Edit is the fastest editing model — it makes changes
-/// in a single step instead of the usual 20-50. This makes editing feel instant,
-/// perfect for interactive tools where you want immediate feedback.
-/// </para>
-/// <para>
-/// Technical specifications:
-/// - Architecture: DiT backbone with consistency distillation
-/// - Inference: Single-step (1 NFE) — no iterative denoising
-/// - Latent space: 16 channels
-/// - Distilled from multi-step rectified flow teacher
-/// - Guidance: 1.0 (distilled models don't need CFG)
-///
-/// Reference: StepFun, "Step1X-Edit", 2025
+/// <b>For Beginners:</b> Describe your edit in words. The model refines the
+/// image over several steps. Pass an explicit step count or set
+/// <see cref="DiffusionModelOptions{T}.DefaultInferenceSteps"/> to change the schedule.
 /// </para>
 /// </remarks>
 /// <example>
@@ -144,7 +133,7 @@ public partial class Step1XEditModel<T> : LatentDiffusionModelBase<T>
         {
             Name = "Step1X-Edit",
             Version = "1.0",
-            Description = "Single-step image editing via consistency distillation from rectified flow teacher",
+            Description = "Instruction-guided image editing with a 28-step default schedule",
             FeatureCount = (int)System.Math.Min((long)int.MaxValue, ParameterCount),
             Complexity = ParameterCount
         };
