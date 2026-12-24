@@ -84,7 +84,7 @@ internal sealed class RandomSearchRLAutoML<T>
                 parameters["AgentType"] = agentType.ToString();
 
                 // Train briefly, then evaluate without exploration.
-                var trainedAgent = CreateAgent(agentType, parameters);
+                var trainedAgent = CreateAgent(agentType, parameters, forTrial: true);
                 TrainEpisodes(trainedAgent, Math.Max(1, _options.TrainingEpisodesPerTrial));
                 var score = EvaluateEpisodes(trainedAgent, Math.Max(1, _options.EvaluationEpisodesPerTrial));
 
@@ -131,7 +131,7 @@ internal sealed class RandomSearchRLAutoML<T>
         summary.SearchEndedUtc = DateTimeOffset.UtcNow;
 
         // Create a fresh agent instance for full training using the best discovered parameters.
-        var bestAgent = CreateAgent(bestAgentType, bestParams);
+        var bestAgent = CreateAgent(bestAgentType, bestParams, forTrial: false);
         return (bestAgent, summary);
     }
 
@@ -268,7 +268,7 @@ internal sealed class RandomSearchRLAutoML<T>
         };
     }
 
-    private IRLAgent<T> CreateAgent(RLAutoMLAgentType agentType, IReadOnlyDictionary<string, object> parameters)
+    private IRLAgent<T> CreateAgent(RLAutoMLAgentType agentType, IReadOnlyDictionary<string, object> parameters, bool forTrial)
     {
         int stateSize = _environment.ObservationSpaceDimension;
         int actionSize = _environment.ActionSpaceSize;
@@ -290,7 +290,7 @@ internal sealed class RandomSearchRLAutoML<T>
                     Seed = seed
                 };
                 AutoMLHyperparameterApplicator.ApplyToOptions(options, parameters);
-                ShortenWarmup(options);
+                if (forTrial) ShortenWarmup(options);
                 return new DQNAgent<T>(options);
             }
 
@@ -334,7 +334,7 @@ internal sealed class RandomSearchRLAutoML<T>
                     Seed = seed
                 };
                 AutoMLHyperparameterApplicator.ApplyToOptions(options, parameters);
-                ShortenWarmup(options);
+                if (forTrial) ShortenWarmup(options);
                 return new DDPGAgent<T>(options);
             }
 
@@ -352,7 +352,7 @@ internal sealed class RandomSearchRLAutoML<T>
                     Seed = seed
                 };
                 AutoMLHyperparameterApplicator.ApplyToOptions(options, parameters);
-                ShortenWarmup(options);
+                if (forTrial) ShortenWarmup(options);
                 return new SACAgent<T>(options);
             }
         }

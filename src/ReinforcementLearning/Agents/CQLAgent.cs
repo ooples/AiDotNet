@@ -123,6 +123,14 @@ public partial class CQLAgent<T> : ContinuousOffPolicyAgentBase<T>
         CreateNetworkOptimizer(_options.QLearningRate));
 
     /// <inheritdoc/>
+    protected override void RegisterState(AiDotNet.Models.ModelStateRegistry<T> state)
+    {
+        base.RegisterState(state);
+        _alphaOptimizer?.RegisterState(state, "CQLAgent.alphaOptimizer");
+        _multiplierOptimizer?.RegisterState(state, "CQLAgent.multiplierOptimizer");
+    }
+
+    /// <inheritdoc/>
     protected override void RegisterComponents()
     {
         RegisterParameterComponent(ActorId, _actor);
@@ -316,22 +324,20 @@ public partial class CQLAgent<T> : ContinuousOffPolicyAgentBase<T>
             NumOps.FromDouble(0.5));
         var temperatures = Engine.Reshape(
             Vector<T>.CreateDefault(count, NumOps.FromDouble(EntropyTemperature)).AsTensor(), [count, 1]);
-        var packed = Engine.TensorConcatenate([sample.States, noise, temperatures, raw], 1);
+        // A compiled step reuses the graph traced on its first batch. Supply the phase
+        // with every batch so the same graph can move past behavior cloning.
+        var phase = Engine.Reshape(Vector<T>.CreateDefault(count, imitates ? NumOps.One : NumOps.Zero).AsTensor(), [count, 1]);
+        var packed = Engine.TensorConcatenate([sample.States, noise, temperatures, raw, phase], 1);
         return _actor.TrainCustomTapeStep(sample.States, packed, _actor.ForwardForTraining, (output, data) =>
         {
             var (actions, logProbabilities) = Sample(output, Engine.TensorSlice(data, [0, states], [count, size]), count);
-            Tensor<T> value;
-            if (imitates)
-            {
-                var (means, logStds) = GaussianParameters(output, count, LogStdMin, LogStdMax);
-                value = PolicyDistributionHelper<T>.ComputeSquashedGaussianLogProb(
-                    Engine, means, logStds, Engine.TensorSlice(data, [0, states + size + 1], [count, size]), 1.0);
-            }
-            else
-            {
-                var pairs = StateActions(Engine.TensorSlice(data, [0, 0], [count, states]), actions);
-                value = Engine.TensorMin(_critic1.ForwardForTraining(pairs), _critic2.ForwardForTraining(pairs));
-            }
+            var (means, logStds) = GaussianParameters(output, count, LogStdMin, LogStdMax);
+            var imitation = PolicyDistributionHelper<T>.ComputeSquashedGaussianLogProb(
+                Engine, means, logStds, Engine.TensorSlice(data, [0, states + size + 1], [count, size]), 1.0);
+            var pairs = StateActions(Engine.TensorSlice(data, [0, 0], [count, states]), actions);
+            var improvement = Engine.TensorMin(_critic1.ForwardForTraining(pairs), _critic2.ForwardForTraining(pairs));
+            var mask = Engine.TensorSlice(data, [0, states + 2 * size + 1], [count, 1]);
+            var value = Engine.TensorWhere(mask, Engine.Reshape(imitation, [count, 1]), Engine.Reshape(improvement, [count, 1]));
 
             var cost = Engine.TensorMultiply(
                 Engine.Reshape(logProbabilities, [count]),

@@ -237,8 +237,9 @@ internal sealed class RLTrainingLoop<T>
                 + (evaluated is double score ? FormattableString.Invariant($" | evaluation {score:F2}") : string.Empty));
 
         // Improvement is judged on the evaluation reward when there is one, else on the recent average.
-        bool improved = Improves(evaluated ?? (_options.EvaluationConfig is null ? recent : null));
-        _stopped = ShouldStop(evaluated ?? recent);
+        double? stoppingScore = _options.EvaluationConfig is null ? recent : evaluated;
+        bool improved = Improves(stoppingScore);
+        _stopped = ShouldStop(stoppingScore);
         SaveCheckpoints(recent, improved, last: _stopped || _episode >= episodes);
         _options.OnEpisodeComplete?.Invoke(new RLEpisodeMetrics<T>
         {
@@ -329,10 +330,10 @@ internal sealed class RLTrainingLoop<T>
         return true;
     }
 
-    private bool ShouldStop(double score)
+    private bool ShouldStop(double? score)
         => _options.EarlyStoppingConfig is { } stopping
-            && ((stopping.RewardThreshold is double threshold && score >= threshold)
-                || _episode - _bestEpisode >= stopping.PatienceEpisodes);
+            && ((score is double value && stopping.RewardThreshold is double threshold && value >= threshold)
+                || (_bestEpisode > 0 && _episode - _bestEpisode >= stopping.PatienceEpisodes));
 
     private void SaveCheckpoints(double recent, bool improved, bool last)
     {
@@ -340,16 +341,8 @@ internal sealed class RLTrainingLoop<T>
         var config = _options.CheckpointConfig ?? new RLCheckpointConfig();
         if (!last && _episode % config.SaveEveryEpisodes != 0 && !(improved && config.SaveOnBestReward)) return;
 
-        _checkpoints.TrainingStateWriter = WriteTrainingState;
-        try
-        {
-            _savedHere.Add(_checkpoints.SaveModelCheckpoint(
-                _agent, _episode, _steps, new Dictionary<string, T> { [RewardMetric] = _numOps.FromDouble(recent) }));
-        }
-        finally
-        {
-            _checkpoints.TrainingStateWriter = null;
-        }
+        _savedHere.Add(_checkpoints.SaveModelCheckpoint(
+            _agent, _episode, _steps, new Dictionary<string, T> { [RewardMetric] = _numOps.FromDouble(recent) }, WriteTrainingState));
 
         // Keep the best ones and the newest; files from other runs are not touched.
         var rewards = _checkpoints.ListCheckpoints()

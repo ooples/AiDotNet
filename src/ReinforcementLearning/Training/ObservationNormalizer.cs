@@ -1,4 +1,6 @@
+using AiDotNet.Models.Options;
 using AiDotNet.Preprocessing;
+using AiDotNet.ReinforcementLearning.Agents;
 using Newtonsoft.Json;
 
 namespace AiDotNet.ReinforcementLearning.Training;
@@ -45,5 +47,67 @@ internal sealed class ObservationNormalizer<T> : TransformerBase<T, Vector<T>, V
         var scaled = Engine.Divide(
             Engine.Subtract(data.AsTensor().Cast<double>().ToVector(), new Vector<double>(_mean)), new Vector<double>(_deviation));
         return Engine.Clamp(scaled, -Limit, Limit).AsTensor().Cast<T>().ToVector();
+    }
+}
+
+/// <summary>
+/// The encrypted payload of an agent that consumes normalized observations. Older files hold only
+/// agent bytes. The pipeline and constructor settings must be restored before making predictions.
+/// </summary>
+internal static class NormalizedAgentArtifact<T>
+{
+    private const ulong Marker = 0x314D524F4E4C5241; // ARLNORM1
+
+    internal static byte[] Pack(IModelSerializer model, byte[] agent, string pipeline)
+    {
+        using var output = new MemoryStream();
+        using var writer = new BinaryWriter(output);
+        writer.Write(Marker);
+        writer.Write(pipeline);
+        // Parameter topology alone cannot reconstruct a custom observation width or hidden layers.
+        writer.Write(model is OffPolicyAgentBase<T> offPolicy
+            ? JsonConvert.SerializeObject(offPolicy.GetOptions(), Settings())
+            : string.Empty);
+        writer.Write(agent);
+        writer.Flush();
+        return output.ToArray();
+    }
+
+    internal static IModelSerializer? Unpack(Type type, ref byte[] bytes, out string? pipeline)
+    {
+        pipeline = null;
+        if (bytes.Length < sizeof(ulong)) return null;
+        using var stream = new MemoryStream(bytes, writable: false);
+        using var reader = new BinaryReader(stream);
+        if (reader.ReadUInt64() != Marker) return null;
+        pipeline = reader.ReadString();
+        string json = reader.ReadString();
+        bytes = reader.ReadBytes(checked((int)(stream.Length - stream.Position)));
+        if (pipeline.Length == 0 || bytes.Length == 0) throw new InvalidDataException("Incomplete normalized agent artifact.");
+        if (json.Length == 0) return null;
+
+        // Select the options type from the authenticated agent identity. Other (including externally
+        // registered) models continue to use their registered constructor.
+        TOptions Read<TOptions>() where TOptions : class
+            => JsonConvert.DeserializeObject<TOptions>(json, Settings())
+                ?? throw new InvalidDataException("The saved agent options are missing.");
+        if (type == typeof(Agents.DQN.DQNAgent<>)) return new Agents.DQN.DQNAgent<T>(Read<DQNOptions<T>>());
+        if (type == typeof(Agents.DoubleDQN.DoubleDQNAgent<>)) return new Agents.DoubleDQN.DoubleDQNAgent<T>(Read<DoubleDQNOptions<T>>());
+        if (type == typeof(Agents.DuelingDQN.DuelingDQNAgent<>)) return new Agents.DuelingDQN.DuelingDQNAgent<T>(Read<DuelingDQNOptions<T>>());
+        if (type == typeof(Agents.Rainbow.RainbowDQNAgent<>)) return new Agents.Rainbow.RainbowDQNAgent<T>(Read<RainbowDQNOptions<T>>());
+        if (type == typeof(Agents.DDPG.DDPGAgent<>)) return new Agents.DDPG.DDPGAgent<T>(Read<DDPGOptions<T>>());
+        if (type == typeof(Agents.TD3.TD3Agent<>)) return new Agents.TD3.TD3Agent<T>(Read<TD3Options<T>>());
+        if (type == typeof(Agents.SAC.SACAgent<>)) return new Agents.SAC.SACAgent<T>(Read<SACOptions<T>>());
+        if (type == typeof(Agents.IQL.IQLAgent<>)) return new Agents.IQL.IQLAgent<T>(Read<IQLOptions<T>>());
+        if (type == typeof(Agents.CQL.CQLAgent<>)) return new Agents.CQL.CQLAgent<T>(Read<CQLOptions<T>>());
+        return null;
+    }
+
+    private static JsonSerializerSettings Settings()
+    {
+        var settings = PreprocessingPipeline<T, Vector<T>, Vector<T>>.PersistenceSettings();
+        // The constructor already sets a default architecture. Replace lists instead of appending.
+        settings.ObjectCreationHandling = ObjectCreationHandling.Replace;
+        return settings;
     }
 }
