@@ -176,7 +176,7 @@ public partial class TransformerTTS<T> : TtsModelBase<T>, IAcousticModel<T>, ITr
         IActivationFunction<T> identity = new IdentityActivation<T>();
         IActivationFunction<T> relu = new ReLUActivation<T>();
 
-        _embedding = new EmbeddingLayer<T>(o.VocabSize, o.EncoderDim);
+        _embedding = TorchStart<T>.Embedding(o.VocabSize, o.EncoderDim);
         _encoderPrenet = new ConvBatchNormStackLayer<T>(o.EncoderDim, Enumerable.Repeat(o.EncoderPrenetChannels, o.EncoderPrenetLayers).ToArray(),
             o.PrenetKernelSize, useTanh: false, linearLast: false, o.PrenetDropout);
         _encoderPrenetProjection = new DenseLayer<T>(d, identity);

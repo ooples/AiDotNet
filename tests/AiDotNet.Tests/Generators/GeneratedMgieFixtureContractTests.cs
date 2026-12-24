@@ -25,12 +25,12 @@ public sealed class GeneratedMgieFixtureContractTests
         {
             var factory = Factory(fixture);
             var options = Assert.Single(factory.DescendantNodes().OfType<ObjectCreationExpressionSyntax>(),
-                creation => creation.Type.ToString().EndsWith("MGIEOptions", StringComparison.Ordinal));
-            AssertAssignment(options, nameof(MGIEOptions.ImageSize), 8);
-            AssertAssignment(options, nameof(MGIEOptions.VisionPatchSize), 2);
-            AssertAssignment(options, nameof(MGIEOptions.DecoderDim), 8);
-            AssertAssignment(options, nameof(MGIEOptions.EditHiddenDim), 8);
-            AssertAssignment(options, nameof(MGIEOptions.EditQueryCount), 3);
+                creation => creation.Type.ToString().EndsWith("MGIEOptions<double>", StringComparison.Ordinal));
+            AssertAssignment(options, nameof(MGIEOptions<double>.ImageSize), 8);
+            AssertAssignment(options, nameof(MGIEOptions<double>.VisionPatchSize), 2);
+            AssertAssignment(options, nameof(MGIEOptions<double>.DecoderDim), 8);
+            AssertAssignment(options, nameof(MGIEOptions<double>.EditHiddenDim), 8);
+            AssertAssignment(options, nameof(MGIEOptions<double>.EditQueryCount), 3);
             Assert.Contains(factory.DescendantNodes().OfType<ObjectCreationExpressionSyntax>(),
                 creation => creation.Type.ToString().Contains("UNetNoisePredictor<double>"));
             Assert.Contains(factory.DescendantNodes().OfType<ObjectCreationExpressionSyntax>(),
@@ -59,7 +59,7 @@ public sealed class GeneratedMgieFixtureContractTests
         var create = assembly.GetType("GeneratedFactory")?.GetMethod(factory.Identifier.ValueText)
             ?? throw new InvalidOperationException("The emitted MGIE factory is missing.");
         using var model = Assert.IsType<MGIE<double>>(create.Invoke(null, null));
-        var options = Assert.IsType<MGIEOptions>(model.GetOptions());
+        var options = Assert.IsType<MGIEOptions<double>>(model.GetOptions());
         Assert.Equal(8, options.DecoderDim);
         Assert.Equal(8, options.EditHiddenDim);
         Assert.Equal(3, options.EditQueryCount);
@@ -141,13 +141,13 @@ public sealed class GeneratedMgieFixtureContractTests
             namespace AiDotNet.Diffusion { public abstract class LatentDiffusionModelBase<T> : AiDotNet.Interfaces.IDiffusionModel<T> {} }
             namespace AiDotNet.VisionLanguage.Editing
             {
-                public class MGIEOptions : AiDotNet.Models.Options.ModelOptions { public MGIEOptions() {} }
+                public class MGIEOptions<T> : AiDotNet.Models.Options.ModelOptions { public MGIEOptions() {} }
                 [AiDotNet.Attributes.ModelDomain(0)]
                 public class MGIE<T> : AiDotNet.Diffusion.LatentDiffusionModelBase<T>
                 {
                     private AiDotNet.NeuralNetworks.Layers.MultimodalEditMapperLayer<T> _mapper = new();
                     public MGIE(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T> architecture = null,
-                        MGIEOptions options = null) {}
+                        MGIEOptions<T> options = null) {}
                     public AiDotNet.Tensors.LinearAlgebra.Tensor<T> EncodeEditGuidance(
                         AiDotNet.Tensors.LinearAlgebra.Tensor<T> image, System.Collections.Generic.IReadOnlyList<int> tokens) => image;
                 }
@@ -156,7 +156,7 @@ public sealed class GeneratedMgieFixtureContractTests
                 {
                     private AiDotNet.NeuralNetworks.Layers.MultimodalEditMapperLayer<T> _mapper = new();
                     public OtherJointEditor(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T> architecture = null,
-                        MGIEOptions options = null) {}
+                        MGIEOptions<T> options = null) {}
                     public AiDotNet.Tensors.LinearAlgebra.Tensor<T> EncodeEditGuidance(
                         AiDotNet.Tensors.LinearAlgebra.Tensor<T> image, System.Collections.Generic.IReadOnlyList<int> tokens) => image;
                 }

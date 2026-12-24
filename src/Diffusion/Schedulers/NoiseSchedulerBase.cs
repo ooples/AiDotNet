@@ -350,6 +350,13 @@ public abstract class NoiseSchedulerBase<T> : INoiseScheduler<T>
     /// </summary>
     private double[]? _fractionalTimesteps;
 
+    /// <summary>The grid <see cref="SetTimesteps"/> replaces, so a scheduler that then rejects it can put it back.</summary>
+    private protected (int[] Timesteps, double[]? Fractional) Grid
+    {
+        get => (_timesteps, _fractionalTimesteps);
+        set => (_timesteps, _fractionalTimesteps) = value;
+    }
+
     /// <summary>
     /// The inference timesteps for <see cref="SchedulerConfig{T}.TimestepSpacing"/>, highest first, as diffusers'
     /// <c>set_timesteps</c> builds them.

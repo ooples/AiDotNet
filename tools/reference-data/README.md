@@ -10,6 +10,7 @@ that produce those values, so you can check them yourself or regenerate them.
 | `dac_reference.py` | `Audio/Codecs/ReferenceData/dac_official_layout_reference.json` | Hugging Face `transformers` `DacModel` |
 | `encodec_reference.py` | `Audio/Codecs/ReferenceData/encodec_official_layout_reference.json` | Hugging Face `transformers` `EncodecModel` |
 | `speechtokenizer_reference.py` | `Audio/Codecs/ReferenceData/speechtokenizer_official_layout_reference.json` | the authors' `speechtokenizer` package |
+| `smartedit_reference.py` | `ComputerVision/ReferenceData/smartedit_reference.json` | the official TencentARC/SmartEdit QFormer and interaction module (`--repo`), with Hugging Face CLIP and LLaMA. To reproduce the committed weights use a separate environment with torch 2.16.0+cpu and transformers 5.27.1 in place of the shared pins. |
 | `pitch_reference.py` | `Audio/Pitch/ReferenceData/pyworld_dio_stonemask.json` and `natspeech_pitch_cwt.json` | PyWorld, and NATSpeech's `cwt.py` (vendored unchanged in `natspeech_cwt.py`) |
 | `tacotron_mel_reference.py` | `TextToSpeech/ReferenceData/librosa_tacotron_mel.json` | librosa |
 | `t5_reference.py` | `TextToSpeech/ReferenceData/t5_reference.json` | Hugging Face `transformers` `T5ForConditionalGeneration` (Pheme's text-to-semantic model) |
@@ -25,7 +26,7 @@ that produce those values, so you can check them yourself or regenerate them.
 | `s3tokenizer_reference.py` | `TextToSpeech/ReferenceData/s3tokenizer_reference.json` | xingchensong/S3Tokenizer v1 at 9bf5d84, the PyTorch form of CosyVoice's `speech_tokenizer_v1` (pass a checkout with `--s3tokenizer`) |
 | `cosyvoice2_flow_reference.py` | `TextToSpeech/ReferenceData/cosyvoice2_flow_reference.json` | FunAudioLLM/CosyVoice's `CausalMaskedDiffWithXvec` (UpsampleConformerEncoder, CausalConditionalCFM/Decoder), offline and streaming (pass `--cosyvoice` and `--matcha`) |
 | `hift24_reference.py` | `TextToSpeech/ReferenceData/hift24_reference.json` | FunAudioLLM/CosyVoice's `HiFTGenerator` at 24 kHz (three stages) and its `SineGen2`, CosyVoice 2's vocoder (pass `--cosyvoice`) |
-| `vocoders_saved_by_0.236.1.cs` | `TextToSpeech/ReferenceData/vocoders_saved_by_0.236.1.json` | AiDotNet 0.236.1 itself: small vocoders saved by that release, with the waveforms it made (run it in a console project that references that package) |
+| `../../scripts/reference-fixtures/saved-vocoders-0.236.1/Program.cs` | `TextToSpeech/ReferenceData/vocoders_saved_by_0.236.1.json` | AiDotNet 0.236.1 itself: small vocoders saved by that release, with the waveforms it made (run it in a console project that references that package) |
 | `cosyvoice2_lm_reference.py` | `TextToSpeech/ReferenceData/cosyvoice2_lm_reference.json` | FunAudioLLM/CosyVoice's `Qwen2LM` over transformers 5.18's `Qwen2ForCausalLM` (pass `--cosyvoice` and `--matcha`) |
 | `cosyvoice_frontend_reference.py` | `TextToSpeech/ReferenceData/cosyvoice_frontend_reference.json` | FunAudioLLM/CosyVoice's `text_normalize` without an external normalizer, with inflect 7.3.1 (pass a checkout with `--cosyvoice`) |
 | `world_harvest_reference.py` | `TextToSpeech/ReferenceData/world_harvest_reference.json` | pyworld 0.3.5's `harvest` and `stonemask` (WORLD's C++), and CosyVoice's `compute_f0` built on them |
@@ -160,6 +161,10 @@ class-embedding table.
 | `seem_reference.py` | `ComputerVision/ReferenceData/seem_reference.json` | UX-Decoder/Segment-Everything-Everywhere-All-At-Once@7b2e76db (`seem_v1`), microsoft/BiomedParse@db5c1078 (`seem_demo`); spatial queries use the same evenly spaced picks as AiDotNet instead of random ones |
 | `davit_reference.py` | `ComputerVision/ReferenceData/davit_reference.json` | microsoft/X-Decoder@165f8a63 (v2.0) `davit.py` with `davitd3_unicl_lang.yaml`; detectron2 shimmed |
 | `ovsam_reference.py` | `ComputerVision/ReferenceData/ovsam_reference.json` | HarborYuan/ovsam@b6f33a33, mmdetection v3.3.0@44ebd17b; mmcv's RoIAlign via `torchvision.ops.roi_align` |
+| `tts_mel_reference.py` | `TextToSpeech/ReferenceData/tts_mel_reference.json` | Pass `--official DIR`. Put the F5-TTS, Matcha-TTS, BigVGAN and StyleTTS checkouts under `DIR` in `f5-tts`, `matcha`, `bigvgan` and `styletts` respectively. Non-Attentive Tacotron uses librosa. |
+| `bark_reference.py` | `TextToSpeech/ReferenceData/bark_reference.json` | suno-ai/bark's `GPT` and `FineGPT` at a small size: the semantic prompt with its text and history embeddings added, and the fine stage's heads (pass a checkout with `--official`) |
+| `prodiff_reference.py` | `TextToSpeech/ReferenceData/prodiff_reference.json` | Rongjiehuang/ProDiff's noise schedules, `GaussianDiffusion` of teacher and student (training loss, distillation target, sampling) and mel losses, with its `DiffNet`, around a fixed stand-in for FastSpeech 2's output (pass a checkout with `--official`) |
+| `../../scripts/reference-fixtures/saved-speech-models-0.236.1/Program.cs` | `TextToSpeech/ReferenceData/speech_models_saved_by_0.236.1.json` | Run the generator in a console project referencing NuGet AiDotNet 0.236.1. It saves a small ProDiff with its mel spectrogram and a small Bark. The JSON `package` field records the release DLL’s assembly version, 0.204.0.0. |
 | `deep_rl_reference.py` | `ReinforcementLearning/ReferenceData/deep_rl_reference.json` | five updates each of DQN, Double DQN, Dueling DQN, Rainbow, DDPG, TD3, SAC, CQL and IQL, written from the papers in PyTorch |
 
 ```

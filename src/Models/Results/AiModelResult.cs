@@ -2555,6 +2555,51 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
     }
 
     /// <summary>
+    /// Forecasts quantiles of the <paramref name="steps"/> values after <paramref name="history"/>: the model's own up to
+    /// its horizon, and past it the quantiles over sampled futures.
+    /// </summary>
+    /// <param name="history">The series so far, oldest value first, in the target's original units.</param>
+    /// <param name="steps">The number of steps to forecast.</param>
+    /// <param name="quantiles">The levels to return, each one the model was trained on; null for all of them.</param>
+    /// <param name="sampling">Settings for this call; null for the ones saved with the model.</param>
+    /// <param name="exogenousVariables">
+    /// For a model trained with covariates, one column for each: a row per forecast step when the history is the training series,
+    /// and otherwise a row per value of the history followed by those.
+    /// </param>
+    /// <returns>One row per step and one column per level.</returns>
+    /// <exception cref="NotSupportedException">The built model does not forecast these quantiles.</exception>
+    public Matrix<T> ForecastQuantiles(
+        Vector<T> history, int steps, double[]? quantiles = null, AiDotNet.Models.Options.ForecastSamplingOptions? sampling = null,
+        Matrix<T>? exogenousVariables = null)
+    {
+        if (history is null) throw new ArgumentNullException(nameof(history));
+        if (EnsureModel is not IQuantileTimeSeriesModel<T> model)
+            throw new NotSupportedException(
+                $"ForecastQuantiles requires a forecaster used through AsTimeSeriesModel(); the built model is {EnsureModel.GetType().Name}.");
+
+        var forecast = model.ForecastQuantiles(ScaledHistory(history), steps, quantiles, sampling, ScaledFeatures(exogenousVariables));
+        for (int level = 0; level < forecast.Columns; level++)
+        {
+            if (forecast.GetColumn(level) is TOutput column && FinishForecast(column, true) is Vector<T> finished)
+                forecast.SetColumn(level, finished);
+        }
+
+        return forecast;
+    }
+
+    // A history or covariates in original units as the model was trained on them.
+    private Vector<T> ScaledHistory(Vector<T> history)
+        => PreprocessingInfo?.IsTargetFitted == true && PreprocessingInfo.TargetPipeline is { } pipeline
+            && history is TOutput output && pipeline.Transform(output) is Vector<T> scaled
+                ? scaled
+                : history;
+
+    private Matrix<T>? ScaledFeatures(Matrix<T>? features)
+        => features is TInput input && PreprocessingInfo?.IsFitted == true && PreprocessingInfo.TransformFeatures(input) is Matrix<T> scaled
+            ? scaled
+            : features;
+
+    /// <summary>
     /// Forecasts the conditional variance of the next <paramref name="steps"/> observations past the end of the
     /// training series, for a model with a variance equation (GARCH). <see cref="Predict(TInput)"/> stays the
     /// conditional-mean forecast; this is how uncertain each of those steps is.
@@ -2653,6 +2698,14 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
             throw new ArgumentException(
                 $"Forecast horizon must be positive (the input matrix has {horizon} rows). " +
                 "Pass an N-row matrix to request an N-step forecast.", nameof(newData));
+        }
+
+        // The rows are the covariates of the steps to forecast.
+        if (model is AiDotNet.Finance.Base.ForecasterTimeSeriesView<T> { CovariateCount: > 0 } view
+            && (object?)newData is Matrix<T> covariates && view.ForecastWithCovariates(ScaledFeatures(covariates) ?? covariates) is TOutput continued)
+        {
+            LastForecastShape = null;
+            return continued;
         }
 
         // Exogenous models (ARIMAX, dynamic regression): the input matrix's CONTENTS are the
@@ -4424,6 +4477,7 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
 
         var updated = new AiModelResult<T, TInput, TOutput>(options);
         CopyRobustnessStateTo(updated);
+        updated.CausalDiscoveryResult = CausalDiscoveryResult;
         updated.ReturnedEpoch = ReturnedEpoch;
         updated.TrainingNotices = TrainingNotices;
         CopyModelEngineTo(updated);
@@ -6193,6 +6247,7 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
 
         var copy = new AiModelResult<T, TInput, TOutput>(options);
         CopyRobustnessStateTo(copy);
+        copy.CausalDiscoveryResult = CausalDiscoveryResult;
         CopyUncertaintyStateTo(copy);
         copy._clusteringScores = _clusteringScores;
         copy.ReturnedEpoch = ReturnedEpoch;
@@ -6414,7 +6469,9 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
     /// </remarks>
     public void Deserialize(byte[] data) => DeserializeCore(data, hasFactoryModel: false);
 
-    private void DeserializeCore(byte[] data, bool hasFactoryModel)
+    // The builder may supply an explicit import policy. Keep the model type and fitted state from
+    // the file, and never apply the policy to a different model family.
+    internal void DeserializeCore(byte[] data, bool hasFactoryModel, IFullModel<T, TInput, TOutput>? configuredModel = null)
     {
         using var modelEngineScope = EnterModelEngine(training: true);
         if (data is null || data.Length == 0)
@@ -6478,6 +6535,7 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
                 LoRAConfiguration = deserializedObject.LoRAConfiguration;
                 CrossValidationResult = deserializedObject.CrossValidationResult;
                 AutoMLSummary = deserializedObject.AutoMLSummary;
+                CausalDiscoveryResult = deserializedObject.CausalDiscoveryResult;
                 // The redacted evolution summary round-trips with the payload. The program result and the
                 // engine's typed run result do not: both are [JsonIgnore], the first because it carries
                 // model-generated source and the second because its genome type is not known here, so a
@@ -6515,6 +6573,14 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
 
                 if (Model != null && modelBytes.Length > 0)
                 {
+                    if (configuredModel is AiDotNet.Regression.RegressionBase<T> configured &&
+                        Model is AiDotNet.Regression.RegressionBase<T> restored && restored.GetType() == configured.GetType() &&
+                        configured.GetOptions() is AiDotNet.Models.Options.ILegacyGlmOptions { LegacyLinearPrediction: { } linear } &&
+                        restored.GetOptions() is AiDotNet.Models.Options.ILegacyGlmOptions import)
+                    {
+                        import.LegacyLinearPrediction = linear;
+                    }
+
                     // Neural network descriptors can restore an architecture. Diffusion checkpoints
                     // need the original components when their dimensions differ from the defaults.
                     using (AiDotNet.NeuralNetworks.SerializedArchitectureAdoption.Begin())

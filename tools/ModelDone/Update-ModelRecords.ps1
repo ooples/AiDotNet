@@ -233,6 +233,19 @@ function Get-SpeedPoint([string] $Model) {
     if ($files.Count -eq 0 -or $changed.Count -gt 0) { $missing.Add("changed since the measurement: $($changed -join ', ')") }
 
     $rows = @($receipt.measurements)
+    if ($rules.ContainsKey('pilots') -and $rules.pilots.ContainsKey($Model)) {
+        $pilot = $rules.pilots[$Model]
+        if ($pilot.scope -cne 'model') {
+            $missing.Add("$($pilot.row) measures a stage only")
+        } else {
+            $required = @("train/$($pilot.batch)") + @($pilot.inference | ForEach-Object { "inference/$_" })
+            $actual = @($rows | ForEach-Object { "$($_.operation)/$($_.batch)" })
+            if ($rows.Count -ne $required.Count -or @($required | Where-Object { $_ -cnotin $actual }).Count -or
+                @($rows | Where-Object { $_.row -cne $pilot.row -or -not $_.PSObject.Properties['launches'] -or $_.launches -ne 9 }).Count) {
+                $missing.Add("missing or unexpected full-model measurements for $($pilot.row)")
+            }
+        }
+    }
     if ('train' -cnotin $rows.operation -or 'inference' -cnotin $rows.operation) { $missing.Add('training and inference are not both measured') }
     foreach ($row in $rows) {
         if (-not ($row.aiDotNetMs -gt 0 -and $row.aiDotNetMs -le $row.pytorchMs)) {

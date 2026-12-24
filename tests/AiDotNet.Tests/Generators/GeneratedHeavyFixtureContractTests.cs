@@ -82,9 +82,9 @@ public sealed class GeneratedHeavyFixtureContractTests
         ObjectCreationExpressionSyntax creation = ModelConstructor(fixture, "MemFlow");
 
         // MemFlow takes its bounded sizes through MemFlowOptions (the public constructor since 25b4df50ba), so the
-        // fixture's 8 features / 2 layers are asserted on that initializer rather than as named constructor arguments.
+        // fixture's 8 features / 2 refinements are asserted on that initializer rather than as named constructor arguments.
         AssertAssignedInteger(creation, "NumFeatures", 8);
-        AssertAssignedInteger(creation, "NumLayers", 2);
+        AssertAssignedInteger(creation, "NumIterations", 2);
         ObjectCreationExpressionSyntax architecture = Assert.Single(creation.DescendantNodes()
             .OfType<ObjectCreationExpressionSyntax>(),
             node => node.Type.ToString().Contains("NeuralNetworkArchitecture"));

@@ -47,6 +47,31 @@ Each case's reference string must equal the `Reference` property of its `{Model}
 `LinearRegression`, `Ridge`, `Lasso` and `ElasticNet` fits on uncentred, unscaled, collinear, wide, constant-feature and
 tiny-target data. `LinearModelReferenceTests` reads it.
 
+## Bayesian and isotonic regression
+
+`bayesian_isotonic.py` writes `ModelFamilyTests/Regression/ReferenceData/bayesian_isotonic.json`: scikit-learn 1.10.0's
+`BayesianRidge` with estimated and fixed precisions on the data of `linear_models.py`, and its `IsotonicRegression` with every
+direction, bounds, weights and ties. `BayesianRegressionPaperTests` and `IsotonicRegressionPaperTests` read it.
+
+## Total least squares with a penalty
+
+`penalized_total_least_squares.py` writes `ModelFamilyTests/Regression/ReferenceData/penalized_total_least_squares.json`: the
+minimum of the L2-penalized total least squares objective on the data of `linear_models.py`, found by SciPy 1.18.1's
+general-purpose optimizers. `OrthogonalRegressionPaperTests` reads it.
+
+## Generalized linear models
+
+`generalized_linear_models.py` writes `ModelFamilyTests/Regression/ReferenceData/generalized_linear_models.json`:
+scikit-learn 1.10.0's `PoissonRegressor`, `GammaRegressor` and `TweedieRegressor`, and statsmodels 0.15.0's `GLM` with every
+link, its L1 penalty and `NegativeBinomial`, each with and without an intercept and row weights.
+`GeneralizedLinearModelReferenceTests` reads it.
+
+## Generalized additive models
+
+`generalized_additive_models.py` writes `ModelFamilyTests/Regression/ReferenceData/generalized_additive_models.json`: pyGAM
+0.12.0's predictions, degrees of freedom, dispersion and chosen smoothing for five distributions, and Bayesian intervals of
+the mean from the same matrices. `GeneralizedAdditiveModelPaperTests` reads it.
+
 ## Logistic regression
 
 `logistic.py` writes `ModelFamilyTests/Regression/ReferenceData/logistic.json`: scikit-learn 1.10.0's `LogisticRegression`
@@ -273,6 +298,24 @@ reference or exemption, and when a stored case is checked by no test.
 matrices (zero columns, low rank, repeated singular values, bad scaling, 1x1, wide, tall) with NumPy's
 singular values, ranks in double and float, and least-squares solutions. It needs numpy 2.5.5.
 A solution is stored as null when the condition number is 1e11 or more. Read by `SvdReferenceTests`.
+
+## Time-series decompositions: `timeseries_decompositions.py`
+
+Writes `tests/AiDotNet.Tests/IntegrationTests/DecompositionMethods/ReferenceData/timeseries_decompositions.json`: five
+generated series and their components by statsmodels `seasonal_decompose` and `STL` under several settings.
+`ClassicalDecompositionReferenceTests` compares with them. It needs only numpy 2.5.5 and statsmodels 0.15.0:
+
+```sh
+.venv/Scripts/python -I scripts/reference-fixtures/timeseries_decompositions.py
+```
+
+`ssa.py` writes `ssa.json` beside it for `SSADecompositionTests`, with numpy 2.5.5 and pyts 0.14.2.
+`wavelets.py` writes `wavelets.json` for `WaveletDecompositionTests`, with numpy 2.5.5 and PyWavelets 1.10.0.
+`wavelet_functions.py` writes `wavelet_functions.json` for `WaveletFunctionReferenceTests`, with numpy 2.5.5, scipy 1.18.1 and
+PyWavelets 1.10.0.
+`hodrick_prescott.py` writes `hodrick_prescott.json` for `HodrickPrescottDecompositionTests`, with numpy 2.5.5 and
+statsmodels 0.15.0.
+`emd.py` writes `emd.json` for `EMDDecompositionTests`, with numpy 2.5.5, scipy 1.18.1 and EMD-signal 1.10.16.
 
 ## Scalers saved by a published release
 

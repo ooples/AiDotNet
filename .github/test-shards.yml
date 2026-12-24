@@ -1541,6 +1541,10 @@ shard:
       FullyQualifiedName~AiDotNet.Tests.Video.SKFlowPaperTests.|
       FullyQualifiedName~AiDotNet.Tests.Video.SEARAFTPaperTests.|
       FullyQualifiedName~AiDotNet.Tests.Video.NeuFlowV2PaperTests.|
+      FullyQualifiedName~AiDotNet.Tests.Video.FlowFormerPlusPlusPaperTests.|
+      FullyQualifiedName~AiDotNet.Tests.Video.MemFlowPaperTests.|
+      FullyQualifiedName~AiDotNet.Tests.Video.VideoFlowPaperTests.|
+      FullyQualifiedName~AiDotNet.Tests.Video.FlowImageEncoderTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.TabNetInferenceTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.Layers.ConvolutionalLayerGroupsTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.Layers.Elementwise02RegressionTests.|
@@ -1661,8 +1665,14 @@ shard:
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.ExtraBranchFusedCollectionTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.FusedInferenceParityTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.FusedTrainingArenaBoundednessTests.|
+      FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.GANs.BigGANPaperTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.GANs.ConsumingDetachedForwardTests.|
+      FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.GANs.CycleGANPaperTests.|
+      FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.GANs.DCGANPaperTests.|
+      FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.GANs.DerivedGanTrainingTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.GANs.GanAdversarialStepTests.|
+      FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.GANs.Pix2PixPaperTests.|
+      FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.GANs.ProgressiveGANPaperTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.Generation.AutoregressiveDecoderTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.Generation.TextGeneratorReferenceTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.GenomeActivationCollectionTests.|
@@ -1771,6 +1781,9 @@ shard:
       FullyQualifiedName~AiDotNetTests.IntegrationTests.Training.NestedFusedStepArenaTests.|
       FullyQualifiedName~AiDotNetTests.IntegrationTests.Training.DefaultNetworkTrainingTests.|
       FullyQualifiedName~AiDotNetTests.IntegrationTests.Training.ReturnedEpochTests.|
+      FullyQualifiedName~AiDotNetTests.UnitTests.Finance.ForecastPathSamplerTests.|
+      FullyQualifiedName~AiDotNetTests.IntegrationTests.Finance.ForecasterTimeSeriesViewTests.|
+      FullyQualifiedName~AiDotNetTests.IntegrationTests.Finance.DeepARTimeSeriesViewTests.|
       FullyQualifiedName~AiDotNetTests.IntegrationTests.Training.BuilderFailedStepTests.|
       FullyQualifiedName~AiDotNetTests.IntegrationTests.NeuralNetworks.DisabledGroupedClippingFusedTests.|
       FullyQualifiedName~AiDotNetTests.UnitTests.NeuralNetworks.Layers.GraphLayerTests.|
