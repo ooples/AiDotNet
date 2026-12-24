@@ -292,7 +292,7 @@ public class VocoderReferenceRecipeTests
         using var model = new ParallelWaveGAN<double>(Architecture(), options);
         var sample = new TtsTrainingSample<double> { Tokens = new Tensor<double>(new[] { 1 }), Audio = Recording(1024) };
         double objective = model.EvaluateTrainingObjective(sample);
-        Assert.True(double.IsFinite(objective));
+        Assert.False(double.IsNaN(objective) || double.IsInfinity(objective)); // double.IsFinite does not exist on net471.
         Assert.Equal(objective, model.EvaluateTrainingObjective(sample));
     }
 

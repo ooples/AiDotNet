@@ -31,7 +31,7 @@ internal static class AudioPromptConditioning
     {
         if (conditioner is null) return;
         // A composite conditioner encodes the prompt with one encoder and pools with another (DualTextConditioner: T5
-        // then CLIP; TripleTextConditioner: T5 then CLIP-L). Even when the widths agree (CLIP ViT-L/14 and T5-Base are
+        // then CLIP; TripleTextConditioner: all three, then both CLIPs). Even when the widths agree (CLIP ViT-L/14 and T5-Base are
         // both 768 wide) the pooled vector would be CLIP's projection of T5's last state, which is neither encoder's
         // prompt embedding, and no width check can tell. A conditioner outside TextConditioningBase is refused too: only
         // TextConditioningBase can tokenize a prompt without its padding (TokenizeContent), and IConditioningModule's
@@ -41,8 +41,8 @@ internal static class AudioPromptConditioning
             throw new ArgumentException(
                 $"{model} needs a single text encoder (a TextConditioningBase such as CLIPTextConditioner or " +
                 $"T5TextConditioner), but was given {conditioner.GetType().Name}. A DualTextConditioner or " +
-                "TripleTextConditioner encodes with T5 and pools with CLIP, so its pooled embedding belongs to neither " +
-                "encoder; pass the single text encoder you intend instead.",
+                "TripleTextConditioner encodes with several encoders and pools with CLIP, so its pooled embedding belongs to " +
+                "none of them; pass the single text encoder you intend instead.",
                 nameof(conditioner));
         }
 

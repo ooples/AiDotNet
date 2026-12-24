@@ -38,6 +38,7 @@ namespace AiDotNet.LossFunctions;
 public class CompositeLoss<T> : LossFunctionBase<T>
 {
     private readonly LossFunctionBase<T>[] _losses;
+    internal override bool CouplesRows => Array.Exists(_losses, loss => loss.CouplesRows);
 
     /// <summary>It keeps a result between calls when any of its terms does.</summary>
     internal override bool KeepsResultsBetweenCalls

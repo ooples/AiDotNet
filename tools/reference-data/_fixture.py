@@ -1,5 +1,6 @@
 """Shared helpers for the reference-data generators: load a fixture, compare recomputed values, rewrite it."""
 import argparse
+import contextlib
 import json
 import os
 import sys
@@ -52,6 +53,38 @@ def save(relative, data, script):
 
 def flat(tensor):
     return [float(v) for v in tensor.detach().to(torch.float32).reshape(-1).tolist()]
+
+
+@contextlib.contextmanager
+def float64_kept():
+    """Makes Tensor.float() leave float64 tensors alone: libraries call it to raise half precision to float32, which
+    here would round a softmax or a loss."""
+    convert = torch.Tensor.float
+    torch.Tensor.float = lambda self, *args, **kwargs: self if self.dtype == torch.float64 else convert(self, *args, **kwargs)
+    try:
+        yield
+    finally:
+        torch.Tensor.float = convert
+
+
+def digest(tensor):
+    """Two projections, the norm and two values of a tensor, in PyTorch's order. TrainingStepComparison.Digest in
+    tests/AiDotNet.Tests/ModelDone computes the same."""
+    v = tensor.detach().double().reshape(-1).numpy()
+    i = np.arange(v.size, dtype=np.float64)
+    return [float(np.sum(v * np.cos(i + 1))), float(np.sum(v * np.sin(2 * i + 1))), float(np.sqrt(np.sum(v * v))),
+            float(v[0]), float(v[v.size // 2])]
+
+
+def shifted(state, first=0):
+    """Each tensor plus its own small sine, so that no two are equal even where a model starts them at 0 or 1. The sines
+    are numbered from first, which keeps two networks apart."""
+    out = {}
+    for k, name in enumerate(sorted(state), first):
+        value = state[name].double()
+        steps = torch.arange(value.numel(), dtype=torch.float64).reshape(value.shape)
+        out[name] = value + 0.01 * torch.sin(1 + 31 * k + steps)
+    return out
 
 
 class Comparison:
