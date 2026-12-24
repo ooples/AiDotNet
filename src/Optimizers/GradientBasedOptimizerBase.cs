@@ -701,8 +701,10 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
     /// </summary>
     private protected override void OnWorkingSolutionInitializing(IFullModel<T, TInput, TOutput> model)
     {
-        // Direct Optimize loops can bypass Step, so validate before touching the solution or joined state.
-        if (!SupportsLearningRatePerParameter) LayerwiseRateFactors(null);
+        // Solvers with their own Optimize loop never reach Step's per-parameter rate check.
+        // Reject explicit decay before resetting state and report an unsupported paper default.
+        if (!SupportsLearningRatePerParameter)
+            _ = LayerwiseRateFactors(model as AiDotNet.NeuralNetworks.NeuralNetworkBase<T>);
         if (model is not AiDotNet.Interfaces.INeuralNetwork<T>) RestartJoinedState();
     }
 

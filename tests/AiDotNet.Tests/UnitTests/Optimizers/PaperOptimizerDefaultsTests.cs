@@ -8,6 +8,8 @@ using AiDotNet.Models.Options;
 using AiDotNet.NeuralNetworks;
 using AiDotNet.Optimizers;
 using AiDotNet.Tensors.LinearAlgebra;
+using AiDotNet.VisionLanguage.Encoders;
+using AiDotNet.VisionLanguage.InstructionTuned;
 using Moq;
 using Xunit;
 
@@ -63,6 +65,14 @@ public class PaperOptimizerDefaultsTests
             Assert.IsType<AiDotNet.NeuralNetworks.Options.NeuralNetworkDefaultOptions>(GetOptions()).MaxGradNorm = norm;
 
         public Vector<double> Clip(Vector<double> gradient) => ClipGradient(gradient);
+
+        public double[] Clip(double value)
+        {
+            var input = Tensor<double>.FromVector(new Vector<double>(new[] { value }));
+            var gradients = new System.Collections.Generic.List<Tensor<double>> { input };
+            ClipGradients(gradients);
+            return new[] { ClipGradient(input)[0], ClipGradient(input.ToVector())[0], gradients[0][0] };
+        }
     }
 
     [PaperOptimizer(OptimizerKind.Adam, MaxGradientNorm = 5.0, Source = "Synthetic fixture: clips at 5")]
@@ -133,6 +143,93 @@ public class PaperOptimizerDefaultsTests
         Assert.Equal(1e-3 * batch / 100, scheduler.MaxLearningRate, 12);
     }
 
+    private abstract class ContrastiveProbe : ClippingProbe
+    {
+        protected ContrastiveProbe() => Options = new ContrastiveEncoderOptions();
+    }
+
+    [PaperOptimizer(OptimizerKind.AdamW, Source = "Synthetic AdamW with no weight decay stated")]
+    private sealed class AdamWWithoutDecay : ContrastiveProbe { }
+
+    [PaperOptimizer(OptimizerKind.AdamW, WeightDecay = 0.05, Source = "Synthetic AdamW with explicit decay")]
+    private sealed class AdamWWithDecay : ContrastiveProbe { }
+
+    [PaperOptimizer(OptimizerKind.Adam, Source = "Synthetic Adam without regularization")]
+    private sealed class AdamWithoutDecay : ContrastiveProbe { }
+
+    [Fact]
+    public void AdamWDecay_UsesOverrideThenOptionsThenPaperThenModelDefault()
+    {
+        static double Decay(ContrastiveProbe model, double? decayOverride = null)
+        {
+            var optimizer = PaperOptimizerFactory.CreateFor<double, Tensor<double>, Tensor<double>>(model,
+                weightDecayOverride: decayOverride);
+            return Assert.IsType<AdamWOptimizerOptions<double, Tensor<double>, Tensor<double>>>(optimizer!.GetOptions()).WeightDecay;
+        }
+
+        Assert.Equal(0.2, Decay(new AdamWWithoutDecay()));
+        var model = new AdamWWithDecay();
+        Assert.Equal(0.05, Decay(model));
+        Assert.IsType<ContrastiveEncoderOptions>(model.GetOptions()).WeightDecay = 0.08;
+        Assert.Equal(0.08, Decay(model));
+        Assert.Equal(0.0, Decay(model, 0.0));
+
+        var adam = PaperOptimizerFactory.CreateFor<double, Tensor<double>, Tensor<double>>(new AdamWithoutDecay());
+        Assert.False(Assert.IsType<AdamOptimizerOptions<double, Tensor<double>, Tensor<double>>>(
+            adam!.GetOptions()).RegularizationExplicitlySet);
+    }
+
+    private static NeuralNetworkArchitecture<double> ImageArchitecture() =>
+        new(InputType.ThreeDimensional, NeuralNetworkTaskType.ImageClassification, NetworkComplexity.Simple,
+            inputHeight: 32, inputWidth: 32, inputDepth: 3, outputSize: 8);
+
+    [Theory]
+    [InlineData(null, 0.002)]
+    [InlineData(0.004, 0.004)]
+    public void RegionClip_NativeSgdUsesThePaperUnlessOverridden(double? rate, double expected)
+    {
+        var options = new RegionCLIPOptions
+        {
+            LearningRate = rate, UseResNet50Backbone = false, PatchSize = 8,
+            VisionEmbeddingDim = 8, TextEmbeddingDim = 8, ProjectionDim = 8, VocabSize = 32,
+            NumVisionLayers = 1, NumTextLayers = 1, NumVisionHeads = 2, NumTextHeads = 2,
+        };
+        using var model = new RegionCLIP<double>(ImageArchitecture(), options);
+        var optimizer = Assert.IsType<StochasticGradientDescentOptimizer<double, Tensor<double>, Tensor<double>>>(
+            model.ResolveTrainingOptimizer());
+        Assert.Equal(expected, optimizer.GetCurrentLearningRate());
+        // Adam-family callers on the same model do not inherit the SGD rate.
+        Assert.Equal(rate ?? 5e-4, PaperOptimizerFactory.LearningRateFor(model, options));
+    }
+
+    [Theory]
+    [InlineData(double.NaN, 0.0, "LearningRate")]
+    [InlineData(double.PositiveInfinity, 0.0, "LearningRate")]
+    [InlineData(0.0, 0.0, "LearningRate")]
+    [InlineData(-0.01, 0.0, "LearningRate")]
+    [InlineData(0.001, double.NaN, "WeightDecay")]
+    [InlineData(0.001, double.PositiveInfinity, "WeightDecay")]
+    [InlineData(0.001, -0.01, "WeightDecay")]
+    public void NativeAdamW_RejectsInvalidOverrides(double rate, double decay, string parameter)
+    {
+        Assert.Throws<ArgumentOutOfRangeException>(parameter, () => new DFNCLIP<double>(ImageArchitecture(),
+            new DFNCLIPOptions { LearningRate = rate, WeightDecay = decay }));
+        Assert.Throws<ArgumentOutOfRangeException>(parameter, () => new SigLIP2<double>(ImageArchitecture(),
+            new SigLIP2Options { LearningRate = rate, WeightDecay = decay }));
+        Assert.Throws<ArgumentOutOfRangeException>(parameter, () => new SmolVLM<double>(ImageArchitecture(),
+            new SmolVLMOptions { LearningRate = rate, WeightDecay = decay }));
+    }
+
+    [Fact]
+    public void UnstatedClipping_DistinguishesTheOptimizerFromTheModelLimit()
+    {
+        var model = new SilentOnClipping();
+        _ = PaperOptimizerFactory.CreateFor<double, Tensor<double>, Tensor<double>>(model);
+        Assert.Contains(PaperOptimizerFactory.ReportsFor(model).SelectMany(report => report.Cautions),
+            caution => caution.Contains("optimizer's clip only"));
+        Assert.Equal(1.0, model.MaxGradNormValue);
+    }
+
     /// <summary>The network and its optimizer both clip and the smaller norm wins, so both follow a stated norm.</summary>
     [Theory]
     [InlineData(typeof(ClipsAtFive), 5.0)]
@@ -149,6 +246,20 @@ public class PaperOptimizerDefaultsTests
         model.SetOwnNorm(0.5);
         Assert.Equal(norm == 0.0 ? 0.5 : Math.Min(norm, 0.5),
             NeuralNetworkBase<double>.EffectiveGlobalGradNormClip(optimizer, model.EffectiveMaxGradNormValue));
+    }
+
+    [Fact]
+    public void ModelClippingHelpers_PreserveGradientsDuringHandoff_AndHonorScopedOverrides()
+    {
+        var model = new ClipsAtFive();
+        _ = PaperOptimizerFactory.CreateFor<double, Tensor<double>, Tensor<double>>(model);
+        Assert.All(model.Clip(4.0), value => Assert.Equal(4.0, value));
+        using (new NeuralNetworkBase<double>.ScopedMaxGradNormOverride(model, 1.0))
+            Assert.All(model.Clip(4.0), value => Assert.Equal(1.0, value));
+        model.SetOwnNorm(0.5);
+        Assert.All(model.Clip(4.0), value => Assert.Equal(0.5, value));
+        model.SetOwnNorm(0.0);
+        Assert.All(model.Clip(4.0), value => Assert.Equal(4.0, value));
     }
 
     [Fact]
@@ -349,6 +460,25 @@ public class PaperOptimizerDefaultsTests
         Assert.Equal(expected, options.InitialLearningRate, precision: 12);
         Assert.Equal(expected, scheduler.CurrentLearningRate, precision: 12);
         Assert.Equal(expected, optimizer.GetCurrentLearningRate(), precision: 12);
+    }
+
+    [Theory]
+    [InlineData(1)]
+    [InlineData(16)]
+    public void CyclicSchedule_KeepsItsRangeWhenTheScaledPeakReachesTheFloor(int batch)
+    {
+        var recipe = new PaperOptimizerAttribute(OptimizerKind.Adam)
+        {
+            LearningRate = 0.01, MinLearningRate = 0.0025, ReferenceBatchSize = 64,
+            Schedule = LearningRateSchedulerType.Cyclic, StepSize = 4,
+        };
+        var model = new Mock<IFullModel<double, object, object>>().Object;
+        var optimizer = Assert.IsType<AdamOptimizer<double, object, object>>(
+            PaperOptimizerFactory.CreateFromRecipe(model, recipe, batchSizeOverride: batch));
+        var options = Assert.IsType<AdamOptimizerOptions<double, object, object>>(optimizer.GetOptions());
+        var scheduler = Assert.IsType<CyclicLRScheduler>(options.LearningRateScheduler);
+        Assert.Equal(recipe.MinLearningRate * batch / 64, scheduler.BaseLearningRate, 12);
+        Assert.Equal(recipe.LearningRate * batch / 64, scheduler.GetLearningRateAtStep(scheduler.StepSizeUp), 12);
     }
 
     // The optimizer options' default BatchSize (32) is not a batch any model trains at; scaling to it cut TorToise's

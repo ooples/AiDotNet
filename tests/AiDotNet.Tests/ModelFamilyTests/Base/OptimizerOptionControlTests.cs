@@ -23,14 +23,16 @@ public class OptimizerOptionControlTests
     [InlineData(true)]
     public void LearningRate_IsSeen_AndAnUnreadOptionIsNot(bool supplied)
     {
+        const int notes = 2, binsPerOctave = 36, bins = notes * binsPerOctave / 12, outputWidth = 2 * notes + bins;
         BasicPitch<double> Create() => new(
             new NeuralNetworkArchitecture<double>(InputType.OneDimensional, NeuralNetworkTaskType.Regression,
-                inputSize: 8, outputSize: 10) { RandomSeed = 11 },
-            new BasicPitchOptions { NumHarmonicBins = 6, NumMidiNotes = 2, EncoderFilters = 4, NumEncoderLayers = 1, DropoutRate = 0 },
+                inputSize: 8, outputSize: outputWidth) { RandomSeed = 11 },
+            new BasicPitchOptions { NumHarmonicBins = bins, BinsPerOctave = binsPerOctave, NumMidiNotes = notes, EncoderFilters = 4, NumEncoderLayers = 1, DropoutRate = 0 },
             supplied ? new AdamOptimizer<double, Tensor<double>, Tensor<double>>(null) : null);
 
         var input = new Tensor<double>(new[] { 4, 8 }, new Vector<double>(Enumerable.Range(0, 32).Select(i => Math.Sin(i)).ToArray()));
-        var target = new Tensor<double>(new[] { 4, 10 }, new Vector<double>(Enumerable.Range(0, 40).Select(i => Math.Cos(i)).ToArray()));
+        var target = new Tensor<double>(new[] { 4, outputWidth },
+            new Vector<double>(Enumerable.Range(0, 4 * outputWidth).Select(i => Math.Cos(i)).ToArray()));
         OptionSensitivityReport Measure(string option) => OptionSensitivityHarness.Measure(
             supplied ? typeof(SuppliedOptimizer) : typeof(OwnOptimizer), option,
             new OptionSensitivityProbe<BasicPitch<double>>(Create,

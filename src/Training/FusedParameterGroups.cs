@@ -59,9 +59,13 @@ internal sealed class FusedParameterGroupPolicy<T>
     private readonly GradientBasedOptimizerBase<T, Tensor<T>, Tensor<T>> _optimizer;
     private readonly NeuralNetworkBase<T>? _network;
 
+    /// <summary>All policy inputs shared by compiled and distributed group caches.</summary>
+    internal readonly record struct CacheKey(
+        double RateDecay, bool ExemptsVectors, bool GradientDecay, double WeightDecay, long LayerRateEpoch);
+
     private FusedParameterGroupPolicy(
         GradientBasedOptimizerBase<T, Tensor<T>, Tensor<T>> optimizer, NeuralNetworkBase<T>? network,
-        (double, bool, bool, double, long) key)
+        CacheKey key)
     {
         _optimizer = optimizer;
         _network = network;
@@ -71,7 +75,7 @@ internal sealed class FusedParameterGroupPolicy<T>
     /// <summary>
     /// Equal keys on an unchanged parameter set give equal groups, so a steady-state step does not walk the layers again.
     /// </summary>
-    internal (double RateDecay, bool ExemptsVectors, bool GradientDecay, double WeightDecay, long LayerRateEpoch) Key { get; }
+    internal CacheKey Key { get; }
 
     /// <summary>The policy of a step, or null when every parameter trains alike.</summary>
     /// <param name="optimizer">The step's optimizer.</param>
@@ -89,7 +93,7 @@ internal sealed class FusedParameterGroupPolicy<T>
         return decay == 1.0 && !gradientDecay && !exemptsVectors && epoch == 0
             ? null
             : new FusedParameterGroupPolicy<T>(source, network,
-                (decay, exemptsVectors, gradientDecay, weightDecay, epoch));
+                new CacheKey(decay, exemptsVectors, gradientDecay, weightDecay, epoch));
     }
 
     /// <summary>The factor of every parameter that does not train at the optimizer's own rate, or null when all do.</summary>
