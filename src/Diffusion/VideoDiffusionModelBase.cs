@@ -199,10 +199,11 @@ public abstract partial class VideoDiffusionModelBase<T> : LatentDiffusionModelB
         int height = 512,
         int? numFrames = null,
         int? fps = null,
-        int numInferenceSteps = 50,
+        int? numInferenceSteps = null,
         double guidanceScale = 7.5,
         int? seed = null)
     {
+        int steps = InferenceSteps(numInferenceSteps);
         if (!SupportsTextToVideo)
             throw new NotSupportedException("This model does not support text-to-video generation.");
 
@@ -241,7 +242,7 @@ public abstract partial class VideoDiffusionModelBase<T> : LatentDiffusionModelB
         using var ancestralNoise = UseAncestralStepNoise(rng);
 
         // Set up scheduler; sigma-space schedulers start from noise of standard deviation sigma_max
-        SetSchedulerTimesteps(numInferenceSteps, latents._shape);
+        SetSchedulerTimesteps(steps, latents._shape);
         latents = ScaleInitialNoise(latents);
 
         // Denoising loop
