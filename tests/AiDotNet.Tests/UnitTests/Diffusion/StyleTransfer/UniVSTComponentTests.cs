@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using AiDotNet.Diffusion.StyleTransfer;
+using AiDotNet.Diffusion.Schedulers;
 using AiDotNet.Tensors.LinearAlgebra;
 using Xunit;
 
@@ -736,12 +737,15 @@ public class UniVSTComponentTests
         var predictor = new RecordingPredictor();
         using var model = SmallModel(options, predictor);
 
+        model.Scheduler.SetTimesteps(options.DdimSteps + 1);
+        var before = (int[])model.Scheduler.Timesteps.Clone();
         model.PropagateMask(frames, mask);
+        Assert.Equal(before, model.Scheduler.Timesteps);
 
-        // Inversion owns a separate DDIM schedule so propagation leaves the generation scheduler untouched.
-        var expectedScheduler = new AiDotNet.Diffusion.Schedulers.DDIMScheduler<double>(model.Scheduler.Config);
-        expectedScheduler.SetTimesteps(options.DdimSteps);
-        var schedule = expectedScheduler.Timesteps;
+        // The scheduler lists the noisiest step first. UniVST inversion starts at the clean end.
+        var inversion = new DDIMScheduler<double>(model.Scheduler.Config);
+        inversion.SetTimesteps(options.DdimSteps);
+        var schedule = inversion.Timesteps;
         Assert.Equal(options.DdimSteps, schedule.Length);
         Assert.Equal((schedule[schedule.Length - 1 - step], level), Assert.Single(predictor.Extractions));
         if (fraction > 0.0) Assert.Equal(fraction, model.TimestepFraction(step));

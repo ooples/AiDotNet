@@ -942,7 +942,7 @@ public partial class NeuralNetworkARIMAModel<T> : TimeSeriesModelBase<T>
             {
                 { "AR Order", _nnarimaOptions.AROrder },
                 { "MA Order", _nnarimaOptions.MAOrder },
-                { "Differencing", _nnarimaOptions.DifferencingOrder },
+                { "Differencing", IsTrained ? _fittedDifferencingOrder : _nnarimaOptions.DifferencingOrder },
                 { "Lagged Predictions", _nnarimaOptions.LaggedPredictions },
                 { "Exogenous Variables", _nnarimaOptions.ExogenousVariables },
                 { "AR Parameters", _arParameters },

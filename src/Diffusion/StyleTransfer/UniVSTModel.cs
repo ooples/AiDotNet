@@ -237,13 +237,19 @@ public partial class UniVSTModel<T> : LatentDiffusionModelBase<T>, IVideoMaskPro
     {
         // GetOptions exposes the same mutable configuration used for this call.
         _univstOptions.Validate();
+        // Mask inversion must leave the generation schedule intact even if a batch fails.
+        if (Scheduler is not Schedulers.DDIMScheduler<T>)
+            throw new InvalidOperationException("Mask propagation inverts the video with DDIM, so the scheduler must be a DDIMScheduler.");
+        var inversion = new DDIMScheduler<T>(Scheduler.Config);
+        inversion.SetTimesteps(_univstOptions.DdimSteps);
+        var timesteps = inversion.Timesteps.OrderBy(t => t).ToArray();
         int count = frames.Shape[0], batchSize = _univstOptions.NumFrames;
         var features = new List<Tensor<T>>(count);
         for (int start = 0; start < count; start += batchSize)
         {
             int batch = Math.Min(batchSize, count - start);
             var maps = Engine.TensorPermute(
-                InversionFeatures(Engine.TensorNarrow(frames, 0, start, batch).Contiguous()), new[] { 0, 2, 3, 1 }).Contiguous();
+                InversionFeatures(Engine.TensorNarrow(frames, 0, start, batch).Contiguous(), inversion, timesteps), new[] { 0, 2, 3, 1 }).Contiguous();
             var shape = new[] { maps.Shape[1], maps.Shape[2], maps.Shape[3] };
             for (int frame = 0; frame < batch; frame++)
                 features.Add(Engine.Reshape(Engine.TensorNarrow(maps, 0, frame, 1), shape));
@@ -265,20 +271,15 @@ public partial class UniVSTModel<T> : LatentDiffusionModelBase<T>, IVideoMaskPro
     }
 
     // DDIM inversion (Song et al. 2021) of the frames' latents without a prompt, up to the timestep the features come from.
-    private Tensor<T> InversionFeatures(Tensor<T> frames)
+    private Tensor<T> InversionFeatures(Tensor<T> frames, DDIMScheduler<T> inversion, int[] timesteps)
     {
-        if (Scheduler is not Schedulers.DDIMScheduler<T>)
-            throw new InvalidOperationException("Mask propagation inverts the video with DDIM, so the scheduler must be a DDIMScheduler.");
-        var scheduler = new DDIMScheduler<T>(Scheduler.Config);
-        scheduler.SetTimesteps(_univstOptions.DdimSteps);
-        var timesteps = scheduler.Timesteps.OrderBy(t => t).ToArray();
         // TimestepFraction counts steps from one, while the ascending schedule is indexed from zero.
         int ordinal = (int)Math.Round(_univstOptions.MaskFeatureTimestepFraction * timesteps.Length);
         int target = Math.Max(0, Math.Min(timesteps.Length - 1, ordinal - 1));
         var latent = EncodeToLatent(frames, sampleMode: false);
         var noPrompt = _conditioner?.GetUnconditionalEmbedding(frames.Shape[0]);
-        double SignalAt(int timestep) => NumOps.ToDouble(scheduler.GetAlphaCumulativeProduct(timestep));
-        double signal = scheduler.Config.SetAlphaToOne ? 1.0 : SignalAt(0);
+        double SignalAt(int timestep) => NumOps.ToDouble(inversion.GetAlphaCumulativeProduct(timestep));
+        double signal = inversion.Config.SetAlphaToOne ? 1.0 : SignalAt(0);
         for (int step = 0; ; step++)
         {
             int timestep = timesteps[step];
@@ -288,14 +289,14 @@ public partial class UniVSTModel<T> : LatentDiffusionModelBase<T>, IVideoMaskPro
             // z_t = sqrt(a_t) (z - sqrt(1 - a) e) / sqrt(a) + sqrt(1 - a_t) e, with a the signal the latent has now.
             var output = _predictor.PredictNoise(latent, timestep, noPrompt);
             double next = SignalAt(timestep), noise = Math.Sqrt(1.0 - signal);
-            if (Scheduler.Config.PredictionType == DiffusionPredictionType.VPrediction)
+            if (inversion.Config.PredictionType == DiffusionPredictionType.VPrediction)
             {
                 output = Engine.TensorAdd(Engine.TensorMultiplyScalar(output, NumOps.FromDouble(Math.Sqrt(signal))),
                     Engine.TensorMultiplyScalar(latent, NumOps.FromDouble(noise)));
             }
-            else if (Scheduler.Config.PredictionType != DiffusionPredictionType.Epsilon)
+            else if (inversion.Config.PredictionType != DiffusionPredictionType.Epsilon)
             {
-                throw new InvalidOperationException($"Mask propagation cannot invert a {Scheduler.Config.PredictionType} model.");
+                throw new InvalidOperationException($"Mask propagation cannot invert a {inversion.Config.PredictionType} model.");
             }
 
             double scale = Math.Sqrt(next / signal);

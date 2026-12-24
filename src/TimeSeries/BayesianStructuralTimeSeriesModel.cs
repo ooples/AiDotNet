@@ -776,16 +776,16 @@ public partial class BayesianStructuralTimeSeriesModel<T> : TimeSeriesModelBase<
             {
                 // Include the actual model state variables
                 { "Level", Convert.ToDouble(_level) },
-                { "Trend", _bayesianOptions.IncludeTrend ? Convert.ToDouble(_trend) : 0.0 },
+                { "Trend", HasSlope ? Convert.ToDouble(_trend) : 0.0 },
                 { "SeasonalComponents", _seasonalComponents.Select(c => c.ToArray()).ToArray() },
                 { "ObservationVariance", Convert.ToDouble(_observationVariance) },
                 { "StateCovariance", _stateCovariance.ToArray() },
                 { "RegressionCoefficients", _regression?.ToArray() ?? [] },
             
                 // Include model configuration as well
-                { "IncludeTrend", bstsOptions.IncludeTrend },
+                { "IncludeTrend", HasSlope },
                 { "IncludeRegression", bstsOptions.IncludeRegression },
-                { "SeasonalPeriods", bstsOptions.SeasonalPeriods },
+                { "SeasonalPeriods", IsTrained ? _periods.ToList() : bstsOptions.SeasonalPeriods.ToList() },
                 { "LevelSmoothingPrior", bstsOptions.LevelSmoothingPrior },
                 { "TrendSmoothingPrior", bstsOptions.TrendSmoothingPrior },
                 { "SeasonalSmoothingPrior", bstsOptions.SeasonalSmoothingPrior },
