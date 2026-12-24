@@ -312,13 +312,15 @@ public abstract partial class VisualChatModelBase<T> : VisionLanguageModelBase<T
 
     private bool HasTokenizer => ConfiguredTokenizer is not null || _savedTokenizer is not null || PretrainedSource is not null;
 
-    /// <summary>Stores the tokenizer with the weights, so that the loaded model reads and writes text.</summary>
+    /// <summary>Stores the tokenizer with the weights, so that the loaded model reads and writes text, and the kind of
+    /// training targets, so that a copy trains like the original.</summary>
     protected override void SerializeNetworkSpecificData(BinaryWriter writer)
     {
         base.SerializeNetworkSpecificData(writer);
         var bytes = TokenizerToSave()?.ToBytes() ?? Array.Empty<byte>();
         writer.Write(bytes.Length);
         writer.Write(bytes);
+        writer.Write(TrainOnFirstTokenScores);
     }
 
     private TokenizerState? TokenizerToSave()
@@ -344,6 +346,7 @@ public abstract partial class VisualChatModelBase<T> : VisionLanguageModelBase<T
         int length = reader.ReadInt32();
         var bytes = length >= 0 ? reader.ReadBytes(length) : Array.Empty<byte>();
         if (bytes.Length != length) throw new InvalidDataException("The saved model ends within its tokenizer.");
+        bool firstTokenScores = reader.ReadBoolean();
         var saved = length > 0 ? TokenizerState.FromBytes(bytes) : null;
         if (saved is { IsCustom: true })
         {
@@ -354,6 +357,7 @@ public abstract partial class VisualChatModelBase<T> : VisionLanguageModelBase<T
         }
         _savedTokenizer = saved;
         _tokenizer = null;
+        TrainOnFirstTokenScores = firstTokenScores;
     }
 
     private ITokenizer OpenTokenizer()

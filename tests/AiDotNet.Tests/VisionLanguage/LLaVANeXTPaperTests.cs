@@ -153,12 +153,16 @@ public sealed class LLaVANeXTPaperTests : IDisposable
     {
         await Task.Yield();
         using var model = Create(Small(_reference.Checkpoint(), Characters()));
+        model.TrainOnFirstTokenScores = true;
         var expected = model.Predict(_reference.Image(2)).ToArray();
         using var loaded = Create(Small(tokenizer: Characters()));
         Assert.NotEqual(expected, loaded.Predict(_reference.Image(2)).ToArray());
         loaded.Deserialize(model.Serialize());
         Assert.Equal(expected, loaded.Predict(_reference.Image(2)).ToArray());
-        Assert.Equal(expected, model.Clone().Predict(_reference.Image(2)).ToArray());
+        Assert.True(loaded.TrainOnFirstTokenScores);
+        var clone = model.Clone();
+        Assert.Equal(expected, clone.Predict(_reference.Image(2)).ToArray());
+        Assert.True(Assert.IsType<LLaVANeXT<double>>(clone).TrainOnFirstTokenScores);
     }
 
     [Fact(Timeout = 600000)]
