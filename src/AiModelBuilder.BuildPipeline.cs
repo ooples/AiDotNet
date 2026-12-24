@@ -5294,7 +5294,10 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             }
 
             T meanLoss = numOps.Divide(lossSum, numOps.FromDouble(Math.Max(1, batches)));
+            // For stages that train on inputs Predict cannot consume (e.g. frame pairs), callbacks
+            // report the actual training loss. The optimizer still scores the validation objective.
             bool stop = !run.EndEpoch(epoch, meanLoss, () => neuralNetwork.HasValidationScore
+                    && model is not ITrainingInputContract { TrainsOnPredictInputs: false }
                     ? ComputeMeanSquaredError(neuralNetwork.Predict(xTrain), yTrain, numOps)
                     : meanLoss);
             if (processes?.Any(stop) ?? stop)
@@ -5673,11 +5676,12 @@ public partial class AiModelBuilder<T, TInput, TOutput>
     /// <param name="dataX">The partition's input features.</param>
     /// <param name="dataY">The partition's target values.</param>
     /// <param name="featureCount">The number of input features, used for the error and prediction statistics.</param>
-    /// <returns>The populated dataset result, or <c>null</c> if the partition is empty or its predictions and targets differ in number.</returns>
+    /// <returns>The populated dataset result, or <c>null</c> if the partition is empty, its inputs are training-only,
+    /// or its predictions and targets differ in number.</returns>
     private OptimizationResult<T, TInput, TOutput>.DatasetResult? BuildDirectBranchDatasetResult(
         IFullModel<T, TInput, TOutput> model, TInput dataX, TOutput dataY, int featureCount)
     {
-        if (!HasRows(dataX))
+        if (!HasRows(dataX) || model is ITrainingInputContract { TrainsOnPredictInputs: false })
         {
             return null;
         }
