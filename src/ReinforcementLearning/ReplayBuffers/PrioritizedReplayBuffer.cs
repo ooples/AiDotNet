@@ -66,9 +66,7 @@ public class PrioritizedReplayBuffer<T> : IReplayBuffer<T, Vector<T>, Vector<T>>
     internal void SetAlpha(double alpha)
     {
         if (alpha == _alpha) return;
-        CheckAlpha(alpha);
-        _alpha = alpha;
-        Rebuild();
+        Rebuild(_buffer, alpha, _maxPriority);
     }
 
     /// <inheritdoc/>
@@ -82,20 +80,20 @@ public class PrioritizedReplayBuffer<T> : IReplayBuffer<T, Vector<T>, Vector<T>>
     public void Add(Experience<T, Vector<T>, Vector<T>> experience)
     {
         if (experience is null) throw new ArgumentNullException(nameof(experience));
-        int slot = _position;
-        if (_buffer.Count < Capacity)
-        {
-            slot = _buffer.Count;
-            _buffer.Add(experience);
-            if (_buffer.Count > _leaves) Rebuild();
-        }
+        // A caller may submit the same record more than once. Each slot owns its priority.
+        var stored = experience with { Priority = _maxPriority };
+        int slot = _buffer.Count < Capacity ? _buffer.Count : _position;
+        if (slot == _leaves)
+            Rebuild(_buffer, _alpha, _maxPriority, appendMaximum: true);
+        else
+            SetMass(slot, CheckedMass(_maxPriority, _alpha));
+
+        if (_buffer.Count < Capacity) _buffer.Add(stored);
         else
         {
-            _buffer[slot] = experience;
+            _buffer[slot] = stored;
             _position = (_position + 1) % Capacity;
         }
-
-        SetPriority(slot, _maxPriority);
     }
 
     /// <summary>Draws a batch by priority; the importance weights are only available from the other overload.</summary>
@@ -126,14 +124,45 @@ public class PrioritizedReplayBuffer<T> : IReplayBuffer<T, Vector<T>, Vector<T>>
         if (priorities is null) throw new ArgumentNullException(nameof(priorities));
         if (indices.Count != priorities.Count)
             throw new ArgumentException($"Expected {indices.Count} priorities, got {priorities.Count}.", nameof(priorities));
+        if (indices.Count == 0) return;
+
+        // Only stage paths touched by the batch. Duplicate slots take the last update, and a bad
+        // later priority cannot leave the earlier entries or the historical maximum changed.
+        var changes = new Dictionary<int, double>();
+        var nodes = new Dictionary<int, (double Sum, double Minimum)>();
+        (double Sum, double Minimum) Read(int node) =>
+            nodes.TryGetValue(node, out var staged) ? staged : (_sums[node], _minimums[node]);
+
+        double maximum = _maxPriority;
         for (int i = 0; i < indices.Count; i++)
         {
+            int slot = indices[i];
+            if ((uint)slot >= (uint)_buffer.Count)
+                throw new ArgumentOutOfRangeException(nameof(indices), slot, "The replay slot is not occupied.");
             double priority = priorities[i] + epsilon;
             if (!(priority > 0.0) || double.IsInfinity(priority))
                 throw new ArgumentOutOfRangeException(nameof(priorities), priority, "A priority must be positive and finite.");
-            _maxPriority = Math.Max(_maxPriority, priority);
-            SetPriority(indices[i], priority);
+            double mass = CheckedMass(priority, _alpha);
+            maximum = Math.Max(maximum, priority);
+            changes[slot] = priority;
+            int leaf = _leaves + slot;
+            nodes[leaf] = (mass, mass);
+            for (int node = leaf / 2; node >= 1; node /= 2)
+            {
+                var left = Read(2 * node);
+                var right = Read(2 * node + 1);
+                nodes[node] = (left.Sum + right.Sum, Math.Min(left.Minimum, right.Minimum));
+            }
         }
+        CheckTotal(nodes[1].Sum);
+
+        foreach (var change in changes) _buffer[change.Key] = _buffer[change.Key] with { Priority = change.Value };
+        foreach (var update in nodes)
+        {
+            _sums[update.Key] = update.Value.Sum;
+            _minimums[update.Key] = update.Value.Minimum;
+        }
+        _maxPriority = maximum;
     }
 
     /// <inheritdoc/>
@@ -145,7 +174,7 @@ public class PrioritizedReplayBuffer<T> : IReplayBuffer<T, Vector<T>, Vector<T>>
         _buffer.Clear();
         _position = 0;
         _maxPriority = 1.0;
-        Rebuild();
+        Rebuild(_buffer, _alpha, _maxPriority);
     }
 
     int IReplayBufferState<T, Vector<T>, Vector<T>>.Cursor => _position;
@@ -159,20 +188,27 @@ public class PrioritizedReplayBuffer<T> : IReplayBuffer<T, Vector<T>, Vector<T>>
         => Restore(entries, cursor, maximum: null);
 
     internal void Restore(
-        IEnumerable<Experience<T, Vector<T>, Vector<T>>> entries, int cursor, double? maximum)
+        IEnumerable<Experience<T, Vector<T>, Vector<T>>> entries, int cursor, double? maximum, double? alpha = null)
     {
         var restored = entries.ToList();
         if (restored.Count > Capacity || cursor < 0 || cursor >= Capacity
-            || restored.Any(entry => !(entry.Priority > 0.0) || double.IsInfinity(entry.Priority)))
+            || restored.Any(entry => entry is null || !(entry.Priority > 0.0) || double.IsInfinity(entry.Priority)))
             throw new InvalidDataException("The saved prioritized replay entries or cursor are invalid.");
         double currentMax = restored.Aggregate(1.0, (max, entry) => Math.Max(max, entry.Priority));
         if (maximum is { } saved && (!(saved >= currentMax) || double.IsInfinity(saved)))
             throw new InvalidDataException("The saved maximum replay priority is invalid.");
-        Clear();
+        try
+        {
+            Rebuild(restored, alpha ?? _alpha, maximum ?? currentMax);
+        }
+        catch (ArgumentOutOfRangeException ex)
+        {
+            throw new InvalidDataException("Invalid saved replay priority mass.", ex);
+        }
+        _buffer.Clear();
         _buffer.AddRange(restored);
         _position = cursor;
         _maxPriority = maximum ?? currentMax;
-        Rebuild();
     }
 
     private static void CheckAlpha(double alpha)
@@ -206,28 +242,60 @@ public class PrioritizedReplayBuffer<T> : IReplayBuffer<T, Vector<T>, Vector<T>>
         return node - _leaves;
     }
 
-    private void SetPriority(int slot, double priority)
+    private static double CheckedMass(double priority, double alpha)
     {
-        _buffer[slot].Priority = priority;
-        int node = _leaves + slot;
-        _sums[node] = _minimums[node] = Math.Pow(priority, _alpha);
-        for (node /= 2; node >= 1; node /= 2) Combine(node);
+        double mass = Math.Pow(priority, alpha);
+        if (!(mass > 0.0) || double.IsInfinity(mass))
+            throw new ArgumentOutOfRangeException(nameof(priority), priority,
+                "Priority raised to alpha must be positive and finite.");
+        return mass;
     }
 
-    private void Combine(int node)
+    // All leaves have finite, nonnegative mass. An overflow anywhere in the tree reaches its root.
+    private static void CheckTotal(double total)
     {
-        _sums[node] = _sums[2 * node] + _sums[2 * node + 1];
-        _minimums[node] = Math.Min(_minimums[2 * node], _minimums[2 * node + 1]);
+        if (double.IsInfinity(total))
+            throw new ArgumentOutOfRangeException("priorities", "The total replay priority mass must be finite.");
     }
 
-    private void Rebuild()
+    private void SetMass(int slot, double mass)
     {
-        _leaves = 1;
-        while (_leaves < _buffer.Count) _leaves *= 2;
-        _sums = new double[2 * _leaves];
-        _minimums = Enumerable.Repeat(double.PositiveInfinity, 2 * _leaves).ToArray();
-        for (int slot = 0; slot < _buffer.Count; slot++)
-            _sums[_leaves + slot] = _minimums[_leaves + slot] = Math.Pow(_buffer[slot].Priority, _alpha);
-        for (int node = _leaves - 1; node >= 1; node--) Combine(node);
+        int leaf = _leaves + slot;
+        double total = mass;
+        for (int node = leaf; node > 1; node /= 2) total += _sums[node ^ 1];
+        CheckTotal(total);
+
+        _sums[leaf] = _minimums[leaf] = mass;
+        for (int node = leaf / 2; node >= 1; node /= 2)
+        {
+            _sums[node] = _sums[2 * node] + _sums[2 * node + 1];
+            _minimums[node] = Math.Min(_minimums[2 * node], _minimums[2 * node + 1]);
+        }
+    }
+
+    // Stage the replacement off to the side. An invalid exponent or checkpoint must leave the live tree usable.
+    private void Rebuild(IReadOnlyList<Experience<T, Vector<T>, Vector<T>>> entries, double alpha,
+        double maximum, bool appendMaximum = false)
+    {
+        CheckAlpha(alpha);
+        double maximumMass = CheckedMass(maximum, alpha);
+        int count = entries.Count + (appendMaximum ? 1 : 0);
+        int leaves = 1;
+        while (leaves < count) leaves = checked(leaves * 2);
+        var sums = new double[checked(2 * leaves)];
+        var minimums = Enumerable.Repeat(double.PositiveInfinity, sums.Length).ToArray();
+        for (int slot = 0; slot < entries.Count; slot++)
+            sums[leaves + slot] = minimums[leaves + slot] = CheckedMass(entries[slot].Priority, alpha);
+        if (appendMaximum) sums[leaves + entries.Count] = minimums[leaves + entries.Count] = maximumMass;
+        for (int node = leaves - 1; node >= 1; node--)
+        {
+            sums[node] = sums[2 * node] + sums[2 * node + 1];
+            minimums[node] = Math.Min(minimums[2 * node], minimums[2 * node + 1]);
+        }
+        CheckTotal(sums[1]);
+        _alpha = alpha;
+        _leaves = leaves;
+        _sums = sums;
+        _minimums = minimums;
     }
 }

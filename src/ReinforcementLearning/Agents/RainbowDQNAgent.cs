@@ -89,7 +89,18 @@ public partial class RainbowDQNAgent<T> : DeepQAgentBase<T>
     protected override void RegisterState(AiDotNet.Models.ModelStateRegistry<T> state)
     {
         base.RegisterState(state);
-        ReplayBufferPersistence.Declare(state, "RainbowDQNAgent.pending", _pending);
+
+        // Retain the generated collection's wire key and encoding for existing checkpoints.
+        const string pending = "RainbowDQNAgent._pending";
+        state.DeclareObject<List<Experience<T, Vector<T>, Vector<T>>>>(pending,
+            () => _options.SaveReplayBuffer ? _pending : null,
+            restored =>
+            {
+                _pending.Clear();
+                if (_options.SaveReplayBuffer && restored is not null) _pending.AddRange(restored);
+            });
+        state.ResetWhenAbsent(pending, _pending.Clear);
+
         // Both heads draw noise while computing the training targets, from independent streams.
         OnlineNetwork.Layers.OfType<DuelingCombinationLayer<T>>().Single()
             .RegisterNoiseState(state, "RainbowDQNAgent.onlineNoise");
@@ -216,10 +227,11 @@ public partial class RainbowDQNAgent<T> : DeepQAgentBase<T>
         var current = Rows(Probabilities(Evaluate(OnlineNetwork, sample.States)), taken).Cast<double>();
         sample.Priorities = Divergences(projected, current);
 
-        // The target probabilities at the taken action's atoms and zero elsewhere, times each row's weight over the batch size.
+        // Reduce the weighted per-row losses in the coefficients so the tape scales both loss and gradients.
+        double divisor = _options.SumLossOverBatch ? 1.0 : count;
         var scale = sample.Weights is { } weights
-            ? Engine.TensorDivideScalar(weights.AsTensor().Cast<double>(), (double)count)
-            : Engine.TensorFullLike(new Tensor<double>([count]), 1.0 / count);
+            ? Engine.TensorDivideScalar(weights.AsTensor().Cast<double>(), divisor)
+            : Engine.TensorFullLike(new Tensor<double>([count]), 1.0 / divisor);
         var weighted = Engine.TensorMultiply(projected, Engine.TensorTile(Engine.Reshape(scale, [count, 1]), [1, atoms])).Cast<T>();
         var mask = Engine.TensorTile(Engine.Reshape(TakenActionMask(taken, actions), [count, actions, 1]), [1, 1, atoms]);
         var everywhere = Engine.TensorTile(Engine.Reshape(weighted, [count, 1, atoms]), [1, actions, 1]);
