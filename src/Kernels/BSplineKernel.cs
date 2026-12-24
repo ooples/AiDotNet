@@ -70,11 +70,13 @@ public class BSplineKernel<T> : IKernelFunction<T>
     /// The knotSpacing parameter (default 1) controls how the kernel responds to differences between data points.
     /// </para>
     /// </remarks>
-    public BSplineKernel(int degree = 3, T? knotSpacing = default)
+    /// <exception cref="ArgumentOutOfRangeException">A parameter is out of range.</exception>
+    public BSplineKernel(int degree = 3, double knotSpacing = 1.0)
     {
-        _degree = degree;
         _numOps = MathHelper.GetNumericOperations<T>();
-        _knotSpacing = knotSpacing ?? _numOps.One;
+        if (degree < 0) throw new ArgumentOutOfRangeException(nameof(degree), degree, "The degree must be at least 0.");
+        _degree = degree;
+        _knotSpacing = _numOps.FromDouble(KernelArguments.Positive(knotSpacing, nameof(knotSpacing)));
     }
 
     /// <summary>

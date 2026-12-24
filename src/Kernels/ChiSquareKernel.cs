@@ -34,22 +34,28 @@ public class ChiSquareKernel<T> : IKernelFunction<T>
     private readonly INumericOperations<T> _numOps;
 
     /// <summary>
+    /// The factor of the chi-squared distance.
+    /// </summary>
+    private readonly T _gamma;
+
+    /// <summary>
     /// Initializes a new instance of the Chi-Square kernel.
     /// </summary>
+    /// <param name="gamma">How quickly the similarity falls with the difference. Default is 1.0, as in scikit-learn.</param>
+    /// <exception cref="ArgumentOutOfRangeException"><paramref name="gamma"/> isn't a finite number above 0.</exception>
     /// <remarks>
     /// <para>
-    /// <b>For Beginners:</b> This constructor sets up the Chi-Square kernel with the necessary
-    /// mathematical operations for your chosen numeric type.
+    /// The kernel is k(x, y) = exp(-gamma * sum((x_i - y_i)^2 / (x_i + y_i))), as <c>chi2_kernel</c> in scikit-learn. It is only
+    /// defined for vectors without negative values.
     /// </para>
     /// <para>
-    /// Unlike some other kernels, the Chi-Square kernel doesn't have any parameters to adjust.
-    /// This makes it simpler to use - you don't need to worry about tuning parameters to get
-    /// good results.
+    /// <b>For Beginners:</b> With a larger gamma only very similar vectors count as similar.
     /// </para>
     /// </remarks>
-    public ChiSquareKernel()
+    public ChiSquareKernel(double gamma = 1.0)
     {
         _numOps = MathHelper.GetNumericOperations<T>();
+        _gamma = _numOps.FromDouble(KernelArguments.Positive(gamma, nameof(gamma)));
     }
 
     /// <summary>
@@ -70,7 +76,7 @@ public class ChiSquareKernel<T> : IKernelFunction<T>
     ///    b. Squaring this difference
     ///    c. Dividing by the sum of the values
     /// 2. Adding up all these individual results
-    /// 3. Subtracting the sum from 1 to get a similarity measure (where higher values mean more similar)
+    /// 3. Multiplying the sum by -gamma and taking the exponential (so that higher values mean more similar)
     /// </para>
     /// <para>
     /// The result is a number between 0 and 1, where:
@@ -86,6 +92,6 @@ public class ChiSquareKernel<T> : IKernelFunction<T>
     {
         T sum = KernelVectorOps<T>.SafeChiSquaredSum(x1, x2);
 
-        return _numOps.Subtract(_numOps.One, sum);
+        return _numOps.Exp(_numOps.Negate(_numOps.Multiply(_gamma, sum)));
     }
 }

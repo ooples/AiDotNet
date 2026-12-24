@@ -72,10 +72,11 @@ public class LogKernel<T> : IKernelFunction<T>
     /// so you might need to experiment with different values to find what works best.
     /// </para>
     /// </remarks>
-    public LogKernel(T? degree = default)
+    /// <exception cref="ArgumentOutOfRangeException">A parameter is out of range.</exception>
+    public LogKernel(double degree = 1.0)
     {
         _numOps = MathHelper.GetNumericOperations<T>();
-        _degree = degree ?? _numOps.FromDouble(1.0);
+        _degree = _numOps.FromDouble(KernelArguments.Positive(degree, nameof(degree)));
     }
 
     /// <summary>

@@ -279,25 +279,4 @@ public class RationalQuadraticKernel<T> : IKernelFunction<T>
     {
         return _alpha > 100;
     }
-
-    /// <summary>
-    /// Returns the "effective number of length scales" in the mixture.
-    /// </summary>
-    /// <returns>A measure of length scale diversity.</returns>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> This gives a rough idea of how many different length scales
-    /// the kernel is effectively using.
-    ///
-    /// - Near 1: Behaves like single length scale (RBF-like)
-    /// - Large values: Multiple length scales are important
-    ///
-    /// This is an approximation based on the alpha parameter.
-    /// </para>
-    /// </remarks>
-    public double EffectiveLengthScales()
-    {
-        // Rough approximation: smaller alpha = more effective length scales
-        return 1.0 + 1.0 / _alpha;
-    }
 }

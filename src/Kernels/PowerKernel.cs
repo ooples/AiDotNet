@@ -88,10 +88,11 @@ public class PowerKernel<T> : IKernelFunction<T>
     /// need to experiment with different values to find what works best.
     /// </para>
     /// </remarks>
-    public PowerKernel(T? degree = default)
+    /// <exception cref="ArgumentOutOfRangeException">A parameter is out of range.</exception>
+    public PowerKernel(double degree = 2.0)
     {
         _numOps = MathHelper.GetNumericOperations<T>();
-        _degree = degree ?? _numOps.FromDouble(2.0);
+        _degree = _numOps.FromDouble(KernelArguments.Positive(degree, nameof(degree)));
     }
 
     /// <summary>

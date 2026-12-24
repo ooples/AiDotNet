@@ -24,12 +24,10 @@ namespace AiDotNet.Kernels;
 /// </para>
 /// <para>
 /// The formula for the Wavelet kernel is:
-/// k(x, y) = ? h((x_i - y_i)/a) * vc
+/// k(x, y) = product over i of h((x_i - y_i)/a)
 /// where:
 /// - h is the wavelet function (like the Mexican Hat wavelet)
 /// - a is a dilation parameter that controls the width of the wavelet
-/// - c is a scaling parameter
-/// - ? means multiply all the results together for each dimension i
 /// </para>
 /// <para>
 /// Common uses include:
@@ -50,15 +48,6 @@ public class WaveletKernel<T> : IKernelFunction<T>
     /// A smaller value makes the wavelet narrower, which means it can detect finer details.
     /// </remarks>
     private readonly T _a;
-
-    /// <summary>
-    /// The scaling parameter that affects the overall magnitude of the kernel value.
-    /// </summary>
-    /// <remarks>
-    /// <b>For Beginners:</b> This parameter controls the overall "strength" or "importance" of the
-    /// kernel value. A larger value will increase the magnitude of the similarity measure.
-    /// </remarks>
-    private readonly T _c;
 
     /// <summary>
     /// Operations for performing numeric calculations with type T.
@@ -90,26 +79,21 @@ public class WaveletKernel<T> : IKernelFunction<T>
     /// <param name="a">
     /// The dilation parameter that controls the width of the wavelet. If not specified, defaults to 1.0.
     /// </param>
-    /// <param name="c">
-    /// The scaling parameter that affects the overall magnitude. If not specified, defaults to 1.0.
-    /// </param>
     /// <remarks>
     /// <para>
     /// <b>For Beginners:</b> This constructor sets up the Wavelet kernel for use. You can optionally
-    /// provide a specific wavelet function and values for the parameters a and c.
+    /// provide a specific wavelet function and a value for the parameter a. To scale the kernel, wrap it in a ScaleKernel.
     /// </para>
     /// <para>
     /// If you don't specify these values, the kernel will use:
     /// - The Mexican Hat wavelet (which looks like a small wave with a peak in the middle)
     /// - a = 1.0 (standard width)
-    /// - c = 1.0 (standard scaling)
     /// </para>
     /// <para>
     /// When might you want to adjust these parameters?
     /// - Change the wavelet function when you want to detect different types of patterns
     /// - Use a smaller 'a' value when you want to detect finer details in your data
     /// - Use a larger 'a' value when you want to detect broader patterns
-    /// - Adjust 'c' to control the overall magnitude of the similarity values
     /// </para>
     /// <para>
     /// The Wavelet kernel is particularly useful for:
@@ -118,11 +102,11 @@ public class WaveletKernel<T> : IKernelFunction<T>
     /// - Feature extraction at multiple resolutions
     /// </para>
     /// </remarks>
-    public WaveletKernel(IWaveletFunction<T>? waveletFunction = null, T? a = default, T? c = default)
+    /// <exception cref="ArgumentOutOfRangeException">A parameter is out of range.</exception>
+    public WaveletKernel(IWaveletFunction<T>? waveletFunction = null, double a = 1.0)
     {
         _numOps = MathHelper.GetNumericOperations<T>();
-        _a = a ?? _numOps.One;
-        _c = c ?? _numOps.One;
+        _a = _numOps.FromDouble(KernelArguments.Positive(a, nameof(a)));
         _waveletFunction = waveletFunction ?? new MexicanHatWavelet<T>();
     }
 
@@ -143,7 +127,6 @@ public class WaveletKernel<T> : IKernelFunction<T>
     ///    a. Finding the difference between the corresponding values
     ///    b. Scaling this difference by dividing by parameter 'a'
     ///    c. Applying the wavelet function to this scaled difference
-    ///    d. Multiplying by the square root of parameter 'c'
     /// 2. Multiplying all these individual results together
     /// </para>
     /// <para>
@@ -163,11 +146,10 @@ public class WaveletKernel<T> : IKernelFunction<T>
     /// </remarks>
     public T Calculate(Vector<T> x1, Vector<T> x2)
     {
-        // prod_i sqrt(c) * h((x1_i - x2_i) / a), with the user's mother wavelet h applied element-wise.
+        // prod_i h((x1_i - x2_i) / a), with the user's mother wavelet h applied element-wise.
         var engine = AiDotNetEngine.Current;
         var scaledDiff = engine.Divide(engine.Subtract(x1, x2), _a);
         var waveletValues = engine.TensorMap(scaledDiff.AsTensor(), _waveletFunction.Calculate);
-        var factors = engine.TensorMultiplyScalar(waveletValues, _numOps.Sqrt(_c));
-        return engine.Product(factors.ToVector());
+        return engine.Product(waveletValues.ToVector());
     }
 }

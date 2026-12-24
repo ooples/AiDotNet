@@ -54,9 +54,9 @@ public class SigmoidKernel<T> : IKernelFunction<T>
     /// - Larger alpha values (e.g., 2.0): Make the curve steeper, creating sharper transitions
     /// - Smaller alpha values (e.g., 0.5): Make the curve more gradual, creating smoother transitions
     /// 
-    /// The default value is 1.0, which provides a balanced sensitivity for many applications.
+    /// Null, the default, is 1 / the number of features, as in scikit-learn.
     /// </remarks>
-    private readonly T _alpha;
+    private readonly double? _alpha;
 
     /// <summary>
     /// The shifting parameter that moves the sigmoid curve horizontally.
@@ -67,7 +67,7 @@ public class SigmoidKernel<T> : IKernelFunction<T>
     /// Think of it like this:
     /// - Positive c values: Shift the curve to the left
     /// - Negative c values: Shift the curve to the right
-    /// - Zero (the default): Centers the curve at the origin
+    /// - Zero: Centers the curve at the origin. The default is 1, as in scikit-learn
     /// 
     /// Adjusting this parameter can help when your data has a natural bias or offset.
     /// </remarks>
@@ -86,8 +86,8 @@ public class SigmoidKernel<T> : IKernelFunction<T>
     /// <summary>
     /// Initializes a new instance of the Sigmoid kernel with optional scaling and shifting parameters.
     /// </summary>
-    /// <param name="alpha">The scaling parameter that controls the steepness of the sigmoid curve. Default is 1.0.</param>
-    /// <param name="c">The shifting parameter that moves the sigmoid curve horizontally. Default is 0.0.</param>
+    /// <param name="alpha">The factor of the dot product, which controls the steepness of the curve. Default is null: 1 / the number of features.</param>
+    /// <param name="c">The shifting parameter that moves the sigmoid curve horizontally. Default is 1.0.</param>
     /// <remarks>
     /// <para>
     /// <b>For Beginners:</b> This constructor sets up the Sigmoid kernel for use. You can optionally
@@ -97,13 +97,13 @@ public class SigmoidKernel<T> : IKernelFunction<T>
     /// The alpha parameter controls the steepness of the S-curve:
     /// - Larger values make the curve steeper (sharper transitions)
     /// - Smaller values make the curve more gradual (smoother transitions)
-    /// - The default value is 1.0, which works well for many applications
+    /// - The default is 1 / the number of features, which keeps the curve sensitive for vectors of any length
     /// </para>
     /// <para>
     /// The c parameter shifts the S-curve horizontally:
     /// - Positive values shift the curve to the left
     /// - Negative values shift the curve to the right
-    /// - The default value is 0.0, which centers the curve at the origin
+    /// - The default value is 1.0; 0 centers the curve at the origin
     /// </para>
     /// <para>
     /// When might you want to change these parameters?
@@ -115,15 +115,12 @@ public class SigmoidKernel<T> : IKernelFunction<T>
     /// need to experiment with different values to find what works best.
     /// </para>
     /// </remarks>
-    public SigmoidKernel(T? alpha = default, T? c = default)
+    /// <exception cref="ArgumentOutOfRangeException">A parameter is out of range.</exception>
+    public SigmoidKernel(double? alpha = null, double c = 1.0)
     {
         _numOps = MathHelper.GetNumericOperations<T>();
-        // For value types (e.g., double), T? is just T, and default(T) = 0, not null.
-        // The ?? operator never triggers. Use explicit checks for the intended defaults.
-        bool alphaIsDefault = alpha is null || object.Equals(alpha, default(T));
-        _alpha = alphaIsDefault ? _numOps.FromDouble(1.0) : (alpha ?? _numOps.FromDouble(1.0));
-        // c=0.0 is the intended default, so the ?? pattern works correctly here
-        _c = c ?? _numOps.FromDouble(0.0);
+        _alpha = alpha is { } scale ? KernelArguments.Positive(scale, nameof(alpha)) : null;
+        _c = _numOps.FromDouble(KernelArguments.Finite(c, nameof(c)));
     }
 
     /// <summary>
@@ -163,6 +160,7 @@ public class SigmoidKernel<T> : IKernelFunction<T>
     public T Calculate(Vector<T> x1, Vector<T> x2)
     {
         var dotProduct = x1.DotProduct(x2);
-        return MathHelper.Tanh(_numOps.Add(_numOps.Multiply(_alpha, dotProduct), _c));
+        T alpha = _numOps.FromDouble(_alpha ?? 1.0 / Math.Max(1, x1.Length));
+        return MathHelper.Tanh(_numOps.Add(_numOps.Multiply(alpha, dotProduct), _c));
     }
 }

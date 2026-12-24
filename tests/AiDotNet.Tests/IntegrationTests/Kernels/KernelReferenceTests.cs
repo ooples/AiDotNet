@@ -32,9 +32,10 @@ public class KernelReferenceTests
     private static Matrix<T> Square<T>(double a, double b, double c)
         => Matrix<T>.FromRowVectors(new[] { Point<T>(new[] { a, b }), Point<T>(new[] { b, c }) });
 
+    private static Matrix<T> Rows<T>(params double[][] rows) => Matrix<T>.FromRowVectors(rows.Select(row => Point<T>(row)).ToArray());
+
     private static IKernelFunction<T> Kernel<T>(string name)
     {
-        T N(double value) => MathHelper.GetNumericOperations<T>().FromDouble(value);
         var gaussian = new GaussianKernel<T>(0.8);
         return name switch
         {
@@ -51,28 +52,41 @@ public class KernelReferenceTests
             "DotProduct" => new DotProductKernel<T>(2.25),
             "Constant" => new ConstantKernel<T>(2.5),
             "SpectralMixture" => new SpectralMixtureKernel<T>(new[] { 0.6, 1.1 }, new[] { 0.2, 0.7 }, new[] { 0.1, 0.3 }),
+            "SpectralMixture features" => new SpectralMixtureKernel<T>(Point<T>(new[] { 0.6, 1.1 }),
+                Rows<T>(new[] { 0.2, 0.7, 0.4 }, new[] { 0.5, 0.1, 0.3 }), Rows<T>(new[] { 0.1, 0.3, 0.2 }, new[] { 0.25, 0.15, 0.05 })),
+            "SpectralDelta" => new SpectralDeltaKernel<T>(Rows<T>(new[] { 0.2, 0.7, 0.4 }, new[] { 0.5, 0.1, 0.3 }), 0.8),
+            "LocallyPeriodic" => new LocallyPeriodicKernel<T>(0.8, 1.9, 1.3, 1.5),
+            "Polynomial defaults" => new PolynomialKernel<T>(),
+            "Sigmoid defaults" => new SigmoidKernel<T>(),
+            "PiecewisePolynomial 0" => new PiecewisePolynomialKernel<T>(0, 4.0),
+            "PiecewisePolynomial 1" => new PiecewisePolynomialKernel<T>(1, 4.0),
+            "PiecewisePolynomial 2" => new PiecewisePolynomialKernel<T>(2, 4.0),
+            "PiecewisePolynomial 3" => new PiecewisePolynomialKernel<T>(3, 4.0),
+            "Wavelet" => new WaveletKernel<T>(a: 1.3),
+            "ChiSquare" => new ChiSquareKernel<T>(0.7),
+            "ProbabilityProduct" => new ProbabilityProductKernel<T>(0.8),
             "ArcCosine 0" => new ArcKernel<T>(0),
             "ArcCosine 1" => new ArcKernel<T>(1),
             "ArcCosine 2" => new ArcKernel<T>(2),
             "NeuralNetwork" => new NeuralNetworkKernel<T>(1, 1.4, 0.3),
             "DeepNeuralNetwork" => new DeepNeuralNetworkKernel<T>(1, 1.4, 0.3, 2),
-            "Laplacian" => new LaplacianKernel<T>(N(1.3)),
-            "Exponential" => new ExponentialKernel<T>(N(1.3)),
-            "Polynomial" => new PolynomialKernel<T>(N(3), N(0.7)),
-            "Sigmoid" => new SigmoidKernel<T>(N(0.4), N(0.2)),
-            "ANOVA" => new ANOVAKernel<T>(N(1.3), 2),
-            "Bessel 0" => new BesselKernel<T>(N(0), N(0.07)),
-            "Bessel 1.5" => new BesselKernel<T>(N(1.5), N(0.3)),
-            "BSpline 3" => new BSplineKernel<T>(3, N(1.3)),
-            "Cauchy" => new CauchyKernel<T>(N(1.3)),
-            "Circular" => new CircularKernel<T>(N(2.5)),
-            "Spherical" => new SphericalKernel<T>(N(2.5)),
-            "GeneralizedTStudent" => new GeneralizedTStudentKernel<T>(N(3)),
-            "Log" => new LogKernel<T>(N(3)),
-            "Power" => new PowerKernel<T>(N(3)),
-            "Multiquadric" => new MultiquadricKernel<T>(N(1.3)),
-            "InverseMultiquadric" => new InverseMultiquadricKernel<T>(N(1.3)),
-            "Wave" => new WaveKernel<T>(N(1.3)),
+            "Laplacian" => new LaplacianKernel<T>(1.3),
+            "Exponential" => new ExponentialKernel<T>(1.3),
+            "Polynomial" => new PolynomialKernel<T>(3, 0.7, 1.0),
+            "Sigmoid" => new SigmoidKernel<T>(0.4, 0.2),
+            "ANOVA" => new ANOVAKernel<T>(1.3, 2),
+            "Bessel 0" => new BesselKernel<T>(0, 0.07),
+            "Bessel 1.5" => new BesselKernel<T>(1.5, 0.3),
+            "BSpline 3" => new BSplineKernel<T>(3, 1.3),
+            "Cauchy" => new CauchyKernel<T>(1.3),
+            "Circular" => new CircularKernel<T>(2.5),
+            "Spherical" => new SphericalKernel<T>(2.5),
+            "GeneralizedTStudent" => new GeneralizedTStudentKernel<T>(3),
+            "Log" => new LogKernel<T>(3),
+            "Power" => new PowerKernel<T>(3),
+            "Multiquadric" => new MultiquadricKernel<T>(1.3),
+            "InverseMultiquadric" => new InverseMultiquadricKernel<T>(1.3),
+            "Wave" => new WaveKernel<T>(1.3),
             "Gibbs" => GibbsKernel<T>.WithLinearLengthScale(0.3, 0.2, 1.7),
             "InducingPoint" => new InducingPointKernel<T>(gaussian, Matrix<T>.FromRowVectors(new[]
             {
@@ -84,7 +98,7 @@ public class KernelReferenceTests
                 new[] { Square<T>(1.0, 0.5, 2.0), Square<T>(0.7, -0.2, 0.4) }),
             "AdditiveChiSquared" => new AdditiveChiSquaredKernel<T>(),
             "HistogramIntersection" => new HistogramIntersectionKernel<T>(),
-            "GeneralizedHistogramIntersection" => new GeneralizedHistogramIntersectionKernel<T>(N(0.6)),
+            "GeneralizedHistogramIntersection" => new GeneralizedHistogramIntersectionKernel<T>(0.6),
             "Hellinger" => new HellingerKernel<T>(),
             "Spline" => new SplineKernel<T>(),
             "Tanimoto" => new TanimotoKernel<T>(),
@@ -189,6 +203,37 @@ public class KernelReferenceTests
         var negative = Point<double>(new[] { 1.0, -2.0 });
         Assert.Throws<ArgumentException>(() => new AdditiveChiSquaredKernel<double>().Calculate(counts, negative));
         Assert.Throws<ArgumentException>(() => new ChiSquareKernel<float>().Calculate(Point<float>(new[] { -1.0 }), Point<float>(new[] { 1.0 })));
-        Assert.Throws<ArgumentException>(() => new BesselKernel<double>(-1.0, 1.0).Calculate(counts, negative));
+        Assert.Throws<ArgumentException>(() => new ProbabilityProductKernel<double>().Calculate(counts, negative));
+        Assert.Throws<ArgumentOutOfRangeException>(() => new BesselKernel<double>(-1.0));
+        Assert.Throws<ArgumentOutOfRangeException>(() => new PiecewisePolynomialKernel<double>(4));
+        Assert.Throws<ArgumentOutOfRangeException>(() => new ANOVAKernel<double>(1.0, 0));
+        Assert.Throws<ArgumentOutOfRangeException>(() => new WhiteNoiseKernel<double>(-1.0));
+        var mixture = new SpectralMixtureKernel<double>(Point<double>(new[] { 1.0 }), Rows<double>(new[] { 0.2, 0.7, 0.4 }), Rows<double>(new[] { 0.1, 0.3, 0.2 }));
+        Assert.Throws<ArgumentException>(() => mixture.Calculate(counts, counts));
+    }
+
+    [Theory]
+    [InlineData(0.0)]
+    [InlineData(-1.0)]
+    [InlineData(double.NaN)]
+    [InlineData(double.PositiveInfinity)]
+    public void A_width_must_be_a_finite_number_above_zero(double width)
+    {
+        foreach (Func<IKernelFunction<double>> create in new Func<IKernelFunction<double>>[]
+        {
+            () => new ANOVAKernel<double>(width), () => new BesselKernel<double>(0.0, width), () => new BSplineKernel<double>(3, width),
+            () => new CauchyKernel<double>(width), () => new ChiSquareKernel<double>(width), () => new CircularKernel<double>(width),
+            () => new ExponentialKernel<double>(width), () => new GeneralizedHistogramIntersectionKernel<double>(width),
+            () => new GeneralizedTStudentKernel<double>(width), () => new InverseMultiquadricKernel<double>(width),
+            () => new LaplacianKernel<double>(width), () => new LocallyPeriodicKernel<double>(width),
+            () => new LocallyPeriodicKernel<double>(decayLengthScale: width), () => new LogKernel<double>(width),
+            () => new PiecewisePolynomialKernel<double>(2, width), () => new PolynomialKernel<double>(width),
+            () => new PolynomialKernel<double>(gamma: width), () => new PowerKernel<double>(width),
+            () => new ProbabilityProductKernel<double>(width), () => new SigmoidKernel<double>(width),
+            () => new SphericalKernel<double>(width), () => new WaveKernel<double>(width), () => new WaveletKernel<double>(a: width),
+        })
+        {
+            Assert.Throws<ArgumentOutOfRangeException>(create);
+        }
     }
 }

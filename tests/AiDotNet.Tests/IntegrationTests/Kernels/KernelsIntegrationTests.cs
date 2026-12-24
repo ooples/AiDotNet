@@ -228,7 +228,7 @@ public class KernelsIntegrationTests
     {
         // Arrange
         var numOps = MathHelper.GetNumericOperations<double>();
-        var kernel = new PolynomialKernel<double>(numOps.FromDouble(2.0), numOps.FromDouble(0.0));
+        var kernel = new PolynomialKernel<double>(2.0, 0.0, 1.0);
         var v1 = new Vector<double>(new[] { 1.0, 2.0 });
         var v2 = new Vector<double>(new[] { 3.0, 4.0 });
 
@@ -244,7 +244,7 @@ public class KernelsIntegrationTests
     {
         // Arrange
         var numOps = MathHelper.GetNumericOperations<double>();
-        var polyKernel = new PolynomialKernel<double>(numOps.FromDouble(1.0), numOps.FromDouble(0.0));
+        var polyKernel = new PolynomialKernel<double>(1.0, 0.0, 1.0);
         var linearKernel = new LinearKernel<double>();
         var v1 = new Vector<double>(new[] { 1.0, 2.0, 3.0 });
         var v2 = new Vector<double>(new[] { 4.0, 5.0, 6.0 });
@@ -262,7 +262,7 @@ public class KernelsIntegrationTests
     {
         // Arrange
         var numOps = MathHelper.GetNumericOperations<double>();
-        var kernel = new PolynomialKernel<double>(numOps.FromDouble(2.0), numOps.FromDouble(0.0));
+        var kernel = new PolynomialKernel<double>(2.0, 0.0, 1.0);
         var v1 = new Vector<double>(new[] { 1.0, 1.0 });
         var v2Small = new Vector<double>(new[] { 1.0, 1.0 });
         var v2Large = new Vector<double>(new[] { 3.0, 3.0 });
@@ -566,7 +566,7 @@ public class KernelsIntegrationTests
         // Act
         var result = kernel.Calculate(v1, v1);
 
-        // Assert - chi-square kernel returns 1 - sum, where sum=0 for identical vectors
+        // Assert - chi-square kernel returns exp(-sum), where sum=0 for identical vectors
         Assert.Equal(1.0, result, Tolerance);
     }
 

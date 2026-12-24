@@ -80,13 +80,11 @@ public class LaplacianKernel<T> : IKernelFunction<T>
     /// experiment with different values to find what works best.
     /// </para>
     /// </remarks>
-    public LaplacianKernel(T? sigma = default)
+    /// <exception cref="ArgumentOutOfRangeException">A parameter is out of range.</exception>
+    public LaplacianKernel(double sigma = 1.0)
     {
         _numOps = MathHelper.GetNumericOperations<T>();
-        // For value types (e.g., double), T? is just T, and default(T) = 0, not null.
-        // The ?? operator never triggers. Use explicit check for the intended default.
-        bool sigmaIsDefault = sigma is null || object.Equals(sigma, default(T));
-        _sigma = sigmaIsDefault ? _numOps.FromDouble(1.0) : (sigma ?? _numOps.FromDouble(1.0));
+        _sigma = _numOps.FromDouble(KernelArguments.Positive(sigma, nameof(sigma)));
     }
 
     /// <summary>

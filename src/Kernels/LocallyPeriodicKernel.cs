@@ -21,9 +21,11 @@ namespace AiDotNet.Kernels;
 /// similarity would decrease if the days are far apart (like comparing summer to winter).
 /// </para>
 /// <para>
-/// This kernel has three important parameters:
+/// This kernel is amplitude^2 * exp(-2 sin^2(pi d / period) / lengthScale^2) * exp(-d^2 / (2 decayLengthScale^2)) for two points
+/// at distance d. It has four important parameters:
 /// - The period controls how long each cycle is (like 24 hours for daily patterns)
-/// - The length scale controls how quickly the similarity decays over multiple cycles
+/// - The length scale controls how smooth the pattern is within one cycle
+/// - The decay length scale controls how quickly the similarity decays over multiple cycles
 /// - The amplitude controls the overall strength of the pattern
 /// </para>
 /// <para>
@@ -34,21 +36,14 @@ namespace AiDotNet.Kernels;
 public class LocallyPeriodicKernel<T> : IKernelFunction<T>
 {
     /// <summary>
-    /// Controls how quickly the similarity decays as points get farther apart in multiple cycles.
+    /// Controls how smooth the pattern is within one cycle. Smaller values allow sharper peaks.
     /// </summary>
-    /// <remarks>
-    /// <b>For Beginners:</b> Think of the '_lengthScale' parameter as a "memory span" for the pattern.
-    /// 
-    /// A larger value means the kernel "remembers" the pattern over a longer distance or time,
-    /// so even points that are many cycles apart can still be considered similar if they're at
-    /// the same phase of their respective cycles.
-    /// 
-    /// A smaller value means the kernel has a "shorter memory" - it only considers points to be
-    /// similar if they're at the same phase AND relatively close to each other in time or space.
-    /// 
-    /// The default value is 1.0, which provides a balanced approach for many applications.
-    /// </remarks>
     private readonly T _lengthScale;
+
+    /// <summary>
+    /// The distance over which the similarity of the same phase in different cycles fades, as in a Gaussian kernel.
+    /// </summary>
+    private readonly T _decayLengthScale;
 
     /// <summary>
     /// Defines the length of one complete cycle in the periodic pattern.
@@ -61,7 +56,7 @@ public class LocallyPeriodicKernel<T> : IKernelFunction<T>
     /// - If you're analyzing yearly sales data, the period might be 12 months
     /// - If you're analyzing sound waves, the period would be the wavelength of the sound
     /// 
-    /// The default value is 2p (approximately 6.28), which is the standard period for trigonometric functions.
+    /// The default value is 1.
     /// You'll typically want to set this to match the natural cycle length in your data.
     /// </remarks>
     private readonly T _period;
@@ -88,9 +83,10 @@ public class LocallyPeriodicKernel<T> : IKernelFunction<T>
     /// <summary>
     /// Initializes a new instance of the Locally Periodic kernel with optional parameters.
     /// </summary>
-    /// <param name="lengthScale">Controls how quickly similarity decays over multiple cycles. Default is 1.0.</param>
-    /// <param name="period">Defines the length of one complete cycle. Default is 2p (approximately 6.28).</param>
+    /// <param name="lengthScale">Controls how smooth the pattern is within one cycle. Default is 1.0.</param>
+    /// <param name="period">Defines the length of one complete cycle. Default is 1.0.</param>
     /// <param name="amplitude">Controls the overall strength of the pattern. Default is 1.0.</param>
+    /// <param name="decayLengthScale">Controls how quickly similarity decays over multiple cycles. Default is 1.0.</param>
     /// <remarks>
     /// <para>
     /// <b>For Beginners:</b> This constructor sets up the Locally Periodic kernel for use. You can optionally
@@ -98,13 +94,15 @@ public class LocallyPeriodicKernel<T> : IKernelFunction<T>
     /// </para>
     /// <para>
     /// If you don't specify values, the defaults are:
-    /// - lengthScale = 1.0: A standard value for how quickly similarity decays over distance
-    /// - period = 2p (approximately 6.28): The standard period for trigonometric functions
+    /// - lengthScale = 1.0: A smooth pattern within each cycle
+    /// - decayLengthScale = 1.0: Points that are more than two or three units apart are hardly similar
+    /// - period = 1.0: One cycle per unit
     /// - amplitude = 1.0: A standard strength for the pattern
     /// </para>
     /// <para>
     /// When might you want to change these parameters?
-    /// - Change the lengthScale if you want to control how far the pattern "remembers" itself
+    /// - Change the decayLengthScale if you want to control how far the pattern "remembers" itself
+    /// - Change the lengthScale if the pattern within a cycle is sharper or smoother
     /// - Change the period to match the natural cycle length in your data (daily, yearly, etc.)
     /// - Change the amplitude if you want to make the periodic pattern more or less influential
     /// </para>
@@ -113,12 +111,14 @@ public class LocallyPeriodicKernel<T> : IKernelFunction<T>
     /// so you might need to experiment with different values to find what works best.
     /// </para>
     /// </remarks>
-    public LocallyPeriodicKernel(T? lengthScale = default, T? period = default, T? amplitude = default)
+    /// <exception cref="ArgumentOutOfRangeException">A parameter is out of range.</exception>
+    public LocallyPeriodicKernel(double lengthScale = 1.0, double period = 1.0, double amplitude = 1.0, double decayLengthScale = 1.0)
     {
         _numOps = MathHelper.GetNumericOperations<T>();
-        _lengthScale = lengthScale ?? _numOps.One;
-        _period = period ?? _numOps.FromDouble(2 * Math.PI);
-        _amplitude = amplitude ?? _numOps.One;
+        _lengthScale = _numOps.FromDouble(KernelArguments.Positive(lengthScale, nameof(lengthScale)));
+        _period = _numOps.FromDouble(KernelArguments.Positive(period, nameof(period)));
+        _amplitude = _numOps.FromDouble(KernelArguments.Positive(amplitude, nameof(amplitude)));
+        _decayLengthScale = _numOps.FromDouble(KernelArguments.Positive(decayLengthScale, nameof(decayLengthScale)));
     }
 
     /// <summary>
@@ -136,7 +136,7 @@ public class LocallyPeriodicKernel<T> : IKernelFunction<T>
     /// The calculation works by:
     /// 1. Finding the distance between the two points
     /// 2. Calculating how far apart they are in terms of the periodic cycle
-    /// 3. Applying a decay factor based on how many cycles apart they are
+    /// 3. Applying a decay factor based on how far apart they are
     /// 4. Scaling the result by the amplitude
     /// </para>
     /// <para>
@@ -163,6 +163,7 @@ public class LocallyPeriodicKernel<T> : IKernelFunction<T>
         T squaredPeriodicTerm = _numOps.Square(periodicTerm);
         T expTerm = _numOps.Exp(_numOps.Negate(_numOps.Divide(_numOps.Multiply(_numOps.FromDouble(2), squaredPeriodicTerm), _numOps.Square(_lengthScale))));
 
-        return _numOps.Multiply(_numOps.Square(_amplitude), expTerm);
+        T decay = _numOps.Exp(_numOps.Multiply(_numOps.FromDouble(-0.5), _numOps.Square(_numOps.Divide(distance, _decayLengthScale))));
+        return _numOps.Multiply(_numOps.Square(_amplitude), _numOps.Multiply(expTerm, decay));
     }
 }

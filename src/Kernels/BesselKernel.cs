@@ -64,11 +64,12 @@ public class BesselKernel<T> : IKernelFunction<T>
     /// The sigma parameter (default 1) controls how quickly the similarity decreases as points get farther apart.
     /// </para>
     /// </remarks>
-    public BesselKernel(T? order = default, T? sigma = default)
+    /// <exception cref="ArgumentOutOfRangeException">A parameter is out of range.</exception>
+    public BesselKernel(double order = 0.0, double sigma = 1.0)
     {
         _numOps = MathHelper.GetNumericOperations<T>();
-        _order = order ?? _numOps.Zero; // Default order is 0 (Bessel function of the first kind, order 0)
-        _sigma = sigma ?? _numOps.One;
+        _order = _numOps.FromDouble(KernelArguments.NotNegative(order, nameof(order)));
+        _sigma = _numOps.FromDouble(KernelArguments.Positive(sigma, nameof(sigma)));
     }
 
     /// <summary>

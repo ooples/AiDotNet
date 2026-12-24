@@ -4489,8 +4489,8 @@ using AiDotNet.Kernels;
 using AiDotNet.Tensors.LinearAlgebra;
 
 var linearKernel = new LinearKernel<double>();
-var polyKernel2 = new PolynomialKernel<double>(degree: 2);
-var polyKernel3 = new PolynomialKernel<double>(degree: 3);
+var polyKernel2 = new PolynomialKernel<double>(degree: 2, gamma: 1);
+var polyKernel3 = new PolynomialKernel<double>(degree: 3, gamma: 1);
 
 var x = new Vector<double>(new double[] { 1.0, 2.0 });
 var y = new Vector<double>(new double[] { 3.0, 4.0 });

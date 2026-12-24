@@ -201,7 +201,7 @@ public class SpecializedKernelBenchmarks
 
         _cosineKernel = new CosineKernel<double>();
 
-        _spectralKernel = SpectralDeltaKernel<double>.FromPeriod(period: 7.0);
+        _spectralKernel = new SpectralDeltaKernel<double>(Matrix<double>.FromRowVectors(new[] { new Vector<double>(new[] { 1.0 / 7.0, 1.0 / 7.0 }) }));
 
         // Test point
         _testPoint2D = new Vector<double>(new double[] { GridSize / 2.0, GridSize / 2.0 });
@@ -266,12 +266,6 @@ public class SpecializedKernelBenchmarks
     public double SpectralDeltaKernel_Calculate()
     {
         return _spectralKernel.Calculate(_testPoint2D, _testPoint2D);
-    }
-
-    [Benchmark]
-    public double SpectralDeltaKernel_GetPSD()
-    {
-        return _spectralKernel.GetPowerSpectralDensity(1.0);
     }
 
     #endregion

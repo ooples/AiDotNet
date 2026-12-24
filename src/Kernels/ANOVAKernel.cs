@@ -10,7 +10,7 @@ namespace AiDotNet.Kernels;
 /// analysis of variance. It combines aspects of the RBF (Radial Basis Function) kernel with a polynomial approach.
 /// </para>
 /// <para>
-/// The kernel is defined as the sum of exponential terms raised to a specified power (degree), where each term
+/// The kernel is k(x, y) = (sum over i of exp(-sigma (x_i - y_i)^2))^degree, where each term
 /// represents the similarity between corresponding dimensions of the input vectors.
 /// </para>
 /// <para>
@@ -30,8 +30,8 @@ public class ANOVAKernel<T> : IKernelFunction<T>
     /// The width parameter that controls the influence of distance between points.
     /// </summary>
     /// <remarks>
-    /// <b>For Beginners:</b> Think of sigma as a "zoom level" for the similarity measurement. A smaller sigma means
-    /// the kernel is more sensitive to small differences between data points, while a larger sigma makes
+    /// <b>For Beginners:</b> Think of sigma as a "zoom level" for the similarity measurement. A larger sigma means
+    /// the kernel is more sensitive to small differences between data points, while a smaller sigma makes
     /// the kernel more tolerant of differences.
     /// </remarks>
     private readonly T _sigma;
@@ -55,7 +55,7 @@ public class ANOVAKernel<T> : IKernelFunction<T>
     /// Initializes a new instance of the ANOVA kernel with optional parameters.
     /// </summary>
     /// <param name="sigma">The width parameter that controls the influence of distance between points. Default is 1.0.</param>
-    /// <param name="degree">The polynomial degree parameter that controls the complexity of the kernel. Default is 2.</param>
+    /// <param name="degree">The polynomial degree parameter that controls the complexity of the kernel. Default is 1.</param>
     /// <remarks>
     /// <para>
     /// <b>For Beginners:</b> This constructor sets up the ANOVA kernel with your chosen settings. If you don't
@@ -63,7 +63,7 @@ public class ANOVAKernel<T> : IKernelFunction<T>
     /// </para>
     /// <para>
     /// The sigma parameter controls how quickly the similarity decreases as points get farther apart.
-    /// A smaller sigma means only very close points are considered similar.
+    /// A larger sigma means only very close points are considered similar.
     /// </para>
     /// <para>
     /// The degree parameter controls the complexity of the patterns the kernel can detect. Higher values
@@ -71,10 +71,12 @@ public class ANOVAKernel<T> : IKernelFunction<T>
     /// (learning the noise in your data rather than the true pattern).
     /// </para>
     /// </remarks>
-    public ANOVAKernel(T? sigma = default, int degree = 2)
+    /// <exception cref="ArgumentOutOfRangeException">A parameter is out of range.</exception>
+    public ANOVAKernel(double sigma = 1.0, int degree = 1)
     {
         _numOps = MathHelper.GetNumericOperations<T>();
-        _sigma = sigma ?? _numOps.FromDouble(1.0);
+        _sigma = _numOps.FromDouble(KernelArguments.Positive(sigma, nameof(sigma)));
+        if (degree < 1) throw new ArgumentOutOfRangeException(nameof(degree), degree, "The degree must be at least 1.");
         _degree = degree;
     }
 
@@ -91,11 +93,9 @@ public class ANOVAKernel<T> : IKernelFunction<T>
     /// </para>
     /// <para>
     /// The calculation works by:
-    /// 1. For each dimension (feature) in your data:
-    ///    a. Finding the squared difference between the corresponding values
-    ///    b. Applying a Gaussian (bell curve) function to this difference
-    ///    c. Raising the result to the power specified by the degree parameter
-    /// 2. Adding up all these values to get the final similarity score
+    /// 1. Squaring the difference in each dimension, multiplying it by -sigma and taking the exponential
+    /// 2. Adding up the results of all dimensions
+    /// 3. Raising the sum to the power specified by the degree parameter
     /// </para>
     /// <para>
     /// Higher output values indicate greater similarity between the vectors. This is useful in
@@ -111,9 +111,7 @@ public class ANOVAKernel<T> : IKernelFunction<T>
     {
         var engine = AiDotNetEngine.Current;
         var diff = engine.Subtract(x1, x2);
-        var scaled = engine.Divide(engine.Multiply(diff, diff), _numOps.Multiply(_numOps.FromDouble(2), _numOps.Square(_sigma)));
-        var terms = engine.Power(engine.Exp(engine.Negate(scaled)), _numOps.FromDouble(_degree));
-
-        return engine.Sum(terms);
+        var terms = engine.Exp(engine.Multiply(engine.Multiply(diff, diff), _numOps.Negate(_sigma)));
+        return _numOps.Power(engine.Sum(terms), _numOps.FromDouble(_degree));
     }
 }

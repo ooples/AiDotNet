@@ -101,7 +101,7 @@ public class KernelFunctionsIntegrationTests
     [Fact(Timeout = 120000)]
     public async Task PolynomialKernel_Degree2_ComputesCorrectly()
     {
-        var kernel = new PolynomialKernel<double>(degree: 2, coef0: 1.0);
+        var kernel = new PolynomialKernel<double>(degree: 2, coef0: 1.0, gamma: 1.0);
         var x = V(1.0, 0.0);
         var y = V(1.0, 0.0);
         // (1*1 + 0*0 + 1)^2 = (2)^2 = 4
@@ -112,7 +112,7 @@ public class KernelFunctionsIntegrationTests
     [Fact(Timeout = 120000)]
     public async Task PolynomialKernel_Degree1_ReducesToLinear()
     {
-        var polyKernel = new PolynomialKernel<double>(degree: 1, coef0: 0.0);
+        var polyKernel = new PolynomialKernel<double>(degree: 1, coef0: 0.0, gamma: 1.0);
         var linearKernel = new LinearKernel<double>();
         var x = V(1.0, 2.0, 3.0);
         var y = V(4.0, 5.0, 6.0);
@@ -122,7 +122,7 @@ public class KernelFunctionsIntegrationTests
     [Fact(Timeout = 120000)]
     public async Task PolynomialKernel_IsSymmetric()
     {
-        var kernel = new PolynomialKernel<double>(degree: 3, coef0: 1.0);
+        var kernel = new PolynomialKernel<double>(degree: 3, coef0: 1.0, gamma: 1.0);
         var x = V(1.0, 2.0);
         var y = V(3.0, 4.0);
         Assert.Equal(kernel.Calculate(x, y), kernel.Calculate(y, x), Tolerance);
@@ -309,6 +309,14 @@ public class KernelFunctionsIntegrationTests
         var x = V(1.0, 2.0);
         var result = kernel.Calculate(x, x);
         Assert.Equal(2.0, result, Tolerance);
+    }
+
+    [Fact]
+    public void WhiteNoiseKernel_ComparesValuesExactly()
+    {
+        var kernel = new WhiteNoiseKernel<double>(2.0);
+        Assert.Equal(2.0, kernel.Calculate(V(1.0, 2.0), V(1.0, 2.0)));
+        Assert.Equal(0.0, kernel.Calculate(V(1.0, 2.0), V(1.0, 2.0 + 1e-12)));
     }
 
     [Fact(Timeout = 120000)]

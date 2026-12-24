@@ -203,7 +203,7 @@ public class KernelDeepMathIntegrationTests
     }
 
     // ============================================================
-    //  POLYNOMIAL KERNEL: k(x,y) = (x.y + c)^d
+    //  POLYNOMIAL KERNEL: k(x,y) = (gamma x.y + c)^d
     // ============================================================
 
     [Fact(Timeout = 120000)]
@@ -211,7 +211,8 @@ public class KernelDeepMathIntegrationTests
     {
         var k = new PolynomialKernel<double>(
             degree: 2.0,
-            coef0: 1.0);
+            coef0: 1.0,
+            gamma: 1.0);
 
         // [1,2] . [3,4] = 3+8 = 11
         // k = (11+1)^2 = 144
@@ -223,7 +224,8 @@ public class KernelDeepMathIntegrationTests
     {
         var k = new PolynomialKernel<double>(
             degree: 1.0,
-            coef0: 0.0);
+            coef0: 0.0,
+            gamma: 1.0);
 
         // With degree 1, coef0=0: k(x,y) = (x.y)^1 = x.y (linear kernel)
         Assert.Equal(32.0, k.Calculate(V(1, 2, 3), V(4, 5, 6)), Tolerance);
@@ -234,7 +236,8 @@ public class KernelDeepMathIntegrationTests
     {
         var k = new PolynomialKernel<double>(
             degree: 3.0,
-            coef0: 1.0);
+            coef0: 1.0,
+            gamma: 1.0);
 
         // [1,0] . [1,0] = 1, k = (1+1)^3 = 8
         Assert.Equal(8.0, k.Calculate(V(1, 0), V(1, 0)), Tolerance);
@@ -245,7 +248,8 @@ public class KernelDeepMathIntegrationTests
     {
         var k = new PolynomialKernel<double>(
             degree: 2.0,
-            coef0: 1.0);
+            coef0: 1.0,
+            gamma: 1.0);
         var x = V(1, 2, 3);
         var y = V(4, -1, 2);
         Assert.Equal(k.Calculate(x, y), k.Calculate(y, x), Tolerance);
@@ -256,7 +260,8 @@ public class KernelDeepMathIntegrationTests
     {
         var k = new PolynomialKernel<double>(
             degree: 2.0,
-            coef0: 0.0);
+            coef0: 0.0,
+            gamma: 1.0);
 
         // k(x,x) = (||x||^2)^2 with coef0=0
         var x = V(3, 4);
@@ -331,7 +336,7 @@ public class KernelDeepMathIntegrationTests
     [Fact(Timeout = 120000)]
     public async Task Sigmoid_HandValues()
     {
-        var k = new SigmoidKernel<double>();
+        var k = new SigmoidKernel<double>(alpha: 1.0, c: 0.0);
         // alpha=1, c=0: k = tanh(x.y)
         // [1,0] . [0,1] = 0, tanh(0) = 0
         Assert.Equal(0.0, k.Calculate(V(1, 0), V(0, 1)), Tolerance);

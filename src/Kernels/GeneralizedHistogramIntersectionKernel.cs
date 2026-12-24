@@ -76,10 +76,11 @@ public class GeneralizedHistogramIntersectionKernel<T> : IKernelFunction<T>
     /// you might want to experiment with different values to see what works best for your specific data.
     /// </para>
     /// </remarks>
-    public GeneralizedHistogramIntersectionKernel(T? beta = default)
+    /// <exception cref="ArgumentOutOfRangeException">A parameter is out of range.</exception>
+    public GeneralizedHistogramIntersectionKernel(double beta = 1.0)
     {
         _numOps = MathHelper.GetNumericOperations<T>();
-        _beta = beta ?? _numOps.FromDouble(1.0);
+        _beta = _numOps.FromDouble(KernelArguments.Positive(beta, nameof(beta)));
     }
 
     /// <summary>

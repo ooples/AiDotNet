@@ -83,10 +83,11 @@ public class MultiquadricKernel<T> : IKernelFunction<T>
     /// need to experiment with different values to find what works best.
     /// </para>
     /// </remarks>
-    public MultiquadricKernel(T? c = default)
+    /// <exception cref="ArgumentOutOfRangeException">A parameter is out of range.</exception>
+    public MultiquadricKernel(double c = 1.0)
     {
         _numOps = MathHelper.GetNumericOperations<T>();
-        _c = c ?? _numOps.FromDouble(1.0);
+        _c = _numOps.FromDouble(KernelArguments.NotNegative(c, nameof(c)));
     }
 
     /// <summary>

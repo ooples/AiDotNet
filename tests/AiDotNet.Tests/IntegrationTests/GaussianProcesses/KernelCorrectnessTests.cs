@@ -229,70 +229,28 @@ public class KernelCorrectnessTests
     #region Spectral Delta Kernel Tests
 
     [Fact(Timeout = 120000)]
-    public async Task SpectralDeltaKernel_SamePoint_ReturnsVariance()
+    public async Task SpectralDeltaKernel_RepeatsItsCyclesForever()
     {
-        var variance = 2.5;
-        var kernel = new SpectralDeltaKernel<double>(
-            frequency: 1.0,
-            bandwidth: 0.1,
-            variance: variance);
+        // A day and a week, in hours.
+        var kernel = new SpectralDeltaKernel<double>(Matrix<double>.FromRowVectors(new[]
+        {
+            new Vector<double>(new[] { 1.0 / 24.0 }), new Vector<double>(new[] { 1.0 / 168.0 }),
+        }));
+        double At(double hours) => kernel.Calculate(new Vector<double>(new[] { 3.0 }), new Vector<double>(new[] { 3.0 + hours }));
 
-        var x = new Vector<double>(new double[] { 0.0 });
-        var result = kernel.Calculate(x, x);
-
-        // At tau=0, cos(0)=1 and envelope=1, so result = variance
-        Assert.True(Math.Abs(result - variance) < Tolerance,
-            $"Spectral delta kernel at same point should return variance {variance}, got {result}");
+        Assert.Equal(1.0, At(0.0), 12);
+        Assert.Equal(1.0, At(50 * 168.0), 9);
+        Assert.Equal((1.0 + Math.Cos(2.0 * Math.PI / 7.0)) / 2.0, At(24.0), 12);
+        Assert.Equal((-1.0 + Math.Cos(Math.PI / 7.0)) / 2.0, At(12.0), 12);
     }
 
-    [Fact(Timeout = 120000)]
-    public async Task SpectralDeltaKernel_HasCorrectPeriod()
+    [Fact]
+    public void SpectralDeltaKernel_NeedsAFrequencyForEachFeature()
     {
-        var period = 7.0; // weekly
-        var kernel = SpectralDeltaKernel<double>.FromPeriod(period: period);
-
-        Assert.True(Math.Abs(kernel.Period - period) < Tolerance,
-            $"Kernel period should be {period}, got {kernel.Period}");
-    }
-
-    [Fact(Timeout = 120000)]
-    public async Task SpectralDeltaKernel_OscillatesWithFrequency()
-    {
-        var frequency = 1.0;
-        var kernel = new SpectralDeltaKernel<double>(
-            frequency: frequency,
-            bandwidth: 0.01, // Small bandwidth so pattern persists
-            variance: 1.0);
-
-        var x1 = new Vector<double>(new double[] { 0.0 });
-        var x2 = new Vector<double>(new double[] { 0.5 }); // Half period
-        var x3 = new Vector<double>(new double[] { 1.0 }); // Full period
-
-        var k01 = kernel.Calculate(x1, x1); // tau=0, should be positive
-        var k02 = kernel.Calculate(x1, x2); // tau=0.5, cos(pi)=-1, should be negative
-        var k03 = kernel.Calculate(x1, x3); // tau=1, cos(2pi)=1, should be positive
-
-        Assert.True(k01 > 0, $"k(0,0) should be positive, got {k01}");
-        Assert.True(k02 < 0, $"k(0,0.5) should be negative, got {k02}");
-        Assert.True(k03 > 0, $"k(0,1) should be positive, got {k03}");
-    }
-
-    [Fact(Timeout = 120000)]
-    public async Task SpectralDeltaKernel_PSD_IsCenteredAtFrequency()
-    {
-        var frequency = 5.0;
-        var bandwidth = 0.5;
-        var kernel = new SpectralDeltaKernel<double>(
-            frequency: frequency,
-            bandwidth: bandwidth,
-            variance: 1.0);
-
-        // PSD should peak at the frequency
-        var psdAtFreq = kernel.GetPowerSpectralDensity(frequency);
-        var psdOffFreq = kernel.GetPowerSpectralDensity(frequency + 2 * bandwidth);
-
-        Assert.True(psdAtFreq > psdOffFreq,
-            $"PSD should peak at frequency: PSD({frequency})={psdAtFreq}, PSD({frequency + 2 * bandwidth})={psdOffFreq}");
+        var kernel = new SpectralDeltaKernel<double>(Matrix<double>.FromRowVectors(new[] { new Vector<double>(new[] { 1.0, 2.0 }) }));
+        var x = new Vector<double>(new[] { 1.0 });
+        Assert.Throws<ArgumentException>(() => kernel.Calculate(x, x));
+        Assert.Throws<ArgumentException>(() => new SpectralDeltaKernel<double>(new Matrix<double>(0, 1)));
     }
 
     #endregion
@@ -661,7 +619,7 @@ public class KernelCorrectnessTests
         if (kernelType == typeof(CosineKernel<>))
             kernel = new CosineKernel<double>();
         else if (kernelType == typeof(SpectralDeltaKernel<>))
-            kernel = new SpectralDeltaKernel<double>(frequency: 1.0, bandwidth: 0.1);
+            kernel = new SpectralDeltaKernel<double>(Matrix<double>.FromRowVectors(new[] { new Vector<double>(new[] { 0.3, 0.1, 0.2 }) }));
         else
             throw new ArgumentException($"Unknown kernel type: {kernelType}");
 

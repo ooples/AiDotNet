@@ -31561,3 +31561,63 @@ override AiDotNet.GaussianProcesses.StudentTGaussianProcess<T>.FitCore(AiDotNet.
 override AiDotNet.GaussianProcesses.StudentTGaussianProcess<T>.PredictCore(AiDotNet.Tensors.LinearAlgebra.Vector<T>! x) -> (T mean, T variance)
 override AiDotNet.GaussianProcesses.VariationalGaussianProcess<T>.FitCore(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! X, AiDotNet.Tensors.LinearAlgebra.Vector<T>! y) -> void
 override AiDotNet.GaussianProcesses.VariationalGaussianProcess<T>.PredictCore(AiDotNet.Tensors.LinearAlgebra.Vector<T>! x) -> (T mean, T variance)
+*REMOVED*AiDotNet.Kernels.ANOVAKernel<T>.ANOVAKernel(T? sigma = default(T?), int degree = 2) -> void
+AiDotNet.Kernels.ANOVAKernel<T>.ANOVAKernel(double sigma = 1, int degree = 1) -> void
+*REMOVED*AiDotNet.Kernels.BesselKernel<T>.BesselKernel(T? order = default(T?), T? sigma = default(T?)) -> void
+AiDotNet.Kernels.BesselKernel<T>.BesselKernel(double order = 0, double sigma = 1) -> void
+*REMOVED*AiDotNet.Kernels.BSplineKernel<T>.BSplineKernel(int degree = 3, T? knotSpacing = default(T?)) -> void
+AiDotNet.Kernels.BSplineKernel<T>.BSplineKernel(int degree = 3, double knotSpacing = 1) -> void
+*REMOVED*AiDotNet.Kernels.CauchyKernel<T>.CauchyKernel(T? sigma = default(T?)) -> void
+AiDotNet.Kernels.CauchyKernel<T>.CauchyKernel(double sigma = 1) -> void
+*REMOVED*AiDotNet.Kernels.CircularKernel<T>.CircularKernel(T? sigma = default(T?)) -> void
+AiDotNet.Kernels.CircularKernel<T>.CircularKernel(double sigma = 1) -> void
+*REMOVED*AiDotNet.Kernels.ExponentialKernel<T>.ExponentialKernel(T? sigma = default(T?)) -> void
+AiDotNet.Kernels.ExponentialKernel<T>.ExponentialKernel(double sigma = 1) -> void
+*REMOVED*AiDotNet.Kernels.LaplacianKernel<T>.LaplacianKernel(T? sigma = default(T?)) -> void
+AiDotNet.Kernels.LaplacianKernel<T>.LaplacianKernel(double sigma = 1) -> void
+*REMOVED*AiDotNet.Kernels.SphericalKernel<T>.SphericalKernel(T? sigma = default(T?)) -> void
+AiDotNet.Kernels.SphericalKernel<T>.SphericalKernel(double sigma = 1) -> void
+*REMOVED*AiDotNet.Kernels.WaveKernel<T>.WaveKernel(T? sigma = default(T?)) -> void
+AiDotNet.Kernels.WaveKernel<T>.WaveKernel(double sigma = 1) -> void
+*REMOVED*AiDotNet.Kernels.GeneralizedHistogramIntersectionKernel<T>.GeneralizedHistogramIntersectionKernel(T? beta = default(T?)) -> void
+AiDotNet.Kernels.GeneralizedHistogramIntersectionKernel<T>.GeneralizedHistogramIntersectionKernel(double beta = 1) -> void
+*REMOVED*AiDotNet.Kernels.GeneralizedTStudentKernel<T>.GeneralizedTStudentKernel(T? degree = default(T?)) -> void
+AiDotNet.Kernels.GeneralizedTStudentKernel<T>.GeneralizedTStudentKernel(double degree = 1) -> void
+*REMOVED*AiDotNet.Kernels.InverseMultiquadricKernel<T>.InverseMultiquadricKernel(T? c = default(T?)) -> void
+AiDotNet.Kernels.InverseMultiquadricKernel<T>.InverseMultiquadricKernel(double c = 1) -> void
+*REMOVED*AiDotNet.Kernels.MultiquadricKernel<T>.MultiquadricKernel(T? c = default(T?)) -> void
+AiDotNet.Kernels.MultiquadricKernel<T>.MultiquadricKernel(double c = 1) -> void
+*REMOVED*AiDotNet.Kernels.LocallyPeriodicKernel<T>.LocallyPeriodicKernel(T? lengthScale = default(T?), T? period = default(T?), T? amplitude = default(T?)) -> void
+AiDotNet.Kernels.LocallyPeriodicKernel<T>.LocallyPeriodicKernel(double lengthScale = 1, double period = 1, double amplitude = 1, double decayLengthScale = 1) -> void
+*REMOVED*AiDotNet.Kernels.LogKernel<T>.LogKernel(T? degree = default(T?)) -> void
+AiDotNet.Kernels.LogKernel<T>.LogKernel(double degree = 1) -> void
+*REMOVED*AiDotNet.Kernels.PolynomialKernel<T>.PolynomialKernel(T? degree = default(T?), T? coef0 = default(T?)) -> void
+AiDotNet.Kernels.PolynomialKernel<T>.PolynomialKernel(double degree = 3, double coef0 = 1, double? gamma = null) -> void
+*REMOVED*AiDotNet.Kernels.SigmoidKernel<T>.SigmoidKernel(T? alpha = default(T?), T? c = default(T?)) -> void
+AiDotNet.Kernels.SigmoidKernel<T>.SigmoidKernel(double? alpha = null, double c = 1) -> void
+*REMOVED*AiDotNet.Kernels.PowerKernel<T>.PowerKernel(T? degree = default(T?)) -> void
+AiDotNet.Kernels.PowerKernel<T>.PowerKernel(double degree = 2) -> void
+*REMOVED*AiDotNet.Kernels.WaveletKernel<T>.WaveletKernel(AiDotNet.Interfaces.IWaveletFunction<T>? waveletFunction = null, T? a = default(T?), T? c = default(T?)) -> void
+AiDotNet.Kernels.WaveletKernel<T>.WaveletKernel(AiDotNet.Interfaces.IWaveletFunction<T>? waveletFunction = null, double a = 1) -> void
+*REMOVED*AiDotNet.Kernels.ChiSquareKernel<T>.ChiSquareKernel() -> void
+AiDotNet.Kernels.ChiSquareKernel<T>.ChiSquareKernel(double gamma = 1) -> void
+*REMOVED*AiDotNet.Kernels.PiecewisePolynomialKernel<T>.PiecewisePolynomialKernel(int degree = 3, T? c = default(T?)) -> void
+AiDotNet.Kernels.PiecewisePolynomialKernel<T>.PiecewisePolynomialKernel(int q = 2, double lengthScale = 1) -> void
+*REMOVED*AiDotNet.Kernels.WhiteNoiseKernel<T>.WhiteNoiseKernel(double noiseVariance = 1, double tolerance = 1E-10) -> void
+AiDotNet.Kernels.WhiteNoiseKernel<T>.WhiteNoiseKernel(double noiseVariance = 1) -> void
+*REMOVED*AiDotNet.Kernels.SpectralDeltaKernel<T>.SpectralDeltaKernel(double frequency, double bandwidth, double variance = 1) -> void
+AiDotNet.Kernels.SpectralDeltaKernel<T>.SpectralDeltaKernel(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! frequencies, double lengthScale = 1) -> void
+*REMOVED*AiDotNet.Kernels.SpectralDeltaKernel<T>.Bandwidth.get -> double
+*REMOVED*AiDotNet.Kernels.SpectralDeltaKernel<T>.Frequency.get -> double
+*REMOVED*AiDotNet.Kernels.SpectralDeltaKernel<T>.GetPowerSpectralDensity(double f) -> double
+*REMOVED*AiDotNet.Kernels.SpectralDeltaKernel<T>.Period.get -> double
+*REMOVED*AiDotNet.Kernels.SpectralDeltaKernel<T>.Variance.get -> double
+*REMOVED*static AiDotNet.Kernels.SpectralDeltaKernel<T>.FromPeriod(double period, double decayLength = 10, double variance = 1) -> AiDotNet.Kernels.SpectralDeltaKernel<T>!
+*REMOVED*AiDotNet.Kernels.RationalQuadraticKernel<T>.EffectiveLengthScales() -> double
+*REMOVED*AiDotNet.Kernels.ProbabilisticKernel<T>
+*REMOVED*AiDotNet.Kernels.ProbabilisticKernel<T>.Calculate(AiDotNet.Tensors.LinearAlgebra.Vector<T>! x1, AiDotNet.Tensors.LinearAlgebra.Vector<T>! x2) -> T
+*REMOVED*AiDotNet.Kernels.ProbabilisticKernel<T>.ProbabilisticKernel(T? sigma = default(T?)) -> void
+AiDotNet.Kernels.SpectralMixtureKernel<T>.SpectralMixtureKernel(AiDotNet.Tensors.LinearAlgebra.Vector<T>! weights, AiDotNet.Tensors.LinearAlgebra.Matrix<T>! means, AiDotNet.Tensors.LinearAlgebra.Matrix<T>! scales) -> void
+AiDotNet.Kernels.ProbabilityProductKernel<T>
+AiDotNet.Kernels.ProbabilityProductKernel<T>.ProbabilityProductKernel(double rho = 0.5) -> void
+AiDotNet.Kernels.ProbabilityProductKernel<T>.Calculate(AiDotNet.Tensors.LinearAlgebra.Vector<T>! x1, AiDotNet.Tensors.LinearAlgebra.Vector<T>! x2) -> T

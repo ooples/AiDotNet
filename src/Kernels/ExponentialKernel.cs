@@ -68,10 +68,11 @@ public class ExponentialKernel<T> : IKernelFunction<T>
     /// you might want to experiment with different values to see what works best for your specific data.
     /// </para>
     /// </remarks>
-    public ExponentialKernel(T? sigma = default)
+    /// <exception cref="ArgumentOutOfRangeException">A parameter is out of range.</exception>
+    public ExponentialKernel(double sigma = 1.0)
     {
         _numOps = MathHelper.GetNumericOperations<T>();
-        _sigma = sigma ?? _numOps.FromDouble(1.0);
+        _sigma = _numOps.FromDouble(KernelArguments.Positive(sigma, nameof(sigma)));
     }
 
     /// <summary>

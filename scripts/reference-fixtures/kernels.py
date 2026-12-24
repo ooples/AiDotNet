@@ -51,8 +51,8 @@ def spectral_mixture(weights, means, scales):
     With several features GPyTorch multiplies the sums instead, so each mixture is a GPyTorch kernel of its own here.
     """
     def value(a, b):
-        parts = [torch_kernel(gk.SpectralMixtureKernel(num_mixtures=1, ard_num_dims=3), mixture_weights=[1.0], mixture_means=[[[m] * 3]],
-                              mixture_scales=[[[s] * 3]])(a, b) for m, s in zip(means, scales)]
+        parts = [torch_kernel(gk.SpectralMixtureKernel(num_mixtures=1, ard_num_dims=3), mixture_weights=[1.0], mixture_means=[[np.broadcast_to(m, 3).tolist()]],
+                              mixture_scales=[[np.broadcast_to(s, 3).tolist()]])(a, b) for m, s in zip(means, scales)]
         return sum(weight * part for weight, part in zip(weights, parts))
     return value
 
@@ -90,6 +90,20 @@ def spline(p, q):
 def b_spline(degree, spacing):
     basis = interpolate.BSpline.basis_element(np.arange(degree + 2) - (degree + 1) / 2, extrapolate=False)
     return of_pairs(lambda p, q: float(np.prod(np.nan_to_num(basis((p - q) / spacing)))))
+
+
+def wendland(q, length):
+    """(1 - r)^(floor(D / 2) + q + 1) with the operator f -> integral of s f(s) from r to 1 applied q times, divided by its value at 0.
+
+    GPyTorch 1.15.2 has j + 4 j + 3 for j^2 + 4 j + 3 in its polynomial for q = 2, so that one comes from here.
+    """
+    def value(a, b):
+        f = np.polynomial.Polynomial([1, -1]) ** (len(a) // 2 + q + 1)
+        for _ in range(q):
+            f = -(np.polynomial.Polynomial([0, 1]) * f).integ(lbnd=1)
+        r = np.linalg.norm(a - b) / length
+        return float(f(r) / f(0)) if r < 1 else 0.0
+    return of_pairs(value)
 
 
 def gibbs(p, q):
@@ -200,6 +214,14 @@ def main():
         "DotProduct": sk.DotProduct(sigma_0=1.5),
         "Constant": sk.ConstantKernel(2.5),
         "SpectralMixture": spectral_mixture([0.6, 1.1], [0.2, 0.7], [0.1, 0.3]),
+        "SpectralMixture features": spectral_mixture([0.6, 1.1], [[0.2, 0.7, 0.4], [0.5, 0.1, 0.3]], [[0.1, 0.3, 0.2], [0.25, 0.15, 0.05]]),
+        "SpectralDelta": torch_kernel(gk.SpectralDeltaKernel(num_dims=3, num_deltas=2), Z=[[0.2, 0.7, 0.4], [0.5, 0.1, 0.3]], lengthscale=0.8),
+        "LocallyPeriodic": 1.3 ** 2 * sk.ExpSineSquared(length_scale=0.8, periodicity=1.9) * sk.RBF(1.5),
+        "Polynomial defaults": pairwise.polynomial_kernel,
+        "Sigmoid defaults": pairwise.sigmoid_kernel,
+        **{f"PiecewisePolynomial {q}": torch_kernel(gk.PiecewisePolynomialKernel(q=q), lengthscale=4.0) for q in (0, 1, 3)},
+        "PiecewisePolynomial 2": wendland(2, 4.0),
+        "Wavelet": of_pairs(lambda p, q: float(np.prod((2 - ((p - q) / 1.3) ** 2) * np.exp(-((p - q) / 1.3) ** 2 / 2)))),
         "ArcCosine 0": arc_cosine(0),
         "ArcCosine 1": arc_cosine(1),
         "ArcCosine 2": arc_cosine(2),
@@ -209,7 +231,7 @@ def main():
         "Exponential": of_distance(lambda d: math.exp(-d / 1.3)),
         "Polynomial": lambda a, b: pairwise.polynomial_kernel(a, b, degree=3, gamma=1.0, coef0=0.7),
         "Sigmoid": lambda a, b: pairwise.sigmoid_kernel(a, b, gamma=0.4, coef0=0.2),
-        "ANOVA": of_pairs(lambda p, q: float((np.exp(-(p - q) ** 2 / (2 * 1.3 ** 2)) ** 2).sum())),
+        "ANOVA": of_pairs(lambda p, q: float(np.exp(-1.3 * (p - q) ** 2).sum()) ** 2),
         "Bessel 0": of_distance(lambda d: special.jv(0, d / 0.07)),
         "Bessel 1.5": of_distance(lambda d: special.jv(1.5, d / 0.3) / (d / 0.3) ** 1.5 if d else 1 / (2 ** 1.5 * special.gamma(2.5))),
         "BSpline 3": b_spline(3, 1.3),
@@ -230,6 +252,8 @@ def main():
     }
     positive = {
         "AdditiveChiSquared": pairwise.additive_chi2_kernel,
+        "ChiSquare": lambda a, b: pairwise.chi2_kernel(a, b, gamma=0.7),
+        "ProbabilityProduct": of_pairs(lambda p, q: float(((p * q) ** 0.8).sum())),
         "HistogramIntersection": of_pairs(lambda p, q: float(np.minimum(p, q).sum())),
         "GeneralizedHistogramIntersection": of_pairs(lambda p, q: float((np.minimum(p, q) ** 0.6).sum())),
         "Hellinger": of_pairs(lambda p, q: float(np.sqrt(p * q).sum())),

@@ -22,10 +22,11 @@ namespace AiDotNet.Kernels;
 /// </para>
 /// <para>
 /// The formula for the Polynomial kernel is:
-/// k(x, y) = (x·y + c)^d
+/// k(x, y) = (gamma x·y + c)^d
 /// where:
 /// - x and y are the two data points being compared
 /// - x·y is the dot product (a measure of how aligned the vectors are)
+/// - gamma scales the dot product; by default it is 1 / the number of features, as in scikit-learn
 /// - c is a constant term (coef0) that influences the kernel's behavior
 /// - d is the degree of the polynomial
 /// </para>
@@ -72,6 +73,11 @@ public class PolynomialKernel<T> : IKernelFunction<T>
     private readonly T _coef0;
 
     /// <summary>
+    /// The factor of the dot product, or null for 1 / the number of features.
+    /// </summary>
+    private readonly double? _gamma;
+
+    /// <summary>
     /// Operations for performing numeric calculations with type T.
     /// </summary>
     /// <remarks>
@@ -86,6 +92,7 @@ public class PolynomialKernel<T> : IKernelFunction<T>
     /// </summary>
     /// <param name="degree">The degree of the polynomial. Default is 3.0.</param>
     /// <param name="coef0">The constant coefficient added to the dot product. Default is 1.0.</param>
+    /// <param name="gamma">The factor of the dot product. Default is null: 1 / the number of features. Use 1 for the plain dot product.</param>
     /// <remarks>
     /// <para>
     /// <b>For Beginners:</b> This constructor sets up the Polynomial kernel for use. You can optionally
@@ -111,11 +118,13 @@ public class PolynomialKernel<T> : IKernelFunction<T>
     /// need to experiment with different values to find what works best.
     /// </para>
     /// </remarks>
-    public PolynomialKernel(T? degree = default, T? coef0 = default)
+    /// <exception cref="ArgumentOutOfRangeException">A parameter is out of range.</exception>
+    public PolynomialKernel(double degree = 3.0, double coef0 = 1.0, double? gamma = null)
     {
         _numOps = MathHelper.GetNumericOperations<T>();
-        _degree = degree ?? _numOps.FromDouble(3.0);
-        _coef0 = coef0 ?? _numOps.FromDouble(1.0);
+        _degree = _numOps.FromDouble(KernelArguments.Positive(degree, nameof(degree)));
+        _coef0 = _numOps.FromDouble(KernelArguments.Finite(coef0, nameof(coef0)));
+        _gamma = gamma is { } scale ? KernelArguments.Positive(scale, nameof(gamma)) : null;
     }
 
     /// <summary>
@@ -132,7 +141,7 @@ public class PolynomialKernel<T> : IKernelFunction<T>
     /// <para>
     /// The calculation works by:
     /// 1. Computing the dot product between the two vectors (a measure of their alignment)
-    /// 2. Adding the constant coefficient (coef0) to this dot product
+    /// 2. Multiplying it by gamma and adding the constant coefficient (coef0)
     /// 3. Raising the result to the power of the degree
     /// </para>
     /// <para>
@@ -149,6 +158,7 @@ public class PolynomialKernel<T> : IKernelFunction<T>
     public T Calculate(Vector<T> x1, Vector<T> x2)
     {
         var dotProduct = x1.DotProduct(x2);
-        return _numOps.Power(_numOps.Add(dotProduct, _coef0), _degree);
+        var scaled = _numOps.Multiply(_numOps.FromDouble(_gamma ?? 1.0 / Math.Max(1, x1.Length)), dotProduct);
+        return _numOps.Power(_numOps.Add(scaled, _coef0), _degree);
     }
 }

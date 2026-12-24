@@ -88,10 +88,11 @@ public class SphericalKernel<T> : IKernelFunction<T>
     /// need to experiment with different values to find what works best.
     /// </para>
     /// </remarks>
-    public SphericalKernel(T? sigma = default)
+    /// <exception cref="ArgumentOutOfRangeException">A parameter is out of range.</exception>
+    public SphericalKernel(double sigma = 1.0)
     {
         _numOps = MathHelper.GetNumericOperations<T>();
-        _sigma = sigma ?? _numOps.FromDouble(1.0);
+        _sigma = _numOps.FromDouble(KernelArguments.Positive(sigma, nameof(sigma)));
     }
 
     /// <summary>

@@ -54,36 +54,21 @@ public class WhiteNoiseKernel<T> : IKernelFunction<T>
     private readonly INumericOperations<T> _numOps;
 
     /// <summary>
-    /// Tolerance for comparing vectors for equality.
-    /// </summary>
-    private readonly double _tolerance;
-
-    /// <summary>
     /// Initializes a new instance of the White Noise kernel.
     /// </summary>
     /// <param name="noiseVariance">The noise variance parameter (σ²). Default is 1.0.</param>
-    /// <param name="tolerance">Tolerance for comparing vectors for equality. Default is 1e-10.</param>
+    /// <exception cref="ArgumentOutOfRangeException"><paramref name="noiseVariance"/> is negative or not a finite number.</exception>
     /// <remarks>
     /// <para>
     /// <b>For Beginners:</b> This constructor sets up the White Noise kernel with your chosen noise level.
     ///
     /// The noise variance should reflect how much random variation you expect in your measurements.
     /// If you don't know, start with 1.0 and adjust based on your model's performance.
-    ///
-    /// The tolerance is a technical parameter that determines when two vectors are considered
-    /// "the same point." The default (1e-10) is usually fine unless you're working with
-    /// very high precision or very small numbers.
     /// </para>
     /// </remarks>
-    public WhiteNoiseKernel(double noiseVariance = 1.0, double tolerance = 1e-10)
+    public WhiteNoiseKernel(double noiseVariance = 1.0)
     {
-        if (noiseVariance < 0)
-            throw new ArgumentException("Noise variance must be non-negative.", nameof(noiseVariance));
-        if (tolerance < 0)
-            throw new ArgumentException("Tolerance must be non-negative.", nameof(tolerance));
-
-        _noiseVariance = noiseVariance;
-        _tolerance = tolerance;
+        _noiseVariance = KernelArguments.NotNegative(noiseVariance, nameof(noiseVariance));
         _numOps = MathHelper.GetNumericOperations<T>();
     }
 
@@ -99,12 +84,9 @@ public class WhiteNoiseKernel<T> : IKernelFunction<T>
     /// <b>For Beginners:</b> This method returns the noise variance only when comparing
     /// a point to itself. For any two different points, it returns zero.
     ///
-    /// Why does this make sense?
-    /// - When you measure the same thing twice, the noise is the same (correlated)
-    /// - When you measure different things, the noise is independent (uncorrelated)
-    ///
-    /// This behavior models the assumption that measurement errors are independent
-    /// across different observations.
+    /// This models the assumption that measurement errors are independent across different
+    /// observations. Vectors count as the same point only when all their values are exactly equal,
+    /// however close they are otherwise.
     /// </para>
     /// </remarks>
     public T Calculate(Vector<T> x1, Vector<T> x2)
@@ -112,11 +94,9 @@ public class WhiteNoiseKernel<T> : IKernelFunction<T>
         if (x1.Length != x2.Length)
             throw new ArgumentException("Vectors must have the same length.");
 
-        // Check if the vectors are the same point (within tolerance): max_i |x1_i - x2_i| <= tolerance
         var engine = AiDotNetEngine.Current;
-        bool isSamePoint = x1.Length == 0
-            || !_numOps.GreaterThan(engine.TensorMaxValue(engine.Abs(engine.Subtract(x1, x2)).AsTensor()), _numOps.FromDouble(_tolerance));
-
+        bool isSamePoint = ReferenceEquals(x1, x2) || x1.Length == 0
+            || _numOps.Equals(engine.TensorMaxValue(engine.Abs(engine.Subtract(x1, x2)).AsTensor()), _numOps.Zero);
         return isSamePoint ? _numOps.FromDouble(_noiseVariance) : _numOps.Zero;
     }
 }

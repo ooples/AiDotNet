@@ -17,7 +17,8 @@ namespace AiDotNet.Kernels;
 /// k(τ) = Σᵢ wᵢ × exp(-2π²τ²σᵢ²) × cos(2πτμᵢ)
 ///
 /// Where:
-/// - τ = |x - x'| is the distance between points
+/// - τ = x - x' is the difference between points. With several features each component is the product over the features, as in
+///   Wilson and Adams (2013), equation 12
 /// - wᵢ is the weight (importance) of component i
 /// - μᵢ is the frequency (how fast the pattern repeats)
 /// - σᵢ is the bandwidth (how wide the peak is in frequency domain)
@@ -36,7 +37,7 @@ namespace AiDotNet.Kernels;
 /// - Audio signals: Multiple frequency components
 /// </para>
 /// </remarks>
-public class SpectralMixtureKernel<T> : IKernelFunction<T>
+public class SpectralMixtureKernel<T> : IKernelFunction<T>, IColumnKernel<T>
 {
     /// <summary>
     /// The weights for each mixture component.
@@ -83,6 +84,12 @@ public class SpectralMixtureKernel<T> : IKernelFunction<T>
     /// </para>
     /// </remarks>
     private readonly double[] _bandwidths;
+
+    /// <summary>
+    /// The frequencies and bandwidths of each component (rows) for each feature (columns), or null when all features share them.
+    /// </summary>
+    private readonly Matrix<T>? _means;
+    private readonly Matrix<T>? _scales;
 
     /// <summary>
     /// The number of mixture components.
@@ -144,6 +151,58 @@ public class SpectralMixtureKernel<T> : IKernelFunction<T>
     }
 
     /// <summary>
+    /// Initializes a new Spectral Mixture kernel with a frequency and a bandwidth for each feature.
+    /// </summary>
+    /// <param name="weights">The weight of each component.</param>
+    /// <param name="means">The frequencies: a row for each component and a column for each feature.</param>
+    /// <param name="scales">The bandwidths, in the same form.</param>
+    /// <exception cref="ArgumentException">The sizes don't match, or a weight or bandwidth isn't above 0.</exception>
+    /// <remarks>
+    /// <para>
+    /// <b>For Beginners:</b> Use this when the features have different cycles or units, for example the hour of the day and the
+    /// temperature.
+    /// </para>
+    /// </remarks>
+    public SpectralMixtureKernel(Vector<T> weights, Matrix<T> means, Matrix<T> scales)
+    {
+        if (weights is null) throw new ArgumentNullException(nameof(weights));
+        if (means is null) throw new ArgumentNullException(nameof(means));
+        if (scales is null) throw new ArgumentNullException(nameof(scales));
+        if (weights.Length == 0 || means.Columns == 0)
+            throw new ArgumentException("Must have at least one component and one feature.", nameof(weights));
+        if (means.Rows != weights.Length || scales.Rows != weights.Length || scales.Columns != means.Columns)
+            throw new ArgumentException("The means and the scales need a row for each weight and a column for each feature.", nameof(means));
+
+        _numOps = MathHelper.GetNumericOperations<T>();
+        var engine = AiDotNetEngine.Current;
+        if (!_numOps.GreaterThan(engine.TensorMinValue(weights.AsTensor()), _numOps.Zero))
+            throw new ArgumentException("Weights must be positive.", nameof(weights));
+        if (!_numOps.GreaterThan(engine.TensorMinValue(Tensor<T>.FromMatrix(scales)), _numOps.Zero))
+            throw new ArgumentException("Bandwidths must be positive.", nameof(scales));
+
+        _means = means.Clone();
+        _scales = scales.Clone();
+        _numComponents = weights.Length;
+        _weights = Array.ConvertAll(weights.ToArray(), _numOps.ToDouble);
+        _frequencies = RowByRow(means);
+        _bandwidths = RowByRow(scales);
+    }
+
+    private double[] RowByRow(Matrix<T> values)
+        => Enumerable.Range(0, values.Rows).SelectMany(row => values.GetRow(row).ToArray()).Select(_numOps.ToDouble).ToArray();
+
+    /// <inheritdoc/>
+    IKernelFunction<T> IColumnKernel<T>.SelectColumns(int[] active, int inputFeatures)
+    {
+        if (_means is null || _scales is null) return this;
+        KernelColumnSelection.RequireFullWidth(this, _means.Columns, active, inputFeatures);
+        return new SpectralMixtureKernel<T>(
+            new Vector<T>(Array.ConvertAll(_weights, _numOps.FromDouble)),
+            InputFeatureSelection.Columns(Tensor<T>.FromMatrix(_means), active).ToMatrix(),
+            InputFeatureSelection.Columns(Tensor<T>.FromMatrix(_scales), active).ToMatrix());
+    }
+
+    /// <summary>
     /// Initializes a new Spectral Mixture kernel with default initialization.
     /// </summary>
     /// <param name="numComponents">The number of mixture components.</param>
@@ -202,7 +261,7 @@ public class SpectralMixtureKernel<T> : IKernelFunction<T>
     ///   - Oscillation: cos(2πτμ_q) - creates the periodic pattern
     ///   - Component contribution: w_q × envelope × oscillation
     ///
-    /// Sum over all components and dimensions.
+    /// The features of a component are multiplied, and the components are added up.
     ///
     /// This creates rich patterns:
     /// - Multiple periodicities (different μ values)
@@ -228,14 +287,30 @@ public class SpectralMixtureKernel<T> : IKernelFunction<T>
     /// </summary>
     private T WeightedComponent(Vector<T> x1, Vector<T> x2, int q)
     {
-        return _numOps.Multiply(_numOps.FromDouble(_weights[q]),
-            SeparableComponent(x1, x2, _frequencies[q], _bandwidths[q]));
+        T component = _means is not null && _scales is not null
+            ? SeparableComponent(x1, x2, _means.GetRow(q), _scales.GetRow(q))
+            : SeparableComponent(x1, x2, _frequencies[q], _bandwidths[q]);
+        return _numOps.Multiply(_numOps.FromDouble(_weights[q]), component);
+    }
+
+    /// <summary>
+    /// Π_d exp(-2π²τ_d²σ_d²) cos(2πτ_d μ_d) with a frequency and a bandwidth for each feature.
+    /// </summary>
+    private T SeparableComponent(Vector<T> x1, Vector<T> x2, Vector<T> frequencies, Vector<T> bandwidths)
+    {
+        if (x1.Length != frequencies.Length)
+            throw new ArgumentException($"The kernel has frequencies for {frequencies.Length} features, but the vectors have {x1.Length}.");
+        var engine = AiDotNetEngine.Current;
+        var tau = engine.Multiply(engine.Subtract(x1, x2), _numOps.FromDouble(2.0 * Math.PI));
+        var spread = engine.Multiply(tau, bandwidths);
+        var envelope = engine.Exp(engine.Multiply(engine.Multiply(spread, spread), _numOps.FromDouble(-0.5)));
+        return engine.Product(engine.Multiply(envelope, engine.Cos(engine.Multiply(tau, frequencies))));
     }
 
     /// <summary>
     /// Π_d exp(-2π²τ_d²σ²) cos(2πτ_d μ) with τ = x1 - x2, computed with engine ops.
     /// </summary>
-    internal static T SeparableComponent(Vector<T> x1, Vector<T> x2, double frequency, double bandwidth)
+    private static T SeparableComponent(Vector<T> x1, Vector<T> x2, double frequency, double bandwidth)
     {
         var numOps = MathHelper.GetNumericOperations<T>();
         var engine = AiDotNetEngine.Current;
@@ -271,7 +346,7 @@ public class SpectralMixtureKernel<T> : IKernelFunction<T>
     /// <summary>
     /// Gets a copy of the component frequencies.
     /// </summary>
-    /// <returns>The frequencies array.</returns>
+    /// <returns>One frequency for each component, or one for each component and feature, component by component.</returns>
     /// <remarks>
     /// <para>
     /// <b>For Beginners:</b> After fitting, these show the periodicities found in your data.
@@ -283,7 +358,7 @@ public class SpectralMixtureKernel<T> : IKernelFunction<T>
     /// <summary>
     /// Gets a copy of the component bandwidths.
     /// </summary>
-    /// <returns>The bandwidths array.</returns>
+    /// <returns>One bandwidth for each component, or one for each component and feature, component by component.</returns>
     /// <remarks>
     /// <para>
     /// <b>For Beginners:</b> After fitting, these show how localized each pattern is.

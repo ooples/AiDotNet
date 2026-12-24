@@ -114,16 +114,6 @@ public class KernelReferenceValueTests
     }
 
     [Fact]
-    public void SpectralDeltaKernel_SamePointInSeveralDimensions_ReturnsVariance()
-    {
-        // k(x, x) = sigma^2 for the spectral mixture product over dimensions (Wilson & Adams 2013).
-        var kernel = new SpectralDeltaKernel<double>(frequency: 1.0, bandwidth: 0.1, variance: 2.5);
-        var x = new Vector<double>(new[] { 0.3, -1.2, 4.0 });
-
-        Assert.Equal(2.5, kernel.Calculate(x, x), Tolerance);
-    }
-
-    [Fact]
     public void BSpline_Cubic_IsCenteredAndSymmetric()
     {
         // Centered cubic B-spline: B3(0) = 2/3 and B3(+-0.5) = 23/48.
