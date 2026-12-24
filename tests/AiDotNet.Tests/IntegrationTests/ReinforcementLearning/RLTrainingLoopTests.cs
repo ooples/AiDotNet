@@ -7,7 +7,9 @@ using AiDotNet.Configuration;
 using AiDotNet.Interfaces;
 using AiDotNet.Models.Options;
 using AiDotNet.Models.Results;
+using AiDotNet.ReinforcementLearning.Agents.A2C;
 using AiDotNet.ReinforcementLearning.Agents.DQN;
+using AiDotNet.ReinforcementLearning.Agents.REINFORCE;
 using AiDotNet.ReinforcementLearning.Environments;
 using AiDotNet.ReinforcementLearning.Policies.Exploration;
 using AiDotNet.Tensors.LinearAlgebra;
@@ -388,6 +390,69 @@ public class RLTrainingLoopTests
             ExplorationStrategy = new EpsilonGreedyExploration<double>(),
             ExplorationSchedule = new ExplorationScheduleConfig<double>(),
         }));
+
+    /// <summary>
+    /// Three episodes of 5 steps with updates from 8 steps on: one after the second episode, and one from the third,
+    /// which is left when training ends. With one episode the only update is the one at the end.
+    /// </summary>
+    [Theory]
+    [InlineData(1, 1)]
+    [InlineData(2, 1)]
+    [InlineData(3, 2)]
+    public async Task Reinforce_LearnsFromTheEpisodesLeftAtTheEnd(int episodes, int expectedUpdates)
+    {
+        var agent = new REINFORCEAgent<double>(new REINFORCEOptions<double>
+        {
+            StateSize = 2, ActionSize = 2, StepsPerUpdate = 8, PolicyHiddenLayers = [4], Seed = 3,
+        });
+
+        await Build(agent, new RLTrainingOptions<double>
+        {
+            Environment = new ScriptedEnvironment(5), Episodes = episodes, LogFrequency = 0, NormalizeObservations = true,
+        });
+
+        Assert.Equal((long)expectedUpdates, agent.WeightUpdates);
+        Assert.Equal(0, agent.CollectedSteps);
+    }
+
+    /// <summary>
+    /// A checkpoint after 10 steps falls into the second rollout of 8. The resumed run finishes that rollout and leaves
+    /// the 4 steps that do not fill another one with the agent, as the uninterrupted run does.
+    /// </summary>
+    [Fact]
+    public async Task ResumedRun_FinishesTheRolloutOfTheCheckpoint()
+    {
+        string directory = Path.Combine(Path.GetTempPath(), "aidotnet-rl-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            A2CAgent<double> Agent() => new(new A2COptions<double>
+            {
+                StateSize = 2, ActionSize = 2, StepsPerUpdate = 8, PolicyHiddenLayers = [4], ValueHiddenLayers = [4], Seed = 3,
+            });
+            RLTrainingOptions<double> Options(int episodes, bool checkpoints) => new()
+            {
+                Environment = new ScriptedEnvironment(5), Episodes = episodes, LogFrequency = 0, NormalizeObservations = true,
+                CheckpointConfig = checkpoints
+                    ? new RLCheckpointConfig { CheckpointDirectory = directory, SaveEveryEpisodes = 2, KeepBestN = 1, SaveOnBestReward = false, ResumeFromLatest = true }
+                    : null,
+            };
+
+            A2CAgent<double> whole = Agent(), resumed = Agent();
+            await Build(whole, Options(4, checkpoints: false));
+            await Build(Agent(), Options(2, checkpoints: true));
+            await Build(resumed, Options(4, checkpoints: true));
+
+            Assert.Equal(2L, whole.WeightUpdates);
+            Assert.Equal(2L, resumed.WeightUpdates);
+            Assert.Equal(4, whole.CollectedSteps);
+            Assert.Equal(4, resumed.CollectedSteps);
+            Assert.Equal(whole.GetParameters().ToArray(), resumed.GetParameters().ToArray());
+        }
+        finally
+        {
+            if (Directory.Exists(directory)) Directory.Delete(directory, recursive: true);
+        }
+    }
 
     [Fact]
     public async Task ResumedRun_EndsLikeAnUninterruptedOne()
