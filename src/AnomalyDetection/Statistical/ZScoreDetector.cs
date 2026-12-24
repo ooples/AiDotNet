@@ -83,10 +83,10 @@ public partial class ZScoreDetector<T> : AnomalyDetectorBase<T>
     public ZScoreDetector(double zThreshold = 3.0, double? contamination = null, int randomSeed = 42)
         : base(contamination, randomSeed)
     {
-        if (zThreshold <= 0)
+        if (!(zThreshold > 0) || double.IsInfinity(zThreshold))
         {
             throw new ArgumentOutOfRangeException(nameof(zThreshold),
-                "Z-Score threshold must be positive. Common values are 2.0, 3.0, or 4.0.");
+                "Z-Score threshold must be finite and positive. Common values are 2.0, 3.0, or 4.0.");
         }
 
         _zThreshold = zThreshold;

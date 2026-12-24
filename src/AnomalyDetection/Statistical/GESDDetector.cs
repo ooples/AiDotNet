@@ -44,6 +44,10 @@ namespace AiDotNet.AnomalyDetection.Statistical;
 [ResearchPaper("Percentage Points for a Generalized ESD Many-Outlier Procedure", "https://doi.org/10.2307/1268549", Year = 1983, Authors = "Bernard Rosner")]
 public partial class GESDDetector<T> : AnomalyDetectorBase<T>
 {
+    // Keep the original margin for float and double. Half needs one full step above 1 to survive storage.
+    private const double RemovedScoreMargin = 1e-6;
+    private const double HalfStepAboveOne = 1.0 / 1024.0;
+
     private protected override bool HasOwnThreshold => true;
 
     // Scores are in units of the test's cut-off.
@@ -109,7 +113,7 @@ public partial class GESDDetector<T> : AnomalyDetectorBase<T>
                 "Maximum outliers must be at least 1.");
         }
 
-        if (alpha <= 0 || alpha >= 1)
+        if (!(alpha > 0 && alpha < 1))
         {
             throw new ArgumentOutOfRangeException(nameof(alpha),
                 "Alpha must be between 0 and 1. Recommended value is 0.05.");
@@ -174,7 +178,7 @@ public partial class GESDDetector<T> : AnomalyDetectorBase<T>
         {
             if (removed[i] && !(trainingScores[i] > 1.0))
             {
-                trainingScores[i] = 1.000001;
+                trainingScores[i] = OwnThreshold + (typeof(T) == typeof(Half) ? HalfStepAboveOne : RemovedScoreMargin);
             }
         }
 

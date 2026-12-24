@@ -82,7 +82,7 @@ public partial class DixonQTestDetector<T> : AnomalyDetectorBase<T>
     public DixonQTestDetector(double alpha = 0.05, double? contamination = null, int randomSeed = 42)
         : base(contamination, randomSeed)
     {
-        if (alpha <= 0 || alpha >= 1)
+        if (!(alpha > 0 && alpha < 1))
         {
             throw new ArgumentOutOfRangeException(nameof(alpha),
                 "Alpha must be between 0 and 1. Recommended value is 0.05.");
@@ -159,8 +159,9 @@ public partial class DixonQTestDetector<T> : AnomalyDetectorBase<T>
     /// <param name="n">The sample size, at least 3.</param>
     /// <returns>The Q that a clean sample exceeds, at either end, with probability <see cref="Alpha"/>.</returns>
     /// <remarks>
-    /// Computed from the exact distribution of the ratio for any sample size and significance level, so it is not
-    /// limited to published tables. It agrees with them: 0.710 for n = 5 and 0.466 for n = 10 at 5%.
+    /// Numerically integrates the probability that either end exceeds the cutoff, counting simultaneous
+    /// exceedances once. At 5% the cutoffs round to 0.710 for n = 5 and 0.466 for n = 10.
+    /// Accuracy can decrease for extreme significance levels as normal probabilities round to zero or one.
     /// </remarks>
     /// <exception cref="ArgumentOutOfRangeException">Thrown when n is below 3.</exception>
     public double GetQCritical(int n)
