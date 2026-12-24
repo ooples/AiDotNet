@@ -1429,8 +1429,6 @@ def autocast_region(device: torch.device) -> contextlib.AbstractContextManager:
     return contextlib.nullcontext()
 
 DCGAN_LATENT, DCGAN_IMAGE = 100, 64
-# The epsilon of the authors' batchnorm (dcgan_code, lib/ops.py), which AiDotNet's DCGAN uses too; PyTorch defaults to 1e-5.
-DCGAN_EPSILON = 1e-8
 
 
 class DCGAN64(nn.Module):
@@ -1447,13 +1445,13 @@ class DCGAN64(nn.Module):
         super().__init__()
 
         def up(inputs: int, outputs: int) -> list[nn.Module]:
-            return [nn.ConvTranspose2d(inputs, outputs, 4, 2, 1, bias=False), nn.BatchNorm2d(outputs, eps=DCGAN_EPSILON), nn.ReLU(True)]
+            return [nn.ConvTranspose2d(inputs, outputs, 4, 2, 1, bias=False), nn.BatchNorm2d(outputs, eps=1e-8), nn.ReLU(True)]
 
         def down(inputs: int, outputs: int) -> list[nn.Module]:
-            return [nn.Conv2d(inputs, outputs, 4, 2, 1, bias=False), nn.BatchNorm2d(outputs, eps=DCGAN_EPSILON), nn.LeakyReLU(0.2, True)]
+            return [nn.Conv2d(inputs, outputs, 4, 2, 1, bias=False), nn.BatchNorm2d(outputs, eps=1e-8), nn.LeakyReLU(0.2, True)]
 
         self.generator = nn.Sequential(
-            nn.Linear(DCGAN_LATENT, 512 * 4 * 4, bias=False), nn.BatchNorm1d(512 * 4 * 4, eps=DCGAN_EPSILON), nn.ReLU(True),
+            nn.Linear(DCGAN_LATENT, 512 * 4 * 4, bias=False), nn.BatchNorm1d(512 * 4 * 4, eps=1e-8), nn.ReLU(True),
             nn.Unflatten(1, (512, 4, 4)),
             *up(512, 256), *up(256, 128), *up(128, 64), nn.ConvTranspose2d(64, 3, 4, 2, 1, bias=False), nn.Tanh())
         self.discriminator = nn.Sequential(

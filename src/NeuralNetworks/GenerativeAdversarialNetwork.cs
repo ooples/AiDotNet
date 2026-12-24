@@ -1027,12 +1027,18 @@ public partial class GenerativeAdversarialNetwork<T> : ImageGeneratorModelLayout
     // The penalized critic needs a live tape for its inner derivative, even in models that
     // assemble their own objectives. Its optimizer keeps the moments of earlier compiled steps.
     internal T TrainAdversarialStep(NeuralNetworkBase<T> network, Tensor<T> data,
-        Func<Tensor<T>, Tensor<T>> objective, string? settings = null)
-        => ReferenceEquals(network, Discriminator) && GradientPenaltyEagerReason is { } reason
+        Func<Tensor<T>, Tensor<T>> objective, string settings = "")
+    {
+        bool isDiscriminator = ReferenceEquals(network, Discriminator);
+        var reason = isDiscriminator
+            ? GradientPenaltyEagerReason
+            : FeatureMatchingEagerReason(network.FusedSession.IsCommitted, settings);
+        return reason is not null
             ? network.TrainObjectiveFused(data, objective, eagerReason: reason)
-            : network.TrainCustomTapeStep(data, network.ObjectiveTarget(settings + "/" + (
-                ReferenceEquals(network, Generator) ? FeatureMatchingSettings : string.Empty)),
+            : network.TrainCustomTapeStep(data,
+                network.ObjectiveTarget(isDiscriminator ? settings : settings + "/" + FeatureMatchingSettings),
                 objective, static (value, _) => value);
+    }
 
     private Tensor<T> DiscriminatorLoss(Tensor<T> realImages, Tensor<T> fakeImages)
     {
@@ -1083,7 +1089,7 @@ public partial class GenerativeAdversarialNetwork<T> : ImageGeneratorModelLayout
                     StepInputPacking<T>.Slice(data, noise.Length + realImages.Length, [1]))
                 : GeneratorLoss(data, realShape, null, null),
             static (loss, _) => loss,
-            out T loss);
+            out T loss, FeatureMatchingEagerReason(Generator.FusedSession.IsCommitted));
         _lastGeneratorLoss = loss;
         _pendingGeneratorLoss = deferred;
         if (deferred is null || deferred.Length != 1)
@@ -1131,6 +1137,27 @@ public partial class GenerativeAdversarialNetwork<T> : ImageGeneratorModelLayout
 
     /// <summary>The layers the generator's loss matches; empty when feature matching is off.</summary>
     internal string FeatureMatchingSettings => MatchesFeatures ? "features " + string.Join(",", FeatureLayers()) : string.Empty;
+
+    // The matched layers are constants in a traced objective. Keep a copy of the selection that built the plan, so that
+    // in-place edits are visible, with the other settings of that plan. The weights are inputs of the plan.
+    [Scratch]
+    private (string Settings, string Layers)? _compiledFeatureMatching;
+
+    internal string? FeatureMatchingEagerReason(bool committed, string settings = "")
+    {
+        string layers = FeatureMatchingSettings;
+        // Other settings, such as the size a progressive GAN has grown to, select another plan, which is traced with the
+        // current layers.
+        if (!committed || _compiledFeatureMatching is not { } compiled || compiled.Settings != settings)
+        {
+            _compiledFeatureMatching = (settings, layers);
+            return null;
+        }
+
+        // Run the changed loss on a live tape and apply its gradients through the committed
+        // optimizer. Returning to the original layers can then replay the same plan.
+        return compiled.Layers == layers ? null : "Feature matching differs from the compiled generator objective.";
+    }
 
     /// <summary>The number of feature maps <see cref="FeatureMatchingLayers"/> can choose from.</summary>
     internal virtual int FeatureLayerCount => Discriminator.Layers.Count;

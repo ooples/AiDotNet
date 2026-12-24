@@ -207,7 +207,6 @@ public class BigGANPaperTests
         }
     }
 
-    // With averaging from step 3, the resumed step is the first averaged one, so it depends on the saved step count.
     [Theory(Timeout = 300000)]
     [InlineData(0)]
     [InlineData(3)]
@@ -217,7 +216,7 @@ public class BigGANPaperTests
         var options = Small();
         options.AverageDecay = 0.5;
         options.AverageStart = averageStart;
-        var model = new BigGAN<double>(options);
+        using var model = new BigGAN<double>(options);
         for (int step = 0; step < 2; step++)
             model.TrainStep(Random(1 + step, 4, 1, 16, 16), model.CreateOneHotLabels(4, 1), Random(5 + step, 4, 6), model.CreateOneHotLabels(4, 2));
 
@@ -225,9 +224,13 @@ public class BigGANPaperTests
         var expected = model.Predict(input).ToArray();
         Assert.Equal(expected, model.Predict(input).ToArray());
         Assert.NotEqual(expected, model.GenerateConditional(Random(3, 3, 6), model.CreateOneHotLabels(3, 0)).ToArray());
-        if (averageStart == 0) Assert.NotEqual(expected, model.Generator.Predict(input).ToArray());
+        var beforeAverage = Flat(model.AveragedGenerator!);
+        if (averageStart == 3)
+            Assert.Equal(Flat(model.Generator), beforeAverage);
+        else
+            Assert.NotEqual(expected, model.Generator.Predict(input).ToArray());
         Assert.Equal(expected, model.Clone().Predict(input).ToArray());
-        var loaded = new BigGAN<double>(options);
+        using var loaded = new BigGAN<double>(options);
         loaded.Deserialize(model.Serialize());
         Assert.Equal(expected, loaded.Predict(input).ToArray());
 
@@ -243,9 +246,16 @@ public class BigGANPaperTests
         foreach (var copy in new[] { model, loaded })
             copy.TrainStep(Random(8, 4, 1, 16, 16), copy.CreateOneHotLabels(4, 0), Random(9, 4, 6), copy.CreateOneHotLabels(4, 1));
         AssertClose(Flat(model.Discriminator), Flat(loaded.Discriminator), "resumed discriminator weights", 1e-9);
-        AssertClose(Flat(model.Generator), Flat(loaded.Generator), "resumed generator weights", 1e-9);
+        var generator = Flat(model.Generator);
+        AssertClose(generator, Flat(loaded.Generator), "resumed generator weights", 1e-9);
+
+        // At step three averaging must start even when the first two updates copied the live weights.
+        // A reset counter would copy the third update too, instead of blending it with the second.
+        var expectedAverage = beforeAverage.Zip(generator, (previous, current) => 0.5 * (previous + current)).ToArray();
+        Assert.NotEqual(generator, expectedAverage);
+        AssertClose(expectedAverage, Flat(model.AveragedGenerator!), "generator average at step three", 1e-9);
+        AssertClose(expectedAverage, Flat(loaded.AveragedGenerator!), "resumed generator average", 1e-9);
         AssertClose(model.Predict(input).ToArray(), loaded.Predict(input).ToArray(), "images after a resumed step", 1e-9);
-        Assert.NotEqual(loaded.Generator.Predict(input).ToArray(), loaded.Predict(input).ToArray());
     }
 
     [Fact(Timeout = 120000)]
@@ -333,8 +343,10 @@ public class BigGANPaperTests
         using var model = new BigGAN<double>(options);
         options.LatentSize = 12;
         options.NumClasses = 4;
-        options.ImageHeight = 32;
-        options.ImageWidth = 64;
+        options.ImageHeight = options.ImageWidth = 32;
+        var metadata = model.GetModelMetadata();
+        Assert.Equal(16, metadata.Properties["ImageHeight"]);
+        Assert.Equal(16, metadata.Properties["ImageWidth"]);
         Assert.Equal(6, model.LatentSize);
         Assert.Equal(3, model.NumClasses);
         var labels = model.CreateOneHotLabels(2, 2);
@@ -342,9 +354,6 @@ public class BigGANPaperTests
         var noise = Random(3, 2, 6);
         var images = model.GenerateConditional(noise, labels);
         Assert.Equal(new[] { 2, 1, 16, 16 }, images.Shape.ToArray());
-        var metadata = model.GetModelMetadata();
-        Assert.Equal(16, metadata.Properties["ImageHeight"]);
-        Assert.Equal(16, metadata.Properties["ImageWidth"]);
         Assert.Throws<ArgumentOutOfRangeException>(() => model.CreateOneHotLabels(2, 3));
     }
 

@@ -182,16 +182,18 @@ public class CycleGANPaperTests
     public async Task Facade_TrainsBothDirections()
     {
         await Task.Yield();
-        var model = new CycleGAN<double>(Small());
-        NeuralNetworkBase<double>[] generators = [model.GeneratorAtoB, model.GeneratorBtoA];
-        var before = generators.Select(ImageTranslationReference.TrainableWeights).ToArray();
+        using var model = new CycleGAN<double>(Small());
+        model.GeneratorAtoB.MaterializeParameters();
+        model.GeneratorBtoA.MaterializeParameters();
+        var beforeAtoB = TrainableWeights(model.GeneratorAtoB);
+        var beforeBtoA = TrainableWeights(model.GeneratorBtoA);
         var result = new AiModelBuilder<double, Tensor<double>, Tensor<double>>()
             .ConfigureModel(model)
             .Build(Random(11, 10, 3, 16, 16), Random(12, 10, 3, 16, 16));
-        Assert.Equal(new[] { 1, 3, 16, 16 }, result.Predict(Random(13, 1, 3, 16, 16)).Shape.ToArray());
         var trained = Assert.IsType<CycleGAN<double>>(result.Model);
-        Assert.NotEqual(before[0], ImageTranslationReference.TrainableWeights(trained.GeneratorAtoB));
-        Assert.NotEqual(before[1], ImageTranslationReference.TrainableWeights(trained.GeneratorBtoA));
+        Assert.NotEqual(beforeAtoB, TrainableWeights(trained.GeneratorAtoB));
+        Assert.NotEqual(beforeBtoA, TrainableWeights(trained.GeneratorBtoA));
+        Assert.Equal(new[] { 1, 3, 16, 16 }, result.Predict(Random(13, 1, 3, 16, 16)).Shape.ToArray());
     }
 
     [Fact]

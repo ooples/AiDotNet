@@ -75,13 +75,15 @@ public class DCGANOptions : GanOptions
         Require(ImageHeight, nameof(ImageHeight));
         Require(ImageWidth, nameof(ImageWidth));
         Require(CriticIterations, nameof(CriticIterations));
+        Check(LatentDistribution is GanLatentDistribution.Uniform or GanLatentDistribution.Normal,
+            nameof(LatentDistribution), "must be uniform or normal");
         Require(InitializationDeviation, nameof(InitializationDeviation));
         Check(KernelSize is >= 3 and <= 15, nameof(KernelSize), "must be from 3 to 15");
         Check(LeakySlope >= 0.0 && !double.IsInfinity(LeakySlope), nameof(LeakySlope), "must be finite and nonnegative");
         Check(Beta1 is >= 0.0 and < 1.0, nameof(Beta1), "must be at least 0 and below 1");
         Check(Beta2 is >= 0.0 and < 1.0, nameof(Beta2), "must be at least 0 and below 1");
         Check(WeightDecay >= 0.0 && !double.IsInfinity(WeightDecay), nameof(WeightDecay), "must be finite and nonnegative");
-        Check(Enum.IsDefined(typeof(GanLatentDistribution), LatentDistribution), nameof(LatentDistribution), "must be a defined GanLatentDistribution value");
+        Check(!double.IsNaN(MaxGradNorm) && !double.IsInfinity(MaxGradNorm), nameof(MaxGradNorm), "must be finite");
     }
 
     private static void Check(bool valid, string name, string range)

@@ -190,58 +190,31 @@ public class DCGANPaperTests
         var twoSteps = Small();
         twoSteps.CriticIterations = 2;
         Assert.NotEqual(plain, TrainedDiscriminator(_ => { }, twoSteps));
+        var disabled = Small();
+        disabled.MaxGradNorm = -1;
+        Assert.Equal(plain, TrainedDiscriminator(_ => { }, disabled));
         var clipped = Small();
         clipped.MaxGradNorm = 1e-9;
         Assert.NotEqual(plain, TrainedDiscriminator(_ => { }, clipped));
     }
 
     [Theory]
-    [InlineData(0.0)]
-    [InlineData(-1.0)]
-    public void MaxGradNorm_OfZeroOrLess_TurnsClippingOff(double norm)
+    [InlineData(double.NaN)]
+    [InlineData(double.PositiveInfinity)]
+    [InlineData(double.NegativeInfinity)]
+    public void MaxGradNorm_MustBeFinite_InEveryGan(double norm)
     {
-        double[] Train(double maxGradNorm)
+        foreach (Action validate in new Action[]
         {
-            var options = Small();
-            options.Seed = 3;
-            options.MaxGradNorm = maxGradNorm;
-            var model = new DCGAN<double>(options);
-            for (int step = 0; step < 2; step++)
-                model.Train(Random(1 + step, 2, options.LatentSize), Random(5 + step, 2, options.ImageChannels, options.ImageHeight, options.ImageWidth));
-            return Weights(model.Generator).Concat(Weights(model.Discriminator)).ToArray();
-        }
-
-        // No gradient reaches a norm of 1e9, so that bound never clips either.
-        AssertClose(Train(1e9), Train(norm), "weights after two steps", 1e-9);
-        Assert.NotEqual(Train(1e-9), Train(norm));
-    }
-
-    [Fact]
-    public void MaxGradNorm_MustBeFinite_InEveryGan()
-    {
-        foreach (double norm in new[] { double.NaN, double.PositiveInfinity, double.NegativeInfinity })
+            new GenerativeAdversarialNetworkOptions { MaxGradNorm = norm }.Validate, new ConditionalGANOptions { MaxGradNorm = norm }.Validate,
+            new DCGANOptions { MaxGradNorm = norm }.Validate, new BigGANOptions { MaxGradNorm = norm }.Validate,
+            new ProgressiveGANOptions { MaxGradNorm = norm }.Validate, new Pix2PixOptions { MaxGradNorm = norm }.Validate,
+            new CycleGANOptions { MaxGradNorm = norm }.Validate, new SAGANOptions { MaxGradNorm = norm }.Validate,
+            new InfoGANOptions { MaxGradNorm = norm }.Validate, new StyleGANOptions { MaxGradNorm = norm }.Validate,
+            new WGANOptions { MaxGradNorm = norm }.Validate, new WGANGPOptions { MaxGradNorm = norm }.Validate,
+        })
         {
-            foreach (Action validate in new Action[]
-            {
-                new GenerativeAdversarialNetworkOptions { MaxGradNorm = norm }.Validate, new ConditionalGANOptions { MaxGradNorm = norm }.Validate,
-                new DCGANOptions { MaxGradNorm = norm }.Validate, new BigGANOptions { MaxGradNorm = norm }.Validate,
-                new ProgressiveGANOptions { MaxGradNorm = norm }.Validate, new Pix2PixOptions { MaxGradNorm = norm }.Validate,
-                new CycleGANOptions { MaxGradNorm = norm }.Validate, new SAGANOptions { MaxGradNorm = norm }.Validate,
-                new InfoGANOptions { MaxGradNorm = norm }.Validate, new StyleGANOptions { MaxGradNorm = norm }.Validate,
-                new WGANOptions { MaxGradNorm = norm }.Validate, new WGANGPOptions { MaxGradNorm = norm }.Validate,
-            })
-            {
-                Assert.Contains("MaxGradNorm", Assert.ThrowsAny<ArgumentException>(validate).Message);
-            }
-        }
-
-        foreach (double norm in new[] { 0.0, -1.0 })
-        {
-            new GenerativeAdversarialNetworkOptions { MaxGradNorm = norm }.Validate();
-            new BigGANOptions { MaxGradNorm = norm }.Validate();
-            new ProgressiveGANOptions { MaxGradNorm = norm }.Validate();
-            new Pix2PixOptions { MaxGradNorm = norm }.Validate();
-            new CycleGANOptions { MaxGradNorm = norm }.Validate();
+            Assert.Contains("MaxGradNorm", Assert.ThrowsAny<ArgumentException>(validate).Message);
         }
     }
 
@@ -249,7 +222,7 @@ public class DCGANPaperTests
     public void LatentDistribution_ChangedToAnUndefinedValue_IsRefusedWhenDrawing()
     {
         var options = Small();
-        var model = new DCGAN<double>(options);
+        using var model = new DCGAN<double>(options);
         options.LatentDistribution = (GanLatentDistribution)2;
         Assert.Throws<InvalidOperationException>(() => model.GenerateRandomNoiseTensor(2, options.LatentSize));
     }

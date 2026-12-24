@@ -145,6 +145,92 @@ public class GanFusedTrainingTests
         }
     }
 
+    [Theory(Timeout = 120000)]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ChangedFeatureMatching_ReusesTheOptimizerAndOnlyReplaysMatchingObjectives(bool conditional)
+    {
+        await Task.Yield();
+        GenerativeAdversarialNetwork<double> Make()
+        {
+            if (!conditional) return Build();
+            var gan = BuildConditional();
+            gan.Generator.Predict(Data(9, 0));
+            gan.Discriminator.Predict(Data(7, 0));
+            return gan;
+        }
+
+        using var eager = Make();
+        using var compiled = Make();
+        compiled.Generator.SetParameters(eager.Generator.GetParameters());
+        compiled.Discriminator.SetParameters(eager.Discriminator.GetParameters());
+
+        double Step(GenerativeAdversarialNetwork<double> gan, int step)
+        {
+            switch (step)
+            {
+                case 1:
+                    gan.EnableFeatureMatching();
+                    gan.FeatureMatchingLayers = new[] { 0 };
+                    break;
+                case 3:
+                    gan.FeatureMatchingWeight = 0;
+                    break;
+                case 4:
+                    gan.FeatureMatchingWeight = 1;
+                    gan.AuxiliaryLossWeight = 0.5;
+                    break;
+                case 5:
+                    gan.AuxiliaryLossWeight = 1;
+                    gan.FeatureMatchingLayers![0] = -1;
+                    break;
+                case 6:
+                    gan.UseAuxiliaryLoss = false;
+                    break;
+                case 7:
+                    gan.UseAuxiliaryLoss = true;
+                    gan.FeatureMatchingLayers![0] = 0;
+                    break;
+            }
+            var real = Data(4, 100 + step);
+            return gan is ConditionalGAN<double> cgan
+                ? cgan.TrainStep(real, OneHot(3, step), Data(6, step)).generatorLoss
+                : gan.TrainStep(real, Data(8, step)).generatorLoss;
+        }
+
+        var original = TensorCodecOptions.Current;
+        try
+        {
+            TensorCodecOptions.SetCurrent(new TensorCodecOptions { EnableCompilation = false });
+            var reference = new List<(double Loss, double[] Weights)>();
+            for (int step = 1; step <= 7; step++)
+                reference.Add((Step(eager, step), eager.Generator.GetParameters().ToArray()));
+
+            TensorCodecOptions.SetCurrent(new TensorCodecOptions { EnableCompilation = true });
+            ICompiledTrainingPlanIntrospection<double>? originalPlan = null;
+            for (int step = 1; step <= 7; step++)
+            {
+                double loss = Step(compiled, step);
+                var plan = Assert.IsAssignableFrom<ICompiledTrainingPlanIntrospection<double>>(
+                    Assert.Single(CompiledTapeTrainingStep<double>.ConfiguredPlansOf(compiled.Generator)));
+                originalPlan ??= plan;
+                Assert.Same(originalPlan, plan);
+                Assert.Equal(step, plan.OptimizerStep);
+                Assert.InRange(Math.Abs(reference[step - 1].Loss - loss), 0, Tolerance);
+                Assert.InRange(Worst(reference[step - 1].Weights, compiled.Generator.GetParameters().ToArray()), 0, Tolerance);
+            }
+
+            // The weights are inputs of the plan; only other layers and switching the term off need a live tape.
+            Assert.Equal(2, compiled.Generator.CustomOutsidePlanStepCount);
+            Assert.Equal(5, compiled.Generator.CustomFusedStepCount);
+            Assert.Equal(0, compiled.Generator.CustomEagerStepCount);
+        }
+        finally
+        {
+            TensorCodecOptions.SetCurrent(original);
+        }
+    }
+
     private static double Worst(IReadOnlyList<double> a, IReadOnlyList<double> b)
     {
         Assert.Equal(a.Count, b.Count);
@@ -503,9 +589,6 @@ public class GanFusedTrainingTests
         {
             case "matching weight": gan.FeatureMatchingWeight = value; break;
             case "shared weight": gan.AuxiliaryLossWeight = value; break;
-            case "layers": gan.FeatureMatchingLayers = [(int)value]; break;
-            case "layer in place": Assert.IsType<int[]>(gan.FeatureMatchingLayers)[0] = (int)value; break;
-            case "matching off": gan.EnableFeatureMatching(false); break;
             default: throw new ArgumentException($"Unknown setting {setting}.", nameof(setting));
         }
     }
@@ -557,16 +640,20 @@ public class GanFusedTrainingTests
             {
                 var options = new ProgressiveGANOptions
                 {
-                    LatentSize = 6, ImageChannels = 1, MaxResolutionLevel = 1, StartResolutionLevel = 1, AutomaticGrowth = false,
+                    LatentSize = 6, ImageChannels = 1, MaxResolutionLevel = 2, StartResolutionLevel = 1, AutomaticGrowth = false,
+                    ResetOptimizersOnGrowth = false,
                     GeneratorChannels = 4, DiscriminatorChannels = 4, ChannelBudget = 16, GradientPenaltyWeight = 0, AverageDecay = 0, Seed = 5,
                 };
                 var gan = Matching(new ProgressiveGAN<double>(options));
+                // The default selection depends on the size the networks have grown to.
+                gan.FeatureMatchingLayers = null;
                 gan.EnableGradientPenalty(false);
                 return new Subject([gan.Generator, gan.Discriminator],
-                    s => gan.Train(Images(s, 4, 6), Images(100 + s, 4, 1, 8, 8)),
+                    s => gan.Train(Images(s, 4, 6), Images(100 + s, 4, 1, 16, 16)),
                     (name, value) =>
                     {
                         if (name == "drift") options.DriftPenalty = value;
+                        else if (name == "size") gan.Grow();
                         else SetShared(gan, name, value);
                     });
             }
@@ -688,20 +775,15 @@ public class GanFusedTrainingTests
     [Theory(Timeout = 300000)]
     [InlineData("GAN", "matching weight", 50.0)]
     [InlineData("GAN", "shared weight", 50.0)]
-    [InlineData("GAN", "layers", -1.0)]
-    [InlineData("GAN", "layer in place", -1.0)]
-    [InlineData("GAN", "matching off", 0.0)]
     [InlineData("ConditionalGAN", "matching weight", 50.0)]
     [InlineData("ConditionalGAN", "shared weight", 50.0)]
-    [InlineData("ConditionalGAN", "layers", -1.0)]
-    [InlineData("ConditionalGAN", "layer in place", -1.0)]
-    [InlineData("ConditionalGAN", "matching off", 0.0)]
     [InlineData("BigGAN", "generator penalty", 10.0)]
     [InlineData("BigGAN", "discriminator penalty", 10.0)]
     [InlineData("BigGAN", "matching weight", 50.0)]
     // Splitting the batch only advances the spectral normalization once more per step.
     [InlineData("BigGAN", "split", 0.0, false)]
     [InlineData("ProgressiveGAN", "drift", 10.0)]
+    [InlineData("ProgressiveGAN", "size", 0.0)]
     [InlineData("ProgressiveGAN", "matching weight", 50.0)]
     [InlineData("Pix2Pix", "L1", 100.0)]
     [InlineData("Pix2Pix", "adversarial", 0.0)]

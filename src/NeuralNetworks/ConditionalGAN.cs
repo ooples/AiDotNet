@@ -482,6 +482,7 @@ public partial class ConditionalGAN<T> : GenerativeAdversarialNetwork<T>
             Network = Generator,
             Optimizer = GeneratorOptimizer,
             Settings = FeatureMatchingSettings,
+            EagerReason = FeatureMatchingEagerReason(Generator.ObjectiveSessionCommitted),
             OnLoss = loss =>
             {
                 _lastGeneratorLoss = loss;

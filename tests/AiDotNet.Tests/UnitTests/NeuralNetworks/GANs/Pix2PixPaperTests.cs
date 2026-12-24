@@ -276,6 +276,18 @@ public class Pix2PixPaperTests
         Assert.ThrowsAny<ArgumentException>(unpaired.Validate);
     }
 
+    [Theory]
+    [InlineData(-1.0)]
+    [InlineData(0.0)]
+    [InlineData(1.0)]
+    public void FiniteClipSettingsFollowTheBaseContract(double threshold)
+    {
+        new Pix2PixOptions { MaxGradNorm = threshold }.Validate();
+        new CycleGANOptions { MaxGradNorm = threshold }.Validate();
+        new BigGANOptions { MaxGradNorm = threshold }.Validate();
+        new ProgressiveGANOptions { MaxGradNorm = threshold }.Validate();
+    }
+
     [Fact]
     public void SettingsOutOfRange_AreRefused()
     {
@@ -285,7 +297,7 @@ public class Pix2PixPaperTests
             o => o.Discriminator = (ImageTranslationDiscriminatorType)99, o => o.Normalization = (ImageTranslationNormalization)99,
             o => o.Initialization = (ImageTranslationInitialization)99, o => o.AdversarialLoss = (AdversarialLossType)99,
             o => o.L1Lambda = -1, o => o.ImageHeight = 30, o => o.UNetDepth = 4, o => o.DropoutRate = 1, o => o.DiscriminatorLayers = 6,
-            o => o.InitializationGain = 0, o => o.Beta1 = 1, o => o.DecayEpochs = -1, o => o.MaxGradNorm = double.NaN, o => o.InputChannels = 0,
+            o => o.InitializationGain = 0, o => o.Beta1 = 1, o => o.DecayEpochs = -1, o => o.MaxGradNorm = double.NegativeInfinity, o => o.InputChannels = 0,
         })
         {
             var options = Small();
