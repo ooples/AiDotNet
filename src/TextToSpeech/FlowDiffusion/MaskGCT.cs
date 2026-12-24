@@ -366,6 +366,7 @@ public partial class MaskGCT<T> : TtsModelBase<T>, ICodecTts<T>
         if (text is null) throw new ArgumentNullException(nameof(text));
         if (IsOnnxMode && OnnxModel is not null) return OnnxModel.Run(PreprocessText(text));
         if (!HasPaperLayers) return base.Synthesize(text);
+        using var _ = new NoGradScope<T>();
         return PredictCore(PreprocessText(text));
     }
 
@@ -384,7 +385,6 @@ public partial class MaskGCT<T> : TtsModelBase<T>, ICodecTts<T>
         SetTrainingMode(false);
         try
         {
-            using var _ = new NoGradScope<T>();
             var promptPhones = voice.ReferenceTokens is { } tokens ? PhoneIds(tokens, nameof(voice)) : Array.Empty<int>();
             var (samples16k, promptSemantic) = Prompt(voice);
             var random = AiDotNet.Tensors.Helpers.RandomHelper.CreateSeededRandom(_options.SamplingSeed);

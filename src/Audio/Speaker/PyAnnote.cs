@@ -483,7 +483,6 @@ public partial class PyAnnote<T> : SpeakerRecognitionBase<T>, ISpeakerDiarizer<T
         // NoGradScope does not cover it -- that governs tape recording, not layer mode.
         lock (_executionGate)
         {
-            using var _noGrad = new NoGradScope<T>();
             bool wasTraining = IsTrainingMode;
             if (wasTraining) SetTrainingMode(false);
             try

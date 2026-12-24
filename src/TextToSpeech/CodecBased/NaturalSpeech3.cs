@@ -413,7 +413,6 @@ public partial class NaturalSpeech3<T> : TtsModelBase<T>, IEndToEndTts<T>
         try
         {
             var prompt = Prompt(voice);
-            using var _ = new NoGradScope<T>();
             var core = Core;
             var o = _options;
             var random = AiDotNet.Tensors.Helpers.RandomHelper.CreateSeededRandom(SeedValue);

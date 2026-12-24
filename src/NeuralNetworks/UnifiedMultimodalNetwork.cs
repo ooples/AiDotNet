@@ -1099,10 +1099,8 @@ public partial class UnifiedMultimodalNetwork<T> : MultimodalModelLayoutBase<T>,
         // Match NeuralNetworkBase.Predict's eval-mode wrapper so stateful
         // layers (Dropout, BatchNorm batch-stats vs running-stats, the
         // attention-layer dropout in the transformer stack) behave
-        // deterministically. The base override is skipped because we
-        // override Predict directly. NoGradScope additionally suppresses
-        // tape recording during inference.
-        using var _noGrad = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
+        // deterministically. Predict already opens the NoGradScope;
+        // PredictWithGradients leaves it out, so none is opened here.
         bool wasTraining = IsTrainingMode;
         if (wasTraining) SetTrainingMode(false);
         try

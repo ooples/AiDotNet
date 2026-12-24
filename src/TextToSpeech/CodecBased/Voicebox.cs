@@ -270,7 +270,6 @@ public partial class Voicebox<T> : TtsModelBase<T>, AiDotNet.TextToSpeech.Interf
         if (IsOnnxMode && OnnxModel is not null) return OnnxModel.Run(input);
         if (HasPaperPipeline)
         {
-            using var _ = new NoGradScope<T>();
             return SynthesizePhones(VoiceboxOps<T>.ToIds(input, _options.PhoneVocabularySize), Voice,
                 AiDotNet.Tensors.Helpers.RandomHelper.CreateSeededRandom(_options.SamplingSeed));
         }

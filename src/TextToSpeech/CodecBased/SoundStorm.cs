@@ -470,7 +470,6 @@ public partial class SoundStorm<T> : TtsModelBase<T>, ICodecTts<T>
         SetTrainingMode(false);
         try
         {
-            using var _ = new NoGradScope<T>();
             var o = _options;
 
             int[] promptSemantic = Array.Empty<int>();

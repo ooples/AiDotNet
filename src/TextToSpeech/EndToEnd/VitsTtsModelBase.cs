@@ -373,7 +373,6 @@ public abstract partial class VitsTtsModelBase<T> : TtsModelBase<T>, IEndToEndTt
             return x;
         }
         var tokens = TokensOf(input);
-        using var _ = new NoGradScope<T>();
         var random = AiDotNet.Tensors.Helpers.RandomHelper.CreateSeededRandom(_vits.SamplingSeed);
         var voice = RequiredVoice != TtsSupervision.None ? RequireVoice() : null;
         var speaker = ExternalSpeakers ? ExternalSpeaker(voice!.ReferenceAudio!) : Speaker(MultiSpeaker ? voice!.SpeakerId : null);

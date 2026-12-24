@@ -395,7 +395,6 @@ public partial class ProDiff<T> : VarianceAdaptorTtsModelBase<T>, IAcousticModel
         if (input.Rank != 1)
             throw new ArgumentException($"Expected tokens [tokens], got [{string.Join(", ", input.Shape)}].", nameof(input));
 
-        using var _ = new NoGradScope<T>();
         var condition = input;
         foreach (var layer in Layers) condition = layer.Forward(condition);       // encoder + variance adaptor
         int frames = condition.Shape[0];

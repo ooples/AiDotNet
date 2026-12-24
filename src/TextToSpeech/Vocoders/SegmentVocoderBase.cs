@@ -272,7 +272,6 @@ public abstract partial class SegmentVocoderBase<T> : VocoderBase<T>, ITrainingO
             foreach (var l in Layers) c = l.Forward(c);
             return c;
         }
-        using var _ = new NoGradScope<T>();
         return Synthesize(ConditionInput(input), AiDotNet.Tensors.Helpers.RandomHelper.CreateSeededRandom(_samplingSeed));
     }
 

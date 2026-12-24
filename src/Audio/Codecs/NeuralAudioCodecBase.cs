@@ -358,7 +358,6 @@ public abstract class NeuralAudioCodecBase<T> : AudioNeuralNetworkBase<T>, IAudi
             foreach (var l in Layers) c = l.Forward(c);
             return c;
         }
-        using var _ = new NoGradScope<T>();
         var output = Reconstruct(AsBatch(input), QuantizersForBandwidth(_codec.TargetBandwidthKbps));
         return Engine.Reshape(output, input.Rank == 3 ? output._shape : input.Rank == 2 ? new[] { output.Shape[1], output.Shape[2] } : new[] { output.Length });
     }

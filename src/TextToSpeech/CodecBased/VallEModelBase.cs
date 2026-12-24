@@ -491,7 +491,6 @@ public abstract partial class VallEModelBase<T> : TtsModelBase<T>, ICodecTts<T>
         SetTrainingMode(false);
         try
         {
-            using var _ = new NoGradScope<T>();
             var prompt = FramesFirst(Codec.Encode(voice.ReferenceAudio!));                                   // [P, Q]
             var enrolled = voice.ReferenceTokens is { } tokens ? ToIds(tokens, nameof(voice)) : Array.Empty<int>();
             var codes = Generate(Framed(ToIds(input, nameof(input))), enrolled, prompt, voice, random);     // [frames, Q]

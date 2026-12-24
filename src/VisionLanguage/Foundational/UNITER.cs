@@ -312,7 +312,6 @@ public partial class UNITER<T> : VisionLanguageModelBase<T>, IVisionLanguageFusi
         ThrowIfDisposed();
         if (IsOnnxMode && OnnxModel is not null)
             return OnnxModel.Run(input);
-        using var _ = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
         SetTrainingMode(false);
         return RunStream(input);
     }

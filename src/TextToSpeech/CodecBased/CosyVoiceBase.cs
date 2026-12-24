@@ -490,7 +490,6 @@ public abstract partial class CosyVoiceBase<T> : TtsModelBase<T>, ICodecTts<T>
         SetTrainingMode(false);
         try
         {
-            using var _ = new NoGradScope<T>();
             var text = IdsOf(input);
             if (text.Length == 0) throw new ArgumentException("There is no text to synthesize.", nameof(input));
             if (text.Any(id => id < 0 || id >= TextVocabularySize))

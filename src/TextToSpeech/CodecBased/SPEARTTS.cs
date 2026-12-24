@@ -778,7 +778,6 @@ public partial class SPEARTTS<T> : TtsModelBase<T>, ICodecTts<T>
         SetTrainingMode(false);
         try
         {
-            using var _ = new NoGradScope<T>();
             var o = _options;
             var semantic = ReadText(input);
             if (semantic.Length == 0)
