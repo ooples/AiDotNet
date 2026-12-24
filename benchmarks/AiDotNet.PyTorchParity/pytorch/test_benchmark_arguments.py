@@ -55,6 +55,27 @@ class BenchmarkArgumentTests(unittest.TestCase):
 
 
 class DcganContractTests(unittest.TestCase):
+    def test_a_step_updates_all_generator_statistics_once(self):
+        import copy
+        with torch.random.fork_rng(devices=[]):
+            torch.manual_seed(71)
+            model = benchmark.DCGAN64().train()
+            reference = copy.deepcopy(model.generator)
+            z, real = model.make_batch(2, torch.device("cpu"))
+            with torch.no_grad():
+                expected_samples = reference(z)
+            samples = model._discriminator_samples(z)
+            self.assertFalse(samples.requires_grad)
+            torch.testing.assert_close(samples, expected_samples, atol=0, rtol=0)
+            model.train_step(z, real)
+            actual = dict(model.generator.named_buffers())
+            expected = dict(reference.named_buffers())
+            self.assertEqual(12, len(expected))  # Mean, variance and counter for each of four layers.
+            self.assertEqual(expected.keys(), actual.keys())
+            for name, value in expected.items():
+                with self.subTest(buffer=name):
+                    torch.testing.assert_close(actual[name], value, atol=0, rtol=0)
+
     def test_normalization_matches_the_csharp_projection_and_blocks(self):
         with torch.device("meta"):
             model = benchmark.DCGAN64()

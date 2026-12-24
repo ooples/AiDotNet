@@ -1480,6 +1480,19 @@ class DCGAN64(nn.Module):
         self.generator = torch.compile(self.generator, **compile_options)
         self.discriminator = torch.compile(self.discriminator, **compile_options)
 
+    @torch.no_grad()
+    def _discriminator_samples(self, z: torch.Tensor) -> torch.Tensor:
+        # Match ForwardForTrainingDetached. Keep training-mode batch statistics in the output,
+        # but only the generator's own update may advance running means, variances and counters.
+        saved = [(buf, buf.clone()) for layer in self.generator.modules()
+                 if isinstance(layer, (nn.BatchNorm1d, nn.BatchNorm2d))
+                 for buf in layer.buffers(recurse=False)]
+        try:
+            return self.generator(z)
+        finally:
+            for buf, original in saved:
+                buf.copy_(original)
+
     def train_step(self, z: torch.Tensor, real: torch.Tensor) -> torch.Tensor:
         if self._optimizers is None:
             self._optimizers = (torch.optim.Adam(self.generator.parameters(), lr=2e-4, betas=(0.5, 0.999), weight_decay=1e-5),
@@ -1487,8 +1500,7 @@ class DCGAN64(nn.Module):
         generator_optimizer, discriminator_optimizer = self._optimizers
 
         with autocast_region(z.device):
-            with torch.no_grad():
-                fake = self.generator(z)
+            fake = self._discriminator_samples(z)
             discriminator_loss = F.softplus(-self.discriminator(real)).mean() + F.softplus(self.discriminator(fake)).mean()
         discriminator_optimizer.zero_grad(set_to_none=True)
         discriminator_loss.backward()
