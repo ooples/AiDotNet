@@ -144,24 +144,28 @@ public class VisualChatModelBaseTests
 
     /// <summary>An answer as long as the vocabulary is large is still an answer, not scores of its first token.</summary>
     [Fact(Timeout = 300000)]
-    public async Task ATargetAsWideAsTheVocabulary_IsReadByWhatItHolds()
+    public async Task ATargetAsWideAsTheVocabulary_UsesTheSelectedFormat()
     {
         await Task.Yield();
         var picture = Picture(1, 0, 0);
-        (double Loss, double[] Losses) Step(Func<int, double> value)
+        (double Loss, double[] Losses) Step(Func<int, double> value, bool firstTokenScores = false)
         {
-            var model = new TalkingModel(Letters(), contextLength: 128);
+            using var model = new TalkingModel(Letters(), contextLength: 128) { TrainOnFirstTokenScores = firstTokenScores };
             var scores = model.Predict(picture).ToArray();
             model.Train(picture, new Tensor<double>(Enumerable.Range(0, TalkingModel.Vocabulary).Select(value).ToArray(), new[] { 1, TalkingModel.Vocabulary }));
             double log = Math.Log(scores.Sum(Math.Exp));
             return (model.GetLastLoss(), scores.Select(score => log - score).ToArray());
         }
-        var one = Step(i => i == 5 ? 1 : 0);
+        var one = Step(i => i == 5 ? 1 : 0, firstTokenScores: true);
         Assert.Equal(one.Losses[5], one.Loss, 8);
-        var two = Step(i => i is 5 or 7 ? 0.5 : 0);
+        var two = Step(i => i is 5 or 7 ? 0.5 : 0, firstTokenScores: true);
         Assert.Equal((two.Losses[5] + two.Losses[7]) / 2, two.Loss, 8);
         // The mean over all 100 tokens, not a sum weighted by their ids.
         Assert.InRange(Step(i => 5 + i % 20).Loss, 1, 20);
+        // The same numbers as the first distribution are a valid sequence of 100 token IDs.
+        Assert.NotEqual(one.Loss, Step(i => i == 5 ? 1 : 0).Loss);
+        using var scoresOnly = new TalkingModel(Letters()) { TrainOnFirstTokenScores = true };
+        Assert.Throws<ArgumentException>(() => scoresOnly.Train(picture, new Tensor<double>(new[] { 1, 3 })));
     }
 
     [Fact(Timeout = 300000)]

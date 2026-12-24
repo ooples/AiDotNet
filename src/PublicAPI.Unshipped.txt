@@ -14115,6 +14115,8 @@ AiDotNet.Models.Results.AiModelResult<T, TInput, TOutput>.GenerateTextAlternativ
 AiDotNet.Models.Results.AiModelResult<T, TInput, TOutput>.AsChatClient() -> AiDotNet.Agentic.Models.IChatClient<T>!
 AiDotNet.VisionLanguage.VisualChatModelBase<T>
 AiDotNet.VisionLanguage.VisualChatModelBase<T>.VisualChatModelBase(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, AiDotNet.Interfaces.ILossFunction<T>? lossFunction = null, double maxGradNorm = 1) -> void
+AiDotNet.VisionLanguage.VisualChatModelBase<T>.TrainOnFirstTokenScores.get -> bool
+AiDotNet.VisionLanguage.VisualChatModelBase<T>.TrainOnFirstTokenScores.set -> void
 AiDotNet.VisionLanguage.VisualChatModelBase<T>.Answer(System.Collections.Generic.IReadOnlyList<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>! images, string! question, AiDotNet.NeuralNetworks.Generation.TextGenerationOptions? options = null) -> string!
 AiDotNet.VisionLanguage.VisualChatModelBase<T>.AnswerAlternatives(System.Collections.Generic.IReadOnlyList<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>! images, string! question, int count, AiDotNet.NeuralNetworks.Generation.TextGenerationOptions? options = null) -> System.Collections.Generic.IReadOnlyList<AiDotNet.NeuralNetworks.Generation.GeneratedText!>!
 AiDotNet.VisionLanguage.VisualChatModelBase<T>.GetResponseAsync(System.Collections.Generic.IReadOnlyList<AiDotNet.Agentic.Models.ChatMessage!>! messages, AiDotNet.Agentic.Models.ChatOptions? options = null, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<AiDotNet.Agentic.Models.ChatResponse!>!

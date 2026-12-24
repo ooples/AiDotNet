@@ -35,6 +35,10 @@ public abstract partial class VisualChatModelBase<T> : VisionLanguageModelBase<T
     private TokenizerState? _savedTokenizer;
     private bool _disposed;
 
+    /// <summary>Set to true before training to supply first-token probabilities shaped [batch, vocabulary].
+    /// By default targets are caption token IDs, even when their length equals the vocabulary size.</summary>
+    public bool TrainOnFirstTokenScores { get; set; }
+
     /// <summary>Creates the base.</summary>
     /// <param name="architecture">The architecture.</param>
     /// <param name="lossFunction">The loss of the plain training path; caption training uses the language-model loss.</param>
@@ -431,34 +435,23 @@ public abstract partial class VisualChatModelBase<T> : VisionLanguageModelBase<T
     /// negative ids being padding, or how likely each token is to come first, <c>[batch, vocabulary]</c>. Only the answer is
     /// scored, averaged over all its tokens.
     /// </summary>
-    /// <remarks>An answer can be as long as the vocabulary is large. A target of that shape holds token ids when it has only
-    /// whole numbers and some row is not a 1 among zeros, and probabilities otherwise.</remarks>
+    /// <remarks>Set <see cref="TrainOnFirstTokenScores"/> to train on probabilities. A caption can have
+    /// the same shape and values as a one-hot distribution, so neither determines the target format.</remarks>
     protected override IReadOnlyList<Training.TrainingObjective<T>>? DefineTrainingObjectives(Tensor<T> input, Tensor<T> expected)
     {
         if (IsOnnxMode) return null;
         return new[] { new Training.TrainingObjective<T>(new[] { input, expected }, data => AnswerLoss(data[0], data[1])) };
     }
 
-    // Tells ids from first-token probabilities in a target [batch, vocabulary].
-    private bool HoldsTokenIds(Tensor<T> target)
-    {
-        double[] values;
-        // The target's own numbers decide, so reading them is not part of the recorded step.
-        using (Tensors.Engines.Compilation.GraphMode.SuspendRecording()) values = target.Cast<double>().ToArray();
-        if (values.Any(value => value != Math.Round(value))) return false;
-        int width = target.Shape[1];
-        return Enumerable.Range(0, target.Shape[0]).Any(row =>
-        {
-            var numbers = new ArraySegment<double>(values, row * width, width);
-            return numbers.Count(value => value == 1) != 1 || numbers.Count(value => value == 0) != width - 1;
-        });
-    }
-
     private Tensor<T> AnswerLoss(Tensor<T> images, Tensor<T> expected)
     {
         int batch = images.Rank == 4 ? images.Shape[0] : 1, vocabulary = Decoder.Configuration.VocabSize;
-        if (expected.Rank == 2 && expected.Shape[0] == batch && expected.Shape[1] == vocabulary && !HoldsTokenIds(expected))
+        if (TrainOnFirstTokenScores)
+        {
+            if (expected.Rank != 2 || expected.Shape[0] != batch || expected.Shape[1] != vocabulary)
+                throw new ArgumentException($"First-token scores must have shape [{batch}, {vocabulary}].", nameof(expected));
             return SoftTargetCrossEntropy(FirstTokenLogits(images), expected, 1.0 / batch);
+        }
         if (expected.Rank > 2 || expected.Length == 0 || expected.Length % batch != 0 || (expected.Rank == 2 && expected.Shape[0] != batch))
             throw new ArgumentException($"The target must hold token ids for {batch} images; got [{string.Join(", ", expected.Shape.ToArray())}].", nameof(expected));
 
