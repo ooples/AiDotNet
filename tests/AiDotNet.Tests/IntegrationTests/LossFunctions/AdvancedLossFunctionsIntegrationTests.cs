@@ -1,4 +1,9 @@
+using AiDotNet.ActivationFunctions;
+using AiDotNet.Enums;
 using AiDotNet.Interfaces;
+using AiDotNet.NeuralNetworks;
+using AiDotNet.NeuralNetworks.Layers;
+using AiDotNet.NeuralNetworks.Options;
 using AiDotNet.Tensors.Engines.Autodiff;
 using AiDotNet.LinearAlgebra;
 using AiDotNet.LossFunctions;
@@ -508,6 +513,47 @@ public class AdvancedLossFunctionsIntegrationTests
         var ex = Assert.Throws<InvalidOperationException>(
             () => perceptualLoss.ComputeGradient(predicted, actual));
         Assert.Contains("Feature extractor", ex.Message);
+    }
+
+    [Fact(Timeout = 120000)]
+    public async Task PerceptualLoss_GradientReachesThePrediction()
+    {
+        await Task.Yield();
+        const int Rows = 2, Width = 4;
+        var features = new FeedForwardNeuralNetwork<double>(new NeuralNetworkArchitecture<double>(
+            InputType.OneDimensional, NeuralNetworkTaskType.Regression, inputSize: Width, outputSize: 3,
+            layers: new List<ILayer<double>>
+            {
+                new InputLayer<double>(Width),
+                new DenseLayer<double>(3, activationFunction: new TanhActivation<double>()),
+            }), options: new FeedForwardNeuralNetworkOptions { Seed = 5 });
+        var loss = new PerceptualLoss<double>(_ => new Vector<Vector<double>>(0), new Vector<double>(0));
+        loss.SetFeatureExtractorNetwork(features);
+        var target = new Tensor<double>(new[] { Rows, Width });
+        for (int i = 0; i < target.Length; i++) target[i] = Math.Cos(0.7 * i);
+        Tensor<double> Prediction(int moved, double by)
+        {
+            var values = new Tensor<double>(new[] { Rows, Width });
+            for (int i = 0; i < values.Length; i++) values[i] = Math.Sin(0.9 * i) + (i == moved ? by : 0.0);
+            return values;
+        }
+
+        double[] gradient;
+        using (var tape = new GradientTape<double>())
+        {
+            var prediction = Prediction(-1, 0.0);
+            var gradients = tape.ComputeGradients(loss.ComputeTapeLoss(prediction, target), new[] { prediction });
+            gradient = gradients[prediction].ToArray();
+        }
+
+        Assert.Contains(gradient, value => Math.Abs(value) > 1e-3);
+        const double Step = 1e-5;
+        for (int i = 0; i < gradient.Length; i++)
+        {
+            double above = loss.ComputeTapeLoss(Prediction(i, Step), target).ToArray()[0];
+            double below = loss.ComputeTapeLoss(Prediction(i, -Step), target).ToArray()[0];
+            Assert.Equal((above - below) / (2 * Step), gradient[i], 8);
+        }
     }
 
     [Fact(Timeout = 120000)]
