@@ -17,27 +17,48 @@ public class AdmmInterceptReferenceTests
     /// The lasso of scikit-learn 1.10.0 on the same data, from tools/reference-data/lasso_intercept_reference.py. Its
     /// alpha is the strength divided by the number of rows, because it averages the squared error.
     /// </summary>
-    [Fact]
-    public void Lasso_WithIntercept_MatchesScikitLearn()
+    [Theory]
+    [InlineData(100)]
+    [InlineData(1000)]
+    public void DefaultSettings_ReturnTheLassoOfScikitLearn(int iterations)
+        // The default tolerance, 1e-4 per coefficient, leaves an error of that size.
+        => MatchesScikitLearn(new ADMMOptimizerOptions<double, Matrix<double>, Vector<double>>(), iterations, 5e-4);
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void ATightTolerance_ReturnsTheLassoOfScikitLearn(bool adaptiveRho)
+        => MatchesScikitLearn(new ADMMOptimizerOptions<double, Matrix<double>, Vector<double>>
+        {
+            UseAdaptiveRho = adaptiveRho,
+            AbsoluteTolerance = 1e-9,
+            UseEarlyStopping = false,
+        }, 1000, 1e-6);
+
+    private static void MatchesScikitLearn(
+        ADMMOptimizerOptions<double, Matrix<double>, Vector<double>> options, int iterations, double tolerance)
     {
-        var optimizer = Optimizer(iterations: 1000);
+        double[] expected = { 0.5773268207425087, -0.4996149244710946, 0.0, 0.19163848181509616, 5.130248209577646 };
+        options.MaxIterations = iterations;
+        options.Regularization = Lasso();
+        var optimizer = new ADMMOptimizer<double, Matrix<double>, Vector<double>>(null, options);
         optimizer.SetModel(new LinearVectorModel(4));
 
-        optimizer.Optimize(Data(4));
+        var result = optimizer.Optimize(Data(4));
 
-        var solution = optimizer.SplitVariable;
-        Assert.Equal(5, solution.Length);
-        Assert.Equal(0.5773268207425087, solution[0], 6);
-        Assert.Equal(-0.4996149244710946, solution[1], 6);
+        var solution = Assert.IsType<LinearVectorModel>(result.BestSolution).GetParameters();
+        Assert.Equal(expected.Length, solution.Length);
         Assert.Equal(0.0, solution[2]);
-        Assert.Equal(0.19163848181509616, solution[3], 6);
-        Assert.Equal(5.130248209577646, solution[4], 6);
+        for (int i = 0; i < expected.Length; i++)
+            Assert.True(Math.Abs(solution[i] - expected[i]) <= tolerance, $"parameter {i}: {solution[i]:R}, scikit-learn {expected[i]:R}");
+        Assert.True(result.Iterations < iterations, $"no convergence in {iterations} iterations");
     }
 
     [Fact]
     public void ModelThatIsNotLinearInTheFeatures_IsRefusedWithTheCounts()
     {
-        var optimizer = Optimizer(iterations: 5);
+        var optimizer = new ADMMOptimizer<double, Matrix<double>, Vector<double>>(
+            null, new ADMMOptimizerOptions<double, Matrix<double>, Vector<double>> { Regularization = Lasso() });
         optimizer.SetModel(new LinearVectorModel(4));
 
         var error = Assert.Throws<ArgumentException>(() => optimizer.Optimize(Data(2)));
@@ -45,17 +66,8 @@ public class AdmmInterceptReferenceTests
         Assert.Contains("needs 2 or 3 parameters, but it has 5", error.Message);
     }
 
-    // A fixed rho: the adaptive one changes the problem the split variable solves on the way.
-    private static ADMMOptimizer<double, Matrix<double>, Vector<double>> Optimizer(int iterations) => new(
-        null, new ADMMOptimizerOptions<double, Matrix<double>, Vector<double>>
-        {
-            Rho = 1.0,
-            UseAdaptiveRho = false,
-            UseEarlyStopping = false,
-            MaxIterations = iterations,
-            Seed = 17,
-            Regularization = new L1Regularization<double, Matrix<double>, Vector<double>>(new RegularizationOptions { Strength = 1.5 }),
-        });
+    private static L1Regularization<double, Matrix<double>, Vector<double>> Lasso()
+        => new(new RegularizationOptions { Strength = 1.5 });
 
     private static OptimizationInputData<double, Matrix<double>, Vector<double>> Data(int columns)
     {

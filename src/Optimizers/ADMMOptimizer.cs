@@ -52,6 +52,10 @@ public partial class ADMMOptimizer<T, TInput, TOutput> : GradientBasedOptimizerB
     [AiDotNet.Attributes.Buffer]
     private Vector<T> _u;
 
+    // Of the last iteration: how far x is from z, and how far z moved, times rho.
+    private double _primalResidual;
+    private double _dualResidual;
+
     /// <summary>
     /// Initializes a new instance of the ADMMOptimizer class.
     /// </summary>
@@ -164,13 +168,23 @@ public partial class ADMMOptimizer<T, TInput, TOutput> : GradientBasedOptimizerB
             _iteration++;
 
             // ADMM steps - operates on full dataset for linear system solving
-            currentSolution = UpdateX(currentSolution, design, inputData.YTrain, penalized);
-            parameters = InterfaceGuard.Parameterizable(currentSolution).GetParameters();
+            var previousZ = _z;
+            parameters = UpdateX(design, inputData.YTrain, penalized);
             UpdateZ(parameters, penalized);
             UpdateU(parameters);
+            MeasureResiduals(parameters, previousZ, penalized);
+            bool converged = CheckConvergence(penalized);
 
+            // z is the solution that carries the penalty (x only approaches its zeros), so z is scored and returned.
+            currentSolution = InterfaceGuard.Parameterizable(currentSolution).WithParameters(_z.Clone());
             var currentStepData = EvaluateSolution(currentSolution, inputData);
             UpdateBestSolution(currentStepData, ref bestStepData);
+            if (converged)
+            {
+                // The solution of the penalized problem. An unfinished iterate can score better only by missing the penalty.
+                bestStepData = currentStepData;
+                ReturnCurrentEpoch();
+            }
 
             UpdateAdaptiveParameters(currentStepData, previousStepData);
 
@@ -179,7 +193,7 @@ public partial class ADMMOptimizer<T, TInput, TOutput> : GradientBasedOptimizerB
                 return CreateOptimizationResult(bestStepData, inputData);
             }
 
-            if (CheckConvergence(parameters))
+            if (converged)
             {
                 return CreateOptimizationResult(bestStepData, inputData);
             }
@@ -220,18 +234,16 @@ public partial class ADMMOptimizer<T, TInput, TOutput> : GradientBasedOptimizerB
     /// <summary>
     /// Updates the primal variable x in the ADMM algorithm.
     /// </summary>
-    /// <param name="currentSolution">The current solution being optimized.</param>
     /// <param name="design">The matrix from <see cref="DesignMatrix"/>.</param>
     /// <param name="y">The target vector.</param>
     /// <param name="penalized">The number of coefficients; an intercept after them has no split variable, so no rho term.</param>
-    /// <returns>A new solution with updated coefficients.</returns>
+    /// <returns>The updated coefficients, with the intercept last if there is one.</returns>
     /// <remarks>
     /// <para><b>For Beginners:</b> This step solves a linear system to update the main variable (x) in the optimization problem.
     /// It's like finding the best compromise between fitting the data and satisfying the constraints.
     /// </para>
     /// </remarks>
-    private IFullModel<T, TInput, TOutput> UpdateX(
-        IFullModel<T, TInput, TOutput> currentSolution, Matrix<T> design, TOutput y, int penalized)
+    private Vector<T> UpdateX(Matrix<T> design, TOutput y, int penalized)
     {
         // === Partially Vectorized X Update using IEngine (Phase B: US-GPU-015) ===
         // Solve (X^T X + rho I)x = X^T y + rho(z - u)
@@ -251,9 +263,7 @@ public partial class ADMMOptimizer<T, TInput, TOutput> : GradientBasedOptimizerB
         for (int i = penalized; i < rhoZMinusU.Length; i++) rhoZMinusU[i] = NumOps.Zero;
         var rightSide = XTy.Add(rhoZMinusU);
 
-        var newCoefficients = MatrixSolutionHelper.SolveLinearSystem(leftSide, rightSide, _options.DecompositionType);
-
-        return InterfaceGuard.Parameterizable(currentSolution).WithParameters(newCoefficients);
+        return MatrixSolutionHelper.SolveLinearSystem(leftSide, rightSide, _options.DecompositionType);
     }
 
     /// <summary>
@@ -387,25 +397,39 @@ public partial class ADMMOptimizer<T, TInput, TOutput> : GradientBasedOptimizerB
     }
 
     /// <summary>
-    /// Checks if the optimization has converged based on primal and dual residuals.
+    /// The norms of the primal residual x - z and the dual residual rho * (z - previous z), Boyd et al. (2011), 3.3.
+    /// An intercept has no split variable and counts in neither.
     /// </summary>
-    /// <param name="x">The current primal variable.</param>
+    private void MeasureResiduals(Vector<T> x, Vector<T> previousZ, int penalized)
+    {
+        double primal = 0, dual = 0;
+        for (int i = 0; i < penalized; i++)
+        {
+            double gap = NumOps.ToDouble(NumOps.Subtract(x[i], _z[i]));
+            double moved = NumOps.ToDouble(NumOps.Subtract(_z[i], previousZ[i]));
+            primal += gap * gap;
+            dual += moved * moved;
+        }
+
+        _primalResidual = Math.Sqrt(primal);
+        _dualResidual = _options.Rho * Math.Sqrt(dual);
+    }
+
+    /// <summary>
+    /// Checks if the optimization has converged: both residuals are at most sqrt(n) times the absolute tolerance, the
+    /// criterion of Boyd et al. (2011), 3.3.1, without its relative part.
+    /// </summary>
+    /// <param name="penalized">The number of coefficients, n.</param>
     /// <returns>True if the optimization has converged, false otherwise.</returns>
     /// <remarks>
     /// <para><b>For Beginners:</b> This checks if the solution is good enough to stop the optimization.
     /// It's like checking if you're close enough to the finish line in a race.
     /// </para>
     /// </remarks>
-    private bool CheckConvergence(Vector<T> x)
+    private bool CheckConvergence(int penalized)
     {
-        var primalResidual = x.Subtract(_z);
-        var dualResidual = _z.Subtract(_z.Subtract(_u));
-
-        var primalNorm = primalResidual.Norm();
-        var dualNorm = dualResidual.Norm();
-
-        return NumOps.LessThan(primalNorm, NumOps.FromDouble(_options.AbsoluteTolerance)) &&
-               NumOps.LessThan(dualNorm, NumOps.FromDouble(_options.AbsoluteTolerance));
+        double tolerance = Math.Sqrt(penalized) * _options.AbsoluteTolerance;
+        return _primalResidual <= tolerance && _dualResidual <= tolerance;
     }
 
     /// <summary>
@@ -424,20 +448,19 @@ public partial class ADMMOptimizer<T, TInput, TOutput> : GradientBasedOptimizerB
 
         if (_options.UseAdaptiveRho)
         {
-            var primalResidual = InterfaceGuard.Parameterizable(currentStepData.Solution).GetParameters().Subtract(_z);
-            var dualResidual = _z.Subtract(_z.Subtract(_u));
-
-            var primalNorm = primalResidual.Norm();
-            var dualNorm = dualResidual.Norm();
-
-            if (NumOps.GreaterThan(primalNorm, NumOps.Multiply(NumOps.FromDouble(_options.AdaptiveRhoFactor), dualNorm)))
+            // Boyd et al. (2011), 3.4.1: keep the two residuals within a factor of each other.
+            double rho = _options.Rho;
+            if (_primalResidual > _options.AdaptiveRhoFactor * _dualResidual)
             {
-                _options.Rho *= _options.AdaptiveRhoIncrease;
+                _options.Rho = rho * _options.AdaptiveRhoIncrease;
             }
-            else if (NumOps.GreaterThan(dualNorm, NumOps.Multiply(NumOps.FromDouble(_options.AdaptiveRhoFactor), primalNorm)))
+            else if (_dualResidual > _options.AdaptiveRhoFactor * _primalResidual)
             {
-                _options.Rho /= _options.AdaptiveRhoDecrease;
+                _options.Rho = rho / _options.AdaptiveRhoDecrease;
             }
+
+            // u is the dual variable divided by rho, so it has to follow a new rho.
+            if (_options.Rho != rho) _u = (Vector<T>)Engine.Multiply(_u, NumOps.FromDouble(rho / _options.Rho));
         }
     }
 
@@ -531,9 +554,6 @@ public partial class ADMMOptimizer<T, TInput, TOutput> : GradientBasedOptimizerB
         context.SetFlatParameters(updated);
     }
 
-    /// <summary>The split variable z of the last run: the penalized solution, with exact zeros under an L1 penalty.</summary>
-    internal Vector<T> SplitVariable => _z;
-
     /// <inheritdoc />
     private protected override void ResetSolverState()
     {
@@ -605,7 +625,7 @@ public partial class ADMMOptimizer<T, TInput, TOutput> : GradientBasedOptimizerB
         var x = (Vector<T>)Engine.Subtract(parameters, Engine.Multiply(totalGradient, CurrentLearningRate));
 
         // Reuse Optimize()'s own z and u blocks so the two paths cannot disagree about them.
-        UpdateZ(x);
+        UpdateZ(x, x.Length);
         UpdateU(x);
 
         _iteration++;
