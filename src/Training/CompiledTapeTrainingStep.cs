@@ -957,12 +957,17 @@ public static partial class CompiledTapeTrainingStep<T>
                 config.MomentStorage == AiDotNet.Enums.OptimizerMomentStorage.Int8Blockwise ? config.Int8MomentBlockSize : 0,
                 config.Int8MinQuantizedLength, config.Extras,
                 l2, l2AfterClip && l2 > 0);
-            // A declared break continues the committed optimizer, so its settings must be the plan's. Only a momentum the
-            // optimizer adapts itself may differ; a beta changed from outside is refused.
-            bool adaptsMomentum = config.Type == AiDotNet.Tensors.Engines.Compilation.OptimizerType.SGDMomentum
-                && request.Optimizer.GetOptions() is { UseAdaptiveMomentum: true };
+            // A declared break continues the committed optimizer, so its settings must be the plan's. Only an optimizer
+            // that adapts its own momentum or rho may differ; a beta changed from outside is refused.
+            bool adaptsItself = config.Type switch
+            {
+                AiDotNet.Tensors.Engines.Compilation.OptimizerType.SGDMomentum => request.Optimizer.GetOptions().UseAdaptiveMomentum,
+                AiDotNet.Tensors.Engines.Compilation.OptimizerType.AdaDelta => request.Optimizer.GetOptions()
+                    is AiDotNet.Models.Options.AdaDeltaOptimizerOptions<T, Tensor<T>, Tensor<T>> { UseAdaptiveRho: true },
+                _ => false,
+            };
             if (_configuredPlan is not AiDotNet.Tensors.Engines.Compilation.CompiledTrainingPlan<T>
-                || !TryPreflightOptimizer(contract, clip, updateClip: false, adoptCoefficients: adaptsMomentum))
+                || !TryPreflightOptimizer(contract, clip, updateClip: false, adoptCoefficients: adaptsItself))
             {
                 _lastFallbackException ??= new InvalidOperationException("A declared graph break requires a configured optimizer.");
                 return false;
@@ -979,7 +984,7 @@ public static partial class CompiledTapeTrainingStep<T>
                 if (gradients.TryGetValue(parameter, out var gradient) && gradient is not null)
                     trained[parameter] = gradient;
             request.OnGradients?.Invoke(trained);
-            if (!TryPreflightOptimizer(contract, clip, updateClip: true, adoptCoefficients: adaptsMomentum)
+            if (!TryPreflightOptimizer(contract, clip, updateClip: true, adoptCoefficients: adaptsItself)
                 || !TryApplyGradientsThroughConfiguredPlan(trained)) return false;
             CurrentState.closureState?.RecordOutsidePlanStep(request.GraphBreakReason);
             if (CurrentState.closureState is { } closure)
