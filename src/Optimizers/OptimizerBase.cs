@@ -1619,7 +1619,8 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IRecordsUsedSeed, IOpt
             }
         }
 
-        var finalPredictionType = InferPredictionTypeOnce(input.YTrain);
+        // ReleaseRunScratch already retired the run's targets. Do not cache them again.
+        var finalPredictionType = PredictionTypeInference.InferFromTargets<T, TOutput>(input.YTrain);
         var training = CompleteStatistics(bestStepData.EvaluationData.TrainingSet, finalPredictionType);
         var validation = CompleteStatistics(bestStepData.EvaluationData.ValidationSet, finalPredictionType);
         var test = CompleteStatistics(bestStepData.EvaluationData.TestSet, finalPredictionType);

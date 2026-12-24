@@ -31,13 +31,15 @@ internal static class SavedTrainingExamples
 
     /// <summary>
     /// Fails when the file has training values and there is no reason for it, when there is a reason but no values, and
-    /// when the input does not allow a decision.
+    /// when the input does not allow a decision, unless the clone test explicitly allows a short input.
     /// </summary>
     internal static void Check<T>(
-        string network, byte[] file, Tensor<T> input, Tensor<T> target, IReadOnlyList<Tensor<T>> preprocessed, string? reason)
+        string network, byte[] file, Tensor<T> input, Tensor<T> target, IReadOnlyList<Tensor<T>> preprocessed, string? reason,
+        bool allowShortInput = false)
     {
         var ofInput = Search(file, input);
-        Assert.True(ofInput != Finding.CannotJudge,
+        bool shortCloneProbe = allowShortInput && input.Length < ShortestRun;
+        Assert.True(shortCloneProbe || ofInput != Finding.CannotJudge,
             $"{network}: can't judge whether the saved network contains its training input, use a varied input.");
 
         var ofTarget = Search(file, target);
@@ -49,6 +51,14 @@ internal static class SavedTrainingExamples
 
         bool scaled = preprocessed.Any(values => Search(file, values) == Finding.Found);
         bool found = ofInput == Finding.Found || ofTarget == Finding.Found || scaled;
+        // A short clone input cannot identify a saved example on its own. Still check long
+        // targets and preprocessed values before letting the clone comparison continue.
+        if (shortCloneProbe && !found)
+        {
+            Console.WriteLine($"{network}: training input too short to identify. Continuing with the clone comparison.");
+            return;
+        }
+
         if (reason is null)
         {
             string what = ofInput == Finding.Found ? "input" : scaled ? "preprocessed input" : "target";
