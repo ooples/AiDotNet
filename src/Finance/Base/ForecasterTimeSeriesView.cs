@@ -422,8 +422,10 @@ internal sealed partial class ForecasterTimeSeriesView<T> : TimeSeriesModelBase<
 
     private void RequireTrained()
     {
-        // Without training the trend is zero and the scale one, so the network gets the raw history.
-        if (_series.Length == 0 && !Network.ForecastsWithoutTraining)
+        // TrainCore stores the history before its first batch. Only a completed fit (including
+        // cancellation accepted by the base) makes those weights usable. A pristine pretrained
+        // network may still consume a raw history without ever fitting.
+        if (!IsTrained && (_series.Length != 0 || !Network.ForecastsWithoutTraining))
             throw new InvalidOperationException("The model must be trained before forecasting.");
     }
 

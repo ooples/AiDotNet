@@ -134,7 +134,8 @@ public partial class DeepAR<T> : ForecastingModelBase<T>, ITrainingObjectiveProv
     }
 
     /// <summary>
-    /// Creates a DeepAR that runs a pre-trained ONNX model.
+    /// Creates a DeepAR that runs a pre-trained ONNX model. Set CovariateSize to zero.
+    /// Use the native model for covariates known over the forecast horizon.
     /// </summary>
     public DeepAR(
         NeuralNetworkArchitecture<T> architecture,
@@ -142,7 +143,7 @@ public partial class DeepAR<T> : ForecastingModelBase<T>, ITrainingObjectiveProv
         DeepAROptions<T>? options = null,
         IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null,
         ILossFunction<T>? lossFunction = null)
-        : base(architecture, onnxModelPath,
+        : base(architecture, ValidateOnnxPath(onnxModelPath, options),
                OptionsOrDefault(options).LookbackWindow,
                OptionsOrDefault(options).ForecastHorizon,
                ArchitectureAgreement.SequenceFeatureCount(architecture))
@@ -183,6 +184,19 @@ public partial class DeepAR<T> : ForecastingModelBase<T>, ITrainingObjectiveProv
             ?? CreateRecipeOptimizer(_options.LearningRate);
         SetBaseTrainOptimizer(_optimizer);
         InitializeLayers();
+    }
+
+    // Reject unsupported input columns before opening an ONNX session.
+    private static string ValidateOnnxPath(string path, DeepAROptions<T>? options)
+    {
+        ValidateOnnxCovariates(options);
+        return path;
+    }
+
+    private static void ValidateOnnxCovariates(DeepAROptions<T>? options)
+    {
+        if (options is { CovariateSize: > 0 })
+            throw new NotSupportedException("DeepAR ONNX models require CovariateSize = 0. Use native DeepAR with known covariates.");
     }
 
     private static DeepARLikelihood Validate(DeepAROptions<T> options)
@@ -556,6 +570,7 @@ public partial class DeepAR<T> : ForecastingModelBase<T>, ITrainingObjectiveProv
     /// <inheritdoc/>
     protected override Tensor<T> ForecastOnnx(Tensor<T> input)
     {
+        ValidateOnnxCovariates(_options);
         if (OnnxSession is null)
             throw new InvalidOperationException("ONNX session is not initialized.");
         var inputName = OnnxSession.InputMetadata.Keys.First();
