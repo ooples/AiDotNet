@@ -35,7 +35,7 @@ function Get-CiExecutionImpact {
     }
     $controlJobs = @('validation-source', 'codeql', 'cancel-after-build-failure', 'cancel-after-compat-build-failure',
         'select-shards', 'test-regression-analysis', 'sonarcloud', 'size-check', 'ci-test-analysis',
-        'validation-gate', 'certify-expensive-validation', 'promote-ci-test-analysis', 'ci-gate', 'certify-validation')
+        'validation-gate', 'certify-expensive-validation', 'promote-ci-test-analysis', 'known-problem-lists', 'ci-gate', 'certify-validation')
     $runtimeJobs = @{
         'test-net10-sharded' = [CiWorkloadKind]::Tests
         'parameter-enumeration-sweep' = [CiWorkloadKind]::ParameterSweep

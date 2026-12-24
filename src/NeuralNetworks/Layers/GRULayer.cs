@@ -730,7 +730,10 @@ public partial class GRULayer<T> : LayerBase<T>, IShapeContract
                     "GRULayer.EnsureInitialized called before _inputSize was resolved. " +
                     "OnFirstForward must run first.");
 
-            T scale = NumOps.Sqrt(NumOps.FromDouble(NumericalStabilityHelper.SafeDiv(1.0, _hiddenSize)));
+            // As torch.nn.GRU: every weight and bias uniform within 1 / sqrt(hidden size). InitializeTensor draws within
+            // half its scale.
+            double bound = 1.0 / Math.Sqrt(_hiddenSize);
+            T scale = NumOps.FromDouble(2.0 * bound);
 
             // Seed weight init from the layer's wired RandomSeed (populated from the
             // architecture seed) so construction is DETERMINISTIC across runs. The prior
@@ -750,9 +753,11 @@ public partial class GRULayer<T> : LayerBase<T>, IShapeContract
             _Ur = InitializeTensor(_hiddenSize, _hiddenSize, scale, rng);
             _Uh = InitializeTensor(_hiddenSize, _hiddenSize, scale, rng);
 
-            _bz = AllocateLazyWeight([_hiddenSize]);
-            _br = AllocateLazyWeight([_hiddenSize]);
-            _bh = AllocateLazyWeight([_hiddenSize]);
+            // torch adds an input bias and a hidden bias in each gate, so the gate's one bias here starts as the sum of
+            // two draws. The candidate's bias is torch's input bias alone.
+            _bz = InitialBias(draws: 2, bound, rng);
+            _br = InitialBias(draws: 2, bound, rng);
+            _bh = InitialBias(draws: 1, bound, rng);
 
             RegisterTrainableParameter(_Wz, PersistentTensorRole.Weights);
             RegisterTrainableParameter(_Wr, PersistentTensorRole.Weights);
@@ -768,6 +773,14 @@ public partial class GRULayer<T> : LayerBase<T>, IShapeContract
         }
     }
 
+
+    private Tensor<T> InitialBias(int draws, double bound, Random rng)
+    {
+        var values = new double[_hiddenSize];
+        for (int draw = 0; draw < draws; draw++)
+            for (int i = 0; i < values.Length; i++) values[i] += bound * ((2.0 * rng.NextDouble()) - 1.0);
+        return new Tensor<double>(values, [_hiddenSize]).Cast<T>();
+    }
 
     /// <summary>
     /// Initializes a tensor with scaled random values.

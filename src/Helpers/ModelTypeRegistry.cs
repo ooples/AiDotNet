@@ -214,6 +214,19 @@ internal static class ModelTypeRegistry
         return null;
     }
 
+    // An explicit factory (including a registered alias) takes precedence over saved constructor metadata.
+    private static Func<Type, IModelSerializer>? FindFactory(Type modelType)
+    {
+        if (Factories.TryGetValue(modelType.Name, out var factory)) return factory;
+        var definition = modelType.IsGenericType ? modelType.GetGenericTypeDefinition() : modelType;
+        foreach (var entry in TypesByName)
+        {
+            if ((entry.Value == modelType || entry.Value == definition)
+                && Factories.TryGetValue(entry.Key, out factory)) return factory;
+        }
+        return null;
+    }
+
     // The value an omitted optional argument takes: its declared default, or default(T) when the default is
     // not representable in metadata (DBNull/Missing), which C# only allows for null / default(struct).
     private static object? OptionalArgument(ParameterInfo parameter)
@@ -241,7 +254,7 @@ internal static class ModelTypeRegistry
             ? openGenericType.MakeGenericType(typeof(T))
             : openGenericType;
         if (!typeof(AiDotNet.NeuralNetworks.NeuralNetworkBase<T>).IsAssignableFrom(type)
-            || Factories.ContainsKey(openGenericType.Name)
+            || FindFactory(openGenericType) is not null
             || AiDotNet.Models.ModelStateEnvelope.FindEntry(payload, AiDotNet.Models.ModelStateEnvelope.ConstructionEntry) is not { } record)
         {
             return CreateInstance<T>(openGenericType);
@@ -298,24 +311,7 @@ internal static class ModelTypeRegistry
                 "Ensure the type is a valid AiDotNet model.");
         }
 
-        // Strategy 1: Try registered factory
-        // Look up by the type's short name first, then check any registered alias
-        // that maps to the same type (e.g., plugin-registered names).
-        string typeName = openGenericType.Name;
-        Func<Type, IModelSerializer>? factory = null;
-        if (!Factories.TryGetValue(typeName, out factory))
-        {
-            // Search for any registered name that maps to this type
-            foreach (var kvp in TypesByName)
-            {
-                if (kvp.Value == openGenericType && Factories.TryGetValue(kvp.Key, out factory))
-                {
-                    break;
-                }
-            }
-        }
-
-        if (factory is not null)
+        if (FindFactory(openGenericType) is { } factory)
         {
             var factoryResult = factory(closedType);
             if (factoryResult is not null)

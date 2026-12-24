@@ -62,55 +62,10 @@ public partial class LSTMNeuralNetwork<T> : SequenceModelLayoutBase<T>
 {
     private readonly LSTMOptions _options;
 
-    /// <summary>
-    /// The activation function to apply to cell state outputs. Default is tanh.
-    /// </summary>
-    private IActivationFunction<T>? ScalarActivation { get; }
+    private readonly IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? _optimizer;
 
-    /// <summary>
-    /// The vector activation function to apply to cell state outputs.
-    /// </summary>
-    private IVectorActivationFunction<T>? VectorActivation { get; }
-
-    /// <summary>
-    /// The activation function to apply to the forget gate. Default is sigmoid.
-    /// </summary>
-    private IActivationFunction<T>? ForgetGateActivation { get; }
-
-    /// <summary>
-    /// The activation function to apply to the input gate. Default is sigmoid.
-    /// </summary>
-    private IActivationFunction<T>? InputGateActivation { get; }
-
-    /// <summary>
-    /// The activation function to apply to the cell gate. Default is tanh.
-    /// </summary>
-    private IActivationFunction<T>? CellGateActivation { get; }
-
-    /// <summary>
-    /// The activation function to apply to the output gate. Default is sigmoid.
-    /// </summary>
-    private IActivationFunction<T>? OutputGateActivation { get; }
-
-    /// <summary>
-    /// The activation function to apply to the forget gate. Default is sigmoid.
-    /// </summary>
-    private IVectorActivationFunction<T>? ForgetGateVectorActivation { get; }
-
-    /// <summary>
-    /// The activation function to apply to the input gate. Default is sigmoid.
-    /// </summary>
-    private IVectorActivationFunction<T>? InputGateVectorActivation { get; }
-
-    /// <summary>
-    /// The activation function to apply to the cell gate. Default is tanh.
-    /// </summary>
-    private IVectorActivationFunction<T>? CellGateVectorActivation { get; }
-
-    /// <summary>
-    /// The activation function to apply to the output gate. Default is sigmoid.
-    /// </summary>
-    private IVectorActivationFunction<T>? OutputGateVectorActivation { get; }
+    // Builds one LSTM layer of a given width with the activations the constructor was given.
+    private readonly Func<int, LSTMLayer<T>> _createLstm;
 
     /// <summary>
     /// Creates a new LSTM Neural Network with customizable loss and activation functions,
@@ -179,20 +134,21 @@ public partial class LSTMNeuralNetwork<T> : SequenceModelLayoutBase<T>
         IActivationFunction<T>? inputGateActivation = null,
         IActivationFunction<T>? cellGateActivation = null,
         IActivationFunction<T>? outputGateActivation = null,
-        LSTMOptions? options = null) :
-        base(architecture, lossFunction ?? NeuralNetworkHelper<T>.GetDefaultLossFunction(architecture.TaskType))
+        LSTMOptions? options = null,
+        IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null) :
+        base(architecture, lossFunction ?? NeuralNetworkHelper<T>.GetDefaultLossFunction(architecture.TaskType),
+            (options ??= new LSTMOptions()).MaxGradNorm)
     {
         _options = options ?? new LSTMOptions();
+        _options.Validate();
         Options = _options;
+        _optimizer = optimizer;
 
-        // Set activation functions (or defaults)
-        ScalarActivation = outputActivation ?? new TanhActivation<T>();
-
-        // Set gate activation functions (or defaults)
-        ForgetGateActivation = forgetGateActivation ?? new SigmoidActivation<T>();
-        InputGateActivation = inputGateActivation ?? new SigmoidActivation<T>();
-        CellGateActivation = cellGateActivation ?? new TanhActivation<T>();
-        OutputGateActivation = outputGateActivation ?? new SigmoidActivation<T>();
+        var cell = SameActivation<IActivationFunction<T>>(new TanhActivation<T>(), "cell and output",
+            cellGateActivation, outputActivation);
+        var gate = SameActivation<IActivationFunction<T>>(new SigmoidActivation<T>(), "forget, input and output gate",
+            forgetGateActivation, inputGateActivation, outputGateActivation);
+        _createLstm = hiddenSize => new LSTMLayer<T>(hiddenSize, cell, gate);
 
         InitializeLayers();
     }
@@ -252,22 +208,44 @@ public partial class LSTMNeuralNetwork<T> : SequenceModelLayoutBase<T>
         IVectorActivationFunction<T>? inputGateVectorActivation = null,
         IVectorActivationFunction<T>? cellGateVectorActivation = null,
         IVectorActivationFunction<T>? outputGateVectorActivation = null,
-        LSTMOptions? options = null) :
-        base(architecture, lossFunction ?? NeuralNetworkHelper<T>.GetDefaultLossFunction(architecture.TaskType))
+        LSTMOptions? options = null,
+        IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null) :
+        base(architecture, lossFunction ?? NeuralNetworkHelper<T>.GetDefaultLossFunction(architecture.TaskType),
+            (options ??= new LSTMOptions()).MaxGradNorm)
     {
         _options = options ?? new LSTMOptions();
+        _options.Validate();
         Options = _options;
+        _optimizer = optimizer;
 
-        // Set activation functions (or defaults)
-        VectorActivation = outputVectorActivation ?? new TanhActivation<T>();
-
-        // Set gate activation functions (or defaults)
-        ForgetGateVectorActivation = forgetGateVectorActivation ?? new SigmoidActivation<T>();
-        InputGateVectorActivation = inputGateVectorActivation ?? new SigmoidActivation<T>();
-        CellGateVectorActivation = cellGateVectorActivation ?? new TanhActivation<T>();
-        OutputGateVectorActivation = outputGateVectorActivation ?? new SigmoidActivation<T>();
+        var cell = SameActivation<IVectorActivationFunction<T>>(new TanhActivation<T>(), "cell and output",
+            cellGateVectorActivation, outputVectorActivation);
+        var gate = SameActivation<IVectorActivationFunction<T>>(new SigmoidActivation<T>(), "forget, input and output gate",
+            forgetGateVectorActivation, inputGateVectorActivation, outputGateVectorActivation);
+        bool standard = cellGateVectorActivation is null && outputVectorActivation is null && forgetGateVectorActivation is null
+            && inputGateVectorActivation is null && outputGateVectorActivation is null;
+        _createLstm = hiddenSize => standard
+            ? new LSTMLayer<T>(hiddenSize, new TanhActivation<T>(), new SigmoidActivation<T>() as IActivationFunction<T>)
+            : new LSTMLayer<T>(hiddenSize, cell, gate);
 
         InitializeLayers();
+    }
+
+    private protected override double? DefaultLearningRate => _options.LearningRate;
+
+    // An LSTM layer has one activation for its cell values and one for its three gates.
+    private static TActivation SameActivation<TActivation>(TActivation standard, string places, params TActivation?[] given)
+        where TActivation : class
+    {
+        var used = given.Select(activation => activation ?? standard).ToArray();
+        if (used.Any(activation => activation.GetType() != used[0].GetType()))
+        {
+            throw new NotSupportedException(
+                $"The {places} activations of an LSTM layer must be the same function, but got " +
+                $"{string.Join(", ", used.Select(activation => activation.GetType().Name))}. Pass the same activation for each of them.");
+        }
+
+        return used[0];
     }
 
     /// <summary>
@@ -307,7 +285,7 @@ public partial class LSTMNeuralNetwork<T> : SequenceModelLayoutBase<T>
         else
         {
             // Use default layer configuration if no layers are provided
-            Layers.AddRange(LayerHelper<T>.CreateDefaultLSTMNetworkLayers(Architecture));
+            Layers.AddRange(LayerHelper<T>.CreateDefaultLSTMNetworkLayers(Architecture, _options, _createLstm));
         }
     }
 
@@ -371,169 +349,6 @@ public partial class LSTMNeuralNetwork<T> : SequenceModelLayoutBase<T>
     }
 
     /// <summary>
-    /// Processes a batched sequence through the LSTM network.
-    /// </summary>
-    /// <param name="input">The input tensor with shape [batch_size, sequence_length, features].</param>
-    /// <returns>The output tensor after processing.</returns>
-    private Tensor<T> ProcessBatchedSequence(Tensor<T> input)
-    {
-        int batchSize = input.Shape[0];
-        int sequenceLength = input.Shape[1];
-
-        // Initialize hidden states and cell states for all LSTM layers
-        var states = InitializeStates(batchSize);
-
-        // Create storage for outputs at each time step
-        var outputs = new List<Tensor<T>>(sequenceLength);
-
-        // Process each time step
-        for (int t = 0; t < sequenceLength; t++)
-        {
-            // Extract the current time step for all batches
-            var timeStep = ExtractTimeStep(input, t);
-
-            // Process this time step through all layers
-            var result = ProcessTimeStep(timeStep, states);
-
-            // Store output
-            outputs.Add(result);
-        }
-
-        // Stack outputs along time dimension if they should be returned as a sequence
-        // or return just the final output if only the final result is needed
-        if (Architecture.ShouldReturnFullSequence)
-        {
-            return StackAlongTimeDimension(outputs);
-        }
-        else
-        {
-            return outputs[outputs.Count - 1];
-        }
-    }
-
-    /// <summary>
-    /// Processes a single sequence through the LSTM network.
-    /// </summary>
-    /// <param name="input">The input tensor with shape [sequence_length, features].</param>
-    /// <returns>The output tensor after processing.</returns>
-    private Tensor<T> ProcessSequence(Tensor<T> input)
-    {
-        // Add batch dimension of size 1
-        var batchedInput = AddBatchDimension(input);
-
-        // Process as a batched sequence
-        var result = ProcessBatchedSequence(batchedInput);
-
-        // Remove batch dimension if it was added
-        if (result.Shape.Length > 2)
-        {
-            return RemoveBatchDimension(result);
-        }
-        else
-        {
-            return result;
-        }
-    }
-
-    /// <summary>
-    /// Processes a batch of single time step inputs.
-    /// </summary>
-    /// <param name="input">The input tensor with shape [batch_size, features].</param>
-    /// <returns>The output tensor after processing.</returns>
-    private Tensor<T> ProcessSingleTimeStepBatch(Tensor<T> input)
-    {
-        // Add time dimension of size 1
-        var sequenceInput = AddTimeDimension(input);
-
-        // Process as a batched sequence
-        var result = ProcessBatchedSequence(sequenceInput);
-
-        // Remove time dimension if necessary
-        if (result.Shape.Length > 2)
-        {
-            return RemoveTimeDimension(result);
-        }
-        else
-        {
-            return result;
-        }
-    }
-
-    /// <summary>
-    /// Processes a single input sample through the LSTM network.
-    /// </summary>
-    /// <param name="input">The input tensor with shape [features].</param>
-    /// <returns>The output tensor after processing.</returns>
-    private Tensor<T> ProcessSingleSample(Tensor<T> input)
-    {
-        // Add batch and time dimensions (both of size 1)
-        var batchedSequenceInput = AddBatchAndTimeDimensions(input);
-
-        // Process as a batched sequence
-        var result = ProcessBatchedSequence(batchedSequenceInput);
-
-        // Remove batch and time dimensions
-        return RemoveBatchAndTimeDimensions(result);
-    }
-
-    /// <summary>
-    /// Initializes LSTM states (hidden state and cell state) for all layers.
-    /// </summary>
-    /// <param name="batchSize">The batch size to initialize states for.</param>
-    /// <returns>Dictionary mapping layer indices to their states.</returns>
-    private Dictionary<int, (Tensor<T> h, Tensor<T> c)> InitializeStates(int batchSize)
-    {
-        var states = new Dictionary<int, (Tensor<T> h, Tensor<T> c)>();
-
-        // Count LSTM layers
-        int lstmLayers = CountLSTMLayers();
-
-        // Get hidden size from architecture
-        int hiddenSize = GetLSTMHiddenSize();
-
-        // Initialize states for each LSTM layer
-        int lstmIndex = 0;
-        for (int i = 0; i < Layers.Count; i++)
-        {
-            if (IsLSTMLayer(Layers[i]))
-            {
-                // Create zero tensors for hidden state and cell state
-                // Shape: [batch_size, hidden_size]
-                var hiddenState = new Tensor<T>(new int[] { batchSize, hiddenSize });
-                var cellState = new Tensor<T>(new int[] { batchSize, hiddenSize });
-
-                // Initialize with zeros
-                hiddenState.Fill(NumOps.Zero);
-                cellState.Fill(NumOps.Zero);
-
-                states[i] = (hiddenState, cellState);
-                lstmIndex++;
-            }
-        }
-
-        return states;
-    }
-
-    /// <summary>
-    /// Counts the number of LSTM layers in the network.
-    /// </summary>
-    /// <returns>The count of LSTM layers.</returns>
-    private int CountLSTMLayers()
-    {
-        int count = 0;
-
-        foreach (var layer in Layers)
-        {
-            if (IsLSTMLayer(layer))
-            {
-                count++;
-            }
-        }
-
-        return count;
-    }
-
-    /// <summary>
     /// Determines if a layer is an LSTM layer or any other type of recurrent layer.
     /// </summary>
     /// <param name="layer">The layer to check.</param>
@@ -551,614 +366,6 @@ public partial class LSTMNeuralNetwork<T> : SequenceModelLayoutBase<T>
         return layerType.Contains("LSTM") ||
                layerType.Contains("Recurrent") ||
                layerType.Contains("GRU");
-    }
-
-    /// <summary>
-    /// Gets the hidden size for LSTM layers from the architecture or layer configuration.
-    /// </summary>
-    /// <returns>The hidden size value.</returns>
-    /// <exception cref="InvalidOperationException">
-    /// Thrown when no recurrent layers are found in the network or when hidden size cannot be determined.
-    /// </exception>
-    private int GetLSTMHiddenSize()
-    {
-        var metadata = GetModelMetadata();
-        // First, try to get the hidden size from the architecture
-        if (metadata.AdditionalInfo != null &&
-            metadata.AdditionalInfo.TryGetValue("LSTMHiddenSize", out var hiddenSizeObj) &&
-            hiddenSizeObj is int hiddenSize)
-        {
-            return hiddenSize;
-        }
-
-        // Next, check if there's an explicit architecture parameter
-        var hiddenLayerSizes = Architecture.GetHiddenLayerSizes();
-        if (hiddenLayerSizes != null && hiddenLayerSizes.Length > 0)
-        {
-            // Use the size of the first hidden layer as a default
-            return hiddenLayerSizes[0];
-        }
-
-        // Next, look for LSTM layer and get its output shape
-        foreach (var layer in Layers)
-        {
-            if (IsLSTMLayer(layer))
-            {
-                var outputShape = layer.GetOutputShape();
-
-                // For LSTM layers, output shape is typically [batch_size, hidden_size] or
-                // [batch_size, sequence_length, hidden_size]
-                if (outputShape.Length >= 2)
-                {
-                    // The hidden size is usually the last dimension
-                    return outputShape[outputShape.Length - 1];
-                }
-            }
-        }
-
-        // If no LSTM layers are found or their shape can't be determined, throw an exception
-        throw new InvalidOperationException(
-            "Could not determine LSTM hidden size. Please specify LSTMHiddenSize in the architecture's AdditionalInfo.");
-    }
-
-    /// <summary>
-    /// Processes input through an LSTM cell, applying proper gating mechanisms.
-    /// </summary>
-    /// <param name="input">The input tensor.</param>
-    /// <param name="hiddenState">The previous hidden state.</param>
-    /// <param name="cellState">The previous cell state.</param>
-    /// <param name="layerIndex">The index of the LSTM layer.</param>
-    /// <returns>Tuple containing output, new hidden state, and new cell state.</returns>
-    private (Tensor<T> output, Tensor<T> h, Tensor<T> c) ProcessLSTMCell(
-        Tensor<T> input, Tensor<T> hiddenState, Tensor<T> cellState, int layerIndex)
-    {
-        // Get layer parameters
-        int hiddenSize = hiddenState.Shape[1];
-        int batchSize = hiddenState.Shape[0];
-        int inputSize = input.Shape[1];
-
-        // Rent concatenated input tensor to avoid GC pressure in hot loop
-        var combinedInput = TensorAllocator.Rent<T>([batchSize, inputSize + hiddenSize]);
-
-        // Concatenate input and hidden state along feature dimension using Span
-        var combinedSpan = combinedInput.Data.Span;
-        var inputSpan = input.Data.Span;
-        var hiddenSpan = hiddenState.Data.Span;
-        for (int b = 0; b < batchSize; b++)
-        {
-            int combinedOffset = b * (inputSize + hiddenSize);
-            inputSpan.Slice(b * inputSize, inputSize).CopyTo(combinedSpan.Slice(combinedOffset, inputSize));
-            hiddenSpan.Slice(b * hiddenSize, hiddenSize).CopyTo(combinedSpan.Slice(combinedOffset + inputSize, hiddenSize));
-        }
-
-        // Forward through the layer to get all gate values
-        var gateOutputs = Layers[layerIndex].Forward(combinedInput);
-
-        // Verify gate outputs have expected shape
-        if (gateOutputs.Shape[1] < 4 * hiddenSize)
-        {
-            throw new InvalidOperationException(
-                $"Expected gate outputs of size {4 * hiddenSize}, but got {gateOutputs.Shape[1]}");
-        }
-
-        // Rent gate tensors to avoid GC pressure in hot loop
-        var forgetGate = TensorAllocator.Rent<T>([batchSize, hiddenSize]);
-        var inputGate = TensorAllocator.Rent<T>([batchSize, hiddenSize]);
-        var cellGate = TensorAllocator.Rent<T>([batchSize, hiddenSize]);
-        var outputGate = TensorAllocator.Rent<T>([batchSize, hiddenSize]);
-
-        // Extract gate values using Span for zero-copy slicing
-        var gateSpan = gateOutputs.Data.Span;
-        var fgSpan = forgetGate.Data.Span;
-        var igSpan = inputGate.Data.Span;
-        var cgSpan = cellGate.Data.Span;
-        var ogSpan = outputGate.Data.Span;
-        int gateStride = 4 * hiddenSize;
-        for (int b = 0; b < batchSize; b++)
-        {
-            int gateOffset = b * gateStride;
-            int hOffset = b * hiddenSize;
-            gateSpan.Slice(gateOffset, hiddenSize).CopyTo(fgSpan.Slice(hOffset, hiddenSize));
-            gateSpan.Slice(gateOffset + hiddenSize, hiddenSize).CopyTo(igSpan.Slice(hOffset, hiddenSize));
-            gateSpan.Slice(gateOffset + 2 * hiddenSize, hiddenSize).CopyTo(cgSpan.Slice(hOffset, hiddenSize));
-            gateSpan.Slice(gateOffset + 3 * hiddenSize, hiddenSize).CopyTo(ogSpan.Slice(hOffset, hiddenSize));
-        }
-
-        // Apply appropriate activations to each gate
-        forgetGate = NeuralNetworkHelper<T>.ApplyActivation(forgetGate, ForgetGateActivation, ForgetGateVectorActivation);
-        inputGate = NeuralNetworkHelper<T>.ApplyActivation(inputGate, InputGateActivation, InputGateVectorActivation);
-        cellGate = NeuralNetworkHelper<T>.ApplyActivation(cellGate, CellGateActivation, CellGateVectorActivation);
-        outputGate = NeuralNetworkHelper<T>.ApplyActivation(outputGate, OutputGateActivation, OutputGateVectorActivation);
-
-        // Rent new state tensors
-        var newCellState = TensorAllocator.Rent<T>(cellState._shape);
-        var newHiddenState = TensorAllocator.Rent<T>(hiddenState._shape);
-
-        // Efficiently handle vector or scalar activation
-        if (VectorActivation != null)
-        {
-            // VECTORIZED: c_t = f_t * c_{t-1} + i_t * g_t using Engine
-            var forgetComponent = Engine.TensorMultiply(forgetGate, cellState);
-            var inputComponent = Engine.TensorMultiply(inputGate, cellGate);
-            newCellState = Engine.TensorAdd(forgetComponent, inputComponent);
-
-            // Apply vector activation to cell state, then h_t = o_t * tanh(c_t)
-            var activatedCellState = VectorActivation.Activate(newCellState);
-            newHiddenState = Engine.TensorMultiply(outputGate, activatedCellState);
-        }
-        else
-        {
-            // VECTORIZED: c_t = f_t * c_{t-1} + i_t * g_t
-            var forgetComponent = Engine.TensorMultiply(forgetGate, cellState);
-            var inputComponent = Engine.TensorMultiply(inputGate, cellGate);
-            newCellState = Engine.TensorAdd(forgetComponent, inputComponent);
-
-            // Apply scalar activation element-wise, then h_t = o_t * activated(c_t)
-            IActivationFunction<T> activation = ScalarActivation ?? new TanhActivation<T>();
-            var activatedCellState = newCellState.Transform((x, _) => activation.Activate(x));
-            newHiddenState = Engine.TensorMultiply(outputGate, activatedCellState);
-        }
-
-        return (newHiddenState, newHiddenState, newCellState);
-    }
-
-    /// <summary>
-    /// Extracts a specific time step from a batched sequence.
-    /// </summary>
-    /// <param name="input">The input tensor with shape [batch_size, sequence_length, features].</param>
-    /// <param name="timeStep">The time step to extract.</param>
-    /// <returns>A tensor containing the specified time step for all batches.</returns>
-    private Tensor<T> ExtractTimeStep(Tensor<T> input, int timeStep)
-    {
-        int batchSize = input.Shape[0];
-        int features = input.Shape[2];
-
-        // Copy data for this time step: [batch_size, features]
-        if (batchSize == 0 || features == 0)
-            return TensorAllocator.Rent<T>(new int[] { batchSize, features });
-
-        using (new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>())
-        {
-            return Engine.Reshape(
-                Engine.TensorSlice(input, [0, timeStep, 0], [batchSize, 1, features]), [batchSize, features]).Clone();
-        }
-    }
-
-    /// <summary>
-    /// Processes a single time step through all layers of the network.
-    /// </summary>
-    /// <param name="input">The input tensor for this time step.</param>
-    /// <param name="states">The current LSTM states for all layers.</param>
-    /// <returns>The output tensor after processing this time step.</returns>
-    private Tensor<T> ProcessTimeStep(Tensor<T> input, Dictionary<int, (Tensor<T> h, Tensor<T> c)> states)
-    {
-        Tensor<T> current = input;
-
-        // Process through each layer
-        for (int i = 0; i < Layers.Count; i++)
-        {
-            if (IsLSTMLayer(Layers[i]))
-            {
-                // For LSTM layers, we need to handle the state
-                if (states.TryGetValue(i, out var state))
-                {
-                    // Process through LSTM cell
-                    var result = ProcessLSTMCell(current, state.h, state.c, i);
-
-                    // Update state for next time step
-                    states[i] = (result.h, result.c);
-
-                    // Pass hidden state to next layer
-                    current = result.output;
-                }
-                else
-                {
-                    // Fallback if state is not available
-                    current = Layers[i].Forward(current);
-                }
-            }
-            else
-            {
-                // For non-LSTM layers, just forward pass
-                current = Layers[i].Forward(current);
-            }
-        }
-
-        return current;
-    }
-
-    /// <summary>
-    /// Stacks a list of tensors along the time dimension.
-    /// </summary>
-    /// <param name="tensors">The list of tensors to stack.</param>
-    /// <returns>A stacked tensor with an additional time dimension.</returns>
-    private Tensor<T> StackAlongTimeDimension(List<Tensor<T>> tensors)
-    {
-        if (tensors.Count == 0)
-        {
-            return new Tensor<T>([0]);
-        }
-
-        // Get shape information from the first tensor
-        int[] shape = tensors[0]._shape;
-
-        // Create result shape with time dimension inserted at position 1
-        int[] resultShape = new int[shape.Length + 1];
-        resultShape[0] = shape[0]; // Batch size
-        resultShape[1] = tensors.Count; // Sequence length
-
-        for (int i = 1; i < shape.Length; i++)
-        {
-            resultShape[i + 1] = shape[i];
-        }
-
-        if (shape.Length != 2)
-        {
-            throw new NotSupportedException("Only 2D tensor stacking is currently supported");
-        }
-
-        // Stack the [batch, features] steps along a new time axis 1 (a plain copy, off the tape).
-        if (resultShape[0] == 0 || resultShape[2] == 0)
-            return TensorAllocator.Rent<T>(resultShape);
-
-        using (new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>())
-        {
-            return Tensor<T>.Stack(tensors.ToArray(), 1);
-        }
-    }
-
-    /// <summary>
-    /// Adds a batch dimension to a tensor.
-    /// </summary>
-    /// <param name="input">The input tensor.</param>
-    /// <returns>A tensor with an additional batch dimension.</returns>
-    private Tensor<T> AddBatchDimension(Tensor<T> input)
-    {
-        int[] inputShape = input._shape;
-        int[] resultShape = new int[inputShape.Length + 1];
-
-        // Add batch dimension of size 1
-        resultShape[0] = 1;
-
-        // Copy remaining dimensions
-        for (int i = 0; i < inputShape.Length; i++)
-        {
-            resultShape[i + 1] = inputShape[i];
-        }
-
-        // Copy data (ranks 1 and 2; other ranks get an uncopied result, as before)
-        return inputShape.Length == 1 || inputShape.Length == 2
-            ? DetachedReshapeCopy(input, resultShape)
-            : TensorAllocator.Rent<T>(resultShape);
-    }
-
-    /// <summary>
-    /// Removes a batch dimension from a tensor.
-    /// </summary>
-    /// <param name="input">The input tensor.</param>
-    /// <returns>A tensor with the batch dimension removed.</returns>
-    private Tensor<T> RemoveBatchDimension(Tensor<T> input)
-    {
-        int[] inputShape = input._shape;
-
-        // Ensure first dimension is batch and has size 1
-        if (inputShape[0] != 1)
-        {
-            throw new ArgumentException("Cannot remove batch dimension with size != 1");
-        }
-
-        int[] resultShape = new int[inputShape.Length - 1];
-
-        // Copy dimensions except batch
-        for (int i = 1; i < inputShape.Length; i++)
-        {
-            resultShape[i - 1] = inputShape[i];
-        }
-
-        // Copy data (ranks 2 and 3; other ranks get an uncopied result, as before)
-        return inputShape.Length == 2 || inputShape.Length == 3
-            ? DetachedReshapeCopy(input, resultShape)
-            : TensorAllocator.Rent<T>(resultShape);
-    }
-
-    /// <summary>
-    /// Adds a time dimension to a tensor.
-    /// </summary>
-    /// <param name="input">The input tensor.</param>
-    /// <returns>A tensor with an additional time dimension.</returns>
-    private Tensor<T> AddTimeDimension(Tensor<T> input)
-    {
-        int[] inputShape = input._shape;
-        int[] resultShape = new int[inputShape.Length + 1];
-
-        // First dimension is batch
-        resultShape[0] = inputShape[0];
-
-        // Add time dimension of size 1
-        resultShape[1] = 1;
-
-        // Copy remaining dimensions
-        for (int i = 1; i < inputShape.Length; i++)
-        {
-            resultShape[i + 1] = inputShape[i];
-        }
-
-        // Copy data (rank 2; other ranks get an uncopied result, as before)
-        return inputShape.Length == 2
-            ? DetachedReshapeCopy(input, resultShape)
-            : TensorAllocator.Rent<T>(resultShape);
-    }
-
-    /// <summary>
-    /// Removes a time dimension from a tensor.
-    /// </summary>
-    /// <param name="input">The input tensor.</param>
-    /// <returns>A tensor with the time dimension removed.</returns>
-    private Tensor<T> RemoveTimeDimension(Tensor<T> input)
-    {
-        int[] inputShape = input._shape;
-
-        // Ensure second dimension is time and has size 1
-        if (inputShape[1] != 1)
-        {
-            throw new ArgumentException("Cannot remove time dimension with size != 1");
-        }
-
-        int[] resultShape = new int[inputShape.Length - 1];
-
-        // Copy first dimension (batch)
-        resultShape[0] = inputShape[0];
-
-        // Copy dimensions except time
-        for (int i = 2; i < inputShape.Length; i++)
-        {
-            resultShape[i - 1] = inputShape[i];
-        }
-
-        // Copy data (rank 3; other ranks get an uncopied result, as before)
-        return inputShape.Length == 3
-            ? DetachedReshapeCopy(input, resultShape)
-            : TensorAllocator.Rent<T>(resultShape);
-    }
-
-    /// <summary>
-    /// Adds both batch and time dimensions to a tensor.
-    /// </summary>
-    /// <param name="input">The input tensor.</param>
-    /// <returns>A tensor with additional batch and time dimensions.</returns>
-    private Tensor<T> AddBatchAndTimeDimensions(Tensor<T> input)
-    {
-        int[] inputShape = input._shape;
-        int[] resultShape = new int[inputShape.Length + 2];
-
-        // Add batch and time dimensions of size 1
-        resultShape[0] = 1;
-        resultShape[1] = 1;
-
-        // Copy remaining dimensions
-        for (int i = 0; i < inputShape.Length; i++)
-        {
-            resultShape[i + 2] = inputShape[i];
-        }
-
-        // Copy data (rank 1; other ranks get an uncopied result, as before)
-        return inputShape.Length == 1
-            ? DetachedReshapeCopy(input, resultShape)
-            : TensorAllocator.Rent<T>(resultShape);
-    }
-
-    /// <summary>
-    /// Removes both batch and time dimensions from a tensor.
-    /// </summary>
-    /// <param name="input">The input tensor.</param>
-    /// <returns>A tensor with batch and time dimensions removed.</returns>
-    private Tensor<T> RemoveBatchAndTimeDimensions(Tensor<T> input)
-    {
-        int[] inputShape = input._shape;
-
-        // Ensure first and second dimensions are batch and time with size 1
-        if (inputShape[0] != 1 || inputShape[1] != 1)
-        {
-            throw new ArgumentException("Cannot remove dimensions with size != 1");
-        }
-
-        int[] resultShape = new int[inputShape.Length - 2];
-
-        // Copy dimensions except batch and time
-        for (int i = 2; i < inputShape.Length; i++)
-        {
-            resultShape[i - 2] = inputShape[i];
-        }
-
-        // Copy data (rank 3; other ranks get an uncopied result, as before)
-        return inputShape.Length == 3
-            ? DetachedReshapeCopy(input, resultShape)
-            : TensorAllocator.Rent<T>(resultShape);
-    }
-
-    /// <summary>
-    /// The same elements in a new shape of equal size, as a plain copy (off the tape), as the
-    /// element-wise copies were.
-    /// </summary>
-    private Tensor<T> DetachedReshapeCopy(Tensor<T> input, int[] shape)
-    {
-        using (new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>())
-        {
-            return Engine.Reshape(input, shape).Clone();
-        }
-    }
-
-    /// <summary>
-    /// Trains the LSTM network on input-output pairs.
-    /// </summary>
-    /// <param name="input">The input tensor for training.</param>
-    /// <param name="expectedOutput">The expected output tensor.</param>
-    /// <remarks>
-    /// <para>
-    /// This method trains the LSTM network using backpropagation through time (BPTT).
-    /// It performs a forward pass to get predictions, calculates the error, and backpropagates
-    /// the gradients through the network over time to update the weights.
-    /// </para>
-    /// <para><b>For Beginners:</b> This method teaches the LSTM network to make accurate predictions.
-    /// 
-    /// The training process works like this:
-    /// 1. Input data (like sequences of words or time steps) is fed into the network
-    /// 2. The network makes predictions at each time step
-    /// 3. These predictions are compared with the expected outputs to calculate the error
-    /// 4. The error is "backpropagated" through time, adjusting the network's internal values
-    /// 5. This process repeats for many examples, gradually improving the network's performance
-    /// 
-    /// The key difference from training regular neural networks is that LSTM training needs
-    /// to account for connections across time steps, as earlier inputs influence later outputs.
-    /// </para>
-    /// </remarks>
-
-    /// <summary>
-    /// Transforms a hidden state gradient to match the shape of an output gradient.
-    /// </summary>
-    /// <param name="hiddenGradient">The hidden state gradient from an LSTM layer.</param>
-    /// <param name="outputShape">The shape of the output gradient that needs to be matched.</param>
-    /// <returns>A transformed gradient matching the output shape.</returns>
-    /// <remarks>
-    /// <para>
-    /// This method transforms hidden state gradients from LSTM layers to match the shape expected
-    /// by subsequent layers during backpropagation. When LSTM hidden states have a different
-    /// dimensionality than the output, this method performs the necessary transformation.
-    /// </para>
-    /// <para>
-    /// The transformation handles three cases:
-    /// 1. **Matching shapes**: Direct copy (no transformation needed)
-    /// 2. **Hidden larger than output**: Gradient averaging across hidden dimensions
-    /// 3. **Output larger than hidden**: Gradient distribution/replication
-    /// </para>
-    /// <para>
-    /// For production LSTMs with explicit output projection layers (W_out * h_t + b_out),
-    /// this transformation approximates the backpropagation through that projection.
-    /// If your architecture includes dense output layers after LSTM, those layers
-    /// handle the transformation automatically via their Backward() methods.
-    /// </para>
-    /// </remarks>
-    private Tensor<T> TransformHiddenGradientToOutputGradient(Tensor<T> hiddenGradient, int[] outputShape)
-    {
-        // Create tensor with target shape
-        var transformedGradient = new Tensor<T>(outputShape);
-
-        // Case 1: Shapes match exactly - direct copy
-        if (hiddenGradient._shape.SequenceEqual(outputShape))
-        {
-            CopyFlatPrefix(hiddenGradient, transformedGradient, hiddenGradient.Length);
-            return transformedGradient;
-        }
-
-        // Case 2: Different shapes - need to transform
-        // Get the feature dimensions (last dimension)
-        int hiddenFeatures = hiddenGradient.Shape[hiddenGradient.Shape.Length - 1];
-        int outputFeatures = outputShape[outputShape.Length - 1];
-
-        // Calculate first dimension (could be batch size, sequence length, or combined depending on layout)
-        int outputFirstDim = outputShape.Length > 0 ? outputShape[0] : 1;
-        int hiddenFirstDim = hiddenGradient.Shape.Length > 0 ? hiddenGradient.Shape[0] : 1;
-
-        // Ensure first dimensions are compatible
-        if (hiddenFirstDim != outputFirstDim && hiddenFirstDim != 1 && outputFirstDim != 1)
-        {
-            // Incompatible batch sizes - use fallback
-            CopyFlatPrefix(hiddenGradient, transformedGradient, Math.Min(hiddenGradient.Length, transformedGradient.Length));
-            return transformedGradient;
-        }
-
-        // Rows b < min(first dims) of the flat [rows, features] layouts that both tensors hold.
-        int rows = Math.Min(outputFirstDim, hiddenFirstDim);
-        if (hiddenFeatures > 0) rows = Math.Min(rows, hiddenGradient.Length / hiddenFeatures);
-        if (outputFeatures > 0) rows = Math.Min(rows, transformedGradient.Length / outputFeatures);
-
-        // Transform based on feature dimension relationship
-        if (hiddenFeatures == outputFeatures)
-        {
-            // Same feature dimension, might differ in batch/sequence dims
-            CopyFlatPrefix(hiddenGradient, transformedGradient, Math.Min(hiddenGradient.Length, transformedGradient.Length));
-        }
-        else if (hiddenFeatures > outputFeatures)
-        {
-            // Hidden state has more features - average/pool gradients
-            // NOTE: This is an approximation using uniform averaging. For learned projections
-            // (e.g., dense layers with weight matrix W), the mathematically correct approach
-            // would be gradOutput = W^T @ gradHidden. This approximation is suitable when
-            // no explicit projection layers exist, or as a fallback for debugging.
-            // If your architecture includes dense output layers after LSTM, those layers
-            // handle the gradient transformation via their Backward() methods.
-            // Scatter each hidden feature into its integer bucket, then divide by the bucket width.
-            // This needs linear storage instead of a hiddenFeatures-by-outputFeatures indicator.
-            if (rows > 0 && outputFeatures > 0)
-            {
-                var bucketOfHidden = Enumerable.Range(0, hiddenFeatures)
-                    .Select(hidF => (int)(((hidF + 1L) * outputFeatures - 1) / hiddenFeatures))
-                    .ToArray();
-                using (new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>())
-                {
-                    var counts = new Tensor<double>(
-                        Enumerable.Range(0, outputFeatures).Select(outF =>
-                            (double)(((outF + 1L) * hiddenFeatures) / outputFeatures
-                                - ((long)outF * hiddenFeatures) / outputFeatures)).ToArray(), [1, outputFeatures]);
-                    var hiddenRows = FlatRows(hiddenGradient, rows, hiddenFeatures).Contiguous().Cast<double>();
-                    var sums = Engine.TensorScatterAdd(new Tensor<double>([rows, outputFeatures]),
-                        new Tensor<int>(bucketOfHidden, [hiddenFeatures]), hiddenRows, axis: 1);
-                    Engine.TensorDivide(sums, Engine.TensorBroadcastTo(counts, [rows, outputFeatures])).Cast<T>()
-                        .CopyTo(transformedGradient.AsWritableSpan().Slice(0, rows * outputFeatures));
-                }
-            }
-        }
-        else
-        {
-            // Output has more features - replicate gradients
-            // NOTE: This is an approximation using gradient replication. For learned projections,
-            // the correct approach would use the transpose of the projection matrix.
-            // This approximation is suitable when no explicit projection layers exist.
-            // Output feature outF copies hidden feature outF * H / O.
-            if (rows > 0 && outputFeatures > 0 && hiddenFeatures > 0)
-            {
-                var sourceFeature = Enumerable.Range(0, outputFeatures)
-                    .Select(outF => (outF * hiddenFeatures) / outputFeatures).ToArray();
-                using (new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>())
-                {
-                    Engine.TensorGather(FlatRows(hiddenGradient, rows, hiddenFeatures), new Tensor<int>(sourceFeature, [outputFeatures]), axis: 1)
-                        .CopyTo(transformedGradient.AsWritableSpan().Slice(0, rows * outputFeatures));
-                }
-            }
-        }
-
-        return transformedGradient;
-    }
-
-    /// <summary>The first rows * features elements of a tensor, row-major, as [rows, features].</summary>
-    private Tensor<T> FlatRows(Tensor<T> source, int rows, int features)
-    {
-        return Engine.Reshape(
-            Engine.TensorSlice(Engine.Reshape(source, [source.Length]), [0], [rows * features]), [rows, features]);
-    }
-
-    /// <summary>Copies the first count elements of source into destination (row-major order).</summary>
-    private void CopyFlatPrefix(Tensor<T> source, Tensor<T> destination, int count)
-    {
-        if (count <= 0) return;
-        using (new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>())
-        {
-            Engine.TensorSlice(Engine.Reshape(source, [source.Length]), [0], [count])
-                .CopyTo(destination.AsWritableSpan().Slice(0, count));
-        }
-    }
-
-    /// <summary>
-    /// Checks if a tensor contains only zero values.
-    /// </summary>
-    /// <param name="tensor">The tensor to check.</param>
-    /// <returns>True if the tensor contains only zeros; otherwise, false.</returns>
-    private bool IsZeroTensor(Tensor<T> tensor)
-    {
-        // Every |x - 0| below 1e-8 (MathHelper.AlmostEqual's default); NaN is not.
-        if (tensor.Length == 0) return true;
-        var nearZero = Engine.TensorLessThan(Engine.TensorAbs(tensor.Contiguous().Cast<double>()), 1e-8);
-        return Engine.TensorMinValue(nearZero) == 1.0;
     }
 
     /// <summary>

@@ -494,7 +494,10 @@ public static partial class CloneEngine
         if (format != ConstructionFormat)
             throw new InvalidDataException($"The construction record of {type.Name} has unknown format {format}.");
         int count = reader.ReadInt32();
-        if (count < 0) return null;
+        if (count == -1) return null;
+        // Every argument has two length-prefixed strings and a saved-value kind, even when both strings are empty.
+        if (count < 0 || count > (reader.BaseStream.Length - reader.BaseStream.Position) / 3)
+            throw new InvalidDataException($"A construction record declares an invalid argument count {count}.");
 
         var names = new string[count];
         var members = new string[count];
@@ -522,7 +525,9 @@ public static partial class CloneEngine
                     : Restore(saved[i], parameters[i].ParameterType, path);
         }
 
-        object built = Invoke(constructor, arguments);
+        // Reflection can replace Type.Missing with the optional parameter's default in the supplied array.
+        // Keep the original markers for the comparison with the saved components below.
+        object built = Invoke(constructor, (object?[])arguments.Clone());
         bool rebuild = false;
         for (int i = 0; i < count; i++)
         {
@@ -667,7 +672,9 @@ public static partial class CloneEngine
     private static int ReadCount(BinaryReader reader)
     {
         int count = reader.ReadInt32();
-        return count >= 0 ? count : throw new InvalidDataException($"A construction record declares a negative length {count}.");
+        if (count < 0 || count > reader.BaseStream.Length - reader.BaseStream.Position)
+            throw new InvalidDataException($"A construction record declares an invalid length {count}.");
+        return count;
     }
 
     private static object? Restore(object? saved, Type target, string path)

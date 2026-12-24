@@ -181,7 +181,7 @@ shard:
   - name: Unit - 08d NN-Adapters/Other
     project: tests/AiDotNet.Tests/AiDotNetTests.csproj
     framework: net10.0
-    filter: 'Category!=GPU&Category!=Stress&Category!=Sweep&FullyQualifiedName~UnitTests.NeuralNetworks&(FullyQualifiedName~LoRAAdapterTests|FullyQualifiedName~LoRALayerTests|FullyQualifiedName~VBLoRAAdapterTests|FullyQualifiedName~AdvancedAlgebraNetworkTests|FullyQualifiedName~MixtureOfExpertsNeuralNetworkTests|FullyQualifiedName~RBFLayerInitializationTests|FullyQualifiedName~Elementwise02bNumericalRegressionTests|FullyQualifiedName~MixtureOfExpertsNoisyGatingTests|FullyQualifiedName~ObliviousDecisionTreeChoiceFunctionTests|FullyQualifiedName~SparseLinearLayerManualGradientTests|FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.DenseFeatureImportanceTests.|FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.NeuralNetworkPaperReferenceIssue3025Tests.|FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.TabularBackboneReferenceIssue3046Tests.|FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.SequenceModelReferenceIssue3020Tests.|FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.LeakyReLUEvaluationSlopeIssue3096Tests.|FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.DCGANPaperReferenceIssue3088Tests.|FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.GraphTrainingIssue3091Tests.)'
+    filter: 'Category!=GPU&Category!=Stress&Category!=Sweep&FullyQualifiedName~UnitTests.NeuralNetworks&(FullyQualifiedName~LoRAAdapterTests|FullyQualifiedName~LoRALayerTests|FullyQualifiedName~VBLoRAAdapterTests|FullyQualifiedName~AdvancedAlgebraNetworkTests|FullyQualifiedName~MixtureOfExpertsNeuralNetworkTests|FullyQualifiedName~RBFLayerInitializationTests|FullyQualifiedName~Elementwise02bNumericalRegressionTests|FullyQualifiedName~MixtureOfExpertsNoisyGatingTests|FullyQualifiedName~ObliviousDecisionTreeChoiceFunctionTests|FullyQualifiedName~SparseLinearLayerManualGradientTests|FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.DenseFeatureImportanceTests.|FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.NeuralNetworkPaperReferenceIssue3025Tests.|FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.TabularBackboneReferenceIssue3046Tests.|FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.SequenceModelReferenceIssue3020Tests.|FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.LeakyReLUEvaluationSlopeIssue3096Tests.|FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.DCGANPaperReferenceIssue3088Tests.|FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.GraphTrainingIssue3091Tests.|FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.GraphSAGEReferenceTests.)'
   # 'Unit - 08e NN-Remaining (catch-all)' removed: it was a duplicate
   # of the ModelFamily NeuralNetworks shards (`A-F` + `G-L` + `M-N` +
   # `O-R` + `S` + `T` + `U-Z`, same ModelFamilyTests.NeuralNetworks scope,
@@ -1520,6 +1520,7 @@ shard:
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.AutomaticGradientCheckpointingTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.FrozenSubLayerTrainingTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.Layers.GroupedQueryAttentionStepTests.|
+      FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.Layers.TorchStartingWeightsTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.Layers.MoEPackedExpertsTests.|
       FullyQualifiedName~AiDotNet.Tests.ModelLoading.SafetensorsFloatDecodeTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.AttentionSinkFreeSigmoidGateTests.|
@@ -1630,6 +1631,9 @@ shard:
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.LazyShapeWalkFeatureAxisTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.ScopedInferenceReleaseTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.CallerBuiltLayerSeedingTests.|
+      FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.CapsuleNetworkPaperTests.|
+      FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.EchoStateNetworkPaperTests.|
+      FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.ClassicNetworkOptionTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.StepOnTapeClippingTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.NetworkSerializationParameterWidthTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.LayerGradientPublishReuseTests.|
@@ -1848,6 +1852,7 @@ shard:
       FullyQualifiedName~AiDotNet.Tests.ModelFamilyTests.Base.MedicalSam2OptionControlTests.|
       FullyQualifiedName~AiDotNet.Tests.ModelFamilyTests.Base.NaturalSpeechOptionControlTests.|
       FullyQualifiedName~AiDotNet.Tests.ModelFamilyTests.Base.Pix2StructOptionControlTests.|
+      FullyQualifiedName~AiDotNet.Tests.ModelFamilyTests.Base.SavedTrainingExamplesTests.|
       FullyQualifiedName~AiDotNet.Tests.ModelFamilyTests.Base.LossCompatibleTargetProjectionTests.|
       FullyQualifiedName~AiDotNet.Tests.ModelFamilyTests.Base.ArenaResidencyTests.|
       FullyQualifiedName~AiDotNet.Tests.ModelFamilyTests.Diffusion.MGIETests.|
@@ -1949,7 +1954,6 @@ shard:
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.Layers.SSM.SSMHelperEstimatePrecisionTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.Layers.SSM.VisionMambaModelTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.Layers.SwinDropPathTests.|
-      FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.Layers.T5EncoderStackTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.Layers.TemporalShiftDirectionTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.LazyShape.LayerShapeResolutionTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.LazyShape.RecurrentTransformerLazyShapeTests.|
@@ -1997,6 +2001,7 @@ shard:
       FullyQualifiedName~AiDotNetTests.IntegrationTests.Regularization.RegularizationContractTests.|
       FullyQualifiedName~AiDotNetTests.IntegrationTests.SyntheticData.PrivBayesDifferentialPrivacyTests.|
       FullyQualifiedName~AiDotNetTests.IntegrationTests.SyntheticData.AIMPaperFidelityTests.|
+      FullyQualifiedName~AiDotNetTests.IntegrationTests.SyntheticData.GeneratorPrivacyClaimTests.|
       FullyQualifiedName~AiDotNetTests.IntegrationTests.SyntheticData.PrivBayesPaperFidelityTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.Elementwise03bNumericalRegressionTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.WordEmbeddingObjectiveTests.|
@@ -2052,6 +2057,7 @@ shard:
       Category!=GPU&Category!=Stress&Category!=Sweep&(
       FullyQualifiedName~AiDotNet.Tests.ComputerVision.|
       FullyQualifiedName~AiDotNet.Tests.VisionLanguage.|
+      FullyQualifiedName~AiDotNet.Tests.ModelDone.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.ComputerVision.VGG16BackbonePaperTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.ComputerVision.MedicalSAM2PaperTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.PaperFidelity.AstOptionsRoutingTests.|

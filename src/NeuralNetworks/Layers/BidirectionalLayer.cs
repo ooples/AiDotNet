@@ -325,7 +325,9 @@ public partial class BidirectionalLayer<T> : LayerBase<T>, IShapeContract
         // position t pairs the forward state at t with the backward state at t (Schuster & Paliwal 1997; PyTorch's and
         // Keras's bidirectional RNNs, and this layer's own GPU path). Both reversals are tape-tracked flips: the old
         // SetSlice copy was not an autodiff node, so no gradient reached the input through the backward direction.
-        var backwardOutput = ReverseTime(_backwardLayer.Forward(ReverseTime(input)));
+        var backwardOutput = _backwardLayer.Forward(ReverseTime(input));
+        // A final state drops the time dimension. Reversing [batch, hidden] would mix independent samples.
+        if (backwardOutput.Rank == input.Rank) backwardOutput = ReverseTime(backwardOutput);
 
         // Merge outputs
         return MergeOutputs(forwardOutput, backwardOutput);

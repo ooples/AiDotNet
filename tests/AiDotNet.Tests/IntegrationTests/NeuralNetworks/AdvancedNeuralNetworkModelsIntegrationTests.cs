@@ -715,8 +715,7 @@ public class AdvancedNeuralNetworkModelsIntegrationTests
         var output = network.Predict(input);
 
         // Assert
-        Assert.NotNull(output);
-        Assert.True(output.Length > 0, "Output should have elements");
+        Assert.Equal(new[] { 10, 4 }, output.Shape.ToArray());
     }
 
     [Trait("Category", "ModelFamilyDuplicate")]
@@ -1280,7 +1279,7 @@ public class AdvancedNeuralNetworkModelsIntegrationTests
         var output = network.Predict(input);
 
         // Assert
-        Assert.NotNull(output);
+        Assert.Equal(new[] { 10 }, output.Shape.ToArray());
     }
 
     [Trait("Category", "ModelFamilyDuplicate")]
