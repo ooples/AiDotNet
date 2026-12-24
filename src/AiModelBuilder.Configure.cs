@@ -3009,7 +3009,15 @@ public partial class AiModelBuilder<T, TInput, TOutput>
     /// predictions depend on, such as feature and target scaling. Files saved by earlier versions of <see cref="SaveModel"/>
     /// hold only the model; the result's training notices then say what that means.
     /// </remarks>
-    public AiModelResult<T, TInput, TOutput> LoadModel(string filePath)
+    public AiModelResult<T, TInput, TOutput> LoadModel(string filePath) => LoadResult(filePath, modelFactory: null);
+
+    /// <inheritdoc/>
+    public AiModelResult<T, TInput, TOutput> LoadModel(
+        string filePath, Func<ModelMetadata<T>, IFullModel<T, TInput, TOutput>> modelFactory)
+        => LoadResult(filePath, modelFactory ?? throw new ArgumentNullException(nameof(modelFactory)));
+
+    private AiModelResult<T, TInput, TOutput> LoadResult(
+        string filePath, Func<ModelMetadata<T>, IFullModel<T, TInput, TOutput>>? modelFactory)
     {
         if (string.IsNullOrWhiteSpace(filePath))
         {
@@ -3023,7 +3031,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
 
         var key = ModelFileKey.ForLoading(_licenseKey);
         var result = key.Open((licenseKey, token) =>
-            ModelResultLoader.Load(filePath, licenseKey, token, modelFactory: null, new AiModelResult<T, TInput, TOutput>()));
+            ModelResultLoader.Load(filePath, licenseKey, token, modelFactory, new AiModelResult<T, TInput, TOutput>()));
         key.RecordSuccess();
 
         AttachBuilderComponents(result);

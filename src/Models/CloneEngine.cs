@@ -516,78 +516,12 @@ public static partial class CloneEngine
                 continue;
 
 
-            // Matched on parameter NAMES, not on how many there are. Overloads of equal arity are
-            // ordinary -- a model taking (options, regularization) beside one taking
-            // (options, lossFunction) -- and picking by count alone would pass each value to
-            // whichever overload reflection happened to return first.
-            // ARITY FIRST, NAMES ONLY TO BREAK A TIE. The plan records members in constructor-parameter
-            // ORDER, so position already carries the mapping. Re-deriving it from names here could not
-            // work for a member the generator sourced by TYPE rather than by name: BayesianRegression
-            // takes bayesianOptions and stores it in _bayesOptions, which FindUniqueByType matched on
-            // the type alone and no name rule can reproduce. The engine then rejected a member the
-            // generator had certified, and reported "every member read, so the constructor could not
-            // be matched by name" -- true, and beside the point.
-            //
-            // Arity is safe to rely on because the generator refuses to record two constructors of the
-            // same arity: an ambiguous overload set is left unrecorded rather than guessed at. Names
-            // still decide when several constructors share an arity in some future shape.
-            var byArity = type.GetConstructors(BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance)
-                .Where(c => c.GetParameters().Length == arguments.Length)
-                .ToList();
-
-            var withArgs = byArity.FirstOrDefault(c =>
-            {
-                var parameters = c.GetParameters();
-                for (int i = 0; i < parameters.Length; i++)
-                {
-                    if (!NamesTheSameValue(parameters[i].Name, candidate[i])) return false;
-                }
-
-                return true;
-            }) ?? (byArity.Count == 1 ? byArity[0] : null);
-
-            if (withArgs is null) continue;
-
-            var parameterInfos = withArgs.GetParameters();
-            var satisfied = true;
-
-            for (int i = 0; i < parameterInfos.Length; i++)
-            {
-                // A required parameter handed null is the signature of the wrong constructor for
-                // this instance -- the value it wants was never stored because this object was not
-                // built that way. An optional one is fine: its default is what it would have got.
-                if (arguments[i] is null && !parameterInfos[i].HasDefaultValue)
-                {
-                    satisfied = false;
-                    break;
-                }
-
-                // A constructor-built optimizer left unsupplied needs a parameter that can default.
-                if (ReferenceEquals(arguments[i], Type.Missing) && !parameterInfos[i].HasDefaultValue)
-                {
-                    satisfied = false;
-                    break;
-                }
-
-                // A member may hold the argument MORE GENERALLY than the constructor takes it: a
-                // time series model keeps its ARModelOptions in the base's Options property, and its
-                // own hand-written clone downcast on the way back in. The plan may now source such a
-                // member, so the runtime value is what decides whether this constructor really fits
-                // -- without this the call reaches Invoke and throws instead of moving on to the
-                // next candidate, which is the whole point of recording more than one.
-                if (arguments[i] is not null
-                    && !ReferenceEquals(arguments[i], Type.Missing)
-                    && !parameterInfos[i].ParameterType.IsInstanceOfType(arguments[i]))
-                {
-                    satisfied = false;
-                    break;
-                }
-            }
+            var withArgs = MatchConstructor(type, candidate, arguments);
 
             // OptionalParamBinding is what turns a Type.Missing slot into the declared default.
             // Without it the call throws, and it throws for every model with an unstored optional
             // parameter -- which is 307 of them.
-            if (satisfied)
+            if (withArgs is not null)
             {
                 try
                 {
@@ -1360,6 +1294,76 @@ public static partial class CloneEngine
         }
 
         return $"[{names}] -- every member read, so the constructor could not be matched by name";
+    }
+
+    /// <summary>The constructor of a recorded candidate, or <c>null</c> when these arguments don't fit it.</summary>
+    private static ConstructorInfo? MatchConstructor(Type type, IReadOnlyList<string> candidate, object?[] arguments)
+    {
+        // Matched on parameter NAMES, not on how many there are. Overloads of equal arity are
+        // ordinary -- a model taking (options, regularization) beside one taking
+        // (options, lossFunction) -- and picking by count alone would pass each value to
+        // whichever overload reflection happened to return first.
+        // ARITY FIRST, NAMES ONLY TO BREAK A TIE. The plan records members in constructor-parameter
+        // ORDER, so position already carries the mapping. Re-deriving it from names here could not
+        // work for a member the generator sourced by TYPE rather than by name: BayesianRegression
+        // takes bayesianOptions and stores it in _bayesOptions, which FindUniqueByType matched on
+        // the type alone and no name rule can reproduce. The engine then rejected a member the
+        // generator had certified, and reported "every member read, so the constructor could not
+        // be matched by name" -- true, and beside the point.
+        //
+        // Arity is safe to rely on because the generator refuses to record two constructors of the
+        // same arity: an ambiguous overload set is left unrecorded rather than guessed at. Names
+        // still decide when several constructors share an arity in some future shape.
+        var byArity = type.GetConstructors(BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance)
+            .Where(c => c.GetParameters().Length == arguments.Length)
+            .ToList();
+
+        var withArgs = byArity.FirstOrDefault(c =>
+        {
+            var parameters = c.GetParameters();
+            for (int i = 0; i < parameters.Length; i++)
+            {
+                if (!NamesTheSameValue(parameters[i].Name, candidate[i])) return false;
+            }
+
+            return true;
+        }) ?? (byArity.Count == 1 ? byArity[0] : null);
+
+        if (withArgs is null) return null;
+
+        var parameterInfos = withArgs.GetParameters();
+
+        for (int i = 0; i < parameterInfos.Length; i++)
+        {
+            // A required parameter handed null is the signature of the wrong constructor for
+            // this instance -- the value it wants was never stored because this object was not
+            // built that way. An optional one is fine: its default is what it would have got.
+            if (arguments[i] is null && !parameterInfos[i].HasDefaultValue)
+            {
+                return null;
+            }
+
+            // A constructor-built optimizer left unsupplied needs a parameter that can default.
+            if (ReferenceEquals(arguments[i], Type.Missing) && !parameterInfos[i].HasDefaultValue)
+            {
+                return null;
+            }
+
+            // A member may hold the argument MORE GENERALLY than the constructor takes it: a
+            // time series model keeps its ARModelOptions in the base's Options property, and its
+            // own hand-written clone downcast on the way back in. The plan may now source such a
+            // member, so the runtime value is what decides whether this constructor really fits
+            // -- without this the call reaches Invoke and throws instead of moving on to the
+            // next candidate, which is the whole point of recording more than one.
+            if (arguments[i] is not null
+                && !ReferenceEquals(arguments[i], Type.Missing)
+                && !parameterInfos[i].ParameterType.IsInstanceOfType(arguments[i]))
+            {
+                return null;
+            }
+        }
+
+        return withArgs;
     }
 
     private static bool TryReadMember(Type type, string member, object source, out object? value)

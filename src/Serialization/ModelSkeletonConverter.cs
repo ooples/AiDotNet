@@ -48,7 +48,19 @@ internal sealed class ModelSkeletonConverter : JsonConverter
         });
 
         // The declared type makes the serializer write the concrete type's name.
-        skeleton.Serialize(writer, value, _declaredType);
+        if (value is null || !ModelConstructorArguments.AppliesTo(value.GetType())
+            || ModelConstructorArguments.Save(value) is not { } arguments)
+        {
+            skeleton.Serialize(writer, value, _declaredType);
+            return;
+        }
+
+        using var tokens = new JTokenWriter();
+        skeleton.Serialize(tokens, value, _declaredType);
+        if (tokens.Token is not JObject saved)
+            throw new JsonSerializationException($"{value.GetType().Name} was not written as an object.");
+        saved[ModelConstructorArguments.Member] = arguments;
+        saved.WriteTo(writer);
     }
 
     private sealed class SkeletonContractResolver : DefaultContractResolver

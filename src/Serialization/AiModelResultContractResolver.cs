@@ -217,7 +217,7 @@ internal sealed class AiModelResultContractResolver : DefaultContractResolver
         return type.IsGenericType && type.GetGenericTypeDefinition() == typeof(NeuralNetworkArchitecture<>);
     }
 
-    private static bool IsOrDerivesFromRawGeneric(Type type, Type rawGeneric)
+    internal static bool IsOrDerivesFromRawGeneric(Type type, Type rawGeneric)
     {
         // BaseType is null once the walk reaches the top of the chain, which is what the loop's null
         // check has always been for: object and every interface end it. Treating that as an error turns

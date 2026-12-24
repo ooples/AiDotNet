@@ -109,7 +109,8 @@ internal static class ModelShapeConformanceProcess
     /// </summary>
     internal static async Task<(string? Status, string? Error, string? Json)> RunWorkerAsync(
         IReadOnlyList<string> arguments,
-        TimeSpan timeout)
+        TimeSpan timeout,
+        IReadOnlyDictionary<string, string?>? environment = null)
     {
         await Task.Yield();
 
@@ -132,6 +133,11 @@ internal static class ModelShapeConformanceProcess
         // constructor or forward can fail its own result but cannot kill the xUnit runner and erase
         // the other models' evidence.
         start.Environment["DOTNET_GCHeapHardLimit"] = "0x40000000";
+        if (environment is not null)
+        {
+            foreach (var variable in environment) start.Environment[variable.Key] = variable.Value;
+        }
+
         using var process = Process.Start(start)
             ?? throw new InvalidOperationException("Could not start the shape conformance worker.");
 

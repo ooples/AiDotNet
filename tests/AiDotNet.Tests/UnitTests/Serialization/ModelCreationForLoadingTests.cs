@@ -13,7 +13,9 @@ using AiDotNet.NeuralNetworks;
 using AiDotNet.OnlineLearning;
 using AiDotNet.Preprocessing.Scalers;
 using AiDotNet.Regression;
+using AiDotNet.Serialization;
 using AiDotNet.Tensors.LinearAlgebra;
+using Newtonsoft.Json.Linq;
 using OtherCompany.Models;
 using Xunit;
 
@@ -99,9 +101,17 @@ public class ModelCreationForLoadingTests
     {
         var model = Fitted(new LabelledRidge("trained"));
         SaveBothWays(model, path, throughBuilder);
-        var loaded = AiModelResult<double, Matrix<double>, Vector<double>>.LoadModel(path, _ => new LabelledRidge("mine"));
-        Assert.Equal("mine", Assert.IsType<LabelledRidge>(loaded.Model).Describe());
-        Assert.Equal(model.Predict(X).ToArray(), loaded.Predict(X).ToArray());
+        IAiModelBuilder<double, Matrix<double>, Vector<double>> builder = new AiModelBuilder<double, Matrix<double>, Vector<double>>();
+        foreach (var loaded in new[]
+                 {
+                     builder.LoadModel(path, _ => new LabelledRidge("mine")),
+                     AiModelResult<double, Matrix<double>, Vector<double>>.LoadModel(path, _ => new LabelledRidge("mine"))
+                 })
+        {
+            Assert.Equal("mine", Assert.IsType<LabelledRidge>(loaded.Model).Describe());
+            Assert.Equal(model.Predict(X).ToArray(), loaded.Predict(X).ToArray());
+        }
+
         return Task.CompletedTask;
     });
 
@@ -163,38 +173,75 @@ public class ModelCreationForLoadingTests
         return Task.CompletedTask;
     });
 
+    private static NBEATSFinance<double> NBeats() => new(
+        new NeuralNetworkArchitecture<double>(InputType.OneDimensional, NeuralNetworkTaskType.Regression,
+            inputSize: 6, outputSize: 5),
+        new NBEATSModelOptions<double>
+        {
+            LookbackWindow = 6, ForecastHorizon = 5, NumStacks = 2, NumBlocksPerStack = 1, HiddenLayerSize = 8,
+            NumHiddenLayers = 2, PolynomialDegree = 2, Seed = 3
+        });
+
+    private static readonly double[][] NBeatsInput = [Enumerable.Range(0, 6).Select(i => Math.Sin(i)).ToArray()];
+
+    private static double[] Answers(AiModelResult<double, Tensor<double>, Tensor<double>> result)
+    {
+        var input = new Tensor<double>(new[] { 1, 6 });
+        for (int i = 0; i < 6; i++) input[0, i] = NBeatsInput[0][i];
+        return result.Predict(input).ToArray();
+    }
+
     /// <summary>
-    /// This network has several constructors that all need an architecture. Loading it through the builder used to fail
-    /// with a NullReferenceException.
+    /// This network has several constructors, and all need an architecture. Loading it through the builder used to fail with
+    /// a NullReferenceException.
     /// </summary>
     [Theory(Timeout = 120000)]
     [InlineData(true)]
     [InlineData(false)]
-    public Task NBeats_IsLoadedOrRefusedWithAdvice(bool throughBuilder) => WithFile(path =>
+    public Task NBeats_LoadsWithoutAFactory(bool throughBuilder) => WithFile(path =>
     {
-        NBEATSFinance<double> New() => new(
-            new NeuralNetworkArchitecture<double>(InputType.OneDimensional, NeuralNetworkTaskType.Regression,
-                inputSize: 6, outputSize: 5),
-            new NBEATSModelOptions<double>
-            {
-                LookbackWindow = 6, ForecastHorizon = 5, NumStacks = 2, NumBlocksPerStack = 1, HiddenLayerSize = 8,
-                NumHiddenLayers = 2, PolynomialDegree = 2, Seed = 3
-            });
-        var network = New();
-        var input = new Tensor<double>(new[] { 1, 6 });
-        for (int i = 0; i < 6; i++) input[0, i] = Math.Sin(i);
-        var expected = network.Predict(input).ToArray();
-        if (throughBuilder) new AiModelBuilder<double, Tensor<double>, Tensor<double>>().SaveModel(ResultOf(network), path);
-        else ResultOf(network).SaveModel(path);
+        var result = ResultOf(NBeats());
+        var expected = Answers(result);
+        if (throughBuilder) new AiModelBuilder<double, Tensor<double>, Tensor<double>>().SaveModel(result, path);
+        else result.SaveModel(path);
 
-        var loaded = AiModelResult<double, Tensor<double>, Tensor<double>>.LoadModel(path, _ => New());
-        Assert.Equal(expected, loaded.Predict(input).ToArray());
+        var loaded = new AiModelBuilder<double, Tensor<double>, Tensor<double>>().LoadModel(path);
+        Assert.Equal(expected, Answers(loaded));
+        var options = Assert.IsType<NBEATSModelOptions<double>>(Assert.IsType<NBEATSFinance<double>>(loaded.Model).GetOptions());
+        Assert.Equal(8, options.HiddenLayerSize);
+        Assert.Equal(2, options.NumStacks);
+        return Task.CompletedTask;
+    });
+
+    /// <summary>A file from before the architecture was saved this way can't create the network, and says what to do.</summary>
+    [Fact(Timeout = 120000)]
+    public Task NBeats_FromAFileWithoutItsArchitecture_IsRefusedWithAdvice() => WithFile(path =>
+    {
+        var result = ResultOf(NBeats());
+        var expected = Answers(result);
+        byte[] bytes;
+        using (ModelPersistenceGuard.InternalOperation()) bytes = CompressionHelper.DecompressIfNeeded(result.Serialize());
+        var json = JObject.Parse(System.Text.Encoding.UTF8.GetString(bytes));
+        var arguments = json.Descendants().OfType<JProperty>().Where(property => property.Name == ModelConstructorArguments.Member).ToArray();
+        Assert.NotEmpty(arguments);
+        foreach (var property in arguments) property.Remove();
+        File.WriteAllText(path, json.ToString());
 
         var error = Assert.Throws<InvalidOperationException>(
             () => new AiModelBuilder<double, Tensor<double>, Tensor<double>>().LoadModel(path));
         Assert.Contains("modelFactory", error.Message);
+        Assert.Equal(expected, Answers(AiModelResult<double, Tensor<double>, Tensor<double>>.LoadModel(path, _ => NBeats())));
         return Task.CompletedTask;
     });
+
+    [Fact]
+    public void SavedArguments_OfAKindThatIsNotSaved_AreRefused()
+    {
+        var arguments = ModelConstructorArguments.Save(NBeats()) ?? throw new InvalidOperationException("Nothing was saved.");
+        arguments["onnxModelPath"] = "other.onnx";
+        Assert.Throws<Newtonsoft.Json.JsonSerializationException>(
+            () => ModelConstructorArguments.Create(arguments, typeof(NBEATSFinance<double>)));
+    }
 
     /// <summary>An online model goes on learning after loading as if it had never been saved, and keeps its scaling.</summary>
     [Theory(Timeout = 120000)]
@@ -259,10 +306,18 @@ public class ModelCreationForLoadingTests
             default: SaveOld(result.Model ?? throw new InvalidOperationException("No model."), path); break;
         }
 
-        var (status, error, json) = await NeuralNetworks.Graph.ModelShapeConformanceProcess.RunWorkerAsync(
-            ["load-model", path, loadedBy, "matrix", System.Text.Json.JsonSerializer.Serialize(Rows)], TimeSpan.FromMinutes(4));
-        Assert.True(status is null && json is not null, $"{status}: {error}");
-        Assert.Equal(result.Predict(X).ToArray(), System.Text.Json.JsonSerializer.Deserialize<double[]>(json ?? "[]"));
+        Assert.Equal(result.Predict(X).ToArray(),
+            await SavedModelProcess.PredictAsync(path, loadedBy == "builder", tensors: false, Rows));
+    });
+
+    [Theory(Timeout = 300000)]
+    [InlineData(true)]
+    [InlineData(false)]
+    public Task NewProcess_LoadsANetworkThatNeedsItsArchitecture(bool loadedByBuilder) => WithFile(async path =>
+    {
+        var result = ResultOf(NBeats());
+        result.SaveModel(path);
+        Assert.Equal(Answers(result), await SavedModelProcess.PredictAsync(path, loadedByBuilder, tensors: true, NBeatsInput));
     });
 #endif
 }

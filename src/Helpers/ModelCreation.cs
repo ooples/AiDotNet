@@ -97,6 +97,19 @@ internal static class ModelCreation
         Exception? reason = null;
         if (skeleton is not null && Describes(skeleton, type) && SafeSerializationBinder.Allows(type))
         {
+            if (skeleton[ModelConstructorArguments.Member] is JObject saved && ModelConstructorArguments.AppliesTo(type))
+            {
+                try
+                {
+                    return new CreatedModel(ModelConstructorArguments.Create(saved, type), constructorRan: true);
+                }
+                catch (Exception ex) when (ex is not OutOfMemoryException)
+                {
+                    // No other way: it would leave out the saved settings, and the network could answer wrongly.
+                    throw CannotCreate(type, ex);
+                }
+            }
+
             try
             {
                 return new CreatedModel(FromSkeleton(skeleton, type), constructorRan: true);
@@ -152,6 +165,7 @@ internal static class ModelCreation
         // The type is settled; what is left are the constructor arguments, whose own type names the binder checks.
         var arguments = (JObject)skeleton.DeepClone();
         arguments.Remove(TypeMember);
+        arguments.Remove(ModelConstructorArguments.Member);
         var serializer = JsonSerializer.Create(new JsonSerializerSettings
         {
             TypeNameHandling = TypeNameHandling.Auto,
@@ -222,8 +236,8 @@ internal static class ModelCreation
         (reason is null ? ". " : $": {reason.Message} ") + FactoryAdvice, reason);
 
     private const string FactoryAdvice =
-        "Load the file with AiModelResult.LoadModel(path, modelFactory), where modelFactory creates the model as it was " +
-        "created for training.";
+        "Load the file with LoadModel(path, modelFactory) of AiModelBuilder or AiModelResult, where modelFactory creates " +
+        "the model as it was created for training.";
 
     /// <summary>An empty model for a saved file, and whether its constructor ran.</summary>
     internal sealed class CreatedModel

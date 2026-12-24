@@ -473,6 +473,19 @@ public interface IAiModelBuilder<T, TInput, TOutput>
     AiModelResult<T, TInput, TOutput> LoadModel(string filePath);
 
     /// <summary>
+    /// Loads a previously saved model from a file into a model that you create.
+    /// </summary>
+    /// <remarks>
+    /// <b>For Beginners:</b> Use this when <see cref="LoadModel(string)"/> says that it can't create the model, for example
+    /// because it is a model class of your own. Create it the way you did for training; the trained state comes from the file.
+    /// </remarks>
+    /// <param name="filePath">The file path where the model is stored.</param>
+    /// <param name="modelFactory">Creates the empty model. It gets the saved metadata, which older files don't have.</param>
+    /// <returns>The loaded predictive model.</returns>
+    AiModelResult<T, TInput, TOutput> LoadModel(
+        string filePath, Func<ModelMetadata<T>, IFullModel<T, TInput, TOutput>> modelFactory);
+
+    /// <summary>
     /// Converts a trained model into a byte array for storage or transmission.
     /// </summary>
     /// <remarks>

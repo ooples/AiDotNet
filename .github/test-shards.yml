@@ -1027,6 +1027,95 @@ shard:
     filter: 'FullyQualifiedName~ParameterEnumerationParityTests'
     heavy: true
     hangTimeout: 35min
+  # Saves and loads every network that needs constructor arguments, each in its own worker process.
+  - name: Sweep - NetworkLoadingSweepTests 0/8
+    project: tests/AiDotNet.Tests/AiDotNetTests.csproj
+    framework: net10.0
+    filter: 'FullyQualifiedName~NetworkLoadingSweepTests'
+    heavy: true
+    mustCover: ['src/NeuralNetworks/*']
+    coverageIncludeDirectory: tests/AiDotNet.ParameterSweepWorker/bin/Release/net10.0
+    nightlyOnly: true
+    hangTimeout: 35min
+    env:
+      AIDOTNET_NETWORK_LOADING_SHARD: '0'
+  - name: Sweep - NetworkLoadingSweepTests 1/8
+    project: tests/AiDotNet.Tests/AiDotNetTests.csproj
+    framework: net10.0
+    filter: 'FullyQualifiedName~NetworkLoadingSweepTests'
+    heavy: true
+    mustCover: ['src/NeuralNetworks/*']
+    coverageIncludeDirectory: tests/AiDotNet.ParameterSweepWorker/bin/Release/net10.0
+    nightlyOnly: true
+    hangTimeout: 35min
+    env:
+      AIDOTNET_NETWORK_LOADING_SHARD: '1'
+  - name: Sweep - NetworkLoadingSweepTests 2/8
+    project: tests/AiDotNet.Tests/AiDotNetTests.csproj
+    framework: net10.0
+    filter: 'FullyQualifiedName~NetworkLoadingSweepTests'
+    heavy: true
+    mustCover: ['src/NeuralNetworks/*']
+    coverageIncludeDirectory: tests/AiDotNet.ParameterSweepWorker/bin/Release/net10.0
+    nightlyOnly: true
+    hangTimeout: 35min
+    env:
+      AIDOTNET_NETWORK_LOADING_SHARD: '2'
+  - name: Sweep - NetworkLoadingSweepTests 3/8
+    project: tests/AiDotNet.Tests/AiDotNetTests.csproj
+    framework: net10.0
+    filter: 'FullyQualifiedName~NetworkLoadingSweepTests'
+    heavy: true
+    mustCover: ['src/NeuralNetworks/*']
+    coverageIncludeDirectory: tests/AiDotNet.ParameterSweepWorker/bin/Release/net10.0
+    nightlyOnly: true
+    hangTimeout: 35min
+    env:
+      AIDOTNET_NETWORK_LOADING_SHARD: '3'
+  - name: Sweep - NetworkLoadingSweepTests 4/8
+    project: tests/AiDotNet.Tests/AiDotNetTests.csproj
+    framework: net10.0
+    filter: 'FullyQualifiedName~NetworkLoadingSweepTests'
+    heavy: true
+    mustCover: ['src/NeuralNetworks/*']
+    coverageIncludeDirectory: tests/AiDotNet.ParameterSweepWorker/bin/Release/net10.0
+    nightlyOnly: true
+    hangTimeout: 35min
+    env:
+      AIDOTNET_NETWORK_LOADING_SHARD: '4'
+  - name: Sweep - NetworkLoadingSweepTests 5/8
+    project: tests/AiDotNet.Tests/AiDotNetTests.csproj
+    framework: net10.0
+    filter: 'FullyQualifiedName~NetworkLoadingSweepTests'
+    heavy: true
+    mustCover: ['src/NeuralNetworks/*']
+    coverageIncludeDirectory: tests/AiDotNet.ParameterSweepWorker/bin/Release/net10.0
+    nightlyOnly: true
+    hangTimeout: 35min
+    env:
+      AIDOTNET_NETWORK_LOADING_SHARD: '5'
+  - name: Sweep - NetworkLoadingSweepTests 6/8
+    project: tests/AiDotNet.Tests/AiDotNetTests.csproj
+    framework: net10.0
+    filter: 'FullyQualifiedName~NetworkLoadingSweepTests'
+    heavy: true
+    mustCover: ['src/NeuralNetworks/*']
+    coverageIncludeDirectory: tests/AiDotNet.ParameterSweepWorker/bin/Release/net10.0
+    nightlyOnly: true
+    hangTimeout: 35min
+    env:
+      AIDOTNET_NETWORK_LOADING_SHARD: '6'
+  - name: Sweep - NetworkLoadingSweepTests 7/8
+    project: tests/AiDotNet.Tests/AiDotNetTests.csproj
+    framework: net10.0
+    filter: 'FullyQualifiedName~NetworkLoadingSweepTests'
+    heavy: true
+    mustCover: ['src/NeuralNetworks/*']
+    coverageIncludeDirectory: tests/AiDotNet.ParameterSweepWorker/bin/Release/net10.0
+    nightlyOnly: true
+    hangTimeout: 35min
+    env:
+      AIDOTNET_NETWORK_LOADING_SHARD: '7'
   # Four more Sweep-category surveys that no job ran at all: every shard filter excludes Category=Sweep and
   # the old sweep job named only the three classes above. Verified before adding: each passes on its own
   # (LayerOverrideRedundancy 43 s, LayerParameterSurface 66 s, ContractShadowSweep 86 s, ModelBaseCoverage
