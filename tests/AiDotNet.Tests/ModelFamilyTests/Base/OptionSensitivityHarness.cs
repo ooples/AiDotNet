@@ -958,7 +958,15 @@ public static class OptionSensitivityHarness
 
         if (underlying == typeof(bool))
         {
-            yield return current is bool flag ? !flag : true;
+            if (current is bool flag)
+            {
+                yield return !flag;
+                yield break;
+            }
+
+            // An unset value may already mean one of the two, so both are candidates.
+            yield return true;
+            yield return false;
             yield break;
         }
 
