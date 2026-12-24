@@ -177,15 +177,33 @@ public partial class ProDiff<T> : VarianceAdaptorTtsModelBase<T>, IAcousticModel
     /// <summary>
     /// Starts distillation from a separately trained teacher: this model is initialized with a copy of the teacher's
     /// parameters (§4.3) and the teacher's denoiser is frozen as the distillation target.
+    /// The teacher must use the same recipe, noise schedule and teacher time grid. The student's
+    /// number of sampling steps may differ.
     /// </summary>
     public void BeginDistillation(ProDiff<T> teacher)
     {
         Guard.NotNull(teacher);
         ThrowIfDisposed();
+        teacher.ThrowIfDisposed();
         if (teacher._denoiser is null || _denoiser is null)
             throw new NotSupportedException("Distillation needs the paper's denoiser on both models.");
+        if (_builtForRelease != FollowsRelease || teacher._builtForRelease != teacher.FollowsRelease)
+            throw new InvalidOperationException("The ProDiff recipe was changed after construction. Build the graph for the intended recipe first.");
+        ValidateTeacher(_options, teacher._options);
         SetParameters(teacher.GetParameters());
         BeginDistillation();
+    }
+
+    private static void ValidateTeacher(ProDiffOptions student, ProDiffOptions teacher)
+    {
+        if (student.Recipe != teacher.Recipe)
+            throw new ArgumentException("The ProDiff teacher and student must use the same recipe.", nameof(teacher));
+        if (student.TeacherDiffusionSteps != teacher.TeacherDiffusionSteps)
+            throw new ArgumentException("The ProDiff teacher and student must use the same TeacherDiffusionSteps.", nameof(teacher));
+        if (student.NoiseSchedule != teacher.NoiseSchedule || (student.NoiseSchedule == ProDiffNoiseSchedule.VpSde
+            ? student.MinBeta != teacher.MinBeta || student.MaxBeta != teacher.MaxBeta
+            : student.CosineScheduleOffset != teacher.CosineScheduleOffset))
+            throw new ArgumentException("The ProDiff teacher and student must use the same noise schedule and schedule parameters.", nameof(teacher));
     }
 
     private ProDiffDenoiser<T> CreateDenoiser()

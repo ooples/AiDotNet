@@ -32128,4 +32128,3 @@ override AiDotNet.TextToSpeech.FlowDiffusion.MatchaTTS<T>.TargetFftSize.get -> i
 override AiDotNet.TextToSpeech.FlowDiffusion.F5TTS<T>.TargetFftSize.get -> int
 override AiDotNet.TextToSpeech.FlowDiffusion.E2TTS<T>.TargetFftSize.get -> int
 override AiDotNet.TextToSpeech.Classic.ProDiff<T>.Deserialize(System.IO.Stream! source) -> void
-override AiDotNet.TextToSpeech.CodecBased.BarkModel<T>.Deserialize(System.IO.Stream! source) -> void

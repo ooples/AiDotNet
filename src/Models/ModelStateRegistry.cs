@@ -15,6 +15,13 @@ using Newtonsoft.Json.Serialization;
 
 namespace AiDotNet.Models;
 
+/// <summary>A diagnostic about the origin of saved weights that must survive another save.
+/// Named options readers already consume and ignore unknown keys.</summary>
+internal interface IPendingOptionsMigration
+{
+    string? PendingMigrationKey { get; }
+}
+
 internal interface IValidatableModelState
 {
     void ValidateModelState();
@@ -2728,12 +2735,18 @@ public sealed class ModelStateRegistry<T>
                 if (options is null) { w.Write(-1); return; }
 
                 var properties = ScalarOptionProperties(options.GetType());
+                string? marker = (options as IPendingOptionsMigration)?.PendingMigrationKey;
                 w.Write(NamedOptionsFormat);
-                w.Write(properties.Count);
+                w.Write(properties.Count + (marker is null ? 0 : 1));
                 foreach (var property in properties)
                 {
                     w.Write(property.Name);
                     WriteScalarOption(w, property.GetValue(options));
+                }
+                if (marker is not null)
+                {
+                    w.Write(marker);
+                    WriteScalarOption(w, true);
                 }
             },
             r =>

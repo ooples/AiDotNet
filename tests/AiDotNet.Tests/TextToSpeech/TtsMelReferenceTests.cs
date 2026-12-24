@@ -75,6 +75,42 @@ public class TtsMelReferenceTests
     }
 
     [Fact]
+    public void InfillingModels_KeepLegacyMelWarningsAcrossCopiesAndResaves()
+    {
+        var f5 = F5(MelSpectrogramType.BigVgan);
+        var e2 = E2(MelSpectrogramType.BigVgan);
+        ((AiDotNet.Models.ISavedOptionsUpgrade)f5).UpgradeSaved([nameof(f5.SampleRate)]);
+        ((AiDotNet.Models.ISavedOptionsUpgrade)e2).UpgradeSaved([nameof(e2.SampleRate)]);
+        var loadedF5 = new F5TTSOptions();
+        var loadedE2 = new E2TTSOptions();
+        Restore(new F5TTSOptions(f5), loadedF5);
+        Restore(new E2TTSOptions(e2), loadedE2);
+        Assert.True(loadedF5.HasLegacyMelWeights);
+        Assert.True(loadedE2.HasLegacyMelWeights);
+        Assert.Equal(MelSpectrogramType.BigVgan, loadedF5.MelSpectrogramType);
+        Assert.Equal(MelSpectrogramType.BigVgan, loadedE2.MelSpectrogramType);
+
+        // A new checkpoint with known provenance clears the previous file's warning.
+        Restore(F5(MelSpectrogramType.BigVgan), loadedF5);
+        Restore(E2(MelSpectrogramType.BigVgan), loadedE2);
+        Assert.False(loadedF5.HasLegacyMelWeights);
+        Assert.False(loadedE2.HasLegacyMelWeights);
+
+        static void Restore<TOptions>(TOptions from, TOptions to) where TOptions : class
+        {
+            var state = new AiDotNet.Models.ModelStateRegistry<double>();
+            state.DeclareOptions("options", () => from);
+            using var buffer = new MemoryStream();
+            using (var writer = new BinaryWriter(buffer, System.Text.Encoding.UTF8, leaveOpen: true)) state.WriteAll(writer);
+            buffer.Position = 0;
+            var readerState = new AiDotNet.Models.ModelStateRegistry<double>();
+            readerState.DeclareOptions("options", () => to);
+            using var reader = new BinaryReader(buffer);
+            readerState.ReadAll(reader);
+        }
+    }
+
+    [Fact]
     public void GradTtsCoMoSpeechAndMatcha_UseHiFiGansMel()
     {
         using var grad = new GradTTS<double>(Architecture(80), new GradTTSOptions
@@ -89,6 +125,20 @@ public class TtsMelReferenceTests
         AssertMatches("MatchaTTS", Target(como));
         using var matcha = new MatchaTTS<double>(Architecture(80), new MatchaTTSOptions { HiddenDim = 16, NumHeads = 2, NumEncoderLayers = 1 });
         AssertMatches("MatchaTTS", Target(matcha));
+    }
+
+    [Fact]
+    public void HiFiGanMel_RequiresOneCompleteFrameBeforeSlicing()
+    {
+        var mel = new AiDotNet.TextToSpeech.Vocoders.DifferentiableMel<double>(
+            AiDotNetEngine.Current, 24000, 1024, 256, 1024, 80, 0, 12000);
+        foreach (int length in new[] { 0, 1, 255 })
+        {
+            var error = Assert.Throws<ArgumentException>(() => mel.Magnitude(new Tensor<double>(new[] { length })));
+            Assert.Equal("audio", error.ParamName);
+            Assert.Contains("256", error.Message);
+        }
+        Assert.Equal(new[] { 1, 513 }, mel.Magnitude(new Tensor<double>(new[] { 256 })).Shape.ToArray());
     }
 
     [Fact]

@@ -33,14 +33,16 @@ public class ProDiffReferenceTests
     }
 
     private static ProDiff<double> Create(ProDiffNoiseSchedule schedule = ProDiffNoiseSchedule.VpSde,
-        ProDiffRecipe recipe = ProDiffRecipe.Released, double minBeta = 0.1, double maxBeta = 40.0) => new(
+        ProDiffRecipe recipe = ProDiffRecipe.Released, double minBeta = 0.1, double maxBeta = 40.0,
+        int teacherSteps = 4, double cosineOffset = 0.008, int studentSteps = 2) => new(
         new NeuralNetworkArchitecture<double>(InputType.OneDimensional, NeuralNetworkTaskType.Regression, inputSize: 8, outputSize: 8) { RandomSeed = 11 },
         new ProDiffOptions
         {
             EncoderDim = 6, HiddenDim = 6, NumHeads = 2, NumEncoderLayers = 1, FftFilterSize = 8, PrenetLayers = 1, DropoutRate = 0,
             VariancePredictorFilterSize = 8, VariancePredictorDropout = 0, NumPitchBins = 8, NumEnergyBins = 8, DenoiserLayers = 2,
             DenoiserChannels = 8, MelChannels = 8, FftSize = 64, HopSize = 16, SampleRate = 8000, NoiseSchedule = schedule, Recipe = recipe,
-            MinBeta = minBeta, MaxBeta = maxBeta,
+            MinBeta = minBeta, MaxBeta = maxBeta, CosineScheduleOffset = cosineOffset,
+            TeacherDiffusionSteps = teacherSteps, NumDiffusionSteps = studentSteps,
         });
 
     private static ProDiffDenoiser<double> Denoiser(ProDiff<double> model) => PrivateState.NotNull(model.Denoiser, "the denoiser");
@@ -116,6 +118,35 @@ public class ProDiffReferenceTests
         var actual = model.Sample(Matrix("condition"), new StoredDraws());
         Assert.Equal(expected.Shape.ToArray(), actual.Shape.ToArray());
         for (int i = 0; i < expected.Length; i++) Assert.Equal(expected[i], actual[i], 8);
+    }
+
+    [Theory]
+    [InlineData(ProDiffNoiseSchedule.VpSde, ProDiffNoiseSchedule.VpSde, ProDiffRecipe.Paper, 4, 0.1, 40.0, 0.008)]
+    [InlineData(ProDiffNoiseSchedule.VpSde, ProDiffNoiseSchedule.Cosine, ProDiffRecipe.Released, 4, 0.1, 40.0, 0.008)]
+    [InlineData(ProDiffNoiseSchedule.VpSde, ProDiffNoiseSchedule.VpSde, ProDiffRecipe.Released, 8, 0.1, 40.0, 0.008)]
+    [InlineData(ProDiffNoiseSchedule.VpSde, ProDiffNoiseSchedule.VpSde, ProDiffRecipe.Released, 4, 0.2, 40.0, 0.008)]
+    [InlineData(ProDiffNoiseSchedule.VpSde, ProDiffNoiseSchedule.VpSde, ProDiffRecipe.Released, 4, 0.1, 30.0, 0.008)]
+    [InlineData(ProDiffNoiseSchedule.Cosine, ProDiffNoiseSchedule.Cosine, ProDiffRecipe.Released, 4, 0.1, 40.0, 0.015)]
+    public void Distillation_RejectsIncompatibleTeachersBeforeCopyingWeights(ProDiffNoiseSchedule schedule,
+        ProDiffNoiseSchedule teacherSchedule, ProDiffRecipe teacherRecipe, int steps, double min, double max, double offset)
+    {
+        using var model = Create(schedule);
+        using var teacher = Create(teacherSchedule, teacherRecipe, min, max, steps, offset);
+        Denoiser(teacher).LoadTorchWeights(Weights("teacher_weights"));
+        var before = model.GetParameters().ToArray();
+        var error = Assert.Throws<ArgumentException>(() => model.BeginDistillation(teacher));
+        Assert.Equal("teacher", error.ParamName);
+        Assert.Equal(ProDiffTrainingPhase.Teacher, model.CurrentPhase);
+        Assert.Equal(before, model.GetParameters().ToArray());
+    }
+
+    [Fact]
+    public void Distillation_AllowsDifferentStudentStepCountsAndUnusedScheduleSettings()
+    {
+        using var model = Create(studentSteps: 1);
+        using var teacher = Create(cosineOffset: 0.1);
+        model.BeginDistillation(teacher);
+        Assert.Equal(ProDiffTrainingPhase.Distillation, model.CurrentPhase);
     }
 
     [Fact]

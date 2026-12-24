@@ -14,16 +14,22 @@ namespace AiDotNet.TextToSpeech.FlowDiffusion;
 /// <para><b>For Beginners:</b> These options configure the F5TTS model. Default values follow the original paper settings.</para>
 /// </remarks>
 [Newtonsoft.Json.JsonConverter(typeof(InfillingOptionsConverter))]
-public class E2TTSOptions : TtsModelOptions, AiDotNet.Models.ISavedOptionsUpgrade
+public class E2TTSOptions : TtsModelOptions, AiDotNet.Models.ISavedOptionsUpgrade, AiDotNet.Models.IPendingOptionsMigration
 {
+    // Keep the selected current frontend AND the origin of unchanged legacy weights across a re-save.
+    private const string LegacyMelKey = "$legacy-mel-weights";
+    internal bool HasLegacyMelWeights { get; private set; }
+    string? AiDotNet.Models.IPendingOptionsMigration.PendingMigrationKey => HasLegacyMelWeights ? LegacyMelKey : null;
+
     /// <summary>Tells the owner of a file that does not name <see cref="MelSpectrogramType"/> that it was trained on a mel
     /// spectrogram this release no longer makes.</summary>
     void AiDotNet.Models.ISavedOptionsUpgrade.UpgradeSaved(ICollection<string> savedNames)
     {
         if (savedNames is null) throw new ArgumentNullException(nameof(savedNames));
-        if (savedNames.Contains(nameof(MelSpectrogramType))) return;
+        HasLegacyMelWeights = !savedNames.Contains(nameof(MelSpectrogramType)) || savedNames.Contains(LegacyMelKey);
+        if (!HasLegacyMelWeights) return;
         System.Diagnostics.Trace.TraceWarning(
-            "This E2TTS file was saved by release 0.236 or older, which trained on another mel spectrogram than the official code. "
+            "This E2TTS file carries weights from release 0.236 or older, which trained on another mel spectrogram than the official code. "
             + "Reference recordings are now read as the official code reads them, so train the model again or load official weights.");
     }
 
@@ -57,6 +63,7 @@ public class E2TTSOptions : TtsModelOptions, AiDotNet.Models.ISavedOptionsUpgrad
         MaxGradientNorm = other.MaxGradientNorm;
         SamplingSeed = other.SamplingSeed;
         MelSpectrogramType = other.MelSpectrogramType;
+        HasLegacyMelWeights = other.HasLegacyMelWeights;
     }
 
     /// <summary>Creates E2 TTS Base.</summary>

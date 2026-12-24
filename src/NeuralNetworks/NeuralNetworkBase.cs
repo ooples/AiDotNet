@@ -24380,11 +24380,16 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
             throw new ArgumentException("Serialized data cannot be empty.", nameof(source));
 
         ModelPersistenceGuard.EnforceBeforeDeserialize();
+        ValidateCheckpointBeforeRestore(source);
         DeserializeInternalUnchecked(source);
         _ = ModelStateEnvelope.ReadOwned(DeclaredState, source, restoreAfterParameters: true);
         OnMutableConstructorConfigurationRestored();
         InvalidateWeightCachesAfterSuccessfulWeightUpdate();
     }
+
+    /// <summary>Rejects incompatible files after authorization and before any saved state is applied.
+    /// The standard reader rewinds the payload when validation succeeds.</summary>
+    private protected virtual void ValidateCheckpointBeforeRestore(Stream source) { }
 
     /// <summary>
     /// Internal, non-virtual, no-guard deserialization used by trusted
