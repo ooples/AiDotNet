@@ -77,7 +77,6 @@ public abstract class TabNetBase<T>
 
     // Shared layers across all decision steps
     private readonly List<FullyConnectedLayer<T>> _sharedFCLayers;
-    private readonly List<GhostBatchNormalization<T>> _sharedBNLayers;
 
     // Feature Transformers for each decision step
     private readonly List<FeatureTransformerLayer<T>> _featureTransformers;
@@ -138,7 +137,6 @@ public abstract class TabNetBase<T>
 
         // Initialize shared layers
         _sharedFCLayers = [];
-        _sharedBNLayers = [];
         InitializeSharedLayers();
 
         // Initialize decision step components
@@ -157,22 +155,13 @@ public abstract class TabNetBase<T>
     /// </summary>
     private void InitializeSharedLayers()
     {
-        int currentDim = InputDim;
-        int hiddenDim = Options.FeatureDimension * 2; // GLU doubles then halves
+        // The width of the transformers that use them, n_a + n_d; GLU doubles it, then halves it.
+        int hiddenDim = (Options.FeatureDimension + Options.OutputDimension) * 2;
 
         for (int i = 0; i < Options.NumSharedLayers; i++)
         {
             var fc = new FullyConnectedLayer<T>(hiddenDim, (IActivationFunction<T>?)null);
             _sharedFCLayers.Add(fc);
-
-            var bn = new GhostBatchNormalization<T>(
-                hiddenDim,
-                Options.VirtualBatchSize,
-                Options.BatchNormalizationMomentum,
-                Options.Epsilon);
-            _sharedBNLayers.Add(bn);
-
-            currentDim = Options.FeatureDimension;
         }
     }
 
@@ -189,7 +178,7 @@ public abstract class TabNetBase<T>
                 InputDim,
                 Options.FeatureDimension + Options.OutputDimension, // Split between attention and output
                 _sharedFCLayers.Count > 0 ? _sharedFCLayers : null,
-                _sharedBNLayers.Count > 0 ? _sharedBNLayers : null,
+                null, // the steps share the weights; each normalizes its own input
                 Options.NumSharedLayers,
                 Options.NumStepSpecificLayers,
                 Options.VirtualBatchSize,
@@ -557,6 +546,12 @@ public abstract class TabNetBase<T>
         // Initial BN
         parts.Add(_initialBN.GetParameters());
 
+        // Weights shared by the steps; no transformer counts them as its own
+        foreach (var fc in _sharedFCLayers)
+        {
+            parts.Add(fc.GetParameters());
+        }
+
         // Feature Transformers
         foreach (var ft in _featureTransformers)
         {
@@ -584,6 +579,11 @@ public abstract class TabNetBase<T>
 
         // Initial BN
         offset = SetComponentParameters(_initialBN, parameters, offset);
+
+        foreach (var fc in _sharedFCLayers)
+        {
+            offset = SetComponentParameters(fc, parameters, offset);
+        }
 
         // Feature Transformers
         foreach (var ft in _featureTransformers)
@@ -641,6 +641,7 @@ public abstract class TabNetBase<T>
         get
         {
             int count = checked((int)_initialBN.ParameterCount);
+            count += (int)_sharedFCLayers.Sum(fc => fc.ParameterCount);
             count += (int)_featureTransformers.Sum(ft => ft.ParameterCount);
             count += (int)_attentiveTransformers.Sum(at => at.ParameterCount);
             count += (int)_outputLayer.ParameterCount;
@@ -653,6 +654,10 @@ public abstract class TabNetBase<T>
     /// </summary>
     public void UpdateParameters(T learningRate)
     {
+        foreach (var fc in _sharedFCLayers)
+        {
+            fc.UpdateParameters(learningRate);
+        }
         foreach (var ft in _featureTransformers)
         {
             ft.UpdateParameters(learningRate);
@@ -697,10 +702,6 @@ public abstract class TabNetBase<T>
         foreach (var fc in _sharedFCLayers)
         {
             fc.SetTrainingMode(isTraining);
-        }
-        foreach (var bn in _sharedBNLayers)
-        {
-            bn.SetTrainingMode(isTraining);
         }
         foreach (var ft in _featureTransformers)
         {
