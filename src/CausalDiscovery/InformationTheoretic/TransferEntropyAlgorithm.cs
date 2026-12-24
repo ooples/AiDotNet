@@ -183,33 +183,4 @@ public class TransferEntropyAlgorithm<T> : InfoTheoreticBase<T>
         var residuals = Engine.TensorSubtract(y, Engine.TensorMatMul(X, beta.AsTensor().Reshape(new[] { p, 1 })));
         return NumOps.ToDouble(Engine.TensorSum(Engine.TensorSquare(residuals))) / n;
     }
-
-    /// <summary>
-    /// Fallback for deterministic data where OLS residuals are near-zero.
-    /// Uses lagged Pearson correlation as a proxy for transfer entropy.
-    /// </summary>
-    private double ComputeCorrelationFallback(Matrix<T> data, int source, int target, int n)
-    {
-        int effectiveN = n - 1;
-        if (effectiveN < 3) return 0;
-
-        // x = source[t - 1], y = target[t] for t = 1..n-1, with raw-moment covariance and variances
-        var values = Tensor<T>.FromMatrix(data);
-        var x = Engine.TensorSlice(Engine.TensorSliceAxis(values, 1, source), new[] { 0 }, new[] { effectiveN });
-        var y = Engine.TensorSlice(Engine.TensorSliceAxis(values, 1, target), new[] { 1 }, new[] { effectiveN });
-        T nT = NumOps.FromDouble(effectiveN);
-        T meanX = NumOps.Divide(Engine.TensorSum(x), nT);
-        T meanY = NumOps.Divide(Engine.TensorSum(y), nT);
-        T covXY = NumOps.Subtract(NumOps.Divide(Engine.TensorSum(Engine.TensorMultiply(x, y)), nT), NumOps.Multiply(meanX, meanY));
-        T varX = NumOps.Subtract(NumOps.Divide(Engine.TensorSum(Engine.TensorSquare(x)), nT), NumOps.Multiply(meanX, meanX));
-        T varY = NumOps.Subtract(NumOps.Divide(Engine.TensorSum(Engine.TensorSquare(y)), nT), NumOps.Multiply(meanY, meanY));
-
-        T tiny = NumOps.FromDouble(1e-15);
-        if (NumOps.LessThan(varX, tiny) || NumOps.LessThan(varY, tiny)) return 0;
-
-        T r = NumOps.Abs(NumOps.Divide(covXY, NumOps.Sqrt(NumOps.Multiply(varX, varY))));
-        if (!NumOps.GreaterThan(r, NumOps.FromDouble(_threshold))) return 0;
-        return NumOps.ToDouble(NumOps.Multiply(NumOps.FromDouble(-0.5),
-            NumOps.Log(NumOps.Add(NumOps.Subtract(NumOps.One, NumOps.Multiply(r, r)), tiny))));
-    }
 }
