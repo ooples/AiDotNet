@@ -1,6 +1,10 @@
 using System;
 using System.IO;
 using System.Linq;
+using AiDotNet.Enums;
+using AiDotNet.NeuralNetworks;
+using AiDotNet.NeuralNetworks.Layers;
+using AiDotNet.TextToSpeech.CodecBased;
 using AiDotNet.TextToSpeech.FrontEnd;
 using Newtonsoft.Json.Linq;
 using Xunit;
@@ -9,8 +13,7 @@ namespace AiDotNet.Tests.TextToSpeech;
 
 /// <summary>
 /// FireRedTTS's text front end against the release's own code (tools/reference-data/fireredtts_text_reference.py):
-/// preprocess_text, rettt, lingua's English/Chinese detection, TextNormalizer.tn, the tokenizer's ids, text_split and
-/// sentencex's segmentation.
+/// lingua's English/Chinese detection and sentencex's segmentation; and the error of the text steps that are not available.
 /// </summary>
 public class FireRedTtsTextTests
 {
@@ -26,61 +29,34 @@ public class FireRedTtsTextTests
     private static string Show(string s) => string.Concat(s.Select(c => c < 128 ? c.ToString() : $"\\u{(int)c:X4}"));
 
     [Fact]
-    public void Normalizer_MatchesTheRelease()
+    public void LanguageDetection_MatchesTheReleaseOnItsCases()
     {
         foreach (var c in Fixture()["cases"]!)
-        {
-            string text = (string)c["text"]!;
-            string label = Show(text);
-            string preprocessed = FireRedTtsTextNormalizer.Preprocess(text);
-            Assert.True((string)c["preprocessed"]! == preprocessed, $"preprocess_text of '{label}': '{Show((string)c["preprocessed"]!)}' vs '{Show(preprocessed)}'");
-            string abbreviated = FireRedTtsTextNormalizer.Abbreviations(preprocessed);
-            Assert.True((string)c["rettt"]! == abbreviated, $"rettt of '{label}'");
-            Assert.True((string?)c["detected"] == FireRedTtsLanguageDetector.Detect(abbreviated), $"detection of '{label}'");
-            var (normalized, language) = FireRedTtsTextNormalizer.Normalize(PythonText.Strip(text));
-            Assert.True((string)c["normalized"]! == normalized, $"tn of '{label}': '{Show((string)c["normalized"]!)}' vs '{Show(normalized)}'");
-            Assert.True((string)c["language"]! == language, $"language of '{label}'");
-        }
+            Assert.True((string?)c["detected"] == FireRedTtsLanguageDetector.Detect((string?)c["rettt"] ?? ""), $"detection of '{Show((string?)c["text"] ?? "")}'");
     }
 
     [Fact]
-    public void Tokenizer_MatchesTheRelease()
+    public void TextEntryPoints_GiveAClearError()
     {
-        var tokenizer = FireRedTtsTokenizer.Get(instructionTokens: false);
-        Assert.Equal(57184, FireRedTtsTokenizer.RankCount);
-        Assert.Equal(57184, tokenizer.Special("[STOP]"));
-        Assert.Equal(57187, tokenizer.Special("[START]"));
-        foreach (var c in Fixture()["cases"]!)
-        {
-            string text = (string)c["text"]!;
-            var want = c["ids"]!.Select(v => (int)v).ToArray();
-            var got = tokenizer.Encode(text);
-            Assert.True(want.SequenceEqual(got), $"ids of '{Show(text)}': [{string.Join(",", want)}] vs [{string.Join(",", got)}]");
-        }
+        using var model = FireRedTtsFixture.CreateUntrained<double>();
+        foreach (var call in new Action[] { () => model.SplitText("Hello."), () => model.TokenizeText("Hello."),
+            () => model.TextToTokens("Hello."), () => model.Synthesize("Hello.") })
+            Assert.Contains("Predict", Assert.Throws<NotSupportedException>(call).Message);
+        Assert.Throws<ArgumentException>(() => model.TokenizeText("Hello.", "xx"));
     }
 
     [Fact]
-    public void TextSplit_MatchesTheRelease()
+    public void CallerSuppliedLayers_DoNotFallBackToCharacterEncoding()
     {
-        foreach (var c in Fixture()["cases"]!)
-        {
-            string text = (string)c["text"]!;
-            var want = c["split"]!.Select(v => (string)v!).ToArray();
-            var got = FireRedTtsTextSplitter.Split(text, dropLastPiece: true);
-            Assert.True(want.SequenceEqual(got), $"text_split of '{Show(text)}': [{string.Join(" | ", want.Select(Show))}] vs [{string.Join(" | ", got.Select(Show))}]");
-        }
-    }
+        var architecture = new NeuralNetworkArchitecture<double>(InputType.OneDimensional,
+            NeuralNetworkTaskType.Generative, inputSize: 1, outputSize: 1, layers: [new DenseLayer<double>(1)]);
+        using var model = new FireRedTTS<double>(architecture, FireRedTtsFixture.Options());
 
-    [Fact]
-    public void TextSplit_KeepsTheLastPieceByDefault()
-    {
-        const string text = "The quick brown fox jumps over the lazy dog. It was a sunny day in the park. "
-            + "Children were playing football happily. Then it started raining heavily over the whole town.";
-        var release = FireRedTtsTextSplitter.Split(text, dropLastPiece: true);
-        var fixedSplit = FireRedTtsTextSplitter.Split(text);
-        Assert.Equal(release.Count + 1, fixedSplit.Count);
-        Assert.Equal("Then it started raining heavily over the whole town.", fixedSplit[fixedSplit.Count - 1]);
-        Assert.Equal(text.Replace(" ", ""), string.Concat(fixedSplit).Replace(" ", ""));
+        Assert.Contains("Predict", Assert.Throws<NotSupportedException>(() => model.TextToTokens("Hello.")).Message);
+        Assert.Contains("Predict", Assert.Throws<NotSupportedException>(() => model.Synthesize("Hello.")).Message);
+        string missing = new string[1].Single(); // null, as code without nullable checks can pass it
+        Assert.Throws<ArgumentNullException>(() => model.TextToTokens(missing));
+        Assert.Throws<ArgumentNullException>(() => model.Synthesize(missing));
     }
 
     [Fact]

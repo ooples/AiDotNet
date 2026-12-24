@@ -126,6 +126,28 @@ public class NOTEARSLowRank<T> : ContinuousOptimizationBase<T>
 
         if (n < 2 || d < 2) return new Matrix<T>(d, d);
 
+        // The acyclicity residual subtracts d from a trace close to d. For d = 4, a single float
+        // ulp there is already ~4.8e-7 against a stopping tolerance of 1e-6. Rounding that residual,
+        // the factors and the line-search objective at each step can change which edges survive.
+        // Solve in double from the supplied samples, then round only the final graph.
+        if (typeof(T) == typeof(float))
+        {
+            var solver = new NOTEARSLowRank<double>(new CausalDiscoveryOptions
+            {
+                MaxRank = _maxRank,
+                InnerIterations = _innerIterations,
+                MaxIterations = MaxIterations,
+                MaxPenalty = _rhoMax,
+                AcyclicityTolerance = HTolerance,
+                SparsityPenalty = Lambda1,
+                EdgeThreshold = WThreshold,
+                InitScale = _initScale,
+                Seed = _seed,
+            });
+            var adjacency = solver.DiscoverStructureUnscoped(Tensor<T>.FromMatrix(data).Cast<double>().ToMatrix());
+            return Tensor<double>.FromMatrix(adjacency).Cast<T>().ToMatrix();
+        }
+
         // The reference evaluates standardized SEM observations. Normalize at
         // the public API boundary so callers get the same numerical regime.
         var X = StandardizeData(data);
@@ -220,9 +242,9 @@ public class NOTEARSLowRank<T> : ContinuousOptimizationBase<T>
             if (rhoCapped) break;
         }
 
-        // Final reconstruction and thresholding (with covariance fallback)
+        // Final reconstruction and thresholding
         var result = ReconstructW(A, B, d, rank);
-        return ThresholdWithFallback(result, WThreshold, data);
+        return ThresholdAndClean(result, WThreshold);
     }
 
     /// <summary>

@@ -71,7 +71,7 @@ namespace AiDotNet.Finance.Forecasting.Transformers;
 [ResearchPaper("Crossformer: Transformer Utilizing Cross-Dimension Dependency for Multivariate Time Series Forecasting", "https://openreview.net/forum?id=vSVLM2j9eie", Year = 2023, Authors = "Yunhao Zhang, Junchi Yan")]
 [PaperOptimizer(OptimizerKind.Adam, LearningRate = 1e-3, ReferenceBatchSize = 16,
                 DecayRate = 0.98, StepSize = 2, MaxGradientNorm = 5.0,
-                Schedule = LearningRateSchedulerType.Exponential,
+                Schedule = LearningRateSchedulerType.Step,
                 ScheduleStepMode = SchedulerStepMode.StepPerEpoch,
                 Source = "Zhang and Yan 2023, Sec. 4: all models train for 100 epochs with Adam at an "
                         + "initial learning rate of 1e-3, a batch size of 2 across 8 GPUs, the rate "

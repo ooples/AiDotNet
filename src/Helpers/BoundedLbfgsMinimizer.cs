@@ -26,7 +26,7 @@ internal sealed class BoundedLbfgsMinimizer
     private const double Armijo = 1e-4;
 
     private readonly int _n;
-    private readonly double[] _z, _zTrial, _x, _g, _gTrial, _d, _pg, _q, _alphaBuffer, _rho;
+    private readonly double[] _z, _zTrial, _x, _g, _gTrial, _d, _q, _alphaBuffer, _rho;
     private readonly double[][] _s, _y;
     private readonly bool[] _fixed;
     private readonly double[] _scale;
@@ -42,7 +42,6 @@ internal sealed class BoundedLbfgsMinimizer
         _g = new double[dimensions];
         _gTrial = new double[dimensions];
         _d = new double[dimensions];
-        _pg = new double[dimensions];
         _q = new double[dimensions];
         _alphaBuffer = new double[Memory];
         _rho = new double[Memory];
@@ -78,11 +77,16 @@ internal sealed class BoundedLbfgsMinimizer
     /// The typical size of f (positive). The search runs on f / valueScale, so its stopping rules mean the same for
     /// a series measured in millionths as for one measured in millions; the returned value is in f's own units.
     /// </param>
+    /// <param name="onIteration">Called with f after every accepted step; returning false stops the search. Null for none.</param>
+    /// <param name="meetsTolerance">Optional replacement for the projected-gradient test. Receives the current
+    /// point and gradient in scaled coordinates. Both arrays belong to the minimizer and must be read only.</param>
     /// <returns>f at the solution.</returns>
     internal double Minimize(
         Objective objective, double[] start, double[] lower, double[] upper, double[] scale,
         int maxIterations = 1000, double relativeTolerance = 1e-15, double gradientTolerance = 1e-12,
-        double valueScale = 1.0)
+        double valueScale = 1.0,
+        Func<double, bool>? onIteration = null,
+        Func<double[], double[], bool>? meetsTolerance = null)
     {
         int n = _n;
         if (start.Length != n || lower.Length != n || upper.Length != n || scale.Length != n)
@@ -117,13 +121,15 @@ internal sealed class BoundedLbfgsMinimizer
             for (int i = 0; i < n; i++)
             {
                 double lo = lower[i] / scale[i], hi = upper[i] / scale[i];
-                double moved = Clamp(_z[i] - _g[i], lo, hi) - _z[i];
-                _pg[i] = moved;
-                largest = Math.Max(largest, Math.Abs(moved));
+                if (meetsTolerance is null)
+                {
+                    double moved = Clamp(_z[i] - _g[i], lo, hi) - _z[i];
+                    largest = Math.Max(largest, Math.Abs(moved));
+                }
                 _fixed[i] = (_z[i] <= lo && _g[i] > 0.0) || (_z[i] >= hi && _g[i] < 0.0);
             }
 
-            if (largest <= gradientTolerance * Math.Max(1.0, Math.Abs(f)))
+            if (meetsTolerance?.Invoke(_z, _g) ?? (largest <= gradientTolerance * Math.Max(1.0, Math.Abs(f))))
             {
                 break;
             }
@@ -218,6 +224,7 @@ internal sealed class BoundedLbfgsMinimizer
             Array.Copy(_zTrial, _z, n);
             Array.Copy(_gTrial, _g, n);
             f = fTrial;
+            if (onIteration is not null && !onIteration(f * _valueScale)) break;
             if (previous - f <= relativeTolerance * Math.Max(Math.Max(Math.Abs(previous), Math.Abs(f)), 1e-300))
             {
                 break;

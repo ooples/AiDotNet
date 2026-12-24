@@ -8,6 +8,8 @@ import tempfile
 from types import SimpleNamespace
 import unittest
 
+import torch
+
 import benchmark
 import benchmark_telemetry
 
@@ -21,6 +23,10 @@ def arguments(**overrides):
 
 
 class BenchmarkArgumentTests(unittest.TestCase):
+    def test_dcgan_rejects_singleton_training_batches_before_any_work(self):
+        with self.assertRaisesRegex(ValueError, "BatchNorm1d"):
+            benchmark.run(arguments(models="dcgan", batch_size=1))
+
     def test_hifigan_rejects_other_training_batch_sizes_before_any_work(self):
         with self.assertRaisesRegex(ValueError, "--batch-size 1"):
             benchmark.run(arguments(models="hifigan-v1", batch_size=64))
@@ -46,6 +52,39 @@ class BenchmarkArgumentTests(unittest.TestCase):
             benchmark._reject_artifact_collisions(arguments(output=report, lstm_fixture=Path(temp) / "fixture",
                                                             lstm_numerics=Path(temp) / "numerics"))
             benchmark._reject_artifact_collisions(arguments(output=report))
+
+
+class DcganContractTests(unittest.TestCase):
+    def test_a_step_updates_all_generator_statistics_once(self):
+        import copy
+        with torch.random.fork_rng(devices=[]):
+            torch.manual_seed(71)
+            model = benchmark.DCGAN64().train()
+            reference = copy.deepcopy(model.generator)
+            z, real = model.make_batch(2, torch.device("cpu"))
+            with torch.no_grad():
+                expected_samples = reference(z)
+            samples = model._discriminator_samples(z)
+            self.assertFalse(samples.requires_grad)
+            torch.testing.assert_close(samples, expected_samples, atol=0, rtol=0)
+            model.train_step(z, real)
+            actual = dict(model.generator.named_buffers())
+            expected = dict(reference.named_buffers())
+            self.assertEqual(12, len(expected))  # Mean, variance and counter for each of four layers.
+            self.assertEqual(expected.keys(), actual.keys())
+            for name, value in expected.items():
+                with self.subTest(buffer=name):
+                    torch.testing.assert_close(actual[name], value, atol=0, rtol=0)
+
+    def test_normalization_matches_the_csharp_projection_and_blocks(self):
+        with torch.device("meta"):
+            model = benchmark.DCGAN64()
+        projection = [layer for layer in model.generator if isinstance(layer, torch.nn.BatchNorm1d)]
+        up = [layer for layer in model.generator if isinstance(layer, torch.nn.BatchNorm2d)]
+        down = [layer for layer in model.discriminator if isinstance(layer, torch.nn.BatchNorm2d)]
+        self.assertEqual([1e-8], [layer.eps for layer in projection])
+        self.assertEqual([1e-8] * 3, [layer.eps for layer in up])
+        self.assertEqual([1e-8] * 3, [layer.eps for layer in down])
 
 
 class PhaseMarkerTests(unittest.TestCase):

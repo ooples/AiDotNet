@@ -129,6 +129,26 @@ public class ExactWriteOptimizerFacadeTests
         return s / pred.Length;
     }
 
+    [Fact]
+    public void CompiledGradients_ReleaseWorkBeforeTheCallerArenaEnds()
+    {
+        var (_, _, inputs, targets) = CreateDataset(seed: 7);
+        using var model = CreateMlp(seed: 3);
+        model.SetBaseTrainOptimizer(CreateExactWrite(epochs: 30));
+
+        // A fit can keep its arena open for many batches. After tracing, each update must
+        // finish without adding another batch's intermediate buffers to that arena.
+        using var caller = TensorArena.Create(poolWhenNested: true);
+        model.Train(inputs, targets);
+        int retainedAfterWarmup = caller.TrackedArrayCount;
+        for (int step = 1; step < 6; step++)
+            model.Train(inputs, targets);
+
+        Assert.Equal(6L, model.CompiledGradientsStepCount);
+        Assert.Same(caller, TensorArena.Current);
+        Assert.Equal(retainedAfterWarmup, caller.TrackedArrayCount);
+    }
+
     // The compiled forward and backward serve every gradient-based optimizer without a fused kernel, not only the exact
     // write: each still trains through its own Step.
     [Theory(Timeout = 180000)]

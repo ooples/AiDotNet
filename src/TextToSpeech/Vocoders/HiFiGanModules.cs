@@ -890,6 +890,11 @@ internal sealed class DifferentiableMel<T>
     {
         var ops = MathHelper.GetNumericOperations<T>();
         int length = audio.Length, pad = (_fft - _hop) / 2;
+        // The first window must fit. For negative numerators integer division truncates
+        // toward zero and would otherwise request a full FFT from a shorter padded input.
+        int minimum = _fft - 2 * pad;
+        if (length < minimum)
+            throw new ArgumentException($"One complete spectrogram frame requires at least {minimum} samples. Received {length}.", nameof(audio));
         var column = _engine.Reshape(audio, new[] { length, 1 });
         var headRows = new int[pad];
         var tailRows = new int[pad];

@@ -28,6 +28,10 @@ namespace AiDotNet.Optimizers;
 /// <typeparam name="TOutput">The model output type.</typeparam>
 public class DAdaptAdamOptimizer<T, TInput, TOutput> : GradientBasedOptimizerBase<T, TInput, TOutput>
 {
+    /// <inheritdoc/>
+    /// <remarks>This optimizer's update is not proportional to one learning rate per parameter.</remarks>
+    internal override bool SupportsLearningRatePerParameter => false;
+
     private DAdaptAdamOptimizerOptions<T, TInput, TOutput> _options => (DAdaptAdamOptimizerOptions<T, TInput, TOutput>)Options;
 
     private readonly IndexedTapeState<(double[] S, double[] M, double[] V)> _state;
@@ -98,7 +102,7 @@ public class DAdaptAdamOptimizer<T, TInput, TOutput> : GradientBasedOptimizerBas
             _distanceInitialized = true;
         }
         double lr = GetCurrentLearningRate();
-        double beta1 = o.Beta1, beta2 = o.Beta2, eps = o.Epsilon, decay = o.WeightDecay;
+        double beta1 = o.Beta1, beta2 = o.Beta2, eps = o.Epsilon;
         double dlr = _distance * lr;
         double gSq = 0, skSqWeighted = 0, skL1 = 0;
         // A sharded step sums each parameter's part, then the parts of all ranks in parameter order.
@@ -107,6 +111,7 @@ public class DAdaptAdamOptimizer<T, TInput, TOutput> : GradientBasedOptimizerBas
         for (int k = 0; k < groups.Count; k++)
         {
             var (values, grad, (s, m, v)) = groups[k];
+            double decay = parameters is null ? o.WeightDecay : WeightDecayOf(parameters[k], o.WeightDecay);
             double groupGSq = parts is null ? gSq : 0.0;
             double groupSkSq = parts is null ? skSqWeighted : 0.0;
             double groupSkL1 = parts is null ? skL1 : 0.0;
@@ -154,8 +159,10 @@ public class DAdaptAdamOptimizer<T, TInput, TOutput> : GradientBasedOptimizerBas
             _distance = Math.Max(_distance, Math.Min(dHat, _distance * o.GrowthRate));
         }
         _gsqWeighted = gsqWeighted;
-        foreach (var (values, _, (_, m, v)) in groups)
+        for (int k = 0; k < groups.Count; k++)
         {
+            var (values, _, (_, m, v)) = groups[k];
+            double decay = parameters is null ? o.WeightDecay : WeightDecayOf(parameters[k], o.WeightDecay);
             for (int i = 0; i < values.Length; i++)
             {
                 double denominator = Math.Sqrt(v[i]) + eps;

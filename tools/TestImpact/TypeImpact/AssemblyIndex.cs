@@ -92,7 +92,7 @@ internal sealed class AssemblyIndex
         return assemblies;
     }
 
-    public static AssemblyIndex Load(IEnumerable<string> binDirectories, string repoRoot)
+    public static AssemblyIndex Load(IEnumerable<string> binDirectories, string repoRoot, bool inventoryOnly = false)
     {
         var index = new AssemblyIndex();
         index._assemblies.AddRange(Open(binDirectories, repoRoot));
@@ -102,14 +102,22 @@ internal sealed class AssemblyIndex
             throw new InvalidOperationException("no assembly in the given bin directories has a portable PDB under the repository");
         }
 
+        // Inventory needs test metadata and inherited methods, never the IL reference graph
+        // or document map. Keep every assembly open for cross-assembly base resolution.
         foreach (var asm in index._assemblies)
         {
-            index.CreateNodes(asm);
+            if (!inventoryOnly || asm.ReferencesXunit)
+            {
+                index.CreateNodes(asm, inventoryOnly);
+            }
         }
 
-        foreach (var asm in index._assemblies)
+        if (!inventoryOnly)
         {
-            index.CollectEdges(asm);
+            foreach (var asm in index._assemblies)
+            {
+                index.CollectEdges(asm);
+            }
         }
 
         foreach (var asm in index._assemblies.Where(a => a.ReferencesXunit))
@@ -120,7 +128,7 @@ internal sealed class AssemblyIndex
         return index;
     }
 
-    private void CreateNodes(LoadedAssembly asm)
+    private void CreateNodes(LoadedAssembly asm, bool inventoryOnly)
     {
         var md = asm.Metadata;
         foreach (var handle in md.TypeDefinitions)
@@ -141,12 +149,13 @@ internal sealed class AssemblyIndex
             }
 
             asm.NodeOf[handle] = node;
-            if (DeclaresVisibleConstant(md, handle))
+            if (!inventoryOnly && DeclaresVisibleConstant(md, handle))
             {
                 node.DeclaresVisibleConstant = true;
             }
         }
 
+        if (inventoryOnly) return;
         foreach (var (typeHandle, documents) in asm.DocumentsByType())
         {
             var node = asm.NodeOf[typeHandle];

@@ -197,8 +197,12 @@ namespace AiDotNet.AutoML
         /// <summary>
         /// Sets the models to consider in the search
         /// </summary>
+        /// <exception cref="NotSupportedException">
+        /// One of the types has no score to rank it by, such as a causal model.
+        /// </exception>
         public virtual void SetCandidateModels(List<Type> modelTypes)
         {
+            MissingScores.RefuseRanking(modelTypes, "AutoML");
             lock (_lock)
             {
                 _candidateModels.Clear();
@@ -414,6 +418,7 @@ namespace AiDotNet.AutoML
             Dictionary<string, object> parameters)
         {
             var candidate = await CreateModelAsync(modelType, parameters).ConfigureAwait(false);
+            MissingScores.RefuseRanking(candidate, "AutoML");
             OnCandidateCreated?.Invoke(candidate);
             return candidate;
         }
@@ -468,6 +473,7 @@ namespace AiDotNet.AutoML
             TOutput targets,
             TOutput predictions)
         {
+            MissingScores.RefuseRanking(model, "AutoML");
             if (SurvivalStats.TryScore(model, inputs, targets, predictions) is { } survivalSet)
             {
                 return new ModelEvaluationData<T, TInput, TOutput>

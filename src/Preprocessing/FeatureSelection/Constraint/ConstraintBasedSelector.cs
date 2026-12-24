@@ -1,4 +1,10 @@
+using System.Buffers;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using AiDotNet.Helpers;
+using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Tensors.Engines.Compilation;
 using AiDotNet.Tensors.LinearAlgebra;
 using AiDotNet.Enums;
 using AiDotNet.Attributes;
@@ -107,6 +113,12 @@ public class ConstraintBasedSelector<T> : TransformerBase<T, Matrix<T>, Matrix<T
                     $"Forbidden feature indices out of range [0, {p}): [{string.Join(", ", outOfRange)}]");
         }
 
+        if (TryFitDirectCpu(data, target, n, p))
+        {
+            IsFitted = true;
+            return;
+        }
+
         // Compute feature scores (|correlation| with target; 0 for a (near-)constant feature or target)
         var scores = Engine.TensorAbs(PreprocessingTensorOps.TargetCorrelations(
             Tensor<T>.FromMatrix(data), Tensor<T>.FromVector(target)));
@@ -159,6 +171,257 @@ public class ConstraintBasedSelector<T> : TransformerBase<T, Matrix<T>, Matrix<T
         IsFitted = true;
     }
 
+    private bool TryFitDirectCpu(Matrix<T> data, Vector<T> target, int n, int p)
+    {
+        if (Engine.GetType() != typeof(CpuEngine) || GraphMode.IsActive || GradientTape<T>.Current is not null)
+        {
+            return false;
+        }
+
+        bool isDouble = typeof(T) == typeof(double);
+        if (!isDouble && typeof(T) != typeof(float))
+        {
+            return false;
+        }
+
+        if (n <= 0 || p <= 0)
+        {
+            return false;
+        }
+
+        var scoresVec = new Vector<T>(p);
+        var scoresArr = scoresVec.AsWritableSpan();
+        var dataSpan = data.AsSpan();
+        var targetSpan = target.AsSpan();
+
+        double[] yc = ArrayPool<double>.Shared.Rent(n);
+        double[] scoreVals = ArrayPool<double>.Shared.Rent(p);
+        int[] order = ArrayPool<int>.Shared.Rent(p);
+        byte[] selectedMask = ArrayPool<byte>.Shared.Rent(p);
+        byte[] forbiddenMask = ArrayPool<byte>.Shared.Rent(p);
+        int[] groupStamp = ArrayPool<int>.Shared.Rent(p);
+
+        try
+        {
+            double invN = 1.0 / n;
+            double syy = 0.0;
+
+            if (isDouble)
+            {
+                ref double tRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(targetSpan));
+                double ySum = 0.0;
+                for (int i = 0; i < n; i++) ySum += Unsafe.Add(ref tRef, i);
+                double yMean = ySum * invN;
+                for (int i = 0; i < n; i++)
+                {
+                    double dy = Unsafe.Add(ref tRef, i) - yMean;
+                    yc[i] = dy;
+                    syy += dy * dy;
+                }
+
+                double sqrtSyy = syy > 1e-10 ? Math.Sqrt(syy) : 0.0;
+                ref double dRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(dataSpan));
+                ref double sRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(scoresArr));
+
+                for (int j = 0; j < p; j++)
+                {
+                    double rel = 0.0;
+                    if (syy > 1e-10)
+                    {
+                        double xSum = 0.0;
+                        for (int i = 0; i < n; i++) xSum += Unsafe.Add(ref dRef, i * p + j);
+                        double xMean = xSum * invN;
+                        double sxx = 0.0;
+                        double sxy = 0.0;
+                        for (int i = 0; i < n; i++)
+                        {
+                            double dx = Unsafe.Add(ref dRef, i * p + j) - xMean;
+                            sxx += dx * dx;
+                            sxy += dx * yc[i];
+                        }
+
+                        if (sxx > 1e-10)
+                        {
+                            rel = Math.Abs(sxy / (Math.Sqrt(sxx) * sqrtSyy));
+                        }
+                    }
+
+                    Unsafe.Add(ref sRef, j) = rel;
+                    scoreVals[j] = rel;
+                    order[j] = j;
+                }
+            }
+            else
+            {
+                ref float tRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(targetSpan));
+                double ySum = 0.0;
+                for (int i = 0; i < n; i++) ySum += Unsafe.Add(ref tRef, i);
+                double yMean = ySum * invN;
+                for (int i = 0; i < n; i++)
+                {
+                    double dy = Unsafe.Add(ref tRef, i) - yMean;
+                    yc[i] = dy;
+                    syy += dy * dy;
+                }
+
+                double sqrtSyy = syy > 1e-10 ? Math.Sqrt(syy) : 0.0;
+                ref float dRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(dataSpan));
+                ref float sRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(scoresArr));
+
+                for (int j = 0; j < p; j++)
+                {
+                    double rel = 0.0;
+                    if (syy > 1e-10)
+                    {
+                        double xSum = 0.0;
+                        for (int i = 0; i < n; i++) xSum += Unsafe.Add(ref dRef, i * p + j);
+                        double xMean = xSum * invN;
+                        double sxx = 0.0;
+                        double sxy = 0.0;
+                        for (int i = 0; i < n; i++)
+                        {
+                            double dx = Unsafe.Add(ref dRef, i * p + j) - xMean;
+                            sxx += dx * dx;
+                            sxy += dx * yc[i];
+                        }
+
+                        if (sxx > 1e-10)
+                        {
+                            rel = Math.Abs(sxy / (Math.Sqrt(sxx) * sqrtSyy));
+                        }
+                    }
+
+                    float relF = (float)rel;
+                    Unsafe.Add(ref sRef, j) = relF;
+                    scoreVals[j] = relF;
+                    order[j] = j;
+                }
+            }
+
+            Array.Sort(order, 0, p, Comparer<int>.Create((a, b) =>
+            {
+                int cmp = scoreVals[b].CompareTo(scoreVals[a]);
+                return cmp != 0 ? cmp : a.CompareTo(b);
+            }));
+
+            Array.Clear(selectedMask, 0, p);
+            Array.Clear(forbiddenMask, 0, p);
+            int selCount = 0;
+
+            Array.Clear(groupStamp, 0, p);
+            int stamp = 0;
+
+            if (_mandatoryFeatures is not null)
+            {
+                for (int i = 0; i < _mandatoryFeatures.Length; i++)
+                {
+                    int idx = _mandatoryFeatures[i];
+                    if (idx >= 0 && idx < p && selectedMask[idx] == 0)
+                    {
+                        selectedMask[idx] = 2;
+                        selCount++;
+                    }
+                }
+            }
+
+            if (_forbiddenFeatures is not null)
+            {
+                for (int i = 0; i < _forbiddenFeatures.Length; i++)
+                {
+                    int idx = _forbiddenFeatures[i];
+                    if (idx >= 0 && idx < p)
+                    {
+                        forbiddenMask[idx] = 1;
+                    }
+                }
+            }
+
+            for (int k = 0; k < p && selCount < _nFeaturesToSelect; k++)
+            {
+                int cand = order[k];
+                if (selectedMask[cand] == 2 || forbiddenMask[cand] != 0)
+                {
+                    continue;
+                }
+
+                int[]? group = null;
+                if (_featureGroups is not null)
+                {
+                    for (int g = 0; g < _featureGroups.Length; g++)
+                    {
+                        var grp = _featureGroups[g];
+                        for (int m = 0; m < grp.Length; m++)
+                        {
+                            if (grp[m] == cand)
+                            {
+                                group = grp;
+                                break;
+                            }
+                        }
+
+                        if (group is not null) break;
+                    }
+                }
+
+                if (group is not null)
+                {
+                    stamp++;
+                    int toAdd = 0;
+                    for (int m = 0; m < group.Length; m++)
+                    {
+                        int f = group[m];
+                        if (f >= 0 && f < p && selectedMask[f] == 0 && forbiddenMask[f] == 0 && groupStamp[f] != stamp)
+                        {
+                            groupStamp[f] = stamp;
+                            toAdd++;
+                        }
+                    }
+
+                    if (selCount + toAdd <= _nFeaturesToSelect)
+                    {
+                        for (int m = 0; m < group.Length; m++)
+                        {
+                            int f = group[m];
+                            if (f >= 0 && f < p && selectedMask[f] == 0 && forbiddenMask[f] == 0)
+                            {
+                                selectedMask[f] = 1;
+                                selCount++;
+                            }
+                        }
+                    }
+                }
+                else if (selectedMask[cand] == 0)
+                {
+                    selectedMask[cand] = 1;
+                    selCount++;
+                }
+            }
+
+            var selected = new int[selCount];
+            int pos = 0;
+            for (int j = 0; j < p; j++)
+            {
+                if (selectedMask[j] != 0)
+                {
+                    selected[pos++] = j;
+                }
+            }
+
+            _featureScores = scoresVec;
+            _selectedIndices = selected;
+            return true;
+        }
+        finally
+        {
+            ArrayPool<double>.Shared.Return(yc);
+            ArrayPool<double>.Shared.Return(scoreVals);
+            ArrayPool<int>.Shared.Return(order);
+            ArrayPool<byte>.Shared.Return(selectedMask);
+            ArrayPool<byte>.Shared.Return(forbiddenMask);
+            ArrayPool<int>.Shared.Return(groupStamp);
+        }
+    }
+
     /// <inheritdoc />
     public Matrix<T> FitTransform(Matrix<T> data, Vector<T> target)
     {
@@ -171,6 +434,54 @@ public class ConstraintBasedSelector<T> : TransformerBase<T, Matrix<T>, Matrix<T
     {
         if (_selectedIndices is null)
             throw new InvalidOperationException("ConstraintBasedSelector has not been fitted.");
+
+        foreach (int column in _selectedIndices)
+        {
+            if ((uint)column >= (uint)data.Columns)
+                throw new ArgumentOutOfRangeException(nameof(data), $"Selected feature index {column} is outside the input columns [0, {data.Columns}).");
+        }
+
+        if (Engine.GetType() == typeof(CpuEngine) && !GraphMode.IsActive && GradientTape<T>.Current is null &&
+            (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            int rows = data.Rows;
+            int srcCols = data.Columns;
+            int dstCols = _selectedIndices.Length;
+            var result = new Matrix<T>(rows, dstCols);
+            var srcSpan = data.AsSpan();
+            var dstSpan = result.AsWritableSpan();
+
+            if (typeof(T) == typeof(double))
+            {
+                ref double srcRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(srcSpan));
+                ref double dstRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(dstSpan));
+                for (int i = 0; i < rows; i++)
+                {
+                    int srcRow = i * srcCols;
+                    int dstRow = i * dstCols;
+                    for (int k = 0; k < dstCols; k++)
+                    {
+                        Unsafe.Add(ref dstRef, dstRow + k) = Unsafe.Add(ref srcRef, srcRow + _selectedIndices[k]);
+                    }
+                }
+            }
+            else
+            {
+                ref float srcRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(srcSpan));
+                ref float dstRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(dstSpan));
+                for (int i = 0; i < rows; i++)
+                {
+                    int srcRow = i * srcCols;
+                    int dstRow = i * dstCols;
+                    for (int k = 0; k < dstCols; k++)
+                    {
+                        Unsafe.Add(ref dstRef, dstRow + k) = Unsafe.Add(ref srcRef, srcRow + _selectedIndices[k]);
+                    }
+                }
+            }
+
+            return result;
+        }
 
         return PreprocessingTensorOps.SelectColumns(data, _selectedIndices);
     }

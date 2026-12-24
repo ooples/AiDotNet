@@ -54,6 +54,10 @@ public partial class DevNetDetector<T> : AnomalyDetectorBase<T>
     /// <remarks>Version 1: the deviation loss of Pang et al. (2019) with the confidence margin, trained by RMSprop.</remarks>
     private protected override int ScoringVersion => 1;
 
+    /// <inheritdoc/>
+    private protected override string? RetrainReason(int savedVersion) =>
+        "The network was trained towards random numbers instead of with the published deviation loss.";
+
     private readonly int _hiddenDim;
     private readonly int _epochs;
     private readonly double _learningRate;

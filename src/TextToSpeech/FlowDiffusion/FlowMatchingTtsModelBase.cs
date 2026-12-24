@@ -119,6 +119,27 @@ public abstract class FlowMatchingTtsModelBase<T> : TtsModelBase<T>, ITrainingOb
     private protected override bool TrainTakesOwnStep(Tensor<T> input, Tensor<T> expectedOutput) => HasPaperBackbone;
 
     /// <inheritdoc />
+    /// <remarks>The mel spectrogram of the vocoder the model speaks through (F5-TTS's <c>modules.py</c>).</remarks>
+    private protected override Tensor<T> TargetMel(Tensor<T> audio, Tensor<T> magnitude, TacotronSpectrogram spectrogram)
+        => MelType switch
+        {
+            MelSpectrogramType.Vocos => VocosMel(audio),
+            MelSpectrogramType.BigVgan => HiFiGanMel(audio, 0, SampleRate / 2.0),
+            _ => throw new NotSupportedException($"Unknown mel spectrogram type {MelType}."),
+        };
+
+    /// <summary>The mel spectrogram the model is trained on.</summary>
+    private protected virtual MelSpectrogramType MelType => MelSpectrogramType.Vocos;
+
+    private Tensor<T> VocosMel(Tensor<T> audio)
+    {
+        using var _ = new NoGradScope<T>();
+        var mel = new AiDotNet.TextToSpeech.Vocoders.CenteredLogMel<T>(Engine, SampleRate, TargetFftSize, HopSize, TargetWindowSize,
+            MelChannels, 0, SampleRate / 2.0, 1e-5, htkScale: true, naturalLog: true, exactMagnitude: true).Forward(audio);
+        return Engine.TensorTranspose(Engine.Reshape(mel, new[] { MelChannels, mel.Shape[2] })).Contiguous();
+    }
+
+    /// <inheritdoc />
     /// <remarks>The model needs nothing beyond characters and the recording's mel spectrogram.</remarks>
     protected override T TrainOnSample(TtsTrainingSample<T> sample)
     {

@@ -385,7 +385,7 @@ public partial class ClonePlanGenerator : IIncrementalGenerator
 
     private static bool IsExcluded(IPropertySymbol property)
         => property.GetAttributes().Any(a =>
-            a.AttributeClass?.Name is NotConfiguration or ExternalResource);
+            a.AttributeClass?.Name is NotConfiguration or ExternalResource or "ScratchAttribute");
 
     /// <summary>
     /// Chooses how a value is carried: duplicated, or shared.

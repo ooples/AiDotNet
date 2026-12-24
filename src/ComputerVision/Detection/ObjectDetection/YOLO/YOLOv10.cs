@@ -66,6 +66,9 @@ public partial class YOLOv10<T> : ObjectDetectorBase<T>, IDetectionTrainingModel
     /// <param name="useNmsFree">Whether to use NMS-free inference (default true).</param>
     public YOLOv10(ObjectDetectionOptions<T> options, bool useNmsFree = true) : base(options)
     {
+        if (options.Backbone is { } backboneType && backboneType != BackboneType.CSPDarknet)
+            throw new ArgumentException($"YOLOv10 is defined with its own CSP backbone and cannot be built on {backboneType}.", nameof(options));
+
         _useNmsFree = useNmsFree;
         // YOLOv10 builds on YOLOv8's architecture (Wang et al. 2024, section 3); its own contributions are
         // the NMS-free dual assignment below. It ran a YOLOv4/v5 CSPDarknet with a generic PANet.
@@ -253,7 +256,7 @@ public partial class YOLOv10<T> : ObjectDetectorBase<T>, IDetectionTrainingModel
         if (_useNmsFree)
         {
             // NMS-free: select top-K detections per class directly
-            results = SelectGlobalTopK(candidateDetections, Options.MaxDetections);
+            results = SelectGlobalTopK(candidateDetections, MaxDetections);
         }
         else
         {
@@ -262,9 +265,9 @@ public partial class YOLOv10<T> : ObjectDetectorBase<T>, IDetectionTrainingModel
         }
 
         // Limit to max detections
-        if (results.Count > Options.MaxDetections)
+        if (results.Count > MaxDetections)
         {
-            return results.Take(Options.MaxDetections).ToList();
+            return results.Take(MaxDetections).ToList();
         }
 
         return results;

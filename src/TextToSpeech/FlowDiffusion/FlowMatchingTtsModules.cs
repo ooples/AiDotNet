@@ -157,7 +157,7 @@ internal sealed class FlowTextEmbedding<T>
     {
         _constructionEngine = engine;
         _dim = dim;
-        _embedding = FlowMatchingTts.Own(layers, new EmbeddingLayer<T>(vocabulary + 1, dim));
+        _embedding = FlowMatchingTts.Own(layers, TorchStart<T>.Embedding(vocabulary + 1, dim));
         for (int i = 0; i < convLayers; i++)
             _blocks.Add(FlowMatchingTts.Own(layers, new ConvNeXtV2Block<T>(dim, dim * convMultiplier)));
     }

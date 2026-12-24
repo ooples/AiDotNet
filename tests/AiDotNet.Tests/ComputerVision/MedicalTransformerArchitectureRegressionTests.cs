@@ -2,6 +2,7 @@ using System;
 using System.IO;
 using System.Linq;
 using AiDotNet.ComputerVision.Segmentation.Common;
+using AiDotNet.ComputerVision.Segmentation.Diffusion;
 using AiDotNet.ComputerVision.Segmentation.Medical;
 using AiDotNet.Enums;
 using AiDotNet.NeuralNetworks;
@@ -178,7 +179,7 @@ public class MedicalTransformerArchitectureRegressionTests
     }
 
     [Fact]
-    public void Options_ReturnedByGetOptions_DoNotChangeTheModel()
+    public void SpatialDimensions_StayAsBuilt_WhenTheReportedOptionsChange()
     {
         var model = new SwinUNETR<double>(Architecture(32, 32, 1, 2),
             options: new SwinUNETROptions { NumClasses = 2, ModelSize = SwinUNETRModelSize.Tiny, SpatialDimensions = 2 });
@@ -196,6 +197,36 @@ public class MedicalTransformerArchitectureRegressionTests
         // A 31-pixel side is zero-padded to 32, so attention runs on the 16-pixel level in both.
         Assert.Equal(new[] { 2 }, MedSegDiffV2Settings.Configuration(options, 3, 1, 32, 0.0).AttentionRates);
         Assert.Equal(new[] { 2 }, MedSegDiffV2Settings.Configuration(options, 3, 1, 31, 0.0).AttentionRates);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void MedSegDiffV2_NamesAnInvalidEnsembleSizeSetAfterBuilding(bool diffusionVariant)
+    {
+        var architecture = Architecture(32, 32, 3, 1);
+        NeuralNetworkBase<double> model;
+        if (diffusionVariant)
+        {
+            var segmentation = new MedSegDiffV2Segmentation<double>(architecture, options: new MedSegDiffV2SegmentationOptions
+            {
+                NumClasses = 1, ModelChannels = 32, ChannelMultipliers = new[] { 1, 2 }, ResBlocksPerLevel = 1, DiffusionSteps = 21, EnsembleSize = 1,
+            });
+            ((MedSegDiffV2SegmentationOptions)segmentation.GetOptions()).EnsembleSize = 0;
+            model = segmentation;
+        }
+        else
+        {
+            var medical = new MedSegDiffV2<double>(architecture, options: new MedSegDiffV2Options
+            {
+                NumClasses = 1, ModelChannels = 32, ChannelMultipliers = new[] { 1, 2 }, ResBlocksPerLevel = 1, DiffusionSteps = 21, EnsembleSize = 1,
+            });
+            ((MedSegDiffV2Options)medical.GetOptions()).EnsembleSize = 0;
+            model = medical;
+        }
+
+        var error = Assert.Throws<ArgumentException>(() => model.Predict(Pattern(1, 3, 32, 32)));
+        Assert.Contains("EnsembleSize", error.Message);
     }
 
     [Fact]

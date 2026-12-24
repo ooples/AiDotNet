@@ -27,7 +27,6 @@ internal sealed class GruutTextProcessor
         public PythonDecimal? Number;
         public DateTime? Date;
         public string? CurrencySymbol;
-        public string? CurrencyName;
         public string Format = "";
         public string Role = "";
         public string? Pos;
@@ -340,56 +339,24 @@ internal sealed class GruutTextProcessor
     {
         if (word.Kind != NodeKind.Word || word.InterpretAs != "number" || word.Number is null || !HasDigit.IsMatch(word.Text))
             return Enumerable.Empty<Node>();
-        var number = word.Number.Value;
-        string text = number.HasFraction
-            ? _language.Numbers.ToCardinal(number.ToDouble())
-            : word.Format == "year" ? _language.Numbers.ToYear(number.Truncate()) : _language.Numbers.ToCardinal(number.Truncate());
-        return WordsOf(text, word).ToList();
+        return WordsOf(ReadAloud("number", word), word).ToList();
     }
+
+    private string ReadAloud(string kind, Node word) =>
+        throw UnavailableTextStep.Error($"Reading the {kind} '{word.Text}' aloud in {(_language.IsFrench ? "French" : "Spanish")}",
+            "Write numbers, dates and amounts of money as words.");
 
     private IEnumerable<Node> VerbalizeDate(Node word)
     {
         if (word.Kind != NodeKind.Word || word.InterpretAs != "date" || word.Date is null) return Enumerable.Empty<Node>();
-        var date = word.Date.Value;
-        string text;
-        try
-        {
-            string month = _language.Months[date.Month - 1];
-            string day = _language.IsFrench ? Num2WordsFrench.Default.ToOrdinal(new BigInteger(date.Day)) : _language.Numbers.ToCardinal(new BigInteger(date.Day));
-            string year = _language.Numbers.ToYear(new BigInteger(date.Year));
-            text = string.Join(" ", _language.DateFormat.Select(c => c switch { 'M' => month, 'Y' => year, _ => day }));
-        }
-        catch (Exception ex) when (ex is not OutOfMemoryException)
-        {
-            // gruut logs the failure and leaves the word as written.
-            return Enumerable.Empty<Node>();
-        }
-        return WordsOf(text, word).ToList();
+        return WordsOf(ReadAloud("date", word), word).ToList();
     }
 
     private IEnumerable<Node> VerbalizeCurrency(Node word)
     {
-        if (word.Kind != NodeKind.Word || word.InterpretAs != "currency" || (word.CurrencySymbol is null && word.CurrencyName is null) || word.Number is null)
+        if (word.Kind != NodeKind.Word || word.InterpretAs != "currency" || word.CurrencySymbol is null || word.Number is null)
             return Enumerable.Empty<Node>();
-        var number = word.Number.Value;
-        if (number.Kind is PythonDecimal.DecimalKind.Infinity or PythonDecimal.DecimalKind.SignalingNaN)
-            throw new ArithmeticException("InvalidOperation: the amount has no fractional part to test.");
-        bool hasFraction = number.Kind == PythonDecimal.DecimalKind.QuietNaN || number.HasFraction;
-        if (string.IsNullOrEmpty(word.CurrencyName))
-            word.CurrencyName = _language.CurrencyCodes.TryGetValue(word.CurrencySymbol ?? "", out var code) ? code : _language.DefaultCurrency;
-        string text;
-        try
-        {
-            text = _language.Numbers.ToCurrency(number.ToDouble(), word.CurrencyName!, "|");
-        }
-        catch (Exception ex) when (ex is not OutOfMemoryException)
-        {
-            // gruut logs the failure and leaves the word as written.
-            return Enumerable.Empty<Node>();
-        }
-        int bar = text.IndexOf('|');
-        text = hasFraction ? text.Replace("|", "") : bar >= 0 ? text.Substring(0, bar) : text;
-        return WordsOf(text, word).ToList();
+        return WordsOf(ReadAloud("amount", word), word).ToList();
     }
 
     private IEnumerable<Node> BreakWords(Node word, GruutLexiconSession session)

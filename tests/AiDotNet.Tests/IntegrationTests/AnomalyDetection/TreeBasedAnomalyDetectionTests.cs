@@ -83,7 +83,9 @@ public class TreeBasedAnomalyDetectionTests
     [Fact(Timeout = 120000)]
     public async Task IsolationForest_PredictClassifiesOutlierAsAnomaly()
     {
-        var detector = new IsolationForest<double>();
+        // The default cut-off (score 0.5, scikit-learn's 'auto') flags over a fifth of these inliers for some seeds in
+        // scikit-learn too, so the share is given here
+        var detector = new IsolationForest<double>(contamination: 0.1);
         var data = CreateTestData();
         detector.Fit(data);
         var predictions = detector.Predict(data);
