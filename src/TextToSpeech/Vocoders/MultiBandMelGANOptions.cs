@@ -162,6 +162,6 @@ public class MultiBandMelGANOptions : VocoderOptions
 
     private protected override void UseSettingsOfOlderRelease(ICollection<string> savedNames)
     {
-        ResidualOutputKernelSize = 3;
+        if (!Holds(savedNames, nameof(ResidualOutputKernelSize))) ResidualOutputKernelSize = 3;
     }
 }

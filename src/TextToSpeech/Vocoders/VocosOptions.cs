@@ -118,14 +118,16 @@ public class VocosOptions : VocoderOptions
     /// <summary>Gets or sets the seed of the training draws and the reference initialization.</summary>
     public int SamplingSeed { get; set; }
 
-    internal override string AddedNetworkSettings => FormattableString.Invariant($"{nameof(MultiBandResolutionDiscriminators)}={MultiBandResolutionDiscriminators}");
+    internal override string AddedNetworkSettings => FormattableString.Invariant(
+        $"{nameof(MultiBandResolutionDiscriminators)}={MultiBandResolutionDiscriminators};{string.Join(",", ResolutionFftSizes)};{string.Join(",", ResolutionHopSizes)};{string.Join(",", ResolutionWindowSizes)}");
 
     private protected override void UseSettingsOfOlderRelease(ICollection<string> savedNames)
     {
-        MultiBandResolutionDiscriminators = false;
-        AverageFeatureLayers = true;
+        if (!Holds(savedNames, nameof(MultiBandResolutionDiscriminators))) MultiBandResolutionDiscriminators = false;
+        if (!Holds(savedNames, nameof(AverageFeatureLayers))) AverageFeatureLayers = true;
         // A model file does not hold lists, so the old defaults stand in for the ones it lacks unless the caller chose others.
-        if (savedNames.Contains(nameof(ResolutionFftSizes))) return;
+        if (Holds(savedNames, nameof(ResolutionFftSizes)) || Holds(savedNames, nameof(ResolutionHopSizes))
+            || Holds(savedNames, nameof(ResolutionWindowSizes))) return;
         var current = new VocosOptions();
         if (!ResolutionFftSizes.SequenceEqual(current.ResolutionFftSizes) || !ResolutionHopSizes.SequenceEqual(current.ResolutionHopSizes)
             || !ResolutionWindowSizes.SequenceEqual(current.ResolutionWindowSizes)) return;

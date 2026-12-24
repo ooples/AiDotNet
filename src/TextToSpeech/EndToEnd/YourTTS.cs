@@ -66,6 +66,10 @@ public partial class YourTTS<T> : StochasticDurationVitsBase<T>
 {
     private HaspSpeakerEncoder<T>? _speakerEncoder;
 
+    /// <inheritdoc/>
+    /// <remarks>The model is multilingual: Portuguese "avó" and "avô" are different words.</remarks>
+    private protected override bool KeepsAccents => true;
+
     /// <summary>Creates a YourTTS model that runs an exported ONNX graph.</summary>
     public YourTTS(NeuralNetworkArchitecture<T> architecture, string modelPath, YourTTSOptions? options = null)
         : base(architecture, modelPath, Configure(options))

@@ -94,6 +94,7 @@ public abstract partial class VitsTtsModelBase<T> : TtsModelBase<T>, IEndToEndTt
         if (!File.Exists(modelPath))
             throw new FileNotFoundException($"ONNX model not found: {modelPath}", modelPath);
         _vits.ModelPath = modelPath;
+        FrontEnd.SymbolTextEncoder.Validate(_vits.GetType().Name, _vits.TextSymbols, _vits.VocabSize, exact: this is not Piper<T>);
         OnnxModel = new OnnxModel<T>(modelPath, _vits.OnnxOptions);
         InitializeLayers();
     }
@@ -118,7 +119,10 @@ public abstract partial class VitsTtsModelBase<T> : TtsModelBase<T>, IEndToEndTt
     /// <remarks>VITS's symbols and cleaning; Piper has its own.</remarks>
     private protected override List<int> ReadText(string text)
         => FrontEnd.ModelText.Vits(new FrontEnd.TextTable(GetType().Name.Split('`')[0], _vits.TextSymbols ?? FrontEnd.TextSymbolTables.Vits,
-            _vits.VocabSize, MaxTextTokens), text, _vits.TextPhonemizer);
+            _vits.VocabSize, MaxTextTokens), text, _vits.TextPhonemizer, keepAccents: KeepsAccents);
+
+    /// <summary>Whether the phonemizer gets the text with its accents. VITS's English cleaner removes them.</summary>
+    private protected virtual bool KeepsAccents => false;
 
     /// <summary>Gets the text encoder's width.</summary>
     public new int HiddenDim => _vits.HiddenDim;

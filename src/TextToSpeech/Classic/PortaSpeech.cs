@@ -131,6 +131,7 @@ public partial class PortaSpeech<T> : TtsModelBase<T>, IAcousticModel<T>
         if (!File.Exists(modelPath))
             throw new FileNotFoundException($"ONNX model not found: {modelPath}", modelPath);
         _options.ModelPath = modelPath;
+        FrontEnd.SymbolTextEncoder.Validate(nameof(PortaSpeechOptions), _options.TextSymbols, _options.VocabSize);
         OnnxModel = new OnnxModel<T>(modelPath, _options.OnnxOptions);
         InitializeLayers();
     }
@@ -238,8 +239,9 @@ public partial class PortaSpeech<T> : TtsModelBase<T>, IAcousticModel<T>
     // ---------------------------------------------------------------- linguistic encoder
 
     /// <summary>Tokens per word: the caller's, or, as NATSpeech counts them, runs of phones with every separator,
-    /// punctuation mark and text end its own word. Without a matching symbol table all tokens are one word.</summary>
-    private int[] ResolveWords(Tensor<T> tokens, int[]? wordLengths)
+    /// punctuation mark and text end its own word. The symbol table says which ids those are.</summary>
+    /// <exception cref="InvalidOperationException">No word lengths are given and the vocabulary has no symbol table.</exception>
+    internal int[] ResolveWords(Tensor<T> tokens, int[]? wordLengths)
     {
         int count = tokens.Length;
         if (wordLengths is not null)
@@ -250,8 +252,11 @@ public partial class PortaSpeech<T> : TtsModelBase<T>, IAcousticModel<T>
         }
         var symbols = _options.TextSymbols ?? FrontEnd.TextSymbolTables.NatSpeech;
         var ids = Engine.Reshape(tokens, new[] { count }).Cast<int>().ToArray();
-        bool known = symbols.Length == _options.VocabSize;
-        var isSeparator = ids.Select(id => known && id >= 0 && id < symbols.Length && FrontEnd.NatSpeechFrontEnd.IsSilence(symbols[id])).ToArray();
+        if (symbols.Length != _options.VocabSize)
+            throw new InvalidOperationException($"PortaSpeech needs to know where words end, but PortaSpeechOptions.VocabSize is {_options.VocabSize} and "
+                + $"the published symbol table has {symbols.Length} symbols, so the ids of spaces and punctuation are unknown. Set TextSymbols to the "
+                + "symbols the model was trained on, in the order of their ids; for training, WordLengths in the sample is enough.");
+        var isSeparator = ids.Select(id => id >= 0 && id < symbols.Length && FrontEnd.NatSpeechFrontEnd.IsSilence(symbols[id])).ToArray();
         var words = new List<int>();
         int run = 0;
         for (int i = 0; i < count; i++)

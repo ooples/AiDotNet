@@ -95,6 +95,7 @@ public partial class GlowTTS<T> : TtsModelBase<T>, IAcousticModel<T>, ITrainingO
         if (!File.Exists(modelPath))
             throw new FileNotFoundException($"ONNX model not found: {modelPath}", modelPath);
         _options.ModelPath = modelPath;
+        FrontEnd.SymbolTextEncoder.Validate(nameof(GlowTTSOptions), _options.TextSymbols, _options.VocabSize, _options.AddBlank);
         OnnxModel = new OnnxModel<T>(modelPath, _options.OnnxOptions);
         InitializeLayers();
     }

@@ -63,7 +63,11 @@ public class VocoderOptions : ModelOptions, AiDotNet.Models.ISavedOptionsUpgrade
             UseSettingsOfOlderRelease(savedNames);
     }
 
-    /// <summary>Sets the options added after release 0.236 to what that release did.</summary>
+    /// <summary>Whether a file holds a setting under this name, which then stays.</summary>
+    private protected static bool Holds(ICollection<string> savedNames, string name)
+        => savedNames.Any(n => n.Equals(name, StringComparison.OrdinalIgnoreCase));
+
+    /// <summary>Sets the options added after release 0.236, except those the file holds, to what that release did.</summary>
     /// <param name="savedNames">The settings the file holds.</param>
     private protected virtual void UseSettingsOfOlderRelease(ICollection<string> savedNames)
     {

@@ -46,11 +46,12 @@ internal static class ModelText
         => Cut(table.Encoder().Encode(NatSpeechFrontEnd.EnglishPhonesOf(text), Unknown(table, "<UNK>")), table.Maximum);
 
     /// <summary>VITS's and Matcha-TTS's <c>english_cleaners2</c>: the phonemizer reads the text in ASCII and lower case with
-    /// abbreviations expanded. Matcha-TTS also removes brackets.</summary>
-    internal static List<int> Vits(TextTable table, string text, Func<string, string>? phonemizer, bool removeBrackets = false)
+    /// abbreviations expanded. Matcha-TTS also removes brackets; a multilingual model keeps the accents.</summary>
+    internal static List<int> Vits(TextTable table, string text, Func<string, string>? phonemizer, bool removeBrackets = false,
+        bool keepAccents = false)
     {
         string phonemes = SymbolTextEncoder.Phonemize(table.Model, phonemizer,
-            EnglishTextCleaner.ExpandAbbreviations(EnglishTextCleaner.ToAscii(text).ToLowerInvariant()));
+            EnglishTextCleaner.ExpandAbbreviations((keepAccents ? text : EnglishTextCleaner.ToAscii(text)).ToLowerInvariant()));
         if (removeBrackets) phonemes = Brackets.Replace(phonemes, "");
         return Cut(table.Encoder().EncodeCharacters(EnglishTextCleaner.CollapseWhiteSpace(phonemes)), table.Maximum);
     }
@@ -71,9 +72,10 @@ internal static class ModelText
         => Cut(table.Encoder(exact: false).EncodeCharacters(
             SymbolTextEncoder.Phonemize(table.Model, phonemizer, text).Normalize(NormalizationForm.FormD)), table.Maximum);
 
-    /// <summary>F5-TTS's characters and pinyin; an unknown one reads as id 0, the space.</summary>
+    /// <summary>F5-TTS's characters and pinyin; an unknown one reads as the table's space (id 0 in the published table), or is
+    /// left out when the table has none.</summary>
     internal static List<int> Pinyin(TextTable table, string text)
-        => Cut(table.Encoder().Encode(PinyinCharacters.Convert(text), 0), table.Maximum);
+        => Cut(table.Encoder().Encode(PinyinCharacters.Convert(text), Unknown(table, " ")), table.Maximum);
 
     /// <summary>The characters of the text as it is, for a model without a published table.</summary>
     internal static List<int> Characters(string model, string[]? symbols, int vocabSize, int maximum, string text)

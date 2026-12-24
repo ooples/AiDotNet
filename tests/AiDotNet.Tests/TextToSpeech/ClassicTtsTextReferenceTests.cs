@@ -134,6 +134,91 @@ public sealed class ClassicTtsTextReferenceTests
         => Assert.Throws<ArgumentException>(() => Read(model, "\u4F60\u597D"));
 
     [Fact]
+    public void PortaSpeech_FindsWordsWithTheTableOfItsOptions()
+    {
+        PortaSpeech<double> Create(string[]? symbols, int vocabSize) => new(Architecture(), new PortaSpeechOptions
+        {
+            TextSymbols = symbols, VocabSize = vocabSize, HiddenDim = 8, EncoderDim = 8, NumHeads = 2, NumEncoderLayers = 1, NumWordEncoderLayers = 1,
+            FilterChannels = 8, GeneratorChannels = 8, ProsodyDim = 2, GeneratorEncoderLayers = 1, GeneratorDecoderLayers = 1, PriorFlowSteps = 2,
+            PriorFlowLayers = 1, PriorFlowChannels = 4, PostNetChannels = 8, PostNetLayers = 1, NumFlowLayers = 2, PostNetShareGroupSize = 1, MelChannels = 8,
+        });
+        var tokens = new Tensor<double>(new[] { 4 });
+        tokens[0] = 2; tokens[1] = 3; tokens[2] = 1; tokens[3] = 2;
+
+        using var own = Create(new[] { "<pad>", " ", "a", "b" }, 4);
+        Assert.Equal(new[] { 2, 1, 1 }, own.ResolveWords(tokens, null));
+
+        using var unknown = Create(null, 40);
+        var error = Assert.Throws<InvalidOperationException>(() => unknown.ResolveWords(tokens, null));
+        Assert.Contains("TextSymbols", error.Message);
+        Assert.Contains("40", error.Message);
+        Assert.Equal(new[] { 3, 1 }, unknown.ResolveWords(tokens, new[] { 3, 1 }));
+    }
+
+    [Fact]
+    public void YourTTS_GivesItsPhonemizerTheAccents()
+    {
+        string? seen = null;
+        using var model = new YourTTS<double>(Architecture(), new YourTTSOptions
+        {
+            TextPhonemizer = text => { seen = text; return "a"; }, TextSymbols = new[] { "_", "a" }, VocabSize = 2, HiddenDim = 16, InterChannels = 8,
+            FilterChannels = 32, NumHeads = 2, NumEncoderLayers = 1, PosteriorLayers = 1, FlowLayers = 1, NumFlowSteps = 2, DurationPredictorFlows = 2,
+            UpsampleRates = [4, 4], UpsampleKernelSizes = [8, 8], UpsampleInitialChannels = 16, ResblockKernelSizes = [3], ResblockDilationSizes = [[1, 3]],
+            DiscriminatorPeriods = [2], DiscriminatorWidthDivisor = 32, FftSize = 64, WindowSize = 64, HopSize = 16, SampleRate = 4000, MelChannels = 8,
+            SegmentSize = 128, SpeakerEncoderDim = 8, SpeakerEncoderFilters = [8, 8, 8, 8],
+        });
+        model.TextToTokens("Av\u00F3  av\u00F4");
+        Assert.Equal("av\u00F3  av\u00F4", seen);
+    }
+
+    [Fact]
+    public void AnUnknownSymbolOfF5AndE2_ReadsAsTheTablesSpace()
+    {
+        Assert.Equal(new[] { 1 }, ModelText.Pinyin(new TextTable("Test", new[] { "a", " ", "b" }, 3, 100), "c").ToArray());
+        Assert.Equal(new[] { 1 }, ModelText.Pinyin(new TextTable("Test", new[] { "a", "b" }, 2, 100), "cb").ToArray());
+    }
+
+    [Fact]
+    public void ASymbolOutsideTheBasicPlane_IsOneSymbol()
+    {
+        var encoder = new SymbolTextEncoder("Test", new[] { "a", "\U00010400", "b" });
+        const string text = "a\U00010400b";
+        Assert.Equal(new[] { 0, 1, 2 }, encoder.EncodeCharacters(text).ToArray());
+        Assert.Equal(new[] { 0, 1, 2 }, encoder.EncodeTacotronText(text, TextCleaner.None, false).ToArray());
+        Assert.Equal(text, encoder.KnownCharacters(text + "c"));
+    }
+
+    [Theory]
+    [InlineData("SpeedySpeech")]
+    [InlineData("Tacotron")]
+    [InlineData("Tacotron2")]
+    [InlineData("TransformerTTS")]
+    [InlineData("MatchaTTS")]
+    public void AWrongTable_IsRejectedBeforeTheOnnxFileIsOpened(string name)
+    {
+        // The file is no ONNX model: opening it would fail with another error.
+        string path = Path.Combine(Path.GetTempPath(), $"aidn-{Guid.NewGuid():N}.onnx");
+        File.WriteAllText(path, "not a model");
+        var symbols = new[] { "_", "a" };
+        try
+        {
+            var error = Assert.Throws<ArgumentException>(() =>
+            {
+                using IDisposable model = name switch
+                {
+                    "SpeedySpeech" => new SpeedySpeech<double>(Architecture(), path, new SpeedySpeechOptions { TextSymbols = symbols }),
+                    "Tacotron" => new Tacotron<double>(Architecture(), path, new TacotronOptions { TextSymbols = symbols }),
+                    "Tacotron2" => new Tacotron2<double>(Architecture(), path, new Tacotron2Options { TextSymbols = symbols }),
+                    "TransformerTTS" => new TransformerTTS<double>(Architecture(), path, new TransformerTTSOptions { TextSymbols = symbols }),
+                    _ => new MatchaTTS<double>(Architecture(), path, new MatchaTTSOptions { TextSymbols = symbols }),
+                };
+            });
+            Assert.Contains("VocabSize", error.Message);
+        }
+        finally { File.Delete(path); }
+    }
+
+    [Fact]
     public void AModelWithoutItsPhonemizer_SaysWhichOptionToSet()
     {
         using var model = Matcha(new MatchaTTSOptions());

@@ -98,6 +98,7 @@ public partial class DeepVoice3<T> : TtsModelBase<T>, IAcousticModel<T>
         if (!File.Exists(modelPath))
             throw new FileNotFoundException($"ONNX model not found: {modelPath}", modelPath);
         _options.ModelPath = modelPath;
+        FrontEnd.SymbolTextEncoder.Validate(nameof(DeepVoice3Options), _options.TextSymbols, _options.VocabSize);
         OnnxModel = new OnnxModel<T>(modelPath, _options.OnnxOptions);
         InitializeLayers();
     }
@@ -120,6 +121,7 @@ public partial class DeepVoice3<T> : TtsModelBase<T>, IAcousticModel<T>
             var modelPath = _options.ModelPath!;
             if (!File.Exists(modelPath))
                 throw new FileNotFoundException($"ONNX model not found: {modelPath}", modelPath);
+            FrontEnd.SymbolTextEncoder.Validate(nameof(DeepVoice3Options), _options.TextSymbols, _options.VocabSize);
             OnnxModel = new OnnxModel<T>(modelPath, _options.OnnxOptions);
             InitializeLayers();
             return;

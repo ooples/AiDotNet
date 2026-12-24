@@ -26,6 +26,7 @@ ENGLISH = [
     "Turn left on {HH AW1 S T AH0 N} Street, (please) then {S T AA1 P}",
     "Say {HH AH0 L OW1} to 1,234 friends: they're waiting in the abbreviated queue",
     "under_score ~ tilde & co. 2nd zxqwerty",
+    "hello,world! don't stop...now",
 ]
 # espeak reads digits and signs itself, and VITS's lookup raises for a symbol outside its table, so these texts have none.
 PHONEME = [
