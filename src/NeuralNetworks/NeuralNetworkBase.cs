@@ -27031,7 +27031,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
     /// </para>
     /// </remarks>
     protected virtual IFullModel<T, Tensor<T>, Tensor<T>> CreateNewInstance()
-        => (IFullModel<T, Tensor<T>, Tensor<T>>)AiDotNet.Models.CloneEngine.CopyConfiguration(this);
+        => (IFullModel<T, Tensor<T>, Tensor<T>>)AiDotNet.Models.CloneEngine.CopyAsBuilt(this);
 
     /// <summary>
     /// Sets which input features should be considered active in the neural network.

@@ -88,6 +88,7 @@ public partial class MedSegDiffV2Segmentation<T> : Common.MedicalSegmentationBas
     {
         // The model keeps a validated copy of the caller's options and reports that copy.
         _options = options; Options = _options;
+        AiDotNet.Models.CloneEngine.KeepAsBuilt(_options);
         _height = architecture.InputHeight > 0 ? architecture.InputHeight : 256;
         _width = architecture.InputWidth > 0 ? architecture.InputWidth : 256;
         InitializeLayers();
@@ -110,6 +111,7 @@ public partial class MedSegDiffV2Segmentation<T> : Common.MedicalSegmentationBas
     {
         // The model keeps a validated copy of the caller's options and reports that copy.
         _options = options; Options = _options;
+        AiDotNet.Models.CloneEngine.KeepAsBuilt(_options);
         _height = architecture.InputHeight > 0 ? architecture.InputHeight : 256;
         _width = architecture.InputWidth > 0 ? architecture.InputWidth : 256;
         InitializeLayers();

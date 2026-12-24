@@ -125,6 +125,7 @@ public partial class UniverSeg<T> : Common.MedicalSegmentationBase<T>
     {
         // The model keeps a validated copy of the caller's options and reports that copy.
         _options = options; Options = _options;
+        AiDotNet.Models.CloneEngine.KeepAsBuilt(_options);
         // UniverSeg defaults to 128x128, not the base's 512x512, so the geometry fallback stays here.
         _height = architecture.InputHeight > 0 ? architecture.InputHeight : 128;
         _width = architecture.InputWidth > 0 ? architecture.InputWidth : 128;
@@ -149,6 +150,7 @@ public partial class UniverSeg<T> : Common.MedicalSegmentationBase<T>
     {
         // The model keeps a validated copy of the caller's options and reports that copy.
         _options = options; Options = _options;
+        AiDotNet.Models.CloneEngine.KeepAsBuilt(_options);
         _height = architecture.InputHeight > 0 ? architecture.InputHeight : 128;
         _width = architecture.InputWidth > 0 ? architecture.InputWidth : 128;
         (_encoderFeatures, _decoderFeatures) = ValidateFeatures(_options);
