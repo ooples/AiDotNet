@@ -175,10 +175,10 @@ override AiDotNet.TextToSpeech.Vocoders.WaveGradOptions.HopSize.set -> void
 *REMOVED*AiDotNet.TextToSpeech.TtsModelOptions.SampleRate.set -> void
 virtual AiDotNet.TextToSpeech.TtsModelOptions.SampleRate.get -> int
 virtual AiDotNet.TextToSpeech.TtsModelOptions.SampleRate.set -> void
-override AiDotNet.TextToSpeech.CodecBased.SPEARTTSOptions.SampleRate.get -> int
-override AiDotNet.TextToSpeech.CodecBased.SPEARTTSOptions.SampleRate.set -> void
-override AiDotNet.TextToSpeech.CodecBased.SPEARTTSOptions.HopSize.get -> int
-override AiDotNet.TextToSpeech.CodecBased.SPEARTTSOptions.HopSize.set -> void
+AiDotNet.TextToSpeech.CodecBased.SPEARTTSOptions.SampleRate.get -> int
+AiDotNet.TextToSpeech.CodecBased.SPEARTTSOptions.SampleRate.set -> void
+AiDotNet.TextToSpeech.CodecBased.SPEARTTSOptions.HopSize.get -> int
+AiDotNet.TextToSpeech.CodecBased.SPEARTTSOptions.HopSize.set -> void
 virtual AiDotNet.TextToSpeech.Vocoders.SegmentVocoderBase<T>.RecordingPair(AiDotNet.TextToSpeech.TtsTrainingSample<T>! sample, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! audio, System.Random! random) -> (AiDotNet.Tensors.LinearAlgebra.Tensor<T>! Condition, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! Audio)
 override AiDotNet.TextToSpeech.Vocoders.WaveGlow<T>.RecordingPair(AiDotNet.TextToSpeech.TtsTrainingSample<T>! sample, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! audio, System.Random! random) -> (AiDotNet.Tensors.LinearAlgebra.Tensor<T>! Condition, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! Audio)
 override AiDotNet.TextToSpeech.Vocoders.WaveGlow<T>.TrainingPair(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! condition, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! audio, System.Random! random) -> (AiDotNet.Tensors.LinearAlgebra.Tensor<T>! Condition, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! Audio)
@@ -232,10 +232,10 @@ override AiDotNet.TextToSpeech.Classic.AlignTTSOptions.DecoderDim.set -> void
 *REMOVED*AiDotNet.TextToSpeech.TtsModelOptions.NumDecoderLayers.set -> void
 virtual AiDotNet.TextToSpeech.TtsModelOptions.NumDecoderLayers.get -> int
 virtual AiDotNet.TextToSpeech.TtsModelOptions.NumDecoderLayers.set -> void
-override AiDotNet.TextToSpeech.CodecBased.OrpheusTTSOptions.NumHeads.get -> int
-override AiDotNet.TextToSpeech.CodecBased.OrpheusTTSOptions.NumHeads.set -> void
-override AiDotNet.TextToSpeech.CodecBased.OrpheusTTSOptions.NumDecoderLayers.get -> int
-override AiDotNet.TextToSpeech.CodecBased.OrpheusTTSOptions.NumDecoderLayers.set -> void
+AiDotNet.TextToSpeech.CodecBased.OrpheusTTSOptions.NumHeads.get -> int
+AiDotNet.TextToSpeech.CodecBased.OrpheusTTSOptions.NumHeads.set -> void
+AiDotNet.TextToSpeech.CodecBased.OrpheusTTSOptions.NumDecoderLayers.get -> int
+AiDotNet.TextToSpeech.CodecBased.OrpheusTTSOptions.NumDecoderLayers.set -> void
 override AiDotNet.TextToSpeech.Classic.FastSpeechOptions.DecoderDim.get -> int
 override AiDotNet.TextToSpeech.Classic.FastSpeechOptions.DecoderDim.set -> void
 override AiDotNet.TextToSpeech.Classic.TransformerTTSOptions.DecoderDim.get -> int
@@ -22734,8 +22734,8 @@ override AiDotNet.TextToSpeech.Classic.NonAttentiveTacotronOptions.HiddenDim.get
 override AiDotNet.TextToSpeech.Classic.NonAttentiveTacotronOptions.HiddenDim.set -> void
 override AiDotNet.TextToSpeech.Classic.NonAttentiveTacotronOptions.NumEncoderLayers.get -> int
 override AiDotNet.TextToSpeech.Classic.NonAttentiveTacotronOptions.NumEncoderLayers.set -> void
-override AiDotNet.TextToSpeech.MultiModal.StepAudioOptions.NumEncoderLayers.get -> int
-override AiDotNet.TextToSpeech.MultiModal.StepAudioOptions.NumEncoderLayers.set -> void
+AiDotNet.TextToSpeech.MultiModal.StepAudioOptions.NumEncoderLayers.get -> int
+AiDotNet.TextToSpeech.MultiModal.StepAudioOptions.NumEncoderLayers.set -> void
 override AiDotNet.TextToSpeech.Latest.MegaTTSOptions.NumEncoderLayers.get -> int
 override AiDotNet.TextToSpeech.Latest.MegaTTSOptions.NumEncoderLayers.set -> void
 override AiDotNet.TextToSpeech.Latest.MegaTTSOptions.NumDecoderLayers.get -> int
@@ -22809,20 +22809,20 @@ override AiDotNet.TextToSpeech.CodecBased.PhemeOptions.SampleRate.get -> int
 override AiDotNet.TextToSpeech.CodecBased.PhemeOptions.SampleRate.set -> void
 override AiDotNet.TextToSpeech.CodecBased.PhemeOptions.VocabSize.get -> int
 override AiDotNet.TextToSpeech.CodecBased.PhemeOptions.VocabSize.set -> void
-override AiDotNet.TextToSpeech.CodecBased.SeedTTSOptions.CodecFrameRate.get -> int
-override AiDotNet.TextToSpeech.CodecBased.SeedTTSOptions.CodecFrameRate.set -> void
-override AiDotNet.TextToSpeech.CodecBased.SeedTTSOptions.NumCodebooks.get -> int
-override AiDotNet.TextToSpeech.CodecBased.SeedTTSOptions.NumCodebooks.set -> void
-override AiDotNet.TextToSpeech.CodecBased.SeedTTSOptions.NumEncoderLayers.get -> int
-override AiDotNet.TextToSpeech.CodecBased.SeedTTSOptions.NumEncoderLayers.set -> void
-override AiDotNet.TextToSpeech.CodecBased.SeedTTSOptions.SampleRate.get -> int
-override AiDotNet.TextToSpeech.CodecBased.SeedTTSOptions.SampleRate.set -> void
-override AiDotNet.TextToSpeech.CodecBased.SoundStormOptions.HopSize.get -> int
-override AiDotNet.TextToSpeech.CodecBased.SoundStormOptions.HopSize.set -> void
-override AiDotNet.TextToSpeech.CodecBased.SoundStormOptions.SampleRate.get -> int
-override AiDotNet.TextToSpeech.CodecBased.SoundStormOptions.SampleRate.set -> void
-override AiDotNet.TextToSpeech.CodecBased.SoundStormOptions.VocabSize.get -> int
-override AiDotNet.TextToSpeech.CodecBased.SoundStormOptions.VocabSize.set -> void
+AiDotNet.TextToSpeech.CodecBased.SeedTTSOptions.CodecFrameRate.get -> int
+AiDotNet.TextToSpeech.CodecBased.SeedTTSOptions.CodecFrameRate.set -> void
+AiDotNet.TextToSpeech.CodecBased.SeedTTSOptions.NumCodebooks.get -> int
+AiDotNet.TextToSpeech.CodecBased.SeedTTSOptions.NumCodebooks.set -> void
+AiDotNet.TextToSpeech.CodecBased.SeedTTSOptions.NumEncoderLayers.get -> int
+AiDotNet.TextToSpeech.CodecBased.SeedTTSOptions.NumEncoderLayers.set -> void
+AiDotNet.TextToSpeech.CodecBased.SeedTTSOptions.SampleRate.get -> int
+AiDotNet.TextToSpeech.CodecBased.SeedTTSOptions.SampleRate.set -> void
+AiDotNet.TextToSpeech.CodecBased.SoundStormOptions.HopSize.get -> int
+AiDotNet.TextToSpeech.CodecBased.SoundStormOptions.HopSize.set -> void
+AiDotNet.TextToSpeech.CodecBased.SoundStormOptions.SampleRate.get -> int
+AiDotNet.TextToSpeech.CodecBased.SoundStormOptions.SampleRate.set -> void
+AiDotNet.TextToSpeech.CodecBased.SoundStormOptions.VocabSize.get -> int
+AiDotNet.TextToSpeech.CodecBased.SoundStormOptions.VocabSize.set -> void
 override AiDotNet.TextToSpeech.CodecBased.VALLE2Options.PrependBos.get -> bool
 override AiDotNet.TextToSpeech.CodecBased.VALLE2Options.PrependBos.set -> void
 override AiDotNet.TextToSpeech.CodecBased.VALLE2Options.StopOnMostLikelyEndToken.get -> bool
@@ -22851,8 +22851,8 @@ override AiDotNet.TextToSpeech.CodecBased.VoiceCraftOptions.SampleRate.get -> in
 override AiDotNet.TextToSpeech.CodecBased.VoiceCraftOptions.SampleRate.set -> void
 override AiDotNet.TextToSpeech.CodecBased.VoiceCraftOptions.VocabSize.get -> int
 override AiDotNet.TextToSpeech.CodecBased.VoiceCraftOptions.VocabSize.set -> void
-override AiDotNet.TextToSpeech.CodecBased.VoiceboxOptions.NumHeads.get -> int
-override AiDotNet.TextToSpeech.CodecBased.VoiceboxOptions.NumHeads.set -> void
+AiDotNet.TextToSpeech.CodecBased.VoiceboxOptions.NumHeads.get -> int
+AiDotNet.TextToSpeech.CodecBased.VoiceboxOptions.NumHeads.set -> void
 override AiDotNet.TextToSpeech.Latest.MegaTTS3Options.DropoutRate.get -> double
 override AiDotNet.TextToSpeech.Latest.MegaTTS3Options.DropoutRate.set -> void
 override AiDotNet.TextToSpeech.Latest.MegaTTS3Options.HopSize.get -> int
@@ -31624,3 +31624,191 @@ AiDotNet.TextToSpeech.VoiceCloning.MetaVoice1BOptions.SpeakerEmbeddingDim.get ->
 AiDotNet.TextToSpeech.VoiceCloning.MetaVoice1BOptions.SpeakerEmbeddingDim.set -> void
 AiDotNet.TextToSpeech.VoiceCloning.MetaVoice1BOptions.MinReferenceDurationSec.get -> double
 AiDotNet.TextToSpeech.VoiceCloning.MetaVoice1BOptions.MinReferenceDurationSec.set -> void
+AiDotNet.TextToSpeech.CodecBased.OrpheusTTSOptions.SampleRate.get -> int
+AiDotNet.TextToSpeech.CodecBased.OrpheusTTSOptions.SampleRate.set -> void
+AiDotNet.TextToSpeech.CodecBased.OrpheusTTSOptions.HiddenDim.get -> int
+AiDotNet.TextToSpeech.CodecBased.OrpheusTTSOptions.HiddenDim.set -> void
+AiDotNet.TextToSpeech.CodecBased.OrpheusTTSOptions.VocabSize.get -> int
+AiDotNet.TextToSpeech.CodecBased.OrpheusTTSOptions.VocabSize.set -> void
+AiDotNet.TextToSpeech.CodecBased.OrpheusTTSOptions.MaxTextLength.get -> int
+AiDotNet.TextToSpeech.CodecBased.OrpheusTTSOptions.MaxTextLength.set -> void
+AiDotNet.TextToSpeech.CodecBased.OrpheusTTSOptions.DropoutRate.get -> double
+AiDotNet.TextToSpeech.CodecBased.OrpheusTTSOptions.DropoutRate.set -> void
+AiDotNet.TextToSpeech.CodecBased.OrpheusTTSOptions.ModelPath.get -> string?
+AiDotNet.TextToSpeech.CodecBased.OrpheusTTSOptions.ModelPath.set -> void
+AiDotNet.TextToSpeech.CodecBased.OrpheusTTSOptions.OnnxOptions.get -> AiDotNet.Onnx.OnnxModelOptions!
+AiDotNet.TextToSpeech.CodecBased.OrpheusTTSOptions.OnnxOptions.set -> void
+AiDotNet.TextToSpeech.CodecBased.OrpheusTTSOptions.LearningRate.get -> double
+AiDotNet.TextToSpeech.CodecBased.OrpheusTTSOptions.LearningRate.set -> void
+AiDotNet.TextToSpeech.CodecBased.OrpheusTTSOptions.WeightDecay.get -> double
+AiDotNet.TextToSpeech.CodecBased.OrpheusTTSOptions.WeightDecay.set -> void
+AiDotNet.TextToSpeech.CodecBased.SPEARTTSOptions.HiddenDim.get -> int
+AiDotNet.TextToSpeech.CodecBased.SPEARTTSOptions.HiddenDim.set -> void
+AiDotNet.TextToSpeech.CodecBased.SPEARTTSOptions.NumEncoderLayers.get -> int
+AiDotNet.TextToSpeech.CodecBased.SPEARTTSOptions.NumEncoderLayers.set -> void
+AiDotNet.TextToSpeech.CodecBased.SPEARTTSOptions.NumDecoderLayers.get -> int
+AiDotNet.TextToSpeech.CodecBased.SPEARTTSOptions.NumDecoderLayers.set -> void
+AiDotNet.TextToSpeech.CodecBased.SPEARTTSOptions.NumHeads.get -> int
+AiDotNet.TextToSpeech.CodecBased.SPEARTTSOptions.NumHeads.set -> void
+AiDotNet.TextToSpeech.CodecBased.SPEARTTSOptions.MaxTextLength.get -> int
+AiDotNet.TextToSpeech.CodecBased.SPEARTTSOptions.MaxTextLength.set -> void
+AiDotNet.TextToSpeech.CodecBased.SPEARTTSOptions.DropoutRate.get -> double
+AiDotNet.TextToSpeech.CodecBased.SPEARTTSOptions.DropoutRate.set -> void
+AiDotNet.TextToSpeech.CodecBased.SPEARTTSOptions.ModelPath.get -> string?
+AiDotNet.TextToSpeech.CodecBased.SPEARTTSOptions.ModelPath.set -> void
+AiDotNet.TextToSpeech.CodecBased.SPEARTTSOptions.OnnxOptions.get -> AiDotNet.Onnx.OnnxModelOptions!
+AiDotNet.TextToSpeech.CodecBased.SPEARTTSOptions.OnnxOptions.set -> void
+AiDotNet.TextToSpeech.CodecBased.SoundStormOptions.HiddenDim.get -> int
+AiDotNet.TextToSpeech.CodecBased.SoundStormOptions.HiddenDim.set -> void
+AiDotNet.TextToSpeech.CodecBased.SoundStormOptions.NumEncoderLayers.get -> int
+AiDotNet.TextToSpeech.CodecBased.SoundStormOptions.NumEncoderLayers.set -> void
+AiDotNet.TextToSpeech.CodecBased.SoundStormOptions.NumDecoderLayers.get -> int
+AiDotNet.TextToSpeech.CodecBased.SoundStormOptions.NumDecoderLayers.set -> void
+AiDotNet.TextToSpeech.CodecBased.SoundStormOptions.NumHeads.get -> int
+AiDotNet.TextToSpeech.CodecBased.SoundStormOptions.NumHeads.set -> void
+AiDotNet.TextToSpeech.CodecBased.SoundStormOptions.MaxTextLength.get -> int
+AiDotNet.TextToSpeech.CodecBased.SoundStormOptions.MaxTextLength.set -> void
+AiDotNet.TextToSpeech.CodecBased.SoundStormOptions.DropoutRate.get -> double
+AiDotNet.TextToSpeech.CodecBased.SoundStormOptions.DropoutRate.set -> void
+AiDotNet.TextToSpeech.CodecBased.SoundStormOptions.ModelPath.get -> string?
+AiDotNet.TextToSpeech.CodecBased.SoundStormOptions.ModelPath.set -> void
+AiDotNet.TextToSpeech.CodecBased.SoundStormOptions.OnnxOptions.get -> AiDotNet.Onnx.OnnxModelOptions!
+AiDotNet.TextToSpeech.CodecBased.SoundStormOptions.OnnxOptions.set -> void
+AiDotNet.TextToSpeech.CodecBased.SoundStormOptions.LearningRate.get -> double
+AiDotNet.TextToSpeech.CodecBased.SoundStormOptions.LearningRate.set -> void
+AiDotNet.TextToSpeech.CodecBased.SoundStormOptions.WeightDecay.get -> double
+AiDotNet.TextToSpeech.CodecBased.SoundStormOptions.WeightDecay.set -> void
+AiDotNet.TextToSpeech.CodecBased.CSMOptions.SampleRate.get -> int
+AiDotNet.TextToSpeech.CodecBased.CSMOptions.SampleRate.set -> void
+AiDotNet.TextToSpeech.CodecBased.CSMOptions.HiddenDim.get -> int
+AiDotNet.TextToSpeech.CodecBased.CSMOptions.HiddenDim.set -> void
+AiDotNet.TextToSpeech.CodecBased.CSMOptions.VocabSize.get -> int
+AiDotNet.TextToSpeech.CodecBased.CSMOptions.VocabSize.set -> void
+AiDotNet.TextToSpeech.CodecBased.CSMOptions.MaxTextLength.get -> int
+AiDotNet.TextToSpeech.CodecBased.CSMOptions.MaxTextLength.set -> void
+AiDotNet.TextToSpeech.CodecBased.CSMOptions.ModelPath.get -> string?
+AiDotNet.TextToSpeech.CodecBased.CSMOptions.ModelPath.set -> void
+AiDotNet.TextToSpeech.CodecBased.CSMOptions.OnnxOptions.get -> AiDotNet.Onnx.OnnxModelOptions!
+AiDotNet.TextToSpeech.CodecBased.CSMOptions.OnnxOptions.set -> void
+AiDotNet.TextToSpeech.CodecBased.CSMOptions.LearningRate.get -> double
+AiDotNet.TextToSpeech.CodecBased.CSMOptions.LearningRate.set -> void
+AiDotNet.TextToSpeech.CodecBased.CSMOptions.WeightDecay.get -> double
+AiDotNet.TextToSpeech.CodecBased.CSMOptions.WeightDecay.set -> void
+AiDotNet.TextToSpeech.CodecBased.SeedTTSOptions.MelChannels.get -> int
+AiDotNet.TextToSpeech.CodecBased.SeedTTSOptions.MelChannels.set -> void
+AiDotNet.TextToSpeech.CodecBased.SeedTTSOptions.NumHeads.get -> int
+AiDotNet.TextToSpeech.CodecBased.SeedTTSOptions.NumHeads.set -> void
+AiDotNet.TextToSpeech.CodecBased.SeedTTSOptions.VocabSize.get -> int
+AiDotNet.TextToSpeech.CodecBased.SeedTTSOptions.VocabSize.set -> void
+AiDotNet.TextToSpeech.CodecBased.SeedTTSOptions.MaxTextLength.get -> int
+AiDotNet.TextToSpeech.CodecBased.SeedTTSOptions.MaxTextLength.set -> void
+AiDotNet.TextToSpeech.CodecBased.SeedTTSOptions.DropoutRate.get -> double
+AiDotNet.TextToSpeech.CodecBased.SeedTTSOptions.DropoutRate.set -> void
+AiDotNet.TextToSpeech.CodecBased.SeedTTSOptions.ModelPath.get -> string?
+AiDotNet.TextToSpeech.CodecBased.SeedTTSOptions.ModelPath.set -> void
+AiDotNet.TextToSpeech.CodecBased.SeedTTSOptions.OnnxOptions.get -> AiDotNet.Onnx.OnnxModelOptions!
+AiDotNet.TextToSpeech.CodecBased.SeedTTSOptions.OnnxOptions.set -> void
+AiDotNet.TextToSpeech.CodecBased.SeedTTSOptions.LearningRate.get -> double
+AiDotNet.TextToSpeech.CodecBased.SeedTTSOptions.LearningRate.set -> void
+AiDotNet.TextToSpeech.CodecBased.SeedTTSOptions.WeightDecay.get -> double
+AiDotNet.TextToSpeech.CodecBased.SeedTTSOptions.WeightDecay.set -> void
+AiDotNet.TextToSpeech.CodecBased.SeedTTSOptions.CodebookSize.get -> int
+AiDotNet.TextToSpeech.CodecBased.SeedTTSOptions.CodebookSize.set -> void
+AiDotNet.TextToSpeech.CodecBased.SeedTTSOptions.LLMDim.get -> int
+AiDotNet.TextToSpeech.CodecBased.SeedTTSOptions.LLMDim.set -> void
+AiDotNet.TextToSpeech.CodecBased.SeedTTSOptions.NumLLMLayers.get -> int
+AiDotNet.TextToSpeech.CodecBased.SeedTTSOptions.NumLLMLayers.set -> void
+AiDotNet.TextToSpeech.CodecBased.SeedTTSOptions.SpeakerEmbeddingDim.get -> int
+AiDotNet.TextToSpeech.CodecBased.SeedTTSOptions.SpeakerEmbeddingDim.set -> void
+AiDotNet.TextToSpeech.CodecBased.SeedTTSOptions.MaxCodecFrames.get -> int
+AiDotNet.TextToSpeech.CodecBased.SeedTTSOptions.MaxCodecFrames.set -> void
+AiDotNet.TextToSpeech.CodecBased.VoiceboxOptions.SampleRate.get -> int
+AiDotNet.TextToSpeech.CodecBased.VoiceboxOptions.SampleRate.set -> void
+AiDotNet.TextToSpeech.CodecBased.VoiceboxOptions.MelChannels.get -> int
+AiDotNet.TextToSpeech.CodecBased.VoiceboxOptions.MelChannels.set -> void
+AiDotNet.TextToSpeech.CodecBased.VoiceboxOptions.FftSize.get -> int
+AiDotNet.TextToSpeech.CodecBased.VoiceboxOptions.FftSize.set -> void
+AiDotNet.TextToSpeech.CodecBased.VoiceboxOptions.MaxTextLength.get -> int
+AiDotNet.TextToSpeech.CodecBased.VoiceboxOptions.MaxTextLength.set -> void
+AiDotNet.TextToSpeech.CodecBased.VoiceboxOptions.ModelPath.get -> string?
+AiDotNet.TextToSpeech.CodecBased.VoiceboxOptions.ModelPath.set -> void
+AiDotNet.TextToSpeech.CodecBased.VoiceboxOptions.OnnxOptions.get -> AiDotNet.Onnx.OnnxModelOptions!
+AiDotNet.TextToSpeech.CodecBased.VoiceboxOptions.OnnxOptions.set -> void
+AiDotNet.TextToSpeech.CodecBased.VoiceboxOptions.LearningRate.get -> double
+AiDotNet.TextToSpeech.CodecBased.VoiceboxOptions.LearningRate.set -> void
+AiDotNet.TextToSpeech.CodecBased.VoiceboxOptions.HopSize.get -> int
+AiDotNet.TextToSpeech.CodecBased.VoiceboxOptions.HopSize.set -> void
+AiDotNet.TextToSpeech.MultiModal.MinMoOptions.SampleRate.get -> int
+AiDotNet.TextToSpeech.MultiModal.MinMoOptions.SampleRate.set -> void
+AiDotNet.TextToSpeech.MultiModal.MinMoOptions.HiddenDim.get -> int
+AiDotNet.TextToSpeech.MultiModal.MinMoOptions.HiddenDim.set -> void
+AiDotNet.TextToSpeech.MultiModal.MinMoOptions.NumHeads.get -> int
+AiDotNet.TextToSpeech.MultiModal.MinMoOptions.NumHeads.set -> void
+AiDotNet.TextToSpeech.MultiModal.MinMoOptions.VocabSize.get -> int
+AiDotNet.TextToSpeech.MultiModal.MinMoOptions.VocabSize.set -> void
+AiDotNet.TextToSpeech.MultiModal.MinMoOptions.MaxTextLength.get -> int
+AiDotNet.TextToSpeech.MultiModal.MinMoOptions.MaxTextLength.set -> void
+AiDotNet.TextToSpeech.MultiModal.MinMoOptions.ModelPath.get -> string?
+AiDotNet.TextToSpeech.MultiModal.MinMoOptions.ModelPath.set -> void
+AiDotNet.TextToSpeech.MultiModal.MinMoOptions.OnnxOptions.get -> AiDotNet.Onnx.OnnxModelOptions!
+AiDotNet.TextToSpeech.MultiModal.MinMoOptions.OnnxOptions.set -> void
+AiDotNet.TextToSpeech.MultiModal.MinMoOptions.LearningRate.get -> double
+AiDotNet.TextToSpeech.MultiModal.MinMoOptions.LearningRate.set -> void
+AiDotNet.TextToSpeech.MultiModal.MinMoOptions.WeightDecay.get -> double
+AiDotNet.TextToSpeech.MultiModal.MinMoOptions.WeightDecay.set -> void
+AiDotNet.TextToSpeech.MultiModal.SpeechGPTOptions.SampleRate.get -> int
+AiDotNet.TextToSpeech.MultiModal.SpeechGPTOptions.SampleRate.set -> void
+AiDotNet.TextToSpeech.MultiModal.SpeechGPTOptions.HiddenDim.get -> int
+AiDotNet.TextToSpeech.MultiModal.SpeechGPTOptions.HiddenDim.set -> void
+AiDotNet.TextToSpeech.MultiModal.SpeechGPTOptions.NumHeads.get -> int
+AiDotNet.TextToSpeech.MultiModal.SpeechGPTOptions.NumHeads.set -> void
+AiDotNet.TextToSpeech.MultiModal.SpeechGPTOptions.VocabSize.get -> int
+AiDotNet.TextToSpeech.MultiModal.SpeechGPTOptions.VocabSize.set -> void
+AiDotNet.TextToSpeech.MultiModal.SpeechGPTOptions.MaxTextLength.get -> int
+AiDotNet.TextToSpeech.MultiModal.SpeechGPTOptions.MaxTextLength.set -> void
+AiDotNet.TextToSpeech.MultiModal.SpeechGPTOptions.DropoutRate.get -> double
+AiDotNet.TextToSpeech.MultiModal.SpeechGPTOptions.DropoutRate.set -> void
+AiDotNet.TextToSpeech.MultiModal.SpeechGPTOptions.ModelPath.get -> string?
+AiDotNet.TextToSpeech.MultiModal.SpeechGPTOptions.ModelPath.set -> void
+AiDotNet.TextToSpeech.MultiModal.SpeechGPTOptions.OnnxOptions.get -> AiDotNet.Onnx.OnnxModelOptions!
+AiDotNet.TextToSpeech.MultiModal.SpeechGPTOptions.OnnxOptions.set -> void
+AiDotNet.TextToSpeech.MultiModal.SpeechGPTOptions.LearningRate.get -> double
+AiDotNet.TextToSpeech.MultiModal.SpeechGPTOptions.LearningRate.set -> void
+AiDotNet.TextToSpeech.MultiModal.SpeechGPTOptions.WeightDecay.get -> double
+AiDotNet.TextToSpeech.MultiModal.SpeechGPTOptions.WeightDecay.set -> void
+AiDotNet.TextToSpeech.MultiModal.StepAudioOptions.SampleRate.get -> int
+AiDotNet.TextToSpeech.MultiModal.StepAudioOptions.SampleRate.set -> void
+AiDotNet.TextToSpeech.MultiModal.StepAudioOptions.HiddenDim.get -> int
+AiDotNet.TextToSpeech.MultiModal.StepAudioOptions.HiddenDim.set -> void
+AiDotNet.TextToSpeech.MultiModal.StepAudioOptions.NumHeads.get -> int
+AiDotNet.TextToSpeech.MultiModal.StepAudioOptions.NumHeads.set -> void
+AiDotNet.TextToSpeech.MultiModal.StepAudioOptions.VocabSize.get -> int
+AiDotNet.TextToSpeech.MultiModal.StepAudioOptions.VocabSize.set -> void
+AiDotNet.TextToSpeech.MultiModal.StepAudioOptions.MaxTextLength.get -> int
+AiDotNet.TextToSpeech.MultiModal.StepAudioOptions.MaxTextLength.set -> void
+AiDotNet.TextToSpeech.MultiModal.StepAudioOptions.ModelPath.get -> string?
+AiDotNet.TextToSpeech.MultiModal.StepAudioOptions.ModelPath.set -> void
+AiDotNet.TextToSpeech.MultiModal.StepAudioOptions.OnnxOptions.get -> AiDotNet.Onnx.OnnxModelOptions!
+AiDotNet.TextToSpeech.MultiModal.StepAudioOptions.OnnxOptions.set -> void
+AiDotNet.TextToSpeech.MultiModal.StepAudioOptions.LearningRate.get -> double
+AiDotNet.TextToSpeech.MultiModal.StepAudioOptions.LearningRate.set -> void
+AiDotNet.TextToSpeech.MultiModal.StepAudioOptions.WeightDecay.get -> double
+AiDotNet.TextToSpeech.MultiModal.StepAudioOptions.WeightDecay.set -> void
+AiDotNet.TextToSpeech.MultiModal.LlamaOmniOptions.SampleRate.get -> int
+AiDotNet.TextToSpeech.MultiModal.LlamaOmniOptions.SampleRate.set -> void
+AiDotNet.TextToSpeech.MultiModal.LlamaOmniOptions.HiddenDim.get -> int
+AiDotNet.TextToSpeech.MultiModal.LlamaOmniOptions.HiddenDim.set -> void
+AiDotNet.TextToSpeech.MultiModal.LlamaOmniOptions.NumHeads.get -> int
+AiDotNet.TextToSpeech.MultiModal.LlamaOmniOptions.NumHeads.set -> void
+AiDotNet.TextToSpeech.MultiModal.LlamaOmniOptions.VocabSize.get -> int
+AiDotNet.TextToSpeech.MultiModal.LlamaOmniOptions.VocabSize.set -> void
+AiDotNet.TextToSpeech.MultiModal.LlamaOmniOptions.MaxTextLength.get -> int
+AiDotNet.TextToSpeech.MultiModal.LlamaOmniOptions.MaxTextLength.set -> void
+AiDotNet.TextToSpeech.MultiModal.LlamaOmniOptions.DropoutRate.get -> double
+AiDotNet.TextToSpeech.MultiModal.LlamaOmniOptions.DropoutRate.set -> void
+AiDotNet.TextToSpeech.MultiModal.LlamaOmniOptions.ModelPath.get -> string?
+AiDotNet.TextToSpeech.MultiModal.LlamaOmniOptions.ModelPath.set -> void
+AiDotNet.TextToSpeech.MultiModal.LlamaOmniOptions.OnnxOptions.get -> AiDotNet.Onnx.OnnxModelOptions!
+AiDotNet.TextToSpeech.MultiModal.LlamaOmniOptions.OnnxOptions.set -> void
+AiDotNet.TextToSpeech.MultiModal.LlamaOmniOptions.LearningRate.get -> double
+AiDotNet.TextToSpeech.MultiModal.LlamaOmniOptions.LearningRate.set -> void

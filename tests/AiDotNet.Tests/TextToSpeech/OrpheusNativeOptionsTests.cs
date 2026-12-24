@@ -26,23 +26,22 @@ public class OrpheusNativeOptionsTests
     public void DefaultsDescribeTheReleasedDecoderOnlyLlama()
     {
         var options = new OrpheusTTSOptions();
-        Assert.Equal((0, 28, 24, 0.0),
-            (options.NumEncoderLayers, options.NumDecoderLayers, options.NumHeads, options.DropoutRate));
+        Assert.Equal((28, 24, 0.0), (options.NumDecoderLayers, options.NumHeads, options.DropoutRate));
     }
 
     [Theory]
     [InlineData("NumHeads", 4)]
     [InlineData("NumDecoderLayers", 2)]
-    public void BaseTypedSettingsReachNativeAttentionAndDecoderDepth(string property, int value)
+    public void AliasSettingsReachNativeAttentionAndDecoderDepth(string property, int value)
     {
         var options = Tiny();
         using var control = Create(new OrpheusTTSOptions(options));
-        typeof(TtsModelOptions).GetProperty(property)!.SetValue(options, value);
+        typeof(OrpheusTTSOptions).GetProperty(property)!.SetValue(options, value);
         var copied = (OrpheusTTSOptions)CloneEngine.CopyConfiguration(options);
         using var changed = Create(copied);
         Assert.NotEqual(control.GetParameters().Length, changed.GetParameters().Length);
         Assert.Equal(value, property == "NumHeads" ? changed.LanguageModel.Configuration.Heads : changed.LanguageModel.Configuration.Layers);
-        Assert.Equal(value, typeof(TtsModelOptions).GetProperty(property)!.GetValue(copied));
+        Assert.Equal(value, typeof(OrpheusTTSOptions).GetProperty(property)!.GetValue(copied));
     }
 
     [Theory]
@@ -56,7 +55,7 @@ public class OrpheusNativeOptionsTests
         json["NumEncoderLayers"] = 6;
         if (reverse) json = new JObject(json.Properties().Reverse().Select(p => new JProperty(p.Name, p.Value.DeepClone())));
         var restored = JsonConvert.DeserializeObject<OrpheusTTSOptions>(json.ToString())!;
-        Assert.Equal((2, 1, 0), (restored.NumHeads, restored.NumDecoderLayers, restored.NumEncoderLayers));
+        Assert.Equal((2, 1), (restored.NumHeads, restored.NumDecoderLayers));
         using var model = Create(restored);
         Assert.Equal((2, 1), (model.LanguageModel.Configuration.Heads, model.LanguageModel.Configuration.Layers));
     }
@@ -65,15 +64,7 @@ public class OrpheusNativeOptionsTests
     public void PartialSharedAliasesConfigureNativeDimensions()
     {
         var options = JsonConvert.DeserializeObject<OrpheusTTSOptions>("{\"NumHeads\":4,\"NumDecoderLayers\":2}")!;
-        Assert.Equal((4, 2, 0), (options.Heads, options.Layers, options.NumEncoderLayers));
-    }
-
-    [Fact]
-    public void RequestingAnEncoderIsRejectedByTheActualConstructor()
-    {
-        var options = Tiny();
-        options.NumEncoderLayers = 1;
-        Assert.Contains("NumEncoderLayers must be zero", Assert.Throws<ArgumentException>(() => Create(options)).Message);
+        Assert.Equal((4, 2), (options.Heads, options.Layers));
     }
 
     [Fact]

@@ -42,19 +42,11 @@ public enum LlamaOmniAlignment
 /// voice into vectors the language model reads; while it writes its text answer, a small decoder reads the language
 /// model's internal states and writes "speech units", which a vocoder turns into sound.</para>
 /// </remarks>
-public class LlamaOmniOptions : TtsModelOptions
+public class LlamaOmniOptions : AiDotNet.Models.Options.ModelOptions
 {
     /// <summary>Creates the release's configuration.</summary>
     public LlamaOmniOptions()
     {
-        SampleRate = 16000;
-        HiddenDim = 4096;
-        NumHeads = 32;
-        VocabSize = 128256;
-        MaxTextLength = 2048;
-        DropoutRate = 0.0;
-        LearningRate = 2e-5;
-        WeightDecay = 0.0;
         Seed = 42;
     }
 
@@ -213,4 +205,31 @@ public class LlamaOmniOptions : TtsModelOptions
 
     /// <summary>Gradient clipping (Hugging Face Trainer's default, 1.0).</summary>
     public double MaxGradientNorm { get; set; } = 1.0;
+
+    /// <summary>Gets or sets the sample rate of the audio, in Hz.</summary>
+    public int SampleRate { get; set; } = 16000;
+
+    /// <summary>Gets or sets the language model's width.</summary>
+    public int HiddenDim { get; set; } = 4096;
+
+    /// <summary>Gets or sets the attention heads.</summary>
+    public int NumHeads { get; set; } = 32;
+
+    /// <summary>Gets or sets the text vocabulary.</summary>
+    public int VocabSize { get; set; } = 128256;
+
+    /// <summary>Gets or sets the longest text, in tokens.</summary>
+    public int MaxTextLength { get; set; } = 2048;
+
+    /// <summary>Gets or sets the dropout of training.</summary>
+    public double DropoutRate { get; set; } = 0.0;
+
+    /// <summary>Gets or sets the path of an exported ONNX graph.</summary>
+    public string? ModelPath { get; set; }
+
+    /// <summary>Gets or sets the ONNX runtime options.</summary>
+    public AiDotNet.Onnx.OnnxModelOptions OnnxOptions { get; set; } = new();
+
+    /// <summary>Gets or sets the default optimizer's learning rate.</summary>
+    public double LearningRate { get; set; } = 2e-5;
 }

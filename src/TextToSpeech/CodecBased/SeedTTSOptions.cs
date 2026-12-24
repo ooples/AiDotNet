@@ -29,45 +29,50 @@ public enum SeedTTSTrainingComponent
 /// certified by these options or by loading an AiDotNet-format checkpoint.
 /// </para>
 /// </remarks>
-public class SeedTTSOptions : CodecTtsOptions
+public class SeedTTSOptions : AiDotNet.Models.Options.ModelOptions
 {
     /// <summary>The causal token language model's depth, forwarded to <see cref="CodecTtsOptions.NumLLMLayers"/>.</summary>
-    public override int NumEncoderLayers { get => NumLLMLayers; set => NumLLMLayers = value; }
+    public int NumEncoderLayers { get => NumLLMLayers; set => NumLLMLayers = value; }
 
     /// <summary>The native pipeline's single speech-token stream.</summary>
     [AiDotNet.Attributes.OptionBehaviourExempt("This native Seed-TTS pipeline supports exactly one token stream; native tests reject other codebook counts and round-trip its single-stream codec.")]
-    public override int NumCodebooks { get => base.NumCodebooks; set => base.NumCodebooks = value; }
+    public int NumCodebooks { get; set; } = 1;
 
     /// <summary>The waveform sample rate, paired with CodecFrameRate and CodecRates.</summary>
     [AiDotNet.Attributes.OptionBehaviourExempt("SampleRate / CodecFrameRate must equal the CodecRates product; native tests reject unpaired values and round-trip paired sample rates and stride products.")]
-    public override int SampleRate { get => base.SampleRate; set => base.SampleRate = value; }
+    public int SampleRate { get; set; } = 24000;
 
     /// <summary>The speech-token frame rate, paired with SampleRate and CodecRates.</summary>
     [AiDotNet.Attributes.OptionBehaviourExempt("SampleRate / CodecFrameRate must equal the CodecRates product; native tests reject unpaired values and round-trip paired sample rates and stride products.")]
-    public override int CodecFrameRate { get => base.CodecFrameRate; set => base.CodecFrameRate = value; }
+    public int CodecFrameRate { get; set; } = 50;
 
     /// <summary>Creates the native reference configuration.</summary>
     public SeedTTSOptions()
     {
-        SampleRate = 24000;
-        MelChannels = 80;
-        NumCodebooks = 1;
-        CodebookSize = 1024;
-        CodecFrameRate = 50;
-        LLMDim = 256;
-        NumLLMLayers = 4;
-        NumHeads = 4;
         NumEncoderLayers = 4;
-        SpeakerEmbeddingDim = 128;
-        VocabSize = 256;
-        MaxCodecFrames = 512;
     }
 
     /// <summary>Creates a copy.</summary>
     public SeedTTSOptions(SeedTTSOptions other)
-        : base(other)
+        : base(other ?? throw new ArgumentNullException(nameof(other)))
     {
-        Validation.Guard.NotNull(other);
+        MelChannels = other.MelChannels;
+        NumHeads = other.NumHeads;
+        VocabSize = other.VocabSize;
+        MaxTextLength = other.MaxTextLength;
+        DropoutRate = other.DropoutRate;
+        ModelPath = other.ModelPath;
+        OnnxOptions = new AiDotNet.Onnx.OnnxModelOptions(other.OnnxOptions);
+        LearningRate = other.LearningRate;
+        WeightDecay = other.WeightDecay;
+        CodebookSize = other.CodebookSize;
+        LLMDim = other.LLMDim;
+        NumLLMLayers = other.NumLLMLayers;
+        SpeakerEmbeddingDim = other.SpeakerEmbeddingDim;
+        MaxCodecFrames = other.MaxCodecFrames;
+        NumCodebooks = other.NumCodebooks;
+        SampleRate = other.SampleRate;
+        CodecFrameRate = other.CodecFrameRate;
         AcousticDimension = other.AcousticDimension;
         DiffusionLayers = other.DiffusionLayers;
         DiffusionSteps = other.DiffusionSteps;
@@ -169,4 +174,47 @@ public class SeedTTSOptions : CodecTtsOptions
 
     /// <summary>Samples represented by one speech token in this native configuration.</summary>
     public int SamplesPerCodecFrame => SampleRate / CodecFrameRate;
+
+    /// <summary>Gets or sets the mel channels.</summary>
+    public int MelChannels { get; set; } = 80;
+
+    /// <summary>Gets or sets the attention heads.</summary>
+    public int NumHeads { get; set; } = 4;
+
+    /// <summary>Gets or sets the text vocabulary.</summary>
+    public int VocabSize { get; set; } = 256;
+
+    /// <summary>Gets or sets the longest text, in tokens.</summary>
+    public int MaxTextLength { get; set; } = 512;
+
+    /// <summary>Gets or sets the dropout of training.</summary>
+    public double DropoutRate { get; set; } = 0.1;
+
+    /// <summary>Gets or sets the path of an exported ONNX graph.</summary>
+    public string? ModelPath { get; set; }
+
+    /// <summary>Gets or sets the ONNX runtime options.</summary>
+    public AiDotNet.Onnx.OnnxModelOptions OnnxOptions { get; set; } = new();
+
+    /// <summary>Gets or sets the default optimizer's learning rate.</summary>
+    public double LearningRate { get; set; } = 1e-4;
+
+    /// <summary>Gets or sets the default optimizer's weight decay.</summary>
+    public double WeightDecay { get; set; } = 0.01;
+
+    /// <summary>Gets or sets the codes of a codebook.</summary>
+    [AiDotNet.Attributes.NotScaled("the codec's codes per codebook, which it must equal")]
+    public int CodebookSize { get; set; } = 1024;
+
+    /// <summary>Gets or sets the language model's width.</summary>
+    public int LLMDim { get; set; } = 256;
+
+    /// <summary>Gets or sets the language model's layers.</summary>
+    public int NumLLMLayers { get; set; } = 4;
+
+    /// <summary>Gets or sets the speaker embedding's width.</summary>
+    public int SpeakerEmbeddingDim { get; set; } = 128;
+
+    /// <summary>Gets or sets the longest speech in codec frames.</summary>
+    public int MaxCodecFrames { get; set; } = 512;
 }

@@ -80,18 +80,13 @@ public class TtsModelOptions : ModelOptions
     public virtual int HiddenDim { get; set; } = 256;
 
     /// <summary>Gets or sets the number of encoder layers.</summary>
-    [AiDotNet.Attributes.OptionBehaviourExempt("Orpheus is a decoder-only Llama causal language model with no encoder; its native constructor requires NumEncoderLayers=0 (canopyai/Orpheus-TTS finetune/train.py).", ModelType = typeof(CodecBased.OrpheusTTS<>))]
     [AiDotNet.Attributes.OptionBehaviourExempt("OuteTTS uses LlamaForCausalLM or Qwen3ForCausalLM without a separate text encoder; its native constructor requires NumEncoderLayers=0 (OuteAI/Llama-OuteTTS-1.0-1B config.json).", ModelType = typeof(Latest.OuteTTS<>))]
-    [AiDotNet.Attributes.OptionBehaviourExempt("CSM configures its native Llama layer counts through BackboneLayers and DecoderLayers.", ModelType = typeof(CodecBased.CSM<>))]
-    [AiDotNet.Attributes.OptionBehaviourExempt("MinMo configures SenseVoice depth through LargeEncoderLayers, SmallEncoderBlocks and SmallEncoderTpBlocks.", ModelType = typeof(MultiModal.MinMo<>))]
     [AiDotNet.Attributes.OptionBehaviourExempt("Tacotron (Wang et al. 2017) sizes its parts with TacotronOptions' own fields (PrenetSizes, EncoderBankSize, CbhgChannels); the inherited layer count has no part to size.", ModelType = typeof(Classic.Tacotron<>))]
     [AiDotNet.Attributes.OptionBehaviourExempt("Parler-TTS's description encoder depth is TextEncoderLayers (Flan-T5's); its decoder depth is NumDecoderLayers. The inherited encoder count has no part to size.", ModelType = typeof(DescriptionBased.ParlerTTS<>))]
     [AiDotNet.Attributes.OptionBehaviourExempt("SpeedySpeech's encoder is a stack of dilated residual convolutions whose depth is EncoderDilations (Vainer and Dusek 2020, section 3.2); it has no Transformer layers.", ModelType = typeof(Classic.SpeedySpeech<>))]
     [AiDotNet.Attributes.OptionBehaviourExempt("Dia sizes its text encoder with DiaOptions.EncoderLayers and its decoder with DecoderLayers (nari-labs/dia config.json).", ModelType = typeof(CodecBased.Dia<>))]
     [AiDotNet.Attributes.OptionBehaviourExempt("EmotiVoice sizes its encoder with EmotiVoiceOptions.EncoderLayers (netease-youdao/EmotiVoice config).", ModelType = typeof(StyleEmotion.EmotiVoice<>))]
     [AiDotNet.Attributes.OptionBehaviourExempt("ChatTTS's GPT is a decoder-only Llama with no text encoder (2noise/ChatTTS ChatTTS/config/config.py); its native constructor requires NumEncoderLayers=0.", ModelType = typeof(CodecBased.ChatTTS<>))]
-    [AiDotNet.Attributes.OptionBehaviourExempt("SpeechGPT is a decoder-only LLaMA over text and HuBERT units (Zhang et al. 2023, section 3.2) with no text encoder; its depth is SpeechGPTOptions.Layers and the frozen HuBERT's is HubertLayer.", ModelType = typeof(MultiModal.SpeechGPT<>))]
-    [AiDotNet.Attributes.OptionBehaviourExempt("LLaMA-Omni's speech encoder depth is LlamaOmniOptions.EncoderLayers, its LLM's Layers and its speech decoder's SpeechDecoderLayers (Fang et al. 2024, section 2); it has no separate text encoder.", ModelType = typeof(MultiModal.LlamaOmni<>))]
     [AiDotNet.Attributes.OptionBehaviourExempt("Fish Speech is a decoder-only dual autoregressive transformer (Liao et al. 2024, section 3.1) with no text encoder; its slow transformer's depth is NumDecoderLayers and the fast one's FastLayers.", ModelType = typeof(CodecBased.FishSpeech<>))]
     [AiDotNet.Attributes.OptionBehaviourExempt("Fish Speech 1.5 is a decoder-only dual autoregressive transformer (Liao et al. 2024, section 3.1) with no text encoder; its slow transformer's depth is NumDecoderLayers and the fast one's FastLayers.", ModelType = typeof(CodecBased.FishSpeechV15<>))]
     [AiDotNet.Attributes.OptionBehaviourExempt("IndexTTS's text-to-code model is a decoder-only GPT (Deng et al. 2025, section 2.2) with no text encoder; its depth is IndexTTSOptions.Layers and the conditioner's ConditionBlocks.", ModelType = typeof(CodecBased.IndexTTS<>))]
@@ -110,7 +105,6 @@ public class TtsModelOptions : ModelOptions
     public virtual int NumDecoderLayers { get; set; } = 6;
 
     /// <summary>Gets or sets the number of attention heads.</summary>
-    [AiDotNet.Attributes.OptionBehaviourExempt("CSM configures native attention heads through BackboneHeads, DecoderHeads and MimiHeads.", ModelType = typeof(CodecBased.CSM<>))]
     [AiDotNet.Attributes.OptionBehaviourExempt("Deep Voice 3 section 3.6 uses a single dot-product alignment per convolutional attention hop, not configurable multi-head attention; the native constructor requires NumHeads=1 (arXiv:1710.07654).", ModelType = typeof(Classic.DeepVoice3<>))]
     [AiDotNet.Attributes.OptionBehaviourExempt("Tacotron's attention is single-head additive (Bahdanau) attention, §3.3; there are no heads.", ModelType = typeof(Classic.Tacotron<>))]
     [AiDotNet.Attributes.OptionBehaviourExempt("Non-Attentive Tacotron uses Gaussian duration upsampling (Shen et al. 2020, §3.1). Native construction accepts zero and the inherited legacy value of eight.", ModelType = typeof(Classic.NonAttentiveTacotron<>))]
@@ -122,7 +116,6 @@ public class TtsModelOptions : ModelOptions
     /// <summary>Gets or sets the phoneme/text vocabulary size.</summary>
     [AiDotNet.Attributes.OptionBehaviourExempt("Kokoro uses the released 178-symbol phoneme vocabulary; the native constructor rejects other vocabulary sizes.", ModelType = typeof(EndToEnd.Kokoro<>))]
     [AiDotNet.Attributes.OptionBehaviourExempt("ChatTTS derives its text vocabulary from its fixed tokenizer; audio vocabulary is configured separately by CodebookSize.", ModelType = typeof(CodecBased.ChatTTS<>))]
-    [AiDotNet.Attributes.OptionBehaviourExempt("SPEAR-TTS derives its combined vocabulary from the phoneme alphabet, special tokens and SemanticCodes; this inherited value records that total.", ModelType = typeof(CodecBased.SPEARTTS<>))]
     [AiDotNet.Attributes.OptionBehaviourExempt("Parler-TTS derives this metadata from PromptVocabulary, the option that configures its transcript embedding table.", ModelType = typeof(DescriptionBased.ParlerTTS<>))]
     [AiDotNet.Attributes.OptionBehaviourExempt("The native embedding is sized from the NATSpeech phone symbols and reserves. Native construction accepts their count and the inherited legacy value of 256.", ModelType = typeof(Latest.MegaTTS<>))]
     [AiDotNet.Attributes.OptionBehaviourExempt("The native embedding is sized from the NATSpeech phone symbols and reserves. Native construction accepts their count and the inherited legacy value of 256.", ModelType = typeof(Latest.MegaTTS2<>))]
@@ -138,8 +131,6 @@ public class TtsModelOptions : ModelOptions
     public int MaxTextLength { get; set; } = 512;
 
     /// <summary>Gets or sets the dropout rate.</summary>
-    [AiDotNet.Attributes.OptionBehaviourExempt("SpeechGPT's LLaMA-7B fine-tunes without dropout (0nutation/SpeechGPT's training scripts leave LlamaConfig's attention dropout at 0); the native constructor requires DropoutRate=0; LoRA dropout is SpeechGPTOptions.LoraDropout.", ModelType = typeof(MultiModal.SpeechGPT<>))]
-    [AiDotNet.Attributes.OptionBehaviourExempt("LLaMA-Omni's Llama-3.1 LLM and speech decoder train without dropout (ictnlp/LLaMA-Omni leaves the configs' attention dropout at 0); the native constructor requires DropoutRate=0.", ModelType = typeof(MultiModal.LlamaOmni<>))]
     [AiDotNet.Attributes.OptionBehaviourExempt("ChatTTS's released GPT is a Hugging Face LlamaModel whose config leaves attention_dropout at 0 (2noise/ChatTTS ChatTTS/config/config.py); its native constructor requires DropoutRate=0.", ModelType = typeof(CodecBased.ChatTTS<>))]
     [AiDotNet.Attributes.OptionBehaviourExempt("Llasa's released Llama config fixes attention_dropout=0 (HKUSTAudio/Llasa-1B cef8ce6); native construction requires DropoutRate=0, and X-codec2's encoders are frozen.", ModelType = typeof(CodecBased.Llasa<>))]
     [AiDotNet.Attributes.OptionBehaviourExempt("Vevo's released AR and flow Llama configurations use zero dropout, and frozen HuBERT runs in inference mode (Amphion 26f6883); native construction requires DropoutRate=0.", ModelType = typeof(CodecBased.Vevo<>))]
@@ -154,13 +145,9 @@ public class TtsModelOptions : ModelOptions
     [AiDotNet.Attributes.OptionBehaviourExempt("WaveGrad's UBlock, DBlock and FiLM modules have no dropout (Chen et al. 2021, Appendix A, Figures 4-6); the native constructor accepts DropoutRate=0 only.", ModelType = typeof(Vocoders.WaveGrad<>))]
     [AiDotNet.Attributes.OptionBehaviourExempt("DiTTo uses this inherited setting only in its frozen SpeechT5 encoder, which always runs in inference mode; its trainable diffusion transformer has no dropout.", ModelType = typeof(FlowDiffusion.DiTToTTS<>))]
     [AiDotNet.Attributes.OptionBehaviourExempt("BigVGAN uses deterministic convolutional generator and discriminator blocks, without dropout.", ModelType = typeof(Vocoders.BigVGAN<>))]
-    [AiDotNet.Attributes.OptionBehaviourExempt("Voicebox configures dropout through AudioAttentionDropout, AudioActivationDropout, DurationAttentionDropout and DurationActivationDropout.", ModelType = typeof(CodecBased.Voicebox<>))]
 
-    [AiDotNet.Attributes.OptionBehaviourExempt("CSM's native Llama and Mimi blocks use deterministic attention without dropout.", ModelType = typeof(CodecBased.CSM<>))]
     [AiDotNet.Attributes.OptionBehaviourExempt("UniAudio's author MegaByteModel and ResidualAttentionBlock contain no dropout (yangdongchao/UniAudio, UniAudio/model.py); native options require zero dropout.", ModelType = typeof(CodecBased.UniAudio<>))]
-    [AiDotNet.Attributes.OptionBehaviourExempt("MinMo configures dropout on its native Qwen adapters through LoraDropout; its other native blocks do not use this generic setting.", ModelType = typeof(MultiModal.MinMo<>))]
     [AiDotNet.Attributes.OptionBehaviourExempt("Tacotron applies dropout only in its pre-nets (PrenetDropout, 0.5, Table 1); the inherited rate has no part to act on.", ModelType = typeof(Classic.Tacotron<>))]
-    [AiDotNet.Attributes.OptionBehaviourExempt("The released Step-1 decoder does not apply attention dropout (stepfun-ai/Step-Audio-TTS-3B modeling_step1.py). Native construction requires zero.", ModelType = typeof(MultiModal.StepAudio<>))]
     [AiDotNet.Attributes.OptionBehaviourExempt("SpeedySpeech's residual blocks are convolution, ReLU and batch normalization without dropout (Vainer and Dusek 2020, section 3.2).", ModelType = typeof(Classic.SpeedySpeech<>))]
     [AiDotNet.Attributes.OptionBehaviourExempt("Dia's released encoder and decoder apply no dropout (nari-labs/dia layers.py).", ModelType = typeof(CodecBased.Dia<>))]
     public virtual double DropoutRate { get; set; } = 0.1;

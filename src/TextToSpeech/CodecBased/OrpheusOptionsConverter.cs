@@ -15,12 +15,6 @@ internal sealed class OrpheusOptionsConverter : JsonConverter<OrpheusTTSOptions>
         var data = JObject.Load(reader);
         PreferNative("NumHeads", "Heads");
         PreferNative("NumDecoderLayers", "Layers");
-        // Older full configurations carried the generic six-encoder default, which never built an encoder.
-        // A partial configuration explicitly requesting an encoder remains invalid.
-        var encoder = data.GetValue("NumEncoderLayers", StringComparison.OrdinalIgnoreCase);
-        if (data.GetValue("Layers", StringComparison.OrdinalIgnoreCase) is not null
-            && encoder?.Type == JTokenType.Integer && (int)encoder == 6)
-            encoder.Replace(new JValue(0));
         var options = hasExistingValue && existingValue is not null ? existingValue
             : serializer.ContractResolver.ResolveContract(objectType).DefaultCreator?.Invoke() as OrpheusTTSOptions
                 ?? throw new JsonSerializationException($"Cannot construct {objectType.FullName} options.");

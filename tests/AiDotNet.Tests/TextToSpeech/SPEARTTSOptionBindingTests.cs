@@ -54,12 +54,11 @@ public class SPEARTTSOptionBindingTests
     }
 
     [Fact]
-    public void BaseTypedAliases_AndNativeChanges_AreVisibleInBothDirections()
+    public void Aliases_AndNativeChanges_AreVisibleInBothDirections()
     {
         var options = SPEARTTSPaperTests.Tiny();
-        TtsModelOptions shared = options;
-        shared.SampleRate = 32000;
-        shared.HopSize = 800;
+        options.SampleRate = 32000;
+        options.HopSize = 800;
         Assert.Equal(32000, options.SoundStream.SampleRate);
         Assert.Equal(800, options.HopSize);
         Assert.Equal(2, options.NumCodebooks);
@@ -68,7 +67,7 @@ public class SPEARTTSOptionBindingTests
         options.SoundStream.CodebookSize = 32;
         options.SoundStream.NumQuantizers = 6;
         options.SoundStream.TargetBandwidthKbps = .75;
-        Assert.Equal((16000, 320, 32, 3), (shared.SampleRate, shared.HopSize, options.CodebookSize, options.NumCodebooks));
+        Assert.Equal((16000, 320, 32, 3), (options.SampleRate, options.HopSize, options.CodebookSize, options.NumCodebooks));
     }
 
     [Theory]

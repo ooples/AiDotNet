@@ -62,19 +62,11 @@ public enum MinMoDuplexAction
 /// <para><b>For Beginners:</b> MinMo is a voice assistant built on a text chatbot: an ear turns speech into something the
 /// chatbot reads, the chatbot writes its answer, and a voice reads the answer aloud as it is written.</para>
 /// </remarks>
-public class MinMoOptions : TtsModelOptions
+public class MinMoOptions : AiDotNet.Models.Options.ModelOptions
 {
     /// <summary>Creates the paper's MinMo.</summary>
     public MinMoOptions()
     {
-        SampleRate = 24000;
-        HiddenDim = 3584;
-        NumHeads = 28;
-        VocabSize = 152064;
-        MaxTextLength = 512;
-        DropoutRate = 0.0;
-        LearningRate = 5e-5;
-        WeightDecay = 0.0;
         Seed = 42;
     }
 
@@ -212,4 +204,31 @@ public class MinMoOptions : TtsModelOptions
 
     /// <summary>Gradient clipping (not stated: 1.0).</summary>
     public double MaxGradientNorm { get; set; } = 1.0;
+
+    /// <summary>Gets or sets the sample rate of the audio, in Hz.</summary>
+    public int SampleRate { get; set; } = 24000;
+
+    /// <summary>Gets or sets the language model's width.</summary>
+    public int HiddenDim { get; set; } = 3584;
+
+    /// <summary>Gets or sets the attention heads.</summary>
+    public int NumHeads { get; set; } = 28;
+
+    /// <summary>Gets or sets the text vocabulary.</summary>
+    public int VocabSize { get; set; } = 152064;
+
+    /// <summary>Gets or sets the longest text, in tokens.</summary>
+    public int MaxTextLength { get; set; } = 512;
+
+    /// <summary>Gets or sets the path of an exported ONNX graph.</summary>
+    public string? ModelPath { get; set; }
+
+    /// <summary>Gets or sets the ONNX runtime options.</summary>
+    public AiDotNet.Onnx.OnnxModelOptions OnnxOptions { get; set; } = new();
+
+    /// <summary>Gets or sets the default optimizer's learning rate.</summary>
+    public double LearningRate { get; set; } = 5e-5;
+
+    /// <summary>Gets or sets the default optimizer's weight decay.</summary>
+    public double WeightDecay { get; set; } = 0.0;
 }

@@ -9,26 +9,25 @@ namespace AiDotNet.TextToSpeech.CodecBased;
 /// or several ordinary Transformer implementation details; the corresponding choices are explicit
 /// options so converted, independently trained checkpoints cannot be mistaken for Meta checkpoints.
 /// </remarks>
-public class VoiceboxOptions : TtsModelOptions
+public class VoiceboxOptions : AiDotNet.Models.Options.ModelOptions
 {
     /// <summary>Creates the paper's English Voicebox configuration.</summary>
     public VoiceboxOptions()
     {
-        SampleRate = 16000;
-        HopSize = 160;
-        FftSize = 1024;
-        MelChannels = 80;
-        HiddenDim = 1024;
-        VocabSize = 512;
-        DropoutRate = 0.1;
-        LearningRate = 1e-4;
-        WeightDecay = 0.0;
     }
 
     /// <summary>Copies a Voicebox configuration.</summary>
     public VoiceboxOptions(VoiceboxOptions other)
         : base(other ?? throw new ArgumentNullException(nameof(other)))
     {
+        SampleRate = other.SampleRate;
+        MelChannels = other.MelChannels;
+        FftSize = other.FftSize;
+        MaxTextLength = other.MaxTextLength;
+        ModelPath = other.ModelPath;
+        OnnxOptions = new AiDotNet.Onnx.OnnxModelOptions(other.OnnxOptions);
+        LearningRate = other.LearningRate;
+        HopSize = other.HopSize;
         WindowLength = other.WindowLength;
         MelMinFrequency = other.MelMinFrequency;
         MelMaxFrequency = other.MelMaxFrequency;
@@ -187,7 +186,7 @@ public class VoiceboxOptions : TtsModelOptions
     /// <summary>Alias of <see cref="AudioLayers"/>.</summary>
     public int NumLLMLayers { get => AudioLayers; set => AudioLayers = value; }
     /// <summary>Alias of <see cref="AudioHeads"/>.</summary>
-    public override int NumHeads { get => AudioHeads; set => AudioHeads = value; }
+    public int NumHeads { get => AudioHeads; set => AudioHeads = value; }
     /// <summary>Alias of <see cref="PhoneEmbeddingDim"/>.</summary>
     public int TextEncoderDim { get => PhoneEmbeddingDim; set => PhoneEmbeddingDim = value; }
 
@@ -197,4 +196,28 @@ public class VoiceboxOptions : TtsModelOptions
     public int CodebookSize { get; set; }
     /// <summary>Compatibility alias for the continuous mel-frame limit.</summary>
     public int MaxCodecFrames { get => MaximumAudioFrames; set => MaximumAudioFrames = value; }
+
+    /// <summary>Gets or sets the sample rate of the audio, in Hz.</summary>
+    public int SampleRate { get; set; } = 16000;
+
+    /// <summary>Gets or sets the mel channels.</summary>
+    public int MelChannels { get; set; } = 80;
+
+    /// <summary>Gets or sets the short-time Fourier transform's length.</summary>
+    public int FftSize { get; set; } = 1024;
+
+    /// <summary>Gets or sets the longest text, in tokens.</summary>
+    public int MaxTextLength { get; set; } = 512;
+
+    /// <summary>Gets or sets the path of an exported ONNX graph.</summary>
+    public string? ModelPath { get; set; }
+
+    /// <summary>Gets or sets the ONNX runtime options.</summary>
+    public AiDotNet.Onnx.OnnxModelOptions OnnxOptions { get; set; } = new();
+
+    /// <summary>Gets or sets the default optimizer's learning rate.</summary>
+    public double LearningRate { get; set; } = 1e-4;
+
+    /// <summary>Gets or sets the audio samples per frame.</summary>
+    public int HopSize { get; set; } = 160;
 }

@@ -27,15 +27,12 @@ public class StepAudioTaskTests
         Assert.Equal(3, options.ParaformerBlocks);
     }
 
-    [Theory]
-    [InlineData(true, "DropoutRate")]
-    [InlineData(false, "LinguisticCodes")]
-    public void NativeRelease_RejectsIncompatibleDecoderAndTokenizerOptions(bool changeDropout, string parameter)
+    [Fact]
+    public void NativeRelease_RejectsIncompatibleTokenizerOptions()
     {
         var options = StepAudioFixture.Options();
-        if (changeDropout) options.DropoutRate = 0.1;
-        else options.LinguisticCodes = 512;
-        Assert.Throws<ArgumentException>(parameter, () => new StepAudio<double>(
+        options.LinguisticCodes = 512;
+        Assert.Throws<ArgumentException>("LinguisticCodes", () => new StepAudio<double>(
             new NeuralNetworkArchitecture<double>(InputType.OneDimensional,
                 NeuralNetworkTaskType.Regression, inputSize: 1, outputSize: 1), options));
     }

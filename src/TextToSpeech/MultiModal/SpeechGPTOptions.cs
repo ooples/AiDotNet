@@ -38,19 +38,11 @@ public enum SpeechGptTrainingStage
 /// speech model extracts from audio. It can then read units (listen), write units (speak) and translate between them
 /// and text. A vocoder turns written units back into sound.</para>
 /// </remarks>
-public class SpeechGPTOptions : TtsModelOptions
+public class SpeechGPTOptions : AiDotNet.Models.Options.ModelOptions
 {
     /// <summary>Creates the paper's configuration (LLaMA-13B).</summary>
     public SpeechGPTOptions()
     {
-        SampleRate = 16000;
-        HiddenDim = 5120;
-        NumHeads = 40;
-        VocabSize = 33006;
-        MaxTextLength = 2048;
-        DropoutRate = 0.0;
-        LearningRate = 2e-4;
-        WeightDecay = 0.0;
         Seed = 42;
     }
 
@@ -187,4 +179,34 @@ public class SpeechGPTOptions : TtsModelOptions
 
     /// <summary>Gradient clipping (Hugging Face Trainer's default, 1.0).</summary>
     public double MaxGradientNorm { get; set; } = 1.0;
+
+    /// <summary>Gets or sets the sample rate of the audio, in Hz.</summary>
+    public int SampleRate { get; set; } = 16000;
+
+    /// <summary>Gets or sets the language model's width.</summary>
+    public int HiddenDim { get; set; } = 5120;
+
+    /// <summary>Gets or sets the attention heads.</summary>
+    public int NumHeads { get; set; } = 40;
+
+    /// <summary>Gets or sets the text vocabulary.</summary>
+    public int VocabSize { get; set; } = 33006;
+
+    /// <summary>Gets or sets the longest text, in tokens.</summary>
+    public int MaxTextLength { get; set; } = 2048;
+
+    /// <summary>Gets or sets the dropout of training.</summary>
+    public double DropoutRate { get; set; } = 0.0;
+
+    /// <summary>Gets or sets the path of an exported ONNX graph.</summary>
+    public string? ModelPath { get; set; }
+
+    /// <summary>Gets or sets the ONNX runtime options.</summary>
+    public AiDotNet.Onnx.OnnxModelOptions OnnxOptions { get; set; } = new();
+
+    /// <summary>Gets or sets the default optimizer's learning rate.</summary>
+    public double LearningRate { get; set; } = 2e-4;
+
+    /// <summary>Gets or sets the default optimizer's weight decay.</summary>
+    public double WeightDecay { get; set; } = 0.0;
 }

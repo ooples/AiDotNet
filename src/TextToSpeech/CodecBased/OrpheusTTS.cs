@@ -103,8 +103,6 @@ public partial class OrpheusTTS<T> : TtsModelBase<T>, ICodecTts<T>
     private void ConfigureBase()
     {
         var o = _options;
-        if (o.NumEncoderLayers != 0)
-            throw new ArgumentException("NumEncoderLayers must be zero: Orpheus is a decoder-only causal Llama model.", nameof(_options));
         if (o.Layers <= 0 || o.Heads <= 0 || o.KeyValueHeads <= 0)
             throw new ArgumentOutOfRangeException(nameof(_options), "Llama layer and attention-head counts must be positive.");
         base.SampleRate = o.SampleRate;

@@ -36,19 +36,11 @@ public enum StepAudioTrainingStage
 /// <para><b>For Beginners:</b> Step-Audio hears speech as two kinds of tokens (what is said and how it sounds), answers in
 /// text with a large language model, and speaks the answer with a smaller one.</para>
 /// </remarks>
-public class StepAudioOptions : TtsModelOptions
+public class StepAudioOptions : AiDotNet.Models.Options.ModelOptions
 {
     /// <summary>Creates the release's Step-Audio.</summary>
     public StepAudioOptions()
     {
-        SampleRate = 22050;
-        HiddenDim = 12288;
-        NumHeads = 96;
-        VocabSize = 74752;
-        MaxTextLength = 2048;
-        DropoutRate = 0.0;
-        LearningRate = 2e-5;
-        WeightDecay = 0.1;
         Seed = 42;
     }
 
@@ -107,7 +99,7 @@ public class StepAudioOptions : TtsModelOptions
 
     /// <summary>Gets or sets the linguistic tokenizer's Paraformer encoder block count.</summary>
     [Newtonsoft.Json.JsonIgnore]
-    public override int NumEncoderLayers { get => ParaformerBlocks; set => ParaformerBlocks = value; }
+    public int NumEncoderLayers { get => ParaformerBlocks; set => ParaformerBlocks = value; }
 
     /// <inheritdoc cref="ParaformerMels"/>
     [AiDotNet.Attributes.OptionBehaviourExempt("The released tokenizer fixes the semantic token offset at 1,024 linguistic codes (stepfun-ai/Step-Audio tokenizer.py). The native constructor rejects other counts.")]
@@ -256,4 +248,31 @@ public class StepAudioOptions : TtsModelOptions
 
     /// <summary>Gradient clipping (not stated: 1.0).</summary>
     public double MaxGradientNorm { get; set; } = 1.0;
+
+    /// <summary>Gets or sets the sample rate of the audio, in Hz.</summary>
+    public int SampleRate { get; set; } = 22050;
+
+    /// <summary>Gets or sets the language model's width.</summary>
+    public int HiddenDim { get; set; } = 12288;
+
+    /// <summary>Gets or sets the attention heads.</summary>
+    public int NumHeads { get; set; } = 96;
+
+    /// <summary>Gets or sets the text vocabulary.</summary>
+    public int VocabSize { get; set; } = 74752;
+
+    /// <summary>Gets or sets the longest text, in tokens.</summary>
+    public int MaxTextLength { get; set; } = 2048;
+
+    /// <summary>Gets or sets the path of an exported ONNX graph.</summary>
+    public string? ModelPath { get; set; }
+
+    /// <summary>Gets or sets the ONNX runtime options.</summary>
+    public AiDotNet.Onnx.OnnxModelOptions OnnxOptions { get; set; } = new();
+
+    /// <summary>Gets or sets the default optimizer's learning rate.</summary>
+    public double LearningRate { get; set; } = 2e-5;
+
+    /// <summary>Gets or sets the default optimizer's weight decay.</summary>
+    public double WeightDecay { get; set; } = 0.1;
 }

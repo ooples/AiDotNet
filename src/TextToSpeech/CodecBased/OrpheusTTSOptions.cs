@@ -28,32 +28,32 @@ public enum OrpheusDecoding
 /// each next sound token; the defaults reproduce the released 3B model.</para>
 /// </remarks>
 [JsonConverter(typeof(OrpheusOptionsConverter))]
-public class OrpheusTTSOptions : TtsModelOptions
+public class OrpheusTTSOptions : AiDotNet.Models.Options.ModelOptions
 {
     /// <summary>Query attention heads, the native Llama <see cref="Heads"/> setting.</summary>
-    public override int NumHeads { get => Heads; set => Heads = value; }
+    public int NumHeads { get => Heads; set => Heads = value; }
 
     /// <summary>Causal decoder depth, the native Llama <see cref="Layers"/> setting.</summary>
-    public override int NumDecoderLayers { get => Layers; set => Layers = value; }
+    public int NumDecoderLayers { get => Layers; set => Layers = value; }
 
     /// <summary>Creates the orpheus-3b-0.1-ft configuration.</summary>
     public OrpheusTTSOptions()
     {
-        SampleRate = 24000;
-        HopSize = 512;
-        HiddenDim = 3072;
-        VocabSize = 156940;
-        MaxTextLength = 8192;
-        LearningRate = 5e-5;
-        WeightDecay = 0.0;
-        DropoutRate = 0.0;
-        NumEncoderLayers = 0; // AutoModelForCausalLM has no separate encoder.
     }
 
     /// <summary>Copies another instance.</summary>
     public OrpheusTTSOptions(OrpheusTTSOptions other)
         : base(other ?? throw new ArgumentNullException(nameof(other)))
     {
+        SampleRate = other.SampleRate;
+        HiddenDim = other.HiddenDim;
+        VocabSize = other.VocabSize;
+        MaxTextLength = other.MaxTextLength;
+        DropoutRate = other.DropoutRate;
+        ModelPath = other.ModelPath;
+        OnnxOptions = new AiDotNet.Onnx.OnnxModelOptions(other.OnnxOptions);
+        LearningRate = other.LearningRate;
+        WeightDecay = other.WeightDecay;
         Layers = other.Layers;
         Heads = other.Heads;
         KeyValueHeads = other.KeyValueHeads;
@@ -188,4 +188,31 @@ public class OrpheusTTSOptions : TtsModelOptions
 
     /// <summary>The seed of generation's sampling and the codec's decoder noise (0).</summary>
     public int SamplingSeed { get; set; }
+
+    /// <summary>Gets or sets the sample rate of the audio, in Hz.</summary>
+    public int SampleRate { get; set; } = 24000;
+
+    /// <summary>Gets or sets the language model's width.</summary>
+    public int HiddenDim { get; set; } = 3072;
+
+    /// <summary>Gets or sets the text vocabulary.</summary>
+    public int VocabSize { get; set; } = 156940;
+
+    /// <summary>Gets or sets the longest text, in tokens.</summary>
+    public int MaxTextLength { get; set; } = 8192;
+
+    /// <summary>Gets or sets the dropout of training.</summary>
+    public double DropoutRate { get; set; } = 0.0;
+
+    /// <summary>Gets or sets the path of an exported ONNX graph.</summary>
+    public string? ModelPath { get; set; }
+
+    /// <summary>Gets or sets the ONNX runtime options.</summary>
+    public AiDotNet.Onnx.OnnxModelOptions OnnxOptions { get; set; } = new();
+
+    /// <summary>Gets or sets the default optimizer's learning rate.</summary>
+    public double LearningRate { get; set; } = 5e-5;
+
+    /// <summary>Gets or sets the default optimizer's weight decay.</summary>
+    public double WeightDecay { get; set; } = 0.0;
 }

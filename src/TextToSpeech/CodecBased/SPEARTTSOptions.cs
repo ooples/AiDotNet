@@ -35,10 +35,10 @@ namespace AiDotNet.TextToSpeech.CodecBased;
 /// minutes of transcribed speech, then speaks in any voice it hears for three seconds.</para>
 /// </remarks>
 [Newtonsoft.Json.JsonConverter(typeof(SpearOptionsConverter))]
-public class SPEARTTSOptions : TtsModelOptions
+public class SPEARTTSOptions : AiDotNet.Models.Options.ModelOptions
 {
     /// <summary>The actual SoundStream audio sample rate (16 kHz in the paper).</summary>
-    public override int SampleRate
+    public int SampleRate
     {
         get => SoundStream.SampleRate;
         set
@@ -49,7 +49,7 @@ public class SPEARTTSOptions : TtsModelOptions
     }
 
     /// <summary>The actual SoundStream stride product (320 samples in the paper).</summary>
-    public override int HopSize
+    public int HopSize
     {
         get => SoundStream.Ratios.Aggregate(1, (product, ratio) => checked(product * ratio));
         set
@@ -94,21 +94,22 @@ public class SPEARTTSOptions : TtsModelOptions
         SampleRate = 16000;
         HopSize = 320;
         // S1: T5-Large (Raffel et al. 2020).
-        HiddenDim = 1024;
-        NumHeads = 16;
-        NumEncoderLayers = 24;
-        NumDecoderLayers = 24;
-        DropoutRate = 0.1;
         // Adafactor's relative step size is its own learning rate.
-        LearningRate = 0.0;
-        WeightDecay = 0.0;
-        MaxTextLength = 512;
     }
 
     /// <summary>Creates a copy of <paramref name="other"/>.</summary>
     public SPEARTTSOptions(SPEARTTSOptions other)
         : base(other ?? throw new ArgumentNullException(nameof(other)))
     {
+        HiddenDim = other.HiddenDim;
+        NumEncoderLayers = other.NumEncoderLayers;
+        NumDecoderLayers = other.NumDecoderLayers;
+        NumHeads = other.NumHeads;
+        VocabSize = other.VocabSize;
+        MaxTextLength = other.MaxTextLength;
+        DropoutRate = other.DropoutRate;
+        ModelPath = other.ModelPath;
+        OnnxOptions = new AiDotNet.Onnx.OnnxModelOptions(other.OnnxOptions);
         SemanticCodes = other.SemanticCodes;
         SemanticFrameRate = other.SemanticFrameRate;
         NumCodebooks = other.NumCodebooks;
@@ -236,4 +237,31 @@ public class SPEARTTSOptions : TtsModelOptions
 
     /// <summary>The seed of synthesis and of the training corruption.</summary>
     public int SamplingSeed { get; set; } = 1234;
+
+    /// <summary>Gets or sets the language model's width.</summary>
+    public int HiddenDim { get; set; } = 1024;
+
+    /// <summary>Gets or sets the encoder layers.</summary>
+    public int NumEncoderLayers { get; set; } = 24;
+
+    /// <summary>Gets or sets the decoder layers.</summary>
+    public int NumDecoderLayers { get; set; } = 24;
+
+    /// <summary>Gets or sets the attention heads.</summary>
+    public int NumHeads { get; set; } = 16;
+
+    /// <summary>Gets or sets the reading vocabulary: the phonemes, the special tokens and the semantic codes, which the model counts.</summary>
+    internal int VocabSize { get; set; } = 256;
+
+    /// <summary>Gets or sets the longest text, in tokens.</summary>
+    public int MaxTextLength { get; set; } = 512;
+
+    /// <summary>Gets or sets the dropout of training.</summary>
+    public double DropoutRate { get; set; } = 0.1;
+
+    /// <summary>Gets or sets the path of an exported ONNX graph.</summary>
+    public string? ModelPath { get; set; }
+
+    /// <summary>Gets or sets the ONNX runtime options.</summary>
+    public AiDotNet.Onnx.OnnxModelOptions OnnxOptions { get; set; } = new();
 }

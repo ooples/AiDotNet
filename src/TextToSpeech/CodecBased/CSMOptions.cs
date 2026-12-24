@@ -15,25 +15,25 @@ namespace AiDotNet.TextToSpeech.CodecBased;
 /// <para><b>For Beginners:</b> These settings size CSM's two Transformers and its audio codec, control how it samples each
 /// frame of sound, and set how it trains; the defaults reproduce the released 1B model.</para>
 /// </remarks>
-public class CSMOptions : TtsModelOptions
+public class CSMOptions : AiDotNet.Models.Options.ModelOptions
 {
     /// <summary>Creates the CSM 1B configuration.</summary>
     public CSMOptions()
     {
-        SampleRate = 24000;
-        HopSize = 1920;
-        HiddenDim = 2048;
-        VocabSize = 128256;
-        MaxTextLength = 2048;
-        LearningRate = 5e-5;
-        WeightDecay = 0.0;
-        DropoutRate = 0.0;
     }
 
     /// <summary>Copies another instance.</summary>
     public CSMOptions(CSMOptions other)
         : base(other ?? throw new ArgumentNullException(nameof(other)))
     {
+        SampleRate = other.SampleRate;
+        HiddenDim = other.HiddenDim;
+        VocabSize = other.VocabSize;
+        MaxTextLength = other.MaxTextLength;
+        ModelPath = other.ModelPath;
+        OnnxOptions = new AiDotNet.Onnx.OnnxModelOptions(other.OnnxOptions);
+        LearningRate = other.LearningRate;
+        WeightDecay = other.WeightDecay;
         BackboneLayers = other.BackboneLayers;
         BackboneHeads = other.BackboneHeads;
         BackboneKeyValueHeads = other.BackboneKeyValueHeads;
@@ -210,4 +210,28 @@ public class CSMOptions : TtsModelOptions
     /// <summary>The seed of generation's sampling, of the decoder's training frames, and of the native model's
     /// initialization when the architecture has no seed (0).</summary>
     public int SamplingSeed { get; set; }
+
+    /// <summary>Gets or sets the sample rate of the audio, in Hz.</summary>
+    public int SampleRate { get; set; } = 24000;
+
+    /// <summary>Gets or sets the language model's width.</summary>
+    public int HiddenDim { get; set; } = 2048;
+
+    /// <summary>Gets or sets the text vocabulary.</summary>
+    public int VocabSize { get; set; } = 128256;
+
+    /// <summary>Gets or sets the longest text, in tokens.</summary>
+    public int MaxTextLength { get; set; } = 2048;
+
+    /// <summary>Gets or sets the path of an exported ONNX graph.</summary>
+    public string? ModelPath { get; set; }
+
+    /// <summary>Gets or sets the ONNX runtime options.</summary>
+    public AiDotNet.Onnx.OnnxModelOptions OnnxOptions { get; set; } = new();
+
+    /// <summary>Gets or sets the default optimizer's learning rate.</summary>
+    public double LearningRate { get; set; } = 5e-5;
+
+    /// <summary>Gets or sets the default optimizer's weight decay.</summary>
+    public double WeightDecay { get; set; } = 0.0;
 }

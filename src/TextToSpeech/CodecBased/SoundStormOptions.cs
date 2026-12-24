@@ -28,33 +28,24 @@ namespace AiDotNet.TextToSpeech.CodecBased;
 /// <para><b>For Beginners:</b> SoundStorm turns "what is said" tokens into the audio codec's tokens all at once
 /// instead of one by one, which makes it about a hundred times faster than generating them in order.</para>
 /// </remarks>
-public class SoundStormOptions : TtsModelOptions
+public class SoundStormOptions : AiDotNet.Models.Options.ModelOptions
 {
     /// <summary>The codec sample rate; must match SoundStream.SampleRate.</summary>
     [AiDotNet.Attributes.OptionBehaviourExempt("SampleRate must match SoundStream.SampleRate; native tests reject unpaired rates and round-trip paired codec rates.")]
-    public override int SampleRate { get => base.SampleRate; set => base.SampleRate = value; }
+    public int SampleRate { get; set; } = 22050;
 
     /// <summary>The codec hop; must match the product of SoundStream.Ratios.</summary>
     [AiDotNet.Attributes.OptionBehaviourExempt("HopSize must match the SoundStream stride product; native tests reject unpaired hops and round-trip paired stride products.")]
-    public override int HopSize { get => base.HopSize; set => base.HopSize = value; }
+    public int HopSize { get; set; } = 320;
 
     /// <summary>The derived ByT5 byte and semantic token vocabulary.</summary>
     [AiDotNet.Attributes.OptionBehaviourExempt("Native SoundStorm derives VocabSize as 384 plus SemanticCodes; native tests verify tokenizer and network invariance to inherited vocabulary metadata.")]
-    public override int VocabSize { get => base.VocabSize; set => base.VocabSize = value; }
+    public int VocabSize { get; set; } = 256;
 
     /// <summary>Creates the paper's options (§4.1, §5).</summary>
     public SoundStormOptions()
     {
         SampleRate = 16000;
-        HopSize = 320;
-        HiddenDim = 1024;
-        NumHeads = 16;
-        NumEncoderLayers = 36;
-        NumDecoderLayers = 12;
-        DropoutRate = 0.0;
-        LearningRate = 3e-4;
-        WeightDecay = 0.0;
-        MaxTextLength = 1024;
         // AudioLM's SoundStream (Borsos et al. 2022): 16 kHz, strides (2, 4, 5, 8) for 50 frames per second, 12 RVQ
         // levels of 1024 codes.
         SoundStream = new SoundStreamOptions { SampleRate = 16000, NumQuantizers = 12, CodebookSize = 1024, TargetBandwidthKbps = 6.0 };
@@ -64,6 +55,19 @@ public class SoundStormOptions : TtsModelOptions
     public SoundStormOptions(SoundStormOptions other)
         : base(other ?? throw new ArgumentNullException(nameof(other)))
     {
+        HiddenDim = other.HiddenDim;
+        NumEncoderLayers = other.NumEncoderLayers;
+        NumDecoderLayers = other.NumDecoderLayers;
+        NumHeads = other.NumHeads;
+        MaxTextLength = other.MaxTextLength;
+        DropoutRate = other.DropoutRate;
+        ModelPath = other.ModelPath;
+        OnnxOptions = new AiDotNet.Onnx.OnnxModelOptions(other.OnnxOptions);
+        LearningRate = other.LearningRate;
+        WeightDecay = other.WeightDecay;
+        SampleRate = other.SampleRate;
+        HopSize = other.HopSize;
+        VocabSize = other.VocabSize;
         ConformerLayers = other.ConformerLayers;
         ConformerHeadDim = other.ConformerHeadDim;
         FeedForwardMultiplier = other.FeedForwardMultiplier;
@@ -202,4 +206,34 @@ public class SoundStormOptions : TtsModelOptions
 
     /// <summary>Seed of synthesis's and training's random draws.</summary>
     public int SamplingSeed { get; set; } = 1234;
+
+    /// <summary>Gets or sets the language model's width.</summary>
+    public int HiddenDim { get; set; } = 1024;
+
+    /// <summary>Gets or sets the encoder layers.</summary>
+    public int NumEncoderLayers { get; set; } = 36;
+
+    /// <summary>Gets or sets the decoder layers.</summary>
+    public int NumDecoderLayers { get; set; } = 12;
+
+    /// <summary>Gets or sets the attention heads.</summary>
+    public int NumHeads { get; set; } = 16;
+
+    /// <summary>Gets or sets the longest text, in tokens.</summary>
+    public int MaxTextLength { get; set; } = 1024;
+
+    /// <summary>Gets or sets the dropout of training.</summary>
+    public double DropoutRate { get; set; } = 0.0;
+
+    /// <summary>Gets or sets the path of an exported ONNX graph.</summary>
+    public string? ModelPath { get; set; }
+
+    /// <summary>Gets or sets the ONNX runtime options.</summary>
+    public AiDotNet.Onnx.OnnxModelOptions OnnxOptions { get; set; } = new();
+
+    /// <summary>Gets or sets the default optimizer's learning rate.</summary>
+    public double LearningRate { get; set; } = 3e-4;
+
+    /// <summary>Gets or sets the default optimizer's weight decay.</summary>
+    public double WeightDecay { get; set; } = 0.0;
 }
