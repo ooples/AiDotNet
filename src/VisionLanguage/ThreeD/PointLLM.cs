@@ -263,15 +263,19 @@ public partial class PointLLM<T> : VisionLanguageModelBase<T>, IThreeDVisionLang
         => Tokenizer.Decode(Answer(pointCloud, question, history ?? Array.Empty<VisualConversationTurn>(), maxNewTokens)
             .Where(id => id != Tokenizer.EosId)).Trim();
 
-    /// <summary>The token ids of the answer <see cref="Chat"/> gives, without the end-of-sentence token.</summary>
+    /// <summary>Returns one vector of unnormalized token logits per greedy decoding step for a single cloud.</summary>
+    /// <returns>A tensor <c>[steps, vocabulary]</c>. The final row includes the end-of-sentence decision when
+    /// generation stops at that token. For decoded text, use <see cref="Chat"/>.</returns>
     public Tensor<T> GenerateFrom3D(Tensor<T> pointCloud, string prompt)
     {
-        var ids = Answer(pointCloud, prompt, Array.Empty<VisualConversationTurn>(), null).Where(id => id != Tokenizer.EosId).Select(id => (double)id).ToArray();
-        return new Tensor<T>(ConversionsHelper.FromDoubles<T>(ids), new[] { ids.Length });
+        var rows = new List<Tensor<T>>();
+        Answer(pointCloud, prompt, Array.Empty<VisualConversationTurn>(), null, rows);
+        return Engine.TensorStack(rows.ToArray(), 0);
     }
 
     // Greedy decoding, the paper's equation 2: the likeliest token each time, until </s>.
-    private List<int> Answer(Tensor<T> pointCloud, string question, IReadOnlyList<VisualConversationTurn> history, int? maxNewTokens)
+    private List<int> Answer(Tensor<T> pointCloud, string question, IReadOnlyList<VisualConversationTurn> history,
+        int? maxNewTokens, List<Tensor<T>>? stepLogits = null)
     {
         ThrowIfDisposed();
         if (string.IsNullOrWhiteSpace(question)) throw new ArgumentException("The question is empty.", nameof(question));
@@ -290,7 +294,9 @@ public partial class PointLLM<T> : VisionLanguageModelBase<T>, IThreeDVisionLang
         while (true)
         {
             var (_, logits) = Network.Llm.Forward(embeddings, null, null, cache, lastLogitsOnly: true);
-            int next = Audio.AudioEngineOps.FirstArgMaxSequential(Engine, logits ?? throw new InvalidOperationException("PointLLM's LLaMA has a head."));
+            var scores = logits ?? throw new InvalidOperationException("PointLLM's LLaMA has a head.");
+            stepLogits?.Add(Engine.Reshape(scores, new[] { scores.Length }));
+            int next = Audio.AudioEngineOps.FirstArgMaxSequential(Engine, scores);
             answer.Add(next);
             if (next == Tokenizer.EosId || answer.Count >= limit) return answer;
             embeddings = Network.Llm.Embed(new[,] { { next } });

@@ -88,7 +88,17 @@ public class PointLLMPaperTests
         Assert.Equal(k.GetProperty("labels").EnumerateArray().Select(v => v.GetInt32()), model.Tokenizer.MaskInstructions(conversation, ids));
         Close(Numbers(k.GetProperty("tokens")), model.EncodePoints(Cloud()).ToArray(), "point token");
         Close(k.GetProperty("loss").GetDouble(), model.EvaluateTrainingObjective(Sample()), "loss");
-        Assert.Equal(Numbers(k.GetProperty("answer")), model.GenerateFrom3D(Cloud(), "What is this?").ToArray());
+        var expected = k.GetProperty("answer").EnumerateArray().Select(v => v.GetInt32()).ToArray();
+        var logits = model.GenerateFrom3D(Cloud(), "What is this?");
+        int vocabulary = model.Tokenizer.VocabularySize;
+        Assert.Equal(new[] { expected.Length, vocabulary }, logits.Shape.ToArray());
+        var scores = logits.ToArray();
+        Close(Numbers(k.GetProperty("answer_logits")), scores, "answer logit");
+        for (int step = 0; step < expected.Length; step++)
+        {
+            var row = scores.Skip(step * vocabulary).Take(vocabulary).ToArray();
+            Assert.Equal(expected[step], Array.IndexOf(row, row.Max()));
+        }
         Assert.False(string.IsNullOrEmpty(model.Chat(Cloud(), "What is this?")));
     }
 
