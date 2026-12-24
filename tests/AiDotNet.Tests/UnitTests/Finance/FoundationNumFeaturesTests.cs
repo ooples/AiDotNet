@@ -206,7 +206,7 @@ public class FoundationNumFeaturesTests
     public void TS2Vec_KeepsTheUnivariateShapes_AndRejectsQuantilesAndNegativeWeights()
     {
         using var model = TS2VecWith(0.5, 0.5, features: 1);
-        Assert.Equal(new[] { Horizon }, model.Predict(Series(1, Context, 1).Reshape(new[] { Context })).Shape.ToArray());
+        Assert.Equal(new[] { Horizon }, model.Forecast(Series(1, Context, 1).Reshape(new[] { Context })).Shape.ToArray());
         Assert.Equal(new[] { 2, Horizon }, model.Predict(Series(2, Context, 1)).Shape.ToArray());
         Assert.Throws<NotSupportedException>(() => model.Forecast(Series(1, Context, 1), new[] { 0.1, 0.9 }));
         Assert.Throws<ArgumentOutOfRangeException>(() => TS2VecWith(-0.1, 0.5));
@@ -314,7 +314,7 @@ public class FoundationNumFeaturesTests
     public void TimeBridge_KeepsTheUnivariateShapes_AndRejectsQuantilesAndPartialPatches()
     {
         using var model = TimeBridgeWith(1);
-        Assert.Equal(new[] { Horizon }, model.Predict(Series(1, Context, 1).Reshape(new[] { Context })).Shape.ToArray());
+        Assert.Equal(new[] { Horizon }, model.Forecast(Series(1, Context, 1).Reshape(new[] { Context })).Shape.ToArray());
         Assert.Equal(new[] { 2, Horizon }, model.Predict(Series(2, Context, 1)).Shape.ToArray());
         Assert.Throws<NotSupportedException>(() => model.Forecast(Series(1, Context, 1), new[] { 0.1, 0.9 }));
         Assert.Throws<ArgumentException>(() => TimeBridgeWith(1, patch: 5));
@@ -405,7 +405,7 @@ public class FoundationNumFeaturesTests
     {
         using var model = CsdiWith(1);
         var flat = Series(1, Context, 1).Reshape(new[] { Context });
-        Assert.Equal(new[] { Context }, model.Predict(flat).Shape.ToArray());
+        Assert.Equal(new[] { Context }, model.Forecast(flat).Shape.ToArray());
         Assert.Equal(new[] { 2, Context }, model.Predict(Series(2, Context, 1)).Shape.ToArray());
         Assert.Equal(new[] { 1, Context, 2 }, model.Forecast(flat, new[] { 0.1, 0.9 }).Shape.ToArray());
         Assert.Equal(Context + 3, model.AutoregressiveForecast(flat, Context + 3).Length);

@@ -131,7 +131,7 @@ public class FoundationModelSizeTests
 
         using var model = Create(FoundationModelSize.Small);
         Assert.Equal(FoundationModelSize.Small, model.ModelSize);
-        var input = new Tensor<double>(new[] { 1, 16 }, new Vector<double>(Enumerable.Range(0, 16).Select(i => Math.Sin(i)).ToArray()));
+        var input = new Tensor<double>(new[] { 1, 16, 1 }, new Vector<double>(Enumerable.Range(0, 16).Select(i => Math.Sin(i)).ToArray()));
         var expected = model.Predict(input).ToArray();
 
         var clone = Assert.IsType<MOMENT<double>>(model.Clone());

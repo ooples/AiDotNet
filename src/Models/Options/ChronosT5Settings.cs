@@ -141,21 +141,26 @@ public class ChronosT5Settings : IConfigurationCloneable
             throw new ArgumentException("ContextLength and PredictionLength must be positive.");
         if (NumTokens <= ChronosTokenizer.SpecialTokens + 1)
             throw new ArgumentException($"NumTokens must exceed {ChronosTokenizer.SpecialTokens + 1} (the special tokens and one bin).");
-        if (!(HighLimit > LowLimit)) throw new ArgumentException("HighLimit must exceed LowLimit.");
+        if (!IsFinite(LowLimit) || !IsFinite(HighLimit) || !(HighLimit > LowLimit))
+            throw new ArgumentException("LowLimit and HighLimit must be finite and HighLimit must exceed LowLimit.");
         if (ModelDim < 1 || FeedForwardDim < 1 || KeyValueDim < 1 || NumHeads < 1 || NumLayers < 1)
             throw new ArgumentException("The T5 sizes must be positive.");
         if (RelativeAttentionBuckets < 2 || RelativeAttentionMaxDistance < 1)
             throw new ArgumentException("RelativeAttentionBuckets must be at least 2 and RelativeAttentionMaxDistance positive.");
         if (NumSamples < 1) throw new ArgumentException("NumSamples must be positive.");
-        if (!(Temperature > 0)) throw new ArgumentException("Temperature must be positive.");
+        if (!IsFinite(Temperature) || Temperature <= 0)
+            throw new ArgumentException("Temperature must be finite and positive.");
         if (!(TopP > 0 && TopP <= 1)) throw new ArgumentException("TopP must be in (0, 1].");
         if (TrainingSteps < 1 || BatchSize < 1 || MinPast < 0)
             throw new ArgumentException("TrainingSteps and BatchSize must be positive and MinPast non-negative.");
-        if (!(LearningRate > 0) || WeightDecay < 0 || MaxGradNorm < 0)
-            throw new ArgumentException("LearningRate must be positive, and WeightDecay and MaxGradNorm non-negative.");
-        if (MissingValueProbability < 0 || MissingValueProbability >= 1)
+        if (!IsFinite(LearningRate) || !IsFinite(WeightDecay) || !IsFinite(MaxGradNorm)
+            || LearningRate <= 0 || WeightDecay < 0 || MaxGradNorm < 0)
+            throw new ArgumentException("Optimizer settings must be finite. LearningRate must be positive, and WeightDecay and MaxGradNorm non-negative.");
+        if (!(MissingValueProbability >= 0 && MissingValueProbability < 1))
             throw new ArgumentException("MissingValueProbability must be in [0, 1).");
     }
+
+    private static bool IsFinite(double value) => !double.IsNaN(value) && !double.IsInfinity(value);
 
     /// <summary>A model rebuilt from another's options gets settings of its own.</summary>
     object IConfigurationCloneable.CloneConfiguration() => new ChronosT5Settings(this);

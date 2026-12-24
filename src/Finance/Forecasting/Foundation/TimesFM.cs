@@ -134,6 +134,7 @@ public partial class TimesFM<T> : TimeSeriesFoundationModelBase<T>
     private readonly TimesFMOptions<T> _options;
 
     private int _contextLength;
+    private int _maxContextLength;
     private int _forecastHorizon;
     private int _patchLength;
     private int _hiddenDimension;
@@ -173,7 +174,7 @@ public partial class TimesFM<T> : TimeSeriesFoundationModelBase<T>
 
 
     /// <inheritdoc/>
-    public override int MaxContextLength => _options.MaxContextLength;
+    public override int MaxContextLength => _maxContextLength;
 
     /// <inheritdoc/>
     public override int MaxPredictionHorizon => _forecastHorizon;
@@ -191,7 +192,7 @@ public partial class TimesFM<T> : TimeSeriesFoundationModelBase<T>
     public int NumPatches => ReadLength / _patchLength;
 
     /// <summary>How many steps the model reads: the last MaxContextLength of a longer context, as published.</summary>
-    private int ReadLength => Math.Min(_contextLength, _options.MaxContextLength);
+    private int ReadLength => Math.Min(_contextLength, _maxContextLength);
 
     /// <summary>The steps of a [steps] or [batch, steps] series that the model reads.</summary>
     private Tensor<T> LastSteps(Tensor<T> series)
@@ -253,12 +254,11 @@ public partial class TimesFM<T> : TimeSeriesFoundationModelBase<T>
         if (!File.Exists(onnxModelPath))
             throw new FileNotFoundException($"ONNX model not found: {onnxModelPath}");
 
-        options ??= new TimesFMOptions<T>();
+        options = options is null ? new TimesFMOptions<T>() : new TimesFMOptions<T>(options);
         _options = options;
         Options = _options;
-        ValidateOptions(options);
-
         _useNativeMode = false;
+        ValidateOptions(options, requireSinglePass: !_useNativeMode);
         OnnxSession = new InferenceSession(onnxModelPath);
         OnnxModelPath = onnxModelPath;
 
@@ -267,6 +267,7 @@ public partial class TimesFM<T> : TimeSeriesFoundationModelBase<T>
         _lossFunction = lossFunction ?? new MeanSquaredErrorLoss<T>();
 
         _contextLength = options.ContextLength;
+        _maxContextLength = options.MaxContextLength;
         _forecastHorizon = options.ForecastHorizon;
         _patchLength = options.PatchLength;
         _hiddenDimension = options.HiddenDimension;
@@ -306,12 +307,11 @@ public partial class TimesFM<T> : TimeSeriesFoundationModelBase<T>
         ILossFunction<T>? lossFunction = null)
         : base(architecture, lossFunction ?? new MeanSquaredErrorLoss<T>(), 1.0)
     {
-        options ??= new TimesFMOptions<T>();
+        options = options is null ? new TimesFMOptions<T>() : new TimesFMOptions<T>(options);
         _options = options;
         Options = _options;
-        ValidateOptions(options);
-
         _useNativeMode = true;
+        ValidateOptions(options, requireSinglePass: !_useNativeMode);
         OnnxSession = null;
         OnnxModelPath = null;
 
@@ -320,6 +320,7 @@ public partial class TimesFM<T> : TimeSeriesFoundationModelBase<T>
         _lossFunction = lossFunction ?? new MeanSquaredErrorLoss<T>();
 
         _contextLength = options.ContextLength;
+        _maxContextLength = options.MaxContextLength;
         _forecastHorizon = options.ForecastHorizon;
         _patchLength = options.PatchLength;
         _hiddenDimension = options.HiddenDimension;
@@ -422,7 +423,7 @@ public partial class TimesFM<T> : TimeSeriesFoundationModelBase<T>
     /// - All sizes must be positive
     /// </para>
     /// </remarks>
-    private static void ValidateOptions(TimesFMOptions<T> options)
+    private static void ValidateOptions(TimesFMOptions<T> options, bool requireSinglePass)
     {
         var errors = new List<string>();
 
@@ -445,9 +446,9 @@ public partial class TimesFM<T> : TimeSeriesFoundationModelBase<T>
             errors.Add("NumLayers must be at least 1.");
         if (options.NumHeads < 1)
             errors.Add("NumHeads must be at least 1.");
-        if (options.HiddenDimension % options.NumHeads != 0)
+        else if (options.HiddenDimension % options.NumHeads != 0)
             errors.Add("HiddenDimension must be divisible by NumHeads.");
-        if (options.DropoutRate < 0 || options.DropoutRate >= 1)
+        if (!(options.DropoutRate >= 0 && options.DropoutRate < 1))
             errors.Add("DropoutRate must be between 0 and 1 (exclusive).");
         if (options.OutputPatchLength < 1)
             errors.Add("OutputPatchLength must be at least 1.");
@@ -455,7 +456,8 @@ public partial class TimesFM<T> : TimeSeriesFoundationModelBase<T>
             errors.Add("NumQuantiles must be at least 0; 0 builds the model without quantiles.");
         if (options.NumQuantiles > 0 && options.QuantileHeadDimension < 1)
             errors.Add("QuantileHeadDimension must be at least 1.");
-        if (options.PatchLength >= 1 && options.ContextLength >= 1 && options.OutputPatchLength >= 1)
+        // Native prediction rolls the window forward for each output patch. ONNX does one pass.
+        if (requireSinglePass && options.PatchLength >= 1 && options.ContextLength >= 1 && options.OutputPatchLength >= 1)
         {
             int numPatches = Math.Min(options.ContextLength, options.MaxContextLength) / options.PatchLength;
             if ((long)numPatches * options.OutputPatchLength < options.ForecastHorizon)

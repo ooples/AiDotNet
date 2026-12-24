@@ -212,9 +212,29 @@ public partial class TimeMoE<T> : TimeSeriesFoundationModelBase<T>
     /// </remarks>
     protected override Tensor<T>? ConsumeAuxiliaryTapeLoss()
     {
+        var routing = TakeRoutingTotals(out double tokens);
+        return routing is { } totals ? RouterBalance(totals.Probabilities, totals.Selections, tokens) : null;
+    }
+
+    // The global balance is the dot product of the two sums. Per-segment dot
+    // products omit cross-block terms and give gradients the wrong scale.
+    internal override Tensor<T>? ConsumeCheckpointAuxiliary(out double count)
+    {
+        var routing = TakeRoutingTotals(out count);
+        return routing is { } totals
+            ? Engine.TensorConcatenate(new[] { totals.Probabilities, totals.Selections }, 0)
+            : null;
+    }
+
+    internal override Tensor<T> FinalizeCheckpointAuxiliary(Tensor<T> total, double count)
+        => RouterBalance(Engine.TensorNarrow(total, 0, 0, _numExperts),
+                         Engine.TensorNarrow(total, 0, _numExperts, _numExperts), count);
+
+    private (Tensor<T> Probabilities, Tensor<T> Selections)? TakeRoutingTotals(out double tokens)
+    {
         Tensor<T>? probabilities = null;
         Tensor<T>? selections = null;
-        double tokens = 0;
+        tokens = 0;
         foreach (var block in Layers.OfType<TimeMoEBlockLayer<T>>())
         {
             if (block.TakeRouting() is not { } routing) continue;
@@ -225,7 +245,12 @@ public partial class TimeMoE<T> : TimeSeriesFoundationModelBase<T>
             selections = selections is null ? selection : Engine.TensorAdd(selections, selection);
         }
 
-        if (probabilities is null || selections is null || _routerAuxLossWeight == 0) return null;
+        if (probabilities is null || selections is null || tokens == 0 || _routerAuxLossWeight == 0) return null;
+        return (probabilities, selections);
+    }
+
+    private Tensor<T> RouterBalance(Tensor<T> probabilities, Tensor<T> selections, double tokens)
+    {
         var balance = Engine.ReduceSum(Engine.TensorMultiply(selections, probabilities), new[] { 0 }, keepDims: true);
         return Engine.TensorMultiplyScalar(
             Engine.Reshape(balance, new[] { 1 }), NumOps.FromDouble(_routerAuxLossWeight * _numExperts / (tokens * tokens)));
@@ -457,8 +482,16 @@ public partial class TimeMoE<T> : TimeSeriesFoundationModelBase<T>
             addedBatchDim = true;
         }
 
-        foreach (var layer in Layers)
-            current = layer.Forward(current);
+        if (IsTrainingMode)
+        {
+            // Preserve the forecast's normalization while allowing the shared stack to checkpoint each segment.
+            current = ForwardForTrainingPrefix(current, Layers.Count);
+        }
+        else
+        {
+            foreach (var layer in Layers)
+                current = layer.Forward(current);
+        }
 
         if (addedBatchDim && current.Rank == 2 && current.Shape[0] == 1)
             current = Engine.Reshape(current, new[] { current.Shape[1] });

@@ -41,11 +41,11 @@ public class LLMTimeDigitTests
     /// <summary>The cycle 1, 2, 3, 4, one row per phase.</summary>
     private static (Tensor<double> Input, Tensor<double> Target) Cycle()
     {
-        var input = new Tensor<double>(new[] { 4, Context });
+        var input = new Tensor<double>(new[] { 4, Context, 1 });
         var target = new Tensor<double>(new[] { 4, Horizon });
         for (int row = 0; row < 4; row++)
         {
-            for (int t = 0; t < Context; t++) input[row, t] = 1 + (row + t) % 4;
+            for (int t = 0; t < Context; t++) input[row, t, 0] = 1 + (row + t) % 4;
             for (int t = 0; t < Horizon; t++) target[row, t] = 1 + (row + Context + t) % 4;
         }
 

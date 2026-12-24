@@ -177,13 +177,25 @@ public class GPT4TSOptions<T> : TimeSeriesFoundationModelOptions
     public override void Validate()
     {
         base.Validate();
+        if (Task is not (TimeSeriesFoundationModelTask.Forecasting or TimeSeriesFoundationModelTask.Classification
+            or TimeSeriesFoundationModelTask.Imputation or TimeSeriesFoundationModelTask.AnomalyDetection))
+            throw new ArgumentOutOfRangeException(nameof(Task), Task, "GPT4TS has no head for this task.");
+        if (ContextLength < 1) throw new ArgumentOutOfRangeException(nameof(ContextLength));
+        if (ForecastHorizon < 1) throw new ArgumentOutOfRangeException(nameof(ForecastHorizon));
+        if (PatchLength < 1) throw new ArgumentOutOfRangeException(nameof(PatchLength));
+        if ((Task is TimeSeriesFoundationModelTask.Forecasting or TimeSeriesFoundationModelTask.Classification)
+            && ContextLength % PatchLength != 0)
+            throw new ArgumentException("ContextLength must be divisible by PatchLength.", nameof(PatchLength));
+        if (HiddenDimension < 1) throw new ArgumentOutOfRangeException(nameof(HiddenDimension));
+        if (NumLayers < 1) throw new ArgumentOutOfRangeException(nameof(NumLayers));
+        if (NumHeads < 1) throw new ArgumentOutOfRangeException(nameof(NumHeads));
+        if (HiddenDimension % NumHeads != 0)
+            throw new ArgumentException("HiddenDimension must be divisible by NumHeads.", nameof(NumHeads));
         if (NumFeatures < 1)
             throw new ArgumentOutOfRangeException(nameof(NumFeatures), NumFeatures, "There must be at least one feature.");
         if (NumClasses is < 2)
             throw new ArgumentOutOfRangeException(nameof(NumClasses), NumClasses, "There must be at least two classes.");
         if (Task == TimeSeriesFoundationModelTask.Classification && NumClasses is null)
             throw new ArgumentOutOfRangeException(nameof(NumClasses), NumClasses, "Classification needs the number of classes.");
-        if (Task == TimeSeriesFoundationModelTask.Embedding)
-            throw new ArgumentOutOfRangeException(nameof(Task), Task, "GPT4TS has no embedding task.");
     }
 }

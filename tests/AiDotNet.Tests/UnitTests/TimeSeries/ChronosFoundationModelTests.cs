@@ -70,6 +70,20 @@ public class ChronosFoundationModelTests
         Assert.Throws<ArgumentException>(() => new ChronosFoundationModel<double>(options));
     }
 
+    [Theory]
+    [InlineData(double.NaN)]
+    [InlineData(double.PositiveInfinity)]
+    [InlineData(double.NegativeInfinity)]
+    public void Settings_RejectNonFiniteValues(double invalid)
+    {
+        foreach (var property in typeof(ChronosT5Settings).GetProperties().Where(p => p.PropertyType == typeof(double)))
+        {
+            var settings = new ChronosT5Settings();
+            property.SetValue(settings, invalid);
+            Assert.Throws<ArgumentException>(() => settings.Validate());
+        }
+    }
+
     [Fact]
     public void Construction_RejectsAnInvertedBinRange()
     {

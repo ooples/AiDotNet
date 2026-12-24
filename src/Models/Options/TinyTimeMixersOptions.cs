@@ -60,12 +60,6 @@ public class TinyTimeMixersOptions<T> : TimeSeriesFoundationModelOptions, IConfi
     /// <exception cref="ArgumentNullException">Thrown when other is null.</exception>
     public TinyTimeMixersOptions(TinyTimeMixersOptions<T> other) : base(other)
     {
-        if (other == null)
-            throw new ArgumentNullException(nameof(other));
-
-        // Seed is declared on ModelOptions rather than in this file, so a copy constructor
-        // written from the local declarations alone misses it. Losing it on a clone silently
-        // changes deterministic initialization.
         _contextLength = other._contextLength;
         ForecastHorizon = other.ForecastHorizon;
         _patchLength = other._patchLength;

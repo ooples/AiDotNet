@@ -30,8 +30,8 @@ public class TimeGPTConformalTests
 
     private static Tensor<double> Window(Random random)
     {
-        var window = new Tensor<double>(new[] { Context });
-        for (int t = 0; t < Context; t++) window[t] = 2 * random.NextDouble() - 1;
+        var window = new Tensor<double>(new[] { 1, Context, 1 });
+        for (int t = 0; t < Context; t++) window[0, t, 0] = 2 * random.NextDouble() - 1;
         return window;
     }
 

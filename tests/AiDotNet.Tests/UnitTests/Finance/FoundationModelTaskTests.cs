@@ -117,7 +117,11 @@ public class FoundationModelTaskTests
         }
 
         Assert.Equal(filled, model.Impute(new Tensor<double>(series.Shape.ToArray(), new Vector<double>(garbled)), mask).ToArray());
-        var reconstruction = model.Predict(new Tensor<double>(series.Shape.ToArray(), new Vector<double>(marked)));
+        var missing = new Tensor<double>(series.Shape.ToArray(), new Vector<double>(marked));
+        var reconstruction = model.Predict(missing);
+        var activations = model.GetNamedLayerActivations(missing);
+        Assert.NotEmpty(activations);
+        Assert.All(activations.Values, layer => Assert.All(layer.ToArray(), value => Assert.True(double.IsFinite(value))));
         Assert.Equal(series.Shape.ToArray(), reconstruction.Shape.ToArray());
         for (int i = 0; i < filled.Length; i++)
             Assert.Equal(i % 5 == 0 ? reconstruction.ToArray()[i] : series.ToArray()[i], filled[i], 10);
@@ -187,6 +191,36 @@ public class FoundationModelTaskTests
         Assert.Equal(hidden, Train(0.5, out _, out _));
     }
 
+    [Theory]
+    [MemberData(nameof(ModelsAndFeatures))]
+    public void Reconstruction_RejectsPartialWindowsAcrossBatchRows(string name, int features)
+    {
+        var input = Series(1, features).Reshape(new[] { 2, Context / 2, features });
+        var model = Create(name, TimeSeriesFoundationModelTask.Imputation, features);
+        Assert.Throws<ArgumentException>(() => model.Impute(input, input));
+        var detector = Create(name, TimeSeriesFoundationModelTask.AnomalyDetection, features);
+        Assert.Throws<ArgumentException>(() => detector.DetectAnomalies(input));
+        Assert.Equal(Context, detector.DetectAnomalies(Series(1, features).Reshape(new[] { Context * features })).Length);
+    }
+
+    [Fact]
+    public void TimesFM_UsesItsOriginalWindowAcrossMultipleOutputPatches()
+    {
+        var options = new TimesFMOptions<double>
+        {
+            ContextLength = Context, MaxContextLength = 4, ForecastHorizon = 8, PatchLength = 4, OutputPatchLength = 4,
+            HiddenDimension = 8, NumLayers = 1, NumHeads = 2, DropoutRate = 0, Seed = 3
+        };
+        var model = new TimesFM<double>(Arch(), options);
+        var input = Series(1, 1);
+        var before = model.Predict(input).ToArray();
+        Assert.Equal(8, before.Length);
+        options.MaxContextLength = Context;
+        Assert.Equal(4, model.MaxContextLength);
+        Assert.Equal(1, model.NumPatches);
+        Assert.Equal(before, model.Predict(input).ToArray());
+    }
+
     [Fact]
     public void TimesFM_ReadsOnlyTheLastMaxContextLengthSteps()
     {
@@ -200,7 +234,7 @@ public class FoundationModelTaskTests
 
         var values = Enumerable.Range(0, Context).Select(i => 5 + Math.Sin(0.4 * i)).ToArray();
         var older = values.Select((value, i) => i < Context / 2 ? 100 - 3 * value : value).ToArray();
-        Tensor<double> Row(double[] row) => new(new[] { 1, row.Length }, new Vector<double>(row));
+        Tensor<double> Row(double[] row) => new(new[] { 1, row.Length, 1 }, new Vector<double>(row));
 
         var limited = Build(Context, Context / 2);
         Assert.Equal(2, limited.NumPatches);
@@ -228,11 +262,12 @@ public class FoundationModelTaskTests
         Assert.Equal(3, model.Layers.OfType<MLPMixerBlockLayer<double>>().Count());
         Assert.Throws<ArgumentException>(() => Build(true, hidden: 30));
 
-        var input = new Tensor<double>(new[] { 1, Context }, new Vector<double>(
+        var input = new Tensor<double>(new[] { 1, Context, 1 }, new Vector<double>(
             Enumerable.Range(0, Context).Select(i => 5 + Math.Sin(0.4 * i)).ToArray()));
         var target = new Tensor<double>(new[] { 1, 2 }, new Vector<double>(new[] { 5.5, 4.5 }));
         double Error() => model.Predict(input).ToArray().Zip(target.ToArray(), (p, t) => (p - t) * (p - t)).Sum();
         double before = Error();
+        Assert.Equal(model.GetParameters().Length, Assert.IsType<int>(model.GetModelMetadata().AdditionalInfo["ParameterCount"]));
         for (int step = 0; step < 30; step++) model.Train(input, target);
         Assert.True(Error() < before, "Training with adaptive patching did not lower the error.");
         Assert.Equal(model.Predict(input).ToArray(), model.DeepCopy().Predict(input).ToArray());
@@ -266,6 +301,70 @@ public class FoundationModelTaskTests
     }
 
     [Fact]
+    public void TimeGPT_RefusesToReplaceACommittedOptimizer()
+    {
+        using var model = new TimeGPT<double>(Arch(), new TimeGPTOptions<double>
+        {
+            ContextLength = Context, ForecastHorizon = 2, HiddenDimension = 8, NumLayers = 1, NumHeads = 2,
+            DropoutRate = 0, Seed = 3, FineTuningSteps = 1, FineTuningLearningRate = 1e-4
+        });
+        var input = Series(1, 1);
+        var output = model.Predict(input);
+        var previous = model.ActiveStepOptimizer;
+
+        // Exercise the guard independently of whether this host can compile a fused step.
+        var session = model.FusedSession;
+        var committed = session.GetType().GetProperty(nameof(session.IsCommitted))
+            ?? throw new MissingMemberException(nameof(session.IsCommitted));
+        committed.SetValue(session, true);
+        try
+        {
+            var error = Assert.Throws<InvalidOperationException>(() => model.FineTune(
+                new List<Tensor<double>> { input }, new List<Tensor<double>> { output }));
+            Assert.Contains("optimizer moments", error.Message);
+            Assert.True(session.IsCommitted);
+            Assert.Same(previous, model.ActiveStepOptimizer);
+        }
+        finally
+        {
+            committed.SetValue(session, false);
+        }
+    }
+
+    [Fact]
+    public void FinanceFixture_ConfiguresNestedChronosSettings()
+    {
+        using var model = Assert.IsType<Chronos<double>>(
+            AiDotNet.Tests.IntegrationTests.Finance.FinanceModelTestFactory.CreateNativeModel<double>(typeof(Chronos<double>)));
+        Assert.Equal(8, model.SequenceLength);
+        Assert.Equal(4, model.PredictionHorizon);
+        Assert.Equal(32, model.NumTokens);
+    }
+
+    [Fact]
+    public void Moment_CustomForecastLayersRetainAuxiliaryHeads()
+    {
+        var layers = LayerHelper<double>.CreateDefaultMOMENTLayers(
+            Arch(), Context, 2, 4, 8, 1, 2, 16, 0).ToList();
+        var architecture = new NeuralNetworkArchitecture<double>(
+            InputType.OneDimensional, NeuralNetworkTaskType.Regression, inputSize: Context, layers: layers);
+        using var model = new MOMENT<double>(architecture, new MOMENTOptions<double>
+        {
+            ContextLength = Context, ForecastHorizon = 2, PatchLength = 4, HiddenDimension = 8, NumLayers = 1,
+            NumHeads = 2, IntermediateSize = 16, DropoutRate = 0, Seed = 3, NumClasses = Classes
+        });
+        var input = Series(2, 1);
+        var mask = new Tensor<double>(input.Shape.ToArray());
+        mask.Fill(1.0);
+        mask[1, 4, 0] = 0;
+        var filled = model.Impute(input, mask);
+        Assert.Equal(input[0, 4, 0], filled[0, 4, 0]);
+        Assert.True(double.IsFinite(filled[1, 4, 0]));
+        Assert.Equal(new[] { 2, Context, 1 }, model.DetectAnomalies(input).Shape.ToArray());
+        Assert.Equal(new[] { 2, Classes }, model.Classify(input, Classes).Shape.ToArray());
+    }
+
+    [Fact]
     public void Moment_KeepsTheHeadsOfItsOtherTasks()
     {
         var model = Create("MOMENT", TimeSeriesFoundationModelTask.Forecasting, features: 3, Classes);
@@ -278,6 +377,33 @@ public class FoundationModelTaskTests
         var copy = Assert.IsType<MOMENT<double>>(model.DeepCopy());
         Assert.Equal(logits.ToArray(), copy.Classify(input, Classes).ToArray());
         Assert.Equal(model.DetectAnomalies(input).ToArray(), copy.DetectAnomalies(input).ToArray());
+    }
+
+    [Theory]
+    [InlineData(nameof(GPT4TSOptions<double>.PatchLength))]
+    [InlineData(nameof(GPT4TSOptions<double>.NumHeads))]
+    [InlineData(nameof(GPT4TSOptions<double>.ContextLength))]
+    [InlineData(nameof(GPT4TSOptions<double>.HiddenDimension))]
+    [InlineData(nameof(GPT4TSOptions<double>.NumFeatures))]
+    public void TaskOptions_RejectZeroSizesBeforeComputingShapes(string name)
+    {
+        TimeSeriesFoundationModelOptions[] options = { new MOMENTOptions<double>(), new GPT4TSOptions<double>() };
+        foreach (var settings in options)
+        {
+            var property = settings.GetType().GetProperty(name) ?? throw new MissingMemberException(name);
+            property.SetValue(settings, 0);
+            Assert.ThrowsAny<ArgumentException>(() => settings.Validate());
+        }
+    }
+
+    [Fact]
+    public void TaskOptions_RejectUnknownTasksAndInvalidProbabilities()
+    {
+        var unknown = (TimeSeriesFoundationModelTask)99;
+        Assert.ThrowsAny<ArgumentException>(() => new GPT4TSOptions<double> { Task = unknown }.Validate());
+        Assert.ThrowsAny<ArgumentException>(() => new MOMENTOptions<double> { Task = unknown }.Validate());
+        Assert.ThrowsAny<ArgumentException>(() => new MOMENTOptions<double> { MaskRatio = double.NaN }.Validate());
+        Assert.ThrowsAny<ArgumentException>(() => new MOMENTOptions<double> { DropoutRate = double.NaN }.Validate());
     }
 
     [Fact]
@@ -304,13 +430,18 @@ public class FoundationModelTaskTests
         var labels = new double[samples * Classes];
         for (int row = 0; row < samples; row++) labels[row * Classes + row % Classes] = 1;
 
+        var model = Create("GPT4TS", TimeSeriesFoundationModelTask.Classification, features: 2, Classes);
+        var probe = Series(2, 2);
+        var before = model.Predict(probe).ToArray();
         var result = await new AiModelBuilder<double, Tensor<double>, Tensor<double>>()
-            .ConfigureModel(Create("GPT4TS", TimeSeriesFoundationModelTask.Classification, features: 2, Classes))
+            .ConfigureModel(model)
             .ConfigureDataLoader(AiDotNet.Data.Loaders.DataLoaders.FromTensors(
                 Series(samples, 2), new Tensor<double>(new[] { samples, Classes }, new Vector<double>(labels))))
             .BuildAsync();
 
-        Assert.Equal(new[] { 2, Classes }, result.Predict(Series(2, 2)).Shape.ToArray());
+        var after = result.Predict(probe);
+        Assert.Equal(new[] { 2, Classes }, after.Shape.ToArray());
+        Assert.NotEqual(before, after.ToArray());
     }
 
     [Theory]
@@ -378,5 +509,76 @@ public class FoundationModelTaskTests
         Assert.Equal(Trained(0.02), Trained(0.02));
         Assert.NotEqual(Trained(0), Trained(5));
         Assert.Throws<ArgumentOutOfRangeException>(() => Trained(-1));
+    }
+
+    // Count only checkpoint segments with actual routing. A plain forward for both configurations
+    // would give equal losses without exercising the segmented reduction or its backward replay.
+    private sealed class TimeMoEProbe : TimeMoE<double>
+    {
+        // Negative control: normalize the routing totals within each segment as the former implementation did.
+        public bool BalancePerSegment { get; set; }
+        public int RouterSegments { get; private set; }
+        public int RouterReplays { get; private set; }
+
+        public TimeMoEProbe(NeuralNetworkArchitecture<double> architecture, TimeMoEOptions<double> options)
+            : base(architecture, options) { }
+
+        protected override bool FusedTrainingDisabledByConfiguration => true;
+
+        internal override Tensor<double>? ConsumeCheckpointAuxiliary(out double count)
+        {
+            var totals = base.ConsumeCheckpointAuxiliary(out count);
+            if (totals is not null)
+            {
+                if (AiDotNet.Training.Memory.GradientCheckpointingContext.IsSegmentForward) RouterSegments++;
+                if (AiDotNet.Training.Memory.GradientCheckpointingContext.IsRecomputing) RouterReplays++;
+                if (BalancePerSegment) return base.FinalizeCheckpointAuxiliary(totals, count);
+            }
+            return totals;
+        }
+
+        internal override Tensor<double> FinalizeCheckpointAuxiliary(Tensor<double> total, double count)
+            => BalancePerSegment ? total : base.FinalizeCheckpointAuxiliary(total, count);
+    }
+
+    [Fact]
+    public void TimeMoE_RouterBalanceAndUpdatesAreIndependentOfCheckpointBoundaries()
+    {
+        (double Loss, double[] Parameters) Step(int segment, bool balancePerSegment = false)
+        {
+            var architecture = Arch();
+            architecture.RandomSeed = 5;
+            using var model = new TimeMoEProbe(architecture, new TimeMoEOptions<double>
+            {
+                ContextLength = Context, ForecastHorizon = 2, PatchLength = 4, HiddenDimension = 8, NumLayers = 3,
+                NumHeads = 2, IntermediateSize = 8, NumExperts = 3, NumActiveExperts = 1, DropoutRate = 0, Seed = 5,
+                RouterAuxLossWeight = 0.7,
+            });
+            var input = Series(2, 1);
+            model.Predict(input);
+            model.BalancePerSegment = balancePerSegment;
+            if (segment == 0) model.DisableGradientCheckpointing();
+            else model.EnableGradientCheckpointing(segment);
+            model.Train(input, new Tensor<double>(new[] { 2, 2 }, new Vector<double>(new double[] { 1, 2, 3, 4 })));
+            // The three routing layers are at indices 2, 3 and 4 in a seven-layer stack.
+            int expectedSegments = segment == 0 ? 0 : segment == 1 ? 3 : 2;
+            Assert.Equal(expectedSegments, model.RouterSegments);
+            Assert.Equal(expectedSegments, model.RouterReplays);
+            return (model.GetLastLoss(), model.GetParameters().ToArray());
+        }
+
+        var expected = Step(0);
+        var perSegment = Step(1, balancePerSegment: true);
+        Assert.NotEqual(expected.Loss, perSegment.Loss, 9);
+        Assert.NotEqual(expected.Parameters, perSegment.Parameters);
+
+        foreach (int segment in new[] { 1, 2 })
+        {
+            var actual = Step(segment);
+            Assert.Equal(expected.Loss, actual.Loss, 9);
+            Assert.Equal(expected.Parameters.Length, actual.Parameters.Length);
+            for (int i = 0; i < actual.Parameters.Length; i++)
+                Assert.Equal(expected.Parameters[i], actual.Parameters[i], 9);
+        }
     }
 }

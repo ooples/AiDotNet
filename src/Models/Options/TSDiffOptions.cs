@@ -74,12 +74,6 @@ public class TSDiffOptions<T> : TimeSeriesFoundationModelOptions
     /// <exception cref="ArgumentNullException">Thrown when other is null.</exception>
     public TSDiffOptions(TSDiffOptions<T> other) : base(other)
     {
-        if (other == null)
-            throw new ArgumentNullException(nameof(other));
-
-        // Seed is declared on ModelOptions rather than in this file, so a copy constructor
-        // written from the local declarations alone misses it. Losing it on a clone silently
-        // changes deterministic initialization.
         SequenceLength = other.SequenceLength;
         ForecastHorizon = other.ForecastHorizon;
         HiddenDimension = other.HiddenDimension;

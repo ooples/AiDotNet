@@ -33,11 +33,11 @@ public class LagLlamaDistributionTests
     /// <summary>Uniform noise on [-1, 1] in the context and in the target.</summary>
     private static (Tensor<double> Input, Tensor<double> Target) Batch(Random random, int rows)
     {
-        var input = new Tensor<double>(new[] { rows, Context });
+        var input = new Tensor<double>(new[] { rows, Context, 1 });
         var target = new Tensor<double>(new[] { rows, Horizon });
         for (int r = 0; r < rows; r++)
         {
-            for (int t = 0; t < Context; t++) input[r, t] = 2 * random.NextDouble() - 1;
+            for (int t = 0; t < Context; t++) input[r, t, 0] = 2 * random.NextDouble() - 1;
             for (int t = 0; t < Horizon; t++) target[r, t] = 2 * random.NextDouble() - 1;
         }
 

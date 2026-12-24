@@ -237,7 +237,7 @@ public partial class MOMENT<T> : TimeSeriesFoundationModelBase<T>
         options ??= new MOMENTOptions<T>();
         _options = options;
         Options = _options;
-        ValidateOptions(options);
+        options.Validate();
 
         _useNativeMode = false;
         OnnxModelPath = onnxModelPath;
@@ -273,7 +273,7 @@ public partial class MOMENT<T> : TimeSeriesFoundationModelBase<T>
         options ??= new MOMENTOptions<T>();
         _options = options;
         Options = _options;
-        ValidateOptions(options);
+        options.Validate();
 
         _useNativeMode = true;
         OnnxSession = null;
@@ -324,9 +324,11 @@ public partial class MOMENT<T> : TimeSeriesFoundationModelBase<T>
                 _dropout, _numClasses).ToList();
             ApplyTaskHead(layers);
             Layers.AddRange(layers);
+        }
 
-            // Heads of other tasks are built now, not on first use, so their weights are part of the model's
-            // serialized state and a clone gets the same ones.
+        // Custom and default encoders both need the auxiliary heads before a clone or save.
+        if (_useNativeMode)
+        {
             if (!IsReconstructionTask) EnsureReconstructionHead();
             if (_numClasses is { } classes && _currentTask != TimeSeriesFoundationModelTask.Classification)
                 GetOrBuildClassificationHead(classes);
@@ -416,41 +418,6 @@ public partial class MOMENT<T> : TimeSeriesFoundationModelBase<T>
                 "MOMENT requires at least 4 layers (patch embed, transformer, norm, forecast head).",
                 nameof(layers));
         }
-    }
-
-    private static void ValidateOptions(MOMENTOptions<T> options)
-    {
-        var errors = new List<string>();
-
-        if (options.ContextLength < 1)
-            errors.Add("ContextLength must be at least 1.");
-        if (options.NumFeatures < 1)
-            errors.Add("NumFeatures must be at least 1.");
-        if (options.ForecastHorizon < 1)
-            errors.Add("ForecastHorizon must be at least 1.");
-        if (options.PatchLength < 1)
-            errors.Add("PatchLength must be at least 1.");
-        if (options.ContextLength % options.PatchLength != 0)
-            errors.Add("ContextLength must be divisible by PatchLength.");
-        if (options.HiddenDimension < 1)
-            errors.Add("HiddenDimension must be at least 1.");
-        if (options.NumLayers < 1)
-            errors.Add("NumLayers must be at least 1.");
-        if (options.NumHeads < 1)
-            errors.Add("NumHeads must be at least 1.");
-        if (options.HiddenDimension % options.NumHeads != 0)
-            errors.Add("HiddenDimension must be divisible by NumHeads.");
-        if (options.IntermediateSize < 1)
-            errors.Add("IntermediateSize must be at least 1.");
-        if (options.DropoutRate < 0 || options.DropoutRate >= 1)
-            errors.Add("DropoutRate must be between 0 and 1 (exclusive).");
-        if (options.MaskRatio < 0 || options.MaskRatio >= 1)
-            errors.Add("MaskRatio must be between 0 and 1 (exclusive).");
-        if (options.Task == TimeSeriesFoundationModelTask.Classification && (options.NumClasses == null || options.NumClasses < 2))
-            errors.Add("NumClasses must be at least 2 when using classification task.");
-
-        if (errors.Count > 0)
-            throw new ArgumentException($"Invalid MOMENT options: {string.Join(", ", errors)}");
     }
 
     #endregion
@@ -659,8 +626,8 @@ public partial class MOMENT<T> : TimeSeriesFoundationModelBase<T>
         if (input is null) throw new ArgumentNullException(nameof(input));
         if (IsReconstructionTask)
         {
-            var values = SeparateMissing(AsSeriesBatch(input, _contextLength, _numFeatures), out var observed);
-            return Engine.Reshape(Reconstruct(values, observed), (int[])input._shape.Clone());
+            var series = AsSeriesBatch(input, _contextLength, _numFeatures);
+            return Engine.Reshape(Reconstruct(series, observed: null), (int[])input._shape.Clone());
         }
 
         if (_currentTask == TimeSeriesFoundationModelTask.Classification)
@@ -690,6 +657,13 @@ public partial class MOMENT<T> : TimeSeriesFoundationModelBase<T>
 
     /// <summary>Encodes rows [batch * features, steps] into [batch * features, patches, hidden].</summary>
     private Tensor<T> Encode(Tensor<T> rows) => RunLayerSpan(rows, 0, EncoderLayerCount);
+
+    private Tensor<T> PrepareReconstructionRows(Tensor<T> values, Tensor<T>? observed, out Vector<T> mean, out Vector<T> std)
+    {
+        if (observed is null) values = SeparateMissing(values, out observed);
+        return NormalizeObservedRows(
+            SeriesToRows(values), observed is null ? null : SeriesToRows(observed), out mean, out std);
+    }
 
     /// <summary>Joins the features of each patch: [batch * features, patches, hidden] to
     /// [batch, patches, hidden * features] (the published "concat" reduction).</summary>
@@ -724,13 +698,12 @@ public partial class MOMENT<T> : TimeSeriesFoundationModelBase<T>
     /// </summary>
     private Tensor<T> Reconstruct(Tensor<T> values, Tensor<T>? observed)
     {
-        var rows = NormalizeObservedRows(
-            SeriesToRows(values), observed is null ? null : SeriesToRows(observed), out var mean, out var std);
+        var rows = PrepareReconstructionRows(values, observed, out var mean, out var std);
         var encoded = Encode(rows);
         var output = IsReconstructionTask
             ? RunLayerSpan(encoded, EncoderLayerCount, Layers.Count)
-            : RunHead(_reconstructionHead ?? throw new NotSupportedException(
-                "Reconstruction needs the default layers, or Task set to Imputation or AnomalyDetection."), encoded);
+            : RunHead(_reconstructionHead ?? throw new InvalidOperationException(
+                "The native reconstruction head was not initialized."), encoded);
         return RowsToSeries(DenormalizeInstance(output, mean, std), _numFeatures);
     }
 
@@ -850,7 +823,9 @@ public partial class MOMENT<T> : TimeSeriesFoundationModelBase<T>
         if (!_useNativeMode || Layers.Count == 0)
             return activations;
 
-        var current = NormalizeRows(input, out _, out _);
+        var current = IsReconstructionTask
+            ? PrepareReconstructionRows(AsSeriesBatch(input, _contextLength, _numFeatures), observed: null, out _, out _)
+            : NormalizeRows(input, out _, out _);
         for (int i = 0; i < Layers.Count; i++)
         {
             if (i == EncoderLayerCount && _currentTask == TimeSeriesFoundationModelTask.Classification)
