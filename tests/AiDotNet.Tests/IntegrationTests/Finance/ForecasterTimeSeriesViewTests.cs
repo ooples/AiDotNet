@@ -113,6 +113,7 @@ public class ForecasterTimeSeriesViewTests
 
         Assert.NotEqual(before, network.GetParameters().ToArray());
         double[] expected = result.Predict(Times(20, 40)).ToArray();
+        Assert.Equal(40, expected.Length);
         Assert.All(expected, value => Assert.InRange(value, 0, 200));
 
         var loaded = new AiModelBuilder<double, Matrix<double>, Vector<double>>().DeserializeModel(result.Serialize());
@@ -148,6 +149,42 @@ public class ForecasterTimeSeriesViewTests
     }
 
     /// <summary>A pretrained forecaster: it repeats the last value and records the window it was given.</summary>
+    private sealed class FailingFitNetwork(bool pretrained) : TCN<double>(Architecture(), Settings(), Optimizer(1))
+    {
+        public bool FailAfterBatch { get; set; } = true;
+        internal override bool ForecastsWithoutTraining => pretrained;
+        internal override IReadOnlyList<double> ForecastQuantileLevels { get; } = new[] { 0.1, 0.5, 0.9 };
+
+        public override void Train(Tensor<double> input, Tensor<double> expectedOutput)
+        {
+            base.Train(input, expectedOutput);
+            if (FailAfterBatch) throw new InvalidOperationException("Stopped after an update.");
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void AnIncompleteFit_BlocksAllForecastsUntilRetrained(bool pretrained)
+    {
+        var (times, series) = Data();
+        using var network = new FailingFitNetwork(pretrained);
+        var view = network.AsTimeSeriesModel(new TimeSeriesRegressionOptions<double> { UseEarlyStopping = false });
+        var error = Assert.Throws<InvalidOperationException>(() => view.Train(times, series));
+        Assert.Contains("Stopped after an update", error.Message);
+        Assert.Throws<InvalidOperationException>(() => view.Forecast(series, 3));
+        Assert.Throws<InvalidOperationException>(() => view.ForecastQuantiles(series, 3));
+        Assert.Throws<InvalidOperationException>(() => view.Predict(times));
+        Assert.Throws<InvalidOperationException>(() => view.PredictQuantiles(times));
+
+        network.FailAfterBatch = false;
+        view.Train(times, series);
+        Assert.Equal(3, view.Forecast(series, 3).Length);
+        network.FailAfterBatch = true;
+        Assert.Throws<InvalidOperationException>(() => view.Train(times, series));
+        Assert.Throws<InvalidOperationException>(() => view.Forecast(series, 3));
+    }
+
     private sealed class PretrainedNetwork : TCN<double>
     {
         public PretrainedNetwork()

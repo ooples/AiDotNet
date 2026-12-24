@@ -114,7 +114,11 @@ public class DeepARTimeSeriesViewTests
     public async Task AnyQuantileOverAnyLength_ComesFromItsOwnDistribution()
     {
         await Task.Yield();
-        var result = Trained(Network(2), Covariates(0, Length));
+        var network = Network(2);
+        var training = Covariates(0, Length);
+        var result = new AiModelBuilder<double, Matrix<double>, Vector<double>>()
+            .ConfigureModel(network.AsTimeSeriesModel(new TimeSeriesRegressionOptions<double> { Trend = AutoRegressiveTrend.None }))
+            .Build(training, Series());
         int steps = 2 * Horizon + 1;
         var future = Covariates(Length, steps);
 
@@ -131,7 +135,31 @@ public class DeepARTimeSeriesViewTests
         Assert.Equal(Medians(40, 64, 1), Medians(40, 40, 1));
         Assert.NotEqual(Medians(40, 64, 1), Medians(40, 64, 2));
         Assert.NotEqual(Medians(40, 64, 1), Medians(41, 64, 1));
-        Assert.All(Medians(40, 7, 1), value => Assert.InRange(value, 0, 60));
+
+        // Check the uneven final batch against the seeded tensor API. There is no fitted trend,
+        // so the sampled values use the series units. Age and both covariates are standardized
+        // from the training rows alone, including when the value is known for a future step.
+        var input = new Tensor<double>(new[] { 1, Lookback + steps, 4 });
+        var history = Series();
+        var known = Covariates(0, Length + steps);
+        for (int t = 0; t < Lookback + steps; t++)
+        {
+            int index = Length - Lookback + t;
+            if (t < Lookback) input[0, t, 0] = history[index];
+            input[0, t, 1] = (index - (Length - 1) / 2.0) / Math.Sqrt((Length * Length - 1) / 12.0);
+        }
+        for (int c = 0; c < 2; c++)
+        {
+            var values = training.GetColumn(c).ToArray();
+            double mean = values.Average();
+            double deviation = Math.Sqrt(values.Average(v => (v - mean) * (v - mean)));
+            for (int t = 0; t < Lookback + steps; t++) input[0, t, 2 + c] = (known[Length - Lookback + t, c] - mean) / deviation;
+        }
+        var expected = network.SampleQuantiles(input, steps, new[] { 0.5 },
+            new ForecastSamplingOptions { Samples = 40, MaxPathsPerBatch = 7, Seed = 1 }).ToArray();
+        var actual = Medians(40, 7, 1);
+        Assert.Equal(steps, actual.Length);
+        for (int h = 0; h < steps; h++) Assert.Equal(expected[h], actual[h], 9);
     }
 
     [Fact(Timeout = 120000)]

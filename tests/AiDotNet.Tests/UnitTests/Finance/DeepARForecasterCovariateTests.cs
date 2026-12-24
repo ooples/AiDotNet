@@ -99,7 +99,22 @@ public sealed class DeepARForecasterCovariateTests
     {
         using var model = Model(1, 2, true);
 
-        Assert.Equal(model.Forecast(Input(1, 2)).ToArray(), model.Forecast(Input(1, 2, unknown: 1e6)).ToArray());
+        var before = model.Forecast(Input(1, 2)).ToArray();
+        Assert.Equal(before, model.Forecast(Input(1, 2, unknown: 1e6)).ToArray());
+        var changed = Input(1, 2);
+        changed[0, Length - 1, 0] += 5;
+        var after = model.Forecast(changed).ToArray();
+        Assert.NotEqual(before.Take(Horizon), after.Take(Horizon));
+        Assert.Equal(before.Skip(Horizon), after.Skip(Horizon));
+    }
+
+    [Fact]
+    public void Onnx_RejectsCovariatesBeforeOpeningTheModel()
+    {
+        var architecture = new NeuralNetworkArchitecture<double>(
+            InputType.OneDimensional, NeuralNetworkTaskType.Regression, inputSize: 1, outputSize: 1);
+        var error = Assert.Throws<NotSupportedException>(() => new DeepAR<double>(architecture, "absent.onnx", Options(2, false)));
+        Assert.Contains("CovariateSize", error.Message);
     }
 
     [Fact]
