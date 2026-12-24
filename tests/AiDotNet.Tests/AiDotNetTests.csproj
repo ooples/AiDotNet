@@ -172,6 +172,7 @@
     <Content Include="TextToSpeech\ReferenceData\cosyvoice_legacy_weightnorm_reference.pth" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="Tokenization\ReferenceData\*.json" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="UnitTests\Optimizers\ReferenceData\*.json" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="IntegrationTests\CausalDiscovery\ReferenceData\*.json" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="UnitTests\VisionLanguage\ReferenceData\*.json" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="UnitTests\CausalInference\ReferenceData\*.json" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="UnitTests\Finance\ReferenceData\*.json" CopyToOutputDirectory="PreserveNewest" />

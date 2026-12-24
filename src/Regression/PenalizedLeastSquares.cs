@@ -66,6 +66,45 @@ internal static class PenalizedLeastSquares
         double[]? start = null,
         Func<Matrix<double>, Vector<double>, Vector<double>>? ridgeSolver = null)
     {
+        RequirePenalty(l1, nameof(l1));
+        RequirePenalty(l2, nameof(l2));
+        var (design, target, means, targetMean, _) = Prepare(x, y, fitIntercept, weights);
+        int rows = x.Rows;
+        int columns = x.Columns;
+
+        double[] coefficients;
+        int iterations = 0;
+        bool converged = true;
+        if (columns == 0)
+        {
+            coefficients = Array.Empty<double>();
+        }
+        else if (l1 > 0.0)
+        {
+            coefficients = CoordinateDescent(
+                design, target, rows, columns, l1, l2, maxIterations, tolerance, start, out iterations, out converged);
+        }
+        else if (l2 > 0.0)
+        {
+            coefficients = Ridge(design, target, rows, columns, l2, ridgeSolver);
+        }
+        else
+        {
+            coefficients = MinimumNorm(design, target, rows, columns);
+        }
+
+        double intercept = targetMean;
+        for (int j = 0; j < columns; j++) intercept -= means[j] * coefficients[j];
+        return new PenalizedLeastSquaresResult(coefficients, fitIntercept ? intercept : 0.0, iterations, converged);
+    }
+
+    /// <summary>
+    /// Checks the data and returns copies in double precision (row by row), centred when there is an intercept and with every
+    /// row multiplied by the square root of its weight, so that an unweighted fit of them is the weighted fit of the data.
+    /// </summary>
+    internal static (double[] Design, double[] Target, double[] Means, double TargetMean, double[]? Weights) Prepare<T>(
+        Matrix<T> x, Vector<T> y, bool fitIntercept, Vector<T>? weights)
+    {
         int rows = x.Rows;
         int columns = x.Columns;
         if (rows != y.Length)
@@ -82,9 +121,6 @@ internal static class PenalizedLeastSquares
         {
             throw new ArgumentException($"x has {rows} rows but there are {weights.Length} weights.", nameof(weights));
         }
-
-        RequirePenalty(l1, nameof(l1));
-        RequirePenalty(l2, nameof(l2));
 
         double[] design = columns == 0 ? Array.Empty<double>() : Tensor<T>.FromMatrix(x).Cast<double>().ToArray();
         double[] target = y.AsTensor().Cast<double>().ToArray();
@@ -118,33 +154,10 @@ internal static class PenalizedLeastSquares
             }
         }
 
-        double[] coefficients;
-        int iterations = 0;
-        bool converged = true;
-        if (columns == 0)
-        {
-            coefficients = Array.Empty<double>();
-        }
-        else if (l1 > 0.0)
-        {
-            coefficients = CoordinateDescent(
-                design, target, rows, columns, l1, l2, maxIterations, tolerance, start, out iterations, out converged);
-        }
-        else if (l2 > 0.0)
-        {
-            coefficients = Ridge(design, target, rows, columns, l2, ridgeSolver);
-        }
-        else
-        {
-            coefficients = MinimumNorm(design, target, rows, columns);
-        }
-
-        double intercept = targetMean;
-        for (int j = 0; j < columns; j++) intercept -= means[j] * coefficients[j];
-        return new PenalizedLeastSquaresResult(coefficients, fitIntercept ? intercept : 0.0, iterations, converged);
+        return (design, target, means, targetMean, rowWeights);
     }
 
-    private static void RequirePenalty(double value, string name)
+    internal static void RequirePenalty(double value, string name)
     {
         if (double.IsNaN(value) || double.IsInfinity(value) || value < 0.0)
         {
@@ -239,6 +252,27 @@ internal static class PenalizedLeastSquares
         var augmentedTarget = new double[rows + columns];
         Array.Copy(target, augmentedTarget, rows);
         return MinimumNorm(augmented, augmentedTarget, rows + columns, columns);
+    }
+
+    /// <summary>
+    /// Whether some column is, to rounding, a combination of the others and the intercept, as the dummy columns of a
+    /// category are. Of the row weights only zeros matter: they take a row out.
+    /// </summary>
+    internal static bool HasDependentColumns(double[] design, int rows, int columns, bool fitIntercept, double[]? weights)
+    {
+        if (columns == 0) return false;
+        int width = fitIntercept ? columns + 1 : columns;
+        if (width > rows) return true;
+        var values = new double[rows * width];
+        for (int i = 0; i < rows; i++)
+        {
+            if (weights is not null && weights[i] == 0.0) continue;
+            Array.Copy(design, i * columns, values, i * width, columns);
+            if (fitIntercept) values[i * width + columns] = 1.0;
+        }
+
+        var matrix = RegressionEngineOps2.FromRowMajor(new Vector<double>(values), rows, width);
+        return SolveCholesky(matrix.Transpose().Multiply(matrix), new Vector<double>(width)) is null;
     }
 
     /// <summary>The solution of a symmetric positive definite system, or null when it is numerically not one.</summary>
