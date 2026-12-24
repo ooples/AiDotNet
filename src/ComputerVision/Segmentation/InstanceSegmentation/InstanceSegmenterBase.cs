@@ -209,9 +209,13 @@ public class InstanceSegmentationOptions<T>
     public T MaskThreshold { get; set; } = NumOps.FromDouble(0.5);
 
     /// <summary>
-    /// Seed for the training draws (RoI and anchor sampling), for reproducible training. Null draws
-    /// from a secure random source.
+    /// Gets or sets the seed for region and anchor sampling and the default seed for weight initialization.
     /// </summary>
+    /// <value>An integer (42 by default), or <see langword="null"/> for unseeded training draws.</value>
+    /// <remarks>
+    /// <para><b>For Beginners:</b> Reuse a seed to repeat the same sampling decisions. To start Mask R-CNN
+    /// with different weights while keeping the sampling seed, set the seed on <see cref="Rcnn"/>.</para>
+    /// </remarks>
     public int? RandomSeed { get; set; } = 42;
 
     /// <summary>
@@ -221,10 +225,16 @@ public class InstanceSegmentationOptions<T>
     public AiDotNet.ComputerVision.Detection.Losses.TwoStageDetectionLossOptions? TwoStageLoss { get; set; }
 
     /// <summary>
-    /// Proposal and anchor settings of Mask R-CNN, or null for its published values. Any other instance segmenter throws a
-    /// <see cref="NotSupportedException"/> when built with them.
+    /// Gets or sets proposal, anchor and initialization settings for Mask R-CNN.
     /// </summary>
+    /// <value>Overrides for Mask R-CNN, or <see langword="null"/> for its published defaults.</value>
+    /// <remarks>
+    /// <para><b>For Beginners:</b> The seed here takes precedence over <see cref="RandomSeed"/> for weight
+    /// initialization only. Other instance segmenters reject these settings.</para>
+    /// </remarks>
     public AiDotNet.Models.Options.RcnnOptions? Rcnn { get; set; }
+
+    internal int? InitializationSeed => Rcnn?.Seed ?? RandomSeed;
 }
 
 /// <summary>
@@ -275,7 +285,7 @@ public abstract partial class InstanceSegmenterBase<T> : ModelBase<T, Tensor<T>,
         // layer, the BackboneLayerShims adapters' inner layers, and the necks and heads that draw from
         // the scope then take a deterministic seed, so two models built from equal options start from
         // equal weights (#2201). A null seed leaves the scope unarmed unless AmbientFallbackSeed is set.
-        AiDotNet.NeuralNetworks.Layers.LayerInitializationSeedScope.ResetForModelConstruction(Options.RandomSeed);
+        AiDotNet.NeuralNetworks.Layers.LayerInitializationSeedScope.ResetForModelConstruction(Options.InitializationSeed);
         AiDotNet.NeuralNetworks.Layers.LayerInitializationSeedScope.OfferSeedToNestedBackbone();
     }
 

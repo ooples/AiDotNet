@@ -80,8 +80,6 @@ internal sealed record RcnnSettings
     {
         var published = Published(options?.Preset ?? RcnnPreset.Torchvision);
         if (options is null) return published;
-        if (options.ScaleStageGradients is not null)
-            throw new NotSupportedException("ScaleStageGradients needs a model with cascade stages; leave it null.");
         var settings = published with
         {
             TrainingCandidates = options.TrainingProposals ?? published.TrainingCandidates,

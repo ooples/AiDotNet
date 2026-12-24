@@ -25,6 +25,90 @@ public class DetectionSharedReferenceTests
         Size = ModelSize.Nano, NumClasses = 2, InputSize = new[] { 64, 64 }
     };
 
+    [Fact]
+    public void DetectorOptionCopies_PreserveUnsetValuesAndRejectNullSources()
+    {
+        Assert.Equal("other", Assert.Throws<ArgumentNullException>(() => new DetrOptions(null!)).ParamName);
+        Assert.Equal("other", Assert.Throws<ArgumentNullException>(() => new RcnnOptions(null!)).ParamName);
+        var detr = new DetrOptions();
+        var rcnn = new RcnnOptions();
+        Assert.Equivalent(detr, new DetrOptions(detr), strict: true);
+        Assert.Equivalent(rcnn, new RcnnOptions(rcnn), strict: true);
+    }
+
+    [Fact]
+    public void DetrOptionCopy_PreservesEveryOverrideIncludingZeroAndFalse()
+    {
+        var original = new DetrOptions
+        {
+            Seed = 17, HiddenDimension = 48, AttentionHeads = 4, EncoderLayers = 0, DecoderLayers = 2,
+            FeedForwardDimension = 96, Queries = 7, Dropout = 0.25, PreNorm = true,
+            LearnedPositionEmbedding = true, AuxiliaryLosses = false, BackboneLearningRate = 0, MaxGradientNorm = 1
+        };
+        var copy = new DetrOptions(original);
+        copy.Validate();
+        Assert.Equivalent(original, copy, strict: true);
+    }
+
+    [Fact]
+    public void RcnnOptionCopy_PreservesEveryOverrideAndOwnsItsAnchorArrays()
+    {
+        var original = new RcnnOptions
+        {
+            Seed = 23, Preset = RcnnPreset.MMDetection, TrainingProposals = 512, InferenceProposals = 256,
+            ProposalNmsThreshold = 0.6, AnchorSizes = new[] { 16.0, 32, 64, 128, 256 },
+            AnchorAspectRatios = new[] { 0.25, 1, 4 }, SmoothL1Beta = 0.25, ProposalSmoothL1Beta = 0,
+            RoiSamplingRatio = 1, AlignedRoiPooling = false, DownsampleInFirstConvolution = true, BgrInput = true,
+            TrainBackboneNormWeights = false, IgnoreAnchorsOutsideImage = true
+        };
+        var copy = new RcnnOptions(original);
+        Assert.Equivalent(original, copy, strict: true);
+        Assert.Equal(original.AnchorSizes, copy.AnchorSizes);
+        Assert.Equal(original.AnchorAspectRatios, copy.AnchorAspectRatios);
+        copy.AnchorSizes![0] = 8;
+        copy.AnchorAspectRatios![0] = 0.5;
+        Assert.Equal(16.0, original.AnchorSizes[0]);
+        Assert.Equal(0.25, original.AnchorAspectRatios[0]);
+    }
+
+    [Fact]
+    public void FamilySeed_OverridesOnlyInitializationAndFallsBackToParentWhenCleared()
+    {
+        var options = new ObjectDetectionOptions<double> { Seed = 13, Detr = new DetrOptions { Seed = 0 } };
+        Assert.Equal(0, options.InitializationSeed);
+        options.Detr.Seed = null;
+        Assert.Equal(13, options.InitializationSeed);
+        options.Detr = null;
+
+        var rcnn = new RcnnOptions { Seed = 5 };
+        options.Rcnn = rcnn;
+        var mask = new AiDotNet.ComputerVision.Segmentation.InstanceSegmentation.InstanceSegmentationOptions<double>
+        {
+            RandomSeed = 29, Rcnn = rcnn
+        };
+        Assert.Equal(5, options.InitializationSeed);
+        Assert.Equal(5, mask.InitializationSeed);
+        Assert.Equal(13, options.Seed);
+        Assert.Equal(29, mask.RandomSeed);
+        rcnn.Seed = null;
+        Assert.Equal(13, options.InitializationSeed);
+        Assert.Equal(29, mask.InitializationSeed);
+        options.Seed = mask.RandomSeed = null;
+        Assert.Null(options.InitializationSeed);
+        Assert.Null(mask.InitializationSeed);
+    }
+
+    [Fact]
+    public void DetectorConstruction_RejectsConflictingFamilySettings()
+    {
+        var options = Small();
+        options.Detr = new DetrOptions { Seed = 3 };
+        options.Rcnn = new RcnnOptions { Seed = 7 };
+        Assert.Throws<NotSupportedException>(() => new FasterRCNN<double>(options));
+        Assert.Throws<NotSupportedException>(() => new AiDotNet.ComputerVision.Detection.ObjectDetection.DETR.DETR<double>(options));
+        Assert.Throws<NotSupportedException>(() => new YOLOv8<double>(options));
+    }
+
     private static double[] Doubles(JsonElement e) => e.EnumerateArray().Select(v => v.GetDouble()).ToArray();
 
     private static int[] Ints(JsonElement e) => e.EnumerateArray().Select(v => v.GetInt32()).ToArray();
