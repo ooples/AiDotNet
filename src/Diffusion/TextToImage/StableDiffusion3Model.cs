@@ -179,13 +179,7 @@ public partial class StableDiffusion3Model<T> : LatentDiffusionModelBase<T>
         SD3Variant variant = SD3Variant.Medium,
         int? seed = null)
         : base(
-            options ?? new DiffusionModelOptions<T>
-            {
-                TrainTimesteps = 1000,
-                BetaStart = 0.0001,
-                BetaEnd = 1.0,
-                BetaSchedule = BetaSchedule.Linear
-            },
+            options is null ? new StableDiffusion3Options<T>() : new StableDiffusion3Options<T>(options),
             // Rectified-flow Euler sampling as the reference pipeline: shift 3.0 (stable-diffusion-3-medium scheduler config).
             scheduler ?? new FlowMatchingScheduler<T>(SchedulerConfig<T>.CreateRectifiedFlow(), shift: 3.0)
             {
@@ -195,7 +189,7 @@ public partial class StableDiffusion3Model<T> : LatentDiffusionModelBase<T>
             },
             architecture)
     {
-        _conditioner = conditioner;
+        _conditioner = ((StableDiffusion3Options<T>)DiffusionOptions).Apply(conditioner);
         _variant = variant;
 
         InitializeLayers(mmdit, vae, seed);
@@ -246,13 +240,17 @@ public partial class StableDiffusion3Model<T> : LatentDiffusionModelBase<T>
 
     #region Generation Methods
 
+    // diffusers' StableDiffusion3Pipeline default.
+    /// <inheritdoc />
+    protected override int PublishedInferenceSteps => 28;
+
     /// <inheritdoc />
     public override Tensor<T> GenerateFromText(
         string prompt,
         string? negativePrompt = null,
         int width = DefaultWidth,
         int height = DefaultHeight,
-        int numInferenceSteps = 28,
+        int? numInferenceSteps = null,
         double? guidanceScale = null,
         int? seed = null)
     {
@@ -274,7 +272,7 @@ public partial class StableDiffusion3Model<T> : LatentDiffusionModelBase<T>
         string prompt,
         string? negativePrompt = null,
         double strength = 0.75,
-        int numInferenceSteps = 28,
+        int? numInferenceSteps = null,
         double? guidanceScale = null,
         int? seed = null)
     {
