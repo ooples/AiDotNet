@@ -43,7 +43,7 @@ public class ChatGLM3TextConditioner<T> : TextConditioningBase<T>
         : base(
             architecture: architecture ?? BuildDefaultArchitecture(),
             tokenizer: tokenizer = TextEncoderCheckpoint.Tokenizer(tokenizer, options = TextEncoderCheckpoint.Prepare(options)),
-            maxSequenceLength: options.MaxSequenceLength ?? 256,
+            maxSequenceLength: options.MaxSequenceLength ?? Math.Min(256, ResolveConfiguration(options, tokenizer).MaxPositions),
             embeddingDimension: ResolveConfiguration(options, tokenizer).HiddenSize,
             options: options)
     {

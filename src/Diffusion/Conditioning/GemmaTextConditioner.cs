@@ -43,7 +43,7 @@ public class GemmaTextConditioner<T> : TextConditioningBase<T>
         : base(
             architecture: architecture ?? BuildDefaultArchitecture(),
             tokenizer: tokenizer = TextEncoderCheckpoint.Tokenizer(tokenizer, options = TextEncoderCheckpoint.Prepare(options)),
-            maxSequenceLength: options.MaxSequenceLength ?? 8192,
+            maxSequenceLength: options.MaxSequenceLength ?? Math.Min(8192, ResolveConfiguration(options, tokenizer).MaxPositions),
             embeddingDimension: ResolveConfiguration(options, tokenizer).HiddenSize,
             options: options)
     {
@@ -65,9 +65,13 @@ public class GemmaTextConditioner<T> : TextConditioningBase<T>
     private static DecoderConfiguration ResolveConfiguration(GemmaTextConditionerOptions options, ITokenizer tokenizer)
     {
         options.Validate();
-        var published = options.CheckpointConfig is { } config
-            ? DecoderTextConfiguration.FromJson(config, "gemma")
-            : DecoderTextConfiguration.Published(options.Variant);
+        var published = DecoderTextConfiguration.Published(options.Variant);
+        if (options.CheckpointConfig is { } config)
+        {
+            var stored = DecoderTextConfiguration.FromJson(config, "gemma");
+            // The default variant cannot be told from an unset one.
+            published = options.Variant == GemmaVariant.TwoB ? stored : stored.RequireVariant(options.Variant.ToString(), published);
+        }
         return published.With(options, tokenizer);
     }
 

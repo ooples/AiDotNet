@@ -43,7 +43,7 @@ public class Qwen2TextConditioner<T> : TextConditioningBase<T>
         : base(
             architecture: architecture ?? BuildDefaultArchitecture(),
             tokenizer: tokenizer = TextEncoderCheckpoint.Tokenizer(tokenizer, options = TextEncoderCheckpoint.Prepare(options)),
-            maxSequenceLength: options.MaxSequenceLength ?? 512,
+            maxSequenceLength: options.MaxSequenceLength ?? Math.Min(512, ResolveConfiguration(options, tokenizer).MaxPositions),
             embeddingDimension: ResolveConfiguration(options, tokenizer).HiddenSize,
             options: options)
     {
@@ -65,9 +65,13 @@ public class Qwen2TextConditioner<T> : TextConditioningBase<T>
     private static DecoderConfiguration ResolveConfiguration(Qwen2TextConditionerOptions options, ITokenizer tokenizer)
     {
         options.Validate();
-        var published = options.CheckpointConfig is { } config
-            ? DecoderTextConfiguration.FromJson(config, "qwen2")
-            : DecoderTextConfiguration.Published(options.Variant);
+        var published = DecoderTextConfiguration.Published(options.Variant);
+        if (options.CheckpointConfig is { } config)
+        {
+            var stored = DecoderTextConfiguration.FromJson(config, "qwen2");
+            // The default variant cannot be told from an unset one.
+            published = options.Variant == Qwen2Variant.OnePointFiveB ? stored : stored.RequireVariant(options.Variant.ToString(), published);
+        }
         return published.With(options, tokenizer);
     }
 

@@ -62,6 +62,8 @@ internal sealed record ClipTextConfiguration(
     {
         int hidden = options.HiddenSize ?? HiddenSize;
         int heads = options.NumHeads ?? NumHeads;
+        // Every other size shows in a stored tensor's shape, which loading checks.
+        if (options.FromCheckpoint) TextEncoderSizes.RequireStored(nameof(options.NumHeads), options.NumHeads, NumHeads);
         if (hidden % heads != 0)
             throw new ArgumentException($"HiddenSize ({hidden}) must be divisible by NumHeads ({heads}).", nameof(options));
         return this with
@@ -248,15 +250,45 @@ internal static class DecoderTextConfiguration
         };
     }
 
-    /// <summary><paramref name="published"/> with the sizes <paramref name="options"/> set.</summary>
+    /// <summary>Refuses a variant that was chosen when the checkpoint holds a model of another size.</summary>
+    /// <param name="stored">The checkpoint's configuration.</param>
+    /// <param name="variant">The chosen variant's name.</param>
+    /// <param name="published">The chosen variant's configuration.</param>
+    public static DecoderConfiguration RequireVariant(this DecoderConfiguration stored, string variant, DecoderConfiguration published)
+    {
+        if (stored.HiddenSize != published.HiddenSize || stored.NumLayers != published.NumLayers)
+            throw new ArgumentException(
+                $"The options' Variant is {variant} ({published.NumLayers} layers of width {published.HiddenSize}), but the Pretrained "
+                + $"source holds {stored.NumLayers} layers of width {stored.HiddenSize}. Leave Variant at its default, or name that variant's source.");
+        return stored;
+    }
+
+    /// <summary><paramref name="published"/> with the settings <paramref name="options"/> hold. Sizes describe the stored
+    /// weights, so with a checkpoint they must equal its own; the rotary base, epsilon and dropout may differ.</summary>
     public static DecoderConfiguration With(this DecoderConfiguration published, IDecoderTextOptions options, ITokenizer tokenizer)
     {
+        if (options.FromCheckpoint)
+        {
+            // Some of these leave every tensor's shape as it is (3 heads of 8 or 6 of 4), so loading alone would not notice.
+            TextEncoderSizes.RequireStored(nameof(options.HiddenSize), options.HiddenSize, published.HiddenSize);
+            TextEncoderSizes.RequireStored(nameof(options.NumLayers), options.NumLayers, published.NumLayers);
+            TextEncoderSizes.RequireStored(nameof(options.NumHeads), options.NumHeads, published.NumHeads);
+            TextEncoderSizes.RequireStored(nameof(options.NumKvHeads), options.NumKvHeads, published.NumKvHeads);
+            TextEncoderSizes.RequireStored(nameof(options.HeadSize), options.HeadSize, published.HeadSize);
+            TextEncoderSizes.RequireStored(nameof(options.IntermediateSize), options.IntermediateSize, published.IntermediateSize);
+            TextEncoderSizes.RequireStored(nameof(options.VocabularySize), options.VocabularySize, published.VocabularySize);
+            if (options.MaxSequenceLength > published.MaxPositions)
+                throw new ArgumentException(
+                    $"MaxSequenceLength is {options.MaxSequenceLength}, but the Pretrained source's context is {published.MaxPositions} tokens.",
+                    nameof(options));
+        }
         int hidden = options.HiddenSize ?? published.HiddenSize;
         int heads = options.NumHeads ?? published.NumHeads;
         int keyHeads = options.NumKvHeads ?? published.NumKvHeads;
         if (heads % keyHeads != 0)
             throw new ArgumentException($"NumHeads ({heads}) must be divisible by NumKvHeads ({keyHeads}).", nameof(options));
-        bool resized = options.HiddenSize is not null || options.NumHeads is not null;
+        // Repeating the published width or heads keeps the published head size, which need not be their quotient.
+        bool resized = hidden != published.HiddenSize || heads != published.NumHeads;
         if (options.HeadSize is null && resized && hidden % heads != 0)
             throw new ArgumentException($"HiddenSize ({hidden}) must be divisible by NumHeads ({heads}), or set HeadSize.", nameof(options));
         int head = options.HeadSize ?? (resized ? hidden / heads : published.HeadSize);
@@ -289,6 +321,18 @@ internal static class DecoderTextConfiguration
         string type = (string?)root["model_type"] ?? string.Empty;
         if (type != expected)
             throw new NotSupportedException($"This text encoder needs a checkpoint of model_type '{expected}', not '{type}'.");
+    }
+}
+
+internal static class TextEncoderSizes
+{
+    /// <summary>Throws when the option <paramref name="name"/> is set to another value than the checkpoint has.</summary>
+    public static void RequireStored(string name, int? chosen, int stored)
+    {
+        if (chosen is { } value && value != stored)
+            throw new ArgumentException(
+                $"{name} is {value}, but the Pretrained source was published with {stored}. Leave {name} null to use the stored "
+                + "weights, or leave Pretrained null to build an untrained encoder of this size.");
     }
 }
 

@@ -39,8 +39,16 @@ public class ChatGLM3TextConditionerOptions : TextConditionerOptions, IDecoderTe
     /// default, starts from random weights.
     /// </summary>
     /// <remarks>
-    /// <para>The checkpoint's configuration then replaces the sizes <see cref="Variant"/> stands for. A size set here still
-    /// wins, and must fit the stored weights.</para>
+    /// <para>The checkpoint's configuration then replaces the sizes <see cref="Variant"/> stands for. Setting a size, a
+    /// number of heads or a vocabulary to another value than the checkpoint has is an error, as is a
+    /// <see cref="MaxSequenceLength"/> above its context. <see cref="RopeTheta"/>, <see cref="LayerNormEpsilon"/> and
+    /// <see cref="AttentionDropout"/> may differ from it.</para>
+    /// <para><b>Files:</b> a folder in Hugging Face's layout, local or on the hub: <c>config.json</c>, the weights as
+    /// <c>.safetensors</c> or PyTorch <c>.bin</c> files, in one part or several, and the tokenizer's files. GGUF and ONNX
+    /// files are refused.</para>
+    /// <para><b>Licence:</b> the library contains no copy of these weights and downloads nothing unless this is set. The
+    /// ChatGLM3-6B weights have a licence of their own (the repository's MODEL_LICENSE): research use is free, and commercial use
+    /// needs a registration with the publisher.</para>
     /// <para><b>For Beginners:</b> A new encoder knows nothing and its output is noise. Set this to use one that is already
     /// trained, for example <c>PretrainedSource.HuggingFace("THUDM/chatglm3-6b")</c>.</para>
     /// </remarks>
@@ -50,7 +58,7 @@ public class ChatGLM3TextConditionerOptions : TextConditionerOptions, IDecoderTe
     public int? IntermediateSize { get; set; }
 
     /// <summary>The width of one attention head. Null keeps the published 128, or divides the width by the heads
-    /// when either is set.</summary>
+    /// when either differs from the published one.</summary>
     public int? HeadSize { get; set; }
 
     /// <summary>Rows of the token table; at least the tokenizer's vocabulary. Null keeps the published 65024.</summary>
@@ -74,7 +82,8 @@ public class ChatGLM3TextConditionerOptions : TextConditionerOptions, IDecoderTe
     /// Throws when a value on this instance cannot produce a working conditioner.
     /// </summary>
     /// <remarks>
-    /// <para>Every size that is set must be positive, and a dropout rate must lie in [0, 1).</para>
+    /// <para>Every size that is set must be positive, and a dropout rate must lie in [0, 1). Whether the sizes match a
+    /// <see cref="Pretrained"/> source is checked when the conditioner reads the source's configuration.</para>
     /// </remarks>
     public void Validate()
     {

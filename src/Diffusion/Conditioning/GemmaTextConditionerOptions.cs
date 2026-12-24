@@ -39,8 +39,16 @@ public class GemmaTextConditionerOptions : TextConditionerOptions, IDecoderTextO
     /// default, starts from random weights.
     /// </summary>
     /// <remarks>
-    /// <para>The checkpoint's configuration then replaces the sizes <see cref="Variant"/> stands for. A size set here still
-    /// wins, and must fit the stored weights.</para>
+    /// <para>The checkpoint's configuration then replaces the sizes <see cref="Variant"/> stands for. Setting a size, a
+    /// number of heads or a vocabulary to another value than the checkpoint has is an error, as is a
+    /// <see cref="MaxSequenceLength"/> above its context. <see cref="RopeTheta"/>, <see cref="LayerNormEpsilon"/> and
+    /// <see cref="AttentionDropout"/> may differ from it.</para>
+    /// <para><b>Files:</b> a folder in Hugging Face's layout, local or on the hub: <c>config.json</c>, the weights as
+    /// <c>.safetensors</c> or PyTorch <c>.bin</c> files, in one part or several, and the tokenizer's files. GGUF and ONNX
+    /// files are refused.</para>
+    /// <para><b>Licence:</b> the library contains no copy of these weights and downloads nothing unless this is set. Google
+    /// publishes Gemma under its own Gemma Terms of Use, which you accept on the model's page; the hub does not serve the files
+    /// to a download without an account, so fetch them yourself and pass the folder with <c>PretrainedSource.Safetensors</c>.</para>
     /// <para><b>For Beginners:</b> A new encoder knows nothing and its output is noise. Set this to use one that is already
     /// trained, for example <c>PretrainedSource.HuggingFace("google/gemma-2b")</c>.</para>
     /// </remarks>
@@ -50,7 +58,7 @@ public class GemmaTextConditionerOptions : TextConditionerOptions, IDecoderTextO
     public int? IntermediateSize { get; set; }
 
     /// <summary>The width of one attention head. Null keeps the published 256, or divides the width by the heads
-    /// when either is set.</summary>
+    /// when either differs from the published one.</summary>
     public int? HeadSize { get; set; }
 
     /// <summary>Rows of the token table; at least the tokenizer's vocabulary. Null keeps the published 256000.</summary>
@@ -74,7 +82,8 @@ public class GemmaTextConditionerOptions : TextConditionerOptions, IDecoderTextO
     /// Throws when a value on this instance cannot produce a working conditioner.
     /// </summary>
     /// <remarks>
-    /// <para>Every size that is set must be positive, and a dropout rate must lie in [0, 1).</para>
+    /// <para>Every size that is set must be positive, and a dropout rate must lie in [0, 1). Whether the sizes match a
+    /// <see cref="Pretrained"/> source is checked when the conditioner reads the source's configuration.</para>
     /// </remarks>
     public void Validate()
     {

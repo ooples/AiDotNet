@@ -211,12 +211,17 @@ public class TextConditionerCheckpointTests
     public async Task NoTokenizerAndNoCheckpoint_Throws()
     {
         await Task.Yield();
-        Assert.Throws<ArgumentNullException>(() => new CLIPTextConditioner<double>());
-        Assert.Throws<ArgumentNullException>(() => new T5TextConditioner<double>());
-        Assert.Throws<ArgumentNullException>(() => new SigLIPTextConditioner<double>());
-        Assert.Throws<ArgumentNullException>(() => new Qwen2TextConditioner<double>());
-        Assert.Throws<ArgumentNullException>(() => new GemmaTextConditioner<double>());
-        Assert.Throws<ArgumentNullException>(() => new ChatGLM3TextConditioner<double>());
+        // The message names both ways out.
+        foreach (var create in new Action[]
+        {
+            () => new CLIPTextConditioner<double>(), () => new T5TextConditioner<double>(), () => new SigLIPTextConditioner<double>(),
+            () => new Qwen2TextConditioner<double>(), () => new GemmaTextConditioner<double>(), () => new ChatGLM3TextConditioner<double>(),
+        })
+        {
+            var error = Assert.Throws<ArgumentNullException>(create);
+            Assert.Contains("tokenizer", error.Message);
+            Assert.Contains("Pretrained", error.Message);
+        }
         // The checkpoint directory has no tokenizer files.
         using var reference = new TextEncoderReference("t5_v11");
         Assert.Throws<FileNotFoundException>(() =>
@@ -321,14 +326,17 @@ public class TextConditionerCheckpointTests
         void Differs(Action<TextConditionerOptions> edit) =>
             Assert.NotEqual(plain, Create(name, source, edit).EncodeText(reference.Ids).ToArray());
 
-        // Keep the published two-layer configuration but export only the first block. The override
-        // must consume that exact checkpoint. A two-block file with an unread block is rejected above.
-        var firstBlock = reference.Checkpoint(rename: key =>
-            key.StartsWith("text_model.encoder.layers.1.", StringComparison.Ordinal)
-            || key.StartsWith("encoder.layers.1.", StringComparison.Ordinal)
-            || key.StartsWith("encoder.block.1.", StringComparison.Ordinal) ? null : key);
-        using var shallow = Create(name, firstBlock, o => o.NumLayers = 1);
-        Assert.NotEqual(plain, shallow.EncodeText(reference.Ids).ToArray());
+        if (name is "clip_quick" or "siglip" or "t5_v11")
+        {
+            // Keep the published two-layer configuration but export only the first block. The override
+            // must consume that exact checkpoint. A two-block file with an unread block is rejected above.
+            var firstBlock = reference.Checkpoint(rename: key =>
+                key.StartsWith("text_model.encoder.layers.1.", StringComparison.Ordinal)
+                || key.StartsWith("encoder.layers.1.", StringComparison.Ordinal)
+                || key.StartsWith("encoder.block.1.", StringComparison.Ordinal) ? null : key);
+            using var shallow = Create(name, firstBlock, o => o.NumLayers = 1);
+            Assert.NotEqual(plain, shallow.EncodeText(reference.Ids).ToArray());
+        }
         Differs(o =>
         {
             if (o is CLIPTextConditionerOptions clip) clip.LayerNormEpsilon = 0.1;
@@ -412,6 +420,112 @@ public class TextConditionerCheckpointTests
         // The published 2 key/value heads do not divide 3 heads.
         Assert.Throws<ArgumentException>(() => new Qwen2TextConditioner<double>(TextEncoderReference.Tokenizer(),
             options: new Qwen2TextConditionerOptions { HiddenSize = 12, NumHeads = 3 }));
+    }
+
+    /// <summary>The settings only the three decoder encoders have, by name.</summary>
+    private static void Set(TextConditionerOptions options, string setting, double value)
+    {
+        var property = options.GetType().GetProperty(setting) ?? throw new ArgumentException(setting);
+        property.SetValue(options, property.PropertyType == typeof(int?) ? (object)(int)value : value);
+    }
+
+    [Theory(Timeout = 120000)]
+    [InlineData("qwen2_text")]
+    [InlineData("gemma_text")]
+    [InlineData("chatglm3_text")]
+    public async Task DecoderSizeThatContradictsTheCheckpoint_Throws(string name)
+    {
+        await Task.Yield();
+        using var reference = new TextEncoderReference(name);
+        var source = reference.Checkpoint();
+        var stored = name switch
+        {
+            "gemma_text" => new[] { 12, 2, 2, 1, 8, 20, 16 },
+            "chatglm3_text" => new[] { 12, 2, 3, 1, 8, 20, 16 },
+            _ => new[] { 12, 2, 3, 1, 4, 20, 16 },
+        };
+        var sizes = new[] { "HiddenSize", "NumLayers", "NumHeads", "NumKvHeads", "HeadSize", "IntermediateSize", "VocabularySize" };
+        for (int i = 0; i < sizes.Length; i++)
+        {
+            string size = sizes[i];
+            int right = stored[i], wrong = 2 * right;
+            var error = Assert.Throws<ArgumentException>(() => Create(name, source, o => Set(o, size, wrong)));
+            Assert.Contains($"{size} is {wrong}", error.Message);
+            Assert.Contains($"published with {right}", error.Message);
+        }
+
+        var length = Assert.Throws<ArgumentException>(() => Create(name, source, o => Set(o, "MaxSequenceLength", 33)));
+        Assert.Contains("context is 32", length.Message);
+
+        // The checkpoint's own values are accepted, and change nothing.
+        using var same = Create(name, source, o =>
+        {
+            for (int i = 0; i < sizes.Length; i++)
+                if (sizes[i] != "HeadSize") Set(o, sizes[i], stored[i]);
+        });
+        TextEncoderReference.Same(TextEncoderReference.Values(reference.Case, "output"), same.EncodeText(reference.Ids), "output");
+        Assert.Equal(32, same.MaxSequenceLength);
+        using var shorter = Create(name, source, o => Set(o, "MaxSequenceLength", 5));
+        Assert.Equal(new[] { 1, 5 }, shorter.Tokenize("a cat").Shape.ToArray());
+    }
+
+    [Fact(Timeout = 120000)]
+    public async Task HeadsOrVariantThatContradictTheCheckpoint_Throw()
+    {
+        await Task.Yield();
+        // Another number of heads leaves every stored shape as it is, so only the configuration shows it.
+        using var clip = new TextEncoderReference("clip_quick");
+        int heads = (int)TextEncoderReference.Required<JValue>(TextEncoderReference.Required<JObject>(clip.Case, "config"), "num_attention_heads");
+        var error = Assert.Throws<ArgumentException>(() => Create("clip_quick", clip.Checkpoint(), o => o.NumHeads = 1));
+        Assert.Contains($"published with {heads}", error.Message);
+
+        using var qwen = new TextEncoderReference("qwen2_text");
+        error = Assert.Throws<ArgumentException>(() => Create("qwen2_text", qwen.Checkpoint(),
+            o => ((Qwen2TextConditionerOptions)o).Variant = AiDotNet.Enums.Qwen2Variant.SevenB));
+        Assert.Contains("SevenB", error.Message);
+        using var gemma = new TextEncoderReference("gemma_text");
+        error = Assert.Throws<ArgumentException>(() => Create("gemma_text", gemma.Checkpoint(),
+            o => ((GemmaTextConditionerOptions)o).Variant = AiDotNet.Enums.GemmaVariant.SevenB));
+        Assert.Contains("SevenB", error.Message);
+    }
+
+    [Theory(Timeout = 120000)]
+    [InlineData("qwen2_text")]
+    [InlineData("gemma_text")]
+    [InlineData("chatglm3_text")]
+    public async Task EverySizeOfANewDecoder_IsUsed(string name)
+    {
+        await Task.Yield();
+        // An untrained encoder of width h, k key/value heads of n and so on. Qwen2 and ChatGLM3 have query, key and value biases.
+        long Count(int hidden, int layers, int heads, int keyHeads, int head, int feedForward, int vocabulary)
+        {
+            int query = heads * head, key = keyHeads * head;
+            long bias = name == "gemma_text" ? 0 : query + 2 * key;
+            return (long)vocabulary * hidden + hidden
+                + layers * (2L * hidden * query + 2L * hidden * key + bias + 3L * hidden * feedForward + 2 * hidden);
+        }
+
+        void Check(int hidden, int layers, int heads, int keyHeads, int head, int feedForward, int vocabulary)
+        {
+            using var model = Create(name, null, o =>
+            {
+                Set(o, "HiddenSize", hidden); Set(o, "NumLayers", layers); Set(o, "NumHeads", heads); Set(o, "NumKvHeads", keyHeads);
+                Set(o, "HeadSize", head); Set(o, "IntermediateSize", feedForward); Set(o, "VocabularySize", vocabulary);
+                Set(o, "MaxSequenceLength", 6);
+            });
+            var output = model.EncodeText(model.Tokenize("a cat"));
+            Assert.Equal(new[] { 1, 6, hidden }, output.Shape.ToArray());
+            Assert.Equal(Count(hidden, layers, heads, keyHeads, head, feedForward, vocabulary), model.ParameterCount);
+        }
+
+        Check(8, 1, 2, 1, 4, 10, 20);
+        Check(12, 1, 2, 1, 4, 10, 20);
+        Check(8, 2, 2, 1, 4, 10, 20);
+        Check(8, 1, 4, 1, 4, 10, 20);
+        Check(8, 1, 2, 2, 4, 10, 20);
+        Check(8, 1, 2, 1, 8, 10, 20);
+        Check(8, 1, 2, 1, 4, 14, 20);
+        Check(8, 1, 2, 1, 4, 10, 24);
     }
 
     [Fact(Timeout = 120000)]
