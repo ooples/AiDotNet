@@ -224,9 +224,9 @@ public partial class NeuralNetworkARIMAModel<T> : TimeSeriesModelBase<T>
     /// Think of it as assembling and configuring your crystal ball before you start making predictions.
     /// </para>
     /// </remarks>
-    public NeuralNetworkARIMAModel(NeuralNetworkARIMAOptions<T>? options = null) : base(options ?? new())
+    public NeuralNetworkARIMAModel(NeuralNetworkARIMAOptions<T>? options = null) : base(options ??= new())
     {
-        _nnarimaOptions = options ?? new NeuralNetworkARIMAOptions<T>();
+        _nnarimaOptions = options;
         // At their fitted sizes from the start: a copy of a trained model has its coefficients written into these.
         _arParameters = new Vector<T>(Math.Max(0, _nnarimaOptions.AROrder));
         _maParameters = new Vector<T>(Math.Max(0, _nnarimaOptions.MAOrder));
@@ -413,11 +413,12 @@ public partial class NeuralNetworkARIMAModel<T> : TimeSeriesModelBase<T>
     private double _linearScale = 1.0;
     private double[] _exogenousMeans = Array.Empty<double>();
     private double[] _exogenousScales = Array.Empty<double>();
+    private int _fittedDifferencingOrder;
     private bool _aroundBaseline;
     private bool _useNetwork;
 
     private double[] Polynomial() =>
-        ArimaEstimation.DifferencingPolynomial(Math.Max(0, _nnarimaOptions.DifferencingOrder), 0, 0);
+        ArimaEstimation.DifferencingPolynomial(_fittedDifferencingOrder, 0, 0);
 
     // The fitted ARIMA part in the form the shared recursion takes it.
     private ArmaFit CurrentFit() => new ArmaFit
@@ -737,6 +738,7 @@ public partial class NeuralNetworkARIMAModel<T> : TimeSeriesModelBase<T>
         int p = Math.Max(0, _nnarimaOptions.AROrder);
         int q = Math.Max(0, _nnarimaOptions.MAOrder);
         int d = Math.Max(0, _nnarimaOptions.DifferencingOrder);
+        _fittedDifferencingOrder = d;
         _y = y.Clone();
         double[] observed = ArimaEstimation.ToDoubles(y);
         int n = observed.Length;
@@ -940,7 +942,7 @@ public partial class NeuralNetworkARIMAModel<T> : TimeSeriesModelBase<T>
             {
                 { "AR Order", _nnarimaOptions.AROrder },
                 { "MA Order", _nnarimaOptions.MAOrder },
-                { "Differencing", _nnarimaOptions.DifferencingOrder },
+                { "Differencing", IsTrained ? _fittedDifferencingOrder : _nnarimaOptions.DifferencingOrder },
                 { "Lagged Predictions", _nnarimaOptions.LaggedPredictions },
                 { "Exogenous Variables", _nnarimaOptions.ExogenousVariables },
                 { "AR Parameters", _arParameters },

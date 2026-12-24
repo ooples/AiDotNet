@@ -102,9 +102,9 @@ public partial class ProphetModel<T, TInput, TOutput> : TimeSeriesModelBase<T>
     /// </summary>
     /// <param name="options">The settings; prophet's defaults when omitted.</param>
     public ProphetModel(ProphetOptions<T, TInput, TOutput>? options = null)
-        : base(options ?? new ProphetOptions<T, TInput, TOutput>())
+        : base(options ??= new ProphetOptions<T, TInput, TOutput>())
     {
-        _prophetOptions = (ProphetOptions<T, TInput, TOutput>)Options;
+        _prophetOptions = options;
         _k = NumOps.Zero;
         _m = NumOps.Zero;
         _anomalyThreshold = NumOps.Zero;

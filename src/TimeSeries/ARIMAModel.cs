@@ -802,7 +802,7 @@ public partial class ARIMAModel<T> : TimeSeriesModelBase<T>, IRegressionErrorMod
     protected override IFullModel<T, Matrix<T>, Vector<T>> CreateInstance()
     {
         // Create a new instance with the same options
-        return new ARIMAModel<T>(_arimaOptions);
+        return new ARIMAModel<T>(TimeSeriesRegressionOptions<T>.CopyForModel(_arimaOptions));
     }
 
     /// <summary>

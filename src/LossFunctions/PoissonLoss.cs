@@ -66,7 +66,7 @@ public class PoissonLoss<T> : LossFunctionBase<T>
 
         if (predicted.Length > 0 && CanUseDirectCpu())
         {
-            return ComputeMeanDirectCpu(predicted.AsSpan(), actual.AsSpan(), NumericalStabilityHelper.SmallEpsilon, additiveEps: false);
+            return ComputeMeanDirectCpu(predicted.AsSpan(), actual.AsSpan());
         }
 
         // Poisson loss: predicted - actual * log(predicted)
@@ -79,35 +79,16 @@ public class PoissonLoss<T> : LossFunctionBase<T>
     }
 
     /// <summary>
-    /// Calculates both Poisson loss and gradient on GPU in a single efficient pass.
+    /// Calculates the loss and its gradient on the current engine and leaves the gradient on the GPU.
     /// </summary>
     /// <param name="predicted">The predicted GPU tensor from the model.</param>
     /// <param name="actual">The actual (target) GPU tensor.</param>
     /// <returns>A tuple containing the loss value and gradient tensor.</returns>
-    public override (T Loss, Tensor<T> Gradient) CalculateLossAndGradientGpu(Tensor<T> predicted, Tensor<T> actual)
-    {
-        var engine = AiDotNetEngine.Current as DirectGpuTensorEngine;
-        var backend = engine?.GetBackend();
-
-        if (backend == null)
-        {
-            return base.CalculateLossAndGradientGpu(predicted, actual);
-        }
-
-        int size = predicted.Length;
-
-        // Compute loss on GPU
-        float lossValue = backend.PoissonLoss(predicted.Buffer, actual.Buffer, size);
-
-        // Allocate gradient buffer and compute gradient on GPU
-        var gradientBuffer = backend.AllocateBuffer(size);
-        backend.PoissonBackward(predicted.Buffer, actual.Buffer, gradientBuffer, size);
-
-        // Create gradient tensor
-        var gradientTensor = GpuTensorHelper.UploadToGpu<T>(backend, gradientBuffer, predicted._shape, GpuTensorRole.Gradient);
-
-        return (NumOps.FromDouble(lossValue), gradientTensor);
-    }
+    /// <remarks>
+    /// Uses this class's own loss definition. The backends' kernel of the same name differs from it in scale or formula.
+    /// </remarks>
+    public override (T Loss, Tensor<T> Gradient) CalculateLossAndGradientGpu(Tensor<T> predicted, Tensor<T> actual) =>
+        base.CalculateLossAndGradientGpu(predicted, actual);
 
     /// <inheritdoc />
     public override Tensor<T> ComputeTapeLoss(Tensor<T> predicted, Tensor<T> target)
@@ -123,15 +104,15 @@ public class PoissonLoss<T> : LossFunctionBase<T>
             && !target.HasPendingGpuData
             && predicted._shape.AsSpan().SequenceEqual(target._shape.AsSpan()))
         {
-            T val = ComputeMeanDirectCpu(predicted.AsSpan(), target.AsSpan(), 1e-7, additiveEps: true);
+            T val = ComputeMeanDirectCpu(predicted.AsSpan(), target.AsSpan());
             var scalar = TensorAllocator.Rent<T>(Array.Empty<int>());
             MemoryMarshal.GetReference(scalar.AsWritableSpan()) = val;
             return scalar;
         }
 
         // Poisson = mean(predicted - target * log(predicted))
-        var safePred = Engine.TensorAddScalar(predicted, NumOps.FromDouble(1e-7));
-        var logPred = Engine.TensorLog(safePred);
+        // Below the log floor only the linear prediction term contributes a gradient.
+        var logPred = SafeLogTensor(predicted, NumericalStabilityHelper.SmallEpsilon);
         var targetLogPred = Engine.TensorMultiply(target, logPred);
         var result = Engine.TensorSubtract(predicted, targetLogPred);
         var allAxes = Enumerable.Range(0, result.Shape.Length).ToArray();
@@ -146,8 +127,9 @@ public class PoissonLoss<T> : LossFunctionBase<T>
             && (typeof(T) == typeof(double) || typeof(T) == typeof(float));
     }
 
-    private static T ComputeMeanDirectCpu(ReadOnlySpan<T> pSpan, ReadOnlySpan<T> ySpan, double eps, bool additiveEps)
+    private static T ComputeMeanDirectCpu(ReadOnlySpan<T> pSpan, ReadOnlySpan<T> ySpan)
     {
+        const double eps = NumericalStabilityHelper.SmallEpsilon;
         int n = pSpan.Length;
         double sum = 0.0;
         if (typeof(T) == typeof(double))
@@ -157,7 +139,7 @@ public class PoissonLoss<T> : LossFunctionBase<T>
             for (int i = 0; i < n; i++)
             {
                 double p = Unsafe.Add(ref pRef, i);
-                double pSafe = additiveEps ? p + eps : (p < eps ? eps : p);
+                double pSafe = p < eps ? eps : p;
                 sum += p - Unsafe.Add(ref yRef, i) * Math.Log(pSafe);
             }
 
@@ -172,7 +154,7 @@ public class PoissonLoss<T> : LossFunctionBase<T>
             for (int i = 0; i < n; i++)
             {
                 float p = Unsafe.Add(ref pRef, i);
-                double pSafe = additiveEps ? (double)(p + epsF) : (double)(p < epsF ? epsF : p);
+                double pSafe = p < epsF ? epsF : p;
                 sum += p - Unsafe.Add(ref yRef, i) * Math.Log(pSafe);
             }
 

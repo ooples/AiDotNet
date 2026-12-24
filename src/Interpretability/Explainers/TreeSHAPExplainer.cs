@@ -279,7 +279,8 @@ public class TreeSHAPExplainer<T> : ILocalExplainer<T, TreeSHAPExplanation<T>>, 
         }
 
         int splitFeature = node.FeatureIndex;
-        bool goesLeft = x[splitFeature] <= NumOps.ToDouble(node.SplitValue);
+        bool goesLeft = x[splitFeature] <= NumOps.ToDouble(node.SplitValue)
+            || (node.MissingGoesLeft && double.IsNaN(x[splitFeature]));
         var hot = goesLeft ? node.Left : node.Right;
         var cold = goesLeft ? node.Right : node.Left;
         double total = node.LeftSampleCount + node.RightSampleCount;
@@ -423,7 +424,7 @@ public class TreeSHAPExplainer<T> : ILocalExplainer<T, TreeSHAPExplanation<T>>, 
             double featureValue = NumOps.ToDouble(instance[node.FeatureIndex]);
             double splitValue = NumOps.ToDouble(node.SplitValue);
 
-            if (featureValue <= splitValue)
+            if (featureValue <= splitValue || (node.MissingGoesLeft && double.IsNaN(featureValue)))
             {
                 if (node.Left is null) break;
                 node = node.Left;

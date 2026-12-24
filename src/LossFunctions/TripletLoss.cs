@@ -72,8 +72,8 @@ public class TripletLoss<T> : LossFunctionBase<T>
 
         var batchSize = anchor.Rows;
         var anchorTensor = Tensor<T>.FromMatrix(anchor);
-        var positiveDistance = RowEuclideanDistances(anchorTensor, Tensor<T>.FromMatrix(positive));
-        var negativeDistance = RowEuclideanDistances(anchorTensor, Tensor<T>.FromMatrix(negative));
+        var positiveDistance = EuclideanDistance(anchorTensor, Tensor<T>.FromMatrix(positive));
+        var negativeDistance = EuclideanDistance(anchorTensor, Tensor<T>.FromMatrix(negative));
 
         // max(0, positive_distance - negative_distance + margin), per sample
         var loss = Engine.TensorMax(
@@ -83,16 +83,6 @@ public class TripletLoss<T> : LossFunctionBase<T>
 
         return NumOps.Divide(totalLoss, NumOps.FromDouble(batchSize));
     }
-
-    /// <summary>
-    /// Euclidean distance between matching rows of two [rows, columns] tensors: sqrt(Σ_j (a_ij - b_ij)²).
-    /// </summary>
-    private Tensor<T> RowEuclideanDistances(Tensor<T> a, Tensor<T> b)
-    {
-        var diff = Engine.TensorSubtract(a, b);
-        return Engine.TensorSqrt(Engine.ReduceSum(Engine.TensorMultiply(diff, diff), new[] { 1 }, keepDims: false));
-    }
-
 
     /// <summary>
     /// This method is not used for Triplet Loss as it requires multiple input vectors.
@@ -119,38 +109,10 @@ public class TripletLoss<T> : LossFunctionBase<T>
     public (T Loss, Tensor<T> AnchorGradient, Tensor<T> PositiveGradient, Tensor<T> NegativeGradient) CalculateLossAndGradientGpu(
         Tensor<T> anchor, Tensor<T> positive, Tensor<T> negative)
     {
-        var engine = AiDotNetEngine.Current as DirectGpuTensorEngine;
-        var backend = engine?.GetBackend();
-
-        if (backend == null)
-        {
-            // Fall back to CPU implementation
-            throw new NotSupportedException("GPU backend not available for TripletLoss GPU computation.");
-        }
-
-        int batchSize = anchor.Shape[0];
-        int embeddingSize = anchor.Length / batchSize;
-        float margin = Convert.ToSingle(NumOps.ToDouble(_margin));
-
-        // Compute loss on GPU
-        float lossValue = backend.TripletLoss(anchor.Buffer, positive.Buffer, negative.Buffer, batchSize, embeddingSize, margin);
-
-        // Allocate gradient buffers
-        var anchorGradBuffer = backend.AllocateBuffer(anchor.Length);
-        var positiveGradBuffer = backend.AllocateBuffer(positive.Length);
-        var negativeGradBuffer = backend.AllocateBuffer(negative.Length);
-
-        // Compute gradients on GPU
-        backend.TripletLossBackward(anchor.Buffer, positive.Buffer, negative.Buffer,
-            anchorGradBuffer, positiveGradBuffer, negativeGradBuffer,
-            batchSize, embeddingSize, margin);
-
-        // Create gradient tensors
-        var anchorGradTensor = GpuTensorHelper.UploadToGpu<T>(backend, anchorGradBuffer, anchor._shape, GpuTensorRole.Gradient);
-        var positiveGradTensor = GpuTensorHelper.UploadToGpu<T>(backend, positiveGradBuffer, positive._shape, GpuTensorRole.Gradient);
-        var negativeGradTensor = GpuTensorHelper.UploadToGpu<T>(backend, negativeGradBuffer, negative._shape, GpuTensorRole.Gradient);
-
-        return (NumOps.FromDouble(lossValue), anchorGradTensor, positiveGradTensor, negativeGradTensor);
+        // The tape loss runs on the current engine, so float stays on the GPU and double is computed in double. The
+        // backends' triplet kernels are not used: they take squared distances, a different loss from CalculateLoss.
+        var (loss, gradients) = DifferentiateTapeLoss(() => ComputeTapeLoss(anchor, positive, negative), anchor, positive, negative);
+        return (loss, gradients[0], gradients[1], gradients[2]);
     }
 
     /// <inheritdoc />
@@ -216,9 +178,8 @@ public class TripletLoss<T> : LossFunctionBase<T>
     /// Row-wise Euclidean distance between two equally shaped embedding tensors.
     /// </summary>
     /// <remarks>
-    /// The small offset under the root is not cosmetic: d(sqrt(x))/dx is unbounded as x approaches
-    /// zero, so two IDENTICAL embeddings -- the exact case a positive pair converges to -- would
-    /// otherwise produce a NaN gradient and destroy the whole backward pass.
+    /// At coincidence the Euclidean norm has no unique derivative. Select the zero
+    /// subgradient there, preserving the exact distance and derivative everywhere else.
     /// </remarks>
     private Tensor<T> EuclideanDistance(Tensor<T> left, Tensor<T> right)
     {
@@ -237,6 +198,10 @@ public class TripletLoss<T> : LossFunctionBase<T>
             summed = Engine.Reshape(summed, new[] { 1 });
         }
 
-        return Engine.TensorSqrt(Engine.TensorAddScalar(summed, NumOps.FromDouble(1e-12)));
+        // Guard the input to sqrt as well as its result. Masking only its result would
+        // still compute 0 / (2 * sqrt(0)) during the backward pass.
+        var coincident = Engine.TensorEquals(summed, NumOps.Zero);
+        var safe = Engine.TensorWhere(coincident, Engine.TensorFullLike(summed, NumOps.One), summed);
+        return Engine.TensorWhere(coincident, Engine.TensorFullLike(summed, NumOps.Zero), Engine.TensorSqrt(safe));
     }
 }

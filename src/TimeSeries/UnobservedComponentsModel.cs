@@ -274,7 +274,7 @@ public partial class UnobservedComponentsModel<T, TInput, TOutput> : TimeSeriesM
     /// If you don't provide options, the model will use reasonable default settings.
     /// </remarks>
     public UnobservedComponentsModel(UnobservedComponentsOptions<T, TInput, TOutput>? options = null)
-        : base(options ?? new UnobservedComponentsOptions<T, TInput, TOutput>())
+        : base(options ??= new UnobservedComponentsOptions<T, TInput, TOutput>())
     {
         _ucOptions = (UnobservedComponentsOptions<T, TInput, TOutput>)Options;
 
@@ -1115,7 +1115,7 @@ public partial class UnobservedComponentsModel<T, TInput, TOutput> : TimeSeriesM
     protected override IFullModel<T, Matrix<T>, Vector<T>> CreateInstance()
     {
         // Create a new instance with the same options
-        return new UnobservedComponentsModel<T, TInput, TOutput>(_ucOptions);
+        return new UnobservedComponentsModel<T, TInput, TOutput>(new UnobservedComponentsOptions<T, TInput, TOutput>(_ucOptions));
     }
 
     /// <summary>

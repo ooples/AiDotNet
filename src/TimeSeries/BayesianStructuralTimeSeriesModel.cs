@@ -184,9 +184,9 @@ public partial class BayesianStructuralTimeSeriesModel<T> : TimeSeriesModelBase<
     /// usually better to configure it specifically for your data.
     /// </remarks>
     public BayesianStructuralTimeSeriesModel(BayesianStructuralTimeSeriesOptions<T>? options = null)
-    : base(options ?? new BayesianStructuralTimeSeriesOptions<T>())
+    : base(options ??= new BayesianStructuralTimeSeriesOptions<T>())
     {
-        _bayesianOptions = options ?? new BayesianStructuralTimeSeriesOptions<T>();
+        _bayesianOptions = options;
 
         // Initialize model components
         _level = NumOps.FromDouble(_bayesianOptions.InitialLevelValue);
@@ -365,7 +365,8 @@ public partial class BayesianStructuralTimeSeriesModel<T> : TimeSeriesModelBase<
     // The weight of each variance's prior, in observations (Scott and Varian's default).
     private const double PriorWeight = 0.01;
 
-    private bool HasSlope => _bayesianOptions.IncludeTrend;
+    private bool? _fittedTrend;
+    private bool HasSlope => _fittedTrend ?? _bayesianOptions.IncludeTrend;
 
     // Where the states of seasonal `index` start; with the number of periods, where the regression starts.
     private int SeasonalStart(int index)
@@ -663,7 +664,7 @@ public partial class BayesianStructuralTimeSeriesModel<T> : TimeSeriesModelBase<
     private int GetStateSize()
     {
         int size = 1; // Always include level
-        if (_bayesianOptions.IncludeTrend) size++;
+        if (HasSlope) size++;
         size += _seasonalComponents.Sum(s => s.Length);
         if (_bayesianOptions.IncludeRegression && _regression != null) size += _regression.Length;
 
@@ -741,7 +742,9 @@ public partial class BayesianStructuralTimeSeriesModel<T> : TimeSeriesModelBase<
     /// </remarks>
     protected override IFullModel<T, Matrix<T>, Vector<T>> CreateInstance()
     {
-        return new BayesianStructuralTimeSeriesModel<T>((BayesianStructuralTimeSeriesOptions<T>)Options);
+        var options = TimeSeriesRegressionOptions<T>.CopyForModel(_bayesianOptions);
+        options.SeasonalPeriods = new List<int>(_bayesianOptions.SeasonalPeriods);
+        return new BayesianStructuralTimeSeriesModel<T>(options);
     }
 
     /// <summary>
@@ -777,16 +780,16 @@ public partial class BayesianStructuralTimeSeriesModel<T> : TimeSeriesModelBase<
             {
                 // Include the actual model state variables
                 { "Level", Convert.ToDouble(_level) },
-                { "Trend", _bayesianOptions.IncludeTrend ? Convert.ToDouble(_trend) : 0.0 },
+                { "Trend", HasSlope ? Convert.ToDouble(_trend) : 0.0 },
                 { "SeasonalComponents", _seasonalComponents.Select(c => c.ToArray()).ToArray() },
                 { "ObservationVariance", Convert.ToDouble(_observationVariance) },
                 { "StateCovariance", _stateCovariance.ToArray() },
                 { "RegressionCoefficients", _regression?.ToArray() ?? [] },
             
                 // Include model configuration as well
-                { "IncludeTrend", bstsOptions.IncludeTrend },
+                { "IncludeTrend", HasSlope },
                 { "IncludeRegression", bstsOptions.IncludeRegression },
-                { "SeasonalPeriods", bstsOptions.SeasonalPeriods },
+                { "SeasonalPeriods", IsTrained ? _periods.ToList() : bstsOptions.SeasonalPeriods.ToList() },
                 { "LevelSmoothingPrior", bstsOptions.LevelSmoothingPrior },
                 { "TrendSmoothingPrior", bstsOptions.TrendSmoothingPrior },
                 { "SeasonalSmoothingPrior", bstsOptions.SeasonalSmoothingPrior },
@@ -910,6 +913,7 @@ public partial class BayesianStructuralTimeSeriesModel<T> : TimeSeriesModelBase<
     /// </remarks>
     public override void Reset()
     {
+        _fittedTrend = null;
         _periods = Array.Empty<int>();
         _variances = Array.Empty<double>();
         _regressorScales = Array.Empty<double>();
@@ -970,6 +974,7 @@ public partial class BayesianStructuralTimeSeriesModel<T> : TimeSeriesModelBase<
             throw new ArgumentException("Input matrix rows must match output vector length.");
         }
 
+        _fittedTrend = _bayesianOptions.IncludeTrend;
         _trainingSeries = y.Clone();
         double[] series = ArimaEstimation.ToDoubles(y);
         double[][] regressors = RegressorColumns(x, HasTimeAxis);
