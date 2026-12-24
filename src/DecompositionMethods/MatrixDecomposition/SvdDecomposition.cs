@@ -259,7 +259,7 @@ public class SvdDecomposition<T> : MatrixDecompositionBase<T>
     /// The arithmetic is done in double precision for every element type and rounded once at the end.
     /// </para>
     /// </remarks>
-    private (Matrix<T> U, Vector<T> S, Matrix<T> VT) ComputeSvdGolubReinsch(Matrix<T> matrix)
+    private (Matrix<T> U, Vector<T> S, Matrix<T> VT) ComputeSvdGolubReinsch(Matrix<T> matrix, bool full = true)
     {
         RefuseIntegralElements();
 
@@ -270,13 +270,13 @@ public class SvdDecomposition<T> : MatrixDecompositionBase<T>
             return (Matrix<T>.CreateIdentity(m), new Vector<T>(0), Matrix<T>.CreateIdentity(n));
         }
 
-        var (u, s, v) = DenseSvd.Compute(ToColumnMajor(Tensor<T>.FromMatrix(matrix)), m, n, full: true);
+        var (u, s, v) = DenseSvd.Compute(ToColumnMajor(Tensor<T>.FromMatrix(matrix)), m, n, full);
 
         // V stored by column is V^T stored by row.
         return (
-            FromColumnMajor(u, m, m).Cast<T>().ToMatrix(),
+            FromColumnMajor(u, m, full ? m : s.Length).Cast<T>().ToMatrix(),
             new Tensor<double>(s, new[] { s.Length }).Cast<T>().ToVector(),
-            new Tensor<double>(v, new[] { n, n }).Cast<T>().ToMatrix());
+            new Tensor<double>(v, new[] { full ? n : s.Length, n }).Cast<T>().ToMatrix());
     }
 
     /// <summary>Copies a matrix into a double array that holds it column by column.</summary>
@@ -390,13 +390,17 @@ public class SvdDecomposition<T> : MatrixDecompositionBase<T>
 
         if (scale == 0.0)
         {
-            return ComputeSvdGolubReinsch(matrix);
+            return ComputeSvdGolubReinsch(matrix, full: false);
         }
 
         // The projection works on the tall orientation, so the test matrix has the smaller dimension.
         // Dividing by the largest entry keeps the squares in the QR steps in range.
         bool transposed = matrix.Rows < matrix.Columns;
-        var a = Engine.TensorMultiplyScalar(Tensor<T>.FromMatrix(matrix).Cast<double>(), 1.0 / scale);
+        // Even a subnormal input has a representable reciprocal square root.
+        // Split the normalization so neither the multiplier nor the intermediate overflows.
+        double inverseRoot = 1.0 / Math.Sqrt(scale);
+        var scaled = Engine.TensorMultiplyScalar(Tensor<T>.FromMatrix(matrix).Cast<double>(), inverseRoot);
+        var a = Engine.TensorMultiplyScalar(scaled, inverseRoot);
         if (transposed)
         {
             a = Engine.TensorTranspose(a);

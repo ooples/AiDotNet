@@ -111,6 +111,40 @@ public class SvdReferenceTests
         }
     }
 
+    [Theory]
+    [InlineData(4, 3)]
+    [InlineData(3, 4)]
+    public void RandomizedZeroMatrix_HasThinOrthonormalFactors(int rows, int columns)
+    {
+        var svd = new SvdDecomposition<double>(new Matrix<double>(rows, columns), SvdAlgorithmType.Randomized);
+        int k = Math.Min(rows, columns);
+        Assert.Equal((rows, k, k, k, columns), (svd.U.Rows, svd.U.Columns, svd.S.Length, svd.Vt.Rows, svd.Vt.Columns));
+        for (int i = 0; i < k; i++)
+        {
+            Assert.Equal(0.0, svd.S[i]);
+            for (int j = 0; j < k; j++)
+            {
+                double expected = i == j ? 1.0 : 0.0;
+                Assert.Equal(expected, Enumerable.Range(0, rows).Sum(r => svd.U[r, i] * svd.U[r, j]), 12);
+                Assert.Equal(expected, Enumerable.Range(0, columns).Sum(c => svd.Vt[i, c] * svd.Vt[j, c]), 12);
+            }
+        }
+    }
+
+    [Theory]
+    [InlineData(1e-310)]
+    [InlineData(-1e-310)]
+    [InlineData(double.Epsilon)]
+    public void RandomizedSvd_PreservesSubnormalValues(double value)
+    {
+        var matrix = new Matrix<double>(1, 1);
+        matrix[0, 0] = value;
+        var svd = new SvdDecomposition<double>(matrix, SvdAlgorithmType.Randomized);
+        Assert.True(svd.S[0] > 0);
+        Assert.InRange(Math.Abs(Math.Abs(value) - svd.S[0]), 0.0, double.Epsilon);
+        Assert.InRange(Math.Abs(value - svd.U[0, 0] * svd.S[0] * svd.Vt[0, 0]), 0.0, double.Epsilon);
+    }
+
     [Fact]
     public void Solve_WithTheWrongLength_Throws()
     {
