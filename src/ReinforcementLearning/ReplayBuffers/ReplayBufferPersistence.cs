@@ -29,6 +29,8 @@ internal static class ReplayBufferPersistence
             {
                 if (Owned() is { } owned) owned.Restore(Unpack(value, layout), layout.Length > 0 ? layout[0] : 0);
             });
+        // A file without the stored experience must not leave the reader's own in place.
+        state.ResetWhenAbsent($"{name}.rows", () => Owned()?.Restore([], 0));
         state.DeclareRandom($"{name}.random", () => Owned()?.Random);
     }
 

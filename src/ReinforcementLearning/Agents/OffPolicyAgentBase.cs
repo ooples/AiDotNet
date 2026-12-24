@@ -13,7 +13,7 @@ namespace AiDotNet.ReinforcementLearning.Agents;
 /// draws the batch and moves the target networks; a derived agent supplies the update itself.
 /// </summary>
 /// <typeparam name="T">The numeric type used for calculations.</typeparam>
-public abstract partial class OffPolicyAgentBase<T> : DeepReinforcementLearningAgentBase<T>
+public abstract partial class OffPolicyAgentBase<T> : DeepReinforcementLearningAgentBase<T>, ITrainingNoticeSource
 {
     private readonly OffPolicyAgentOptions<T> _offPolicyOptions;
 
@@ -44,6 +44,10 @@ public abstract partial class OffPolicyAgentBase<T> : DeepReinforcementLearningA
     private long _environmentSteps;
     private long _updates;
 
+    // About the current training run, so it is not saved.
+    [ExternalState]
+    private string? _replayNotice;
+
     private protected OffPolicyAgentBase(OffPolicyAgentOptions<T> options, T learningRate, ILossFunction<T> loss)
         : base(new ReinforcementLearningOptions<T>
         {
@@ -63,6 +67,9 @@ public abstract partial class OffPolicyAgentBase<T> : DeepReinforcementLearningA
             ? new PrioritizedReplayBuffer<T>(options.ReplayBufferSize, options.Seed, options.PriorityAlpha)
             : new UniformReplayBuffer<T, Vector<T>, Vector<T>>(options.ReplayBufferSize, options.Seed, options.SampleWithReplacement);
     }
+
+    /// <inheritdoc/>
+    IReadOnlyList<string> ITrainingNoticeSource.TrainingNotices => _replayNotice is { } notice ? [notice] : [];
 
     /// <inheritdoc/>
     public override ModelOptions GetOptions() => _offPolicyOptions;
@@ -150,6 +157,10 @@ public abstract partial class OffPolicyAgentBase<T> : DeepReinforcementLearningA
     /// <summary>Stores one step of the environment.</summary>
     private protected void Store(Experience<T, Vector<T>, Vector<T>> experience)
     {
+        // Updates need stored experience, so an empty buffer after some means that it was not saved or was replaced.
+        if (_updates > 0 && _replay.Count == 0)
+            _replayNotice ??= $"{GetType().Name} was trained before, but its replay buffer was empty when this training started: " +
+                "OffPolicyAgentOptions.SaveReplayBuffer was off, or the buffer was replaced. It learned from new experience only.";
         AddToReplay(experience);
         _environmentSteps++;
     }
@@ -311,6 +322,7 @@ public abstract partial class OffPolicyAgentBase<T> : DeepReinforcementLearningA
     internal override void ApplyTrainingOptions(RLTrainingOptions<T> options)
     {
         Guard.NotNull(options);
+        _replayNotice = null;
         _batchSizeOverride = Setting(options.BatchSize, _batchSizeOverride, nameof(options.BatchSize));
         _trainFrequencyOverride = Setting(options.TrainFrequency, _trainFrequencyOverride, nameof(options.TrainFrequency));
         _gradientStepsOverride = Setting(options.GradientSteps, _gradientStepsOverride, nameof(options.GradientSteps));
