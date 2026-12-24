@@ -55,9 +55,9 @@ public partial class TabTransformerEncoderLayer<T> : LayerBase<T>, IShapeContrac
     private readonly TabularColumnLayout<T> _layout;
 
     [TrainableParameter]
-    private readonly Tensor<T>? _categoryVectors;
+    private Tensor<T>? _categoryVectors;
     [TrainableParameter]
-    private readonly Tensor<T>? _columnVectors;
+    private Tensor<T>? _columnVectors;
     private readonly TabularTransformerBlockLayer<T>[] _blocks;
     private readonly LayerNormalizationLayer<T>? _numberNorm;
 
