@@ -1,27 +1,16 @@
 using System.Collections.Concurrent;
-using System.Linq.Expressions;
 using System.Reflection;
 
 namespace AiDotNet.Training;
 
 /// <summary>
-/// Marks a field a training step reads and a method can change between steps (<c>SetSparsityParameter</c>). A compiled
-/// step then notices the change as it notices a changed public property (<see cref="ModelSetting"/>). A field of a
-/// reference type counts as changed when it holds another object.
-/// </summary>
-[AttributeUsage(AttributeTargets.Field)]
-internal sealed class StepSettingAttribute : Attribute
-{
-}
-
-/// <summary>
-/// One public settable number, flag, enum or text property, or one field marked <see cref="StepSettingAttribute"/>, of
-/// a model, layer, activation, loss or options object, with the value it had when a training step was traced.
+/// One public settable number, flag, enum or text property of a model, layer, activation, loss or options object, with
+/// the value it had when a training step was traced.
 /// </summary>
 /// <remarks>
 /// A traced step contains such a value as a constant. Comparing the settings before every replay is what lets a user
 /// change one (a loss weight, a temperature, a causal mask flag) in the middle of training on every model alike. The
-/// comparison calls typed getters: no reflection and no allocation per step.
+/// comparison calls typed property getters: no reflection and no allocation per step.
 /// </remarks>
 internal abstract class ModelSetting
 {
@@ -29,13 +18,13 @@ internal abstract class ModelSetting
 
     private protected ModelSetting(string name) => Name = name;
 
-    /// <summary>The property's or field's name.</summary>
+    /// <summary>The property's name.</summary>
     internal string Name { get; }
 
-    /// <summary>The object it belongs to.</summary>
+    /// <summary>The object the property belongs to.</summary>
     internal abstract object Owner { get; }
 
-    /// <summary>Whether it now has another value than when this record was made.</summary>
+    /// <summary>Whether the property now has another value than when this record was made.</summary>
     internal abstract bool Changed { get; }
 
     internal bool IsSameSetting(ModelSetting other) => ReferenceEquals(Owner, other.Owner) && Name == other.Name;
@@ -50,17 +39,7 @@ internal abstract class ModelSetting
     }
 
     private static Func<object, ModelSetting?>[] Readers(Type type)
-        => type.GetProperties(BindingFlags.Instance | BindingFlags.Public).Where(IsSetting).Select(PropertyReader)
-            .Concat(MarkedFields(type).Select(FieldReader)).ToArray();
-
-    // A base class's private fields are not among the derived type's own.
-    private static IEnumerable<FieldInfo> MarkedFields(Type type)
-    {
-        for (Type? t = type; t is not null; t = t.BaseType)
-            foreach (var field in t.GetFields(
-                BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly))
-                if (field.IsDefined(typeof(StepSettingAttribute), inherit: false)) yield return field;
-    }
+        => type.GetProperties(BindingFlags.Instance | BindingFlags.Public).Where(IsSetting).Select(Reader).ToArray();
 
     private static bool IsSetting(PropertyInfo property)
     {
@@ -74,32 +53,18 @@ internal abstract class ModelSetting
         return value.IsPrimitive || value.IsEnum || value == typeof(decimal) || value == typeof(string);
     }
 
-    private static Func<object, ModelSetting?> PropertyReader(PropertyInfo property)
+    private static Func<object, ModelSetting?> Reader(PropertyInfo property)
     {
         var getter = property.GetGetMethod() ?? throw new InvalidOperationException($"{property.Name} has no public getter.");
         var declaring = getter.DeclaringType ?? throw new InvalidOperationException($"{property.Name} has no declaring type.");
         var read = Delegate.CreateDelegate(typeof(Func<,>).MakeGenericType(declaring, property.PropertyType), getter);
-        return Reader(declaring, property.PropertyType, read, property.Name);
-    }
-
-    private static Func<object, ModelSetting?> FieldReader(FieldInfo field)
-    {
-        var declaring = field.DeclaringType ?? throw new InvalidOperationException($"{field.Name} has no declaring type.");
-        var owner = Expression.Parameter(declaring);
-        var read = Expression.Lambda(
-            typeof(Func<,>).MakeGenericType(declaring, field.FieldType), Expression.Field(owner, field), owner).Compile();
-        return Reader(declaring, field.FieldType, read, field.Name);
-    }
-
-    private static Func<object, ModelSetting?> Reader(Type declaring, Type value, Delegate read, string name)
-    {
-        var setting = typeof(Setting<,>).MakeGenericType(declaring, value);
+        var setting = typeof(Setting<,>).MakeGenericType(declaring, property.PropertyType);
         return owner =>
         {
             try
             {
                 return (ModelSetting?)Activator.CreateInstance(setting, BindingFlags.Instance | BindingFlags.NonPublic, null,
-                    new object[] { owner, read, name }, null);
+                    new object[] { owner, read, property.Name }, null);
             }
             catch (TargetInvocationException)
             {

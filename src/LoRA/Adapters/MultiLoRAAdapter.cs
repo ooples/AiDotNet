@@ -65,7 +65,6 @@ public partial class MultiLoRAAdapter<T> : LoRAAdapterBase<T>, IContextAwareInfe
     /// <summary>
     /// The name of the currently active task.
     /// </summary>
-    [AiDotNet.Training.StepSetting]
     private string _currentTask;
 
     /// <summary>

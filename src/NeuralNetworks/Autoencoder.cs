@@ -166,7 +166,6 @@ public partial class Autoencoder<T> : VectorModelLayoutBase<T>, IAuxiliaryLossLa
     /// Target sparsity parameter (desired average activation level).
     /// Default is 0.05 (5% of neurons should be active on average).
     /// </summary>
-    [AiDotNet.Training.StepSetting]
     private T _sparsityParameter;
 
     /// <summary>

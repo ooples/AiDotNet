@@ -209,7 +209,6 @@ public partial class MessagePassingLayer<T> : LayerBase<T>, IGraphConvolutionLay
     /// <summary>
     /// Indicates whether to use sparse (edge-based) or dense (adjacency matrix) aggregation.
     /// </summary>
-    [AiDotNet.Training.StepSetting]
     private bool _useSparseAggregation = false;
 
     /// <summary>

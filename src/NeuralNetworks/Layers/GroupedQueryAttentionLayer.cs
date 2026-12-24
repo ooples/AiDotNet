@@ -127,7 +127,6 @@ public partial class GroupedQueryAttentionLayer<T> : LayerBase<T>, IShapeContrac
     private readonly double _attnLogitSoftcap;
 
     // Gemma-2 query_pre_attn_scalar: scores are scaled by 1/sqrt(this) instead of 1/sqrt(headDim). 0 = headDim.
-    [AiDotNet.Training.StepSetting]
     private double _queryPreAttentionScalar;
 
     // Causal masking: when true, position i attends only to positions <= i (decoder / autoregressive LM).
@@ -148,9 +147,7 @@ public partial class GroupedQueryAttentionLayer<T> : LayerBase<T>, IShapeContrac
     private readonly System.Collections.Concurrent.ConcurrentDictionary<(int, int), bool[]> _causalPatternCache = new();
 
     // Positional encoding
-    [AiDotNet.Training.StepSetting]
     private RotaryPositionalEncodingLayer<T>? _ropeLayer;
-    [AiDotNet.Training.StepSetting]
     private ALiBiPositionalBiasLayer<T>? _alibiLayer;
 
     // Cached values for backward pass
@@ -204,7 +201,6 @@ public partial class GroupedQueryAttentionLayer<T> : LayerBase<T>, IShapeContrac
     // parameter vector; a layer carrying them is not rebuilt by the KV-cache or tensor-parallel rewrites.
     private Tensor<T>? _queryProjectionNorm;
     private Tensor<T>? _keyProjectionNorm;
-    [AiDotNet.Training.StepSetting]
     private double _projectionNormEpsilon;
 
     /// <summary>
