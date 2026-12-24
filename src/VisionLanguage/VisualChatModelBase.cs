@@ -3,6 +3,7 @@ using AiDotNet.Agentic.Models;
 using AiDotNet.Attributes;
 using AiDotNet.Helpers;
 using AiDotNet.Interfaces;
+using AiDotNet.LossFunctions;
 using AiDotNet.ModelLoading.Pretrained;
 using AiDotNet.NeuralNetworks;
 using AiDotNet.NeuralNetworks.Generation;
@@ -29,7 +30,7 @@ public abstract partial class VisualChatModelBase<T> : VisionLanguageModelBase<T
     // The scored-out label of Hugging Face's losses.
     private const int Ignored = -100;
 
-    private ITokenizer? _tokenizer;
+    private ITokenizer? _textCodec;
 
     // The tokenizer a loaded file holds. The model's options come first: their Tokenizer can be one a file cannot hold.
     private TokenizerState? _savedTokenizer;
@@ -41,11 +42,27 @@ public abstract partial class VisualChatModelBase<T> : VisionLanguageModelBase<T
 
     /// <summary>Creates the base.</summary>
     /// <param name="architecture">The architecture.</param>
-    /// <param name="lossFunction">The loss of the plain training path; caption training uses the language-model loss.</param>
+    /// <param name="lossFunction">Defaults to next-token cross-entropy. A configured loss receives one row
+    /// per scored token, with logits and a distribution over the vocabulary. Caption labels are one-hot and
+    /// padding is excluded. Probability-based cross-entropy losses receive softmax probabilities.</param>
     /// <param name="maxGradNorm">The gradient-norm limit.</param>
     protected VisualChatModelBase(NeuralNetworkArchitecture<T> architecture, ILossFunction<T>? lossFunction = null, double maxGradNorm = 1.0)
-        : base(architecture, lossFunction, maxGradNorm)
+        : base(architecture, lossFunction ?? new CrossEntropyWithLogitsLoss<T>(classAxis: 1), maxGradNorm)
     {
+        if (lossFunction is not null) ValidateTokenLoss(lossFunction);
+    }
+
+    /// <inheritdoc/>
+    protected override void ValidateLossFunctionOverride(ILossFunction<T> lossFunction)
+        => ValidateTokenLoss(lossFunction);
+
+    private static void ValidateTokenLoss(ILossFunction<T> lossFunction)
+    {
+        if (lossFunction is not LossFunctionBase<T> || lossFunction is CTCLoss<T>
+            || lossFunction is CrossEntropyWithLogitsLoss<T> { ClassAxis: not (null or 1 or -1) })
+            throw new ArgumentException(
+                $"{lossFunction.GetType().Name} must support a scalar tape loss over [tokens, vocabulary] " +
+                "with the vocabulary on axis 1 and padding already excluded.", nameof(lossFunction));
     }
 
     // ---- What a model supplies ----
@@ -75,7 +92,7 @@ public abstract partial class VisualChatModelBase<T> : VisionLanguageModelBase<T
     private protected abstract int ContextLength { get; }
 
     /// <summary>The token that ends an answer in training; the tokenizer's end token unless overridden.</summary>
-    private protected virtual string EndToken => Tokenizer.SpecialTokens.EosToken;
+    private protected virtual string EndToken => RequireTokenizer().SpecialTokens.EosToken;
 
     /// <summary>The tokens that end an answer; <see cref="EndToken"/> unless overridden.</summary>
     private protected virtual IReadOnlyCollection<int> EndTokenIds => new[] { TokenId(EndToken) };
@@ -111,14 +128,14 @@ public abstract partial class VisualChatModelBase<T> : VisionLanguageModelBase<T
     public string Answer(IReadOnlyList<Tensor<T>> images, string question, TextGenerationOptions? options = null)
     {
         var (sequence, decoding) = Run(new[] { Question(images, question) }, options, 1, reportsTokens: false)[0];
-        return GeneratedTextBuilder.Text(sequence, Tokenizer, decoding.StopSequences, trim: true);
+        return GeneratedTextBuilder.Text(sequence, RequireTokenizer(), decoding.StopSequences, trim: true);
     }
 
     /// <inheritdoc/>
     public IReadOnlyList<GeneratedText> AnswerAlternatives(
         IReadOnlyList<Tensor<T>> images, string question, int count, TextGenerationOptions? options = null) =>
         Run(new[] { Question(images, question) }, options, count, reportsTokens: true)
-            .Select(run => GeneratedTextBuilder.Build(run.Sequence, Tokenizer, run.Decoding.StopSequences, trim: true)).ToList();
+            .Select(run => GeneratedTextBuilder.Build(run.Sequence, RequireTokenizer(), run.Decoding.StopSequences, trim: true)).ToList();
 
     /// <summary>Answers a conversation. Messages can hold images given as bytes.</summary>
     /// <param name="messages">The conversation so far.</param>
@@ -131,7 +148,7 @@ public abstract partial class VisualChatModelBase<T> : VisionLanguageModelBase<T
         var decoding = Resolve(Convert(options), prompt, 1, reportsTokens: false);
         var generator = Generator(prompt, decoding, cancellationToken, out _);
         var sequence = generator.Generate(1, _ => string.Empty)[0];
-        string text = GeneratedTextBuilder.Text(sequence, Tokenizer, decoding.StopSequences, trim: true);
+        string text = GeneratedTextBuilder.Text(sequence, RequireTokenizer(), decoding.StopSequences, trim: true);
         return Task.FromResult(new ChatResponse(ChatMessage.Assistant(text), Finish(sequence.StopReason),
             new ChatUsage(prompt.Length, sequence.Tokens.Length), ModelId));
     }
@@ -152,7 +169,7 @@ public abstract partial class VisualChatModelBase<T> : VisionLanguageModelBase<T
         if (decoding.BeamCount > 1)
         {
             var sequence = generator.Generate(1, _ => string.Empty)[0];
-            string whole = GeneratedTextBuilder.Text(sequence, Tokenizer, decoding.StopSequences, trim: true);
+            string whole = GeneratedTextBuilder.Text(sequence, RequireTokenizer(), decoding.StopSequences, trim: true);
             if (whole.Length > 0) yield return ChatResponseUpdate.ForText(whole);
             yield return ChatResponseUpdate.ForFinish(Finish(sequence.StopReason), new ChatUsage(prompt.Length, sequence.Tokens.Length));
             yield break;
@@ -164,7 +181,7 @@ public abstract partial class VisualChatModelBase<T> : VisionLanguageModelBase<T
         {
             tokens++;
             if (!decoding.StopTokenIds.Contains(token)) written.Add(token);
-            string text = Tokenizer.Decode(written, skipSpecialTokens: true);
+            string text = RequireTokenizer().Decode(written, skipSpecialTokens: true);
             int cut = TextGenerator.FirstStop(text, decoding.StopSequences);
             if (cut >= 0) text = text.Substring(0, cut);
             // Held back until the text goes on or ends: white space, half a character, and what may begin a stop sequence.
@@ -207,7 +224,7 @@ public abstract partial class VisualChatModelBase<T> : VisionLanguageModelBase<T
         var decoding = Resolve(options, prompt, 1, reportsTokens: true);
         var generator = Generator(prompt, decoding, default, out var state, keepHidden: true);
         var sequence = generator.Generate(1, _ => string.Empty)[0];
-        return (GeneratedTextBuilder.Build(sequence, Tokenizer, decoding.StopSequences, trim: true), state.HiddenStates(sequence));
+        return (GeneratedTextBuilder.Build(sequence, RequireTokenizer(), decoding.StopSequences, trim: true), state.HiddenStates(sequence));
     }
 
     private List<(GeneratedSequence Sequence, TextDecoding Decoding)> Run(
@@ -216,7 +233,7 @@ public abstract partial class VisualChatModelBase<T> : VisionLanguageModelBase<T
         var prompt = Prompt(turns);
         var decoding = Resolve(options, prompt, count, reportsTokens);
         return Generator(prompt, decoding, default, out _)
-            .Generate(count, sequence => GeneratedTextBuilder.Text(sequence, Tokenizer, decoding.StopSequences, trim: true))
+            .Generate(count, sequence => GeneratedTextBuilder.Text(sequence, RequireTokenizer(), decoding.StopSequences, trim: true))
             .Select(sequence => (sequence, decoding)).ToList();
     }
 
@@ -230,7 +247,7 @@ public abstract partial class VisualChatModelBase<T> : VisionLanguageModelBase<T
         if (TextUnavailableReason is { } reason) throw new NotSupportedException(reason);
         SetTrainingMode(false);
         using var _ = new NoGradScope<T>();
-        var prompt = new VisualPrompt<T>(Tokenizer, Decoder.Configuration.Hidden);
+        var prompt = new VisualPrompt<T>(RequireTokenizer(), Decoder.Configuration.Hidden);
         WritePrompt(prompt, turns);
         return prompt;
     }
@@ -244,7 +261,7 @@ public abstract partial class VisualChatModelBase<T> : VisionLanguageModelBase<T
         state = new LlamaDecodingState<T>(Decoder, Engine, prompt.Embed(Decoder, Engine), nextPosition: next, keepHidden: keepHidden,
             axisPositions: axes);
         return new TextGenerator(state, decoding, RepetitionCountsPrompt ? prompt.AllIds : Array.Empty<int>(), EndTokenIds,
-            ids => Tokenizer.Decode(ids.ToList(), skipSpecialTokens: true), TextGenerator.RandomFor(decoding.Seed), cancellation);
+            ids => RequireTokenizer().Decode(ids.ToList(), skipSpecialTokens: true), TextGenerator.RandomFor(decoding.Seed), cancellation);
     }
 
     // ---- Conversations ----
@@ -307,8 +324,9 @@ public abstract partial class VisualChatModelBase<T> : VisionLanguageModelBase<T
     private static ChatFinishReason Finish(StopReason reason) =>
         reason == StopReason.MaxLength ? ChatFinishReason.Length : ChatFinishReason.Stop;
 
-    /// <summary>The tokenizer: the one from the options, or the published checkpoint's.</summary>
-    private protected ITokenizer Tokenizer => _tokenizer ??= OpenTokenizer();
+    // A property named Tokenizer would bind to GOTOCR2's optional constructor argument when
+    // cloning. Resolving text assets is only valid for text operations, including on a clone.
+    private ITokenizer RequireTokenizer() => _textCodec ??= OpenTokenizer();
 
     private bool HasTokenizer => ConfiguredTokenizer is not null || _savedTokenizer is not null || PretrainedSource is not null;
 
@@ -323,11 +341,11 @@ public abstract partial class VisualChatModelBase<T> : VisionLanguageModelBase<T
 
     private TokenizerState? TokenizerToSave()
     {
-        if ((_tokenizer ?? ConfiguredTokenizer) is { } tokenizer) return TokenizerState.Record(tokenizer);
+        if ((_textCodec ?? ConfiguredTokenizer) is { } tokenizer) return TokenizerState.Record(tokenizer);
         if (_savedTokenizer is not null || PretrainedSource is null) return _savedTokenizer;
         try
         {
-            return TokenizerState.Record(Tokenizer);
+            return TokenizerState.Record(RequireTokenizer());
         }
         catch (FileNotFoundException)
         {
@@ -353,7 +371,7 @@ public abstract partial class VisualChatModelBase<T> : VisionLanguageModelBase<T
             saved = null;
         }
         _savedTokenizer = saved;
-        _tokenizer = null;
+        _textCodec = null;
     }
 
     private ITokenizer OpenTokenizer()
@@ -370,8 +388,8 @@ public abstract partial class VisualChatModelBase<T> : VisionLanguageModelBase<T
 
     /// <summary>The id of a token by its text; an error when the tokenizer does not have it.</summary>
     private protected int TokenId(string token) =>
-        !string.IsNullOrEmpty(token) && Tokenizer.Vocabulary.ContainsToken(token)
-            ? Tokenizer.Vocabulary.GetTokenId(token)
+        !string.IsNullOrEmpty(token) && RequireTokenizer().Vocabulary.ContainsToken(token)
+            ? RequireTokenizer().Vocabulary.GetTokenId(token)
             : throw new InvalidOperationException($"The tokenizer has no token '{token}', which {ModelId} needs.");
 
     // ---- Running and training on images ----
@@ -391,7 +409,7 @@ public abstract partial class VisualChatModelBase<T> : VisionLanguageModelBase<T
             if (ImageQuestion.Length > 0) parts.Add(new VisualChatPart<T>(ImageQuestion, null));
             // Training on token ids needs no tokenizer: the answer then follows the image alone.
             var prompt = new VisualPrompt<T>(
-                HasTokenizer ? Tokenizer : null, Decoder.Configuration.Hidden);
+                HasTokenizer ? RequireTokenizer() : null, Decoder.Configuration.Hidden);
             WritePrompt(prompt, new[] { new VisualChatTurn<T>(ChatRole.User, parts) });
             prompts.Add(prompt);
         }
@@ -446,11 +464,15 @@ public abstract partial class VisualChatModelBase<T> : VisionLanguageModelBase<T
     private Tensor<T> AnswerLoss(Tensor<T> images, Tensor<T> expected)
     {
         int batch = images.Rank == 4 ? images.Shape[0] : 1, vocabulary = Decoder.Configuration.VocabSize;
+        // Preserve the sparse label path for standard CE. A derived loss may implement different
+        // semantics, so it must receive its own ComputeTapeLoss call along with other custom losses.
+        bool standard = LossFunction.GetType() == typeof(CrossEntropyWithLogitsLoss<T>);
         if (TrainOnFirstTokenScores)
         {
             if (expected.Rank != 2 || expected.Shape[0] != batch || expected.Shape[1] != vocabulary)
                 throw new ArgumentException($"First-token scores must have shape [{batch}, {vocabulary}].", nameof(expected));
-            return SoftTargetCrossEntropy(FirstTokenLogits(images), expected, 1.0 / batch);
+            var logits = FirstTokenLogits(images);
+            return standard ? SoftTargetCrossEntropy(logits, expected, 1.0 / batch) : ConfiguredTokenLoss(logits, expected);
         }
         if (expected.Rank > 2 || expected.Length == 0 || expected.Length % batch != 0 || (expected.Rank == 2 && expected.Shape[0] != batch))
             throw new ArgumentException($"The target must hold token ids for {batch} images; got [{string.Join(", ", expected.Shape.ToArray())}].", nameof(expected));
@@ -461,6 +483,7 @@ public abstract partial class VisualChatModelBase<T> : VisionLanguageModelBase<T
         int scored = ids.Count(id => id != Ignored);
         if (scored == 0) throw new ArgumentException("The target holds only padding.", nameof(expected));
         var prompts = ImagePrompts(images);
+        var customRows = standard ? null : new List<Tensor<T>>(batch);
         Tensor<T>? total = null;
         for (int i = 0; i < batch; i++)
         {
@@ -479,11 +502,36 @@ public abstract partial class VisualChatModelBase<T> : VisionLanguageModelBase<T
             var logits = Decoder.Forward(sequence, attentionMask: null, positionIds: null, cache: null, lastLogitsOnly: false,
                 axisPositions: prompts[i].Positions(count - 1).Axes).Logits ?? throw new InvalidOperationException("The decoder has no language-model head.");
             var rows = Engine.Reshape(Engine.TensorNarrow(logits, 1, start - 1, count), new[] { count, vocabulary });
+            if (customRows is not null)
+            {
+                customRows.Add(rows);
+                continue;
+            }
             // Each mean weighted by its share of the tokens gives the mean over all of them.
             var loss = Engine.TensorMultiplyScalar(TokenCrossEntropy(rows, answer.Take(count).ToArray()), NumOps.FromDouble((double)count / scored));
             total = total is null ? loss : Engine.TensorAdd(total, loss);
         }
+        if (customRows is not null)
+        {
+            // Evaluate once across the batch. Per-caption averaging would change a custom reduction.
+            var tokens = ids.Where(id => id != Ignored).ToArray();
+            var labels = Engine.TensorOneHot<T>(new Tensor<int>(tokens, new[] { scored }), vocabulary);
+            return ConfiguredTokenLoss(customRows.Count == 1 ? customRows[0] : Engine.TensorConcatenate(customRows.ToArray(), 0), labels);
+        }
         return total ?? throw new ArgumentException("The target holds only padding.", nameof(expected));
+    }
+
+    private Tensor<T> ConfiguredTokenLoss(Tensor<T> logits, Tensor<T> labels)
+    {
+        var loss = (LossFunctionBase<T>)LossFunction;
+        var scores = loss is CategoricalCrossEntropyLoss<T> or BinaryCrossEntropyLoss<T>
+            ? Engine.TensorSoftmax(logits, 1) : logits;
+        var value = loss.ComputeTapeLoss(scores, labels);
+        if (value.Length != 1)
+            throw new InvalidOperationException(
+                $"{loss.GetType().Name} returned {value.Length} values. Visual chat training requires " +
+                "one scalar loss over [tokens, vocabulary].");
+        return value;
     }
 
     /// <inheritdoc/>

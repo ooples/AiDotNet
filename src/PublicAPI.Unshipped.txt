@@ -14127,6 +14127,7 @@ override AiDotNet.VisionLanguage.VisualChatModelBase<T>.SupportsFusedCompiledTra
 override AiDotNet.VisionLanguage.VisualChatModelBase<T>.ForwardForTraining(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
 override AiDotNet.VisionLanguage.VisualChatModelBase<T>.DefineTrainingObjectives(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! expected) -> System.Collections.Generic.IReadOnlyList<AiDotNet.Training.TrainingObjective<T>!>?
 override AiDotNet.VisionLanguage.VisualChatModelBase<T>.SetTrainingMode(bool isTraining) -> void
+override AiDotNet.VisionLanguage.VisualChatModelBase<T>.ValidateLossFunctionOverride(AiDotNet.Interfaces.ILossFunction<T>! lossFunction) -> void
 override AiDotNet.VisionLanguage.VisualChatModelBase<T>.Dispose(bool disposing) -> void
 override AiDotNet.VisionLanguage.VisualChatModelBase<T>.SelectTrainableParametersForTraining(System.Collections.Generic.IReadOnlyList<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>! candidates) -> System.Collections.Generic.IReadOnlyList<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!
 override AiDotNet.VisionLanguage.VisualChatModelBase<T>.ResolveLayerParameterRole(int layerIndex, AiDotNet.Models.Parameters.ParameterSlotRole declared) -> AiDotNet.Models.Parameters.ParameterSlotRole

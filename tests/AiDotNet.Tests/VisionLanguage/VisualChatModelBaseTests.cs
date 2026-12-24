@@ -4,6 +4,7 @@ using System.Linq;
 using System.Threading.Tasks;
 using AiDotNet.Agentic.Models;
 using AiDotNet.Enums;
+using AiDotNet.LossFunctions;
 using AiDotNet.ModelLoading.Pretrained;
 using AiDotNet.Models;
 using AiDotNet.NeuralNetworks;
@@ -166,6 +167,25 @@ public class VisualChatModelBaseTests
         Assert.NotEqual(one.Loss, Step(i => i == 5 ? 1 : 0).Loss);
         using var scoresOnly = new TalkingModel(Letters()) { TrainOnFirstTokenScores = true };
         Assert.Throws<ArgumentException>(() => scoresOnly.Train(picture, new Tensor<double>(new[] { 1, 3 })));
+    }
+
+    [Fact(Timeout = 300000)]
+    public async Task FirstTokenScores_UseTheConfiguredLossAndRejectInvalidVocabularyAxes()
+    {
+        await Task.Yield();
+        using var model = new TalkingModel(Letters()) { TrainOnFirstTokenScores = true };
+        Assert.IsType<CrossEntropyWithLogitsLoss<double>>(model.DefaultLossFunction);
+        var invalid = Assert.Throws<ArgumentException>(() =>
+            model.SetLossFunction(new CrossEntropyWithLogitsLoss<double>(classAxis: 0)));
+        Assert.Contains("vocabulary", invalid.Message);
+        var loss = new MeanSquaredErrorLoss<double>();
+        model.SetLossFunction(loss);
+        Assert.Same(loss, model.DefaultLossFunction);
+        var picture = Picture(1, 0, 0);
+        var logits = model.Predict(picture).ToArray();
+        var scores = Enumerable.Range(1, logits.Length).Select(i => 2.0 * i / (logits.Length * (logits.Length + 1))).ToArray();
+        model.Train(picture, new Tensor<double>(scores, new[] { 1, logits.Length }));
+        Assert.Equal(logits.Select((value, i) => Math.Pow(value - scores[i], 2)).Average(), model.GetLastLoss(), 10);
     }
 
     [Fact(Timeout = 300000)]

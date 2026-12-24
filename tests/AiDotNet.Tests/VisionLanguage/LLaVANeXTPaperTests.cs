@@ -11,6 +11,7 @@ using AiDotNet.NeuralNetworks;
 using AiDotNet.NeuralNetworks.Generation;
 using AiDotNet.Optimizers;
 using AiDotNet.Tensors.LinearAlgebra;
+using AiDotNet.Tests.ModelFamilyTests.Base;
 using AiDotNet.Tokenization.Interfaces;
 using AiDotNet.VisionLanguage.InstructionTuned;
 using Newtonsoft.Json.Linq;
@@ -56,6 +57,29 @@ public sealed class LLaVANeXTPaperTests : IDisposable
     [Fact]
     public void VisualTokenLimitIncludesEveryRetainedRowEnd()
     {
+        CheckVisualTokenLimit();
+        // The published settings fit the largest tiling: 576 overview patches and 48 rows of 48 patches and a row end.
+        Assert.Equal(576 + 48 * 49, new LLaVANeXTOptions().MaxVisualTokens);
+    }
+
+    internal static OptionSensitivityOutcome? CheckVisualOption(string option)
+    {
+        if (option != nameof(LLaVANeXTOptions.MaxVisualTokens))
+            return VisualChatReference.CheckChatOption(option, Small(tokenizer: Characters()), Create);
+        // Both budgets fit the overview and a square tile. Only the second budget also
+        // fits a full-width view, including its four row separators.
+        var settings = Small();
+        settings.ImageGridPinpoints = new[] { new[] { 28, 28 }, new[] { 28, 56 } };
+        settings.MaxVisualTokens = 51;
+        using var limited = Create(settings);
+        Assert.Equal((28, 28), limited.Network.Resolution(28, 56));
+        using var exact = Create(new LLaVANeXTOptions(settings) { MaxVisualTokens = 52 });
+        Assert.Equal((28, 56), exact.Network.Resolution(28, 56));
+        return OptionSensitivityOutcome.Sensitive;
+    }
+
+    private static void CheckVisualTokenLimit()
+    {
         var options = Small();
         options.ImageGridPinpoints = new[] { new[] { 28, 56 } };
         options.MaxVisualTokens = 51; // 16 overview patches, 32 tile patches and four row ends require 52.
@@ -64,8 +88,6 @@ public sealed class LLaVANeXTPaperTests : IDisposable
         options.MaxVisualTokens = 52;
         using var exact = Create(options);
         Assert.Equal((28, 56), exact.Network.Resolution(28, 56));
-        // The published settings fit the largest tiling: 576 overview patches and 48 rows of 48 patches and a row end.
-        Assert.Equal(576 + 48 * 49, new LLaVANeXTOptions().MaxVisualTokens);
     }
 
     [Fact(Timeout = 600000)]

@@ -12149,7 +12149,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                     "new AiDotNet.VisionLanguage.InstructionTuned.Qwen2VLOptions { PatchSize = 7, VisionDim = 16, VisionNumHeads = 2, " +
                     "VisionFfnDim = 32, NumVisionLayers = 2, DecoderDim = 32, DecoderNumHeads = 4, DecoderNumKeyValueHeads = 2, " +
                     "DecoderFfnDim = 64, NumDecoderLayers = 2, RotarySections = new[] { 2, 1, 1 }, VocabSize = 32, " +
-                    "MaxSequenceLength = 256, MinPixels = 196, MaxPixels = 1568 })";
+                    "MaxSequenceLength = 256, MinPixels = 196, MaxPixels = 1568 }) { TrainOnFirstTokenScores = true }";
             }
             else if (model.ClassName == "LLaVANeXT" && model.TypeParameterCount == 1)
             {
@@ -12161,7 +12161,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                     "new AiDotNet.VisionLanguage.InstructionTuned.LLaVANeXTOptions { ImageSize = 28, PatchSize = 7, VisionDim = 16, " +
                     "VisionNumHeads = 2, VisionFfnDim = 32, NumVisionLayers = 2, ProjectionDim = 32, DecoderDim = 32, " +
                     "DecoderNumHeads = 4, DecoderNumKeyValueHeads = 2, DecoderFfnDim = 64, NumDecoderLayers = 2, " +
-                    "VocabSize = 32, MaxSequenceLength = 256, ImageGridPinpoints = new[] { new[] { 28, 56 }, new[] { 56, 28 } } })";
+                    "VocabSize = 32, MaxSequenceLength = 256, ImageGridPinpoints = new[] { new[] { 28, 56 }, new[] { 56, 28 } } }) { TrainOnFirstTokenScores = true }";
             }
             else if (model.ClassName == "VideoLLaMA2" && model.TypeParameterCount == 1)
             {
@@ -13429,7 +13429,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                     "NumVisionLayers = 2, NumHeads = 2, VisionMlpDim = 32, WindowSize = 4, GlobalAttentionEvery = 2, NeckChannels = 8, " +
                     "DecoderDim = 16, NumDecoderLayers = 1, DecoderHeads = 2, DecoderKeyValueHeads = 1, DecoderFeedForwardDim = 32, " +
                     "VocabSize = 64, MaxSequenceLength = 160, " +
-                    "MaxGenerationLength = 4, DropoutRate = 0.0 })";
+                    "MaxGenerationLength = 4, DropoutRate = 0.0 }) { TrainOnFirstTokenScores = true }";
             }
             else if ((model.ClassName is "Surya" or "MPLUGDocOwl" or "MPLUGDocOwl15"
                           or "MPLUGDocOwl2" or "TextMonkey" or "UReader" or "DocPedia")
@@ -15031,6 +15031,29 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
         sb.AppendLine($"public class {testClassName} : {baseClassName}");
         sb.AppendLine("{");
         sb.AppendLine($"    public {testClassName}() => global::AiDotNet.Tests.Helpers.GeneratedTestContext.Enter(typeof({testClassName}));");
+
+        if (model.ClassName is "GOTOCR2" or "LLaVANeXT" or "Qwen2VL")
+        {
+            // Train on a distribution over the first token. Keep the random target dense so
+            // the saved-example check can still distinguish it from model state.
+            string element = useFloat ? "float" : "double";
+            sb.AppendLine("    protected override bool PreservesCategoricalTargets => true;");
+            sb.AppendLine($"    protected override AiDotNet.Tensors.LinearAlgebra.Tensor<{element}> CreateRandomTargetTensor(int[] shape, System.Random rng)");
+            sb.AppendLine("        => AiDotNet.Tensors.Engines.AiDotNetEngine.Current.TensorSoftmax(base.CreateRandomTargetTensor(shape, rng), shape.Length - 1);");
+            sb.AppendLine($"    protected override void PrepareRebuiltNetwork(AiDotNet.Interfaces.INeuralNetworkModel<{element}> network)");
+            sb.AppendLine("    {");
+            sb.AppendLine("        base.PrepareRebuiltNetwork(network);");
+            sb.AppendLine($"        ((AiDotNet.VisionLanguage.VisualChatModelBase<{element}>)network).TrainOnFirstTokenScores = true;");
+            sb.AppendLine("    }");
+            // Chat limits, coupled dimensions and fixed architectures need a legal prompt or a
+            // paired configuration. Keep every other option on the shared train-and-compare probe.
+            sb.AppendLine("    protected override void AssertOptionChangesObservableBehaviour(string option)");
+            sb.AppendLine("    {");
+            sb.AppendLine($"        if (!AiDotNet.Tests.VisionLanguage.VisualChatReference.CheckGeneratedOption(GetType(), typeof({typeName}<>), option,");
+            sb.AppendLine($"                AiDotNet.Tests.VisionLanguage.{model.ClassName}PaperTests.CheckVisualOption))");
+            sb.AppendLine("            base.AssertOptionChangesObservableBehaviour(option);");
+            sb.AppendLine("    }");
+        }
 
         // GraFPrint is a fingerprint EMBEDDING model whose constructor branch pins outputSize: 4 /
         // EmbeddingDim = 4, so Predict returns a 4-value embedding. Without a pin here the scaffold

@@ -10,6 +10,7 @@ using AiDotNet.Models.Options;
 using AiDotNet.NeuralNetworks;
 using AiDotNet.Optimizers;
 using AiDotNet.Tensors.LinearAlgebra;
+using AiDotNet.Tests.ModelFamilyTests.Base;
 using AiDotNet.Tokenization.Interfaces;
 using AiDotNet.VisionLanguage.Document;
 using Newtonsoft.Json.Linq;
@@ -31,6 +32,40 @@ public sealed class GOTOCR2PaperTests : IDisposable
 
     private static VisualChatReference.CharacterPieces Characters() => new(Pieces, "<|im_end|>", "<|im_start|>", "<img>", "</img>", "<imgpad>");
 
+    internal static OptionSensitivityOutcome? CheckVisualOption(string option)
+    {
+        if (option == nameof(GOTOCR2Options.GlobalAttentionEvery))
+        {
+            // A two-block encoder can only use an interval of two. With four blocks, moving
+            // from every second to every third block replaces one global attention block
+            // with a windowed one and shortens both trainable relative-position tables.
+            var settings = Small();
+            using var everySecond = Create(settings);
+            using var everyThird = Create(new GOTOCR2Options(settings) { GlobalAttentionEvery = 3 });
+            int grid = settings.ImageSize / settings.PatchSize;
+            int headWidth = settings.VisionDim / settings.NumHeads;
+            int saved = 2 * (2 * grid - 2 * settings.WindowSize) * headWidth;
+            Assert.Equal(saved, everySecond.GetParameters().Length - everyThird.GetParameters().Length);
+            return OptionSensitivityOutcome.Sensitive;
+        }
+
+        if (option != nameof(GOTOCR2Options.FormatOutput))
+            return VisualChatReference.CheckChatOption(option, Small(tokenizer: Characters()), Create);
+
+        // Check what actually enters the tokenizer. A bare image without a tokenizer
+        // intentionally contributes only its visual tokens.
+        foreach (bool formatted in new[] { false, true })
+        {
+            var tokenizer = Characters();
+            var settings = Small(tokenizer: tokenizer);
+            settings.FormatOutput = formatted;
+            using var model = Create(settings);
+            model.Predict(new Tensor<double>(new[] { 3, 30, 44 }));
+            Assert.Contains(formatted ? "OCR with format: " : "OCR: ", Assert.Single(tokenizer.Texts));
+        }
+        return OptionSensitivityOutcome.Sensitive;
+    }
+
     private static GOTOCR2Options Small(PretrainedSource? source = null, ITokenizer? tokenizer = null) => new()
     {
         ImageSize = 32, PatchSize = 4, VisionDim = 8, NumVisionLayers = 4, NumHeads = 2, VisionMlpDim = 16, WindowSize = 3,
@@ -44,6 +79,18 @@ public sealed class GOTOCR2PaperTests : IDisposable
             inputHeight: 30, inputWidth: 44, inputDepth: 3, outputSize: 102), options,
         new StochasticGradientDescentOptimizer<double, Tensor<double>, Tensor<double>>(null,
             new StochasticGradientDescentOptimizerOptions<double, Tensor<double>, Tensor<double>> { InitialLearningRate = 0.1, MaxIterations = 1, BatchSize = 2 }));
+
+    [Fact(Timeout = 60000)]
+    public async Task NumericConfigurationCopy_DoesNotRequireATextTokenizer()
+    {
+        await Task.Yield();
+        using var model = Create(Small());
+        using var copy = Assert.IsType<GOTOCR2<double>>(AiDotNet.Models.CloneEngine.CopyConfiguration(model));
+        var image = _reference.Image(0);
+        Assert.NotSame(model, copy);
+        Assert.Equal(model.Predict(image).Shape.ToArray(), copy.Predict(image).Shape.ToArray());
+        Assert.Contains("Tokenizer", Assert.Throws<InvalidOperationException>(() => copy.ReadText(image)).Message);
+    }
 
     [Fact(Timeout = 60000)]
     public async Task ConstructorTokenizer_TakesPrecedenceWithoutChangingTheCallersOptions()
@@ -60,6 +107,9 @@ public sealed class GOTOCR2PaperTests : IDisposable
         Assert.NotEmpty(supplied.Texts);
         Assert.Empty(configured.Texts);
         Assert.Same(configured, options.Tokenizer);
+        using var copy = Assert.IsType<GOTOCR2<double>>(AiDotNet.Models.CloneEngine.CopyConfiguration(model));
+        copy.ReadText(_reference.Image(0), options: new() { MaxNewTokens = 1 });
+        Assert.Empty(configured.Texts);
     }
 
     private Tensor<double> Batch() => new(_reference.Image(0).ToArray().Concat(_reference.Image(1).ToArray()).ToArray(), new[] { 2, 3, 30, 44 });

@@ -5,12 +5,14 @@ using System.Threading.Tasks;
 using AiDotNet.Agentic.Models;
 using AiDotNet.Data.Loaders;
 using AiDotNet.Enums;
+using AiDotNet.LossFunctions;
 using AiDotNet.ModelLoading.Pretrained;
 using AiDotNet.Models.Options;
 using AiDotNet.NeuralNetworks;
 using AiDotNet.NeuralNetworks.Generation;
 using AiDotNet.Optimizers;
 using AiDotNet.Tensors.LinearAlgebra;
+using AiDotNet.Tests.ModelFamilyTests.Base;
 using AiDotNet.Tokenization.Algorithms;
 using AiDotNet.Tokenization.Interfaces;
 using AiDotNet.VisionLanguage.InstructionTuned;
@@ -35,6 +37,41 @@ public sealed class Qwen2VLPaperTests : IDisposable
     public void Dispose() => _reference.Dispose();
 
     private static VisualChatReference.CharacterPieces Characters() => new(Pieces, "<|im_end|>");
+
+    internal static OptionSensitivityOutcome? CheckVisualOption(string option)
+    {
+        var settings = Small();
+        if (option == nameof(settings.MinPixels))
+        {
+            // A 16 x 16 image is exactly at the 256-pixel minimum. Raising that minimum
+            // by one grows each side to the next multiple of patch size times merge size.
+            var image = new Tensor<double>(new[] { 3, 16, 16 });
+            using var original = Create(settings);
+            Assert.Equal(4, original.EncodeImage(image).Shape[0]);
+            var larger = new Qwen2VLOptions(settings) { MinPixels = 257 };
+            using var resized = Create(larger);
+            Assert.Equal(9, resized.EncodeImage(image).Shape[0]);
+            return OptionSensitivityOutcome.Sensitive;
+        }
+        if (option is nameof(settings.DecoderDim) or nameof(settings.DecoderNumHeads))
+        {
+            // The three rotary sections must cover half a head. Splitting the same width over
+            // fewer heads widens K/V; scaling the width instead shrinks the decoder matrices.
+            using var original = Create(settings);
+            var changed = new Qwen2VLOptions(settings);
+            if (option == nameof(settings.DecoderDim)) changed.DecoderDim /= 2;
+            else changed.DecoderNumHeads /= 2;
+            int section = changed.DecoderDim / changed.DecoderNumHeads / 6;
+            changed.RotarySections = new[] { section, section, section };
+            using var adjusted = Create(changed);
+            int before = original.GetParameters().Length, after = adjusted.GetParameters().Length;
+            if (option == nameof(settings.DecoderDim)) Assert.True(after < before);
+            else Assert.True(after > before);
+            return OptionSensitivityOutcome.Sensitive;
+        }
+        settings.Tokenizer = Characters();
+        return VisualChatReference.CheckChatOption(option, settings, Create);
+    }
 
     private static Qwen2VLOptions Small(PretrainedSource? source = null, ITokenizer? tokenizer = null) => new()
     {
@@ -191,6 +228,47 @@ public sealed class Qwen2VLPaperTests : IDisposable
         var error = Assert.Throws<NotSupportedException>(() => model.Deserialize(VisualChatReference.SavedByRelease0236("qwen2_vl")));
         Assert.Contains("0.236.1", error.Message);
         Assert.Equal(before, model.GetParameters().ToArray());
+    }
+
+    [Fact(Timeout = 600000)]
+    public async Task Builder_AppliesConfiguredLossOnlyToScoredCaptionTokens()
+    {
+        using var model = Create(Small(_reference.Checkpoint(), Characters()));
+        var loss = new OffsetCrossEntropy();
+        using var result = await new AiModelBuilder<double, Tensor<double>, Tensor<double>>()
+            .ConfigureModel(model)
+            .ConfigureLossFunction(loss)
+            .ConfigureOptimizer(Sgd())
+            .ConfigureDataLoader(DataLoaders.Streaming<double, Tensor<double>, Tensor<double>>(2, (index, _) => Task.FromResult(
+                (_reference.Image(index), new Tensor<double>(Answers().ToArray().Skip(index * 4).Take(4).ToArray(), new[] { 4 }))), batchSize: 2))
+            .BuildAsync();
+
+        // Streaming shuffles images, never the tokens of either answer. Both -100 pads are omitted.
+        Assert.Equal(new[] { 6, 104 }, loss.Shape);
+        int[] labels = loss.Target[40] == 1.0 ? new[] { 40, 41, 42, 2, 50, 2 } : new[] { 50, 2, 40, 41, 42, 2 };
+        for (int row = 0; row < labels.Length; row++)
+            for (int col = 0; col < 104; col++)
+                Assert.Equal(labels[row] == col ? 1.0 : 0.0, loss.Target[row * 104 + col]);
+        Assert.Equal((double)VisualChatReference.Get<JValue>(_reference.Fixture, "loss") + OffsetCrossEntropy.Offset,
+            model.GetLastLoss(), 10);
+        // The offset changes the value but leaves all gradients equal to the independent reference.
+        using var expected = Create(Small(_reference.Checkpoint("updated")));
+        VisualChatReference.Same(expected.GetParameters().ToArray(),
+            new Tensor<double>(model.GetParameters().ToArray(), new[] { (int)model.ParameterCount }), "weights", 1e-9);
+    }
+
+    private sealed class OffsetCrossEntropy : CrossEntropyWithLogitsLoss<double>
+    {
+        public const double Offset = 2.0;
+        public int[] Shape { get; private set; } = Array.Empty<int>();
+        public double[] Target { get; private set; } = Array.Empty<double>();
+
+        public override Tensor<double> ComputeTapeLoss(Tensor<double> predicted, Tensor<double> target)
+        {
+            Shape = predicted.Shape.ToArray();
+            Target = target.ToArray();
+            return Engine.TensorAddScalar(base.ComputeTapeLoss(predicted, target), Offset);
+        }
     }
 
     [Fact(Timeout = 600000)]

@@ -4,10 +4,17 @@ using System.IO;
 using System.Linq;
 using AiDotNet.Agentic.Models;
 using AiDotNet.ModelLoading.Pretrained;
+using AiDotNet.NeuralNetworks.Generation;
 using AiDotNet.Tensors.LinearAlgebra;
+using AiDotNet.Tests.ModelFamilyTests.Base;
 using AiDotNet.Tokenization.Core;
 using AiDotNet.Tokenization.Models;
 using AiDotNet.Tokenization.Vocabulary;
+using AiDotNet.VisionLanguage;
+using AiDotNet.VisionLanguage.Document;
+using AiDotNet.VisionLanguage.Encoders;
+using AiDotNet.VisionLanguage.Generative;
+using AiDotNet.VisionLanguage.InstructionTuned;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
 using Xunit;
@@ -25,6 +32,113 @@ internal sealed class VisualChatReference : IDisposable
     public VisualChatReference(string name) => Fixture = JObject.Parse(File.ReadAllText(FixturePath(name)));
 
     public JObject Fixture { get; }
+
+    // A null result delegates the measurement and its evidence to the normal training probe.
+    // A verified refusal is useful contract coverage, but cannot establish option sensitivity.
+    internal static bool CheckGeneratedOption(Type fixture, Type model, string option,
+        Func<string, OptionSensitivityOutcome?> measure)
+    {
+        string key = PaperFidelityResultLog.ModelKey(model);
+        OptionSensitivityOutcome? outcome;
+        try
+        {
+            outcome = measure(option);
+        }
+        catch (Exception error)
+        {
+            PaperFidelityResultLog.Record(PaperFidelityCheck.OptionSensitivity, fixture, key, option,
+                PaperFidelityResultLog.ErrorOutcome, $"{error.GetType().Name}: {error.Message}");
+            throw;
+        }
+        if (!outcome.HasValue) return false;
+
+        string? failure = outcome == OptionSensitivityOutcome.Sensitive ? null
+            : $"This architecture rejects changes to {option}. No alternative configuration was measured.";
+        PaperFidelityResultLog.Record(PaperFidelityCheck.OptionSensitivity, fixture, key, option,
+            outcome.Value.ToString(), failure);
+        return true;
+    }
+
+    // The general probe sees first-token scores. Exercise generation itself for the two limits,
+    // without stopping on an early end token from a randomly initialized decoder.
+    internal static OptionSensitivityOutcome? CheckChatOption<TOptions>(string option, TOptions settings,
+        Func<TOptions, VisualChatModelBase<double>> create) where TOptions : GenerativeVLMOptions
+    {
+        if (option is nameof(settings.MaxSequenceLength) or nameof(settings.MaxGenerationLength))
+        {
+            int Generated()
+            {
+                using var model = create(settings);
+                return model.AnswerAlternatives(Array.Empty<Tensor<double>>(), new string('x', 80), 1,
+                    new TextGenerationOptions { StopTokenIds = Array.Empty<int>(), Sample = false }).Single().TokenCount;
+            }
+
+            settings.MaxGenerationLength = 2;
+            Assert.Equal(2, Generated());
+            if (option == nameof(settings.MaxGenerationLength))
+            {
+                settings.MaxGenerationLength = 1;
+                Assert.Equal(1, Generated());
+            }
+            else
+            {
+                // Count the actual encoded prompt, including each model's chat template.
+                // Leave room for exactly one answer token without changing MaxGenerationLength.
+                var tokenizer = Assert.IsType<CharacterPieces>(settings switch
+                {
+                    GOTOCR2Options got => got.Tokenizer,
+                    LLaVANeXTOptions llava => llava.Tokenizer,
+                    Qwen2VLOptions qwen => qwen.Tokenizer,
+                    _ => null
+                });
+                settings.MaxSequenceLength = tokenizer.Tokenize(Assert.Single(tokenizer.Texts)).Count + 1;
+                Assert.Equal(1, Generated());
+            }
+            return OptionSensitivityOutcome.Sensitive;
+        }
+
+        // These shared base properties cannot select a different architecture. Require an
+        // explicit, relevant error on the one changed field, with a valid control constructor.
+        Action change;
+        string reason;
+        switch (option)
+        {
+            case nameof(settings.ArchitectureType):
+                change = () => settings.ArchitectureType = GenerativeArchitectureType.UnifiedGeneration;
+                reason = "architecture type";
+                break;
+            case nameof(InstructionTunedVLMOptions.InstructionArchitectureType) when settings is InstructionTunedVLMOptions tuned:
+                change = () => tuned.InstructionArchitectureType = InstructionTunedArchitectureType.QFormerProjection;
+                reason = "architecture type";
+                break;
+            case nameof(settings.NumHeads) when settings is InstructionTunedVLMOptions:
+                change = () => settings.NumHeads++;
+                reason = "VisionNumHeads";
+                break;
+            case nameof(settings.ImageSize) when settings is Qwen2VLOptions:
+                change = () => settings.ImageSize++;
+                reason = "MinPixels";
+                break;
+            case nameof(InstructionTunedVLMOptions.ProjectionDim) when settings is Qwen2VLOptions qwen:
+                change = () => qwen.ProjectionDim++;
+                reason = "ProjectionDim";
+                break;
+            case nameof(DocumentVLMOptions.IsOcrFree) when settings is GOTOCR2Options got:
+                change = () => got.IsOcrFree = !got.IsOcrFree;
+                reason = "without another OCR";
+                break;
+            case nameof(DocumentVLMOptions.MaxPages) when settings is GOTOCR2Options pages:
+                change = () => pages.MaxPages++;
+                reason = "ReadPages";
+                break;
+            default:
+                return null;
+        }
+        create(settings).Dispose();
+        change();
+        Assert.Contains(reason, Assert.Throws<ArgumentException>(() => create(settings)).Message);
+        return OptionSensitivityOutcome.NoValidPerturbation;
+    }
 
     public void Dispose()
     {
