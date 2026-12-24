@@ -40,6 +40,7 @@ namespace AiDotNet.Tokenization.Specialized
 
         // What a saved model records to build the same tokenizer.
         internal IReadOnlyDictionary<string, string> Rules => _g2pRules;
+        internal IEqualityComparer<string> RuleComparer => _g2pRules.Comparer;
         internal PhonemeSet Phonemes => _phonemeSet;
 
         /// <summary>

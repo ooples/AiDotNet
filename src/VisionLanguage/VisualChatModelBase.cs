@@ -339,8 +339,11 @@ public abstract partial class VisualChatModelBase<T> : VisionLanguageModelBase<T
     {
         if (messages is null) throw new ArgumentNullException(nameof(messages));
         if (messages.Count == 0) throw new ArgumentException("At least one message is required.", nameof(messages));
+        if (messages.Any(message => message is null))
+            throw new ArgumentException("A conversation cannot contain a null message.", nameof(messages));
         return messages.Select(message => new VisualChatTurn<T>(message.Role, message.Contents.Select(content => content switch
         {
+            null => throw new ArgumentException("A message cannot contain a null part.", nameof(messages)),
             TextContent text => new VisualChatPart<T>(text.Text, null),
             ImageContent { Data: { } data } => new VisualChatPart<T>(null, ImageHelper<T>.DecodeRgb(data)),
             ImageContent => throw new NotSupportedException(
@@ -572,6 +575,9 @@ public abstract partial class VisualChatModelBase<T> : VisionLanguageModelBase<T
         SetTrainingMode(false);
         return FirstTokenLogits(input);
     }
+
+    /// <summary>Image resizing reads host pixels, so each training step must evaluate it with its current input.</summary>
+    protected override bool SupportsFusedCompiledTraining => false;
 
     /// <inheritdoc/>
     public override Tensor<T> ForwardForTraining(Tensor<T> input)

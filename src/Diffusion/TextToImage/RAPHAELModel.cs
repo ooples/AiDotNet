@@ -187,12 +187,16 @@ public partial class RAPHAELModel<T> : LatentDiffusionModelBase<T>
     #region Generation Methods
 
     /// <inheritdoc />
+    /// <remarks>No published source was found for this number.</remarks>
+    protected override int PublishedInferenceSteps => 30;
+
+    /// <inheritdoc />
     public override Tensor<T> GenerateFromText(
         string prompt,
         string? negativePrompt = null,
         int width = DefaultWidth,
         int height = DefaultHeight,
-        int numInferenceSteps = 30,
+        int? numInferenceSteps = null,
         double? guidanceScale = null,
         int? seed = null)
     {
