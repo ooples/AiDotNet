@@ -75,7 +75,7 @@ namespace AiDotNet.Audio.SpeechRecognition;
                 Schedule = LearningRateSchedulerType.TriStage, WarmupFraction = 0.1, HoldFraction = 0.4, MinLearningRate = 5e-6,
                 Phase = TrainingPhase.FineTuning, MaxGradientNorm = 0,
                 Source = "The authors' base_960h.yaml (fairseq, examples/wav2vec/config/finetuning): Adam (0.9, 0.98), eps 1e-8, lr 1e-4, "
-                       + "tri-stage phases 0.1/0.4/0.5 down to 0.05 of the peak; Baevski et al. 2020, Sec. 4.3 describes the same schedule.")]
+                       + "tri-stage phases 0.1/0.4/0.5, warmup from 0.01 of the peak and exponential decay to 0.05.")]
 public partial class Wav2Vec2Model<T> : AudioNeuralNetworkBase<T>, ISpeechRecognizer<T>
 {
     private readonly Wav2Vec2ModelOptions _options;
@@ -317,13 +317,16 @@ public partial class Wav2Vec2Model<T> : AudioNeuralNetworkBase<T>, ISpeechRecogn
         // can't be expressed by plain cross-entropy.
         _optimizer = optimizer ?? PaperOptimizerFactory.CreateFor<T, Tensor<T>, Tensor<T>>(this, phase: TrainingPhase.FineTuning,
             learningRateOverride: _options.LearningRate,
-            // The recipe's floor is a share of the peak, so it follows the option.
-            learningRateSchedulerOverride: TriStageScheduler.FromFractions(_options.LearningRate,
-                new AdamOptimizerOptions<T, Tensor<T>, Tensor<T>>().MaxIterations, 0.1, 0.4, 0.05 * _options.LearningRate));
+            learningRateSchedulerOverride: FineTuningSchedule(_options.LearningRate,
+                new AdamOptimizerOptions<T, Tensor<T>, Tensor<T>>().MaxIterations));
         _lossFunction = lossFunction ?? new CTCLoss<T>(numClasses: _vocabSize, blankIndex: 0);
 
         InitializeNativeLayers();
     }
+
+    internal static TriStageScheduler FineTuningSchedule(double peak, int steps)
+        => TriStageScheduler.FromFractions(peak, steps, 0.1, 0.4,
+            initialScale: 0.01, finalScale: 0.05, exponentialDecay: true);
 
     #endregion
 

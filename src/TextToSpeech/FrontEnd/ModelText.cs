@@ -42,18 +42,19 @@ internal static class ModelText
 
     /// <summary>janvainer/speedyspeech's <c>TextProcessor</c>: g2p_en's phones of the lower-case text.</summary>
     internal static List<int> SpeedySpeech(TextTable table, string text)
-        => Cut(table.Encoder().Encode(G2pEn.Default.Word(text.ToLowerInvariant()), Unknown(table, "<unk>")), table.Maximum);
+        => Cut(table.Encoder().Encode(G2pEn.Default.Sentence(text.ToLowerInvariant()), Unknown(table, "<unk>")), table.Maximum);
 
     /// <summary>NATSpeech's English phones with word boundaries (PortaSpeech, ProDiff).</summary>
     internal static List<int> NatSpeech(TextTable table, string text)
         => Cut(table.Encoder().Encode(NatSpeechFrontEnd.EnglishPhonesOf(text), Unknown(table, "<UNK>")), table.Maximum);
 
     /// <summary>VITS's and Matcha-TTS's <c>english_cleaners2</c>: the phonemizer reads the text in ASCII and lower case with
-    /// abbreviations expanded. Matcha-TTS also removes brackets.</summary>
-    internal static List<int> Vits(TextTable table, string text, Func<string, string>? phonemizer, bool removeBrackets = false)
+    /// abbreviations expanded. Matcha-TTS also removes brackets. YourTTS keeps accents.</summary>
+    internal static List<int> Vits(TextTable table, string text, Func<string, string>? phonemizer, bool removeBrackets = false, bool preserveAccents = false)
     {
+        string input = preserveAccents ? text : EnglishTextCleaner.ToAscii(text);
         string phonemes = SymbolTextEncoder.Phonemize(table.Model, phonemizer,
-            EnglishTextCleaner.ExpandAbbreviations(EnglishTextCleaner.ToAscii(text).ToLowerInvariant()));
+            EnglishTextCleaner.ExpandAbbreviations(input.ToLowerInvariant()));
         if (removeBrackets) phonemes = Brackets.Replace(phonemes, "");
         return Cut(table.Encoder().EncodeCharacters(EnglishTextCleaner.CollapseWhiteSpace(phonemes)), table.Maximum);
     }
@@ -63,7 +64,9 @@ internal static class ModelText
     {
         string phonemes = SymbolTextEncoder.Phonemize(table.Model, phonemizer,
             EnglishTextCleaner.ExpandAbbreviations(G2pEnNumbers.Normalize(EnglishTextCleaner.ToAscii(text))));
-        return Cut(table.Encoder().EncodeCharacters(EnglishTextCleaner.CollapseWhiteSpace(phonemes).Trim()), table.Maximum);
+        var encoder = table.Encoder();
+        string known = encoder.FilterCharacters(phonemes);
+        return Cut(encoder.EncodeCharacters(EnglishTextCleaner.CollapseWhiteSpace(known).Trim()), table.Maximum);
     }
 
     /// <summary>piper-phonemize's ids: one per code point of the decomposed phonemes. The embedding may have more rows than
@@ -72,9 +75,9 @@ internal static class ModelText
         => Cut(table.Encoder(exact: false).EncodeCharacters(
             SymbolTextEncoder.Phonemize(table.Model, phonemizer, text).Normalize(NormalizationForm.FormD)), table.Maximum);
 
-    /// <summary>F5-TTS's characters and pinyin; an unknown one reads as id 0, the space.</summary>
+    /// <summary>F5-TTS reads unknown symbols as the table's space (id 0 for the published table), or skips them if absent.</summary>
     internal static List<int> Pinyin(TextTable table, string text)
-        => Cut(table.Encoder().Encode(PinyinCharacters.Convert(text), 0), table.Maximum);
+        => Cut(table.Encoder().Encode(PinyinCharacters.Convert(text), Unknown(table, " ")), table.Maximum);
 
     /// <summary>The characters of the text as it is, for a model without a published table.</summary>
     internal static List<int> Characters(string model, string[]? symbols, int vocabSize, int maximum, string text)

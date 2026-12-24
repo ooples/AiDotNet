@@ -36,15 +36,28 @@ internal sealed class SymbolTextEncoder
                 continue;
             }
             if (unknown is int unknownId) result.Add(unknownId);
-            if (Reported.TryAdd((_model, token), true))
-                Trace.TraceWarning($"{_model}'s symbol table does not have '{token}': the model "
-                    + (unknown is null ? "does not read it." : "reads it as its unknown symbol.") + " This is reported once per symbol.");
+            ReportUnknown(token, unknown);
         }
         return result;
     }
 
+    private void ReportUnknown(string token, int? unknown)
+    {
+        if (Reported.TryAdd((_model, token), true))
+            Trace.TraceWarning($"{_model}'s symbol table does not have '{token}': the model "
+                + (unknown is null ? "does not read it." : "reads it as its unknown symbol.") + " This is reported once per symbol.");
+    }
+
+    /// <summary>ForwardTacotron filters invalid phones before it collapses internal spaces and trims both ends.</summary>
+    internal string FilterCharacters(string text) => string.Concat(ChineseText.Codepoints(text).Where(symbol =>
+    {
+        if (_ids.ContainsKey(symbol)) return true;
+        ReportUnknown(symbol, null);
+        return false;
+    }));
+
     /// <summary>The characters of <paramref name="text"/>, one id each.</summary>
-    internal List<int> EncodeCharacters(string text) => Encode(text.Select(c => c.ToString()));
+    internal List<int> EncodeCharacters(string text) => Encode(ChineseText.Codepoints(text));
 
     /// <summary><c>text_to_sequence</c> of keithito/tacotron and, with <paramref name="useDictionary"/>, of Glow-TTS: the
     /// cleaned characters, ARPAbet in braces, and dictionary words as ARPAbet.</summary>
@@ -53,7 +66,7 @@ internal sealed class SymbolTextEncoder
     internal List<int> EncodeTacotronText(string text, TextCleaner cleaner, bool useDictionary, bool endMark = false)
     {
         // The padding and end symbols are not text.
-        IEnumerable<string> Letters(string s) => s.Where(c => c != '_' && c != '~').Select(c => c.ToString());
+        IEnumerable<string> Letters(string s) => ChineseText.Codepoints(s).Where(c => c != "_" && c != "~");
         IEnumerable<string> Phones(IEnumerable<string> phones) => phones.Select(p => "@" + p);
         var tokens = new List<string>();
         while (Braces.Match(text) is { Success: true } match)

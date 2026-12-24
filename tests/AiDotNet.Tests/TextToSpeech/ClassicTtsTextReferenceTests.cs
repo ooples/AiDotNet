@@ -212,4 +212,62 @@ public sealed class ClassicTtsTextReferenceTests
         Assert.Equal((TextCleaner.Basic, false, true), (glow.TextCleaner, glow.UsePronunciationDictionary, glow.AddBlank));
         Assert.DoesNotContain("TextPhonemizer", Newtonsoft.Json.JsonConvert.SerializeObject(vits));
     }
+
+    [Fact]
+    public void Transliteration_UsesCompleteUnidecodeReplacements()
+    {
+        Assert.Equal("moskva", EnglishTextCleaner.Clean("Москва", TextCleaner.Transliteration));
+        Assert.Equal("cafe", EnglishTextCleaner.Clean("café", TextCleaner.Transliteration));
+        Assert.Equal("strasse", EnglishTextCleaner.Clean("Straße", TextCleaner.Transliteration));
+        Assert.Equal("Москва", EnglishTextCleaner.Clean("Москва", TextCleaner.None));
+    }
+
+    [Fact]
+    public void CharacterEncoders_PreserveSupplementarySymbols()
+    {
+        var encoder = new SymbolTextEncoder("Unicode", new[] { "a", "\U00010400", "b" });
+        Assert.Equal(new[] { 0, 1, 2 }, encoder.EncodeCharacters("a\U00010400b"));
+        Assert.Equal(new[] { 0, 1, 2 }, encoder.EncodeTacotronText("a_\U00010400~b", TextCleaner.None, false));
+    }
+
+    [Fact]
+    public void Pinyin_UsesTheConfiguredSpaceOrSkipsUnknownSymbols()
+    {
+        Assert.Equal(new[] { 1 }, ModelText.Pinyin(Table(new[] { "a", " ", "b" }), "c"));
+        Assert.Empty(ModelText.Pinyin(Table(new[] { "a", "b" }), "c"));
+        Assert.Equal(new[] { 0, 1, 2 }, ModelText.Pinyin(Table(new[] { "a", " ", "b" }), "acb"));
+    }
+
+    [Fact]
+    public void MultilingualPhonemizer_ReceivesAccents()
+    {
+        var table = Table(new[] { "a", "v", "ó", "ô", "o" });
+        Assert.Equal(new[] { 0, 1, 2 }, ModelText.Vits(table, "AVÓ", x => x, preserveAccents: true));
+        Assert.Equal(new[] { 0, 1, 3 }, ModelText.Vits(table, "avô", x => x, preserveAccents: true));
+        Assert.Equal(new[] { 0, 1, 4 }, ModelText.Vits(table, "avô", x => x));
+    }
+
+    [Fact]
+    public void SpeedySpeech_TokenizesTheWholeSentence()
+    {
+        // g2p_en 2.1.0, nltk.tokenize.TweetTokenizer on the normalized text.
+        Assert.Equal(new[] { "hello", ",", "world", "!" }, G2pEn.SentenceTokens("hello,world!"));
+        Assert.Equal(new[] { "don't", "re-enter", "...", "example.com", "?", "?", "?" },
+            G2pEn.SentenceTokens("Don't re-enter... example.com????"));
+        string[] phones = { "HH", "AH0", "L", "OW1", " ", ",", " ", "W", "ER1", "L", "D", " ", "!" };
+        var symbols = TextSymbolTables.SpeedySpeech;
+        Assert.Equal(phones.Select(phone => Array.IndexOf(symbols, phone)), ModelText.SpeedySpeech(Table(symbols), "hello,world!"));
+    }
+
+    [Fact]
+    public void InvalidTextTables_AreRejectedBeforeOpeningAnOnnxSession()
+    {
+        // A real path to a non-ONNX file distinguishes option validation from loading the model.
+        string path = typeof(ClassicTtsTextReferenceTests).Assembly.Location;
+        string[] empty = Array.Empty<string>();
+        Assert.Throws<ArgumentException>("symbols", () => new SpeedySpeech<double>(Architecture(), path, new SpeedySpeechOptions { TextSymbols = empty }));
+        Assert.Throws<ArgumentException>("symbols", () => new Tacotron<double>(Architecture(), path, new TacotronOptions { TextSymbols = empty }));
+        Assert.Throws<ArgumentException>("symbols", () => new Tacotron2<double>(Architecture(), path, new Tacotron2Options { TextSymbols = empty }));
+        Assert.Throws<ArgumentException>("symbols", () => new TransformerTTS<double>(Architecture(), path, new TransformerTTSOptions { TextSymbols = empty }));
+    }
 }
