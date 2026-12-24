@@ -233,7 +233,8 @@ internal sealed class GeneralizedLinearFit
     /// <param name="l2">The weight of the squared L2 penalty.</param>
     /// <param name="weights">Non-negative row weights, or null for 1 each.</param>
     /// <param name="decomposition">
-    /// QR factorizes the weighted features themselves; any other choice factorizes the normal equations.
+    /// QR factorizes the weighted features themselves; any other choice factorizes the normal equations. Without an L2
+    /// penalty, columns that depend on each other leave those without a single solution, so QR is used for them too.
     /// </param>
     /// <param name="family">The distribution whose range the targets must keep to.</param>
     /// <param name="modelName">The model named in errors.</param>
@@ -283,6 +284,7 @@ internal sealed class GeneralizedLinearFit
 
         return new GeneralizedLinearFit(design, target, rowWeights, x.Rows, x.Columns, fitIntercept, l1, l2,
             decomposition == MatrixDecompositionType.Qr
+                || (l2 == 0.0 && PenalizedLeastSquares.HasDependentColumns(design, x.Rows, x.Columns, fitIntercept, rowWeights))
                 ? null
                 : (a, b) => MatrixSolutionHelper.SolveLinearSystem(a, b, decomposition));
     }

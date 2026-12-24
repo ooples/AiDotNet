@@ -254,6 +254,27 @@ internal static class PenalizedLeastSquares
         return MinimumNorm(augmented, augmentedTarget, rows + columns, columns);
     }
 
+    /// <summary>
+    /// Whether some column is, to rounding, a combination of the others and the intercept, as the dummy columns of a
+    /// category are. Of the row weights only zeros matter: they take a row out.
+    /// </summary>
+    internal static bool HasDependentColumns(double[] design, int rows, int columns, bool fitIntercept, double[]? weights)
+    {
+        if (columns == 0) return false;
+        int width = fitIntercept ? columns + 1 : columns;
+        if (width > rows) return true;
+        var values = new double[rows * width];
+        for (int i = 0; i < rows; i++)
+        {
+            if (weights is not null && weights[i] == 0.0) continue;
+            Array.Copy(design, i * columns, values, i * width, columns);
+            if (fitIntercept) values[i * width + columns] = 1.0;
+        }
+
+        var matrix = RegressionEngineOps2.FromRowMajor(new Vector<double>(values), rows, width);
+        return SolveCholesky(matrix.Transpose().Multiply(matrix), new Vector<double>(width)) is null;
+    }
+
     /// <summary>The solution of a symmetric positive definite system, or null when it is numerically not one.</summary>
     private static double[]? SolveCholesky(Matrix<double> a, Vector<double> b)
     {

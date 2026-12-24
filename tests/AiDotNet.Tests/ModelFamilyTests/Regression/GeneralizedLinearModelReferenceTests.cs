@@ -233,6 +233,45 @@ public class GeneralizedLinearModelReferenceTests
         }
     }
 
+    [Theory]
+    [InlineData(MatrixDecompositionType.Qr)]
+    [InlineData(MatrixDecompositionType.Cholesky)]
+    [InlineData(MatrixDecompositionType.Lu)]
+    [InlineData(MatrixDecompositionType.Svd)]
+    public void DependentColumns_PredictLikeTheIndependentOnes(MatrixDecompositionType decomposition)
+    {
+        // A size, a category in three dummy columns that add up to the intercept, one of them twice, and a column of zeros.
+        const int rows = 60;
+        var full = new Matrix<double>(rows, 6);
+        var independent = new Matrix<double>(rows, 3);
+        var y = new Vector<double>(rows);
+        for (int i = 0; i < rows; i++)
+        {
+            int category = i * 7 % 3;
+            full[i, 0] = independent[i, 0] = i % 11 / 10.0;
+            full[i, 1 + category] = 1.0;
+            full[i, 4] = full[i, 1];
+            if (category > 0) independent[i, category] = 1.0;
+            y[i] = 1.0 + (i * 5 % 13) + 3 * category;
+        }
+
+        foreach (string name in new[] { "Poisson", "Gamma", "InverseGaussian", "Tweedie", "NegativeBinomial" })
+        {
+            var c = Cases(name).First(k => k.GetProperty("link").GetString() == "Log" && Flag(k, "intercept")
+                && Number(k, "l1") == 0.0 && Number(k, "l2") == 0.0);
+            var expected = Create<double>(c, 1e-10);
+            expected.Train(independent, y);
+            var model = Create<double>(c, 1e-10, decomposition);
+            model.Train(full, y);
+            var wanted = expected.Predict(independent);
+            var actual = model.Predict(full);
+            for (int i = 0; i < rows; i++)
+            {
+                Assert.True(Math.Abs(actual[i] - wanted[i]) <= 1e-7 * wanted[i], $"{name}, row {i}: expected {wanted[i]:R}, got {actual[i]:R}.");
+            }
+        }
+    }
+
     [Fact]
     public void AFixedDispersion_IsKept_AndLeavesTheCoefficientsAlone()
     {
