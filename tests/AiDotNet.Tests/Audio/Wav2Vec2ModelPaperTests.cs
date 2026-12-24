@@ -257,6 +257,19 @@ public class Wav2Vec2ModelPaperTests
         }
     }
 
+    /// <summary>The last layer's features are the encoder output in both forms, also where the norm follows the last layer.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void LastLayerFeatures_AreTheEmbeddings(bool large)
+    {
+        using var model = Create(large);
+        var audio = Recording(1, 3200);
+        double[] embeddings = model.ExtractEmbeddings(audio).ToArray();
+        Assert.Equal(embeddings, model.ExtractLayerFeatures(audio).ToArray());
+        Assert.NotEqual(embeddings, model.ExtractLayerFeatures(audio, 0).ToArray());
+    }
+
     /// <summary>fairseq's require_same_masks: the utterances of a batch have as many masked frames, and channels, as each other.</summary>
     [Fact]
     public void Masks_CoverAsMuchOfEveryUtterance()
