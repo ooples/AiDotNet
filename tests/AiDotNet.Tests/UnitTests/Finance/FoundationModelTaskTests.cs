@@ -121,7 +121,7 @@ public class FoundationModelTaskTests
         var reconstruction = model.Predict(missing);
         var activations = model.GetNamedLayerActivations(missing);
         Assert.NotEmpty(activations);
-        Assert.All(activations.Values, layer => Assert.All(layer.ToArray(), value => Assert.True(!double.IsNaN(value) && !double.IsInfinity(value))));
+        Assert.All(activations.Values, layer => Assert.All(layer.ToArray(), value => Assert.True(double.IsFinite(value))));
         Assert.Equal(series.Shape.ToArray(), reconstruction.Shape.ToArray());
         for (int i = 0; i < filled.Length; i++)
             Assert.Equal(i % 5 == 0 ? reconstruction.ToArray()[i] : series.ToArray()[i], filled[i], 10);
@@ -359,8 +359,7 @@ public class FoundationModelTaskTests
         mask[1, 4, 0] = 0;
         var filled = model.Impute(input, mask);
         Assert.Equal(input[0, 4, 0], filled[0, 4, 0]);
-        double imputed = filled[1, 4, 0];
-        Assert.True(!double.IsNaN(imputed) && !double.IsInfinity(imputed));
+        Assert.True(double.IsFinite(filled[1, 4, 0]));
         Assert.Equal(new[] { 2, Context, 1 }, model.DetectAnomalies(input).Shape.ToArray());
         Assert.Equal(new[] { 2, Classes }, model.Classify(input, Classes).Shape.ToArray());
     }
