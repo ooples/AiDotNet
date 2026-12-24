@@ -80,6 +80,10 @@ public partial class MultiStepConsistencyModel<T> : LatentDiffusionModelBase<T>
 
     #region Properties
 
+    // Two-step sampling (Song et al. 2023, algorithm 1).
+    /// <inheritdoc />
+    protected override int PublishedInferenceSteps => 2;
+
     /// <inheritdoc />
     public override INoisePredictor<T> NoisePredictor => _predictor;
 
