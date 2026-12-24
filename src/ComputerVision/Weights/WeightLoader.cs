@@ -86,7 +86,7 @@ public class WeightLoader
     /// PyTorch files use Python's pickle format with a specific structure for tensors.
     /// This implementation handles the most common tensor storage formats.
     /// </remarks>
-    private Dictionary<string, Tensor<float>> LoadPyTorchWeights(string filePath)
+    internal Dictionary<string, Tensor<float>> LoadPyTorchWeights(string filePath, Func<string, bool>? includeTensor = null)
     {
         using var stream = File.OpenRead(filePath);
         using var reader = new BinaryReader(stream);
@@ -95,13 +95,13 @@ public class WeightLoader
         byte[] header = reader.ReadBytes(4);
         stream.Position = 0;
 
-        if (header[0] == 0x50 && header[1] == 0x4B) // "PK" - ZIP signature
+        if (header.Length >= 2 && header[0] == 0x50 && header[1] == 0x4B) // "PK" - ZIP signature
         {
-            return LoadPyTorchZipFormat(filePath);
+            return LoadPyTorchZipFormat(filePath, includeTensor);
         }
 
         // Legacy pickle format
-        return LoadPyTorchPickleFormat(stream, reader);
+        return LoadPyTorchPickleFormat(stream, reader, includeTensor);
     }
 
     /// <summary>
@@ -158,16 +158,17 @@ public class WeightLoader
     /// Loads a pickled dictionary of NumPy arrays (Detectron2's model zoo), nested names joined with dots. The parser creates
     /// nothing but arrays, numbers, strings and containers: whatever else the file names stays an inert description.
     /// </summary>
-    private Dictionary<string, Tensor<float>> LoadNumPyPickle(string filePath)
+    internal Dictionary<string, Tensor<float>> LoadNumPyPickle(string filePath, Func<string, bool>? includeTensor = null)
     {
         object? root;
         using (var stream = File.OpenRead(filePath))
         using (var reader = new BinaryReader(stream))
-            root = new PickleParser(reader).Parse();
+            root = new PickleParser(reader).Parse(strict: true);
         var weights = new Dictionary<string, Tensor<float>>();
         CollectArrays(root, string.Empty, weights, new HashSet<Dictionary<string, object?>>());
         if (weights.Count == 0) throw new InvalidDataException($"The pickle {filePath} holds no NumPy arrays.");
-        return weights;
+        return includeTensor is null ? weights : weights.Where(pair => includeTensor(pair.Key))
+            .ToDictionary(pair => pair.Key, pair => pair.Value);
     }
 
     private void CollectArrays(object? node, string prefix, Dictionary<string, Tensor<float>> weights,
@@ -288,7 +289,7 @@ public class WeightLoader
     /// order, the storage's element count (int64) and its raw bytes. Tensors are views into the storages, as in the ZIP
     /// format, and nested dictionaries are flattened with dotted names.
     /// </remarks>
-    private Dictionary<string, Tensor<float>> LoadPyTorchPickleFormat(Stream stream, BinaryReader reader)
+    private Dictionary<string, Tensor<float>> LoadPyTorchPickleFormat(Stream stream, BinaryReader reader, Func<string, bool>? includeTensor)
     {
         stream.Position = 0;
         new PickleParser(reader).Parse();                      // magic number
@@ -301,6 +302,14 @@ public class WeightLoader
         CollectTensors(root, string.Empty, tensors);
         var sizes = new Dictionary<string, int>(StringComparer.Ordinal);
         foreach (var (_, data) in tensors) sizes[data.StorageKey] = GetDTypeSize(data.DType);
+        // Keys describe the complete file, including optimizer storages. Keep a shared storage
+        // whenever any selected tensor needs it, and skip the rest without allocating buffers.
+        HashSet<string>? needed = null;
+        if (includeTensor is not null)
+        {
+            tensors.RemoveAll(entry => !includeTensor(entry.Name));
+            needed = new HashSet<string>(tensors.Select(entry => entry.Data.StorageKey), StringComparer.Ordinal);
+        }
         var storages = new Dictionary<string, byte[]>(StringComparer.Ordinal);
         foreach (var keyObject in keys)
         {
@@ -308,12 +317,18 @@ public class WeightLoader
             long count = reader.ReadInt64();
             if (!sizes.TryGetValue(key, out int elementSize))
                 throw new InvalidDataException($"The legacy PyTorch file's storage '{key}' has no tensor to give its type.");
-            storages[key] = reader.ReadBytes(checked((int)(count * elementSize)));
+            long size = checked(count * elementSize);
+            if (size < 0 || size > stream.Length - stream.Position)
+                throw new EndOfStreamException($"The legacy PyTorch file's storage '{key}' is truncated.");
+            if (needed is not null && !needed.Contains(key)) stream.Seek(size, SeekOrigin.Current);
+            else storages[key] = reader.ReadBytes(checked((int)size));
         }
         var weights = new Dictionary<string, Tensor<float>>();
         foreach (var (name, data) in tensors)
+        {
             weights[name] = MaterializeStrided(storages.TryGetValue(data.StorageKey, out var bytes) ? bytes
                 : throw new InvalidDataException($"The legacy PyTorch file has no storage '{data.StorageKey}' for tensor '{name}'."), data);
+        }
         return weights;
     }
 
@@ -723,6 +738,7 @@ internal class PickleParser
     private const byte SHORT_BINBYTES = 0x43; // 'C'
     private const byte BINBYTES = 0x42; // 'B'
     private const byte BINBYTES8 = 0x8E;
+    private const byte BYTEARRAY8 = 0x96;
     private const byte EMPTY_TUPLE = 0x29; // ')'
     private const byte TUPLE = 0x74; // 't'
     private const byte TUPLE1 = 0x85;
@@ -758,14 +774,28 @@ internal class PickleParser
         _memo = new Dictionary<int, object?>();
     }
 
-    public object? Parse()
+    // The PyTorch readers historically accept partial metadata. A standalone NumPy checkpoint
+    // has no separate storage index, so a partial dictionary must never be taken as complete.
+    public object? Parse(bool strict = false)
     {
+        byte[] ReadPayload(long length)
+        {
+            if (strict)
+            {
+                if (length < 0 || length > int.MaxValue) throw new InvalidDataException($"Invalid pickle length {length}.");
+                if (length > _reader.BaseStream.Length - _reader.BaseStream.Position)
+                    throw new EndOfStreamException("Truncated pickle payload.");
+            }
+            return _reader.ReadBytes((int)length);
+        }
+
         try
         {
             while (true)
             {
                 if (_reader.BaseStream.Position >= _reader.BaseStream.Length)
                 {
+                    if (strict) throw new EndOfStreamException("Pickle ended before STOP.");
                     break;
                 }
 
@@ -774,14 +804,20 @@ internal class PickleParser
                 switch (opcode)
                 {
                     case PROTO:
-                        _reader.ReadByte(); // version
+                        byte version = _reader.ReadByte();
+                        if (strict && version > 5) throw new InvalidDataException($"Unsupported pickle protocol {version}.");
                         break;
 
                     case FRAME:
-                        _reader.ReadInt64(); // frame size
+                        long frameSize = _reader.ReadInt64();
+                        if (strict && frameSize < 0) throw new InvalidDataException("Negative pickle frame size.");
+                        if (strict && frameSize > _reader.BaseStream.Length - _reader.BaseStream.Position)
+                            throw new EndOfStreamException("Truncated pickle frame.");
                         break;
 
                     case STOP:
+                        if (strict && (_stack.Count != 1 || _metaStack.Count != 0))
+                            throw new InvalidDataException("Pickle STOP requires one complete object.");
                         return _stack.Count > 0 ? _stack.Pop() : null;
 
                     case MARK:
@@ -826,18 +862,18 @@ internal class PickleParser
 
                     case LONG1:
                         int len1 = _reader.ReadByte();
-                        byte[] longBytes1 = _reader.ReadBytes(len1);
+                        byte[] longBytes1 = ReadPayload(len1);
                         _stack.Push(BytesToLong(longBytes1));
                         break;
 
                     case LONG4:
                         int len4 = _reader.ReadInt32();
-                        byte[] longBytes4 = _reader.ReadBytes(len4);
+                        byte[] longBytes4 = ReadPayload(len4);
                         _stack.Push(BytesToLong(longBytes4));
                         break;
 
                     case BINFLOAT:
-                        var floatBytes = _reader.ReadBytes(8);
+                        var floatBytes = ReadPayload(8);
                         if (floatBytes.Length != 8) throw new EndOfStreamException("Truncated pickle BINFLOAT.");
                         if (BitConverter.IsLittleEndian) Array.Reverse(floatBytes);
                         _stack.Push(BitConverter.ToDouble(floatBytes, 0));
@@ -845,42 +881,43 @@ internal class PickleParser
 
                     case SHORT_BINUNICODE:
                         int strLen1 = _reader.ReadByte();
-                        _stack.Push(Encoding.UTF8.GetString(_reader.ReadBytes(strLen1)));
+                        _stack.Push(Encoding.UTF8.GetString(ReadPayload(strLen1)));
                         break;
 
                     case BINUNICODE:
                         int strLen4 = _reader.ReadInt32();
-                        _stack.Push(Encoding.UTF8.GetString(_reader.ReadBytes(strLen4)));
+                        _stack.Push(Encoding.UTF8.GetString(ReadPayload(strLen4)));
                         break;
 
                     case BINUNICODE8:
                         long strLen8 = _reader.ReadInt64();
-                        _stack.Push(Encoding.UTF8.GetString(_reader.ReadBytes((int)strLen8)));
+                        _stack.Push(Encoding.UTF8.GetString(ReadPayload(strLen8)));
                         break;
 
                     case SHORT_BINSTRING:
                         int bstrLen1 = _reader.ReadByte();
-                        _stack.Push(Encoding.ASCII.GetString(_reader.ReadBytes(bstrLen1)));
+                        _stack.Push(Encoding.ASCII.GetString(ReadPayload(bstrLen1)));
                         break;
 
                     case BINSTRING:
                         int bstrLen4 = _reader.ReadInt32();
-                        _stack.Push(Encoding.ASCII.GetString(_reader.ReadBytes(bstrLen4)));
+                        _stack.Push(Encoding.ASCII.GetString(ReadPayload(bstrLen4)));
                         break;
 
                     case SHORT_BINBYTES:
                         int bytesLen1 = _reader.ReadByte();
-                        _stack.Push(_reader.ReadBytes(bytesLen1));
+                        _stack.Push(ReadPayload(bytesLen1));
                         break;
 
                     case BINBYTES:
                         int bytesLen4 = _reader.ReadInt32();
-                        _stack.Push(_reader.ReadBytes(bytesLen4));
+                        _stack.Push(ReadPayload(bytesLen4));
                         break;
 
+                    case BYTEARRAY8 when strict:
                     case BINBYTES8:
                         long bytesLen8 = _reader.ReadInt64();
-                        _stack.Push(_reader.ReadBytes((int)bytesLen8));
+                        _stack.Push(ReadPayload(bytesLen8));
                         break;
 
                     case EMPTY_TUPLE:
@@ -951,6 +988,8 @@ internal class PickleParser
 
                     case SETITEMS:
                         var setItems = PopMarkToArray();
+                        if (strict && (setItems.Length % 2 != 0 || _stack.Peek() is not Dictionary<string, object?>))
+                            throw new InvalidDataException("Invalid pickle SETITEMS operands.");
                         if (_stack.Peek() is Dictionary<string, object?> sisDict)
                         {
                             for (int i = 0; i < setItems.Length - 1; i += 2)
@@ -1006,12 +1045,16 @@ internal class PickleParser
 
                     case BINGET:
                         int getIdx1 = _reader.ReadByte();
-                        _stack.Push(_memo.TryGetValue(getIdx1, out var val1) ? val1 : null);
+                        if (!_memo.TryGetValue(getIdx1, out var val1) && strict)
+                            throw new InvalidDataException($"Unknown pickle memo index {getIdx1}.");
+                        _stack.Push(val1);
                         break;
 
                     case LONG_BINGET:
                         int getIdx4 = _reader.ReadInt32();
-                        _stack.Push(_memo.TryGetValue(getIdx4, out var val4) ? val4 : null);
+                        if (!_memo.TryGetValue(getIdx4, out var val4) && strict)
+                            throw new InvalidDataException($"Unknown pickle memo index {getIdx4}.");
+                        _stack.Push(val4);
                         break;
 
                     case MEMOIZE:
@@ -1040,14 +1083,14 @@ internal class PickleParser
                         break;
 
                     default:
-                        // Unknown opcode - skip
+                        if (strict) throw new InvalidDataException($"Unsupported pickle opcode 0x{opcode:X2}.");
                         break;
                 }
             }
         }
-        catch
+        catch when (!strict)
         {
-            // Return what we have parsed so far
+            // Preserve the existing best-effort behavior for PyTorch metadata.
         }
 
         return _stack.Count > 0 ? _stack.Pop() : new Dictionary<string, object?>();
@@ -1327,15 +1370,25 @@ internal class PickleParser
         public object? State { get; set; }
     }
 
-    /// <summary>
-    /// The values and layout of a pickled <c>numpy.ndarray</c>: <c>_reconstruct(ndarray, (0,), b'b')</c> with the state
-    /// (version, shape, dtype, Fortran order, bytes). Null for anything else.
-    /// </summary>
+    /// <summary>Extract a NumPy array's data and layout without executing the recorded constructors.</summary>
     internal static (byte[] Bytes, TensorData Data)? ReadArray(object? value)
     {
-        if (value is not ReduceResult { Func: GlobalRef { Name: "_reconstruct" } function, State: object?[] state } || state.Length != 5
-            || function.Module is not ("numpy.core.multiarray" or "numpy._core.multiarray") || state[1] is not object?[] axes)
-            return null;
+        if (value is not ReduceResult { Func: GlobalRef function } array) return null;
+        object?[] state;
+        if (function.Name == "_reconstruct" && function.Module is "numpy.core.multiarray" or "numpy._core.multiarray")
+        {
+            state = array.State as object?[] ?? throw new InvalidDataException("A pickled NumPy array has no state.");
+        }
+        else if (function.Name == "_frombuffer" && function.Module is "numpy.core.numeric" or "numpy._core.numeric")
+        {
+            // NumPy protocol 5 writes an in-band byte buffer, dtype, shape and order instead of a BUILD state.
+            if (array.Args is not object?[] { Length: 4 } fields || fields[3] is not ("C" or "F"))
+                throw new InvalidDataException("Invalid pickled NumPy buffer layout.");
+            state = [1, fields[2], fields[1], fields[3] is "F", fields[0]];
+        }
+        else return null;
+        if (state.Length != 5 || state[1] is not object?[] axes || state[3] is not bool)
+            throw new InvalidDataException("Invalid pickled NumPy array layout.");
         var shape = Array.ConvertAll(axes, axis => Convert.ToInt32(axis, System.Globalization.CultureInfo.InvariantCulture));
         if (state[2] is not ReduceResult { Func: GlobalRef { Module: "numpy", Name: "dtype" }, Args: object?[] { Length: > 0 } arguments } type)
             throw new InvalidDataException("A pickled NumPy array has no readable type.");
@@ -1348,9 +1401,9 @@ internal class PickleParser
         if (type.State is object?[] { Length: > 1 } layout && layout[1] is ">")
             throw new NotSupportedException("Big-endian NumPy arrays are not supported.");
         byte[] bytes = state[4] as byte[] ?? throw new NotSupportedException("The NumPy array's values are not stored as bytes.");
-        long count = shape.Aggregate(1L, (a, b) => a * b);
+        long count = shape.Aggregate(1L, (a, b) => checked(a * b));
         int size = dtype switch { "float64" or "int64" => 8, "float32" or "int32" => 4, "float16" or "int16" => 2, _ => 1 };
-        if (shape.Any(d => d < 0) || bytes.LongLength != count * size)
+        if (shape.Any(d => d < 0) || bytes.LongLength != checked(count * size))
             throw new InvalidDataException($"A NumPy array of shape [{string.Join(", ", shape)}] holds {bytes.LongLength} bytes, not {count * size}.");
         var stride = new int[shape.Length];
         bool fortran = state[3] is true;

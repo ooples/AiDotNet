@@ -189,15 +189,21 @@ public partial class MaskRCNN<T> : InstanceSegmenterBase<T>, IHostProposalVision
         if (image is null) throw new ArgumentNullException(nameof(image));
         if (image.Rank != 4 || image.Shape[0] < 1 || image.Shape[1] != 3)
             throw new ArgumentException("Mask R-CNN segments a three-channel image [1, 3, H, W].", nameof(image));
+
+        // HasInputSize also inspects both entries to detect in-place edits to the default array.
+        var size = Options.InputSize;
+        if (size is null || size.Length != 2 || size[0] <= 0 || size[1] <= 0)
+            throw new ArgumentException("InputSize must contain exactly two positive dimensions [height, width].", nameof(Options.InputSize));
+
         var startTime = DateTime.UtcNow;
         int imageHeight = image.Shape[2];
         int imageWidth = image.Shape[3];
         if (image.Shape[0] > 1) image = Engine.TensorSlice(image, new[] { 0, 0, 0, 0 }, new[] { 1, 3, imageHeight, imageWidth });
 
-        var published = RcnnSettings.Defaults(Options.Rcnn);
-        var size = Options.HasInputSize ? Options.InputSize : new[] { published.InputHeight, published.InputWidth };
-        var transform = DetectionImageTransform.Create(published.Resize, imageHeight, imageWidth, size[0], size[1], published.Interpolation);
-        var input = transform.Pad(Normalize(transform.Resize(image)), 0.0);
+        var published = RcnnSettings.Defaults(_settings.Preset);
+        var (height, width) = Options.HasInputSize ? (size[0], size[1]) : (published.InputHeight, published.InputWidth);
+        var transform = DetectionImageTransform.Create(published.Resize, imageHeight, imageWidth, height, width, published.Interpolation);
+        var input = transform.Pad(Normalize(transform.Resize(image), published), 0.0);
         var frame = new RcnnBoxes.Frame(0, 0, transform.ResizedWidth, transform.ResizedHeight);
 
         var (pyramid, regions) = Propose(input);
@@ -326,9 +332,8 @@ public partial class MaskRCNN<T> : InstanceSegmenterBase<T>, IHostProposalVision
         return image;
     }
 
-    private Tensor<T> Normalize(Tensor<T> image)
+    private Tensor<T> Normalize(Tensor<T> image, DetectorDefaults published)
     {
-        var published = RcnnSettings.Defaults(Options.Rcnn);
         var scaled = Engine.TensorMultiplyScalar(image, NumOps.FromDouble(1.0 / 255.0));
         return CvTensorOps<T>.NormalizeChannels(scaled, published.Mean ?? new[] { 0.0, 0.0, 0.0 }, published.Std ?? new[] { 1.0, 1.0, 1.0 });
     }

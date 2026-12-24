@@ -158,6 +158,9 @@ public abstract partial class ObjectDetectorBase<T> : VisionTaskModelBase<T>
     /// <summary>Whether the detector reads <see cref="ObjectDetectionOptions{T}.Rcnn"/>.</summary>
     private protected virtual bool SupportsRcnnOptions => false;
 
+    /// <summary>The checkpoint layout selected when the R-CNN was built, independent of later options edits.</summary>
+    private protected virtual RcnnPreset? PretrainedRcnnPreset => null;
+
     /// <summary>Whether the detector reads <see cref="ObjectDetectionOptions{T}.Detr"/>.</summary>
     private protected virtual bool SupportsDetrOptions => false;
 
@@ -421,15 +424,21 @@ public abstract partial class ObjectDetectorBase<T> : VisionTaskModelBase<T>
         => DetectorCheckpoint.ResolveFileAsync(WeightDownloader, pathOrUrl, cancellationToken);
 
     /// <summary>
-    /// Loads default pre-trained weights for this architecture and size.
+    /// Loads the configured weights or the default checkpoint for this architecture and size.
+    /// For Faster R-CNN the registry supplies torchvision weights. MMDetection and Detectron2
+    /// require a matching <see cref="ObjectDetectionOptions{T}.WeightsUrl"/>.
     /// </summary>
     /// <param name="cancellationToken">Cancellation token.</param>
     public virtual async Task LoadPretrainedWeightsAsync(CancellationToken cancellationToken = default)
     {
-        // Get the appropriate weights URL from the registry
+        var preset = PretrainedRcnnPreset;
         string? url = Options.WeightsUrl;
-        if (string.IsNullOrEmpty(url))
+        if (string.IsNullOrWhiteSpace(url))
         {
+            if (preset.HasValue && preset != RcnnPreset.Torchvision)
+                throw new InvalidOperationException(
+                    $"The {preset} preset requires a matching checkpoint. Please provide WeightsUrl in the options.");
+
             var modelKey = PretrainedRegistry.GetDetectionModelKey(PublishedArchitecture, Options.Size);
             url = PretrainedRegistry.GetUrl(modelKey);
         }
@@ -439,6 +448,14 @@ public abstract partial class ObjectDetectorBase<T> : VisionTaskModelBase<T>
             throw new InvalidOperationException(
                 $"No pre-trained weights URL found for {PublishedArchitecture} {Options.Size}. " +
                 "Please provide a WeightsUrl in the options.");
+        }
+
+        if (preset.HasValue)
+        {
+            // Faster R-CNN caches by URL. A shared architecture/size filename could reuse
+            // a torchvision download even when the caller supplied a different checkpoint.
+            await LoadWeightsAsync(url, cancellationToken).ConfigureAwait(false);
+            return;
         }
 
         var fileName = $"{PublishedArchitecture}_{Options.Size}.weights";

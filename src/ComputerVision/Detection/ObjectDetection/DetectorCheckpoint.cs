@@ -33,27 +33,8 @@ internal static class DetectorCheckpoint
         return BitConverter.ToString(digest).Replace("-", string.Empty) + extension;
     }
 
-    /// <summary>
-    /// Whether the file is a PyTorch checkpoint rather than this library's own weight file, judged by its content: a zip
-    /// archive or a legacy pickle (torch.save), or a safetensors header.
-    /// </summary>
-    internal static bool IsTorch(string path)
-    {
-        using var stream = File.OpenRead(path);
-        var head = new byte[9];
-        int read = 0;
-        while (read < head.Length)
-        {
-            int count = stream.Read(head, read, head.Length - read);
-            if (count == 0) break;
-            read += count;
-        }
-        if (read >= 4 && head[0] == 'P' && head[1] == 'K' && head[2] == 3 && head[3] == 4) return true;
-        if (read >= 2 && head[0] == 0x80 && head[1] >= 2 && head[1] <= 5) return true;
-        if (read < head.Length || head[8] != '{') return false;
-        long headerLength = BitConverter.ToInt64(head, 0);
-        return headerLength > 0 && headerLength <= stream.Length - 8;
-    }
+    /// <summary>Use the same content check for dispatch and loading, including downloads without a suffix.</summary>
+    internal static bool IsTorch(string path) => TorchCheckpointFile.DetectFormat(path) != TorchCheckpointFile.Format.Unknown;
 
     /// <summary>
     /// Opens the checkpoint, finds the network in it by a tensor every checkpoint of the model has, loads it, and
@@ -66,7 +47,9 @@ internal static class DetectorCheckpoint
     /// <param name="unused">Names, relative to the network, that carry nothing to load.</param>
     internal static void Load(string path, string model, string probe, Action<TorchTensorSource> load, Func<string, bool> unused)
     {
-        using var file = TorchCheckpointFile.Open(path, strictAxes: true, include: name => !name.StartsWith("optimizer", StringComparison.Ordinal));
+        using var file = TorchCheckpointFile.Open(path, strictAxes: true,
+            include: name => !name.StartsWith("optimizer", StringComparison.Ordinal),
+            detectedFormat: TorchCheckpointFile.DetectFormat(path));
         string root = Roots.FirstOrDefault(candidate => file.Contains(candidate + probe))
             ?? throw new InvalidDataException($"The checkpoint {path} holds no {model} network: it has no tensor '{probe}'.");
         load(file.WithPrefix(root));

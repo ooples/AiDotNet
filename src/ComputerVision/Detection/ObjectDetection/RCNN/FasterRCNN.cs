@@ -131,8 +131,15 @@ public partial class FasterRCNN<T> : ObjectDetectorBase<T>, IDetectionTrainingMo
     /// <inheritdoc/>
     private protected override DetectionArchitecture PublishedArchitecture => DetectionArchitecture.FasterRCNN;
 
+    // During base construction the settings may still be uninitialized. Once built, the
+    // network's preset controls both preprocessing and checkpoint selection.
+    private RcnnPreset EffectivePreset => _settings?.Preset ?? Options.Rcnn?.Preset ?? RcnnPreset.Torchvision;
+
     /// <inheritdoc/>
-    private protected override DetectorDefaults Published => RcnnSettings.Defaults(Options.Rcnn);
+    private protected override RcnnPreset? PretrainedRcnnPreset => EffectivePreset;
+
+    /// <inheritdoc/>
+    private protected override DetectorDefaults Published => RcnnSettings.Defaults(EffectivePreset);
 
     /// <inheritdoc/>
     private protected override bool MapsBoxesThroughTransform => true;

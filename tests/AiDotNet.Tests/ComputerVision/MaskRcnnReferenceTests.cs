@@ -129,6 +129,42 @@ public class MaskRcnnReferenceTests
     }
 
     [Fact]
+    public void Segment_ReusingOptionsForDetectron2_KeepsTorchvisionPreprocessing()
+    {
+        var options = Options();
+        using var model = Loaded(options);
+
+        options.Rcnn = new RcnnOptions { Preset = RcnnPreset.Detectron2 };
+        AssertInstances("detections", model);
+    }
+
+    [Fact]
+    public void Segment_RejectsInvalidInputSizeIncludingInPlaceEdits()
+    {
+        var options = new InstanceSegmentationOptions<double> { NumClasses = 1 };
+        using var model = new MaskRCNN<double>(options);
+        var image = new Tensor<double>(new[] { 1, 3, 8, 8 });
+
+        void AssertRejected()
+        {
+            var error = Assert.Throws<ArgumentException>(() => model.Segment(image));
+            Assert.Equal(nameof(options.InputSize), error.ParamName);
+        }
+
+        options.InputSize[0] = 0;
+        AssertRejected();
+        foreach (var invalid in new int[][]
+        {
+            null!, Array.Empty<int>(), new[] { 800 }, new[] { 800, 1333, 1 },
+            new[] { 0, 1333 }, new[] { 800, 0 }, new[] { -1, 1333 }, new[] { 800, -1 }
+        })
+        {
+            options.InputSize = invalid;
+            AssertRejected();
+        }
+    }
+
+    [Fact]
     public void Segment_WithTorchvisionWeights_MatchesTorchvision()
     {
         var model = Loaded();
