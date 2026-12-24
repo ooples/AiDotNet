@@ -181,10 +181,14 @@ public partial class MidJourneyV7Model<T> : LatentDiffusionModelBase<T>
     #region Generation Methods
 
     /// <inheritdoc />
+    /// <remarks>No published source was found for this number.</remarks>
+    protected override int PublishedInferenceSteps => MJ7_DEFAULT_STEPS;
+
+    /// <inheritdoc />
     public override Tensor<T> GenerateFromText(
         string prompt, string? negativePrompt = null,
         int width = DefaultWidth, int height = DefaultHeight,
-        int numInferenceSteps = MJ7_DEFAULT_STEPS,
+        int? numInferenceSteps = null,
         double? guidanceScale = null, int? seed = null)
     {
         return base.GenerateFromText(prompt, negativePrompt, width, height,
@@ -194,7 +198,7 @@ public partial class MidJourneyV7Model<T> : LatentDiffusionModelBase<T>
     /// <inheritdoc />
     public override Tensor<T> ImageToImage(
         Tensor<T> inputImage, string prompt, string? negativePrompt = null,
-        double strength = 0.75, int numInferenceSteps = MJ7_DEFAULT_STEPS,
+        double strength = 0.75, int? numInferenceSteps = null,
         double? guidanceScale = null, int? seed = null)
     {
         return base.ImageToImage(inputImage, prompt, negativePrompt, strength,
