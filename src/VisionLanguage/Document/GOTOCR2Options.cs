@@ -105,12 +105,15 @@ public class GOTOCR2Options : DocumentVLMOptions
     public int NeckChannels { get; set; } = 256;
 
     /// <summary>Qwen decoder query heads. Defaults to 16.</summary>
+    [PaperDefault(16, Source = "stepfun-ai/GOT-OCR-2.0-hf config.json: text_config.num_attention_heads")]
     public int DecoderHeads { get; set; } = 16;
 
     /// <summary>Qwen decoder key/value heads. Defaults to 16: Qwen-0.5B does not group its keys and values.</summary>
+    [PaperDefault(16, Source = "stepfun-ai/GOT-OCR-2.0-hf config.json: text_config.num_key_value_heads")]
     public int DecoderKeyValueHeads { get; set; } = 16;
 
     /// <summary>Qwen decoder SiLU-gated feed-forward width. Defaults to 2816.</summary>
+    [PaperDefault(2816, Source = "stepfun-ai/GOT-OCR-2.0-hf config.json: text_config.intermediate_size")]
     public int DecoderFeedForwardDim { get; set; } = 2816;
 
     /// <summary>Rotary embedding base. Defaults to 1,000,000.</summary>

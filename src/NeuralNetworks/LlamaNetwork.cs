@@ -489,37 +489,62 @@ internal sealed class LlamaNetwork<T>
         var axes = axisPositions is null ? null
             : (c.RotarySections ?? Array.Empty<int>()).SelectMany((size, section) => Enumerable.Repeat(section % 3, size)).ToArray();
         double attentionScale = LongRopeScale();
-        // Filled as doubles and converted once.
-        var cosines = new double[b * l * rd];
-        var sines = new double[b * l * rd];
+        var cos = new Tensor<T>(new[] { b, 1, l, rd });
+        var sin = new Tensor<T>(new[] { b, 1, l, rd });
+        var cosine = cos.AsWritableSpan();
+        var sine = sin.AsWritableSpan();
+        var cosRow = new double[half];
+        var sinRow = new double[half];
         for (int i = 0; i < b; i++)
             for (int j = 0; j < l; j++)
+            {
                 for (int k = 0; k < half; k++)
                 {
                     int position = axisPositions is not null && axes is not null ? axisPositions[axes[k], i, j] : positionIds[i, j];
                     double angle = position * frequencies[k];
-                    int at = (i * l + j) * rd + k;
-                    cosines[at] = cosines[at + half] = attentionScale * Math.Cos(angle);
-                    sines[at] = sines[at + half] = attentionScale * Math.Sin(angle);
+                    cosRow[k] = attentionScale * Math.Cos(angle);
+                    sinRow[k] = attentionScale * Math.Sin(angle);
                 }
-        var cos = new Tensor<double>(cosines, new[] { b, 1, l, rd }).Cast<T>();
-        var sin = new Tensor<double>(sines, new[] { b, 1, l, rd }).Cast<T>();
+
+                int offset = (i * l + j) * rd;
+                var cosHalf = cosine.Slice(offset, half);
+                var sinHalf = sine.Slice(offset, half);
+                ConversionsHelper.FromDoubles<T>(cosRow, cosHalf);
+                ConversionsHelper.FromDoubles<T>(sinRow, sinHalf);
+                cosHalf.CopyTo(cosine.Slice(offset + half, half));
+                sinHalf.CopyTo(sine.Slice(offset + half, half));
+            }
 
         // Causal mask plus key padding, as torch.finfo(dtype).min added to the scores; with ALiBi, per head.
         var slopes = c.SqrtAlibi ? AlibiSlopes(c.Heads) : null;
         int biasHeads = slopes?.Length ?? 1;
-        var added = new double[b * biasHeads * l * total];
-        double blocked = typeof(T) == typeof(float) ? float.MinValue : double.MinValue;
-        for (int i = 0; i < b; i++)
-            for (int h = 0; h < biasHeads; h++)
+        var bias = new Tensor<T>(new[] { b, biasHeads, l, total });
+        var biasValues = bias.AsWritableSpan();
+        var blocked = NumOps.FromDouble(typeof(T) == typeof(float) ? float.MinValue : double.MinValue);
+        // Each unmasked prefix uses a suffix of the same distance table, including when decoding from a cache.
+        var distances = slopes is null ? Array.Empty<double>() : new double[total];
+        var penalties = slopes is null ? Array.Empty<T>() : new T[total];
+        for (int h = 0; h < biasHeads; h++)
+        {
+            if (slopes is not null)
+            {
+                for (int k = 0; k < total; k++)
+                    distances[k] = -slopes[h] * Math.Sqrt(total - 1 - k);
+                ConversionsHelper.FromDoubles<T>(distances, penalties);
+            }
+
+            for (int i = 0; i < b; i++)
                 for (int q = 0; q < l; q++)
-                    for (int k = 0; k < total; k++)
-                    {
-                        int at = ((i * biasHeads + h) * l + q) * total + k;
-                        if (k > past + q || (attentionMask is not null && !attentionMask[i, k])) added[at] = blocked;
-                        else if (slopes is not null) added[at] = -slopes[h] * Math.Sqrt(past + q - k);
-                    }
-        var bias = new Tensor<double>(added, new[] { b, biasHeads, l, total }).Cast<T>();
+                {
+                    int visible = past + q + 1;
+                    var row = biasValues.Slice(((i * biasHeads + h) * l + q) * total, total);
+                    if (slopes is not null) penalties.AsSpan(total - visible, visible).CopyTo(row);
+                    row.Slice(visible).Fill(blocked);
+                    if (attentionMask is not null)
+                        for (int k = 0; k < visible; k++)
+                            if (!attentionMask[i, k]) row[k] = blocked;
+                }
+        }
 
         if (cache is not null)
             while (cache.Layers.Count < Layers.Count) cache.Layers.Add(null);
