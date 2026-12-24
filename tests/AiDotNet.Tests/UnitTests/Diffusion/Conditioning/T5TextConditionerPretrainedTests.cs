@@ -13,7 +13,7 @@ using Xunit;
 namespace AiDotNet.Tests.UnitTests.Diffusion.Conditioning;
 
 /// <summary>
-/// <see cref="T5TextConditioner{T}.FromPretrained"/> with its own default model name. The T5 v1.1 repositories ship a
+/// <see cref="T5TextConditionerOptions.Pretrained"/> with its own default model name. The T5 v1.1 repositories ship a
 /// SentencePiece <c>spiece.model</c> and a <c>tokenizer_config.json</c> naming no tokenizer class -- no tokenizer.json,
 /// vocab or merges -- and the loader looked for <c>vocab.txt</c>, so the default failed with "vocab.txt not found".
 /// </summary>
@@ -59,12 +59,14 @@ public sealed class T5TextConditionerPretrainedTests : IDisposable
     }
 
     [Fact(Timeout = 120000)]
-    public async Task FromPretrained_DefaultModelName_LoadsT5SentencePieceTokenizer()
+    public async Task Pretrained_WithoutATokenizer_ReadsThePublishedOne()
     {
         await Task.Yield();
-        SeedHubCache(DefaultModel);
+        var source = AiDotNet.ModelLoading.Pretrained.PretrainedSource.Safetensors(SeedHubCache(DefaultModel));
+        var published = TextEncoderCheckpoint.Tokenizer(null, new T5TextConditionerOptions { Pretrained = source });
+        Assert.Throws<FileNotFoundException>(() => new T5TextConditioner<float>(options: new T5TextConditionerOptions { Pretrained = source }));
 
-        var conditioner = T5TextConditioner<float>.FromPretrained(cacheDir: _cacheDir);
+        var conditioner = new T5TextConditioner<float>(published);
 
         // 32,000 SentencePiece pieces and T5's 100 sentinels.
         Assert.Equal(32100, conditioner.VocabSize);
@@ -97,19 +99,21 @@ public sealed class T5TextConditionerPretrainedTests : IDisposable
     }
 
     /// <summary>
-    /// Downloads the default model's tokenizer from the hub. Skipped by default so CI does not depend on hub
+    /// Downloads the default model from the hub. Skipped by default so CI does not depend on hub
     /// availability; opt in with <c>AIDOTNET_RUN_NETWORK_TESTS=1</c>, as the CLIP conditioner's network test does.
     /// </summary>
     [Fact(Timeout = 120000)]
-    public async Task FromPretrained_DefaultModelName_DownloadsFromHub()
+    public async Task Pretrained_DownloadsTheEncoderFromTheHub()
     {
         await Task.Yield();
         if (Environment.GetEnvironmentVariable("AIDOTNET_RUN_NETWORK_TESTS") != "1")
             return;
 
-        var conditioner = T5TextConditioner<float>.FromPretrained(cacheDir: _cacheDir);
+        var conditioner = new T5TextConditioner<float>(options: new T5TextConditionerOptions
+        {
+            Pretrained = AiDotNet.ModelLoading.Pretrained.PretrainedSource.HuggingFace(DefaultModel).WithCacheDirectory(_cacheDir),
+        });
         Assert.Equal(32100, conditioner.VocabSize);
-        Assert.True(File.Exists(Path.Combine(_cacheDir, DefaultModel.Replace("/", "--"), "spiece.model")));
         var expected = new T5TextTokenizer().Encode("A cat sitting on a couch");
         var ids = conditioner.Tokenize("A cat sitting on a couch").ToArray().Select(v => (int)v).Take(expected.Length);
         Assert.Equal(expected, ids.ToArray());
