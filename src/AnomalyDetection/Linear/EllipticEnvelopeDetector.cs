@@ -67,6 +67,15 @@ public partial class EllipticEnvelopeDetector<T> : AnomalyDetectorBase<T>
     /// <remarks>Only the estimates changed after version 0. The saved ones still give the scores its threshold was set on.</remarks>
     private protected override bool CanLoad(int savedVersion) => true;
 
+    /// <inheritdoc/>
+    private protected override ReplacedDetector? Replaces => new("AiDotNet.AnomalyDetection.Linear.MCDDetector`1",
+        ("MCDDetector._robustMean", "EllipticEnvelopeDetector._location", false),
+        ("MCDDetector._robustPrecision", "EllipticEnvelopeDetector._precisionMatrix", false));
+
+    /// <inheritdoc/>
+    /// <remarks>Its score was the Mahalanobis distance as well, and it labelled by the threshold in the file.</remarks>
+    private protected override void AdoptReplacedFile() => AllowForRounding();
+
     /// <summary>
     /// Gets the support fraction (proportion of data for robust estimation).
     /// </summary>

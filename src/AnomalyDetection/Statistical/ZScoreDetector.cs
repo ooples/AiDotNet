@@ -47,7 +47,9 @@ public partial class ZScoreDetector<T> : AnomalyDetectorBase<T>
     /// <remarks>The file does not contain <see cref="ZThreshold"/>: the setting of this detector applies.</remarks>
     private protected override void AdoptOldFile(int savedVersion)
     {
-        if (LoadedFromRelease) _threshold = NumOps.FromDouble(_zThreshold);
+        if (!LoadedFromRelease) return;
+        _threshold = NumOps.FromDouble(_zThreshold);
+        _skipsConstantColumns = true;
     }
 
     private protected override bool HasOwnThreshold => true;
@@ -64,6 +66,8 @@ public partial class ZScoreDetector<T> : AnomalyDetectorBase<T>
     private Vector<T>? _means;
     [Buffer(Availability = AiDotNet.Models.Parameters.ParameterAvailability.Conditional)]
     private Vector<T>? _stds;
+    // True for a file of a release up to 0.237.1, which left out the columns that were constant in training
+    private bool _skipsConstantColumns;
 
     /// <summary>
     /// Gets the Z-Score cut-off. Predict flags the rows above it unless a contamination was given.
@@ -115,6 +119,7 @@ public partial class ZScoreDetector<T> : AnomalyDetectorBase<T>
 
         // Calculate mean and standard deviation for each feature
         (_means, _stds) = AnomalyTensorOps.ColumnMeanStd(X);
+        _skipsConstantColumns = false;
 
         // Calculate anomaly scores for training data and set threshold
         var trainingScores = ScoreAnomaliesInternal(X);
@@ -145,6 +150,6 @@ public partial class ZScoreDetector<T> : AnomalyDetectorBase<T>
         }
 
         // Maximum absolute Z-score |x - mean| / std across features (constant, zero-std features skipped)
-        return AnomalyTensorOps.MaxStandardizedDeviation(X, means, stds);
+        return AnomalyTensorOps.MaxStandardizedDeviation(X, means, stds, _skipsConstantColumns);
     }
 }

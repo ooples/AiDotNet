@@ -63,6 +63,22 @@ public partial class GESDDetector<T> : AnomalyDetectorBase<T>
     /// <remarks>The score is still the largest standardized deviation; only what the columns are divided by has changed, and that is saved.</remarks>
     private protected override void AdoptOldFile(int savedVersion)
     {
+        _skipsConstantColumns = LoadedFromRelease;
+        AllowForRounding();
+    }
+
+    /// <inheritdoc/>
+    private protected override ReplacedDetector? Replaces => new("AiDotNet.AnomalyDetection.Statistical.ESDDetector`1",
+        ("ESDDetector._means", "GESDDetector._means", false),
+        ("ESDDetector._stds", "GESDDetector._stds", false),
+        ("ESDDetector._criticalValue", "GESDDetector._criticalValues", true),
+        ("ESDDetector._nFeatures", "GESDDetector._nFeatures", false));
+
+    /// <inheritdoc/>
+    /// <remarks>Its score was the largest standardized deviation as well, and it labelled by the threshold in the file.</remarks>
+    private protected override void AdoptReplacedFile()
+    {
+        _skipsConstantColumns = true;
         AllowForRounding();
     }
 
@@ -75,6 +91,8 @@ public partial class GESDDetector<T> : AnomalyDetectorBase<T>
     [Buffer]
     private Vector<T>? _criticalValues;
     private int _nFeatures;
+    // True for a file of a release up to 0.237.1, which left out the columns that were constant in training
+    private bool _skipsConstantColumns;
 
     /// <summary>
     /// Gets the significance level (alpha) for the test.
@@ -177,6 +195,7 @@ public partial class GESDDetector<T> : AnomalyDetectorBase<T>
         }
 
         _nFeatures = d;
+        _skipsConstantColumns = false;
         _means = RowDistances.ToVector<T>(means);
         _stds = RowDistances.ToVector<T>(scales);
         _criticalValues = RowDistances.ToVector<T>(critical);
@@ -215,7 +234,7 @@ public partial class GESDDetector<T> : AnomalyDetectorBase<T>
                 nameof(X));
         }
 
-        return AnomalyTensorOps.MaxStandardizedDeviation(X, means, stds);
+        return AnomalyTensorOps.MaxStandardizedDeviation(X, means, stds, _skipsConstantColumns);
     }
 
     // Removes the most extreme value up to r times. The outliers are the values removed up to the last step whose

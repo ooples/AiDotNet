@@ -114,6 +114,14 @@ public abstract partial class AnomalyDetectorBase<T> : ModelBase<T, Matrix<T>, V
     {
     }
 
+    /// <summary>The removed detector whose files this one reads as well, or null.</summary>
+    private protected virtual ReplacedDetector? Replaces => null;
+
+    /// <summary>As <see cref="AdoptOldFile"/>, after a file of the detector in <see cref="Replaces"/> was read.</summary>
+    private protected virtual void AdoptReplacedFile()
+    {
+    }
+
     /// <summary>Whether the parameter vector of an older file has another layout than today's.</summary>
     private protected virtual bool ReadsOldFilesByName => false;
 
@@ -158,9 +166,12 @@ public abstract partial class AnomalyDetectorBase<T> : ModelBase<T, Matrix<T>, V
     /// </remarks>
     public override void Deserialize(byte[] data)
     {
+        string liveType = GetType().FullName ?? GetType().Name;
+        byte[]? replaced = data is null ? null : Replaces?.Convert(data, ModelSerializationMagic, liveType);
+        if (replaced is not null) data = replaced;
         if (data is not null && ScoringVersion > 0)
         {
-            int? saved = SavedScoringVersion(data, GetType().FullName ?? GetType().Name, out bool isThisModelsState, out bool isRelease);
+            int? saved = SavedScoringVersion(data, liveType, out bool isThisModelsState, out bool isRelease);
             LoadedFromRelease = isRelease;
             int version = saved ?? 0;
             if (isThisModelsState && version != ScoringVersion && (version > ScoringVersion || !CanLoad(version)))
@@ -177,11 +188,12 @@ public abstract partial class AnomalyDetectorBase<T> : ModelBase<T, Matrix<T>, V
         }
 
         bool isOld = LoadedScoringVersion < ScoringVersion;
-        _skipsParameters = isOld && ReadsOldFilesByName;
+        _skipsParameters = replaced is not null || (isOld && ReadsOldFilesByName);
         try
         {
             base.Deserialize(data!);
-            if (isOld) AdoptOldFile(LoadedScoringVersion);
+            if (replaced is not null) AdoptReplacedFile();
+            else if (isOld) AdoptOldFile(LoadedScoringVersion);
         }
         finally
         {

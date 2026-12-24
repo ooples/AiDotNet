@@ -49,6 +49,15 @@ public partial class GrubbsTestDetector<T> : AnomalyDetectorBase<T>
     // The two-sided Grubbs critical value, the same for every feature.
     private protected override double OwnThreshold => NumOps.ToDouble((_criticalValues ?? throw new InvalidOperationException("Model not properly fitted."))[0]);
 
+    // Version 1: a row off the constant of a column that never varied in training gets the largest score instead of 0.
+    private protected override int ScoringVersion => 1;
+
+    /// <inheritdoc/>
+    private protected override bool CanLoad(int savedVersion) => true;
+
+    /// <inheritdoc/>
+    private protected override void AdoptOldFile(int savedVersion) => _skipsConstantColumns = LoadedFromRelease;
+
     private readonly double _alpha;
     [Buffer]
     private Vector<T>? _means;
@@ -57,6 +66,8 @@ public partial class GrubbsTestDetector<T> : AnomalyDetectorBase<T>
     [Buffer]
     private Vector<T>? _criticalValues;
     private int _nFeatures;
+    // True for a file of a release up to 0.237.1, which left out the columns that were constant in training
+    private bool _skipsConstantColumns;
 
     /// <summary>
     /// Gets the significance level (alpha) for the test.
@@ -118,6 +129,7 @@ public partial class GrubbsTestDetector<T> : AnomalyDetectorBase<T>
         // G = max |x - mean| / s with s the sample standard deviation (n - 1 divisor), as Grubbs (1950)
         // and the NIST/SEMATECH e-Handbook (1.3.5.17.1) define the statistic
         (_means, _stds) = AnomalyTensorOps.ColumnMeanStd(X, 1);
+        _skipsConstantColumns = false;
         _criticalValues = Engine.Fill(nFeatures, NumOps.FromDouble(gCritical));
 
         // Calculate scores for training data to set threshold
@@ -149,7 +161,7 @@ public partial class GrubbsTestDetector<T> : AnomalyDetectorBase<T>
         var means = _means ?? throw new InvalidOperationException("_means has not been initialized.");
 
         // Score: the maximum Grubbs statistic G = |x - mean| / std across features (zero-std features skipped)
-        return AnomalyTensorOps.MaxStandardizedDeviation(X, means, stds);
+        return AnomalyTensorOps.MaxStandardizedDeviation(X, means, stds, _skipsConstantColumns);
     }
 
     // Upper alpha / (2n) quantile of Student's t with n - 2 degrees of freedom (two-sided test).

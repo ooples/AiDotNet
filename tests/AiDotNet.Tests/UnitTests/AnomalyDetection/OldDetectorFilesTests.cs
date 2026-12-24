@@ -12,6 +12,8 @@ using AiDotNet.AnomalyDetection.Probabilistic;
 using AiDotNet.AnomalyDetection.Statistical;
 using AiDotNet.AnomalyDetection.TimeSeries;
 using AiDotNet.AnomalyDetection.TreeBased;
+using AiDotNet.Enums;
+using AiDotNet.Helpers;
 using AiDotNet.Interfaces;
 using AiDotNet.Models.Results;
 using AiDotNet.Tensors.LinearAlgebra;
@@ -44,12 +46,14 @@ public class OldDetectorFilesTests
     [InlineData("ChiSquareDetector")]
     [InlineData("DixonQTestDetector")]
     [InlineData("MovingAverageDetector")]
+    [InlineData("GrubbsTestDetector")]
+    [InlineData("MCDDetector")]
+    [InlineData("ESDDetector")]
+    [InlineData("ModifiedZScoreDetector")]
     public async Task FileWithValidScores_PredictsAsTheReleaseDid(string name)
     {
         await Task.Yield();
-        string[] expected = File.ReadAllLines(PathOf(name + ".expected.txt")).Where(line => line.Length > 0).ToArray();
-        var rows = Rows(int.Parse(expected[0].Split(' ')[0], CultureInfo.InvariantCulture));
-        double[] labels = expected.Skip(1).Select(v => double.Parse(v, CultureInfo.InvariantCulture)).ToArray();
+        var (rows, labels) = Expected(name);
 
         var loaded = Create(name);
         loaded.Deserialize(Saved(name));
@@ -138,6 +142,111 @@ public class OldDetectorFilesTests
         Assert.Empty(Notices(trained));
     }
 
+    /// <summary>
+    /// The files of the removed detectors, as SaveModel wrote them, load as the class that replaced each. Saved again, they name that
+    /// class and keep their labels.
+    /// </summary>
+    [Theory(Timeout = 120000)]
+    [InlineData("MCDDetector", "Linear", typeof(EllipticEnvelopeDetector<double>))]
+    [InlineData("ESDDetector", "Statistical", typeof(GESDDetector<double>))]
+    [InlineData("ModifiedZScoreDetector", "Statistical", typeof(MADDetector<double>))]
+    public async Task FileOfARemovedDetector_LoadsAsItsReplacement(string name, string folder, Type replacement)
+    {
+        await Task.Yield();
+        var (rows, labels) = Expected(name);
+        string fullName = $"AiDotNet.AnomalyDetection.{folder}.{name}`1";
+        byte[] file = Wrapped(Saved(name), name + "`1", fullName + "[[System.Double, mscorlib]], AiDotNet, Version=0.236.1.0");
+
+        var loaded = Assert.IsAssignableFrom<AnomalyDetectorBase<double>>(ModelLoader.LoadFromBytes<double>(file));
+        Assert.IsType(replacement, loaded);
+        Assert.Equal(labels, loaded.Predict(rows).ToArray());
+
+        byte[] state = loaded.Serialize();
+        Assert.Equal(replacement.FullName, TypeNameOf(state));
+        byte[] savedAgain = ModelFileHeader.WrapWithHeader(state, loaded, new[] { 2 }, new[] { 1 }, SerializationFormat.Binary);
+        Assert.Equal(replacement.Name, ModelFileHeader.ReadHeader(savedAgain).TypeName);
+        var again = Assert.IsAssignableFrom<AnomalyDetectorBase<double>>(ModelLoader.LoadFromBytes<double>(savedAgain));
+        Assert.Equal(labels, again.Predict(rows).ToArray());
+        Assert.Equal(loaded.ScoreAnomalies(rows).ToArray(), again.ScoreAnomalies(rows).ToArray());
+    }
+
+    [Theory]
+    [InlineData("AiDotNet.AnomalyDetection.Linear.MCDDetector`1, AiDotNet", typeof(EllipticEnvelopeDetector<>))]
+    [InlineData("MCDDetector`1", null)]
+    [InlineData("AiDotNet.AnomalyDetection.Linear.mcddetector`1, AiDotNet", null)]
+    [InlineData("AiDotNet.AnomalyDetection.Statistical.MCDDetector`1, AiDotNet", null)]
+    [InlineData("AiDotNet.AnomalyDetection.Statistical.MyESDDetector`1, AiDotNet", null)]
+    [InlineData("", null)]
+    [InlineData(null, null)]
+    public void OnlyTheExactOldName_FindsAReplacement(string? savedName, Type? expected)
+        => Assert.Equal(expected, ReplacedModelTypes.Find(savedName));
+
+    /// <summary>The score was 0.6745 |x - median| / MAD, the largest over the columns, and the cut-off 3.5.</summary>
+    [Fact(Timeout = 120000)]
+    public async Task OldModifiedZScore_KeepsItsScoreAndCutoff()
+    {
+        await Task.Yield();
+        var detector = new MADDetector<double>();
+        detector.Deserialize(Saved("ModifiedZScoreDetector"));
+        var rows = Rows(2);
+        var medians = Assert.IsType<Vector<double>>(detector.Medians);
+        var mads = Assert.IsType<Vector<double>>(detector.MADs);
+
+        Assert.Equal(3.5, detector.Threshold);
+        double[] scores = detector.ScoreAnomalies(rows).ToArray();
+        for (int i = 0; i < rows.Rows; i++)
+        {
+            double expected = Math.Max(Math.Abs(0.6745 * (rows[i, 0] - medians[0])) / mads[0], Math.Abs(0.6745 * (rows[i, 1] - medians[1])) / mads[1]);
+            Assert.Equal(expected, scores[i], 1e-14 * expected);
+        }
+
+        var limit = new Matrix<double>(2, 2);
+        (limit[0, 0], limit[0, 1]) = (medians[0] + 3.49 / 0.6745 * mads[0], medians[1]);
+        (limit[1, 0], limit[1, 1]) = (medians[0] + 3.51 / 0.6745 * mads[0], medians[1]);
+        Assert.Equal(new[] { 1.0, -1.0 }, detector.Predict(limit).ToArray());
+    }
+
+    /// <summary>The releases gave every row 0 in a column that was constant in training. Today a row off the constant stands out.</summary>
+    [Theory(Timeout = 120000)]
+    [InlineData("ZScoreDetector", "ZScoreDetector._stds")]
+    [InlineData("GrubbsTestDetector", "GrubbsTestDetector._stds")]
+    [InlineData("GESDDetector", "GESDDetector._stds")]
+    [InlineData("ESDDetector", "ESDDetector._stds")]
+    [InlineData("MADDetector", "MADDetector._mads")]
+    [InlineData("ModifiedZScoreDetector", "ModifiedZScoreDetector._mads")]
+    public async Task OldFileWithAConstantColumn_StillLeavesItOut(string name, string scales)
+    {
+        await Task.Yield();
+        var detector = Create(name);
+        detector.Deserialize(WithSecondElementZero(Saved(name), scales));
+        var (rows, _) = Expected(name);
+        var moved = new Matrix<double>(rows.Rows, 2);
+        for (int i = 0; i < rows.Rows; i++) (moved[i, 0], moved[i, 1]) = (rows[i, 0], 1000.0);
+        Assert.Equal(detector.ScoreAnomalies(rows).ToArray(), detector.ScoreAnomalies(moved).ToArray());
+
+        var again = Create(name);
+        again.Deserialize(detector.Serialize());
+        Assert.Equal(detector.ScoreAnomalies(moved).ToArray(), again.ScoreAnomalies(moved).ToArray());
+    }
+
+    [Theory(Timeout = 120000)]
+    [InlineData("MCDDetector", "EllipticEnvelopeDetector")]
+    [InlineData("ESDDetector", "GESDDetector")]
+    [InlineData("ModifiedZScoreDetector", "MADDetector")]
+    public async Task DamagedFileOfARemovedDetector_NamesTheReplacement(string name, string replacement)
+    {
+        await Task.Yield();
+        byte[] file = Saved(name);
+        Array.Resize(ref file, file.Length - 30);
+        var detector = Create(name);
+
+        var error = Assert.Throws<InvalidDataException>(() => detector.Deserialize(file));
+
+        Assert.Contains(name, error.Message);
+        Assert.Contains("Train " + replacement, error.Message);
+        Assert.False(detector.IsFitted);
+    }
+
     /// <summary>After new training an adopted detector works as one that never read an old file.</summary>
     [Theory(Timeout = 120000)]
     [InlineData("DBSCANDetector")]
@@ -148,6 +257,11 @@ public class OldDetectorFilesTests
     [InlineData("GESDDetector")]
     [InlineData("MADDetector")]
     [InlineData("IsolationForest")]
+    [InlineData("ZScoreDetector")]
+    [InlineData("GrubbsTestDetector")]
+    [InlineData("MCDDetector")]
+    [InlineData("ESDDetector")]
+    [InlineData("ModifiedZScoreDetector")]
     public async Task TrainedAgain_ScoresAsANewDetector(string name)
     {
         await Task.Yield();
@@ -211,6 +325,63 @@ public class OldDetectorFilesTests
         for (int i = 0; i < labels.Length; i++) Assert.Equal(scores[i] >= sorted[position + 1] ? -1.0 : 1.0, labels[i]);
     }
 
+    // The file as a release wrote it: the header names the class, which no longer exists
+    private static byte[] Wrapped(byte[] state, string typeName, string assemblyQualifiedName)
+    {
+        byte[] file = ModelFileHeader.WrapWithHeader(state, new MADDetector<double>(), new[] { 2 }, new[] { 1 }, SerializationFormat.Binary);
+        using var source = new MemoryStream(file);
+        using var reader = new BinaryReader(source);
+        using var target = new MemoryStream();
+        using var writer = new BinaryWriter(target);
+        for (int i = 0; i < 3; i++) writer.Write(reader.ReadInt32());
+        reader.ReadString();
+        reader.ReadString();
+        writer.Write(typeName);
+        writer.Write(assemblyQualifiedName);
+        writer.Write(reader.ReadBytes((int)(source.Length - source.Position)));
+        writer.Flush();
+        return target.ToArray();
+    }
+
+    private static string TypeNameOf(byte[] state)
+    {
+        using var reader = new BinaryReader(new MemoryStream(state));
+        reader.ReadInt32();
+        return reader.ReadString();
+    }
+
+    // Sets the second element of a saved vector to 0: magic, type name, parameters, then the named state
+    private static byte[] WithSecondElementZero(byte[] file, string vector)
+    {
+        var copy = (byte[])file.Clone();
+        using var stream = new MemoryStream(file);
+        using var reader = new BinaryReader(stream);
+        reader.ReadInt32();
+        reader.ReadString();
+        int parameters = reader.ReadInt32();
+        long start = stream.Position;
+        stream.Position += 8L * parameters;
+        int entries = reader.ReadInt32();
+        for (int i = 0; i < entries; i++)
+        {
+            string name = reader.ReadString();
+            int length = reader.ReadInt32();
+            if (name == vector)
+            {
+                int second = (int)stream.Position + sizeof(int) + sizeof(double);
+                double old = BitConverter.ToDouble(file, second);
+                Array.Clear(copy, second, sizeof(double));
+                for (int p = 0; p < parameters; p++)
+                    if (BitConverter.ToDouble(file, (int)start + 8 * p) == old) Array.Clear(copy, (int)start + 8 * p, sizeof(double));
+                return copy;
+            }
+
+            stream.Position += length;
+        }
+
+        throw new ArgumentException(vector);
+    }
+
     // The threshold is the first parameter: magic, type name, parameter count, parameters
     private static double ThresholdOf(byte[] file)
     {
@@ -243,7 +414,7 @@ public class OldDetectorFilesTests
     private static AnomalyDetectorBase<double> Create(string name) => name switch
     {
         "AutoencoderDetector" => new AutoencoderDetector<double>(),
-        "EllipticEnvelopeDetector" => new EllipticEnvelopeDetector<double>(),
+        "EllipticEnvelopeDetector" or "MCDDetector" => new EllipticEnvelopeDetector<double>(),
         "FairCutForest" => new FairCutForest<double>(),
         "HDBSCANDetector" => new HDBSCANDetector<double>(),
         "KMeansDetector" => new KMeansDetector<double>(),
@@ -265,8 +436,9 @@ public class OldDetectorFilesTests
         "LoOPDetector" => new LoOPDetector<double>(),
         "LocalOutlierFactor" => new LocalOutlierFactor<double>(),
         "KernelPCADetector" => new KernelPCADetector<double>(),
-        "GESDDetector" => new GESDDetector<double>(),
-        "MADDetector" => new MADDetector<double>(),
+        "GESDDetector" or "ESDDetector" => new GESDDetector<double>(),
+        "MADDetector" or "ModifiedZScoreDetector" => new MADDetector<double>(),
+        "GrubbsTestDetector" => new GrubbsTestDetector<double>(),
         "IsolationForest" => new IsolationForest<double>(),
         "ABODDetector" => new ABODDetector<double>(),
         "FastABODDetector" => new FastABODDetector<double>(),
@@ -278,6 +450,14 @@ public class OldDetectorFilesTests
         "GMMDetector" => new GMMDetector<double>(),
         _ => throw new ArgumentOutOfRangeException(nameof(name)),
     };
+
+    // The rows and the labels the release gave them. A line of the file: detector, columns, labels
+    private static (Matrix<double> Rows, double[] Labels) Expected(string name)
+    {
+        string[] line = File.ReadLines(PathOf("expected.txt")).Select(text => text.Split(' ')).Single(parts => parts[0] == name);
+        return (Rows(int.Parse(line[1], CultureInfo.InvariantCulture)),
+            line.Skip(2).Select(label => double.Parse(label, CultureInfo.InvariantCulture)).ToArray());
+    }
 
     // The rows the release trained on and predicted
     private static Matrix<double> Rows(int columns)

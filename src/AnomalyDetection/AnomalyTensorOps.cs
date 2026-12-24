@@ -418,17 +418,19 @@ internal static class AnomalyTensorOps
     /// <summary>
     /// Per row, the largest |x_ij - mean_j| / std_j over the columns. In a column whose std is zero a row on the
     /// mean contributes 0 and any other row the largest finite value, as PyOD's MAD does with
-    /// <c>nan_to_num</c>. A NaN ratio never wins the comparison.
+    /// <c>nan_to_num</c>. A NaN ratio never wins the comparison. <paramref name="skipsConstant"/> gives every row 0 in such a
+    /// column, as the releases up to 0.237.1 did.
     /// </summary>
-    internal static Vector<T> MaxStandardizedDeviation<T>(Matrix<T> x, Vector<T> means, Vector<T> stds)
-        => MaxScaledDeviation(x, means, stds, false, MathHelper.GetNumericOperations<T>().One);
+    internal static Vector<T> MaxStandardizedDeviation<T>(Matrix<T> x, Vector<T> means, Vector<T> stds, bool skipsConstant = false)
+        => MaxScaledDeviation(x, means, stds, false, MathHelper.GetNumericOperations<T>().One, skipsConstant);
 
     /// <summary>
-    /// As <see cref="MaxStandardizedDeviation{T}(Matrix{T}, Vector{T}, Vector{T})"/> with the deviation
+    /// As <see cref="MaxStandardizedDeviation{T}(Matrix{T}, Vector{T}, Vector{T}, bool)"/> with the deviation
     /// multiplied by <paramref name="factor"/> first (when <paramref name="scaled"/>):
     /// |factor * (x_ij - center_j)| / scale_j.
     /// </summary>
-    internal static Vector<T> MaxScaledDeviation<T>(Matrix<T> x, Vector<T> means, Vector<T> stds, bool scaled, T factor)
+    internal static Vector<T> MaxScaledDeviation<T>(Matrix<T> x, Vector<T> means, Vector<T> stds, bool scaled, T factor,
+        bool skipsConstant = false)
     {
         var engine = Engine;
         var numOps = MathHelper.GetNumericOperations<T>();
@@ -447,9 +449,13 @@ internal static class AnomalyTensorOps
         var ratio = MultiplyRow(DivideRow(magnitude, safeStd), nonZeroStd);
         // A column that never varied in training has no scale: a row on the constant scores 0, and a row off it is
         // infinitely many deviations away, reported as the largest finite value so that scores stay comparable.
-        var offConstant = MultiplyRow(engine.TensorGreaterThan(magnitude, numOps.Zero),
-            engine.TensorEquals(stdTensor, numOps.Zero));
-        ratio = engine.TensorAdd(ratio, engine.TensorMultiplyScalar(offConstant, numOps.MaxValue));
+        if (!skipsConstant)
+        {
+            var offConstant = MultiplyRow(engine.TensorGreaterThan(magnitude, numOps.Zero),
+                engine.TensorEquals(stdTensor, numOps.Zero));
+            ratio = engine.TensorAdd(ratio, engine.TensorMultiplyScalar(offConstant, numOps.MaxValue));
+        }
+
         ratio = engine.TensorMaskedFill(ratio, engine.TensorIsNan(ratio), numOps.Zero);
         return engine.ReduceMax(ratio, new[] { 1 }, false).ToVector();
     }

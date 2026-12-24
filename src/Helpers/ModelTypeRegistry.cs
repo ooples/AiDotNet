@@ -211,7 +211,7 @@ internal static class ModelTypeRegistry
             }
         }
 
-        return null;
+        return ReplacedModelTypes.Find(assemblyQualifiedName);
     }
 
     // The value an omitted optional argument takes: its declared default, or default(T) when the default is

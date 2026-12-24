@@ -51,18 +51,26 @@ var detectors = new (AnomalyDetectorBase<double> Detector, int Columns)[]
     (new ChiSquareDetector<double>(), 2),
     (new DixonQTestDetector<double>(), 2),
     (new MovingAverageDetector<double>(), 1),
+    (new GrubbsTestDetector<double>(), 2),
+    (new MCDDetector<double>(), 2),
+    (new ESDDetector<double>(), 2),
+    (new ModifiedZScoreDetector<double>(), 2),
 };
 Directory.CreateDirectory(args[0]);
+var expected = new List<string>();
 foreach (var (detector, columns) in detectors)
 {
-    string path = Path.Combine(args[0], detector.GetType().Name.Split('`')[0]);
+    string name = detector.GetType().Name.Split('`')[0];
     var rows = new Matrix<double>(48, columns);
     for (int i = 0; i < rows.Rows; i++)
         for (int j = 0; j < columns; j++)
             rows[i, j] = 2 + j + Math.Sin(0.37 * i + 1.3 * j) + 0.02 * i;
     detector.Fit(rows);
     var labels = detector.Predict(rows).ToArray().Select(v => v.ToString("R", CultureInfo.InvariantCulture));
-    File.WriteAllLines(path + ".expected.txt", new[] { $"{columns} 0" }.Concat(labels));
-    using var file = new GZipStream(File.Create(path + ".bin.gz"), CompressionLevel.SmallestSize);
+    expected.Add($"{name} {columns} {string.Join(" ", labels)}");
+    using var file = new GZipStream(File.Create(Path.Combine(args[0], name + ".bin.gz")), CompressionLevel.SmallestSize);
     file.Write(detector.Serialize());
 }
+
+expected.Sort(StringComparer.Ordinal);
+File.WriteAllLines(Path.Combine(args[0], "expected.txt"), expected);
