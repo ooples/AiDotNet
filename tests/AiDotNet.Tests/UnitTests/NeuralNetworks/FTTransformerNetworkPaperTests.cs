@@ -6,6 +6,7 @@ using System.Threading.Tasks;
 using AiDotNet.ActivationFunctions;
 using AiDotNet.Data.Loaders;
 using AiDotNet.Enums;
+using AiDotNet.Helpers;
 using AiDotNet.Interfaces;
 using AiDotNet.Models.Options;
 using AiDotNet.NeuralNetworks;
@@ -213,8 +214,45 @@ public class FTTransformerNetworkPaperTests
             Assert.True(probabilities[i, i % 3] > 0.5, $"row {i}: {probabilities[i, i % 3]}");
     }
 
+    [Fact]
+    public void AttentionImportance_MapsNumericAndCategoricalTokensBackToTableOrder()
+    {
+        var options = Small();
+        options.EmbeddingDimension = 2;
+        options.NumHeads = 1;
+        options.NumLayers = 1;
+        options.UseNumericalBias = false;
+        options.UseCategoricalBias = false;
+        using var network = Classifier(options);
+        network.SetParameters(new Vector<double>(Enumerable.Repeat(0.5, network.GetParameters().Length).ToArray()));
+        var row = new Tensor<double>([1, 3], new Vector<double>(new[] { 0.0, 1.0, 3.0 }));
+
+        // All weights and projection biases are 1/2. The class query is (1, 1). In table order
+        // the keys are (0.5, 0.5), (1, 1) and (2, 2). The extra class key (1, 1) also enters the softmax.
+        double scale = Math.Sqrt(2);
+        double first = Math.Exp(0.5 * scale), category = Math.Exp(scale), last = Math.Exp(2 * scale);
+        double denominator = first + category + last + Math.Exp(scale);
+        var expected = new[] { first / denominator, category / denominator, last / denominator };
+        AssertClose(expected, network.GetAttentionFeatureImportance(row).ToArray(), 1e-12, "table-order attention");
+    }
+
+    [Theory]
+    [InlineData(1)] // Before the first attention block.
+    [InlineData(2)] // Between the two attention blocks.
+    public void AttentionImportance_RejectsCustomLayersEvenWithTheDefaultTokenizer(int position)
+    {
+        var options = Small();
+        var layers = LayerHelper<double>.CreateDefaultFTTransformerLayers(
+            Architecture(NeuralNetworkTaskType.MultiClassClassification, 3, 3), options).ToList();
+        layers.Insert(position, new ActivationLayer<double>((IActivationFunction<double>)new ReLUActivation<double>()));
+        var architecture = new NeuralNetworkArchitecture<double>(InputType.OneDimensional,
+            NeuralNetworkTaskType.MultiClassClassification, inputSize: 3, outputSize: 3, layers: layers);
+        using var network = new FTTransformerNetwork<double>(architecture, options);
+        Assert.Throws<InvalidOperationException>(() => network.GetAttentionFeatureImportance(Table(2).X));
+    }
+
     [Fact(Timeout = 60000)]
-    public async Task AttentionImportance_IsInTableOrderAndSumsToAtMostOne()
+    public async Task AttentionImportance_AfterTrainingSumsToAtMostOne()
     {
         await Task.Yield();
         var network = Classifier();
@@ -223,7 +261,7 @@ public class FTTransformerNetworkPaperTests
         var importance = network.GetAttentionFeatureImportance(x).ToArray();
         Assert.Equal(3, importance.Length);
         Assert.All(importance, value => Assert.InRange(value, 0.0, 1.0));
-        Assert.InRange(importance.Sum(), 0.0, 1.0);
+        Assert.InRange(importance.Sum(), double.Epsilon, 1.0);
         Assert.Throws<NotSupportedException>(() => network.GetFeatureImportance());
 
         var compressed = Small();

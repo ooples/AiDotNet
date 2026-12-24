@@ -26,6 +26,30 @@ public class AutoIntNetworkPaperTests
 {
     private static readonly Lazy<JsonElement> Fixture = Load("autoint_reference.json");
 
+    [Theory]
+    [InlineData(-0.1)]
+    [InlineData(double.NaN)]
+    [InlineData(1.0)]
+    [InlineData(double.PositiveInfinity)]
+    public void LayerConstructors_RejectInvalidOptionalDropoutRates(double rate)
+    {
+        Assert.Throws<ArgumentOutOfRangeException>("embeddingDropoutRate",
+            () => new AutoIntLayer<double>(3, 1, embeddingDropoutRate: rate));
+        Assert.Throws<ArgumentOutOfRangeException>("deepDropoutRate",
+            () => new AutoIntLayer<double>(3, 1, deepHiddenDimensions: [4], deepDropoutRate: rate));
+        Assert.Throws<ArgumentOutOfRangeException>("deepDropoutRate",
+            () => new AutoIntLayer<double>(3, 1, deepDropoutRate: rate));
+        Assert.Throws<ArgumentOutOfRangeException>("dropoutRate",
+            () => new TabularFeatureEncoderLayer<double>(3, dropoutRate: rate));
+    }
+
+    [Fact]
+    public void LayerConstructors_AcceptZeroToDisableDropout()
+    {
+        _ = new AutoIntLayer<double>(3, 1, embeddingDropoutRate: 0, deepHiddenDimensions: [4], deepDropoutRate: 0);
+        _ = new TabularFeatureEncoderLayer<double>(3, dropoutRate: 0);
+    }
+
     private static NeuralNetworkArchitecture<double> Architecture(NeuralNetworkTaskType task, int columns, int outputs)
         => new(InputType.OneDimensional, task, inputSize: columns, outputSize: outputs);
 
