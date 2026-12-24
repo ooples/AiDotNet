@@ -96,42 +96,6 @@ public partial class TCN<T> : ForecastingModelBase<T>
     #endregion
 
 
-    #region Native Mode Fields
-
-    /// <summary>
-    /// Input projection layer.
-    /// </summary>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> This layer transforms the raw input into a format
-    /// suitable for the TCN blocks (projects to the channel dimension).
-    /// </para>
-    /// </remarks>
-    private ILayer<T>? _inputProjection;
-
-    /// <summary>
-    /// TCN blocks organized by layer. Each block contains two convolutions and dropouts.
-    /// </summary>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> Each block processes the data with a specific dilation factor.
-    /// Block 0 has dilation 1, block 1 has dilation 2, block 2 has dilation 4, and so on.
-    /// </para>
-    /// </remarks>
-    private readonly List<List<ILayer<T>>> _tcnBlocks = [];
-
-    /// <summary>
-    /// Output projection layer.
-    /// </summary>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> This layer transforms the TCN output into the forecast.
-    /// </para>
-    /// </remarks>
-    private ILayer<T>? _outputProjection;
-
-    #endregion
-
     #region Shared Fields
 
     /// <summary>
@@ -361,48 +325,7 @@ public partial class TCN<T> : ForecastingModelBase<T>
             Layers.AddRange(LayerHelper<T>.CreateDefaultTCNLayers(
                 _lookbackWindow, _forecastHorizon, _numFeatures,
                 _numChannels, _kernelSize, _numLayers, _dropout, _useResidualConnections));
-
-            ExtractLayerReferences();
         }
-    }
-
-    /// <summary>
-    /// Extracts references to specific layers from the layer collection.
-    /// </summary>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> After creating all the layers, we organize them into blocks
-    /// so we can apply residual connections properly during the forward pass.
-    /// </para>
-    /// </remarks>
-    private void ExtractLayerReferences()
-    {
-        int idx = 0;
-
-        // Input projection
-        if (idx < Layers.Count)
-            _inputProjection = Layers[idx++];
-
-        // TCN blocks
-        _tcnBlocks.Clear();
-        int layersPerBlock = _dropout > 0 ? 4 : 2; // 2 convolutions + optionally 2 dropouts
-
-        for (int layer = 0; layer < _numLayers; layer++)
-        {
-            var block = new List<ILayer<T>>();
-            for (int i = 0; i < layersPerBlock && idx < Layers.Count - 1; i++)
-            {
-                block.Add(Layers[idx++]);
-            }
-            if (block.Count > 0)
-            {
-                _tcnBlocks.Add(block);
-            }
-        }
-
-        // Output projection
-        if (idx < Layers.Count)
-            _outputProjection = Layers[idx];
     }
 
     /// <summary>
@@ -482,26 +405,8 @@ public partial class TCN<T> : ForecastingModelBase<T>
         return Forward(input);
     }
 
-    private IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? _baseTcnOptimizer;
-
-    /// <summary>
-    /// Trains through an Adam (AMSGrad) optimizer at a reduced learning rate
-    /// (1e-5 vs the 1e-3 framework default). TCN's forecast is unnormalized, so the
-    /// MSE operates at a large scale (~30) with a sharp loss landscape; at 1e-3 the
-    /// cold-start Adam step diverges (loss rose ~32 -> ~48 in one step) and at 1e-4
-    /// the second step still overshoots, tripping MoreData_ShouldNotDegrade. The
-    /// smaller step keeps training stable and monotonic (loss still decreases) while
-    /// the default per-optimizer gradient clipping bounds the update. A fuller fix
-    /// would normalize the output scale (RevIN), tracked separately.
-    /// </summary>
-    protected override IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> GetOrCreateBaseOptimizer()
-        => _baseTcnOptimizer ??= new AdamOptimizer<T, Tensor<T>, Tensor<T>>(
-            this,
-            new AdamOptimizerOptions<T, Tensor<T>, Tensor<T>>
-            {
-                UseAMSGrad = true,
-                InitialLearningRate = 1e-5
-            });
+    /// <summary>Uses the caller's optimizer or the recipe built from the TCN options.</summary>
+    protected override IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> GetOrCreateBaseOptimizer() => _optimizer;
 
     // UpdateParameters was an empty override, silently dropping every restore. The base
     // distributes the vector over the declared enumeration.
@@ -678,24 +583,27 @@ public partial class TCN<T> : ForecastingModelBase<T>
         // [batch, steps, features]: the convolutions run along the steps axis.
         Tensor<T> current = AsSequence(input);
 
-        if (_inputProjection is not null)
-        {
-            current = _inputProjection.Forward(current);
-            activations?.Add("InputProjection", current.Clone());
-        }
+        // Use the canonical layers directly. A saved model can have a different number of
+        // blocks or dropout layers than the temporary architecture used to load it.
+        current = Layers[0].Forward(current);
+        activations?.Add("InputProjection", current.Clone());
 
-        // Temporal blocks (Bai et al. 2018, Fig. 1b): block i convolves causally with dilation 2^i, and its output
-        // is relu(block(x) + x).
-        for (int blockIndex = 0; blockIndex < _tcnBlocks.Count; blockIndex++)
+        // Bai et al. (2018), Fig. 1b. Each block has two causal convolutions,
+        // each optionally followed by dropout, and dilation doubles after each block.
+        int next = 1;
+        int output = Layers.Count - 1;
+        for (int blockIndex = 0; next < output; blockIndex++)
         {
             var blockInput = current;
             int leftPadding = (_kernelSize - 1) * (1 << blockIndex);
-
-            foreach (var layer in _tcnBlocks[blockIndex])
+            for (int step = 0; step < 2 && next < output; step++)
             {
+                var layer = Layers[next++];
                 current = layer is Conv1DLayer<T>
                     ? CausalConv1D(layer, current, leftPadding)
                     : layer.Forward(current);
+                if (next < output && Layers[next] is DropoutLayer<T>)
+                    current = Layers[next++].Forward(current);
             }
 
             if (_useResidualConnections)
@@ -706,11 +614,7 @@ public partial class TCN<T> : ForecastingModelBase<T>
             activations?.Add($"TemporalBlock_{blockIndex}", current.Clone());
         }
 
-        // Output projection
-        if (_outputProjection is not null)
-        {
-            current = _outputProjection.Forward(current);
-        }
+        current = Layers[output].Forward(current);
 
         // The head maps every step to the horizon; the forecast is the last step's, whose causal receptive field
         // 1 + 2(k - 1)(2^n - 1) covers the window.
