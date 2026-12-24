@@ -27,6 +27,25 @@ public class DCGANPaperTests
 
     private static Tensor<double> Tensor(JsonElement values, params int[] shape) => new(shape, new Vector<double>(Values(values)));
 
+    // The PyTorch fixture stores parameters only. Batch normalization's running mean and variance
+    // are buffers in the serialized model, never part of this optimizer vector.
+    private static double[] Weights(NeuralNetworkBase<double> network) =>
+        network.CollectTrainableParameters().SelectMany(parameter => parameter.ToArray()).ToArray();
+
+    private static void SetTrainableWeights(NeuralNetworkBase<double> network, JsonElement weights)
+    {
+        network.MaterializeParameters();
+        var values = Values(weights);
+        var parameters = network.CollectTrainableParameters();
+        Assert.Equal(values.Length, parameters.Sum(p => p.Length));
+        int offset = 0;
+        foreach (var parameter in parameters)
+        {
+            parameter.CopyFromArray(values.AsSpan(offset, parameter.Length).ToArray());
+            offset += parameter.Length;
+        }
+    }
+
     [Theory(Timeout = 300000)]
     [InlineData("authors")]
     [InlineData("kernel4_wide")]
@@ -46,8 +65,8 @@ public class DCGANPaperTests
             EvaluationMode = false,
         };
         var model = new DCGAN<double>(options);
-        SetWeights(model.Generator, reference.GetProperty("beforeG"));
-        SetWeights(model.Discriminator, reference.GetProperty("beforeD"));
+        SetTrainableWeights(model.Generator, reference.GetProperty("beforeG"));
+        SetTrainableWeights(model.Discriminator, reference.GetProperty("beforeD"));
 
         int batch = Whole("batch");
         foreach (var step in reference.GetProperty("steps").EnumerateArray())
@@ -57,8 +76,8 @@ public class DCGANPaperTests
                 Tensor(step.GetProperty("z"), batch, options.LatentSize));
             Assert.Equal(step.GetProperty("lossD").GetDouble(), discriminatorLoss, 7);
             Assert.Equal(step.GetProperty("lossG").GetDouble(), generatorLoss, 7);
-            AssertClose(Values(step.GetProperty("afterD")), model.Discriminator.GetParameters().ToArray(), "discriminator weights", 1e-7);
-            AssertClose(Values(step.GetProperty("afterG")), model.Generator.GetParameters().ToArray(), "generator weights", 1e-7);
+            AssertClose(Values(step.GetProperty("afterD")), Weights(model.Discriminator), "discriminator weights", 1e-7);
+            AssertClose(Values(step.GetProperty("afterG")), Weights(model.Generator), "generator weights", 1e-7);
         }
 
         AssertClose(Values(reference.GetProperty("images")), model.Predict(Tensor(reference.GetProperty("z"), 4, options.LatentSize)).ToArray(),
@@ -71,8 +90,10 @@ public class DCGANPaperTests
         await Task.Yield();
         var model = new DCGAN<float>();
         // ngf = ndf = 128, nz = 100, 5x5 kernels, no biases, 64x64 RGB.
-        Assert.Equal(18_885_760, model.Generator.GetParameterCount());
-        Assert.Equal(17_232_768, model.Discriminator.GetParameterCount());
+        model.Generator.MaterializeParameters();
+        model.Discriminator.MaterializeParameters();
+        Assert.Equal(18_885_760L, model.Generator.TrainableParameterCount);
+        Assert.Equal(17_232_768L, model.Discriminator.TrainableParameterCount);
 
         var weights = model.Discriminator.GetParameters().ToArray();
         double deviation = Math.Sqrt(weights.Take(9600).Average(w => (double)w * w));
