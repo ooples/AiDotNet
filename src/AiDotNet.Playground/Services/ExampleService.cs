@@ -3569,45 +3569,24 @@ Console.WriteLine(""  - Easy adapter merging/switching"");
                 {
                     Id = "qlora",
                     Name = "QLoRA (Quantized LoRA)",
-                    Description = "4-bit quantized LoRA for memory-efficient fine-tuning",
+                    Description = "LoRA on a frozen layer whose weights are rounded to 4 bits",
                     Difficulty = "Advanced",
-                    Tags = ["qlora", "quantization", "fine-tuning", "memory-efficient"],
-                    Code = @"// QLoRA (Quantized LoRA) Fine-tuning
-using AiDotNet.Tensors.Helpers;
+                    Tags = ["qlora", "quantization", "fine-tuning"],
+                    Code = @"// QLoRA: small trainable matrices on top of weights rounded to 4 bits
+using AiDotNet.LoRA.Adapters;
+using AiDotNet.NeuralNetworks.Layers;
 
-Console.WriteLine(""QLoRA: 4-bit Quantized LoRA Fine-tuning"");
-Console.WriteLine();
+var layer = new DenseLayer<double>(8);
+layer.ResolveFromShape(new[] { 16 });
+var before = layer.GetParameters().ToArray();
 
-// QLoRA configuration
-Console.WriteLine(""QLoRA Configuration:"");
-Console.WriteLine(""  Base Model: llama-13b (13 billion parameters)"");
-Console.WriteLine(""  Quantization: 4-bit NF4 (Normal Float 4)"");
-Console.WriteLine(""  Compute Type: BFloat16"");
-Console.WriteLine(""  LoRA Rank: 64"");
-Console.WriteLine(""  LoRA Alpha: 16"");
-Console.WriteLine(""  Target Modules: q_proj, k_proj, v_proj, o_proj"");
-Console.WriteLine();
+var adapter = new QLoRAAdapter<double>(layer, rank: 2);
 
-// Memory comparison
-Console.WriteLine(""Memory Usage Comparison:"");
-Console.WriteLine(""  Full Precision (FP32):  ~52 GB"");
-Console.WriteLine(""  Half Precision (FP16):  ~26 GB"");
-Console.WriteLine(""  QLoRA (4-bit NF4):      ~4 GB"");
-Console.WriteLine();
-
-Console.WriteLine(""Training Configuration:"");
-Console.WriteLine(""  Epochs: 1"");
-Console.WriteLine(""  Batch Size: 1 (limited by memory)"");
-Console.WriteLine(""  Gradient Accumulation: 16 steps"");
-Console.WriteLine(""  Effective Batch Size: 16"");
-Console.WriteLine(""  Learning Rate: 2e-4"");
-Console.WriteLine();
-
-Console.WriteLine(""QLoRA Benefits:"");
-Console.WriteLine(""  - Fine-tune 13B models on single 24GB GPU"");
-Console.WriteLine(""  - NF4 quantization preserves model quality"");
-Console.WriteLine(""  - Double quantization reduces memory further"");
-Console.WriteLine(""  - Paged optimizers prevent OOM errors"");
+var after = adapter.BaseLayer.GetParameters().ToArray();
+Console.WriteLine($""Rounding:            {adapter.Quantization}, {adapter.BlockSize} weights per scale"");
+Console.WriteLine($""Largest change:      {before.Zip(after, (a, b) => Math.Abs(a - b)).Max():F4}"");
+Console.WriteLine($""Trainable weights:   {adapter.ParameterCount} of {before.Length + adapter.ParameterCount}"");
+Console.WriteLine(""The rounded weights are still stored at full precision, so this saves no memory yet."");
 "
                 },
                 new CodeExample
