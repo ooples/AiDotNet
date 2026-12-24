@@ -377,6 +377,19 @@ public abstract partial class LatentDiffusionModelBase<T> : DiffusionModelBase<T
 
     #region ILatentDiffusionModel<T> Implementation
 
+    /// <summary>The number of denoising steps the published model samples with.</summary>
+    /// <remarks>Generation uses it when neither the call nor
+    /// <see cref="DiffusionModelOptions{T}.DefaultInferenceSteps"/> sets a number.</remarks>
+    protected virtual int PublishedInferenceSteps => 50;
+
+    /// <summary>The steps of a generation: the call's own number, else the options', else the published one.</summary>
+    internal int InferenceSteps(int? requested) =>
+        requested ?? (DiffusionOptions.DefaultInferenceSteps != 0 ? DiffusionOptions.DefaultInferenceSteps : PublishedInferenceSteps);
+
+    // Ten steps keep Predict quick; a model made for fewer takes its own number.
+    private protected override int PredictionSteps =>
+        DiffusionOptions.DefaultInferenceSteps != 0 ? DiffusionOptions.DefaultInferenceSteps : Math.Min(10, PublishedInferenceSteps);
+
     /// <inheritdoc />
     public virtual Tensor<T> EncodeToLatent(Tensor<T> image, bool sampleMode = true)
     {
@@ -493,10 +506,11 @@ public abstract partial class LatentDiffusionModelBase<T> : DiffusionModelBase<T
         string? negativePrompt = null,
         int width = 512,
         int height = 512,
-        int numInferenceSteps = 50,
+        int? numInferenceSteps = null,
         double? guidanceScale = null,
         int? seed = null)
     {
+        int steps = InferenceSteps(numInferenceSteps);
         if (Conditioner == null)
             throw new InvalidOperationException("Text-to-image generation requires a conditioning module.");
 
@@ -519,7 +533,7 @@ public abstract partial class LatentDiffusionModelBase<T> : DiffusionModelBase<T
         var latents = SampleNoiseTensor(latentShape, rng);
 
         // Set up scheduler; sigma-space schedulers start from noise of standard deviation sigma_max
-        SetSchedulerTimesteps(numInferenceSteps, latents._shape);
+        SetSchedulerTimesteps(steps, latents._shape);
         latents = ScaleInitialNoise(latents);
 
         // Denoising loop
@@ -545,7 +559,7 @@ public abstract partial class LatentDiffusionModelBase<T> : DiffusionModelBase<T
             // Scheduler step
             var latentVector = latents.ToVector();
             var noiseVector = noisePrediction.ToVector();
-            latentVector = Scheduler.Step(noiseVector, timestep, latentVector, NumOps.Zero);
+            latentVector = TakeSchedulerStep(noiseVector, timestep, latentVector, () => SampleNoiseTensor(latentShape, rng).ToVector());
             latents = new Tensor<T>(latentShape, latentVector);
         }
 
@@ -559,10 +573,11 @@ public abstract partial class LatentDiffusionModelBase<T> : DiffusionModelBase<T
         string prompt,
         string? negativePrompt = null,
         double strength = 0.8,
-        int numInferenceSteps = 50,
+        int? numInferenceSteps = null,
         double? guidanceScale = null,
         int? seed = null)
     {
+        int steps = InferenceSteps(numInferenceSteps);
         if (Conditioner == null)
             throw new InvalidOperationException("Image-to-image generation requires a conditioning module.");
 
@@ -588,11 +603,12 @@ public abstract partial class LatentDiffusionModelBase<T> : DiffusionModelBase<T
         var negativeEmbedding = useCFG ? EncodeGuidanceNegative(negativePrompt, promptEmbedding) : null;
 
         // Calculate starting timestep based on strength
-        SetSchedulerTimesteps(numInferenceSteps, latents._shape);
-        var startStep = (int)(numInferenceSteps * (1.0 - strength));
+        SetSchedulerTimesteps(steps, latents._shape);
+        double requestedSteps = steps * strength;
+        int startStep = steps - (int)Math.Ceiling(requestedSteps);
 
-        // If startStep equals numInferenceSteps, there's nothing to denoise
-        if (startStep >= numInferenceSteps)
+        // If startStep equals the number of steps, there's nothing to denoise
+        if (startStep >= steps)
         {
             return DecodeFromLatent(latents);
         }
@@ -603,15 +619,34 @@ public abstract partial class LatentDiffusionModelBase<T> : DiffusionModelBase<T
             return DecodeFromLatent(latents);
         }
 
-        var startTimestep = Scheduler.Timesteps[startIndex];
+        var timesteps = Scheduler.Timesteps;
+        int startTimestep = timesteps[startIndex];
+        double partialStep = requestedSteps - Math.Floor(requestedSteps);
+        if (partialStep > 0.0 && Scheduler is DDIMScheduler<T>)
+        {
+            // DDIM reads both alpha and the next level from this grid. Move only the first
+            // active level within its interval, keeping the configured step count intact.
+            int next = startIndex + 1 < timesteps.Length ? timesteps[startIndex + 1] : -1;
+            startTimestep = next + Math.Max(1, (int)Math.Round(partialStep * (startTimestep - next)));
+            timesteps[startIndex] = startTimestep;
+        }
 
         // Add noise to latents at starting timestep, in the scheduler's sampling coordinates
         var rng = CreateInferenceRng(seed);
         var noise = SampleNoiseTensor(latentShape, rng);
-        latents = NoiseToTimestep(latents, noise, startTimestep);
+        var noisy = NoiseToTimestep(latents, noise, startTimestep);
+        if (partialStep > 0.0 && Scheduler is not DDIMScheduler<T>)
+        {
+            // Other schedulers can maintain separate sigma tables. Keep their grid intact
+            // and interpolate the two forward samples using the same draw of noise.
+            int nextIndex = ScheduleStartIndex(timesteps, startStep + 1);
+            var lower = nextIndex < timesteps.Length ? NoiseToTimestep(latents, noise, timesteps[nextIndex]) : latents;
+            noisy = Engine.TensorAdd(lower, Engine.TensorMultiplyScalar(Engine.TensorSubtract(noisy, lower), NumOps.FromDouble(partialStep)));
+        }
+        latents = noisy;
 
         // Denoising loop (starting from startStep)
-        foreach (var timestep in Scheduler.Timesteps.Skip(startIndex))
+        foreach (var timestep in timesteps.Skip(startIndex))
         {
             Tensor<T> noisePrediction;
             var modelInput = ScaleModelInputForStep(latents, timestep);
@@ -629,7 +664,7 @@ public abstract partial class LatentDiffusionModelBase<T> : DiffusionModelBase<T
 
             var latentVector = latents.ToVector();
             var noiseVector = noisePrediction.ToVector();
-            latentVector = Scheduler.Step(noiseVector, timestep, latentVector, NumOps.Zero);
+            latentVector = TakeSchedulerStep(noiseVector, timestep, latentVector, () => SampleNoiseTensor(latentShape, rng).ToVector());
             latents = new Tensor<T>(latentShape, latentVector);
         }
 
@@ -646,7 +681,7 @@ public abstract partial class LatentDiffusionModelBase<T> : DiffusionModelBase<T
         Tensor<T> mask,
         string prompt,
         string? negativePrompt = null,
-        int numInferenceSteps = 50,
+        int? numInferenceSteps = null,
         double? guidanceScale = null,
         int? seed = null)
     {
@@ -674,12 +709,14 @@ public abstract partial class LatentDiffusionModelBase<T> : DiffusionModelBase<T
         var latents = SampleNoiseTensor(latentShape, rng);
 
         // Set up scheduler; sigma-space schedulers start from noise of standard deviation sigma_max
-        SetSchedulerTimesteps(numInferenceSteps, latents._shape);
+        SetSchedulerTimesteps(InferenceSteps(numInferenceSteps), latents._shape);
         latents = ScaleInitialNoise(latents);
 
         // Denoising loop
-        foreach (var timestep in Scheduler.Timesteps)
+        var timesteps = Scheduler.Timesteps;
+        for (int index = 0; index < timesteps.Length; index++)
         {
+            int timestep = timesteps[index];
             Tensor<T> noisePrediction;
             var modelInput = ScaleModelInputForStep(latents, timestep);
 
@@ -697,11 +734,12 @@ public abstract partial class LatentDiffusionModelBase<T> : DiffusionModelBase<T
             // Scheduler step
             var latentVector = latents.ToVector();
             var noiseVector = noisePrediction.ToVector();
-            latentVector = Scheduler.Step(noiseVector, timestep, latentVector, NumOps.Zero);
+            latentVector = TakeSchedulerStep(noiseVector, timestep, latentVector, () => SampleNoiseTensor(latentShape, rng).ToVector());
             latents = new Tensor<T>(latentShape, latentVector);
 
-            // Blend with original latents in unmasked regions
-            latents = BlendLatentsWithMask(latents, originalLatents, latentMask, timestep);
+            // The generated sample has already advanced. Preserve the source at that same noise level.
+            int next = index + 1 < timesteps.Length ? timesteps[index + 1] : -1;
+            latents = BlendLatentsWithMask(latents, originalLatents, latentMask, next);
         }
 
         return DecodeFromLatent(latents);
@@ -1114,26 +1152,26 @@ public abstract partial class LatentDiffusionModelBase<T> : DiffusionModelBase<T
     /// <param name="generated">The generated latents.</param>
     /// <param name="original">The original latents.</param>
     /// <param name="mask">The mask (1 = inpaint, 0 = keep original).</param>
-    /// <param name="timestep">Current timestep for noise addition to original.</param>
+    /// <param name="timestep">The next noise level, or -1 for the clean original after the last step.</param>
     /// <returns>Blended latents.</returns>
     protected virtual Tensor<T> BlendLatentsWithMask(Tensor<T> generated, Tensor<T> original, Tensor<T> mask, int timestep)
     {
-        // Add noise to original latents at current timestep
-        // Use a seeded RNG based on timestep for consistency across calls
-        // This ensures the same noise is used for the same timestep during denoising
-        var seededRng = RandomHelper.CreateSeededRandom(timestep);
-        var noise = SampleNoiseTensor(original._shape, seededRng);
-        var noisyOriginal = NoiseToTimestep(original, noise, timestep).ToVector();
+        var preserved = original;
+        if (timestep >= 0)
+        {
+            var seededRng = RandomHelper.CreateSeededRandom(timestep);
+            var noise = SampleNoiseTensor(original._shape, seededRng);
+            preserved = NoiseToTimestep(original, noise, timestep);
+        }
 
         // Blend: mask * generated + (1 - mask) * noisy_original, with the [B, 1, H, W] mask expanded to every
         // latent channel
         var genShape = generated._shape;
         var maskAll = Engine.TensorBroadcastTo(Engine.TensorNarrow(mask, 1, 0, 1),
             new[] { genShape[0], genShape[1], genShape[2], genShape[3] });
-        var noisyOriginalTensor = new Tensor<T>(genShape, noisyOriginal);
         var result = Engine.TensorAdd(
             Engine.TensorMultiply(maskAll, generated),
-            Engine.TensorMultiply(Engine.ScalarMinusTensor(NumOps.One, maskAll), noisyOriginalTensor));
+            Engine.TensorMultiply(Engine.ScalarMinusTensor(NumOps.One, maskAll), preserved));
         return result;
     }
 
