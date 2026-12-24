@@ -220,9 +220,15 @@ public static class PretrainedRegistry
         // Two-stage detectors (torchvision, COCO category ids: NumClasses = 90)
         ["fasterrcnnm-coco"] = "https://download.pytorch.org/models/fasterrcnn_resnet50_fpn_coco-258fb6c6.pth",
 
-        // DETR weights
-        ["detr-resnet50-coco"] = "https://dl.fbaipublicfiles.com/detr/detr-r50-e632da11.pth",
-        ["detr-resnet101-coco"] = "https://dl.fbaipublicfiles.com/detr/detr-r101-2c7b67e5.pth",
+        // DETR (COCO category ids: NumClasses = 91)
+        ["detrm-coco"] = "https://dl.fbaipublicfiles.com/detr/detr-r50-e632da11.pth",
+        ["detrl-coco"] = "https://dl.fbaipublicfiles.com/detr/detr-r101-2c7b67e5.pth",
+
+        // RT-DETR (the authors' COCO models: NumClasses = 80)
+        ["rtdetrn-coco"] = "https://github.com/lyuwenyu/storage/releases/download/v0.1/rtdetr_r18vd_dec3_6x_coco_from_paddle.pth",
+        ["rtdetrs-coco"] = "https://github.com/lyuwenyu/storage/releases/download/v0.1/rtdetr_r34vd_dec4_6x_coco_from_paddle.pth",
+        ["rtdetrm-coco"] = "https://github.com/lyuwenyu/storage/releases/download/v0.1/rtdetr_r50vd_6x_coco_from_paddle.pth",
+        ["rtdetrl-coco"] = "https://github.com/lyuwenyu/storage/releases/download/v0.1/rtdetr_r101vd_6x_coco_from_paddle.pth",
 
         // Text detection
         ["craft-general"] = "https://huggingface.co/Manbehindthemadness/craft_mlt_25k/resolve/31829d3ed627880337df7c4a5c12804f08ce7d2a/craft_mlt_25k.pth",

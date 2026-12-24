@@ -66,6 +66,12 @@ public sealed class TwoStageDetectionLossOptions
 
     private double? _roiBackgroundIoULow;
 
+    // Json.NET checks <property>Specified when saving the detector's constructor options. Preserve an
+    // unset choice so Faster and Mask R-CNN still select their own defaults, even in a partial override.
+    private bool RpnRegressionWeightSpecified => ConfiguredRpnRegressionWeight.HasValue;
+    private bool RoiBatchSizePerImageSpecified => _roiBatchSizePerImage.HasValue;
+    private bool RoiBackgroundIoULowSpecified => _roiBackgroundIoULow.HasValue;
+
     /// <summary>Weight of the detection-head box-regression term.</summary>
     /// <remarks><para><b>For Beginners:</b> balances box correction against class scoring in the final head.</para></remarks>
     public double RoiRegressionWeight { get; set; } = 1.0;
@@ -94,15 +100,15 @@ public sealed class TwoStageDetectionLossOptions
     /// <summary>A copy for a one-stage head whose unset values are torchvision's (<c>FasterRCNN.__init__</c>).</summary>
     internal TwoStageDetectionLossOptions TorchvisionSnapshot()
     {
-        var copy = Snapshot(1);
+        var copy = (TwoStageDetectionLossOptions)MemberwiseClone();
         copy.ConfiguredRpnRegressionWeight ??= 1.0;
         copy._roiBatchSizePerImage ??= 512;
         copy._roiBackgroundIoULow ??= 0.0;
         copy.StageBoxRegressionWeights ??= new[] { new[] { 10.0, 10.0, 5.0, 5.0 } };
-        return copy;
+        return copy.Snapshot(1);
     }
 
-    internal TwoStageDetectionLossOptions Snapshot(int stages)
+    internal TwoStageDetectionLossOptions Copy()
     {
         var copy = (TwoStageDetectionLossOptions)MemberwiseClone();
         copy.StageForegroundIoU = (double[])(StageForegroundIoU ?? throw new ArgumentNullException(nameof(StageForegroundIoU))).Clone();
@@ -110,6 +116,12 @@ public sealed class TwoStageDetectionLossOptions
         copy.StageBoxRegressionWeights = StageBoxRegressionWeights is { } boxWeights
             ? Array.ConvertAll(boxWeights, weights => (double[])(weights ?? throw new ArgumentNullException(nameof(StageBoxRegressionWeights))).Clone())
             : null;
+        return copy;
+    }
+
+    internal TwoStageDetectionLossOptions Snapshot(int stages)
+    {
+        var copy = Copy();
         copy.Validate(stages);
         return copy;
     }

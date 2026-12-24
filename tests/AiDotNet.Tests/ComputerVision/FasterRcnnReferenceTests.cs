@@ -13,7 +13,9 @@ using AiDotNet.ComputerVision.Detection.ObjectDetection.RCNN;
 using AiDotNet.ComputerVision.Detection.ObjectDetection.YOLO;
 using AiDotNet.ModelLoading;
 using AiDotNet.Models.Options;
+using AiDotNet.Tensors.Engines;
 using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Tensors.Helpers;
 using AiDotNet.Tensors.LinearAlgebra;
 using Xunit;
 
@@ -27,6 +29,102 @@ namespace AiDotNet.Tests.ComputerVision;
 /// </summary>
 public class FasterRcnnReferenceTests
 {
+    [Fact]
+    public void TorchvisionSnapshot_ValidatesResolvedValuesAndPreservesTheSource()
+    {
+        var options = new TwoStageDetectionLossOptions { StageForegroundIoU = new[] { 0.05 } };
+        var snapshot = options.TorchvisionSnapshot();
+        Assert.Equal(0.0, snapshot.RoiBackgroundIoULow);
+        Assert.Equal(0.1, options.RoiBackgroundIoULow);
+        Assert.NotSame(options.StageForegroundIoU, snapshot.StageForegroundIoU);
+        options.RoiBackgroundIoULow = 0.1;
+        Assert.Throws<ArgumentOutOfRangeException>(() => options.TorchvisionSnapshot());
+    }
+
+    [Fact]
+    public void AnchorValidation_RejectsCollapsedAndOverflowingDimensionsAfterPresetRounding()
+    {
+        var options = new RcnnOptions { AnchorSizes = Enumerable.Repeat(0.1, 5).ToArray(), AnchorAspectRatios = new[] { 1.0 } };
+        Assert.Throws<ArgumentException>(() => RcnnSettings.Create(options));
+        options.Preset = RcnnPreset.MMDetection;
+        Assert.False(RcnnSettings.Create(options).TorchvisionAnchors);
+        options.AnchorSizes = Enumerable.Repeat(double.MaxValue, 5).ToArray();
+        options.AnchorAspectRatios = new[] { 4.0 };
+        Assert.Throws<ArgumentException>(() => RcnnSettings.Create(options));
+        Assert.True(RcnnSettings.Create(new RcnnOptions()).TorchvisionAnchors);
+    }
+
+    [Theory]
+    [InlineData(RcnnPreset.MMDetection, 2)]
+    [InlineData(RcnnPreset.Torchvision, 1)]
+    public void CoincidentObjects_AreMatchedByTheSelectedPreset(RcnnPreset preset, int secondClass)
+    {
+        using var model = new FasterRCNN<double>(new ObjectDetectionOptions<double>
+        {
+            Size = ModelSize.Nano, NumClasses = 2, InputSize = new[] { 64, 64 }, Rcnn = new RcnnOptions { Preset = preset }
+        });
+        double[] box = { 1.0, 2.0, 12.0, 14.0 };
+        var sample = model.SampleRegions(Array.Empty<double>(), new[] { box, box }, new[] { 0, 1 }, new Random(42));
+        Assert.Equal(new[] { 1, secondClass }, sample.Classes);
+    }
+
+    [Theory]
+    [InlineData(false, 1)]
+    [InlineData(true, 2)]
+    public void MmdetectionsLowQualityMatches_MoveAProposalToTheObjectItCoversBest(bool matchLowQuality, int expected)
+    {
+        // The proposal overlaps the first object by 10/11 and the second by 11/16, and is the best proposal of both. MMDetection's
+        // configurations switch the low-quality matches off for Faster R-CNN's box head and on for Mask R-CNN's.
+        double[] proposal = { 0, 0, 10, 11 };
+        var gold = new[] { new double[] { 0, 0, 10, 10 }, new double[] { 0, 0, 10, 16 } };
+        var classes = new[] { 0, 1 };
+
+        var sample = RcnnBoxHead<double>.Sample(proposal, gold, classes, new TwoStageDetectionLossOptions().TorchvisionSnapshot(), new Random(42), matchLowQuality);
+
+        Assert.Equal(new[] { expected, 1, 2 }, sample.Classes);
+        if (matchLowQuality) return;
+        using var model = new FasterRCNN<double>(new ObjectDetectionOptions<double>
+        {
+            Size = ModelSize.Nano, NumClasses = 2, InputSize = new[] { 64, 64 }, Rcnn = new RcnnOptions { Preset = RcnnPreset.MMDetection }
+        });
+        Assert.Equal(sample.Classes, model.SampleRegions(proposal, gold, classes, new Random(42)).Classes);
+    }
+
+    [Fact]
+    public void RawBatchTraining_UsesOneProposalLimitPerImage()
+    {
+        using var model = new FasterRCNN<double>(new ObjectDetectionOptions<double>
+        {
+            Size = ModelSize.Nano, NumClasses = 2, InputSize = new[] { 64, 64 }, Rcnn = new RcnnOptions { InferenceProposals = 1 }
+        });
+        var images = new Tensor<double>(new[] { 2, 3, 64, 64 });
+        var targets = model.Predict(images);
+        Assert.Equal(2, targets.Shape[0]);
+        model.Train(images, targets);
+    }
+
+    [Fact]
+    public void ReferenceSgd_MomentumSurvivesAnArenaRewind()
+    {
+        var optimizer = new ReferenceSgdOptimizer<double>(null, learningRate: 0.1, momentum: 0.9, weightDecay: 0);
+        var parameter = new Tensor<double>(new[] { 256 });
+        var gradient = new Tensor<double>(new[] { 256 });
+        parameter.AsWritableSpan().Fill(1);
+        gradient.AsWritableSpan().Fill(1);
+        var gradients = new Dictionary<Tensor<double>, Tensor<double>> { [parameter] = gradient };
+        var step = new TapeStepContext<double>(new[] { parameter }, gradients, loss: 0.0);
+
+        using var arena = TensorArena.Create();
+        optimizer.Step(step);
+        Assert.Equal(0.9, parameter[0], 12);
+        arena.Reset();
+        for (int i = 0; i < 8; i++)
+            _ = AiDotNetEngine.Current.TensorMultiplyScalar(gradient, 42.0);
+        gradient.AsWritableSpan().Clear();
+        optimizer.Step(step);
+        Assert.Equal(0.81, parameter[0], 12);
+    }
+
     private const double RawTolerance = 1e-8;
 
     // torchvision scales the boxes back to the image by a single-precision ratio.
@@ -297,9 +395,10 @@ public class FasterRcnnReferenceTests
         var prediction = model.Predict(input).ToArray();
         var result = new AiModelBuilder<double, Tensor<double>, Tensor<double>>().ConfigureModel(model).BuildForInference();
         Assert.Equal(prediction, result.Predict(input).ToArray());
-        var restored = new AiDotNet.Models.Results.AiModelResult<double, Tensor<double>, Tensor<double>>();
+        using var restored = new AiDotNet.Models.Results.AiModelResult<double, Tensor<double>, Tensor<double>>();
         restored.Deserialize(result.Serialize());
         Assert.Equal(prediction, restored.Predict(input).ToArray());
+        AssertSame(expected, restored.Model, "builder");
 
         using var trained = Loaded("published");
         using var built = Loaded("published");
@@ -308,7 +407,7 @@ public class FasterRcnnReferenceTests
         Assert.Equal(trained.GetParameters().ToArray(), built.GetParameters().ToArray());
     }
 
-    private static void AssertSame(List<Detection<double>> expected, object copy, string what)
+    private static void AssertSame(List<Detection<double>> expected, object? copy, string what)
     {
         var detector = Assert.IsType<FasterRCNN<double>>(copy);
         var actual = detector.Detect(Image(0.3)).Detections;

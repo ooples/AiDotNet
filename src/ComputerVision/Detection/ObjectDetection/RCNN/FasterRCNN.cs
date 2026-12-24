@@ -96,6 +96,7 @@ public partial class FasterRCNN<T> : ObjectDetectorBase<T>, IDetectionTrainingMo
     /// Detection options. <see cref="ObjectDetectionOptions{T}.Size"/> selects the ResNet's depth (18, 34, 50, 101 or 152
     /// layers) unless <see cref="ObjectDetectionOptions{T}.Backbone"/> does; Medium, ResNet-50, is the published model.
     /// </param>
+    [Newtonsoft.Json.JsonConstructor]
     public FasterRCNN(ObjectDetectionOptions<T> options) : base(options)
     {
         _settings = RcnnSettings.Create(options.Rcnn);
@@ -288,7 +289,9 @@ public partial class FasterRCNN<T> : ObjectDetectorBase<T>, IDetectionTrainingMo
     {
         if (input is null) throw new ArgumentNullException(nameof(input));
         if (expectedOutput is null) throw new ArgumentNullException(nameof(expectedOutput));
-        if (expectedOutput.Length != PaddedPredictionLength(input))
+        // The base step, like Predict, runs the padded heads one image at a time. A joined batch can
+        // have more proposals than fit in the single-image layout PaddedPredictionLength probes.
+        if ((input.Rank == 4 && input.Shape[0] > 1) || expectedOutput.Length != PaddedPredictionLength(input))
         {
             base.Train(input, expectedOutput);
             return;
@@ -403,11 +406,18 @@ public partial class FasterRCNN<T> : ObjectDetectorBase<T>, IDetectionTrainingMo
         var frame = new RcnnBoxes.Frame(0, 0, width, height);
         var proposalLoss = _rpn.Loss(regions, gold, frame, _lossOptions, random);
         var samples = _rpn.Proposals(regions, frame, _settings.TrainingCandidates, _settings.TrainingProposals)
-            .Select((proposals, b) => RcnnBoxHead<T>.Sample(proposals, gold[b], classes[b], _lossOptions, random)).ToList();
+            .Select((proposals, b) => SampleRegions(proposals, gold[b], classes[b], random)).ToList();
         var (boxes, owners) = RcnnBoxHead<T>.Join(samples.Select(sample => sample.Boxes).ToList());
         var (logits, deltas) = _boxHead.Forward(pyramid, EnsureBackbone.Strides, boxes, owners);
         return Engine.TensorAdd(proposalLoss, _boxHead.Loss(logits, deltas, samples, gold, _lossOptions));
     }
+
+    /// <summary>
+    /// Samples the proposals of one image with the preset's policy for matching ground-truth regions. MMDetection's Faster R-CNN has
+    /// <c>match_low_quality=False</c> here, unlike its Mask R-CNN.
+    /// </summary>
+    internal RcnnBoxHead<T>.Regions SampleRegions(double[] proposals, IReadOnlyList<double[]> gold, IReadOnlyList<int> classes, Random random)
+        => RcnnBoxHead<T>.Sample(proposals, gold, classes, _lossOptions, random, matchLowQuality: _settings.AssignsBestToItsObject ? false : null);
 
     /// <inheritdoc/>
     protected override List<Detection<T>> PostProcess(

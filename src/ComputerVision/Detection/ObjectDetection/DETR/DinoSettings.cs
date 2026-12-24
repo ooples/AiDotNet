@@ -21,6 +21,7 @@ internal sealed record DinoSettings(ResNetVariant? ResNet, SwinVariant? Swin, in
     public static DinoSettings Create<T>(ObjectDetectionOptions<T> options)
     {
         var o = options as DINOOptions<T> ?? new DINOOptions<T>();
+        options.ValidateForSetPrediction("DINO", pads: false);
         o.Validate();
         SwinVariant? swin = options.Backbone switch
         {

@@ -88,9 +88,11 @@ public sealed class DetrSetLossOptions
         FocalAlpha = 0.75
     };
 
+    internal DetrSetLossOptions Copy() => (DetrSetLossOptions)MemberwiseClone();
+
     internal DetrSetLossOptions Snapshot()
     {
-        var copy = (DetrSetLossOptions)MemberwiseClone();
+        var copy = Copy();
         copy.Validate();
         return copy;
     }

@@ -34,6 +34,41 @@ public class RTDETROptions<T> : ObjectDetectionOptions<T>
         LabelNoiseRatio = 0.5;
         BoxNoiseScale = 1.0;
         PositionalTemperature = 10000;
+        Architecture = DetectionArchitecture.RTDETR;
+    }
+
+    /// <summary>Copies every setting of <paramref name="other"/>. The copy has arrays and option groups of its own.</summary>
+    /// <param name="other">The options to copy.</param>
+    /// <exception cref="ArgumentNullException"><paramref name="other"/> is null.</exception>
+    public RTDETROptions(RTDETROptions<T> other) : base(other)
+    {
+        DecoderHiddenDimension = other.DecoderHiddenDimension;
+        NumHeads = other.NumHeads;
+        DecoderFeedForwardDimension = other.DecoderFeedForwardDimension;
+        NumQueries = other.NumQueries;
+        NumSamplingPoints = other.NumSamplingPoints;
+        DenoisingQueries = other.DenoisingQueries;
+        LabelNoiseRatio = other.LabelNoiseRatio;
+        BoxNoiseScale = other.BoxNoiseScale;
+        PositionalTemperature = other.PositionalTemperature;
+        EncoderHiddenDimension = other.EncoderHiddenDimension;
+        EncoderFeedForwardDimension = other.EncoderFeedForwardDimension;
+        EncoderLayers = other.EncoderLayers;
+        EncoderExpansion = other.EncoderExpansion;
+        EncoderDepthMultiplier = other.EncoderDepthMultiplier;
+        EncoderDropout = other.EncoderDropout;
+        DecoderLayers = other.DecoderLayers;
+        EvaluationDecoderLayer = other.EvaluationDecoderLayer;
+        DecoderDropout = other.DecoderDropout;
+        FeatureLevels = other.FeatureLevels;
+        LearnedInitialQueries = other.LearnedInitialQueries;
+        TrainingSizes = (int[]?)other.TrainingSizes?.Clone();
+        AuxiliaryLosses = other.AuxiliaryLosses;
+        FreezeBackboneNormalization = other.FreezeBackboneNormalization;
+        LearningRate = other.LearningRate;
+        BackboneLearningRate = other.BackboneLearningRate;
+        WeightDecay = other.WeightDecay;
+        MaxGradientNorm = other.MaxGradientNorm;
     }
 
     /// <summary>Decoder width (hidden_dim). Paper: 256.</summary>
@@ -151,8 +186,12 @@ public class RTDETROptions<T> : ObjectDetectionOptions<T>
     /// <summary>Checks RT-DETR's settings, with the published value in place of each that is null.</summary>
     /// <exception cref="ArgumentOutOfRangeException">A setting is outside its range.</exception>
     /// <exception cref="ArgumentException">Two settings do not fit together.</exception>
+    /// <exception cref="NotSupportedException">An inherited setting belongs to other detectors.</exception>
     public void Validate()
     {
+        if (Architecture != DetectionArchitecture.RTDETR)
+            throw new ArgumentException($"Architecture must be {DetectionArchitecture.RTDETR}, not {Architecture}.", nameof(Architecture));
+        ValidateForSetPrediction("RT-DETR", pads: ResizeMode == ImageResizeMode.ShortestEdge);
         foreach (var (name, value, minimum) in new (string, int?, int)[]
         {
             (nameof(DecoderHiddenDimension), DecoderHiddenDimension, 1), (nameof(NumHeads), NumHeads, 1),

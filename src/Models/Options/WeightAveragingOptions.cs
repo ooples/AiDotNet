@@ -19,6 +19,22 @@ namespace AiDotNet.Models.Options;
 /// </remarks>
 public class WeightAveragingOptions
 {
+    /// <summary>Creates the options with RT-DETR's published values.</summary>
+    public WeightAveragingOptions()
+    {
+    }
+
+    /// <summary>Copies every setting of <paramref name="other"/>.</summary>
+    /// <param name="other">The options to copy.</param>
+    /// <exception cref="ArgumentNullException"><paramref name="other"/> is null.</exception>
+    public WeightAveragingOptions(WeightAveragingOptions other)
+    {
+        if (other is null) throw new ArgumentNullException(nameof(other));
+        Enabled = other.Enabled;
+        Decay = other.Decay;
+        WarmupSteps = other.WarmupSteps;
+    }
+
     /// <summary>Whether the average is kept. Default: true.</summary>
     public bool Enabled { get; set; } = true;
 

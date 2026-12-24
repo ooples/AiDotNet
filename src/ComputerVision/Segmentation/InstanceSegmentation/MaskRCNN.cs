@@ -50,7 +50,9 @@ namespace AiDotNet.ComputerVision.Segmentation.InstanceSegmentation;
 public partial class MaskRCNN<T> : InstanceSegmenterBase<T>, IHostProposalVisionModel
 {
     private const int FpnChannels = 256;
+    private const string BackboneId = "mask-rcnn/backbone";
 
+    [ParameterAlias(BackboneId)]
     private readonly ResNet<T> _backbone;
     private readonly FPN<T> _fpn;
     private readonly RcnnSettings _settings;
@@ -98,6 +100,15 @@ public partial class MaskRCNN<T> : InstanceSegmenterBase<T>, IHostProposalVision
         _lossOptions = (options.TwoStageLoss ?? new TwoStageDetectionLossOptions()).TorchvisionSnapshot();
         // Layers start in training mode, in which a batch norm would read the image's own statistics.
         SetTrainingModeCore(false);
+    }
+
+    /// <inheritdoc/>
+    protected override void RegisterComponents()
+    {
+        base.RegisterComponents();
+        // A concrete ResNet would otherwise be saved as child state only. The optimizer
+        // needs its live tensors so FrozenTensors can exclude just the frozen stages and norms.
+        RegisterParameterComponent(BackboneId, _backbone);
     }
 
     // The mask channels before the first class.
@@ -377,7 +388,7 @@ public partial class MaskRCNN<T> : InstanceSegmenterBase<T>, IHostProposalVision
         var loss = _rpn.Loss(regions, gold, WholeInput(input), _lossOptions, random);
         var samples = _rpn.Proposals(regions, WholeInput(input), _settings.TrainingCandidates, _settings.TrainingProposals)
             .Select((proposals, b) => RcnnBoxHead<T>.Sample(proposals, gold[b], targets[b].Select(target => target.ClassId).ToList(), _lossOptions, random,
-                assignBestToItsObject: _settings.AssignsBestToItsObject)).ToList();
+                matchLowQuality: _settings.AssignsBestToItsObject ? true : null)).ToList();
         var (boxes, owners) = RcnnBoxHead<T>.Join(samples.Select(sample => sample.Boxes).ToList());
         var (logits, deltas) = _boxHead.Forward(pyramid, _backbone.Strides, boxes, owners);
         loss = Engine.TensorAdd(loss, _boxHead.Loss(logits, deltas, samples, gold, _lossOptions));

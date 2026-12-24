@@ -1,4 +1,5 @@
 using System;
+using System.IO;
 using System.Linq;
 using System.Reflection;
 using System.Text.Json;
@@ -7,6 +8,7 @@ using AiDotNet.ComputerVision.Detection;
 using AiDotNet.ComputerVision.Detection.ObjectDetection;
 using AiDotNet.ComputerVision.Detection.ObjectDetection.RCNN;
 using AiDotNet.ComputerVision.Detection.ObjectDetection.YOLO;
+using AiDotNet.ComputerVision.Segmentation.InstanceSegmentation;
 using AiDotNet.ComputerVision.Weights;
 using AiDotNet.Models.Options;
 using AiDotNet.Tensors.LinearAlgebra;
@@ -25,6 +27,150 @@ public class DetectionSharedReferenceTests
         Size = ModelSize.Nano, NumClasses = 2, InputSize = new[] { 64, 64 }
     };
 
+    [Fact]
+    public void DetectorOptionCopies_PreserveUnsetValuesAndRejectNullSources()
+    {
+        Assert.Equal("other", Assert.Throws<ArgumentNullException>(() => new DetrOptions(null!)).ParamName);
+        Assert.Equal("other", Assert.Throws<ArgumentNullException>(() => new RcnnOptions(null!)).ParamName);
+        var detr = new DetrOptions();
+        var rcnn = new RcnnOptions();
+        Assert.Equivalent(detr, new DetrOptions(detr), strict: true);
+        Assert.Equivalent(rcnn, new RcnnOptions(rcnn), strict: true);
+    }
+
+    [Fact]
+    public void DetectorOptionCopies_KeepEverySettingAndShareNoArraysOrGroups()
+    {
+        AssertCopied(new ObjectDetectionOptions<double>(), other => new ObjectDetectionOptions<double>(other));
+        AssertCopied(new RTDETROptions<double>(), other => new RTDETROptions<double>(other));
+        AssertCopied(new DINOOptions<double>(), other => new DINOOptions<double>(other));
+        AssertCopied(new WeightAveragingOptions(), other => new WeightAveragingOptions(other));
+    }
+
+    private static void AssertCopied<TOptions>(TOptions original, Func<TOptions, TOptions> copy) where TOptions : class
+    {
+        Change(original);
+        var copied = copy(original);
+        foreach (var property in typeof(TOptions).GetProperties())
+        {
+            object? expected = property.GetValue(original), actual = property.GetValue(copied);
+            Assert.NotNull(expected);
+            if (property.PropertyType.IsClass && property.PropertyType != typeof(string)) Assert.NotSame(expected, actual);
+            Assert.Equivalent(expected, actual, strict: true);
+        }
+    }
+
+    // Gives every setting a value other than its default.
+    private static void Change(object options)
+    {
+        foreach (var property in options.GetType().GetProperties())
+        {
+            var type = Nullable.GetUnderlyingType(property.PropertyType) ?? property.PropertyType;
+            object? current = property.GetValue(options);
+            object value;
+            if (type == typeof(bool)) value = current is not true;
+            else if (type == typeof(int)) value = (current as int? ?? 0) + 1;
+            else if (type == typeof(double)) value = (current as double? ?? 0.0) + 0.25;
+            else if (type == typeof(string)) value = "other";
+            else if (type == typeof(string[])) value = new[] { "one", "two" };
+            else if (type == typeof(int[])) value = new[] { 32, 64 };
+            else if (type == typeof(double[])) value = new[] { 0.25, 0.75 };
+            else if (type == typeof(double[][])) value = new[] { new[] { 1.0, 2.0 } };
+            else if (type.IsEnum) value = Enum.GetValues(type).Cast<object>().First(choice => !choice.Equals(current));
+            else
+            {
+                value = Activator.CreateInstance(type) ?? throw new InvalidOperationException($"No {type.Name}.");
+                Change(value);
+            }
+            property.SetValue(options, value);
+        }
+    }
+
+    [Fact]
+    public void PublishedDetrModels_HaveADownloadAddress()
+    {
+        foreach (var (architecture, sizes) in new[]
+        {
+            (DetectionArchitecture.DETR, new[] { ModelSize.Medium, ModelSize.Large }),
+            (DetectionArchitecture.RTDETR, new[] { ModelSize.Nano, ModelSize.Small, ModelSize.Medium, ModelSize.Large }),
+        })
+            foreach (var size in sizes)
+                Assert.EndsWith(".pth", PretrainedRegistry.GetUrl(PretrainedRegistry.GetDetectionModelKey(architecture, size)));
+    }
+
+    [Fact]
+    public void DetrOptionCopy_PreservesEveryOverrideIncludingZeroAndFalse()
+    {
+        var original = new DetrOptions
+        {
+            Seed = 17, HiddenDimension = 48, AttentionHeads = 4, EncoderLayers = 0, DecoderLayers = 2,
+            FeedForwardDimension = 96, Queries = 7, Dropout = 0.25, PreNorm = true,
+            LearnedPositionEmbedding = true, AuxiliaryLosses = false, BackboneLearningRate = 0, MaxGradientNorm = 1
+        };
+        var copy = new DetrOptions(original);
+        copy.Validate();
+        Assert.Equivalent(original, copy, strict: true);
+    }
+
+    [Fact]
+    public void RcnnOptionCopy_PreservesEveryOverrideAndOwnsItsAnchorArrays()
+    {
+        var original = new RcnnOptions
+        {
+            Seed = 23, Preset = RcnnPreset.MMDetection, TrainingProposals = 512, InferenceProposals = 256,
+            ProposalNmsThreshold = 0.6, AnchorSizes = new[] { 16.0, 32, 64, 128, 256 },
+            AnchorAspectRatios = new[] { 0.25, 1, 4 }, SmoothL1Beta = 0.25, ProposalSmoothL1Beta = 0,
+            RoiSamplingRatio = 1, AlignedRoiPooling = false, DownsampleInFirstConvolution = true, BgrInput = true,
+            TrainBackboneNormWeights = false, IgnoreAnchorsOutsideImage = true
+        };
+        var copy = new RcnnOptions(original);
+        Assert.Equivalent(original, copy, strict: true);
+        Assert.Equal(original.AnchorSizes, copy.AnchorSizes);
+        Assert.Equal(original.AnchorAspectRatios, copy.AnchorAspectRatios);
+        copy.AnchorSizes![0] = 8;
+        copy.AnchorAspectRatios![0] = 0.5;
+        Assert.Equal(16.0, original.AnchorSizes[0]);
+        Assert.Equal(0.25, original.AnchorAspectRatios[0]);
+    }
+
+    [Fact]
+    public void FamilySeed_OverridesOnlyInitializationAndFallsBackToParentWhenCleared()
+    {
+        var options = new ObjectDetectionOptions<double> { Seed = 13, Detr = new DetrOptions { Seed = 0 } };
+        Assert.Equal(0, options.InitializationSeed);
+        options.Detr.Seed = null;
+        Assert.Equal(13, options.InitializationSeed);
+        options.Detr = null;
+
+        var rcnn = new RcnnOptions { Seed = 5 };
+        options.Rcnn = rcnn;
+        var mask = new AiDotNet.ComputerVision.Segmentation.InstanceSegmentation.InstanceSegmentationOptions<double>
+        {
+            RandomSeed = 29, Rcnn = rcnn
+        };
+        Assert.Equal(5, options.InitializationSeed);
+        Assert.Equal(5, mask.InitializationSeed);
+        Assert.Equal(13, options.Seed);
+        Assert.Equal(29, mask.RandomSeed);
+        rcnn.Seed = null;
+        Assert.Equal(13, options.InitializationSeed);
+        Assert.Equal(29, mask.InitializationSeed);
+        options.Seed = mask.RandomSeed = null;
+        Assert.Null(options.InitializationSeed);
+        Assert.Null(mask.InitializationSeed);
+    }
+
+    [Fact]
+    public void DetectorConstruction_RejectsConflictingFamilySettings()
+    {
+        var options = Small();
+        options.Detr = new DetrOptions { Seed = 3 };
+        options.Rcnn = new RcnnOptions { Seed = 7 };
+        Assert.Throws<NotSupportedException>(() => new FasterRCNN<double>(options));
+        Assert.Throws<NotSupportedException>(() => new AiDotNet.ComputerVision.Detection.ObjectDetection.DETR.DETR<double>(options));
+        Assert.Throws<NotSupportedException>(() => new YOLOv8<double>(options));
+    }
+
     private static double[] Doubles(JsonElement e) => e.EnumerateArray().Select(v => v.GetDouble()).ToArray();
 
     private static int[] Ints(JsonElement e) => e.EnumerateArray().Select(v => v.GetInt32()).ToArray();
@@ -34,6 +180,83 @@ public class DetectionSharedReferenceTests
         var image = new Tensor<double>(new[] { 1, 3, height, width });
         for (int i = 0; i < image.Length; i++) image[i] = scale * (0.5 + (0.5 * Math.Sin((0.1 * i) + 0.3)));
         return image;
+    }
+
+    [Fact]
+    public void Stretch_PreservesTheSelectedInterpolation()
+    {
+        var image = Wave(37, 43, 255.0);
+        for (int i = 0; i < image.Length; i++) image[i] = Math.Round(image[i]);
+        double[] Resize(PixelInterpolation mode)
+            => DetectionImageTransform.Create(ImageResizeMode.Stretch, 37, 43, 32, 32, mode).Resize(image).ToArray();
+
+        Assert.Equal(CvTensorOps<double>.ResizeBilinearHalfPixel(image, 32, 32).ToArray(), Resize(PixelInterpolation.Exact));
+        Assert.Equal(CvTensorOps<double>.ResizePixels(image, 32, 32).ToArray(), Resize(PixelInterpolation.OpenCv));
+        var pillow = CvTensorOps<double>.ResizePillow(image, 32, 32).ToArray();
+        Assert.Equal(pillow, Resize(PixelInterpolation.Pillow));
+        Assert.Equal(pillow, Resize(PixelInterpolation.PillowUnpadded));
+    }
+
+    [Fact]
+    public void InstanceInputSize_RecognizesBothInPlaceEditsAndExplicitDefaults()
+    {
+        var options = new InstanceSegmentationOptions<double>();
+        Assert.False(options.HasInputSize);
+        options.InputSize[0] = 320;
+        Assert.True(options.HasInputSize);
+        options.InputSize = new[] { 640, 640 };
+        Assert.True(options.HasInputSize);
+    }
+
+    [Fact]
+    public void CheckpointCache_DistinguishesPathsAndQueriesAndKeepsTheFileType()
+    {
+        const string path = "https://weights.example/a_b.pth";
+        string name = DetectorCheckpoint.CacheName(path);
+        Assert.Equal(name, DetectorCheckpoint.CacheName(path));
+        Assert.NotEqual(name, DetectorCheckpoint.CacheName("https://weights.example/a/b.pth"));
+        string versioned = DetectorCheckpoint.CacheName(path + "?version=2");
+        Assert.NotEqual(name, versioned);
+        Assert.EndsWith(".pth", versioned);
+        Assert.True(DetectorCheckpoint.CacheName(path + "?" + new string('x', 4096)).Length < 100);
+    }
+
+    private static string WritePickle(string base64)
+    {
+        string path = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N") + ".pkl");
+        File.WriteAllBytes(path, Convert.FromBase64String(base64));
+        return path;
+    }
+
+    [Fact]
+    public void NumpyPickle_ProtocolTwoLoadsLatin1PayloadsAndSharedDictionaries()
+    {
+        // d = {"w": np.array([1.25, -2.5], dtype="<f4")}
+        // pickle.dumps({"left": d, "right": d}, protocol=2)
+        string path = WritePickle(
+            "gAJ9cQAoWAQAAABsZWZ0cQF9cQJYAQAAAHdxA2NudW1weS5fY29yZS5tdWx0aWFycmF5Cl9yZWNvbnN0cnVjdApxBGNudW1weQpu" +
+            "ZGFycmF5CnEFSwCFcQZjX2NvZGVjcwplbmNvZGUKcQdYAQAAAGJxCFgGAAAAbGF0aW4xcQmGcQpScQuHcQxScQ0oSwFLAoVxDmNudW1w" +
+            "eQpkdHlwZQpxD1gCAAAAZjRxEImIh3ERUnESKEsDWAEAAAA8cRNOTk5K/////0r/////SwB0cRRiiWgHWAoAAAAAAMKgPwAAIMOAcRVoCYZxFlJxF3RxGGJzWAUAAAByaWdodHEZaAJ1Lg==");
+        try
+        {
+            var weights = new WeightLoader().LoadWeights(path);
+            Assert.Equal(new[] { 1.25f, -2.5f }, weights["left.w"].ToArray());
+            Assert.Equal(new[] { 1.25f, -2.5f }, weights["right.w"].ToArray());
+        }
+        finally { File.Delete(path); }
+    }
+
+    [Fact]
+    public void NumpyPickle_RejectsAReferenceToAnAncestor()
+    {
+        // d = {} ; d["self"] = d ; pickle.dumps(d, protocol=2)
+        string path = WritePickle("gAJ9cQBYBAAAAHNlbGZxAWgAcy4=");
+        try
+        {
+            var error = Assert.Throws<InvalidDataException>(() => new WeightLoader().LoadWeights(path));
+            Assert.Contains("cycle", error.Message);
+        }
+        finally { File.Delete(path); }
     }
 
     [Fact]

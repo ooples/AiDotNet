@@ -444,6 +444,15 @@ public class DinoReferenceTests
     [Fact]
     public void InvalidSettings_AreRefused()
     {
+        AssertRefused<NotSupportedException>(o => o.TaskAlignedLoss = new());
+        AssertRefused<NotSupportedException>(o => o.TwoStageLoss = new());
+        AssertRefused<NotSupportedException>(o => o.Rcnn = new());
+        AssertRefused<NotSupportedException>(o => o.Detr = new());
+        AssertRefused<NotSupportedException>(o => o.UseMultiScale = true);
+        AssertRefused<ArgumentException>(o => o.AgnosticNms = true);
+        AssertRefused<ArgumentException>(o => o.PaddingValue = 114);
+        AssertRefused<ArgumentException>(o => o.Architecture = DetectionArchitecture.YOLOv8);
+        AssertRefused<ArgumentOutOfRangeException>(o => o.WeightAveraging = new() { Decay = 2 });
         AssertRefused<ArgumentException>(o => o.NumHeads = 5);
         AssertRefused<ArgumentException>(o => o.HiddenDimension = 48);
         AssertRefused<ArgumentException>(o => o.FeatureLevels = 2);

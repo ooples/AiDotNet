@@ -46,9 +46,11 @@ public sealed class TaskAlignedLossOptions
     /// <remarks><para><b>For Beginners:</b> Larger values sharpen the predicted box-edge distributions.</para></remarks>
     public double DflGain { get; set; } = 1.5;
 
+    internal TaskAlignedLossOptions Copy() => (TaskAlignedLossOptions)MemberwiseClone();
+
     internal TaskAlignedLossOptions Snapshot()
     {
-        var copy = (TaskAlignedLossOptions)MemberwiseClone();
+        var copy = Copy();
         copy.Validate();
         return copy;
     }

@@ -25,6 +25,7 @@ internal sealed record RtdetrSettings(ResNetVariant Backbone, int EncoderHidden,
     public static RtdetrSettings Create<T>(ObjectDetectionOptions<T> options)
     {
         var o = options as RTDETROptions<T> ?? new RTDETROptions<T>();
+        options.ValidateForSetPrediction("RT-DETR", pads: options.ResizeMode == ImageResizeMode.ShortestEdge);
         o.Validate();
         var (backbone, layers) = options.Size switch
         {

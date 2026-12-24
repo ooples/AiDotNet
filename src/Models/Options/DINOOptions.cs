@@ -37,6 +37,39 @@ public class DINOOptions<T> : ObjectDetectionOptions<T>
         LabelNoiseRatio = 0.5;
         BoxNoiseScale = 0.4;
         PositionalTemperature = 20;
+        Architecture = DetectionArchitecture.DINO;
+    }
+
+    /// <summary>Copies every setting of <paramref name="other"/>. The copy has arrays and option groups of its own.</summary>
+    /// <param name="other">The options to copy.</param>
+    /// <exception cref="ArgumentNullException"><paramref name="other"/> is null.</exception>
+    public DINOOptions(DINOOptions<T> other) : base(other)
+    {
+        HiddenDimension = other.HiddenDimension;
+        NumHeads = other.NumHeads;
+        NumEncoderLayers = other.NumEncoderLayers;
+        NumDecoderLayers = other.NumDecoderLayers;
+        FeedForwardDimension = other.FeedForwardDimension;
+        NumQueries = other.NumQueries;
+        NumSamplingPoints = other.NumSamplingPoints;
+        DenoisingQueries = other.DenoisingQueries;
+        LabelNoiseRatio = other.LabelNoiseRatio;
+        BoxNoiseScale = other.BoxNoiseScale;
+        PositionalTemperature = other.PositionalTemperature;
+        EncoderSamplingPoints = other.EncoderSamplingPoints;
+        BackboneFeatureLevels = other.BackboneFeatureLevels;
+        FeatureLevels = other.FeatureLevels;
+        Dropout = other.Dropout;
+        BackboneStochasticDepth = other.BackboneStochasticDepth;
+        BackboneWindowSize = other.BackboneWindowSize;
+        SharedDecoderHeads = other.SharedDecoderHeads;
+        AuxiliaryLosses = other.AuxiliaryLosses;
+        EncoderLossWeight = other.EncoderLossWeight;
+        FreezeBackboneNormalization = other.FreezeBackboneNormalization;
+        LearningRate = other.LearningRate;
+        BackboneLearningRate = other.BackboneLearningRate;
+        WeightDecay = other.WeightDecay;
+        MaxGradientNorm = other.MaxGradientNorm;
     }
 
     /// <summary>Transformer width (d_model). Paper: 256.</summary>
@@ -148,8 +181,12 @@ public class DINOOptions<T> : ObjectDetectionOptions<T>
     /// <summary>Checks DINO's settings, with the published value in place of each that is null.</summary>
     /// <exception cref="ArgumentOutOfRangeException">A setting is outside its range.</exception>
     /// <exception cref="ArgumentException">Two settings do not fit together.</exception>
+    /// <exception cref="NotSupportedException">An inherited setting belongs to other detectors.</exception>
     public void Validate()
     {
+        if (Architecture != DetectionArchitecture.DINO)
+            throw new ArgumentException($"Architecture must be {DetectionArchitecture.DINO}, not {Architecture}.", nameof(Architecture));
+        ValidateForSetPrediction("DINO", pads: false);
         foreach (var (name, value, minimum) in new (string, int?, int)[]
         {
             (nameof(HiddenDimension), HiddenDimension, 1), (nameof(NumHeads), NumHeads, 1), (nameof(NumEncoderLayers), NumEncoderLayers, 0),

@@ -20,9 +20,41 @@ public class ObjectDetectionOptions<T> : ModelOptions
         Seed = 42;
     }
 
+    /// <summary>Copies every setting of <paramref name="other"/>. The copy has arrays and option groups of its own.</summary>
+    /// <param name="other">The options to copy.</param>
+    /// <exception cref="ArgumentNullException"><paramref name="other"/> is null.</exception>
+    public ObjectDetectionOptions(ObjectDetectionOptions<T> other) : base(other)
+    {
+        Architecture = other.Architecture;
+        Size = other.Size;
+        Backbone = other.Backbone;
+        NumClasses = other.NumClasses;
+        ConfidenceThreshold = other.ConfidenceThreshold;
+        NmsThreshold = other.NmsThreshold;
+        AgnosticNms = other.AgnosticNms;
+        MaxDetections = other.MaxDetections;
+        InputSize = (int[]?)other.InputSize?.Clone();
+        ResizeMode = other.ResizeMode;
+        PaddingValue = other.PaddingValue;
+        ImageMean = (double[]?)other.ImageMean?.Clone();
+        ImageStd = (double[]?)other.ImageStd?.Clone();
+        UseMultiScale = other.UseMultiScale;
+        WeightsUrl = other.WeightsUrl;
+        FreezeBackbone = other.FreezeBackbone;
+        ClassNames = (string[]?)other.ClassNames?.Clone();
+        SetPredictionLoss = other.SetPredictionLoss?.Copy();
+        TaskAlignedLoss = other.TaskAlignedLoss?.Copy();
+        TwoStageLoss = other.TwoStageLoss?.Copy();
+        Rcnn = other.Rcnn is { } rcnn ? new RcnnOptions(rcnn) : null;
+        Detr = other.Detr is { } detr ? new DetrOptions(detr) : null;
+        TrainableBackboneLayers = other.TrainableBackboneLayers;
+        WeightAveraging = other.WeightAveraging is { } weightAveraging ? new WeightAveragingOptions(weightAveraging) : null;
+    }
+
     /// <summary>
     /// The detection architecture to use.
     /// </summary>
+    /// <value>The detector family. The default is <see cref="DetectionArchitecture.YOLOv8"/>.</value>
     /// <remarks>
     /// <para><b>For Beginners:</b> Different architectures have different trade-offs:
     /// - YOLO: Very fast, good accuracy, great for real-time applications
@@ -35,6 +67,7 @@ public class ObjectDetectionOptions<T> : ModelOptions
     /// <summary>
     /// The model size variant.
     /// </summary>
+    /// <value>The requested size. The default is <see cref="ModelSize.Medium"/>.</value>
     /// <remarks>
     /// <para><b>For Beginners:</b> Larger models are more accurate but slower:
     /// - Nano: Fastest, lowest accuracy, good for edge devices
@@ -49,22 +82,27 @@ public class ObjectDetectionOptions<T> : ModelOptions
     /// <summary>
     /// The backbone network for feature extraction, or null for the one the model was published with.
     /// </summary>
+    /// <value>A supported backbone, or <see langword="null"/> for the architecture's default.</value>
     /// <remarks>
-    /// <para>A model that cannot be built on the backbone named here throws when it is constructed.</para>
+    /// <para><b>For Beginners:</b> The backbone extracts image features for the detector. Choose one
+    /// compatible with the weights you plan to load. Unsupported choices fail during construction.</para>
     /// </remarks>
     public BackboneType? Backbone { get; set; }
 
     /// <summary>
     /// Number of object classes to detect.
     /// </summary>
+    /// <value>A positive count. The default is 80.</value>
     /// <remarks>
-    /// <para>Default is 80 (COCO dataset classes).</para>
+    /// <para><b>For Beginners:</b> Count the object categories in your dataset. COCO has 80 categories,
+    /// though some published checkpoints also reserve slots for unused category IDs.</para>
     /// </remarks>
     public int NumClasses { get; set; } = 80;
 
     /// <summary>
-    /// Minimum confidence score for a detection to be kept, or null for the model's published value (YOLO: 0.25).
+    /// Minimum confidence score for a detection to be kept.
     /// </summary>
+    /// <value>A score from 0 to 1, or <see langword="null"/> for the model default (0.25 for YOLO).</value>
     /// <remarks>
     /// <para><b>For Beginners:</b> Higher values mean fewer but more confident detections.
     /// Typical range: 0.25 to 0.5. Start with 0.25 and increase if you get too many false positives.</para>
@@ -72,8 +110,9 @@ public class ObjectDetectionOptions<T> : ModelOptions
     public double? ConfidenceThreshold { get; set; }
 
     /// <summary>
-    /// IoU threshold for Non-Maximum Suppression (NMS), or null for the model's published value (YOLO: 0.45).
+    /// Intersection-over-union threshold for non-maximum suppression (NMS).
     /// </summary>
+    /// <value>A fraction from 0 to 1, or <see langword="null"/> for the model default (0.45 for YOLO).</value>
     /// <remarks>
     /// <para><b>For Beginners:</b> NMS removes duplicate detections of the same object.
     /// Lower values are more aggressive at removing overlapping boxes.
@@ -84,8 +123,9 @@ public class ObjectDetectionOptions<T> : ModelOptions
     /// <summary>
     /// Whether Non-Maximum Suppression ignores the class labels.
     /// </summary>
+    /// <value><see langword="true"/> to suppress across classes. The default is <see langword="false"/>.</value>
     /// <remarks>
-    /// <para>False (the default, as in torchvision's
+    /// <para><b>For Beginners:</b> False (the default, as in torchvision's
     /// <c>batched_nms</c>) suppresses a box only by an overlapping box of the <b>same</b> class, so a rider and the
     /// horse under them are both kept. True suppresses across classes, which helps when the classes are
     /// near-synonyms and the model tends to fire two labels on one object.</para>
@@ -93,24 +133,31 @@ public class ObjectDetectionOptions<T> : ModelOptions
     public bool AgnosticNms { get; set; } = false;
 
     /// <summary>
-    /// Maximum number of detections to return per image, or null for the model's published value (YOLO: 300).
+    /// Maximum number of detections to return per image.
     /// </summary>
+    /// <value>A positive count, or <see langword="null"/> for the model default (300 for YOLO).</value>
+    /// <remarks>
+    /// <para><b>For Beginners:</b> Lower this limit to keep only the highest-scoring results.
+    /// Choose a larger limit for scenes with many objects.</para>
+    /// </remarks>
     public int? MaxDetections { get; set; }
 
     /// <summary>
-    /// Input image size [height, width] the model expects, or null for the model's published size (YOLO: 640 x 640).
+    /// Image dimensions used for detection.
     /// </summary>
+    /// <value>Two positive pixel counts, or <see langword="null"/> for the published size (640 × 640 for YOLO).</value>
     /// <remarks>
-    /// <para>Images are fitted to this size before detection as <see cref="ResizeMode"/> says; with
-    /// <see cref="ImageResizeMode.ShortestEdge"/> the two values are the shortest and the longest side.
-    /// Common sizes: 320 (fast), 640 (balanced), 1280 (high accuracy).</para>
+    /// <para><b>For Beginners:</b> Give the height and width for stretching. With
+    /// <see cref="ImageResizeMode.ShortestEdge"/>, give the target short side and the maximum long side.
+    /// Larger images can preserve more detail at a higher cost.</para>
     /// </remarks>
     public int[]? InputSize { get; set; }
 
     /// <summary>
-    /// How an image is fitted into <see cref="InputSize"/>, or null for the way the model was published with (YOLO:
-    /// <see cref="ImageResizeMode.Stretch"/>).
+    /// How an image is fitted into <see cref="InputSize"/>.
     /// </summary>
+    /// <value>A supported resize mode, or <see langword="null"/> for the published method
+    /// (<see cref="ImageResizeMode.Stretch"/> for YOLO).</value>
     /// <remarks>
     /// <para><b>For Beginners:</b> A detector works at its own image size. Stretching an image to that size distorts
     /// the objects in it; the other modes keep the proportions. Detected boxes are always given in the coordinates of
@@ -119,26 +166,40 @@ public class ObjectDetectionOptions<T> : ModelOptions
     public ImageResizeMode? ResizeMode { get; set; }
 
     /// <summary>
-    /// The pixel value, on the 0 to 255 scale, of the border that padding adds around an image, or null to pad with
-    /// zeros after normalization, as the published detectors do.
+    /// The colour used to fill any padding around the resized image.
     /// </summary>
+    /// <value>A grey level from 0 to 255, or <see langword="null"/> to pad with zeros after normalization.</value>
+    /// <remarks>
+    /// <para><b>For Beginners:</b> An explicit value is normalized with the image. Black padding (0) can
+    /// therefore differ from the default when the detector subtracts a channel mean.</para>
+    /// </remarks>
     public double? PaddingValue { get; set; }
 
     /// <summary>
-    /// Mean of each image channel on the 0 to 1 scale, subtracted before detection, or null for the values the model was
-    /// published with (YOLO: no normalization beyond scaling to 0..1).
+    /// The channel means subtracted before detection.
     /// </summary>
+    /// <value>Three means in RGB order on the 0 to 1 scale, or <see langword="null"/> for the model defaults.</value>
+    /// <remarks>
+    /// <para><b>For Beginners:</b> These values centre the colours as they were centred during training.
+    /// Divide means given in pixel units by 255. YOLO normally subtracts nothing.</para>
+    /// </remarks>
     public double[]? ImageMean { get; set; }
 
     /// <summary>
-    /// Standard deviation of each image channel on the 0 to 1 scale, by which the image is divided after
-    /// <see cref="ImageMean"/> is subtracted, or null for the values the model was published with.
+    /// The channel standard deviations used to scale the image after subtracting <see cref="ImageMean"/>.
     /// </summary>
+    /// <value>Three positive standard deviations in RGB order on the 0 to 1 scale, or
+    /// <see langword="null"/> for the model defaults.</value>
+    /// <remarks>
+    /// <para><b>For Beginners:</b> Each centred colour is divided by its standard deviation. Use the
+    /// numbers from training so that the detector sees the contrast it expects.</para>
+    /// </remarks>
     public double[]? ImageStd { get; set; }
 
     /// <summary>
     /// Whether to detect at several scales for better accuracy. No detector here implements it yet.
     /// </summary>
+    /// <value>Defaults to <see langword="false"/>. Setting it to true is unsupported.</value>
     /// <remarks>
     /// <para>Detecting with it set throws, so that the setting is never ignored silently.</para>
     /// <para><b>For Beginners:</b> Multi-scale runs detection at multiple resolutions
@@ -149,24 +210,30 @@ public class ObjectDetectionOptions<T> : ModelOptions
     /// <summary>
     /// Custom URL to download weights from.
     /// </summary>
+    /// <value>A weights URL, or <see langword="null"/> for the URL registered for this architecture and size.</value>
     /// <remarks>
-    /// <para>If null, uses the default weights URL for the selected architecture and size.</para>
+    /// <para><b>For Beginners:</b> Supply a trusted source when loading a custom checkpoint. Its weights
+    /// must match the selected architecture and size.</para>
     /// </remarks>
     public string? WeightsUrl { get; set; }
 
     /// <summary>
     /// Whether to freeze the backbone during fine-tuning.
     /// </summary>
+    /// <value><see langword="true"/> to freeze all backbone layers. The default is <see langword="false"/>.</value>
     /// <remarks>
-    /// <para>Training then leaves the backbone's weights and its batch-norm statistics as they are.</para>
+    /// <para><b>For Beginners:</b> Freezing preserves the feature extractor's weights and batch normalization
+    /// statistics while the detector learns to recognize your object categories.</para>
     /// </remarks>
     public bool FreezeBackbone { get; set; } = false;
 
     /// <summary>
     /// Class names for the detection classes.
     /// </summary>
+    /// <value>Labels in class index order, or <see langword="null"/> for the COCO names.</value>
     /// <remarks>
-    /// <para>If null, uses COCO class names by default.</para>
+    /// <para><b>For Beginners:</b> Match the order used to label the training images so each predicted
+    /// class number displays the correct name.</para>
     /// </remarks>
     public string[]? ClassNames { get; set; }
 
@@ -174,6 +241,7 @@ public class ObjectDetectionOptions<T> : ModelOptions
     /// Set prediction loss used by <c>TrainDetections</c> on DETR-family detectors, or null for the
     /// detector's published recipe (DETR, DINO or RT-DETR).
     /// </summary>
+    /// <value>Matching and loss settings, or <see langword="null"/> for the chosen transformer detector's defaults.</value>
     /// <remarks>
     /// <para><b>For Beginners:</b> Leave this empty to train with the settings from the model's paper.
     /// Set it to change the matching costs, loss weights or focal parameters. The classification form
@@ -186,6 +254,7 @@ public class ObjectDetectionOptions<T> : ModelOptions
     /// Task-aligned assignment and loss used by <c>TrainDetections</c> on anchor-free YOLO detectors
     /// (YOLOv8, YOLOv9, YOLOv10, YOLOv11), or null for the published defaults.
     /// </summary>
+    /// <value>Task-aligned loss settings, or <see langword="null"/> for the YOLO model's defaults.</value>
     /// <remarks>
     /// <para><b>For Beginners:</b> Leave this empty to train with the published YOLO settings. Set it to
     /// change how many grid cells learn from each object or how strongly boxes, classes and box-edge
@@ -197,6 +266,7 @@ public class ObjectDetectionOptions<T> : ModelOptions
     /// Proposal and region-of-interest sampling and loss weights used by <c>TrainDetections</c> on Faster R-CNN and
     /// Cascade R-CNN, or null for the published defaults.
     /// </summary>
+    /// <value>Two-stage training settings, or <see langword="null"/> for the detector's defaults.</value>
     /// <remarks>
     /// <para><b>For Beginners:</b> Leave this empty to train with the settings from the Faster R-CNN, Fast R-CNN and
     /// Cascade R-CNN papers. Set it to change which proposals count as objects or background during training, how
@@ -205,21 +275,53 @@ public class ObjectDetectionOptions<T> : ModelOptions
     public AiDotNet.ComputerVision.Detection.Losses.TwoStageDetectionLossOptions? TwoStageLoss { get; set; }
 
     /// <summary>
-    /// Proposal and anchor settings of the R-CNN detectors, or null for the model's published values. Faster R-CNN reads
-    /// them; any other detector throws a <see cref="NotSupportedException"/> when built with them.
+    /// Proposal, anchor and initialization settings of Faster R-CNN.
     /// </summary>
+    /// <value>Faster R-CNN overrides, or <see langword="null"/> for the torchvision defaults.</value>
+    /// <remarks>
+    /// <para><b>For Beginners:</b> Change these settings to adjust where the model looks for objects.
+    /// A seed here overrides <see cref="ModelOptions.Seed"/> for weight initialization only. The detector seed
+    /// still controls training samples. Other detectors reject this option.</para>
+    /// </remarks>
     public RcnnOptions? Rcnn { get; set; }
 
     /// <summary>
-    /// Architecture and training settings of DETR, or null for the published values. Any other detector throws a
-    /// <see cref="NotSupportedException"/> when built with them.
+    /// Architecture, initialization and training settings of DETR.
     /// </summary>
+    /// <value>DETR overrides, or <see langword="null"/> for the published configuration.</value>
+    /// <remarks>
+    /// <para><b>For Beginners:</b> Change these settings to adjust the transformer size or the number of
+    /// possible objects. A seed here overrides <see cref="ModelOptions.Seed"/> for weight initialization only.
+    /// Other detectors reject this option.</para>
+    /// </remarks>
     public DetrOptions? Detr { get; set; }
 
+    // Unsupported families are rejected by the detector before it selects an initialization seed.
+    internal int? InitializationSeed => Detr?.Seed ?? Rcnn?.Seed ?? Seed;
+
+    /// <summary>Checks the shared settings for a DETR-style detector and refuses those it would ignore.</summary>
+    internal void ValidateForSetPrediction(string model, bool pads)
+    {
+        foreach (var (name, set) in new (string, bool)[]
+        {
+            (nameof(TaskAlignedLoss), TaskAlignedLoss is not null), (nameof(TwoStageLoss), TwoStageLoss is not null),
+            (nameof(Rcnn), Rcnn is not null), (nameof(Detr), Detr is not null), (nameof(UseMultiScale), UseMultiScale),
+        })
+            if (set) throw new NotSupportedException($"{model} does not support {name}; leave it unset.");
+        if (AgnosticNms && NmsThreshold is null)
+            throw new ArgumentException($"{model} suppresses boxes only when NmsThreshold is set, so AgnosticNms needs it.", nameof(AgnosticNms));
+        if (PaddingValue is not null && !pads)
+            throw new ArgumentException($"{model} adds no padding with this ResizeMode, so PaddingValue must be null.", nameof(PaddingValue));
+        SetPredictionLoss?.Validate();
+        WeightAveraging?.Validate();
+    }
+
     /// <summary>
-    /// How many of the ResNet's five layers (the stem and four residual stages) train, counted from the output: 0 to 5.
-    /// Null for the published recipe once published weights are loaded: 3, for RT-DETR 4 with ResNet-50 or deeper and 5 below. All otherwise.
+    /// How many ResNet stages train, counted from the output toward the input stem.
     /// </summary>
+    /// <value>0 through 5, or <see langword="null"/> for 3 with published weights (RT-DETR: 4 with ResNet-50 or
+    /// deeper, 5 below) and all 5 otherwise.
+    /// With <see cref="FreezeBackbone"/> enabled, leave this unset or use 0.</value>
     /// <remarks>
     /// <para>Faster R-CNN, DETR and RT-DETR read it; any other detector throws a <see cref="NotSupportedException"/> when built with it.</para>
     /// <para><b>For Beginners:</b> early layers detect edges and colours, which are the same for most pictures. Keeping them as

@@ -133,6 +133,9 @@ public partial class DINO<T> : ObjectDetectorBase<T>, IDetectionTrainingModel<T>
     }
 
     /// <inheritdoc/>
+    private protected override DetectionArchitecture PublishedArchitecture => DetectionArchitecture.DINO;
+
+    /// <inheritdoc/>
     private protected override DetectorDefaults Published => DetectorDefaults.Dino;
 
     /// <inheritdoc/>

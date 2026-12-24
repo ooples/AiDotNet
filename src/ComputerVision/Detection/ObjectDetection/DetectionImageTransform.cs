@@ -70,8 +70,7 @@ internal sealed class DetectorDefaults
     internal double[]? Std { get; }
 
     /// <summary>
-    /// How <see cref="ImageResizeMode.ShortestEdge"/> and <see cref="ImageResizeMode.Stretch"/> resize the image; Stretch reads
-    /// <see cref="PixelInterpolation.Exact"/> as OpenCV's resize.
+    /// How <see cref="ImageResizeMode.ShortestEdge"/> and <see cref="ImageResizeMode.Stretch"/> resize the image.
     /// </summary>
     internal PixelInterpolation Interpolation { get; }
 
@@ -122,7 +121,7 @@ internal readonly struct DetectionImageTransform
     internal int Right { get; }
 
     private DetectionImageTransform(int imageHeight, int imageWidth, int resizedHeight, int resizedWidth,
-        int bottom, int right, PixelInterpolation interpolation = PixelInterpolation.OpenCv)
+        int bottom, int right, PixelInterpolation interpolation)
     {
         _interpolation = interpolation;
         (_imageHeight, _imageWidth) = (imageHeight, imageWidth);
@@ -165,8 +164,7 @@ internal readonly struct DetectionImageTransform
 
         if (mode != ImageResizeMode.Stretch)
             throw new ArgumentOutOfRangeException(nameof(mode), mode, "Unknown image resize mode.");
-        return new DetectionImageTransform(imageHeight, imageWidth, RoundUp(inputHeight), RoundUp(inputWidth), 0, 0,
-            interpolation == PixelInterpolation.Exact ? PixelInterpolation.OpenCv : interpolation);
+        return new DetectionImageTransform(imageHeight, imageWidth, RoundUp(inputHeight), RoundUp(inputWidth), 0, 0, interpolation);
     }
 
     /// <summary>
@@ -180,7 +178,8 @@ internal readonly struct DetectionImageTransform
         int longer = Math.Max(imageHeight, imageWidth);
         double ratio = Math.Min(magnification * longer, longestSide) / longer;
         int height = Math.Max((int)(imageHeight * ratio), 1), width = Math.Max((int)(imageWidth * ratio), 1);
-        return new DetectionImageTransform(imageHeight, imageWidth, height, width, RoundUp(height) - height, RoundUp(width) - width);
+        return new DetectionImageTransform(imageHeight, imageWidth, height, width, RoundUp(height) - height, RoundUp(width) - width,
+            PixelInterpolation.OpenCv);
     }
 
     private static int RoundUp(int size) => checked((size + Stride - 1) / Stride * Stride);

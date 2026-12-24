@@ -5,6 +5,12 @@ using System.Text;
 
 namespace AiDotNet.Models.Parameters;
 
+/// <summary>Lets a parent apply a nested model's own training-data policy to its parameter vector.</summary>
+internal interface ITrainingRowSlotOwner
+{
+    void CollectTrainingRowSlots(string prefix, HashSet<string> omitted);
+}
+
 /// <summary>
 /// Owns a model's deterministic parameter manifest and derives count, flat values and restore from
 /// the same ordered component snapshot.
@@ -272,6 +278,36 @@ public sealed class ParameterComponentRegistry<T> : IParameterManifestProvider
             {
                 PrepareSources(ParameterSurfaceIntent.Describe);
                 return CaptureLayout().Snapshot;
+            }
+        }
+    }
+
+    internal void CollectTrainingRowSlots(ModelStateRegistry<T> state, string prefix, HashSet<string> omitted)
+    {
+        foreach (var entry in _entries)
+        {
+            string id = prefix + entry.StableId;
+            if (state.LeavesOutParameterSlot(entry.StableId))
+            {
+                omitted.Add(id);
+                continue;
+            }
+
+            // Match the prefixes used by CaptureLayout and ComponentCollectionParameterSource.
+            var source = entry.Source is ComponentAccessorParameterSource<T> accessor ? accessor.Current : entry.Source;
+            if (source is ITrainingRowSlotOwner child)
+            {
+                child.CollectTrainingRowSlots(id + "/", omitted);
+            }
+            else if (source is ComponentCollectionParameterSource<T> collection)
+            {
+                int index = 0;
+                foreach (var member in collection.Current)
+                {
+                    if (member is ITrainingRowSlotOwner owner)
+                        owner.CollectTrainingRowSlots($"{id}/index={index:D8}/", omitted);
+                    index++;
+                }
             }
         }
     }
