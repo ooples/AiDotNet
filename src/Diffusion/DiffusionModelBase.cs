@@ -2504,7 +2504,9 @@ public abstract partial class DiffusionModelBase<T> : IRecordsUsedSeed, IDiffusi
 #endif
             }
 
+            // The copy draws from the seed it reports, not from the one its constructor chose.
             copy.UsedSeed = UsedSeed;
+            if (UsedSeed is int seed) copy.RandomGenerator = RandomHelper.CreateSeededRandom(seed);
             return copy;
         }
     }
