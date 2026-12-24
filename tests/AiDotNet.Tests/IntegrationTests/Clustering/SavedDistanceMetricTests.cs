@@ -132,25 +132,12 @@ public class SavedDistanceMetricTests
     }
 
     [Fact]
-    public void InitialMedoids_AreSaved()
-    {
-        var data = Matrix<double>(Case("cure", "four"), "data");
-        var model = new KMedoids<double>(new KMedoidsOptions<double> { NumClusters = 3, InitialMedoids = new[] { 1, 5, 9 } });
-        model.Train(data, new Vector<double>(data.Rows));
-        var loaded = new KMedoids<double>();
-        loaded.Deserialize(model.Serialize());
-        Assert.Equal(new[] { 1, 5, 9 }, ((KMedoidsOptions<double>)loaded.GetOptions()).InitialMedoids);
-        Assert.Empty(UnsavedOptions.Set(model.GetOptions()));
-    }
-
-    [Fact]
     public void OptionsThatAreNotSaved_AreNamed_UnlessTheInstanceHasThem()
     {
-        KMeansOptions<double> With(double value) => new() { InitialCenters = new Matrix<double>(new[,] { { value }, { 5 } }) };
-        string names = string.Join(",", UnsavedOptions.Set(With(1)));
-        Assert.Equal("InitialCenters", names);
-        Assert.Equal(new[] { "InitialCenters" }, UnsavedOptions.Missing(names, new KMeansOptions<double>()));
-        Assert.Empty(UnsavedOptions.Missing(names, With(2)));
+        string names = string.Join(",", UnsavedOptions.Set(new KMedoidsOptions<double> { InitialMedoids = new[] { 1, 5, 9 } }));
+        Assert.Equal("InitialMedoids", names);
+        Assert.Equal(new[] { "InitialMedoids" }, UnsavedOptions.Missing(names, new KMedoidsOptions<double>()));
+        Assert.Empty(UnsavedOptions.Missing(names, new KMedoidsOptions<double> { InitialMedoids = new[] { 2, 3, 4 } }));
         Assert.Empty(UnsavedOptions.Set(new KMedoidsOptions<double> { DistanceMetric = new ManhattanDistance<double>() }));
     }
 

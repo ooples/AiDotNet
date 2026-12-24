@@ -2711,7 +2711,7 @@ public sealed class ModelStateRegistry<T>
     /// the same contract.
     /// </para>
     /// <para>
-    /// SCALARS AND ARRAYS OF NUMBERS, SWITCHES OR CHOICES ONLY, DELIBERATELY. Settings that are objects -- a regularization strategy, a kernel,
+    /// SCALARS ONLY, DELIBERATELY. Settings that are objects -- a regularization strategy, a kernel,
     /// a delegate -- are reproduced by the constructor that built them, and writing them here would
     /// mean a second, weaker copy of what the clone plan already does properly. Restricting the scope
     /// is not the same as dropping state silently: the boundary is a property's type, it is the same
@@ -2727,13 +2727,13 @@ public sealed class ModelStateRegistry<T>
                 var options = get();
                 if (options is null) { w.Write(-1); return; }
 
-                var properties = CarriedOptionProperties(options.GetType());
+                var properties = ScalarOptionProperties(options.GetType());
                 w.Write(NamedOptionsFormat);
                 w.Write(properties.Count);
                 foreach (var property in properties)
                 {
                     w.Write(property.Name);
-                    WriteOption(w, property.GetValue(options));
+                    WriteScalarOption(w, property.GetValue(options));
                 }
             },
             r =>
@@ -2746,7 +2746,7 @@ public sealed class ModelStateRegistry<T>
                 // or every later declaration reads from the wrong offset.
                 var properties = options is null
                     ? new List<System.Reflection.PropertyInfo>()
-                    : CarriedOptionProperties(options.GetType());
+                    : ScalarOptionProperties(options.GetType());
                 var assignments = new List<(System.Reflection.PropertyInfo Property, object? Value)>();
 
                 if (marker == NamedOptionsFormat)
@@ -2757,7 +2757,7 @@ public sealed class ModelStateRegistry<T>
                     {
                         string propertyName = r.ReadString();
                         byName.TryGetValue(propertyName, out var target);
-                        var value = ReadOption(r, target?.PropertyType);
+                        var value = ReadScalarOption(r, target?.PropertyType);
                         if (options is not null && target is not null) assignments.Add((target, value));
                     }
                 }
@@ -2772,12 +2772,10 @@ public sealed class ModelStateRegistry<T>
                             $"An options payload carries an unknown format marker {marker}.");
                     }
 
-                    // They had no arrays, which must not shift the positions.
-                    var scalars = properties.Where(property => IsCarriedScalar(property.PropertyType)).ToList();
                     for (int i = 0; i < marker; i++)
                     {
-                        var target = i < scalars.Count ? scalars[i] : null;
-                        var value = ReadScalarOption(r, r.ReadByte(), target?.PropertyType);
+                        var target = i < properties.Count ? properties[i] : null;
+                        var value = ReadScalarOption(r, target?.PropertyType);
                         if (options is not null && target is not null) assignments.Add((target, value));
                     }
                 }
@@ -2811,25 +2809,19 @@ public sealed class ModelStateRegistry<T>
                 return new FallibleCommit(commit).Run;
             });
 
-    /// <summary>The settable settings of an options type that files carry, in a stable order.</summary>
+    /// <summary>The settable scalar settings of an options type, in a stable order.</summary>
     /// <param name="type">The options type.</param>
     /// <returns>The properties carried by <see cref="DeclareOptions"/>.</returns>
     /// <remarks>
     /// Ordered by name so the reader walks what the writer wrote. Reflection order is not specified
     /// and can differ between runtimes, which would silently pair one setting's bytes with another's.
     /// </remarks>
-    private static List<System.Reflection.PropertyInfo> CarriedOptionProperties(Type type)
+    private static List<System.Reflection.PropertyInfo> ScalarOptionProperties(Type type)
         => type.GetProperties(System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Instance)
             .Where(p => p.CanRead && p.CanWrite && p.GetIndexParameters().Length == 0)
-            .Where(p => IsCarriedOption(p.PropertyType))
+            .Where(p => IsCarriedScalar(p.PropertyType))
             .OrderBy(p => p.Name, StringComparer.Ordinal)
             .ToList();
-
-    /// <summary>Whether <see cref="DeclareOptions"/> writes settings of this type.</summary>
-    internal static bool IsCarriedOption(Type type)
-        => IsCarriedScalar(type)
-            || (type.IsArray && type.GetArrayRank() == 1 && type.GetElementType() is { } element
-                && element != typeof(string) && IsCarriedScalar(element));
 
     private static bool IsCarriedScalar(Type type)
     {
@@ -2854,44 +2846,6 @@ public sealed class ModelStateRegistry<T>
     private const byte OptionFloat = 5;
     private const byte OptionString = 6;
     private const byte OptionEnum = 7;
-    private const byte OptionArray = 8;
-
-    private static void WriteOption(BinaryWriter w, object? value)
-    {
-        if (value is not Array values)
-        {
-            WriteScalarOption(w, value);
-            return;
-        }
-
-        w.Write(OptionArray);
-        w.Write(values.Length);
-        foreach (var item in values) WriteScalarOption(w, item);
-    }
-
-    // The element type comes from the setting, never from the file.
-    private static object? ReadOption(BinaryReader r, Type? target)
-    {
-        byte tag = r.ReadByte();
-        if (tag != OptionArray) return ReadScalarOption(r, tag, target);
-
-        int length = r.ReadInt32();
-        if (length < 0) throw new InvalidOperationException($"An options payload carries an array of length {length}.");
-        var element = target?.GetElementType();
-        if (target is not null && element is null)
-        {
-            throw new InvalidOperationException($"An options payload carries an array for a setting of type {target.Name}.");
-        }
-
-        // Grown while reading, so that a damaged length ends at the end of the file and not in a huge allocation.
-        var items = new List<object?>();
-        for (int i = 0; i < length; i++) items.Add(ReadScalarOption(r, r.ReadByte(), element));
-        if (element is null) return null;
-
-        var values = Array.CreateInstance(element, length);
-        for (int i = 0; i < length; i++) values.SetValue(items[i], i);
-        return values;
-    }
 
     private static void WriteScalarOption(BinaryWriter w, object? value)
     {
@@ -2912,8 +2866,9 @@ public sealed class ModelStateRegistry<T>
         }
     }
 
-    private static object? ReadScalarOption(BinaryReader r, byte tag, Type? target)
+    private static object? ReadScalarOption(BinaryReader r, Type? target)
     {
+        byte tag = r.ReadByte();
         object? value = tag switch
         {
             OptionNull => null,

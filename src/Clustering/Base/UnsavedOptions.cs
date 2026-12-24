@@ -1,4 +1,3 @@
-using System.Collections;
 using System.Reflection;
 using AiDotNet.Clustering.Options;
 using AiDotNet.Models;
@@ -6,8 +5,8 @@ using AiDotNet.Models;
 namespace AiDotNet.Clustering.Base;
 
 /// <summary>
-/// Says after loading which options a file does not contain. Numbers, arrays of them, switches and choices are in the entry
-/// <see cref="Options"/> that the model base declares, except in files from versions before it. Options that hold data, such as starting centers, are never
+/// Says after loading which options a file does not contain. Numbers, switches and choices are in the entry <see cref="Options"/>
+/// that the model base declares, except in files from versions before it. Options that hold data, such as starting centers, are never
 /// saved, because they can contain training rows; the file has the names of those that were set. The distance metric has its own entry.
 /// </summary>
 internal static class UnsavedOptions
@@ -64,17 +63,21 @@ internal static class UnsavedOptions
     private static bool DifferFromDefaults(object options)
     {
         var defaults = Activator.CreateInstance(options.GetType());
-        return Properties(options).Any(property => 
-            ModelStateRegistry<double>.IsCarriedOption(property.PropertyType)
-            && !StructuralComparisons.StructuralEqualityComparer.Equals(property.GetValue(options), property.GetValue(defaults)));
+        return Properties(options).Any(property => IsSaved(property.PropertyType) && !Equals(property.GetValue(options), property.GetValue(defaults)));
     }
 
     private static bool IsUnset(object? value) => value is null or System.Collections.ICollection { Count: 0 };
 
     private static IEnumerable<PropertyInfo> DataOptions(object options)
-        => Properties(options).Where(property => !ModelStateRegistry<double>.IsCarriedOption(property.PropertyType) && property.Name != nameof(ClusteringOptions<double>.DistanceMetric));
+        => Properties(options).Where(property => !IsSaved(property.PropertyType) && property.Name != nameof(ClusteringOptions<double>.DistanceMetric));
 
     private static IEnumerable<PropertyInfo> Properties(object options)
         => options.GetType().GetProperties(BindingFlags.Public | BindingFlags.Instance).Where(property =>
             property.GetIndexParameters().Length == 0 && property.GetGetMethod() is not null && property.GetSetMethod() is not null);
+
+    private static bool IsSaved(Type type)
+    {
+        type = Nullable.GetUnderlyingType(type) ?? type;
+        return type.IsEnum || type.IsPrimitive || type == typeof(string);
+    }
 }

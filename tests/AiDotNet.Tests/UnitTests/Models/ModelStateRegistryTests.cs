@@ -161,63 +161,6 @@ public sealed class ModelStateRegistryTests
         Assert.Equal("checkpoint", restored.Label);
     }
 
-    [Fact]
-    public void Options_ArraysOfNumbersSwitchesAndChoices_AreRestored()
-    {
-        var source = new ArrayOptions
-        {
-            After = 7, Counts = new[] { 3, -1 }, Rates = new[] { 0.1, double.NaN }, Switches = new[] { true, false },
-            Days = new[] { DayOfWeek.Friday, DayOfWeek.Monday }, Empty = new int[0], Unset = null, Names = new[] { "a" }
-        };
-        var destination = new ArrayOptions { Counts = new[] { 9 }, Empty = new[] { 1 }, Unset = new[] { 5 }, Names = new[] { "own" } };
-        var restored = RoundTripOptions(source, destination, out var commit, out bool hasFallibleCommit);
-        Assert.Equal(new[] { 9 }, restored.Counts);
-        Assert.False(hasFallibleCommit);
-        commit();
-
-        Assert.Equal(source.Counts, restored.Counts);
-        Assert.NotSame(source.Counts, restored.Counts);
-        Assert.Equal(source.Rates, restored.Rates);
-        Assert.Equal(source.Switches, restored.Switches);
-        Assert.Equal(source.Days, restored.Days);
-        Assert.Equal(Array.Empty<int>(), restored.Empty);
-        Assert.Null(restored.Unset);
-        Assert.Equal(7, restored.After);
-        Assert.Equal(new[] { "own" }, restored.Names); // text arrays are not carried
-    }
-
-    [Fact]
-    public void Options_ArraysTheReaderDoesNotHave_AreSkipped()
-    {
-        var writer = new ModelStateRegistry<double>();
-        writer.DeclareOptions("options", () => new ArrayOptions { Counts = new[] { 1, 2, 3 }, After = 4 });
-        using var payload = Write(writer);
-        var fewer = new FewerOptions();
-        var registry = new ModelStateRegistry<double>();
-        registry.DeclareOptions("options", () => fewer);
-        using var reader = new BinaryReader(payload, System.Text.Encoding.UTF8, leaveOpen: true);
-        registry.ReadAll(reader);
-        Assert.Equal(payload.Length, payload.Position);
-        Assert.Equal(4, fewer.After);
-    }
-
-    public sealed class ArrayOptions
-    {
-        public int After { get; set; }
-        public int[] Counts { get; set; } = new int[0];
-        public double[] Rates { get; set; } = new double[0];
-        public bool[] Switches { get; set; } = new bool[0];
-        public DayOfWeek[] Days { get; set; } = new DayOfWeek[0];
-        public int[] Empty { get; set; } = new int[0];
-        public int[]? Unset { get; set; }
-        public string[] Names { get; set; } = new string[0];
-    }
-
-    public sealed class FewerOptions
-    {
-        public int After { get; set; }
-    }
-
     private static TOptions RoundTripOptions<TOptions>(
         TOptions source, TOptions destination, out Action commit, out bool hasFallibleCommit)
         where TOptions : class
