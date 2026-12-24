@@ -217,13 +217,17 @@ public partial class MagicBrushModel<T> : LatentDiffusionModelBase<T>
 
     #region Generation Methods
 
+    // The default of the official edit_cli_single_multi_turn.py.
+    /// <inheritdoc />
+    protected override int PublishedInferenceSteps => 100;
+
     /// <inheritdoc />
     public override Tensor<T> GenerateFromText(
         string prompt,
         string? negativePrompt = null,
         int width = DefaultWidth,
         int height = DefaultHeight,
-        int numInferenceSteps = 50,
+        int? numInferenceSteps = null,
         double? guidanceScale = null,
         int? seed = null)
     {
@@ -245,7 +249,7 @@ public partial class MagicBrushModel<T> : LatentDiffusionModelBase<T>
         string prompt,
         string? negativePrompt = null,
         double strength = 0.75,
-        int numInferenceSteps = 50,
+        int? numInferenceSteps = null,
         double? guidanceScale = null,
         int? seed = null)
     {
