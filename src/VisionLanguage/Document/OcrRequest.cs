@@ -30,6 +30,9 @@ public sealed class OcrRequest
     /// <see cref="FormatOutput"/>, <see cref="Region"/> or <see cref="Color"/>.</summary>
     public string? Prompt { get; set; }
 
+    // The colours the model was trained with.
+    private static readonly string[] Colors = { "red", "green", "blue" };
+
     /// <summary>The words the authors' code sends for this request.</summary>
     internal string Query(bool formatByDefault, int height, int width, bool pages)
     {
@@ -47,7 +50,7 @@ public sealed class OcrRequest
         string query = string.Empty;
         if (Color is not null)
         {
-            if (string.IsNullOrWhiteSpace(Color)) throw new ArgumentException("The colour must not be empty.", nameof(Color));
+            if (!Colors.Contains(Color)) throw new ArgumentException($"The colour must be {string.Join(", ", Colors)}; got '{Color}'.", nameof(Color));
             query += $"[{Color}] ";
         }
         if (Region is { } region)

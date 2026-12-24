@@ -50,6 +50,7 @@ namespace AiDotNet.Tokenization.HuggingFace
         {
             var tokenizer = LoadFiles(files);
             files.FirstFreeId = tokenizer.Vocabulary.IdToToken.Count > 0 ? tokenizer.Vocabulary.IdToToken.Keys.Max() + 1 : 0;
+            files.VocabularyFingerprint = TokenizerState.Fingerprint(tokenizer.Vocabulary, files.FirstFreeId);
             tokenizer.Files = files;
             return tokenizer;
         }
@@ -121,7 +122,7 @@ namespace AiDotNet.Tokenization.HuggingFace
                 }
                 else if (tokenizerClass.Contains("clip"))
                 {
-                    return LoadClipTokenizer(files, vocabFile, decoderAddedTokens);
+                    return LoadClipTokenizer(files, vocabFile, config, decoderAddedTokens);
                 }
 
                 return LoadBpeTokenizer(
@@ -165,12 +166,25 @@ namespace AiDotNet.Tokenization.HuggingFace
         /// <summary>
         /// Loads CLIP's tokenizer from its vocab.json and merges.txt, as Hugging Face's <c>CLIPTokenizer</c> builds it:
         /// lower-cased text in Unicode form C, byte-level BPE whose words end in <c>&lt;/w&gt;</c>, and the start and end
-        /// tokens around the sequence. A vocabulary without that marker is read as plain BPE.
+        /// tokens around the sequence. The special tokens are the configured ones, and CLIP's where none is configured. A
+        /// vocabulary without that marker is read as plain BPE.
         /// </summary>
         private static BpeTokenizer LoadClipTokenizer(
-            TokenizerFiles files, string vocabFile, List<(int Id, string Content, bool Special)>? addedTokens)
+            TokenizerFiles files, string vocabFile, TokenizerConfig config, List<(int Id, string Content, bool Special)>? addedTokens)
         {
-            var specialTokens = SpecialTokens.Clip();
+            var defaults = SpecialTokens.Clip();
+            string start = config.BosToken ?? defaults.BosToken;
+            var specialTokens = CreateBpeSpecialTokens(new TokenizerConfig
+            {
+                UnkToken = config.UnkToken ?? defaults.UnkToken,
+                PadToken = config.PadToken ?? defaults.PadToken,
+                BosToken = start,
+                EosToken = config.EosToken ?? defaults.EosToken,
+                ClsToken = config.ClsToken ?? start,
+                SepToken = config.SepToken,
+                MaskToken = config.MaskToken,
+                AdditionalSpecialTokens = config.AdditionalSpecialTokens,
+            }, addedTokens);
             var pipeline = new BpePipelineOptions
             {
                 Normalizers = new TextNormalizerStep[]
@@ -180,6 +194,7 @@ namespace AiDotNet.Tokenization.HuggingFace
                     new LowercaseNormalizer(),
                 },
                 EndOfWordSuffix = "</w>",
+                DecodesAsClip = true,
                 PostProcessorPrefix = new[] { specialTokens.BosToken },
                 PostProcessorSuffix = new[] { specialTokens.EosToken },
             };
@@ -626,6 +641,11 @@ namespace AiDotNet.Tokenization.HuggingFace
                 var allAddedTokens = ExtractAddedTokensList(root, decoderAddedTokens);
                 var bpeSpecialTokens = CreateBpeSpecialTokens(siblingConfig, allAddedTokens);
                 var pipeline = BuildBpePipeline(root, model, configAddBos, bpeSpecialTokens, out var byteLevel);
+                var tokenizerClass = siblingConfig?.TokenizerClass?.ToLowerInvariant() ?? string.Empty;
+                if (tokenizerClass.Length == 0) tokenizerClass = ReadModelTypeFromModelConfig(files);
+                // A file on its own names no class. CLIP's has the marker and only a byte-level decoder, which keeps the marker.
+                pipeline.DecodesAsClip = tokenizerClass.Contains("clip")
+                    || (tokenizerClass.Length == 0 && pipeline.Decoders is { Count: 1 } decoders && decoders[0] is ByteLevelDecoder);
                 return LoadBpeFromTokenizerJson(model, bpeSpecialTokens, allAddedTokens, byteLevel, pipeline);
             }
 

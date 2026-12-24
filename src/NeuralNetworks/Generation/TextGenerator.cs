@@ -22,6 +22,9 @@ internal sealed class TextGenerator
     // How many draws a requested text may cost before giving up on finding a different one.
     private const int DrawsPerText = 10;
 
+    // The score of the beams that have not started yet, as in Hugging Face's _beam_search.
+    private const double InactiveBeamScore = -1e9;
+
     private readonly IDecodingState _state;
     private readonly TextDecoding _decoding;
     private readonly IReadOnlyList<int> _prompt;
@@ -147,6 +150,7 @@ internal sealed class TextGenerator
         int token;
         if (_decoding.Sample)
         {
+            Center(scores);
             Warp(scores, keepAtLeast: 1);
             var picked = Draw(scores, 1);
             token = picked.Length > 0 ? picked[0] : throw NothingLeft();
@@ -169,7 +173,7 @@ internal sealed class TextGenerator
         // At least one continuation per beam stays, even when every end token is among the best.
         int keep = checked(Math.Max(2, 1 + _ends.Count) * beams);
         _state.Restart();
-        var running = Enumerable.Range(0, beams).Select(b => (Score: b == 0 ? 0.0 : -1e9, Draft: new Draft())).ToList();
+        var running = Enumerable.Range(0, beams).Select(b => (Score: b == 0 ? 0.0 : InactiveBeamScore, Draft: new Draft())).ToList();
         var finished = new List<(double Score, GeneratedSequence Sequence, string? Text)>();
         double[] totals = Array.Empty<double>();
         for (int length = 1; ; length++)
@@ -285,6 +289,15 @@ internal sealed class TextGenerator
                 if (id < scores.Length) scores[id] = double.NegativeInfinity;
     }
 
+    // Moves the highest score to 0, which changes no probability but keeps a tiny temperature from turning every score
+    // infinite. Not for beams: their scores are compared with each other.
+    private static void Center(double[] scores)
+    {
+        double max = scores.Max();
+        if (double.IsInfinity(max)) return;
+        for (int t = 0; t < scores.Length; t++) scores[t] -= max;
+    }
+
     // Temperature, then top-k, then top-p.
     internal void Warp(double[] scores, int keepAtLeast)
     {
@@ -329,9 +342,10 @@ internal sealed class TextGenerator
         }
         if (double.IsInfinity(max)) throw new InvalidOperationException("The model's token scores are infinite, so no text can be written.");
         foreach (double v in logits) sum += Math.Exp(v - max);
-        double shift = max + Math.Log(sum);
+        double logSum = Math.Log(sum);
         var log = new double[logits.Length];
-        for (int i = 0; i < log.Length; i++) log[i] = logits[i] - shift;
+        // The maximum first: added to a large one, the sum's logarithm would be rounded away.
+        for (int i = 0; i < log.Length; i++) log[i] = logits[i] - max - logSum;
         return log;
     }
 
@@ -436,6 +450,15 @@ internal sealed class TextGenerator
 /// <summary>Turns generated token sequences into text.</summary>
 internal static class GeneratedTextBuilder
 {
+    // How many tokens are decoded together to find what each one adds, and between how many and how many of them stay as the
+    // overlap when the window is full. An overlap that starts inside a character is lengthened, up to the most.
+    private const int WindowTokens = 16;
+    private const int LeastOverlapTokens = 4;
+    private const int MostOverlapTokens = 8;
+
+    // What a decoder writes for bytes that are not, or not yet, a character.
+    private const char Replacement = '\uFFFD';
+
     /// <summary>The text of a sequence: end token and special tokens left out, cut before the first stop sequence, and
     /// without the white space around it when <paramref name="trim"/> is set.</summary>
     public static string Text(GeneratedSequence sequence, ITokenizer tokenizer, IReadOnlyList<string> stops, bool trim)
@@ -450,7 +473,7 @@ internal static class GeneratedTextBuilder
         var (full, start, length) = Range(sequence, tokenizer, stops, trim);
         int count = sequence.Tokens.Length, spoken = sequence.EndsWithStopToken ? count - 1 : count;
         var tokens = new GeneratedToken[count];
-        var window = new List<int>(16);
+        var window = new List<int>(WindowTokens);
         int consumed = 0, matched = 0, covered = 0;
         for (int i = 0; i < count; i++)
         {
@@ -459,23 +482,17 @@ internal static class GeneratedTextBuilder
             {
                 // Retain overlap for word boundaries and split UTF-8 characters. The
                 // overlap can start mid-character, so measure it in the new window.
-                if (window.Count == 16)
+                if (window.Count == WindowTokens)
                 {
-                    int drop = 12;
-                    string overlap;
-                    while (true)
-                    {
-                        overlap = tokenizer.Decode(window.GetRange(drop, window.Count - drop), skipSpecialTokens: true);
-                        if (drop == 8 || overlap.Length == 0 || overlap[0] != '\uFFFD') break;
-                        drop--;
-                    }
-                    window.RemoveRange(0, drop);
-                    consumed = overlap.TrimEnd('\uFFFD').Length;
+                    int kept = LeastOverlapTokens;
+                    while (kept < MostOverlapTokens && StartsInsideCharacter(tokenizer, window.GetRange(WindowTokens - kept, kept))) kept++;
+                    window.RemoveRange(0, WindowTokens - kept);
+                    consumed = Settled(tokenizer, window, sequence.Tokens[i]).Length;
                 }
                 window.Add(sequence.Tokens[i]);
                 // The token completing a character owns it. Match only new characters
                 // against the final decode, including text later removed by trimming.
-                string part = tokenizer.Decode(window, skipSpecialTokens: true).TrimEnd('\uFFFD');
+                string part = Settled(tokenizer, window, sequence.Tokens[i + 1]);
                 while (consumed < part.Length && matched < full.Length && part[consumed] == full[matched])
                 {
                     consumed++;
@@ -489,6 +506,26 @@ internal static class GeneratedTextBuilder
             covered = reached;
         }
         return new GeneratedText(full.Substring(start, length), sequence.StopReason, tokens);
+    }
+
+    private static bool StartsInsideCharacter(ITokenizer tokenizer, List<int> ids)
+    {
+        string text = tokenizer.Decode(ids, skipSpecialTokens: true);
+        return text.Length > 0 && text[0] == Replacement;
+    }
+
+    // The part of the tokens' text that the next token leaves as it is. Replacement characters at the end stand for a
+    // character still to be completed, or belong to the text; they belong to it when the text goes on after them.
+    private static string Settled(ITokenizer tokenizer, List<int> ids, int next)
+    {
+        string text = tokenizer.Decode(ids, skipSpecialTokens: true);
+        int certain = text.TrimEnd(Replacement).Length;
+        if (certain == text.Length) return text;
+        string longer = tokenizer.Decode(new List<int>(ids) { next }, skipSpecialTokens: true);
+        int same = 0;
+        while (same < text.Length && same < longer.Length && text[same] == longer[same]) same++;
+        // The longer text's last character may itself still change.
+        return text.Substring(0, Math.Max(certain, Math.Min(same, longer.Length - 1)));
     }
 
     private static (string Full, int Start, int Length) Range(GeneratedSequence sequence, ITokenizer tokenizer, IReadOnlyList<string> stops, bool trim)

@@ -89,6 +89,12 @@ internal sealed class TokenizerState
     private const string SentencePieceKind = "SentencePiece";
     private const string CharacterKind = "Character";
 
+    // Whether the scores or rules are looked up in any case.
+    private const string IgnoreCase = "ignoreCase";
+
+    // Whether the vocabulary was emptied after it was read, so that the record holds all of it.
+    private const string VocabularyCleared = "vocabularyCleared";
+
     /// <summary>Whether the model used a tokenizer of the user's own, which a file cannot hold.</summary>
     internal bool IsCustom => Kind == CustomKind;
 
@@ -120,6 +126,11 @@ internal sealed class TokenizerState
         }
         if (tokenizer.Vocabulary.GetType() != typeof(Vocabulary.Vocabulary))
             return Unsupported(tokenizer.Vocabulary.GetType());
+        static bool Known(IEqualityComparer<string> comparer) => comparer.Equals(EqualityComparer<string>.Default)
+            || comparer.Equals(StringComparer.Ordinal) || comparer.Equals(StringComparer.OrdinalIgnoreCase);
+        // Both tokenizers keep their caller's dictionary, and look pieces up as it does.
+        static IEqualityComparer<string> ComparerOf(IReadOnlyDictionary<string, double> scores) =>
+            scores is Dictionary<string, double> dictionary ? dictionary.Comparer : EqualityComparer<string>.Default;
         switch (tokenizer)
         {
             case Core.TokenizerBase { Files: { } files }:
@@ -135,7 +146,9 @@ internal sealed class TokenizerState
                 state.StripAccents = wordPiece.StripAccents;
                 break;
             case SentencePieceTokenizer sentencePiece when Exactly<SentencePieceTokenizer>():
+                if (!Known(ComparerOf(sentencePiece.PieceScores))) return Unsupported(ComparerOf(sentencePiece.PieceScores).GetType());
                 state.Kind = SentencePieceKind;
+                state.Set(IgnoreCase, ComparerOf(sentencePiece.PieceScores).Equals(StringComparer.OrdinalIgnoreCase));
                 state.PieceScores = sentencePiece.PieceScores.ToDictionary(pair => pair.Key, pair => pair.Value, StringComparer.Ordinal);
                 state.TreatWhitespaceAsSpecialToken = sentencePiece.TreatWhitespaceAsSpecialToken;
                 break;
@@ -167,7 +180,9 @@ internal sealed class TokenizerState
                 state.Set("bosToken", bpe.BosToken);
                 break;
             case UnigramTokenizer { HasPipeline: false } unigram when Exactly<UnigramTokenizer>():
+                if (!Known(ComparerOf(unigram.TokenScores))) return Unsupported(ComparerOf(unigram.TokenScores).GetType());
                 state.Kind = UnigramKind;
+                state.Set(IgnoreCase, ComparerOf(unigram.TokenScores).Equals(StringComparer.OrdinalIgnoreCase));
                 state.PieceScores = unigram.TokenScores.ToDictionary(pair => pair.Key, pair => pair.Value, StringComparer.Ordinal);
                 state.Set("maxTokenLength", unigram.MaxTokenLength);
                 break;
@@ -185,10 +200,9 @@ internal sealed class TokenizerState
                 break;
             case PhonemeTokenizer phoneme when Exactly<PhonemeTokenizer>():
                 var comparer = phoneme.RuleComparer;
-                if (!comparer.Equals(EqualityComparer<string>.Default) && !comparer.Equals(StringComparer.Ordinal)
-                    && !comparer.Equals(StringComparer.OrdinalIgnoreCase)) return Unsupported(comparer.GetType());
+                if (!Known(comparer)) return Unsupported(comparer.GetType());
                 state.Kind = PhonemeKind;
-                state.Set("ignoreCase", comparer.Equals(StringComparer.OrdinalIgnoreCase));
+                state.Set(IgnoreCase, comparer.Equals(StringComparer.OrdinalIgnoreCase));
                 state.Set("rules", phoneme.Rules);
                 state.Set("phonemes", phoneme.Phonemes.ToString());
                 break;
@@ -196,9 +210,19 @@ internal sealed class TokenizerState
                 return Unsupported(tokenizer.GetType());
         }
 
-        // File and SentencePiece records replay only vocabulary additions made after construction.
-        int first = state.Kind == FilesKind ? state.Get<int>("firstFreeId")
-            : tokenizer is SentencePieceModelTokenizer sp ? sp.FirstFreeId : 0;
+        // File and SentencePiece records replay only vocabulary additions made after construction, unless the original
+        // entries are gone: then they hold the whole vocabulary.
+        var (first, original) = tokenizer switch
+        {
+            Core.TokenizerBase { Files: { } files } => (files.FirstFreeId, files.VocabularyFingerprint),
+            SentencePieceModelTokenizer model => (model.FirstFreeId, model.VocabularyFingerprint),
+            _ => (0, 0UL),
+        };
+        if (first > 0 && Fingerprint(tokenizer.Vocabulary, first) != original)
+        {
+            state.Set(VocabularyCleared, true);
+            first = 0;
+        }
         if (state.Kind != CodeKind)
             state.TokenToId = tokenizer.Vocabulary.TokenToId.Where(pair => pair.Value >= first)
                 .ToDictionary(pair => pair.Key, pair => pair.Value, StringComparer.Ordinal);
@@ -217,6 +241,26 @@ internal sealed class TokenizerState
         return state;
 
         bool Exactly<TTokenizer>() => tokenizer.GetType() == typeof(TTokenizer);
+    }
+
+    /// <summary>A number for a vocabulary's entries below <paramref name="end"/>, in any order: it changes when one is missing
+    /// or has another id.</summary>
+    internal static ulong Fingerprint(IVocabulary vocabulary, int end)
+    {
+        // FNV-1a over each token and its id.
+        const ulong Offset = 14695981039346656037, Prime = 1099511628211;
+        ulong total = 0;
+        foreach (var entry in vocabulary.TokenToId)
+        {
+            if (entry.Value >= end) continue;
+            ulong hash = Offset;
+            unchecked
+            {
+                foreach (char c in entry.Key) hash = (hash ^ c) * Prime;
+                total += (hash ^ (uint)entry.Value) * Prime;
+            }
+        }
+        return total;
     }
 
     private void Set<TValue>(string name, TValue value) => Settings[name] = JsonConvert.SerializeObject(value);
@@ -280,7 +324,7 @@ internal sealed class TokenizerState
             AdditionalSpecialTokens = new List<string>(AdditionalSpecialTokens),
         };
         Vocabulary.Vocabulary Words() => new(new Dictionary<string, int>(TokenToId, StringComparer.Ordinal), VocabularyUnkToken);
-        Dictionary<string, double> Scores() => new(PieceScores, StringComparer.Ordinal);
+        Dictionary<string, double> Scores() => new(PieceScores, IgnoresCase() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
         switch (Kind)
         {
             case FilesKind:
@@ -322,13 +366,15 @@ internal sealed class TokenizerState
                     Get<int>("numVelocityBins"));
             case PhonemeKind:
                 var rules = Get<Dictionary<string, string>>("rules");
-                if (Settings.ContainsKey("ignoreCase") && Get<bool>("ignoreCase"))
+                if (IgnoresCase())
                     rules = new Dictionary<string, string>(rules, StringComparer.OrdinalIgnoreCase);
                 return new PhonemeTokenizer(Words(), rules, specials, Named<PhonemeTokenizer.PhonemeSet>("phonemes"));
             default:
                 throw new InvalidOperationException($"The saved tokenizer has an unknown kind '{Kind}'.");
         }
     }
+
+    private bool IgnoresCase() => Settings.ContainsKey(IgnoreCase) && Get<bool>(IgnoreCase);
 
     private ITokenizer FromFiles(SpecialTokens specials)
     {
@@ -348,6 +394,7 @@ internal sealed class TokenizerState
         current.BosToken = specials.BosToken;
         current.EosToken = specials.EosToken;
         current.AdditionalSpecialTokens = specials.AdditionalSpecialTokens;
+        if (Settings.ContainsKey(VocabularyCleared) && Get<bool>(VocabularyCleared)) tokenizer.Vocabulary.Clear();
         foreach (var added in TokenToId.OrderBy(pair => pair.Value))
             if (tokenizer.Vocabulary.AddToken(added.Key) != added.Value)
                 throw new InvalidDataException($"The token '{added.Key}' added to the saved tokenizer does not get its id {added.Value} back.");

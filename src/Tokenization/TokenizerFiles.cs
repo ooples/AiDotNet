@@ -41,6 +41,9 @@ internal sealed class TokenizerFiles
     /// <summary>The first id the files leave free: tokens from there on were added to the vocabulary later.</summary>
     public int FirstFreeId { get; set; }
 
+    /// <summary>The <see cref="TokenizerState.Fingerprint"/> of the vocabulary as the files give it.</summary>
+    public ulong VocabularyFingerprint { get; set; }
+
     /// <summary>The file's path, or its name when it is kept in memory; for messages.</summary>
     public string Describe(string name) => _directory is null
         ? name

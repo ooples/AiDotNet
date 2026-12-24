@@ -171,8 +171,12 @@ public class GOTOCR2Options : DocumentVLMOptions
             throw new ArgumentException($"DropoutRate ({DropoutRate}) must be at least 0 and below 1.", nameof(DropoutRate));
         if (!(LearningRate > 0) || double.IsInfinity(LearningRate) || !(WeightDecay >= 0) || double.IsInfinity(WeightDecay))
             throw new ArgumentException("LearningRate must be positive and WeightDecay must not be negative.", nameof(LearningRate));
-        if (ImageMean is not { Length: 3 } || ImageStd is not { Length: 3 } || ImageStd.Any(v => !(v > 0)))
-            throw new ArgumentException("ImageMean and ImageStd need three values, and ImageStd positive ones.", nameof(ImageMean));
+        if (ImageMean is not { Length: 3 } || ImageMean.Any(v => double.IsNaN(v) || double.IsInfinity(v)))
+            throw new ArgumentException("ImageMean needs three finite values.", nameof(ImageMean));
+        if (ImageStd is not { Length: 3 } || ImageStd.Any(v => !(v > 0) || double.IsInfinity(v)))
+            throw new ArgumentException("ImageStd needs three finite, positive values.", nameof(ImageStd));
+        if (SystemPrompt is null)
+            throw new ArgumentException("SystemPrompt must not be null; use an empty text for no system message.", nameof(SystemPrompt));
         var defaults = new DocumentVLMOptions();
         if (MaxOutputTokens != defaults.MaxOutputTokens)
             throw new ArgumentException($"MaxOutputTokens is not used by GOT-OCR2: set {nameof(MaxGenerationLength)}.", nameof(MaxOutputTokens));

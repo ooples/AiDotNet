@@ -753,6 +753,10 @@ namespace AiDotNet.Tokenization.Core
 
         internal string? EndOfWordSuffix { get; set; }
 
+        /// <summary>Whether Hugging Face reads the files as a <c>CLIPTokenizer</c>, which replaces the end-of-word marker with a
+        /// space after the decoders.</summary>
+        internal bool DecodesAsClip { get; set; }
+
         internal string MetaspaceReplacement { get; set; } = "▁";
 
         internal bool ByteFallback { get; set; }

@@ -109,6 +109,18 @@ public class VisualChatModelBaseTests
         Assert.Equal("a red", text.ToString());
         Assert.Equal(ChatFinishReason.Stop, finish);
 
+        // A stop sequence at the very start, beginning with the white space that answers leave out.
+        var space = new TalkingModel(Letters());
+        for (int step = 0; step < 150; step++) space.Train(Picture(1, 0, 0), Target(space.Letters, " a red door"));
+        Assert.Equal("a red door", space.Answer(new[] { Picture(1, 0, 0) }, "?"));
+        foreach (var (stop, expected) in new[] { (" a", ""), (" ab", "a red door"), (" red", "a") })
+        {
+            var streamed = new System.Text.StringBuilder();
+            await foreach (var update in space.GetStreamingResponseAsync(messages, new ChatOptions { StopSequences = new[] { stop } }))
+                streamed.Append(update.TextDelta);
+            Assert.Equal(expected, streamed.ToString());
+        }
+
         var limited = await client.GetResponseAsync(messages, new ChatOptions { MaxOutputTokens = 3, Temperature = 0, TopP = 0.5, Seed = 1 });
         Assert.Equal("a r", limited.Message.Text);
         Assert.Equal(ChatFinishReason.Length, limited.FinishReason);
@@ -128,6 +140,28 @@ public class VisualChatModelBaseTests
         Assert.Throws<ArgumentException>(() => model.Answer(new[] { new Tensor<double>(new[] { 1, 2, 3 }) }, "?"));
         Assert.Throws<InvalidOperationException>(() => new TalkingModel(null).Answer(pictures, "?"));
         Assert.Throws<NotSupportedException>(() => new TalkingModel(Letters(), "Its text has not been compared yet.").Answer(pictures, "?"));
+    }
+
+    /// <summary>An answer as long as the vocabulary is large is still an answer, not scores of its first token.</summary>
+    [Fact(Timeout = 300000)]
+    public async Task ATargetAsWideAsTheVocabulary_IsReadByWhatItHolds()
+    {
+        await Task.Yield();
+        var picture = Picture(1, 0, 0);
+        (double Loss, double[] Losses) Step(Func<int, double> value)
+        {
+            var model = new TalkingModel(Letters(), contextLength: 128);
+            var scores = model.Predict(picture).ToArray();
+            model.Train(picture, new Tensor<double>(Enumerable.Range(0, TalkingModel.Vocabulary).Select(value).ToArray(), new[] { 1, TalkingModel.Vocabulary }));
+            double log = Math.Log(scores.Sum(Math.Exp));
+            return (model.GetLastLoss(), scores.Select(score => log - score).ToArray());
+        }
+        var one = Step(i => i == 5 ? 1 : 0);
+        Assert.Equal(one.Losses[5], one.Loss, 8);
+        var two = Step(i => i is 5 or 7 ? 0.5 : 0);
+        Assert.Equal((two.Losses[5] + two.Losses[7]) / 2, two.Loss, 8);
+        // The mean over all 100 tokens, not a sum weighted by their ids.
+        Assert.InRange(Step(i => 5 + i % 20).Loss, 1, 20);
     }
 
     [Fact(Timeout = 300000)]
@@ -160,12 +194,16 @@ public class VisualChatModelBaseTests
         private LlamaNetwork<double>? _decoder;
         private DenseLayer<double>? _projector;
 
-        public TalkingModel(CharacterTokenizer? letters, string? unavailable = null)
+        public const int Vocabulary = 100;
+        private readonly int _contextLength;
+
+        public TalkingModel(CharacterTokenizer? letters, string? unavailable = null, int contextLength = 64)
             : base(new NeuralNetworkArchitecture<double>(InputType.ThreeDimensional, NeuralNetworkTaskType.TextGeneration,
                 inputHeight: 2, inputWidth: 3, inputDepth: 3, outputSize: 1))
         {
             _letters = letters;
             _unavailable = unavailable;
+            _contextLength = contextLength;
             InitializeLayers();
         }
 
@@ -178,7 +216,7 @@ public class VisualChatModelBaseTests
         private protected override ITokenizer? ConfiguredTokenizer => _letters;
         private protected override PretrainedSource? PretrainedSource => null;
         private protected override TextGenerationOptions PublishedGeneration => new() { MaxNewTokens = 20 };
-        private protected override int ContextLength => 64;
+        private protected override int ContextLength => _contextLength;
         private protected override string ImageQuestion => "?";
         private protected override string? TextUnavailableReason => _unavailable;
 
@@ -206,7 +244,7 @@ public class VisualChatModelBaseTests
             layers.Add(_projector);
             _decoder = new LlamaNetwork<double>(Engine, layers, new LlamaConfiguration
             {
-                VocabSize = 100, Hidden = Hidden, Layers = 1, Heads = 2, KeyValueHeads = 2, Intermediate = 48, RopeTheta = 10000, RmsEpsilon = 1e-5,
+                VocabSize = Vocabulary, Hidden = Hidden, Layers = 1, Heads = 2, KeyValueHeads = 2, Intermediate = 48, RopeTheta = 10000, RmsEpsilon = 1e-5,
             });
             _decoder.InitializeLikeReference(new Random(4));
             Layers.AddRange(layers);

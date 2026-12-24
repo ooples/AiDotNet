@@ -178,6 +178,36 @@ public sealed class TokenizerStateTests : IDisposable
         Assert.Throws<NotSupportedException>(() => TokenizerState.From(new WordPieceTokenizer(new OwnVocabulary(), Specials())));
     }
 
+    [Fact]
+    public void ScoresLookedUpInAnyCase_StaySo()
+    {
+        var words = Words("<unk>", "c", "a", "t", "cat");
+        var scores = new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase) { ["CAT"] = -1, ["C"] = -5, ["A"] = -5, ["T"] = -5 };
+        foreach (ITokenizer tokenizer in new ITokenizer[]
+                 { new SentencePieceTokenizer(words, scores, Specials(), false), new UnigramTokenizer(words, scores, Specials(), maxTokenLength: 3) })
+        {
+            Assert.Equal(new[] { "cat" }, tokenizer.Tokenize("cat"));
+            Assert.Equal(new[] { "cat" }, Stored(tokenizer).Tokenize("cat"));
+        }
+        var turkish = new Dictionary<string, double>(scores, StringComparer.Create(new System.Globalization.CultureInfo("tr-TR"), ignoreCase: true));
+        Assert.Throws<NotSupportedException>(() => TokenizerState.From(new UnigramTokenizer(words, turkish, Specials(), maxTokenLength: 3)));
+    }
+
+    [Fact]
+    public void AVocabularyEmptiedAfterLoading_StaysEmpty()
+    {
+        string folder = Folder(("tokenizer.json", TokenizerJson()), ("tokenizer_config.json", "{\"eos_token\": \"</s>\", \"tokenizer_class\": \"Qwen2Tokenizer\"}"));
+        var tokenizer = AutoTokenizer.FromPretrained(folder);
+        Assert.True(tokenizer.Vocabulary.ContainsToken("cat"));
+        tokenizer.Vocabulary.Clear();
+        tokenizer.Vocabulary.AddTokens(new[] { "c", "at" });
+        foreach (var stored in new[] { Stored(tokenizer), Stored(Stored(tokenizer)) })
+        {
+            Assert.Equal(tokenizer.Vocabulary.TokenToId.OrderBy(p => p.Value), stored.Vocabulary.TokenToId.OrderBy(p => p.Value));
+            Assert.Equal(tokenizer.Encode(Text).TokenIds, stored.Encode(Text).TokenIds);
+        }
+    }
+
     private sealed class OwnVocabulary : Vocabulary { }
 
     [Theory]
@@ -216,6 +246,10 @@ public sealed class TokenizerStateTests : IDisposable
         tokenizer.SpecialTokens.PadToken = "<new-pad>";
         tokenizer.Vocabulary.AddToken(tokenizer.SpecialTokens.PadToken);
         ComesBack(tokenizer);
+        var emptied = Stored(tokenizer);
+        emptied.Vocabulary.Clear();
+        emptied.Vocabulary.AddToken("<only>");
+        Assert.Equal(emptied.Vocabulary.TokenToId.OrderBy(p => p.Value), Stored(emptied).Vocabulary.TokenToId.OrderBy(p => p.Value));
         var saved = TokenizerState.From(tokenizer);
         saved.Settings["addedIds"] = "[]";
         Assert.Throws<InvalidDataException>(() => saved.ToTokenizer());

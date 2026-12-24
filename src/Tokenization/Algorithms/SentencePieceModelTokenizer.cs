@@ -71,6 +71,7 @@ public class SentencePieceModelTokenizer : TokenizerBase
         _model = model;
         ExtraIds = extraIds;
         FirstFreeId = Vocabulary.TokenToId.Values.Max() + 1;
+        VocabularyFingerprint = TokenizerState.Fingerprint(Vocabulary, FirstFreeId);
         InitialSpecialTokens = new SpecialTokens
         {
             UnkToken = specialTokens.UnkToken, PadToken = specialTokens.PadToken, ClsToken = specialTokens.ClsToken,
@@ -96,6 +97,7 @@ public class SentencePieceModelTokenizer : TokenizerBase
     // What a saved model records besides the SentencePiece model.
     internal int ExtraIds { get; }
     internal int FirstFreeId { get; }
+    internal ulong VocabularyFingerprint { get; }
     internal SpecialTokens InitialSpecialTokens { get; }
     internal IReadOnlyList<SentencePieceAddedToken> AddedTokens { get; }
     internal bool PrependBos => _prependBos;

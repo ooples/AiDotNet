@@ -160,14 +160,16 @@ public abstract partial class VisualChatModelBase<T> : VisionLanguageModelBase<T
         {
             tokens++;
             if (!decoding.StopTokenIds.Contains(token)) written.Add(token);
-            string text = Tokenizer.Decode(written, skipSpecialTokens: true).TrimStart();
+            string text = Tokenizer.Decode(written, skipSpecialTokens: true);
             int cut = TextGenerator.FirstStop(text, decoding.StopSequences);
             if (cut >= 0) text = text.Substring(0, cut);
             // Held back until the text goes on or ends: white space, half a character, and what may begin a stop sequence.
             int ready = ended is null ? Ready(text, decoding.StopSequences) : text.TrimEnd().Length;
-            if (ready > sent)
+            // The white space at the start is left out only now: a stop sequence may begin with it.
+            int start = Math.Max(sent, text.Length - text.TrimStart().Length);
+            if (ready > start)
             {
-                yield return ChatResponseUpdate.ForText(text.Substring(sent, ready - sent));
+                yield return ChatResponseUpdate.ForText(text.Substring(start, ready - start));
                 sent = ready;
             }
             if (ended is { } reason)
@@ -426,19 +428,36 @@ public abstract partial class VisualChatModelBase<T> : VisionLanguageModelBase<T
 
     /// <summary>
     /// Training on images with their answers: the target holds each image's answer as token ids <c>[batch, length]</c>,
-    /// negative ids being padding, or scores of the first token <c>[batch, vocabulary]</c>. Only the answer is scored,
-    /// averaged over all its tokens.
+    /// negative ids being padding, or how likely each token is to come first, <c>[batch, vocabulary]</c>. Only the answer is
+    /// scored, averaged over all its tokens.
     /// </summary>
+    /// <remarks>An answer can be as long as the vocabulary is large. A target of that shape holds token ids when it has only
+    /// whole numbers and some row is not a 1 among zeros, and probabilities otherwise.</remarks>
     protected override IReadOnlyList<Training.TrainingObjective<T>>? DefineTrainingObjectives(Tensor<T> input, Tensor<T> expected)
     {
         if (IsOnnxMode) return null;
         return new[] { new Training.TrainingObjective<T>(new[] { input, expected }, data => AnswerLoss(data[0], data[1])) };
     }
 
+    // Tells ids from first-token probabilities in a target [batch, vocabulary].
+    private bool HoldsTokenIds(Tensor<T> target)
+    {
+        double[] values;
+        // The target's own numbers decide, so reading them is not part of the recorded step.
+        using (Tensors.Engines.Compilation.GraphMode.SuspendRecording()) values = target.Cast<double>().ToArray();
+        if (values.Any(value => value != Math.Round(value))) return false;
+        int width = target.Shape[1];
+        return Enumerable.Range(0, target.Shape[0]).Any(row =>
+        {
+            var numbers = new ArraySegment<double>(values, row * width, width);
+            return numbers.Count(value => value == 1) != 1 || numbers.Count(value => value == 0) != width - 1;
+        });
+    }
+
     private Tensor<T> AnswerLoss(Tensor<T> images, Tensor<T> expected)
     {
         int batch = images.Rank == 4 ? images.Shape[0] : 1, vocabulary = Decoder.Configuration.VocabSize;
-        if (expected.Rank == 2 && expected.Shape[0] == batch && expected.Shape[1] == vocabulary)
+        if (expected.Rank == 2 && expected.Shape[0] == batch && expected.Shape[1] == vocabulary && !HoldsTokenIds(expected))
             return SoftTargetCrossEntropy(FirstTokenLogits(images), expected, 1.0 / batch);
         if (expected.Rank > 2 || expected.Length == 0 || expected.Length % batch != 0 || (expected.Rank == 2 && expected.Shape[0] != batch))
             throw new ArgumentException($"The target must hold token ids for {batch} images; got [{string.Join(", ", expected.Shape.ToArray())}].", nameof(expected));

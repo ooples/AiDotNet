@@ -234,6 +234,10 @@ public sealed class GOTOCR2PaperTests : IDisposable
         Refused(o => o.MaxPages = 7);
         Refused(o => o.IsOcrFree = !o.IsOcrFree);
         Refused(o => o.ImageStd = new double[] { 1, 0, 1 });
+        Refused(o => o.ImageStd = new[] { 1, double.PositiveInfinity, 1 });
+        Refused(o => o.ImageMean = new[] { 0, double.NaN, 0 });
+        Refused(o => o.ImageMean = new[] { 0, 0, double.NegativeInfinity });
+        Refused(o => typeof(GOTOCR2Options).GetProperty(nameof(GOTOCR2Options.SystemPrompt))?.SetValue(o, null));
         Refused(o => o.LearningRate = 0);
         Refused(o => o.VocabSize = 0);
 
@@ -248,6 +252,7 @@ public sealed class GOTOCR2PaperTests : IDisposable
         Wrong(new OcrRequest { CutIntoSquares = true, MinSquares = 4, MaxSquares = 3 });
         Wrong(new OcrRequest { Prompt = "Read", Color = "red" });
         Wrong(new OcrRequest { Prompt = " " });
+        Wrong(new OcrRequest { Color = "purple" });
 
         using var untrained = Create(Small());
         Assert.Contains("Tokenizer", Assert.Throws<InvalidOperationException>(() => untrained.ReadText(_reference.Image(0))).Message);

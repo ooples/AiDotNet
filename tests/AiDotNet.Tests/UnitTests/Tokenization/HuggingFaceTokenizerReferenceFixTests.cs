@@ -620,6 +620,23 @@ public class HuggingFaceTokenizerReferenceFixTests : IDisposable
         Assert.Equal(new[] { (0, 1), (2, 4) }, result.Offsets);
     }
 
+    /// <summary>The end-of-word marker becomes a space for CLIP and through a BPEDecoder. Any other decoder leaves it.</summary>
+    [Theory(Timeout = 60000)]
+    [InlineData("{\"type\":\"Fuse\"}", "a</w>ad</w>")]
+    [InlineData("{\"type\":\"BPEDecoder\",\"suffix\":\"</w>\"}", "a ad")]
+    [InlineData("{\"type\":\"ByteLevel\"}", "a ad")]
+    public async Task EndOfWordMarker_IsDecodedByTheFilesDecoders(string decoder, string expected)
+    {
+        await Task.Yield();
+        var vocab = new JObject { ["<unk>"] = 0, ["a</w>"] = 1, ["ad</w>"] = 2 };
+        var path = WriteCharBpeJson("suffix-decoder", vocab, new JArray(), JValue.CreateNull(), JValue.CreateNull(), false);
+        var json = JObject.Parse(File.ReadAllText(path));
+        json["decoder"] = JObject.Parse(decoder);
+        Assert.IsType<JObject>(json["model"])["end_of_word_suffix"] = "</w>";
+        File.WriteAllText(path, json.ToString());
+        Assert.Equal(expected, HuggingFaceTokenizerLoader.LoadFromTokenizerJson(path).Decode(new List<int> { 1, 2 }));
+    }
+
     [Fact(Timeout = 60000)]
     public async Task SplitSequence_RefinesEachSpanWithoutCrossBoundaryMerges()
     {
@@ -818,25 +835,54 @@ public class ClipTokenizerReferenceTests
         }
     }
 
+    /// <summary>Special tokens the configuration names replace CLIP's own; the others stay CLIP's.</summary>
+    [Fact(Timeout = 120000)]
+    public async Task ConfiguredSpecialTokens_AreUsed()
+    {
+        await Task.Yield();
+        string folder = Path.Combine(Path.GetTempPath(), "clip-tokenizer-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(folder);
+        try
+        {
+            File.WriteAllText(Path.Combine(folder, "vocab.json"),
+                "{\"[START]\":0,\"[STOP]\":1,\"[FILL]\":2,\"<|endoftext|>\":3,\"c\":4,\"a\":5,\"t</w>\":6,\"at</w>\":7,\"cat</w>\":8,\"[PICTURE]\":9}");
+            File.WriteAllLines(Path.Combine(folder, "merges.txt"), new[] { "#version: 0.2", "a t</w>", "c at</w>" });
+            File.WriteAllText(Path.Combine(folder, "tokenizer_config.json"),
+                "{\"tokenizer_class\":\"CLIPTokenizer\",\"bos_token\":\"[START]\",\"eos_token\":\"[STOP]\",\"pad_token\":\"[FILL]\","
+                + "\"additional_special_tokens\":[\"[PICTURE]\"]}");
+            var tokenizer = HuggingFaceTokenizerLoader.LoadFromDirectory(folder);
+            Assert.Equal(new[] { 0, 8, 9, 8, 1 }, tokenizer.Encode("cat[PICTURE]cat").TokenIds);
+            Assert.Equal(new[] { 0, 8, 1, 2, 2 }, tokenizer.Encode("cat", new EncodingOptions { Padding = true, MaxLength = 5 }).TokenIds);
+            Assert.Equal("<|endoftext|>", tokenizer.SpecialTokens.UnkToken);
+            Assert.Equal("cat cat", tokenizer.Decode(new List<int> { 0, 8, 8, 1 }));
+        }
+        finally
+        {
+            Directory.Delete(folder, recursive: true);
+        }
+    }
+
     [Fact]
     public void ExplicitClipFiles_RestoreTheirWordEndsWithoutAccessToTheOriginalPaths()
     {
         var reference = Reference();
-        var folder = Directory.CreateTempSubdirectory();
+        string folder = Path.Combine(Path.GetTempPath(), "clip-tokenizer-" + Guid.NewGuid().ToString("N"));
+        string rules = Path.Combine(folder, "rules");
+        Directory.CreateDirectory(rules);
         byte[] saved;
         try
         {
-            string vocab = Path.Combine(folder.FullName, "tokens.json");
-            string merges = Path.Combine(folder.CreateSubdirectory("rules").FullName, "pairs.txt");
+            string vocab = Path.Combine(folder, "tokens.json");
+            string merges = Path.Combine(rules, "pairs.txt");
             File.WriteAllText(vocab, reference.GetProperty("vocab").GetRawText());
             File.WriteAllLines(merges, reference.GetProperty("merges").EnumerateArray().Select(m => m.GetString() ?? ""));
             // Loading the pair must never select another tokenizer just because the directory contains it.
-            File.WriteAllText(Path.Combine(folder.FullName, "tokenizer.json"), "unrelated");
+            File.WriteAllText(Path.Combine(folder, "tokenizer.json"), "unrelated");
             saved = TokenizerState.From(ClipTokenizerFactory.FromPretrained(vocab, merges)).ToBytes();
         }
         finally
         {
-            folder.Delete(recursive: true);
+            Directory.Delete(folder, recursive: true);
         }
 
         var restored = TokenizerState.FromBytes(saved).ToTokenizer();

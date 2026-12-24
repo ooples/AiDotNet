@@ -750,8 +750,12 @@ namespace AiDotNet.Tokenization.Algorithms
                 return string.Empty;
 
             var text = JoinTokens(tokens);
-            // The marker stands for the space the pre-tokenizer dropped (Hugging Face's CLIPTokenizer decodes it so).
-            return _pipeline?.EndOfWordSuffix is { Length: > 0 } suffix && text.Contains(suffix) ? text.Replace(suffix, " ").Trim() : text;
+            // The marker stands for the space the pre-tokenizer dropped. Hugging Face's CLIPTokenizer replaces it after the
+            // file's decoders; for any other tokenizer the file's decoders alone decide.
+            return _pipeline is { EndOfWordSuffix: { Length: > 0 } suffix } pipeline
+                && (pipeline.DecodesAsClip || pipeline.Decoders is not { Count: > 0 }) && text.Contains(suffix)
+                ? text.Replace(suffix, " ").Trim()
+                : text;
         }
 
         private string JoinTokens(List<string> tokens)

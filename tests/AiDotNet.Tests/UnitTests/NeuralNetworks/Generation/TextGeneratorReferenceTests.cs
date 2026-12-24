@@ -336,6 +336,37 @@ public class TextGeneratorReferenceTests
         Assert.InRange(work, bytes.Length, 18 * bytes.Length);
     }
 
+    [Fact(Timeout = 60000)]
+    public async Task TokenSpans_GiveAWrittenReplacementCharacterToItsOwnToken()
+    {
+        await Task.Yield();
+        var tokenizer = new Mock<ITokenizer>();
+        tokenizer.Setup(t => t.Decode(It.IsAny<List<int>>(), true)).Returns((List<int> ids, bool _) =>
+            System.Text.Encoding.UTF8.GetString(ids.Select(id => (byte)id).ToArray()));
+        // Before and after the decoding window is full.
+        foreach (int letters in new[] { 0, 1, 12, 13, 14, 15, 16, 40 })
+        {
+            string written = new string('x', letters) + "\uFFFDab\uFFFDc";
+            var bytes = System.Text.Encoding.UTF8.GetBytes(written);
+            var result = GeneratedTextBuilder.Build(new GeneratedSequence(bytes.Select(b => (int)b).ToArray(), new double[bytes.Length],
+                Enumerable.Repeat(Array.Empty<(int, double)>(), bytes.Length).ToArray(), new int[bytes.Length], StopReason.MaxLength, false),
+                tokenizer.Object, Array.Empty<string>(), trim: true);
+            Assert.Equal(written, result.Text);
+            Assert.Equal(Enumerable.Repeat(1, letters).Concat(new[] { 0, 0, 1, 1, 1, 0, 0, 1, 1 }), result.Tokens.Select(t => t.TextLength));
+        }
+    }
+
+    [Fact(Timeout = 60000)]
+    public async Task ExtremeScoresAndTemperatures_KeepTheirProbabilities()
+    {
+        await Task.Yield();
+        var cold = new TextDecoding { MaxNewTokens = 3, Sample = true, Temperature = 1e-310, StopTokenIds = Array.Empty<int>() };
+        Assert.Equal(new[] { 0, 0, 0 }, Generator(new FixedState(new[] { 3.0, 2, 1 }), cold, Array.Empty<int>()).Generate(1, _ => "")[0].Tokens);
+        var greedy = new TextDecoding { MaxNewTokens = 1, StopTokenIds = Array.Empty<int>() };
+        var huge = Generator(new FixedState(new[] { 1e16, 1e16 }), greedy, Array.Empty<int>()).Generate(1, _ => "")[0];
+        Assert.Equal(-Math.Log(2), huge.LogProbabilities[0], 12);
+    }
+
     // The same scores at every step.
     private sealed class FixedState : IDecodingState
     {
