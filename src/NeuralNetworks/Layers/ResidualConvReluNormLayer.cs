@@ -64,7 +64,8 @@ public partial class ResidualConvReluNormLayer<T> : LayerBase<T>
         _dropoutRate = dropoutRate;
         for (int i = 0; i < layers; i++)
         {
-            var conv = new Conv1DLayer<T>(inputChannels: channels, outputChannels: channels, kernelSize: kernelSize);
+            var conv = new Conv1DLayer<T>(inputChannels: channels, outputChannels: channels, kernelSize: kernelSize,
+                initializationStrategy: new AiDotNet.Initialization.TorchDefaultInitializationStrategy<T>());
             var norm = new LayerNormalizationLayer<T>(channels, 1e-4);
             _convs.Add(conv);
             _norms.Add(norm);

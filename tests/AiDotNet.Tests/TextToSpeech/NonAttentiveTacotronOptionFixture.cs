@@ -15,6 +15,8 @@ internal static class NonAttentiveTacotronOptionFixture
         {
             case "MaxTextLength": options.MaxTextLength = 4; break;
             case "MaxMelLength": options.MaxMelLength = 4; break;
+            // The default is half the sample rate, above which nothing changes.
+            case "MelMaxFrequency": options.MelMaxFrequency = 6000; break;
             case "PrenetDropout": options.PrenetDropout = 0.5; break;
             case "LstmCellClip": options.LstmCellClip = 0.02; break;
         }

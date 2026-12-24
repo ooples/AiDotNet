@@ -50,7 +50,7 @@ internal static class DiffusionModelCatalog
     /// <param name="options">The diffusion options to pass, or null for the default.</param>
     /// <param name="boundOtherOptions">
     /// Also pass generated test-scale bounds for the constructor's other options parameters, as the generated sweeps do
-    /// (SmartEdit's SmartEditOptions, MGIE's MGIEOptions).
+    /// and for a model's own settings when its options class derives from the diffusion options.
     /// </param>
     internal static DiffusionModelBase<float> Build(Type openType, DiffusionModelOptions<float>? options, bool boundOtherOptions = false)
     {
@@ -66,7 +66,7 @@ internal static class DiffusionModelCatalog
             if (slot < 0) slot = Array.FindIndex(parameters, p => TakesDiffusionOptions(p.ParameterType));
             if (slot < 0)
                 throw new InvalidOperationException($"{closed.Name} takes no DiffusionModelOptions, so its sizes cannot be set.");
-            arguments[slot] = InOptionsType(options, parameters[slot].ParameterType);
+            arguments[slot] = InOptionsType(options, parameters[slot].ParameterType, boundOtherOptions);
         }
 
         if (boundOtherOptions)
@@ -97,20 +97,22 @@ internal static class DiffusionModelCatalog
 
     /// <summary>
     /// The settings of <paramref name="options"/> as the options type a constructor takes. A setting left at its default
-    /// keeps the subclass's own default, such as UniVST's noise schedule.
+    /// keeps the subclass's own default, such as UniVST's noise schedule. With <paramref name="bounded"/> the sizes only the
+    /// subclass has are small ones.
     /// </summary>
-    private static DiffusionModelOptions<float> InOptionsType(DiffusionModelOptions<float> options, Type type)
+    private static DiffusionModelOptions<float> InOptionsType(DiffusionModelOptions<float> options, Type type, bool bounded)
     {
         if (type.IsInstanceOfType(options)) return options;
 
-        var own = Activator.CreateInstance(type) as DiffusionModelOptions<float>
+        var own = ((bounded ? AiDotNet.Testing.ModelTestScale.CreateBoundedOptions(type) : null)
+            ?? Activator.CreateInstance(type)) as DiffusionModelOptions<float>
             ?? throw new InvalidOperationException($"{type.Name} cannot be created without arguments.");
         var unset = new DiffusionModelOptions<float>();
         foreach (var setting in typeof(DiffusionModelOptions<float>).GetProperties(BindingFlags.Public | BindingFlags.Instance))
         {
             if (!setting.CanRead || !setting.CanWrite || setting.GetIndexParameters().Length > 0) continue;
             object? value = setting.GetValue(options);
-            if (!Equals(value, setting.GetValue(unset))) setting.SetValue(own, value);
+            if (value is ModelOptions || !Equals(value, setting.GetValue(unset))) setting.SetValue(own, value);
         }
 
         return own;
@@ -573,7 +575,11 @@ internal static class DiffusionModelCatalog
         ["AiDotNet.VisionLanguage.Editing.EmuEdit"] = 996793267L,
         // Unverified: the default build's count; no reference config has been checked for this model.
         ["AiDotNet.VisionLanguage.Editing.MGIE"] = 8014761391L,
-        // Unverified: the default build's count; no reference config has been checked for this model.
-        ["AiDotNet.VisionLanguage.Editing.SmartEdit"] = 996497835L,
+        // The official 7B model by its parts: CLIP ViT-L/14 at 224 pixels (303,179,776), LLaVA's projector (4,198,400), LLaMA-7B
+        // (6,738,415,616), rank-16 LoRA on its query and value projections (8,388,608), 35 added tokens in both tables (286,720),
+        // the six-layer QFormer with 77 queries (65,015,040), the interaction module (29,210,624: transformer 27,308,544, input
+        // 787,456, outputs 328,000 and 787,200, position table 1,024), the empty prompt's states (59,136), plus the
+        // timbrooks/instruct-pix2pix UNet2DConditionModel (859,532,484) and the Stable Diffusion 1.5 AutoencoderKL (83,653,863).
+        ["AiDotNet.VisionLanguage.Editing.SmartEdit"] = 8091941867L,
     };
 }
