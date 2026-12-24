@@ -2970,6 +2970,37 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         return Math.Max(1, horizon);
     }
 
+    /// <summary>Whether the data are one sequence <c>[time, features]</c> for the network, which is cut in time order.</summary>
+    private bool IsOneSeries(TInput x)
+        => _model is NeuralNetworkBase<T> network && x is Tensor<T> { Rank: 2 } series && network.IsOneSample(series);
+
+    /// <summary>Refuses one sequence whose target cannot be cut with it.</summary>
+    private static void RequireTargetPerStep(TInput x, TOutput y)
+    {
+        if (x is Tensor<T> series && y is Tensor<T> target && (target.Rank == 0 || target.Shape[0] != series.Shape[0]))
+        {
+            throw new ArgumentException(
+                $"The model reads the features as one sequence of {series.Shape[0]} steps, but the target has the shape "
+                + $"[{string.Join(", ", target.Shape.ToArray())}]. To hold out its last steps the target needs one entry per "
+                + "step. To train on several sequences, pass them as [sequences, time, features].");
+        }
+    }
+
+    /// <summary>Refuses a cut of one sequence into parts the model cannot read as sequences.</summary>
+    private void RequireReadableParts(TInput whole, params (string Name, TInput? Data)[] parts)
+    {
+        if (_model is not NeuralNetworkBase<T> network || whole is not Tensor<T> series) return;
+        foreach (var (name, data) in parts)
+        {
+            if (data is not Tensor<T> part || (part.Shape[0] > 0 && network.IsOneSample(part))) continue;
+            int window = network.Architecture.GetInputShape()[0];
+            throw new ArgumentException(
+                $"The {name} part of the sequence has {part.Shape[0]} of its {series.Shape[0]} steps, but the model reads "
+                + $"windows of {window} steps. Cut the sequence into windows and pass them as [windows, {window}, features], "
+                + "or use a model that reads sequences of any length.");
+        }
+    }
+
     /// <summary>
     /// The value of a public property, or null when the object has none. Of a property that a derived class hides with
     /// <c>new</c> the derived one is read, where <see cref="Type.GetProperty(string)"/> can throw. A getter's own
@@ -6302,7 +6333,9 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             // Disable shuffling for time-series tasks to preserve chronological ordering.
             // Disable shuffling for time-series models to preserve chronological ordering.
             // Random shuffling destroys the sequential dependencies that TS models rely on.
-            bool isTimeSeriesModel = _model is TimeSeries.TimeSeriesModelBase<T>
+            bool isOneSeries = IsOneSeries(preparedX);
+            if (isOneSeries) RequireTargetPerStep(preparedX, preparedY);
+            bool isTimeSeriesModel = isOneSeries || _model is TimeSeries.TimeSeriesModelBase<T>
                 || _autoMLOptions?.TaskFamilyOverride == AutoMLTaskFamily.TimeSeriesForecasting
                 || _autoMLOptions?.TaskFamilyOverride == AutoMLTaskFamily.TimeSeriesAnomalyDetection;
             bool shuffleBeforeSplit = !isTimeSeriesModel;
@@ -6342,6 +6375,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                     preparedX, preparedY, trainRatio: 0.7, validationRatio: 0.15, shuffle: shuffleBeforeSplit,
                     embargo: splitEmbargo);
             }
+
+            if (isOneSeries) RequireReadableParts(preparedX, ("training", XTrain), ("validation", XVal), ("test", XTest));
 
             // Privileged features ride as the last columns, so the split kept them on their rows. They are removed
             // here, before preparation, preprocessing and every later reader: the student only ever sees x.

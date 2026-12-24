@@ -182,10 +182,6 @@ public partial class LAMBOptimizer<T, TInput, TOutput> : GradientBasedOptimizerB
         var bestStepData = new OptimizationStepData<T, TInput, TOutput>();
         _t = 0;
 
-        // Calculate warmup steps based on data size and batch size
-        int stepsPerEpoch = (int)Math.Ceiling((double)GetDataSize(inputData) / _options.BatchSize);
-        _warmupSteps = _options.WarmupEpochs * stepsPerEpoch;
-
         // Initialize parameters
         InitializeAdaptiveParameters();
 
@@ -198,6 +194,9 @@ public partial class LAMBOptimizer<T, TInput, TOutput> : GradientBasedOptimizerB
 
             // Create batcher for the current epoch
             var batcher = CreateBatcher(inputData, _options.BatchSize, epoch);
+
+            // The warm-up lasts as many steps as its epochs take: a dropped last batch is no step, one sequence is one.
+            if (epoch == 0) _warmupSteps = _options.WarmupEpochs * batcher.NumBatches;
 
             foreach (var (xBatch, yBatch, batchIndices) in batcher.GetBatches())
             {
@@ -244,7 +243,7 @@ public partial class LAMBOptimizer<T, TInput, TOutput> : GradientBasedOptimizerB
     /// <summary>
     /// Gets the learning rate with warmup applied.
     /// </summary>
-    private double GetWarmupLearningRate()
+    internal double GetWarmupLearningRate()
     {
         // An attached schedule owns the rate, as it does for every other optimizer: the base advances it per
         // batch and GetCurrentLearningRate reports it. LAMB read only InitialLearningRate here, so a recipe's
@@ -253,10 +252,12 @@ public partial class LAMBOptimizer<T, TInput, TOutput> : GradientBasedOptimizerB
         if (LearningRateScheduler is not null)
             return GetCurrentLearningRate();
 
-        if (_t < _warmupSteps && _warmupSteps > 0)
+        // The steps before this one, as in the authors' optimizer for BERT: the first step has rate zero and
+        // the first step after the warm-up the full rate.
+        int stepsTaken = Math.Max(0, _t - 1);
+        if (stepsTaken < _warmupSteps)
         {
-            // Linear warmup
-            return _options.InitialLearningRate * (double)_t / _warmupSteps;
+            return _options.InitialLearningRate * stepsTaken / _warmupSteps;
         }
         return _options.InitialLearningRate;
     }
@@ -464,22 +465,6 @@ public partial class LAMBOptimizer<T, TInput, TOutput> : GradientBasedOptimizerB
         var vHat = Engine.TensorDivideScalar(v, biasCorrection2);
         var adamUpdate = Engine.TensorDivide(mHat, Engine.TensorAddScalar(Engine.TensorSqrt(vHat), epsilon));
         return Engine.TensorAdd(adamUpdate, Engine.TensorMultiplyScalar(param, weightDecay));
-    }
-
-    /// <summary>
-    /// Gets the size of the training data.
-    /// </summary>
-    private int GetDataSize(OptimizationInputData<T, TInput, TOutput> inputData)
-    {
-        if (inputData.XTrain is Matrix<T> matrix)
-        {
-            return matrix.Rows;
-        }
-        if (inputData.XTrain is Tensor<T> tensor && tensor.Shape.Length > 0)
-        {
-            return tensor.Shape[0];
-        }
-        return 1000;
     }
 
     /// <summary>

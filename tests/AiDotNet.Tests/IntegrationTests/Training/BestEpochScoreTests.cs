@@ -739,6 +739,141 @@ public sealed class BestEpochScoreTests
         Assert.All(little.ForwardRows, rows => Assert.InRange(rows, 1, 8));
     }
 
+    /// <summary>An LSTM whose architecture describes single rows reads one sequence as [1, time, features].</summary>
+    [Fact]
+    public void OneSequenceWithItsBatchAxis_IsOneSample_ForAnLstmOfSingleRows()
+    {
+        using var network = new LSTMNeuralNetwork<double>(new NeuralNetworkArchitecture<double>(
+            InputType.OneDimensional, NeuralNetworkTaskType.Regression, inputSize: 2, outputSize: 1), new MeanSquaredErrorLoss<double>(),
+            outputActivation: (IActivationFunction<double>?)null);
+        var sequence = new Tensor<double>(new[] { 1, 20, 2 });
+        for (int i = 0; i < sequence.Length; i++) sequence.SetFlat(i, i);
+
+        var (x, _) = Assert.Single(new BatchingAdam<double>(batchSize: 4).Batches(network, sequence, new Tensor<double>(new[] { 1, 1 })));
+        Assert.Equal(sequence.Shape.ToArray(), x.Shape.ToArray());
+        Assert.Equal(sequence.ToArray(), x.ToArray());
+
+        // Without that axis they are twenty rows.
+        var rows = new BatchingAdam<double>(batchSize: 4).Batches(network, new Tensor<double>(new[] { 20, 2 }), new Tensor<double>(new[] { 20, 1 }));
+        Assert.Equal(5, rows.Length);
+    }
+
+    /// <summary>Notes the targets it scores.</summary>
+    private sealed class TargetLog : MeanSquaredErrorLoss<float>
+    {
+        private static readonly System.Collections.Concurrent.ConcurrentQueue<float[]> Seen = new();
+
+        public static float[][] Take()
+        {
+            var seen = new List<float[]>();
+            while (Seen.TryDequeue(out var target)) seen.Add(target);
+            return seen.ToArray();
+        }
+
+        public override Tensor<float> ComputeTapeLoss(Tensor<float> predicted, Tensor<float> target)
+        {
+            Seen.Enqueue(target.ToArray());
+            return base.ComputeTapeLoss(predicted, target);
+        }
+    }
+
+    private static async Task BuildOnOneSequence(int steps, int declaredSteps, params ILayer<float>[] layers)
+    {
+        var loss = new TargetLog();
+        var network = new NeuralNetwork<float>(new NeuralNetworkArchitecture<float>(InputType.TwoDimensional,
+            NeuralNetworkTaskType.Regression, inputHeight: declaredSteps, inputWidth: 2, outputSize: 1, layers: layers.ToList()),
+            lossFunction: loss);
+        var x = new Tensor<float>(new[] { steps, 2 });
+        var y = new Tensor<float>(new[] { steps, 1 });
+        for (int t = 0; t < steps; t++)
+        {
+            x[t, 0] = (float)Math.Sin(t);
+            x[t, 1] = 1f;
+            y[t, 0] = t;
+        }
+
+        await new Builder().ConfigureModel(network)
+            .ConfigureOptimizer(new Adam(network, new AdamOptions { MaxIterations = 2, BatchSize = 8 }))
+            .ConfigureDataLoader(DataLoaders.FromTensors(x, y)).BuildAsync();
+    }
+
+    /// <summary>One sequence is cut in time order by a build: no part is shuffled, and training sees the earliest steps.</summary>
+    [Fact(Timeout = 120000)]
+    public async Task ABuildOnOneSequence_KeepsItsOrder()
+    {
+        TargetLog.Take();
+        await BuildOnOneSequence(40, 40, new LSTMLayer<float>(4), new DenseLayer<float>(1, activationFunction: new IdentityActivation<float>()));
+
+        float[][] seen = TargetLog.Take();
+        Assert.NotEmpty(seen);
+        Assert.All(seen, part => Assert.Equal(Enumerable.Range(0, part.Length).Select(i => part[0] + i), part));
+        Assert.Contains(seen, part => part[0] == 0f && part.Length > 20);
+        Assert.Contains(seen, part => part[0] > 20f);
+    }
+
+    /// <summary>A part shorter than the window of a model that reads one length only is refused with the reason.</summary>
+    [Fact(Timeout = 120000)]
+    public async Task ABuildOnOneSequence_RefusesPartsShorterThanTheWindow()
+    {
+        var error = await Assert.ThrowsAsync<ArgumentException>(() => BuildOnOneSequence(12, 12,
+            new FlattenLayer<float>(), new DenseLayer<float>(1, activationFunction: new IdentityActivation<float>())));
+        Assert.Contains("windows of 12 steps", error.Message);
+    }
+
+    private static readonly List<double> WarmupRates = new();
+
+    private sealed class RateLoggingLamb(LAMBOptimizerOptions<double, Matrix<double>, Vector<double>> options)
+        : AiDotNet.Optimizers.LAMBOptimizer<double, Matrix<double>, Vector<double>>(new AiDotNet.Tests.IntegrationTests.MetaLearning.LinearVectorModel(2), options)
+    {
+        protected override IFullModel<double, Matrix<double>, Vector<double>> UpdateSolution(
+            IFullModel<double, Matrix<double>, Vector<double>> solution, Vector<double> gradient)
+        {
+            WarmupRates.Add(GetWarmupLearningRate());
+            return base.UpdateSolution(solution, gradient);
+        }
+    }
+
+    private sealed class RateLoggingLars(LARSOptimizerOptions<double, Matrix<double>, Vector<double>> options)
+        : AiDotNet.Optimizers.LARSOptimizer<double, Matrix<double>, Vector<double>>(new AiDotNet.Tests.IntegrationTests.MetaLearning.LinearVectorModel(2), options)
+    {
+        protected override IFullModel<double, Matrix<double>, Vector<double>> UpdateSolution(
+            IFullModel<double, Matrix<double>, Vector<double>> solution, Vector<double> gradient)
+        {
+            WarmupRates.Add(GetWarmupLearningRate());
+            return base.UpdateSolution(solution, gradient);
+        }
+    }
+
+    /// <summary>
+    /// The warm-up of LAMB (Google's BERT optimizer) and LARS (Barlow Twins): step / (epochs * batches per epoch), with
+    /// steps counted from zero. Ten rows in batches of four are three steps, or two without the last batch.
+    /// </summary>
+    [Theory]
+    [InlineData("LAMB", false)]
+    [InlineData("LAMB", true)]
+    [InlineData("LARS", false)]
+    [InlineData("LARS", true)]
+    public void Warmup_CountsTheStepsTaken(string name, bool dropLast)
+    {
+        var x = new Matrix<double>(10, 2);
+        var y = new Vector<double>(10);
+        for (int i = 0; i < 10; i++) (x[i, 0], x[i, 1], y[i]) = (Math.Sin(i), Math.Cos(i), Math.Sin(i) + 0.1 * i);
+        var data = new OptimizationInputData<double, Matrix<double>, Vector<double>>
+        {
+            XTrain = x, YTrain = y, XValidation = x, YValidation = y, XTest = x, YTest = y,
+        };
+        WarmupRates.Clear();
+        if (name == "LAMB")
+            new RateLoggingLamb(new() { BatchSize = 4, DropLastBatch = dropLast, WarmupEpochs = 2, MaxIterations = 3, InitialLearningRate = 0.6, UseEarlyStopping = false }).Optimize(data);
+        else
+            new RateLoggingLars(new() { BatchSize = 4, DropLastBatch = dropLast, WarmupEpochs = 2, MaxIterations = 3, InitialLearningRate = 0.6, UseEarlyStopping = false }).Optimize(data);
+
+        int perEpoch = dropLast ? 2 : 3, warmup = 2 * perEpoch;
+        Assert.Equal(3 * perEpoch, WarmupRates.Count);
+        for (int step = 0; step < WarmupRates.Count; step++)
+            Assert.Equal(step < warmup ? 0.6 * step / warmup : 0.6, WarmupRates[step], 12);
+    }
+
     /// <summary>A classifier with dropout and batch norm, whose training a stray forward would change.</summary>
     private sealed class WatchedNetwork(Adam own) : NeuralNetwork<float>(
         new NeuralNetworkArchitecture<float>(InputType.OneDimensional, NeuralNetworkTaskType.MultiClassClassification,

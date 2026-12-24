@@ -35,6 +35,11 @@ namespace AiDotNet.NeuralNetworks;
 /// - Translation between languages
 /// - Any task where the order of data matters and patterns may span across long sequences
 /// </para>
+/// <para>
+/// The input is <c>[batch, time, features]</c>; pass one sequence as <c>[1, time, features]</c>. When the architecture
+/// describes a single row (<see cref="InputType.OneDimensional"/>), <c>[rows, features]</c> means independent rows, which
+/// training mixes and batches.
+/// </para>
 /// </remarks>
 /// <example>
 /// <code>
@@ -316,7 +321,11 @@ public partial class LSTMNeuralNetwork<T> : SequenceModelLayoutBase<T>
     /// <summary>
     /// Processes input through the LSTM network to generate predictions.
     /// </summary>
-    /// <param name="input">The input tensor to process.</param>
+    /// <param name="input">
+    /// The input: <c>[batch, time, features]</c>. Pass one sequence as <c>[1, time, features]</c>. When the architecture
+    /// describes a single row (<see cref="InputType.OneDimensional"/>), <c>[rows, features]</c> means independent rows:
+    /// training mixes and batches them.
+    /// </param>
     /// <returns>The output tensor after processing through the LSTM network.</returns>
     /// <remarks>
     /// <para>
