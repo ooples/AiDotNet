@@ -21,6 +21,8 @@ namespace AiDotNet.GaussianProcesses;
 /// they are about each prediction (the "variance" or "uncertainty"). This is especially useful when making decisions
 /// based on predictions where knowing the confidence level is important.
 /// </para>
+/// <para><b>Privacy:</b> a saved file contains all training rows, and weights that the targets can be worked out from,
+/// because predictions compare new rows with every training row. Do not share the file if the data is private.</para>
 /// </remarks>
 [ModelDomain(ModelDomain.MachineLearning)]
 [ModelCategory(ModelCategory.Bayesian)]
