@@ -123,16 +123,20 @@ public partial class LinearSupportVectorClassifier<T> : ClassifierBase<T>, IDeci
     protected override void TrainWeighted(Matrix<T> x, Vector<T> y, Vector<T>? sampleWeights)
     {
         Options.Validate();
+        // A training callback can edit the options. Keep the feature layout fixed through extraction.
+        bool useIntercept = Options.UseIntercept;
+        double interceptScaling = Options.InterceptScaling;
+        int maxIterations = Options.MaxIterations;
         var data = SvmTrainingRows<T>.Create(x, y, sampleWeights, Options, balanceBySampleWeight: true);
-        int rows = x.Rows, features = x.Columns, columns = features + (Options.UseIntercept ? 1 : 0);
+        int rows = x.Rows, features = x.Columns, columns = features + (useIntercept ? 1 : 0);
         double[] values = data.Values;
-        if (Options.UseIntercept)
+        if (useIntercept)
         {
             values = new double[rows * columns];
             for (int i = 0; i < rows; i++)
             {
                 Array.Copy(data.Values, i * features, values, i * columns, features);
-                values[i * columns + features] = Options.InterceptScaling;
+                values[i * columns + features] = interceptScaling;
             }
         }
 
@@ -147,7 +151,7 @@ public partial class LinearSupportVectorClassifier<T> : ClassifierBase<T>, IDeci
             L1Ratio = Options.L1Ratio,
             CrammerSinger = together,
             Tolerance = Options.Tolerance,
-            MaxRounds = Options.MaxIterations,
+            MaxRounds = maxIterations,
             Random = random,
             OnRound = ProgressReporter(),
         });
@@ -157,7 +161,7 @@ public partial class LinearSupportVectorClassifier<T> : ClassifierBase<T>, IDeci
         for (int m = 0; m < fit.Machines; m++)
         {
             Array.Copy(fit.Weights, m * columns, coefficients, m * features, features);
-            if (Options.UseIntercept) intercepts[m] = Options.InterceptScaling * fit.Weights[m * columns + features];
+            if (useIntercept) intercepts[m] = interceptScaling * fit.Weights[m * columns + features];
         }
 
         NumFeatures = features;
@@ -173,7 +177,7 @@ public partial class LinearSupportVectorClassifier<T> : ClassifierBase<T>, IDeci
         _stopMessage = fit.StopReason switch
         {
             SolverStopReason.IterationLimit =>
-                $"A machine reached MaxIterations ({Options.MaxIterations}) before the tolerance. Raise it, lower C, or scale the features.",
+                $"A machine reached MaxIterations ({maxIterations}) before the tolerance. Raise it, lower C, or scale the features.",
             SolverStopReason.NoProgress =>
                 "Rounding errors kept a machine above the tolerance. Raise Tolerance, or scale the features.",
             _ => string.Empty,
@@ -211,8 +215,13 @@ public partial class LinearSupportVectorClassifier<T> : ClassifierBase<T>, IDeci
             finite &= !double.IsNaN(decisions[i]) && !double.IsInfinity(decisions[i]);
         }
 
-        // An input that is not finite always shows in the product, so only then the input itself is searched.
-        if (!finite) SvmTrainingRows<T>.Finite(input, nameof(input));
+        if (!finite)
+        {
+            // Retain the argument error for invalid inputs. Finite features can still overflow the product.
+            SvmTrainingRows<T>.Finite(input, nameof(input));
+            throw new ArithmeticException("The linear SVM decision is not finite. Scale the input features before prediction.");
+        }
+
         return decisions;
     }
 

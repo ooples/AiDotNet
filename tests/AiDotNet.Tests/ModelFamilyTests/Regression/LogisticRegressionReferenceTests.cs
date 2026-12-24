@@ -82,6 +82,7 @@ public class LogisticRegressionReferenceTests
         if (classWeight == "balanced") options.ClassWeightMode = ClassWeightMode.Balanced;
         if (classWeight == "custom")
         {
+            options.ClassWeightMode = ClassWeightMode.Custom;
             double[] given = Numbers(data.GetProperty("classWeights"));
             double[] labels = y.Distinct().OrderBy(v => v).ToArray();
             options.ClassWeights = labels.Select((label, c) => (label, c)).ToDictionary(p => p.label, p => given[p.c]);
@@ -202,6 +203,150 @@ public class LogisticRegressionReferenceTests
         Assert.NotEqual(first, model.UsedSeed);
         Assert.NotEqual(again.PredictProbabilities(x).ToArray(), model.PredictProbabilities(x).ToArray());
         Assert.Equal(before, Values(options));
+    }
+
+    [Fact]
+    public void CopyingOptions_PreservesSettingsAndSeparatesMutableContainers()
+    {
+        Assert.Throws<ArgumentNullException>(() => new LogisticRegressionOptions<double>(null!));
+        var original = new LogisticRegressionOptions<double>
+        {
+            Seed = 17, UseIntercept = false,
+            DecompositionMethod = new AiDotNet.DecompositionMethods.MatrixDecomposition.LuDecomposition<double>(
+                new Matrix<double>(new double[,] { { 1.0 } })),
+            Alpha = 3, L1Ratio = 0.25, PenaltyFactors = new[] { 2.0 },
+            LowerBounds = new[] { -1.0 }, UpperBounds = new[] { 1.0 }, DecisionThreshold = 0.75,
+            ClassWeightMode = ClassWeightMode.Custom, ClassWeights = new Dictionary<double, double> { [1] = 3 },
+            MaxIterations = 5, LearningRate = 0.2, Tolerance = 0.01, SolverType = LogisticSolverType.Custom, Solver = new OwnSolver(),
+        };
+        var copy = new LogisticRegressionOptions<double>(original);
+        Assert.Equal(original.Seed, copy.Seed);
+        Assert.False(copy.UseIntercept);
+        Assert.Same(original.DecompositionMethod, copy.DecompositionMethod);
+        Assert.Equal(original.Alpha, copy.Alpha);
+        Assert.Equal(original.L1Ratio, copy.L1Ratio);
+        Assert.Equal(original.DecisionThreshold, copy.DecisionThreshold);
+        Assert.Equal(original.MaxIterations, copy.MaxIterations);
+        Assert.Equal(original.LearningRate, copy.LearningRate);
+        Assert.Equal(original.Tolerance, copy.Tolerance);
+        Assert.Equal(original.SolverType, copy.SolverType);
+        Assert.Same(original.Solver, copy.Solver);
+        Assert.Equal(original.ClassWeightMode, copy.ClassWeightMode);
+        Assert.Equal(original.ClassWeights, copy.ClassWeights);
+        Assert.Equal(original.PenaltyFactors, copy.PenaltyFactors);
+        Assert.Equal(original.LowerBounds, copy.LowerBounds);
+        Assert.Equal(original.UpperBounds, copy.UpperBounds);
+        copy.ClassWeights![1] = 4;
+        copy.PenaltyFactors![0] = 7;
+        copy.LowerBounds![0] = -2;
+        copy.UpperBounds![0] = 2;
+        Assert.Equal(3.0, original.ClassWeights[1]);
+        Assert.Equal(2.0, original.PenaltyFactors[0]);
+        Assert.Equal(-1.0, original.LowerBounds[0]);
+        Assert.Equal(1.0, original.UpperBounds[0]);
+    }
+
+    [Theory]
+    [InlineData(0.0, 1.0)]
+    [InlineData(1.0, 1e160)]
+    public void NonFiniteScaledPenalty_IsRejectedBeforeOptimization(double l1Ratio, double strength)
+    {
+        var model = new LogisticRegression<double>(new LogisticRegressionOptions<double> { Alpha = strength, L1Ratio = l1Ratio });
+        var x = new Matrix<double>(new double[,] { { -1e-160 }, { 1e-160 } });
+        var error = Assert.Throws<ArgumentException>(() => model.Train(x, new Vector<double>(new[] { 0.0, 1.0 })));
+        Assert.Contains("scaled penalty", error.Message);
+        Assert.Null(model.IterationCount);
+    }
+
+    [Theory]
+    [InlineData(0.0, 1e-8, 1e-8)]
+    [InlineData(-1e-8, 0.0, 0.0)]
+    public void Lbfgs_UsesTheGradientAtANarrowBound(double lower, double upper, double expected)
+    {
+        var model = new LogisticRegression<double>(new LogisticRegressionOptions<double>
+        {
+            SolverType = LogisticSolverType.Lbfgs, LowerBounds = new[] { lower }, UpperBounds = new[] { upper },
+        });
+        model.Train(new Matrix<double>(new double[,] { { -1 }, { 1 } }), new Vector<double>(new[] { 0.0, 1.0 }));
+        Assert.True(model.Converged);
+        Assert.Equal(SolverStopReason.Converged, model.StopReason);
+        Assert.Equal(expected, model.ClassCoefficients[0, 0]);
+        Assert.Equal(expected == 0.0 ? 0 : 1, model.IterationCount);
+    }
+
+    [Theory]
+    [InlineData(LogisticSolverType.Sag)]
+    [InlineData(LogisticSolverType.Saga)]
+    public void UsedSeed_DescribesOnlyTheLastFitsRandomDraws(LogisticSolverType solver)
+    {
+        var options = new LogisticRegressionOptions<double> { SolverType = solver, Seed = 17 };
+        var model = new LogisticRegression<double>(options);
+        var report = (IRecordsUsedSeed)model;
+        var x = new Matrix<double>(new double[,] { { -1 }, { 1 } });
+        var y = new Vector<double>(new[] { 0.0, 1.0 });
+        model.Train(x, y);
+        Assert.True(model.IterationCount > 0);
+        Assert.Equal(17, report.UsedSeed);
+
+        // At the balanced, zero-feature optimum there is no first stochastic pass.
+        model.Train(new Matrix<double>(2, 1), y);
+        Assert.Equal(0, model.IterationCount);
+        Assert.Null(report.UsedSeed);
+
+        model.Train(x, y);
+        Assert.Equal(17, report.UsedSeed);
+        options.SolverType = LogisticSolverType.Lbfgs;
+        model.Train(x, y);
+        Assert.Null(report.UsedSeed);
+    }
+
+    [Theory]
+    [InlineData(2)]
+    [InlineData(3)]
+    public void OverflowedScores_KeepProbabilitiesNormalized(int classes)
+    {
+        var model = new LogisticRegression<double>(new LogisticRegressionOptions<double>
+        {
+            UseIntercept = false, DecisionThreshold = classes == 2 ? 0.8 : 0.5,
+            LowerBounds = new[] { 2.0 }, UpperBounds = new[] { 2.0 },
+        });
+        model.Train(new Matrix<double>(classes, 1), new Vector<double>(Enumerable.Range(0, classes).Select(i => (double)i).ToArray()));
+        var x = new Matrix<double>(new double[,] { { double.MaxValue }, { -double.MaxValue } });
+        var scores = model.DecisionFunction(x);
+        Assert.Equal(double.PositiveInfinity, scores[0, 0]);
+        Assert.Equal(double.NegativeInfinity, scores[1, 0]);
+        var probabilities = model.PredictProbabilities(x);
+        if (classes == 2)
+        {
+            Assert.Equal(1.0, probabilities[0, 1]);
+            Assert.Equal(0.0, probabilities[1, 1]);
+            Assert.Equal(new[] { 1.0, 0.0 }, model.Predict(x).ToArray());
+        }
+        for (int row = 0; row < x.Rows; row++)
+        {
+            double total = 0;
+            for (int c = 0; c < classes; c++)
+            {
+                if (classes == 3) Assert.Equal(1.0 / 3, probabilities[row, c]);
+                total += probabilities[row, c];
+            }
+            Assert.Equal(1.0, total, 14);
+        }
+    }
+
+    [Fact]
+    public void OverflowedScores_ConcentrateOnTheOnlyInfiniteMaximum()
+    {
+        var model = new LogisticRegression<double>(new LogisticRegressionOptions<double> { Alpha = 0.01 });
+        model.Train(new Matrix<double>(new double[,] { { -1 }, { 0 }, { 1 } }), new Vector<double>(new[] { 0.0, 1.0, 2.0 }));
+        var x = new Matrix<double>(new double[,] { { double.MaxValue } });
+        var scores = model.DecisionFunction(x);
+        Assert.Equal(double.NegativeInfinity, scores[0, 0]);
+        Assert.Equal(double.PositiveInfinity, scores[0, 2]);
+        var probabilities = model.PredictProbabilities(x);
+        Assert.Equal(0.0, probabilities[0, 0]);
+        Assert.Equal(0.0, probabilities[0, 1]);
+        Assert.Equal(1.0, probabilities[0, 2]);
     }
 
     [Fact]
@@ -551,6 +696,10 @@ public class LogisticRegressionReferenceTests
         var model = new LogisticRegression<double>(new LogisticRegressionOptions<double> { L1Ratio = l1Ratio });
         model.Train(x, y);
 
+        // Reading the parameters initializes the writer's registry. Every copy needs
+        // its own accessors for the conditional class matrix, even after this read.
+        var parameters = model.GetParameters().ToArray();
+        if (name == "threeClass") Assert.Equal(4 * (x.Columns + 1), parameters.Length);
         var loaded = new LogisticRegression<double>();
         loaded.Deserialize(model.Serialize());
         var copies = new[]
@@ -560,6 +709,8 @@ public class LogisticRegressionReferenceTests
         };
         foreach (var copy in copies)
         {
+            Assert.Equal(parameters, copy.GetParameters().ToArray());
+            copy.SetParameters(new Vector<double>(parameters));
             Assert.Equal(model.Predict(x).ToArray(), copy.Predict(x).ToArray());
             Assert.Equal(DoubleArrays.From(model.PredictProbabilities(x)), DoubleArrays.From(copy.PredictProbabilities(x)));
             Assert.Equal(model.ClassLabels, copy.ClassLabels);

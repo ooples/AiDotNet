@@ -447,6 +447,29 @@ public class SupportVectorClassifierPaperTests
         Assert.Throws<InvalidOperationException>(() => new SupportVectorClassifier<double>(options).Train(x, y));
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void CopiesKeepTheFittedCustomKernelAfterOptionsChange(bool nu)
+    {
+        var (x, y, query, _) = SvmReference.Data("two");
+        var options = new SVMOptions<double> { CustomKernel = new SvmReference.OwnKernel() };
+        SVMBase<double> model = nu
+            ? new NuSupportVectorClassifier<double>(options, 0.3)
+            : new SupportVectorClassifier<double>(options);
+        model.Train(x, y);
+        var expected = model.DecisionFunction(query);
+        options.CustomKernel = new AiDotNet.Kernels.LinearKernel<double>();
+
+        foreach (var copy in new[] { model.DeepCopy(), model.Clone(), model.WithParameters(model.GetParameters()) })
+        {
+            var svm = Assert.IsAssignableFrom<SVMBase<double>>(copy);
+            SvmReference.Close(expected, svm.DecisionFunction(query), 1e-12);
+        }
+
+        SvmReference.Close(expected, model.DecisionFunction(query), 1e-12);
+    }
+
     [Fact]
     public void AKernelOfYourOwn_EqualsThePrecomputedOne()
     {
@@ -641,6 +664,15 @@ public class SupportVectorClassifierPaperTests
     }
 
     [Fact]
+    public void UndefinedClassWeightModesAreRefused()
+    {
+        const ClassWeightMode invalid = (ClassWeightMode)999;
+        Assert.Throws<InvalidOperationException>(() => new SVMOptions<double> { ClassWeightMode = invalid }.Validate());
+        Assert.Throws<InvalidOperationException>(() =>
+            new LinearSupportVectorClassifierOptions<double> { ClassWeightMode = invalid }.Validate());
+    }
+
+    [Fact]
     public void BadInput_IsRefused()
     {
         var (x, y, query, weights) = SvmReference.Data("two");
@@ -734,6 +766,32 @@ public class NuSupportVectorClassifierPaperTests
         Assert.True(small.Converged);
         Assert.Equal(large.IterationCount, small.IterationCount);
         SvmReference.Close(large.DecisionFunction(x), small.DecisionFunction(x), 0.0);
+    }
+
+    [Theory]
+    [InlineData(1e-15)]
+    [InlineData(double.MaxValue)]
+    public void ExtremeWeightScalesPreserveNuDecisionsAndCalibration(double scale)
+    {
+        var x = new Matrix<double>(new[,] { { -4.0 }, { -3.0 }, { -2.0 }, { -1.0 }, { 4.0 }, { 3.0 }, { 2.0 }, { 1.0 } });
+        var y = new Vector<double>(new[] { 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0 });
+
+        NuSupportVectorClassifier<double> Fit(double weight)
+        {
+            var options = new SVMOptions<double> { Kernel = KernelType.Linear, Probability = true, CalibrationFolds = 4, Seed = 11 };
+            var model = new NuSupportVectorClassifier<double>(options, 0.4);
+            model.Train(x, y, new Vector<double>(new[]
+            {
+                weight, weight / 2, weight, weight / 2, weight, weight / 2, weight, weight / 2,
+            }));
+            return model;
+        }
+
+        var expected = Fit(1.0);
+        var scaled = Fit(scale);
+        Assert.Equal(y.ToArray(), scaled.Predict(x).ToArray());
+        SvmReference.Close(expected.DecisionFunction(x), scaled.DecisionFunction(x), 1e-12);
+        SvmReference.Close(expected.PredictProbabilities(x), scaled.PredictProbabilities(x), 1e-12);
     }
 
     [Fact]

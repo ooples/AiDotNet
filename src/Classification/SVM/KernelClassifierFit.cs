@@ -82,6 +82,22 @@ internal static class KernelClassifierFit
     /// <summary>The most solver steps in one round.</summary>
     internal const int StepsPerRound = 1000;
 
+    // Platt scaling. Bound Newton work and regularize both Hessian diagonals for nearly constant decisions.
+    private const int SigmoidIterationLimit = 100;
+    private const double SigmoidHessianRidge = 1e-12;
+    // Stop when both partial derivatives are small, or when backtracking cannot find a useful step.
+    private const double SigmoidGradientTolerance = 1e-9;
+    private const double SigmoidMinimumStep = 1e-10;
+    // Require an Armijo decrease, allowing for rounding in the sum of log losses.
+    private const double SigmoidArmijoFactor = 1e-4;
+    private const double SigmoidRelativeLossSlack = 1e-14;
+
+    // Keep pair probabilities away from zero and one so coupling retains positive diagonal entries.
+    private const double PairProbabilityFloor = 1e-7;
+    // Wu–Lin–Weng coupling stops at this stationarity residual, with a cap for ill-conditioned pairs.
+    private const int CouplingIterationLimit = 10000;
+    private const double CouplingResidualTolerance = 1e-12;
+
     // The rows of a machine: the first Count of them on one side. Sign is that of the first side in the decision.
     private sealed class Machine
     {
@@ -229,7 +245,7 @@ internal static class KernelClassifierFit
 
     private static MachineFit FitMachine(
         double[] x, int columns, Machine machine, double[]? weights, KernelMap kernel, KernelClassifierSettings settings,
-        double cacheMegabytes, bool oneRound, Func<int, double, bool>? onRound)
+        double cacheMegabytes, bool oneRound, Func<int, double, bool>? onRound, bool calibrationFold = false)
     {
         int size = machine.Rows.Length;
         var signs = new double[size];
@@ -243,8 +259,24 @@ internal static class KernelClassifierFit
         var problem = new KernelDualProblem { Signs = signs, Upper = upper, Linear = new double[size] };
         if (settings.Nu is { } nu)
         {
+            // Nu uses relative weights. Set their mean to one so the absolute stopping tolerance
+            // sees the same problem at every weight scale. Only positive rows enter each machine.
+            if (weights is not null)
+            {
+                double largest = upper.Max();
+                double total = 0.0;
+                for (int i = 0; i < size; i++)
+                {
+                    upper[i] /= largest; // Summing the original finite weights could overflow.
+                    total += upper[i];
+                }
+
+                double scaleToRows = size / total;
+                for (int i = 0; i < size; i++) upper[i] *= scaleToRows;
+            }
+
             problem.SumPerSign = true;
-            problem.Start = NuStart(upper, machine.Count, nu);
+            problem.Start = NuStart(upper, machine.Count, nu, calibrationFold);
         }
         else
         {
@@ -275,10 +307,12 @@ internal static class KernelClassifierFit
     internal static double LargestNu(double first, double second) => 2.0 * Math.Min(first, second) / (first + second);
 
     // Fills the rows of each side in order until it holds half of nu times the total weight.
-    private static double[] NuStart(double[] upper, int count, double nu)
+    private static double[] NuStart(double[] upper, int count, double nu, bool calibrationFold)
     {
         double first = upper.Take(count).Sum(), second = upper.Skip(count).Sum(), largest = LargestNu(first, second);
-        if (nu > largest * (1.0 + 1e-12))
+        // A held-out fold may change the class balance. Cap its nu at the feasible value below,
+        // using these same normalized bounds. The main fit must reject infeasible requests.
+        if (!calibrationFold && nu > largest * (1.0 + 1e-12))
         {
             throw new ArgumentException(
                 $"Nu = {nu} is too large for two classes with total weights {first} and {second}; it must be at most {largest}.");
@@ -441,20 +475,9 @@ internal static class KernelClassifierFit
             }
 
             var part = new Machine(first, second, sign);
-            var fold = settings;
-            if (settings.Nu is { } nu)
-            {
-                double Total(int[] some) => some.Sum(row => weights is null ? 1.0 : weights[row]);
-                fold = new KernelClassifierSettings
-                {
-                    Nu = Math.Min(nu, LargestNu(Total(first), Total(second))), Tolerance = settings.Tolerance,
-                    MaxSteps = settings.MaxSteps, Shrinking = settings.Shrinking,
-                };
-            }
-
             var fit = FitMachine(
-                x, columns, part, weights, kernel, fold, settings.CacheMegabytes / Environment.ProcessorCount,
-                false, settings.OnRound is null ? null : Report);
+                x, columns, part, weights, kernel, settings, settings.CacheMegabytes / Environment.ProcessorCount,
+                false, settings.OnRound is null ? null : Report, calibrationFold: true);
             if (stopped) return;
             double[] coefficients = fit.Coefficients;
             int[] active = Enumerable.Range(0, coefficients.Length).Where(i => coefficients[i] != 0.0).ToArray();
@@ -520,9 +543,9 @@ internal static class KernelClassifierFit
         }
 
         double loss = Loss(a, b);
-        for (int iteration = 0; iteration < 100; iteration++)
+        for (int iteration = 0; iteration < SigmoidIterationLimit; iteration++)
         {
-            double haa = 1e-12, hbb = 1e-12, hab = 0.0, ga = 0.0, gb = 0.0;
+            double haa = SigmoidHessianRidge, hbb = SigmoidHessianRidge, hab = 0.0, ga = 0.0, gb = 0.0;
             for (int i = 0; i < decisions.Length; i++)
             {
                 double p = Sigmoid(decisions[i], a, b), curvature = p * (1.0 - p);
@@ -534,15 +557,15 @@ internal static class KernelClassifierFit
                 gb += residual;
             }
 
-            if (Math.Abs(ga) < 1e-9 && Math.Abs(gb) < 1e-9) break;
+            if (Math.Abs(ga) < SigmoidGradientTolerance && Math.Abs(gb) < SigmoidGradientTolerance) break;
             double determinant = haa * hbb - hab * hab;
             double da = -(hbb * ga - hab * gb) / determinant, db = -(haa * gb - hab * ga) / determinant;
             double slope = ga * da + gb * db, length = 1.0;
             bool accepted = false;
-            for (; length >= 1e-10; length /= 2.0)
+            for (; length >= SigmoidMinimumStep; length /= 2.0)
             {
                 double candidate = Loss(a + length * da, b + length * db);
-                if (!(candidate < loss + 1e-4 * length * slope + 1e-14 * Math.Abs(loss))) continue;
+                if (!(candidate < loss + SigmoidArmijoFactor * length * slope + SigmoidRelativeLossSlack * Math.Abs(loss))) continue;
                 a += length * da;
                 b += length * db;
                 loss = candidate;
@@ -574,7 +597,9 @@ internal static class KernelClassifierFit
         var own = new double[classes];
         for (int i = 0; i < rows; i++)
         {
-            double Pair(int k) => Math.Min(Math.Max(Sigmoid(decisions[i * machines + k], slopes[k], offsets[k]), 1e-7), 1.0 - 1e-7);
+            double Pair(int k) => Math.Min(
+                Math.Max(Sigmoid(decisions[i * machines + k], slopes[k], offsets[k]), PairProbabilityFloor),
+                1.0 - PairProbabilityFloor);
             int at = i * classes;
             if (classes == 2)
             {
@@ -625,7 +650,7 @@ internal static class KernelClassifierFit
             }
         }
 
-        for (int iteration = 0; iteration < 10000; iteration++)
+        for (int iteration = 0; iteration < CouplingIterationLimit; iteration++)
         {
             double value = 0.0, worst = 0.0;
             for (int t = 0; t < k; t++)
@@ -636,7 +661,7 @@ internal static class KernelClassifierFit
             }
 
             for (int t = 0; t < k; t++) worst = Math.Max(worst, Math.Abs(product[t] - value));
-            if (worst < 1e-12) return;
+            if (worst < CouplingResidualTolerance) return;
             for (int t = 0; t < k; t++)
             {
                 double change = (value - product[t]) / q[t * k + t];

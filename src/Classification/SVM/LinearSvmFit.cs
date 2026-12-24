@@ -60,6 +60,11 @@ internal static class LinearSvmFit
     // Above this many unknowns the Newton system is solved by conjugate gradients instead of a factorization.
     private const int DirectLimit = 1000;
 
+    // Stop a stalled outer fit independently of the work allowed for each inner Newton solve.
+    private const int StalledRoundLimit = 30;
+    private const int ConjugateGradientStepLimit = 500;
+    private const int SparseCoordinatePassLimit = 1000;
+
     // The rounded corner of the hinge loss: how steep it gets, and how fast. Steeper corners need fewer multiplier updates
     // but more steps between them.
     private const double SteepnessLimit = 1e3;
@@ -405,7 +410,7 @@ internal static class LinearSvmFit
                 }
 
                 if (round >= maxRounds) return SolverStopReason.IterationLimit;
-                if (stalled > 30) return SolverStopReason.NoProgress;
+                if (stalled > StalledRoundLimit) return SolverStopReason.NoProgress;
 
                 // Two sums of many terms can differ by this much from rounding alone.
                 double slack = Rounding * Math.Abs(smooth);
@@ -564,7 +569,7 @@ internal static class LinearSvmFit
             var direction = new double[p];
             for (int j = 0; j < p; j++) direction[j] = scale[j] * residual[j];
             double rho = Dot(residual, 0, direction, 0, p), first = rho;
-            for (int k = 0; k < 500 && rho > 1e-16 * first; k++)
+            for (int k = 0; k < ConjugateGradientStepLimit && rho > 1e-16 * first; k++)
             {
                 double[] image = Times(_x, p, direction);
                 for (int i = 0; i < image.Length; i++) image[i] *= curvatures[i];
@@ -614,7 +619,7 @@ internal static class LinearSvmFit
 
             // slope: the gradient of the smooth model at t, without its share of the squared weights.
             double[] from = Array.ConvertAll(free, j => w[j]), t = (double[])from.Clone(), slope = Array.ConvertAll(free, j => -pull[j]);
-            for (int pass = 0; pass < 1000; pass++)
+            for (int pass = 0; pass < SparseCoordinatePassLimit; pass++)
             {
                 bool moved = false;
                 for (int j = 0; j < f; j++)

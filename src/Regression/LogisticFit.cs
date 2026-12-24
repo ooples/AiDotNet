@@ -101,8 +101,8 @@ internal sealed class LogisticFitSettings
     /// </summary>
     internal Func<int, double, bool>? OnIteration { get; set; }
 
-    /// <summary>Orders the rows for the stochastic solvers.</summary>
-    internal Random? Random { get; set; }
+    /// <summary>Creates the sampler if the stochastic solver needs a first pass.</summary>
+    internal Func<Random>? StartSampling { get; set; }
 }
 
 /// <summary>
@@ -225,6 +225,9 @@ internal sealed class LogisticFit
             double strength = settings.Alpha * (settings.PenaltyFactors is { } factors ? factors[j] : 1.0) / weightSum;
             l1[j] = strength * settings.L1Ratio / scale[j];
             l2[j] = strength * (1.0 - settings.L1Ratio) / scale[j] / scale[j];
+            if (double.IsNaN(l1[j]) || double.IsInfinity(l1[j]) || double.IsNaN(l2[j]) || double.IsInfinity(l2[j]))
+                throw new ArgumentException(
+                    $"The scaled penalty for feature {j} is not finite. Rescale the feature or reduce its penalty.", nameof(settings));
             if (settings.LowerBounds is { } lowest) lower[j] = lowest[j] * scale[j];
             if (settings.UpperBounds is { } highest) upper[j] = highest[j] * scale[j];
         }
@@ -249,7 +252,7 @@ internal sealed class LogisticFit
                 LogisticSolverType.CoordinateDescent => fit.Newton(theta, byCoordinate: true, tolerance, settings.MaxIterations),
                 LogisticSolverType.Sag or LogisticSolverType.Saga => fit.AverageGradient(
                     theta, chosen == LogisticSolverType.Saga, tolerance, settings.MaxIterations,
-                    settings.Random ?? throw new ArgumentException("A stochastic solver needs a random generator.", nameof(settings))),
+                    settings.StartSampling ?? throw new ArgumentException("A stochastic solver needs a random generator.", nameof(settings))),
                 LogisticSolverType.Custom => fit.RunCustom(
                     theta, hasL1, hasBounds, tolerance,
                     settings.CustomSolver ?? throw new ArgumentException("No custom solver was given.", nameof(settings))),
@@ -456,12 +459,14 @@ internal sealed class LogisticFit
         double first = Evaluate(theta, null);
         var history = new List<double> { first };
 
-        // The minimizer multiplies its tolerance by the objective when that is above one. The objective never rises, so
-        // dividing by its first value makes the result meet the tolerance as it was asked for.
+        // A narrow interval can cap a projected step below tolerance while the
+        // gradient still points strongly into the interval. Use the same active-bound
+        // test here and in the final report. Both parameter and objective scales are one.
         new Helpers.BoundedLbfgsMinimizer(size).Minimize(
             (point, gradient) => Evaluate(point, gradient),
             theta, lower, upper, Enumerable.Repeat(1.0, size).ToArray(), maxIterations, 0.0,
-            tolerance / Math.Max(1.0, first), onIteration: objective => Record(history, objective));
+            onIteration: objective => Record(history, objective),
+            meetsTolerance: (point, gradient) => LargestViolation(point, gradient) <= tolerance);
         return Finish(history, MeetsTolerance(theta, tolerance), maxIterations);
     }
 
@@ -531,7 +536,7 @@ internal sealed class LogisticFit
     // Stochastic average gradient (Schmidt, Le Roux and Bach) and SAGA (Defazio, Bach and Lacoste-Julien). One
     // iteration is a pass of n random rows, after which the full gradient decides whether to stop.
     private LogisticSearch AverageGradient(
-        double[] theta, bool saga, double tolerance, int maxPasses, Random random)
+        double[] theta, bool saga, double tolerance, int maxPasses, Func<Random> startSampling)
     {
         int k = _outputs;
         double curvatureBound = k == 1 ? 0.25 : 0.5;
@@ -550,8 +555,10 @@ internal sealed class LogisticFit
         var memory = new double[_rows * k];
         var average = new double[theta.Length];
         var residuals = new double[k];
+        Random? random = null;
         for (int pass = 0; pass < maxPasses && !converged && !_stopped && steepest > 0.0; pass++)
         {
+            random ??= startSampling();
             for (int draw = 0; draw < _rows; draw++)
             {
                 int i = random.Next(_rows);
@@ -1049,7 +1056,10 @@ internal sealed class LogisticFit
             }
         }
 
-        for (double ridge = 0.0; ; ridge = ridge == 0.0 ? 1e-10 * largest : 10.0 * ridge)
+        // Try the undamped system, then increase the ridge from 1e-10 of the
+        // largest diagonal to that diagonal. A zero or non-finite ridge cannot repair a pivot.
+        double ridge = 0.0;
+        for (int attempt = 0; attempt <= 11; attempt++)
         {
             var factor = (double[])h.Clone();
             for (int u = 0; u < size; u++) factor[u * size + u] += ridge;
@@ -1058,7 +1068,11 @@ internal sealed class LogisticFit
                 SolveFactored(factor, size, right);
                 return right;
             }
+            ridge = attempt == 0 ? 1e-10 * largest : 10.0 * ridge;
+            if (!(ridge > 0.0) || double.IsInfinity(ridge)) break;
         }
+
+        throw new ArithmeticException("The logistic regression Hessian could not be factored. Rescale the features or adjust the penalty.");
     }
 
     // Cholesky factor in the lower triangle; false when a pivot is not clearly positive.
@@ -1074,7 +1088,7 @@ internal sealed class LogisticFit
             }
 
             double pivot = diagonal - Dot(a, row, a, row, i);
-            if (double.IsNaN(pivot)) throw new ArithmeticException("The logistic regression fit is not finite.");
+            if (double.IsNaN(pivot) || double.IsInfinity(pivot)) throw new ArithmeticException("The logistic regression fit is not finite.");
             if (!(pivot > relativePivot * diagonal)) return false;
             a[row + i] = Math.Sqrt(pivot);
         }

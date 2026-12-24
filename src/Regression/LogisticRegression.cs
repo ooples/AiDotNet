@@ -229,9 +229,13 @@ public partial class LogisticRegression<T> : RegressionBase<T>, IFitReport<T>, I
 
         var solver = _options.Solver is null ? _options.SolverType : LogisticSolverType.Custom;
         var constrained = _options.Solver as IConstrainedFunctionOptimizer<T>;
-        bool drawsRows = solver is LogisticSolverType.Sag or LogisticSolverType.Saga;
-        int usedSeed = 0;
-        var random = drawsRows ? FitSeed.Start(_options.Seed, out usedSeed) : null;
+        int? usedSeed = null;
+        Random StartSampling()
+        {
+            var random = FitSeed.Start(_options.Seed, out int seed);
+            usedSeed = seed;
+            return random;
+        }
 
         var fit = LogisticFit.Fit(DoubleArrays.From(x), x.Rows, features, classOfRow, classes, weights, new LogisticFitSettings
         {
@@ -247,7 +251,7 @@ public partial class LogisticRegression<T> : RegressionBase<T>, IFitReport<T>, I
             CustomSolver = _options.Solver is null ? null : RunCustomSolver,
             CustomHandlesL1 = constrained?.SupportsL1Penalty ?? false,
             CustomHandlesBounds = constrained?.SupportsBounds ?? false,
-            Random = random,
+            StartSampling = StartSampling,
             OnIteration = ProgressReporter(),
         });
         var search = fit.Search;
@@ -259,10 +263,10 @@ public partial class LogisticRegression<T> : RegressionBase<T>, IFitReport<T>, I
                 "Raise MaxIterations, scale the features or use a stronger penalty.");
         }
 
-        UsedSeed = drawsRows ? usedSeed : null;
         _classLabels = labels;
         _fittedClasses = classes;
         _solverUsed = (int)fit.Solver;
+        UsedSeed = usedSeed;
         _converged = search.Converged;
         _iterationCount = search.Iterations ?? -1;
         _stopReason = search.StopReason is { } reason ? (int)reason : -1;
@@ -407,7 +411,8 @@ public partial class LogisticRegression<T> : RegressionBase<T>, IFitReport<T>, I
     /// Computes the probability of every class for every row.
     /// </summary>
     /// <param name="x">The features, one row per sample.</param>
-    /// <returns>[rows, classes], with columns in the order of <see cref="ClassLabels"/>. Each row sums to one.</returns>
+    /// <returns>[rows, classes], with columns in the order of <see cref="ClassLabels"/>. Each row sums to one.
+    /// If the largest score overflows, the classes tied at that maximum share the probability equally.</returns>
     public Matrix<T> PredictProbabilities(Matrix<T> x)
         => DoubleArrays.ToMatrix<T>(Probabilities(x), x.Rows, _fittedClasses);
 
@@ -420,14 +425,29 @@ public partial class LogisticRegression<T> : RegressionBase<T>, IFitReport<T>, I
         {
             int row = i * classes;
 
-            // Two classes are the softmax of the scores 0 and m.
-            if (columns == 1) probabilities[row + 1] = scores[i];
-            else Array.Copy(scores, row, probabilities, row, classes);
+            if (columns == 1)
+            {
+                // Use the non-positive exponent for both tails, including infinite margins.
+                double tail = Math.Exp(-Math.Abs(scores[i]));
+                int best = scores[i] > 0.0 ? 1 : 0;
+                probabilities[row + best] = 1.0 / (1.0 + tail);
+                probabilities[row + 1 - best] = tail / (1.0 + tail);
+                continue;
+            }
 
             double largest = double.NegativeInfinity;
-            for (int c = 0; c < classes; c++) largest = Math.Max(largest, probabilities[row + c]);
+            for (int c = 0; c < classes; c++) largest = Math.Max(largest, scores[row + c]);
+            if (double.IsInfinity(largest))
+            {
+                int ties = 0;
+                for (int c = 0; c < classes; c++) if (scores[row + c] == largest) ties++;
+                for (int c = 0; c < classes; c++)
+                    if (scores[row + c] == largest) probabilities[row + c] = 1.0 / ties;
+                continue;
+            }
+
             double total = 0.0;
-            for (int c = 0; c < classes; c++) total += probabilities[row + c] = Math.Exp(probabilities[row + c] - largest);
+            for (int c = 0; c < classes; c++) total += probabilities[row + c] = Math.Exp(scores[row + c] - largest);
             for (int c = 0; c < classes; c++) probabilities[row + c] /= total;
         }
 

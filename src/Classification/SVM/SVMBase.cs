@@ -543,6 +543,16 @@ public abstract partial class SVMBase<T> : ProbabilisticClassifierBase<T>, IDeci
     }
 
     /// <inheritdoc/>
+    public override IFullModel<T, Matrix<T>, Vector<T>> DeepCopy()
+    {
+        var copy = (SVMBase<T>)base.DeepCopy();
+        // The saved format omits user kernels. In memory, preserve the kernel used to fit
+        // the coefficients even if the caller has since changed the options for a future fit.
+        copy._trainedCustomKernel = _trainedCustomKernel;
+        return copy;
+    }
+
+    /// <inheritdoc/>
     public override IFullModel<T, Matrix<T>, Vector<T>> WithParameters(Vector<T> parameters)
     {
         var newModel = Clone();

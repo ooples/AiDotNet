@@ -45,7 +45,11 @@ public abstract partial class RegressionBase<T> : IRecordsUsedSeed, IRegression<
     /// <inheritdoc/>
     public virtual bool FitsInTrain => true;
 
+    // Registry callbacks belong to this instance. A restored copy must register its own fields,
+    // even if the writer had already accessed its parameter layout before saving.
+    [AiDotNet.Attributes.Scratch]
     private readonly ParameterComponentRegistry<T> _additionalParameterRegistry = new();
+    [AiDotNet.Attributes.Scratch]
     private bool _additionalParametersRegistered;
 
     /// <summary>Registers an exceptional parameter component not discovered from a field.</summary>
@@ -414,7 +418,9 @@ public abstract partial class RegressionBase<T> : IRecordsUsedSeed, IRegression<
     /// same interfaces -- so the registry wiring is repeated here while the logic itself lives once
     /// in <see cref="ModelStateRegistry{T}"/>.
     /// </remarks>
+    [AiDotNet.Attributes.Scratch]
     private readonly ModelStateRegistry<T> _stateRegistry = new();
+    [AiDotNet.Attributes.Scratch]
     private bool _stateRegistered;
 
     /// <summary>
