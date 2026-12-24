@@ -40,7 +40,7 @@ public class ModelGradientClipScopeTests
         batch.ToArray().Skip(from * batch.Shape[1]).Take(count * batch.Shape[1]).ToArray(), new[] { count, batch.Shape[1] });
 
     /// <summary>One training step split over two ranks, each with half the rows; both must end at the same weights.</summary>
-    private static async Task<double[][]> DistributedStep(string path, double maxNorm)
+    private static async Task<double[][]> DistributedStep(string path, double maxNorm, double optimizerNorm = 0)
     {
         string session = Guid.NewGuid().ToString("N");
         var ranks = await Task.WhenAll(Enumerable.Range(0, 2).Select(rank => Task.Run(() =>
@@ -50,7 +50,7 @@ public class ModelGradientClipScopeTests
             try
             {
                 using var coordinator = new DistributedTapeCoordinator<float>(backend, DistributedStrategy.DDP);
-                return Step(path, maxNorm, coordinator, rank);
+                return Step(path, maxNorm, optimizerNorm, coordinator, rank);
             }
             finally
             {
@@ -63,7 +63,8 @@ public class ModelGradientClipScopeTests
     }
 
     /// <summary>The change one training step makes to every distinct trained parameter.</summary>
-    private static double[][] Step(string path, double maxNorm, DistributedTapeCoordinator<float>? coordinator = null, int rank = 0)
+    private static double[][] Step(string path, double maxNorm, double optimizerNorm = 0,
+        DistributedTapeCoordinator<float>? coordinator = null, int rank = 0)
     {
         var original = TensorCodecOptions.Current;
         try
@@ -76,7 +77,8 @@ public class ModelGradientClipScopeTests
             network.SetBaseTrainOptimizer(new StochasticGradientDescentOptimizer<float, Tensor<float>, Tensor<float>>(null,
                 new StochasticGradientDescentOptimizerOptions<float, Tensor<float>, Tensor<float>>
                 {
-                    InitialLearningRate = LearningRate, UseAdaptiveLearningRate = false, EnableGradientClipping = false,
+                    InitialLearningRate = LearningRate, UseAdaptiveLearningRate = false,
+                    EnableGradientClipping = optimizerNorm > 0, MaxGradientNorm = optimizerNorm > 0 ? optimizerNorm : 1.0,
                 }));
             network.StreamingTraining = path.StartsWith("streaming", StringComparison.Ordinal)
                 ? StreamingTrainingMode.ForceOn : StreamingTrainingMode.ForceOff;
@@ -147,23 +149,29 @@ public class ModelGradientClipScopeTests
                 Assert.Equal(unclipped[p][i] * MaxNorm / norm, clipped[p][i], 5);
     }
 
-    /// <summary>A custom objective that trains nothing in <c>Layers</c> leaves the clip to its optimizer, on every path.</summary>
+    /// <summary>
+    /// A custom objective that trains nothing in <c>Layers</c> is clipped by its optimizer alone, on every path: the
+    /// model's tighter limit does not override the one its recipe gives the optimizer.
+    /// </summary>
     [Theory(Timeout = 60000)]
     [InlineData("outside, custom, eager")]
     [InlineData("outside, custom, compiled")]
     [InlineData("outside, custom, distributed")]
-    public async Task ACustomObjectiveWithoutTrainedLayers_HasNoModelClip(string path)
+    public async Task ACustomObjectiveWithoutTrainedLayers_IsClippedByItsOptimizerOnly(string path)
     {
         await Task.Yield();
+        const double optimizerNorm = 2 * MaxNorm;
         var unclipped = Step("outside, custom, eager", maxNorm: 1e9);
-        Assert.True(Norm(unclipped) / LearningRate > 4 * MaxNorm);
+        double norm = Norm(unclipped) / LearningRate;
+        Assert.True(norm > 2 * optimizerNorm, $"The gradient norm {norm:G6} is too small to test the clip.");
 
-        var step = path.EndsWith("distributed", StringComparison.Ordinal)
-            ? await DistributedStep(path, MaxNorm) : Step(path, MaxNorm);
+        var clipped = path.EndsWith("distributed", StringComparison.Ordinal)
+            ? await DistributedStep(path, MaxNorm, optimizerNorm) : Step(path, MaxNorm, optimizerNorm);
 
-        for (int p = 0; p < step.Length; p++)
-            for (int i = 0; i < step[p].Length; i++)
-                Assert.Equal(unclipped[p][i], step[p][i], 5);
+        Assert.Equal(optimizerNorm, Norm(clipped) / LearningRate, 4);
+        for (int p = 0; p < clipped.Length; p++)
+            for (int i = 0; i < clipped[p].Length; i++)
+                Assert.Equal(unclipped[p][i] * optimizerNorm / norm, clipped[p][i], 5);
     }
 
     [TensorLayout(TensorAxis.Batch, TensorAxis.Features, Direction = TensorLayoutDirection.Input)]
