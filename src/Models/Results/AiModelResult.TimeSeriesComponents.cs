@@ -46,6 +46,7 @@ public partial class AiModelResult<T, TInput, TOutput>
     /// </example>
     public Vector<T> GetTrend()
     {
+        using var modelEngineScope = EnterModelEngine();
         if (EnsureModel is STLDecomposition<T> stl)
         {
             return stl.GetTrend();
@@ -81,6 +82,7 @@ public partial class AiModelResult<T, TInput, TOutput>
     /// </example>
     public Vector<T> GetSeasonal()
     {
+        using var modelEngineScope = EnterModelEngine();
         if (EnsureModel is STLDecomposition<T> stl)
         {
             return stl.GetSeasonal();
@@ -117,6 +119,7 @@ public partial class AiModelResult<T, TInput, TOutput>
     /// </example>
     public Vector<T> GetFrequencies()
     {
+        using var modelEngineScope = EnterModelEngine();
         if (EnsureModel is SpectralAnalysisModel<T> spectral)
         {
             return spectral.GetFrequencies();
@@ -152,6 +155,7 @@ public partial class AiModelResult<T, TInput, TOutput>
     /// </example>
     public Vector<T> GetPeriodogram()
     {
+        using var modelEngineScope = EnterModelEngine();
         if (EnsureModel is SpectralAnalysisModel<T> spectral)
         {
             return spectral.GetPeriodogram();
@@ -189,6 +193,7 @@ public partial class AiModelResult<T, TInput, TOutput>
     /// </example>
     public Vector<T> ComputeAnomalyScores(Vector<T> timeSeries)
     {
+        using var modelEngineScope = EnterModelEngine();
         if (EnsureModel is ARIMAModel<T> arima)
         {
             return arima.ComputeAnomalyScores(timeSeries);
@@ -229,6 +234,7 @@ public partial class AiModelResult<T, TInput, TOutput>
     /// </example>
     public Vector<T> Forecast(Vector<T> history, int horizon, Matrix<T>? exogenousVariables = null)
     {
+        using var modelEngineScope = EnterModelEngine();
         if (EnsureModel is BayesianStructuralTimeSeriesModel<T> bsts)
         {
             return bsts.Forecast(history, horizon, exogenousVariables);
@@ -274,6 +280,7 @@ public partial class AiModelResult<T, TInput, TOutput>
     /// </example>
     public Vector<T> Forecast(int horizon, int startIndex = -1)
     {
+        using var modelEngineScope = EnterModelEngine();
         if (EnsureModel is UnobservedComponentsModel<T, TInput, TOutput> ucm)
         {
             return ucm.Forecast(horizon, startIndex);
