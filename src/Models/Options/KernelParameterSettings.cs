@@ -1,3 +1,5 @@
+using AiDotNet.Distributions;
+
 namespace AiDotNet.Models.Options;
 
 /// <summary>
@@ -31,7 +33,25 @@ public class KernelParameterSettings
     /// <value>Above <see cref="LowerBound"/>. Null, the default, is the kernel's own bound, usually 1e5.</value>
     public double? UpperBound { get; set; }
 
-    internal KernelParameterSettings Copy() => new() { Fixed = Fixed, LowerBound = LowerBound, UpperBound = UpperBound };
+    /// <summary>
+    /// Gets or sets what is known about the parameter before training.
+    /// </summary>
+    /// <value>A distribution of the value itself, not of its logarithm. Null, the default, is none.</value>
+    /// <remarks>
+    /// <para>
+    /// Training then looks for the parameters that are most probable given the data and the priors: it adds the logarithm of the
+    /// density to the log marginal likelihood, as GPyTorch does.
+    /// </para>
+    /// <para>
+    /// <b>For Beginners:</b> With few rows the data alone often can't tell a sensible length scale from an absurd one. A prior says
+    /// which values you expect; the more data there is, the less it matters. For example <c>new GammaDistribution&lt;double&gt;(3, 6)</c>
+    /// expects about 0.5.
+    /// </para>
+    /// </remarks>
+    public IParametricDistribution<double>? Prior { get; set; }
+
+    internal KernelParameterSettings Copy()
+        => new() { Fixed = Fixed, LowerBound = LowerBound, UpperBound = UpperBound, Prior = Prior?.Clone() };
 
     /// <summary>Checks what can be checked without the kernel.</summary>
     internal void Validate(string parameter)
@@ -42,6 +62,8 @@ public class KernelParameterSettings
             throw new ArgumentException($"The kernel parameter {parameter} has the lower bound {LowerBound}, which isn't below its upper bound {UpperBound}.");
         if (Fixed == true && (LowerBound is not null || UpperBound is not null))
             throw new ArgumentException($"The kernel parameter {parameter} is fixed, so it can't have bounds. Remove them, or set Fixed to false.");
+        if (Fixed == true && Prior is not null)
+            throw new ArgumentException($"The kernel parameter {parameter} is fixed, so its prior would have no effect. Remove it, or set Fixed to false.");
     }
 
     private static void CheckBound(string parameter, string which, double? bound)

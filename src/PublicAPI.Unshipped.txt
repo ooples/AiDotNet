@@ -31750,3 +31750,39 @@ AiDotNet.Models.Options.GaussianProcessOptions<T>.NormalizeTargets.get -> bool
 AiDotNet.Models.Options.GaussianProcessOptions<T>.NormalizeTargets.set -> void
 AiDotNet.Models.Options.GaussianProcessOptions<T>.Mean.get -> AiDotNet.GaussianProcesses.IMeanFunction<T>?
 AiDotNet.Models.Options.GaussianProcessOptions<T>.Mean.set -> void
+AiDotNet.Distributions.HalfNormalDistribution<T>
+AiDotNet.Distributions.HalfNormalDistribution<T>.HalfNormalDistribution(T sigma) -> void
+override AiDotNet.Distributions.HalfNormalDistribution<T>.Cdf(T x) -> T
+override AiDotNet.Distributions.HalfNormalDistribution<T>.Clone() -> AiDotNet.Distributions.IParametricDistribution<T>!
+override AiDotNet.Distributions.HalfNormalDistribution<T>.FisherInformation() -> AiDotNet.Tensors.LinearAlgebra.Matrix<T>!
+override AiDotNet.Distributions.HalfNormalDistribution<T>.GradLogPdf(T x) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
+override AiDotNet.Distributions.HalfNormalDistribution<T>.InverseCdf(T p) -> T
+override AiDotNet.Distributions.HalfNormalDistribution<T>.LogPdf(T x) -> T
+override AiDotNet.Distributions.HalfNormalDistribution<T>.Mean.get -> T
+override AiDotNet.Distributions.HalfNormalDistribution<T>.NumParameters.get -> int
+override AiDotNet.Distributions.HalfNormalDistribution<T>.ParameterNames.get -> string![]!
+override AiDotNet.Distributions.HalfNormalDistribution<T>.Parameters.get -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
+override AiDotNet.Distributions.HalfNormalDistribution<T>.Parameters.set -> void
+override AiDotNet.Distributions.HalfNormalDistribution<T>.Pdf(T x) -> T
+override AiDotNet.Distributions.HalfNormalDistribution<T>.Sample(System.Random! random) -> T
+override AiDotNet.Distributions.HalfNormalDistribution<T>.Variance.get -> T
+AiDotNet.Distributions.HalfCauchyDistribution<T>
+AiDotNet.Distributions.HalfCauchyDistribution<T>.HalfCauchyDistribution(T scale) -> void
+override AiDotNet.Distributions.HalfCauchyDistribution<T>.Cdf(T x) -> T
+override AiDotNet.Distributions.HalfCauchyDistribution<T>.Clone() -> AiDotNet.Distributions.IParametricDistribution<T>!
+override AiDotNet.Distributions.HalfCauchyDistribution<T>.FisherInformation() -> AiDotNet.Tensors.LinearAlgebra.Matrix<T>!
+override AiDotNet.Distributions.HalfCauchyDistribution<T>.GradLogPdf(T x) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
+override AiDotNet.Distributions.HalfCauchyDistribution<T>.InverseCdf(T p) -> T
+override AiDotNet.Distributions.HalfCauchyDistribution<T>.LogPdf(T x) -> T
+override AiDotNet.Distributions.HalfCauchyDistribution<T>.Mean.get -> T
+override AiDotNet.Distributions.HalfCauchyDistribution<T>.NumParameters.get -> int
+override AiDotNet.Distributions.HalfCauchyDistribution<T>.ParameterNames.get -> string![]!
+override AiDotNet.Distributions.HalfCauchyDistribution<T>.Parameters.get -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
+override AiDotNet.Distributions.HalfCauchyDistribution<T>.Parameters.set -> void
+override AiDotNet.Distributions.HalfCauchyDistribution<T>.Pdf(T x) -> T
+override AiDotNet.Distributions.HalfCauchyDistribution<T>.Sample(System.Random! random) -> T
+override AiDotNet.Distributions.HalfCauchyDistribution<T>.Variance.get -> T
+AiDotNet.Models.Options.KernelParameterSettings.Prior.get -> AiDotNet.Distributions.IParametricDistribution<double>?
+AiDotNet.Models.Options.KernelParameterSettings.Prior.set -> void
+AiDotNet.Models.Options.GaussianProcessOptions<T>.NoisePrior.get -> AiDotNet.Distributions.IParametricDistribution<double>?
+AiDotNet.Models.Options.GaussianProcessOptions<T>.NoisePrior.set -> void

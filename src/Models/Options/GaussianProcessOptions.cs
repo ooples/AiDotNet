@@ -1,4 +1,5 @@
 using AiDotNet.Attributes;
+using AiDotNet.Distributions;
 using AiDotNet.GaussianProcesses;
 
 namespace AiDotNet.Models.Options;
@@ -33,6 +34,7 @@ public class GaussianProcessOptions<T> : ModelOptions
         OptimizeNoise = other.OptimizeNoise;
         NoiseLowerBound = other.NoiseLowerBound;
         NoiseUpperBound = other.NoiseUpperBound;
+        NoisePrior = other.NoisePrior?.Clone();
         Restarts = other.Restarts;
         MaxIterations = other.MaxIterations;
         Tolerance = other.Tolerance;
@@ -89,6 +91,17 @@ public class GaussianProcessOptions<T> : ModelOptions
     public double NoiseUpperBound { get; set; } = 1e5;
 
     /// <summary>
+    /// Gets or sets what is known about the noise variance before training.
+    /// </summary>
+    /// <value>A distribution of the variance. Null, the default, is none. It needs <see cref="OptimizeNoise"/>.</value>
+    /// <remarks>
+    /// <para><b>For Beginners:</b> A <see cref="HalfNormalDistribution{T}"/> or a <see cref="HalfCauchyDistribution{T}"/> says "probably
+    /// small". It keeps the model from explaining everything as noise when there are few rows. See
+    /// <see cref="KernelParameterSettings.Prior"/>.</para>
+    /// </remarks>
+    public IParametricDistribution<double>? NoisePrior { get; set; }
+
+    /// <summary>
     /// Gets or sets how often the search for the parameters starts again from random values.
     /// </summary>
     /// <value>0 by default: one search, from the values of the kernel.</value>
@@ -143,6 +156,13 @@ public class GaussianProcessOptions<T> : ModelOptions
             throw new ArgumentException($"NoiseUpperBound is {NoiseUpperBound}, but it must be a finite number above NoiseLowerBound, {NoiseLowerBound}.");
         if (OptimizeNoise && (NoiseVariance < NoiseLowerBound || NoiseVariance > NoiseUpperBound))
             throw new ArgumentException($"NoiseVariance is {NoiseVariance}, but with OptimizeNoise it must lie between its bounds {NoiseLowerBound} and {NoiseUpperBound}.");
+        if (NoisePrior is not null)
+        {
+            if (!OptimizeNoise) throw new ArgumentException("NoisePrior has no effect because the noise isn't learned. Set OptimizeNoise to true, or remove the prior.");
+            if (!ParameterPriors.Allows(NoisePrior, NoiseVariance))
+                throw new ArgumentException($"NoiseVariance starts at {NoiseVariance}, where NoisePrior has no finite density above 0.");
+        }
+
         if (Restarts < 0) throw new ArgumentException($"Restarts is {Restarts}, but it must be at least 0.");
         if (MaxIterations < 1) throw new ArgumentException($"MaxIterations is {MaxIterations}, but it must be at least 1.");
         if (!(Tolerance > 0.0) || double.IsInfinity(Tolerance))

@@ -40,11 +40,20 @@ internal static class KernelParameterRanges
         if (hasBounds && settings.Fixed is null && !parameter.IsTrainable)
             throw new ArgumentException($"The kernel parameter {name} has bounds but isn't learned by default. Set Fixed to false to learn it.");
 
+        bool learned = optimize && !(settings.Fixed ?? !parameter.IsTrainable);
+        if (settings.Prior is not null && !learned)
+        {
+            throw new ArgumentException($"The prior of the kernel parameter {name} has no effect because the parameter isn't learned. "
+                + (optimize ? "Set Fixed to false to learn it, or remove the prior." : "Set OptimizeKernel to true, or remove the prior."));
+        }
+
         double lower = settings.LowerBound ?? parameter.LowerBound, upper = settings.UpperBound ?? parameter.UpperBound;
         if (lower >= upper)
             throw new ArgumentException($"The kernel parameter {name} has the lower bound {lower}, which isn't below its upper bound {upper}. Set both.");
         if (parameter.Value < lower || parameter.Value > upper)
             throw new ArgumentException($"The kernel parameter {name} starts at {parameter.Value}, outside its bounds {lower} and {upper}.");
-        return new KernelParameter(name, parameter.Value, lower, upper, optimize && !(settings.Fixed ?? !parameter.IsTrainable));
+        if (settings.Prior is not null && !ParameterPriors.Allows(settings.Prior, parameter.Value))
+            throw new ArgumentException($"The kernel parameter {name} starts at {parameter.Value}, where its prior has no finite density above 0.");
+        return new KernelParameter(name, parameter.Value, lower, upper, learned);
     }
 }
