@@ -72,17 +72,20 @@ internal sealed class BayesianLinearFit
         var factor = Tensor<double>.FromMatrix(matrix);
         if (rows > columns) factor = AiDotNet.Helpers.LinalgDispatch<double>.QR(factor).R;
         var (_, singular, right) = AiDotNet.Helpers.LinalgDispatch<double>.Svd(factor, fullMatrices: false);
-        double[] squares = singular.ToArray().Select(value => value * value).ToArray();
+        double[] singularValues = singular.ToArray();
+        double cutoff = Math.Max(rows, columns) * MachineEpsilon * singularValues.DefaultIfEmpty().Max();
+        double[] squares = singularValues.Select(value => value > cutoff ? value * value : 0.0).ToArray();
         var basis = right.ToMatrix();
         var basisTransposed = basis.Transpose();
         double[] rotated = basis.Multiply(projected).ToArray();
 
-        // (X'X + ratio I)^-1 X'y. X'y has no part outside the basis.
+        // (X'X + ratio I)^-1 X'y. X'y vanishes in the nullspace. Suppress roundoff there before
+        // division by a possibly tiny ratio can make equal columns acquire different coefficients.
         Vector<double> Mean()
         {
             double ratio = prior / noise;
             return basisTransposed.Multiply(
-                new Vector<double>(rotated.Select((value, i) => value / (squares[i] + ratio)).ToArray()));
+                new Vector<double>(rotated.Select((value, i) => squares[i] == 0.0 ? 0.0 : value / (squares[i] + ratio)).ToArray()));
         }
 
         double[]? previous = null;
