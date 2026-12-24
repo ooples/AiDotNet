@@ -13,6 +13,31 @@ namespace AiDotNet.Models.Options;
 /// </remarks>
 public sealed class DetrOptions
 {
+    /// <summary>Creates the options with every setting left to its published value.</summary>
+    public DetrOptions()
+    {
+    }
+
+    /// <summary>Copies every setting, null ones included.</summary>
+    /// <param name="other">The options to copy.</param>
+    /// <exception cref="ArgumentNullException"><paramref name="other"/> is null.</exception>
+    public DetrOptions(DetrOptions other)
+    {
+        if (other is null) throw new ArgumentNullException(nameof(other));
+        HiddenDimension = other.HiddenDimension;
+        AttentionHeads = other.AttentionHeads;
+        EncoderLayers = other.EncoderLayers;
+        DecoderLayers = other.DecoderLayers;
+        FeedForwardDimension = other.FeedForwardDimension;
+        Queries = other.Queries;
+        Dropout = other.Dropout;
+        PreNorm = other.PreNorm;
+        LearnedPositionEmbedding = other.LearnedPositionEmbedding;
+        AuxiliaryLosses = other.AuxiliaryLosses;
+        BackboneLearningRate = other.BackboneLearningRate;
+        MaxGradientNorm = other.MaxGradientNorm;
+    }
+
     /// <summary>
     /// Width of the transformer. It must be divisible by <see cref="AttentionHeads"/>, and by 4 (by 2 with
     /// <see cref="LearnedPositionEmbedding"/>), because rows and columns share the position code. Null: 256.
