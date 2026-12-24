@@ -472,6 +472,18 @@ internal sealed class LlamaNetwork<T>
     /// height and width, in place of <paramref name="positionIds"/>; null where the three are equal, as in text.</param>
     public (Tensor<T> Hidden, Tensor<T>? Logits) Forward(Tensor<T> embeddings, bool[,]? attentionMask, int[,]? positionIds, LlamaCache<T>? cache,
         bool lastLogitsOnly, bool computeLogits = true, int[,,]? axisPositions = null)
+        => ForwardCore(embeddings, attentionMask, positionIds, cache, lastLogitsOnly, computeLogits, axisPositions, null);
+
+    internal (Tensor<T> Hidden, Tensor<T>? Logits) ForwardWithModalities(
+        Tensor<T> embeddings, LlamaModality<T> modality, LlamaCache<T>? cache, bool lastLogitsOnly)
+    {
+        if (modality.Visual.Count != Layers.Count || Configuration.LayerNorm || Configuration.AttentionBias || Configuration.LoraRank > 0)
+            throw new ArgumentException("Modality routing requires one visual branch per unbiased RMSNorm block without adapters.", nameof(modality));
+        return ForwardCore(embeddings, null, null, cache, lastLogitsOnly, true, null, modality);
+    }
+
+    private (Tensor<T> Hidden, Tensor<T>? Logits) ForwardCore(Tensor<T> embeddings, bool[,]? attentionMask, int[,]? positionIds,
+        LlamaCache<T>? cache, bool lastLogitsOnly, bool computeLogits, int[,,]? axisPositions, LlamaModality<T>? modality)
     {
         var c = Configuration;
         if (axisPositions is not null && c.RotarySections is null)
@@ -550,7 +562,7 @@ internal sealed class LlamaNetwork<T>
             while (cache.Layers.Count < Layers.Count) cache.Layers.Add(null);
         // GraniteModel scales whatever embeddings it is given, the multimodal sequence included.
         var x = c.EmbeddingMultiplier == 1 ? embeddings : _engine.TensorMultiplyScalar(embeddings, NumOps.FromDouble(c.EmbeddingMultiplier));
-        for (int i = 0; i < Layers.Count; i++) x = Run(Layers[i], x, cos, sin, bias, cache, i);
+        for (int i = 0; i < Layers.Count; i++) x = Run(Layers[i], x, cos, sin, bias, cache, i, modality);
         if (cache is not null) cache.Length = total;
         var hidden = FinalNorm is null ? x : Norm(FinalNorm, FinalNormBias, x);
         if (!computeLogits) return (hidden, null);
@@ -613,11 +625,13 @@ internal sealed class LlamaNetwork<T>
         return _engine.TensorConcatenate(new[] { result, _engine.TensorSlice(x, new[] { 0, 0, 0, rd }, new[] { shape[0], shape[1], shape[2], hd - rd }) }, 3);
     }
 
-    private Tensor<T> Run(Layer layer, Tensor<T> x, Tensor<T> cos, Tensor<T> sin, Tensor<T> bias, LlamaCache<T>? cache, int index)
+    private Tensor<T> Run(Layer layer, Tensor<T> x, Tensor<T> cos, Tensor<T> sin, Tensor<T> bias, LlamaCache<T>? cache, int index,
+        LlamaModality<T>? modality)
     {
         var c = Configuration;
         int b = x.Shape[0], l = x.Shape[1], hd = c.ResolvedHeadDim, groups = c.Heads / c.KeyValueHeads;
-        var normed = Norm(layer.InputNorm, layer.InputNormBias, x);
+        var normed = modality is null ? Norm(layer.InputNorm, layer.InputNormBias, x)
+            : modality.Apply(x, layer.InputNorm, modality.Visual[index].InputNorm, RmsNorm);
         // A projection of `input` plus peft's LoRA update: W x + (alpha / r) B A dropout(x).
         Tensor<T> Adapted(BiasFreeLinearLayer<T> projection, Lora? lora, Tensor<T> input)
         {
@@ -666,8 +680,12 @@ internal sealed class LlamaNetwork<T>
         var qkv = Fused(layer.QkvLora, normed, qWidth, kvWidth, kvWidth);
         Tensor<T> WithFused(Tensor<T> y, int part) => qkv is null ? y : _engine.TensorAdd(y, qkv[part]);
         var q = Rotate(Heads(WithFused(Project(layer.Query, layer.QueryLora, layer.QueryBias), 0), c.Heads, layer.QueryNorm), cos, sin);
-        var k = Rotate(Heads(WithFused(Project(layer.Key, layer.KeyLora, layer.KeyBias), 1), c.KeyValueHeads, layer.KeyNorm), cos, sin);
-        var v = Heads(WithFused(Project(layer.Value, layer.ValueLora, layer.ValueBias), 2), c.KeyValueHeads, null);
+        var keysProjection = modality is null ? WithFused(Project(layer.Key, layer.KeyLora, layer.KeyBias), 1)
+            : modality.Apply(normed, layer.Key, modality.Visual[index].Key);
+        var valuesProjection = modality is null ? WithFused(Project(layer.Value, layer.ValueLora, layer.ValueBias), 2)
+            : modality.Apply(normed, layer.Value, modality.Visual[index].Value);
+        var k = Rotate(Heads(keysProjection, c.KeyValueHeads, layer.KeyNorm), cos, sin);
+        var v = Heads(valuesProjection, c.KeyValueHeads, null);
         if (cache is not null)
         {
             if (cache.Layers[index] is { } held)
@@ -699,7 +717,8 @@ internal sealed class LlamaNetwork<T>
             new[] { 0, 2, 1, 3 }), new[] { b, l, c.Heads * hd });
         Tensor<T> Residual(Tensor<T> block) => c.ResidualMultiplier == 1 ? block : _engine.TensorMultiplyScalar(block, NumOps.FromDouble(c.ResidualMultiplier));
         x = _engine.TensorAdd(x, Residual(Adapted(layer.Output, layer.OutputLora, context)));
-        var post = Norm(layer.PostNorm, layer.PostNormBias, x);
+        var post = modality is null ? Norm(layer.PostNorm, layer.PostNormBias, x)
+            : modality.Apply(x, layer.PostNorm, modality.Visual[index].PostNorm, RmsNorm);
         var gateUp = Fused(layer.GateUpLora, post, c.Intermediate, c.Intermediate);
         var gatePath = Adapted(layer.Gate, layer.GateLora, post);
         var upPath = Adapted(layer.Up, layer.UpLora, post);
