@@ -208,6 +208,7 @@ $script:IndependentToolPaths = @(
 #   - separate checks with their own jobs and triggers: ci-script-tests, layer-factory-architecture, recurrent-foundations,
 #     tts-paper-contracts, test-attribution-canary, self-hosted-routing-check (manual dispatch), and
 #     converter-tests (Python only: the Hugging Face converter's unittest under tools/converters).
+#   - speed-receipts (manual dispatch) measures models on the benchmark GPU and signs the results.
 #   - tensors-validation-preflight only checks candidate restore in its own push/dispatch job; it is not called
 #     by the pipeline and supplies no build artifact, coverage map or selection input.
 #   - nightlies: cross-isa-agreement-nightly, heavy-timeout-nightly, paper-fidelity-nightly,
@@ -246,6 +247,7 @@ $script:NonRuntimeWorkflowPaths = @(
     '.github/workflows/release.yml.disabled',
     '.github/workflows/samples.yml',
     '.github/workflows/self-hosted-routing-check.yml',
+    '.github/workflows/speed-receipts.yml',
     '.github/workflows/tensors-validation-preflight.yml',
     '.github/workflows/test-attribution-canary.yml',
     '.github/workflows/tts-paper-contracts.yml',
