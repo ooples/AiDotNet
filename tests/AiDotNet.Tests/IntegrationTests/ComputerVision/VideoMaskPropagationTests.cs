@@ -265,6 +265,108 @@ public class VideoMaskPropagationTests
         Assert.All(Part(result, 1), value => Assert.True(value is 0.0 or 1.0));
     }
 
+    // The soft masks of a video, one frame at a time in memory.
+    private static List<Tensor<double>> Track(NeuralNetworkBase<double> model, Tensor<double> video, Tensor<double> mask)
+    {
+        int channels = video.Shape[1], height = video.Shape[2], width = video.Shape[3];
+        var frames = Enumerable.Range(0, video.Shape[0])
+            .Select(i => new Tensor<double>(Part(video, i), new[] { channels, height, width })).ToList();
+        return model switch
+        {
+            Cutie<double> cutie => cutie.TrackObject(frames, mask),
+            XMem<double> xmem => xmem.TrackObjectLongTerm(frames, mask),
+            _ => throw new ArgumentOutOfRangeException(nameof(model)),
+        };
+    }
+
+    // Zeros around each picture [items, channels, height, width] or [items, height, width].
+    private static Tensor<double> Surround(Tensor<double> pictures, int top, int left, int height, int width)
+    {
+        int rank = pictures.Rank, h = pictures.Shape[rank - 2], w = pictures.Shape[rank - 1], count = pictures.Length / (h * w);
+        var shape = pictures.Shape.ToArray();
+        shape[rank - 2] = height;
+        shape[rank - 1] = width;
+        var values = pictures.ToArray();
+        var result = new double[count * height * width];
+        for (int i = 0; i < count; i++)
+            for (int y = 0; y < h; y++)
+                Array.Copy(values, ((i * h) + y) * w, result, (((i * height) + top + y) * width) + left, w);
+        return new Tensor<double>(result, shape);
+    }
+
+    [Theory(Timeout = 600000)]
+    [InlineData("Cutie")]
+    [InlineData("XMem")]
+    public async Task AVideoOfAnotherSize_IsPaddedToSixteenOnBothSidesAndCroppedBack(string name)
+    {
+        await Task.Yield();
+        // The models are built for 64 x 64. The official code pads 40 x 35 to 48 x 48: 4 and 4 rows, 6 and 7 columns.
+        const int height = 40, width = 35;
+        var video = new Tensor<double>(new[] { 2, 3, height, width });
+        for (int i = 0; i < video.Length; i++) video[i] = 0.5 + (0.5 * Math.Sin(0.23 * i));
+        var mask = new Tensor<double>(new[] { 1, height, width });
+        for (int y = 8; y < 24; y++)
+            for (int x = 16; x < width; x++) mask[0, y, x] = 1.0;
+
+        var model = (NeuralNetworkBase<double>)Create(name);
+        var masks = Result(model).PropagateMask(video, mask);
+        Assert.Equal(new[] { 2, 1, height, width }, masks.Shape.ToArray());
+        Assert.Equal(mask.ToArray(), Part(masks, 0));
+
+        model.SetTrainingMode(false);
+        var soft = Track(model, video, mask)[1];
+        var padded = Track(model, Surround(video, 4, 6, 48, 48), Surround(mask, 4, 6, 48, 48))[1];
+        Assert.Equal(new[] { 1, height, width }, soft.Shape.ToArray());
+        Assert.True(soft.ToArray().Distinct().Count() > 1);
+        for (int y = 0; y < height; y++)
+            for (int x = 0; x < width; x++) Assert.Equal(padded[0, y + 4, x + 6], soft[0, y, x], 12);
+
+        var frame = new Tensor<double>(Part(video, 0), new[] { 1, 3, height, width });
+        Assert.Equal(new[] { 1, 1, height, width }, model.Predict(frame).Shape.ToArray());
+    }
+
+    [Theory(Timeout = 600000)]
+    [InlineData("Cutie")]
+    [InlineData("XMem")]
+    public async Task AFailedPropagation_RestoresTheTrainingMode(string name)
+    {
+        await Task.Yield();
+        var model = (NeuralNetworkBase<double>)Create(name);
+        var result = Result(model);
+        result.PropagateMask(Video(2), Masks(1));
+        model.SetTrainingMode(true);
+        Assert.ThrowsAny<Exception>(() => result.PropagateMask(Video(2, channels: 5), Masks(1)));
+        Assert.True(model.IsTrainingMode);
+    }
+
+    [Theory(Timeout = 600000)]
+    [InlineData("Cutie")]
+    [InlineData("XMem")]
+    public async Task AnOnnxModelWithoutAnInputForTheRegion_IsRefused(string name)
+    {
+        await Task.Yield();
+        string path = System.IO.Path.Combine(System.IO.Path.GetTempPath(), $"aidotnet-{name}-{Guid.NewGuid():N}.onnx");
+        try
+        {
+            var graph = new AiDotNet.Onnx.OnnxGraphBuilder(new AiDotNet.Onnx.OnnxExportOptions { OpsetVersion = 17 });
+            graph.AddFloatInput("frame", new[] { -1, 3, -1, -1 });
+            graph.AddOp("Identity", new[] { "frame" }, new[] { "mask" });
+            graph.AddFloatOutput("mask", new[] { -1, 3, -1, -1 });
+            using (var stream = System.IO.File.Create(path)) graph.WriteTo(stream);
+
+            using NeuralNetworkBase<double> model = name == "Cutie"
+                ? new Cutie<double>(Architecture(), path)
+                : new XMem<double>(Architecture(), path);
+            var error = Assert.Throws<NotSupportedException>(() => Result((IFullModel<double, Tensor<double>, Tensor<double>>)model)
+                .PropagateMask(Video(2), Masks(2)));
+            Assert.Contains("ONNX", error.Message);
+        }
+        finally
+        {
+            System.IO.File.Delete(path);
+        }
+    }
+
     [Fact(Timeout = 600000)]
     public async Task RunningTracking_IsNotDiscarded()
     {

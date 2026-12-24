@@ -267,11 +267,6 @@ public partial class XMem<T> : NeuralNetworkBase<T>, AiDotNet.Interfaces.IVideoM
             else
             {
                 mask = SegmentWithMemory(frame);
-                // The stride-16 decoder rounds up each axis. Exclude padding before updating memory.
-                if (_useNativeMode && mask.Shape[2] > frame.Shape[2])
-                    mask = Engine.TensorNarrow(mask, 2, 0, frame.Shape[2]);
-                if (_useNativeMode && mask.Shape[3] > frame.Shape[3])
-                    mask = Engine.TensorNarrow(mask, 3, 0, frame.Shape[3]);
             }
 
             UpdateMemoryHierarchy(frame, mask, i);
@@ -427,7 +422,7 @@ public partial class XMem<T> : NeuralNetworkBase<T>, AiDotNet.Interfaces.IVideoM
         void Record(int layerIndex, Tensor<T> value) =>
             activations[$"Layer_{layerIndex}_{Layers[layerIndex].GetType().Name}"] = value.Clone();
 
-        var queryFeatures = frame;
+        var queryFeatures = ComputerVision.Segmentation.Common.VideoMaskOps.PadToStride(frame);
         for (int i = 0; i < 4 && i < Layers.Count; i++)
         {
             queryFeatures = Layers[i].Forward(queryFeatures);
@@ -502,7 +497,7 @@ public partial class XMem<T> : NeuralNetworkBase<T>, AiDotNet.Interfaces.IVideoM
             var longTermResponse = ReadMemoryBranch(queryFeatures, _longTermMemory, 8, 10);
 
             var fused = FuseMemoryResponses(sensoryResponse, workingResponse, longTermResponse);
-            return DecodeMask(fused);
+            return ComputerVision.Segmentation.Common.VideoMaskOps.CropFromStride(DecodeMask(fused), frame.Shape[2], frame.Shape[3]);
         }
         else
         {
@@ -532,7 +527,7 @@ public partial class XMem<T> : NeuralNetworkBase<T>, AiDotNet.Interfaces.IVideoM
     private void UpdateMemoryHierarchy(Tensor<T> frame, Tensor<T> mask, int frameIndex)
     {
         var features = EncodeFrame(frame);
-        var maskedFeatures = CreateMaskedFeatures(features, mask);
+        var maskedFeatures = CreateMaskedFeatures(features, ComputerVision.Segmentation.Common.VideoMaskOps.PadToStride(mask));
 
         _sensoryMemory.Add((features, maskedFeatures));
 
@@ -558,7 +553,7 @@ public partial class XMem<T> : NeuralNetworkBase<T>, AiDotNet.Interfaces.IVideoM
 
     private Tensor<T> EncodeFrame(Tensor<T> frame)
     {
-        var features = frame;
+        var features = ComputerVision.Segmentation.Common.VideoMaskOps.PadToStride(frame);
         for (int i = 0; i < 4 && i < Layers.Count; i++)
         {
             features = Layers[i].Forward(features);
