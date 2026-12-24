@@ -78,7 +78,7 @@ namespace AiDotNet.Finance.Forecasting.Neural;
 public partial class DeepAR<T> : ForecastingModelBase<T>, ITrainingObjectiveProvider<T>
 {
     private readonly DeepAROptions<T> _options;
-    private readonly DeepARLikelihood _likelihood;
+    private DeepARLikelihood _likelihood;
     private readonly IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> _optimizer;
     private readonly Random _random;
     private DeepARNetwork<T>? _network;
@@ -217,12 +217,28 @@ public partial class DeepAR<T> : ForecastingModelBase<T>, ITrainingObjectiveProv
         if (Architecture.Layers is not null && Architecture.Layers.Count > 0)
             throw new ArgumentException("DeepAR builds its own recurrent network; custom layers in the architecture are not supported.");
         var layers = new List<LayerBase<T>>();
-        int items = NumFeatures > 1 ? NumFeatures : 0;
-        _network = new DeepARNetwork<T>(Engine, layers, new DeepARConfiguration(
-            Covariates, _options.HiddenSize, _options.NumLayers, _options.DropoutRate, _likelihood, _options.ScaleHandling,
-            items, items > 0 ? _options.EmbeddingDimension : 0));
+        _network = new DeepARNetwork<T>(Engine, layers, NetworkConfiguration());
         _network.InitializeLikeReference(RandomHelper.CreateSeededRandom(_options.Seed ?? 42));
         Layers.AddRange(layers);
+    }
+
+    private DeepARConfiguration NetworkConfiguration()
+    {
+        int items = NumFeatures > 1 ? NumFeatures : 0;
+        return new DeepARConfiguration(
+            Covariates, _options.HiddenSize, _options.NumLayers, _options.DropoutRate, _likelihood, _options.ScaleHandling,
+            items, items > 0 ? _options.EmbeddingDimension : 0);
+    }
+
+    /// <inheritdoc/>
+    /// <remarks>Loading a saved architecture can replace the layers. Point the recurrence and likelihood
+    /// head at those same restored layers, including when cloning a network.</remarks>
+    protected override void OnMutableConstructorConfigurationRestored()
+    {
+        base.OnMutableConstructorConfigurationRestored();
+        _likelihood = Validate(_options);
+        if (UseNativeMode)
+            _network = DeepARNetwork<T>.FromLayers(Engine, NetworkConfiguration(), Layers);
     }
 
     /// <inheritdoc/>

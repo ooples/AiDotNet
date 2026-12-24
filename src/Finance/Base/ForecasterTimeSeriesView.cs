@@ -703,13 +703,7 @@ internal sealed partial class ForecasterTimeSeriesView<T> : TimeSeriesModelBase<
         if (!reader.ReadBoolean()) return;
         string name = reader.ReadString();
         byte[] network = reader.ReadBytes(reader.ReadInt32());
-        if (_network is null)
-        {
-            Type type = ModelTypeRegistry.Resolve(name)
-                ?? throw new InvalidDataException($"The saved model holds a {name}, which is not a known model type.");
-            _network = ModelTypeRegistry.CreateInstance<T>(type) as ForecastingModelBase<T>
-                ?? throw new InvalidDataException($"The saved model holds a {name}, which is not a forecaster.");
-        }
+        _network ??= ModelTypeRegistry.CreateRegistered<T, ForecastingModelBase<T>>(name);
 
         using (SerializedArchitectureAdoption.Begin()) LoadNetwork(network);
         Options.Trend = (AiDotNet.Enums.AutoRegressiveTrend)reader.ReadInt32();

@@ -4,6 +4,7 @@ using System.Linq;
 using System.Threading.Tasks;
 using AiDotNet;
 using AiDotNet.Enums;
+using AiDotNet.Finance.Base;
 using AiDotNet.Finance.Forecasting.Neural;
 using AiDotNet.Helpers;
 using AiDotNet.Interfaces;
@@ -114,6 +115,19 @@ public class ForecasterTimeSeriesViewTests
         double[] halved = trained.Select(value => value / 2).ToArray();
         view.SetParameters(new Vector<double>(halved));
         Assert.Equal(halved, network.GetParameters().ToArray());
+    }
+
+    [Fact]
+    public void EmbeddedModel_RequiresAnExactRegisteredForecasterName()
+    {
+        var type = typeof(TCN<>);
+        foreach (string name in new[]
+        {
+            type.Name, type.AssemblyQualifiedName!, "Unknown.Namespace." + type.Name,
+            typeof(ForecasterTimeSeriesView<>).FullName!, // A registered model, but not a forecast network.
+        })
+            Assert.Throws<System.IO.InvalidDataException>(() =>
+                ModelTypeRegistry.CreateRegistered<double, ForecastingModelBase<double>>(name));
     }
 
     [Fact(Timeout = 120000)]

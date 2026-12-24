@@ -1,3 +1,4 @@
+using System.IO;
 using AiDotNet.ActivationFunctions;
 using AiDotNet.Enums;
 using AiDotNet.Helpers;
@@ -48,6 +49,16 @@ internal sealed class DeepARNetwork<T>
     private readonly IEngine _engine;
 
     public DeepARNetwork(IEngine engine, List<LayerBase<T>> layers, DeepARConfiguration configuration)
+        : this(engine, configuration, layers, null)
+    {
+    }
+
+    /// <summary>Rebuilds the recurrent graph over a restored model's canonical layers without resetting their weights.</summary>
+    internal static DeepARNetwork<T> FromLayers(IEngine engine, DeepARConfiguration configuration, IReadOnlyList<ILayer<T>> layers)
+        => new(engine, configuration, null, layers);
+
+    private DeepARNetwork(IEngine engine, DeepARConfiguration configuration, List<LayerBase<T>>? created,
+        IReadOnlyList<ILayer<T>>? restored)
     {
         _engine = engine;
         Configuration = configuration;
@@ -56,16 +67,33 @@ internal sealed class DeepARNetwork<T>
             throw new ArgumentException("DeepAR needs a non-negative covariate count and positive hidden size and depth.");
         if (c.Items < 0 || (c.Items > 0 && c.EmbeddingDim <= 0))
             throw new ArgumentException("An item embedding needs a positive embedding size.");
-        TLayer Own<TLayer>(TLayer layer) where TLayer : LayerBase<T>
+        if (restored is not null && restored.Count != 2L * c.Layers + 1 + (c.Items > 0 ? 1 : 0))
+            throw new InvalidDataException("DeepAR's saved layer count does not match its configuration.");
+
+        int slot = 0;
+        TLayer Layer<TLayer>(int inputs, int outputs, Func<TLayer> build) where TLayer : LayerBase<T>
         {
-            layers.Add(layer);
-            return layer;
+            if (restored is null)
+            {
+                var layer = build();
+                created!.Add(layer);
+                return layer;
+            }
+
+            if (restored[slot] is not TLayer saved ||
+                !saved.GetInputShape().SequenceEqual(new[] { inputs }) ||
+                !saved.GetOutputShape().SequenceEqual(new[] { outputs }))
+                throw new InvalidDataException($"Expected DeepAR layer {slot} to be a {typeof(TLayer).Name} mapping {inputs} to {outputs}.");
+            slot++;
+            return saved;
         }
-        DenseLayer<T> Linear(int outputs) => Own(new DenseLayer<T>(outputs, (IActivationFunction<T>)new IdentityActivation<T>()));
-        if (c.Items > 0) ItemEmbedding = Own(new BiasFreeLinearLayer<T>(c.Items, c.EmbeddingDim));
+        DenseLayer<T> Linear(int inputs, int outputs) =>
+            Layer(inputs, outputs, () => new DenseLayer<T>(outputs, (IActivationFunction<T>)new IdentityActivation<T>()));
+        if (c.Items > 0)
+            ItemEmbedding = Layer(c.Items, c.EmbeddingDim, () => new BiasFreeLinearLayer<T>(c.Items, c.EmbeddingDim));
         for (int l = 0; l < c.Layers; l++)
-            Cells.Add(new Cell(Linear(4 * c.HiddenSize), Linear(4 * c.HiddenSize)));
-        Head = Linear(ParameterCount(c.Likelihood));
+            Cells.Add(new Cell(Linear(l == 0 ? InputSize : c.HiddenSize, 4 * c.HiddenSize), Linear(c.HiddenSize, 4 * c.HiddenSize)));
+        Head = Linear(c.HiddenSize, ParameterCount(c.Likelihood));
     }
 
     /// <summary>An LSTM layer: the input-to-hidden and hidden-to-hidden maps, each with its bias (PyTorch's

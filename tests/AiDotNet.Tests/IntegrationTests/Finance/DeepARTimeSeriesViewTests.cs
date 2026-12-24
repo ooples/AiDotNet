@@ -57,11 +57,13 @@ public class DeepARTimeSeriesViewTests
             .Build(x, Series(rows));
     }
 
-    [Fact(Timeout = 120000)]
-    public async Task WithCovariates_ItTrainsForecastsSavesLoadsAndClones()
+    [Theory(Timeout = 120000)]
+    [InlineData("Gaussian")]
+    [InlineData("StudentT")]
+    public async Task WithCovariates_ItTrainsForecastsSavesLoadsAndClones(string likelihood)
     {
         await Task.Yield();
-        var network = Network(2);
+        var network = Network(2, likelihood: likelihood);
         double[] untrained = network.GetParameters().ToArray();
         var result = Trained(network);
         Assert.NotEqual(untrained, network.GetParameters().ToArray());

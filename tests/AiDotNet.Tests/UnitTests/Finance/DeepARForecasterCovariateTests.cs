@@ -155,6 +155,24 @@ public sealed class DeepARForecasterCovariateTests
     }
 
     [Fact]
+    public void RebuildingTheRecurrence_BindsTheRestoredLayersAndRejectsIncompatibleShapes()
+    {
+        var options = Options(1, true);
+        var config = new DeepARConfiguration(2, options.HiddenSize, options.NumLayers, 0, DeepARLikelihood.Gaussian,
+            options.ScaleHandling, Items: 2, EmbeddingDim: options.EmbeddingDimension);
+        using var model = Model(2, 1, true);
+        var graph = DeepARNetwork<double>.FromLayers(AiDotNetEngine.Current, config, model.Layers);
+        Assert.Same(model.Layers[0], graph.ItemEmbedding);
+        Assert.Same(model.Layers[1], graph.Cells[0].InputToHidden);
+        Assert.Same(model.Layers[2], graph.Cells[0].HiddenToHidden);
+        Assert.Same(model.Layers.Last(), graph.Head);
+        Assert.Throws<System.IO.InvalidDataException>(() =>
+            DeepARNetwork<double>.FromLayers(AiDotNetEngine.Current, config with { Layers = 1 }, model.Layers));
+        Assert.Throws<System.IO.InvalidDataException>(() =>
+            DeepARNetwork<double>.FromLayers(AiDotNetEngine.Current, config with { Covariates = 1 }, model.Layers));
+    }
+
+    [Fact]
     public void TrainingAndLoading_KeepTheCovariates()
     {
         using var model = Model(1, 2, true);
