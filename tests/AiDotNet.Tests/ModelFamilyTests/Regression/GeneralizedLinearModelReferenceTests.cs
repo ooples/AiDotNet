@@ -153,7 +153,7 @@ public class GeneralizedLinearModelReferenceTests
     [InlineData("Poisson", 16)]
     [InlineData("Gamma", 20)]
     [InlineData("InverseGaussian", 24)]
-    [InlineData("Tweedie", 38)]
+    [InlineData("Tweedie", 40)]
     [InlineData("NegativeBinomial", 12)]
     public void Fits_MatchTheOfficialLibraries(string name, int count)
     {
