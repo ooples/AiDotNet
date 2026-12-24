@@ -73,6 +73,17 @@ public class XDecoderOptions : CustomBackboneSegmentationOptions
     public int? NumStuffClasses { get; set; }
 
     /// <summary>
+    /// Gets or sets how many of the supplied layers form the encoder, when
+    /// Architecture.Layers supplies the whole network (see <c>CustomLayerRole</c>).
+    /// Null (the default) takes half of them. It must be between 1 and one less than the number of layers.
+    /// </summary>
+    /// <remarks>
+    /// <para><b>For Beginners:</b> Only matters if you pass your own list of layers: the first this many read the image,
+    /// and the rest turn what they found into the prediction.</para>
+    /// </remarks>
+    public int? EncoderLayerCount { get; set; }
+
+    /// <summary>
     /// Gets or sets the backbone size variant. Default: <see cref="XDecoderModelSize.Tiny"/>.
     /// </summary>
     public XDecoderModelSize ModelSize { get; set; }

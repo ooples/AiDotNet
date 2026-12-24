@@ -32,7 +32,6 @@ public class MaskDINOOptions : PanopticSegmentationOptions
             throw new ArgumentNullException(nameof(other));
 
         Seed = other.Seed;
-        EncoderLayerCount = other.EncoderLayerCount;
         NumClasses = other.NumClasses;
         NumQueries = other.NumQueries;
         DropRate = other.DropRate;

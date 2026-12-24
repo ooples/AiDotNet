@@ -142,7 +142,6 @@ public class SequenceModelOptionsContractTests
                 options.StateDimension, options.MaxSequenceLength, options.AttentionInterval, options.ExpandFactor });
         Assert.Equal(ffn, options.FfnMultiplier);
         Assert.Null(options.Seed);
-        Assert.Null(options.EncoderLayerCount);
     }
 
     [Fact]

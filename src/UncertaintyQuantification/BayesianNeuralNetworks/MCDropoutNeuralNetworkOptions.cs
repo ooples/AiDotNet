@@ -51,11 +51,21 @@ public class MCDropoutNeuralNetworkOptions : ModelHyperparameterOptions
     public double DropoutRate { get; set; } = 0.1;
 
     /// <summary>
+    /// Gets or sets how many layers, counted from the input, run without Monte Carlo dropout. Null (the default) or 0
+    /// samples the whole network.
+    /// </summary>
+    /// <remarks>
+    /// <para><b>For Beginners:</b> The first layers can work as a normal network that reads the input, so that only the
+    /// layers after them express uncertainty (Kendall et al. 2017, Bayesian SegNet).</para>
+    /// </remarks>
+    public int? EncoderLayerCount { get; set; }
+
+    /// <summary>
     /// Throws when a value on this instance cannot produce a working model.
     /// </summary>
     /// <exception cref="ArgumentException">
     /// Thrown when <see cref="NumSamples"/> is not at least one, <see cref="DropoutRate"/> is outside [0, 1), or
-    /// <see cref="NeuralNetworkOptions.EncoderLayerCount"/> is negative.
+    /// <see cref="EncoderLayerCount"/> is negative.
     /// </exception>
     public void Validate()
     {

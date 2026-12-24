@@ -60,6 +60,17 @@ public class MixedQueryTransformerOptions : PanopticSegmentationOptions
     public double LearningRate { get; set; } = 1e-4;
 
     /// <summary>
+    /// Gets or sets how many of the supplied layers form the encoder, when
+    /// Architecture.Layers supplies the whole network.
+    /// Null (the default) takes half of them.
+    /// </summary>
+    /// <remarks>
+    /// <para><b>For Beginners:</b> Only matters if you pass your own list of layers: the first this many read the image,
+    /// and the rest turn what they found into the prediction.</para>
+    /// </remarks>
+    public int? EncoderLayerCount { get; set; }
+
+    /// <summary>
     /// Gets or sets the backbone size variant. Default: <see cref="MixedQueryTransformerModelSize.R50"/>.
     /// </summary>
     /// <remarks>

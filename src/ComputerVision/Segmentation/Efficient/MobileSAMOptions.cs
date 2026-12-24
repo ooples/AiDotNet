@@ -37,7 +37,6 @@ public class MobileSAMOptions : SegmentationModelOptions
         FocalGamma = other.FocalGamma;
         FocalAlpha = other.FocalAlpha;
         Seed = other.Seed;
-        EncoderLayerCount = other.EncoderLayerCount;
         MaxGradNorm = other.MaxGradNorm;
         NumClasses = other.NumClasses;
         DropRate = other.DropRate;
