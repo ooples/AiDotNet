@@ -23074,6 +23074,7 @@ override AiDotNet.Regression.NGBoostRegression<T>.RegisterState(AiDotNet.Models.
 AiDotNet.Regression.NGBoostRegression<T>.NGBoostRegression(AiDotNet.Models.Options.NGBoostRegressionOptions<T>? options = null) -> void
 *REMOVED*AiDotNet.Regression.QuantileRegressionForests<T>.QuantileRegressionForests(AiDotNet.Models.Options.QuantileRegressionForestsOptions! options, AiDotNet.Interfaces.IRegularization<T, AiDotNet.Tensors.LinearAlgebra.Matrix<T>!, AiDotNet.Tensors.LinearAlgebra.Vector<T>!>? regularization = null) -> void
 AiDotNet.Regression.QuantileRegressionForests<T>.QuantileRegressionForests(AiDotNet.Models.Options.QuantileRegressionForestsOptions! options) -> void
+override AiDotNet.Regression.QuantileRegressionForests<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
 *REMOVED*AiDotNet.Regression.RandomForestRegression<T>.RandomForestRegression(AiDotNet.Models.Options.RandomForestRegressionOptions! options, AiDotNet.Interfaces.IRegularization<T, AiDotNet.Tensors.LinearAlgebra.Matrix<T>!, AiDotNet.Tensors.LinearAlgebra.Vector<T>!>? regularization = null) -> void
 AiDotNet.Regression.RandomForestRegression<T>.RandomForestRegression(AiDotNet.Models.Options.RandomForestRegressionOptions! options) -> void
 *REMOVED*AiDotNet.TransferLearning.Algorithms.TransferRandomForest<T>.TransferRandomForest(AiDotNet.Models.Options.RandomForestRegressionOptions! options, AiDotNet.Interfaces.IRegularization<T, AiDotNet.Tensors.LinearAlgebra.Matrix<T>!, AiDotNet.Tensors.LinearAlgebra.Vector<T>!>? regularization = null) -> void
