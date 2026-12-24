@@ -6,23 +6,16 @@ using AiDotNet.Tensors.LinearAlgebra;
 namespace AiDotNet.Optimizers;
 
 /// <summary>
-/// Sparse scatter helpers for the SGD optimizer family — plain SGD,
-/// SGD-with-momentum, and (AiDotNet-flavored) Nesterov-Accelerated SGD.
+/// Sparse scatter helpers for the SGD optimizer family.
 /// </summary>
 /// <remarks>
-/// <para><b>State-schema note.</b> AiDotNet's <c>MomentumOptimizer</c> and
-/// <c>NesterovAcceleratedGradientOptimizer</c> use the <i>learning-rate-scaled
-/// velocity</i> convention:
+/// <para><b>State-schema note.</b> The velocity is PyTorch's:
 /// <code>
-///   v ← momentum · v + lr · g
-///   θ ← θ − v
+///   v ← momentum · v + g
+///   θ ← θ − lr · v
 /// </code>
-/// This differs from PyTorch's convention (<c>v ← momentum·v + g; θ ← θ − lr·v</c>)
-/// — the two are mathematically equivalent but the buffer values differ by a
-/// factor of <c>lr</c>, so mixing sparse and dense steps would corrupt the
-/// state. The sparse helper below matches AiDotNet's convention exactly so
-/// you can interleave sparse + dense steps within one training run without
-/// the velocity buffer drifting.</para>
+/// as in <c>MomentumOptimizer</c> and <c>NesterovAcceleratedGradientOptimizer</c>. A step with momentum moves every
+/// row, so it is left to the dense path; only plain SGD is scattered.</para>
 /// <para>Has three implementations: a raw-array fast path for <c>T = double</c>,
 /// the same for <c>T = float</c>, and a generic
 /// <see cref="INumericOperations{T}"/> fallback.</para>
@@ -30,7 +23,7 @@ namespace AiDotNet.Optimizers;
 internal static partial class SparseEmbeddingOptimizerHelpers
 {
     /// <summary>
-    /// Sparse SGD with optional momentum (AiDotNet's lr-scaled velocity schema).
+    /// Sparse SGD with optional momentum (PyTorch's velocity, without the learning rate).
     /// Pass <paramref name="velocity"/> = null and <paramref name="momentum"/> = 0
     /// for plain SGD (no state buffer touched).
     /// </summary>
@@ -50,7 +43,7 @@ internal static partial class SparseEmbeddingOptimizerHelpers
         //     gradient (only true equivalence is for the plain-SGD additive
         //     `θ -= lr·g` case below, and the helper would still update velocity
         //     wrong on momentum paths).
-        //   * Non-zero momentum — dense applies `v = momentum·v + lr·g; θ -= v`
+        //   * Non-zero momentum — dense applies `v = momentum·v + g; θ -= lr·v`
         //     across every index; sparse would skip untouched velocity entries,
         //     so the momentum buffer drifts.
         //   * Non-zero weight decay — dense applies `g += wd·θ` to every index;
@@ -123,11 +116,11 @@ internal static partial class SparseEmbeddingOptimizerHelpers
                     if (hasWd) g = ops.Add(g, ops.Multiply(wdT, theta));
                     if (hasMomentum)
                     {
-                        // AiDotNet schema: v ← momentum · v + lr · g; θ ← θ − v.
+                        // v ← momentum · v + g; θ ← θ − lr · v.
                         T vOld = (velocity ?? throw new InvalidOperationException("velocity is null where it is required."))[paramBase + c];
-                        T vNew = ops.Add(ops.Multiply(momT, vOld), ops.Multiply(lrT, g));
+                        T vNew = ops.Add(ops.Multiply(momT, vOld), g);
                         velocity[paramBase + c] = vNew;
-                        param[paramBase + c] = ops.Subtract(theta, vNew);
+                        param[paramBase + c] = ops.Subtract(theta, ops.Multiply(lrT, vNew));
                     }
                     else
                     {
@@ -173,9 +166,9 @@ internal static partial class SparseEmbeddingOptimizerHelpers
                     if (hasWd) g += weightDecay * theta;
                     if (hasMomentum)
                     {
-                        double vNew = momentum * velSpan[paramBase + c] + lr * g;
+                        double vNew = momentum * velSpan[paramBase + c] + g;
                         velSpan[paramBase + c] = vNew;
-                        paramSpan[paramBase + c] = theta - vNew;
+                        paramSpan[paramBase + c] = theta - lr * vNew;
                     }
                     else
                     {
@@ -218,9 +211,9 @@ internal static partial class SparseEmbeddingOptimizerHelpers
                     if (hasWd) g += weightDecay * theta;
                     if (hasMomentum)
                     {
-                        float vNew = momentum * velSpan[paramBase + c] + lr * g;
+                        float vNew = momentum * velSpan[paramBase + c] + g;
                         velSpan[paramBase + c] = vNew;
-                        paramSpan[paramBase + c] = theta - vNew;
+                        paramSpan[paramBase + c] = theta - lr * vNew;
                     }
                     else
                     {

@@ -179,6 +179,8 @@ public class CAVIAMetaGradientTests
         network.SetParameters(theta);
         dropout.ResetState();
         algorithm.MetaTrain(new TaskBatch<double, Tensor<double>, Tensor<double>>(new[] { task }));
+        // One draw per adaptation step and one for the query. Numerical probes replay them.
+        Assert.Equal((long?)options.AdaptationSteps + 1, dropout.StochasticDrawCounter);
         var updated = network.GetParameters();
 
         double scale = System.Math.Max(1.0, reference.Max(System.Math.Abs));

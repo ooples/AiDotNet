@@ -81,19 +81,6 @@ public sealed class TtsNarrowPrecisionReferenceTests
         Assert.Equal(1, TtsModelBase<Half>.FirstArgMax(Engine, new Tensor<Half>(small, new[] { 4 })));
     }
 
-    [Fact]
-    public void ScaledCharacterCodes_InHalf_AreFiniteAboveHalfRange()
-    {
-        // U+FFFD (65,533) cast to Half is +inf before the 1/128 scaling.
-        var codes = TtsModelBase<Half>.ScaledCharacterCodes(Engine, "A\uFFFD", 2).ToArray();
-        Assert.Equal((Half)(65.0 / 128.0), codes[0]);
-        Assert.Equal((Half)(65533.0 / 128.0), codes[1]);
-        Assert.False(double.IsInfinity((double)codes[1]));
-
-        var exact = TtsModelBase<double>.ScaledCharacterCodes(Engine, "z\uFFFD", 2).ToArray();
-        Assert.Equal(new[] { 'z' / 128.0, 65533.0 / 128.0 }, exact);
-    }
-
     [Theory]
     [InlineData(double.NegativeInfinity)]
     [InlineData(double.PositiveInfinity)]

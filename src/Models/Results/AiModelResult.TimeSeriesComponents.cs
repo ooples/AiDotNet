@@ -46,6 +46,7 @@ public partial class AiModelResult<T, TInput, TOutput>
     /// </example>
     public Vector<T> GetTrend()
     {
+        using var modelEngineScope = EnterModelEngine();
         if (EnsureModel is STLDecomposition<T> stl)
         {
             return stl.GetTrend();
@@ -81,6 +82,7 @@ public partial class AiModelResult<T, TInput, TOutput>
     /// </example>
     public Vector<T> GetSeasonal()
     {
+        using var modelEngineScope = EnterModelEngine();
         if (EnsureModel is STLDecomposition<T> stl)
         {
             return stl.GetSeasonal();
@@ -117,6 +119,7 @@ public partial class AiModelResult<T, TInput, TOutput>
     /// </example>
     public Vector<T> GetFrequencies()
     {
+        using var modelEngineScope = EnterModelEngine();
         if (EnsureModel is SpectralAnalysisModel<T> spectral)
         {
             return spectral.GetFrequencies();
@@ -152,6 +155,7 @@ public partial class AiModelResult<T, TInput, TOutput>
     /// </example>
     public Vector<T> GetPeriodogram()
     {
+        using var modelEngineScope = EnterModelEngine();
         if (EnsureModel is SpectralAnalysisModel<T> spectral)
         {
             return spectral.GetPeriodogram();
@@ -189,6 +193,7 @@ public partial class AiModelResult<T, TInput, TOutput>
     /// </example>
     public Vector<T> ComputeAnomalyScores(Vector<T> timeSeries)
     {
+        using var modelEngineScope = EnterModelEngine();
         if (EnsureModel is ARIMAModel<T> arima)
         {
             return arima.ComputeAnomalyScores(timeSeries);
@@ -204,7 +209,8 @@ public partial class AiModelResult<T, TInput, TOutput>
     /// </summary>
     /// <param name="history">The observed series to extend.</param>
     /// <param name="horizon">How many steps ahead to forecast.</param>
-    /// <param name="exogenousVariables">Future values of any external drivers, one row per step ahead.</param>
+    /// <param name="exogenousVariables">Future values of any external drivers, one row per step ahead. A forecaster with covariates
+    /// needs the rows of the history first when that is not the training series.</param>
     /// <returns>The forecast, one value per step.</returns>
     /// <exception cref="NotSupportedException">The built model does not forecast from a supplied history.</exception>
     /// <remarks>
@@ -228,13 +234,20 @@ public partial class AiModelResult<T, TInput, TOutput>
     /// </example>
     public Vector<T> Forecast(Vector<T> history, int horizon, Matrix<T>? exogenousVariables = null)
     {
+        using var modelEngineScope = EnterModelEngine();
         if (EnsureModel is BayesianStructuralTimeSeriesModel<T> bsts)
         {
             return bsts.Forecast(history, horizon, exogenousVariables);
         }
 
+        if (EnsureModel is IQuantileTimeSeriesModel<T> forecaster)
+        {
+            var forecast = forecaster.Forecast(ScaledHistory(history), horizon, ScaledFeatures(exogenousVariables));
+            return forecast is TOutput output && FinishForecast(output, true) is Vector<T> finished ? finished : forecast;
+        }
+
         throw new NotSupportedException(
-            $"Forecast(history, horizon) requires a structural time-series model " +
+            $"Forecast(history, horizon) requires a forecaster used through AsTimeSeriesModel() or a structural time-series model " +
             $"(BayesianStructuralTimeSeriesModel<T>); the built model is {EnsureModel.GetType().Name}. " +
             $"For ordinary sequence models use Predict(lookback, horizon).");
     }
@@ -267,6 +280,7 @@ public partial class AiModelResult<T, TInput, TOutput>
     /// </example>
     public Vector<T> Forecast(int horizon, int startIndex = -1)
     {
+        using var modelEngineScope = EnterModelEngine();
         if (EnsureModel is UnobservedComponentsModel<T, TInput, TOutput> ucm)
         {
             return ucm.Forecast(horizon, startIndex);

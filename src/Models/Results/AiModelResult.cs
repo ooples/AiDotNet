@@ -88,6 +88,55 @@ namespace AiDotNet.Models.Results;
 [ModelMetadataExempt]
 public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, TOutput>
 {
+    // Engine choice and native handles belong to this process. Never serialize them with the weights.
+    [NonSerialized, Newtonsoft.Json.JsonIgnore]
+    private AiDotNet.Engines.ModelEngineLease? _modelEngine;
+    [NonSerialized, Newtonsoft.Json.JsonIgnore]
+    private bool _trainingOnlyGpu;
+
+    internal void BindModelEngine(AiDotNet.Engines.ModelEngineLease lease, bool enableForInference = true)
+    {
+        if (_disposed) throw new ObjectDisposedException(nameof(AiModelResult<T, TInput, TOutput>));
+        var retained = lease.Retain();
+        _trainingOnlyGpu = !enableForInference;
+        System.Threading.Interlocked.Exchange(ref _modelEngine, retained)?.Dispose();
+    }
+
+    internal IDisposable? EnterModelEngine(bool training = false)
+    {
+        var engine = System.Threading.Volatile.Read(ref _modelEngine);
+        ThrowIfModelDisposed();
+        if (!training && _trainingOnlyGpu)
+            return AiDotNet.Engines.ModelEngineLease.EnterCpu();
+        return engine?.Enter();
+    }
+
+    private void ThrowIfModelDisposed()
+    {
+        if (_disposed) throw new ObjectDisposedException(nameof(AiModelResult<T, TInput, TOutput>));
+    }
+
+    private void CopyModelEngineTo(AiModelResult<T, TInput, TOutput> result)
+    {
+        if (_modelEngine is { } engine)
+            result.BindModelEngine(engine, !_trainingOnlyGpu);
+    }
+
+    // Manually populated results and meta-learners can have a different or absent
+    // best solution. Keep their optimization history, but release any separate
+    // copy of that solution before installing the copy of the active model.
+    private OptimizationResult<T, TInput, TOutput> CopyOptimizationMetadata()
+    {
+        var copy = OptimizationResult.DeepCopy();
+        if (copy.BestSolution is { } unused && !ReferenceEquals(unused, OptimizationResult.BestSolution)
+            && !ReferenceEquals(unused, Model))
+        {
+            AiDotNet.Helpers.DisposeOnceGuard.TryDispose(unused);
+        }
+        copy.BestSolution = null;
+        return copy;
+    }
+
     /// <summary>
     /// Gets or sets the underlying model used for making predictions.
     /// </summary>
@@ -136,6 +185,19 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
     /// </remarks>
     [JsonIgnore]
     public Interfaces.IEmbeddingModel<T>? EmbeddingModel { get; private set; }
+
+    /// <summary>
+    /// Gets how training went, for a model that trains in rounds and reports it: how many rounds it took, whether it
+    /// converged, why it stopped and how its objective changed. Null for every other model.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// This is the trained model's own report. The model saves it, so it is the same after this result is saved and
+    /// loaded.
+    /// </para>
+    /// </remarks>
+    [JsonIgnore]
+    public Interfaces.IFitReport<T>? FitReport => Model as Interfaces.IFitReport<T>;
 
     /// <summary>
     /// Gets the options used to create this model result.
@@ -413,7 +475,7 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
     internal ITokenizer? Tokenizer { get; private set; }
 
     /// <summary>
-    /// The token ids that end <see cref="GenerateText"/> by default, in addition to the tokenizer's EOS token:
+    /// The token ids that end <see cref="GenerateText(string, AiDotNet.NeuralNetworks.Generation.TextGenerationOptions)"/> by default, in addition to the tokenizer's EOS token:
     /// every <c>eos_token_id</c> the loaded checkpoint's config declares (Llama 3 lists both
     /// <c>&lt;|end_of_text|&gt;</c> and <c>&lt;|eot_id|&gt;</c>). Empty when the model was not loaded from a config.
     /// </summary>
@@ -2043,6 +2105,7 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
         IChatClient<T>? chatClient,
         CancellationToken cancellationToken = default)
     {
+        using var modelEngineScope = EnterModelEngine();
         var effectiveOptions = options ?? ConfiguredBenchmarkingOptions ?? new BenchmarkingOptions();
         var report = await BenchmarkRunner.RunAsync(this, effectiveOptions, chatClient, cancellationToken).ConfigureAwait(false);
 
@@ -2071,6 +2134,7 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
     /// </remarks>
     public AiDotNet.Safety.SafetyReport EvaluateTextSafety(string text)
     {
+        using var modelEngineScope = EnterModelEngine();
         if (SafetyPipeline == null || string.IsNullOrEmpty(text))
         {
             return AiDotNet.Safety.SafetyReport.Safe(Array.Empty<string>());
@@ -2105,6 +2169,7 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
     /// </remarks>
     public AiDotNet.Safety.SafetyReport EvaluateImageSafety(Tensor<T> image)
     {
+        using var modelEngineScope = EnterModelEngine();
         if (SafetyPipeline == null)
         {
             return AiDotNet.Safety.SafetyReport.Safe(Array.Empty<string>());
@@ -2136,6 +2201,7 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
     /// </remarks>
     public Tensor<T> WatermarkGeneratedImage(Tensor<T> image)
     {
+        using var modelEngineScope = EnterModelEngine();
         if (image == null)
         {
             throw new ArgumentNullException(nameof(image));
@@ -2167,6 +2233,7 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
     /// </remarks>
     public AiDotNet.Safety.SafetyReport EvaluateAudioSafety(Vector<T> audioSamples, int sampleRate)
     {
+        using var modelEngineScope = EnterModelEngine();
         if (SafetyPipeline == null)
         {
             return AiDotNet.Safety.SafetyReport.Safe(Array.Empty<string>());
@@ -2193,6 +2260,7 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
     /// </remarks>
     public AiDotNet.Safety.SafetyReport EvaluateVideoSafety(IReadOnlyList<Tensor<T>> frames, double frameRate)
     {
+        using var modelEngineScope = EnterModelEngine();
         if (SafetyPipeline == null)
         {
             return AiDotNet.Safety.SafetyReport.Safe(Array.Empty<string>());
@@ -2233,6 +2301,7 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
     /// </remarks>
     public AiDotNet.Safety.SafetyReport GetSafetyReport()
     {
+        using var modelEngineScope = EnterModelEngine();
         return SafetyPipeline != null
             ? SafetyPipeline.EvaluateText(string.Empty)
             : AiDotNet.Safety.SafetyReport.Safe(Array.Empty<string>());
@@ -2251,6 +2320,7 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
     /// </remarks>
     public bool IsSafeOutput(string outputText)
     {
+        using var modelEngineScope = EnterModelEngine();
         if (SafetyPipeline == null) return true;
         var report = SafetyPipeline.EvaluateText(outputText);
         return report.IsSafe;
@@ -2269,6 +2339,7 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
     /// </remarks>
     public AiDotNet.Safety.SafetyReport ValidateInputSafety(string inputText)
     {
+        using var modelEngineScope = EnterModelEngine();
         if (SafetyPipeline == null)
             return AiDotNet.Safety.SafetyReport.Safe(Array.Empty<string>());
 
@@ -2290,6 +2361,7 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
     /// </remarks>
     public AiDotNet.Safety.SafetyReport ValidateOutputSafety(string outputText)
     {
+        using var modelEngineScope = EnterModelEngine();
         if (SafetyPipeline == null)
             return AiDotNet.Safety.SafetyReport.Safe(Array.Empty<string>());
 
@@ -2311,6 +2383,7 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
     /// </remarks>
     public AiDotNet.Safety.SafetyReport DetectHallucinations(string outputText)
     {
+        using var modelEngineScope = EnterModelEngine();
         if (SafetyPipeline == null)
             return AiDotNet.Safety.SafetyReport.Safe(Array.Empty<string>());
 
@@ -2337,6 +2410,7 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
     /// </remarks>
     public AiDotNet.Safety.SafetyReport DetectWatermark(string text)
     {
+        using var modelEngineScope = EnterModelEngine();
         if (SafetyPipeline == null)
             return AiDotNet.Safety.SafetyReport.Safe(Array.Empty<string>());
 
@@ -2364,6 +2438,7 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
     /// </remarks>
     public AiDotNet.Safety.SafetyReport DetectPII(string text)
     {
+        using var modelEngineScope = EnterModelEngine();
         if (SafetyPipeline == null)
             return AiDotNet.Safety.SafetyReport.Safe(Array.Empty<string>());
 
@@ -2390,6 +2465,7 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
     /// </remarks>
     public AiDotNet.Safety.SafetyReport EvaluateFairness(string text)
     {
+        using var modelEngineScope = EnterModelEngine();
         if (SafetyPipeline == null)
             return AiDotNet.Safety.SafetyReport.Safe(Array.Empty<string>());
 
@@ -2418,6 +2494,7 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
     /// </remarks>
     public AiDotNet.Safety.Benchmarking.SafetyBenchmarkResult RunSafetyBenchmarks()
     {
+        using var modelEngineScope = EnterModelEngine();
         if (SafetyPipeline == null)
             return AiDotNet.Safety.Benchmarking.SafetyBenchmarkResult.Empty;
 
@@ -2437,6 +2514,7 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
     /// <exception cref="NotSupportedException">The built model is not a time-series forecasting model.</exception>
     public Vector<T> Predict(Vector<T> lookback, int horizon)
     {
+        using var modelEngineScope = EnterModelEngine();
         if (EnsureModel is AiDotNet.TimeSeries.TimeSeriesModelBase<T> timeSeriesModel)
         {
             if (lookback is null)
@@ -2477,6 +2555,51 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
     }
 
     /// <summary>
+    /// Forecasts quantiles of the <paramref name="steps"/> values after <paramref name="history"/>: the model's own up to
+    /// its horizon, and past it the quantiles over sampled futures.
+    /// </summary>
+    /// <param name="history">The series so far, oldest value first, in the target's original units.</param>
+    /// <param name="steps">The number of steps to forecast.</param>
+    /// <param name="quantiles">The levels to return, each one the model was trained on; null for all of them.</param>
+    /// <param name="sampling">Settings for this call; null for the ones saved with the model.</param>
+    /// <param name="exogenousVariables">
+    /// For a model trained with covariates, one column for each: a row per forecast step when the history is the training series,
+    /// and otherwise a row per value of the history followed by those.
+    /// </param>
+    /// <returns>One row per step and one column per level.</returns>
+    /// <exception cref="NotSupportedException">The built model does not forecast these quantiles.</exception>
+    public Matrix<T> ForecastQuantiles(
+        Vector<T> history, int steps, double[]? quantiles = null, AiDotNet.Models.Options.ForecastSamplingOptions? sampling = null,
+        Matrix<T>? exogenousVariables = null)
+    {
+        if (history is null) throw new ArgumentNullException(nameof(history));
+        if (EnsureModel is not IQuantileTimeSeriesModel<T> model)
+            throw new NotSupportedException(
+                $"ForecastQuantiles requires a forecaster used through AsTimeSeriesModel(); the built model is {EnsureModel.GetType().Name}.");
+
+        var forecast = model.ForecastQuantiles(ScaledHistory(history), steps, quantiles, sampling, ScaledFeatures(exogenousVariables));
+        for (int level = 0; level < forecast.Columns; level++)
+        {
+            if (forecast.GetColumn(level) is TOutput column && FinishForecast(column, true) is Vector<T> finished)
+                forecast.SetColumn(level, finished);
+        }
+
+        return forecast;
+    }
+
+    // A history or covariates in original units as the model was trained on them.
+    private Vector<T> ScaledHistory(Vector<T> history)
+        => PreprocessingInfo?.IsTargetFitted == true && PreprocessingInfo.TargetPipeline is { } pipeline
+            && history is TOutput output && pipeline.Transform(output) is Vector<T> scaled
+                ? scaled
+                : history;
+
+    private Matrix<T>? ScaledFeatures(Matrix<T>? features)
+        => features is TInput input && PreprocessingInfo?.IsFitted == true && PreprocessingInfo.TransformFeatures(input) is Matrix<T> scaled
+            ? scaled
+            : features;
+
+    /// <summary>
     /// Forecasts the conditional variance of the next <paramref name="steps"/> observations past the end of the
     /// training series, for a model with a variance equation (GARCH). <see cref="Predict(TInput)"/> stays the
     /// conditional-mean forecast; this is how uncertain each of those steps is.
@@ -2500,6 +2623,7 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
     /// </remarks>
     public Vector<T> PredictVariance(int steps)
     {
+        using var modelEngineScope = EnterModelEngine();
         if (EnsureModel is not AiDotNet.TimeSeries.GARCHModel<T> garch)
         {
             throw new NotSupportedException(
@@ -2574,6 +2698,14 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
             throw new ArgumentException(
                 $"Forecast horizon must be positive (the input matrix has {horizon} rows). " +
                 "Pass an N-row matrix to request an N-step forecast.", nameof(newData));
+        }
+
+        // The rows are the covariates of the steps to forecast.
+        if (model is AiDotNet.Finance.Base.ForecasterTimeSeriesView<T> { CovariateCount: > 0 } view
+            && (object?)newData is Matrix<T> covariates && view.ForecastWithCovariates(ScaledFeatures(covariates) ?? covariates) is TOutput continued)
+        {
+            LastForecastShape = null;
+            return continued;
         }
 
         // Exogenous models (ARIMAX, dynamic regression): the input matrix's CONTENTS are the
@@ -2660,6 +2792,7 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
     /// </summary>
     public Matrix<T> ReshapeForecastToMatrix(Vector<T> flatForecast)
     {
+        using var modelEngineScope = EnterModelEngine();
         if (LastForecastShape is not { Length: 2 })
         {
             throw new InvalidOperationException(
@@ -2756,6 +2889,7 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
     /// </remarks>
     public TOutput Predict(TInput newData)
     {
+        using var modelEngineScope = EnterModelEngine();
         if (Model == null)
         {
             throw new InvalidOperationException("Model is not initialized.");
@@ -3307,6 +3441,7 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
     /// </remarks>
     public InferenceSession BeginInferenceSession()
     {
+        ThrowIfModelDisposed();
         return new InferenceSession(this, InferenceOptimizationConfig);
     }
 
@@ -3445,6 +3580,7 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
             {
                 throw new ObjectDisposedException(nameof(InferenceSession));
             }
+            _result.ThrowIfModelDisposed();
         }
     }
 
@@ -3472,6 +3608,9 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
         private bool _ownsSequenceModel;
         private volatile bool _sequenceInitialized;
         private readonly object _sequenceLock = new();
+        // A sequence can own an optimized model copy. Keep the device available for its cleanup even
+        // when the parent result has already been disposed and can no longer service predictions.
+        private readonly AiDotNet.Engines.ModelEngineLease? _sequenceEngine;
 
         internal InferenceSequence(
             AiModelResult<T, TInput, TOutput> result,
@@ -3482,7 +3621,12 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
             _result = result;
             _config = config;
             _multiLoRATask = multiLoRATask;
+            _sequenceEngine = result._modelEngine?.Retain();
         }
+
+        private IDisposable? EnterSequenceEngine() => _result._trainingOnlyGpu
+            ? AiDotNet.Engines.ModelEngineLease.EnterCpu()
+            : _sequenceEngine?.Enter();
 
         private string? _multiLoRATask;
 
@@ -3504,6 +3648,7 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
         public TOutput Predict(TInput newData)
         {
             ThrowIfDisposed();
+            using var modelEngineScope = EnterSequenceEngine();
 
             if (_result.Model == null)
             {
@@ -3562,6 +3707,7 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
         public void Reset()
         {
             ThrowIfDisposed();
+            using var modelEngineScope = EnterSequenceEngine();
             lock (_sequenceLock)
             {
                 _sequenceOptimizer?.ClearCache();
@@ -3572,6 +3718,7 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
         internal void SetMultiLoRATask(string? taskName)
         {
             ThrowIfDisposed();
+            using var modelEngineScope = EnterSequenceEngine();
             lock (_sequenceLock)
             {
                 if (string.Equals(_multiLoRATask, taskName, StringComparison.Ordinal))
@@ -3601,6 +3748,9 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
             {
                 return;
             }
+            _disposed = true;
+            using var lease = _sequenceEngine;
+            using var modelEngineScope = EnterSequenceEngine();
 
             // Disposal must not throw, but a failure is still reported. OutOfMemoryException is left to propagate:
             // nothing here can recover from it and swallowing it would hide the process state.
@@ -3625,8 +3775,6 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
                     System.Diagnostics.Trace.TraceWarning($"Inference sequence: releasing its model copy failed: {ex}");
                 }
             }
-
-            _disposed = true;
         }
 
         /// <summary>
@@ -3811,6 +3959,7 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
             {
                 throw new ObjectDisposedException(nameof(InferenceSequence));
             }
+            _result.ThrowIfModelDisposed();
         }
     }
 
@@ -3853,6 +4002,7 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
     /// </remarks>
     public Vector<T> ComputeGradients(TInput input, TOutput target, ILossFunction<T>? lossFunction = null)
     {
+        using var modelEngineScope = EnterModelEngine(training: true);
         if (Model == null)
         {
             throw new InvalidOperationException("Model is not initialized.");
@@ -3888,6 +4038,7 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
     /// </remarks>
     public void ApplyGradients(Vector<T> gradients, T learningRate)
     {
+        using var modelEngineScope = EnterModelEngine(training: true);
         if (Model == null)
         {
             throw new InvalidOperationException("Model is not initialized.");
@@ -3910,6 +4061,7 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
     /// </remarks>
     public void Train(TInput input, TOutput expectedOutput)
     {
+        using var modelEngineScope = EnterModelEngine(training: true);
         throw new InvalidOperationException(
             "AiModelResult represents an already-trained model and cannot be retrained. " +
             "The OptimizationResult and metadata reflect the original training process. " +
@@ -3957,6 +4109,7 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
     /// <exception cref="ArgumentNullException">Thrown when supportX or supportY is null.</exception>
     public void Adapt(TInput supportX, TOutput supportY, int steps = -1, double learningRate = -1)
     {
+        using var modelEngineScope = EnterModelEngine(training: true);
         if (Model == null)
             throw new InvalidOperationException("Model is not initialized - cannot adapt");
         if (supportX == null)
@@ -4084,6 +4237,7 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
         TOutput? validationY = default,
         double learningRate = -1)
     {
+        using var modelEngineScope = EnterModelEngine(training: true);
         if (Model == null)
             throw new InvalidOperationException("Model is not initialized - cannot fine-tune");
         if (trainX == null)
@@ -4140,6 +4294,7 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
     /// <exception cref="InvalidOperationException">Thrown when the Model is not initialized.</exception>
     public Vector<T> GetParameters()
     {
+        using var modelEngineScope = EnterModelEngine(training: true);
         if (Model == null)
         {
             throw new InvalidOperationException("Model is not initialized.");
@@ -4159,6 +4314,7 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
     /// </remarks>
     public void SetParameters(Vector<T> parameters)
     {
+        using var modelEngineScope = EnterModelEngine(training: true);
         throw new InvalidOperationException(
             "AiModelResult parameters cannot be modified. " +
             "The current parameters reflect the optimized solution from the training process. " +
@@ -4196,7 +4352,11 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
     public bool SupportsParameterInitialization => ParameterCount > 0;
 
     /// <inheritdoc/>
-    public Vector<T> SanitizeParameters(Vector<T> parameters) => InterfaceGuard.TryParameterizable(Model)?.SanitizeParameters(parameters) ?? parameters;
+    public Vector<T> SanitizeParameters(Vector<T> parameters)
+    {
+        using var modelEngineScope = EnterModelEngine(training: true);
+        return InterfaceGuard.TryParameterizable(Model)?.SanitizeParameters(parameters) ?? parameters;
+    }
 
     /// <summary>
     /// Creates a new instance with the specified parameters.
@@ -4218,17 +4378,24 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
     /// </remarks>
     public IFullModel<T, TInput, TOutput> WithParameters(Vector<T> parameters)
     {
+        using var modelEngineScope = EnterModelEngine(training: true);
         if (Model == null)
         {
             throw new InvalidOperationException("Model is not initialized.");
         }
 
-        var newModel = InterfaceGuard.Parameterizable(Model).WithParameters(parameters);
-
-        // Deep-copy OptimizationResult and update its BestSolution to reference newModel
-        // This ensures metadata consistency - BestSolution should always point to the current model
-        var updatedOptimizationResult = OptimizationResult.DeepCopy();
-        updatedOptimizationResult.BestSolution = newModel;
+        // WithParameters already creates the replacement model. A second DeepCopy
+        // would retain an unreachable engine lease when the model is itself a result.
+        OptimizationResult<T, TInput, TOutput> updatedOptimizationResult;
+        if (ReferenceEquals(OptimizationResult.BestSolution, Model))
+        {
+            updatedOptimizationResult = OptimizationResult.WithParameters(parameters);
+        }
+        else
+        {
+            updatedOptimizationResult = CopyOptimizationMetadata();
+            updatedOptimizationResult.BestSolution = InterfaceGuard.Parameterizable(Model).WithParameters(parameters);
+        }
 
         // Create new result with updated optimization result
         // Preserve all configuration properties to ensure deployment behavior, model adaptation,
@@ -4310,8 +4477,10 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
 
         var updated = new AiModelResult<T, TInput, TOutput>(options);
         CopyRobustnessStateTo(updated);
+        updated.CausalDiscoveryResult = CausalDiscoveryResult;
         updated.ReturnedEpoch = ReturnedEpoch;
         updated.TrainingNotices = TrainingNotices;
+        CopyModelEngineTo(updated);
         return updated;
     }
 
@@ -4322,12 +4491,14 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
     /// <exception cref="InvalidOperationException">Thrown when the Model is not initialized.</exception>
     public IEnumerable<int> GetActiveFeatureIndices()
     {
+        using var modelEngineScope = EnterModelEngine();
         if (Model == null)
         {
             throw new InvalidOperationException("Model is not initialized.");
         }
 
-        return InterfaceGuard.FeatureAware(Model).GetActiveFeatureIndices();
+        // A model may yield feature indices lazily. Finish enumeration under its own engine.
+        return InterfaceGuard.FeatureAware(Model).GetActiveFeatureIndices().ToArray();
     }
 
     /// <summary>
@@ -4341,6 +4512,7 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
     /// </remarks>
     public void SetActiveFeatureIndices(IEnumerable<int> featureIndices)
     {
+        using var modelEngineScope = EnterModelEngine(training: true);
         throw new InvalidOperationException(
             "AiModelResult active features cannot be modified. " +
             "The model was trained with a specific feature set. " +
@@ -4355,6 +4527,7 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
     /// <exception cref="InvalidOperationException">Thrown when the Model is not initialized.</exception>
     public bool IsFeatureUsed(int featureIndex)
     {
+        using var modelEngineScope = EnterModelEngine();
         if (Model == null)
         {
             throw new InvalidOperationException("Model is not initialized.");
@@ -4370,6 +4543,7 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
     /// <exception cref="InvalidOperationException">Thrown when the Model is not initialized.</exception>
     public Dictionary<string, T> GetFeatureImportance()
     {
+        using var modelEngineScope = EnterModelEngine();
         if (Model == null)
         {
             throw new InvalidOperationException("Model is not initialized.");
@@ -4403,6 +4577,7 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
     /// </remarks>
     public SHAPExplanation<T> ExplainWithSHAP(Vector<T> instance, Matrix<T> backgroundData)
     {
+        using var modelEngineScope = EnterModelEngine();
         if (Model is null)
             throw new InvalidOperationException("Model is not initialized.");
 
@@ -4438,6 +4613,7 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
     /// </remarks>
     public GlobalSHAPExplanation<T> ExplainGlobalWithSHAP(Matrix<T> data, Matrix<T> backgroundData)
     {
+        using var modelEngineScope = EnterModelEngine();
         if (Model is null)
             throw new InvalidOperationException("Model is not initialized.");
 
@@ -4476,6 +4652,7 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
     /// </remarks>
     public LIMEExplanationResult<T> ExplainWithLIME(Vector<T> instance)
     {
+        using var modelEngineScope = EnterModelEngine();
         if (Model is null)
             throw new InvalidOperationException("Model is not initialized.");
 
@@ -4518,6 +4695,7 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
     /// </remarks>
     public FeatureImportanceResult<T> GetPermutationFeatureImportance(Matrix<T> X, Vector<T> y, Func<Vector<T>, Vector<T>, T>? scoreFunction = null)
     {
+        using var modelEngineScope = EnterModelEngine();
         if (Model is null)
             throw new InvalidOperationException("Model is not initialized.");
 
@@ -4561,6 +4739,7 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
     /// </remarks>
     public SurrogateExplanation<T> GetGlobalSurrogateExplanation(Matrix<T> X)
     {
+        using var modelEngineScope = EnterModelEngine();
         if (Model is null)
             throw new InvalidOperationException("Model is not initialized.");
 
@@ -4599,6 +4778,7 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
     /// </remarks>
     public ALEResult<T> GetAccumulatedLocalEffects(Matrix<T> data, int numIntervals = 20)
     {
+        using var modelEngineScope = EnterModelEngine();
         if (Model is null)
             throw new InvalidOperationException("Model is not initialized.");
 
@@ -4628,6 +4808,7 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
     /// </remarks>
     public ALEResult<T> GetFeatureALE(Matrix<T> data, int featureIndex, int numIntervals = 20)
     {
+        using var modelEngineScope = EnterModelEngine();
         if (Model is null)
             throw new InvalidOperationException("Model is not initialized.");
 
@@ -4659,6 +4840,7 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
     /// </remarks>
     public FeatureInteractionResult<T> GetFeatureInteractions(Matrix<T> data, int gridSize = 20)
     {
+        using var modelEngineScope = EnterModelEngine();
         if (Model is null)
             throw new InvalidOperationException("Model is not initialized.");
 
@@ -4691,6 +4873,7 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
     /// </remarks>
     public IntegratedGradientsExplanation<T> ExplainWithIntegratedGradients(Vector<T> instance, Vector<T>? baseline = null, int numSteps = 50)
     {
+        using var modelEngineScope = EnterModelEngine();
         if (Model is null)
             throw new InvalidOperationException("Model is not initialized.");
 
@@ -4739,6 +4922,7 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
     /// </remarks>
     public GradCAMExplanation<T> ExplainWithGradCAM(Vector<T> instance, int[] inputShape, int[] featureMapShape, bool useGradCAMPlusPlus = false)
     {
+        using var modelEngineScope = EnterModelEngine();
         if (Model is null)
             throw new InvalidOperationException("Model is not initialized.");
 
@@ -4782,6 +4966,7 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
     /// </remarks>
     public AttentionExplanation<T> ExplainWithAttentionVisualization(Vector<T> instance, int numLayers, int numHeads, int sequenceLength, string[]? tokenLabels = null)
     {
+        using var modelEngineScope = EnterModelEngine();
         if (Model is null)
             throw new InvalidOperationException("Model is not initialized.");
 
@@ -4822,6 +5007,7 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
     /// </remarks>
     public DeepLIFTExplanation<T> ExplainWithDeepLIFT(Vector<T> instance, Vector<T>? baseline = null, DeepLIFTRule rule = DeepLIFTRule.Rescale)
     {
+        using var modelEngineScope = EnterModelEngine();
         if (Model is null)
             throw new InvalidOperationException("Model is not initialized.");
 
@@ -4867,6 +5053,7 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
     /// </remarks>
     public GradientSHAPExplanation<T> ExplainWithGradientSHAP(Vector<T> instance, Matrix<T> backgroundData, int numSamples = 200, int numSteps = 50)
     {
+        using var modelEngineScope = EnterModelEngine();
         if (Model is null)
             throw new InvalidOperationException("Model is not initialized.");
 
@@ -4920,6 +5107,7 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
     /// </remarks>
     public LRPExplanation<T> ExplainWithLRP(Vector<T> instance, LRPRule rule = LRPRule.Epsilon, double epsilon = 1e-4)
     {
+        using var modelEngineScope = EnterModelEngine();
         if (Model is null)
             throw new InvalidOperationException("Model is not initialized.");
 
@@ -4967,6 +5155,7 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
     /// </remarks>
     public SaliencyMapExplanation<T> GetSaliencyMap(Vector<T> instance, SaliencyMethod method = SaliencyMethod.SmoothGrad, int smoothGradSamples = 50, double smoothGradNoise = 0.1)
     {
+        using var modelEngineScope = EnterModelEngine();
         if (Model is null)
             throw new InvalidOperationException("Model is not initialized.");
 
@@ -5021,6 +5210,7 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
     /// </remarks>
     public PrototypeExplanation<T> ExplainWithPrototypes(Vector<T> instance, Matrix<T> prototypes, Vector<T>? prototypeLabels = null, int numNeighbors = 5, AiDotNet.Interpretability.Explainers.DistanceMetric metric = AiDotNet.Interpretability.Explainers.DistanceMetric.Euclidean)
     {
+        using var modelEngineScope = EnterModelEngine();
         if (Model is null)
             throw new InvalidOperationException("Model is not initialized.");
 
@@ -5063,6 +5253,7 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
     /// </remarks>
     public ContrastiveExplanation<T> GetContrastiveExplanation(Vector<T> instance, int factClass, int foilClass)
     {
+        using var modelEngineScope = EnterModelEngine();
         if (Model is null)
             throw new InvalidOperationException("Model is not initialized.");
 
@@ -5976,17 +6167,17 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
     /// </remarks>
     public IFullModel<T, TInput, TOutput> DeepCopy()
     {
+        using var modelEngineScope = EnterModelEngine(training: true);
         if (Model == null)
         {
             throw new InvalidOperationException("Cannot deep copy AiModelResult with null Model.");
         }
 
-        var clonedModel = Model.DeepCopy();
-        var clonedOptimizationResult = OptimizationResult.DeepCopy();
-
-        // Update OptimizationResult.BestSolution to reference the cloned model
-        // This ensures metadata consistency across the deep copy
-        clonedOptimizationResult.BestSolution = clonedModel;
+        // DeepCopy already clones BestSolution. Do not clone the same model twice.
+        var clonedOptimizationResult = ReferenceEquals(OptimizationResult.BestSolution, Model)
+            ? OptimizationResult.DeepCopy()
+            : CopyOptimizationMetadata();
+        clonedOptimizationResult.BestSolution ??= Model.DeepCopy();
 
         // Preserve all configuration properties to ensure deployment behavior, model adaptation,
         // training history, and Graph RAG configuration are maintained across deep copy
@@ -6056,10 +6247,12 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
 
         var copy = new AiModelResult<T, TInput, TOutput>(options);
         CopyRobustnessStateTo(copy);
+        copy.CausalDiscoveryResult = CausalDiscoveryResult;
         CopyUncertaintyStateTo(copy);
         copy._clusteringScores = _clusteringScores;
         copy.ReturnedEpoch = ReturnedEpoch;
         copy.TrainingNotices = TrainingNotices;
+        CopyModelEngineTo(copy);
         return copy;
     }
 
@@ -6136,6 +6329,7 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
     /// </remarks>
     public byte[] Serialize(ModelSaveOptions? options)
     {
+        using var modelEngineScope = EnterModelEngine(training: true);
         ModelPersistenceGuard.EnforceBeforeSerialize();
 
         // The reduced view is swapped into this instance for the write and swapped back after it. Two saves at
@@ -6275,8 +6469,11 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
     /// </remarks>
     public void Deserialize(byte[] data) => DeserializeCore(data, hasFactoryModel: false);
 
-    private void DeserializeCore(byte[] data, bool hasFactoryModel)
+    // The builder may supply an explicit import policy. Keep the model type and fitted state from
+    // the file, and never apply the policy to a different model family.
+    internal void DeserializeCore(byte[] data, bool hasFactoryModel, IFullModel<T, TInput, TOutput>? configuredModel = null)
     {
+        using var modelEngineScope = EnterModelEngine(training: true);
         if (data is null || data.Length == 0)
             throw new ArgumentException("Deserialization data cannot be null or empty.", nameof(data));
         ModelPersistenceGuard.EnforceBeforeDeserialize();
@@ -6338,6 +6535,7 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
                 LoRAConfiguration = deserializedObject.LoRAConfiguration;
                 CrossValidationResult = deserializedObject.CrossValidationResult;
                 AutoMLSummary = deserializedObject.AutoMLSummary;
+                CausalDiscoveryResult = deserializedObject.CausalDiscoveryResult;
                 // The redacted evolution summary round-trips with the payload. The program result and the
                 // engine's typed run result do not: both are [JsonIgnore], the first because it carries
                 // model-generated source and the second because its genome type is not known here, so a
@@ -6375,10 +6573,21 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
 
                 if (Model != null && modelBytes.Length > 0)
                 {
+                    if (configuredModel is AiDotNet.Regression.RegressionBase<T> configured &&
+                        Model is AiDotNet.Regression.RegressionBase<T> restored && restored.GetType() == configured.GetType() &&
+                        configured.GetOptions() is AiDotNet.Models.Options.ILegacyGlmOptions { LegacyLinearPrediction: { } linear } &&
+                        restored.GetOptions() is AiDotNet.Models.Options.ILegacyGlmOptions import)
+                    {
+                        import.LegacyLinearPrediction = linear;
+                    }
+
                     // Neural network descriptors can restore an architecture. Diffusion checkpoints
                     // need the original components when their dimensions differ from the defaults.
                     using (AiDotNet.NeuralNetworks.SerializedArchitectureAdoption.Begin())
                         Model.Deserialize(modelBytes);
+                    // A model can have something to say about an older file it just loaded
+                    if (Model is ITrainingNoticeSource source)
+                        TrainingNotices = TrainingNotices.Union(source.TrainingNotices).ToArray();
                 }
 
                 if (Model != null)
@@ -6424,6 +6633,11 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
             {
                 throw new InvalidOperationException("Deserialization resulted in a null object.");
             }
+        }
+        catch (JsonException ex) when (ex.InnerException is InvalidOperationException reason)
+        {
+            // The serializer only says which type name it could not use; the binder says why.
+            throw new InvalidOperationException($"Failed to deserialize the model: {reason.Message}", ex);
         }
         catch (Exception ex)
         {
@@ -6651,6 +6865,7 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
         int? topKAfterRerank = null,
         Dictionary<string, object>? metadataFilters = null)
     {
+        using var modelEngineScope = EnterModelEngine();
         if (RagRetriever == null || RagReranker == null || RagGenerator == null)
         {
             throw new InvalidOperationException(
@@ -6712,6 +6927,7 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
         bool applyReranking = true,
         Dictionary<string, object>? metadataFilters = null)
     {
+        using var modelEngineScope = EnterModelEngine();
         if (RagRetriever == null)
         {
             throw new InvalidOperationException(
@@ -6821,6 +7037,7 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
         int expansionDepth = 1,
         int maxResults = 10)
     {
+        using var modelEngineScope = EnterModelEngine();
         if (HybridGraphRetriever == null)
         {
             throw new InvalidOperationException(
@@ -6966,7 +7183,7 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
     /// </summary>
     /// <param name="tokenizer">The tokenizer to attach.</param>
     /// <param name="config">Optional tokenization configuration.</param>
-    /// <param name="generationStopTokenIds">Optional default stop-token ids for <see cref="GenerateText"/>, such as
+    /// <param name="generationStopTokenIds">Optional default stop-token ids for <see cref="GenerateText(string, AiDotNet.NeuralNetworks.Generation.TextGenerationOptions)"/>, such as
     /// the loaded config's <c>eos_token_id</c> list. <c>null</c> keeps the current set.</param>
     /// <remarks>
     /// This method is internal and used by AiModelBuilder during model construction.
@@ -7494,6 +7711,7 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
     /// </remarks>
     public TokenizationResult Tokenize(string text)
     {
+        using var modelEngineScope = EnterModelEngine();
         if (Tokenizer == null)
             throw new InvalidOperationException("No tokenizer configured. Use ConfigureTokenizer() in AiModelBuilder.");
 
@@ -7509,6 +7727,7 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
     /// <exception cref="InvalidOperationException">Thrown when no tokenizer is configured.</exception>
     public List<TokenizationResult> TokenizeBatch(List<string> texts)
     {
+        using var modelEngineScope = EnterModelEngine();
         if (Tokenizer == null)
             throw new InvalidOperationException("No tokenizer configured. Use ConfigureTokenizer() in AiModelBuilder.");
 
@@ -7525,6 +7744,7 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
     /// <exception cref="InvalidOperationException">Thrown when no tokenizer is configured.</exception>
     public string Detokenize(List<int> tokenIds, bool skipSpecialTokens = true)
     {
+        using var modelEngineScope = EnterModelEngine();
         if (Tokenizer == null)
             throw new InvalidOperationException("No tokenizer configured. Use ConfigureTokenizer() in AiModelBuilder.");
 
@@ -7567,6 +7787,7 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
     /// <exception cref="IOException">Thrown when there's an error writing to the stream.</exception>
     public virtual void SaveState(Stream stream)
     {
+        using var modelEngineScope = EnterModelEngine(training: true);
         if (stream == null)
             throw new ArgumentNullException(nameof(stream));
 
@@ -7625,6 +7846,7 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
     /// <exception cref="InvalidOperationException">Thrown when the stream contains invalid or incompatible data.</exception>
     public virtual void LoadState(Stream stream)
     {
+        using var modelEngineScope = EnterModelEngine(training: true);
         if (stream == null)
             throw new ArgumentNullException(nameof(stream));
 
@@ -7683,6 +7905,7 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
     /// </remarks>
     public void ExportToOnnx(string outputPath)
     {
+        using var modelEngineScope = EnterModelEngine();
         if (Model == null)
             throw new InvalidOperationException("Cannot export: Model is null");
 
@@ -7757,6 +7980,7 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
     /// </remarks>
     public bool CanExportToTFLite()
     {
+        using var modelEngineScope = EnterModelEngine();
         if (Model == null)
         {
             return false;
@@ -7795,6 +8019,7 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
     /// </remarks>
     public void ExportToTensorRT(string outputPath)
     {
+        using var modelEngineScope = EnterModelEngine();
         if (Model == null)
             throw new InvalidOperationException("Cannot export: Model is null");
 
@@ -7840,6 +8065,7 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
     /// </remarks>
     public void ExportToCoreML(string outputPath)
     {
+        using var modelEngineScope = EnterModelEngine();
         if (Model == null)
             throw new InvalidOperationException("Cannot export: Model is null");
 
@@ -7882,6 +8108,7 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
     /// </remarks>
     public void ExportToTFLite(string outputPath)
     {
+        using var modelEngineScope = EnterModelEngine();
         if (Model == null)
             throw new InvalidOperationException("Cannot export: Model is null");
 
@@ -8004,6 +8231,7 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
         ReasoningConfig? config = null,
         CancellationToken cancellationToken = default)
     {
+        using var modelEngineScope = EnterModelEngine();
         Guard.NotNull(chatClient);
 
         // Use stored config if none provided
@@ -8043,6 +8271,7 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
         IChatClient<T> chatClient,
         CancellationToken cancellationToken = default)
     {
+        using var modelEngineScope = EnterModelEngine();
         Guard.NotNull(chatClient);
         var reasoner = new Reasoner<T>(chatClient);
         return await reasoner.QuickSolveAsync(problem, cancellationToken).ConfigureAwait(false);
@@ -8087,6 +8316,7 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
         IChatClient<T> chatClient,
         CancellationToken cancellationToken = default)
     {
+        using var modelEngineScope = EnterModelEngine();
         Guard.NotNull(chatClient);
         var reasoner = new Reasoner<T>(chatClient);
         return await reasoner.DeepSolveAsync(problem, cancellationToken).ConfigureAwait(false);
@@ -8134,6 +8364,7 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
         int numAttempts = 5,
         CancellationToken cancellationToken = default)
     {
+        using var modelEngineScope = EnterModelEngine();
         Guard.NotNull(chatClient);
         var reasoner = new Reasoner<T>(chatClient);
         return await reasoner.SolveWithConsensusAsync(problem, numAttempts, cancellationToken).ConfigureAwait(false);
@@ -8218,7 +8449,11 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
             _inferenceOptimizedNeuralModel = null;
             _ownsInferenceOptimizedNeuralModel = false;
             _disposed = true;
-            AiDotNet.Helpers.DisposeOnceGuard.DisposeAll(owned, nameof(AiModelResult<T, TInput, TOutput>));
+            using (var engine = System.Threading.Interlocked.Exchange(ref _modelEngine, null))
+            using (engine?.Enter())
+            {
+                AiDotNet.Helpers.DisposeOnceGuard.DisposeAll(owned, nameof(AiModelResult<T, TInput, TOutput>));
+            }
             return;
         }
         _disposed = true;

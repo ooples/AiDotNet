@@ -27,7 +27,7 @@ internal sealed class DictaDiacritizer
     public const string Repository = "dicta-il/dictabert-large-char-menaked";
     private const string Revision = "4dfc20b94565d7868e1c8c00bf039d38c071a062";
     private const string MatresLectionisToken = "<MAT_LECT>";
-    private static readonly IEngine Engine = AiDotNetEngine.Current;
+    private static IEngine Engine => AiDotNetEngine.Current;
 
     private readonly BertNetwork<float> _bert;
     private readonly DenseLayer<float> _nikud, _shin;

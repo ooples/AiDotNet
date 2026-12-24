@@ -23,7 +23,7 @@ public class CartPoleEnvironmentIntegrationTests
     }
 
     [Fact(Timeout = 120000)]
-    public async Task Step_MaxStepsReached_EndsEpisodeAndReturnsZeroReward()
+    public async Task Step_MaxStepsReached_EndsEpisodeWithTheRewardOfAStep()
     {
         var environment = new CartPoleEnvironment<double>(maxSteps: 1, seed: 7);
         environment.Reset();
@@ -34,7 +34,8 @@ public class CartPoleEnvironmentIntegrationTests
 
         Assert.Equal(environment.ObservationSpaceDimension, nextState.Length);
         Assert.True(done);
-        Assert.Equal(0.0, reward);
+        // Gymnasium gives +1 for every step taken, the last one included.
+        Assert.Equal(1.0, reward);
         Assert.True(info.ContainsKey("steps"));
         Assert.True(info.ContainsKey("x"));
         Assert.True(info.ContainsKey("theta"));

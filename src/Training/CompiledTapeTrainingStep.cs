@@ -603,12 +603,25 @@ public static partial class CompiledTapeTrainingStep<T>
         internal readonly Tensor<T>[][]? LayerSlots;
         internal readonly int[][][]? LayerSlotShapes;
 
+        // The plan's parameter groups (null: every parameter alike) and what they were resolved from.
+        internal FusedParameterGroups? Groups { get; private set; }
+        internal FusedParameterGroupPolicy<T>.CacheKey? GroupKey { get; private set; }
+
+        /// <summary>Records groups with the same partition whose rate factors or policy changed.</summary>
+        internal void AdoptGroups(OptimizerContract current)
+        {
+            Groups = current.Groups;
+            GroupKey = current.GroupKey;
+        }
+
         internal OptimizerContract(Tensor<T>[] parameters, int type, double rate, double beta1, double beta2,
             double epsilon, double decay, AiDotNet.Tensors.Engines.Compilation.LrSchedule? schedule,
             object? optimizer, bool bf16, int int8Block, int int8Minimum,
             AiDotNet.Tensors.Engines.Compilation.FusedOptimizerExtras? extras, double l2, bool l2AfterClip,
-            IReadOnlyList<ITrainableLayer<T>>? layers = null)
+            IReadOnlyList<ITrainableLayer<T>>? layers = null, FusedParameterGroupPolicy<T>? groupPolicy = null)
         {
+            Groups = groupPolicy?.Resolve(parameters);
+            GroupKey = groupPolicy?.Key;
             Configuration = (type, schedule is null ? rate : 0.0, beta1, beta2, epsilon, decay);
             Optimizer = optimizer;
             Scheduled = schedule is not null;
@@ -635,9 +648,15 @@ public static partial class CompiledTapeTrainingStep<T>
             LayerSlotShapes = LayerSlots?.Select(slots => slots.Select(parameter => parameter._shape.ToArray()).ToArray()).ToArray();
         }
 
-        private OptimizerContract(OptimizerContract source, object? scheduler)
+        /// <summary>This contract with the coefficients of <paramref name="other"/>.</summary>
+        internal OptimizerContract WithCoefficientsOf(OptimizerContract other) => new(this, Scheduler, other.Configuration);
+
+        private OptimizerContract(OptimizerContract source, object? scheduler,
+            (int, double, double, double, double, double)? configuration = null)
         {
-            Configuration = source.Configuration;
+            Groups = source.Groups;
+            GroupKey = source.GroupKey;
+            Configuration = configuration ?? source.Configuration;
             Optimizer = source.Optimizer;
             Scheduler = scheduler;
             SchedulerMode = source.SchedulerMode;
@@ -679,9 +698,10 @@ public static partial class CompiledTapeTrainingStep<T>
             int int8Minimum,
             AiDotNet.Tensors.Engines.Compilation.FusedOptimizerExtras? extras,
             double l2,
-            bool l2AfterClip)
+            bool l2AfterClip,
+            FusedParameterGroupPolicy<T>? groupPolicy)
         {
-            if (extras is not null || Extras.Length != 0)
+            if (extras is not null || Extras.Length != 0 || !Nullable.Equals(GroupKey, groupPolicy?.Key))
                 return false;
             var expectedConfig = (type, schedule is null ? rate : 0.0, beta1, beta2, epsilon, decay);
             if (!Configuration.Equals(expectedConfig)
@@ -713,7 +733,14 @@ public static partial class CompiledTapeTrainingStep<T>
         }
 
         internal bool Matches(OptimizerContract other, bool compareParameters = true)
-            => Configuration.Equals(other.Configuration)
+            => Configuration.Equals(other.Configuration) && MatchesExceptCoefficients(other, compareParameters);
+
+        /// <summary>
+        /// Whether <paramref name="other"/> differs at most in the update's coefficients (beta1, beta2, epsilon, weight
+        /// decay), which leave the meaning of the optimizer state unchanged.
+        /// </summary>
+        internal bool MatchesExceptCoefficients(OptimizerContract other, bool compareParameters = true)
+            => Configuration.Item1 == other.Configuration.Item1 && Configuration.Item2.Equals(other.Configuration.Item2)
                 && ReferenceEquals(Optimizer, other.Optimizer)
                 && ReferenceEquals(Scheduler, other.Scheduler)
                 && Equals(SchedulerMode, other.SchedulerMode)
@@ -721,6 +748,7 @@ public static partial class CompiledTapeTrainingStep<T>
                 && Int8Block == other.Int8Block && Int8Minimum == other.Int8Minimum
                 && L2.Equals(other.L2) && L2AfterClip == other.L2AfterClip
                 && Extras.SequenceEqual(other.Extras)
+                && (!compareParameters || FusedParameterGroups.SamePartition(Groups, other.Groups))
                 && (!compareParameters || (Parameters.Length == other.Parameters.Length
                     && Parameters.Zip(other.Parameters, (left, right) => ReferenceEquals(left, right)).All(equal => equal)));
     }
@@ -734,6 +762,7 @@ public static partial class CompiledTapeTrainingStep<T>
     private static bool CanRebindLayerSlots(OptimizerContract previous, OptimizerContract current)
     {
         if (!previous.Matches(current, compareParameters: false)
+            || !FusedParameterGroups.SamePartition(previous.Groups, current.Groups)
             || previous.LayerOwners is null || current.LayerOwners is null
             || previous.LayerSlots is null || current.LayerSlots is null || previous.LayerSlotShapes is null
             || previous.LayerOwners.Length == 0 || previous.LayerOwners.Length != current.LayerOwners.Length
@@ -861,11 +890,27 @@ public static partial class CompiledTapeTrainingStep<T>
     }
 
 
-    // Validation is read-only. Updating the clip happens only after every invariant passed.
+    // An optimizer may change its own coefficients between steps (an adaptive momentum or rho, once per epoch). The plan
+    // goes on with the new ones and keeps its moments, step count and schedule, as the eager step does.
+    private static void TryChangePlanCoefficients(OptimizerContract contract)
+    {
+        if (_configuredPlan is not AiDotNet.Tensors.Engines.Compilation.CompiledTrainingPlan<T> plan
+            || plan.CaptureFusedOptimizerCheckpoint() is not { IsGrouped: false } state)
+            return;
+        (_, _, state.Beta1, state.Beta2, state.Epsilon, state.WeightDecay) = contract.Configuration;
+        plan.RestoreFusedOptimizerCheckpoint(state, plan.LearningRateSchedules.ToArray());
+        CurrentState.optimizerContract = contract;
+        _configuredOptimizerConfig = contract.Configuration;
+    }
+
+    // The clip and the coefficients of the running plan are updated only after every invariant passed.
     private static bool TryPreflightOptimizer(OptimizerContract current, double clip, bool updateClip,
         bool newSelectionLifecycle = false)
     {
         if (_configuredPlan is null) return true;
+        if (CurrentState.optimizerContract is { } running && !running.Configuration.Equals(current.Configuration)
+            && running.MatchesExceptCoefficients(current, compareParameters: !newSelectionLifecycle))
+            TryChangePlanCoefficients(running.WithCoefficientsOf(current));
         if (CurrentState.optimizerContract is not { } configured || !configured.Matches(current, compareParameters: !newSelectionLifecycle))
         {
             _lastFallbackException = new InvalidOperationException(
@@ -909,7 +954,7 @@ public static partial class CompiledTapeTrainingStep<T>
     /// <summary>Runs only a caller-declared graph break through the already configured optimizer.</summary>
     internal static bool TryDeclaredGraphBreak(object owner, object? stateKey, FusedTrainingStepRequest<T> request,
         AiDotNet.Optimizers.Fused.FusedOptimizerConfig config, double l2, bool l2AfterClip, double clip,
-        out Tensor<T>? loss)
+        FusedParameterGroupPolicy<T>? groupPolicy, out Tensor<T>? loss)
     {
         loss = null;
         if (!TryEnterState(owner, stateKey ?? LayerSetKey(owner, request.Layers, request.ExtraParameters),
@@ -928,7 +973,7 @@ public static partial class CompiledTapeTrainingStep<T>
                 config.UseBf16Moments || config.MomentStorage == AiDotNet.Enums.OptimizerMomentStorage.BFloat16,
                 config.MomentStorage == AiDotNet.Enums.OptimizerMomentStorage.Int8Blockwise ? config.Int8MomentBlockSize : 0,
                 config.Int8MinQuantizedLength, config.Extras,
-                l2, l2AfterClip && l2 > 0);
+                l2, l2AfterClip && l2 > 0, groupPolicy: groupPolicy);
             if (_configuredPlan is not AiDotNet.Tensors.Engines.Compilation.CompiledTrainingPlan<T>
                 || !TryPreflightOptimizer(contract, clip, updateClip: false))
             {
@@ -948,7 +993,7 @@ public static partial class CompiledTapeTrainingStep<T>
                     trained[parameter] = gradient;
             request.OnGradients?.Invoke(trained);
             if (!TryPreflightOptimizer(contract, clip, updateClip: true)
-                || !TryApplyGradientsThroughConfiguredPlan(trained)) return false;
+                || !TryApplyGradientsThroughConfiguredPlan(trained, contract.Groups, effectiveSchedule, config.LearningRate)) return false;
             CurrentState.closureState?.RecordOutsidePlanStep(request.GraphBreakReason);
             if (CurrentState.closureState is { } closure)
             {
@@ -977,14 +1022,75 @@ public static partial class CompiledTapeTrainingStep<T>
     /// term), for a step no plan can replay: the optimizer's moments, step count and schedule stay in the plan, so
     /// the run continues as one optimizer that saw those gradients would. False when no configured plan can.
     /// </summary>
-    private static bool TryApplyGradientsThroughConfiguredPlan(IReadOnlyDictionary<Tensor<T>, Tensor<T>> gradients)
+    private static bool TryApplyGradientsThroughConfiguredPlan(IReadOnlyDictionary<Tensor<T>, Tensor<T>> gradients,
+        FusedParameterGroups? groups, AiDotNet.Tensors.Engines.Compilation.LrSchedule? schedule, double learningRate)
     {
-        if (_configuredPlan is not AiDotNet.Tensors.Engines.Compilation.CompiledTrainingPlan<T> plan
-            || !plan.TryApplyGradients(gradients))
-            return false;
+        if (_configuredPlan is not AiDotNet.Tensors.Engines.Compilation.CompiledTrainingPlan<T> plan) return false;
+        SetGroupLearningRates(plan, groups, schedule, learningRate);
+        if (!plan.TryApplyGradients(gradients)) return false;
         if (CurrentState.planOptimizerStep >= 0) CurrentState.planOptimizerStep++;
         return true;
     }
+
+    /// <summary>
+    /// Configures <paramref name="plan"/>'s optimizer, in parameter groups when <paramref name="groups"/> is given. Each
+    /// group then reads an external schedule, which <see cref="SetGroupLearningRates"/> sets before every step.
+    /// </summary>
+    private static void ConfigurePlanOptimizer(ICompiledTrainingPlan<T> plan,
+        AiDotNet.Tensors.Engines.Compilation.OptimizerType type, FusedParameterGroups? groups,
+        AiDotNet.Tensors.Engines.Compilation.LrSchedule? schedule, double learningRate,
+        double beta1, double beta2, double epsilon, double weightDecay,
+        AiDotNet.Tensors.Engines.Compilation.FusedOptimizerExtras? extras)
+    {
+        if (groups is not null)
+        {
+            var schedules = groups.RateFactors
+                .Select(factor => (AiDotNet.Tensors.Engines.Compilation.LrSchedule)
+                    AiDotNet.Tensors.Engines.Compilation.LrSchedule.External(learningRate * factor))
+                .ToArray();
+            plan.ConfigureOptimizerGrouped(type, null, schedules, groups.Assignments, beta1, beta2, epsilon, weightDecay,
+                groups.WeightDecays, extras);
+        }
+        else if (schedule is not null)
+        {
+            plan.ConfigureOptimizer(type, schedule, beta1, beta2, epsilon, weightDecay, extras);
+        }
+        else
+        {
+            plan.ConfigureOptimizer(type, learningRate, beta1, beta2, epsilon, weightDecay, extras);
+        }
+    }
+
+    /// <summary>
+    /// Gives each parameter group its rate for the plan's next update: the scheduled rate times the group's factor. The
+    /// schedules are read from the plan, because a checkpoint import or a new batch shape's plan can hold other instances.
+    /// </summary>
+    private static void SetGroupLearningRates(ICompiledTrainingPlan<T> plan, FusedParameterGroups? groups,
+        AiDotNet.Tensors.Engines.Compilation.LrSchedule? schedule, double learningRate)
+    {
+        if (groups is null) return;
+        if (plan is not AiDotNet.Tensors.Engines.Compilation.ICompiledTrainingPlanIntrospection<T> view)
+            throw new NotSupportedException("The compiled plan does not expose its parameter groups' learning rates.");
+        // The plan evaluates a schedule at the number of the update it is about to make, counted from 1. An external
+        // schedule ignores the number, so the plan's step (a wait for the device under loss scaling) is not read for it.
+        double rate = schedule switch
+        {
+            null => learningRate,
+            AiDotNet.Tensors.Engines.Compilation.ExternalLrSchedule external => external.LearningRate,
+            _ => schedule.GetLr(view.OptimizerStep + 1),
+        };
+        var schedules = view.LearningRateSchedules;
+        if (schedules.Count != groups.RateFactors.Length)
+            throw new InvalidOperationException(
+                $"The compiled plan has {schedules.Count} parameter group(s) but the model trains with {groups.RateFactors.Length}.");
+        for (int group = 0; group < schedules.Count; group++)
+        {
+            if (schedules[group] is not AiDotNet.Tensors.Engines.Compilation.ExternalLrSchedule own)
+                throw new InvalidOperationException("The compiled plan's parameter groups do not take their rates from the trainer.");
+            own.LearningRate = rate * groups.RateFactors[group];
+        }
+    }
+
     internal static bool? ConfiguredPlanTrainsLiveParameters(IEnumerable<Tensor<T>> liveParameters)
     {
         if (CurrentState.planOptimizerStep == -2 && _cachedParameters is { Length: > 0 } distributedCached)
@@ -1677,7 +1783,9 @@ public static partial class CompiledTapeTrainingStep<T>
         FusedMixedPrecision? mixedPrecision = null,
         // Re-collects the trainable layers after the lazy-initialization forward; see
         // FusedTrainingStepRequest.LayersAfterLazyInitialization. Null = layers is final.
-        Func<IReadOnlyList<ITrainableLayer<T>>>? layersAfterLazyInitialization = null)
+        Func<IReadOnlyList<ITrainableLayer<T>>>? layersAfterLazyInitialization = null,
+        // The parameters' own learning rates and weight decays; null when all of them train alike.
+        FusedParameterGroupPolicy<T>? groupPolicy = null)
     {
         // A replay updates weights on the device without advancing their versions; derived caches must rebuild.
         AiDotNet.NeuralNetworks.Layers.DerivedTensorCacheGeneration.NoteLayersMutated(layers, extraTensors);
@@ -1731,7 +1839,8 @@ public static partial class CompiledTapeTrainingStep<T>
                 distributedReplayTolerance: distributedReplayTolerance,
                 closureObjective: closureObjective,
                 mixedPrecision: mixedPrecision,
-                layersAfterLazyInitialization: layersAfterLazyInitialization);
+                layersAfterLazyInitialization: layersAfterLazyInitialization,
+                groupPolicy: groupPolicy);
         }
         finally
         {
@@ -2103,7 +2212,9 @@ public static partial class CompiledTapeTrainingStep<T>
         FusedMixedPrecision? mixedPrecision = null,
         // Re-collects the trainable layers after the lazy-initialization forward; see
         // FusedTrainingStepRequest.LayersAfterLazyInitialization. Null = layers is final.
-        Func<IReadOnlyList<ITrainableLayer<T>>>? layersAfterLazyInitialization = null)
+        Func<IReadOnlyList<ITrainableLayer<T>>>? layersAfterLazyInitialization = null,
+        // The parameters' own learning rates and weight decays; null when all of them train alike.
+        FusedParameterGroupPolicy<T>? groupPolicy = null)
     {
         lossValue = MathHelper.GetNumericOperations<T>().Zero;
         if (deferredLoss is not null) deferredLoss.Value = null;
@@ -2148,7 +2259,7 @@ public static partial class CompiledTapeTrainingStep<T>
                 distributedEagerReplayLoss,
                 distributedReplayTolerance,
                 new DistributedFusedConfig(optimizerType, learningRate, beta1, beta2, epsilon, weightDecay, lrSchedule,
-                    fusedExtras, l2Regularization, l2AfterClip, useBf16Moments, int8MomentBlockSize),
+                    fusedExtras, l2Regularization, l2AfterClip, useBf16Moments, int8MomentBlockSize, groupPolicy),
                 mixedPrecision,
                 out lossValue);
         }
@@ -2213,7 +2324,7 @@ public static partial class CompiledTapeTrainingStep<T>
                 && previousContractFast.MatchesSteadyStateReplay(
                     (int)optimizerType, learningRate, beta1, beta2, epsilon, weightDecay, lrSchedule,
                     eagerOptimizer, useBf16Moments, int8MomentBlockSize, int8MinQuantizedLength,
-                    fusedExtras, l2Regularization, l2AfterClip))
+                    fusedExtras, l2Regularization, l2AfterClip, groupPolicy))
             {
                 requestedContract = previousContractFast;
                 if (!TryPreflightOptimizer(requestedContract, maxGradNorm, updateClip: false, newSelectionLifecycle: false))
@@ -2225,7 +2336,7 @@ public static partial class CompiledTapeTrainingStep<T>
                     CollectDeduplicatedParametersWithExtras(layers, extraTensors, trainableSelection),
                     (int)optimizerType, learningRate, beta1, beta2, epsilon, weightDecay, lrSchedule,
                     eagerOptimizer, useBf16Moments, int8MomentBlockSize, int8MinQuantizedLength,
-                    fusedExtras, l2Regularization, l2AfterClip, layers);
+                    fusedExtras, l2Regularization, l2AfterClip, layers, groupPolicy);
                 bool canRebind = closureObjective is null && trainableSelection is null && !_cachedUsesExplicitSelection
                     && (extraTensors is null || extraTensors.Count == 0)
                     && CurrentState.optimizerContract is { } previousContract
@@ -2238,6 +2349,10 @@ public static partial class CompiledTapeTrainingStep<T>
                     if (!TryRebindLayerSlots(requestedContract, input, target, forward, computeLoss, layers, eagerOptimizer))
                         return false;
                     reboundLayerSlots = true;
+                }
+                else if (CurrentState.optimizerContract is { } continued && continued.Matches(requestedContract))
+                {
+                    continued.AdoptGroups(requestedContract);
                 }
             }
         }
@@ -2401,7 +2516,7 @@ public static partial class CompiledTapeTrainingStep<T>
             }
             requestedContract ??= new OptimizerContract(parameters, (int)optimizerType, learningRate,
                 beta1, beta2, epsilon, weightDecay, lrSchedule, eagerOptimizer, useBf16Moments,
-                int8MomentBlockSize, int8MinQuantizedLength, fusedExtras, l2Regularization, l2AfterClip, layers);
+                int8MomentBlockSize, int8MinQuantizedLength, fusedExtras, l2Regularization, l2AfterClip, layers, groupPolicy);
 
             // GPU-RESIDENCY (campaign M1): on the DirectGpu engine, make the parameters GPU-resident ONCE so
             // CompiledTrainingPlan.ConfigureOptimizerFloat takes its GPU Adam branch (param.TryGetGpuBuffer()
@@ -2523,28 +2638,8 @@ public static partial class CompiledTapeTrainingStep<T>
                 // constant LR, but it lets paper-faithful schedulers
                 // (cosine annealing, OneCycle, linear-warmup-cosine) run
                 // through the fused path instead of falling back to eager.
-                if (lrSchedule != null)
-                {
-                    plan.ConfigureOptimizer(
-                        optimizerType,
-                        lrSchedule,
-                        beta1,
-                        beta2,
-                        epsilon,
-                        weightDecay,
-                        fusedExtras);
-                }
-                else
-                {
-                    plan.ConfigureOptimizer(
-                        optimizerType,
-                        learningRate,
-                        beta1,
-                        beta2,
-                        epsilon,
-                        weightDecay,
-                        fusedExtras);
-                }
+                ConfigurePlanOptimizer(plan, optimizerType, requestedContract.Groups, lrSchedule, learningRate,
+                    beta1, beta2, epsilon, weightDecay, fusedExtras);
                 _configuredPlan = plan;
                 CurrentState.planOptimizerStep = 0;
                 _configuredOptimizerConfig = currentConfig;
@@ -2583,7 +2678,7 @@ public static partial class CompiledTapeTrainingStep<T>
                     InvokePlanMethod(s_setL2Method, "SetL2Regularization", plan, l2Regularization);
                 _configuredL2 = l2Regularization;
                 _configuredL2AfterClip = l2AfterClip;
-                restoredStateAwaitingStep = LinkFusedOptimizerState(plan, eagerOptimizer);
+                restoredStateAwaitingStep = LinkFusedOptimizerState(plan, eagerOptimizer, requestedContract.Groups);
             }
             else if (!ReferenceEquals(_configuredPlan, plan))
             {
@@ -2626,6 +2721,8 @@ public static partial class CompiledTapeTrainingStep<T>
             }
 
             if (!TryConfigureMixedPrecision(plan, mixedPrecision)) return false;
+
+            SetGroupLearningRates(plan, requestedContract.Groups, lrSchedule, learningRate);
 
             // Execute forward + backward + fused parameter update in one replay.
             var lossOutput = plan.Step();
@@ -2725,12 +2822,14 @@ public static partial class CompiledTapeTrainingStep<T>
     /// step succeeds; <c>null</c> when there was none.</returns>
     private static AiDotNet.Optimizers.GradientBasedOptimizerBase<T, Tensor<T>, Tensor<T>>? LinkFusedOptimizerState(
         ICompiledTrainingPlan<T> plan,
-        IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? eagerOptimizer)
+        IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? eagerOptimizer,
+        FusedParameterGroups? groups)
     {
         if (eagerOptimizer is not AiDotNet.Optimizers.GradientBasedOptimizerBase<T, Tensor<T>, Tensor<T>> optimizer)
             return null;
 
         AiDotNet.Optimizers.GradientBasedOptimizerBase<T, Tensor<T>, Tensor<T>>? imported = null;
+        optimizer.AlignPendingFusedVelocityForm();
         if (optimizer.PeekPendingFusedOptimizerState() is { } restored)
         {
             // Reconfigures the plan's optimizer from the checkpoint (hyperparameters, schedule position, step and
@@ -2746,7 +2845,15 @@ public static partial class CompiledTapeTrainingStep<T>
                 : -1;
             // The import rebuilt the plan's schedules. A per-epoch schedule is external: hand the optimizer the restored
             // instance so its epoch-end rate changes keep reaching the plan.
-            if (plan is AiDotNet.Tensors.Engines.Compilation.ICompiledTrainingPlanIntrospection<T> withSchedules)
+            var withSchedules = plan as AiDotNet.Tensors.Engines.Compilation.ICompiledTrainingPlanIntrospection<T>;
+            int restoredGroups = withSchedules?.LearningRateSchedules.Count ?? 1;
+            if (restoredGroups != (groups?.RateFactors.Length ?? 1))
+                throw new InvalidOperationException(
+                    $"The checkpoint's optimizer has {restoredGroups} parameter group(s) and this model trains with "
+                    + $"{groups?.RateFactors.Length ?? 1}. Resume with the layer-wise learning-rate decay, layer learning rates and "
+                    + "weight-decay exemption the checkpoint was written with.");
+            // A grouped plan's rates are set from the live schedule before every step (SetGroupLearningRates).
+            if (withSchedules is not null && groups is null)
             {
                 foreach (var schedule in withSchedules.LearningRateSchedules)
                 {
@@ -2827,7 +2934,7 @@ public static partial class CompiledTapeTrainingStep<T>
             }));
     }
 
-    private static void KeepRegisteredBuffers(IReadOnlyList<ITrainableLayer<T>> layers, AiDotNet.Tensors.Engines.TensorScope scope)
+    internal static void KeepRegisteredBuffers(IReadOnlyList<ITrainableLayer<T>> layers, AiDotNet.Tensors.Engines.TensorScope scope)
     {
         var visited = new HashSet<ILayer<T>>(TensorReferenceComparer<ILayer<T>>.Instance);
         for (int i = 0; i < layers.Count; i++)
@@ -2995,7 +3102,7 @@ public static partial class CompiledTapeTrainingStep<T>
     /// through host spans downloaded the whole batch every step, waiting for the device to produce it, only for the
     /// plan to upload it again.
     /// </summary>
-    private static void CopyStepData(Tensor<T> source, Tensor<T> destination)
+    internal static void CopyStepData(Tensor<T> source, Tensor<T> destination)
     {
         if ((source.IsGpuResident || source.HasPendingGpuData)
             && AiDotNet.Tensors.Engines.AiDotNetEngine.Current is AiDotNet.Tensors.Engines.DirectGpuTensorEngine engine)
@@ -3768,4 +3875,222 @@ public static partial class CompiledTapeTrainingStep<T>
             engine.TensorSubtractInPlace(param, engine.TensorMultiplyScalar(grad, learningRate));
         }
     }
+}
+
+/// <summary>
+/// The compiled forward and backward of one training step, without an optimizer update: the plan computes the loss and
+/// every parameter's gradient, and the caller hands them to an optimizer that has no fused kernel (its own
+/// <c>Step(TapeStepContext)</c>). The optimizer's state stays in the optimizer, so a later step may run on the eager
+/// tape without losing anything.
+/// </summary>
+/// <remarks>
+/// One instance per model. A plan is compiled per (input, target) shape and replayed while the layer set and the
+/// parameter surface stay the same; the batch is copied into persistent tensors the plan reads, as the fused path does.
+/// </remarks>
+internal sealed class CompiledGradientsStep<T> : IDisposable
+{
+    private CompiledModelCache<T>? _cache;
+    private readonly Dictionary<string, (Tensor<T> Input, Tensor<T> Target)> _persistent = new(StringComparer.Ordinal);
+    private Tensor<T>[]? _parameters;
+    private ITrainableLayer<T>[]? _layers;
+    private long _surfaceEpoch;
+    private bool _disabled;
+    // The optimizer the plans were compiled for: an optimizer that needs layer statistics hooks the backward while the
+    // plan compiles (the beforeCompile callback), so a plan compiled for another optimizer cannot serve it.
+    private WeakReference<object>? _optimizer;
+    private long _layerStatisticsGeneration;
+
+    // Distinct (input, target) shapes kept at once. Training cycles through a full batch and a last short batch, so a few
+    // shapes cover it; a run with more distinct shapes drops every plan and buffer and starts again, which bounds the
+    // persistent batch buffers as well as the plans.
+    internal const int MaxShapes = 4;
+
+    /// <summary>Why the last step did not run compiled, or null when it did.</summary>
+    internal string? LastMissReason { get; private set; }
+
+    /// <summary>Steps that ran compiled.</summary>
+    internal long CompiledStepCount { get; private set; }
+
+    /// <summary>
+    /// Runs the compiled forward and backward for <paramref name="request"/>'s batch.
+    /// <paramref name="beforeCompile"/> sees the parameters before a plan is compiled over them.
+    /// </summary>
+    internal bool TryStep(
+        FusedTrainingStepRequest<T> request,
+        Action<IReadOnlyList<Tensor<T>>>? beforeCompile,
+        out Tensor<T>[] parameters,
+        out Dictionary<Tensor<T>, Tensor<T>> gradients,
+        out Tensor<T> loss)
+    {
+        parameters = Array.Empty<Tensor<T>>();
+        gradients = new Dictionary<Tensor<T>, Tensor<T>>(Helpers.TensorReferenceComparer<Tensor<T>>.Instance);
+        loss = Tensor<T>.Empty();
+        LastMissReason = null;
+        if (_disabled)
+            return Miss("compiled gradients disabled after a failed compile");
+        if (!AiDotNet.Tensors.Engines.Optimization.TensorCodecOptions.Current.EnableCompilation)
+            return Miss("TensorCodecOptions.EnableCompilation = false");
+        if (request.ClosureObjective is not null)
+            return Miss("a closure objective runs on the eager tape");
+
+        var layers = request.Layers;
+        long generation = (request.Optimizer as Optimizers.GradientBasedOptimizerBase<T, Tensor<T>, Tensor<T>>)?.LayerStatisticsGeneration ?? 0;
+        if (_optimizer is not null && (!_optimizer.TryGetTarget(out var compiledFor) || !ReferenceEquals(compiledFor, request.Optimizer)
+            || generation != _layerStatisticsGeneration))
+            Reset();
+        if (LayersChanged(layers))
+            Reset();
+        else if (_parameters is not null && _surfaceEpoch != NeuralNetworks.Layers.LayerBase<T>.ParameterSurfaceEpoch)
+        {
+            // The epoch is process-wide: a layer of any model that registers or materializes a parameter advances it
+            // (an evaluation copy between epochs did, recompiling every plan once per epoch). Recompile only when this
+            // model's own parameter tensors changed.
+            var current = CompiledTapeTrainingStep<T>.FusedParameterOrder(layers, request.ExtraParameters, request.Selection);
+            if (SameTensors(current, _parameters)) _surfaceEpoch = NeuralNetworks.Layers.LayerBase<T>.ParameterSurfaceEpoch;
+            else Reset();
+        }
+
+        string key = ShapeKey(request.Input._shape, request.Target._shape);
+        if (!_persistent.ContainsKey(key) && _persistent.Count >= MaxShapes)
+            Reset();   // retires the plans before the buffers they read
+        if (!_persistent.TryGetValue(key, out var persistent))
+        {
+            persistent = (new Tensor<T>(request.Input._shape), new Tensor<T>(request.Target._shape));
+            _persistent[key] = persistent;
+        }
+        CompiledTapeTrainingStep<T>.CopyStepData(request.Input, persistent.Input);
+        CompiledTapeTrainingStep<T>.CopyStepData(request.Target, persistent.Target);
+
+        bool compiledThisCall = false;
+        try
+        {
+            if (_parameters is null)
+            {
+                layers = SizeLazyLayers(request, persistent);
+                _parameters = CompiledTapeTrainingStep<T>.FusedParameterOrder(layers, request.ExtraParameters, request.Selection);
+                _layers = layers.ToArray();
+                _surfaceEpoch = NeuralNetworks.Layers.LayerBase<T>.ParameterSurfaceEpoch;
+            }
+            _optimizer = new WeakReference<object>(request.Optimizer);
+            _layerStatisticsGeneration = generation;
+
+            var cache = _cache ??= new CompiledModelCache<T>();
+            foreach (var layer in layers)
+                layer.ZeroGrad();
+
+            ICompiledTrainingPlan<T> plan;
+            var trainedParameters = _parameters;
+            using (var stepRandom = CompiledStepRandom<T>.BeginRecording())
+            {
+                plan = cache.GetOrCompileTraining(
+                    CompositeShape(request.Input._shape, request.Target._shape),
+                    () =>
+                    {
+                        compiledThisCall = true;
+                        beforeCompile?.Invoke(trainedParameters);
+                        return request.ComputeLoss(request.Forward(persistent.Input), persistent.Target);
+                    },
+                    trainedParameters);
+                if (compiledThisCall)
+                    CompiledStepRandom<T>.Attach(plan, stepRandom);
+            }
+            if (!compiledThisCall)
+                CompiledStepRandom<T>.RedrawFor(plan);
+
+            loss = plan.Step();
+            var planGradients = plan.Gradients;
+            for (int i = 0; i < trainedParameters.Length && i < planGradients.Length; i++)
+                if (planGradients[i] is { } gradient)
+                    gradients[trainedParameters[i]] = gradient;
+            parameters = trainedParameters;
+            CompiledStepCount++;
+            return true;
+        }
+        catch (Exception ex) when (ex is NotSupportedException or InvalidOperationException or ArgumentException)
+        {
+            // The plan cannot represent this model; the eager tape keeps training it, with the optimizer's state intact.
+            _disabled = true;
+            Reset();
+            return Miss($"compile or replay failed ({ex.GetType().Name}: {ex.Message})");
+        }
+    }
+
+    private bool Miss(string reason)
+    {
+        LastMissReason = reason;
+        return false;
+    }
+
+    // Runs the forward once in inference mode, without per-step random draws, so lazily sized layers create their
+    // parameters before they are collected; returns the layer set as it stands afterwards.
+    private static IReadOnlyList<ITrainableLayer<T>> SizeLazyLayers(
+        FusedTrainingStepRequest<T> request, (Tensor<T> Input, Tensor<T> Target) persistent)
+    {
+        var layers = request.Layers;
+        if (layers.Count == 0) return layers;
+        for (int i = 0; i < layers.Count; i++) layers[i].SetTrainingMode(false);
+        try
+        {
+            using var noDraws = CompiledStepRandom<T>.SuppressDraws();
+            using var sizingScope = AiDotNet.Tensors.Engines.TensorScope.Begin();
+            request.Forward(CompiledTapeTrainingStep<T>.LazyInitializationSample(
+                persistent.Input, persistent.Target, CompiledTapeTrainingStep<T>.LeadingAxisIsBatchOnThisThread));
+            if (request.LayersAfterLazyInitialization?.Invoke() is { Count: > 0 } sized)
+                layers = sized;
+            foreach (var kept in CompiledTapeTrainingStep<T>.FusedParameterOrder(layers, request.ExtraParameters, null))
+                sizingScope.Keep(kept);
+            CompiledTapeTrainingStep<T>.KeepRegisteredBuffers(layers, sizingScope);
+        }
+        finally
+        {
+            for (int i = 0; i < layers.Count; i++) layers[i].SetTrainingMode(true);
+        }
+        return layers;
+    }
+
+    private bool LayersChanged(IReadOnlyList<ITrainableLayer<T>> layers)
+    {
+        if (_layers is null) return false;
+        if (_layers.Length != layers.Count) return true;
+        for (int i = 0; i < _layers.Length; i++)
+            if (!ReferenceEquals(_layers[i], layers[i])) return true;
+        return false;
+    }
+
+    private static bool SameTensors(Tensor<T>[] a, Tensor<T>[] b)
+    {
+        if (a.Length != b.Length) return false;
+        for (int i = 0; i < a.Length; i++)
+            if (!ReferenceEquals(a[i], b[i])) return false;
+        return true;
+    }
+
+    private static string ShapeKey(int[] input, int[] target)
+        => string.Join(",", input) + "|" + string.Join(",", target);
+
+    // The cache keys plans by one shape; input and target are joined with a -1 separator, as the fused path does.
+    private static int[] CompositeShape(int[] input, int[] target)
+    {
+        var composite = new int[input.Length + 1 + target.Length];
+        Array.Copy(input, composite, input.Length);
+        composite[input.Length] = -1;
+        Array.Copy(target, 0, composite, input.Length + 1, target.Length);
+        return composite;
+    }
+
+    /// <summary>Drops every compiled plan and the collected parameters (the next step recompiles).</summary>
+    internal void Reset()
+    {
+        _cache?.Dispose();
+        _cache = null;
+        _persistent.Clear();
+        _parameters = null;
+        _layers = null;
+        _optimizer = null;
+    }
+
+    /// <summary>Drops every compiled plan; called when a plan's capture settings change (a restored checkpoint).</summary>
+    internal void Invalidate() => Reset();
+
+    public void Dispose() => Reset();
 }

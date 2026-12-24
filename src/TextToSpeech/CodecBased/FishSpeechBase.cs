@@ -172,7 +172,11 @@ public abstract partial class FishSpeechBase<T> : TtsModelBase<T>, ICodecTts<T>,
     }
 
     /// <summary>The token ids of text as the user's turn reads it (cleaned, then tokenized).</summary>
-    public int[] Tokenize(string text) => Tokenizer.Encode(CleanText(text));
+    public int[] Tokenize(string text)
+    {
+        string cleaned = CleanText(text);
+        return Tokenizer.Encode(cleaned);
+    }
 
     /// <summary>Decodes token ids to text.</summary>
     public string Detokenize(IEnumerable<int> ids) => Tokenizer.Decode(ids ?? throw new ArgumentNullException(nameof(ids)));
@@ -181,6 +185,8 @@ public abstract partial class FishSpeechBase<T> : TtsModelBase<T>, ICodecTts<T>,
     /// <remarks>The cleaned text's token ids.</remarks>
     protected override Tensor<T> PreprocessText(string text)
     {
+        if (text is null) throw new ArgumentNullException(nameof(text));
+        FishSpeechText.RequireTextSupport(_version);
         if (!HasPaperLayers) return base.PreprocessText(text);
         var ids = Tokenize(text);
         if (ids.Length == 0) throw new ArgumentException("The text is empty once cleaned.", nameof(text));

@@ -9,6 +9,31 @@ using AiDotNet.TextToSpeech.CodecBased;
 
 internal static class VoiceCraftAudit
 {
+    internal static void CheckPhoneInventory(JsonElement checkpoint, JsonElement reference)
+    {
+        const int phoneCount = 80;
+        var vocabulary = new Dictionary<string, int>(StringComparer.Ordinal);
+        var ids = new HashSet<int>();
+        foreach (var phone in reference.EnumerateObject())
+        {
+            int id = phone.Value.GetInt32();
+            if (string.IsNullOrEmpty(phone.Name) || (uint)id >= phoneCount || !ids.Add(id) || !vocabulary.TryAdd(phone.Name, id))
+                throw new InvalidDataException("Invalid VoiceCraft reference phone or ID for " + phone.Name);
+        }
+        if (vocabulary.Count != phoneCount)
+            throw new InvalidDataException($"Expected {phoneCount} reference phones, found {vocabulary.Count}.");
+
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var phone in checkpoint.EnumerateObject())
+        {
+            var actual = VoiceCraftPhoneTokenizer.Tokenize("checkpoint inventory", 1, vocabulary, _ => new[] { phone.Name });
+            if (!seen.Add(phone.Name) || actual.Length != 1 || actual[0] != phone.Value.GetInt32())
+                throw new InvalidDataException("Original VoiceCraft phone inventory differs for " + phone.Name);
+        }
+        if (seen.Count != vocabulary.Count)
+            throw new InvalidDataException($"Expected {vocabulary.Count} checkpoint phones, found {seen.Count}.");
+    }
+
     internal static void Run(string directory,string fixture,string codecFixture)
     {
         AiDotNet.Tensors.Helpers.CpuParallelSettings.MaxDegreeOfParallelism=1;AiDotNetEngine.ResetToCpu();
@@ -24,11 +49,12 @@ internal static class VoiceCraftAudit
             if(!double.IsFinite(error)||(tolerance.HasValue&&error>tolerance.Value))
                 failures.Add($"{label}: {error:R} exceeds {tolerance:R}.");
         }
-        foreach(var phone in root.GetProperty("phn2num").EnumerateObject())
-        {
-            var ids=VoiceCraftPhoneTokenizer.Tokenize("checkpoint inventory",1,phonemizer:_=>new[]{phone.Name});
-            if(ids.Length!=1||ids[0]!=phone.Value.GetInt32())throw new InvalidDataException("Original VoiceCraft phone inventory differs for "+phone.Name);
-        }
+        // The 330M inventory is independent of the 830M checkpoint under audit.
+        string phones = Path.Combine(directory, "voicecraft-phones.json");
+        if (!File.Exists(phones))
+            throw new FileNotFoundException("Export giga330M.pth's phn2num as described in docs/text-to-speech/paper-fidelity-decisions.md.", phones);
+        using var reference = JsonDocument.Parse(File.ReadAllText(phones));
+        CheckPhoneInventory(root.GetProperty("phn2num"), reference.RootElement);
         Console.WriteLine("All original VoiceCraft phone inventory IDs match.");
         Console.WriteLine($"Creating complete native VoiceCraft 830M and original GigaSpeech codec, checkpoint {root.GetProperty("revision").GetString()}.");
         using var model=new VoiceCraft<double>(new NeuralNetworkArchitecture<double>(InputType.OneDimensional,

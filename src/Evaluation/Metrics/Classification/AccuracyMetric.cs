@@ -112,7 +112,7 @@ public class AccuracyMetric<T> : IClassificationMetric<T>
             EvaluationTensorOps<T>.PairEqualMask(EvaluationTensorOps<T>.ToTensor(predictions), EvaluationTensorOps<T>.ToTensor(actuals)));
 
         double p = (double)correct / n;
-        double z = GetZScore(confidenceLevel);
+        double z = StatisticalSpecialFunctions.InverseNormal((1 + confidenceLevel) / 2);
         double z2 = z * z;
 
         double denominator = 1 + z2 / n;
@@ -174,40 +174,5 @@ public class AccuracyMetric<T> : IClassificationMetric<T>
         upperIdx = Math.Max(0, Math.Min(bootstrapSamples - 1, upperIdx));
 
         return (NumOps.FromDouble((double)correctCounts[lowerIdx] / n), NumOps.FromDouble((double)correctCounts[upperIdx] / n));
-    }
-
-    private static double GetZScore(double confidenceLevel)
-    {
-        // Common z-scores for confidence levels
-        return confidenceLevel switch
-        {
-            0.90 => 1.645,
-            0.95 => 1.96,
-            0.99 => 2.576,
-            _ => NormalQuantile((1 + confidenceLevel) / 2)
-        };
-    }
-
-    private static double NormalQuantile(double p)
-    {
-        // Approximation of inverse normal CDF
-        if (p <= 0) return double.NegativeInfinity;
-        if (p >= 1) return double.PositiveInfinity;
-
-        // Rational approximation for central region
-        if (p > 0.5)
-        {
-            return -NormalQuantile(1 - p);
-        }
-
-        double t = Math.Sqrt(-2 * Math.Log(p));
-        double c0 = 2.515517;
-        double c1 = 0.802853;
-        double c2 = 0.010328;
-        double d1 = 1.432788;
-        double d2 = 0.189269;
-        double d3 = 0.001308;
-
-        return -(t - (c0 + c1 * t + c2 * t * t) / (1 + d1 * t + d2 * t * t + d3 * t * t * t));
     }
 }

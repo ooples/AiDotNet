@@ -628,6 +628,13 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         return (null, true);
     }
 
+    // A checkpoint without the student average or the prior generation cannot resume the same run.
+    private CheckpointManagement.CheckpointManager<T, TInput, TOutput> RequireDistillationCheckpointManager()
+        => _checkpointManager as CheckpointManagement.CheckpointManager<T, TInput, TOutput>
+            ?? throw new InvalidOperationException(
+                "Streaming distillation with UseEMA or multiple generations requires CheckpointManager<T, TInput, TOutput> " +
+                "to save the distillation state. Configure that manager or omit checkpointing.");
+
     private bool TryCoordinatedStreamingCheckpoint(
         int epoch,
         int batchInEpoch,
@@ -644,7 +651,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         int gradientAccumulationSteps,
         bool forceSave,
         int? fitSeed = null,
-        int? fitBatchSize = null)
+        int? fitBatchSize = null,
+        Action<Stream>? writeTrainingState = null)
     {
         if (_checkpointManager is null || _optimizer is null || _model is null)
         {
@@ -676,16 +684,28 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             fitSeed,
             fitBatchSize);
 
+        void SaveHere()
+        {
+            if (writeTrainingState is not null)
+                RequireDistillationCheckpointManager().SaveWithTrainingState(
+                    _model, _optimizer, epoch, stepInt, metrics, metadata, writeTrainingState);
+            else
+                _checkpointManager.SaveCheckpoint(_model, _optimizer, epoch, stepInt, metrics, metadata);
+        }
+
         if (distBackend is null || singleProcess)
         {
             AddStochasticCheckpointState(metadata, null);
             if (forceSave)
             {
-                _checkpointManager.SaveCheckpoint(_model, _optimizer, epoch, stepInt, metrics, metadata);
+                SaveHere();
                 _checkpointManager.UpdateAutoSaveState(stepInt, metricValue, minimizeMetric);
                 return true;
             }
 
+            if (writeTrainingState is not null)
+                return RequireDistillationCheckpointManager().TryAutoSaveWithTrainingState(
+                    _model, _optimizer, epoch, stepInt, metrics, metricValue, minimizeMetric, metadata, writeTrainingState) is not null;
             var checkpointId = _checkpointManager.TryAutoSaveCheckpoint(
                 _model,
                 _optimizer,
@@ -734,7 +754,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 {
                     try
                     {
-                        _checkpointManager.SaveCheckpoint(_model, _optimizer, epoch, stepInt, metrics, metadata);
+                        SaveHere();
                         _checkpointManager.UpdateAutoSaveState(stepInt, metricValue, minimizeMetric);
                     }
                     catch (Exception ex)
@@ -755,7 +775,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                     try
                     {
                         _optimizer.Deserialize(consolidatedOptBytes);
-                        _checkpointManager.SaveCheckpoint(_model, _optimizer, epoch, stepInt, metrics, metadata);
+                        SaveHere();
                         _checkpointManager.UpdateAutoSaveState(stepInt, metricValue, minimizeMetric);
                     }
                     catch (Exception ex)
@@ -784,7 +804,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             {
                 try
                 {
-                    _checkpointManager.SaveCheckpoint(_model, _optimizer, epoch, stepInt, metrics, metadata);
+                    SaveHere();
                     _checkpointManager.UpdateAutoSaveState(stepInt, metricValue, minimizeMetric);
                 }
                 catch (Exception ex)
@@ -1545,6 +1565,70 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         return MathHelper.GetNumericOperations<T>().ToDouble(value);
     }
 
+    /// <summary>
+    /// Adds a step's loss, still on the device, to a running device sum without reading either: one small kernel. Takes
+    /// ownership of <paramref name="loss"/> and of the previous sum.
+    /// </summary>
+    private static Tensor<T> AddDeferredLoss(Tensor<T>? sum, Tensor<T> loss)
+    {
+        if (sum is null) return loss;
+        using var noScope = AiDotNet.Tensors.Engines.TensorScope.Suspend();
+        using var noArena = AiDotNet.Tensors.Helpers.TensorArena.Suspend();
+        using var noGrad = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
+        Tensor<T> total;
+        try
+        {
+            total = AiDotNet.Tensors.Engines.AiDotNetEngine.Current.TensorAdd(sum, loss);
+        }
+        catch
+        {
+            // The previous sum stays the caller's (its slot is unchanged); the incoming loss was handed over, so release it.
+            loss.Dispose();
+            throw;
+        }
+        sum.Dispose();
+        loss.Dispose();
+        return total;
+    }
+
+    /// <summary>
+    /// <paramref name="total"/> plus the device-held loss sum, read once (the one wait for the device this costs), and
+    /// releases the sum. <paramref name="total"/> unchanged when nothing is deferred.
+    /// </summary>
+    [AiDotNet.Attributes.ScalarKernel("one read of a one-element device loss sum, once per epoch")]
+    private static T SettleDeferredLoss(T total, ref Tensor<T>? deferredSum)
+    {
+        if (deferredSum is null) return total;
+        var sum = deferredSum;
+        deferredSum = null;
+        T value;
+        try
+        {
+            value = sum.GetFlat(0);
+        }
+        finally
+        {
+            // The slot was cleared above, so a failed read must release the detached sum here.
+            sum.Dispose();
+        }
+        return MathHelper.GetNumericOperations<T>().Add(total, value);
+    }
+
+    /// <summary>Runs an action once when disposed: releases an epoch's unsettled device loss sum on any exit.</summary>
+    private sealed class DeferredLossRelease : IDisposable
+    {
+        private Action? _release;
+
+        public DeferredLossRelease(Action release) => _release = release;
+
+        public void Dispose()
+        {
+            var release = _release;
+            _release = null;
+            release?.Invoke();
+        }
+    }
+
     private static T AddLossScalars(T a, T b)
     {
         return MathHelper.GetNumericOperations<T>().Add(a, b);
@@ -1629,7 +1713,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             int gradientAccumulationSteps,
             int? fitSeed,
             int? fitBatchSize,
-            StreamingQatSession? streamingQat = null)
+            StreamingQatSession? streamingQat = null,
+            Action<Stream>? writeTrainingState = null)
     {
         T lastLoss;
         if (distillationAccumulator is not null)
@@ -1689,7 +1774,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             gradientAccumulationSteps,
             forceSave: false,
             fitSeed: fitSeed,
-            fitBatchSize: fitBatchSize))
+            fitBatchSize: fitBatchSize,
+            writeTrainingState: writeTrainingState))
         {
             lastCheckpointStep = globalStep;
         }

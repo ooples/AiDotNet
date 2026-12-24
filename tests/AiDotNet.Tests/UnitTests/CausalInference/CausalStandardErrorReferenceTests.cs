@@ -140,22 +140,16 @@ public class CausalStandardErrorReferenceTests
     }
 
     /// <summary>
-    /// A seeded meta-learner draws the same bootstrap resamples every time: two separately built learners with seed 7
-    /// report the same ATE and ATT standard errors, bit for bit, and those are the values recorded here. .NET Framework
-    /// rounds the ridge solves differently in the last bits (its runtime lacks the vector paths), so each runtime has
-    /// its own recorded values; they agree to 3e-15.
+    /// Seed 7 must produce the same bootstrap standard errors in two independent fits and in
+    /// an explicit replay of all 100 refits. Keep the comparisons bit-exact on each host.
+    /// Ridge solves can round differently across SIMD widths and Tensors versions, so replay
+    /// the specified samples here instead of storing the last bits of one host's solves.
     /// </summary>
     [Theory(Timeout = 1800000)]
-#if NETFRAMEWORK
-    [InlineData("SLearner", 0.069309053868152518, 0.06930905386815206)]
-    [InlineData("TLearner", 0.0700100238586624, 0.081909940268730108)]
-    [InlineData("XLearner", 0.070060286907070057, 0.08101372323951)]
-#else
-    [InlineData("SLearner", 0.0693090538681501, 0.06930905386815049)]
-    [InlineData("TLearner", 0.07001002385866198, 0.08190994026872965)]
-    [InlineData("XLearner", 0.07006028690707, 0.08101372323951)]
-#endif
-    public async Task MetaLearner_Seeded_StandardErrorIsExact(string name, double expectedAteSe, double expectedAttSe)
+    [InlineData("SLearner")]
+    [InlineData("TLearner")]
+    [InlineData("XLearner")]
+    public async Task MetaLearner_Seeded_StandardErrorIsExact(string name)
     {
         await Task.Yield();
         var (x, t, y) = Data();
@@ -169,10 +163,45 @@ public class CausalStandardErrorReferenceTests
         var (_, attSe) = first.EstimateATT(x, t, y);
         Assert.Equal(ateSe, second.EstimateATE(x, t, y).standardError);
         Assert.Equal(attSe, second.EstimateATT(x, t, y).standardError);
-        Assert.True(BitConverter.DoubleToInt64Bits(ateSe) == BitConverter.DoubleToInt64Bits(expectedAteSe),
-            $"{name} ATE standard error {ateSe:R}, expected {expectedAteSe:R}.");
-        Assert.True(BitConverter.DoubleToInt64Bits(attSe) == BitConverter.DoubleToInt64Bits(expectedAttSe),
-            $"{name} ATT standard error {attSe:R}, expected {expectedAttSe:R}.");
+
+        // A different seed changes the resamples on this fixture. A constant result must fail.
+        var different = Create(name, 8);
+        different.Fit(x, treatment, y);
+        Assert.NotEqual(ateSe, different.EstimateATE(x, t, y).standardError);
+        Assert.NotEqual(attSe, different.EstimateATT(x, t, y).standardError);
+
+        // Draw indices directly, fit a fresh learner per resample and evaluate each effect
+        // from predictions. No model bootstrap, copy or standard-error routine is used here.
+        const int draws = 100;
+        var random = new Random(7);
+        var ate = new double[draws];
+        var att = new double[draws];
+        var engine = AiDotNet.Tensors.Engines.AiDotNetEngine.Current;
+        for (int b = 0; b < draws; b++)
+        {
+            var sample = Enumerable.Range(0, x.Rows).Select(_ => random.Next(x.Rows)).ToArray();
+            var rows = x.GetRows(sample);
+            var treated = sample.Where(i => t[i] == 1).ToArray();
+            var model = Create(name, 7);
+            model.Fit(rows, treatment.GetElements(sample), y.GetElements(sample));
+            ate[b] = engine.Mean(model.EstimateTreatmentEffect(rows));
+            att[b] = engine.Mean(model.EstimateTreatmentEffect(x.GetRows(treated)));
+        }
+
+        // Preserve the engine's summation order when accumulating scaled squared deviations.
+        double SampleDeviation(double[] estimates)
+        {
+            var values = new Vector<double>(estimates);
+            double mean = engine.Mean(values);
+            var centered = engine.TensorSubtractScalar(values.AsTensor(), mean);
+            double scale = engine.TensorMaxValue(engine.TensorAbs(centered));
+            Assert.True(scale > 0);
+            double sum = engine.TensorSum(engine.TensorSquare(engine.TensorDivideScalar(centered, scale)));
+            return scale * Math.Sqrt(sum / (draws - 1));
+        }
+
+        Assert.Equal(BitConverter.DoubleToInt64Bits(SampleDeviation(ate)), BitConverter.DoubleToInt64Bits(ateSe));
+        Assert.Equal(BitConverter.DoubleToInt64Bits(SampleDeviation(att)), BitConverter.DoubleToInt64Bits(attSe));
     }
 
     private static CausalModelBase<double> Create(string name, int run) => name switch

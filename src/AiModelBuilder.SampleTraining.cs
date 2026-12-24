@@ -140,23 +140,29 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 "training data one way only.");
         }
 
-        if (_model is null)
+        Interfaces.ISampleObjectiveModel<T, TSample> RequireSampleModel()
         {
-            throw new InvalidOperationException(
-                $"Build(samples) needs a model. Call ConfigureModel with a model that trains on {typeof(TSample).Name} " +
-                "before building.");
+            if (_model is null)
+            {
+                throw new InvalidOperationException(
+                    $"Build(samples) needs a model. Call ConfigureModel with a model that trains on {typeof(TSample).Name} " +
+                    "before building.");
+            }
+
+            if (_model is not Interfaces.ISampleObjectiveModel<T, TSample> trainable)
+            {
+                throw new InvalidOperationException(
+                    $"The configured model, {_model.GetType().Name}, does not train on {typeof(TSample).Name}. " +
+                    "Build(samples) is for models whose paper trains them on typed samples (ISampleObjectiveModel); " +
+                    "train other models with Build(features, labels).");
+            }
+
+            return trainable;
         }
 
-        if (_model is not Interfaces.ISampleObjectiveModel<T, TSample> trainable)
-        {
-            throw new InvalidOperationException(
-                $"The configured model, {_model.GetType().Name}, does not train on {typeof(TSample).Name}. " +
-                "Build(samples) is for models whose paper trains them on typed samples (ISampleObjectiveModel); " +
-                "train other models with Build(features, labels).");
-        }
-
+        var configured = RequireSampleModel();
         var options = _sampleObjectiveTrainingOptions ?? new SampleObjectiveTrainingOptions();
-        _sampleObjectiveBuild = token => Task.FromResult(TrainOnSampleObjective(trainable, samples, options, token));
+        _sampleObjectiveBuild = token => Task.FromResult(TrainOnSampleObjective(configured, samples, options, token));
         try
         {
             return await BuildAsync(cancellationToken).ConfigureAwait(false);
@@ -192,7 +198,6 @@ public partial class AiModelBuilder<T, TInput, TOutput>
 
         var profilerSession = CreateProfilerSession();
         using var profilerScope = profilerSession?.Scope(nameof(TrainOnSampleObjective));
-        ApplyGpuConfiguration();
         ApplyMemoryConfiguration();
 
         var numOps = MathHelper.GetNumericOperations<T>();
@@ -202,9 +207,16 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 ? AiDotNet.Tensors.Helpers.RandomHelper.CreateSecureRandom()
                 : AiDotNet.Tensors.Helpers.RandomHelper.CreateSeededRandom(42);
 
-        // Held-out split: a random subset, rounded down, never the whole set.
+        var batchObjective = trainable as Interfaces.ISampleBatchObjectiveModel<T, TSample>;
+        int minimum = Math.Max(1, batchObjective?.MinimumBatchSize ?? 1);
+        int batchSize = Math.Max(minimum, batchObjective?.BatchSize ?? 1);
+        if (samples.Count < minimum)
+            throw new ArgumentException($"This objective requires at least {minimum} training samples.", nameof(samples));
+
+        // Reserve a complete training batch and hold out only a usable validation set.
         var order = Enumerable.Range(0, samples.Count).OrderBy(_ => random.Next()).ToArray();
-        int heldOut = Math.Min(samples.Count - 1, (int)Math.Floor(samples.Count * options.ValidationFraction));
+        int heldOut = Math.Min(samples.Count - minimum, (int)Math.Floor(samples.Count * options.ValidationFraction));
+        if (heldOut < minimum) heldOut = 0;
         var validation = order.Take(heldOut).ToArray();
         var training = order.Skip(heldOut).ToArray();
 
@@ -217,6 +229,30 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         bool earlyStop = false;
         string? stopReason = null;
         int steps = 0;
+
+        double MeanObjective(int[] indices, bool update)
+        {
+            double sum = 0;
+            for (int i = 0; i < indices.Length;)
+            {
+                if (batchObjective is null || minimum == 1)
+                {
+                    var sample = samples[indices[i++]];
+                    sum += numOps.ToDouble(update ? trainable.Train(sample) : trainable.EvaluateTrainingObjective(sample));
+                }
+                else
+                {
+                    // Fold a short tail into the previous batch so every example has a comparison.
+                    int remaining = indices.Length - i;
+                    int count = remaining - batchSize < minimum ? remaining : batchSize;
+                    var batch = new TSample[count];
+                    for (int j = 0; j < count; j++) batch[j] = samples[indices[i++]];
+                    sum += count * numOps.ToDouble(update ? batchObjective.TrainBatch(batch) : batchObjective.EvaluateBatch(batch));
+                }
+                if (update) steps++;
+            }
+            return sum / indices.Length;
+        }
 
         EpochProgressBridge? epochBridge = null;
         _stoppingLossHistory.Clear();
@@ -246,25 +282,14 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                     }
                 }
 
-                double sum = 0;
-                foreach (int index in training)
-                {
-                    sum += numOps.ToDouble(trainable.Train(samples[index]));
-                    steps++;
-                }
-                double trainLoss = sum / training.Length;
+                double trainLoss = MeanObjective(training, update: true);
                 trainLosses.Add(trainLoss);
 
                 if (validation.Length == 0 || !options.RestoreBestModel) _returnedEpoch = epoch + 1;
                 double monitored = trainLoss;
                 if (validation.Length > 0)
                 {
-                    double held = 0;
-                    foreach (int index in validation)
-                    {
-                        held += numOps.ToDouble(trainable.EvaluateTrainingObjective(samples[index]));
-                    }
-                    monitored = held / validation.Length;
+                    monitored = MeanObjective(validation, update: false);
                     validationLosses.Add(monitored);
 
                     if (monitored < bestValidation)

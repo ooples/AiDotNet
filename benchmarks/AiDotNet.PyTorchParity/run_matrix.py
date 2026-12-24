@@ -55,9 +55,17 @@ FAMILIES = {
     "gcn": dict(family="GNN (GCN)"),
     "gat": dict(family="GNN (GAT)", batch=1, inference=[1]),
 }
+# The signing step and the model-record verifier read these same scopes and batch sizes.
+PILOTS = json.loads((HERE.parents[1] / "tools/ModelDone/speed-sources.json").read_text(encoding="utf-8-sig"))["pilots"]
+PILOT_ROWS = {item["row"]: item for item in PILOTS.values()}
+if len(PILOT_ROWS) != len(PILOTS) or any(item["scope"] not in ("model", "stage") for item in PILOTS.values()):
+    raise ValueError("Each pilot requires its own benchmark row and an explicit model or stage scope.")
+# MODELS and "all" are the 19-row RTX qualification protocol. DCGAN and the pilots are opt-in.
 MODELS = CORE_MODELS + list(FAMILIES)
-# --models accepts these group names as well as row names.
-GROUPS = {"core": CORE_MODELS, "families": list(FAMILIES), "all": MODELS}
+if PILOT_ROWS.keys() & {*MODELS, "dcgan"}:
+    raise ValueError("A pilot cannot replace a qualification row or DCGAN.")
+SELECTABLE_MODELS = MODELS + ["dcgan"] + list(PILOT_ROWS)
+GROUPS = {"core": CORE_MODELS, "families": list(FAMILIES), "all": MODELS, "pilots": list(PILOT_ROWS)}
 DEFAULT_LAUNCHES = 9
 # The PyTorch configurations AiDotNet is compared against. Each row's bar is the fastest of those run on its device.
 ARMS = {
@@ -88,6 +96,15 @@ ARMS = {
         protocol=dict(compile=True, compile_mode="reduce-overhead", optimizer_impl="fused", dynamic_shapes=False,
                       cuda_graphs=True, compile_rnn=True),
         description="torch.compile reduce-overhead (CUDA graphs) with fused AdamW, tracing nn.LSTM/nn.GRU (allow_rnn)"),
+    # Opt-in (--torch-configurations): the optimizer-comparison rows run with --aidotnet-optimizer.
+    "torch-maxautotune-fused": dict(
+        flags=["--compile", "--compile-mode", "max-autotune", "--optimizer-impl", "fused"], devices=("cuda",), optional=True,
+        protocol=dict(compile=True, compile_mode="max-autotune", optimizer_impl="fused", dynamic_shapes=False, cuda_graphs=True),
+        description="torch.compile max-autotune (Triton autotuning + CUDA graphs) with fused AdamW"),
+    "torch-cudagraphs-muon": dict(
+        flags=["--compile", "--compile-mode", "reduce-overhead", "--optimizer-impl", "muon"], devices=("cuda",), optional=True,
+        protocol=dict(compile=True, compile_mode="reduce-overhead", optimizer_impl="muon", dynamic_shapes=False, cuda_graphs=True),
+        description="torch.compile reduce-overhead (CUDA graphs) with torch.optim.Muon on matrices and fused AdamW elsewhere"),
 }
 # The rows trained with cross-entropy, whose loss the Triton arm fuses into one kernel. The others have their own objective.
 CROSS_ENTROPY_MODELS = (*CORE_MODELS, "decoder-lm", "gcn", "gat")
@@ -528,7 +545,7 @@ def clock_lock_path(gpu_id):
 
 def row_arguments(model, smoke, batch_size=None, inference_batches=None):
     """The benchmark arguments for one row: the core rows' shared schedule, or a family row's own shape."""
-    spec = FAMILIES.get(model, {})
+    spec = FAMILIES.get(model, PILOT_ROWS.get(model, {}))
     batch = spec.get("batch", 64) if batch_size is None else batch_size
     inference = spec.get("inference", BATCHES) if inference_batches is None else inference_batches
     epochs, batches, iters, warm = (2, 2, 3, 1) if smoke else (3, spec.get("train_batches", 20), spec.get("iterations", 100), 10)
@@ -664,7 +681,7 @@ def summarize(rows, launches):
             flags.add("missing-launches")
         ai_params = next(iter(ai.values()))["parameters"]
         torch_params = next(iter(by_side[best].values()))["parameters"]
-        if ai_params != torch_params:
+        if ai_params != torch_params or (model in PILOT_ROWS and any(i["parameters"] != ai_params for i in items)):
             flags.add("parameters-differ")
         losses = {}
         if operation == "train":
@@ -674,6 +691,11 @@ def summarize(rows, launches):
                 losses.update({f"{name}_first_loss": first, f"{name}_last_loss": last})
                 if not last < first:
                     flags.add("loss-not-falling")
+            if model in PILOT_ROWS and any(
+                not math.isclose(ai[i["launch"]][field], i[field], rel_tol=1e-4, abs_tol=1e-5)
+                for i in items if i["launch"] in ai for field in ("first_loss", "last_loss")
+            ):
+                flags.add("objective-mismatch")
         clocks = [i["sm_mhz"] for i in items if i.get("sm_mhz")]
         ratio = spread(ratios) if ratios else {}
         summary.append(dict(
@@ -691,7 +713,7 @@ def summarize(rows, launches):
             torch_first_loss=losses.get("torch_first_loss"), torch_last_loss=losses.get("torch_last_loss"),
             sm_mhz_median=quantile(clocks, 0.5) if clocks else None,
             flags=";".join(sorted(flags))))
-    order = {m: i for i, m in enumerate(MODELS)}
+    order = {m: i for i, m in enumerate(SELECTABLE_MODELS)}
     summary.sort(key=lambda s: (s["device"] != "cuda", order.get(s["model"], 99), s["operation"] != "train", s["batch"]))
     return summary
 
@@ -1047,13 +1069,17 @@ def require_cpp_tools(parser, classical):
 def parse_arguments(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--devices", nargs="+", choices=["cuda", "cpu"], default=["cuda", "cpu"])
-    parser.add_argument("--models", nargs="+", choices=MODELS + list(GROUPS), default=["core"],
+    parser.add_argument("--models", nargs="+", choices=SELECTABLE_MODELS + list(GROUPS), default=["core"],
                         help="Rows or groups: core (the 11 original rows, the default), families (the A-6 rows: "
-                             + ", ".join(FAMILIES) + ") or all")
+                             + ", ".join(FAMILIES) + "), all (core and families), dcgan (opt-in), or pilots (opt-in)")
     parser.add_argument("--batch-size", type=int, help="Training batch size for a single explicitly selected model")
     parser.add_argument("--inference-batches", metavar="B1,B2,...",
                         help="Comma-separated inference batch sizes for a single explicitly selected model")
-    parser.add_argument("--torch-configurations", nargs="+", choices=list(ARMS), default=list(ARMS),
+    parser.add_argument("--aidotnet-optimizer", choices=["adamw", "exactwrite", "muon"], default=None,
+                        help="Optimizer of the AiDotNet side (AIDOTNET_PARITY_OPTIMIZER; adamw when omitted); PyTorch sides "
+                             "keep their configuration's. A resumed run keeps the optimizer it recorded.")
+    parser.add_argument("--torch-configurations", nargs="+", choices=list(ARMS),
+                        default=[a for a in ARMS if not ARMS[a].get("optional")],
                         help="PyTorch configurations to run (each device runs those that apply to it)")
     parser.add_argument("--launches", type=int,
                         help=f"Independent launches of every process (default {DEFAULT_LAUNCHES}, smoke 1)")
@@ -1099,7 +1125,12 @@ def parse_arguments(argv=None):
         if args.batch_size is not None and args.batch_size < 1:
             parser.error("--batch-size must be positive.")
         model = args.models[0]
-        if model in ("hifigan-v1", "gat", "faster-rcnn") and args.batch_size is not None and args.batch_size > 1:
+        if model == "dcgan" and args.batch_size == 1:
+            parser.error("The DCGAN projection uses BatchNorm1d during training. Use --batch-size 2 or larger.")
+        single = model in PILOT_ROWS and PILOT_ROWS[model]["batch"] == 1
+        if model == "deep-coral" and args.batch_size is not None and args.batch_size < 31:
+            parser.error("Deep CORAL requires all 31 source classes in each training batch.")
+        if (single or model in ("hifigan-v1", "gat", "faster-rcnn")) and args.batch_size is not None and args.batch_size > 1:
             parser.error(f"{model} supports training only at batch size 1.")
         if args.inference_batches is not None:
             try:
@@ -1108,7 +1139,7 @@ def parse_arguments(argv=None):
                 parser.error("--inference-batches requires comma-separated integers.")
             if min(args.inference_batches) < 1 or len(set(args.inference_batches)) != len(args.inference_batches):
                 parser.error("--inference-batches requires distinct positive sizes.")
-            if model in ("gat", "faster-rcnn") and max(args.inference_batches) > 1:
+            if (single or model in ("gat", "faster-rcnn")) and max(args.inference_batches) > 1:
                 parser.error(f"{model} supports inference only at batch size 1.")
     if (args.slot_end is None) != (args.hold_file is None) or (args.slot_end and args.slot_end.tzinfo is None):
         parser.error("--slot-end needs an offset and --hold-file, and the other way round.")
@@ -1133,12 +1164,20 @@ def main():
     env = os.environ.copy()
     # A CUDA row must not fall back to OpenCL/HIP when CUDA fails to initialise. CPU launches never read this.
     env["AIDOTNET_DIRECTGPU_BACKENDS"] = "cuda"
+    env["AIDOTNET_PARITY_OPTIMIZER"] = args.aidotnet_optimizer or "adamw"
     for key in ("AIDOTNET_CPU_THREADS", "AIDOTNET_BLAS_THREADS", "OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS"):
         env[key] = str(THREADS)
 
     if args.resume:
         dest = args.resume.resolve()
         info = resume_run(dest, torch.__version__)
+        # The unfinished launches must train with the optimizer the completed ones used, or the summary mixes optimizers
+        # under a protocol that names one.
+        recorded_optimizer = info.get("aidotnetOptimizer", "adamw")
+        if args.aidotnet_optimizer is not None and args.aidotnet_optimizer != recorded_optimizer:
+            parser.error(f"--aidotnet-optimizer {args.aidotnet_optimizer} conflicts with the resumed run's recorded "
+                         f"optimizer {recorded_optimizer}; omit it to resume.")
+        env["AIDOTNET_PARITY_OPTIMIZER"] = recorded_optimizer
         # The run's recorded mode decides, so a classical run resumes without repeating --classical.
         require_cpp_tools(parser, info.get("classical"))
         print(f"Resuming: {dest}", flush=True)
@@ -1179,8 +1218,8 @@ def main():
         print(f"Results: {dest}", flush=True)
         info = dict(started=now(), models=args.models, devices=args.devices, launches=launches, smoke=args.smoke, common=common,
                     rowArguments={m: row_arguments(m, args.smoke, args.batch_size, args.inference_batches) for m in args.models},
-                    families={m: FAMILIES[m]["family"] for m in args.models if m in FAMILIES},
-                    scale=scale, gpuClockLock=args.gpu_clock_lock,
+                    families={m: spec["family"] for m in args.models if (spec := FAMILIES.get(m, PILOT_ROWS.get(m)))},
+                    scale=scale, gpuClockLock=args.gpu_clock_lock, aidotnetOptimizer=args.aidotnet_optimizer or "adamw",
                     threads=THREADS, referenceModels=[m for m in REFERENCE if m in args.models],
                     torchConfigurations={d: arms[d] for d in args.devices},
                     configurationDescriptions={a: ARMS[a]["description"] for a in args.torch_configurations},
@@ -1317,11 +1356,16 @@ def run_models(dest, info, env, allow_battery):
         if not succeeded(dest / "reference-export"):
             run([sys.executable, str(HERE / "pytorch/export_reference.py"), "--models", ",".join(refs), "--out", str(ref)],
                 dest / "reference-export", env, allow_battery=allow_battery)
+        # The reference is PyTorch's AdamW update, so the check runs the AdamW row whatever --aidotnet-optimizer selects:
+        # it verifies this build's forward, gradients and update plumbing, which every optimizer row shares.
+        # The learning rate is pinned to the exported reference's (export_reference.py: AdamW lr 1e-3) for the same reason:
+        # a tuning override (AIDOTNET_PARITY_LR) applies to the timed launches, which keep the original environment.
+        reference_env = {**env, "AIDOTNET_PARITY_OPTIMIZER": "adamw", "AIDOTNET_PARITY_LR": "0.001"}
         for device in info["devices"]:
             stem = dest / f"reference-{device}"
             if not succeeded(stem):
-                run(["dotnet", str(dll), "--verify-step1", str(ref), "--models", ",".join(refs), "--device", device], stem, env,
-                    device, allow_battery)
+                run(["dotnet", str(dll), "--verify-step1", str(ref), "--models", ",".join(refs), "--device", device], stem,
+                    reference_env, device, allow_battery)
             lines = stem.with_suffix(".log").read_text(encoding="utf-8", errors="replace").splitlines()
             if not all(any(line.startswith(f"[step1] {m}: PASS") for line in lines) for m in refs):
                 raise RuntimeError(f"Missing first-update verdict. See {stem.with_suffix('.log')}")

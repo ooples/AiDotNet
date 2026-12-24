@@ -70,6 +70,8 @@ public class GradientBasedOptimizerOptions<T, TInput, TOutput> : OptimizationAlg
         WolfeCurvatureConstant = other.WolfeCurvatureConstant;
         LineSearchMaxZoomSteps = other.LineSearchMaxZoomSteps;
         LineSearchMaxStep = other.LineSearchMaxStep;
+        CopyParameterGroupSettingsFrom(other);
+        VarianceReduction = other.VarianceReduction is null ? null : new VarianceReductionOptions(other.VarianceReduction);
     }
 
     /// <summary>
@@ -166,6 +168,8 @@ public class GradientBasedOptimizerOptions<T, TInput, TOutput> : OptimizationAlg
         WolfeCurvatureConstant = other.WolfeCurvatureConstant;
         LineSearchMaxZoomSteps = other.LineSearchMaxZoomSteps;
         LineSearchMaxStep = other.LineSearchMaxStep;
+        CopyParameterGroupSettingsFrom(other);
+        VarianceReduction = other.VarianceReduction is null ? null : new VarianceReductionOptions(other.VarianceReduction);
     }
 
     /// <summary>
@@ -294,8 +298,101 @@ public class GradientBasedOptimizerOptions<T, TInput, TOutput> : OptimizationAlg
         if (source is GradientBasedOptimizerOptions<T, TInput, TOutput> other)
         {
             RegularizationExplicitlySet = other.RegularizationExplicitlySet;
+            CopyParameterGroupSettingsFrom(other);
         }
     }
+
+    private void CopyParameterGroupSettingsFrom(GradientBasedOptimizerOptions<T, TInput, TOutput> other)
+    {
+        _layerwiseLearningRateDecay = other._layerwiseLearningRateDecay;
+        ExcludeBiasAndNormFromWeightDecay = other.ExcludeBiasAndNormFromWeightDecay;
+        PaperLayerwiseLearningRateDecay = other.PaperLayerwiseLearningRateDecay;
+        PaperExcludesBiasAndNormFromWeightDecay = other.PaperExcludesBiasAndNormFromWeightDecay;
+    }
+
+    private double? _layerwiseLearningRateDecay;
+
+    /// <summary>
+    /// Gets or sets the factor by which the learning rate shrinks for every layer further from the output.
+    /// </summary>
+    /// <value>
+    /// <c>null</c> (the default) uses the value the model's paper states, if any; <c>1</c> switches the decay off; any
+    /// other value must be greater than 0 and at most 1.
+    /// </value>
+    /// <remarks>
+    /// <para>
+    /// With <c>n</c> depth groups (the embeddings, then each block), group <c>k</c> trains at
+    /// <c>decay^(n - k)</c> times the learning rate and everything after the blocks trains at the full rate. This is the
+    /// rule of BEiT (Bao et al. 2022) and MAE (He et al. 2022). The learning-rate schedule still applies to every group, and
+    /// a layer's own learning-rate scale multiplies with it.
+    /// </para>
+    /// <para>
+    /// The model says which parameters are at which depth
+    /// (<see cref="NeuralNetworks.NeuralNetworkBase{T}.GetLearningRateDepthGroups"/>). Setting a decay here for a model
+    /// that does not say so is an error, because the setting could not take effect.
+    /// </para>
+    /// <para><b>For Beginners:</b> When you fine-tune a model that was already trained, its early layers hold general
+    /// knowledge you want to keep. A decay of 0.75 makes each earlier layer learn a little more slowly than the next.
+    /// </para>
+    /// </remarks>
+    /// <exception cref="ArgumentOutOfRangeException">Thrown when the value is not greater than 0 and at most 1.</exception>
+    public double? LayerwiseLearningRateDecay
+    {
+        get => _layerwiseLearningRateDecay;
+        set
+        {
+            if (value is { } decay && !(decay > 0.0 && decay <= 1.0))
+                throw new ArgumentOutOfRangeException(nameof(value), decay,
+                    "The layer-wise learning-rate decay must be greater than 0 and at most 1.");
+            _layerwiseLearningRateDecay = value;
+        }
+    }
+
+    /// <summary>
+    /// Gets or sets whether biases and normalization parameters are left out of weight decay.
+    /// </summary>
+    /// <value>
+    /// <c>null</c> (the default) uses what the model's paper states, if anything; otherwise the optimizer's own behavior.
+    /// </value>
+    /// <remarks>
+    /// <para>
+    /// These are the parameters with at most one dimension, the rule BEiT, MAE and timm use. It applies to decoupled decay
+    /// (AdamW, LAMB, Lion) and to L2 regularization alike.
+    /// </para>
+    /// <para><b>For Beginners:</b> Weight decay pulls weights toward zero to prevent overfitting. Biases and normalization
+    /// scales are few and need their exact size, so many papers leave them alone.</para>
+    /// </remarks>
+    public bool? ExcludeBiasAndNormFromWeightDecay { get; set; }
+
+    /// <summary>Gets or sets the layer-wise learning-rate decay from the paper.</summary>
+    /// <value>The paper's multiplier, or <c>null</c> if the paper gives none.</value>
+    /// <remarks><para><b>For Beginners:</b> This stores the paper's recommendation so you can
+    /// override it with <see cref="LayerwiseLearningRateDecay"/> and later return to it.</para></remarks>
+    [JsonProperty]
+    internal double? PaperLayerwiseLearningRateDecay { get; set; }
+
+    /// <summary>Gets or sets the paper's weight-decay rule for biases and normalization parameters.</summary>
+    /// <value><c>true</c> to exclude them, <c>false</c> to include them, or <c>null</c> if the paper gives no rule.</value>
+    /// <remarks><para><b>For Beginners:</b> This records whether the paper protects these small
+    /// parameter vectors from shrinking. Your <see cref="ExcludeBiasAndNormFromWeightDecay"/> setting takes priority.</para></remarks>
+    [JsonProperty]
+    internal bool? PaperExcludesBiasAndNormFromWeightDecay { get; set; }
+
+    /// <summary>Gets the multiplier applied for each step toward earlier layers.</summary>
+    /// <value>The caller's setting, then the paper's, then 1 for a uniform rate.</value>
+    /// <remarks><para><b>For Beginners:</b> A multiplier below 1 makes earlier layers learn
+    /// more slowly. With no recommendation or override, they learn at the same rate.</para></remarks>
+    [JsonIgnore]
+    internal double EffectiveLayerwiseLearningRateDecay
+        => _layerwiseLearningRateDecay ?? PaperLayerwiseLearningRateDecay ?? 1.0;
+
+    /// <summary>Gets whether biases and normalization parameters are exempt from weight decay.</summary>
+    /// <value>The caller's setting, then the paper's, then <c>false</c>.</value>
+    /// <remarks><para><b>For Beginners:</b> When neither setting is supplied, this rule leaves
+    /// the optimizer's normal weight decay unchanged.</para></remarks>
+    [JsonIgnore]
+    internal bool EffectiveExcludeBiasAndNormFromWeightDecay
+        => ExcludeBiasAndNormFromWeightDecay ?? PaperExcludesBiasAndNormFromWeightDecay ?? false;
 
     /// <summary>Copies <paramref name="other"/>'s regularization together with whether it was explicitly chosen.</summary>
     private protected void CopyRegularizationFrom(GradientBasedOptimizerOptions<T, TInput, TOutput> other)
@@ -709,6 +806,26 @@ public class GradientBasedOptimizerOptions<T, TInput, TOutput> : OptimizationAlg
     /// </para>
     /// </remarks>
     public double LineSearchMaxStep { get; set; } = 1e10;
+
+    /// <summary>
+    /// Gets or sets the stochastic variance-reduced gradient (SVRG; Johnson &amp; Zhang, 2013) correction, or null for none.
+    /// </summary>
+    /// <value>Null by default: training is unchanged.</value>
+    /// <remarks>
+    /// <para>
+    /// When set, the training loops of <c>AiModelBuilder</c> (streaming data loaders and in-memory tensor data) keep an
+    /// anchor copy of the parameters and the full-training-set gradient at it, refreshed as
+    /// <see cref="VarianceReductionOptions"/> describes, and every step of an active epoch replaces its mini-batch
+    /// gradient <c>g</c> by <c>g + g_full - g_anchor</c> before clipping and the optimizer's update. It is applied by the
+    /// shared optimizer step, so every gradient-based optimizer supports it. A step costs about one extra forward and
+    /// backward pass; an active step always runs on the eager tape (a compiled fused plan hands its optimizer state to
+    /// the eager step when the correction starts).
+    /// </para>
+    /// <para><b>For Beginners:</b> Turns on a noise-reducing gradient correction for the later part of training, e.g.
+    /// <c>options.VarianceReduction = new VarianceReductionOptions { StartEpoch = 250, RefreshEveryEpochs = 5 }</c>.
+    /// </para>
+    /// </remarks>
+    public VarianceReductionOptions? VarianceReduction { get; set; }
 }
 
 /// <summary>
@@ -745,4 +862,71 @@ public enum GradientClippingMethod
     /// Simpler but may change the gradient direction.
     /// </summary>
     ByValue
+}
+
+/// <summary>
+/// Stochastic variance-reduced gradient (SVRG; Johnson &amp; Zhang, 2013) settings for a gradient-based optimizer.
+/// </summary>
+/// <remarks>
+/// <para>
+/// From epoch <see cref="StartEpoch"/> on, training keeps an anchor copy of the parameters and the full-training-set mean
+/// gradient at that anchor. Every <see cref="RefreshEveryEpochs"/> epochs (counted from <see cref="StartEpoch"/>), at the
+/// start of the epoch, the anchor is replaced by the current parameters and the full gradient is recomputed with one pass
+/// over the training data, each batch's mean-loss gradient weighted by its share of the samples; that pass takes no
+/// optimizer step. Each training step of an active epoch then replaces its mini-batch gradient <c>g</c> by
+/// <c>g + g_full - g_anchor</c>, where <c>g_anchor</c> is the gradient of the same batch's loss at the anchor parameters.
+/// Gradient clipping and the optimizer's own update run after the correction, so every gradient-based optimizer can use it.
+/// </para>
+/// <para><b>For Beginners:</b> A mini-batch gradient is a noisy estimate of the true gradient. SVRG subtracts the part of
+/// that noise it can predict from a fixed reference point, which lets training settle closer to a minimum late in a run.
+/// Each step costs about one extra forward and backward pass, and each refresh one pass over the training data.</para>
+/// <para><b>Reference:</b> Johnson &amp; Zhang, "Accelerating Stochastic Gradient Descent using Predictive Variance
+/// Reduction" (NeurIPS 2013). The paper refreshes the anchor after an inner loop of <c>m = 2n</c> single-example steps,
+/// about two epochs, in its convex experiments. The five-epoch default here is this library's setting for mini-batch
+/// deep-network training, not a value from the paper.</para>
+/// </remarks>
+public sealed class VarianceReductionOptions : ModelOptions
+{
+    /// <summary>Creates options with the default values.</summary>
+    public VarianceReductionOptions() { }
+
+    /// <summary>Creates a copy of another options instance.</summary>
+    /// <param name="other">The options to copy.</param>
+    /// <exception cref="ArgumentNullException"><paramref name="other"/> is null.</exception>
+    public VarianceReductionOptions(VarianceReductionOptions other)
+    {
+        if (other is null) throw new ArgumentNullException(nameof(other));
+        Seed = other.Seed;
+        StartEpoch = other.StartEpoch;
+        RefreshEveryEpochs = other.RefreshEveryEpochs;
+    }
+
+    /// <summary>The zero-based epoch at which the correction starts.</summary>
+    /// <value>Zero or greater. Default 0, so the correction applies from the first epoch.</value>
+    /// <remarks>
+    /// <para><b>For Beginners:</b> early in training the parameters move a lot, so a fixed reference point goes stale
+    /// quickly and the correction helps little. Starting it later (for example after a warm-up phase) saves the extra
+    /// passes during the epochs where it would not pay off.</para>
+    /// </remarks>
+    public int StartEpoch { get; set; }
+
+    /// <summary>How many epochs pass between anchor refreshes, counted from <see cref="StartEpoch"/>.</summary>
+    /// <value>At least one. Default 5 (this library's setting; see the class remarks).</value>
+    /// <remarks>
+    /// <para><b>For Beginners:</b> each refresh costs one full pass over the training data. Refreshing more often keeps
+    /// the reference point close to the current parameters, which makes the correction more accurate; refreshing less
+    /// often costs less.</para>
+    /// </remarks>
+    public int RefreshEveryEpochs { get; set; } = 5;
+
+    /// <summary>Checks that the settings are in range.</summary>
+    /// <exception cref="ArgumentOutOfRangeException"><see cref="StartEpoch"/> is negative or <see cref="RefreshEveryEpochs"/>
+    /// is less than one.</exception>
+    public void Validate()
+    {
+        if (StartEpoch < 0)
+            throw new ArgumentOutOfRangeException(nameof(StartEpoch), StartEpoch, "StartEpoch must be zero or greater.");
+        if (RefreshEveryEpochs < 1)
+            throw new ArgumentOutOfRangeException(nameof(RefreshEveryEpochs), RefreshEveryEpochs, "RefreshEveryEpochs must be at least one.");
+    }
 }

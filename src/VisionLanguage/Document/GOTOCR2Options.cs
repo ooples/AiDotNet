@@ -1,3 +1,7 @@
+using AiDotNet.Attributes;
+using AiDotNet.ModelLoading.Pretrained;
+using AiDotNet.Tokenization.Interfaces;
+
 namespace AiDotNet.VisionLanguage.Document;
 
 /// <summary>
@@ -61,10 +65,10 @@ public class GOTOCR2Options : DocumentVLMOptions
         DecoderFeedForwardDim = other.DecoderFeedForwardDim;
         RopeTheta = other.RopeTheta;
         RmsNormEpsilon = other.RmsNormEpsilon;
-        EndOfTextTokenId = other.EndOfTextTokenId;
-        ImStartTokenId = other.ImStartTokenId;
-        ImEndTokenId = other.ImEndTokenId;
         FormatOutput = other.FormatOutput;
+        SystemPrompt = other.SystemPrompt;
+        Pretrained = other.Pretrained;
+        Tokenizer = other.Tokenizer;
     }
 
     /// <summary>Creates the published GOT-OCR2 configuration.</summary>
@@ -77,8 +81,9 @@ public class GOTOCR2Options : DocumentVLMOptions
         DecoderDim = 1024;
         NumDecoderLayers = 24;
         VocabSize = 151860;
-        MaxSequenceLength = 8192;
+        MaxSequenceLength = 32768;
         MaxGenerationLength = 4096;
+        DropoutRate = 0;
     }
 
     /// <summary>ViTDet patch size, also the encoder's stride. Defaults to 16.</summary>
@@ -100,28 +105,23 @@ public class GOTOCR2Options : DocumentVLMOptions
     public int NeckChannels { get; set; } = 256;
 
     /// <summary>Qwen decoder query heads. Defaults to 16.</summary>
+    [PaperDefault(16, Source = "stepfun-ai/GOT-OCR-2.0-hf config.json: text_config.num_attention_heads")]
     public int DecoderHeads { get; set; } = 16;
 
     /// <summary>Qwen decoder key/value heads. Defaults to 16: Qwen-0.5B does not group its keys and values.</summary>
+    [PaperDefault(16, Source = "stepfun-ai/GOT-OCR-2.0-hf config.json: text_config.num_key_value_heads")]
     public int DecoderKeyValueHeads { get; set; } = 16;
 
     /// <summary>Qwen decoder SiLU-gated feed-forward width. Defaults to 2816.</summary>
+    [PaperDefault(2816, Source = "stepfun-ai/GOT-OCR-2.0-hf config.json: text_config.intermediate_size")]
     public int DecoderFeedForwardDim { get; set; } = 2816;
 
     /// <summary>Rotary embedding base. Defaults to 1,000,000.</summary>
+    [PaperDefault(1000000.0, Source = "stepfun-ai/GOT-OCR-2.0-hf config.json: text_config.rope_theta")]
     public double RopeTheta { get; set; } = 1_000_000.0;
 
     /// <summary>RMSNorm epsilon. Defaults to 1e-6.</summary>
     public double RmsNormEpsilon { get; set; } = 1e-6;
-
-    /// <summary>Qwen's <c>&lt;|endoftext|&gt;</c> id. Defaults to 151643.</summary>
-    public int EndOfTextTokenId { get; set; } = 151643;
-
-    /// <summary>ChatML's <c>&lt;|im_start|&gt;</c> id. Defaults to 151644.</summary>
-    public int ImStartTokenId { get; set; } = 151644;
-
-    /// <summary>ChatML's <c>&lt;|im_end|&gt;</c> id, which also ends an answer. Defaults to 151645.</summary>
-    public int ImEndTokenId { get; set; } = 151645;
 
     /// <summary>
     /// When true, the query is "OCR with format: ", which asks for formatted output (Markdown, LaTeX, music
@@ -129,17 +129,15 @@ public class GOTOCR2Options : DocumentVLMOptions
     /// </summary>
     public bool FormatOutput { get; set; }
 
-    /// <summary>
-    /// <c>&lt;imgpad&gt;</c>, the image-slot token: the last id of the vocabulary. <c>&lt;/img&gt;</c> and
-    /// <c>&lt;img&gt;</c> are the two ids before it, as in the GOT-OCR2 tokenizer (151859, 151858, 151857).
-    /// </summary>
-    public int ImagePadTokenId => VocabSize - 1;
+    /// <summary>The system message, used unless a conversation brings its own; empty for none. Defaults to the published one.</summary>
+    public string SystemPrompt { get; set; } = "You should follow the instructions carefully and explain your answers in detail.";
 
-    /// <summary>The <c>&lt;/img&gt;</c> id.</summary>
-    public int ImageEndTokenId => VocabSize - 2;
+    /// <summary>The published weights to load, such as <c>PretrainedSource.HuggingFace("stepfun-ai/GOT-OCR-2.0-hf")</c>, with
+    /// their tokenizer. Null (the default) starts from random weights.</summary>
+    public PretrainedSource? Pretrained { get; set; }
 
-    /// <summary>The <c>&lt;img&gt;</c> id.</summary>
-    public int ImageStartTokenId => VocabSize - 3;
+    /// <summary>The tokenizer, when it does not come from <see cref="Pretrained"/>. Text needs one of the two.</summary>
+    public ITokenizer? Tokenizer { get; set; }
 
     /// <summary>Throws if the configuration cannot build GOT-OCR2.</summary>
     public void Validate()
@@ -162,13 +160,31 @@ public class GOTOCR2Options : DocumentVLMOptions
             throw new ArgumentException("NumDecoderLayers and DecoderFeedForwardDim must be positive.", nameof(NumDecoderLayers));
         if (RopeTheta <= 0 || RmsNormEpsilon <= 0)
             throw new ArgumentException("RopeTheta and RmsNormEpsilon must be positive.", nameof(RopeTheta));
-        foreach (var (id, name) in new[] { (EndOfTextTokenId, nameof(EndOfTextTokenId)), (ImStartTokenId, nameof(ImStartTokenId)), (ImEndTokenId, nameof(ImEndTokenId)) })
-            if (id < 0 || id >= ImageStartTokenId)
-                throw new ArgumentException($"{name} ({id}) must be a vocabulary id below the three image tokens (from {ImageStartTokenId}).", name);
         int imageTokens = (ImageSize / PatchSize / 4) * (ImageSize / PatchSize / 4);
         if (imageTokens + 64 > MaxSequenceLength)
             throw new ArgumentException($"{imageTokens} image tokens leave too little of MaxSequenceLength ({MaxSequenceLength}) for the prompt and answer.", nameof(MaxSequenceLength));
         if (MaxGenerationLength <= 0)
             throw new ArgumentException("MaxGenerationLength must be positive.", nameof(MaxGenerationLength));
+        if (VocabSize <= 0)
+            throw new ArgumentException("VocabSize must be positive.", nameof(VocabSize));
+        if (!(DropoutRate >= 0 && DropoutRate < 1))
+            throw new ArgumentException($"DropoutRate ({DropoutRate}) must be at least 0 and below 1.", nameof(DropoutRate));
+        // Null uses the paper's value.
+        if (LearningRate is { } rate && (!(rate > 0) || double.IsInfinity(rate))
+            || WeightDecay is { } decay && (!(decay >= 0) || double.IsInfinity(decay)))
+            throw new ArgumentException("LearningRate must be positive and WeightDecay must not be negative.", nameof(LearningRate));
+        if (ImageMean is not { Length: 3 } || ImageMean.Any(v => double.IsNaN(v) || double.IsInfinity(v)))
+            throw new ArgumentException("ImageMean needs three finite values.", nameof(ImageMean));
+        if (ImageStd is not { Length: 3 } || ImageStd.Any(v => !(v > 0) || double.IsInfinity(v)))
+            throw new ArgumentException("ImageStd needs three finite, positive values.", nameof(ImageStd));
+        if (SystemPrompt is null)
+            throw new ArgumentException("SystemPrompt must not be null; use an empty text for no system message.", nameof(SystemPrompt));
+        var defaults = new DocumentVLMOptions();
+        if (MaxOutputTokens != defaults.MaxOutputTokens)
+            throw new ArgumentException($"MaxOutputTokens is not used by GOT-OCR2: set {nameof(MaxGenerationLength)}.", nameof(MaxOutputTokens));
+        if (MaxPages != defaults.MaxPages)
+            throw new ArgumentException("MaxPages is not used by GOT-OCR2: ReadPages takes any number that fits in MaxSequenceLength.", nameof(MaxPages));
+        if (IsOcrFree != defaults.IsOcrFree || ArchitectureType != defaults.ArchitectureType)
+            throw new ArgumentException("GOT-OCR2 always reads the image itself, without another OCR step, and its architecture type is fixed.", nameof(IsOcrFree));
     }
 }

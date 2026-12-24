@@ -1,3 +1,4 @@
+using System.IO;
 using AiDotNet.ActivationFunctions;
 using AiDotNet.Enums;
 using AiDotNet.Helpers;
@@ -45,27 +46,55 @@ internal sealed record DeepARConfiguration(int Covariates, int HiddenSize, int L
 internal sealed class DeepARNetwork<T>
 {
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
 
     public DeepARNetwork(IEngine engine, List<LayerBase<T>> layers, DeepARConfiguration configuration)
+        : this(engine, configuration, layers, null)
     {
-        _engine = engine;
+    }
+
+    /// <summary>Rebuilds the recurrent graph over a restored model's canonical layers without resetting their weights.</summary>
+    internal static DeepARNetwork<T> FromLayers(IEngine engine, DeepARConfiguration configuration, IReadOnlyList<ILayer<T>> layers)
+        => new(engine, configuration, null, layers);
+
+    private DeepARNetwork(IEngine engine, DeepARConfiguration configuration, List<LayerBase<T>>? created,
+        IReadOnlyList<ILayer<T>>? restored)
+    {
+        _constructionEngine = engine;
         Configuration = configuration;
         var c = configuration;
         if (c.Covariates < 0 || c.HiddenSize <= 0 || c.Layers <= 0)
             throw new ArgumentException("DeepAR needs a non-negative covariate count and positive hidden size and depth.");
         if (c.Items < 0 || (c.Items > 0 && c.EmbeddingDim <= 0))
             throw new ArgumentException("An item embedding needs a positive embedding size.");
-        TLayer Own<TLayer>(TLayer layer) where TLayer : LayerBase<T>
+        if (restored is not null && restored.Count != 2L * c.Layers + 1 + (c.Items > 0 ? 1 : 0))
+            throw new InvalidDataException("DeepAR's saved layer count does not match its configuration.");
+
+        int slot = 0;
+        TLayer Layer<TLayer>(int inputs, int outputs, Func<TLayer> build) where TLayer : LayerBase<T>
         {
-            layers.Add(layer);
-            return layer;
+            if (restored is null)
+            {
+                var layer = build();
+                created!.Add(layer);
+                return layer;
+            }
+
+            if (restored[slot] is not TLayer saved ||
+                !saved.GetInputShape().SequenceEqual(new[] { inputs }) ||
+                !saved.GetOutputShape().SequenceEqual(new[] { outputs }))
+                throw new InvalidDataException($"Expected DeepAR layer {slot} to be a {typeof(TLayer).Name} mapping {inputs} to {outputs}.");
+            slot++;
+            return saved;
         }
-        DenseLayer<T> Linear(int outputs) => Own(new DenseLayer<T>(outputs, (IActivationFunction<T>)new IdentityActivation<T>()));
-        if (c.Items > 0) ItemEmbedding = Own(new BiasFreeLinearLayer<T>(c.Items, c.EmbeddingDim));
+        DenseLayer<T> Linear(int inputs, int outputs) =>
+            Layer(inputs, outputs, () => new DenseLayer<T>(outputs, (IActivationFunction<T>)new IdentityActivation<T>()));
+        if (c.Items > 0)
+            ItemEmbedding = Layer(c.Items, c.EmbeddingDim, () => new BiasFreeLinearLayer<T>(c.Items, c.EmbeddingDim));
         for (int l = 0; l < c.Layers; l++)
-            Cells.Add(new Cell(Linear(4 * c.HiddenSize), Linear(4 * c.HiddenSize)));
-        Head = Linear(ParameterCount(c.Likelihood));
+            Cells.Add(new Cell(Linear(l == 0 ? InputSize : c.HiddenSize, 4 * c.HiddenSize), Linear(c.HiddenSize, 4 * c.HiddenSize)));
+        Head = Linear(c.HiddenSize, ParameterCount(c.Likelihood));
     }
 
     /// <summary>An LSTM layer: the input-to-hidden and hidden-to-hidden maps, each with its bias (PyTorch's
@@ -416,10 +445,11 @@ internal sealed class DeepARNetwork<T>
     /// are required when the network has covariates, and <paramref name="items"/> when it has items.
     /// With <paramref name="rowRandoms"/> each history row draws its paths from its own generator (one per row), so a
     /// batch of rows samples exactly what each row would sample alone; otherwise every row shares
-    /// <paramref name="random"/>.
+    /// <paramref name="random"/>. With <paramref name="separatePathStreams"/>, each path takes one seed
+    /// from its row and then draws independently of the number of other paths being evaluated.
     /// </summary>
     public double[][][] Sample(double[,] history, double[,,]? historyCovariates, double[,,]? futureCovariates, int horizon, int samples,
-        Random random, int[]? items = null, Random[]? rowRandoms = null)
+        Random random, int[]? items = null, Random[]? rowRandoms = null, bool separatePathStreams = false)
     {
         if (rowRandoms is not null && rowRandoms.Length != history.GetLength(0))
             throw new ArgumentException($"Supply one generator per history row ({history.GetLength(0)}).", nameof(rowRandoms));
@@ -442,21 +472,19 @@ internal sealed class DeepARNetwork<T>
             top = Step(Input(previous, scale, historyCovariates, t, embedding), state, training: false, random);
         }
         int rows = batch * samples;
-        Tensor<T> Repeat(Tensor<T> x)
-        {
-            var r = new Tensor<T>(new[] { rows, x.Shape[1] });
-            for (int b = 0; b < batch; b++)
-                for (int s = 0; s < samples; s++)
-                    for (int j = 0; j < x.Shape[1]; j++) r[b * samples + s, j] = x[b, j];
-            return r;
-        }
+        Tensor<T> Repeat(Tensor<T> x) => _engine.TensorRepeatInterleave(x, samples, 0);
         var paths = new State(state.Hidden.Select(Repeat).ToArray(), state.Cell.Select(Repeat).ToArray());
         var rowEmbedding = embedding is null ? null : Repeat(embedding);
         var rowScale = new double[rows];
         var last = new double[rows];
+        var streams = new Random[rows];
         for (int b = 0; b < batch; b++)
             for (int s = 0; s < samples; s++)
             {
+                // A path owns all draws for its horizon, including rejection sampling. Allocate
+                // only the current batch's streams and preserve the default forecaster's sequence.
+                var source = rowRandoms is null ? random : rowRandoms[b];
+                streams[b * samples + s] = separatePathStreams ? RandomHelper.CreateSeededRandom(source.Next()) : source;
                 rowScale[b * samples + s] = scale[b];
                 last[b * samples + s] = history[b, length];
             }
@@ -481,10 +509,13 @@ internal sealed class DeepARNetwork<T>
         {
             var output = Step(Input(last, rowScale, rowCovariates, h, rowEmbedding), paths, training: false, random);
             var p = Parameters(output, rowScale);
+            // Bring each [rows, 1] parameter column to the host once for the per-path random draws.
+            var aValues = p.A.Cast<double>().ToArray();
+            var bValues = p.B.Cast<double>().ToArray();
+            var cValues = p.C?.Cast<double>().ToArray();
             for (int r = 0; r < rows; r++)
             {
-                double draw = Draw(NumOps.ToDouble(p.A[r, 0]), NumOps.ToDouble(p.B[r, 0]), p.C is null ? 0 : NumOps.ToDouble(p.C[r, 0]),
-                    rowRandoms is null ? random : rowRandoms[r / samples]);
+                double draw = Draw(aValues[r], bValues[r], cValues?[r] ?? 0.0, streams[r]);
                 result[r / samples][r % samples][h] = draw;
                 last[r] = draw;
             }

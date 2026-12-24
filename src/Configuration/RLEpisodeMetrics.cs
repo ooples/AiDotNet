@@ -55,4 +55,10 @@ public class RLEpisodeMetrics<T>
     /// Total time elapsed since training started.
     /// </summary>
     public TimeSpan ElapsedTime { get; init; }
+
+    /// <summary>
+    /// The mean episode reward of the evaluation run after this episode, without exploration or learning; null when
+    /// none was due (see <see cref="RLEvaluationConfig"/>).
+    /// </summary>
+    public double? EvaluationReward { get; init; }
 }

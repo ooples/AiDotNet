@@ -783,7 +783,8 @@ public static class DeserializationHelper
         }
         else if (genericDef == typeof(NeuralNetworks.Layers.DuelingCombinationLayer<>))
         {
-            // DuelingCombinationLayer(featureDim, actionSize, numAtoms, int[] valueHidden, int[] advantageHidden, int? seed).
+            // DuelingCombinationLayer(featureDim, actionSize, numAtoms, int[] valueHidden, int[] advantageHidden, int? seed,
+            // double? noisySigma, double sharedGradientScale).
             // A model saved before NumAtoms existed has a scalar-value head with no hidden streams.
             int featureDim = TryGetInt(additionalParams, "FeatureDim")
                 ?? throw new InvalidOperationException("DuelingCombinationLayer metadata has no FeatureDim.");
@@ -793,13 +794,14 @@ public static class DeserializationHelper
             int[] valueHidden = TryGetIntArray(additionalParams, "ValueHiddenWidths") ?? Array.Empty<int>();
             int[] advantageHidden = TryGetIntArray(additionalParams, "AdvantageHiddenWidths") ?? Array.Empty<int>();
 
-            var duelingCtor = type.GetConstructor(new[] { typeof(int), typeof(int), typeof(int), typeof(int[]), typeof(int[]), typeof(int?) });
+            var duelingCtor = type.GetConstructor(new[] { typeof(int), typeof(int), typeof(int), typeof(int[]), typeof(int[]), typeof(int?), typeof(double?), typeof(double) });
             if (duelingCtor is null)
             {
-                throw new MissingLayerCtorException("Cannot find DuelingCombinationLayer(int, int, int, int[], int[], int?) constructor.");
+                throw new MissingLayerCtorException("Cannot find DuelingCombinationLayer(int, int, int, int[], int[], int?, double?, double) constructor.");
             }
 
-            instance = duelingCtor.Invoke(new object?[] { featureDim, actionSize, numAtoms, valueHidden, advantageHidden, null });
+            instance = duelingCtor.Invoke(new object?[] { featureDim, actionSize, numAtoms, valueHidden, advantageHidden, null,
+                TryGetDouble(additionalParams, "NoisySigma"), TryGetDouble(additionalParams, "SharedGradientScale") ?? 1.0 });
         }
         else if (genericDef == typeof(TabMEnsembleLayer<>))
         {
@@ -3089,6 +3091,8 @@ public static class DeserializationHelper
             // which would silently turn a local-attention layer into full attention.
             int slidingWindowG = OptionalInt(additionalParams, "SlidingWindowSize", genericDef.Name) ?? 0;
             bool useProjBiasG = TryGetBool(additionalParams, "UseProjectionBias") ?? false;
+            // Payloads written before the output bias became optional always had one.
+            bool useOutputBiasG = TryGetBool(additionalParams, "UseOutputBias") ?? true;
             double softcapG = TryGetDouble(additionalParams, "AttnLogitSoftcap") ?? 0.0;
 
             var ctorG = type.GetConstructors().OrderByDescending(c => c.GetParameters().Length).FirstOrDefault() ?? throw new MissingLayerCtorException($"Cannot find any public constructor for {layerType} during deserialization.");
@@ -3108,6 +3112,7 @@ public static class DeserializationHelper
                     (Type t, _) when t == typeof(bool) && n == "usecausalmask" => useCausalMaskG,
                     (Type t, _) when t == typeof(int) && n == "slidingwindowsize" => slidingWindowG,
                     (Type t, _) when t == typeof(bool) && n == "useprojectionbias" => useProjBiasG,
+                    (Type t, _) when t == typeof(bool) && n == "useoutputbias" => useOutputBiasG,
                     (Type t, _) when t == typeof(double) && n == "attnlogitsoftcap" => softcapG,
                     (Type t, _) when t == typeof(int) && n.Contains("layerindex") => 0,
                     (Type t, _) when t == typeof(int) => 1,
@@ -3181,8 +3186,10 @@ public static class DeserializationHelper
             // Payloads written before the epsilon was persisted used the RMSNorm default.
             double normEpsPln = TryGetDouble(additionalParams, "NormEpsilon")
                 ?? NeuralNetworks.Layers.PreLNTransformerBlock<T>.DefaultNormEpsilon;
+            // Payloads written before the FFN bias became optional had biases (Auto).
+            var ffnBiasModePln = TryGetEnum<BiasMode>(additionalParams, "FfnBiasMode") ?? BiasMode.Auto;
             instance = new NeuralNetworks.Layers.PreLNTransformerBlock<T>(
-                hsPln, ffPln, attnLayerPln, (IActivationFunction<T>?)ffnActivationPln, gatedPln, normEpsPln);
+                hsPln, ffPln, attnLayerPln, (IActivationFunction<T>?)ffnActivationPln, gatedPln, normEpsPln, ffnBiasModePln);
         }
         else if (genericDef.Name == "MesaNetLayer`1")
         {

@@ -42,11 +42,14 @@ public class DeepVoice3Options : AcousticModelOptions
         MaxDecoderSteps = other.MaxDecoderSteps;
         MinDecoderSteps = other.MinDecoderSteps;
         _nativeWidthsReady = true;
+        TextCleaner = other.TextCleaner;
+        UsePronunciationDictionary = other.UsePronunciationDictionary;
     }
 
     /// <summary>Creates the paper's single-speaker configuration.</summary>
     public DeepVoice3Options()
     {
+        VocabSize = 149; // the 149 symbols of keithito/tacotron
         SampleRate = 48000;
         FftSize = 4096;
         HopSize = 600;
@@ -131,6 +134,16 @@ public class DeepVoice3Options : AcousticModelOptions
 
     /// <summary>Gets or sets the fewest decoder steps before the done prediction may stop decoding (10).</summary>
     public int MinDecoderSteps { get; set; } = 10;
+
+    /// <summary>How text is prepared before its characters are looked up (<see cref="TextCleaner.English"/>, as in the
+    /// official training configuration).</summary>
+    /// <remarks><b>For Beginners:</b> Choose the cleaner the model was trained with; for another language than English,
+    /// usually <see cref="TextCleaner.Transliteration"/> or <see cref="TextCleaner.Basic"/>.</remarks>
+    public TextCleaner TextCleaner { get; set; } = TextCleaner.English;
+
+    /// <summary>Whether words found in the CMU Pronouncing Dictionary are read as their sounds instead of their letters
+    /// (off in the official code). Sounds can also be written in the text, in braces: "{HH AH0 L OW1}".</summary>
+    public bool UsePronunciationDictionary { get; set; }
 }
 
 /// <summary>Preserves native dimensions in archives written before the shared width aliases were connected.</summary>

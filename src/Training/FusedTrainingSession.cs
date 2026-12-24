@@ -294,6 +294,9 @@ internal sealed class FusedTrainingSession<T>
     /// <summary>True once a fused step has trained the model; later steps must stay fused or fail loudly.</summary>
     public bool IsCommitted { get; private set; }
 
+    // The training loop's momentum in the last step (see GradientBasedOptimizerBase.ActiveLoopMomentum).
+    private double _loopMomentum;
+
     /// <summary>True when the fused path is off for this model (it proved unusable, or the model opts out);
     /// steps go to the eager tape.</summary>
     public bool IsDisabled { get; set; }
@@ -442,6 +445,7 @@ internal sealed class FusedTrainingSession<T>
         lossTensor = null;
         LastFallbackException = null;
         LastStepRanOutsidePlan = false;
+        LastDeclineWasUnmappedOptimizer = false;
         // Draws a declined plan's step left for the eager step that followed it; that step has run by now.
         CompiledStepRandom<T>.DisarmReplay(this);
 
@@ -495,10 +499,23 @@ internal sealed class FusedTrainingSession<T>
 
         var optimizer = request.Optimizer;
         if (OverridesStepBelowFusedSpec(optimizer.GetType()))
+        {
+            LastDeclineWasUnmappedOptimizer = !isDistributed && _mixedPrecision is null;
             return Decline($"optimizer {optimizer.GetType().Name} overrides its step below its fused mapping; the fused "
                 + "kernel would run the base algorithm and bypass that step");
+        }
+        // A training loop with momentum of its own runs another update than the optimizer's plain step. Going from one to
+        // the other starts a new plan: the plain step has no optimizer state to carry, and the loop's velocity ends with it.
+        double loopMomentum = (optimizer as Optimizers.GradientBasedOptimizerBase<T, Tensor<T>, Tensor<T>>)?.ActiveLoopMomentum ?? 0.0;
+        if (IsCommitted && !loopMomentum.Equals(_loopMomentum)) Reset(stickyDisable: false);
+        _loopMomentum = loopMomentum;
         if (!TryMapToFusedOptimizerConfig(optimizer, out var config))
+        {
+            // Every gate above passed: only the optimizer has no fused kernel. The model may still run the compiled
+            // forward and backward and hand the gradients to the optimizer (NeuralNetworkBase's compiled-gradients step).
+            LastDeclineWasUnmappedOptimizer = !isDistributed && _mixedPrecision is null;
             return Decline($"optimizer {optimizer.GetType().Name} not compatible with fused kernel");
+        }
         if (request.Layers.Count == 0 && (request.ExtraParameters is null || request.ExtraParameters.Count == 0))
             return Decline("no trainable layers");
 
@@ -508,16 +525,19 @@ internal sealed class FusedTrainingSession<T>
         // thread-static and stacks on the enclosing arena, so a decline after it would leave it current for the
         // eager fallback and every later step.
         double l2 = 0.0;
+        double groupedL2 = 0.0;
         if (!isDistributed && OptimizerRegularizationOf(optimizer) is { } regularization)
         {
-            // The plan adds one L2 strength to every parameter; a model that excludes some (TF EfficientNet decays
-            // nothing in batch normalization) trains on the eager tape, which skips them.
+            // The plan adds one L2 strength to every parameter. A model that excludes some (TF EfficientNet decays
+            // nothing in batch normalization) trains in parameter groups instead, whose decay is the same L2 term.
             if (regularization is AiDotNet.Regularization.L2Regularization<T, Tensor<T>, Tensor<T>> l2Regularization)
             {
-                if (request.ExcludesParametersFromWeightDecay?.Invoke() == true)
-                    return RejectUnsupportedConfiguration(
-                        "L2 with parameters excluded from weight decay has no fused form; the eager tape applies it");
                 l2 = l2Regularization.GetOptions().Strength;
+                if (l2 != 0.0 && request.ExcludesParametersFromWeightDecay?.Invoke() == true)
+                {
+                    groupedL2 = l2;
+                    l2 = 0.0;
+                }
             }
             else
                 return RejectUnsupportedConfiguration("regularization " + regularization.GetType().Name
@@ -537,6 +557,31 @@ internal sealed class FusedTrainingSession<T>
             clip = clip > 0.0 ? Math.Min(clip, optimizerClip) : optimizerClip;
         // The plan adds its L2 term on the optimizer's side of the clip; after it is PyTorch's order, the default.
         bool l2AfterClip = optimizer is Optimizers.GradientBasedOptimizerBase<T, Tensor<T>, Tensor<T>> { RegularizesAfterClip: true };
+        // Some callers key a session by the optimizer or the objective; the optimizer then knows the network.
+        var network = _owner as NeuralNetworks.NeuralNetworkBase<T>
+            ?? (optimizer as Optimizers.GradientBasedOptimizerBase<T, Tensor<T>, Tensor<T>>)?.SteppedNetwork;
+        // A group's decay is added after the clip, and only the network knows which parameters it excludes.
+        if (groupedL2 != 0.0 && (network is null || (clip > 0.0 && !l2AfterClip) || config.WeightDecay != 0.0
+                || !FusedParameterGroups.DecaysThroughGradient(config.Type, config.Extras)))
+            return RejectUnsupportedConfiguration(
+                "L2 with parameters excluded from weight decay has no fused form for this optimizer or clip order; the eager "
+                + "tape applies it");
+
+        // Parameters with their own rate or decay: the plan runs them as parameter groups. The data-parallel step whose
+        // update stays outside the plan applies them in the optimizer's own step.
+        FusedParameterGroupPolicy<T>? groupPolicy = null;
+        if (!isDistributed || network is { DistributedCoordinator.CompiledOptimizerUpdate: true })
+        {
+            if (network?.HasNonUniformLayerLearningRates() == true)
+                return RejectUnsupportedConfiguration(
+                    "a layer caps its learning rate or gives part of a tensor its own; the eager step applies it");
+            groupPolicy = FusedParameterGroupPolicy<T>.Create(
+                optimizer, network, groupedL2 != 0.0 ? groupedL2 : config.WeightDecay, gradientDecay: groupedL2 != 0.0);
+            if (groupPolicy is not null && !IsCommitted && groupPolicy.RateFactors() is not null
+                && (FusedParameterGroups.KeepsGlobalState(config.Type)
+                    || optimizer is Optimizers.GradientBasedOptimizerBase<T, Tensor<T>, Tensor<T>> { SupportsLearningRatePerParameter: false }))
+                return Decline($"optimizer {optimizer.GetType().Name} has no fused form with a learning rate per parameter");
+        }
 
         // A deliberate break is selected before probing: the objective and its RNG execute exactly once.
         if (request.ClosureGraphBreakPolicy != ClosureGraphBreakPolicy.Disallow)
@@ -550,7 +595,7 @@ internal sealed class FusedTrainingSession<T>
                 return FusedStepOutcome.CommittedFailure;
             }
             if (!CompiledTapeTrainingStep<T>.TryDeclaredGraphBreak(_owner, _stateKey, request, config,
-                    l2, l2AfterClip, clip, out var hybridLoss))
+                    l2, l2AfterClip, clip, groupPolicy, out var hybridLoss))
             {
                 LastFallbackException = CompiledTapeTrainingStep<T>.GetLastFallbackException()
                     ?? new InvalidOperationException("The configured optimizer refused the declared graph break.");
@@ -718,7 +763,8 @@ internal sealed class FusedTrainingSession<T>
                 distributedReplayTolerance: ReplayAgreementTolerance,
                 closureObjective: request.ClosureObjective,
                 mixedPrecision: _mixedPrecision,
-                layersAfterLazyInitialization: request.LayersAfterLazyInitialization);
+                layersAfterLazyInitialization: request.LayersAfterLazyInitialization,
+                groupPolicy: groupPolicy);
             if (!ran && firstClosureStep && stepDraws is not null)
             {
                 // Copy before releasing the trace arena. The caller can have an outer arena too.
@@ -1074,6 +1120,13 @@ internal sealed class FusedTrainingSession<T>
         Reset(stickyDisable: true);
         return kind;
     }
+    /// <summary>
+    /// Whether the last step was declined only because its optimizer's update cannot run in the plan (it has no fused
+    /// kernel, or overrides its step below its fused mapping) while every model gate passed and the step is neither
+    /// distributed nor mixed precision, so a compiled forward and backward with the optimizer's own step may run.
+    /// </summary>
+    internal bool LastDeclineWasUnmappedOptimizer { get; private set; }
+
     private FusedStepOutcome Decline(string reason)
     {
         LastMissReason = reason;

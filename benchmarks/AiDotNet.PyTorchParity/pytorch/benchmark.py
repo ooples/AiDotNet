@@ -1,4 +1,4 @@
-"""PyTorch side of the AiDotNet ⇄ PyTorch parity benchmark.
+"""PyTorch side of the AiDotNet â‡„ PyTorch parity benchmark.
 
 Twin of the C# harness (../Program.cs): same four reference models
 (MLP / CNN / LSTM / Transformer) with matching layer shapes, the same
@@ -123,7 +123,7 @@ class ResourceMonitor:
         # nvidia-smi reports SYSTEM-WIDE GPU utilization/memory, not this
         # process's. On a CPU-only benchmark run that attributes whatever the
         # desktop GPU happens to be doing (browser, compositor, other apps)
-        # to the benchmark — a committed CPU artifact once carried
+        # to the benchmark â€” a committed CPU artifact once carried
         # gpu_util=5% / gpu_mem=792MB despite device=cpu. Only sample the GPU
         # when the benchmark actually targets it.
         self.track_gpu = track_gpu
@@ -268,11 +268,21 @@ class TransformerClassifier(nn.Module):
 # default resetAfter: true). nn.GRU also carries a recurrent bias b_hh; AiDotNet's GRULayer has one bias per gate.
 GRU_NOTE = ("Same reset-after recurrence and weight shapes; nn.GRU has a second (recurrent) bias per gate that "
             "AiDotNet's GRULayer folds into one, so a timing comparison rather than bitwise parity.")
+PILOT_MODELS = ("deep-coral", "medical-sam2", "pheme-text-to-semantic", "vevo-text-to-content-style",
+                "mask-gct-duration", "emoti-voice-style")
 MODEL_NOTES = {
+    "emoti-voice-style": "Only the production SimBERT style encoder and four classifiers. Synthetic IDs. No full-model receipt.",
+    "mask-gct-duration": "Only the production duration predictor, full 768x12 widths and four midpoint steps on synthetic numbers. No full-model receipt.",
+    "vevo-text-to-content-style": "Only the production text-to-content-style stage. Teacher-forced numeric ID logits and causal loss with SGD. No full-model receipt.",
+    "pheme-text-to-semantic": "Only the production T5 text-to-semantic stage on synthetic IDs. SGD with global clipping. No full-model receipt.",
+    "medical-sam2": "Medical SAM 2 Small on one image. Seven annotated refinements and SGD. This row excludes volume propagation.",
+    "deep-coral": "Full-batch SGD with momentum, source classification and target-domain CORAL. "
+                  "First and last loss refer to the initial and fitted objective.",
     "gru": GRU_NOTE,
     "gat": "One sample is the whole Cora-sized graph (2,708 nodes); run at --batch-size 1 --inference-batches 1. "
            "Dense masked attention on both sides.",
-    "dcgan": "One training step updates the discriminator then the generator; the loss is the discriminator's.",
+    "dcgan": "One training step updates the discriminator then the generator; the loss is the discriminator's. "
+             "Batch normalization epsilon 1e-8 on both sides, as the authors' code; results from before 2026-12-24 used 1e-5 here.",
     "wav2vec2-base": "Feature encoder frozen and LayerDrop 0 on both sides; CTC loss averaged per utterance (not "
                      "transformers' sum or target-length reduction).",
     "hifigan-v1": "One utterance per step: run at --batch-size 1. A step updates the discriminators then the "
@@ -1431,35 +1441,36 @@ DCGAN_LATENT, DCGAN_IMAGE = 100, 64
 
 
 class DCGAN64(nn.Module):
-    """The "dcgan" row: Radford et al.'s 64x64 DCGAN as AiDotNet's DCGAN builds it. Generator: Linear(100, 512*4*4) +
-    reshape, transposed convolutions 4x4/2 512 -> 256 -> 128 -> 64 with BatchNorm + ReLU, -> 3 with tanh.
+    """The "dcgan" row: Radford et al.'s 64x64 DCGAN as AiDotNet's DCGAN builds it. Generator: Linear(100, 512*4*4) with
+    BatchNorm + ReLU, transposed convolutions 4x4/2 512 -> 256 -> 128 -> 64 with BatchNorm + ReLU, -> 3 with tanh.
     Discriminator: 4x4/2 convolutions 3 -> 64 (LeakyReLU 0.2) -> 128 -> 256 -> 512 (BatchNorm + LeakyReLU 0.2), then a
-    4x4 convolution to one logit. Layers carry biases and N(0, 0.02) weights, as AiDotNet's do; unlike the paper (and
-    pytorch/examples), AiDotNet's generator has no BatchNorm + ReLU after the projection, so this twin has none either.
-    6,350,852 parameters (generator 3,584,323, discriminator 2,766,529). A training step is AiDotNet's adversarial
-    iteration: the discriminator on the concatenated [real; generated] batch with BCE-with-logits, then the generator
-    through the frozen eval-mode discriminator with the non-saturating loss softplus(-D(G(z))), each under Adam
-    (lr 2e-4, betas 0.5 / 0.999) with the global-norm clip at 1. The reported loss is the discriminator's."""
+    linear layer to one logit. As in the authors' code no layer has a bias and the weights start at N(0, 0.02).
+    6,357,632 parameters (generator 3,592,064, discriminator 2,765,568). A training step is AiDotNet's adversarial
+    iteration: the discriminator on the real and on the generated images with BCE-with-logits, then the generator
+    through the discriminator with the non-saturating loss softplus(-D(G(z))), each under Adam (lr 2e-4,
+    betas 0.5 / 0.999, L2 1e-5). The reported loss is the discriminator's."""
 
     def __init__(self) -> None:
         super().__init__()
 
         def up(inputs: int, outputs: int) -> list[nn.Module]:
-            return [nn.ConvTranspose2d(inputs, outputs, 4, 2, 1), nn.BatchNorm2d(outputs), nn.ReLU(True)]
+            return [nn.ConvTranspose2d(inputs, outputs, 4, 2, 1, bias=False), nn.BatchNorm2d(outputs, eps=1e-8), nn.ReLU(True)]
 
         def down(inputs: int, outputs: int) -> list[nn.Module]:
-            return [nn.Conv2d(inputs, outputs, 4, 2, 1), nn.BatchNorm2d(outputs), nn.LeakyReLU(0.2, True)]
+            return [nn.Conv2d(inputs, outputs, 4, 2, 1, bias=False), nn.BatchNorm2d(outputs, eps=1e-8), nn.LeakyReLU(0.2, True)]
 
         self.generator = nn.Sequential(
-            nn.Linear(DCGAN_LATENT, 512 * 4 * 4), nn.Unflatten(1, (512, 4, 4)),
-            *up(512, 256), *up(256, 128), *up(128, 64), nn.ConvTranspose2d(64, 3, 4, 2, 1), nn.Tanh())
+            nn.Linear(DCGAN_LATENT, 512 * 4 * 4, bias=False), nn.BatchNorm1d(512 * 4 * 4, eps=1e-8), nn.ReLU(True),
+            nn.Unflatten(1, (512, 4, 4)),
+            *up(512, 256), *up(256, 128), *up(128, 64), nn.ConvTranspose2d(64, 3, 4, 2, 1, bias=False), nn.Tanh())
         self.discriminator = nn.Sequential(
-            nn.Conv2d(3, 64, 4, 2, 1), nn.LeakyReLU(0.2, True), *down(64, 128), *down(128, 256), *down(256, 512),
-            nn.Conv2d(512, 1, 4, 1, 0), nn.Flatten())
+            nn.Conv2d(3, 64, 4, 2, 1, bias=False), nn.LeakyReLU(0.2, True), *down(64, 128), *down(128, 256), *down(256, 512),
+            nn.Flatten(), nn.Linear(512 * 4 * 4, 1, bias=False))
         for module in self.modules():
             if isinstance(module, (nn.Linear, nn.Conv2d, nn.ConvTranspose2d)):
                 nn.init.normal_(module.weight, 0.0, 0.02)
-                nn.init.zeros_(module.bias)
+            elif isinstance(module, (nn.BatchNorm1d, nn.BatchNorm2d)):
+                nn.init.normal_(module.weight, 1.0, 0.02)
         self._optimizers: tuple[torch.optim.Optimizer, torch.optim.Optimizer] | None = None
 
     def forward(self, z: torch.Tensor) -> torch.Tensor:
@@ -1470,24 +1481,32 @@ class DCGAN64(nn.Module):
         self.generator = torch.compile(self.generator, **compile_options)
         self.discriminator = torch.compile(self.discriminator, **compile_options)
 
+    @torch.no_grad()
+    def _discriminator_samples(self, z: torch.Tensor) -> torch.Tensor:
+        # Match ForwardForTrainingDetached. Keep training-mode batch statistics in the output,
+        # but only the generator's own update may advance running means, variances and counters.
+        saved = [(buf, buf.clone()) for layer in self.generator.modules()
+                 if isinstance(layer, (nn.BatchNorm1d, nn.BatchNorm2d))
+                 for buf in layer.buffers(recurse=False)]
+        try:
+            return self.generator(z)
+        finally:
+            for buf, original in saved:
+                buf.copy_(original)
+
     def train_step(self, z: torch.Tensor, real: torch.Tensor) -> torch.Tensor:
         if self._optimizers is None:
-            self._optimizers = (torch.optim.Adam(self.generator.parameters(), lr=2e-4, betas=(0.5, 0.999)),
-                                torch.optim.Adam(self.discriminator.parameters(), lr=2e-4, betas=(0.5, 0.999)))
+            self._optimizers = (torch.optim.Adam(self.generator.parameters(), lr=2e-4, betas=(0.5, 0.999), weight_decay=1e-5),
+                                torch.optim.Adam(self.discriminator.parameters(), lr=2e-4, betas=(0.5, 0.999), weight_decay=1e-5))
         generator_optimizer, discriminator_optimizer = self._optimizers
-        batch = z.shape[0]
 
-        labels = torch.cat([torch.ones(batch, 1, device=z.device), torch.zeros(batch, 1, device=z.device)])
         with autocast_region(z.device):
-            with torch.no_grad():
-                fake = self.generator(z)
-            discriminator_loss = F.binary_cross_entropy_with_logits(self.discriminator(torch.cat([real, fake])), labels)
+            fake = self._discriminator_samples(z)
+            discriminator_loss = F.softplus(-self.discriminator(real)).mean() + F.softplus(self.discriminator(fake)).mean()
         discriminator_optimizer.zero_grad(set_to_none=True)
         discriminator_loss.backward()
-        torch.nn.utils.clip_grad_norm_(self.discriminator.parameters(), 1.0)
         discriminator_optimizer.step()
 
-        self.discriminator.eval()
         self.discriminator.requires_grad_(False)
         try:
             # A new region: the discriminator's weights changed in the update above.
@@ -1495,11 +1514,9 @@ class DCGAN64(nn.Module):
                 generator_loss = F.softplus(-self.discriminator(self.generator(z))).mean()
             generator_optimizer.zero_grad(set_to_none=True)
             generator_loss.backward()
-            torch.nn.utils.clip_grad_norm_(self.generator.parameters(), 1.0)
             generator_optimizer.step()
         finally:
             self.discriminator.requires_grad_(True)
-            self.discriminator.train()
         return discriminator_loss.detach()
 
     @staticmethod
@@ -1969,6 +1986,24 @@ VISION_MODELS = ("resnet18", "resnet50", "vgg11", "mobilenetv2", "densenet121", 
 
 
 def make_model(name: str) -> tuple[nn.Module, tuple[int, ...]]:
+    if name == "medical-sam2":
+        from medical_sam2 import MedicalSam2Bench
+        return MedicalSam2Bench(torch.initial_seed()), (3, 256, 256)
+    if name == "pheme-text-to-semantic":
+        from pheme import PhemeBench
+        return PhemeBench(torch.initial_seed()), (32,)
+    if name == "vevo-text-to-content-style":
+        from vevo import VevoBench
+        return VevoBench(torch.initial_seed()), (32,)
+    if name == "mask-gct-duration":
+        from mask_gct import MaskGctBench
+        return MaskGctBench(torch.initial_seed()), (64, 3)
+    if name == "emoti-voice-style":
+        from emoti_voice import EmotiVoiceBench
+        return EmotiVoiceBench(torch.initial_seed()), (64,)
+    if name == "deep-coral":
+        from deep_coral import DeepCoral, FEATURES
+        return DeepCoral(torch.initial_seed()), (FEATURES,)
     if name == "gru":
         return GRUClassifier(), (32, 32)
     if name == "gcn":
@@ -2055,6 +2090,70 @@ def synthetic_batch(batch_size: int, shape: tuple[int, ...], device: torch.devic
     return x, y
 
 
+class MuonWithAdamW:
+    """torch.optim.Muon and fused AdamW, split and configured as the AiDotNet MuonOptimizer row splits them.
+
+    AiDotNet orthogonalizes every parameter of rank 2 or more (a convolution kernel flattened to [out, in*k*k]) whose
+    sides are both at least 2 and at most 8192, except token embeddings and the output head (the last layer that has
+    parameters), and steps everything else with its auxiliary AdamW at the same learning rate (0.02), the same
+    decoupled weight decay (0.01), betas (0.9, 0.95) and epsilon 1e-7. torch.optim.Muon takes 2-D parameters only, so a higher-rank weight is handed to it
+    as a 2-D view sharing the weight's storage, with its gradient viewed the same way before every step.
+    """
+
+    LEARNING_RATE = 0.02
+    WEIGHT_DECAY = 0.01
+    MAX_ORTHOGONALIZED_DIM = 8192
+
+    def __init__(self, model: nn.Module) -> None:
+        embeddings = {id(m.weight) for m in model.modules() if isinstance(m, nn.Embedding)}
+        head: set[int] = set()
+        for module in model.modules():
+            own = [p for p in module.parameters(recurse=False) if p.requires_grad]
+            if own:
+                head = {id(p) for p in own}
+        params = [p for p in model.parameters() if p.requires_grad]
+
+        def orthogonalized(p: torch.Tensor) -> bool:
+            if p.ndim < 2 or id(p) in embeddings or id(p) in head:
+                return False
+            rows = p.shape[0]
+            cols = p.numel() // rows
+            return rows >= 2 and cols >= 2 and max(rows, cols) <= self.MAX_ORTHOGONALIZED_DIM
+
+        self._views: list[tuple[torch.Tensor, nn.Parameter]] = []
+        muon_params: list[torch.Tensor] = []
+        for p in params:
+            if not orthogonalized(p):
+                continue
+            if p.ndim == 2:
+                muon_params.append(p)
+            else:
+                view = nn.Parameter(p.detach().view(p.shape[0], -1))
+                self._views.append((p, view))
+                muon_params.append(view)
+        rest = [p for p in params if not orthogonalized(p)]
+        # AiDotNet scales the orthogonalized update by 0.2 * sqrt(max(rows, cols)) (Moonlight's RMS matching), which is
+        # torch's "match_rms_adamw"; its auxiliary AdamW uses betas (0.9, 0.95) and epsilon 1e-7.
+        self.optimizers = ([torch.optim.Muon(muon_params, lr=self.LEARNING_RATE, weight_decay=self.WEIGHT_DECAY,
+                                             adjust_lr_fn="match_rms_adamw")]
+                           if muon_params else [])
+        if rest:
+            self.optimizers.append(torch.optim.AdamW(rest, lr=self.LEARNING_RATE, betas=(0.9, 0.95), eps=1e-7,
+                                                     weight_decay=self.WEIGHT_DECAY, fused=True))
+
+    def zero_grad(self, set_to_none: bool = True) -> None:
+        for optimizer in self.optimizers:
+            optimizer.zero_grad(set_to_none=set_to_none)
+        for _, view in self._views:
+            view.grad = None
+
+    def step(self) -> None:
+        for weight, view in self._views:
+            view.grad = None if weight.grad is None else weight.grad.reshape(view.shape)
+        for optimizer in self.optimizers:
+            optimizer.step()
+
+
 def benchmark_training(model: nn.Module, shape: tuple[int, ...], device: torch.device, epochs: int, batches: int, batch_size: int, breakdown: bool = False,
                        optimizer_impl: str = "default", cuda_graphs: bool = False, model_name: str = "",
                        criterion: Callable[[torch.Tensor, torch.Tensor], torch.Tensor] | None = None) -> TrainingResult:
@@ -2063,9 +2162,11 @@ def benchmark_training(model: nn.Module, shape: tuple[int, ...], device: torch.d
     # A row whose step updates several networks (the GAN) owns its optimizers and its whole step (train_step).
     # optimizer_impl "fused" selects AdamW's single-kernel implementation (CPU and CUDA); "default" lets PyTorch pick
     # (foreach on CUDA).
-    adamw_options = {"fused": True} if optimizer_impl == "fused" else {}
+    adamw_options = {"fused": True} if optimizer_impl in ("fused", "muon") else {}
     optimizer = (None if hasattr(model, "train_step")
+                 else model.make_optimizer(**adamw_options) if model_name in PILOT_MODELS
                  else model.make_optimizer() if hasattr(model, "make_optimizer")
+                 else MuonWithAdamW(model) if optimizer_impl == "muon"
                  else torch.optim.AdamW(model.parameters(), **getattr(model, "optimizer_settings", {"lr": 1e-3}), **adamw_options))
     epoch_seconds: list[float] = []
     gradient_seconds: list[float] = []
@@ -2075,12 +2176,23 @@ def benchmark_training(model: nn.Module, shape: tuple[int, ...], device: torch.d
     # time is pure training, not each framework's very different synthetic-data RNG cost.
     pool: list[tuple[torch.Tensor, torch.Tensor]] = []
     fixture = getattr(model, "_benchmark_fixture", None)
-    for index in range(batches):
+    if model_name == "deep-coral":
+        # DeepCoralBench.Train constructs both domains and their labels once per fit. Exclude
+        # optimizer setup and replay of the same full batch from the data-loading measurement.
+        synchronize(device)
         start_data = time.perf_counter()
-        pool.append(fixture.pool[index] if fixture is not None else synthetic_batch(batch_size, shape, device, model))
-
+        model.prepare_domains(batch_size, device)
         synchronize(device)
         data_seconds.append(time.perf_counter() - start_data)
+        model.prepare_optimizer(fused=optimizer_impl == "fused")
+        pool = [model.make_batch(batch_size, device)] * batches
+        synchronize(device)  # Finish the initial target shuffle before timing the first epoch.
+    else:
+        for index in range(batches):
+            start_data = time.perf_counter()
+            pool.append(fixture.pool[index] if fixture is not None else synthetic_batch(batch_size, shape, device, model))
+            synchronize(device)
+            data_seconds.append(time.perf_counter() - start_data)
 
     start_total = time.perf_counter()
     first_loss: torch.Tensor | None = None
@@ -2134,7 +2246,9 @@ def benchmark_training(model: nn.Module, shape: tuple[int, ...], device: torch.d
                     synchronize(device)
                     gradient_seconds.append(time.perf_counter() - start_grad)
                 # Same global-norm clip AiDotNet applies by default (MaxGradNorm 1.0).
-                torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0, foreach=True if device.type == "cuda" else None)
+                clip = getattr(model, "gradient_clip_norm", 1.0)
+                if clip is not None:
+                    torch.nn.utils.clip_grad_norm_(model.parameters(), clip, foreach=True if device.type == "cuda" else None)
                 optimizer.step()
                 if model_name == "lstm" and fixture is not None:
                     fixture.trained(x, y)
@@ -2145,6 +2259,8 @@ def benchmark_training(model: nn.Module, shape: tuple[int, ...], device: torch.d
                 torch.cuda.profiler.stop()
     total = time.perf_counter() - start_total
     first_loss_value = json_loss(float(first_loss.item())) if first_loss is not None else None
+    if model_name == "deep-coral":
+        loss = model.fitted_loss()
     last_loss_value = json_loss(float(loss.item())) if first_loss is not None else None
     # Steady state excludes epoch 0 (warmup), exactly as the AiDotNet twin does.
     steady_epochs = epoch_seconds[1:] if len(epoch_seconds) > 1 else epoch_seconds
@@ -2291,6 +2407,8 @@ def run(args: argparse.Namespace) -> dict[str, object]:
     if fixture_path is None and getattr(args, "hifigan_workload_receipt", None) is not None:
         raise ValueError("--hifigan-workload-receipt requires --hifigan-fixture")
     selected = [item.strip() for item in args.models.split(",") if item.strip()]
+    if "dcgan" in selected and args.batch_size < 2:
+        raise ValueError("The DCGAN projection uses BatchNorm1d during training. Use --batch-size 2 or larger.")
     if "hifigan-v1" in selected and args.batch_size != 1:
         # Checked here, before the synthetic batch pool is built and retained, not in the first train step.
         raise ValueError("The hifigan-v1 row trains one utterance per step: use --batch-size 1.")
@@ -2315,7 +2433,7 @@ def _run(args: argparse.Namespace) -> dict[str, object]:
     seed = args.seed
     random.seed(seed)
     torch.manual_seed(seed)
-    # Pin CPU threads for a fair head-to-head — match the AiDotNet side's
+    # Pin CPU threads for a fair head-to-head â€” match the AiDotNet side's
     # AIDOTNET_CPU_THREADS so the numbers reflect the kernels, not the scheduler.
     if args.threads and args.threads > 0:
         torch.set_num_threads(args.threads)
@@ -2337,7 +2455,8 @@ def _run(args: argparse.Namespace) -> dict[str, object]:
     if args.compile:
         torch._dynamo.config.cache_size_limit = max(torch._dynamo.config.cache_size_limit, 8 + 2 * len(inference_batches))
     # CUDA graphs only exist on a CUDA device; reduce-overhead on the CPU runs the default Inductor code.
-    cuda_graphs = args.compile and device.type == "cuda" and args.compile_mode == "reduce-overhead"
+    # max-autotune captures CUDA graphs as reduce-overhead does (max-autotune-no-cudagraphs is the mode without them).
+    cuda_graphs = args.compile and device.type == "cuda" and args.compile_mode in ("reduce-overhead", "max-autotune")
 
     model_results: list[ModelResult] = []
     dataset = None
@@ -2347,6 +2466,8 @@ def _run(args: argparse.Namespace) -> dict[str, object]:
         dataset = scale_data.ScaleDataset(args.data)
     for name in [item.strip() for item in args.models.split(",") if item.strip()]:
         mark_phase(name, "construction")
+        if name in PILOT_MODELS and (args.precision != "fp32" or not 0 <= args.seed <= 2147483647):
+            raise ValueError(f"{name} requires FP32 and a nonnegative 32-bit seed")
         model, shape = make_model(name)
         model.to(device)
         fixture = None
@@ -2377,7 +2498,7 @@ def _run(args: argparse.Namespace) -> dict[str, object]:
             # is fused into the compiled graph (and its CUDA graph) and only uint8 data crosses to the GPU.
             model = scale_data.Normalized(model, dataset, shape).to(device)
         if args.compile:
-            # torch.compile (TorchInductor) — the "PyTorch compiled" comparison.
+            # torch.compile (TorchInductor) â€” the "PyTorch compiled" comparison.
             # Counts params BEFORE compile (the wrapper hides .parameters()).
             # A row that trains through its own training_loss / train_step reaches it through the compiled wrapper's
             # attribute forwarding, which runs the original eager module: compile that path too, so --compile times
@@ -2402,8 +2523,12 @@ def _run(args: argparse.Namespace) -> dict[str, object]:
             triton_loss.verify(device)
             criterion = triton_loss.cross_entropy
         if dataset is not None:
-            adamw_options = {"fused": True} if args.optimizer_impl == "fused" else {}
-            optimizer = torch.optim.AdamW(model.parameters(), **optimizer_settings, **adamw_options)
+            # The same optimizer construction as synthetic training: --optimizer-impl muon must measure Muon here too.
+            if args.optimizer_impl == "muon":
+                optimizer = MuonWithAdamW(model)
+            else:
+                adamw_options = {"fused": True} if args.optimizer_impl == "fused" else {}
+                optimizer = torch.optim.AdamW(model.parameters(), **optimizer_settings, **adamw_options)
             scale = scale_data.train(model, shape, dataset, device, args.epochs, args.batch_size, args.seed, optimizer,
                                      cuda_graphs, synchronize, begin_step,
                                      lambda: ResourceMonitor(track_gpu=device.type == "cuda",
@@ -2490,7 +2615,7 @@ def main() -> None:
                         help="Pin CPU thread count (0 = PyTorch default = all cores). "
                              "Match the AiDotNet side's AIDOTNET_CPU_THREADS for a fair comparison.")
     parser.add_argument("--compile", action="store_true",
-                        help="Wrap each model in torch.compile (TorchInductor, static shapes) — the 'PyTorch compiled' head-to-head.")
+                        help="Wrap each model in torch.compile (TorchInductor, static shapes) â€” the 'PyTorch compiled' head-to-head.")
     parser.add_argument("--compile-mode", default="default",
                         choices=["default", "reduce-overhead", "max-autotune", "max-autotune-no-cudagraphs"],
                         help="torch.compile mode under --compile. reduce-overhead records CUDA graphs on a CUDA device.")
@@ -2498,8 +2623,9 @@ def main() -> None:
                                        "dataset and score its test split after each epoch, instead of synthetic batches.")
     parser.add_argument("--compile-rnn", action="store_true",
                         help="Under --compile, also trace nn.LSTM/nn.GRU (torch._dynamo.config.allow_rnn); otherwise they run eagerly.")
-    parser.add_argument("--optimizer-impl", default="default", choices=["default", "fused"],
-                        help="AdamW implementation: PyTorch's default choice (foreach on CUDA) or the fused kernel.")
+    parser.add_argument("--optimizer-impl", default="default", choices=["default", "fused", "muon"],
+                        help="AdamW implementation: PyTorch's default choice (foreach on CUDA) or the fused kernel; "
+                             "muon uses torch.optim.Muon on matrices and fused AdamW elsewhere.")
     parser.add_argument("--loss-impl", default="default", choices=["default", "triton"],
                         help="Cross-entropy implementation: PyTorch's, or one Triton kernel for the loss and its gradient (CUDA).")
     parser.add_argument("--output", type=Path, default=Path("../results/pytorch.json"))

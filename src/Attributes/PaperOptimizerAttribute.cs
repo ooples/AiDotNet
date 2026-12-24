@@ -162,6 +162,13 @@ public sealed class PaperOptimizerAttribute : Attribute
     /// </remarks>
     public double LayerwiseLearningRateDecay { get; set; } = double.NaN;
 
+    /// <summary>Whether the paper leaves biases and normalization parameters out of weight decay.</summary>
+    /// <remarks>
+    /// These are the parameters with at most one dimension, the grouping BEiT and MAE use. False means the paper does not
+    /// say so. A user's <c>ExcludeBiasAndNormFromWeightDecay</c> on the optimizer options wins over this.
+    /// </remarks>
+    public bool ExcludeBiasAndNormFromWeightDecay { get; set; }
+
     /// <summary>The number of epochs the paper trains for. Unset (0) means it states none.</summary>
     /// <remarks>Epochs set on the optimizer's options, by the user or the model, win.</remarks>
     public int Epochs { get; set; }
@@ -226,6 +233,14 @@ public sealed class PaperOptimizerAttribute : Attribute
 
     /// <summary>Whether the paper uses Nesterov momentum.</summary>
     public bool UseNesterov { get; set; }
+
+    /// <summary>
+    /// Whether the authors' training code keeps the learning rate inside the momentum velocity
+    /// (<c>v = μ·v + η·g; θ = θ − v</c>, as Caffe and TensorFlow's RMSProp do) instead of applying it to the whole
+    /// velocity (<c>v = μ·v + g; θ = θ − η·v</c>, PyTorch's form and the default). For SGD with momentum and RMSProp;
+    /// it matters only when the rate changes.
+    /// </summary>
+    public bool VelocityIncludesLearningRate { get; set; }
 
     /// <summary>RMSProp's decay / smoothing constant (often written rho or alpha). Unset means unstated.</summary>
     public double Rho { get; set; } = double.NaN;
@@ -311,17 +326,16 @@ public sealed class PaperOptimizerAttribute : Attribute
     /// <summary>Multiplicative decay factor, for exponential and step schedules. Unset means unstated.</summary>
     public double DecayRate { get; set; } = double.NaN;
 
-    /// <summary>Interval, in steps or epochs, between decay events. Unset means unstated.</summary>
     /// <summary>
     /// Whether the schedule's intervals are counted in optimizer steps or in epochs.
     /// </summary>
     /// <remarks>
     /// <para>
-    /// Papers overwhelmingly state decay in EPOCHS -- "decay by 0.01 every 3 epochs", "halved every
+    /// Papers overwhelmingly state decay in EPOCHS -- "decay by 0.99 every 3 epochs", "halved every
     /// two epochs", "a 0.999 factor in every epoch" -- while the schedule attached from a recipe is
     /// stepped per batch. Declaring the interval without its unit silently reinterprets epochs as
-    /// steps, which is not a small error: MobileNetV3's 0.01 every 3 epochs becomes a 100x cut every
-    /// 3 steps, and the model stops training within a few updates.
+    /// steps, which is not a small error: MobileNetV3's 0.99 every 3 epochs becomes a cut every
+    /// 3 steps, and the rate is down by a factor of 20 after 900 updates.
     /// </para>
     /// <para>
     /// Defaults to <c>StepPerBatch</c>, which is the cadence every schedule these recipes express is
@@ -340,6 +354,12 @@ public sealed class PaperOptimizerAttribute : Attribute
     /// </remarks>
     public SchedulerStepMode ScheduleStepMode { get; set; } = SchedulerStepMode.StepPerBatch;
 
+    /// <summary>Interval between decays, counted in steps or epochs as <see cref="ScheduleStepMode"/> says. Unset means unstated.</summary>
+    /// <remarks>
+    /// <see cref="LearningRateSchedulerType.Step"/> multiplies the rate by <see cref="DecayRate"/> once per interval;
+    /// <see cref="LearningRateSchedulerType.Exponential"/> spreads the same factor smoothly over it. It is the half-cycle
+    /// of a cyclic schedule and the patience of a plateau schedule.
+    /// </remarks>
     public int StepSize { get; set; }
 
     /// <summary>
@@ -390,8 +410,9 @@ public sealed class PaperOptimizerAttribute : Attribute
 
     // ---- Gradient clipping ---------------------------------------------------------------
 
-    /// <summary>The paper's gradient-norm clip. Unset means the paper does not clip.</summary>
+    /// <summary>The paper's gradient-norm clip. 0 means the authors do not clip; unset means the paper does not say.</summary>
     /// <remarks>
+    /// Unset, the optimizer's default clip stays. A stated norm, or 0, also replaces the network's own default clip of 1.
     /// Frequently specified for transformers and recurrent models, and frequently the reason a
     /// reproduction is stable or not.
     /// </remarks>
@@ -415,6 +436,7 @@ public sealed class PaperOptimizerAttribute : Attribute
         || !double.IsNaN(MinLearningRate)
         || !double.IsNaN(MaxGradientNorm)
         || UseNesterov
+        || VelocityIncludesLearningRate
         || WarmupSteps > 0
         || !double.IsNaN(WarmupFraction)
         || !double.IsNaN(HoldFraction)
@@ -428,6 +450,7 @@ public sealed class PaperOptimizerAttribute : Attribute
         || Schedule != LearningRateSchedulerType.Constant
         || !double.IsNaN(EmaDecay)
         || !double.IsNaN(LayerwiseLearningRateDecay)
+        || ExcludeBiasAndNormFromWeightDecay
         || Epochs > 0
         || TrainingSteps > 0
         || EarlyStoppingPatience > 0

@@ -60,9 +60,10 @@ namespace AiDotNet.VisionLanguage.Encoders;
 )]
 [PaperOptimizer(OptimizerKind.AdamW, Beta1 = 0.9, Beta2 = 0.999, LearningRate = 8e-4,
                 WeightDecay = 0.1, ReferenceBatchSize = 256, WarmupSteps = 250,
+                LayerwiseLearningRateDecay = 0.8,
                 Schedule = LearningRateSchedulerType.MultiStep, DecayRate = 0.1,
                 Milestones = [60000, 86666],
-                Source = "Kirillov et al. 2023, Training recipe: AdamW with beta1 0.9, beta2 0.999, linear warmup for 250 iterations, initial rate 8e-4 after warmup, decreased 10x at 60k and again at 86666 iterations over a 90k-iteration run, batch size 256, weight decay 0.1.")]
+                Source = "Kirillov et al. 2023, Training recipe: AdamW with beta1 0.9, beta2 0.999, linear warmup for 250 iterations, initial rate 8e-4 after warmup, decreased 10x at 60k and again at 86666 iterations over a 90k-iteration run, batch size 256, weight decay 0.1, layer-wise learning rate decay 0.8.")]
 [TaskVariantOf(typeof(AiDotNet.ComputerVision.Segmentation.Foundation.SAM<>), "image encoder for vision-language models")]
 public partial class SAM<T> : VisionLanguageModelBase<T>, IVisualEncoder<T>
 {
@@ -158,6 +159,14 @@ public partial class SAM<T> : VisionLanguageModelBase<T>, IVisualEncoder<T>
         _trainingRandom = Tensors.Helpers.RandomHelper.CreateSeededRandom(seed + 1);
         Layers.AddRange(layers);
     }
+
+    /// <inheritdoc />
+    /// <remarks>The image encoder's embeddings, then each of its blocks; the neck, the prompt encoder and the mask decoder
+    /// train at the full rate.</remarks>
+    protected override IReadOnlyList<IReadOnlyList<Tensor<T>>> GetLearningRateDepthGroups()
+        => _network is null
+            ? Array.Empty<IReadOnlyList<Tensor<T>>>()
+            : _network.ImageEncoder.DepthGroups.Select(layers => LearningRateDepthGroup(layers)).ToList();
 
     /// <summary>Loads an official SAM checkpoint's state dict.</summary>
     internal void LoadTorchWeights(Func<string, int[], double[]> read) => Network.LoadTorchWeights(read);
