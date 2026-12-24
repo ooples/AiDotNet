@@ -10938,7 +10938,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
                     : GuardedTrainingForward(contextInput = inp),
                 (pred, tgt) => AccumulatesDeclaredObjective
                     ? pred
-                    : ApplyCompositeObjective(loss.ComputeTapeLoss(pred, AlignTargetToOutputShape(pred, tgt)), contextInput),
+                    : ApplyCompositeObjective(loss.ComputeTapeLoss(pred, tgt), contextInput),
                 parameterBuffer: null);
             // Past the point of no return: weights are about to be written in place (#1624 OOM-retry gate).
             MarkTrainMutationStarted();
@@ -19436,7 +19436,17 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
             Tensor<T> ComputeForward(Tensor<T> inp, Tensor<T> tgt) => GuardedTrainingForward(forwardInput = inp);
 
             Tensor<T> ComputeLossAligned(Tensor<T> pred, Tensor<T> tgt)
-                => ApplyCompositeObjective(loss.ComputeTapeLoss(pred, AlignTargetToOutputShape(pred, tgt)), forwardInput);
+            {
+                if (pred.Rank > tgt.Rank && pred.Shape[0] == 1 && pred.Length == tgt.Length)
+                {
+                    tgt = Engine.Reshape(tgt, pred._shape);
+                }
+                else if (tgt.Rank > pred.Rank && tgt.Shape[0] == 1 && tgt.Length == pred.Length)
+                {
+                    tgt = Engine.Reshape(tgt, pred._shape);
+                }
+                return ApplyCompositeObjective(loss.ComputeTapeLoss(pred, tgt), forwardInput);
+            }
 
             // ---------------- Mixed-precision (#1354) — unscale gradients + overflow check ----------------
             // (a) Divide every gradient (including those for extras) by
