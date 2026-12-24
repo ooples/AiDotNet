@@ -130,11 +130,21 @@ public class RReLUActivation<T> : ActivationFunctionBase<T>
     public override Tensor<T> Activate(Tensor<T> input)
     {
         T alpha;
+        if (_isTraining && (GraphMode.IsActive || GradientTape<T>.Current is not null))
+        {
+            // A scalar operand would stay the traced step's slope in a compiled plan; a per-step draw is redrawn.
+            var slope = AiDotNet.Training.CompiledStepRandom<T>.Draw(new[] { 1 }, t =>
+            {
+                _alpha = DrawSlope();
+                t.AsWritableSpan()[0] = _alpha;
+            });
+            return Engine.TensorSubtract(Engine.ReLU(input),
+                Engine.TensorBroadcastMultiply(Engine.ReLU(Engine.TensorNegate(input)), slope));
+        }
+
         if (_isTraining)
         {
-            double lo = Convert.ToDouble(_lowerBound);
-            double hi = Convert.ToDouble(_upperBound);
-            alpha = NumOps.FromDouble((_random.NextDouble() * (hi - lo)) + lo);
+            alpha = DrawSlope();
             _alpha = alpha;
         }
         else
@@ -159,6 +169,13 @@ public class RReLUActivation<T> : ActivationFunctionBase<T>
         var negativePart = Engine.ReLU(negated);
         var scaledNegative = Engine.TensorMultiplyScalar(negativePart, alpha);
         return Engine.TensorSubtract(positivePart, scaledNegative);
+    }
+
+    private T DrawSlope()
+    {
+        double lo = Convert.ToDouble(_lowerBound);
+        double hi = Convert.ToDouble(_upperBound);
+        return NumOps.FromDouble((_random.NextDouble() * (hi - lo)) + lo);
     }
 
     private static Tensor<T> ComputeActivateDirectCpu(Tensor<T> input, double alpha)

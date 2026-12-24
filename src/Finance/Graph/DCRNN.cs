@@ -966,12 +966,8 @@ public partial class DCRNN<T> : ForecastingModelBase<T>
 
         var decoderInput = Tensor<T>.CreateDefault([_numNodes, 1], NumOps.Zero);
         var predictions = new List<Tensor<T>>(_forecastHorizon);
-        double teacherForcingRatio = GetTeacherForcingRatio();
-        bool hasTeacherTarget = _teacherForcingTarget is not null;
-        if (hasTeacherTarget)
-        {
-            ValidateTeacherForcingTarget((_teacherForcingTarget ?? throw new InvalidOperationException("_teacherForcingTarget is null where it is required.")));
-        }
+        var teacherTarget = _teacherForcingTarget;
+        if (teacherTarget is not null) ValidateTeacherForcingTarget(teacherTarget);
 
         for (int step = 0; step < _forecastHorizon; step++)
         {
@@ -986,10 +982,15 @@ public partial class DCRNN<T> : ForecastingModelBase<T>
             var prediction = _outputLayer.Forward(layerInput);
             predictions.Add(prediction);
 
-            bool useTeacher = hasTeacherTarget && _random.NextDouble() < teacherForcingRatio;
-            decoderInput = useTeacher
-                ? Engine.TensorNarrow((_teacherForcingTarget ?? throw new InvalidOperationException("_teacherForcingTarget is null where it is required.")), 1, step, 1)
-                : prediction;
+            // The choice is a per-step draw, not a branch: a compiled plan would repeat the traced step's choices.
+            decoderInput = teacherTarget is null
+                ? prediction
+                : AiDotNet.Training.CompiledStepRandom<T>.Gated(
+                    Engine,
+                    AiDotNet.Training.CompiledStepRandom<T>.Draw(new[] { 1 }, gate => gate.AsWritableSpan()[0] =
+                        _random.NextDouble() < GetTeacherForcingRatio() ? NumOps.One : NumOps.Zero),
+                    Engine.TensorNarrow(teacherTarget, 1, step, 1),
+                    prediction);
         }
 
         return Engine.TensorConcatenate(predictions.ToArray(), axis: 1);

@@ -142,6 +142,9 @@ public static partial class CompiledTapeTrainingStep<T>
         internal CompiledModelCache<T>? retiringCache;
         // Plans replaying a closure objective, keyed by its traced signature (see ClosureObjectiveState).
         internal ClosureObjectiveState<T>? closureState;
+        // The forward builds tensors itself every step (StepTensorTrace.BuiltByForward), so an ordinary step goes through
+        // the closure guard, which copies each step's data into the plan.
+        internal bool guardsStepTensors;
         internal int cachedParameterSurfaceEpoch = -1;
         internal bool cachedHasUnversionedLayer;
         internal bool cachedHasExtras;
@@ -570,7 +573,12 @@ public static partial class CompiledTapeTrainingStep<T>
     /// <summary>Whether the configured plan's last step skipped its update because its loss scaler found non-finite
     /// gradients (a routine mixed-precision overflow): the weights legitimately did not move.</summary>
     internal static bool ConfiguredPlanSkippedLastUpdate
-        => _configuredPlan is CompiledTrainingPlan<T> { LastStepSkippedNonFiniteGradients: true };
+        => _configuredPlan is { } plan && PlanSkippedLastUpdate(plan);
+
+    /// <summary>Whether <paramref name="plan"/>'s last step found NaN or infinite gradients and left the weights as they
+    /// were. For a step still running on the device, asking waits for it.</summary>
+    internal static bool PlanSkippedLastUpdate(object plan)
+        => plan is CompiledTrainingPlan<T> { LastStepSkippedNonFiniteGradients: true };
 
     internal static bool TryConsumeDistributedReplayDisagreement(
         [System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out string? reason)
@@ -772,7 +780,7 @@ public static partial class CompiledTapeTrainingStep<T>
     // Compile and restore off to the side. A rejected checkpoint or graph leaves the old optimizer untouched.
     private static bool TryRebindLayerSlots(OptimizerContract contract, Tensor<T> input, Tensor<T> target,
         Func<Tensor<T>, Tensor<T>> forward, Func<Tensor<T>, Tensor<T>, Tensor<T>> computeLoss,
-        IReadOnlyList<ITrainableLayer<T>> layers, object? optimizer)
+        IReadOnlyList<ITrainableLayer<T>> layers, object? optimizer, object? owner)
     {
         CompiledModelCache<T>? replacementCache = null;
         bool published = false;
@@ -804,10 +812,17 @@ public static partial class CompiledTapeTrainingStep<T>
                 foreach (var parameter in contract.Parameters) parameter.Gpu();
             replacementCache = new CompiledModelCache<T>();
             using var draws = CompiledStepRandom<T>.BeginRecording();
+            StepTensorTrace<T>? replacementReads = null;
             var replacement = replacementCache.GetOrCompileTraining(key,
-                () => computeLoss(forward(persistentInput), persistentTarget), contract.Parameters);
+                () => TraceStep(owner, layers, contract.Parameters, persistentInput, persistentTarget, forward, computeLoss,
+                    out replacementReads), contract.Parameters);
             if (replacement is not CompiledTrainingPlan<T> next)
                 throw new NotSupportedException("The replacement plan cannot restore a layer-slot optimizer checkpoint.");
+            if (replacementReads is { } reads)
+            {
+                if (UnreplayableStep(reads) is { } unreplayable) throw new NotSupportedException(unreplayable);
+                reads.AttachTo(next);
+            }
             var expectedOwners = contract.LayerOwners!;
             if (layers.Count != expectedOwners.Length)
                 throw new InvalidOperationException("The layer layout changed while the replacement graph was traced.");
@@ -1355,6 +1370,7 @@ public static partial class CompiledTapeTrainingStep<T>
         _retiringCache = null;
         CurrentState.closureState?.Clear(keepAlive: null);
         CurrentState.closureState = null;
+        CurrentState.guardsStepTensors = false;
         // Reset the fused-engagement counter — from this point on, any
         // assertion about "fused ran at least N times" should reflect the
         // new lifecycle.
@@ -1690,7 +1706,7 @@ public static partial class CompiledTapeTrainingStep<T>
         // The probe runs the closure for real on the host side, so its random draws are this step's draws. A retrace
         // of the same step must reuse them, or the step consumes the model's generator twice.
         CompiledStepRandom<T>.CaptureScope? probeDraws = null;
-        if (configured is null && closure.PlanCount == 0)
+        if (closure.PlanCount == 0)
         {
             var first = CompileClosurePlan(objective, parameters, out var firstGuard, out var firstLeaves, out var firstShapes, out _, out var firstReason);
             if (firstGuard is null)
@@ -1836,6 +1852,49 @@ public static partial class CompiledTapeTrainingStep<T>
         if (configured is not null && !ReferenceEquals(configured, plan))
             _shapeSwitchFrom = configured;
         return true;
+    }
+
+    /// <summary>
+    /// Runs the training forward and loss under the current trace and reports which tensors they read from outside it.
+    /// </summary>
+    private static Tensor<T> TraceStep(
+        object? owner,
+        IReadOnlyList<ITrainableLayer<T>> layers,
+        Tensor<T>[] parameters,
+        Tensor<T> input,
+        Tensor<T> target,
+        Func<Tensor<T>, Tensor<T>> forward,
+        Func<Tensor<T>, Tensor<T>, Tensor<T>> computeLoss,
+        out StepTensorTrace<T>? reads)
+    {
+        IReadOnlyList<TensorHolder> Held() => TensorHolders.Collect(owner, layers);
+        var before = Held();
+        var loss = computeLoss(forward(input), target);
+        reads = StepTensorTrace<T>.Read(before, Held, parameters, input, target, loss);
+        return loss;
+    }
+
+    private static string? UnreplayableStep(StepTensorTrace<T> reads)
+    {
+        if (reads.HostRead is { } op)
+            return $"The training forward reads the result of '{op}' on the host, which a compiled plan cannot replay.";
+        return reads.BuiltByForward > 0
+            ? $"The training forward builds {reads.BuiltByForward} tensor(s) itself, which this plan cannot refill."
+            : null;
+    }
+
+    /// <summary>Whether a probe of the objective gives the signature of the plan just traced from it, so that later
+    /// steps can put their data into that plan.</summary>
+    private static bool ClosureReplays(Func<Tensor<T>> objective, Tensor<T>[] parameters, out string? why)
+    {
+        why = "no plan was kept";
+        if (CurrentState.closureState is not { } closure) return false;
+        if (closure.Probe(objective, parameters, out var signature, out _, out why) != ClosureGuardResult.Matched
+            || signature is null)
+            return false;
+        if (closure.Find(signature) is not null) return true;
+        why = "its structure differs from the traced step's";
+        return false;
     }
 
     /// <summary>
@@ -2045,6 +2104,7 @@ public static partial class CompiledTapeTrainingStep<T>
 
         AiDotNet.Optimizers.GradientBasedOptimizerBase<T, Tensor<T>, Tensor<T>>? restoredStateAwaitingStep = null;
         ClosureObjectiveState<T>.Entry? reboundClosureEntry = null;
+        StepTensorTrace<T>? loadedReads = null;
         OptimizerContract? requestedContract = null;
         bool reboundLayerSlots = false;
         if (_configuredPlan is not null)
@@ -2074,7 +2134,7 @@ public static partial class CompiledTapeTrainingStep<T>
                     (int)optimizerType, learningRate, beta1, beta2, epsilon, weightDecay, lrSchedule,
                     eagerOptimizer, useBf16Moments, int8MomentBlockSize, int8MinQuantizedLength,
                     fusedExtras, l2Regularization, l2AfterClip, layers);
-                bool canRebind = closureObjective is null && trainableSelection is null && !_cachedUsesExplicitSelection
+                bool canRebind = closureObjective is null && !CurrentState.guardsStepTensors && trainableSelection is null && !_cachedUsesExplicitSelection
                     && (extraTensors is null || extraTensors.Count == 0)
                     && CurrentState.optimizerContract is { } previousContract
                     && CanRebindLayerSlots(previousContract, requestedContract);
@@ -2083,7 +2143,7 @@ public static partial class CompiledTapeTrainingStep<T>
                         newSelectionLifecycle: SelectionChanged(trainableSelection) || canRebind)) return false;
                 if (canRebind)
                 {
-                    if (!TryRebindLayerSlots(requestedContract, input, target, forward, computeLoss, layers, eagerOptimizer))
+                    if (!TryRebindLayerSlots(requestedContract, input, target, forward, computeLoss, layers, eagerOptimizer, owner))
                         return false;
                     reboundLayerSlots = true;
                 }
@@ -2283,6 +2343,11 @@ public static partial class CompiledTapeTrainingStep<T>
 
             ICompiledTrainingPlan<T> plan;
             bool compiledThisCall = false;
+            // The plan's own input and target, already holding this step's data.
+            Tensor<T> GuardedObjective() => computeLoss(
+                forward(_persistentInput ?? throw new InvalidOperationException("_persistentInput is null where it is required.")),
+                _persistentTarget ?? throw new InvalidOperationException("_persistentTarget is null where it is required."));
+            if (closureObjective is null && CurrentState.guardsStepTensors) closureObjective = GuardedObjective;
             if (closureObjective is not null)
             {
                 if (!TrySelectClosurePlan(closureObjective, parameters, out var closurePlan, out compiledThisCall,
@@ -2295,20 +2360,103 @@ public static partial class CompiledTapeTrainingStep<T>
             {
                 // Per-step random tensors the forward draws (CompiledStepRandom) are recorded with the plan the
                 // trace produces, so every later replay redraws them instead of reusing the traced draw.
-                using var stepRandom = CompiledStepRandom<T>.BeginRecording();
-                plan = cache.GetOrCompileTraining(
-                    compositeKey,
-                    () =>
+                StepTensorTrace<T>? tracedReads = null;
+                CompiledStepRandom<T>.CaptureScope? tracedDraws = null;
+                var stepInput = _persistentInput ?? throw new InvalidOperationException("_persistentInput is null where it is required.");
+                var stepTarget = _persistentTarget ?? throw new InvalidOperationException("_persistentTarget is null where it is required.");
+                ICompiledTrainingPlan<T> SelectOrTrace()
+                {
+                    using var stepRandom = CompiledStepRandom<T>.BeginRecording();
+                    var selected = cache.GetOrCompileTraining(
+                        compositeKey,
+                        () =>
+                        {
+                            compiledThisCall = true;
+                            // A step that turns out to need the closure guard is traced again: on the same draws.
+                            tracedDraws = CompiledStepRandom<T>.ActiveCapture;
+                            using var ownCapture = tracedDraws is null ? CompiledStepRandom<T>.CaptureDraws() : null;
+                            tracedDraws ??= ownCapture;
+                            // Trace through the persistent tensors so plan.Step()
+                            // reads from the same refs we update each call.
+                            return TraceStep(owner, layers, parameters, stepInput, stepTarget, forward, computeLoss,
+                                out tracedReads);
+                        },
+                        parameters);
+                    if (compiledThisCall)
+                        CompiledStepRandom<T>.Attach(selected, stepRandom);
+                    return selected;
+                }
+
+                plan = SelectOrTrace();
+                if (!compiledThisCall && StepTensorTrace<T>.For(plan) is { } reads)
+                {
+                    if (reads.TryLoad())
                     {
-                        compiledThisCall = true;
-                        // Trace through the persistent tensors so plan.Step()
-                        // reads from the same refs we update each call.
-                        var predicted = forward(_persistentInput);
-                        return computeLoss(predicted, _persistentTarget);
-                    },
-                    parameters);
-                if (compiledThisCall)
-                    CompiledStepRandom<T>.Attach(plan, stepRandom);
+                        loadedReads = reads;
+                    }
+                    else
+                    {
+                        // A tensor the model holds changed its shape or went away: trace this step; the new plan takes
+                        // the optimizer over as it does for a new batch shape.
+                        Fd("a tensor the plan reads from the model no longer fits; tracing the step again");
+                        _shapeSwitchFrom ??= _configuredPlan;
+                        _retiringCache?.Invalidate();
+                        _retiringCache = cache;
+                        _cache = cache = new CompiledModelCache<T>();
+                        plan = SelectOrTrace();
+                    }
+                }
+
+                if (compiledThisCall && tracedReads is { } traced)
+                {
+                    if (traced.HostRead is not null)
+                    {
+                        var refusal = new InvalidOperationException(UnreplayableStep(traced));
+                        cache.Invalidate();
+                        _lastFallbackException = refusal;
+                        Fd(refusal.Message);
+                        return false;
+                    }
+
+                    if (traced.BuiltByForward > 0)
+                    {
+                        Fd($"the forward builds {traced.BuiltByForward} tensor(s) itself; each step's data is copied into the plan");
+                        bool committed = _configuredPlan is not null;
+                        CurrentState.guardsStepTensors = true;
+                        closureObjective = GuardedObjective;
+                        using (tracedDraws is null ? null : CompiledStepRandom<T>.ReplayDraws(tracedDraws))
+                        {
+                            if (!TrySelectClosurePlan(closureObjective, parameters, out var guardedPlan, out compiledThisCall,
+                                    out reboundClosureEntry)
+                                || guardedPlan is null)
+                            {
+                                // Nothing has been trained by a plan yet, so the step can still run on the eager tape.
+                                if (!committed) CurrentState.lastFallbackUnreplayableClosureStep = false;
+                                return false;
+                            }
+                            plan = guardedPlan;
+                        }
+
+                        if (!committed)
+                        {
+                            using var again = tracedDraws is null ? null : CompiledStepRandom<T>.ReplayDraws(tracedDraws);
+                            if (!ClosureReplays(closureObjective, parameters, out string? why))
+                            {
+                                CurrentState.closureState?.Clear(keepAlive: null);
+                                CurrentState.closureState = null;
+                                _lastFallbackException = new InvalidOperationException(
+                                    "The next step could not be compared with the compiled plan: " + why);
+                                Fd(_lastFallbackException.Message);
+                                return false;
+                            }
+                        }
+                        if (_shapeSwitchFrom is null) cache.Invalidate();
+                    }
+                    else
+                    {
+                        traced.AttachTo(plan);
+                    }
+                }
             }
 
             // STRICT SINGLE-PLAN POLICY: optimizer state lives inside the
@@ -2561,6 +2709,7 @@ public static partial class CompiledTapeTrainingStep<T>
             // A replayed closure plan read this step's data through the tensors it was traced from; they get their
             // own contents back whether the step ran, declined or threw.
             reboundClosureEntry?.RestoreLeaves();
+            loadedReads?.Restore();
         }
     }
 
@@ -2930,6 +3079,7 @@ public static partial class CompiledTapeTrainingStep<T>
         }
 
         bool collectivesStarted = false;
+        StepTensorTrace<T>? loadedReads = null;
         try
         {
             InvalidateIfLayerSetChanged(layers);
@@ -3040,6 +3190,7 @@ public static partial class CompiledTapeTrainingStep<T>
             {
                 bool compiledNow = false;
                 LossFunctions.MeanReductionRecord<T>? tracedReduction = null;
+                StepTensorTrace<T>? tracedReads = null;
                 using (var stepRandom = CompiledStepRandom<T>.BeginRecording())
                 {
                     plan = cache.GetOrCompileTraining(
@@ -3048,8 +3199,8 @@ public static partial class CompiledTapeTrainingStep<T>
                         {
                             compiledNow = true;
                             using var scoring = LossFunctions.MeanReductionCapture<T>.Begin();
-                            var predicted = forward(persistentIn);
-                            var traced = computeLoss(predicted, persistentTgt);
+                            var traced = TraceStep(distNet, layers, parameters, persistentIn, persistentTgt, forward,
+                                computeLoss, out tracedReads);
                             tracedReduction = scoring.Captured;
                             return traced;
                         },
@@ -3058,6 +3209,21 @@ public static partial class CompiledTapeTrainingStep<T>
                     {
                         CompiledStepRandom<T>.Attach(plan, stepRandom);
                         RecordTracedReduction(plan, tracedReduction);
+                        if (tracedReads is not null)
+                        {
+                            if (UnreplayableStep(tracedReads) is { } unreplayable)
+                            {
+                                cache.Invalidate();
+                                throw new NotSupportedException(unreplayable);
+                            }
+                            tracedReads.AttachTo(plan);
+                        }
+                    }
+                    else if (StepTensorTrace<T>.For(plan) is { } reads)
+                    {
+                        loadedReads = reads;
+                        if (!reads.TryLoad())
+                            throw new NotSupportedException("A tensor the compiled plan reads from the model no longer fits it.");
                     }
                 }
 
@@ -3157,6 +3323,10 @@ public static partial class CompiledTapeTrainingStep<T>
             CurrentState.lossScaledPlan = null;
             CurrentState.planOptimizerStep = -1;
             return false;
+        }
+        finally
+        {
+            loadedReads?.Restore();
         }
     }
 

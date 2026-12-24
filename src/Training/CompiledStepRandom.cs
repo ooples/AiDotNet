@@ -34,7 +34,14 @@ public static class CompiledStepRandom<T>
     internal sealed class RecordedDraw
     {
         private readonly Action<IEngine> _redraw;
-        private RecordedDraw(Action<IEngine> redraw) => _redraw = redraw;
+        private RecordedDraw(object target, Action<IEngine> redraw)
+        {
+            Target = target;
+            _redraw = redraw;
+        }
+
+        /// <summary>The tensor every replay refills.</summary>
+        internal object Target { get; }
 
         // onDevice: fill writes the tensor through an engine op, so its device copy becomes the value; bumping the
         // version as a host fill needs would mark that copy stale and re-upload the old host values.
@@ -42,7 +49,7 @@ public static class CompiledStepRandom<T>
         // batch (a mask a layer registers itself is not a draw the eager forward asks this type for).
         internal static RecordedDraw Create<TData>(Tensor<TData> tensor, Action<Tensor<TData>> fill, bool onDevice = false,
             bool isDraw = false)
-            => new(engine =>
+            => new(tensor, engine =>
             {
                 if (onDevice)
                 {
@@ -571,6 +578,13 @@ public static class CompiledStepRandom<T>
 
     /// <summary>Starts recording the draws of a plan trace on this thread; dispose the scope when the trace ends.</summary>
     internal static RecordingScope BeginRecording() => new RecordingScope();
+
+    /// <summary>The tensors the open recording refills on every replay.</summary>
+    internal static IReadOnlyList<object> RecordedTensors()
+        => t_recording is null ? Array.Empty<object>() : t_recording.ConvertAll(draw => draw.Target);
+
+    /// <summary>The capture this thread's draws currently go to, or null.</summary>
+    internal static CaptureScope? ActiveCapture => t_captured;
 
     /// <summary>Associates the draws a trace recorded with the plan it produced.</summary>
     internal static void Attach(object plan, RecordingScope recording)

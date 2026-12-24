@@ -272,20 +272,22 @@ public partial class DyLoRAAdapter<T> : LoRAAdapterBase<T>
     /// </remarks>
     protected override Tensor<T> ForwardTraced(Tensor<T> input)
     {
-        // Select rank for this forward pass
-        int activeRank = IsTrainingMode
-            ? _activeRanks[_random.Next(_activeRanks.Length)]  // Random rank during training
-            : _currentDeploymentRank;                          // Fixed rank during inference
-
-        // Record the active rank
-        _cachedActiveRank = activeRank;
-
         // Forward through base layer
         Tensor<T> baseOutput = _baseLayer.Forward(input);
 
-        // LoRA output using only the first activeRank components. The masked factors are built
-        // from the live LoRA tensors, so a gradient tape sees zero derivatives above activeRank.
-        Tensor<T> loraOutput = ForwardWithRank(input, activeRank);
+        // LoRA output using only the first components: a random number of them during training, the deployment rank
+        // during inference. The masked factors are built from the live LoRA tensors, so a gradient tape sees zero
+        // derivatives above that rank.
+        Tensor<T> loraOutput;
+        if (IsTrainingMode)
+        {
+            loraOutput = ForwardWithRandomRank(input);
+        }
+        else
+        {
+            _cachedActiveRank = _currentDeploymentRank;
+            loraOutput = ForwardWithRank(input, _currentDeploymentRank);
+        }
 
         // Sum the outputs
         Tensor<T> result = Engine.TensorAdd(baseOutput, loraOutput);
@@ -336,6 +338,25 @@ public partial class DyLoRAAdapter<T> : LoRAAdapterBase<T>
         // input * A_sub * B_sub * scaling
         return _loraLayer.ForwardWithFactors(
             input, Engine.TensorMultiply(fullA, maskA), Engine.TensorMultiply(fullB, maskB));
+    }
+
+    private Tensor<T> ForwardWithRandomRank(Tensor<T> input)
+    {
+        // The rank is a 0/1 mask over the components, drawn per step, so a compiled training plan draws a new rank on
+        // every replay instead of keeping the traced one.
+        var keep = AiDotNet.Training.CompiledStepRandom<T>.Draw([1, _maxRank], mask =>
+        {
+            int rank = _activeRanks[_random.Next(_activeRanks.Length)];
+            _cachedActiveRank = rank;
+            var span = mask.AsWritableSpan();
+            for (int r = 0; r < span.Length; r++) span[r] = r < rank ? NumOps.One : NumOps.Zero;
+        });
+
+        var factors = _loraLayer.GetTrainableParameters();
+        return _loraLayer.ForwardWithFactors(
+            input,
+            Engine.TensorBroadcastMultiply(factors[0], keep),
+            Engine.TensorBroadcastMultiply(factors[1], Engine.Reshape(keep, [_maxRank, 1])));
     }
 
     /// <summary>
