@@ -270,7 +270,7 @@ public partial class IPAdapterModel<T> : LatentDiffusionModelBase<T>
     /// <param name="negativePrompt">Optional negative prompt.</param>
     /// <param name="width">Output image width.</param>
     /// <param name="height">Output image height.</param>
-    /// <param name="numInferenceSteps">Denoising steps. Omit to use the configured count or 30.</param>
+    /// <param name="numInferenceSteps">Denoising steps. Omit to use the configured count or 30, the default of the authors' code. The paper samples with 50.</param>
     /// <param name="guidanceScale">Classifier-free guidance scale.</param>
     /// <param name="imagePromptWeight">Weight for image prompt (0-1).</param>
     /// <param name="seed">Optional random seed.</param>
@@ -351,7 +351,7 @@ public partial class IPAdapterModel<T> : LatentDiffusionModelBase<T>
     /// <param name="negativePrompt">Optional negative prompt.</param>
     /// <param name="width">Output width.</param>
     /// <param name="height">Output height.</param>
-    /// <param name="numInferenceSteps">Denoising steps. Omit to use the configured count or 30.</param>
+    /// <param name="numInferenceSteps">Denoising steps. Omit to use the configured count or 30, the default of the authors' code. The paper samples with 50.</param>
     /// <param name="guidanceScale">Guidance scale.</param>
     /// <param name="seed">Random seed.</param>
     /// <returns>The generated image.</returns>
