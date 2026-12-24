@@ -1212,7 +1212,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
     /// <remarks>
     /// <para>
     /// This method calculates the total norm of all gradients and scales them down if the norm exceeds
-    /// the maximum allowed gradient norm (_maxGradNorm).
+    /// the maximum allowed gradient norm (_maxGradNorm). Zero or a negative maximum turns clipping off.
     /// </para>
     /// <para>
     /// <b>For Beginners:</b> Think of this as a safety mechanism. Sometimes, the network might try to
@@ -1221,12 +1221,23 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
     /// having a speed limiter on a car to prevent it from going too fast and losing control.
     /// </para>
     /// </remarks>
+    /// <exception cref="ArgumentException">Thrown when the maximum norm is NaN or infinite.</exception>
     protected void ClipGradients(List<Tensor<T>> gradients)
     {
+        if (!ClipsGradients()) return;
         for (int i = 0; i < gradients.Count; i++)
         {
             gradients[i] = ClipTensorGradient(gradients[i], MaxGradNormT);
         }
+    }
+
+    // Zero or a negative maximum turns clipping off, as in the compiled and eager training steps.
+    private bool ClipsGradients()
+    {
+        double maxNorm = EffectiveMaxGradNormValue;
+        if (double.IsNaN(maxNorm) || double.IsInfinity(maxNorm))
+            throw new ArgumentException($"MaxGradNorm must be finite; got {maxNorm}.", nameof(MaxGradNorm));
+        return maxNorm > 0.0;
     }
 
     /// <summary>
@@ -1279,16 +1290,18 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
     /// <returns>The clipped gradient tensor.</returns>
     /// <remarks>
     /// <para>
-    /// This method is a convenience wrapper that clips a gradient tensor using the default MaxGradNorm.
+    /// This method is a convenience wrapper that clips a gradient tensor using the default MaxGradNorm. Zero or a
+    /// negative maximum turns clipping off: the gradient comes back unchanged.
     /// </para>
     /// <para>
     /// <b>For Beginners:</b> This is a safety mechanism to prevent the "exploding gradient" problem.
     /// It ensures gradients don't become too large during training, which helps keep the learning process stable.
     /// </para>
     /// </remarks>
+    /// <exception cref="ArgumentException">Thrown when the maximum norm is NaN or infinite.</exception>
     protected Tensor<T> ClipGradient(Tensor<T> gradient)
     {
-        return ClipTensorGradient(gradient, MaxGradNormT);
+        return ClipsGradients() ? ClipTensorGradient(gradient, MaxGradNormT) : gradient;
     }
 
     /// <summary>
@@ -1298,16 +1311,18 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
     /// <returns>The clipped gradient vector.</returns>
     /// <remarks>
     /// <para>
-    /// This method converts the vector to a tensor, applies gradient clipping, and converts back to a vector.
+    /// This method converts the vector to a tensor, applies gradient clipping, and converts back to a vector. Zero or a
+    /// negative maximum turns clipping off: the gradient comes back unchanged.
     /// </para>
     /// <para>
     /// <b>For Beginners:</b> This is another safety mechanism to prevent the "exploding gradient" problem,
     /// but specifically for vector inputs. It works just like the tensor version but handles vector data.
     /// </para>
     /// </remarks>
+    /// <exception cref="ArgumentException">Thrown when the maximum norm is NaN or infinite.</exception>
     protected Vector<T> ClipGradient(Vector<T> gradient)
     {
-        return ClipTensorGradient(Tensor<T>.FromVector(gradient), MaxGradNormT).ToVector();
+        return ClipsGradients() ? ClipTensorGradient(Tensor<T>.FromVector(gradient), MaxGradNormT).ToVector() : gradient;
     }
 
     /// <summary>
@@ -8131,6 +8146,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
     }
 
     [ThreadStatic] private static bool t_differentiablePredict;
+    internal static bool DifferentiablePrediction => t_differentiablePredict;
 
     private Tensor<T> PredictFunnel(Tensor<T> input, bool differentiable)
     {
@@ -16306,7 +16322,9 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         // two layouts of the same length ([2, 8] + [2, 3] and [1, 16] + [1, 6]) would share a plan whose slices were
         // traced for the first. The target, which the loss never reads, carries the layout instead: a [1, k] row whose
         // k numbers this model's distinct layouts, so each layout gets its own plan and a repeated one reuses its plan.
-        var layoutTarget = new Tensor<T>(new[] { 1, DeclaredObjectiveLayoutCode(shapes) });
+        // The settings the loss reads are frozen into a plan like the layout, so they are numbered with it.
+        var layoutTarget = ObjectiveTarget(
+            string.Join(";", shapes.Select(shape => string.Join(",", shape))) + "/" + objective.Settings);
         return TrainCustomTapeStep(
             packed,
             layoutTarget,
@@ -16320,15 +16338,23 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
             static (loss, _) => loss,
             objective.Optimizer,
             objective.Parameters,
-            sessionPerOptimizer: true);
+            sessionPerOptimizer: true,
+            eagerReason: objective.EagerReason);
     }
+
+    /// <summary>
+    /// The target of an objective that doesn't read its target: a <c>[1, k]</c> row, with k the number of
+    /// <paramref name="variant"/> among those this network has trained with. Compiled plans are cached by shape, so what a
+    /// trace freezes (a layout, the kind of loss) must be part of the variant; a new variant's plan goes on with the
+    /// optimizer's moments.
+    /// </summary>
+    internal Tensor<T> ObjectiveTarget(string variant) => new(new[] { 1, DeclaredObjectiveLayoutCode(variant) });
 
     private Dictionary<string, int>? _declaredObjectiveLayouts;
 
-    // 1, 2, ... for each distinct list of part shapes a declared objective has packed on this model.
-    private int DeclaredObjectiveLayoutCode(int[][] shapes)
+    // 1, 2, ... for each distinct variant (part shapes and settings) of the objectives trained on this model.
+    private int DeclaredObjectiveLayoutCode(string layout)
     {
-        string layout = string.Join(";", shapes.Select(shape => string.Join(",", shape)));
         _declaredObjectiveLayouts ??= new Dictionary<string, int>(StringComparer.Ordinal);
         if (!_declaredObjectiveLayouts.TryGetValue(layout, out int code))
         {
@@ -18317,11 +18343,12 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         Tensor<T> target,
         Func<Tensor<T>, Tensor<T>> forward,
         Func<Tensor<T>, Tensor<T>, Tensor<T>> lossFunction,
-        out T loss)
+        out T loss,
+        string? eagerReason = null)
     {
         var sink = new System.Runtime.CompilerServices.StrongBox<Tensor<T>?>();
         loss = TrainCustomTapeStep(input, target, forward, lossFunction, optimizer: null, parameterProvider: null,
-            sessionPerOptimizer: false, deferredLoss: sink);
+            sessionPerOptimizer: false, eagerReason: eagerReason, deferredLoss: sink);
         return sink.Value;
     }
 
@@ -18431,6 +18458,13 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         var resolvedOptimizer = ResolveCustomStepOptimizer(optimizer);
         var session = sessionPerOptimizer ? ObjectiveSession(resolvedOptimizer) : FusedSession;
         var layerGraphBreak = eagerReason ?? LayerGraphBreakReason();
+        if (eagerReason is not null && closureObjective is null)
+        {
+            // Nested derivatives need a live tape. Keep the moments wherever the first step put
+            // them, using the configured plan to apply the tape's gradients after a fused step.
+            if (session.IsCommitted) closureObjective = () => loss(forward(input), target);
+            else session.Disable(eagerReason);
+        }
         bool declaredClosureBreak = closureObjective is not null && layerGraphBreak is not null;
 
         // Lazily shaped layers own no parameters until their first forward, and a plan holds only the tensors that
@@ -18444,15 +18478,27 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         // for a gradient penalty, which records nothing under the warm-up's no-grad scope), and the eager step it
         // replaces never ran it twice. If it cannot run there, the objective trains on its eager step.
         bool objective = warmupKey is not null;
-        if (!declaredClosureBreak && input.Length > 0 && (!objective || HasUninitializedParameters)
+        if (!declaredClosureBreak && input.Length > 0 && ((!objective && eagerReason is null) || HasUninitializedParameters)
             && _warmedCustomForwards.Add(warmupKey ?? forward.Method))
         {
             bool wasTraining = IsTrainingMode;
             SetTrainingMode(false);
             try
             {
-                using (new NoGradScope<T>())
-                    forward(input);
+                // An objective can also run another network (e.g. a discriminator) still in training mode.
+                // A shape probe must not update its BatchNorm statistics or consume its random draws.
+                using (AiDotNet.Training.CompiledStepRandom<T>.SuppressDraws())
+                {
+                    if (eagerReason is null)
+                    {
+                        using (new NoGradScope<T>()) forward(input);
+                    }
+                    else
+                    {
+                        using (AiDotNet.Tensors.Helpers.TensorArena.Suspend())
+                        using (new GradientTape<T>()) forward(input);
+                    }
+                }
                 AfterShapeWarmupForward?.Invoke();
             }
             catch (Exception ex) when (objective && eagerFallback is not null && ex is not OutOfMemoryException)
@@ -18523,7 +18569,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
                 ? "model opts out of fused compiled training (per-step host state)"
                 : TrainingForwardSkipsLayersPerStep ? PerStepLayerSkipReason
                 : layerGraphBreak,
-            // Only an explicit layer declaration may bridge a committed closure step to the plan's optimizer.
+            // Only an explicit graph break may route gradients through the plan's optimizer.
             ClosureGraphBreakPolicy = declaredClosureBreak && session.IsCommitted
                 ? Training.ClosureGraphBreakPolicy.UseConfiguredOptimizer
                 : Training.ClosureGraphBreakPolicy.Disallow,
@@ -22030,6 +22076,17 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
     {
         if (consume is null) throw new ArgumentNullException(nameof(consume));
         DetachedTrainingForward(input, consume);
+    }
+
+    /// <summary>
+    /// Predicts with training-time dropout and batch statistics. For differentiable prediction, keep the
+    /// forward on the caller's tape but hold per-step state, including BatchNorm's running statistics.
+    /// </summary>
+    internal Tensor<T> PredictInTrainingMode(Tensor<T> input)
+    {
+        if (!t_differentiablePredict) return ForwardForTrainingDetached(input);
+        using var hold = AiDotNet.Training.CompiledStepRandom<T>.HoldStepState();
+        return AdaptedTrainingForward(input);
     }
 
     private Tensor<T>? DetachedTrainingForward(Tensor<T> input, Action<Tensor<T>>? consume)

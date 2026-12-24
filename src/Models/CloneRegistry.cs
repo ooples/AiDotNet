@@ -501,7 +501,7 @@ public static class CloneRegistry
     private static bool IsExcluded(PropertyInfo property)
         => property.GetCustomAttributes(inherit: true)
             .Select(a => a.GetType().Name)
-            .Any(n => n is "NotConfigurationAttribute" or "ExternalResourceAttribute");
+            .Any(n => n is "NotConfigurationAttribute" or "ExternalResourceAttribute" or "ScratchAttribute");
 
     /// <summary>
     /// Chooses how a value of the given type is carried.
