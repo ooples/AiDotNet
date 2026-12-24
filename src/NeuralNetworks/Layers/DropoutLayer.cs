@@ -283,7 +283,7 @@ public partial class DropoutLayer<T> : LayerBase<T>, IShapeContract
     /// </remarks>
     protected override Tensor<T> ForwardTraced(Tensor<T> input)
     {
-        if (!IsTrainingMode)
+        if (!IsTrainingMode || AiDotNet.Training.DropoutSwitch.IsOff)
             return input;
 
         // Closes #1383: derive a deterministic seed from the layer's

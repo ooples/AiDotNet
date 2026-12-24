@@ -3431,6 +3431,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         using var profilerScope = profilerSession?.Scope(nameof(BuildStreamingSupervisedAsync));
         ResetTrainingReport();
         ValidateLossAttributionConfiguration();
+        _fineTuningConfiguration?.Validate();
         RejectBuildTimeAdversarialTraining(RobustnessBuildPath.StreamingSupervised);
         RejectTrainingConfigurationUnsupportedOnStreaming();
         EnsureStreamingRegularizationCanBeApplied();
@@ -5759,6 +5760,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         var profilerSession = CreateProfilerSession();
         using var _ = profilerSession?.Scope("BuildSupervisedInternalAsync");
         ValidateLossAttributionConfiguration();
+        _fineTuningConfiguration?.Validate();
 
         // Apply GPU configuration first (before any operations that might use GPU)
         ApplyGpuConfiguration();

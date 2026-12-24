@@ -1,3 +1,5 @@
+using System.Linq;
+using System;
 using AiDotNet.LinearAlgebra;
 using AiDotNet.LoRA;
 using AiDotNet.LoRA.Adapters;
@@ -237,21 +239,67 @@ public class LoRAValidationTests
     }
 
     [Fact(Timeout = 60000)]
-    public async Task DefaultLoRAConfiguration_QLoRAAdapter_ThrowsInvalidOperationException()
+    public async Task DefaultLoRAConfiguration_QLoRAAdapter_WrapsDenseLayersWithItsSettings()
     {
-        // QLoRA has incompatible constructor signature (4th param is QuantizationType, not bool)
-        // This should throw a helpful error message
-        // Arrange
+        await Task.Yield();
         var prototypeBase = new DenseLayer<double>(5);
         prototypeBase.ResolveFromShape(new[] { 10 });
-        var qloraAdapter = new QLoRAAdapter<double>(prototypeBase, rank: 4);
-        var config = new DefaultLoRAConfiguration<double>(rank: 4, alpha: 4, freezeBaseLayer: true, loraAdapter: qloraAdapter);
+        var example = new QLoRAAdapter<double>(prototypeBase, rank: 4, quantizationType: QLoRAAdapter<double>.QuantizationType.INT4,
+            useDoubleQuantization: false, quantizationBlockSize: 16);
+        var config = new DefaultLoRAConfiguration<double>(rank: 4, alpha: 4, freezeBaseLayer: true, loraAdapter: example);
         var baseLayer = new DenseLayer<double>(5);
         baseLayer.ResolveFromShape(new[] { 10 });
 
-        // Act & Assert
-        var ex = Assert.Throws<InvalidOperationException>(() => config.ApplyLoRA(baseLayer));
-        Assert.Contains("compatible constructor", ex.Message);
+        var adapter = Assert.IsType<QLoRAAdapter<double>>(config.ApplyLoRA(baseLayer));
+        Assert.Equal(QLoRAAdapter<double>.QuantizationType.INT4, adapter.Quantization);
+        Assert.False(adapter.UsesDoubleQuantization);
+        Assert.Equal(16, adapter.BlockSize);
+        Assert.True(adapter.IsBaseLayerFrozen);
+        // Each block of 16 weights has at most 16 different values: 4 bits. Here a block is a run of the output-major weights.
+        var weights = baseLayer.GetParameters().ToArray();
+        var outputMajor = Enumerable.Range(0, 50).Select(k => weights[k % 10 * 5 + k / 10]).ToArray();
+        double span = outputMajor.Take(16).Max() - outputMajor.Take(16).Min();
+        Assert.All(outputMajor.Take(16), weight =>
+        {
+            double steps = (weight - outputMajor.Take(16).Min()) / (span / 15);
+            Assert.Equal(Math.Round(steps), steps, 6);
+        });
+    }
+
+    /// <summary>NF4 rounds to one of 16 levels between -1 and 1 times the largest weight of a block (Dettmers et al., 2023).</summary>
+    [Fact(Timeout = 60000)]
+    public async Task QLoRAAdapter_NormalFloat_UsesNegativeAndPositiveLevels()
+    {
+        await Task.Yield();
+        var layer = new DenseLayer<double>(8);
+        layer.ResolveFromShape(new[] { 8 });
+        var before = Enumerable.Range(0, layer.GetParameters().Length).Select(k => Math.Sin(1.7 * k)).ToArray();
+        layer.SetParameters(new AiDotNet.Tensors.LinearAlgebra.Vector<double>(before));
+        _ = new QLoRAAdapter<double>(layer, rank: 2, useDoubleQuantization: false, quantizationBlockSize: 64);
+        var after = layer.GetParameters().ToArray();
+        double largest = before.Take(64).Max(Math.Abs);
+        for (int k = 0; k < 64; k++)
+        {
+            // The widest gap between two levels is 0.304.
+            Assert.True(Math.Abs(after[k] - before[k]) <= 0.1525 * largest, $"{before[k]} became {after[k]}");
+        }
+
+        Assert.InRange(after.Take(64).Distinct().Count(), 12, 16);
+        Assert.Equal(before.Skip(64), after.Skip(64));   // the bias isn't rounded
+    }
+
+    [Fact(Timeout = 60000)]
+    public async Task QLoRAAdapter_KeepsTheActivationAndAcceptsSequences()
+    {
+        await Task.Yield();
+        var layer = new DenseLayer<double>(3, new AiDotNet.ActivationFunctions.ReLUActivation<double>() as IActivationFunction<double>);
+        layer.ResolveFromShape(new[] { 4 });
+        var adapter = new QLoRAAdapter<double>(layer, rank: 2);   // a new adapter adds zero
+        var input = new Tensor<double>(Enumerable.Range(0, 24).Select(k => Math.Sin(k)).ToArray(), new[] { 2, 3, 4 });
+        var output = adapter.Forward(input);
+        Assert.Equal(new[] { 2, 3, 3 }, output.Shape.ToArray());
+        Assert.Equal(layer.Forward(input).ToArray(), output.ToArray());
+        Assert.All(output.ToArray(), value => Assert.True(value >= 0));
     }
 
     [Fact(Timeout = 60000)]

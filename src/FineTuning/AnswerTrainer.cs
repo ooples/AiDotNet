@@ -4,6 +4,7 @@ using AiDotNet.Models.Options;
 using AiDotNet.NeuralNetworks;
 using AiDotNet.Optimizers;
 using AiDotNet.Tensors.Engines;
+using AiDotNet.Training;
 
 namespace AiDotNet.FineTuning;
 
@@ -76,10 +77,12 @@ internal sealed class ExampleScores<T>
 internal sealed class AnswerTrainer<T>
 {
     private readonly AdamWOptimizer<T, Tensor<T>, Tensor<T>> _optimizer;
+    private readonly bool _dropout;
 
     /// <param name="updates">How many updates the run makes: the rate rises over the first <see cref="FineTuningOptions{T}.WarmupRatio"/>
     /// of them and then falls linearly to zero, as in Hugging Face's trainer, but the first update already has a rate above zero.</param>
-    public AnswerTrainer(NeuralNetworkBase<T> network, FineTuningOptions<T> options, double learningRate, int updates)
+    /// <param name="dropout">Whether the network's dropout layers are active.</param>
+    public AnswerTrainer(NeuralNetworkBase<T> network, FineTuningOptions<T> options, double learningRate, int updates, bool dropout)
     {
         int warmup = (int)Math.Ceiling(updates * options.WarmupRatio);
         _optimizer = new AdamWOptimizer<T, Tensor<T>, Tensor<T>>(network, new AdamWOptimizerOptions<T, Tensor<T>, Tensor<T>>
@@ -91,7 +94,7 @@ internal sealed class AnswerTrainer<T>
             LearningRateScheduler = new LinearWarmupScheduler(learningRate, warmup, updates, learningRate / Math.Max(1, warmup)),
             SchedulerStepMode = SchedulerStepMode.StepPerBatch,
         });
-        Network = network;
+        (Network, _dropout) = (network, dropout);
     }
 
     public NeuralNetworkBase<T> Network { get; }
@@ -103,6 +106,7 @@ internal sealed class AnswerTrainer<T>
     {
         var shares = batches.Count == 1 ? batches : batches.Select(batch =>
             (batch.Input, (Func<Tensor<T>, Tensor<T>>)(output => FineTuningObjectives<T>.Scale(batch.Loss(output), 1.0 / batches.Count)))).ToArray();
+        using var off = _dropout ? null : DropoutSwitch.Off();
         return MathHelper.GetNumericOperations<T>().ToDouble(Network.TrainWithCustomLosses(shares, _optimizer));
     }
 }

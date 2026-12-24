@@ -196,6 +196,7 @@ public static class CompiledStepRandom<T>
     internal static Tensor<T> InvertedDropoutMask(int[] shape, Random random, double rate)
     {
         Guard.NotNull(random);
+        if (DropoutSwitch.IsOff) return Tensor<T>.CreateDefault(shape, NumOps.One);
         T rateT = NumOps.FromDouble(rate);
         T keep = NumOps.FromDouble(1.0 / (1.0 - rate));
         return DrawData<T>(shape, m =>

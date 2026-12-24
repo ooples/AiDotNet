@@ -8,54 +8,25 @@ namespace AiDotNet.LoRA.Adapters;
 /// <typeparam name="T">The numeric type used for calculations, typically float or double.</typeparam>
 /// <remarks>
 /// <para>
-/// QLoRA extends the LoRA (Low-Rank Adaptation) technique by quantizing the base layer's weights
-/// to 4-bit precision while keeping the LoRA adapter matrices (A and B) in full precision.
-/// This achieves dramatic memory savings (typically 4x reduction) while maintaining training quality
-/// comparable to full 16-bit fine-tuning.
+/// The wrapped layer's weights are rounded to 4-bit values and frozen, and full-precision LoRA matrices learn on top of them.
+/// So the matrices also learn to make up for the rounding.
 /// </para>
 /// <para>
-/// <b>Key Features:</b>
-/// - Base layer weights stored in 4-bit precision (INT4 or NF4)
-/// - LoRA matrices (A and B) remain in full precision for accurate gradient updates
-/// - Double quantization for constant quantization parameters (further memory savings)
-/// - Paged optimizers support for handling memory spikes during training
-/// - Dequantization happens on-the-fly during forward pass
-/// </para>
-/// <para>
-/// <b>Memory Savings:</b>
-/// For a typical transformer layer with 1000x1000 weights:
-/// - Standard 16-bit: 2MB for weights
-/// - QLoRA 4-bit base: 0.5MB for base weights + full precision LoRA (e.g., 32KB for rank 8)
-/// - Total savings: ~75% memory reduction on base weights
+/// The rounded weights are still stored at full precision. This adapter shows what 4-bit weights do to a model's accuracy, but it
+/// doesn't save memory yet.
 /// </para>
 /// <para>
 /// <b>Quantization Types:</b>
-/// - INT4: Uniform 4-bit integer quantization (-8 to 7)
-/// - NF4 (4-bit Normal Float): Information-theoretically optimal for normally distributed weights
+/// - INT4: Uniform 4-bit integer quantization
+/// - NF4 (4-bit Normal Float): levels that follow a normal distribution, as trained weights roughly do
 /// </para>
 /// <para>
-/// <b>For Beginners:</b> QLoRA is an advanced technique that makes fine-tuning large models
-/// even more memory-efficient than standard LoRA. Here's how it works:
-///
-/// Imagine you have a huge model with millions of parameters:
-/// - Standard LoRA: Freezes the base model, trains small adapters (huge memory savings)
-/// - QLoRA: Does the same BUT also compresses the base model to 4-bit (even more savings!)
-///
-/// Think of it like storing a high-resolution image:
-/// - Original model: Full 16-bit floating point (2 bytes per number)
-/// - QLoRA base: Compressed to 4-bit (0.5 bytes per number)
-/// - LoRA adapters: Still full precision (for accurate learning)
-///
-/// The result: You can fine-tune models 4x larger on the same hardware, or use 4x less GPU memory!
-///
-/// <b>When to use QLoRA vs Standard LoRA:</b>
-/// - Use QLoRA when: GPU memory is very limited, model is huge, inference speed is critical
-/// - Use Standard LoRA when: Memory is not a constraint, maximum accuracy is needed
-/// - Both achieve similar quality in practice, QLoRA just uses less memory
-///
-/// <b>Trade-offs:</b>
-/// - Pros: 75% less memory, same performance as 16-bit LoRA, faster inference after merging
-/// - Cons: Slightly slower forward pass (dequantization overhead), more complex implementation
+/// To use it for a whole model, give <c>AiModelBuilder.ConfigureLoRA</c> a <see cref="DefaultLoRAConfiguration{T}"/> with a
+/// <see cref="QLoRAAdapter{T}"/>. Dense layers get this adapter, other layers stay as they are.
+/// </para>
+/// <para>
+/// <b>For Beginners:</b> Rounding a weight to 4 bits is like painting with 16 colours instead of millions. The small trainable
+/// matrices correct what the rounding spoils and teach the model your task.
 /// </para>
 /// <para>
 /// <b>Research Background:</b>
@@ -161,16 +132,6 @@ public partial class QLoRAAdapter<T> : LoRAAdapterBase<T>
     /// Optional - set to null for symmetric quantization.
     /// </remarks>
     private T[]? _quantizationZeroPoints;
-
-    /// <summary>
-    /// Cached dequantized weights for forward pass.
-    /// </summary>
-    /// <remarks>
-    /// Weights are dequantized at the start of forward pass and cached to avoid repeated dequantization.
-    /// Cleared after backward pass to save memory.
-    /// </remarks>
-    [AiDotNet.Attributes.Scratch]
-    private Matrix<T>? _dequantizedWeights;
 
     /// <summary>
     /// NF4 quantization lookup table (16 values optimized for normal distribution).
@@ -318,6 +279,7 @@ public partial class QLoRAAdapter<T> : LoRAAdapterBase<T>
         _quantizedScaleCodes = null;
         _quantizationZeroPoints = new T[numBlocks];
 
+        T zero = NumOps.Zero;
         for (int blockIdx = 0; blockIdx < numBlocks; blockIdx++)
         {
             int blockStart = blockIdx * _quantizationBlockSize;
@@ -335,18 +297,13 @@ public partial class QLoRAAdapter<T> : LoRAAdapterBase<T>
                     maxVal = weights[i];
             }
 
-            // Compute scale and zero point
-            T range = NumOps.Subtract(maxVal, minVal);
-
-            // Guard against zero or near-zero range (constant/nearly-constant blocks)
-            // This happens with bias-only columns or pruned weights
-            if (!NumOps.GreaterThan(range, NumOps.FromDouble(1e-12)))
-            {
-                range = NumOps.FromDouble(1e-12);
-            }
-
-            T scale = NumOps.Divide(range, NumOps.FromDouble(15.0)); // 4-bit has 16 levels (0-15)
-            T zeroPoint = minVal;
+            // INT4 spreads 16 even steps from the smallest to the largest weight. NF4's levels lie between -1 and 1 and are
+            // multiplied by the largest absolute weight. A block of equal weights gets a tiny range instead of zero.
+            bool normalFloat = _quantizationType == QuantizationType.NF4;
+            double low = Convert.ToDouble(minVal), high = Convert.ToDouble(maxVal);
+            double range = Math.Max(normalFloat ? Math.Max(Math.Abs(low), Math.Abs(high)) : high - low, 1e-12);
+            T scale = NumOps.FromDouble(range / 15.0);
+            T zeroPoint = normalFloat ? zero : minVal;
 
             _quantizationScales[blockIdx] = scale;
             _quantizationZeroPoints[blockIdx] = zeroPoint;
@@ -376,6 +333,11 @@ public partial class QLoRAAdapter<T> : LoRAAdapterBase<T>
         {
             DoubleQuantizeScales();
         }
+
+        // The layer computes with the rounded weights, so its activation, its bias, sequences, saving and copying work as in
+        // any other LoRA adapter. The codes are not needed after that.
+        _baseLayer.SetParameters(ReplaceBaseWeightsWithOutputMajor(baseParams, DequantizeWeights()));
+        (_quantizedWeights, _quantizationScales, _quantizedScaleCodes, _quantizationZeroPoints) = (null, null, null, null);
     }
 
     /// <summary>
@@ -648,65 +610,6 @@ public partial class QLoRAAdapter<T> : LoRAAdapterBase<T>
     }
 
     /// <summary>
-    /// Performs the forward pass through both quantized base and LoRA layers.
-    /// </summary>
-    /// <param name="input">Input tensor.</param>
-    /// <returns>Sum of dequantized base layer output and LoRA output.</returns>
-    /// <remarks>
-    /// <para>
-    /// The forward pass:
-    /// 1. Dequantizes base layer weights (if not already cached)
-    /// 2. Computes base layer output with dequantized weights
-    /// 3. Computes LoRA layer output (full precision)
-    /// 4. Returns sum of both outputs
-    /// </para>
-    /// <para>
-    /// <b>For Beginners:</b> This is where we use the compressed model for prediction.
-    /// The steps are:
-    /// 1. Decompress the base weights from 4-bit to full precision
-    /// 2. Run the input through the decompressed base layer
-    /// 3. Run the input through the LoRA adapter (always full precision)
-    /// 4. Add the results together
-    ///
-    /// The decompression happens automatically - from the outside, it looks like a normal layer!
-    /// </para>
-    /// </remarks>
-    protected override Tensor<T> ForwardTraced(Tensor<T> input)
-    {
-        // Dequantize weights if not cached
-        if (_dequantizedWeights == null)
-        {
-            _dequantizedWeights = DequantizeWeights();
-        }
-
-        // Compute base layer output with dequantized weights
-        // We manually compute the dense layer forward pass to use our dequantized weights
-        int batchSize = input.Shape[0];
-        int inputSize = input.Shape.Length > 1 ? input.Shape[1] : input.Length;
-        int outputSize = GetOutputLayerShape().RequireConcrete("Sizing a LoRA adapter's low-rank factors")[0];
-
-        // View input as [batchSize, inputSize] and compute: input * weights^T
-        Tensor<T> inputMatrix = Engine.Reshape(input, [batchSize, inputSize]);
-        Tensor<T> baseOutputMatrix = Engine.TensorMatMul(
-            inputMatrix, Tensor<T>.FromMatrix(Engine.MatrixTranspose(_dequantizedWeights)));
-
-        // Add biases (get from base layer parameters), broadcast over the batch; a base layer
-        // built without a bias has none to add
-        Vector<T> baseParams = _baseLayer.GetParameters();
-        int weightCount = inputSize * outputSize;
-        Tensor<T>? biasRows = BaseBiasRows(baseParams, weightCount, outputSize, batchSize);
-        Tensor<T> baseOutput = biasRows is null ? baseOutputMatrix : Engine.TensorAdd(baseOutputMatrix, biasRows);
-
-        // Forward through LoRA layer
-        Tensor<T> loraOutput = _loraLayer.Forward(input);
-
-        // Sum the outputs
-        Tensor<T> result = Engine.TensorAdd(baseOutput, loraOutput);
-
-        return result;
-    }
-
-    /// <summary>
     /// Merges the LoRA adaptation into the base layer and returns a quantized merged layer.
     /// </summary>
     /// <returns>A new DenseLayer with LoRA weights merged and quantized.</returns>
@@ -743,9 +646,6 @@ public partial class QLoRAAdapter<T> : LoRAAdapterBase<T>
             throw new InvalidOperationException("QLoRAAdapter only supports DenseLayer or FullyConnectedLayer base layers");
         }
 
-        // Dequantize base weights
-        Matrix<T> dequantizedBaseWeights = DequantizeWeights();
-
         // Get the LoRA weight contribution
         Matrix<T> loraWeights = _loraLayer.MergeWeights();
 
@@ -754,33 +654,14 @@ public partial class QLoRAAdapter<T> : LoRAAdapterBase<T>
         int outputSize = GetOutputLayerShape().RequireConcrete("Sizing a LoRA adapter's low-rank factors")[0];
 
         // Merge weights
-        // dequantizedBaseWeights is [outputSize, inputSize]
         // loraWeights from MergeWeights() is [inputSize, outputSize], so its transpose lines up.
         // The sum is written back in the base layer's own weight order (DenseLayer input-major,
         // FullyConnectedLayer output-major); biases are copied unchanged (LoRA doesn't modify biases).
         Vector<T> baseParams = _baseLayer.GetParameters();
-        Matrix<T> mergedWeights = Engine.MatrixAdd(dequantizedBaseWeights, Engine.MatrixTranspose(loraWeights));
+        Matrix<T> mergedWeights = Engine.MatrixAdd(ReadOutputMajorBaseWeights(baseParams, outputSize, inputSize), Engine.MatrixTranspose(loraWeights));
         Vector<T> mergedParams = ReplaceBaseWeightsWithOutputMajor(baseParams, mergedWeights);
 
         // Use helper method to clone base layer and preserve activation function
         return CreateMergedLayerWithClone(mergedParams);
-    }
-
-    /// <summary>
-    /// Resets the internal state of the adapter.
-    /// </summary>
-    /// <remarks>
-    /// <para>
-    /// Clears cached dequantized weights and resets both base and LoRA layers.
-    /// </para>
-    /// <para>
-    /// <b>For Beginners:</b> This clears the adapter's memory, including any cached
-    /// decompressed weights. Useful when starting a new batch or switching tasks.
-    /// </para>
-    /// </remarks>
-    public override void ResetState()
-    {
-        base.ResetState();
-        _dequantizedWeights = null;
     }
 }

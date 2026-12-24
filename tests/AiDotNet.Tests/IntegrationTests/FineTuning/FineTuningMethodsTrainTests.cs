@@ -130,30 +130,53 @@ public class FineTuningMethodsTrainTests
 
     /// <summary>Batches differ from step to step, so a compiled step that kept its first batch would end elsewhere.</summary>
     [Theory(Timeout = 300000)]
-    [InlineData(FineTuningMethodType.DPO)]
-    [InlineData(FineTuningMethodType.KTO)]
-    [InlineData(FineTuningMethodType.RRHF)]
-    public async Task ConfigureJitCompilation_GivesTheSameWeights(FineTuningMethodType method)
+    [InlineData(FineTuningMethodType.DPO, false)]
+    [InlineData(FineTuningMethodType.DPO, true)]
+    [InlineData(FineTuningMethodType.KTO, false)]
+    [InlineData(FineTuningMethodType.RRHF, true)]
+    public async Task ConfigureJitCompilation_GivesTheSameWeights(FineTuningMethodType method, bool adapters)
     {
         var task = Text();
-        var network = task.Network();
-        network.Predict(new Tensor<double>(new[] { 1.0 }, new[] { 1, 1 }));   // creates the weights
-        var weights = network.GetParameters();
+        var network = Started(task.Network());
+        if (adapters) network.Layers[1] = new StandardLoRAAdapter<double>(network.Layers[1], 2);
         async Task<double[]> Train(JitCompilationConfig compilation)
         {
-            network = task.Network();
-            network.Predict(new Tensor<double>(new[] { 1.0 }, new[] { 1, 1 }));
-            network.SetParameters(weights);
-            var same = new Problem { Network = () => network, X = task.X, Y = task.Y };
+            var same = new Problem { Network = () => (NeuralNetworkBase<double>)network.Clone(), X = task.X, Y = task.Y };
+            var start = new Start();
             var built = await Build(same, new FineTuningConfiguration<double, Tensor<double>, Tensor<double>>
             {
                 Enabled = true, Options = Options(method), TrainingData = DataFor(method, task),
-            }, new Start(), builder => builder.ConfigureJitCompilation(compilation));
-            return built.GetParameters().ToArray();
+            }, start, builder => builder.ConfigureJitCompilation(compilation));
+            var weights = built.GetParameters().ToArray();
+            Assert.True(LargestChange(start.Weights, weights) > 1e-4, "Nothing was learned.");
+            return start.Weights.Concat(weights).ToArray();
         }
 
         double largest = LargestChange(await Train(JitCompilationConfig.Disabled), await Train(JitCompilationConfig.Default));
         Assert.True(largest < 1e-9, $"Largest difference {largest:R}");
+    }
+
+    /// <summary>With dropout off, a network with a dropout layer must learn exactly what the same network without one learns.</summary>
+    [Theory(Timeout = 120000)]
+    [InlineData(FineTuningMethodType.DPO, null, false)]
+    [InlineData(FineTuningMethodType.DPO, true, true)]
+    [InlineData(FineTuningMethodType.SFT, null, true)]
+    [InlineData(FineTuningMethodType.SFT, false, false)]
+    public async Task UseDropout_TurnsTheDropoutLayersOnOrOff(FineTuningMethodType method, bool? useDropout, bool active)
+    {
+        var task = Text();
+        var plain = Started(LanguageModel(Vocabulary));
+        var dropping = Started(LanguageModel(Vocabulary, new DropoutLayer<double>(0.5)));
+        dropping.SetParameters(plain.GetParameters());
+        async Task<double[]> Train(NeuralNetworkBase<double> network)
+        {
+            var options = Options(method);
+            options.UseDropout = useDropout;
+            return (await Create(options).FineTuneAsync(network, DataFor(method, task))).GetParameters().ToArray();
+        }
+
+        double difference = LargestChange(await Train(plain), await Train(dropping));
+        Assert.True(active ? difference > 1e-6 : difference < 1e-12, $"Largest difference {difference:R}");
     }
 
     [Fact(Timeout = 120000)]
@@ -232,6 +255,124 @@ public class FineTuningMethodsTrainTests
         Assert.Null(loaded.GetOptions().LearningRate);
     }
 
+    [Theory(Timeout = 60000)]
+    [InlineData("4", "RLAIF")]
+    [InlineData("27", "KnowledgeDistillation")]
+    [InlineData("\"SLiCHF\"", "SLiCHF")]
+    [InlineData("99", "99")]
+    public async Task OldFile_WithARemovedMethod_SaysSo(string saved, string name)
+    {
+        await Task.Yield();
+        var method = new SupervisedFineTuning<double, Tensor<double>, Tensor<double>>(new FineTuningOptions<double>());
+        string json = Newtonsoft.Json.JsonConvert.SerializeObject(method.GetOptions());
+        Assert.Contains("\"MethodType\":0", json);
+        json = json.Replace("\"MethodType\":0", "\"MethodType\":" + saved);
+        var error = Assert.Throws<NotSupportedException>(() => method.Deserialize(System.Text.Encoding.UTF8.GetBytes(json)));
+        Assert.Contains(name, error.Message);
+    }
+
+    /// <summary>Without a reward function the build stops before the main fit.</summary>
+    [Theory(Timeout = 60000)]
+    [InlineData(FineTuningMethodType.GRPO)]
+    [InlineData(FineTuningMethodType.RLHF)]
+    [InlineData(FineTuningMethodType.PPO)]
+    public async Task Validate_NamesTheMissingRewardFunction(FineTuningMethodType method)
+    {
+        var task = Classification();
+        var configuration = new FineTuningConfiguration<double, Tensor<double>, Tensor<double>>
+        {
+            Enabled = true, Options = Options(method), TrainingData = DataFor(method, task),
+        };
+        Assert.Contains("RewardFunction", Assert.Throws<InvalidOperationException>(configuration.Validate).Message);
+        var network = Started(task.Network(), Features);
+        var before = network.GetParameters().ToArray();
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(() => new AiModelBuilder<double, Tensor<double>, Tensor<double>>()
+            .ConfigureModel(network).ConfigureDataLoader(DataLoaders.FromTensors(task.X, task.Y)).ConfigureFineTuning(configuration).BuildAsync());
+        Assert.Contains("RewardFunction", error.Message);
+        Assert.Equal(before, network.GetParameters().ToArray());
+        configuration.RewardFunction = task.Reward;
+        configuration.Validate();
+    }
+
+    [Fact(Timeout = 300000)]
+    public async Task RewardFunction_IsMentionedInTheSavedResult()
+    {
+        var task = Classification();
+        var network = task.Network();
+        var result = await new AiModelBuilder<double, Tensor<double>, Tensor<double>>()
+            .ConfigureModel(network)
+            .ConfigureDataLoader(DataLoaders.FromTensors(task.X, task.Y))
+            .ConfigureOptimizer(new AdamWOptimizer<double, Tensor<double>, Tensor<double>>(network,
+                new AdamWOptimizerOptions<double, Tensor<double>, Tensor<double>> { InitialLearningRate = 1e-3, MaxIterations = 2, BatchSize = 4 }))
+            .ConfigureFineTuning(new FineTuningConfiguration<double, Tensor<double>, Tensor<double>>
+            {
+                Enabled = true, Options = Options(FineTuningMethodType.GRPO), RewardFunction = task.Reward,
+                TrainingData = DataFor(FineTuningMethodType.GRPO, task),
+            })
+            .BuildAsync();
+        var loaded = new AiDotNet.Models.Results.AiModelResult<double, Tensor<double>, Tensor<double>>();
+        loaded.Deserialize(result.Serialize());
+        Assert.Contains(loaded.TrainingNotices, notice => notice.Contains("GRPO") && notice.Contains("reward function"));
+    }
+
+    [Fact(Timeout = 60000)]
+    public async Task EveryMethod_ChecksItsArguments_AndStopsWhenCancelled()
+    {
+        var task = Text();
+        var network = Started(task.Network());
+        var names = new HashSet<string>();
+        foreach (FineTuningMethodType type in Enum.GetValues(typeof(FineTuningMethodType)))
+        {
+            var method = Create(Options(type));
+            Assert.True(names.Add(method.MethodName) || type == FineTuningMethodType.PPO, method.MethodName);
+            Assert.Equal(type is FineTuningMethodType.RLHF or FineTuningMethodType.PPO or FineTuningMethodType.GRPO, method.RequiresRewardModel);
+            var data = DataFor(type, task);
+            method.RewardFunction = task.Reward;
+            IFullModel<double, Tensor<double>, Tensor<double>>? missing = null;
+#pragma warning disable CS8604 // the check for null is what is tested
+            await Assert.ThrowsAsync<ArgumentNullException>(async () => await method.FineTuneAsync(missing, data));
+#pragma warning restore CS8604
+            await Assert.ThrowsAsync<ArgumentException>(async () => await method.FineTuneAsync(network, new FineTuningData<double, Tensor<double>, Tensor<double>>()));
+            using var cancelled = new CancellationTokenSource();
+            cancelled.Cancel();
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(async () => await method.FineTuneAsync(network, data, cancelled.Token));
+        }
+
+        await Assert.ThrowsAsync<ArgumentException>(async () => await Create(Options(FineTuningMethodType.DPO)).FineTuneAsync(network, DataFor(FineTuningMethodType.SFT, task)));
+    }
+
+    [Fact(Timeout = 60000)]
+    public async Task ZeroLearningRate_ChangesNothing_AndOneExampleIsEnough()
+    {
+        var task = Text();
+        var network = Started(task.Network());
+        var one = new FineTuningData<double, Tensor<double>, Tensor<double>> { Inputs = new[] { task.Questions[0] }, Outputs = new[] { task.Preferred[0] } };
+        var options = Options(FineTuningMethodType.SFT);
+        options.LearningRate = 0;
+        Assert.Equal(network.GetParameters().ToArray(), (await Create(options).FineTuneAsync(network, one)).GetParameters().ToArray());
+        options.LearningRate = 0.01;
+        var method = Create(options);
+        Assert.True((await method.EvaluateAsync(await method.FineTuneAsync(network, one), one)).ValidationLoss < (await method.EvaluateAsync(network, one)).ValidationLoss);
+    }
+
+    [Fact(Timeout = 60000)]
+    public async Task Data_KnowsWhatItHolds_AndCanBeDivided()
+    {
+        await Task.Yield();
+        var task = Text();
+        var data = DataFor(FineTuningMethodType.DPO, task);
+        Assert.True(data.HasPairwisePreferenceData);
+        Assert.False(data.HasSFTData);
+        Assert.True(DataFor(FineTuningMethodType.SFT, task).HasSFTData);
+        var (train, validation) = data.Split(0.25, seed: 1);
+        Assert.Equal(Samples, train.Count + validation.Count);
+        Assert.Equal(3, validation.Count);
+        Assert.Empty(train.Inputs.Intersect(validation.Inputs));
+        var part = data.Subset(new[] { 5, 2 });
+        Assert.Same(task.Questions[5], part.Inputs[0]);
+        Assert.Same(task.Rejected[2], part.RejectedOutputs[1]);
+    }
+
     /// <summary>The method that <c>AiModelBuilder</c> creates for these options.</summary>
     internal static FineTuningBase<double, Tensor<double>, Tensor<double>> Create(FineTuningOptions<double> options) =>
         (FineTuningBase<double, Tensor<double>, Tensor<double>>)((typeof(AiModelBuilder<double, Tensor<double>, Tensor<double>>)
@@ -239,9 +380,16 @@ public class FineTuningMethodsTrainTests
             .Invoke(null, new object[] { options }) ?? throw new InvalidOperationException("No method was created."));
 
     /// <summary>A small language model whose next token depends on the last one.</summary>
-    internal static NeuralNetwork<double> LanguageModel(int vocabulary) => new(new NeuralNetworkArchitecture<double>(
+    internal static NeuralNetwork<double> LanguageModel(int vocabulary, params ILayer<double>[] between) => new(new NeuralNetworkArchitecture<double>(
         InputType.OneDimensional, NeuralNetworkTaskType.TextGeneration, NetworkComplexity.Simple, inputSize: 1, outputSize: vocabulary,
-        layers: new List<ILayer<double>> { new EmbeddingLayer<double>(vocabulary, 16), new DenseLayer<double>(vocabulary) }));
+        layers: new ILayer<double>[] { new EmbeddingLayer<double>(vocabulary, 16) }.Concat(between).Append(new DenseLayer<double>(vocabulary)).ToList()));
+
+    /// <summary>The network after a prediction, which creates its weights.</summary>
+    private static NeuralNetworkBase<double> Started(NeuralNetworkBase<double> network, int width = 1)
+    {
+        network.Predict(new Tensor<double>(new[] { 1, width }));
+        return network;
+    }
 
     private static FineTuningOptions<double> Options(FineTuningMethodType method) => new()
     {
@@ -330,7 +478,7 @@ public class FineTuningMethodsTrainTests
     private static DenseLayer<double> Prototype()
     {
         var layer = new DenseLayer<double>(Classes);
-        layer.Forward(new Tensor<double>(new[] { 1, Features }));   // gives it its input size
+        layer.ResolveFromShape(new[] { Features });
         return layer;
     }
 

@@ -71,6 +71,9 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             _fineTuningConfiguration.TrainingData,
             cancellationToken).ConfigureAwait(false);
 
+        if (_fineTuningConfiguration.RewardFunction is not null)
+            _trainingNotices.Add($"Fine-tuning ({ftImpl.MethodName}) used a reward function. It is not saved with the model.");
+
         // Rebind so downstream metric/checkpoint code sees the fine-tuned model.
         _model = fineTunedModel;
         return fineTunedModel;

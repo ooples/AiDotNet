@@ -331,7 +331,7 @@ internal sealed partial class FedformerNetwork<T> : LayerBase<T>, IShapeContract
     // refills it in place before every replay instead of reusing the traced step's mask.
     private Tensor<T> Drop(Tensor<T> x)
     {
-        if (!IsTrainingMode || _dropout <= 0) return x;
+        if (!IsTrainingMode || _dropout <= 0 || AiDotNet.Training.DropoutSwitch.IsOff) return x;
         var mask = AiDotNet.Training.CompiledStepRandom<T>.Draw(x._shape, FillDropoutMask);
         return Engine.TensorMultiply(x, mask);
     }

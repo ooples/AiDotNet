@@ -97,6 +97,9 @@ public class DefaultLoRAConfiguration<T> : ILoRAConfiguration<T>
 {
     private readonly Type _adapterType;
 
+    // How the example QLoRA adapter rounds weights; null for other adapters.
+    private readonly (QLoRAAdapter<T>.QuantizationType Type, bool DoubleScales, int BlockSize)? _fourBit;
+
     /// <summary>
     /// Gets the rank of the low-rank decomposition to use for adapted layers.
     /// </summary>
@@ -190,6 +193,8 @@ public class DefaultLoRAConfiguration<T> : ILoRAConfiguration<T>
         Alpha = alpha;
         FreezeBaseLayer = freezeBaseLayer;
         _adapterType = loraAdapter?.GetType() ?? typeof(StandardLoRAAdapter<T>);
+        if (loraAdapter is QLoRAAdapter<T> example)
+            _fourBit = (example.Quantization, example.UsesDoubleQuantization, example.BlockSize);
     }
 
     /// <summary>
@@ -576,13 +581,18 @@ public class DefaultLoRAConfiguration<T> : ILoRAConfiguration<T>
     /// (ILayer&lt;T&gt;, int, double, bool) for (layer, rank, alpha, freezeBaseLayer).
     /// </para>
     /// <para>
-    /// If the adapter type does not have this exact constructor signature (e.g., QLoRAAdapter
-    /// which has additional quantization parameters), this method will throw with a helpful
-    /// error message explaining how to properly instantiate that adapter type.
+    /// A <see cref="QLoRAAdapter{T}"/> is created with the settings of the adapter that was passed in. Any other adapter type
+    /// without this signature gives an error that explains what is missing.
     /// </para>
     /// </remarks>
     private ILayer<T> CreateAdapter(ILayer<T> layer)
     {
+        // As in the QLoRA paper, only dense layers are adapted.
+        if (_fourBit is { } fourBit)
+            return layer is DenseLayer<T> or FullyConnectedLayer<T>
+                ? new QLoRAAdapter<T>(layer, Rank, Alpha, fourBit.Type, fourBit.DoubleScales, fourBit.BlockSize, FreezeBaseLayer)
+                : layer;
+
         // Try to find a constructor matching (ILayer<T>, int, double, bool)
         var constructors = _adapterType.GetConstructors();
 
@@ -636,7 +646,6 @@ public class DefaultLoRAConfiguration<T> : ILoRAConfiguration<T>
             $"Adapter type '{_adapterType.Name}' does not have a compatible constructor signature. " +
             $"Expected signature: (ILayer<T> layer, int rank, double alpha, bool freezeBaseLayer, ...) " +
             $"where the 4th parameter is bool (freezeBaseLayer). " +
-            $"Some adapters like QLoRAAdapter have different parameter orders and require explicit instantiation. " +
             $"Use DefaultLoRAConfiguration with StandardLoRAAdapter (default) or pass a pre-created adapter instance.");
     }
 }

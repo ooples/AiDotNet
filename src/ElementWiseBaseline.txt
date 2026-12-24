@@ -1716,7 +1716,7 @@
 2	ADNELEM002|AiDotNet.LoRA.Adapters.LoKrAdapter<T>.LoKrAdapter(AiDotNet.Interfaces.ILayer<T>, int, double, bool)
 4	ADNELEM002|AiDotNet.LoRA.Adapters.MoRAAdapter<T>.GenerateOrthogonalMatrix(int, int)
 1	ADNELEM002|AiDotNet.LoRA.Adapters.NOLAAdapter<T>.GenerateRandomBasis(int, int, int)
-8	ADNELEM002|AiDotNet.LoRA.Adapters.QLoRAAdapter<T>.QuantizeBaseLayerWeights()
+3	ADNELEM002|AiDotNet.LoRA.Adapters.QLoRAAdapter<T>.QuantizeBaseLayerWeights()
 2	ADNELEM002|AiDotNet.LoRA.Adapters.ReLoRAAdapter<T>.RestartLoRA()
 4	ADNELEM002|AiDotNet.LoRA.Adapters.VBLoRAAdapter<T>.InitializeBanksIfNeeded(int, int)
 4	ADNELEM002|AiDotNet.LoRA.Adapters.VeRAAdapter<T>.InitializeSharedMatrices(int, int, int, int?)

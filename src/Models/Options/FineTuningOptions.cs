@@ -75,6 +75,15 @@ public class FineTuningOptions<T> : ModelOptions
     /// </summary>
     public double WeightDecay { get; set; } = 0.01;
 
+    /// <summary>
+    /// Gets or sets whether the model's dropout layers are active during fine-tuning.
+    /// </summary>
+    /// <remarks>
+    /// Dropout blurs the comparison of two answers, because each is scored by a differently thinned model. Default: null, which means
+    /// on for SFT, Constitutional AI and GRPO, and off for all other methods, as in Hugging Face's TRL.
+    /// </remarks>
+    public bool? UseDropout { get; set; }
+
     // ========== DPO-Family Parameters ==========
 
     /// <summary>

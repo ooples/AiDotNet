@@ -270,7 +270,6 @@ internal static class ModelDefectBaselines
             "AiDotNet.Finance.Trading.Agents.RecurrentPolicyAgent<T>._h",
             "AiDotNet.Finance.Trading.Factors.FactorVAE<T>._lastKlDivergence",
             "AiDotNet.LoRA.Adapters.LoftQAdapter<T>._dequantizedWeights",
-            "AiDotNet.LoRA.Adapters.QLoRAAdapter<T>._dequantizedWeights",
             "AiDotNet.LoRA.Adapters.XLoRAAdapter<T>._lastGatingWeights",
             "AiDotNet.MetaLearning.Algorithms.LSTMNTMController<T, TInput, TOutput>._weightsInput",
             "AiDotNet.MetaLearning.Algorithms.MLPNTMController<T, TInput, TOutput>._lastHiddenState",

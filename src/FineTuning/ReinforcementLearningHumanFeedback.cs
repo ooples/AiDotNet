@@ -78,8 +78,8 @@ public partial class ReinforcementLearningHumanFeedback<T, TInput, TOutput> : Fi
         int accumulate = Math.Max(1, Options.GradientAccumulationSteps);
         int batches = (trainingData.Count + Options.BatchSize - 1) / Options.BatchSize;
         int updates = Epochs * ((batches + accumulate - 1) / accumulate) * Options.PPOEpochsPerBatch, update = 0;
-        var policyTrainer = new AnswerTrainer<T>(policy.Network, Options, LearningRate, updates);
-        var criticTrainer = new AnswerTrainer<T>(critic.Network, Options, LearningRate, updates);
+        var policyTrainer = new AnswerTrainer<T>(policy.Network, Options, LearningRate, updates, UsesDropout);
+        var criticTrainer = new AnswerTrainer<T>(critic.Network, Options, LearningRate, updates, UsesDropout);
         for (int epoch = 0; epoch < Epochs; epoch++)
         {
             var parts = Blocks(Shuffled(trainingData.Inputs)).ToArray();

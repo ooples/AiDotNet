@@ -151,6 +151,10 @@ public abstract partial class FineTuningBase<T, TInput, TOutput> : IRecordsUsedS
 
     private protected double Beta => Options.Beta ?? MethodDefaults(Options.MethodType).Beta;
 
+    /// <summary>Gets whether dropout stays on: by default only for methods that TRL 0.23.1 trains with it, or that learn from one good answer.</summary>
+    private protected bool UsesDropout => Options.UseDropout
+        ?? Options.MethodType is FineTuningMethodType.SFT or FineTuningMethodType.ConstitutionalAI or FineTuningMethodType.GRPO;
+
     /// <inheritdoc/>
     /// <exception cref="NotSupportedException">The model gives no probabilities for answers.</exception>
     public virtual Task<IFullModel<T, TInput, TOutput>> FineTuneAsync(
@@ -280,7 +284,7 @@ public abstract partial class FineTuningBase<T, TInput, TOutput> : IRecordsUsedS
         int accumulate = Math.Max(1, Options.GradientAccumulationSteps);
         int batches = (items.Count + Options.BatchSize - 1) / Options.BatchSize;
         int updates = Epochs * ((batches + accumulate - 1) / accumulate), update = updatesBefore;
-        var trainer = new AnswerTrainer<T>(network, Options, LearningRate, updates);
+        var trainer = new AnswerTrainer<T>(network, Options, LearningRate, updates, UsesDropout);
         for (int epoch = 0; epoch < Epochs; epoch++)
         {
             var parts = Blocks(Shuffled(items)).ToArray();
@@ -421,7 +425,32 @@ public abstract partial class FineTuningBase<T, TInput, TOutput> : IRecordsUsedS
         }
 
         var json = Encoding.UTF8.GetString(data);
-        Options = JsonConvert.DeserializeObject<FineTuningOptions<T>>(json) ?? new FineTuningOptions<T>();
+        Options = ReadOptions(json);
+    }
+
+    // The methods that 0.238.0 removed because they had no implementation, by their numbers in saved files.
+    private static readonly Dictionary<int, string> RemovedMethods = new()
+    {
+        [4] = "RLAIF", [5] = "RLVR", [6] = "REINFORCE", [13] = "CalDPO", [14] = "TPO", [15] = "APO", [16] = "LCPO", [20] = "SLiCHF",
+        [21] = "NCA", [22] = "SafeNCA", [25] = "SafeEXO", [27] = "KnowledgeDistillation", [28] = "GAPO",
+    };
+
+    private static FineTuningOptions<T> ReadOptions(string json)
+    {
+        string? saved = Newtonsoft.Json.Linq.JObject.Parse(json)[nameof(FineTuningOptions<T>.MethodType)]?.ToString();
+        if (saved is not null)
+        {
+            string? removed = int.TryParse(saved, out int number)
+                ? RemovedMethods.TryGetValue(number, out var name) ? name : null
+                : RemovedMethods.Values.FirstOrDefault(method => method == saved);
+            if (removed is not null)
+                throw new NotSupportedException($"This file was saved with the fine-tuning method {removed}, which no longer exists because it "
+                    + "never had an implementation. Create new FineTuningOptions with one of the methods in FineTuningMethodType.");
+            if (!Enum.TryParse(saved, out FineTuningMethodType known) || !Enum.IsDefined(typeof(FineTuningMethodType), known))
+                throw new NotSupportedException($"This file names an unknown fine-tuning method: {saved}.");
+        }
+
+        return JsonConvert.DeserializeObject<FineTuningOptions<T>>(json) ?? new FineTuningOptions<T>();
     }
 
     /// <inheritdoc/>

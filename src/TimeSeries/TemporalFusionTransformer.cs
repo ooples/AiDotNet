@@ -364,7 +364,7 @@ public partial class TemporalFusionTransformer<T> : TimeSeriesModelBase<T>
     private Tensor<T> Drop(Tensor<T> x)
     {
         double rate = _options.DropoutRate;
-        if (!_training || rate <= 0) return x;
+        if (!_training || rate <= 0 || AiDotNet.Training.DropoutSwitch.IsOff) return x;
         var mask = AiDotNet.Training.CompiledStepRandom<T>.Draw(x.Shape.ToArray(), FillDropoutMask);
         return Engine.TensorMultiply(x, mask);
     }

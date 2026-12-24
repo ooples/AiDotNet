@@ -127,6 +127,8 @@ public partial class MCDropoutLayer<T> : LayerBase<T>, IShapeContract
         // which ResetRng sets per sample when the caller wants a reproducible set of samples.
         if (IsTrainingMode)
         {
+            if (AiDotNet.Training.DropoutSwitch.IsOff) return input;
+
             // A forward that is not a training step (sizing lazy layers before a compiled trace) builds the mask from
             // the current counter without advancing it, so the next real step draws the mask the eager tape would.
             ulong counter = CompiledStepRandom<T>.InNonStepForward

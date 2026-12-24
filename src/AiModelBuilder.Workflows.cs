@@ -271,51 +271,34 @@ public partial class AiModelBuilder<T, TInput, TOutput>
     /// <para><b>For Beginners:</b> Fine-tuning helps align your model with human preferences.
     /// When called with no parameters (null), industry-standard defaults are applied automatically.
     /// Training data should be set in the configuration's TrainingData property.
-    /// Use factory methods like <c>FineTuningConfiguration.ForDPO(data)</c> for quick setup.
+    /// <c>FineTuningOptions.MethodType</c> picks the method.
     /// DPO and SimPO are simpler (no reward model needed), while RLHF and GRPO provide more control.</para>
     /// <example>
     /// <code>
-    /// var builder = new AiModelBuilder&lt;double, string, string&gt;();
+    /// // Questions and answers are lists of token ids.
+    /// Tensor&lt;double&gt; Ids(string text) =&gt; Tensor&lt;double&gt;.FromVector(new Vector&lt;double&gt;(
+    ///     tokenizer.Encode(text).TokenIds.Select(id =&gt; (double)id).ToArray()));
     ///
-    /// // Use industry-standard defaults (training data set separately)
-    /// builder.ConfigureFineTuning();
-    ///
-    /// // DPO fine-tuning with preference pairs: for each prompt, the answer a human preferred
-    /// // and the one they rejected.
-    /// var prompts = new[] { "Explain gradient descent.", "What is overfitting?" };
-    /// var preferredResponses = new[] { "It steps downhill along the gradient.", "Fitting noise, not signal." };
-    /// var rejectedResponses = new[] { "It is an optimizer.", "When a model is bad." };
-    ///
-    /// var preferenceData = new FineTuningData&lt;double, string, string&gt;
-    /// {
-    ///     Inputs = prompts,
-    ///     ChosenOutputs = preferredResponses,
-    ///     RejectedOutputs = rejectedResponses
-    /// };
-    /// builder.ConfigureFineTuning(FineTuningConfiguration&lt;double, string, string&gt;.ForDPO(preferenceData));
-    ///
-    /// // GRPO for RL-based alignment: one scalar reward per prompt instead of a preferred/rejected pair.
-    /// var rewardScores = new[] { 0.92, 0.35 };
-    /// var rlData = new FineTuningData&lt;double, string, string&gt;
-    /// {
-    ///     Inputs = prompts,
-    ///     Rewards = rewardScores
-    /// };
-    /// builder.ConfigureFineTuning(FineTuningConfiguration&lt;double, string, string&gt;.ForGRPO(rlData));
-    ///
-    /// // Custom fine-tuning configuration. The configuration's type arguments must match the
-    /// // builder's, so this is also &lt;double, string, string&gt;.
-    /// builder.ConfigureFineTuning(new FineTuningConfiguration&lt;double, string, string&gt;
+    /// // DPO: for each question, the answer a person preferred and the one they rejected.
+    /// builder.ConfigureFineTuning(new FineTuningConfiguration&lt;double, Tensor&lt;double&gt;, Tensor&lt;double&gt;&gt;
     /// {
     ///     Enabled = true,
-    ///     Options = new FineTuningOptions&lt;double&gt;
+    ///     Options = new FineTuningOptions&lt;double&gt; { MethodType = FineTuningMethodType.DPO },
+    ///     TrainingData = new FineTuningData&lt;double, Tensor&lt;double&gt;, Tensor&lt;double&gt;&gt;
     ///     {
-    ///         MethodType = FineTuningMethodType.SimPO,
-    ///         LearningRate = 1e-5,
-    ///         Epochs = 3,
-    ///         SimPOGamma = 1.0
-    ///     },
-    ///     TrainingData = preferenceData
+    ///         Inputs = new[] { Ids("What is overfitting?") },
+    ///         ChosenOutputs = new[] { Ids("Fitting noise, not signal.") },
+    ///         RejectedOutputs = new[] { Ids("When a model is bad.") }
+    ///     }
+    /// });
+    ///
+    /// // GRPO: the model writes answers itself, and your function scores them. This one prefers short answers.
+    /// builder.ConfigureFineTuning(new FineTuningConfiguration&lt;double, Tensor&lt;double&gt;, Tensor&lt;double&gt;&gt;
+    /// {
+    ///     Enabled = true,
+    ///     Options = new FineTuningOptions&lt;double&gt; { MethodType = FineTuningMethodType.GRPO },
+    ///     TrainingData = new FineTuningData&lt;double, Tensor&lt;double&gt;, Tensor&lt;double&gt;&gt; { Inputs = new[] { Ids("What is overfitting?") } },
+    ///     RewardFunction = (question, answer) =&gt; -answer.Length
     /// });
     /// </code>
     /// </example>

@@ -62,7 +62,22 @@ public class FineTuningConfiguration<T, TInput, TOutput>
     /// </summary>
     /// <remarks>
     /// RLHF and GRPO need it, because the model writes the answers during training. RSO uses it to choose among its own answers. It
-    /// takes a question and an answer; the higher the result, the better the answer.
+    /// takes a question and an answer; the higher the result, the better the answer. It is not saved with the model;
+    /// <c>AiModelResult.TrainingNotices</c> says that one was used.
     /// </remarks>
     public Func<TInput, TOutput, double>? RewardFunction { get; set; }
+
+    /// <summary>
+    /// Checks that the chosen method has what it needs. <c>BuildAsync</c> calls this before any training starts.
+    /// </summary>
+    /// <exception cref="InvalidOperationException">RLHF, PPO or GRPO is chosen and <see cref="RewardFunction"/> is missing.</exception>
+    public void Validate()
+    {
+        if (Enabled && Implementation is null && RewardFunction is null
+            && Options.MethodType is (FineTuningMethodType.RLHF or FineTuningMethodType.PPO or FineTuningMethodType.GRPO))
+        {
+            throw new InvalidOperationException($"{Options.MethodType} scores answers that the model writes during training, so it needs "
+                + "FineTuningConfiguration.RewardFunction.");
+        }
+    }
 }

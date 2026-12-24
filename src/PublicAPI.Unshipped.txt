@@ -32165,3 +32165,8 @@ AiDotNet.Models.Options.FineTuningConfiguration<T, TInput, TOutput>.RewardFuncti
 AiDotNet.Models.Options.FineTuningConfiguration<T, TInput, TOutput>.RewardFunction.set -> void
 virtual AiDotNet.FineTuning.FineTuningBase<T, TInput, TOutput>.EvaluateAsync(AiDotNet.Interfaces.IFullModel<T, TInput, TOutput>! model, AiDotNet.Models.Options.FineTuningData<T, TInput, TOutput>! evaluationData, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<AiDotNet.Models.Options.FineTuningMetrics<T>!>!
 virtual AiDotNet.FineTuning.FineTuningBase<T, TInput, TOutput>.FineTuneAsync(AiDotNet.Interfaces.IFullModel<T, TInput, TOutput>! baseModel, AiDotNet.Models.Options.FineTuningData<T, TInput, TOutput>! trainingData, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<AiDotNet.Interfaces.IFullModel<T, TInput, TOutput>!>!
+AiDotNet.Models.Options.FineTuningConfiguration<T, TInput, TOutput>.Validate() -> void
+AiDotNet.Models.Options.FineTuningOptions<T>.UseDropout.get -> bool?
+AiDotNet.Models.Options.FineTuningOptions<T>.UseDropout.set -> void
+*REMOVED*override AiDotNet.LoRA.Adapters.QLoRAAdapter<T>.ForwardTraced(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*override AiDotNet.LoRA.Adapters.QLoRAAdapter<T>.ResetState() -> void
