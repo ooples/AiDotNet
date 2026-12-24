@@ -225,6 +225,31 @@ public class TimeSeriesDecompositionTests
         Assert.Equal(400, report.SeriesLength);
     }
 
+    private sealed class CountedAdditiveDecomposition : AdditiveDecomposition<double>
+    {
+        public CountedAdditiveDecomposition(Vector<double> timeSeries)
+            : base(timeSeries, new AdditiveDecompositionOptions<double> { SeasonalPeriod = 5 })
+        {
+            Runs++;
+        }
+
+        public static int Runs { get; private set; }
+    }
+
+    [Fact(Timeout = 120000)]
+    public async Task ADerivedDecomposition_IsGradedWithItsOwnClass()
+    {
+        Vector<double> y = FiveDayWeeks(120);
+        var configured = new CountedAdditiveDecomposition(y);
+        int before = CountedAdditiveDecomposition.Runs;
+
+        var report = await Report(configured, y);
+
+        // The inherited way to repeat a decomposition creates the library's class instead.
+        Assert.True(CountedAdditiveDecomposition.Runs > before, "The derived class was not used for the target series.");
+        Assert.Equal(DecompositionAnalysisSource.TargetSeries, report.AnalyzedSeries);
+    }
+
     [Fact(Timeout = 120000)]
     public async Task NoDecomposition_LeavesReportNull()
     {

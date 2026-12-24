@@ -2503,7 +2503,9 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         ITimeSeriesDecomposition<T> template, AiDotNet.Tensors.LinearAlgebra.Vector<T> series)
     {
         var type = template.GetType();
-        if (template is DecompositionMethods.TimeSeriesDecomposition.TimeSeriesDecompositionBase<T> known)
+        // A class from outside the library that derives from one of ours inherits OnSeries, which would create our class.
+        if (template is DecompositionMethods.TimeSeriesDecomposition.TimeSeriesDecompositionBase<T> known
+            && type.Assembly == typeof(DecompositionMethods.TimeSeriesDecomposition.TimeSeriesDecompositionBase<>).Assembly)
         {
             try
             {
