@@ -256,8 +256,10 @@ public class GANDALFNetworkPaperTests
         Assert.Equal(kept, Offset(restored), 4);
     }
 
-    [Fact(Timeout = 60000)]
-    public async Task Regression_AccumulationTakesTheFullBatchMeanOnce()
+    [Theory(Timeout = 60000)]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Regression_AccumulationTakesTheFullBatchMeanOnce(bool streaming)
     {
         await Task.Yield();
         var options = Small();
@@ -272,8 +274,13 @@ public class GANDALFNetworkPaperTests
             y[i, 1] = 27.0 - 2 * i;
         }
 
+        Tensor<double> Half(int first) => new([4, 2], new Vector<double>(y.ToArray().Skip(2 * first).Take(8).ToArray()));
+
         var offset = network.Layers.OfType<OutputOffsetLayer<double>>().Single();
-        network.TrainWithGradientAccumulation(x, y, batchSize: 3);
+        if (streaming)
+            network.TrainWithTapeAccumulated([(Table(4).X, Half(0)), (Table(4).X, Half(4))]);
+        else
+            network.TrainWithGradientAccumulation(x, y, batchSize: 3);
         Assert.Equal(1000.0, offset.GetParameters()[0], 4);
         Assert.Equal(20.0, offset.GetParameters()[1], 4);
 
