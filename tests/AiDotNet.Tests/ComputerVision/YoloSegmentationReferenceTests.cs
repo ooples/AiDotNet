@@ -298,7 +298,9 @@ public class YoloSegmentationReferenceTests
         var before = model.Predict(images).ToArray();
         var error = Assert.Throws<NotSupportedException>(() => train(images, targets));
         Assert.Contains("not available", error.Message);
-        Assert.Contains("LoadTorchWeights", error.Message);
+        Assert.Contains("assignment of anchors", error.Message);
+        Assert.Contains("box loss", error.Message);
+        Assert.DoesNotContain("LoadTorchWeights", error.Message); // Internal helper, unavailable to consumers.
         Assert.Equal(before, model.Predict(images).ToArray());
         // A wrong batch is still reported as one.
         Assert.Throws<ArgumentException>(() => train(images, targets.Take(1).ToArray()));
