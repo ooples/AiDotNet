@@ -1,4 +1,4 @@
-using System.Globalization;
+using System.Text.Json;
 using System.IO.Compression;
 using System.Threading.Tasks;
 using AiDotNet.AnomalyDetection;
@@ -451,12 +451,16 @@ public class OldDetectorFilesTests
         _ => throw new ArgumentOutOfRangeException(nameof(name)),
     };
 
-    // The rows and the labels the release gave them. A line of the file: detector, columns, labels
+    // Read the versioned fixture once. Each test gets its own label array and uncompressed bytes
+    // so a test that deliberately damages a file cannot alter what other tests load.
+    private static readonly Lazy<JsonElement> Fixtures = new(() =>
+        JsonSerializer.Deserialize<JsonElement>(File.ReadAllText(FixturePath())));
+
     private static (Matrix<double> Rows, double[] Labels) Expected(string name)
     {
-        string[] line = File.ReadLines(PathOf("expected.txt")).Select(text => text.Split(' ')).Single(parts => parts[0] == name);
-        return (Rows(int.Parse(line[1], CultureInfo.InvariantCulture)),
-            line.Skip(2).Select(label => double.Parse(label, CultureInfo.InvariantCulture)).ToArray());
+        var fixture = Fixtures.Value.GetProperty(name);
+        return (Rows(fixture.GetProperty("Columns").GetInt32()),
+            fixture.GetProperty("Labels").EnumerateArray().Select(label => label.GetDouble()).ToArray());
     }
 
     // The rows the release trained on and predicted
@@ -471,15 +475,16 @@ public class OldDetectorFilesTests
 
     private static byte[] Saved(string name)
     {
-        using var file = new GZipStream(File.OpenRead(PathOf(name + ".bin.gz")), CompressionMode.Decompress);
+        var data = Fixtures.Value.GetProperty(name).GetProperty("Gzip").GetBytesFromBase64();
+        using var file = new GZipStream(new MemoryStream(data, writable: false), CompressionMode.Decompress);
         using var bytes = new MemoryStream();
         file.CopyTo(bytes);
         return bytes.ToArray();
     }
 
-    private static string PathOf(string name)
+    private static string FixturePath()
     {
-        string relative = Path.Combine("UnitTests", "AnomalyDetection", "ReferenceData", "saved-detectors-0.236.1", name);
+        string relative = Path.Combine("UnitTests", "AnomalyDetection", "ReferenceData", "saved-detectors-0.236.1.json");
         for (var folder = new DirectoryInfo(AppContext.BaseDirectory); folder is not null; folder = folder.Parent)
         {
             string path = Path.Combine(folder.FullName, relative);
