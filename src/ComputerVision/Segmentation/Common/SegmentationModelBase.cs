@@ -522,6 +522,76 @@ public abstract partial class SegmentationModelBase<T> : NeuralNetworkBase<T>, I
 
     #endregion
 
+    #region Graph Queries
+
+    /// <inheritdoc />
+    /// <remarks>
+    /// <para>
+    /// A native model builds its own graph (an encoder, prompt and mask heads, auxiliary branches) and registers its
+    /// layers in <see cref="NeuralNetworkBase{T}.Layers"/> in serialization order, so the last registered layer is often
+    /// an auxiliary head (an IoU head, a feature convolution) rather than the output. The output shape is therefore the
+    /// family's measured output contract (<see cref="OutputAxesFor"/>) at the configured input size, per sample.
+    /// </para>
+    /// <para>
+    /// A model built from supplied layers, a model in ONNX mode, or a model whose contract cannot be resolved at its
+    /// configured size keeps the inherited answer.
+    /// </para>
+    /// </remarks>
+    public override int[] GetOutputShape()
+    {
+        if (_useNativeMode && Layers.Count > 0 && !SupportsSequentialActivationFold && Architecture.Layers is not { Count: > 0 }
+            && ContractOutputShape() is { } shape)
+            return shape;
+        return base.GetOutputShape();
+    }
+
+    /// <summary>The per-sample output shape the output contract gives for one image of the configured size, or null when
+    /// the contract does not resolve.</summary>
+    private int[]? ContractOutputShape()
+    {
+        if (_height <= 0 || _width <= 0 || _channels <= 0) return null;
+        var axes = OutputAxesFor(4);
+        if (axes is null || axes.Count < 2 || axes[0].Axis != TensorAxis.Batch) return null;
+        var input = new Dictionary<TensorAxis, int>
+        {
+            [TensorAxis.Batch] = 1,
+            [TensorAxis.Channels] = _channels,
+            [TensorAxis.Height] = _height,
+            [TensorAxis.Width] = _width,
+        };
+        var shape = new int[axes.Count - 1];
+        for (int i = 1; i < axes.Count; i++)
+        {
+            if (!axes[i].Relation.TryResolve(input, out int size) || size <= 0) return null;
+            shape[i - 1] = size;
+        }
+        return shape;
+    }
+
+    /// <inheritdoc />
+    /// <remarks>
+    /// The layer list of a segmentation model is not a chain that reproduces its forward pass (feeding one layer's
+    /// output into the next registered layer would push encoder features into prompt or holder layers), so the
+    /// activations are the ones <see cref="NeuralNetworkBase{T}.GetNamedLayerActivations"/> records from the model's own
+    /// forward, keyed by position in <see cref="NeuralNetworkBase{T}.Layers"/>: each top-level layer's first call, under
+    /// its <c>Layer_{i}_{Type}</c> key. A layer the forward never calls has no entry.
+    /// </remarks>
+    public override Dictionary<int, Tensor<T>> GetLayerActivations(Tensor<T> input)
+    {
+        if (SupportsSequentialActivationFold) return base.GetLayerActivations(input);
+        var activations = new Dictionary<int, Tensor<T>>();
+        if (Layers.Count == 0) return activations;
+        var named = GetNamedLayerActivations(input);
+        for (int i = 0; i < Layers.Count; i++)
+        {
+            if (named.TryGetValue($"Layer_{i}_{Layers[i].GetType().Name}", out var activation))
+                activations[i] = activation;
+        }
+        return activations;
+    }
+
+    #endregion
+
     #region Forward / Backward
 
     /// <summary>

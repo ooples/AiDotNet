@@ -264,6 +264,53 @@ public class SamFamilyPaperConfigTests
         Assert.Equal(learnableMegabytes, Math.Round(HqAdditions(c.EncoderDim) * 4.0 / (1 << 20), 1));
     }
 
+    [Theory(Timeout = 300000)]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Sam_OutputShape_IsTheMaskOutput_NotTheLastRegisteredLayer(bool highQuality)
+    {
+        // The last registered layer is an auxiliary head (RepViT-SAM's IoU head, SAM-HQ's 32-channel feature
+        // convolution), whose shape GetOutputShape used to report.
+        await Task.Run(() =>
+        {
+            using NeuralNetworkBase<double> model = highQuality
+                ? new SAMHQ<double>(Architecture(32), options: TinySamHq())
+                : new RepViTSAM<double>(Architecture(32), options: TinyRepViTSam());
+            model.SetTrainingMode(false);
+            var output = model.Predict(new Tensor<double>(Picture(3, 32, 32).ToArray(), new[] { 1, 3, 32, 32 }));
+            Assert.Equal(output.Shape.ToArray().Skip(1).ToArray(), model.GetOutputShape());
+            Assert.Equal(new[] { 1, 32, 32 }, model.GetOutputShape());
+        });
+    }
+
+    [Theory(Timeout = 300000)]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Sam_LayerActivations_AreTheObservedForwardsActivations(bool highQuality)
+    {
+        // Chaining the registered layers used to feed encoder output into the prompt and holder layers, which throws.
+        await Task.Run(() =>
+        {
+            using NeuralNetworkBase<double> model = highQuality
+                ? new SAMHQ<double>(Architecture(32), options: TinySamHq())
+                : new RepViTSAM<double>(Architecture(32), options: TinyRepViTSam());
+            model.SetTrainingMode(false);
+            var image = Picture(3, 32, 32);
+            var activations = model.GetLayerActivations(image);
+            var named = model.GetNamedLayerActivations(image);
+            Assert.NotEmpty(activations);
+            foreach (var pair in activations)
+            {
+                var expected = named[$"Layer_{pair.Key}_{model.Layers[pair.Key].GetType().Name}"];
+                Assert.Equal(expected.Shape.ToArray(), pair.Value.Shape.ToArray());
+                Assert.Equal(expected.ToArray(), pair.Value.ToArray());
+            }
+            int namedTopLevel = Enumerable.Range(0, model.Layers.Count)
+                .Count(i => named.ContainsKey($"Layer_{i}_{model.Layers[i].GetType().Name}"));
+            Assert.Equal(namedTopLevel, activations.Count);
+        });
+    }
+
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
