@@ -570,7 +570,43 @@ internal sealed class ProphetDesign
         }
     }
 
-    internal static ProphetDesign Read(BinaryReader reader)
+    /// <summary>Reads the final section of the Prophet state, after removal of the model state trailer.</summary>
+    internal static ProphetDesign Read(BinaryReader reader, bool includesOrigin = true)
+    {
+        if (includesOrigin) return ReadComplete(reader, includesOrigin: true);
+
+        // A development build inserted Origin without changing the format number. Only accept a format-2
+        // payload if the released layout consumes it exactly and the other layout cannot also describe it.
+        long start = reader.BaseStream.Position;
+        var legacy = TryReadComplete(reader, includesOrigin: false);
+        if (legacy is not null)
+        {
+            reader.BaseStream.Position = start;
+            if (TryReadComplete(reader, includesOrigin: true) is null)
+            {
+                reader.BaseStream.Position = reader.BaseStream.Length;
+                return legacy;
+            }
+        }
+
+        string reason = legacy is null ? "does not match the released layout" : "is ambiguous";
+        throw new InvalidDataException($"The Prophet state format 2 design {reason}. " +
+            "The design layout changed to store the first input time. Train the model and save it again.");
+    }
+
+    private static ProphetDesign? TryReadComplete(BinaryReader reader, bool includesOrigin)
+    {
+        try
+        {
+            return ReadComplete(reader, includesOrigin);
+        }
+        catch (Exception ex) when (ex is InvalidDataException or IOException or FormatException or ArgumentException)
+        {
+            return null;
+        }
+    }
+
+    private static ProphetDesign ReadComplete(BinaryReader reader, bool includesOrigin)
     {
         var design = new ProphetDesign
         {
@@ -582,14 +618,30 @@ internal sealed class ProphetDesign
             Start = reader.ReadDouble(),
             Span = reader.ReadDouble(),
             Scale = reader.ReadDouble(),
-            Origin = reader.ReadDouble(),
-            Spacing = reader.ReadDouble(),
-            TrainingRows = reader.ReadInt32(),
-            ChangepointPrior = reader.ReadDouble(),
-            NoChangepoints = reader.ReadBoolean(),
-            _country = reader.ReadString(),
         };
-        design.Changepoints = new double[ReadCount(reader)];
+        // The old forecaster advanced from Start, even when the first target was missing.
+        design.Origin = includesOrigin ? reader.ReadDouble() : design.Start;
+        design.Spacing = reader.ReadDouble();
+        design.TrainingRows = reader.ReadInt32();
+        design.ChangepointPrior = reader.ReadDouble();
+        static bool Finite(double value) => !double.IsNaN(value) && !double.IsInfinity(value);
+        static bool Positive(double value) => Finite(value) && value > 0;
+        if (!Finite(design.Origin) || !Finite(design.Start) || design.Origin > design.Start
+            || !Positive(design.Spacing) || !Positive(design.Span) || design.Spacing > design.Span
+            || !Positive(design.Scale) || !Positive(design.ChangepointPrior) || design.TrainingRows < 2)
+        {
+            throw new InvalidDataException("The saved Prophet design has inconsistent time or scale values.");
+        }
+
+        design.NoChangepoints = reader.ReadBoolean();
+        design._country = reader.ReadString();
+        int count = ReadCount(reader);
+        if (count == 0 || count > (reader.BaseStream.Length - reader.BaseStream.Position) / sizeof(double))
+        {
+            throw new InvalidDataException("The saved Prophet design has an invalid changepoint count.");
+        }
+
+        design.Changepoints = new double[count];
         for (int i = 0; i < design.Changepoints.Length; i++) design.Changepoints[i] = reader.ReadDouble();
         for (int i = ReadCount(reader); i > 0; i--)
         {
@@ -635,6 +687,11 @@ internal sealed class ProphetDesign
                 Prior = reader.ReadDouble(),
                 Multiplicative = reader.ReadBoolean(),
             });
+        }
+
+        if (reader.BaseStream.Position != reader.BaseStream.Length)
+        {
+            throw new InvalidDataException("The saved Prophet design contains unexpected trailing data.");
         }
 
         return design;

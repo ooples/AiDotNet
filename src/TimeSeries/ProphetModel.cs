@@ -92,10 +92,10 @@ public partial class ProphetModel<T, TInput, TOutput> : TimeSeriesModelBase<T>
     private T _residualStdDev;
     private T _residualMean;
 
-    // The format of this model's saved state, written after the base payload (SerializeCore). Earlier payloads carry no
-    // marker; their coefficients belong to a different curve.
+    // Format 3 records the first input time separately from the first observation. Format 2 only recorded
+    // the first observation. Unmarked payloads belong to an earlier model with a different curve.
     internal const int StateFormatMarker = 0x50525048; // "PRPH"
-    internal const int CurrentStateFormat = 2;
+    internal const int CurrentStateFormat = 3;
 
     /// <summary>
     /// Initializes a new instance of the model.
@@ -485,10 +485,9 @@ public partial class ProphetModel<T, TInput, TOutput> : TimeSeriesModelBase<T>
     }
 
     /// <summary>
-    /// Reads the current state format only. An earlier one held the coefficients of a different curve, so it is refused and
-    /// the model must be trained and saved again.
+    /// Reads the current design and the unambiguous format-2 design. Earlier formats used a different curve.
     /// </summary>
-    /// <exception cref="InvalidDataException">The payload is not in the current state format.</exception>
+    /// <exception cref="InvalidDataException">The saved design is invalid, ambiguous, or from an unsupported format.</exception>
     protected override void DeserializeCore(BinaryReader reader)
     {
         int format = 0;
@@ -497,11 +496,11 @@ public partial class ProphetModel<T, TInput, TOutput> : TimeSeriesModelBase<T>
             format = reader.ReadInt32();
         }
 
-        if (format != CurrentStateFormat)
+        if (format != 2 && format != CurrentStateFormat)
         {
             throw new InvalidDataException(
-                $"This {GetType().Name} was saved in state format {format}; only format {CurrentStateFormat} can be loaded. " +
-                "Earlier versions fitted a different curve, whose coefficients would give wrong forecasts here. Train the model and save it again.");
+                $"This {GetType().Name} was saved in state format {format}. Only formats 2 and {CurrentStateFormat} can be loaded. " +
+                "The fitted curve and the design layout have changed. Train the model and save it again.");
         }
 
         var changepoints = new double[ProphetDesign.ReadCount(reader)];
@@ -544,7 +543,11 @@ public partial class ProphetModel<T, TInput, TOutput> : TimeSeriesModelBase<T>
             });
         }
 
-        _design = reader.ReadBoolean() ? ProphetDesign.Read(reader) : null;
+        _design = reader.ReadBoolean() ? ProphetDesign.Read(reader, includesOrigin: format >= 3) : null;
+        if (_design is null && reader.BaseStream.Position != reader.BaseStream.Length)
+        {
+            throw new InvalidDataException("The saved Prophet state contains unexpected trailing data.");
+        }
         _prophetOptions.Changepoints = new List<T>(ArimaEstimation.ToVector<T>(changepoints));
         _prophetOptions.Seasonalities = seasonalities;
         _prophetOptions.Holidays = holidays;

@@ -72,6 +72,77 @@ public class ProphetReferenceTests
         Assert.Equal(expected.ToArray(), model.Forecast(history, 4).ToArray());
     }
 
+    // The exact core bytes written by 5d2b363285 and ecc3b340f7 for the six-row training set below.
+    // The base still writes the fitted parameters and the rest of the checkpoint through its public API.
+    private sealed class FormatTwoProphet : ProphetModel<double, Matrix<double>, Vector<double>>
+    {
+        private readonly bool _shifted;
+
+        internal FormatTwoProphet(bool shifted) : base(OriginOptions()) => _shifted = shifted;
+
+        protected override void SerializeCore(BinaryWriter writer)
+        {
+            const string master = "SFBSUAIAAAAAAAAAAAAAAAAAAAAAAAAAAQAAAAAAAAAAAAD4/wAAAAAAAAAA//////////8AAAAAAIBZQAAAAAAAACBAAAAAAAAAJEAAAAAAAAAAQAUAAACamZmZmZmpPwEAAQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA==";
+            const string shifted = "SFBSUAIAAAAAAAAAAAAAAAAAAAAAAAAAAQAAAAAAAAAAAAD4/wAAAAAAAAAA//////////8AAAAAAIBZQAAAAAAAACBAAAAAAAAAJEAAAAAAAMBYQAAAAAAAAABABQAAAJqZmZmZmak/AQABAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+            writer.Write(Convert.FromBase64String(_shifted ? shifted : master));
+        }
+    }
+
+    private static ProphetOptions<double, Matrix<double>, Vector<double>> OriginOptions() => new()
+    {
+        ChangepointCount = 0, YearlySeasonality = false, WeeklySeasonality = false, DailySeasonality = false,
+    };
+
+    [Theory]
+    [InlineData(2, 114.0)]
+    [InlineData(3, 111.0)]
+    public void ForecastAfterLoadingUsesTheOriginOfTheSavedFormat(int format, double firstForecast)
+    {
+        // The first gap is different so the base cannot infer a regular time axis. Five nonmissing rows
+        // give a spacing of two. The old forecast began at 102 + 6 * 2, the new one at 99 + 6 * 2.
+        var input = new Matrix<double>(new double[,] { { 99 }, { 102 }, { 104 }, { 106 }, { 108 }, { 110 } });
+        var history = new Vector<double>(new[] { double.NaN, 2.0, 4.1, 5.9, 8.1, 10.0 });
+        var model = format == 2
+            ? new FormatTwoProphet(shifted: false)
+            : new ProphetModel<double, Matrix<double>, Vector<double>>(OriginOptions());
+        model.Train(input, history);
+        var expected = model.Predict(new Matrix<double>(new[,] { { firstForecast }, { firstForecast + 2 } }));
+
+        var restored = new ProphetModel<double, Matrix<double>, Vector<double>>(OriginOptions());
+        restored.Deserialize(model.Serialize());
+        Assert.Equal(expected.ToArray(), restored.Forecast(history, 2).ToArray());
+    }
+
+    [Fact]
+    public void FormatTwoWithAnInsertedOriginRequiresRetraining()
+    {
+        var model = new FormatTwoProphet(shifted: true);
+        model.Train(new Matrix<double>(new double[,] { { 99 }, { 102 }, { 104 }, { 106 }, { 108 }, { 110 } }),
+            new Vector<double>(new[] { double.NaN, 2.0, 4.1, 5.9, 8.1, 10.0 }));
+        byte[] payload = model.Serialize();
+        var restored = new ProphetModel<double, Matrix<double>, Vector<double>>(OriginOptions());
+        var error = Assert.Throws<InvalidOperationException>(() => restored.Deserialize(payload));
+        Assert.IsType<InvalidDataException>(error.InnerException);
+        Assert.Contains("state format 2", error.Message);
+        Assert.Contains("Train the model and save it again", error.Message);
+    }
+
+    [Fact]
+    public void FormatTwoRequiresExactlyOneCompleteInterpretation()
+    {
+        // Here the first of two changepoints also encodes a length of one, so both layouts reach
+        // the exact end. They disagree on five versus ten training rows and on the forecast origin.
+        const string ambiguous = "AAAAAAAAAAAAAPj/AAAAAAAAAAD//////////wAAAAAAgFlAAAAAAAAAIEAAAAAAAAAkQAAAAAAAAABABQAAAAAA8D8KAAAAAAACAAAAAAAAAAEAAAAAAAAAAADgPwAAAAAAAAAAAAAAAAAAAAA=";
+        using var stream = new MemoryStream(Convert.FromBase64String(ambiguous));
+        using var reader = new BinaryReader(stream);
+        var shifted = ProphetDesign.Read(reader, includesOrigin: true);
+        Assert.Equal(10, shifted.TrainingRows);
+        Assert.Equal(stream.Length, stream.Position);
+        stream.Position = 0;
+        var error = Assert.Throws<InvalidDataException>(() => ProphetDesign.Read(reader, includesOrigin: false));
+        Assert.Contains("ambiguous", error.Message);
+    }
+
     [Fact]
     public void AnomalyThreshold_BelongsToTheCurrentFit()
     {
