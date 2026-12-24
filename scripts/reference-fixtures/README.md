@@ -73,7 +73,7 @@ written by the published AiDotNet 0.236.1 package and what that version predicte
 ## Kernel ridge regression
 
 `kernel_ridge.py` writes `ModelFamilyTests/Regression/ReferenceData/kernel-ridge.json`: scikit-learn's `KernelRidge` with the RBF,
-Laplacian, polynomial and sigmoid kernels, at an explicit gamma and at its default. `KernelGammaTests` reads it, and
+Laplacian, polynomial, sigmoid and linear kernels, at an explicit gamma, at its defaults and at ours, and one singular case. `KernelGammaTests` reads it, and
 `kernel-gamma-0.236.1.json`, which holds files written by the published AiDotNet 0.236.1 package and what that version predicted.
 
 ## Label chains

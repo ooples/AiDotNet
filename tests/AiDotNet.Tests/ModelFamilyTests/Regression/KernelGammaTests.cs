@@ -4,6 +4,8 @@ using System.IO;
 using System.Linq;
 using System.Text.Json;
 using AiDotNet.Enums;
+using AiDotNet.Interfaces;
+using AiDotNet.Models;
 using AiDotNet.Models.Options;
 using AiDotNet.Regression;
 using AiDotNet.Tensors.LinearAlgebra;
@@ -176,9 +178,10 @@ public class KernelGammaTests
         Assert.Equal(Predict(1.0), chosen);
     }
 
-    public static IEnumerable<object[]> ScikitCases() => Enumerable.Range(0, 8).Select(i => new object[] { i });
+    public static IEnumerable<object[]> ScikitCases() => Enumerable.Range(0, 15).Select(i => new object[] { i });
 
-    // kernel_ridge.py: scikit-learn's KernelRidge on y - mean(y), at an explicit gamma and at its default, which is Auto here.
+    // kernel_ridge.py: scikit-learn's KernelRidge on y - mean(y), at an explicit gamma, at its own defaults (Auto here) and at ours.
+    // No case sets DecompositionType.
     [Theory]
     [MemberData(nameof(ScikitCases))]
     public void KernelRidge_PredictsAsScikitLearn(int index)
@@ -186,34 +189,104 @@ public class KernelGammaTests
         using var document = JsonDocument.Parse(File.ReadAllText(RegressionReferenceFixtures.ResolvePath(
             Path.Combine("ModelFamilyTests", "Regression", "ReferenceData", "kernel-ridge.json"))));
         var root = document.RootElement;
-        static Matrix<double> Table(JsonElement rows)
+        Assert.Equal(15, root.GetProperty("cases").GetArrayLength());
+        var entry = root.GetProperty("cases")[index];
+        string mode = entry.GetProperty("mode").GetString() ?? string.Empty;
+        var options = new KernelRidgeRegressionOptions
         {
-            double[][] values = rows.EnumerateArray().Select(row => row.EnumerateArray().Select(v => v.GetDouble()).ToArray()).ToArray();
-            var table = new Matrix<double>(values.Length, values[0].Length);
-            for (int i = 0; i < values.Length; i++)
-                for (int j = 0; j < values[0].Length; j++) table[i, j] = values[i][j];
-            return table;
+            KernelType = (KernelType)Enum.Parse(typeof(KernelType), entry.GetProperty("kernel").GetString() ?? string.Empty),
+        };
+        if (mode != "Scale")
+        {
+            options.Gamma = mode == "Auto" ? (double?)null : entry.GetProperty("gamma").GetDouble();
+            options.GammaMode = KernelGammaMode.Auto;
+            options.PolynomialDegree = entry.GetProperty("degree").GetInt32();
+            options.Coef0 = entry.GetProperty("coef0").GetDouble();
+            options.LambdaKRR = entry.GetProperty("alpha").GetDouble();
         }
 
-        Assert.Equal(8, root.GetProperty("cases").GetArrayLength());
-        var entry = root.GetProperty("cases")[index];
-        var kernel = (KernelType)Enum.Parse(typeof(KernelType), entry.GetProperty("kernel").GetString() ?? string.Empty);
-        bool auto = entry.GetProperty("gamma").ValueKind == JsonValueKind.Null;
-        var model = new KernelRidgeRegression<double>(new KernelRidgeRegressionOptions
-        {
-            KernelType = kernel,
-            Gamma = auto ? (double?)null : entry.GetProperty("gamma").GetDouble(),
-            GammaMode = auto ? KernelGammaMode.Auto : KernelGammaMode.Scale,
-            PolynomialDegree = entry.GetProperty("degree").GetInt32(),
-            Coef0 = entry.GetProperty("coef0").GetDouble(),
-            LambdaKRR = entry.GetProperty("alpha").GetDouble(),
-            // The sigmoid kernel is not positive definite, so Cholesky does not apply.
-            DecompositionType = kernel == KernelType.Sigmoid ? MatrixDecompositionType.Lu : MatrixDecompositionType.Cholesky,
-        });
-        model.Train(Table(root.GetProperty("x")), new Vector<double>(root.GetProperty("y").EnumerateArray().Select(v => v.GetDouble()).ToArray()));
+        var model = new KernelRidgeRegression<double>(options);
+        model.Train(Table(root.GetProperty("x")), Numbers(root.GetProperty("y")));
+        Assert.Empty(((ITrainingNoticeSource)model).TrainingNotices);
         double[] expected = entry.GetProperty("predictions").EnumerateArray().Select(v => v.GetDouble()).ToArray();
         double[] actual = model.Predict(Table(root.GetProperty("query"))).ToArray();
         for (int i = 0; i < expected.Length; i++) Assert.Equal(expected[i], actual[i], 9);
+    }
+
+    private static Vector<double> Numbers(JsonElement values) => new(values.EnumerateArray().Select(v => v.GetDouble()).ToArray());
+
+    private static Matrix<double> Table(JsonElement rows)
+    {
+        double[][] values = rows.EnumerateArray().Select(row => Numbers(row).ToArray()).ToArray();
+        var table = new Matrix<double>(values.Length, values[0].Length);
+        for (int i = 0; i < values.Length; i++)
+            for (int j = 0; j < values[0].Length; j++) table[i, j] = values[i][j];
+        return table;
+    }
+
+    [Fact]
+    public void KernelRidge_WithASingularMatrix_GoesOnWithSvd_AndSaysSo()
+    {
+        using var document = JsonDocument.Parse(File.ReadAllText(RegressionReferenceFixtures.ResolvePath(
+            Path.Combine("ModelFamilyTests", "Regression", "ReferenceData", "kernel-ridge.json"))));
+        var root = document.RootElement;
+        var model = new KernelRidgeRegression<double>(new KernelRidgeRegressionOptions { KernelType = KernelType.Linear, LambdaKRR = 0.0 });
+        model.Train(Table(root.GetProperty("x")), Numbers(root.GetProperty("y")));
+        double[] expected = Numbers(root.GetProperty("singular")).ToArray(), actual = model.Predict(Table(root.GetProperty("query"))).ToArray();
+        for (int i = 0; i < expected.Length; i++) Assert.Equal(expected[i], actual[i], 7);
+        string notice = Assert.Single(((ITrainingNoticeSource)model).TrainingNotices);
+        Assert.Contains("Svd", notice, StringComparison.Ordinal);
+        Assert.Contains("LambdaKRR", notice, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void KernelRidge_KeepsADecompositionThatWasSet_AndNamesTheWayOut()
+    {
+        var (x, y) = Data(1.0);
+        var options = new KernelRidgeRegressionOptions { KernelType = KernelType.Sigmoid, Gamma = 2.0, Coef0 = -1.0, LambdaKRR = 0.01 };
+        Assert.Equal(MatrixDecompositionType.Cholesky, options.DecompositionType);
+        var chosen = new KernelRidgeRegression<double>(options);
+        chosen.Train(x, y);
+        double[] expected = chosen.Predict(x).ToArray();
+
+        // Not set stays not set in a saved file, so the loaded model still chooses.
+        var loaded = new KernelRidgeRegression<double>();
+        loaded.Deserialize(chosen.Serialize());
+        loaded.Train(x, y);
+        Assert.Equal(expected, loaded.Predict(x).ToArray());
+
+        options.DecompositionType = MatrixDecompositionType.Cholesky;
+        var forced = new KernelRidgeRegression<double>(options);
+        var error = Assert.Throws<InvalidOperationException>(() => forced.Train(x, y));
+        Assert.Contains("DecompositionType", error.Message, StringComparison.Ordinal);
+        Assert.Contains("Lu", error.Message, StringComparison.Ordinal);
+
+        // Copies and clones keep the difference between "not set" and an explicit Cholesky.
+        foreach (bool set in new[] { false, true })
+        {
+            var source = new KernelRidgeRegressionOptions();
+            if (set) source.DecompositionType = MatrixDecompositionType.Cholesky;
+            MatrixDecompositionType? kept = set ? MatrixDecompositionType.Cholesky : null;
+            Assert.Equal(kept, ((KernelRidgeRegressionOptions)CloneEngine.CopyConfiguration(source)).ChosenDecomposition);
+            var model = new KernelRidgeRegression<double>(source);
+            model.Train(x, y);
+            var fresh = new KernelRidgeRegression<double>();
+            fresh.Deserialize(model.Serialize());
+            foreach (var copy in new[] { fresh, (KernelRidgeRegression<double>)model.Clone() })
+            {
+                Assert.Equal(kept, Assert.IsType<KernelRidgeRegressionOptions>(copy.GetOptions()).ChosenDecomposition);
+            }
+        }
+
+        // Another choice survives saving too.
+        options.DecompositionType = MatrixDecompositionType.Svd;
+        var svd = new KernelRidgeRegression<double>(options);
+        svd.Train(x, y);
+        var reloaded = new KernelRidgeRegression<double>();
+        reloaded.Deserialize(svd.Serialize());
+        Assert.Equal(MatrixDecompositionType.Svd, Assert.IsType<KernelRidgeRegressionOptions>(reloaded.GetOptions()).DecompositionType);
+        double[] bySvd = svd.Predict(x).ToArray();
+        for (int i = 0; i < expected.Length; i++) Assert.Equal(expected[i], bySvd[i], 8);
     }
 
     public static IEnumerable<object[]> OldFiles() => new[]
@@ -239,6 +312,9 @@ public class KernelGammaTests
         Assert.Equal(stored == 1.0 ? (double?)null : stored, Assert.IsAssignableFrom<NonLinearRegressionOptions>(model.GetOptions()).Gamma);
         double[] actual = model.Predict(x).ToArray();
         for (int i = 0; i < expected.Length; i++) Assert.Equal(expected[i], actual[i], 12);
+
+        // An older file cannot say whether its Cholesky was chosen, so a new training may choose.
+        if (model.GetOptions() is KernelRidgeRegressionOptions ridge) Assert.Null(ridge.ChosenDecomposition);
 
         var again = Create(NewOptions(kind == "rbf" ? "rbf" : "kernelRidge"));
         again.Deserialize(model.Serialize());

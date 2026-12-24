@@ -61,7 +61,7 @@ public partial class RadialBasisFunctionRegression<T> : NonLinearRegressionBase<
     /// <value>
     /// Contains settings like the number of centers, gamma parameter, and random seed.
     /// </value>
-    private readonly RadialBasisFunctionOptions _options;
+    private RadialBasisFunctionOptions _options => (RadialBasisFunctionOptions)Options;
 
     /// <inheritdoc/>
     public override ModelOptions GetOptions() => _options;
@@ -101,9 +101,8 @@ public partial class RadialBasisFunctionRegression<T> : NonLinearRegressionBase<
     /// </para>
     /// </remarks>
     public RadialBasisFunctionRegression(RadialBasisFunctionOptions? options = null, IRegularization<T, Matrix<T>, Vector<T>>? regularization = null)
-        : base(options, regularization)
+        : base(options ?? new RadialBasisFunctionOptions(), regularization)
     {
-        _options = options ?? new RadialBasisFunctionOptions();
         _centers = Matrix<T>.Empty();
         _weights = Vector<T>.Empty();
     }

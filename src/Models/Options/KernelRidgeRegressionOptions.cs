@@ -35,10 +35,9 @@ namespace AiDotNet.Models.Options;
 /// <see cref="KernelGammaMode.Scale"/>, 1 / (number of columns * variance of all entries), so that the kernel does not depend on the
 /// unit of the features; on a table whose entries have variance 1 both are the same. Two more differences remain at equal gamma:
 /// this model subtracts the mean of the targets before the fit and adds it to the predictions, and
-/// <see cref="NonLinearRegressionOptions.Coef0"/> starts at 0 instead of 1. The sigmoid kernel can give a matrix that is not
-/// positive definite, which the Cholesky decomposition refuses; use <see cref="MatrixDecompositionType.Lu"/> for it.</para>
+/// <see cref="NonLinearRegressionOptions.Coef0"/> starts at 0 instead of 1.</para>
 /// </remarks>
-public class KernelRidgeRegressionOptions : NonLinearRegressionOptions
+public class KernelRidgeRegressionOptions : NonLinearRegressionOptions, IConfigurationCopyCompletion
 {
     /// <summary>
     /// Gets or sets the regularization parameter (lambda) for Kernel Ridge Regression.
@@ -73,8 +72,13 @@ public class KernelRidgeRegressionOptions : NonLinearRegressionOptions
     /// <summary>
     /// Gets or sets the type of matrix decomposition used to solve the kernel ridge regression equations.
     /// </summary>
-    /// <value>The matrix decomposition type, defaulting to Cholesky.</value>
+    /// <value>
+    /// While it is not set, the model chooses: Cholesky, or LU for kernels whose matrix need not be positive definite (sigmoid, and
+    /// polynomial with a negative <see cref="NonLinearRegressionOptions.Coef0"/>). If that fails numerically, it goes on with LU and
+    /// then SVD, and adds a training notice.
+    /// </value>
     /// <remarks>
+    /// <para>A decomposition that you set is always used; training fails with an error when it does not fit the matrix.</para>
     /// <para>
     /// Different matrix decomposition methods offer different trade-offs between numerical stability,
     /// computational efficiency, and applicability to specific types of kernel matrices. Cholesky
@@ -105,5 +109,17 @@ public class KernelRidgeRegressionOptions : NonLinearRegressionOptions
     /// In these cases, trying a different decomposition type might help resolve issues or improve
     /// performance.</para>
     /// </remarks>
-    public MatrixDecompositionType DecompositionType { get; set; } = MatrixDecompositionType.Cholesky;
+    [Newtonsoft.Json.JsonIgnore]
+    public MatrixDecompositionType DecompositionType
+    {
+        get => ChosenDecomposition ?? MatrixDecompositionType.Cholesky;
+        set => ChosenDecomposition = value;
+    }
+
+    // Null until DecompositionType is set, also in saved files, so that the model may then choose.
+    [Newtonsoft.Json.JsonProperty(nameof(DecompositionType), NullValueHandling = Newtonsoft.Json.NullValueHandling.Ignore)]
+    internal MatrixDecompositionType? ChosenDecomposition { get; set; }
+
+    void IConfigurationCopyCompletion.CompleteConfigurationCopy(object source)
+        => ChosenDecomposition = ((KernelRidgeRegressionOptions)source).ChosenDecomposition;
 }

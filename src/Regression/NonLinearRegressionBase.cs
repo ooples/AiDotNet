@@ -69,6 +69,11 @@ public abstract partial class NonLinearRegressionBase<T> : IRecordsUsedSeed, INo
     [Scratch]
     private bool _gammaIsInOptions;
 
+    // Turns further options of a file written up to 0.237.1 into ones that mean the same in this version.
+    private protected virtual void AdaptOlderOptions()
+    {
+    }
+
     private protected double FittedGamma
     {
         get => _fittedGamma;
@@ -817,6 +822,7 @@ public abstract partial class NonLinearRegressionBase<T> : IRecordsUsedSeed, INo
             _gammaIsInOptions = false;
             _fittedGamma = Options.Gamma ?? 1.0;
             if (_fittedGamma == 1.0) Options.Gamma = null;
+            AdaptOlderOptions();
         }
 
         AfterDeserialize();

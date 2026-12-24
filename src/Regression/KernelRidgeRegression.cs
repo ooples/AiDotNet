@@ -1,5 +1,6 @@
 using AiDotNet.Attributes;
 using AiDotNet.Enums;
+using AiDotNet.Exceptions;
 
 namespace AiDotNet.Regression;
 
@@ -61,7 +62,7 @@ namespace AiDotNet.Regression;
 [ModelComplexity(ModelComplexity.Medium)]
 [ModelInput(typeof(Matrix<>), typeof(Vector<>))]
     [ResearchPaper("Kernel Methods for Pattern Analysis", "https://doi.org/10.1017/CBO9780511809682")]
-public partial class KernelRidgeRegression<T> : NonLinearRegressionBase<T>
+public partial class KernelRidgeRegression<T> : NonLinearRegressionBase<T>, ITrainingNoticeSource
 {
     /// <summary>
     /// Initializes a new instance with default settings.
@@ -115,6 +116,95 @@ public partial class KernelRidgeRegression<T> : NonLinearRegressionBase<T>
     public double Gamma => Alphas.Length > 0
         ? FittedGamma
         : throw new InvalidOperationException("The model must be trained before its gamma is known.");
+
+    [Scratch]
+    private string? _trainingNotice;
+
+    IReadOnlyList<string> ITrainingNoticeSource.TrainingNotices
+        => _trainingNotice is null ? Array.Empty<string>() : new[] { _trainingNotice };
+
+    private Vector<T> Solve(Matrix<T> system, Vector<T> target)
+    {
+        _trainingNotice = null;
+        if (Options.ChosenDecomposition is { } chosen)
+        {
+            var solution = TrySolve(system, target, chosen, out string problem);
+            return solution ?? throw new InvalidOperationException(
+                $"DecompositionType is {chosen}, which cannot solve this kernel system: {problem} Leave DecompositionType unset to let the "
+                + "model choose, set it to Lu or Svd, or raise LambdaKRR.");
+        }
+
+        // With these the matrix is positive definite for every table.
+        bool definite = Options.KernelType is KernelType.Linear or KernelType.RBF or KernelType.Laplacian
+            || (Options.KernelType == KernelType.Polynomial && Options.Coef0 >= 0.0);
+        var failures = new List<string>();
+        var choices = definite
+            ? new[] { MatrixDecompositionType.Cholesky, MatrixDecompositionType.Lu, MatrixDecompositionType.Svd }
+            : new[] { MatrixDecompositionType.Lu, MatrixDecompositionType.Svd };
+        foreach (var choice in choices)
+        {
+            var solution = TrySolve(system, target, choice, out string problem);
+            // LU also gives numbers for a singular matrix; they do not solve the equations then.
+            if (solution is not null && choice == MatrixDecompositionType.Lu && !Solves(system, solution, target))
+            {
+                (solution, problem) = (null, "The matrix is singular to working precision.");
+            }
+
+            if (solution is null)
+            {
+                failures.Add($"{choice}: {problem}");
+                continue;
+            }
+
+            if (failures.Count > 0)
+            {
+                _trainingNotice = $"{TrainingWeights.NameOf(this)}: the kernel system was solved with {choice}, because another "
+                    + $"decomposition failed ({string.Join(" ", failures)}). A larger LambdaKRR makes it better conditioned.";
+                System.Diagnostics.Trace.TraceWarning($"[AiDotNet] Warning: {_trainingNotice}");
+            }
+
+            return solution;
+        }
+
+        throw new InvalidOperationException($"The kernel system could not be solved. {string.Join(" ", failures)} Raise LambdaKRR.");
+    }
+
+    private static Vector<T>? TrySolve(Matrix<T> system, Vector<T> target, MatrixDecompositionType type, out string problem)
+    {
+        problem = string.Empty;
+        try
+        {
+            var solution = MatrixSolutionHelper.SolveLinearSystem(system, target, type);
+            if (Array.TrueForAll(DoubleArrays.From(solution), value => !double.IsNaN(value) && !double.IsInfinity(value))) return solution;
+            problem = "The solution is not finite.";
+        }
+        catch (Exception error) when (error is ArgumentException or InvalidOperationException or NotSupportedException
+            or ArithmeticException or MatrixFactorizationException)
+        {
+            problem = error.Message;
+        }
+
+        return null;
+    }
+
+    private bool Solves(Matrix<T> system, Vector<T> solution, Vector<T> target)
+    {
+        double[] given = DoubleArrays.From(target), reached = DoubleArrays.From(Engine.MatrixVectorMultiply(system, solution));
+        double largest = 0.0, error = 0.0;
+        for (int i = 0; i < given.Length; i++)
+        {
+            largest = Math.Max(largest, Math.Abs(given[i]));
+            error = Math.Max(error, Math.Abs(given[i] - reached[i]));
+        }
+
+        return error <= (typeof(T) == typeof(double) ? 1e-7 : 1e-2) * largest;
+    }
+
+    // Older files always held a decomposition, Cholesky by default.
+    private protected override void AdaptOlderOptions()
+    {
+        if (Options.ChosenDecomposition == MatrixDecompositionType.Cholesky) Options.ChosenDecomposition = null;
+    }
 
     private new KernelRidgeRegressionOptions Options => (KernelRidgeRegressionOptions)base.Options;
 
@@ -208,7 +298,7 @@ public partial class KernelRidgeRegression<T> : NonLinearRegressionBase<T>
         }
 
         // Solve (K + λI)a = y_centered
-        _dualCoefficients = MatrixSolutionHelper.SolveLinearSystem(_gramMatrix, yCentered, Options.DecompositionType);
+        _dualCoefficients = Solve(_gramMatrix, yCentered);
 
         // Store X as support vectors for prediction
         SupportVectors = X;
