@@ -28,12 +28,15 @@ public class TtsGradientClippingTests
     }
 
     [Theory]
-    [InlineData("sovits")]
-    [InlineData("discriminator")]
-    [InlineData("t2s")]
-    public void GptSoVits_DoesNotClip(string group)
+    [InlineData("sovits", GptSoVitsVersion.V2)]
+    [InlineData("discriminator", GptSoVitsVersion.V2)]
+    [InlineData("cfm", GptSoVitsVersion.V3)]
+    [InlineData("t2s", GptSoVitsVersion.V3)]
+    public void GptSoVits_DoesNotClip(string group, GptSoVitsVersion version)
     {
-        using var model = GptSoVitsFixture.Create<double>();
+        var options = GptSoVitsFixture.Options();
+        options.Version = version;
+        using var model = new GPTSoVITS<double>(Architecture(), options);
         Assert.False(Clipping(model, typeof(GPTSoVITS<double>), "OptimizerFor", group).Clips);
         Assert.Equal(0.0, model.MaxGradNormValue);
     }
