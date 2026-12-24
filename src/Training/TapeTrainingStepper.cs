@@ -659,6 +659,7 @@ internal sealed class TapeTrainingStepper<T>
                 }
             }
 
+            EagerTrainingLog.RecordGradients(reached.Count > 0);
             T inverseCount = NumOps.FromDouble(1.0 / microBatchCount);
             foreach (var sum in accumulated.Values)
                 engine.TensorMultiplyScalarInPlace(sum, inverseCount);
@@ -911,6 +912,7 @@ internal sealed class TapeTrainingStepper<T>
             }
         }
 
+        EagerTrainingLog.RecordGradients(reached.Count > 0);
         T lossValue = loss.Length > 0 ? loss[0] : NumOps.Zero;
         hooks?.OnGradients?.Invoke(gradients);
         hooks?.RegularizeAndClip(reached, gradients);
@@ -1546,6 +1548,7 @@ internal sealed class TapeTrainingStepper<T>
 
             var gradients = new Dictionary<Tensor<T>, Tensor<T>>(parameters.Count, TensorReferenceComparer<Tensor<T>>.Instance);
             CopySelectedParameterGradients(parameters, all, gradients, out var reached);
+            EagerTrainingLog.RecordGradients(reached.Count > 0);
 
             T lossValue = loss.Length > 0 ? loss.Data.Span[0] : NumOps.Zero;
             bool hasOverflow = mpNet.UnscaleAndCheckMixedPrecisionGradients(mpCtx, reached, gradients);

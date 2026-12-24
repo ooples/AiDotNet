@@ -131,6 +131,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         public long SampleCount { get; set; }
 
         public int MicroBatches { get; set; }
+
+        public bool AnyGradient { get; set; }
     }
 
     /// <summary>
@@ -175,13 +177,24 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         // applied before the whole update is).
         (Vector<T> Gradient, T Loss) Evaluate(int i)
         {
-            T loss = SampleLoss(model, lossFunction, inputs[i], outputs[i]);
+            var (input, output) = (inputs[i], outputs[i]);
+            // A diffusion model or VAE takes [batch, ...], as its own Train gets it. Given the bare sample, a VAE refuses
+            // it and DDPM predicts zero noise, which has no gradient: training ended without changing a weight.
+            if (model is IOwnTrainingSetup<T>
+                && input is Tensor<T> sampleInput && output is Tensor<T> sampleTarget
+                && TryStackTensorBatch(new[] { sampleInput }, out var batchedInput) && batchedInput is TInput oneInput
+                && TryStackTensorBatch(new[] { sampleTarget }, out var batchedTarget) && batchedTarget is TOutput oneTarget)
+            {
+                (input, output) = (oneInput, oneTarget);
+            }
+
+            T loss = SampleLoss(model, lossFunction, input, output);
             // A model whose training objective is not its prediction loss (a VAE's sampled posterior plus KL) is
             // stepped on that objective, as its own Train would be; ComputeGradients stays the prediction-loss gradient.
             Vector<T> gradient = model is ITrainingObjectiveGradientComputable<T> objectiveModel
-                && inputs[i] is Tensor<T> objectiveInput && outputs[i] is Tensor<T> objectiveTarget
+                && input is Tensor<T> objectiveInput && output is Tensor<T> objectiveTarget
                 ? objectiveModel.ComputeTrainingObjectiveGradients(objectiveInput, objectiveTarget, lossFunction)
-                : gradientModel.ComputeGradients(inputs[i], outputs[i], lossFunction);
+                : gradientModel.ComputeGradients(input, output, lossFunction);
             if (parameterCount < 0)
             {
                 parameterCount = gradient.Length;
@@ -194,6 +207,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                     $"{parameterCount} were expected; streaming training needs one gradient per parameter.");
             }
 
+            // A model that fits the sample exactly has a zero gradient too.
+            state.AnyGradient = state.AnyGradient || numOps.ToDouble(loss) == 0 || HasNonZero(gradient);
             return (gradient, loss);
         }
 
@@ -270,6 +285,17 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         return true;
     }
 
+    private static bool HasNonZero(Vector<T> values)
+    {
+        var numOps = MathHelper.GetNumericOperations<T>();
+        foreach (T value in values.AsSpan())
+        {
+            if (!numOps.Equals(value, numOps.Zero)) return true;
+        }
+
+        return false;
+    }
+
     /// <summary>
     /// Hands the running gradient and loss sums from the rank whose turn it is to every other rank, in one
     /// collective that carries both.
@@ -308,6 +334,9 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         {
             return numOps.Zero;
         }
+
+        // Other ranks' samples can have a gradient when this rank's have none.
+        Training.EagerTrainingLog.RecordGradients(state.AnyGradient || HasNonZero(gradientSum));
 
         // Every rank holds the same parameters and the same sums, so the penalty and the update are the same on
         // every rank.

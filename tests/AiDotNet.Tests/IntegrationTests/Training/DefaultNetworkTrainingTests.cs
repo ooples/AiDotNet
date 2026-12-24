@@ -507,6 +507,25 @@ public sealed class DefaultNetworkTrainingTests : IDisposable
     }
 
     [Fact(Timeout = 120000)]
+    public async Task ATrainingThatReachesNoWeight_IsRefused()
+    {
+        // Rows without a channel axis: the U-Net of DDPM does not run on them, so no weight gets a gradient.
+        var rows = new Tensor<float>(new[] { 10, 8 });
+        for (int i = 0; i < rows.Length; i++) rows[i] = i % 7 - 3;
+        var model = new DDPMModel<float>(
+            options: new DiffusionModelOptions<float> { OptimizerFactory = () => Optimizer(epochs: 1) },
+            unet: new UNetNoisePredictor<float>(inputChannels: 3, outputChannels: 3, baseChannels: 32,
+                channelMultipliers: new[] { 1 }, numResBlocks: 1, attentionResolutions: Array.Empty<int>(),
+                contextDim: 0, numHeads: 1, inputHeight: 8, seed: 1),
+            seed: 2);
+
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(() => new Builder().ConfigureModel(model)
+            .ConfigureDataLoader(DataLoaders.FromTensors(rows, rows)).BuildAsync());
+
+        Assert.Contains("DDPMModel was not trained", error.Message, StringComparison.Ordinal);
+    }
+
+    [Fact(Timeout = 120000)]
     public async Task HyperparameterSearch_TunesTheModelsOwnOptimizer()
     {
         var space = new HyperparameterSearchSpace();
@@ -522,7 +541,19 @@ public sealed class DefaultNetworkTrainingTests : IDisposable
         var search = result.GetHyperparameterOptimizationResult();
         Assert.NotNull(search);
         Assert.Equal(2, search.TotalTrials);
-        Assert.InRange(Convert.ToDouble(search.BestParameters["learning_rate"]), 1e-3, 2e-2);
+        double winner = Convert.ToDouble(search.BestParameters["learning_rate"]);
+        Assert.InRange(winner, 1e-3, 2e-2);
         Assert.True(own.CurrentStep >= Epochs * StepsPerEpoch(false), $"{own.CurrentStep} steps after the search");
+
+        // The returned network was trained as a build with the winning rate and no search trains it.
+        var direct = await new Builder().ConfigureModel(Network(Optimizer(rate: winner, halveEachEpoch: false)))
+            .ConfigureDataLoader(DataLoaders.FromTensors(x, y)).BuildAsync();
+        var searched = Weights(result);
+        Assert.True(MaxDifference(searched, Weights(direct)) < 1e-6, "the winning rate did not train the returned network");
+        Assert.True(MaxDifference(searched, Network(Optimizer()).GetParameters().ToArray()) > 1e-3, "no training after the search");
+
+        static float[] Weights(AiModelResult<float, Tensor<float>, Tensor<float>> built)
+            => Assert.IsType<FeedForwardNeuralNetwork<float>>(built.Model).GetParameters().ToArray();
+        static double MaxDifference(float[] a, float[] b) => a.Zip(b, (p, q) => Math.Abs((double)p - q)).Max();
     }
 }

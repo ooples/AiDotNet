@@ -934,6 +934,7 @@ internal sealed class FusedTrainingSession<T>
         // counter exists to answer "did the fused path engage at all?" after a run (#1930), and the network's own
         // hit event fires only at PerStep, so FusedOptimizerHits stayed 0 through any number of fused steps.
         AiDotNet.Configuration.TrainingDiagnosticsConfig.RecordFusedOptimizerPath(hit: true, reason: null);
+        EagerTrainingLog.RecordGradients(any: true);
         return FusedStepOutcome.Stepped;
     }
 

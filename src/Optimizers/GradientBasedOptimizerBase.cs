@@ -3484,6 +3484,7 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
         DisposeCachedGpuGradBuffers();
         SetLastDeviceGradientNorm(null);
         _lastStepGradientNormSq = null;
+        _currentMomentum = GradientOptions.InitialMomentum;
 
         // Fused training keeps this optimizer's moments inside the compiled plan, and a restored checkpoint may still
         // be waiting to be imported into the next plan. A reset must clear both: release the live plan so the next

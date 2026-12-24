@@ -1535,6 +1535,13 @@ public partial class AiModelBuilder<T, TInput, TOutput>
     {
         var eagerSteps = Training.EagerTrainingLog.Collect();
         var result = await BuildCoreAsync(cancellationToken).ConfigureAwait(false);
+        if (eagerSteps.StepsOfTrainingWithoutGradient is > 0 and var steps)
+        {
+            throw new InvalidOperationException(
+                $"{ModelName(_model)} was not trained: none of its weights got a gradient in {steps} training steps. Check " +
+                "that the training rows have the shape the model expects, and that not all of its weights are frozen.");
+        }
+
         result.EagerTrainingReason = eagerSteps.Reason;
         result.EagerTrainingStepCount = eagerSteps.StepCount;
         return result;
