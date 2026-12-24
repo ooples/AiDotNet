@@ -225,6 +225,33 @@ public class OpenAiWhisperTests
         }
     }
 
+    [Fact]
+    public void TeacherForcing_PreservesAdjacentIdsInHalfAndFloat()
+    {
+        var engine = new CpuEngine();
+        var dims = Dimensions();
+        var half = new WhisperRecognizer<Half>(engine, new List<LayerBase<Half>>(), dims, seed: 1);
+        var single = new WhisperRecognizer<float>(engine, new List<LayerBase<float>>(), dims, seed: 1);
+        int[] transcript = { 50000, 50001 };
+        var expected = half.Prompt("en").Concat(transcript).ToArray();
+        var (selectors, labels) = half.TeacherForcing(transcript, "en");
+        Assert.Equal(new[] { expected.Length, dims.Vocabulary }, selectors.Shape.ToArray());
+        Assert.Equal(expected, engine.TensorArgMax(selectors, 1).ToArray());
+        Assert.Equal(expected, single.TeacherForcing(transcript, "en").Input.Cast<int>().ToArray());
+        var soft = engine.TensorSlice(labels, new[] { 0, 0 }, new[] { 2, dims.Vocabulary });
+        Assert.Equal(expected, engine.TensorArgMax(half.TeacherForcingTarget(soft, "en").Input, 1).ToArray());
+        Assert.Throws<ArgumentException>(() => half.TranscriptTokens(new Tensor<int>(transcript, new[] { 2 }).Cast<Half>()));
+
+        // A different input at the same shape must read different rows of the shared token table.
+        var table = new float[dims.Vocabulary];
+        table[50000] = 3;
+        table[50001] = 7;
+        var weights = new Tensor<float>(table, new[] { dims.Vocabulary, 1 }).Cast<Half>();
+        var reversed = half.TeacherForcing(new[] { 50001, 50000 }, "en").Input;
+        Assert.Equal(new[] { 3, 7 }, engine.TensorMatMul(selectors, weights).Cast<int>().ToArray().Skip(expected.Length - 2));
+        Assert.Equal(new[] { 7, 3 }, engine.TensorMatMul(reversed, weights).Cast<int>().ToArray().Skip(expected.Length - 2));
+    }
+
     // whisper clamps the mel power at 1e-10 before log10, so silence reads (log10(1e-10) + 4) / 4 = -1.5 in every
     // frame. In Half the scaled floor 1e-10 / s^2 rounds to 0 and log10(0) is -inf, so the floor must be applied as
     // -10 after the log; the double result is the same.

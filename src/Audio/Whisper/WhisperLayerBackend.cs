@@ -58,6 +58,13 @@ internal sealed class WhisperLayerBackend<T> : IWhisperNetwork<T>
     // The logits of the last `count` positions, [count, vocabulary].
     private Tensor<T> Run(IReadOnlyList<int> tokens, Tensor<T> audio, int count)
     {
+        if (WhisperRecognizer<T>.NeedsTokenSelectors)
+        {
+            var ops = MathHelper.GetNumericOperations<T>();
+            foreach (int id in tokens)
+                if (ops.ToDouble(ops.FromDouble(id)) != id)
+                    throw new NotSupportedException("Whisper decoder token IDs must be exact. Use float or double for the decoder.");
+        }
         var ids = new Tensor<int>(tokens.ToArray(), new[] { 1, tokens.Count }).Cast<T>();
         var logits = _decode(ids, audio);
         int vocabulary = logits.Shape[^1];

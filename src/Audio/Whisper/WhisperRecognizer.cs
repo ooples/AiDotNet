@@ -107,8 +107,31 @@ internal sealed class WhisperRecognizer<T>
         int predicted = transcript.Count + 1, vocabulary = _model.Dimensions.Vocabulary;
         var labels = new T[predicted * vocabulary];
         for (int i = 0; i < predicted; i++) labels[(i * vocabulary) + (i < transcript.Count ? transcript[i] : Transcriber.Eot)] = NumOps.One;
-        return (new Tensor<int>(ids, new[] { ids.Length }).Cast<T>(), new Tensor<T>(labels, new[] { predicted, vocabulary }));
+        return (DecoderInputs(ids), new Tensor<T>(labels, new[] { predicted, vocabulary }));
     }
+
+    // A training objective transports Tensor<T> data, including inputs to a replayed step.
+    // Keep integer IDs as exact category positions when T cannot encode the vocabulary.
+    // The native decoder reads this selector on every step, so a new transcript of the
+    // same length does not reuse indices materialized while the first step was traced.
+    private Tensor<T> DecoderInputs(int[] ids)
+    {
+        if (!NeedsTokenSelectors)
+            return new Tensor<int>(ids, new[] { ids.Length }).Cast<T>();
+        if (_model is not OpenAiWhisperNetwork<T>)
+            throw new NotSupportedException("This Whisper decoder accepts only scalar token IDs. Use float or double for the decoder.");
+
+        var rows = new T[checked(ids.Length * Vocabulary)];
+        for (int i = 0; i < ids.Length; i++)
+        {
+            if ((uint)ids[i] >= (uint)Vocabulary)
+                throw new ArgumentOutOfRangeException(nameof(ids), ids[i], "Invalid Whisper token ID.");
+            rows[i * Vocabulary + ids[i]] = NumOps.One;
+        }
+        return new Tensor<T>(rows, new[] { ids.Length, Vocabulary });
+    }
+
+    internal static readonly bool NeedsTokenSelectors = NumOps.ToDouble(NumOps.FromDouble(50259)) != 50259;
 
     /// <summary>Only decoder inputs use the most likely tokens. Keep the entire distribution for the loss.</summary>
     public (Tensor<T> Input, Tensor<T> Labels) TeacherForcingTarget(Tensor<T> target, string language)
@@ -121,7 +144,7 @@ internal sealed class WhisperRecognizer<T>
         var labels = new T[target.Length + Vocabulary];
         target.AsSpan().CopyTo(labels);
         labels[target.Length + Transcriber.Eot] = NumOps.One;
-        return (new Tensor<int>(ids, new[] { ids.Length }).Cast<T>(), new Tensor<T>(labels, new[] { tokens.Length + 1, Vocabulary }));
+        return (DecoderInputs(ids), new Tensor<T>(labels, new[] { tokens.Length + 1, Vocabulary }));
     }
 
     /// <summary>The loss of one window from <see cref="TeacherForcing"/>'s tensors, built from engine operations alone.</summary>
@@ -129,7 +152,7 @@ internal sealed class WhisperRecognizer<T>
     {
         int predicted = labels.Shape[0], vocabulary = labels.Shape[1];
         var logits = _model.Logits(input, _model.Encode(window));
-        var spoken = _engine.TensorSlice(logits, new[] { input.Length - predicted, 0 }, new[] { predicted, vocabulary });
+        var spoken = _engine.TensorSlice(logits, new[] { logits.Shape[0] - predicted, 0 }, new[] { predicted, vocabulary });
         // Only the default objective can use the fused reduction. Respect subclasses
         // that override ComputeTapeLoss and explicitly configured class axes.
         if (loss is not null && (loss.GetType() != typeof(LossFunctions.CrossEntropyWithLogitsLoss<T>)
@@ -168,8 +191,11 @@ internal sealed class WhisperRecognizer<T>
         var ids = new int[values.Length];
         for (int i = 0; i < ids.Length; i++)
         {
-            double value = Math.Round(values[i]);
-            if (value < 0 || value >= Transcriber.Eot)
+            double value = values[i];
+            // Even a seemingly integral Half ID at 2048 could have been 2049 before conversion.
+            if (NeedsTokenSelectors && value >= (NumOps.ToDouble(NumOps.FromDouble(257)) == 257 ? 2048 : 256))
+                throw new ArgumentException("This numeric type can round transcript IDs. Supply a distribution per token or use float or double.", nameof(target));
+            if (!(value >= 0 && value < Transcriber.Eot) || value != Math.Truncate(value))
                 throw new ArgumentException($"Transcript token {value} is not a text token (0 to {Transcriber.Eot - 1}).", nameof(target));
             ids[i] = (int)value;
         }
