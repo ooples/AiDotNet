@@ -420,9 +420,10 @@ public class AnomalyDetectorLibraryReferenceTests
     }
 
     /// <summary>
-    /// Constant and linearly dependent columns add nothing to the shape of the data, so the envelope is that of the
-    /// other columns. scikit-learn 1.10.0 fits too, but from a random subset: on the contaminated sample below it flags
-    /// 10 of the 30 planted rows with the constant column and all 30 without it.
+    /// An exactly redundant column leaves the fitted envelope unchanged. A constant column is redundant
+    /// when estimating the center, but at a fixed origin only the zero constant is redundant.
+    /// On the contaminated sample below scikit-learn 1.10.0 uses a random subset and flags 10 of
+    /// the 30 planted rows with the nonzero constant column and all 30 without it.
     /// </summary>
     [Theory(Timeout = 120000)]
     [InlineData(false)]
@@ -435,7 +436,7 @@ public class AnomalyDetectorLibraryReferenceTests
         var a = Enumerable.Range(0, 100).Select(i => i < 70 ? Normal() : 8 + 0.3 * Normal()).ToArray();
         var b = Enumerable.Range(0, 100).Select(i => i < 70 ? Normal() : 8 + 0.3 * Normal()).ToArray();
         var sum = a.Select((v, i) => 2 * v - b[i]).ToArray();
-        var constant = Enumerable.Repeat(0.1, 100).ToArray();
+        var constant = Enumerable.Repeat(assumeCentered ? 0.0 : 0.1, 100).ToArray();
         var plain = new EllipticEnvelopeDetector<double>(contamination: 0.3, assumeCentered: assumeCentered);
         plain.Fit(Rows(a, b));
         var expected = plain.ScoreAnomalies(Rows(a, b)).ToArray();
@@ -447,6 +448,16 @@ public class AnomalyDetectorLibraryReferenceTests
             for (int i = 0; i < 100; i++) AssertClose(expected[i], scores[i], 1e-8, $"row {i}");
             AssertClose(plain.Threshold, detector.Threshold, 1e-8, "threshold");
             Assert.Equal(30, detector.Predict(data).ToArray().Skip(70).Count(label => label == -1.0));
+        }
+
+        if (assumeCentered)
+        {
+            // A nonzero constant adds a moment about zero. Support selection must still
+            // isolate the uncontaminated cluster in the two varying coordinates.
+            var offset = Rows(a, b, Enumerable.Repeat(0.1, 100).ToArray());
+            var detector = new EllipticEnvelopeDetector<double>(contamination: 0.3, assumeCentered: true);
+            detector.Fit(offset);
+            Assert.Equal(30, detector.Predict(offset).ToArray().Skip(70).Count(label => label == -1.0));
         }
 
         Assert.Throws<ArgumentException>(() => plain.Fit(Rows(constant, constant)));

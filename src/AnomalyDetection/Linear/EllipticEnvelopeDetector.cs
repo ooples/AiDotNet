@@ -106,7 +106,8 @@ public partial class EllipticEnvelopeDetector<T> : AnomalyDetectorBase<T>
         int d = X.Columns;
 
         var values = AnomalyTensorOps.ToFiniteDoubles(AnomalyTensorOps.ToTensor(X), nameof(X));
-        var directions = MinimumCovarianceDeterminant.VaryingDirections(X, out var means, out int rank);
+        var directions = MinimumCovarianceDeterminant.VaryingDirections(
+            X, _assumeCentered, out var means, out int rank, out var intercept);
         if (rank == 0)
         {
             throw new ArgumentException("All rows are equal, so there is no spread to fit an envelope to.", nameof(X));
@@ -131,13 +132,22 @@ public partial class EllipticEnvelopeDetector<T> : AnomalyDetectorBase<T>
         }
 
         // Estimate among the varying directions z = B'(x - c), then carry the distance back: P = B P_z B'. The location
-        // in x is c + S B loc_z, with S the covariance of the data, for which B'S B = I. Centred data stays uncentred.
+        // in x is c + S B loc_z, with S the covariance of the data, for which B'S B = I.
         var engine = Engine;
         var data = AnomalyTensorOps.ToTensor(X);
         var centered = AnomalyTensorOps.SubtractRow(data, means.AsTensor());
+        var reduced = engine.TensorMatMul(_assumeCentered && intercept is null ? data : centered, directions);
         var (reducedLocation, reducedCovariance) = MinimumCovarianceDeterminant.Estimate(
-            engine.TensorMatMul(_assumeCentered ? data : centered, directions), _supportFraction, starts,
-            nameof(EllipticEnvelopeDetector<T>), _assumeCentered);
+            reduced, _supportFraction, starts, nameof(EllipticEnvelopeDetector<T>), _assumeCentered, intercept is not null);
+        if (intercept is not null)
+        {
+            // For every training row x'a = 1, hence x'[B - a c'B, a] = [(x - c)'B, 1].
+            // This mapping is linear, so the requested zero location remains zero for queries.
+            var offset = engine.TensorMatMul(engine.Reshape(means.AsTensor(), new[] { 1, d }), directions);
+            directions = engine.TensorConcatenate(
+                new[] { engine.TensorSubtract(directions, engine.TensorMatMul(intercept, offset)), intercept }, 1);
+        }
+
         var reducedPrecision = AnomalyTensorOps.InvertCovariance(reducedCovariance, nameof(EllipticEnvelopeDetector<T>));
         var precision = engine.TensorMatMul(engine.TensorMatMul(directions, reducedPrecision), engine.TensorTranspose(directions));
         var location = Tensor<T>.CreateZeros(new[] { d });
