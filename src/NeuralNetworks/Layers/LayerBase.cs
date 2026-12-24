@@ -3099,6 +3099,13 @@ public abstract class LayerBase<T> : ILayer<T>, ITrainableLayer<T>, IParameterSo
     internal virtual string? CompiledTrainingGraphBreakReason => null;
 
     /// <summary>
+    /// Sub-layers whose tables are indexed by position (sequence position, 2-D coordinate) rather than by token. Optimizers
+    /// that treat token embeddings specially (Muon's <c>OrthogonalizeEmbeddingAndHead</c>) keep these on their elementwise
+    /// step whatever the layer types are named. Empty by default.
+    /// </summary>
+    internal virtual IEnumerable<ILayer<T>> PositionIndexedSubLayers => Array.Empty<ILayer<T>>();
+
+    /// <summary>
     /// Why this layer's inference forward cannot be traced once and replayed, or null when it can.
     /// </summary>
     /// <remarks>
@@ -7203,6 +7210,7 @@ public abstract class LayerBase<T> : ILayer<T>, ITrainableLayer<T>, IParameterSo
             for (int i = 0; i < count; i++) values[i] = NumOps.FromDouble(reader.ReadDouble());
         }
         SetParameters(Vector<T>.FromArray(values));
+        if (count > 0) OnParameterValuesChanged();
     }
 
     // Bumped 0xA1D07E01 -> 0xA1D07E02 when the resolved input shape joined the payload. A reader
@@ -12090,6 +12098,7 @@ public abstract class LayerBase<T> : ILayer<T>, ITrainableLayer<T>, IParameterSo
 
     #endregion
 
+    /// <summary>Notifies the layer after successfully restoring a nonempty parameter payload.</summary>
     protected virtual void OnParameterValuesChanged()
     {
     }

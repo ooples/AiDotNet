@@ -30,6 +30,28 @@ namespace AiDotNet.Tests.IntegrationTests.NeuralNetworks;
 [Collection("TrainingDiagnosticsSequential")]
 public class DeclaredObjectiveFacadeTests
 {
+    [Fact(Timeout = 60000)]
+    public async Task A_cloned_InfoGAN_can_replay_the_generator_after_Q_updates()
+    {
+        await Task.Yield();
+        var generator = new NeuralNetworkArchitecture<float>(InputType.OneDimensional,
+            NeuralNetworkTaskType.Regression, inputSize: 6, outputSize: 4);
+        var discriminator = new NeuralNetworkArchitecture<float>(InputType.OneDimensional,
+            NeuralNetworkTaskType.BinaryClassification, inputSize: 4, outputSize: 1);
+        var q = new NeuralNetworkArchitecture<float>(InputType.OneDimensional,
+            NeuralNetworkTaskType.Regression, inputSize: 4, outputSize: 2);
+        using var source = new InfoGAN<float>(generator, discriminator, q, latentCodeSize: 2, inputType: InputType.OneDimensional);
+        var input = new Tensor<float>(new[] { 0.1f, 0.5f, -0.2f, 0.3f }, new[] { 1, 4 });
+        var target = new Tensor<float>(new[] { 0.4f, -0.6f, 0.3f, 0.7f }, new[] { 1, 4 });
+        source.Predict(input);
+        var original = source.QNetwork.GetParameters().ToArray();
+        using var clone = Assert.IsType<InfoGAN<float>>(source.Clone());
+        clone.Train(input, target);
+        clone.Train(input, target);
+        Assert.NotEqual(original, clone.QNetwork.GetParameters().ToArray());
+        Assert.Equal(original, source.QNetwork.GetParameters().ToArray());
+    }
+
     private static NeuralNetworkArchitecture<double> Series(int inputs, int outputs)
         => new(InputType.OneDimensional, NeuralNetworkTaskType.Regression, inputSize: inputs, outputSize: outputs);
 
@@ -609,20 +631,40 @@ public class DeclaredObjectiveFacadeTests
         await Task.Yield();
         await OnCpu(() =>
         {
-            var (model, _) = Regression(declared: true, null);
+            var (model, start) = Regression(declared: true, null);
             var x = Varied(4, 4, 0.0);
             var y = Varied(4, 2, 0.4);
-            var optimizer = Assert.IsType<StochasticGradientDescentOptimizer<double, Tensor<double>, Tensor<double>>>(CreateOptimizer(model, "SGD"));
-            optimizer.Optimize(new AiDotNet.Models.Inputs.OptimizationInputData<double, Tensor<double>, Tensor<double>>
+            // Whole batches: the order of the rows then only changes the rounding.
+            var optimizer = new StochasticGradientDescentOptimizer<double, Tensor<double>, Tensor<double>>(model,
+                new StochasticGradientDescentOptimizerOptions<double, Tensor<double>, Tensor<double>>
+                {
+                    MaxIterations = 3, BatchSize = 4, UseEarlyStopping = false, Seed = 5,
+                });
+
+            // The momentum is held by the optimizer or by the compiled plan; the steps show it in both cases.
+            double[] TrainFromStart()
             {
-                XTrain = x, YTrain = y, XValidation = x, YValidation = y, XTest = x, YTest = y,
-            });
-            var field = typeof(GradientBasedOptimizerBase<double, Tensor<double>, Tensor<double>>)
-                .GetField("_loopVelocities", BindingFlags.Instance | BindingFlags.NonPublic);
-            var velocities = Assert.IsAssignableFrom<System.Collections.IDictionary>(field?.GetValue(optimizer));
-            Assert.NotEmpty(velocities);
+                model.SetParameters(start);
+                optimizer.Optimize(new AiDotNet.Models.Inputs.OptimizationInputData<double, Tensor<double>, Tensor<double>>
+                {
+                    XTrain = x, YTrain = y, XValidation = x, YValidation = y, XTest = x, YTest = y,
+                });
+                return model.GetParameters().ToArray();
+            }
+
+            static double Difference(double[] a, double[] b) => a.Zip(b, (p, q) => Math.Abs(p - q)).Max();
+
+            var first = TrainFromStart();
+            Assert.True(Difference(start.ToArray(), first) > 1e-6, "the model was not trained");
+            var continued = TrainFromStart();
+            Assert.True(Difference(first, continued) > 1e-6, "the momentum did not carry over without a reset");
+
             optimizer.Reset();
-            Assert.Empty(velocities);
+            var field = typeof(GradientBasedOptimizerBase<double, Tensor<double>, Tensor<double>>)
+                .GetField("_tapeLoopVelocity", BindingFlags.Instance | BindingFlags.NonPublic);
+            Assert.Empty(Assert.IsAssignableFrom<System.Collections.IDictionary>(field?.GetValue(optimizer)));
+            double left = Difference(first, TrainFromStart());
+            Assert.True(left <= 1e-9, $"after a reset a weight differs by {left:E2}");
             return Task.CompletedTask;
         });
     }

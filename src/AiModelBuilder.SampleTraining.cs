@@ -140,23 +140,29 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 "training data one way only.");
         }
 
-        if (_model is null)
+        Interfaces.ISampleObjectiveModel<T, TSample> RequireSampleModel()
         {
-            throw new InvalidOperationException(
-                $"Build(samples) needs a model. Call ConfigureModel with a model that trains on {typeof(TSample).Name} " +
-                "before building.");
+            if (_model is null)
+            {
+                throw new InvalidOperationException(
+                    $"Build(samples) needs a model. Call ConfigureModel with a model that trains on {typeof(TSample).Name} " +
+                    "before building.");
+            }
+
+            if (_model is not Interfaces.ISampleObjectiveModel<T, TSample> trainable)
+            {
+                throw new InvalidOperationException(
+                    $"The configured model, {_model.GetType().Name}, does not train on {typeof(TSample).Name}. " +
+                    "Build(samples) is for models whose paper trains them on typed samples (ISampleObjectiveModel); " +
+                    "train other models with Build(features, labels).");
+            }
+
+            return trainable;
         }
 
-        if (_model is not Interfaces.ISampleObjectiveModel<T, TSample> trainable)
-        {
-            throw new InvalidOperationException(
-                $"The configured model, {_model.GetType().Name}, does not train on {typeof(TSample).Name}. " +
-                "Build(samples) is for models whose paper trains them on typed samples (ISampleObjectiveModel); " +
-                "train other models with Build(features, labels).");
-        }
-
+        var configured = RequireSampleModel();
         var options = _sampleObjectiveTrainingOptions ?? new SampleObjectiveTrainingOptions();
-        _sampleObjectiveBuild = token => Task.FromResult(TrainOnSampleObjective(trainable, samples, options, token));
+        _sampleObjectiveBuild = token => Task.FromResult(TrainOnSampleObjective(configured, samples, options, token));
         try
         {
             return await BuildAsync(cancellationToken).ConfigureAwait(false);
@@ -192,7 +198,6 @@ public partial class AiModelBuilder<T, TInput, TOutput>
 
         var profilerSession = CreateProfilerSession();
         using var profilerScope = profilerSession?.Scope(nameof(TrainOnSampleObjective));
-        ApplyGpuConfiguration();
         ApplyMemoryConfiguration();
 
         var numOps = MathHelper.GetNumericOperations<T>();
@@ -230,7 +235,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             double sum = 0;
             for (int i = 0; i < indices.Length;)
             {
-                if (minimum == 1)
+                if (batchObjective is null || minimum == 1)
                 {
                     var sample = samples[indices[i++]];
                     sum += numOps.ToDouble(update ? trainable.Train(sample) : trainable.EvaluateTrainingObjective(sample));
@@ -242,7 +247,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                     int count = remaining - batchSize < minimum ? remaining : batchSize;
                     var batch = new TSample[count];
                     for (int j = 0; j < count; j++) batch[j] = samples[indices[i++]];
-                    sum += count * numOps.ToDouble(update ? batchObjective!.TrainBatch(batch) : batchObjective!.EvaluateBatch(batch));
+                    sum += count * numOps.ToDouble(update ? batchObjective.TrainBatch(batch) : batchObjective.EvaluateBatch(batch));
                 }
                 if (update) steps++;
             }

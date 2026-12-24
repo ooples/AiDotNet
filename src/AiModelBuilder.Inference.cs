@@ -59,8 +59,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         if (_model is null)
         {
             throw new InvalidOperationException(
-                "BuildForInference needs a model. Call ConfigureModel with the already-trained model " +
-                "you want to predict with.");
+                "BuildForInference needs a model. Call ConfigureModel with the already-trained model.");
         }
 
         // A pipeline that has not been fitted cannot transform anything, and there is no training pass
@@ -74,6 +73,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         }
 
         // The calling thread gets back what it had when this returns; the model and the result keep the settings.
+        using var lease = AcquireInferenceEngine();
+        using var engineScope = lease.Enter();
         using var callingThread = AiDotNet.Configuration.CompilationRuntimeSettings.SaveThread();
         ApplyCompilationSettings(setAsProcessDefault: true);
 
@@ -106,6 +107,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             BenchmarkingOptions = _benchmarkingOptions,
         };
 
-        return new AiModelResult<T, TInput, TOutput>(options);
+        var result = new AiModelResult<T, TInput, TOutput>(options);
+        result.BindModelEngine(lease);
+        return result;
     }
 }

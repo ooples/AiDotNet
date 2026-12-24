@@ -413,6 +413,22 @@ internal sealed class MegaTtsMelDiscriminator<T>
     public int Hidden { get; }
     public List<Window> Windows { get; } = new();
 
+    /// <summary>
+    /// The acoustic plan reads the discriminator weights before the discriminator optimizer writes them.
+    /// Detach any copy shared with a snapshot before the acoustic trace captures its storage. Waiting
+    /// until the discriminator update would leave the acoustic plan pointing at the snapshot on replay.
+    /// </summary>
+    internal static void PrepareForAlternatingUpdates(List<LayerBase<T>> layers)
+    {
+        foreach (var layer in layers)
+        {
+            var parameters = layer.GetTrainableParameters();
+            for (int i = 0; i < parameters.Count; i++)
+                if (parameters[i].HasPendingCopyOnWritePeer)
+                    parameters[i].PrepareForInPlaceWrite();
+        }
+    }
+
     /// <summary>The summed score <c>[B]</c> of mels <c>[B, T, bins]</c> at the given window starts; null when the mel is
     /// shorter than a window (SyntaSpeech then skips the loss).</summary>
     public Tensor<T>? Forward(Tensor<T> mel, IReadOnlyList<int> starts)
