@@ -91,7 +91,6 @@ public class TabROptions<T> : TabularNetworkOptions
     /// A <see cref="NumericEmbedding"/> skips these columns, as in the authors' code. Without a numeric embedding the setting only
     /// changes the order of the columns inside the network.
     /// </remarks>
-    [AiDotNet.Attributes.OptionBehaviourExempt("It says what the columns hold, so it follows the table; the reference values of TabRNetworkPaperTests cover it.")]
     public int[]? BinaryColumns { get; set; }
 
     /// <summary>
@@ -107,7 +106,6 @@ public class TabROptions<T> : TabularNetworkOptions
     /// The default of 96 works well for most datasets. Increase for larger datasets.
     /// </para>
     /// </remarks>
-    [AiDotNet.Attributes.OptionBehaviourExempt("The generated test trains on a single row, which has no neighbours; NumberOfNeighborsAndTemperature_ShapeTheWeights covers it.")]
     [AiDotNet.Attributes.PaperDefault(96, Source = "Gorishniy et al. 2024, TabR-S: exp/tabr/adult/default-evaluation/0.toml of the authors' code")]
     public int NumNeighbors { get; set; } = 96;
 
@@ -281,7 +279,6 @@ public class TabROptions<T> : TabularNetworkOptions
     /// The reference drops the softmax weights over the retrieved neighbours (<c>probs = self.dropout(probs)</c>) before
     /// they weight the values. It drops only inside training steps. Must lie in [0, 1).
     /// </remarks>
-    [AiDotNet.Attributes.OptionBehaviourExempt("The generated test trains on a single row, which has no neighbours; ContextDropout_DropsNeighborsInTrainingOnly covers it.")]
     [AiDotNet.Attributes.PaperDefault(0.38920071545944357, Source = "Gorishniy et al. 2024, TabR-S: exp/tabr/adult/default-evaluation/0.toml of the authors' code")]
     public double ContextDropoutRate { get; set; } = 0.38920071545944357;
 
@@ -324,7 +321,6 @@ public class TabROptions<T> : TabularNetworkOptions
     /// - Higher temperature (&gt;1): Spread attention more evenly across neighbors
     /// </para>
     /// </remarks>
-    [AiDotNet.Attributes.OptionBehaviourExempt("The generated test trains on a single row, which has no neighbours; NumberOfNeighborsAndTemperature_ShapeTheWeights covers it.")]
     public double RetrievalTemperature { get; set; } = 1.0;
 
     /// <summary>

@@ -5,7 +5,7 @@ namespace AiDotNet.Tests.ModelFamilyTests.Base;
 
 /// <summary>
 /// Trains a network for tables on several rows where one row can't show an option: rows that are normalized together need a
-/// batch to split, thresholds start at percentiles of the rows, and pre-training has settings of its own.
+/// batch to split, thresholds start at percentiles of the rows, neighbours are other rows, and pre-training has settings of its own.
 /// </summary>
 internal static class TabularOptionFixture
 {
@@ -18,6 +18,8 @@ internal static class TabularOptionFixture
         if (option == "VirtualBatchSize") set(option, 4);
         // One entry for each of the ten columns; the two categories share a group.
         if (option == "ColumnGroups") set(option, new[] { 0, 0, 1, 2, 3, 4, 5, 6, 7, 8 });
+        if (option == "NumNeighbors") set(option, 4);
+        if (option == "BinaryColumns") set(option, new[] { 9 });
         if (IsAveraging(option))
         {
             set("CheckpointInterval", 2);
@@ -52,7 +54,8 @@ internal static class TabularOptionFixture
     }
 
     private static bool NeedsRows(string option) => option is "VirtualBatchSize" or "BatchNormalizationMomentum"
-        or "ThresholdInitBeta" or "ThresholdInitCutoff";
+        or "ThresholdInitBeta" or "ThresholdInitCutoff"
+        or "NumNeighbors" or "ContextDropoutRate" or "RetrievalTemperature";
 
     private static bool IsAveraging(string option) => option is "CheckpointInterval" or "AveragedCheckpoints";
 
