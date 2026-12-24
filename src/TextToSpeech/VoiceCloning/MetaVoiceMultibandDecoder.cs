@@ -10,7 +10,8 @@ namespace AiDotNet.TextToSpeech.VoiceCloning;
 /// four independent diffusion processes, fitted processor inversion and 32-band re-equalization.</summary>
 internal sealed class MetaVoiceMultibandDecoder<T>
 {
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly EnCodec<T> _codec;
     private readonly MetaVoiceDiffusionUnet<T>?[] _models = new MetaVoiceDiffusionUnet<T>?[4];
     private readonly MetaVoiceBandProcessor<T>?[] _processors = new MetaVoiceBandProcessor<T>?[4];
@@ -21,7 +22,7 @@ internal sealed class MetaVoiceMultibandDecoder<T>
 
     internal MetaVoiceMultibandDecoder(IEngine engine, EnCodec<T> trainedCodec)
     {
-        _engine = engine; _codec = trainedCodec;
+        _constructionEngine = engine; _codec = trainedCodec;
         _schedule = new MetaVoiceDiffusionSchedule<T>(engine, MetaVoiceDiffusionBetas.CreateReleaseSchedule());
         _equalizer = new MetaVoiceBandFilters<T>(engine, 32);
     }

@@ -12,7 +12,8 @@ namespace AiDotNet.TextToSpeech.Vocoders;
 /// </summary>
 internal sealed class CenteredComplexStft<T>
 {
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly int _fft;
     private readonly int _hop;
     private readonly Tensor<T> _cos;
@@ -20,7 +21,7 @@ internal sealed class CenteredComplexStft<T>
 
     public CenteredComplexStft(IEngine engine, int fftSize, int hopSize, int windowSize, bool hannWindow = true)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         _fft = fftSize;
         _hop = hopSize;
         int bins = fftSize / 2 + 1, offset = (fftSize - windowSize) / 2;
@@ -71,7 +72,8 @@ internal sealed class ApNetPredictor<T>
 {
     private const double SubblockSlope = 0.1;
     private const double OutputSlope = 0.01;
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly List<LayerBase<T>> _layers = new();
     private readonly NormedConv1DLayer<T> _input;
     private readonly List<List<(NormedConv1DLayer<T> Dilated, NormedConv1DLayer<T> Plain)>> _blocks = new();
@@ -80,7 +82,7 @@ internal sealed class ApNetPredictor<T>
     public ApNetPredictor(IEngine engine, Random initialization, int melChannels, int channels, int[] kernels, int[][] dilations,
         int inputKernel, int outputKernel, int bins, int outputCount, List<LayerBase<T>> owner)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         NormedConv1DLayer<T> Conv(int input, int output, int kernel, int dilation)
         {
             var conv = new NormedConv1DLayer<T>(input, output, kernel, 1, dilation, 1, (kernel * dilation - dilation) / 2, false,

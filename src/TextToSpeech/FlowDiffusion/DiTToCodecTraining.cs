@@ -63,14 +63,15 @@ public sealed class DiTToCodecTrainingOptions
 internal sealed class DiTToMelCritics<T>
 {
     private static readonly INumericOperations<T> Ops = MathHelper.GetNumericOperations<T>();
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private sealed record Critic(int Window, int Reduction, Conv2DLayer<T>[] Convs, Conv2DLayer<T> Output);
     private readonly List<Critic> _critics = new();
     internal List<LayerBase<T>> Layers { get; } = new();
 
     internal DiTToMelCritics(IEngine engine, DiTToCodecTrainingOptions options)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         if (options.DiscriminatorChannels <= 0 || options.DiscriminatorWindows.Length == 0 || options.ResolutionDivisors.Length == 0
             || options.DiscriminatorWindows.Any(value => value <= 0) || options.ResolutionDivisors.Any(value => value <= 0))
             throw new ArgumentException("Mel critics need positive widths, crop lengths and resolution divisors.", nameof(options));
@@ -131,7 +132,8 @@ internal sealed class DiTToMelCritics<T>
 internal sealed class DiTToCodecTrainer<T>
 {
     private static readonly INumericOperations<T> Ops = MathHelper.GetNumericOperations<T>();
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     internal DiTToCodecTrainingOptions Options { get; }
     internal DiTToMelCritics<T> Critics { get; }
     internal List<LayerBase<T>> ProjectionLayers { get; } = new();
@@ -142,7 +144,7 @@ internal sealed class DiTToCodecTrainer<T>
 
     internal DiTToCodecTrainer(IEngine engine, DiTToCodecTrainingOptions options)
     {
-        _engine = engine; Options = options; Critics = new DiTToMelCritics<T>(engine, options);
+        _constructionEngine = engine; Options = options; Critics = new DiTToMelCritics<T>(engine, options);
         if (new[] { options.ReconstructionWeight, options.CommitmentWeight, options.AdversarialWeight,
                 options.FeatureMatchingWeight, options.SemanticWeight }.Any(value => double.IsNaN(value) || double.IsInfinity(value) || value < 0))
             throw new ArgumentException("Codec loss weights must be finite and nonnegative.", nameof(options));

@@ -14,12 +14,13 @@ namespace AiDotNet.TextToSpeech.Latest;
 internal sealed class MegaTtsAttention<T>
 {
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
 
     public MegaTtsAttention(IEngine engine, List<LayerBase<T>> layers, int width, int heads)
     {
         if (width % heads != 0) throw new ArgumentException("The width must divide by the heads.", nameof(heads));
-        _engine = engine;
+        _constructionEngine = engine;
         Width = width;
         Heads = heads;
         InProjection = new BiasFreeLinearLayer<T>(width, 3 * width);
@@ -77,11 +78,12 @@ internal sealed class MegaTtsAttention<T>
 /// </summary>
 internal sealed class MegaTtsTransformerLayer<T>
 {
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
 
     public MegaTtsTransformerLayer(IEngine engine, List<LayerBase<T>> layers, int width, int heads, int kernel, bool decoder, int? filter = null)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         Width = width;
         Filter = filter ?? 4 * width;
         Kernel = kernel;
@@ -160,13 +162,14 @@ internal static class MegaTtsPositions
 internal sealed class MegaTtsContentEncoder<T>
 {
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly DropoutLayer<T>? _embeddingDropout;
 
     public MegaTtsContentEncoder(IEngine engine, List<LayerBase<T>> layers, int vocabulary, int width, int layerCount, int heads, int kernel,
         int? filter = null, double dropout = 0)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         Width = width;
         if (!(dropout >= 0 && dropout < 1))
             throw new ArgumentOutOfRangeException(nameof(dropout), "Content dropout must be in [0, 1).");
@@ -225,11 +228,12 @@ internal sealed class MegaTtsContentEncoder<T>
 /// linear layer and softplus: each token's duration in frames.</summary>
 internal sealed class MegaTtsDurationPredictor<T>
 {
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
 
     public MegaTtsDurationPredictor(IEngine engine, List<LayerBase<T>> layers, int input, int channels, int layerCount, int kernel)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         for (int i = 0; i < layerCount; i++)
         {
             var conv = MegaTts3Ops.Conv(layers, i == 0 ? input : channels, channels, kernel, padding: kernel / 2);
@@ -283,12 +287,13 @@ internal sealed class MegaTtsDurationPredictor<T>
 /// </summary>
 internal sealed class MegaTtsConvBlocks<T>
 {
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
 
     public MegaTtsConvBlocks(IEngine engine, List<LayerBase<T>> layers, int width, int outputs, int kernel, int blocks, int layersInBlock = 2,
         int postKernel = 3)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         Width = width;
         Kernel = kernel;
         for (int i = 0; i < blocks; i++)
@@ -369,7 +374,8 @@ internal sealed class MegaTtsConvBlocks<T>
 internal sealed class MegaTtsMelDiscriminator<T>
 {
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
 
     internal sealed class Window
     {
@@ -381,7 +387,7 @@ internal sealed class MegaTtsMelDiscriminator<T>
 
     public MegaTtsMelDiscriminator(IEngine engine, List<LayerBase<T>> layers, int[] windows, int bins, int hidden)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         Bins = bins;
         Hidden = hidden;
         foreach (int length in windows)

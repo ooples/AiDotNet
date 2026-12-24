@@ -35,7 +35,8 @@ internal sealed class IndexTtsGpt2Cache<T>
 internal sealed class IndexTtsGpt2<T>
 {
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
 
     internal sealed record Block(LayerNormalizationLayer<T> Norm1, DenseLayer<T> Attention, DenseLayer<T> AttentionProjection,
         LayerNormalizationLayer<T> Norm2, DenseLayer<T> FeedForward, DenseLayer<T> FeedForwardProjection);
@@ -43,7 +44,7 @@ internal sealed class IndexTtsGpt2<T>
     public IndexTtsGpt2(IEngine engine, List<LayerBase<T>> layers, Random random, int dim, int heads, int depth, double dropout)
     {
         if (dim % heads != 0) throw new ArgumentException("The width must divide by the heads.", nameof(heads));
-        _engine = engine;
+        _constructionEngine = engine;
         Dim = dim;
         Heads = heads;
         Dropout = dropout;
@@ -210,11 +211,12 @@ internal sealed record IndexTtsDecoding(bool Sample, int Beams, int TopK, double
 internal sealed class IndexTtsUnifiedVoice<T>
 {
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
 
     public IndexTtsUnifiedVoice(IEngine engine, List<LayerBase<T>> layers, IndexTtsUnifiedVoiceConfiguration configuration, Random random)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         Configuration = configuration;
         var c = configuration;
         int d = c.ModelDim;

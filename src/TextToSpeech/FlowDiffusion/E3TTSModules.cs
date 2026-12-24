@@ -49,7 +49,8 @@ internal sealed class E3BertTextEncoder<T>
 internal sealed class E3WaveBlock<T>
 {
     private static readonly INumericOperations<T> Ops = MathHelper.GetNumericOperations<T>();
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly int _inputChannels;
     private readonly int _outputChannels;
 
@@ -57,7 +58,7 @@ internal sealed class E3WaveBlock<T>
         int kernel, int stride, int adaptiveKernels, int attentionHeads, int textDim, int conditionDim,
         int requestedGroups, double epsilon, bool transposed)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         _inputChannels = inputChannels;
         _outputChannels = outputChannels;
         KernelSize = kernel;
@@ -245,11 +246,12 @@ internal sealed class E3WaveBlock<T>
 /// <summary>The raw-waveform 1D U-Net from E3 Table 1, including the learned timestep loss variance.</summary>
 internal sealed class E3WaveformUnet<T>
 {
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
 
     public E3WaveformUnet(IEngine engine, List<LayerBase<T>> layers, E3TTSOptions options, Random random)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         Options = options;
         TimeInput = IndexTtsOps.Linear(engine, layers, random, options.TimeEmbeddingDim, options.ConditionDim);
         TimeOutput = IndexTtsOps.Linear(engine, layers, random, options.ConditionDim, options.ConditionDim);

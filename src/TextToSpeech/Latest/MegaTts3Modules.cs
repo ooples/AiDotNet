@@ -87,7 +87,8 @@ internal static class MegaTts3Ops
 internal sealed class MegaTts3RelEncoder<T>
 {
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly int _hidden, _heads, _window;
 
     internal sealed record Block(DenseLayer<T> Query, DenseLayer<T> Key, DenseLayer<T> Value, DenseLayer<T> Output,
@@ -97,7 +98,7 @@ internal sealed class MegaTts3RelEncoder<T>
     public MegaTts3RelEncoder(IEngine engine, List<LayerBase<T>> layers, int vocabulary, int hidden, int filter, int heads, int blocks,
         int kernel, int window = 4)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         _hidden = hidden;
         _heads = heads;
         _window = window;
@@ -286,14 +287,15 @@ internal sealed record MegaTts3DitConfiguration
 internal sealed class MegaTts3Dit<T>
 {
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
 
     internal sealed record Block(DenseLayer<T> Modulation, DenseLayer<T> Query, DenseLayer<T> Key, DenseLayer<T> Value, DenseLayer<T> Output,
         DenseLayer<T> W1, DenseLayer<T> W2);
 
     public MegaTts3Dit(IEngine engine, List<LayerBase<T>> layers, MegaTts3DitConfiguration configuration)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         Configuration = configuration;
         var c = configuration;
         if (c.Width % c.Heads != 0 || (c.Width / c.Heads) % 2 != 0)

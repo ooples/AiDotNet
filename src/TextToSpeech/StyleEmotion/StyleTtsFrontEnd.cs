@@ -12,14 +12,15 @@ namespace AiDotNet.TextToSpeech.StyleEmotion;
 internal sealed class StyleTtsFrontEnd<T>
 {
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly StyleTtsBaseOptions _options;
     private CenteredComplexStft<T>? _stft;
     private Tensor<T>? _melBasis;
 
     public StyleTtsFrontEnd(IEngine engine, StyleTtsBaseOptions options)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         _options = options;
     }
 
