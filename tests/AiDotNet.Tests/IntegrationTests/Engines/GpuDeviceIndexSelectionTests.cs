@@ -17,6 +17,7 @@ using AiDotNet.NeuralNetworks;
 using AiDotNet.NeuralNetworks.Layers;
 using AiDotNet.Tensors.Engines;
 using AiDotNet.Tensors.Engines.DirectGpu.CUDA;
+using GpuLaunchProbe = AiDotNet.Tensors.Engines.DirectGpu.GpuLaunchProbe;
 using AiDotNet.Tensors.LinearAlgebra;
 using Xunit;
 using System.Threading;
@@ -154,7 +155,11 @@ public class GpuDeviceIndexSelectionTests
         public override void Train(Tensor<float> input, Tensor<float> expectedOutput)
         {
             VerifyDevice();
+            // Training is sequential in this nonparallel collection. Detection's probe
+            // is excluded from TotalEver, so CPU fallback cannot satisfy this check.
+            long before = GpuLaunchProbe.TotalEver;
             base.Train(input, expectedOutput);
+            Assert.True(GpuLaunchProbe.TotalEver > before, $"No training launch on CUDA device {_ordinal}.");
             VerifyDevice();
             Trained = true;
         }
@@ -198,6 +203,24 @@ public class GpuDeviceIndexSelectionTests
             Environment.SetEnvironmentVariable("AIDOTNET_DISABLE_GPU", disabled);
         }
         Assert.Same(baseline, AiDotNetEngine.Current);
+    }
+
+    private static void VerifyNativeDevice(CudaBackend backend, int ordinal)
+    {
+        // DeviceOrdinal records the requested index. Ask the driver which card owns
+        // this backend's retained context, and restore the thread before the next call.
+        Assert.Equal(CudaResult.Success, CuBlasNative.cuDeviceGet(out var expected, ordinal));
+        Assert.Equal(CudaResult.Success, CuBlasNative.cuCtxPushCurrent(backend.ContextHandle));
+        try
+        {
+            Assert.Equal(CudaResult.Success, CudaNativeBindings.cuCtxGetDevice(out var actual));
+            Assert.Equal(expected, actual);
+        }
+        finally
+        {
+            Assert.Equal(CudaResult.Success, CuBlasNative.cuCtxPopCurrent(out var popped));
+            Assert.Equal(backend.ContextHandle, popped);
+        }
     }
 
     private static async Task VerifyTwoCudaDevices()
@@ -244,6 +267,9 @@ public class GpuDeviceIndexSelectionTests
         Assert.NotSame(zero.DeviceEngine, one.DeviceEngine);
         var firstBackend = Assert.IsType<CudaBackend>(zero.DeviceEngine.GetBackend());
         var secondBackend = Assert.IsType<CudaBackend>(one.DeviceEngine.GetBackend());
+        Assert.NotEqual(firstBackend.ContextHandle, secondBackend.ContextHandle);
+        VerifyNativeDevice(firstBackend, 0);
+        VerifyNativeDevice(secondBackend, 1);
 
         static Tensor<float> Input() => new(new float[] { 1, 2, 3 }, new[] { 1, 3 });
         float[] Predict(AiModelResult<float, Tensor<float>, Tensor<float>> model, DeviceNetwork network)
@@ -255,9 +281,20 @@ public class GpuDeviceIndexSelectionTests
             return output;
         }
 
+        // The counter is process-wide. Check each card in isolation before exercising
+        // concurrent calls, where the other card's launches would mask a CPU fallback.
+        long before = GpuLaunchProbe.TotalEver;
+        var firstOutput = Predict(first, zero);
+        Assert.True(GpuLaunchProbe.TotalEver > before, "No inference launch on CUDA device 0.");
+        before = GpuLaunchProbe.TotalEver;
+        var secondOutput = Predict(second, one);
+        Assert.True(GpuLaunchProbe.TotalEver > before, "No inference launch on CUDA device 1.");
+
         var outputs = await Task.WhenAll(
             Task.Run(() => Predict(first, zero)),
             Task.Run(() => Predict(second, one)));
+        Assert.Equal(firstOutput, outputs[0]);
+        Assert.Equal(secondOutput, outputs[1]);
         Assert.All(outputs, output =>
         {
             Assert.Equal(2, output.Length);
