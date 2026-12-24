@@ -212,6 +212,33 @@ class WindowTests(unittest.TestCase):
             self.assertRaises(SlotClosed, at, hour, minute)
 
 
+class LossTests(unittest.TestCase):
+    def test_training_on_a_dataset_uses_the_requested_loss(self):
+        import contextlib
+
+        import numpy as np
+        import torch
+
+        import scale_data
+
+        calls = []
+
+        def criterion(output, target):
+            calls.append(target.shape)
+            return torch.nn.functional.cross_entropy(output, target)
+
+        data = SimpleNamespace(name="tiny", sample_size=3, train_samples=4, test_samples=scale_data.TEST_BATCH,
+                               train_x=np.ones((4, 3), np.float32), train_y=np.zeros(4, np.int64),
+                               test_x=np.ones((scale_data.TEST_BATCH, 3), np.float32))
+        model = torch.nn.Linear(3, 2)
+        done = RuntimeError("one epoch trained")
+        with mock.patch.object(scale_data, "evaluate", side_effect=done), self.assertRaises(RuntimeError) as error:
+            scale_data.train(model, (3,), data, torch.device("cpu"), 1, 2, 0, torch.optim.SGD(model.parameters(), 0.1), False,
+                             lambda device: None, lambda graphs: None, contextlib.nullcontext, criterion=criterion)
+        self.assertIs(error.exception, done)
+        self.assertEqual(len(calls), min(scale_data.WARMUP_STEPS, 2) + 2)
+
+
 class ClockTestTests(unittest.TestCase):
     """The clock test against a machine in memory, so that each way to fail is seen to fail."""
 

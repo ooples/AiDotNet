@@ -29,6 +29,18 @@
       "src/LossFunctions/CTCLoss.cs",
       "src/Models/Options/Wav2Vec2ModelOptions.cs"
     ],
+    "MedicalSAM2": [
+      "src/ComputerVision/Segmentation/Foundation/Sam2*.cs",
+      "src/ComputerVision/Segmentation/Medical/MedicalS*.cs"
+    ],
+    "DeepCoralClassifier": [
+      "src/TransferLearning/DomainAdaptation/*.cs",
+      "src/Models/Options/DomainAdaptationClassifierOptions.cs",
+      "src/Classification/ClassifierBase.cs",
+      "src/Helpers/TrainingWeights.cs"
+    ],
+    "Pheme": ["src/TextToSpeech/*.cs"],
+    "Vevo": ["src/TextToSpeech/*.cs", "src/NeuralNetworks/LlamaNetwork.cs"],
     "DDPMModel": ["src/Diffusion/*.cs"],
     "FasterRCNN": ["src/ComputerVision/Detection/*.cs"]
   }

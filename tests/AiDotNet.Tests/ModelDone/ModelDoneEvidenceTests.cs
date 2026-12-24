@@ -280,7 +280,7 @@ public class WeightStartComparisonTests
         {
             builds++;
             return Tensors(new[] { fixedDraw });
-        }, tags => Tensors(new[] { tags("wide")! }));
+        }, tags => Tensors(new[] { tags("wide") ?? throw new InvalidOperationException("No wide weight.") }));
         Assert.Equal(2, builds);
         Assert.Contains(comparison.Failures, failure => failure.Contains("same values for two seeds"));
     }

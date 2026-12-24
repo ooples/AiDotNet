@@ -1073,7 +1073,8 @@ internal static class Program
         {
             var open = new List<HeldRegression>();
             comparisonDiagnostics.Clear();
-            Options measured = Options.Parse(["--self-test", "--commit", $"night{day:D3}"])!;
+            Options measured = Options.Parse(["--self-test", "--commit", $"night{day:D3}"])
+                ?? throw new InvalidOperationException("The self-test options did not parse.");
             CompareBaseline([CountedRun(Smaller, 511)], nights[nights.Count - 1], measured, comparisonDiagnostics,
                 nights, holds: open);
             if (!comparisonDiagnostics.Any(d => d.Severity == "error" && d.Metric == Entries) || open.Count != 1
@@ -1097,7 +1098,8 @@ internal static class Program
         carried.Clear();
         CompareBaseline([], otherWorkload, new Options(), comparisonDiagnostics, holds: carried);
         var missed = BuildBaseline([], "night012", carried);
-        var restored = JsonSerializer.Deserialize<BaselineDocument>(JsonSerializer.Serialize(missed, JsonOptions), JsonOptions)!;
+        var restored = JsonSerializer.Deserialize<BaselineDocument>(JsonSerializer.Serialize(missed, JsonOptions), JsonOptions)
+            ?? throw new InvalidOperationException("The baseline did not survive serialization.");
         comparisonDiagnostics.Clear();
         carried.Clear();
         CompareBaseline([CountedRun(Smaller, 511)], restored, new Options(), comparisonDiagnostics, holds: carried);

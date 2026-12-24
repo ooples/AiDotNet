@@ -72,7 +72,7 @@ public class NetworkModelDoneTests
                     TargetBandwidthKbps = 3 * 50 * Math.Log(16, 2) / 1000.0,
                 },
             });
-            model.Voice = model.CreateVoice(sample.SpeakerReference!, "a prompt");
+            model.Voice = model.CreateVoice(Tone(8000, 16000), "a prompt");
             return model;
         }
         RoundTrip(typeof(Pheme<>), Create, m => Samples(m, sample), m => ((Pheme<double>)m).Train(sample), sample.Tokens, nameof(Pheme_Builder));

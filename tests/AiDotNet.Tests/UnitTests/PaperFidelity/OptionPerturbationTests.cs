@@ -100,6 +100,20 @@ public class OptionPerturbationTests
         Assert.Contains("the constructor builds from the options", second.Detail);
     }
 
+    /// <summary>The error is 10, so a Huber threshold of 100 changes the loss only at a candidate late in the sweep.</summary>
+    [Fact]
+    public void TheSecondMeasurementTriesEveryCandidate()
+    {
+        var probe = LossProbe<LossOwningModel>(() => new(new ThresholdOptions { Threshold = 100 }, new AiDotNet.LossFunctions.HuberLoss<double>(1.0)),
+            model => model.Output, false);
+        var defaults = LossProbe<LossOwningModel>(() => new(new ThresholdOptions { Threshold = 100 }), model => model.Output, true);
+
+        // Another fixture type than the test above, because controls are cached per fixture.
+        var report = OptionSensitivityHarness.MeasureWithDefaults(typeof(ThresholdOptions), "Threshold", probe, null, defaults, null);
+
+        Assert.Equal(OptionSensitivityOutcome.Sensitive, report.Outcome);
+    }
+
     [Fact]
     public void AnOptionTheConstructorIgnoresStaysInsensitiveOnTheSecondMeasurement()
     {

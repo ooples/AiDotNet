@@ -318,7 +318,7 @@ public static class OptionSensitivityHarness
 
     /// <summary>Measures one option without enforcing anything.</summary>
     public static OptionSensitivityReport Measure<TModel>(Type fixtureType, string option, OptionSensitivityProbe<TModel> probe,
-        OptionSensitivityProbe<TModel>? controlProbe = null, string variant = "", int maxCandidates = int.MaxValue)
+        OptionSensitivityProbe<TModel>? controlProbe = null, string variant = "")
         where TModel : class
     {
         if (fixtureType is null) throw new ArgumentNullException(nameof(fixtureType));
@@ -383,7 +383,7 @@ public static class OptionSensitivityHarness
         var rejected = new List<string>();
         var notHeld = new List<string>();
         var measured = new List<string>();
-        foreach (var candidate in Perturbations(property.PropertyType, fixtureValue, option).Take(maxCandidates))
+        foreach (var candidate in Perturbations(property.PropertyType, fixtureValue, option))
         {
             TModel? perturbed;
             // What the options property reads back after the set: a setter may clamp or normalise the candidate.
