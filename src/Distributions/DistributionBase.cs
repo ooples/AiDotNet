@@ -201,7 +201,7 @@ public abstract class DistributionBase<T> : ISamplingDistribution<T>
         // Asymptotic expansion for large x
         double x2 = 1.0 / (x * x);
         result += Math.Log(x) - 0.5 / x
-            - x2 * (1.0 / 12.0 - x2 * (1.0 / 120.0 - x2 / 252.0));
+            - x2 * (1.0 / 12.0 - x2 * (1.0 / 120.0 - x2 * (1.0 / 252.0 - x2 * (1.0 / 240.0 - x2 / 132.0))));
 
         return result;
     }
@@ -227,7 +227,7 @@ public abstract class DistributionBase<T> : ISamplingDistribution<T>
 
         // Asymptotic expansion for large x
         double x2 = 1.0 / (x * x);
-        result += 1.0 / x + x2 * (0.5 + x2 * (1.0 / 6.0 - x2 * (1.0 / 30.0 - x2 / 42.0)));
+        result += 1.0 / x + x2 * (0.5 + (1.0 / 6.0 - x2 * (1.0 / 30.0 - x2 * (1.0 / 42.0 - x2 * (1.0 / 30.0 - x2 * 5.0 / 66.0)))) / x);
 
         return result;
     }
