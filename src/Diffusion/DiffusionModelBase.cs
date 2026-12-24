@@ -2270,17 +2270,18 @@ public abstract partial class DiffusionModelBase<T> : IRecordsUsedSeed, IDiffusi
         LoadState(window);
     }
 
-    /// <inheritdoc/>
-    public virtual int[] GetInputShape()
-    {
-        return new[] { ParameterCountHelper.ToFlatVectorSize(ParameterCount) };
-    }
+    // The file header uses an empty shape when the dimensions are unavailable. A
+    // streamed model can exceed Int32 even though no single flat vector could hold it.
+    internal static int[] ParameterHeaderShape(long parameterCount)
+        => parameterCount > int.MaxValue
+            ? Array.Empty<int>()
+            : new[] { ParameterCountHelper.ToFlatVectorSize(parameterCount) };
 
     /// <inheritdoc/>
-    public virtual int[] GetOutputShape()
-    {
-        return new[] { ParameterCountHelper.ToFlatVectorSize(ParameterCount) };
-    }
+    public virtual int[] GetInputShape() => ParameterHeaderShape(ParameterCount);
+
+    /// <inheritdoc/>
+    public virtual int[] GetOutputShape() => ParameterHeaderShape(ParameterCount);
 
     /// <inheritdoc/>
     public virtual DynamicShapeInfo GetDynamicShapeInfo()

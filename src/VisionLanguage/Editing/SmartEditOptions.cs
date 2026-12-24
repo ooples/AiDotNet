@@ -262,9 +262,11 @@ public class SmartEditOptions<T> : DiffusionModelOptions<T>
                 "Each of the three conditioning drop cases needs a probability between zero and one third.");
         if (!(DropoutRate >= 0 && DropoutRate < 1))
             throw new ArgumentOutOfRangeException(nameof(DropoutRate), DropoutRate, "The rate must be at least 0 and below 1.");
-        if (ImageMean is not { Length: 3 }) throw new ArgumentException("Give one mean per colour channel.", nameof(ImageMean));
-        if (ImageStd is not { Length: 3 } || ImageStd.Any(value => !(value > 0)))
-            throw new ArgumentException("Give one positive deviation per colour channel.", nameof(ImageStd));
+        static bool Finite(double value) => !double.IsNaN(value) && !double.IsInfinity(value);
+        if (ImageMean is not { Length: 3 } || ImageMean.Any(value => !Finite(value)))
+            throw new ArgumentException("Give one finite mean per colour channel.", nameof(ImageMean));
+        if (ImageStd is not { Length: 3 } || ImageStd.Any(value => !Finite(value) || value <= 0))
+            throw new ArgumentException("Give one finite positive deviation per colour channel.", nameof(ImageStd));
         static int Heads(int width)
         {
             int heads = Math.Max(1, width / headWidth);
