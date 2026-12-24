@@ -1,6 +1,7 @@
 using System.Globalization;
 using AiDotNet.Classification.Ensemble;
 using AiDotNet.Classification.SVM;
+using AiDotNet.Models.Options;
 using AiDotNet.Regression;
 using Xunit;
 using Xunit.Abstractions;
