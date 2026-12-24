@@ -2374,9 +2374,11 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IRecordsUsedSeed, IOpt
     /// True when |previous - current| is below <paramref name="tolerance"/>: the scalar per-iteration convergence
     /// test shared by the iterative optimizers (one comparison per iteration, not per element). A network's loss is
     /// compared relative to its size, because its scale is that of the targets.
+    /// Always false when <c>UseEarlyStopping</c> is off: such a run takes all its iterations.
     /// </summary>
     protected bool FitnessChangeBelow(T previous, T current, double tolerance)
     {
+        if (!Options.UseEarlyStopping) return false;
         T threshold = NumOps.FromDouble(tolerance);
         if (_scoresLoss)
         {

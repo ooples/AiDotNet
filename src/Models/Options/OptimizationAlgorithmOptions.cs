@@ -116,6 +116,9 @@ public class OptimizationAlgorithmOptions<T, TInput, TOutput> : ModelOptions, IC
     /// <para><b>For Beginners:</b> Early stopping is like knowing when to stop studying - if your performance
     /// isn't improving anymore, it's time to stop. This prevents the model from memorizing the training data
     /// (overfitting) instead of learning general patterns.</para>
+    /// <para>When this is false, a gradient-based optimizer takes all <see cref="MaxIterations"/> passes over the data:
+    /// neither the patience nor <see cref="Tolerance"/> ends the run. Only a loss that is no longer a finite number, or a
+    /// progress callback that asks for it, still does.</para>
     /// </remarks>
     public bool UseEarlyStopping { get; set; } = true;
 
@@ -393,6 +396,7 @@ public class OptimizationAlgorithmOptions<T, TInput, TOutput> : ModelOptions, IC
     /// becomes smaller than this value, the algorithm will stop, assuming it has converged to a solution.
     /// When the score is the validation loss, the default for neural networks, the change is measured relative to the
     /// loss, so the scale of the targets does not matter.
+    /// Gradient-based optimizers ignore it when <see cref="UseEarlyStopping"/> is false.
     /// </para>
     /// <para><b>For Beginners:</b> Think of tolerance as the precision level of your answer. A smaller value
     /// (like 0.000001) means the algorithm will try to find a more precise answer, but might take longer.

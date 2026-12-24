@@ -1418,7 +1418,8 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
     /// UpdateBestSolution copies currentStepData into bestStepData on
     /// the first iteration) and SKIPS the check on epoch 0 (where
     /// previousStepData is the pre-training baseline and a small
-    /// delta is meaningless — review #1364 C4nK1).
+    /// delta is meaningless — review #1364 C4nK1). Always false when
+    /// <c>UseEarlyStopping</c> is off: such a run takes all its epochs.
     /// </summary>
     /// <param name="epoch">The current epoch number (0-based).</param>
     /// <param name="current">Fitness data from this epoch.</param>

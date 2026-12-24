@@ -1,4 +1,6 @@
 using AiDotNet.Interfaces;
+using AiDotNet.Models;
+using AiDotNet.Models.Inputs;
 using AiDotNet.Models.Options;
 using AiDotNet.Optimizers;
 using AiDotNet.Tensors.LinearAlgebra;
@@ -97,6 +99,71 @@ public class OptimizerVectorUpdateStateSafetyTests
                     $"expected {expected[i]:R}, actual {actual[i]:R}.");
             }
         }
+    }
+
+    /// <summary>
+    /// A tolerance no change in fitness can reach ends a run after its second epoch at the latest, unless early stopping is
+    /// off: then every optimizer takes the number of epochs it was given.
+    /// </summary>
+    [Fact]
+    public void EarlyStoppingTurnedOff_TakesEveryEpoch_WhateverTheTolerance()
+    {
+        const int epochs = 4;
+        var wrong = new List<string>();
+        foreach ((string name, OptimizerFactory create) in Factories())
+        {
+            int withoutStopping = EpochsTaken(create, useEarlyStopping: false, epochs);
+            if (withoutStopping != epochs) wrong.Add($"{name}: {withoutStopping} of {epochs} epochs without early stopping");
+
+            // Gradient descent has no tolerance test, and ADMM judges its residuals instead of the fitness.
+            if (name is "GradientDescent" or "ADMM") continue;
+            int withStopping = EpochsTaken(create, useEarlyStopping: true, epochs);
+            if (withStopping > 2) wrong.Add($"{name}: {withStopping} epochs although the tolerance was met");
+        }
+
+        Assert.True(wrong.Count == 0, string.Join(Environment.NewLine, wrong));
+    }
+
+    [Fact]
+    public void AdmmResiduals_EndTheRunOnlyWithEarlyStopping()
+    {
+        IGradientBasedOptimizer<double, Matrix<double>, Vector<double>> Create() => new ADMMOptimizer<double, Matrix<double>, Vector<double>>(
+            null, new ADMMOptimizerOptions<double, Matrix<double>, Vector<double>> { AbsoluteTolerance = 1e12 });
+
+        Assert.Equal(1, EpochsTaken(Create, useEarlyStopping: true, epochs: 4));
+        Assert.Equal(4, EpochsTaken(Create, useEarlyStopping: false, epochs: 4));
+    }
+
+    private static int EpochsTaken(OptimizerFactory create, bool useEarlyStopping, int epochs)
+    {
+        var optimizer = (OptimizerBase<double, Matrix<double>, Vector<double>>)create();
+        var options = optimizer.GetOptions();
+        options.MaxIterations = epochs;
+        options.UseEarlyStopping = useEarlyStopping;
+        options.EarlyStoppingPatience = 100;
+        options.Tolerance = 1e12;
+
+        var x = new Matrix<double>(12, 2);
+        var y = new Vector<double>(12);
+        for (int row = 0; row < 12; row++)
+        {
+            x[row, 0] = Math.Sin(row);
+            x[row, 1] = Math.Cos(2.0 * row);
+            y[row] = 0.7 * x[row, 0] - 0.3 * x[row, 1] + 0.05 * Math.Sin(5.0 * row);
+        }
+
+        int taken = 0;
+        optimizer.SetModel(new VectorModel<double>(new Vector<double>(new[] { 0.1, -0.2 })));
+        optimizer.SetEpochProgressCallback((_, _) =>
+        {
+            taken++;
+            return true;
+        });
+        optimizer.Optimize(new OptimizationInputData<double, Matrix<double>, Vector<double>>
+        {
+            XTrain = x, YTrain = y, XValidation = x, YValidation = y, XTest = x, YTest = y,
+        });
+        return taken;
     }
 
     /// <summary>
