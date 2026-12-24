@@ -96,6 +96,7 @@ public partial class TransformerTTS<T> : TtsModelBase<T>, IAcousticModel<T>, ITr
             throw new ArgumentException("Model path required.", nameof(modelPath));
         if (!File.Exists(modelPath))
             throw new FileNotFoundException($"ONNX model not found: {modelPath}", modelPath);
+        FrontEnd.SymbolTextEncoder.Validate(nameof(TransformerTTSOptions), _options.TextSymbols, _options.VocabSize);
         _options.ModelPath = modelPath;
         OnnxModel = new OnnxModel<T>(modelPath, _options.OnnxOptions);
         InitializeLayers();

@@ -186,14 +186,32 @@ internal sealed class G2pEn
     /// <c>G2p()(word)</c> for text that NLTK's word tokenizer keeps as one token or none (MeloTTS's case): the
     /// pronunciation's phones (ARPAbet with stress), or the text itself when it has no letter.
     /// </summary>
-    public List<string> Word(string text)
+    public List<string> Word(string text) => Words(NltkWordTokens(Normalize(text)));
+
+    // After g2p_en removes everything except a-z, space and '.,?!-, TweetTokenizer can
+    // recognize only bare domains, hyphenated or apostrophized words, plain words, ellipses
+    // and single marks. Its repeated-punctuation guard runs before tokenization.
+    private static readonly Regex RepeatMark = new(@"([^a-z])\1{3,}", RegexOptions.CultureInvariant);
+    private static readonly Regex TweetToken = new(
+        @"[a-z]+(?:[.-][a-z]+){0,126}\.[a-z]{2,13}\b|[a-z][a-z'-]+[a-z]|[a-z]+|\.(?: *\.)+|\S",
+        RegexOptions.CultureInvariant);
+
+    internal static string[] SentenceTokens(string text)
+    {
+        string normalized = RepeatMark.Replace(Normalize(text), "$1$1$1");
+        return TweetToken.Matches(normalized).Cast<Match>().Select(match => match.Value).ToArray();
+    }
+
+    /// <summary>g2p_en 2.1.0 over the full sentence, including the context used to tag homographs.</summary>
+    internal List<string> Sentence(string text) => Words(SentenceTokens(text));
+
+    private static string Normalize(string text)
     {
         text = G2pEnNumbers.Normalize(text);
         text = new string(text.Normalize(NormalizationForm.FormD)
             .Where(c => System.Globalization.CharUnicodeInfo.GetUnicodeCategory(c) != System.Globalization.UnicodeCategory.NonSpacingMark).ToArray());
         text = Keep.Replace(text.ToLowerInvariant(), "");
-        text = text.Replace("i.e.", "that is").Replace("e.g.", "for example");
-        return Words(NltkWordTokens(text));
+        return text.Replace("i.e.", "that is").Replace("e.g.", "for example");
     }
 
     /// <summary>

@@ -96,6 +96,7 @@ public partial class Tacotron2<T> : TtsModelBase<T>, IAcousticModel<T>, ITrainin
             throw new ArgumentException("Model path required.", nameof(modelPath));
         if (!File.Exists(modelPath))
             throw new FileNotFoundException($"ONNX model not found: {modelPath}", modelPath);
+        FrontEnd.SymbolTextEncoder.Validate(nameof(Tacotron2Options), _options.TextSymbols, _options.VocabSize);
         _options.ModelPath = modelPath;
         OnnxModel = new OnnxModel<T>(modelPath, _options.OnnxOptions);
         InitializeLayers();
