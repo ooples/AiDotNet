@@ -64,6 +64,11 @@ public sealed partial class AutoMLEnsembleModel<T> : ModelBase<T, Matrix<T>, Vec
     [JsonIgnore]
     private IReadOnlyList<IFullModel<T, Matrix<T>, Vector<T>>> _membersView = Array.Empty<IFullModel<T, Matrix<T>, Vector<T>>>();
 
+    // The constructor accepts caller-owned models. Only the copies made for a
+    // selection belong to this ensemble and must be retired when replaced.
+    [Scratch, JsonIgnore]
+    private List<IFullModel<T, Matrix<T>, Vector<T>>>? _selectionCopies;
+
     /// <summary>
     /// Initializes a new instance of the <see cref="AutoMLEnsembleModel{T}"/> class.
     /// </summary>
@@ -362,7 +367,28 @@ public sealed partial class AutoMLEnsembleModel<T> : ModelBase<T, Matrix<T>, Vec
             foreach (var copy in staged) copy.Dispose();
             throw;
         }
+        var previous = _selectionCopies;
         SetMembers(staged);
+        _selectionCopies = staged;
+        if (previous is not null)
+            foreach (var copy in previous) copy.Dispose();
+    }
+
+    /// <inheritdoc/>
+    protected override void Dispose(bool disposing)
+    {
+        try
+        {
+            if (disposing && _selectionCopies is { } copies)
+            {
+                _selectionCopies = null;
+                foreach (var copy in copies) copy.Dispose();
+            }
+        }
+        finally
+        {
+            base.Dispose(disposing);
+        }
     }
 
     /// <inheritdoc />

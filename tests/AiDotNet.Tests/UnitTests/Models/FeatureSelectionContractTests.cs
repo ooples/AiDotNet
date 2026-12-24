@@ -283,6 +283,14 @@ public class FeatureSelectionContractTests
         var (full, _, y) = Data(fill: 0.5);
         var kernel = new GibbsKernel<double>(_ => 1.0);
         Assert.Same(kernel, kernel.SelectColumns(new[] { 0, 1, 2, 3 }, 4));
+        // Dropping an unrelated group must leave the Gibbs component's two inputs unchanged.
+        var composite = new AdditiveStructureKernel<double>(
+            new IKernelFunction<double>[] { kernel, new GaussianKernel<double>(1.0) },
+            new[] { new[] { 0, 1 }, new[] { 2, 3 } });
+        var retained = composite.SelectColumns(new[] { 0, 1 }, 4);
+        var a = new Vector<double>(new[] { 1.0, 2.0 });
+        var b = new Vector<double>(new[] { 2.0, 3.0 });
+        Assert.Equal(kernel.Calculate(a, b), retained.Calculate(a, b), 12);
         using var process = new StandardGaussianProcess<double>(kernel);
         process.Fit(full, y);
         var before = process.Predict(full).ToArray();
@@ -569,6 +577,25 @@ public class FeatureSelectionContractTests
         Assert.True(first.Copy?.Disposed);
         Assert.True(second.Copy?.Disposed);
         Assert.False(first.Disposed || second.Disposed);
+    }
+
+    [Fact]
+    public void Ensemble_OwnsOnlyCopiesMadeForSelections()
+    {
+        using var original = new TrackedVector(3);
+        TrackedVector second;
+        using (var ensemble = new AutoMLEnsembleModel<double>(new[] { original }, PredictionType.Regression))
+        {
+            ensemble.SetActiveFeatureIndices(new[] { 0 });
+            var first = Assert.IsType<TrackedVector>(Assert.Single(ensemble.Members));
+            Assert.False(first.Disposed);
+            ensemble.SetActiveFeatureIndices(new[] { 1 });
+            second = Assert.IsType<TrackedVector>(Assert.Single(ensemble.Members));
+            Assert.True(first.Disposed);
+            Assert.False(second.Disposed);
+        }
+        Assert.True(second.Disposed);
+        Assert.False(original.Disposed);
     }
 
     [Fact]
