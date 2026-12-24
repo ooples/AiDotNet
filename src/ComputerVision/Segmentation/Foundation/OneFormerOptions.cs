@@ -51,6 +51,7 @@ public class OneFormerOptions : CustomBackboneSegmentationOptions
         LearningRate = other.LearningRate;
         WeightDecay = other.WeightDecay;
         MaxGradientNorm = other.MaxGradientNorm;
+        MaxGradNorm = other.MaxGradNorm;
     }
 
     /// <summary>

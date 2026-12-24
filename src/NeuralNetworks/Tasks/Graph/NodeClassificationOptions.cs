@@ -41,6 +41,7 @@ public class NodeClassificationOptions : GraphModelOptions
         NumLayers = other.NumLayers;
         DropoutRate = other.DropoutRate;
         MaxGradNorm = other.MaxGradNorm;
+        EncoderLayerCount = other.EncoderLayerCount;
     }
 
     /// <summary>

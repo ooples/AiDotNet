@@ -46,6 +46,7 @@ public class GaVSOptions : ModelOptions
         DropoutRate = other.DropoutRate;
         ModelPath = other.ModelPath;
         OnnxOptions = other.OnnxOptions;
+        Seed = other.Seed;
     }
 
     /// <summary>

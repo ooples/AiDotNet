@@ -73,6 +73,8 @@ public class TransformerNEROptions : NeuralNetworkOptions
         EndLearningRate = other.EndLearningRate;
         DropoutRate = other.DropoutRate;
         LabelNames = [.. other.LabelNames];
+        EncoderLayerCount = other.EncoderLayerCount;
+        Seed = other.Seed;
     }
 
     #region Architecture

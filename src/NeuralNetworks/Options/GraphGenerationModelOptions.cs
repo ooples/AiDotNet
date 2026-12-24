@@ -57,6 +57,7 @@ public class GraphGenerationModelOptions : ModelHyperparameterOptions
         LearningRate = other.LearningRate;
         UseAMSGrad = other.UseAMSGrad;
         MaxGradNorm = other.MaxGradNorm;
+        EncoderLayerCount = other.EncoderLayerCount;
     }
 
     /// <summary>

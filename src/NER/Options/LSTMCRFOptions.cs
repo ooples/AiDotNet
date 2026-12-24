@@ -83,6 +83,8 @@ public class LSTMCRFOptions : NeuralNetworkOptions
         LearningRate = other.LearningRate;
         DropoutRate = other.DropoutRate;
         LabelNames = [.. other.LabelNames];
+        EncoderLayerCount = other.EncoderLayerCount;
+        Seed = other.Seed;
     }
 
     #region Architecture

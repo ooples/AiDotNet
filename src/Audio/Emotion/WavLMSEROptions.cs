@@ -62,6 +62,7 @@ public class WavLMSEROptions : ModelOptions
         ClassifierHiddenDim = other.ClassifierHiddenDim;
         LayerDropRate = other.LayerDropRate;
         MaskTimeProbability = other.MaskTimeProbability;
+        Seed = other.Seed;
     }
 
     #region Audio Preprocessing

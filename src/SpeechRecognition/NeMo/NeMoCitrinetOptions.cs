@@ -32,6 +32,7 @@ public class NeMoCitrinetOptions : ModelOptions
         DropoutRate = other.DropoutRate;
         Language = other.Language;
         SqueezeExcitationRatio = other.SqueezeExcitationRatio;
+        Seed = other.Seed;
     }
 
     /// <summary>Gets or sets the sample rate, in Hz, that input audio is expected at.</summary>

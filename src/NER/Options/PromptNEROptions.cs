@@ -36,6 +36,8 @@ public sealed class PromptNEROptions : TransformerNEROptions
         AdamEpsilon = other.AdamEpsilon;
         EnableGradientClipping = other.EnableGradientClipping;
         MaxGradientNorm = other.MaxGradientNorm;
+        EncoderLayerCount = other.EncoderLayerCount;
+        Seed = other.Seed;
     }
 
     /// <summary>Gets or sets Adam's first-moment coefficient.</summary>

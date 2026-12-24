@@ -50,6 +50,7 @@ public class SpeakerVerifierOptions : SpeakerRecognitionOptions
         IdentificationThreshold = other.IdentificationThreshold;
         OnnxOptions = other.OnnxOptions;
         MaxGradNorm = other.MaxGradNorm;
+        EncoderLayerCount = other.EncoderLayerCount;
     }
 
     /// <summary>

@@ -42,6 +42,7 @@ public class OMGSegOptions : CustomBackboneSegmentationOptions
         ArchitectureOverride = other.ArchitectureOverride;
         TextDimOverride = other.TextDimOverride;
         ArchitectureScale = other.ArchitectureScale;
+        MaxGradNorm = other.MaxGradNorm;
     }
 
     /// <summary>
