@@ -375,8 +375,9 @@ public class DetrReferenceTests
 
         var result = new AiModelBuilder<double, Tensor<double>, Tensor<double>>().ConfigureModel(model).BuildForInference();
         Assert.Equal(expected, result.Predict(input).ToArray());
-        var restored = new AiDotNet.Models.Results.AiModelResult<double, Tensor<double>, Tensor<double>>();
+        using var restored = new AiDotNet.Models.Results.AiModelResult<double, Tensor<double>, Tensor<double>>();
         restored.Deserialize(result.Serialize());
+        Assert.IsType<DETR<double>>(restored.Model);
         Assert.Equal(expected, restored.Predict(input).ToArray());
 
         using var trained = Loaded("Default");
