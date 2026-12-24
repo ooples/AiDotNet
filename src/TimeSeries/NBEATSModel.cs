@@ -364,6 +364,11 @@ public partial class NBEATSModel<T> : TimeSeriesModelBase<T>, ISupportsLossFunct
         ModelParameters = new Vector<T>(1);
         ModelParameters[0] = NumOps.FromDouble(y.Length);
 
+        // The network is trained on the series less its fitted trend (TimeSeriesRegressionOptions.Trend; None leaves the
+        // series as it is), as the other window models are: it could not follow a rising series past the range it was
+        // trained on.
+        y = ArimaEstimation.ToVector<T>(RemoveFittedTrend(ArimaEstimation.ToDoubles(y)));
+
         // Normalize the input series to zero mean / unit variance for stable gradient flow.
         ComputeNormalizationStatistics(y);
         T yMean = _normMean;
@@ -594,20 +599,7 @@ public partial class NBEATSModel<T> : TimeSeriesModelBase<T>, ISupportsLossFunct
                 return predictions;
             }
 
-            int lookback = _options.LookbackWindow, horizon = _options.ForecastHorizon;
-            for (int c0 = 0; c0 < n; c0 += PredictChunkRows)
-            {
-                int rows = Math.Min(PredictChunkRows, n - c0);
-                // A nested arena per chunk: its scratch is recycled when the chunk ends without touching any arena
-                // the caller has open (whose tensors may still be live).
-                using var chunkArena = AiDotNet.Tensors.Helpers.TensorArena.Create();
-                var chunk = Tensor<T>.FromMatrix(input.GetSubMatrix(c0, 0, rows, lookback));
-                var normalized = Engine.TensorDivideScalar(Engine.TensorSubtractScalar(chunk, _normMean), _normStd);
-                var outNorm = RunForwardStack(normalized); // [rows, H]
-                var firstStep = Engine.StridedGather(outNorm.Contiguous().ToVector(), 0, horizon);
-                var chunkPredictions = TimeSeriesEngineOps<T>.Destandardize(firstStep, _normStd, _normMean);
-                chunkPredictions.AsSpan().CopyTo(predictions.AsWritableSpan().Slice(c0, rows));
-            }
+            PredictWindows(input, _ => EndOf(_options.LookbackWindow), predictions);
             return predictions;
         }
 
@@ -665,7 +657,7 @@ public partial class NBEATSModel<T> : TimeSeriesModelBase<T>, ISupportsLossFunct
                     lookback[j] = NumOps.Zero;
             }
 
-            T predicted = PredictSingle(lookback);
+            T predicted = NextAfter(lookback, targetIdx);
             predictions[i] = predicted;
 
             // Only extend the series when predicting out-of-sample —
@@ -682,6 +674,37 @@ public partial class NBEATSModel<T> : TimeSeriesModelBase<T>, ISupportsLossFunct
         }
 
         return predictions;
+    }
+
+    // First forecast step of every window (one row of LookbackWindow values each), in batches. endOf gives the time just
+    // past each window, which decides how much of the fitted trend its values hold.
+    private void PredictWindows(Matrix<T> windows, Func<int, int> endOf, Vector<T> predictions)
+    {
+        int lookback = _options.LookbackWindow;
+        for (int c0 = 0; c0 < windows.Rows; c0 += PredictChunkRows)
+        {
+            int rows = Math.Min(PredictChunkRows, windows.Rows - c0);
+            // A nested arena per chunk: its scratch is recycled when the chunk ends without touching any arena
+            // the caller has open (whose tensors may still be live).
+            using var chunkArena = AiDotNet.Tensors.Helpers.TensorArena.Create();
+            var offsets = new double[rows * lookback];
+            var nextOffsets = new double[rows];
+            for (int row = 0; row < rows; row++)
+            {
+                int end = endOf(c0 + row);
+                nextOffsets[row] = TrendOffsetAt(end);
+                for (int j = 0; j < lookback; j++) offsets[row * lookback + j] = TrendOffsetAt(end - lookback + j);
+            }
+
+            var chunk = Engine.TensorSubtract(Tensor<T>.FromMatrix(windows.GetSubMatrix(c0, 0, rows, lookback)),
+                new Tensor<T>(new[] { rows, lookback }, ArimaEstimation.ToVector<T>(offsets)));
+            var normalized = Engine.TensorDivideScalar(Engine.TensorSubtractScalar(chunk, _normMean), _normStd);
+            var outNorm = RunForwardStack(normalized); // [rows, H]
+            var firstStep = Engine.StridedGather(outNorm.Contiguous().ToVector(), 0, _options.ForecastHorizon);
+            var chunkPredictions = (Vector<T>)Engine.Add(
+                TimeSeriesEngineOps<T>.Destandardize(firstStep, _normStd, _normMean), ArimaEstimation.ToVector<T>(nextOffsets));
+            chunkPredictions.AsSpan().CopyTo(predictions.AsWritableSpan().Slice(c0, rows));
+        }
     }
 
     // Rows per batched predict forward; bounds activation memory ([HiddenLayerSize, rows] per block layer).
@@ -724,27 +747,12 @@ public partial class NBEATSModel<T> : TimeSeriesModelBase<T>, ISupportsLossFunct
                 nameof(input));
         }
 
-        // Normalize input using training statistics
-        Vector<T> normalizedInput = TimeSeriesEngineOps<T>.Standardize(input, _normMean, _normStd);
-
-        Vector<T> residual = normalizedInput;
-        Vector<T> aggregatedForecast = new Vector<T>(_options.ForecastHorizon);
-
-        // Forward pass through all blocks (inference mode, no tape)
-        for (int position = 0; position < _blockSequence.Length; position++)
-        {
-            var (backcast, forecast) = _blocks[_blockSequence[position]].ForwardInternal(residual);
-
-            // Update residual for next block
-            residual = (Vector<T>)Engine.Subtract(residual, backcast);
-
-            // Accumulate forecast
-            aggregatedForecast = (Vector<T>)Engine.Add(aggregatedForecast, forecast);
-        }
-
-        // Denormalize the forecast and return the first step
-        return NumOps.Add(NumOps.Multiply(aggregatedForecast[0], _normStd), _normMean);
+        return NextAfter(input, EndOf(input.Length));
     }
+
+    // The next value after a window that ends just before the time `end`.
+    private T NextAfter(Vector<T> window, int end)
+        => NumOps.Add(HorizonAfterDetrended(WithoutTrend(window, end))[0], NumOps.FromDouble(TrendOffsetAt(end)));
 
     /// <summary>
     /// Generates forecasts for multiple future time steps.
@@ -791,6 +799,13 @@ public partial class NBEATSModel<T> : TimeSeriesModelBase<T>, ISupportsLossFunct
                 nameof(input));
         }
 
+        int end = EndOf(input.Length);
+        return WithTrend(HorizonAfterDetrended(WithoutTrend(input, end)), end);
+    }
+
+    // The horizon after a window whose fitted trend is already taken out, in the same terms.
+    private Vector<T> HorizonAfterDetrended(Vector<T> input)
+    {
         // Normalize input
         Vector<T> normalizedInput = TimeSeriesEngineOps<T>.Standardize(input, _normMean, _normStd);
 
