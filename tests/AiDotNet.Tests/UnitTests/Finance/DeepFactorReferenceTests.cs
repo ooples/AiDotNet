@@ -8,10 +8,12 @@ using AiDotNet.Enums;
 using AiDotNet.Finance.Forecasting.Neural;
 using AiDotNet.Helpers;
 using AiDotNet.Interfaces;
+using AiDotNet.Models.Inputs;
 using AiDotNet.Models.Options;
 using AiDotNet.NeuralNetworks;
 using AiDotNet.NeuralNetworks.Layers;
 using AiDotNet.Tensors.LinearAlgebra;
+using AiDotNet.Tests.ModelFamilyTests.Base;
 using Xunit;
 
 namespace AiDotNet.Tests.UnitTests.Finance;
@@ -55,7 +57,9 @@ public class DeepFactorReferenceTests
 
     private static Tensor<double> Target() => new(new[] { Batch, Steps }, new Vector<double>(Values("target")));
 
-    private static DeepFactorOptions<double> Options(int horizon) => new()
+    private static DeepFactorOptions<double> Options(int horizon) => Options<double>(horizon);
+
+    private static DeepFactorOptions<T> Options<T>(int horizon) => new()
     {
         LookbackWindow = Steps,
         ForecastHorizon = horizon,
@@ -72,6 +76,65 @@ public class DeepFactorReferenceTests
 
     private static NeuralNetworkArchitecture<double> Architecture(int features, int horizon) =>
         new(InputType.OneDimensional, NeuralNetworkTaskType.TimeSeriesForecasting, inputSize: features, outputSize: horizon);
+
+    // The generic single window has no series ID or dataset to batch. Use the paper fixture's
+    // two windows with real covariates and a constant, valid series index in each last column.
+    internal static void AssertDatasetOption<T>(Type fixtureType, string option)
+    {
+        static Tensor<T> ConvertFixture(Tensor<double> source) =>
+            new(source.Shape.ToArray(), new Vector<T>(ConversionsHelper.FromDoubles<T>(source.ToArray())));
+
+        static DeepFactor<T> Create()
+        {
+            var options = Options<T>(Horizon);
+            options.NumFeatures = Window().Shape[2];
+            options.Epochs = 2;
+            options.BatchSize = 1;
+            var architecture = new NeuralNetworkArchitecture<T>(InputType.OneDimensional,
+                NeuralNetworkTaskType.TimeSeriesForecasting, inputSize: Steps, outputSize: Horizon);
+            var model = new DeepFactor<T>(architecture, options);
+            // The control and perturbed models must both construct Adam from their own options.
+            OptionSensitivityFixtureSetup.UseConstructorDefaults(model);
+            return model;
+        }
+
+        static void Fit(DeepFactor<T> model)
+        {
+            var setup = (IOwnTrainingSetup<T>)model;
+            Assert.True(setup.DeclaresTrainingOptimizer);
+            var optimizer = Assert.IsType<AiDotNet.Optimizers.AdamOptimizer<T, Tensor<T>, Tensor<T>>>(setup.ResolveTrainingOptimizer());
+            var adam = Assert.IsType<AdamOptimizerOptions<T, Tensor<T>, Tensor<T>>>(optimizer.GetOptions());
+            adam.UseTrainingLossAsFitness = true;
+            optimizer.Optimize(new OptimizationInputData<T, Tensor<T>, Tensor<T>>
+            {
+                XTrain = ConvertFixture(Window()), YTrain = ConvertFixture(Target()),
+                XValidation = ConvertFixture(Window()), YValidation = ConvertFixture(Target()),
+                XTest = ConvertFixture(Window()), YTest = ConvertFixture(Target()),
+            });
+            var options = Assert.IsType<DeepFactorOptions<T>>(model.GetOptions());
+            int batches = (Batch + options.BatchSize - 1) / options.BatchSize;
+            Assert.Equal(options.Epochs * batches, optimizer.CurrentStep);
+        }
+
+        var probe = new OptionSensitivityProbe<DeepFactor<T>>(Create,
+            model => OptionSensitivityHarness.Fingerprint(ConversionsHelper.ToDoubles<T>(model.GetParameters().ToArray())
+                .Concat(ConversionsHelper.ToDoubles<T>(model.Predict(ConvertFixture(Window())).ToArray()))),
+            Fit, parameterCount: model => model.ParameterCount, controlGroup: "deepfactor-dataset");
+        OptionSensitivityHarness.AssertChangesObservableBehaviour(fixtureType, option, probe);
+    }
+
+    [Fact]
+    public void ConfiguredFeatureCount_SurvivesCopyAndMustAgreeWithArchitecture()
+    {
+        var options = Options(Horizon);
+        options.NumFeatures = Window().Shape[2];
+        using var model = new DeepFactor<double>(Architecture(Steps, Horizon), options);
+        Assert.Equal(options.NumFeatures, model.NumFeatures);
+        Assert.Equal(options.NumFeatures, Assert.IsType<DeepFactorOptions<double>>(model.GetOptions()).NumFeatures);
+        Assert.Throws<ArgumentException>(() => new DeepFactor<double>(Architecture(1, Horizon), options));
+        options.NumFeatures = 0;
+        Assert.Throws<ArgumentException>(() => new DeepFactor<double>(Architecture(Steps, Horizon), options));
+    }
 
     /// <summary>The reference model with the reference's initial weights.</summary>
     private static DeepFactor<double> Model(int horizon, Action<DeepFactorOptions<double>>? change = null)
@@ -283,6 +346,15 @@ public class DeepFactorReferenceTests
                 previous = loss;
             }
         }
+    }
+
+    [Fact]
+    public void PredictAcceptsContinuousFeaturesAlongsideTheSeriesIndex()
+    {
+        using var model = Model(Horizon);
+        var window = Window();
+        Assert.Equal(LayerInputDomain.Continuous, model.GetInputDomain(window.Shape.ToArray()));
+        AssertClose(LastSteps(Values("mean"), Horizon), model.Predict(window).ToArray(), 1e-12);
     }
 
     [Fact(Timeout = 120000)]

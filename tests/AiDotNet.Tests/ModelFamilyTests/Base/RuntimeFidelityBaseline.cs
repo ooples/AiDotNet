@@ -1425,7 +1425,6 @@ public static class RuntimeFidelityBaseline
             { "AiDotNet.Finance.Forecasting.Neural.DeepFactor`1::MaxPredictionAbsValue", OptionSensitivityOutcome.Insensitive },
             { "AiDotNet.Finance.Forecasting.Neural.DeepFactor`1::MaxTrainingTimeSeconds", OptionSensitivityOutcome.Insensitive },
             { "AiDotNet.Finance.Forecasting.Neural.DeepFactor`1::ModelType", OptionSensitivityOutcome.Insensitive },
-            { "AiDotNet.Finance.Forecasting.Neural.DeepFactor`1::NumFeatures", OptionSensitivityOutcome.Insensitive },
             { "AiDotNet.Finance.Forecasting.Neural.DeepFactor`1::SeasonalPeriod", OptionSensitivityOutcome.Insensitive },
             { "AiDotNet.Finance.Forecasting.Neural.DeepFactor`1::UseEarlyStopping", OptionSensitivityOutcome.Insensitive },
             { "AiDotNet.Finance.Forecasting.Neural.DeepFactor`1::UseIntercept", OptionSensitivityOutcome.Insensitive },

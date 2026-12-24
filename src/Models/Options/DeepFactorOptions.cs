@@ -12,6 +12,9 @@ namespace AiDotNet.Models.Options;
 /// The defaults are those of the paper's DF-RNN experiments and of its official code in GluonTS: ten global factors
 /// from one LSTM layer of 50 units, a noise model of one LSTM layer of five units, and Adam at 1e-3.
 /// </para>
+/// <para><see cref="TimeSeriesRegressionOptions{T}.NumFeatures"/> counts all columns of a window, including
+/// the series index for multiple series. Its default of one leaves the width to the architecture.
+/// For a wider window, setting it explicitly also allows the architecture to specify the step count or total input size.</para>
 /// <para><b>For Beginners:</b> A few patterns shared by all series (the factors) explain the forecast, and a small
 /// second network says how uncertain it is. These options set the size of both parts and how they are trained.
 /// </para>
@@ -27,6 +30,7 @@ public class DeepFactorOptions<T> : TimeSeriesRegressionOptions<T>
     /// <param name="other">The options to copy.</param>
     public DeepFactorOptions(DeepFactorOptions<T> other) : base(other)
     {
+        NumFeatures = other.NumFeatures;
         LookbackWindow = other.LookbackWindow;
         ForecastHorizon = other.ForecastHorizon;
         NumFactors = other.NumFactors;
@@ -125,11 +129,12 @@ public class DeepFactorOptions<T> : TimeSeriesRegressionOptions<T>
     /// <value>Defaults to 10, the value of the official code. 0 turns clipping off.</value>
     public double MaxGradientValue { get; set; } = 10.0;
 
-    /// <summary>Gets or sets the number of passes over the training data of the default optimizer.</summary>
+    /// <summary>Gets or sets the number of passes through the dataset when the default optimizer drives a fit.
+    /// A direct <c>Train</c> call always takes one step on the supplied batch.</summary>
     /// <value>Defaults to 100.</value>
     public int Epochs { get; set; } = 100;
 
-    /// <summary>Gets or sets the number of windows per training step of the default optimizer.</summary>
+    /// <summary>Gets or sets the windows per batch when the default optimizer partitions a training dataset.</summary>
     /// <value>Defaults to 32.</value>
     public int BatchSize { get; set; } = 32;
 }

@@ -241,7 +241,13 @@ public partial class DeepFactor<T> : ForecastingModelBase<T>, ITrainingObjective
     {
         _lookbackWindow = _options.LookbackWindow;
         _forecastHorizon = _options.ForecastHorizon;
-        _numFeatures = ArchitectureAgreement.SequenceFeatureCount(Architecture) is > 0 and var featureCount ? featureCount : 1;
+        // Existing callers state the feature count in the architecture. A non-default
+        // option also lets the architecture name the step count or the whole window.
+        _numFeatures = _options.NumFeatures == 1
+            ? Math.Max(1, ArchitectureAgreement.SequenceFeatureCount(Architecture))
+            : _options.NumFeatures;
+        ArchitectureAgreement.RequireSequenceInput(Architecture, nameof(DeepFactor<T>), _lookbackWindow, _numFeatures);
+        _options.NumFeatures = _numFeatures;
         _numFactors = _options.NumFactors;
         _factorHiddenDim = _options.FactorHiddenDimension;
         _localHiddenDim = _options.LocalHiddenDimension;
@@ -262,6 +268,7 @@ public partial class DeepFactor<T> : ForecastingModelBase<T>, ITrainingObjective
         new AdamOptimizer<T, Tensor<T>, Tensor<T>>(this, new AdamOptimizerOptions<T, Tensor<T>, Tensor<T>>
         {
             InitialLearningRate = _options.LearningRate,
+            Seed = _options.Seed,
             UseAdaptiveBetas = false,
             MaxIterations = _options.Epochs,
             BatchSize = _options.BatchSize,
@@ -411,6 +418,8 @@ public partial class DeepFactor<T> : ForecastingModelBase<T>, ITrainingObjective
             errors.Add("LookbackWindow must be at least ForecastHorizon, because the window ends with the steps to forecast.");
         if (options.NumSeries < 1)
             errors.Add("NumSeries must be at least 1.");
+        if (options.NumFeatures < 1)
+            errors.Add("NumFeatures must be at least 1.");
         if (options.SeriesEmbeddingDimension < 1)
             errors.Add("SeriesEmbeddingDimension must be at least 1.");
         if (!(options.DropoutRate >= 0 && options.DropoutRate < 1))
@@ -437,6 +446,11 @@ public partial class DeepFactor<T> : ForecastingModelBase<T>, ITrainingObjective
     #endregion
 
     #region NeuralNetworkBase Overrides
+
+    /// <inheritdoc/>
+    /// <remarks>The input window contains real-valued covariates. Only the series
+    /// index extracted inside the model goes through the embedding layer.</remarks>
+    public override LayerInputDomain GetInputDomain(int[]? inputShape) => LayerInputDomain.Continuous;
 
     /// <inheritdoc/>
     public override bool SupportsTraining => _useNativeMode;
