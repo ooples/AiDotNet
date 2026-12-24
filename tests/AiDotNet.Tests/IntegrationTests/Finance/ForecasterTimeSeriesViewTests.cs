@@ -41,6 +41,21 @@ public class ForecasterTimeSeriesViewTests
 
     private static TCN<double> Network(int epochs = 3) => new(Architecture(), Settings(), Optimizer(epochs));
 
+    [Fact]
+    public void Tcn_uses_the_builder_optimizer_only_for_the_duration_of_its_override()
+    {
+        var supplied = Optimizer(3);
+        var configured = Optimizer(1);
+        using var network = new TCN<double>(Architecture(), Settings(), supplied);
+        var setup = (IOwnTrainingSetup<double>)network;
+        Assert.Same(supplied, network.TrainingOptimizer);
+        Assert.Same(supplied, setup.ResolveTrainingOptimizer());
+        network.SetBaseTrainOptimizer(configured);
+        Assert.Same(configured, setup.ResolveTrainingOptimizer());
+        network.SetBaseTrainOptimizer(null);
+        Assert.Same(supplied, setup.ResolveTrainingOptimizer());
+    }
+
     /// <summary>A forecaster with known quantiles: the network's forecast plus a normal spread of 2 scaled units.</summary>
     private sealed class QuantileNetwork : TCN<double>
     {

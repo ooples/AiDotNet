@@ -415,8 +415,9 @@ public partial class TCN<T> : ForecastingModelBase<T>
         return Forward(input);
     }
 
-    /// <summary>Uses the caller's optimizer or the recipe built from the TCN options.</summary>
-    protected override IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> GetOrCreateBaseOptimizer() => _optimizer;
+    /// <summary>Uses a builder override first, then the optimizer supplied or created at construction.</summary>
+    protected override IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> GetOrCreateBaseOptimizer()
+        => base.GetOrCreateBaseOptimizer();
 
     // UpdateParameters was an empty override, silently dropping every restore. The base
     // distributes the vector over the declared enumeration.
