@@ -117,6 +117,29 @@ def detections(model):
             for box, score, label in zip(found["boxes"], found["scores"], found["labels"])]
 
 
+def training_proposals(model, images, features, targets):
+    """Run torchvision's proposal network with the objectness loss in the model's precision.
+
+    RegionProposalNetwork.assign_targets_to_anchors always constructs float32 labels. PyTorch's
+    binary_cross_entropy_with_logits reduces in the target dtype, even for a float64 model. Promote
+    the sampled 0/1 labels only, keeping the original logits, sampler, loss and reduction. Compare
+    against the unmodified native loss on that very sample before using the float64 result.
+    """
+    bce = functional.binary_cross_entropy_with_logits
+
+    def objectness(input, target, *args, **kwargs):
+        loss = bce(input, target.to(input), *args, **kwargs)
+        with torch.no_grad():
+            native = bce(input, target, *args, **kwargs)
+            torch.testing.assert_close(loss.to(native), native, rtol=2 * torch.finfo(native.dtype).eps, atol=0)
+        return loss
+
+    with mock.patch.object(functional, "binary_cross_entropy_with_logits", objectness):
+        proposals, losses = model.rpn(images, features, targets)
+    assert losses["loss_objectness"].dtype == torch.float64
+    return proposals, losses
+
+
 def training_loss(model, beta=None):
     images = torch.cat([wave(HEIGHT, WIDTH), wave(HEIGHT, WIDTH, 1.1)])
     targets = [{"boxes": torch.tensor([o[1:] for o in objects], dtype=torch.float64),
@@ -131,7 +154,7 @@ def training_loss(model, beta=None):
     with mock.patch.object(functional, "smooth_l1_loss", with_beta if beta is not None else smooth):
         features = model.backbone(images)
         sizes = [(HEIGHT, WIDTH)] * 2
-        proposals, rpn = model.rpn(ImageList(images, sizes), features, targets)
+        proposals, rpn = training_proposals(model, ImageList(images, sizes), features, targets)
         _, roi = model.roi_heads(features, proposals, sizes, targets)
     parts = [rpn["loss_objectness"], rpn["loss_rpn_box_reg"], roi["loss_classifier"], roi["loss_box_reg"]]
     assert all(float(p.detach()) > 1e-6 for p in parts), parts
