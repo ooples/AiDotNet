@@ -149,6 +149,22 @@ public class Flux2TransformerPredictorPaperTests
         DiffusionTransformerReference.Same(reference.Output, PredictEach(second, reference), "clone of the clone");
     }
 
+    [Fact]
+    public void ASaveOfTheOldNetwork_IsRefusedWithTheReason()
+    {
+        using var model = new Flux2TransformerPredictor<double>(Small("flux_2_dev"));
+        using var stream = new MemoryStream();
+        using (var writer = new BinaryWriter(stream, System.Text.Encoding.UTF8, leaveOpen: true))
+        {
+            // The header of the old FLUX.2, which had FLUX.1's sizes: version, channels in and out, width, time embedding.
+            foreach (int value in new[] { 1, 16, 16, 3072, 12288 }) writer.Write(value);
+        }
+        stream.Position = 0;
+        var error = Assert.Throws<InvalidOperationException>(() => model.LoadState(stream));
+        Assert.Contains("before its network was corrected", error.Message);
+        Assert.Contains("Flux2TransformerOptions.Pretrained", error.Message);
+    }
+
     [Theory]
     [InlineData("x_embedder.weight")]
     [InlineData("single_stream_modulation.linear.weight")]
