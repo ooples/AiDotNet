@@ -48,8 +48,16 @@ public class PATEGANOptions<T> : SyntheticDataGeneratorOptions<T>
     public double LaplaceScale { get; set; } = 1.0;
 
     /// <summary>
-    /// Gets or sets the privacy budget ε; training stops once the moments accountant's ε̂ reaches it (Algorithm 1).
+    /// Gets or sets the privacy budget ε; training stops before the student step that would take the moments
+    /// accountant's ε̂ past it.
     /// </summary>
+    /// <remarks>
+    /// <para>
+    /// Algorithm 1 checks the budget only between iterations and so overspends in the last one. Fitting throws when the
+    /// budget does not pay for a single student step; more teachers, a larger <see cref="LaplaceScale"/> or a smaller
+    /// <see cref="BatchSize"/> make a step cheaper.
+    /// </para>
+    /// </remarks>
     /// <value>Defaults to 1.0.</value>
     public double Epsilon { get; set; } = 1.0;
 
@@ -58,6 +66,52 @@ public class PATEGANOptions<T> : SyntheticDataGeneratorOptions<T>
     /// </summary>
     /// <value>Defaults to 1e-5, the value fixed throughout the paper's experiments.</value>
     public double Delta { get; set; } = 1e-5;
+
+    /// <summary>
+    /// Gets or sets the public lower bound of each column, the 0 of the generator's [0, 1] encoding.
+    /// </summary>
+    /// <value>Defaults to <c>null</c>, which makes fitting throw unless <see cref="AllowNonPrivateTraining"/> is set.</value>
+    /// <remarks>
+    /// <para>
+    /// One entry per column, supplied together with <see cref="DomainUpperBounds"/>. Values outside the bounds are clipped
+    /// to them. Entries for categorical columns are ignored: their domain is the declared
+    /// <see cref="AiDotNet.NeuralNetworks.SyntheticData.ColumnMetadata.Categories"/> list.
+    /// </para>
+    /// <para>
+    /// <b>For Beginners:</b> The smallest value each column can take, known without looking at the private data (for
+    /// example 0 for an age). Reading it from the data would reveal the most extreme person in it.
+    /// </para>
+    /// </remarks>
+    public Vector<T>? DomainLowerBounds { get; set; }
+
+    /// <summary>
+    /// Gets or sets the public upper bound of each column, the 1 of the generator's [0, 1] encoding.
+    /// </summary>
+    /// <value>Defaults to <c>null</c>, which makes fitting throw unless <see cref="AllowNonPrivateTraining"/> is set.</value>
+    /// <remarks>
+    /// <para>See <see cref="DomainLowerBounds"/>. An upper bound below its lower bound is rejected.</para>
+    /// <para>
+    /// <b>For Beginners:</b> The largest value each column can take, known without looking at the private data (for
+    /// example 120 for an age).
+    /// </para>
+    /// </remarks>
+    public Vector<T>? DomainUpperBounds { get; set; }
+
+    /// <summary>
+    /// Gets or sets whether to train even though the output will not be differentially private.
+    /// </summary>
+    /// <value>Defaults to <c>false</c>: fitting throws instead of returning data that only looks protected.</value>
+    /// <remarks>
+    /// <para>The privacy proof needs column domains that are known without looking at the data:
+    /// <see cref="DomainLowerBounds"/> and <see cref="DomainUpperBounds"/> for numeric columns and the declared
+    /// <see cref="AiDotNet.NeuralNetworks.SyntheticData.ColumnMetadata.Categories"/> for categorical ones. With this option
+    /// a missing domain is read from the data, which reveals the extreme values and categories that occur.</para>
+    /// <para>
+    /// <b>For Beginners:</b> Leave this off when the data describes real people. Turn it on only for data that needs no
+    /// protection, and never describe the result as private.
+    /// </para>
+    /// </remarks>
+    public bool AllowNonPrivateTraining { get; set; }
 
     /// <summary>
     /// Gets or sets the number L of moments the accountant tracks (Algorithm 1, line 2).
