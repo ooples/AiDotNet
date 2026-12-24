@@ -152,6 +152,9 @@ public partial class TabularTransformerBlockLayer<T> : LayerBase<T>, IShapeContr
                 $"The embedding dimension ({embeddingDimension}) must be a multiple of the number of heads ({numHeads}).",
                 nameof(embeddingDimension));
         if (feedForwardDimension <= 0) throw new ArgumentOutOfRangeException(nameof(feedForwardDimension));
+        if (!Enum.IsDefined(typeof(TabularFeedForwardActivation), feedForwardActivation))
+            throw new ArgumentOutOfRangeException(nameof(feedForwardActivation), feedForwardActivation,
+                "Choose a defined tabular feed-forward activation.");
         CheckRate(attentionDropoutRate, nameof(attentionDropoutRate));
         CheckRate(feedForwardDropoutRate, nameof(feedForwardDropoutRate));
         CheckRate(residualDropoutRate, nameof(residualDropoutRate));

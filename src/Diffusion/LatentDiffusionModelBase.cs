@@ -293,7 +293,7 @@ public abstract partial class LatentDiffusionModelBase<T> : DiffusionModelBase<T
         // DiffusionModelBase.Predict no longer hashes the input to derive
         // a seed — the prior commit in this branch
         // (predict-treats-input-as-noisy-sample) wired Predict to forward
-        // the input as the initial sample to Generate so the prior comment
+        // the input as the initial sample to GenerateCore so the prior comment
         // about "seed-derivation hash" was stale once that landed.
         var shapedInput = new Tensor<T>(genShape);
         int copyLen = Math.Min(input.Length, shapedInput.Length);
@@ -376,15 +376,6 @@ public abstract partial class LatentDiffusionModelBase<T> : DiffusionModelBase<T
     }
 
     #region ILatentDiffusionModel<T> Implementation
-
-    /// <summary>The number of denoising steps the published model samples with.</summary>
-    /// <remarks>Generation uses it when neither the call nor
-    /// <see cref="DiffusionModelOptions{T}.DefaultInferenceSteps"/> sets a number.</remarks>
-    protected virtual int PublishedInferenceSteps => 50;
-
-    /// <summary>The steps of a generation: the call's own number, else the options', else the published one.</summary>
-    internal int InferenceSteps(int? requested) =>
-        requested ?? (DiffusionOptions.DefaultInferenceSteps != 0 ? DiffusionOptions.DefaultInferenceSteps : PublishedInferenceSteps);
 
     // Ten steps keep Predict quick; a model made for fewer takes its own number.
     private protected override int PredictionSteps =>
@@ -991,7 +982,7 @@ public abstract partial class LatentDiffusionModelBase<T> : DiffusionModelBase<T
     }
 
     /// <summary>
-    /// Async overload of <see cref="Generate(int[], int, int?)"/> for latent
+    /// Async overload of <see cref="Generate(int[], int?, int?)"/> for latent
     /// diffusion (text encoder → noise predictor → VAE decode pipeline).
     /// Mirrors the synchronous <see cref="Generate"/> contract: pixel-shape
     /// inputs are translated to latent-shape, the latent denoising loop runs
@@ -1002,7 +993,7 @@ public abstract partial class LatentDiffusionModelBase<T> : DiffusionModelBase<T
     /// </summary>
     public override async System.Threading.Tasks.ValueTask<Tensor<T>> GenerateAsync(
         int[] shape,
-        int numInferenceSteps = 50,
+        int? numInferenceSteps = null,
         int? seed = null,
         System.Threading.CancellationToken cancellationToken = default)
     {
@@ -1015,7 +1006,7 @@ public abstract partial class LatentDiffusionModelBase<T> : DiffusionModelBase<T
         var (latentShape, inputIsLatent) = ResolveLatentShape(shape);
 
         var latentSample = await GenerateAsyncCore(
-            latentShape, numInferenceSteps, seed, initialSample: null, cancellationToken)
+            latentShape, InferenceSteps(numInferenceSteps), seed, initialSample: null, cancellationToken)
             .ConfigureAwait(false);
 
         if (inputIsLatent)
@@ -1031,7 +1022,7 @@ public abstract partial class LatentDiffusionModelBase<T> : DiffusionModelBase<T
     }
 
     /// <inheritdoc />
-    public override Tensor<T> Generate(int[] shape, int numInferenceSteps = 50, int? seed = null)
+    public override Tensor<T> Generate(int[] shape, int? numInferenceSteps = null, int? seed = null)
     {
         // For latent diffusion, shape should be image dimensions. The shared
         // helper preserves PyTorch's `pipeline(... output_type='latent')`

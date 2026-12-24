@@ -1,6 +1,8 @@
+using AiDotNet.Enums;
 using AiDotNet.Interfaces;
 using AiDotNet.LinearAlgebra;
 using AiDotNet.Models.Options;
+using AiDotNet.NeuralNetworks.Layers;
 using AiDotNet.NeuralNetworks.Tabular;
 using AiDotNet.Tensors;
 using Xunit;
@@ -34,6 +36,62 @@ namespace AiDotNet.Tests.UnitTests.Parameters;
 /// </remarks>
 public class TabularFamilySurfaceTests
 {
+    [Theory]
+    [InlineData(-1.0)]
+    [InlineData(0.0)]
+    [InlineData(0.25)]
+    public void GradientClipping_AcceptsFiniteLimitsIncludingDisabledValues(double limit)
+    {
+        foreach (var options in TabularOptions())
+        {
+            options.MaxGradNorm = limit;
+            options.Validate(4);
+            Assert.Equal(limit, options.MaxGradNorm);
+        }
+    }
+
+    [Theory]
+    [InlineData(double.NaN)]
+    [InlineData(double.NegativeInfinity)]
+    [InlineData(double.PositiveInfinity)]
+    public void GradientClipping_RejectsNonFiniteLimits(double limit)
+    {
+        foreach (var options in TabularOptions())
+        {
+            options.MaxGradNorm = limit;
+            var error = Assert.Throws<ArgumentOutOfRangeException>(() => options.Validate(4));
+            Assert.Equal(nameof(options.MaxGradNorm), error.ParamName);
+        }
+    }
+
+    private static TabularNetworkOptions[] TabularOptions() =>
+        [new AutoIntOptions<double>(), new FTTransformerOptions<double>(), new GANDALFOptions<double>()];
+
+    [Theory]
+    [InlineData(-1)]
+    [InlineData(123)]
+    public void FTTransformer_RejectsUndefinedActivationInOptionsAndDirectBlock(int value)
+    {
+        var invalid = (TabularFeedForwardActivation)value;
+        var options = new FTTransformerOptions<double> { FeedForwardActivation = invalid };
+        var optionError = Assert.Throws<ArgumentOutOfRangeException>(() => options.Validate(4));
+        Assert.Equal(nameof(options.FeedForwardActivation), optionError.ParamName);
+        var blockError = Assert.Throws<ArgumentOutOfRangeException>(
+            () => new TabularTransformerBlockLayer<double>(8, 2, 12, invalid));
+        Assert.Equal("feedForwardActivation", blockError.ParamName);
+    }
+
+    [Theory]
+    [InlineData(TabularFeedForwardActivation.ReLU)]
+    [InlineData(TabularFeedForwardActivation.GELU)]
+    [InlineData(TabularFeedForwardActivation.ReGLU)]
+    [InlineData(TabularFeedForwardActivation.GEGLU)]
+    public void FTTransformer_AcceptsSupportedActivations(TabularFeedForwardActivation activation)
+    {
+        var options = new FTTransformerOptions<double> { FeedForwardActivation = activation };
+        options.Validate(4);
+    }
+
     /// <summary>Every Tabular family, built at the same small size.</summary>
     public static IEnumerable<object[]> Families()
     {

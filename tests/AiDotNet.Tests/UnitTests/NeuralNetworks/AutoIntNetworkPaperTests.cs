@@ -26,6 +26,30 @@ public class AutoIntNetworkPaperTests
 {
     private static readonly Lazy<JsonElement> Fixture = Load("autoint_reference.json");
 
+    [Theory]
+    [InlineData(-0.1)]
+    [InlineData(double.NaN)]
+    [InlineData(1.0)]
+    [InlineData(double.PositiveInfinity)]
+    public void LayerConstructors_RejectInvalidOptionalDropoutRates(double rate)
+    {
+        Assert.Throws<ArgumentOutOfRangeException>("embeddingDropoutRate",
+            () => new AutoIntLayer<double>(3, 1, embeddingDropoutRate: rate));
+        Assert.Throws<ArgumentOutOfRangeException>("deepDropoutRate",
+            () => new AutoIntLayer<double>(3, 1, deepHiddenDimensions: [4], deepDropoutRate: rate));
+        Assert.Throws<ArgumentOutOfRangeException>("deepDropoutRate",
+            () => new AutoIntLayer<double>(3, 1, deepDropoutRate: rate));
+        Assert.Throws<ArgumentOutOfRangeException>("dropoutRate",
+            () => new TabularFeatureEncoderLayer<double>(3, dropoutRate: rate));
+    }
+
+    [Fact]
+    public void LayerConstructors_AcceptZeroToDisableDropout()
+    {
+        _ = new AutoIntLayer<double>(3, 1, embeddingDropoutRate: 0, deepHiddenDimensions: [4], deepDropoutRate: 0);
+        _ = new TabularFeatureEncoderLayer<double>(3, dropoutRate: 0);
+    }
+
     private static NeuralNetworkArchitecture<double> Architecture(NeuralNetworkTaskType task, int columns, int outputs)
         => new(InputType.OneDimensional, task, inputSize: columns, outputSize: outputs);
 
@@ -192,7 +216,8 @@ public class AutoIntNetworkPaperTests
     public async Task AttentionMaps_AreInTableOrderAndRowsSumToOne()
     {
         await Task.Yield();
-        var network = Classifier();
+        var options = Small();
+        var network = Classifier(options);
         var (x, y) = Table(12);
         for (int i = 0; i < 40; i++) network.Train(x, y);
         var maps = network.GetAttentionMaps(x);
@@ -203,14 +228,22 @@ public class AutoIntNetworkPaperTests
             for (int i = 0; i < 3; i++) Assert.Equal(1.0, map[i, 0] + map[i, 1] + map[i, 2], 10);
         }
 
-        // The categorical column's token comes last inside the network. With numeric columns at zero, their queries and keys
-        // are zero in the first layer, so they attend evenly and only the category's row can differ.
-        var zeros = new Tensor<double>([1, 3]);
-        var first = network.GetAttentionMaps(zeros)[0];
-        foreach (int numeric in new[] { 0, 2 })
-            for (int j = 0; j < 3; j++) Assert.Equal(first[numeric, 0], first[numeric, 2], 10);
-        Assert.Equal(first[1, 0], first[1, 2], 10);
-        Assert.NotEqual(first[1, 0], first[1, 1], 6);
+        // Training can leave a head's ReLU projections at zero. Give every weight and projection
+        // bias a known value so both axes of the first map have an exact, nonuniform reference.
+        const double weight = 0.25;
+        SetTrainedWeights(network, Enumerable.Repeat(weight, TrainedWeights(network).Length).ToArray());
+        var first = network.GetAttentionMaps(new Tensor<double>([1, 3]))[0];
+
+        // The two numeric tokens are zero, while the category token has equal channels.
+        // Within each head, subtracting the numeric key score leaves this logit gap.
+        double category = weight + options.EmbeddingDimension * weight * weight;
+        for (int row = 0; row < 3; row++)
+        {
+            double query = row == 1 ? category : weight;
+            double ratio = Math.Exp(Math.Sqrt(options.AttentionDimension) * query * (category - weight));
+            for (int column = 0; column < 3; column++)
+                Assert.Equal((column == 1 ? ratio : 1.0) / (ratio + 2.0), first[row, column], 10);
+        }
         Assert.Throws<NotSupportedException>(() => network.GetFeatureImportance());
     }
 

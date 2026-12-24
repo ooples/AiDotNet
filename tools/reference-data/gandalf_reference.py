@@ -72,8 +72,11 @@ def weights(model):
         norm = getattr(norm.bn, "bn", norm.bn)
         order += [norm.weight, norm.bias]
     order += [units.feature_masks, units.t]
-    for inner, outer in zip(units.W_in, units.W_out):
-        order += [inner.weight.T, inner.bias, outer.weight.T, outer.bias]
+    # The generated flat layout walks the two array fields in declaration order,
+    # independently of the alternating order in which sublayers are registered.
+    for projections in (units.W_in, units.W_out):
+        for projection in projections:
+            order += [projection.weight.T, projection.bias]
     order += [model.head[0].weight.T, model.head[0].bias, model.T0]
     return flat(order)
 

@@ -46,16 +46,18 @@ public partial class TabularTokenizerLayer<T> : LayerBase<T>, IShapeContract
     private readonly bool _normalInitialization;
     private readonly TabularColumnLayout<T> _layout;
 
+    // Copy-on-write clones replace registered tensors. The forward pass must read those same
+    // handles, so these embedding fields must be rebindable by LayerBase.SetTrainableParameters.
     [TrainableParameter]
-    private readonly Tensor<T>? _classToken;
+    private Tensor<T>? _classToken;
     [TrainableParameter]
-    private readonly Tensor<T>? _numericalWeights;
+    private Tensor<T>? _numericalWeights;
     [TrainableParameter]
-    private readonly Tensor<T>? _numericalBias;
+    private Tensor<T>? _numericalBias;
     [TrainableParameter]
-    private readonly Tensor<T>? _categoryEmbeddings;
+    private Tensor<T>? _categoryEmbeddings;
     [TrainableParameter]
-    private readonly Tensor<T>? _categoricalBias;
+    private Tensor<T>? _categoricalBias;
 
     /// <summary>Creates the tokenizer.</summary>
     /// <param name="columnCount">The number of columns of the table.</param>
