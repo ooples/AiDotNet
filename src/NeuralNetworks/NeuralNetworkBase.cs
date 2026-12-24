@@ -18542,7 +18542,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         // It is absent when the model's layers own none of the trained parameters (VoxtLM trains model-owned
         // language-model layers).
         double effectiveModelClip = EffectiveMaxGradNormValue;
-        if (!clipCustomObjective || effectiveModelClip <= 0.0 || CustomObjectiveClipScope(parameters).Count == 0)
+        if (!clipCustomObjective || effectiveModelClip <= 0.0 || double.IsPositiveInfinity(CustomObjectiveClipNorm(parameters, effectiveModelClip)))
             effectiveModelClip = 0.0;
 
         // The network's layers ride along so the compiled step's own lazy-init forward runs them in inference mode
@@ -19885,18 +19885,18 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
     {
         if (UsesElementWiseGradientClipping || maxNorm <= 0.0 || double.IsNaN(maxNorm) || double.IsInfinity(maxNorm))
             return false;
-        ApplyGradientClipping(gradients, maxNorm,
-            _customStepDepth == 0 ? trainableParameters : CustomObjectiveClipScope(trainableParameters));
+        ApplyGradientClipping(gradients,
+            _customStepDepth == 0 ? maxNorm : CustomObjectiveClipNorm(trainableParameters, maxNorm), trainableParameters);
         return true;
     }
 
     /// <summary>
-    /// The parameters the model's own clip covers in a custom objective that trains <paramref name="trained"/>: all of
-    /// them, or none when none belongs to this network's layers. Such a model trains by a recipe whose optimizer brings
-    /// its own clip (VoxtLM).
+    /// The model's own clip norm for a custom objective that trains <paramref name="trained"/>. It is infinite (the norm
+    /// is measured, nothing is clipped) when none of them belongs to this network's layers: such a model trains by a
+    /// recipe whose optimizer brings its own clip (VoxtLM).
     /// </summary>
-    private IReadOnlyList<Tensor<T>> CustomObjectiveClipScope(IReadOnlyList<Tensor<T>> trained)
-        => CollectLayerOwnedTrainableTensors(trained).Count > 0 ? trained : Array.Empty<Tensor<T>>();
+    private double CustomObjectiveClipNorm(IReadOnlyList<Tensor<T>> trained, double maxNorm)
+        => CollectLayerOwnedTrainableTensors(trained).Count > 0 ? maxNorm : double.PositiveInfinity;
 
     private void ApplyGradientClipping(
         Dictionary<Tensor<T>, Tensor<T>> grads, double maxNorm,
@@ -19928,6 +19928,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
                 }
                 if (provenFinite)
                 {
+                    if (double.IsPositiveInfinity(maxNorm)) return;
                     T lo = NumOps.FromDouble(-maxNorm), hi = NumOps.FromDouble(maxNorm);
                     using var noGrad = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
                     for (int p = 0; p < iterationOrder.Count; p++)
@@ -19962,6 +19963,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
                 }
             }
 
+            if (double.IsPositiveInfinity(maxNorm)) return;
             T lower = NumOps.FromDouble(-maxNorm);
             T upper = NumOps.FromDouble(maxNorm);
             using (new NoGradScope<T>())
@@ -19992,7 +19994,9 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
                 if (g is null || g.Length == 0) continue;
                 deviceGrads.Add((AiDotNet.Tensors.LinearAlgebra.Tensor<float>)(object)g);
             }
-            var deviceNorm = AiDotNet.Tensors.Engines.Gpu.GpuOptimizer.TryClipGradNorm(deviceGrads, maxNorm);
+            var deviceNorm = double.IsPositiveInfinity(maxNorm)
+                ? AiDotNet.Tensors.Engines.Gpu.GpuOptimizer.TryGradientSumOfSquares(deviceGrads)
+                : AiDotNet.Tensors.Engines.Gpu.GpuOptimizer.TryClipGradNorm(deviceGrads, maxNorm);
             if (deviceNorm is not null && deviceNorm.IsFinite)
             {
                 _lastDeviceGradientNorm = deviceNorm;
@@ -21501,7 +21505,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
             var groups = GradientClippingGroups(trainableParams);
             if (groups is null)
             {
-                ApplyGradientClipping(grads, maxGradNorm, CustomObjectiveClipScope(trainableParams));
+                ApplyGradientClipping(grads, CustomObjectiveClipNorm(trainableParams, maxGradNorm), trainableParams);
             }
             else
             {
