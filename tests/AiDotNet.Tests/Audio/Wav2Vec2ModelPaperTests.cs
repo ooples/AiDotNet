@@ -270,6 +270,25 @@ public class Wav2Vec2ModelPaperTests
         Assert.NotEqual(embeddings, model.ExtractLayerFeatures(audio, 0).ToArray());
     }
 
+    /// <summary>A recording shorter than one frame is padded with zeros for the features as it is for the transcript.</summary>
+    [Fact]
+    public void ShortRecording_GivesOneFrameOfFeatures()
+    {
+        using var model = Create();
+        var audio = Recording(1, 100);
+        var padded = new Tensor<double>(new[] { 400 });
+        for (int t = 0; t < 100; t++) padded[t] = audio[t];
+        foreach (var extract in new Func<Tensor<double>, Tensor<double>>[]
+        {
+            model.ExtractEmbeddings, x => model.ExtractLayerFeatures(x), x => model.ExtractWeightedFeatures(x)
+        })
+        {
+            var features = extract(audio);
+            Assert.Equal(new[] { 1, 16 }, features.Shape.ToArray());
+            Assert.Equal(extract(padded).ToArray(), features.ToArray());
+        }
+    }
+
     /// <summary>fairseq's require_same_masks: the utterances of a batch have as many masked frames, and channels, as each other.</summary>
     [Fact]
     public void Masks_CoverAsMuchOfEveryUtterance()
