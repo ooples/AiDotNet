@@ -28,12 +28,27 @@ public class ProgressiveGANPaperTests
         FadeImages = 8, StabilizationImages = 4,
     };
 
-    private static double[] Flat(NeuralNetworkBase<double> network) => network.GetParameters().ToArray();
+    // The reference visits the layers of each resolution together, in optimizer registration
+    // order. The serialized vector instead groups all resolutions of each declared layer array.
+    private static IReadOnlyList<Tensor<double>> Weights(NeuralNetworkBase<double> network)
+    {
+        network.MaterializeParameters();
+        return network.CollectModelTrainableTensors();
+    }
+
+    private static double[] Flat(NeuralNetworkBase<double> network) =>
+        Weights(network).SelectMany(parameter => parameter.ToArray()).ToArray();
 
     private static void Fill(NeuralNetworkBase<double> network, double[] values)
     {
-        network.MaterializeParameters();
-        network.UpdateParameters(new Vector<double>(values));
+        var parameters = Weights(network);
+        Assert.Equal(values.Length, parameters.Sum(parameter => parameter.Length));
+        int offset = 0;
+        foreach (var parameter in parameters)
+        {
+            parameter.CopyFromArray(values.AsSpan(offset, parameter.Length).ToArray());
+            offset += parameter.Length;
+        }
     }
 
     private static void Randomize(ProgressiveGAN<double> model)
@@ -104,7 +119,7 @@ public class ProgressiveGANPaperTests
         var images = new Tensor<double>([4, reference.GetProperty("options").GetProperty("channels").GetInt32(), side, side],
             new Vector<double>(Values(reference.GetProperty("penaltyImages"))));
         var alpha = new Tensor<double>([1], new Vector<double>([last.GetProperty("alpha").GetDouble()]));
-        var parameters = model.Discriminator.CollectModelTrainableTensors().ToArray();
+        var parameters = Weights(model.Discriminator);
         using var tape = new AiDotNet.Tensors.Engines.Autodiff.GradientTape<double>();
         var penalty = WassersteinCriticStep<double>.GradientPenalty(AiDotNetEngine.Current, images, images,
             points => body.Score(points, alpha, level, alpha[0] < 1.0, null), new Random(1));
