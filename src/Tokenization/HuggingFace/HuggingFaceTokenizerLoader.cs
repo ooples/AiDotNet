@@ -346,11 +346,12 @@ namespace AiDotNet.Tokenization.HuggingFace
             // Other SentencePiece families need their own formatting this tokenizer does not apply: ALBERT and XLNet
             // wrap the text in [CLS]/[SEP] and lowercase it, Pegasus offsets every piece id. Their ids would be wrong,
             // so they are rejected rather than encoded as plain pieces.
-            if (!isT5 && !isLlama && (tokenizerClass.Length > 0 || config.ClsToken is not null || config.SepToken is not null))
+            bool isChatGlm = tokenizerClass == "chatglmtokenizer";
+            if (!isT5 && !isLlama && !isChatGlm && (tokenizerClass.Length > 0 || config.ClsToken is not null || config.SepToken is not null))
             {
                 throw new NotSupportedException(
                     $"The SentencePiece tokenizer class '{config.TokenizerClass ?? "(none)"}' is not supported without a "
-                    + "tokenizer.json; only the T5 (T5, T5 v1.1, mT5) and Llama (Llama, Llama 2, Mistral) families are. "
+                    + "tokenizer.json; only the T5 (T5, T5 v1.1, mT5), Llama (Llama, Llama 2, Mistral) and ChatGLM3 families are. "
                     + "Load a repository that ships tokenizer.json.");
             }
 
@@ -371,6 +372,7 @@ namespace AiDotNet.Tokenization.HuggingFace
             var addedTokens = decoderAddedTokens
                 .Select(t => new SentencePieceAddedToken(t.Content, t.Id, t.Special))
                 .ToList();
+            if (isChatGlm) return new ChatGlmTokenizer(model, specialTokens, addedTokens);
             return new SentencePieceModelTokenizer(
                 model, specialTokens, extraIds, prependBos: prependBos, appendEos: addEos, addedTokens: addedTokens);
         }

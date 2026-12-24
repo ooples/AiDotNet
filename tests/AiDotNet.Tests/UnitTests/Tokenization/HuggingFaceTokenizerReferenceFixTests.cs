@@ -349,6 +349,39 @@ public class HuggingFaceTokenizerReferenceFixTests : IDisposable
         Assert.Equal(expected, tokenizer.Encode(text).TokenIds);
     }
 
+    [Fact(Timeout = 120000)]
+    public async Task ChatGlm3Directory_EncodesAsThePublishedTokenizer()
+    {
+        await Task.Yield();
+        var dir = NewDir("chatglm3");
+        const string resource = "AiDotNet.Tokenization.megatron-gpt-256k.model.gz";
+        using (var compressed = AiDotNet.Helpers.EmbeddedData.Open(resource) ?? throw new InvalidDataException(resource))
+        using (var gzip = new GZipStream(compressed, CompressionMode.Decompress))
+        using (var file = File.Create(Path.Combine(dir, "tokenizer.model")))
+            gzip.CopyTo(file);
+        // chatglm3-6b's tokenizer_config.json, numbered after this model's 256000 pieces instead of 64789.
+        var added = new JObject();
+        foreach (var (offset, content) in new[] { (1, "[gMASK]"), (3, "sop"), (6, "<|user|>"), (7, "<|assistant|>") })
+            added[(256000 + offset).ToString()] = new JObject { ["content"] = content, ["special"] = false };
+        File.WriteAllText(Path.Combine(dir, "tokenizer_config.json"), new JObject
+        {
+            ["tokenizer_class"] = "ChatGLMTokenizer", ["added_tokens_decoder"] = added,
+            ["eos_token"] = "</s>", ["pad_token"] = "<unk>", ["unk_token"] = "<unk>",
+        }.ToString());
+
+        // The ids of diffusers' ChatGLMTokenizer (0.43) over the same files.
+        var tokenizer = HuggingFaceTokenizerLoader.LoadFromDirectory(dir);
+        Assert.Equal(new[] { 256001, 256003 }, tokenizer.Encode("").TokenIds);
+        Assert.Equal(new[] { 256001, 256003, 261, 6371, 300, 261, 5278 }, tokenizer.Encode("a photo of a cat").TokenIds);
+        Assert.Equal(new[] { 256001, 256003, 19505, 251490, 1349, 251616 }, tokenizer.Encode("Hello  world!").TokenIds);
+        Assert.Equal(new[] { 256001, 256003, 256003, 140823, 13139 }, tokenizer.Encode("soprano singer").TokenIds);
+        Assert.Equal(new[] { 256001, 256003, 34443, 253061, 254446, 342, 276, 153332, 234, 179, 179 },
+            tokenizer.Encode("\u4e00\u53ea\u732b on the \u5730\u6bef").TokenIds);
+        // "[MASK]" is not among the repository's added tokens, so it is read as text, and the limit counts the first two tokens.
+        Assert.Equal(new[] { 256001, 256003, 866, 251694, 5680, 251694, 251621, 14, 5999, 251641, 65176, 251566 },
+            tokenizer.Encode("<|user|>\n hi[MASK]", new EncodingOptions { Truncation = true, MaxLength = 12 }).TokenIds);
+    }
+
     // ---------------------------------------------------------------- T5 tokenizer.json (model section without "type")
 
     [Fact(Timeout = 60000)]
