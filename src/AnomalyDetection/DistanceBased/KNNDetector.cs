@@ -68,6 +68,20 @@ public partial class KNNDetector<T> : AnomalyDetectorBase<T>
         AllowForRounding();
     }
 
+    /// <inheritdoc/>
+    protected override void RegisterState(AiDotNet.Models.ModelStateRegistry<T> state)
+    {
+        base.RegisterState(state);
+        // The generated state includes k and the training data, but omits the two enums.
+        // Both affect the score against which the saved threshold was calibrated.
+        state.DeclareInt32("KNNDetector.$method", () => (int)_method, value =>
+            _method = Enum.IsDefined(typeof(KNNScoreMethod), value) ? (KNNScoreMethod)value
+                : throw new System.IO.InvalidDataException("Unknown saved KNN scoring method."));
+        state.DeclareInt32("KNNDetector.$metric", () => (int)_metric, value =>
+            _metric = Enum.IsDefined(typeof(DistanceMetricType), value) ? (DistanceMetricType)value
+                : throw new System.IO.InvalidDataException("Unknown saved KNN distance metric."));
+    }
+
     private int _nFeatures;
 
     /// <summary>

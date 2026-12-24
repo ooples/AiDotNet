@@ -32132,6 +32132,7 @@ AiDotNet.AnomalyDetection.TreeBased.IsolationForest<T>.MaxSamplesFraction.get ->
 AiDotNet.AnomalyDetection.DistanceBased.LocalOutlierFactor<T>.LocalOutlierFactor(int numNeighbors = 20, double? contamination = null, int randomSeed = 42, AiDotNet.Enums.DistanceMetricType metric = AiDotNet.Enums.DistanceMetricType.Euclidean) -> void
 AiDotNet.AnomalyDetection.DistanceBased.LocalOutlierFactor<T>.Metric.get -> AiDotNet.Enums.DistanceMetricType
 AiDotNet.AnomalyDetection.DistanceBased.KNNDetector<T>.KNNDetector(int k = 5, double contamination = 0.1, int randomSeed = 42, AiDotNet.Enums.KNNScoreMethod method = AiDotNet.Enums.KNNScoreMethod.Largest, AiDotNet.Enums.DistanceMetricType metric = AiDotNet.Enums.DistanceMetricType.Euclidean) -> void
+override AiDotNet.AnomalyDetection.DistanceBased.KNNDetector<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
 AiDotNet.AnomalyDetection.DistanceBased.KNNDetector<T>.Metric.get -> AiDotNet.Enums.DistanceMetricType
 AiDotNet.AnomalyDetection.DistanceBased.KNNDetector<T>.Method.get -> AiDotNet.Enums.KNNScoreMethod
 AiDotNet.Enums.KNNScoreMethod
@@ -32151,6 +32152,7 @@ AiDotNet.AnomalyDetection.Statistical.MADDetector<T>.MADDetector(double madThres
 AiDotNet.AnomalyDetection.Statistical.PercentileDetector<T>.PercentileDetector(double lowPercentile = 5, double highPercentile = 95, double? contamination = null, int randomSeed = 42) -> void
 AiDotNet.AnomalyDetection.Statistical.ZScoreDetector<T>.ZScoreDetector(double zThreshold = 3, double? contamination = null, int randomSeed = 42) -> void
 AiDotNet.AnomalyDetection.Probabilistic.GMMDetector<T>.GMMDetector(int nComponents = 1, int maxIterations = 100, double contamination = 0.1, int randomSeed = 42, AiDotNet.Clustering.Options.CovarianceType covarianceType = AiDotNet.Clustering.Options.CovarianceType.Full, double tolerance = 0.001, double regCovar = 1E-06, int nInit = 1) -> void
+override AiDotNet.AnomalyDetection.Probabilistic.GMMDetector<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
 AiDotNet.AnomalyDetection.Probabilistic.GMMDetector<T>.CovarianceType.get -> AiDotNet.Clustering.Options.CovarianceType
 AiDotNet.AnomalyDetection.Probabilistic.GMMDetector<T>.Tolerance.get -> double
 AiDotNet.AnomalyDetection.Probabilistic.GMMDetector<T>.RegCovar.get -> double

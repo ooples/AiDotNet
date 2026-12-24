@@ -61,15 +61,7 @@ public abstract partial class AnomalyDetectorBase<T> : ModelBase<T, Matrix<T>, V
     protected override void RegisterState(AiDotNet.Models.ModelStateRegistry<T> state)
     {
         base.RegisterState(state);
-        state.DeclareAfterRestore(FittedShapesStateName, () =>
-        {
-            // The restored generator already holds the saved continuation; weight allocation below may draw
-            // from it, and those draws are thrown away when the saved parameters are poured in. Put the
-            // continuation back so a fresh load and a load into a fitted instance continue identically.
-            var restoreContinuation = AiDotNet.Models.ModelStateRegistry<T>.PreserveRandomContinuation(_random);
-            PrepareFittedShapesForRestore();
-            restoreContinuation();
-        });
+        state.DeclareAfterRestore(FittedShapesStateName, RestoreFittedShapes);
 
         if (ScoringVersion > 0)
         {
@@ -77,6 +69,14 @@ public abstract partial class AnomalyDetectorBase<T> : ModelBase<T, Matrix<T>, V
             // checked in Deserialize before anything is restored, so restoring it installs nothing.
             state.DeclareInt32(ScoringVersionStateName, () => ScoringVersion, _ => { });
         }
+    }
+
+    private void RestoreFittedShapes()
+    {
+        // Allocating weights can draw from the restored generator. Keep its continuation unchanged.
+        var restoreContinuation = AiDotNet.Models.ModelStateRegistry<T>.PreserveRandomContinuation(_random);
+        try { PrepareFittedShapesForRestore(); }
+        finally { restoreContinuation(); }
     }
 
     // Written since 0.238.0; a file without it comes from a release up to 0.237.1
@@ -143,8 +143,16 @@ public abstract partial class AnomalyDetectorBase<T> : ModelBase<T, Matrix<T>, V
     /// <inheritdoc/>
     public override void SetParameters(Vector<T> parameters)
     {
-        if (_skipsParameters) OldParameters = parameters;
-        else base.SetParameters(parameters);
+        if (_skipsParameters)
+        {
+            OldParameters = parameters;
+            return;
+        }
+
+        // A release file has no $fittedShapes entry to trigger the callback. The named dimensions
+        // are now available, and the parameter vector still needs its destination slots.
+        if (LoadedFromRelease) RestoreFittedShapes();
+        base.SetParameters(parameters);
     }
 
     /// <summary>
@@ -172,7 +180,6 @@ public abstract partial class AnomalyDetectorBase<T> : ModelBase<T, Matrix<T>, V
         if (data is not null && ScoringVersion > 0)
         {
             int? saved = SavedScoringVersion(data, liveType, out bool isThisModelsState, out bool isRelease);
-            LoadedFromRelease = isRelease;
             int version = saved ?? 0;
             if (isThisModelsState && version != ScoringVersion && (version > ScoringVersion || !CanLoad(version)))
             {
@@ -184,6 +191,7 @@ public abstract partial class AnomalyDetectorBase<T> : ModelBase<T, Matrix<T>, V
                     "save it again.");
             }
 
+            LoadedFromRelease = isRelease;
             LoadedScoringVersion = version;
         }
 
@@ -198,6 +206,7 @@ public abstract partial class AnomalyDetectorBase<T> : ModelBase<T, Matrix<T>, V
         finally
         {
             _skipsParameters = false;
+            LoadedFromRelease = false;
             OldParameters = null;
         }
 

@@ -12,6 +12,7 @@ using AiDotNet.AnomalyDetection.Probabilistic;
 using AiDotNet.AnomalyDetection.Statistical;
 using AiDotNet.AnomalyDetection.TimeSeries;
 using AiDotNet.AnomalyDetection.TreeBased;
+using AiDotNet.Clustering.Options;
 using AiDotNet.Enums;
 using AiDotNet.Helpers;
 using AiDotNet.Interfaces;
@@ -27,6 +28,21 @@ namespace AiDotNet.Tests.UnitTests.AnomalyDetection;
 /// </summary>
 public class OldDetectorFilesTests
 {
+    [Fact]
+    public void KNN_RoundTrip_RestoresBothScoreSettingsOverDifferentDefaults()
+    {
+        var rows = Rows(3);
+        var source = new KNNDetector<double>(k: 3, method: KNNScoreMethod.Median, metric: DistanceMetricType.Manhattan);
+        source.Fit(rows);
+        var loaded = new KNNDetector<double>();
+        loaded.Deserialize(source.Serialize());
+        Assert.Equal(source.K, loaded.K);
+        Assert.Equal(source.Method, loaded.Method);
+        Assert.Equal(source.Metric, loaded.Metric);
+        Assert.Equal(source.ScoreAnomalies(rows).ToArray(), loaded.ScoreAnomalies(rows).ToArray());
+        Assert.Equal(source.Predict(rows).ToArray(), loaded.Predict(rows).ToArray());
+    }
+
     [Theory(Timeout = 120000)]
     [InlineData("AutoencoderDetector")]
     [InlineData("EllipticEnvelopeDetector")]
@@ -450,6 +466,25 @@ public class OldDetectorFilesTests
         "GMMDetector" => new GMMDetector<double>(),
         _ => throw new ArgumentOutOfRangeException(nameof(name)),
     };
+
+    [Theory(Timeout = 120000)]
+    [InlineData(CovarianceType.Full)]
+    [InlineData(CovarianceType.Tied)]
+    [InlineData(CovarianceType.Diagonal)]
+    [InlineData(CovarianceType.Spherical)]
+    public async Task GmmRoundTrip_RestoresCovarianceAndFactors(CovarianceType covariance)
+    {
+        await Task.Yield();
+        var rows = Rows(3);
+        var trained = new GMMDetector<double>(2, covarianceType: covariance);
+        trained.Fit(rows);
+        var restored = new GMMDetector<double>(covarianceType: covariance == CovarianceType.Full
+            ? CovarianceType.Diagonal : CovarianceType.Full);
+        restored.Deserialize(trained.Serialize());
+
+        Assert.Equal(covariance, restored.CovarianceType);
+        Assert.Equal(trained.ScoreAnomalies(rows).ToArray(), restored.ScoreAnomalies(rows).ToArray());
+    }
 
     // Read the versioned fixture once. Each test gets its own label array and uncompressed bytes
     // so a test that deliberately damages a file cannot alter what other tests load.

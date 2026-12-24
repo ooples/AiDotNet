@@ -259,9 +259,12 @@ public partial class AutoencoderDetector<T> : AnomalyDetectorBase<T>
     /// <remarks>Allocates the weights with the restored input width so the saved parameter values can be loaded into a fresh instance.</remarks>
     protected override void PrepareFittedShapesForRestore()
     {
-        if (_inputDim > 0 && _encoderWeights is null)
+        int width = EffectiveEncodingDim();
+        if (_inputDim > 0 && (_encoderWeights is null || _encoderWeights.Rows != _inputDim || _encoderWeights.Columns != width))
         {
-            InitializeWeights(_inputDim, EffectiveEncodingDim());
+            // The destination may already have been fitted to a different feature count.
+            InitializeWeights(_inputDim, width);
+            InvalidateParameterComponents();
         }
     }
 

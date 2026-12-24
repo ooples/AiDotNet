@@ -76,6 +76,20 @@ public partial class GMMDetector<T> : AnomalyDetectorBase<T>
     private protected override bool CanLoad(int savedVersion) => true;
 
     /// <inheritdoc/>
+    protected override void RegisterState(AiDotNet.Models.ModelStateRegistry<T> state)
+    {
+        base.RegisterState(state);
+        // Generated state saves the precision factors, but their layout depends on this enum.
+        // In particular, a re-saved release mixture has diagonal factors even on a default (full) reader.
+        state.DeclareInt32("GMMDetector.$covarianceType", () => (int)_covarianceType, value =>
+        {
+            if (!Enum.IsDefined(typeof(CovarianceType), value))
+                throw new System.IO.InvalidDataException("GMMDetector: unknown saved covariance type.");
+            _covarianceType = (CovarianceType)value;
+        });
+    }
+
+    /// <inheritdoc/>
     /// <remarks>It was a mixture with diagonal covariances, which is one of the present shapes.</remarks>
     private protected override void AdoptOldFile(int savedVersion)
     {
