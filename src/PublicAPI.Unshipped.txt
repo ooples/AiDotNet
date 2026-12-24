@@ -31665,6 +31665,9 @@ AiDotNet.Audio.Emotion.WavLMSEROptions.MaskTimeProbability.set -> void
 AiDotNet.Audio.Speaker.WavLMSpeakerOptions.DelayWidths.get -> int[]!
 AiDotNet.Audio.Speaker.WavLMSpeakerOptions.DelayWidths.set -> void
 AiDotNet.Audio.Speaker.WavLMSpeakerOptions.LayerDropRate.get -> double
+AiDotNet.Audio.Speaker.WavLMSpeakerOptions.NumTrainingSpeakers.get -> int
+AiDotNet.Audio.Speaker.WavLMSpeakerOptions.NumTrainingSpeakers.set -> void
+override AiDotNet.Audio.Speaker.WavLMSpeaker<T>.TryApplyLearningRule(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! target) -> bool
 AiDotNet.Audio.Speaker.WavLMSpeakerOptions.LayerDropRate.set -> void
 AiDotNet.Audio.Speaker.WavLMSpeakerOptions.MaskTimeProbability.get -> double
 AiDotNet.Audio.Speaker.WavLMSpeakerOptions.MaskTimeProbability.set -> void

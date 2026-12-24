@@ -149,6 +149,21 @@ public class WavLMSERPaperTests
         Assert.Equal(second, Query(1));
     }
 
+    [Fact]
+    public void TrainingSteps_MatchPyTorch()
+    {
+        // The loss before each of three AdamW steps (learning rate 1e-3, weight decay 0.01) and after the last one.
+        double[] expected = { 1.7727073651182539, 1.5829932954174502, 1.4453042266358271, 1.3298142167937996 };
+        using var model = Create(("LearningRate", 1e-3), ("WeightDecay", 0.01));
+        model.LoadTorchWeights(Weight);
+        for (int i = 0; i < expected.Length; i++)
+        {
+            double loss = model.DefaultLossFunction.ComputeTapeLoss(model.ForwardForTraining(Clips()), Labels()).ToArray()[0];
+            Assert.True(Math.Abs(loss - expected[i]) < 1e-6, $"step {i}: {loss}, expected {expected[i]}");
+            model.Train(Clips(), Labels());
+        }
+    }
+
     [Theory]
     [InlineData(1)]
     [InlineData(2)]
