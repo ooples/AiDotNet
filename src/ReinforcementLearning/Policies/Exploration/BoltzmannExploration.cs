@@ -36,6 +36,7 @@ namespace AiDotNet.ReinforcementLearning.Policies.Exploration
     public class BoltzmannExploration<T> : ExplorationStrategyBase<T>
     {
         private double _temperature;
+        private readonly bool _continuousActions;
         private readonly double _temperatureStart;
         private readonly double _temperatureEnd;
         private readonly double _temperatureDecay;
@@ -46,11 +47,17 @@ namespace AiDotNet.ReinforcementLearning.Policies.Exploration
         /// <param name="temperatureStart">Initial temperature (default: 1.0).</param>
         /// <param name="temperatureEnd">Minimum temperature (default: 0.01).</param>
         /// <param name="temperatureDecay">Temperature decay rate per update (default: 0.995).</param>
+        /// <param name="continuousActions">
+        /// False, the default, draws a discrete action from the softmax of the action values; true adds Gaussian noise of
+        /// the temperature's size to a continuous action.
+        /// </param>
         public BoltzmannExploration(
             double temperatureStart = 1.0,
             double temperatureEnd = 0.01,
-            double temperatureDecay = 0.995)
+            double temperatureDecay = 0.995,
+            bool continuousActions = false)
         {
+            _continuousActions = continuousActions;
             _temperatureStart = temperatureStart;
             _temperatureEnd = temperatureEnd;
             _temperatureDecay = temperatureDecay;
@@ -66,13 +73,8 @@ namespace AiDotNet.ReinforcementLearning.Policies.Exploration
             int actionSpaceSize,
             Random random)
         {
-            // For discrete actions, apply softmax with temperature to the policy action (assumed to be logits or Q-values)
-            // For continuous actions, treat policyAction as mean and sample with temperature-scaled noise
-
-            // Check if this is discrete (one-hot) or continuous
-            bool isDiscrete = IsOneHot(policyAction);
-
-            if (isDiscrete)
+            // Discrete: softmax over the action values. Continuous: the action is a mean that gets temperature-scaled noise.
+            if (!_continuousActions)
             {
                 // Apply softmax with temperature
                 var probabilities = SoftmaxWithTemperature(policyAction);
@@ -105,8 +107,11 @@ namespace AiDotNet.ReinforcementLearning.Policies.Exploration
         }
 
         /// <summary>
-        /// Gets the current temperature value.
+        /// Whether the strategy ranks actions by their values: always for discrete actions.
         /// </summary>
+        public override bool UsesActionValues => !_continuousActions;
+
+        /// <summary>The current temperature.</summary>
         public double CurrentTemperature => _temperature;
 
         // Helper methods
@@ -129,20 +134,6 @@ namespace AiDotNet.ReinforcementLearning.Policies.Exploration
             double randomValue = random.NextDouble();
             int index = RLTensorOps.SampleFromCdf(probabilities, randomValue, probabilities.Length - 1);
             return RLTensorOps.OneHot<T>(probabilities.Length, index);
-        }
-
-        private bool IsOneHot(Vector<T> action)
-        {
-            // One-hot: exactly one element within 1e-6 of one and no other element farther than 1e-6 from zero.
-            // Every near-one element is also non-zero, so that is one non-zero element which is the near-one one
-            // (a NaN is neither, as in the scalar test).
-            var engine = AiDotNetEngine.Current;
-            var values = action.AsTensor();
-            T tolerance = NumOps.FromDouble(1e-6);
-            var nearOne = engine.TensorLessThan(engine.TensorAbs(engine.TensorSubtractScalar(values, NumOps.One)), tolerance);
-            var nonZero = engine.TensorGreaterThan(engine.TensorAbs(values), tolerance);
-            T one = NumOps.One;
-            return NumOps.Equals(engine.TensorSum(nearOne), one) && NumOps.Equals(engine.TensorSum(nonZero), one);
         }
     }
 }

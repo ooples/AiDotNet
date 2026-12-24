@@ -98,6 +98,7 @@ public partial class DeepVoice3<T> : TtsModelBase<T>, IAcousticModel<T>
         if (!File.Exists(modelPath))
             throw new FileNotFoundException($"ONNX model not found: {modelPath}", modelPath);
         _options.ModelPath = modelPath;
+        FrontEnd.SymbolTextEncoder.Validate(nameof(DeepVoice3Options), _options.TextSymbols, _options.VocabSize);
         OnnxModel = new OnnxModel<T>(modelPath, _options.OnnxOptions);
         InitializeLayers();
     }
@@ -120,6 +121,7 @@ public partial class DeepVoice3<T> : TtsModelBase<T>, IAcousticModel<T>
             var modelPath = _options.ModelPath!;
             if (!File.Exists(modelPath))
                 throw new FileNotFoundException($"ONNX model not found: {modelPath}", modelPath);
+            FrontEnd.SymbolTextEncoder.Validate(nameof(DeepVoice3Options), _options.TextSymbols, _options.VocabSize);
             OnnxModel = new OnnxModel<T>(modelPath, _options.OnnxOptions);
             InitializeLayers();
             return;
@@ -141,6 +143,11 @@ public partial class DeepVoice3<T> : TtsModelBase<T>, IAcousticModel<T>
     int ITtsModel<T>.SampleRate => _options.SampleRate;
     /// <inheritdoc />
     public int MaxTextLength => _options.MaxTextLength;
+
+    /// <inheritdoc/>
+    private protected override List<int> ReadText(string text)
+        => FrontEnd.ModelText.Tacotron(new FrontEnd.TextTable(nameof(DeepVoice3<T>), _options.TextSymbols ?? FrontEnd.TextSymbolTables.Tacotron,
+            _options.VocabSize, MaxTextTokens), text, _options.TextCleaner, _options.UsePronunciationDictionary, end: true, endMark: true);
     /// <inheritdoc />
     public new int MelChannels => _options.MelChannels;
     /// <inheritdoc />
@@ -167,6 +174,7 @@ public partial class DeepVoice3<T> : TtsModelBase<T>, IAcousticModel<T>
 
     protected override void InitializeLayers()
     {
+        FrontEnd.SymbolTextEncoder.Validate(nameof(DeepVoice3Options), _options.TextSymbols, _options.VocabSize);
         if (!_useNativeMode)
             return;
         if (Architecture.Layers is not null && Architecture.Layers.Count > 0)

@@ -195,6 +195,19 @@ public class PreprocessingPipeline<T, TInput, TOutput> : IDataTransformer<T, TIn
     }
 
     /// <summary>
+    /// Adds a step whose transformer is fitted already; the pipeline stays usable when its other steps are fitted too.
+    /// </summary>
+    internal PreprocessingPipeline<T, TInput, TOutput> AddFitted(string name, IDataTransformer<T, TInput, TInput> transformer)
+    {
+        Guard.NotNull(transformer);
+        if (!transformer.IsFitted) throw new ArgumentException("The transformer is not fitted.", nameof(transformer));
+        bool wasReady = _isFitted || _steps.Count == 0;
+        Add(name, transformer);
+        _isFitted = wasReady;
+        return this;
+    }
+
+    /// <summary>
     /// Sets the final transformer that may change the output type.
     /// </summary>
     /// <param name="transformer">The final transformer.</param>

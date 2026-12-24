@@ -39,6 +39,10 @@ namespace AiDotNet.AnomalyDetection.Ensemble;
 /// <para>
 /// Reference: Lazarevic, A., Kumar, V. (2005). "Feature Bagging for Outlier Detection." KDD.
 /// </para>
+/// <para>
+/// <b>Saved files contain training rows</b> whenever a base detector keeps them, as the neighbour-based ones do. Do not share
+/// a saved detector when its training data is private.
+/// </para>
 /// </remarks>
 [ModelDomain(ModelDomain.MachineLearning)]
 [ModelCategory(ModelCategory.Ensemble)]
@@ -53,8 +57,6 @@ public partial class FeatureBaggingDetector<T> : AnomalyDetectorBase<T>
     private readonly CombinationMethod _combination;
     private List<IAnomalyDetector<T>>? _baseDetectors;
     private List<int[]>? _featureSubsets;
-    [Buffer]
-    private Matrix<T>? _trainingData;
 
     /// <summary>
     /// Gets the number of estimators.
@@ -114,7 +116,6 @@ public partial class FeatureBaggingDetector<T> : AnomalyDetectorBase<T>
     {
         ValidateInput(X);
 
-        _trainingData = X;
         int nFeatures = X.Columns;
         int subsetSize = Math.Max(1, (int)(nFeatures * _maxFeatures));
 
