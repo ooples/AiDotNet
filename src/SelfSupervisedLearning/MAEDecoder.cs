@@ -12,6 +12,9 @@ namespace AiDotNet.SelfSupervisedLearning;
 /// The decoder of <see cref="MAE{T}"/>: narrows the encoder's tokens, puts a learned token in every hidden place, adds fixed
 /// positions and predicts the pixels of every patch (He et al. 2022, section 3).
 /// </summary>
+[ModelMetadataExempt]
+[TensorLayout(TensorAxis.Batch, TensorAxis.Time, TensorAxis.Features, Direction = TensorLayoutDirection.Input, Note = "Encoded tokens, the class token first")]
+[TensorLayout(TensorAxis.Batch, TensorAxis.Time, TensorAxis.Features, Direction = TensorLayoutDirection.Output, Note = "The pixel values of every patch")]
 internal sealed partial class MAEDecoder<T> : NeuralNetworkBase<T>
 {
     private readonly int _encoderWidth;
