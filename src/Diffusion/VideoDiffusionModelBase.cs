@@ -349,7 +349,7 @@ public abstract partial class VideoDiffusionModelBase<T> : LatentDiffusionModelB
     public virtual Tensor<T> InterpolateFrames(
         Tensor<T> video,
         int targetFPS,
-        FrameInterpolationMethod interpolationMethod = FrameInterpolationMethod.Diffusion)
+        FrameInterpolationMethod interpolationMethod = FrameInterpolationMethod.Blend)
     {
         var videoShape = video._shape;
         var currentFrames = videoShape[1];
@@ -931,37 +931,11 @@ public abstract partial class VideoDiffusionModelBase<T> : LatentDiffusionModelB
     #region Frame Interpolation Methods
 
     /// <summary>
-    /// Interpolates frames using diffusion-based method.
+    /// Interpolates frames with denoising steps. Not implemented yet.
     /// </summary>
+    /// <exception cref="NotSupportedException">Always, unless a derived class implements it.</exception>
     protected virtual Tensor<T> InterpolateFramesDiffusion(Tensor<T> video, int targetFrames)
-    {
-        // Use diffusion to generate intermediate frames
-        // This is a simplified implementation
-        var videoShape = video._shape;
-        var currentFrames = videoShape[1];
-
-        var interpolatedFrames = new List<Tensor<T>>();
-        var ratio = (double)(currentFrames - 1) / (targetFrames - 1);
-
-        for (int i = 0; i < targetFrames; i++)
-        {
-            var srcIdx = i * ratio;
-            var frame0Idx = (int)Math.Floor(srcIdx);
-            var frame1Idx = Math.Min(frame0Idx + 1, currentFrames - 1);
-            var t = srcIdx - frame0Idx;
-
-            var frame0 = ExtractFrame(video, frame0Idx);
-            var frame1 = ExtractFrame(video, frame1Idx);
-
-            // For diffusion interpolation, use SLERP in latent space
-            var latent0 = EncodeToLatent(frame0, sampleMode: false);
-            var latent1 = EncodeToLatent(frame1, sampleMode: false);
-            var interpolated = DiffusionNoiseHelper<T>.SlerpNoise(latent0, latent1, t);
-            interpolatedFrames.Add(DecodeFromLatent(interpolated));
-        }
-
-        return FramesToVideo(interpolatedFrames.ToArray());
-    }
+        => throw NoInterpolationWith("diffusion", "denoising the frames in between");
 
     /// <summary>
     /// Interpolates frames using optical flow. Not implemented yet.
@@ -969,10 +943,12 @@ public abstract partial class VideoDiffusionModelBase<T> : LatentDiffusionModelB
     /// <exception cref="NotSupportedException">Always, unless a derived class implements it.</exception>
     protected virtual Tensor<T> InterpolateFramesOpticalFlow(Tensor<T> video, int targetFrames)
     {
-        throw new NotSupportedException(
-            $"{GetType().Name.Split('`')[0]} can't interpolate frames with optical flow. Not implemented: the flow estimation. " +
-            "Use FrameInterpolationMethod.Blend to mix the neighbouring frames instead.");
+        throw NoInterpolationWith("optical flow", "the flow estimation");
     }
+
+    private NotSupportedException NoInterpolationWith(string method, string missing) => new(
+        $"{GetType().Name.Split('`')[0]} can't interpolate frames with {method}. Not implemented: {missing}. " +
+        "Use FrameInterpolationMethod.Blend to mix the neighbouring frames instead.");
 
     /// <summary>
     /// Interpolates frames using linear interpolation.

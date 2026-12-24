@@ -19,6 +19,11 @@ namespace AiDotNet.Diffusion.TextToImage;
 /// <typeparam name="T">The numeric type used for calculations.</typeparam>
 /// <remarks>
 /// <para>
+/// <b>Not verified:</b> Imagen 2 is a closed product and its network is not published.
+/// This class is a generic U-Net with an image VAE with sizes chosen in this library,
+/// so it does not reproduce the product.
+/// </para>
+/// <para>
 /// Imagen 2 is Google DeepMind's improved text-to-image model, successor to the original Imagen.
 /// It features improved image quality, better text rendering, and enhanced prompt following.
 /// </para>

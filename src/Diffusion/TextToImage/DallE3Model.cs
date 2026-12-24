@@ -22,6 +22,11 @@ namespace AiDotNet.Diffusion.TextToImage;
 /// <typeparam name="T">The numeric type used for calculations.</typeparam>
 /// <remarks>
 /// <para>
+/// <b>Not verified:</b> DALL-E 3 is a closed product and its network is not published. The cited paper describes its training captions, not its network.
+/// This class is a generic U-Net with an image VAE with sizes chosen in this library,
+/// so it does not reproduce the product.
+/// </para>
+/// <para>
 /// This implementation provides DALL-E 3 style capabilities including prompt expansion,
 /// text rendering, style control, and high-quality image generation at multiple sizes.
 /// </para>

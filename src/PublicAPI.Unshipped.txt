@@ -1,6 +1,11 @@
 #nullable enable
+AiDotNet.Interfaces.IVideoDiffusionModel<T>.InterpolateFrames(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! video, int targetFPS, AiDotNet.Interfaces.FrameInterpolationMethod interpolationMethod = AiDotNet.Interfaces.FrameInterpolationMethod.Blend) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+virtual AiDotNet.Diffusion.VideoDiffusionModelBase<T>.InterpolateFrames(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! video, int targetFPS, AiDotNet.Interfaces.FrameInterpolationMethod interpolationMethod = AiDotNet.Interfaces.FrameInterpolationMethod.Blend) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
 override AiDotNet.ComputerVision.Segmentation.Semantic.DiffCut<T>.OnMutableConstructorConfigurationRestored() -> void
 override AiDotNet.ComputerVision.Segmentation.Semantic.DiffSeg<T>.OnMutableConstructorConfigurationRestored() -> void
+*REMOVED*AiDotNet.Interfaces.IVideoDiffusionModel<T>.InterpolateFrames(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! video, int targetFPS, AiDotNet.Interfaces.FrameInterpolationMethod interpolationMethod = AiDotNet.Interfaces.FrameInterpolationMethod.Diffusion) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*virtual AiDotNet.Diffusion.VideoDiffusionModelBase<T>.InterpolateFrames(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! video, int targetFPS, AiDotNet.Interfaces.FrameInterpolationMethod interpolationMethod = AiDotNet.Interfaces.FrameInterpolationMethod.Diffusion) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*virtual AiDotNet.Diffusion.ThreeDDiffusionModelBase<T>.CreateSimpleMeshFromPoints(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! pointCloud) -> AiDotNet.Interfaces.Mesh3D<T>!
 *REMOVED*AiDotNet.Diffusion.ThreeD.MeshyModel<T>
 *REMOVED*AiDotNet.Diffusion.ThreeD.MeshyModel<T>.MeshyModel(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>? architecture = null, AiDotNet.Models.Options.DiffusionModelOptions<T>? options = null, AiDotNet.Interfaces.INoiseScheduler<T>? scheduler = null, AiDotNet.Diffusion.NoisePredictors.UNetNoisePredictor<T>? unet = null, AiDotNet.Diffusion.VAE.StandardVAE<T>? vae = null, AiDotNet.Interfaces.IConditioningModule<T>? conditioner = null, int defaultPointCount = 8192, int? seed = null) -> void
 *REMOVED*override AiDotNet.Diffusion.ThreeD.MeshyModel<T>.Conditioner.get -> AiDotNet.Interfaces.IConditioningModule<T>?

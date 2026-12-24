@@ -18,6 +18,11 @@ namespace AiDotNet.Diffusion.Video;
 /// </summary>
 /// <typeparam name="T">The numeric type used for calculations.</typeparam>
 /// <remarks>
+/// <para>
+/// <b>Not verified:</b> Runway Gen-4 is a closed product and its network is not published.
+/// This class is a generic diffusion transformer with a video VAE with sizes chosen in this library,
+/// so it does not reproduce the product.
+/// </para>
 /// <para><b>References:</b>
 /// <list type="bullet"><item>Reference: Runway Gen-4 (2025)</item></list></para>
 /// <para><b>For Beginners:</b> Runway Gen-4 combines scene understanding with video generation, enabling multi-modal control over the output. It can generate from text, images, or existing video with fine-grained control over style, motion, and composition.</para>

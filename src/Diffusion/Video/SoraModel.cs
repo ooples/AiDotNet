@@ -19,6 +19,11 @@ namespace AiDotNet.Diffusion.Video;
 /// <typeparam name="T">The numeric type used for calculations.</typeparam>
 /// <remarks>
 /// <para>
+/// <b>Not verified:</b> Sora is a closed product and its network is not published.
+/// This class is a generic diffusion transformer with a video VAE with sizes chosen in this library,
+/// so it does not reproduce the product.
+/// </para>
+/// <para>
 /// Sora by OpenAI uses a Diffusion Transformer (DiT) operating on spatiotemporal patches
 /// of video, enabling native variable-duration, resolution, and aspect-ratio video generation.
 /// The model treats videos as sequences of spacetime patches, similar to how LLMs process tokens.

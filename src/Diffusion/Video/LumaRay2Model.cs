@@ -18,6 +18,11 @@ namespace AiDotNet.Diffusion.Video;
 /// </summary>
 /// <typeparam name="T">The numeric type used for calculations.</typeparam>
 /// <remarks>
+/// <para>
+/// <b>Not verified:</b> Luma Ray 2 is a closed product and its network is not published.
+/// This class is a generic diffusion transformer with a video VAE with sizes chosen in this library,
+/// so it does not reproduce the product.
+/// </para>
 /// <para><b>References:</b>
 /// <list type="bullet"><item>Reference: Luma AI Ray 2 (2025)</item></list></para>
 /// <para><b>For Beginners:</b> Luma Ray 2 produces videos with fast, natural motion using 10x more compute than its predecessor. It excels at realistic movement patterns and physical interactions between objects.</para>

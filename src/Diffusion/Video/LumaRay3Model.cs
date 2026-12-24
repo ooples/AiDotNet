@@ -18,6 +18,11 @@ namespace AiDotNet.Diffusion.Video;
 /// </summary>
 /// <typeparam name="T">The numeric type used for calculations.</typeparam>
 /// <remarks>
+/// <para>
+/// <b>Not verified:</b> Luma Ray 3 is a closed product and its network is not published.
+/// This class is a generic diffusion transformer with a video VAE with sizes chosen in this library,
+/// so it does not reproduce the product.
+/// </para>
 /// <para><b>References:</b>
 /// <list type="bullet"><item>Reference: Luma AI Ray 3 (2025)</item></list></para>
 /// <para><b>For Beginners:</b> Luma Ray 3 uses Hi-Fi Diffusion to generate videos at up to 4K HDR quality. It produces the highest resolution output among video generation models with exceptional visual clarity.</para>

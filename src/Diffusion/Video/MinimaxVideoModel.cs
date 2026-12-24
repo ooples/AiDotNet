@@ -18,6 +18,11 @@ namespace AiDotNet.Diffusion.Video;
 /// </summary>
 /// <typeparam name="T">The numeric type used for calculations.</typeparam>
 /// <remarks>
+/// <para>
+/// <b>Not verified:</b> MiniMax Hailuo is a closed product and its network is not published.
+/// This class is a generic diffusion transformer with a video VAE with sizes chosen in this library,
+/// so it does not reproduce the product.
+/// </para>
 /// <para><b>References:</b>
 /// <list type="bullet"><item>Reference: MiniMax Hailuo I2V-01-Live (2024)</item></list></para>
 /// <para><b>For Beginners:</b> Minimax Video (Hailuo) excels at image-to-video generation, animating still images into natural-looking video clips. It produces smooth motion from a single reference image while maintaining the original image style.</para>

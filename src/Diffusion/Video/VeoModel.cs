@@ -19,6 +19,11 @@ namespace AiDotNet.Diffusion.Video;
 /// <typeparam name="T">The numeric type used for calculations.</typeparam>
 /// <remarks>
 /// <para>
+/// <b>Not verified:</b> Veo is a closed product and its network is not published.
+/// This class is a generic diffusion transformer with a video VAE with sizes chosen in this library,
+/// so it does not reproduce the product.
+/// </para>
+/// <para>
 /// Veo by Google DeepMind uses cascaded diffusion with temporal super-resolution for
 /// high-resolution, long-duration video generation. The base model generates at lower
 /// resolution, then spatial and temporal super-resolution stages produce the final output.

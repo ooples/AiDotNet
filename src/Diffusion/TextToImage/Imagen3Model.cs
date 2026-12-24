@@ -18,6 +18,11 @@ namespace AiDotNet.Diffusion.TextToImage;
 /// <typeparam name="T">The numeric type used for calculations.</typeparam>
 /// <remarks>
 /// <para>
+/// <b>Not verified:</b> Imagen 3 is a closed product and its network is not published. Its report (arXiv 2408.07009) calls it a latent diffusion model and gives no sizes.
+/// This class is a generic SiT transformer with an image VAE with sizes chosen in this library,
+/// so it does not reproduce the product.
+/// </para>
+/// <para>
 /// Imagen 3 uses a cascaded diffusion approach with a base model and super-resolution stages.
 /// It features Gemma-based text understanding (evolved from T5) and is aligned with human
 /// feedback through RLHF-style training for improved safety and aesthetic quality.

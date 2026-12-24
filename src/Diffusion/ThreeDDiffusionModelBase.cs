@@ -602,48 +602,5 @@ public abstract partial class ThreeDDiffusionModelBase<T> : LatentDiffusionModel
         $"{GetType().Name.Split('`')[0]} can't turn a point cloud into a mesh. Not implemented: {method} surface reconstruction. " +
         "Use ShapEModel.GenerateMesh or ShapEModel.ImageTo3D instead, which extract the surface of a shape directly.");
 
-    /// <summary>
-    /// Creates a simple triangulated mesh from point cloud using nearest neighbors.
-    /// </summary>
-    protected virtual Mesh3D<T> CreateSimpleMeshFromPoints(Tensor<T> pointCloud)
-    {
-        var pointShape = pointCloud._shape;
-        var numPoints = pointShape[1];
-        var pointSpan = pointCloud.AsSpan();
-
-        // Create vertices tensor
-        var vertices = new Tensor<T>(new[] { numPoints, 3 });
-        var vertexSpan = vertices.AsWritableSpan();
-
-        for (int i = 0; i < numPoints * 3; i++)
-        {
-            vertexSpan[i] = pointSpan[i];
-        }
-
-        // Create simple triangulation (placeholder - connects nearby points)
-        var faceList = new List<(int, int, int)>();
-        var gridSize = (int)Math.Ceiling(Math.Pow(numPoints, 1.0 / 3.0));
-
-        // Simple grid-based triangulation for demonstration
-        for (int i = 0; i < numPoints - gridSize - 1; i++)
-        {
-            if ((i + 1) % gridSize != 0)
-            {
-                faceList.Add((i, i + 1, i + gridSize));
-                faceList.Add((i + 1, i + gridSize + 1, i + gridSize));
-            }
-        }
-
-        var faces = new int[faceList.Count, 3];
-        for (int i = 0; i < faceList.Count; i++)
-        {
-            faces[i, 0] = faceList[i].Item1;
-            faces[i, 1] = faceList[i].Item2;
-            faces[i, 2] = faceList[i].Item3;
-        }
-
-        return new Mesh3D<T>(vertices, faces);
-    }
-
     #endregion
 }

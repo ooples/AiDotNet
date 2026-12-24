@@ -188,13 +188,13 @@ public interface IVideoDiffusionModel<T> : IDiffusionModel<T>
     /// <b>For Beginners:</b> This makes videos smoother by adding in-between frames:
     /// - Input: 7 FPS video (a bit choppy)
     /// - Output: 30 FPS video (smooth playback)
-    /// The AI figures out what the in-between frames should look like.
+    /// Each new frame is a mix of its two neighbours.
     /// </para>
     /// </remarks>
     Tensor<T> InterpolateFrames(
         Tensor<T> video,
         int targetFPS,
-        FrameInterpolationMethod interpolationMethod = FrameInterpolationMethod.Diffusion);
+        FrameInterpolationMethod interpolationMethod = FrameInterpolationMethod.Blend);
 
     /// <summary>
     /// Sets the motion intensity for generation.
@@ -224,22 +224,22 @@ public interface IVideoDiffusionModel<T> : IDiffusionModel<T>
 public enum FrameInterpolationMethod
 {
     /// <summary>
-    /// Use diffusion-based interpolation (highest quality, slowest).
+    /// Denoise the frames in between. Not implemented yet: the models in this library throw.
     /// </summary>
     Diffusion,
 
     /// <summary>
-    /// Use optical flow-based interpolation (good quality, fast).
+    /// Move pixels along the estimated motion. Not implemented yet: the models in this library throw.
     /// </summary>
     OpticalFlow,
 
     /// <summary>
-    /// Simple linear interpolation (fast, lower quality).
+    /// Mix the two neighbouring frames by their distance. The same as <see cref="Blend"/> in this library.
     /// </summary>
     Linear,
 
     /// <summary>
-    /// Blend-based interpolation (fast, reasonable quality).
+    /// Mix the two neighbouring frames by their distance (fast). Moving objects look doubled.
     /// </summary>
     Blend
 }

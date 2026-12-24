@@ -173,15 +173,21 @@ public class ThreeDGeneratingMethodsTests
         Assert.Contains("ShapEModel.GenerateMesh", error.Message);
     }
 
-    [Fact]
-    public void OpticalFlowInterpolation_SaysItIsNotImplemented()
+    [Theory]
+    [InlineData(FrameInterpolationMethod.OpticalFlow)]
+    [InlineData(FrameInterpolationMethod.Diffusion)]
+    public void UnimplementedInterpolation_SaysSo_AndTheDefaultBlends(FrameInterpolationMethod method)
     {
         using var model = new AiDotNet.Diffusion.Video.AnimateDiffModel<double>(unet: UNet(), vae: Vae());
         var video = Wave(1, 2, 3, 8, 8);
         var error = Assert.Throws<NotSupportedException>(
-            () => model.InterpolateFrames(video, 30, FrameInterpolationMethod.OpticalFlow));
+            () => model.InterpolateFrames(video, 30, method));
         Assert.Contains("Blend", error.Message);
-        Assert.True(model.InterpolateFrames(video, 30, FrameInterpolationMethod.Blend).Shape[1] > 2);
+        var blended = model.InterpolateFrames(video, 30, FrameInterpolationMethod.Blend);
+        Assert.True(blended.Shape[1] > 2);
+        Assert.Equal(blended.ToArray(), model.InterpolateFrames(video, 30).ToArray());
+        IVideoDiffusionModel<double> throughInterface = model;
+        Assert.Equal(blended.ToArray(), throughInterface.InterpolateFrames(video, 30).ToArray());
     }
 
     [Fact]

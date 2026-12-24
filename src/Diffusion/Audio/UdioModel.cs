@@ -19,6 +19,11 @@ namespace AiDotNet.Diffusion.Audio;
 /// <typeparam name="T">The numeric type used for calculations.</typeparam>
 /// <remarks>
 /// <para>
+/// <b>Not verified:</b> Udio is a closed product and its network is not published.
+/// This class is a generic diffusion transformer with an audio VAE with sizes chosen in this library,
+/// so it does not reproduce the product.
+/// </para>
+/// <para>
 /// This model represents the Udio/Suno class of full-song music generation systems using
 /// a DiT backbone with structural conditioning for verse/chorus/bridge awareness. It generates
 /// complete songs at 44.1 kHz stereo with full musical structure from text prompts.

@@ -19,6 +19,11 @@ namespace AiDotNet.Diffusion.Video;
 /// <typeparam name="T">The numeric type used for calculations.</typeparam>
 /// <remarks>
 /// <para>
+/// <b>Not verified:</b> Kling is a closed product and its network is not published.
+/// This class is a generic diffusion transformer with a video VAE with sizes chosen in this library,
+/// so it does not reproduce the product.
+/// </para>
+/// <para>
 /// Kling uses a 3D VAE with full spatiotemporal attention for high-quality video generation
 /// with strong motion consistency and physics understanding. It supports up to 2 minutes of
 /// video at 1080p resolution.

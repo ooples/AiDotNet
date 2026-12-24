@@ -18,6 +18,11 @@ namespace AiDotNet.Diffusion.TextToImage;
 /// <typeparam name="T">The numeric type used for calculations.</typeparam>
 /// <remarks>
 /// <para>
+/// <b>Not verified:</b> Recraft V3 is a closed product and its network is not published.
+/// This class is a generic joint image and text transformer with an image VAE with sizes chosen in this library,
+/// so it does not reproduce the product.
+/// </para>
+/// <para>
 /// Recraft V3 focuses on professional and commercial-grade image generation with strong
 /// control over style, composition, and brand consistency. It features style presets,
 /// color palette control, and superior text rendering using an MMDiT-X backbone with

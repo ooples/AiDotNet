@@ -18,6 +18,11 @@ namespace AiDotNet.Diffusion.Video;
 /// </summary>
 /// <typeparam name="T">The numeric type used for calculations.</typeparam>
 /// <remarks>
+/// <para>
+/// <b>Not verified:</b> Pika 2.1 is a closed product and its network is not published.
+/// This class is a generic diffusion transformer with a video VAE with sizes chosen in this library,
+/// so it does not reproduce the product.
+/// </para>
 /// <para><b>References:</b>
 /// <list type="bullet"><item>Reference: Pika Labs Pika 2.1 (2025)</item></list></para>
 /// <para><b>For Beginners:</b> Pika 2.1 specializes in short-form video generation with creative physics effects like crush, inflate, and melt. It is designed for social media content creation with fun, viral-ready video effects.</para>

@@ -18,6 +18,11 @@ namespace AiDotNet.Diffusion.Video;
 /// </summary>
 /// <typeparam name="T">The numeric type used for calculations.</typeparam>
 /// <remarks>
+/// <para>
+/// <b>Not verified:</b> Sora 2 is a closed product and its network is not published.
+/// This class is a generic diffusion transformer with a video VAE with sizes chosen in this library,
+/// so it does not reproduce the product.
+/// </para>
 /// <para><b>References:</b>
 /// <list type="bullet"><item>Reference: OpenAI Sora 2 (2025)</item></list></para>
 /// <para><b>For Beginners:</b> Sora 2 is OpenAI's advanced video generation model producing cinematic-quality videos with realistic physics simulation and synchronized audio. It understands 3D scene consistency, camera motion, and can generate videos up to a minute long.</para>

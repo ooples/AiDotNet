@@ -18,6 +18,11 @@ namespace AiDotNet.Diffusion.TextToImage;
 /// <typeparam name="T">The numeric type used for calculations.</typeparam>
 /// <remarks>
 /// <para>
+/// <b>Not verified:</b> Ideogram 3 is a closed product and its network is not published.
+/// This class is a generic SiT transformer with an image VAE with sizes chosen in this library,
+/// so it does not reproduce the product.
+/// </para>
+/// <para>
 /// Ideogram 3 specializes in generating images with accurate, legible text rendering.
 /// It uses a specialized text layout prediction module alongside a SiT diffusion backbone
 /// to ensure rendered text is spelled correctly, properly formatted, and placed naturally

@@ -18,6 +18,11 @@ namespace AiDotNet.Diffusion.Video.WorldModels;
 /// </summary>
 /// <typeparam name="T">The numeric type used for calculations.</typeparam>
 /// <remarks>
+/// <para>
+/// <b>Not verified:</b> Genie 2 is a closed product and its network is not published.
+/// This class is a generic diffusion transformer with a video VAE with sizes chosen in this library,
+/// so it does not reproduce the product.
+/// </para>
 /// <para><b>References:</b>
 /// <list type="bullet"><item>Reference: Google DeepMind Genie 2 (2024)</item></list></para>
 /// <para><b>For Beginners:</b> Genie 2 from Google DeepMind generates real-time interactive 3D environments from a single image. It creates explorable worlds where user actions produce consistent, realistic responses.</para>

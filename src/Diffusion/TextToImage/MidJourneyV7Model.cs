@@ -18,6 +18,11 @@ namespace AiDotNet.Diffusion.TextToImage;
 /// <typeparam name="T">The numeric type used for calculations.</typeparam>
 /// <remarks>
 /// <para>
+/// <b>Not verified:</b> Midjourney V7 is a closed product and its network is not published.
+/// This class is a generic joint image and text transformer with an image VAE with sizes chosen in this library,
+/// so it does not reproduce the product.
+/// </para>
+/// <para>
 /// Represents the MidJourney V7-style architecture known for highly artistic and photorealistic
 /// generation. Uses a multi-scale MMDiT-X architecture with aesthetic-aware training, enhanced
 /// prompt interpretation via a proprietary language model, and a stylize parameter for controlling
