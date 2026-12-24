@@ -62,7 +62,7 @@ namespace AiDotNet.Finance.Forecasting.Foundation;
 [ModelCategory(ModelCategory.FoundationModel)]
 [ModelTask(ModelTask.Forecasting)]
 [ModelComplexity(ModelComplexity.High)]
-[ResearchPaper("Kronos: A Foundation Model for the Language of Financial Markets", "https://arxiv.org/abs/2508.02739")]
+[ResearchPaper("Kronos: A Foundation Model for the Language of Financial Markets", "https://arxiv.org/abs/2508.02739", Year = 2025, Authors = "Yu Shi, Zongliang Fu, Shuo Chen, Bohan Zhao, Wei Xu, Changshui Zhang, Jian Li")]
     [ModelInput(typeof(Tensor<>), typeof(Tensor<>))]
 [PaperOptimizer(OptimizerKind.AdamW, LearningRate = 5e-4, ReferenceBatchSize = 256,
                 MinLearningRate = 0,
@@ -120,8 +120,8 @@ public partial class Kronos<T> : TimeSeriesFoundationModelBase<T>
     public override bool IsChannelIndependent => false;
     /// <inheritdoc/>
     public override bool UseNativeMode => _useNativeMode;
-    /// <inheritdoc/>
-    public override FoundationModelSize ModelSize => _modelSize;
+    /// <summary>The published size this model is configured as.</summary>
+    public FoundationModelSize ModelSize => _modelSize;
     /// <inheritdoc/>
     public override int MaxContextLength => _contextLength;
     /// <inheritdoc/>

@@ -400,6 +400,7 @@ internal static class OnnxClassicalModelWriter
         node.Attribute.Add(Floats("nodes_values", trees.NodeValues));
         node.Attribute.Add(Ints("nodes_truenodeids", trees.NodeTrueIds));
         node.Attribute.Add(Ints("nodes_falsenodeids", trees.NodeFalseIds));
+        node.Attribute.Add(Ints("nodes_missing_value_tracks_true", trees.MissingTracksTrue));
         var modes = new AttributeProto { Name = "nodes_modes", Type = AttributeProto.Types.AttributeType.Strings };
         foreach (bool leaf in trees.NodeIsLeaf) modes.Strings.Add(ByteString.CopyFromUtf8(leaf ? "LEAF" : "BRANCH_LT"));
         node.Attribute.Add(modes);
@@ -441,6 +442,7 @@ internal sealed class OnnxTreeEnsemble
     internal List<long> NodeTrueIds { get; } = new();
     internal List<long> NodeFalseIds { get; } = new();
     internal List<bool> NodeIsLeaf { get; } = new();
+    internal List<long> MissingTracksTrue { get; } = new();
     internal List<long> TargetTreeIds { get; } = new();
     internal List<long> TargetNodeIds { get; } = new();
     internal List<float> TargetWeights { get; } = new();
@@ -477,6 +479,7 @@ internal sealed class OnnxTreeEnsemble
             NodeTreeIds.Add(tree);
             NodeIds.Add(id);
             NodeIsLeaf.Add(leaf);
+            MissingTracksTrue.Add(!leaf && node?.MissingGoesLeft == true ? 1L : 0L);
             if (leaf || node is null)
             {
                 NodeFeatureIds.Add(0);

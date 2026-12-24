@@ -58,6 +58,27 @@ public abstract class SurvivalModelTestBase<T>
         model.Train(trainX, trainY);
         var predictions = model.Predict(trainX);
 
+        // A Cox curve is flat after the final event. Its quantile is infinite precisely
+        // when that plateau is still above the requested survival probability.
+        if (model is AiDotNet.SurvivalAnalysis.CoxProportionalHazards<T> cox
+            && cox.GetOptions() is AiDotNet.Models.Options.SurvivalModelOptions options
+            && options.PredictionType == AiDotNet.Enums.SurvivalPredictionType.SurvivalTime
+            && cox.EventTimes is { Length: > 0 } times)
+        {
+            var last = new Vector<T>(1) { [0] = times[times.Length - 1] };
+            var plateau = cox.PredictSurvivalProbability(trainX, last);
+            for (int i = 0; i < predictions.Length; i++)
+            {
+                double probability = ToD(plateau[i, 0]);
+                Assert.InRange(probability, 0.0, 1.0);
+                if (probability > options.PredictionSurvivalShare)
+                    Assert.Equal(double.PositiveInfinity, ToD(predictions[i]));
+                else
+                    Assert.InRange(ToD(predictions[i]), 0.0, ToD(last[0]));
+            }
+            return;
+        }
+
         for (int i = 0; i < predictions.Length; i++)
         {
             double prediction = ToD(predictions[i]);
