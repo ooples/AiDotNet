@@ -24,6 +24,29 @@ namespace AiDotNet.Tests.IntegrationTests.TimeSeries;
 /// </remarks>
 public class ArimaReferenceTests
 {
+    [Fact]
+    public void Garch_FitsOnlyObservedShocks_AfterDifferencing()
+    {
+        double[] shocks = { -3, 2, 5, -1, 1, 6, -2, 1, -4, 3, -1, 2, -3, -1, 1, 2 };
+        var levels = new double[shocks.Length + 1];
+        levels[0] = 100;
+        for (int i = 0; i < shocks.Length; i++) levels[i + 1] = levels[i] + shocks[i];
+
+        static Vector<double> Variance(double[] y, int d)
+        {
+            var mean = new ARIMAModel<double>(new ARIMAOptions<double> { D = d, Trend = AutoRegressiveTrend.None });
+            var model = new GARCHModel<double>(new GARCHModelOptions<double> { MeanModel = mean });
+            var x = new Matrix<double>(y.Length, 1);
+            for (int t = 0; t < y.Length; t++) x[t, 0] = t;
+            model.Train(x, new Vector<double>(y));
+            return model.ForecastVariance(4);
+        }
+
+        var actual = Variance(levels, 1);
+        var expected = Variance(shocks, 0);
+        for (int i = 0; i < expected.Length; i++) Assert.Equal(expected[i], actual[i], 8);
+    }
+
     // In units of the innovations' standard deviation.
     private const double Tolerance = 2e-3;
 
@@ -269,6 +292,70 @@ public class ArimaReferenceTests
     }
 
     [Fact]
+    public void Missing_seasonal_positions_do_not_consume_unobserved_starting_levels()
+    {
+        // statsmodels 0.15 SARIMAX(1,0,1)(0,1,0,4), exact diffuse initialization.
+        // The three identified starting levels contribute no Gaussian normalization here.
+        var series = Enumerable.Range(0, 71).Select(i => i % 4 == 1 ? double.NaN : Math.Sin(0.33 * i) + 0.003 * i * i).ToArray();
+        var form = new SarimaxForm(1, 0, 1, 0, 1, 0, 4);
+        var likelihood = new SarimaxLikelihood(form, series, Array.Empty<double[]>(), Array.Empty<int>());
+        var result = likelihood.Evaluate(new[] { 0.3, 0.0 }, new[] { -0.35, 0.0 });
+        Assert.Equal(50, likelihood.Observed);
+        Assert.Equal(1.7033030043641417, result.Variance, 10);
+        Assert.Equal(-84.2865182729782, result.LogLikelihood, 9);
+    }
+
+    [Fact]
+    public void A_long_sparse_random_walk_uses_the_elapsed_time_between_observations()
+    {
+        var series = Enumerable.Repeat(double.NaN, 100_001).ToArray();
+        series[0] = 1.0;
+        series[50_000] = 4.0;
+        series[100_000] = 8.0;
+        var form = new SarimaxForm(0, 1, 0, 0, 0, 0, 0);
+        var fit = SarimaxEstimation.Fit(form, series, Array.Empty<double[]>(), Array.Empty<int>(), 1, 1e-8);
+        Assert.Equal((9.0 + 16.0) / 100_000.0, fit.Variance, 12);
+    }
+
+    [Fact]
+    public void A_perfect_fit_has_unbounded_likelihood_even_with_a_filter_variance_floor()
+    {
+        var model = new ARIMAModel<double>(new ARIMAOptions<double> { Trend = AutoRegressiveTrend.None });
+        model.Train(Times(0, 20), new Vector<double>(new double[20]));
+        var stats = model.GetFitStatistics();
+        Assert.Equal(double.PositiveInfinity, stats.LogLikelihood);
+        Assert.Equal(double.NegativeInfinity, stats.Aic);
+        Assert.Equal(double.NegativeInfinity, stats.Aicc);
+        Assert.Equal(double.NegativeInfinity, stats.Bic);
+        Assert.Equal(double.NegativeInfinity, stats.Hqic);
+    }
+
+    [Theory]
+    [InlineData(1, 0, 2.0)]
+    [InlineData(0, 1, 8.0)]
+    public void Lag_prediction_scales_drift_by_the_differencing_lag(int d, int seasonalD, double expected)
+    {
+        var model = new ARIMAModel<double>(new ARIMAOptions<double>
+        {
+            D = d, SeasonalD = seasonalD, SeasonalPeriod = 4, Trend = AutoRegressiveTrend.ConstantAndLinear
+        });
+        model.Train(Times(0, 40), new Vector<double>(Enumerable.Range(0, 40).Select(i => 1.0 + 2.0 * i).ToArray()));
+        Assert.Equal(expected, model.PredictSingle(Vector<double>.Empty()), 9);
+    }
+
+    [Fact]
+    public void A_linear_trend_requires_the_prediction_time()
+    {
+        var arima = new ARIMAModel<double>(new ARIMAOptions<double> { Trend = AutoRegressiveTrend.ConstantAndLinear });
+        var sarima = new SARIMAModel<double>(new SARIMAOptions<double> { Trend = AutoRegressiveTrend.ConstantAndLinear });
+        var y = new Vector<double>(AutoRegression(40, 0.5, 3));
+        arima.Train(Times(0, 40), y);
+        sarima.Train(Times(0, 40), y);
+        Assert.Throws<InvalidOperationException>(() => arima.PredictSingle(Vector<double>.Empty()));
+        Assert.Throws<InvalidOperationException>(() => sarima.PredictSingle(Vector<double>.Empty()));
+    }
+
+    [Fact]
     public void Regressors_must_be_complete_and_known_for_every_step_of_a_forecast()
     {
         const int n = 80;
@@ -278,6 +365,10 @@ public class ArimaReferenceTests
         var options = new ARIMAOptions<double> { P = 1, ExogenousCount = 1 };
         var model = new ARIMAModel<double>(options);
         model.Train(Input(0, n, driver, value => value), new Vector<double>(y));
+        Assert.Throws<InvalidOperationException>(() => model.PredictSingle(Vector<double>.Empty()));
+        var seasonal = new SARIMAModel<double>(new SARIMAOptions<double> { ExogenousCount = 1 });
+        seasonal.Train(Input(0, n, driver, value => value), new Vector<double>(y));
+        Assert.Throws<InvalidOperationException>(() => seasonal.PredictSingle(Vector<double>.Empty()));
 
         // Steps 1 to 10 are given out of order: each takes its own regressor. Without step 1 the rest cannot be reached.
         Matrix<double> future = Input(n, 10, driver, value => value), reversed = new(10, 2);

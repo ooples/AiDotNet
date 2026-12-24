@@ -381,7 +381,7 @@ internal sealed class ProphetDesign
     {
         CheckWidth(input, InputColumns);
         double[] time = input[0];
-        CheckFinite(time, "The time column");
+        CheckFinite(time, "The time column", originalRows);
         int n = time.Length;
         double[] floor = new double[n], capacity = new double[Growth == ProphetGrowth.Logistic ? n : 0];
         for (int i = 0; i < n; i++) floor[i] = _floorColumn >= 0 ? input[_floorColumn][i] : _floor;
@@ -402,11 +402,11 @@ internal sealed class ProphetDesign
             Time = Array.ConvertAll(time, value => (value - Start) / Span),
             Capacity = capacity,
             Floor = floor,
-            Features = Features(input),
+            Features = Features(input, originalRows),
         };
     }
 
-    private double[][] Features(double[][] input)
+    private double[][] Features(double[][] input, int[]? originalRows)
     {
         double[] time = input[0];
         int n = time.Length;
@@ -417,9 +417,10 @@ internal sealed class ProphetDesign
             if (season.Condition >= 0)
             {
                 condition = input[season.Condition];
-                if (!Array.TrueForAll(condition, value => value == 0.0 || value == 1.0))
+                int bad = Array.FindIndex(condition, value => value != 0.0 && value != 1.0);
+                if (bad >= 0)
                 {
-                    throw new ArgumentException($"The condition column {season.Condition} of the seasonality '{season.Name}' may hold only 0 and 1.");
+                    throw new ArgumentException($"The condition column {season.Condition} of seasonality '{season.Name}' needs 0 or 1 in row {originalRows?[bad] ?? bad}.");
                 }
             }
 
@@ -442,7 +443,7 @@ internal sealed class ProphetDesign
         if (_holidayColumns.Count > 0) features.AddRange(HolidayFeatures(time));
         for (int k = 0; k < _regressors.Count; k++)
         {
-            CheckFinite(input[k + 1], $"Regressor column {k + 1}");
+            CheckFinite(input[k + 1], $"Regressor column {k + 1}", originalRows);
             Regressor regressor = _regressors[k];
             features.Add(Array.ConvertAll(input[k + 1], value => (value - regressor.Mean) / regressor.Deviation));
         }

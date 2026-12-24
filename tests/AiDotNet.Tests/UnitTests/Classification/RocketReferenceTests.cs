@@ -1,6 +1,7 @@
 using System;
 using System.Linq;
 using AiDotNet.Classification.TimeSeries;
+using AiDotNet.Interfaces;
 using AiDotNet.Models.Options;
 using AiDotNet.Tensors.LinearAlgebra;
 using Xunit;
@@ -293,6 +294,24 @@ public class RocketReferenceTests
                 for (int c = 0; c < x.Shape[2]; c++)
                     rows[i, t, c] = x[start + i, t, c];
         return rows;
+    }
+
+    [Fact]
+    public void Rocket_predicts_from_both_channels_before_and_after_restoration()
+    {
+        var (x, y) = TwoChannelPanel();
+        var options = new RocketOptions<double> { Seed = 3, NumKernels = 40 };
+        var model = new RocketClassifier<double>(options);
+        model.TrainOnSequences(Rows(x, 0, 60), new Vector<double>(y.Take(60).ToArray()));
+        Assert.Equal(160, model.NumFeatures);
+        var test = Rows(x, 60, 20);
+        var predicted = model.PredictSequences(test).ToArray();
+        Assert.True(predicted.Where((label, i) => label == y[60 + i]).Count() >= 18);
+
+        var restored = new RocketClassifier<double>(options);
+        restored.Deserialize(model.Serialize());
+        Assert.Equal(2, restored.NumChannels);
+        Assert.Equal(predicted, restored.PredictSequences(test).ToArray());
     }
 
     [Fact]
@@ -763,7 +782,7 @@ public class RocketReferenceTests
         Assert.Equal(y.ToArray(), Predict(used));
 
         if (!onTimeSteps) return;
-        var error = Assert.Throws<ArgumentException>(() => loaded.Predict(new Matrix<double>(2, 20)));
+        var error = Assert.Throws<ArgumentException>(() => { loaded.Predict(new Matrix<double>(2, 20)); });
         Assert.Contains("Train the model again", error.Message);
 
         // Trained again, it uses the transform.

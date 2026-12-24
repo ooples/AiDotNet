@@ -32132,7 +32132,8 @@ AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.ChangepointRange.set 
 AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.YearlySeasonality.get -> bool?
 AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.WeeklySeasonality.get -> bool?
 AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.DailySeasonality.get -> bool?
-AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.YearlyFourierOrder.get -> int
+AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.ProphetOptions(AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>! other) -> void
+AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.YearlyFourierOrder.get -> int?
 AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.YearlyFourierOrder.set -> void
 AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.WeeklyFourierOrder.get -> int
 AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.WeeklyFourierOrder.set -> void

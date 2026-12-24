@@ -48,6 +48,9 @@ internal static class SarimaxEstimation
         SarimaxForm form, double[] series, double[][] regressors, int[] interceptPowers, int maxIterations, double tolerance,
         CancellationToken cancellation = default)
     {
+        // Reject an unidentifiable fit before allocating the covariance for the initial levels.
+        if (series.Length <= form.Degree || series.All(double.IsNaN))
+            throw new ArgumentException("No observations remain for estimation after differencing.", nameof(series));
         var likelihood = new SarimaxLikelihood(form, series, regressors, interceptPowers);
         int unknowns = regressors.Length + interceptPowers.Length;
         if (likelihood.Observed <= unknowns + form.Coefficients)
@@ -60,10 +63,9 @@ internal static class SarimaxEstimation
         int count = form.Coefficients;
         var zero = new double[count];
         SarimaxLikelihood.Point white = At(likelihood, form, zero, out _);
-        if (double.IsNegativeInfinity(white.LogLikelihood) && unknowns == 0)
-            throw new InvalidOperationException("The initial SARIMAX likelihood could not be evaluated.");
-        if (white.Regression.Length != unknowns)
+        if (double.IsNegativeInfinity(white.LogLikelihood) || white.Regression.Length != unknowns)
         {
+            if (unknowns == 0) throw new InvalidOperationException("The initial SARIMAX likelihood could not be evaluated.");
             throw new ArgumentException(
                 "The regressors cannot be told apart: after differencing, one of them is constant or a combination of the others.",
                 nameof(regressors));

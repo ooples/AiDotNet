@@ -151,7 +151,7 @@ public partial class ARIMAModel<T> : TimeSeriesModelBase<T>, IRegressionErrorMod
     {
         if (_regressionCoefficients.Length == 0 || !(_fitConstant || _fitLinear)) return 0.0;
         double first = NumOps.ToDouble(_regressionCoefficients[0]);
-        // A regression constant is the mean of the series; with one difference the slope is the mean of the differences.
+        // A seasonal difference spans a full period of the linear trend.
         if (_fitLinear && _fitSeasonalD == 1) first *= _fitPeriod;
         return first * (1.0 - FittedForm().Product(
             ArimaEstimation.ToDoubles(_arCoefficients), ArimaEstimation.ToDoubles(_sarCoefficients), -1.0).Sum());
@@ -487,23 +487,20 @@ public partial class ARIMAModel<T> : TimeSeriesModelBase<T>, IRegressionErrorMod
     /// </remarks>
     public override T PredictSingle(Vector<T> input)
     {
-        // Start with the constant term as the baseline prediction
-        T prediction = NumOps.FromDouble(RecursionConstant());
-
-        // Check if model has been trained
+        if (input is null) throw new ArgumentNullException(nameof(input));
         if (!IsTrained)
         {
             throw new InvalidOperationException("Model must be trained before making predictions.");
         }
+
+        if (_trainingRegressors.Columns > 0)
+            throw new InvalidOperationException("Use Predict with the time and regressors for each prediction.");
 
         // The input holds the most recent values of the (differenced) series, newest first: input[0] is one step
         // back, input[k - 1] is k steps back. No innovations are passed, so the moving-average terms contribute
         // nothing here.
         // The autoregressive part is the product φ(L) Φ(L^s): every lag of it the input reaches, the value k steps
         // back being input[k - 1].
-        if (input is null) throw new ArgumentNullException(nameof(input));
-        if (_trainingRegressors.Columns > 0 || (_fitLinear && _fitConstant))
-            throw new InvalidOperationException("A lag vector cannot supply the time or regressors required by this model. Call Predict instead.");
         double[] weights = FittedForm().Product(
             ArimaEstimation.ToDoubles(_arCoefficients), ArimaEstimation.ToDoubles(_sarCoefficients), -1.0);
         int[] lags = Enumerable.Range(1, weights.Length).Where(lag => weights[lag - 1] != 0.0).ToArray();
@@ -519,6 +516,10 @@ public partial class ARIMAModel<T> : TimeSeriesModelBase<T>, IRegressionErrorMod
                 nameof(input));
         }
 
+        if (_fitLinear && _fitD == 0 && _fitSeasonalD == 0)
+            throw new InvalidOperationException("A linear trend needs a time index. Use Predict with the time of each prediction.");
+
+        T prediction = NumOps.FromDouble(RecursionConstant());
         int[] reached = lags.Where(lag => lag <= input.Length).ToArray();
         if (reached.Length > 0)
         {

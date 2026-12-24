@@ -1,6 +1,6 @@
 """Reference values for DynamicRegressionWithARIMAErrors, from statsmodels' SARIMAX(y, exog) at the maximum of its likelihood.
 
-With a penalty no library fits this model, so two libraries take turns until the slopes settle, as the C# fit does: scikit-learn
+With a penalty no library fits this model, so two libraries take turns until the mean and slopes settle, as the C# fit does. Scikit-learn
 fits the slopes on the data whitened by the current error model, and SARIMAX fits the error model on what is left.
 """
 
@@ -41,7 +41,8 @@ def penalised(y, x, order, strength, ratio, starts):
     arma = np.zeros(order[0] + order[2])
     slopes = np.zeros(x.shape[1])
     mean = 0.0
-    for _ in range(200):
+    for iteration in range(200):
+        previous_mean = mean
         wy = whitened(dy, order, arma)
         wx = np.column_stack([whitened(c * seen, order, arma) for c in dx.T])
         if d == 0:
@@ -54,14 +55,14 @@ def penalised(y, x, order, strength, ratio, starts):
         else:
             net = ElasticNet(alpha=strength, l1_ratio=ratio, fit_intercept=False, tol=1e-15, max_iter=1000000)
             new = net.fit(wx, wy).coef_
-        moved = np.abs(new - slopes).max()
+        moved = max(abs(mean - previous_mean), np.abs(new - slopes).max())
         slopes = new
         model = SARIMAX(y - mean - x @ slopes, order=order)
         params, _ = maximum(model, starts)
         arma = params[:-1]
-        if moved < 1e-11:
+        if arma.size == 0 or (iteration > 0 and moved < 1e-11):
             return mean, slopes, arma, params[-1]
-    raise RuntimeError("the slopes do not settle")
+    raise RuntimeError("the mean and slopes do not settle")
 
 
 def case(name, y, x, order, penalty=None, strength=0.0, ratio=0.0, starts=6):

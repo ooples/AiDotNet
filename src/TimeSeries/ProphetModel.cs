@@ -331,8 +331,7 @@ public partial class ProphetModel<T, TInput, TOutput> : TimeSeriesModelBase<T>
     {
         double[] targets = ArimaEstimation.ToDoubles(y);
         int[] kept = Enumerable.Range(0, targets.Length).Where(i => !double.IsNaN(targets[i])).ToArray();
-        var observed = new Matrix<T>(kept.Length, x.Columns);
-        for (int i = 0; i < kept.Length; i++) observed.SetRow(i, x.GetRow(kept[i]));
+        var observed = kept.Length == x.Rows ? x : x.GetRows(kept);
         double[] predictions = ArimaEstimation.ToDoubles(Predict(observed));
         double[] residuals = kept.Select((row, i) => targets[row] - predictions[i]).ToArray();
         (_residualMean, _residualStdDev) = AbsoluteResidualStatistics(ArimaEstimation.ToVector<T>(residuals));

@@ -122,9 +122,23 @@ public class TimeSeriesPredictSingleInputIssue2930Tests
         Assert.Throws<ArgumentException>(() => model.PredictSingle(y));
         Assert.Equal(160.0, model.Forecast(y, 1)[0], 1);
 
-        var garch = new GARCHModel<double>(new GARCHModelOptions<double> { ARCHOrder = 1, GARCHOrder = 1 });
+        // Exercise a mean that actually takes lags. The default constant mean ignores their values.
+        var garch = new GARCHModel<double>(new GARCHModelOptions<double>
+        {
+            ARCHOrder = 1, GARCHOrder = 1, MeanModel = new ARIMAModel<double>(new ARIMAOptions<double> { P = 1 })
+        });
         garch.Train(x, y);
         Assert.Throws<ArgumentException>(() => garch.PredictSingle(y));
+    }
+
+    [Fact]
+    public void Garch_ConstantMean_RequiresANonNullVector()
+    {
+        var (x, y) = IssueSeries();
+        var model = new GARCHModel<double>();
+        model.Train(x, y);
+        Assert.Throws<ArgumentNullException>(() => model.PredictSingle(null!));
+        Assert.Equal(model.PredictSingle(new Vector<double>(0)), model.PredictSingle(y));
     }
 
     [Fact]

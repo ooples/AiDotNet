@@ -209,11 +209,10 @@ public class ProphetOptions<T, TInput, TOutput> : TimeSeriesRegressionOptions<T>
     /// </summary>
     /// <value>A positive order, or null for automatic selection.</value>
     /// <remarks>
-    /// <para>The automatic order starts at 10 and decreases for sparse observations (6 for monthly data).
+    /// <para>With null, Prophet 1.6.0's automatic order starts at 10 and decreases for sparse observations (6 for monthly data).
     /// An explicit order is always used as supplied.</para>
     /// <para><b>For Beginners:</b> Each extra pair can describe a finer change within the year.</para>
     /// </remarks>
-    [PaperDefault(10, Source = "prophet 1.6.0, Prophet(): yearly_seasonality='auto' has 10 terms")]
     public int? YearlyFourierOrder { get; set; }
 
     /// <summary>
