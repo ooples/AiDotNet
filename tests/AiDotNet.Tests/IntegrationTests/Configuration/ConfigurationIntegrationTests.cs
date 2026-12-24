@@ -62,10 +62,10 @@ public class ConfigurationIntegrationTests
 
         Assert.Equal(1000, options.Episodes);
         Assert.Equal(500, options.MaxStepsPerEpisode);
-        Assert.Equal(1000, options.WarmupSteps);
-        Assert.Equal(1, options.TrainFrequency);
-        Assert.Equal(1, options.GradientSteps);
-        Assert.Equal(64, options.BatchSize);
+        Assert.Null(options.WarmupSteps);
+        Assert.Null(options.TrainFrequency);
+        Assert.Null(options.GradientSteps);
+        Assert.Null(options.BatchSize);
         Assert.Equal(10, options.LogFrequency);
         Assert.Null(options.Environment);
         Assert.Null(options.ExplorationStrategy);
@@ -186,7 +186,7 @@ public class ConfigurationIntegrationTests
         Assert.Equal(0.01, config.MinImprovement);
         // For unconstrained generic T?, when T is a value type like double,
         // T? is just T (not Nullable<T>), so default is 0
-        Assert.Equal(0.0, config.RewardThreshold);
+        Assert.Null(config.RewardThreshold);
     }
 
     [Fact(Timeout = 120000)]

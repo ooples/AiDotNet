@@ -73,6 +73,18 @@ public record Experience<T, TState, TAction>(
     /// </para>
     /// </remarks>
     public double Priority { get; set; } = 1.0;
+
+    /// <summary>
+    /// Whether a time limit cut the episode after this transition. The episode has not reached a terminal state, so
+    /// <see cref="Done"/> is false and an agent still counts the value of <see cref="NextState"/>.
+    /// </summary>
+    public bool Truncated { get; init; }
+
+    /// <summary>
+    /// The number of rewards summed in <see cref="Reward"/>: 1, or up to n for an n-step return. The value of
+    /// <see cref="NextState"/> is discounted by gamma to this power.
+    /// </summary>
+    public int Steps { get; init; } = 1;
 }
 
 /// <summary>

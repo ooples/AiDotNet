@@ -44,6 +44,19 @@ namespace AiDotNet.ReinforcementLearning.Policies.Exploration
             // Base implementation - derived classes can override
         }
 
+        /// <inheritdoc/>
+        public virtual void StartEpisode()
+        {
+        }
+
+        /// <inheritdoc/>
+        public virtual void ObserveReward(Vector<T> action, T reward)
+        {
+        }
+
+        /// <inheritdoc/>
+        public virtual bool UsesActionValues => false;
+
         /// <summary>
         /// Generates a standard normal random sample using the Box-Muller transform.
         /// </summary>

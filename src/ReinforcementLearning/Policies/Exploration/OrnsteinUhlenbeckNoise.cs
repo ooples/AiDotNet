@@ -114,8 +114,11 @@ namespace AiDotNet.ReinforcementLearning.Policies.Exploration
         }
 
         /// <summary>
-        /// Resets the noise state to zero.
+        /// Starts the noise from zero in every episode.
         /// </summary>
+        public override void StartEpisode() => Reset();
+
+        /// <summary>Returns the noise to its start value.</summary>
         public override void Reset()
         {
             _state.Fill(NumOps.Zero);

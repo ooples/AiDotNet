@@ -1,3 +1,4 @@
+using AiDotNet.Attributes;
 using AiDotNet.LossFunctions;
 
 namespace AiDotNet.Models.Options;
@@ -27,149 +28,68 @@ namespace AiDotNet.Models.Options;
 /// Used by: Robotic manipulation, dexterous control, autonomous systems
 /// </para>
 /// </remarks>
-public class SACOptions<T> : ModelOptions
+[PaperDefault(nameof(PolicyLearningRate), 0.0003, Source = "Haarnoja et al. 2018b, Table 1")]
+[PaperDefault(nameof(QLearningRate), 0.0003, Source = "Haarnoja et al. 2018b, Table 1")]
+[PaperDefault(nameof(AlphaLearningRate), 0.0003, Source = "Haarnoja et al. 2018b, Table 1")]
+[PaperDefault(nameof(DiscountFactor), 0.99, Source = "Haarnoja et al. 2018b, Table 1")]
+[PaperDefault(nameof(ReplayBufferSize), 1000000, Source = "Haarnoja et al. 2018b, Table 1")]
+[PaperDefault(nameof(BatchSize), 256, Source = "Haarnoja et al. 2018b, Table 1")]
+[PaperDefault(nameof(TargetUpdateTau), 0.005, Source = "Haarnoja et al. 2018b, Table 1")]
+[PaperDefault(nameof(GradientSteps), 1, Source = "Haarnoja et al. 2018b, Table 1")]
+public class SACOptions<T> : OffPolicyAgentOptions<T>
 {
-    /// <summary>
-    /// Size of the state observation space.
-    /// </summary>
-    public int StateSize { get; set; }
-
-    /// <summary>
-    /// Size of the continuous action space.
-    /// </summary>
-    public int ActionSize { get; set; }
-
-    /// <summary>
-    /// Learning rate for policy network.
-    /// </summary>
-    public T PolicyLearningRate { get; set; }
-
-    /// <summary>
-    /// Learning rate for Q-networks.
-    /// </summary>
-    public T QLearningRate { get; set; }
-
-    /// <summary>
-    /// Learning rate for temperature parameter (alpha).
-    /// </summary>
-    public T AlphaLearningRate { get; set; }
-
-    /// <summary>
-    /// Discount factor (gamma) for future rewards.
-    /// </summary>
-    /// <remarks>
-    /// Typical values: 0.95-0.99.
-    /// </remarks>
-    public T DiscountFactor { get; set; }
-
-    /// <summary>
-    /// Soft target update coefficient (tau).
-    /// </summary>
-    /// <remarks>
-    /// Typical values: 0.005-0.01.
-    /// Controls how quickly target networks track main networks.
-    /// </remarks>
-    public T TargetUpdateTau { get; set; }
-
-    /// <summary>
-    /// Initial temperature (alpha) for entropy regularization.
-    /// </summary>
-    /// <remarks>
-    /// Typical values: 0.2-1.0.
-    /// Higher = more exploration.
-    /// Can be automatically tuned if AutoTuneTemperature is true.
-    /// </remarks>
-    public T InitialTemperature { get; set; }
-
-    /// <summary>
-    /// Whether to automatically tune the temperature parameter.
-    /// </summary>
-    /// <remarks>
-    /// Recommended: true.
-    /// Automatically adjusts exploration based on entropy target.
-    /// </remarks>
-    public bool AutoTuneTemperature { get; set; } = true;
-
-    /// <summary>
-    /// Target entropy for automatic temperature tuning.
-    /// </summary>
-    /// <remarks>
-    /// <para>
-    /// Typical: -ActionSize (for continuous actions), the heuristic of Haarnoja et al. 2018b, used when this is
-    /// <c>null</c>.
-    /// </para>
-    /// <para><b>For Beginners:</b> Entropy measures how random the policy's actions are. With automatic
-    /// temperature tuning, the agent raises or lowers its exploration bonus to hold the policy's entropy at this
-    /// target. Lower targets mean less exploration. Leave it unset unless you have a reason to change it.
-    /// </para>
-    /// </remarks>
-    /// <value>The target entropy, or <c>null</c> (the default) for <c>-ActionSize</c>. Zero is a real target,
-    /// not "unset": a target of 0.0 is used as given.</value>
-    public double? TargetEntropy { get; set; }
-
-    /// <summary>
-    /// Mini-batch size for training.
-    /// </summary>
-    /// <remarks>
-    /// Typical values: 256-512.
-    /// </remarks>
-    public int BatchSize { get; set; } = 256;
-
-    /// <summary>
-    /// Capacity of the experience replay buffer.
-    /// </summary>
-    /// <remarks>
-    /// Typical values: 100,000-1,000,000.
-    /// </remarks>
-    public int ReplayBufferSize { get; set; } = 1000000;
-
-    /// <summary>
-    /// Number of warmup steps before starting training.
-    /// </summary>
-    /// <remarks>
-    /// Typical values: 1,000-10,000.
-    /// Collects random experiences before training begins.
-    /// </remarks>
-    public int WarmupSteps { get; set; } = 10000;
-
-    /// <summary>
-    /// Number of gradient steps per environment step.
-    /// </summary>
-    /// <remarks>
-    /// Typical value: 1.
-    /// Can be > 1 for faster learning from collected experiences.
-    /// </remarks>
-    public int GradientSteps { get; set; } = 1;
-
-    /// <summary>
-    /// Loss function for Q-networks (typically MSE).
-    /// </summary>
-    /// <remarks>
-    /// MSE (Mean Squared Error) is the standard loss for SAC Q-networks as it minimizes
-    /// the Bellman error: L = E[(Q(s,a) - (r + γ * Q_target(s',a')))^2].
-    /// This is the correct loss function for value-based RL algorithms.
-    /// </remarks>
-    public ILossFunction<T> QLossFunction { get; set; } = new MeanSquaredErrorLoss<T>();
-
-    /// <summary>
-    /// Hidden layer sizes for policy network.
-    /// </summary>
-    public List<int> PolicyHiddenLayers { get; set; } = new List<int> { 256, 256 };
-
-    /// <summary>
-    /// Hidden layer sizes for Q-networks.
-    /// </summary>
-    public List<int> QHiddenLayers { get; set; } = new List<int> { 256, 256 };
-
-    /// <summary>Creates options with the default values.</summary>
+    /// <summary>Initializes the options with the values of the authors' code.</summary>
     public SACOptions()
     {
         var numOps = MathHelper.GetNumericOperations<T>();
         PolicyLearningRate = numOps.FromDouble(0.0003);
         QLearningRate = numOps.FromDouble(0.0003);
         AlphaLearningRate = numOps.FromDouble(0.0003);
-        DiscountFactor = numOps.FromDouble(0.99);
         TargetUpdateTau = numOps.FromDouble(0.005);
-        InitialTemperature = numOps.FromDouble(0.2);
+        InitialTemperature = numOps.One;
+        BatchSize = 256;
+        WarmupSteps = 1000;
+        RandomWarmupActions = true;
     }
+
+    /// <summary>Copies every option from <paramref name="other"/>.</summary>
+    public SACOptions(SACOptions<T> other) : base(other)
+    {
+        PolicyLearningRate = other.PolicyLearningRate;
+        QLearningRate = other.QLearningRate;
+        AlphaLearningRate = other.AlphaLearningRate;
+        InitialTemperature = other.InitialTemperature;
+        AutoTuneTemperature = other.AutoTuneTemperature;
+        TargetEntropy = other.TargetEntropy;
+        QLossFunction = other.QLossFunction;
+        PolicyHiddenLayers = new List<int>(other.PolicyHiddenLayers);
+        QHiddenLayers = new List<int>(other.QHiddenLayers);
+    }
+
+    /// <summary>The learning rate of the actor.</summary>
+    public T PolicyLearningRate { get; set; }
+
+    /// <summary>The learning rate of both critics.</summary>
+    public T QLearningRate { get; set; }
+
+    /// <summary>The learning rate of the temperature.</summary>
+    public T AlphaLearningRate { get; set; }
+
+    /// <summary>The temperature at the start: how much entropy counts against reward.</summary>
+    public T InitialTemperature { get; set; }
+
+    /// <summary>Whether the temperature is learned. Otherwise it stays at the initial value.</summary>
+    public bool AutoTuneTemperature { get; set; } = true;
+
+    /// <summary>The entropy the temperature is tuned towards; null means minus the number of action dimensions.</summary>
+    public double? TargetEntropy { get; set; }
+
+    /// <summary>The loss between a critic's value and its target.</summary>
+    public ILossFunction<T> QLossFunction { get; set; } = new MeanSquaredErrorLoss<T>();
+
+    /// <summary>The widths of the actor's ReLU hidden layers.</summary>
+    public List<int> PolicyHiddenLayers { get; set; } = new List<int> { 256, 256 };
+
+    /// <summary>The widths of each critic's ReLU hidden layers.</summary>
+    public List<int> QHiddenLayers { get; set; } = new List<int> { 256, 256 };
 }

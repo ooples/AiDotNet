@@ -5715,7 +5715,13 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
     /// therefore keep device-resident gradients by reference and read them only if something asks.
     /// </remarks>
     private protected void ScatterFusedGradients(IReadOnlyDictionary<Tensor<T>, Tensor<T>> grads)
-        => PublishFusedRequestGradients(grads, sourcesOutliveStep: true);
+    {
+        // A step that ran on the fused session never reaches ComputeAndPublishParameterGradients, so the reachability
+        // probe is told here. A tensor the step's loss does not reach gets an all-zero gradient from the plan, which
+        // the probe counts as unreached. The eager twin tells it from its tape, which also holds the probe's tensors.
+        TapeReachabilityProbe<T>.Current?.Record(this, grads);
+        PublishParameterGradients(grads, GradientSourceOwnership.Plan);
+    }
 
     /// <summary>
     /// Publishes the gradients of a fused request's eager fallback (<see cref="Training.TapeTrainingStepper{T}.EagerStep"/>).
@@ -5726,16 +5732,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
     /// published the clipped gradient, on the CPU and the GPU engine alike.
     /// </remarks>
     private protected void PublishEagerFallbackGradients(IReadOnlyDictionary<Tensor<T>, Tensor<T>> grads)
-        => PublishFusedRequestGradients(grads, sourcesOutliveStep: false);
-
-    private void PublishFusedRequestGradients(IReadOnlyDictionary<Tensor<T>, Tensor<T>> grads, bool sourcesOutliveStep)
-    {
-        // A step that ran on the fused session (or its eager twin) never reaches ComputeAndPublishParameterGradients,
-        // so the reachability probe is told here. A tensor the step's loss does not reach gets an all-zero
-        // gradient from the plan, which the probe counts as unreached.
-        TapeReachabilityProbe<T>.Current?.Record(this, grads);
-        PublishParameterGradients(grads, sourcesOutliveStep ? GradientSourceOwnership.Plan : GradientSourceOwnership.Caller);
-    }
+        => PublishParameterGradients(grads, GradientSourceOwnership.Caller);
 
     private void ClearPublishedLayerGradientSlices()
     {
@@ -18559,6 +18556,9 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
             GraphBreakReason = !SupportsFusedCompiledTraining || StagesCompiledTrainingStep
                 ? "model opts out of fused compiled training (per-step host state)"
                 : TrainingForwardSkipsLayersPerStep ? PerStepLayerSkipReason
+                // A plan differentiates only what it trains, so it cannot answer a probe that asks about other tensors.
+                : TapeReachabilityProbe<T>.Current is { Requested.Count: > 0 } && !session.IsCommitted
+                    ? "a reachability probe asks about tensors the step does not train"
                 : layerGraphBreak,
             // Only an explicit layer declaration may bridge a committed closure step to the plan's optimizer.
             ClosureGraphBreakPolicy = declaredClosureBreak && session.IsCommitted
@@ -21454,16 +21454,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
 
             RegularizeGradients = isDistributed ? OptimizerRegularizer(opt) : null,
             ModelGradientClip = isDistributed && clipCustomObjective ? MaxGradNormValue : 0.0,
-            // An armed probe only ever ADDS questions: its tensors are differentiated, never updated.
-            GradientSources = probe is not null && probe.Requested.Count > 0
-                ? parameters =>
-                {
-                    var widened = new List<Tensor<T>>(parameters.Count + probe.Requested.Count);
-                    widened.AddRange(parameters);
-                    widened.AddRange(probe.Requested);
-                    return widened;
-                }
-                : null,
+            GradientSources = Training.TapeTrainingStepper<T>.ReachabilitySources,
             OnTapeGradients = gradients =>
             {
                 probe?.Record(this, gradients);

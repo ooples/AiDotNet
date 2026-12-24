@@ -1,69 +1,32 @@
-using AiDotNet.LossFunctions;
-
+using AiDotNet.Attributes;
 namespace AiDotNet.Models.Options;
 
 /// <summary>
 /// Configuration options for Double DQN agent.
 /// </summary>
 /// <typeparam name="T">The numeric type used for calculations.</typeparam>
-public class DoubleDQNOptions<T> : ModelOptions
+[PaperDefault(nameof(BatchSize), 32, Source = "van Hasselt et al. 2016, hyper-parameters appendix: the settings of Mnih et al. 2015, Extended Data Table 1")]
+[PaperDefault(nameof(ReplayBufferSize), 1000000, Source = "van Hasselt et al. 2016, hyper-parameters appendix: the settings of Mnih et al. 2015, Extended Data Table 1")]
+[PaperDefault(nameof(DiscountFactor), 0.99, Source = "van Hasselt et al. 2016, hyper-parameters appendix: the settings of Mnih et al. 2015, Extended Data Table 1")]
+[PaperDefault(nameof(LearningRate), 0.00025, Source = "van Hasselt et al. 2016, hyper-parameters appendix: the settings of Mnih et al. 2015, Extended Data Table 1")]
+[PaperDefault(nameof(TrainFrequency), 4, Source = "van Hasselt et al. 2016, hyper-parameters appendix: the settings of Mnih et al. 2015, Extended Data Table 1")]
+[PaperDefault(nameof(EpsilonEnd), 0.1, Source = "van Hasselt et al. 2016, hyper-parameters appendix: the settings of Mnih et al. 2015, Extended Data Table 1")]
+[PaperDefault(nameof(EpsilonDecaySteps), 1000000, Source = "van Hasselt et al. 2016, hyper-parameters appendix: the settings of Mnih et al. 2015, Extended Data Table 1")]
+[PaperDefault(nameof(WarmupSteps), 50000, Source = "van Hasselt et al. 2016, hyper-parameters appendix: the settings of Mnih et al. 2015, Extended Data Table 1")]
+[PaperDefault(nameof(TargetUpdateFrequency), 10000, Source = "van Hasselt et al. 2016, hyper-parameters appendix: the settings of Mnih et al. 2015, Extended Data Table 1")]
+public class DoubleDQNOptions<T> : DeepQOptions<T>
 {
-    /// <summary>
-    /// Dimension of the environment state vector.
-    /// </summary>
-    /// <remarks>
-    /// <para><b>For Beginners:</b> Number of input features the agent receives each step.</para>
-    /// </remarks>
-    public int StateSize { get; set; } = 4;
-
-    /// <summary>
-    /// Number of discrete actions available to the agent.
-    /// </summary>
-    /// <remarks>
-    /// <para><b>For Beginners:</b> Number of different actions the agent can choose from.</para>
-    /// </remarks>
-    public int ActionSize { get; set; } = 2;
-
-    /// <summary>Learning rate for gradient updates.</summary>
-    /// <value>Default: 0.001.</value>
-    public T LearningRate { get; set; }
-
-    /// <summary>Discount factor (gamma) for future rewards.</summary>
-    /// <value>Default: 0.99.</value>
-    public T DiscountFactor { get; set; }
-
-    /// <summary>Loss function for training. Default is MSE.</summary>
-    public ILossFunction<T> LossFunction { get; set; } = new MeanSquaredErrorLoss<T>();
-
-    /// <summary>Initial exploration rate for epsilon-greedy policy.</summary>
-    public double EpsilonStart { get; set; } = 1.0;
-
-    /// <summary>Final exploration rate.</summary>
-    public double EpsilonEnd { get; set; } = 0.01;
-
-    /// <summary>Multiplicative decay factor applied to epsilon each episode.</summary>
-    public double EpsilonDecay { get; set; } = 0.995;
-
-    /// <summary>Number of experiences sampled per training update.</summary>
-    public int BatchSize { get; set; } = 32;
-
-    /// <summary>Maximum number of experiences stored in the replay buffer.</summary>
-    public int ReplayBufferSize { get; set; } = 10000;
-
-    /// <summary>Number of steps between target network updates.</summary>
-    public int TargetUpdateFrequency { get; set; } = 1000;
-
-    /// <summary>Number of random steps before training begins.</summary>
-    public int WarmupSteps { get; set; } = 1000;
-
-    /// <summary>Hidden layer sizes for the Q-network.</summary>
-    public List<int> HiddenLayers { get; set; } = new List<int> { 64, 64 };
-
-    /// <summary>Creates options with the default values.</summary>
+    /// <summary>Initializes the options with the paper's values.</summary>
     public DoubleDQNOptions()
     {
-        var numOps = MathHelper.GetNumericOperations<T>();
-        LearningRate = numOps.FromDouble(0.001);
-        DiscountFactor = numOps.FromDouble(0.99);
     }
+
+    /// <summary>Copies every option from <paramref name="other"/>.</summary>
+    public DoubleDQNOptions(DoubleDQNOptions<T> other) : base(other)
+    {
+        HiddenLayers = new List<int>(other.HiddenLayers);
+    }
+
+    /// <summary>The widths of the ReLU hidden layers.</summary>
+    public List<int> HiddenLayers { get; set; } = new List<int> { 128, 128 };
 }

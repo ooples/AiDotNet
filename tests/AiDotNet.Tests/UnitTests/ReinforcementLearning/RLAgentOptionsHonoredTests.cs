@@ -1,9 +1,11 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Reflection;
 using AiDotNet.Interfaces;
 using AiDotNet.Models.Options;
 using AiDotNet.NeuralNetworks;
+using AiDotNet.NeuralNetworks.Layers;
 using AiDotNet.Optimizers;
 using AiDotNet.ReinforcementLearning.Agents;
 using AiDotNet.ReinforcementLearning.Agents.A2C;
@@ -152,7 +154,7 @@ public class RLAgentOptionsHonoredTests
             StateSize = StateSize,
             ActionSize = 2,
             BatchSize = 8,
-            BufferSize = 64,
+            ReplayBufferSize = 64,
             CQLNumActions = 4,
             PolicyHiddenLayers = new List<int> { 8 },
             QHiddenLayers = new List<int> { 8 },
@@ -231,13 +233,20 @@ public class RLAgentOptionsHonoredTests
             NumAtoms = 5,
         });
 
-        var defaultSigma = Build(0.5).NoisyLayerSigmaInits;
-        var smallSigma = Build(0.1).NoisyLayerSigmaInits;
-
         // Fortunato et al. 2018, Sec. 3.2: factorised noise starts at sigma_0 / sqrt(p) for p inputs.
-        Assert.NotEmpty(defaultSigma);
-        Assert.All(defaultSigma, s => Assert.Equal(0.5 / Math.Sqrt(32), s, 12));
-        Assert.All(smallSigma, s => Assert.Equal(0.1 / Math.Sqrt(32), s, 12));
+        foreach (double sigma in new[] { 0.5, 0.1 })
+        {
+            using var agent = Build(sigma);
+            foreach (var network in agent.GetNetworks().Cast<NeuralNetworkBase<double>>())
+            {
+                var head = network.Layers.OfType<DuelingCombinationLayer<double>>().Single();
+                var field = typeof(DuelingCombinationLayer<double>).GetField("_noisyWeightScales", BindingFlags.Instance | BindingFlags.NonPublic);
+                var scales = Assert.IsType<Tensor<double>[]>(field?.GetValue(head));
+                Assert.NotEmpty(scales);
+                Assert.All(scales, scale => Assert.All(
+                    scale.ToVector().ToArray(), value => Assert.Equal(sigma / Math.Sqrt(scale.Shape[0]), value, 12)));
+            }
+        }
     }
 
     private static MuZeroAgent<double> SmallMuZero(
@@ -859,7 +868,7 @@ public class RLAgentOptionsHonoredTests
         {
             StateSize = StateSize,
             ActionSize = 3,
-            BufferSize = 64,
+            ReplayBufferSize = 64,
             PolicyHiddenLayers = new List<int> { 8 },
             QHiddenLayers = new List<int> { 8 },
             TargetEntropy = target,

@@ -38,6 +38,15 @@ internal sealed class RecordingExplorationStrategy<T> : IExplorationStrategy<T>
     public void Update() => UpdateCalls++;
 
     public void Reset() => ResetCalls++;
+
+    public int StartEpisodeCalls { get; private set; }
+    public int ObservedRewards { get; private set; }
+
+    public void StartEpisode() => StartEpisodeCalls++;
+
+    public void ObserveReward(Vector<T> action, T reward) => ObservedRewards++;
+
+    public bool UsesActionValues => false;
 }
 
 internal sealed class DeterministicBanditEnvironment<T> : IEnvironment<T>

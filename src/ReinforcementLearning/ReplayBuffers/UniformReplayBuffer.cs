@@ -28,10 +28,11 @@ namespace AiDotNet.ReinforcementLearning.ReplayBuffers;
 /// - Simpler and faster than prioritized variants
 /// </para>
 /// </remarks>
-public class UniformReplayBuffer<T, TState, TAction> : IReplayBuffer<T, TState, TAction>
+public class UniformReplayBuffer<T, TState, TAction> : IReplayBuffer<T, TState, TAction>, IReplayBufferState<T, TState, TAction>
 {
     private readonly List<Experience<T, TState, TAction>> _buffer;
     private readonly Random _random;
+    private readonly bool _sampleWithReplacement;
     private int _position;
 
     /// <inheritdoc/>
@@ -60,13 +61,18 @@ public class UniformReplayBuffer<T, TState, TAction> : IReplayBuffer<T, TState, 
     /// Larger buffers have more diverse experiences but use more memory.
     /// Common values: 10,000 for simple problems, 100,000-1,000,000 for complex ones.
     /// </remarks>
-    public UniformReplayBuffer(int capacity, int? seed = null)
+    /// <param name="sampleWithReplacement">
+    /// Whether one batch may hold the same experience more than once, as in the DQN, DDPG, TD3 and SAC authors' code.
+    /// False draws distinct experiences.
+    /// </param>
+    public UniformReplayBuffer(int capacity, int? seed = null, bool sampleWithReplacement = false)
     {
         if (capacity <= 0)
             throw new ArgumentException("Capacity must be positive", nameof(capacity));
 
         Capacity = capacity;
-        _buffer = new List<Experience<T, TState, TAction>>(capacity);
+        _buffer = new List<Experience<T, TState, TAction>>(Math.Min(capacity, 1024));
+        _sampleWithReplacement = sampleWithReplacement;
         _random = seed.HasValue ? RandomHelper.CreateSeededRandom(seed.Value) : RandomHelper.CreateSecureRandom();
         _position = 0;
     }
@@ -92,21 +98,34 @@ public class UniformReplayBuffer<T, TState, TAction> : IReplayBuffer<T, TState, 
         if (!CanSample(batchSize))
             throw new InvalidOperationException($"Cannot sample {batchSize} experiences. Buffer only contains {Count} experiences.");
 
-        var sampled = new List<Experience<T, TState, TAction>>(batchSize);
-        var indices = new HashSet<int>();
+        return DrawIndices(batchSize).Select(index => _buffer[index]).ToList();
+    }
 
-        // Sample without replacement
+    private IReadOnlyCollection<int> DrawIndices(int batchSize)
+    {
+        if (_sampleWithReplacement)
+            return Enumerable.Range(0, batchSize).Select(_ => _random.Next(_buffer.Count)).ToArray();
+
+        var indices = new HashSet<int>();
         while (indices.Count < batchSize)
         {
             indices.Add(_random.Next(_buffer.Count));
         }
 
-        foreach (var index in indices)
-        {
-            sampled.Add(_buffer[index]);
-        }
+        return indices;
+    }
 
-        return sampled;
+    int IReplayBufferState<T, TState, TAction>.Cursor => _position;
+
+    IReadOnlyList<Experience<T, TState, TAction>> IReplayBufferState<T, TState, TAction>.Entries => _buffer;
+
+    Random IReplayBufferState<T, TState, TAction>.Random => _random;
+
+    void IReplayBufferState<T, TState, TAction>.Restore(IEnumerable<Experience<T, TState, TAction>> entries, int cursor)
+    {
+        Clear();
+        _buffer.AddRange(entries);
+        _position = cursor;
     }
 
     /// <summary>
@@ -129,23 +148,8 @@ public class UniformReplayBuffer<T, TState, TAction> : IReplayBuffer<T, TState, 
         if (!CanSample(batchSize))
             throw new InvalidOperationException($"Cannot sample {batchSize} experiences. Buffer only contains {Count} experiences.");
 
-        var sampled = new List<Experience<T, TState, TAction>>(batchSize);
-        var sampledIndices = new List<int>(batchSize);
-        var indices = new HashSet<int>();
-
-        // Sample without replacement
-        while (indices.Count < batchSize)
-        {
-            indices.Add(_random.Next(_buffer.Count));
-        }
-
-        foreach (var index in indices)
-        {
-            sampled.Add(_buffer[index]);
-            sampledIndices.Add(index);
-        }
-
-        return (sampled, sampledIndices);
+        var indices = DrawIndices(batchSize).ToList();
+        return (indices.Select(index => _buffer[index]).ToList(), indices);
     }
 
     /// <summary>
@@ -201,7 +205,7 @@ public class UniformReplayBuffer<T, TState, TAction> : IReplayBuffer<T, TState, 
             int phys = wrapped ? ((_position + logicalStart + l) % Capacity) : (logicalStart + l);
             var exp = _buffer[phys];
             seq.Add(exp);
-            if (exp.Done) break; // stop at the episode boundary — do not unroll across it
+            if (exp.Done || exp.Truncated) break; // stop at the episode boundary — do not unroll across it
         }
         return seq;
     }
@@ -209,7 +213,7 @@ public class UniformReplayBuffer<T, TState, TAction> : IReplayBuffer<T, TState, 
     /// <inheritdoc/>
     public bool CanSample(int batchSize)
     {
-        return _buffer.Count >= batchSize;
+        return _sampleWithReplacement ? _buffer.Count > 0 : _buffer.Count >= batchSize;
     }
 
     /// <inheritdoc/>

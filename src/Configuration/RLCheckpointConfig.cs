@@ -24,4 +24,10 @@ public class RLCheckpointConfig
     /// Save checkpoint on best reward improvement.
     /// </summary>
     public bool SaveOnBestReward { get; set; } = true;
+
+    /// <summary>
+    /// Whether training continues from the latest checkpoint in the directory, if there is one. The agent, the
+    /// normalization statistics and the episode count are restored, and the remaining episodes are trained.
+    /// </summary>
+    public bool ResumeFromLatest { get; set; }
 }

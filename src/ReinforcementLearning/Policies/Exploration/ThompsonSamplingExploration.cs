@@ -121,12 +121,16 @@ namespace AiDotNet.ReinforcementLearning.Policies.Exploration
         /// </summary>
         public override void Update()
         {
-            // Updates happen via UpdateDistribution method
+            // The distributions change with the observed rewards, not with time.
         }
 
         /// <summary>
-        /// Resets all action distributions to prior.
+        /// Counts a reward above 0.5 as a success of the action and any other as a failure.
         /// </summary>
+        public override void ObserveReward(Vector<T> action, T reward)
+            => UpdateDistribution(RLTensorOps.ArgMax(action), NumOps.ToDouble(reward));
+
+        /// <inheritdoc/>
         public override void Reset()
         {
             _actionDistributions.Clear();

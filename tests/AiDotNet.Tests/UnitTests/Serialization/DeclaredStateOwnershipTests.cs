@@ -256,7 +256,7 @@ public class DeclaredStateOwnershipTests
         Randomize(source, seed: 23); // the agent's surface includes the target network, as a buffer
         var targetValues = ((IParameterSource<double>)GetField(source, "_targetNetwork")).GetParameters();
 
-        Assert.DoesNotContain("DuelingDQNAgent._targetNetwork", DeclaredEntryNames(source));
+        Assert.DoesNotContain("DeepQAgentBase._targetNetwork", DeclaredEntryNames(source));
 
         var loaded = SmallDuelingAgent();
         loaded.Deserialize(source.Serialize());
@@ -272,7 +272,7 @@ public class DeclaredStateOwnershipTests
         var targetValues = ((IParameterSource<double>)GetField(source, "_targetNetwork")).GetParameters();
         var state = DeclaredStateOf(source, typeof(AiDotNet.ReinforcementLearning.Agents.ReinforcementLearningAgentBase<double>));
         var targetNetwork = (IParameterSource<double>)GetField(source, "_targetNetwork");
-        state.DeclareParameterSource("DuelingDQNAgent._targetNetwork", () => targetNetwork);
+        state.DeclareParameterSource("DeepQAgentBase._targetNetwork", () => targetNetwork);
         byte[] oldFormat = source.Serialize();
 
         var loaded = SmallDuelingAgent();

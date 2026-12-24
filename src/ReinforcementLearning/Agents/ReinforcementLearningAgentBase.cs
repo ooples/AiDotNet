@@ -1,8 +1,10 @@
+using AiDotNet.Configuration;
 using AiDotNet.Interfaces;
 using AiDotNet.LinearAlgebra;
 using AiDotNet.LossFunctions;
 using AiDotNet.Models;
 using AiDotNet.Models.Options;
+using AiDotNet.ReinforcementLearning.Training;
 using AiDotNet.NeuralNetworks;
 using AiDotNet.NeuralNetworks.Layers;
 using AiDotNet.Validation;
@@ -44,6 +46,9 @@ public abstract partial class ReinforcementLearningAgentBase<T> : IRecordsUsedSe
     /// </remarks>
     public int? UsedSeed { get; private protected set; }
 
+    /// <summary>The scaling of observations and rewards this agent was trained with, or null for none.</summary>
+    internal TrainingScaling? Scaling { get; set; }
+
     /// <summary>Streams state in manifest order without flattening tensor-backed components.</summary>
     public virtual IEnumerable<Tensor<T>> GetParameterChunks()
         => GetParameterStateChunks().Select(chunk => chunk.Tensor);
@@ -73,6 +78,10 @@ public abstract partial class ReinforcementLearningAgentBase<T> : IRecordsUsedSe
     protected virtual void RegisterState(AiDotNet.Models.ModelStateRegistry<T> state)
     {
         AiDotNet.Helpers.FitSeed.Declare(state, nameof(UsedSeed), () => UsedSeed, seed => UsedSeed = seed);
+        state.DeclareByteVector(
+            nameof(Scaling),
+            () => Scaling is { } scaling ? new Vector<byte>(scaling.ToBytes()) : null,
+            value => Scaling = value is null ? null : TrainingScaling.FromBytes(value.ToArray()));
     }
     /// <summary>Generated state declarations for fields declared across this model's hierarchy.</summary>
     /// <param name="state">The registry to declare into.</param>
@@ -196,12 +205,8 @@ public abstract partial class ReinforcementLearningAgentBase<T> : IRecordsUsedSe
         // (every Q-update collapses to "Q ← Q + 0 = Q", which is the symptom that
         // surfaced as the entire RL test family failing Training_ShouldChangeParameters).
         LossFunction = options.LossFunction ?? new MeanSquaredErrorLoss<T>();
-        LearningRate = options.LearningRate is null || NumOps.Equals(options.LearningRate, NumOps.Zero)
-            ? NumOps.FromDouble(0.001)
-            : options.LearningRate;
-        DiscountFactor = options.DiscountFactor is null || NumOps.Equals(options.DiscountFactor, NumOps.Zero)
-            ? NumOps.FromDouble(0.99)
-            : options.DiscountFactor;
+        LearningRate = options.LearningRate ?? NumOps.FromDouble(0.001);
+        DiscountFactor = options.DiscountFactor ?? NumOps.FromDouble(0.99);
         TrainingSteps = 0;
         Episodes = 0;
         LossHistory = new List<T>();
@@ -257,6 +262,47 @@ public abstract partial class ReinforcementLearningAgentBase<T> : IRecordsUsedSe
     /// </summary>
     /// <returns>The training loss for monitoring.</returns>
     public abstract T Train();
+
+    /// <summary>The discount factor, for the training loop.</summary>
+    internal T TrainingDiscountFactor => DiscountFactor;
+
+    /// <summary>When the training loop asks this agent to learn.</summary>
+    internal virtual LearningSchedule Learning => LearningSchedule.EveryStep;
+
+    /// <summary>The number of weight updates made so far, or null for an agent that does not count them.</summary>
+    internal virtual long? WeightUpdates => null;
+
+    /// <summary>
+    /// Takes over the settings of <paramref name="options"/> that concern the agent rather than the loop. A setting this
+    /// agent has no use for is an error, so that none is ignored.
+    /// </summary>
+    internal virtual void ApplyTrainingOptions(RLTrainingOptions<T> options)
+        => RejectAgentTrainingOptions(options, GetType().Name);
+
+    /// <summary>Throws when any training option that only the agent could honour is set.</summary>
+    internal static void RejectAgentTrainingOptions(RLTrainingOptions<T> options, string agent)
+    {
+        Guard.NotNull(options);
+        RejectTrainingOption(options.WarmupSteps is not null, nameof(options.WarmupSteps), agent);
+        RejectTrainingOption(options.TrainFrequency is not null, nameof(options.TrainFrequency), agent);
+        RejectTrainingOption(options.GradientSteps is not null, nameof(options.GradientSteps), agent);
+        RejectTrainingOption(options.BatchSize is not null, nameof(options.BatchSize), agent);
+        RejectTrainingOption(options.ReplayBuffer is not null, nameof(options.ReplayBuffer), agent);
+        RejectTrainingOption(options.UsePrioritizedReplay, nameof(options.UsePrioritizedReplay), agent);
+        RejectTrainingOption(options.PrioritizedReplayConfig is not null, nameof(options.PrioritizedReplayConfig), agent);
+        RejectTrainingOption(options.TargetNetworkConfig is not null, nameof(options.TargetNetworkConfig), agent);
+        RejectTrainingOption(options.ExplorationSchedule is not null, nameof(options.ExplorationSchedule), agent);
+    }
+
+    /// <summary>Throws when <paramref name="isSet"/>: the agent cannot use the named training option.</summary>
+    private protected void RejectTrainingOption(bool isSet, string option) => RejectTrainingOption(isSet, option, GetType().Name);
+
+    private static void RejectTrainingOption(bool isSet, string option, string agent)
+    {
+        if (isSet)
+            throw new NotSupportedException(
+                $"{agent} cannot use RLTrainingOptions.{option}. Leave it unset, or set the matching value in the agent's own options.");
+    }
 
     /// <summary>
     /// Resets episode-specific state (if any).
@@ -494,8 +540,9 @@ public abstract partial class ReinforcementLearningAgentBase<T> : IRecordsUsedSe
         using var stream = new MemoryStream();
         using var writer = new BinaryWriter(stream, System.Text.Encoding.UTF8, leaveOpen: true);
 
-        writer.Write(AgentSerializationMagicV2);
+        writer.Write(SavedLayoutVersion > 1 ? AgentSerializationMagicV3 : AgentSerializationMagicV2);
         writer.Write(GetType().FullName ?? GetType().Name);
+        if (SavedLayoutVersion > 1) writer.Write(SavedLayoutVersion);
         writer.Write(parameters.Length);
         for (int i = 0; i < parameters.Length; i++)
         {
@@ -526,7 +573,7 @@ public abstract partial class ReinforcementLearningAgentBase<T> : IRecordsUsedSe
         using var reader = new BinaryReader(stream, System.Text.Encoding.UTF8, leaveOpen: true);
 
         int magic = reader.ReadInt32();
-        if (magic != AgentSerializationMagicV1 && magic != AgentSerializationMagicV2)
+        if (magic != AgentSerializationMagicV1 && magic != AgentSerializationMagicV2 && magic != AgentSerializationMagicV3)
         {
             throw new InvalidDataException(
                 $"{GetType().Name}: payload is not an AiDotNet reinforcement-learning agent state block.");
@@ -538,6 +585,14 @@ public abstract partial class ReinforcementLearningAgentBase<T> : IRecordsUsedSe
         {
             throw new InvalidDataException(
                 $"State was saved from '{savedType}' and is being loaded into '{liveType}'.");
+        }
+
+        int savedLayout = magic == AgentSerializationMagicV3 ? reader.ReadInt32() : 1;
+        if (savedLayout != SavedLayoutVersion)
+        {
+            throw new InvalidDataException(
+                $"This {GetType().Name} was saved by a different version of AiDotNet (layout {savedLayout}, this version " +
+                $"reads layout {SavedLayoutVersion}), and its networks have changed since. Train the agent again and save it.");
         }
 
         int count = reader.ReadInt32();
@@ -568,7 +623,7 @@ public abstract partial class ReinforcementLearningAgentBase<T> : IRecordsUsedSe
         // Keys and shapes are state, not values. Recreate them before generated state and the flat
         // vector are restored so sparse/tabular sources expose the same slots as the checkpoint.
         OnParametersRestoring();
-        if (magic == AgentSerializationMagicV2)
+        if (magic != AgentSerializationMagicV1)
         {
             _ = Components;
             _parameterRegistry.ReadParameterTopologies(reader);
@@ -576,12 +631,22 @@ public abstract partial class ReinforcementLearningAgentBase<T> : IRecordsUsedSe
 
         // State can materialize variable-length storage and child components. Restore it before the
         // flat vector so SetParameters sees the saved structure and remains authoritative for values.
+        bool stateRestored = false;
         if (reader.BaseStream.Position < reader.BaseStream.Length)
         {
             DeclaredState.ReadAll(reader);
+            stateRestored = true;
         }
 
-        SetParameters(parameters);
+        RestoringSavedState = stateRestored;
+        try
+        {
+            SetParameters(parameters);
+        }
+        finally
+        {
+            RestoringSavedState = false;
+        }
     }
 
     /// <summary>
@@ -610,8 +675,15 @@ public abstract partial class ReinforcementLearningAgentBase<T> : IRecordsUsedSe
     protected virtual string? DescribeIncompatibleCheckpoint(int savedParameterCount, long currentParameterCount)
         => null;
 
+    /// <summary>
+    /// The version of what this kind of agent saves. An agent whose networks changed in a way older files can't fill
+    /// raises it, so that loading such a file says so instead of failing somewhere inside.
+    /// </summary>
+    private protected virtual int SavedLayoutVersion => 1;
+
     private const int AgentSerializationMagicV1 = unchecked((int)0xA1D0A63E);
     private const int AgentSerializationMagicV2 = unchecked((int)0xA1D0A63F);
+    private const int AgentSerializationMagicV3 = unchecked((int)0xA1D0A640); // V2 with a layout version after the type
 
     /// <summary>
     /// Gets the agent's parameters.
@@ -674,6 +746,13 @@ public abstract partial class ReinforcementLearningAgentBase<T> : IRecordsUsedSe
     protected virtual void OnParametersRestoring()
     {
     }
+
+    /// <summary>
+    /// Whether the weights now being set come with the agent's saved state. Target networks were then restored from that
+    /// state and must not be reset to the online weights.
+    /// </summary>
+    [AiDotNet.Attributes.Scratch]
+    private protected bool RestoringSavedState { get; private set; }
 
     /// <summary>
     /// Runs after <see cref="SetParameters"/> has distributed values into the components. Override
@@ -1102,6 +1181,14 @@ public abstract partial class ReinforcementLearningAgentBase<T> : IRecordsUsedSe
 /// <typeparam name="T">The numeric type used for calculations.</typeparam>
 public class ReinforcementLearningOptions<T> : ModelOptions
 {
+    /// <summary>Initializes the options with a learning rate of 0.001 and a discount factor of 0.99.</summary>
+    public ReinforcementLearningOptions()
+    {
+        var numOps = MathHelper.GetNumericOperations<T>();
+        LearningRate = numOps.FromDouble(0.001);
+        DiscountFactor = numOps.FromDouble(0.99);
+    }
+
     /// <summary>
     /// Learning rate for gradient updates.
     /// </summary>
