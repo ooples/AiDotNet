@@ -237,7 +237,7 @@ public partial class OMGLLaVA<T> : Common.ReferringSegmentationBase<T>
     {
         if (!_tokenizerResolved)
         {
-            var data = _options.TokenizerModel ?? (_options.TokenizerPath is { Length: > 0 } path ? File.ReadAllBytes(path) : null);
+            var data = _options.TokenizerModel ?? (_options.TokenizerPath is { Length: > 0 } path ? File.ReadAllBytes(OptionPath.RequireFile(path, "OMGLLaVAOptions.TokenizerPath")) : null);
             _tokenizer = data is null ? null : new SentencePieceModel(data);
             _tokenizerResolved = true;
         }

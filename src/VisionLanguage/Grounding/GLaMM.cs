@@ -128,7 +128,7 @@ public partial class GLaMM<T> : VisionLanguageModelBase<T>, IGroundedConversatio
     }
 
     private byte[]? TokenizerBytes() => _options.TokenizerModel
-        ?? (_options.TokenizerPath is { Length: > 0 } path ? File.ReadAllBytes(path) : null);
+        ?? (_options.TokenizerPath is { Length: > 0 } path ? File.ReadAllBytes(OptionPath.RequireFile(path, "GLaMMOptions.TokenizerPath")) : null);
 
     public GLaMM(
         NeuralNetworkArchitecture<T> architecture,

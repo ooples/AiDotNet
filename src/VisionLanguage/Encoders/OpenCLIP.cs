@@ -150,9 +150,7 @@ public partial class OpenCLIP<T> : VisionLanguageModelBase<T>, IContrastiveVisio
 
         if (_options.TextEncoderModelPath is { } tp && !string.IsNullOrEmpty(tp))
         {
-            if (!File.Exists(tp))
-                throw new FileNotFoundException($"Text encoder ONNX model not found: {tp}", tp);
-            OnnxTextEncoder = new OnnxModel<T>(tp, _options.OnnxOptions);
+            OnnxTextEncoder = new OnnxModel<T>(OptionPath.RequireFile(tp, "OpenCLIPOptions.TextEncoderModelPath"), _options.OnnxOptions);
         }
 
         _tokenizer = ClipTokenizerFactory.CreateSimple(vocabSize: _options.VocabSize);
