@@ -663,6 +663,10 @@ public abstract partial class DecisionTreeRegressionBase<T> : IRecordsUsedSeed, 
         // Reconstruct the tree from the parameter vector
         int currentIndex = 1;
         ((DecisionTreeRegressionBase<T>)newModel).Root = DeserializeNodeFromVector(parameters, ref currentIndex);
+        if (currentIndex != parameters.Length)
+        {
+            throw new ArgumentException("The parameter vector does not describe one complete tree.", nameof(parameters));
+        }
 
         // Assume the feature importances are already calculated and stored in the parameters
         // or recalculate them based on the reconstructed tree
@@ -942,6 +946,11 @@ public abstract partial class DecisionTreeRegressionBase<T> : IRecordsUsedSeed, 
     /// <returns>The reconstructed node.</returns>
     private DecisionTreeNode<T>? DeserializeNodeFromVector(Vector<T> parameters, ref int currentIndex)
     {
+        if (parameters.Length - currentIndex < 4)
+        {
+            throw new ArgumentException("A split is missing a child in the parameter vector.", nameof(parameters));
+        }
+
         // Read the node's parameters
         int featureIndex = NumOps.ToInt32(parameters[currentIndex++]);
         T splitValue = parameters[currentIndex++];
