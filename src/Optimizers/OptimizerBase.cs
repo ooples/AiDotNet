@@ -184,6 +184,10 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IRecordsUsedSeed, IOpt
     private int _plateauReductionsUsed;
     private int _earlyStopHistoryFloor;
 
+    // Whether Optimize ran since this instance was made or loaded; what puts back the settings that run changes.
+    private bool _hasRun;
+    private Action? _restoreRunSettings;
+
     // Whether the current window holds losses (lower is better) recorded by a loop outside Optimize, rather than
     // scores from FitnessCalculator, whose direction may differ.
     private bool _historyHoldsLosses;
@@ -1786,6 +1790,7 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IRecordsUsedSeed, IOpt
     protected OptimizationResult<T, TInput, TOutput> CreateOptimizationResult(OptimizationStepData<T, TInput, TOutput> bestStepData, OptimizationInputData<T, TInput, TOutput> input)
     {
         ReleaseRunScratch();
+        RestoreRunSettings();
         // Single-trajectory contract (Adam, SGD, RMSProp, etc.): the working
         // solution IS the user's model — already trained in place by the
         // optimizer's per-iteration UpdateSolution. ReferenceEquals returns
@@ -2309,7 +2314,13 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IRecordsUsedSeed, IOpt
         // Early stopping compares a run with this history; left in place, it would stop the next run in its first epochs.
         FitnessList.Clear();
         IterationHistoryList.Clear();
+        _hasObservedFitness = false;
         ResetAdaptiveParameters();
+        // Not every optimizer's own initialization calls the shared one, which clears these.
+        IterationsWithoutImprovement = 0;
+        IterationsWithImprovement = 0;
+        _plateauReductionsUsed = 0;
+        _earlyStopHistoryFloor = 0;
         ResetSolverState();
     }
 
@@ -2948,6 +2959,10 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IRecordsUsedSeed, IOpt
         try
         {
             staged.Commit();
+
+            // The next run starts from the state just loaded.
+            _hasRun = false;
+            _restoreRunSettings = null;
         }
         catch (Exception failure) when (snapshot is not null)
         {
@@ -3423,8 +3438,10 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IRecordsUsedSeed, IOpt
     {
         if (trainingData == null) throw new ArgumentNullException(nameof(trainingData));
 
-        // A run without a configured seed gets one of its own, which all its batches are shuffled from.
-        if (!Options.Seed.HasValue) Random = StartRunSeed();
+        // A run without a configured seed gets one of its own, which all its batches are shuffled from. A configured
+        // seed starts its stream again with every run, except in a warm start, which goes on where the last run ended.
+        BeginRun();
+        if (!Options.Seed.HasValue || !WarmStartFromBoundModel) Random = StartRunSeed();
 
         var model = RequireModel();
         OnWorkingSolutionInitializing(model);
@@ -3900,6 +3917,52 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IRecordsUsedSeed, IOpt
     /// than about the method.
     /// </remarks>
     protected Random CreateSearchRandom() => Random = StartRunSeed();
+
+    /// <summary>Starts a run of a search: what an earlier run left behind is cleared, and the run gets its seed.</summary>
+    /// <returns>The random stream of the run.</returns>
+    private protected Random StartRun()
+    {
+        BeginRun();
+        return StartRunSeed();
+    }
+
+    /// <summary>
+    /// Clears what an earlier <see cref="Optimize"/> of this instance left behind, so that a second run gives what a new
+    /// instance would: adapted rates, moments, schedules and histories start over.
+    /// </summary>
+    /// <remarks>
+    /// The first run keeps the state it finds, because it may come from a file. A warm start continues the last run.
+    /// </remarks>
+    private void BeginRun()
+    {
+        RestoreRunSettings();
+        if (_hasRun && !WarmStartFromBoundModel) Reset();
+        _hasRun = true;
+
+        // Some methods adapt a setting itself while they run (ADMM's penalty, for example).
+        var options = Options;
+        var settings = options.GetType()
+            .GetProperties(System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Instance)
+            .Where(p => p.CanRead && p.CanWrite && p.GetIndexParameters().Length == 0
+                && (p.PropertyType == typeof(double) || p.PropertyType == typeof(int)))
+            .Select(p => (Property: p, Value: p.GetValue(options)))
+            .ToArray();
+        _restoreRunSettings = () =>
+        {
+            foreach (var (property, value) in settings)
+            {
+                if (!Equals(property.GetValue(options), value)) property.SetValue(options, value);
+            }
+        };
+    }
+
+    /// <summary>Puts back the settings that a run changed, once.</summary>
+    private void RestoreRunSettings()
+    {
+        var restore = _restoreRunSettings;
+        _restoreRunSettings = null;
+        restore?.Invoke();
+    }
 
     /// <summary>
     /// Chooses the seed of a new run, the configured one or else a random one, records it in <see cref="UsedSeed"/> and

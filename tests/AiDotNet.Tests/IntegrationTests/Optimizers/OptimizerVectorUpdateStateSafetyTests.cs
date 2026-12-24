@@ -134,6 +134,114 @@ public class OptimizerVectorUpdateStateSafetyTests
         Assert.Equal(4, EpochsTaken(Create, useEarlyStopping: false, epochs: 4));
     }
 
+    /// <summary>
+    /// A second run of one optimizer starts over: rates adapted by the first run, moments, curvature and settings a
+    /// method changes while it runs must not reach it.
+    /// </summary>
+    [Fact]
+    public void SecondRunOfOneInstance_GivesWhatANewInstanceGives()
+    {
+        var wrong = new List<string>();
+        foreach ((string name, var create) in EveryFactory())
+        {
+            var reused = create();
+            var model = new AiDotNet.Tests.IntegrationTests.MetaLearning.LinearVectorModel(4);
+            Vector<double> start = model.GetParameters();
+            string first = RunOnce(reused, model);
+            model.SetParameters(start);
+            string second = RunOnce(reused, model);
+
+            string separate = RunOnce(create(), new AiDotNet.Tests.IntegrationTests.MetaLearning.LinearVectorModel(4));
+            string another = RunOnce(create(), new AiDotNet.Tests.IntegrationTests.MetaLearning.LinearVectorModel(4));
+
+            if (separate != another) wrong.Add($"{name}: two new instances with one seed differ: {separate} and {another}");
+            else if (first != separate) wrong.Add($"{name}: the first run gives {first}, a new instance {separate}");
+            else if (second != separate) wrong.Add($"{name}: the second run gives {second}, a new instance {separate}");
+        }
+
+        Assert.True(wrong.Count == 0, string.Join(Environment.NewLine, wrong));
+    }
+
+    [Fact]
+    public void SecondRunTest_CoversEveryOptimizer()
+    {
+        // Their run start is not shared yet: neither takes its seed at the start of a run.
+        Type[] missing = { typeof(NelderMeadOptimizer<,,>), typeof(TabuSearchOptimizer<,,>) };
+        Type[] discovered = typeof(OptimizerBase<,,>).Assembly.GetTypes()
+            .Where(type => !type.IsAbstract && type.IsGenericTypeDefinition && type.GetGenericArguments().Length == 3
+                && InheritsOpenGeneric(type, typeof(OptimizerBase<,,>)))
+            .Except(missing)
+            .OrderBy(type => type.FullName)
+            .ToArray();
+        Type[] covered = EveryFactory()
+            .Select(factory => factory.Create().GetType().GetGenericTypeDefinition())
+            .Distinct()
+            .OrderBy(type => type.FullName)
+            .ToArray();
+
+        Assert.Equal(discovered, covered);
+    }
+
+    private static string RunOnce(
+        IOptimizer<double, Matrix<double>, Vector<double>> created, IFullModel<double, Matrix<double>, Vector<double>> model)
+    {
+        var optimizer = (OptimizerBase<double, Matrix<double>, Vector<double>>)created;
+        var options = optimizer.GetOptions();
+        options.Seed = 17;
+        options.MaxIterations = 5;
+        options.UseEarlyStopping = false;
+
+        var x = new Matrix<double>(24, 4);
+        var y = new Vector<double>(24);
+        for (int row = 0; row < 24; row++)
+        {
+            for (int column = 0; column < 4; column++) x[row, column] = Math.Sin((row + 1.0) * (column + 1.3));
+            y[row] = 0.7 * x[row, 0] - 0.3 * x[row, 1] + 0.2 * x[row, 3] + 0.05 * Math.Sin(5.0 * row);
+        }
+
+        // Set once: replacing the model may itself clear what the first run left behind.
+        if (!ReferenceEquals(optimizer.Model, model)) optimizer.SetModel(model);
+        var result = optimizer.Optimize(new OptimizationInputData<double, Matrix<double>, Vector<double>>
+        {
+            XTrain = x, YTrain = y, XValidation = x, YValidation = y, XTest = x, YTest = y,
+        });
+        var solution = Assert.IsAssignableFrom<IParameterizable<double, Matrix<double>, Vector<double>>>(result.BestSolution);
+        return $"[{string.Join(", ", solution.GetParameters().ToArray().Select(value => value.ToString("R")))}] "
+            + $"score {result.BestFitnessScore:R} after {result.Iterations} iterations";
+    }
+
+    private static IEnumerable<(string Name, Func<IOptimizer<double, Matrix<double>, Vector<double>>> Create)> EveryFactory()
+    {
+        foreach ((string name, OptimizerFactory create) in Factories()) yield return (name, () => create());
+        foreach (var search in SearchFactories()) yield return search;
+    }
+
+    private static (string Name, Func<IOptimizer<double, Matrix<double>, Vector<double>>> Create)[] SearchFactories() =>
+    [
+        ("AntColony", () => new AntColonyOptimizer<double, Matrix<double>, Vector<double>>(
+            null, new AntColonyOptimizationOptions<double, Matrix<double>, Vector<double>> { AntCount = 6 })),
+        ("DifferentialEvolution", () => new DifferentialEvolutionOptimizer<double, Matrix<double>, Vector<double>>(
+            null, new DifferentialEvolutionOptions<double, Matrix<double>, Vector<double>> { PopulationSize = 6 })),
+        ("GeneticAlgorithm", () => new GeneticAlgorithmOptimizer<double, Matrix<double>, Vector<double>>(
+            new AiDotNet.Tests.IntegrationTests.MetaLearning.LinearVectorModel(4),
+            new GeneticAlgorithmOptimizerOptions<double, Matrix<double>, Vector<double>> { PopulationSize = 8, MaxGenerations = 5 })),
+        ("ParticleSwarm", () => new ParticleSwarmOptimizer<double, Matrix<double>, Vector<double>>(
+            null, new ParticleSwarmOptimizationOptions<double, Matrix<double>, Vector<double>>
+            {
+                SwarmSize = 6, UseAdaptiveInertia = true, UseAdaptiveWeights = true,
+            })),
+        ("SimulatedAnnealing", () => new SimulatedAnnealingOptimizer<double, Matrix<double>, Vector<double>>(
+            null, new SimulatedAnnealingOptions<double, Matrix<double>, Vector<double>>())),
+        ("Bayesian", () => new BayesianOptimizer<double, Matrix<double>, Vector<double>>(
+            null, new BayesianOptimizerOptions<double, Matrix<double>, Vector<double>> { AcquisitionOptimizationSamples = 20 })),
+        ("CMAES", () => new CMAESOptimizer<double, Matrix<double>, Vector<double>>(
+            null, new CMAESOptimizerOptions<double, Matrix<double>, Vector<double>> { PopulationSize = 6, MaxGenerations = 5 })),
+        ("Normal", () => new NormalOptimizer<double, Matrix<double>, Vector<double>>(
+            null, new GeneticAlgorithmOptimizerOptions<double, Matrix<double>, Vector<double>> { MinimumFeatures = 1, MaximumFeatures = 3 })),
+        ("Powell", () => new PowellOptimizer<double, Matrix<double>, Vector<double>>(
+            null, new PowellOptimizerOptions<double, Matrix<double>, Vector<double>>())),
+    ];
+
     private static int EpochsTaken(OptimizerFactory create, bool useEarlyStopping, int epochs)
     {
         var optimizer = (OptimizerBase<double, Matrix<double>, Vector<double>>)create();
