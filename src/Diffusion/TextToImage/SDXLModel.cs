@@ -1024,6 +1024,12 @@ public partial class SDXLModel<T> : LatentDiffusionModelBase<T>
 
     private bool ForceZerosForEmptyPrompt => ((SDXLOptions<T>)DiffusionOptions).ForceZerosForEmptyPrompt;
 
+    // The inherited generation paths use only the primary encoder. Preserve its width and empty-string behavior.
+    internal override Tensor<T> EncodeGuidanceNegative(string? negativePrompt, Tensor<T> promptEmbedding)
+        => negativePrompt is null && ForceZerosForEmptyPrompt
+            ? EncodeNegative(null, promptEmbedding)
+            : base.EncodeGuidanceNegative(negativePrompt, promptEmbedding);
+
     /// <summary>The states guidance steers away from; <paramref name="promptEmbedding"/> gives the zeros their shape.</summary>
     internal Tensor<T> EncodeNegative(string? negativePrompt, Tensor<T> promptEmbedding)
     {
@@ -1371,6 +1377,7 @@ public class SDXLRefiner<T>
         SDXLRefinerOptions? options = null)
     {
         _forceZerosForEmptyPrompt = options?.ForceZerosForEmptyPrompt ?? false;
+        seed ??= options?.Seed;
         _refinerUNet = refinerUNet;
         _vae = vae;
         _scheduler = scheduler;

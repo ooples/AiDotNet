@@ -8,6 +8,13 @@ namespace AiDotNet.NeuralNetworks.Layers;
 internal static class TextEncoderMath<T>
 {
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
+    // Two masks can overlap. In Half, two penalties and a bounded score still fit within ±65504.
+    private static readonly double MaskPenalty = typeof(T) == typeof(Half) ? -24576.0 : -1e9;
+
+    internal static Tensor<T> BoundMaskedLogits(IEngine engine, Tensor<T> scores) =>
+        typeof(T) == typeof(Half)
+            ? engine.TensorClamp(scores, NumOps.FromDouble(-4096), NumOps.FromDouble(4096))
+            : scores;
 
     /// <summary>
     /// <c>dropout(softmax(scale · q kᵀ + bias)) v</c> over <paramref name="heads"/> heads. The projections are
@@ -22,7 +29,7 @@ internal static class TextEncoderMath<T>
         var q = Heads(query);
         if (scale != 1.0) q = engine.TensorMultiplyScalar(q, NumOps.FromDouble(scale));
         var scores = engine.TensorMatMul(q, engine.TensorPermute(Heads(key), new[] { 0, 1, 3, 2 }));             // [B, H, S, S]
-        if (bias is not null) scores = engine.TensorAdd(scores, bias);
+        if (bias is not null) scores = engine.TensorAdd(BoundMaskedLogits(engine, scores), bias);
         var weights = Dropout(engine, engine.TensorSoftmax(scores, axis: 3), dropout, random);
         var context = engine.TensorMatMul(weights, Heads(value));                                                // [B, H, S, d]
         return engine.Reshape(engine.TensorPermute(context, new[] { 0, 2, 1, 3 }), new[] { batch * length, heads * headWidth });
@@ -44,7 +51,7 @@ internal static class TextEncoderMath<T>
             throw new ArgumentException(
                 $"The attention mask holds {attentionMask.Length} values; the token ids are [{batch}, {length}].", nameof(attentionMask));
         if (!HidesAny(attentionMask)) return null;
-        var bias = Array.ConvertAll(attentionMask.Cast<double>().ToArray(), value => value == 0.0 ? -1e9 : 0.0);
+        var bias = Array.ConvertAll(attentionMask.Cast<double>().ToArray(), value => value == 0.0 ? MaskPenalty : 0.0);
         return new Tensor<double>(bias, new[] { batch, 1, 1, length }).Cast<T>();
     }
 
@@ -55,7 +62,7 @@ internal static class TextEncoderMath<T>
     public static Tensor<T> CausalBias(int length)
     {
         var values = new T[length * length];
-        var blocked = NumOps.FromDouble(-1e9);
+        var blocked = NumOps.FromDouble(MaskPenalty);
         for (int i = 0; i + 1 < length; i++) values.AsSpan(i * length + i + 1, length - i - 1).Fill(blocked);
         return new Tensor<T>(values, new[] { length, length });
     }

@@ -35,13 +35,20 @@ public abstract class TextConditionerOptions : ModelHyperparameterOptions, AiDot
     internal bool HasCheckpoint => CheckpointConfig is not null;
 
     /// <summary>A copy that later changes to these options do not reach.</summary>
-    internal TOptions Snapshot<TOptions>() where TOptions : TextConditionerOptions => (TOptions)MemberwiseClone();
+    internal TOptions Snapshot<TOptions>() where TOptions : TextConditionerOptions
+    {
+        var copy = (TOptions)MemberwiseClone();
+        ((AiDotNet.Models.IConfigurationCopyCompletion)copy).CompleteConfigurationCopy(this);
+        return copy;
+    }
 
     void AiDotNet.Models.IConfigurationCopyCompletion.CompleteConfigurationCopy(object source)
     {
         var from = (TextConditionerOptions)source;
-        CheckpointConfig = from.CheckpointConfig;
+        CheckpointConfig = (Newtonsoft.Json.Linq.JObject?)from.CheckpointConfig?.DeepClone();
         WithoutProjection = from.WithoutProjection;
+        if (this is DistilledT5TextConditionerOptions student && from is DistilledT5TextConditionerOptions teacher)
+            student.TeacherLayers = (int[]?)teacher.TeacherLayers?.Clone();
     }
 
     /// <summary>Transformer width; the conditioner's embedding dimension follows it. Null keeps the variant's value.</summary>

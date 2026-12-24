@@ -201,7 +201,8 @@ internal sealed partial class T5TextEncoderLayer<T> : LayerBase<T>, IShapeContra
         var bias = Engine.TensorPermute(
             Engine.Reshape(TextEncoderMath<T>.Lookup(Engine, _relativeBias, buckets), new[] { length, length, _numHeads }), new[] { 2, 0, 1 });
         if (padding is not null)
-            bias = Engine.TensorAdd(padding, Engine.Reshape(bias, new[] { 1, _numHeads, length, length }));
+            bias = Engine.TensorAdd(padding, Engine.Reshape(TextEncoderMath<T>.BoundMaskedLogits(Engine, bias),
+                new[] { 1, _numHeads, length, length }));
 
         var x = Drop(TextEncoderMath<T>.Lookup(Engine, _tokens, ids));
         for (int i = 0; i < _numLayers; i++)

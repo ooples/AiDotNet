@@ -1,4 +1,6 @@
 #nullable enable
+override AiDotNet.ComputerVision.Segmentation.Semantic.DiffCut<T>.OnMutableConstructorConfigurationRestored() -> void
+override AiDotNet.ComputerVision.Segmentation.Semantic.DiffSeg<T>.OnMutableConstructorConfigurationRestored() -> void
 *REMOVED*static AiDotNet.Helpers.LayerHelper<T>.ComputeProprietaryAPIEncoderBoundary(int numVisionLayers, double dropoutRate) -> int
 *REMOVED*static AiDotNet.Helpers.LayerHelper<T>.CreateDefaultProprietaryAPILayers(int visionDim = 768, int decoderDim = 768, int numVisionLayers = 6, int numDecoderLayers = 4, int numHeads = 12, double dropoutRate = 0.1) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
 *REMOVED*AiDotNet.VisionLanguage.Interfaces.IProprietaryVLM<T>
@@ -31055,7 +31057,6 @@ override AiDotNet.Audio.VoiceActivity.WebRTCVad<T>.CopyGeneratedLayerAliasesTo(A
 override AiDotNet.Audio.VoiceActivity.WebRTCVad<T>.GetExtraTrainableLayers() -> System.Collections.Generic.IEnumerable<AiDotNet.NeuralNetworks.Layers.LayerBase<T>?>!
 override AiDotNet.Audio.VoiceActivity.WebRTCVad<T>.GetGeneratedAdditionalLayerGroups() -> System.Collections.Generic.IEnumerable<AiDotNet.NeuralNetworks.NeuralNetworkBase<T>.GeneratedAdditionalLayerGroup!>!
 override AiDotNet.Audio.VoiceActivity.WebRTCVad<T>.RebindLayerAliases(System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.ILayer<T>!>! previousLayers, System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.ILayer<T>!>! replacementLayers) -> void
-override AiDotNet.Audio.VoiceActivity.WebRTCVad<T>.SetActiveFeatureIndices(System.Collections.Generic.IEnumerable<int>! featureIndices) -> void
 *REMOVED*override AiDotNet.Audio.Effects.AudioSuperResolution<T>.GetGeneratedAdditionalLayerGroups() -> System.Collections.Generic.IEnumerable<AiDotNet.NeuralNetworks.NeuralNetworkBase<T>.GeneratedAdditionalLayerGroup!>!
 AiDotNet.Audio.Fingerprinting.NeuralFPOptions.FMax.get -> double
 AiDotNet.Audio.Fingerprinting.NeuralFPOptions.FMax.set -> void
@@ -31851,8 +31852,6 @@ override AiDotNet.VisionLanguage.ThreeD.PointLLM<T>.GetGeneratedAdditionalLayerG
 override AiDotNet.VisionLanguage.ThreeD.PointLLM<T>.GetExtraTrainableLayers() -> System.Collections.Generic.IEnumerable<AiDotNet.NeuralNetworks.Layers.LayerBase<T>?>!
 override AiDotNet.VisionLanguage.ThreeD.PointLLM<T>.RebindLayerAliases(System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.ILayer<T>!>! previousLayers, System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.ILayer<T>!>! replacementLayers) -> void
 override AiDotNet.VisionLanguage.ThreeD.PointLLM<T>.CopyGeneratedLayerAliasesTo(AiDotNet.NeuralNetworks.NeuralNetworkBase<T>! destination) -> void
-override AiDotNet.ComputerVision.Segmentation.Semantic.DiffCut<T>.OnMutableConstructorConfigurationRestored() -> void
-override AiDotNet.ComputerVision.Segmentation.Semantic.DiffSeg<T>.OnMutableConstructorConfigurationRestored() -> void
 *REMOVED*AiDotNet.VisionLanguage.Grounding.DINOX<T>.DetectObjects(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! image, System.Collections.Generic.IReadOnlyList<string!>! categories) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
 *REMOVED*AiDotNet.VisionLanguage.Grounding.DINOX<T>.DINOX(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, string! modelPath, AiDotNet.VisionLanguage.Grounding.DINOXOptions? options = null) -> void
 *REMOVED*AiDotNet.VisionLanguage.Grounding.DINOX<T>.EmbeddingDimension.get -> int
@@ -32192,3 +32191,84 @@ AiDotNet.VisionLanguage.Grounding.GroundingSample<T>.Masks.get -> AiDotNet.Tenso
 AiDotNet.VisionLanguage.Grounding.GroundingSample<T>.Masks.init -> void
 AiDotNet.VisionLanguage.Grounding.GroundingSample<T>.Keypoints.get -> System.Collections.Generic.IReadOnlyList<System.Collections.Generic.IReadOnlyList<AiDotNet.VisionLanguage.Grounding.GroundingKeypoint!>!>?
 AiDotNet.VisionLanguage.Grounding.GroundingSample<T>.Keypoints.init -> void
+override AiDotNet.Audio.AudioNeuralNetworkBase<T>.SetActiveFeatureIndices(System.Collections.Generic.IEnumerable<int>! featureIndices) -> void
+override AiDotNet.Audio.Emotion.Emotion2Vec<T>.GetNamedLayerActivations(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> System.Collections.Generic.Dictionary<string!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!
+override AiDotNet.Audio.Emotion.Emotion2Vec<T>.PreprocessAudio(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! rawAudio) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+AiDotNet.Audio.Emotion.Emotion2VecOptions.ConvChannels.get -> int[]!
+AiDotNet.Audio.Emotion.Emotion2VecOptions.ConvChannels.set -> void
+AiDotNet.Audio.Emotion.Emotion2VecOptions.ConvKernels.get -> int[]!
+AiDotNet.Audio.Emotion.Emotion2VecOptions.ConvKernels.set -> void
+AiDotNet.Audio.Emotion.Emotion2VecOptions.ConvStrides.get -> int[]!
+AiDotNet.Audio.Emotion.Emotion2VecOptions.ConvStrides.set -> void
+AiDotNet.Audio.Emotion.Emotion2VecOptions.LayerDropRate.get -> double
+AiDotNet.Audio.Emotion.Emotion2VecOptions.LayerDropRate.set -> void
+AiDotNet.Audio.Emotion.Emotion2VecOptions.NormalizeWaveform.get -> bool
+AiDotNet.Audio.Emotion.Emotion2VecOptions.NormalizeWaveform.set -> void
+AiDotNet.Audio.Emotion.Emotion2VecOptions.NumUtteranceTokens.get -> int
+AiDotNet.Audio.Emotion.Emotion2VecOptions.NumUtteranceTokens.set -> void
+AiDotNet.Audio.Emotion.Emotion2VecOptions.PositionalGroups.get -> int
+AiDotNet.Audio.Emotion.Emotion2VecOptions.PositionalGroups.set -> void
+AiDotNet.Audio.Emotion.Emotion2VecOptions.PositionalKernelSize.get -> int
+AiDotNet.Audio.Emotion.Emotion2VecOptions.PositionalKernelSize.set -> void
+override AiDotNet.Audio.Emotion.Emotion2Vec<T>.CopyGeneratedLayerAliasesTo(AiDotNet.NeuralNetworks.NeuralNetworkBase<T>! destination) -> void
+override AiDotNet.Audio.Emotion.Emotion2Vec<T>.GetExtraTrainableLayers() -> System.Collections.Generic.IEnumerable<AiDotNet.NeuralNetworks.Layers.LayerBase<T>?>!
+override AiDotNet.Audio.Emotion.Emotion2Vec<T>.GetGeneratedAdditionalLayerGroups() -> System.Collections.Generic.IEnumerable<AiDotNet.NeuralNetworks.NeuralNetworkBase<T>.GeneratedAdditionalLayerGroup!>!
+override AiDotNet.Audio.Emotion.Emotion2Vec<T>.RebindLayerAliases(System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.ILayer<T>!>! previousLayers, System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.ILayer<T>!>! replacementLayers) -> void
+AiDotNet.Audio.Emotion.HuBERTSEROptions.FeatureEncoderDim.get -> int
+AiDotNet.Audio.Emotion.HuBERTSEROptions.FeatureEncoderDim.set -> void
+AiDotNet.Audio.Emotion.HuBERTSEROptions.LayerDropRate.get -> double
+AiDotNet.Audio.Emotion.HuBERTSEROptions.LayerDropRate.set -> void
+AiDotNet.Audio.Emotion.HuBERTSEROptions.MaskTimeProbability.get -> double
+AiDotNet.Audio.Emotion.HuBERTSEROptions.MaskTimeProbability.set -> void
+AiDotNet.Audio.Emotion.WavLMSEROptions.ClassifierHiddenDim.get -> int
+AiDotNet.Audio.Emotion.WavLMSEROptions.ClassifierHiddenDim.set -> void
+AiDotNet.Audio.Emotion.WavLMSEROptions.LayerDropRate.get -> double
+AiDotNet.Audio.Emotion.WavLMSEROptions.LayerDropRate.set -> void
+AiDotNet.Audio.Emotion.WavLMSEROptions.MaskTimeProbability.get -> double
+AiDotNet.Audio.Emotion.WavLMSEROptions.MaskTimeProbability.set -> void
+AiDotNet.Audio.Speaker.WavLMSpeakerOptions.DelayWidths.get -> int[]!
+AiDotNet.Audio.Speaker.WavLMSpeakerOptions.DelayWidths.set -> void
+AiDotNet.Audio.Speaker.WavLMSpeakerOptions.LayerDropRate.get -> double
+AiDotNet.Audio.Speaker.WavLMSpeakerOptions.LayerDropRate.set -> void
+AiDotNet.Audio.Speaker.WavLMSpeakerOptions.MaskTimeProbability.get -> double
+AiDotNet.Audio.Speaker.WavLMSpeakerOptions.MaskTimeProbability.set -> void
+override AiDotNet.Audio.Emotion.HuBERTSER<T>.GetNamedLayerActivations(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> System.Collections.Generic.Dictionary<string!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!
+AiDotNet.Audio.Speaker.WavLMSpeaker<T>.LoadTorchWeights(System.Func<string!, int[]!, double[]!>! read) -> void
+AiDotNet.Audio.Speaker.WavLMSpeaker<T>.LoadTorchWeights(System.Func<string!, int[]!, double[]!>! read, System.Func<string!, bool>? has) -> void
+override AiDotNet.Audio.Speaker.WavLMSpeaker<T>.GetNamedLayerActivations(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> System.Collections.Generic.Dictionary<string!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!
+override AiDotNet.Audio.Emotion.HuBERTSER<T>.PreprocessAudio(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! rawAudio) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.Audio.Speaker.WavLMSpeaker<T>.ForwardForTraining(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*AiDotNet.Audio.Emotion.Emotion2VecOptions.NumMels.get -> int
+*REMOVED*AiDotNet.Audio.Emotion.Emotion2VecOptions.NumMels.set -> void
+*REMOVED*AiDotNet.Audio.Emotion.Emotion2VecOptions.FftSize.get -> int
+*REMOVED*AiDotNet.Audio.Emotion.Emotion2VecOptions.FftSize.set -> void
+*REMOVED*AiDotNet.Audio.Emotion.Emotion2VecOptions.HopLength.get -> int
+*REMOVED*AiDotNet.Audio.Emotion.Emotion2VecOptions.HopLength.set -> void
+*REMOVED*AiDotNet.Audio.Emotion.HuBERTSEROptions.NumMels.get -> int
+*REMOVED*AiDotNet.Audio.Emotion.HuBERTSEROptions.NumMels.set -> void
+*REMOVED*AiDotNet.Audio.Emotion.HuBERTSEROptions.FftSize.set -> void
+*REMOVED*AiDotNet.Audio.Emotion.HuBERTSEROptions.FftSize.get -> int
+*REMOVED*AiDotNet.Audio.Emotion.HuBERTSEROptions.HopLength.get -> int
+*REMOVED*AiDotNet.Audio.Emotion.HuBERTSEROptions.HopLength.set -> void
+*REMOVED*AiDotNet.Audio.Emotion.WavLMSEROptions.NumMels.set -> void
+*REMOVED*AiDotNet.Audio.Emotion.WavLMSEROptions.NumMels.get -> int
+*REMOVED*AiDotNet.Audio.Emotion.WavLMSEROptions.FftSize.get -> int
+*REMOVED*AiDotNet.Audio.Emotion.WavLMSEROptions.FftSize.set -> void
+*REMOVED*AiDotNet.Audio.Emotion.WavLMSEROptions.HopLength.get -> int
+*REMOVED*AiDotNet.Audio.Emotion.WavLMSEROptions.HopLength.set -> void
+*REMOVED*AiDotNet.Audio.Emotion.WavLMSEROptions.FeatureLayerIndex.get -> int
+*REMOVED*AiDotNet.Audio.Emotion.WavLMSEROptions.FeatureLayerIndex.set -> void
+*REMOVED*AiDotNet.Audio.Speaker.WavLMSpeakerOptions.NumMels.set -> void
+*REMOVED*AiDotNet.Audio.Speaker.WavLMSpeakerOptions.NumMels.get -> int
+*REMOVED*AiDotNet.Audio.Speaker.WavLMSpeakerOptions.FftSize.get -> int
+*REMOVED*AiDotNet.Audio.Speaker.WavLMSpeakerOptions.FftSize.set -> void
+*REMOVED*AiDotNet.Audio.Speaker.WavLMSpeakerOptions.HopLength.set -> void
+*REMOVED*AiDotNet.Audio.Speaker.WavLMSpeakerOptions.HopLength.get -> int
+*REMOVED*AiDotNet.Audio.Speaker.WavLMSpeakerOptions.PoolingStrategy.set -> void
+*REMOVED*AiDotNet.Audio.Speaker.WavLMSpeakerOptions.PoolingStrategy.get -> string!
+*REMOVED*AiDotNet.Audio.Emotion.HuBERTSEROptions.Variant.get -> string!
+*REMOVED*AiDotNet.Audio.Emotion.HuBERTSEROptions.Variant.set -> void
+static AiDotNet.Helpers.LayerHelper<T>.CreateDefaultEmotion2VecLayers(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, AiDotNet.Audio.Emotion.Emotion2VecOptions? options = null) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
+static AiDotNet.Helpers.LayerHelper<T>.CreateDefaultHuBERTSERLayers(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, AiDotNet.Audio.Emotion.HuBERTSEROptions? options = null) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
+static AiDotNet.Helpers.LayerHelper<T>.CreateDefaultWavLMSERLayers(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, AiDotNet.Audio.Emotion.WavLMSEROptions? options = null) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
+static AiDotNet.Helpers.LayerHelper<T>.CreateDefaultWavLMSpeakerLayers(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, AiDotNet.Audio.Speaker.WavLMSpeakerOptions? options = null) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!

@@ -6195,15 +6195,13 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
             }
             else if (model.ClassName == "HuBERTSER" && model.TypeParameterCount == 1)
             {
-                // Preserve HuBERT's transformer encoder plus the SER classification
-                // head at reduced public width/depth for the generated timeout probe.
+                // The published network, narrower and with two layers. The 2,048 samples of the input give six frames.
                 constructorExpr = $"new {typeName}<double>(new AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<double>(" +
                     "inputType: AiDotNet.Enums.InputType.TwoDimensional, " +
                     "taskType: AiDotNet.Enums.NeuralNetworkTaskType.MultiClassClassification, " +
                     "inputHeight: 64, inputWidth: 32, inputDepth: 1, outputSize: 4), " +
-                    "new AiDotNet.Audio.Emotion.HuBERTSEROptions { NumMels = 32, " +
-                    "TransformerDim = 32, NumTransformerLayers = 1, NumAttentionHeads = 4, " +
-                    "FeedForwardDim = 64, ClassifierHiddenDim = 16 })";
+                    "new AiDotNet.Audio.Emotion.HuBERTSEROptions { TransformerDim = 32, NumTransformerLayers = 2, NumAttentionHeads = 4, FeedForwardDim = 64, FeatureEncoderDim = 16, ClassifierHiddenDim = 16, NumClasses = 4, DropoutRate = 0.0, LayerDropRate = 0.0, " +
+                    "MaskTimeProbability = 0.0, EmotionLabels = new[] { \"neutral\", \"happy\", \"sad\", \"angry\" } })";
             }
             else if (model.ClassName == "RoomImpulseResponse" && model.TypeParameterCount == 1)
             {
@@ -8606,15 +8604,14 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
             }
             else if (model.ClassName == "Emotion2Vec" && model.TypeParameterCount == 1)
             {
-                // Keep the native emotion2vec topology while bounding the
-                // generated audio fixture to a four-wide utterance embedding.
+                // The published network, narrower and with two layers. The 2,048 samples of the input give six frames.
                 constructorExpr = $"new {typeName}<double>(new AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<double>(" +
                     "inputType: AiDotNet.Enums.InputType.TwoDimensional, " +
                     "taskType: AiDotNet.Enums.NeuralNetworkTaskType.MultiClassClassification, " +
-                    "inputHeight: 4, inputWidth: 16, inputDepth: 1, outputSize: 4), " +
-                    "new AiDotNet.Audio.Emotion.Emotion2VecOptions { NumMels = 4, TransformerDim = 4, " +
-                    "NumTransformerLayers = 1, NumAttentionHeads = 1, FeedForwardDim = 8, NumClasses = 4, " +
-                    "SampleRate = 16000, FftSize = 16, HopLength = 8, DropoutRate = 0.0 })";
+                    "inputHeight: 64, inputWidth: 32, inputDepth: 1, outputSize: 4), " +
+                    "new AiDotNet.Audio.Emotion.Emotion2VecOptions { TransformerDim = 32, NumTransformerLayers = 2, NumAttentionHeads = 4, " +
+                    "FeedForwardDim = 64, NumUtteranceTokens = 2, NumClasses = 4, ConvChannels = new[] { 16, 16, 16, 16, 16, 16, 16 }, " +
+                    "EmotionLabels = new[] { \"angry\", \"happy\", \"neutral\", \"sad\" }, DropoutRate = 0.0, LayerDropRate = 0.0 })";
             }
             else if (model.ClassName == "MusicGenModel" && model.TypeParameterCount == 1)
             {
@@ -10784,20 +10781,13 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
             }
             else if (model.ClassName == "WavLMSER" && model.TypeParameterCount == 1)
             {
-                // The paper-scale WavLM Base encoder remains the production default (768 hidden,
-                // 12 layers, 12 heads, 3072 FFN). FP32 was applied first and measured insufficient:
-                // its exact generated class still took 98 seconds and failed four training/clone
-                // invariants. Exercise the same feature-projection -> Transformer -> emotion-head
-                // topology at CI-smoke scale through public options; only this generated fixture shrinks.
+                // The published network, narrower and with two layers. The 2,048 samples of the input give six frames.
                 constructorExpr = $"new {typeName}<double>(new AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<double>(" +
-                    "inputType: AiDotNet.Enums.InputType.ThreeDimensional, " +
+                    "inputType: AiDotNet.Enums.InputType.TwoDimensional, " +
                     "taskType: AiDotNet.Enums.NeuralNetworkTaskType.MultiClassClassification, " +
                     "inputHeight: 64, inputWidth: 32, inputDepth: 1, outputSize: 4), " +
-                    "new AiDotNet.Audio.Emotion.WavLMSEROptions { NumMels = 64, HiddenDim = 32, " +
-                    "NumLayers = 1, NumAttentionHeads = 2, FeedForwardDim = 64, FeatureEncoderDim = 16, " +
-                    "NumClasses = 4, EmotionLabels = new[] { \"neutral\", \"happy\", \"sad\", \"angry\" }, " +
-                    // WavLM Table IX: Base emotion recognition uses lr=1e-4 (batch size 32).
-                    "LearningRate = 0.0001, DropoutRate = 0.0 })";
+                    "new AiDotNet.Audio.Emotion.WavLMSEROptions { HiddenDim = 32, NumLayers = 2, NumAttentionHeads = 4, FeedForwardDim = 64, FeatureEncoderDim = 16, ClassifierHiddenDim = 16, NumClasses = 4, DropoutRate = 0.0, LayerDropRate = 0.0, " +
+                    "MaskTimeProbability = 0.0, EmotionLabels = new[] { \"neutral\", \"happy\", \"sad\", \"angry\" } })";
             }
             else if (model.ClassName == "PSRT" && model.TypeParameterCount == 1)
             {
@@ -18081,6 +18071,18 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
             }
             else
             {
+                if (model.ClassName == "Emotion2Vec")
+                {
+                    // Waveform normalization removes the difference between two constant levels. Vary the tone instead.
+                    string emotionScalar = useFloat ? "float" : "double";
+                    sb.AppendLine($"    protected override AiDotNet.Tensors.LinearAlgebra.Tensor<{emotionScalar}> CreateDistinctProbe(int[] shape, double level)");
+                    sb.AppendLine("    {");
+                    sb.AppendLine($"        var audio = new AiDotNet.Tensors.LinearAlgebra.Tensor<{emotionScalar}>(shape);");
+                    sb.AppendLine("        for (int i = 0; i < audio.Length; i++)");
+                    sb.AppendLine($"            audio[i] = ({emotionScalar})System.Math.Sin((0.07 + (level * 0.31)) * i);");
+                    sb.AppendLine("        return audio;");
+                    sb.AppendLine("    }");
+                }
                 // The generic audio fixture is [1, 64, 32], but a model whose constructor was
                 // pinned per-model carries its own bounded geometry - MedicalASR at 64x16 with
                 // NumMels = 16, Emotion2Vec at 4x16, MT3 at 32x32. Emitting

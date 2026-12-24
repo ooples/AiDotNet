@@ -48,6 +48,8 @@ public class TripleTextConditionerPaperTests
             .Where(part => part.Item3)
             .Select(part => (Values: TextEncoderReference.Values(expected, part.Item1), Length: part.Item2)).ToArray();
         var rows = Enumerable.Range(0, 2).SelectMany(b => ids.SelectMany(part => part.Values.Skip(b * part.Length).Take(part.Length))).ToArray();
+        Assert.Equal(rows.Length / 2, model.MaxSequenceLength);
+        Assert.Equal(model.MaxSequenceLength, model.TokenizeBatch(new[] { "a cat", "the dog" }).Shape[1]);
         var sequence = model.EncodeText(new AiDotNet.Tensors.LinearAlgebra.Tensor<double>(
             new[] { 2, rows.Length / 2 }, new AiDotNet.Tensors.LinearAlgebra.Vector<double>(rows)));
 
@@ -167,7 +169,8 @@ public class CLIPTextConditionerPaperTests
         await Task.Yield();
         using var reference = new TextEncoderReference("clip_gelu");
         // Hugging Face's CLIPTextModel, the text encoder of Stable Diffusion 1.x.
-        var model = Create(reference.Checkpoint(rename: n => n == "text_projection.weight" ? null : n));
+        var model = Create(reference.Checkpoint(rename: n => n == "text_projection.weight" ? null : n,
+            config: c => c["architectures"] = new Newtonsoft.Json.Linq.JArray("CLIPTextModel")));
         var encoded = model.EncodeText(reference.Ids);
         var pooled = model.GetPooledEmbedding(encoded);
         Assert.Equal(new[] { 2, 12 }, pooled.Shape.ToArray());

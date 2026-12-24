@@ -59,7 +59,11 @@ public class T5TextConditioner<T> : TextConditioningBase<T>
         // first used, so a large variant costs nothing yet.
         InitializeLayers();
         using var checkpoint = TextEncoderCheckpoint.OpenWeights(options, name => name == SharedTable || name.StartsWith("encoder.", StringComparison.Ordinal));
-        if (checkpoint is not null) LoadTorchWeights(checkpoint.Weights);
+        if (checkpoint is not null)
+        {
+            LoadTorchWeights(checkpoint.Weights);
+            TextEncoderCheckpoint.RequireT5WeightsUsed(checkpoint);
+        }
     }
 
     private const string SharedTable = "shared.weight";
