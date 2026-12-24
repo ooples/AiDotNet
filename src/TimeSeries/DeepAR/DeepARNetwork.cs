@@ -471,14 +471,7 @@ internal sealed class DeepARNetwork<T>
             top = Step(Input(previous, scale, historyCovariates, t, embedding), state, training: false, random);
         }
         int rows = batch * samples;
-        Tensor<T> Repeat(Tensor<T> x)
-        {
-            var r = new Tensor<T>(new[] { rows, x.Shape[1] });
-            for (int b = 0; b < batch; b++)
-                for (int s = 0; s < samples; s++)
-                    for (int j = 0; j < x.Shape[1]; j++) r[b * samples + s, j] = x[b, j];
-            return r;
-        }
+        Tensor<T> Repeat(Tensor<T> x) => _engine.TensorRepeatInterleave(x, samples, 0);
         var paths = new State(state.Hidden.Select(Repeat).ToArray(), state.Cell.Select(Repeat).ToArray());
         var rowEmbedding = embedding is null ? null : Repeat(embedding);
         var rowScale = new double[rows];
@@ -515,10 +508,13 @@ internal sealed class DeepARNetwork<T>
         {
             var output = Step(Input(last, rowScale, rowCovariates, h, rowEmbedding), paths, training: false, random);
             var p = Parameters(output, rowScale);
+            // Bring each [rows, 1] parameter column to the host once for the per-path random draws.
+            var aValues = p.A.Cast<double>().ToArray();
+            var bValues = p.B.Cast<double>().ToArray();
+            var cValues = p.C?.Cast<double>().ToArray();
             for (int r = 0; r < rows; r++)
             {
-                double draw = Draw(NumOps.ToDouble(p.A[r, 0]), NumOps.ToDouble(p.B[r, 0]), p.C is null ? 0 : NumOps.ToDouble(p.C[r, 0]),
-                    streams[r]);
+                double draw = Draw(aValues[r], bValues[r], cValues?[r] ?? 0.0, streams[r]);
                 result[r / samples][r % samples][h] = draw;
                 last[r] = draw;
             }
