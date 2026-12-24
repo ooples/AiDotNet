@@ -300,7 +300,7 @@ public partial class RiffusionModel<T> : LatentDiffusionModelBase<T>
     /// <param name="prompt">Text description of the desired music.</param>
     /// <param name="negativePrompt">Optional negative prompt.</param>
     /// <param name="durationSeconds">Desired audio duration in seconds.</param>
-    /// <param name="numInferenceSteps">Number of denoising steps.</param>
+    /// <param name="numInferenceSteps">Denoising steps. Omit to use the configured count or 50.</param>
     /// <param name="guidanceScale">Classifier-free guidance scale.</param>
     /// <param name="seed">Optional random seed.</param>
     /// <returns>Generated spectrogram tensor.</returns>
@@ -308,7 +308,7 @@ public partial class RiffusionModel<T> : LatentDiffusionModelBase<T>
         string prompt,
         string? negativePrompt = null,
         double durationSeconds = 5.0,
-        int numInferenceSteps = 50,
+        int? numInferenceSteps = null,
         double? guidanceScale = null,
         int? seed = null)
     {
@@ -321,7 +321,7 @@ public partial class RiffusionModel<T> : LatentDiffusionModelBase<T>
             negativePrompt,
             width,
             height,
-            numInferenceSteps,
+            InferenceSteps(numInferenceSteps),
             guidanceScale,
             seed);
     }
@@ -429,7 +429,7 @@ public partial class RiffusionModel<T> : LatentDiffusionModelBase<T>
     /// <param name="promptB">Second style description.</param>
     /// <param name="alpha">Interpolation factor (0 = promptA, 1 = promptB).</param>
     /// <param name="durationSeconds">Audio duration.</param>
-    /// <param name="numInferenceSteps">Denoising steps.</param>
+    /// <param name="numInferenceSteps">Denoising steps. Omit to use the configured count or 50.</param>
     /// <param name="guidanceScale">Guidance scale.</param>
     /// <param name="seed">Random seed.</param>
     /// <returns>Interpolated spectrogram.</returns>
@@ -438,17 +438,18 @@ public partial class RiffusionModel<T> : LatentDiffusionModelBase<T>
         string promptB,
         double alpha = 0.5,
         double durationSeconds = 5.0,
-        int numInferenceSteps = 50,
+        int? numInferenceSteps = null,
         double? guidanceScale = null,
         int? seed = null)
     {
+        int steps = InferenceSteps(numInferenceSteps);
         EnsureInitialized();
         alpha = MathPolyfill.Clamp(alpha, 0.0, 1.0);
 
         if (_conditioner == null)
         {
             // Without conditioning, just generate with promptA
-            return GenerateSpectrogram(promptA, null, durationSeconds, numInferenceSteps, guidanceScale, seed);
+            return GenerateSpectrogram(promptA, null, durationSeconds, steps, guidanceScale, seed);
         }
 
         // Get embeddings for both prompts
@@ -475,7 +476,7 @@ public partial class RiffusionModel<T> : LatentDiffusionModelBase<T>
         var uncondEmbed = _conditioner.GetUnconditionalEmbedding(1);
 
         // Set up scheduler
-        SetSchedulerTimesteps(numInferenceSteps, latentShape);
+        SetSchedulerTimesteps(steps, latentShape);
         latents = ScaleInitialNoise(latents);
 
         // Denoising loop with interpolated embedding
@@ -508,7 +509,7 @@ public partial class RiffusionModel<T> : LatentDiffusionModelBase<T>
     /// <param name="prompt">Text description of the desired music.</param>
     /// <param name="negativePrompt">Optional negative prompt.</param>
     /// <param name="durationSeconds">Desired audio duration.</param>
-    /// <param name="numInferenceSteps">Denoising steps.</param>
+    /// <param name="numInferenceSteps">Denoising steps. Omit to use the configured count or 50.</param>
     /// <param name="guidanceScale">Guidance scale.</param>
     /// <param name="seed">Random seed.</param>
     /// <returns>Audio waveform tensor.</returns>
@@ -516,7 +517,7 @@ public partial class RiffusionModel<T> : LatentDiffusionModelBase<T>
         string prompt,
         string? negativePrompt = null,
         double durationSeconds = 5.0,
-        int numInferenceSteps = 50,
+        int? numInferenceSteps = null,
         double? guidanceScale = null,
         int? seed = null)
     {
@@ -524,7 +525,7 @@ public partial class RiffusionModel<T> : LatentDiffusionModelBase<T>
             prompt,
             negativePrompt,
             durationSeconds,
-            numInferenceSteps,
+            InferenceSteps(numInferenceSteps),
             guidanceScale,
             seed);
 

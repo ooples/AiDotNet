@@ -267,7 +267,7 @@ public partial class Zero123Model<T> : LatentDiffusionModelBase<T>
     /// <param name="polarAngle">Polar angle change in degrees (vertical rotation).</param>
     /// <param name="azimuthAngle">Azimuth angle change in degrees (horizontal rotation).</param>
     /// <param name="radiusChange">Change in camera distance (0 = same distance), the paper's delta r.</param>
-    /// <param name="numInferenceSteps">Number of denoising steps.</param>
+    /// <param name="numInferenceSteps">Denoising steps. Omit to use the configured count or 50.</param>
     /// <param name="guidanceScale">Classifier-free guidance scale.</param>
     /// <param name="seed">Optional random seed.</param>
     /// <returns>The generated novel view image.</returns>
@@ -276,7 +276,7 @@ public partial class Zero123Model<T> : LatentDiffusionModelBase<T>
         double polarAngle,
         double azimuthAngle,
         double radiusChange = 0.0,
-        int numInferenceSteps = 50,
+        int? numInferenceSteps = null,
         double? guidanceScale = null,
         int? seed = null)
     {
@@ -299,7 +299,7 @@ public partial class Zero123Model<T> : LatentDiffusionModelBase<T>
         var effectiveGuidanceScale = guidanceScale ?? GuidanceScale;
 
         // Set up scheduler
-        SetSchedulerTimesteps(numInferenceSteps, latentShape);
+        SetSchedulerTimesteps(InferenceSteps(numInferenceSteps), latentShape);
         latents = ScaleInitialNoise(latents);
 
         // Denoising loop
@@ -340,7 +340,7 @@ public partial class Zero123Model<T> : LatentDiffusionModelBase<T>
     /// <param name="inputImage">The input image.</param>
     /// <param name="numViews">Number of views to generate.</param>
     /// <param name="polarAngle">Fixed polar angle for all views.</param>
-    /// <param name="numInferenceSteps">Denoising steps per view.</param>
+    /// <param name="numInferenceSteps">Denoising steps. Omit to use the configured count or 50.</param>
     /// <param name="guidanceScale">Guidance scale.</param>
     /// <param name="seed">Random seed.</param>
     /// <returns>List of generated views.</returns>
@@ -348,7 +348,7 @@ public partial class Zero123Model<T> : LatentDiffusionModelBase<T>
         Tensor<T> inputImage,
         int numViews = 8,
         double polarAngle = 0.0,
-        int numInferenceSteps = 50,
+        int? numInferenceSteps = null,
         double? guidanceScale = null,
         int? seed = null)
     {
@@ -365,7 +365,7 @@ public partial class Zero123Model<T> : LatentDiffusionModelBase<T>
                 polarAngle,
                 azimuth,
                 radiusChange: 0.0,
-                numInferenceSteps,
+                InferenceSteps(numInferenceSteps),
                 guidanceScale,
                 viewSeed);
 
@@ -381,7 +381,7 @@ public partial class Zero123Model<T> : LatentDiffusionModelBase<T>
     /// <param name="inputImage">The input image.</param>
     /// <param name="azimuthAngles">List of azimuth angles.</param>
     /// <param name="polarAngles">List of polar angles.</param>
-    /// <param name="numInferenceSteps">Denoising steps.</param>
+    /// <param name="numInferenceSteps">Denoising steps. Omit to use the configured count or 50.</param>
     /// <param name="guidanceScale">Guidance scale.</param>
     /// <param name="seed">Random seed.</param>
     /// <returns>List of generated views.</returns>
@@ -389,7 +389,7 @@ public partial class Zero123Model<T> : LatentDiffusionModelBase<T>
         Tensor<T> inputImage,
         double[] azimuthAngles,
         double[] polarAngles,
-        int numInferenceSteps = 50,
+        int? numInferenceSteps = null,
         double? guidanceScale = null,
         int? seed = null)
     {
@@ -405,7 +405,7 @@ public partial class Zero123Model<T> : LatentDiffusionModelBase<T>
                 polar,
                 azimuthAngles[i],
                 radiusChange: 0.0,
-                numInferenceSteps,
+                InferenceSteps(numInferenceSteps),
                 guidanceScale,
                 viewSeed);
 

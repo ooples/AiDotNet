@@ -352,7 +352,7 @@ public partial class PointEModel<T> : ThreeDDiffusionModelBase<T>
     public override Mesh3D<T> ImageTo3D(
         Tensor<T> inputImage,
         int numViews = 4,
-        int numInferenceSteps = 50,
+        int? numInferenceSteps = null,
         double guidanceScale = 3.0,
         int? seed = null)
         => throw new NotSupportedException(ImageTo3DUnsupportedMessage);
@@ -368,7 +368,7 @@ public partial class PointEModel<T> : ThreeDDiffusionModelBase<T>
     /// <param name="prompt">Text description of the 3D object.</param>
     /// <param name="negativePrompt">Optional negative prompt.</param>
     /// <param name="numPoints">Number of points to generate.</param>
-    /// <param name="numInferenceSteps">Number of denoising steps.</param>
+    /// <param name="numInferenceSteps">Denoising steps. Omit to use the configured count or 64.</param>
     /// <param name="guidanceScale">Classifier-free guidance scale.</param>
     /// <param name="seed">Optional random seed.</param>
     /// <returns>Point cloud tensor [1, numPoints, 6] with XYZ + RGB per point.</returns>
@@ -376,7 +376,7 @@ public partial class PointEModel<T> : ThreeDDiffusionModelBase<T>
         string prompt,
         string? negativePrompt = null,
         int? numPoints = null,
-        int numInferenceSteps = 64,
+        int? numInferenceSteps = null,
         double guidanceScale = 3.0,
         int? seed = null)
     {
@@ -421,7 +421,7 @@ public partial class PointEModel<T> : ThreeDDiffusionModelBase<T>
         var points = SampleNoiseTensor(pointCloudShape, rng);
 
         // Set up scheduler
-        SetSchedulerTimesteps(numInferenceSteps, pointCloudShape);
+        SetSchedulerTimesteps(InferenceSteps(numInferenceSteps, fallback: 64), pointCloudShape);
         points = ScaleInitialNoise(points);
 
         // Denoising loop
@@ -455,7 +455,7 @@ public partial class PointEModel<T> : ThreeDDiffusionModelBase<T>
     /// </summary>
     /// <param name="image">Input image tensor [batch, channels, height, width].</param>
     /// <param name="numPoints">Number of points to generate.</param>
-    /// <param name="numInferenceSteps">Number of denoising steps.</param>
+    /// <param name="numInferenceSteps">Denoising steps. Omit to use the configured count or 64.</param>
     /// <param name="seed">Optional random seed.</param>
     /// <returns>Point cloud tensor [1, numPoints, 6].</returns>
     /// <remarks>
@@ -479,7 +479,7 @@ public partial class PointEModel<T> : ThreeDDiffusionModelBase<T>
     public virtual Tensor<T> GenerateFromImage(
         Tensor<T> image,
         int? numPoints = null,
-        int numInferenceSteps = 64,
+        int? numInferenceSteps = null,
         int? seed = null)
     {
         var effectiveNumPoints = numPoints ?? DefaultPointCount;
@@ -492,7 +492,7 @@ public partial class PointEModel<T> : ThreeDDiffusionModelBase<T>
         var rng = CreateInferenceRng(seed);
         var points = SampleNoiseTensor(pointCloudShape, rng);
 
-        SetSchedulerTimesteps(numInferenceSteps, pointCloudShape);
+        SetSchedulerTimesteps(InferenceSteps(numInferenceSteps, fallback: 64), pointCloudShape);
         points = ScaleInitialNoise(points);
 
         foreach (var timestep in Scheduler.Timesteps)

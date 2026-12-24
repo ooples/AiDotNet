@@ -609,7 +609,7 @@ public partial class UpscaleAVideoModel<T> : VideoDiffusionModelBase<T>
     /// </summary>
     /// <param name="lowResolutionVideo">Input video in [B,F,C,H,W] layout.</param>
     /// <param name="prompt">Optional text guidance prompt.</param>
-    /// <param name="numInferenceSteps">DDIM denoising steps.</param>
+    /// <param name="numInferenceSteps">Denoising steps. Omit to use the configured count or 30.</param>
     /// <param name="guidanceScale">Classifier-free guidance scale.</param>
     /// <param name="seed">Optional deterministic inference seed.</param>
     /// <param name="noiseLevel">Low-resolution noise level (the noise-level class label), in [0, <see cref="UpscaleAVideoOptions{T}.MaxNoiseLevel"/>] (default 200).</param>
@@ -623,7 +623,7 @@ public partial class UpscaleAVideoModel<T> : VideoDiffusionModelBase<T>
     public Tensor<T> Upscale(
         Tensor<T> lowResolutionVideo,
         string prompt = "best quality, extremely detailed",
-        int numInferenceSteps = 75,
+        int? numInferenceSteps = null,
         double guidanceScale = 9.0,
         int? seed = null,
         int noiseLevel = 20,
@@ -634,6 +634,8 @@ public partial class UpscaleAVideoModel<T> : VideoDiffusionModelBase<T>
         IReadOnlyCollection<int>? propagationSteps = null,
         string negativePrompt = "blur, worst quality")
     {
+        // The authors' inference_upscale_a_video.py, line 76.
+        int steps = InferenceSteps(numInferenceSteps, fallback: 30);
         EnsureInitialized();
         int originalRank = lowResolutionVideo.Rank;
         if (originalRank == 3)
@@ -644,7 +646,7 @@ public partial class UpscaleAVideoModel<T> : VideoDiffusionModelBase<T>
                 [1, lowResolutionVideo.Shape[0], lowResolutionVideo.Shape[1], lowResolutionVideo.Shape[2], lowResolutionVideo.Shape[3]]);
         else if (originalRank != 5)
             throw new ArgumentException("Upscale-A-Video expects [C,H,W], [F,C,H,W], or [B,F,C,H,W] input.", nameof(lowResolutionVideo));
-        if (numInferenceSteps <= 0)
+        if (steps <= 0)
             throw new ArgumentOutOfRangeException(nameof(numInferenceSteps));
         if ((uint)noiseLevel > (uint)_maxNoiseLevel)
             throw new ArgumentOutOfRangeException(nameof(noiseLevel), noiseLevel,
@@ -693,7 +695,7 @@ public partial class UpscaleAVideoModel<T> : VideoDiffusionModelBase<T>
 
         var latentShape = new[] { batch, LATENT_CHANNELS, frames, height, width };
         // The token count reads a rank-5 latent as frame-first [batch, frames, channels, height, width].
-        SetSchedulerTimesteps(numInferenceSteps, new[] { batch, frames, LATENT_CHANNELS, height, width });
+        SetSchedulerTimesteps(steps, new[] { batch, frames, LATENT_CHANNELS, height, width });
         var rng = CreateInferenceRng(seed);
         var conditionNoise = DiffusionNoiseHelper<T>.SampleGaussian(cleanCondition.Shape.ToArray(), rng);
         var noisedCondition = new Tensor<T>(cleanCondition._shape,

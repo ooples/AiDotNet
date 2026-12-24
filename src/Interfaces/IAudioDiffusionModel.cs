@@ -90,7 +90,7 @@ public interface IAudioDiffusionModel<T> : IDiffusionModel<T>
     /// <param name="prompt">Text description of the desired audio.</param>
     /// <param name="negativePrompt">What to avoid in the audio.</param>
     /// <param name="durationSeconds">Length of audio to generate.</param>
-    /// <param name="numInferenceSteps">The number of denoising steps, or null for the options' or the published number.</param>
+    /// <param name="numInferenceSteps">Denoising steps. Omit to use the configured count or the model default.</param>
     /// <param name="guidanceScale">Classifier-free guidance scale.</param>
     /// <param name="seed">Optional random seed.</param>
     /// <returns>Audio waveform tensor [batch, samples] or [batch, channels, samples] for stereo.</returns>
@@ -139,7 +139,7 @@ public interface IAudioDiffusionModel<T> : IDiffusionModel<T>
     /// <param name="text">The text to speak.</param>
     /// <param name="speakerEmbedding">Optional speaker embedding for voice cloning.</param>
     /// <param name="speakingRate">Speed multiplier (1.0 = normal).</param>
-    /// <param name="numInferenceSteps">Number of denoising steps.</param>
+    /// <param name="numInferenceSteps">Denoising steps. Omit to use the configured count or the model default.</param>
     /// <param name="seed">Optional random seed.</param>
     /// <returns>Audio waveform tensor.</returns>
     /// <remarks>
@@ -154,7 +154,7 @@ public interface IAudioDiffusionModel<T> : IDiffusionModel<T>
         string text,
         Tensor<T>? speakerEmbedding = null,
         double speakingRate = 1.0,
-        int numInferenceSteps = 50,
+        int? numInferenceSteps = null,
         int? seed = null);
 
     /// <summary>
@@ -164,7 +164,7 @@ public interface IAudioDiffusionModel<T> : IDiffusionModel<T>
     /// <param name="prompt">Text description of the transformation.</param>
     /// <param name="negativePrompt">What to avoid.</param>
     /// <param name="strength">Transformation strength (0.0-1.0).</param>
-    /// <param name="numInferenceSteps">Number of denoising steps.</param>
+    /// <param name="numInferenceSteps">Denoising steps. Omit to use the configured count or the model default.</param>
     /// <param name="guidanceScale">Classifier-free guidance scale.</param>
     /// <param name="seed">Optional random seed.</param>
     /// <returns>Transformed audio waveform.</returns>
@@ -181,7 +181,7 @@ public interface IAudioDiffusionModel<T> : IDiffusionModel<T>
         string prompt,
         string? negativePrompt = null,
         double strength = 0.5,
-        int numInferenceSteps = 100,
+        int? numInferenceSteps = null,
         double guidanceScale = 3.0,
         int? seed = null);
 
@@ -191,7 +191,7 @@ public interface IAudioDiffusionModel<T> : IDiffusionModel<T>
     /// <param name="inputAudio">The audio to continue from.</param>
     /// <param name="prompt">Optional text guidance for continuation.</param>
     /// <param name="extensionSeconds">How many seconds to add.</param>
-    /// <param name="numInferenceSteps">Number of denoising steps.</param>
+    /// <param name="numInferenceSteps">Denoising steps. Omit to use the configured count or the model default.</param>
     /// <param name="seed">Optional random seed.</param>
     /// <returns>Extended audio waveform (original + continuation).</returns>
     /// <remarks>
@@ -205,7 +205,7 @@ public interface IAudioDiffusionModel<T> : IDiffusionModel<T>
         Tensor<T> inputAudio,
         string? prompt = null,
         double extensionSeconds = 5.0,
-        int numInferenceSteps = 100,
+        int? numInferenceSteps = null,
         int? seed = null);
 
     /// <summary>

@@ -205,12 +205,12 @@ public partial class Wonder3DModel<T> : ThreeDDiffusionModelBase<T>
 
     /// <inheritdoc />
     public override Tensor<T> GeneratePointCloud(string prompt, string? negativePrompt = null,
-        int? numPoints = null, int numInferenceSteps = 50, double guidanceScale = 7.5, int? seed = null)
+        int? numPoints = null, int? numInferenceSteps = null, double guidanceScale = 7.5, int? seed = null)
         => new Tensor<T>(new[] { 1, numPoints ?? DefaultPointCount, 6 });
 
     /// <inheritdoc />
     public override Mesh3D<T> GenerateMesh(string prompt, string? negativePrompt = null,
-        int resolution = 256, int numInferenceSteps = 50, double guidanceScale = 7.5, int? seed = null)
+        int resolution = 256, int? numInferenceSteps = null, double guidanceScale = 7.5, int? seed = null)
         => new() { Vertices = new Tensor<T>(new[] { 1, 3 }), Faces = new int[0, 3] };
 
     #endregion

@@ -193,6 +193,57 @@ public class PublishedInferenceStepsTests
         Assert.Equal(Batch(result, null).Skip(1), partly.Skip(1));
     }
 
+    public static IEnumerable<object[]> SchedulersOfABatch()
+    {
+        yield return Scheduler("DDIM", config => new DDIMScheduler<double>(config));
+        yield return Scheduler("PNDM", config => new PNDMScheduler<double>(config));
+        yield return Scheduler("DPM-Solver multistep", config => new DPMSolverMultistepScheduler<double>(config));
+        yield return Scheduler("UniPC multistep", config => new UniPCMultistepScheduler<double>(config));
+        yield return Scheduler("UniPC", config => new UniPCScheduler<double>(config));
+        yield return Scheduler("DEIS multistep", config => new DEISMultistepScheduler<double>(config));
+        static object[] Scheduler(string name, Func<SchedulerConfig<double>, INoiseScheduler<double>> create) => [name, create];
+    }
+
+    /// <summary>
+    /// A scheduler with memory keeps the earlier steps of a sample. None of it may reach the next sample of the batch, so
+    /// every sample equals the one a new model with a new scheduler makes from the same seed.
+    /// </summary>
+    [Theory]
+    [MemberData(nameof(SchedulersOfABatch))]
+    public void EachSampleOfABatch_EqualsTheOneOfANewModel(string name, Func<SchedulerConfig<double>, INoiseScheduler<double>> create)
+    {
+        ThreeStepModel NewModel() => new(new DiffusionModelOptions<double> { Seed = 11 },
+            create(SchedulerConfig<double>.CreateStableDiffusion()));
+        int[] seeds = [5, 6, 7, 5];
+        using var model = NewModel();
+        var batch = ResultOf(model).GenerateBatch(BatchShape, 4, 6, seeds);
+        for (int i = 0; i < seeds.Length; i++)
+        {
+            using var alone = NewModel();
+            Assert.True(alone.Generate(BatchShape, 6, seeds[i]).ToArray().SequenceEqual(batch[i].ToArray()),
+                $"{name}: sample {i} differs from the one made alone.");
+        }
+    }
+
+    /// <summary>A fixed default would silently win over the configured and the published step count.</summary>
+    [Fact]
+    public void NoPublicDiffusionMethod_HasAFixedDefaultStepCount()
+    {
+        const System.Reflection.BindingFlags Declared = System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic
+            | System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.DeclaredOnly;
+        var fixedCounts = typeof(DiffusionModelBase<>).Assembly.GetTypes()
+            .Where(type => type.IsVisible && (type.Namespace?.StartsWith("AiDotNet.Diffusion", StringComparison.Ordinal) == true
+                || type.Name.EndsWith("DiffusionModel`1", StringComparison.Ordinal)))
+            .SelectMany(type => type.GetMethods(Declared))
+            .Where(method => method.GetParameters().Any(parameter =>
+                parameter.Name == "numInferenceSteps" && parameter.HasDefaultValue && parameter.ParameterType == typeof(int)))
+            .Select(method => $"{method.DeclaringType?.Name}.{method.Name}")
+            // Changed on another branch.
+            .Except(["ControlNetFluxModel`1.GenerateWithControl", "ControlNetSD3Model`1.GenerateWithControl"])
+            .ToList();
+        Assert.True(fixedCounts.Count == 0, string.Join(", ", fixedCounts));
+    }
+
     private static readonly int[] BatchShape = [1, 4, 4, 4];
 
     private static ThreeStepModel BatchModel(int? seed) =>

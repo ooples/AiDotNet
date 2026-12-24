@@ -270,7 +270,7 @@ public partial class IPAdapterModel<T> : LatentDiffusionModelBase<T>
     /// <param name="negativePrompt">Optional negative prompt.</param>
     /// <param name="width">Output image width.</param>
     /// <param name="height">Output image height.</param>
-    /// <param name="numInferenceSteps">Number of denoising steps.</param>
+    /// <param name="numInferenceSteps">Denoising steps. Omit to use the configured count or 30.</param>
     /// <param name="guidanceScale">Classifier-free guidance scale.</param>
     /// <param name="imagePromptWeight">Weight for image prompt (0-1).</param>
     /// <param name="seed">Optional random seed.</param>
@@ -281,7 +281,7 @@ public partial class IPAdapterModel<T> : LatentDiffusionModelBase<T>
         string? negativePrompt = null,
         int width = 512,
         int height = 512,
-        int numInferenceSteps = 50,
+        int? numInferenceSteps = null,
         double? guidanceScale = null,
         double? imagePromptWeight = null,
         int? seed = null)
@@ -330,13 +330,14 @@ public partial class IPAdapterModel<T> : LatentDiffusionModelBase<T>
             promptEmbedding = imageEmbedding;
         }
 
+        // The authors' ip_adapter/ip_adapter.py, line 167.
         // Generate using diffusion
         return GenerateWithEmbedding(
             promptEmbedding,
             negativeEmbedding,
             width,
             height,
-            numInferenceSteps,
+            InferenceSteps(numInferenceSteps, fallback: 30),
             effectiveGuidanceScale,
             seed);
     }
@@ -350,7 +351,7 @@ public partial class IPAdapterModel<T> : LatentDiffusionModelBase<T>
     /// <param name="negativePrompt">Optional negative prompt.</param>
     /// <param name="width">Output width.</param>
     /// <param name="height">Output height.</param>
-    /// <param name="numInferenceSteps">Number of steps.</param>
+    /// <param name="numInferenceSteps">Denoising steps. Omit to use the configured count or 30.</param>
     /// <param name="guidanceScale">Guidance scale.</param>
     /// <param name="seed">Random seed.</param>
     /// <returns>The generated image.</returns>
@@ -361,7 +362,7 @@ public partial class IPAdapterModel<T> : LatentDiffusionModelBase<T>
         string? negativePrompt = null,
         int width = 512,
         int height = 512,
-        int numInferenceSteps = 50,
+        int? numInferenceSteps = null,
         double? guidanceScale = null,
         int? seed = null)
     {
@@ -416,12 +417,13 @@ public partial class IPAdapterModel<T> : LatentDiffusionModelBase<T>
             promptEmbedding = combinedEmbedding;
         }
 
+        // The authors' ip_adapter/ip_adapter.py, line 167.
         return GenerateWithEmbedding(
             promptEmbedding,
             negativeEmbedding,
             width,
             height,
-            numInferenceSteps,
+            InferenceSteps(numInferenceSteps, fallback: 30),
             effectiveGuidanceScale,
             seed);
     }

@@ -373,7 +373,7 @@ public partial class AudioLDMModel<T> : AudioDiffusionModelBase<T>
     /// <param name="prompt">Text description for transformation.</param>
     /// <param name="negativePrompt">Optional negative prompt.</param>
     /// <param name="strength">Transformation strength (0.0-1.0).</param>
-    /// <param name="numInferenceSteps">Number of denoising steps.</param>
+    /// <param name="numInferenceSteps">Denoising steps. Omit to use the configured count or 100.</param>
     /// <param name="guidanceScale">Classifier-free guidance scale.</param>
     /// <param name="seed">Optional random seed.</param>
     /// <returns>Transformed audio waveform tensor.</returns>
@@ -397,10 +397,11 @@ public partial class AudioLDMModel<T> : AudioDiffusionModelBase<T>
         string prompt,
         string? negativePrompt = null,
         double strength = 0.5,
-        int numInferenceSteps = 100,
+        int? numInferenceSteps = null,
         double guidanceScale = 3.5,
         int? seed = null)
     {
+        int steps = InferenceSteps(numInferenceSteps, fallback: 100);
         if (_conditioner == null)
             throw new InvalidOperationException("Audio-to-audio transformation requires a conditioning module.");
 
@@ -424,8 +425,8 @@ public partial class AudioLDMModel<T> : AudioDiffusionModelBase<T>
         }
 
         // Calculate starting timestep
-        SetSchedulerTimesteps(numInferenceSteps, latent._shape);
-        var startStep = (int)(numInferenceSteps * (1.0 - strength));
+        SetSchedulerTimesteps(steps, latent._shape);
+        var startStep = (int)(steps * (1.0 - strength));
         var remainingTimesteps = Scheduler.Timesteps.Skip(startStep).ToArray();
 
         // Add noise at starting timestep. Zero strength leaves no steps to run, so the input latent is kept

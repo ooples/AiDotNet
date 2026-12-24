@@ -233,7 +233,7 @@ public abstract partial class AudioDiffusionModelBase<T> : LatentDiffusionModelB
         string text,
         Tensor<T>? speakerEmbedding = null,
         double speakingRate = 1.0,
-        int numInferenceSteps = 50,
+        int? numInferenceSteps = null,
         int? seed = null)
     {
         if (!SupportsTextToSpeech)
@@ -264,7 +264,7 @@ public abstract partial class AudioDiffusionModelBase<T> : LatentDiffusionModelB
         var latents = DiffusionNoiseHelper<T>.SampleGaussian(latentShape, rng);
 
         // Set up scheduler; sigma-space schedulers start from noise of standard deviation sigma_max
-        SetSchedulerTimesteps(numInferenceSteps, latentShape);
+        SetSchedulerTimesteps(InferenceSteps(numInferenceSteps, fallback: 50), latentShape);
         latents = ScaleInitialNoise(latents);
 
         // Denoising loop
@@ -290,10 +290,11 @@ public abstract partial class AudioDiffusionModelBase<T> : LatentDiffusionModelB
         string prompt,
         string? negativePrompt = null,
         double strength = 0.5,
-        int numInferenceSteps = 100,
+        int? numInferenceSteps = null,
         double guidanceScale = 3.0,
         int? seed = null)
     {
+        int steps = InferenceSteps(numInferenceSteps, fallback: 100);
         if (!SupportsAudioToAudio)
             throw new NotSupportedException("This model does not support audio-to-audio transformation.");
 
@@ -329,8 +330,8 @@ public abstract partial class AudioDiffusionModelBase<T> : LatentDiffusionModelB
         }
 
         // Calculate starting timestep based on strength
-        SetSchedulerTimesteps(numInferenceSteps, latentShape);
-        var startStep = (int)(numInferenceSteps * (1.0 - strength));
+        SetSchedulerTimesteps(steps, latentShape);
+        var startStep = (int)(steps * (1.0 - strength));
         var remainingTimesteps = Scheduler.Timesteps.Skip(startStep).ToArray();
 
         // Add noise to latents at starting timestep. Zero strength leaves no steps to run, so the input latent is kept
@@ -375,7 +376,7 @@ public abstract partial class AudioDiffusionModelBase<T> : LatentDiffusionModelB
         Tensor<T> inputAudio,
         string? prompt = null,
         double extensionSeconds = 5.0,
-        int numInferenceSteps = 100,
+        int? numInferenceSteps = null,
         int? seed = null)
     {
         // Convert input audio to mel spectrogram
@@ -400,7 +401,7 @@ public abstract partial class AudioDiffusionModelBase<T> : LatentDiffusionModelB
         var contextLatents = ExtractLatentContext(inputLatents);
 
         // Set up scheduler; sigma-space schedulers start from noise of standard deviation sigma_max
-        SetSchedulerTimesteps(numInferenceSteps, extensionShape);
+        SetSchedulerTimesteps(InferenceSteps(numInferenceSteps, fallback: 100), extensionShape);
         extensionLatents = ScaleInitialNoise(extensionLatents);
 
         // Encode prompt if provided

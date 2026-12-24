@@ -288,7 +288,7 @@ public partial class DreamGaussianModel<T> : ThreeDDiffusionModelBase<T>
         string prompt,
         string? negativePrompt = null,
         int? numPoints = null,
-        int numInferenceSteps = 500,
+        int? numInferenceSteps = null,
         double guidanceScale = 7.5,
         int? seed = null)
     {
@@ -300,7 +300,7 @@ public partial class DreamGaussianModel<T> : ThreeDDiffusionModelBase<T>
         string prompt,
         string? negativePrompt = null,
         int resolution = 256,
-        int numInferenceSteps = 500,
+        int? numInferenceSteps = null,
         double guidanceScale = 7.5,
         int? seed = null)
     {

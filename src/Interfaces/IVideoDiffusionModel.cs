@@ -91,7 +91,7 @@ public interface IVideoDiffusionModel<T> : IDiffusionModel<T>
     /// <param name="inputImage">The conditioning image [batch, channels, height, width].</param>
     /// <param name="numFrames">Number of frames to generate.</param>
     /// <param name="fps">Target frames per second.</param>
-    /// <param name="numInferenceSteps">Number of denoising steps.</param>
+    /// <param name="numInferenceSteps">Denoising steps. Omit to use the configured count or the model default.</param>
     /// <param name="motionBucketId">Motion intensity (1-255).</param>
     /// <param name="noiseAugStrength">Noise augmentation for input image.</param>
     /// <param name="seed">Optional random seed.</param>
@@ -112,7 +112,7 @@ public interface IVideoDiffusionModel<T> : IDiffusionModel<T>
         Tensor<T> inputImage,
         int? numFrames = null,
         int? fps = null,
-        int numInferenceSteps = 25,
+        int? numInferenceSteps = null,
         int? motionBucketId = null,
         double noiseAugStrength = 0.02,
         int? seed = null);
@@ -126,7 +126,7 @@ public interface IVideoDiffusionModel<T> : IDiffusionModel<T>
     /// <param name="height">Video height in pixels.</param>
     /// <param name="numFrames">Number of frames to generate.</param>
     /// <param name="fps">Target frames per second.</param>
-    /// <param name="numInferenceSteps">The number of denoising steps, or null for the options' or the published number.</param>
+    /// <param name="numInferenceSteps">Denoising steps. Omit to use the configured count or the model default.</param>
     /// <param name="guidanceScale">Classifier-free guidance scale.</param>
     /// <param name="seed">Optional random seed.</param>
     /// <returns>Generated video tensor [batch, numFrames, channels, height, width].</returns>
@@ -155,7 +155,7 @@ public interface IVideoDiffusionModel<T> : IDiffusionModel<T>
     /// <param name="prompt">Text prompt describing the transformation.</param>
     /// <param name="negativePrompt">What to avoid.</param>
     /// <param name="strength">Transformation strength (0.0-1.0).</param>
-    /// <param name="numInferenceSteps">Number of denoising steps.</param>
+    /// <param name="numInferenceSteps">Denoising steps. Omit to use the configured count or the model default.</param>
     /// <param name="guidanceScale">Classifier-free guidance scale.</param>
     /// <param name="seed">Optional random seed.</param>
     /// <returns>Transformed video tensor.</returns>
@@ -172,7 +172,7 @@ public interface IVideoDiffusionModel<T> : IDiffusionModel<T>
         string prompt,
         string? negativePrompt = null,
         double strength = 0.7,
-        int numInferenceSteps = 50,
+        int? numInferenceSteps = null,
         double guidanceScale = 7.5,
         int? seed = null);
 

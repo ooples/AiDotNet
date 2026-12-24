@@ -297,7 +297,7 @@ public partial class MVDreamModel<T> : ThreeDDiffusionModelBase<T>
     /// <param name="prompt">Text description of the object.</param>
     /// <param name="negativePrompt">Optional negative prompt.</param>
     /// <param name="numViews">Number of views to generate (4 or 8).</param>
-    /// <param name="numInferenceSteps">Number of denoising steps.</param>
+    /// <param name="numInferenceSteps">Denoising steps. Omit to use the configured count or 50.</param>
     /// <param name="guidanceScale">Classifier-free guidance scale.</param>
     /// <param name="elevation">Camera elevation angle in degrees.</param>
     /// <param name="seed">Optional random seed.</param>
@@ -319,7 +319,7 @@ public partial class MVDreamModel<T> : ThreeDDiffusionModelBase<T>
         string prompt,
         string? negativePrompt = null,
         int numViews = 4,
-        int numInferenceSteps = 50,
+        int? numInferenceSteps = null,
         double guidanceScale = 7.5,
         double elevation = 30.0,
         int? seed = null)
@@ -365,7 +365,7 @@ public partial class MVDreamModel<T> : ThreeDDiffusionModelBase<T>
         var latents = SampleNoiseTensor(latentShape, rng);
 
         // Set up scheduler
-        SetSchedulerTimesteps(numInferenceSteps, latentShape);
+        SetSchedulerTimesteps(InferenceSteps(numInferenceSteps), latentShape);
         latents = ScaleInitialNoise(latents);
 
         // Denoising loop with multi-view attention
@@ -421,14 +421,14 @@ public partial class MVDreamModel<T> : ThreeDDiffusionModelBase<T>
     /// <param name="inputImage">Input image tensor [1, channels, height, width].</param>
     /// <param name="prompt">Optional text guidance.</param>
     /// <param name="numViews">Number of novel views to generate.</param>
-    /// <param name="numInferenceSteps">Number of denoising steps.</param>
+    /// <param name="numInferenceSteps">Denoising steps. Omit to use the configured count or 50.</param>
     /// <param name="guidanceScale">Classifier-free guidance scale.</param>
     /// <param name="seed">Optional random seed.</param>
     /// <returns>Generated 3D mesh.</returns>
     public override Mesh3D<T> ImageTo3D(
         Tensor<T> inputImage,
         int numViews = 4,
-        int numInferenceSteps = 50,
+        int? numInferenceSteps = null,
         double guidanceScale = 3.0,
         int? seed = null)
     {
@@ -436,7 +436,7 @@ public partial class MVDreamModel<T> : ThreeDDiffusionModelBase<T>
         var views = GenerateNovelViewsFromImage(
             inputImage,
             numViews,
-            numInferenceSteps,
+            InferenceSteps(numInferenceSteps),
             guidanceScale,
             seed);
 
@@ -450,14 +450,14 @@ public partial class MVDreamModel<T> : ThreeDDiffusionModelBase<T>
     /// </summary>
     /// <param name="inputImage">Input image tensor.</param>
     /// <param name="numViews">Number of views to generate.</param>
-    /// <param name="numInferenceSteps">Number of denoising steps.</param>
+    /// <param name="numInferenceSteps">Denoising steps. Omit to use the configured count or 50.</param>
     /// <param name="guidanceScale">Guidance scale.</param>
     /// <param name="seed">Optional random seed.</param>
     /// <returns>Array of generated views.</returns>
     public virtual Tensor<T>[] GenerateNovelViewsFromImage(
         Tensor<T> inputImage,
         int numViews = 4,
-        int numInferenceSteps = 50,
+        int? numInferenceSteps = null,
         double guidanceScale = 3.0,
         int? seed = null)
     {
@@ -496,7 +496,7 @@ public partial class MVDreamModel<T> : ThreeDDiffusionModelBase<T>
         var latents = SampleNoiseTensor(latentShape, rng);
 
         // Set up scheduler; only the Gaussian views are scaled to the initial noise level
-        SetSchedulerTimesteps(numInferenceSteps, latentShape);
+        SetSchedulerTimesteps(InferenceSteps(numInferenceSteps), latentShape);
         latents = ScaleInitialNoise(latents);
 
         // Set input view latent (first view is the clean input, inserted after the noise scaling so the first

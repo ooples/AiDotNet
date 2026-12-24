@@ -131,7 +131,8 @@ public static class AiModelResultDiffusionExtensions
     /// A sample without a seed in <paramref name="seeds"/> gets its own, derived from the model's
     /// configured seed and the sample's position, so the samples differ and the batch can be
     /// repeated. The first sample uses the configured seed itself. Without a configured seed, the
-    /// batch starts from the seed the model drew and recorded when it was created.
+    /// batch starts from the seed the model drew and recorded when it was created. Its first sample
+    /// then differs from <c>Generate</c> without a seed, which uses a fixed one.
     /// </remarks>
     public static Tensor<T>[] GenerateBatch<T, TInput, TOutput>(
         this AiModelResult<T, TInput, TOutput> result,

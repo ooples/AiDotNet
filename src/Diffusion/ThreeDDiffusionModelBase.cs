@@ -92,7 +92,7 @@ public abstract partial class ThreeDDiffusionModelBase<T> : LatentDiffusionModel
         string prompt,
         string? negativePrompt = null,
         int? numPoints = null,
-        int numInferenceSteps = 64,
+        int? numInferenceSteps = null,
         double guidanceScale = 3.0,
         int? seed = null)
     {
@@ -131,7 +131,7 @@ public abstract partial class ThreeDDiffusionModelBase<T> : LatentDiffusionModel
         var points = DiffusionNoiseHelper<T>.SampleGaussian(pointCloudShape, rng);
 
         // Set up scheduler
-        SetSchedulerTimesteps(numInferenceSteps, pointCloudShape);
+        SetSchedulerTimesteps(InferenceSteps(numInferenceSteps, fallback: 64), pointCloudShape);
         points = ScaleInitialNoise(points);
 
         // Denoising loop
@@ -164,7 +164,7 @@ public abstract partial class ThreeDDiffusionModelBase<T> : LatentDiffusionModel
         string prompt,
         string? negativePrompt = null,
         int resolution = 128,
-        int numInferenceSteps = 64,
+        int? numInferenceSteps = null,
         double guidanceScale = 3.0,
         int? seed = null)
     {
@@ -176,7 +176,7 @@ public abstract partial class ThreeDDiffusionModelBase<T> : LatentDiffusionModel
             prompt,
             negativePrompt,
             resolution * resolution, // More points for higher resolution
-            numInferenceSteps,
+            InferenceSteps(numInferenceSteps, fallback: 64),
             guidanceScale,
             seed);
 
@@ -188,7 +188,7 @@ public abstract partial class ThreeDDiffusionModelBase<T> : LatentDiffusionModel
     public virtual Mesh3D<T> ImageTo3D(
         Tensor<T> inputImage,
         int numViews = 4,
-        int numInferenceSteps = 50,
+        int? numInferenceSteps = null,
         double guidanceScale = 3.0,
         int? seed = null)
     {
@@ -197,7 +197,7 @@ public abstract partial class ThreeDDiffusionModelBase<T> : LatentDiffusionModel
         var novelViews = SynthesizeNovelViews(
             inputImage,
             viewAngles,
-            numInferenceSteps,
+            InferenceSteps(numInferenceSteps, fallback: 50),
             guidanceScale,
             seed);
 
@@ -209,7 +209,7 @@ public abstract partial class ThreeDDiffusionModelBase<T> : LatentDiffusionModel
     public virtual Tensor<T>[] SynthesizeNovelViews(
         Tensor<T> inputImage,
         (double azimuth, double elevation)[] targetAngles,
-        int numInferenceSteps = 50,
+        int? numInferenceSteps = null,
         double guidanceScale = 3.0,
         int? seed = null)
     {
@@ -233,7 +233,7 @@ public abstract partial class ThreeDDiffusionModelBase<T> : LatentDiffusionModel
             var latents = DiffusionNoiseHelper<T>.SampleGaussian(imageLatent._shape, rng);
 
             // Set up scheduler
-            SetSchedulerTimesteps(numInferenceSteps, imageLatent._shape);
+            SetSchedulerTimesteps(InferenceSteps(numInferenceSteps, fallback: 50), imageLatent._shape);
             latents = ScaleInitialNoise(latents);
 
             // Denoising loop with view conditioning
@@ -308,7 +308,7 @@ public abstract partial class ThreeDDiffusionModelBase<T> : LatentDiffusionModel
     public virtual Tensor<T> ColorizePointCloud(
         Tensor<T> pointCloud,
         string prompt,
-        int numInferenceSteps = 50,
+        int? numInferenceSteps = null,
         int? seed = null)
     {
         if (!SupportsTexture)
@@ -330,7 +330,7 @@ public abstract partial class ThreeDDiffusionModelBase<T> : LatentDiffusionModel
         var colors = DiffusionNoiseHelper<T>.SampleGaussian(colorShape, rng);
 
         // Set up scheduler
-        SetSchedulerTimesteps(numInferenceSteps, colorShape);
+        SetSchedulerTimesteps(InferenceSteps(numInferenceSteps, fallback: 50), colorShape);
         colors = ScaleInitialNoise(colors);
 
         // Denoising loop for colors conditioned on points

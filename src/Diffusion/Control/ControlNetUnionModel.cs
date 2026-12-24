@@ -255,7 +255,7 @@ public partial class ControlNetUnionModel<T> : LatentDiffusionModelBase<T>, AiDo
     /// <param name="negativePrompt">Optional negative prompt.</param>
     /// <param name="width">Output width.</param>
     /// <param name="height">Output height.</param>
-    /// <param name="numInferenceSteps">Number of denoising steps.</param>
+    /// <param name="numInferenceSteps">Denoising steps. Omit to use the configured count or 30.</param>
     /// <param name="guidanceScale">Guidance scale, or null for the default.</param>
     /// <param name="conditioningStrength">The scale of the ControlNet's residuals.</param>
     /// <param name="seed">Optional random seed.</param>
@@ -267,12 +267,12 @@ public partial class ControlNetUnionModel<T> : LatentDiffusionModelBase<T>, AiDo
         string? negativePrompt = null,
         int width = DefaultWidth,
         int height = DefaultHeight,
-        int numInferenceSteps = 25,
+        int? numInferenceSteps = null,
         double? guidanceScale = null,
         double conditioningStrength = 1.0,
         int? seed = null)
         => GenerateWithMultiControl(
-            prompt, new[] { controlImage }, new[] { controlType }, negativePrompt, width, height, numInferenceSteps,
+            prompt, new[] { controlImage }, new[] { controlType }, negativePrompt, width, height, InferenceSteps(numInferenceSteps),
             guidanceScale, conditioningStrength, seed);
 
     /// <summary>
@@ -284,7 +284,7 @@ public partial class ControlNetUnionModel<T> : LatentDiffusionModelBase<T>, AiDo
     /// <param name="negativePrompt">Optional negative prompt.</param>
     /// <param name="width">Output width.</param>
     /// <param name="height">Output height.</param>
-    /// <param name="numInferenceSteps">Number of denoising steps.</param>
+    /// <param name="numInferenceSteps">Denoising steps. Omit to use the configured count or 30.</param>
     /// <param name="guidanceScale">Guidance scale, or null for the default.</param>
     /// <param name="conditioningStrength">The scale of the ControlNet's residuals.</param>
     /// <param name="seed">Optional random seed.</param>
@@ -296,16 +296,17 @@ public partial class ControlNetUnionModel<T> : LatentDiffusionModelBase<T>, AiDo
         string? negativePrompt = null,
         int width = DefaultWidth,
         int height = DefaultHeight,
-        int numInferenceSteps = 25,
+        int? numInferenceSteps = null,
         double? guidanceScale = null,
         double conditioningStrength = 1.0,
         int? seed = null)
     {
         var (controls, typeEmbedding) = EncodeControls(controlImages, controlTypes);
+        // The authors' controlnet_union_test_openpose.py, line 68, through PublishedInferenceSteps.
         return SampleWithNoisePrediction(
             prompt, negativePrompt,
             new[] { 1, LATENT_CHANNELS, height / VAE_SCALE_FACTOR, width / VAE_SCALE_FACTOR },
-            numInferenceSteps, guidanceScale ?? DEFAULT_GUIDANCE_SCALE, seed,
+            InferenceSteps(numInferenceSteps), guidanceScale ?? DEFAULT_GUIDANCE_SCALE, seed,
             (latents, timestep, conditioning) => PredictNoise(
                 latents, timestep, conditioning, controls, typeEmbedding, conditioningStrength));
     }

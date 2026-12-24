@@ -153,7 +153,7 @@ public partial class ControlNetQRModel<T> : LatentDiffusionModelBase<T>, AiDotNe
     /// <param name="negativePrompt">Optional negative prompt.</param>
     /// <param name="width">Output width in pixels.</param>
     /// <param name="height">Output height in pixels.</param>
-    /// <param name="numInferenceSteps">Number of denoising steps.</param>
+    /// <param name="numInferenceSteps">Denoising steps. Omit to use the configured count or 50.</param>
     /// <param name="guidanceScale">Classifier-free guidance scale, or null for the model's default.</param>
     /// <param name="conditioningStrength">How strongly the control acts (the scale of its contribution; 0 turns it off).</param>
     /// <param name="seed">Optional random seed.</param>
@@ -164,7 +164,7 @@ public partial class ControlNetQRModel<T> : LatentDiffusionModelBase<T>, AiDotNe
         string? negativePrompt = null,
         int width = 512,
         int height = 512,
-        int numInferenceSteps = 50,
+        int? numInferenceSteps = null,
         double? guidanceScale = null,
         double conditioningStrength = 1.0,
         int? seed = null)
@@ -173,7 +173,7 @@ public partial class ControlNetQRModel<T> : LatentDiffusionModelBase<T>, AiDotNe
         return SampleWithNoisePrediction(
             prompt, negativePrompt,
             new[] { 1, LATENT_CHANNELS, height / CONTROL_VAE_SCALE_FACTOR, width / CONTROL_VAE_SCALE_FACTOR },
-            numInferenceSteps, guidanceScale, seed,
+            InferenceSteps(numInferenceSteps), guidanceScale, seed,
             (latents, timestep, conditioning) => _controlNet.PredictNoise(_baseUNet, latents, timestep, conditioning, encoded, conditioningStrength));
     }
 

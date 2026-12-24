@@ -315,7 +315,7 @@ public partial class StableVideoDiffusion<T> : VideoDiffusionModelBase<T>
     /// <c>StableVideoDiffusionPipeline</c>, which defaults to the U-Net's training length (14 or 25) but accepts others.
     /// </param>
     /// <param name="fps">Frames per second. Default: 7.</param>
-    /// <param name="numInferenceSteps">Number of denoising steps. Default: 25.</param>
+    /// <param name="numInferenceSteps">Denoising steps. Omit to use the configured count or 25.</param>
     /// <param name="motionBucketId">
     /// Motion intensity control (1-255). Higher values = more motion.
     /// Default: 127 (moderate motion).
@@ -346,7 +346,7 @@ public partial class StableVideoDiffusion<T> : VideoDiffusionModelBase<T>
         Tensor<T> inputImage,
         int? numFrames = null,
         int? fps = null,
-        int numInferenceSteps = 25,
+        int? numInferenceSteps = null,
         int? motionBucketId = null,
         double noiseAugStrength = 0.02,
         int? seed = null)
@@ -377,7 +377,7 @@ public partial class StableVideoDiffusion<T> : VideoDiffusionModelBase<T>
         var latents = DiffusionNoiseHelper<T>.SampleGaussian(videoLatentShape, rng);
 
         // Set up scheduler
-        SetSchedulerTimesteps(numInferenceSteps, videoLatentShape);
+        SetSchedulerTimesteps(InferenceSteps(numInferenceSteps, fallback: 25), videoLatentShape);
         latents = ScaleInitialNoise(latents);
 
         // Denoising loop
@@ -530,7 +530,7 @@ public partial class StableVideoDiffusion<T> : VideoDiffusionModelBase<T>
     /// <param name="firstFrame">The exact first frame to use.</param>
     /// <param name="numFrames">Number of frames to generate.</param>
     /// <param name="motionBucketId">Motion intensity (1-255).</param>
-    /// <param name="numInferenceSteps">Number of denoising steps.</param>
+    /// <param name="numInferenceSteps">Denoising steps. Omit to use the configured count or 25.</param>
     /// <param name="seed">Optional random seed.</param>
     /// <returns>Generated video with specified first frame.</returns>
     /// <remarks>
@@ -542,7 +542,7 @@ public partial class StableVideoDiffusion<T> : VideoDiffusionModelBase<T>
         Tensor<T> firstFrame,
         int numFrames = 25,
         int motionBucketId = 127,
-        int numInferenceSteps = 25,
+        int? numInferenceSteps = null,
         int? seed = null)
     {
         // Generate video from image
@@ -550,7 +550,7 @@ public partial class StableVideoDiffusion<T> : VideoDiffusionModelBase<T>
             firstFrame,
             numFrames: numFrames,
             motionBucketId: motionBucketId,
-            numInferenceSteps: numInferenceSteps,
+            numInferenceSteps: InferenceSteps(numInferenceSteps, fallback: 25),
             noiseAugStrength: 0.0, // No noise aug for exact first frame
             seed: seed);
 
@@ -578,7 +578,7 @@ public partial class StableVideoDiffusion<T> : VideoDiffusionModelBase<T>
     /// <param name="startImage">The starting image for the video.</param>
     /// <param name="endImage">Target image suggesting where motion should lead.</param>
     /// <param name="numFrames">Number of frames to generate.</param>
-    /// <param name="numInferenceSteps">Number of denoising steps.</param>
+    /// <param name="numInferenceSteps">Denoising steps. Omit to use the configured count or 25.</param>
     /// <param name="seed">Optional random seed.</param>
     /// <returns>Generated video transitioning from start to end image.</returns>
     /// <remarks>
@@ -590,7 +590,7 @@ public partial class StableVideoDiffusion<T> : VideoDiffusionModelBase<T>
         Tensor<T> startImage,
         Tensor<T> endImage,
         int numFrames = 25,
-        int numInferenceSteps = 25,
+        int? numInferenceSteps = null,
         int? seed = null)
     {
         if (startImage is null) throw new ArgumentNullException(nameof(startImage));
@@ -622,7 +622,7 @@ public partial class StableVideoDiffusion<T> : VideoDiffusionModelBase<T>
         var motionEmbedding = CreateMotionEmbedding(MotionBucketId, DefaultFPS);
 
         // Set up scheduler
-        SetSchedulerTimesteps(numInferenceSteps, videoLatentShape);
+        SetSchedulerTimesteps(InferenceSteps(numInferenceSteps, fallback: 25), videoLatentShape);
         latents = ScaleInitialNoise(latents);
 
         // Denoising with end-image guidance blending

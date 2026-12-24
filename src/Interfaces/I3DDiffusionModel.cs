@@ -79,7 +79,7 @@ public interface I3DDiffusionModel<T> : IDiffusionModel<T>
     /// <param name="prompt">Text description of the desired 3D object.</param>
     /// <param name="negativePrompt">What to avoid.</param>
     /// <param name="numPoints">Number of points in the cloud.</param>
-    /// <param name="numInferenceSteps">Number of denoising steps.</param>
+    /// <param name="numInferenceSteps">Denoising steps. Omit to use the configured count or the model default.</param>
     /// <param name="guidanceScale">Classifier-free guidance scale.</param>
     /// <param name="seed">Optional random seed.</param>
     /// <returns>Point cloud tensor [batch, numPoints, 3] for XYZ coordinates.</returns>
@@ -95,7 +95,7 @@ public interface I3DDiffusionModel<T> : IDiffusionModel<T>
         string prompt,
         string? negativePrompt = null,
         int? numPoints = null,
-        int numInferenceSteps = 64,
+        int? numInferenceSteps = null,
         double guidanceScale = 3.0,
         int? seed = null);
 
@@ -105,7 +105,7 @@ public interface I3DDiffusionModel<T> : IDiffusionModel<T>
     /// <param name="prompt">Text description of the desired 3D object.</param>
     /// <param name="negativePrompt">What to avoid.</param>
     /// <param name="resolution">Mesh resolution (higher = more detail).</param>
-    /// <param name="numInferenceSteps">Number of denoising steps.</param>
+    /// <param name="numInferenceSteps">Denoising steps. Omit to use the configured count or the model default.</param>
     /// <param name="guidanceScale">Classifier-free guidance scale.</param>
     /// <param name="seed">Optional random seed.</param>
     /// <returns>Mesh data containing vertices and faces.</returns>
@@ -121,7 +121,7 @@ public interface I3DDiffusionModel<T> : IDiffusionModel<T>
         string prompt,
         string? negativePrompt = null,
         int resolution = 128,
-        int numInferenceSteps = 64,
+        int? numInferenceSteps = null,
         double guidanceScale = 3.0,
         int? seed = null);
 
@@ -130,7 +130,7 @@ public interface I3DDiffusionModel<T> : IDiffusionModel<T>
     /// </summary>
     /// <param name="inputImage">The input image showing the object.</param>
     /// <param name="numViews">Number of views to generate for reconstruction.</param>
-    /// <param name="numInferenceSteps">Number of denoising steps.</param>
+    /// <param name="numInferenceSteps">Denoising steps. Omit to use the configured count or the model default.</param>
     /// <param name="guidanceScale">Classifier-free guidance scale.</param>
     /// <param name="seed">Optional random seed.</param>
     /// <returns>Reconstructed mesh with optional texture.</returns>
@@ -145,7 +145,7 @@ public interface I3DDiffusionModel<T> : IDiffusionModel<T>
     Mesh3D<T> ImageTo3D(
         Tensor<T> inputImage,
         int numViews = 4,
-        int numInferenceSteps = 50,
+        int? numInferenceSteps = null,
         double guidanceScale = 3.0,
         int? seed = null);
 
@@ -154,7 +154,7 @@ public interface I3DDiffusionModel<T> : IDiffusionModel<T>
     /// </summary>
     /// <param name="inputImage">The reference image.</param>
     /// <param name="targetAngles">Target viewing angles (azimuth, elevation) in radians.</param>
-    /// <param name="numInferenceSteps">Number of denoising steps.</param>
+    /// <param name="numInferenceSteps">Denoising steps. Omit to use the configured count or the model default.</param>
     /// <param name="guidanceScale">Classifier-free guidance scale.</param>
     /// <param name="seed">Optional random seed.</param>
     /// <returns>Array of images from the requested viewpoints.</returns>
@@ -170,7 +170,7 @@ public interface I3DDiffusionModel<T> : IDiffusionModel<T>
     Tensor<T>[] SynthesizeNovelViews(
         Tensor<T> inputImage,
         (double azimuth, double elevation)[] targetAngles,
-        int numInferenceSteps = 50,
+        int? numInferenceSteps = null,
         double guidanceScale = 3.0,
         int? seed = null);
 
@@ -212,13 +212,13 @@ public interface I3DDiffusionModel<T> : IDiffusionModel<T>
     /// </summary>
     /// <param name="pointCloud">Point cloud positions [batch, numPoints, 3].</param>
     /// <param name="prompt">Text prompt for coloring.</param>
-    /// <param name="numInferenceSteps">Number of denoising steps.</param>
+    /// <param name="numInferenceSteps">Denoising steps. Omit to use the configured count or the model default.</param>
     /// <param name="seed">Optional random seed.</param>
     /// <returns>Point cloud with colors [batch, numPoints, 6] (XYZ + RGB).</returns>
     Tensor<T> ColorizePointCloud(
         Tensor<T> pointCloud,
         string prompt,
-        int numInferenceSteps = 50,
+        int? numInferenceSteps = null,
         int? seed = null);
 }
 

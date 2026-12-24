@@ -345,7 +345,7 @@ public partial class ShapEModel<T> : ThreeDDiffusionModelBase<T>
     /// </summary>
     /// <param name="prompt">Text description of the 3D object.</param>
     /// <param name="negativePrompt">Optional negative prompt.</param>
-    /// <param name="numInferenceSteps">Number of denoising steps.</param>
+    /// <param name="numInferenceSteps">Denoising steps. Omit to use the configured count or 64.</param>
     /// <param name="guidanceScale">Classifier-free guidance scale.</param>
     /// <param name="seed">Optional random seed.</param>
     /// <returns>Latent tensor representing the 3D shape [1, 1, latentDim].</returns>
@@ -363,7 +363,7 @@ public partial class ShapEModel<T> : ThreeDDiffusionModelBase<T>
     public virtual Tensor<T> GenerateLatent(
         string prompt,
         string? negativePrompt = null,
-        int numInferenceSteps = 64,
+        int? numInferenceSteps = null,
         double guidanceScale = 15.0,
         int? seed = null)
     {
@@ -391,7 +391,7 @@ public partial class ShapEModel<T> : ThreeDDiffusionModelBase<T>
         var rng = CreateInferenceRng(seed);
         var latent = SampleNoiseTensor(latentShape, rng);
 
-        SetSchedulerTimesteps(numInferenceSteps, latentShape);
+        SetSchedulerTimesteps(InferenceSteps(numInferenceSteps, fallback: 64), latentShape);
         latent = ScaleInitialNoise(latent);
 
         foreach (var timestep in Scheduler.Timesteps)
@@ -421,13 +421,13 @@ public partial class ShapEModel<T> : ThreeDDiffusionModelBase<T>
     /// Generates a latent from an image.
     /// </summary>
     /// <param name="image">Input image [batch, channels, height, width].</param>
-    /// <param name="numInferenceSteps">Number of denoising steps.</param>
+    /// <param name="numInferenceSteps">Denoising steps. Omit to use the configured count or 64.</param>
     /// <param name="guidanceScale">Guidance scale.</param>
     /// <param name="seed">Optional random seed.</param>
     /// <returns>Latent tensor representing the 3D shape.</returns>
     public virtual Tensor<T> GenerateLatentFromImage(
         Tensor<T> image,
-        int numInferenceSteps = 64,
+        int? numInferenceSteps = null,
         double guidanceScale = 3.0,
         int? seed = null)
     {
@@ -449,7 +449,7 @@ public partial class ShapEModel<T> : ThreeDDiffusionModelBase<T>
         var rng = CreateInferenceRng(seed);
         var latent = SampleNoiseTensor(latentShape, rng);
 
-        SetSchedulerTimesteps(numInferenceSteps, latentShape);
+        SetSchedulerTimesteps(InferenceSteps(numInferenceSteps, fallback: 64), latentShape);
         latent = ScaleInitialNoise(latent);
 
         foreach (var timestep in Scheduler.Timesteps)
@@ -729,7 +729,7 @@ public partial class ShapEModel<T> : ThreeDDiffusionModelBase<T>
     /// <param name="prompt">Text description of the 3D object.</param>
     /// <param name="negativePrompt">Optional negative prompt.</param>
     /// <param name="resolution">Mesh resolution.</param>
-    /// <param name="numInferenceSteps">Number of denoising steps.</param>
+    /// <param name="numInferenceSteps">Denoising steps. Omit to use the configured count or 64.</param>
     /// <param name="guidanceScale">Guidance scale.</param>
     /// <param name="seed">Optional random seed.</param>
     /// <returns>Mesh3D containing vertices and faces.</returns>
@@ -737,11 +737,11 @@ public partial class ShapEModel<T> : ThreeDDiffusionModelBase<T>
         string prompt,
         string? negativePrompt = null,
         int resolution = 64,
-        int numInferenceSteps = 64,
+        int? numInferenceSteps = null,
         double guidanceScale = 15.0,
         int? seed = null)
     {
-        var latent = GenerateLatent(prompt, negativePrompt, numInferenceSteps, guidanceScale, seed);
+        var latent = GenerateLatent(prompt, negativePrompt, InferenceSteps(numInferenceSteps, fallback: 64), guidanceScale, seed);
         return MeshFromLatent(latent, resolution);
     }
 
@@ -753,20 +753,20 @@ public partial class ShapEModel<T> : ThreeDDiffusionModelBase<T>
     /// <param name="inputImage">The image [1, 3, height, width]; its image-VAE latent must flatten to the
     /// latent predictor's context width (128 x 128 for the default 1024-wide context).</param>
     /// <param name="numViews">Not used: Shap-E conditions on the single image directly, without novel views.</param>
-    /// <param name="numInferenceSteps">Number of latent denoising steps.</param>
+    /// <param name="numInferenceSteps">Denoising steps. Omit to use the configured count or 50.</param>
     /// <param name="guidanceScale">Classifier-free guidance scale against a zero image condition.</param>
     /// <param name="seed">Optional random seed.</param>
     /// <returns>The extracted mesh (zero rows when the SDF has no surface in [-1, 1]^3).</returns>
     public override Mesh3D<T> ImageTo3D(
         Tensor<T> inputImage,
         int numViews = 4,
-        int numInferenceSteps = 50,
+        int? numInferenceSteps = null,
         double guidanceScale = 3.0,
         int? seed = null)
     {
         if (inputImage is null)
             throw new ArgumentNullException(nameof(inputImage));
-        var latent = GenerateLatentFromImage(inputImage, numInferenceSteps, guidanceScale, seed);
+        var latent = GenerateLatentFromImage(inputImage, InferenceSteps(numInferenceSteps), guidanceScale, seed);
         return MeshFromLatent(latent, DefaultImageMeshResolution);
     }
 
@@ -859,11 +859,11 @@ public partial class ShapEModel<T> : ThreeDDiffusionModelBase<T>
         string prompt,
         string? negativePrompt = null,
         int? numPoints = null,
-        int numInferenceSteps = 64,
+        int? numInferenceSteps = null,
         double guidanceScale = 15.0,
         int? seed = null)
     {
-        var latent = GenerateLatent(prompt, negativePrompt, numInferenceSteps, guidanceScale, seed);
+        var latent = GenerateLatent(prompt, negativePrompt, InferenceSteps(numInferenceSteps, fallback: 64), guidanceScale, seed);
         return SamplePointCloud(latent, numPoints, seed);
     }
 

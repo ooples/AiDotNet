@@ -326,7 +326,7 @@ public partial class ControlNetModel<T> : LatentDiffusionModelBase<T>, AiDotNet.
     /// <param name="negativePrompt">Optional negative prompt.</param>
     /// <param name="width">Output image width.</param>
     /// <param name="height">Output image height.</param>
-    /// <param name="numInferenceSteps">Number of denoising steps.</param>
+    /// <param name="numInferenceSteps">Denoising steps. Omit to use the configured count or 50.</param>
     /// <param name="guidanceScale">Classifier-free guidance scale.</param>
     /// <param name="conditioningStrength">How strongly to apply the control (0-1).</param>
     /// <param name="seed">Optional random seed.</param>
@@ -337,7 +337,7 @@ public partial class ControlNetModel<T> : LatentDiffusionModelBase<T>, AiDotNet.
         string? negativePrompt = null,
         int width = 512,
         int height = 512,
-        int numInferenceSteps = 50,
+        int? numInferenceSteps = null,
         double? guidanceScale = null,
         double? conditioningStrength = null,
         int? seed = null)
@@ -345,7 +345,7 @@ public partial class ControlNetModel<T> : LatentDiffusionModelBase<T>, AiDotNet.
         var effectiveStrength = conditioningStrength ?? _conditioningStrength;
         var controls = new[] { (_controlNet, _controlNet.EncodeHint(controlImage), effectiveStrength) };
         return GenerateWithControls(
-            prompt, controls, negativePrompt, width, height, numInferenceSteps, guidanceScale, seed);
+            prompt, controls, negativePrompt, width, height, InferenceSteps(numInferenceSteps), guidanceScale, seed);
     }
 
     /// <summary>
@@ -358,7 +358,7 @@ public partial class ControlNetModel<T> : LatentDiffusionModelBase<T>, AiDotNet.
     /// <param name="negativePrompt">Optional negative prompt.</param>
     /// <param name="width">Output width.</param>
     /// <param name="height">Output height.</param>
-    /// <param name="numInferenceSteps">Number of steps.</param>
+    /// <param name="numInferenceSteps">Denoising steps. Omit to use the configured count or 50.</param>
     /// <param name="guidanceScale">Guidance scale.</param>
     /// <param name="seed">Random seed.</param>
     /// <returns>The generated image.</returns>
@@ -370,7 +370,7 @@ public partial class ControlNetModel<T> : LatentDiffusionModelBase<T>, AiDotNet.
         string? negativePrompt = null,
         int width = 512,
         int height = 512,
-        int numInferenceSteps = 50,
+        int? numInferenceSteps = null,
         double? guidanceScale = null,
         int? seed = null)
     {
@@ -397,7 +397,7 @@ public partial class ControlNetModel<T> : LatentDiffusionModelBase<T>, AiDotNet.
         }
 
         return GenerateWithControls(
-            prompt, controls, negativePrompt, width, height, numInferenceSteps, guidanceScale, seed);
+            prompt, controls, negativePrompt, width, height, InferenceSteps(numInferenceSteps), guidanceScale, seed);
     }
 
     /// <summary>

@@ -194,7 +194,7 @@ public partial class Instant3DModel<T> : ThreeDDiffusionModelBase<T>
     public override Mesh3D<T> ImageTo3D(
         Tensor<T> inputImage,
         int numViews = 4,
-        int numInferenceSteps = 50,
+        int? numInferenceSteps = null,
         double guidanceScale = 3.0,
         int? seed = null)
         => throw new NotSupportedException(ImageTo3DUnsupportedMessage);
@@ -209,7 +209,7 @@ public partial class Instant3DModel<T> : ThreeDDiffusionModelBase<T>
         string prompt,
         string? negativePrompt = null,
         int? numPoints = null,
-        int numInferenceSteps = 50,
+        int? numInferenceSteps = null,
         double guidanceScale = 7.5,
         int? seed = null)
     {
@@ -221,7 +221,7 @@ public partial class Instant3DModel<T> : ThreeDDiffusionModelBase<T>
         string prompt,
         string? negativePrompt = null,
         int resolution = 256,
-        int numInferenceSteps = 50,
+        int? numInferenceSteps = null,
         double guidanceScale = 7.5,
         int? seed = null)
     {

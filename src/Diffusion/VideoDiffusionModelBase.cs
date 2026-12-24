@@ -121,7 +121,7 @@ public abstract partial class VideoDiffusionModelBase<T> : LatentDiffusionModelB
         Tensor<T> inputImage,
         int? numFrames = null,
         int? fps = null,
-        int numInferenceSteps = 25,
+        int? numInferenceSteps = null,
         int? motionBucketId = null,
         double noiseAugStrength = 0.02,
         int? seed = null)
@@ -155,7 +155,7 @@ public abstract partial class VideoDiffusionModelBase<T> : LatentDiffusionModelB
         using var ancestralNoise = UseAncestralStepNoise(rng);
 
         // Set up scheduler
-        SetSchedulerTimesteps(numInferenceSteps, latents._shape);
+        SetSchedulerTimesteps(InferenceSteps(numInferenceSteps, fallback: 25), latents._shape);
         if (ConditionsOnFirstLatentFrame && Scheduler.Timesteps.Length > 0)
         {
             // A predictor that denoises frames separately cannot carry the image from the first frame to the others,
@@ -277,10 +277,11 @@ public abstract partial class VideoDiffusionModelBase<T> : LatentDiffusionModelB
         string prompt,
         string? negativePrompt = null,
         double strength = 0.7,
-        int numInferenceSteps = 50,
+        int? numInferenceSteps = null,
         double guidanceScale = 7.5,
         int? seed = null)
     {
+        int steps = InferenceSteps(numInferenceSteps, fallback: 50);
         if (!SupportsVideoToVideo)
             throw new NotSupportedException("This model does not support video-to-video transformation.");
 
@@ -312,8 +313,8 @@ public abstract partial class VideoDiffusionModelBase<T> : LatentDiffusionModelB
         }
 
         // Calculate starting timestep based on strength
-        SetSchedulerTimesteps(numInferenceSteps, latents._shape);
-        var startStep = (int)(numInferenceSteps * (1.0 - strength));
+        SetSchedulerTimesteps(steps, latents._shape);
+        var startStep = (int)(steps * (1.0 - strength));
         var startTimestep = Scheduler.Timesteps.Skip(startStep).First();
 
         // Add noise to latents at starting timestep

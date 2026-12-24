@@ -3,6 +3,7 @@ using AiDotNet.Diffusion.Control;
 using AiDotNet.Diffusion.NoisePredictors;
 using AiDotNet.Diffusion.VAE;
 using AiDotNet.Interfaces;
+using AiDotNet.Models.Options;
 using AiDotNet.Tensors.LinearAlgebra;
 using Xunit;
 
@@ -94,6 +95,20 @@ public class ControlNetPlusPlusWiringTests : ControlWiringTestBase
     internal override Tensor<float> GenerateWithControl(DiffusionModelBase<float> model, Tensor<float> control) =>
         ((ControlNetPlusPlusModel<float>)model).GenerateWithControl(
             "", control, width: 128, height: 128, numInferenceSteps: 1, guidanceScale: 1.0, seed: 7);
+
+    [Theory]
+    [InlineData(null, 0, 20)]
+    [InlineData(null, 3, 3)]
+    [InlineData(2, 3, 2)]
+    public void GenerateWithControl_TakesTheCallsStepsThenTheOptionsThenThePublished(int? requested, int inOptions, int expected)
+    {
+        var model = new ControlNetPlusPlusModel<float>(
+            options: new DiffusionModelOptions<float> { DefaultInferenceSteps = inOptions },
+            baseUNet: SmallControlParts.UNet(), vae: SmallControlParts.Vae(), seed: 42);
+        model.GenerateWithControl("", Control(vertical: true), width: 128, height: 128,
+            numInferenceSteps: requested, guidanceScale: 1.0, seed: 7);
+        Assert.Equal(expected, model.Scheduler.Timesteps.Length);
+    }
 
     internal override int[] LatentShape => new[] { 1, 4, 16, 16 };
     internal override int[] ControlShape => new[] { 1, 1, 128, 128 };

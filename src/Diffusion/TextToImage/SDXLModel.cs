@@ -490,7 +490,7 @@ public partial class SDXLModel<T> : LatentDiffusionModelBase<T>
     /// <param name="originalHeight">Original target height for conditioning.</param>
     /// <param name="cropTop">Top crop coordinate for conditioning.</param>
     /// <param name="cropLeft">Left crop coordinate for conditioning.</param>
-    /// <param name="numInferenceSteps">Number of denoising steps.</param>
+    /// <param name="numInferenceSteps">Denoising steps. Omit to use the configured count or 50.</param>
     /// <param name="guidanceScale">Classifier-free guidance scale.</param>
     /// <param name="seed">Optional random seed.</param>
     /// <returns>Generated image tensor.</returns>
@@ -516,7 +516,7 @@ public partial class SDXLModel<T> : LatentDiffusionModelBase<T>
         int? originalHeight = null,
         int cropTop = 0,
         int cropLeft = 0,
-        int numInferenceSteps = 50,
+        int? numInferenceSteps = null,
         double? guidanceScale = null,
         int? seed = null)
     {
@@ -563,7 +563,7 @@ public partial class SDXLModel<T> : LatentDiffusionModelBase<T>
             var latents = SampleNoiseTensor(latentShape, rng);
 
             // Set up scheduler
-            SetSchedulerTimesteps(numInferenceSteps, latentShape);
+            SetSchedulerTimesteps(InferenceSteps(numInferenceSteps), latentShape);
             latents = ScaleInitialNoise(latents);
 
             // Denoising loop
@@ -612,7 +612,7 @@ public partial class SDXLModel<T> : LatentDiffusionModelBase<T>
     /// <param name="originalHeight">Source image height for micro-conditioning. Defaults to <paramref name="height"/>.</param>
     /// <param name="cropTop">Crop offset for micro-conditioning.</param>
     /// <param name="cropLeft">Crop offset for micro-conditioning.</param>
-    /// <param name="numInferenceSteps">Number of denoising steps (default 50).</param>
+    /// <param name="numInferenceSteps">Denoising steps. Omit to use the configured count or 50.</param>
     /// <param name="guidanceScale">Classifier-free guidance scale; <c>null</c> uses the model default.</param>
     /// <param name="seed">Optional random seed for reproducibility.</param>
     /// <param name="progress">Optional per-step progress reporter. Receives the
@@ -651,7 +651,7 @@ public partial class SDXLModel<T> : LatentDiffusionModelBase<T>
         int? originalHeight = null,
         int cropTop = 0,
         int cropLeft = 0,
-        int numInferenceSteps = 50,
+        int? numInferenceSteps = null,
         double? guidanceScale = null,
         int? seed = null,
         System.IProgress<int>? progress = null,
@@ -665,7 +665,7 @@ public partial class SDXLModel<T> : LatentDiffusionModelBase<T>
             return await GenerateWithMicroConditionTrulyAsync(
                 prompt, negativePrompt, width, height,
                 originalWidth, originalHeight, cropTop, cropLeft,
-                numInferenceSteps, guidanceScale, seed,
+                InferenceSteps(numInferenceSteps), guidanceScale, seed,
                 progress, cancellationToken).ConfigureAwait(false);
         }
         finally
@@ -921,7 +921,7 @@ public partial class SDXLModel<T> : LatentDiffusionModelBase<T>
     /// <param name="image">The base image to refine.</param>
     /// <param name="prompt">The text prompt (should match base generation).</param>
     /// <param name="negativePrompt">Optional negative prompt.</param>
-    /// <param name="numInferenceSteps">Number of refiner steps (typically 20-30).</param>
+    /// <param name="numInferenceSteps">Denoising steps. Omit to use the configured count or 50.</param>
     /// <param name="denoiseStrength">How much to denoise (0.2-0.4 typical for refining).</param>
     /// <param name="seed">Optional random seed.</param>
     /// <returns>Refined image tensor.</returns>
@@ -941,7 +941,7 @@ public partial class SDXLModel<T> : LatentDiffusionModelBase<T>
     ///
     /// Best practices:
     /// - Use denoiseStrength 0.2-0.4 (higher = more change)
-    /// - Use 20-30 refiner steps
+    /// - Leave out the step count: the refiner's published 50 steps are used, and denoiseStrength decides how many of them run
     /// - Keep the same prompt as base generation
     /// </para>
     /// </remarks>
@@ -949,18 +949,19 @@ public partial class SDXLModel<T> : LatentDiffusionModelBase<T>
         Tensor<T> image,
         string prompt,
         string? negativePrompt = null,
-        int numInferenceSteps = 25,
+        int? numInferenceSteps = null,
         double denoiseStrength = 0.3,
         int? seed = null)
     {
         if (_refiner == null)
             throw new InvalidOperationException("Refiner model not available. Initialize SDXLModel with a refiner.");
 
+        // diffusers' StableDiffusionXLImg2ImgPipeline, line 983, the refiner's published pipeline.
         return _refiner.Refine(
             image,
             prompt,
             negativePrompt,
-            numInferenceSteps,
+            InferenceSteps(numInferenceSteps),
             denoiseStrength,
             seed);
     }
@@ -1411,7 +1412,7 @@ public class SDXLRefiner<T>
     /// <param name="image">The input image to refine.</param>
     /// <param name="prompt">Text prompt describing the image.</param>
     /// <param name="negativePrompt">Optional negative prompt.</param>
-    /// <param name="numInferenceSteps">Number of refiner steps.</param>
+    /// <param name="numInferenceSteps">Denoising steps. Omit to use the configured count or 50.</param>
     /// <param name="denoiseStrength">Denoising strength (0.0-1.0).</param>
     /// <param name="seed">Optional random seed.</param>
     /// <returns>Refined image tensor.</returns>
@@ -1419,10 +1420,12 @@ public class SDXLRefiner<T>
         Tensor<T> image,
         string prompt,
         string? negativePrompt = null,
-        int numInferenceSteps = 25,
+        int? numInferenceSteps = null,
         double denoiseStrength = 0.3,
         int? seed = null)
     {
+        // diffusers' StableDiffusionXLImg2ImgPipeline, line 983, the refiner's published pipeline.
+        int steps = numInferenceSteps ?? 50;
         // Encode image to latent
         var latent = _vae.Encode(image, sampleMode: false);
         latent = _vae.ScaleLatent(latent);
@@ -1448,13 +1451,13 @@ public class SDXLRefiner<T>
         if (_scheduler is IImageSequenceLengthAware sequenceAware && latent._shape.Length >= 2)
             sequenceAware.SetImageSequenceLength(
                 latent._shape[latent._shape.Length - 2] * latent._shape[latent._shape.Length - 1]);
-        _scheduler.SetTimesteps(numInferenceSteps);
+        _scheduler.SetTimesteps(steps);
         // DenoiseStep does not touch the denoiser: a scheduler with continuous model timesteps (EDM's c_noise)
         // needs its map installed on the refiner U-Net, and any stale map from an earlier scheduler removed.
         _refinerUNet.SetContinuousTimestepMap(_scheduler is IContinuousModelTimesteps continuous
             ? continuous.ModelTimestep
             : null);
-        var startStep = (int)(numInferenceSteps * (1.0 - denoiseStrength));
+        var startStep = (int)(steps * (1.0 - denoiseStrength));
         var remainingTimesteps = _scheduler.Timesteps.Skip(startStep).ToArray();
 
         // Add noise at the starting point. Zero strength leaves no steps to run, so the input latent is kept

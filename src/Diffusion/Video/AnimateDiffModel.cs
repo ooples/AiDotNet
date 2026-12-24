@@ -686,7 +686,7 @@ public partial class AnimateDiffModel<T> : VideoDiffusionModelBase<T>
         Tensor<T> inputImage,
         int? numFrames = null,
         int? fps = null,
-        int numInferenceSteps = 25,
+        int? numInferenceSteps = null,
         int? motionBucketId = null,
         double noiseAugStrength = 0.02,
         int? seed = null)
@@ -719,7 +719,7 @@ public partial class AnimateDiffModel<T> : VideoDiffusionModelBase<T>
 
         // Set up scheduler; sigma-space schedulers start from noise of standard deviation sigma_max (the image frame
         // below is clean, so it is inserted after the scaling)
-        SetSchedulerTimesteps(numInferenceSteps, videoLatentShape);
+        SetSchedulerTimesteps(InferenceSteps(numInferenceSteps, fallback: 25), videoLatentShape);
         latents = ScaleInitialNoise(latents);
 
         // Copy first frame from image latent (with noise aug)

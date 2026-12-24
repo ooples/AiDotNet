@@ -254,7 +254,7 @@ public partial class Magic3DModel<T> : ThreeDDiffusionModelBase<T>
     public override Mesh3D<T> ImageTo3D(
         Tensor<T> inputImage,
         int numViews = 4,
-        int numInferenceSteps = 50,
+        int? numInferenceSteps = null,
         double guidanceScale = 3.0,
         int? seed = null)
         => throw new NotSupportedException(ImageTo3DUnsupportedMessage);

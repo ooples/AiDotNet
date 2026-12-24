@@ -271,7 +271,7 @@ public partial class LGMModel<T> : ThreeDDiffusionModelBase<T>
     /// <inheritdoc />
     public override Tensor<T> GeneratePointCloud(
         string prompt, string? negativePrompt = null,
-        int? numPoints = null, int numInferenceSteps = 1,
+        int? numPoints = null, int? numInferenceSteps = null,
         double guidanceScale = 1.0, int? seed = null)
     {
         return new Tensor<T>(new[] { 1, numPoints ?? DefaultPointCount, 6 });
@@ -280,7 +280,7 @@ public partial class LGMModel<T> : ThreeDDiffusionModelBase<T>
     /// <inheritdoc />
     public override Mesh3D<T> GenerateMesh(
         string prompt, string? negativePrompt = null,
-        int resolution = 256, int numInferenceSteps = 1,
+        int resolution = 256, int? numInferenceSteps = null,
         double guidanceScale = 1.0, int? seed = null)
     {
         return new Mesh3D<T>

@@ -362,7 +362,7 @@ public partial class VideoCrafterModel<T> : VideoDiffusionModelBase<T>
         Tensor<T> inputImage,
         int? numFrames = null,
         int? fps = null,
-        int numInferenceSteps = 25,
+        int? numInferenceSteps = null,
         int? motionBucketId = null,
         double noiseAugStrength = 0.02,
         int? seed = null)
@@ -389,7 +389,8 @@ public partial class VideoCrafterModel<T> : VideoDiffusionModelBase<T>
         var rng = CreateInferenceRng(seed);
         var latents = DiffusionNoiseHelper<T>.SampleGaussian(videoLatentShape, rng);
 
-        SetSchedulerTimesteps(numInferenceSteps, videoLatentShape);
+        // 50 steps: the authors' scripts/run_image2video.sh, line 19.
+        SetSchedulerTimesteps(InferenceSteps(numInferenceSteps), videoLatentShape);
         latents = ScaleInitialNoise(latents);
 
         foreach (var timestep in Scheduler.Timesteps)
@@ -409,7 +410,7 @@ public partial class VideoCrafterModel<T> : VideoDiffusionModelBase<T>
     /// <param name="prompt">The text prompt for guidance.</param>
     /// <param name="negativePrompt">Optional negative prompt.</param>
     /// <param name="numFrames">Number of frames to generate.</param>
-    /// <param name="numInferenceSteps">Number of denoising steps.</param>
+    /// <param name="numInferenceSteps">Denoising steps. Omit to use the configured count or 50.</param>
     /// <param name="guidanceScale">Text guidance scale.</param>
     /// <param name="imageScale">Image conditioning scale.</param>
     /// <param name="seed">Optional random seed.</param>
@@ -431,7 +432,7 @@ public partial class VideoCrafterModel<T> : VideoDiffusionModelBase<T>
         string prompt,
         string? negativePrompt = null,
         int? numFrames = null,
-        int numInferenceSteps = 50,
+        int? numInferenceSteps = null,
         double guidanceScale = 7.5,
         double imageScale = 1.0,
         int? seed = null)
@@ -476,7 +477,7 @@ public partial class VideoCrafterModel<T> : VideoDiffusionModelBase<T>
         var rng = CreateInferenceRng(seed);
         var latents = DiffusionNoiseHelper<T>.SampleGaussian(videoLatentShape, rng);
 
-        SetSchedulerTimesteps(numInferenceSteps, videoLatentShape);
+        SetSchedulerTimesteps(InferenceSteps(numInferenceSteps), videoLatentShape);
         latents = ScaleInitialNoise(latents);
 
         foreach (var timestep in Scheduler.Timesteps)
