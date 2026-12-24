@@ -7,16 +7,19 @@ namespace AiDotNet.Initialization;
 /// <typeparam name="T">The numeric type of the weights.</typeparam>
 internal sealed class TruncatedNormalInitializationStrategy<T> : InitializationStrategyBase<T>
 {
-    private readonly double _standardDeviation;
-    private readonly double _bias;
+    /// <summary>The standard deviation before redrawing. A saved layer rebuilds its strategy from this and <see cref="Bias"/>.</summary>
+    public double StandardDeviation { get; }
+
+    /// <summary>The value every bias starts at.</summary>
+    public double Bias { get; }
 
     public TruncatedNormalInitializationStrategy(double standardDeviation, double bias = 0.0)
     {
         if (!(standardDeviation > 0.0) || double.IsInfinity(standardDeviation))
             throw new ArgumentOutOfRangeException(
                 nameof(standardDeviation), standardDeviation, "Standard deviation must be positive and finite.");
-        _standardDeviation = standardDeviation;
-        _bias = bias;
+        StandardDeviation = standardDeviation;
+        Bias = bias;
     }
 
     /// <inheritdoc />
@@ -30,7 +33,7 @@ internal sealed class TruncatedNormalInitializationStrategy<T> : InitializationS
         => ConversionsHelper.FillFromSamples(weights.AsWritableSpan(), Sample);
 
     /// <inheritdoc />
-    public override void InitializeBiases(Tensor<T> biases) => biases.Fill(NumOps.FromDouble(_bias));
+    public override void InitializeBiases(Tensor<T> biases) => biases.Fill(NumOps.FromDouble(Bias));
 
     private double Sample()
     {
@@ -40,6 +43,6 @@ internal sealed class TruncatedNormalInitializationStrategy<T> : InitializationS
             value = SampleGaussian(0.0, 1.0);
         }
         while (Math.Abs(value) > 2.0);
-        return value * _standardDeviation;
+        return value * StandardDeviation;
     }
 }

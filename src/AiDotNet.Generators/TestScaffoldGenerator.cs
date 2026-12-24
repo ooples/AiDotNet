@@ -6037,7 +6037,10 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                     + "{ HiddenSize = 16, NumLayers = 1, NumHeads = 2"
                     + (groupedQuery ? ", NumKvHeads = 2" : string.Empty)
                     // The published T5 trains with dropout 0.1; the invariants compare deterministic objectives.
-                    + (model.ClassName is "T5TextConditioner" or "DistilledT5TextConditioner" ? ", DropoutRate = 0.0" : string.Empty) + " })";
+                    + (model.ClassName is "T5TextConditioner" or "DistilledT5TextConditioner" ? ", DropoutRate = 0.0" : string.Empty)
+                    // Unset, the only values an option test can try are 1 and 2: a table smaller than the tokenizer, and no rate.
+                    + (model.ClassName is "CLIPTextConditioner" or "SigLIPTextConditioner" or "SigLIP2TextConditioner"
+                        ? ", VocabularySize = 49408, AttentionDropout = 0.0" : string.Empty) + " })";
             }
             else if (model.ClassName == "FastText" && model.TypeParameterCount == 1)
             {
@@ -14561,6 +14564,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                     && !GroundingNetworkModels.Contains(model.ClassName);
                 bool isVision = (model.Domains.Contains(1) || model.Domains.Contains(11)) // Vision=1, ThreeD=11
                     && !model.ExtendsForecastingModelBase
+                    && !model.ExtendsTextConditioningBase
                     && !isTokenConsumingVlm
                     && !isGrounding;
                 bool isAudio = model.Domains.Contains(3); // Audio=3 (enum ordinal, not Video=4)
@@ -15066,8 +15070,10 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
         // a vision backbone (VisionTS) declares the Vision domain but takes a 1-D
         // context, so it must route to the Forecasting InputShape branch, not the
         // image branch (which would emit a [3, H, W] shape its forward rejects).
+        // CLIP's and SigLIP's text conditioners declare it too, and read token ids.
         bool isVisionModel = (model.Domains.Contains(1) || model.Domains.Contains(11))
-            && !model.ExtendsForecastingModelBase;
+            && !model.ExtendsForecastingModelBase
+            && !model.ExtendsTextConditioningBase;
         bool isAudioModel = model.Domains.Contains(3); // Audio=3 (was incorrectly 4)
         if (IsTensorModelFamily(family))
         {
@@ -19779,8 +19785,9 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
         // A function or a tokenizer the caller passes in is not in the network's file: loading must name it.
         string? unsavedPart = model.ClassName switch
         {
-            "Bark" or "ChatGLM3TextConditioner" or "DistilledT5TextConditioner" or "GemmaTextConditioner" or "Gpt4VisionNeuralNetwork"
-                or "Qwen2TextConditioner" or "T5TextConditioner" => "tokenizer",
+            "Bark" or "ChatGLM3TextConditioner" or "CLIPTextConditioner" or "DistilledT5TextConditioner" or "GemmaTextConditioner"
+                or "Gpt4VisionNeuralNetwork" or "Qwen2TextConditioner" or "SigLIP2TextConditioner" or "SigLIPTextConditioner"
+                or "T5TextConditioner" => "tokenizer",
             "DeepRitzMethod" => "energyFunctional",
             "UniversalDifferentialEquation" => "knownDynamics",
             "VariationalPINN" => "weakFormResidual",
