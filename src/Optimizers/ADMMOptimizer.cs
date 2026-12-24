@@ -215,10 +215,12 @@ public partial class ADMMOptimizer<T, TInput, TOutput> : GradientBasedOptimizerB
         }
 
         var design = new Matrix<T>(features.Rows, columns + 1);
+        var source = features.AsSpan();
+        var target = design.AsWritableSpan();
+        target.Fill(NumOps.One);
         for (int row = 0; row < features.Rows; row++)
         {
-            for (int column = 0; column < columns; column++) design[row, column] = features[row, column];
-            design[row, columns] = NumOps.One;
+            source.Slice(row * columns, columns).CopyTo(target.Slice(row * (columns + 1), columns));
         }
 
         return design;
@@ -243,17 +245,16 @@ public partial class ADMMOptimizer<T, TInput, TOutput> : GradientBasedOptimizerB
 
         var XTranspose = design.Transpose();
         var XTX = XTranspose.Multiply(design);
-        var rhoI = Matrix<T>.CreateIdentity(XTX.Rows).Multiply(NumOps.FromDouble(_options.Rho));
-        for (int i = penalized; i < rhoI.Rows; i++) rhoI[i, i] = NumOps.Zero;
-        var leftSide = XTX.Add(rhoI);
+        // rho for every coefficient, and zero for an intercept.
+        var rho = new Vector<T>(XTX.Rows);
+        rho.AsWritableSpan().Slice(0, penalized).Fill(NumOps.FromDouble(_options.Rho));
+        var leftSide = XTX.Add(Matrix<T>.CreateDiagonal(rho));
 
         var XTy = XTranspose.Multiply(ConversionsHelper.ConvertToVector<T, TOutput>(y));
 
         // Vectorized right-hand side computation
         var zMinusU = (Vector<T>)Engine.Subtract(_z, _u);
-        var rho = NumOps.FromDouble(_options.Rho);
         var rhoZMinusU = (Vector<T>)Engine.Multiply(zMinusU, rho);
-        for (int i = penalized; i < rhoZMinusU.Length; i++) rhoZMinusU[i] = NumOps.Zero;
         var rightSide = XTy.Add(rhoZMinusU);
 
         return MatrixSolutionHelper.SolveLinearSystem(leftSide, rightSide, _options.DecompositionType);
@@ -292,11 +293,9 @@ public partial class ADMMOptimizer<T, TInput, TOutput> : GradientBasedOptimizerB
         if (x.Length > penalized)
         {
             // An unpenalized intercept: z equals x there, so its dual stays zero. The regularizer sees only the coefficients.
-            var coefficients = new Vector<T>(penalized);
-            for (int i = 0; i < penalized; i++) coefficients[i] = NumOps.Add(x[i], _u[i]);
-            var shrunk = Shrink(coefficients);
+            var shrunk = Shrink(((Vector<T>)Engine.Add(x, _u)).GetSubVector(0, penalized));
             var z = x.Clone();
-            for (int i = 0; i < penalized; i++) z[i] = shrunk[i];
+            shrunk.AsSpan().CopyTo(z.AsWritableSpan());
             _z = z;
             return;
         }
@@ -395,17 +394,10 @@ public partial class ADMMOptimizer<T, TInput, TOutput> : GradientBasedOptimizerB
     /// </summary>
     private void MeasureResiduals(Vector<T> x, Vector<T> previousZ, int penalized)
     {
-        double primal = 0, dual = 0;
-        for (int i = 0; i < penalized; i++)
-        {
-            double gap = NumOps.ToDouble(NumOps.Subtract(x[i], _z[i]));
-            double moved = NumOps.ToDouble(NumOps.Subtract(_z[i], previousZ[i]));
-            primal += gap * gap;
-            dual += moved * moved;
-        }
-
-        _primalResidual = Math.Sqrt(primal);
-        _dualResidual = _options.Rho * Math.Sqrt(dual);
+        var gap = ((Vector<T>)Engine.Subtract(x, _z)).GetSubVector(0, penalized);
+        var moved = ((Vector<T>)Engine.Subtract(_z, previousZ)).GetSubVector(0, penalized);
+        _primalResidual = NumOps.ToDouble(gap.Norm());
+        _dualResidual = _options.Rho * NumOps.ToDouble(moved.Norm());
     }
 
     /// <summary>
