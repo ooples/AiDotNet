@@ -16195,6 +16195,8 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
                 });
                 return true;
             }
+            // One network's objective can read the weights another one trains (a GAN's generator and discriminator).
+            OwnTrainableWeights();
             foreach (var objective in objectives)
             {
                 Guard.NotNull(objective);
@@ -18355,6 +18357,16 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         return result;
     }
 
+    // A compiled plan keeps the storage of the weights it only reads. After a clone, those still share their storage with
+    // the copy, and the first write moves them to storage of their own: a plan that reads a discriminator its own step
+    // doesn't train would keep the old weights, which AiDotNet.Tensors refuses since 0.157.0. Training writes these
+    // weights anyway, so they get their own storage before a plan is built.
+    internal void OwnTrainableWeights()
+    {
+        foreach (var weight in CollectModelTrainableTensors())
+            if (weight.HasPendingCopyOnWritePeer) weight.EnsureOwnedForDeviceWrite();
+    }
+
     private T TrainCustomTapeStepCore(
         Tensor<T> input,
         Tensor<T> target,
@@ -18423,6 +18435,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
             }
         }
 
+        if (!session.IsCommitted) OwnTrainableWeights();
         var parameters = parameterProvider is not null ? parameterProvider() : CollectModelTrainableTensors();
 
         // The model's clip is one global norm over the step's whole trained set, eager and fused alike (torch's

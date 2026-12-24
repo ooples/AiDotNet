@@ -485,4 +485,51 @@ public class CustomObjectiveFusedRoutingTests
         double difference = MaxAbsDifference(switched.Parameters, firstOnly.Parameters);
         Assert.True(difference > 1e-3, $"the second objective's steps trained the first objective (difference {difference:E3}).");
     }
+    // Two optimizers each train half of the weights and read the other half, as a GAN's steps do. The weights share
+    // their storage with a copy when the plans are built; the plans must still read every update of the other half.
+    [Fact(Timeout = 120000)]
+    public async System.Threading.Tasks.Task AlternatingObjectivesOfAClonedModel_ReadEachOthersUpdates()
+    {
+        await System.Threading.Tasks.Task.CompletedTask;
+        var source = new FeedForwardNeuralNetwork<float>(new NeuralNetworkArchitecture<float>(
+            inputType: InputType.OneDimensional, taskType: NeuralNetworkTaskType.Regression,
+            complexity: NetworkComplexity.Simple, inputSize: 6, outputSize: 2) { RandomSeed = 42 });
+        source.Predict(Batch(0, 4, 6, 1.0));
+        var options = AiDotNet.Tensors.Engines.Optimization.TensorCodecOptions.Current;
+        bool saved = options.EnableCompilation;
+
+        (float[] Weights, bool Committed) TrainClone(bool compiled)
+        {
+            options.EnableCompilation = compiled;
+            var model = Assert.IsType<FeedForwardNeuralNetwork<float>>(source.Clone());
+            Assert.Contains(model.CollectModelTrainableTensors(), weight => weight.HasPendingCopyOnWritePeer);
+            var optimizers = new[] { NewOptimizer(), NewOptimizer() };
+            model.SetTrainingMode(true);
+            for (int s = 0; s < Steps; s++)
+                for (int half = 0; half < 2; half++)
+                {
+                    int trained = half;
+                    model.TrainObjectiveFused(Batch(s, 4, 6, 1.0),
+                        input => new MeanSquaredErrorLoss<float>().ComputeTapeLoss(model.ForwardForTraining(input), new Tensor<float>(new[] { 4, 2 })),
+                        optimizers[half],
+                        () => model.CollectModelTrainableTensors().Where((_, i) => i / 2 % 2 == trained).ToArray(),
+                        sessionPerOptimizer: true);
+                }
+
+            return (model.GetParameters().ToArray(), model.ObjectiveSessionCommitted);
+        }
+
+        try
+        {
+            var before = source.GetParameters().ToArray();
+            var eager = TrainClone(compiled: false);
+            var fused = TrainClone(compiled: true);
+
+            Assert.True(fused.Committed, "the objectives did not train fused.");
+            Assert.True(eager.Weights.Zip(before, (a, b) => Math.Abs(a - b)).Max() > 1e-3, "training did not move the parameters.");
+            Assert.True(eager.Weights.Zip(fused.Weights, (a, b) => Math.Abs(a - b)).Max() < 1e-4, "fused training diverged from eager.");
+            Assert.Equal(before, source.GetParameters().ToArray());
+        }
+        finally { options.EnableCompilation = saved; }
+    }
 }
