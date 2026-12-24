@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Text.Json;
+using System.Threading;
 using System.Threading.Tasks;
 using AiDotNet.ComputerVision;
 using AiDotNet.ComputerVision.Detection;
@@ -10,6 +11,7 @@ using AiDotNet.ComputerVision.Detection.Losses;
 using AiDotNet.ComputerVision.Detection.ObjectDetection;
 using AiDotNet.ComputerVision.Detection.ObjectDetection.RCNN;
 using AiDotNet.ComputerVision.Segmentation.InstanceSegmentation;
+using AiDotNet.ComputerVision.Weights;
 using AiDotNet.ModelLoading;
 using AiDotNet.Models.Options;
 using AiDotNet.Tensors.Engines.Autodiff;
@@ -82,6 +84,56 @@ public class RcnnPresetReferenceTests
 
     private static double PixelScale(string configuration)
         => Generated(configuration + " FasterRCNN").GetProperty("pixel_scale").GetDouble();
+
+    // Capture the selected location before the loader can contact a server or read a cached file.
+    // Pre-cancel the calls so an accidental direct download cannot reach the network either.
+    private sealed class CheckpointProbe : FasterRCNN<float>
+    {
+        internal CheckpointProbe(ObjectDetectionOptions<float> options) : base(options) { }
+
+        internal string? Location { get; private set; }
+
+        public override Task LoadWeightsAsync(string pathOrUrl, CancellationToken cancellationToken = default)
+        {
+            Location = pathOrUrl;
+            return Task.CompletedTask;
+        }
+    }
+
+    [Theory]
+    [InlineData(RcnnPreset.MMDetection, null)]
+    [InlineData(RcnnPreset.Detectron2, "  ")]
+    public async Task AutomaticWeights_NonTorchvisionPresetRequiresMatchingUrl(RcnnPreset preset, string? missingUrl)
+    {
+        var settings = new RcnnOptions { Preset = preset };
+        using var model = new CheckpointProbe(new ObjectDetectionOptions<float> { Rcnn = settings, WeightsUrl = missingUrl });
+        settings.Preset = RcnnPreset.Torchvision; // The model still has its original checkpoint layout.
+
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(
+            () => model.LoadPretrainedWeightsAsync(new CancellationToken(canceled: true)));
+        Assert.Contains(preset.ToString(), error.Message);
+        Assert.Contains(nameof(ObjectDetectionOptions<float>.WeightsUrl), error.Message);
+        Assert.Null(model.Location);
+    }
+
+    [Theory]
+    [InlineData(RcnnPreset.Torchvision, null)]
+    [InlineData(RcnnPreset.MMDetection, "https://example.invalid/mm.pth")]
+    [InlineData(RcnnPreset.Detectron2, "https://example.invalid/model.pkl")]
+    public async Task AutomaticWeights_SelectsTheRegistryOrExplicitUrlBeforeCaching(RcnnPreset preset, string? url)
+    {
+        var options = new ObjectDetectionOptions<float>
+        {
+            NumClasses = preset == RcnnPreset.Torchvision ? 90 : 80,
+            Rcnn = new RcnnOptions { Preset = preset },
+            WeightsUrl = url,
+        };
+        using var model = new CheckpointProbe(options);
+
+        await model.LoadPretrainedWeightsAsync(new CancellationToken(canceled: true));
+        Assert.NotNull(model.Location);
+        Assert.Equal(url ?? PretrainedRegistry.GetUrl("fasterrcnnm-coco"), model.Location);
+    }
 
     private static ObjectDetectionOptions<double> FasterOptions(string configuration) => new()
     {

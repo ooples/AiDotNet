@@ -242,6 +242,9 @@ public static class PretrainedRegistry
         return _weightUrls.TryGetValue(modelKey, out var url) ? url : null;
     }
 
+    /// <summary>Whether an address is one of the registered ones.</summary>
+    internal static bool Holds(string url) => _weightUrls.Values.Contains(url);
+
     /// <summary>
     /// Gets all available pretrained model keys.
     /// </summary>

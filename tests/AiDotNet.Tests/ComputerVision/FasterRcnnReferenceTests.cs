@@ -185,9 +185,11 @@ public class FasterRcnnReferenceTests
             shape.Length == 1 && name.EndsWith(".weight", StringComparison.Ordinal) ? name.Substring(0, name.Length - "weight".Length) + "bn.weight" : name,
             shape, Data.Value.GetProperty("gain").GetDouble());
 
-    private static FasterRCNN<double> Loaded(string name)
+    private static FasterRCNN<double> Loaded(string name) => Loaded(Options(name));
+
+    private static FasterRCNN<double> Loaded(ObjectDetectionOptions<double> options)
     {
-        var model = new FasterRCNN<double>(Options(name));
+        var model = new FasterRCNN<double>(options);
         model.LoadTorchWeights(TorchTensorSource.From((key, shape) => Weights(key, shape)));
         model.SetTrainingMode(false);
         return model;
@@ -259,6 +261,17 @@ public class FasterRcnnReferenceTests
             Assert.Equal((int)rows[i][5], actual[i].ClassId);
             for (int k = 0; k < values.Length; k++) AssertClose(rows[i][k], values[k], DetectionTolerance, $"{what} detection {i} value {k}");
         }
+    }
+
+    [Fact]
+    public void Detect_ReusingOptionsForDetectron2_KeepsTorchvisionPreprocessing()
+    {
+        var options = Options("published");
+        options.Rcnn = new RcnnOptions { Preset = RcnnPreset.Torchvision };
+        using var model = Loaded(options);
+
+        options.Rcnn.Preset = RcnnPreset.Detectron2;
+        AssertDetections(Configuration("published").GetProperty("detections"), model.Detect(Image(0.3)).Detections, "published");
     }
 
     [Theory]

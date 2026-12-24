@@ -158,6 +158,9 @@ public abstract partial class ObjectDetectorBase<T> : VisionTaskModelBase<T>
     /// <summary>Whether the detector reads <see cref="ObjectDetectionOptions{T}.Rcnn"/>.</summary>
     private protected virtual bool SupportsRcnnOptions => false;
 
+    /// <summary>The checkpoint layout selected when the R-CNN was built, independent of later options edits.</summary>
+    private protected virtual RcnnPreset? PretrainedRcnnPreset => null;
+
     /// <summary>Whether the detector reads <see cref="ObjectDetectionOptions{T}.Detr"/>.</summary>
     private protected virtual bool SupportsDetrOptions => false;
 
@@ -422,19 +425,23 @@ public abstract partial class ObjectDetectorBase<T> : VisionTaskModelBase<T>
 
     /// <summary>
     /// Loads the published weights for this architecture and size, or those at <see cref="ObjectDetectionOptions{T}.WeightsUrl"/>
-    /// when it is set. A download is kept in the weight cache.
+    /// when it is set. A download is kept in the weight cache. For Faster R-CNN the registry supplies torchvision weights; MMDetection
+    /// and Detectron2 require a matching <see cref="ObjectDetectionOptions{T}.WeightsUrl"/>.
     /// </summary>
     /// <param name="cancellationToken">Cancellation token.</param>
-    /// <exception cref="InvalidOperationException">No address is known for this architecture and size.</exception>
+    /// <exception cref="InvalidOperationException">No address is known for this architecture, size and preset.</exception>
     /// <exception cref="System.Net.Http.HttpRequestException">The download failed.</exception>
     /// <exception cref="InvalidDataException">The file is damaged or belongs to another model.</exception>
     public virtual async Task LoadPretrainedWeightsAsync(CancellationToken cancellationToken = default)
     {
-        // Get the appropriate weights URL from the registry
+        var preset = PretrainedRcnnPreset;
         string? url = Options.WeightsUrl;
-        bool published = string.IsNullOrEmpty(url);
-        if (published)
+        if (string.IsNullOrWhiteSpace(url))
         {
+            if (preset.HasValue && preset != RcnnPreset.Torchvision)
+                throw new InvalidOperationException(
+                    $"The {preset} preset requires a matching checkpoint. Please provide WeightsUrl in the options.");
+
             var modelKey = PretrainedRegistry.GetDetectionModelKey(PublishedArchitecture, Options.Size);
             url = PretrainedRegistry.GetUrl(modelKey);
         }
@@ -446,9 +453,15 @@ public abstract partial class ObjectDetectorBase<T> : VisionTaskModelBase<T>
                 "Please provide a WeightsUrl in the options.");
         }
 
-        // The cached file is named after its address and keeps the extension, which older PyTorch files are recognized by.
+        if (preset.HasValue)
+        {
+            // Faster R-CNN resolves addresses itself.
+            await LoadWeightsAsync(url, cancellationToken).ConfigureAwait(false);
+            return;
+        }
+
+        // The cached file is named after its address, so another WeightsUrl never finds an earlier download.
         var localPath = await ResolveWeightsFileAsync(url, cancellationToken).ConfigureAwait(false);
-        if (published) DetectorCheckpoint.VerifyDownload(url, localPath);
         await LoadWeightsAsync(localPath, cancellationToken).ConfigureAwait(false);
     }
 

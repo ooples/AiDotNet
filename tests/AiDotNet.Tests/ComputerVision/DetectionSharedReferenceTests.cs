@@ -187,6 +187,92 @@ public class DetectionSharedReferenceTests
     }
 
     [Fact]
+    public void NumpyPickle_CutAnywhere_IsRefusedByName()
+    {
+        // {"first": np.array([1.25, -2.5]), "second": np.array([3.0])}, protocol 3, each entry stored by its own instruction.
+        byte[] whole = Convert.FromBase64String(
+            "gAN9cQBYBQAAAGZpcnN0cQFjbnVtcHkuX2NvcmUubXVsdGlhcnJheQpfcmVjb25zdHJ1Y3QKcQJjbnVtcHkKbmRhcnJheQpxA0sAhXEEQwFicQWHcQZS" +
+            "cQcoSwFLAoVxCGNudW1weQpkdHlwZQpxCVgCAAAAZjRxComIh3ELUnEMKEsDWAEAAAA8cQ1OTk5K/////0r/////SwB0cQ5iiUMIAACgPwAAIMBxD3Rx" +
+            "EGJzWAYAAABzZWNvbmRxEWgCaANLAIVxEmgFh3ETUnEUKEsBSwGFcRVoDIlDBAAAQEBxFnRxF2JzLg==");
+        string path = WritePickle(Convert.ToBase64String(whole));
+        try
+        {
+            Assert.Equal(new[] { "first", "second" }, new WeightLoader().LoadWeights(path).Keys.OrderBy(k => k, StringComparer.Ordinal));
+            for (int length = 0; length < whole.Length; length++)
+            {
+                File.WriteAllBytes(path, whole.Take(length).ToArray());
+                var error = Record.Exception(() => new WeightLoader().LoadWeights(path));
+                Assert.True(error is EndOfStreamException or InvalidDataException, $"{length} of {whole.Length} bytes: {error}");
+                Assert.Contains(path, error?.Message);
+            }
+        }
+        finally { File.Delete(path); }
+    }
+
+    [Fact]
+    public void NumpyPickle_KeepsPlainValuesOutAndRefusesOtherObjects()
+    {
+        // {"model": {"w": np.array([1.25, -2.5])}, "__author__": "x", "iteration": np.int64(5), "steps": [1, 2.5, None]}
+        string plain = WritePickle(
+            "gAJ9cQAoWAUAAABtb2RlbHEBfXECWAEAAAB3cQNjbnVtcHkuX2NvcmUubXVsdGlhcnJheQpfcmVjb25zdHJ1Y3QKcQRjbnVtcHkKbmRhcnJheQpxBUsA" +
+            "hXEGY19jb2RlY3MKZW5jb2RlCnEHWAEAAABicQhYBgAAAGxhdGluMXEJhnEKUnELh3EMUnENKEsBSwKFcQ5jbnVtcHkKZHR5cGUKcQ9YAgAAAGY0cRCJ" +
+            "iIdxEVJxEihLA1gBAAAAPHETTk5OSv////9K/////0sAdHEUYoloB1gKAAAAAADCoD8AACDDgHEVaAmGcRZScRd0cRhic1gKAAAAX19hdXRob3JfX3EZ" +
+            "WAEAAAB4cRpYCQAAAGl0ZXJhdGlvbnEbY251bXB5Ll9jb3JlLm11bHRpYXJyYXkKc2NhbGFyCnEcaA9YAgAAAGk4cR2JiIdxHlJxHyhLA2gTTk5OSv//" +
+            "//9K/////0sAdHEgYmgHWAgAAAAFAAAAAAAAAHEhaAmGcSJScSOGcSRScSVYBQAAAHN0ZXBzcSZdcScoSwFHQAQAAAAAAABOZXUu");
+        // {"w": np.array([1.25, -2.5]), "odd": complex(1, 2)}
+        string other = WritePickle(
+            "gAJ9cQAoWAEAAAB3cQFjbnVtcHkuX2NvcmUubXVsdGlhcnJheQpfcmVjb25zdHJ1Y3QKcQJjbnVtcHkKbmRhcnJheQpxA0sAhXEEY19jb2RlY3MKZW5j" +
+            "b2RlCnEFWAEAAABicQZYBgAAAGxhdGluMXEHhnEIUnEJh3EKUnELKEsBSwKFcQxjbnVtcHkKZHR5cGUKcQ1YAgAAAGY0cQ6JiIdxD1JxEChLA1gBAAAA" +
+            "PHERTk5OSv////9K/////0sAdHESYoloBVgKAAAAAADCoD8AACDDgHETaAeGcRRScRV0cRZiWAMAAABvZGRxF2NfX2J1aWx0aW5fXwpjb21wbGV4CnEY" +
+            "Rz/wAAAAAAAAR0AAAAAAAAAAhnEZUnEadS4=");
+        try
+        {
+            Assert.Equal(new[] { 1.25f, -2.5f }, Assert.Single(new WeightLoader().LoadWeights(plain)).Value.ToArray());
+            string message = Assert.Throws<InvalidDataException>(() => new WeightLoader().LoadWeights(other)).Message;
+            Assert.Contains("'odd'", message);
+            Assert.Contains(other, message);
+        }
+        finally
+        {
+            File.Delete(plain);
+            File.Delete(other);
+        }
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData(".weights")]
+    [InlineData(".safetensors")]
+    [InlineData(".pkl")]
+    [InlineData(".pth")]
+    public void Checkpoints_AreRecognizedByContentUnderAnyName(string extension)
+    {
+        // {"w": [1.25, -2.5]} from torch.save before PyTorch 1.6, from safetensors, and as a pickled NumPy array.
+        string[] files =
+        {
+            "gAKKCmz8nEb5IGqoUBkugAJN6QMugAJ9cQAoWBAAAABwcm90b2NvbF92ZXJzaW9ucQFN6QNYDQAAAGxpdHRsZV9lbmRpYW5xAohYCgAAAHR5cGVfc2l6" +
+            "ZXNxA31xBChYBQAAAHNob3J0cQVLAlgDAAAAaW50cQZLBFgEAAAAbG9uZ3EHSwR1dS6AAn1xAFgBAAAAd3EBY3RvcmNoLl91dGlscwpfcmVidWlsZF90" +
+            "ZW5zb3JfdjIKcQIoKFgHAAAAc3RvcmFnZXEDY3RvcmNoCkZsb2F0U3RvcmFnZQpxBFgNAAAAMjcyMTQ1NTE2MzE2OHEFWAMAAABjcHVxBksCTnRxB1FL" +
+            "AEsChXEISwGFcQmJY2NvbGxlY3Rpb25zCk9yZGVyZWREaWN0CnEKKVJxC3RxDFJxDXMugAJdcQBYDQAAADI3MjE0NTUxNjMxNjhxAWEuAgAAAAAAAAAA" +
+            "AKA/AAAgwA==",
+            "OAAAAAAAAAB7InciOnsiZHR5cGUiOiJGMzIiLCJzaGFwZSI6WzJdLCJkYXRhX29mZnNldHMiOlswLDhdfX0gIAAAoD8AACDA",
+            "gAN9cQBYAQAAAHdxAWNudW1weS5fY29yZS5tdWx0aWFycmF5Cl9yZWNvbnN0cnVjdApxAmNudW1weQpuZGFycmF5CnEDSwCFcQRDAWJxBYdxBlJxByhL" +
+            "AUsChXEIY251bXB5CmR0eXBlCnEJWAIAAABmNHEKiYiHcQtScQwoSwNYAQAAADxxDU5OTkr/////Sv////9LAHRxDmKJQwgAAKA/AAAgwHEPdHEQYnMu"
+        };
+        foreach (string file in files)
+        {
+            string path = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N") + extension);
+            File.WriteAllBytes(path, Convert.FromBase64String(file));
+            try
+            {
+                Assert.True(DetectorCheckpoint.IsTorch(path));
+                DetectorCheckpoint.Load(path, "test", "w", source => Assert.Equal(new[] { 1.25, -2.5 }, source.Read("w", new[] { 2 })), _ => false);
+            }
+            finally { File.Delete(path); }
+        }
+    }
+
+    [Fact]
     public void NumpyPickle_RejectsAReferenceToAnAncestor()
     {
         // d = {} ; d["self"] = d ; pickle.dumps(d, protocol=2)

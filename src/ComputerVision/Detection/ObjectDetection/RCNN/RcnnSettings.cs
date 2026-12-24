@@ -130,7 +130,7 @@ internal sealed record RcnnSettings
     private static bool IsBeta(double value) => value >= 0 && !double.IsInfinity(value);
 
     /// <summary>The image size, normalization and thresholds the preset's models are published with.</summary>
-    internal static DetectorDefaults Defaults(RcnnOptions? options) => options?.Preset switch
+    internal static DetectorDefaults Defaults(RcnnPreset preset) => preset switch
     {
         RcnnPreset.MMDetection => DetectorDefaults.MMDetectionRcnn,
         RcnnPreset.Detectron2 => DetectorDefaults.Detectron2Rcnn,
