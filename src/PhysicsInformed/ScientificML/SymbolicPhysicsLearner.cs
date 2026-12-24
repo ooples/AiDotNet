@@ -80,12 +80,22 @@ namespace AiDotNet.PhysicsInformed.ScientificML
     {
         private readonly List<SymbolicUnaryOperator<T>> _unaryOperators;
         private readonly List<SymbolicBinaryOperator<T>> _binaryOperators;
+        private readonly SymbolicBinaryOperator<T> _protectedDivision;
         private readonly Random _random;
+
+        /// <summary>The seed of every random draw, so that the same data give the same equation.</summary>
+        private const int SearchSeed = 42;
+
+        /// <summary>
+        /// Saved name of the division that symbolic regression evolves: 1 where the divisor is within 0.001 of zero. It has
+        /// its own name because equations saved earlier use "/" for a plain division.
+        /// </summary>
+        private const string ProtectedDivision = "protected /";
         private SymbolicExpression<T>? _discoveredEquation;
 
         public SymbolicPhysicsLearner()
         {
-            _random = RandomHelper.CreateSeededRandom(42);
+            _random = RandomHelper.CreateSeededRandom(SearchSeed);
             _unaryOperators = new List<SymbolicUnaryOperator<T>>
             {
                 new SymbolicUnaryOperator<T>("neg", x => NumOps.Negate(x), x => Engine.TensorNegate(x), value => $"-({value})"),
@@ -106,6 +116,24 @@ namespace AiDotNet.PhysicsInformed.ScientificML
                 new SymbolicBinaryOperator<T>("/", NumOps.Divide, (a, b) => Engine.TensorDivide(a, b), (left, right) => $"({left} / {right})"),
                 new SymbolicBinaryOperator<T>("pow", NumOps.Power, (a, b) => Engine.TensorPower(a, b), (left, right) => $"pow({left}, {right})")
             };
+
+            // Only for equations taken over from symbolic regression; the search below does not draw it.
+            _protectedDivision = new SymbolicBinaryOperator<T>(
+                ProtectedDivision, DivideProtected, DivideProtected, (left, right) => $"({left} / {right})");
+        }
+
+        private static T DivideProtected(T numerator, T denominator)
+            => Math.Abs(NumOps.ToDouble(denominator)) > ExpressionTree<T, Matrix<T>, Vector<T>>.ProtectedDivisionThreshold
+                ? NumOps.Divide(numerator, denominator)
+                : NumOps.One;
+
+        private Tensor<T> DivideProtected(Tensor<T> numerator, Tensor<T> denominator)
+        {
+            var usable = Engine.TensorGreaterThan(
+                Engine.TensorAbs(denominator),
+                NumOps.FromDouble(ExpressionTree<T, Matrix<T>, Vector<T>>.ProtectedDivisionThreshold));
+            var ones = Tensor<T>.CreateDefault(denominator.Shape.ToArray(), NumOps.One);
+            return Engine.TensorWhere(usable, Engine.TensorDivide(numerator, Engine.TensorWhere(usable, denominator, ones)), ones);
         }
 
         /// <summary>
@@ -168,6 +196,13 @@ namespace AiDotNet.PhysicsInformed.ScientificML
             int maxComplexity,
             int numGenerations)
         {
+            HostDoubles.RequireFinite(HostDoubles.Of(outputs.ToVector()), "The outputs contain a value that is NaN or infinite.");
+            HostDoubles.RequireFinite(HostDoubles.Of(inputs.ToMatrix()), "The inputs contain a value that is NaN or infinite.");
+            if (outputs.Length == 0)
+            {
+                throw new ArgumentException("At least one sample is needed.");
+            }
+
             // Schmidt and Lipson's symbolic search includes affine expressions. Seed that part of
             // the search deterministically for any feature count, then retain whichever candidate
             // actually fits the observations better. Previously this baseline existed only for a
@@ -548,7 +583,8 @@ namespace AiDotNet.PhysicsInformed.ScientificML
                 var options = new SymbolicRegressionOptions
                 {
                     PopulationSize = Math.Max(20, maxComplexity * 4),
-                    MaxGenerations = numGenerations
+                    MaxGenerations = numGenerations,
+                    Seed = SearchSeed
                 };
 
                 var regression = new SymbolicRegression<T>(options);
@@ -714,7 +750,7 @@ namespace AiDotNet.PhysicsInformed.ScientificML
                         ConvertExpressionTreeNode(node.Right ?? new ExpressionTree<T, Matrix<T>, Vector<T>>(ExpressionNodeType.Constant, NumOps.Zero)));
                 case ExpressionNodeType.Divide:
                     return new SymbolicExpressionNode<T>(
-                        GetBinaryOperator("/"),
+                        _protectedDivision,
                         ConvertExpressionTreeNode(node.Left ?? new ExpressionTree<T, Matrix<T>, Vector<T>>(ExpressionNodeType.Constant, NumOps.Zero)),
                         ConvertExpressionTreeNode(node.Right ?? new ExpressionTree<T, Matrix<T>, Vector<T>>(ExpressionNodeType.Constant, NumOps.Zero)));
                 default:
@@ -836,7 +872,7 @@ namespace AiDotNet.PhysicsInformed.ScientificML
                             ?? throw new System.IO.InvalidDataException($"The saved equation uses an unknown operator '{value}'.");
                         return new SymbolicExpressionNode<T>(unary, Read());
                     case "b:":
-                        var binary = _binaryOperators.FirstOrDefault(op => op.Name == value)
+                        var binary = (value == ProtectedDivision ? _protectedDivision : _binaryOperators.FirstOrDefault(op => op.Name == value))
                             ?? throw new System.IO.InvalidDataException($"The saved equation uses an unknown operator '{value}'.");
                         var left = Read();
                         return new SymbolicExpressionNode<T>(binary, left, Read());

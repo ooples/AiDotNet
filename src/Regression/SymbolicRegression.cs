@@ -301,6 +301,11 @@ public partial class SymbolicRegression<T> : NonLinearRegressionBase<T>
         : base(options, regularization)
     {
         _options = options ?? new SymbolicRegressionOptions();
+        Require(_options.PopulationSize >= 2, nameof(SymbolicRegressionOptions.PopulationSize), "at least 2");
+        Require(_options.MaxGenerations >= 0, nameof(SymbolicRegressionOptions.MaxGenerations), "0 or more");
+        Require(_options.CrossoverRate is >= 0 and <= 1, nameof(SymbolicRegressionOptions.CrossoverRate), "from 0 to 1");
+        Require(_options.MutationRate is >= 0 and <= 1, nameof(SymbolicRegressionOptions.MutationRate), "from 0 to 1");
+        Require(_options.FitnessThreshold >= 0, nameof(SymbolicRegressionOptions.FitnessThreshold), "0 or more");
         _fitnessCalculator = fitnessCalculator ?? new RSquaredFitnessCalculator<T, Matrix<T>, Vector<T>>();
         _fitDetector = fitDetector ?? new DefaultFitDetector<T, Matrix<T>, Vector<T>>();
         _outlierRemoval = outlierRemoval ?? new NoOutlierRemoval<T, Matrix<T>, Vector<T>>();
@@ -308,19 +313,12 @@ public partial class SymbolicRegression<T> : NonLinearRegressionBase<T>
         _bestFitness = _fitnessCalculator.IsHigherScoreBetter ? NumOps.MinValue : NumOps.MaxValue;
     }
 
+    private static void Require(bool holds, string option, string allowed)
+    {
+        if (!holds) throw new ArgumentOutOfRangeException("options", $"{option} must be {allowed}.");
+    }
+
     public override bool SupportsParameterInitialization => false;
-
-    /// <summary>Koza's (1992) tournament size for selecting parents.</summary>
-    private const int TournamentSize = 7;
-
-    /// <summary>Depth range of the ramped half-and-half initial population (Koza 1992: 2 to 6).</summary>
-    private const int MinInitialDepth = 2, MaxInitialDepth = 6;
-
-    /// <summary>Koza's (1992) depth limit on offspring; a deeper child is replaced by a copy of its parent.</summary>
-    private const int MaxTreeDepth = 17;
-
-    /// <summary>Largest depth of the random subtree a mutation grafts in.</summary>
-    private const int MutationSubtreeDepth = 4;
 
     /// <summary>
     /// The best expression in prefix order, two entries per node: <c>(int)ExpressionNodeType</c> and the node value
@@ -328,30 +326,6 @@ public partial class SymbolicRegression<T> : NonLinearRegressionBase<T>
     /// </summary>
     [AiDotNet.Attributes.Buffer]
     private Vector<T>? _expressionCode;
-
-    /// <summary>One node of an evolving expression, in the vocabulary of <see cref="ExpressionTree{T, TInput, TOutput}"/>.</summary>
-    private sealed class GpNode
-    {
-        public ExpressionNodeType Type;
-        public double Value;
-        public GpNode? Left, Right;
-
-        public GpNode Clone() => new GpNode { Type = Type, Value = Value, Left = Left?.Clone(), Right = Right?.Clone() };
-
-        public int Depth => 1 + Math.Max(Left?.Depth ?? 0, Right?.Depth ?? 0);
-
-        public void Collect(List<GpNode> nodes)
-        {
-            nodes.Add(this);
-            Left?.Collect(nodes);
-            Right?.Collect(nodes);
-        }
-    }
-
-    private static readonly ExpressionNodeType[] Functions =
-    {
-        ExpressionNodeType.Add, ExpressionNodeType.Subtract, ExpressionNodeType.Multiply, ExpressionNodeType.Divide
-    };
 
     /// <summary>
     /// Evolves an expression by genetic programming (Koza 1992) with linear scaling (Keijzer 2003).
@@ -407,234 +381,66 @@ public partial class SymbolicRegression<T> : NonLinearRegressionBase<T>
 
     private void Evolve(Matrix<T> x, Vector<T> y)
     {
+        if (x.Rows == 0 || x.Columns == 0) throw new ArgumentException("Training needs at least one row and one column.");
         var columns = DecisionTreeRegression<T>.ToColumns(x);
         var target = DecisionTreeRegression<T>.ToDoubles(y);
-        int features = x.Columns;
+        // Checked here, not on the raw inputs: an outlier removal or an imputer in the pipeline may deal with such values.
+        foreach (var column in columns)
+        {
+            AiDotNet.Helpers.HostDoubles.RequireFinite(column, "The inputs contain a value that is NaN or infinite.");
+        }
+
+        AiDotNet.Helpers.HostDoubles.RequireFinite(target, "The targets contain a value that is NaN or infinite.");
         var random = AiDotNet.Helpers.FitSeed.Start(_options.Seed, out int usedSeed);
         UsedSeed = usedSeed;
         double meanY = target.Average();
         double varianceY = target.Sum(v => (v - meanY) * (v - meanY)) / target.Length;
 
-        int size = Math.Max(2, _options.PopulationSize);
-        var population = new GpNode[size];
-        for (int i = 0; i < size; i++)
-        {
-            int depth = MinInitialDepth + i % (MaxInitialDepth - MinInitialDepth + 1);
-            population[i] = RandomTree(random, features, depth, full: i % 2 == 0);
-        }
-
-        var fitness = population.Select(tree => Fitness(tree, columns, target).Mse).ToArray();
-        for (int generation = 0; generation < _options.MaxGenerations; generation++)
-        {
-            int elite = ArgMin(fitness);
-            if (fitness[elite] <= _options.FitnessThreshold * varianceY)
-            {
-                break;
-            }
-
-            var next = new GpNode[size];
-            next[0] = population[elite].Clone();
-            for (int i = 1; i < size; i++)
-            {
-                var parent = population[Tournament(random, fitness)];
-                double draw = random.NextDouble();
-                GpNode child;
-                if (draw < _options.CrossoverRate)
-                {
-                    var donor = population[Tournament(random, fitness)];
-                    child = Replace(parent, RandomNode(random, parent), RandomNode(random, donor).Clone());
-                }
-                else if (draw < _options.CrossoverRate + _options.MutationRate)
-                {
-                    child = Replace(parent, RandomNode(random, parent),
-                        RandomTree(random, features, 1 + random.Next(MutationSubtreeDepth), full: false));
-                }
-                else
-                {
-                    child = parent.Clone();
-                }
-
-                next[i] = child.Depth > MaxTreeDepth ? parent.Clone() : child;
-            }
-
-            population = next;
-            fitness = population.Select(tree => Fitness(tree, columns, target).Mse).ToArray();
-        }
-
-        int best = ArgMin(fitness);
-        var (_, intercept, slope) = Fitness(population[best], columns, target);
+        var (program, fit) = SymbolicExpressionSearch.Run(
+            columns, target, random, _options.PopulationSize, _options.MaxGenerations,
+            _options.CrossoverRate, _options.MutationRate, _options.FitnessThreshold * varianceY,
+            ExpressionTree<T, Matrix<T>, Vector<T>>.ProtectedDivisionThreshold);
 
         // The configured regularization shrinks the scaling slope b of a + b f(x) (the intercept is not penalized,
         // as in ridge/lasso), and a is refitted to the shrunk slope.
-        var bestValues = Evaluate(population[best], columns, target.Length);
-        double meanF = bestValues.Average();
+        double slope = fit.Slope, intercept = fit.Intercept;
         double shrunk = NumOps.ToDouble(Regularization.Regularize(new Vector<T>(new[] { NumOps.FromDouble(slope) }))[0]);
         if (!double.IsNaN(shrunk) && !double.IsInfinity(shrunk) && shrunk != slope)
         {
             slope = shrunk;
-            intercept = meanY - slope * meanF;
+            intercept = meanY - slope * fit.Mean;
         }
 
-        var scaled = new GpNode
-        {
-            Type = ExpressionNodeType.Add,
-            Left = new GpNode { Type = ExpressionNodeType.Constant, Value = intercept },
-            Right = new GpNode
-            {
-                Type = ExpressionNodeType.Multiply,
-                Left = new GpNode { Type = ExpressionNodeType.Constant, Value = slope },
-                Right = population[best]
-            }
-        };
-
-        _expressionCode = Encode(scaled);
+        _expressionCode = Encode(program, intercept, slope);
         _bestModel = Decode(_expressionCode);
     }
 
-    private static int ArgMin(double[] values)
-    {
-        int best = 0;
-        for (int i = 1; i < values.Length; i++)
-        {
-            if (values[i] < values[best]) best = i;
-        }
-
-        return best;
-    }
-
-    /// <summary>The index of the fittest of <see cref="TournamentSize"/> uniformly drawn individuals (the first drawn on ties).</summary>
-    private static int Tournament(Random random, double[] fitness)
-    {
-        int best = random.Next(fitness.Length);
-        for (int k = 1; k < TournamentSize; k++)
-        {
-            int candidate = random.Next(fitness.Length);
-            if (fitness[candidate] < fitness[best]) best = candidate;
-        }
-
-        return best;
-    }
-
-    /// <summary>A random tree of the given depth: "full" fills every branch to it, "grow" may stop early.</summary>
-    private static GpNode RandomTree(Random random, int features, int depth, bool full)
-    {
-        bool terminal = depth <= 1 || (!full && random.NextDouble() < features / (double)(features + Functions.Length));
-        if (terminal)
-        {
-            return random.NextDouble() < 0.5
-                ? new GpNode { Type = ExpressionNodeType.Variable, Value = random.Next(features) }
-                : new GpNode { Type = ExpressionNodeType.Constant, Value = random.NextDouble() * 2.0 - 1.0 };
-        }
-
-        return new GpNode
-        {
-            Type = Functions[random.Next(Functions.Length)],
-            Left = RandomTree(random, features, depth - 1, full),
-            Right = RandomTree(random, features, depth - 1, full)
-        };
-    }
-
-    private static GpNode RandomNode(Random random, GpNode tree)
-    {
-        var nodes = new List<GpNode>();
-        tree.Collect(nodes);
-        return nodes[random.Next(nodes.Count)];
-    }
-
-    /// <summary>A copy of <paramref name="tree"/> with the subtree <paramref name="target"/> replaced.</summary>
-    private static GpNode Replace(GpNode tree, GpNode target, GpNode replacement)
-    {
-        if (ReferenceEquals(tree, target)) return replacement;
-        return new GpNode
-        {
-            Type = tree.Type,
-            Value = tree.Value,
-            Left = tree.Left is null ? null : Replace(tree.Left, target, replacement),
-            Right = tree.Right is null ? null : Replace(tree.Right, target, replacement)
-        };
-    }
-
-    /// <summary>The expression's value on every row.</summary>
-    private static double[] Evaluate(GpNode node, double[][] columns, int rows)
-    {
-        switch (node.Type)
-        {
-            case ExpressionNodeType.Constant:
-            {
-                var constant = new double[rows];
-                for (int i = 0; i < rows; i++) constant[i] = node.Value;
-                return constant;
-            }
-            case ExpressionNodeType.Variable:
-                return columns[(int)node.Value];
-        }
-
-        var left = Evaluate(node.Left!, columns, rows);
-        var right = Evaluate(node.Right!, columns, rows);
-        var result = new double[rows];
-        for (int i = 0; i < rows; i++)
-        {
-            result[i] = node.Type switch
-            {
-                ExpressionNodeType.Add => left[i] + right[i],
-                ExpressionNodeType.Subtract => left[i] - right[i],
-                ExpressionNodeType.Multiply => left[i] * right[i],
-                // gplearn's protected division (Koza 1992): 1 when |denominator| <= 0.001.
-                _ => Math.Abs(right[i]) > ExpressionTree<T, Matrix<T>, Vector<T>>.ProtectedDivisionThreshold ? left[i] / right[i] : 1.0
-            };
-        }
-
-        return result;
-    }
-
-    /// <summary>
-    /// Linear-scaling fitness (Keijzer 2003): the mean squared error of <c>a + b f(x)</c> for the least-squares a and b,
-    /// or +infinity when the expression is not finite on every row.
-    /// </summary>
-    private static (double Mse, double Intercept, double Slope) Fitness(GpNode tree, double[][] columns, double[] y)
-    {
-        int n = y.Length;
-        var f = Evaluate(tree, columns, n);
-        double meanF = 0.0, meanY = 0.0;
-        for (int i = 0; i < n; i++)
-        {
-            if (double.IsNaN(f[i]) || double.IsInfinity(f[i])) return (double.PositiveInfinity, meanY, 0.0);
-            meanF += f[i];
-            meanY += y[i];
-        }
-
-        meanF /= n;
-        meanY /= n;
-        double covariance = 0.0, variance = 0.0;
-        for (int i = 0; i < n; i++)
-        {
-            covariance += (f[i] - meanF) * (y[i] - meanY);
-            variance += (f[i] - meanF) * (f[i] - meanF);
-        }
-
-        double slope = variance > 0.0 && !double.IsInfinity(variance) ? covariance / variance : 0.0;
-        double intercept = meanY - slope * meanF;
-        double mse = 0.0;
-        for (int i = 0; i < n; i++)
-        {
-            double r = y[i] - intercept - slope * f[i];
-            mse += r * r;
-        }
-
-        mse /= n;
-        return (double.IsNaN(mse) || double.IsInfinity(mse) ? double.PositiveInfinity : mse, intercept, slope);
-    }
-
     [AiDotNet.Attributes.ScalarKernel("Serializes one expression node per entry in prefix order; a tree walk has no array form.")]
-    private Vector<T> Encode(GpNode root)
+    private Vector<T> Encode(SymbolicExpressionSearch.Node[] program, double intercept, double slope)
     {
-        var nodes = new List<GpNode>();
-        root.Collect(nodes);
-        var code = new List<T>(2 * nodes.Count);
-        foreach (var node in nodes)
+        var code = new List<T>(2 * (program.Length + 4));
+        void Add(ExpressionNodeType type, double value)
         {
-            code.Add(NumOps.FromDouble((int)node.Type));
-            code.Add(NumOps.FromDouble(node.Value));
+            code.Add(NumOps.FromDouble((int)type));
+            code.Add(NumOps.FromDouble(value));
+        }
+
+        // intercept + slope * program
+        Add(ExpressionNodeType.Add, 0.0);
+        Add(ExpressionNodeType.Constant, intercept);
+        Add(ExpressionNodeType.Multiply, 0.0);
+        Add(ExpressionNodeType.Constant, slope);
+        foreach (var node in program)
+        {
+            Add(node.Operation switch
+            {
+                SymbolicExpressionSearch.Operation.Add => ExpressionNodeType.Add,
+                SymbolicExpressionSearch.Operation.Subtract => ExpressionNodeType.Subtract,
+                SymbolicExpressionSearch.Operation.Multiply => ExpressionNodeType.Multiply,
+                SymbolicExpressionSearch.Operation.Divide => ExpressionNodeType.Divide,
+                SymbolicExpressionSearch.Operation.Constant => ExpressionNodeType.Constant,
+                _ => ExpressionNodeType.Variable
+            }, node.Value);
         }
 
         return new Vector<T>(code);
