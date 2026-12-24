@@ -104,9 +104,9 @@ internal static class PaperOptimizerFactory
     {
         if (model is null) return null;
         var defaults = TrainingDefaultsOf(model);
-        learningRateOverride ??= Valid(defaults?.LearningRate, nameof(IModelTrainingDefaults.LearningRate), positive: true)
-            ?? _flowLearningRate.Value;
-        weightDecayOverride ??= Valid(defaults?.WeightDecay, nameof(IModelTrainingDefaults.WeightDecay), positive: false);
+        learningRateOverride ??= ConfiguredLearningRate(defaults) ?? _flowLearningRate.Value;
+        weightDecayOverride = Valid(weightDecayOverride, nameof(weightDecayOverride), positive: false)
+            ?? ConfiguredWeightDecay(defaults);
         if (learningRateOverride is { } rate && (double.IsNaN(rate) || double.IsInfinity(rate) || rate <= 0))
             throw new ArgumentOutOfRangeException(
                 nameof(learningRateOverride), rate, "A learning-rate override must be finite and positive.");
@@ -116,6 +116,10 @@ internal static class PaperOptimizerFactory
         if (recipe is not null && defaults is not null && !learningRateOverride.HasValue
             && double.IsNaN(recipe.LearningRate) && recipe.Schedule != LearningRateSchedulerType.Noam)
             learningRateOverride = defaults.DefaultLearningRate;
+        // AdamW already applies decoupled decay. For other optimizers a positive recipe value
+        // would introduce an L2 term the paper never specified.
+        if (recipe is { Optimizer: OptimizerKind.AdamW } && double.IsNaN(recipe.WeightDecay))
+            weightDecayOverride ??= defaults?.DefaultWeightDecay;
         // A model whose own options configure a warmup (S4Options.WarmupSteps) applies it to its paper
         // recipe here, so the declared optimizer and the model's configuration agree rather than the
         // configured warmup reaching only the fallback optimizer.
@@ -189,26 +193,34 @@ internal static class PaperOptimizerFactory
     }
 
     /// <summary>
-    /// The learning rate of the Adam or AdamW optimizer <paramref name="model"/> builds for itself: the one set in its
-    /// options, else its paper's, else the one its options document.
+    /// Resolves the model's configured rate, then its paper's rate for the selected optimizer,
+    /// then the documented default. The default selection accepts Adam-family recipes.
     /// </summary>
-    internal static double LearningRateFor(object model, IModelTrainingDefaults defaults)
-        => Valid(defaults.LearningRate, nameof(defaults.LearningRate), positive: true)
+    internal static double LearningRateFor(object model, IModelTrainingDefaults defaults, OptimizerKind? optimizer = null)
+        => ConfiguredLearningRate(defaults)
             ?? _flowLearningRate.Value
-            ?? PaperValue(model, static recipe => recipe.LearningRate)
+            ?? PaperValue(model, static recipe => recipe.LearningRate, optimizer)
             ?? defaults.DefaultLearningRate;
 
     /// <summary>The weight decay of that optimizer, chosen the same way.</summary>
     internal static double WeightDecayFor(object model, IModelTrainingDefaults defaults)
-        => Valid(defaults.WeightDecay, nameof(defaults.WeightDecay), positive: false)
+        => ConfiguredWeightDecay(defaults)
             ?? PaperValue(model, static recipe => recipe.WeightDecay)
             ?? defaults.DefaultWeightDecay;
 
     private static IModelTrainingDefaults? TrainingDefaultsOf<T, TInput, TOutput>(IFullModel<T, TInput, TOutput> model)
         => (model as NeuralNetworks.NeuralNetworkBase<T>)?.GetOptions() as IModelTrainingDefaults;
 
-    // What the paper states for the Adam family. Find skips a declaration that names no optimizer, but its rate still counts.
-    private static double? PaperValue(object model, Func<PaperOptimizerAttribute, double> value)
+    /// <summary>Checks a supplied learning rate while leaving a model-specific fallback to the caller.</summary>
+    internal static double? ConfiguredLearningRate(IModelTrainingDefaults? defaults)
+        => Valid(defaults?.LearningRate, nameof(IModelTrainingDefaults.LearningRate), positive: true);
+
+    /// <summary>Checks supplied weight decay while leaving a model-specific fallback to the caller.</summary>
+    internal static double? ConfiguredWeightDecay(IModelTrainingDefaults? defaults)
+        => Valid(defaults?.WeightDecay, nameof(IModelTrainingDefaults.WeightDecay), positive: false);
+
+    // Find skips a declaration that names no optimizer, but its rate still counts for Adam.
+    private static double? PaperValue(object model, Func<PaperOptimizerAttribute, double> value, OptimizerKind? optimizer = null)
     {
         var recipe = Find(model) ?? model.GetType()
             .GetCustomAttributes(typeof(PaperOptimizerAttribute), inherit: true)
@@ -216,8 +228,9 @@ internal static class PaperOptimizerFactory
             .FirstOrDefault(static declared => declared.Optimizer == OptimizerKind.Unspecified
                 && declared.Phase == TrainingPhase.PreTraining
                 && declared.Component.Length == 0 && declared.Variant.Length == 0);
-        if (recipe is null
-            || recipe.Optimizer is not (OptimizerKind.Unspecified or OptimizerKind.Adam or OptimizerKind.AdamW or OptimizerKind.Adam8Bit))
+        if (recipe is null || (optimizer is { } required
+            ? recipe.Optimizer != required
+            : recipe.Optimizer is not (OptimizerKind.Unspecified or OptimizerKind.Adam or OptimizerKind.AdamW or OptimizerKind.Adam8Bit)))
             return null;
         double stated = value(recipe);
         return double.IsNaN(stated) ? null : stated;
@@ -1289,7 +1302,8 @@ internal static class PaperOptimizerFactory
         var type = options.GetType();
         if (type.GetProperty("EnableGradientClipping")?.GetValue(options) is not true) return null;
         return $"gradients are clipped at norm {type.GetProperty("MaxGradientNorm")?.GetValue(options):G6}, which the declared "
-            + "recipe does not state; set EnableGradientClipping = false on the optimizer's options to train without it";
+            + "recipe does not state. Setting EnableGradientClipping = false disables the optimizer's clip only. "
+            + "The model can still apply its own gradient limit.";
     }
 
     /// <summary>
@@ -1361,6 +1375,10 @@ internal static class PaperOptimizerFactory
         // A floor of zero is the usual published one, and it is also the correct fallback for the
         // schedulers below, all of which decay towards zero when no floor is named.
         double floor = double.IsNaN(recipe.MinLearningRate) ? 0.0 : recipe.MinLearningRate;
+        // A smaller batch can scale the cyclic peak below the published floor. In that case
+        // keep the published floor-to-peak ratio so the cycle still has a positive amplitude.
+        if (recipe.Schedule == LearningRateSchedulerType.Cyclic && floor >= baseRate && recipe.LearningRate > floor)
+            floor = baseRate * (floor / recipe.LearningRate);
 
         try
         {

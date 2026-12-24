@@ -362,20 +362,32 @@ public class GradientBasedOptimizerOptions<T, TInput, TOutput> : OptimizationAlg
     /// </remarks>
     public bool? ExcludeBiasAndNormFromWeightDecay { get; set; }
 
-    /// <summary>The decay the model's paper states; <see cref="LayerwiseLearningRateDecay"/> wins over it.</summary>
+    /// <summary>Gets or sets the layer-wise learning-rate decay from the paper.</summary>
+    /// <value>The paper's multiplier, or <c>null</c> if the paper gives none.</value>
+    /// <remarks><para><b>For Beginners:</b> This stores the paper's recommendation so you can
+    /// override it with <see cref="LayerwiseLearningRateDecay"/> and later return to it.</para></remarks>
     [JsonProperty]
     internal double? PaperLayerwiseLearningRateDecay { get; set; }
 
-    /// <summary>Whether the paper exempts biases and norms; <see cref="ExcludeBiasAndNormFromWeightDecay"/> wins over it.</summary>
+    /// <summary>Gets or sets the paper's weight-decay rule for biases and normalization parameters.</summary>
+    /// <value><c>true</c> to exclude them, <c>false</c> to include them, or <c>null</c> if the paper gives no rule.</value>
+    /// <remarks><para><b>For Beginners:</b> This records whether the paper protects these small
+    /// parameter vectors from shrinking. Your <see cref="ExcludeBiasAndNormFromWeightDecay"/> setting takes priority.</para></remarks>
     [JsonProperty]
     internal bool? PaperExcludesBiasAndNormFromWeightDecay { get; set; }
 
-    /// <summary>The decay in force: the caller's, else the paper's, else 1 (none).</summary>
+    /// <summary>Gets the multiplier applied for each step toward earlier layers.</summary>
+    /// <value>The caller's setting, then the paper's, then 1 for a uniform rate.</value>
+    /// <remarks><para><b>For Beginners:</b> A multiplier below 1 makes earlier layers learn
+    /// more slowly. With no recommendation or override, they learn at the same rate.</para></remarks>
     [JsonIgnore]
     internal double EffectiveLayerwiseLearningRateDecay
         => _layerwiseLearningRateDecay ?? PaperLayerwiseLearningRateDecay ?? 1.0;
 
-    /// <summary>The exemption in force: the caller's, else the paper's, else none.</summary>
+    /// <summary>Gets whether biases and normalization parameters are exempt from weight decay.</summary>
+    /// <value>The caller's setting, then the paper's, then <c>false</c>.</value>
+    /// <remarks><para><b>For Beginners:</b> When neither setting is supplied, this rule leaves
+    /// the optimizer's normal weight decay unchanged.</para></remarks>
     [JsonIgnore]
     internal bool EffectiveExcludeBiasAndNormFromWeightDecay
         => ExcludeBiasAndNormFromWeightDecay ?? PaperExcludesBiasAndNormFromWeightDecay ?? false;
