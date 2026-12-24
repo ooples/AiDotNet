@@ -205,8 +205,11 @@ public partial class LogNormalAFT<T> : SurvivalModelBase<T>
         var x = engine.TensorMultiplyScalar(z, numOps.FromDouble(1.0 / Math.Sqrt(2)));
         var survival = engine.TensorMultiplyScalar(engine.TensorErfc(x), numOps.FromDouble(0.5));
         var logSurvival = engine.TensorLogNdtr(engine.TensorNegate(z));
-        var millsRatio = engine.TensorMultiplyScalar(
-            engine.TensorReciprocal(engine.TensorErfcx(x)), numOps.FromDouble(Math.Sqrt(2.0 / Math.PI)));
+        // In the negative tail erfcx can exceed decimal.MaxValue even when its reciprocal rounds to zero.
+        var millsRatio = typeof(T) == typeof(decimal)
+            ? engine.TensorMultiplyScalar(engine.TensorReciprocal(engine.TensorErfcx(x.Cast<double>())),
+                Math.Sqrt(2.0 / Math.PI)).Cast<T>()
+            : engine.TensorMultiplyScalar(engine.TensorReciprocal(engine.TensorErfcx(x)), numOps.FromDouble(Math.Sqrt(2.0 / Math.PI)));
         return (survival, logSurvival, millsRatio);
     }
 

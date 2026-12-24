@@ -77,8 +77,10 @@ public partial class GeneralizedAdditiveModel<T>
             }
         }
 
-        if (_basisScales.Length == basis.Columns)
+        if (_basisScales.Length != 0)
         {
+            if (_basisScales.Length != basis.Columns)
+                throw new System.IO.InvalidDataException($"Saved model has {_basisScales.Length} scales for {basis.Columns} basis columns.");
             var scales = Engine.TensorBroadcastTo(
                 new Tensor<T>(new[] { 1, _basisScales.Length }, _basisScales), new[] { basis.Rows, basis.Columns });
             basis = Engine.TensorDivide(Tensor<T>.FromMatrix(basis), scales).ToMatrix();

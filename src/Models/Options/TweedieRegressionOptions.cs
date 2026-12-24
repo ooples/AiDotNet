@@ -31,6 +31,25 @@ namespace AiDotNet.Models.Options;
 /// </remarks>
 public class TweedieRegressionOptions<T> : RegressionOptions<T>
 {
+    /// <summary>Creates options with the default settings.</summary>
+    public TweedieRegressionOptions() { }
+
+    /// <summary>Copies the regression and model settings.</summary>
+    /// <param name="other">The options to copy.</param>
+    public TweedieRegressionOptions(TweedieRegressionOptions<T> other)
+    {
+        if (other is null) throw new ArgumentNullException(nameof(other));
+        Seed = other.Seed;
+        DecompositionMethod = other.DecompositionMethod;
+        UseIntercept = other.UseIntercept;
+        MaxIterations = other.MaxIterations;
+        Tolerance = other.Tolerance;
+        DecompositionType = other.DecompositionType;
+        LinkFunction = other.LinkFunction;
+        Dispersion = other.Dispersion;
+        PowerParameter = other.PowerParameter;
+    }
+
     /// <summary>
     /// Gets or sets the power parameter (p) that determines the variance-mean relationship.
     /// </summary>

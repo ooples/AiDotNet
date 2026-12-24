@@ -29,6 +29,29 @@ namespace AiDotNet.Models.Options;
 /// </remarks>
 public class GeneralizedAdditiveModelOptions<T> : RegressionOptions<T>
 {
+    /// <summary>Creates options with the default settings.</summary>
+    public GeneralizedAdditiveModelOptions() { }
+
+    /// <summary>Copies the regression and model settings.</summary>
+    /// <param name="other">The options to copy.</param>
+    public GeneralizedAdditiveModelOptions(GeneralizedAdditiveModelOptions<T> other)
+    {
+        if (other is null) throw new ArgumentNullException(nameof(other));
+        Seed = other.Seed;
+        DecompositionMethod = other.DecompositionMethod;
+        UseIntercept = other.UseIntercept;
+        MaxIterations = other.MaxIterations;
+        Tolerance = other.Tolerance;
+        NumSplines = other.NumSplines;
+        Degree = other.Degree;
+        Smoothing = other.Smoothing;
+        SmoothingCandidates = other.SmoothingCandidates?.ToArray()!;
+        SelectionPenalty = other.SelectionPenalty;
+        PenaltyOrder = other.PenaltyOrder;
+        Distribution = other.Distribution;
+        Link = other.Link;
+    }
+
     /// <summary>
     /// Gets or sets the number of splines each feature's curve is built from.
     /// </summary>
@@ -182,6 +205,9 @@ public class GeneralizedAdditiveModelOptions<T> : RegressionOptions<T>
         {
             throw new ArgumentOutOfRangeException(nameof(Smoothing), "A smoothing must be finite and not negative.");
         }
+
+        if (Distribution == AdditiveModelDistribution.Binomial && Link is not (AdditiveModelLink.Automatic or AdditiveModelLink.Logit))
+            throw new ArgumentException($"Binomial does not support {Link}. Use Automatic or Logit to predict probabilities.", nameof(Link));
 
         if (Link == AdditiveModelLink.Logit && Distribution != AdditiveModelDistribution.Binomial)
         {

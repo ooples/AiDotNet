@@ -109,10 +109,10 @@ public partial class NegativeBinomialRegression<T> : RegressionBase<T>, ITrainin
     private T _yShift;
 
     private const string ReleasedModelNotice =
-        "This negative binomial model was saved by AiDotNet 0.237.1 or earlier. As in that release, Predict returns the " +
+        "Legacy linear prediction was selected for this negative binomial checkpoint. Predict returns the " +
         "logarithm of the expected count. A newly trained model returns the expected count itself.";
 
-    // Set when a file of those releases was loaded; such a file says nothing about it.
+    // Only unmarked checkpoints consult the caller's explicit import setting.
     private bool _predictsLinearly;
 
     /// <inheritdoc />
@@ -121,12 +121,12 @@ public partial class NegativeBinomialRegression<T> : RegressionBase<T>, ITrainin
         base.RegisterState(state);
         state.ResetWhenAbsent("NegativeBinomialRegression._predictsLinearly", () =>
         {
-            _predictsLinearly = true;
-            System.Diagnostics.Trace.TraceWarning(ReleasedModelNotice);
+            _predictsLinearly = _options.LegacyLinearPrediction;
+            if (_predictsLinearly) System.Diagnostics.Trace.TraceWarning(ReleasedModelNotice);
         });
     }
 
-    /// <summary>Says after loading a file of release 0.237.1 or earlier that its predictions are logarithms.</summary>
+    /// <summary>Reports when predictions are on the logarithmic scale.</summary>
     IReadOnlyList<string> ITrainingNoticeSource.TrainingNotices
         => _predictsLinearly ? new[] { ReleasedModelNotice } : Array.Empty<string>();
 
@@ -152,8 +152,8 @@ public partial class NegativeBinomialRegression<T> : RegressionBase<T>, ITrainin
     /// intercept is not penalized. A weight of 2 counts a row twice. With a
     /// dispersion to estimate, coefficients and dispersion are refitted in turn until neither moves.
     /// <para>
-    /// A model loaded from a file of AiDotNet 0.237.1 or earlier returns the logarithm of the expected count, as that release
-    /// did. The build result's training notices and a trace warning say so. Train it again to get the expected count.
+    /// Set LegacyLinearPrediction when importing a known logarithm-producing file without a prediction-scale flag.
+    /// The build result's training notices and a trace warning identify this mode. Retraining restores expected counts.
     /// </para>
     /// </remarks>
     /// <param name="x">The features, one row per sample.</param>

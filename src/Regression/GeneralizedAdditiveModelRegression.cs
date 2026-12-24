@@ -187,10 +187,15 @@ public partial class GeneralizedAdditiveModel<T> : RegressionBase<T>
         foreach (double smoothing in _options.Smoothing is { } given ? new[] { given } : _options.SmoothingCandidates)
         {
             last = FitSmoothed(problem, family, link, smoothing, l2, x.Columns, last?.Fit);
-            if (best is null || last.Score < best.Score) best = last;
+            // A fixed smoothing value does not require a selection score.
+            if (_options.Smoothing.HasValue ||
+                (!double.IsNaN(last.Score) && !double.IsInfinity(last.Score) && (best is null || last.Score < best.Score)))
+                best = last;
         }
 
-        if (best is null) throw new InvalidOperationException($"{nameof(_options.SmoothingCandidates)} is empty.");
+        if (best is null)
+            throw new InvalidOperationException("No smoothing candidate has a finite selection score. " +
+                "Specify Smoothing directly or supply more observations.");
         TrainingFeatureCount = x.Columns;
         _lowest = ToVector(lowest);
         _highest = ToVector(highest);
@@ -220,6 +225,8 @@ public partial class GeneralizedAdditiveModel<T> : RegressionBase<T>
         int splines = _options.NumSplines;
         double low = NumOps.ToDouble(_lowest[featureIndex]);
         double high = NumOps.ToDouble(_highest[featureIndex]);
+        if (!RegressionEngineOps2.AllFinite(values))
+            throw new ArgumentException("Feature values must be finite.", nameof(values));
         double[] at = values.AsTensor().Cast<double>().ToArray();
         var rows = new double[at.Length * splines];
         for (int i = 0; i < at.Length; i++)
@@ -319,14 +326,20 @@ public partial class GeneralizedAdditiveModel<T> : RegressionBase<T>
     /// <param name="featureIndices">The features to keep.</param>
     public override void SetActiveFeatureIndices(IEnumerable<int> featureIndices)
     {
+        if (IsReleasedModel) RequireTrained();
         int splines = _options.NumSplines;
-        base.SetActiveFeatureIndices(featureIndices.SelectMany(feature => Enumerable.Range(feature * splines, splines)));
+        var features = featureIndices.ToArray();
+        foreach (int feature in features)
+        {
+            if (FeatureCount > 0 || feature < 0) RequireFeature(feature);
+        }
+        base.SetActiveFeatureIndices(features.SelectMany(feature => Enumerable.Range(feature * splines, splines)));
     }
 
-    /// <summary>The gradient of half the mean squared error of the predictions, for every coefficient and the intercept.</summary>
+    /// <summary>Computes the loss gradient for every coefficient and the intercept.</summary>
     /// <param name="input">The features.</param>
     /// <param name="target">The targets.</param>
-    /// <param name="lossFunction">Not used: the gradient is that of the squared error, as for every linear model here.</param>
+    /// <param name="lossFunction">The prediction loss. Defaults to half the mean squared error.</param>
     /// <returns>The gradient in the order of the parameters.</returns>
     public override Vector<T> ComputeGradients(Matrix<T> input, Vector<T> target, ILossFunction<T>? lossFunction = null)
     {
@@ -334,12 +347,25 @@ public partial class GeneralizedAdditiveModel<T> : RegressionBase<T>
         var link = Link;
         var means = GeneralizedLinearFit.Invert(base.Predict(basis), link);
         double[] slopes = means.AsTensor().Cast<double>().ToArray().Select(mean => 1.0 / link.Derivative(mean)).ToArray();
-        var errors = Engine.Multiply(Engine.Subtract(means, target), ToVector(slopes));
-        var count = NumOps.FromDouble(input.Rows);
-        var gradient = Engine.Divide(basis.Transpose().Multiply(errors), count);
-        return _options.UseIntercept
-            ? RegressionEngineOps2.Append(gradient, NumOps.Divide(Engine.Sum(errors), count))
-            : gradient;
+        Vector<T> derivative;
+        if (lossFunction is null)
+        {
+            derivative = Engine.Divide(Engine.Subtract(means, target), NumOps.FromDouble(input.Rows));
+        }
+        else
+        {
+            using var tape = new AiDotNet.Tensors.Engines.Autodiff.GradientTape<T>();
+            var predictions = Tensor<T>.FromVector(means);
+            var loss = lossFunction.ComputeTapeLoss(predictions, Tensor<T>.FromVector(target));
+            var gradients = tape.ComputeGradients(loss, new[] { predictions });
+            if (!gradients.TryGetValue(predictions, out var outer) || outer is null)
+                throw new InvalidOperationException("The supplied loss did not produce a prediction gradient.");
+            derivative = outer.ToVector();
+        }
+
+        var errors = Engine.Multiply(derivative, ToVector(slopes));
+        var gradient = basis.Transpose().Multiply(errors);
+        return _options.UseIntercept ? RegressionEngineOps2.Append(gradient, Engine.Sum(errors)) : gradient;
     }
 
     // The base class's count is not saved with the model.
@@ -427,11 +453,9 @@ public partial class GeneralizedAdditiveModel<T> : RegressionBase<T>
         var rows = RegressionEngineOps2.FromRowMajor(new Vector<double>(penalty), features * differences.Length, columns);
         var system = RegressionEngineOps2.AddDiagonal(gram.Add(rows.Transpose().Multiply(rows)), l2);
 
-        // The splines of a feature add up to 1, which the intercept already covers, so each feature leaves one direction
-        // that neither the data nor the penalty determine. A trace of ridge fixes it; no prediction depends on it.
-        double size = Tensor<double>.FromMatrix(system).ToArray().Where((_, i) => i % (columns + 1) == 0).Sum() / columns;
-        system = RegressionEngineOps2.AddDiagonal(system, size > 0.0 ? 1e-10 * size : 1.0);
-        var inverse = new CholeskyDecomposition<double>(system).Invert();
+        // With an intercept, each centred spline block has a constant null direction.
+        // The SVD pseudoinverse drops those directions before conversion to the model's precision.
+        var inverse = new SvdDecomposition<double>(system).Invert();
         double[] left = Tensor<double>.FromMatrix(inverse).ToArray();
         double[] right = Tensor<double>.FromMatrix(gram).ToArray();
         double freedom = _options.UseIntercept ? 1.0 : 0.0;
@@ -515,6 +539,8 @@ public partial class GeneralizedAdditiveModel<T> : RegressionBase<T>
     private double[] Design(Matrix<T> x, double[] lowest, double[] highest)
     {
         double[] values = Tensor<T>.FromMatrix(x).Cast<double>().ToArray();
+        if (values.Any(value => double.IsNaN(value) || double.IsInfinity(value)))
+            throw new ArgumentException("Feature values must be finite.", nameof(x));
         int features = x.Columns;
         int splines = _options.NumSplines;
         var design = new double[x.Rows * features * splines];
