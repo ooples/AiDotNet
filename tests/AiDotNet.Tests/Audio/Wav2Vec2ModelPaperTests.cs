@@ -133,6 +133,26 @@ public class Wav2Vec2ModelPaperTests
     }
 
     [Theory(Timeout = 120000)]
+    [InlineData(0)]
+    [InlineData(1)]
+    public async Task HeldOutTranscripts_UseUnregularizedCtcLoss(int index)
+    {
+        await Task.Yield();
+        var reference = Reference.GetProperty("cases")[index];
+        using var model = Create(reference.GetProperty("large").GetBoolean(), options => options.FinalDropout = 0.3);
+        var input = Recording(2, 3200);
+        var labels = new Tensor<double>(new double[] { 11, 5, 15, 15, 8, 7, 20, -100, -100, -100 }, new[] { 2, 5 });
+        double expected = reference.GetProperty("losses")[0].GetDouble();
+        double actual = model.EvaluateHeldOutLoss(input, labels, model.DefaultLossFunction);
+        Assert.InRange(actual - expected, -1e-7, 1e-7);
+
+        // Per-frame targets still use the requested loss, without dropout.
+        var logits = model.Predict(input);
+        var frameLoss = new AiDotNet.LossFunctions.MeanSquaredErrorLoss<double>();
+        Assert.Equal(0.0, model.EvaluateHeldOutLoss(input, logits, frameLoss), 10);
+    }
+
+    [Theory(Timeout = 120000)]
     [InlineData(0.0)]
     [InlineData(1e-5)]
     public async Task TranscriptStep_UsesConfiguredModelClipWithDefaultOptimizer(double limit)

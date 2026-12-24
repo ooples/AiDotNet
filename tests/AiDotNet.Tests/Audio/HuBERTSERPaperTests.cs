@@ -122,6 +122,32 @@ public class HuBERTSERPaperTests
         Assert.Equal(94569617, model.Layers.Sum(l => ((LayerBase<float>)l).GetTrainableParameters().Sum(t => (long)t.Length)));
     }
     [Fact]
+    public void HeldOutLoss_UsesUnregularizedLogits()
+    {
+        using var model = Create(("Seed", 3), ("DropoutRate", 0.2), ("LayerDropRate", 0.5));
+        model.LoadTorchWeights(Weight);
+        var input = Clips();
+        var probabilities = model.Predict(input);
+        double expected = -0.5 * (Math.Log(probabilities[0, 1]) + Math.Log(probabilities[1, 4]));
+        Assert.Equal(expected, model.EvaluateHeldOutLoss(input, Labels(), model.DefaultLossFunction), 8);
+    }
+
+    [Fact]
+    public void TrainingSteps_MatchPyTorch()
+    {
+        // The loss before each of three AdamW steps (learning rate 1e-3, weight decay 0.01) and after the last one.
+        double[] expected = { 1.8440928778617085, 1.6572368281994718, 1.5198233225275364, 1.4078964095184991 };
+        using var model = Create(("LearningRate", 1e-3), ("WeightDecay", 0.01));
+        model.LoadTorchWeights(Weight);
+        for (int i = 0; i < expected.Length; i++)
+        {
+            double loss = model.DefaultLossFunction.ComputeTapeLoss(model.ForwardForTraining(Clips()), Labels()).ToArray()[0];
+            Assert.True(Math.Abs(loss - expected[i]) < 1e-6, $"step {i}: {loss}, expected {expected[i]}");
+            model.Train(Clips(), Labels());
+        }
+    }
+
+    [Fact]
     public void LayerDrop_UsesTheConstructedEncoderAfterOptionsChange()
     {
         using var model = Create(("Seed", 3), ("LayerDropRate", 1.0), ("WeightDecay", 0.1));
