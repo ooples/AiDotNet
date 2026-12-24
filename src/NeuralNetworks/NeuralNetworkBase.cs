@@ -1196,7 +1196,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
     /// <remarks>
     /// <para>
     /// This method calculates the total norm of all gradients and scales them down if the norm exceeds
-    /// the maximum allowed gradient norm (_maxGradNorm).
+    /// the maximum allowed gradient norm (_maxGradNorm). Zero or a negative maximum turns clipping off.
     /// </para>
     /// <para>
     /// <b>For Beginners:</b> Think of this as a safety mechanism. Sometimes, the network might try to
@@ -1205,12 +1205,23 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
     /// having a speed limiter on a car to prevent it from going too fast and losing control.
     /// </para>
     /// </remarks>
+    /// <exception cref="ArgumentException">Thrown when the maximum norm is NaN or infinite.</exception>
     protected void ClipGradients(List<Tensor<T>> gradients)
     {
+        if (!ClipsGradients()) return;
         for (int i = 0; i < gradients.Count; i++)
         {
             gradients[i] = ClipTensorGradient(gradients[i], MaxGradNormT);
         }
+    }
+
+    // Zero or a negative maximum turns clipping off, as in the compiled and eager training steps.
+    private bool ClipsGradients()
+    {
+        double maxNorm = EffectiveMaxGradNormValue;
+        if (double.IsNaN(maxNorm) || double.IsInfinity(maxNorm))
+            throw new ArgumentException($"MaxGradNorm must be finite; got {maxNorm}.", nameof(MaxGradNorm));
+        return maxNorm > 0.0;
     }
 
     /// <summary>
@@ -1260,16 +1271,18 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
     /// <returns>The clipped gradient tensor.</returns>
     /// <remarks>
     /// <para>
-    /// This method is a convenience wrapper that clips a gradient tensor using the default MaxGradNorm.
+    /// This method is a convenience wrapper that clips a gradient tensor using the default MaxGradNorm. Zero or a
+    /// negative maximum turns clipping off: the gradient comes back unchanged.
     /// </para>
     /// <para>
     /// <b>For Beginners:</b> This is a safety mechanism to prevent the "exploding gradient" problem.
     /// It ensures gradients don't become too large during training, which helps keep the learning process stable.
     /// </para>
     /// </remarks>
+    /// <exception cref="ArgumentException">Thrown when the maximum norm is NaN or infinite.</exception>
     protected Tensor<T> ClipGradient(Tensor<T> gradient)
     {
-        return ClipTensorGradient(gradient, MaxGradNormT);
+        return ClipsGradients() ? ClipTensorGradient(gradient, MaxGradNormT) : gradient;
     }
 
     /// <summary>
@@ -1279,16 +1292,18 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
     /// <returns>The clipped gradient vector.</returns>
     /// <remarks>
     /// <para>
-    /// This method converts the vector to a tensor, applies gradient clipping, and converts back to a vector.
+    /// This method converts the vector to a tensor, applies gradient clipping, and converts back to a vector. Zero or a
+    /// negative maximum turns clipping off: the gradient comes back unchanged.
     /// </para>
     /// <para>
     /// <b>For Beginners:</b> This is another safety mechanism to prevent the "exploding gradient" problem,
     /// but specifically for vector inputs. It works just like the tensor version but handles vector data.
     /// </para>
     /// </remarks>
+    /// <exception cref="ArgumentException">Thrown when the maximum norm is NaN or infinite.</exception>
     protected Vector<T> ClipGradient(Vector<T> gradient)
     {
-        return ClipTensorGradient(Tensor<T>.FromVector(gradient), MaxGradNormT).ToVector();
+        return ClipsGradients() ? ClipTensorGradient(Tensor<T>.FromVector(gradient), MaxGradNormT).ToVector() : gradient;
     }
 
     /// <summary>
@@ -16390,7 +16405,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
     /// <summary>
     /// The target of an objective that doesn't read its target: a <c>[1, k]</c> row, with k the number of
     /// <paramref name="variant"/> among those this network has trained with. Compiled plans are cached by shape, so what a
-    /// trace freezes (a layout, a loss weight) must be part of the variant; a new variant's plan goes on with the
+    /// trace freezes (a layout, the kind of loss) must be part of the variant; a new variant's plan goes on with the
     /// optimizer's moments.
     /// </summary>
     internal Tensor<T> ObjectiveTarget(string variant) => new(new[] { 1, DeclaredObjectiveLayoutCode(variant) });

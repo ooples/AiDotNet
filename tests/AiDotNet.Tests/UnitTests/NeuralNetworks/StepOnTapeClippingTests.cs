@@ -1,3 +1,5 @@
+using AiDotNet.LossFunctions;
+using AiDotNet.Attributes;
 using System;
 using System.Collections.Generic;
 using AiDotNet.ActivationFunctions;
@@ -82,5 +84,71 @@ public class StepOnTapeClippingTests
             Assert.True(Math.Abs(joint.A[i] - firstAlone[i]) <= 1e-12, $"A weight {i}: joint {joint.A[i]}, alone {firstAlone[i]}");
         for (int i = 0; i < joint.B.Length; i++)
             Assert.True(Math.Abs(joint.B[i] - secondAlone[i]) <= 1e-12, $"B weight {i}: joint {joint.B[i]}, alone {secondAlone[i]}");
+    }
+
+    [Theory]
+    [InlineData(0.0)]
+    [InlineData(-1.0)]
+    public void ClipHelpers_WithZeroOrLess_ReturnTheGradientsUnchanged(double maxNorm)
+    {
+        using var network = new ClippingNetwork(maxNorm);
+        Assert.Equal(new[] { 3.0, 4.0 }, network.Clip(Gradient()).ToArray());
+        Assert.Equal(new[] { 3.0, 4.0 }, network.Clip(new Vector<double>(new[] { 3.0, 4.0 })).ToArray());
+        Assert.Equal(new[] { 3.0, 4.0 }, network.ClipAll(Gradient()).ToArray());
+    }
+
+    [Fact]
+    public void ClipHelpers_WithAMaximum_ScaleTheGradientsToIt()
+    {
+        using var network = new ClippingNetwork(1.0);
+        foreach (var clipped in new[]
+        {
+            network.Clip(Gradient()).ToArray(), network.Clip(new Vector<double>(new[] { 3.0, 4.0 })).ToArray(),
+            network.ClipAll(Gradient()).ToArray(),
+        })
+        {
+            Assert.Equal(0.6, clipped[0], 12);
+            Assert.Equal(0.8, clipped[1], 12);
+        }
+    }
+
+    [Theory]
+    [InlineData(double.NaN)]
+    [InlineData(double.PositiveInfinity)]
+    [InlineData(double.NegativeInfinity)]
+    public void ClipHelpers_WithoutAFiniteMaximum_Throw(double maxNorm)
+    {
+        using var network = new ClippingNetwork(maxNorm);
+        Assert.Contains("MaxGradNorm", Assert.Throws<ArgumentException>(() => network.Clip(Gradient())).Message);
+        Assert.Contains("MaxGradNorm", Assert.Throws<ArgumentException>(() => network.Clip(new Vector<double>(new[] { 3.0, 4.0 }))).Message);
+        Assert.Contains("MaxGradNorm", Assert.Throws<ArgumentException>(() => network.ClipAll(Gradient())).Message);
+    }
+
+    // Norm 5.
+    private static Tensor<double> Gradient() => new(new[] { 2 }, new Vector<double>(new[] { 3.0, 4.0 }));
+
+    // Opens the protected helpers. It has no layers, so an input comes back as it is.
+    [TensorLayout(TensorAxis.Batch, TensorAxis.Features, BatchOptional = true, Direction = TensorLayoutDirection.Input)]
+    [TensorLayout(TensorAxis.Batch, TensorAxis.Features, BatchOptional = true, Direction = TensorLayoutDirection.Output)]
+    private sealed class ClippingNetwork : NeuralNetworkBase<double>
+    {
+        internal ClippingNetwork(double maxGradNorm) : base(new NeuralNetworkArchitecture<double>(
+            inputType: InputType.OneDimensional, taskType: NeuralNetworkTaskType.Regression, inputSize: 2, outputSize: 2),
+            new MeanSquaredErrorLoss<double>(), maxGradNorm) { }
+
+        internal Tensor<double> Clip(Tensor<double> gradient) => ClipGradient(gradient);
+
+        internal Vector<double> Clip(Vector<double> gradient) => ClipGradient(gradient);
+
+        internal Tensor<double> ClipAll(Tensor<double> gradient)
+        {
+            var gradients = new List<Tensor<double>> { gradient };
+            ClipGradients(gradients);
+            return gradients[0];
+        }
+
+        protected override void InitializeLayers() { }
+
+        public override AiDotNet.Models.ModelMetadata<double> GetModelMetadata() => new() { Name = nameof(ClippingNetwork) };
     }
 }
