@@ -511,12 +511,44 @@ public class FoundationModelTaskTests
         Assert.Throws<ArgumentOutOfRangeException>(() => Trained(-1));
     }
 
+    // Count only checkpoint segments with actual routing. A plain forward for both configurations
+    // would give equal losses without exercising the segmented reduction or its backward replay.
+    private sealed class TimeMoEProbe : TimeMoE<double>
+    {
+        // Negative control: normalize the routing totals within each segment as the former implementation did.
+        public bool BalancePerSegment { get; set; }
+        public int RouterSegments { get; private set; }
+        public int RouterReplays { get; private set; }
+
+        public TimeMoEProbe(NeuralNetworkArchitecture<double> architecture, TimeMoEOptions<double> options)
+            : base(architecture, options) { }
+
+        protected override bool FusedTrainingDisabledByConfiguration => true;
+
+        internal override Tensor<double>? ConsumeCheckpointAuxiliary(out double count)
+        {
+            var totals = base.ConsumeCheckpointAuxiliary(out count);
+            if (totals is not null)
+            {
+                if (AiDotNet.Training.Memory.GradientCheckpointingContext.IsSegmentForward) RouterSegments++;
+                if (AiDotNet.Training.Memory.GradientCheckpointingContext.IsRecomputing) RouterReplays++;
+                if (BalancePerSegment) return base.FinalizeCheckpointAuxiliary(totals, count);
+            }
+            return totals;
+        }
+
+        internal override Tensor<double> FinalizeCheckpointAuxiliary(Tensor<double> total, double count)
+            => BalancePerSegment ? total : base.FinalizeCheckpointAuxiliary(total, count);
+    }
+
     [Fact]
     public void TimeMoE_RouterBalanceAndUpdatesAreIndependentOfCheckpointBoundaries()
     {
-        (double Loss, double[] Parameters) Step(int segment)
+        (double Loss, double[] Parameters) Step(int segment, bool balancePerSegment = false)
         {
-            using var model = new TimeMoE<double>(Arch(), new TimeMoEOptions<double>
+            var architecture = Arch();
+            architecture.RandomSeed = 5;
+            using var model = new TimeMoEProbe(architecture, new TimeMoEOptions<double>
             {
                 ContextLength = Context, ForecastHorizon = 2, PatchLength = 4, HiddenDimension = 8, NumLayers = 3,
                 NumHeads = 2, IntermediateSize = 8, NumExperts = 3, NumActiveExperts = 1, DropoutRate = 0, Seed = 5,
@@ -524,13 +556,22 @@ public class FoundationModelTaskTests
             });
             var input = Series(2, 1);
             model.Predict(input);
+            model.BalancePerSegment = balancePerSegment;
             if (segment == 0) model.DisableGradientCheckpointing();
             else model.EnableGradientCheckpointing(segment);
             model.Train(input, new Tensor<double>(new[] { 2, 2 }, new Vector<double>(new double[] { 1, 2, 3, 4 })));
+            // The three routing layers are at indices 2, 3 and 4 in a seven-layer stack.
+            int expectedSegments = segment == 0 ? 0 : segment == 1 ? 3 : 2;
+            Assert.Equal(expectedSegments, model.RouterSegments);
+            Assert.Equal(expectedSegments, model.RouterReplays);
             return (model.GetLastLoss(), model.GetParameters().ToArray());
         }
 
         var expected = Step(0);
+        var perSegment = Step(1, balancePerSegment: true);
+        Assert.NotEqual(expected.Loss, perSegment.Loss, 9);
+        Assert.NotEqual(expected.Parameters, perSegment.Parameters);
+
         foreach (int segment in new[] { 1, 2 })
         {
             var actual = Step(segment);

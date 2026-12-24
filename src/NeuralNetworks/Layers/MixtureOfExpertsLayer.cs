@@ -4,6 +4,7 @@ using AiDotNet.Tensors.Engines;
 using AiDotNet.Tensors.Engines.DirectGpu;
 using AiDotNet.Tensors.Engines.Gpu;
 using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Training.Memory;
 
 namespace AiDotNet.NeuralNetworks.Layers;
 
@@ -871,7 +872,13 @@ public partial class MixtureOfExpertsLayer<T> : LayerBase<T>, IAuxiliaryLossLaye
             // A Random re-seeded with 42 on every call made the "noise" the same tensor at every step,
             // a fixed bias rather than the exploration noise of Shazeer et al. 2017 §3.2. It is a per-step draw,
             // so a compiled training step redraws it on every replay instead of freezing the first.
-            var noise = AiDotNet.Training.CompiledStepRandom<T>.StandardNormal(routingLogits._shape.ToArray(), Random);
+            // An eager checkpoint replay differentiates this same routing decision, so it must use the
+            // original noise. A fresh step still draws fresh noise, including on compiled replay.
+            if (!GradientCheckpointingContext.TryRecall(this, out Tensor<T> noise))
+            {
+                noise = AiDotNet.Training.CompiledStepRandom<T>.StandardNormal(routingLogits._shape.ToArray(), Random);
+                GradientCheckpointingContext.Preserve(this, noise);
+            }
             routingLogits = Engine.TensorAdd(routingLogits, Engine.TensorMultiply(noise, noiseScale));
         }
 

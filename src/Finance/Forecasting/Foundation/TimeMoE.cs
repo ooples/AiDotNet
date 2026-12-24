@@ -482,8 +482,16 @@ public partial class TimeMoE<T> : TimeSeriesFoundationModelBase<T>
             addedBatchDim = true;
         }
 
-        foreach (var layer in Layers)
-            current = layer.Forward(current);
+        if (IsTrainingMode)
+        {
+            // Preserve the forecast's normalization while allowing the shared stack to checkpoint each segment.
+            current = ForwardForTrainingPrefix(current, Layers.Count);
+        }
+        else
+        {
+            foreach (var layer in Layers)
+                current = layer.Forward(current);
+        }
 
         if (addedBatchDim && current.Rank == 2 && current.Shape[0] == 1)
             current = Engine.Reshape(current, new[] { current.Shape[1] });
