@@ -97,18 +97,40 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         /// </summary>
         public bool OnEpoch(int epoch, int totalEpochs, T epochLoss, IReadOnlyDictionary<string, T>? extraMetrics)
         {
-            return OnEpoch(epoch, totalEpochs, epochLoss, extraMetrics, hasLoss: true);
+            return OnEpoch(epoch, totalEpochs, epochLoss, extraMetrics, noLossReason: null);
         }
 
+        /// <summary>Why the training had no loss, or null when it had one.</summary>
+        public string? NoLossReason { get; private set; }
+
         /// <summary>
-        /// Reports the training of a model without scores as one epoch. No loss is logged, the callbacks' metrics have no
-        /// "loss", and their Loss is 0: not a number would make a health monitor report a failed training.
+        /// Reports the training of a model without scores as one epoch. No loss is logged, and the callbacks get the reason.
         /// </summary>
-        public bool OnTrainedWithoutScores()
-            => OnEpoch(0, 1, MathHelper.GetNumericOperations<T>().Zero, null, hasLoss: false);
+        public bool OnTrainedWithoutScores(string reason)
+        {
+            NoLossReason = reason;
+            return OnEpoch(0, 1, NoLoss(), null, reason);
+        }
+
+        // Not a number, and the largest value of types that don't have it, such as decimal: never the best loss.
+        private static T NoLoss()
+        {
+            var ops = MathHelper.GetNumericOperations<T>();
+            try
+            {
+                var value = ops.FromDouble(double.NaN);
+                if (double.IsNaN(ops.ToDouble(value))) return value;
+            }
+            catch (OverflowException)
+            {
+                // The type has no such value.
+            }
+
+            return ops.MaxValue;
+        }
 
         private bool OnEpoch(
-            int epoch, int totalEpochs, T epochLoss, IReadOnlyDictionary<string, T>? extraMetrics, bool hasLoss)
+            int epoch, int totalEpochs, T epochLoss, IReadOnlyDictionary<string, T>? extraMetrics, string? noLossReason)
         {
             LastEpoch = epoch;
             LastLoss = epochLoss;
@@ -116,7 +138,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             int effectiveTotal = totalEpochs > 0 ? totalEpochs : _totalEpochs;
             bool shouldContinue = _owner.InvokeTrainingEpoch(
                 epoch, effectiveTotal, epochLoss, _monitorSessionId, Elapsed, _cancellationToken, out var reason,
-                extraMetrics: extraMetrics, hasLoss: hasLoss);
+                extraMetrics: extraMetrics, noLossReason: noLossReason);
             if (!shouldContinue)
             {
                 EarlyStopTriggered = true;
@@ -3282,7 +3304,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
     /// Invokes <see cref="ITrainingCallback{T}.OnTrainEnd"/> on every registered training
     /// callback, once, after a supervised training run finishes (completed or aborted).
     /// </summary>
-    private void InvokeTrainingCallbacksEnd(int lastEpoch, int totalEpochs, T lastLoss, TimeSpan elapsed)
+    private void InvokeTrainingCallbacksEnd(
+        int lastEpoch, int totalEpochs, T lastLoss, TimeSpan elapsed, string? noLossReason = null)
     {
         if (_trainingCallbacks.Count == 0)
         {
@@ -3295,7 +3318,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             loss: lastLoss,
             metrics: null,
             elapsed: elapsed,
-            stepsPerSecond: null);
+            stepsPerSecond: null) { NoLossReason = noLossReason };
         foreach (var callback in _trainingCallbacks)
         {
             callback.OnTrainEnd(progress);
@@ -3330,7 +3353,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         out string? stopReason,
         bool stepProgressReported = false,
         IReadOnlyDictionary<string, T>? extraMetrics = null,
-        bool hasLoss = true)
+        string? noLossReason = null)
     {
         stopReason = null;
         double? stepsPerSecond = elapsed.TotalSeconds > 0 ? (epoch + 1) / elapsed.TotalSeconds : (double?)null;
@@ -3339,7 +3362,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         // per-epoch time-series (not just a single end-of-training snapshot).
         if (_trainingMonitor is not null && monitorSessionId is not null)
         {
-            if (hasLoss) _trainingMonitor.LogMetric(monitorSessionId, "loss", epochLoss, epoch);
+            if (noLossReason is null) _trainingMonitor.LogMetric(monitorSessionId, "loss", epochLoss, epoch);
             if (extraMetrics is not null)
             {
                 foreach (var metric in extraMetrics)
@@ -3358,7 +3381,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         if (_trainingCallbacks.Count > 0)
         {
             var metrics = new Dictionary<string, T>();
-            if (hasLoss) metrics["loss"] = epochLoss;
+            if (noLossReason is null) metrics["loss"] = epochLoss;
             if (extraMetrics is not null)
             {
                 foreach (var metric in extraMetrics)
@@ -3370,7 +3393,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 loss: epochLoss,
                 metrics: metrics,
                 elapsed: elapsed,
-                stepsPerSecond: stepsPerSecond);
+                stepsPerSecond: stepsPerSecond) { NoLossReason = noLossReason };
 
             foreach (var callback in _trainingCallbacks)
             {
@@ -3383,7 +3406,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         }
 
         // (c) Consult a configured stopping criterion, which decides from the losses.
-        if (_configuredStoppingCriterion is not null && hasLoss)
+        if (_configuredStoppingCriterion is not null && noLossReason is null)
         {
             _stoppingLossHistory.Add(epochLoss);
 
@@ -7213,10 +7236,10 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 // reported its own epochs above, which would otherwise append a bogus extra epoch 0.
                 if (epochBridge is { EpochsObserved: 0 })
                 {
-                    if (directTrainingResult.NoScoreReason is null)
-                        epochBridge.OnEpoch(0, directTrainingResult.ErrorStats.MSE);
+                    if (directTrainingResult.NoScoreReason is { } noLossReason)
+                        epochBridge.OnTrainedWithoutScores(noLossReason);
                     else
-                        epochBridge.OnTrainedWithoutScores();
+                        epochBridge.OnEpoch(0, directTrainingResult.ErrorStats.MSE);
                 }
 
                 // Populate TestResult on the direct-training path too: without it, configured test metrics
@@ -7388,10 +7411,10 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 }
                 else if (trainRowData is not null)
                 {
-                    bool hasScores = MissingScores.ReasonFor(model) is null;
+                    var missingScores = MissingScores.ReasonFor(model) ?? MissingScores.ReasonFor(_model);
                     optimizationResult = TrainWithRowData(
-                        model, trainRowData, XTrain, yTrain, XVal, yVal, XTest, yTest, hasScores ? epochBridge : null);
-                    if (!hasScores) epochBridge?.OnTrainedWithoutScores();
+                        model, trainRowData, XTrain, yTrain, XVal, yVal, XTest, yTest, missingScores is null ? epochBridge : null);
+                    if (missingScores is not null) epochBridge?.OnTrainedWithoutScores(missingScores);
                 }
                 else if (ShouldUseDirectSupervisedNeuralTraining(model)
                     && model is IOwnTrainingSetup<T> neuralNetwork
@@ -7467,7 +7490,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 {
                     earlyStopTriggered = epochBridge.EarlyStopTriggered;
                     stopReason = epochBridge.StopReason;
-                    InvokeTrainingCallbacksEnd(epochBridge.LastEpoch, totalPlannedEpochs, epochBridge.LastLoss, epochBridge.Elapsed);
+                    InvokeTrainingCallbacksEnd(
+                        epochBridge.LastEpoch, totalPlannedEpochs, epochBridge.LastLoss, epochBridge.Elapsed, epochBridge.NoLossReason);
                 }
                 trainEndCallbacksCompleted = true;
             }

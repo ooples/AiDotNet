@@ -422,12 +422,16 @@ internal static class MissingScoreChecks
             var tracker = new ExperimentTracker<double>(Path.Combine(folder, "runs"));
             var monitor = new TrainingMonitor<double>();
             var epochs = new List<TrainingProgress<double>>();
+            var ends = new EndRecorder();
+            var health = new HealthMonitorCallback<double>();
             var result = build(Builder(create())
                 .ConfigureCrossValidation(new KFoldCrossValidator<double, Matrix<double>, Vector<double>>(
                     new CrossValidationOptions { NumberOfFolds = 3 }))
                 .ConfigureRegressionMetric(new MAEMetric<double>())
                 .ConfigureExperimentTracker(tracker)
                 .ConfigureTrainingMonitor(monitor)
+                .ConfigureTrainingCallback(health)
+                .ConfigureTrainingCallback(ends)
                 .ConfigureTrainingCallback(progress =>
                 {
                     epochs.Add(progress);
@@ -448,7 +452,16 @@ internal static class MissingScoreChecks
 
             // The logs hold the reason and no made-up numbers.
             var epoch = Assert.Single(epochs);
-            Assert.DoesNotContain("loss", epoch.Metrics.Keys);
+            foreach (var progress in new[] { epoch, Assert.Single(ends.Ends) })
+            {
+                Assert.DoesNotContain("loss", progress.Metrics.Keys);
+                Assert.Contains(advice, progress.NoLossReason ?? string.Empty, StringComparison.Ordinal);
+
+                // Never taken as the best loss, whichever one it is compared with.
+                Assert.True(double.IsNaN(progress.Loss));
+            }
+
+            Assert.Null(health.AbortReason);
             var run = Assert.Single(tracker.ListExperiments().SelectMany(e => tracker.ListRuns(e.ExperimentId)));
             Assert.Empty(run.GetMetrics());
             Assert.Contains(advice, run.GetParameters()["no_score_reason"].ToString() ?? string.Empty, StringComparison.Ordinal);
@@ -478,6 +491,19 @@ internal static class MissingScoreChecks
         {
             Directory.Delete(folder, recursive: true);
         }
+    }
+
+    private sealed class EndRecorder : ITrainingCallback<double>
+    {
+        public List<TrainingProgress<double>> Ends { get; } = new();
+
+        public void OnTrainBegin(TrainingProgress<double> progress)
+        {
+        }
+
+        public bool OnEpochEnd(TrainingProgress<double> progress) => true;
+
+        public void OnTrainEnd(TrainingProgress<double> progress) => Ends.Add(progress);
     }
 
     private static IAiModelBuilder<double, Matrix<double>, Vector<double>> Builder(
