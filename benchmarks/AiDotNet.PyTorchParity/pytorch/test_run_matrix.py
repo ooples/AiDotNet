@@ -113,6 +113,9 @@ class ScheduleTests(unittest.TestCase):
             *[["--models", model, "--batch-size", "2"] for model in ("hifigan-v1", "gat", "faster-rcnn")],
             ["--models", "dcgan", "--batch-size", "1"],
             ["--models", "faster-rcnn", "--inference-batches", "1,2"],
+            ["--models", "deep-coral", "--batch-size", "30"],
+            *[["--models", name, option, "2"] for name in rm.PILOT_ROWS if name != "deep-coral"
+              for option in ("--batch-size", "--inference-batches")],
             *[["--models", "vit", "--inference-batches", value] for value in ("1,1", "1,0", "1,x", "")],
             *[["--models", "cnn", "--batch-size", "32", mode, "."] for mode in ("--resume", "--summarize", "--scale")],
             ["--models", "cnn", "--batch-size", "32", "--classical"],
@@ -143,6 +146,55 @@ class ScheduleTests(unittest.TestCase):
         self.assertEqual(rm.GROUPS["families"], list(rm.FAMILIES))
         self.assertTrue(set(rm.FAMILIES) <= set(rm.MODELS))
         self.assertEqual(rm.DEFAULT_LAUNCHES, 9)
+
+
+class PilotTests(unittest.TestCase):
+    def test_pilot_group_leaves_the_rtx_qualification_protocol_unchanged(self):
+        self.assertEqual(19, len(rm.GROUPS["all"]))
+        self.assertEqual(list(rm.PILOT_ROWS), rm.GROUPS["pilots"])
+        self.assertTrue(set(rm.PILOT_ROWS).isdisjoint(rm.GROUPS["all"]))
+        self.assertEqual([], rm.uncovered_pairs(["cpu", "cuda"], rm.GROUPS["pilots"], list(rm.ARMS)))
+
+    def test_dcgan_and_pilots_are_opt_in_without_changing_the_default_or_qualification_groups(self):
+        self.assertEqual(rm.CORE_MODELS, rm.parse_arguments([])[1].models)
+        self.assertEqual(rm.CORE_MODELS + list(rm.FAMILIES), rm.parse_arguments(["--models", "all"])[1].models)
+        self.assertNotIn("dcgan", rm.GROUPS["all"])
+        self.assertNotIn("dcgan", rm.GROUPS["pilots"])
+        self.assertNotIn("dcgan", rm.CROSS_ENTROPY_MODELS)
+        self.assertEqual(list(rm.PILOT_ROWS), rm.parse_arguments(["--models", "pilots"])[1].models)
+        _, explicit = rm.parse_arguments(["--models", "dcgan", "--batch-size", "2", "--inference-batches", "1"])
+        self.assertEqual(["dcgan"], explicit.models)
+        self.assertEqual([("train", 2), ("inference", 1)],
+                         rm.schedule(rm.row_arguments("dcgan", False, explicit.batch_size, explicit.inference_batches))[2])
+        _, selected = rm.parse_arguments(["--models", "dcgan", "pilots", "dcgan"])
+        self.assertEqual(["dcgan", *rm.PILOT_ROWS], selected.models)
+
+    def test_each_single_sequence_or_image_row_uses_its_own_schedule(self):
+        for row in ("medical-sam2", "pheme-text-to-semantic", "vevo-text-to-content-style",
+                    "mask-gct-duration", "emoti-voice-style"):
+            with self.subTest(row=row):
+                self.assertIn(row, rm.PILOT_ROWS)
+                self.assertEqual(rm.schedule(rm.row_arguments(row, smoke=False)),
+                                 (3, 5, [("train", 1), ("inference", 1)]))
+                self.assertNotIn(row, rm.CROSS_ENTROPY_MODELS)
+
+    def test_default_fit_has_one_full_batch_per_update_and_both_domains(self):
+        self.assertEqual(rm.schedule(rm.row_arguments("deep-coral", smoke=False)), (
+            3, 20, [("train", 32), ("inference", 1), ("inference", 8), ("inference", 32)]))
+        self.assertNotIn("deep-coral", rm.CROSS_ENTROPY_MODELS)
+
+    def test_one_mismatched_launch_invalidates_an_otherwise_falling_objective(self):
+        rows = (launch_rows("deep-coral", "aidotnet", [1] * 9, batch=32)
+                + launch_rows("deep-coral", "torch-compile", [1] * 9, batch=32))
+        self.assertNotIn("objective-mismatch", rm.summarize(rows, 9)[0]["flags"])
+        rows[-1]["last_loss"] = 1.1
+        self.assertIn("objective-mismatch", rm.summarize(rows, 9)[0]["flags"])
+
+    def test_one_changed_weight_count_in_a_later_launch_invalidates_a_pilot(self):
+        rows = (launch_rows("medical-sam2", "aidotnet", [1] * 9, batch=1)
+                + launch_rows("medical-sam2", "torch-compile", [1] * 9, batch=1))
+        rows[-1]["parameters"] += 1
+        self.assertIn("parameters-differ", rm.summarize(rows, 9)[0]["flags"])
 
 
 class SummaryTests(unittest.TestCase):

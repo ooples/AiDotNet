@@ -268,7 +268,16 @@ class TransformerClassifier(nn.Module):
 # default resetAfter: true). nn.GRU also carries a recurrent bias b_hh; AiDotNet's GRULayer has one bias per gate.
 GRU_NOTE = ("Same reset-after recurrence and weight shapes; nn.GRU has a second (recurrent) bias per gate that "
             "AiDotNet's GRULayer folds into one, so a timing comparison rather than bitwise parity.")
+PILOT_MODELS = ("deep-coral", "medical-sam2", "pheme-text-to-semantic", "vevo-text-to-content-style",
+                "mask-gct-duration", "emoti-voice-style")
 MODEL_NOTES = {
+    "emoti-voice-style": "Only the production SimBERT style encoder and four classifiers. Synthetic IDs. No full-model receipt.",
+    "mask-gct-duration": "Only the production duration predictor, full 768x12 widths and four midpoint steps on synthetic numbers. No full-model receipt.",
+    "vevo-text-to-content-style": "Only the production text-to-content-style stage. Teacher-forced numeric ID logits and causal loss with SGD. No full-model receipt.",
+    "pheme-text-to-semantic": "Only the production T5 text-to-semantic stage on synthetic IDs. SGD with global clipping. No full-model receipt.",
+    "medical-sam2": "Medical SAM 2 Small on one image. Seven annotated refinements and SGD. This row excludes volume propagation.",
+    "deep-coral": "Full-batch SGD with momentum, source classification and target-domain CORAL. "
+                  "First and last loss refer to the initial and fitted objective.",
     "gru": GRU_NOTE,
     "gat": "One sample is the whole Cora-sized graph (2,708 nodes); run at --batch-size 1 --inference-batches 1. "
            "Dense masked attention on both sides.",
@@ -1964,6 +1973,24 @@ VISION_MODELS = ("resnet18", "resnet50", "vgg11", "mobilenetv2", "densenet121", 
 
 
 def make_model(name: str) -> tuple[nn.Module, tuple[int, ...]]:
+    if name == "medical-sam2":
+        from medical_sam2 import MedicalSam2Bench
+        return MedicalSam2Bench(torch.initial_seed()), (3, 256, 256)
+    if name == "pheme-text-to-semantic":
+        from pheme import PhemeBench
+        return PhemeBench(torch.initial_seed()), (32,)
+    if name == "vevo-text-to-content-style":
+        from vevo import VevoBench
+        return VevoBench(torch.initial_seed()), (32,)
+    if name == "mask-gct-duration":
+        from mask_gct import MaskGctBench
+        return MaskGctBench(torch.initial_seed()), (64, 3)
+    if name == "emoti-voice-style":
+        from emoti_voice import EmotiVoiceBench
+        return EmotiVoiceBench(torch.initial_seed()), (64,)
+    if name == "deep-coral":
+        from deep_coral import DeepCoral, FEATURES
+        return DeepCoral(torch.initial_seed()), (FEATURES,)
     if name == "gru":
         return GRUClassifier(), (32, 32)
     if name == "gcn":
@@ -2060,6 +2087,7 @@ def benchmark_training(model: nn.Module, shape: tuple[int, ...], device: torch.d
     # (foreach on CUDA).
     adamw_options = {"fused": True} if optimizer_impl == "fused" else {}
     optimizer = (None if hasattr(model, "train_step")
+                 else model.make_optimizer(**adamw_options) if model_name in PILOT_MODELS
                  else model.make_optimizer() if hasattr(model, "make_optimizer")
                  else torch.optim.AdamW(model.parameters(), **getattr(model, "optimizer_settings", {"lr": 1e-3}), **adamw_options))
     epoch_seconds: list[float] = []
@@ -2070,12 +2098,23 @@ def benchmark_training(model: nn.Module, shape: tuple[int, ...], device: torch.d
     # time is pure training, not each framework's very different synthetic-data RNG cost.
     pool: list[tuple[torch.Tensor, torch.Tensor]] = []
     fixture = getattr(model, "_benchmark_fixture", None)
-    for index in range(batches):
+    if model_name == "deep-coral":
+        # DeepCoralBench.Train constructs both domains and their labels once per fit. Exclude
+        # optimizer setup and replay of the same full batch from the data-loading measurement.
+        synchronize(device)
         start_data = time.perf_counter()
-        pool.append(fixture.pool[index] if fixture is not None else synthetic_batch(batch_size, shape, device, model))
-
+        model.prepare_domains(batch_size, device)
         synchronize(device)
         data_seconds.append(time.perf_counter() - start_data)
+        model.prepare_optimizer(fused=optimizer_impl == "fused")
+        pool = [model.make_batch(batch_size, device)] * batches
+        synchronize(device)  # Finish the initial target shuffle before timing the first epoch.
+    else:
+        for index in range(batches):
+            start_data = time.perf_counter()
+            pool.append(fixture.pool[index] if fixture is not None else synthetic_batch(batch_size, shape, device, model))
+            synchronize(device)
+            data_seconds.append(time.perf_counter() - start_data)
 
     start_total = time.perf_counter()
     first_loss: torch.Tensor | None = None
@@ -2129,7 +2168,9 @@ def benchmark_training(model: nn.Module, shape: tuple[int, ...], device: torch.d
                     synchronize(device)
                     gradient_seconds.append(time.perf_counter() - start_grad)
                 # Same global-norm clip AiDotNet applies by default (MaxGradNorm 1.0).
-                torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0, foreach=True if device.type == "cuda" else None)
+                clip = getattr(model, "gradient_clip_norm", 1.0)
+                if clip is not None:
+                    torch.nn.utils.clip_grad_norm_(model.parameters(), clip, foreach=True if device.type == "cuda" else None)
                 optimizer.step()
                 if model_name == "lstm" and fixture is not None:
                     fixture.trained(x, y)
@@ -2140,6 +2181,8 @@ def benchmark_training(model: nn.Module, shape: tuple[int, ...], device: torch.d
                 torch.cuda.profiler.stop()
     total = time.perf_counter() - start_total
     first_loss_value = json_loss(float(first_loss.item())) if first_loss is not None else None
+    if model_name == "deep-coral":
+        loss = model.fitted_loss()
     last_loss_value = json_loss(float(loss.item())) if first_loss is not None else None
     # Steady state excludes epoch 0 (warmup), exactly as the AiDotNet twin does.
     steady_epochs = epoch_seconds[1:] if len(epoch_seconds) > 1 else epoch_seconds
@@ -2344,6 +2387,8 @@ def _run(args: argparse.Namespace) -> dict[str, object]:
         dataset = scale_data.ScaleDataset(args.data)
     for name in [item.strip() for item in args.models.split(",") if item.strip()]:
         mark_phase(name, "construction")
+        if name in PILOT_MODELS and (args.precision != "fp32" or not 0 <= args.seed <= 2147483647):
+            raise ValueError(f"{name} requires FP32 and a nonnegative 32-bit seed")
         model, shape = make_model(name)
         model.to(device)
         fixture = None
