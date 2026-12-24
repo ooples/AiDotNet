@@ -150,6 +150,7 @@ public abstract partial class ModelBase<T, TInput, TOutput> : IRecordsUsedSeed, 
         _stateRegistry = new ModelStateRegistry<T>();
         _stateRegistered = false;
         _disposed = false;
+        _disposeClaimed = 0;
     }
 
     /// <summary>
@@ -1118,6 +1119,7 @@ public abstract partial class ModelBase<T, TInput, TOutput> : IRecordsUsedSeed, 
     /// <see cref="Dispose(bool)"/> would then see it already set and skip its own cleanup entirely.
     /// A separate flag claimed atomically keeps both properties.
     /// </remarks>
+    [AiDotNet.Attributes.Scratch]
     private int _disposeClaimed;
 
     /// <inheritdoc/>

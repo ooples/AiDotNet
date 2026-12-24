@@ -58,6 +58,7 @@ public partial class MegaTTS<T>
         var utterance = Prepare(sample);
         int frames = utterance.Mel.Shape[0];
         bool adversarial = o.AdversarialWeight > 0 && o.DiscriminatorWindows.All(w => w <= frames);
+        if (adversarial) MegaTtsMelDiscriminator<T>.PrepareForAlternatingUpdates(_discriminatorLayers);
         var generatorStarts = adversarial ? Starts(frames, random) : null;
         Tensor<T>? fake = null;
         T loss;
