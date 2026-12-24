@@ -94,7 +94,6 @@ public class GANDALFOptions<T> : TabularNetworkOptions
     /// smaller groups for averaging. Choose at least two rows per requested group or leave it unset to use the
     /// whole batch.</para>
     /// </remarks>
-    [AiDotNet.Attributes.OptionBehaviourExempt("The generated test trains on a single row, which can't be split; GhostBatchNorm_NormalizesUnevenChunksAsTorchChunk and the ghost batch norm case of the reference values cover it.")]
     public int? VirtualBatchSize { get; set; }
 
     /// <summary>Gets or sets the length of the vector each categorical column becomes.</summary>
