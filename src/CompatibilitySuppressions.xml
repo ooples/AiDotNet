@@ -81916,6 +81916,27 @@
   </Suppression>
   <Suppression>
     <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:AiDotNet.NER.Options.SpanBasedNEROptions.set_UseNegativeSampling(System.Boolean)</Target>
+    <Left>lib/net10.0/AiDotNet.dll</Left>
+    <Right>lib/net10.0/AiDotNet.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:AiDotNet.NER.Options.SpanBasedNEROptions.set_UseNegativeSampling(System.Boolean)</Target>
+    <Left>lib/net471/AiDotNet.dll</Left>
+    <Right>lib/net471/AiDotNet.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:AiDotNet.NER.Options.SpanBasedNEROptions.set_UseNegativeSampling(System.Boolean)</Target>
+    <Left>lib/net8.0/AiDotNet.dll</Left>
+    <Right>lib/net8.0/AiDotNet.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
     <Target>M:AiDotNet.PhysicsInformed.PINNs.MultiScalePINN`1.#ctor(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture{`0},AiDotNet.PhysicsInformed.Interfaces.IMultiScalePDE{`0},AiDotNet.PhysicsInformed.Interfaces.IBoundaryCondition{`0}[],AiDotNet.PhysicsInformed.Interfaces.IInitialCondition{`0},AiDotNet.PhysicsInformed.Interfaces.MultiScaleTrainingOptions{`0},AiDotNet.Interfaces.IGradientBasedOptimizer{`0,AiDotNet.Tensors.LinearAlgebra.Tensor{`0},AiDotNet.Tensors.LinearAlgebra.Tensor{`0}},AiDotNet.PhysicsInformed.Options.MultiScalePINNOptions)</Target>
     <Left>lib/net10.0/AiDotNet.dll</Left>
     <Right>lib/net10.0/AiDotNet.dll</Right>

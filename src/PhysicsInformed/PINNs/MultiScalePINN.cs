@@ -106,6 +106,7 @@ namespace AiDotNet.PhysicsInformed.PINNs
         private Tensor<T> _collocationPoints;
         private readonly int _numCollocationPointsPerScale;
         private T[] _scaleWeights;
+        private double[]? _manualScaleWeights;
         private int _currentActiveScales;
 
         /// <summary>
@@ -168,17 +169,7 @@ namespace AiDotNet.PhysicsInformed.PINNs
                 });
             AdoptConfiguredOptimizer(_optimizer);
 
-            // Initialize scale weights
-            if (options.ManualScaleWeights is { } manual && manual.Length != _multiScalePDE.NumberOfScales)
-            {
-                throw new ArgumentException(
-                    $"ManualScaleWeights has {manual.Length} weights, but the equation has {_multiScalePDE.NumberOfScales} scales.",
-                    nameof(options));
-            }
-
-            _scaleWeights = options.ManualScaleWeights is { } weights
-                ? ConversionsHelper.FromDoubles<T>(weights)
-                : Enumerable.Range(0, _multiScalePDE.NumberOfScales).Select(_multiScalePDE.GetScaleLossWeight).ToArray();
+            _scaleWeights = ResolveScaleWeights();
 
             // Create sub-networks for each scale
             _scaleNetworks = new List<NeuralNetworkBase<T>>();
@@ -410,6 +401,14 @@ namespace AiDotNet.PhysicsInformed.PINNs
         {
             ThrowIfCannotTrain();
             using var reentrancyGuard = AcquireTrainSentinel();
+            _options.Validate();
+            var manual = _options.ManualScaleWeights;
+            if (manual is null ? _manualScaleWeights is not null : _manualScaleWeights is null || !manual.SequenceEqual(_manualScaleWeights))
+            {
+                if (FusedSession.IsCommitted)
+                    throw new InvalidOperationException("Manual scale weights cannot change after fused training has committed.");
+                _scaleWeights = ResolveScaleWeights();
+            }
             var history = new TrainingHistory<T>();
 
             if (_usesDefaultOptimizer
@@ -482,6 +481,20 @@ namespace AiDotNet.PhysicsInformed.PINNs
             }
         }
 
+        private T[] ResolveScaleWeights()
+        {
+            var manual = _options.ManualScaleWeights;
+            if (manual is not null && manual.Length != _multiScalePDE.NumberOfScales)
+                throw new ArgumentException(
+                    $"ManualScaleWeights has {manual.Length} weights, but the equation has {_multiScalePDE.NumberOfScales} scales.",
+                    nameof(_options.ManualScaleWeights));
+
+            _manualScaleWeights = manual?.ToArray();
+            return _manualScaleWeights is { } weights
+                ? ConversionsHelper.FromDoubles<T>(weights)
+                : Enumerable.Range(0, _multiScalePDE.NumberOfScales).Select(_multiScalePDE.GetScaleLossWeight).ToArray();
+        }
+
         /// <summary>
         /// Simultaneous training: train all scales together with adaptive weighting.
         /// </summary>
@@ -493,7 +506,7 @@ namespace AiDotNet.PhysicsInformed.PINNs
                 history.AddEpoch(loss);
 
                 // Update scale weights adaptively
-                if (_options.UseAdaptiveScaleWeighting && _options.ManualScaleWeights is null && epoch > 0 && epoch % 100 == 0)
+                if (_options.UseAdaptiveScaleWeighting && _manualScaleWeights is null && epoch > 0 && epoch % 100 == 0)
                 {
                     UpdateAdaptiveScaleWeights();
                 }

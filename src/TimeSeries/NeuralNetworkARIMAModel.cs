@@ -413,11 +413,12 @@ public partial class NeuralNetworkARIMAModel<T> : TimeSeriesModelBase<T>
     private double _linearScale = 1.0;
     private double[] _exogenousMeans = Array.Empty<double>();
     private double[] _exogenousScales = Array.Empty<double>();
+    private int _fittedDifferencingOrder;
     private bool _aroundBaseline;
     private bool _useNetwork;
 
     private double[] Polynomial() =>
-        ArimaEstimation.DifferencingPolynomial(Math.Max(0, _nnarimaOptions.DifferencingOrder), 0, 0);
+        ArimaEstimation.DifferencingPolynomial(_fittedDifferencingOrder, 0, 0);
 
     // The fitted ARIMA part in the form the shared recursion takes it.
     private ArmaFit CurrentFit() => new ArmaFit
@@ -737,6 +738,7 @@ public partial class NeuralNetworkARIMAModel<T> : TimeSeriesModelBase<T>
         int p = Math.Max(0, _nnarimaOptions.AROrder);
         int q = Math.Max(0, _nnarimaOptions.MAOrder);
         int d = Math.Max(0, _nnarimaOptions.DifferencingOrder);
+        _fittedDifferencingOrder = d;
         _y = y.Clone();
         double[] observed = ArimaEstimation.ToDoubles(y);
         int n = observed.Length;

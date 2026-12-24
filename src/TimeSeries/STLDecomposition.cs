@@ -968,7 +968,7 @@ public partial class STLDecomposition<T> : TimeSeriesModelBase<T>
     protected override IFullModel<T, Matrix<T>, Vector<T>> CreateInstance()
     {
         // Create a new instance with the same options
-        return new STLDecomposition<T>(_stlOptions);
+        return new STLDecomposition<T>(new STLDecompositionOptions<T>(_stlOptions));
     }
 
     /// <summary>

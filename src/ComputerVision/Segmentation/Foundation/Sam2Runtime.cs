@@ -365,10 +365,34 @@ internal sealed class Sam2Runtime<T>
         try
         {
             Network.Training = false;
-            int height = regions.Shape[1], width = regions.Shape[2];
-            return Common.VideoMaskOps.EachObject(frames.Count, regions, region =>
-                Track(frames, new Dictionary<int, Sam2Prompt<T>> { [maskFrame] = MaskPrompt(region, height, width) }, freshReverse)
-                    .Select(output => VideoProbabilities(output, height, width)).ToArray());
+            using var arena = AiDotNet.Tensors.Helpers.TensorArena.Suspend();
+            using var noGrad = new NoGradScope<T>();
+            int objects = regions.Shape[0], height = regions.Shape[1], width = regions.Shape[2];
+            var trackers = Enumerable.Range(0, objects)
+                .Select(_ => new Sam2VideoTracker<T>(_engine, Network) { Frames = frames.Count }).ToArray();
+            var masks = new Tensor<T>[frames.Count];
+            masks[maskFrame] = regions;
+
+            // Encode each frame once and retain only each object's tracking memory between frames.
+            void Run(int t)
+            {
+                var features = EncodeVideoFrame(frames[t]);
+                var rows = new Tensor<T>[objects];
+                for (int i = 0; i < objects; i++)
+                {
+                    var prompt = t == maskFrame ? MaskPrompt(_engine.TensorNarrow(regions, 0, i, 1), height, width) : null;
+                    var output = trackers[i].TrackFrame(t, t == maskFrame, features, prompt, reverse: t < maskFrame);
+                    if (t != maskFrame)
+                        rows[i] = _engine.Reshape(VideoProbabilities(output, height, width), new[] { 1, height, width });
+                }
+                if (t != maskFrame) masks[t] = _engine.TensorConcatenate(rows, 0);
+            }
+
+            for (int t = maskFrame; t < frames.Count; t++) Run(t);
+            if (freshReverse && maskFrame > 0)
+                foreach (var tracker in trackers) tracker.Tracked.Clear();
+            for (int t = maskFrame - 1; t >= 0; t--) Run(t);
+            return masks;
         }
         finally
         {

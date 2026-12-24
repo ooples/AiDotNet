@@ -574,7 +574,13 @@ public partial class InterventionAnalysisModel<T> : TimeSeriesModelBase<T>
     /// </remarks>
     protected override IFullModel<T, Matrix<T>, Vector<T>> CreateInstance()
     {
-        return new InterventionAnalysisModel<T>(_iaOptions);
+        var options = TimeSeriesRegressionOptions<T>.CopyForModel(_iaOptions);
+        options.Interventions = _iaOptions.Interventions.Select(item => new AiDotNet.Models.InterventionInfo
+        {
+            StartIndex = item.StartIndex,
+            Duration = item.Duration
+        }).ToList();
+        return new InterventionAnalysisModel<T>(options);
     }
 
     /// <summary>

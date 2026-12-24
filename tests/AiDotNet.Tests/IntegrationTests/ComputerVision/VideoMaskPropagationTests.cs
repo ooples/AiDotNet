@@ -258,6 +258,18 @@ public class VideoMaskPropagationTests
         Assert.Throws<NotSupportedException>(() => other.PropagateMask(Video(2), Masks(1)));
     }
 
+    [Fact]
+    public void CutieUsesVideoDimensionsWhenTheyDifferFromTheArchitecture()
+    {
+        using var model = new Cutie<double>(Architecture(), options: new CutieOptions { NumFeatures = 16, MemorySize = 4 });
+        var video = new Tensor<double>(new[] { 2, 3, 32, 34 });
+        var mask = new Tensor<double>(new[] { 32, 34 });
+        mask[12, 30] = 1;
+        var masks = ((IVideoMaskPropagation<double>)model).PropagateMask(video, mask, 0);
+        Assert.Equal(new[] { 2, 32, 34 }, masks.Shape.ToArray());
+        Assert.Equal(mask.ToArray(), masks.ToArray().Take(mask.Length).ToArray());
+    }
+
     [Fact(Timeout = 600000)]
     public async Task XMem_CropsPaddingToTheOriginalFrameWidth()
     {
