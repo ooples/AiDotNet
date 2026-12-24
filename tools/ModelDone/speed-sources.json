@@ -53,6 +53,7 @@
       "benchmarks/AiDotNet.PyTorchParity/pytorch/pilot_weights.py"
     ],
     "MedicalSAM2": [
+      "src/ComputerVision/Segmentation/Common/SegmentationModelBase.cs",
       "src/ComputerVision/Segmentation/Medical/MedicalSAM2Options.cs",
       "src/ComputerVision/Segmentation/Foundation/Sam2*.cs",
       "src/ComputerVision/Segmentation/Common/MedicalSegmentationBase.cs",

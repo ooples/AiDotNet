@@ -28,10 +28,25 @@ class MedicalSam2WorkloadTests(unittest.TestCase):
         self.assertEqual(46_043_586, sum(p.numel() for p in model.parameters() if p.requires_grad))
         image, target = model.make_batch(1, "cpu")
 
+        previous = None
+
+        def check_memory():
+            nonlocal previous
+            self.assertEqual(2, len(model.last_memory))
+            for tensor in model.last_memory:
+                self.assertFalse(tensor.requires_grad)
+                self.assertIsNone(tensor.grad_fn)
+                self.assertGreater(tensor.numel(), 0)
+            if previous is not None:
+                for old, current in zip(previous, model.last_memory):
+                    self.assertIsNot(old, current)
+            previous = model.last_memory
+
         def check_prediction(expected):
             model.eval()
             with torch.no_grad():
                 logits = model(image)
+            check_memory()
             self.assertEqual((1, 1, 256, 256), tuple(logits.shape))
             self.assertTrue(torch.isfinite(logits).all())
             actual = torch.stack((logits.mean(), logits.max(), logits.min(), *logits.flatten()[:5]))
@@ -44,6 +59,7 @@ class MedicalSam2WorkloadTests(unittest.TestCase):
         for expected in (26.12597847, 26.06581497, 25.95411301):
             optimizer.zero_grad(set_to_none=True)
             loss = model.training_loss(image, target)
+            check_memory()
             torch.testing.assert_close(loss, torch.tensor(expected), rtol=1e-4, atol=1e-5)
             loss.backward()
             optimizer.step()

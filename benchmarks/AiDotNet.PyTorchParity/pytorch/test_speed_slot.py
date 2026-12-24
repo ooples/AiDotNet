@@ -247,6 +247,8 @@ class ReceiptTests(unittest.TestCase):
                              "benchmarks/AiDotNet.PyTorchParity/DeepCoralBench.cs",
                              "benchmarks/AiDotNet.PyTorchParity/pytorch/deep_coral.py"):
                     self.assertIn(path, sources)
+            if "medical-sam2" in rows:
+                self.assertIn("src/ComputerVision/Segmentation/Common/SegmentationModelBase.cs", sources)
             if "hifigan-v1" in rows:
                 self.assertIn("src/TextToSpeech/Vocoders/HiFiGanModules.cs", sources)
                 self.assertIn("src/TextToSpeech/Vocoders/HiFiGANOptions.cs", sources)

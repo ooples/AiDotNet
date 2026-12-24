@@ -120,11 +120,12 @@ class MedicalSam2Bench(nn.Module):
         )
 
     def _store_memory(self, features, result):
-        # Each set has just one frame. Its memory is detached and discarded at the end
-        # of the set, exactly as for the last frame of the production tracker.
-        return self.network._encode_new_memory(
+        # Each image starts a new set. Keep the final frame's encoded memory observable
+        # to compiled callers without carrying a graph or conditioning the next image.
+        memory, position = self.network._encode_new_memory(
             features, result.high_res_masks, result.object_score_logits, is_mask_from_pts=self.training,
         )
+        self.last_memory = (memory.detach(), position.detach())
 
     def forward(self, image):
         features, embeddings = self._features(image)
