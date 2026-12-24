@@ -33337,3 +33337,4 @@ override AiDotNet.VisionLanguage.Document.MPLUGDocOwl<T>.ResolveLazyLayerShapes(
 AiDotNet.VisionLanguage.Document.MPLUGDocOwlOptions.Tokenizer.get -> AiDotNet.Tokenization.Interfaces.ITokenizer?
 AiDotNet.VisionLanguage.Document.MPLUGDocOwlOptions.Tokenizer.set -> void
 override AiDotNet.VisionLanguage.Document.MPLUGDocOwl<T>.GetNamedLayerActivations(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> System.Collections.Generic.Dictionary<string!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!
+override AiDotNet.VisionLanguage.Document.MPLUGDocOwl<T>.RebindLayerAliases(System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.ILayer<T>!>! previousLayers, System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.ILayer<T>!>! replacementLayers) -> void

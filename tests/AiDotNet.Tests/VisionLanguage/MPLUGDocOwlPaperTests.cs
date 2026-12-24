@@ -52,7 +52,7 @@ public sealed class MPLUGDocOwlPaperTests
         using var reference = new VisualChatReference("mplug_docowl_reference.json");
         var settings = Settings();
         using var model = new MPLUGDocOwl<double>(Architecture(32), settings);
-        model.Network.LoadWeights(TorchTensorSource.From(Parameter));
+        model.RequireNetwork().LoadWeights(TorchTensorSource.From(Parameter));
         var result = Inference(model);
         var image = Page();
         var visual = model.EncodeImage(image);

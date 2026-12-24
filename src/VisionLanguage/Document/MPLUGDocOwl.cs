@@ -146,7 +146,7 @@ public partial class MPLUGDocOwl<T> : VisionLanguageModelBase<T>, IDocumentUnder
     {
         ThrowIfDisposed();
         if (IsOnnxMode) return LimitGraphSequence(RunAnswerGraph(image, prompt));
-        var decoder = Network.Decoder;
+        var decoder = RequireNetwork().Decoder;
         SetTrainingMode(false);
         using var noGrad = new NoGradScope<T>();
         var request = Prompt(new[] { image }, string.IsNullOrEmpty(prompt) ? null : prompt);
@@ -218,7 +218,7 @@ public partial class MPLUGDocOwl<T> : VisionLanguageModelBase<T>, IDocumentUnder
             throw new InvalidOperationException("The tokenizer has more tokens than the language model's vocabulary.");
         var prompt = new VisualPrompt<T>(tokenizer, _options.DecoderDim);
         prompt.Ids(new[] { tokenizer is null ? 1 : Special(tokenizer, tokenizer.SpecialTokens.BosToken) });
-        foreach (var image in images) prompt.Text("Human: ").Features(Network.Encode(image)).Text("\n");
+        foreach (var image in images) prompt.Text("Human: ").Features(RequireNetwork().Encode(image)).Text("\n");
         prompt.Text($"Human: {question ?? ReadPage}\nAI: ");
         if (prompt.Length >= _options.MaxSequenceLength)
             throw new ArgumentException($"The prompt fills MaxSequenceLength ({_options.MaxSequenceLength}), leaving no room for an answer.");
@@ -243,7 +243,7 @@ public partial class MPLUGDocOwl<T> : VisionLanguageModelBase<T>, IDocumentUnder
     {
         ThrowIfDisposed();
         if (string.IsNullOrWhiteSpace(question)) throw new ArgumentException("A question is required.", nameof(question));
-        var decoder = Network.Decoder;
+        var decoder = RequireNetwork().Decoder;
         SetTrainingMode(false);
         using var noGrad = new NoGradScope<T>();
         var prompt = Prompt(images, question);
@@ -259,7 +259,7 @@ public partial class MPLUGDocOwl<T> : VisionLanguageModelBase<T>, IDocumentUnder
             settings, tokenizer);
     }
 
-    internal DocOwlNetwork<T> Network => _network ?? throw new NotSupportedException(
+    internal DocOwlNetwork<T> RequireNetwork() => _network ?? throw new NotSupportedException(
         "mPLUG-DocOwl text decoding needs the native model. ONNX and custom feature stacks have no native language decoder.");
 
     /// <inheritdoc />
@@ -310,7 +310,7 @@ public partial class MPLUGDocOwl<T> : VisionLanguageModelBase<T>, IDocumentUnder
         if (input is null) throw new ArgumentNullException(nameof(input));
         if (input.Rank is not (3 or 4) || input.Length == 0)
             throw new ArgumentException("Expected [3, height, width] or [batch, 3, height, width].", nameof(input));
-        var decoder = Network.Decoder;
+        var decoder = RequireNetwork().Decoder;
         int count = input.Rank == 3 ? 1 : input.Shape[0];
         var scores = new Tensor<T>[count];
         for (int i = 0; i < count; i++)
