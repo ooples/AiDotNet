@@ -330,6 +330,9 @@ public abstract partial class ModelBase<T, TInput, TOutput> : IRecordsUsedSeed, 
     /// </remarks>
     public virtual void UpdateParameters(Vector<T> parameters) => SetParameters(parameters);
 
+    /// <summary>Restores checkpoint values while keeping validity flags read from the same checkpoint.</summary>
+    private protected virtual void RestoreCheckpointParameters(Vector<T> parameters) => SetParameters(parameters);
+
     /// <inheritdoc/>
     /// <remarks>The inverse of <see cref="GetParameters"/>: each component takes back the slice it
     /// contributed, then <see cref="OnParametersRestored"/> refreshes whatever derives from them.
@@ -1028,7 +1031,7 @@ public abstract partial class ModelBase<T, TInput, TOutput> : IRecordsUsedSeed, 
             State.ReadBeforeParameters(reader);
         }
 
-        SetParameters(parameters);
+        RestoreCheckpointParameters(parameters);
 
         // A model can deliberately keep a trainable value in wider CLR storage than T (most
         // commonly double working weights in a float model). The flat vector is still the public
@@ -1086,7 +1089,11 @@ public abstract partial class ModelBase<T, TInput, TOutput> : IRecordsUsedSeed, 
     public virtual IEnumerable<int> GetActiveFeatureIndices() => Array.Empty<int>();
 
     /// <inheritdoc/>
-    public virtual void SetActiveFeatureIndices(IEnumerable<int> featureIndices) { }
+    /// <exception cref="NotSupportedException">Always, unless the model can restrict itself to some of its inputs and
+    /// overrides this method.</exception>
+    public virtual void SetActiveFeatureIndices(IEnumerable<int> featureIndices)
+        => throw new NotSupportedException(
+            $"{GetType().Name} cannot be restricted to some of its input features. Pass it data with only those columns.");
 
     /// <inheritdoc/>
     public virtual bool IsFeatureUsed(int featureIndex) => false;

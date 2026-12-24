@@ -50,14 +50,16 @@ public class ArimaMaximumLikelihoodIssue2803Tests
         399.430019241, 401.5228503437, 403.6158577007, 405.7087742268, 407.8017375618, 409.8946767742,
     };
 
-    // SARIMAX(train, order=(1, 1, 1), seasonal_order=(1, 1, 1, 12)): what ARIMAModel fits by default, its
-    // seasonality detected (period 12, one seasonal difference).
+    // SARIMAX(train, order=(1, 1, 1), seasonal_order=(1, 1, 1, 12)): ARIMAModel with its seasonality
+    // left to the data (period 12, one seasonal difference).
+    // statsmodels' own start stops at a lower peak of the likelihood (-398.8302); started from (0.3, -0.5, 0.1, -0.2, 130) it
+    // reaches -398.7590, whose forecasts these are.
     private static readonly double[] Sarima111x111 =
     {
-        342.2794769929, 320.4356675541, 366.256059956, 353.3256034356, 367.5937939968, 437.4812368019,
-        493.5485577225, 506.8233454541, 408.1991383742, 362.3475783534, 312.6300910055, 339.8504821125,
-        344.0367597742, 322.0107276959, 366.1815561608, 352.2612974069, 367.2049157793, 439.0266272971,
-        495.0333417887, 508.972369989, 408.170604793, 363.0995161459, 314.0397933454, 341.0581267714,
+        345.529339, 325.86273, 372.682646, 360.421677, 374.982473, 445.785912,
+        501.87931, 515.236675, 416.835355, 370.877147, 321.296169, 348.666729,
+        356.000472, 335.936078, 381.291423, 368.107551, 383.385946, 455.420093,
+        511.554201, 525.535675, 424.945094, 379.835595, 330.768942, 357.830299,
     };
 
     // SARIMAX(train, order=(1, 0, 1), seasonal_order=(1, 0, 1, 12), trend="c")
@@ -69,7 +71,7 @@ public class ArimaMaximumLikelihoodIssue2803Tests
         476.7745373376, 489.0168029321, 397.0170946283, 355.1759388768, 310.1419176684, 334.7626986923,
     };
 
-    public static TheoryData<string> Cases => new() { "arima111", "arima111-drift", "arima111-default", "sarima" };
+    public static TheoryData<string> Cases => new() { "arima111", "arima111-drift", "arima111-detected", "sarima" };
 
     [Theory]
     [MemberData(nameof(Cases))]
@@ -79,16 +81,20 @@ public class ArimaMaximumLikelihoodIssue2803Tests
         {
             "arima111" => ((TimeSeriesModelBase<double>)new ARIMAModel<double>(new ARIMAOptions<double>
             {
-                P = 1, D = 1, Q = 1, AutoDetectSeasonality = false, FitIntercept = false,
+                P = 1, D = 1, Q = 1,
             }), Arima111),
             "arima111-drift" => (new ARIMAModel<double>(new ARIMAOptions<double>
             {
-                P = 1, D = 1, Q = 1, AutoDetectSeasonality = false,
+                P = 1, D = 1, Q = 1, Trend = AiDotNet.Enums.AutoRegressiveTrend.ConstantAndLinear,
             }), Arima111Drift),
-            "arima111-default" => (new ARIMAModel<double>(new ARIMAOptions<double> { P = 1, D = 1, Q = 1 }), Sarima111x111),
+            "arima111-detected" => (new ARIMAModel<double>(new ARIMAOptions<double>
+            {
+                P = 1, D = 1, Q = 1, SeasonalP = 1, SeasonalD = -1, SeasonalQ = 1, AutoDetectSeasonality = true,
+            }), Sarima111x111),
             _ => (new SARIMAModel<double>(new SARIMAOptions<double>
             {
                 P = 1, D = 0, Q = 1, SeasonalP = 1, SeasonalD = 0, SeasonalQ = 1, SeasonalPeriod = 12,
+                Trend = AiDotNet.Enums.AutoRegressiveTrend.Constant,
             }), Sarima101x101Constant),
         };
 
