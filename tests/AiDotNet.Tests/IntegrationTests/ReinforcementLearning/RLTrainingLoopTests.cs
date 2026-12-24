@@ -251,11 +251,13 @@ public class RLTrainingLoopTests
         {
             StateSize = 3, ActionSize = 5, HiddenLayers = new List<int> { 8, 6 }, LearningRate = 0.02, DiscountFactor = 0.9,
             BatchSize = 4, ReplayBufferSize = 16, WarmupSteps = 4, TrainFrequency = 1, TargetUpdateFrequency = 5, Seed = 7,
+            LossFunction = new AiDotNet.LossFunctions.HuberLoss<double>(0.05),
         })
         : new SACAgent<double>(new SACOptions<double>
         {
             StateSize = 3, ActionSize = 2, PolicyHiddenLayers = new List<int> { 8, 6 }, QHiddenLayers = new List<int> { 7 },
             DiscountFactor = 0.9, BatchSize = 4, ReplayBufferSize = 16, WarmupSteps = 4, Seed = 7,
+            QLossFunction = new AiDotNet.LossFunctions.HuberLoss<double>(0.05),
         });
 
     private static RLTrainingOptions<double> SavedAgentTraining(SavedAgent kind, bool scaled) => new()
