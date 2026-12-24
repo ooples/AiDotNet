@@ -112,7 +112,7 @@ public partial class MIAVSR<T> : VideoSuperResolutionBase<T>
             throw new ArgumentException("Model path cannot be null or empty.", nameof(modelPath));
         _options = options ?? new MIAVSROptions();
         Options = _options;
-        _random = _options.Seed.HasValue ? RandomHelper.CreateSeededRandom(_options.Seed.Value) : RandomHelper.CreateSecureRandom();
+        _random = (_options.Seed ?? UsedSeed) is int seed ? RandomHelper.CreateSeededRandom(seed) : RandomHelper.CreateSecureRandom();
         _useNativeMode = false;
         ScaleFactor = _options.ScaleFactor;
         _options.ModelPath = modelPath;
@@ -134,7 +134,7 @@ public partial class MIAVSR<T> : VideoSuperResolutionBase<T>
     {
         _options = options ?? new MIAVSROptions();
         Options = _options;
-        _random = _options.Seed.HasValue ? RandomHelper.CreateSeededRandom(_options.Seed.Value) : RandomHelper.CreateSecureRandom();
+        _random = (_options.Seed ?? UsedSeed) is int seed ? RandomHelper.CreateSeededRandom(seed) : RandomHelper.CreateSecureRandom();
         _useNativeMode = true;
         _flowEstimator = flowEstimator;
         // The rate this model publishes on its own options. Built bare, the optimizer

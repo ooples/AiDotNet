@@ -349,8 +349,8 @@ public partial class CSDI<T> : TimeSeriesFoundationModelBase<T>, ITrainingObject
     /// re-seeding per call); it makes a seeded model's training reproducible. It replaced a fresh secure generator per
     /// step, which ignored the configured seed while the sampler honoured it.
     /// </summary>
-    private Random TrainingRandom => _trainingRandom ??= _seed.HasValue
-        ? RandomHelper.CreateSeededRandom(_seed.Value)
+    private Random TrainingRandom => _trainingRandom ??= (_seed ?? UsedSeed) is int seed
+        ? RandomHelper.CreateSeededRandom(seed)
         : RandomHelper.CreateSecureRandom();
 
     private Random? _trainingRandom;

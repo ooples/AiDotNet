@@ -948,7 +948,7 @@ public partial class TimeGPT<T> : ForecastingModelBase<T>
         if (_fineTuningSteps <= 0)
             return;
 
-        var rand = _options.Seed is int seed
+        var rand = (_options.Seed ?? UsedSeed) is int seed
             ? RandomHelper.CreateSeededRandom(seed)
             : RandomHelper.CreateSecureRandom();
 
