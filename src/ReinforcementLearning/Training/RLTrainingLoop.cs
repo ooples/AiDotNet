@@ -60,6 +60,8 @@ internal sealed class RLTrainingLoop<T>
     private int _steps;
     private double _best = double.NegativeInfinity;
     private int _bestEpisode;
+    private double _bestPolicyScore = double.NegativeInfinity;
+    private byte[]? _bestPolicy;
 
     internal RLTrainingLoop(
         RLTrainingOptions<T> options, IRLAgent<T> agent, IExplorationStrategy<T>? exploration = null,
@@ -109,7 +111,18 @@ internal sealed class RLTrainingLoop<T>
         _explorationRandom = exploration is null
             ? null
             : options.Seed is int seed ? RandomHelper.CreateSeededRandom(seed) : RandomHelper.CreateSecureRandom();
-        _normalizer = options.NormalizeObservations ? new ObservationNormalizer<T>() : null;
+        options.Validate();
+        if (options.ObservationLimits is { } limits)
+        {
+            int observed = _environment.ObservationSpaceDimension;
+            if (limits.Length != observed)
+                throw new ArgumentException($"ObservationLimits has {limits.Length} values, but the environment observes {observed}.", nameof(options));
+            _normalizer = ObservationNormalizer<T>.DividingBy(limits);
+        }
+        else if (options.NormalizeObservations)
+        {
+            _normalizer = new ObservationNormalizer<T>();
+        }
 
         if (options.EnvironmentFactory is not null)
         {
@@ -145,6 +158,13 @@ internal sealed class RLTrainingLoop<T>
         else
         {
             RunWorkers(_parallel, episodes, clock);
+        }
+
+        if (_bestPolicy is not null)
+        {
+            using var best = new MemoryStream(_bestPolicy, writable: false);
+            _agent.LoadState(best);
+            _log?.Invoke(FormattableString.Invariant($"Returning the policy with the best evaluation, {_bestPolicyScore:F2}."));
         }
 
         clock.Stop();
@@ -319,9 +339,11 @@ internal sealed class RLTrainingLoop<T>
         _episode++;
         _rewards.Add(played.Reward);
         double recent = RecentMean(_rewards);
-        double? evaluated = _options.EvaluationConfig is { } evaluation && _episode % evaluation.EvaluateEveryEpisodes == 0
+        double? evaluated = _options.EvaluationConfig is { } evaluation
+            && (_episode % evaluation.EvaluateEveryEpisodes == 0 || (_options.KeepBestPolicy && _episode >= episodes))
             ? Evaluate(evaluation)
             : null;
+        if (_options.KeepBestPolicy && evaluated is double judged && judged > _bestPolicyScore) KeepPolicy(judged);
         if (_options.LogFrequency > 0 && _episode % _options.LogFrequency == 0)
             _log?.Invoke(FormattableString.Invariant(
                 $"Episode {_episode}/{episodes} | average reward {recent:F2} | average loss {RecentMean(_recentLosses):F6} | steps {played.Steps}")
@@ -344,6 +366,14 @@ internal sealed class RLTrainingLoop<T>
         });
     }
 
+    private void KeepPolicy(double score)
+    {
+        using var state = new MemoryStream();
+        _agent.SaveState(state);
+        _bestPolicy = state.ToArray();
+        _bestPolicyScore = score;
+    }
+
     private Vector<T> ChooseAction(Player player, Vector<T> state)
     {
         if (_exploration is null || _explorationRandom is null) return player.Agent.SelectAction(state, explore: true);
@@ -356,7 +386,7 @@ internal sealed class RLTrainingLoop<T>
         if (_normalizer is null) return raw;
         lock (_gate)
         {
-            if (learn)
+            if (learn && _options.NormalizeObservations)
             {
                 _observations.Add(raw.AsTensor().Cast<double>().ToVector());
                 _normalizer.Follow(_observations);
@@ -368,10 +398,11 @@ internal sealed class RLTrainingLoop<T>
 
     /// <summary>
     /// The reward as the agent sees it: divided by the running deviation of the discounted return when rewards are
-    /// normalized, then clipped.
+    /// normalized, else multiplied by <see cref="RLTrainingOptions{T}.RewardScale"/>, then clipped.
     /// </summary>
     private double LearnedReward(Player player, double reward)
     {
+        reward *= _options.RewardScale;
         if (_options.NormalizeRewards)
         {
             double discount = _ownAgent is null ? 0.99 : _numOps.ToDouble(_ownAgent.TrainingDiscountFactor);
@@ -481,6 +512,9 @@ internal sealed class RLTrainingLoop<T>
         writer.Write(_lossCount);
         _observations.Write(writer);
         _returns.Write(writer);
+        writer.Write(_bestPolicyScore);
+        writer.Write(_bestPolicy?.Length ?? 0);
+        if (_bestPolicy is not null) writer.Write(_bestPolicy);
     }
 
     private void Resume()
@@ -506,7 +540,15 @@ internal sealed class RLTrainingLoop<T>
         _lossCount = reader.ReadInt64();
         _observations.Read(reader, _environment.ObservationSpaceDimension);
         _returns.Read(reader, 1);
-        if (_normalizer is not null && _observations.Count > 0) _normalizer.Follow(_observations);
+        _bestPolicyScore = reader.ReadDouble();
+        int length = reader.ReadInt32();
+        if (length < 0 || length > stream.Length) throw new InvalidDataException("The saved training state is damaged.");
+        byte[] best = reader.ReadBytes(length);
+        if (best.Length != length) throw new InvalidDataException("The saved training state is damaged.");
+        bool kept = _options.KeepBestPolicy && length > 0;
+        _bestPolicy = kept ? best : null;
+        if (!kept) _bestPolicyScore = double.NegativeInfinity;
+        if (_options.NormalizeObservations && _normalizer is not null && _observations.Count > 0) _normalizer.Follow(_observations);
         _log?.Invoke($"Resuming after episode {_episode}.");
     }
 

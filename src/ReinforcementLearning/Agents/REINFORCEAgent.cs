@@ -50,7 +50,7 @@ public partial class REINFORCEAgent<T> : OnPolicyAgentBase<T>
     }
 
     /// <inheritdoc/>
-    internal override LearningSchedule Learning => LearningSchedule.EveryEpisode;
+    internal override LearningSchedule Learning => new(LearningUnit.Episode, _options.StepsPerUpdate);
 
     /// <summary>PyTorch's default, which its REINFORCE example uses.</summary>
     private protected override double AdamEpsilon => 1e-8;

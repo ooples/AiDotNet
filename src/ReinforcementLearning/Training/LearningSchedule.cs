@@ -9,13 +9,13 @@ internal enum LearningUnit
     /// <summary>A fixed number of transitions.</summary>
     Rollout,
 
-    /// <summary>A whole episode.</summary>
+    /// <summary>Whole episodes: one, or as many as give a set number of transitions.</summary>
     Episode,
 }
 
 /// <summary>When an agent learns: after every step, after a rollout of n steps, or after an episode.</summary>
 /// <param name="Unit">What is collected.</param>
-/// <param name="Steps">The rollout length; unused for the other units.</param>
+/// <param name="Steps">The rollout length, or the fewest transitions of whole episodes; unused for single steps.</param>
 /// <param name="EndsWithEpisode">Whether the end of an episode also ends a rollout.</param>
 internal readonly record struct LearningSchedule(LearningUnit Unit, int Steps = 1, bool EndsWithEpisode = false)
 {
@@ -30,6 +30,6 @@ internal readonly record struct LearningSchedule(LearningUnit Unit, int Steps = 
     {
         LearningUnit.Step => true,
         LearningUnit.Rollout => collected >= Steps || (EndsWithEpisode && episodeEnded && collected > 0),
-        _ => episodeEnded && collected > 0,
+        _ => episodeEnded && collected >= Steps,
     };
 }
