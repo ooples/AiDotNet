@@ -157,6 +157,7 @@ internal static class OptionSensitivityFixtureSetup
             : network is AiDotNet.Audio.Generation.AudioLM<T> && option is "SemanticCropSeconds" or "CoarseCropSeconds" or "FineCropSeconds" ? "audiolm-stage-crop"
             : network is AiDotNet.Audio.Generation.AudioLM<T> && option is "SemanticTemperature" or "CoarseTemperature" or "FineTemperature" or "Seed" ? "audiolm-code-sampling"
             : network is AiDotNet.Finance.Forecasting.Foundation.ChronosBolt<T> && option == "EndLearningRate" ? "chronos-bolt-decay"
+            : network is AiDotNet.TextToSpeech.CodecBased.FishSpeechBase<T> && option == "ContextLength" ? "fish-history"
             : network is AiDotNet.TextToSpeech.CodecBased.FishSpeechBase<T> && IsFishScheduleOption(option) ? "fish-training-schedule"
             : network is AiDotNet.Audio.Effects.DAC<T> && option == "QuantizerDropout" ? "dac-quantizer-dropout"
             : network is AiDotNet.TextToSpeech.FlowDiffusion.MaskGCT<T> && IsMaskGctSamplingOption(option) ? "maskgct-token-sampling"
@@ -164,7 +165,7 @@ internal static class OptionSensitivityFixtureSetup
 
             : network is AiDotNet.TextToSpeech.FlowDiffusion.MaskGCT<T> && IsMaskGctDurationOption(option) ? "maskgct-duration-predictor"
             : network is AiDotNet.TextToSpeech.FlowDiffusion.MaskGCT<T> && option == "SemanticToAcousticHeads" ? "maskgct-acoustic-heads"
-            : network is AiDotNet.TextToSpeech.FlowDiffusion.MaskGCT<T> && option == "GuidanceRescale" ? "maskgct-guided-logits"
+            : network is AiDotNet.TextToSpeech.FlowDiffusion.MaskGCT<T> && option is "Guidance" or "GuidanceRescale" ? "maskgct-guided-logits"
             : network is AiDotNet.PointCloud.Models.DGCNN<T> && option is "DropoutRate" or "UseDropout" ? "dgcnn-dropout"
             : network is AiDotNet.Audio.Speaker.CAMPlusPlus<T> && option is "FrameShiftMilliseconds" or "FrameLengthMilliseconds" ? "cam-audio-frontend"
             : network is AiDotNet.VisionLanguage.Grounding.GLaMM<T> && option == "RegionGroupNormGroups" ? "glamm-region-conversation"
@@ -717,10 +718,19 @@ internal static class OptionSensitivityFixtureSetup
                 .Concat(segments.Select(segment => (double)segment.Length)));
         }
         if (network is AiDotNet.TextToSpeech.CodecBased.FishSpeechBase<T> fishHistory && option == "ContextLength")
-            // The context budget trims the earlier segments' history in long-form synthesis; PrepareOptions shrinks it
-            // to a few tokens and the chunk length to a few words so the text spans several segments.
-            return OptionSensitivityHarness.Fingerprint(fishHistory.Synthesize(FishLongText)
-                .Select(AiDotNet.Tensors.Helpers.MathHelper.GetNumericOperations<T>().ToDouble));
+        {
+            // Observe which turns reach the transformer. Distinct prompts can decode to identical speech.
+            // With 46 text tokens per turn and eight generated frames, the release's double-counted
+            // boundary for retaining the third most recent text is 4 * 46 + 2 * 8 = 200 tokens.
+            var history = new List<int[,]>();
+            for (int turn = 0; turn < 5; turn++)
+            {
+                if (turn > 0) history.Add(new int[1, 8]);
+                history.Add(new int[1, 46]);
+            }
+            return OptionSensitivityHarness.Fingerprint(fishHistory.SelectHistory(history, promptTokens: 0)
+                .Select(part => (double)part.GetLength(1)));
+        }
         if (network is AiDotNet.TextToSpeech.CodecBased.IndexTTS<T> indexSilence
             && option is "SilentCode" or "MaxSilentCodes" or "KeptSilentCodes")
         {
@@ -1095,7 +1105,8 @@ internal static class OptionSensitivityFixtureSetup
         if (network is AiDotNet.TextToSpeech.MultiModal.SpiritLM<T> spirit
             && SpiritLmFixture.Observe(spirit, option) is { } spiritObservation)
             return spiritObservation;
-        if (network is AiDotNet.TextToSpeech.FlowDiffusion.MaskGCT<T> guidanceMask && option == "GuidanceRescale")
+        // Both controls act before sampling. Different guided logits can select exactly the same tokens.
+        if (network is AiDotNet.TextToSpeech.FlowDiffusion.MaskGCT<T> guidanceMask && option is "Guidance" or "GuidanceRescale")
         {
             guidanceMask.SetTrainingMode(false);
             var settings = (AiDotNet.TextToSpeech.FlowDiffusion.MaskGCTOptions)guidanceMask.GetOptions();
@@ -2523,15 +2534,8 @@ internal static class OptionSensitivityFixtureSetup
         {
             if (option == "ContextLength")
             {
-                // A budget of 200 tokens past the release's 1,024 reserve (less 1.5's system prompt), over segments of at
-                // most 24 bytes: about 45 tokens each with the turn markers, then eight generated frames. It holds the
-                // newest segment twice over (the release counts each segment twice) and not the whole history, so from
-                // the fourth or fifth segment on the history is trimmed. At 30 no segment fitted, which the release
-                // answers by keeping the whole history at every budget. The fixture's 160-token context cannot hold
-                // that history (the unperturbed model threw), so the context is sized for the full text.
-                fishOptions.ContextLength = 1224;
-                fishOptions.ChunkLength = 24;
-                fishOptions.MaxSequenceLength = 2048;
+                // Leave exactly 200 tokens for history after the generation reserve.
+                fishOptions.ContextLength = 1024 + 200;
             }
             // Fish Speech 1.5 trains without dropout, so its training seed would draw nothing.
             if (option == "TrainingSeed") fishOptions.DropoutRate = 0.1;
@@ -3013,6 +3017,34 @@ internal static class OptionSensitivityFixtureSetup
             neural.Architecture.RandomSeed = null;
     }
 
+
+    /// <summary>
+    /// Empties the fields that hold the model's optimizer and loss, so a copy rebuilt from it leaves both to its own
+    /// constructor. A field whose type a constructor requires stays, because the copy could not be built without it.
+    /// </summary>
+    /// <returns>Whether any field was emptied.</returns>
+    internal static bool UseConstructorDefaults(object model)
+    {
+        var parameters = model.GetType().GetConstructors().SelectMany(constructor => constructor.GetParameters()).ToArray();
+        bool emptied = false;
+        for (var type = model.GetType(); type is not null; type = type.BaseType)
+        {
+            foreach (var field in type.GetFields(System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Public
+                | System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.DeclaredOnly))
+            {
+                if (!field.FieldType.IsInterface
+                    || !(field.FieldType.Name.StartsWith("IGradientBasedOptimizer", StringComparison.Ordinal)
+                        || field.FieldType.Name.StartsWith("ILossFunction", StringComparison.Ordinal))) continue;
+                var accepting = parameters.Where(parameter => parameter.ParameterType == field.FieldType).ToArray();
+                if (accepting.Length == 0 || accepting.Any(parameter => !parameter.IsOptional)) continue;
+                if (field.GetValue(model) is null) continue;
+                field.SetValue(model, null);
+                emptied = true;
+            }
+        }
+
+        return emptied;
+    }
 
     internal static void UseConfiguredOptimizer<T>(INeuralNetworkModel<T> network, string option)
     {
