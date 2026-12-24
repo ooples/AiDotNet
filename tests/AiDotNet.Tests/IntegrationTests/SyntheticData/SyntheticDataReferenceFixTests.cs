@@ -64,63 +64,6 @@ public class SyntheticDataReferenceFixTests
     }
 
     [Fact]
-    public void MultinomialDiffusion_Loss_IsTheKlOfThePosteriorsAndTheDecoderNllAtZero()
-    {
-        // betas 0.1, 0.2, 0.3: alpha_1 = 0.8, alphaBar_0 = 0.9, alpha_0 = 0.9. x_t = (1, 0), x_0 = (0, 1), x0_hat = (1/2, 1/2).
-        var diffusion = new MultinomialDiffusion<double>(3, 0.1, 0.3, RandomHelper.CreateSeededRandom(1));
-        var xt = new Vector<double>(new[] { 1.0, 0.0 });
-        var x0 = new Vector<double>(new[] { 0.0, 1.0 });
-        var logits = new Vector<double>(new[] { 0.0, 0.0 });
-
-        // q(x_0 | x_1, x_0) ~ (0.9, 0.1) * (0.05, 0.95); q(x_0 | x_1, x0_hat) ~ (0.9, 0.1) * (0.5, 0.5).
-        double q0 = 0.045 / 0.14, q1 = 0.095 / 0.14, p0 = 0.9, p1 = 0.1;
-        double kl = q0 * Math.Log(q0 / p0) + q1 * Math.Log(q1 / p1);
-        Assert.Equal(kl, diffusion.ComputeLoss(logits, x0, xt, 1), 10);
-
-        // t = 0: -log q(x_{-1} = x_0 | x_0, x0_hat) with q ~ (0.95, 0.05) * (0.5, 0.5).
-        Assert.Equal(-Math.Log(0.05), diffusion.ComputeLoss(logits, x0, xt, 0), 10);
-    }
-
-    [Fact]
-    public void MultinomialDiffusion_LossGradient_MatchesCentralDifferences()
-    {
-        var diffusion = new MultinomialDiffusion<double>(10, 0.02, 0.3, RandomHelper.CreateSeededRandom(1));
-        var xt = new Vector<double>(new[] { 0.2, 0.5, 0.3 });
-        var x0 = new Vector<double>(new[] { 0.0, 0.0, 1.0 });
-        var logits = new Vector<double>(new[] { 0.3, -0.2, 0.1 });
-        foreach (int t in new[] { 0, 4 })
-        {
-            var gradient = diffusion.ComputeLossGradient(logits, x0, xt, t);
-            for (int i = 0; i < 3; i++)
-            {
-                const double h = 1e-6;
-                var plus = new Vector<double>(new[] { logits[0], logits[1], logits[2] });
-                var minus = new Vector<double>(new[] { logits[0], logits[1], logits[2] });
-                plus[i] += h;
-                minus[i] -= h;
-                double numeric = (diffusion.ComputeLoss(plus, x0, xt, t) - diffusion.ComputeLoss(minus, x0, xt, t)) / (2 * h);
-                Assert.Equal(numeric, gradient[i], 6);
-            }
-        }
-    }
-
-    [Fact]
-    public void MultinomialDiffusion_DenoisingStep_SamplesThePosterior()
-    {
-        // q(x_0 | x_1 = (1, 0), x0_hat = (1/2, 1/2)) = (0.9, 0.1) for the schedule above.
-        var diffusion = new MultinomialDiffusion<double>(3, 0.1, 0.3, RandomHelper.CreateSeededRandom(5));
-        var xt = new Vector<double>(new[] { 1.0, 0.0 });
-        var logits = new Vector<double>(new[] { 0.0, 0.0 });
-        const int draws = 20000;
-        int first = 0;
-        for (int i = 0; i < draws; i++)
-        {
-            if (diffusion.DenoisingStep(xt, logits, 1)[0] > 0.5) first++;
-        }
-        Assert.InRange(first / (double)draws, 0.89, 0.91);
-    }
-
-    [Fact]
     public void SampleCategoricalBlocks_DrawsFromTheBlockDistribution()
     {
         // sdv-dev/CTGAN sample(): argmax of gumbel_softmax is a categorical draw, not the most likely category.
@@ -341,23 +284,6 @@ public class SyntheticDataReferenceFixTests
     {
         Assert.Throws<ArgumentOutOfRangeException>(() => new GaussianDiffusion<double>(10, 1e-4, 0.02, BetaSchedule.Linear,
             (ReverseDiffusionVariance)42, RandomHelper.CreateSeededRandom(1)));
-    }
-
-    [Fact]
-    public void MultinomialDiffusion_DenoisingStep_NormalizesATinyPositivePosterior()
-    {
-        // beta = 1e-12, x_t = (1, 0), logits (-25, 0): the posterior ~ (1.44e-11, 5e-13) sums to under 1e-10 but is
-        // positive, so category 0 is drawn with probability 0.966 (not x0_hat's 1.4e-11).
-        var diffusion = new MultinomialDiffusion<double>(3, 1e-12, 1e-12, RandomHelper.CreateSeededRandom(9));
-        var xt = new Vector<double>(new[] { 1.0, 0.0 });
-        var logits = new Vector<double>(new[] { -25.0, 0.0 });
-        const int draws = 4000;
-        int first = 0;
-        for (int i = 0; i < draws; i++)
-        {
-            if (diffusion.DenoisingStep(xt, logits, 1)[0] > 0.5) first++;
-        }
-        Assert.InRange(first / (double)draws, 0.95, 0.98);
     }
 
     [Theory]

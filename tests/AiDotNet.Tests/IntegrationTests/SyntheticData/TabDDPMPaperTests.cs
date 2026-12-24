@@ -187,6 +187,66 @@ public class TabDDPMPaperTests
         }
     }
 
+    // One column of two categories and the noise 0.1, 0.2, 0.3: the kept shares are 0.9, 0.72 and 0.504.
+    private static TabularDiffusion<double> TwoCategories() => new(0, new[] { 2 }, 3, BetaSchedule.Linear, 0.1 * 3 / 1000, 0.3 * 3 / 1000);
+
+    private static Tensor<double> Row(params double[] values) => new(values, new[] { 1, values.Length });
+
+    [Fact]
+    public void CategoryLoss_IsTheBoundOfThePaper()
+    {
+        // The row holds the second category, the noisy row the first, and the network calls both equally likely.
+        var process = TwoCategories();
+        double Loss(int time)
+        {
+            var batch = process.Batch(new Tensor<double>(new[] { 1, 0 }), Row(0, 1), new[] { 1.0 }, new[] { time },
+                new Tensor<double>(new[] { 1, 0 }), process.LogCodes(Row(1, 0)));
+            return process.Loss(Row(0, 0), batch.Targets)[0];
+        }
+
+        // What is left of the row after the last step, compared with even odds.
+        double prior = 0.248 * Math.Log(0.248 / 0.5) + 0.752 * Math.Log(0.752 / 0.5);
+        // q(x_0 | x_1, x_0) ~ (0.9, 0.1) * (0.05, 0.95); q(x_0 | x_1, even odds) ~ (0.9, 0.1) * (0.5, 0.5).
+        double q0 = 0.045 / 0.14, q1 = 0.095 / 0.14;
+        double divergence = q0 * Math.Log(q0 / 0.9) + q1 * Math.Log(q1 / 0.1);
+        Assert.Equal(3 * divergence + prior, Loss(1), 10);
+        // At the first step the likelihood of the row: q ~ (0.95, 0.05) * (0.5, 0.5).
+        Assert.Equal(-3 * Math.Log(0.05) + prior, Loss(0), 10);
+    }
+
+    [Fact]
+    public void CategorySharesOneStepEarlier_FollowThePaper_EvenWhenTheyAreTiny()
+    {
+        var engine = AiDotNetEngine.Current;
+        var process = TwoCategories();
+        AssertClose(new[] { 0.9, 0.1 }, engine.TensorExp(process.PreviousCategories(process.LogCodes(Row(1, 0)), Row(0, 0), 1)).ToArray(),
+            1e-10, "share");
+
+        // With a noise of 1e-12 both unscaled shares are below 1e-10: about 1.44e-11 and 5e-13.
+        const double noise = 1e-12;
+        var faint = new TabularDiffusion<double>(0, new[] { 2 }, 3, BetaSchedule.Linear, noise * 3 / 1000, noise * 3 / 1000);
+        double rare = 1 / (1 + Math.Exp(25));
+        double first = (1 - noise / 2) * ((1 - noise) * rare + noise / 2), second = noise / 2 * ((1 - noise) * (1 - rare) + noise / 2);
+        AssertClose(new[] { first / (first + second), second / (first + second) },
+            engine.TensorExp(faint.PreviousCategories(faint.LogCodes(Row(1, 0)), Row(-25, 0), 1)).ToArray(), 1e-6, "tiny share");
+    }
+
+    [Fact]
+    public void ChosenCategories_ComeAsOftenAsTheirShare()
+    {
+        const int rows = 20000;
+        var odds = new Tensor<double>(new[] { rows, 2 });
+        for (int row = 0; row < rows; row++)
+        {
+            odds[row, 0] = Math.Log(0.9);
+            odds[row, 1] = Math.Log(0.1);
+        }
+
+        var chosen = TwoCategories().Choose(odds, AiDotNet.Tensors.Helpers.RandomHelper.CreateSeededRandom(5));
+        // Within five standard errors.
+        Assert.InRange(chosen[0].ToArray().Count(category => category == 0) / (double)rows, 0.889, 0.911);
+    }
+
     // The solver's last step ends at the end time, where the authors' solver interpolates; both follow the path within its tolerance.
     [Theory]
     [MemberData(nameof(FlowCases))]

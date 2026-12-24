@@ -21,8 +21,13 @@ namespace AiDotNet.NeuralNetworks.SyntheticData;
 /// <para>
 /// Kotelnikov et al. 2023, "TabDDPM: Modelling Tabular Data with Diffusion Models", as in the authors' code. Numeric columns are
 /// mapped to a normal distribution by their quantiles and get Gaussian noise; categorical columns are redrawn at random. One
-/// network of plain linear layers learns to undo both, on whole batches of rows. Numeric columns with at most 32 different
-/// values, all whole, only take values that the table holds.
+/// network of plain linear layers learns to undo both, on whole batches of rows.
+/// </para>
+/// <para>
+/// <b>Real values are repeated in short columns:</b> a numeric column with at most 32 different values, all whole numbers, counts
+/// as a list of those values, as in the authors' code. A new cell there gets the nearest value of the table, never one in between.
+/// So the new rows show real values of the table, and a rare one (the age of a single person, say) can come up too. Remove or
+/// group such values first if they must not be seen. The category labels of a column are real values as well.
 /// </para>
 /// <para>
 /// <see cref="TabDDPMOptions{T}.Process"/> switches to variational flow matching (TabbyFlow, Guzman-Cordero et al. 2025), which

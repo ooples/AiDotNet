@@ -232,8 +232,8 @@ internal sealed class TabularDiffusion<T> : TabularNoiseProcess<T>
         return LogCodes(codes.Length == 1 ? codes[0] : Engine.TensorConcatenate(codes, axis: 1));
     }
 
-    // Draws one category per column with the given logarithms of the odds (the Gumbel trick).
-    private Tensor<int>[] Choose(Tensor<T> logOdds, Random random)
+    /// <summary>Draws one category per column with the given logarithms of the odds (the Gumbel trick).</summary>
+    internal Tensor<int>[] Choose(Tensor<T> logOdds, Random random)
     {
         var draws = new Tensor<float>(logOdds._shape);
         Engine.TensorUniformInPlace(draws, 0.0, 1.0, random.Next());

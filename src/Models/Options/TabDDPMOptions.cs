@@ -16,6 +16,10 @@ namespace AiDotNet.Models.Options;
 /// training steps, so raise <see cref="TrainingSteps"/> first when the rows aren't good enough.
 /// </para>
 /// <para>
+/// In a numeric column with at most 32 different values, all whole numbers, new rows repeat the table's own values, as in the
+/// authors' code. No setting changes that.
+/// </para>
+/// <para>
 /// <b>For Beginners:</b> The defaults are a quick start. Rows get better with more training steps and, for a large table, wider
 /// layers.
 /// <code>
