@@ -3059,15 +3059,17 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
     private volatile int _featureSelectionState;
 
     private TInput ApplySelectedFeaturesForPrediction(TInput input)
+        => ApplySelectedFeaturesForPrediction(input, OptimizationResult?.SelectedFeatureIndices, cachePrimary: true);
+
+    private TInput ApplySelectedFeaturesForPrediction(TInput input, List<int>? featureIndices, bool cachePrimary)
     {
-        var featureIndices = OptimizationResult?.SelectedFeatureIndices;
         if (featureIndices is null || featureIndices.Count == 0)
         {
             return input;
         }
 
         // Use cached identity check result if available (thread-safe via volatile int)
-        int state = _featureSelectionState;
+        int state = cachePrimary ? _featureSelectionState : 0;
         if (state == 1) // identity — skip selection
         {
             return input;
@@ -3093,7 +3095,7 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
 
             if (isIdentity)
             {
-                _featureSelectionState = 1;
+                if (cachePrimary) _featureSelectionState = 1;
                 return input;
             }
 
@@ -3107,7 +3109,7 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
                 }
             }
 
-            _featureSelectionState = 2;
+            if (cachePrimary) _featureSelectionState = 2;
         }
 
         // Rank-1 single feature vector: SelectFeatures' tensor path requires
@@ -6300,6 +6302,7 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
             if (deserializedObject != null)
             {
                 OptimizationResult = deserializedObject.OptimizationResult;
+                _featureSelectionState = 0;
                 _cachedEvaluation = null;
                 _clusteringScores = deserializedObject._clusteringScores;
                 PreprocessingInfo = deserializedObject.PreprocessingInfo;
@@ -8188,9 +8191,9 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
 
             if (_deepEnsembleModels is not null)
             {
-                foreach (var member in _deepEnsembleModels.Where(member => !ReferenceEquals(member, Model)))
+                foreach (var member in _deepEnsembleModels.Where(member => !ReferenceEquals(member.Model, Model)))
                 {
-                    owned.Add(member);
+                    owned.Add(member.Model);
                 }
             }
 

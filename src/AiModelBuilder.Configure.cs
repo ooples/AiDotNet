@@ -1496,7 +1496,6 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         const string notice = "The model was trained on images that the transform of the ImageClassificationDataset changed. " +
             "Predict does not apply it: give new images the same transform first.";
         result.GetModelMetadata().SetProperty("NewInputsNotice", notice);
-        Console.WriteLine($"[AiDotNet] Warning: {notice}");
     }
 
     private async Task<AiModelResult<T, TInput, TOutput>> BuildCoreAsync(CancellationToken cancellationToken)
