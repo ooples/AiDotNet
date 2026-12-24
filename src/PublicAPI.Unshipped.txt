@@ -33510,3 +33510,71 @@ override AiDotNet.Finance.Forecasting.Neural.DeepFactor<T>.RegisterState(AiDotNe
 static AiDotNet.Helpers.LayerHelper<T>.CreateDefaultDeepFactorLayers(int numSeries = 1, int seriesEmbeddingDim = 10, int numFactors = 10, int factorHiddenDim = 50, int localHiddenDim = 5, int numFactorLayers = 1, int numLocalLayers = 1, AiDotNet.NeuralNetworks.Layers.RecurrentCellType cellType = AiDotNet.NeuralNetworks.Layers.RecurrentCellType.Lstm, double dropout = 0) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
 *REMOVED*static AiDotNet.Helpers.LayerHelper<T>.CreateDefaultDeepFactorLayers(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, int lookbackWindow = 168, int forecastHorizon = 24, int numFeatures = 1, int numFactors = 10, int factorHiddenDim = 64, int localHiddenDim = 32, int numFactorLayers = 2, int numLocalLayers = 1, double dropout = 0.1) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
 *REMOVED*static AiDotNet.Helpers.LayerHelper<T>.CreateDefaultDeepFactorLayers(int lookbackWindow = 168, int forecastHorizon = 24, int numFeatures = 1, int numFactors = 10, int factorHiddenDim = 64, int localHiddenDim = 32, int numFactorLayers = 2, int numLocalLayers = 1, double dropout = 0.1) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
+override AiDotNet.TextToSpeech.Vocoders.GanVocoderBase<T>.Deserialize(System.IO.Stream! source) -> void
+override AiDotNet.TextToSpeech.Vocoders.GanVocoderBase<T>.EnsureParametersReady() -> void
+AiDotNet.Models.Options.Wav2Vec2ModelOptions.LearningRate.get -> double
+AiDotNet.Models.Options.Wav2Vec2ModelOptions.LearningRate.set -> void
+AiDotNet.Models.Options.Wav2Vec2ModelOptions.MaskFeatureProbability.get -> double
+AiDotNet.Models.Options.Wav2Vec2ModelOptions.MaskFeatureProbability.set -> void
+override AiDotNet.Audio.SpeechRecognition.Wav2Vec2Model<T>.MaxGradNormValue.get -> double
+AiDotNet.TextToSpeech.Classic.DeepVoice3Options.TextCleaner.get -> AiDotNet.TextToSpeech.TextCleaner
+AiDotNet.TextToSpeech.Classic.DeepVoice3Options.TextCleaner.set -> void
+AiDotNet.TextToSpeech.Classic.DeepVoice3Options.UsePronunciationDictionary.get -> bool
+AiDotNet.TextToSpeech.Classic.DeepVoice3Options.UsePronunciationDictionary.set -> void
+AiDotNet.TextToSpeech.Classic.ForwardTacotronOptions.TextPhonemizer.get -> System.Func<string!, string!>?
+AiDotNet.TextToSpeech.Classic.ForwardTacotronOptions.TextPhonemizer.set -> void
+AiDotNet.TextToSpeech.Classic.ForwardTacotronOptions.TextSymbols.get -> string![]?
+AiDotNet.TextToSpeech.Classic.ForwardTacotronOptions.TextSymbols.set -> void
+AiDotNet.TextToSpeech.Classic.GlowTTSOptions.AddBlank.get -> bool
+AiDotNet.TextToSpeech.Classic.GlowTTSOptions.AddBlank.set -> void
+AiDotNet.TextToSpeech.Classic.GlowTTSOptions.TextCleaner.get -> AiDotNet.TextToSpeech.TextCleaner
+AiDotNet.TextToSpeech.Classic.GlowTTSOptions.TextCleaner.set -> void
+AiDotNet.TextToSpeech.Classic.GlowTTSOptions.UsePronunciationDictionary.get -> bool
+AiDotNet.TextToSpeech.Classic.GlowTTSOptions.UsePronunciationDictionary.set -> void
+AiDotNet.TextToSpeech.Classic.GradTTSOptions.AddBlank.get -> bool
+AiDotNet.TextToSpeech.Classic.GradTTSOptions.AddBlank.set -> void
+AiDotNet.TextToSpeech.Classic.GradTTSOptions.TextCleaner.get -> AiDotNet.TextToSpeech.TextCleaner
+AiDotNet.TextToSpeech.Classic.GradTTSOptions.TextCleaner.set -> void
+AiDotNet.TextToSpeech.Classic.GradTTSOptions.UsePronunciationDictionary.get -> bool
+AiDotNet.TextToSpeech.Classic.GradTTSOptions.UsePronunciationDictionary.set -> void
+AiDotNet.TextToSpeech.Classic.Tacotron2Options.TextCleaner.get -> AiDotNet.TextToSpeech.TextCleaner
+AiDotNet.TextToSpeech.Classic.Tacotron2Options.TextCleaner.set -> void
+AiDotNet.TextToSpeech.Classic.Tacotron2Options.UsePronunciationDictionary.get -> bool
+AiDotNet.TextToSpeech.Classic.Tacotron2Options.UsePronunciationDictionary.set -> void
+AiDotNet.TextToSpeech.Classic.TacotronOptions.TextCleaner.get -> AiDotNet.TextToSpeech.TextCleaner
+AiDotNet.TextToSpeech.Classic.TacotronOptions.TextCleaner.set -> void
+AiDotNet.TextToSpeech.Classic.TacotronOptions.UsePronunciationDictionary.get -> bool
+AiDotNet.TextToSpeech.Classic.TacotronOptions.UsePronunciationDictionary.set -> void
+AiDotNet.TextToSpeech.Classic.TransformerTTSOptions.TextCleaner.get -> AiDotNet.TextToSpeech.TextCleaner
+AiDotNet.TextToSpeech.Classic.TransformerTTSOptions.TextCleaner.set -> void
+AiDotNet.TextToSpeech.Classic.TransformerTTSOptions.UsePronunciationDictionary.get -> bool
+AiDotNet.TextToSpeech.Classic.TransformerTTSOptions.UsePronunciationDictionary.set -> void
+AiDotNet.TextToSpeech.EndToEnd.VitsModelOptions.TextPhonemizer.get -> System.Func<string!, string!>?
+AiDotNet.TextToSpeech.EndToEnd.VitsModelOptions.TextPhonemizer.set -> void
+AiDotNet.TextToSpeech.EndToEnd.VitsModelOptions.TextSymbols.get -> string![]?
+AiDotNet.TextToSpeech.EndToEnd.VitsModelOptions.TextSymbols.set -> void
+AiDotNet.TextToSpeech.FlowDiffusion.CoMoSpeechOptions.AddBlank.get -> bool
+AiDotNet.TextToSpeech.FlowDiffusion.CoMoSpeechOptions.AddBlank.set -> void
+AiDotNet.TextToSpeech.FlowDiffusion.CoMoSpeechOptions.TextCleaner.get -> AiDotNet.TextToSpeech.TextCleaner
+AiDotNet.TextToSpeech.FlowDiffusion.CoMoSpeechOptions.TextCleaner.set -> void
+AiDotNet.TextToSpeech.FlowDiffusion.CoMoSpeechOptions.TextSymbols.get -> string![]?
+AiDotNet.TextToSpeech.FlowDiffusion.CoMoSpeechOptions.TextSymbols.set -> void
+AiDotNet.TextToSpeech.FlowDiffusion.CoMoSpeechOptions.UsePronunciationDictionary.get -> bool
+AiDotNet.TextToSpeech.FlowDiffusion.CoMoSpeechOptions.UsePronunciationDictionary.set -> void
+AiDotNet.TextToSpeech.FlowDiffusion.E2TTSOptions.TextSymbols.get -> string![]?
+AiDotNet.TextToSpeech.FlowDiffusion.E2TTSOptions.TextSymbols.set -> void
+AiDotNet.TextToSpeech.FlowDiffusion.F5TTSOptions.TextSymbols.get -> string![]?
+AiDotNet.TextToSpeech.FlowDiffusion.F5TTSOptions.TextSymbols.set -> void
+AiDotNet.TextToSpeech.FlowDiffusion.MatchaTTSOptions.TextPhonemizer.get -> System.Func<string!, string!>?
+AiDotNet.TextToSpeech.FlowDiffusion.MatchaTTSOptions.TextPhonemizer.set -> void
+AiDotNet.TextToSpeech.FlowDiffusion.MatchaTTSOptions.TextSymbols.get -> string![]?
+AiDotNet.TextToSpeech.FlowDiffusion.MatchaTTSOptions.TextSymbols.set -> void
+AiDotNet.TextToSpeech.TextCleaner
+AiDotNet.TextToSpeech.TextCleaner.Basic = 1 -> AiDotNet.TextToSpeech.TextCleaner
+AiDotNet.TextToSpeech.TextCleaner.English = 3 -> AiDotNet.TextToSpeech.TextCleaner
+AiDotNet.TextToSpeech.TextCleaner.None = 0 -> AiDotNet.TextToSpeech.TextCleaner
+AiDotNet.TextToSpeech.TextCleaner.Transliteration = 2 -> AiDotNet.TextToSpeech.TextCleaner
+*REMOVED*override AiDotNet.Audio.SpeechRecognition.Wav2Vec2Model<T>.CopyGeneratedLayerAliasesTo(AiDotNet.NeuralNetworks.NeuralNetworkBase<T>! destination) -> void
+*REMOVED*override AiDotNet.Audio.SpeechRecognition.Wav2Vec2Model<T>.GetExtraTrainableLayers() -> System.Collections.Generic.IEnumerable<AiDotNet.NeuralNetworks.Layers.LayerBase<T>?>!
+*REMOVED*override AiDotNet.Audio.SpeechRecognition.Wav2Vec2Model<T>.GetGeneratedAdditionalLayerGroups() -> System.Collections.Generic.IEnumerable<AiDotNet.NeuralNetworks.NeuralNetworkBase<T>.GeneratedAdditionalLayerGroup!>!
+*REMOVED*override AiDotNet.Audio.SpeechRecognition.Wav2Vec2Model<T>.RebindLayerAliases(System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.ILayer<T>!>! previousLayers, System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.ILayer<T>!>! replacementLayers) -> void

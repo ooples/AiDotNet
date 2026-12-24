@@ -24,6 +24,7 @@ public class NonAttentiveTacotronPaperTests
     {
         var options = new NonAttentiveTacotronOptions
         {
+            TextSymbols = TinyTextTable.Letters(256),
             SampleRate = 16000, HopSize = 200, FftSize = 64, WindowSize = 64, MelChannels = MelBins, EmbeddingDim = 16,
             EncoderConvChannels = new[] { 16 }, EncoderLstmDim = 8, DurationLstmDim = 8, RangeLstmDim = 8,
             PositionalEmbeddingDim = 4, PrenetSizes = new[] { 8, 8 }, PrenetDropout = 0.0, DecoderLstmDim = 16,

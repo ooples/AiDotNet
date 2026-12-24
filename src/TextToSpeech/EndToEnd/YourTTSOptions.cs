@@ -36,6 +36,7 @@ public class YourTTSOptions : VITSOptions
     /// <summary>Creates the paper's configuration.</summary>
     public YourTTSOptions()
     {
+        VocabSize = 256;
         SampleRate = 16000;
         NumEncoderLayers = 10;
         AddBlank = true;

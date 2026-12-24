@@ -2881,7 +2881,6 @@ public static class RuntimeFidelityBaseline
             { "AiDotNet.TextToSpeech.Classic.ProDiff`1::SampleRate", OptionSensitivityOutcome.Insensitive },
             { "AiDotNet.TextToSpeech.Classic.SpeedySpeech`1::FftSize", OptionSensitivityOutcome.Insensitive },
             { "AiDotNet.TextToSpeech.Classic.SpeedySpeech`1::HopSize", OptionSensitivityOutcome.Insensitive },
-            { "AiDotNet.TextToSpeech.Classic.SpeedySpeech`1::MaxMelLength", OptionSensitivityOutcome.Insensitive },
             { "AiDotNet.TextToSpeech.Classic.SpeedySpeech`1::MaxTextLength", OptionSensitivityOutcome.Insensitive },
             { "AiDotNet.TextToSpeech.Classic.SpeedySpeech`1::OutputsPerStep", OptionSensitivityOutcome.Insensitive },
             { "AiDotNet.TextToSpeech.Classic.SpeedySpeech`1::PostnetDim", OptionSensitivityOutcome.Insensitive },

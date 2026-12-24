@@ -95,6 +95,7 @@ public partial class GlowTTS<T> : TtsModelBase<T>, IAcousticModel<T>, ITrainingO
         if (!File.Exists(modelPath))
             throw new FileNotFoundException($"ONNX model not found: {modelPath}", modelPath);
         _options.ModelPath = modelPath;
+        FrontEnd.SymbolTextEncoder.Validate(nameof(GlowTTSOptions), _options.TextSymbols, _options.VocabSize, _options.AddBlank);
         OnnxModel = new OnnxModel<T>(modelPath, _options.OnnxOptions);
         InitializeLayers();
     }
@@ -134,6 +135,11 @@ public partial class GlowTTS<T> : TtsModelBase<T>, IAcousticModel<T>, ITrainingO
     int ITtsModel<T>.SampleRate => _options.SampleRate;
     /// <inheritdoc />
     public int MaxTextLength => _options.MaxTextLength;
+
+    /// <inheritdoc/>
+    private protected override List<int> ReadText(string text)
+        => FrontEnd.ModelText.Tacotron(new FrontEnd.TextTable(nameof(GlowTTS<T>), _options.TextSymbols ?? FrontEnd.TextSymbolTables.Tacotron2,
+            _options.VocabSize, MaxTextTokens, _options.AddBlank), text, _options.TextCleaner, _options.UsePronunciationDictionary);
     /// <inheritdoc />
     public new int MelChannels => _options.MelChannels;
     /// <inheritdoc />
@@ -146,6 +152,7 @@ public partial class GlowTTS<T> : TtsModelBase<T>, IAcousticModel<T>, ITrainingO
 
     protected override void InitializeLayers()
     {
+        FrontEnd.SymbolTextEncoder.Validate(nameof(GlowTTSOptions), _options.TextSymbols, _options.VocabSize, _options.AddBlank);
         if (!_useNativeMode)
             return;
         if (Architecture.Layers is not null && Architecture.Layers.Count > 0)

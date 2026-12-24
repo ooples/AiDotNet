@@ -64,6 +64,8 @@ public class ForwardTacotronOptions : ModelOptions
         EnergyMean = other.EnergyMean;
         EnergyStd = other.EnergyStd;
         DurationScale = other.DurationScale;
+        TextSymbols = (string[]?)other.TextSymbols?.Clone();
+        TextPhonemizer = other.TextPhonemizer;
     }
 
     /// <summary>Gets or sets the audio sample rate in Hz.</summary>
@@ -75,7 +77,7 @@ public class ForwardTacotronOptions : ModelOptions
     /// <summary>Gets or sets the FFT size.</summary>
     public int FftSize { get; set; } = 1024;
     /// <summary>Gets or sets the text embedding's vocabulary size.</summary>
-    public int VocabSize { get; set; } = 256;
+    public int VocabSize { get; set; } = 135;
     /// <summary>Gets or sets the input text limit.</summary>
     public int MaxTextLength { get; set; } = 512;
     /// <summary>Gets or sets the exported ONNX graph's path.</summary>
@@ -188,4 +190,22 @@ public class ForwardTacotronOptions : ModelOptions
     /// <summary>Gets or sets the speaking-rate factor applied to predicted durations (1; the reference's alpha divides
     /// the prediction, so 1/alpha here).</summary>
     public double DurationScale { get; set; } = 1.0;
+
+    /// <summary>The symbols the model reads, in the order of their ids; null for ForwardTacotron's punctuation and IPA.
+    /// <see cref="ForwardTacotronOptions.VocabSize"/> must be their number.</summary>
+    /// <remarks>A binary model file does not hold this table: set it again on the options a model is loaded with.</remarks>
+    public string[]? TextSymbols { get; set; }
+
+    /// <summary>Turns text into the phonemes the model was trained on. Speaking text needs it; token ids do not.</summary>
+    /// <remarks>
+    /// <para>The official code calls a phonemizer for US English without stress marks, keeping the punctuation. The text it gets is in ASCII, with numbers and abbreviations in words.</para>
+    /// <para>The function is not saved with a model: set it again after loading one.</para>
+    /// <para><b>For Beginners:</b> This model reads sounds, not letters. Connect a phonemizer that is installed on your
+    /// computer, for example by starting its program and returning what it prints:</para>
+    /// <code>
+    /// options.TextPhonemizer = text =&gt; RunMyPhonemizer(text);   // "hello" -&gt; "həlˈoʊ"
+    /// </code>
+    /// </remarks>
+    [Newtonsoft.Json.JsonIgnore]
+    public Func<string, string>? TextPhonemizer { get; set; }
 }
