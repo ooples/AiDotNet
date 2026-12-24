@@ -2,6 +2,7 @@ using AiDotNet.ActivationFunctions;
 using AiDotNet.Helpers;
 using AiDotNet.NeuralNetworks.Layers;
 using AiDotNet.ModelLoading;
+using AiDotNet.Tensors.Engines.Autodiff;
 using AiDotNet.TextToSpeech.CodecBased;
 
 namespace AiDotNet.ComputerVision.Segmentation.Foundation;
@@ -325,6 +326,22 @@ internal sealed class SamNetwork<T>
 
     /// <summary>The layers this network added to its owner's list, in order.</summary>
     public IReadOnlyList<LayerBase<T>> OwnedLayers => _owned;
+
+    /// <summary>Captures the first call to each registered layer during prediction, using the same indices as
+    /// the named activations. Unused prompt branches and nested layers have no entry.</summary>
+    internal Dictionary<int, Tensor<T>> ObserveLayerActivations(Action predict)
+    {
+        var indices = new Dictionary<ILayer<T>, int>(ReferenceEqualityComparer<ILayer<T>>.Instance);
+        for (int i = 0; i < _owned.Count; i++) indices.Add(_owned[i], i);
+
+        using var trace = new AiDotNet.NeuralNetworks.Graph.LayerForwardObserver<T>();
+        predict();
+        var activations = new Dictionary<int, Tensor<T>>();
+        foreach (var (layer, _, output) in trace.Calls)
+            if (indices.TryGetValue(layer, out int index) && !activations.ContainsKey(index))
+                activations.Add(index, output.Clone());
+        return activations;
+    }
 
     // ------------------------------------------------------------------ helpers
 
