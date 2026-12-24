@@ -1121,157 +1121,6 @@ public static partial class CompiledTapeTrainingStep<T>
     }
 
     /// <summary>
-    /// Executes a single compiled training step.
-    /// First call traces and compiles; subsequent calls replay the compiled plan.
-    /// Falls back to eager execution if compilation fails.
-    /// </summary>
-    public static T Step(
-        IReadOnlyList<ITrainableLayer<T>> layers,
-        Tensor<T> input,
-        Tensor<T> target,
-        T learningRate,
-        Func<Tensor<T>, Tensor<T>> forward,
-        Func<Tensor<T>, Tensor<T>, Tensor<T>> computeLoss,
-        object? owner = null)
-    {
-        if (layers is null) throw new ArgumentNullException(nameof(layers));
-        // A replay updates weights on the device without advancing their versions; derived caches must rebuild.
-        AiDotNet.NeuralNetworks.Layers.DerivedTensorCacheGeneration.NoteLayersMutated(layers);
-        object ownerKey = owner ?? (layers.Count > 0 ? layers[0] : new object());
-        if (!TryEnterState(ownerKey, LayerSetKey(ownerKey, layers, null), out var ownerStates, out var state))
-        {
-            // Another thread is training this model right now; its compiled plan is not ours to touch.
-            return TapeTrainingStep<T>.Step(layers, input, target, learningRate, forward, computeLoss);
-        }
-
-        var previous = _currentState;
-        _stepDepth++;
-        try
-        {
-            _currentState = state;
-            return StepCore(layers, input, target, learningRate, forward, computeLoss, owner);
-        }
-        finally
-        {
-            // A step nested inside another model's forward must hand the outer step its own state back; the
-            // outermost step leaves its state current for GetLastFallbackException / GetFusedStepCount.
-            if (--_stepDepth > 0) _currentState = previous;
-            ExitState(ownerStates);
-        }
-    }
-
-    private static T StepCore(
-        IReadOnlyList<ITrainableLayer<T>> layers,
-        Tensor<T> input,
-        Tensor<T> target,
-        T learningRate,
-        Func<Tensor<T>, Tensor<T>> forward,
-        Func<Tensor<T>, Tensor<T>, Tensor<T>> computeLoss,
-        object? owner = null)
-    {
-        if (!TensorCodecOptions.Current.EnableCompilation)
-            return TapeTrainingStep<T>.Step(layers, input, target, learningRate, forward, computeLoss);
-
-        var numOps = MathHelper.GetNumericOperations<T>();
-        var engine = AiDotNetEngine.Current;
-
-        if (owner is NeuralNetworks.NeuralNetworkBase<T> { DistributedCoordinator: { } distCoord } distNet)
-        {
-            return StepDistributedCompiledSgd(
-                distNet, distCoord, layers, input, target, learningRate, forward, computeLoss, numOps, engine);
-        }
-
-        try
-        {
-            // AiDotNet#1406: drop the cached compiled plan + parameter array
-            // when the caller has switched to a different layer set. Without
-            // this the next non-matching model on the same thread would
-            // replay the previous model's plan against its own (uninvolved)
-            // tensors — the plan was compiled with the FIRST model's leaf
-            // refs and the optimizer step would update those tensors, not
-            // the caller's.
-            InvalidateIfLayerSetChanged(layers);   // caches cleared; cache field rebound below
-            InvalidateIfSelectionChanged(null);
-            var cache = _cache ??= new CompiledModelCache<T>();
-
-            // Force layer initialization before collecting parameters.
-            // DenseLayer.EnsureInitialized() replaces _weights with a new tensor on
-            // first Forward — collecting before that captures stale placeholder tensors.
-            if (_cachedParameters is null)
-                forward(input);
-
-            // Use the dedup-aware collector here too so the cached array is
-            // safe to reuse if a subsequent caller routes through
-            // TryStepWithFusedOptimizer. Shared/tied weights would otherwise
-            // appear twice in the array — wrong for both eager-SGD here AND
-            // wrong for the fused kernel's m/v buffers downstream.
-            bool firstCollectThisLifecycle = _cachedParameters is null;
-            var parameters = _cachedParameters ??= CollectDeduplicatedParameters(layers);
-            if (firstCollectThisLifecycle)
-            {
-                RememberLayerSet(layers);
-                RememberSelection(null);
-            }
-
-            // Zero gradients before forward pass
-            foreach (var layer in layers)
-                layer.ZeroGrad();
-
-            // Compile key must include BOTH input AND target shapes — the
-            // traced lambda captures target via computeLoss. A plan compiled
-            // for input=[B,D], target=[B,C] would otherwise silently replay
-            // the wrong op graph if the next call arrives with the same
-            // input shape but a different target shape (e.g., a regression
-            // output scalar vs. a classification class-index). Build a
-            // composite synthetic key (input + separator + target) matching
-            // the TryStepWithFusedOptimizer convention so distinct
-            // {input, target} pairs hit distinct cache entries.
-            var inputShape = input._shape;
-            var targetShape = target._shape;
-            var compositeKey = GetOrBuildCompositeShapeKey(inputShape, targetShape, shapeChanged: false);
-
-            bool compiledNow = false;
-            ICompiledTrainingPlan<T> plan;
-            using (var stepRandom = CompiledStepRandom<T>.BeginRecording())
-            {
-                plan = cache.GetOrCompileTraining(
-                    compositeKey,
-                    () =>
-                    {
-                        compiledNow = true;
-                        // Tensors 0.50.1 changed GetOrCompileTraining to take a
-                        // Func<Tensor<T>> — the trace lambda must return the
-                        // scalar output (loss) so the compile-graph has a single
-                        // terminal node to differentiate from.
-                        var predicted = forward(input);
-                        return computeLoss(predicted, target);
-                    },
-                    parameters);
-                if (compiledNow)
-                    CompiledStepRandom<T>.Attach(plan, stepRandom);
-            }
-            if (!compiledNow)
-                CompiledStepRandom<T>.RedrawFor(plan);
-
-            // Execute compiled forward + backward
-            var lossOutput = plan.Step();
-
-            // In-place SGD: param -= lr * grad (zero allocation)
-            UpdateParametersSGD(parameters, plan.Gradients, learningRate, numOps);
-
-            return lossOutput.Length > 0 ? lossOutput[0] : numOps.Zero;
-        }
-        catch
-        {
-            // Fall back to eager for this step — next step will retry compilation
-            return TapeTrainingStep<T>.Step(layers, input, target, learningRate, forward, computeLoss);
-        }
-    }
-
-    /// <summary>
-    /// Invalidates the compiled plan cache. Call when model structure changes.
-    /// </summary>
-    /// <summary>
     /// AiDotNet#1406: invalidates the per-thread compiled-plan cache when the
     /// supplied trainable-layer set is not the same one that produced the
     /// currently-cached parameters (compared element-wise by reference
@@ -1525,8 +1374,7 @@ public static partial class CompiledTapeTrainingStep<T>
     /// </summary>
     /// <remarks>
     /// <para>
-    /// This is faster than <see cref="Step"/> even for SGD because the parameter
-    /// update happens inside the compiled plan's replay kernel — zero allocation,
+    /// The parameter update happens inside the compiled plan's replay kernel — zero allocation,
     /// zero dispatch between backward and update, tight SIMD inner loop.
     /// </para>
     /// <para>
@@ -1536,11 +1384,11 @@ public static partial class CompiledTapeTrainingStep<T>
     /// fused optimizer kernels operate on <c>float*</c> directly).</item>
     /// <item>Only SGD, Adam, and AdamW are supported by
     /// <see cref="CompiledTrainingPlan{T}.ConfigureOptimizer"/>. Other optimizer
-    /// types must use the plain <see cref="Step"/> method or the eager tape path.</item>
+    /// types must use the eager tape path.</item>
     /// <item>Hyperparameters (LR, betas, eps, weight decay) are <b>baked at the
     /// first configure call per compile</b>. Re-calling with different LR would
     /// reset the Adam momentum buffers — so callers that use learning-rate
-    /// schedulers or adaptive rates should use <see cref="Step"/> instead.</item>
+    /// schedulers pass <c>lrSchedule</c>, and others take the eager tape path.</item>
     /// </list>
     /// </para>
     /// <para>
@@ -1557,7 +1405,7 @@ public static partial class CompiledTapeTrainingStep<T>
     /// </summary>
     /// <remarks>
     /// <para>
-    /// Pairing is POSITIONAL, exactly as <c>UpdateParametersSGD</c> pairs them: the plan is compiled
+    /// Pairing is POSITIONAL: the plan is compiled
     /// against <paramref name="parameters"/> and allocates one gradient buffer per traced tensor in
     /// that order. A length disagreement therefore means the plan was compiled against a different
     /// parameter set than the one supplied, so nothing is published rather than publishing a
@@ -2642,7 +2490,7 @@ public static partial class CompiledTapeTrainingStep<T>
             // Hand the freshly-computed gradients back before returning. The fused kernel does the
             // parameter update in-replay, but it does NOT discard the gradients: CompiledTrainingPlan
             // pre-allocates a buffer per traced tensor and exposes them, index-aligned with the
-            // parameters it was compiled against (the same pairing UpdateParametersSGD relies on).
+            // parameters it was compiled against.
             // Publishing them keeps the model's gradient surface truthful WITHOUT giving up fusion,
             // which is strictly better than framework baseline -- PyTorch keeps param.grad populated
             // only because its fused optimizers leave backward as a separate phase.
@@ -3016,38 +2864,6 @@ public static partial class CompiledTapeTrainingStep<T>
         return true;
     }
 
-    private static Tensor<T>[] CollectParameterArray(IReadOnlyList<ITrainableLayer<T>> layers)
-    {
-        var allParams = new List<Tensor<T>>();
-        foreach (var layer in layers)
-            allParams.AddRange(layer.GetTrainableParameters());
-        return allParams.ToArray();
-    }
-
-    /// <summary>
-    /// In-place SGD: param[i] -= lr * grad[i] for each element.
-    /// Zero allocation — operates directly on the parameter backing arrays.
-    /// </summary>
-    private static void UpdateParametersSGD(
-        Tensor<T>[] parameters, Tensor<T>[] gradients,
-        T learningRate, INumericOperations<T> numOps)
-    {
-        if (parameters.Length != gradients.Length)
-            throw new InvalidOperationException(
-                $"Parameter count ({parameters.Length}) does not match gradient count ({gradients.Length}). " +
-                "The compiled plan produced a different number of gradients than expected.");
-
-        for (int i = 0; i < parameters.Length; i++)
-        {
-            if (gradients[i] is null) continue;
-
-            var paramSpan = parameters[i].Data.Span;
-            var gradSpan = gradients[i].AsSpan();
-            // p <- p + g * (-lr), one vectorized pass.
-            numOps.MultiplyAdd(paramSpan, gradSpan.Slice(0, paramSpan.Length), numOps.Negate(learningRate), paramSpan);
-        }
-    }
-
     // The mean reduction each distributed plan's objective traced (null: no loss that leaves targets out of its mean
     // scored it). A replay does not score again, so the token count reads the plan's own reduction, never what the
     // same loss instance scored since (another call with another target layout).
@@ -3070,165 +2886,6 @@ public static partial class CompiledTapeTrainingStep<T>
         => s_tracedReductions.TryGetValue(plan, out var traced)
             ? DistributedTraining.DistributedTapeCoordinator<T>.CountValidElements(target, traced.Value)
             : DistributedTraining.DistributedTapeCoordinator<T>.CountValidElements(target, distNet.DefaultLossFunction);
-
-    private static T StepDistributedCompiledSgd(
-        NeuralNetworks.NeuralNetworkBase<T> distNet,
-        DistributedTraining.DistributedTapeCoordinator<T> distCoord,
-        IReadOnlyList<ITrainableLayer<T>> layers,
-        Tensor<T> input,
-        Tensor<T> target,
-        T learningRate,
-        Func<Tensor<T>, Tensor<T>> forward,
-        Func<Tensor<T>, Tensor<T>, Tensor<T>> computeLoss,
-        INumericOperations<T> numOps,
-        AiDotNet.Tensors.Engines.IEngine engine)
-    {
-        if (distNet.ActiveMixedPrecisionContext is not null)
-        {
-            return TapeTrainingStepper<T>.EagerTapeStep(
-                () => computeLoss(forward(input), target),
-                () => CollectDeduplicatedParameters(layers),
-                ctx => ApplyCompiledSgdContextUpdate(ctx, learningRate, engine),
-                input,
-                target,
-                (x, _) => forward(x),
-                (predicted, y) => computeLoss(predicted, y),
-                new TapeTrainingStepper<T>.EagerStepHooks
-                {
-                    Owner = distNet,
-                    ModelGradientClip = distNet.MaxGradNormValue,
-                });
-        }
-
-        try
-        {
-            InvalidateIfLayerSetChanged(layers);
-            InvalidateIfSelectionChanged(null);
-
-            bool hasNonEmpty = input.Length > 0 && target.Length > 0;
-            bool shapeChanged = false;
-            Tensor<T>? persistentIn = null;
-            Tensor<T>? persistentTgt = null;
-            if (hasNonEmpty)
-            {
-                (shapeChanged, persistentIn, persistentTgt) = EnsurePersistentPairForShape(input._shape, target._shape);
-                input.Contiguous().AsSpan().CopyTo(persistentIn.AsWritableSpan());
-                target.Contiguous().AsSpan().CopyTo(persistentTgt.AsWritableSpan());
-            }
-
-            var parameters = EnsureDistributedParametersInitialized(
-                distNet,
-                distCoord,
-                layers,
-                extraTensors: null,
-                trainableSelection: null,
-                forward,
-                persistentIn,
-                persistentTgt);
-
-            if (!hasNonEmpty)
-            {
-                var (_, idleGlobalLoss, _) = distCoord.SynchronizeStepMetadata(0L, 0.0);
-                T idleLossT = numOps.FromDouble(idleGlobalLoss);
-                distNet.SetLastLossFromStepper(idleLossT);
-                distCoord.BeginBackwardStep(parameters, 0.0);
-
-                var emptyGrads = CurrentState.distributedGradMap
-                    ??= new Dictionary<Tensor<T>, Tensor<T>>(parameters.Length, Helpers.TensorReferenceComparer<Tensor<T>>.Instance);
-                emptyGrads.Clear();
-                distNet.MarkDistributedMutationStarted();
-                bool idleStepped = distCoord.SynchronizeUnscaleClipAndStep(
-                    parameters,
-                    emptyGrads,
-                    optimizer: null,
-                    distNet.ActiveMixedPrecisionContext,
-                    restoreFp32Masters: null,
-                    syncFp32MastersFromWorking: null,
-                    regularizeGradients: null,
-                    distNet.MaxGradNormValue,
-                    ctx => ApplyCompiledSgdContextUpdate(ctx, learningRate, engine),
-                    distNet.InvalidateLayerWeightCaches);
-                if (idleStepped)
-                    distNet.FinalizeDistributedStepPostUpdate(null);
-                return idleLossT;
-            }
-
-            if (persistentIn is null || persistentTgt is null)
-                throw new InvalidOperationException("Persistent input/target buffers were not initialized for non-empty distributed step.");
-
-            var cache = _cache ??= new CompiledModelCache<T>();
-            foreach (var layer in layers)
-                layer.ZeroGrad();
-
-            var compositeKey = GetOrBuildCompositeShapeKey(input._shape, target._shape, shapeChanged);
-            ICompiledTrainingPlan<T> plan;
-            Tensor<T> lossOutput;
-            using (FirstCompiledStepAllocationScope.Enter(_configuredPlan is null || shapeChanged))
-            {
-                bool compiledNow = false;
-                LossFunctions.MeanReductionRecord<T>? tracedReduction = null;
-                using (var stepRandom = CompiledStepRandom<T>.BeginRecording())
-                {
-                    plan = cache.GetOrCompileTraining(
-                        compositeKey,
-                        () =>
-                        {
-                            compiledNow = true;
-                            using var scoring = LossFunctions.MeanReductionCapture<T>.Begin();
-                            var predicted = forward(persistentIn);
-                            var traced = computeLoss(predicted, persistentTgt);
-                            tracedReduction = scoring.Captured;
-                            return traced;
-                        },
-                        parameters);
-                    if (compiledNow)
-                    {
-                        CompiledStepRandom<T>.Attach(plan, stepRandom);
-                        RecordTracedReduction(plan, tracedReduction);
-                    }
-                }
-
-                if (!compiledNow)
-                {
-                    RefreshCompiledStochasticState(layers);
-                    CompiledStepRandom<T>.RedrawFor(plan);
-                }
-
-                lossOutput = plan.Step();
-            }
-
-            double localLoss = lossOutput.Length > 0 ? numOps.ToDouble(lossOutput.Data.Span[0]) : 0.0;
-            long localTokens = CountTracedTokens(plan, target, distNet);
-            var (rankWeight, globalLoss, _) = distCoord.SynchronizeStepMetadata(localTokens, localLoss);
-            T globalLossT = numOps.FromDouble(globalLoss);
-            distNet.SetLastLossFromStepper(globalLossT);
-            distCoord.BeginBackwardStep(parameters, rankWeight);
-
-            var gradMap = PopulateDistributedPlanGradients(distCoord, parameters, plan.Gradients);
-            distNet.MarkDistributedMutationStarted();
-            bool stepped = distCoord.SynchronizeUnscaleClipAndStep(
-                parameters,
-                gradMap,
-                optimizer: null,
-                distNet.ActiveMixedPrecisionContext,
-                restoreFp32Masters: null,
-                syncFp32MastersFromWorking: null,
-                regularizeGradients: null,
-                distNet.MaxGradNormValue,
-                ctx => ApplyCompiledSgdContextUpdate(ctx, learningRate, engine),
-                distNet.InvalidateLayerWeightCaches);
-            if (stepped)
-                distNet.FinalizeDistributedStepPostUpdate(null);
-
-            return globalLossT;
-        }
-        catch (Exception ex) when (ex is not OutOfMemoryException && ex is not OperationCanceledException)
-        {
-            System.Diagnostics.Trace.TraceError(
-                $"CompiledTapeTrainingStep.StepDistributedCompiledSgd failed on rank {distCoord.Rank}: {ex}");
-            throw;
-        }
-    }
 
     private static bool TryStepDistributedCompiledPlan(
         NeuralNetworks.NeuralNetworkBase<T> distNet,
@@ -3752,20 +3409,5 @@ public static partial class CompiledTapeTrainingStep<T>
             }
         }
         return gradMap;
-    }
-
-    private static void ApplyCompiledSgdContextUpdate(
-        AiDotNet.Tensors.Engines.Autodiff.TapeStepContext<T> ctx,
-        T learningRate,
-        AiDotNet.Tensors.Engines.IEngine engine)
-    {
-        using var noGrad = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
-        for (int i = 0; i < ctx.Parameters.Count; i++)
-        {
-            var param = ctx.Parameters[i];
-            if (param is null || !ctx.Gradients.TryGetValue(param, out var grad) || grad is null || grad.Length == 0)
-                continue;
-            engine.TensorSubtractInPlace(param, engine.TensorMultiplyScalar(grad, learningRate));
-        }
     }
 }

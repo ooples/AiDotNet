@@ -123,7 +123,7 @@ public class GraphAttentionSparseKernelTests
             for (int step = 0; step < 3; step++)
             {
                 float e = TapeTrainingStep<float>.Step(eagerLayers, input, target, 0.01f, eager.Forward, loss);
-                float c = CompiledTapeTrainingStep<float>.Step(compiledLayers, input, target, 0.01f, compiled.Forward, loss);
+                float c = CompiledSgdStep(compiledLayers, input, target, 0.01f, compiled.Forward, loss);
                 Assert.InRange(Math.Abs(e - c), 0f, 1e-4f);
             }
             var ep = eager.GetTrainableParameters();
@@ -134,6 +134,27 @@ public class GraphAttentionSparseKernelTests
         {
             CompiledTapeTrainingStep<float>.Invalidate();
             TensorCodecOptions.SetCurrent(originalOptions);
+        }
+    }
+
+    // One compiled plain SGD step, as a model's own training runs it.
+    private static float CompiledSgdStep(IReadOnlyList<ITrainableLayer<float>> layers, Tensor<float> input,
+        Tensor<float> target, float learningRate, Func<Tensor<float>, Tensor<float>> forward,
+        Func<Tensor<float>, Tensor<float>, Tensor<float>> loss)
+    {
+        var options = TensorCodecOptions.Current;
+        try
+        {
+            TensorCodecOptions.SetCurrent(new TensorCodecOptions { EnableCompilation = true });
+            Assert.True(CompiledTapeTrainingStep<float>.TryStepWithFusedOptimizer(
+                layers, input, target, forward, loss, AiDotNet.Tensors.Engines.Compilation.OptimizerType.SGD,
+                learningRate, beta1: 0.0, beta2: 0.0, epsilon: 1e-8, weightDecay: 0.0, out float value),
+                $"the compiled step declined: {CompiledTapeTrainingStep<float>.GetLastFallbackException()}");
+            return value;
+        }
+        finally
+        {
+            TensorCodecOptions.SetCurrent(options);
         }
     }
 

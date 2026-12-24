@@ -464,6 +464,10 @@ public partial class MixtureOfExpertsLayer<T> : LayerBase<T>, IAuxiliaryLossLaye
         return term;
     }
 
+    // The weight can be changed between steps, so a compiled step reads it again every time.
+    private Tensor<T> WeightedBalanceLoss(Tensor<T> balance) => Engine.TensorMultiply(balance,
+        Engine.Reshape(AiDotNet.Training.CompiledStepRandom<T>.PerStepScalar(() => _auxiliaryLossWeight), balance._shape));
+
     /// <summary>
     /// The Switch Transformer (Fedus et al. 2021, eqs. 4-6) / GShard load-balancing loss
     /// <c>N · Σ_i f_i · P_i</c>, as a tape-connected [1] tensor.
@@ -892,7 +896,7 @@ public partial class MixtureOfExpertsLayer<T> : LayerBase<T>, IAuxiliaryLossLaye
                 var balance = AuxiliaryLossFreeLoadBalancer.SequenceBalanceLoss(
                     Engine, affinities, _lastTopKMask, sequences, _topK);
                 _lastSequenceBalanceLoss = balance;
-                _pendingSequenceBalanceLoss = Engine.TensorMultiplyScalar(balance, _auxiliaryLossWeight);
+                _pendingSequenceBalanceLoss = WeightedBalanceLoss(balance);
             }
 
             // Auxiliary-loss-free balancing: move the routing bias against this step's load. A forward that is not
@@ -917,7 +921,7 @@ public partial class MixtureOfExpertsLayer<T> : LayerBase<T>, IAuxiliaryLossLaye
         if (_routerBias is null && _useAuxiliaryLoss && IsTrainingMode && _lastRouterProbabilities is not null)
         {
             var balance = SwitchLoadBalancingLoss(_lastRouterProbabilities, routingWeights);
-            _pendingSequenceBalanceLoss = Engine.TensorMultiplyScalar(balance, _auxiliaryLossWeight);
+            _pendingSequenceBalanceLoss = WeightedBalanceLoss(balance);
         }
 
         // Step 4: Get outputs from all experts (or only top-K if sparse on host eager CPU)

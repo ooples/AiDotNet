@@ -94,9 +94,9 @@ PR's extension closing the remaining surface.
 
 | Bucket | Tests | Pass | Skip (tracked elsewhere) |
 |---|---|---|---|
-| 1. Training-pipeline (existing) | 6 | 3 | 3 (Adam batched [#1351](https://github.com/ooples/AiDotNet/issues/1351), default-opt [#1351](https://github.com/ooples/AiDotNet/issues/1351), CategoricalCE) |
-| 2. Acceleration (existing) | 13 | 12 | 1 (INT8 cached-B [#1349](https://github.com/ooples/AiDotNet/issues/1349)/[#1363](https://github.com/ooples/AiDotNet/issues/1363)) |
-| 3. Quality-of-life (existing) | 14 | 13 | 1 (ModelRegistry [#1367](https://github.com/ooples/AiDotNet/issues/1367)) |
+| 1. Training-pipeline (existing) | 6 | 6 | 0 |
+| 2. Acceleration (existing) | 13 | 13 | 0 |
+| 3. Quality-of-life (existing) | 14 | 14 | 0 |
 | 4. Deployment metadata | 5 | 5 | 0 |
 | 5. Lifecycle | 3 | 3 | 0 |
 | 6. Pre/post-processing | 6 | 6 | 0 |
@@ -107,16 +107,13 @@ PR's extension closing the remaining surface.
 | 11. Hijack-path | 4 | 4 | 0 |
 | 12. Distributed/federated | 3 | 3 | 0 |
 | 13. Program synthesis | 3 | 3 | 0 |
-| **Total** | **67** | **62** | **5** |
+| **Total** | **67** | **67** | **0** |
 
-The 5 skips are all tracked by other open PRs
-([#1351](https://github.com/ooples/AiDotNet/issues/1351),
-[#1349](https://github.com/ooples/AiDotNet/issues/1349),
-[#1363](https://github.com/ooples/AiDotNet/pull/1363),
-[#1367](https://github.com/ooples/AiDotNet/issues/1367)) or are
-[PR #1345](https://github.com/ooples/AiDotNet/pull/1345)'s own
-discovered bugs — out of scope for this PR which extends coverage to
-the Configure* methods those PRs don't touch.
+Five tests used to be skipped for bugs that have since been fixed: the model registry
+([#1367](https://github.com/ooples/AiDotNet/pull/1367)), and the encoder blocks without residual
+connections that gave every input the same output
+([#1490](https://github.com/ooples/AiDotNet/pull/1490), three tests). The INT8 speed test
+([#1342](https://github.com/ooples/AiDotNet/issues/1342)) now times both models in turns.
 
 ### Real source bugs fixed in this PR
 

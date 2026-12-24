@@ -116,14 +116,7 @@ internal sealed class ChainedCompiledModelHost<T> : IDisposable
         var current = input;
         for (int i = 0; i < hosts.Length; i++)
         {
-            // Capture per-stage closure variables so the eager-forward lambda
-            // sees the right tensor when its host actually invokes it. Without
-            // these locals the closure would capture the loop variable and
-            // every stage's lambda would call stages[stageCount-1] with the
-            // final tensor.
-            var stageInput = current;
-            var stageFn = stages[i];
-            current = hosts[i].Predict(stageInput, versions[i], () => stageFn(stageInput));
+            current = hosts[i].Predict(current, versions[i], stages[i]);
         }
         return current;
     }
@@ -185,10 +178,8 @@ internal sealed class ChainedCompiledModelHost<T> : IDisposable
         for (int i = 0; i < hosts.Length; i++)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            var stageInput = current;
-            var stageFn = stages[i];
             current = await hosts[i]
-                .PredictAsync(stageInput, versions[i], () => stageFn(stageInput), cancellationToken)
+                .PredictAsync(current, versions[i], stages[i], cancellationToken)
                 .ConfigureAwait(false);
         }
         return current;
@@ -224,16 +215,26 @@ internal sealed class ChainedCompiledModelHost<T> : IDisposable
         for (int i = 0; i < hosts.Length; i++)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            int stageIdx = i;
-            var stageInput = current;
-            var sideInputs = perStageSideInputs[stageIdx] ?? System.Array.Empty<Tensor<T>>();
-            current = await hosts[i]
-                .PredictAsync(
-                    stageInput,
-                    versions[i],
-                    () => stages[stageIdx](stageInput, sideInputs),
-                    cancellationToken)
-                .ConfigureAwait(false);
+            var stageFn = stages[i];
+            var sideInputs = perStageSideInputs[i] ?? System.Array.Empty<Tensor<T>>();
+            if (sideInputs.Length == 0)
+            {
+                current = await hosts[i]
+                    .PredictAsync(current, versions[i], x => stageFn(x, sideInputs), cancellationToken)
+                    .ConfigureAwait(false);
+                continue;
+            }
+
+            // The side inputs change per call too, so they are inputs of the plan and part of its shape key.
+            var stageInputs = new Tensor<T>[sideInputs.Length + 1];
+            stageInputs[0] = current;
+            System.Array.Copy(sideInputs, 0, stageInputs, 1, sideInputs.Length);
+            current = hosts[i].Predict(stageInputs, versions[i], x =>
+            {
+                var side = new Tensor<T>[x.Count - 1];
+                for (int s = 0; s < side.Length; s++) side[s] = x[s + 1];
+                return stageFn(x[0], side);
+            });
         }
         return current;
     }

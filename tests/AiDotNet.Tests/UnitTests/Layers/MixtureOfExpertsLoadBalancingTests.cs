@@ -114,4 +114,28 @@ public class MixtureOfExpertsLoadBalancingTests
         // A large weight must change training; before the fix the Switch loss never reached the objective.
         Assert.True(MaxParameterDifference(true, 1000.0, false, 0.0) > 1e-8);
     }
+
+    [Fact(Timeout = 120000)]
+    public async Task CompiledTraining_FollowsAChangedBalanceWeight()
+    {
+        await Task.Yield();
+        var model = Make(loadBalancing: true, weight: 0.0);
+        var layer = model.Layers.OfType<MixtureOfExpertsLayer<double>>().Single();
+        var x = Input(16, 6, 0.1);
+        var y = new Tensor<double>(new[] { 16, 2 });
+        for (int i = 0; i < y.Length; i++) y[i] = Math.Cos(0.9 * i);
+
+        for (int step = 0; step < 3; step++) model.Train(x, y);
+        Assert.InRange(model.GetLastLoss(), 0.0, 1e3);
+
+        // The balance loss is at least 0.1 for any routing of these rows; its weight now dominates the objective.
+        layer.AuxiliaryLossWeight = 1e8;
+        model.Train(x, y);
+        Assert.True(model.GetLastLoss() > 1e7, $"loss {model.GetLastLoss()} does not contain the new weight");
+
+        layer.UseAuxiliaryLoss = false;
+        model.Train(x, y);
+        Assert.InRange(model.GetLastLoss(), 0.0, 1e3);
+        Assert.True(AiDotNet.Training.CompiledTapeTrainingStep<double>.GetFusedStepCount() > 0, "no compiled step ran");
+    }
 }

@@ -56,7 +56,7 @@ public class CompiledTapeTrainingStepTests
         var compiledLosses = new List<float>();
         for (int step = 0; step < 5; step++)
         {
-            var loss = CompiledTapeTrainingStep<float>.Step(
+            var loss = CompiledSgdStep(
                 compiledLayers, input, target, lr, compiledForward, mseLoss);
             compiledLosses.Add(Convert.ToSingle(loss));
         }
@@ -75,6 +75,41 @@ public class CompiledTapeTrainingStepTests
         }
     }
 
+    /// <summary>
+    /// Every step trains on its own batch, although the shapes stay the same: the losses follow the eager ones from the
+    /// same starting weights.
+    /// </summary>
+    [Fact]
+    public void CompiledStep_UsesEachBatch_OfTheSameShape()
+    {
+        var originalOptions = TensorCodecOptions.Current;
+        try
+        {
+            TensorCodecOptions.SetCurrent(new TensorCodecOptions { EnableCompilation = true });
+            CompiledTapeTrainingStep<float>.Invalidate();
+            var (eagerLayers, eagerForward) = BuildMLP();
+            var (compiledLayers, compiledForward) = BuildMLP();
+            CopyWeights(eagerLayers, compiledLayers);
+            float lr = _numOps.FromDouble(0.001);
+            var loss = MakeMSELoss();
+
+            for (int step = 0; step < 6; step++)
+            {
+                var input = CreateRandomTensor(new[] { 8, 4 }, 100 + step);
+                var target = CreateRandomTensor(new[] { 8, 2 }, 200 + step);
+                float eager = TapeTrainingStep<float>.Step(eagerLayers, input, target, lr, eagerForward, loss);
+                float compiled = CompiledSgdStep(compiledLayers, input, target, lr, compiledForward, loss);
+                Assert.True(Math.Abs(eager - compiled) <= 1e-4f * Math.Abs(eager),
+                    $"step {step}: eager loss {eager}, compiled loss {compiled}");
+            }
+        }
+        finally
+        {
+            CompiledTapeTrainingStep<float>.Invalidate();
+            TensorCodecOptions.SetCurrent(originalOptions);
+        }
+    }
+
     [Fact]
     public void CompiledStep_HandlesShapeChange_WithoutCrashing()
     {
@@ -85,12 +120,12 @@ public class CompiledTapeTrainingStepTests
 
         var input8 = CreateRandomTensor(new[] { 8, 4 }, 42);
         var target8 = CreateRandomTensor(new[] { 8, 2 }, 43);
-        var loss1 = CompiledTapeTrainingStep<float>.Step(layers, input8, target8, lr, forward, mseLoss);
+        var loss1 = CompiledSgdStep(layers, input8, target8, lr, forward, mseLoss);
         Assert.False(float.IsNaN(Convert.ToSingle(loss1)));
 
         var input16 = CreateRandomTensor(new[] { 16, 4 }, 44);
         var target16 = CreateRandomTensor(new[] { 16, 2 }, 45);
-        var loss2 = CompiledTapeTrainingStep<float>.Step(layers, input16, target16, lr, forward, mseLoss);
+        var loss2 = CompiledSgdStep(layers, input16, target16, lr, forward, mseLoss);
         Assert.False(float.IsNaN(Convert.ToSingle(loss2)));
     }
 
@@ -104,9 +139,9 @@ public class CompiledTapeTrainingStepTests
         var input = CreateRandomTensor(new[] { 8, 4 }, 42);
         var target = CreateRandomTensor(new[] { 8, 2 }, 43);
 
-        var loss1 = CompiledTapeTrainingStep<float>.Step(layers, input, target, lr, forward, mseLoss);
+        var loss1 = CompiledSgdStep(layers, input, target, lr, forward, mseLoss);
         CompiledTapeTrainingStep<float>.Invalidate();
-        var loss2 = CompiledTapeTrainingStep<float>.Step(layers, input, target, lr, forward, mseLoss);
+        var loss2 = CompiledSgdStep(layers, input, target, lr, forward, mseLoss);
 
         Assert.False(float.IsNaN(Convert.ToSingle(loss1)));
         Assert.False(float.IsNaN(Convert.ToSingle(loss2)));
@@ -253,7 +288,7 @@ public class CompiledTapeTrainingStepTests
         for (int i = 0; i < 3; i++)
         {
             TapeTrainingStep<float>.Step(layers, input, target, lr, forward, mseLoss);
-            CompiledTapeTrainingStep<float>.Step(layers, input, target, lr, forward, mseLoss);
+            CompiledSgdStep(layers, input, target, lr, forward, mseLoss);
         }
 
         // Measure both variants INTERLEAVED and keep the fastest round of each.
@@ -282,7 +317,7 @@ public class CompiledTapeTrainingStepTests
                     if (runEager)
                         TapeTrainingStep<float>.Step(layers, input, target, lr, forward, mseLoss);
                     else
-                        CompiledTapeTrainingStep<float>.Step(layers, input, target, lr, forward, mseLoss);
+                        CompiledSgdStep(layers, input, target, lr, forward, mseLoss);
                 }
 
                 sw.Stop();
@@ -297,6 +332,27 @@ public class CompiledTapeTrainingStepTests
         Assert.True(bestCompiledMs < bestEagerMs * 3,
             $"Compiled ({bestCompiledMs:F1}ms) should not be 3x slower than eager ({bestEagerMs:F1}ms); " +
             $"best of {rounds} interleaved rounds of {stepsPerRound} steps each.");
+    }
+
+    // One compiled plain SGD step, as a model's own training runs it.
+    private static float CompiledSgdStep(IReadOnlyList<ITrainableLayer<float>> layers, Tensor<float> input,
+        Tensor<float> target, float learningRate, Func<Tensor<float>, Tensor<float>> forward,
+        Func<Tensor<float>, Tensor<float>, Tensor<float>> loss)
+    {
+        var options = TensorCodecOptions.Current;
+        try
+        {
+            TensorCodecOptions.SetCurrent(new TensorCodecOptions { EnableCompilation = true });
+            Assert.True(CompiledTapeTrainingStep<float>.TryStepWithFusedOptimizer(
+                layers, input, target, forward, loss, AiDotNet.Tensors.Engines.Compilation.OptimizerType.SGD,
+                learningRate, beta1: 0.0, beta2: 0.0, epsilon: 1e-8, weightDecay: 0.0, out float value),
+                $"the compiled step declined: {CompiledTapeTrainingStep<float>.GetLastFallbackException()}");
+            return value;
+        }
+        finally
+        {
+            TensorCodecOptions.SetCurrent(options);
+        }
     }
 
     private static (List<DenseLayer<float>> layers, Func<Tensor<float>, Tensor<float>> forward) BuildMLP()

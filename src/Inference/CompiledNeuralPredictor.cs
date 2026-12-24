@@ -58,6 +58,7 @@ internal sealed class CompiledNeuralPredictor<T>
         internal readonly object Gate = new();
         internal readonly JitValueStability<T> Stability = new();
         internal Tensor<T>? StagedInput;
+        internal int Failures;
     }
 
     private sealed class ParameterMutationStamp
@@ -185,6 +186,20 @@ internal sealed class CompiledNeuralPredictor<T>
 
         if (inputs.Length == 1 && TryProgram(input, out var programOutput)) return programOutput;
         return GraphCapturePredict(input);
+    }
+
+    /// <summary>True when predictions run on a compiled program or on a plan that was checked against the eager forward.</summary>
+    internal bool PredictsFromPlan
+    {
+        get
+        {
+            lock (_programGate)
+            {
+                if (_package is not null && !_programDisabled) return true;
+            }
+
+            return _graphSlotsByShape.Values.Any(slot => slot.Stability.IsVerified);
+        }
     }
 
     /// <summary>
@@ -649,9 +664,19 @@ internal sealed class CompiledNeuralPredictor<T>
         }
         catch (Exception ex) when (!_config.ThrowOnFailure)
         {
-            System.Diagnostics.Trace.TraceWarning(
-                $"JIT fallback for {_model.GetType().FullName} with input shape [{string.Join(", ", input.Shape)}]: " +
-                $"{ex.GetType().Name}: {ex.Message}");
+            // One retry, because a failure can be passing. A plan that fails twice is not built again until the model changes:
+            // building it on each call made a prediction several times slower than the eager forward that then answered it.
+            string shape = string.Join(", ", input.Shape);
+            int failures = Interlocked.Increment(ref slot.Failures);
+            AiDotNet.Helpers.InferenceDiagnostics.RecordException(
+                area: "CompiledNeuralPredictor", feature: "CompiledPlan", ex: ex, reason: $"PlanFailed({failures}) at shape [{shape}]");
+            if (failures >= 2 && stability.TryMarkPermanentlyDisabled())
+            {
+                System.Diagnostics.Trace.TraceWarning(
+                    $"JIT disabled for {_model.GetType().FullName} with input shape [{shape}]: the compiled plan failed twice, so " +
+                    $"predictions of this shape run without one. {ex.GetType().Name}: {ex.Message}");
+            }
+
             return new[] { EagerPredict(_model, input) };
         }
     }

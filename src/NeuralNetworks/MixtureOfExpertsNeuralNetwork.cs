@@ -282,6 +282,21 @@ public partial class MixtureOfExpertsNeuralNetwork<T> : VectorModelLayoutBase<T>
     }
 
     /// <inheritdoc />
+    internal override int AuxiliaryObjectiveKey
+    {
+        get
+        {
+            int key = 0;
+            foreach (var layer in Layers)
+            {
+                if (layer is MixtureOfExpertsLayer<T> moe) key = unchecked((key * 3) + (moe.UseAuxiliaryLoss ? 2 : 1));
+            }
+
+            return key;
+        }
+    }
+
+    /// <inheritdoc />
     /// <remarks>
     /// Under <see cref="MixtureOfExpertsOptions{T}.UseAuxiliaryLossFreeLoadBalancing"/> each mixture-of-experts layer
     /// produces DeepSeek-V3's complementary sequence-wise balance loss during the training forward; their sum is

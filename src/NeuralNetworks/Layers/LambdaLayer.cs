@@ -324,7 +324,7 @@ public partial class LambdaLayer<T> : LayerBase<T>, IShapeContract
         // A compiled training trace differentiates the traced forward ops, not this function's gradient.
         // Networks keep such a step on the eager tape through CompiledTrainingGraphBreakReason. Any other
         // caller that reaches here gets an error, never a plan that trains on the wrong gradient. The
-        // compiled steps (CompiledTapeTrainingStep.Step and TryStepWithFusedOptimizer) treat a trace
+        // compiled step (CompiledTapeTrainingStep.TryStepWithFusedOptimizer) treats a trace
         // failure as a declined step, and that step then runs on the eager tape.
         if (_backwardFunction is not null && GradientRecording.IsTrainingTrace)
             throw new InvalidOperationException(

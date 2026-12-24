@@ -3,6 +3,11 @@ using AiDotNet.Deployment.Configuration;
 using AiDotNet.Engines;
 using AiDotNet.MixedPrecision;
 using AiDotNet.Training.Memory;
+using AiDotNet.Enums;
+using AiDotNet.Interfaces;
+using AiDotNet.NeuralNetworks;
+using AiDotNet.NeuralNetworks.Layers;
+using AiDotNet.NeuralNetworks.Layers.SSM;
 using Xunit;
 using Xunit.Abstractions;
 
@@ -130,11 +135,11 @@ public class Bucket2_AccelerationTests : ConfigureMethodTestBase
     }
 
     /// <summary>
-    /// ConfigureQuantization — field test found Int8Quantizer produces 0.36×
-    /// inference slowdown (fake quantization, no real INT8 matmul). Tracked in
-    /// AiDotNet#1342. Skipping until upstream provides a working INT8 path.
+    /// ConfigureQuantization — a field test found a model built with Int8Quantizer at 0.36× the
+    /// baseline's inference speed (AiDotNet#1342). The result runs its dense and attention layers on
+    /// INT8 weights, on the grid the quantizer chose, so nothing is rounded a second time.
     /// </summary>
-    [Fact(Skip = "Blocked on AiDotNet#1342 — Int8Quantizer is 0.36x SLOWDOWN (fake-quant, no real INT8 matmul). Test will run once a working INT8 path lands.")]
+    [Fact(Timeout = 60_000)]
     [Trait("category", "integration-configure-method")]
     public async Task ConfigureQuantization_Int8_DoesNotRegressSpeed()
     {
@@ -149,7 +154,6 @@ public class Bucket2_AccelerationTests : ConfigureMethodTestBase
             .BuildAsync();
         var probe = new Tensor<float>([1, CanaryCtxLen]);
         for (int s = 0; s < CanaryCtxLen; s++) probe[0, s] = features[0, s];
-        double baselineTime = TimeAction(() => baselineResult.Predict(probe));
 
         // Feature arm — INT8 quantization.
         var quantModel = MakeCanaryModel();
@@ -158,7 +162,7 @@ public class Bucket2_AccelerationTests : ConfigureMethodTestBase
             .ConfigureDataLoader(loader)
             .ConfigureQuantization(new AiDotNet.Deployment.Optimization.Quantization.Int8Quantizer<float, Tensor<float>, Tensor<float>>())
             .BuildAsync();
-        double quantTime = TimeAction(() => quantResult.Predict(probe));
+        var (baselineTime, quantTime) = TimeInTurns(() => baselineResult.Predict(probe), () => quantResult.Predict(probe));
 
         double speedup = baselineTime / quantTime;
         _output.WriteLine($"INT8 quantization speedup: {speedup:F2}x (baseline={baselineTime:F4}s feature={quantTime:F4}s)");
@@ -166,7 +170,83 @@ public class Bucket2_AccelerationTests : ConfigureMethodTestBase
         // Bounds: documented claim is 2-4× faster; absolute floor is "not slower than 0.8×".
         // The 0.36× field-test number fails this assertion.
         AssertSpeedupBetween(speedup, lowerBound: 0.8, upperBound: 10.0, "ConfigureQuantization(INT8)");
-        AssertFacadePredictNonDegenerate(quantResult.Predict(probe), "ConfigureQuantization(INT8)");
+        var predicted = quantResult.Predict(probe);
+        AssertFacadePredictNonDegenerate(predicted, "ConfigureQuantization(INT8)");
+
+        Assert.Equal(AiDotNet.Configuration.InferenceQuantizationMode.WeightOnlyInt8,
+            quantResult.GetInferenceOptimizationConfigForServing()?.InferenceQuantization);
+        Assert.Equal(AiDotNet.Configuration.InferenceQuantizationMode.None,
+            baselineResult.GetInferenceOptimizationConfigForServing()?.InferenceQuantization);
+        var onQuantizerGrid = quantResult.Model?.Predict(probe) ?? throw new InvalidOperationException("The result has no model.");
+        for (int i = 0; i < predicted.Length; i++) Assert.Equal(onQuantizerGrid.GetFlat(i), predicted.GetFlat(i), 1e-5f);
+    }
+
+    /// <summary>
+    /// A trained network predicts from a compiled plan, although its weights are shared with the copy the plan runs on, and
+    /// the plan follows the weights: after a change the answer is that of the model itself.
+    /// </summary>
+    [Theory(Timeout = 120_000)]
+    [InlineData("transformer")]
+    [InlineData("dense")]
+    [InlineData("query attention")]
+    [InlineData("mamba")]
+    [Trait("category", "integration-configure-method")]
+    public async Task A_trained_result_predicts_from_a_plan_that_follows_its_weights(string kind)
+    {
+        var (features, labels) = kind == "transformer" ? MakeMemorizationSet() : MakeSequenceSet();
+        NeuralNetworkBase<float> network = kind == "transformer" ? MakeCanaryModel() : MakeSequenceModel(kind);
+        var result = await new AiModelBuilder<float, Tensor<float>, Tensor<float>>()
+            .ConfigureModel(network)
+            .ConfigureDataLoader(MakeCanaryLoader(features, labels))
+            .BuildAsync();
+        var model = result.Model ?? throw new InvalidOperationException("The result has no model.");
+
+        for (int i = 0; i < 4; i++) AssertSame(model.Predict(features), result.Predict(features));
+        Assert.True(result.PredictsFromCompiledPlan);
+
+        var before = result.Predict(features);
+        var random = new Random(9);
+        var step = new Vector<float>(model.ParameterCount > int.MaxValue ? 0 : (int)model.ParameterCount);
+        for (int i = 0; i < step.Length; i++) step[i] = (float)random.NextDouble() - 0.5f;
+        result.ApplyGradients(step, 0.2f);
+
+        for (int i = 0; i < 4; i++) AssertSame(model.Predict(features), result.Predict(features));
+        Assert.True(result.PredictsFromCompiledPlan);
+        Assert.True(LargestDifference(before, result.Predict(features)) > 1e-2f);
+    }
+
+    private static void AssertSame(Tensor<float> expected, Tensor<float> actual) =>
+        Assert.InRange(LargestDifference(expected, actual), 0f, 1e-5f);
+
+    private static float LargestDifference(Tensor<float> left, Tensor<float> right)
+    {
+        Assert.Equal(left.Length, right.Length);
+        float largest = 0;
+        for (int i = 0; i < left.Length; i++) largest = Math.Max(largest, Math.Abs(left.GetFlat(i) - right.GetFlat(i)));
+        return largest;
+    }
+
+    // Width 128, so that the matrix products are large enough for the plan to keep a packed copy of a weight.
+    private static NeuralNetwork<float> MakeSequenceModel(string kind)
+    {
+        var layers = new List<ILayer<float>>();
+        if (kind == "query attention") layers.Add(new GroupedQueryAttentionLayer<float>(16, 128, 4, 2));
+        if (kind == "mamba") layers.Add(new MambaBlock<float>(16, 128));
+        layers.Add(new FlattenLayer<float>());
+        layers.Add(new DenseLayer<float>(8));
+        return new NeuralNetwork<float>(new NeuralNetworkArchitecture<float>(
+            InputType.TwoDimensional, NeuralNetworkTaskType.MultiClassClassification, NetworkComplexity.Simple,
+            inputHeight: 16, inputWidth: 128, outputSize: 8, layers: layers));
+    }
+
+    private static (Tensor<float> Features, Tensor<float> Labels) MakeSequenceSet()
+    {
+        var random = new Random(3);
+        var features = new Tensor<float>([16, 16, 128]);
+        var labels = new Tensor<float>([16, 8]);
+        for (int i = 0; i < features.Length; i++) features.SetFlat(i, (float)random.NextDouble() - 0.5f);
+        for (int i = 0; i < 16; i++) labels[i, i % 8] = 1f;
+        return (features, labels);
     }
 
     /// <summary>

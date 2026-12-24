@@ -7636,6 +7636,14 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
     protected virtual Tensor<T>? ConsumeAuxiliaryTapeLoss() => null;
 
     /// <summary>
+    /// Which auxiliary terms the training objective has now. A compiled plan contains the terms its trace had, so when
+    /// this changes the step is compiled again and the optimizer's state moves to the new plan.
+    /// </summary>
+    internal virtual int AuxiliaryObjectiveKey => 0;
+
+    private int _fusedAuxiliaryObjectiveKey;
+
+    /// <summary>
     /// The number of examples in the current step's logical batch when a forward sees only part of it: across an
     /// accumulated step's micro-batches, and across the ranks of data-parallel training. Null when each forward is the
     /// whole batch. Micro-batch and rank losses are means over their own examples, combined by weights that sum to one,
@@ -13328,7 +13336,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         {
             if (InferenceGraphBreakReason() is not null) return PredictEager(input);
             RefreshCompiledBindings();
-            return _compileHost.Predict(input, _layerStructureVersion, () => PredictEager(input));
+            return _compileHost.Predict(input, _layerStructureVersion, x => PredictEager(x));
         }
         finally
         {
@@ -13413,7 +13421,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
             var warmupOutput = _compileHost.Predict(
                 sampleInput,
                 _layerStructureVersion,
-                () => PredictEager(sampleInput));
+                x => PredictEager(x));
             if (warmupOutput is IDisposable disposableOutput)
                 disposableOutput.Dispose();
             return true;
@@ -13582,7 +13590,10 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
     /// </summary>
     /// <param name="input">The (already batch-normalized) inference input.</param>
     protected internal Tensor<T> PredictAccelerated(Tensor<T> input)
-        => Accelerate(input, () => PredictEager(input));
+        => Accelerate(
+            input,
+            () => PredictEager(input),
+            () => _compileHost.Predict(input, _layerStructureVersion, x => PredictEager(x)));
 
     /// <summary>
     /// Opt a model's forward into the #1622 verify-then-trust compiled-inference acceleration with a
@@ -13616,6 +13627,9 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
     /// <param name="input">The input tensor whose shape keys the compile cache.</param>
     /// <param name="eagerForward">The model's eager forward (verify reference + trace source + fallback).</param>
     protected Tensor<T> Accelerate(Tensor<T> input, Func<Tensor<T>> eagerForward)
+        => Accelerate(input, eagerForward, () => _compileHost.Predict(input, _layerStructureVersion, eagerForward));
+
+    private Tensor<T> Accelerate(Tensor<T> input, Func<Tensor<T>> eagerForward, Func<Tensor<T>> compiledForward)
     {
         if (input is null) throw new ArgumentNullException(nameof(input));
         if (eagerForward is null) throw new ArgumentNullException(nameof(eagerForward));
@@ -13636,7 +13650,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
             input,
             _layerStructureVersion,
             eager: eagerForward,
-            compiled: () => _compileHost.Predict(input, _layerStructureVersion, eagerForward),
+            compiled: compiledForward,
             onDecision: (enabled, reason) => AiDotNet.Helpers.InferenceDiagnostics.RecordDecision(
                 area: "NeuralNetworkBase", feature: "AutoCompiledInference", enabled: enabled, reason: reason));
     }
@@ -21017,6 +21031,14 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
                 _cachedCompiledLocalLoss = compiledLocalLoss;
             }
         }
+
+        int auxiliaryObjectiveKey = AuxiliaryObjectiveKey;
+        if (FusedSession.IsCommitted && auxiliaryObjectiveKey != _fusedAuxiliaryObjectiveKey)
+        {
+            (resolvedOptimizer as Optimizers.GradientBasedOptimizerBase<T, Tensor<T>, Tensor<T>>)?.CarryLiveFusedStateToNextPlan();
+            FusedSession.Reset(stickyDisable: false);
+        }
+        _fusedAuxiliaryObjectiveKey = auxiliaryObjectiveKey;
 
         _lastFusedForwardInput = input;
         Func<Tensor<T>, Tensor<T>> stepForward;

@@ -83,6 +83,49 @@ public class VariationalAutoencoderLatentTests
         Assert.Equal(first, second);   // inference decodes the latent mean: no sampling
     }
 
+    /// <summary>
+    /// The KL weight and its switch count from the next step on, also when compiled steps ran before: with a weight this
+    /// large the reported loss is the weight times the KL divergence. The learning rate keeps the weights in place.
+    /// </summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void CompiledTraining_FollowsAChangedKlWeight(bool switchedOff)
+    {
+        var architecture = new NeuralNetworkArchitecture<double>(
+            inputType: InputType.OneDimensional, taskType: NeuralNetworkTaskType.Regression,
+            inputSize: 12, outputSize: 12);
+        var optimizer = new AiDotNet.Optimizers.AdamOptimizer<double, Tensor<double>, Tensor<double>>(null,
+            new AiDotNet.Models.Options.AdamOptimizerOptions<double, Tensor<double>, Tensor<double>> { InitialLearningRate = 1e-12 });
+        var vae = new VariationalAutoencoder<double>(architecture, latentSize: 3, optimizer: optimizer);
+        var values = new double[12];
+        for (int i = 0; i < values.Length; i++) values[i] = 0.5 + 0.4 * Math.Sin(0.7 * i);
+        var batch = new Tensor<double>(values, new[] { 1, 12 });
+
+        const double large = 1e8;
+        vae.UseAuxiliaryLoss = !switchedOff;
+        vae.AuxiliaryLossWeight = switchedOff ? large : 0.0;
+        for (int step = 0; step < 3; step++) vae.Train(batch, batch);
+        Assert.InRange(vae.GetLastLoss(), 0.0, 100.0);
+
+        vae.UseAuxiliaryLoss = true;
+        vae.AuxiliaryLossWeight = large;
+        var (mean, logVariance) = vae.Encode(new Vector<double>(values));
+        double kl = 0;
+        for (int i = 0; i < mean.Length; i++)
+            kl += 0.5 * (Math.Exp(logVariance[i]) + mean[i] * mean[i] - 1 - logVariance[i]);
+        for (int step = 0; step < 2; step++)
+        {
+            vae.Train(batch, batch);
+            Assert.InRange(vae.GetLastLoss() / (large * kl), 0.999, 1.001);
+        }
+
+        vae.UseAuxiliaryLoss = false;
+        vae.Train(batch, batch);
+        Assert.InRange(vae.GetLastLoss(), 0.0, 100.0);
+        Assert.True(AiDotNet.Training.CompiledTapeTrainingStep<double>.GetFusedStepCount() > 0, "no compiled step ran");
+    }
+
     [Fact]
     public void CustomLayers_NeedExactlyOneReparameterizationLayerBetweenEncoderAndDecoder()
     {

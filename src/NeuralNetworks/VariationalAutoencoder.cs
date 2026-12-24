@@ -518,9 +518,10 @@ public partial class VariationalAutoencoder<T> : VectorModelLayoutBase<T>, IAuxi
             int batch = mean._shape.Length > 1 ? mean._shape[0] : 1;
             var allAxes = Enumerable.Range(0, perElement._shape.Length).ToArray();
             var kl = Engine.TensorMultiplyScalar(
-                Engine.ReduceSum(perElement, allAxes, keepDims: false),
-                NumOps.Multiply(AuxiliaryLossWeight, NumOps.FromDouble(0.5 / batch)));
-            _pendingKlLoss = kl;
+                Engine.ReduceSum(perElement, allAxes, keepDims: false), NumOps.FromDouble(0.5 / batch));
+            // The weight may follow a schedule (KL annealing), so a compiled step reads it again every time.
+            var weight = Training.CompiledStepRandom<T>.PerStepScalar(() => AuxiliaryLossWeight);
+            _pendingKlLoss = Engine.TensorMultiply(kl, Engine.Reshape(weight, kl._shape));
         }
         RememberLatent();
         return output;
@@ -532,6 +533,9 @@ public partial class VariationalAutoencoder<T> : VectorModelLayoutBase<T>, IAuxi
     /// the objective needs. The VAE trains on the tape path, which <see cref="ConsumeAuxiliaryTapeLoss"/> feeds.
     /// </remarks>
     public override bool SupportsGpuTraining => false;
+
+    /// <inheritdoc/>
+    internal override int AuxiliaryObjectiveKey => UseAuxiliaryLoss ? 1 : 0;
 
     /// <inheritdoc/>
     protected override Tensor<T>? ConsumeAuxiliaryTapeLoss()
