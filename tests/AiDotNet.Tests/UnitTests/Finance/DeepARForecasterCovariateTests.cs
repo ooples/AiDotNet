@@ -157,6 +157,20 @@ public sealed class DeepARForecasterCovariateTests
     }
 
     [Fact]
+    public void AnOnnxModel_RefusesCovariates()
+    {
+        var architecture = new NeuralNetworkArchitecture<double>(
+            InputType.OneDimensional, NeuralNetworkTaskType.Regression, inputSize: 1, outputSize: 1);
+
+        var refused = Assert.Throws<ArgumentException>(() => new DeepAR<double>(architecture, "missing.onnx", Options(2, true)));
+
+        Assert.Contains("CovariateSize = 2", refused.Message);
+        Assert.Contains("ONNX", refused.Message);
+        // Without covariates the same call gets as far as the file.
+        Assert.Throws<System.IO.FileNotFoundException>(() => new DeepAR<double>(architecture, "missing.onnx", Options(0, true)));
+    }
+
+    [Fact]
     public void MissingCovariates_AreAClearError()
     {
         using var model = Model(1, 2, true);

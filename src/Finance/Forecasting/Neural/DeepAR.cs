@@ -143,7 +143,7 @@ public partial class DeepAR<T> : ForecastingModelBase<T>, ITrainingObjectiveProv
         IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null,
         ILossFunction<T>? lossFunction = null)
         : base(architecture, onnxModelPath,
-               OptionsOrDefault(options).LookbackWindow,
+               WithoutCovariates(OptionsOrDefault(options)).LookbackWindow,
                OptionsOrDefault(options).ForecastHorizon,
                ArchitectureAgreement.SequenceFeatureCount(architecture))
     {
@@ -184,6 +184,14 @@ public partial class DeepAR<T> : ForecastingModelBase<T>, ITrainingObjectiveProv
         SetBaseTrainOptimizer(_optimizer);
         InitializeLayers();
     }
+
+    // An ONNX model gets the input tensor as it is, so nothing here would split covariates off it.
+    private static DeepAROptions<T> WithoutCovariates(DeepAROptions<T> options)
+        => options.CovariateSize == 0
+            ? options
+            : throw new ArgumentException(
+                $"CovariateSize = {options.CovariateSize} has no effect on an ONNX model, which reads its input as it is. Leave it 0, " +
+                "or use the trainable DeepAR.", nameof(options));
 
     private static DeepARLikelihood Validate(DeepAROptions<T> options)
     {
