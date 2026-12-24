@@ -43,6 +43,10 @@ namespace AiDotNet.Clustering.Hierarchical;
 /// This way, two banana-shaped clusters can be recognized as separate,
 /// even if their centers are close together!
 /// </para>
+/// <para><b>Privacy:</b> a saved file leaves the training rows out unless
+/// <see cref="ClusteringOptions{T}.SaveTrainingRows"/> is set. Without them, a loaded model labels a training row by its
+/// rule for new rows, which may differ from the row's label in <see cref="ClusteringBase{T}.Labels"/>. The
+/// representatives stay in the file, because the rule needs them, and the rows they came from can be computed from them.</para>
 /// </remarks>
 /// <example>
 /// <code>
