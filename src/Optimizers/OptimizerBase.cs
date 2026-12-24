@@ -1015,13 +1015,23 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IRecordsUsedSeed, IOpt
         return matched;
     }
 
+    // Whether the rows of the input are samples that can be scored apart. The model's declared axes decide where it has
+    // any for this rank; most models declare none, and for them the rule of training batches and predictions decides.
+    // The nodes of a graph are never apart.
+    private static bool SplitsByRow(NeuralNetworks.NeuralNetworkBase<T> network, Tensor<T> input)
+    {
+        if (input.Rank < 2 || network.IsOneSample(input) || network.Layers.Any(layer => layer is IGraphConvolutionLayer<T>)) return false;
+        var type = network.GetType();
+        return !ShapeInference.InputLayouts(type).Any(layout => layout.AxesForRank(input.Rank) is not null)
+            || DeclaresLeadingBatch(type, input.Rank);
+    }
+
     // The loss in chunks of EvaluationBatchSize rows, as predictions are made, so its memory is that of one chunk.
     internal T MeanHeldOutLoss(
         NeuralNetworks.NeuralNetworkBase<T> network, ILossFunction<T> loss, Tensor<T> input, Tensor<T> target)
     {
-        int rows = input.Rank > 1 && !network.IsOneSample(input) ? input.Shape[0] : 1;
-        bool splits = rows > 1 && target.Rank > 0 && target.Shape[0] == rows
-            && DeclaresLeadingBatch(network.GetType(), input.Rank);
+        int rows = SplitsByRow(network, input) ? input.Shape[0] : 1;
+        bool splits = rows > 1 && target.Rank > 0 && target.Shape[0] == rows;
         while (true)
         {
             int chunk = Math.Max(1, Math.Min(EvaluationBatchSize, _heldOutRows));
@@ -1041,10 +1051,11 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IRecordsUsedSeed, IOpt
     // The most rows of held-out data that fitted in memory at once.
     private int _heldOutRows = int.MaxValue;
 
+    // A loss that reports what its mean divides by is summed chunk by chunk, so outputs over a large vocabulary are never
+    // held together. For any other loss the outputs are collected and scored once.
     internal T MeanHeldOutLoss(
         NeuralNetworks.NeuralNetworkBase<T> network, ILossFunction<T> loss, Tensor<T> input, Tensor<T> target, int rows, int chunk)
     {
-        bool rootMeanSquare = loss is LossFunctions.RootMeanSquaredErrorLoss<T>;
         double sum = 0.0;
         long weight = 0;
         for (int start = 0; start < rows; start += chunk)
@@ -1054,23 +1065,23 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IRecordsUsedSeed, IOpt
             using var reduction = LossFunctions.MeanReductionCapture<T>.Begin();
             T part = network.EvaluateHeldOutLoss(InputHelper<T, Tensor<T>>.GetBatch(input, indices), batchTarget, loss);
 
+            // Terms the model adds belong to the forward of the whole set.
+            if (network.HeldOutLossHasOwnTerms) return network.EvaluateHeldOutLoss(input, target, loss);
+
             // Use the layout of this forward. An ignored target contributes neither
             // a loss nor a unit to the denominator, even in an entirely masked chunk.
-            var record = reduction.Captured;
-            long count = record?.Loss.CountMeanReductionElements(batchTarget, record.Layout)
-                ?? (loss as LossFunctions.LossFunctionBase<T>)?.CountMeanReductionElements(batchTarget)
-                ?? indices.Length;
+            if (reduction.Captured is not { } record || !ReferenceEquals(record.Loss, loss)
+                || record.Loss.CountMeanReductionElements(batchTarget, record.Layout) is not long count)
+            {
+                T whole = network.EvaluateHeldOutLoss(input, target, loss, chunk);
+                return network.HeldOutLossHasOwnTerms ? network.EvaluateHeldOutLoss(input, target, loss) : whole;
+            }
             if (count == 0) continue;
-            double value = NumOps.ToDouble(part);
-            // RMSE applies its square root after the whole mean, including the
-            // small offset used by its training objective.
-            sum += (rootMeanSquare ? value * value : value) * count;
+            sum += NumOps.ToDouble(part) * count;
             weight += count;
         }
 
-        if (weight == 0) return NumOps.Zero;
-        double mean = sum / weight;
-        return NumOps.FromDouble(rootMeanSquare ? Math.Sqrt(mean) : mean);
+        return weight == 0 ? NumOps.Zero : NumOps.FromDouble(sum / weight);
     }
 
     /// <summary>Turns a loss into a score in the direction of the fitness calculator.</summary>
