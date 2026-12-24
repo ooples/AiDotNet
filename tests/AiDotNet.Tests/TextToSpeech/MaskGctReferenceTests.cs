@@ -5,9 +5,11 @@ using System.Linq;
 using System.Text.Json;
 using System.Threading.Tasks;
 using AiDotNet.Audio.Foundations;
+using AiDotNet.Interfaces;
 using AiDotNet.NeuralNetworks.Layers;
 using AiDotNet.Tensors.Engines;
 using AiDotNet.Tensors.LinearAlgebra;
+using AiDotNet.Tests.ModelDone;
 using AiDotNet.TextToSpeech.FlowDiffusion;
 using Xunit;
 
@@ -120,6 +122,38 @@ public class MaskGctReferenceTests
     {
         Hidden = config.GetProperty("hidden").GetInt32(), Layers = config.GetProperty("layers").GetInt32(), Heads = config.GetProperty("heads").GetInt32(),
     };
+
+    /// <summary>The three generators start as the released classes do. The duration predictor has no published code, so the
+    /// fixture calls the start assumed and MaskGCT's point stays open.</summary>
+    [Fact(Timeout = 300000)]
+    [Trait("Category", "ModelDone")]
+    public async Task GeneratorWeights_StartAsTheReleasedClasses()
+    {
+        await Task.Yield();
+        var config = Load("maskgct_reference.json").GetProperty("config");
+        int semanticCodes = config.GetProperty("semantic_codes").GetInt32(), codes = config.GetProperty("acoustic_codes").GetInt32();
+        int quantizers = config.GetProperty("quantizers").GetInt32();
+        IReadOnlyList<Tensor<double>> Weights(int seed, Func<string, double[]?>? values)
+        {
+            var layers = new List<LayerBase<double>>();
+            var random = new Random(seed);
+            var engine = new CpuEngine();
+            var text = new MaskGctTextToSemantic<double>(engine, layers, Backbone(config), semanticCodes, 1024, random);
+            var first = new MaskGctSemanticToAcoustic<double>(engine, layers, Backbone(config), 1, codes, semanticCodes, true, random);
+            var full = new MaskGctSemanticToAcoustic<double>(engine, layers, Backbone(config), quantizers, codes, semanticCodes, false, random);
+            if (values is not null)
+            {
+                text.Load((name, _) => values("t2s." + name));
+                first.Load((name, _) => values("first." + name));
+                full.Load((name, _) => values("full." + name));
+            }
+
+            return AiDotNet.Training.TapeTrainingStep<double>.CollectParameters(layers.Cast<ILayer<double>>().ToList()).ToList();
+        }
+
+        ModelDoneEvidence.Start(GetType(), typeof(MaskGCT<>), "tests/AiDotNet.Tests/TextToSpeech/ReferenceData/maskgct_reference.json",
+            seed => Weights(seed, null), tags => Weights(1, tags));
+    }
 
     [Fact(Timeout = 300000)]
     public async Task TextToSemantic_MatchesTheRelease()

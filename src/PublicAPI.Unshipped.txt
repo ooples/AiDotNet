@@ -31732,3 +31732,10 @@ static AiDotNet.Helpers.LayerHelper<T>.CreateDefaultEmotion2VecLayers(AiDotNet.N
 static AiDotNet.Helpers.LayerHelper<T>.CreateDefaultHuBERTSERLayers(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, AiDotNet.Audio.Emotion.HuBERTSEROptions? options = null) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
 static AiDotNet.Helpers.LayerHelper<T>.CreateDefaultWavLMSERLayers(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, AiDotNet.Audio.Emotion.WavLMSEROptions? options = null) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
 static AiDotNet.Helpers.LayerHelper<T>.CreateDefaultWavLMSpeakerLayers(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, AiDotNet.Audio.Speaker.WavLMSpeakerOptions? options = null) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
+AiDotNet.Enums.ModelVerificationStatus
+AiDotNet.Enums.ModelVerificationStatus.Approximation = 4 -> AiDotNet.Enums.ModelVerificationStatus
+AiDotNet.Enums.ModelVerificationStatus.NotYetVerified = 0 -> AiDotNet.Enums.ModelVerificationStatus
+AiDotNet.Enums.ModelVerificationStatus.VerifiedAgainstIndependentCode = 2 -> AiDotNet.Enums.ModelVerificationStatus
+AiDotNet.Enums.ModelVerificationStatus.VerifiedAgainstOfficialCode = 1 -> AiDotNet.Enums.ModelVerificationStatus
+AiDotNet.Enums.ModelVerificationStatus.VerifiedAgainstPaperOnly = 3 -> AiDotNet.Enums.ModelVerificationStatus
+AiDotNet.Models.ModelMetadata<T>.VerificationStatus.get -> AiDotNet.Enums.ModelVerificationStatus

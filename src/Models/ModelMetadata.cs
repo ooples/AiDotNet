@@ -381,4 +381,29 @@ public class ModelMetadata<T>
     /// </para>
     /// </remarks>
     public Dictionary<string, T> FeatureImportance { get; set; } = new Dictionary<string, T>();
+
+    /// <summary>
+    /// Gets what the model has been checked against.
+    /// </summary>
+    /// <value>
+    /// The status from the records that continuous integration builds from test results. It is
+    /// <see cref="AiDotNet.Enums.ModelVerificationStatus.NotYetVerified"/> until every check has passed.
+    /// </value>
+    /// <remarks>
+    /// <para>
+    /// Read it from the metadata of a built or loaded model (<c>AiModelResult.GetModelMetadata()</c>). Metadata that does
+    /// not come from there reports <see cref="AiDotNet.Enums.ModelVerificationStatus.NotYetVerified"/>.
+    /// </para>
+    /// <para><b>For Beginners:</b> This tells you whether we have proven that the model behaves like the original it is
+    /// based on. You cannot set it, and it is not stored with a saved model: it always describes the version of the library
+    /// you are using now.
+    /// </para>
+    /// </remarks>
+    [Newtonsoft.Json.JsonIgnore]
+    public AiDotNet.Enums.ModelVerificationStatus VerificationStatus { get; private set; }
+
+    /// <summary>Looks up the status of the model this metadata describes.</summary>
+    internal void ReadVerificationStatus(Type? modelType) => VerificationStatus = modelType is null
+        ? AiDotNet.Enums.ModelVerificationStatus.NotYetVerified
+        : ModelVerificationRecords.StatusOf(modelType);
 }
