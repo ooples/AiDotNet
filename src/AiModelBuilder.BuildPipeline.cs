@@ -2743,10 +2743,18 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         TrainingRowData<T, TInput, TOutput>? rowData)
     {
         var untrained = _untrainedForFolds ?? _model;
+        var indicators = _indicatorsForFolds;
         _untrainedForFolds = null;
+        _indicatorsForFolds = null;
         if (_crossValidator is null || untrained is null || optimizer is null)
         {
             return;
+        }
+
+        if (indicators is not null)
+        {
+            rowData = rowData is null ? new TrainingRowData<T, TInput, TOutput>() : TrainingRows.Copy(rowData);
+            rowData.Indicators = indicators;
         }
 
         try
@@ -2769,10 +2777,18 @@ public partial class AiModelBuilder<T, TInput, TOutput>
     // that fits completely in Train starts over each time and needs no copy.
     private IFullModel<T, TInput, TOutput>? _untrainedForFolds;
 
+    // Who was treated or whose event was observed. The final training uses them up, and copies of the model don't have them.
+    private Vector<int>? _indicatorsForFolds;
+
     private void KeepUntrainedModelForFolds()
-        => _untrainedForFolds = _crossValidator is not null && _model is not null and not IDirectFitModel { FitsInTrain: true }
+    {
+        _untrainedForFolds = _crossValidator is not null && _model is not null and not IDirectFitModel { FitsInTrain: true }
             ? _model.DeepCopy()
             : null;
+        _indicatorsForFolds = _crossValidator is not null && _model is IRowIndicatorModel receiver
+            ? receiver.WaitingIndicators
+            : null;
+    }
 
     /// <summary>
     /// A copy of the optimizer with a trial's values. They are set before it is built, because some optimizers read their

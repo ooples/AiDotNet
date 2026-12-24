@@ -1,5 +1,7 @@
 using System;
 using AiDotNet.CausalInference;
+using AiDotNet.CrossValidators;
+using AiDotNet.Models.Options;
 using AiDotNet.Regression;
 using AiDotNet.Tensors.LinearAlgebra;
 using Xunit;
@@ -229,6 +231,67 @@ public class CausalBuildOverloadTests
         for (int i = 0; i < b.Length; i++)
         {
             Assert.Equal(b[i], a[i]);
+        }
+    }
+
+    /// <summary>
+    /// Every fold learns from its own rows' treatment. Without it, a model reads the first covariate as the treatment:
+    /// silently when that covariate is 0 or 1, as here, and with an error otherwise.
+    /// </summary>
+    [Theory]
+    [InlineData("TLearner", true)]
+    [InlineData("TLearner", false)]
+    [InlineData("DoublyRobustEstimator", true)]
+    [InlineData("InverseProbabilityWeighting", true)]
+    public void CrossValidation_TrainsEveryFoldWithItsOwnTreatment(string model, bool firstCovariateIsBinary)
+    {
+        CausalModelBase<double> Create() => model switch
+        {
+            "TLearner" => new TLearner<double>(),
+            "DoublyRobustEstimator" => new DoublyRobustEstimator<double>(randomSeed: 42),
+            _ => new InverseProbabilityWeighting<double>(randomSeed: 42)
+        };
+
+        const int rows = 60;
+        var random = new Random(3);
+        var covariates = new Matrix<double>(rows, 2);
+        var treatment = new Vector<int>(rows);
+        var outcome = new Vector<double>(rows);
+        for (int i = 0; i < rows; i++)
+        {
+            covariates[i, 0] = firstCovariateIsBinary ? random.Next(2) : random.NextDouble() * 10;
+            covariates[i, 1] = random.NextDouble();
+            treatment[i] = random.Next(2);
+            outcome[i] = covariates[i, 0] + 5 * treatment[i] + random.NextDouble();
+        }
+
+        var result = new AiModelBuilder<double, Matrix<double>, Vector<double>>()
+            .ConfigureModel(Create())
+            .ConfigureCrossValidation(new KFoldCrossValidator<double, Matrix<double>, Vector<double>>(
+                new CrossValidationOptions { NumberOfFolds = 3 }))
+            .Build(covariates, treatment, outcome);
+
+        var folds = result.CrossValidationResult?.FoldResults;
+        Assert.NotNull(folds);
+        Assert.Equal(3, folds.Count);
+        foreach (var fold in folds)
+        {
+            var own = fold.TrainingIndices;
+            Assert.NotNull(own);
+            var ownCovariates = new Matrix<double>(own.Length, 2);
+            var ownTreatment = new Vector<double>(own.Length);
+            var ownOutcome = new Vector<double>(own.Length);
+            for (int i = 0; i < own.Length; i++)
+            {
+                ownCovariates[i, 0] = covariates[own[i], 0];
+                ownCovariates[i, 1] = covariates[own[i], 1];
+                ownTreatment[i] = treatment[own[i]];
+                ownOutcome[i] = outcome[own[i]];
+            }
+
+            var direct = Create();
+            direct.Fit(ownCovariates, ownTreatment, ownOutcome);
+            Assert.Equal(direct.Predict(covariates).ToArray(), fold.Predict(covariates).ToArray());
         }
     }
 }

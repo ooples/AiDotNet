@@ -4,6 +4,19 @@ using AiDotNet.Models.Inputs;
 namespace AiDotNet.Helpers;
 
 /// <summary>
+/// A model that learns from a 0/1 value per row besides the features and the targets: who was treated, or whose event
+/// was observed.
+/// </summary>
+internal interface IRowIndicatorModel
+{
+    /// <summary>
+    /// The values for the next Train, which uses and clears them; null when none are waiting. Without them Train reads
+    /// them from the first column of the features.
+    /// </summary>
+    Vector<int>? WaitingIndicators { get; set; }
+}
+
+/// <summary>
 /// The rules for <see cref="TrainingRowData{T, TInput, TOutput}"/>, shared by the builder and cross-validation: what
 /// is valid, how it follows its rows, and how it reaches a model.
 /// </summary>
@@ -17,6 +30,7 @@ internal static class TrainingRows
         RequireLength(data.QueryGroups?.Length, rows, nameof(data.QueryGroups));
         RequireLength(data.LabelLowerBounds?.Length, rows, nameof(data.LabelLowerBounds));
         RequireLength(data.LabelUpperBounds?.Length, rows, nameof(data.LabelUpperBounds));
+        RequireLength(data.Indicators?.Length, rows, IndicatorsName);
 
         if ((data.ValidationFeatures is null) != (data.ValidationLabels is null))
         {
@@ -57,6 +71,7 @@ internal static class TrainingRows
             QueryGroups = data.QueryGroups,
             LabelLowerBounds = data.LabelLowerBounds,
             LabelUpperBounds = data.LabelUpperBounds,
+            Indicators = data.Indicators,
             ValidationFeatures = data.ValidationFeatures,
             ValidationLabels = data.ValidationLabels,
             ValidationRowData = data.ValidationRowData,
@@ -72,6 +87,7 @@ internal static class TrainingRows
             QueryGroups = data.QueryGroups is null ? null : rows.Select(r => data.QueryGroups[r]).ToArray(),
             LabelLowerBounds = data.LabelLowerBounds is null ? null : Data.BatchGather.Elements(data.LabelLowerBounds, rows),
             LabelUpperBounds = data.LabelUpperBounds is null ? null : Data.BatchGather.Elements(data.LabelUpperBounds, rows),
+            Indicators = data.Indicators is null ? null : new Vector<int>(rows.Select(r => data.Indicators[r]).ToArray()),
             ValidationFeatures = data.ValidationFeatures,
             ValidationLabels = data.ValidationLabels,
             ValidationRowData = data.ValidationRowData,
@@ -181,6 +197,11 @@ internal static class TrainingRows
     /// <summary>Throws when <paramref name="model"/> has no way to receive the settings.</summary>
     public static void RequireSupport<T, TInput, TOutput>(object model, TrainingRowData<T, TInput, TOutput> data)
     {
+        if (data.Indicators is not null && model is not IRowIndicatorModel)
+        {
+            throw new NotSupportedException($"{TrainingWeights.NameOf(model)} does not support {IndicatorsName}.");
+        }
+
         if (model is IRowDataModel<T, TInput, TOutput>) return;
         string? other = SettingsBesidesWeights(data).FirstOrDefault();
         if (other is not null)
@@ -206,6 +227,23 @@ internal static class TrainingRows
         }
 
         RequireSupport(model, data);
+        if (data.Indicators is { } indicators && model is IRowIndicatorModel receiver)
+        {
+            receiver.WaitingIndicators = indicators;
+            try
+            {
+                var others = Copy(data);
+                others.Indicators = null;
+                Train(model, x, y, others);
+            }
+            finally
+            {
+                receiver.WaitingIndicators = null;
+            }
+
+            return;
+        }
+
         if (data.SampleWeights is { } weights && !SettingsBesidesWeights(data).Any()
             && model is ISampleWeightedModel<T, TInput, TOutput> { SupportsSampleWeights: true } weighted)
         {
@@ -218,7 +256,7 @@ internal static class TrainingRows
     }
 
     public static bool IsEmpty<T, TInput, TOutput>(TrainingRowData<T, TInput, TOutput> data)
-        => data.SampleWeights is null && !SettingsBesidesWeights(data).Any();
+        => data.SampleWeights is null && data.Indicators is null && !SettingsBesidesWeights(data).Any();
 
     private static bool HasValidationSet<T, TInput, TOutput>(TrainingRowData<T, TInput, TOutput> data)
         => data.ValidationFeatures is not null || data.ValidationLabels is not null || data.ValidationRowData is not null;
@@ -231,6 +269,8 @@ internal static class TrainingRows
         if (data.LabelUpperBounds is not null) yield return nameof(data.LabelUpperBounds);
         if (HasValidationSet(data)) yield return nameof(data.ValidationFeatures);
     }
+
+    private const string IndicatorsName = "the treatment or event of each row";
 
     private static void RequireLength(int? length, int rows, string name)
     {

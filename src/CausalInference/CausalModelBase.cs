@@ -30,7 +30,7 @@ namespace AiDotNet.CausalInference;
 /// - Managing fitted model state
 /// </para>
 /// </remarks>
-public abstract partial class CausalModelBase<T> : IRecordsUsedSeed, ICausalModel<T>, IModelShape, IParameterManifestProvider, AiDotNet.Models.Parameters.IParameterChunkSource<T>
+public abstract partial class CausalModelBase<T> : IRowIndicatorModel, IRecordsUsedSeed, ICausalModel<T>, IModelShape, IParameterManifestProvider, AiDotNet.Models.Parameters.IParameterChunkSource<T>
 {
     /// <summary>
     /// Gets the seed the last random draws came from, or null when nothing was drawn or no seed was recorded.
@@ -620,6 +620,13 @@ public abstract partial class CausalModelBase<T> : IRecordsUsedSeed, ICausalMode
     /// this model must see every row in the order it was given.
     /// </summary>
     internal bool HasSuppliedTreatment => _suppliedTreatment is not null;
+
+    /// <inheritdoc />
+    Vector<int>? IRowIndicatorModel.WaitingIndicators
+    {
+        get => _suppliedTreatment;
+        set => _suppliedTreatment = value;
+    }
 
     /// <inheritdoc />
     public virtual void Train(Matrix<T> x, Vector<T> y)
