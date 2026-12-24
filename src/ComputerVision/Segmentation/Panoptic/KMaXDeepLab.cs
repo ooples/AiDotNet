@@ -604,7 +604,7 @@ public partial class KMaXDeepLab<T> : Common.PanopticSegmentationBase<T>
     {
         var (backbone, channels, pixelDecoder) = ArchitectureSettings(options, inputChannels);
         var (_, pixelDim, stages) = ValidateHead(options);
-        var (decoder, semantic, _, _) = DecoderSettings(options, pixelDim);
+        var (decoder, semantic, _, _) = DecoderSettings(options, pixelDim, options.Seed);
         var scales = Enumerable.Range(0, 3).Select(pixelDecoder.OutputChannels).ToArray();
         var stageInputs = Enumerable.Range(0, stages).Select(t => scales[t * scales.Length / stages]).ToArray();
         return (backbone.ParameterCount(),
