@@ -42,7 +42,7 @@ internal static class PreprocessingTensorOps
 
     /// <summary>
     /// Linear solve <c>a x = b</c> with per-system failure info (<c>Linalg.SolveEx</c>) for any T, widened as
-    /// <see cref="Solve{T}"/> is: Half and BFloat16 to float, any other non-native T to double.
+    /// <see cref="SolveOrMinimumNorm{T}"/> is: Half and BFloat16 to float, any other non-native T to double.
     /// </summary>
     public static (Tensor<T> Result, Tensor<int> Info) SolveEx<T>(Tensor<T> a, Tensor<T> b)
     {
@@ -60,23 +60,24 @@ internal static class PreprocessingTensorOps
     }
 
     /// <summary>
-    /// Linear solve <c>a x = b</c> (<c>Linalg.Solve</c>, batched like it) for any T. The tensor library's
+    /// Linear solve <c>a x = b</c> for any T, or the least-squares solution of smallest norm where <paramref name="a"/> is
+    /// singular (<see cref="AiDotNet.Helpers.LinalgDispatch{T}.SolveOrMinimumNorm"/>). The tensor library's
     /// factorizations run only in float and double (torch.linalg.solve likewise rejects float16), so Half and
     /// BFloat16 systems are widened to float, any other T (decimal) to double, solved there and cast back once.
     /// </summary>
-    public static Tensor<T> Solve<T>(Tensor<T> a, Tensor<T> b)
+    public static Tensor<T> SolveOrMinimumNorm<T>(Tensor<T> a, Tensor<T> b)
     {
         if (typeof(T) == typeof(float) || typeof(T) == typeof(double))
-            return AiDotNet.Helpers.LinalgDispatch<T>.Solve(a, b);
+            return AiDotNet.Helpers.LinalgDispatch<T>.SolveOrMinimumNorm(a, b);
 
         return IsNarrowFloat<T>()
-            ? AiDotNet.Helpers.LinalgDispatch<float>.Solve(a.Cast<float>(), b.Cast<float>()).Cast<T>()
-            : AiDotNet.Helpers.LinalgDispatch<double>.Solve(a.Cast<double>(), b.Cast<double>()).Cast<T>();
+            ? AiDotNet.Helpers.LinalgDispatch<float>.SolveOrMinimumNorm(a.Cast<float>(), b.Cast<float>()).Cast<T>()
+            : AiDotNet.Helpers.LinalgDispatch<double>.SolveOrMinimumNorm(a.Cast<double>(), b.Cast<double>()).Cast<T>();
     }
 
     /// <summary>
     /// Symmetric eigendecomposition (<c>Linalg.Eigh</c>: eigenvalues ascending, eigenvectors as columns) for any T,
-    /// widened like <see cref="Solve{T}"/>: the library's Eigh runs only in float and double.
+    /// widened like <see cref="SolveOrMinimumNorm{T}"/>: the library's Eigh runs only in float and double.
     /// </summary>
     public static (Tensor<T> Values, Tensor<T> Vectors) SymmetricEigh<T>(Tensor<T> symmetric)
     {
@@ -94,7 +95,7 @@ internal static class PreprocessingTensorOps
     }
 
     /// <summary>
-    /// Matrix inverse (<c>Linalg.Inv</c>, batched like it) for any T, widened like <see cref="Solve{T}"/>: the
+    /// Matrix inverse (<c>Linalg.Inv</c>, batched like it) for any T, widened like <see cref="SolveOrMinimumNorm{T}"/>: the
     /// library's Inv runs only in float and double.
     /// </summary>
     public static Tensor<T> Inverse<T>(Tensor<T> matrix)
@@ -109,7 +110,7 @@ internal static class PreprocessingTensorOps
 
     /// <summary>
     /// Singular value decomposition (<c>Linalg.Svd</c>: <c>input = U diag(S) Vh</c>, singular values descending) for
-    /// any T, widened like <see cref="Solve{T}"/>: the library's Svd runs only in float and double.
+    /// any T, widened like <see cref="SolveOrMinimumNorm{T}"/>: the library's Svd runs only in float and double.
     /// </summary>
     public static (Tensor<T> U, Tensor<T> S, Tensor<T> Vh) Svd<T>(Tensor<T> input, bool fullMatrices = true)
     {

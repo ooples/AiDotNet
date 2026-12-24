@@ -721,7 +721,14 @@ internal static class FeatureSelectionTensorOps
             Filled(new[] { n, 1, 1 }, regularization));
         var system = engine.TensorAdd(gram, engine.TensorMultiply(engine.TensorBroadcastTo(ridge, new[] { n, k, k }), eye));
 
-        var weights = PreprocessingTensorOps.Solve(system, Filled(new[] { n, k, 1 }, ops.One)); // [n, k, 1]
+        var (weights, pivots) = PreprocessingTensorOps.SolveEx(system, Filled(new[] { n, k, 1 }, ops.One)); // [n, k, 1]
+        int singular = Array.FindIndex(pivots.ToArray(), pivot => pivot != 0);
+        if (singular >= 0)
+        {
+            throw new InvalidOperationException(
+                $"The neighbours of row {singular} don't determine its weights: the system is singular with the regularization {reg}. Use a larger regularization or fewer neighbours.");
+        }
+
         var sum = engine.ReduceSum(weights, new[] { 1 }, true); // [n, 1, 1]
         var normalizable = engine.TensorGreaterThan(engine.TensorAbs(sum), Tolerance<T>(1e-10));
         var divisor = engine.TensorWhere(normalizable, sum, engine.TensorSquare(scale));

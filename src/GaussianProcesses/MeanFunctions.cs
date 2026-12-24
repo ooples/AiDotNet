@@ -370,46 +370,24 @@ public class LinearMean<T> : IMeanFunction<T>
         if (X.Columns == 0)
             throw new ArgumentException("X must have at least one feature column.", nameof(X));
 
-        var numOps = MathHelper.GetNumericOperations<T>();
         int n = X.Rows;
         int d = X.Columns;
 
         var engine = AiDotNetEngine.Current;
 
-        // Add bias column (all ones)
+        // Formed and solved in double: in single precision the 1e-6 ridge is rounded away against the squares of features
+        // of about 100, and columns that depend on each other leave a singular system.
         var XBias = engine.TensorConcatenate(
-            new[] { Tensor<T>.FromMatrix(X), Tensor<T>.CreateDefault(new[] { n, 1 }, numOps.One) },
-            1);
+            new[] { Tensor<T>.FromMatrix(X).Cast<double>(), Tensor<double>.CreateDefault(new[] { n, 1 }, 1.0) }, 1);
 
-        // Solve (X^T X + 1e-6 I) w = X^T y
+        // (X^T X + 1e-6 I) w = X^T y. Where even double rounds the ridge away, the weights of smallest norm are its limit.
         var XbiasT = engine.TensorTranspose(XBias);
-        var XtX = engine.TensorAdd(
-            engine.TensorMatMul(XbiasT, XBias),
-            engine.TensorMultiplyScalar(engine.TensorEye<T>(d + 1), numOps.FromDouble(1e-6)));
-        var Xty = engine.TensorMatMul(XbiasT, Tensor<T>.FromVector(y).Reshape(new[] { n, 1 }));
-
-        // Partial-pivoting LU solve of the regularized normal equations
-        var solution = LinalgDispatch<T>.Solve(XtX, Xty);
-
-        // The absolute 1e-6 ridge is rounded away when the Gram diagonal is large relative to the precision
-        // of T (single precision with features of magnitude ~100), so collinear columns leave an exactly
-        // singular system and the LU solve returns NaN. Retry with a ridge relative to the diagonal.
-        if (!GaussianProcessEngineOps.AllFinite(solution))
-        {
-            // Ridge of 1e-5, 1e-4, 1e-3, 1e-2 times the largest diagonal entry, until the solve is finite
-            T maxDiagonal = engine.TensorMaxValue(engine.TensorDiagonal(XtX));
-            T ten = numOps.FromDouble(10);
-            var ridge = engine.TensorMultiplyScalar(
-                engine.TensorEye<T>(d + 1), numOps.Multiply(maxDiagonal, numOps.FromDouble(1e-5)));
-            for (int attempt = 0; attempt < 4 && !GaussianProcessEngineOps.AllFinite(solution); attempt++)
-            {
-                solution = LinalgDispatch<T>.Solve(engine.TensorAdd(XtX, ridge), Xty);
-                ridge = engine.TensorMultiplyScalar(ridge, ten);
-            }
-        }
+        var XtX = engine.TensorAdd(engine.TensorMatMul(XbiasT, XBias), engine.TensorMultiplyScalar(engine.TensorEye<double>(d + 1), 1e-6));
+        var Xty = engine.TensorMatMul(XbiasT, Tensor<T>.FromVector(y).Cast<double>().Reshape(new[] { n, 1 }));
+        var solution = LinalgDispatch<double>.SolveOrMinimumNorm(XtX, Xty);
 
         // Extract weights and bias
-        var w = solution.Reshape(new[] { d + 1 }).ToVector();
+        var w = solution.Reshape(new[] { d + 1 }).Cast<T>().ToVector();
         return new LinearMean<T>(w.GetSubVector(0, d), w[d]);
     }
 

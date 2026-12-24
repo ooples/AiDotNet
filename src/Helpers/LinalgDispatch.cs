@@ -182,6 +182,50 @@ internal static class LinalgDispatch<T>
             ? (_solve ??= Bind<Func<Tensor<T>, Tensor<T>, Tensor<T>>>(nameof(Linalg.Solve), 2))(a, b)
             : Narrow(LinalgDispatch<double>.Solve(Wide(a), Wide(b)));
 
+    /// <summary>
+    /// Solves <c>a x = b</c>, and where <paramref name="a"/> is singular returns the least-squares solution of smallest norm,
+    /// as numpy.linalg.lstsq does. For normal equations that is the usual answer when columns depend on each other.
+    /// </summary>
+    /// <param name="a">One matrix <c>[n, n]</c> or a batch <c>[..., n, n]</c>.</param>
+    /// <param name="b">The right-hand sides, <c>[n, k]</c> or <c>[..., n, k]</c>.</param>
+    /// <remarks>
+    /// <see cref="Solve"/> throws on a singular matrix or returns NaN, depending on the version of AiDotNet.Tensors; this
+    /// does neither. Input that isn't finite gives a result that isn't finite. No gradient is recorded.
+    /// </remarks>
+    internal static Tensor<T> SolveOrMinimumNorm(Tensor<T> a, Tensor<T> b)
+    {
+        var (solution, info) = SolveEx(a, b);
+        int[] pivots = info.ToArray();
+        if (Array.TrueForAll(pivots, pivot => pivot == 0)) return solution;
+
+        var engine = AiDotNet.Tensors.Engines.AiDotNetEngine.Current;
+        int n = a.Shape[a.Rank - 1], batch = pivots.Length, columns = b.Shape[b.Rank - 1];
+        // In double, so that a GPU engine's single-precision kernels don't decide which singular values count as zero.
+        var matrices = engine.Reshape(Wide(a), new[] { batch, n, n });
+        if (double.IsNaN(engine.TensorSum(engine.TensorMultiplyScalar(matrices, 0.0)))) return solution;
+        var right = engine.Reshape(Wide(b), new[] { batch, n, columns });
+
+        var (u, singular, vh) = LinalgDispatch<double>.Svd(matrices, false);
+        var ones = engine.TensorOnesLike(singular);
+        double precision = typeof(T) == typeof(float) ? Math.Pow(2.0, -23) : typeof(T) == typeof(Half) ? Math.Pow(2.0, -10) : Math.Pow(2.0, -52);
+        var smallest = engine.TensorMultiplyScalar(engine.ReduceMax(singular, new[] { 1 }, true), n * precision);
+        var kept = engine.TensorGreaterThan(singular, engine.TensorBroadcastTo(smallest, new[] { batch, n }));
+        var inverse = engine.TensorMultiply(kept, engine.TensorDivide(ones, engine.TensorWhere(kept, singular, ones)));
+        var projected = engine.TensorMultiply(
+            engine.TensorBatchMatMul(engine.TensorPermute(u, new[] { 0, 2, 1 }), right),
+            engine.TensorBroadcastTo(engine.Reshape(inverse, new[] { batch, n, 1 }), new[] { batch, n, columns }));
+        var fitted = engine.TensorBatchMatMul(engine.TensorPermute(vh, new[] { 0, 2, 1 }), projected);
+
+        var failed = new Tensor<double>(Array.ConvertAll(pivots, pivot => pivot == 0 ? 0.0 : 1.0), new[] { batch, 1, 1 });
+        var merged = engine.TensorWhere(engine.TensorBroadcastTo(failed, new[] { batch, n, columns }), fitted,
+            engine.Reshape(Wide(solution), new[] { batch, n, columns }));
+        return Narrow(engine.Reshape(merged, solution.Shape.ToArray()));
+    }
+
+    /// <summary>The inverse, or the Moore-Penrose pseudoinverse of a singular matrix <c>[n, n]</c>.</summary>
+    internal static Tensor<T> InverseOrPseudoinverse(Tensor<T> a)
+        => SolveOrMinimumNorm(a, AiDotNet.Tensors.Engines.AiDotNetEngine.Current.TensorEye<T>(a.Shape[0]));
+
     /// <summary>Packed LU factor with its pivots (<c>Linalg.LuFactor</c>, LAPACK getrf form); the
     /// diagonal of the packed factor is the diagonal of U.</summary>
     internal static (Tensor<T> LU, Tensor<int> Pivots) LuFactor(Tensor<T> input)

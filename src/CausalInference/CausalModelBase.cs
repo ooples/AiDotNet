@@ -1234,7 +1234,8 @@ public abstract partial class CausalModelBase<T> : IRecordsUsedSeed, ICausalMode
                 Engine.TensorMultiplyScalar(Engine.TensorMatMul(designTransposed, weightedDesign), scaledC),
                 penalty);
 
-            var step = LinalgDispatch<T>.Solve(hessian, gradient);
+            // Singular when every probability has reached 0 or 1: the unpenalised intercept then keeps its value.
+            var step = LinalgDispatch<T>.SolveOrMinimumNorm(hessian, gradient);
             coefficients = Engine.TensorSubtract(coefficients, step);
             if (Engine.TensorCountNonzero(Engine.TensorGreaterThan(Engine.TensorAbs(step), tolerance)) == 0)
                 break;
@@ -1311,7 +1312,8 @@ public abstract partial class CausalModelBase<T> : IRecordsUsedSeed, ICausalMode
 
         var scale = Engine.Reshape(columnScale, new[] { p });
         var ridge = Engine.TensorDiag(Engine.TensorMultiplyScalar(Engine.TensorReciprocal(Engine.TensorSquare(scale)), NumOps.FromDouble(lambda)));
-        var v = LinalgDispatch<T>.Solve(Engine.TensorAdd(Engine.TensorMatMul(zTransposed, z), ridge), Engine.TensorMatMul(zTransposed, t));
+        // Without a penalty, covariates that depend on each other share the weight, as in scikit-learn's LinearRegression.
+        var v = LinalgDispatch<T>.SolveOrMinimumNorm(Engine.TensorAdd(Engine.TensorMatMul(zTransposed, z), ridge), Engine.TensorMatMul(zTransposed, t));
 
         var weights = Engine.TensorMultiplyScalar(Engine.TensorDivide(Engine.Reshape(v, new[] { p }), scale), targetScale).ToVector();
         T bias = NumOps.Subtract(targetMean, Engine.DotProduct(Engine.Reshape(columnMean, new[] { p }).ToVector(), weights));

@@ -41,7 +41,7 @@ internal static class ConvexBaseLearners<T>
     /// <returns>
     /// The dual coefficients and the inverse of <c>K + lambda I</c>, the KKT Jacobian of the residual
     /// <c>(K + lambda I) M - Y</c>. The system is solved by Cholesky (it is positive definite for lambda &gt; 0),
-    /// falling back to LU when the factorization reports failure.
+    /// falling back to LU when the factorization reports failure, and to the pseudoinverse when it is singular.
     /// </returns>
     internal static (Tensor<T> Solution, Tensor<T> JacobianInverse) SolveRidgeDual(Tensor<T> kernel, Tensor<T> oneHot, double lambda)
     {
@@ -54,7 +54,7 @@ internal static class ConvexBaseLearners<T>
             return (LinalgDispatch<T>.CholeskySolve(oneHot, factor), LinalgDispatch<T>.CholeskyInverse(factor));
         }
 
-        var inverse = LinalgDispatch<T>.Inv(system);
+        var inverse = LinalgDispatch<T>.InverseOrPseudoinverse(system);
         return (Engine.TensorMatMul(inverse, oneHot), inverse);
     }
 
@@ -250,7 +250,7 @@ internal static class ConvexBaseLearners<T>
             new Tensor<T>(new[] { n, size }),
         }, 0);
 
-        var solved = LinalgDispatch<T>.Solve(system, rightHand);
+        var solved = LinalgDispatch<T>.SolveOrMinimumNorm(system, rightHand);
         var inverse = Engine.TensorSlice(solved, new[] { 0, 0 }, new[] { size, size });
         return Engine.TensorMultiply(Engine.TensorMultiply(inverse, freeRows), freeColumns);
     }
@@ -287,14 +287,14 @@ internal static class ConvexBaseLearners<T>
                 Engine.TensorMultiplyScalar(weights, lambdaT));
 
             var hessian = LogisticHessian(features, probabilities, lambda);
-            var step = LinalgDispatch<T>.Solve(hessian, Engine.Reshape(gradient, gradientShape));
+            var step = LinalgDispatch<T>.SolveOrMinimumNorm(hessian, Engine.Reshape(gradient, gradientShape));
             weights = Engine.TensorSubtract(weights, Engine.Reshape(step, weightShape));
 
             if (Below(Engine.TensorMaxValue(Engine.TensorAbs(step)), tolerance)) break;
         }
 
         var finalHessian = LogisticHessian(features, Probabilities(features, weights), lambda);
-        return (weights, LinalgDispatch<T>.Inv(finalHessian));
+        return (weights, LinalgDispatch<T>.InverseOrPseudoinverse(finalHessian));
     }
 
     /// <summary>Row-wise softmax of <c>Z W'</c>.</summary>

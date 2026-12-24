@@ -147,7 +147,7 @@ public class PreprocessingHelperCountTests
         var a = new Tensor<Half>(new[] { (Half)2, (Half)0, (Half)0, (Half)4 }, new[] { 2, 2 });
         var b = new Tensor<Half>(new[] { (Half)2, (Half)8 }, new[] { 2, 1 });
 
-        var x = PreprocessingTensorOps.Solve(a, b);
+        var x = PreprocessingTensorOps.SolveOrMinimumNorm(a, b);
 
         Assert.Equal(1.0, (double)x[0, 0], 1e-3);
         Assert.Equal(2.0, (double)x[1, 0], 1e-3);

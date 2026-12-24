@@ -1763,7 +1763,8 @@ internal static class RLTensorOps
         var (a, b) = LeastSquaresTdSystem(phiRows, diffRows, rewards, jointSize);
         a = AddToDiagonal(a, ops.FromDouble(regularization));
 
-        var solution = AiDotNet.Helpers.LinalgDispatch<T>.Solve(Tensor<T>.FromMatrix(a), new Tensor<T>(new[] { jointSize, 1 }, b));
+        // Without regularization, features that the samples don't tell apart make A singular.
+        var solution = AiDotNet.Helpers.LinalgDispatch<T>.SolveOrMinimumNorm(Tensor<T>.FromMatrix(a), new Tensor<T>(new[] { jointSize, 1 }, b));
         var weights = new Matrix<T>(actionSize, featureSize);
         solution.AsSpan().CopyTo(weights.AsWritableSpan());
         return weights;
