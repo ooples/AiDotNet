@@ -152,8 +152,37 @@ public class TunedOptimizerSettingsTests
         => names.Select(name => options.GetType().GetProperty(name)).FirstOrDefault(property => property?.CanWrite == true);
 
     /// <summary>The option a name stands for. RMSProp's own Decay is what its paper calls decay.</summary>
-    private static PropertyInfo? Expected(object options, string name, string[] candidates)
-        => name == "decay" ? Option(options, "Decay", "LearningRateDecay") : Option(options, candidates);
+    private static PropertyInfo? Expected(Type optimizer, object options, string name, string[] candidates)
+    {
+        if (name == "decay") return Option(options, "Decay", "LearningRateDecay");
+        return Option(options, candidates.Contains("MaxIterations") ? new[] { RunLength(optimizer) } : candidates);
+    }
+
+    /// <summary>The limit that the optimizer's loop reads. The options of these two have both.</summary>
+    private static string RunLength(Type optimizer)
+        => optimizer == typeof(GeneticAlgorithmOptimizer<,,>) || optimizer == typeof(CMAESOptimizer<,,>) ? "MaxGenerations" : "MaxIterations";
+
+    /// <summary>An iteration of an evolutionary method is a generation, so either name sets the limit it reads.</summary>
+    [Theory(Timeout = 300000)]
+    [MemberData(nameof(EveryOptimizer))]
+    public async Task EitherNameOfTheRunLength_SetsTheOneTheOptimizerReads(string name, Type definition)
+    {
+        foreach (string tuned in new[] { "max_iterations", "max_generations" })
+        {
+            var model = new LinearVectorModel(3);
+            var optimizer = Create(name, definition, model);
+            var space = Space(new[] { (tuned, (object)3) });
+            if (tuned == "max_generations" && Option(optimizer.GetOptions(), "MaxGenerations") is null)
+            {
+                await AssertRefusedAsync(model, optimizer, space, null, tuned);
+                continue;
+            }
+
+            var used = (await TrainAsync(model, optimizer, space)).GetOptions();
+            Assert.True(Equals(3, Option(used, RunLength(definition))?.GetValue(used)),
+                $"{name}: '{tuned}' did not set {RunLength(definition)}.");
+        }
+    }
 
     [Theory(Timeout = 300000)]
     [MemberData(nameof(EveryOptimizer))]
@@ -166,7 +195,7 @@ public class TunedOptimizerSettingsTests
             var options = optimizer.GetOptions();
             var tuned = Settings
                 .Select(setting => (Name: shortNames ? setting.Short : setting.Name, setting.Value, setting.Options))
-                .Where(setting => Expected(options, setting.Name, setting.Options) is not null)
+                .Where(setting => Expected(definition, options, setting.Name, setting.Options) is not null)
                 .ToArray();
 
             var trained = await TrainAsync(model, optimizer, Space(tuned.Select(setting => (setting.Name, setting.Value))));
@@ -175,7 +204,7 @@ public class TunedOptimizerSettingsTests
             var used = trained.GetOptions();
             foreach (var setting in tuned)
             {
-                var option = Expected(used, setting.Name, setting.Options);
+                var option = Expected(definition, used, setting.Name, setting.Options);
                 Assert.True(Equals(setting.Value, option?.GetValue(used)),
                     $"{name}: '{setting.Name}' was tuned to {setting.Value}, and {option?.Name} is {option?.GetValue(used)}.");
             }

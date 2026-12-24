@@ -160,6 +160,10 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             setting = FindOption(options, plain);
         }
 
+        // An iteration of an evolutionary method is a generation: both names mean the limit that the method reads.
+        if (setting?.Name is "MaxIterations" or "MaxGenerations" && UnwrapOptimizer(optimizer) is { } known)
+            setting = FindOption(options, PlainName(known.RunLengthSetting));
+
         if (setting is not null)
         {
             return TryConvertTunedValue(value, setting.PropertyType, out _)

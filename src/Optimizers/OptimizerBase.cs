@@ -210,6 +210,12 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IRecordsUsedSeed, IOpt
     protected virtual bool SkipTrainingInEvaluation => false;
 
     /// <summary>
+    /// The option that limits how long a run lasts. The options of the evolutionary methods have both this one and
+    /// <c>MaxGenerations</c>, and each method reads only one of them.
+    /// </summary>
+    internal virtual string RunLengthSetting => nameof(OptimizationAlgorithmOptions<T, TInput, TOutput>.MaxIterations);
+
+    /// <summary>
     /// Called after the first TrainAndEvaluateSolution completes successfully.
     /// Gradient-based optimizers use this to enable SkipTrainingInEvaluation.
     /// </summary>

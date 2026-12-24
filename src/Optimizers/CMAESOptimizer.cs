@@ -34,6 +34,9 @@ public partial class CMAESOptimizer<T, TInput, TOutput> : OptimizerBase<T, TInpu
     /// no second copy that could disagree with it.</summary>
     private CMAESOptimizerOptions<T, TInput, TOutput> _options => (CMAESOptimizerOptions<T, TInput, TOutput>)Options;
 
+    /// <inheritdoc/>
+    internal override string RunLengthSetting => nameof(GeneticAlgorithmOptimizerOptions<T, TInput, TOutput>.MaxGenerations);
+
     /// <summary>
     /// The current population of candidate solutions.
     /// </summary>

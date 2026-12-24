@@ -232,6 +232,9 @@ public partial class GeneticAlgorithmOptimizer<T, TInput, TOutput> : OptimizerBa
     /// </summary>
     protected override bool SkipTrainingInEvaluation => true;
 
+    /// <inheritdoc/>
+    internal override string RunLengthSetting => nameof(GeneticAlgorithmOptimizerOptions<T, TInput, TOutput>.MaxGenerations);
+
     public override OptimizationAlgorithmOptions<T, TInput, TOutput> GetOptions()
     {
         return _geneticOptions;
