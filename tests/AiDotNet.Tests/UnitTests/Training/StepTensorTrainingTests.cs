@@ -280,6 +280,66 @@ public class StepTensorTrainingTests
     }
 
     [Fact(Timeout = 120000)]
+    public async Task LearningRateThatChangesEveryStep_CompilesOnce()
+    {
+        await Task.Yield();
+        var network = Network(4, 1, new DenseLayer<double>(1, (IActivationFunction<double>)new IdentityActivation<double>()));
+        var optimizer = new AiDotNet.Optimizers.AdamOptimizer<double, Tensor<double>, Tensor<double>>(network,
+            new AiDotNet.Models.Options.AdamOptimizerOptions<double, Tensor<double>, Tensor<double>>
+            {
+                InitialLearningRate = 0.01,
+                LearningRateScheduler = new AiDotNet.LearningRateSchedulers.LambdaLRScheduler(0.01, step => 1.0 / (1.0 + step)),
+                SchedulerStepMode = AiDotNet.LearningRateSchedulers.SchedulerStepMode.StepPerBatch,
+            });
+        network.SetBaseTrainOptimizer(optimizer);
+        var rates = new HashSet<double>();
+        int before = CompiledTapeTrainingStep<double>.TraceCount;
+        for (int step = 0; step < 12; step++)
+        {
+            network.Train(Wave<double>(step, 3, 4), Wave<double>(2.0 * step, 3, 1));
+            rates.Add(optimizer.GetCurrentLearningRate());
+        }
+
+        Assert.True(rates.Count >= 11, $"the learning rate took only {rates.Count} values");
+        Assert.True(CompiledTapeTrainingStep<double>.GetFusedStepCount() > 0, "no compiled step ran");
+        Assert.InRange(CompiledTapeTrainingStep<double>.TraceCount - before, 1, 2);
+    }
+
+    [Fact(Timeout = 120000)]
+    public async Task PlansOfEarlierSettings_AreFreed()
+    {
+        await Task.Yield();
+        var attention = new MultiHeadAttentionLayer<double>(2, 4);
+        var network = Network(8, 1, attention, new DenseLayer<double>(1, (IActivationFunction<double>)new IdentityActivation<double>()));
+        var plans = PlansOfChangingSettings(network, attention, changes: 12);
+
+        for (int i = 0; i < 3; i++)
+        {
+            GC.Collect();
+            GC.WaitForPendingFinalizers();
+        }
+
+        Assert.True(plans.Count >= 12, $"only {plans.Count} plans were made");
+        Assert.InRange(plans.Count(plan => plan.IsAlive), 0, 2);
+        GC.KeepAlive(network);
+    }
+
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+    private static List<WeakReference> PlansOfChangingSettings(
+        FeedForwardNeuralNetwork<double> network, MultiHeadAttentionLayer<double> attention, int changes)
+    {
+        var plans = new List<WeakReference>();
+        for (int change = 0; change < changes; change++)
+        {
+            attention.UseCausalMask = change % 2 == 1;
+            network.Train(Wave<double>(change, 2, 4, 8), Wave<double>(2.0 * change, 2, 4, 1));
+            foreach (object plan in CompiledTapeTrainingStep<double>.ConfiguredPlansOf(network))
+                if (!plans.Any(known => ReferenceEquals(known.Target, plan))) plans.Add(new WeakReference(plan));
+        }
+        return plans;
+    }
+
+    [Fact(Timeout = 120000)]
     public async Task NonFiniteGradients_AreWarnedAboutOnce()
     {
         await Task.Yield();

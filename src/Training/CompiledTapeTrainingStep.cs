@@ -1880,6 +1880,7 @@ public static partial class CompiledTapeTrainingStep<T>
         out StepTensorTrace<T>? reads)
     {
         IReadOnlyList<TensorHolder> Held() => TensorHolders.Collect(owner, layers);
+        t_traceCount++;
         var settings = new List<ModelSetting>();
         var before = TensorHolders.Collect(owner, layers, settings);
         var unread = CurrentState.unreadSettings;
@@ -1944,6 +1945,7 @@ public static partial class CompiledTapeTrainingStep<T>
         out bool trainsItsOwnStep,
         out string? reason)
     {
+        t_traceCount++;
         // A compiled plan keeps its traced buffers: they must be fresh and outside any per-step arena.
         using var freshAllocations = FirstCompiledStepAllocationScope.Enter(true);
         using var closureRecording = ClosureObjectiveGuard<T>.BeginRecording();
@@ -1975,6 +1977,11 @@ public static partial class CompiledTapeTrainingStep<T>
         guard?.AttachTo(plan);
         return plan;
     }
+
+    [ThreadStatic] private static int t_traceCount;
+
+    /// <summary>Training steps this thread has traced for compilation (diagnostics and tests).</summary>
+    internal static int TraceCount => t_traceCount;
 
     [ThreadStatic] private static long t_checkTicks;
 

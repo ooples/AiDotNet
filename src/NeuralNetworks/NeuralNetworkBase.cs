@@ -19919,12 +19919,13 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         int needed = ActiveMixedPrecisionContext is null ? 1 : NonFiniteObservationsUnderLossScaling;
         if (_nonFiniteObservations >= needed) return;
 
+        // Anything still on the device waits for it: look at steps 1, 2, 4, ... 32 and then every 50th.
+        bool lookAtDevice = !Engine.SupportsGpu || step % 50 == 0 || (step <= 32 && (step & (step - 1)) == 0);
         bool nonFinite;
         if (_lastSteppedPlan is { } stepped && stepped.TryGetTarget(out var plan))
         {
-            // A device plan's verdict waits for the device: look at steps 1, 2, 4, ... 32 and then every 50th. The plan
-            // counts its skipped steps, so none in between is missed.
-            if (Engine.SupportsGpu && step % 50 != 0 && (step > 32 || (step & (step - 1)) != 0)) return;
+            // The plan counts its skipped steps, so none in between is missed.
+            if (!lookAtDevice) return;
             nonFinite = ActiveMixedPrecisionContext is null
                 ? Training.CompiledTapeTrainingStep<T>.PlanSkippedUpdates(plan) > 0
                 : LastStepHadNonFiniteGradients;
@@ -19932,11 +19933,17 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         else
         {
             nonFinite = LastStepHadNonFiniteGradients;
+            // Without a clip nothing looked at the gradients; the loss tells the same story.
+            if (!nonFinite && (lookAtDevice || _pendingLossTensor is null) && LastLoss is { } lossValue)
+            {
+                double value = NumOps.ToDouble(lossValue);
+                nonFinite = double.IsNaN(value) || double.IsInfinity(value);
+            }
         }
 
         _nonFiniteObservations = nonFinite ? _nonFiniteObservations + 1 : 0;
         if (_nonFiniteObservations < needed) return;
-        System.Diagnostics.Trace.TraceWarning($"[AiDotNet] {GetType().Name}: the gradients contained NaN or infinite values "
+        System.Diagnostics.Trace.TraceWarning($"[AiDotNet] {GetType().Name}: the loss or the gradients contained NaN or infinite values "
             + $"by training step {step}. Check the learning rate, the input data and the loss. "
             + "This is reported once per training; LastStepHadNonFiniteGradients tells it for every step.");
     }
