@@ -485,8 +485,22 @@ public class PredictionStats<T>
     /// This is especially useful for time series data like speech recognition, gesture recognition,
     /// or any data where timing may vary.
     /// </remarks>
-    private T _dynamicTimeWarping = ZeroValue;
-    public T DynamicTimeWarping { get { EnsureFullStatsComputed(); return _dynamicTimeWarping; } private set { _dynamicTimeWarping = value; } }
+    /// <exception cref="InvalidOperationException">The saved result contains neither this value nor the data needed to compute it.</exception>
+    [JsonIgnore]
+    public T DynamicTimeWarping
+    {
+        get => _dynamicTimeWarping.Read(nameof(DynamicTimeWarping), StatisticsHelper<T>.CalculateDynamicTimeWarping);
+        private set => _dynamicTimeWarping = PairwiseStatistic<T>.Known(value);
+    }
+    private PairwiseStatistic<T> _dynamicTimeWarping = PairwiseStatistic<T>.Known(ZeroValue);
+
+    // Null in a file means that the value was not calculated.
+    [JsonProperty(nameof(DynamicTimeWarping), NullValueHandling = NullValueHandling.Include)]
+    private object? StoredDynamicTimeWarping
+    {
+        get => _dynamicTimeWarping.ToStore(StatisticsHelper<T>.CalculateDynamicTimeWarping);
+        set => _dynamicTimeWarping = PairwiseStatistic<T>.FromStore(value);
+    }
 
     /// <summary>
     /// Information about the statistical distribution that best fits the prediction data.
@@ -507,6 +521,15 @@ public class PredictionStats<T>
     public DistributionFitResult<T> BestDistributionFit { get { EnsureFullStatsComputed(); return _bestDistributionFit; } private set { _bestDistributionFit = value; } }
 
     /// <summary>
+    /// Whether only <see cref="R2"/> was calculated, as in the scoring of every training step. The other values are
+    /// placeholders then, so a finished result replaces these statistics by complete ones.
+    /// </summary>
+    internal bool HoldsOnlyR2 { get; private set; }
+
+    private PredictionStatsInputs<T>? _deferredInputs;
+    private bool _fullStatsComputed;
+
+    /// <summary>
     /// Creates a new PredictionStats instance and calculates all prediction metrics.
     /// </summary>
     /// <param name="inputs">The inputs containing actual values, predicted values, and calculation parameters.</param>
@@ -522,9 +545,6 @@ public class PredictionStats<T>
     /// - NumberOfParameters: How many features your model uses
     /// - Other settings that control specific calculations
     /// </remarks>
-    private PredictionStatsInputs<T>? _deferredInputs;
-    private bool _fullStatsComputed;
-
     internal PredictionStats(PredictionStatsInputs<T> inputs)
     {
         _numOps = MathHelper.GetNumericOperations<T>();
@@ -568,6 +588,9 @@ public class PredictionStats<T>
 
             // Store inputs for lazy computation of the remaining 30+ metrics
             _deferredInputs = inputs;
+
+            // It compares every pair of rows, so it is computed on its own when it is read.
+            _dynamicTimeWarping = PairwiseStatistic<T>.Pending(inputs.Actual, inputs.Predicted);
         }
     }
 
@@ -682,6 +705,7 @@ public class PredictionStats<T>
     {
         var stats = new PredictionStats<T>(new());
         stats.R2 = r2;
+        stats.HoldsOnlyR2 = true;
         return stats;
     }
 
@@ -753,7 +777,6 @@ public class PredictionStats<T>
         T pearson = StatisticsHelper<T>.CalculatePearsonCorrelationCoefficient(actual, predicted);
         T spearman = StatisticsHelper<T>.CalculateSpearmanRankCorrelationCoefficient(actual, predicted);
         T kendall = StatisticsHelper<T>.CalculateKendallTau(actual, predicted);
-        T dtw = StatisticsHelper<T>.CalculateDynamicTimeWarping(actual, predicted);
 
         (T Lower, T Upper) predInterval = StatisticsHelper<T>.CalculatePredictionIntervals(actual, predicted, confidenceLevel);
         T predIntervalCov = StatisticsHelper<T>.CalculatePredictionIntervalCoverage(actual, predicted, predInterval.Lower, predInterval.Upper);
@@ -780,7 +803,6 @@ public class PredictionStats<T>
         PearsonCorrelation = pearson;
         SpearmanCorrelation = spearman;
         KendallTau = kendall;
-        DynamicTimeWarping = dtw;
         PredictionInterval = predInterval;
         PredictionIntervalCoverage = predIntervalCov;
         ConfidenceInterval = confInterval;
