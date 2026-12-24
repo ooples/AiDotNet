@@ -78,7 +78,7 @@ public abstract class ConstraintBasedBase<T> : CausalDiscoveryBase<T>
     private protected EdgeKnowledge Knowledge { get; private set; } = new(null, null);
 
     /// <summary>The configured independence test on <paramref name="data"/>.</summary>
-    private protected IIndependenceTest IndependenceTestOf(Matrix<T> data)
+    private protected virtual IIndependenceTest IndependenceTestOf(Matrix<T> data)
     {
         if (_independenceTest == ConditionalIndependenceTest.FisherZ) return StatisticsOf(data);
         double[] values = CausalTensorHelpers.ToDoubles(Tensor<T>.FromMatrix(data));
