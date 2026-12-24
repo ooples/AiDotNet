@@ -137,6 +137,42 @@ public class STLOptionsTests
             new[] { -15.888880464270333, 16.987940109006562, 0.16113292837489468, 25.030280913758773, -24.05123948735775 });
     }
 
+    public static IEnumerable<object[]> ExactDates()
+    {
+        long day = TimeSpan.TicksPerDay;
+        // A start like DateTime.UtcNow, the last tick of a day, and a step that is no whole number of milliseconds and reaches
+        // midnight with the fifth forecast.
+        yield return new object[] { Start.AddTicks(495123456789), day, false };
+        yield return new object[] { Start.AddTicks(day - 1), day, false };
+        yield return new object[] { Start.AddTicks(day - 1000 * (Count + 5)), 1000L, false };
+        yield return new object[] { Start.AddTicks(day - 1000 * (Count + 5) - 1), 1000L, true };
+        yield return new object[] { Start.AddTicks(day - 1), day, true };
+    }
+
+    [Theory]
+    [MemberData(nameof(ExactDates))]
+    public void Dates_and_steps_are_kept_to_the_tick(DateTime start, long step, bool listed)
+    {
+        DateTime Date(int t) => start.AddTicks(step * t);
+        double Factor(int t) => WeekdayFactors[(int)Date(t).DayOfWeek];
+        STLDecomposition<double> plain = Fit();
+        STLDecomposition<double> model = Fit(o =>
+        {
+            if (listed) o.Dates = Enumerable.Range(0, Count).Select(Date).ToArray();
+            else (o.StartDate, o.Interval) = (start, TimeSpan.FromTicks(step));
+            o.AdjustForDayOfWeek = true;
+            o.DayOfWeekFactors = new Vector<double>(WeekdayFactors);
+        }, Series(Factor));
+        double[] expected = plain.Predict(Times(Count + 14)).ToArray().Select((value, t) => value * Factor(t)).ToArray();
+
+        var loaded = new STLDecomposition<double>();
+        loaded.Deserialize(model.Serialize());
+        foreach (var copy in new[] { model, loaded, Assert.IsType<STLDecomposition<double>>(model.DeepCopy()) })
+        {
+            Assert.True(LargestGap(expected, copy.Predict(Times(Count + 14)).ToArray()) < 1e-6);
+        }
+    }
+
     [Fact]
     public void Given_weekday_factors_are_divided_out_and_put_back()
     {
@@ -286,8 +322,6 @@ public class STLOptionsTests
         Assert.Contains("must be positive", Message(o => { o.StartDate = Start; o.AdjustForDayOfWeek = true; o.DayOfWeekFactors = new Vector<double>(7); }));
         Assert.Contains("needs 7 factors", Message(o => { o.StartDate = Start; o.AdjustForDayOfWeek = true; o.DayOfWeekFactors = new Vector<double>(6); }));
         Assert.Contains("Dates has 3 entries", Message(o => { o.AdjustForDayOfWeek = true; o.Dates = Enumerable.Range(0, 3).Select(i => Start.AddDays(i)).ToArray(); }));
-        Assert.Contains("finer than a millisecond", Message(o => { o.StartDate = new DateTime(2020, 1, 2).AddTicks(-24000); o.Interval = TimeSpan.FromTicks(1000); o.AdjustForDayOfWeek = true; }));
-        Assert.Contains("observation 0", Message(o => { o.StartDate = Start.AddTicks(1); o.AdjustForDayOfWeek = true; }));
         Vector<double> low = Series();
         low[4] = 0.0;
         Assert.Contains("index 4", Message(o => { o.StartDate = Start; o.AdjustForDayOfWeek = true; }, low));

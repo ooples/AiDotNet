@@ -602,10 +602,11 @@ public partial class STLDecomposition<T> : TimeSeriesModelBase<T>
     [AiDotNet.Attributes.FittedParameter]
     private double[] _adjustedAr = Array.Empty<double>();
 
-    // The dates of the rows (milliseconds, and any future ones given), how they go on, and the calendar factors in use.
-    // Empty or zero without a calendar adjustment.
+    // The dates of the rows (milliseconds and the ticks beyond them, and any future ones given), how they go on, and the
+    // calendar factors in use. Empty or zero without a calendar adjustment.
     private double[] _rowDates = Array.Empty<double>();
-    private double _stepMilliseconds;
+    private int[] _rowTicks = Array.Empty<int>();
+    private long _stepTicks;
     private int _stepMonths;
     private int _stepDayOfMonth;
     private bool _stepWorkingDays;
@@ -620,16 +621,18 @@ public partial class STLDecomposition<T> : TimeSeriesModelBase<T>
     {
         if (_rowDates.Length == 0) return 1.0;
         DateTime date = position < _rowDates.Length
-            ? CalendarAdjustment.FromMilliseconds(_rowDates[position])
+            ? RowDate(position)
             : CalendarAdjustment.After(
-                CalendarAdjustment.FromMilliseconds(_rowDates[_rowDates.Length - 1]),
-                new CalendarAdjustment.Step(_stepMilliseconds, _stepMonths, _stepDayOfMonth, _stepWorkingDays),
+                RowDate(_rowDates.Length - 1),
+                new CalendarAdjustment.Step(_stepTicks, _stepMonths, _stepDayOfMonth, _stepWorkingDays),
                 position - _rowDates.Length + 1);
         double factor = HolidayFactor(date);
         if (_dayOfWeekFactors.Length > 0) factor *= _dayOfWeekFactors[(int)date.DayOfWeek];
         if (_monthOfYearFactors.Length > 0) factor *= _monthOfYearFactors[date.Month - 1];
         return factor;
     }
+
+    private DateTime RowDate(int row) => CalendarAdjustment.FromParts(_rowDates[row], _rowTicks[row]);
 
     private double HolidayFactor(DateTime date)
     {
@@ -661,6 +664,7 @@ public partial class STLDecomposition<T> : TimeSeriesModelBase<T>
         if (o.AdjustForMonthOfYear && o.MonthOfYearFactors is { } months) _monthOfYearFactors = CheckedFactors(months, 12, nameof(o.MonthOfYearFactors));
 
         _rowDates = dates.Select(CalendarAdjustment.ToMilliseconds).ToArray();
+        _rowTicks = dates.Select(CalendarAdjustment.TicksBeyondMilliseconds).ToArray();
         if (estimateDays || estimateMonths)
         {
             double[] known = series.Select((value, t) => value / CalendarFactorAt(t)).ToArray();
@@ -704,23 +708,10 @@ public partial class STLDecomposition<T> : TimeSeriesModelBase<T>
             }
         }
 
-        // The dates are kept in whole milliseconds, so finer ones would move and could fall on another day.
-        const string Finer = "is finer than a millisecond, which a calendar adjustment cannot keep. Round it to milliseconds.";
-        if (interval is { } spacing && spacing.Ticks % TimeSpan.TicksPerMillisecond != 0)
-        {
-            throw new ArgumentException($"Interval ({spacing}) {Finer}");
-        }
-
-        int fine = Array.FindIndex(dates, date => date.Ticks % TimeSpan.TicksPerMillisecond != 0);
-        if (fine >= 0)
-        {
-            throw new ArgumentException($"The date of observation {fine} ({dates[fine]:O}) {Finer}");
-        }
-
         CalendarAdjustment.Step next = interval is { } length
-            ? new CalendarAdjustment.Step(length.TotalMilliseconds, 0, 0, false)
+            ? new CalendarAdjustment.Step(length.Ticks, 0, 0, false)
             : CalendarAdjustment.FindStep(dates);
-        _stepMilliseconds = next.Milliseconds;
+        _stepTicks = next.Ticks;
         _stepMonths = next.Months;
         _stepDayOfMonth = next.DayOfMonth;
         _stepWorkingDays = next.WorkingDays;
@@ -749,7 +740,8 @@ public partial class STLDecomposition<T> : TimeSeriesModelBase<T>
     private void ClearCalendar()
     {
         _rowDates = _dayOfWeekFactors = _monthOfYearFactors = _holidayDates = _holidayFactors = Array.Empty<double>();
-        _stepMilliseconds = 0.0;
+        _rowTicks = Array.Empty<int>();
+        _stepTicks = 0;
         _stepMonths = _stepDayOfMonth = 0;
         _stepWorkingDays = false;
         _outliersReplaced = 0;

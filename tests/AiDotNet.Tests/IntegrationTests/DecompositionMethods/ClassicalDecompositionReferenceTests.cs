@@ -46,10 +46,10 @@ public class ClassicalDecompositionReferenceTests
     }
 
     [Fact]
-    public void Calendar_conversion_does_not_round_the_last_tick_up_to_tomorrow()
+    public void Calendar_conversion_keeps_the_last_tick_before_tomorrow()
     {
         var date = new DateTime(2020, 1, 2).AddTicks(-1);
-        Assert.Equal(date.Date, CalendarAdjustment.FromMilliseconds(CalendarAdjustment.ToMilliseconds(date)).Date);
+        Assert.Equal(date, CalendarAdjustment.FromParts(CalendarAdjustment.ToMilliseconds(date), CalendarAdjustment.TicksBeyondMilliseconds(date)));
     }
 
     [Theory]
