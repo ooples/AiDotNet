@@ -106,10 +106,8 @@ public partial class RandomForestClassifier<T> : EnsembleClassifierBase<T>, ITre
     /// Initializes a new instance of the RandomForestClassifier class.
     /// </summary>
     /// <param name="options">Configuration options for the Random Forest.</param>
-    /// <param name="regularization">Optional regularization strategy.</param>
-    public RandomForestClassifier(RandomForestClassifierOptions<T>? options = null,
-        IRegularization<T, Matrix<T>, Vector<T>>? regularization = null)
-        : base(options ?? new RandomForestClassifierOptions<T>(), regularization, new CrossEntropyWithLogitsLoss<T>())
+    public RandomForestClassifier(RandomForestClassifierOptions<T>? options = null)
+        : base(options ?? new RandomForestClassifierOptions<T>(), new CrossEntropyWithLogitsLoss<T>())
     {
     }
 
