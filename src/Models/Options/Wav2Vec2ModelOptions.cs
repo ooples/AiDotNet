@@ -97,6 +97,7 @@ public class Wav2Vec2ModelOptions : AudioNeuralNetworkOptions
     {
         ValidateCore();
         if (FeatureEncoderDim < 1) throw new ArgumentException("FeatureEncoderDim must be at least 1.");
+        if (!(LearningRate > 0) || double.IsInfinity(LearningRate)) throw new ArgumentException("LearningRate must be positive and finite.");
         Pretraining?.Validate();
         if (MaxAudioLengthSeconds < 1) throw new ArgumentException("MaxAudioLengthSeconds must be at least 1.");
         foreach (var (name, rate) in new[] { (nameof(FinalDropout), FinalDropout), (nameof(HiddenDropout), HiddenDropout), (nameof(AttentionDropout), AttentionDropout),
@@ -145,19 +146,25 @@ public class Wav2Vec2ModelOptions : AudioNeuralNetworkOptions
 
     /// <summary>Gets or sets the share of the encoder input's channels set to zero in training, in spans of 64 channels
     /// (fairseq's <c>mask_channel_prob</c>).</summary>
+    /// <value>Defaults to 0.1 of the channels before spans overlap.</value>
+    /// <remarks><para><b>For Beginners:</b> Hiding some channels encourages the model to use other sound features.</para></remarks>
     [AiDotNet.Attributes.PaperDefault(0.1, Source = "The authors' base_960h.yaml (fairseq, examples/wav2vec/config/finetuning).")]
     public double MaskFeatureProbability { get; set; } = 0.1;
 
     /// <summary>Gets or sets Adam's peak learning rate.</summary>
+    /// <value>Defaults to 1e-4 for transcription.</value>
+    /// <remarks><para><b>For Beginners:</b> This limits the step size when adapting the encoder to transcripts.</para></remarks>
     [AiDotNet.Attributes.PaperDefault(0.0001, Source = "The authors' base_960h.yaml (fairseq, examples/wav2vec/config/finetuning).")]
     public double LearningRate { get; set; } = 1e-4;
 
-    /// <summary>The network these options describe.</summary>
-    /// <summary>Gets or sets the width of the seven feature-encoder convolutions (512).</summary>
+    /// <summary>Gets or sets the width of the seven feature-encoder convolutions.</summary>
+    /// <value>Defaults to 512 channels per convolution.</value>
+    /// <remarks><para><b>For Beginners:</b> More channels let each stage detect more sound patterns but use more memory.</para></remarks>
     [AiDotNet.Attributes.PaperDefault(512, Source = "Baevski et al. 2020, Sec. 4.2: seven blocks of 512 channels.")]
     public int FeatureEncoderDim { get; set; } = 512;
 
     /// <summary>Gets or sets the self-supervised pre-training settings; unset, the model learns to transcribe.</summary>
+    /// <value>Defaults to <see langword="null"/> for transcription. Supply settings for self-supervised learning.</value>
     /// <remarks>
     /// <para>With these set, <c>Train</c> reads unlabeled recordings and ignores the target, <c>Predict</c> returns the
     /// encoder's representations, and the model has no transcription head. The rate, dropout and LayerDrop then come from

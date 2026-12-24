@@ -1971,6 +1971,7 @@ AiDotNet.Audio.MusicGen.MusicGenModel<T>.PaperOptimizerVariant.get -> string?
 AiDotNet.Audio.MusicGen.MusicGenModel<T>.FrameRate.get -> double
 AiDotNet.Audio.MusicGen.MusicGenModel<T>.IsOnnxMode.get -> bool
 AiDotNet.Audio.LanguageIdentification.Wav2Vec2LanguageIdentifier<T>.LoadTorchWeights(System.Func<string!, int[]!, double[]!>! read) -> void
+AiDotNet.Audio.SpeechRecognition.Wav2Vec2Model<T>.LoadEncoderTorchWeights(System.Func<string!, int[]!, double[]!>! read) -> void
 AiDotNet.Audio.SpeechRecognition.Wav2Vec2Model<T>.LoadTorchWeights(System.Func<string!, int[]!, double[]!>! read) -> void
 override AiDotNet.Audio.MusicGen.MusicGenModel<T>.SelectTrainableParametersForTraining(System.Collections.Generic.IReadOnlyList<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>! parameters) -> System.Collections.Generic.IReadOnlyList<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!
 AiDotNet.Audio.Generation.SpeechTokenizerOptions.SpeechTokenizerOptions() -> void
@@ -31804,6 +31805,7 @@ AiDotNet.Models.Options.Wav2Vec2ModelOptions.Pretraining.get -> AiDotNet.Models.
 AiDotNet.Models.Options.Wav2Vec2ModelOptions.Pretraining.set -> void
 AiDotNet.Models.Options.Wav2Vec2PretrainingOptions
 AiDotNet.Models.Options.Wav2Vec2PretrainingOptions.Wav2Vec2PretrainingOptions() -> void
+AiDotNet.Models.Options.Wav2Vec2PretrainingOptions.Wav2Vec2PretrainingOptions(AiDotNet.Models.Options.Wav2Vec2PretrainingOptions! other) -> void
 AiDotNet.Models.Options.Wav2Vec2PretrainingOptions.NumQuantizationGroups.get -> int
 AiDotNet.Models.Options.Wav2Vec2PretrainingOptions.NumQuantizationGroups.set -> void
 AiDotNet.Models.Options.Wav2Vec2PretrainingOptions.QuantizationCodebookSize.get -> int
