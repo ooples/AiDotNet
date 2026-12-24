@@ -466,6 +466,35 @@ public abstract partial class AudioNeuralNetworkBase<T> : NeuralNetworkBase<T>, 
             "single pooled frame, which gives any downstream attention a sequence of length one.");
     }
 
+    /// <inheritdoc />
+    /// <remarks>Layerless models retain explicit selections. For waveform networks, feature indices
+    /// do not select samples or frames from a recording.</remarks>
+    public override void SetActiveFeatureIndices(IEnumerable<int> featureIndices)
+    {
+        if (featureIndices is null) throw new ArgumentNullException(nameof(featureIndices));
+        if (Layers.Count == 0)
+        {
+            base.SetActiveFeatureIndices(featureIndices);
+            return;
+        }
+        foreach (int index in featureIndices)
+            if (index < 0) throw new ArgumentOutOfRangeException(nameof(featureIndices), "Feature indices cannot be negative.");
+    }
+
+    // Follow NeuralNetworkBase's precedence. The process-wide default is only a fallback for a missing options seed.
+    private protected static int ResolveWaveformSeed(NeuralNetworkArchitecture<T> architecture, int? optionsSeed)
+        => architecture.HasExplicitRandomSeed ? architecture.RandomSeed.GetValueOrDefault()
+            : optionsSeed ?? architecture.RandomSeed ?? 42;
+
+    /// <summary>Validates raw mono waveforms before folding the optional channel axis into the batch layout.</summary>
+    private protected static (int Rows, int Samples) MonoWaveformDimensions(Tensor<T> audio)
+    {
+        if (audio is null) throw new ArgumentNullException(nameof(audio));
+        if (audio.Rank is < 1 or > 3 || audio.Length == 0 || (audio.Rank == 3 && audio.Shape[1] != 1))
+            throw new ArgumentException("Expected nonempty mono audio shaped [samples], [batch, samples] or [batch, 1, samples].", nameof(audio));
+        return (audio.Rank == 1 ? 1 : audio.Shape[0], audio.Shape[audio.Rank - 1]);
+    }
+
     /// <summary>
     /// Postprocesses model output into the final result format.
     /// </summary>

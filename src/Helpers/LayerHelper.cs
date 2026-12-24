@@ -19922,9 +19922,26 @@ public static partial class LayerHelper<T>
 
     #region Emotion Models (Batch 5)
 
+    /// <summary>Creates the native Emotion2Vec layers for emotion classification.</summary>
+    /// <param name="architecture">The waveform model architecture, without custom layers.</param>
+    /// <param name="options">Encoder and output dimensions, regularization and initialization seed. Null selects the model defaults.</param>
+    /// <returns>The initialized waveform encoder and output layers in the model's parameter order.</returns>
+    /// <remarks>
+    /// <para><b>For Beginners:</b> The encoder describes short parts of a recording. The head combines these descriptions into emotion scores.</para>
+    /// </remarks>
+    public static IEnumerable<ILayer<T>> CreateDefaultEmotion2VecLayers(
+        NeuralNetworkArchitecture<T> architecture, AiDotNet.Audio.Emotion.Emotion2VecOptions? options = null)
+    {
+        var native = AiDotNet.Audio.Emotion.Emotion2Vec<T>.BuildNativeLayers(
+            architecture, options ?? new AiDotNet.Audio.Emotion.Emotion2VecOptions(), AiDotNet.Tensors.Engines.AiDotNetEngine.Current);
+        // Expose the waveform encoder and pooled emotion classifier in training order.
+        foreach (var layer in native.Layers) yield return layer;
+    }
+
     /// <summary>
     /// Creates default emotion2vec layers for speech emotion recognition.
     /// </summary>
+    [Obsolete("Emotion2Vec<T> builds the published network itself. These layers are a generic transformer over mel bands.")]
     public static IEnumerable<ILayer<T>> CreateDefaultEmotion2VecLayers(
         int numMels = 80,
         int transformerDim = 768,
@@ -19960,9 +19977,26 @@ public static partial class LayerHelper<T>
         yield return new DenseLayer<T>(numClasses, identityActivation);
     }
 
+    /// <summary>Creates the native HuBERTSER layers for emotion classification.</summary>
+    /// <param name="architecture">The waveform model architecture, without custom layers.</param>
+    /// <param name="options">Encoder and output dimensions, regularization and initialization seed. Null selects the model defaults.</param>
+    /// <returns>The initialized waveform encoder and output layers in the model's parameter order.</returns>
+    /// <remarks>
+    /// <para><b>For Beginners:</b> The encoder describes short parts of a recording. The head combines these descriptions into emotion scores.</para>
+    /// </remarks>
+    public static IEnumerable<ILayer<T>> CreateDefaultHuBERTSERLayers(
+        NeuralNetworkArchitecture<T> architecture, AiDotNet.Audio.Emotion.HuBERTSEROptions? options = null)
+    {
+        var native = AiDotNet.Audio.Emotion.HuBERTSER<T>.BuildNativeLayers(
+            architecture, options ?? new AiDotNet.Audio.Emotion.HuBERTSEROptions(), AiDotNet.Tensors.Engines.AiDotNetEngine.Current);
+        // Expose the HuBERT encoder and utterance pooling and classification layers in training order.
+        foreach (var layer in native.Layers) yield return layer;
+    }
+
     /// <summary>
     /// Creates default HuBERT-SER layers for speech emotion recognition.
     /// </summary>
+    [Obsolete("HuBERTSER<T> builds the published network itself. These layers are a generic transformer.")]
     public static IEnumerable<ILayer<T>> CreateDefaultHuBERTSERLayers(
         int numMels = 80,
         int transformerDim = 768,
@@ -20722,9 +20756,26 @@ public static partial class LayerHelper<T>
             depth: numBandRnnLayers, bandUnits: bandRnnHiddenSize, frameUnits: sequenceRnnHiddenSize, maskHidden: 4 * fusionDim, residual: false);
     }
 
+    /// <summary>Creates the native WavLMSpeaker layers for speaker embedding.</summary>
+    /// <param name="architecture">The waveform model architecture, without custom layers.</param>
+    /// <param name="options">Encoder and output dimensions, regularization and initialization seed. Null selects the model defaults.</param>
+    /// <returns>The initialized waveform encoder and output layers in the model's parameter order.</returns>
+    /// <remarks>
+    /// <para><b>For Beginners:</b> The encoder describes short parts of a recording. The head combines these descriptions into a speaker embedding.</para>
+    /// </remarks>
+    public static IEnumerable<ILayer<T>> CreateDefaultWavLMSpeakerLayers(
+        NeuralNetworkArchitecture<T> architecture, AiDotNet.Audio.Speaker.WavLMSpeakerOptions? options = null)
+    {
+        var native = AiDotNet.Audio.Speaker.WavLMSpeaker<T>.BuildNativeLayers(
+            architecture, options ?? new AiDotNet.Audio.Speaker.WavLMSpeakerOptions(), AiDotNet.Tensors.Engines.AiDotNetEngine.Current);
+        // Expose the waveform encoder, time-delay layers and X-vector speaker projection in training order.
+        foreach (var layer in native.Layers) yield return layer;
+    }
+
     /// <summary>
     /// Creates default layers for the WavLM Speaker verification model.
     /// </summary>
+    [Obsolete("WavLMSpeaker<T> builds the published network itself. These layers are a generic transformer.")]
     public static IEnumerable<ILayer<T>> CreateDefaultWavLMSpeakerLayers(
         int hiddenDim = 768, int numLayers = 12, int numAttentionHeads = 12,
         int feedForwardDim = 3072, int featureEncoderDim = 512,
@@ -20787,9 +20838,26 @@ public static partial class LayerHelper<T>
         yield return new DenseLayer<T>(numClasses, identityActivation);
     }
 
+    /// <summary>Creates the native WavLMSER layers for emotion classification.</summary>
+    /// <param name="architecture">The waveform model architecture, without custom layers.</param>
+    /// <param name="options">Encoder and output dimensions, regularization and initialization seed. Null selects the model defaults.</param>
+    /// <returns>The initialized waveform encoder and output layers in the model's parameter order.</returns>
+    /// <remarks>
+    /// <para><b>For Beginners:</b> The encoder describes short parts of a recording. The head combines these descriptions into emotion scores.</para>
+    /// </remarks>
+    public static IEnumerable<ILayer<T>> CreateDefaultWavLMSERLayers(
+        NeuralNetworkArchitecture<T> architecture, AiDotNet.Audio.Emotion.WavLMSEROptions? options = null)
+    {
+        var native = AiDotNet.Audio.Emotion.WavLMSER<T>.BuildNativeLayers(
+            architecture, options ?? new AiDotNet.Audio.Emotion.WavLMSEROptions(), AiDotNet.Tensors.Engines.AiDotNetEngine.Current);
+        // Expose the WavLM encoder and pooled utterance classifier in training order.
+        foreach (var layer in native.Layers) yield return layer;
+    }
+
     /// <summary>
     /// Creates default layers for the WavLM-SER emotion recognition model.
     /// </summary>
+    [Obsolete("WavLMSER builds the published network itself. These layers are a generic transformer.")]
     public static IEnumerable<ILayer<T>> CreateDefaultWavLMSERLayers(
         int hiddenDim = 768, int numLayers = 12, int numAttentionHeads = 12,
         int feedForwardDim = 3072, int featureEncoderDim = 512,
@@ -32781,89 +32849,6 @@ public static partial class LayerHelper<T>
     #endregion
 
     #region Diffusion-Conditioning Text Encoders
-
-    /// <summary>
-    /// Paper-faithful CLIP text encoder stack (Radford et al., ICML 2021).
-    /// Embedding → learned absolute positional encoding → N × post-LN
-    /// Transformer encoder (standard MHA, GELU FFN @ 4× hidden) → final
-    /// LayerNorm.
-    /// </summary>
-    /// <remarks>
-    /// The CLIP <c>text_projection</c> (hidden → embedding) is NOT part of
-    /// this stack. Per Radford 2021 §3.1 it is applied only to the
-    /// EOS-pooled output, not to every sequence position; the
-    /// <see cref="AiDotNet.Diffusion.Conditioning.CLIPTextConditioner{T}.GetPooledEmbedding"/>
-    /// override applies it post-pool.
-    /// </remarks>
-    public static IEnumerable<ILayer<T>> CreateDefaultCLIPTextLayers(
-        int vocabSize, int maxSeqLen, int hiddenSize, int numLayers, int numHeads)
-    {
-        // Conditioner inputs are discrete token IDs; EmbeddingLayer enforces that contract.
-        yield return new EmbeddingLayer<T>(vocabularySize: vocabSize, embeddingDimension: hiddenSize);
-        yield return new PositionalEncodingLayer<T>(maxSequenceLength: maxSeqLen, embeddingSize: hiddenSize);
-        for (int i = 0; i < numLayers; i++)
-        {
-            yield return new TransformerEncoderLayer<T>(
-                numHeads: numHeads, feedForwardDim: hiddenSize * 4, embeddingSize: hiddenSize);
-        }
-        yield return new LayerNormalizationLayer<T>();
-    }
-
-    /// <summary>
-    /// Paper-faithful SigLIP text encoder stack (Zhai et al., ICCV 2023).
-    /// Same encoder body as CLIP. SigLIP does not have a separate
-    /// post-encoder text projection — the encoder output is used directly,
-    /// so this factory omits the projection layer.
-    /// </summary>
-    public static IEnumerable<ILayer<T>> CreateDefaultSigLIPTextLayers(
-        int vocabSize, int maxSeqLen, int hiddenSize, int numLayers, int numHeads) =>
-        CreateDefaultCLIPTextLayers(vocabSize, maxSeqLen, hiddenSize, numLayers, numHeads);
-
-    /// <summary>
-    /// Paper-faithful SigLIP2 text encoder stack (Tschannen et al. 2025).
-    /// Same encoder body as SigLIP.
-    /// </summary>
-    public static IEnumerable<ILayer<T>> CreateDefaultSigLIP2TextLayers(
-        int vocabSize, int maxSeqLen, int hiddenSize, int numLayers, int numHeads) =>
-        CreateDefaultCLIPTextLayers(vocabSize, maxSeqLen, hiddenSize, numLayers, numHeads);
-
-    /// <summary>
-    /// Paper-faithful T5 text encoder stack (Raffel et al., JMLR 2020).
-    /// Embedding → N × pre-LN RMSNorm Transformer block with T5 relative-bias
-    /// attention (Q/K/V/O bias-free) and GELU FFN @ 4× hidden → final RMSNorm.
-    /// One shared relative-position bias table is threaded through every
-    /// block (Raffel 2020 §2.1 footnote 5).
-    /// </summary>
-    public static IEnumerable<ILayer<T>> CreateDefaultT5TextLayers(
-        int vocabSize, int hiddenSize, int numLayers, int numHeads,
-        int numRelativePositionBuckets = 32, int relativePositionMaxDistance = 128)
-    {
-        yield return new EmbeddingLayer<T>(vocabularySize: vocabSize, embeddingDimension: hiddenSize);
-        // Vaswani 2017 §3.4 token-embedding scaling, preserved by Raffel 2020.
-        yield return new ConstantScaleLayer<T>(Math.Sqrt(hiddenSize));
-
-        // Paper-canonical T5: one relative position bias table shared by every block (Raffel 2020, Sec. 2.1).
-        // The stack owns it and hands each block the bias it computes once per forward, so no block holds a
-        // reference to another's tensor and the sharing survives clone, save and restore by construction.
-        yield return new T5EncoderStack<T>(
-            hiddenSize: hiddenSize,
-            numLayers: numLayers,
-            numHeads: numHeads,
-            numBuckets: numRelativePositionBuckets,
-            maxDistance: relativePositionMaxDistance);
-        yield return new RMSNormalizationLayer<T>();
-    }
-
-    /// <summary>
-    /// Paper-faithful DistilledT5 text encoder stack. Same architecture as
-    /// T5 but with half the layers, per the distillation recipe in
-    /// Sanh et al. 2019 (DistilBERT-style).
-    /// </summary>
-    public static IEnumerable<ILayer<T>> CreateDefaultDistilledT5TextLayers(
-        int vocabSize, int hiddenSize, int numLayers, int numHeads,
-        int numRelativePositionBuckets = 32, int relativePositionMaxDistance = 128) =>
-        CreateDefaultT5TextLayers(vocabSize, hiddenSize, numLayers, numHeads,
-            numRelativePositionBuckets, relativePositionMaxDistance);
 
     /// <summary>
     /// Paper-faithful Gemma text encoder stack (Gemma Team 2024).
