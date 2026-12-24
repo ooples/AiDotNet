@@ -21,9 +21,12 @@ namespace AiDotNet.CausalDiscovery.ConstraintBased;
 /// that the data cannot tell. The defaults are those of <c>causallearn.search.ConstraintBased.FCI.fci</c>.
 /// </para>
 /// <para>
-/// causal-learn 0.1.4.8 can give a different graph. It skips the first candidate set of every size in the
-/// Possible-D-SEP search, applies R4 only after R1 to R3 changed something, and accepts paths in R5 and R10 that are not
-/// uncovered. The graphs can also differ when the independence tests of a small sample contradict each other, because
+/// causal-learn 0.1.4.8 can give a different graph. Possible-D-SEP(x, y) holds every variable at the end of a path from x
+/// on which each inner variable is a collider or forms a triangle with its two neighbours (Spirtes, Glymour, and Scheines
+/// 2000). causal-learn follows such a path for one step beyond the neighbours of x only, drops variables whose
+/// predecessors are not possible ancestors, searches a graph from which it has already removed edges, and skips the first
+/// candidate set of every size, so it can keep an edge that a set of observed variables separates. It also applies R4 only
+/// after R1 to R3 changed something, and accepts paths in R5 and R10 that are not uncovered. The graphs can also differ when the independence tests of a small sample contradict each other, because
 /// the marks then depend on the order in which the rules are applied.
 /// </para>
 /// <para>
@@ -200,7 +203,8 @@ public class FCIAlgorithm<T> : ConstraintBasedBase<T>
 
         /// <summary>
         /// Removes the edge a - b when a subset of Possible-D-SEP(a, b) or Possible-D-SEP(b, a) separates them.
-        /// Subsets of the neighbours of a or of b were tested by the adjacency search.
+        /// Subsets of the neighbours of a or of b were tested by the adjacency search. The sets belong to the graph before
+        /// the first removal, whose colliders were oriented with its own edges.
         /// </summary>
         public void RemoveEdgesByPossibleDSep()
         {
@@ -210,13 +214,17 @@ public class FCIAlgorithm<T> : ConstraintBasedBase<T>
                 return;
             }
 
+            var edges = new List<(int A, int B, int[] First, int[] Second)>();
             for (int a = 0; a < _count; a++)
                 for (int b = a + 1; b < _count; b++)
-                    if (Adjacent(a, b) && (Separate(a, b, PossibleDSep(a, b)) || Separate(a, b, PossibleDSep(b, a))))
-                    {
-                        _marks[a, b] = EdgeEndpoint.None;
-                        _marks[b, a] = EdgeEndpoint.None;
-                    }
+                    if (Adjacent(a, b)) edges.Add((a, b, PossibleDSep(a, b), PossibleDSep(b, a)));
+
+            foreach (var (a, b, first, second) in edges)
+            {
+                if (!Separate(a, b, first) && !Separate(a, b, second)) continue;
+                _marks[a, b] = EdgeEndpoint.None;
+                _marks[b, a] = EdgeEndpoint.None;
+            }
         }
 
         /// <summary>
@@ -277,75 +285,39 @@ public class FCIAlgorithm<T> : ConstraintBasedBase<T>
         }
 
         /// <summary>
-        /// The variables that can be reached from x on a path on which every inner variable is a collider or closes a
-        /// triangle, restricted to possible ancestors of x or of the variable itself as in Tetrad and causal-learn;
-        /// without x and y, in descending order. causal-learn checks the restriction when it reaches a variable, before all
-        /// paths are known; an order-independent result checks it at the end.
+        /// Possible-D-SEP(x, y) without x and y, in descending order: the ends of the paths from x on which every inner
+        /// variable is a collider or forms a triangle with its two neighbours on the path.
         /// </summary>
+        /// <remarks>
+        /// Paths through y are left out. They are never needed: were y reached through colliders that are all ancestors of x
+        /// or y, no set would separate x and y.
+        /// </remarks>
         private int[] PossibleDSep(int x, int y)
         {
             var result = new HashSet<int>();
-            var visited = new HashSet<(int, int)>();
+            var visited = new bool[_count, _count];
             var queue = new Queue<(int From, int To)>();
-            var previous = new HashSet<int>[_count];
-            for (int v = 0; v < _count; v++) previous[v] = new HashSet<int>();
-
             for (int b = 0; b < _count; b++)
             {
                 if (b == y || !Adjacent(x, b)) continue;
+                visited[x, b] = true;
                 queue.Enqueue((x, b));
-                visited.Add((x, b));
-                previous[x].Add(b);
-                result.Add(b);
             }
 
-            bool Belongs(int v)
-                => previous[v].Any(r => r != v && r != x && (PossibleAncestor(r, x) || PossibleAncestor(r, v)));
-
-            var reached = new HashSet<int>();
             while (queue.Count > 0)
             {
                 var (a, b) = queue.Dequeue();
-                if (_orderIndependent) reached.Add(b);
-                else if (Belongs(b)) result.Add(b);
-
+                result.Add(b);
                 for (int c = 0; c < _count; c++)
                 {
-                    if (c == a || c == x || c == y || !Adjacent(b, c)) continue;
-                    previous[c].Add(b);
-                    // Continue along the actual edge b-c. A triangle also permits the shortcut a-c.
-                    bool triangle = Adjacent(a, c);
-                    if ((triangle || (Arrow(a, b) && Arrow(c, b))) && visited.Add((b, c))) queue.Enqueue((b, c));
-                    if (triangle && visited.Add((a, c))) queue.Enqueue((a, c));
+                    if (c == a || c == x || c == y || !Adjacent(b, c) || visited[b, c]) continue;
+                    if (!(Arrow(a, b) && Arrow(c, b)) && !Adjacent(a, c)) continue;
+                    visited[b, c] = true;
+                    queue.Enqueue((b, c));
                 }
             }
 
-            result.UnionWith(reached.Where(Belongs));
-            result.Remove(x);
-            result.Remove(y);
             return result.OrderByDescending(v => v).ToArray();
-        }
-
-        /// <summary>Whether a path leads from <paramref name="from"/> to <paramref name="to"/> on which no edge has an
-        /// arrowhead at its first variable.</summary>
-        private bool PossibleAncestor(int from, int to)
-        {
-            var seen = new bool[_count];
-            var queue = new Queue<int>();
-            queue.Enqueue(from);
-            while (queue.Count > 0)
-            {
-                int u = queue.Dequeue();
-                for (int v = 0; v < _count; v++)
-                {
-                    if (seen[v] || !Adjacent(u, v) || Arrow(v, u)) continue;
-                    if (v == to) return true;
-                    seen[v] = true;
-                    queue.Enqueue(v);
-                }
-            }
-
-            return false;
         }
 
         /// <summary>Applies Zhang's rules R1 to R10 until no mark changes.</summary>

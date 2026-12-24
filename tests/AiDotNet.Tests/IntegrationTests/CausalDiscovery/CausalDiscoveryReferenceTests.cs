@@ -51,6 +51,108 @@ public class CausalDiscoveryReferenceTests
         Assert.True(separators[(0, 1)].SetEquals(new[] { 2, 4 }));
     }
 
+    /// <summary>Independences read off a causal graph with hidden variables, by d-separation: no sample and no error.</summary>
+    private sealed class DSeparation : IIndependenceTest
+    {
+        private readonly (int From, int To)[] _edges;
+
+        public DSeparation(int variables, params (int From, int To)[] edges)
+        {
+            Variables = variables;
+            _edges = edges;
+        }
+
+        public int Variables { get; }
+
+        public double PValue(int i, int j, int[] given, int count)
+        {
+            // i and j are d-separated when no path avoids the condition in the moral graph of the ancestors of all of them.
+            var condition = new HashSet<int>(given.Take(count));
+            var kept = new HashSet<int>(condition) { i, j };
+            while (_edges.Any(e => kept.Contains(e.To) && kept.Add(e.From))) { }
+
+            var links = _edges.Where(e => kept.Contains(e.To)).ToList();
+            links.AddRange(links.SelectMany(e => links.Where(f => f.To == e.To && f.From != e.From), (e, f) => (e.From, f.From))
+                .ToList());
+            var reached = new HashSet<int> { i };
+            while (links.Any(e => (reached.Contains(e.From) && !condition.Contains(e.To) && reached.Add(e.To))
+                || (reached.Contains(e.To) && !condition.Contains(e.From) && reached.Add(e.From)))) { }
+
+            return reached.Contains(j) ? 0 : 1;
+        }
+    }
+
+    private sealed class OracleFci : FCIAlgorithm<double>
+    {
+        private readonly IIndependenceTest _oracle;
+
+        public OracleFci(IIndependenceTest oracle, bool orderIndependent)
+            : base(new CausalDiscoveryOptions { OrderIndependentOrientation = orderIndependent }) => _oracle = oracle;
+
+        private protected override IIndependenceTest IndependenceTestOf(Matrix<double> data) => _oracle;
+    }
+
+    /// <summary>
+    /// The graph x &lt;-&gt; a &lt;-&gt; b &lt;- c -&gt; d &lt;-&gt; e &lt;-&gt; y with a -&gt; y, b -&gt; y, d -&gt; x and
+    /// e -&gt; x, where every &lt;-&gt; is a hidden common cause. x and y are not adjacent, and only all of a, b, c, d, e
+    /// separate them: a and e lie on x &lt;-&gt; a -&gt; y and x &lt;- e &lt;-&gt; y; given these, b and d are needed for
+    /// x &lt;-&gt; a &lt;-&gt; b -&gt; y and x &lt;- d &lt;-&gt; e &lt;-&gt; y; and given those, c for the whole chain.
+    /// </summary>
+    /// <remarks>
+    /// c is no neighbour of x or y, so the adjacency search never tries that set and keeps x - y. By the definition,
+    /// Possible-D-SEP(x, y) holds all five: a, d and e are neighbours of x, a is a collider on x, a, b, and b is one on a, b, c.
+    /// A search that goes on from x instead of from the last edge doesn't reach c, and one that asks for possible ancestors of
+    /// x drops b, whose only way out leads to y. Either keeps the wrong edge.
+    /// </remarks>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void PossibleDSep_HoldsWhatTheDefinitionSays(bool orderIndependent)
+    {
+        const int x = 0, y = 1, a = 2, b = 3, c = 4, d = 5, e = 6;
+        var oracle = new DSeparation(7, (a, y), (b, y), (c, b), (c, d), (d, x), (e, x),
+            (7, x), (7, a), (8, a), (8, b), (9, d), (9, e), (10, e), (10, y));
+        Assert.Equal(1.0, oracle.PValue(x, y, new[] { a, b, c, d, e }, 5));
+        foreach (int left in new[] { a, b, c, d, e })
+            Assert.Equal(0.0, oracle.PValue(x, y, new[] { a, b, c, d, e }.Where(v => v != left).ToArray(), 4));
+
+        // The data only give the weights.
+        var random = new Random(1);
+        var data = new Matrix<double>(50, 7);
+        for (int i = 0; i < data.Rows; i++)
+            for (int j = 0; j < data.Columns; j++) data[i, j] = Gaussian(random);
+        var graph = new OracleFci(oracle, orderIndependent).DiscoverStructure(data);
+
+        const EdgeEndpoint arrow = EdgeEndpoint.Arrow, tail = EdgeEndpoint.Tail, circle = EdgeEndpoint.Circle;
+        var expected = new Dictionary<(int, int), (EdgeEndpoint, EdgeEndpoint)>
+        {
+            [(x, a)] = (arrow, arrow), [(a, b)] = (arrow, arrow), [(d, e)] = (arrow, arrow), [(y, e)] = (arrow, arrow),
+            [(a, y)] = (tail, arrow), [(b, y)] = (tail, arrow), [(d, x)] = (tail, arrow), [(e, x)] = (tail, arrow),
+            [(c, b)] = (circle, arrow), [(c, d)] = (circle, arrow),
+        };
+        for (int i = 0; i < 7; i++)
+        {
+            for (int j = i + 1; j < 7; j++)
+            {
+                var (from, to) = expected.ContainsKey((j, i)) ? (j, i) : (i, j);
+                expected.TryGetValue((from, to), out var marks);
+                Assert.True((marks.Item1, marks.Item2) == graph.GetEndpoints(from, to),
+                    $"edge {from}-{to}: {graph.GetEndpoints(from, to)}, expected {marks}");
+            }
+        }
+    }
+
+    [Fact]
+    public void GaussianStatistics_KeepTheEffectOnAColumnWithALargeOffset()
+    {
+        // y = 1e14 + 2 x with x = -2 to 2: the variation is far below the rounding error of a sum of the column.
+        var values = new double[10];
+        for (int i = 0; i < 5; i++) (values[2 * i], values[(2 * i) + 1]) = (i - 2, 1e14 + (2 * (i - 2)));
+        var statistics = new GaussianStatistics(values, 5, 2);
+        Assert.Equal(2.0, statistics.RegressionCoefficients(1, new[] { 0 })[0], 9);
+        Assert.Equal(1.0, statistics.Correlation(0, 1), 12);
+    }
+
     private sealed class ScoringProbe : ScoreBasedBase<double>
     {
         public override string Name => nameof(ScoringProbe);
@@ -126,19 +228,9 @@ public class CausalDiscoveryReferenceTests
         return data;
     }
 
-    // FCI and causal-learn 0.1.4.8 differ on 6 of 200 random linear models with 0 to 2 hidden variables, compared with a
-    // Python port of FCIAlgorithm. What was established about each (generator seed, samples x variables):
-    //  13 (1000 x 5), 82 (1000 x 6): causal-learn keeps an edge that a tested set separates. Its search over Possible-D-SEP
-    //      reads each candidate set after its generator has overwritten it with the next one, and so skips the first set
-    //      of every size. With that list copied it gives AiDotNet's graph.
-    //  51 (200 x 7), 107 (5000 x 7), 159 (200 x 7): same edges, different marks. causal-learn's marks depend on the order
-    //      of the columns (3, 4 and 3 graphs in 12 random orders). AiDotNet gives one graph in all 12, which is also
-    //      causal-learn's in some of them.
-    //  91 (1000 x 7): same edges, one different mark. Here AiDotNet's graph depends on the column order (two graphs, 6
-    //      orders each) and causal-learn's does not. Two discriminating paths end in the same edge, and rule R4 follows the
-    //      one it finds first. The true graph doesn't have that edge, so neither result is shown right.
-    // With exact independences instead of tests, on 400 random models, AiDotNet's marks are all correct and causal-learn's
-    // are wrong in 2 graphs.
+    // The FCI cases are data on which causal-learn 0.1.4.8 gives the graph that the definition of Possible-D-SEP gives.
+    // FCIAlgorithm lists where causal-learn departs from it, and PossibleDSep_HoldsWhatTheDefinitionSays has a graph on which
+    // that shows.
     [Theory(Timeout = 120000)]
     [InlineData("PC")]
     [InlineData("FCI")]
