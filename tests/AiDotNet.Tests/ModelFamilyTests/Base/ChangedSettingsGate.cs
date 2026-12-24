@@ -1,0 +1,176 @@
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.Linq;
+using System.Reflection;
+using System.Text.RegularExpressions;
+using AiDotNet.NeuralNetworks;
+using AiDotNet.Optimizers;
+using AiDotNet.Tensors.Engines.Optimization;
+using AiDotNet.Tensors.LinearAlgebra;
+using AiDotNet.Training;
+
+namespace AiDotNet.Tests.ModelFamilyTests.Base;
+
+/// <summary>
+/// Changes a value the training step reads between two steps, compiled and uncompiled.
+/// </summary>
+/// <remarks>
+/// <para>
+/// A compiled step once kept the first auxiliary loss weight for good, so a schedule on it did nothing and no error said so.
+/// Here the same network trains from the same weights with and without compilation. After the change both must still agree,
+/// and the change must show in the weights.
+/// </para>
+/// <para>
+/// Changed are the learning rate of the network's optimizer and the network's own settable loss weights, temperatures,
+/// betas and rates. Values that only a layer holds are not covered.
+/// </para>
+/// </remarks>
+internal static class ChangedSettingsGate
+{
+    private const int StepsBefore = 2;
+    private const int StepsAfter = 2;
+
+    // Each network trains four times and twice more per setting; above this size that does not fit the lane.
+    private const long MaximumParameters = 20_000_000;
+
+    private const string LearningRate = "LearningRate";
+
+    private static readonly Regex TrainingValue = new(
+        "(?:Weight|Temperature|Beta|Rate|Coefficient|Lambda|Alpha|Gamma)$", RegexOptions.CultureInvariant);
+
+    /// <summary>Checks every changeable setting of a network.</summary>
+    /// <param name="fixture">The concrete test class.</param>
+    /// <param name="testMethod">The calling test.</param>
+    /// <param name="create">Builds the network with its layers sized, always the same one.</param>
+    /// <param name="step">One training step on the fixture's batch.</param>
+    internal static void CheckNetwork<T>(Type fixture, string testMethod, Func<NeuralNetworkBase<T>> create, Action<NeuralNetworkBase<T>> step)
+    {
+        string model;
+        List<PropertyInfo> properties;
+        List<double[]> start;
+        using (var sample = create())
+        {
+            model = PaperFidelityResultLog.ModelKey(sample.GetType());
+            if (sample.ParameterCount > MaximumParameters)
+            {
+                PaperFidelityResultLog.Record(PaperFidelityCheck.ChangedSettings, fixture, model, "All", "NotMeasured",
+                    $"{sample.ParameterCount} parameters, more than {MaximumParameters}", testMethod);
+                return;
+            }
+
+            properties = sample.GetType().GetProperties(BindingFlags.Instance | BindingFlags.Public)
+                .Where(p => p.GetMethod is { IsPublic: true } && p.SetMethod is { IsPublic: true } && p.GetIndexParameters().Length == 0
+                    && (p.PropertyType == typeof(T) || p.PropertyType == typeof(double) || p.PropertyType == typeof(float))
+                    && p.DeclaringType != typeof(NeuralNetworkBase<T>) && TrainingValue.IsMatch(p.Name))
+                .GroupBy(p => p.Name, StringComparer.Ordinal).Select(g => g.First()).ToList();
+            start = Weights(sample);
+        }
+
+        double tolerance = typeof(T) == typeof(double) ? 1e-6 : 1e-2;
+        var failures = new Dictionary<string, string>(StringComparer.Ordinal);
+        var measured = new HashSet<string>(StringComparer.Ordinal);
+        string precision = typeof(T).Name;
+
+        List<double[]> Train(bool compile, Action<NeuralNetworkBase<T>>? change)
+        {
+            using var network = create();
+            network.SetTrainingMode(true);
+            var saved = TensorCodecOptions.Current;
+            try
+            {
+                TensorCodecOptions.SetCurrent(new TensorCodecOptions { EnableCompilation = compile });
+                CompiledTapeTrainingStep<T>.Invalidate(network);
+                for (int i = 0; i < StepsBefore; i++) step(network);
+                change?.Invoke(network);
+                for (int i = 0; i < StepsAfter; i++) step(network);
+                return Weights(network);
+            }
+            finally
+            {
+                TensorCodecOptions.SetCurrent(saved);
+                CompiledTapeTrainingStep<T>.Invalidate(network);
+            }
+        }
+
+        void Report(string setting, Func<string?> check)
+        {
+            string name = precision + "." + setting;
+            measured.Add(name);
+            string? failure;
+            try { failure = check(); }
+            // Any exception is this setting's result; the test reports it by name.
+            catch (Exception error) { failure = $"{error.GetType().Name}: {error.Message}"; }
+            if (failure is not null) failures[name] = failure;
+            PaperFidelityResultLog.Record(PaperFidelityCheck.ChangedSettings, fixture, model, name,
+                failure is null ? "Matches" : "Failed", failure, testMethod);
+        }
+
+        List<double[]>? unchanged = null;
+        Report("Unchanged", () =>
+        {
+            unchanged = Train(compile: false, change: null);
+            return Disagreement(start, unchanged, Train(compile: true, change: null), tolerance);
+        });
+
+        // A step whose compiled form already differs without any change says nothing about a changed setting.
+        if (unchanged is { } reference && failures.Count == 0)
+        {
+            Check(LearningRate, network =>
+            {
+                if (network.ResolveTrainingOptimizer() is not GradientBasedOptimizerBase<T, Tensor<T>, Tensor<T>> optimizer)
+                    throw new NotSupportedException("the network's optimizer has no learning rate to change");
+                optimizer.SetScheduledLearningRate(optimizer.GetCurrentLearningRate() * 0.5);
+            });
+            foreach (var property in properties)
+            {
+                Check(property.Name, network =>
+                {
+                    double value = Convert.ToDouble(property.GetValue(network), CultureInfo.InvariantCulture);
+                    double next = value == 0 ? 0.5 : value * 0.5;
+                    property.SetValue(network, Convert.ChangeType(next, property.PropertyType, CultureInfo.InvariantCulture));
+                });
+            }
+
+            void Check(string setting, Action<NeuralNetworkBase<T>> change) => Report(setting, () =>
+            {
+                var uncompiled = Train(compile: false, change);
+                if (Distance(reference, uncompiled) == 0) return "changing it does not change the training step";
+                return Disagreement(start, uncompiled, Train(compile: true, change), tolerance);
+            });
+        }
+
+        ModelGateRecords.Enforce(ModelGateRecords.ChangedSettingsGate, model, failures, measured.Contains);
+    }
+
+    private static List<double[]> Weights<T>(NeuralNetworkBase<T> network) => network.GetParameterChunks()
+        .Select(chunk => chunk.ToArray().Select(value => Convert.ToDouble(value, CultureInfo.InvariantCulture)).ToArray()).ToList();
+
+    private static string? Disagreement(List<double[]> start, List<double[]> uncompiled, List<double[]> compiled, double tolerance)
+    {
+        double update = Distance(start, uncompiled);
+        if (update == 0) return "four training steps changed no weight";
+        double gap = Distance(uncompiled, compiled);
+        return gap <= tolerance * update ? null
+            : string.Format(CultureInfo.InvariantCulture,
+                "the compiled step ends {0:E2} away from the uncompiled one, {1:E2} of the whole update", gap, gap / update);
+    }
+
+    /// <summary>The Euclidean distance between two sets of weights, or infinity when they cannot be compared.</summary>
+    private static double Distance(List<double[]> first, List<double[]> second)
+    {
+        if (first.Count != second.Count) return double.PositiveInfinity;
+        double sum = 0;
+        for (int chunk = 0; chunk < first.Count; chunk++)
+        {
+            if (first[chunk].Length != second[chunk].Length) return double.PositiveInfinity;
+            for (int i = 0; i < first[chunk].Length; i++)
+            {
+                double gap = first[chunk][i] - second[chunk][i];
+                sum += gap * gap;
+            }
+        }
+
+        return double.IsNaN(sum) ? double.PositiveInfinity : Math.Sqrt(sum);
+    }
+}

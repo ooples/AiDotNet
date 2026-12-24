@@ -2984,6 +2984,36 @@ public abstract partial class NeuralNetworkModelTestBase<T> : IAsyncLifetime
             () => (NeuralNetworkBase<T>)CreateNetwork(), probes);
     }
 
+    [ScaledFact(300000)]
+    [Trait("Category", "PaperFidelity")]
+    public async Task ChangedSetting_ReachesTheCompiledStep()
+    {
+        await Task.Yield();
+        var rng = ModelTestHelpers.CreateSeededRandom();
+        Tensor<T> input, target;
+        using (var created = CreateNetwork())
+        {
+            if (created is not NeuralNetworkBase<T> || TrainingInvariantsNotApplicable(created)) return;
+            input = CreateRandomTensor(EffectiveInputShape, rng);
+            target = CreateLossCompatibleTarget(created, ShapeCheckedOutputShape, rng);
+        }
+
+        ChangedSettingsGate.CheckNetwork(GetType(), nameof(ChangedSetting_ReachesTheCompiledStep),
+            () =>
+            {
+                var network = (NeuralNetworkBase<T>)CreateNetwork();
+                // A loss weight changes nothing while its loss is off.
+                var auxiliary = network.GetType().GetProperty("UseAuxiliaryLoss");
+                if (auxiliary?.SetMethod is { IsPublic: true }) auxiliary.SetValue(network, true);
+                PrepareForSupervisedTrainingInvariant(network, input);
+                network.SetTrainingMode(false);
+                try { network.Predict(input); }
+                catch (InvalidOperationException) { /* Sizes its layers in its first training step instead. */ }
+                return network;
+            },
+            network => TrainOn(network, input, target));
+    }
+
     [ScaledFact(120000)]
     public async Task Metadata_ShouldExist()
     {

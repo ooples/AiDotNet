@@ -27,6 +27,7 @@ internal static class ModelGateRecords
 {
     internal const string DefaultsGate = "Defaults";
     internal const string LifecycleGate = "Lifecycle";
+    internal const string ChangedSettingsGate = "ChangedSettings";
 
     private static readonly Lazy<HashSet<string>> s_known = new(() => new HashSet<string>(
         ReadLines("ModelGateBaseline.txt").Select(ParseKnown), StringComparer.Ordinal));

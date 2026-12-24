@@ -25,6 +25,9 @@ public enum PaperFidelityCheck
 
     /// <summary>One step of the train, save, load and copy check (<see cref="ModelLifecycleGate"/>).</summary>
     Lifecycle,
+
+    /// <summary>One training value changed between two steps (<see cref="ChangedSettingsGate"/>).</summary>
+    ChangedSettings,
 }
 
 /// <summary>
