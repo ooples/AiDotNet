@@ -41,11 +41,9 @@ namespace AiDotNet.NeuralNetworks.Layers;
 /// "the relative position embedding is shared across all layers but each head
 /// has its own embedding"). The constructor accepts an optional
 /// <c>sharedRelativeBiasTable</c>; when supplied, this layer reuses it instead
-/// of allocating its own. The <c>LayerHelper.CreateDefaultT5TextLayers</c>
-/// factory wires one shared table through every T5 attention layer in the
-/// stack — that is the paper-canonical configuration. Standalone construction
-/// (e.g. unit tests) gives each layer its own bias table, which is the
-/// "common-but-non-canonical" HuggingFace T5 default.
+/// of allocating its own. A stack built without it gives each layer its own
+/// bias table, which is not T5: Hugging Face's T5 also shares the first
+/// block's table with every later one.
 /// </para>
 /// <para>
 /// <b>For Beginners:</b> Standard attention layers learn position information
@@ -196,9 +194,7 @@ public partial class T5RelativeBiasAttentionLayer<T> : LayerBase<T>, IShapeContr
     /// <param name="seed">Optional RNG seed for deterministic initialisation.</param>
     /// <param name="sharedRelativeBiasTable">
     /// When non-null, the layer adopts this caller-owned bias table instead
-    /// of allocating its own. The factory <c>LayerHelper.CreateDefaultT5TextLayers</c>
-    /// uses this to wire one paper-canonical shared table through every
-    /// attention layer in the stack.
+    /// of allocating its own, so that every layer of a stack can share one.
     /// </param>
     /// <param name="keyValueDim">Width of each head (T5 <c>d_kv</c>). When null, each head is <c>hiddenSize / numHeads</c>.</param>
     public T5RelativeBiasAttentionLayer(
@@ -255,7 +251,7 @@ public partial class T5RelativeBiasAttentionLayer<T> : LayerBase<T>, IShapeContr
                     "A layer that receives its position bias from its stack cannot also hold a shared table.",
                     nameof(sharedRelativeBiasTable));
 
-            // The enclosing T5EncoderStack owns the one table and hands each block the bias it computed,
+            // The enclosing stack owns the one table and hands each block the bias it computed,
             // so this layer holds no table and no reference to one: nothing here can come apart on clone.
             _relativeBiasTable = new Tensor<T>([0, 0]);
             _ownsBiasTable = false;
@@ -558,7 +554,7 @@ public partial class T5RelativeBiasAttentionLayer<T> : LayerBase<T>, IShapeContr
     {
         var bias = _externalPositionBias
             ?? throw new InvalidOperationException(
-                "This T5 attention layer takes its relative position bias from its T5EncoderStack; run it " +
+                "This T5 attention layer takes its relative position bias from its stack; run it " +
                 "through the stack, which computes the shared bias once per forward pass.");
         if (bias.Shape.Length != 3 || bias.Shape[0] != _numHeads || bias.Shape[1] != seqLen || bias.Shape[2] != seqLen)
             throw new ArgumentException(
