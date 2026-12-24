@@ -91,6 +91,7 @@ internal static class NormalizedAgentArtifact<T>
         TOptions Read<TOptions>() where TOptions : class
             => JsonConvert.DeserializeObject<TOptions>(json, Settings())
                 ?? throw new InvalidDataException("The saved agent options are missing.");
+        if (type.IsConstructedGenericType) type = type.GetGenericTypeDefinition();
         if (type == typeof(Agents.DQN.DQNAgent<>)) return new Agents.DQN.DQNAgent<T>(Read<DQNOptions<T>>());
         if (type == typeof(Agents.DoubleDQN.DoubleDQNAgent<>)) return new Agents.DoubleDQN.DoubleDQNAgent<T>(Read<DoubleDQNOptions<T>>());
         if (type == typeof(Agents.DuelingDQN.DuelingDQNAgent<>)) return new Agents.DuelingDQN.DuelingDQNAgent<T>(Read<DuelingDQNOptions<T>>());

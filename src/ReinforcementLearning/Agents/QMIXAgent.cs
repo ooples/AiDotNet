@@ -518,7 +518,7 @@ public partial class QMIXAgent<T> : DeepReinforcementLearningAgentBase<T>, IGrad
         if (rows.Rank != 2 || rows.Shape[1] != agents * width + stateWidth + 1)
             throw new InvalidDataException("The saved QMIX episodes do not fit the agent's options.");
         var stored = RLTensorOps.Rows(rows, rows.Shape[0]);
-        var decoded = new List<Episode>();
+        var decoded = new List<Episode?>();
         int next = 0, row = 0;
         for (int slot = 0; next < layout.Length; slot++)
         {

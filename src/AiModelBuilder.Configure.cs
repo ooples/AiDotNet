@@ -2829,8 +2829,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         {
             var pipeline = modelResult.PreprocessingInfo?.Pipeline;
             Func<byte[], byte[]>? packAgent = null;
-            if (modelResult.Model is IRLAgent<T>
-                && pipeline?.GetStep("observation_normalizer") is ReinforcementLearning.Training.ObservationNormalizer<T>)
+            if (modelResult.Model is IRLAgent<T> && pipeline is not null
+                && pipeline.GetStep("observation_normalizer") is ReinforcementLearning.Training.ObservationNormalizer<T>)
             {
                 // Keep the fitted statistics inside the same authenticated ciphertext as the agent.
                 packAgent = bytes => ReinforcementLearning.Training.NormalizedAgentArtifact<T>.Pack(
