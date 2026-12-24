@@ -370,6 +370,9 @@ public class PublishedInferenceStepsTests
         }
 
         public FormulaPredictor Predictor { get; } = new();
+        // The formula, identity VAE and constant text fixture have no learned weights.
+        // The facade reads model metadata before making the first prediction.
+        public override long ParameterCount => 0;
         public List<double[]> Draws { get; } = new();
         public bool ConstantStart { get; set; }
         public override IVAEModel<double> VAE => _vae;
