@@ -28,8 +28,8 @@ namespace AiDotNet.Tests.ModelFamilyTests.Base;
 /// </remarks>
 internal static class ChangedSettingsGate
 {
-    private const int StepsBefore = 2;
-    private const int StepsAfter = 2;
+    private const int StepsBefore = 4;
+    private const int StepsAfter = 4;
 
     // Each network trains four times and twice more per setting; above this size that does not fit the lane.
     private const long MaximumParameters = 20_000_000;
@@ -106,16 +106,19 @@ internal static class ChangedSettingsGate
                 failure is null ? "Matches" : "Failed", failure, testMethod);
         }
 
-        List<double[]>? unchanged = null;
+        List<double[]>? unchanged = null, unchangedCompiled = null;
         Report("Unchanged", () =>
         {
             unchanged = Train(compile: false, change: null);
-            return Disagreement(start, unchanged, Train(compile: true, change: null), tolerance);
+            unchangedCompiled = Train(compile: true, change: null);
+            return Disagreement(start, unchanged, unchangedCompiled, tolerance);
         });
 
-        // A step whose compiled form already differs without any change says nothing about a changed setting.
-        if (unchanged is { } reference && failures.Count == 0)
+        if (unchanged is { } reference && unchangedCompiled is { } compiledReference)
         {
+            // Compiled and uncompiled may already differ without a change, for example when they draw random numbers in
+            // another order. Then the change must at least have an effect in both.
+            bool comparable = failures.Count == 0;
             Check(LearningRate, network =>
             {
                 if (network.ResolveTrainingOptimizer() is not GradientBasedOptimizerBase<T, Tensor<T>, Tensor<T>> optimizer)
@@ -136,7 +139,9 @@ internal static class ChangedSettingsGate
             {
                 var uncompiled = Train(compile: false, change);
                 if (Distance(reference, uncompiled) == 0) return "changing it does not change the training step";
-                return Disagreement(start, uncompiled, Train(compile: true, change), tolerance);
+                var compiled = Train(compile: true, change);
+                if (Distance(compiledReference, compiled) == 0) return "changing it does not reach the compiled training step";
+                return comparable ? Disagreement(start, uncompiled, compiled, tolerance) : null;
             });
         }
 
@@ -149,7 +154,7 @@ internal static class ChangedSettingsGate
     private static string? Disagreement(List<double[]> start, List<double[]> uncompiled, List<double[]> compiled, double tolerance)
     {
         double update = Distance(start, uncompiled);
-        if (update == 0) return "four training steps changed no weight";
+        if (update == 0) return "training changed no weight";
         double gap = Distance(uncompiled, compiled);
         return gap <= tolerance * update ? null
             : string.Format(CultureInfo.InvariantCulture,
