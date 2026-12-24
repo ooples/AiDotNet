@@ -124,6 +124,7 @@ public partial class ProphetModel<T, TInput, TOutput> : TimeSeriesModelBase<T>
     /// prediction and serialization index <see cref="_seasonalComponents"/> in exactly the same order.
     /// </summary>
     private double[] _effectiveSeasonalPeriods;
+    private int _fittedFourierOrder;
 
     // The first time of the training series and the spacing of its observations.
     private double _timeStart;
@@ -189,6 +190,7 @@ public partial class ProphetModel<T, TInput, TOutput> : TimeSeriesModelBase<T>
     /// </para>
     /// </remarks>
     private T _anomalyThreshold;
+    private bool _hasAnomalyThreshold;
 
     /// <summary>
     /// The standard deviation of residuals computed during training.
@@ -217,9 +219,9 @@ public partial class ProphetModel<T, TInput, TOutput> : TimeSeriesModelBase<T>
     /// </para>
     /// </remarks>
     public ProphetModel(ProphetOptions<T, TInput, TOutput>? options = null)
-        : base(options ?? new ProphetOptions<T, TInput, TOutput>())
+        : base(options ??= new ProphetOptions<T, TInput, TOutput>())
     {
-        _prophetOptions = options ?? new ProphetOptions<T, TInput, TOutput>();
+        _prophetOptions = options;
 
         // Initialize model components (piecewise-linear trend g(t) = m + k*t + sum_j delta_j*max(0, t - s_j))
         _m = NumOps.FromDouble(_prophetOptions.InitialTrendValue);
@@ -326,7 +328,8 @@ public partial class ProphetModel<T, TInput, TOutput> : TimeSeriesModelBase<T>
         int changepointCount = changepoints.Length;
 
         _effectiveSeasonalPeriods = ComputeEffectiveSeasonalPeriods(span, y);
-        int order = Math.Max(1, _prophetOptions.FourierOrder);
+        _fittedFourierOrder = Math.Max(1, _prophetOptions.FourierOrder);
+        int order = _fittedFourierOrder;
         int[] harmonicsPerPeriod = new int[_effectiveSeasonalPeriods.Length];
         int seasonalLen = 0;
         for (int pi = 0; pi < _effectiveSeasonalPeriods.Length; pi++)
@@ -759,7 +762,7 @@ public partial class ProphetModel<T, TInput, TOutput> : TimeSeriesModelBase<T>
         }
 
         T t = x[0]; // The time value is the first element of x.
-        int order = Math.Max(1, _prophetOptions.FourierOrder);
+        int order = _fittedFourierOrder;
         int idx = 0;
 
         for (int pi = 0; pi < _effectiveSeasonalPeriods.Length; pi++)
@@ -1097,6 +1100,7 @@ public partial class ProphetModel<T, TInput, TOutput> : TimeSeriesModelBase<T>
         if (_prophetOptions.EnableAnomalyDetection || _prophetOptions.ComputePredictionIntervals)
         {
             ComputeAnomalyThresholdFromTraining(x, y);
+            _hasAnomalyThreshold = true;
         }
     }
 
@@ -1114,7 +1118,7 @@ public partial class ProphetModel<T, TInput, TOutput> : TimeSeriesModelBase<T>
     private void ComputeAnomalyThresholdFromTraining(Matrix<T> x, Vector<T> y)
     {
         // Compute predictions for training data
-        Vector<T> predictions = Predict(x);
+        Vector<T> predictions = TimeSeriesEngineOps<T>.PredictRows(x, PredictFittedRow);
 
         if (y.Length == 0)
         {
@@ -1229,6 +1233,12 @@ public partial class ProphetModel<T, TInput, TOutput> : TimeSeriesModelBase<T>
             throw new InvalidOperationException("Model must be trained before making predictions");
         }
 
+        return PredictFittedRow(input);
+    }
+
+    // Calibration runs after fitting, before Train marks the public prediction API available.
+    private T PredictFittedRow(Vector<T> input)
+    {
         // Check if input has the right dimensions
         int expectedLength = 1 + _prophetOptions.RegressorCount; // Time plus regressors
         if (input.Length < expectedLength)
@@ -1289,7 +1299,7 @@ public partial class ProphetModel<T, TInput, TOutput> : TimeSeriesModelBase<T>
         {
             metadata.AdditionalInfo[$"SeasonalPeriod_{i}"] = _prophetOptions.SeasonalPeriods[i];
         }
-        metadata.AdditionalInfo["FourierOrder"] = _prophetOptions.FourierOrder;
+        metadata.AdditionalInfo["FourierOrder"] = IsTrained ? _fittedFourierOrder : _prophetOptions.FourierOrder;
         metadata.AdditionalInfo["SeasonalComponentsCount"] = _seasonalComponents.Length;
 
         // Add holiday information
@@ -1379,7 +1389,7 @@ public partial class ProphetModel<T, TInput, TOutput> : TimeSeriesModelBase<T>
     private T ComputeAverageSeasonalEffect()
     {
         T avgEffect = NumOps.Zero;
-        int fourierTerms = _prophetOptions.FourierOrder * 2;
+        int fourierTerms = _fittedFourierOrder * 2;
 
         // Compute average over all Fourier terms
         // Average contribution of sin/cos terms is approximately 0.5 * coefficient
@@ -1458,7 +1468,7 @@ public partial class ProphetModel<T, TInput, TOutput> : TimeSeriesModelBase<T>
             throw new InvalidOperationException("Model must be trained before detecting anomalies.");
         }
 
-        if (!_prophetOptions.EnableAnomalyDetection)
+        if (!_prophetOptions.EnableAnomalyDetection || !_hasAnomalyThreshold)
         {
             throw new InvalidOperationException("Anomaly detection was not enabled during training. " +
                 "Set EnableAnomalyDetection = true in ProphetOptions and retrain the model.");
@@ -1536,7 +1546,7 @@ public partial class ProphetModel<T, TInput, TOutput> : TimeSeriesModelBase<T>
             throw new InvalidOperationException("Model must be trained before detecting anomalies.");
         }
 
-        if (!_prophetOptions.EnableAnomalyDetection)
+        if (!_prophetOptions.EnableAnomalyDetection || !_hasAnomalyThreshold)
         {
             throw new InvalidOperationException("Anomaly detection was not enabled during training.");
         }
@@ -1559,7 +1569,7 @@ public partial class ProphetModel<T, TInput, TOutput> : TimeSeriesModelBase<T>
     /// </remarks>
     public T GetAnomalyThreshold()
     {
-        if (!_prophetOptions.EnableAnomalyDetection)
+        if (!_prophetOptions.EnableAnomalyDetection || !_hasAnomalyThreshold)
         {
             throw new InvalidOperationException("Anomaly detection was not enabled during training.");
         }
@@ -1583,6 +1593,23 @@ public partial class ProphetModel<T, TInput, TOutput> : TimeSeriesModelBase<T>
     public void SetAnomalyThreshold(T threshold)
     {
         _anomalyThreshold = threshold;
+        _hasAnomalyThreshold = true;
+    }
+
+    /// <inheritdoc/>
+    protected override void RegisterState(AiDotNet.Models.ModelStateRegistry<T> state)
+    {
+        base.RegisterState(state);
+        // A file saved before the flag existed must not inherit a previous fit's threshold.
+        state.ResetWhenAbsent("ProphetModel._hasAnomalyThreshold", () => _hasAnomalyThreshold = false);
+    }
+
+    /// <inheritdoc/>
+    public override void Reset()
+    {
+        base.Reset();
+        _hasAnomalyThreshold = false;
+        _anomalyThreshold = _residualMean = _residualStdDev = NumOps.Zero;
     }
 
     /// <summary>

@@ -88,10 +88,10 @@ public partial class PoissonRegression<T> : RegressionBase<T>
     /// </para>
     /// </remarks>
     public PoissonRegression(PoissonRegressionOptions<T>? options = null, IRegularization<T, Matrix<T>, Vector<T>>? regularization = null)
-        : base(options, regularization)
+        : base(options ??= new PoissonRegressionOptions<T>(), regularization)
     {
         _yShift = NumOps.Zero;
-        _options = options ?? new PoissonRegressionOptions<T>();
+        _options = options;
     }
 
     /// <summary>

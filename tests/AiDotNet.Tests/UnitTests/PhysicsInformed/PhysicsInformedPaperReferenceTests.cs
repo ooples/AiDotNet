@@ -654,9 +654,8 @@ public class PhysicsInformedPaperReferenceTests
                 arch,
                 new CoupledTwoScalePoissonPde(),
                 Array.Empty<IBoundaryCondition<float>>(),
-                trainingOptions: new MultiScaleTrainingOptions<float> { UseAdaptiveScaleWeighting = false },
                 optimizer: optimizer,
-                options: new MultiScalePINNOptions { NumCollocationPointsPerScale = 8 });
+                options: new MultiScalePINNOptions { NumCollocationPointsPerScale = 8, UseAdaptiveScaleWeighting = false });
             if (initialParameters is not null)
             {
                 model.SetParameters(initialParameters);
@@ -779,9 +778,8 @@ public class PhysicsInformedPaperReferenceTests
                 arch,
                 togglePde,
                 Array.Empty<IBoundaryCondition<float>>(),
-                trainingOptions: new MultiScaleTrainingOptions<float> { UseAdaptiveScaleWeighting = false },
                 optimizer: primaryOptimizer,
-                options: new MultiScalePINNOptions { NumCollocationPointsPerScale = 6 });
+                options: new MultiScalePINNOptions { NumCollocationPointsPerScale = 6, UseAdaptiveScaleWeighting = false });
 
             var x = new Tensor<float>(new[] { 0.2f, 0.3f, 0.7f, 0.8f }, new[] { 2, 2 });
             var y = new Tensor<float>(new[] { 0.4f, -0.1f }, new[] { 2, 1 });
@@ -877,9 +875,8 @@ public class PhysicsInformedPaperReferenceTests
                     arch,
                     new LargeForcingPoissonPde(),
                     Array.Empty<IBoundaryCondition<float>>(),
-                    trainingOptions: new MultiScaleTrainingOptions<float> { UseAdaptiveScaleWeighting = false },
                     optimizer: sgd,
-                    options: new MultiScalePINNOptions { NumCollocationPointsPerScale = 8 });
+                    options: new MultiScalePINNOptions { NumCollocationPointsPerScale = 8, UseAdaptiveScaleWeighting = false });
                 if (init is not null)
                 {
                     pinn.SetParameters(init);
@@ -949,9 +946,8 @@ public class PhysicsInformedPaperReferenceTests
                     arch,
                     pde,
                     Array.Empty<IBoundaryCondition<float>>(),
-                    trainingOptions: new MultiScaleTrainingOptions<float> { UseAdaptiveScaleWeighting = false },
                     optimizer: adam,
-                    options: new MultiScalePINNOptions { NumCollocationPointsPerScale = 8 });
+                    options: new MultiScalePINNOptions { NumCollocationPointsPerScale = 8, UseAdaptiveScaleWeighting = false });
                 if (init is not null)
                 {
                     pinn.SetParameters(init);
@@ -1004,8 +1000,7 @@ public class PhysicsInformedPaperReferenceTests
                 arch,
                 new ThirdOrderKdVMultiScalePde(),
                 Array.Empty<IBoundaryCondition<double>>(),
-                trainingOptions: new MultiScaleTrainingOptions<double> { UseAdaptiveScaleWeighting = false },
-                options: new MultiScalePINNOptions { NumCollocationPointsPerScale = 6 });
+                options: new MultiScalePINNOptions { NumCollocationPointsPerScale = 6, UseAdaptiveScaleWeighting = false });
             if (init is not null)
             {
                 model.SetParameters(init);
@@ -1121,9 +1116,8 @@ public class PhysicsInformedPaperReferenceTests
                 arch,
                 new PureDerivativePoissonMultiScalePde(),
                 Array.Empty<IBoundaryCondition<float>>(),
-                trainingOptions: new MultiScaleTrainingOptions<float> { UseAdaptiveScaleWeighting = false },
                 optimizer: opt,
-                options: new MultiScalePINNOptions { NumCollocationPointsPerScale = 8 });
+                options: new MultiScalePINNOptions { NumCollocationPointsPerScale = 8, UseAdaptiveScaleWeighting = false });
 
             var outDense0 = (AiDotNet.NeuralNetworks.Layers.DenseLayer<float>)model.ScaleNetworks[0].Layers[model.ScaleNetworks[0].Layers.Count - 1];
             var outDense1 = (AiDotNet.NeuralNetworks.Layers.DenseLayer<float>)model.ScaleNetworks[1].Layers[model.ScaleNetworks[1].Layers.Count - 1];
@@ -1328,8 +1322,7 @@ public class PhysicsInformedPaperReferenceTests
                 arch,
                 new PureDerivativePoissonMultiScalePde(),
                 Array.Empty<IBoundaryCondition<float>>(),
-                trainingOptions: new MultiScaleTrainingOptions<float> { UseAdaptiveScaleWeighting = false },
-                options: new MultiScalePINNOptions { NumCollocationPointsPerScale = 6 });
+                options: new MultiScalePINNOptions { NumCollocationPointsPerScale = 6, UseAdaptiveScaleWeighting = false });
         }
 
         var seededA = Build(4096);
@@ -1373,8 +1366,7 @@ public class PhysicsInformedPaperReferenceTests
             arch,
             gatePde,
             Array.Empty<IBoundaryCondition<float>>(),
-            trainingOptions: new MultiScaleTrainingOptions<float> { UseAdaptiveScaleWeighting = false },
-            options: new MultiScalePINNOptions { NumCollocationPointsPerScale = 6 });
+            options: new MultiScalePINNOptions { NumCollocationPointsPerScale = 6, UseAdaptiveScaleWeighting = false });
 
         var x = new Tensor<float>(new[] { 0.2f, 0.3f, 0.7f, 0.8f }, new[] { 2, 2 });
         var y = new Tensor<float>(new[] { 0.4f, -0.1f }, new[] { 2, 1 });
@@ -1649,9 +1641,8 @@ public class PhysicsInformedPaperReferenceTests
                 architecture,
                 pde,
                 Array.Empty<IBoundaryCondition<float>>(),
-                trainingOptions: new MultiScaleTrainingOptions<float> { UseAdaptiveScaleWeighting = false },
                 optimizer: optimizer,
-                options: new MultiScalePINNOptions { NumCollocationPointsPerScale = 8 })
+                options: new MultiScalePINNOptions { NumCollocationPointsPerScale = 8, UseAdaptiveScaleWeighting = false })
         {
             _excludeCoarse = excludeCoarse;
         }
