@@ -818,9 +818,9 @@ public partial class QMIXAgent<T> : DeepReinforcementLearningAgentBase<T>, IGrad
     /// <param name="input">A mixing input: the agents' Q-values, then the global state.</param>
     /// <param name="target">The target Q_tot.</param>
     /// <param name="lossFunction">The loss to differentiate, or null to use the agent's own.</param>
-    /// <returns>A gradient vector the length of the mixing network's parameters.</returns>
+    /// <returns>A gradient vector in the layout of <c>GetParameters()</c>, zero outside the mixing network.</returns>
     public Vector<T> ComputeGradients(Vector<T> input, Vector<T> target, ILossFunction<T>? lossFunction = null)
-        => ComputeGradientsForNetwork(_mixingNetwork, new[] { _mixingNetwork }, input, target, lossFunction);
+        => ComputeAgentGradients(_mixingNetwork, input, target, lossFunction);
 
     /// <inheritdoc/>
     public override void SaveModel(string filepath)

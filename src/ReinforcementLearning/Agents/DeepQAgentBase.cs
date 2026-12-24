@@ -73,7 +73,7 @@ public abstract partial class DeepQAgentBase<T> : OffPolicyAgentBase<T>, IAction
     /// <inheritdoc/>
     protected override void OnParametersRestored()
     {
-        if (!RestoringSavedState) CopyNetworkWeights(_onlineNetwork, _targetNetwork);
+        if (!RestoringSavedState && !ApplyingGradients) CopyNetworkWeights(_onlineNetwork, _targetNetwork);
     }
 
     /// <summary>
@@ -242,10 +242,12 @@ public abstract partial class DeepQAgentBase<T> : OffPolicyAgentBase<T>, IAction
         return metrics;
     }
 
-    /// <summary>The gradients of a loss between the network's output for <paramref name="input"/> and <paramref name="target"/>.</summary>
+    /// <summary>
+    /// The gradients of a loss between the network's output for <paramref name="input"/> and <paramref name="target"/>, in
+    /// the layout of <c>GetParameters()</c>; those of the target network are zero.
+    /// </summary>
     public virtual Vector<T> ComputeGradients(Vector<T> input, Vector<T> target, ILossFunction<T>? lossFunction = null)
-        // The registry sorts TargetNetworkId before OnlineNetworkId. The target is a zero-gradient buffer.
-        => ComputeGradientsForNetwork(_onlineNetwork, [_targetNetwork, _onlineNetwork], input, target, lossFunction);
+        => ComputeAgentGradients(_onlineNetwork, input, target, lossFunction);
 
     private static DeepQOptions<T> Checked(DeepQOptions<T> options)
         => options ?? throw new ArgumentNullException(nameof(options));

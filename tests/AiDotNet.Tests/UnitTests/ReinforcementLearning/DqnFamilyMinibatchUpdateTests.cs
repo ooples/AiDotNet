@@ -4,12 +4,18 @@ using System.IO;
 using System.Linq;
 using System.Reflection;
 using AiDotNet.Interfaces;
+using AiDotNet.LossFunctions;
 using AiDotNet.Models;
 using AiDotNet.Models.Options;
+using AiDotNet.ReinforcementLearning.Agents;
 using AiDotNet.ReinforcementLearning.Agents.DoubleDQN;
 using AiDotNet.ReinforcementLearning.Agents.DQN;
+using AiDotNet.ReinforcementLearning.Agents.DuelingDQN;
+using AiDotNet.ReinforcementLearning.Agents.QMIX;
 using AiDotNet.ReinforcementLearning.Agents.Rainbow;
+using AiDotNet.ReinforcementLearning.Agents.TRPO;
 using AiDotNet.ReinforcementLearning.ReplayBuffers;
+using AiDotNet.Tensors.Helpers;
 using AiDotNet.Tensors.LinearAlgebra;
 using Xunit;
 
@@ -310,5 +316,148 @@ public class DqnFamilyMinibatchUpdateTests
         target.ReadAll(reader);
         Assert.Equal(1024.0, buffer.Alpha);
         Assert.Equal(1.0, Assert.Single(buffer.Sample(1)).Priority);
+
+    private static T DeepQ<T, TNumber>(T options) where T : DeepQOptions<TNumber>
+    {
+        options.StateSize = StateSize;
+        options.ActionSize = ActionSize;
+        options.BatchSize = 1;
+        options.ReplayBufferSize = 4;
+        options.WarmupSteps = 0;
+        options.TrainFrequency = 1;
+        options.TargetUpdateFrequency = 1000;
+        options.SumLossOverBatch = false;
+        options.LossFunction = new MeanSquaredErrorLoss<TNumber>();
+        options.Seed = 3;
+        options.OptimizerFactory = () => new AiDotNet.Optimizers.StochasticGradientDescentOptimizer<TNumber, Tensor<TNumber>, Tensor<TNumber>>(
+            null, new StochasticGradientDescentOptimizerOptions<TNumber, Tensor<TNumber>, Tensor<TNumber>> { InitialLearningRate = 0.01 });
+        return options;
+    }
+
+    private static DeepReinforcementLearningAgentBase<T> Create<T>(string name) => name switch
+    {
+        "DQN" => new DQNAgent<T>(DeepQ<DQNOptions<T>, T>(new DQNOptions<T> { HiddenLayers = [4] })),
+        "DoubleDQN" => new DoubleDQNAgent<T>(DeepQ<DoubleDQNOptions<T>, T>(new DoubleDQNOptions<T> { HiddenLayers = [4] })),
+        "DuelingDQN" => new DuelingDQNAgent<T>(DeepQ<DuelingDQNOptions<T>, T>(new DuelingDQNOptions<T>
+        {
+            SharedLayers = [4], ValueStreamLayers = [4], AdvantageStreamLayers = [4],
+        })),
+        "Rainbow" => new RainbowDQNAgent<T>(DeepQ<RainbowDQNOptions<T>, T>(new RainbowDQNOptions<T>
+        {
+            SharedLayers = [4], ValueStreamLayers = [4], AdvantageStreamLayers = [4], NSteps = 1,
+            UseDistributional = false, UseNoisyNetworks = false,
+        })),
+        "QMIX" => new QMIXAgent<T>(new QMIXOptions<T>
+        {
+            NumAgents = 2, StateSize = StateSize, ActionSize = ActionSize, GlobalStateSize = 4, RnnHiddenDim = 8, MixingEmbedDim = 4,
+            BatchSize = 2, ReplayBufferSize = 4, Seed = 3,
+        }),
+        "TRPO" or "TRPO continuous" => new TRPOAgent<T>(new TRPOOptions<T>
+        {
+            StateSize = StateSize, ActionSize = ActionSize, IsContinuous = name != "TRPO", PolicyHiddenLayers = [4], ValueHiddenLayers = [5],
+        }),
+        _ => throw new ArgumentOutOfRangeException(nameof(name), name, "Unknown agent."),
+    };
+
+    private static Dictionary<string, INeuralNetwork<T>> NetworksOf<T>(object agent)
+    {
+        var networks = new Dictionary<string, INeuralNetwork<T>>();
+        for (Type? type = agent.GetType(); type is not null; type = type.BaseType)
+            foreach (var field in type.GetFields(BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.DeclaredOnly))
+                if (field.GetValue(agent) is INeuralNetwork<T> network) networks[field.Name] = network;
+        return networks;
+    }
+
+    private static double[] Doubles<T>(Vector<T> values) => values.Select(value => Convert.ToDouble(value)).ToArray();
+
+    /// <summary>
+    /// The gradients an agent reports fit <c>ApplyGradients</c> and move the network they belong to, and no other. The order
+    /// of the networks in the parameter vector depends on their IDs, which also differ between number types, so an agent
+    /// that assumes an order can hand one network's gradients to another without any error.
+    /// </summary>
+    [Theory]
+    [InlineData("DQN", "_onlineNetwork", StateSize, ActionSize)]
+    [InlineData("DoubleDQN", "_onlineNetwork", StateSize, ActionSize)]
+    [InlineData("DuelingDQN", "_onlineNetwork", StateSize, ActionSize)]
+    [InlineData("Rainbow", "_onlineNetwork", StateSize, ActionSize)]
+    [InlineData("QMIX", "_mixingNetwork", 2 + 4, 1)]
+    [InlineData("TRPO", "_policyNetwork", StateSize, ActionSize)]
+    [InlineData("TRPO continuous", "_policyNetwork", StateSize, ActionSize)]
+    public void AppliedGradients_MoveTheirOwnNetworkOnly(string name, string trained, int inputs, int outputs)
+    {
+        Check<double>(1e-10);
+        Check<float>(1e-5);
+
+        void Check<T>(double tolerance)
+        {
+            const double Rate = 0.1;
+            var numbers = MathHelper.GetNumericOperations<T>();
+            Vector<T> Numbers(int length, double phase)
+                => new(Enumerable.Range(0, length).Select(i => numbers.FromDouble(Math.Sin(phase + G * i))).ToArray());
+
+            using var agent = Create<T>(name);
+            _ = agent.GetParameters();
+            var input = Numbers(inputs, 0.3);
+            var target = Numbers(outputs, 1.7);
+            var loss = new MeanSquaredErrorLoss<T>();
+            var gradients = ((IGradientComputable<T, Vector<T>, Vector<T>>)agent).ComputeGradients(input, target, loss);
+            Assert.Equal(agent.GetParameters().Length, gradients.Length);
+
+            var networks = NetworksOf<T>(agent);
+            var own = Doubles(networks[trained].ComputeGradients(Tensor<T>.FromVector(input), Tensor<T>.FromVector(target), loss));
+            Assert.Contains(own, value => Math.Abs(value) > 1e-6);
+            var before = networks.ToDictionary(entry => entry.Key, entry => Doubles(entry.Value.GetParameters()));
+
+            agent.ApplyGradients(gradients, numbers.FromDouble(Rate));
+
+            foreach (var entry in networks)
+            {
+                var expected = entry.Key == trained
+                    ? before[entry.Key].Select((value, i) => value - Rate * own[i]).ToArray()
+                    : before[entry.Key];
+                var actual = Doubles(entry.Value.GetParameters());
+                Assert.Equal(expected.Length, actual.Length);
+                for (int i = 0; i < expected.Length; i++)
+                    Assert.True(Math.Abs(expected[i] - actual[i]) <= tolerance,
+                        $"{typeof(T).Name} {entry.Key}[{i}] is {actual[i]}; {expected[i]} was expected.");
+            }
+        }
+    }
+
+    /// <summary>
+    /// <c>ComputeGradients</c> followed by <c>ApplyGradients</c> takes the step <c>Train</c> takes with plain SGD on the same
+    /// transition. The squared error is averaged over both action values here and taken for one action there, so the
+    /// step size is doubled. TRPO and QMIX are left out: TRPO's step is not a gradient step, and QMIX trains two networks jointly.
+    /// </summary>
+    [Theory]
+    [InlineData("DQN")]
+    [InlineData("DoubleDQN")]
+    [InlineData("DuelingDQN")]
+    [InlineData("Rainbow")]
+    public void ComputedAndAppliedGradients_TakeTheStepOfTrain(string name)
+    {
+        using var applied = Create<double>(name);
+        using var trained = Create<double>(name);
+        LoadQNetworks(applied);
+        LoadQNetworks(trained);
+        var state = State(0.3, 0);
+        var values = ((INeuralNetwork<double>)Field(applied, "_onlineNetwork"))
+            .Predict(new Tensor<double>(new[] { 1, StateSize }, state)).ToVector();
+        var target = values.Clone();
+        target[0] += 0.01; // Small enough that no gradient clipping takes part.
+
+        var gradients = ((IGradientComputable<double, Vector<double>, Vector<double>>)applied)
+            .ComputeGradients(state, target, new MeanSquaredErrorLoss<double>());
+        applied.ApplyGradients(gradients, 0.01 * ActionSize);
+        trained.StoreExperience(state, new Vector<double>(new[] { 1.0, 0.0 }), target[0], State(1.7, 0), true);
+        trained.Train();
+
+        foreach (var network in new[] { "_onlineNetwork", "_targetNetwork" })
+        {
+            var expected = ((INeuralNetwork<double>)Field(trained, network)).GetParameters();
+            var actual = ((INeuralNetwork<double>)Field(applied, network)).GetParameters();
+            Assert.Equal(expected.Length, actual.Length);
+            for (int i = 0; i < expected.Length; i++) Assert.Equal(expected[i], actual[i], 10);
+        }
     }
 }
