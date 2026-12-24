@@ -90,7 +90,7 @@ namespace AiDotNet.Finance.Forecasting.Foundation;
 [ModelTask(ModelTask.Forecasting)]
 [ModelComplexity(ModelComplexity.High)]
 [ModelInput(typeof(Tensor<>), typeof(Tensor<>))]
-[ResearchPaper("Lag-Llama: Towards Foundation Models for Probabilistic Time Series Forecasting", "https://arxiv.org/abs/2310.08278", Year = 2024, Authors = "Kashif Rasul, Arjun Ashok, Andrew Robert Williams, Arian Khorasani, George Adamopoulos, Rishika Bhatt, Sun Peng, Christof Henkel, Marine Chaput, Yuriy Ganin, Xuan Shi, Leo Siemens")]
+[ResearchPaper("Lag-Llama: Towards Foundation Models for Probabilistic Time Series Forecasting", "https://arxiv.org/abs/2310.08278", Year = 2024, Authors = "Kashif Rasul, Arjun Ashok, Andrew Robert Williams, Hena Ghonia, Rishika Bhagwatkar, Arian Khorasani, Mohammad Javad Darvishi Bayazi, George Adamopoulos, Roland Riachi, Nadhir Hassen, Marin Biloš, Sahil Garg, Anderson Schneider, Nicolas Chapados, Alexandre Drouin, Valentina Zantedeschi, Yuriy Nevmyvaka, Irina Rish")]
 [PaperOptimizer(OptimizerKind.Unspecified, LearningRate = 1e-4, ReferenceBatchSize = 256,
                 Phase = TrainingPhase.PreTraining,
                 Source = "Rasul et al. 2023, Sec. 5: pre-training uses a batch size of 256 and a "
@@ -184,7 +184,6 @@ public partial class LagLlama<T> : ForecastingModelBase<T>
     private int[] _lagIndices;
     private double _dropout;
     private string _distributionOutput;
-    private bool _useRoPE;
 
     #endregion
 
@@ -288,7 +287,6 @@ public partial class LagLlama<T> : ForecastingModelBase<T>
         _lagIndices = (int[])options.LagIndices.Clone();
         _dropout = options.DropoutRate;
         _distributionOutput = options.DistributionOutput;
-        _useRoPE = options.UseRoPE;
     }
 
     /// <summary>
@@ -336,7 +334,6 @@ public partial class LagLlama<T> : ForecastingModelBase<T>
         _lagIndices = (int[])options.LagIndices.Clone();
         _dropout = options.DropoutRate;
         _distributionOutput = options.DistributionOutput;
-        _useRoPE = options.UseRoPE;
 
         InitializeLayers();
     }
@@ -582,7 +579,6 @@ public partial class LagLlama<T> : ForecastingModelBase<T>
                 { "IntermediateSize", _intermediateSize },
                 { "LagIndices", string.Join(",", _lagIndices) },
                 { "DistributionOutput", _distributionOutput },
-                { "UseRoPE", _useRoPE },
                 { "UseNativeMode", _useNativeMode },
                 { "ParameterCount", GetParameterCount() }
             },

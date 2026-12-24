@@ -1427,7 +1427,7 @@ public partial class GRULayer<T> : LayerBase<T>, IShapeContract
             _dbz == null || _dbr == null || _dbh == null)
             throw new InvalidOperationException("Backward pass must be called before updating parameters.");
 
-        if (Engine is DirectGpuTensorEngine gpuEngine)
+        if (DeviceKernelEngine is { } gpuEngine)
         {
             float lr = (float)NumOps.ToDouble(learningRate);
 
