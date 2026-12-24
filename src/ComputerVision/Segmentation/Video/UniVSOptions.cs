@@ -17,7 +17,7 @@ public class UniVSOptions : SegmentationModelOptions
         NumClasses = 80;
         DropRate = 0.1;
         ModelSize = UniVSModelSize.R50;
-        MaxGradNorm = 0.01;   // configs/univs/Base.yaml SOLVER.CLIP_GRADIENTS.CLIP_VALUE (full_model)
+        MaxGradNorm = 0.01;   // our own choice; neither UniVS nor Mask2Former gives this bound
     }
 
     /// <summary>Initializes a new instance by copying from another instance.</summary>
@@ -73,14 +73,20 @@ public class UniVSOptions : SegmentationModelOptions
     public int NumPromptPoints { get; set; } = 32;
 
     /// <summary>
-    /// Gets or sets how many of the most recent visual prompts each object's prompt memory pool keeps. Default: 5,
-    /// the authors' configuration (<c>MODEL.UniVS.TEST.NUM_PREV_FRAMES_MEMORY = 5</c> in the official UniVS code,
-    /// which slices the memory to its last five entries).
+    /// Gets or sets how many prompts the model remembers for each object it follows through a video.
     /// </summary>
-    /// <value>A positive count of prompts. The default is 5.</value>
+    /// <value>The number of whole prompts, one per frame. It must be at least 1. The default is 5.</value>
     /// <remarks>
-    /// <para><b>For Beginners:</b> Each tracked object remembers its most recent prompts, up to this many. It counts
-    /// whole prompts (one per frame), not the points sampled inside each.</para>
+    /// <para>
+    /// This counts prompts, not the points sampled within each one. When an object has more, its oldest prompts are dropped,
+    /// including the one it started with. The limit and its default are this library's own bound on memory use; the UniVS
+    /// paper gives neither.
+    /// </para>
+    /// <para>
+    /// <b>For Beginners:</b> While following an object, the model remembers what it looked like in the most recent frames.
+    /// With 5, it remembers the last five. A larger number lets it look further back, for example after the object was
+    /// hidden for a while, but needs more memory and time per frame.
+    /// </para>
     /// </remarks>
     public int PromptMemoryLength { get; set; } = 5;
 
