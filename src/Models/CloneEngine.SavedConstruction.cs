@@ -56,6 +56,7 @@ public static partial class CloneEngine
         Bytes = 14,
         Tensor = 15,
         Model = 16,
+        Digest = 17,
     }
 
     /// <summary>A value decoded from a record that has no plain .NET counterpart.</summary>
@@ -73,7 +74,7 @@ public static partial class CloneEngine
 
         public List<KeyValuePair<string, object?>> Properties { get; } = new();
 
-        public List<string> Hidden { get; } = new();
+        public List<KeyValuePair<string, object?>> Hidden { get; } = new();
 
         public byte[] Descriptor { get; set; } = Array.Empty<byte>();
 
@@ -270,11 +271,20 @@ public static partial class CloneEngine
 
         var type = value.GetType();
         if (value is IList list && SequenceElement(type) is { } element
-            && (IsSavedElement(element) || (IsSettingsObject(element) && list.Count <= MaxSettingsObjects)))
+            && (IsSavedElement(element)
+                || ((IsSettingsObject(element) || typeof(IModelSerializer).IsAssignableFrom(element)) && list.Count <= MaxSettingsObjects)))
         {
             writer.Write((byte)SavedValueKind.Sequence);
             writer.Write(list.Count);
             foreach (object? item in list) WriteSavedValue(writer, item);
+            return;
+        }
+
+        if (TupleFields(type) is { } items && IsSavedElement(type))
+        {
+            writer.Write((byte)SavedValueKind.Sequence);
+            writer.Write(items.Length);
+            foreach (var item in items) WriteSavedValue(writer, item.GetValue(value));
             return;
         }
 
@@ -307,7 +317,7 @@ public static partial class CloneEngine
             return;
         }
 
-        if (value is IModelSerializer && NestedConstruction(value) is { } construction)
+        if (value is IModelSerializer && !IsOptimizer(type) && NestedConstruction(value) is { } construction)
         {
             writer.Write((byte)SavedValueKind.Model);
             writer.Write(SavedTypeName(type));
@@ -340,10 +350,15 @@ public static partial class CloneEngine
                 WriteSavedValue(writer, entry.Property.GetValue(value));
             }
 
-            // A setting only this library can reach still changes what is built, so a file that lacks it must say so.
+            // A setting only this library can reach still changes what is built.
             var hidden = HiddenSettings(type).Where(property => property.GetValue(value) is not null).ToList();
             writer.Write(hidden.Count);
-            foreach (var property in hidden) writer.Write(property.Name);
+            foreach (var property in hidden)
+            {
+                writer.Write(property.Name);
+                WriteSavedValue(writer, property.GetValue(value));
+            }
+
             return;
         }
 
@@ -352,6 +367,16 @@ public static partial class CloneEngine
             writer.Write((byte)SavedValueKind.Optimizer);
             writer.Write(SavedTypeName(type));
             WriteSavedValue(writer, optimizerOptions);
+            return;
+        }
+
+        // A mask over a network's weights is as long as the network, so the file has only enough to recognize it.
+        if (Digest(value) is { } digest)
+        {
+            writer.Write((byte)SavedValueKind.Digest);
+            writer.Write(SavedTypeName(type));
+            writer.Write(digest.Length);
+            writer.Write(digest);
             return;
         }
 
@@ -399,6 +424,35 @@ public static partial class CloneEngine
         _ => null,
     };
 
+    /// <summary>The SHA-256 of a vector's numbers, or null for anything else.</summary>
+    private static byte[]? Digest(object? value)
+    {
+        Array? items = value switch
+        {
+            Vector<double> vector => vector.ToArray(),
+            Vector<float> vector => vector.ToArray(),
+            _ => null,
+        };
+        if (items is null) return null;
+        using var hash = System.Security.Cryptography.SHA256.Create();
+        var chunk = new byte[1 << 16];
+        long bytes = (long)items.Length * (items is double[] ? sizeof(double) : sizeof(float));
+        int perChunk = chunk.Length / (items is double[] ? sizeof(double) : sizeof(float));
+        for (int start = 0; start < items.Length; start += perChunk)
+        {
+            int count = (int)Math.Min(chunk.Length, bytes);
+            if (items is double[] doubles)
+                for (int i = 0; i < count / sizeof(double); i++) BitConverter.GetBytes(doubles[start + i]).CopyTo(chunk, i * sizeof(double));
+            else
+                for (int i = 0; i < count / sizeof(float); i++) BitConverter.GetBytes(((float[])items)[start + i]).CopyTo(chunk, i * sizeof(float));
+            hash.TransformBlock(chunk, 0, count, chunk, 0);
+            bytes -= count;
+        }
+
+        hash.TransformFinalBlock(chunk, 0, 0);
+        return hash.Hash;
+    }
+
     private static object RestoreTensor(SavedReference saved, Type target, string path)
     {
         var type = ResolveSavedType(saved, target, path);
@@ -418,12 +472,13 @@ public static partial class CloneEngine
     }
 
     /// <summary>
-    /// What tells one component from another of its type: its scalar fields, and for a model how many weights it has, since
+    /// What tells one component from another of its type: its scalar fields, the settings objects it holds, and for a model how many weights it has, since
     /// its size may be kept only by the networks inside it.
     /// </summary>
     private static List<(string Name, object? Value)> ComponentValues(object component)
     {
-        var values = ScalarFields(component.GetType()).Select(field => (field.Name, field.GetValue(component))).ToList();
+        var values = InstanceFields(component.GetType()).Where(field => IsSavedElement(field.FieldType) || IsSettingsPart(field, component, 0))
+            .Select(field => (field.Name, field.GetValue(component))).ToList();
         var count = component.GetType().GetProperties(BindingFlags.Instance | BindingFlags.Public)
             .FirstOrDefault(property => property.Name == "ParameterCount" && property.CanRead);
         if (count is not null) values.Add((count.Name, Convert.ToInt64(count.GetValue(component), CultureInfo.InvariantCulture)));
@@ -459,6 +514,13 @@ public static partial class CloneEngine
             && !typeof(IModelSerializer).IsAssignableFrom(type)
             && type.Namespace?.StartsWith("AiDotNet.Tensors", StringComparison.Ordinal) != true;
 
+    /// <summary>Whether a field holds a settings object that itself holds nothing but numbers, names and such objects.</summary>
+    private static bool IsSettingsPart(FieldInfo field, object owner, int depth)
+        => depth < MaxNestedModels && IsSettingsObject(field.FieldType)
+            && (field.GetValue(owner) is not { } part
+                || (IsSettingsObject(part.GetType())
+                    && InstanceFields(part.GetType()).All(inner => IsSavedElement(inner.FieldType) || IsSettingsPart(inner, part, depth + 1))));
+
     private static string SavedTypeName(Type type) => type.AssemblyQualifiedName ?? type.FullName ?? type.Name;
 
     private static Type? SequenceElement(Type type)
@@ -480,8 +542,16 @@ public static partial class CloneEngine
         var bare = Nullable.GetUnderlyingType(type) ?? type;
         return bare.IsEnum || bare == typeof(string) || bare == typeof(bool)
             || bare == typeof(int) || bare == typeof(long) || bare == typeof(double) || bare == typeof(float)
-            || (SequenceElement(bare) is { } nested && IsSavedElement(nested));
+            || (SequenceElement(bare) is { } nested && IsSavedElement(nested))
+            || (TupleFields(bare) is { } items && items.All(item => IsSavedElement(item.FieldType)));
     }
+
+    /// <summary>The items of a tuple such as <c>(int Channels, int Kernel)</c>, or null for any other type.</summary>
+    private static FieldInfo[]? TupleFields(Type type)
+        => type.IsValueType && type.IsGenericType && type.FullName?.StartsWith("System.ValueTuple`", StringComparison.Ordinal) == true
+            && type.GetGenericArguments().Length < 8
+                ? Enumerable.Range(1, type.GetGenericArguments().Length).Select(i => type.GetField("Item" + i.ToString(CultureInfo.InvariantCulture))!).ToArray()
+                : null;
 
     /// <summary>
     /// Builds a <paramref name="type"/> the way <see cref="WriteConstruction"/> recorded, ready to have its saved state
@@ -519,7 +589,7 @@ public static partial class CloneEngine
         {
             string path = $"{type.Name.Split('`')[0]}'s {names[i]}";
             // An optional component is left to the constructor first: it usually built the saved one itself.
-            arguments[i] = saved[i] is SavedReference { Kind: SavedValueKind.Component or SavedValueKind.Unsaved or SavedValueKind.Optimizer or SavedValueKind.Model }
+            arguments[i] = saved[i] is SavedReference { Kind: SavedValueKind.Component or SavedValueKind.Unsaved or SavedValueKind.Digest or SavedValueKind.Optimizer or SavedValueKind.Model }
                 && parameters[i].HasDefaultValue
                     ? Type.Missing
                     : Restore(saved[i], parameters[i].ParameterType, path);
@@ -527,7 +597,23 @@ public static partial class CloneEngine
 
         // Reflection can replace Type.Missing with the optional parameter's default in the supplied array.
         // Keep the original markers for the comparison with the saved components below.
-        object built = Invoke(constructor, (object?[])arguments.Clone());
+        object built;
+        try
+        {
+            built = Invoke(constructor, (object?[])arguments.Clone());
+        }
+        catch (InvalidOperationException) when (Array.Exists(arguments, argument => ReferenceEquals(argument, Type.Missing)))
+        {
+            // The constructor needs one of the parts left to it: put them back, or name the one the file does not hold.
+            for (int i = 0; i < count; i++)
+            {
+                if (ReferenceEquals(arguments[i], Type.Missing) && saved[i] is SavedReference part)
+                    arguments[i] = Restore(part, parameters[i].ParameterType, $"{type.Name.Split('`')[0]}'s {names[i]}");
+            }
+
+            built = Invoke(constructor, (object?[])arguments.Clone());
+        }
+
         bool rebuild = false;
         for (int i = 0; i < count; i++)
         {
@@ -544,7 +630,7 @@ public static partial class CloneEngine
         for (int i = 0; i < count; i++)
         {
             if (saved[i] is SavedReference { Kind: SavedValueKind.Options or SavedValueKind.Architecture or SavedValueKind.Optimizer or SavedValueKind.Model }
-                && !ReferenceEquals(arguments[i], Type.Missing))
+                && !ReferenceEquals(arguments[i], Type.Missing) || saved[i] is List<object?>)
                 arguments[i] = Restore(saved[i], parameters[i].ParameterType, names[i]);
         }
 
@@ -641,7 +727,12 @@ public static partial class CloneEngine
                 }
 
                 int hidden = ReadCount(reader);
-                for (int i = 0; i < hidden; i++) options.Hidden.Add(reader.ReadString());
+                for (int i = 0; i < hidden; i++)
+                {
+                    string name = reader.ReadString();
+                    options.Hidden.Add(new KeyValuePair<string, object?>(name, ReadSavedValue(reader)));
+                }
+
                 return options;
             }
             case SavedValueKind.Component:
@@ -661,6 +752,12 @@ public static partial class CloneEngine
                 var optimizer = new SavedReference(kind, reader.ReadString());
                 optimizer.Properties.Add(new KeyValuePair<string, object?>("options", ReadSavedValue(reader)));
                 return optimizer;
+            }
+            case SavedValueKind.Digest:
+            {
+                var digest = new SavedReference(kind, reader.ReadString());
+                digest.Descriptor = reader.ReadBytes(ReadCount(reader));
+                return digest;
             }
             case SavedValueKind.Unsaved:
                 return new SavedReference(kind, reader.ReadString());
@@ -683,6 +780,10 @@ public static partial class CloneEngine
         var bare = Nullable.GetUnderlyingType(target) ?? target;
         switch (saved)
         {
+            case List<object?> values when TupleFields(bare) is { } fields:
+                return fields.Length == values.Count
+                    ? Activator.CreateInstance(bare, values.Select((value, i) => Restore(value, fields[i].FieldType, path)).ToArray())
+                    : throw new InvalidOperationException($"{path} was saved as {values.Count} values and is a {bare.Name} now.");
             case List<object?> { Count: 0 } when !bare.IsArray && CreateWithDefaults(bare) is { } empty:
                 return empty;
             case List<object?> items:
@@ -778,11 +879,13 @@ public static partial class CloneEngine
         var type = ResolveSavedType(saved, target, path);
         object options = CreateWithDefaults(type)
             ?? throw new InvalidOperationException($"{path} is a {type.Name}, which cannot be created without arguments.");
-        foreach (string name in saved.Hidden)
+        foreach (var hidden in saved.Hidden)
         {
+            if (type.GetProperty(hidden.Key, BindingFlags.Instance | BindingFlags.NonPublic) is not { CanWrite: true } property) continue;
+            object? current = property.GetValue(options);
             // A constructor that sets it again leaves nothing missing.
-            if (type.GetProperty(name, BindingFlags.Instance | BindingFlags.NonPublic) is { } property && property.GetValue(options) is null)
-                throw NotHeld($"{path}.{name}", property.PropertyType.FullName ?? property.PropertyType.Name);
+            if (Matches(hidden.Value, current) || (current is not null && hidden.Value is SavedReference { Kind: SavedValueKind.Unsaved })) continue;
+            property.SetValue(options, Restore(hidden.Value, property.PropertyType, $"{path}.{hidden.Key}"));
         }
 
         var entries = CloneRegistry.GetPlan(type).Entries.ToDictionary(entry => entry.Property.Name, StringComparer.Ordinal);
@@ -793,7 +896,7 @@ public static partial class CloneEngine
             if (!entries.TryGetValue(property.Key, out var entry)) continue;
             string propertyPath = $"{path}.{property.Key}";
             object? value = property.Value;
-            if (value is SavedReference { Kind: SavedValueKind.Component or SavedValueKind.Unsaved } component)
+            if (value is SavedReference { Kind: SavedValueKind.Component or SavedValueKind.Unsaved or SavedValueKind.Digest } component)
             {
                 if (Matches(component, entry.Property.GetValue(options))) continue;
                 value = CreateComponent(component, entry.Property.PropertyType, propertyPath);
@@ -826,6 +929,8 @@ public static partial class CloneEngine
                 if (!string.Equals(SavedTypeName(type), reference.TypeName, StringComparison.Ordinal)) return false;
                 if (reference.Kind == SavedValueKind.Tensor)
                     return TensorValues(current) is { } tensor && tensor.Dimensions.SequenceEqual(reference.Dimensions) && tensor.Values.SequenceEqual(reference.Values);
+                if (reference.Kind == SavedValueKind.Digest)
+                    return Digest(current) is { } digest && digest.SequenceEqual(reference.Descriptor);
                 if (reference.Kind == SavedValueKind.Model)
                     return NestedConstruction(current) is { } construction && construction.SequenceEqual(reference.Descriptor);
                 if (reference.Kind == SavedValueKind.Optimizer)
@@ -843,12 +948,16 @@ public static partial class CloneEngine
                 {
                     var entries = CloneRegistry.GetPlan(type).Entries.ToDictionary(entry => entry.Property.Name, StringComparer.Ordinal);
                     return reference.Properties.All(property => !entries.TryGetValue(property.Key, out var entry)
-                        || Matches(property.Value, entry.Property.GetValue(current)));
+                        || Matches(property.Value, entry.Property.GetValue(current)))
+                        && reference.Hidden.All(hidden => type.GetProperty(hidden.Key, BindingFlags.Instance | BindingFlags.NonPublic) is not { } own
+                            || (hidden.Value is SavedReference { Kind: SavedValueKind.Unsaved } ? own.GetValue(current) is not null
+                                : Matches(hidden.Value, own.GetValue(current))));
                 }
 
-                // A schedule's changing fields say how far training got; the copy a constructor builds starts over, as a
+                // A schedule's changing fields say how far training or sampling got; the copy a constructor builds starts over, as a
                 // clone's does.
-                bool settingsOnly = typeof(AiDotNet.LearningRateSchedulers.ILearningRateScheduler).IsAssignableFrom(type);
+                bool settingsOnly = typeof(AiDotNet.LearningRateSchedulers.ILearningRateScheduler).IsAssignableFrom(type)
+                    || type.GetInterfaces().Any(face => face.IsGenericType && face.GetGenericTypeDefinition() == typeof(INoiseScheduler<>));
                 var changing = settingsOnly
                     ? new HashSet<string>(ScalarFields(type).Where(field => !field.IsInitOnly).Select(field => field.Name), StringComparer.Ordinal)
                     : new HashSet<string>(StringComparer.Ordinal);
@@ -857,6 +966,8 @@ public static partial class CloneEngine
                     value.Name == saving.Key && (changing.Contains(value.Name) || Matches(saving.Value, value.Value))).All(same => same);
             case byte[] bytes:
                 return current is byte[] held && bytes.SequenceEqual(held);
+            case List<object?> parts when TupleFields(type) is { } fields:
+                return parts.Count == fields.Length && parts.Zip(fields, (value, field) => Matches(value, field.GetValue(current))).All(same => same);
             case List<object?> items:
                 return current is IList list && list.Count == items.Count && items.Zip(list.Cast<object?>(), Matches).All(same => same);
             case List<KeyValuePair<string, object?>> pairs:
@@ -881,11 +992,19 @@ public static partial class CloneEngine
 
             // Fields that hold everything the object computes with can be put back exactly. One that also holds an
             // object derived from them cannot: that object would describe the defaults, or be missing.
-            var fields = ScalarFields(type);
-            bool complete = InstanceFields(type).All(field => fields.Contains(field)
+            var all = InstanceFields(type).ToList();
+            var fields = new List<FieldInfo>();
+            foreach (var property in saved.Properties)
+            {
+                int next = fields.Count == 0 ? 0 : all.IndexOf(fields[fields.Count - 1]) + 1;
+                if (all.Skip(next).FirstOrDefault(field => field.Name == property.Key) is not { } found) break;
+                fields.Add(found);
+            }
+
+            bool complete = fields.Count == saved.Properties.Count && all.All(field => fields.Contains(field)
                 || (created is not null && (typeof(IEngine).IsAssignableFrom(field.FieldType)
                     || (field.FieldType.IsGenericType && field.FieldType.GetGenericTypeDefinition() == typeof(INumericOperations<>)))));
-            if (complete && fields.Select(field => field.Name).SequenceEqual(saved.Properties.Select(value => value.Key), StringComparer.Ordinal))
+            if (complete)
             {
 #if AIDN_LEGACY_TFM
                 created ??= System.Runtime.Serialization.FormatterServices.GetUninitializedObject(type);
