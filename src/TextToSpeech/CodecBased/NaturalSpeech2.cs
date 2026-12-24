@@ -327,7 +327,6 @@ public partial class NaturalSpeech2<T> : TtsModelBase<T>, IEndToEndTts<T>
         SetTrainingMode(false);
         try
         {
-            using var _ = new NoGradScope<T>();
             var o = _options;
             var core = Core;
             var random = AiDotNet.Tensors.Helpers.RandomHelper.CreateSeededRandom(SeedValue);

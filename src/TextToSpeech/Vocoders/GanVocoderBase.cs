@@ -265,7 +265,6 @@ public abstract partial class GanVocoderBase<T> : VocoderBase<T>, ITrainingObjec
             foreach (var l in Layers) c = l.Forward(c);
             return c;
         }
-        using var _ = new NoGradScope<T>();
         return GenerateForInference(MelInput(input));
     }
 

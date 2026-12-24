@@ -403,7 +403,6 @@ public partial class StyleTTS<T> : TtsModelBase<T>, IAcousticModel<T>
         SetTrainingMode(false);
         try
         {
-            using var _ = new NoGradScope<T>();
             var style = StyleEncoderModule.Forward(MelsFirst(voice.Reference!));
             var ids = ToIds(input, nameof(input));
             if (_options.MaxTextLength > 0 && ids.Length > _options.MaxTextLength)

@@ -352,7 +352,6 @@ public partial class VoiceCraft<T> : TtsModelBase<T>, ICodecTts<T>
             if (voice.ReferenceTokens is null) throw new InvalidOperationException("VoiceCraft's prompt transcript is missing.");
             int[] target = VoiceCraftOps<T>.IdsOf(input);
             int[] phones = VoiceCraftOps<T>.IdsOf(voice.ReferenceTokens).Concat(target).Take(_options.MaxTextLength).ToArray();
-            using var _ = new NoGradScope<T>();
             var prefix = DelayRows(_codec!.Encode(voice.ReferenceAudio!), trimTail: true);
             int maximum = Math.Min(_options.MaxCodecFrames,
                 Math.Max(_options.MinimumGeneratedFrames, target.Length * _options.MaximumFramesPerPhone));

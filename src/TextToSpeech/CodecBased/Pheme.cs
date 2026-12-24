@@ -607,7 +607,6 @@ public partial class Pheme<T> : TtsModelBase<T>, ITtsModel<T>
         SetTrainingMode(false);
         try
         {
-            using var _ = new NoGradScope<T>();
             var promptAudio = voice.ReferenceAudio ?? throw new InvalidOperationException("Pheme needs a voice with a prompt recording.");
             var promptCodes = Codec.Encode(promptAudio);                                                     // [8, P]
             int promptFrames = promptCodes.GetLength(1);

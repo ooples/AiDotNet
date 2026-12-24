@@ -350,7 +350,6 @@ public partial class Zonos<T>
         SetTrainingMode(false);
         try
         {
-            using var _ = new NoGradScope<T>();
             var prefix = PrepareConditioning(ConditionInputs(ids, null));
             return DecodeCodes(GenerateCodes(prefix, null, _options.MaxNewTokens));
         }

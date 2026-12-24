@@ -444,7 +444,6 @@ public partial class StyleTTS2<T> : TtsModelBase<T>, IEndToEndTts<T>
         SetTrainingMode(false);
         try
         {
-            using var _ = new NoGradScope<T>();
             var ids = ToIds(input, nameof(input));
             Tensor<T>? reference = _options.Multispeaker ? ReferenceStyle(MelsFirst(RequireVoice().Reference!)) : null;
             var random = AiDotNet.Tensors.Helpers.RandomHelper.CreateSeededRandom(_options.SamplingSeed);

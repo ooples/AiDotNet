@@ -333,7 +333,6 @@ public partial class TortoiseTTS<T> : TtsModelBase<T>, ICodecTts<T>
         if (HasPaperPipeline)
         {
             var reference = RequireVoice().ReferenceAudio!;
-            using var _ = new NoGradScope<T>();
             return SynthesizeIds(TextIds(input), reference);
         }
         var current = input;

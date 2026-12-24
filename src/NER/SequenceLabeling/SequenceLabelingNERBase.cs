@@ -586,9 +586,8 @@ public abstract partial class SequenceLabelingNERBase<T> : NERNeuralNetworkBase<
     protected override Tensor<T> PredictCore(Tensor<T> input)
     {
         // Mirror NeuralNetworkBase.Predict's contract:
-        //   1. NoGradScope so inference doesn't grow the autodiff tape and
-        //      so tape-tracked ops in stateful layers (CRF, etc.) take their
-        //      inference-only code paths.
+        //   1. The caller, Predict, already opens the NoGradScope. PredictWithGradients
+        //      leaves it out, so this method must not open one of its own.
         //   2. SetTrainingMode(false) so stateful layers (Dropout / BatchNorm /
         //      GaussianNoise / etc.) behave deterministically. Without this,
         //      a freshly-constructed model (IsTrainingMode defaults to true on
@@ -600,7 +599,6 @@ public abstract partial class SequenceLabelingNERBase<T> : NERNeuralNetworkBase<
         //      mode-flip; restore the prior mode in finally so calling
         //      Predict mid-training-loop doesn't permanently flip the
         //      network out of training mode.
-        using var _ = new NoGradScope<T>();
         bool wasTraining = IsTrainingMode;
         if (wasTraining) SetTrainingMode(false);
         try

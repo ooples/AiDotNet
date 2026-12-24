@@ -265,7 +265,6 @@ public partial class VisualBERT<T> : VisionLanguageModelBase<T>, IVisionLanguage
         ThrowIfDisposed();
         if (IsOnnxMode && OnnxModel is not null)
             return OnnxModel.Run(input);
-        using var _ = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
         SetTrainingMode(false);
         return RunStream(input);
     }

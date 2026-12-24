@@ -558,6 +558,7 @@ public partial class IndexTTS2<T> : TtsModelBase<T>
         if (text is null) throw new ArgumentNullException(nameof(text));
         if (IsOnnxMode && OnnxModel is not null) return OnnxModel.Run(PreprocessText(text));
         if (!HasPaperLayers) return base.Synthesize(text);
+        using var _ = new NoGradScope<T>();
         return PredictCore(PreprocessText(text));
     }
 
@@ -602,7 +603,6 @@ public partial class IndexTTS2<T> : TtsModelBase<T>
         SetTrainingMode(false);
         try
         {
-            using var _ = new NoGradScope<T>();
             var o = _options;
             var random = AiDotNet.Tensors.Helpers.RandomHelper.CreateSeededRandom(o.SamplingSeed);
             var prompt = Prompt(voice);

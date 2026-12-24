@@ -268,7 +268,6 @@ public partial class UniAudio<T> : TtsModelBase<T>, ICodecTts<T>
         if (IsOnnxMode && OnnxModel is not null) return OnnxModel.Run(input);
         if (HasPaperPipeline)
         {
-            using var _ = new NoGradScope<T>();
             return SynthesizePhones(NormalizePhoneIds(UniAudioOps<T>.IdsOf(input)), RequireVoice().ReferenceAudio!);
         }
         var current = input;

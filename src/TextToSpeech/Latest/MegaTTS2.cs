@@ -296,7 +296,6 @@ public partial class MegaTTS2<T> : TtsModelBase<T>, IEndToEndTts<T>
         SetTrainingMode(false);
         try
         {
-            using var _ = new NoGradScope<T>();
             return SynthesizeMel(ids, AiDotNet.Tensors.Helpers.RandomHelper.CreateSeededRandom(_options.SamplingSeed));
         }
         finally

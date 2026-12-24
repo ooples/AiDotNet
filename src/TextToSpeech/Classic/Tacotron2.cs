@@ -348,7 +348,6 @@ public partial class Tacotron2<T> : TtsModelBase<T>, IAcousticModel<T>, ITrainin
             foreach (var layer in Layers) x = layer.Forward(x);
             return x;
         }
-        using var _ = new NoGradScope<T>();
         bool wasTraining = IsTrainingMode;
         SetTrainingMode(false);
         _regularizationRandom = AiDotNet.Tensors.Helpers.RandomHelper.CreateSeededRandom(_options.SamplingSeed);

@@ -481,7 +481,6 @@ public partial class StyleTTSZS<T> : TtsModelBase<T>, IEndToEndTts<T>
         SetTrainingMode(false);
         try
         {
-            using var _ = new NoGradScope<T>();
             var ids = ToIds(input, nameof(input));
             var prompt = MelsFirst(RequireVoice().Reference!);
             var random = AiDotNet.Tensors.Helpers.RandomHelper.CreateSeededRandom(_options.SamplingSeed);

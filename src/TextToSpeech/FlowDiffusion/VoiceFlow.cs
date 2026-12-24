@@ -259,7 +259,6 @@ public partial class VoiceFlow<T> : TtsModelBase<T>, IEndToEndTts<T>, IAcousticM
         if (input.Rank != 1)
             throw new ArgumentException($"Expected tokens [tokens], got [{string.Join(", ", input.Shape)}].", nameof(input));
 
-        using var _ = new NoGradScope<T>();
         var (hidden, means) = Encode(input);
         var logDurations = LogDurations(hidden);
         var durations = CeilScaledDurations(logDurations, _options.LengthScale);
