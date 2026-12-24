@@ -431,22 +431,9 @@ public class BiLSTMCRFOptions : NeuralNetworkOptions
     #region Model Loading
 
     /// <summary>
-    /// Gets or sets the path to a pre-trained ONNX model file for inference mode.
+    /// Gets or sets the path of an exported ONNX graph. When set, the model runs this graph, for prediction only, whichever
+    /// constructor is used; null builds a new network that can be trained.
     /// </summary>
-    /// <remarks>
-    /// <para>
-    /// When set, the model loads weights from this ONNX file instead of using native layers.
-    /// ONNX models can be exported from PyTorch, TensorFlow, or other frameworks and provide
-    /// optimized inference through the ONNX Runtime.
-    ///
-    /// Leave null for native training mode where the model is trained from scratch.
-    /// </para>
-    /// <para>
-    /// <b>For Beginners:</b> If you have a pre-trained model file (ending in .onnx), set this
-    /// path to load it. The model will be ready for predictions immediately without training.
-    /// If you want to train a new model from scratch, leave this as null.
-    /// </para>
-    /// </remarks>
     public string? ModelPath { get; set; }
 
     /// <summary>

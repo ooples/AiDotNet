@@ -102,10 +102,9 @@ public abstract partial class TransformerNERBase<T> : SequenceLabeling.SequenceL
         : base(architecture)
     {
         _published = published;
-        _options = options;
+        _options = new TransformerNEROptions(options) { ModelPath = modelPath };
         _options.UsePublished(published);
         Options = _options;
-        _options.ModelPath = modelPath;
         _useNativeMode = false;
         _modelName = modelName;
         _paperCitation = paperCitation;
@@ -141,11 +140,16 @@ public abstract partial class TransformerNERBase<T> : SequenceLabeling.SequenceL
         _options = options;
         _options.UsePublished(published);
         Options = _options;
-        _useNativeMode = true;
+        _useNativeMode = string.IsNullOrWhiteSpace(_options.ModelPath);
         _modelName = modelName;
         _paperCitation = paperCitation;
         ValidateOptions();
         ApplyOptionsToBase();
+        if (!_useNativeMode)
+        {
+            OnnxModel = LoadGraph(_options.ModelPath, _options.OnnxOptions, optimizer, "TransformerNEROptions.ModelPath");
+            return;
+        }
 
         _optimizer = optimizer ?? CreateDefaultOptimizer();
 
@@ -531,6 +535,9 @@ public abstract partial class TransformerNERBase<T> : SequenceLabeling.SequenceL
 
     private void ValidateOptions()
     {
+        if (!string.IsNullOrWhiteSpace(_options.ModelPath) && !string.IsNullOrWhiteSpace(_options.PretrainedModelPath))
+            throw new ArgumentException("Set either ModelPath (an ONNX graph that only predicts) or PretrainedModelPath (weights to train on), not both.");
+
         if (_options.NumLabels != _options.LabelNames.Length)
             throw new ArgumentException(
                 $"NumLabels ({_options.NumLabels}) must match LabelNames length ({_options.LabelNames.Length}).");

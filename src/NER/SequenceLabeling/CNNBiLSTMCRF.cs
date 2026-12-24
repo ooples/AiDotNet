@@ -161,8 +161,7 @@ public partial class CNNBiLSTMCRF<T> : SequenceLabelingNERBase<T>, INERModel<T>
         CNNBiLSTMCRFOptions? options = null)
         : base(architecture)
     {
-        _options = options ?? new CNNBiLSTMCRFOptions();
-        _options.ModelPath = modelPath;
+        _options = new CNNBiLSTMCRFOptions(options ?? new CNNBiLSTMCRFOptions()) { ModelPath = modelPath };
         _useNativeMode = false;
         ValidateOptions();
         ApplyOptionsToBase();
@@ -194,9 +193,14 @@ public partial class CNNBiLSTMCRF<T> : SequenceLabelingNERBase<T>, INERModel<T>
         : base(architecture)
     {
         _options = options ?? new CNNBiLSTMCRFOptions();
-        _useNativeMode = true;
+        _useNativeMode = string.IsNullOrWhiteSpace(_options.ModelPath);
         ValidateOptions();
         ApplyOptionsToBase();
+        if (!_useNativeMode)
+        {
+            OnnxModel = LoadGraph(_options.ModelPath, _options.OnnxOptions, optimizer, "CNNBiLSTMCRFOptions.ModelPath");
+            return;
+        }
 
         // Ma & Hovy 2016 ("End-to-end Sequence Labeling via Bi-directional LSTM-CNNs-CRF",
         // §3.3) trains with SGD (lr≈0.015), a learning-rate decay of 0.05 per epoch, and a

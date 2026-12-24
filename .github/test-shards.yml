@@ -1513,6 +1513,7 @@ shard:
       FullyQualifiedName~AiDotNet.Tests.ModelLoading.MoELoadStagingTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NER.BertFamilyNERReferenceTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NER.ONNXNERPaperTests.|
+      FullyQualifiedName~AiDotNet.Tests.UnitTests.NER.NEROnnxModelPathTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.Document.LayoutLMv3PaperTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.Document.OfficialGradientClippingTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.Document.LiLTPaperTests.|

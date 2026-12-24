@@ -235,7 +235,8 @@ public class SpanBasedNEROptions
     public NERModelVariant Variant { get; set; } = NERModelVariant.Base;
 
     /// <summary>
-    /// Gets or sets the path to an ONNX model file for inference mode.
+    /// Gets or sets the path of an exported ONNX graph. When set, the model runs this graph, for prediction only, whichever
+    /// constructor is used; null builds a new network that can be trained.
     /// </summary>
     public string? ModelPath { get; set; }
 

@@ -213,6 +213,17 @@ public abstract partial class NERNeuralNetworkBase<T> : NeuralNetworkBase<T>, IS
     /// </remarks>
     protected OnnxModel<T>? OnnxModel { get; set; }
 
+    /// <summary>Loads the graph that an options object's ModelPath names; such a model only predicts.</summary>
+    private protected static OnnxModel<T> LoadGraph(string? path, OnnxModelOptions settings, object? optimizer, string option)
+    {
+        if (path is null || !File.Exists(path))
+            throw new FileNotFoundException($"{option} names no file: '{path}'.", path);
+        if (optimizer is not null)
+            throw new ArgumentException($"{option} loads an ONNX graph, which cannot be trained. Leave out the optimizer, "
+                + "or clear the path to train a new model.", nameof(optimizer));
+        return new OnnxModel<T>(path, settings);
+    }
+
     /// <summary>
     /// Initializes a new instance of the NERNeuralNetworkBase class with the specified architecture.
     /// </summary>

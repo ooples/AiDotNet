@@ -73,8 +73,7 @@ public abstract partial class SpanBasedNERBase<T> : SequenceLabeling.SequenceLab
         string paperCitation)
         : base(architecture)
     {
-        _options = options;
-        _options.ModelPath = modelPath;
+        _options = new SpanBasedNEROptions(options) { ModelPath = modelPath };
         _useNativeMode = false;
         _modelName = modelName;
         _paperCitation = paperCitation;
@@ -95,11 +94,16 @@ public abstract partial class SpanBasedNERBase<T> : SequenceLabeling.SequenceLab
         : base(architecture)
     {
         _options = options;
-        _useNativeMode = true;
+        _useNativeMode = string.IsNullOrWhiteSpace(_options.ModelPath);
         _modelName = modelName;
         _paperCitation = paperCitation;
         ValidateOptions();
         ApplyOptionsToBase();
+        if (!_useNativeMode)
+        {
+            OnnxModel = LoadGraph(_options.ModelPath, _options.OnnxOptions, optimizer, "SpanBasedNEROptions.ModelPath");
+            return;
+        }
 
         // Yu et al. 2020 (arXiv:2005.07150) Table 1 specifies Adam at 1e-3 for the biaffine span
         // scorer, and the sibling span architectures follow it. Constructing AdamW here applied a

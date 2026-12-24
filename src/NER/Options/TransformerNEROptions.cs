@@ -410,7 +410,8 @@ public class TransformerNEROptions : NeuralNetworkOptions
     #region Model Loading
 
     /// <summary>
-    /// Gets or sets the path to a pre-trained ONNX model file.
+    /// Gets or sets the path of an exported ONNX graph. When set, the model runs this graph, for prediction only, whichever
+    /// constructor is used; null builds a new network that can be trained.
     /// </summary>
     public string? ModelPath { get; set; }
 

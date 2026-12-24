@@ -255,7 +255,10 @@ public class LSTMCRFOptions : NeuralNetworkOptions
 
     #region Model Loading
 
-    /// <inheritdoc cref="BiLSTMCRFOptions.ModelPath" />
+    /// <summary>
+    /// Gets or sets the path of an exported ONNX graph. When set, the model runs this graph, for prediction only, whichever
+    /// constructor is used; null builds a new network that can be trained.
+    /// </summary>
     public string? ModelPath { get; set; }
 
     /// <inheritdoc cref="BiLSTMCRFOptions.OnnxOptions" />

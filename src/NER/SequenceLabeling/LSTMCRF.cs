@@ -111,8 +111,7 @@ public partial class LSTMCRF<T> : SequenceLabelingNERBase<T>, INERModel<T>
         LSTMCRFOptions? options = null)
         : base(architecture)
     {
-        _options = options ?? new LSTMCRFOptions();
-        _options.ModelPath = modelPath;
+        _options = new LSTMCRFOptions(options ?? new LSTMCRFOptions()) { ModelPath = modelPath };
         _useNativeMode = false;
         ValidateOptions();
         ApplyOptionsToBase();
@@ -137,9 +136,14 @@ public partial class LSTMCRF<T> : SequenceLabelingNERBase<T>, INERModel<T>
         : base(architecture)
     {
         _options = options ?? new LSTMCRFOptions();
-        _useNativeMode = true;
+        _useNativeMode = string.IsNullOrWhiteSpace(_options.ModelPath);
         ValidateOptions();
         ApplyOptionsToBase();
+        if (!_useNativeMode)
+        {
+            OnnxModel = LoadGraph(_options.ModelPath, _options.OnnxOptions, optimizer, "LSTMCRFOptions.ModelPath");
+            return;
+        }
 
         // Lample et al. 2016 ("Neural Architectures for Named Entity Recognition", §4)
         // trains the LSTM-CRF with SGD at learning rate 0.01, a learning-rate decay of

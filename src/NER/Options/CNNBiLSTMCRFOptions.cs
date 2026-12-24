@@ -424,18 +424,9 @@ public class CNNBiLSTMCRFOptions : NeuralNetworkOptions
     #region Model Loading
 
     /// <summary>
-    /// Gets or sets the path to a pre-trained ONNX model file for inference mode.
+    /// Gets or sets the path of an exported ONNX graph. When set, the model runs this graph, for prediction only, whichever
+    /// constructor is used; null builds a new network that can be trained.
     /// </summary>
-    /// <remarks>
-    /// <para>
-    /// When set, the model loads weights from this ONNX file instead of using native layers.
-    /// Leave null for native training mode.
-    /// </para>
-    /// <para>
-    /// <b>For Beginners:</b> If you have a pre-trained model file (ending in .onnx), set this
-    /// path to load it. Leave null to train from scratch.
-    /// </para>
-    /// </remarks>
     public string? ModelPath { get; set; }
 
     /// <summary>

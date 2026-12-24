@@ -293,16 +293,11 @@ public partial class BiLSTMCRF<T> : SequenceLabelingNERBase<T>, INERModel<T>
     {
         if (string.IsNullOrWhiteSpace(modelPath))
             throw new ArgumentException("Model path cannot be null or empty.", nameof(modelPath));
-        _options = options ?? new BiLSTMCRFOptions();
+        _options = new BiLSTMCRFOptions(options ?? new BiLSTMCRFOptions()) { ModelPath = modelPath };
         Options = _options;
         ValidateOptions();
         _useNativeMode = false;
-        NumLabels = _options.NumLabels;
-        EmbeddingDimension = _options.EmbeddingDimension;
-        MaxSequenceLength = _options.MaxSequenceLength;
-        UseCRF = _options.UseCRF;
-        LabelNames = _options.LabelNames;
-        _options.ModelPath = modelPath;
+        ApplyLabelOptions();
         OnnxModel = new OnnxModel<T>(modelPath, _options.OnnxOptions);
         InitializeLayers();
     }
@@ -359,7 +354,14 @@ public partial class BiLSTMCRF<T> : SequenceLabelingNERBase<T>, INERModel<T>
         _options = options ?? new BiLSTMCRFOptions();
         Options = _options;
         ValidateOptions();
-        _useNativeMode = true;
+        _useNativeMode = string.IsNullOrWhiteSpace(_options.ModelPath);
+        if (!_useNativeMode)
+        {
+            ApplyLabelOptions();
+            OnnxModel = LoadGraph(_options.ModelPath, _options.OnnxOptions, optimizer, "BiLSTMCRFOptions.ModelPath");
+            return;
+        }
+
         // Lample et al. 2016 ("Neural Architectures for Named Entity Recognition", §4)
         // trains the BiLSTM-CRF with SGD at learning rate 0.01, a learning-rate decay of
         // 0.05, and gradient clipping at 5.0 — not an adaptive optimizer. Match the paper
@@ -375,12 +377,17 @@ public partial class BiLSTMCRF<T> : SequenceLabelingNERBase<T>, INERModel<T>
                 LearningRateScheduler = new AiDotNet.LearningRateSchedulers.LambdaLRScheduler(
                     _options.LearningRate, step => 1.0 / (1.0 + 0.05 * step))
             });
+        ApplyLabelOptions();
+        InitializeLayers();
+    }
+
+    private void ApplyLabelOptions()
+    {
         NumLabels = _options.NumLabels;
         EmbeddingDimension = _options.EmbeddingDimension;
         MaxSequenceLength = _options.MaxSequenceLength;
         UseCRF = _options.UseCRF;
         LabelNames = _options.LabelNames;
-        InitializeLayers();
     }
 
     /// <summary>

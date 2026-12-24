@@ -62,8 +62,8 @@ public sealed class ONNXNERPaperTests : IDisposable
     public void LabelsAndVocabulary_ComeFromTheConfigUnlessSet()
     {
         WriteConfig();
-        var read = new TransformerNEROptions();
-        using var model = new ONNXNER<double>(Architecture(), GraphPath, read);
+        using var model = new ONNXNER<double>(Architecture(), GraphPath);
+        var read = Assert.IsType<TransformerNEROptions>(model.GetOptions());
         Assert.Equal(Labels, read.LabelNames);
         Assert.Equal((4, 15, 10, 0), (read.NumLabels, read.VocabularySize, read.MaxPositionEmbeddings, read.PaddingTokenId));
         Assert.Throws<ArgumentException>(() => model.Predict(new Tensor<double>(new[] { 1.0, 15 }, new[] { 2 })));
@@ -71,8 +71,9 @@ public sealed class ONNXNERPaperTests : IDisposable
         string[] own = ["O", "X", "Y", "Z"];
         var set = new TransformerNEROptions { LabelNames = own };
         using var renamed = new ONNXNER<double>(Architecture(), GraphPath, set);
-        Assert.Equal(own, set.LabelNames);
-        Assert.Equal(own, new TransformerNEROptions(set).LabelNames);
+        var used = Assert.IsType<TransformerNEROptions>(renamed.GetOptions());
+        Assert.Equal(own, used.LabelNames);
+        Assert.Equal(own, new TransformerNEROptions(used).LabelNames);
     }
 
     [Fact]
