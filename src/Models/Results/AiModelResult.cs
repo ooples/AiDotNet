@@ -6611,7 +6611,8 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
             TypeNameHandling = TypeNameHandling.Auto,
             SerializationBinder = new SafeSerializationBinder(),
             Converters = JsonConverterRegistry.GetAllConverters(),
-            ConstructorHandling = ConstructorHandling.AllowNonPublicDefaultConstructor
+            ConstructorHandling = ConstructorHandling.AllowNonPublicDefaultConstructor,
+            ContractResolver = new AiModelResultContractResolver()
         });
 
         // Only the metadata: creating the model in the file is what the caller's factory is for.

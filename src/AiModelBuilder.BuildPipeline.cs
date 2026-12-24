@@ -6780,14 +6780,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                         }
 #pragma warning restore CS8604
 
-                        // Survival trials use 1 minus concordance. Score also handles searches that maximize.
-                        if ((trialResult.ValidationResult.SurvivalStats?.ConcordanceIndex is not null
-                            ? trialResult.ValidationResult.SurvivalStats
-                            : trialResult.TrainingResult.SurvivalStats) is { } survivalScores)
-                        {
-                            return Score(numOps.FromDouble(survivalScores.Loss));
-                        }
-
+                        // The validation error, or the training error without validation rows. Neither is a failed trial.
                         return Score(TrialError(trialResult, XVal, yVal, XTrain, yTrain, convertedX.Columns));
                     }
                     finally

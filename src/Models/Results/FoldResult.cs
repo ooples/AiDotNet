@@ -145,7 +145,8 @@ public class FoldResult<T, TInput, TOutput>
             FeatureImportance = FeatureImportance,
             TrainingTime = TrainingTime,
             EvaluationTime = EvaluationTime,
-            ClusteringMetrics = ClusteringMetrics
+            ClusteringMetrics = ClusteringMetrics,
+            SurvivalStats = SurvivalStats
         };
         copy.LeaveRowsOut();
         return copy;

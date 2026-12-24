@@ -807,7 +807,8 @@ public class OptimizationResult<T, TInput, TOutput>
                 ErrorStats = ErrorStats is null ? ErrorStats<T>.Empty() : ErrorStats.WithoutRows(),
                 PredictionStats = PredictionStats ?? PredictionStats<T>.Empty(),
                 ActualBasicStats = ActualBasicStats ?? BasicStats<T>.Empty(),
-                PredictedBasicStats = PredictedBasicStats ?? BasicStats<T>.Empty()
+                PredictedBasicStats = PredictedBasicStats ?? BasicStats<T>.Empty(),
+                SurvivalStats = SurvivalStats
             };
             copy._x = keepX ? _x : _x.WithoutRows<T>(copy._x.Stored);
             copy._y = keepY ? _y : _y.WithoutRows<T>(copy._y.Stored);
