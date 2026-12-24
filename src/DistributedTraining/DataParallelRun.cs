@@ -210,8 +210,9 @@ internal sealed class DataParallelRun<T, TInput, TOutput> : IDisposable
         if (network is not null && WorldSize > 1 && _coordinator.SyncBatchNorm)
         {
             throw new NotSupportedException(
-                "This optimizer computes the gradient outside the network's own training step, which does not support " +
-                "SyncBatchNorm on several processes yet. Turn SyncBatchNorm off, or use an optimizer such as Adam.");
+                "SyncBatchNorm on several processes needs the network's own training step, and this training computes the " +
+                "gradient outside it, because of the optimizer, its regularization, clipping by value or its loss. Turn " +
+                "SyncBatchNorm off, or change that setting.");
         }
 
         if (network is not null && batchInput is Tensor<T> wholeInput && batchTarget is Tensor<T> wholeTarget)

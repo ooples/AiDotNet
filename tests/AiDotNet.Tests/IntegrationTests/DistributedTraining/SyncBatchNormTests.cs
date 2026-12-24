@@ -170,13 +170,15 @@ public class SyncBatchNormTests : IDisposable
         Enumerable.Range(0, rows).Select(row => 0.25 + (0.5 * Math.Sin(row)) + Math.Cos(2.3 * row)).ToArray(), new[] { rows, 1 });
 
     private static async Task<(double[] Weights, double[] Predictions)> TrainAsync(
-        int rows, int processes = 1, ICommunicationBackend<double>? backend = null, bool sync = true, int seed = 1)
+        int rows, int processes = 1, ICommunicationBackend<double>? backend = null, bool sync = true, int seed = 1,
+        bool clipByValue = false)
     {
         var model = Network(seed);
         var optimizer = new AdamOptimizer<double, Tensor<double>, Tensor<double>>(
             model, new AdamOptimizerOptions<double, Tensor<double>, Tensor<double>>
             {
                 InitialLearningRate = 0.01, MaxIterations = 4, BatchSize = 12 / processes, UseEarlyStopping = false, Seed = 5,
+                EnableGradientClipping = clipByValue, GradientClippingMethod = GradientClippingMethod.ByValue,
             });
         IAiModelBuilder<double, Tensor<double>, Tensor<double>> builder =
             new AiModelBuilder<double, Tensor<double>, Tensor<double>>()
@@ -226,6 +228,21 @@ public class SyncBatchNormTests : IDisposable
         var alone = await TrainAsync(83);
         var together = await OnProcessesAsync(2, (_, backend) => TrainAsync(83, 2, backend, sync: false));
         Assert.Contains(alone.Weights.Zip(together[0].Weights, (a, b) => Math.Abs(a - b)), difference => difference > 1e-6);
+    }
+
+    /// <summary>Clipping by value takes the gradient outside the network's step, where the option had no effect.</summary>
+    [Fact(Timeout = 300000)]
+    public async Task Builder_WhereTheNetworksOwnStepIsNotTaken_IsRefusedOnEveryProcess()
+    {
+        var errors = await OnProcessesAsync(2, async (_, backend) =>
+            (await Assert.ThrowsAsync<NotSupportedException>(() => TrainAsync(83, 2, backend, clipByValue: true))).Message);
+        Assert.All(errors, message => Assert.Contains("SyncBatchNorm on several processes needs", message));
+
+        // The same training runs without the option, and with it on one process.
+        double[] start = Network().GetParameters().ToArray();
+        var without = await OnProcessesAsync(2, (_, backend) => TrainAsync(83, 2, backend, sync: false, clipByValue: true));
+        var alone = await OnProcessesAsync(1, (_, backend) => TrainAsync(83, 1, backend, clipByValue: true));
+        Assert.All(without.Concat(alone), trained => Assert.NotEqual(start, trained.Weights));
     }
 
     private static double[] TrainAccumulated(ICommunicationBackend<double>? backend, params int[][] batches)
