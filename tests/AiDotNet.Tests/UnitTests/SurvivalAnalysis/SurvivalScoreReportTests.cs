@@ -171,6 +171,7 @@ public class SurvivalScoreReportTests
         var events = new Vector<int>(new[] { 1, 0, 0 });
         model.SupplyEvents(events);
         model.Train(rows, times);
+        var fittedCurve = model.GetParameters().ToArray();
         var saved = model.Serialize();
         var original = new Matrix<double>(new double[,] { { 1 }, { 3 }, { 2 } });
         Assert.Equal(0.5, model.Score(original, times).ConcordanceIndex);
@@ -184,6 +185,7 @@ public class SurvivalScoreReportTests
         model.SupplyEvents(new Vector<int>(new[] { 1, 1, 1 }));
         model.Train(original, times);
         model.Deserialize(saved);
+        Assert.Equal(fittedCurve, model.GetParameters().ToArray());
         Assert.Null(model.Score(original, times).ConcordanceIndex);
     }
 

@@ -77,6 +77,19 @@ public partial class KaplanMeierEstimator<T> : SurvivalModelBase<T>
 {
     private readonly KaplanMeierEstimatorOptions _options;
 
+    /// <inheritdoc />
+    protected override void RegisterState(AiDotNet.Models.ModelStateRegistry<T> state)
+    {
+        base.RegisterState(state);
+        // Each fit can have a different number of unique event times. Read the new curve
+        // against the restored time axis, even when this instance already holds another fit.
+        state.DeclareAfterRestore("KaplanMeierEstimator.CurveLayout", () =>
+        {
+            _survivalProbabilities = TrainedEventTimes is { } times ? new Vector<T>(times.Length) : null;
+            BaselineSurvivalFunction = _survivalProbabilities;
+        });
+    }
+
 
     /// <inheritdoc />
     /// <remarks>The estimated survival curve. Kaplan-Meier is non-parametric, so the curve IS the fitted state; the hand-written restore also refreshed BaselineSurvivalFunction from it, which is kept.</remarks>

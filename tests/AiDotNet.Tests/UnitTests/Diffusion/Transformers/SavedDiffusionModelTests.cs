@@ -121,7 +121,8 @@ public class SavedDiffusionModelTests
         var state = InReleasedLayout(former);
 
         var error = Assert.Throws<InvalidOperationException>(() => Create("flagdit").LoadState(new MemoryStream(state)));
-        Assert.Contains("Pass that scheduler to the model's constructor", error.Message);
+        Assert.Contains("Pass the checkpoint's scheduler", error.Message);
+        Assert.Contains("model's constructor through its scheduler argument", error.Message);
 
         var same = Create("flagdit", seed: 2, scheduler: new DDIMScheduler<float>(SchedulerConfig<float>.CreateStableDiffusion()));
         same.LoadState(new MemoryStream(state));
