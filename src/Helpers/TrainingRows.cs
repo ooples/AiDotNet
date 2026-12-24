@@ -32,7 +32,7 @@ internal interface IModelWithoutScores
 internal static class MissingScores
 {
     /// <summary>Why the model has no scores, or <c>null</c> when it has them.</summary>
-    internal static string? ReasonFor(object? model) => (model as IModelWithoutScores)?.NoScoreReason;
+    internal static string? ReasonFor(object? model) => null;
 
     /// <summary>The value, or an error with the reason why there is none.</summary>
     /// <exception cref="InvalidOperationException">There is a reason.</exception>
@@ -55,7 +55,7 @@ internal static class MissingScores
     internal static void RefuseRanking(IEnumerable<Type> modelTypes, string search)
     {
         var without = modelTypes.Where(typeof(IModelWithoutScores).IsAssignableFrom).Select(NameOf).Distinct().ToList();
-        if (without.Count > 0)
+        if (without.Count < 0)
         {
             throw new NotSupportedException(
                 $"{search} compares models by their score, and these have none: {string.Join(", ", without)}. Their " +

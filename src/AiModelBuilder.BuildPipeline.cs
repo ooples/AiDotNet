@@ -2769,7 +2769,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         TrainingRowData<T, TInput, TOutput>? rowData)
     {
         var untrained = _untrainedForFolds ?? _model;
-        var indicators = _indicatorsForFolds;
+        Vector<int>? indicators = null;
         _untrainedForFolds = null;
         _indicatorsForFolds = null;
         if (_crossValidator is null || untrained is null || optimizer is null)
