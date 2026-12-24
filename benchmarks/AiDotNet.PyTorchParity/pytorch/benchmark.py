@@ -1,4 +1,4 @@
-"""PyTorch side of the AiDotNet ⇄ PyTorch parity benchmark.
+"""PyTorch side of the AiDotNet â‡„ PyTorch parity benchmark.
 
 Twin of the C# harness (../Program.cs): same four reference models
 (MLP / CNN / LSTM / Transformer) with matching layer shapes, the same
@@ -40,6 +40,7 @@ import statistics
 import subprocess
 import threading
 import time
+from collections.abc import Callable
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
@@ -122,7 +123,7 @@ class ResourceMonitor:
         # nvidia-smi reports SYSTEM-WIDE GPU utilization/memory, not this
         # process's. On a CPU-only benchmark run that attributes whatever the
         # desktop GPU happens to be doing (browser, compositor, other apps)
-        # to the benchmark — a committed CPU artifact once carried
+        # to the benchmark â€” a committed CPU artifact once carried
         # gpu_util=5% / gpu_mem=792MB despite device=cpu. Only sample the GPU
         # when the benchmark actually targets it.
         self.track_gpu = track_gpu
@@ -2119,8 +2120,9 @@ class MuonWithAdamW:
 
 
 def benchmark_training(model: nn.Module, shape: tuple[int, ...], device: torch.device, epochs: int, batches: int, batch_size: int, breakdown: bool = False,
-                       optimizer_impl: str = "default", cuda_graphs: bool = False, model_name: str = "") -> TrainingResult:
-    criterion = nn.CrossEntropyLoss()
+                       optimizer_impl: str = "default", cuda_graphs: bool = False, model_name: str = "",
+                       criterion: Callable[[torch.Tensor, torch.Tensor], torch.Tensor] | None = None) -> TrainingResult:
+    criterion = criterion or nn.CrossEntropyLoss()
     # A row whose model trains with another recipe (the detector's paper SGD) builds its own optimizer.
     # A row whose step updates several networks (the GAN) owns its optimizers and its whole step (train_step).
     # optimizer_impl "fused" selects AdamW's single-kernel implementation (CPU and CUDA); "default" lets PyTorch pick
@@ -2197,7 +2199,7 @@ def benchmark_training(model: nn.Module, shape: tuple[int, ...], device: torch.d
                     synchronize(device)
                     gradient_seconds.append(time.perf_counter() - start_grad)
                 # Same global-norm clip AiDotNet applies by default (MaxGradNorm 1.0).
-                torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
+                torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0, foreach=True if device.type == "cuda" else None)
                 optimizer.step()
                 if model_name == "lstm" and fixture is not None:
                     fixture.trained(x, y)
@@ -2378,7 +2380,7 @@ def _run(args: argparse.Namespace) -> dict[str, object]:
     seed = args.seed
     random.seed(seed)
     torch.manual_seed(seed)
-    # Pin CPU threads for a fair head-to-head — match the AiDotNet side's
+    # Pin CPU threads for a fair head-to-head â€” match the AiDotNet side's
     # AIDOTNET_CPU_THREADS so the numbers reflect the kernels, not the scheduler.
     if args.threads and args.threads > 0:
         torch.set_num_threads(args.threads)
@@ -2441,7 +2443,7 @@ def _run(args: argparse.Namespace) -> dict[str, object]:
             # is fused into the compiled graph (and its CUDA graph) and only uint8 data crosses to the GPU.
             model = scale_data.Normalized(model, dataset, shape).to(device)
         if args.compile:
-            # torch.compile (TorchInductor) — the "PyTorch compiled" comparison.
+            # torch.compile (TorchInductor) â€” the "PyTorch compiled" comparison.
             # Counts params BEFORE compile (the wrapper hides .parameters()).
             # A row that trains through its own training_loss / train_step reaches it through the compiled wrapper's
             # attribute forwarding, which runs the original eager module: compile that path too, so --compile times
@@ -2456,6 +2458,15 @@ def _run(args: argparse.Namespace) -> dict[str, object]:
                     return fixture.numeric(original, model, args.lstm_numerics)
             else:
                 model = torch.compile(model, **compile_options)
+        criterion = None
+        if args.loss_impl == "triton":
+            if device.type != "cuda" or any(hasattr(original, a) for a in ("train_step", "training_loss")) or \
+                    getattr(original, "loss_from_forward", False) or getattr(original, "regression", False):
+                raise SystemExit(f"{name} on {device.type} does not train with cross-entropy on CUDA; --loss-impl triton does not apply")
+            import triton_loss
+
+            triton_loss.verify(device)
+            criterion = triton_loss.cross_entropy
         if dataset is not None:
             # The same optimizer construction as synthetic training: --optimizer-impl muon must measure Muon here too.
             if args.optimizer_impl == "muon":
@@ -2466,7 +2477,7 @@ def _run(args: argparse.Namespace) -> dict[str, object]:
             scale = scale_data.train(model, shape, dataset, device, args.epochs, args.batch_size, args.seed, optimizer,
                                      cuda_graphs, synchronize, begin_step,
                                      lambda: ResourceMonitor(track_gpu=device.type == "cuda",
-                                                             gpu_id=cuda_smi_id(device), torch_device=device))
+                                                             gpu_id=cuda_smi_id(device), torch_device=device), criterion=criterion)
             if args.compile:
                 total = torch._dynamo.utils.counters["stats"]["unique_graphs"]
                 compiled_graphs[name] = total - sum(compiled_graphs.values())
@@ -2482,7 +2493,7 @@ def _run(args: argparse.Namespace) -> dict[str, object]:
         mark_phase(name, "construction-complete")
         mark_phase(name, "training-prepare")
         training = benchmark_training(model, shape, device, args.epochs, args.train_batches, args.batch_size, args.breakdown,
-                                      args.optimizer_impl, cuda_graphs, model_name=name)
+                                      args.optimizer_impl, cuda_graphs, model_name=name, criterion=criterion)
         mark_phase(name, "training-complete")
         model.eval()
         inference = benchmark_inference(model, shape, device, args.inference_iterations, args.warmup_iterations,
@@ -2513,6 +2524,7 @@ def _run(args: argparse.Namespace) -> dict[str, object]:
             "compile_rnn": bool(args.compile_rnn),
             "compiled_graphs": compiled_graphs if args.compile else None,
             "optimizer_impl": args.optimizer_impl,
+            "loss_impl": args.loss_impl,
             "epochs": args.epochs,
             "train_batches": args.train_batches,
             "batch_size": args.batch_size,
@@ -2548,7 +2560,7 @@ def main() -> None:
                         help="Pin CPU thread count (0 = PyTorch default = all cores). "
                              "Match the AiDotNet side's AIDOTNET_CPU_THREADS for a fair comparison.")
     parser.add_argument("--compile", action="store_true",
-                        help="Wrap each model in torch.compile (TorchInductor, static shapes) — the 'PyTorch compiled' head-to-head.")
+                        help="Wrap each model in torch.compile (TorchInductor, static shapes) â€” the 'PyTorch compiled' head-to-head.")
     parser.add_argument("--compile-mode", default="default",
                         choices=["default", "reduce-overhead", "max-autotune", "max-autotune-no-cudagraphs"],
                         help="torch.compile mode under --compile. reduce-overhead records CUDA graphs on a CUDA device.")
@@ -2559,6 +2571,8 @@ def main() -> None:
     parser.add_argument("--optimizer-impl", default="default", choices=["default", "fused", "muon"],
                         help="AdamW implementation: PyTorch's default choice (foreach on CUDA) or the fused kernel; "
                              "muon uses torch.optim.Muon on matrices and fused AdamW elsewhere.")
+    parser.add_argument("--loss-impl", default="default", choices=["default", "triton"],
+                        help="Cross-entropy implementation: PyTorch's, or one Triton kernel for the loss and its gradient (CUDA).")
     parser.add_argument("--output", type=Path, default=Path("../results/pytorch.json"))
     parser.add_argument("--hifigan-fixture", type=Path)
     parser.add_argument("--hifigan-workload-receipt", type=Path)

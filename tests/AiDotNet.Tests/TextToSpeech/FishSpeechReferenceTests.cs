@@ -8,6 +8,7 @@ using AiDotNet.Enums;
 using AiDotNet.NeuralNetworks;
 using AiDotNet.NeuralNetworks.Layers;
 using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.TextToSpeech;
 using AiDotNet.TextToSpeech.CodecBased;
 using Newtonsoft.Json.Linq;
 using Xunit;
@@ -210,6 +211,41 @@ public class FishSpeechReferenceTests
         Assert.Equal(decoded.ToArray(), codec.Decode(past).ToArray());
         past[0, 0] = -1;
         Assert.Throws<ArgumentOutOfRangeException>(() => codec.Decode(past));
+    }
+
+    /// <summary>
+    /// The rate of every update against the release's fish_speech/scheduler.py (v1.5.1) in torch's LambdaLR: two warm-up
+    /// steps, then the cosine over six steps to a tenth (the paper) or a constant rate (the fine-tuning recipe).
+    /// </summary>
+    [Theory(Timeout = 300000)]
+    [InlineData(true, new[] { 0.0, 0.0005, 0.001, 0.0008535533905932737, 0.0005, 0.00014644660940672628, 0.0001 })]
+    [InlineData(false, new[] { 0.0, 0.0005, 0.001, 0.001, 0.001, 0.001, 0.001 })]
+    public async Task Training_FollowsTheReleasesSchedule(bool cosine, double[] rates)
+    {
+        await Task.Yield();
+        using var model = new FishSpeechV15<double>(new NeuralNetworkArchitecture<double>(InputType.OneDimensional,
+            NeuralNetworkTaskType.Generative, inputSize: 1, outputSize: 1), new FishSpeechV15Options
+        {
+            VocabSize = 284, HiddenDim = 16, NumHeads = 2, KeyValueHeads = 1, IntermediateSize = 32, NumDecoderLayers = 1, FastLayers = 1,
+            NumCodebooks = 2, CodebookSize = 16, MaxSequenceLength = 160, SampleRate = 8000, FftSize = 64, HopSize = 16, MelChannels = 12,
+            CodecEncoderDepths = new[] { 1, 1, 1, 1 }, CodecEncoderDims = new[] { 8, 8, 8, 16 }, CodecLevels = new[] { 15 },
+            CodecDownsampleFactors = new[] { 2, 2 }, CodecUpsampleRates = new[] { 2, 2, 2, 2 }, CodecUpsampleKernels = new[] { 4, 4, 4, 4 },
+            CodecResBlockKernels = new[] { 3, 7 }, CodecResBlockDilations = new[] { new[] { 1, 3, 5 }, new[] { 1, 3, 5 } }, CodecChannels = 16,
+            LearningRate = 1e-3, WarmupSteps = 2, TrainingSteps = 6, CosineDecay = cosine, FinalLearningRateRatio = 0.1,
+        });
+        var sample = new TtsTrainingSample<double>
+        {
+            Tokens = new Tensor<double>(new[] { 3 }, new Vector<double>(new double[] { 3, 7, 11 })),
+            CodecTokens = new Tensor<double>(new[] { 3, 2 }, new Vector<double>(new double[] { 1, 2, 3, 4, 5, 6 })),
+        };
+        var start = model.GetParameters();
+        for (int i = 0; i < rates.Length; i++)
+        {
+            Assert.Equal(rates[i], model.Optimizer().GetCurrentLearningRate(), 15);
+            model.Train(sample);
+            if (i == 0) Assert.Equal(start.ToArray(), model.GetParameters().ToArray());
+        }
+        Assert.NotEqual(start.ToArray(), model.GetParameters().ToArray());
     }
 
     /// <summary>
