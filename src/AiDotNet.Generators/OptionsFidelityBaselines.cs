@@ -1266,7 +1266,6 @@ internal static class OptionsFidelityBaselines
             "AiDotNet.NeuralNetworks.Options.DeepBeliefNetworkOptions",
             "AiDotNet.NeuralNetworks.Options.DeepBoltzmannMachineOptions",
             "AiDotNet.NeuralNetworks.Options.DeepQNetworkOptions",
-            "AiDotNet.NeuralNetworks.Options.DenseNetOptions",
             "AiDotNet.NeuralNetworks.Options.DifferentiableNeuralComputerOptions",
             "AiDotNet.NeuralNetworks.Options.EagleOptions",
             "AiDotNet.NeuralNetworks.Options.EchoStateNetworkOptions",

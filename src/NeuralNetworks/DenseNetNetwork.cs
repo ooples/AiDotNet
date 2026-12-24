@@ -6,12 +6,11 @@ using AiDotNet.Enums;
 using AiDotNet.Helpers;
 using AiDotNet.Interfaces;
 using AiDotNet.LossFunctions;
+using AiDotNet.ModelLoading;
 using AiDotNet.Models.Options;
 using AiDotNet.NeuralNetworks.Layers;
 using AiDotNet.NeuralNetworks.Options;
 using AiDotNet.Optimizers;
-using AiDotNet.Tensors.Engines;
-using AiDotNet.Tensors.Engines.Autodiff;
 using AiDotNet.Validation;
 
 namespace AiDotNet.NeuralNetworks;
@@ -71,8 +70,8 @@ namespace AiDotNet.NeuralNetworks;
                 Schedule = LearningRateSchedulerType.MultiStep, DecayRate = 0.1,
                 MilestoneFractions = [0.5, 0.75],
                 ScheduleStepMode = SchedulerStepMode.StepPerEpoch,
-                Source = "Huang et al. 2017, Sec. 4: SGD with Nesterov momentum 0.9 without dampening and weight decay 1e-4, initial learning rate 0.1 divided by 10 at 50% and 75% of the total epochs, batch size 64 on CIFAR (256 on ImageNet). The decay points are kept as the fractions the paper states rather than transcribed for one epoch count. Built by the model rather than by the factory because it constructs explicit options; the declaration verifies those values instead of replacing them.")]
-public partial class DenseNetNetwork<T> : ImageClassifierModelLayoutBase<T>
+                Source = "Huang et al. 2017, Sec. 4: SGD with Nesterov momentum 0.9 without dampening and weight decay 1e-4, initial learning rate 0.1 divided by 10 at 50% and 75% of the total epochs, batch size 64 on CIFAR (256 on ImageNet). The decay points are kept as the fractions the paper states rather than transcribed for one epoch count.")]
+public partial class DenseNetNetwork<T> : ConvolutionalClassifierBase<T>
 {
     /// <summary>
     /// The generated DenseNet keeps nothing between calls, so each Predict frees its GPU intermediates when it ends
@@ -95,7 +94,6 @@ public partial class DenseNetNetwork<T> : ImageClassifierModelLayoutBase<T>
 
     private readonly DenseNetOptions _options;
 
-    private readonly ILossFunction<T> _lossFunction;
     private readonly IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> _optimizer;
     private readonly DenseNetConfiguration _configuration;
 
@@ -123,7 +121,7 @@ public partial class DenseNetNetwork<T> : ImageClassifierModelLayoutBase<T>
             taskType: Enums.NeuralNetworkTaskType.MultiClassClassification,
             inputHeight: 224, inputWidth: 224, inputDepth: 3,
             outputSize: 1000),
-            configuration: DenseNetConfiguration.CreateDenseNet121(1000))
+            configuration: new DenseNetConfiguration(DenseNetVariant.DenseNet121, 1000))
     {
     }
 
@@ -141,7 +139,8 @@ public partial class DenseNetNetwork<T> : ImageClassifierModelLayoutBase<T>
         DenseNetOptions? options = null)
         : base(architecture, lossFunction ?? NeuralNetworkHelper<T>.GetDefaultLossForGeneratedLogitsHead(architecture), (options ??= new DenseNetOptions()).MaxGradNorm)
     {
-        _options = options;
+        _options = new DenseNetOptions(options);
+        _options.Validate();
         Options = _options;
         Guard.NotNull(configuration);
         _configuration = configuration;
@@ -151,239 +150,88 @@ public partial class DenseNetNetwork<T> : ImageClassifierModelLayoutBase<T>
             InputType.ThreeDimensional,
             nameof(DenseNetNetwork<T>));
 
-        // Issue #1393: switched default optimizer from vanilla Adam(lr=1e-3)
-        // to AMSGrad-mode Adam(lr=1e-4) to stop the optimizer from drifting
-        // past the converged point on small / memorization fixtures.
-        //
-        // Two compounding root causes in the prior default:
-        //   1. lr=1e-3 was aggressive for DenseNet's dense-connectivity
-        //      gradient paths — every parameter sees many backward routes,
-        //      so the effective per-step update is amplified vs a plain
-        //      sequential CNN. Lowering to 1e-4 (conventional CV-Adam base
-        //      per Kingma & Ba 2014 §2.1) shrinks per-step magnitude.
-        //   2. Vanilla Adam's per-parameter v̂ denominator can decay
-        //      alongside gradients near convergence so the effective step
-        //      size doesn't shrink in lockstep, leading to post-convergence
-        //      drift. AMSGrad (Reddi, Kale, Kumar 2018) maintains a running
-        //      v̂_max, guaranteeing the denominator can only grow —
-        //      eliminating the drift.
-        //
-        // We tested issue's Option A (paper-faithful SGD + momentum 0.9 +
-        // lr=0.1 per Huang 2017 §3) and plain Adam(1e-4); both still
-        // overshot the single-sample memorization fixture
-        // (Adam: 0.208→0.225; SGD: 0.177→0.225 short→long). AMSGrad-mode
-        // Adam(1e-4) is the same configuration NeuralNetworkBase's
-        // GetOrCreateBaseOptimizer hands out as the framework-wide tape
-        // default, just made explicit on DenseNet so the public Train()
-        // path benefits from the AMSGrad stability fix without going
-        // through the tape-only path. Callers passing an explicit
-        // optimizer are unaffected.
-        _optimizer = PaperOptimizerFactory.VerifyHandBuilt(this,
-            optimizer ?? new AdamOptimizer<T, Tensor<T>, Tensor<T>>(
-                this,
-                new AdamOptimizerOptions<T, Tensor<T>, Tensor<T>>
-                {
-                    InitialLearningRate = 1e-4,
-                    UseAMSGrad = true
-                }));
-        _lossFunction = lossFunction ?? NeuralNetworkHelper<T>.GetDefaultLossForGeneratedLogitsHead(architecture);
+        _optimizer = optimizer ?? PublishedRecipe();
 
         InitializeLayers();
     }
 
+    private protected override ImageClassifierOptions Settings => _options;
 
-    /// <summary>
-    /// Creates a DenseNet-121 network.
-    /// </summary>
-    /// <param name="numClasses">The number of output classes.</param>
-    /// <param name="inputChannels">The number of input channels (default: 3 for RGB).</param>
-    /// <returns>A configured DenseNet-121 network.</returns>
-    public static DenseNetNetwork<T> DenseNet121(int numClasses = 1000, int inputChannels = 3)
-    {
-        var config = new DenseNetConfiguration(DenseNetVariant.DenseNet121, numClasses, inputChannels: inputChannels);
-        var architecture = CreateArchitectureFromConfig(config);
-        return new DenseNetNetwork<T>(architecture, config);
-    }
+    private protected override int ClassCount => _configuration.NumClasses;
 
-    /// <summary>
-    /// Creates a DenseNet-169 network.
-    /// </summary>
-    public static DenseNetNetwork<T> DenseNet169(int numClasses = 1000, int inputChannels = 3)
-    {
-        var config = new DenseNetConfiguration(DenseNetVariant.DenseNet169, numClasses, inputChannels: inputChannels);
-        var architecture = CreateArchitectureFromConfig(config);
-        return new DenseNetNetwork<T>(architecture, config);
-    }
+    private protected override int[] ImageShape => _configuration.InputShape;
 
-    /// <summary>
-    /// Creates a DenseNet-201 network.
-    /// </summary>
-    public static DenseNetNetwork<T> DenseNet201(int numClasses = 1000, int inputChannels = 3)
-    {
-        var config = new DenseNetConfiguration(DenseNetVariant.DenseNet201, numClasses, inputChannels: inputChannels);
-        var architecture = CreateArchitectureFromConfig(config);
-        return new DenseNetNetwork<T>(architecture, config);
-    }
+    private protected override string ClassifierName => "classifier.";
 
-    /// <summary>
-    /// Creates a DenseNet-264 network.
-    /// </summary>
-    public static DenseNetNetwork<T> DenseNet264(int numClasses = 1000, int inputChannels = 3)
-    {
-        var config = new DenseNetConfiguration(DenseNetVariant.DenseNet264, numClasses, inputChannels: inputChannels);
-        var architecture = CreateArchitectureFromConfig(config);
-        return new DenseNetNetwork<T>(architecture, config);
-    }
+    // The official training code gives the optimizer all parameters with one weight decay.
+    private protected override bool DecaysEveryParameter => true;
 
-    /// <summary>
-    /// Creates a minimal DenseNet network optimized for fast test execution.
-    /// </summary>
-    /// <remarks>
-    /// Uses [2, 2, 2, 2] block configuration with small growth rate (8) and 32x32 input,
-    /// resulting in significantly fewer layers than standard variants.
-    /// Construction time is typically under 50ms, compared to ~500ms for DenseNet-121.
-    /// </remarks>
-    /// <param name="numClasses">The number of output classes.</param>
-    /// <param name="inputChannels">The number of input channels (default: 3 for RGB).</param>
-    /// <returns>A minimal DenseNet network for testing.</returns>
-    public static DenseNetNetwork<T> ForTesting(int numClasses = 10, int inputChannels = 3)
-    {
-        // Test-scale configuration is GENERATED. ModelTestScale synthesizes it from the
-        // constructor -- Custom variant with a four-stage customBlockLayers, bounded dims,
-        // declared defaults left alone -- and numClasses is the caller's intent, passed through.
-        var config = AiDotNet.Testing.ModelTestScale.CreateBoundedOptions(
-                typeof(DenseNetConfiguration),
-                new global::System.Collections.Generic.Dictionary<string, int> { ["numClasses"] = numClasses })
-            as DenseNetConfiguration
-            ?? throw new global::System.InvalidOperationException(
-                "DenseNetConfiguration has no generated test-scale bound.");
-        var architecture = CreateArchitectureFromConfig(config);
-        return new DenseNetNetwork<T>(architecture, config);
-    }
+    private protected override IEnumerable<ILayer<T>> BuildLayers() =>
+        LayerHelper<T>.CreateDefaultDenseNetLayers(_configuration, _options);
 
-    private static NeuralNetworkArchitecture<T> CreateArchitectureFromConfig(DenseNetConfiguration config)
+    // torchvision's starting weights: convolutions N(0, 2 / fan-in), the classifier torch's default for linear layers.
+    private protected override void Start(Random random, string name, int[] shape, Span<double> values)
     {
-        return new NeuralNetworkArchitecture<T>(
-            inputType: InputType.ThreeDimensional,
-            taskType: NeuralNetworkTaskType.MultiClassClassification,
-            inputSize: config.InputChannels * config.InputHeight * config.InputWidth,
-            inputHeight: config.InputHeight,
-            inputWidth: config.InputWidth,
-            inputDepth: config.InputChannels,
-            outputSize: config.NumClasses,
-            layers: null
-        );
-    }
-
-    /// <inheritdoc />
-    protected sealed override void InitializeLayers()
-    {
-        if (Architecture.Layers != null && Architecture.Layers.Count > 0)
+        if (shape.Length == 1)
         {
-            // Use the layers provided by the user
-            Layers.AddRange(Architecture.Layers);
-            ValidateCustomLayers(Layers);
+            base.Start(random, name, shape, values);
+            return;
         }
-        else
-        {
-            // Use DenseNet-specific layer configuration
-            Layers.AddRange(LayerHelper<T>.CreateDefaultDenseNetLayers(_configuration));
-            RecordGeneratedLayerTypes();
-        }
+        double fanIn = 1;
+        for (int i = 1; i < shape.Length; i++) fanIn *= shape[i];
+        for (int i = 0; i < values.Length; i++)
+            values[i] = shape.Length == 4
+                ? Math.Sqrt(2 / fanIn) * Math.Sqrt(-2 * Math.Log(1 - random.NextDouble())) * Math.Cos(2 * Math.PI * random.NextDouble())
+                : (2 * random.NextDouble() - 1) / Math.Sqrt(fanIn);
     }
 
-    /// <summary>
-    /// Performs a forward pass through the network.
-    /// </summary>
-    /// <param name="input">The input tensor [C, H, W] or [B, C, H, W].</param>
-    /// <returns>The output class logits.</returns>
-    public Tensor<T> Forward(Tensor<T> input)
+    // The published files say denselayer1.norm.1.weight for the module's denselayer1.norm1.weight.
+    private protected override string? PublishedName(string name)
     {
-        // DenseNet's conv / BatchNorm stack operates on batched images [B, C, H, W]: axis 0 is the batch and the
-        // per-channel BatchNorm broadcasts its [1, C, 1] params against the channel axis at dim 1. A single image
-        // supplied as rank-3 [C, H, W] would run with channels at dim 0 and misalign that broadcast
-        // ("[64, 32, 32] vs [1, 64, 1]"), so it gets a leading unit batch here, which is stripped again below: a
-        // single image in gives a single image's logits out.
-        bool addedBatch = false;
-        if (input.Rank == 3)
+        foreach (string part in new[] { "norm1.", "norm2.", "conv1.", "conv2." })
         {
-            input = Engine.Reshape(input, new[] { 1, input.Shape[0], input.Shape[1], input.Shape[2] });
-            addedBatch = true;
+            int at = name.IndexOf("." + part, StringComparison.Ordinal);
+            if (at > 0 && name.IndexOf("denselayer", StringComparison.Ordinal) >= 0) return name.Insert(at + 5, ".");
         }
-
-        Tensor<T> output = input;
-        if (AiDotNetEngine.Current is DirectGpuTensorEngine gpu && ReleasesLayerOutputsAtLastUse())
-        {
-            output = ForwardReleasingConsumedOutputs(input, gpu);
-        }
-        else
-        {
-            foreach (var layer in Layers)
-            {
-                output = layer.Forward(output);
-            }
-        }
-
-        // Strip the added unit-batch on the way out so the caller's
-        // single-sample input contract is preserved.
-        if (addedBatch && output.Rank >= 1 && output.Shape[0] == 1)
-        {
-            var squeezed = new int[output.Rank - 1];
-            for (int d = 0; d < squeezed.Length; d++) squeezed[d] = output.Shape[d + 1];
-            output = Engine.Reshape(output, squeezed);
-        }
-        return output;
+        return null;
     }
 
-    /// <summary>
-    /// Whether this forward is an inference of the generated stack with nothing recording it: no gradient tape, no
-    /// graph trace and no layer observer, each of which reads a layer's output after the next layer has run.
-    /// </summary>
-    private bool ReleasesLayerOutputsAtLastUse() =>
-        !IsTrainingMode
-        && ReleasesInferenceIntermediates
-        && !GradientRecording.IsRecording<T>()
-        && !AiDotNet.Tensors.Engines.Compilation.GraphMode.IsActive
-        && Graph.LayerForwardObserver<T>.Current is null;
-
-    /// <summary>
-    /// The GPU inference forward. The stack is a chain: a layer's output is read by the next layer only. Each layer runs
-    /// in its own <see cref="TensorScope"/>, which frees what the layer computed on the way to its output, and the
-    /// output a layer consumed is freed once that layer has produced its own. Left to the scope around Predict, every
-    /// layer's output (each stem, block and transition feature map) stayed on the device until the call ended (#2383).
-    /// </summary>
-    private Tensor<T> ForwardReleasingConsumedOutputs(Tensor<T> input, DirectGpuTensorEngine gpu)
+    private protected override void ReadWeights(TorchTensorSource source)
     {
-        long activationsBefore = gpu.ActivationCacheTimestampSnapshot();
-        var current = input;
-        Tensor<T>? consumed = null;
+        ReadConvolution(source, Layers[0], Layers[1], "features.conv0.", "features.norm0.");
+        int blocks = 0, last = Layers.Count - 1;
+        int channels = ((ConvolutionalLayer<T>)Layers[0]).OutputDepth;
         foreach (var layer in Layers)
         {
-            Tensor<T> produced;
-            using (var scope = TensorScope.Begin())
+            if (layer is DenseBlock<T> block)
             {
-                produced = scope.Keep(layer.Forward(current));
+                blocks++;
+                int number = 0;
+                foreach (var dense in block.GetSubLayers().OfType<DenseBlockLayer<T>>())
+                {
+                    string name = $"features.denseblock{blocks}.denselayer{++number}.";
+                    var parts = dense.GetSubLayers();
+                    var bottleneck = (ConvolutionalLayer<T>)parts[1];
+                    ReadNorm(source, parts[0], name + "norm1.", channels);
+                    ReadConvolution(source, bottleneck, name + "conv1.");
+                    ReadNorm(source, parts[2], name + "norm2.", bottleneck.OutputDepth);
+                    ReadConvolution(source, parts[3], name + "conv2.");
+                    channels += _configuration.GrowthRate;
+                }
             }
-
-            // Never the input, which is the caller's, and never storage the new output still views (a reshape).
-            if (consumed is not null)
-                DeviceIntermediates.ReleaseConsumed(gpu, consumed, activationsBefore, produced, input);
-            consumed = produced;
-            current = produced;
+            else if (layer is TransitionLayer<T> transition)
+            {
+                string name = $"features.transition{blocks}.";
+                ReadNorm(source, transition.GetSubLayers().OfType<BatchNormalizationLayer<T>>().Single(), name + "norm.", channels);
+                ReadConvolution(source, transition.GetSubLayers().OfType<ConvolutionalLayer<T>>().Single(), name + "conv.");
+                channels = transition.OutputChannels;
+            }
         }
-        return current;
+        // torchvision calls it norm5 for any number of blocks.
+        ReadNorm(source, Layers[last - 4], "features.norm5.", channels);
+        ReadLinear(source, Layers[last], ClassifierName);
     }
 
-    /// <inheritdoc />
-    protected override Tensor<T> PredictCore(Tensor<T> input)
-    {
-        SetTrainingMode(false);
-        // #1622 verify-then-trust compiled gate; no-op unless acceleration is engaged.
-        return Accelerate(input, () => Forward(input));
-    }
-
-    // UpdateParameters re-sliced the flat vector across Layers by hand -- the base walks
-    // exactly the same enumeration, so this said nothing the base does not already say.
     /// <inheritdoc />
     public override ModelMetadata<T> GetModelMetadata()
     {
@@ -401,23 +249,5 @@ public partial class DenseNetNetwork<T> : ImageClassifierModelLayoutBase<T>
             },
             ModelDataProvider = () => SerializeForMetadata()
         };
-    }
-
-    /// <inheritdoc />
-
-
-    /// <inheritdoc />
-
-
-    /// <summary>
-    /// Gets the layer at the specified index.
-    /// </summary>
-    public ILayer<T> GetLayer(int index)
-    {
-        if (index < 0 || index >= Layers.Count)
-        {
-            throw new ArgumentOutOfRangeException(nameof(index), $"Index must be between 0 and {Layers.Count - 1}.");
-        }
-        return Layers[index];
     }
 }

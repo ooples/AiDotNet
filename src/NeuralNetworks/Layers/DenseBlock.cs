@@ -121,6 +121,7 @@ public partial class DenseBlock<T> : LayerBase<T>, ILayerSerializationExtras<T>,
     private readonly int _growthRate;
     private readonly double _bnMomentum;
     private readonly bool _convolutionBias;
+    private readonly double _dropRate;
     // Non-readonly: lazy ctor leaves _inputChannels = -1 until
     // OnFirstForward resolves it from the runtime input tensor.
     private int _inputChannels;
@@ -189,11 +190,13 @@ public partial class DenseBlock<T> : LayerBase<T>, ILayerSerializationExtras<T>,
     /// concatenation or the transition's average pool), whose shift makes a per-channel bias unobservable, so the
     /// reference architecture (torchvision <c>densenet121</c>) has none; <c>true</c> keeps the historical layout.
     /// </param>
+    /// <param name="dropRate">The share of each layer's new features dropped while training.</param>
     public DenseBlock(
         int numLayers,
         int growthRate,
         double bnMomentum = 0.1,
-        bool convolutionBias = true)
+        bool convolutionBias = true,
+        double dropRate = 0)
         : base(
             inputShape: [-1, -1, -1],
             outputShape: [-1, -1, -1])
@@ -206,11 +209,12 @@ public partial class DenseBlock<T> : LayerBase<T>, ILayerSerializationExtras<T>,
         _growthRate = growthRate;
         _bnMomentum = bnMomentum;
         _convolutionBias = convolutionBias;
+        _dropRate = dropRate;
         _layers = new List<DenseBlockLayer<T>>(numLayers);
 
         for (int i = 0; i < numLayers; i++)
         {
-            var layer = new DenseBlockLayer<T>(growthRate, bnMomentum, convolutionBias);
+            var layer = new DenseBlockLayer<T>(growthRate, bnMomentum, convolutionBias, dropRate);
             _layers.Add(layer);
             RegisterSubLayer(layer);
         }
@@ -378,6 +382,7 @@ public partial class DenseBlock<T> : LayerBase<T>, ILayerSerializationExtras<T>,
         metadata["GrowthRate"] = _growthRate.ToString();
         metadata["BnMomentum"] = _bnMomentum.ToString(System.Globalization.CultureInfo.InvariantCulture);
         metadata["ConvolutionBias"] = _convolutionBias.ToString();
+        metadata["DropRate"] = _dropRate.ToString(System.Globalization.CultureInfo.InvariantCulture);
         return metadata;
     }
 

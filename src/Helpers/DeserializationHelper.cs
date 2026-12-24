@@ -2500,27 +2500,15 @@ public static class DeserializationHelper
         else if (genericDef == typeof(AiDotNet.NeuralNetworks.Layers.DenseBlock<>) ||
                  (openGenericType.FullName != null && openGenericType.FullName.EndsWith(".NeuralNetworks.Layers.DenseBlock`1")))
         {
-            // DenseBlock(int inputChannels, int numLayers, int growthRate, int inputHeight, int inputWidth, double bnMomentum = 0.1)
-            int inputChannels = TryGetInt(additionalParams, "InputChannels") ?? (inputShape.Length > 1 ? inputShape[1] : inputShape[0]);
             int numLayers = TryGetInt(additionalParams, "NumLayers") ?? 4;
             int growthRate = TryGetInt(additionalParams, "GrowthRate") ?? 32;
-            int inputHeight = inputShape.Length > 2 ? inputShape[2] : 1;
-            int inputWidth = inputShape.Length > 3 ? inputShape[3] : 1;
             double bnMomentum = TryGetDouble(additionalParams, "BnMomentum") ?? 0.1;
-
             // A checkpoint written before ConvolutionBias existed has a bias on every convolution.
             bool convolutionBias = ReadBooleanOption(additionalParams, "ConvolutionBias", true);
-            var lazyCtor = type.GetConstructor(new Type[] { typeof(int), typeof(int), typeof(double), typeof(bool) });
-            var ctor = lazyCtor is null
-                ? type.GetConstructor(new Type[] { typeof(int), typeof(int), typeof(int), typeof(int), typeof(int), typeof(double) })
-                : null;
-            if (lazyCtor is null && ctor is null)
-            {
-                throw new MissingLayerCtorException($"Cannot find DenseBlock constructor.");
-            }
-            instance = lazyCtor is not null
-                ? lazyCtor.Invoke(new object[] { numLayers, growthRate, bnMomentum, convolutionBias })
-                : ctor!.Invoke(new object[] { inputChannels, numLayers, growthRate, inputHeight, inputWidth, bnMomentum });
+            double dropRate = TryGetDouble(additionalParams, "DropRate") ?? 0;
+            var ctor = type.GetConstructor(new Type[] { typeof(int), typeof(int), typeof(double), typeof(bool), typeof(double) })
+                ?? throw new MissingLayerCtorException("Cannot find DenseBlock constructor.");
+            instance = ctor.Invoke(new object[] { numLayers, growthRate, bnMomentum, convolutionBias, dropRate });
         }
         else if (genericDef == typeof(AiDotNet.NeuralNetworks.Layers.InvertedResidualBlock<>) ||
                  (openGenericType.FullName != null && openGenericType.FullName.EndsWith(".NeuralNetworks.Layers.InvertedResidualBlock`1")))

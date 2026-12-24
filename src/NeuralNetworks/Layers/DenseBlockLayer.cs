@@ -72,6 +72,8 @@ public partial class DenseBlockLayer<T> : LayerBase<T>, ILayerSerializationExtra
     private readonly IActivationFunction<T> _relu;
     private readonly double _bnMomentum;
     private readonly bool _convolutionBias;
+    private readonly double _dropRate;
+    private readonly DropoutLayer<T>? _dropout;
 
     [Scratch]
     private Tensor<T>? _lastInput;
@@ -113,7 +115,8 @@ public partial class DenseBlockLayer<T> : LayerBase<T>, ILayerSerializationExtra
     /// concatenation or the transition's average pool), whose shift makes a per-channel bias unobservable, so the
     /// reference architecture (torchvision <c>densenet121</c>) has none; <c>true</c> keeps the historical layout.
     /// </param>
-    public DenseBlockLayer(int growthRate, double bnMomentum = 0.1, bool convolutionBias = true)
+    /// <param name="dropRate">The share of the new features dropped while training.</param>
+    public DenseBlockLayer(int growthRate, double bnMomentum = 0.1, bool convolutionBias = true, double dropRate = 0)
         : base([-1, -1, -1], [growthRate, -1, -1])
     {
         if (growthRate <= 0) throw new ArgumentOutOfRangeException(nameof(growthRate));
@@ -122,6 +125,7 @@ public partial class DenseBlockLayer<T> : LayerBase<T>, ILayerSerializationExtra
         _growthRate = growthRate;
         _bnMomentum = bnMomentum;
         _convolutionBias = convolutionBias;
+        _dropRate = dropRate;
         _relu = new ReLUActivation<T>();
 
         if (!(bnMomentum >= 0.0 && bnMomentum <= 1.0))
@@ -151,6 +155,11 @@ public partial class DenseBlockLayer<T> : LayerBase<T>, ILayerSerializationExtra
         RegisterSubLayer(_conv1x1);
         RegisterSubLayer(_bn2);
         RegisterSubLayer(_conv3x3);
+        if (dropRate != 0)
+        {
+            _dropout = new DropoutLayer<T>(dropRate);
+            RegisterSubLayer(_dropout);
+        }
     }
 
     // Non-readonly: lazy ctor leaves _inputChannels = -1 until
@@ -268,10 +277,13 @@ public partial class DenseBlockLayer<T> : LayerBase<T>, ILayerSerializationExtra
         return Finish(_conv3x3.Forward(bottleneck));
 
         // Remove batch dim if we added it
-        Tensor<T> Finish(Tensor<T> output)
-            => input.Shape.Length == 3 && output.Shape.Length == 4 && output.Shape[0] == 1
+        Tensor<T> Finish(Tensor<T> convolved)
+        {
+            var output = _dropout is null ? convolved : _dropout.Forward(convolved);
+            return input.Shape.Length == 3 && output.Shape.Length == 4 && output.Shape[0] == 1
                 ? Engine.Reshape(output, [output.Shape[1], output.Shape[2], output.Shape[3]])
                 : output;
+        }
     }
 
     private Tensor<T> ApplyReluDerivative(Tensor<T> input, Tensor<T> grad)
@@ -325,6 +337,7 @@ public partial class DenseBlockLayer<T> : LayerBase<T>, ILayerSerializationExtra
         _conv1x1.ResetState();
         _bn2.ResetState();
         _conv3x3.ResetState();
+        _dropout?.ResetState();
     }
 
     // --- ILayerSerializationExtras: propagate internal BN running stats ---

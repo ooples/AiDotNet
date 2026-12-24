@@ -5105,150 +5105,59 @@ public static partial class LayerHelper<T>
     /// Creates default layers for a DenseNet network based on the specified configuration.
     /// </summary>
     /// <param name="configuration">The DenseNet-specific configuration.</param>
+    /// <param name="options">The first convolution and the drop rate; null for the published ImageNet values.</param>
     /// <returns>A collection of layers forming a DenseNet network.</returns>
     /// <remarks>
     /// <para>
-    /// <b>For Beginners:</b> DenseNet (Densely Connected Convolutional Network) connects each layer
-    /// to every other layer in a feed-forward fashion. This creates strong gradient flow and
-    /// feature reuse, enabling very deep networks with fewer parameters.
+    /// <b>For Beginners:</b> DenseNet connects each layer to every other layer in a feed-forward fashion,
+    /// creating strong gradient flow and feature reuse. This enables very deep networks
+    /// with fewer parameters than traditional architectures.
     /// </para>
-    /// <para>
-    /// The DenseNet architecture consists of:
-    /// <list type="bullet">
-    /// <item>Stem: Initial 7x7 conv with stride 2, followed by 3x3 max pooling</item>
-    /// <item>Dense Blocks: Multiple dense blocks with transition layers between them</item>
-    /// <item>Transition Layers: 1x1 conv for channel reduction followed by 2x2 avg pooling</item>
-    /// <item>Classification Head: Global average pooling followed by a dense layer</item>
-    /// </list>
-    /// </para>
+    /// <para>The last layer gives raw logits (no softmax): pair it with a loss that takes logits, such as
+    /// CrossEntropyWithLogitsLoss, or BinaryCrossEntropyWithLogitsLoss for one class.</para>
     /// </remarks>
     public static IEnumerable<ILayer<T>> CreateDefaultDenseNetLayers(
-        Configuration.DenseNetConfiguration configuration)
+        Configuration.DenseNetConfiguration configuration, NeuralNetworks.Options.DenseNetOptions? options = null)
     {
         if (configuration == null)
         {
             throw new ArgumentNullException(nameof(configuration));
         }
+        options ??= new NeuralNetworks.Options.DenseNetOptions();
 
-        int currentHeight = configuration.InputHeight;
-        int currentWidth = configuration.InputWidth;
-        var blockLayers = configuration.GetBlockLayers();
-        bool isSmallInput = currentHeight <= 64 && currentWidth <= 64;
-
-        int stemChannels;
-        if (isSmallInput)
-        {
-            // CIFAR variant per Huang et al. 2017: 3x3 conv stride 1, 16 filters, NO MaxPool
-            stemChannels = 2 * configuration.GrowthRate; // Paper uses 2k or 16
-            if (stemChannels < 16) stemChannels = 16;
-            yield return new ConvolutionalLayer<T>(
-                outputDepth: stemChannels,
-                kernelSize: 3,
-                stride: 1,
-                padding: 1,
-                activationFunction: new IdentityActivation<T>(),
-                biasMode: BiasMode.Never);   // feeds the stem BatchNorm, as torchvision's conv0
-            // No spatial reduction for CIFAR stem (stride 1, padding 1 preserves dims)
-
-            yield return new BatchNormalizationLayer<T>();
-            yield return new ActivationLayer<T>(activationFunction: new ReLUActivation<T>());
-            // NO MaxPool for CIFAR per paper
-        }
-        else
-        {
-            // ImageNet variant per Huang et al. 2017: 7x7 conv stride 2, 64 filters, then MaxPool
-            stemChannels = 64;
-            yield return new ConvolutionalLayer<T>(
-                outputDepth: stemChannels,
-                kernelSize: 7,
-                stride: 2,
-                padding: 3,
-                activationFunction: new IdentityActivation<T>(),
-                biasMode: BiasMode.Never);   // feeds the stem BatchNorm, as torchvision's conv0
-
-            currentHeight = (currentHeight + 2 * 3 - 7) / 2 + 1;
-            currentWidth = (currentWidth + 2 * 3 - 7) / 2 + 1;
-
-            yield return new BatchNormalizationLayer<T>();
-            yield return new ActivationLayer<T>(activationFunction: new ReLUActivation<T>());
-
-            // MaxPool 3x3, stride 2, padding 1 (torchvision densenet pool0 = MaxPool2d(3, 2, padding=1)):
-            // a 112x112 stem map becomes 56x56, not 55x55.
-            yield return new MaxPoolingLayer<T>(
-                poolSize: 3,
-                stride: 2,
-                padding: 1);
-
-            currentHeight = (currentHeight + 2 * 1 - 3) / 2 + 1;
-            currentWidth = (currentWidth + 2 * 1 - 3) / 2 + 1;
-        }
-
-        int currentChannels = stemChannels;
-
-        // Dense blocks and transitions
-        for (int i = 0; i < blockLayers.Length; i++)
-        {
-            int numLayersInBlock = blockLayers[i];
-
-            // Add Dense Block. Lazy ctor — the block's input channel
-            // count resolves from runtime input shape; the helper tracks
-            // currentChannels itself instead of asking the block, since
-            // OutputChannels stays at -1 until first Forward fires.
-            // No convolution biases: every one feeds a BatchNorm, as in the reference architecture.
-            var denseBlock = new DenseBlock<T>(
-                numLayers: numLayersInBlock,
-                growthRate: configuration.GrowthRate,
-                bnMomentum: 0.1,
-                convolutionBias: false);
-
-            yield return denseBlock;
-            // DenseNet growth: each inner layer adds growthRate channels.
-            currentChannels = currentChannels + numLayersInBlock * configuration.GrowthRate;
-
-            // Add Transition (except after the last block). Lazy ctor —
-            // input channel count is resolved from runtime input shape;
-            // the helper computes the post-transition channel count itself.
-            if (i < blockLayers.Length - 1)
-            {
-                var transition = new TransitionLayer<T>(
-                    compressionFactor: configuration.CompressionFactor,
-                    convolutionBias: false);
-
-                yield return transition;
-                currentChannels = (int)(currentChannels * configuration.CompressionFactor);
-                currentHeight /= 2;
-                currentWidth /= 2;
-            }
-        }
-
-        // Final BN and ReLU
+        // ImageNet (Huang et al. 2017, Table 1): a 7x7 convolution with stride 2, then 3x3 max pooling with stride 2.
+        // CIFAR (Sec. 3): one 3x3 convolution that keeps the image's size.
+        yield return new ConvolutionalLayer<T>(
+            outputDepth: options.StemChannels ?? 2 * configuration.GrowthRate,
+            kernelSize: options.SmallImageStem ? 3 : 7,
+            stride: options.SmallImageStem ? 1 : 2,
+            padding: options.SmallImageStem ? 1 : 3,
+            activationFunction: new IdentityActivation<T>(),
+            biasMode: BiasMode.Never);
         yield return new BatchNormalizationLayer<T>();
         yield return new ActivationLayer<T>(activationFunction: new ReLUActivation<T>());
+        if (!options.SmallImageStem) yield return new MaxPoolingLayer<T>(poolSize: 3, stride: 2, padding: 1);
 
-        // Global average pooling
+        var blockLayers = configuration.GetBlockLayers();
+        for (int i = 0; i < blockLayers.Length; i++)
+        {
+            // No convolution biases: every one feeds a BatchNorm, as in the reference architecture.
+            yield return new DenseBlock<T>(
+                numLayers: blockLayers[i],
+                growthRate: configuration.GrowthRate,
+                bnMomentum: 0.1,
+                convolutionBias: false,
+                dropRate: options.DropRate);
+            if (i < blockLayers.Length - 1)
+                yield return new TransitionLayer<T>(compressionFactor: configuration.CompressionFactor, convolutionBias: false);
+        }
+
+        yield return new BatchNormalizationLayer<T>();
+        yield return new ActivationLayer<T>(activationFunction: new ReLUActivation<T>());
         yield return new AdaptiveAveragePoolingLayer<T>(1, 1);
-
-        // Flatten
         yield return new FlattenLayer<T>();
-
-        // Classification head per Huang et al. 2017: outputs raw logits (no softmax).
-        // Must be paired with one of the *WithLogits losses, which apply the activation
-        // internally for numerical stability:
-        //   - Multi-class (NumClasses > 1): use CrossEntropyWithLogitsLoss<T>
-        //   - Binary      (NumClasses == 1): use BinaryCrossEntropyWithLogitsLoss<T>
-        // Do NOT pair with CrossEntropyLoss/BinaryCrossEntropyLoss — those expect
-        // probabilities and will silently produce wrong gradients on logits.
-        yield return new DenseLayer<T>(configuration.NumClasses,
-            activationFunction: new IdentityActivation<T>());
+        yield return new DenseLayer<T>(configuration.NumClasses, activationFunction: new IdentityActivation<T>());
     }
-
-    /// <summary>Builds the same layers as the overload without <paramref name="architecture"/>, which this
-    /// factory never read: the layers are sized from the other arguments (#2147).</summary>
-    [Obsolete("The architecture is not read: the layers are sized from the other arguments. Call the overload without it (#2147).")]
-    public static IEnumerable<ILayer<T>> CreateDefaultDenseNetLayers(
-        NeuralNetworkArchitecture<T> architecture,
-        Configuration.DenseNetConfiguration configuration)
-        => CreateDefaultDenseNetLayers(configuration: configuration);
 
     /// <summary>
     /// Creates default layers for a MobileNetV2 network based on the specified configuration.

@@ -6,6 +6,8 @@ using AiDotNet.Models.Options;
 using AiDotNet.NeuralNetworks.Layers;
 using AiDotNet.NeuralNetworks.Options;
 using AiDotNet.Optimizers;
+using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
 using AiDotNet.TextToSpeech.CodecBased;
 
 namespace AiDotNet.NeuralNetworks;
@@ -40,6 +42,10 @@ public abstract class ConvolutionalClassifierBase<T> : ImageClassifierModelLayou
     /// <summary>Whether the layers draw the published starting weights themselves when they are first used, instead of in
     /// the constructor.</summary>
     private protected virtual bool StartsOnFirstUse => false;
+
+    /// <summary>The name under which a published checkpoint stores the tensor that torchvision's module calls
+    /// <paramref name="name"/>, if it is not that name.</summary>
+    private protected virtual string? PublishedName(string name) => null;
 
     /// <summary>Whether the network, as configured, has no place for this tensor of a published checkpoint.</summary>
     private protected virtual bool HasNoPlaceFor(string name) => false;
@@ -95,14 +101,15 @@ public abstract class ConvolutionalClassifierBase<T> : ImageClassifierModelLayou
     {
         if (Settings.WeightsFile is not { } path) return;
         using var file = TorchCheckpointFile.Open(path);
+        var source = file.WithNames(name => !file.Contains(name) && PublishedName(name) is { } other && file.Contains(other) ? other : name);
         bool Final(string name) => name.StartsWith(ClassifierName, StringComparison.Ordinal);
-        if (Settings.LoadClassifier) LoadTorchWeights(file);
+        if (Settings.LoadClassifier) LoadTorchWeights(source);
         else
         {
             var random = AiDotNet.Tensors.Helpers.RandomHelper.CreateSeededRandom(unchecked((Settings.Seed ?? 42) + 1));
             var fresh = TorchTensorSource.Generated((name, shape, _, values) => Start(random, name, shape, values));
             if (StartsOnFirstUse) SizeLayers();
-            ReadWeights(file.WithNames(name => Final(name) ? "\0" + name : name).Or(fresh));
+            ReadWeights(source.WithNames(name => Final(name) ? "\0" + name : name).Or(fresh));
         }
         file.RequireAllUsed(GetType().Name.Split('`')[0], name =>
             name.EndsWith("num_batches_tracked", StringComparison.Ordinal) || (!Settings.LoadClassifier && Final(name)) || HasNoPlaceFor(name));
@@ -135,18 +142,54 @@ public abstract class ConvolutionalClassifierBase<T> : ImageClassifierModelLayou
             throw new TensorShapeMismatchException(
                 $"The network takes images [{ImageShape[0]}, height, width] or a batch of them, not [{string.Join(", ", input.Shape.ToArray())}].");
         var output = single ? PromoteToBatchedTensor(input) : input;
+        output = AiDotNetEngine.Current is DirectGpuTensorEngine gpu && ReleasesLayerOutputsAtLastUse()
+            ? RunReleasingConsumedOutputs(output, gpu)
+            : Run(output);
+        return single && output.Rank > 1 && output.Shape[0] == 1 ? Engine.Reshape(output, output.Shape.ToArray().Skip(1).ToArray()) : output;
+    }
+
+    private Tensor<T> Run(Tensor<T> output)
+    {
+        for (int i = 0; i < Layers.Count; i++) output = RunNext(output, ref i);
+        return output;
+    }
+
+    // Runs layer i, and moves i to the last layer that ran: in inference a convolution, its batch normalization and a ReLU
+    // run as one convolution (InferenceFusionSettings.FoldBatchNormIntoConvolution).
+    private Tensor<T> RunNext(Tensor<T> input, ref int i)
+    {
+        if (!ConvolutionBatchNormFolding<T>.TryForwardSequence(Layers, i, input, out var folded, out int consumed))
+            return Layers[i].Forward(input);
+        i += consumed - 1;
+        return folded;
+    }
+
+    // Only in inference: a tape or a trace keeps the layers' outputs, and an observer reads them afterwards.
+    private bool ReleasesLayerOutputsAtLastUse() =>
+        !IsTrainingMode
+        && ReleasesInferenceIntermediates
+        && !GradientRecording.IsRecording<T>()
+        && !AiDotNet.Tensors.Engines.Compilation.GraphMode.IsActive
+        && Graph.LayerForwardObserver<T>.Current is null;
+
+    /// <summary>Frees each layer's output on the GPU as soon as the next layer has read it.</summary>
+    private Tensor<T> RunReleasingConsumedOutputs(Tensor<T> input, DirectGpuTensorEngine gpu)
+    {
+        long activationsBefore = gpu.ActivationCacheTimestampSnapshot();
+        var current = input;
+        Tensor<T>? consumed = null;
         for (int i = 0; i < Layers.Count; i++)
         {
-            // In inference a convolution, its batch normalization and a ReLU run as one convolution
-            // (InferenceFusionSettings.FoldBatchNormIntoConvolution).
-            if (ConvolutionBatchNormFolding<T>.TryForwardSequence(Layers, i, output, out var folded, out int consumed))
-            {
-                output = folded;
-                i += consumed - 1;
-            }
-            else output = Layers[i].Forward(output);
+            Tensor<T> produced;
+            using (var scope = TensorScope.Begin()) produced = scope.Keep(RunNext(current, ref i));
+
+            // Never the input, which is the caller's, and never storage the new output still views (a reshape).
+            if (consumed is not null)
+                DeviceIntermediates.ReleaseConsumed(gpu, consumed, activationsBefore, produced, input);
+            consumed = produced;
+            current = produced;
         }
-        return single && output.Rank > 1 && output.Shape[0] == 1 ? Engine.Reshape(output, output.Shape.ToArray().Skip(1).ToArray()) : output;
+        return current;
     }
 
     /// <inheritdoc/>
@@ -159,7 +202,7 @@ public abstract class ConvolutionalClassifierBase<T> : ImageClassifierModelLayou
     /// <inheritdoc/>
     protected override Tensor<T> PredictCore(Tensor<T> input)
     {
-        UseEvaluationMode();
+        SetTrainingMode(false);
         using var _ = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
         // #1622 verify-then-trust compiled gate; no-op unless acceleration is engaged.
         return Accelerate(input, () => Forward(input));
@@ -205,15 +248,20 @@ public abstract class ConvolutionalClassifierBase<T> : ImageClassifierModelLayou
         return optimizer;
     }
 
+    /// <summary>Whether the published recipe decays every parameter, instead of the weights of ordinary convolutions and
+    /// linear layers only.</summary>
+    private protected virtual bool DecaysEveryParameter => false;
+
     /// <inheritdoc/>
-    /// <remarks>The published code decays the weights of convolutions and linear layers only: not batch normalization,
-    /// depthwise convolutions or biases.</remarks>
+    /// <remarks>Most of the published recipes decay the weights of convolutions and linear layers only: not batch
+    /// normalization, depthwise convolutions or biases. DenseNet's decays every parameter.</remarks>
     protected override bool ExcludesFromWeightDecay(ILayer<T> layer) =>
-        layer is BatchNormalizationLayer<T> or ConvolutionalLayer<T> { Groups: > 1 };
+        !DecaysEveryParameter && layer is BatchNormalizationLayer<T> or ConvolutionalLayer<T> { Groups: > 1 };
 
     private protected override HashSet<Tensor<T>> DecayExcludedParameters()
     {
         var excluded = base.DecayExcludedParameters();
+        if (DecaysEveryParameter) return excluded;
         foreach (var layer in Layers.OfType<DenseLayer<T>>()) excluded.Add(layer.GetBiases());
         foreach (var layer in Layers.OfType<ConvolutionalLayer<T>>())
             if (layer.GetBiases() is { } biases) excluded.Add(biases);
@@ -236,11 +284,20 @@ public abstract class ConvolutionalClassifierBase<T> : ImageClassifierModelLayou
     /// <summary>A convolution without a bias, and the batch normalization after it.</summary>
     private protected static void ReadConvolution(TorchTensorSource source, ILayer<T> convolution, ILayer<T> norm, string name, string normName)
     {
+        ReadConvolution(source, convolution, name);
+        ReadNorm(source, norm, normName, ((ConvolutionalLayer<T>)convolution).OutputDepth);
+    }
+
+    /// <summary>A convolution without a bias.</summary>
+    private protected static void ReadConvolution(TorchTensorSource source, ILayer<T> convolution, string name)
+    {
         var layer = (ConvolutionalLayer<T>)convolution;
         TorchParameters.Conv2d(layer, source, name + "weight",
             new[] { layer.OutputDepth, layer.InputDepth / layer.Groups, layer.KernelSize, layer.KernelSize }, null);
-        TorchParameters.BatchNorm((BatchNormalizationLayer<T>)norm, source, normName, layer.OutputDepth);
     }
+
+    private protected static void ReadNorm(TorchTensorSource source, ILayer<T> norm, string name, int channels) =>
+        TorchParameters.BatchNorm((BatchNormalizationLayer<T>)norm, source, name, channels);
 
     private protected void ReadLinear(TorchTensorSource source, ILayer<T> layer, string name)
     {

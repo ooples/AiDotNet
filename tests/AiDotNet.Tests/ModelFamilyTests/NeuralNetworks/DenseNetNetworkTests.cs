@@ -32,6 +32,11 @@ public class DenseNetNetworkTests : NeuralNetworkModelTestBase<float>
             outputSize: 10);
 
         return new DenseNetNetwork<float>(arch, config,
-            lossFunction: new AiDotNet.LossFunctions.MeanSquaredErrorLoss<float>());
+            // These invariants train for hundreds of steps on one sample and a squared error, which the paper's rate of 0.1
+            // is not meant for. DenseNetPaperTests checks the default recipe.
+            optimizer: new AiDotNet.Optimizers.AdamOptimizer<float, Tensor<float>, Tensor<float>>(null,
+                new AiDotNet.Models.Options.AdamOptimizerOptions<float, Tensor<float>, Tensor<float>> { InitialLearningRate = 1e-4, UseAMSGrad = true }),
+            lossFunction: new AiDotNet.LossFunctions.MeanSquaredErrorLoss<float>(),
+            options: new AiDotNet.NeuralNetworks.Options.DenseNetOptions { SmallImageStem = true });
     }
 }

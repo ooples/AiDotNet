@@ -26974,10 +26974,8 @@ override AiDotNet.LearningRateSchedulers.LambdaLRScheduler.Reset() -> void
 override AiDotNet.LearningRateSchedulers.TriStageScheduler.Reset() -> void
 *REMOVED*AiDotNet.NeuralNetworks.Layers.DenseBlock<T>.DenseBlock(int numLayers, int growthRate, double bnMomentum = 0.1) -> void
 AiDotNet.NeuralNetworks.Layers.DenseBlock<T>.DenseBlock(int numLayers, int growthRate, double bnMomentum) -> void
-AiDotNet.NeuralNetworks.Layers.DenseBlock<T>.DenseBlock(int numLayers, int growthRate, double bnMomentum = 0.1, bool convolutionBias = true) -> void
 *REMOVED*AiDotNet.NeuralNetworks.Layers.DenseBlockLayer<T>.DenseBlockLayer(int growthRate, double bnMomentum = 0.1) -> void
 AiDotNet.NeuralNetworks.Layers.DenseBlockLayer<T>.DenseBlockLayer(int growthRate, double bnMomentum) -> void
-AiDotNet.NeuralNetworks.Layers.DenseBlockLayer<T>.DenseBlockLayer(int growthRate, double bnMomentum = 0.1, bool convolutionBias = true) -> void
 *REMOVED*AiDotNet.NeuralNetworks.Layers.TransitionLayer<T>.TransitionLayer(double compressionFactor = 0.5) -> void
 AiDotNet.NeuralNetworks.Layers.TransitionLayer<T>.TransitionLayer(double compressionFactor) -> void
 AiDotNet.NeuralNetworks.Layers.TransitionLayer<T>.TransitionLayer(double compressionFactor = 0.5, bool convolutionBias = true) -> void
@@ -31568,3 +31566,26 @@ AiDotNet.NeuralNetworks.Options.VGGOptions.ClassifierPoolSize.set -> void
 AiDotNet.NeuralNetworks.Options.VGGOptions.ClassifierWidth.get -> int
 AiDotNet.NeuralNetworks.Options.VGGOptions.ClassifierWidth.set -> void
 override AiDotNet.NeuralNetworks.Options.VGGOptions.Validate() -> void
+*REMOVED*AiDotNet.NeuralNetworks.DenseNetNetwork<T>.Forward(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*AiDotNet.NeuralNetworks.DenseNetNetwork<T>.GetLayer(int index) -> AiDotNet.Interfaces.ILayer<T>!
+*REMOVED*override AiDotNet.NeuralNetworks.DenseNetNetwork<T>.PredictCore(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*override sealed AiDotNet.NeuralNetworks.DenseNetNetwork<T>.InitializeLayers() -> void
+*REMOVED*static AiDotNet.Configuration.DenseNetConfiguration.CreateDenseNet121(int numClasses) -> AiDotNet.Configuration.DenseNetConfiguration!
+*REMOVED*static AiDotNet.Helpers.LayerHelper<T>.CreateDefaultDenseNetLayers(AiDotNet.Configuration.DenseNetConfiguration! configuration) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
+*REMOVED*static AiDotNet.Helpers.LayerHelper<T>.CreateDefaultDenseNetLayers(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, AiDotNet.Configuration.DenseNetConfiguration! configuration) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
+*REMOVED*static AiDotNet.NeuralNetworks.DenseNetNetwork<T>.DenseNet121(int numClasses = 1000, int inputChannels = 3) -> AiDotNet.NeuralNetworks.DenseNetNetwork<T>!
+*REMOVED*static AiDotNet.NeuralNetworks.DenseNetNetwork<T>.DenseNet169(int numClasses = 1000, int inputChannels = 3) -> AiDotNet.NeuralNetworks.DenseNetNetwork<T>!
+*REMOVED*static AiDotNet.NeuralNetworks.DenseNetNetwork<T>.DenseNet201(int numClasses = 1000, int inputChannels = 3) -> AiDotNet.NeuralNetworks.DenseNetNetwork<T>!
+*REMOVED*static AiDotNet.NeuralNetworks.DenseNetNetwork<T>.DenseNet264(int numClasses = 1000, int inputChannels = 3) -> AiDotNet.NeuralNetworks.DenseNetNetwork<T>!
+*REMOVED*static AiDotNet.NeuralNetworks.DenseNetNetwork<T>.ForTesting(int numClasses = 10, int inputChannels = 3) -> AiDotNet.NeuralNetworks.DenseNetNetwork<T>!
+AiDotNet.NeuralNetworks.Layers.DenseBlock<T>.DenseBlock(int numLayers, int growthRate, double bnMomentum = 0.1, bool convolutionBias = true, double dropRate = 0) -> void
+AiDotNet.NeuralNetworks.Layers.DenseBlockLayer<T>.DenseBlockLayer(int growthRate, double bnMomentum = 0.1, bool convolutionBias = true, double dropRate = 0) -> void
+static AiDotNet.Helpers.LayerHelper<T>.CreateDefaultDenseNetLayers(AiDotNet.Configuration.DenseNetConfiguration! configuration, AiDotNet.NeuralNetworks.Options.DenseNetOptions? options = null) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
+AiDotNet.NeuralNetworks.Options.DenseNetOptions.DenseNetOptions(AiDotNet.NeuralNetworks.Options.DenseNetOptions! other) -> void
+AiDotNet.NeuralNetworks.Options.DenseNetOptions.DropRate.get -> double
+AiDotNet.NeuralNetworks.Options.DenseNetOptions.DropRate.set -> void
+AiDotNet.NeuralNetworks.Options.DenseNetOptions.StemChannels.get -> int?
+AiDotNet.NeuralNetworks.Options.DenseNetOptions.StemChannels.set -> void
+AiDotNet.NeuralNetworks.Options.DenseNetOptions.SmallImageStem.get -> bool
+AiDotNet.NeuralNetworks.Options.DenseNetOptions.SmallImageStem.set -> void
+override AiDotNet.NeuralNetworks.Options.DenseNetOptions.Validate() -> void

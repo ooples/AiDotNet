@@ -53,7 +53,10 @@ public class NetworkFixture<T> : IDisposable
             {
                 lock (_lock)
                 {
-                    _miniDenseNet ??= DenseNetNetwork<T>.ForTesting(numClasses: 10);
+                    _miniDenseNet ??= new DenseNetNetwork<T>(
+                        new NeuralNetworkArchitecture<T>(AiDotNet.Enums.InputType.ThreeDimensional, AiDotNet.Enums.NeuralNetworkTaskType.MultiClassClassification,
+                            inputHeight: 32, inputWidth: 32, inputDepth: 3, outputSize: 10),
+                        new AiDotNet.Configuration.DenseNetConfiguration(AiDotNet.Enums.DenseNetVariant.Custom, 10, 32, 32, growthRate: 8, customBlockLayers: [2, 2, 2, 2]));
                 }
             }
             return _miniDenseNet;

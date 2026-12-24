@@ -55,7 +55,7 @@ public class VisionDocumentRegressionTests
     {
         var arch = new NeuralNetworkArchitecture<double>(InputType.ThreeDimensional, NeuralNetworkTaskType.MultiClassClassification,
             inputHeight: 224, inputWidth: 224, inputDepth: 3, outputSize: 10);
-        var net = new DenseNetNetwork<double>(arch, DenseNetConfiguration.CreateDenseNet121(10));
+        var net = new DenseNetNetwork<double>(arch, new DenseNetConfiguration(DenseNetVariant.DenseNet121, 10));
         Tensor<double> h = new(new[] { 1, 3, 224, 224 });
         for (int k = 0; k < 4; k++) h = net.Layers[k].Forward(h);
         // torchvision densenet121: conv0 -> [1, 64, 112, 112], pool0 = MaxPool2d(3, 2, padding=1) -> [1, 64, 56, 56].

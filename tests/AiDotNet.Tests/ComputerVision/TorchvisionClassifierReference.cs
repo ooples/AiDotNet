@@ -161,7 +161,7 @@ internal static class TorchvisionClassifierReference
         AiDotNet.Training.TapeTrainingStep<T>.CollectParameters(net.Layers).Sum(p => (long)p.Length);
 
     /// <summary>Records the state dict that a network asks for, as a safetensors file.</summary>
-    internal static void WriteCheckpoint(ConvolutionalClassifierBase<float> net, string path)
+    internal static void WriteCheckpoint(ConvolutionalClassifierBase<float> net, string path, Func<string, string>? rename = null)
     {
         var header = new Dictionary<string, object>();
         var payload = new List<byte>();
@@ -171,7 +171,7 @@ internal static class TorchvisionClassifierReference
             Fill(name, shape, 0, values);
             int start = payload.Count;
             foreach (double v in values) payload.AddRange(BitConverter.GetBytes((float)v));
-            header[name] = new { dtype = "F32", shape, data_offsets = new[] { start, payload.Count } };
+            header[rename is null ? name : rename(name)] = new { dtype = "F32", shape, data_offsets = new[] { start, payload.Count } };
             return values;
         }));
         byte[] json = Encoding.UTF8.GetBytes(JsonConvert.SerializeObject(header));

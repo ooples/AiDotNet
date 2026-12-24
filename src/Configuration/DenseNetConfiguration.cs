@@ -138,48 +138,12 @@ public class DenseNetConfiguration
     }
 
     /// <summary>
-    /// Gets the expected total layer count for this configuration without constructing the network.
+    /// Gets the number of layers with weights, the number in the network's name: 121 for DenseNet-121.
     /// </summary>
-    /// <remarks>
-    /// This is useful for tests that need to compare layer counts without the overhead
-    /// of actually constructing the networks.
-    /// Formula: 1 (stem conv) + 1 (stem BN) + 1 (stem pool) +
-    ///          sum(block_layers * 2) for BN+Conv in each dense layer +
-    ///          (num_blocks - 1) * 2 for transition layers (Conv + Pool) +
-    ///          1 (final BN) + 1 (classifier)
-    /// </remarks>
-    /// <returns>The expected number of layers in the network.</returns>
+    /// <returns>Two convolutions per dense layer, one per transition, the first convolution and the classifier.</returns>
     public int GetExpectedLayerCount()
     {
-        var blockLayers = GetBlockLayers();
-
-        // Stem: Conv + BN + Pool = 3 layers
-        int stemLayers = 3;
-
-        // Each dense block layer has: BN + Conv (we count each as separate layer)
-        // In DenseNet, each "layer" in a block is actually BN-ReLU-Conv (bottleneck may add more)
-        // For simplicity, count 2 layers per block layer (this is an approximation)
-        int denseBlockLayers = 0;
-        foreach (var layers in blockLayers)
-        {
-            denseBlockLayers += layers * 2; // BN + Conv per layer
-        }
-
-        // Transition layers between blocks: (numBlocks - 1) * 2 (BN + Conv + Pool counted as 2)
-        int transitionLayers = (blockLayers.Length - 1) * 2;
-
-        // Final: BN + Classifier = 2 layers
-        int finalLayers = 2;
-
-        return stemLayers + denseBlockLayers + transitionLayers + finalLayers;
+        var blocks = GetBlockLayers();
+        return 1 + 2 * blocks.Sum() + (blocks.Length - 1) + 1;
     }
-
-    /// <summary>
-    /// Creates a DenseNet-121 configuration (recommended default).
-    /// </summary>
-    public static DenseNetConfiguration CreateDenseNet121(int numClasses)
-    {
-        return new DenseNetConfiguration(DenseNetVariant.DenseNet121, numClasses);
-    }
-
 }

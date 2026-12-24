@@ -31,7 +31,10 @@ public class Phase1GateTests : IClassFixture<NetworkFixture<float>>
     public async Task MiniDenseNet_Constructs_UnderThreshold()
     {
         var sw = Stopwatch.StartNew();
-        var network = DenseNetNetwork<float>.ForTesting(numClasses: 10);
+        var network = new DenseNetNetwork<float>(
+            new NeuralNetworkArchitecture<float>(AiDotNet.Enums.InputType.ThreeDimensional, AiDotNet.Enums.NeuralNetworkTaskType.MultiClassClassification,
+                inputHeight: 32, inputWidth: 32, inputDepth: 3, outputSize: 10),
+            new AiDotNet.Configuration.DenseNetConfiguration(AiDotNet.Enums.DenseNetVariant.Custom, 10, 32, 32, growthRate: 8, customBlockLayers: [2, 2, 2, 2]));
         sw.Stop();
 
         Assert.NotNull(network);
@@ -83,7 +86,7 @@ public class Phase1GateTests : IClassFixture<NetworkFixture<float>>
 
         // Should be nearly instant since no network construction
         Assert.True(sw.ElapsedMilliseconds < 10, $"Config-only operation took {sw.ElapsedMilliseconds}ms");
-        Assert.True(count121 > 50, $"Expected layer count > 50, got {count121}");
+        Assert.Equal(121, count121);
     }
 
     [Fact(Timeout = 60000)]

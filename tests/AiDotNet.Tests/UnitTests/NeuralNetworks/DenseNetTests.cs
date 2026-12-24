@@ -12,13 +12,18 @@ namespace AiDotNet.Tests.UnitTests.NeuralNetworks;
 /// </summary>
 public class DenseNetTests
 {
+    private static DenseNetNetwork<float> Build(DenseNetVariant variant, int classes, int channels = 3) => new(
+        new NeuralNetworkArchitecture<float>(InputType.ThreeDimensional, NeuralNetworkTaskType.MultiClassClassification,
+            inputHeight: 224, inputWidth: 224, inputDepth: channels, outputSize: classes),
+        new DenseNetConfiguration(variant, classes, inputChannels: channels));
+
     #region DenseNet-121 Tests
 
     [Fact(Timeout = 120000)]
     public async Task DenseNet121_Constructor_CreatesValidNetwork()
     {
         // Arrange & Act
-        var network = DenseNetNetwork<float>.DenseNet121(numClasses: 10);
+        var network = Build(DenseNetVariant.DenseNet121, 10);
 
         // Assert
         Assert.NotNull(network);
@@ -32,7 +37,7 @@ public class DenseNetTests
     public async Task DenseNet169_Constructor_CreatesValidNetwork()
     {
         // Arrange & Act
-        var network = DenseNetNetwork<float>.DenseNet169(numClasses: 100);
+        var network = Build(DenseNetVariant.DenseNet169, 100);
 
         // Assert
         Assert.NotNull(network);
@@ -44,7 +49,7 @@ public class DenseNetTests
     public async Task DenseNet201_Constructor_CreatesValidNetwork()
     {
         // Arrange & Act
-        var network = DenseNetNetwork<float>.DenseNet201(numClasses: 100);
+        var network = Build(DenseNetVariant.DenseNet201, 100);
 
         // Assert
         Assert.NotNull(network);
@@ -55,7 +60,7 @@ public class DenseNetTests
     public async Task DenseNet264_Constructor_CreatesValidNetwork()
     {
         // Arrange & Act
-        var network = DenseNetNetwork<float>.DenseNet264(numClasses: 100);
+        var network = Build(DenseNetVariant.DenseNet264, 100);
 
         // Assert
         Assert.NotNull(network);
@@ -95,7 +100,7 @@ public class DenseNetTests
     {
         // Arrange - Use factory method with custom growth rate
         // Note: The default factory methods use growth rate 32, so test with that
-        var network = DenseNetNetwork<float>.DenseNet121(numClasses: 10);
+        var network = Build(DenseNetVariant.DenseNet121, 10);
 
         // Assert
         Assert.NotNull(network);
@@ -106,7 +111,7 @@ public class DenseNetTests
     public async Task DenseNet_WithGrayscaleInput_CreatesValidNetwork()
     {
         // Arrange
-        var network = DenseNetNetwork<float>.DenseNet121(numClasses: 10, inputChannels: 1);
+        var network = Build(DenseNetVariant.DenseNet121, 10, channels: 1);
 
         // Assert
         Assert.NotNull(network);
@@ -249,7 +254,7 @@ public class DenseNetTests
     public async Task DenseNet_GetModelMetadata_ReturnsValidMetadata()
     {
         // Arrange
-        var network = DenseNetNetwork<float>.DenseNet121(numClasses: 10);
+        var network = Build(DenseNetVariant.DenseNet121, 10);
 
         // Act
         var metadata = network.GetModelMetadata();
@@ -270,7 +275,7 @@ public class DenseNetTests
     public async Task DenseNet_Clone_CreatesNewInstance()
     {
         // Arrange
-        var original = DenseNetNetwork<float>.DenseNet121(numClasses: 10);
+        var original = Build(DenseNetVariant.DenseNet121, 10);
 
         // Act
         var clone = original.Clone();
@@ -284,7 +289,7 @@ public class DenseNetTests
     public async Task DenseNet_GetLayer_ReturnsCorrectLayer()
     {
         // Arrange
-        var network = DenseNetNetwork<float>.DenseNet121(numClasses: 10);
+        var network = Build(DenseNetVariant.DenseNet121, 10);
 
         // Act
         var firstLayer = network.GetLayer(0);
@@ -299,7 +304,7 @@ public class DenseNetTests
     public async Task DenseNet_GetLayer_ThrowsOnInvalidIndex()
     {
         // Arrange
-        var network = DenseNetNetwork<float>.DenseNet121(numClasses: 10);
+        var network = Build(DenseNetVariant.DenseNet121, 10);
 
         // Act & Assert
         Assert.Throws<ArgumentOutOfRangeException>(() => network.GetLayer(-1));
@@ -314,8 +319,8 @@ public class DenseNetTests
     public async Task DenseNet_LargerVariants_HaveMoreLayers()
     {
         // Arrange
-        var d121 = DenseNetNetwork<float>.DenseNet121(numClasses: 10);
-        var d169 = DenseNetNetwork<float>.DenseNet169(numClasses: 10);
+        var d121 = Build(DenseNetVariant.DenseNet121, 10);
+        var d169 = Build(DenseNetVariant.DenseNet169, 10);
 
         // Assert - D169 should have more layers due to more layers per block
         Assert.True(d169.Layers.Count >= d121.Layers.Count);
@@ -330,7 +335,7 @@ public class DenseNetTests
     {
         await Task.Yield();
         // Arrange
-        var network = DenseNetNetwork<float>.DenseNet121(numClasses: 10);
+        var network = Build(DenseNetVariant.DenseNet121, 10);
         var input = new Tensor<float>([1, 3, 224, 224]);
         var target = new Tensor<float>([1, 10]);
         InitializeWithRandomValues(input);
