@@ -132,6 +132,38 @@ public class StreamingOptimizerParityTests
                 return p - (classic ? st[1] : lr * st[1]);
             }, 2, 0.05, ChangingRate);
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void RmsPropMomentum_PreservesVelocityAcrossRateDropAndOverflow(bool classic)
+    {
+        // One value uses the exact block maximum, so this isolates the update rule.
+        using var opt = new StreamingRmsProp8Bit<double>(Lr, 0.9, 1e-3,
+            momentum: 0.9, epsilonInsideRoot: classic, velocityIncludesLearningRate: classic);
+        var param = new Tensor<double>(new[] { 1 });
+        var grad = new Tensor<double>(new[] { 1 });
+        double sq = 0, velocity = 0, expected = 0;
+        for (int i = 0; i < 14; i++)
+        {
+            double lr = i < 10 ? Lr : Lr / 10;
+            bool overflow = i == 11;
+            grad[0] = overflow ? double.MaxValue : 1.0;
+            opt.SetLearningRate(lr);
+            opt.BeginStep();
+            opt.Apply(param, grad);
+            opt.EndStep();
+
+            if (!overflow)
+            {
+                sq = 0.9 * sq + 0.1;
+                double scaled = 1.0 / (classic ? Math.Sqrt(sq + 1e-3) : Math.Sqrt(sq) + 1e-3);
+                velocity = 0.9 * velocity + (classic ? lr * scaled : scaled);
+                expected -= classic ? velocity : lr * velocity;
+            }
+            Assert.Equal(expected, param[0], 6);
+        }
+    }
+
     [Fact] public void RmsProp_TracksFp64()
         => RunParity("RMSProp", new StreamingRmsProp8Bit<double>(Lr, 0.9, 1e-8),
             (p, g, st, t) => { st[0] = 0.9 * st[0] + 0.1 * g * g; return p - Lr * g / (Math.Sqrt(st[0]) + 1e-8); }, 1, 0.05);
