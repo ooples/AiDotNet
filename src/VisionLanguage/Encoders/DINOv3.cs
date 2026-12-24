@@ -167,6 +167,11 @@ public partial class DINOv3<T> : VisionLanguageModelBase<T>, IVisualEncoder<T>
     }
 
     /// <inheritdoc />
+    /// <remarks>The patch embedding, then each transformer block; the final normalization trains at the full rate.</remarks>
+    protected override IReadOnlyList<IReadOnlyList<Tensor<T>>> GetLearningRateDepthGroups()
+        => LearningRateDepthGroupsByBlock<TransformerEncoderLayer<T>>();
+
+    /// <inheritdoc />
     protected override Tensor<T> PredictCore(Tensor<T> input)
     {
         ThrowIfDisposed();

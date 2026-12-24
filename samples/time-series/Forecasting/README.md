@@ -150,14 +150,13 @@ values[i] = trend + weeklySeasonal + yearlySeasonal + noise;
 ```csharp
 var stlOptions = new STLDecompositionOptions<double>
 {
-    SeasonalPeriod = 7,        // Weekly pattern
-    TrendWindowSize = 21,      // 3-week smoothing
-    SeasonalLoessWindow = 13,
-    RobustIterations = 2       // Handle outliers
+    AlgorithmType = STLAlgorithmType.Robust, // Handle outliers
+    SeasonalPeriod = 7,                      // Weekly pattern
+    TrendLoessWindow = 21,                   // 3-week smoothing
+    SeasonalLoessWindow = 13
 };
 
-var stlDecomposition = new STLTimeSeriesDecomposition<double>(
-    timeSeries, stlOptions, STLAlgorithmType.Robust);
+var stlDecomposition = new STLTimeSeriesDecomposition<double>(timeSeries, stlOptions);
 
 var trend = stlDecomposition.GetComponent(DecompositionComponentType.Trend);
 var seasonal = stlDecomposition.GetComponent(DecompositionComponentType.Seasonal);

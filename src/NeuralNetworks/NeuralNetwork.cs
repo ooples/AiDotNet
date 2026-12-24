@@ -174,7 +174,9 @@ public partial class NeuralNetwork<T> : SequentialVectorModelLayoutBase<T>
     /// </remarks>
     /// <inheritdoc/>
     /// <remarks>From <see cref="NeuralNetworkDefaultOptions.MaxGradNorm"/>; 0 leaves clipping to the optimizer.</remarks>
-    public override double MaxGradNormValue => _options?.MaxGradNorm ?? base.MaxGradNormValue;
+    public override double MaxGradNormValue => _options is null
+        ? base.MaxGradNormValue
+        : ResolveClippingNorm(_options.MaxGradNorm);
 
     /// <inheritdoc/>
     protected override void InitializeLayers()

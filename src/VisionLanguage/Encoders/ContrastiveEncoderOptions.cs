@@ -25,7 +25,7 @@ namespace AiDotNet.VisionLanguage.Encoders;
 /// </remarks>
 [DimensionDivisibility(nameof(VisionEmbeddingDim), nameof(NumVisionHeads))]
 [DimensionDivisibility(nameof(TextEmbeddingDim), nameof(NumTextHeads))]
-public class ContrastiveEncoderOptions : ModelOptions
+public class ContrastiveEncoderOptions : ModelOptions, AiDotNet.Optimizers.IModelTrainingDefaults
 {
     /// <summary>Initializes a new instance with default values.</summary>
     public ContrastiveEncoderOptions() { }
@@ -202,14 +202,19 @@ public class ContrastiveEncoderOptions : ModelOptions
     #region Training
 
     /// <summary>
-    /// Gets or sets the initial learning rate.
+    /// Gets or sets the learning rate the model trains with when it is given no optimizer. Null, the default, uses the
+    /// rate the model's paper states, or 5e-4 when the paper states none.
     /// </summary>
-    public double LearningRate { get; set; } = 5e-4;
+    public double? LearningRate { get; set; }
 
     /// <summary>
-    /// Gets or sets the weight decay for regularization.
+    /// Gets or sets the weight decay the model trains with when it is given no optimizer. Null, the default, uses the
+    /// value the model's paper states, or 0.2 when the paper states none.
     /// </summary>
-    public double WeightDecay { get; set; } = 0.2;
+    public double? WeightDecay { get; set; }
+
+    double AiDotNet.Optimizers.IModelTrainingDefaults.DefaultLearningRate => 5e-4;
+    double AiDotNet.Optimizers.IModelTrainingDefaults.DefaultWeightDecay => 0.2;
 
     /// <summary>
     /// Gets or sets the warm-up steps for the learning rate scheduler.

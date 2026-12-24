@@ -199,6 +199,78 @@ public abstract class ForecastingModelBase<T> : FinancialModelBase<T>, IForecast
     /// </remarks>
     public abstract Tensor<T> AutoregressiveForecast(Tensor<T> input, int steps);
 
+    /// <summary>
+    /// The quantile levels this model was trained on, ascending. A model that returns some answers
+    /// <c>Forecast(input, levels)</c> with <c>[batch, horizon, levels]</c>.
+    /// </summary>
+    internal virtual IReadOnlyList<double> ForecastQuantileLevels => Array.Empty<double>();
+
+    /// <summary>
+    /// Whether this model forecasts a series it was not trained on, as one with loaded pretrained weights does. The table
+    /// view then hands it raw histories until it is trained.
+    /// </summary>
+    internal virtual bool ForecastsWithoutTraining => false;
+
+    /// <summary>
+    /// Whether this model reads NaN as a missing value. The table view then fills a short history with NaN on the left,
+    /// rather than with its first value.
+    /// </summary>
+    internal virtual bool ReadsMissingValues => false;
+
+    /// <summary>
+    /// Whether this model prepares each window itself. The table view then trains and forecasts on the raw values of the
+    /// series, without taking its trend and scale out.
+    /// </summary>
+    internal virtual bool ReadsRawValues => false;
+
+    /// <summary>
+    /// Whether this model scales each window itself. The table view then takes out the trend of the series but not its scale.
+    /// </summary>
+    internal virtual bool ScalesWindows => false;
+
+    /// <summary>
+    /// The covariates this model reads per step, known for the steps to forecast too. With any, or with
+    /// <see cref="ReadsAge"/>, the table view gives it <c>[batch, history + steps, 1 + age + covariates]</c>, the series zero
+    /// over the steps to forecast. The forecast of a step must not depend on the covariates of later steps.
+    /// </summary>
+    internal virtual int CovariateCount => 0;
+
+    /// <summary>Whether this model reads the standardized time since the start of the series, in the column after it.</summary>
+    internal virtual bool ReadsAge => false;
+
+    /// <summary>
+    /// Whether this model draws whole futures from its own distribution, and so forecasts any quantile over any number of
+    /// steps (<see cref="SampleQuantiles"/>). <see cref="ForecastQuantileLevels"/> are then the levels it gives by default.
+    /// </summary>
+    internal virtual bool SamplesFutures => false;
+
+    /// <summary>
+    /// The quantiles <c>[batch, steps, levels]</c> of futures drawn after each window; without <paramref name="sampling"/>,
+    /// as many as the model's own options say.
+    /// </summary>
+    internal virtual Tensor<T> SampleQuantiles(Tensor<T> input, int steps, double[] levels, ForecastSamplingOptions? sampling)
+        => throw new NotSupportedException($"{GetType().Name} does not draw futures.");
+
+    /// <summary>
+    /// This model as a time-series model that trains on and forecasts one series in a table, for use with
+    /// <c>AiModelBuilder&lt;T, Matrix&lt;T&gt;, Vector&lt;T&gt;&gt;</c>.
+    /// </summary>
+    /// <param name="options">
+    /// Settings for the series: its trend and the seasonal period used to fit that trend, the training time limit, early stopping, the seed of the shuffling and the
+    /// largest prediction. Null for the defaults. Settings of the network, such as its input length, stay on the network.
+    /// </param>
+    /// <returns>A view of this model: training it trains this network.</returns>
+    /// <exception cref="NotSupportedException">The model is set up for more than one series.</exception>
+    /// <remarks>
+    /// The view standardizes the series and takes out its trend, and puts both back onto the forecasts. A history shorter
+    /// than <see cref="FinancialModelBase{T}.SequenceLength"/> is filled on the left with its first value.
+    /// <para><b>For Beginners:</b> Use this when your data is one column of numbers over time, such as daily sales. The
+    /// model cuts it into training examples by itself.</para>
+    /// </remarks>
+    public IQuantileTimeSeriesModel<T> AsTimeSeriesModel(TimeSeriesRegressionOptions<T>? options = null)
+        => new ForecasterTimeSeriesView<T>(
+            this, options is null ? new TimeSeriesRegressionOptions<T>() : new TimeSeriesRegressionOptions<T>(options));
+
     /// <inheritdoc/>
     /// <remarks>
     /// <para>
