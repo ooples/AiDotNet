@@ -85,6 +85,25 @@ public class PerParameterStepCountTests
         });
     }
 
+    [Fact]
+    public void AdamW_FirstGradientAfterLayerDropUsesStepOneBiasCorrection() => OnCpu(() =>
+    {
+        var optimizer = new AdamWOptimizer<double, Tensor<double>, Tensor<double>>(null,
+            new AdamWOptimizerOptions<double, Tensor<double>, Tensor<double>>
+            { InitialLearningRate = 0.01, WeightDecay = 0.0, Epsilon = 1e-8, EnableGradientClipping = false });
+        var active = Values(2.0);
+        var skipped = Values(1.0);
+        var parameters = new[] { active, skipped };
+        optimizer.Step(new TapeStepContext<double>(parameters,
+            new Dictionary<Tensor<double>, Tensor<double>> { [active] = Values(1.0) }, 0.0));
+        Assert.Equal(1.0, skipped[0]);
+
+        optimizer.Step(new TapeStepContext<double>(parameters,
+            new Dictionary<Tensor<double>, Tensor<double>> { [active] = Values(1.0), [skipped] = Values(0.5) }, 0.0));
+        // On its first update the corrected moments are g and g², even on the optimizer's second step.
+        Assert.Equal(1.0 - 0.01 * 0.5 / (0.5 + 1e-8), skipped[0], 12);
+    });
+
     public static IEnumerable<object[]> Optimizers()
         => new[] { "Adam", "AdamW", "Adam8Bit", "AMSGrad", "AdaMax", "Nadam", "RAdam", "QHAdam", "Muon", "ASGD", "Adafactor" }
             .Select(name => new object[] { name });
