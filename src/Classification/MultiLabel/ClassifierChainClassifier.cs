@@ -436,7 +436,7 @@ public partial class ClassifierChainClassifier<T> : MultiLabelClassifierBase<T>
 
             // Get predictions
             Vector<T> prob;
-            if (classifier is IProbabilisticClassifier<T> probabilisticClassifier)
+            if (ClassifierProbabilities.Of<T>(classifier) is { } probabilisticClassifier)
             {
                 // Probability of positive class
                 var labelProbs = probabilisticClassifier.PredictProbabilities(augmentedX);

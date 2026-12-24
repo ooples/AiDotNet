@@ -19,6 +19,63 @@
     "benchmarks/AiDotNet.PyTorchParity/*.py"
   ],
   "models": {
+    "EmotiVoice": [
+      "src/TextToSpeech/StyleEmotion/EmotiVoice*.cs",
+      "src/NeuralNetworks/BertNetwork.cs",
+      "src/TextToSpeech/StyleEmotion/StyleTtsModules.cs",
+      "src/TextToSpeech/CodecBased/SoundStormConformer.cs",
+      "src/Models/Options/Adam*OptimizerOptions.cs",
+      "benchmarks/AiDotNet.PyTorchParity/pytorch/emoti_voice.py",
+      "benchmarks/AiDotNet.PyTorchParity/pytorch/pilot_weights.py"
+    ],
+    "MaskGCT": [
+      "src/TextToSpeech/FlowDiffusion/MaskGct*.cs",
+      "src/TextToSpeech/FlowDiffusion/MaskGCT*.cs",
+      "src/TextToSpeech/CodecBased/SoundStormConformer.cs",
+      "src/Models/Options/Adam*OptimizerOptions.cs",
+      "benchmarks/AiDotNet.PyTorchParity/pytorch/mask_gct.py",
+      "benchmarks/AiDotNet.PyTorchParity/pytorch/pilot_weights.py"
+    ],
+    "Vevo": [
+      "src/TextToSpeech/CodecBased/Vevo*.cs",
+      "src/TextToSpeech/CodecBased/SoundStormConformer.cs",
+      "src/NeuralNetworks/LlamaNetwork.cs",
+      "src/Models/Options/Gradient*OptimizerOptions.cs",
+      "benchmarks/AiDotNet.PyTorchParity/pytorch/vevo.py",
+      "benchmarks/AiDotNet.PyTorchParity/pytorch/pilot_weights.py"
+    ],
+    "Pheme": [
+      "src/TextToSpeech/CodecBased/Pheme*.cs",
+      "src/TextToSpeech/CodecBased/T5Seq2Seq.cs",
+      "src/TextToSpeech/FrontEnd/LibriTtsPhonemeTable.cs",
+      "src/Models/Options/Gradient*OptimizerOptions.cs",
+      "benchmarks/AiDotNet.PyTorchParity/pytorch/pheme.py",
+      "benchmarks/AiDotNet.PyTorchParity/pytorch/pilot_weights.py"
+    ],
+    "MedicalSAM2": [
+      "src/ComputerVision/Segmentation/Common/SegmentationModelBase.cs",
+      "src/ComputerVision/Segmentation/Medical/MedicalSAM2Options.cs",
+      "src/ComputerVision/Segmentation/Foundation/Sam2*.cs",
+      "src/ComputerVision/Segmentation/Common/MedicalSegmentationBase.cs",
+      "src/ComputerVision/Segmentation/UPerNetHead.cs",
+      "src/Models/Options/SegmentationModelOptions.cs",
+      "src/ModelLoading/TorchTensorSource.cs",
+      "src/TextToSpeech/CodecBased/SoundStormConformer.cs",
+      "src/TextToSpeech/CodecBased/T5Seq2Seq.cs",
+      "src/Models/Options/Gradient*OptimizerOptions.cs",
+      "benchmarks/AiDotNet.PyTorchParity/pytorch/medical_sam2.py",
+      "benchmarks/AiDotNet.PyTorchParity/pytorch/pilot_weights.py"
+    ],
+    "DeepCoralClassifier": [
+      "src/TransferLearning/DomainAdaptation/DomainAdaptationClassifierBase.cs",
+      "src/Classification/ClassifierBase.cs",
+      "src/Classification/ProbabilisticClassifierBase.cs",
+      "src/Models/Options/ClassifierOptions.cs",
+      "src/Models/Options/DomainAdaptationClassifierOptions.cs",
+      "src/AnomalyDetection/AnomalyTensorOps.cs",
+      "src/Helpers/TrainingWeights.cs",
+      "benchmarks/AiDotNet.PyTorchParity/pytorch/deep_coral.py"
+    ],
     "GraphAttentionNetwork": ["src/LossFunctions/MaskedRowLoss.cs"],
     "ResNetNetwork": ["src/NeuralNetworks/ResNetTrunk.cs"],
     "HiFiGAN": ["src/TextToSpeech/Vocoders/HiFiGan*.cs", "src/TextToSpeech/Vocoders/HiFiGANOptions.cs"],
@@ -31,5 +88,75 @@
     ],
     "DDPMModel": ["src/Diffusion/*.cs"],
     "FasterRCNN": ["src/ComputerVision/Detection/*.cs"]
+  },
+  "pilots": {
+    "AiDotNet.TransferLearning.DomainAdaptation.DeepCoralClassifier`1": {
+      "row": "deep-coral",
+      "scope": "model",
+      "family": "Domain adaptation",
+      "batch": 32,
+      "inference": [
+        1,
+        8,
+        32
+      ],
+      "train_batches": 20,
+      "iterations": 100
+    },
+    "AiDotNet.ComputerVision.Segmentation.Medical.MedicalSAM2`1": {
+      "row": "medical-sam2",
+      "scope": "model",
+      "family": "Medical segmentation",
+      "batch": 1,
+      "inference": [
+        1
+      ],
+      "train_batches": 5,
+      "iterations": 10
+    },
+    "AiDotNet.TextToSpeech.CodecBased.Pheme`1": {
+      "row": "pheme-text-to-semantic",
+      "scope": "stage",
+      "family": "Pheme text-to-semantic (stage)",
+      "batch": 1,
+      "inference": [
+        1
+      ],
+      "train_batches": 5,
+      "iterations": 10
+    },
+    "AiDotNet.TextToSpeech.CodecBased.Vevo`1": {
+      "row": "vevo-text-to-content-style",
+      "scope": "stage",
+      "family": "Vevo text-to-content-style (stage)",
+      "batch": 1,
+      "inference": [
+        1
+      ],
+      "train_batches": 5,
+      "iterations": 10
+    },
+    "AiDotNet.TextToSpeech.FlowDiffusion.MaskGCT`1": {
+      "row": "mask-gct-duration",
+      "scope": "stage",
+      "family": "MaskGCT duration predictor (stage)",
+      "batch": 1,
+      "inference": [
+        1
+      ],
+      "train_batches": 5,
+      "iterations": 10
+    },
+    "AiDotNet.TextToSpeech.StyleEmotion.EmotiVoice`1": {
+      "row": "emoti-voice-style",
+      "scope": "stage",
+      "family": "EmotiVoice style encoder (stage)",
+      "batch": 1,
+      "inference": [
+        1
+      ],
+      "train_batches": 5,
+      "iterations": 10
+    }
   }
 }
