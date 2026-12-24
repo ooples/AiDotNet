@@ -87,9 +87,9 @@ internal static class SegmentedBlockGraphCache<T>
                 Tensor<T> leaf = GetOrCreateInputLeaf(state, input._shape);
                 CopyInputIntoLeaf(engine, input, leaf);
 
-                var plan = cache.GetOrCompileInference(
-                    input._shape,
-                    () => layer.Forward(leaf));
+                // The leaf is named, not looked up by its shape: a weight of the block can have the same shape. A block
+                // that does not read the leaf in its graph fails to compile and runs eagerly.
+                var plan = cache.GetOrCompileInference(new[] { leaf }, () => layer.Forward(leaf));
                 return plan.Execute();
             }
             catch (Exception ex)

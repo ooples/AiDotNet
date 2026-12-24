@@ -27,7 +27,7 @@ namespace AiDotNet.NeuralNetworks;
 ///     private int _structureVersion;
 ///
 ///     public Tensor&lt;T&gt; Predict(Tensor&lt;T&gt; input) =&gt;
-///         _host.Predict(input, _structureVersion, () =&gt; ForwardEager(input));
+///         _host.Predict(input, _structureVersion, x =&gt; ForwardEager(x));
 ///
 ///     public void Dispose() { _host.Dispose(); /* cascade layers */ }
 /// }
@@ -68,6 +68,34 @@ internal sealed class CompiledModelHost<T> : IDisposable
     // The multi-input cache call feeds a cached plan before returning it, so its gate has to be taken before the plan
     // is known: one gate per combined input shape of a cache, which is what selects the plan.
     private readonly ConditionalWeakTable<CompiledModelCache<T>, ConcurrentDictionary<long, SemaphoreSlim>> _shapeGates = new();
+
+    /// <summary>
+    /// The plan for <paramref name="input"/>, compiled if there is none yet. The input is always named to the compiler,
+    /// never looked up by its shape: a weight can have the same shape, and would then be fed the input's values or keep
+    /// the model from compiling. A forward that does not read the named tensor in its graph (it reads token numbers on
+    /// the host, for example) fails to compile, and the caller runs it eagerly.
+    /// </summary>
+    private ICompiledPlan<T> CompileFor(
+        CompiledModelCache<T> cache, Tensor<T> input, int[] shape, long gateKey, Func<Tensor<T>, Tensor<T>> forward)
+    {
+        // Traced on a copy the plan owns, so the caller's tensor is only read. The plan is returned without this input.
+        var plan = cache.GetOrCompileInference(input, forward, BuildSymbolicShape(shape, _shapeMode) ?? new SymbolicShape(shape));
+        _planGates.GetValue(plan, _ => GateOf(cache, gateKey));
+        return plan;
+    }
+
+    /// <summary>
+    /// <see cref="CompileFor(CompiledModelCache{T}, Tensor{T}, int[], long, Func{Tensor{T}, Tensor{T}})"/> for a forward
+    /// that reads the caller's own tensor. The caller must hold the gate of <paramref name="gateKey"/>: a plan that
+    /// exists already is fed the input here.
+    /// </summary>
+    private ICompiledPlan<T> CompileFor(CompiledModelCache<T> cache, Tensor<T> input, long gateKey, Func<Tensor<T>> forward)
+    {
+        // The overload for a list of inputs checks that the graph reads each of them; the one for a single tensor does not.
+        var plan = cache.GetOrCompileInference(new[] { input }, forward);
+        _planGates.GetValue(plan, _ => GateOf(cache, gateKey));
+        return plan;
+    }
 
     private SemaphoreSlim GateOf(ICompiledPlan<T> plan) =>
         _planGates.GetValue(plan, static _ => new SemaphoreSlim(1, 1));
@@ -318,7 +346,7 @@ internal sealed class CompiledModelHost<T> : IDisposable
     {
         if (input is null) throw new ArgumentNullException(nameof(input));
         if (eagerForward is null) throw new ArgumentNullException(nameof(eagerForward));
-        return Predict(input, structureVersion, OwnedInputForward(input, eagerForward));
+        return PredictCore(input, structureVersion, () => eagerForward(input), eagerForward);
     }
 
     /// <summary>
@@ -334,24 +362,7 @@ internal sealed class CompiledModelHost<T> : IDisposable
     {
         if (input is null) throw new ArgumentNullException(nameof(input));
         if (eagerForward is null) throw new ArgumentNullException(nameof(eagerForward));
-        return PredictAsync(input, structureVersion, OwnedInputForward(input, eagerForward), cancellationToken);
-    }
-
-    // The forward on the caller's tensor when it runs eagerly, and on a private copy (made outside the recording, so
-    // the copy itself is the traced leaf rather than a recorded op over the caller's tensor) when it is being traced.
-    private static Func<Tensor<T>> OwnedInputForward(Tensor<T> input, Func<Tensor<T>, Tensor<T>> eagerForward)
-    {
-        Tensor<T>? traceInput = null;
-        return () =>
-        {
-            if (!AiDotNet.Tensors.Engines.Compilation.GraphMode.IsActive) return eagerForward(input);
-            if (traceInput is null)
-            {
-                using (AiDotNet.Tensors.Engines.Compilation.GraphMode.SuspendRecording())
-                    traceInput = input.Clone();
-            }
-            return eagerForward(traceInput);
-        };
+        return PredictCoreAsync(input, structureVersion, () => eagerForward(input), eagerForward, cancellationToken);
     }
 
     /// <summary>
@@ -384,7 +395,17 @@ internal sealed class CompiledModelHost<T> : IDisposable
     {
         if (eagerForward is null)
             throw new ArgumentNullException(nameof(eagerForward));
+        return PredictCore(input, structureVersion, eagerForward, null);
+    }
 
+    // tracedForward is the same forward taking its input as an argument, or null when it only exists as a closure over
+    // the caller's tensor.
+    private Tensor<T> PredictCore(
+        Tensor<T> input,
+        int structureVersion,
+        Func<Tensor<T>> eagerForward,
+        Func<Tensor<T>, Tensor<T>>? tracedForward)
+    {
         // ---------- HOT-PATH: steady-state replay short-circuit ----------
         // After the first successful Predict for a given (shape, version),
         // every subsequent call with the same (shape, version) skips
@@ -537,17 +558,19 @@ internal sealed class CompiledModelHost<T> : IDisposable
                     return preloadedResult;
                 }
 
-                // Preserve the Tensor<T> return from eagerForward so the compile
-                // pass can explicitly identify the output tensor. Discarding the
-                // return (previously `() => { eagerForward(); }`) can select a
-                // different GetOrCompileInference overload / leave the output
-                // tensor ambiguous to the tracer, producing wrong outputs on
-                // replay. Keep the expression-bodied lambda so the value threads
-                // through unchanged.
-                var symbolicShape = BuildSymbolicShape(concreteShape, _shapeMode);
-                var plan = symbolicShape is null
-                    ? cache.GetOrCompileInference(concreteShape, () => eagerForward())
-                    : cache.GetOrCompileInference(concreteShape, () => eagerForward(), symbolicShape);
+                long gateKey = shapeKeyOk ? shapeKey : -1;
+                ICompiledPlan<T> plan;
+                if (tracedForward is not null)
+                {
+                    plan = CompileFor(cache, input, concreteShape, gateKey, tracedForward);
+                }
+                else
+                {
+                    var gate = GateOf(cache, gateKey);
+                    gate.Wait();
+                    try { plan = CompileFor(cache, input, gateKey, eagerForward); }
+                    finally { gate.Release(); }
+                }
 
                 // Fire-and-forget disk save so subsequent cold starts skip the compile.
                 MaybeSavePlanToDisk(plan, concreteShape, structureVersion);
@@ -858,7 +881,7 @@ internal sealed class CompiledModelHost<T> : IDisposable
     /// invalidate the cached plan; subsequent calls reuse it.
     /// </para>
     /// </remarks>
-    public async System.Threading.Tasks.ValueTask<Tensor<T>> PredictAsync(
+    public System.Threading.Tasks.ValueTask<Tensor<T>> PredictAsync(
         Tensor<T> input,
         int structureVersion,
         Func<Tensor<T>> eagerForward,
@@ -866,6 +889,16 @@ internal sealed class CompiledModelHost<T> : IDisposable
     {
         if (eagerForward is null)
             throw new ArgumentNullException(nameof(eagerForward));
+        return PredictCoreAsync(input, structureVersion, eagerForward, null, cancellationToken);
+    }
+
+    private async System.Threading.Tasks.ValueTask<Tensor<T>> PredictCoreAsync(
+        Tensor<T> input,
+        int structureVersion,
+        Func<Tensor<T>> eagerForward,
+        Func<Tensor<T>, Tensor<T>>? tracedForward,
+        System.Threading.CancellationToken cancellationToken)
+    {
 
         cancellationToken.ThrowIfCancellationRequested();
 
@@ -926,10 +959,19 @@ internal sealed class CompiledModelHost<T> : IDisposable
                         input, cancellationToken).ConfigureAwait(false);
                 }
 
-                var symbolicShape = BuildSymbolicShape(concreteShape, _shapeMode);
-                var plan = symbolicShape is null
-                    ? cache.GetOrCompileInference(concreteShape, () => eagerForward())
-                    : cache.GetOrCompileInference(concreteShape, () => eagerForward(), symbolicShape);
+                long gateKey = TryComputeShapeKey(concreteShape, out long shapeKey) ? shapeKey : -1;
+                ICompiledPlan<T> plan;
+                if (tracedForward is not null)
+                {
+                    plan = CompileFor(cache, input, concreteShape, gateKey, tracedForward);
+                }
+                else
+                {
+                    var gate = GateOf(cache, gateKey);
+                    await gate.WaitAsync(cancellationToken).ConfigureAwait(false);
+                    try { plan = CompileFor(cache, input, gateKey, eagerForward); }
+                    finally { gate.Release(); }
+                }
 
                 MaybeSavePlanToDisk(plan, concreteShape, structureVersion);
                 _lastCompiledVersion = structureVersion;

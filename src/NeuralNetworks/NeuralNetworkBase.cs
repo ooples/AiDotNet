@@ -13153,7 +13153,7 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
         {
             if (InferenceGraphBreakReason() is not null) return PredictEager(input);
             RefreshCompiledBindings();
-            return _compileHost.Predict(input, _layerStructureVersion, () => PredictEager(input));
+            return _compileHost.Predict(input, _layerStructureVersion, x => PredictEager(x));
         }
         finally
         {
@@ -13238,7 +13238,7 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
             var warmupOutput = _compileHost.Predict(
                 sampleInput,
                 _layerStructureVersion,
-                () => PredictEager(sampleInput));
+                x => PredictEager(x));
             if (warmupOutput is IDisposable disposableOutput)
                 disposableOutput.Dispose();
             return true;
@@ -13407,7 +13407,10 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
     /// </summary>
     /// <param name="input">The (already batch-normalized) inference input.</param>
     protected internal Tensor<T> PredictAccelerated(Tensor<T> input)
-        => Accelerate(input, () => PredictEager(input));
+        => Accelerate(
+            input,
+            () => PredictEager(input),
+            () => _compileHost.Predict(input, _layerStructureVersion, x => PredictEager(x)));
 
     /// <summary>
     /// Opt a model's forward into the #1622 verify-then-trust compiled-inference acceleration with a
@@ -13441,6 +13444,9 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
     /// <param name="input">The input tensor whose shape keys the compile cache.</param>
     /// <param name="eagerForward">The model's eager forward (verify reference + trace source + fallback).</param>
     protected Tensor<T> Accelerate(Tensor<T> input, Func<Tensor<T>> eagerForward)
+        => Accelerate(input, eagerForward, () => _compileHost.Predict(input, _layerStructureVersion, eagerForward));
+
+    private Tensor<T> Accelerate(Tensor<T> input, Func<Tensor<T>> eagerForward, Func<Tensor<T>> compiledForward)
     {
         if (input is null) throw new ArgumentNullException(nameof(input));
         if (eagerForward is null) throw new ArgumentNullException(nameof(eagerForward));
@@ -13461,7 +13467,7 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
             input,
             _layerStructureVersion,
             eager: eagerForward,
-            compiled: () => _compileHost.Predict(input, _layerStructureVersion, eagerForward),
+            compiled: compiledForward,
             onDecision: (enabled, reason) => AiDotNet.Helpers.InferenceDiagnostics.RecordDecision(
                 area: "NeuralNetworkBase", feature: "AutoCompiledInference", enabled: enabled, reason: reason));
     }

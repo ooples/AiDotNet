@@ -544,6 +544,47 @@ public class CompiledModelHostTests
         }
     }
 
+    /// <summary>The same two models as a forward that reads the caller's own tensor instead of an argument.</summary>
+    [Theory(Timeout = 60000)]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task A_forward_without_an_argument_uses_each_input(bool readsOutsideTheGraph, bool asynchronous)
+    {
+        using var host = new CompiledModelHost<float>();
+        var weight = Filled(3f, 2, 4);
+        int forwards = 0;
+
+        TensorCodecOptions.SetCurrent(new TensorCodecOptions { EnableCompilation = true });
+        try
+        {
+            foreach (float value in new[] { 2f, 5f, 7f })
+            {
+                var input = Filled(value, 2, 4);
+                Tensor<float> Forward()
+                {
+                    forwards++;
+                    var engine = AiDotNetEngine.Current;
+                    return readsOutsideTheGraph
+                        ? engine.TensorMultiplyScalar(weight, input.GetFlat(0))
+                        : engine.TensorAdd(engine.TensorMultiply(input, input), weight);
+                }
+
+                var result = asynchronous ? await host.PredictAsync(input, 0, Forward) : host.Predict(input, 0, Forward);
+                float expected = readsOutsideTheGraph ? 3f * value : value * value + 3f;
+                Assert.All(result.ToArray(), number => Assert.Equal(expected, number));
+                Assert.All(weight.ToArray(), number => Assert.Equal(3f, number));
+            }
+
+            if (!readsOutsideTheGraph) Assert.Equal(1, forwards); // the later calls ran the plan
+        }
+        finally
+        {
+            TensorCodecOptions.SetCurrent(null);
+        }
+    }
+
     /// <summary>The same two models as a single layer that local training runs as a compiled block.</summary>
     [Theory(Timeout = 60000)]
     [InlineData(true)]
