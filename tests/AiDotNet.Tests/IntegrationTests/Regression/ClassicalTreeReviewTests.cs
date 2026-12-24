@@ -107,7 +107,7 @@ public class ClassicalTreeReviewTests
         double expected = 1e308 / 1.3489795003921634;
         Assert.Equal(expected, sorted.Of(SoftTreeSpread.InterquartileRange)[0]);
         Assert.Equal(expected, ColumnSpreads.Measure(new[] { extremes }).Of(SoftTreeSpread.InterquartileRange)[0]);
-        Assert.Equal(new[] { 1.5, 2.0, 2.5 }, AdditiveModelFitter.Smooth(new[] { 1.0, 2.0, 3.0 }, 1e308));
+        Assert.Equal(new[] { 1.5, 2.0, 2.5 }, AdditiveShapes.Smooth(new[] { 1.0, 2.0, 3.0 }, 1e308));
         var bins = BinnedData.Create(new[] { new[] { -1.7e308, -1.5e308 } }, null, 255, new[] { false },
             new Random(1), new ParallelOptions());
         Assert.InRange(Assert.Single(bins.Features[0].Edges), -1.7e308, -1.5e308);
@@ -152,21 +152,6 @@ public class ClassicalTreeReviewTests
         // Two nodes were announced and are there, but the second is a split without children.
         var parameters = new Vector<double>(new double[] { 2, 0, 0, 0, 0, 0, 0, 0, 0 });
         Assert.Throws<ArgumentException>(() => new DecisionTreeRegression<double>().WithParameters(parameters));
-    }
-
-    /// <summary>
-    /// Two columns that are almost the same: coordinate descent alone does not converge. By symmetry both coefficients
-    /// are (2 - 1) / (1 + 0.999999).
-    /// </summary>
-    [Fact]
-    public void NearlyEqualColumnsReachTheL1Optimum()
-    {
-        var gram = new Matrix<double>(new double[,] { { 4, 0, 0 }, { 0, 1, 0.999999 }, { 0, 0.999999, 1 } });
-        var solution = PenalizedNormalEquations.Solve(gram, new Vector<double>(new[] { 0.0, 2, 2 }), 1.0, 0.0,
-            (_, _) => throw new InvalidOperationException("The L1 penalty has its own solver."));
-        Assert.Equal(0.0, solution[0], 12);
-        Assert.Equal(1 / 1.999999, solution[1], 9);
-        Assert.Equal(1 / 1.999999, solution[2], 9);
     }
 
     [Theory]

@@ -48,7 +48,7 @@ public partial class DecisionTreeRegression<T>
                 throw new ArgumentOutOfRangeException(nameof(rows), $"Row {row} is outside the {target.Length} training rows.");
         }
 
-        // Every way to train comes through here, so the random stream of a fit starts here and nowhere else.
+        // Both public fits and ensemble members enter here. Keep one seeded stream for this build only.
         var random = AiDotNet.Helpers.FitSeed.Start(_options.Seed, out int usedSeed);
         UsedSeed = usedSeed;
 
@@ -109,14 +109,12 @@ public partial class DecisionTreeRegression<T>
         public double[] Target { get; }
         public double[]? Weights { get; }
         public int[] Rows { get; }
-
-        /// <summary>Draws the features each node considers, and random thresholds.</summary>
-        public Random Random { get; }
         public double TotalWeight { get; }
         public double[] Keys { get; }
         public int[] Order { get; }
         public int[] Missing { get; }
         public int[] Right { get; }
+        public Random Random { get; }
         public long[] FeatureKeys { get; }
         public int[] Features { get; }
         public AbsoluteErrorScan? Absolute { get; }
@@ -233,7 +231,7 @@ public partial class DecisionTreeRegression<T>
     /// Draws a uniformly random feature order by sorting random keys; the feature index breaks ties, so the order is
     /// that of a stable sort by key.
     /// </summary>
-    private void DrawFeatures(TreeFit fit)
+    private static void DrawFeatures(TreeFit fit)
     {
         var keys = fit.FeatureKeys;
         for (int f = 0; f < keys.Length; f++) keys[f] = ((long)fit.Random.Next() << 32) | (uint)f;

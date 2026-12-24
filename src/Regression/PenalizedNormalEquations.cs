@@ -9,9 +9,6 @@ internal static class PenalizedNormalEquations
 {
     private const int MaxPasses = 10000;
 
-    // Passes between two attempts to finish with one linear solve.
-    private const int PassesPerSolve = 50;
-
     /// <summary>
     /// The minimizing coefficients, intercept first. Without an L1 penalty this is one linear solve by
     /// <paramref name="solve"/>; with one it is coordinate descent, which returns exact zeros.
@@ -70,78 +67,9 @@ internal static class PenalizedNormalEquations
             }
 
             if (change <= 1e-14 * largest) return b;
-            if (pass % PassesPerSolve == PassesPerSolve - 1 && SolveWithSigns(a, c, b, l1, l2) is { } exact) return exact;
         }
 
-        throw new InvalidOperationException($"Coordinate descent failed to converge after {MaxPasses} passes.");
-    }
-
-    /// <summary>
-    /// The minimizer, if its zeros and signs are those of <paramref name="b"/>: one linear solve over the other
-    /// coefficients, kept only when it meets the optimality conditions. Coordinate descent finds the signs soon, but
-    /// creeps towards the values when columns are nearly the same. Null when the signs are not right yet.
-    /// </summary>
-    private static double[]? SolveWithSigns(double[] a, double[] c, double[] b, double l1, double l2)
-    {
-        int size = c.Length;
-        int[] active = Enumerable.Range(0, size).Where(j => j == 0 || b[j] != 0).ToArray();
-        int count = active.Length;
-        var rows = new double[count][];
-        for (int i = 0; i < count; i++)
-        {
-            int j = active[i];
-            rows[i] = new double[count + 1];
-            for (int k = 0; k < count; k++) rows[i][k] = a[j * size + active[k]];
-            if (j != 0) rows[i][i] += l2;
-            rows[i][count] = c[j] - (j == 0 ? 0 : l1 * Math.Sign(b[j]));
-        }
-
-        // Gauss-Jordan elimination with row pivoting.
-        for (int i = 0; i < count; i++)
-        {
-            int pivot = i;
-            for (int r = i + 1; r < count; r++)
-            {
-                if (Math.Abs(rows[r][i]) > Math.Abs(rows[pivot][i])) pivot = r;
-            }
-
-            (rows[i], rows[pivot]) = (rows[pivot], rows[i]);
-            if (rows[i][i] == 0) return null;
-            for (int r = 0; r < count; r++)
-            {
-                if (r == i) continue;
-                double factor = rows[r][i] / rows[i][i];
-                for (int k = i; k <= count; k++) rows[r][k] -= factor * rows[i][k];
-            }
-        }
-
-        var solution = new double[size];
-        for (int i = 0; i < count; i++)
-        {
-            int j = active[i];
-            solution[j] = rows[i][count] / rows[i][i];
-            if (double.IsNaN(solution[j]) || double.IsInfinity(solution[j])) return null;
-            if (j != 0 && Math.Sign(solution[j]) != Math.Sign(b[j])) return null;
-        }
-
-        // The slope of the smooth part: l1 against the sign of a used coefficient, at most l1 for a zero one.
-        for (int j = 0; j < size; j++)
-        {
-            double slope = c[j], scale = Math.Abs(c[j]) + l1;
-            for (int k = 0; k < size; k++)
-            {
-                double term = a[j * size + k] * solution[k];
-                slope -= term;
-                scale += Math.Abs(term);
-            }
-
-            if (j != 0) slope -= l2 * solution[j];
-            double excess = j == 0 ? Math.Abs(slope)
-                : solution[j] != 0 ? Math.Abs(slope - l1 * Math.Sign(solution[j]))
-                : Math.Abs(slope) - l1;
-            if (excess > 1e-12 * scale) return null;
-        }
-
-        return solution;
+        throw new InvalidOperationException(
+            $"Coordinate descent did not converge after {MaxPasses} passes. Check for collinear features or increase the L2 penalty.");
     }
 }

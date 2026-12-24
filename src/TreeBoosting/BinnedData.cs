@@ -79,7 +79,6 @@ internal readonly struct WideBins : IBinColumn
 internal sealed class BinnedData
 {
     private const int SampleRows = 200_000;
-    private const double LargestEdge = 1e300;
 
     private BinnedData(FeatureBins[] features, byte[]?[] narrow, ushort[]?[] wide, int rows, ColumnSpreads spreads)
     {
@@ -294,14 +293,9 @@ internal sealed class BinnedData
                 : WeightedQuantiles(values, valueWeights, maxBins);
         }
 
-        for (int i = 0; i < edges.Length; i++) edges[i] = Math.Min(edges[i], LargestEdge);
+        // Reserve +infinity for a missing-value split without collapsing distinct large finite bins.
+        for (int i = 0; i < edges.Length; i++) edges[i] = Math.Min(edges[i], double.MaxValue);
         return Distinct(edges, 0);
-    }
-
-    private static double Midpoint(double low, double high)
-    {
-        double sum = low + high;
-        return double.IsInfinity(sum) ? low / 2 + high / 2 : sum / 2;
     }
 
     // numpy's "averaged_inverted_cdf", in numpy's order of operations: whether a rank is whole depends on the rounding.
@@ -322,6 +316,14 @@ internal sealed class BinnedData
         }
 
         return edges;
+    }
+
+    private static double Midpoint(double low, double high)
+    {
+        // Sum first for opposite signs and subnormals. Halve first only on overflow.
+        double sum = low + high;
+        if (double.IsNaN(sum)) return 0; // The only endpoints with an undefined sum are -infinity and +infinity.
+        return double.IsInfinity(sum) ? low / 2 + high / 2 : sum / 2;
     }
 
     private static double[] WeightedQuantiles(double[] sorted, double[] weights, int maxBins)

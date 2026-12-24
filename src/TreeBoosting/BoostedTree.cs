@@ -1,5 +1,3 @@
-using AiDotNet.Models.Parameters;
-using AiDotNet.Models;
 using System.IO;
 
 namespace AiDotNet.TreeBoosting;
@@ -323,6 +321,8 @@ internal sealed class BoostedTreeModel
         if (count <= 0 || count > (reader.BaseStream.Length - reader.BaseStream.Position) / bytesPerNode)
             throw new InvalidDataException("Invalid boosted tree node count.");
         var nodes = new BoostedTree.Node[count];
+        var reached = new bool[count];
+        reached[0] = true;
         for (int i = 0; i < nodes.Length; i++)
         {
             nodes[i] = new BoostedTree.Node
@@ -337,11 +337,14 @@ internal sealed class BoostedTreeModel
                 Rows = reader.ReadInt32(),
             };
             var node = nodes[i];
+            if (!reached[i]) throw new InvalidDataException($"Unreachable boosted tree node {i}.");
             if (node.Feature == -1) continue;
             // The grower writes parents before children. Forward edges rule out every cycle.
             if (node.Feature < 0 || node.Feature >= categories.Length || node.Left <= i || node.Left >= count
-                || node.Right <= i || node.Right >= count || node.Left == node.Right)
+                || node.Right <= i || node.Right >= count || node.Left == node.Right
+                || reached[node.Left] || reached[node.Right])
                 throw new InvalidDataException($"Invalid feature or child reference at boosted tree node {i}.");
+            reached[node.Left] = reached[node.Right] = true;
         }
 
         int setCount = reader.ReadInt32();
@@ -387,108 +390,5 @@ internal sealed class BoostedTreeModel
         var values = new double[reader.ReadInt32()];
         for (int i = 0; i < values.Length; i++) values[i] = reader.ReadDouble();
         return values;
-    }
-}
-
-/// <summary>Connects a fitted <see cref="BoostedTreeModel"/> to a model's saved state and parameter vector.</summary>
-internal static class BoostedModelBinding
-{
-    private const int LayoutVersion = 1;
-
-    /// <summary>
-    /// Declares the fitted trees, the list-valued options (the generated state carries single values only) and the
-    /// layout version, without which an older file would load as an untrained model.
-    /// </summary>
-    public static void Declare<T>(ModelStateRegistry<T> state, Type modelType,
-        Func<BoostedTreeModel?> get, Action<BoostedTreeModel?> set,
-        Func<int[]?> getCategorical, Action<int[]?> setCategorical,
-        Func<int[]?> getMonotonic, Action<int[]?> setMonotonic,
-        Func<int[][]?> getInteractions, Action<int[][]?> setInteractions)
-    {
-        state.DeclareLayoutVersion("boosted-trees-layout", LayoutVersion, saved =>
-        {
-            if (saved < LayoutVersion) throw new InvalidDataException(EarlierVersion(modelType));
-        });
-        state.DeclareByteVector("boosted-trees",
-            () => get() is { } model ? new Vector<byte>(model.ToBytes()) : null,
-            data => set(data is null ? null : BoostedTreeModel.FromBytes(data.ToArray())));
-        state.Declare("categorical-features", getCategorical, setCategorical);
-        state.Declare("monotonic-constraints", getMonotonic, setMonotonic);
-        state.Declare("interaction-constraints",
-            new Func<int[]?>(() => Flatten(getInteractions())), new Action<int[]?>(data => setInteractions(Unflatten(data))));
-    }
-
-    /// <summary>
-    /// The model's parameters: the starting scores, then every leaf value in tree order. Empty before training.
-    /// </summary>
-    public static IParameterSource<T> Parameters<T>(Type modelType, Func<BoostedTreeModel?> get, Action<BoostedTreeModel> set)
-    {
-        var ops = MathHelper.GetNumericOperations<T>();
-        double[] Values() => get()?.GetValues() ?? Array.Empty<double>();
-
-        return new VariableLengthParameterSource<T>(
-            () => Values().Length,
-            () => new Vector<T>(Values().Select(ops.FromDouble)),
-            parameters =>
-            {
-                BoostedTreeModel? model = get();
-                if (model is null)
-                {
-                    if (parameters.Length == 0) return;
-                    throw new InvalidOperationException(
-                        $"This {Name(modelType)} has no trees to put {parameters.Length} values into. Train it first. " +
-                        $"If this came from loading a file: {EarlierVersion(modelType)}");
-                }
-
-                double[] values = model.GetValues();
-                if (parameters.Length != values.Length)
-                {
-                    throw new ArgumentException(
-                        $"Expected {values.Length} values (starting scores and leaf values), got {parameters.Length}.",
-                        nameof(parameters));
-                }
-
-                // The trees hold doubles. A value that only lost precision in T keeps its double, so writing back what
-                // was read changes nothing.
-                double[] given = parameters.Select(ops.ToDouble).ToArray();
-                double[] stored = values.Select(ops.FromDouble).Select(ops.ToDouble).ToArray();
-                bool changed = false;
-                for (int i = 0; i < values.Length; i++)
-                {
-                    if (given[i].Equals(stored[i])) continue;
-                    values[i] = given[i];
-                    changed = true;
-                }
-
-                if (changed) set(model.WithValues(values));
-            });
-    }
-
-    private static string Name(Type modelType) => modelType.Name.Split('`')[0];
-
-    private static string EarlierVersion(Type modelType)
-        => $"This {Name(modelType)} cannot be loaded: it was saved by an earlier AiDotNet version, whose saved format " +
-            "lacks settings and split details this version needs. Train the model again and save it, or load it with the " +
-            "AiDotNet version that saved it.";
-
-    // Each group as its length followed by its features.
-    private static int[]? Flatten(int[][]? groups)
-        => groups?.SelectMany(group => new[] { group.Length }.Concat(group)).ToArray();
-
-    private static int[][]? Unflatten(int[]? data)
-    {
-        if (data is null) return null;
-        var groups = new List<int[]>();
-        for (int i = 0; i < data.Length;)
-        {
-            int count = data[i++];
-            if (count < 0 || count > data.Length - i)
-                throw new InvalidDataException("Invalid interaction group length.");
-            var group = new int[count];
-            Array.Copy(data, i, group, 0, count);
-            groups.Add(group);
-            i += count;
-        }
-        return groups.ToArray();
     }
 }

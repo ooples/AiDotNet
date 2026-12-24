@@ -53,7 +53,7 @@ namespace AiDotNet.Classification.Boosting;
 [ModelInput(typeof(Matrix<>), typeof(Vector<>))]
 [ResearchPaper("LightGBM: A Highly Efficient Gradient Boosting Decision Tree", "https://papers.nips.cc/paper/6907-lightgbm-a-highly-efficient-gradient-boosting-decision-tree")]
 [ResearchPaper("XGBoost: A Scalable Tree Boosting System", "https://arxiv.org/abs/1603.02754", Year = 2016, Authors = "Tianqi Chen, Carlos Guestrin")]
-public partial class HistGradientBoostingClassifier<T> : ProbabilisticClassifierBase<T>
+public partial class HistGradientBoostingClassifier<T> : ProbabilisticClassifierBase<T>, IFeatureAware
 {
     private readonly HistGradientBoostingClassifierOptions<T> _options;
 
@@ -82,9 +82,11 @@ public partial class HistGradientBoostingClassifier<T> : ProbabilisticClassifier
             throw new InvalidOperationException($"DecisionThreshold must be from 0 to 1; got {_options.DecisionThreshold}.");
         }
 
+        // Class identity belongs to T. Adjacent long or decimal labels may have the same double representation.
         T[] labels = y.ToArray();
-        if (labels.Any(label => NumOps.IsNaN(label))) throw new ArgumentException("The class labels must not be NaN.");
-        T[] known = labels.Distinct().OrderBy(label => label).ToArray();
+        if (AiDotNet.Helpers.NumericalStabilityHelper.ContainsNaN(y)) throw new ArgumentException("The class labels must not be NaN.");
+        var comparer = Comparer<T>.Create((a, b) => NumOps.Compare(a, b));
+        T[] known = labels.Distinct().OrderBy(label => label, comparer).ToArray();
         if (known.Length > 2 && _options.DecisionThreshold != 0.5)
         {
             throw new InvalidOperationException($"DecisionThreshold needs two classes; the labels have {known.Length}.");
@@ -95,7 +97,7 @@ public partial class HistGradientBoostingClassifier<T> : ProbabilisticClassifier
             throw new ArgumentException("Monotonic constraints need two classes; with more, no single score can be monotonic.");
         }
 
-        double[] classes = labels.Select(label => (double)Array.BinarySearch(known, label)).ToArray();
+        double[] classes = labels.Select(label => (double)Array.BinarySearch(known, label, comparer)).ToArray();
         BoostingObjective objective = known.Length > 2 ? new MulticlassLogLossObjective(known.Length) : new BinaryLogLossObjective();
         _model = HistogramBooster.Fit(DecisionTreeRegression<T>.ToColumns(x), classes, null, objective, Settings(), stratify: true);
         NumFeatures = x.Columns;
