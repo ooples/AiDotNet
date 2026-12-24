@@ -291,7 +291,7 @@ public class MuonOptimizer<T, TInput, TOutput> : GradientBasedOptimizerBase<T, T
                 directions.Add((param, ComputeMuonDirection(g, mom)));
             }
 
-            ApplyMuonMatrixUpdatesBatched(directions, lr, wd, hasWd);
+            ApplyMuonMatrixUpdatesBatched(directions, lr);
         }
     }
 
@@ -314,10 +314,11 @@ public class MuonOptimizer<T, TInput, TOutput> : GradientBasedOptimizerBase<T, T
 
     /// <summary>
     /// Orthogonalizes the step's matrix directions, batching matrices of one shape (after turning each wide) into one
-    /// Newton-Schulz on a <c>[count, m, n]</c> stack, and applies <c>W := (1 - lr wd) W - lr scale O</c> to each.
+    /// Newton-Schulz on a <c>[count, m, n]</c> stack, and applies <c>W := (1 - lr wd) W - lr scale O</c> to each,
+    /// with the weight decay of that parameter.
     /// The iteration is the per-matrix one applied to every slice: the same normalization, coefficients and steps.
     /// </summary>
-    private void ApplyMuonMatrixUpdatesBatched(List<(Tensor<T> Param, Tensor<T> Direction)> matrices, double lr, double wd, bool hasWd)
+    private void ApplyMuonMatrixUpdatesBatched(List<(Tensor<T> Param, Tensor<T> Direction)> matrices, double lr)
     {
         if (matrices.Count == 0) return;
         var engine = Engine;
@@ -369,7 +370,8 @@ public class MuonOptimizer<T, TInput, TOutput> : GradientBasedOptimizerBase<T, T
             var o = param.Rank == 2 ? ortho[i] : engine.Reshape(ortho[i], param._shape);
             // Moonlight RMS-consistent scale: 0.2 * sqrt(max(m, n)).
             double rmsScale = _options.RmsScaleFactor * Math.Sqrt(Math.Max(m, n));
-            ApplyScaledParameterUpdateInPlace(param, o, hasWd ? 1.0 - lr * wd : 1.0, -lr * rmsScale);
+            double wd = WeightDecayOf(param, _options.WeightDecay);
+            ApplyScaledParameterUpdateInPlace(param, o, wd > 0.0 ? 1.0 - lr * wd : 1.0, -lr * rmsScale);
         }
     }
 
