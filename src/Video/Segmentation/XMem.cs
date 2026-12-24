@@ -79,7 +79,7 @@ namespace AiDotNet.Video.Segmentation;
                 ReferenceBatchSize = 8, Phase = TrainingPhase.FineTuning,
                 Source = "Cheng and Schwing 2022, Sec. 4: main training runs 110K iterations at a batch "
                         + "size of 8, otherwise as the pre-training stage.")]
-public partial class XMem<T> : NeuralNetworkBase<T>
+public partial class XMem<T> : NeuralNetworkBase<T>, AiDotNet.Interfaces.IVideoMaskPropagation<T>
 {
     private readonly XMemOptions _options;
 
@@ -278,6 +278,36 @@ public partial class XMem<T> : NeuralNetworkBase<T>
         return masks;
     }
 
+    /// <inheritdoc/>
+    Tensor<T> AiDotNet.Interfaces.IVideoMaskPropagation<T>.PropagateMask(Tensor<T> frames, Tensor<T> mask, int maskFrame)
+    {
+        if (!_useNativeMode)
+            throw new NotSupportedException("The XMem ONNX adapter accepts only an image. Use the native model to propagate a mask.");
+
+        return ComputerVision.Segmentation.Common.VideoMaskOps.Run(frames, mask, maskFrame, anyFrame: false, nameof(XMem<T>), (video, regions) =>
+        {
+            // The memory of another video is put back afterwards.
+            var banks = new[] { _sensoryMemory, _workingMemory, _longTermMemory };
+            var kept = banks.Select(bank => bank.ToArray()).ToArray();
+            bool training = IsTrainingMode;
+            SetTrainingMode(false);
+            try
+            {
+                return ComputerVision.Segmentation.Common.VideoMaskOps.EachObject(video.Count, regions, region =>
+                    TrackObjectLongTerm(video, Engine.Reshape(region, new[] { 1, 1, region.Shape[0], region.Shape[1] })));
+            }
+            finally
+            {
+                SetTrainingMode(training);
+                for (int i = 0; i < banks.Length; i++)
+                {
+                    banks[i].Clear();
+                    banks[i].AddRange(kept[i]);
+                }
+            }
+        });
+    }
+
     /// <summary>
     /// Segments a single frame using the memory hierarchy.
     /// </summary>
@@ -468,7 +498,7 @@ public partial class XMem<T> : NeuralNetworkBase<T>
             var longTermResponse = ReadMemoryBranch(queryFeatures, _longTermMemory, 8, 10);
 
             var fused = FuseMemoryResponses(sensoryResponse, workingResponse, longTermResponse);
-            return DecodeMask(fused);
+            return DecodeMask(fused, frame.Shape[2], frame.Shape[3]);
         }
         else
         {
@@ -635,10 +665,9 @@ public partial class XMem<T> : NeuralNetworkBase<T>
     /// climb the paper describes ("iteratively upsamples by 2x at a time"), ending in a 1-channel
     /// sigmoid mask head. This method additionally called Upsample2x once per layer on top of that, so
     /// the mask was upsampled twice over and a 32x32 clip decoded to 2048x2048. Let the layers do the
-    /// upsampling they were built to do; the loop below only tops the mask up if a shallower decoder
-    /// leaves it short of the frame.
+    /// upsampling they were built to do, then trim any padding introduced by the encoder's strides.
     /// </remarks>
-    private Tensor<T> DecodeMask(Tensor<T> features)
+    private Tensor<T> DecodeMask(Tensor<T> features, int height, int width)
     {
         var decoded = features;
         // Decoder begins at 11. UpsamplingLayer instances in the layer list perform
@@ -648,8 +677,13 @@ public partial class XMem<T> : NeuralNetworkBase<T>
             decoded = Layers[i].Forward(decoded);
         }
 
-        return decoded;
+        // A 480 x 854 frame produces a 30 x 54 feature map and a 480 x 864 decoder output.
+        // Trim bottom/right padding before the mask enters memory or is stacked with the prompt.
+        if (decoded.Shape[2] > height) decoded = Engine.TensorNarrow(decoded, 2, 0, height);
+        if (decoded.Shape[3] > width) decoded = Engine.TensorNarrow(decoded, 3, 0, width);
+        return decoded.Contiguous();
     }
+
     private Tensor<T> ConcatenateChannels(Tensor<T> a, Tensor<T> b)
     {
         return Engine.TensorConcatenate([a, b], axis: 1);

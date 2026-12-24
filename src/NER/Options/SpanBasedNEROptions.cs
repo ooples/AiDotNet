@@ -1,4 +1,6 @@
+using AiDotNet.Attributes;
 using AiDotNet.Enums;
+using AiDotNet.Models.Options;
 using AiDotNet.Onnx;
 
 namespace AiDotNet.NER.Options;
@@ -12,7 +14,7 @@ namespace AiDotNet.NER.Options;
 /// each token is independently labeled. Span-based models handle nested entities naturally
 /// because overlapping spans can each have different labels.
 /// </remarks>
-public class SpanBasedNEROptions
+public class SpanBasedNEROptions : ModelOptions
 {
     #region Fields
 
@@ -26,7 +28,7 @@ public class SpanBasedNEROptions
     private int _spanEmbeddingDimension = 256;
     private double _dropoutRate = 0.1;
     private double _learningRate = 5e-5;
-    private int _negativeSpanSampleRatio = 100;
+    private int _negativeSpansPerSentence = 100;
 
     #endregion
 
@@ -196,38 +198,36 @@ public class SpanBasedNEROptions
     }
 
     /// <summary>
-    /// Gets or sets the ratio of negative (non-entity) spans to positive (entity) spans
-    /// sampled during training.
+    /// Gets or sets how many negative (non-entity) spans of a sentence take part in a training step when negative spans are
+    /// sampled.
     /// </summary>
     /// <remarks>
-    /// Since most spans in a sentence are not entities, training uses negative sampling.
-    /// A ratio of 100 means for every entity span, 100 non-entity spans are sampled.
+    /// Most spans in a sentence are not entities. SpERT trains on every entity span and this fixed number of random other
+    /// spans per sentence. A sentence with fewer other spans uses them all.
     /// </remarks>
-    public int NegativeSpanSampleRatio
+    [PaperDefault(100, Source = "Eberts and Ulges 2020, Sec. 4: Ne = 100 negative entity samples per sentence")]
+    public int NegativeSpansPerSentence
     {
-        get => _negativeSpanSampleRatio;
+        get => _negativeSpansPerSentence;
         set
         {
-            if (value < 1) throw new ArgumentOutOfRangeException(nameof(value), "NegativeSpanSampleRatio must be >= 1.");
-            _negativeSpanSampleRatio = value;
+            if (value < 1) throw new ArgumentOutOfRangeException(nameof(value), "NegativeSpansPerSentence must be >= 1.");
+            _negativeSpansPerSentence = value;
         }
     }
 
     /// <summary>
     /// Gets or sets whether negative spans are sub-sampled during training.
     /// </summary>
-    /// <value>Defaults to <c>true</c>, matching SpERT's recipe.</value>
+    /// <value>
+    /// Default null: each model does what its paper does. SpERT samples, the other models train on every span.
+    /// </value>
     /// <remarks>
-    /// <para>Span-based NER models differ on this point, so it cannot be expressed by
-    /// <see cref="NegativeSpanSampleRatio"/> alone. SpERT (Eberts &amp; Ulges) draws a fixed number
-    /// of negative spans per sentence, which is what the ratio controls. Biaffine-NER
-    /// (Yu et al., ACL 2020) instead enumerates EVERY span with start &lt;= end and classifies it,
-    /// using a dedicated non-entity category rather than sampling.</para>
-    /// <para>Set to <c>false</c> to enumerate all spans; <see cref="NegativeSpanSampleRatio"/> is
-    /// then unused. It is a separate flag rather than a zero ratio because the ratio validates
-    /// as &gt;= 1.</para>
+    /// <para>SpERT (Eberts &amp; Ulges 2020) draws <see cref="NegativeSpansPerSentence"/> spans that are no entity from
+    /// each sentence. Biaffine-NER (Yu et al. 2020) and the others classify every span with start &lt;= end. True samples
+    /// and false uses every span, whatever the model.</para>
     /// </remarks>
-    public bool UseNegativeSampling { get; set; } = true;
+    public bool? UseNegativeSampling { get; set; }
 
     /// <summary>
     /// Gets or sets the NER model variant.
@@ -235,7 +235,8 @@ public class SpanBasedNEROptions
     public NERModelVariant Variant { get; set; } = NERModelVariant.Base;
 
     /// <summary>
-    /// Gets or sets the path to an ONNX model file for inference mode.
+    /// Gets or sets the path to an ONNX model file. A model whose options have one runs that file and cannot be trained.
+    /// The constructor that takes a path sets this.
     /// </summary>
     public string? ModelPath { get; set; }
 
@@ -267,6 +268,7 @@ public class SpanBasedNEROptions
     /// Deep-copy constructor.
     /// </summary>
     public SpanBasedNEROptions(SpanBasedNEROptions other)
+        : base(other)
     {
         _hiddenDimension = other._hiddenDimension;
         _numAttentionHeads = other._numAttentionHeads;
@@ -278,7 +280,7 @@ public class SpanBasedNEROptions
         _spanEmbeddingDimension = other._spanEmbeddingDimension;
         _dropoutRate = other._dropoutRate;
         _learningRate = other._learningRate;
-        _negativeSpanSampleRatio = other._negativeSpanSampleRatio;
+        _negativeSpansPerSentence = other._negativeSpansPerSentence;
         UseNegativeSampling = other.UseNegativeSampling;
         Variant = other.Variant;
         ModelPath = other.ModelPath;
