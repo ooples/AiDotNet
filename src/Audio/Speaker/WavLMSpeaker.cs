@@ -364,7 +364,7 @@ public partial class WavLMSpeaker<T> : SpeakerRecognitionBase<T>, ISpeakerVerifi
 
     /// <inheritdoc />
     /// <remarks>
-    /// With <see cref="WavLMSpeakerOptions.NumTrainingSpeakers"/>, a target with one row over the speakers per recording
+    /// With <see cref="WavLMSpeakerOptions.NumTrainingSpeakers"/>, a one-hot speaker row per recording
     /// takes transformers' margin loss. Any other target is an embedding, trained with the model's loss function.
     /// </remarks>
     protected override bool TryApplyLearningRule(Tensor<T> input, Tensor<T> target)
@@ -392,9 +392,20 @@ public partial class WavLMSpeaker<T> : SpeakerRecognitionBase<T>, ISpeakerVerifi
     /// <inheritdoc />
     // The condition under which the rule above takes the step.
     private protected override bool LearningRuleTakesStep(Tensor<T> input, Tensor<T> target)
-        => _useNativeMode && _options.NumTrainingSpeakers > 0
-            && target.Length == (long)(input.Rank == 1 ? 1 : input.Shape[0]) * _options.NumTrainingSpeakers
-            && target.Shape[^1] == _options.NumTrainingSpeakers;
+    {
+        int speakers = _options.NumTrainingSpeakers;
+        if (!_useNativeMode || speakers <= 0 || input.Rank == 0 || target.Rank == 0) return false;
+        int rows = input.Rank == 1 ? 1 : input.Shape[0];
+        if (rows == 0 || target.Length != (long)rows * speakers || target.Shape[^1] != speakers) return false;
+
+        // An embedding can have the same width. Check binary values and one selection per row on
+        // the engine so dispatch only needs scalar results, even for a large speaker vocabulary.
+        var labels = Engine.Reshape(target, new[] { rows, speakers });
+        var binary = Engine.TensorFloor(Engine.TensorClamp(labels, NumOps.Zero, NumOps.One));
+        if (!Engine.TensorEqual(labels, binary)) return false;
+        var counts = Engine.ReduceSum(labels, new[] { 1 });
+        return Engine.TensorCountNonzero(Engine.TensorSubtractScalar(counts, NumOps.One)) == 0;
+    }
 
     /// <inheritdoc />
     /// <remarks>True when LayerDrop is positive: a skipped layer is not stepped that step.</remarks>

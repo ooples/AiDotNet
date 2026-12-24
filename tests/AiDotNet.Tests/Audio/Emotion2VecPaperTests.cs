@@ -26,12 +26,33 @@ public class Emotion2VecPaperTests
 
     private static Emotion2Vec<double> Create(IGradientBasedOptimizer<double, Tensor<double>, Tensor<double>>? optimizer, params (string Option, object Value)[] changes) => new(
         new NeuralNetworkArchitecture<double>(inputFeatures: 1, outputSize: 5),
-        BandSplitRNNReference.Changed(new Emotion2VecOptions
-        {
-            TransformerDim = 16, NumTransformerLayers = 2, NumAttentionHeads = 4, FeedForwardDim = 20, NumUtteranceTokens = 3, NumClasses = 5,
-            EmotionLabels = new[] { "angry", "happy", "neutral", "sad", "other" }, ConvChannels = new[] { 8, 8 }, ConvKernels = new[] { 10, 3 },
-            ConvStrides = new[] { 5, 2 }, NormalizeWaveform = false, DropoutRate = 0, LayerDropRate = 0, PositionalKernelSize = 3, PositionalGroups = 4,
-        }, changes), optimizer);
+        BandSplitRNNReference.Changed(SmallOptions(), changes), optimizer);
+
+    private static Emotion2VecOptions SmallOptions() => new()
+    {
+        TransformerDim = 16, NumTransformerLayers = 2, NumAttentionHeads = 4, FeedForwardDim = 20, NumUtteranceTokens = 3, NumClasses = 5,
+        EmotionLabels = new[] { "angry", "happy", "neutral", "sad", "other" }, ConvChannels = new[] { 8, 8 }, ConvKernels = new[] { 10, 3 },
+        ConvStrides = new[] { 5, 2 }, NormalizeWaveform = false, DropoutRate = 0, LayerDropRate = 0, PositionalKernelSize = 3, PositionalGroups = 4,
+    };
+
+    private sealed class GradientProbe : Emotion2Vec<double>
+    {
+        public GradientProbe() : base(new NeuralNetworkArchitecture<double>(inputFeatures: 1, outputSize: 5), SmallOptions()) { }
+
+        public Tensor<double> Clip(Tensor<double> gradient) => ClipGradient(gradient);
+    }
+
+    [Fact]
+    public void DisabledClipping_PreservesGradientsAndRespectsPositiveOverrides()
+    {
+        using var model = new GradientProbe();
+        var gradient = new Tensor<double>(new[] { 3.0, 4.0 }, new[] { 2 });
+        Assert.Same(gradient, model.Clip(gradient));
+        using (model.ScopeMaxGradNormOverride(-1))
+            Assert.Same(gradient, model.Clip(gradient));
+        using (model.ScopeMaxGradNormOverride(2.5))
+            Assert.Equal(new[] { 1.5, 2.0 }, model.Clip(gradient).ToArray());
+    }
 
     private static Tensor<double> Clips(int batch = 2)
     {
