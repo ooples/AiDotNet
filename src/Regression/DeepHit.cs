@@ -543,11 +543,14 @@ public partial class DeepHit<T> : AsyncDecisionTreeRegressionBase<T>
         T minTime = Engine.TensorMinValue(timeTensor);
         T maxTime = Engine.TensorMaxValue(timeTensor);
 
-        // Only interior edges assign bins, so the maximum needs no padding. Keep the observed
-        // endpoint exactly for the contribution of subjects with no event during follow-up.
-        T binWidth = NumOps.Divide(NumOps.Subtract(maxTime, minTime), NumOps.FromDouble(NumTimeBins));
-        _timeBinEdges = Engine.TensorAddScalar(
-            Engine.TensorMultiplyScalar(Engine.TensorArange<T>(0, NumTimeBins + 1, 1), binWidth), minTime).ToVector();
+        // Keep the existing padded bin assignments. Only interior edges assign events.
+        // The final stored edge is the observed endpoint used for restricted means.
+        T range = NumOps.Subtract(maxTime, minTime);
+        T paddedEnd = NumOps.Add(maxTime, NumOps.Multiply(range, NumOps.FromDouble(0.01)));
+        T binWidth = NumOps.Divide(NumOps.Subtract(paddedEnd, minTime), NumOps.FromDouble(NumTimeBins));
+        var grid = Engine.TensorAddScalar(
+            Engine.TensorMultiplyScalar(Engine.TensorArange<T>(0, NumTimeBins + 1, 1), binWidth), minTime);
+        _timeBinEdges = Engine.TensorClamp(grid, minTime, maxTime).ToVector();
         _timeBinEdges[NumTimeBins] = maxTime;
     }
 
