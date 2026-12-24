@@ -20,6 +20,7 @@ using AiDotNet.Tensors.Engines.Autodiff;
 using AiDotNet.Tensors.Engines.Compilation;
 using AiDotNet.Tensors.Engines.Optimization;
 using AiDotNet.Tensors.LinearAlgebra;
+using AiDotNet.Training;
 using AiDotNet.Tests.UnitTests.Diffusion.Conditioning;
 using Newtonsoft.Json.Linq;
 using Xunit;

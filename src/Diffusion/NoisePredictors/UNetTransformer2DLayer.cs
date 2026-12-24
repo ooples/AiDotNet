@@ -415,7 +415,7 @@ internal sealed partial class UNetTransformer2DLayer<T> : LayerBase<T>
     }
 
     // The published layer is one projection whose first half of outputs are the values and second half the gates.
-    [ScalarKernel("Splits a stored matrix into two transposed ones while it is read.")]
+    [AiDotNet.Attributes.ScalarKernel("Splits a stored matrix into two transposed ones while it is read.")]
     private void LoadGatedProjection(TransformerBlock block, AiDotNet.ModelLoading.TorchTensorSource source, string name)
     {
         int width = 4 * _channels, channels = _channels;
