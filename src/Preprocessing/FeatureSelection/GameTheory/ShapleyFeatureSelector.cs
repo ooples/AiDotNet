@@ -147,7 +147,7 @@ public class ShapleyFeatureSelector<T> : TransformerBase<T, Matrix<T>, Matrix<T>
             var index = new Tensor<int>((int[])subset.Clone(), new[] { k });
             var gram = engine.TensorIndexSelect(engine.TensorIndexSelect(_gram, index, 0), index, 1);
             var system = engine.TensorAdd(gram, engine.TensorMultiplyScalar(engine.TensorEye<double>(k), 1e-6));
-            var beta = PreprocessingTensorOps.Solve(system, engine.Reshape(engine.TensorIndexSelect(_cross, index, 0), new[] { k, 1 }));
+            var beta = PreprocessingTensorOps.SolveOrMinimumNorm(system, engine.Reshape(engine.TensorIndexSelect(_cross, index, 0), new[] { k, 1 }));
             var columns = engine.TensorIndexSelect(_x, index, 1);
             var fitted = engine.Reshape(engine.TensorMatMul(columns, beta), new[] { _x.Shape[0] });
             double residual = TensorReductionHelper.SumOfSquares(engine, engine.TensorSubtract(_centered, fitted));

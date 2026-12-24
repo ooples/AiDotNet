@@ -399,9 +399,9 @@ public abstract class ContinuousOptimizationBase<T> : CausalDiscoveryBase<T>
     /// <returns>The precision matrix (S + ridge*I)^{-1}.</returns>
     private Matrix<T> InvertWithRidge(Matrix<T> S, int d, T ridge)
     {
-        // (S + ridge * I)^{-1} through the library's LU-based inverse.
-        var regularized = Engine.TensorAdd(Tensor<T>.FromMatrix(S),
-            Engine.TensorMultiplyScalar(Engine.TensorEye<T>(d), ridge));
-        return LinalgDispatch<T>.Inv(regularized).ToMatrix();
+        // In double: single precision rounds a ridge of 1e-4 away against variances above about 1000.
+        var regularized = Engine.TensorAdd(Tensor<T>.FromMatrix(S).Cast<double>(),
+            Engine.TensorMultiplyScalar(Engine.TensorEye<double>(d), NumOps.ToDouble(ridge)));
+        return LinalgDispatch<double>.InverseOrPseudoinverse(regularized).Cast<T>().ToMatrix();
     }
 }

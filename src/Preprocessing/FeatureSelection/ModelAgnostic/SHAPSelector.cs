@@ -259,7 +259,7 @@ public class SHAPSelector<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISuperv
         var gram = engine.TensorAdd(
             engine.TensorMatMul(transposed, designWide), engine.TensorMultiplyScalar(engine.TensorEye<double>(p - 1), 1e-10));
         var rhs = engine.TensorMatMul(transposed, engine.Reshape(response.Cast<double>(), new[] { m, 1 }));
-        var head = engine.Reshape(PreprocessingTensorOps.Solve(gram, rhs), new[] { p - 1 }).Cast<T>();
+        var head = engine.Reshape(PreprocessingTensorOps.SolveOrMinimumNorm(gram, rhs), new[] { p - 1 }).Cast<T>();
         var tail = engine.TensorSubtract(gap, engine.ReduceSum(head, new[] { 0 }, true));
         return engine.TensorConcatenate(new[] { head, tail }, 0);
     }

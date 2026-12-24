@@ -80,7 +80,7 @@ public class VarianceInflationSelector<T> : TransformerBase<T, Matrix<T>, Matrix
 
         var vifScores = PreprocessingTensorOps.Filled(new[] { p }, NumOps.Zero);
         var selected = new List<int>(Enumerable.Range(0, p));
-        T ridge = NumOps.FromDouble(1e-6);
+        const double ridge = 1e-6;
         T threshold = NumOps.FromDouble(_vifThreshold);
 
         // Iteratively remove features with highest VIF above threshold
@@ -343,12 +343,14 @@ public class VarianceInflationSelector<T> : TransformerBase<T, Matrix<T>, Matrix
     /// beta = -H[-j, j] / H[j, j] and its residual sum of squares as
     /// 1 / H[j, j] - ridge - ridge * |beta|^2, so one k x k inverse yields every column's fit.
     /// </remarks>
-    private Tensor<T> ComputeVIF(Tensor<T> z, T ridge)
+    private Tensor<T> ComputeVIF(Tensor<T> scores, double ridge)
     {
         var engine = Engine;
+        // In double: single precision loses the ridge against the row count, and then dependent columns have no inverse.
+        var z = scores.Cast<double>();
         int k = z.Shape[1];
         var gram = engine.TensorAdd(
-            engine.TensorMatMul(engine.TensorTranspose(z), z), engine.TensorMultiplyScalar(engine.TensorEye<T>(k), ridge));
+            engine.TensorMatMul(engine.TensorTranspose(z), z), engine.TensorMultiplyScalar(engine.TensorEye<double>(k), ridge));
         var inverse = PreprocessingTensorOps.Inverse(gram);
         var diagonal = engine.TensorDiagonal(inverse);
         var diagonalSquared = engine.TensorMultiply(diagonal, diagonal);
@@ -356,16 +358,16 @@ public class VarianceInflationSelector<T> : TransformerBase<T, Matrix<T>, Matrix
             engine.ReduceSum(engine.TensorMultiply(inverse, inverse), new[] { 0 }, false), diagonalSquared);
         var betaNormSquared = engine.TensorDivide(offDiagonalSquared, diagonalSquared);
         var ssRes = engine.TensorSubtract(
-            engine.TensorSubtractScalar(engine.TensorDivide(PreprocessingTensorOps.Filled(new[] { k }, NumOps.One), diagonal), ridge),
+            engine.TensorSubtractScalar(engine.TensorDivide(PreprocessingTensorOps.Filled(new[] { k }, 1.0), diagonal), ridge),
             engine.TensorMultiplyScalar(betaNormSquared, ridge));
         var ssTot = SelectorTensorOps.ColumnSumOfSquares(FilterStatisticTensorOps.CenterColumns(z));
 
         var rSquared = SelectorTensorOps.ZeroUnless(
-            engine.TensorGreaterThan(ssTot, NumOps.FromDouble(1e-10)),
-            engine.TensorSubtract(PreprocessingTensorOps.Filled(new[] { k }, NumOps.One), engine.TensorDivide(ssRes, ssTot)));
-        rSquared = engine.TensorClamp(rSquared, NumOps.Zero, NumOps.FromDouble(0.9999));
-        return engine.TensorDivide(PreprocessingTensorOps.Filled(new[] { k }, NumOps.One),
-            PreprocessingTensorOps.OneMinus(rSquared));
+            engine.TensorGreaterThan(ssTot, 1e-10),
+            engine.TensorSubtract(PreprocessingTensorOps.Filled(new[] { k }, 1.0), engine.TensorDivide(ssRes, ssTot)));
+        rSquared = engine.TensorClamp(rSquared, 0.0, 0.9999);
+        return engine.TensorDivide(PreprocessingTensorOps.Filled(new[] { k }, 1.0),
+            PreprocessingTensorOps.OneMinus(rSquared)).Cast<T>();
     }
 
     /// <inheritdoc />
