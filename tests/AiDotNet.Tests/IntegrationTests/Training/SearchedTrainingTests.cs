@@ -3,9 +3,6 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Threading.Tasks;
 using AiDotNet.ActivationFunctions;
-using AiDotNet.Classification.Ensemble;
-using AiDotNet.Configuration;
-using AiDotNet.Data.Loaders;
 using AiDotNet.Enums;
 using AiDotNet.HyperparameterOptimization;
 using AiDotNet.Interfaces;
@@ -15,7 +12,6 @@ using AiDotNet.Models.Results;
 using AiDotNet.NeuralNetworks;
 using AiDotNet.NeuralNetworks.Layers;
 using AiDotNet.Optimizers;
-using AiDotNet.Regression;
 using AiDotNet.Tensors.LinearAlgebra;
 using Xunit;
 
@@ -135,93 +131,5 @@ public class SearchedTrainingTests
         var forwards = ErrorOfRate((await SearchAsync(maximize: false, Rates)).Search);
         var backwards = ErrorOfRate((await SearchAsync(maximize: false, Rates.AsEnumerable().Reverse())).Search);
         foreach (double rate in Rates) Assert.Equal(forwards[rate], backwards[rate], 10);
-    }
-
-    /// <summary>
-    /// The default optimizer of a build stayed in the builder after a search, so the next build took it for one the caller
-    /// had configured.
-    /// </summary>
-    [Fact(Timeout = 300000)]
-    public async Task ASearchWithoutAConfiguredOptimizer_LeavesNoneForTheNextBuild()
-    {
-        var x = new Matrix<double>(Rows, 2);
-        var y = new Vector<double>(Rows);
-        for (int i = 0; i < Rows; i++)
-        {
-            (x[i, 0], x[i, 1]) = (Math.Sin(i), Math.Cos(2.3 * i));
-            y[i] = (2.0 * x[i, 0]) - x[i, 1] + 0.5;
-        }
-
-        var space = new HyperparameterSearchSpace();
-        space.AddCategorical("max_iterations", 2, 3);
-        var builder = new AiModelBuilder<double, Matrix<double>, Vector<double>>();
-        builder.ConfigureHyperparameterOptimizer(
-            new GridSearchOptimizer<double, Matrix<double>, Vector<double>>(maximize: false), space, 2);
-        var view = (IConfiguredView<double, Matrix<double>, Vector<double>>)builder;
-
-        foreach (var model in new IFullModel<double, Matrix<double>, Vector<double>>[]
-        {
-            new MultipleRegression<double>(),
-            new RandomForestRegression<double>(new RandomForestRegressionOptions { Seed = 7 }),
-        })
-        {
-            var result = await builder.ConfigureModel(model)
-                .ConfigureDataLoader(new InMemoryDataLoader<double, Matrix<double>, Vector<double>>(x, y))
-                .BuildAsync();
-
-            // A failed search is only reported as a warning, and it would leave no optimizer either.
-            Assert.NotNull(result.HyperparameterOptimizationResult?.BestTrial);
-            Assert.Null(view.ConfiguredOptimizer);
-        }
-    }
-
-    /// <summary>The ensembles that train their member trees on shared columns, with their default options and a seed.</summary>
-    private static IFullModel<double, Matrix<double>, Vector<double>> ColumnTrainedEnsemble(string name, int? seed) => name switch
-    {
-        "RandomForestRegression" => new RandomForestRegression<double>(new RandomForestRegressionOptions { Seed = seed }),
-        "GradientBoostingRegression" => new GradientBoostingRegression<double>(new GradientBoostingRegressionOptions { Seed = seed }),
-        "QuantileRegressionForests" => new QuantileRegressionForests<double>(new QuantileRegressionForestsOptions { Seed = seed }),
-        "GradientBoostingClassifier" => new GradientBoostingClassifier<double>(new GradientBoostingClassifierOptions<double> { Seed = seed }),
-        _ => throw new ArgumentOutOfRangeException(nameof(name), name, "Unknown model.")
-    };
-
-    /// <summary>
-    /// A member tree drew its features from a random generator that only the matrix path created, so these models failed
-    /// with a NullReferenceException on every dataset.
-    /// </summary>
-    [Theory(Timeout = 120000)]
-    [InlineData("RandomForestRegression", null)]
-    [InlineData("RandomForestRegression", 7)]
-    [InlineData("GradientBoostingRegression", null)]
-    [InlineData("GradientBoostingRegression", 7)]
-    [InlineData("QuantileRegressionForests", null)]
-    [InlineData("QuantileRegressionForests", 7)]
-    [InlineData("GradientBoostingClassifier", null)]
-    [InlineData("GradientBoostingClassifier", 7)]
-    public async Task Ensembles_TrainThroughTheBuilder_AndRepeatWithASeed(string name, int? seed)
-    {
-        var x = new Matrix<double>(120, 2);
-        var y = new Vector<double>(120);
-        for (int i = 0; i < 120; i++)
-        {
-            (x[i, 0], x[i, 1]) = (Math.Sin(i), Math.Cos(2.3 * i));
-            y[i] = 50 + (20 * x[i, 0]) - (10 * x[i, 1]);
-        }
-
-        if (name.EndsWith("Classifier", StringComparison.Ordinal)) y = new Vector<double>(y.Select(value => value > 50 ? 1.0 : 0.0));
-
-        async Task<double[]> Predictions()
-        {
-            var result = await new AiModelBuilder<double, Matrix<double>, Vector<double>>()
-                .ConfigureModel(ColumnTrainedEnsemble(name, seed))
-                .ConfigureDataLoader(new InMemoryDataLoader<double, Matrix<double>, Vector<double>>(x, y))
-                .BuildAsync();
-            return result.Predict(x).ToArray();
-        }
-
-        double[] first = await Predictions();
-        Assert.True(first.Distinct().Count() > 1, "The model learned nothing.");
-        Assert.All(first, value => Assert.False(double.IsNaN(value)));
-        if (seed is not null) Assert.Equal(first, await Predictions());
     }
 }

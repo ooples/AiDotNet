@@ -1632,10 +1632,9 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
     /// <inheritdoc/>
     internal override Action UseFitnessCalculator(IFitnessCalculator<T, TInput, TOutput> calculator)
     {
-        // Another calculator measures on another scale, also when it points the same way.
-        bool changes = !ReferenceEquals(calculator, FitnessCalculator);
+        bool changed = !ReferenceEquals(calculator, FitnessCalculator);
         var restore = base.UseFitnessCalculator(calculator);
-        if (!changes || !_adaptiveSchedulerStepsOnFitness
+        if (!changed || !_adaptiveSchedulerStepsOnFitness
             || _learningRateScheduler is not LearningRateSchedulers.AdaptiveFitnessScheduler scheduler) return restore;
 
         var restoreDirection = scheduler.UseScoreDirection(calculator.IsHigherScoreBetter);

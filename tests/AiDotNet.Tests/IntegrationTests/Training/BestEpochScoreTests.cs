@@ -4,9 +4,12 @@ using System.Linq;
 using System.Threading.Tasks;
 using AiDotNet;
 using AiDotNet.ActivationFunctions;
+using AiDotNet.Classification.Ensemble;
+using AiDotNet.Configuration;
 using AiDotNet.Data.Loaders;
 using AiDotNet.Enums;
 using AiDotNet.FitnessCalculators;
+using AiDotNet.HyperparameterOptimization;
 using AiDotNet.Interfaces;
 using AiDotNet.LossFunctions;
 using AiDotNet.Models;
@@ -18,6 +21,7 @@ using AiDotNet.NER.SpanBased;
 using AiDotNet.NER.TransformerBased;
 using AiDotNet.NeuralNetworks;
 using AiDotNet.NeuralNetworks.Layers;
+using AiDotNet.Regression;
 using AiDotNet.Tensors.LinearAlgebra;
 using Xunit;
 using Adam = AiDotNet.Optimizers.AdamOptimizer<float, AiDotNet.Tensors.LinearAlgebra.Tensor<float>, AiDotNet.Tensors.LinearAlgebra.Tensor<float>>;
@@ -101,6 +105,44 @@ public sealed class BestEpochScoreTests
         public bool Converged(double tolerance) => FitnessChangeBelow(0, 0, tolerance);
     }
 
+    [AiDotNet.Attributes.TensorLayout(TensorAxis.Batch, TensorAxis.Features,
+        Direction = AiDotNet.Attributes.TensorLayoutDirection.Input, BatchOptional = true)]
+    private sealed class DeclaredRows { }
+
+    [Fact]
+    public void HeldOutLoss_RequiresAnExplicitBatchAxis()
+    {
+        Assert.True(Adam.DeclaresLeadingBatch(typeof(DeclaredRows), 2));
+        Assert.False(Adam.DeclaresLeadingBatch(typeof(DeclaredRows), 1));
+        Assert.False(Adam.DeclaresLeadingBatch(typeof(object), 2));
+        using var tagger = Tagger("SpERT");
+        Assert.False(Adam.DeclaresLeadingBatch(tagger.GetType(), 2));
+    }
+
+    [Fact]
+    public void ScoreOverride_ResetsHistoryWhenTwoDifferentMetricsBothMinimize()
+    {
+        var optimizer = new ObservedAdam(new AdamOptions { UseAdaptiveLearningRate = true });
+        var scheduler = Assert.IsType<AiDotNet.LearningRateSchedulers.AdaptiveFitnessScheduler>(optimizer.LearningRateScheduler);
+        var first = new MeanSquaredErrorFitnessCalculator<float, Tensor<float>, Tensor<float>>();
+        var restoreFirst = optimizer.UseFitnessCalculator(first);
+        optimizer.Observe(1);
+        double before = optimizer.GetCurrentLearningRate();
+        var restoreSecond = optimizer.UseFitnessCalculator(
+            new MeanSquaredErrorFitnessCalculator<float, Tensor<float>, Tensor<float>>());
+        optimizer.Observe(5);
+        double advanced = optimizer.GetCurrentLearningRate();
+        Assert.True(advanced < before);
+        restoreSecond();
+        Assert.Equal(advanced, optimizer.GetCurrentLearningRate());
+        var restoreSame = optimizer.UseFitnessCalculator(first);
+        optimizer.Observe(2);
+        Assert.True(optimizer.GetCurrentLearningRate() > advanced);
+        restoreSame();
+        restoreFirst();
+        Assert.Equal(3, scheduler.CurrentStep);
+    }
+
     [Fact]
     public void ScoreOverride_PreservesTheAdvancedRateAndStep()
     {
@@ -120,28 +162,6 @@ public sealed class BestEpochScoreTests
         optimizer.Observe(2);
         Assert.Equal(4, scheduler.CurrentStep);
         Assert.True(optimizer.GetCurrentLearningRate() < rate);
-    }
-
-    /// <summary>The first score of another calculator is not compared with the best of the one before, whose scale differs.</summary>
-    [Fact]
-    public void ScoreOverride_StartsANewBest_AlsoInTheSameDirection()
-    {
-        var optimizer = new ObservedAdam(new AdamOptions
-        {
-            UseAdaptiveLearningRate = true,
-            FitnessCalculator = new MeanSquaredErrorFitnessCalculator<float, Tensor<float>, Tensor<float>>(),
-        });
-        optimizer.Observe(1);
-        double before = optimizer.GetCurrentLearningRate();
-        var restore = optimizer.UseFitnessCalculator(new MeanAbsoluteErrorFitnessCalculator<float, Tensor<float>, Tensor<float>>());
-        optimizer.Observe(50);
-        double after = optimizer.GetCurrentLearningRate();
-        Assert.True(after >= before, $"The first score lowered the rate from {before} to {after}.");
-
-        // Back with the first calculator, its best of 1 counts again.
-        restore();
-        optimizer.Observe(2);
-        Assert.True(optimizer.GetCurrentLearningRate() < after);
     }
 
     [Fact]
@@ -650,5 +670,99 @@ public sealed class BestEpochScoreTests
         Assert.True(calculator.Calls >= 4, $"{calculator.Calls} calls");
         Assert.Equal(1, result.ReturnedEpoch);
         Assert.Same(before, optimizer.GetOptions().FitnessCalculator);
+    }
+}
+
+/// <summary>Builds of tabular models: what a search leaves in the builder, and ensembles that train on shared columns.</summary>
+public class TabularBuildTests
+{
+    private const int Rows = 40;
+
+    /// <summary>
+    /// The default optimizer of a build stayed in the builder after a search, so the next build took it for one the caller
+    /// had configured.
+    /// </summary>
+    [Fact(Timeout = 300000)]
+    public async Task ASearchWithoutAConfiguredOptimizer_LeavesNoneForTheNextBuild()
+    {
+        var x = new Matrix<double>(Rows, 2);
+        var y = new Vector<double>(Rows);
+        for (int i = 0; i < Rows; i++)
+        {
+            (x[i, 0], x[i, 1]) = (Math.Sin(i), Math.Cos(2.3 * i));
+            y[i] = (2.0 * x[i, 0]) - x[i, 1] + 0.5;
+        }
+
+        var space = new HyperparameterSearchSpace();
+        space.AddCategorical("max_iterations", 2, 3);
+        var builder = new AiModelBuilder<double, Matrix<double>, Vector<double>>();
+        builder.ConfigureHyperparameterOptimizer(
+            new GridSearchOptimizer<double, Matrix<double>, Vector<double>>(maximize: false), space, 2);
+        var view = (IConfiguredView<double, Matrix<double>, Vector<double>>)builder;
+
+        foreach (var model in new IFullModel<double, Matrix<double>, Vector<double>>[]
+        {
+            new MultipleRegression<double>(),
+            new RandomForestRegression<double>(new RandomForestRegressionOptions { Seed = 7 }),
+        })
+        {
+            var result = await builder.ConfigureModel(model)
+                .ConfigureDataLoader(new InMemoryDataLoader<double, Matrix<double>, Vector<double>>(x, y))
+                .BuildAsync();
+
+            // A failed search is only reported as a warning, and it would leave no optimizer either.
+            Assert.NotNull(result.HyperparameterOptimizationResult?.BestTrial);
+            Assert.Null(view.ConfiguredOptimizer);
+        }
+    }
+
+    /// <summary>The ensembles that train their member trees on shared columns, with their default options and a seed.</summary>
+    private static IFullModel<double, Matrix<double>, Vector<double>> ColumnTrainedEnsemble(string name, int? seed) => name switch
+    {
+        "RandomForestRegression" => new RandomForestRegression<double>(new RandomForestRegressionOptions { Seed = seed }),
+        "GradientBoostingRegression" => new GradientBoostingRegression<double>(new GradientBoostingRegressionOptions { Seed = seed }),
+        "QuantileRegressionForests" => new QuantileRegressionForests<double>(new QuantileRegressionForestsOptions { Seed = seed }),
+        "GradientBoostingClassifier" => new GradientBoostingClassifier<double>(new GradientBoostingClassifierOptions<double> { Seed = seed }),
+        _ => throw new ArgumentOutOfRangeException(nameof(name), name, "Unknown model.")
+    };
+
+    /// <summary>
+    /// A member tree drew its features from a random generator that only the matrix path created, so these models failed
+    /// with a NullReferenceException on every dataset.
+    /// </summary>
+    [Theory(Timeout = 120000)]
+    [InlineData("RandomForestRegression", null)]
+    [InlineData("RandomForestRegression", 7)]
+    [InlineData("GradientBoostingRegression", null)]
+    [InlineData("GradientBoostingRegression", 7)]
+    [InlineData("QuantileRegressionForests", null)]
+    [InlineData("QuantileRegressionForests", 7)]
+    [InlineData("GradientBoostingClassifier", null)]
+    [InlineData("GradientBoostingClassifier", 7)]
+    public async Task Ensembles_TrainThroughTheBuilder_AndRepeatWithASeed(string name, int? seed)
+    {
+        var x = new Matrix<double>(120, 2);
+        var y = new Vector<double>(120);
+        for (int i = 0; i < 120; i++)
+        {
+            (x[i, 0], x[i, 1]) = (Math.Sin(i), Math.Cos(2.3 * i));
+            y[i] = 50 + (20 * x[i, 0]) - (10 * x[i, 1]);
+        }
+
+        if (name.EndsWith("Classifier", StringComparison.Ordinal)) y = new Vector<double>(y.Select(value => value > 50 ? 1.0 : 0.0));
+
+        async Task<double[]> Predictions()
+        {
+            var result = await new AiModelBuilder<double, Matrix<double>, Vector<double>>()
+                .ConfigureModel(ColumnTrainedEnsemble(name, seed))
+                .ConfigureDataLoader(new InMemoryDataLoader<double, Matrix<double>, Vector<double>>(x, y))
+                .BuildAsync();
+            return result.Predict(x).ToArray();
+        }
+
+        double[] first = await Predictions();
+        Assert.True(first.Distinct().Count() > 1, "The model learned nothing.");
+        Assert.All(first, value => Assert.False(double.IsNaN(value)));
+        if (seed is not null) Assert.Equal(first, await Predictions());
     }
 }

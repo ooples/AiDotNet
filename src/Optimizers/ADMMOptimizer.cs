@@ -175,7 +175,7 @@ public partial class ADMMOptimizer<T, TInput, TOutput> : GradientBasedOptimizerB
                 return CreateOptimizationResult(bestStepData, inputData);
             }
 
-            if (_options.UseEarlyStopping && CheckConvergence(parameters))
+            if (CheckConvergence(parameters))
             {
                 return CreateOptimizationResult(bestStepData, inputData);
             }

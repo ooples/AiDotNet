@@ -104,25 +104,20 @@ public partial class Emotion2Vec<T> : AudioClassifierBase<T>, IEmotionRecognizer
         _options = options ?? new Emotion2VecOptions();
         Options = _options;
         _useNativeMode = true;
-        // The rate this model publishes on its own options. Built bare, the optimizer
-        // would use its own default instead and LearningRate would be configuration that
-        // nothing reads — the defect that diverged MusicFlamingo's training.
-        _optimizer = optimizer ?? WithoutClipping(PaperOptimizerFactory.CreateFor<T, Tensor<T>, Tensor<T>>(this, learningRateOverride: _options.LearningRate, weightDecayOverride: _options.WeightDecay)
-    ?? new AdamWOptimizer<T, Tensor<T>, Tensor<T>>(this,
-        new AiDotNet.Models.Options.AdamWOptimizerOptions<T, Tensor<T>, Tensor<T>>
-        { InitialLearningRate = _options.LearningRate }));
-        // Neither the paper nor released training code gives a clipping norm, so the gradients are not clipped.
+        // TrainingContractGenerator exposes _optimizer as TrainingOptimizer, leaving a builder override in control.
+        _optimizer = optimizer
+            ?? PaperOptimizerFactory.CreateFor<T, Tensor<T>, Tensor<T>>(this,
+                learningRateOverride: _options.LearningRate, weightDecayOverride: _options.WeightDecay)
+            ?? new AdamWOptimizer<T, Tensor<T>, Tensor<T>>(this,
+                new AiDotNet.Models.Options.AdamWOptimizerOptions<T, Tensor<T>, Tensor<T>>
+                { InitialLearningRate = _options.LearningRate, WeightDecay = _options.WeightDecay });
+
+        // The paper supplies no clipping norm. Turn off both defaults while preserving caller-owned settings.
+        if (optimizer is null && _optimizer.GetOptions() is AiDotNet.Models.Options.GradientBasedOptimizerOptions<T, Tensor<T>, Tensor<T>> defaults)
+            defaults.EnableGradientClipping = false;
         MaxGradNorm = NumOps.Zero;
         base.SampleRate = _options.SampleRate;
         InitializeLayers();
-    }
-
-    // The optimizer clips on its own, by default at norm 1, whatever the model's own limit is.
-    private static IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> WithoutClipping(IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> optimizer)
-    {
-        if (optimizer.GetOptions() is AiDotNet.Models.Options.GradientBasedOptimizerOptions<T, Tensor<T>, Tensor<T>> options)
-            options.EnableGradientClipping = false;
-        return optimizer;
     }
 
     internal static async Task<Emotion2Vec<T>> CreateAsync(Emotion2VecOptions? options = null, IProgress<double>? progress = null, CancellationToken cancellationToken = default)

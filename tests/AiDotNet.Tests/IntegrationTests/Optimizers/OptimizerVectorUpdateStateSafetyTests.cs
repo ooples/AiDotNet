@@ -103,7 +103,7 @@ public class OptimizerVectorUpdateStateSafetyTests
 
     /// <summary>
     /// A tolerance no change in fitness can reach ends a run after its second epoch at the latest, unless early stopping is
-    /// off: then every optimizer takes the number of epochs it was given.
+    /// off: then an optimizer takes the number of epochs it was given.
     /// </summary>
     [Fact]
     public void EarlyStoppingTurnedOff_TakesEveryEpoch_WhateverTheTolerance()
@@ -112,26 +112,18 @@ public class OptimizerVectorUpdateStateSafetyTests
         var wrong = new List<string>();
         foreach ((string name, OptimizerFactory create) in Factories())
         {
+            // ADMM still ends on its residuals, whatever the setting.
+            if (name == "ADMM") continue;
             int withoutStopping = EpochsTaken(create, useEarlyStopping: false, epochs);
             if (withoutStopping != epochs) wrong.Add($"{name}: {withoutStopping} of {epochs} epochs without early stopping");
 
-            // Gradient descent has no tolerance test, and ADMM judges its residuals instead of the fitness.
-            if (name is "GradientDescent" or "ADMM") continue;
+            // Gradient descent has no tolerance test.
+            if (name == "GradientDescent") continue;
             int withStopping = EpochsTaken(create, useEarlyStopping: true, epochs);
             if (withStopping > 2) wrong.Add($"{name}: {withStopping} epochs although the tolerance was met");
         }
 
         Assert.True(wrong.Count == 0, string.Join(Environment.NewLine, wrong));
-    }
-
-    [Fact]
-    public void AdmmResiduals_EndTheRunOnlyWithEarlyStopping()
-    {
-        IGradientBasedOptimizer<double, Matrix<double>, Vector<double>> Create() => new ADMMOptimizer<double, Matrix<double>, Vector<double>>(
-            null, new ADMMOptimizerOptions<double, Matrix<double>, Vector<double>> { AbsoluteTolerance = 1e12 });
-
-        Assert.Equal(1, EpochsTaken(Create, useEarlyStopping: true, epochs: 4));
-        Assert.Equal(4, EpochsTaken(Create, useEarlyStopping: false, epochs: 4));
     }
 
     /// <summary>

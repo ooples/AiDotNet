@@ -2461,9 +2461,8 @@ public abstract partial class DiffusionModelBase<T> : IRecordsUsedSeed, IDiffusi
     /// rebuild is the same code for every model and a new argument cannot be forgotten in 266 places.
     /// </para>
     /// <para>
-    /// Configuration is rebuilt, learned state is carried through the model's own Serialize and
-    /// Deserialize -- the public, overridable pair, so a model that persists something extra keeps
-    /// it. The guard is told this is an internal operation because a clone is not a save.
+    /// The copy reconstructs the configuration and carries over the trained parameters. Its
+    /// independent training generator continues at the same draw, preserving the reported seed.
     /// </para>
     /// </remarks>
     public virtual IFullModel<T, Tensor<T>, Tensor<T>> DeepCopy()
@@ -2479,10 +2478,8 @@ public abstract partial class DiffusionModelBase<T> : IRecordsUsedSeed, IDiffusi
             // allocated gigabytes first. GetParameterChunks exists precisely so a whole-model
             // transfer never materialises a flat aggregate.
             //
-            // Nothing is lost by not serializing. SaveState writes exactly three things: a version
-            // marker, the scheduler record, and the parameters. The scheduler is already carried
-            // over by CopyConfiguration above (the copy is constructed with the source's scheduler),
-            // so the parameters were the sole payload this roundtrip was carrying.
+            // CopyConfiguration carries over the scheduler. Copy the training seed and
+            // generator below, after transferring the parameters.
             // Prefer the shared O(1)-until-write transfer for every diffusion model. Keeping this
             // decision in the base removes the last reason for concrete diffusion types to carry
             // bespoke clone overrides, and avoids both materializing a second foundation-scale
@@ -2504,9 +2501,11 @@ public abstract partial class DiffusionModelBase<T> : IRecordsUsedSeed, IDiffusi
 #endif
             }
 
-            // The copy draws from the seed it reports, not from the one its constructor chose.
+            // An unseeded clone may get a fresh constructor seed. Continue the source's
+            // training stream independently so UsedSeed still explains its random draws.
+            copy.RandomGenerator = AiDotNet.Models.ModelStateRegistry<T>.CopyRandom(RandomGenerator)
+                ?? throw new InvalidOperationException("The diffusion training generator is missing.");
             copy.UsedSeed = UsedSeed;
-            if (UsedSeed is int seed) copy.RandomGenerator = RandomHelper.CreateSeededRandom(seed);
             return copy;
         }
     }

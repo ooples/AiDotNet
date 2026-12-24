@@ -218,6 +218,31 @@ public sealed class ModelStateRegistryTests
         Assert.DoesNotContain(nameof(ArrayOptions.Counts), notice);
     }
 
+    private sealed class UnmarkedOptions
+    {
+        public int[]? RowNumbers { get; set; }
+        public string? Marked { get; set; }
+    }
+
+    [Fact]
+    public void Options_ExcludeNullSettingsOnBothWriteAndRead()
+    {
+        // Use different types so a reader-side guard cannot hide a writer that emits OptionNull.
+        var saved = new ArrayOptions();
+        var target = new UnmarkedOptions { RowNumbers = new[] { 4 }, Marked = "live" };
+        string notice = NoticeOf(() => RoundTrip(saved, target));
+        Assert.Equal(new[] { 4 }, target.RowNumbers);
+        Assert.Equal("live", target.Marked);
+        Assert.Contains(nameof(ArrayOptions.RowNumbers), notice);
+        Assert.Contains(nameof(ArrayOptions.Marked), notice);
+
+        // Older files could carry a null for a setting excluded by the destination.
+        var live = new ArrayOptions { RowNumbers = new[] { 7 }, Marked = "configured" };
+        RoundTrip(new UnmarkedOptions(), live);
+        Assert.Equal(new[] { 7 }, live.RowNumbers);
+        Assert.Equal("configured", live.Marked);
+    }
+
     [Fact]
     public void Options_DeclaredTwice_RestoreTheSharedArrayOnce()
     {
@@ -236,22 +261,6 @@ public sealed class ModelStateRegistryTests
         Registry(live).ReadAll(reader);
         Assert.Equal(source.Numbers, live.Numbers);
         Assert.Equal(payload.Length, payload.Position);
-    }
-
-    /// <summary>A setting that is not saved keeps the loading model's value, also when it was empty at saving time.</summary>
-    [Fact]
-    public void SettingNotSaved_KeepsTheLoadingValue_WhenItWasEmptyInTheSavedModel()
-    {
-        var live = new ArrayOptions { RowNumbers = new[] { 4, 5 }, Marked = "mine", Counts = new[] { 1 } };
-        string notice = NoticeOf(() => RoundTrip(new ArrayOptions { Label = "saved" }, live));
-
-        Assert.Equal("saved", live.Label);
-        Assert.Null(live.Counts);
-        Assert.Equal(new[] { 4, 5 }, live.RowNumbers);
-        Assert.Equal("mine", live.Marked);
-        Assert.Contains(nameof(ArrayOptions.RowNumbers), notice);
-        Assert.Contains(nameof(ArrayOptions.Marked), notice);
-        Assert.Equal(string.Empty, NoticeOf(() => RoundTrip(new ArrayOptions(), new ArrayOptions())));
     }
 
     private static void RoundTrip<TSource, TLive>(TSource source, TLive live)
