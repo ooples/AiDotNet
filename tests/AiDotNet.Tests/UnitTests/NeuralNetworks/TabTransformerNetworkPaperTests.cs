@@ -291,7 +291,7 @@ public class TabTransformerNetworkPaperTests
 
         var task = new TabularPretrainingTask<double>(AiDotNetEngine.Current, (TabTransformerEncoderLayer<double>)network.Layers[0], options,
             RandomHelper.CreateSeededRandom(4));
-        var batches = task.Batches(table).ToList();
+        var batches = task.Batches(table, options.PretrainingBatchSize).ToList();
 
         Assert.Equal(new[] { 20, 20, 10 }, batches.Select(batch => batch[0].Shape[0]));
         var seen = batches.SelectMany(batch => Enumerable.Range(0, batch[0].Shape[0]).Select(row => (int)batch[0][row, 0])).ToArray();

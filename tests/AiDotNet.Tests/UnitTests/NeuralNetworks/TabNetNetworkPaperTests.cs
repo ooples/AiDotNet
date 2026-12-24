@@ -357,7 +357,7 @@ public class TabNetNetworkPaperTests
         var table = Table(rows).X;
         for (int i = 0; i < rows; i++) table[i, 1] = i; // names the row
         var task = new TabNetPretrainingTask<double>(AiDotNetEngine.Current, (TabNetAttentiveEncoderLayer<double>)network.Layers[0], options, RandomHelper.CreateSeededRandom(4));
-        var batches = task.Batches(table).ToList();
+        var batches = task.Batches(table, options.PretrainingBatchSize).ToList();
 
         Assert.Equal(new[] { 200, 200, 100 }, batches.Select(batch => batch[0].Shape[0]));
         Assert.Equal(Enumerable.Range(0, rows), batches.SelectMany(batch => Enumerable.Range(0, batch[0].Shape[0]).Select(i => (int)batch[0][i, 1])).OrderBy(i => i));
