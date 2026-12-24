@@ -285,6 +285,15 @@ public class SavedModelLibraryTests : IDisposable
         throw new InvalidOperationException("No constructor can be called with defaults.");
     }
 
+    private static void SetSmallOptions(object? options)
+    {
+        foreach (var option in SmallOptions)
+        {
+            var property = options?.GetType().GetProperty(option.Key);
+            if (property is { CanWrite: true } && property.PropertyType == typeof(int)) property.SetValue(options, option.Value);
+        }
+    }
+
     private static bool TryArgument(ParameterInfo parameter, out object? argument)
     {
         argument = null;
@@ -292,12 +301,9 @@ public class SavedModelLibraryTests : IDisposable
         if (typeof(ModelOptions).IsAssignableFrom(type) && !type.IsAbstract && type.GetConstructor(Type.EmptyTypes) is not null)
         {
             argument = Activator.CreateInstance(type);
-            foreach (var option in SmallOptions)
-            {
-                var property = type.GetProperty(option.Key);
-                if (property is { CanWrite: true } && property.PropertyType == typeof(int)) property.SetValue(argument, option.Value);
-            }
-
+            SetSmallOptions(argument);
+            // Chronos keeps its network's size in a group of settings of its own.
+            if (type.GetProperty(nameof(ChronosOptions<double>.T5))?.GetValue(argument) is ChronosT5Settings settings) SetSmallOptions(settings);
             return true;
         }
 
