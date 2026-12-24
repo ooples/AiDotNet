@@ -36,7 +36,8 @@ public sealed record DeepAntConfiguration(int Window, int Horizon, int Filters, 
 internal sealed class DeepAntNetwork<T>
 {
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
 
     public DeepAntConfiguration Configuration { get; }
     public DenseLayer<T> FirstConvolution { get; }
@@ -46,7 +47,7 @@ internal sealed class DeepAntNetwork<T>
 
     public DeepAntNetwork(IEngine engine, List<LayerBase<T>> layers, DeepAntConfiguration configuration)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         var c = configuration;
         if (c.Window <= 0 || c.Horizon <= 0 || c.Filters <= 0 || c.KernelSize <= 0 || c.PoolSize <= 0 || c.HiddenUnits <= 0)
             throw new ArgumentException("The DeepAnT sizes must be positive.", nameof(configuration));
