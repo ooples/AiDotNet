@@ -3492,6 +3492,11 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             _optimizer.SetModel(streamingModel);
         }
         EnsureStreamingCheckpointsCanBeWritten();
+        int distillationGenerations = _knowledgeDistillationOptions?.ResolveGenerations() ?? 1;
+        bool averagesStudent = _knowledgeDistillationOptions?.UseEMA == true;
+        bool severalGenerations = distillationGenerations > 1;
+        if (_checkpointManager is not null && (averagesStudent || severalGenerations))
+            RequireDistillationCheckpointManager();
         ApplyConfiguredLossFunction();
         ApplyConfiguredLearningRateScheduler();
         ApplyConfiguredCreditRule();
@@ -3580,7 +3585,6 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             lengthSetElsewhere: _streamingTrainingOptions?.MaxSteps is not null);
         int epochs = optimizerOptions?.MaxIterations ?? _knowledgeDistillationOptions?.ConfiguredEpochs ?? 100;
         // Born-again distillation trains the student once per generation, for that many epochs each.
-        int distillationGenerations = _knowledgeDistillationOptions?.ResolveGenerations() ?? 1;
         int generationEpochs = Math.Max(1, epochs);
         epochs = checked(epochs * distillationGenerations);
 
@@ -3899,8 +3903,6 @@ public partial class AiModelBuilder<T, TInput, TOutput>
 
                 _resumedStreamingQatState = null;
                 _activeStreamingQat = streamingQat;
-                bool averagesStudent = _knowledgeDistillationOptions?.UseEMA == true;
-                bool severalGenerations = distillationGenerations > 1;
                 DistillationRunState? resumedDistillation = null;
                 if (globalStep > 0 && (averagesStudent || severalGenerations))
                 {
@@ -3975,11 +3977,9 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 }
 
                 if (globalStep > 0) RestoreStudentWeightAverage(resumedDistillation, distBackend);
-                if ((averagesStudent || severalGenerations)
-                    && _checkpointManager is CheckpointManagement.CheckpointManager<T, TInput, TOutput> stateManager)
-                {
-                    stateManager.TrainingStateWriter = stream => WriteDistillationState(stream, severalGenerations);
-                }
+                Action<Stream>? writeTrainingState = averagesStudent || severalGenerations
+                    ? stream => WriteDistillationState(stream, severalGenerations)
+                    : null;
 
                 InvokeTrainingCallbacksBegin(monitorEpochs);
                 callbacksBegun = true;
@@ -4673,7 +4673,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                             gradientAccumulationSteps,
                             forceSave: false,
                             fitSeed: activeFitSeed,
-                            fitBatchSize: activeFitBatchSize))
+                            fitBatchSize: activeFitBatchSize,
+                            writeTrainingState: writeTrainingState))
                         {
                             lastCheckpointStep = globalStep;
                         }
@@ -4722,7 +4723,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                                 gradientAccumulationSteps,
                                 activeFitSeed,
                                 activeFitBatchSize,
-                                streamingQat).ConfigureAwait(false);
+                                streamingQat,
+                                writeTrainingState).ConfigureAwait(false);
                         flushCompilation.Dispose();
                         (epochLoss, epochBatches, globalStep, lastValidationLoss, hasValidationLoss, lastCheckpointStep, stepBudgetReached) =
                             await flushTask;
@@ -4788,7 +4790,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                             gradientAccumulationSteps,
                             forceSave: false,
                             fitSeed: activeFitSeed,
-                            fitBatchSize: activeFitBatchSize))
+                            fitBatchSize: activeFitBatchSize,
+                            writeTrainingState: writeTrainingState))
                         {
                             lastCheckpointStep = globalStep;
                         }
@@ -4936,7 +4939,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                         gradientAccumulationSteps,
                         forceSave: true,
                         fitSeed: activeFitSeed,
-                        fitBatchSize: activeFitBatchSize);
+                        fitBatchSize: activeFitBatchSize,
+                        writeTrainingState: writeTrainingState);
                 }
 
                 // The averaged weights are the result. Written after the last checkpoint, which holds the trained weights,
@@ -5007,8 +5011,6 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             _generationSample = null;
             _generationStart = null;
             _resumedCheckpointId = null;
-            if (_checkpointManager is CheckpointManagement.CheckpointManager<T, TInput, TOutput> finishedManager)
-                finishedManager.TrainingStateWriter = null;
             if (_model is NeuralNetworks.NeuralNetworkBase<T> cleanupNet
                 && ReferenceEquals(cleanupNet.DistributedCoordinator, distCoordinator))
             {

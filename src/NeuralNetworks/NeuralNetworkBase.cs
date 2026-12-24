@@ -18443,6 +18443,13 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
             }
         }
 
+        // A probe may need gradients outside the trained set (for example SAC's critics). Widen the
+        // ordinary eager tape's sources only. Keep the optimizer, selection and joint clip identical.
+        var probe = !session.IsCommitted && parameterProvider is null && eagerFallback is null && closureObjective is null
+            && TapeReachabilityProbe<T>.Current is { Requested.Count: > 0 } activeProbe ? activeProbe : null;
+        if (probe is not null)
+            session.Disable("the reachability probe needs gradients outside the optimizer's trained set");
+
         var parameters = parameterProvider is not null ? parameterProvider() : CollectModelTrainableTensors();
 
         // The model's clip is one global norm over the step's whole trained set, eager and fused alike (torch's
@@ -18476,7 +18483,8 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
             // The eager fallback regularizes as TrainWithTape does, sparing the parameters excluded from weight decay.
             RegularizeGradients = OptimizerRegularizer(resolvedOptimizer),
             OnGradients = ScatterFusedGradients,
-            OnEagerGradients = PublishEagerFallbackGradients,
+            // The widened tape records the probe once, before filtering to the trained set.
+            OnEagerGradients = probe is null ? PublishEagerFallbackGradients : grads => PublishParameterGradients(grads),
             // The opt-out TryTrainWithFusedOptimizer honours applies to custom and declared-objective steps as well: a
             // model whose step builds its batch on the host (a posterior sample, timesteps, noise or flows drawn per
             // step) would otherwise replay the first step's draw for the whole run and descend a frozen objective.
@@ -18503,7 +18511,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         T lossValue = NumOps.Zero;
         Tensor<T>? lossTensor = null;
         Training.FusedStepOutcome outcome;
-        if (parameters.Count == 0)
+        if (parameters.Count == 0 || probe is not null)
         {
             outcome = Training.FusedStepOutcome.Declined;
         }
@@ -18553,7 +18561,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
             else
             {
                 using var eagerArena = AiDotNet.Tensors.Helpers.TensorArena.Create();
-                lossValue = Training.TapeTrainingStepper<T>.EagerStep(request, this);
+                lossValue = Training.TapeTrainingStepper<T>.EagerStep(request, this, probe);
                 InvalidateWeightCachesAfterSuccessfulWeightUpdate();
             }
         }

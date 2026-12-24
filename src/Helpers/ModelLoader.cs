@@ -147,13 +147,27 @@ public static class ModelLoader
     /// <exception cref="ArgumentNullException">Thrown when data is null.</exception>
     /// <exception cref="InvalidOperationException">
     /// Thrown when the data does not have an AIMF header, the model type cannot be resolved,
-    /// or the model is encrypted and no license key is provided.
+    /// the model is encrypted and no license key is provided, or the file also holds the scaling of an agent's
+    /// observations, which only <c>AiModelBuilder.LoadModel</c> applies.
     /// </exception>
     /// <exception cref="CryptographicException">
     /// Thrown when the license key is incorrect or the encrypted data has been tampered with.
     /// </exception>
     public static IModelSerializer LoadFromBytes<T>(byte[] data, string? licenseKey = null, byte[]? decryptionToken = null)
     {
+        var model = LoadWithPreprocessing<T>(data, licenseKey, decryptionToken, out string? observationPipeline);
+        // The model alone would act on raw observations and choose wrong actions without any sign of it.
+        if (observationPipeline is not null)
+            throw new InvalidOperationException(
+                "The file holds an agent together with the scaling of its observations, which this method cannot return. " +
+                "Load it with AiModelBuilder.LoadModel.");
+        return model;
+    }
+
+    internal static IModelSerializer LoadWithPreprocessing<T>(
+        byte[] data, string? licenseKey, byte[]? decryptionToken, out string? observationPipeline)
+    {
+        observationPipeline = null;
         if (data is null)
         {
             throw new ArgumentNullException(nameof(data));
@@ -230,7 +244,10 @@ public static class ModelLoader
 
         // Created only now: for an encrypted file the payload has been authenticated (the type name is part of
         // the AAD), so no model constructor runs for a header that was not written by the key holder.
-        var model = ModelTypeRegistry.CreateInstance<T>(openGenericType);
+        var restored = info.IsEncrypted
+            ? ReinforcementLearning.Training.NormalizedAgentArtifact<T>.Unpack(openGenericType, ref payload, out observationPipeline)
+            : null;
+        var model = restored ?? ModelTypeRegistry.CreateInstance<T>(openGenericType);
 
         // The persistence check already ran. The registry created the deserialization target,
         // so a network restores its saved architecture along with its fitted layers.
@@ -289,7 +306,8 @@ public static class ModelLoader
         SerializationFormat format,
         DynamicShapeInfo? dynamicShapeInfo,
         byte[]? decryptionToken,
-        ModelFileMetadata? metadata)
+        ModelFileMetadata? metadata,
+        Func<byte[], byte[]>? packModel = null)
     {
         if (model is null)
         {
@@ -326,6 +344,7 @@ public static class ModelLoader
         using (ModelPersistenceGuard.InternalOperation())
         {
             plaintext = model.Serialize();
+            if (packModel is not null) plaintext = packModel(plaintext);
         }
 
         // Build AAD from model metadata

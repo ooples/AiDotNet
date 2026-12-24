@@ -160,10 +160,23 @@ class-embedding table.
 | `seem_reference.py` | `ComputerVision/ReferenceData/seem_reference.json` | UX-Decoder/Segment-Everything-Everywhere-All-At-Once@7b2e76db (`seem_v1`), microsoft/BiomedParse@db5c1078 (`seem_demo`); spatial queries use the same evenly spaced picks as AiDotNet instead of random ones |
 | `davit_reference.py` | `ComputerVision/ReferenceData/davit_reference.json` | microsoft/X-Decoder@165f8a63 (v2.0) `davit.py` with `davitd3_unicl_lang.yaml`; detectron2 shimmed |
 | `ovsam_reference.py` | `ComputerVision/ReferenceData/ovsam_reference.json` | HarborYuan/ovsam@b6f33a33, mmdetection v3.3.0@44ebd17b; mmcv's RoIAlign via `torchvision.ops.roi_align` |
+| `deep_rl_reference.py` | `ReinforcementLearning/ReferenceData/deep_rl_reference.json` | five updates each of DQN, Double DQN, Dueling DQN, Rainbow, DDPG, TD3, SAC, CQL and IQL, written from the papers in PyTorch |
 
 ```
 python -I tools/reference-data/pidnet_vmamba_reference.py          # verify; add --write to regenerate
 ```
+
+### Deep reinforcement learning
+
+Run the following command in a Python environment with PyTorch installed. It regenerates all ten cases in memory
+and checks the committed fixture without changing it. It exits with status 1 if verification fails. The comparison
+checks all keys, lengths and value types and allows an absolute difference of at most `1e-12` for float64 values.
+
+```
+python tools/reference-data/deep_rl_reference.py
+```
+
+To replace the fixture, add `--write` and then run `DeepRlReferenceTests`.
 
 ## Regenerate a fixture
 
