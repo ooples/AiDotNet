@@ -133,7 +133,7 @@ public class ConvolutionalLayerFastKernelRegressionTests
             {
                 float eagerLoss = TapeTrainingStep<float>.Step(
                     eagerLayers, input, target, 0.002f, eagerLayer.Forward, loss);
-                float compiledLoss = CompiledTapeTrainingStep<float>.Step(
+                float compiledLoss = CompiledSgdStep(
                     compiledLayers, input, target, 0.002f, compiledLayer.Forward, loss);
 
                 Assert.InRange(Math.Abs(eagerLoss - compiledLoss), 0f, 2e-5f);
@@ -146,6 +146,27 @@ public class ConvolutionalLayerFastKernelRegressionTests
         {
             CompiledTapeTrainingStep<float>.Invalidate();
             TensorCodecOptions.SetCurrent(originalOptions);
+        }
+    }
+
+    // One compiled plain SGD step, as a model's own training runs it.
+    private static float CompiledSgdStep(IReadOnlyList<ITrainableLayer<float>> layers, Tensor<float> input,
+        Tensor<float> target, float learningRate, Func<Tensor<float>, Tensor<float>> forward,
+        Func<Tensor<float>, Tensor<float>, Tensor<float>> loss)
+    {
+        var options = TensorCodecOptions.Current;
+        try
+        {
+            TensorCodecOptions.SetCurrent(new TensorCodecOptions { EnableCompilation = true });
+            Assert.True(CompiledTapeTrainingStep<float>.TryStepWithFusedOptimizer(
+                layers, input, target, forward, loss, AiDotNet.Tensors.Engines.Compilation.OptimizerType.SGD,
+                learningRate, beta1: 0.0, beta2: 0.0, epsilon: 1e-8, weightDecay: 0.0, out float value),
+                $"the compiled step declined: {CompiledTapeTrainingStep<float>.GetLastFallbackException()}");
+            return value;
+        }
+        finally
+        {
+            TensorCodecOptions.SetCurrent(options);
         }
     }
 
