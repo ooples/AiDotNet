@@ -27812,7 +27812,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
     /// (<see cref="SetParameters"/>, or a single layer's parameters written in place), then lets the model rebuild
     /// state it derives from its weights.
     /// </summary>
-    private void InvalidateCachesAfterParameterWrite()
+    private protected void InvalidateCachesAfterParameterWrite()
     {
         _compileHost.Invalidate();
         Training.TapeTrainingStep<T>.InvalidateCache();
