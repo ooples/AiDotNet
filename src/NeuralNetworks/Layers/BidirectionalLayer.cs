@@ -385,10 +385,10 @@ public partial class BidirectionalLayer<T> : LayerBase<T>, IShapeContract
     private Tensor<T> ReverseTime(Tensor<T> sequence)
     {
         // The time axis the wrapped layer reads (see the layout note on this class): [Time, Features] at rank 2 for every
-        // recurrent family; at rank 3 RecurrentLayer is time-major and LSTM/GRU are batch-major. A rank-1 tensor is a
-        // single step, which has no order to reverse.
+        // recurrent family; above that RecurrentLayer is time-major, and LSTM/GRU take every axis before the last two as
+        // batch. A rank-1 tensor is a single step, which has no order to reverse.
         if (sequence.Shape.Length < 2) return sequence;
-        int timeAxis = sequence.Shape.Length == 2 || _forwardLayer is RecurrentLayer<T> ? 0 : 1;
+        int timeAxis = _forwardLayer is RecurrentLayer<T> ? 0 : sequence.Shape.Length - 2;
         return Engine.TensorFlip(sequence, new[] { timeAxis });
     }
 
