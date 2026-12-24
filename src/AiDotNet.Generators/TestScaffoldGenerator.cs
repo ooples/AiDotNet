@@ -15592,6 +15592,12 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
             sb.AppendLine("    protected override int[] InputShape => new[] { 1, 3 };");
             sb.AppendLine("    protected override int[] OutputShape => new[] { 1, 2 };");
         }
+        else if (isVisionModel && model.ExtendsTextConditioningBase)
+        {
+            // CLIP and SigLIP are vision-language models, but their text encoders read a row of token ids, not an image.
+            sb.AppendLine("    protected override int[] InputShape => ResolveTokenRowShape();");
+            sb.AppendLine("    protected override int[] OutputShape => new[] { 4 };");
+        }
         else if (isVisionModel && model.ClassName.StartsWith("ViLBERT", System.StringComparison.Ordinal))
         {
             // Lu et al. 2019 §3 ("ViLBERT") feeds Faster-RCNN region

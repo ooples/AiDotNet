@@ -392,6 +392,22 @@ public abstract partial class NeuralNetworkModelTestBase<T> : IAsyncLifetime
         return conformed;
     }
 
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<Type, int[]>
+        s_tokenRowShapeCache = new();
+
+    /// <summary>
+    /// A row of token ids as long as the fixture's text encoder reads: its own <c>MaxSequenceLength</c>, asked of the
+    /// constructed model once per fixture type. <see cref="EffectiveInputShape"/> then caps it like every token input.
+    /// </summary>
+    protected int[] ResolveTokenRowShape()
+        => (int[])s_tokenRowShapeCache.GetOrAdd(GetType(), _ =>
+        {
+            using var network = CreateNetwork();
+            return network is AiDotNet.Interfaces.IConditioningModule<T> encoder
+                ? new[] { encoder.MaxSequenceLength }
+                : throw new InvalidOperationException($"{GetType().Name}: the model is not a text encoder with a sequence limit.");
+        }).Clone();
+
     /// <summary>
     /// Caller-declared output shape. Subclasses can override this for paper-
     /// faithful intent (e.g. when a model has a deterministic output dim
