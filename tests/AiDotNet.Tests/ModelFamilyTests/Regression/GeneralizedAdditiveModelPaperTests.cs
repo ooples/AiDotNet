@@ -150,7 +150,7 @@ public class GeneralizedAdditiveModelPaperTests
         var (normalX, normalY) = Data("Normal");
         var leastSquares = new GeneralizedAdditiveModel<double>(new() { Smoothing = 0.0, NumSplines = 6 });
         leastSquares.Train(normalX, normalY);
-        Assert.All(leastSquares.ComputeGradients(normalX, normalY).ToArray(), value => Assert.Equal(0.0, value, 6));
+        Assert.All(leastSquares.ComputeGradients(normalX, normalY).ToArray(), value => Assert.Equal(0.0, value, 7));
 
         var (x, y) = Data("Poisson");
         var model = new GeneralizedAdditiveModel<double>(new() { Distribution = AdditiveModelDistribution.Poisson, NumSplines = 6 });
@@ -349,6 +349,11 @@ public class GeneralizedAdditiveModelPaperTests
         Refused<ArgumentOutOfRangeException>(new() { PenaltyOrder = 20 });
         Refused<ArgumentException>(new() { Smoothing = null, SmoothingCandidates = Array.Empty<double>() });
         Refused<ArgumentException>(new() { Link = AdditiveModelLink.Logit });
+        foreach (var link in new[] { AdditiveModelLink.Identity, AdditiveModelLink.Log, AdditiveModelLink.Inverse })
+            Refused<ArgumentException>(new() { Distribution = AdditiveModelDistribution.Binomial, Link = link });
+        var binomial = new GeneralizedAdditiveModel<double>(new() { Distribution = AdditiveModelDistribution.Binomial });
+        var singleClass = new Vector<double>(Enumerable.Repeat(1.0, x.Rows).ToArray());
+        Assert.Contains("binomial", Assert.Throws<ArgumentException>(() => binomial.Train(x, singleClass)).Message);
         Refused<ArgumentException>(new() { Distribution = AdditiveModelDistribution.Poisson });
         Assert.Throws<NotSupportedException>(() => new GeneralizedAdditiveModel<double>(
             null, new L1Regularization<double, Matrix<double>, Vector<double>>(new RegularizationOptions { Strength = 1.0 })).Train(x, y));

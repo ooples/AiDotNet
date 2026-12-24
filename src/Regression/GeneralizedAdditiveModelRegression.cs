@@ -225,6 +225,8 @@ public partial class GeneralizedAdditiveModel<T> : RegressionBase<T>
         int splines = _options.NumSplines;
         double low = NumOps.ToDouble(_lowest[featureIndex]);
         double high = NumOps.ToDouble(_highest[featureIndex]);
+        if (!RegressionEngineOps2.AllFinite(values))
+            throw new ArgumentException("Feature values must be finite.", nameof(values));
         double[] at = values.AsTensor().Cast<double>().ToArray();
         var rows = new double[at.Length * splines];
         for (int i = 0; i < at.Length; i++)
@@ -546,6 +548,8 @@ public partial class GeneralizedAdditiveModel<T> : RegressionBase<T>
     private double[] Design(Matrix<T> x, double[] lowest, double[] highest)
     {
         double[] values = Tensor<T>.FromMatrix(x).Cast<double>().ToArray();
+        if (values.Any(value => double.IsNaN(value) || double.IsInfinity(value)))
+            throw new ArgumentException("Feature values must be finite.", nameof(x));
         int features = x.Columns;
         int splines = _options.NumSplines;
         var design = new double[x.Rows * features * splines];

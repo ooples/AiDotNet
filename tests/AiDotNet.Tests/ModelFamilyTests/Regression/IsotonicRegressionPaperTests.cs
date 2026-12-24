@@ -201,6 +201,64 @@ public class IsotonicRegressionPaperTests
     }
 
     [Fact]
+    public void WeightedProjection_SurvivesSavingAndCloning()
+    {
+        var x = new Matrix<double>(new double[,] { { 0, 0 }, { 1, 0 }, { 0, 1 }, { 1, 1 }, { 4, 4 } });
+        var y = new Vector<double>(new[] { 10.0, 12.0, 13.0, 15.0, -100.0 });
+        var model = new IsotonicRegression<double>(new IsotonicRegressionOptions
+        {
+            Direction = IsotonicDirection.Auto,
+            OutOfRange = IsotonicOutOfRange.Throw
+        });
+        model.Train(x, y, new Vector<double>(new[] { 1.0, 2.0, 3.0, 1.0, 0.0 }));
+        var restored = new IsotonicRegression<double>();
+        restored.Deserialize(model.Serialize());
+        var clone = Assert.IsType<IsotonicRegression<double>>(model.Clone());
+        foreach (var copy in new[] { model, restored, clone })
+        {
+            var predictions = copy.Predict(new Matrix<double>(new double[,] { { 1, 0 }, { 0, 1 }, { 0.5, 0.5 } }));
+            Assert.Equal(12.0, predictions[0], 8);
+            Assert.Equal(13.0, predictions[1], 8);
+            Assert.Equal(12.5, predictions[2], 8);
+            Assert.Throws<ArgumentException>(() => copy.Predict(new Matrix<double>(1, 1)));
+            Assert.Throws<ArgumentOutOfRangeException>(() => copy.Predict(new Matrix<double>(new double[,] { { 4, 4 } })));
+            Assert.Equal(IsotonicDirection.Auto, Assert.IsType<IsotonicRegressionOptions>(copy.GetOptions()).Direction);
+        }
+        Assert.NotSame(model.GetOptions(), clone.GetOptions());
+    }
+
+    [Fact]
+    public void ZeroWeightRows_DoNotSetDirectionOrExtendTheTrainingRange()
+    {
+        var x = Column<double>(new[] { 1.0, 2.0, 3.0, 4.0, 5.0 });
+        var y = new Vector<double>(new[] { 1.0, 2.0, -1.0, -2.0, -3.0 });
+        var model = new IsotonicRegression<double>(new IsotonicRegressionOptions
+        {
+            Direction = IsotonicDirection.Auto,
+            OutOfRange = IsotonicOutOfRange.Throw
+        });
+        model.Train(x, y, new Vector<double>(new[] { 1.0, 1.0, 0.0, 0.0, 0.0 }));
+        Assert.Equal(1.5, model.Predict(Column<double>(new[] { 1.5 }))[0], 10);
+        Assert.Throws<ArgumentOutOfRangeException>(() => model.Predict(Column<double>(new[] { 0.0 })));
+        Assert.Throws<ArgumentOutOfRangeException>(() => model.Predict(Column<double>(new[] { 5.0 })));
+        Assert.ThrowsAny<ArgumentException>(() => model.Train(x, y, new Vector<double>(5)));
+        Assert.ThrowsAny<ArgumentException>(() => model.Train(x, y, new Vector<double>(new[] { 1.0, -1.0, 1.0, 1.0, 1.0 })));
+    }
+
+    [Theory]
+    [InlineData(double.NaN)]
+    [InlineData(double.NegativeInfinity)]
+    [InlineData(double.PositiveInfinity)]
+    public void TrainingRejectsNonFiniteValues(double invalid)
+    {
+        var model = new IsotonicRegression<double>();
+        var features = new[] { 1.0, 2.0, 3.0 };
+        var invalidValues = new[] { 1.0, invalid, 3.0 };
+        Assert.Throws<ArgumentException>(() => model.Train(Column<double>(invalidValues), new Vector<double>(features)));
+        Assert.Throws<ArgumentException>(() => model.Train(Column<double>(features), new Vector<double>(invalidValues)));
+    }
+
+    [Fact]
     public void InvalidSettings_AreRejected()
     {
         var x = Column<double>(Field("x"));
