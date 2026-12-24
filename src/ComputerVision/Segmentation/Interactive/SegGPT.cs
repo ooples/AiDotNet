@@ -116,7 +116,8 @@ public partial class SegGPT<T> : Common.PromptableSegmentationBase<T>
         SegGPTOptions? options = null)
         : base(architecture, optimizer, ResolveLoss(lossFunction, options ??= new SegGPTOptions()), options.NumClasses)
     {
-        _options = options; Options = new SegGPTOptions(_options);
+        _options = new SegGPTOptions(options);
+        Options = new SegGPTOptions(_options);
         ApplyCanvasFallback(architecture);
         InitializeLayers();
     }
@@ -140,7 +141,8 @@ public partial class SegGPT<T> : Common.PromptableSegmentationBase<T>
         SegGPTOptions? options = null)
         : base(architecture, onnxModelPath, Validated(options ??= new SegGPTOptions()).NumClasses)
     {
-        _options = options; Options = new SegGPTOptions(_options);
+        _options = new SegGPTOptions(options);
+        Options = new SegGPTOptions(_options);
         ApplyCanvasFallback(architecture);
         InitializeLayers();
     }
@@ -540,8 +542,9 @@ public partial class SegGPT<T> : Common.PromptableSegmentationBase<T>
 /// </summary>
 /// <typeparam name="T">The numeric type.</typeparam>
 /// <remarks>
-/// The prediction and the target are <c>[B, C, H, W]</c> (or one unbatched <c>[C, H, W]</c>) canvases whose sides are
-/// multiples of the patch. Per element the loss is <c>0.5·d²/β</c> where <c>|d| &lt; β</c> and <c>|d| − 0.5·β</c>
+/// The prediction and the target are <c>[B, C, H, W]</c> (or one unbatched <c>[C, H, W]</c>) canvases. On resized
+/// canvases the query starts at row <c>H / 2</c> (integer division), matching the prompt split in the forward pass.
+/// Per element the loss is <c>0.5·d²/β</c> where <c>|d| &lt; β</c> and <c>|d| − 0.5·β</c>
 /// elsewhere (<c>F.smooth_l1_loss</c>); the sum over the masked pixels of every channel and sample is divided by their
 /// count, as <c>(loss * mask).sum() / mask.sum()</c>.
 /// </remarks>
@@ -581,10 +584,13 @@ internal sealed class SegGPTInContextLoss<T> : LossFunctionBase<T>, AiDotNet.Int
     private static (Tensor<T> Weights, int Count) MaskedPixelWeights(int h, int w, int patchSize)
     {
         int gh = h / patchSize, gw = w / patchSize, count = 0;
+        // Native canvases contain two halves of whole patches. After resampling, Forward still
+        // treats exactly the first h / 2 rows as the prompt, including zero rows for a one-row image.
+        bool wholeHalves = gh % 2 == 0 && h % patchSize == 0 && w % patchSize == 0;
         var weights = new Tensor<T>(new[] { 1, 1, h, w });
         for (int y = 0; y < h; y++)
             for (int x = 0; x < w; x++)
-                if (SegGPTNetwork<T>.IsMaskedPixel(y, x, patchSize, gh, gw))
+                if (wholeHalves ? SegGPTNetwork<T>.IsMaskedPixel(y, x, patchSize, gh, gw) : y >= h / 2)
                 {
                     weights[y * w + x] = MathHelper.GetNumericOperations<T>().One;
                     count++;
@@ -608,8 +614,8 @@ internal sealed class SegGPTInContextLoss<T> : LossFunctionBase<T>, AiDotNet.Int
                 $"The target [{string.Join(", ", target.Shape.ToArray())}] does not match the prediction [{string.Join(", ", predicted.Shape.ToArray())}].",
                 nameof(target));
         int c = predicted.Shape[1], h = predicted.Shape[2], w = predicted.Shape[3];
-        if (h % _patchSize != 0 || w % _patchSize != 0)
-            throw new ArgumentException($"The canvas {h}x{w} is not a whole number of {_patchSize}-pixel patches.", nameof(predicted));
+        if (predicted.Shape[0] <= 0 || c <= 0 || h <= 0 || w <= 0)
+            throw new ArgumentException("Every canvas dimension must be positive.", nameof(predicted));
 
         var (weights, count) = MaskedPixelWeights(h, w, _patchSize);
         var loss = Engine.TensorMultiply(SmoothL1(predicted, target), Engine.TensorBroadcastTo(weights, predicted.Shape.ToArray()));

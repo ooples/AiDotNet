@@ -267,6 +267,27 @@ public class SamFamilyPaperConfigTests
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
+    public void Sam_ReportsMaskShapeAndActivationsFromTheActualPromptFreeGraph(bool highQuality)
+    {
+        using NeuralNetworkBase<double> model = highQuality
+            ? new SAMHQ<double>(Architecture(32), options: TinySamHq())
+            : new RepViTSAM<double>(Architecture(32), options: TinyRepViTSam());
+        var network = model is SAMHQ<double> hq ? hq.Network : ((RepViTSAM<double>)model).Network;
+        var image = Picture(3, 32, 32);
+        Assert.Equal(new[] { 1, 32, 32 }, model.GetOutputShape());
+        Assert.Equal(model.GetOutputShape(), model.Predict(image).Shape.ToArray().Skip(1).ToArray());
+
+        var indexed = model.GetLayerActivations(image);
+        var named = model.GetNamedLayerActivations(image);
+        int iou = model.Layers.IndexOf(network.IouToken);
+        Assert.Equal(named[$"Layer_{iou}_{network.IouToken.GetType().Name}"].ToArray(), indexed[iou].ToArray());
+        Assert.Contains(model.Layers.IndexOf(network.NoMask!), indexed.Keys);
+        Assert.DoesNotContain(model.Layers.IndexOf(network.MaskConv1!), indexed.Keys);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
     public void Sam_ChecksNativeLayerLayoutBeforeInstallingWeights(bool highQuality)
     {
         NeuralNetworkBase<double> Build(int seed)
