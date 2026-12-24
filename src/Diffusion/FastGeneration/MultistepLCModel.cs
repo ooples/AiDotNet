@@ -80,6 +80,10 @@ public partial class MultistepLCModel<T> : LatentDiffusionModelBase<T>
 
     #region Properties
 
+    // The four steps of the cited latent consistency paper.
+    /// <inheritdoc />
+    protected override int PublishedInferenceSteps => 4;
+
     /// <inheritdoc />
     public override INoisePredictor<T> NoisePredictor => _predictor;
 
