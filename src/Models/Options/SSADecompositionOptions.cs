@@ -10,6 +10,14 @@ namespace AiDotNet.Models.Options;
 /// <para><b>For Beginners:</b> The defaults work for a first look: the method finds the patterns and sorts them into trend,
 /// seasonal and the rest by itself. To decide yourself, look at the singular values and set <see cref="TrendComponents"/> and
 /// <see cref="SeasonalComponents"/>.</para>
+/// <para>Reference: N. Golyandina, V. Nekrutkin and A. Zhigljavsky (2001), "Analysis of Time Series Structure: SSA and Related
+/// Techniques", Chapman and Hall/CRC.</para>
+/// <para><b>Key architecture details and typical model sizes:</b> there are no trained weights. The series is cut into
+/// overlapping windows of <see cref="WindowSize"/> observations, and the singular value decomposition of the matrix of all
+/// windows gives the components. A window of L observations has at most L of them.</para>
+/// <para>Where the defaults come from: all of them are this library's choice, not values from the book. Half the length is the
+/// longest window that is useful, 50 components bound the work for long series, and Basic is the variant without assumptions
+/// about the series.</para>
 /// </remarks>
 public class SSADecompositionOptions<T> : ModelOptions
 {

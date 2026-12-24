@@ -9,6 +9,14 @@ namespace AiDotNet.Models.Options;
 /// <remarks>
 /// <para><b>For Beginners:</b> Each level looks at the series with half the sharpness of the one before. More levels give a
 /// smoother trend.</para>
+/// <para>Reference: S. G. Mallat (1989), "A theory for multiresolution signal decomposition: the wavelet representation", IEEE
+/// Transactions on Pattern Analysis and Machine Intelligence 11(7), 674-693.</para>
+/// <para><b>Key architecture details and typical model sizes:</b> there are no trained weights. Each level splits the
+/// approximation into a smoother one and the details between the two, so <see cref="Levels"/> levels give that many details and
+/// one approximation. Between 3 and 6 levels suit some hundred observations.</para>
+/// <para>Where the defaults come from: all of them are this library's choice, not values from the paper. Haar is the shortest
+/// wavelet and keeps jumps sharp, three levels suit short series, and a shortest approximation of 2 values stops the halving
+/// before nothing is left.</para>
 /// </remarks>
 public class WaveletDecompositionOptions<T> : ModelOptions
 {
