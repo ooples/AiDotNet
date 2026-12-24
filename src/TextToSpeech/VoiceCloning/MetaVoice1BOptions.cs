@@ -6,32 +6,26 @@ namespace AiDotNet.TextToSpeech.VoiceCloning;
 /// the released first-stage causal GPT, second-stage noncausal GPT, speaker encoder,
 /// eight-codebook EnCodec and four-band diffusion decoder.</para>
 /// </remarks>
-public class MetaVoice1BOptions : VoiceCloningOptions
+public class MetaVoice1BOptions : AiDotNet.Models.Options.ModelOptions
 {
     /// <summary>Initializes a new instance by copying from another instance.</summary>
     /// <param name="other">The options instance to copy from.</param>
     /// <exception cref="ArgumentNullException">Thrown when other is null.</exception>
     public MetaVoice1BOptions(MetaVoice1BOptions other)
-        : base(other)
+        : base(other ?? throw new ArgumentNullException(nameof(other)))
     {
-        if (other == null)
-            throw new ArgumentNullException(nameof(other));
-
-        EncoderDim = other.EncoderDim;
-        DecoderDim = other.DecoderDim;
+        ModelPath = other.ModelPath;
+        OnnxOptions = new AiDotNet.Onnx.OnnxModelOptions(other.OnnxOptions);
+        LearningRate = other.LearningRate;
+        WeightDecay = other.WeightDecay;
+        SpeakerEmbeddingDim = other.SpeakerEmbeddingDim;
+        MinReferenceDurationSec = other.MinReferenceDurationSec;
         FirstStageDim = other.FirstStageDim;
         NumFirstStageLayers = other.NumFirstStageLayers;
         SecondStageDim = other.SecondStageDim;
         NumSecondStageLayers = other.NumSecondStageLayers;
-        FirstStageCodebooks = other.FirstStageCodebooks;
-        CodecLatentDim = other.CodecLatentDim;
-        VocoderChannels = other.VocoderChannels;
-        VocoderUpsampleFactor = other.VocoderUpsampleFactor;
         SwiGLUMultipleOf = other.SwiGLUMultipleOf;
-        RoPETheta = other.RoPETheta;
         NumHeads = other.NumHeads;
-        NumCodebooks = other.NumCodebooks;
-        CodebookSize = other.CodebookSize;
         SecondStageHeads = other.SecondStageHeads;
         FirstStageContext = other.FirstStageContext;
         SecondStageContext = other.SecondStageContext;
@@ -57,28 +51,35 @@ public class MetaVoice1BOptions : VoiceCloningOptions
     /// <summary>Initializes a new instance with default values.</summary>
     public MetaVoice1BOptions()
     {
-        MinReferenceDurationSec = 30.0;
-        NumHeads = 16;
-        NumCodebooks = 8;
-        CodebookSize = 1024;
-        // MetaVoice's GPTConfig sets dropout = 0.0 (no dropout in the released 1B model).
-        DropoutRate = 0.0;
-        SampleRate = 24000;
-        HopSize = 320;
-        CodecFrameRate = 75;
-        HiddenDim = FirstStageDim;
-        LLMDim = FirstStageDim;
-        NumLLMLayers = NumFirstStageLayers;
-        MaxTextLength = FirstStageContext;
-        MaxCodecFrames = SecondStageContext;
-        MelChannels = SpeakerMelChannels;
     }
 
-    /// <summary>Legacy encoder width (retained for serialization compatibility).</summary>
-    public int EncoderDim { get; set; } = 512;
+    private double _minReferenceDurationSec = 30.0;
 
-    /// <summary>Legacy decoder width (retained for serialization compatibility).</summary>
-    public int DecoderDim { get; set; } = 1024;
+    /// <summary>Gets or sets the path of an exported ONNX graph.</summary>
+    public string? ModelPath { get; set; }
+
+    /// <summary>Gets or sets the ONNX runtime options.</summary>
+    public AiDotNet.Onnx.OnnxModelOptions OnnxOptions { get; set; } = new();
+
+    /// <summary>Gets or sets the learning rate of the default optimizer (the released fine-tuning's 3e-5).</summary>
+    public double LearningRate { get; set; } = 3e-5;
+
+    /// <summary>Gets or sets the default optimizer's decoupled weight decay, applied to the matrices (0.1).</summary>
+    public double WeightDecay { get; set; } = 0.1;
+
+    /// <summary>Gets or sets the first stage's attention heads.</summary>
+    public int NumHeads { get; set; } = 16;
+
+    /// <summary>Gets or sets the speaker embedding's width.</summary>
+    public int SpeakerEmbeddingDim { get; set; } = 256;
+
+    /// <summary>Gets or sets the shortest reference recording, in seconds, that voice cloning accepts (30).</summary>
+    /// <exception cref="ArgumentOutOfRangeException">The value is negative or not finite.</exception>
+    public double MinReferenceDurationSec
+    {
+        get => _minReferenceDurationSec;
+        set => _minReferenceDurationSec = ReferenceRecording.MinimumSeconds(value, nameof(MinReferenceDurationSec));
+    }
 
     /// <summary>First-stage causal GPT width, divisible by the first-stage head count.</summary>
     public int FirstStageDim { get; set; } = 2048;
@@ -92,24 +93,8 @@ public class MetaVoice1BOptions : VoiceCloningOptions
     /// <summary>Number of second-stage non-causal transformer blocks.</summary>
     public int NumSecondStageLayers { get; set; } = 6;
 
-    /// <summary>EnCodec RVQ hierarchies predicted by the first stage (paper: the first two).</summary>
-    public int FirstStageCodebooks { get; set; } = 2;
-
-    /// <summary>EnCodec continuous-latent width (summed RVQ codebook embedding dim); the vocoder's
-    /// input channel count.</summary>
-    public int CodecLatentDim { get; set; } = 128;
-
-    /// <summary>Legacy factory setting retained for serialized options; the native decoder is multiband diffusion.</summary>
-    public int VocoderChannels { get; set; } = 512;
-
-    /// <summary>Legacy factory setting retained for serialized options.</summary>
-    public int VocoderUpsampleFactor { get; set; } = 2;
-
     /// <summary>Rounds SwiGLU FFN hidden dimensions to this multiple.</summary>
     public int SwiGLUMultipleOf { get; set; } = 256;
-
-    /// <summary>Legacy factory setting; the released native transformers use learned absolute positions.</summary>
-    public double RoPETheta { get; set; } = 10000.0;
 
     /// <summary>Released noncausal GPT head count.</summary>
     public int SecondStageHeads { get; set; } = 6;

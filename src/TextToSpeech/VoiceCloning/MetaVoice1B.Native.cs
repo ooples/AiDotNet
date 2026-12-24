@@ -34,9 +34,8 @@ public partial class MetaVoice1B<T>
         if (_options.FirstStageDim <= 0 || _options.NumHeads <= 0 || _options.FirstStageDim % _options.NumHeads != 0 ||
             _options.SecondStageDim <= 0 || _options.SecondStageHeads <= 0 || _options.SecondStageDim % _options.SecondStageHeads != 0 ||
             _options.NumFirstStageLayers <= 0 || _options.NumSecondStageLayers <= 0 || _options.FirstStageContext <= 1 ||
-            _options.SecondStageContext <= 0 || _options.NumCodebooks != 8 || _options.FirstStageCodebooks != 2 ||
-            _options.CodebookSize != 1024 || _options.CodecLatentDim != 128 || _options.SampleRate != 24000 || _options.HopSize != 320)
-            throw new ArgumentException("MetaVoice dimensions must describe its causal/noncausal GPT and released 24 kHz eight-codebook codec.");
+            _options.SecondStageContext <= 0)
+            throw new ArgumentException("MetaVoice's widths, depths, heads and contexts must be positive, and each width must divide into its heads.");
         int seed = InitializationSeed();
         _first = new MetaVoiceGpt<T>(Engine, new MetaVoiceGptConfiguration
         {
@@ -83,7 +82,7 @@ public partial class MetaVoice1B<T>
             if (embedding.Length != SpeakerEmbeddingDim) throw new ArgumentException("Speaker embedding dimension differs.");
             return Engine.Reshape(embedding, new[] { 1, SpeakerEmbeddingDim });
         }
-        return Voice?.ReferenceAudio is { } audio ? ExtractSpeakerEmbedding(audio, _options.SampleRate) : null;
+        return Voice?.ReferenceAudio is { } audio ? ExtractSpeakerEmbedding(audio, DecoderSampleRate) : null;
     }
 
     /// <summary>Runs the original speaker frontend and LSTM, without imposing the synthesis UI's duration threshold.</summary>

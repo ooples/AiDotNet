@@ -39,6 +39,8 @@ namespace AiDotNet.TextToSpeech.VoiceCloning;
     Source = "MetaVoice fam/llm/config/finetune_params.py and finetune.py: AdamW; final norm and last transformer blocks only.")]
 public partial class MetaVoice1B<T> : TtsModelBase<T>, IEndToEndTts<T>, IVoiceCloner<T>
 {
+    // The released EnCodec: 24 kHz, 320 samples a frame, eight codebooks of 1024 codes.
+    private const int DecoderSampleRate = 24000, DecoderHop = 320;
     private readonly MetaVoice1BOptions _options;
     private readonly IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? _optimizer;
     private readonly bool _useNativeMode;
@@ -67,14 +69,15 @@ public partial class MetaVoice1B<T> : TtsModelBase<T>, IEndToEndTts<T>, IVoiceCl
     {
         _options = options ?? new MetaVoice1BOptions(); Options = _options;
         _useNativeMode = true; _usesDefaultOptimizer = optimizer is null; _random = new Random(InitializationSeed());
-        _optimizer = optimizer ?? PaperOptimizerFactory.CreateFor<T, Tensor<T>, Tensor<T>>(this)
+        _optimizer = optimizer ?? PaperOptimizerFactory.CreateFor<T, Tensor<T>, Tensor<T>>(this,
+                learningRateOverride: _options.LearningRate, weightDecayOverride: _options.WeightDecay)
             ?? new AdamWOptimizer<T, Tensor<T>, Tensor<T>>(this);
         ConfigureProperties(); InitializeLayers();
     }
 
     int ITtsModel<T>.SampleRate => SampleRate;
     /// <inheritdoc/>
-    public int MaxTextLength => _options.MaxTextLength;
+    public int MaxTextLength => _options.FirstStageContext;
     /// <inheritdoc/>
     public new int HiddenDim => _options.FirstStageDim;
     /// <inheritdoc/>
@@ -108,8 +111,8 @@ public partial class MetaVoice1B<T> : TtsModelBase<T>, IEndToEndTts<T>, IVoiceCl
     {
         ThrowIfDisposed();
         if (!HasPaperPipeline) throw new NotSupportedException("Voice cloning requires the native MetaVoice graphs.");
-        if (sampleRate <= 0 || referenceAudio.Length / (double)sampleRate < MinReferenceDuration)
-            throw new ArgumentException($"The released synthesis frontend requires at least {MinReferenceDuration} seconds of reference audio.", nameof(referenceAudio));
+        if (sampleRate <= 0) throw new ArgumentOutOfRangeException(nameof(sampleRate), sampleRate, "The sample rate must be positive.");
+        ReferenceRecording.RequireDuration(referenceAudio, MinReferenceDuration, sampleRate, "MetaVoice");
         return SynthesizeNative(text, ExtractSpeakerEmbedding(referenceAudio, sampleRate));
     }
 
@@ -163,7 +166,7 @@ public partial class MetaVoice1B<T> : TtsModelBase<T>, IEndToEndTts<T>, IVoiceCl
         metadata.AdditionalInfo["PositionEncoding"] = "Learned absolute";
         metadata.AdditionalInfo["Decoder"] = "Eight-codebook EnCodec, four-band diffusion, trained processors, 32-band re-equalization";
         metadata.AdditionalInfo["SampleRate"] = SampleRate;
-        metadata.AdditionalInfo["NeuralDecoderSampleRate"] = _options.SampleRate;
+        metadata.AdditionalInfo["NeuralDecoderSampleRate"] = DecoderSampleRate;
         metadata.AdditionalInfo["RawDecoderOutput"] = _options.RawDecoderOutput;
         metadata.AdditionalInfo["ExternalEnhancementEnabled"] = !_options.RawDecoderOutput && _options.EnhanceOutput;
         return metadata;
@@ -172,9 +175,9 @@ public partial class MetaVoice1B<T> : TtsModelBase<T>, IEndToEndTts<T>, IVoiceCl
     private void ConfigureProperties()
     {
         base.SampleRate = _useNativeMode && Architecture.Layers is not { Count: > 0 } &&
-            !_options.RawDecoderOutput && _options.EnhanceOutput ? 48000 : _options.SampleRate;
+            !_options.RawDecoderOutput && _options.EnhanceOutput ? 48000 : DecoderSampleRate;
         base.MelChannels = _options.SpeakerMelChannels;
-        base.HopSize = _options.HopSize; base.HiddenDim = _options.FirstStageDim;
+        base.HopSize = DecoderHop; base.HiddenDim = _options.FirstStageDim;
     }
 
     private void ThrowIfDisposed()

@@ -282,17 +282,21 @@ public sealed class MetaVoicePublicPipelineTests
         Assert.Equal(second.GetProperty("block_size").GetInt32(), options.SecondStageContext);
         Assert.Equal(recipe.GetProperty("last_n_blocks_to_finetune").GetInt32(), options.FineTuneLastBlocks);
         Assert.Equal(recipe.GetProperty("dropout").GetDouble(), options.TrainingDropout);
-        Assert.Equal(24000, options.SampleRate); Assert.Equal(320, options.HopSize); Assert.Equal(75, options.CodecFrameRate);
+        Assert.Equal(recipe.GetProperty("learning_rate").GetDouble(), options.LearningRate);
+        Assert.Equal(recipe.GetProperty("weight_decay").GetDouble(), options.WeightDecay);
+        Assert.Equal(30.0, options.MinReferenceDurationSec);
     }
 
     [Fact]
     public void Copy_PreservesInheritedAndStageSpecificConfiguration()
     {
-        var original = Options(); original.SampleRate = 32000; original.HopSize = 17; original.MelChannels = 13;
-        original.DropoutRate = .37; original.FirstStageTopK = 7; original.FirstStageTopP = null;
+        var original = Options(); original.LearningRate = .002; original.WeightDecay = .3;
+        original.ModelPath = "metavoice.onnx"; original.Seed = 5; original.FirstStageTopK = 7; original.FirstStageTopP = null;
         var copy = new MetaVoice1BOptions(original);
-        Assert.Equal(original.SampleRate, copy.SampleRate); Assert.Equal(original.HopSize, copy.HopSize);
-        Assert.Equal(original.MelChannels, copy.MelChannels); Assert.Equal(original.DropoutRate, copy.DropoutRate);
+        Assert.Equal(original.LearningRate, copy.LearningRate); Assert.Equal(original.WeightDecay, copy.WeightDecay);
+        Assert.Equal(original.ModelPath, copy.ModelPath); Assert.Equal(original.Seed, copy.Seed);
+        Assert.NotSame(original.OnnxOptions, copy.OnnxOptions);
+        Assert.Equal(original.NumHeads, copy.NumHeads); Assert.Equal(original.MinReferenceDurationSec, copy.MinReferenceDurationSec);
         Assert.Equal(original.SpeakerEmbeddingDim, copy.SpeakerEmbeddingDim);
         Assert.Equal(original.FirstStageContext, copy.FirstStageContext); Assert.Equal(original.SecondStageContext, copy.SecondStageContext);
         Assert.Equal(original.SecondStageHeads, copy.SecondStageHeads); Assert.Equal(original.MaximumNewTokens, copy.MaximumNewTokens);

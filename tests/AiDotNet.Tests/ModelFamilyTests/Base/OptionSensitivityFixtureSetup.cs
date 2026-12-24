@@ -212,7 +212,7 @@ internal static class OptionSensitivityFixtureSetup
             : network is AiDotNet.TextToSpeech.CodecBased.CosyVoice<T> && option == "SpeechTokenizerHeads" ? "cosy-native-s3-heads"
             : network is AiDotNet.TextToSpeech.CodecBased.CosyVoiceBase<T> && option == "TopK" ? "cosy-top-k"
             : network is AiDotNet.TextToSpeech.CodecBased.CosyVoiceBase<T> or AiDotNet.TextToSpeech.VoiceCloning.OpenVoice<T>
-                or AiDotNet.TextToSpeech.VoiceCloning.OpenVoiceV2<T> && VoiceCloningOptionFixture.Handles(option) ? "voice-cloning-reference"
+                or AiDotNet.TextToSpeech.VoiceCloning.OpenVoiceV2<T> or AiDotNet.TextToSpeech.VoiceCloning.MetaVoice1B<T> && VoiceCloningOptionFixture.Handles(option) ? "voice-cloning-reference"
             : network is AiDotNet.TextToSpeech.CodecBased.CosyVoiceBase<T> && IsCosyFlowOption(option) ? "cosy-flow"
             : network is AiDotNet.TextToSpeech.Classic.ForwardTacotron<T> ? option switch
             {

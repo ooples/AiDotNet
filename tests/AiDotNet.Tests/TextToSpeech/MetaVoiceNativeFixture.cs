@@ -99,7 +99,7 @@ internal static class MetaVoiceOptionFixture
     }
 
     internal static bool Handles(string option) => option is "Seed" or "SecondStageHeads" or "SpeakerGuidance"
-        or "PromptGuidance" or "RawDecoderOutput" or "EnhanceOutput";
+        or "PromptGuidance" or "RawDecoderOutput" or "EnhanceOutput" or "LearningRate" or "WeightDecay";
 
     internal static void Prepare(MetaVoice1BOptions options, string option)
     {
@@ -116,6 +116,18 @@ internal static class MetaVoiceOptionFixture
     {
         if (option == "Seed") return MetaVoiceNativeFixture.InitialFingerprint(model);
         var numeric = AiDotNet.Tensors.Helpers.MathHelper.GetNumericOperations<T>();
+        if (option is "LearningRate" or "WeightDecay")
+        {
+            var tokens = new Tensor<T>(new[] { 4 });
+            var codes = new Tensor<T>(new[] { 2, 8 });
+            var voice = new Tensor<T>(new[] { ((MetaVoice1BOptions)model.GetOptions()).SpeakerEmbeddingDim });
+            for (int i = 0; i < tokens.Length; i++) tokens[i] = numeric.FromDouble(i == 3 ? 2561 : 2177 + i);
+            for (int i = 0; i < codes.Length; i++) codes[i] = numeric.FromDouble(i + 1);
+            for (int i = 0; i < voice.Length; i++) voice[i] = numeric.FromDouble(0.1 * (i + 1));
+            model.TrainingSpeakerDrawForAudit = 0.9;
+            model.Train(new AiDotNet.TextToSpeech.TtsTrainingSample<T> { Tokens = tokens, CodecTokens = codes, SpeakerReference = voice });
+            return TtsPaperNumerics.Fingerprint(model.GetParameters().Select(value => numeric.ToDouble(value)));
+        }
         if (option is "RawDecoderOutput" or "EnhanceOutput")
         {
             try { return TtsPaperNumerics.Fingerprint(model.Predict(input).Select(value => numeric.ToDouble(value))); }

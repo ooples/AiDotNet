@@ -89,7 +89,7 @@ public partial class MetaVoice1B<T>
             else
             {
                 var audio = reference ?? sample.Audio ?? throw new ArgumentException("Supply a speaker recording or embedding.", nameof(sample));
-                speaker = Engine.Reshape(ExtractSpeakerEmbedding(audio, reference is null ? _options.SampleRate : _options.ReferenceSampleRate), new[] { 1, SpeakerEmbeddingDim });
+                speaker = Engine.Reshape(ExtractSpeakerEmbedding(audio, reference is null ? DecoderSampleRate : _options.ReferenceSampleRate), new[] { 1, SpeakerEmbeddingDim });
             }
         }
         var logits = model.Forward(new[] { input }, speaker, training: IsTrainingMode,
