@@ -144,7 +144,16 @@ public abstract partial class VisionLanguageModelBase<T> : NeuralNetworkBase<T>,
         {
             if (PromptVocabularySize <= 0 || EmbeddingDim <= 0 || IsOnnxMode)
                 return null;
-            return _promptEmbedding ??= new EmbeddingLayer<T>(PromptVocabularySize, EmbeddingDim);
+            // Built after the constructor, so it takes its seed from the model's own sequence; otherwise it would differ
+            // between two models with the same seed.
+            if (_promptEmbedding is null)
+            {
+                BuildFromConstructionSequence(
+                    "prompt-embedding",
+                    () => _promptEmbedding = new EmbeddingLayer<T>(PromptVocabularySize, EmbeddingDim));
+            }
+
+            return _promptEmbedding;
         }
     }
 

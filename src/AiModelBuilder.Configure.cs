@@ -309,6 +309,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
     /// <b>For Beginners:</b> This is the main "brain" of your AI model - the algorithm that will
     /// learn patterns from your data and make predictions. Different algorithms work better for
     /// different types of problems, so you can choose the one that fits your needs.
+    /// <para>Construct the model with the architecture, settings and weights you need. The builder
+    /// selects the engine for training, and the result applies its inference settings for each call.</para>
     /// </remarks>
     public IAiModelBuilder<T, TInput, TOutput> ConfigureModel(IFullModel<T, TInput, TOutput> model)
     {
@@ -1515,7 +1517,19 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         RefuseTransformedDataLoader();
         ResetTrainingReport();
         ResetPerBuildRobustnessState();
+
+        // The scope flows through every build route and its workers. Only the result retains the engine on success.
+        using var lease = ApplyGpuConfigurationCore();
+        using var engineScope = lease.Enter();
         ThrowIfRowDataNeverReachesTraining();
+        ReportAccelerationIfRequested();
+        var result = await BuildOnSelectedEngineAsync(cancellationToken).ConfigureAwait(false);
+        result.BindModelEngine(lease, _gpuAccelerationConfig?.EnableForInference ?? true);
+        return result;
+    }
+
+    private async Task<AiModelResult<T, TInput, TOutput>> BuildOnSelectedEngineAsync(CancellationToken cancellationToken)
+    {
 
         // Propagate the builder's license key to ModelPersistenceGuard so it can
         // validate during serialize/deserialize operations within BuildAsync.
@@ -1737,9 +1751,6 @@ public partial class AiModelBuilder<T, TInput, TOutput>
 
         // Wire document transformers for inference-only builds
         ConfigureDocumentTransformers(_model);
-
-        // Ensure inference-only builds still honor configured GPU acceleration.
-        ApplyGpuConfiguration();
 
         var optimizationResult = new OptimizationResult<T, TInput, TOutput>
         {
@@ -2105,9 +2116,6 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         var profilerSession = CreateProfilerSession();
         using var _ = profilerSession?.Scope("BuildMetaLearningInternalAsync");
 
-        // Apply GPU configuration first
-        ApplyGpuConfiguration();
-
         // Apply memory management configuration (gradient checkpointing, etc.)
         ApplyMemoryConfiguration();
 
@@ -2249,7 +2257,6 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         var profilerSession = CreateProfilerSession();
         using var _ = profilerSession?.Scope("BuildSelfSupervisedInternalAsync");
 
-        ApplyGpuConfiguration();
         ApplyMemoryConfiguration();
 
         if (_model is not IFullModel<T, TInput, TOutput> model)
@@ -2593,9 +2600,6 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         // Create profiler session if profiling is enabled
         var profilerSession = CreateProfilerSession();
         using var _ = profilerSession?.Scope("BuildRLInternalAsync");
-
-        // Apply GPU configuration first (before any operations that might use GPU)
-        ApplyGpuConfiguration();
 
         // Apply memory management configuration (gradient checkpointing, etc.)
         ApplyMemoryConfiguration();
@@ -2987,6 +2991,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             throw new ArgumentException("File path cannot be null or empty.", nameof(filePath));
         }
 
+        using var engineScope = modelResult.EnterModelEngine(training: true);
         if (modelResult.Model is not Interfaces.IModelSerializer serializer)
         {
             throw new InvalidOperationException(
@@ -3135,6 +3140,16 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             throw new FileNotFoundException($"Model file not found: {filePath}", filePath);
         }
 
+        using var lease = AcquireInferenceEngine();
+        using var engineScope = lease.Enter();
+        var loaded = LoadOnSelectedEngine(filePath);
+        loaded.BindModelEngine(lease);
+        return loaded;
+    }
+
+    private AiModelResult<T, TInput, TOutput> LoadOnSelectedEngine(string filePath)
+    {
+
         // Resolve encryption key and validate license/trial
         string? resolvedKey = LicenseKeyResolver.Resolve(_licenseKey);
         byte[]? decryptionToken = null;
@@ -3246,7 +3261,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
 
         using (ModelPersistenceGuard.InternalOperation())
         {
-            return DeserializeModel(decryptedPayload);
+            return DeserializeOnSelectedEngine(decryptedPayload);
         }
     }
 

@@ -1,4 +1,5 @@
 using AiDotNet.NeuralNetworks;
+using AiDotNet.Tests.ModelFamilyTests.Base;
 using AiDotNet.TextToSpeech.FlowDiffusion;
 using Xunit;
 
@@ -63,6 +64,36 @@ public class MaskGctOptionConstraintTests
             return model.GetParameters().Length;
         }
         Assert.True(Run(3) > Run(2));
+    }
+
+    [Fact]
+    public void AcousticTemperatureProbeChangesOnlyTheActualMultistepAcousticCodes()
+    {
+        const string option = nameof(MaskGCTOptions.SemanticToAcousticTemperature);
+        var options = Options();
+        OptionSensitivityFixtureSetup.PrepareOptions(options, option);
+        using var model = new MaskGCT<double>(Architecture(), options);
+        model.SetTrainingMode(false);
+        Assert.NotEqual(OptionSensitivityFixtureSetup.ControlGroup(model, option),
+            OptionSensitivityFixtureSetup.ControlGroup(model, nameof(MaskGCTOptions.TextToSemanticTemperature)));
+
+        var baseline = OptionSensitivityFixtureSetup.MaskGctSampling(model, true);
+        var replay = OptionSensitivityFixtureSetup.MaskGctSampling(model, true);
+        var codes = Assert.IsType<int[,]>(baseline.Acoustic).Cast<int>().ToArray();
+        Assert.Equal(32 * options.NumQuantizers, codes.Length);
+        Assert.All(codes, code => Assert.InRange(code, 0, options.CodebookSize - 1));
+        Assert.Equal(codes, replay.Acoustic!.Cast<int>().ToArray());
+        options.SemanticToAcousticTemperature *= 2;
+        var hotter = OptionSensitivityFixtureSetup.MaskGctSampling(model, true);
+        Assert.Equal(baseline.Semantic, hotter.Semantic);
+        Assert.NotEqual(codes, hotter.Acoustic!.Cast<int>().ToArray());
+
+        // A one-step decode has a fixed temperature, so the same perturbation must have no effect.
+        options.SemanticToAcousticSteps = Enumerable.Repeat(1, options.NumQuantizers).ToArray();
+        var single = OptionSensitivityFixtureSetup.MaskGctSampling(model, true);
+        options.SemanticToAcousticTemperature /= 2;
+        var cooler = OptionSensitivityFixtureSetup.MaskGctSampling(model, true);
+        Assert.Equal(single.Acoustic!.Cast<int>().ToArray(), cooler.Acoustic!.Cast<int>().ToArray());
     }
 
     [Fact]

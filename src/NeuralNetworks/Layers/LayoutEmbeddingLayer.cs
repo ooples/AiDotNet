@@ -121,6 +121,11 @@ public partial class LayoutEmbeddingLayer<T> : LayerBase<T>, IShapeContract
     private readonly EmbeddingLayer<T> _widthEmbeddings;
     private readonly EmbeddingLayer<T> _heightEmbeddings;
 
+    /// <inheritdoc />
+    /// <remarks>The 1-D position table and the four 2-D coordinate tables; only the word table is indexed by token.</remarks>
+    internal override IEnumerable<ILayer<T>> PositionIndexedSubLayers
+        => new ILayer<T>[] { _positionEmbeddings, _xEmbeddings, _yEmbeddings, _widthEmbeddings, _heightEmbeddings };
+
     private readonly int _vocabSize;
     private readonly int _hiddenDim;
     private readonly int _maxSequenceLength;
