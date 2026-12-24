@@ -804,16 +804,49 @@ public class OptimizationResult<T, TInput, TOutput>
         {
             var copy = new DatasetResult
             {
-                ErrorStats = ErrorStats is null ? ErrorStats<T>.Empty() : ErrorStats.WithoutRows(),
-                PredictionStats = PredictionStats ?? PredictionStats<T>.Empty(),
+                NoScoreReason = NoScoreReason,
                 ActualBasicStats = ActualBasicStats ?? BasicStats<T>.Empty(),
                 PredictedBasicStats = PredictedBasicStats ?? BasicStats<T>.Empty(),
                 SurvivalStats = SurvivalStats
             };
+            if (NoScoreReason is null)
+            {
+                copy.ErrorStats = ErrorStats is null ? ErrorStats<T>.Empty() : ErrorStats.WithoutRows();
+                copy.PredictionStats = PredictionStats ?? PredictionStats<T>.Empty();
+            }
+
             copy._x = keepX ? _x : _x.WithoutRows<T>(copy._x.Stored);
             copy._y = keepY ? _y : _y.WithoutRows<T>(copy._y.Stored);
             copy._predictions = _predictions.WithoutRows<T>(copy._predictions.Stored);
             return copy;
+        }
+
+        /// <summary>
+        /// Why there are no scores, or <c>null</c> when there are.
+        /// </summary>
+        /// <remarks>
+        /// <para>The predictions of causal models cannot be compared with the targets. For them
+        /// <see cref="ErrorStats"/> and <see cref="PredictionStats"/> throw an error with this text. Check this
+        /// property first to avoid the error.</para>
+        /// <para><b>For Beginners:</b> If this has a text, the usual scores don't exist for your model, and the text says what
+        /// to look at instead.</para>
+        /// </remarks>
+        [JsonProperty(NullValueHandling = NullValueHandling.Ignore)]
+        public string? NoScoreReason { get; internal set; }
+
+        // A file holds the statistics as they are; reading one that doesn't exist throws only for the caller.
+        [JsonProperty(nameof(ErrorStats))]
+        private ErrorStats<T>? StoredErrorStats
+        {
+            get => NoScoreReason is null ? ErrorStats : null;
+            set => System.Threading.Volatile.Write(ref _errorStats, value);
+        }
+
+        [JsonProperty(nameof(PredictionStats))]
+        private PredictionStats<T>? StoredPredictionStats
+        {
+            get => NoScoreReason is null ? PredictionStats : null;
+            set => System.Threading.Volatile.Write(ref _predictionStats, value);
         }
 
         /// <summary>
@@ -843,9 +876,11 @@ public class OptimizationResult<T, TInput, TOutput>
         /// can guide you in improving it.
         /// </para>
         /// </remarks>
+        /// <exception cref="InvalidOperationException">There are no scores; <see cref="NoScoreReason"/> says why.</exception>
+        [JsonIgnore]
         public ErrorStats<T> ErrorStats
         {
-            get => ReadStatistic(ref _errorStats, ErrorStats<T>.Empty);
+            get => MissingScores.Read(ReadStatistic(ref _errorStats, ErrorStats<T>.Empty), NoScoreReason, "ErrorStats");
             set => System.Threading.Volatile.Write(ref _errorStats, value);
         }
 
@@ -877,9 +912,12 @@ public class OptimizationResult<T, TInput, TOutput>
         /// the underlying patterns rather than just measuring error size.
         /// </para>
         /// </remarks>
+        /// <exception cref="InvalidOperationException">There are no scores; <see cref="NoScoreReason"/> says why.</exception>
+        [JsonIgnore]
         public PredictionStats<T> PredictionStats
         {
-            get => ReadStatistic(ref _predictionStats, PredictionStats<T>.Empty);
+            get => MissingScores.Read(
+                ReadStatistic(ref _predictionStats, PredictionStats<T>.Empty), NoScoreReason, "PredictionStats");
             set => System.Threading.Volatile.Write(ref _predictionStats, value);
         }
 
