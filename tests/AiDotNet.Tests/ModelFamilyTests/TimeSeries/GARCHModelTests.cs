@@ -265,4 +265,49 @@ public class GARCHModelTests : TimeSeriesModelTestBase
         };
         Xunit.Assert.Throws<NotSupportedException>(() => other.PredictVariance(5));
     }
+
+    [Xunit.Fact(Timeout = 120000)]
+    public async System.Threading.Tasks.Task Null_input_is_refused_although_a_constant_mean_reads_none()
+    {
+        await System.Threading.Tasks.Task.Yield();
+        var (x, y) = Returns(100);
+        var model = new GARCHModel<double>();
+        model.Train(x, y);
+#pragma warning disable CS8625 // the null is the point of the test
+        Xunit.Assert.Throws<ArgumentNullException>(() => model.PredictSingle(null));
+#pragma warning restore CS8625
+    }
+
+    // The first 12 values have no shock under a mean with a seasonal difference, so the variance equation is the one of a
+    // model fitted to the seasonal differences themselves.
+    [Xunit.Fact(Timeout = 120000)]
+    public async System.Threading.Tasks.Task Values_a_differenced_mean_uses_up_are_not_shocks()
+    {
+        await System.Threading.Tasks.Task.Yield();
+        var (_, shocks) = Returns(400);
+        const int period = 12;
+        int n = shocks.Length + period;
+        var y = new Vector<double>(n);
+        var times = new Matrix<double>(n, 1);
+        for (int t = 0; t < n; t++)
+        {
+            times[t, 0] = t;
+            y[t] = t < period ? 50.0 + t : y[t - period] + shocks[t - period];
+        }
+
+        GARCHModel<double> Fitted(ITimeSeriesModel<double> mean, Matrix<double> x, Vector<double> series)
+        {
+            var model = new GARCHModel<double>(new GARCHModelOptions<double> { MeanModel = mean });
+            model.Train(x, series);
+            return model;
+        }
+
+        var seasonal = Fitted(new SARIMAModel<double>(new SARIMAOptions<double> { P = 0, SeasonalD = 1, SeasonalPeriod = period }), times, y);
+        var plain = Fitted(
+            new ARIMAModel<double>(new ARIMAOptions<double> { Trend = AiDotNet.Enums.AutoRegressiveTrend.None }),
+            times.GetSubMatrix(0, 0, shocks.Length, 1), shocks);
+
+        double[] expected = plain.ForecastVariance(5).ToArray(), actual = seasonal.ForecastVariance(5).ToArray();
+        for (int h = 0; h < 5; h++) Xunit.Assert.InRange(actual[h] / expected[h], 1.0 - 1e-3, 1.0 + 1e-3);
+    }
 }

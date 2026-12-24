@@ -213,6 +213,9 @@ public partial class GARCHModel<T> : TimeSeriesModelBase<T>
     [AiDotNet.Attributes.FittedParameter(InputSized = true)]
     private Vector<T> _conditionalVariances;
 
+    // How many training values have no shock: a mean with differencing does not know the level the series starts from.
+    private int _rowsWithoutShock;
+
     /// <summary>
     /// Initializes a new instance of the <see cref="GARCHModel{T}"/> class with the specified options.
     /// </summary>
@@ -737,7 +740,8 @@ public partial class GARCHModel<T> : TimeSeriesModelBase<T>
     /// </remarks>
     private void CalculateResidualsAndVariances(Vector<T> residuals)
     {
-        double[] e = ArimaEstimation.ToDoubles(residuals);
+        int without = Math.Min(_rowsWithoutShock, residuals.Length);
+        double[] e = ArimaEstimation.ToDoubles(residuals).Skip(without).ToArray();
         int n = e.Length;
         double minVariance = VarianceFloorDouble;
         double unconditionalVariance = n > 1 ? StatisticsHelper<double>.CalculateVariance(new Vector<double>(e)) : minVariance;
@@ -765,7 +769,7 @@ public partial class GARCHModel<T> : TimeSeriesModelBase<T>
             s2[t] = variance < minVariance ? minVariance : variance;
         }
 
-        _conditionalVariances = ArimaEstimation.ToVector<T>(s2);
+        _conditionalVariances = ArimaEstimation.ToVector<T>(Enumerable.Repeat(unconditionalVariance, without).Concat(s2).ToArray());
     }
 
     /// <summary>
@@ -925,6 +929,7 @@ public partial class GARCHModel<T> : TimeSeriesModelBase<T>
         _beta = new Vector<T>(_garchOptions.GARCHOrder);
         _residuals = new Vector<T>(0);
         _conditionalVariances = new Vector<T>(0);
+        _rowsWithoutShock = 0;
 
         // Initialize with reasonable default values
         InitializeParameters();
@@ -1055,14 +1060,14 @@ public partial class GARCHModel<T> : TimeSeriesModelBase<T>
         _residuals = (Vector<T>)Engine.Subtract(y, meanPredictions);
 
         // A mean with differencing does not know the level the series starts from: that is no shock to its variance.
-        int startUp = _meanModel is TimeSeriesModelBase<T> mean ? Math.Min(mean.StartUpRows, _residuals.Length) : 0;
-        _residuals.AsWritableSpan().Slice(0, startUp).Fill(NumOps.Zero);
+        _rowsWithoutShock = _meanModel is TimeSeriesModelBase<T> mean ? Math.Min(mean.StartUpRows, _residuals.Length) : 0;
+        _residuals.AsWritableSpan().Slice(0, _rowsWithoutShock).Fill(NumOps.Zero);
 
         // Step 3: Initialize GARCH parameters
         InitializeParameters();
 
         // Step 4: Estimate GARCH parameters using Maximum Likelihood Estimation
-        EstimateParameters(_residuals);
+        EstimateParameters(ArimaEstimation.ToVector<T>(ArimaEstimation.ToDoubles(_residuals).Skip(_rowsWithoutShock).ToArray()));
 
         // Step 5: Calculate final residuals and conditional variances
         CalculateResidualsAndVariances(_residuals);
@@ -1127,6 +1132,8 @@ public partial class GARCHModel<T> : TimeSeriesModelBase<T>
     {
         // Make sure we have some volatility estimate to work with
         EnsureFitted();
+
+        if (input is null) throw new ArgumentNullException(nameof(input));
 
         // Get the mean prediction from the mean model
         // A constant mean, the default, uses no past values.
