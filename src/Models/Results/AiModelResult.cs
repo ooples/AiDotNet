@@ -6139,10 +6139,66 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
     private readonly object _serializeViewLock = new();
 
     private byte[] SerializeView(ModelSaveOptions? options)
+        => WithSavedView(options, modelInJson: true, (_, settings) =>
+        {
+            // Serialize the object to JSON bytes
+            var jsonBytes = Encoding.UTF8.GetBytes(JsonConvert.SerializeObject(this, settings));
+
+            // Apply compression if configured
+            var compressionConfig = DeploymentConfiguration?.Compression;
+            return compressionConfig != null && compressionConfig.Mode != ModelCompressionMode.None
+                ? CompressionHelper.Compress(jsonBytes, compressionConfig)
+                : jsonBytes;
+        });
+
+    /// <summary>
+    /// Writes the complete result to a file, the model's bytes beside the JSON. Both ways to save a result
+    /// (<see cref="SaveModel(string, ModelSaveOptions?)"/> and the builder's) end here; the caller has checked the licence.
+    /// </summary>
+    /// <param name="licenseKey">The key to encrypt with; <c>null</c> writes the file unencrypted.</param>
+    internal void SaveToFile(
+        string filePath, ModelSaveOptions? options, string? licenseKey, byte[]? decryptionToken, ModelFileMetadata metadata)
+    {
+        lock (_serializeViewLock)
+        {
+            WithSavedView(options, modelInJson: false, (model, settings) =>
+            {
+                if (model is null)
+                    throw new InvalidOperationException("This result holds no model, so there is nothing to save.");
+
+                var flags = ModelResultFileFlags.HasBestSolution;
+                if (PreprocessingInfo is { } preprocessing && (preprocessing.IsFitted || preprocessing.IsTargetFitted))
+                    flags |= ModelResultFileFlags.PredictionsNeedResult;
+                if (ModelMetaData is { OffersModelData: true })
+                    flags |= ModelResultFileFlags.HasMetadataModelData;
+
+                var shape = model as IModelShape;
+                ModelResultFile.Save(filePath, model, shape?.GetInputShape() ?? [], shape?.GetOutputShape() ?? [], metadata,
+                    flags, DeploymentConfiguration?.Compression, licenseKey, decryptionToken,
+                    json =>
+                    {
+                        using var text = new StreamWriter(json, new UTF8Encoding(false), 1 << 16, leaveOpen: true);
+                        JsonSerializer.Create(settings).Serialize(text, this);
+                    });
+                return true;
+            });
+        }
+    }
+
+    /// <summary>
+    /// Puts the state that is saved into this instance, runs <paramref name="write"/> and puts the full state back.
+    /// </summary>
+    /// <param name="modelInJson">
+    /// True when the JSON carries the model's bytes; false when they are written separately and must not be in it.
+    /// </param>
+    private TWritten WithSavedView<TWritten>(
+        ModelSaveOptions? options, bool modelInJson,
+        Func<IFullModel<T, TInput, TOutput>?, JsonSerializerSettings, TWritten> write)
     {
         bool includeTrainingData = options?.IncludeTrainingData ?? false;
         var fullOptimizationResult = OptimizationResult;
         var fullCrossValidationResult = CrossValidationResult;
+        var fullSerializedModelData = SerializedModelData;
         try
         {
             var modelToSerialize = Model ?? OptimizationResult?.BestSolution;
@@ -6152,7 +6208,7 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
                 // Wrap in InternalOperation to avoid double-counting (guard already fired above)
                 using (ModelPersistenceGuard.InternalOperation())
                 {
-                    SerializedModelData = modelToSerialize.Serialize();
+                    SerializedModelData = modelInJson ? modelToSerialize.Serialize() : [];
                     CompiledProgram = ExportCompiledProgram();
                 }
 
@@ -6169,7 +6225,7 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
                 SerializationBinder = new SafeSerializationBinder(),
                 Converters = JsonConverterRegistry.GetAllConverters(),
                 Formatting = Formatting.Indented,
-                ContractResolver = new AiModelResultContractResolver()
+                ContractResolver = new AiModelResultContractResolver(omitMetadataModelData: !modelInJson)
             };
 
             // Prediction-only by default: the JSON is written from a view of this result that holds no data rows.
@@ -6191,20 +6247,11 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
                 CrossValidationResult = null;
             }
 
-            // Serialize the object to JSON bytes
-            var jsonString = JsonConvert.SerializeObject(this, settings);
-            var jsonBytes = Encoding.UTF8.GetBytes(jsonString);
-
-            // Apply compression if configured
-            var compressionConfig = DeploymentConfiguration?.Compression;
-            if (compressionConfig != null && compressionConfig.Mode != ModelCompressionMode.None)
-            {
-                return CompressionHelper.Compress(jsonBytes, compressionConfig);
-            }
-
-            return jsonBytes;
+            return write(modelToSerialize, settings);
         }
-        catch (Exception ex)
+        // Writing to a file can also fail for reasons that aren't about the model; those are reported as they are.
+        catch (Exception ex) when (modelInJson
+            || ex is not (IOException or UnauthorizedAccessException or PlatformNotSupportedException))
         {
             throw new InvalidOperationException($"Failed to serialize the model: {ex.Message}", ex);
         }
@@ -6212,6 +6259,7 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
         {
             OptimizationResult = fullOptimizationResult;
             CrossValidationResult = fullCrossValidationResult;
+            if (!modelInJson) SerializedModelData = fullSerializedModelData;
         }
     }
 
@@ -6441,7 +6489,15 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
         Helpers.ModelPersistenceGuard.EnforceBeforeSave();
         using (Helpers.ModelPersistenceGuard.InternalOperation())
         {
-            File.WriteAllBytes(filePath, Serialize(options));
+            if ((Model ?? OptimizationResult?.BestSolution) is null)
+            {
+                // Nothing to name in a file header: such a result is still written as plain JSON.
+                File.WriteAllBytes(filePath, Serialize(options));
+                return;
+            }
+
+            SaveToFile(filePath, options, licenseKey: null, decryptionToken: null,
+                ModelFileMetadata.FromExportConfig(DeploymentConfiguration?.Export, typeof(T)));
         }
     }
 

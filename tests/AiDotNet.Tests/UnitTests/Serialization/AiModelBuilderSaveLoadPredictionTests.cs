@@ -142,6 +142,25 @@ public class AiModelBuilderSaveLoadPredictionTests
         Assert.Equal(expected, loaded.Predict(x).ToArray());
     }
 
+    /// <summary>A file name without a folder means the current folder, for both ways to save.</summary>
+    [Fact(Timeout = 120000)]
+    public async Task FileNameWithoutFolder_IsSavedInTheCurrentFolder()
+    {
+        var (builder, result, x, expected) = await Train(Kind.Ridge);
+        string name = $"aidn-{Guid.NewGuid():N}.model";
+        try
+        {
+            builder.SaveModel(result, name);
+            Assert.Equal(expected, new AiModelBuilder<double, Matrix<double>, Vector<double>>().LoadModel(name).Predict(x).ToArray());
+            result.SaveModel(name);
+            Assert.Equal(expected, new AiModelBuilder<double, Matrix<double>, Vector<double>>().LoadModel(name).Predict(x).ToArray());
+        }
+        finally
+        {
+            File.Delete(name);
+        }
+    }
+
     /// <summary>A network can only be built from an architecture, so loading must rebuild it from what the file holds.</summary>
     [Fact(Timeout = 120000)]
     public Task Network_WithTargetScaling_GivesTheSameAnswers() => WithFile(async path =>

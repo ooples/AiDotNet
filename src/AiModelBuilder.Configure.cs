@@ -2967,19 +2967,10 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             throw new ArgumentException("File path cannot be null or empty.", nameof(filePath));
         }
 
-        if (modelResult.Model is not Interfaces.IModelSerializer serializer)
+        if (modelResult.Model is null)
         {
-            throw new InvalidOperationException(
-                "The model does not implement IModelSerializer. " +
-                "Cannot save as encrypted AIMF format.");
+            throw new InvalidOperationException("The result holds no model, so there is nothing to save.");
         }
-
-        int[] inputShape = modelResult.Model is Interfaces.IModelShape shape
-            ? shape.GetInputShape()
-            : Array.Empty<int>();
-        int[] outputShape = modelResult.Model is Interfaces.IModelShape outShape
-            ? outShape.GetOutputShape()
-            : Array.Empty<int>();
 
         // Resolve encryption key: license key > build key > trial key
         string? resolvedKey = LicenseKeyResolver.Resolve(_licenseKey);
@@ -3031,12 +3022,10 @@ public partial class AiModelBuilder<T, TInput, TOutput>
 
         using (ModelPersistenceGuard.InternalOperation())
         {
-            ModelLoader.SaveEncryptedWithMetadata(serializer, filePath, resolvedKey, inputShape, outputShape,
-                SerializationFormat.Binary, dynamicShapeInfo: null, decryptionToken,
-                ModelFileMetadata.FromExportConfig(_exportConfig, typeof(T)),
-                // The complete result, not only the model: without the preprocessing and the target scaling the
-                // loaded model would answer from unscaled inputs, or on the scaled target.
-                payload: ModelResultPayload.Wrap(modelResult.Serialize()));
+            // The complete result, not only the model: without the preprocessing and the target scaling the loaded
+            // model would answer from unscaled inputs, or on the scaled target.
+            modelResult.SaveToFile(filePath, options: null, resolvedKey, decryptionToken,
+                ModelFileMetadata.FromExportConfig(_exportConfig, typeof(T)));
         }
 
         // Record trial operation only after save succeeded

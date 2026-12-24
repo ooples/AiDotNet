@@ -1,5 +1,6 @@
 using System.Security.Cryptography;
 using System.Text;
+using AiDotNet.Enums;
 
 namespace AiDotNet.Helpers;
 
@@ -379,6 +380,30 @@ internal static class ModelPayloadEncryption
     }
 
 #if !AIDN_LEGACY_TFM
+    /// <summary>
+    /// Makes the key for a new file whose payload is encrypted in chunks, by the same rule as <see cref="Encrypt"/>
+    /// and <see cref="EncryptSigned"/>. The caller clears the key after use.
+    /// </summary>
+    internal static (byte[] Key, byte[] Salt, PayloadEncryptionScheme Scheme) CreateFileKey(
+        string licenseKey, byte[]? decryptionToken)
+    {
+        if (string.IsNullOrWhiteSpace(licenseKey))
+            throw new ArgumentException("License key cannot be null or empty.", nameof(licenseKey));
+
+        var salt = RandomNumberGenerator.GetBytes(SaltSize);
+        if (!BuildKeyProvider.IsOfficialBuild)
+            return (DeriveKey(ModelKeyMaterial(licenseKey), salt), salt, PayloadEncryptionScheme.AesGcm256);
+
+        if (!AssemblyIntegrityChecker.VerifyIntegrity())
+        {
+            throw new CryptographicException(
+                "Assembly integrity check failed. The library may have been tampered with.");
+        }
+
+        return (DeriveSignedKey(ModelKeyMaterial(licenseKey), salt, decryptionToken), salt,
+            PayloadEncryptionScheme.AesGcm256Signed);
+    }
+
     /// <summary>
     /// Derives a 256-bit AES key from a license key string and salt using PBKDF2-SHA256.
     /// </summary>

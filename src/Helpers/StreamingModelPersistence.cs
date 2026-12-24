@@ -90,6 +90,36 @@ internal static class StreamingModelPersistence
         if (model is null) throw new ArgumentNullException(nameof(model));
         if (writePayload is null) throw new ArgumentNullException(nameof(writePayload));
 
+        WriteAtomically(filePath, file =>
+        {
+            long lengthOffset = ModelFileHeader.WriteStreamingHeader(
+                file, model, inputShape, outputShape, SerializationFormat.Binary, dynamicShapeInfo);
+            long payloadStart = file.Position;
+            using (var payload = PayloadWindowStream.ForWriting(file))
+            {
+                writePayload(payload);
+                payload.Flush();
+            }
+
+            long payloadLength = file.Length - payloadStart;
+            file.Position = lengthOffset;
+            using (var writer = new BinaryWriter(file, System.Text.Encoding.UTF8, leaveOpen: true))
+            {
+                writer.Write(payloadLength);
+                writer.Flush();
+            }
+        });
+    }
+
+    /// <summary>
+    /// Lets <paramref name="write"/> fill a new file, and puts it at <paramref name="filePath"/> only once it is complete.
+    /// </summary>
+    internal static void WriteAtomically(string filePath, Action<FileStream> write)
+    {
+        if (string.IsNullOrWhiteSpace(filePath))
+            throw new ArgumentException("File path cannot be null or empty.", nameof(filePath));
+        if (write is null) throw new ArgumentNullException(nameof(write));
+
         string fullPath = Path.GetFullPath(filePath);
         string? directory = Path.GetDirectoryName(fullPath);
         if (!string.IsNullOrEmpty(directory) && !Directory.Exists(directory))
@@ -104,23 +134,7 @@ internal static class StreamingModelPersistence
         {
             using (var file = new FileStream(tempPath, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None, FileBufferSize))
             {
-                long lengthOffset = ModelFileHeader.WriteStreamingHeader(
-                    file, model, inputShape, outputShape, SerializationFormat.Binary, dynamicShapeInfo);
-                long payloadStart = file.Position;
-                using (var payload = PayloadWindowStream.ForWriting(file))
-                {
-                    writePayload(payload);
-                    payload.Flush();
-                }
-
-                long payloadLength = file.Length - payloadStart;
-                file.Position = lengthOffset;
-                using (var writer = new BinaryWriter(file, System.Text.Encoding.UTF8, leaveOpen: true))
-                {
-                    writer.Write(payloadLength);
-                    writer.Flush();
-                }
-
+                write(file);
                 file.Flush(flushToDisk: true);
             }
 

@@ -349,6 +349,18 @@ public class ModelMetadata<T>
         }
     }
 
+    /// <summary>True when <see cref="ModelData"/> has bytes to offer, now or by a deferred serialization it doesn't run.</summary>
+    internal bool OffersModelData
+    {
+        get
+        {
+            lock (_modelDataSync)
+            {
+                return _modelDataProvider is not null || _modelData is { Length: > 0 };
+            }
+        }
+    }
+
     private readonly object _modelDataSync = new object();
     private byte[]? _modelData = Array.Empty<byte>();
     private Func<byte[]>? _modelDataProvider;

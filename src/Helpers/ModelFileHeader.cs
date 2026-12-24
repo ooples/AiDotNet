@@ -441,6 +441,98 @@ public static class ModelFileHeader
         return lengthOffset;
     }
 
+    /// <summary>
+    /// The version of files that hold a complete result (<see cref="ModelResultFile"/>). Files that hold only a model
+    /// keep <see cref="CurrentEnvelopeVersion"/>, so readers of that version still open them.
+    /// </summary>
+    internal const int ResultEnvelopeVersion = 3;
+
+    /// <summary>Where the fields are that are filled in after the payload has been written.</summary>
+    internal readonly struct ResultHeaderPositions
+    {
+        internal ResultHeaderPositions(long start, long? digest, long payloadLength)
+        {
+            Start = start;
+            Digest = digest;
+            PayloadLength = payloadLength;
+        }
+
+        internal long Start { get; }
+        internal long? Digest { get; }
+        internal long PayloadLength { get; }
+    }
+
+    /// <summary>
+    /// Writes the header of a file that holds a complete result: the fields every AIMF file has, then the content
+    /// version, the flags, the compression, the chunk size and the payload length.
+    /// </summary>
+    internal static ResultHeaderPositions WriteResultHeader(
+        Stream destination,
+        IModelSerializer model,
+        int[] inputShape,
+        int[] outputShape,
+        ModelFileMetadata metadata,
+        PayloadEncryptionScheme scheme,
+        byte[]? salt,
+        byte[]? noncePrefix,
+        ModelResultFileFlags flags,
+        ModelResultFileCompression compression,
+        int chunkSize)
+    {
+        bool encrypted = scheme != PayloadEncryptionScheme.None;
+        byte[]? nonce = null;
+        if (encrypted)
+        {
+            if (noncePrefix is null) throw new ArgumentNullException(nameof(noncePrefix));
+            nonce = new byte[12];
+            Buffer.BlockCopy(noncePrefix, 0, nonce, 0, noncePrefix.Length);
+        }
+
+        long start = destination.Position;
+        using var writer = new BinaryWriter(destination, System.Text.Encoding.UTF8, leaveOpen: true);
+        // Every chunk of an encrypted payload carries its own tag, so the header's tag stays zero and there is no digest.
+        WriteHeaderFields(writer, model, inputShape, outputShape, SerializationFormat.Binary, null, scheme, salt, nonce,
+            encrypted ? new byte[16] : null, metadata, encrypted ? null : new byte[PayloadDigestBytes], ResultEnvelopeVersion);
+        writer.Flush();
+        long? digest = encrypted ? null : destination.Position - PayloadDigestBytes;
+        writer.Write(ModelResultFile.ContentVersion);
+        writer.Write((int)flags);
+        writer.Write((int)compression);
+        writer.Write(chunkSize);
+        writer.Flush();
+        long payloadLength = destination.Position;
+        writer.Write(0L);
+        writer.Flush();
+        return new ResultHeaderPositions(start, digest, payloadLength);
+    }
+
+    /// <summary>Hashes the header up to the payload length, to bind an encrypted payload to it.</summary>
+    internal static byte[] HashResultHeader(Stream file, ResultHeaderPositions positions)
+    {
+        using var header = new PayloadWindowStream(file, positions.Start, positions.PayloadLength - positions.Start);
+        using var sha = System.Security.Cryptography.SHA256.Create();
+        return sha.ComputeHash(header);
+    }
+
+    /// <summary>Fills in what is known only after the payload has been written.</summary>
+    internal static void CompleteResultHeader(
+        Stream file, ResultHeaderPositions positions, long payloadLength, byte[]? digest)
+    {
+        using var writer = new BinaryWriter(file, System.Text.Encoding.UTF8, leaveOpen: true);
+        if (positions.Digest is { } digestPosition)
+        {
+            if (digest is null || digest.Length != PayloadDigestBytes)
+                throw new ArgumentException($"The payload digest must be {PayloadDigestBytes} bytes.", nameof(digest));
+            file.Position = digestPosition;
+            writer.Write(digest);
+            writer.Flush();
+        }
+
+        file.Position = positions.PayloadLength;
+        writer.Write(payloadLength);
+        writer.Flush();
+    }
+
     private static void WriteHeaderFields(
         BinaryWriter writer,
         IModelSerializer model,
@@ -453,7 +545,8 @@ public static class ModelFileHeader
         byte[]? nonce,
         byte[]? tag,
         ModelFileMetadata metadata,
-        byte[]? payloadDigest)
+        byte[]? payloadDigest,
+        int envelopeVersion = CurrentEnvelopeVersion)
     {
         inputShape ??= Array.Empty<int>();
         outputShape ??= Array.Empty<int>();
@@ -466,7 +559,7 @@ public static class ModelFileHeader
         writer.Write(AimfMagic);
 
         // Envelope version
-        writer.Write(CurrentEnvelopeVersion);
+        writer.Write(envelopeVersion);
 
         // Serialization format
         writer.Write((int)format);

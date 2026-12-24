@@ -16,8 +16,16 @@ internal sealed class AiModelResultContractResolver : DefaultContractResolver
 {
     private readonly bool _hasFactoryModel;
 
-    internal AiModelResultContractResolver(bool hasFactoryModel = false)
-        => _hasFactoryModel = hasFactoryModel;
+    private readonly bool _omitMetadataModelData;
+
+    /// <param name="omitMetadataModelData">
+    /// Leaves <c>ModelMetadata.ModelData</c> out: a result file stores the model's bytes once, beside the JSON.
+    /// </param>
+    internal AiModelResultContractResolver(bool hasFactoryModel = false, bool omitMetadataModelData = false)
+    {
+        _hasFactoryModel = hasFactoryModel;
+        _omitMetadataModelData = omitMetadataModelData;
+    }
 
     /// <summary>A shared resolver: it keeps the contracts it has built, and is safe to use from several threads.</summary>
     internal static AiModelResultContractResolver Instance { get; } = new();
@@ -33,6 +41,14 @@ internal sealed class AiModelResultContractResolver : DefaultContractResolver
             foreach (var property in properties)
                 if (property.UnderlyingName == "BestSolution")
                     property.ShouldDeserialize = _ => false;
+        }
+
+        if (_omitMetadataModelData && type.IsGenericType
+            && type.GetGenericTypeDefinition() == typeof(AiDotNet.Models.ModelMetadata<>))
+        {
+            properties = properties
+                .Where(p => p.UnderlyingName != nameof(AiDotNet.Models.ModelMetadata<double>.ModelData))
+                .ToList();
         }
 
         if (IsNeuralNetworkArchitecture(type) || IsOrDerivesFromRawGeneric(type, typeof(NeuralNetworkBase<>)))
