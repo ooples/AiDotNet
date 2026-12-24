@@ -191,6 +191,30 @@ public class WavLMSpeakerPaperTests
         Assert.Equal(expected, model.EvaluateHeldOutLoss(input, target, loss), 9);
     }
 
+    [Theory]
+    [InlineData(0.0, 0.0)]
+    [InlineData(1.0, 1.0)]
+    [InlineData(0.5, 0.5)]
+    [InlineData(-1.0, 2.0)]
+    public void SameWidthEmbeddingTargets_UseEmbeddingLossForTrainingAndEvaluation(double first, double second)
+    {
+        using var model = Create(("Seed", 3), ("NumTrainingSpeakers", 5), ("WeightDecay", 0.0));
+        var input = Clips();
+        var target = Labels();
+        // Leave the first row one-hot. A single invalid row makes this an embedding batch.
+        target[1, 0] = first;
+        target[1, 4] = second;
+        var loss = model.DefaultLossFunction;
+        double expected = loss.ComputeTapeLoss(model.Predict(input), target).ToArray()[0];
+        Assert.Equal(expected, model.EvaluateHeldOutLoss(input, target, loss), 9);
+
+        var speakerWeights = model.Head.Speakers!.Weights.ToArray();
+        var embeddingWeights = First(model.Head.Output).ToArray();
+        model.Train(input, target);
+        Assert.Equal(speakerWeights, model.Head.Speakers!.Weights.ToArray());
+        Assert.NotEqual(embeddingWeights, First(model.Head.Output).ToArray());
+    }
+
     [Fact]
     public void SpeakerLabels_TrainOneRecordingAndSurviveACopy()
     {
