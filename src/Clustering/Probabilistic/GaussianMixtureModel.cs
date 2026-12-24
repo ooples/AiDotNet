@@ -71,6 +71,7 @@ public partial class GaussianMixtureModel<T> : ClusteringBase<T>
     [AiDotNet.Attributes.FittedParameter]
     private Tensor<T>? _covariances;
     [AiDotNet.Attributes.FittedParameter]
+    [AiDotNet.Attributes.TrainingRows]
     private Matrix<T>? _responsibilities;
     private T _lowerBound = MathHelper.GetNumericOperations<T>().Zero;
 

@@ -544,8 +544,8 @@ public partial class QMIXAgent<T> : DeepReinforcementLearningAgentBase<T>
         int read = 0, row = 0;
         T[] rewards = rows is null ? [] : Engine.TensorSlice(rows, [0, joint + states], [stored.Count, 1]).ToVector().ToArray();
 
-        Array.Clear(_episodes, 0, _episodes.Length);
-        _collecting = new Episode();
+        var decoded = new Episode?[_episodes.Length];
+        var collecting = new Episode();
         for (int slot = 0; read < layout.Length; slot++)
         {
             var header = Next(3);
@@ -569,9 +569,13 @@ public partial class QMIXAgent<T> : DeepReinforcementLearningAgentBase<T>
                 episode.Available.Add(Next(1)[0] == 0 ? null : Next(agents * _options.ActionSize).Select(has => has != 0).ToArray());
             }
 
-            if (finished) _episodes[slot] = episode;
-            else _collecting = episode;
+            if (finished) decoded[slot] = episode;
+            else collecting = episode;
         }
+
+        Expect(row == stored.Count);
+        decoded.CopyTo(_episodes, 0);
+        _collecting = collecting;
 
         int[] Next(int count)
         {

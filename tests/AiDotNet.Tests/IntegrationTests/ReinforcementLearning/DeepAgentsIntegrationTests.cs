@@ -106,6 +106,7 @@ public class DeepAgentsIntegrationTests
             ReplayBufferSize = 4,
             TargetUpdateFrequency = 1,
             WarmupSteps = 0,
+            TrainFrequency = 1,
             EpsilonStart = 0.0,
             EpsilonEnd = 0.0,
             EpsilonDecay = 1.0,
@@ -126,6 +127,7 @@ public class DeepAgentsIntegrationTests
             ReplayBufferSize = 4,
             TargetUpdateFrequency = 1,
             WarmupSteps = 0,
+            TrainFrequency = 1,
             EpsilonStart = 0.0,
             EpsilonEnd = 0.0,
             EpsilonDecay = 1.0,
@@ -146,6 +148,7 @@ public class DeepAgentsIntegrationTests
             ReplayBufferSize = 4,
             TargetUpdateFrequency = 1,
             WarmupSteps = 0,
+            TrainFrequency = 1,
             EpsilonStart = 0.0,
             EpsilonEnd = 0.0,
             EpsilonDecay = 1.0,
@@ -167,6 +170,7 @@ public class DeepAgentsIntegrationTests
             BatchSize = 1,
             ReplayBufferSize = 4,
             WarmupSteps = 0,
+            TrainFrequency = 1,
             EpsilonStart = 0.0,
             EpsilonEnd = 0.0,
             EpsilonDecay = 1.0,
@@ -635,6 +639,8 @@ public class DeepAgentsIntegrationTests
 
         var loss = agent.Train();
         Assert.False(double.IsNaN(loss), $"{agent.GetType().Name} Train returned NaN.");
+        if (agent is DeepQAgentBase<double>)
+            Assert.Equal(1.0, agent.GetMetrics()["Updates"]);
         AssertAgentState(agent, supportsSerialization);
     }
 

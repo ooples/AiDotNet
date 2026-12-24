@@ -17,6 +17,9 @@ namespace AiDotNet.ReinforcementLearning.Agents.DDPG;
 internal sealed partial class StateThenActionLayer<T> : LayerBase<T>, IShapeContract
 {
     private readonly int _stateSize, _actionSize, _hidden;
+    // Only the state feeds this projection. Declare its width so counting and restoring
+    // the critic before the first forward pass include these weights and biases.
+    [SubLayerInput("_stateSize")]
     private readonly DenseLayer<T> _state;
 
     /// <inheritdoc/>
@@ -36,8 +39,6 @@ internal sealed partial class StateThenActionLayer<T> : LayerBase<T>, IShapeCont
         InitializationStrategy = initializationStrategy;
         _state = new DenseLayer<T>(hidden, (IActivationFunction<T>)new ReLUActivation<T>(), initializationStrategy);
         RegisterSubLayer(_state);
-        // The state width is known, so the weights exist before the first forward pass.
-        _state.ResolveShapesOnly(new[] { stateSize });
     }
 
     /// <summary>The number of state values.</summary>

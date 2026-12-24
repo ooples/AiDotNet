@@ -5,11 +5,18 @@ namespace AiDotNet.ReinforcementLearning.Agents;
 /// <summary>Draws weights and biases uniformly from a fixed symmetric range, using the agent's random source.</summary>
 internal sealed class SeededUniformInitializationStrategy<T> : InitializationStrategyBase<T>
 {
-    private readonly double _range;
+    /// <summary>Gets the half-width of the symmetric initialization interval.</summary>
+    public double Range { get; }
+
+    /// <summary>Reconstructs the strategy from a saved layer's component settings.</summary>
+    /// <param name="range">Half-width of the interval about zero.</param>
+    public SeededUniformInitializationStrategy(double range) : this(range, RandomHelper.ThreadSafeRandom)
+    {
+    }
 
     internal SeededUniformInitializationStrategy(double range, Random random) : base(random)
     {
-        _range = range;
+        Range = range;
     }
 
     /// <inheritdoc/>
@@ -27,6 +34,6 @@ internal sealed class SeededUniformInitializationStrategy<T> : InitializationStr
     private void Fill(Span<T> span)
     {
         var rng = Random;
-        ConversionsHelper.FillFromSamples(span, () => (rng.NextDouble() * 2.0 - 1.0) * _range);
+        ConversionsHelper.FillFromSamples(span, () => (rng.NextDouble() * 2.0 - 1.0) * Range);
     }
 }

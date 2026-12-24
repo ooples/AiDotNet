@@ -19,23 +19,20 @@ was copied:
 Random draws come from .NET's seeded System.Random (ported in sac_reference.py): one stream per replay buffer, one per
 agent, and one per noisy layer.
 
-Writes tests/AiDotNet.Tests/ReinforcementLearning/ReferenceData/deep_rl_reference.json.
+Verifies tests/AiDotNet.Tests/ReinforcementLearning/ReferenceData/deep_rl_reference.json.
+Pass --write to replace it with the regenerated cases.
 """
+import argparse
 import json
 import math
 import os
+import sys
+import tempfile
+from pathlib import Path
 
 import torch
 
-import sac_reference
-
-
-class DotNetRandom(sac_reference.DotNetRandom):
-    """Its normal draws are those of MathHelper.GetNormalRandom: the sine, with both uniforms from the other end."""
-    def standard_normal(self):
-        u1, u2 = 1.0 - self.next_double(), 1.0 - self.next_double()
-        return math.sqrt(-2.0 * math.log(u1)) * math.sin(2.0 * math.pi * u2)
-
+from sac_reference import DotNetRandom
 
 torch.set_default_dtype(torch.float64)
 S, A, FILL, STEPS, BATCH, GAMMA = 3, 2, 6, 5, 4, 0.9
@@ -115,11 +112,24 @@ def transitions(gen, discrete):
     return (torch.randn(n, S, generator=gen), actions, torch.randn(n, generator=gen) * 2, torch.randn(n, S, generator=gen), done)
 
 
+class AgentRandom(DotNetRandom):
+    """Match RLTensorOps.NormalRandom's MathHelper.GetNormalRandom transform.
+
+    FinancialSAC uses the other Box-Muller output. Here both uniforms are
+    complemented and the angle uses sine, with two draws per action coordinate.
+    """
+
+    def standard_normal(self):
+        u1 = 1.0 - self.next_double()
+        u2 = 1.0 - self.next_double()
+        return math.sqrt(-2.0 * math.log(u1)) * math.sin(2.0 * math.pi * u2)
+
+
 class Case:
     def __init__(self, name, seed, discrete):
         self.name, self.gen = name, torch.Generator().manual_seed(seed)
         self.data = transitions(self.gen, discrete)
-        self.random, self.replay = DotNetRandom(AGENT_SEED), DotNetRandom(REPLAY_SEED)
+        self.random, self.replay = AgentRandom(AGENT_SEED), DotNetRandom(REPLAY_SEED)
         self.initial, self.losses = {}, []
 
     def batches(self):
@@ -460,16 +470,60 @@ def iql():
     return case.result()
 
 
+def write_fixture(path, cases):
+    """Publish only a complete JSON fixture, even if serialization is interrupted."""
+    temporary = tempfile.NamedTemporaryFile(
+        mode="w", encoding="utf-8", newline="\n", dir=os.path.dirname(path), delete=False
+    )
+    try:
+        with temporary:
+            json.dump(cases, temporary, allow_nan=False)
+        os.replace(temporary.name, path)
+    finally:
+        Path(temporary.name).unlink(missing_ok=True)
+
+
+def verify_fixture(actual, expected, name="fixture"):
+    """Check the full JSON structure and allow only float64 rounding differences."""
+    if type(actual) is not type(expected):
+        raise ValueError(f"{name}: expected {type(expected).__name__}, got {type(actual).__name__}")
+    if isinstance(expected, dict):
+        if actual.keys() != expected.keys():
+            raise ValueError(f"{name}: different keys {sorted(actual.keys() ^ expected.keys())}")
+        for key, value in expected.items():
+            verify_fixture(actual[key], value, f"{name}.{key}")
+    elif isinstance(expected, list):
+        if len(actual) != len(expected):
+            raise ValueError(f"{name}: expected {len(expected)} values, got {len(actual)}")
+        for i, value in enumerate(expected):
+            verify_fixture(actual[i], value, f"{name}[{i}]")
+    elif isinstance(expected, float):
+        if not math.isfinite(actual) or not math.isclose(actual, expected, rel_tol=0.0, abs_tol=1e-12):
+            raise ValueError(f"{name}: expected {expected}, got {actual}")
+    elif actual != expected:
+        raise ValueError(f"{name}: expected {expected}, got {actual}")
+
+
 def main():
+    parser = argparse.ArgumentParser(description="Verify the deep RL reference fixture.", allow_abbrev=False)
+    parser.add_argument("--write", action="store_true", help="Replace the fixture with the regenerated cases.")
+    args = parser.parse_args()
     cases = {"dqn": q_learning("dqn", False), "double": q_learning("double", True), "dueling": dueling(), "rainbow": rainbow(),
              "ddpg": ddpg(), "td3": td3(), "sac": sac(), "cql": cql(False), "cql_lagrange": cql(True), "iql": iql()}
-    path = os.path.join(os.path.dirname(__file__), "..", "..", "tests", "AiDotNet.Tests", "ReinforcementLearning",
-                        "ReferenceData", "deep_rl_reference.json")
-    with open(path, "w", encoding="utf-8", newline="\n") as handle:
-        json.dump(cases, handle)
-    for name, case in cases.items():
-        print(name, case["losses"])
+    path = (Path(__file__).resolve().parents[2] / "tests" / "AiDotNet.Tests" / "ReinforcementLearning"
+            / "ReferenceData" / "deep_rl_reference.json")
+    if args.write:
+        write_fixture(path, cases)
+        print(f"Wrote {len(cases)} cases to {path}")
+    else:
+        try:
+            verify_fixture(cases, json.loads(path.read_text(encoding="utf-8")))
+        except (OSError, ValueError) as error:
+            print(f"Verification failed for {path}: {error}", file=sys.stderr)
+            return 1
+        print(f"Verified {len(cases)} cases in {path}")
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())
