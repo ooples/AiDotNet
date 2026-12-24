@@ -105,7 +105,15 @@ public class DataSetStats<T, TInput, TOutput>
     /// </para>
     /// [Existing remarks for Predicted]
     /// </remarks>
-    public TOutput Predicted { get; set; }
+    /// <exception cref="InvalidOperationException">
+    /// The result was loaded from a file that was saved without the training data.
+    /// </exception>
+    public TOutput Predicted
+    {
+        get => _predicted.Read("The Predicted values of this dataset");
+        set => _predicted = SavedRows<TOutput>.Of(value);
+    }
+    private SavedRows<TOutput> _predicted;
 
     /// <summary>
     /// Gets or sets the actual target values.
@@ -118,7 +126,15 @@ public class DataSetStats<T, TInput, TOutput>
     /// </para>
     /// [Existing remarks for Actual]
     /// </remarks>
-    public TOutput Actual { get; set; }
+    /// <exception cref="InvalidOperationException">
+    /// The result was loaded from a file that was saved without the training data.
+    /// </exception>
+    public TOutput Actual
+    {
+        get => _actual.Read("The Actual values of this dataset");
+        set => _actual = SavedRows<TOutput>.Of(value);
+    }
+    private SavedRows<TOutput> _actual;
 
     /// <summary>
     /// Gets or sets the input features.
@@ -132,7 +148,23 @@ public class DataSetStats<T, TInput, TOutput>
     /// </para>
     /// [Existing remarks for Features]
     /// </remarks>
-    public TInput Features { get; set; }
+    /// <exception cref="InvalidOperationException">
+    /// The result was loaded from a file that was saved without the training data.
+    /// </exception>
+    public TInput Features
+    {
+        get => _features.Read("The Features of this dataset");
+        set => _features = SavedRows<TInput>.Of(value);
+    }
+    private SavedRows<TInput> _features;
+
+    /// <summary>Takes over the rows of a result, including which of them its file left out.</summary>
+    internal void SetRows(SavedRows<TInput> features, SavedRows<TOutput> actual, SavedRows<TOutput> predicted)
+    {
+        _features = features;
+        _actual = actual;
+        _predicted = predicted;
+    }
 
     /// <summary>
     /// Gets or sets a value indicating whether data was actually provided for this dataset.
