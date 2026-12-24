@@ -60,6 +60,24 @@ public class PredictThresholdContractTests
         Assert.Equal(flagged, predicted.ToArray());
     }
 
+    /// <summary>A row is an outlier when its score exceeds the threshold; rows that tie with it are not.</summary>
+    [Fact(Timeout = 120000)]
+    public async Task Predict_ScoresEqualToTheThreshold_AreNotFlagged()
+    {
+        await Task.Yield();
+        // Mean 0 and standard deviation 1: every row scores exactly 1, and so does the threshold
+        var x = new Matrix<double>(20, 1);
+        for (int i = 0; i < 20; i++) x[i, 0] = i % 2 == 0 ? 1.0 : -1.0;
+        var detector = new ZScoreDetector<double>(contamination: 0.1);
+        detector.Fit(x);
+
+        Assert.Equal(1.0, detector.Threshold);
+        Assert.All(detector.ScoreAnomalies(x).ToArray(), score => Assert.Equal(1.0, score));
+        Assert.All(detector.Predict(x).ToArray(), label => Assert.Equal(1.0, label));
+        Assert.Equal(new[] { 1.0, 1.0, -1.0 },
+            detector.Predict(new Matrix<double>(new[,] { { 1.0 }, { 0.5 }, { 1.0000001 } })).ToArray());
+    }
+
     private static (IAnomalyDetector<double> Detector, double Threshold, int[] Flagged) Create(string name) => name switch
     {
         // Old Predict (|z| > 3.0) flagged 2 rows

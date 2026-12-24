@@ -123,7 +123,8 @@ public partial class EllipticEnvelopeDetector<T> : AnomalyDetectorBase<T>
         }
 
         // scikit-learn's EllipticEnvelope is MinCovDet: the shared FastMCD estimate
-        int h = MinimumCovarianceDeterminant.SupportSize(n, rank, _supportFraction);
+        int h = MinimumCovarianceDeterminant.SupportSize(
+            n, intercept is null ? rank : rank + 1, _supportFraction);
         var starts = MinimumCovarianceDeterminant.RandomStarts(n, h, RandomHelper.CreateSeededRandom(_randomSeed));
         if (directions is null)
         {
@@ -186,6 +187,7 @@ public partial class EllipticEnvelopeDetector<T> : AnomalyDetectorBase<T>
         var (sortedNegated, _) = engine.TensorSort(engine.TensorNegate(squared), 0, false);
         var offset = AnomalyTensorOps.SortedColumnPercentile(engine.Reshape(sortedNegated, new[] { n, 1 }), 100.0 * _contamination);
         T threshold = NumOps.Subtract(NumOps.Zero, engine.TensorSum(offset));
+        _ = UsableThreshold(NumOps.ToDouble(threshold));
         T fittedThreshold = NumOps.Sqrt(NumOps.GreaterThan(threshold, NumOps.Zero) ? threshold : NumOps.Zero);
 
         _location = location.ToVector();

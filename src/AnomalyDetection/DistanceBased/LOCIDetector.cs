@@ -21,6 +21,8 @@ namespace AiDotNet.AnomalyDetection.DistanceBased;
 /// <para>
 /// The algorithm works by:
 /// 1. At each change of the sampling neighbourhood or of any member's count, count neighbours within alpha * r
+///    (the paper's exact algorithm, its figure 4, visits only the distances d from the point itself and d / alpha; the
+///    definition is over every radius, so the largest ratio here is equal or higher)
 /// 2. MDEF(p, r) = 1 - n(p, alpha r) / mean of n(q, alpha r) over the sampling neighbourhood N(p, r)
 ///    (Papadimitriou et al. 2003), and sigma_MDEF the standard deviation of those counts over that mean
 /// 3. The score is the largest MDEF / sigma_MDEF over the radii whose sampling neighbourhood holds at least

@@ -103,11 +103,7 @@ public partial class IQRDetector<T> : AnomalyDetectorBase<T>
     public IQRDetector(double multiplier = 1.5, double? contamination = null, int randomSeed = 42)
         : base(contamination, randomSeed)
     {
-        if (multiplier <= 0)
-        {
-            throw new ArgumentOutOfRangeException(nameof(multiplier),
-                "Multiplier must be positive. Common values are 1.5 (mild outliers) or 3.0 (extreme outliers).");
-        }
+        RequirePositive(multiplier, nameof(multiplier), "Common values are 1.5 (mild outliers) or 3.0 (extreme outliers).");
 
         _multiplier = multiplier;
     }

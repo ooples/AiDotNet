@@ -84,27 +84,7 @@ public class AnomalyDetectorLibraryReferenceTests
         var (_, query) = Data<double>(Text(c, "data"));
         Compare(c.GetProperty("threshold").GetDouble(), detector.Threshold, $"{name} threshold");
         var training = detector.TrainingLabels ?? throw new InvalidOperationException("No training labels.");
-        // The wide PCA projection puts every training row on the same sphere. At the cutoff, even a
-        // correctly rounded eigensolver can choose different rows. Keep every score comparison below.
-        bool tiedPca = Text(c, "detector") == "PCADetector" && Text(c, "data") == "wide"
-            && Text(c, "option") is "paper" or "paper-raw";
-        if (tiedPca)
-        {
-            double cutoff = c.GetProperty("threshold").GetDouble();
-            var reference = Numbers(c.GetProperty("trainScores"));
-            var actual = detector.TrainingScores ?? throw new InvalidOperationException("No training scores.");
-            Assert.Equal(reference.Length, training.Length);
-            for (int i = 0; i < reference.Length; i++)
-            {
-                Assert.Equal(actual[i] > detector.Threshold ? -1.0 : 1.0, training[i]);
-                if (Math.Abs(reference[i] - cutoff) > tolerance)
-                    Assert.Equal(reference[i] > cutoff ? -1.0 : 1.0, training[i]);
-            }
-        }
-        else
-        {
-            Assert.Equal(c.GetProperty("trainFlagged").GetInt32(), training.ToArray().Count(v => v == -1.0));
-        }
+        Assert.Equal(c.GetProperty("trainFlagged").GetInt32(), training.ToArray().Count(v => v == -1.0));
 
         if (c.TryGetProperty("trainScores", out var stored))
         {

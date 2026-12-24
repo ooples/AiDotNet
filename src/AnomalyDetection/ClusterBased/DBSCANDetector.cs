@@ -185,7 +185,8 @@ public partial class DBSCANDetector<T> : AnomalyDetectorBase<T>
         return RowDistances.ToVector<T>(scores);
     }
 
-    private static readonly double JustAboveOne = typeof(T) == typeof(float) ? 1.0000001192092896 : 1.0000000000000002;
+    private static readonly double JustAboveOne = typeof(T) == typeof(Half) ? 1.0 + 1.0 / 1024.0
+        : typeof(T) == typeof(float) ? 1.0000001192092896 : 1.0000000000000002;
 
     // The paper reads epsilon off the bend of the sorted k-distances; the 90th percentile stands in for that.
     private static double NinetiethPercentile(double[] nearest, int k)

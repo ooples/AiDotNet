@@ -139,7 +139,7 @@ internal static class MinimumCovarianceDeterminant
         var numOps = MathHelper.GetNumericOperations<T>();
         int n = data.Shape[0];
         int d = data.Shape[1];
-        int h = SupportSize(n, d, supportFraction);
+        int h = SupportSize(n, includeIntercept ? d + 1 : d, supportFraction);
 
         // Raw MCD estimate (scikit-learn's fast_mcd): location and maximum-likelihood covariance of the support
         Tensor<T> rawLocation;

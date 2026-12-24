@@ -92,14 +92,11 @@ public class HampelDetector<T> : AnomalyDetectorBase<T>
                 "WindowSize must be odd: the window is centred on the row it scores.");
         }
 
-        if (threshold <= 0)
-        {
-            throw new ArgumentOutOfRangeException(nameof(threshold),
-                "Threshold must be positive. Recommended is 3.");
-        }
+        RequirePositive(threshold, nameof(threshold), "Recommended is 3.");
 
         _windowSize = windowSize;
         _madThreshold = threshold;
+        RequirePositive(scaleFactor, nameof(scaleFactor), "Standard is 1.4826.");
         _scaleFactor = scaleFactor;
     }
 

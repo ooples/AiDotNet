@@ -101,7 +101,13 @@ def datasets():
     corners = np.array([[0, 0], [30, 0], [0, 30], [30, 30], [60, 15]])
     groups = np.round(np.r_[[c + rng.normal(size=2) for c, n in zip(corners, (70, 12, 10, 6, 2)) for _ in range(n)]], 6)
     groups_query = np.round(np.r_[corners + 1.5, rng.uniform(-5, 60, size=(10, 2))], 6)
-    return {"groups": (groups, groups_query), "blobs": (blobs, blobs_query), "counts": (counts, counts_query), "plain": (plain, query), "constant": (constant, constant_query),
+    # More features than rows on 6 directions, in whole numbers so that the rank is exact. With as many directions as rows
+    # minus one ("wide"), the paper's PCA score is (n - 1)^2 / n for every training row, and labels would be left to rounding.
+    whole = np.random.default_rng(20261224)
+    mixing = whole.integers(-3, 4, size=(6, 40))
+    lowrank = (whole.integers(-4, 5, size=(30, 6)) @ mixing).astype(float)
+    lowrank_query = (whole.integers(-6, 7, size=(6, 6)) @ mixing).astype(float)
+    return {"lowrank": (lowrank, lowrank_query), "groups": (groups, groups_query), "blobs": (blobs, blobs_query), "counts": (counts, counts_query), "plain": (plain, query), "constant": (constant, constant_query),
             "duplicates": (duplicates, duplicates_query), "wide": (wide, wide_query),
             "missing": (missing, missing_query)}
 
@@ -550,9 +556,10 @@ def decomposition_cases(data):
 
     for name in ("plain", "constant", "duplicates", "wide"):
         x, q = data[name]
-        add("PCADetector", name, *pca(x, q, None, True, True), 0, "paper")
+        every = "lowrank" if name == "wide" else name  # all the directions of "wide" give every row the same score
+        add("PCADetector", every, *pca(*data[every], None, True, True), 0, "paper")
         add("PCADetector", name, *pca(x, q, 2, True, True), 2, "paper")
-        add("PCADetector", name, *pca(x, q, None, True, False), 0, "paper-raw")
+        add("PCADetector", every, *pca(*data[every], None, True, False), 0, "paper-raw")
         for option, arguments in (("pyod", {}), ("pyod-raw", {"standardization": False})):
             if (name, option) == ("duplicates", "pyod"):
                 continue  # the axes of two standardized columns are (1, 1) and (1, -1): PyOD's sign is a matter of rounding
