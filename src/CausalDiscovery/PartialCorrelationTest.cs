@@ -282,13 +282,18 @@ internal sealed class PartialCorrelationTest
     /// </summary>
     private static (bool Constant, double Rounding) Standardize(double[] column, double precision)
     {
-        if (CausalColumns.Center(column, 1, 0, column) == 0) return (true, 0.0);
+        double largest = 0.0;
+        foreach (double value in column) largest = Math.Max(largest, Math.Abs(value));
+        double scale = CausalColumns.Center(column, 1, 0, column);
+        if (scale == 0) return (true, 0.0);
+
         // Remove any rounding error in the first centering pass before constructing the QR basis.
         double mean = column.Average();
         for (int i = 0; i < column.Length; i++) column[i] -= mean;
 
         double length = Math.Sqrt(Dot(column, column));
-        double error = Math.Sqrt(column.Length) * precision;
+        // The values were rounded at their original size, which a large offset makes much larger than the scale.
+        double error = Math.Sqrt(column.Length) * precision * Math.Max(1.0, largest / scale);
         if (length <= RoundingSafety * error)
         {
             Array.Clear(column, 0, column.Length);
