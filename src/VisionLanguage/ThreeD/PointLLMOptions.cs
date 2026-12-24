@@ -76,7 +76,8 @@ public class PointLLMOptions : ModelOptions
     public int TokenizerPieces { get; set; } = 32000;
 
     /// <summary>Gets or sets which of the paper's two stages training runs, which decides the parts that learn and the
-    /// learning rate (2e-3, then 2e-5).</summary>
+    /// learning rate (2e-3, then 2e-5). PointLLM fixes the optimizer and trainable layers at construction.
+    /// For a different stage, create a new model with the desired stage and transfer the learned weights.</summary>
     public PointLLMTrainingStage TrainingStage { get; set; } = PointLLMTrainingStage.InstructionTuning;
 
     /// <summary>Gets or sets the most points read (8192); a larger cloud is reduced to this many spread-out points.</summary>

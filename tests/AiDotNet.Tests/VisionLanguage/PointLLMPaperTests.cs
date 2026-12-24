@@ -161,7 +161,13 @@ public class PointLLMPaperTests
     public async Task Builder_TrainsOnConversations_AndOnlyThePartsOfTheStage(PointLLMTrainingStage stage)
     {
         await Task.Yield();
-        using var model = new PointLLM<double>(Architecture(), Small(stage));
+        var options = Small(stage);
+        using var model = new PointLLM<double>(Architecture(), options);
+        var otherStage = stage == PointLLMTrainingStage.FeatureAlignment
+            ? PointLLMTrainingStage.InstructionTuning : PointLLMTrainingStage.FeatureAlignment;
+        options.TrainingStage = otherStage;
+        var own = Assert.IsType<PointLLMOptions>(model.GetOptions());
+        Assert.Equal(stage, own.TrainingStage);
         var net = model.Network;
         double[] Values(IEnumerable<LayerBase<double>> layers) => layers.SelectMany(l => l.GetParameters().ToArray()).ToArray();
         var encoder = model.Layers.Take(model.Layers.Count - net.Projector.Count - net.LanguageLayers.Count).Cast<LayerBase<double>>().ToArray();
@@ -191,6 +197,13 @@ public class PointLLMPaperTests
             Assert.Equal(changed, tokensBefore.Zip(tokensAfter, (a, b) => a != b).Count(different => different));
         }
         else Assert.True(changed > languageBefore.Length / 2, $"{changed} of {languageBefore.Length} language weights moved");
+
+        // A change through GetOptions must not silently mix an existing optimizer and trainable set with a new stage.
+        own.TrainingStage = otherStage;
+        Assert.Throws<InvalidOperationException>(() => model.Train(Sample()));
+        Assert.Equal(stage.ToString(), model.GetModelMetadata().AdditionalInfo["TrainingStage"]);
+        Assert.Equal(after, model.EvaluateTrainingObjective(Sample()), 10);
+        own.TrainingStage = stage;
 
         using var loaded = new PointLLM<double>(Architecture(), Small(stage));
         loaded.Deserialize(model.Serialize());

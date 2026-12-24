@@ -79,6 +79,7 @@ public partial class PointLLM<T> : VisionLanguageModelBase<T>, IThreeDVisionLang
     private static readonly string[] AddedTokens = { "[PAD]", "<p_start>", "<p_end>" };
 
     private readonly PointLLMOptions _options;
+    private readonly PointLLMTrainingStage _trainingStage;
     private readonly IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> _optimizer;
     private bool _disposed;
     private PointLlmNetwork<T>? _network;
@@ -93,11 +94,12 @@ public partial class PointLLM<T> : VisionLanguageModelBase<T>, IThreeDVisionLang
         IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null)
         : base(architecture)
     {
-        _options = options ?? new PointLLMOptions();
+        _options = options?.Clone() ?? new PointLLMOptions();
+        _trainingStage = _options.TrainingStage;
         Options = _options;
         _optimizer = optimizer
             ?? PaperOptimizerFactory.CreateFor<T, Tensor<T>, Tensor<T>>(this,
-                phase: _options.TrainingStage == PointLLMTrainingStage.FeatureAlignment ? TrainingPhase.PreTraining : TrainingPhase.FineTuning)
+                phase: _trainingStage == PointLLMTrainingStage.FeatureAlignment ? TrainingPhase.PreTraining : TrainingPhase.FineTuning)
             ?? throw new InvalidOperationException("PointLLM declares its paper recipe.");
         base.EmbeddingDim = _options.LlmHidden;
         InitializeLayers();
@@ -189,7 +191,7 @@ public partial class PointLLM<T> : VisionLanguageModelBase<T>, IThreeDVisionLang
         if (_trainable is null)
         {
             var layers = new List<NeuralNetworks.Layers.LayerBase<T>>(Network.Projector);
-            if (_options.TrainingStage == PointLLMTrainingStage.InstructionTuning) layers.AddRange(Network.LanguageLayers);
+            if (_trainingStage == PointLLMTrainingStage.InstructionTuning) layers.AddRange(Network.LanguageLayers);
             else layers.Add(TokenTable);
             _trainable = new HashSet<Tensor<T>>(AiDotNet.Training.TapeTrainingStep<T>.CollectParameters(layers),
                 TensorReferenceComparer<Tensor<T>>.Instance);
@@ -358,10 +360,12 @@ public partial class PointLLM<T> : VisionLanguageModelBase<T>, IThreeDVisionLang
     public T Train(VisualConversation<T> sample)
     {
         ThrowIfDisposed();
+        if (_options.TrainingStage != _trainingStage)
+            throw new InvalidOperationException($"This PointLLM was initialized for {_trainingStage}. Construct a new model to change the training stage and its optimizer.");
         var (ids, labels) = Supervision(sample);
         var features = Features(sample.Input);   // the encoder is frozen: once per step, outside the differentiated part
         T Step() => TrainWithCustomObjective(features, features, (x, _) => Loss(x, ids, labels), _optimizer);
-        if (_options.TrainingStage == PointLLMTrainingStage.InstructionTuning) return Step();
+        if (_trainingStage == PointLLMTrainingStage.InstructionTuning) return Step();
 
         // Feature alignment adjusts only <p_start> and <p_end>, which end the token table; the optimizer sees the whole table.
         int frozen = Tokenizer.IdOf("<p_start>") * _options.LlmHidden;
@@ -433,7 +437,7 @@ public partial class PointLLM<T> : VisionLanguageModelBase<T>, IThreeDVisionLang
             Complexity = _options.PointEncoderLayers + _options.LlmLayers,
         };
         m.AdditionalInfo["Architecture"] = "PointLLM";
-        m.AdditionalInfo["TrainingStage"] = _options.TrainingStage.ToString();
+        m.AdditionalInfo["TrainingStage"] = _trainingStage.ToString();
         return m;
     }
 

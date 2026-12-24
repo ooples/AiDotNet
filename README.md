@@ -203,6 +203,13 @@ unnormalized scores with shape `[steps, vocabulary]`. Each row uses the greedy c
 If you used the preview that returned a vector of token IDs, take the index of the largest score along each row and
 drop the final end-of-sentence token when present. Use `Chat(cloud, prompt)` for decoded text.
 
+**Existing ONNX deployments.** The native PointLLM and GroundingDINO15 constructors initialize new weights.
+They do not import your ONNX graphs. Keep the previous provider or serve the graphs directly through
+`OnnxModel` and validate the original preprocessing and outputs before switching. For local embeddings formerly
+served by `Gpt4VisionNeuralNetwork`, `ClipNeuralNetwork` requires matching image and text embedding widths
+and a text graph that accepts an attention mask. Qualify a compatible graph pair before migrating models
+with unequal widths or ID-only text input.
+
 #### Attention Mechanisms
 - `AttentionNetwork`
 - `FlashAttention` - Memory-efficient attention
