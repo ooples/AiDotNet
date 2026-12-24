@@ -187,10 +187,15 @@ public partial class GeneralizedAdditiveModel<T> : RegressionBase<T>
         foreach (double smoothing in _options.Smoothing is { } given ? new[] { given } : _options.SmoothingCandidates)
         {
             last = FitSmoothed(problem, family, link, smoothing, l2, x.Columns, last?.Fit);
-            if (best is null || last.Score < best.Score) best = last;
+            // A fixed smoothing does not depend on the selection criterion, even for a saturated fit.
+            if (_options.Smoothing.HasValue || (!double.IsNaN(last.Score) && !double.IsInfinity(last.Score)
+                && (best is null || last.Score < best.Score)))
+                best = last;
         }
 
-        if (best is null) throw new InvalidOperationException($"{nameof(_options.SmoothingCandidates)} is empty.");
+        if (best is null)
+            throw new InvalidOperationException("No smoothing candidate has a finite selection score. " +
+                "Set Smoothing explicitly, reduce SelectionPenalty or supply more observations.");
         TrainingFeatureCount = x.Columns;
         _lowest = ToVector(lowest);
         _highest = ToVector(highest);
@@ -319,14 +324,22 @@ public partial class GeneralizedAdditiveModel<T> : RegressionBase<T>
     /// <param name="featureIndices">The features to keep.</param>
     public override void SetActiveFeatureIndices(IEnumerable<int> featureIndices)
     {
+        if (featureIndices is null) throw new ArgumentNullException(nameof(featureIndices));
+        if (IsReleasedModel) RequireTrained();
+        var requested = featureIndices.ToArray();
+        foreach (int feature in requested)
+        {
+            if (FeatureCount > 0 || feature < 0) RequireFeature(feature);
+        }
+
         int splines = _options.NumSplines;
-        base.SetActiveFeatureIndices(featureIndices.SelectMany(feature => Enumerable.Range(feature * splines, splines)));
+        base.SetActiveFeatureIndices(requested.SelectMany(feature => Enumerable.Range(checked(feature * splines), splines)));
     }
 
-    /// <summary>The gradient of half the mean squared error of the predictions, for every coefficient and the intercept.</summary>
+    /// <summary>The gradient of the prediction loss with respect to every coefficient and the intercept.</summary>
     /// <param name="input">The features.</param>
     /// <param name="target">The targets.</param>
-    /// <param name="lossFunction">Not used: the gradient is that of the squared error, as for every linear model here.</param>
+    /// <param name="lossFunction">The prediction loss. The default is half the mean squared error.</param>
     /// <returns>The gradient in the order of the parameters.</returns>
     public override Vector<T> ComputeGradients(Matrix<T> input, Vector<T> target, ILossFunction<T>? lossFunction = null)
     {
@@ -334,12 +347,13 @@ public partial class GeneralizedAdditiveModel<T> : RegressionBase<T>
         var link = Link;
         var means = GeneralizedLinearFit.Invert(base.Predict(basis), link);
         double[] slopes = means.AsTensor().Cast<double>().ToArray().Select(mean => 1.0 / link.Derivative(mean)).ToArray();
-        var errors = Engine.Multiply(Engine.Subtract(means, target), ToVector(slopes));
-        var count = NumOps.FromDouble(input.Rows);
-        var gradient = Engine.Divide(basis.Transpose().Multiply(errors), count);
-        return _options.UseIntercept
-            ? RegressionEngineOps2.Append(gradient, NumOps.Divide(Engine.Sum(errors), count))
-            : gradient;
+        // The supplied loss differentiates its own reduction. Only the default needs a division here.
+        var outer = lossFunction is null
+            ? Engine.Divide(Engine.Subtract(means, target), NumOps.FromDouble(input.Rows))
+            : lossFunction.ComputeGradient(means, target);
+        var errors = Engine.Multiply(outer, ToVector(slopes));
+        var gradient = basis.Transpose().Multiply(errors);
+        return _options.UseIntercept ? RegressionEngineOps2.Append(gradient, Engine.Sum(errors)) : gradient;
     }
 
     // The base class's count is not saved with the model.
@@ -427,13 +441,30 @@ public partial class GeneralizedAdditiveModel<T> : RegressionBase<T>
         var rows = RegressionEngineOps2.FromRowMajor(new Vector<double>(penalty), features * differences.Length, columns);
         var system = RegressionEngineOps2.AddDiagonal(gram.Add(rows.Transpose().Multiply(rows)), l2);
 
-        // The splines of a feature add up to 1, which the intercept already covers, so each feature leaves one direction
-        // that neither the data nor the penalty determine. A trace of ridge fixes it; no prediction depends on it.
-        double size = Tensor<double>.FromMatrix(system).ToArray().Where((_, i) => i % (columns + 1) == 0).Sum() / columns;
-        system = RegressionEngineOps2.AddDiagonal(system, size > 0.0 ? 1e-10 * size : 1.0);
-        var inverse = new CholeskyDecomposition<double>(system).Invert();
-        double[] left = Tensor<double>.FromMatrix(inverse).ToArray();
+        // Each feature's splines sum to one. With an intercept their constant direction is absent
+        // from the centred data. Without one, only differences between those constants are absent.
+        // Pin just those directions, at the scale of the data rather than the smoothing penalty.
         double[] right = Tensor<double>.FromMatrix(gram).ToArray();
+        double size = right.Where((_, i) => i % (columns + 1) == 0).Sum() / columns;
+        if (!(size > 0.0)) size = 1.0;
+        if (_options.UseIntercept || features > 1)
+        {
+            var pins = _options.UseIntercept ? new double[columns * columns]
+                : Enumerable.Repeat(-size / columns, columns * columns).ToArray();
+            for (int col = 0; col < columns; col++)
+            {
+                int startColumn = col / splines * splines;
+                for (int k = 0; k < splines; k++) pins[col * columns + startColumn + k] += size / splines;
+            }
+
+            system = system.Add(RegressionEngineOps2.FromRowMajor(new Vector<double>(pins), columns, columns));
+        }
+
+        // An unpenalized basis may have more columns than rows. Invert only identifiable directions.
+        var inverse = smoothing == 0.0 && l2 == 0.0
+            ? new SvdDecomposition<double>(system, relativeTolerance: 1e-12).Invert()
+            : new CholeskyDecomposition<double>(RegressionEngineOps2.AddDiagonal(system, 1e-10 * size)).Invert();
+        double[] left = Tensor<double>.FromMatrix(inverse).ToArray();
         double freedom = _options.UseIntercept ? 1.0 : 0.0;
         for (int i = 0; i < left.Length; i++) freedom += left[i] * right[i];
 

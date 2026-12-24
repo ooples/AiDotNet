@@ -6243,7 +6243,11 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
     /// This method will throw an exception if the deserialization process fails for any component.
     /// </para>
     /// </remarks>
-    public void Deserialize(byte[] data)
+    public void Deserialize(byte[] data) => Deserialize(data, configuredModel: null);
+
+    // The builder may supply an explicit import policy. Keep the model type and fitted state from
+    // the file, and never apply the policy to a different model family.
+    internal void Deserialize(byte[] data, IFullModel<T, TInput, TOutput>? configuredModel)
     {
         if (data is null || data.Length == 0)
             throw new ArgumentException("Deserialization data cannot be null or empty.", nameof(data));
@@ -6339,6 +6343,14 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
 
                 if (Model != null && modelBytes.Length > 0)
                 {
+                    if (configuredModel is AiDotNet.Regression.RegressionBase<T> configured &&
+                        Model is AiDotNet.Regression.RegressionBase<T> restored && restored.GetType() == configured.GetType() &&
+                        configured.GetOptions() is AiDotNet.Models.Options.ILegacyGlmOptions { LegacyLinearPrediction: { } linear } &&
+                        restored.GetOptions() is AiDotNet.Models.Options.ILegacyGlmOptions import)
+                    {
+                        import.LegacyLinearPrediction = linear;
+                    }
+
                     // Model is the JSON skeleton built from the type's defaults, so it adopts the saved architecture.
                     using (AiDotNet.NeuralNetworks.SerializedArchitectureAdoption.Begin())
                         Model.Deserialize(modelBytes);

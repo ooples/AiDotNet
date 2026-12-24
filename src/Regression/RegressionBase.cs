@@ -452,6 +452,23 @@ public abstract partial class RegressionBase<T> : IRecordsUsedSeed, IRegression<
         }
     }
 
+    // The releases through 0.237.1 returned linear scores. The development branch applied the
+    // inverse link before the seed marker was introduced, without changing the old state keys.
+    private protected void RegisterLegacyPredictionScale(ModelStateRegistry<T> state, string name, Action<bool> restore)
+    {
+        state.StageWhenAbsent(name, keys =>
+        {
+            if (keys is null) return () => restore(true);
+            if (keys.Contains(nameof(UsedSeed))) return () => restore(false);
+
+            bool linear = ((ILegacyGlmOptions)Options).LegacyLinearPrediction ?? throw new InvalidDataException(
+                $"The saved {GetType().Name} does not identify its prediction scale. Set LegacyLinearPrediction " +
+                "on its options before loading. Choose true for the linear score of AiDotNet releases through " +
+                "0.237.1 or false for the mean returned by later development builds.");
+            return () => restore(linear);
+        });
+    }
+
     private byte[] SerializeInternalUnchecked()
     {
         var modelData = new Dictionary<string, object>
@@ -530,7 +547,11 @@ public abstract partial class RegressionBase<T> : IRecordsUsedSeed, IRegression<
         // Restored BEFORE the coefficients below, so a model whose declared state and coefficients
         // describe the same fit ends with the coefficient restore as the last word.
         var declaredState = modelDataObj["DeclaredState"]?.ToObject<string>();
-        if (!string.IsNullOrEmpty(declaredState) && State.Count > 0)
+        if (string.IsNullOrEmpty(declaredState))
+        {
+            State.RestoreAbsent(restoreAfterParameters: null);
+        }
+        else if (State.Count > 0)
         {
             using var stateStream = new MemoryStream(Convert.FromBase64String(declaredState));
             using var stateReader = new BinaryReader(stateStream, Encoding.UTF8, leaveOpen: true);

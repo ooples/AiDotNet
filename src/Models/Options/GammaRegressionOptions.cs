@@ -1,5 +1,11 @@
 namespace AiDotNet.Models.Options;
 
+/// <summary>Import policy for GLM checkpoints that predate the prediction-scale marker.</summary>
+internal interface ILegacyGlmOptions
+{
+    bool? LegacyLinearPrediction { get; set; }
+}
+
 /// <summary>
 /// Configuration options for Gamma Regression, a generalized linear model for positive continuous data.
 /// </summary>
@@ -28,8 +34,38 @@ namespace AiDotNet.Models.Options;
 /// naturally ensures predictions are always positive.
 /// </para>
 /// </remarks>
-public class GammaRegressionOptions<T> : RegressionOptions<T>
+public class GammaRegressionOptions<T> : RegressionOptions<T>, ILegacyGlmOptions
 {
+    /// <summary>Initializes the default settings.</summary>
+    public GammaRegressionOptions()
+    {
+    }
+
+    /// <summary>Copies the regression settings and model-specific options.</summary>
+    /// <param name="other">The settings to copy.</param>
+    /// <exception cref="ArgumentNullException">Thrown when <paramref name="other"/> is null.</exception>
+    public GammaRegressionOptions(GammaRegressionOptions<T> other)
+    {
+        if (other is null) throw new ArgumentNullException(nameof(other));
+        Seed = other.Seed;
+        DecompositionMethod = other.DecompositionMethod;
+        UseIntercept = other.UseIntercept;
+        LegacyLinearPrediction = other.LegacyLinearPrediction;
+        MaxIterations = other.MaxIterations;
+        Tolerance = other.Tolerance;
+        LinkFunction = other.LinkFunction;
+        DecompositionType = other.DecompositionType;
+        Dispersion = other.Dispersion;
+    }
+
+    /// <summary>Gets or sets how to interpret older checkpoints that do not identify their prediction scale.</summary>
+    /// <value>
+    /// Use <see langword="true"/> for the linear score of releases through 0.237.1 or <see langword="false"/>
+    /// for the mean returned by later development builds. The default, <see langword="null"/>, rejects an
+    /// ambiguous import. Training and checkpoints with a known scale ignore this setting.
+    /// </value>
+    public bool? LegacyLinearPrediction { get; set; }
+
     /// <summary>
     /// Gets or sets the maximum number of iterations for the IRLS algorithm.
     /// </summary>

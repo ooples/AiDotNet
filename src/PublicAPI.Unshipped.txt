@@ -31598,3 +31598,19 @@ override AiDotNet.Regression.GeneralizedAdditiveModel<T>.IsFeatureUsed(int featu
 override AiDotNet.Regression.GeneralizedAdditiveModel<T>.GetActiveFeatureIndices() -> System.Collections.Generic.IEnumerable<int>!
 override AiDotNet.Regression.GeneralizedAdditiveModel<T>.SetActiveFeatureIndices(System.Collections.Generic.IEnumerable<int>! featureIndices) -> void
 override AiDotNet.Regression.GeneralizedAdditiveModel<T>.ComputeGradients(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! input, AiDotNet.Tensors.LinearAlgebra.Vector<T>! target, AiDotNet.Interfaces.ILossFunction<T>? lossFunction = null) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
+AiDotNet.Models.Options.GammaRegressionOptions<T>.LegacyLinearPrediction.get -> bool?
+AiDotNet.Models.Options.GammaRegressionOptions<T>.LegacyLinearPrediction.set -> void
+AiDotNet.Models.Options.GammaRegressionOptions<T>.GammaRegressionOptions(AiDotNet.Models.Options.GammaRegressionOptions<T>! other) -> void
+AiDotNet.Models.Options.InverseGaussianRegressionOptions<T>.LegacyLinearPrediction.get -> bool?
+AiDotNet.Models.Options.InverseGaussianRegressionOptions<T>.LegacyLinearPrediction.set -> void
+AiDotNet.Models.Options.InverseGaussianRegressionOptions<T>.InverseGaussianRegressionOptions(AiDotNet.Models.Options.InverseGaussianRegressionOptions<T>! other) -> void
+AiDotNet.Models.Options.NegativeBinomialRegressionOptions<T>.LegacyLinearPrediction.get -> bool?
+AiDotNet.Models.Options.NegativeBinomialRegressionOptions<T>.LegacyLinearPrediction.set -> void
+AiDotNet.Models.Options.NegativeBinomialRegressionOptions<T>.NegativeBinomialRegressionOptions(AiDotNet.Models.Options.NegativeBinomialRegressionOptions<T>! other) -> void
+AiDotNet.Models.Options.PoissonRegressionOptions<T>.PoissonRegressionOptions(AiDotNet.Models.Options.PoissonRegressionOptions<T>! other) -> void
+AiDotNet.Models.Options.TweedieRegressionOptions<T>.TweedieRegressionOptions(AiDotNet.Models.Options.TweedieRegressionOptions<T>! other) -> void
+AiDotNet.Models.Options.GeneralizedAdditiveModelOptions<T>.GeneralizedAdditiveModelOptions(AiDotNet.Models.Options.GeneralizedAdditiveModelOptions<T>! other) -> void
+override AiDotNet.Regression.GammaRegression<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
+override AiDotNet.Regression.InverseGaussianRegression<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
+override AiDotNet.Regression.NegativeBinomialRegression<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
+override AiDotNet.Regression.GeneralizedAdditiveModel<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void

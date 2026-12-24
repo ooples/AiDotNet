@@ -29,6 +29,32 @@ namespace AiDotNet.Models.Options;
 /// </remarks>
 public class GeneralizedAdditiveModelOptions<T> : RegressionOptions<T>
 {
+    /// <summary>Initializes the default settings.</summary>
+    public GeneralizedAdditiveModelOptions()
+    {
+    }
+
+    /// <summary>Copies the regression settings and model-specific options.</summary>
+    /// <param name="other">The settings to copy.</param>
+    /// <exception cref="ArgumentNullException">Thrown when <paramref name="other"/> is null.</exception>
+    public GeneralizedAdditiveModelOptions(GeneralizedAdditiveModelOptions<T> other)
+    {
+        if (other is null) throw new ArgumentNullException(nameof(other));
+        Seed = other.Seed;
+        DecompositionMethod = other.DecompositionMethod;
+        UseIntercept = other.UseIntercept;
+        NumSplines = other.NumSplines;
+        Degree = other.Degree;
+        Smoothing = other.Smoothing;
+        SmoothingCandidates = other.SmoothingCandidates?.ToArray() ?? Array.Empty<double>();
+        SelectionPenalty = other.SelectionPenalty;
+        PenaltyOrder = other.PenaltyOrder;
+        Distribution = other.Distribution;
+        Link = other.Link;
+        MaxIterations = other.MaxIterations;
+        Tolerance = other.Tolerance;
+    }
+
     /// <summary>
     /// Gets or sets the number of splines each feature's curve is built from.
     /// </summary>
@@ -181,6 +207,11 @@ public class GeneralizedAdditiveModelOptions<T> : RegressionOptions<T>
         if (smoothings.Any(value => !(value >= 0.0) || double.IsInfinity(value)))
         {
             throw new ArgumentOutOfRangeException(nameof(Smoothing), "A smoothing must be finite and not negative.");
+        }
+
+        if (Distribution == AdditiveModelDistribution.Binomial && Link is not (AdditiveModelLink.Automatic or AdditiveModelLink.Logit))
+        {
+            throw new ArgumentException("A binomial model needs the logit link to keep probabilities between zero and one.", nameof(Link));
         }
 
         if (Link == AdditiveModelLink.Logit && Distribution != AdditiveModelDistribution.Binomial)
