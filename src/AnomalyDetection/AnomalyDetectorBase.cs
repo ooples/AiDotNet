@@ -145,8 +145,9 @@ public abstract partial class AnomalyDetectorBase<T> : ModelBase<T, Matrix<T>, V
 
         if (SettingsAnOldFileCannotShow is not { } settings) return;
         string notice = $"{GetType().Name.Split('`')[0]}: the file was saved by a version that did not store the constructor " +
-            $"settings, so it is scored with {settings} of the detector it was loaded into. If it was trained with other " +
-            "values, create the detector with those and load the file again.";
+            $"settings. Missing: {settings}. It is scored with the values of the detector it was loaded into, and if it was " +
+            "trained with others, its scores and labels are wrong. Create the detector with the settings it was trained with " +
+            "and load the file again, or train it again.";
         _loadNotices.Add(notice);
         System.Diagnostics.Trace.TraceWarning(notice);
     }

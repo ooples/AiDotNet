@@ -105,7 +105,7 @@ public partial class LOCIDetector<T> : AnomalyDetectorBase<T>
     }
 
     /// <inheritdoc/>
-    private protected override string? SettingsAnOldFileCannotShow => "the alpha and kMax";
+    private protected override string? SettingsAnOldFileCannotShow => "alpha and kMax";
 
     /// <inheritdoc/>
     private protected override void CheckSettingsOfOldFile()

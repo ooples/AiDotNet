@@ -97,7 +97,7 @@ public partial class LSCPDetector<T> : AnomalyDetectorBase<T>
     }
 
     /// <inheritdoc/>
-    private protected override string? SettingsAnOldFileCannotShow => "the localRegionSize and randomSeed";
+    private protected override string? SettingsAnOldFileCannotShow => "localRegionSize and randomSeed";
 
     /// <inheritdoc/>
     private protected override void CheckSettingsOfOldFile()

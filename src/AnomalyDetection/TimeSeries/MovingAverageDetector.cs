@@ -99,7 +99,7 @@ public class MovingAverageDetector<T> : AnomalyDetectorBase<T>
     }
 
     /// <inheritdoc/>
-    private protected override string? SettingsAnOldFileCannotShow => "the windowSize";
+    private protected override string? SettingsAnOldFileCannotShow => "windowSize";
 
     /// <inheritdoc/>
     public override void Fit(Matrix<T> X)

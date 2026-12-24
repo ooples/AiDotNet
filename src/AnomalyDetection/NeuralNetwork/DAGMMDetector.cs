@@ -169,7 +169,7 @@ public partial class DAGMMDetector<T> : AnomalyDetectorBase<T>
     }
 
     /// <inheritdoc/>
-    private protected override string? SettingsAnOldFileCannotShow => "the latentDim and hiddenDim";
+    private protected override string? SettingsAnOldFileCannotShow => "latentDim and hiddenDim";
 
     /// <inheritdoc/>
     private protected override void CheckSettingsOfOldFile()

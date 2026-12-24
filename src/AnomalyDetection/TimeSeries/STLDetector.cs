@@ -98,7 +98,7 @@ public partial class STLDetector<T> : AnomalyDetectorBase<T>
     }
 
     /// <inheritdoc/>
-    private protected override string? SettingsAnOldFileCannotShow => "the seasonLength";
+    private protected override string? SettingsAnOldFileCannotShow => "seasonLength";
 
     /// <inheritdoc/>
     public override void Fit(Matrix<T> X)

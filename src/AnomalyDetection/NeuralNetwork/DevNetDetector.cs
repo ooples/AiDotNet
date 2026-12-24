@@ -457,7 +457,7 @@ public partial class DevNetDetector<T> : AnomalyDetectorBase<T>
     }
 
     /// <inheritdoc/>
-    private protected override string? SettingsAnOldFileCannotShow => "the hiddenDim";
+    private protected override string? SettingsAnOldFileCannotShow => "hiddenDim";
 
     /// <inheritdoc/>
     public override Vector<T> ScoreAnomalies(Matrix<T> X)

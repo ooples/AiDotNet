@@ -180,7 +180,7 @@ public partial class AnomalyTransformerDetector<T> : AnomalyDetectorBase<T>
     }
 
     /// <inheritdoc/>
-    private protected override string? SettingsAnOldFileCannotShow => "the modelDim, numHeads and seqLength";
+    private protected override string? SettingsAnOldFileCannotShow => "modelDim, numHeads and seqLength";
 
     /// <inheritdoc/>
     public override void Fit(Matrix<T> X)

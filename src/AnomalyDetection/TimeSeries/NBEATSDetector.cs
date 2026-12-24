@@ -147,7 +147,7 @@ public partial class NBEATSDetector<T> : AnomalyDetectorBase<T>
     }
 
     /// <inheritdoc/>
-    private protected override string? SettingsAnOldFileCannotShow => "the lookback";
+    private protected override string? SettingsAnOldFileCannotShow => "lookback";
 
     /// <inheritdoc/>
     public override void Fit(Matrix<T> X)

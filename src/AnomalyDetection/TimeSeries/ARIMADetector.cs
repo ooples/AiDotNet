@@ -130,7 +130,7 @@ public partial class ARIMADetector<T> : AnomalyDetectorBase<T>
     }
 
     /// <inheritdoc/>
-    private protected override string? SettingsAnOldFileCannotShow => "the differencing order d";
+    private protected override string? SettingsAnOldFileCannotShow => "d";
 
     /// <inheritdoc/>
     private protected override void CheckSettingsOfOldFile()

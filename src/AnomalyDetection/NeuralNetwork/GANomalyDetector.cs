@@ -212,7 +212,7 @@ public partial class GANomalyDetector<T> : AnomalyDetectorBase<T>
     }
 
     /// <inheritdoc/>
-    private protected override string? SettingsAnOldFileCannotShow => "the latentDim and hiddenDim";
+    private protected override string? SettingsAnOldFileCannotShow => "latentDim and hiddenDim";
 
     /// <inheritdoc/>
     public override void Fit(Matrix<T> X)

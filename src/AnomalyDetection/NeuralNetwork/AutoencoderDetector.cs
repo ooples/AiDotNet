@@ -173,7 +173,7 @@ public partial class AutoencoderDetector<T> : AnomalyDetectorBase<T>
     }
 
     /// <inheritdoc/>
-    private protected override string? SettingsAnOldFileCannotShow => "the encodingDim";
+    private protected override string? SettingsAnOldFileCannotShow => "encodingDim";
 
     /// <inheritdoc/>
     public override void Fit(Matrix<T> X)

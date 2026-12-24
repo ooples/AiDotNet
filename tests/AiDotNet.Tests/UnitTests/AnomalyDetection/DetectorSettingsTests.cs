@@ -119,7 +119,11 @@ public class DetectorSettingsTests
 
         Assert.False(MustRefuse.Contains(name), $"{name}: the file shows that it was trained with other settings.");
         bool same = trained.ScoreAnomalies(rows).ToArray().SequenceEqual(loaded.ScoreAnomalies(rows).ToArray());
-        Assert.True(same || ((ITrainingNoticeSource)loaded).TrainingNotices.Count == 1, $"{name}: other scores without a notice.");
+        if (same) return;
+        string notice = Assert.Single(((ITrainingNoticeSource)loaded).TrainingNotices);
+        Assert.Contains("Missing: ", notice);
+        Assert.Contains("Create the detector with the settings it was trained with", notice);
+        Assert.Contains("train it again", notice);
     }
 
     // With the values of this test, something fitted in the file contradicts the default settings
