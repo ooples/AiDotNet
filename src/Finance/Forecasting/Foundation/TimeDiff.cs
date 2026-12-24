@@ -82,7 +82,6 @@ public partial class TimeDiff<T> : TimeSeriesFoundationModelBase<T>, ITrainingOb
     private int _forecastHorizon;
     private int _hiddenDimension;
     private int _numLayers;
-    private int _numHeads;
     private int _diffusionSteps;
     private double _dropout;
     private double _betaStart;
@@ -123,8 +122,6 @@ public partial class TimeDiff<T> : TimeSeriesFoundationModelBase<T>, ITrainingOb
     public override bool IsChannelIndependent => true;
     /// <inheritdoc />
     public override bool UseNativeMode => _useNativeMode;
-    /// <inheritdoc />
-    public override FoundationModelSize ModelSize => FoundationModelSize.Small;
     /// <inheritdoc />
     public override int MaxContextLength => _contextLength;
     /// <inheritdoc />
@@ -184,7 +181,6 @@ public partial class TimeDiff<T> : TimeSeriesFoundationModelBase<T>, ITrainingOb
         _forecastHorizon = options.ForecastHorizon;
         _hiddenDimension = options.HiddenDimension;
         _numLayers = options.NumLayers;
-        _numHeads = options.NumHeads;
         _diffusionSteps = options.DiffusionSteps;
         _dropout = options.DropoutRate;
         _betaStart = options.BetaStart;
@@ -299,7 +295,7 @@ public partial class TimeDiff<T> : TimeSeriesFoundationModelBase<T>, ITrainingOb
                 AiDotNet.NeuralNetworks.Layers.LayerInitializationSeedScope.ResetForModelConstruction(_options.Seed);
             try
             {
-                Layers.AddRange(LayerHelper<T>.CreateDefaultTimeDiffLayers(_contextLength, _forecastHorizon, _hiddenDimension, _numLayers, _numHeads, _dropout));
+                Layers.AddRange(LayerHelper<T>.CreateDefaultTimeDiffLayers(_contextLength, _forecastHorizon, _hiddenDimension, _numLayers, dropout: _dropout));
             }
             finally
             {

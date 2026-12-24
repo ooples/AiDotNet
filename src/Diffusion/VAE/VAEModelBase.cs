@@ -167,11 +167,6 @@ public abstract partial class VAEModelBase<T> : IRecordsUsedSeed, IVAEModel<T>, 
     private IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? _trainingOptimizer;
 
     /// <summary>
-    /// Active feature indices used by the model.
-    /// </summary>
-    private HashSet<int> _activeFeatureIndices = new HashSet<int>();
-
-    /// <summary>
     /// Whether tiling mode is enabled for memory-efficient processing.
     /// </summary>
     protected bool TilingEnabled;
@@ -449,7 +444,6 @@ public abstract partial class VAEModelBase<T> : IRecordsUsedSeed, IVAEModel<T>, 
     public virtual bool SupportsParameterInitialization => ParameterCount > 0;
     /// <inheritdoc/>
     public virtual Vector<T> SanitizeParameters(Vector<T> parameters) => parameters;
-
 
     /// <inheritdoc />
     public virtual bool SupportsTiling => false;
@@ -885,7 +879,6 @@ public abstract partial class VAEModelBase<T> : IRecordsUsedSeed, IVAEModel<T>, 
         };
     }
 
-
     /// <inheritdoc />
     public virtual void SaveModel(string filePath)
     {
@@ -999,55 +992,10 @@ public abstract partial class VAEModelBase<T> : IRecordsUsedSeed, IVAEModel<T>, 
                 $"vs current ({InputChannels}, {LatentChannels}, {DownsampleFactor}).");
         }
 
-        // A payload written before the per-tensor block opens with the flat vector LENGTH, never negative.
-        int parameterMarker = reader.ReadInt32();
-        if (parameterMarker == AiDotNet.Models.Parameters.ChunkedParameterPayload<T>.Marker)
-            SetParameterChunks(AiDotNet.Models.Parameters.ChunkedParameterPayload<T>.ReadAfterMarker(reader));
-        else if (parameterMarker < 0)
-            throw new InvalidOperationException($"Unsupported parameter payload marker: {parameterMarker}.");
-        else
-            SetParameters(AiDotNet.Models.Parameters.ChunkedParameterPayload<T>.ReadLegacyFlatBody(reader, parameterMarker));
+        AiDotNet.Models.Parameters.ChunkedParameterPayload<T>.Restore(reader, GetType(), SetParameterChunks, SetParameters);
 
         // Older direct checkpoints carry no seed. Never attribute loaded weights to the receiver's constructor.
         UsedSeed = version >= 3 && reader.ReadBoolean() ? reader.ReadInt32() : null;
-    }
-
-    #endregion
-
-    #region IFeatureAware Implementation
-
-    /// <summary>
-    /// Ensures active feature indices are initialized with default values if empty.
-    /// </summary>
-    private void EnsureActiveFeatureIndicesInitialized()
-    {
-        if (_activeFeatureIndices.Count == 0 && ParameterCount > 0)
-        {
-            for (int i = 0; i < ParameterCount; i++)
-            {
-                _activeFeatureIndices.Add(i);
-            }
-        }
-    }
-
-    /// <inheritdoc />
-    public virtual IEnumerable<int> GetActiveFeatureIndices()
-    {
-        EnsureActiveFeatureIndicesInitialized();
-        return _activeFeatureIndices;
-    }
-
-    /// <inheritdoc />
-    public virtual void SetActiveFeatureIndices(IEnumerable<int> featureIndices)
-    {
-        _activeFeatureIndices = new HashSet<int>(featureIndices);
-    }
-
-    /// <inheritdoc />
-    public virtual bool IsFeatureUsed(int featureIndex)
-    {
-        EnsureActiveFeatureIndicesInitialized();
-        return _activeFeatureIndices.Contains(featureIndex);
     }
 
     #endregion
