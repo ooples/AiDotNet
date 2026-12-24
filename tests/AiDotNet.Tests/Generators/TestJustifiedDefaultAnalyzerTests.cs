@@ -1,0 +1,83 @@
+using System.Collections.Immutable;
+using System.Linq;
+using System.Threading.Tasks;
+using AiDotNet.Generators;
+using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp;
+using Microsoft.CodeAnalysis.Diagnostics;
+using Xunit;
+
+namespace AiDotNet.Tests.Generators;
+
+/// <summary>
+/// ADNTEST001 (a default explained by a test) and ADNTEST002 (its shrink-only list), and in particular the comments that
+/// name a test without explaining a default.
+/// </summary>
+public sealed class TestJustifiedDefaultAnalyzerTests
+{
+    private static async Task<ImmutableArray<Diagnostic>> RunAsync(string members, string? baseline = null, bool gate = true)
+    {
+        // The rule reads syntax only, so the snippet does not need the types it names.
+        var tree = CSharpSyntaxTree.ParseText("namespace N;\npublic class Model<T>\n{\n" + members + "\n}",
+            new CSharpParseOptions(LanguageVersion.Latest, DocumentationMode.Parse, preprocessorSymbols: new[] { "NET10_0_OR_GREATER" }));
+        Assert.DoesNotContain(tree.GetDiagnostics(), d => d.Severity == DiagnosticSeverity.Error);
+        var compilation = CSharpCompilation.Create("Subject", new[] { tree },
+            new[] { CachedMetadataReference.FromFile(typeof(object).Assembly.Location) },
+            new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
+        var files = baseline is null
+            ? ImmutableArray<AdditionalText>.Empty
+            : ImmutableArray.Create<AdditionalText>(
+                new ElementWiseAnalyzerTests.InMemoryText("TestJustifiedDefaultBaseline.txt", baseline));
+        var diagnostics = await compilation
+            .WithAnalyzers(ImmutableArray.Create<DiagnosticAnalyzer>(new TestJustifiedDefaultAnalyzer()),
+                new AnalyzerOptions(files, new ElementWiseAnalyzerTests.GateOptionsProvider(gate)))
+            .GetAnalyzerDiagnosticsAsync();
+        Assert.DoesNotContain(diagnostics, d => d.Id == "AD0001");
+        return diagnostics;
+    }
+
+    [Theory]
+    [InlineData("// Halved so that MoreData_ShouldNotDegrade passes.\npublic double LearningRate { get; set; } = 0.0005;", "LearningRate")]
+    [InlineData("/// <summary>Kept small for the 120 s gate.</summary>\npublic int Epochs { get; set; } = 3;", "Epochs")]
+    [InlineData("private const double Rate = 1e-4; // the generated tests diverge above this", "Rate")]
+    [InlineData("public Model()\n{\n    // AMSGrad keeps MoreData stable.\n    _optimizer = new AMSGradOptimizer<T>(this);\n}\nprivate object _optimizer;", "ctor")]
+    [InlineData("public Model()\n{\n    _o = new AdamOptimizerOptions<T>\n    {\n        // Training_ShouldReduceLoss needs this.\n        InitialLearningRate = 1e-5,\n    };\n}\nprivate object _o;", "ctor")]
+    [InlineData("public Model()\n{\n    _o = new AdamOptimizerOptions<T> { Beta1 = 0.5, // fits the test budget\n    };\n}\nprivate object _o;", "ctor")]
+    [InlineData("/// <summary>SGD, because the memorization test stalls with Adam.</summary>\nprotected object GetOrCreateBaseOptimizer() => new SgdOptimizer<T>();", "GetOrCreateBaseOptimizer")]
+    [InlineData("public void Fit(\n    // the CI time limit\n    int epochs = 2) { }", "Fit")]
+    public async Task ADefaultExplainedByATest_IsAnError(string members, string member)
+    {
+        var diagnostic = Assert.Single(await RunAsync(members));
+        Assert.Equal("ADNTEST001", diagnostic.Id);
+        Assert.Equal(DiagnosticSeverity.Error, diagnostic.Severity);
+        Assert.Contains("N.Model`1." + member + " ", diagnostic.GetMessage());
+    }
+
+    [Theory]
+    [InlineData("// Kingma and Ba 2015, algorithm 1.\npublic double Beta1 { get; set; } = 0.9;")]
+    [InlineData("public void Reset()\n{\n    // Without this, Predict_ShouldBeDeterministic found stale state.\n    _state = null;\n}\nprivate object? _state;")]
+    [InlineData("// Clone_ShouldProduceIdenticalOutput caught the shared array.\npublic int[] Copy(int[] a) => (int[])a.Clone();")]
+    [InlineData("// Seconds before the request times out.\npublic int TimeoutSeconds { get; set; } = 30;")]
+    public async Task OtherComments_AreNotReported(string members) => Assert.Empty(await RunAsync(members));
+
+    [Fact]
+    public async Task AListedDefault_PassesUntilASecondOneJoinsIt()
+    {
+        const string one = "public Model()\n{\n    // MoreData\n    _a = new AdamOptions();\n}\nprivate object _a, _b;";
+        const string two = "public Model()\n{\n    // MoreData\n    _a = new AdamOptions();\n    // MoreData\n    _b = new AdamOptions();\n}\nprivate object _a, _b;";
+        const string baseline = "# header\n1\tN.Model`1.ctor\n";
+        Assert.Empty(await RunAsync(one, baseline));
+        Assert.Equal(2, (await RunAsync(two, baseline)).Count(d => d.Id == "ADNTEST001"));
+    }
+
+    [Fact]
+    public async Task ARepairedDefault_MustLeaveTheList()
+    {
+        var diagnostic = Assert.Single(await RunAsync("public int Epochs { get; set; } = 200;", "1\tN.Model`1.Epochs\n"));
+        Assert.Equal("ADNTEST002", diagnostic.Id);
+    }
+
+    [Fact]
+    public async Task ProjectsOutsideTheGate_AreNotRead()
+        => Assert.Empty(await RunAsync("// MoreData\npublic double Rate { get; set; } = 1.0;", gate: false));
+}

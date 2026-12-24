@@ -2949,6 +2949,41 @@ public abstract partial class NeuralNetworkModelTestBase<T> : IAsyncLifetime
         }
     }
 
+    // =====================================================
+    // GATES: defaults with a source, and the same answers after saving, loading and copying
+    // =====================================================
+
+    [ScaledFact(60000)]
+    [Trait("Category", "PaperFidelity")]
+    public async Task TrainingDefaults_HaveASource()
+    {
+        await Task.Yield();
+        using var created = CreateNetwork();
+        if (created is not NeuralNetworkBase<T> network || TrainingInvariantsNotApplicable(created)) return;
+        TrainingDefaultsGate.CheckNetwork(GetType(), nameof(TrainingDefaults_HaveASource), network);
+    }
+
+    [ScaledFact(180000)]
+    [Trait("Category", "PaperFidelity")]
+    public async Task SavedModel_AnswersLikeTheOriginal()
+    {
+        await Task.Yield();
+        using var created = CreateNetwork();
+        if (created is not NeuralNetworkBase<T> network) return;
+        var rng = ModelTestHelpers.CreateSeededRandom();
+        var input = CreateRandomTensor(EffectiveInputShape, rng);
+        var probes = new[] { input, CreateRandomTensor(EffectiveInputShape, rng), CreateRandomTensor(EffectiveInputShape, rng) };
+        if (!ModelLifecycleGate.LoadOnly && !TrainingInvariantsNotApplicable(created))
+        {
+            var target = CreateLossCompatibleTarget(created, ShapeCheckedOutputShape, rng);
+            int iterations = ResolveConformanceTrainingIterations(created, TrainingIterations);
+            for (int i = 0; i < iterations; i++) TrainOn(created, input, target);
+        }
+
+        ModelLifecycleGate.CheckNetwork(GetType(), nameof(SavedModel_AnswersLikeTheOriginal), network,
+            () => (NeuralNetworkBase<T>)CreateNetwork(), probes);
+    }
+
     [ScaledFact(120000)]
     public async Task Metadata_ShouldExist()
     {

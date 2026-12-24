@@ -111,7 +111,7 @@ $script:BuildOnlyFiles = @('.editorconfig')
 #     (RS0016/RS0017), reported by the Build job's analyzer-enabled compile of src/AiDotNet.csproj.
 #   - ElementWiseBaseline.txt: an AdditionalFile read only by ElementWiseAnalyzer, a
 #     DiagnosticAnalyzer (ADNELEM001-003). No source generator reads AdditionalFiles, so no
-#     generated code depends on it.
+#     generated code depends on it. TestJustifiedDefaultBaseline.txt likewise, for ADNTEST001-002.
 #   - CompatibilitySuppressions.xml: package validation, run by the compat build's `dotnet pack`.
 # They are regenerated with almost every product change, so until they were listed here an
 # otherwise mapped pull request escalated on "not executed by any mapped shard" for a text file
@@ -120,6 +120,7 @@ $script:BuildOnlyPaths = @(
     'src/PublicAPI.Shipped.txt',
     'src/PublicAPI.Unshipped.txt',
     'src/ElementWiseBaseline.txt',
+    'src/TestJustifiedDefaultBaseline.txt',
     'src/CompatibilitySuppressions.xml'
 )
 # The per-framework public API baselines: src/PublicAPI/<tfm>/PublicAPI.(Shipped|Unshipped).txt.

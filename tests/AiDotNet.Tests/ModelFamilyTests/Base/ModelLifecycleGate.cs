@@ -1,0 +1,338 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Globalization;
+using System.IO;
+using System.Linq;
+using System.Text;
+using System.Threading.Tasks;
+using AiDotNet.Configuration;
+using AiDotNet.Data.Loaders;
+using AiDotNet.Inference;
+using AiDotNet.Interfaces;
+using AiDotNet.Models.Results;
+using AiDotNet.NeuralNetworks;
+using AiDotNet.Tensors.LinearAlgebra;
+
+namespace AiDotNet.Tests.ModelFamilyTests.Base;
+
+/// <summary>
+/// Trains a model, saves it, loads it, copies it and asks for one row alone: every way must give the same answers.
+/// </summary>
+/// <remarks>
+/// <para>
+/// Answers after a reload or a copy must be identical to the last bit: the weights are the same, so a difference means
+/// something was not stored or another code path ran. A prediction that silently falls back from the compiled plan counts as
+/// a failure even when its numbers happen to agree. One row alone may differ by rounding only, because matrix kernels round
+/// differently for different batch sizes in every library.
+/// </para>
+/// <para>
+/// The load in a new process takes two test runs that share the directory named by <see cref="DirectoryVariable"/>: the
+/// first one saves each model with its answers, the second one, with <see cref="PhaseVariable"/> set to <c>load</c>, only
+/// loads them (tools/PaperFidelity/Invoke-PaperFidelitySlice.ps1). Without the variables a test checks everything else.
+/// </para>
+/// </remarks>
+internal static class ModelLifecycleGate
+{
+    internal const string DirectoryVariable = "AIDOTNET_LIFECYCLE_DIRECTORY";
+    internal const string PhaseVariable = "AIDOTNET_LIFECYCLE_PHASE";
+
+    private static readonly string[] FallbackWarnings = { "JIT fallback for ", "JIT disabled for ", "Program tier disabled for " };
+
+    /// <summary>Whether this run only loads what an earlier run saved.</summary>
+    internal static bool LoadOnly => Environment.GetEnvironmentVariable(PhaseVariable) == "load";
+
+    /// <summary>Checks a model on rows through AiModelBuilder and AiModelResult.</summary>
+    /// <param name="fixture">The concrete test class.</param>
+    /// <param name="testMethod">The calling test.</param>
+    /// <param name="create">Builds the untrained model, always the same one.</param>
+    /// <param name="loader">The training rows.</param>
+    /// <param name="probe">Rows to predict, the same in every process.</param>
+    /// <param name="rowsAreIndependent">Whether a row's answer must not depend on the rows beside it.</param>
+    internal static async Task CheckRowsAsync<T, TOutput>(Type fixture, string testMethod,
+        Func<IFullModel<T, Matrix<T>, TOutput>> create, IDataLoader<T> loader, Matrix<T> probe, bool rowsAreIndependent)
+    {
+        using var first = create();
+        var run = new Run(fixture, testMethod, first.GetType(), typeof(T));
+        if (LoadOnly)
+        {
+            run.CompareWithSavedAnswers(path =>
+                Values<T, TOutput>(AiModelResult<T, Matrix<T>, TOutput>.LoadModel(path, _ => create()).Predict(probe)));
+            run.Enforce();
+            return;
+        }
+
+        AiModelResult<T, Matrix<T>, TOutput>? result = null;
+        var answers = Array.Empty<double>();
+        byte[]? untrained = null;
+        await run.AttemptAsync("Train", async () =>
+        {
+            try { untrained = first.Serialize(); }
+            catch (InvalidOperationException) { /* A model without a state yet refuses to be saved. */ }
+
+            result = await new AiModelBuilder<T, Matrix<T>, TOutput>().ConfigureDataLoader(loader).ConfigureModel(create()).BuildAsync();
+            answers = Values<T, TOutput>(result.Predict(probe));
+            return null;
+        });
+        if (result is null || run.HasFailed)
+        {
+            run.Enforce();
+            return;
+        }
+
+        var trained = result;
+        run.Attempt("TrainingChangesTheModel", () =>
+            trained.Model is { } model && untrained is not null && model.Serialize().SequenceEqual(untrained)
+                ? "the trained model is byte for byte the untrained one" : null);
+        run.Attempt("Reload", () => run.InTemporaryFile(path =>
+        {
+            trained.SaveModel(path);
+            var loaded = AiModelResult<T, Matrix<T>, TOutput>.LoadModel(path, _ => create());
+            return Difference(answers, Values<T, TOutput>(loaded.Predict(probe)), 0);
+        }));
+        run.Attempt("SavingLeavesTheModelAlone", () => Difference(answers, Values<T, TOutput>(trained.Predict(probe)), 0));
+        run.Attempt("Copy", () =>
+        {
+            if (trained.Model is not { } model) return "the result holds no model";
+            var original = Values<T, TOutput>(model.Predict(probe));
+            using var copy = model.DeepCopy();
+            return Difference(original, Values<T, TOutput>(copy.Predict(probe)), 0);
+        });
+        if (rowsAreIndependent)
+        {
+            run.Attempt("OneRowAlone", () =>
+            {
+                double tolerance = typeof(T) == typeof(float) ? 1e-5 : 1e-10;
+                int width = answers.Length / probe.Rows;
+                foreach (int row in new[] { 0, probe.Rows - 1 })
+                {
+                    var single = new Matrix<T>(1, probe.Columns);
+                    for (int column = 0; column < probe.Columns; column++) single[0, column] = probe[row, column];
+                    var alone = Values<T, TOutput>(trained.Predict(single));
+                    if (Difference(answers.Skip(row * width).Take(width).ToArray(), alone, tolerance) is { } difference)
+                        return $"row {row}: {difference}";
+                }
+
+                return null;
+            });
+        }
+
+        run.KeepForNewProcess(answers, path => trained.SaveModel(path));
+        run.Enforce();
+    }
+
+    /// <summary>Checks a trained network through the predictor that AiModelResult answers with.</summary>
+    internal static void CheckNetwork<T>(Type fixture, string testMethod, NeuralNetworkBase<T> trained,
+        Func<NeuralNetworkBase<T>> create, IReadOnlyList<Tensor<T>> probes)
+    {
+        var run = new Run(fixture, testMethod, trained.GetType(), typeof(T));
+        double[] Answers(NeuralNetworkBase<T> network)
+        {
+            network.SetTrainingMode(false);
+            var predictor = new CompiledNeuralPredictor<T>(network, JitCompilationConfig.Default);
+            return probes.SelectMany(probe => Values<T, Tensor<T>>(predictor.Predict(new[] { probe })[0])).ToArray();
+        }
+
+        double[] LoadedAnswers(string path)
+        {
+            using var loaded = create();
+            loaded.LoadModel(path);
+            return Answers(loaded);
+        }
+
+        if (LoadOnly)
+        {
+            run.CompareWithSavedAnswers(LoadedAnswers);
+            run.Enforce();
+            return;
+        }
+
+        var answers = Array.Empty<double>();
+        run.Attempt("Predict", () =>
+        {
+            answers = Answers(trained);
+            return null;
+        });
+        if (answers.Length > 0)
+        {
+            run.Attempt("Reload", () => run.InTemporaryFile(path =>
+            {
+                trained.SaveModel(path);
+                return Difference(answers, LoadedAnswers(path), 0);
+            }));
+            run.Attempt("Copy", () =>
+            {
+                using var copy = (NeuralNetworkBase<T>)trained.DeepCopy();
+                return Difference(answers, Answers(copy), 0);
+            });
+            run.KeepForNewProcess(answers, path => trained.SaveModel(path));
+        }
+
+        run.Enforce();
+    }
+
+    private static double[] Values<T, TOutput>(TOutput output) => output switch
+    {
+        Vector<T> vector => vector.ToArray().Select(value => Convert.ToDouble(value, CultureInfo.InvariantCulture)).ToArray(),
+        Tensor<T> tensor => tensor.ToArray().Select(value => Convert.ToDouble(value, CultureInfo.InvariantCulture)).ToArray(),
+        Matrix<T> matrix => Enumerable.Range(0, matrix.Rows).SelectMany(row => Enumerable.Range(0, matrix.Columns)
+            .Select(column => Convert.ToDouble(matrix[row, column], CultureInfo.InvariantCulture))).ToArray(),
+        _ => throw new NotSupportedException($"Answers of type {typeof(TOutput).Name} cannot be compared."),
+    };
+
+    private static string? Difference(double[] expected, double[] actual, double tolerance)
+    {
+        if (expected.Length != actual.Length) return $"{expected.Length} answers against {actual.Length}";
+        int count = 0, worst = 0;
+        double largest = 0;
+        for (int i = 0; i < expected.Length; i++)
+        {
+            if (expected[i].Equals(actual[i])) continue;
+            double gap = Math.Abs(expected[i] - actual[i]);
+            if (gap <= tolerance * Math.Max(1.0, Math.Abs(expected[i]))) continue;
+            count++;
+            if (double.IsNaN(gap)) gap = double.PositiveInfinity;
+            if (gap <= largest) continue;
+            largest = gap;
+            worst = i;
+        }
+
+        return count == 0 ? null
+            : string.Format(CultureInfo.InvariantCulture, "{0} of {1} answers differ, by up to {2:E2} (answer {3}: {4:R} against {5:R})",
+                count, expected.Length, largest, worst, expected[worst], actual[worst]);
+    }
+
+    /// <summary>One model's steps and what failed in them.</summary>
+    private sealed class Run
+    {
+        private readonly Type _fixture;
+        private readonly string _testMethod;
+        private readonly Type _modelType;
+        private readonly string _model;
+        private readonly string _precision;
+        private readonly Dictionary<string, string> _failures = new(StringComparer.Ordinal);
+        private readonly HashSet<string> _attempted = new(StringComparer.Ordinal);
+
+        internal Run(Type fixture, string testMethod, Type modelType, Type precision)
+        {
+            _fixture = fixture;
+            _testMethod = testMethod;
+            _modelType = modelType;
+            _model = PaperFidelityResultLog.ModelKey(modelType);
+            _precision = precision.Name;
+        }
+
+        internal bool HasFailed => _failures.Count > 0;
+
+        internal void Attempt(string step, Func<string?> action) => AttemptAsync(step, () => Task.FromResult(action())).GetAwaiter().GetResult();
+
+        internal async Task AttemptAsync(string step, Func<Task<string?>> action)
+        {
+            string name = _precision + "." + step;
+            _attempted.Add(name);
+            string? failure;
+            using (var fallbacks = new FallbackListener(_modelType))
+            {
+                try { failure = await action(); }
+                // Any exception is this step's result; the test reports it by name.
+                catch (Exception error) { failure = $"{error.GetType().Name}: {error.Message}"; }
+                if (fallbacks.First is { } warning)
+                    failure = (failure is null ? string.Empty : failure + "; ") + "the compiled prediction fell back: " + warning;
+            }
+
+            if (failure is not null) _failures[name] = failure;
+            PaperFidelityResultLog.Record(PaperFidelityCheck.Lifecycle, _fixture, _model, name,
+                failure is null ? "Matches" : "Failed", failure, _testMethod);
+        }
+
+        internal string? InTemporaryFile(Func<string, string?> use)
+        {
+            string path = Path.Combine(Path.GetTempPath(), "aidotnet-lifecycle-" + Guid.NewGuid().ToString("N") + ".bin");
+            try { return use(path); }
+            finally { File.Delete(path); }
+        }
+
+        private string? SharedFile()
+        {
+            string? directory = Environment.GetEnvironmentVariable(DirectoryVariable);
+            if (string.IsNullOrWhiteSpace(directory)) return null;
+            Directory.CreateDirectory(directory);
+            string name = (_fixture.FullName ?? _fixture.Name) + "." + _precision;
+            return Path.Combine(directory, string.Concat(name.Select(c => char.IsLetterOrDigit(c) || c == '.' ? c : '-')) + ".model");
+        }
+
+        internal void KeepForNewProcess(double[] answers, Action<string> save)
+        {
+            if (SharedFile() is not { } path) return;
+            // A model that cannot be saved has already failed its Reload step.
+            if (_failures.ContainsKey(_precision + ".Reload")) return;
+            save(path);
+            File.WriteAllLines(path + ".answers", answers.Select(value => value.ToString("R", CultureInfo.InvariantCulture)));
+        }
+
+        internal void CompareWithSavedAnswers(Func<string, double[]> load)
+        {
+            if (SharedFile() is not { } path)
+                throw new InvalidOperationException($"{PhaseVariable}=load needs {DirectoryVariable}.");
+            if (!File.Exists(path + ".answers")) return;
+            var expected = File.ReadAllLines(path + ".answers").Select(line => double.Parse(line, CultureInfo.InvariantCulture)).ToArray();
+            Attempt("NewProcess", () => Difference(expected, load(path), 0));
+        }
+
+        internal void Enforce() => ModelGateRecords.Enforce(ModelGateRecords.LifecycleGate, _model, _failures, _attempted.Contains);
+    }
+
+    /// <summary>Hears the warnings with which the compiled predictor announces that it answers uncompiled.</summary>
+    private sealed class FallbackListener : TraceListener
+    {
+        private readonly string _model;
+        private readonly StringBuilder _line = new();
+        private readonly object _gate = new();
+
+        internal FallbackListener(Type model)
+        {
+            _model = model.FullName ?? model.Name;
+            Trace.Listeners.Add(this);
+        }
+
+        internal string? First { get; private set; }
+
+        public override bool IsThreadSafe => true;
+
+        public override void TraceEvent(TraceEventCache? eventCache, string source, TraceEventType eventType, int id, string? message)
+            => Hear(message);
+
+        public override void TraceEvent(TraceEventCache? eventCache, string source, TraceEventType eventType, int id, string? format, params object?[]? args)
+            => Hear(args is null || format is null ? format : string.Format(CultureInfo.InvariantCulture, format, args));
+
+        public override void Write(string? message)
+        {
+            lock (_gate) _line.Append(message);
+        }
+
+        public override void WriteLine(string? message)
+        {
+            string line;
+            lock (_gate)
+            {
+                line = _line.Append(message).ToString();
+                _line.Clear();
+            }
+
+            Hear(line);
+        }
+
+        private void Hear(string? message)
+        {
+            if (message is null || !message.Contains(_model)) return;
+            if (!FallbackWarnings.Any(warning => message.Contains(warning + _model))) return;
+            lock (_gate) First ??= message;
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            Trace.Listeners.Remove(this);
+            base.Dispose(disposing);
+        }
+    }
+}

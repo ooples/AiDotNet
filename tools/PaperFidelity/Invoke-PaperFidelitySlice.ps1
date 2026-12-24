@@ -15,6 +15,7 @@
       paper-fidelity-<pid>.jsonl  one record per case, written by the tests themselves
                                   (tests/AiDotNet.Tests/ModelFamilyTests/Base/PaperFidelityResultLog.cs)
       chunkNNN.trx                the VSTest results of each chunk
+      chunkNNN-load.trx           the same chunk's saved models, loaded in a new process
       slice-summary.json          per chunk: classes, exit, seconds; and the slice's wall time
 
     tools/PaperFidelity/ConvertTo-RuntimeFidelityBaseline.ps1 reads these.
@@ -77,6 +78,8 @@ if ($null -ne $memTotal) {
 # Each option rebuilds several models; reclaim their short-lived heaps before the chunk reaches its cap.
 $env:DOTNET_GCConserveMemory = '9'
 $env:AIDOTNET_PAPER_FIDELITY_RESULTS = $resultsRoot
+# The lifecycle check saves every model here; the second pass of a chunk loads them in a new process (ModelLifecycleGate.cs).
+$env:AIDOTNET_LIFECYCLE_DIRECTORY = Join-Path ([IO.Path]::GetTempPath()) "lifecycle-$([guid]::NewGuid().ToString('N'))"
 
 $rows = [Collections.Generic.List[object]]::new()
 $failed = 0
@@ -115,6 +118,25 @@ for ($i = 0; $i -lt $classes.Count; $i += $ChunkSize) {
             Write-Host "::error::$label matched no paper-fidelity test (filter: $filter)"
             $exit = 3
         }
+    }
+    if (Test-Path -LiteralPath $env:AIDOTNET_LIFECYCLE_DIRECTORY) {
+        Write-Host "::group::$label, saved models in a new process"
+        $env:AIDOTNET_LIFECYCLE_PHASE = 'load'
+        try {
+            & timeout --kill-after=60s "$($ChunkCapMinutes)m" `
+                dotnet test $project -c Release --framework $framework --no-build --no-restore `
+                --blame-hang --blame-hang-timeout "$($HangTimeoutMinutes)m" --blame-hang-dump-type none `
+                --filter ($filter + '&FullyQualifiedName~SavedModel_AnswersLikeTheOriginal') `
+                --logger "trx;LogFileName=$label-load.trx" `
+                --logger 'console;verbosity=normal' `
+                --results-directory $resultsRoot
+            if ($LASTEXITCODE -ne 0 -and $exit -eq 0) { $exit = $LASTEXITCODE }
+        }
+        finally {
+            Remove-Item Env:AIDOTNET_LIFECYCLE_PHASE
+            Remove-Item -LiteralPath $env:AIDOTNET_LIFECYCLE_DIRECTORY -Recurse -Force
+        }
+        Write-Host '::endgroup::'
     }
     $seconds = [int]((Get-Date) - $started).TotalSeconds
     # 124: timeout stopped the chunk at its cap; 137: SIGKILL (the kill-after escalation or the OOM killer).

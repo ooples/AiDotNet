@@ -1,0 +1,2 @@
+# Known gaps of the model gates: 1 TAB gate|model|entry (ModelFamilyTests/Base/ModelGateRecords.cs).
+# Shrink-only: give the default a source or repair the model, then remove the line.
