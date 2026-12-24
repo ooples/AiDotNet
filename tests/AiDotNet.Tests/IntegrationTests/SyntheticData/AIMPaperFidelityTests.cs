@@ -100,8 +100,8 @@ public class AIMPaperFidelityTests
 
         var columns = new List<ColumnMetadata>
         {
-            new ColumnMetadata("a", ColumnDataType.Categorical),
-            new ColumnMetadata("b", ColumnDataType.Categorical)
+            new ColumnMetadata("a", ColumnDataType.Categorical, new[] { "0", "1", "2" }),
+            new ColumnMetadata("b", ColumnDataType.Categorical, new[] { "0", "1", "2" })
         };
         return (data, columns);
     }
