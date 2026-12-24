@@ -26,14 +26,17 @@ public class SpeechModelsSavedByOlderReleaseTests
 
     private static double[] Numbers(JObject entry, string name) => entry[name]?.ToObject<double[]>() ?? [];
 
-    private static ProDiff<double> SmallProDiff() => new(
-        new NeuralNetworkArchitecture<double>(InputType.OneDimensional, NeuralNetworkTaskType.Regression, inputSize: 4, outputSize: 4) { RandomSeed = 3 },
-        new ProDiffOptions
-        {
-            VocabSize = 8, MaxTextLength = 8, EncoderDim = 4, HiddenDim = 4, NumHeads = 2, NumEncoderLayers = 1, FftFilterSize = 4, PrenetLayers = 1,
-            DropoutRate = 0, VariancePredictorFilterSize = 4, VariancePredictorDropout = 0, NumPitchBins = 4, NumEnergyBins = 4,
-            DenoiserLayers = 1, DenoiserChannels = 4, MelChannels = 4, FftSize = 64, HopSize = 16, SampleRate = 8000,
-        });
+    private static ProDiff<double> SmallProDiff() => new(SmallArchitecture(), SmallOptions());
+
+    private static NeuralNetworkArchitecture<double> SmallArchitecture() =>
+        new(InputType.OneDimensional, NeuralNetworkTaskType.Regression, inputSize: 4, outputSize: 4) { RandomSeed = 3 };
+
+    private static ProDiffOptions SmallOptions() => new()
+    {
+        VocabSize = 8, MaxTextLength = 8, EncoderDim = 4, HiddenDim = 4, NumHeads = 2, NumEncoderLayers = 1, FftFilterSize = 4, PrenetLayers = 1,
+        DropoutRate = 0, VariancePredictorFilterSize = 4, VariancePredictorDropout = 0, NumPitchBins = 4, NumEnergyBins = 4,
+        DenoiserLayers = 1, DenoiserChannels = 4, MelChannels = 4, FftSize = 64, HopSize = 16, SampleRate = 8000,
+    };
 
     private static void AssertSpectrogram(JObject entry, ProDiff<double> model)
     {
@@ -60,6 +63,62 @@ public class SpeechModelsSavedByOlderReleaseTests
         using var again = SmallProDiff();
         again.Deserialize(model.Serialize());
         AssertSpectrogram(entry, again);
+    }
+
+    private sealed class CountingAdam : AiDotNet.Optimizers.AdamOptimizer<double, Tensor<double>, Tensor<double>>
+    {
+        public CountingAdam() : base(null, new AiDotNet.Models.Options.AdamOptimizerOptions<double, Tensor<double>, Tensor<double>>()) { }
+        public int Resets { get; private set; }
+        public override void Reset()
+        {
+            Resets++;
+            base.Reset();
+        }
+    }
+
+    private sealed class FailingProDiff(CountingAdam optimizer) : ProDiff<double>(SmallArchitecture(), SmallOptions(), optimizer)
+    {
+        public bool Reject { get; set; } = true;
+
+        protected override void DeserializeNetworkSpecificData(BinaryReader reader)
+        {
+            base.DeserializeNetworkSpecificData(reader);
+            if (Reject) throw new InvalidDataException("Injected failure after layer restoration.");
+        }
+    }
+
+    [Fact]
+    public void ProDiff_FailedRecipeChangePreservesGraphAndOptimizer()
+    {
+        var optimizer = new CountingAdam();
+        using var model = new FailingProDiff(optimizer);
+        var options = Assert.IsType<ProDiffOptions>(model.GetOptions());
+        var layers = model.Layers.ToArray();
+        var denoiser = model.Denoiser;
+        var before = model.GetParameters().ToArray();
+        int resets = optimizer.Resets;
+        var entry = Saved("ProDiff");
+
+        Load(entry, path =>
+        {
+            var error = Assert.Throws<InvalidDataException>(() => model.LoadModel(path));
+            Assert.Contains("Injected failure", error.Message);
+            Assert.Same(options, model.GetOptions());
+            Assert.Equal(ProDiffRecipe.Released, options.Recipe);
+            Assert.Equal(ProDiffNoiseSchedule.VpSde, options.NoiseSchedule);
+            Assert.Equal(resets, optimizer.Resets);
+            Assert.Same(denoiser, model.Denoiser);
+            Assert.Equal(layers.Length, model.Layers.Count);
+            for (int i = 0; i < layers.Length; i++) Assert.Same(layers[i], model.Layers[i]);
+            Assert.Equal(before, model.GetParameters().ToArray());
+
+            model.Reject = false;
+            model.LoadModel(path);
+            Assert.Equal(ProDiffRecipe.Paper, options.Recipe);
+            Assert.Equal(resets + 1, optimizer.Resets);
+            Assert.NotSame(denoiser, model.Denoiser);
+            AssertSpectrogram(entry, model);
+        });
     }
 
     [Fact]

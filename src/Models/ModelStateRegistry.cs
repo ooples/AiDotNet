@@ -2825,6 +2825,18 @@ public sealed class ModelStateRegistry<T>
                 return new FallibleCommit(commit).Run;
             });
 
+    /// <summary>Captures exactly the option fields that a checkpoint reader may replace, preserving
+    /// the identity of the model's options object if a graph replacement subsequently fails.</summary>
+    internal static Action CaptureOptionsRollback(object options)
+    {
+        var entries = ScalarOptionProperties(options.GetType()).Select(p => (Property: p, Value: p.GetValue(options))).ToArray();
+        return () =>
+        {
+            foreach (var (property, old) in entries)
+                if (!Equals(property.GetValue(options), old)) property.SetValue(options, old);
+        };
+    }
+
     /// <summary>The settable scalar settings of an options type, in a stable order.</summary>
     /// <param name="type">The options type.</param>
     /// <returns>The properties carried by <see cref="DeclareOptions"/>.</returns>

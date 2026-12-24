@@ -265,9 +265,54 @@ public partial class ProDiff<T> : VarianceAdaptorTtsModelBase<T>, IAcousticModel
     /// <inheritdoc />
     public override void Deserialize(Stream source)
     {
+        if (!HasPaperLayers)
+        {
+            base.Deserialize(source);
+            return;
+        }
+
+        // A recipe switch builds fresh layers. Keep the complete old graph and its optimizer
+        // alive until the base reader has accepted the layers, components and final state trailer.
+        var restoreOptions = AiDotNet.Models.ModelStateRegistry<T>.CaptureOptionsRollback(_options);
+        var previous = Layers.ToArray();
+        var components = ComponentLayers.ToArray();
+        int split = EncoderLayerCount;
+        var denoiser = _denoiser;
+        var teacher = _teacher;
+        var phase = CurrentPhase;
+        bool released = _builtForRelease, training = IsTrainingMode;
         _loading = true;
-        try { base.Deserialize(source); }
+        try
+        {
+            base.Deserialize(source);
+        }
+        catch
+        {
+            bool switched = _builtForRelease != released;
+            if (switched || FollowsRelease != released) restoreOptions();
+            if (switched)
+            {
+                var discarded = Layers.Concat(ComponentLayers).OfType<IDisposable>().ToArray();
+                ClearLayers();
+                ComponentLayers.Clear();
+                AddEncoderDecoderLayers(previous.Take(split), previous.Skip(split));
+                ComponentLayers.AddRange(components);
+                _denoiser = denoiser;
+                _teacher = teacher;
+                CurrentPhase = phase;
+                _builtForRelease = released;
+                SetTrainingMode(training);
+                foreach (var layer in discarded) layer.Dispose();
+            }
+            throw;
+        }
         finally { _loading = false; }
+
+        if (_builtForRelease != released)
+        {
+            _optimizer?.Reset();
+            foreach (var layer in previous.Concat(components).OfType<IDisposable>()) layer.Dispose();
+        }
     }
 
     /// <inheritdoc />
@@ -277,10 +322,10 @@ public partial class ProDiff<T> : VarianceAdaptorTtsModelBase<T>, IAcousticModel
     {
         base.EnsureParametersReady();
         if (!_loading || !HasPaperLayers || _builtForRelease == FollowsRelease) return;
-        foreach (var layer in Layers.Concat(ComponentLayers).OfType<IDisposable>().ToArray()) layer.Dispose();
+        // Mark the transition before allocating anything so even a failed rebuild rolls back.
+        _builtForRelease = FollowsRelease;
         ClearLayers();
         ComponentLayers.Clear();
-        _optimizer?.Reset();
         InitializeLayers();
     }
 
