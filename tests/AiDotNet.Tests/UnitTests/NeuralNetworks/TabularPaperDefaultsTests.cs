@@ -161,16 +161,20 @@ public class TabularPaperDefaultsTests
     public void TabM_ReturnsOneRowPerInput_AndTrains()
     {
         var (x, y) = BatchRows();
-        var model = new TabMClassifier<double>(4, 3, new TabMOptions<double> { Seed = 42 });
-        var probabilities = model.PredictProbabilities(x);
+        var targets = new Tensor<double>(new[] { 32, 3 });
+        for (int i = 0; i < 32; i++) targets[i, y[i]] = 1;
+        var network = new TabMNetwork<double>(
+            new NeuralNetworkArchitecture<double>(InputType.OneDimensional, NeuralNetworkTaskType.MultiClassClassification, inputSize: 4, outputSize: 3),
+            new TabMOptions<double> { Seed = 42, HiddenDimension = 16 });
+        var probabilities = network.Predict(x);
         Assert.Equal(new[] { 32, 3 }, probabilities.Shape.ToArray());
         for (int i = 0; i < 32; i++)
             Assert.Equal(1.0, probabilities[i, 0] + probabilities[i, 1] + probabilities[i, 2], 10);
-        Assert.Equal(32, model.Predict(x).Length);
 
-        double loss = Convert.ToDouble(model.TrainStep(x, y, 0.01));
+        network.Train(x, targets);
+        double loss = network.GetLastLoss();
         Assert.True(!double.IsNaN(loss) && !double.IsInfinity(loss), "TabM training loss is not finite.");
-        AssertBatchIndependent(model.PredictProbabilities, x, 5);
+        AssertBatchIndependent(network.Predict, x, 5);
     }
 
     /// <summary>

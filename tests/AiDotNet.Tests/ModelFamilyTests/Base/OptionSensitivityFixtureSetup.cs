@@ -2195,6 +2195,19 @@ internal static class OptionSensitivityFixtureSetup
             SetOption(options, "NumFrequencies", 4);
             SetOption(options, "NumericEmbeddingDimension", 4);
         }
+        if (options is AiDotNet.Models.Options.TabMOptions<double> or AiDotNet.Models.Options.TabMOptions<float>)
+        {
+            SetOption(options, "NumEnsembleMembers", 4);
+            SetOption(options, "HiddenDimension", 16);
+            // Each setting of the number embeddings belongs to one of them.
+            if (option is "NumFrequencies" or "FrequencyInitScale") SetOption(options, "NumberEmbedding", AiDotNet.Enums.TabMNumberEmbedding.Periodic);
+            if (option == "NumberEmbeddingDimension") SetOption(options, "NumberEmbedding", AiDotNet.Enums.TabMNumberEmbedding.LinearReLU);
+            if (option == "NumBins")
+            {
+                SetOption(options, "NumberEmbedding", AiDotNet.Enums.TabMNumberEmbedding.PiecewiseLinear);
+                SetOption(options, option, 4);
+            }
+        }
         if (options is AiDotNet.Models.Options.NODEOptions<double> or AiDotNet.Models.Options.NODEOptions<float>)
         {
             // A limit needs a second layer to have an effect; the table has at most ten columns.

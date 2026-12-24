@@ -127,48 +127,6 @@ public class NeuralNetworkSweepReferenceTests
         for (int i = 1; i < n; i++) Assert.Equal(0.0, (double)output[i]);
     }
 
-    [Fact]
-    public void TabMF1_Half_CountsPast2048()
-    {
-        var options = new TabMOptions<Half>
-        {
-            NumEnsembleMembers = 1,
-            HiddenDimensions = new[] { 4 },
-            DropoutRate = 0,
-            UseLayerNorm = false,
-            UseFeatureEmbeddings = false
-        };
-        var model = new TabMClassifier<Half>(2, 2, options);
-
-        // Identical rows share one prediction; 2051 targets agree with it and 2049 do not.
-        const int n = 4100;
-        var values = new double[n * 2];
-        for (int i = 0; i < n; i++)
-        {
-            values[2 * i] = 0.5;
-            values[2 * i + 1] = -0.25;
-        }
-
-        var features = HalfTensor(new[] { n, 2 }, values);
-        var predictions = model.Predict(features);
-        var targets = predictions.Select((p, i) => i < 2051 ? p : 1 - p).ToArray();
-
-        double expected = 0;
-        for (int c = 0; c < 2; c++)
-        {
-            int tp = Enumerable.Range(0, n).Count(i => predictions[i] == c && targets[i] == c);
-            int predicted = predictions.Count(p => p == c);
-            int actual = targets.Count(t => t == c);
-            double precision = predicted > 0 ? (double)tp / predicted : 0;
-            double recall = actual > 0 ? (double)tp / actual : 0;
-            expected += precision + recall > 0 ? 2 * precision * recall / (precision + recall) : 0;
-        }
-
-        expected /= 2;
-        double f1 = (double)model.ComputeF1Score(features, targets);
-        Assert.InRange(f1, expected - 2e-3, expected + 2e-3);
-    }
-
     private static Tensor<double> ThreeSamples() =>
         new Tensor<double>(new[] { 3, 2 }, new Vector<double>(new[] { 0.4, 0.7, 1.1, 0.2, 0.6, 0.9 }));
 

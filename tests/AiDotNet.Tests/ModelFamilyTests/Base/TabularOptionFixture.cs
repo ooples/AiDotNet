@@ -80,7 +80,7 @@ internal static class TabularOptionFixture
     private static bool ChangesOnlyTheWork(string option) => option is "MemoryEfficient" or "CandidateBatchSize";
 
     private static bool NeedsRows(string option) => option is "VirtualBatchSize" or "BatchNormalizationMomentum"
-        or "ThresholdInitBeta" or "ThresholdInitCutoff"
+        or "ThresholdInitBeta" or "ThresholdInitCutoff" or "NumBins" or "NumberEmbedding"
         or "NumNeighbors" or "ContextDropoutRate" or "RetrievalTemperature";
 
     private static bool IsAveraging(string option) => option is "CheckpointInterval" or "AveragedCheckpoints";

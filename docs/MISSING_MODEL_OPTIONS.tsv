@@ -177,8 +177,6 @@ StyleGANOptions	LatentSize	src/NeuralNetworks/StyleGAN.cs	1	constructor	latentSi
 StyleGANOptions	MaxResolution	src/NeuralNetworks/StyleGAN.cs	1	architecture	synthesis network architecture output shape
 TD3Options	PolicyDelay	src/ReinforcementLearning/Agents/TD3Agent.cs	1	renamed	PolicyUpdateFrequency
 TRPOOptions	MaxKLDivergence	src/ReinforcementLearning/Agents/TRPOAgent.cs	1	renamed	MaxKL (applied by the trust-region update in #2414)
-TabMOptions	HiddenSize	src/NeuralNetworks/Tabular/TabMNetwork.cs	1	renamed	HiddenDimensions
-TabMOptions	NumSubmodels	src/NeuralNetworks/Tabular/TabMNetwork.cs	1	renamed	NumEnsembleMembers
 TabROptions	HiddenSize	src/NeuralNetworks/Tabular/TabRNetwork.cs	1	renamed	EmbeddingDimension
 TransformerEmbeddingOptions	EmbeddingDim	src/NeuralNetworks/TransformerEmbeddingNetwork.cs	1	renamed	EmbeddingDimension
 TransformerEmbeddingOptions	NumHeads	src/NeuralNetworks/TransformerEmbeddingNetwork.cs	1	exists	TransformerEmbeddingOptions.NumHeads, read by TransformerEmbeddingNetwork; model size: kept at its test-scale default; the paper value is #2090's

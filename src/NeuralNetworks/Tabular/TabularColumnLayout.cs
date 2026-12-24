@@ -15,6 +15,7 @@ internal sealed class TabularColumnLayout<T>
 {
     private readonly Tensor<T>? _limits;
     private readonly Tensor<T>? _offsets;
+    private Tensor<T>[]? _oneHotTables;
 
     internal TabularColumnLayout(int columnCount, int[]? categoricalColumns, int[]? cardinalities)
     {
@@ -87,6 +88,21 @@ internal sealed class TabularColumnLayout<T>
         return tables.Select((table, i) => engine.Reshape(
             Lookup(engine, table, engine.TensorSlice(codes, new[] { 0, i }, new[] { count, 1 })),
             new[] { count, table.Shape[1] })).ToArray();
+    }
+
+    /// <summary>
+    /// The one-hot code of each categorical column, <c>[rows, categories of the column]</c> each: 1 for the row's category and 0
+    /// for the others.
+    /// </summary>
+    /// <exception cref="ArgumentException">A code is not a whole number from 0 to the column's cardinality minus 1.</exception>
+    internal Tensor<T>[] OneHot(IEngine engine, Tensor<T> rows)
+    {
+        _oneHotTables ??= Cardinalities.Select(count =>
+        {
+            using var noGradient = new NoGradScope<T>();
+            return engine.TensorOneHot<T>(new Tensor<int>(new[] { count }, new Vector<int>(Enumerable.Range(0, count).ToArray())), count);
+        }).ToArray();
+        return Embed(engine, rows, _oneHotTables);
     }
 
     /// <summary>The rows of <paramref name="table"/> that <paramref name="indices"/> name.</summary>

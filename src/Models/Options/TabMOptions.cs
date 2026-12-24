@@ -1,196 +1,254 @@
+using AiDotNet.Enums;
+
 namespace AiDotNet.Models.Options;
 
 /// <summary>
-/// Configuration options for TabM, a parameter-efficient ensemble model for tabular data.
+/// Settings of TabM, an ensemble of small networks for tables that share most of their weights.
 /// </summary>
 /// <typeparam name="T">The numeric type.</typeparam>
 /// <remarks>
 /// <para>
-/// TabM uses BatchEnsemble-style parameter sharing to create multiple ensemble members
-/// with minimal parameter overhead. Each member shares base weights but has its own
-/// small rank vectors that modulate the shared weights.
+/// Reference: Gorishniy et al. 2024, "TabM: Advancing Tabular Deep Learning With Parameter-Efficient Ensembling". The defaults
+/// are those of <c>TabM.make</c> and of the example in the authors' <c>tabm</c> package, which trains with batches of 256 rows and
+/// stops when the validation score no longer improves.
 /// </para>
 /// <para>
-/// <b>For Beginners:</b> TabM is a smart way to get the benefits of model ensembles
-/// (multiple models voting together) without the huge computational cost.
-///
-/// Key concepts:
-/// - **Ensembles**: Multiple models combined usually give better predictions
-/// - **Parameter Sharing**: TabM shares most weights across ensemble members
-/// - **Rank Vectors**: Small per-member vectors that customize the shared weights
-/// - **Efficient**: Gets ensemble benefits with minimal extra parameters
-///
-/// Why this matters:
-/// - Traditional ensembles need N times the parameters for N models
-/// - TabM only adds about 1-5% extra parameters per ensemble member
-/// - Same computational cost as a single model during inference
-/// - Often outperforms both single models and traditional ensembles
-///
-/// Example usage:
-/// <code>
-/// var options = new TabMOptions&lt;double&gt;
-/// {
-///     NumEnsembleMembers = 4,
-///     HiddenDimensions = [256, 256],
-///     DropoutRate = 0.1
-/// };
-/// var model = new TabMClassifier&lt;double&gt;(numFeatures: 10, numClasses: 3, options);
-/// </code>
-/// </para>
-/// <para>
-/// Reference: "TabM: Advancing Tabular Deep Learning With Parameter-Efficient Ensembling" (2024)
+/// <b>For Beginners:</b> The defaults work for most tables. Give the numeric columns a similar scale first; the authors turn
+/// each into a normal distribution (<c>QuantileTransformer</c>) and scale a regression target to mean 0 and deviation 1. For
+/// better predictions, try <see cref="NumberEmbedding"/> next.
 /// </para>
 /// </remarks>
-public class TabMOptions<T> : RiskModelOptions<T>
+public class TabMOptions<T> : TabularNetworkOptions
 {
-    /// <summary>
-    /// Gets or sets the number of ensemble members.
-    /// </summary>
-    /// <value>The number of ensemble members, defaulting to 4.</value>
-    /// <remarks>
-    /// <para>
-    /// More members generally improve performance but add computation.
-    /// The parameter overhead is small due to weight sharing.
-    /// </para>
-    /// <para>
-    /// <b>For Beginners:</b> This controls how many "models" are combined:
-    /// - 2-4 members: Good starting point, minimal overhead
-    /// - 4-8 members: Usually optimal for most tasks
-    /// - 8+ members: Diminishing returns, more computation
-    ///
-    /// Unlike traditional ensembles, you can use more members with TabM
-    /// because the parameter overhead is so small.
-    /// </para>
-    /// </remarks>
-    public int NumEnsembleMembers { get; set; } = 4;
+    /// <summary>Initializes the settings with the authors' defaults.</summary>
+    public TabMOptions()
+    {
+        // The authors' example clips the gradients to a norm of 1.
+        MaxGradNorm = 1.0;
+    }
 
-    /// <summary>
-    /// Gets or sets the hidden layer dimensions.
-    /// </summary>
-    /// <value>Array of hidden dimensions, defaulting to [256, 256].</value>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> These are the sizes of the internal processing layers.
-    /// More or larger layers = more capacity to learn complex patterns.
-    ///
-    /// Examples:
-    /// - [128, 128]: Smaller, faster, good for smaller datasets
-    /// - [256, 256]: Default, good balance
-    /// - [512, 256, 128]: Larger, pyramid shape, for complex problems
-    /// </para>
-    /// </remarks>
-    public int[] HiddenDimensions { get; set; } = [256, 256];
+    /// <summary>Copies every setting of another instance.</summary>
+    /// <param name="other">The settings to copy.</param>
+    public TabMOptions(TabMOptions<T> other) : base(other)
+    {
+        NetworkArchitecture = other.NetworkArchitecture;
+        NumEnsembleMembers = other.NumEnsembleMembers;
+        NumLayers = other.NumLayers;
+        HiddenDimension = other.HiddenDimension;
+        DropoutRate = other.DropoutRate;
+        Activation = other.Activation;
+        StartScaling = other.StartScaling;
+        NumberEmbedding = other.NumberEmbedding;
+        NumberEmbeddingDimension = other.NumberEmbeddingDimension;
+        NumFrequencies = other.NumFrequencies;
+        FrequencyInitScale = other.FrequencyInitScale;
+        NumBins = other.NumBins;
+        LearningRate = other.LearningRate;
+        WeightDecay = other.WeightDecay;
+    }
 
-    /// <summary>
-    /// Gets or sets the dropout rate.
-    /// </summary>
-    /// <value>The dropout rate, defaulting to 0.1.</value>
+    /// <summary>Gets or sets how the members share their weights.</summary>
+    /// <value>Defaults to <see cref="TabMArchitecture.BatchEnsemble"/>, the paper's TabM.</value>
     /// <remarks>
     /// <para>
-    /// <b>For Beginners:</b> Dropout randomly turns off neurons during training
-    /// to prevent overfitting.
-    ///
-    /// - 0.0: No dropout
-    /// - 0.1: Light dropout (default)
-    /// - 0.2-0.3: Heavier dropout for small datasets
+    /// <b>For Beginners:</b> Keep the default. <see cref="TabMArchitecture.Mini"/> can train faster.
     /// </para>
     /// </remarks>
+    [AiDotNet.Attributes.PaperDefault(TabMArchitecture.BatchEnsemble, Source = "TabM.make of the authors' tabm package")]
+    public TabMArchitecture NetworkArchitecture { get; set; } = TabMArchitecture.BatchEnsemble;
+
+    /// <summary>Gets or sets the number of networks in the ensemble.</summary>
+    /// <value>Defaults to 32.</value>
+    /// <remarks>
+    /// <para>
+    /// <b>For Beginners:</b> The prediction is the average over this many networks. 16 or 24 are faster and nearly as good.
+    /// </para>
+    /// </remarks>
+    [AiDotNet.Attributes.PaperDefault(32, Source = "TabM.make of the authors' tabm package; the paper doesn't tune it")]
+    public int NumEnsembleMembers { get; set; } = 32;
+
+    /// <summary>Gets or sets the number of layers before the output layer.</summary>
+    /// <value>Defaults to null, the authors' choice: 3, or 2 with a <see cref="NumberEmbedding"/>.</value>
+    /// <remarks>
+    /// <para>
+    /// <b>For Beginners:</b> More layers can learn more complicated rules and train more slowly. The paper tries 1 to 5.
+    /// </para>
+    /// </remarks>
+    public int? NumLayers { get; set; }
+
+    /// <summary>Gets or sets the number of values each layer returns.</summary>
+    /// <value>Defaults to 512.</value>
+    /// <remarks>
+    /// <para>
+    /// <b>For Beginners:</b> The width of the network. The paper tries 64 to 1024. Lower it for a small table.
+    /// </para>
+    /// </remarks>
+    [AiDotNet.Attributes.PaperDefault(512, Source = "TabM.make of the authors' tabm package")]
+    public int HiddenDimension { get; set; } = 512;
+
+    /// <summary>Gets or sets the dropout after each layer.</summary>
+    /// <value>Defaults to 0.1.</value>
+    /// <remarks>
+    /// <para>
+    /// <b>For Beginners:</b> Dropout hides a random share of the values during training, so the network can't learn the table by
+    /// heart. 0 switches it off.
+    /// </para>
+    /// </remarks>
+    [AiDotNet.Attributes.PaperDefault(0.1, Source = "TabM.make of the authors' tabm package")]
     public double DropoutRate { get; set; } = 0.1;
 
-    /// <summary>
-    /// Gets or sets whether to use layer normalization.
-    /// </summary>
-    /// <value>True to use layer normalization; false otherwise. Defaults to true.</value>
+    /// <summary>Gets or sets the activation of the layers.</summary>
+    /// <value>Defaults to ReLU.</value>
     /// <remarks>
     /// <para>
-    /// Layer normalization helps stabilize training and often improves performance.
+    /// <b>For Beginners:</b> What lets the network learn more than straight lines. ReLU is a good choice.
     /// </para>
     /// </remarks>
-    public bool UseLayerNorm { get; set; } = true;
+    [AiDotNet.Attributes.PaperDefault(ActivationFunction.ReLU, Source = "TabM.make of the authors' tabm package")]
+    public ActivationFunction Activation { get; set; } = ActivationFunction.ReLU;
 
-    /// <summary>
-    /// Gets or sets the initialization scale for rank vectors.
-    /// </summary>
-    /// <value>The rank initialization scale, defaulting to 0.5.</value>
+    /// <summary>Gets or sets what the scales that make the members different start with.</summary>
+    /// <value>
+    /// Defaults to null, the authors' choice: random signs, or a normal distribution with a <see cref="NumberEmbedding"/>. Members
+    /// that share nothing (<see cref="TabMArchitecture.Packed"/>) have no such scales.
+    /// </value>
     /// <remarks>
     /// <para>
-    /// <b>For Beginners:</b> This controls how different the ensemble members are initially:
-    /// - Lower values (0.1-0.3): Members start more similar
-    /// - Higher values (0.5-1.0): Members start more diverse
-    ///
-    /// The default 0.5 provides good diversity while maintaining stability.
+    /// <b>For Beginners:</b> Leave it unset.
     /// </para>
     /// </remarks>
-    public double RankInitScale { get; set; } = 0.5;
+    public TabMScalingInitialization? StartScaling { get; set; }
 
-    /// <summary>
-    /// Gets or sets whether to use bias in the ensemble layers.
-    /// </summary>
-    /// <value>True to use bias; false otherwise. Defaults to true.</value>
-    public bool UseBias { get; set; } = true;
-
-    /// <summary>
-    /// Gets or sets whether to average ensemble predictions or concatenate.
-    /// </summary>
-    /// <value>True to average predictions; false to concatenate then project. Defaults to true.</value>
+    /// <summary>Gets or sets what each numeric column is turned into first.</summary>
+    /// <value>Defaults to <see cref="TabMNumberEmbedding.None"/>, as in <c>TabM.make</c>.</value>
     /// <remarks>
     /// <para>
-    /// <b>For Beginners:</b> How to combine predictions from ensemble members:
-    /// - Average (true): Simple average of all member predictions
-    /// - Concatenate (false): Concatenate and learn a combination
-    ///
-    /// Averaging is simpler and usually works well. Concatenation gives
-    /// more flexibility but adds parameters.
+    /// <see cref="TabMNumberEmbedding.PiecewiseLinear"/> takes its bins from the training table. When the network trains on
+    /// batches without <c>AiModelBuilder</c>, it only sees the first batch; call <c>InitializeFrom</c> with more rows before.
+    /// </para>
+    /// <para>
+    /// <b>For Beginners:</b> The authors usually get better predictions with one of the embeddings.
     /// </para>
     /// </remarks>
-    public bool AverageEnsemble { get; set; } = true;
+    [AiDotNet.Attributes.PaperDefault(TabMNumberEmbedding.None, Source = "TabM.make of the authors' tabm package")]
+    public TabMNumberEmbedding NumberEmbedding { get; set; } = TabMNumberEmbedding.None;
 
-    /// <summary>
-    /// Gets or sets whether to use numerical feature embeddings.
-    /// </summary>
-    /// <value>True to embed numerical features; false to use them directly. Defaults to true.</value>
+    /// <summary>Gets or sets the length of the vector a numeric column becomes.</summary>
+    /// <value>
+    /// Defaults to null, the authors' choice: 32 for <see cref="TabMNumberEmbedding.LinearReLU"/>, 24 for
+    /// <see cref="TabMNumberEmbedding.Periodic"/> and 16 for <see cref="TabMNumberEmbedding.PiecewiseLinear"/>.
+    /// </value>
     /// <remarks>
     /// <para>
-    /// <b>For Beginners:</b> Feature embeddings can help the model learn better
-    /// representations, especially when features have different scales.
-    ///
-    /// With embeddings: Each feature gets its own learned transformation
-    /// Without: Features are used directly (faster but sometimes worse)
+    /// <b>For Beginners:</b> How many numbers describe one number. It only matters with a <see cref="NumberEmbedding"/>.
     /// </para>
     /// </remarks>
-    public bool UseFeatureEmbeddings { get; set; } = true;
+    public int? NumberEmbeddingDimension { get; set; }
+
+    /// <summary>Gets or sets the number of frequencies of a column with <see cref="TabMNumberEmbedding.Periodic"/>.</summary>
+    /// <value>Defaults to 48.</value>
+    /// <remarks>
+    /// <para>
+    /// <b>For Beginners:</b> The column goes through this many waves. More waves can follow finer patterns.
+    /// </para>
+    /// </remarks>
+    [AiDotNet.Attributes.PaperDefault(48, Source = "PeriodicEmbeddings of the authors' rtdl_num_embeddings package")]
+    public int NumFrequencies { get; set; } = 48;
 
     /// <summary>
-    /// Gets or sets the embedding dimension for feature embeddings.
+    /// Gets or sets the deviation of the starting frequencies with <see cref="TabMNumberEmbedding.Periodic"/>.
     /// </summary>
-    /// <value>The embedding dimension, defaulting to 32.</value>
-    public int FeatureEmbeddingDimension { get; set; } = 32;
+    /// <value>Defaults to 0.01.</value>
+    /// <remarks>
+    /// <para>
+    /// <b>For Beginners:</b> Larger values start with faster waves. This setting matters; the authors advise to try values from
+    /// 0.01 to 100.
+    /// </para>
+    /// </remarks>
+    [AiDotNet.Attributes.PaperDefault(0.01, Source = "PeriodicEmbeddings of the authors' rtdl_num_embeddings package")]
+    public double FrequencyInitScale { get; set; } = 0.01;
 
     /// <summary>
-    /// Gets or sets the weight decay (L2 regularization) coefficient.
+    /// Gets or sets the most parts a column is split into with <see cref="TabMNumberEmbedding.PiecewiseLinear"/>.
     /// </summary>
-    /// <value>The weight decay, defaulting to 1e-5.</value>
-    public double WeightDecay { get; set; } = 1e-5;
+    /// <value>Defaults to 48. The table needs more rows than that.</value>
+    /// <remarks>
+    /// <para>
+    /// <b>For Beginners:</b> Each part gets its own slope and about the same number of rows. The paper tries 2 to 128.
+    /// </para>
+    /// </remarks>
+    [AiDotNet.Attributes.PaperDefault(48, Source = "compute_bins of the authors' rtdl_num_embeddings package")]
+    public int NumBins { get; set; } = 48;
 
-    /// <summary>
-    /// Creates a copy of the options.
-    /// </summary>
-    /// <returns>A new TabMOptions&lt;double&gt; instance with the same values.</returns>
-    public TabMOptions<T> Clone()
+    /// <summary>Gets or sets the learning rate of the default optimizer, AdamW.</summary>
+    /// <value>Defaults to 0.002.</value>
+    /// <remarks>
+    /// <para>
+    /// <b>For Beginners:</b> The size of the steps in which the network learns. If the loss jumps around, lower it. If the loss
+    /// hardly falls, raise it.
+    /// </para>
+    /// </remarks>
+    [AiDotNet.Attributes.PaperDefault(2e-3, Source = "Default optimizer in the README of the authors' tabm package")]
+    public double LearningRate { get; set; } = 2e-3;
+
+    /// <summary>Gets or sets the weight decay of the default optimizer.</summary>
+    /// <value>Defaults to 0.0003.</value>
+    /// <remarks>
+    /// <para>
+    /// <b>For Beginners:</b> Pulls all weights a little towards zero, which keeps the network simple. 0 switches it off.
+    /// </para>
+    /// </remarks>
+    [AiDotNet.Attributes.PaperDefault(3e-4, Source = "Default optimizer in the README of the authors' tabm package")]
+    public double WeightDecay { get; set; } = 3e-4;
+
+    /// <summary>The number of layers in use.</summary>
+    internal int ResolvedNumLayers => NumLayers ?? (NumberEmbedding == TabMNumberEmbedding.None ? 3 : 2);
+
+    /// <summary>The starting scales in use.</summary>
+    internal TabMScalingInitialization ResolvedStartScaling => StartScaling
+        ?? (NumberEmbedding == TabMNumberEmbedding.None ? TabMScalingInitialization.RandomSigns : TabMScalingInitialization.Normal);
+
+    /// <summary>The length of a number's vector in use.</summary>
+    internal int ResolvedNumberEmbeddingDimension => NumberEmbeddingDimension ?? NumberEmbedding switch
     {
-        return new TabMOptions<T>
+        TabMNumberEmbedding.LinearReLU => 32,
+        TabMNumberEmbedding.Periodic => 24,
+        _ => 16,
+    };
+
+    /// <inheritdoc/>
+    public override void Validate(int columnCount)
+    {
+        base.Validate(columnCount);
+        RequireDefined(NetworkArchitecture, nameof(NetworkArchitecture));
+        RequireDefined(Activation, nameof(Activation));
+        RequireDefined(NumberEmbedding, nameof(NumberEmbedding));
+        if (StartScaling is { } scaling)
         {
-            NumEnsembleMembers = NumEnsembleMembers,
-            HiddenDimensions = HiddenDimensions.ToArray(),
-            DropoutRate = DropoutRate,
-            UseLayerNorm = UseLayerNorm,
-            RankInitScale = RankInitScale,
-            UseBias = UseBias,
-            AverageEnsemble = AverageEnsemble,
-            UseFeatureEmbeddings = UseFeatureEmbeddings,
-            FeatureEmbeddingDimension = FeatureEmbeddingDimension,
-            WeightDecay = WeightDecay,
-            MaxGradNorm = MaxGradNorm
-        };
+            RequireDefined(scaling, nameof(StartScaling));
+            if (NetworkArchitecture == TabMArchitecture.Packed)
+                throw new ArgumentException("StartScaling must be null for the packed architecture, whose members share nothing.");
+        }
+        Require(NumEnsembleMembers, nameof(NumEnsembleMembers));
+        Require(ResolvedNumLayers, nameof(NumLayers));
+        Require(HiddenDimension, nameof(HiddenDimension));
+        RequireRate(DropoutRate, nameof(DropoutRate));
+        Require(ResolvedNumberEmbeddingDimension, nameof(NumberEmbeddingDimension));
+        Require(NumFrequencies, nameof(NumFrequencies));
+        Require(FrequencyInitScale, nameof(FrequencyInitScale));
+        if (NumBins < 2) throw new ArgumentException($"NumBins is {NumBins}, but a column needs at least 2 bins.");
+        if (NumberEmbedding != TabMNumberEmbedding.None && columnCount == (CategoricalCardinalities?.Length ?? 0))
+            throw new ArgumentException("NumberEmbedding needs numeric columns, but every column is categorical.");
+        Require(LearningRate, nameof(LearningRate));
+        RequireNonNegative(WeightDecay, nameof(WeightDecay));
     }
+
+    private static void RequireDefined<TEnum>(TEnum value, string name) where TEnum : struct, Enum
+    {
+        if (!Enum.IsDefined(typeof(TEnum), value)) throw new ArgumentException($"{value} is not a known value of {name}.");
+    }
+
+    /// <summary>Creates a copy of the settings.</summary>
+    /// <returns>A new instance with the same values.</returns>
+    public TabMOptions<T> Clone() => new(this);
 }

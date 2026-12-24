@@ -17506,37 +17506,27 @@ public static partial class LayerHelper<T>
     }
 
     /// <summary>
-    /// Creates default layers for a TabM (Parameter-Efficient Ensemble) model.
+    /// Creates the layers of <see cref="NeuralNetworks.Tabular.TabMNetwork{T}"/>: the ensemble, which returns one row per input row
+    /// and member, and the task's output activation.
     /// </summary>
-    /// <param name="architecture">The neural network architecture configuration.</param>
-    /// <param name="numFeatures">Number of input features.</param>
-    /// <param name="hiddenDimensions">Array of hidden layer dimensions.</param>
-    /// <param name="numClasses">Number of output classes.</param>
-    /// <param name="dropoutRate">Dropout rate for regularization.</param>
-    /// <returns>A collection of layers forming the TabM network.</returns>
+    /// <param name="architecture">The number of columns and outputs, and the task.</param>
+    /// <param name="options">The settings, or null for the authors' defaults.</param>
+    /// <returns>The layers.</returns>
+    /// <remarks>
+    /// Gorishniy et al. 2024, "TabM: Advancing Tabular Deep Learning With Parameter-Efficient Ensembling".
+    /// </remarks>
     public static IEnumerable<ILayer<T>> CreateDefaultTabMLayers(
-        NeuralNetworkArchitecture<T> architecture,
-        int numFeatures = 50,
-        int[]? hiddenDimensions = null,
-        int numClasses = 2,
-        double dropoutRate = 0.1)
+        NeuralNetworkArchitecture<T> architecture, AiDotNet.Models.Options.TabMOptions<T>? options = null)
     {
-        hiddenDimensions ??= [256, 256];
-
-        // TabM (Gorishniy et al. 2024) is a BatchEnsemble MLP: k members share each linear
-        // layer's weight matrix via per-member rank-1 adapters, run in parallel on a tiled
-        // batch, and their predictions are averaged — parameter-efficient deep ensembling.
-        // Encapsulated in TabMEnsembleLayer (the previous plain Dense+LayerNorm MLP was not
-        // TabM, and its single-member MLP had no ensembling).
-        yield return new TabMEnsembleLayer<T>(numFeatures, hiddenDimensions, numClasses);
-
-        // The ensemble emits raw averaged logits; apply the task-dependent output activation.
-        // A linear (Identity) head needs no layer — skip it so regression stays a pure pass-through.
-        var outputActivation = GetTabularOutputActivation(architecture);
-        if (outputActivation is not IdentityActivation<T>)
-        {
-            yield return new ActivationLayer<T>(outputActivation);
-        }
+        options ??= new AiDotNet.Models.Options.TabMOptions<T>();
+        int columns = architecture.CalculatedInputSize;
+        options.Validate(columns);
+        yield return new TabMBackboneLayer<T>(columns, architecture.OutputSize, options.CategoricalColumns, options.CategoricalCardinalities,
+            options.NetworkArchitecture, options.NumEnsembleMembers, options.ResolvedNumLayers, options.HiddenDimension,
+            options.DropoutRate, options.Activation, options.ResolvedStartScaling, options.NumberEmbedding,
+            options.ResolvedNumberEmbeddingDimension, options.NumFrequencies, options.FrequencyInitScale, options.NumBins);
+        var activation = GetTabularOutputActivation(architecture);
+        if (activation is not IdentityActivation<T>) yield return new ActivationLayer<T>(activation);
     }
 
     /// <summary>

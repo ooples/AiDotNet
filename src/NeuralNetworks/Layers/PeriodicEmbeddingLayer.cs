@@ -30,6 +30,7 @@ public partial class PeriodicEmbeddingLayer<T> : LayerBase<T>, IShapeContract
     private readonly int _frequencyCount;
     private readonly int _embeddingDimension;
     private readonly double _frequencyInitScale;
+    private readonly bool _truncateFrequencies;
     private readonly bool _shareLinear;
 
     [TrainableParameter]
@@ -45,12 +46,14 @@ public partial class PeriodicEmbeddingLayer<T> : LayerBase<T>, IShapeContract
     /// <param name="embeddingDimension">The length of each number's vector.</param>
     /// <param name="frequencyInitScale">The standard deviation of the frequencies at the start.</param>
     /// <param name="shareLinear">Whether all numbers share one linear layer, or each has its own.</param>
+    /// <param name="truncateFrequencies">Whether starting frequencies beyond three deviations are drawn again.</param>
     public PeriodicEmbeddingLayer(
         [LayerState] int featureCount,
         [LayerState] int frequencyCount = 48,
         [LayerState] int embeddingDimension = 24,
         [LayerState] double frequencyInitScale = 0.01,
-        [LayerState] bool shareLinear = true)
+        [LayerState] bool shareLinear = true,
+        [LayerState] bool truncateFrequencies = false)
         : base(new[] { featureCount }, new[] { featureCount * embeddingDimension })
     {
         if (featureCount <= 0) throw new ArgumentOutOfRangeException(nameof(featureCount));
@@ -62,10 +65,18 @@ public partial class PeriodicEmbeddingLayer<T> : LayerBase<T>, IShapeContract
         _embeddingDimension = embeddingDimension;
         _frequencyInitScale = frequencyInitScale;
         _shareLinear = shareLinear;
+        _truncateFrequencies = truncateFrequencies;
 
         var random = RandomSeed.HasValue ? RandomHelper.CreateSeededRandom(RandomSeed.Value) : RandomHelper.CreateSecureRandom();
         _frequencies = new Tensor<T>(new[] { featureCount, frequencyCount });
         Engine.TensorNormalInPlace(_frequencies, 0.0, frequencyInitScale, random.Next());
+        if (truncateFrequencies)
+        {
+            var values = _frequencies.AsWritableSpan();
+            for (int i = 0; i < values.Length; i++)
+                while (Math.Abs(NumOps.ToDouble(values[i])) > 3 * frequencyInitScale)
+                    values[i] = NumOps.FromDouble(random.NextGaussian() * frequencyInitScale);
+        }
         // The start of a linear layer in PyTorch: uniform within 1 / sqrt(inputs).
         double bound = 1.0 / Math.Sqrt(2.0 * frequencyCount);
         _weights = new Tensor<T>(shareLinear

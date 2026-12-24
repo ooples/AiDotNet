@@ -188,7 +188,6 @@ public class LayerSeedScopeRootModelTests
         // Every tabular family outside NeuralNetworkBase, at its default options with a seed
         yield return Family("Mambular", seed => new MambularRegression<double>(3, options: new MambularOptions<double> { Seed = seed }).GetParameters());
         yield return Family("TabDPT", seed => new TabDPTRegression<double>(3, options: new TabDPTOptions<double> { Seed = seed }).GetParameters());
-        yield return Family("TabM", seed => new TabMRegression<double>(3, options: new TabMOptions<double> { Seed = seed }).GetParameters());
         yield return Family("TabPFN", seed => new TabPFNRegression<double>(3, options: new TabPFNOptions<double> { Seed = seed }).GetParameters());
     }
 

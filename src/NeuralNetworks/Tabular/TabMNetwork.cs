@@ -1,57 +1,51 @@
-using AiDotNet.Optimizers;
-using AiDotNet.LearningRateSchedulers;
 using AiDotNet.Attributes;
 using AiDotNet.Enums;
 using AiDotNet.Helpers;
 using AiDotNet.Models.Options;
 using AiDotNet.NeuralNetworks.Layers;
+using AiDotNet.Optimizers;
+using AiDotNet.Tensors.Engines.Autodiff;
 using AiDotNet.Tensors.LinearAlgebra;
 
 namespace AiDotNet.NeuralNetworks.Tabular;
 
 /// <summary>
-/// TabM (Parameter-Efficient Ensemble) neural network for tabular data.
+/// TabM: an ensemble of small networks for tables that share most of their weights, so that many cost little more than one.
 /// </summary>
 /// <remarks>
 /// <para>
-/// TabM uses BatchEnsemble-style parameter sharing to create multiple ensemble members
-/// with minimal parameter overhead. Each member shares base weights but has its own
-/// small rank vectors that modulate the shared weights.
-/// This implementation follows the standard neural network architecture pattern with:
-/// - Proper inheritance from NeuralNetworkBase
-/// - Layer-based architecture using ILayer components
-/// - Engine-based tensor operations for CPU/GPU acceleration
-/// - Full autodiff and JIT compilation support
+/// Reference: Gorishniy, Kotelnikov and Babenko 2024, "TabM: Advancing Tabular Deep Learning With Parameter-Efficient
+/// Ensembling". The network, its start and the default optimizer are those of the authors' <c>tabm</c> package.
 /// </para>
 /// <para>
-/// <b>For Beginners:</b> TabM gets ensemble benefits efficiently:
-///
-/// Architecture:
-/// 1. **Shared Base Weights**: Core network weights shared by all ensemble members
-/// 2. **Rank Vectors**: Small per-member vectors that customize each member
-/// 3. **Weight Modulation**: Rank vectors scale the shared weights
-/// 4. **Ensemble Aggregation**: Average or concatenate member predictions
-///
-/// Key insight: Traditional ensembles need N times the parameters for N models.
-/// TabM only adds about 1-5% extra parameters per member while getting similar
-/// benefits. This is like having multiple experts share most of their knowledge
-/// but each having their own "style" or perspective.
+/// In training, every member learns from its own error: the loss is the average of the members' losses, not the loss of their
+/// average. A prediction is the average of the members' answers; for classification, of their probabilities.
 /// </para>
 /// <para>
-/// Reference: "TabM: Advancing Tabular Deep Learning With Parameter-Efficient Ensembling" (2024)
+/// <b>For Beginners:</b> Asking several experts and averaging their answers is usually better than asking one. TabM trains 32
+/// networks at the same time that way. Give the columns a similar scale first; the authors turn every numeric column into a
+/// normal distribution (<c>QuantileTransformer</c>), and scale a regression target to mean 0 and deviation 1.
+/// </para>
+/// <para>
+/// The architecture's task decides the output and the loss: probabilities for binary, multi-class and multi-label
+/// classification, plain numbers for regression.
 /// </para>
 /// </remarks>
 /// <example>
 /// <code>
-/// var architecture = new NeuralNetworkArchitecture&lt;float&gt;(inputFeatures: 8, outputSize: 4);
-/// var options = new TabMOptions&lt;double&gt; { NumFeatures = 20};
-/// var input = Tensor&lt;float&gt;.CreateRandom(new[] { 1, 20 });
-/// var trainX = Tensor&lt;float&gt;.CreateRandom(4, 8);
-/// var trainY = Tensor&lt;float&gt;.CreateRandom(4, 2);
-/// var result = new AiModelBuilder&lt;float, Tensor&lt;float&gt;, Tensor&lt;float&gt;&gt;()
-///     .ConfigureModel(new TabMNetwork&lt;float&gt;(architecture))
-///     .Build(trainX, trainY);
-/// var output = result.Predict(input);
+/// // A table with columns age, city (50 cities), job (12 jobs) and income, and a yes/no answer.
+/// var architecture = new NeuralNetworkArchitecture&lt;float&gt;(
+///     InputType.OneDimensional, NeuralNetworkTaskType.BinaryClassification, inputSize: 4, outputSize: 1);
+/// var network = new TabMNetwork&lt;float&gt;(architecture, new TabMOptions&lt;float&gt;
+/// {
+///     CategoricalColumns = new[] { 1, 2 },
+///     CategoricalCardinalities = new[] { 50, 12 }
+/// });
+/// var result = await new AiModelBuilder&lt;float, Tensor&lt;float&gt;, Tensor&lt;float&gt;&gt;()
+///     .ConfigureModel(network)
+///     .ConfigureDataLoader(DataLoaders.FromTensors(trainX, trainY))
+///     .BuildAsync();
+/// var probabilities = result.Predict(testX);
 /// </code>
 /// </example>
 /// <typeparam name="T">The numeric type used for calculations.</typeparam>
@@ -66,14 +60,12 @@ namespace AiDotNet.NeuralNetworks.Tabular;
     "https://arxiv.org/abs/2410.24210",
     Year = 2024,
     Authors = "Yury Gorishniy, Akim Kotelnikov, Artem Babenko")]
-[PaperOptimizer(OptimizerKind.AdamW,
-                Source = "Gorishniy et al. 2024, Sec. 4: the AdamW optimizer. No rate, decay or batch "
-                        + "is declared because the paper's table gives tuning distributions (UniformInt, "
-                        + "LogUniform) rather than chosen values, and the Adam appearing elsewhere is "
-                        + "the author Adam Paszke in a PyTorch citation.")]
+[PaperOptimizer(OptimizerKind.AdamW, LearningRate = 2e-3, WeightDecay = 3e-4, ReferenceBatchSize = 256,
+                Source = "The authors' tabm package, README (default optimizer: AdamW, rate 0.002, weight decay 0.0003) and "
+                        + "example.ipynb (batches of 256, gradients clipped to norm 1).")]
 public partial class TabMNetwork<T> : TabularNeuralNetworkBase<T>
 {
-    private readonly TabMOptions<T> _options;
+    private TabMOptions<T> _options;
 
     private IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> _optimizer;
     private ILossFunction<T> _lossFunction;
@@ -89,38 +81,47 @@ public partial class TabMNetwork<T> : TabularNeuralNetworkBase<T>
     public int NumEnsembleMembers => _options.NumEnsembleMembers;
 
     /// <summary>
-    /// Initializes a new TabM network with default configuration.
+    /// Initializes a regression network for ten numeric columns and ten outputs.
     /// </summary>
     public TabMNetwork()
-        : this(new NeuralNetworkArchitecture<T>(InputType.OneDimensional, NeuralNetworkTaskType.Regression, inputSize: 16, outputSize: 1))
+        : this(new NeuralNetworkArchitecture<T>(
+            inputType: Enums.InputType.OneDimensional,
+            taskType: Enums.NeuralNetworkTaskType.Regression,
+            inputSize: 10,
+            outputSize: 10))
     {
     }
 
     /// <summary>
-    /// Initializes a new TabM network with the specified architecture.
+    /// Initializes the network for a table.
     /// </summary>
+    /// <param name="architecture">The number of columns and outputs, and the task, which picks the output and the loss.</param>
+    /// <param name="options">The settings, or null for the authors' defaults.</param>
+    /// <param name="optimizer">The optimizer, or null for the authors' AdamW.</param>
+    /// <param name="lossFunction">The loss, or null for the task's default.</param>
     public TabMNetwork(NeuralNetworkArchitecture<T> architecture,
         TabMOptions<T>? options = null,
         IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null,
         ILossFunction<T>? lossFunction = null)
-        : base(architecture, lossFunction ?? NeuralNetworkHelper<T>.GetDefaultLossFunction(architecture.TaskType), (options ??= new TabMOptions<T>()).MaxGradNorm)
+        : base(architecture, lossFunction ??= NeuralNetworkHelper<T>.GetDefaultLossFunction(architecture.TaskType), options ??= new TabMOptions<T>())
     {
+        options.Validate(architecture.CalculatedInputSize);
         _options = options;
         base.Options = _options;
-        _lossFunction = lossFunction ?? NeuralNetworkHelper<T>.GetDefaultLossFunction(architecture.TaskType);
-        // WeightDecay is a published knob on TabMOptions; a bare AdamOptimizer
-        // ignored it entirely. AdamW applies it as decoupled decay, and its learning-rate
-        // default matches plain Adam's, so nothing else about training changes. A declared
-        // paper recipe still takes precedence over this default.
-        _optimizer = optimizer
-            ?? PaperOptimizerFactory.CreateFor<T, Tensor<T>, Tensor<T>>(this)
-            ?? new AdamWOptimizer<T, Tensor<T>, Tensor<T>>(this,
-                new AdamWOptimizerOptions<T, Tensor<T>, Tensor<T>>
-                {
-                    WeightDecay = _options.WeightDecay,
-                });
-
+        _lossFunction = lossFunction;
         InitializeLayers();
+        // AiModelBuilder clips by the optimizer's settings, a direct Train by the network's.
+        bool clips = _options.MaxGradNorm > 0;
+        var settings = new AdamWOptimizerOptions<T, Tensor<T>, Tensor<T>>
+        {
+            InitialLearningRate = _options.LearningRate,
+            WeightDecay = _options.WeightDecay,
+            UseAdaptiveLearningRate = false,
+            UseAdaptiveBetas = false,
+            EnableGradientClipping = clips,
+        };
+        if (clips) settings.MaxGradientNorm = _options.MaxGradNorm;
+        _optimizer = optimizer ?? PaperOptimizerFactory.VerifyHandBuilt(this, new AdamWOptimizer<T, Tensor<T>, Tensor<T>>(this, settings));
     }
 
     /// <inheritdoc/>
@@ -133,47 +134,93 @@ public partial class TabMNetwork<T> : TabularNeuralNetworkBase<T>
         }
         else
         {
-            Layers.AddRange(LayerHelper<T>.CreateDefaultTabMLayers(
-                Architecture,
-                numFeatures: Architecture.CalculatedInputSize,
-                hiddenDimensions: _options.HiddenDimensions,
-                numClasses: Architecture.OutputSize,
-                dropoutRate: _options.DropoutRate));
+            Layers.AddRange(LayerHelper<T>.CreateDefaultTabMLayers(Architecture, _options));
         }
     }
+
+    private protected override bool HasOutdatedLayers => Layers.Count > 0 && Layers[0] is TabMEnsembleLayer<T>;
+
+    private TabMBackboneLayer<T>? Ensemble => Layers.OfType<TabMBackboneLayer<T>>().FirstOrDefault();
 
     /// <inheritdoc/>
     protected override Tensor<T> PredictCore(Tensor<T> input)
     {
-
         return Accelerate(input, () =>
         {
-            Tensor<T> currentOutput = input;
+            Tensor<T> output = input;
             foreach (var layer in Layers)
             {
-                currentOutput = layer.Forward(currentOutput);
+                output = layer.Forward(output);
             }
 
-            return currentOutput;
+            // One row per input row and member: average the members.
+            return Ensemble is not { } ensemble
+                ? output
+                : Engine.ReduceMean(
+                    Engine.Reshape(output, new[] { output.Shape[0] / ensemble.MemberCount, ensemble.MemberCount, output.Shape[1] }),
+                    new[] { 1 }, keepDims: false);
         });
     }
 
-    // UpdateParameters re-sliced the flat vector across Layers by hand -- the base walks
-    // exactly the same enumeration, so this said nothing the base does not already say.
     /// <inheritdoc/>
-    public override Dictionary<string, T> GetFeatureImportance()
+    /// <remarks>
+    /// Repeats the target of each row for every member. The average loss over all of them is then the average of the members'
+    /// own losses.
+    /// </remarks>
+    private protected override Tensor<T> AdaptTrainingTarget(Tensor<T> output, Tensor<T> target)
     {
-        var importance = new Dictionary<string, T>();
-        int numFeatures = Architecture.CalculatedInputSize;
-
-        var uniformValue = NumOps.FromDouble(1.0 / numFeatures);
-        for (int f = 0; f < numFeatures; f++)
-        {
-            importance[$"feature_{f}"] = uniformValue;
-        }
-
-        return importance;
+        if (Ensemble is not { MemberCount: > 1 } ensemble || output.Shape[0] % ensemble.MemberCount != 0) return target;
+        int rows = output.Shape[0] / ensemble.MemberCount, members = ensemble.MemberCount;
+        // A single row can come without its row axis.
+        int[] row;
+        if (target.Shape[0] == rows) row = target._shape.Skip(1).ToArray();
+        else if (rows == 1 && target.Length * members == output.Length) row = target._shape;
+        else return target;
+        var single = Engine.Reshape(target, new[] { rows, 1 }.Concat(row).ToArray());
+        var repeated = Engine.TensorTile(single, new[] { 1, members }.Concat(row.Select(_ => 1)).ToArray());
+        return Engine.Reshape(repeated, new[] { rows * members }.Concat(row).ToArray());
     }
+
+    /// <summary>
+    /// Takes the bins of <see cref="TabMNumberEmbedding.PiecewiseLinear"/> from these rows.
+    /// </summary>
+    /// <param name="rows">The training table, <c>[rows, columns]</c>, with more rows than <see cref="TabMOptions{T}.NumBins"/>.</param>
+    /// <remarks>
+    /// Training does this by itself: through <c>AiModelBuilder</c> with the whole training table, otherwise with the first batch.
+    /// Calling it on a trained network changes what its weights mean.
+    /// </remarks>
+    /// <exception cref="InvalidOperationException">The network has no such bins.</exception>
+    public void InitializeFrom(Tensor<T> rows)
+    {
+        if (rows is null) throw new ArgumentNullException(nameof(rows));
+        if (rows.Rank != 2) throw new ArgumentException("The bins need a table of [rows, columns].", nameof(rows));
+        if (Ensemble is not { } ensemble || _options.NumberEmbedding != TabMNumberEmbedding.PiecewiseLinear)
+            throw new InvalidOperationException("Only NumberEmbedding = PiecewiseLinear takes anything from the table.");
+        using var noGradient = new NoGradScope<T>();
+        ensemble.InitializeFrom(rows);
+        InvalidateWeightCachesAfterSuccessfulWeightUpdate();
+    }
+
+    /// <inheritdoc/>
+    private protected override bool PreparesWholeBatch => true;
+
+    /// <inheritdoc/>
+    protected override void OnTrainingStepStarting(Tensor<T> input, Tensor<T> target)
+    {
+        base.OnTrainingStepStarting(input, target);
+        if (Ensemble is not { NeedsData: true }) return;
+        InitializeFrom(TrainingSetInput is Tensor<T> { Rank: 2 } table ? table
+            : input.Rank == 1 ? Engine.Reshape(input, new[] { 1, input.Shape[0] }) : input);
+    }
+
+    /// <summary>
+    /// Not available: the weights of TabM don't say how much a column matters.
+    /// </summary>
+    /// <exception cref="NotSupportedException">Always. Measure it on data instead.</exception>
+    public override Dictionary<string, T> GetFeatureImportance()
+        => throw new NotSupportedException(
+            "TabM has no feature importance of its own. Shuffle one column of a test table and compare the error with the original "
+            + "table: the more it grows, the more the column matters.");
 
     /// <inheritdoc/>
     public override ModelMetadata<T> GetModelMetadata()
@@ -186,20 +233,15 @@ public partial class TabMNetwork<T> : TabularNeuralNetworkBase<T>
                 { "NumFeatures", Architecture.CalculatedInputSize },
                 { "OutputDim", Architecture.OutputSize },
                 { "NumEnsembleMembers", _options.NumEnsembleMembers },
-                { "HiddenDimensions", _options.HiddenDimensions },
-                { "UseLayerNorm", _options.UseLayerNorm },
-                { "AverageEnsemble", _options.AverageEnsemble },
-                { "UseFeatureEmbeddings", _options.UseFeatureEmbeddings },
+                { "NetworkArchitecture", _options.NetworkArchitecture.ToString() },
+                { "NumLayers", _options.ResolvedNumLayers },
+                { "HiddenDimension", _options.HiddenDimension },
+                { "NumberEmbedding", _options.NumberEmbedding.ToString() },
+                { "CategoricalColumns", _options.CategoricalCardinalities?.Length ?? 0 },
                 { "LayerCount", Layers.Count },
                 { "LayerTypes", Layers.Select(l => l.GetType().Name).ToArray() }
             },
             ModelDataProvider = () => SerializeForMetadata()
         };
     }
-
-    /// <inheritdoc/>
-
-
-    /// <inheritdoc/>
-
 }

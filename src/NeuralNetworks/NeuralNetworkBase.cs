@@ -12006,6 +12006,14 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
     private protected virtual Tensor<T> AdaptTrainingOutput(Tensor<T> input, Tensor<T> output) => output;
 
     /// <summary>
+    /// Maps the target to the layout of the training forward's output, before every loss: an ensemble that returns one row per
+    /// member repeats each target row, so that every member learns from its own error.
+    /// </summary>
+    /// <param name="output">The training forward's output.</param>
+    /// <param name="target">The target as the caller gave it.</param>
+    private protected virtual Tensor<T> AdaptTrainingTarget(Tensor<T> output, Tensor<T> target) => target;
+
+    /// <summary>
     /// <see cref="ForwardForTraining"/> followed by <see cref="AdaptTrainingOutput"/>, for the forwards that do not go
     /// through <see cref="GuardedTrainingForward"/> (objective evaluation, detached and frozen forwards), so they see
     /// the same output the differentiated objective does.
@@ -27056,6 +27064,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
     /// </summary>
     private Tensor<T> AlignTargetToOutputShape(Tensor<T> output, Tensor<T> expected)
     {
+        expected = AdaptTrainingTarget(output, expected);
         if (output.Rank == expected.Rank || output.Length != expected.Length)
         {
             return expected;

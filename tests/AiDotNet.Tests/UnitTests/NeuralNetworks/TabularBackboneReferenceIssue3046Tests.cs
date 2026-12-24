@@ -169,16 +169,4 @@ public class TabularBackboneReferenceIssue3046Tests
         // The constant decision/attention selectors (16 x 8 each here) used to sit in front of these.
         Assert.Equal(components, layer.ParameterCount);
     }
-
-    [Fact]
-    public void TabM_SetParameters_RoundTripsTheHead()
-    {
-        var model = new TabMRegression<double>(6, 1);
-        int count = checked((int)model.ParameterCount);
-        var values = SineVector(count, 0.1, 0.3);
-
-        model.SetParameters(values);
-
-        Assert.Equal(values.ToArray(), model.GetParameters().ToArray());
-    }
 }
