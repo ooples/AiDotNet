@@ -139,7 +139,7 @@ public partial class Janus<T> : VisionLanguageModelBase<T>, IUnifiedVisionModel<
     /// <inheritdoc />
     public int DecoderEmbeddingDim => _options.DecoderDim;
     /// <inheritdoc />
-    public bool SupportsGeneration => _options.SupportsGeneration;
+    public bool SupportsGeneration => IsOnnxMode && _options.SupportsGeneration;
 
     /// <inheritdoc />
     public Tensor<T> EncodeImage(Tensor<T> image)
@@ -162,6 +162,7 @@ public partial class Janus<T> : VisionLanguageModelBase<T>, IUnifiedVisionModel<
     /// For understanding, the SigLIP-encoded features are projected into the LLM's
     /// embedding space via an understanding adaptor, then concatenated with text tokens.
     /// </summary>
+    /// <exception cref="NotSupportedException">Always in native mode, until the model is rebuilt after its paper.</exception>
     public Tensor<T> GenerateFromImage(Tensor<T> image, string? prompt = null)
     {
         ThrowIfDisposed();
@@ -169,30 +170,7 @@ public partial class Janus<T> : VisionLanguageModelBase<T>, IUnifiedVisionModel<
         if (IsOnnxMode && OnnxModel is not null)
             return OnnxModel.Run(p);
 
-        int dim = _options.DecoderDim;
-
-        // Step 1: Understanding encoder (SigLIP path) - high-level semantic encoding
-        var understandingFeatures = p;
-        for (int i = 0; i < _encoderLayerEnd; i++)
-            understandingFeatures = Layers[i].Forward(understandingFeatures);
-
-        // Embed the prompt tokens and append them to the visual token sequence
-        Tensor<T> fusedInput;
-        if (prompt is not null)
-        {
-            var promptTokens = TokenizeText(prompt);
-            fusedInput = FusePromptTokens(understandingFeatures, promptTokens);
-        }
-        else
-        {
-            fusedInput = understandingFeatures;
-        }
-
-        var output = fusedInput;
-        for (int i = _encoderLayerEnd; i < Layers.Count; i++)
-            output = Layers[i].Forward(output);
-
-        return output;
+        throw TextUnavailable();
     }
 
     /// <summary>
@@ -207,6 +185,7 @@ public partial class Janus<T> : VisionLanguageModelBase<T>, IUnifiedVisionModel<
     /// representations - decoupling them avoids the performance trade-off.
     /// Output: image tensor of size OutputImageSize * OutputImageSize * 3.
     /// </summary>
+    /// <exception cref="NotSupportedException">Always in native mode, until the model is rebuilt after its paper.</exception>
     public Tensor<T> GenerateImage(string textDescription)
     {
         ThrowIfDisposed();
@@ -214,64 +193,7 @@ public partial class Janus<T> : VisionLanguageModelBase<T>, IUnifiedVisionModel<
         if (IsOnnxMode && OnnxModel is not null)
             return OnnxModel.Run(tokens);
 
-        int outSize = _options.OutputImageSize;
-        int numVisTokens = _options.NumVisualTokens;
-        int dim = _options.DecoderDim;
-
-        // Step 1: Process text through LLM to get generation conditioning
-        var textHidden = tokens;
-        for (int i = _encoderLayerEnd; i < Layers.Count; i++)
-            textHidden = Layers[i].Forward(textHidden);
-
-        int hiddenDim = textHidden.Length;
-
-        // Step 2: Generation adaptor - project LLM hidden states to VQ space
-        int numGenTokens = 576; // 24x24 generation grid
-        // genAdaptorOut[g] = sum_h hidden[h] * cos((g + 1) * (h + 1) * 0.008) / sqrt(64), h < min(hiddenDim, 64).
-        var genAdaptorOut = WaveProjection(textHidden, numGenTokens, Math.Min(hiddenDim, 64), 0.008, useCosine: true, divisor: Math.Sqrt(64));
-
-        // Step 3: Autoregressive VQ token prediction with classifier-free guidance
-        var visualTokenIds = new int[numGenTokens];
-        double cfgScale = 5.0;
-        var conditional = ConversionsHelper.ToDoubles<T>(genAdaptorOut.ToArray());
-
-        for (int t = 0; t < numGenTokens; t++)
-        {
-            // Conditional logit from text + previous tokens
-            // Sequential: each token depends on the ones before it (see missing-ops).
-            double condLogit = conditional[t];
-            if (t > 0)
-            {
-                double prevContext = 0;
-                int lookback = Math.Min(t, 8);
-                for (int prev = t - lookback; prev < t; prev++)
-                    prevContext +=
-                        (double)visualTokenIds[prev] / numVisTokens * Math.Exp(-(t - prev) * 0.3);
-                condLogit += prevContext * 0.5;
-            }
-
-            // Unconditional logit (no text)
-            double uncondLogit = Math.Sin(t * 0.1) * 0.5;
-
-            // CFG: guided = uncond + scale * (cond - uncond)
-            double guidedLogit = uncondLogit + cfgScale * (condLogit - uncondLogit);
-
-            // Map to codebook index
-            int tokenId = (int)(((Math.Tanh(guidedLogit) + 1.0) / 2.0) * (numVisTokens - 1));
-            tokenId = Math.Max(0, Math.Min(numVisTokens - 1, tokenId));
-            visualTokenIds[t] = tokenId;
-        }
-
-        // Step 4: VQ detokenizer - decode tokens to pixels
-        int gridSize = 24;
-        int patchSize = outSize / gridSize;
-        if (patchSize < 1)
-            patchSize = 1;
-
-        // VQ palette per token, smoothed within each patch.
-        var colors = HashTokenColors(visualTokenIds).Reshape([gridSize, gridSize, 3]);
-        var result = PaintPatchGrid(colors, SinePatchWeights(patchSize), outSize);
-        return result;
+        throw ImageUnavailable();
     }
 
     protected override void InitializeLayers()
@@ -356,7 +278,7 @@ public partial class Janus<T> : VisionLanguageModelBase<T>, IUnifiedVisionModel<
             Complexity = _options.NumVisionLayers + _options.NumDecoderLayers,
         };
         m.AdditionalInfo["Architecture"] = "Janus";
-        m.AdditionalInfo["SupportsGeneration"] = _options.SupportsGeneration.ToString();
+        m.AdditionalInfo["SupportsGeneration"] = SupportsGeneration.ToString();
         m.AdditionalInfo["DecoupledEncoding"] = _options.EnableDecoupledEncoding.ToString();
         return m;
     }

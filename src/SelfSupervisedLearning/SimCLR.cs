@@ -2,41 +2,18 @@ using AiDotNet.Attributes;
 using AiDotNet.Enums;
 using AiDotNet.Interfaces;
 using AiDotNet.SelfSupervisedLearning.Losses;
+using AiDotNet.Validation;
 
 namespace AiDotNet.SelfSupervisedLearning;
 
 /// <summary>
-/// SimCLR: A Simple Framework for Contrastive Learning of Visual Representations.
+/// SimCLR (Chen et al. 2020): two views of one image must be more similar to each other than to every other view of the batch.
 /// </summary>
-/// <typeparam name="T">The numeric type used for computations.</typeparam>
+/// <typeparam name="T">The numeric type used for computations (typically float or double).</typeparam>
 /// <remarks>
-/// <para><b>For Beginners:</b> SimCLR is one of the most influential self-supervised learning methods.
-/// It learns representations by maximizing agreement between differently augmented views of the same image
-/// using a contrastive loss.</para>
-///
-/// <para><b>How SimCLR works:</b></para>
-/// <list type="number">
-/// <item>Take an image and create two random augmented views</item>
-/// <item>Pass both through the same encoder network</item>
-/// <item>Pass both through a projection head (MLP)</item>
-/// <item>Apply NT-Xent contrastive loss to bring views together</item>
-/// <item>Other images in the batch serve as negative samples</item>
-/// </list>
-///
-/// <para><b>Key hyperparameters:</b></para>
-/// <list type="bullet">
-/// <item><b>Batch size:</b> Larger is better (4096-8192 in paper)</item>
-/// <item><b>Temperature:</b> 0.1 (controls softmax sharpness)</item>
-/// <item><b>Projection dimension:</b> 128</item>
-/// <item><b>Augmentations:</b> Random crop, color jitter, blur</item>
-/// </list>
-///
-/// <para><b>Reference:</b> Chen et al., "A Simple Framework for Contrastive Learning of Visual
-/// Representations" (ICML 2020)</para>
-///
-/// <para><b>Best for:</b> Simple setup, strong performance, research baselines.</para>
-/// <para><b>Pros:</b> Simple architecture, strong performance, well-understood.</para>
-/// <para><b>Cons:</b> Requires large batch sizes for best performance.</para>
+/// <para>Follows the authors' code: both views pass the networks as one batch, the loss adds both directions, and the projector has three
+/// layers (two in the first paper: <see cref="SelfSupervisedLearningConfig{T}.ProjectorLayers"/>).</para>
+/// <para><b>For Beginners:</b> The other images of the batch are the wrong answers, so large batches work best.</para>
 /// </remarks>
 [ModelDomain(ModelDomain.Vision)]
 [ModelCategory(ModelCategory.NeuralNetwork)]
@@ -47,8 +24,35 @@ namespace AiDotNet.SelfSupervisedLearning;
 [ResearchPaper("A Simple Framework for Contrastive Learning of Visual Representations", "https://arxiv.org/abs/2002.05709", Year = 2020, Authors = "Ting Chen, Simon Kornblith, Mohammad Norouzi, Geoffrey Hinton")]
 public class SimCLR<T> : SelfSupervisedLearningMethodBase<T>
 {
-    private readonly NTXentLoss<T> _loss;
-    private readonly SelfSupervisedLearningAugmentationPolicies<T> _augmentation;
+    /// <summary>Creates SimCLR with its published projector.</summary>
+    /// <param name="encoder">The network that learns; its output is <c>[samples, width]</c>.</param>
+    /// <param name="encoderOutputDimension">The width of the encoder's output.</param>
+    /// <param name="config">The settings, or null for the published ones.</param>
+    public SimCLR(INeuralNetwork<T> encoder, int encoderOutputDimension, SelfSupervisedLearningConfig<T>? config = null)
+        : this(encoder, new MLPProjector<T>(encoderOutputDimension, new ProjectionHeadOptions
+        {
+            Layers = config?.ProjectorLayers ?? 3,
+            HiddenDimension = config?.ProjectorHiddenDimension ?? encoderOutputDimension,
+            OutputDimension = config?.ProjectorOutputDimension ?? 128,
+            HiddenBias = false,
+            OutputBias = false,
+            HiddenNormalization = ProjectionHeadNormalization.BatchNorm,
+            OutputNormalization = ProjectionHeadNormalization.BatchNormWithoutOffset,
+            Initialization = ProjectionHeadInitialization.SmallNormal,
+            Seed = config?.Seed,
+        }), config)
+    {
+    }
+
+    /// <summary>Creates SimCLR with a projector of your own.</summary>
+    /// <param name="encoder">The network that learns.</param>
+    /// <param name="projector">The projector.</param>
+    /// <param name="config">The settings, or null for the published ones.</param>
+    public SimCLR(INeuralNetwork<T> encoder, IProjectorHead<T> projector, SelfSupervisedLearningConfig<T>? config = null)
+        : base(encoder, projector, config)
+    {
+        Guard.NotNull(projector);
+    }
 
     /// <inheritdoc />
     public override string Name => "SimCLR";
@@ -62,58 +66,31 @@ public class SimCLR<T> : SelfSupervisedLearningMethodBase<T>
     /// <inheritdoc />
     public override bool UsesMomentumEncoder => false;
 
-    /// <summary>
-    /// Initializes a new instance of the SimCLR class.
-    /// </summary>
-    /// <param name="encoder">The backbone encoder network (e.g., ResNet).</param>
-    /// <param name="projector">The projection head (MLP).</param>
-    /// <param name="config">Optional SSL configuration.</param>
-    public SimCLR(
-        INeuralNetwork<T> encoder,
-        IProjectorHead<T> projector,
-        SelfSupervisedLearningConfig<T>? config = null)
-        : base(encoder, projector, config ?? new SelfSupervisedLearningConfig<T>())
+    /// <inheritdoc />
+    protected override bool ObjectiveSpansWorkers => true;
+
+    /// <inheritdoc />
+    protected override SelfSupervisedLearningRecipe Recipe => new()
     {
-        var temperature = _config.Temperature ?? 0.1;
-        _loss = new NTXentLoss<T>(temperature);
-        _augmentation = new SelfSupervisedLearningAugmentationPolicies<T>(_config.Seed);
+        Optimizer = SelfSupervisedLearningOptimizerType.LARS,
+        Epochs = 100,
+        BatchSize = 512,
+        LearningRate = 0.3,
+        WeightDecay = 1e-4,
+        WarmupEpochs = 10,
+        RateInsideMomentum = true,
+    };
+
+    /// <inheritdoc />
+    protected override Tensor<T> ComputeObjective(Tensor<T> view1, Tensor<T> view2)
+    {
+        var projected = Projector.Project(EncodeForTraining(Engine.TensorConcatenate(new[] { view1, view2 }, 0)));
+        int count = view1.Shape[0], width = projected.Shape[1];
+        var first = GatherRows(Engine.TensorSlice(projected, new[] { 0, 0 }, new[] { count, width }));
+        var second = GatherRows(Engine.TensorSlice(projected, new[] { count, 0 }, new[] { count, width }));
+
+        // NTXentLoss averages over the 2N views; the published loss adds the averages of both directions.
+        return Engine.TensorMultiplyScalar(
+            new NTXentLoss<T>(GetEffectiveTemperature()).ComputeLoss(first, second), NumOps.FromDouble(2));
     }
-
-    /// <inheritdoc />
-    /// <remarks>
-    /// Chen et al. 2020, Sec. 2.1: both views go through the same encoder and projection head, and NT-Xent pulls each
-    /// view toward its pair against the other 2(N-1) views in the batch.
-    /// </remarks>
-    protected override Tensor<T> ComputeObjective(Tensor<T> view1, Tensor<T> view2) =>
-        _loss.ComputeLoss(Projector.Project(EncodeForTraining(view1)), Projector.Project(EncodeForTraining(view2)));
-
-    /// <inheritdoc />
-    protected override (Tensor<T> View1, Tensor<T> View2) AugmentViews(
-        SelfSupervisedLearningAugmentationPolicies<T> policies, Tensor<T> batch) => _augmentation.ApplySimCLR(batch);
-
-    /// <inheritdoc />
-    /// <remarks>The paper trains with LARS (Sec. 2.2).</remarks>
-    protected override SelfSupervisedLearningOptimizerType DefaultOptimizerType => SelfSupervisedLearningOptimizerType.LARS;
-
-    /// <summary>
-    /// Creates a SimCLR instance with default configuration.
-    /// </summary>
-    /// <param name="encoder">The backbone encoder.</param>
-    /// <param name="encoderOutputDim">Output dimension of the encoder.</param>
-    /// <param name="projectionDim">Dimension of the projection space (default: 128).</param>
-    /// <param name="hiddenDim">Hidden dimension of the projector MLP (default: 2048).</param>
-    /// <returns>A configured SimCLR instance.</returns>
-    public static SimCLR<T> Create(
-        INeuralNetwork<T> encoder,
-        int encoderOutputDim,
-        int projectionDim = 128,
-        int hiddenDim = 2048)
-    {
-        var projector = new MLPProjector<T>(
-            encoderOutputDim, hiddenDim, projectionDim);
-
-        return new SimCLR<T>(encoder, projector);
-    
-
-}
 }

@@ -1,663 +1,321 @@
-﻿using AiDotNet.Helpers;
-using AiDotNet.Tensors.Engines;
+using AiDotNet.Validation;
 
 namespace AiDotNet.SelfSupervisedLearning;
 
 /// <summary>
-/// Provides standard augmentation policies for self-supervised learning methods.
+/// Makes the views of the self-supervised methods from a batch of images, following the published mixtures of random changes.
 /// </summary>
 /// <typeparam name="T">The numeric type used for computations (typically float or double).</typeparam>
 /// <remarks>
-/// <para><b>For Beginners:</b> Self-supervised learning methods rely heavily on data augmentation
-/// to create different "views" of the same image. These views should be different enough to be
-/// challenging, but similar enough that they can still be recognized as the same image.</para>
-///
-/// <para><b>Common augmentations for SSL:</b></para>
-/// <list type="bullet">
-/// <item><b>Random crop and resize:</b> Most important - crops different regions</item>
-/// <item><b>Color jitter:</b> Changes brightness, contrast, saturation, hue</item>
-/// <item><b>Grayscale:</b> Removes color information</item>
-/// <item><b>Gaussian blur:</b> Adds blur (important for SimCLR, BYOL)</item>
-/// <item><b>Horizontal flip:</b> Random left-right flip</item>
-/// <item><b>Solarization:</b> Inverts pixels above threshold (BYOL, DINO)</item>
-/// </list>
-///
-/// <para><b>Method-specific policies:</b></para>
-/// <list type="bullet">
-/// <item><b>SimCLR:</b> Strong augmentation with blur and color jitter</item>
-/// <item><b>MoCo v2:</b> Similar to SimCLR with slightly different parameters</item>
-/// <item><b>BYOL:</b> Asymmetric augmentation (view 1 and view 2 different)</item>
-/// <item><b>DINO:</b> Multi-crop strategy (global + local crops)</item>
-/// </list>
+/// <para><b>For Beginners:</b> Every image gets its own crop, flip, colours and blur. Use <see cref="Apply"/> with a
+/// <see cref="ViewAugmentation"/> of your own, or one of the published pairs below.</para>
 /// </remarks>
 public class SelfSupervisedLearningAugmentationPolicies<T>
 {
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
     private static IEngine Engine => AiDotNetEngine.Current;
-
     private readonly Random _random;
 
-    /// <summary>
-    /// Initializes a new instance of the SelfSupervisedLearningAugmentationPolicies class.
-    /// </summary>
-    /// <param name="seed">Optional random seed for reproducibility.</param>
+    /// <summary>Creates the policies.</summary>
+    /// <param name="seed">The seed of all random choices; null for random ones.</param>
     public SelfSupervisedLearningAugmentationPolicies(int? seed = null)
+        : this(seed.HasValue ? RandomHelper.CreateSeededRandom(seed.Value) : RandomHelper.CreateSecureRandom())
     {
-        _random = seed.HasValue ? RandomHelper.CreateSeededRandom(seed.Value) : RandomHelper.Shared;
     }
 
-    /// <summary>
-    /// Applies SimCLR-style augmentation to create two views.
-    /// </summary>
-    /// <param name="image">Input image tensor [C, H, W] or [B, C, H, W].</param>
-    /// <returns>Two augmented views of the image.</returns>
-    /// <remarks>
-    /// <para><b>SimCLR augmentation pipeline:</b></para>
-    /// <code>
-    /// RandomResizedCrop(224, scale=(0.08, 1.0))
-    /// RandomHorizontalFlip(p=0.5)
-    /// ColorJitter(brightness=0.8, contrast=0.8, saturation=0.8, hue=0.2, p=0.8)
-    /// RandomGrayscale(p=0.2)
-    /// GaussianBlur(kernel_size=23, sigma=(0.1, 2.0), p=0.5)
-    /// </code>
-    /// </remarks>
-    public (Tensor<T> view1, Tensor<T> view2) ApplySimCLR(Tensor<T> image)
+    internal SelfSupervisedLearningAugmentationPolicies(Random random) => _random = random;
+
+    // The published settings. SimCLR's colour strength is 1 on ImageNet: 0.8 for brightness, contrast and saturation, 0.2 for hue.
+    internal static ViewAugmentation SimCLR => new() { Brightness = 0.8, Contrast = 0.8, Saturation = 0.8, Hue = 0.2 };
+    internal static ViewAugmentation BYOLFirst => new() { BlurProbability = 1 };
+    internal static ViewAugmentation BYOLSecond => new() { BlurProbability = 0.1, SolarizeProbability = 0.2 };
+    internal static ViewAugmentation MoCo => new()
     {
-        if (image is null) throw new ArgumentNullException(nameof(image));
-
-        var view1 = ApplySimCLRPipeline(image);
-        var view2 = ApplySimCLRPipeline(image);
-
-        return (view1, view2);
-    }
-
-    /// <summary>
-    /// Applies BYOL-style asymmetric augmentation.
-    /// </summary>
-    /// <param name="image">Input image tensor.</param>
-    /// <returns>Two asymmetrically augmented views.</returns>
-    /// <remarks>
-    /// <para><b>BYOL uses asymmetric augmentation:</b></para>
-    /// <para>View 1: Full augmentation pipeline</para>
-    /// <para>View 2: Lighter augmentation (may skip some transforms)</para>
-    /// </remarks>
-    public (Tensor<T> view1, Tensor<T> view2) ApplyBYOL(Tensor<T> image)
+        MinimumCropArea = 0.2, Interpolation = CropInterpolation.Bilinear, ColorJitterProbability = 1, Saturation = 0.4, Hue = 0.4,
+        BlurProbability = 0,
+    };
+    internal static ViewAugmentation MoCoV2 => new() { MinimumCropArea = 0.2, Interpolation = CropInterpolation.Bilinear, Saturation = 0.4 };
+    internal static ViewAugmentation DINOFirst => new() { MinimumCropArea = 0.4, BlurProbability = 1 };
+    internal static ViewAugmentation DINOSecond => new() { MinimumCropArea = 0.4, BlurProbability = 0.1, SolarizeProbability = 0.2 };
+    internal static ViewAugmentation DINOLocal => new() { MinimumCropArea = 0.05, MaximumCropArea = 0.4 };
+    internal static ViewAugmentation MAE => new()
     {
-        if (image is null) throw new ArgumentNullException(nameof(image));
+        MinimumCropArea = 0.2, ColorJitterProbability = 0, GrayscaleProbability = 0, BlurProbability = 0, FeatureCorruption = 0,
+    };
 
-        // View 1: Full augmentation (stronger)
-        var view1 = ApplyBYOLView1Pipeline(image);
+    /// <summary>Makes the two views of SimCLR.</summary>
+    /// <param name="image">The images, <c>[B, C, H, W]</c> with values from 0 to 1.</param>
+    public (Tensor<T> view1, Tensor<T> view2) ApplySimCLR(Tensor<T> image) => (Apply(image, SimCLR), Apply(image, SimCLR));
 
-        // View 2: Lighter augmentation
-        var view2 = ApplyBYOLView2Pipeline(image);
+    /// <summary>Makes the two views of BYOL, which Barlow Twins and MoCo v3 use as well.</summary>
+    /// <param name="image">The images, <c>[B, C, H, W]</c> with values from 0 to 1.</param>
+    public (Tensor<T> view1, Tensor<T> view2) ApplyBYOL(Tensor<T> image) => (Apply(image, BYOLFirst), Apply(image, BYOLSecond));
 
-        return (view1, view2);
-    }
+    /// <summary>Makes the query and the key of the first version of MoCo.</summary>
+    /// <param name="image">The images, <c>[B, C, H, W]</c> with values from 0 to 1.</param>
+    public (Tensor<T> query, Tensor<T> key) ApplyMoCo(Tensor<T> image) => (Apply(image, MoCo), Apply(image, MoCo));
 
-    /// <summary>
-    /// Applies DINO-style multi-crop augmentation.
-    /// </summary>
-    /// <param name="image">Input image tensor.</param>
-    /// <param name="numGlobalCrops">Number of global (large) crops (default: 2).</param>
-    /// <param name="numLocalCrops">Number of local (small) crops (default: 8).</param>
-    /// <returns>Global and local crop views.</returns>
-    /// <remarks>
-    /// <para><b>DINO multi-crop strategy:</b></para>
-    /// <list type="bullet">
-    /// <item>Global crops: 224x224, covering 50-100% of image</item>
-    /// <item>Local crops: 96x96, covering 5-50% of image</item>
-    /// <item>Teacher sees only global crops, student sees all crops</item>
-    /// </list>
-    /// </remarks>
+    /// <summary>Makes the query and the key of MoCo v2, which SimSiam uses as well.</summary>
+    /// <param name="image">The images, <c>[B, C, H, W]</c> with values from 0 to 1.</param>
+    public (Tensor<T> query, Tensor<T> key) ApplyMoCoV2(Tensor<T> image) => (Apply(image, MoCoV2), Apply(image, MoCoV2));
+
+    /// <summary>Makes the large and small crops of DINO.</summary>
+    /// <param name="image">The images, <c>[B, C, H, W]</c> with values from 0 to 1.</param>
+    /// <param name="numGlobalCrops">Number of large crops. The first gets DINO's first mixture, the others the second.</param>
+    /// <param name="numLocalCrops">Number of small crops.</param>
+    /// <param name="localCropSize">Height and width of the small crops; null for the size of the image.</param>
     public (Tensor<T>[] globalViews, Tensor<T>[] localViews) ApplyDINO(
-        Tensor<T> image,
-        int numGlobalCrops = 2,
-        int numLocalCrops = 8)
+        Tensor<T> image, int numGlobalCrops = 2, int numLocalCrops = 8, int? localCropSize = null)
     {
-        if (image is null) throw new ArgumentNullException(nameof(image));
-
-        var globalViews = new Tensor<T>[numGlobalCrops];
-        var localViews = new Tensor<T>[numLocalCrops];
-
-        // Generate global crops (larger, 224x224)
-        for (int i = 0; i < numGlobalCrops; i++)
-        {
-            globalViews[i] = ApplyGlobalCrop(image, scaleMin: 0.5, scaleMax: 1.0);
-        }
-
-        // Generate local crops (smaller, 96x96)
-        for (int i = 0; i < numLocalCrops; i++)
-        {
-            localViews[i] = ApplyLocalCrop(image, scaleMin: 0.05, scaleMax: 0.5);
-        }
-
-        return (globalViews, localViews);
+        var local = DINOLocal;
+        local.OutputSize = localCropSize;
+        return (Enumerable.Range(0, numGlobalCrops).Select(i => Apply(image, i == 0 ? DINOFirst : DINOSecond)).ToArray(),
+            Enumerable.Range(0, numLocalCrops).Select(_ => Apply(image, local)).ToArray());
     }
 
-    /// <summary>
-    /// Applies MoCo v2 style augmentation.
-    /// </summary>
-    /// <param name="image">Input image tensor.</param>
-    /// <returns>Two augmented views.</returns>
-    public (Tensor<T> query, Tensor<T> key) ApplyMoCoV2(Tensor<T> image)
-    {
-        if (image is null) throw new ArgumentNullException(nameof(image));
-
-        // MoCo v2 uses similar augmentation to SimCLR
-        var query = ApplySimCLRPipeline(image);
-        var key = ApplySimCLRPipeline(image);
-
-        return (query, key);
-    }
-
-    #region Pipeline Implementations
-
-    private Tensor<T> ApplySimCLRPipeline(Tensor<T> image)
-    {
-        var result = image;
-
-        // Random resized crop (most important augmentation)
-        result = RandomResizedCrop(result, scaleMin: 0.08, scaleMax: 1.0);
-
-        // Random horizontal flip
-        if (_random.NextDouble() < 0.5)
-        {
-            result = HorizontalFlip(result);
-        }
-
-        // Color jitter with probability 0.8
-        if (_random.NextDouble() < 0.8)
-        {
-            result = ColorJitter(result,
-                brightnessRange: 0.8,
-                contrastRange: 0.8,
-                saturationRange: 0.8,
-                hueRange: 0.2);
-        }
-
-        // Random grayscale with probability 0.2
-        if (_random.NextDouble() < 0.2)
-        {
-            result = ToGrayscale(result);
-        }
-
-        // Gaussian blur with probability 0.5
-        if (_random.NextDouble() < 0.5)
-        {
-            result = GaussianBlur(result, sigmaMin: 0.1, sigmaMax: 2.0);
-        }
-
-        return result;
-    }
-
-    private Tensor<T> ApplyBYOLView1Pipeline(Tensor<T> image)
-    {
-        var result = image;
-
-        // Random resized crop
-        result = RandomResizedCrop(result, scaleMin: 0.08, scaleMax: 1.0);
-
-        // Random horizontal flip
-        if (_random.NextDouble() < 0.5)
-        {
-            result = HorizontalFlip(result);
-        }
-
-        // Color jitter
-        if (_random.NextDouble() < 0.8)
-        {
-            result = ColorJitter(result,
-                brightnessRange: 0.4,
-                contrastRange: 0.4,
-                saturationRange: 0.2,
-                hueRange: 0.1);
-        }
-
-        // Random grayscale
-        if (_random.NextDouble() < 0.2)
-        {
-            result = ToGrayscale(result);
-        }
-
-        // Gaussian blur (always for view 1)
-        result = GaussianBlur(result, sigmaMin: 0.1, sigmaMax: 2.0);
-
-        // Solarization with probability 0.0 for view 1
-        // (BYOL uses solarization asymmetrically)
-
-        return result;
-    }
-
-    private Tensor<T> ApplyBYOLView2Pipeline(Tensor<T> image)
-    {
-        var result = image;
-
-        // Random resized crop
-        result = RandomResizedCrop(result, scaleMin: 0.08, scaleMax: 1.0);
-
-        // Random horizontal flip
-        if (_random.NextDouble() < 0.5)
-        {
-            result = HorizontalFlip(result);
-        }
-
-        // Color jitter
-        if (_random.NextDouble() < 0.8)
-        {
-            result = ColorJitter(result,
-                brightnessRange: 0.4,
-                contrastRange: 0.4,
-                saturationRange: 0.2,
-                hueRange: 0.1);
-        }
-
-        // Random grayscale
-        if (_random.NextDouble() < 0.2)
-        {
-            result = ToGrayscale(result);
-        }
-
-        // Gaussian blur with probability 0.1 for view 2
-        if (_random.NextDouble() < 0.1)
-        {
-            result = GaussianBlur(result, sigmaMin: 0.1, sigmaMax: 2.0);
-        }
-
-        // Solarization with probability 0.2 for view 2
-        if (_random.NextDouble() < 0.2)
-        {
-            result = Solarize(result, threshold: 0.5);
-        }
-
-        return result;
-    }
-
-    private Tensor<T> ApplyGlobalCrop(Tensor<T> image, double scaleMin, double scaleMax)
-    {
-        // Global crop: larger scale, typically 224x224 output
-        var result = RandomResizedCrop(image, scaleMin, scaleMax);
-
-        // Standard augmentations
-        if (_random.NextDouble() < 0.5)
-        {
-            result = HorizontalFlip(result);
-        }
-
-        if (_random.NextDouble() < 0.8)
-        {
-            result = ColorJitter(result, 0.4, 0.4, 0.2, 0.1);
-        }
-
-        if (_random.NextDouble() < 0.2)
-        {
-            result = ToGrayscale(result);
-        }
-
-        return result;
-    }
-
-    private Tensor<T> ApplyLocalCrop(Tensor<T> image, double scaleMin, double scaleMax)
-    {
-        // Local crop: smaller scale, typically 96x96 output
-        var result = RandomResizedCrop(image, scaleMin, scaleMax);
-
-        // Same augmentations as global
-        if (_random.NextDouble() < 0.5)
-        {
-            result = HorizontalFlip(result);
-        }
-
-        if (_random.NextDouble() < 0.8)
-        {
-            result = ColorJitter(result, 0.4, 0.4, 0.2, 0.1);
-        }
-
-        if (_random.NextDouble() < 0.2)
-        {
-            result = ToGrayscale(result);
-        }
-
-        return result;
-    }
-
-    #endregion
-
-    #region Individual Augmentation Operations
-
-    private Tensor<T> RandomResizedCrop(Tensor<T> image, double scaleMin, double scaleMax)
-    {
-        using var noGrad = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
-        // Random scale for the crop area
-        var scale = scaleMin + _random.NextDouble() * (scaleMax - scaleMin);
-        var aspectRatio = 0.75 + _random.NextDouble() * 0.5; // Random aspect ratio 0.75 to 1.25
-
-        // For [batch, channels, height, width] or [batch, height, width, channels] tensors
-        if (image.Shape.Length >= 4)
-        {
-            var height = image.Shape[2];
-            var width = image.Shape[3];
-
-            // Calculate crop dimensions
-            var cropArea = height * width * scale;
-            var cropHeight = (int)Math.Sqrt(cropArea / aspectRatio);
-            var cropWidth = (int)(cropHeight * aspectRatio);
-            cropHeight = Math.Min(cropHeight, height);
-            cropWidth = Math.Min(cropWidth, width);
-
-            // Random crop position
-            var top = _random.Next(0, Math.Max(1, height - cropHeight));
-            var left = _random.Next(0, Math.Max(1, width - cropWidth));
-
-            // Master read image[b, c, h, w], which throws for rank > 4 as soon as a pixel is read; keep that,
-            // and master's zero result when nothing is read.
-            if (image.Shape.Length > 4 || image.Length == 0)
-            {
-                if (image.Shape.Length > 4 && image.Shape[0] > 0 && image.Shape[1] > 0 && height > 0 && width > 0)
-                {
-                    _ = image[0, 0, 0, 0];
-                }
-
-                return new Tensor<T>(image._shape);
-            }
-
-            // Perform crop and resize via bilinear interpolation, which is separable: rows then columns
-            return ApplySeparable(image,
-                BilinearCropMatrix(height, cropHeight, top),
-                BilinearCropMatrix(width, cropWidth, left));
-        }
-
-        // For 2D tensors, apply scaling transform
-        return Engine.TensorMultiplyScalar(image, NumOps.FromDouble(scale));
-    }
-
-    /// <summary>
-    /// [size, size] bilinear resampling matrix: output o reads source position
-    /// offset + o / size * cropSize, weighting floor(pos) by 1 - frac and min(floor(pos) + 1, size - 1) by frac.
-    /// </summary>
-    /// <remarks>
-    /// Built in double, as master computed the positions, and cast to T. In Half a source position past 1024
-    /// is only resolved to 0.5 (and a cumulative sum of ones stops at 2048), so the fractions were lost.
-    /// </remarks>
-    private static Tensor<T> BilinearCropMatrix(int size, int cropSize, int offset)
-    {
-        using var noGrad = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<double>();
-        var positions = Arange(size);
-        var source = Engine.TensorAddScalar(
-            Engine.TensorMultiplyScalar(Engine.TensorDivideScalar(positions, (double)size), (double)cropSize),
-            (double)offset);
-        var lower = Engine.TensorFloor(source);
-        var frac = Engine.TensorSubtract(source, lower).Reshape(size, 1);
-        var upper = Engine.TensorClampMax(Engine.TensorAddScalar(lower, 1.0), (double)(size - 1));
-
-        var lowerHit = IndexHits(lower.Reshape(size, 1), positions.Reshape(1, size));
-        var upperHit = IndexHits(upper.Reshape(size, 1), positions.Reshape(1, size));
-        return Engine.TensorAdd(
-            Engine.TensorMultiply(lowerHit, Engine.ScalarMinusTensor(1.0, frac)),
-            Engine.TensorMultiply(upperHit, frac)).Cast<T>();
-    }
-
-    /// <summary>
-    /// 1 where an integer-valued index equals a candidate position (|index - position| &lt; 0.5), else 0; broadcasts.
-    /// </summary>
-    private static Tensor<double> IndexHits(Tensor<double> indices, Tensor<double> positions)
-    {
-        using var noGrad = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<double>();
-        return Engine.TensorLessThan(Engine.TensorAbs(Engine.TensorSubtract(indices, positions)), 0.5);
-    }
-
-    /// <summary>[0, 1, ..., count - 1] in double.</summary>
-    private static Tensor<double> Arange(int count) => Engine.TensorArange<double>(0, count, 1);
-
-    /// <summary>
-    /// out[b, c] = rows @ image[b, c] @ columns^T for a [B, C, H, W] image: columns act along the width first,
-    /// then rows along the height.
-    /// </summary>
-    private static Tensor<T> ApplySeparable(Tensor<T> image, Tensor<T> rows, Tensor<T> columns)
-    {
-        using var noGrad = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
-        int batch = image.Shape[0], channels = image.Shape[1], height = image.Shape[2], width = image.Shape[3];
-
-        var alongWidth = Engine.TensorMatMul(
-                image.Contiguous().Reshape(batch * channels * height, width), Engine.TensorTranspose(columns))
-            .Reshape(batch, channels, height, width);
-
-        var heightLast = Engine.TensorPermute(alongWidth, new[] { 0, 1, 3, 2 }).Contiguous()
-            .Reshape(batch * channels * width, height);
-        var alongHeight = Engine.TensorMatMul(heightLast, Engine.TensorTranspose(rows))
-            .Reshape(batch, channels, width, height);
-
-        return Engine.TensorPermute(alongHeight, new[] { 0, 1, 3, 2 }).Contiguous();
-    }
-
-    private Tensor<T> HorizontalFlip(Tensor<T> image)
-    {
-        var result = new T[image.Length];
-
-        // For [batch, channels, height, width] tensors
-        if (image.Shape.Length >= 4)
-        {
-            var batch = image.Shape[0];
-            var channels = image.Shape[1];
-            var height = image.Shape[2];
-            var width = image.Shape[3];
-
-            for (int b = 0; b < batch; b++)
-            {
-                for (int c = 0; c < channels; c++)
-                {
-                    for (int h = 0; h < height; h++)
-                    {
-                        for (int w = 0; w < width; w++)
-                        {
-                            // Flip horizontally: map w to (width - 1 - w)
-                            var srcIdx = b * channels * height * width + c * height * width + h * width + (width - 1 - w);
-                            var dstIdx = b * channels * height * width + c * height * width + h * width + w;
-                            result[dstIdx] = image.Data.Span[srcIdx];
-                        }
-                    }
-                }
-            }
-        }
-        else
-        {
-            // For 2D tensors, just copy (no spatial dimension to flip)
-            Array.Copy(image.Data.ToArray(), result, image.Length);
-        }
-
-        return new Tensor<T>(result, image._shape);
-    }
-
-    private Tensor<T> ColorJitter(Tensor<T> image,
-        double brightnessRange, double contrastRange, double saturationRange, double hueRange)
-    {
-        using var noGrad = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
-        // Apply random brightness/contrast adjustments
-        var brightness = 1.0 + (_random.NextDouble() * 2 - 1) * brightnessRange;
-        var contrast = 1.0 + (_random.NextDouble() * 2 - 1) * contrastRange;
-
-        var half = NumOps.FromDouble(0.5);
-        var contrasted = Engine.TensorAddScalar(
-            Engine.TensorMultiplyScalar(Engine.TensorAddScalar(image, NumOps.Negate(half)), NumOps.FromDouble(contrast)),
-            half);                                                                       // Contrast
-        var brightened = Engine.TensorMultiplyScalar(contrasted, NumOps.FromDouble(brightness)); // Brightness
-        return Engine.TensorClamp(brightened, NumOps.Zero, NumOps.One);                  // Clamp
-    }
-
-    private Tensor<T> ToGrayscale(Tensor<T> image)
-    {
-        using var noGrad = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
-        // For [batch, channels, height, width] tensors
-        if (image.Shape.Length >= 4)
-        {
-            var batch = image.Shape[0];
-            var channels = image.Shape[1];
-            var height = image.Shape[2];
-            var width = image.Shape[3];
-
-            // Master read image[b, c, h, w], which throws for rank > 4 as soon as a pixel is read; keep that,
-            // and master's zero result when nothing is read.
-            if (image.Shape.Length > 4 || image.Length == 0)
-            {
-                if (batch > 0 && height > 0 && width > 0)
-                {
-                    _ = image[0, 0, 0, 0];
-                }
-
-                return new Tensor<T>(image._shape);
-            }
-
-            // Standard luminosity weights for RGB to grayscale conversion
-            // ITU-R BT.601: Y = 0.299*R + 0.587*G + 0.114*B
-            const double rWeight = 0.299;
-            const double gWeight = 0.587;
-            const double bWeight = 0.114;
-
-            Tensor<T> Channel(int c) =>
-                Engine.TensorSlice(image, new[] { 0, c, 0, 0 }, new[] { batch, 1, height, width });
-
-            // Compute grayscale value from RGB channels; a single channel is already grayscale
-            var gray = channels >= 3
-                ? Engine.TensorAdd(
-                    Engine.TensorAdd(
-                        Engine.TensorMultiplyScalar(Channel(0), NumOps.FromDouble(rWeight)),
-                        Engine.TensorMultiplyScalar(Channel(1), NumOps.FromDouble(gWeight))),
-                    Engine.TensorMultiplyScalar(Channel(2), NumOps.FromDouble(bWeight)))
-                : Channel(0);
-
-            // Set all channels to the grayscale value (maintains tensor shape)
-            return Engine.TensorTile(gray, new[] { 1, channels, 1, 1 });
-        }
-
-        // For 2D tensors, just copy (no channel dimension)
-        var result = new T[image.Length];
-        Array.Copy(image.Data.ToArray(), result, image.Length);
-        return new Tensor<T>(result, image._shape);
-    }
-
-    private Tensor<T> GaussianBlur(Tensor<T> image, double sigmaMin, double sigmaMax)
-    {
-        using var noGrad = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
-        var sigma = sigmaMin + _random.NextDouble() * (sigmaMax - sigmaMin);
-
-        // For [batch, channels, height, width] tensors
-        if (image.Shape.Length >= 4)
-        {
-            var height = image.Shape[2];
-            var width = image.Shape[3];
-
-            // Master read image[b, c, h, w], which throws for rank > 4 as soon as a pixel is read; keep that,
-            // and master's zero result when nothing is read.
-            if (image.Shape.Length > 4 || image.Length == 0)
-            {
-                if (image.Shape.Length > 4 && image.Shape[0] > 0 && image.Shape[1] > 0 && height > 0 && width > 0)
-                {
-                    _ = image[0, 0, 0, 0];
-                }
-
-                return new Tensor<T>(image._shape);
-            }
-
-            // Compute kernel size (must be odd, at least 3)
-            // Standard practice: kernel_size = ceil(6*sigma) | 1 to make it odd
-            var kernelSize = Math.Max(3, (int)Math.Ceiling(sigma * 6) | 1);
-            var radius = kernelSize / 2;
-
-            // Generate the normalized 1D Gaussian kernel: exp(-0.5 x^2 / sigma^2), x = -radius..radius
-            var offsets = Engine.TensorAddScalar(Arange(kernelSize), (double)(-radius));
-            var kernel = Engine.TensorExp(Engine.TensorDivideScalar(
-                Engine.TensorMultiplyScalar(Engine.TensorSquare(offsets), -0.5), sigma * sigma));
-            kernel = Engine.TensorDivideScalar(kernel, Engine.TensorSum(kernel));
-
-            // Apply separable convolution (horizontal then vertical) with edge clamping
-            return ApplySeparable(image,
-                ClampedBlurMatrix(height, offsets, kernel),
-                ClampedBlurMatrix(width, offsets, kernel));
-        }
-        else
-        {
-            // For 2D tensors, just copy (no spatial dimension to blur)
-            var result = new T[image.Length];
-            Array.Copy(image.Data.ToArray(), result, image.Length);
-            return new Tensor<T>(result, image._shape);
-        }
-    }
-
-    /// <summary>
-    /// [size, size] blur matrix: M[o, s] = sum_k kernel[k] where clamp(o + offset[k], 0, size - 1) == s.
-    /// Built in double, as master computed the kernel and the indices, and cast to T.
-    /// </summary>
-    private static Tensor<T> ClampedBlurMatrix(int size, Tensor<double> offsets, Tensor<double> kernel)
-    {
-        using var noGrad = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<double>();
-        var kernelSize = offsets.Shape[0];
-        var positions = Arange(size);
-
-        // Source index of tap k for output o: [K, size, 1]
-        var taps = Engine.TensorClamp(
-            Engine.TensorAdd(positions.Reshape(1, size), offsets.Reshape(kernelSize, 1)),
-            0.0, (double)(size - 1)).Reshape(kernelSize, size, 1);
-
-        // Weighted one-hots over the source axis, summed over taps
-        var hits = IndexHits(taps, positions.Reshape(1, 1, size));
-        var weighted = Engine.TensorMultiply(hits, kernel.Reshape(kernelSize, 1, 1));
-        return Engine.ReduceSum(weighted, new[] { 0 }, keepDims: false).Cast<T>();
-    }
-
-    private Tensor<T> Solarize(Tensor<T> image, double threshold)
-    {
-        using var noGrad = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
-        // Invert values above threshold
-        var above = Engine.TensorGreaterThan(image, NumOps.FromDouble(threshold));
-        return Engine.TensorWhere(above, Engine.ScalarMinusTensor(NumOps.One, image), image);
-    }
-
-    #endregion
-
-    /// <summary>
-    /// Creates a standard SimCLR augmentation policy.
-    /// </summary>
-    public static SelfSupervisedLearningAugmentationPolicies<T> ForSimCLR(int? seed = null)
-    {
-        return new SelfSupervisedLearningAugmentationPolicies<T>(seed);
-    }
-
-    /// <summary>
-    /// Creates a standard BYOL augmentation policy.
-    /// </summary>
-    public static SelfSupervisedLearningAugmentationPolicies<T> ForBYOL(int? seed = null)
-    {
-        return new SelfSupervisedLearningAugmentationPolicies<T>(seed);
-    }
-
-    /// <summary>
-    /// Creates a standard DINO augmentation policy.
-    /// </summary>
-    public static SelfSupervisedLearningAugmentationPolicies<T> ForDINO(int? seed = null)
-    {
-        return new SelfSupervisedLearningAugmentationPolicies<T>(seed);
-    }
-
-    /// <summary>
-    /// Applies minimal augmentation (used by MAE which relies on masking rather than augmentation).
-    /// </summary>
-    /// <param name="image">Input image tensor.</param>
-    /// <returns>Minimally augmented image.</returns>
-    /// <remarks>
-    /// <para><b>For Beginners:</b> MAE uses minimal augmentation because the masking itself
-    /// provides the learning signal. Only basic normalization and optional horizontal flip.</para>
-    /// </remarks>
+    /// <summary>Mirrors every image with probability 0.5 and changes nothing else.</summary>
+    /// <param name="image">The images, <c>[B, C, H, W]</c>.</param>
     public Tensor<T> ApplyMinimal(Tensor<T> image)
     {
-        if (image is null) throw new ArgumentNullException(nameof(image));
+        Guard.NotNull(image);
+        if (image.Rank != 4) return image;
+        return PerImage(image, one => _random.NextDouble() < 0.5 ? Mirror(one) : one);
+    }
 
-        var result = image;
+    /// <summary>Makes one view of every image.</summary>
+    /// <param name="image">The images, <c>[B, C, H, W]</c> with values from 0 to 1, or samples of any other shape.</param>
+    /// <param name="augmentation">The mixture of changes.</param>
+    public Tensor<T> Apply(Tensor<T> image, ViewAugmentation augmentation)
+    {
+        Guard.NotNull(image);
+        Guard.NotNull(augmentation);
+        augmentation.Validate();
+        using var noGrad = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
+        return image.Rank == 4
+            ? PerImage(image, one => ViewOf(one, augmentation))
+            : Corrupt(image, augmentation.FeatureCorruption);
+    }
 
-        // Random horizontal flip with probability 0.5
-        if (_random.NextDouble() < 0.5)
+    private static Tensor<T> PerImage(Tensor<T> images, Func<Tensor<T>, Tensor<T>> change)
+    {
+        int batch = images.Shape[0], channels = images.Shape[1], height = images.Shape[2], width = images.Shape[3];
+        if (images.Length == 0) throw new ArgumentException("There are no images to augment.", nameof(images));
+        var views = new Tensor<T>[batch];
+        for (int i = 0; i < batch; i++)
+            views[i] = change(Engine.TensorSlice(images, new[] { i, 0, 0, 0 }, new[] { 1, channels, height, width })).Contiguous();
+        return batch == 1 ? views[0] : Engine.TensorConcatenate(views, 0);
+    }
+
+    private Tensor<T> ViewOf(Tensor<T> image, ViewAugmentation settings)
+    {
+        int height = image.Shape[2], width = image.Shape[3];
+        var (top, left, cropHeight, cropWidth) = DrawCrop(height, width, settings);
+        var view = Separable(image,
+            ResizeWeights(height, top, cropHeight, settings.OutputSize ?? height, settings.Interpolation),
+            ResizeWeights(width, left, cropWidth, settings.OutputSize ?? width, settings.Interpolation));
+        if (settings.Interpolation == CropInterpolation.Bicubic) view = Clamp(view);
+        if (_random.NextDouble() < settings.FlipProbability) view = Mirror(view);
+        if (_random.NextDouble() < settings.ColorJitterProbability) view = Jitter(view, settings);
+        if (_random.NextDouble() < settings.GrayscaleProbability) view = Grayscale(view);
+        if (_random.NextDouble() < settings.BlurProbability)
+            view = Blur(view, settings.MinimumBlur + _random.NextDouble() * (settings.MaximumBlur - settings.MinimumBlur));
+        if (_random.NextDouble() < settings.SolarizeProbability) view = Solarize(view, settings.SolarizeThreshold);
+        return view;
+    }
+
+    // torchvision's RandomResizedCrop: ten tries, then the largest centred crop with an allowed aspect ratio.
+    private (int Top, int Left, int Height, int Width) DrawCrop(int height, int width, ViewAugmentation settings)
+    {
+        double lowest = Math.Log(settings.MinimumAspectRatio), highest = Math.Log(settings.MaximumAspectRatio);
+        for (int attempt = 0; attempt < 10; attempt++)
         {
-            result = HorizontalFlip(result);
+            double area = height * width * (settings.MinimumCropArea + _random.NextDouble() * (settings.MaximumCropArea - settings.MinimumCropArea));
+            double aspect = Math.Exp(lowest + _random.NextDouble() * (highest - lowest));
+            int w = (int)Math.Round(Math.Sqrt(area * aspect)), h = (int)Math.Round(Math.Sqrt(area / aspect));
+            if (w > 0 && w <= width && h > 0 && h <= height)
+                return (_random.Next(height - h + 1), _random.Next(width - w + 1), h, w);
         }
 
+        double ratio = (double)width / height;
+        int cutWidth = ratio > settings.MaximumAspectRatio ? Math.Max(1, (int)Math.Round(height * settings.MaximumAspectRatio)) : width;
+        int cutHeight = ratio < settings.MinimumAspectRatio ? Math.Max(1, (int)Math.Round(width / settings.MinimumAspectRatio)) : height;
+        return ((height - cutHeight) / 2, (width - cutWidth) / 2, cutHeight, cutWidth);
+    }
+
+    /// <summary>
+    /// The matrix <c>[output, input]</c> that cuts <paramref name="crop"/> pixels out and resizes them as Pillow does, averaging over
+    /// all source pixels when the crop shrinks.
+    /// </summary>
+    internal static Tensor<T> ResizeWeights(int input, int offset, int crop, int output, CropInterpolation interpolation)
+    {
+        double scale = (double)crop / output, width = Math.Max(scale, 1);
+        double support = (interpolation == CropInterpolation.Bicubic ? 2 : 1) * width;
+        var matrix = new Tensor<T>(new[] { output, input });
+        var values = matrix.AsWritableSpan();
+        var row = new double[crop];
+        for (int i = 0; i < output; i++)
+        {
+            double centre = (i + 0.5) * scale, sum = 0;
+            int first = Math.Max(0, (int)(centre - support + 0.5)), last = Math.Min(crop, (int)(centre + support + 0.5));
+            for (int j = first; j < last; j++)
+            {
+                double x = (j + 0.5 - centre) / width;
+                row[j] = interpolation == CropInterpolation.Bicubic ? ImagePatches.Cubic(x, -0.5) : Math.Max(0, 1 - Math.Abs(x));
+                sum += row[j];
+            }
+
+            for (int j = first; j < last; j++) values[i * input + offset + j] = NumOps.FromDouble(row[j] / sum);
+        }
+
+        return matrix;
+    }
+
+    // Applies one matrix along the height and one along the width of [1, C, H, W].
+    internal static Tensor<T> Separable(Tensor<T> image, Tensor<T> alongHeight, Tensor<T> alongWidth)
+    {
+        int channels = image.Shape[1], height = image.Shape[2], width = image.Shape[3];
+        int newHeight = alongHeight.Shape[0], newWidth = alongWidth.Shape[0];
+        var wide = Engine.Reshape(Engine.TensorMatMul(
+            Engine.Reshape(image.Contiguous(), new[] { channels * height, width }), Engine.TensorTranspose(alongWidth)),
+            new[] { channels, height, newWidth });
+        var turned = Engine.Reshape(Engine.TensorPermute(wide, new[] { 0, 2, 1 }).Contiguous(), new[] { channels * newWidth, height });
+        var tall = Engine.Reshape(Engine.TensorMatMul(turned, Engine.TensorTranspose(alongHeight)), new[] { channels, newWidth, newHeight });
+        return Engine.Reshape(Engine.TensorPermute(tall, new[] { 0, 2, 1 }).Contiguous(), new[] { 1, channels, newHeight, newWidth });
+    }
+
+    private static Tensor<T> Mirror(Tensor<T> image)
+    {
+        int width = image.Shape[3];
+        var order = Enumerable.Range(0, width).Select(i => width - 1 - i).ToArray();
+        return Engine.TensorIndexSelect(image, new Tensor<int>(order, new[] { width }), 3);
+    }
+
+    // torchvision's ColorJitter: the four changes in a random order, each clamped to the range of a pixel.
+    private Tensor<T> Jitter(Tensor<T> image, ViewAugmentation settings)
+    {
+        double Factor(double strength)
+        {
+            double lowest = Math.Max(0, 1 - strength);
+            return lowest + _random.NextDouble() * (1 + strength - lowest);
+        }
+
+        double brightness = Factor(settings.Brightness), contrast = Factor(settings.Contrast), saturation = Factor(settings.Saturation);
+        double hue = (2 * _random.NextDouble() - 1) * settings.Hue;
+        foreach (int change in Enumerable.Range(0, 4).OrderBy(_ => _random.Next()).ToArray())
+        {
+            image = change switch
+            {
+                0 => AdjustBrightness(image, brightness),
+                1 => AdjustContrast(image, contrast),
+                2 => AdjustSaturation(image, saturation),
+                _ => AdjustHue(image, hue),
+            };
+        }
+
+        return image;
+    }
+
+    internal static Tensor<T> AdjustBrightness(Tensor<T> image, double factor)
+        => Clamp(Engine.TensorMultiplyScalar(image, NumOps.FromDouble(factor)));
+
+    internal static Tensor<T> AdjustContrast(Tensor<T> image, double factor)
+    {
+        double mean = NumOps.ToDouble(Engine.TensorMean(Luminance(image)));
+        return Clamp(Engine.TensorAddScalar(
+            Engine.TensorMultiplyScalar(image, NumOps.FromDouble(factor)), NumOps.FromDouble((1 - factor) * mean)));
+    }
+
+    internal static Tensor<T> AdjustSaturation(Tensor<T> image, double factor)
+        => image.Shape[1] != 3
+            ? image
+            : Clamp(Engine.TensorAdd(
+                Engine.TensorMultiplyScalar(image, NumOps.FromDouble(factor)),
+                Engine.TensorMultiplyScalar(Grayscale(image), NumOps.FromDouble(1 - factor))));
+
+    /// <summary>Turns the hue by a share of the colour circle, through hue, saturation and value.</summary>
+    internal static Tensor<T> AdjustHue(Tensor<T> image, double shift)
+    {
+        if (image.Shape[1] != 3 || shift == 0) return image;
+        int pixels = image.Shape[2] * image.Shape[3];
+        var source = image.Contiguous().AsSpan();
+        var result = new Tensor<T>(image.Shape.ToArray());
+        var target = result.AsWritableSpan();
+        for (int i = 0; i < pixels; i++)
+        {
+            double r = NumOps.ToDouble(source[i]), g = NumOps.ToDouble(source[pixels + i]), b = NumOps.ToDouble(source[2 * pixels + i]);
+            double value = Math.Max(r, Math.Max(g, b)), range = value - Math.Min(r, Math.Min(g, b));
+            if (range > 0)
+            {
+                double hue = value == r ? (g - b) / range : value == g ? 2 + (b - r) / range : 4 + (r - g) / range;
+                hue = (hue / 6 + shift + 2) % 1 * 6;
+                double Channel(double n)
+                {
+                    double k = (n + hue) % 6;
+                    return value - range * Math.Max(0, Math.Min(Math.Min(k, 4 - k), 1));
+                }
+
+                (r, g, b) = (Channel(5), Channel(3), Channel(1));
+            }
+
+            target[i] = NumOps.FromDouble(r);
+            target[pixels + i] = NumOps.FromDouble(g);
+            target[2 * pixels + i] = NumOps.FromDouble(b);
+        }
+
+        return result;
+    }
+
+    // The luminance of ITU-R BT.601; one channel when the image has no colours.
+    private static Tensor<T> Luminance(Tensor<T> image)
+    {
+        if (image.Shape[1] != 3) return image;
+        int height = image.Shape[2], width = image.Shape[3];
+        var weights = new Tensor<T>(new[] { 1, 3 });
+        weights[0, 0] = NumOps.FromDouble(0.299);
+        weights[0, 1] = NumOps.FromDouble(0.587);
+        weights[0, 2] = NumOps.FromDouble(0.114);
+        return Engine.Reshape(
+            Engine.TensorMatMul(weights, Engine.Reshape(image.Contiguous(), new[] { 3, height * width })), new[] { 1, 1, height, width });
+    }
+
+    internal static Tensor<T> Grayscale(Tensor<T> image)
+        => image.Shape[1] == 3 ? Engine.TensorTile(Luminance(image), new[] { 1, 3, 1, 1 }) : image;
+
+    /// <summary>Blurs with a Gaussian of a tenth of the image's size (an odd number of pixels), repeating the pixels at the edge.</summary>
+    internal static Tensor<T> Blur(Tensor<T> image, double deviation)
+        => Separable(image, BlurWeights(image.Shape[2], deviation), BlurWeights(image.Shape[3], deviation));
+
+    private static Tensor<T> BlurWeights(int size, double deviation)
+    {
+        int radius = Math.Max(1, size / 20);
+        var kernel = Enumerable.Range(-radius, 2 * radius + 1).Select(x => Math.Exp(-0.5 * x * x / (deviation * deviation))).ToArray();
+        double sum = kernel.Sum();
+        var rows = new double[size * size];
+        for (int i = 0; i < size; i++)
+            for (int k = 0; k < kernel.Length; k++)
+                rows[i * size + Math.Min(size - 1, Math.Max(0, i + k - radius))] += kernel[k] / sum;
+        var matrix = new Tensor<T>(new[] { size, size });
+        ConversionsHelper.FromDoubles<T>(rows, matrix.AsWritableSpan());
+        return matrix;
+    }
+
+    internal static Tensor<T> Solarize(Tensor<T> image, double threshold)
+        => Engine.TensorWhere(Engine.TensorLessThan(image, NumOps.FromDouble(threshold)), image, Engine.ScalarMinusTensor(NumOps.One, image));
+
+    private static Tensor<T> Clamp(Tensor<T> image) => Engine.TensorClamp(image, NumOps.Zero, NumOps.One);
+
+    // SCARF: a fixed number of features per sample, drawn anew, takes the value of a random sample of the batch.
+    private Tensor<T> Corrupt(Tensor<T> samples, double share)
+    {
+        if (samples.Rank < 2 || share <= 0) return samples;
+        int batch = samples.Shape[0], features = samples.Length / batch, changed = (int)(share * features);
+        var source = samples.Contiguous();
+        var result = source.Clone();
+        var from = source.AsSpan();
+        var to = result.AsWritableSpan();
+        for (int i = 0; i < batch; i++)
+            foreach (int feature in Enumerable.Range(0, features).OrderBy(_ => _random.Next()).Take(changed))
+                to[i * features + feature] = from[_random.Next(batch) * features + feature];
         return result;
     }
 }

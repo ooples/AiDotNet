@@ -1,31 +1,14 @@
 using AiDotNet.Attributes;
 using AiDotNet.Enums;
 using AiDotNet.Interfaces;
-using AiDotNet.SelfSupervisedLearning.Evaluation;
 using AiDotNet.Validation;
 
 namespace AiDotNet.SelfSupervisedLearning;
 
-/// <summary>
-/// High-level pipeline for SSL pretraining.
-/// </summary>
-/// <typeparam name="T">The numeric type used for computations.</typeparam>
+/// <summary>Pretrains an encoder in a few chained calls.</summary>
+/// <typeparam name="T">The numeric type used for computations (typically float or double).</typeparam>
 /// <remarks>
-/// <para><b>For Beginners:</b> This pipeline provides a simple, high-level interface
-/// for SSL pretraining. Just provide your encoder and data, and it handles the
-/// rest: method selection, augmentation, training loop, and evaluation.</para>
-///
-/// <para><b>Example usage:</b></para>
-/// <code>
-/// // Leave the method unset to get SimCLR, the standard contrastive baseline.
-/// var pipeline = new SelfSupervisedLearningPretrainingPipeline&lt;double&gt;(encoder, encoderOutputDim)
-///     .WithConfig(config => config.PretrainingEpochs = 100);
-///
-/// // Or name one — including a method the library does not ship.
-/// pipeline.WithMethod(MoCoV2&lt;double&gt;.Create(encoder, createEncoderCopy, encoderOutputDim));
-///
-/// var result = pipeline.Train(dataLoader);
-/// </code>
+/// <para><b>For Beginners:</b> Without <see cref="WithMethod"/> it uses <see cref="SimCLR{T}"/>.</para>
 /// </remarks>
 [ModelDomain(ModelDomain.Vision)]
 [ModelCategory(ModelCategory.NeuralNetwork)]
@@ -39,121 +22,60 @@ public class SelfSupervisedLearningPretrainingPipeline<T>
 {
     private readonly INeuralNetwork<T> _encoder;
     private readonly int _encoderOutputDim;
-    private SelfSupervisedLearningConfig<T> _config;
-    private ISelfSupervisedLearningMethod<T>? _method;
+    private readonly SelfSupervisedLearningConfig<T> _config = new();
 
-    /// <summary>
-    /// Event raised during training for progress updates.
-    /// </summary>
+    /// <summary>Raised after every epoch, with its number, the number of all epochs and its mean loss.</summary>
     public event Action<int, int, T>? OnProgress;
 
-    /// <summary>
-    /// Initializes a new SSL pretraining pipeline.
-    /// </summary>
-    /// <param name="encoder">The encoder network to pretrain.</param>
-    /// <param name="encoderOutputDim">Output dimension of the encoder.</param>
+    /// <summary>Creates the pipeline.</summary>
+    /// <param name="encoder">The network that learns.</param>
+    /// <param name="encoderOutputDim">The width of its output.</param>
     public SelfSupervisedLearningPretrainingPipeline(INeuralNetwork<T> encoder, int encoderOutputDim)
     {
         Guard.NotNull(encoder);
+        Guard.Positive(encoderOutputDim);
         _encoder = encoder;
         _encoderOutputDim = encoderOutputDim;
-        _config = new SelfSupervisedLearningConfig<T>();
     }
 
-    /// <summary>
-    /// Sets the SSL method to use.
-    /// </summary>
-    /// <param name="method">
-    /// The SSL method. Every shipped method has a static <c>Create</c> factory that builds it from an
-    /// encoder; any other <see cref="ISelfSupervisedLearningMethod{T}"/> works too. Leave this unset to get
-    /// <see cref="SimCLR{T}"/>.
-    /// </param>
+    /// <summary>Chooses the method.</summary>
+    /// <param name="method">A method made for the encoder of this pipeline.</param>
     public SelfSupervisedLearningPretrainingPipeline<T> WithMethod(ISelfSupervisedLearningMethod<T> method)
     {
         Guard.NotNull(method);
+        if (!ReferenceEquals(method.GetEncoder(), _encoder))
+            throw new ArgumentException("The method trains another encoder than this pipeline.", nameof(method));
         _config.Method = method;
         return this;
     }
 
-    /// <summary>
-    /// Configures the training parameters.
-    /// </summary>
+    /// <summary>Changes the settings.</summary>
+    /// <param name="configure">Receives the settings.</param>
     public SelfSupervisedLearningPretrainingPipeline<T> WithConfig(Action<SelfSupervisedLearningConfig<T>> configure)
     {
+        Guard.NotNull(configure);
         configure(_config);
         return this;
     }
 
-    /// <summary>
-    /// Trains the encoder using SSL.
-    /// </summary>
-    /// <param name="dataLoader">Function that yields batches of unlabeled data.</param>
-    /// <param name="validationData">Optional validation data for monitoring.</param>
-    /// <param name="validationLabels">Optional validation labels for k-NN evaluation.</param>
-    /// <returns>Training result with pretrained encoder.</returns>
-    public SelfSupervisedLearningResult<T> Train(
-        Func<IEnumerable<Tensor<T>>> dataLoader,
-        Tensor<T>? validationData = null,
-        int[]? validationLabels = null)
+    /// <summary>Pretrains on samples held in one tensor.</summary>
+    /// <param name="data">The samples, <c>[samples, ...]</c>.</param>
+    /// <param name="evaluation">Labelled data for the evaluations, or null.</param>
+    public SelfSupervisedLearningResult<T> Train(Tensor<T> data, SelfSupervisedLearningEvaluationData<T>? evaluation = null)
+        => CreateSession().Train(data, evaluation);
+
+    /// <summary>Pretrains on batches a loader makes.</summary>
+    /// <param name="dataLoader">Returns the batches of an epoch.</param>
+    /// <param name="evaluation">Labelled data for the evaluations, or null.</param>
+    public SelfSupervisedLearningResult<T> Train(Func<IEnumerable<Tensor<T>>> dataLoader, SelfSupervisedLearningEvaluationData<T>? evaluation = null)
+        => CreateSession().Train(dataLoader, evaluation);
+
+    private SelfSupervisedLearningSession<T> CreateSession()
     {
-        // Create SSL method
-        _method = CreateMethod();
-
-        // Create session
-        var session = new SelfSupervisedLearningSession<T>(_method, _config);
-
-        // Subscribe to events
-        session.OnEpochEnd += (epoch, loss) =>
-        {
-            OnProgress?.Invoke(epoch, _config.PretrainingEpochs ?? 100, loss);
-        };
-
-        // Train
-        var result = session.Train(dataLoader, validationData, validationLabels);
-
-        // Run final evaluation if validation data provided
-        if (result.IsSuccess && validationData is not null && validationLabels is not null)
-        {
-            result = RunFinalEvaluation(result, validationData, validationLabels);
-        }
-
-        return result;
-    }
-
-    // Null means the standard method. SimCLR is the standard contrastive baseline and is what this
-    // pipeline defaulted to before, so that is the default here.
-    private ISelfSupervisedLearningMethod<T> CreateMethod() => _config.Method ?? CreateSimCLR();
-
-    private ISelfSupervisedLearningMethod<T> CreateSimCLR()
-    {
-        var projDim = _config.ProjectorOutputDimension ?? 128;
-        var hiddenDim = _config.ProjectorHiddenDimension ?? 2048;
-
-        var projector = new MLPProjector<T>(_encoderOutputDim, hiddenDim, projDim);
-
-        return new SimCLR<T>(_encoder, projector, _config);
-    }
-
-    private SelfSupervisedLearningResult<T> RunFinalEvaluation(
-        SelfSupervisedLearningResult<T> result,
-        Tensor<T> validationData,
-        int[] validationLabels)
-    {
-        var numClasses = validationLabels.Max() + 1;
-
-        var encoder = result.Encoder ?? throw new InvalidOperationException("Encoder has not been initialized in the result.");
-
-        // Linear evaluation
-        var linearEval = new LinearEvaluator<T>(encoder, _encoderOutputDim, numClasses, epochs: 20);
-
-        result.LinearEvaluation = linearEval.Train(
-            validationData, validationLabels);
-
-        // k-NN evaluation
-        var knn = new KNNEvaluator<T>(encoder);
-        knn.Fit(validationData, validationLabels);
-        result.KNNAccuracy = knn.Evaluate(validationData, validationLabels);
-
-        return result;
+        var method = _config.Method ?? new SimCLR<T>(_encoder, _encoderOutputDim, _config);
+        var session = new SelfSupervisedLearningSession<T>(method, _config);
+        int epochs = _config.PretrainingEpochs ?? (method as SelfSupervisedLearningMethodBase<T>)?.PlannedEpochs ?? 100;
+        session.OnEpochEnd += (epoch, loss) => OnProgress?.Invoke(epoch, epochs, loss);
+        return session;
     }
 }

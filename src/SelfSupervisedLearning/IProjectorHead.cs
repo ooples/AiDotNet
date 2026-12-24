@@ -20,7 +20,7 @@ namespace AiDotNet.SelfSupervisedLearning;
 /// <list type="bullet">
 /// <item><b>Linear:</b> Single linear layer (simplest)</item>
 /// <item><b>MLP:</b> 2-3 layer MLP with BatchNorm and ReLU (most common)</item>
-/// <item><b>Symmetric:</b> Predictor network in BYOL/SimSiam</item>
+/// <item><b>Prototypes:</b> MLP with a weight-normalized output, for DINO and iBOT</item>
 /// </list>
 /// </remarks>
 [AiDotNet.Configuration.YamlConfigurable("ProjectorHead")]
@@ -68,20 +68,8 @@ public interface IProjectorHead<T> : AiDotNet.Interfaces.IParameterSource<T>
     /// </remarks>
     IReadOnlyList<Tensor<T>> GetTrainableTensors();
 
-    /// <summary>
-    /// Gets the gradients a head that keeps its own backward pass computed last.
-    /// </summary>
-    /// <returns>A vector containing gradients for all parameters.</returns>
-    /// <remarks>
-    /// The built-in heads keep none: the gradient tape differentiates <see cref="GetTrainableTensors"/>, and they throw
-    /// <see cref="NotSupportedException"/> here rather than report zeros.
-    /// </remarks>
-    Vector<T> GetParameterGradients();
-
-    /// <summary>
-    /// Clears accumulated gradients.
-    /// </summary>
-    void ClearGradients();
+    /// <summary>Gets the tensors that training changes without gradients, such as running statistics; empty when there are none.</summary>
+    IReadOnlyList<Tensor<T>> GetBuffers();
 
     /// <summary>
     /// Sets training or evaluation mode.
@@ -89,8 +77,6 @@ public interface IProjectorHead<T> : AiDotNet.Interfaces.IParameterSource<T>
     /// <param name="isTraining">True for training mode, false for evaluation.</param>
     void SetTrainingMode(bool isTraining);
 
-    /// <summary>
-    /// Resets the projector state (clears any internal buffers).
-    /// </summary>
-    void Reset();
+    /// <summary>Creates an independent copy with the same weights.</summary>
+    IProjectorHead<T> Clone();
 }

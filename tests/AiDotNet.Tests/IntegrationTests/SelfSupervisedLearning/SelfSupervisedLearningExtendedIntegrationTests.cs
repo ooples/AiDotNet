@@ -613,43 +613,10 @@ public class SelfSupervisedLearningExtendedIntegrationTests
         double warmupHalf = initial + (final_ - initial) * (50.0 / warmup);
         Assert.Equal(warmupHalf, scheduler.GetTemperature(50), Tolerance);
 
-        // At warmup end (step 100): should reach a value, then continue linearly
-        double atWarmupEnd = initial + (final_ - initial) * 1.0; // Warmup reaches final at boundary
-        // But after warmup, it continues: postWarmupProgress = (step-warmup)/(total-warmup)
-        // At step 100: postWarmupProgress = 0, temp = initial + (final-initial)*0 = initial
-        // Wait, the code says:
-        // if (step >= warmupSteps): postWarmupProgress = (step-warmup)/(total-warmup)
-        //   return initial + (final-initial)*postWarmupProgress
-        // So at step 100: postWarmupProgress=0 → initial = 0.04
-        // But during warmup: step 100 is NOT < warmupSteps, so it takes the post-warmup path
-        // postWarmupProgress = (100-100)/(1000-100) = 0 → temp = 0.04
+        // The warmup ends at the final temperature and stays there.
+        Assert.Equal(final_, scheduler.GetTemperature(100), Tolerance);
+        Assert.Equal(final_, scheduler.GetTemperature(500), Tolerance);
 
-        // Hmm, that means warmup linearly goes from initial to final during warmup,
-        // then RESETS to initial and linearly goes to final again over the remaining steps.
-        // That doesn't seem right...
-
-        // Let me re-read the code:
-        // During warmup (step < warmupSteps):
-        //   warmupProgress = step / warmupSteps
-        //   return initial + (final - initial) * warmupProgress
-        // After warmup:
-        //   postWarmupProgress = (step - warmupSteps) / (totalSteps - warmupSteps)
-        //   return initial + (final - initial) * postWarmupProgress
-
-        // So the schedule goes: initial→final during warmup, then initial→final again after warmup
-        // This is a discontinuity at the warmup boundary!
-        // At step 99: warmupProgress = 0.99, temp = 0.04 + 0.03*0.99 = 0.0697
-        // At step 100: postWarmupProgress = 0, temp = 0.04
-        // Jump from 0.0697 to 0.04!
-
-        // This is likely a BUG. The typical linear warmup should go from initial to some warmup target,
-        // then decay (or stay constant) from there.
-
-        // For now, let's test the actual implementation behavior
-        double atStep100 = initial + (final_ - initial) * 0.0; // 0.04
-        Assert.Equal(atStep100, scheduler.GetTemperature(100), Tolerance);
-
-        // At step 1000: postWarmupProgress = 1.0, temp = final
         Assert.Equal(final_, scheduler.GetTemperature(1000), Tolerance);
     }
 

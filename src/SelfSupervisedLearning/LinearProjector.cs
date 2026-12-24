@@ -162,25 +162,19 @@ public class LinearProjector<T> : IProjectorHead<T>, AiDotNet.Models.Parameters.
     }
 
     /// <inheritdoc />
-    /// <exception cref="NotSupportedException">Always: the gradient tape differentiates this head.</exception>
-    public Vector<T> GetParameterGradients() => throw new NotSupportedException(
-        "LinearProjector keeps no gradients: record Project on a GradientTape and differentiate GetTrainableTensors().");
+    public IReadOnlyList<Tensor<T>> GetBuffers() => [];
 
     /// <inheritdoc />
-    /// <remarks>This head keeps no gradients, so there is nothing to clear.</remarks>
-    public void ClearGradients()
-    {
-    }
-
-    /// <inheritdoc />
-    /// <remarks>A linear head computes the same function in training and evaluation.</remarks>
+    /// <remarks>A linear layer does the same in training and evaluation.</remarks>
     public void SetTrainingMode(bool isTraining)
     {
     }
 
     /// <inheritdoc />
-    /// <remarks>The head keeps no per-call state; Reset leaves the weights as they are.</remarks>
-    public void Reset()
+    public IProjectorHead<T> Clone()
     {
+        var copy = new LinearProjector<T>(_inputDim, _outputDim, _useBias);
+        ProjectorParameterTransfer<T>.Copy(this, copy);
+        return copy;
     }
 }

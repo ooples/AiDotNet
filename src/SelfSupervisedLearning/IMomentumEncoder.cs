@@ -92,4 +92,6 @@ public interface IMomentumEncoder<T> : IParameterSource<T>
     /// </remarks>
     void CopyFromMainEncoder(INeuralNetwork<T> mainEncoder);
 
+    /// <summary>Creates an independent copy with the same weights.</summary>
+    IMomentumEncoder<T> Clone();
 }

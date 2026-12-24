@@ -1,3 +1,4 @@
+using AiDotNet.Validation;
 using AiDotNet.Helpers;
 using AiDotNet.Tensors.Engines.Autodiff;
 using AiDotNet.Training;
@@ -47,5 +48,35 @@ internal static class ProjectorParameterTransfer<T>
                 engine.TensorMultiplyScalar(tensor, keep),
                 engine.TensorMultiplyScalar(from[i], take))).ToArray();
         TensorCheckpoint<T>.Restore(to, updated);
+    }
+
+    /// <summary>Joins tensors into one vector.</summary>
+    internal static Vector<T> Flatten(IReadOnlyList<Tensor<T>> tensors)
+    {
+        var values = new Vector<T>(tensors.Sum(tensor => tensor.Length));
+        int position = 0;
+        foreach (var tensor in tensors)
+        {
+            tensor.Contiguous().AsSpan().CopyTo(values.AsWritableSpan().Slice(position, tensor.Length));
+            position += tensor.Length;
+        }
+
+        return values;
+    }
+
+    /// <summary>Writes a vector made by <see cref="Flatten"/> back into tensors.</summary>
+    internal static void Unflatten(Vector<T> values, IReadOnlyList<Tensor<T>> tensors)
+    {
+        Guard.NotNull(values);
+        int count = tensors.Sum(tensor => tensor.Length);
+        if (values.Length != count)
+            throw new ArgumentException($"Expected {count} values, got {values.Length}.", nameof(values));
+        int position = 0;
+        foreach (var tensor in tensors)
+        {
+            values.AsSpan().Slice(position, tensor.Length).CopyTo(tensor.AsWritableSpan());
+            AiDotNetEngine.Current.InvalidatePersistentTensor(tensor);
+            position += tensor.Length;
+        }
     }
 }

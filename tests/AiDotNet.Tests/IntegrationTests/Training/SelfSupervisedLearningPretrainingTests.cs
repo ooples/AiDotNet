@@ -1,3 +1,4 @@
+using AiDotNet.Models.Results;
 using System;
 using System.Threading.Tasks;
 using AiDotNet;
@@ -125,5 +126,48 @@ public class SelfSupervisedLearningPretrainingTests
             .BuildAsync();
 
         Assert.Null(result.SelfSupervisedLearningPretrainingResult);
+    }
+
+    [Fact(Timeout = 120000)]
+    public async Task SettingsWithoutAMethod_PretrainTheNetworkWithSimClr()
+    {
+        var (x, y) = BuildData();
+
+        var result = await new AiModelBuilder<double, Tensor<double>, Tensor<double>>()
+            .ConfigureModel(BuildModel(4, 2))
+            .ConfigureSelfSupervisedLearning(settings =>
+            {
+                settings.PretrainingEpochs = 2;
+                settings.BatchSize = 10;
+                settings.Seed = 3;
+            })
+            .ConfigureDataLoader(new InMemoryDataLoader<double, Tensor<double>, Tensor<double>>(x, y))
+            .BuildAsync();
+
+        Assert.Equal("SimCLR", result.SelfSupervisedLearningPretrainingResult?.MethodName);
+        Assert.True(result.SelfSupervisedLearningPretrainingResult?.StepsRun >= 6);
+    }
+
+    [Fact(Timeout = 120000)]
+    public async Task PretrainedNetwork_PredictsTheSameAfterCopyAndReload()
+    {
+        var (x, y) = BuildData();
+        var model = BuildModel(4, 2);
+        model.Predict(x);
+        var settings = new SelfSupervisedLearningConfig<double> { PretrainingEpochs = 1, BatchSize = 10, Seed = 3 };
+
+        var result = await new AiModelBuilder<double, Tensor<double>, Tensor<double>>()
+            .ConfigureModel(model)
+            .ConfigureSelfSupervisedLearningMethod(new SimSiam<double>(model, new MLPProjector<double>(2, 6, 6, seed: 1),
+                new MLPProjector<double>(6, 3, 6, seed: 2), settings))
+            .ConfigureDataLoader(new InMemoryDataLoader<double, Tensor<double>, Tensor<double>>(x, y))
+            .BuildAsync();
+
+        double[] expected = result.Predict(x).ToArray();
+        Assert.Equal(expected, result.Predict(x).ToArray());
+        Assert.Equal(expected, ((AiModelResult<double, Tensor<double>, Tensor<double>>)result.DeepCopy()).Predict(x).ToArray());
+        var restored = new AiModelResult<double, Tensor<double>, Tensor<double>>();
+        restored.Deserialize(result.Serialize());
+        Assert.Equal(expected, restored.Predict(x).ToArray());
     }
 }

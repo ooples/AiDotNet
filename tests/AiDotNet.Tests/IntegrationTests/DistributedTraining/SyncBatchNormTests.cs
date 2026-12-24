@@ -290,7 +290,7 @@ public class SyncBatchNormTests : IDisposable
     }
 
     private static Task<(SelfSupervisedLearningResult<double> Result, double[] Weights)[]> PretrainAsync(
-        Func<int, IEnumerable<Tensor<double>>> batches, bool sync = true, int syncFrequency = 1)
+        Func<int, IEnumerable<Tensor<double>>> batches, bool? sync = true)
         => Task.WhenAll(Enumerable.Range(0, 2).Select(rank => Task.Run(() =>
         {
             var config = new SelfSupervisedLearningConfig<double>
@@ -298,7 +298,7 @@ public class SyncBatchNormTests : IDisposable
                 PretrainingEpochs = 2, BatchSize = 6, WarmupEpochs = 0, LearningRate = 0.5, Seed = 3 + rank,
                 Distributed = new SelfSupervisedLearningDistributedConfig
                 {
-                    Enabled = true, WorldSize = 2, Rank = rank, SyncBatchNorm = sync, GradientSyncFrequency = syncFrequency,
+                    Enabled = true, WorldSize = 2, Rank = rank, SyncBatchNorm = sync,
                 },
             };
             var method = new SimCLR<double>(Network(1 + rank), new MLPProjector<double>(1, 8, 4, seed: 10 + rank), config);
@@ -335,18 +335,19 @@ public class SyncBatchNormTests : IDisposable
             throw new InvalidOperationException("The disk is gone.");
         }
 
-        var trained = await PretrainAsync(rank => rank == 1 ? Failing() : Batches(3));
-        Assert.All(trained, process =>
-        {
-            Assert.False(process.Result.IsSuccess);
-            Assert.Contains("The disk is gone.", process.Result.ErrorMessage);
-        });
+        var training = PretrainAsync(rank => rank == 1 ? Failing() : Batches(3));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => training);
+        var errors = training.Exception?.Flatten().InnerExceptions;
+        Assert.NotNull(errors);
+        Assert.Equal(2, errors.Count);
+        Assert.All(errors, error => Assert.Contains("The disk is gone.", error.Message));
     }
 
     [Fact(Timeout = 300000)]
-    public async Task Pretraining_WithRarerSynchronization_IsRefused()
+    public async Task Pretraining_WithoutASetting_FollowsThePublishedCode()
     {
-        var trained = await PretrainAsync(_ => Batches(3), syncFrequency: 4);
-        Assert.All(trained, process => Assert.Contains("GradientSyncFrequency", process.Result.ErrorMessage));
+        var published = await PretrainAsync(_ => Batches(2), sync: null);
+        var synchronized = await PretrainAsync(_ => Batches(2));
+        Assert.Equal(synchronized[0].Weights, published[0].Weights);
     }
 }

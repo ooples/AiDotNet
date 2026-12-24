@@ -32124,3 +32124,17 @@ AiDotNet.Models.Options.Wav2Vec2PretrainingOptions.LayerDrop.get -> double
 AiDotNet.Models.Options.Wav2Vec2PretrainingOptions.LayerDrop.set -> void
 AiDotNet.Audio.SpeechRecognition.Wav2Vec2Model<T>.LoadEncoderWeights(System.Func<string!, int[]!, double[]!>! read) -> void
 AiDotNet.Models.Options.Wav2Vec2PretrainingOptions.Wav2Vec2PretrainingOptions(AiDotNet.Models.Options.Wav2Vec2PretrainingOptions! other) -> void
+*REMOVED*AiDotNet.VisionLanguage.InstructionTuned.InternVL25Options.PixelShuffleFactor.get -> int
+*REMOVED*AiDotNet.VisionLanguage.InstructionTuned.InternVL25Options.PixelShuffleFactor.set -> void
+*REMOVED*AiDotNet.VisionLanguage.InstructionTuned.InternVL2Options.PixelShuffleFactor.get -> int
+*REMOVED*AiDotNet.VisionLanguage.InstructionTuned.InternVL2Options.PixelShuffleFactor.set -> void
+*REMOVED*AiDotNet.VisionLanguage.InstructionTuned.InternVL3Options.PixelShuffleFactor.get -> int
+*REMOVED*AiDotNet.VisionLanguage.InstructionTuned.InternVL3Options.PixelShuffleFactor.set -> void
+*REMOVED*AiDotNet.VisionLanguage.InstructionTuned.NVLMOptions.CrossAttentionDim.get -> int
+*REMOVED*AiDotNet.VisionLanguage.InstructionTuned.NVLMOptions.CrossAttentionDim.set -> void
+*REMOVED*AiDotNet.VisionLanguage.Unified.ShowOOptions.DiffusionSteps.get -> int
+*REMOVED*AiDotNet.VisionLanguage.Unified.ShowOOptions.DiffusionSteps.set -> void
+*REMOVED*AiDotNet.VisionLanguage.Unified.ShowOOptions.ImageTokenCount.get -> int
+*REMOVED*AiDotNet.VisionLanguage.Unified.ShowOOptions.ImageTokenCount.set -> void
+override AiDotNet.VisionLanguage.VisionLanguageModelBase<T>.DeserializeNetworkSpecificData(System.IO.BinaryReader! reader) -> void
+override AiDotNet.VisionLanguage.VisionLanguageModelBase<T>.Deserialize(System.IO.Stream! source) -> void

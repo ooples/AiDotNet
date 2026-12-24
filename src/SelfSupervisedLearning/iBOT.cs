@@ -1,39 +1,20 @@
-﻿using AiDotNet.Attributes;
+using AiDotNet.Attributes;
 using AiDotNet.Enums;
-using AiDotNet.Helpers;
 using AiDotNet.Interfaces;
 using AiDotNet.SelfSupervisedLearning.Losses;
+using AiDotNet.Validation;
 
 namespace AiDotNet.SelfSupervisedLearning;
 
 /// <summary>
-/// iBOT: Image BERT Pre-Training with Online Tokenizer - combining DINO with masked image modeling.
+/// iBOT (Zhou et al. 2022): DINO's loss for whole images, and the same loss for patches that are hidden from the student but not from the
+/// teacher.
 /// </summary>
-/// <typeparam name="T">The numeric type used for computations.</typeparam>
+/// <typeparam name="T">The numeric type used for computations (typically float or double).</typeparam>
 /// <remarks>
-/// <para><b>For Beginners:</b> iBOT combines the best of DINO (self-distillation) with
-/// masked image modeling (like MAE). It masks patches in the student view and predicts
-/// both the CLS token (like DINO) and the masked patches (like BERT for images).</para>
-///
-/// <para><b>Key innovations:</b></para>
-/// <list type="bullet">
-/// <item><b>Dual objective:</b> CLS token distillation + masked patch prediction</item>
-/// <item><b>Online tokenizer:</b> Uses teacher to provide targets for masked patches</item>
-/// <item><b>Shared architecture:</b> Single network handles both objectives</item>
-/// <item><b>Better representations:</b> Combines global (CLS) and local (patch) learning</item>
-/// </list>
-///
-/// <para><b>Loss formula:</b></para>
-/// <code>
-/// L = L_cls (DINO loss on CLS token) + λ * L_mim (masked patch prediction)
-/// </code>
-///
-/// <para><b>Reference:</b> Zhou et al., "iBOT: Image BERT Pre-Training with Online Tokenizer"
-/// (ICLR 2022)</para>
-///
-/// <para><b>Best for:</b> Combining generative and discriminative approaches.</para>
-/// <para><b>Pros:</b> Best of both worlds (DINO + MAE-like objectives).</para>
-/// <para><b>Cons:</b> More complex than pure DINO or MAE.</para>
+/// <para>It needs an encoder that works on patches, <see cref="IPatchEncoder{T}"/>, such as
+/// <see cref="SelfSupervisedVisionTransformer{T}"/>.</para>
+/// <para><b>For Beginners:</b> The student must guess what the teacher sees in the covered parts of the image.</para>
 /// </remarks>
 [ModelDomain(ModelDomain.Vision)]
 [ModelCategory(ModelCategory.NeuralNetwork)]
@@ -43,231 +24,207 @@ namespace AiDotNet.SelfSupervisedLearning;
 [ModelComplexity(ModelComplexity.High)]
 [ModelInput(typeof(Tensor<>), typeof(Tensor<>))]
 [ResearchPaper("iBOT: Image BERT Pre-Training with Online Tokenizer", "https://arxiv.org/abs/2111.07832", Year = 2022, Authors = "Jinghao Zhou, Chen Wei, Huiber Wang, Wei Shen, Cihang Xie, Alan Yuille, Tao Kong")]
-public class iBOT<T> : TeacherStudentSSL<T>
+public partial class iBOT<T> : DINO<T>
 {
-    private readonly DINOLoss<T> _clsLoss;
-    private readonly DINOLoss<T> _patchLoss;
-    private readonly int _outputDim;
-    private readonly double _mimWeight;
-    private readonly double _maskRatio;
+    [Buffer]
+    private readonly CenteringMechanism<T> _patchCenter;
+
+    // Takes the place of a hidden patch; the published code starts it at zero.
+    [TrainableParameter]
+    private readonly Tensor<T> _maskToken;
+
+    [Scratch]
+    private Tensor<T>? _pendingPatches;
+
+    /// <summary>Creates iBOT with its published head.</summary>
+    /// <param name="encoder">The network that learns.</param>
+    /// <param name="config">The settings, or null for the published ones.</param>
+    public iBOT(IPatchEncoder<T> encoder, SelfSupervisedLearningConfig<T>? config = null)
+        : this(encoder, StudentHead(encoder, config), config)
+    {
+    }
+
+    private iBOT(IPatchEncoder<T> encoder, PrototypeHead<T> head, SelfSupervisedLearningConfig<T>? config)
+        : base(encoder, head, config?.IBOT?.ShareTeacherHead ?? true ? head.CloneWithSharedPrototypes() : null, config)
+    {
+        var teacher = (PrototypeHead<T>)TeacherProjector;
+        if (teacher.PatchOutputDimension != head.PatchOutputDimension)
+            throw new ArgumentException("A teacher with one last layer for both needs as many outputs for patches as for images.", nameof(config));
+        _patchCenter = new CenteringMechanism<T>(head.PatchOutputDimension, _config.IBOT?.PatchCenterMomentum ?? 0.9);
+        _maskToken = new Tensor<T>(new[] { 1, encoder.EmbeddingDimension });
+    }
+
+    private static PrototypeHead<T> StudentHead(IPatchEncoder<T> encoder, SelfSupervisedLearningConfig<T>? config)
+    {
+        Guard.NotNull(encoder);
+        int outputs = config?.ProjectorOutputDimension ?? 8192;
+        return Head(encoder.EmbeddingDimension, outputs,
+            config?.IBOT?.ShareStudentHead ?? false ? null : config?.IBOT?.PatchOutputDimension ?? outputs, config);
+    }
+
+    private IBOTConfig PatchSettings => _config.IBOT ?? new IBOTConfig();
 
     /// <inheritdoc />
     public override string Name => "iBOT";
 
+    private protected override int DefaultLocalCrops => 0;
+
+    private protected override int DefaultTemperatureWarmupEpochs => 30;
+
     /// <inheritdoc />
-    public override SelfSupervisedLearningMethodCategory Category => SelfSupervisedLearningMethodCategory.SelfDistillation;
-
-    /// <summary>
-    /// Gets the weight for masked image modeling loss.
-    /// </summary>
-    public double MIMWeight => _mimWeight;
-
-    /// <summary>
-    /// Gets the mask ratio for patches.
-    /// </summary>
-    public double MaskRatio => _maskRatio;
-
-    /// <summary>
-    /// Initializes a new instance of the iBOT class.
-    /// </summary>
-    /// <param name="studentEncoder">The student encoder (ViT required).</param>
-    /// <param name="teacherEncoder">The teacher encoder (momentum-updated copy).</param>
-    /// <param name="studentProjector">Projection head for student.</param>
-    /// <param name="teacherProjector">Projection head for teacher.</param>
-    /// <param name="outputDim">Output dimension of the projection heads.</param>
-    /// <param name="mimWeight">Weight for masked image modeling loss (default: 1.0).</param>
-    /// <param name="maskRatio">Ratio of patches to mask (default: 0.4).</param>
-    /// <param name="config">Optional SSL configuration.</param>
-    public iBOT(
-        INeuralNetwork<T> studentEncoder,
-        IMomentumEncoder<T> teacherEncoder,
-        IProjectorHead<T> studentProjector,
-        IProjectorHead<T> teacherProjector,
-        int outputDim = 8192,
-        double mimWeight = 1.0,
-        double maskRatio = 0.4,
-        SelfSupervisedLearningConfig<T>? config = null)
-        : base(studentEncoder, teacherEncoder, studentProjector, teacherProjector,
-               outputDim, config ?? new SelfSupervisedLearningConfig<T>())
+    protected override ViewAugmentation FirstView
     {
-        _outputDim = outputDim;
-        _mimWeight = mimWeight;
-        _maskRatio = maskRatio;
-
-        var dinoConfig = _config.DINO ?? new DINOConfig();
-        var studentTemp = dinoConfig.StudentTemperature ?? 0.1;
-        var teacherTemp = dinoConfig.TeacherTemperatureStart ?? 0.04;
-        var centerMomentum = dinoConfig.CenterMomentum ?? 0.9;
-
-        // Separate losses for CLS and patch prediction
-        _clsLoss = new DINOLoss<T>(outputDim, studentTemp, teacherTemp, centerMomentum);
-        _patchLoss = new DINOLoss<T>(outputDim, studentTemp, teacherTemp, centerMomentum);
-
-        NumGlobalCrops = 2;
-        NumLocalCrops = 0;
+        get
+        {
+            var view = base.FirstView;
+            view.MinimumCropArea = 0.14;
+            return view;
+        }
     }
 
-    private sealed record StepMaskState(
-        Tensor<T> View1,
-        Tensor<T> View2,
-        Tensor<T>? Keep1,
-        Tensor<T>? Keep2,
-        Tensor<T>? Rows1,
-        Tensor<T>? Rows2);
-
-    [Scratch]
-    private StepMaskState? _stepState;
-    [Scratch]
-    private Random? _maskRandom;
+    /// <inheritdoc />
+    protected override ViewAugmentation SecondView
+    {
+        get
+        {
+            var view = base.SecondView;
+            view.MinimumCropArea = 0.14;
+            return view;
+        }
+    }
 
     /// <inheritdoc />
-    /// <remarks>
-    /// <para>
-    /// Zhou et al. 2022, Eq. 3: L = L_[CLS] + lambda * L_MIM. L_[CLS] is DINO's self-distillation between the two global
-    /// views' class outputs. L_MIM distills, at each masked patch of a view, the teacher's patch distribution (from the
-    /// unmasked view) into the student's (from the masked one). Teachers carry no gradient and follow by EMA; each
-    /// loss's center advances once per step.
-    /// </para>
-    /// <para>
-    /// The masked term needs per-token inputs and outputs, [batch, tokens, dim] with the class token first. A generic
-    /// encoder has no learnable [MASK] embedding to substitute, so a masked input token is zeroed; on [batch, dim]
-    /// outputs only the class term applies.
-    /// </para>
-    /// </remarks>
+    protected override SelfSupervisedLearningRecipe Recipe
+    {
+        get
+        {
+            var recipe = base.Recipe;
+            recipe.BatchSize = 128;
+            return recipe;
+        }
+    }
+
+    /// <summary>Gets the teacher's temperature for patches in the current epoch.</summary>
+    public double TeacherPatchTemperature
+        => Warmup(PatchSettings.TeacherPatchTemperatureStart ?? 0.04, PatchSettings.TeacherPatchTemperatureEnd ?? 0.07);
+
+    /// <inheritdoc />
     protected override Tensor<T> ComputeObjective(Tensor<T> view1, Tensor<T> view2)
     {
-        StepMaskState state;
-        if (_stepState is { } existing
-            && ReferenceEquals(existing.View1, view1)
-            && ReferenceEquals(existing.View2, view2))
+        var encoder = (IPatchEncoder<T>)_encoder;
+        var large = Engine.TensorConcatenate(new[] { view1, view2 }, 0);
+        var embedded = encoder.EmbedPatches(large);
+        int crops = embedded.Shape[0], patches = embedded.Shape[1], width = embedded.Shape[2];
+        int rows = large.Shape[2] / encoder.PatchSize, columns = large.Shape[3] / encoder.PatchSize;
+        if (GivenHiddenPatches is { } given) CheckHiddenPatches(given, crops, patches);
+        var hidden = (GivenHiddenPatches ?? Enumerable.Range(0, crops).Select(_ => DrawMask(rows, columns))).ToArray();
+
+        var (teacherClasses, teacherPatches) = Teacher(large);
+        var output = encoder.EncodeTokens(encoder.AddPositions(Hide(embedded, hidden), rows, columns));
+        var head = (PrototypeHead<T>)Projector;
+        var (classes, patchOutputs) = head.Project(ClassToken(output),
+            Engine.Reshape(Engine.TensorSlice(output, new[] { 0, 1, 0 }, new[] { crops, patches, width }), new[] { crops * patches, width }));
+        if (LocalViews.Count > 0)
+            classes = Engine.TensorConcatenate(new[]
+            {
+                classes, head.Project(ClassToken(EncodeForTraining(_encoder, Engine.TensorConcatenate(LocalViews.ToArray(), 0)))),
+            }, 0);
+
+        var loss = Engine.TensorMultiplyScalar(
+            ClassLoss(classes, teacherClasses, view1.Shape[0]), NumOps.FromDouble(PatchSettings.ClassLossWeight ?? 1));
+        _pendingPatches = teacherPatches;
+        var places = hidden.SelectMany((mask, crop) => mask.Select(patch => crop * patches + patch)).ToArray();
+        if (places.Length == 0) return loss;
+
+        // Every image counts the same, however many of its patches are hidden.
+        var weights = new Tensor<T>(new[] { places.Length, 1 });
+        ConversionsHelper.FromDoubles<T>(
+            hidden.SelectMany(mask => mask.Select(_ => 1.0 / (crops * mask.Length))).ToArray(), weights.AsWritableSpan());
+        var index = new Tensor<int>(places, new[] { places.Length });
+        var targets = Sharpen(Engine.TensorIndexSelect(teacherPatches, index, 0), _patchCenter, TeacherPatchTemperature);
+        var agreement = Engine.ReduceSum(Engine.TensorMultiply(
+            Engine.TensorMultiply(targets, weights), LogProbabilities(Engine.TensorIndexSelect(patchOutputs, index, 0))), null, keepDims: false);
+        return Engine.TensorSubtract(loss,
+            Engine.TensorMultiplyScalar(agreement, NumOps.FromDouble(PatchSettings.PatchLossWeight ?? 1)));
+    }
+
+    private (Tensor<T> Classes, Tensor<T> Patches) Teacher(Tensor<T> images)
+    {
+        using var noGrad = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
+        var encoder = (IPatchEncoder<T>)TeacherEncoder.Encoder;
+        encoder.SetTrainingMode(false);
+        var output = encoder.EncodeTokens(encoder.AddPositions(
+            encoder.EmbedPatches(images), images.Shape[2] / encoder.PatchSize, images.Shape[3] / encoder.PatchSize));
+        int crops = output.Shape[0], patches = output.Shape[1] - 1, width = output.Shape[2];
+        return ((PrototypeHead<T>)TeacherProjector).Project(ClassToken(output),
+            Engine.Reshape(Engine.TensorSlice(output, new[] { 0, 1, 0 }, new[] { crops, patches, width }), new[] { crops * patches, width }));
+    }
+
+    private Tensor<T> Hide(Tensor<T> tokens, int[][] hidden)
+    {
+        int crops = tokens.Shape[0], patches = tokens.Shape[1], width = tokens.Shape[2];
+        var places = Enumerable.Range(0, crops * patches).ToArray();
+        for (int crop = 0; crop < crops; crop++)
+            foreach (int patch in hidden[crop]) places[crop * patches + patch] = crops * patches;
+        var source = Engine.TensorConcatenate(new[] { Engine.Reshape(tokens, new[] { crops * patches, width }), _maskToken }, 0);
+        return Engine.Reshape(Engine.TensorIndexSelect(source, new Tensor<int>(places, new[] { places.Length }), 0), new[] { crops, patches, width });
+    }
+
+    /// <summary>Draws the hidden patches of one crop, as blocks (Bao et al. 2022) or one by one.</summary>
+    private int[] DrawMask(int rows, int columns)
+    {
+        var settings = PatchSettings;
+        var random = StepRandom;
+        if (_currentEpoch < (settings.MaskStartEpoch ?? 0) || random.NextDouble() >= (settings.MaskProbability ?? 1)) return [];
+        double ratio = settings.MaskRatio ?? 0.3, spread = settings.MaskRatioSpread ?? 0;
+        double wanted = (ratio + (2 * random.NextDouble() - 1) * spread) * rows * columns;
+        if (settings.MaskShape == PatchMaskShape.Random)
+            return Enumerable.Range(0, rows * columns).OrderBy(_ => random.Next()).Take((int)wanted).OrderBy(patch => patch).ToArray();
+
+        var mask = new bool[rows * columns];
+        int count = 0;
+        double smallest = Math.Min(rows, columns) / 3, limit = Math.Log(0.3);
+        while (count < wanted)
         {
-            state = existing;
+            int added = 0;
+            for (int attempt = 0; attempt < 10 && added == 0; attempt++)
+            {
+                double most = wanted - count;
+                double area = smallest * smallest + random.NextDouble() * (most - smallest * smallest);
+                double aspect = Math.Exp(limit - 2 * limit * random.NextDouble());
+                int height = (int)Math.Round(Math.Sqrt(area * aspect)), width = (int)Math.Round(Math.Sqrt(area / aspect));
+                if (width >= columns || height >= rows) continue;
+                int top = random.Next(rows - height + 1), left = random.Next(columns - width + 1);
+                var fresh = Enumerable.Range(0, height * width)
+                    .Select(i => (top + i / width) * columns + left + i % width).Where(patch => !mask[patch]).ToArray();
+                if (fresh.Length == 0 || fresh.Length > most) continue;
+                foreach (int patch in fresh) mask[patch] = true;
+                added = fresh.Length;
+            }
+
+            if (added == 0) break;
+            count += added;
         }
-        else
-        {
-            var (k1, r1) = BuildPatchMaskLeaves(view1);
-            var (k2, r2) = BuildPatchMaskLeaves(view2);
-            state = new StepMaskState(view1, view2, k1, k2, r1, r2);
-            _stepState = state;
-        }
 
-        var s1 = ForwardStudent(state.Keep1 is null ? view1 : Engine.TensorMultiply(view1, Engine.TensorBroadcastTo(state.Keep1, view1._shape)));
-        var s2 = ForwardStudent(state.Keep2 is null ? view2 : Engine.TensorMultiply(view2, Engine.TensorBroadcastTo(state.Keep2, view2._shape)));
-        var t1 = ForwardTeacher(view1);
-        var t2 = ForwardTeacher(view2);
-
-        var s1Cls = ClassToken(s1);
-        var s2Cls = ClassToken(s2);
-        var t1Cls = ClassToken(t1);
-        var t2Cls = ClassToken(t2);
-        var loss = Engine.TensorMultiplyScalar(Engine.TensorAdd(
-            _clsLoss.ComputeDifferentiableLoss(s1Cls, t2Cls, updateCenter: false),
-            _clsLoss.ComputeDifferentiableLoss(s2Cls, t1Cls, updateCenter: false)), NumOps.FromDouble(0.5));
-
-        if (state.Rows1 is null || state.Rows2 is null || s1.Rank != 3 || t1.Rank != 3)
-            return loss;
-
-        var studentRows1 = GatherMaskedRows(s1, state.Rows1);
-        var studentRows2 = GatherMaskedRows(s2, state.Rows2);
-        var teacherRows1 = GatherMaskedRows(t1, state.Rows1);
-        var teacherRows2 = GatherMaskedRows(t2, state.Rows2);
-        var mim = Engine.TensorMultiplyScalar(Engine.TensorAdd(
-            _patchLoss.ComputeDifferentiableLoss(studentRows1, teacherRows1, updateCenter: false),
-            _patchLoss.ComputeDifferentiableLoss(studentRows2, teacherRows2, updateCenter: false)), NumOps.FromDouble(0.5));
-        return Engine.TensorAdd(loss, Engine.TensorMultiplyScalar(mim, NumOps.FromDouble(_mimWeight)));
+        return Enumerable.Range(0, mask.Length).Where(patch => mask[patch]).ToArray();
     }
 
     /// <inheritdoc />
     protected override void AfterOptimizerStep()
     {
-        var state = _stepState;
-        _stepState = null;
-        if (state is not null)
-        {
-            using var noGrad = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
-            var t1 = ForwardTeacher(state.View1);
-            var t2 = ForwardTeacher(state.View2);
-            _clsLoss.UpdateCenter(Engine.Concat(new[] { ClassToken(t1), ClassToken(t2) }, 0));
-            if (state.Rows1 is not null && state.Rows2 is not null && t1.Rank == 3 && t2.Rank == 3)
-            {
-                _patchLoss.UpdateCenter(Engine.Concat(new[]
-                {
-                    GatherMaskedRows(t1, state.Rows1),
-                    GatherMaskedRows(t2, state.Rows2),
-                }, 0));
-            }
-        }
         base.AfterOptimizerStep();
+        if (_pendingPatches is { } patches) UpdateCenter(_patchCenter, patches);
+        _pendingPatches = null;
     }
 
-    // [batch, tokens, dim] -> its class token [batch, dim]; a [batch, dim] output is already one vector per sample.
-    private Tensor<T> ClassToken(Tensor<T> output) =>
-        output.Rank == 3
-            ? Engine.Reshape(Engine.TensorSlice(output, new[] { 0, 0, 0 }, new[] { output.Shape[0], 1, output.Shape[2] }),
-                new[] { output.Shape[0], output.Shape[2] })
-            : output;
+    /// <inheritdoc />
+    protected override IReadOnlyList<Tensor<T>> GetOnlineTrainableTensors()
+        => base.GetOnlineTrainableTensors().Append(_maskToken).ToList();
 
-    // Builds external-leaf keep masks [batch, tokens, 1] and flattened masked row indices [batch * toMask]
-    // so compiled closure plans have a fixed graph topology across random per-step patch masks.
-    private (Tensor<T>? Keep, Tensor<T>? Rows) BuildPatchMaskLeaves(Tensor<T> view)
+    /// <inheritdoc />
+    public override void Reset()
     {
-        if (view.Rank != 3 || view.Shape[1] < 2) return (null, null);
-        var rng = _maskRandom ??= _config.Seed.HasValue
-            ? RandomHelper.CreateSeededRandom(_config.Seed.Value)
-            : RandomHelper.CreateSecureRandom();
-        int batch = view.Shape[0], tokens = view.Shape[1];
-        int toMask = Math.Max(1, (int)Math.Round((tokens - 1) * _maskRatio));
-        var keepValues = new double[batch * tokens];
-        for (int i = 0; i < keepValues.Length; i++) keepValues[i] = 1.0;
-        var rowIndices = new double[batch * toMask];
-        for (int b = 0; b < batch; b++)
-        {
-            var order = Enumerable.Range(1, tokens - 1).OrderBy(_ => rng.Next()).Take(toMask).OrderBy(t => t).ToArray();
-            for (int m = 0; m < toMask; m++)
-            {
-                int flatIdx = b * tokens + order[m];
-                keepValues[flatIdx] = 0.0;
-                rowIndices[b * toMask + m] = flatIdx;
-            }
-        }
-
-        var keep = new Tensor<double>(new[] { batch, tokens, 1 }, new Vector<double>(keepValues)).Cast<T>();
-        var rows = new Tensor<double>(new[] { batch * toMask }, new Vector<double>(rowIndices)).Cast<T>();
-        return (keep, rows);
+        base.Reset();
+        _patchCenter.Reset();
     }
-
-    private Tensor<T> GatherMaskedRows(Tensor<T> sequence, Tensor<T> flatRowIndices)
-    {
-        int batch = sequence.Shape[0], tokens = sequence.Shape[1], dim = sequence.Shape[2];
-        return Engine.TensorEmbeddingLookupFromFloatIndices(
-            Engine.Reshape(sequence, new[] { batch * tokens, dim }), flatRowIndices);
-    }
-
-    /// <summary>
-    /// Creates an iBOT instance with default configuration.
-    /// </summary>
-    public static iBOT<T> Create(
-        INeuralNetwork<T> encoder,
-        Func<INeuralNetwork<T>, INeuralNetwork<T>> createEncoderCopy,
-        int encoderOutputDim,
-        int outputDim = 8192,
-        int hiddenDim = 2048,
-        double mimWeight = 1.0,
-        double maskRatio = 0.4)
-    {
-        var studentProjector = new MLPProjector<T>(
-            encoderOutputDim, hiddenDim, outputDim, useBatchNormOnOutput: true);
-        var teacherProjector = new MLPProjector<T>(
-            encoderOutputDim, hiddenDim, outputDim, useBatchNormOnOutput: true);
-
-        ProjectorParameterTransfer<T>.Copy(studentProjector, teacherProjector);
-
-        var encoderCopy = createEncoderCopy(encoder);
-        var teacherEncoder = new MomentumEncoder<T>(encoderCopy, 0.996);
-
-        return new iBOT<T>(encoder, teacherEncoder, studentProjector, teacherProjector,
-                          outputDim, mimWeight, maskRatio);
-    
-
-}
 }

@@ -203,12 +203,13 @@ public class MAEReconstructionLoss<T> : ContrastiveLossBase<T>
     private Tensor<T> NormalizePatches(Tensor<T> patches)
     {
         using var noGrad = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
-        // Per-patch zero mean, unit std (population variance + 1e-6) over the last axis
+        // Per-patch zero mean, unit std over the last axis. The variance divides by n - 1, as torch.var does.
         var patchDim = NumOps.FromDouble(patches.Shape[2]);
         var mean = Engine.TensorDivideScalar(Engine.ReduceSum(patches, new[] { 2 }, keepDims: true), patchDim);
         var centered = Engine.TensorSubtract(patches, mean);
         var variance = Engine.TensorDivideScalar(
-            Engine.ReduceSum(Engine.TensorSquare(centered), new[] { 2 }, keepDims: true), patchDim);
+            Engine.ReduceSum(Engine.TensorSquare(centered), new[] { 2 }, keepDims: true),
+            NumOps.FromDouble(Math.Max(1, patches.Shape[2] - 1)));
         var std = Engine.TensorSqrt(Engine.TensorAddScalar(variance, NumOps.FromDouble(1e-6)));
 
         return Engine.TensorDivide(centered, std);
@@ -301,7 +302,7 @@ public class MAEReconstructionLoss<T> : ContrastiveLossBase<T>
             var centered = Engine.TensorSubtract(target, mean);
             var variance = Engine.TensorDivideScalar(
                 Engine.ReduceSum(Engine.TensorMultiply(centered, centered), new[] { lastAxis }, keepDims: true),
-                NumOps.FromDouble(patchDim));
+                NumOps.FromDouble(Math.Max(1, patchDim - 1)));
             var std = Engine.TensorSqrt(Engine.TensorAddScalar(variance, NumOps.FromDouble(1e-6)));
             target = Engine.TensorDivide(centered, std);
         }

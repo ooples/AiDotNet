@@ -98,4 +98,7 @@ public interface IMemoryBank<T>
     /// <para>Some memory bank variants use soft updates: new = momentum * old + (1 - momentum) * new</para>
     /// </remarks>
     void UpdateWithMomentum(int[] indices, Tensor<T> newEmbeddings, double momentum);
+
+    /// <summary>Creates an independent copy with the same embeddings.</summary>
+    IMemoryBank<T> Clone();
 }

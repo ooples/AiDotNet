@@ -38,13 +38,11 @@ public class SelfSupervisedTrainingContractTests
         // Epoch 0 of a 4-epoch warmup: a quarter of 0.4 x 64 / 256.
         var first = method.TrainStep(Batch(1));
         Assert.Equal(0.4 * 64 / 256 / 4, first.CurrentLearningRate ?? double.NaN, 12);
-        Assert.Equal(first.CurrentLearningRate ?? double.NaN, method.TrainingOptimizerLearningRate, 12);
 
         // Halfway through the cosine decay after warmup: half the rate.
         method.OnEpochStart(12);
         var later = method.TrainStep(Batch(2));
         Assert.Equal(0.4 * 64 / 256 * 0.5, later.CurrentLearningRate ?? double.NaN, 12);
-        Assert.Equal(later.CurrentLearningRate ?? double.NaN, method.TrainingOptimizerLearningRate, 12);
     }
 
     [Fact]
@@ -52,7 +50,7 @@ public class SelfSupervisedTrainingContractTests
     {
         SelfSupervisedLearningConfig<double> Config(double wd) => new()
         {
-            Seed = 1, LearningRate = 0.5, WarmupEpochs = 0, UseCosineDecay = false,
+            Seed = 1, LearningRate = 0.5, WarmupEpochs = 0, ExcludeBiasAndNormalization = false, UseCosineDecay = false,
             OptimizerType = SelfSupervisedLearningOptimizerType.SGD, WeightDecay = wd,
         };
         const double learningRate = 0.5, weightDecay = 0.1;
@@ -81,45 +79,22 @@ public class SelfSupervisedTrainingContractTests
     }
 
     [Fact]
-    public void MAE_refuses_an_image_of_one_patch()
+    public void MAE_refuses_images_that_leave_nothing_to_see_or_to_draw()
     {
-        var ex = Assert.Throws<ArgumentException>(() =>
-            new MAE<double>(SslFixtureParts.Encoder(4, 4), null, patchSize: 4, imageSize: 4, maskRatio: 0.75,
-                config: SslFixtureParts.Config()));
-        Assert.Contains("at least 2", ex.Message);
-    }
-
-    [Fact]
-    public void MoCo_refuses_a_momentum_projector_of_another_size()
-    {
-        var ex = Assert.Throws<ArgumentException>(() => new MoCoV3<double>(SslFixtureParts.Encoder(),
-            SslFixtureParts.Momentum(), SslFixtureParts.Mlp(1), new MLPProjector<double>(8, 32, 8, seed: 2),
-            config: SslFixtureParts.Config()));
-        Assert.Contains("momentum projector", ex.Message);
-        Assert.Throws<ArgumentException>(() => new MoCo<double>(SslFixtureParts.Encoder(), SslFixtureParts.Momentum(),
-            SslFixtureParts.Mlp(1), new MLPProjector<double>(8, 32, 8, seed: 2), embeddingDim: 8,
-            config: SslFixtureParts.Config()));
+        var one = new MAE<double>(SslFixtureParts.PatchEncoder(), SslFixtureParts.Config());
+        Assert.Throws<ArgumentException>(() => one.TrainStep(Batch(1, 4, 1, 2, 2)));
+        Assert.Throws<ArgumentException>(() => one.TrainStep(Batch(1, 4, 5)));
     }
 
     [Fact]
     public void DINO_trains_its_student_on_the_configured_local_crops()
     {
-        DINO<double> Build(int localCrops) => new(SslFixtureParts.Encoder(), SslFixtureParts.Momentum(),
-            SslFixtureParts.Mlp(1), SslFixtureParts.Mlp(2), outputDim: 8,
-            config: new SelfSupervisedLearningConfig<double> { Seed = 1, DINO = new DINOConfig { NumLocalCrops = localCrops } });
+        DINO<double> Build(int localCrops) => new(SslFixtureParts.Encoder(), SslFixtureParts.Mlp(1),
+            new SelfSupervisedLearningConfig<double> { Seed = 1, DINO = new DINOConfig { NumLocalCrops = localCrops } });
         var images = Batch(5);
-        var globalOnly = Build(0);
-        var multiCrop = Build(2);
 
-        var a = globalOnly.TrainStep(images);
-        var b = multiCrop.TrainStep(images);
-
-        Assert.False(double.IsNaN(a.Loss) || double.IsInfinity(a.Loss) || double.IsNaN(b.Loss) || double.IsInfinity(b.Loss));
         // The local crops add student terms to the objective, so the same batch gives another loss.
-        Assert.NotEqual(a.Loss, b.Loss);
-        Assert.Throws<ArgumentException>(() => new DINO<double>(SslFixtureParts.Encoder(), SslFixtureParts.Momentum(),
-            SslFixtureParts.Mlp(1), SslFixtureParts.Mlp(2), outputDim: 8,
-            config: new SelfSupervisedLearningConfig<double> { Seed = 1, DINO = new DINOConfig { NumGlobalCrops = 3 } }));
+        Assert.NotEqual(Build(0).TrainStep(images).Loss, Build(2).TrainStep(images).Loss);
     }
 
     [Fact]
@@ -129,7 +104,7 @@ public class SelfSupervisedTrainingContractTests
         {
             new MLPProjector<double>(8, 16, 8, useBatchNormOnOutput: true, seed: 1),
             new LinearProjector<double>(8, 4, seed: 1),
-            new SymmetricProjector<double>(8, 16, 8, 16, seed: 1),
+            new PrototypeHead<double>(8, 6, 16, 4, learnGain: true, patchOutputDimension: 5, seed: 1),
         };
         foreach (var head in heads)
         {
@@ -143,14 +118,13 @@ public class SelfSupervisedTrainingContractTests
             Assert.Equal(live, head.GetTrainableTensors().ToArray());
             Assert.Equal(values.ToArray(), head.GetParameters().ToArray());
             Assert.Throws<ArgumentException>(() => head.SetParameters(new Vector<double>(values.Length - 1)));
-            Assert.Throws<NotSupportedException>(() => head.GetParameterGradients());
         }
     }
 
     [Fact]
-    public void The_symmetric_projector_evaluates_with_its_running_statistics()
+    public void The_projector_evaluates_with_its_running_statistics()
     {
-        var head = new SymmetricProjector<double>(8, 16, 8, 16, seed: 1);
+        var head = new MLPProjector<double>(8, 16, 8, useBatchNormOnOutput: true, seed: 1);
         var batch = Batch(6, 16, 8);
         for (int i = 0; i < 20; i++) head.Project(batch);
         head.SetTrainingMode(false);

@@ -857,14 +857,14 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
         {
             ["SimCLR"] = $"encoder: {SslParts}.Encoder(), projector: {SslParts}.Mlp(1), config: {SslParts}.Config()",
             ["BarlowTwins"] = $"encoder: {SslParts}.Encoder(), projector: {SslParts}.Mlp(1), config: {SslParts}.Config()",
-            ["SimSiam"] = $"encoder: {SslParts}.Encoder(), projector: {SslParts}.Symmetric(1, true), config: {SslParts}.Config()",
-            ["BYOL"] = $"encoder: {SslParts}.Encoder(), targetEncoder: {SslParts}.Momentum(), onlineProjector: {SslParts}.Symmetric(1, true), targetProjector: {SslParts}.Symmetric(2, false), config: {SslParts}.Config()",
-            ["MoCo"] = $"encoder: {SslParts}.Encoder(), momentumEncoder: {SslParts}.Momentum(), projector: {SslParts}.Mlp(1), momentumProjector: {SslParts}.Mlp(2), embeddingDim: 8, config: {SslParts}.Config()",
-            ["MoCoV2"] = $"encoder: {SslParts}.Encoder(), momentumEncoder: {SslParts}.Momentum(), projector: {SslParts}.Mlp(1), momentumProjector: {SslParts}.Mlp(2), embeddingDim: 8, config: {SslParts}.Config()",
-            ["MoCoV3"] = $"encoder: {SslParts}.Encoder(), momentumEncoder: {SslParts}.Momentum(), projector: {SslParts}.Mlp(1), momentumProjector: {SslParts}.Mlp(2), predictor: {SslParts}.Mlp(3), config: {SslParts}.Config()",
-            ["DINO"] = $"studentEncoder: {SslParts}.Encoder(), teacherEncoder: {SslParts}.Momentum(), studentProjector: {SslParts}.Mlp(1), teacherProjector: {SslParts}.Mlp(2), outputDim: 8, config: {SslParts}.Config()",
-            ["iBOT"] = $"studentEncoder: {SslParts}.Encoder(), teacherEncoder: {SslParts}.Momentum(), studentProjector: {SslParts}.Mlp(1), teacherProjector: {SslParts}.Mlp(2), outputDim: 8, config: {SslParts}.Config()",
-            ["MAE"] = $"encoder: {SslParts}.Encoder(4, 4), decoder: null, patchSize: 2, imageSize: 4, maskRatio: 0.75, config: {SslParts}.Config()",
+            ["SimSiam"] = $"encoder: {SslParts}.Encoder(), projector: {SslParts}.Mlp(1), predictor: {SslParts}.Mlp(2), config: {SslParts}.Config()",
+            ["BYOL"] = $"encoder: {SslParts}.Encoder(), projector: {SslParts}.Mlp(1), predictor: {SslParts}.Mlp(2), config: {SslParts}.Config()",
+            ["MoCoV3"] = $"encoder: {SslParts}.Encoder(), projector: {SslParts}.Mlp(1), predictor: {SslParts}.Mlp(2), config: {SslParts}.Config()",
+            ["MoCo"] = $"encoder: {SslParts}.Encoder(), projector: {SslParts}.Mlp(1), config: {SslParts}.Config()",
+            ["MoCoV2"] = $"encoder: {SslParts}.Encoder(), projector: {SslParts}.Mlp(1), config: {SslParts}.Config()",
+            ["DINO"] = $"encoder: {SslParts}.Encoder(), projector: {SslParts}.Mlp(1), config: {SslParts}.Config()",
+            ["iBOT"] = $"encoder: {SslParts}.PatchEncoder(), config: {SslParts}.Config()",
+            ["MAE"] = $"encoder: {SslParts}.PatchEncoder(), config: {SslParts}.Config()",
         };
     /// <summary>Overridable surface of <c>ShardedModelTestBase</c>; its factory is emitted per family, never filtered.</summary>
     private static readonly System.Collections.Generic.HashSet<string> ShardedModelTestBaseMembers =
@@ -10622,8 +10622,8 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                     "inputHeight: 32, inputWidth: 32, inputDepth: 3, outputSize: 4), " +
                     "new AiDotNet.VisionLanguage.Unified.ShowOOptions { ImageSize = 32, OutputImageSize = 32, " +
                     "VisionDim = 32, DecoderDim = 32, NumVisionLayers = 1, NumDecoderLayers = 2, " +
-                    "NumHeads = 2, VocabSize = 64, NumVisualTokens = 64, ImageTokenCount = 4, " +
-                    "DiffusionSteps = 2, MaxSequenceLength = 16, MaxGenerationLength = 8, DropoutRate = 0.0 })";
+                    "NumHeads = 2, VocabSize = 64, NumVisualTokens = 64, " +
+                    "MaxSequenceLength = 16, MaxGenerationLength = 8, DropoutRate = 0.0 })";
             }
             else if (model.ClassName == "ShowO2" && model.TypeParameterCount == 1)
             {
@@ -13091,7 +13091,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
             {
                 // InternVL2's production defaults are the published 3200/4096-wide,
                 // 48+32-layer, 448px model. The generated batch-consistency test exhausted
-                // its CI runner. Keep the dynamic-resolution/pixel-shuffle/decoder topology,
+                // its CI runner. Keep the vision/connector/decoder layout,
                 // but instantiate it through the public options at scaffold scale after FP32.
                 constructorExpr = $"new {typeName}<double>(new AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<double>(" +
                     "inputType: AiDotNet.Enums.InputType.ThreeDimensional, " +
@@ -13100,7 +13100,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                     "new AiDotNet.VisionLanguage.InstructionTuned.InternVL2Options { VisionDim = 32, " +
                     "DecoderDim = 32, ProjectionDim = 32, NumVisionLayers = 1, NumDecoderLayers = 1, " +
                     "NumHeads = 2, ImageSize = 32, MaxVisualTokens = 4, VocabSize = 64, " +
-                    "MaxSequenceLength = 8, MaxGenerationLength = 8, PixelShuffleFactor = 2, " +
+                    "MaxSequenceLength = 8, MaxGenerationLength = 8, " +
                     "EnableDynamicResolution = true, DropoutRate = 0.0 })";
             }
             else if (model.ClassName == "InternVL25"

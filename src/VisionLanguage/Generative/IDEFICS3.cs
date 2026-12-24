@@ -7,8 +7,6 @@ using AiDotNet.NeuralNetworks;
 using AiDotNet.NeuralNetworks.Layers;
 using AiDotNet.Onnx;
 using AiDotNet.Optimizers;
-using AiDotNet.Tokenization;
-using AiDotNet.Tokenization.Interfaces;
 using AiDotNet.VisionLanguage.Interfaces;
 
 namespace AiDotNet.VisionLanguage.Generative;
@@ -60,7 +58,6 @@ public partial class IDEFICS3<T> : VisionLanguageModelBase<T>, IGenerativeVision
     private readonly IDEFICS3Options _options;
 
     private readonly IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? _optimizer;
-    private readonly ITokenizer? _tokenizer;
     private bool _useNativeMode;
     private bool _disposed;
 
@@ -88,7 +85,6 @@ public partial class IDEFICS3<T> : VisionLanguageModelBase<T>, IGenerativeVision
             throw new FileNotFoundException($"ONNX model not found: {modelPath}", modelPath);
         _options.ModelPath = modelPath;
         OnnxModel = new OnnxModel<T>(modelPath, _options.OnnxOptions);
-        _tokenizer = ClipTokenizerFactory.CreateSimple(vocabSize: _options.VocabSize);
         InitializeLayers();
     }
 
@@ -108,7 +104,6 @@ public partial class IDEFICS3<T> : VisionLanguageModelBase<T>, IGenerativeVision
         base.ImageChannels = 3;
         base.EmbeddingDim = _options.DecoderDim;
         PromptVocabularySize = _options.VocabSize;
-        _tokenizer = ClipTokenizerFactory.CreateSimple(vocabSize: _options.VocabSize);
         InitializeLayers();
     }
 
@@ -150,6 +145,7 @@ public partial class IDEFICS3<T> : VisionLanguageModelBase<T>, IGenerativeVision
     /// (3) Same SigLIP-SO400M + perceiver pooling pipeline as IDEFICS2 for efficiency,
     /// (4) Native resolution sub-image splitting preserved for high-res documents.
     /// </summary>
+    /// <exception cref="NotSupportedException">Always in native mode, until the model is rebuilt after its paper.</exception>
     public Tensor<T> GenerateFromImage(Tensor<T> image, string? prompt = null)
     {
         ThrowIfDisposed();
@@ -157,27 +153,7 @@ public partial class IDEFICS3<T> : VisionLanguageModelBase<T>, IGenerativeVision
         if (IsOnnxMode && OnnxModel is not null)
             return OnnxModel.Run(p);
 
-        var visionOut = p;
-        foreach (var l in Layers)
-            visionOut = l.Forward(visionOut);
-
-        var perceiverOut = visionOut;
-        foreach (var l in _perceiverLayers)
-            perceiverOut = l.Forward(perceiverOut);
-
-        Tensor<T>? promptTokens = null;
-        if (prompt is not null)
-            promptTokens = TokenizeText(prompt);
-
-        var decoderInput = perceiverOut;
-        if (promptTokens is not null)
-            decoderInput = FusePromptTokens(perceiverOut, promptTokens);
-
-        var output = decoderInput;
-        foreach (var l in _decoderLayers)
-            output = l.Forward(output);
-
-        return output;
+        throw TextUnavailable();
     }
 
     protected override void InitializeLayers()
@@ -233,16 +209,6 @@ public partial class IDEFICS3<T> : VisionLanguageModelBase<T>, IGenerativeVision
         RegisterAuxiliaryEncoderStream(_decoderLayers);
     }
 
-    private Tensor<T> TokenizeText(string text)
-    {
-        if (_tokenizer is null)
-            throw new InvalidOperationException("Tokenizer not initialized.");
-        var encoding = _tokenizer.Encode(text);
-        int seqLen = Math.Min(encoding.TokenIds.Count, _options.MaxSequenceLength);
-        var tokens = TokenIdsToTensor(encoding.TokenIds, seqLen);
-        return tokens;
-    }
-
     /// <inheritdoc />
     protected override Tensor<T> PredictCore(Tensor<T> input)
     {
@@ -284,10 +250,6 @@ public partial class IDEFICS3<T> : VisionLanguageModelBase<T>, IGenerativeVision
         m.AdditionalInfo["GenerativeType"] = _options.ArchitectureType.ToString();
         return m;
     }
-
-
-
-
 
     private void ThrowIfDisposed()
     {

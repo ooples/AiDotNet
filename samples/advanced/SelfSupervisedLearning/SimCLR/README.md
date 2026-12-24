@@ -53,12 +53,6 @@ The model learns by maximizing agreement between differently augmented views of 
 - Feature extraction from trained encoder
 - Fine-tuning for classification
 
-## Related Samples
-
-- [BYOL](../BYOL/) - Bootstrap Your Own Latent
-- [MoCo](../MoCo/) - Momentum Contrast
-- [DINO](../DINO/) - Self-distillation with no labels
-
 ## Learn More
 
 - [Self-Supervised Learning Guide](/docs/tutorials/self-supervised-learning/)

@@ -20,7 +20,15 @@ namespace AiDotNet.Tests.ModelFamilyTests.Base;
 public static class SslFixtureParts
 {
     /// <summary>The seeded configuration every fixture uses, so a run is reproducible.</summary>
-    public static SelfSupervisedLearningConfig<double> Config() => new() { Seed = 1 };
+    public static SelfSupervisedLearningConfig<double> Config() => new()
+    {
+        Seed = 1,
+        ProjectorOutputDimension = 8,
+        ProjectorHiddenDimension = 16,
+        MoCo = new MoCoConfig { QueueSize = 16 },
+        DINO = new DINOConfig { BottleneckDimension = 4, NumLocalCrops = 1 },
+        MAE = new MAEConfig { DecoderEmbedDimension = 8, DecoderDepth = 1, DecoderNumHeads = 2 },
+    };
 
     /// <summary>
     /// A seeded two-layer encoder, already materialized. Every call builds the same weights, so a momentum encoder made
@@ -40,15 +48,14 @@ public static class SslFixtureParts
         return encoder;
     }
 
-    /// <summary>A momentum copy of a fresh encoder.</summary>
-    public static MomentumEncoder<double> Momentum() => new(Encoder());
+    /// <summary>A small vision transformer for one-channel 8x8 images with 2-pixel patches.</summary>
+    public static SelfSupervisedVisionTransformer<double> PatchEncoder() => new(new SelfSupervisedVisionTransformerOptions
+    {
+        ImageHeight = 8, ImageWidth = 8, Channels = 1, PatchSize = 2, EmbeddingDimension = 8, Depth = 1, Heads = 2, Seed = 7,
+    });
 
     /// <summary>An MLP projection head from the encoder's 8 outputs.</summary>
     public static MLPProjector<double> Mlp(int seed) => new(8, 16, 8, seed: seed);
-
-    /// <summary>A projector, with a predictor head when <paramref name="withPredictor"/> is set.</summary>
-    public static SymmetricProjector<double> Symmetric(int seed, bool withPredictor) =>
-        new(8, 16, 8, withPredictor ? 16 : 0, seed: seed);
 }
 
 /// <summary>
@@ -65,9 +72,9 @@ public abstract class SelfSupervisedLearningMethodTestBase
     /// <summary>Subclasses return their concrete method, built from <see cref="SslFixtureParts"/>.</summary>
     protected abstract ISelfSupervisedLearningMethod<double> CreateMethod();
 
-    /// <summary>The batch shape: 8 feature vectors, or 8 one-channel 4x4 images for a reconstruction method.</summary>
+    /// <summary>The batch shape: 8 feature vectors, or 8 one-channel 8x8 images for a method that works on patches.</summary>
     protected virtual int[] BatchShape(ISelfSupervisedLearningMethod<double> method) =>
-        method is MAE<double> ? new[] { 8, 1, 4, 4 } : new[] { 8, 5 };
+        method is MAE<double> or iBOT<double> ? new[] { 8, 1, 8, 8 } : new[] { 8, 5 };
 
     private Tensor<double> Batch(ISelfSupervisedLearningMethod<double> method, int seed)
     {
@@ -126,5 +133,59 @@ public abstract class SelfSupervisedLearningMethodTestBase
 
         for (int i = 0; i < first.Length; i++) Assert.Equal(first[i], second[i]);
         Assert.Equal(0.0, MaxDifference(parameters, method.GetParameters()));
+    }
+
+    [ScaledFact(120000)]
+    public async Task DeepCopy_TrainsOnItsOwnAndLikeTheOriginal()
+    {
+        await Task.Yield();
+        var method = (SelfSupervisedLearningMethodBase<double>)CreateMethod();
+        var batch = Batch(method, 4);
+        method.TrainStep(batch);
+
+        var copy = (SelfSupervisedLearningMethodBase<double>)method.DeepCopy();
+        var before = method.GetParameters();
+        Assert.Equal(before.ToArray(), copy.GetParameters().ToArray());
+        double copied = copy.TrainStep(batch).Loss;
+        copied += copy.TrainStep(batch).Loss;
+        Assert.Equal(before.ToArray(), method.GetParameters().ToArray());
+
+        double original = method.TrainStep(batch).Loss;
+        original += method.TrainStep(batch).Loss;
+        Assert.Equal(original, copied, 10);
+        Assert.True(MaxDifference(method.GetParameters(), copy.GetParameters()) < 1e-10);
+    }
+
+    [ScaledFact(120000)]
+    public async Task SavedState_ContinuesTrainingExactly()
+    {
+        await Task.Yield();
+        var method = (SelfSupervisedLearningMethodBase<double>)CreateMethod();
+        var batch = Batch(method, 5);
+        method.TrainStep(batch);
+        method.TrainStep(batch);
+
+        var restored = (SelfSupervisedLearningMethodBase<double>)CreateMethod();
+        restored.Deserialize(method.Serialize());
+
+        for (int step = 0; step < 2; step++)
+            Assert.Equal(method.TrainStep(batch).Loss, restored.TrainStep(batch).Loss, 10);
+        Assert.True(MaxDifference(method.GetParameters(), restored.GetParameters()) < 1e-10);
+        Assert.Equal(method.Encode(batch).ToArray(), restored.Encode(batch).ToArray());
+    }
+
+    [ScaledFact(120000)]
+    public async Task WithParameters_LeavesTheOriginalAlone()
+    {
+        await Task.Yield();
+        var method = (SelfSupervisedLearningMethodBase<double>)CreateMethod();
+        method.Encode(Batch(method, 6));
+        var before = method.GetParameters();
+        var changed = new Vector<double>(before.Select(value => value + 1).ToArray());
+
+        var copy = method.WithParameters(changed);
+
+        Assert.Equal(before.ToArray(), method.GetParameters().ToArray());
+        Assert.Equal(changed.ToArray(), ((SelfSupervisedLearningMethodBase<double>)copy).GetParameters().ToArray());
     }
 }

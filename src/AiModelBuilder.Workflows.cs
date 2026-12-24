@@ -2217,7 +2217,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
     /// <summary>
     /// Configures self-supervised learning for unsupervised representation learning.
     /// </summary>
-    /// <param name="configure">Optional action to configure SSL settings.</param>
+    /// <param name="configure">Optional action to configure SSL settings. Without a method in them, SimCLR pretrains the
+    /// configured network; another kind of model needs a method.</param>
     /// <returns>This builder instance for method chaining.</returns>
     /// <remarks>
     /// <para>
@@ -2245,7 +2246,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
     /// <code>
     /// var result = builder
     ///     .ConfigureModel(encoder)
-    ///     .ConfigureSelfSupervisedLearning()  // Uses SimCLR by default
+    ///     .ConfigureSelfSupervisedLearning(ssl =&gt; ssl.PretrainingEpochs = 100) // SimCLR by default
     ///     .Build(unlabeledImages);
     /// </code>
     ///
@@ -2255,11 +2256,11 @@ public partial class AiModelBuilder<T, TInput, TOutput>
     ///     .ConfigureModel(encoder)
     ///     .ConfigureSelfSupervisedLearning(ssl =>
     ///     {
-    ///         ssl.Method = MoCoV3&lt;double&gt;.Create(encoder, createEncoderCopy, encoderOutputDim);
     ///         ssl.PretrainingEpochs = 300;
     ///         ssl.Temperature = 0.2;
     ///         ssl.ProjectorOutputDimension = 256;
     ///         ssl.MoCo = new MoCoConfig { Momentum = 0.99 };
+    ///         ssl.Method = new MoCoV3&lt;double&gt;(encoder, encoderOutputDimension, ssl);
     ///     })
     ///     .Build(unlabeledImages);
     /// </code>
@@ -2270,8 +2271,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
     ///     .ConfigureModel(encoder)
     ///     .ConfigureSelfSupervisedLearning(ssl =>
     ///     {
-    ///         ssl.Method = BYOL&lt;double&gt;.Create(encoder, createEncoderCopy, encoderOutputDim);
-    ///         ssl.BYOL = new BYOLConfig { Momentum = 0.996 };
+    ///         ssl.BYOL = new BYOLConfig { BaseMomentum = 0.996 };
+    ///         ssl.Method = new BYOL&lt;double&gt;(encoder, encoderOutputDimension, ssl);
     ///     })
     ///     .Build(unlabeledImages);
     /// </code>
@@ -2296,16 +2297,13 @@ public partial class AiModelBuilder<T, TInput, TOutput>
     /// main training. Receives the current base model + SelfSupervisedLearningConfig&lt;T&gt; + cancellation
     /// token; returns the model that should feed into main training (typically the
     /// same model with its encoder updated via <see cref="SelfSupervisedLearning
-    /// .ISelfSupervisedLearningMethod{T}"/>'s TrainStep loop). The configured-but-no-action pattern
-    /// preserves backwards compatibility — SSL settings are stored on the result
-    /// without forcing any pretraining stage to run.</param>
+    /// .ISelfSupervisedLearningMethod{T}"/>'s TrainStep loop). The overload without an action
+    /// runs the method of the settings itself.</param>
     /// <returns>This builder instance for method chaining.</returns>
     /// <remarks>
     /// The two-argument overload is the wire-up entry point — the single-argument
-    /// overload above stores SelfSupervisedLearningConfig&lt;T&gt; but does NOT run a pretraining stage (the
-    /// SSL subsystem requires an encoder-shaped <c>INeuralNetwork&lt;T&gt;</c> which
-    /// is not interchangeable with arbitrary <c>IFullModel&lt;T, TInput, TOutput&gt;
-    /// </c>; the user-supplied action is where the conversion happens).
+    /// overload above pretrains neural networks on tensors. For any other
+    /// <c>IFullModel&lt;T, TInput, TOutput&gt;</c>, this action is where the conversion happens.
     /// </remarks>
     public IAiModelBuilder<T, TInput, TOutput> ConfigureSelfSupervisedLearning(
         Action<SelfSupervisedLearning.SelfSupervisedLearningConfig<T>>? configure,

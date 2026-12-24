@@ -119,7 +119,7 @@ public partial class OmniGen2<T> : VisionLanguageModelBase<T>, IUnifiedVisionMod
     /// <inheritdoc />
     public int DecoderEmbeddingDim => _options.DecoderDim;
     /// <inheritdoc />
-    public bool SupportsGeneration => _options.SupportsGeneration;
+    public bool SupportsGeneration => IsOnnxMode && _options.SupportsGeneration;
 
     /// <inheritdoc />
     public Tensor<T> EncodeImage(Tensor<T> image)
@@ -142,6 +142,7 @@ public partial class OmniGen2<T> : VisionLanguageModelBase<T>, IUnifiedVisionMod
     /// path encodes images via a vision encoder, projects to LLM space via an MLP
     /// adaptor, and generates text autoregressively with understanding-specific LoRA.
     /// </summary>
+    /// <exception cref="NotSupportedException">Always in native mode, until the model is rebuilt after its paper.</exception>
     public Tensor<T> GenerateFromImage(Tensor<T> image, string? prompt = null)
     {
         ThrowIfDisposed();
@@ -149,32 +150,7 @@ public partial class OmniGen2<T> : VisionLanguageModelBase<T>, IUnifiedVisionMod
         if (IsOnnxMode && OnnxModel is not null)
             return OnnxModel.Run(p);
 
-        int dim = _options.DecoderDim;
-
-        // Step 1: Vision encoding
-        var features = p;
-        for (int i = 0; i < _encoderLayerEnd; i++)
-            features = Layers[i].Forward(features);
-
-        // Embed the prompt tokens and append them to the visual token sequence
-
-        Tensor<T> fusedInput;
-
-        if (prompt is not null)
-        {
-            var promptTokens = TokenizeText(prompt);
-
-            fusedInput = FusePromptTokens(features, promptTokens);
-        }
-        else
-        {
-            fusedInput = features;
-        }
-
-        var output = fusedInput;
-        for (int i = _encoderLayerEnd; i < Layers.Count; i++)
-            output = Layers[i].Forward(output);
-        return output;
+        throw TextUnavailable();
     }
 
     /// <summary>
@@ -189,6 +165,7 @@ public partial class OmniGen2<T> : VisionLanguageModelBase<T>, IUnifiedVisionMod
     /// (4) The velocity is predicted by a lightweight U-Net conditioned on LLM features.
     /// Output: image tensor of size OutputImageSize * OutputImageSize * 3.
     /// </summary>
+    /// <exception cref="NotSupportedException">Always in native mode, until the model is rebuilt after its paper.</exception>
     public Tensor<T> GenerateImage(string textDescription)
     {
         ThrowIfDisposed();
@@ -196,90 +173,7 @@ public partial class OmniGen2<T> : VisionLanguageModelBase<T>, IUnifiedVisionMod
         if (IsOnnxMode && OnnxModel is not null)
             return OnnxModel.Run(tokens);
 
-        int outSize = _options.OutputImageSize;
-        int outPixels = outSize * outSize * 3;
-        int dim = _options.DecoderDim;
-
-        // Step 1: LLM with generation-path LoRA
-        var textHidden = tokens;
-        for (int i = _encoderLayerEnd; i < Layers.Count; i++)
-            textHidden = Layers[i].Forward(textHidden);
-        int hiddenDim = textHidden.Length;
-
-        // Step 2: Extract conditioning from LLM output
-        var engine = Engine;
-        int condDim = Math.Min(dim, 512);
-        // conditioning[d] = hidden[d % hiddenDim] * (1 + 0.15 * sin(d * 0.005))  (generation LoRA scaling)
-        var loraScale = engine.TensorAddScalar(
-            engine.TensorMultiplyScalar(
-                engine.TensorSin(engine.TensorMultiplyScalar(engine.TensorArange<T>(0, condDim, 1), NumOps.FromDouble(0.005))),
-                NumOps.FromDouble(0.15)),
-            NumOps.One);
-        var conditioning = engine.TensorMultiply(CyclicTake(textHidden, condDim), loraScale);
-
-        // Step 3: Rectified flow - ODE integration from t=1 (noise) to t=0 (clean)
-        // Initialize at t=1 with the deterministic pattern sin(0.37 i + 0.5) * 0.7 + cos(0.23 i - 0.3) * 0.3
-        var pixelIndex = engine.TensorArange<T>(0, outPixels, 1);
-        var latent = engine.TensorAdd(
-            engine.TensorMultiplyScalar(
-                engine.TensorSin(engine.TensorAddScalar(
-                    engine.TensorMultiplyScalar(pixelIndex, NumOps.FromDouble(0.37)), NumOps.FromDouble(0.5))),
-                NumOps.FromDouble(0.7)),
-            engine.TensorMultiplyScalar(
-                engine.TensorCos(engine.TensorSubtractScalar(
-                    engine.TensorMultiplyScalar(pixelIndex, NumOps.FromDouble(0.23)), NumOps.FromDouble(0.3))),
-                NumOps.FromDouble(0.3)));
-
-        int numOdeSteps = 50;
-        double cfgScale = 5.0;
-        var dimIndex = engine.TensorArange<T>(1, dim + 1, 1);
-        var scaledConditioning = dim > 0
-            ? engine.TensorMultiplyScalar(CyclicTake(conditioning, dim), NumOps.FromDouble(0.1))
-            : new Tensor<T>([0]);
-
-        // Per-step time-embedding scale t * 0.03 with t = 1 - step / numOdeSteps.
-        var timeScale = engine.TensorMultiplyScalar(
-            engine.ScalarMinusTensor(NumOps.One, engine.TensorDivideScalar(
-                engine.TensorArange<T>(0, numOdeSteps, 1), NumOps.FromDouble(numOdeSteps))),
-            NumOps.FromDouble(0.03));
-        T timeAmplitude = NumOps.FromDouble(0.1);
-        T cfg = NumOps.FromDouble(cfgScale);
-        T dtStep = NumOps.FromDouble(1.0 / numOdeSteps);
-
-        for (int step = 0; step < numOdeSteps; step++)
-        {
-
-            // Predict velocity field v(x_t, t, cond): input[d] = x_t[d % outPixels] + 0.1 * cond[d % condDim] + timeEmb[d]
-            var timeEmb = engine.TensorMultiplyScalar(
-                engine.TensorSin(engine.TensorMultiply(dimIndex, Pick(timeScale, step))), timeAmplitude);
-            var latentView = CyclicTake(latent, dim);
-            var stepInput = engine.TensorAdd(engine.TensorAdd(latentView, scaledConditioning), timeEmb);
-
-            // Conditional velocity prediction
-            var condVelocity = stepInput;
-            for (int i = _encoderLayerEnd; i < Layers.Count; i++)
-                condVelocity = Layers[i].Forward(condVelocity);
-
-            // Unconditional velocity (no text conditioning)
-            var uncondInput = engine.TensorAdd(latentView, timeEmb);
-            var uncondVelocity = uncondInput;
-            for (int i = _encoderLayerEnd; i < Layers.Count; i++)
-                uncondVelocity = Layers[i].Forward(uncondVelocity);
-
-            // CFG-guided velocity, read cyclically over the pixels
-            int velDim = condVelocity.Length;
-            var vCond = condVelocity.Reshape([velDim]);
-            var vUncond = engine.TensorSlice(uncondVelocity.Reshape([uncondVelocity.Length]), [0], [velDim]);
-            var vGuided = engine.TensorAdd(
-                vUncond, engine.TensorMultiplyScalar(engine.TensorSubtract(vCond, vUncond), cfg));
-
-            // Euler step: x_{t-dt} = x_t - dt * v(x_t, t)
-            latent = engine.TensorSubtract(latent, engine.TensorMultiplyScalar(CyclicTake(vGuided, outPixels), dtStep));
-        }
-
-        // Step 4: Output
-        var result = engine.TensorSigmoid(latent);
-        return result;
+        throw ImageUnavailable();
     }
 
     protected override void InitializeLayers()
@@ -364,7 +258,7 @@ public partial class OmniGen2<T> : VisionLanguageModelBase<T>, IUnifiedVisionMod
             Complexity = _options.NumVisionLayers + _options.NumDecoderLayers,
         };
         m.AdditionalInfo["Architecture"] = "OmniGen2";
-        m.AdditionalInfo["SupportsGeneration"] = _options.SupportsGeneration.ToString();
+        m.AdditionalInfo["SupportsGeneration"] = SupportsGeneration.ToString();
         m.AdditionalInfo["DualPath"] = _options.EnableDualPath.ToString();
         return m;
     }

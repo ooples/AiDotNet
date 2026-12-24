@@ -1,503 +1,412 @@
 using AiDotNet.Enums;
+using AiDotNet.Validation;
 
 namespace AiDotNet.SelfSupervisedLearning;
 
 /// <summary>
-/// Unified configuration for self-supervised learning with industry-standard defaults.
+/// Settings of self-supervised pretraining. A value left at null takes the one the chosen method was published with.
 /// </summary>
 /// <typeparam name="T">The numeric type used for computations (typically float or double).</typeparam>
 /// <remarks>
-/// <para><b>For Beginners:</b> Self-supervised learning (SSL) learns useful representations
-/// from unlabeled data. This configuration controls how SSL pretraining works, including
-/// the method to use, batch size, training epochs, and method-specific settings.</para>
-///
-/// <para><b>Key features:</b></para>
-/// <list type="bullet">
-/// <item>Automatic method selection (defaults to SimCLR)</item>
-/// <item>Industry-standard defaults that work well out-of-the-box</item>
-/// <item>Method-specific settings for fine-tuning (MoCo, BYOL, DINO, MAE)</item>
-/// <item>Evaluation settings for linear probe and k-NN evaluation</item>
-/// </list>
-///
-/// <para><b>Example - Simple usage with defaults:</b></para>
-/// <code>
-/// var result = builder
-///     .ConfigureModel(encoder)
-///     .ConfigureSelfSupervisedLearning()  // Uses SimCLR with defaults
-///     .Build(unlabeledData);
-/// </code>
-///
-/// <para><b>Example - Custom configuration:</b></para>
+/// <para><b>For Beginners:</b> Self-supervised learning teaches a network from data without labels. Choose a method, give it your
+/// network and hand the same settings to it:</para>
 /// <code>
 /// builder.ConfigureSelfSupervisedLearning(config =>
 /// {
-///     config.Method = MoCoV2&lt;double&gt;.Create(encoder, encoderOutputDim, createEncoderCopy);
 ///     config.PretrainingEpochs = 200;
 ///     config.BatchSize = 256;
-///     config.MoCo = new MoCoConfig { QueueSize = 65536 };
+///     config.MoCo = new MoCoConfig { QueueSize = 4096 };
+///     config.Method = new MoCoV2&lt;double&gt;(encoder, encoderOutputDimension: 512, config);
 /// });
 /// </code>
 /// </remarks>
 public class SelfSupervisedLearningConfig<T>
 {
-    // === Core Settings ===
-
     /// <summary>
-    /// Gets or sets the SSL method to use.
+    /// Gets or sets the method: <see cref="SimCLR{T}"/>, <see cref="MoCo{T}"/>, <see cref="MoCoV2{T}"/>, <see cref="MoCoV3{T}"/>,
+    /// <see cref="BYOL{T}"/>, <see cref="SimSiam{T}"/>, <see cref="BarlowTwins{T}"/>, <see cref="DINO{T}"/>, <see cref="iBOT{T}"/>,
+    /// <see cref="MAE{T}"/> or one of your own. Pass this object to its constructor, so that it reads these settings.
     /// </summary>
-    /// <value>
-    /// An SSL method, or <c>null</c> (the default) to use <see cref="SimCLR{T}"/> — the standard
-    /// contrastive baseline, and what this library has always defaulted to.
-    /// </value>
-    /// <remarks>
-    /// <para>
-    /// The library ships <see cref="SimCLR{T}"/>, <see cref="MoCo{T}"/>, <see cref="MoCoV2{T}"/>,
-    /// <see cref="MoCoV3{T}"/>, <see cref="BYOL{T}"/>, <see cref="SimSiam{T}"/>,
-    /// <see cref="BarlowTwins{T}"/>, <see cref="DINO{T}"/>, <see cref="iBOT{T}"/> and
-    /// <see cref="MAE{T}"/>, each with a static <c>Create</c> factory that builds it from an encoder.
-    /// Any other <see cref="ISelfSupervisedLearningMethod{T}"/> works too.
-    /// </para>
-    /// <para><b>For Beginners:</b> An SSL method is the strategy used to learn from unlabeled data.
-    /// Leave this null to get SimCLR, which is simple and performs well. Pick another when you have a
-    /// reason to: MoCo variants for limited GPU memory, BYOL or SimSiam to avoid negative samples,
-    /// DINO for Vision Transformers, MAE for masked autoencoding.</para>
-    /// <para>
-    /// This holds a live method object that owns the encoder, so it is not part of the JSON
-    /// checkpoint. <see cref="SelfSupervisedLearningSession{T}.FromCheckpoint"/> already takes a method factory to
-    /// rebuild it; the method's name is still recorded by <see cref="GetConfiguration"/>.
-    /// </para>
-    /// </remarks>
     [System.Text.Json.Serialization.JsonIgnore]
     public ISelfSupervisedLearningMethod<T>? Method { get; set; }
 
-    /// <summary>
-    /// Gets or sets the number of pretraining epochs.
-    /// </summary>
-    /// <remarks>
-    /// <para>Default: <c>100</c></para>
-    /// <para>SSL typically requires more epochs than supervised learning. Research papers often use 200-1000 epochs.</para>
-    /// </remarks>
+    /// <summary>Gets or sets the number of passes over the data.</summary>
     public int? PretrainingEpochs { get; set; }
 
-    /// <summary>
-    /// Gets or sets the batch size for pretraining.
-    /// </summary>
-    /// <remarks>
-    /// <para>Default: <c>256</c></para>
-    /// <para>Larger batch sizes generally help contrastive methods (SimCLR benefits from 4096-8192).</para>
-    /// </remarks>
+    /// <summary>Gets or sets the number of samples per step.</summary>
     public int? BatchSize { get; set; }
 
-    /// <summary>
-    /// Gets or sets the base learning rate.
-    /// </summary>
-    /// <remarks>
-    /// <para>Default: <c>0.3</c> (with linear scaling rule)</para>
-    /// <para>The effective learning rate is: base_lr * batch_size / 256</para>
-    /// </remarks>
-    public double? LearningRate { get; set; }
+    /// <summary>Gets or sets whether every epoch visits the samples in a new random order. Default: true.</summary>
+    public bool ShuffleData { get; set; } = true;
 
     /// <summary>
-    /// Gets or sets whether to use cosine learning rate decay.
+    /// Gets or sets whether the samples that do not fill a batch at the end of an epoch are left out of that epoch. Data smaller
+    /// than one batch is always used. Default: true, as in the published code.
     /// </summary>
-    /// <remarks>
-    /// <para>Default: <c>true</c></para>
-    /// <para>Cosine decay is standard for SSL pretraining.</para>
-    /// </remarks>
-    public bool? UseCosineDecay { get; set; }
+    public bool DropIncompleteBatches { get; set; } = true;
 
-    /// <summary>
-    /// Gets or sets the number of warmup epochs.
-    /// </summary>
-    /// <remarks>
-    /// <para>Default: <c>10</c></para>
-    /// <para>Linear warmup helps stabilize early training.</para>
-    /// </remarks>
-    public int? WarmupEpochs { get; set; }
-
-    /// <summary>
-    /// Gets or sets the weight decay (L2 regularization).
-    /// </summary>
-    /// <remarks>
-    /// <para>Default: <c>1e-4</c></para>
-    /// </remarks>
-    public double? WeightDecay { get; set; }
-
-    // === Projection Head Settings ===
-
-    /// <summary>
-    /// Gets or sets the output dimension of the projection head.
-    /// </summary>
-    /// <remarks>
-    /// <para>Default: <c>128</c></para>
-    /// <para>Common values: 128 (SimCLR, MoCo), 256 (BYOL), 2048 (Barlow Twins).</para>
-    /// </remarks>
-    public int? ProjectorOutputDimension { get; set; }
-
-    /// <summary>
-    /// Gets or sets the hidden dimension of the projection head MLP.
-    /// </summary>
-    /// <remarks>
-    /// <para>Default: <c>2048</c></para>
-    /// </remarks>
-    public int? ProjectorHiddenDimension { get; set; }
-
-    /// <summary>
-    /// Gets or sets the number of layers in the projection head.
-    /// </summary>
-    /// <remarks>
-    /// <para>Default: <c>2</c></para>
-    /// <para>Common values: 2 (SimCLR, MoCo), 3 (BYOL with predictor).</para>
-    /// </remarks>
-    public int? ProjectorLayers { get; set; }
-
-    // === Temperature Settings ===
-
-    /// <summary>
-    /// Gets or sets the temperature parameter for contrastive loss.
-    /// </summary>
-    /// <remarks>
-    /// <para>Default: <c>0.07</c></para>
-    /// <para>Lower temperature makes the distribution sharper (harder negatives).</para>
-    /// <para>Common values: 0.07 (MoCo), 0.1 (SimCLR), 0.5 (some variants).</para>
-    /// </remarks>
-    public double? Temperature { get; set; }
-
-    /// <summary>
-    /// Gets or sets whether to use temperature scheduling.
-    /// </summary>
-    /// <remarks>
-    /// <para>Default: <c>false</c></para>
-    /// <para>Some methods benefit from scheduling temperature during training.</para>
-    /// </remarks>
-    public bool? UseTemperatureScheduling { get; set; }
-
-    // === Method-Specific Settings ===
-
-    /// <summary>
-    /// Gets or sets MoCo-specific configuration.
-    /// </summary>
-    public MoCoConfig? MoCo { get; set; }
-
-    /// <summary>
-    /// Gets or sets BYOL-specific configuration.
-    /// </summary>
-    public BYOLConfig? BYOL { get; set; }
-
-    /// <summary>
-    /// Gets or sets DINO-specific configuration.
-    /// </summary>
-    public DINOConfig? DINO { get; set; }
-
-    /// <summary>
-    /// Gets or sets MAE-specific configuration.
-    /// </summary>
-    public MAEConfig? MAE { get; set; }
-
-    /// <summary>
-    /// Gets or sets Barlow Twins-specific configuration.
-    /// </summary>
-    public BarlowTwinsConfig? BarlowTwins { get; set; }
-
-    // === Evaluation Settings ===
-
-    /// <summary>
-    /// Gets or sets whether to run linear evaluation during/after pretraining.
-    /// </summary>
-    /// <remarks>
-    /// <para>Default: <c>true</c></para>
-    /// <para>Linear evaluation trains a linear classifier on frozen features to measure representation quality.</para>
-    /// </remarks>
-    public bool? EnableLinearEvaluation { get; set; }
-
-    /// <summary>
-    /// Gets or sets the frequency of linear evaluation (epochs).
-    /// </summary>
-    /// <remarks>
-    /// <para>Default: <c>10</c></para>
-    /// <para>Set to 0 to only evaluate at the end of training.</para>
-    /// </remarks>
-    public int? LinearEvaluationFrequency { get; set; }
-
-    /// <summary>
-    /// Gets or sets whether to run k-NN evaluation.
-    /// </summary>
-    /// <remarks>
-    /// <para>Default: <c>true</c></para>
-    /// <para>k-NN evaluation is faster than linear and doesn't require training.</para>
-    /// </remarks>
-    public bool? EnableKNNEvaluation { get; set; }
-
-    /// <summary>
-    /// Gets or sets the number of neighbors for k-NN evaluation.
-    /// </summary>
-    /// <remarks>
-    /// <para>Default: <c>20</c></para>
-    /// </remarks>
-    public int? KNNNeighbors { get; set; }
-
-    // === Checkpointing Settings ===
-
-    /// <summary>
-    /// Gets or sets the checkpoint save frequency (epochs).
-    /// </summary>
-    /// <remarks>
-    /// <para>Default: <c>20</c></para>
-    /// <para>Set to 0 to disable automatic checkpointing.</para>
-    /// </remarks>
-    public int? CheckpointFrequency { get; set; }
-
-    /// <summary>
-    /// Gets or sets the path to save checkpoints.
-    /// </summary>
-    public string? CheckpointPath { get; set; }
-
-    /// <summary>
-    /// Gets or sets the random seed for reproducibility.
-    /// </summary>
+    /// <summary>Gets or sets the seed of views, masks, order and starting weights of the heads. Default: null (random).</summary>
     public int? Seed { get; set; }
 
-    // === Distributed Training Settings ===
+    // === Optimizer ===
 
-    /// <summary>
-    /// Gets or sets the distributed training configuration.
-    /// </summary>
-    /// <remarks>
-    /// <para>Default: <c>null</c> (single-GPU/CPU training)</para>
-    /// <para>When set, enables distributed data parallel (DDP) training across multiple GPUs/nodes.</para>
-    /// <para><b>For Beginners:</b> Distributed training allows you to use multiple GPUs to train faster.
-    /// Each GPU processes a different batch, and gradients are averaged across all GPUs. This is
-    /// especially important for SSL methods like SimCLR that benefit from very large effective batch sizes.</para>
-    /// </remarks>
-    public SelfSupervisedLearningDistributedConfig? Distributed { get; set; }
-
-    /// <summary>
-    /// Gets or sets the optimizer type for SSL training.
-    /// </summary>
-    /// <remarks>
-    /// <para>Default: <c>SelfSupervisedLearningOptimizerType.LARS</c></para>
-    /// <para>LARS is recommended for large batch SSL training. LAMB is better for transformer-based encoders.</para>
-    /// </remarks>
+    /// <summary>Gets or sets the optimizer.</summary>
     public SelfSupervisedLearningOptimizerType? OptimizerType { get; set; }
 
     /// <summary>
-    /// Creates a new SSL configuration with industry-standard defaults.
+    /// Gets or sets the learning rate for a batch of 256 samples. The rate of a step is this value times
+    /// <see cref="BatchSize"/> / 256.
     /// </summary>
-    public SelfSupervisedLearningConfig()
-    {
-    }
+    public double? LearningRate { get; set; }
 
+    /// <summary>Gets or sets the learning rate at the end of the cosine decay. It is not scaled with the batch size.</summary>
+    public double? FinalLearningRate { get; set; }
 
+    /// <summary>Gets or sets whether the learning rate falls along a cosine after the warmup.</summary>
+    public bool? UseCosineDecay { get; set; }
+
+    /// <summary>Gets or sets the number of epochs over which the learning rate rises from zero.</summary>
+    public int? WarmupEpochs { get; set; }
+
+    /// <summary>Gets or sets the weight decay, or its value at the start when it is scheduled.</summary>
+    public double? WeightDecay { get; set; }
+
+    /// <summary>Gets or sets the weight decay at the end of training, reached along a cosine. Null keeps it constant, except in
+    /// DINO and iBOT, which raise it to 0.4.</summary>
+    public double? FinalWeightDecay { get; set; }
 
     /// <summary>
-    /// Gets the configuration as a dictionary for logging or serialization.
+    /// Gets or sets whether biases and normalization weights, the parameters with one axis, are kept free of weight decay and of
+    /// the layer-wise scaling of LARS and LAMB.
     /// </summary>
-    /// <returns>A dictionary containing all configuration values.</returns>
+    public bool? ExcludeBiasAndNormalization { get; set; }
+
+    /// <summary>Gets or sets the momentum of SGD and LARS. Default: 0.9.</summary>
+    public double? Momentum { get; set; }
+
+    /// <summary>Gets or sets the first beta of Adam, AdamW and LAMB. Default: 0.9.</summary>
+    public double? Beta1 { get; set; }
+
+    /// <summary>Gets or sets the second beta of Adam, AdamW and LAMB. Default: 0.999, and 0.95 in MAE.</summary>
+    public double? Beta2 { get; set; }
+
+    /// <summary>
+    /// Gets or sets the largest norm of a gradient; 0 turns clipping off. Default: off, except in DINO and iBOT, which clip the
+    /// gradient of every parameter at 3.
+    /// </summary>
+    public double? GradientClipNorm { get; set; }
+
+    /// <summary>Gets or sets whether the norm is taken per parameter, as in DINO, or over all parameters.</summary>
+    public bool? ClipPerParameter { get; set; }
+
+    // === Projection head ===
+
+    /// <summary>Gets or sets the width of the projector's output.</summary>
+    public int? ProjectorOutputDimension { get; set; }
+
+    /// <summary>Gets or sets the width of the projector's hidden layers.</summary>
+    public int? ProjectorHiddenDimension { get; set; }
+
+    /// <summary>Gets or sets the number of linear layers of the projector.</summary>
+    public int? ProjectorLayers { get; set; }
+
+    // === Temperature ===
+
+    /// <summary>Gets or sets the temperature of the contrastive losses, or its value at the start when it is scheduled.</summary>
+    public double? Temperature { get; set; }
+
+    /// <summary>Gets or sets the temperature at the end of training. Default: null (constant).</summary>
+    public double? FinalTemperature { get; set; }
+
+    /// <summary>Gets or sets how the temperature moves to <see cref="FinalTemperature"/>. Default: along a cosine.</summary>
+    public TemperatureScheduleType TemperatureSchedule { get; set; } = TemperatureScheduleType.CosineDecay;
+
+    // === Views ===
+
+    /// <summary>Gets or sets the augmentation of the first view; null for the method's own.</summary>
+    public ViewAugmentation? FirstViewAugmentation { get; set; }
+
+    /// <summary>Gets or sets the augmentation of the second view; null for the method's own.</summary>
+    public ViewAugmentation? SecondViewAugmentation { get; set; }
+
+    /// <summary>Gets or sets the augmentation of the small crops of DINO and iBOT; null for the method's own.</summary>
+    public ViewAugmentation? LocalViewAugmentation { get; set; }
+
+    // === Method-specific settings ===
+
+    /// <summary>Gets or sets the settings of MoCo.</summary>
+    public MoCoConfig? MoCo { get; set; }
+
+    /// <summary>Gets or sets the settings of BYOL.</summary>
+    public BYOLConfig? BYOL { get; set; }
+
+    /// <summary>Gets or sets the settings of SimSiam.</summary>
+    public SimSiamConfig? SimSiam { get; set; }
+
+    /// <summary>Gets or sets the settings of DINO; iBOT reads them too.</summary>
+    public DINOConfig? DINO { get; set; }
+
+    /// <summary>Gets or sets the settings that only iBOT has.</summary>
+    public IBOTConfig? IBOT { get; set; }
+
+    /// <summary>Gets or sets the settings of MAE.</summary>
+    public MAEConfig? MAE { get; set; }
+
+    /// <summary>Gets or sets the settings of Barlow Twins.</summary>
+    public BarlowTwinsConfig? BarlowTwins { get; set; }
+
+    // === Evaluation ===
+
+    /// <summary>
+    /// Gets or sets whether a linear classifier on the frozen encoder measures its quality during training. It needs labelled
+    /// data. Default: false.
+    /// </summary>
+    public bool EnableLinearEvaluation { get; set; }
+
+    /// <summary>Gets or sets after how many epochs the evaluations run; the last epoch always counts. Default: 10.</summary>
+    public int EvaluationFrequency { get; set; } = 10;
+
+    /// <summary>Gets or sets the number of epochs the linear classifier trains. Default: 100.</summary>
+    public int LinearEvaluationEpochs { get; set; } = 100;
+
+    /// <summary>
+    /// Gets or sets whether a nearest-neighbour classifier on the encoder's output measures its quality during training. It needs
+    /// labelled data. Default: true.
+    /// </summary>
+    public bool EnableKNNEvaluation { get; set; } = true;
+
+    /// <summary>Gets or sets the number of neighbours that vote. Default: 20.</summary>
+    public int KNNNeighbors { get; set; } = 20;
+
+    // === Checkpoints ===
+
+    /// <summary>Gets or sets after how many epochs a checkpoint is written to <see cref="CheckpointPath"/>; 0 writes one only at the end. Default: 10.</summary>
+    public int CheckpointFrequency { get; set; } = 10;
+
+    /// <summary>Gets or sets the file checkpoints are written to; null writes none.</summary>
+    public string? CheckpointPath { get; set; }
+
+    /// <summary>Gets or sets whether training continues from <see cref="CheckpointPath"/> when that file exists. Default: false.</summary>
+    public bool ResumeFromCheckpoint { get; set; }
+
+    // === Several workers ===
+
+    /// <summary>Gets or sets the settings for training with several workers; null for one worker.</summary>
+    public SelfSupervisedLearningDistributedConfig? Distributed { get; set; }
+
+    /// <summary>Creates a copy of these settings. The copy has no <see cref="Method"/>, because a method belongs to one configuration.</summary>
+    public SelfSupervisedLearningConfig<T> Clone()
+    {
+        var copy = (SelfSupervisedLearningConfig<T>)MemberwiseClone();
+        copy.Method = null;
+        copy.FirstViewAugmentation = FirstViewAugmentation?.Clone();
+        copy.SecondViewAugmentation = SecondViewAugmentation?.Clone();
+        copy.LocalViewAugmentation = LocalViewAugmentation?.Clone();
+        copy.MoCo = MoCo?.Clone();
+        copy.BYOL = BYOL?.Clone();
+        copy.SimSiam = SimSiam?.Clone();
+        copy.DINO = DINO?.Clone();
+        copy.IBOT = IBOT?.Clone();
+        copy.MAE = MAE?.Clone();
+        copy.BarlowTwins = BarlowTwins?.Clone();
+        copy.Distributed = Distributed?.Clone();
+        return copy;
+    }
+
+    /// <summary>Throws when a value is outside its range.</summary>
+    public void Validate()
+    {
+        RequirePositive(PretrainingEpochs, nameof(PretrainingEpochs));
+        RequirePositive(BatchSize, nameof(BatchSize));
+        RequirePositive(ProjectorOutputDimension, nameof(ProjectorOutputDimension));
+        RequirePositive(ProjectorHiddenDimension, nameof(ProjectorHiddenDimension));
+        RequirePositive(ProjectorLayers, nameof(ProjectorLayers));
+        RequirePositive(Temperature, nameof(Temperature));
+        RequirePositive(FinalTemperature, nameof(FinalTemperature));
+        RequirePositive(EvaluationFrequency, nameof(EvaluationFrequency));
+        RequirePositive(LinearEvaluationEpochs, nameof(LinearEvaluationEpochs));
+        RequirePositive(KNNNeighbors, nameof(KNNNeighbors));
+        RequireNotNegative(CheckpointFrequency, nameof(CheckpointFrequency));
+        RequireNotNegative(LearningRate, nameof(LearningRate));
+        RequireNotNegative(FinalLearningRate, nameof(FinalLearningRate));
+        RequireNotNegative(WarmupEpochs, nameof(WarmupEpochs));
+        RequireNotNegative(WeightDecay, nameof(WeightDecay));
+        RequireNotNegative(FinalWeightDecay, nameof(FinalWeightDecay));
+        RequireNotNegative(GradientClipNorm, nameof(GradientClipNorm));
+        RequireBelowOne(Momentum, nameof(Momentum));
+        RequireBelowOne(Beta1, nameof(Beta1));
+        RequireBelowOne(Beta2, nameof(Beta2));
+        FirstViewAugmentation?.Validate();
+        SecondViewAugmentation?.Validate();
+        LocalViewAugmentation?.Validate();
+        MoCo?.Validate();
+        BYOL?.Validate();
+        SimSiam?.Validate();
+        BarlowTwins?.Validate();
+        MAE?.Validate();
+        DINO?.Validate();
+        IBOT?.Validate();
+        Distributed?.Validate();
+        if (ResumeFromCheckpoint && string.IsNullOrWhiteSpace(CheckpointPath))
+            throw new ArgumentException("Resuming needs a checkpoint path.", nameof(CheckpointPath));
+    }
+
+    internal static void RequirePositive(double? value, string name)
+    {
+        if (value is { } given && !(given > 0 && !double.IsInfinity(given)))
+            throw new ArgumentOutOfRangeException(name, given, "The value must be positive.");
+    }
+
+    internal static void RequireNotNegative(double? value, string name)
+    {
+        if (value is { } given && !(given >= 0 && !double.IsInfinity(given)))
+            throw new ArgumentOutOfRangeException(name, given, "The value must not be negative.");
+    }
+
+    internal static void RequireBelowOne(double? value, string name)
+    {
+        if (value is { } given && !(given >= 0 && given < 1))
+            throw new ArgumentOutOfRangeException(name, given, "The value must be at least 0 and below 1.");
+    }
+
+    /// <summary>Gets the settings that were set, as a dictionary.</summary>
     public IDictionary<string, object> GetConfiguration()
     {
         var config = new Dictionary<string, object>();
+        void Add(string name, object? value)
+        {
+            if (value is not null) config[name] = value;
+        }
 
-        if (Method is not null) config["method"] = Method.Name;
-        if (PretrainingEpochs.HasValue) config["pretrainingEpochs"] = PretrainingEpochs.Value;
-        if (BatchSize.HasValue) config["batchSize"] = BatchSize.Value;
-        if (LearningRate.HasValue) config["learningRate"] = LearningRate.Value;
-        if (Temperature.HasValue) config["temperature"] = Temperature.Value;
-        if (ProjectorOutputDimension.HasValue) config["projectorOutputDimension"] = ProjectorOutputDimension.Value;
-        if (EnableLinearEvaluation.HasValue) config["enableLinearEvaluation"] = EnableLinearEvaluation.Value;
-        if (EnableKNNEvaluation.HasValue) config["enableKNNEvaluation"] = EnableKNNEvaluation.Value;
-        if (Seed.HasValue) config["seed"] = Seed.Value;
-
-        if (MoCo is not null) config["moco"] = MoCo.GetConfiguration();
-        if (BYOL is not null) config["byol"] = BYOL.GetConfiguration();
-        if (DINO is not null) config["dino"] = DINO.GetConfiguration();
-        if (MAE is not null) config["mae"] = MAE.GetConfiguration();
-        if (BarlowTwins is not null) config["barlowTwins"] = BarlowTwins.GetConfiguration();
-        if (Distributed is not null) config["distributed"] = Distributed.GetConfiguration();
-        if (OptimizerType.HasValue) config["optimizerType"] = OptimizerType.Value.ToString();
-
+        Add("method", Method?.Name);
+        Add("pretrainingEpochs", PretrainingEpochs);
+        Add("batchSize", BatchSize);
+        Add("optimizerType", OptimizerType?.ToString());
+        Add("learningRate", LearningRate);
+        Add("finalLearningRate", FinalLearningRate);
+        Add("useCosineDecay", UseCosineDecay);
+        Add("warmupEpochs", WarmupEpochs);
+        Add("weightDecay", WeightDecay);
+        Add("finalWeightDecay", FinalWeightDecay);
+        Add("gradientClipNorm", GradientClipNorm);
+        Add("temperature", Temperature);
+        Add("finalTemperature", FinalTemperature);
+        Add("projectorOutputDimension", ProjectorOutputDimension);
+        Add("projectorHiddenDimension", ProjectorHiddenDimension);
+        Add("projectorLayers", ProjectorLayers);
+        Add("enableLinearEvaluation", EnableLinearEvaluation);
+        Add("enableKNNEvaluation", EnableKNNEvaluation);
+        Add("evaluationFrequency", EvaluationFrequency);
+        Add("checkpointPath", CheckpointPath);
+        Add("seed", Seed);
+        Add("moco", MoCo?.GetConfiguration());
+        Add("byol", BYOL?.GetConfiguration());
+        Add("simSiam", SimSiam?.GetConfiguration());
+        Add("dino", DINO?.GetConfiguration());
+        Add("ibot", IBOT?.GetConfiguration());
+        Add("mae", MAE?.GetConfiguration());
+        Add("barlowTwins", BarlowTwins?.GetConfiguration());
+        Add("distributed", Distributed?.GetConfiguration());
         return config;
     }
 }
 
 /// <summary>
-/// Configuration for distributed SSL training using DDP (Distributed Data Parallel).
+/// Settings for training with several workers. Every worker runs the same program on its own part of the data; the gradients are
+/// combined before every step, so all workers keep the same weights.
 /// </summary>
 /// <remarks>
-/// <para><b>For Beginners:</b> This configuration enables training across multiple GPUs or machines.
-/// DDP (Distributed Data Parallel) is the industry-standard approach used by PyTorch, TensorFlow,
-/// and JAX for distributed training.</para>
-///
-/// <para><b>How DDP works for SSL:</b></para>
-/// <list type="number">
-/// <item>Each GPU/worker processes its own batch of data</item>
-/// <item>Each worker computes local gradients</item>
-/// <item>Gradients are averaged across all workers (AllReduce)</item>
-/// <item>All workers apply the same averaged gradients</item>
-/// <item>All workers now have identical parameters</item>
-/// </list>
-///
-/// <para><b>SSL-specific benefits:</b></para>
-/// <list type="bullet">
-/// <item>Contrastive methods like SimCLR benefit from larger effective batch sizes</item>
-/// <item>DDP with 4 GPUs and batch_size=1024 gives effective batch size of 4096</item>
-/// <item>Memory bank methods like MoCo can share queue across workers</item>
-/// </list>
+/// <para>The contrastive methods and Barlow Twins compare the samples of all workers, as in their published code. Every step
+/// needs a batch of the same size from every worker; an epoch ends for all when one of them has no batch left.</para>
+/// <para><b>For Beginners:</b> With four workers and 64 samples each, a step learns from 256 samples.</para>
 /// </remarks>
 public class SelfSupervisedLearningDistributedConfig
 {
-    /// <summary>
-    /// Gets or sets whether distributed training is enabled.
-    /// </summary>
-    /// <remarks>
-    /// <para>Default: <c>false</c></para>
-    /// </remarks>
-    public bool Enabled { get; set; } = false;
+    /// <summary>Gets or sets whether several workers train together. Default: false.</summary>
+    public bool Enabled { get; set; }
 
-    /// <summary>
-    /// Gets or sets the number of workers (GPUs/processes) for distributed training.
-    /// </summary>
-    /// <remarks>
-    /// <para>Default: <c>1</c></para>
-    /// <para>Set to the number of GPUs available for training.</para>
-    /// </remarks>
+    /// <summary>Gets or sets the number of workers. Default: 1.</summary>
     public int WorldSize { get; set; } = 1;
 
-    /// <summary>
-    /// Gets or sets the rank of this worker (0-indexed).
-    /// </summary>
-    /// <remarks>
-    /// <para>Default: <c>0</c></para>
-    /// <para>Each worker must have a unique rank from 0 to WorldSize-1.</para>
-    /// </remarks>
-    public int Rank { get; set; } = 0;
+    /// <summary>Gets or sets the number of this worker, starting at 0. Default: 0.</summary>
+    public int Rank { get; set; }
 
-    /// <summary>
-    /// Gets or sets whether to synchronize BatchNorm statistics across workers.
-    /// </summary>
-    /// <remarks>
-    /// <para>Default: <c>true</c></para>
-    /// <para>SyncBN is important for SSL methods where batch statistics affect training. Batch normalization then uses the
-    /// mean and variance of all workers' rows, at the cost of two more exchanges per batch normalization in every step.</para>
-    /// </remarks>
-    public bool SyncBatchNorm { get; set; } = true;
-
-    /// <summary>
-    /// Gets or sets the gradient synchronization frequency.
-    /// </summary>
-    /// <remarks>
-    /// <para>Default: <c>1</c> (sync every step)</para>
-    /// <para>Only 1 is supported: every step averages the gradients of all workers. Training fails with other values.</para>
-    /// </remarks>
-    public int GradientSyncFrequency { get; set; } = 1;
-
-    /// <summary>
-    /// Gets or sets whether to use gradient compression for communication.
-    /// </summary>
-    /// <remarks>
-    /// <para>Default: <c>false</c></para>
-    /// <para>Gradient compression reduces communication overhead but may affect convergence.</para>
-    /// </remarks>
-    public bool UseGradientCompression { get; set; } = false;
-
-    /// <summary>
-    /// Gets or sets the communication backend type.
-    /// </summary>
-    /// <remarks>
-    /// <para>Default: <c>SelfSupervisedLearningCommunicationBackend.InMemory</c></para>
-    /// <para>Use NCCL for multi-GPU, MPI for multi-node training.</para>
-    /// </remarks>
+    /// <summary>Gets or sets how the workers talk to each other. Default: threads of one process.</summary>
     public SelfSupervisedLearningCommunicationBackend Backend { get; set; } = SelfSupervisedLearningCommunicationBackend.InMemory;
 
     /// <summary>
-    /// Gets or sets whether all workers share the same memory queue (for MoCo).
+    /// Gets or sets whether MoCo's queue takes the keys of all workers, as published, or only the worker's own. Default: true.
     /// </summary>
-    /// <remarks>
-    /// <para>Default: <c>true</c></para>
-    /// <para>When true, the memory queue is synchronized across workers for MoCo methods.</para>
-    /// </remarks>
     public bool SharedMemoryQueue { get; set; } = true;
 
     /// <summary>
-    /// Gets or sets whether to use find_unused_parameters behavior.
+    /// Gets or sets whether MoCo and MoCo v2 mix the samples of all workers before they encode the keys, so that batch
+    /// normalization cannot give away which samples belong together. Default: true.
     /// </summary>
-    /// <remarks>
-    /// <para>Default: <c>false</c></para>
-    /// <para>Enable if some parameters don't receive gradients (e.g., frozen layers).</para>
-    /// </remarks>
-    public bool FindUnusedParameters { get; set; } = false;
+    public bool ShuffleBatchNormalization { get; set; } = true;
 
     /// <summary>
-    /// Gets the configuration as a dictionary.
+    /// Gets or sets whether batch normalization uses the mean and variance of the samples of all workers. Default: null, what
+    /// the published code of the method does: false for MoCo and MoCo v2, which mix the samples instead, true for the others.
     /// </summary>
-    public IDictionary<string, object> GetConfiguration()
+    /// <remarks>It costs two more exchanges per batch normalization in every step.</remarks>
+    public bool? SyncBatchNorm { get; set; }
+
+    /// <summary>Creates a copy of these settings.</summary>
+    public SelfSupervisedLearningDistributedConfig Clone() => (SelfSupervisedLearningDistributedConfig)MemberwiseClone();
+
+    /// <summary>Throws when a value is outside its range.</summary>
+    public void Validate()
     {
-        return new Dictionary<string, object>
-        {
-            ["enabled"] = Enabled,
-            ["worldSize"] = WorldSize,
-            ["rank"] = Rank,
-            ["syncBatchNorm"] = SyncBatchNorm,
-            ["gradientSyncFrequency"] = GradientSyncFrequency,
-            ["useGradientCompression"] = UseGradientCompression,
-            ["backend"] = Backend.ToString(),
-            ["sharedMemoryQueue"] = SharedMemoryQueue
-        };
+        Guard.Positive(WorldSize);
+        if (Rank < 0 || Rank >= WorldSize)
+            throw new ArgumentOutOfRangeException(nameof(Rank), Rank, $"The rank must be from 0 to {WorldSize - 1}.");
     }
+
+    /// <summary>Gets these settings as a dictionary.</summary>
+    public IDictionary<string, object> GetConfiguration() => new Dictionary<string, object>
+    {
+        ["enabled"] = Enabled,
+        ["worldSize"] = WorldSize,
+        ["rank"] = Rank,
+        ["backend"] = Backend.ToString(),
+        ["sharedMemoryQueue"] = SharedMemoryQueue,
+        ["shuffleBatchNormalization"] = ShuffleBatchNormalization,
+        ["syncBatchNorm"] = SyncBatchNorm?.ToString() ?? "published",
+    };
 }
 
-/// <summary>
-/// Optimizer types optimized for SSL training.
-/// </summary>
+/// <summary>The optimizers of self-supervised pretraining.</summary>
 public enum SelfSupervisedLearningOptimizerType
 {
-    /// <summary>
-    /// Standard SGD with momentum.
-    /// </summary>
+    /// <summary>Stochastic gradient descent with momentum (MoCo, SimSiam).</summary>
     SGD,
 
-    /// <summary>
-    /// Adam optimizer (good for small batches).
-    /// </summary>
+    /// <summary>Adam with the weight decay in the gradient.</summary>
     Adam,
 
-    /// <summary>
-    /// AdamW with decoupled weight decay.
-    /// </summary>
+    /// <summary>Adam with decoupled weight decay (MoCo v3, DINO, iBOT, MAE).</summary>
     AdamW,
 
-    /// <summary>
-    /// LARS (Layer-wise Adaptive Rate Scaling) - recommended for large batch SSL.
-    /// </summary>
+    /// <summary>Momentum with a rate per layer (SimCLR, BYOL, Barlow Twins).</summary>
     LARS,
 
-    /// <summary>
-    /// LAMB (Layer-wise Adaptive Moments for Batch training) - good for transformers.
-    /// </summary>
-    LAMB
+    /// <summary>Adam with a rate per layer, for very large batches.</summary>
+    LAMB,
 }
 
-/// <summary>
-/// Communication backends for distributed SSL training.
-/// </summary>
+/// <summary>How several workers talk to each other.</summary>
 public enum SelfSupervisedLearningCommunicationBackend
 {
-    /// <summary>
-    /// In-memory communication (single machine, testing).
-    /// </summary>
+    /// <summary>Threads of one process.</summary>
     InMemory,
 
-    /// <summary>
-    /// NCCL backend (NVIDIA GPUs, best for multi-GPU).
-    /// </summary>
+    /// <summary>NVIDIA's library for graphics cards.</summary>
     NCCL,
 
-    /// <summary>
-    /// MPI backend (multi-node, HPC clusters).
-    /// </summary>
+    /// <summary>The Message Passing Interface.</summary>
     MPI,
 
-    /// <summary>
-    /// Gloo backend (CPU or fallback).
-    /// </summary>
-    Gloo
+    /// <summary>Facebook's Gloo.</summary>
+    Gloo,
 }

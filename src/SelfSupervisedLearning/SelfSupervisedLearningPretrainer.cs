@@ -5,90 +5,55 @@ using AiDotNet.Tensors.LinearAlgebra;
 
 namespace AiDotNet.SelfSupervisedLearning;
 
-/// <summary>
-/// Runs a default self-supervised pretraining loop over unlabeled data with representation-collapse
-/// monitoring and an optional linear-probe quality estimate.
-/// </summary>
+/// <summary>Runs the pretraining the builder was configured with and measures what the encoder learned.</summary>
 internal static class SelfSupervisedLearningPretrainer
 {
-    /// <summary>
-    /// Pretrains <paramref name="method"/> on <paramref name="data"/> for the given epochs, watching for
-    /// representation collapse and (when <paramref name="targets"/> is supplied) probing representation
-    /// quality with a ridge linear model.
-    /// </summary>
+    /// <summary>Pretrains the method's encoder.</summary>
+    /// <param name="method">The method.</param>
+    /// <param name="data">The samples, in the shape the encoder takes.</param>
+    /// <param name="targets">One target per sample, or null. They only measure the encoder.</param>
+    /// <param name="config">The settings.</param>
+    /// <param name="collapseThreshold">Spread of the encoder's output below which it counts as collapsed.</param>
     public static SelfSupervisedLearningPretrainingResult<T> Run<T>(
-        ISelfSupervisedLearningMethod<T> method,
-        Tensor<T> data,
-        Vector<T>? targets,
-        int epochs,
-        int batchSize,
+        ISelfSupervisedLearningMethod<T> method, Tensor<T> data, Vector<T>? targets, SelfSupervisedLearningConfig<T> config,
         double collapseThreshold = 1e-3)
     {
         var numOps = MathHelper.GetNumericOperations<T>();
-        int n = data.Shape[0];
-        int d = data.Length / n;
-        int b = Math.Max(1, Math.Min(batchSize, n));
-
-        var epochLosses = new List<double>(epochs);
-        int steps = 0;
-
-        for (int epoch = 0; epoch < epochs; epoch++)
-        {
-            double epochLoss = 0;
-            int batches = 0;
-            for (int start = 0; start < n; start += b)
-            {
-                int count = Math.Min(b, n - start);
-                var batch = Slice(data, start, count, d, numOps);
-                var stepResult = method.TrainStep(batch);
-                epochLoss += numOps.ToDouble(stepResult.Loss);
-                batches++;
-                steps++;
-            }
-
-            epochLosses.Add(batches > 0 ? epochLoss / batches : 0.0);
-        }
-
-        // Collapse check: spread of the encoder's representations across a batch.
-        double repStd = RepresentationStdDev(method, Slice(data, 0, Math.Min(b, n), d, numOps), numOps);
-        bool collapsed = repStd < collapseThreshold;
-
-        // Linear probe: how well the learned representations linearly predict the targets (in-sample).
-        double? probeR2 = targets is null ? null : LinearProbeR2(method, data, targets, numOps);
-
+        var session = new SelfSupervisedLearningSession<T>(method, config);
+        var trained = session.Train(data, EvaluationData(data, targets, config));
+        var features = SampleRows.Encode(method.Encode, data);
+        double spread = features.Shape[0] < 2 || features.Shape[1] == 0 ? 0 : FeatureStdDev(features);
+        var losses = session.GetHistory().LossHistory.Select(numOps.ToDouble).ToList();
         return new SelfSupervisedLearningPretrainingResult<T>
         {
             MethodName = method.Name,
-            EpochsRun = epochs,
-            StepsRun = steps,
-            FinalLoss = epochLosses.Count > 0 ? epochLosses[^1] : 0.0,
-            EpochLosses = epochLosses,
-            CollapseDetected = collapsed,
-            RepresentationStdDev = repStd,
-            LinearProbeR2 = probeR2,
+            EpochsRun = trained.EpochsTrained,
+            StepsRun = session.GlobalStep,
+            FinalLoss = losses.Count > 0 ? losses[^1] : 0,
+            EpochLosses = losses,
+            CollapseDetected = spread < collapseThreshold,
+            RepresentationStdDev = spread,
+            LinearProbeR2 = targets is null ? null : RidgeR2(features, targets.AsTensor().Reshape(targets.Length, 1)),
+            KNNAccuracy = trained.KNNAccuracy,
+            LinearAccuracy = trained.LinearEvaluation?.FinalValidAccuracy,
         };
     }
 
-    private static Tensor<T> Slice<T>(Tensor<T> data, int start, int count, int d, INumericOperations<T> numOps)
+    // Targets that are classes: whole numbers from 0, each used by several samples. Every fifth sample is held out.
+    private static SelfSupervisedLearningEvaluationData<T>? EvaluationData<T>(
+        Tensor<T> data, Vector<T>? targets, SelfSupervisedLearningConfig<T> config)
     {
-        // Rows [start, start + count) of the data viewed as [n, d]
-        var batch = new Tensor<T>(new[] { count, d });
-        data.Contiguous().AsSpan().Slice(start * d, count * d).CopyTo(batch.AsWritableSpan());
-
-        return batch;
-    }
-
-    private static double RepresentationStdDev<T>(ISelfSupervisedLearningMethod<T> method, Tensor<T> batch, INumericOperations<T> numOps)
-    {
-        var repr = method.Encode(batch);
-        int rows = repr.Shape[0];
-        int k = repr.Length / rows;
-        if (rows < 2 || k == 0)
-        {
-            return 0.0;
-        }
-
-        return FeatureStdDev(repr.Contiguous().Reshape(rows, k));
+        if (targets is null || targets.Length < 10 || !(config.EnableKNNEvaluation || config.EnableLinearEvaluation)) return null;
+        var numOps = MathHelper.GetNumericOperations<T>();
+        var values = targets.Select(numOps.ToDouble).ToArray();
+        if (values.Any(value => value < 0 || value > int.MaxValue || value != Math.Floor(value))) return null;
+        var labels = values.Select(value => (int)value).ToArray();
+        if (labels.Max() + 1 > labels.Length / 2 || labels.Distinct().Count() < 2) return null;
+        var held = Enumerable.Range(0, labels.Length).Where(sample => sample % 5 == 4).ToArray();
+        var kept = Enumerable.Range(0, labels.Length).Where(sample => sample % 5 != 4).ToArray();
+        return new SelfSupervisedLearningEvaluationData<T>(
+            SampleRows.Take(data, kept), kept.Select(sample => labels[sample]).ToArray(),
+            SampleRows.Take(data, held), held.Select(sample => labels[sample]).ToArray());
     }
 
     /// <summary>
@@ -105,20 +70,6 @@ internal static class SelfSupervisedLearningPretrainer
             engine.ReduceSum(engine.TensorMultiply(centered, centered), new[] { 0 }, keepDims: false), (double)(rows - 1));
 
         return engine.TensorMean(engine.TensorSqrt(variance));
-    }
-
-    private static double LinearProbeR2<T>(ISelfSupervisedLearningMethod<T> method, Tensor<T> data, Vector<T> targets, INumericOperations<T> numOps)
-    {
-        int n = data.Shape[0];
-        int d = data.Length / n;
-        var features = method.Encode(Slice(data, 0, n, d, numOps));
-        int k = features.Length / n;
-        if (k == 0 || n < 2)
-        {
-            return 0.0;
-        }
-
-        return RidgeR2(features.Contiguous().Reshape(n, k), targets.AsTensor().Reshape(targets.Length, 1));
     }
 
     /// <summary>

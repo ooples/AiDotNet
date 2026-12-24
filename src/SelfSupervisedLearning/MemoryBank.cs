@@ -289,4 +289,49 @@ public class MemoryBank<T> : IMemoryBank<T>
             _currentSize = index + 1;
         }
     }
+
+    /// <inheritdoc />
+    public IMemoryBank<T> Clone()
+    {
+        var copy = new MemoryBank<T>(_capacity, _embeddingDim) { _currentSize = _currentSize, _pointer = _pointer };
+        _storage.AsSpan().CopyTo(copy._storage);
+        return copy;
+    }
+
+    /// <summary>Fills the queue with random directions, as MoCo starts, so that every step sees the same number of negatives.</summary>
+    internal void FillWithRandomDirections(Random random)
+    {
+        for (int row = 0; row < _capacity; row++)
+        {
+            var values = new double[_embeddingDim];
+            double squared = 0;
+            for (int i = 0; i < values.Length; i++)
+            {
+                values[i] = random.NextGaussian();
+                squared += values[i] * values[i];
+            }
+
+            double scale = 1 / Math.Sqrt(Math.Max(squared, 1e-24));
+            for (int i = 0; i < values.Length; i++) _storage[row * _embeddingDim + i] = NumOps.FromDouble(values[i] * scale);
+        }
+
+        _currentSize = _capacity;
+        _pointer = 0;
+    }
+
+    internal void Write(BinaryWriter writer)
+    {
+        writer.Write(_currentSize);
+        writer.Write(_pointer);
+        MethodState.Write(writer, new Tensor<T>(_storage, new[] { _capacity, _embeddingDim }));
+    }
+
+    internal void Read(BinaryReader reader)
+    {
+        _currentSize = reader.ReadInt32();
+        _pointer = reader.ReadInt32();
+        var saved = new Tensor<T>(new[] { _capacity, _embeddingDim });
+        MethodState.Read(reader, saved);
+        saved.AsSpan().CopyTo(_storage);
+    }
 }

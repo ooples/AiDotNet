@@ -2,39 +2,20 @@ using AiDotNet.Attributes;
 using AiDotNet.Enums;
 using AiDotNet.Interfaces;
 using AiDotNet.SelfSupervisedLearning.Losses;
+using AiDotNet.Validation;
 
 namespace AiDotNet.SelfSupervisedLearning;
 
 /// <summary>
-/// DINO: Self-Distillation with No Labels - a self-supervised method for Vision Transformers.
+/// DINO (Caron et al. 2021): the student sees large and small crops of an image and learns to give the answer its teacher gives for the
+/// other large crop.
 /// </summary>
-/// <typeparam name="T">The numeric type used for computations.</typeparam>
+/// <typeparam name="T">The numeric type used for computations (typically float or double).</typeparam>
 /// <remarks>
-/// <para><b>For Beginners:</b> DINO is a self-supervised method specifically designed for
-/// Vision Transformers (ViT). It learns by having a student network predict the output
-/// of a teacher network, where the teacher is an EMA of the student.</para>
-///
-/// <para><b>Key innovations:</b></para>
-/// <list type="bullet">
-/// <item><b>Self-distillation:</b> Student learns from teacher's soft labels</item>
-/// <item><b>Centering and sharpening:</b> Prevents collapse without negative samples</item>
-/// <item><b>Multi-crop training:</b> Uses global and local crops for efficiency</item>
-/// <item><b>Emergent properties:</b> Learns features that segment objects without supervision</item>
-/// </list>
-///
-/// <para><b>Architecture:</b></para>
-/// <code>
-/// Global views → Teacher → Softmax(z/τ_t - center) → P_t
-/// All views → Student → Softmax(z/τ_s) → P_s
-/// Loss: Cross-entropy(P_s, P_t)
-/// </code>
-///
-/// <para><b>Reference:</b> Caron et al., "Emerging Properties in Self-Supervised Vision
-/// Transformers" (ICCV 2021)</para>
-///
-/// <para><b>Best for:</b> Vision Transformers, emergent attention properties.</para>
-/// <para><b>Pros:</b> Emergent attention maps, strong ViT performance.</para>
-/// <para><b>Cons:</b> Primarily designed for Vision Transformers.</para>
+/// <para>A moving centre is taken off the teacher's answers and a low temperature sharpens them; together they keep all images from
+/// getting one answer. Encoders that return all tokens, <c>[samples, tokens, width]</c>, are used with their first token.</para>
+/// <para><b>For Beginners:</b> With a vision transformer the features it learns separate objects from the background, though no label
+/// says where an object is. Small crops need an encoder that accepts their size.</para>
 /// </remarks>
 [ModelDomain(ModelDomain.Vision)]
 [ModelCategory(ModelCategory.NeuralNetwork)]
@@ -44,55 +25,48 @@ namespace AiDotNet.SelfSupervisedLearning;
 [ModelComplexity(ModelComplexity.High)]
 [ModelInput(typeof(Tensor<>), typeof(Tensor<>))]
 [ResearchPaper("Emerging Properties in Self-Supervised Vision Transformers", "https://arxiv.org/abs/2104.14294", Year = 2021, Authors = "Mathilde Caron, Hugo Touvron, Ishan Misra, Hervé Jégou, Julien Mairal, Piotr Bojanowski, Armand Joulin")]
-public class DINO<T> : TeacherStudentSSL<T>
+public partial class DINO<T> : TeacherStudentSSL<T>
 {
-    private readonly DINOLoss<T> _loss;
-    private readonly int _outputDim;
+    /// <summary>The moving average of the teacher's answers.</summary>
+    [Buffer]
+    private readonly CenteringMechanism<T> _center;
 
-    /// <inheritdoc />
-    /// <remarks>
-    /// Caron et al. 2021, Alg. 1 with multi-crop (Sec. 3.1): the student's distribution for every crop is matched to the
-    /// teacher's sharpened, centered distribution for each global crop other than itself, averaged over those pairs
-    /// (2 + 2 x local crops of them). The teacher sees only the two global crops and carries no gradient; it follows by
-    /// EMA, and the center advances once per step from the teacher's outputs.
-    /// </remarks>
-    protected override Tensor<T> ComputeObjective(Tensor<T> view1, Tensor<T> view2)
+    [Scratch]
+    private IReadOnlyList<Tensor<T>> _localViews = [];
+
+    [Scratch]
+    private Tensor<T>? _pendingTeacherOutput;
+
+    /// <summary>Creates DINO with its published head.</summary>
+    /// <param name="encoder">The network that learns.</param>
+    /// <param name="encoderOutputDimension">The width of the encoder's output.</param>
+    /// <param name="config">The settings, or null for the published ones.</param>
+    public DINO(INeuralNetwork<T> encoder, int encoderOutputDimension, SelfSupervisedLearningConfig<T>? config = null)
+        : this(encoder, Head(encoderOutputDimension, 65536, null, config), config)
     {
-        var s1 = ForwardStudent(view1);
-        var s2 = ForwardStudent(view2);
-        var t1 = ForwardTeacher(view1);
-        var t2 = ForwardTeacher(view2);
-        var loss = Engine.TensorAdd(
-            _loss.ComputeDifferentiableLoss(s1, t2, updateCenter: false),
-            _loss.ComputeDifferentiableLoss(s2, t1, updateCenter: false));
-        int pairs = 2;
-        foreach (var local in LocalViews)
-        {
-            var s = ForwardStudent(local);
-            loss = Engine.TensorAdd(loss, Engine.TensorAdd(
-                _loss.ComputeDifferentiableLoss(s, t1, updateCenter: false),
-                _loss.ComputeDifferentiableLoss(s, t2, updateCenter: false)));
-            pairs += 2;
-        }
-        return Engine.TensorMultiplyScalar(loss, NumOps.FromDouble(1.0 / pairs));
     }
 
-    /// <inheritdoc />
-    protected override void AfterOptimizerStep()
+    /// <summary>Creates DINO with a head of your own.</summary>
+    /// <param name="encoder">The network that learns.</param>
+    /// <param name="projector">The head.</param>
+    /// <param name="config">The settings, or null for the published ones.</param>
+    public DINO(INeuralNetwork<T> encoder, IProjectorHead<T> projector, SelfSupervisedLearningConfig<T>? config = null)
+        : this(encoder, projector, null, config)
     {
-        base.AfterOptimizerStep();
-        if (_lastStepView1 is { } v1 && _lastStepView2 is { } v2)
-        {
-            using (new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>())
-            {
-                var t1 = ForwardTeacher(v1);
-                var t2 = ForwardTeacher(v2);
-                _loss.UpdateCenter(Engine.Concat(new[] { t1, t2 }, 0));
-            }
-            _lastStepView1 = null;
-            _lastStepView2 = null;
-        }
     }
+
+    private protected DINO(INeuralNetwork<T> encoder, IProjectorHead<T> projector, IProjectorHead<T>? teacherProjector, SelfSupervisedLearningConfig<T>? config)
+        : base(encoder, projector, config, config?.DINO?.BaseMomentum ?? 0.996, config?.DINO?.FinalMomentum ?? 1, teacherProjector)
+    {
+        _center = new CenteringMechanism<T>(projector.OutputDimension, Settings.CenterMomentum ?? 0.9);
+    }
+
+    private protected static PrototypeHead<T> Head(int width, int outputs, int? patchOutputs, SelfSupervisedLearningConfig<T>? config)
+        => new(width, config?.ProjectorOutputDimension ?? outputs, config?.ProjectorHiddenDimension ?? 2048,
+            config?.DINO?.BottleneckDimension ?? 256, config?.ProjectorLayers ?? 3, config?.DINO?.UseBatchNormInHead ?? false,
+            config?.DINO?.LearnPrototypeLength ?? false, patchOutputs, config?.Seed);
+
+    private protected DINOConfig Settings => _config.DINO ?? new DINOConfig();
 
     /// <inheritdoc />
     public override string Name => "DINO";
@@ -100,77 +74,165 @@ public class DINO<T> : TeacherStudentSSL<T>
     /// <inheritdoc />
     public override SelfSupervisedLearningMethodCategory Category => SelfSupervisedLearningMethodCategory.SelfDistillation;
 
-    /// <summary>
-    /// Initializes a new instance of the DINO class.
-    /// </summary>
-    /// <param name="studentEncoder">The student encoder (ViT recommended).</param>
-    /// <param name="teacherEncoder">The teacher encoder (momentum-updated copy).</param>
-    /// <param name="studentProjector">Projection head for student.</param>
-    /// <param name="teacherProjector">Projection head for teacher.</param>
-    /// <param name="outputDim">Output dimension of the projection heads.</param>
-    /// <param name="config">Optional SSL configuration.</param>
-    public DINO(
-        INeuralNetwork<T> studentEncoder,
-        IMomentumEncoder<T> teacherEncoder,
-        IProjectorHead<T> studentProjector,
-        IProjectorHead<T> teacherProjector,
-        int outputDim = 65536,
-        SelfSupervisedLearningConfig<T>? config = null)
-        : base(studentEncoder, teacherEncoder, studentProjector, teacherProjector,
-               outputDim, config ?? new SelfSupervisedLearningConfig<T>())
+    /// <summary>Gets the number of small crops the method uses when the settings name none.</summary>
+    private protected virtual int DefaultLocalCrops => 8;
+
+    /// <summary>Gets the epochs over which the teacher's temperature rises when the settings name none.</summary>
+    private protected virtual int DefaultTemperatureWarmupEpochs => 0;
+
+    private protected IReadOnlyList<Tensor<T>> LocalViews => _localViews;
+
+    /// <inheritdoc />
+    protected override ViewAugmentation FirstView => SelfSupervisedLearningAugmentationPolicies<T>.DINOFirst;
+
+    /// <inheritdoc />
+    protected override ViewAugmentation SecondView => SelfSupervisedLearningAugmentationPolicies<T>.DINOSecond;
+
+    /// <inheritdoc />
+    protected override SelfSupervisedLearningRecipe Recipe => new()
     {
-        _outputDim = outputDim;
+        Optimizer = SelfSupervisedLearningOptimizerType.AdamW,
+        Epochs = 100,
+        BatchSize = 64,
+        LearningRate = 5e-4,
+        FinalLearningRate = 1e-6,
+        WarmupEpochs = 10,
+        WarmupEndsAtFullRate = true,
+        WeightDecay = 0.04,
+        FinalWeightDecay = 0.4,
+        GradientClipNorm = 3,
+        ClipPerParameter = true,
+    };
 
-        var dinoConfig = _config.DINO ?? new DINOConfig();
-        var studentTemp = dinoConfig.StudentTemperature ?? 0.1;
-        var teacherTemp = dinoConfig.TeacherTemperatureStart ?? 0.04;
-        var centerMomentum = dinoConfig.CenterMomentum ?? 0.9;
+    /// <summary>Gets the student's temperature.</summary>
+    protected override double DefaultTemperature => Settings.StudentTemperature ?? 0.1;
 
-        _loss = new DINOLoss<T>(outputDim, studentTemp, teacherTemp, centerMomentum);
+    /// <summary>Gets the teacher's temperature in the current epoch.</summary>
+    public double TeacherTemperature => Warmup(Settings.TeacherTemperatureStart ?? 0.04,
+        Settings.TeacherTemperatureEnd ?? Settings.TeacherTemperatureStart ?? 0.04);
 
-        // Multi-crop: the paper's two global crops (the views a training step compares) and any number of local ones.
-        NumGlobalCrops = dinoConfig.NumGlobalCrops ?? 2;
-        if (NumGlobalCrops != 2)
-            throw new ArgumentException($"DINO trains on two global crops; NumGlobalCrops is {NumGlobalCrops}.", nameof(config));
-        // DINOConfig's documented default, the official recipe's local_crops_number of 8.
-        NumLocalCrops = dinoConfig.NumLocalCrops ?? 8;
-        if (NumLocalCrops < 0)
-            throw new ArgumentException($"NumLocalCrops must be non-negative; got {NumLocalCrops}.", nameof(config));
+    private protected double Warmup(double start, double end)
+    {
+        int epochs = Settings.TeacherTemperatureWarmupEpochs ?? DefaultTemperatureWarmupEpochs;
+        return _currentEpoch >= epochs ? end : epochs == 1 ? start : start + (end - start) * _currentEpoch / (epochs - 1);
+    }
+
+    /// <summary>The last layer stays as it is during the first epochs, which steadies the start.</summary>
+    /// <param name="parameter">The parameter.</param>
+    /// <param name="scheduled">The rate of the schedule.</param>
+    protected override double? LearningRateFor(Tensor<T> parameter, double scheduled)
+        => _currentEpoch < (Settings.FreezeLastLayerEpochs ?? 1) && _projector is PrototypeHead<T> head
+            && head.LastLayer.Any(tensor => ReferenceEquals(tensor, parameter))
+            ? null
+            : base.LearningRateFor(parameter, scheduled);
+
+    /// <inheritdoc />
+    protected override (Tensor<T> View1, Tensor<T> View2) CreateViews(
+        Tensor<T> batch, SelfSupervisedLearningAugmentationContext<T>? augmentationContext)
+    {
+        var views = base.CreateViews(batch, augmentationContext);
+        if (augmentationContext?.LocalViews is { } given)
+        {
+            if (given.Any(view => view is null || view.Shape[0] != batch.Shape[0]))
+                throw new ArgumentException("Every small crop needs one crop of each sample.", nameof(augmentationContext));
+            _localViews = given;
+            return views;
+        }
+
+        int count = augmentationContext?.PrecomputedView is null ? Settings.NumLocalCrops ?? DefaultLocalCrops : 0;
+        var local = _config.LocalViewAugmentation ?? SelfSupervisedLearningAugmentationPolicies<T>.DINOLocal;
+        if (_config.LocalViewAugmentation is null) local.OutputSize = Settings.LocalCropSize;
+        var policies = new SelfSupervisedLearningAugmentationPolicies<T>(StepRandom);
+        _localViews = Enumerable.Range(0, count).Select(_ => policies.Apply(batch, local)).ToArray();
+        return views;
+    }
+
+    /// <inheritdoc />
+    protected override Tensor<T> ComputeObjective(Tensor<T> view1, Tensor<T> view2)
+    {
+        var large = Engine.TensorConcatenate(new[] { view1, view2 }, 0);
+        var teacher = TeacherClasses(large);
+        var features = ClassToken(EncodeForTraining(large));
+        if (_localViews.Count > 0)
+            features = Engine.TensorConcatenate(new[]
+            {
+                features, ClassToken(EncodeForTraining(Engine.TensorConcatenate(_localViews.ToArray(), 0))),
+            }, 0);
+        return ClassLoss(Projector.Project(features), teacher, view1.Shape[0]);
+    }
+
+    private Tensor<T> TeacherClasses(Tensor<T> large)
+    {
+        using var noGrad = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
+        return TeacherProjector.Project(ClassToken(TeacherEncoder.Encode(large)));
     }
 
     /// <summary>
-    /// Creates a DINO instance with default configuration.
+    /// The mean cross-entropy between the teacher's answer for each large crop and the student's for every other crop. It remembers
+    /// the teacher's answers for the centre.
     /// </summary>
-    /// <param name="encoder">The backbone encoder (ViT recommended).</param>
-    /// <param name="createEncoderCopy">Function to create a copy of the encoder for teacher.</param>
-    /// <param name="encoderOutputDim">Output dimension of the encoder.</param>
-    /// <param name="projectionDim">Dimension of the projection space (default: 256).</param>
-    /// <param name="hiddenDim">Hidden dimension of the projector MLP (default: 2048).</param>
-    /// <param name="outputDim">Output dimension for softmax (default: 65536).</param>
-    /// <returns>A configured DINO instance.</returns>
-    public static DINO<T> Create(
-        INeuralNetwork<T> encoder,
-        Func<INeuralNetwork<T>, INeuralNetwork<T>> createEncoderCopy,
-        int encoderOutputDim,
-        int projectionDim = 256,
-        int hiddenDim = 2048,
-        int outputDim = 65536)
+    /// <param name="student">The student's outputs for all crops, one crop after the other.</param>
+    /// <param name="teacher">The teacher's outputs for the two large crops.</param>
+    /// <param name="samples">Images in the batch.</param>
+    private protected Tensor<T> ClassLoss(Tensor<T> student, Tensor<T> teacher, int samples)
     {
-        // Create projectors with DINO-specific output dimension
-        var studentProjector = new MLPProjector<T>(
-            encoderOutputDim, hiddenDim, outputDim, useBatchNormOnOutput: true);
-        var teacherProjector = new MLPProjector<T>(
-            encoderOutputDim, hiddenDim, outputDim, useBatchNormOnOutput: true);
+        _pendingTeacherOutput = teacher;
+        var targets = Sharpen(teacher, _center, TeacherTemperature);
+        var logs = LogProbabilities(student);
+        int crops = student.Shape[0] / samples, width = student.Shape[1];
+        Tensor<T>? total = null;
+        for (int large = 0; large < 2; large++)
+        {
+            var target = Engine.TensorSlice(targets, new[] { large * samples, 0 }, new[] { samples, width });
+            for (int crop = 0; crop < crops; crop++)
+            {
+                if (crop == large) continue;
+                var term = Engine.ReduceSum(Engine.TensorMultiply(
+                    target, Engine.TensorSlice(logs, new[] { crop * samples, 0 }, new[] { samples, width })), null, keepDims: false);
+                total = total is null ? term : Engine.TensorAdd(total, term);
+            }
+        }
 
-        // Copy projector parameters
-        ProjectorParameterTransfer<T>.Copy(studentProjector, teacherProjector);
+        if (total is null) throw new InvalidOperationException("DINO needs two large crops.");
+        return Engine.TensorMultiplyScalar(total, NumOps.FromDouble(-1.0 / (2 * (crops - 1) * samples)));
+    }
 
-        // Create teacher encoder
-        var encoderCopy = createEncoderCopy(encoder);
-        var teacherEncoder = new MomentumEncoder<T>(encoderCopy, 0.996);
+    private protected Tensor<T> LogProbabilities(Tensor<T> student)
+        => ObjectiveOps.LogSoftmax(Engine.TensorDivideScalar(student, NumOps.FromDouble(GetEffectiveTemperature())), axis: 1);
 
-        return new DINO<T>(encoder, teacherEncoder, studentProjector, teacherProjector, outputDim);
-    
+    private protected static Tensor<T> Sharpen(Tensor<T> teacher, CenteringMechanism<T> center, double temperature)
+    {
+        using var noGrad = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
+        return Engine.TensorExp(ObjectiveOps.LogSoftmax(
+            Engine.TensorDivideScalar(center.ApplyCenter(teacher), NumOps.FromDouble(temperature)), axis: 1));
+    }
 
-}
+    private protected static Tensor<T> ClassToken(Tensor<T> output)
+        => output.Rank == 3
+            ? Engine.Reshape(Engine.TensorSlice(output, new[] { 0, 0, 0 }, new[] { output.Shape[0], 1, output.Shape[2] }),
+                new[] { output.Shape[0], output.Shape[2] })
+            : output;
+
+    /// <inheritdoc />
+    protected override void AfterOptimizerStep()
+    {
+        base.AfterOptimizerStep();
+        if (_pendingTeacherOutput is { } output) UpdateCenter(_center, output);
+        _pendingTeacherOutput = null;
+        _localViews = [];
+    }
+
+    /// <summary>Moves a centre towards the mean of the teacher's outputs on all workers.</summary>
+    private protected void UpdateCenter(CenteringMechanism<T> center, Tensor<T> output)
+    {
+        using var noGrad = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
+        center.Update(GatherRows(Engine.ReduceMean(output, new[] { 0 }, keepDims: true)));
+    }
+
+    /// <inheritdoc />
+    public override void Reset()
+    {
+        base.Reset();
+        _center.Reset();
+    }
 }
