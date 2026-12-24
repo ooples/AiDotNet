@@ -82,6 +82,7 @@ public partial class PointLLM<T> : VisionLanguageModelBase<T>, IThreeDVisionLang
     private static readonly string[] AddedTokens = { "[PAD]", "<p_start>", "<p_end>" };
 
     private readonly PointLLMOptions _options;
+    private readonly PointLLMTrainingStage _trainingStage;
     private readonly IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> _optimizer;
     private bool _disposed;
     private PointLlmNetwork<T>? _network;
@@ -96,11 +97,12 @@ public partial class PointLLM<T> : VisionLanguageModelBase<T>, IThreeDVisionLang
         IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null)
         : base(architecture)
     {
-        _options = options ?? new PointLLMOptions();
+        _options = options?.Clone() ?? new PointLLMOptions();
+        _trainingStage = _options.TrainingStage;
         Options = _options;
         _optimizer = optimizer
             ?? PaperOptimizerFactory.CreateFor<T, Tensor<T>, Tensor<T>>(this,
-                phase: _options.TrainingStage == PointLLMTrainingStage.FeatureAlignment ? TrainingPhase.PreTraining : TrainingPhase.FineTuning)
+                phase: _trainingStage == PointLLMTrainingStage.FeatureAlignment ? TrainingPhase.PreTraining : TrainingPhase.FineTuning)
             ?? throw new InvalidOperationException("PointLLM declares its paper recipe.");
         base.EmbeddingDim = _options.LlmHidden;
         InitializeLayers();
@@ -191,7 +193,7 @@ public partial class PointLLM<T> : VisionLanguageModelBase<T>, IThreeDVisionLang
         if (_trainable is null)
         {
             var layers = new List<NeuralNetworks.Layers.LayerBase<T>>(Network.Projector);
-            if (_options.TrainingStage == PointLLMTrainingStage.InstructionTuning) layers.AddRange(Network.LanguageLayers);
+            if (_trainingStage == PointLLMTrainingStage.InstructionTuning) layers.AddRange(Network.LanguageLayers);
             else layers.Add(TokenTable);
             _trainable = new HashSet<Tensor<T>>(AiDotNet.Training.TapeTrainingStep<T>.CollectParameters(layers),
                 TensorReferenceComparer<Tensor<T>>.Instance);
@@ -265,15 +267,19 @@ public partial class PointLLM<T> : VisionLanguageModelBase<T>, IThreeDVisionLang
         => Tokenizer.Decode(Answer(pointCloud, question, history ?? Array.Empty<VisualConversationTurn<T>>(), maxNewTokens)
             .Where(id => id != Tokenizer.EosId)).Trim();
 
-    /// <summary>The token ids of the answer <see cref="Chat"/> gives, without the end-of-sentence token.</summary>
+    /// <summary>Returns one vector of unnormalized token logits per greedy decoding step for a single cloud.</summary>
+    /// <returns>A tensor <c>[steps, vocabulary]</c>. The final row includes the end-of-sentence decision when
+    /// generation stops at that token. For decoded text, use <see cref="Chat"/>.</returns>
     public Tensor<T> GenerateFrom3D(Tensor<T> pointCloud, string prompt)
     {
-        var ids = Answer(pointCloud, prompt, Array.Empty<VisualConversationTurn<T>>(), null).Where(id => id != Tokenizer.EosId).Select(id => (double)id).ToArray();
-        return new Tensor<T>(ConversionsHelper.FromDoubles<T>(ids), new[] { ids.Length });
+        var rows = new List<Tensor<T>>();
+        Answer(pointCloud, prompt, Array.Empty<VisualConversationTurn<T>>(), null, rows);
+        return Engine.TensorStack(rows.ToArray(), 0);
     }
 
     // Greedy decoding, the paper's equation 2: the likeliest token each time, until </s>.
-    private List<int> Answer(Tensor<T> pointCloud, string question, IReadOnlyList<VisualConversationTurn<T>> history, int? maxNewTokens)
+    private List<int> Answer(Tensor<T> pointCloud, string question, IReadOnlyList<VisualConversationTurn<T>> history,
+        int? maxNewTokens, List<Tensor<T>>? stepLogits = null)
     {
         ThrowIfDisposed();
         if (string.IsNullOrWhiteSpace(question)) throw new ArgumentException("The question is empty.", nameof(question));
@@ -294,7 +300,9 @@ public partial class PointLLM<T> : VisionLanguageModelBase<T>, IThreeDVisionLang
         while (true)
         {
             var (_, logits) = Network.Llm.Forward(embeddings, null, null, cache, lastLogitsOnly: true);
-            int next = Audio.AudioEngineOps.FirstArgMaxSequential(Engine, logits ?? throw new InvalidOperationException("PointLLM's LLaMA has a head."));
+            var scores = logits ?? throw new InvalidOperationException("PointLLM's LLaMA has a head.");
+            stepLogits?.Add(Engine.Reshape(scores, new[] { scores.Length }));
+            int next = Audio.AudioEngineOps.FirstArgMaxSequential(Engine, scores);
             answer.Add(next);
             if (next == Tokenizer.EosId || answer.Count >= limit) return answer;
             embeddings = Network.Llm.Embed(new[,] { { next } });
@@ -351,10 +359,12 @@ public partial class PointLLM<T> : VisionLanguageModelBase<T>, IThreeDVisionLang
     public T Train(VisualConversation<T> sample)
     {
         ThrowIfDisposed();
+        if (_options.TrainingStage != _trainingStage)
+            throw new InvalidOperationException($"This PointLLM was initialized for {_trainingStage}. Construct a new model to change the training stage and its optimizer.");
         var (ids, labels) = Supervision(sample);
         var features = Features(Cloud(sample));   // the encoder is frozen: once per step, outside the differentiated part
         T Step() => TrainWithCustomObjective(features, features, (x, _) => Loss(x, ids, labels), _optimizer);
-        if (_options.TrainingStage == PointLLMTrainingStage.InstructionTuning) return Step();
+        if (_trainingStage == PointLLMTrainingStage.InstructionTuning) return Step();
 
         // Feature alignment adjusts only <p_start> and <p_end>, which end the token table; the optimizer sees the whole table.
         int frozen = Tokenizer.IdOf("<p_start>") * _options.LlmHidden;
@@ -427,7 +437,7 @@ public partial class PointLLM<T> : VisionLanguageModelBase<T>, IThreeDVisionLang
             Complexity = _options.PointEncoderLayers + _options.LlmLayers,
         };
         m.AdditionalInfo["Architecture"] = "PointLLM";
-        m.AdditionalInfo["TrainingStage"] = _options.TrainingStage.ToString();
+        m.AdditionalInfo["TrainingStage"] = _trainingStage.ToString();
         return m;
     }
 

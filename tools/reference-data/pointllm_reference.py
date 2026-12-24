@@ -15,7 +15,7 @@ paper's description and from published implementations of its parts:
 The added tokens are [PAD], <p_start> and <p_end>: the paper gives the vocabulary size (32003), not their order.
 Small sizes keep the structure. Every parameter and buffer is generated from its name on both sides (synthetic()), so the
 fixture stores no weights. It records the ids and labels, the encoder's output, the projected tokens, the loss, the loss
-after one SGD step of each training stage, and a greedy answer.
+after one SGD step of each training stage, and the full vocabulary logits and selected token at each greedy step.
 The prefixes point_encoder and projector are this library's own names.
 Default: verify; --write: regenerate tests/AiDotNet.Tests/VisionLanguage/ReferenceData/pointllm_reference.json.
 """
@@ -240,10 +240,12 @@ def compute():
     parts = build(pieces)
     features, tokens, loss = forward(parts, prepared, ids, labels)
 
-    answer = []
+    answer, answer_logits = [], []
     with torch.no_grad():
         while len(answer) < NEW_TOKENS:
-            answer.append(int(parts[2](inputs_embeds=sequence(parts[2], prompt_ids + answer, tokens)[0]).logits[0, -1].argmax()))
+            logits = parts[2](inputs_embeds=sequence(parts[2], prompt_ids + answer, tokens)[0]).logits[0, -1]
+            answer_logits.extend(logits.tolist())
+            answer.append(int(logits.argmax()))
             if answer[-1] == 2:
                 break
 
@@ -264,7 +266,7 @@ def compute():
 
     return {"conversation": conversation, "ids": ids, "labels": labels, "features": features.flatten().tolist(),
             "tokens": tokens.flatten().tolist(), "loss": loss.item(), "loss_after_alignment_step": after("alignment"),
-            "loss_after_instruction_step": after("instruction"), "answer": answer}
+            "loss_after_instruction_step": after("instruction"), "answer": answer, "answer_logits": answer_logits}
 
 
 def compare_fixture(stored, computed, path="fixture"):

@@ -89,7 +89,17 @@ public class PointLLMPaperTests
         Assert.Equal(k.GetProperty("labels").EnumerateArray().Select(v => v.GetInt32()), model.Tokenizer.MaskInstructions(conversation, ids));
         Close(Numbers(k.GetProperty("tokens")), model.EncodePoints(Cloud()).ToArray(), "point token");
         Close(k.GetProperty("loss").GetDouble(), model.EvaluateTrainingObjective(Sample()), "loss");
-        Assert.Equal(Numbers(k.GetProperty("answer")), model.GenerateFrom3D(Cloud(), "What is this?").ToArray());
+        var expected = k.GetProperty("answer").EnumerateArray().Select(v => v.GetInt32()).ToArray();
+        var logits = model.GenerateFrom3D(Cloud(), "What is this?");
+        int vocabulary = model.Tokenizer.VocabularySize;
+        Assert.Equal(new[] { expected.Length, vocabulary }, logits.Shape.ToArray());
+        var scores = logits.ToArray();
+        Close(Numbers(k.GetProperty("answer_logits")), scores, "answer logit");
+        for (int step = 0; step < expected.Length; step++)
+        {
+            var row = scores.Skip(step * vocabulary).Take(vocabulary).ToArray();
+            Assert.Equal(expected[step], Array.IndexOf(row, row.Max()));
+        }
         Assert.False(string.IsNullOrEmpty(model.Chat(Cloud(), "What is this?")));
     }
 
@@ -152,7 +162,13 @@ public class PointLLMPaperTests
     public async Task Builder_TrainsOnConversations_AndOnlyThePartsOfTheStage(PointLLMTrainingStage stage)
     {
         await Task.Yield();
-        using var model = new PointLLM<double>(Architecture(), Small(stage));
+        var options = Small(stage);
+        using var model = new PointLLM<double>(Architecture(), options);
+        var otherStage = stage == PointLLMTrainingStage.FeatureAlignment
+            ? PointLLMTrainingStage.InstructionTuning : PointLLMTrainingStage.FeatureAlignment;
+        options.TrainingStage = otherStage;
+        var own = Assert.IsType<PointLLMOptions>(model.GetOptions());
+        Assert.Equal(stage, own.TrainingStage);
         var net = model.Network;
         double[] Values(IEnumerable<LayerBase<double>> layers) => layers.SelectMany(l => l.GetParameters().ToArray()).ToArray();
         var encoder = model.Layers.Take(model.Layers.Count - net.Projector.Count - net.LanguageLayers.Count).Cast<LayerBase<double>>().ToArray();
@@ -186,6 +202,13 @@ public class PointLLMPaperTests
             int changed = Values(net.LanguageLayers).Zip(languageBefore, (a, b) => a != b).Count(different => different);
             Assert.True(changed > languageBefore.Length / 2, $"{changed} of {languageBefore.Length} language weights moved");
         }
+
+        // A change through GetOptions must not silently mix an existing optimizer and trainable set with a new stage.
+        own.TrainingStage = otherStage;
+        Assert.Throws<InvalidOperationException>(() => model.Train(Sample()));
+        Assert.Equal(stage.ToString(), model.GetModelMetadata().AdditionalInfo["TrainingStage"]);
+        Assert.Equal(after, model.EvaluateTrainingObjective(Sample()), 10);
+        own.TrainingStage = stage;
 
         using var loaded = new PointLLM<double>(Architecture(), Small(stage));
         loaded.Deserialize(model.Serialize());
