@@ -8,15 +8,15 @@ using Xunit;
 namespace AiDotNet.Tests.UnitTests.Regression;
 
 /// <summary>
-/// Options of the linear and generalized linear mixed models that nothing read. Reference values from
+/// The linear mixed model and its options against the maximum of the restricted likelihood. Reference values from
 /// <c>scripts/reference-fixtures/mixed_effects_penalties.py</c> (statsmodels 0.15 and SciPy 1.18).
 /// </summary>
-public class MixedModelOptionTests
+public class LinearMixedModelPaperTests
 {
     private static readonly double[] FixedEffects = { 1.40707853956062, 0.7495535339916605, -0.5306676055809627 };
 
     /// <summary>The columns x1, x2 and the group; optionally a copy of x1 as another column.</summary>
-    private static (Matrix<double> X, Vector<double> Y) Data(bool collinear = false)
+    internal static (Matrix<double> X, Vector<double> Y) Data(bool collinear = false)
     {
         const int n = 60, groups = 12;
         var x = new Matrix<double>(n, collinear ? 4 : 3);
@@ -43,10 +43,10 @@ public class MixedModelOptionTests
         return model;
     }
 
-    private static void Close(double expected, double actual, double tolerance)
+    internal static void Close(double expected, double actual, double tolerance)
         => Assert.InRange(actual, expected - tolerance, expected + tolerance);
 
-    private static void Close(double[] expected, Vector<double> actual, double tolerance)
+    internal static void Close(double[] expected, Vector<double> actual, double tolerance)
     {
         Assert.Equal(expected.Length, actual.Length);
         for (int i = 0; i < expected.Length; i++) Close(expected[i], actual[i], tolerance);
@@ -153,7 +153,7 @@ public class MixedModelOptionTests
             Optimizer = MixedEffectsOptimizer.EM, BoundVarianceComponents = false,
         })).Message);
         Assert.Contains("PQL", Assert.Throws<NotSupportedException>(
-            () => TrainCounts(options =>
+            () => GeneralizedLinearMixedModelPaperTests.TrainCounts(options =>
             {
                 options.EstimationMethod = GLMMEstimationMethod.Laplace;
                 options.BoundVarianceComponents = false;
@@ -187,58 +187,5 @@ public class MixedModelOptionTests
             () => Train(new LinearMixedModelOptions<double> { UseSVD = false }, collinear: true)).Message);
         var fitted = Train(new LinearMixedModelOptions<double>(), collinear: true).FixedEffects;
         Close(FixedEffects[1], fitted[1] + fitted[3], 1e-4);
-    }
-
-    private static GeneralizedLinearMixedModel<double> TrainCounts(Action<GLMMOptions<double>> change)
-    {
-        var (x, y) = Data();
-        var options = new GLMMOptions<double>
-        {
-            NegBinomialTheta = 1.0, Family = GLMMFamily.Poisson, LinkFunction = GLMMLinkFunction.Log, MaxIterations = 500,
-            Tolerance = 1e-14,
-        };
-        change(options);
-        var model = new GeneralizedLinearMixedModel<double>(options).AddRandomIntercept("group", 2);
-        model.Train(x, new Vector<double>(y.Select(value => Math.Round(Math.Exp(0.6 * value))).ToArray()));
-        return model;
-    }
-
-    [Theory]
-    [Trait("category", "unit")]
-    [InlineData(1, 0.9191539918914522, 0.43995972501526903, -0.29888941276134984, 0.33564986594595003)]
-    [InlineData(25, 0.918977454426158, 0.43997392425488485, -0.298989417767596, 0.33656921355714153)]
-    public void Quadrature_MatchesTheReference(int points, double intercept, double slope1, double slope2, double deviation)
-    {
-        // One point is the Laplace approximation; the reference for 25 points used 60.
-        var model = TrainCounts(options =>
-        {
-            options.EstimationMethod = GLMMEstimationMethod.AdaptiveGaussHermite;
-            options.QuadraturePoints = points;
-        });
-
-        Close(new[] { slope1, slope2, intercept }, model.FixedEffects, 1e-5);
-        Close(deviation * deviation, model.VarianceComponents.RandomEffectVariances[0].Variance, 1e-5);
-        Assert.Throws<ArgumentOutOfRangeException>(() => new GLMMOptions<double> { QuadraturePoints = 0 });
-    }
-
-    [Fact]
-    [Trait("category", "unit")]
-    public void GeneralizedModel_ReportsIntervalsOfItsFixedEffects()
-    {
-        // The intercept is the last fixed effect of this model.
-        var model = TrainCounts(options =>
-        {
-            options.EstimationMethod = GLMMEstimationMethod.Laplace;
-            options.ConfidenceLevel = 0.9;
-        });
-        var errors = new[] { 0.06042047534855782, 0.12334642226435356, 0.13161724335548583 };
-        Close(new[] { 0.43995972501526903, -0.29888941276134984, 0.9191539918914522 }, model.FixedEffects, 1e-5);
-        Close(errors, model.FixedEffectStandardErrors, 1e-5);
-        var (lower, upper) = model.FixedEffectConfidenceIntervals;
-        for (int j = 0; j < 3; j++) Close(2.0 * 1.6448536269514722 * errors[j], upper[j] - lower[j], 5e-3);
-
-        Assert.Throws<InvalidOperationException>(
-            () => TrainCounts(options => options.ComputeConfidenceIntervals = false).FixedEffectStandardErrors);
-        Assert.Throws<ArgumentOutOfRangeException>(() => TrainCounts(options => options.ConfidenceLevel = 1.0));
     }
 }

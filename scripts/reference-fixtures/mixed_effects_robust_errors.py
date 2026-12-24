@@ -1,4 +1,4 @@
-"""Robust standard errors of fixed effects for MixedEffectsRobustErrorTests.
+"""Robust standard errors of fixed effects for MixedEffectsModelPaperTests.
 
 Without groups: statsmodels OLS with cov_type="HC0".
 With groups: statsmodels MixedLM (REML, random intercept), then the sandwich A (sum s_g s_g') A with s_g = X_g' V_g^-1 r_g

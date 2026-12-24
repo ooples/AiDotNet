@@ -125,14 +125,11 @@ public class LinearModelReferenceTests
         }
     }
 
-    [Theory]
-    [InlineData("linear")]
-    [InlineData("ridge")]
-    [InlineData("lasso")]
-    [InlineData("elasticNet")]
-    public void Fit_MatchesScikitLearn(string model)
+    internal static void CheckFits(string model)
     {
-        foreach (var c in Cases(model))
+        var cases = Cases(model).ToArray();
+        Assert.NotEmpty(cases);
+        foreach (var c in cases)
         {
             var (x, y) = Data(c.Dataset);
             var fitted = Create<double>(c);
@@ -141,14 +138,11 @@ public class LinearModelReferenceTests
         }
     }
 
-    [Theory]
-    [InlineData("linear")]
-    [InlineData("ridge")]
-    [InlineData("lasso")]
-    [InlineData("elasticNet")]
-    public void WeightedFit_MatchesScikitLearn(string model)
+    internal static void CheckWeightedFits(string model)
     {
-        foreach (var c in Cases(model, weighted: true))
+        var cases = Cases(model, weighted: true).ToArray();
+        Assert.NotEmpty(cases);
+        foreach (var c in cases)
         {
             var (x, y) = Data(c.Dataset);
             var weights = new Vector<double>(Numbers(

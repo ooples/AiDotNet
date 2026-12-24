@@ -188,7 +188,7 @@ every stored value is still compared. After changing the cases, run
 `TimeSeriesReferenceCoverageTests`: it fails when a time-series model has no case, external
 reference or exemption, and when a stored case is checked by no test.
 
-`mixed_effects_robust_errors.py` prints the standard errors in `UnitTests/Regression/MixedEffectsRobustErrorTests.cs`.
+`mixed_effects_robust_errors.py` prints the standard errors in `UnitTests/Regression/MixedEffectsModelPaperTests.cs`.
 `mixed_effects_penalties.py` prints the penalized fixed effects in
 `UnitTests/Regression/MixedEffectsPenaltyTests.cs`.
 

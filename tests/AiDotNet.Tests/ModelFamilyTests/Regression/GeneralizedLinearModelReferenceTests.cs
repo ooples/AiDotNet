@@ -182,13 +182,7 @@ public class GeneralizedLinearModelReferenceTests
         }
     }
 
-    [Theory]
-    [InlineData("Poisson", 16)]
-    [InlineData("Gamma", 20)]
-    [InlineData("InverseGaussian", 24)]
-    [InlineData("Tweedie", 40)]
-    [InlineData("NegativeBinomial", 12)]
-    public void Fits_MatchTheOfficialLibraries(string name, int count)
+    internal static void CheckFits(string name, int count)
     {
         var cases = Cases(name).ToArray();
         Assert.Equal(count, cases.Length);
@@ -200,13 +194,7 @@ public class GeneralizedLinearModelReferenceTests
         }
     }
 
-    [Theory]
-    [InlineData("Poisson")]
-    [InlineData("Gamma")]
-    [InlineData("InverseGaussian")]
-    [InlineData("Tweedie")]
-    [InlineData("NegativeBinomial")]
-    public void SinglePrecisionAndDefaultTolerance_MatchToo(string name)
+    internal static void CheckSinglePrecision(string name)
     {
         foreach (var c in Cases(name))
         {

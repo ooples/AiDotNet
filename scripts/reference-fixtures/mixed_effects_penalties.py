@@ -84,7 +84,7 @@ for _ in range(3):
                     options=options).x
 print("poisson l2=5.0", best.tolist())
 
-# Standard errors for MixedModelOptionTests. The fixed effects of the unpenalized Poisson model: the inverse of
+# Standard errors for LinearMixedModelPaperTests and GeneralizedLinearMixedModelPaperTests. The fixed effects of the unpenalized Poisson model: the inverse of
 # X' V^-1 X in the working linear model at the fit.
 beta, sd = start[:3], start[3]
 eta = X @ beta

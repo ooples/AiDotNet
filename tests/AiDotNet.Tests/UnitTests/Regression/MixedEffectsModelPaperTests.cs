@@ -11,7 +11,7 @@ namespace AiDotNet.Tests.UnitTests.Regression;
 /// <summary>
 /// Reference values from <c>scripts/reference-fixtures/mixed_effects_robust_errors.py</c> (statsmodels 0.15).
 /// </summary>
-public class MixedEffectsRobustErrorTests
+public class MixedEffectsModelPaperTests
 {
     private static (Matrix<double> X, Vector<double> Y, int[] Groups) Data()
     {
