@@ -229,10 +229,9 @@ public partial class VotingClassifier<T> : MetaClassifierBase<T>
         {
             Tensor<T> estProbs;
 
-            if (ClassifierProbabilities.Of<T>(_estimators[e]) is { } probClassifier)
+            if (ClassifierProbabilities.Predict<T>(_estimators[e], input) is { } rawProbs)
             {
                 // Columns follow the member's own ClassLabels; put them in this model's ClassLabels order.
-                var rawProbs = probClassifier.PredictProbabilities(input);
                 estProbs = Tensor<T>.FromMatrix(_estimators[e].ClassLabels is { } memberLabels
                     ? AlignProbabilities(rawProbs, memberLabels)
                     : LeadingColumns(rawProbs, NumClasses));

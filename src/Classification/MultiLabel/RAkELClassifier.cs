@@ -1,7 +1,9 @@
 ﻿using System.Text;
 using AiDotNet.Attributes;
 using AiDotNet.Enums;
+using AiDotNet.Helpers;
 using AiDotNet.Interfaces;
+using AiDotNet.Regression;
 using AiDotNet.Tensors.Helpers;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
@@ -153,11 +155,8 @@ public partial class RAkELClassifier<T> : MultiLabelClassifierBase<T>
 
         // Train a Label Powerset classifier for each labelset
         int numSamples = features.Rows;
-        int numIterations = 100;
-        double learningRate = 0.1;
-
         var engine = Engine;
-        var augmented = AugmentWithBias(features);
+        double[] rows = DoubleArrays.From(features);
         var labelTensor = Tensor<T>.FromMatrix(labels);
 
         foreach (var labelset in _labelsets)
@@ -194,23 +193,7 @@ public partial class RAkELClassifier<T> : MultiLabelClassifierBase<T>
 
             int numClasses = combinationMap.Count;
 
-            // Weights for this labelset classifier, kept transposed as [numClasses, NumFeatures + 1] (+1 for bias)
-            var weightsT = new Tensor<T>(new[] { numClasses, NumFeatures + 1 });
-            var targets = numSamples == 0 || numClasses == 0
-                ? new Tensor<T>(new[] { numSamples, numClasses })
-                : engine.TensorOneHot<T>(new Tensor<int>(trueClasses, new[] { numSamples }), numClasses);
-            T stepScale = NumOps.FromDouble(learningRate / numSamples);
-
-            // Train with softmax cross-entropy via per-sample gradient descent
-            for (int iter = 0; iter < numIterations && numClasses > 0; iter++)
-            {
-                for (int i = 0; i < numSamples; i++)
-                {
-                    weightsT = SoftmaxStep(weightsT, augmented.Slice(0, i, i + 1), targets.Slice(0, i, i + 1), stepScale);
-                }
-            }
-
-            _labelsetWeights.Add(engine.TensorTranspose(weightsT).ToMatrix());
+            _labelsetWeights.Add(FitCombinations(rows, numSamples, features.Columns, trueClasses, numClasses));
         }
     }
 
@@ -231,20 +214,27 @@ public partial class RAkELClassifier<T> : MultiLabelClassifierBase<T>
     }
 
     /// <summary>
-    /// One cross-entropy gradient step on a single sample: W -= scale * (softmax(W x) - target) x^T.
+    /// Fits logistic regression over the label combinations, with an L2 penalty of 1 (scikit-learn's default) and up to 1000 iterations.
+    /// The result is [features + 1, combinations] with the intercepts in the last row.
     /// </summary>
-    /// <param name="weightsT">The [classes, features + 1] weights.</param>
-    /// <param name="sample">The [1, features + 1] augmented sample.</param>
-    /// <param name="target">The [1, classes] one-hot target.</param>
-    /// <param name="scale">learningRate / numSamples.</param>
-    /// <returns>The updated weights.</returns>
-    private Tensor<T> SoftmaxStep(Tensor<T> weightsT, Tensor<T> sample, Tensor<T> target, T scale)
+    private static Matrix<T> FitCombinations(double[] rows, int count, int features, int[] combinationOfRow, int combinations)
     {
-        var engine = Engine;
-        var logits = engine.TensorMatMul(sample, engine.TensorTranspose(weightsT));
-        var residual = engine.TensorSubtract(engine.Softmax(logits, 1), target);
-        var update = engine.TensorMatMul(engine.TensorTranspose(residual), sample);
-        return engine.TensorSubtract(weightsT, engine.TensorMultiplyScalar(update, scale));
+        var weights = new double[(features + 1) * combinations];
+        if (count > 0 && combinations > 1)
+        {
+            var fit = LogisticFit.Fit(rows, count, features, combinationOfRow, combinations, weights: null,
+                new LogisticFitSettings { MaxIterations = 1000 });
+            int outputs = fit.Intercepts.Length;
+            for (int o = 0; o < outputs; o++)
+            {
+                // With two combinations there is one output, for the second; the first keeps weights of zero.
+                int column = combinations - outputs + o;
+                for (int f = 0; f < features; f++) weights[f * combinations + column] = fit.Coefficients[o * features + f];
+                weights[features * combinations + column] = fit.Intercepts[o];
+            }
+        }
+
+        return DoubleArrays.ToMatrix<T>(weights, features + 1, combinations);
     }
 
     /// <summary>

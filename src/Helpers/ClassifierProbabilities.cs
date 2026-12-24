@@ -1,4 +1,5 @@
 using AiDotNet.Classification;
+using AiDotNet.Classification.Ordinal;
 using AiDotNet.Interfaces;
 
 namespace AiDotNet.Helpers;
@@ -13,12 +14,21 @@ internal static class ClassifierProbabilities
         => classifier is ProbabilisticClassifierBase<T> { GivesProbabilities: false } ? null : classifier as IProbabilisticClassifier<T>;
 
     /// <summary>
+    /// The class probabilities, or null when the classifier has none. The ordinal models have them without being an
+    /// <see cref="IProbabilisticClassifier{T}"/>.
+    /// </summary>
+    internal static Matrix<T>? Predict<T>(object? classifier, Matrix<T> input)
+        => classifier is OrdinalClassifierBase<T> ordinal
+            ? ordinal.PredictProbabilities(input)
+            : Of<T>(classifier)?.PredictProbabilities(input);
+
+    /// <summary>
     /// The class probabilities, else the decision values squashed into the range from 0 to 1 (a sigmoid for two classes, a
     /// softmax for more), else null. The squashed values rank rows and classes but are not calibrated.
     /// </summary>
     internal static Matrix<T>? OrSquashedDecisions<T>(object? classifier, Matrix<T> input)
     {
-        if (Of<T>(classifier) is { } probabilistic) return probabilistic.PredictProbabilities(input);
+        if (Predict(classifier, input) is { } probabilities) return probabilities;
         if (classifier is not IDecisionFunctionClassifier<T> scoring) return null;
         var decisions = scoring.DecisionFunction(input);
         int rows = decisions.Rows, classes = Math.Max(2, decisions.Columns);

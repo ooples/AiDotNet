@@ -195,10 +195,9 @@ public partial class MultiOutputClassifier<T> : MetaClassifierBase<T>
         for (int c = 0; c < NumClasses; c++)
         {
             // Try to get probabilities first, fall back to using predictions directly
-            if (ClassifierProbabilities.Of<T>(_classifiers[c]) is { } probClassifier)
+            if (ClassifierProbabilities.Predict<T>(_classifiers[c], input) is { } probs)
             {
                 // Use probability of positive class (column 1 for binary classifiers)
-                var probs = probClassifier.PredictProbabilities(input);
                 predictions[c] = AtLeast(PositiveClassProbability.Extract(_classifiers[c], probs), half);
             }
             else
@@ -227,9 +226,8 @@ public partial class MultiOutputClassifier<T> : MetaClassifierBase<T>
         // Get probabilities for each output independently
         for (int c = 0; c < NumClasses; c++)
         {
-            if (ClassifierProbabilities.Of<T>(_classifiers[c]) is { } probClassifier)
+            if (ClassifierProbabilities.Predict<T>(_classifiers[c], input) is { } labelProbs)
             {
-                var labelProbs = probClassifier.PredictProbabilities(input);
                 probs[c] = PositiveClassProbability.Extract(_classifiers[c], labelProbs);
             }
             else

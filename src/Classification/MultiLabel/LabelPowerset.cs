@@ -436,11 +436,10 @@ public partial class LabelPowerset<T> : MultiLabelClassifierBase<T>
         }
 
         var engine = Engine;
-        if (ClassifierProbabilities.Of<T>(_classifier) is { } probabilisticClassifier)
+        if (ClassifierProbabilities.Predict<T>(_classifier, input) is { } classProbs)
         {
             // Use class probabilities to compute label probabilities:
             // P(label) = sum of the probabilities of classes that include that label
-            var classProbs = probabilisticClassifier.PredictProbabilities(input);
             int usable = Math.Min(_numCombinations, classProbs.Columns);
             if (usable == 0)
             {

@@ -74,10 +74,10 @@ namespace AiDotNet.Classification.Meta;
 public partial class ClassifierChain<T> : MetaClassifierBase<T>
 {
     /// <summary>
-    /// Initializes a new instance with default settings using Gaussian Naive Bayes as the base estimator.
+    /// Initializes a new instance with default settings using logistic regression as the base estimator.
     /// </summary>
     public ClassifierChain()
-        : this(() => new AiDotNet.Classification.NaiveBayes.GaussianNaiveBayes<T>())
+        : this(LabelChain.DefaultBase<T>)
     {
     }
 
@@ -196,41 +196,8 @@ public partial class ClassifierChain<T> : MetaClassifierBase<T>
     /// </summary>
     private int[] DetermineOrder()
     {
-        var order = new int[NumClasses];
-
-        if (Options.Order is not null && Options.Order.Length == NumClasses)
-        {
-            // Use specified order
-            Array.Copy(Options.Order, order, NumClasses);
-        }
-        else if (Options.RandomOrder)
-        {
-            // Random order
-            for (int i = 0; i < NumClasses; i++)
-            {
-                order[i] = i;
-            }
-
-            var random = Options.Seed.HasValue
-                ? RandomHelper.CreateSeededRandom(Options.Seed.Value)
-                : RandomHelper.CreateSeededRandom(42);
-
-            for (int i = NumClasses - 1; i > 0; i--)
-            {
-                int j = random.Next(i + 1);
-                (order[i], order[j]) = (order[j], order[i]);
-            }
-        }
-        else
-        {
-            // Default order (0, 1, 2, ...)
-            for (int i = 0; i < NumClasses; i++)
-            {
-                order[i] = i;
-            }
-        }
-
-        return order;
+        var random = Options.Seed is { } seed ? RandomHelper.CreateSeededRandom(seed) : RandomHelper.CreateSecureRandom();
+        return LabelChain.Order(Options.Order, Options.RandomOrder, random, NumClasses);
     }
 
     /// <summary>
@@ -258,7 +225,7 @@ public partial class ClassifierChain<T> : MetaClassifierBase<T>
     public override Vector<T> Predict(Matrix<T> input)
     {
         // For single-label prediction, return the class with highest probability
-        var probs = PredictProbabilities(input);
+        var probs = PredictChain(input, rank: true);
         if (ClassLabels is null)
         {
             throw new InvalidOperationException("ClassLabels has not been initialized.");
@@ -298,7 +265,13 @@ public partial class ClassifierChain<T> : MetaClassifierBase<T>
     }
 
     /// <inheritdoc/>
-    public Matrix<T> PredictMultiLabelProbabilities(Matrix<T> input)
+    public Matrix<T> PredictMultiLabelProbabilities(Matrix<T> input) => PredictChain(input, rank: false);
+
+    /// <summary>
+    /// Runs the chain. Each link gets the labels its predecessors predicted. A link without probabilities gives 0 or 1, or its
+    /// decision value when the result only ranks the classes.
+    /// </summary>
+    private Matrix<T> PredictChain(Matrix<T> input, bool rank)
     {
         if (_classifiers is null || _order is null)
         {
@@ -315,18 +288,15 @@ public partial class ClassifierChain<T> : MetaClassifierBase<T>
             int labelIdx = _order[i];
             var xAugmented = AugmentWithLabels(input, previous);
 
-            Vector<T> labelPrediction;
-            if (ClassifierProbabilities.Of<T>(_classifiers[labelIdx]) is { } probClassifier)
+            var link = _classifiers[labelIdx];
+            var labelPrediction = AtLeast(link.Predict(xAugmented), half);
+            if (ClassifierProbabilities.Predict<T>(link, xAugmented) is { } labelProbs)
             {
-                // Get probabilities if available
-                var labelProbs = probClassifier.PredictProbabilities(xAugmented);
-                probs[labelIdx] = PositiveClassProbability.Extract(_classifiers[labelIdx], labelProbs);
-                labelPrediction = AtLeast(probs[labelIdx], half);
+                probs[labelIdx] = PositiveClassProbability.Extract(link, labelProbs);
             }
             else
             {
-                labelPrediction = AtLeast(_classifiers[labelIdx].Predict(xAugmented), half);
-                probs[labelIdx] = labelPrediction;
+                probs[labelIdx] = (rank ? LabelChain.PositiveDecision(link, xAugmented) : null) ?? labelPrediction;
             }
 
             previous.Add(labelPrediction);

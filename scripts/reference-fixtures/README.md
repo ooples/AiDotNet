@@ -70,6 +70,12 @@ package and what that version predicted, for the tests that load older files.
 weights, solved to double precision. `SupportVectorRegressionPaperTests` reads it, and `svr-0.236.1.json`, which holds files
 written by the published AiDotNet 0.236.1 package and what that version predicted.
 
+## Label chains
+
+`label_chain.py` writes
+`ModelFamilyTests/Classification/ReferenceData/label_chain.json`: scikit-learn's `ClassifierChain`, one logistic regression per label
+and logistic regression over label combinations, read by `LabelChainPaperTests`.
+
 ## Nearest neighbors and naive Bayes
 
 `knn.py` writes `ModelFamilyTests/Classification/ReferenceData/knn.json`: scikit-learn 1.10.0's `KNeighborsClassifier` and

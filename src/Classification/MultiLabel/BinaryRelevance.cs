@@ -94,10 +94,10 @@ public class BinaryRelevance<T> : MultiLabelClassifierBase<T>
     #region Fields
 
     /// <summary>
-    /// Initializes a new instance with default settings using Gaussian Naive Bayes as the base classifier.
+    /// Initializes a new instance with default settings using logistic regression as the base classifier.
     /// </summary>
     public BinaryRelevance()
-        : this(() => new AiDotNet.Classification.NaiveBayes.GaussianNaiveBayes<T>())
+        : this(LabelChain.DefaultBase<T>)
     {
     }
 
@@ -209,6 +209,10 @@ public class BinaryRelevance<T> : MultiLabelClassifierBase<T>
     /// - Row i contains probabilities for sample i
     /// - Column j contains the probability that label j is present
     /// </para>
+    /// <para>
+    /// A base classifier that has no probabilities, such as a support vector classifier without its Probability option, gives 0 or
+    /// 1 instead. Then the columns can't be compared to find the most likely label.
+    /// </para>
     /// </remarks>
     public override Matrix<T> PredictMultiLabelProbabilities(Matrix<T> input)
     {
@@ -224,11 +228,8 @@ public class BinaryRelevance<T> : MultiLabelClassifierBase<T>
             var classifier = _labelClassifiers[labelIndex];
 
             // Get predictions for this label
-            if (ClassifierProbabilities.Of<T>(classifier) is { } probabilisticClassifier)
+            if (ClassifierProbabilities.Predict<T>(classifier, input) is { } labelProbs)
             {
-                // Get probability of the positive class (label present)
-                var labelProbs = probabilisticClassifier.PredictProbabilities(input);
-
                 // Assuming binary classification, column 1 is probability of class 1 (label present)
                 columns[labelIndex] = PositiveClassProbability.Extract(classifier, labelProbs);
             }

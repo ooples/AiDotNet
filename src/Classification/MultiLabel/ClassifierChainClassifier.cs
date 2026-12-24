@@ -88,10 +88,10 @@ public partial class ClassifierChainClassifier<T> : MultiLabelClassifierBase<T>
     #region Fields
 
     /// <summary>
-    /// Initializes a new instance with default settings using Gaussian Naive Bayes as the base classifier.
+    /// Initializes a new instance with default settings using logistic regression as the base classifier.
     /// </summary>
     public ClassifierChainClassifier()
-        : this(() => new AiDotNet.Classification.NaiveBayes.GaussianNaiveBayes<T>())
+        : this(LabelChain.DefaultBase<T>)
     {
     }
 
@@ -256,48 +256,7 @@ public partial class ClassifierChainClassifier<T> : MultiLabelClassifierBase<T>
     /// </remarks>
     private int[] DetermineChainOrder()
     {
-        if (_specifiedOrder is not null)
-        {
-            // Validate specified order
-            if (_specifiedOrder.Length != NumLabels)
-            {
-                throw new ArgumentException(
-                    $"Specified chain order has {_specifiedOrder.Length} elements but there are {NumLabels} labels.");
-            }
-
-            var seen = new HashSet<int>();
-            foreach (int idx in _specifiedOrder)
-            {
-                if (idx < 0 || idx >= NumLabels)
-                {
-                    throw new ArgumentException($"Invalid label index {idx} in chain order.");
-                }
-                if (!seen.Add(idx))
-                {
-                    throw new ArgumentException($"Duplicate label index {idx} in chain order.");
-                }
-            }
-
-            return _specifiedOrder;
-        }
-
-        var order = new int[NumLabels];
-        for (int i = 0; i < NumLabels; i++)
-        {
-            order[i] = i;
-        }
-
-        if (_useRandomOrder)
-        {
-            // Fisher-Yates shuffle
-            for (int i = order.Length - 1; i > 0; i--)
-            {
-                int j = _random.Next(i + 1);
-                (order[i], order[j]) = (order[j], order[i]);
-            }
-        }
-
-        return order;
+        return LabelChain.Order(_specifiedOrder, _useRandomOrder, _random, NumLabels);
     }
 
     /// <summary>
@@ -413,6 +372,10 @@ public partial class ClassifierChainClassifier<T> : MultiLabelClassifierBase<T>
     /// The predictions propagate through the chain, allowing later classifiers to benefit
     /// from the predictions of earlier ones.
     /// </para>
+    /// <para>
+    /// Later links get the predicted labels, 0 or 1, as in training. A base classifier that has no probabilities gives 0 or 1 in the
+    /// result too.
+    /// </para>
     /// </remarks>
     public override Matrix<T> PredictMultiLabelProbabilities(Matrix<T> input)
     {
@@ -434,22 +397,12 @@ public partial class ClassifierChainClassifier<T> : MultiLabelClassifierBase<T>
             // Create augmented features with previous predictions
             var augmentedX = CreateAugmentedFeaturesForPrediction(input, chainPredictions, chainPosition);
 
-            // Get predictions
-            Vector<T> prob;
-            if (ClassifierProbabilities.Of<T>(classifier) is { } probabilisticClassifier)
-            {
-                // Probability of positive class
-                var labelProbs = probabilisticClassifier.PredictProbabilities(augmentedX);
-                prob = PositiveClassProbability.Extract(classifier, labelProbs);
-            }
-            else
-            {
-                // Use 0.5 threshold for values in [0,1] range
-                prob = AtLeast(classifier.Predict(augmentedX), half);
-            }
-
-            probabilities[labelIndex] = prob;
-            chainPredictions.Add(prob);
+            // The next links were trained on labels of 0 and 1, so they get this link's label, not its probability.
+            var label = AtLeast(classifier.Predict(augmentedX), half);
+            probabilities[labelIndex] = ClassifierProbabilities.Predict<T>(classifier, augmentedX) is { } labelProbs
+                ? PositiveClassProbability.Extract(classifier, labelProbs)
+                : label;
+            chainPredictions.Add(label);
         }
 
         return NumLabels == 0 ? new Matrix<T>(input.Rows, 0) : StackColumns(probabilities);
