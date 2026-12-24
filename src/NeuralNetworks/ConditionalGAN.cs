@@ -60,8 +60,6 @@ public partial class ConditionalGAN<T> : GenerativeAdversarialNetwork<T>
 {
     private readonly ConditionalGANOptions _options;
 
-    private readonly List<T> _generatorLosses = new List<T>();
-
     /// <summary>
     /// The number of condition classes/categories.
     /// </summary>
@@ -220,11 +218,11 @@ public partial class ConditionalGAN<T> : GenerativeAdversarialNetwork<T>
             generatorOptimizer,
             discriminatorOptimizer,
             lossFunction,
-            options: null,
+            options ??= new ConditionalGANOptions(),
             defaultGeneratorOptimizerOptions: CreateAdamOptimizerOptions(),
             defaultDiscriminatorOptimizerOptions: CreateAdamOptimizerOptions())
     {
-        _options = options ?? new ConditionalGANOptions();
+        _options = options;
         Options = _options;
 
         // The generator is already full-width; the discriminator is stored
@@ -256,22 +254,32 @@ public partial class ConditionalGAN<T> : GenerativeAdversarialNetwork<T>
         return Tensor<T>.Stack([.. results]);
     }
 
+    internal override Tensor<T> GenerateImagesCore(Tensor<T> noise)
+    {
+        Guard.NotNull(noise);
+        // GenerateImages historically accepted the generator's complete [noise | condition] rows.
+        // For latent vectors alone Predict appends the default one-hot class.
+        return noise.Rank is 1 or 2 && noise.Shape[noise.Rank - 1] == Generator.Architecture.InputSize
+            ? PredictBatched(Generator, noise)
+            : base.GenerateImagesCore(noise);
+    }
+
     /// <summary>
-    /// Predicts output by treating the input as noise and adding default conditions.
+    /// Generates a sample from latent noise, optionally followed by an explicit condition.
     /// </summary>
-    /// <param name="input">Noise tensor of size <c>latentDim</c> (1D) or <c>[batch, latentDim]</c> (2D).
-    /// This is smaller than the generator's actual input because condition features are appended internally.</param>
+    /// <param name="input">A row or batch of rows with <c>latentDim</c> noise values, optionally
+    /// followed by <c>numConditionClasses</c> condition values.</param>
     /// <remarks>
     /// <para>
-    /// The standard Predict interface accepts noise-only input (latentDim features).
-    /// Conditions (one-hot class 0 by default) are concatenated internally, producing
-    /// a generator input of size <c>latentDim + numConditionClasses</c>.
-    /// To control the class, use <see cref="GenerateConditional"/> instead.
+    /// Noise-only rows receive one-hot class 0. Rows that already contain a condition are
+    /// passed through as supplied. <see cref="GenerateConditional"/> accepts the two tensors separately.
     /// </para>
     /// </remarks>
     protected override Tensor<T> PredictCore(Tensor<T> input)
     {
         Generator.SetTrainingMode(false);
+        if (input.Rank is 1 or 2 && input.Shape[input.Rank - 1] == Generator.Architecture.InputSize)
+            return PredictBatched(Generator, input);
 
         bool wasSingleSample = input.Rank == 1;
         Tensor<T> noise = input;
@@ -287,11 +295,8 @@ public partial class ConditionalGAN<T> : GenerativeAdversarialNetwork<T>
         if (latentDim > 0 && noise.Shape[1] != latentDim)
         {
             throw new ArgumentException(
-                $"ConditionalGAN.Predict expects NOISE of latentDim = generator inputSize - numConditionClasses " +
-                $"= {Generator.Architecture.InputSize} - {_numConditionClasses} = {latentDim} features; got {noise.Shape[1]}. " +
-                "Condition features are appended internally (the generator architecture's inputSize is the FULL " +
-                "noise+condition width — see the parameterless ctor's 110 = 100 noise + 10 classes convention). " +
-                "To control the class, use GenerateConditional.",
+                $"ConditionalGAN.Predict expects {latentDim} noise values or {Generator.Architecture.InputSize} " +
+                $"values including the condition. Received {noise.Shape[1]} features.",
                 nameof(input));
         }
 
@@ -354,6 +359,7 @@ public partial class ConditionalGAN<T> : GenerativeAdversarialNetwork<T>
         return (_lastDiscriminatorLoss, _lastGeneratorLoss);
     }
 
+    [Scratch]
     private Tensor<T>? _pendingConditions;
     private (bool Generator, bool Discriminator)? _savedModes;
 
@@ -417,45 +423,72 @@ public partial class ConditionalGAN<T> : GenerativeAdversarialNetwork<T>
         Generator.SetTrainingMode(true);
         Discriminator.SetTrainingMode(true);
         Tensor<T> generatorInput = ConcatenateTensors(noise, conditions);
-        Tensor<T> fakeImages = PredictBatched(Generator, generatorInput);
-        return new[]
+        var objectives = new List<Training.TrainingObjective<T>>();
+        for (int step = 0; step < _options.DiscriminatorSteps; step++)
         {
-            new Training.TrainingObjective<T>(
-                new[] { realImages, fakeImages, conditions },
-                data => Engine.TensorAdd(
-                    Discriminator.BinaryCrossEntropyOnTape(
-                        Discriminator.ForwardForTraining(ConcatenateImageAndCondition(data[0], data[2])), targetIsReal: true),
-                    Discriminator.BinaryCrossEntropyOnTape(
-                        Discriminator.ForwardForTraining(ConcatenateImageAndCondition(data[1], data[2])), targetIsReal: false)))
+            // Every further discriminator step of the iteration judges images from noise of its own.
+            var stepInput = step == 0
+                ? generatorInput
+                : ConcatenateTensors(GenerateRandomNoiseTensor(noise.Shape[0], noise.Shape[1]), conditions);
+            objectives.Add(DiscriminatorObjective(realImages, conditions, stepInput));
+        }
+
+        objectives.Add(GeneratorObjective(realImages, generatorInput));
+        return objectives;
+    }
+
+    // Mirza and Osindero 2014, equation 2: both networks see the condition.
+    private Training.TrainingObjective<T> DiscriminatorObjective(Tensor<T> realImages, Tensor<T> conditions, Tensor<T> generatorInput)
+        => new(
+            () =>
             {
-                Network = Discriminator,
-                Optimizer = DiscriminatorOptimizer,
-                OnLoss = loss => _lastDiscriminatorLoss = loss,
+                Discriminator.SetTrainingMode(true);
+                var fakeImages = Generator.ForwardForTrainingDetached(generatorInput);
+                RememberBatch(ConcatenateImageAndCondition(realImages, conditions), ConcatenateImageAndCondition(fakeImages, conditions));
+                return new[] { realImages, fakeImages, conditions };
             },
-            new Training.TrainingObjective<T>(
-                () => { Generator.SetTrainingMode(true); return new[] { generatorInput }; },
-                data =>
-                {
-                    var stepConditions = Engine.TensorSlice(data[0],
-                        new[] { 0, Generator.Architecture.InputSize - _numConditionClasses },
-                        new[] { data[0].Shape[0], _numConditionClasses });
-                    var withConditions = ConcatenateImageAndCondition(Generator.ForwardForTraining(data[0]), stepConditions);
-                    return Discriminator.BinaryCrossEntropyOnTape(Discriminator.ForwardFrozenOnTape(withConditions), targetIsReal: true);
-                })
+            data =>
             {
-                Network = (NeuralNetworkBase<T>)Generator,
-                Optimizer = GeneratorOptimizer,
-                OnLoss = loss =>
-                {
-                    _lastGeneratorLoss = loss;
-                    LastLoss = loss;
-                    _generatorLosses.Add(loss);
-                    if (_generatorLosses.Count > 100)
-                        _generatorLosses.RemoveAt(0);
-                },
+                var real = ConcatenateImageAndCondition(data[0], data[2]);
+                var fake = ConcatenateImageAndCondition(data[1], data[2]);
+                var loss = Engine.TensorAdd(
+                    AdversarialLoss(Discriminator.ForwardForTraining(real), targetIsReal: true),
+                    AdversarialLoss(Discriminator.ForwardForTraining(fake), targetIsReal: false));
+                return WithGradientPenalty(loss, real, fake, Discriminator.ForwardForTraining);
+            })
+        {
+            Network = Discriminator,
+            Optimizer = DiscriminatorOptimizer,
+            EagerReason = GradientPenaltyEagerReason,
+            OnLoss = loss => _lastDiscriminatorLoss = loss,
+        };
+
+    private Training.TrainingObjective<T> GeneratorObjective(Tensor<T> realImages, Tensor<T> generatorInput)
+        => new(
+            () =>
+            {
+                Generator.SetTrainingMode(true);
+                return MatchesFeatures ? new[] { generatorInput, realImages, FeatureMatchingScale() } : new[] { generatorInput };
+            },
+            data =>
+            {
+                var conditions = Engine.TensorNarrow(data[0], 1, data[0].Shape[1] - _numConditionClasses, _numConditionClasses);
+                var generated = ConcatenateImageAndCondition(Generator.ForwardForTraining(data[0]), conditions);
+                if (data.Count == 1) return AdversarialLoss(Discriminator.ForwardForTraining(generated), targetIsReal: true);
+                var (scores, features) = DiscriminatorFeatures(generated, FeatureLayers());
+                return WithFeatureMatching(AdversarialLoss(scores, targetIsReal: true), ConcatenateImageAndCondition(data[1], conditions), features, data[2]);
+            })
+        {
+            Network = Generator,
+            Optimizer = GeneratorOptimizer,
+            Settings = FeatureMatchingSettings,
+            OnLoss = loss =>
+            {
+                _lastGeneratorLoss = loss;
+                RecordLosses(_lastDiscriminatorLoss, loss);
             },
         };
-    }
+
     /// <summary>
     /// Concatenates noise and condition vectors.
     /// </summary>
@@ -588,33 +621,6 @@ public partial class ConditionalGAN<T> : GenerativeAdversarialNetwork<T>
         Generator.SetTrainingMode(false);
         var input = ConcatenateTensors(noise, conditions);
         return PredictBatched(Generator, input);
-    }
-
-    /// <summary>
-    /// Generates random noise tensor using vectorized Gaussian noise generation.
-    /// </summary>
-    public new Tensor<T> GenerateRandomNoiseTensor(int batchSize, int noiseSize)
-    {
-        if (batchSize <= 0)
-        {
-            throw new ArgumentOutOfRangeException(nameof(batchSize), batchSize, "Batch size must be positive.");
-        }
-
-        if (noiseSize <= 0)
-        {
-            throw new ArgumentOutOfRangeException(nameof(noiseSize), noiseSize, "Noise size must be positive.");
-        }
-
-        var totalElements = batchSize * noiseSize;
-        var mean = NumOps.Zero;
-        var stddev = NumOps.One;
-
-        // Use vectorized Gaussian noise generation
-        // From the model's seeded stream: unseeded, the engine drew from a process-shared generator, so two
-        // identically seeded models trained on different noise.
-        var noiseVector = Engine.GenerateGaussianNoise<T>(totalElements, mean, stddev, Random.Next());
-
-        return Tensor<T>.FromVector(noiseVector, [batchSize, noiseSize]);
     }
 
     /// <summary>

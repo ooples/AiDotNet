@@ -5,7 +5,8 @@ internal sealed class StreamingAMSGrad8Bit<T> : BlockQuantizedStreamingOptimizer
     private readonly double _beta1;
     private readonly double _beta2;
     private readonly double _epsilon;
-    private readonly double _weightDecay;
+    private readonly double _configuredWeightDecay;
+    private double _weightDecay => ParameterWeightDecay(_configuredWeightDecay);
     private readonly bool _decoupledWeightDecay;
 
     public StreamingAMSGrad8Bit(
@@ -25,7 +26,7 @@ internal sealed class StreamingAMSGrad8Bit<T> : BlockQuantizedStreamingOptimizer
         _beta1 = beta1;
         _beta2 = beta2;
         _epsilon = epsilon;
-        _weightDecay = weightDecay;
+        _configuredWeightDecay = weightDecay;
     }
 
     protected override double UpdateElement(double parameter, double gradient, ReadOnlySpan<double> moments, Span<double> nextMoments, int index)

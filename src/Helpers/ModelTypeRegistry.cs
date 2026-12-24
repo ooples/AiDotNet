@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.IO;
 using System.Reflection;
 using System.Runtime.CompilerServices;
 #if AIDN_LEGACY_TFM
@@ -270,6 +271,27 @@ internal static class ModelTypeRegistry
     /// <returns>An IModelSerializer instance ready for deserialization.</returns>
     /// <exception cref="InvalidOperationException">Thrown when the instance cannot be created.</exception>
     public static IModelSerializer CreateInstance<T>(Type openGenericType)
+        => CreateModel(openGenericType, CloseModelType<T>(openGenericType));
+
+    /// <summary>Restores an embedded model by its exact registered full name. A checkpoint cannot
+    /// request assembly loading, select an alias or run a constructor outside the expected family.</summary>
+    internal static TModel CreateRegistered<T, TModel>(string fullName) where TModel : class, IModelSerializer
+    {
+        if (string.IsNullOrWhiteSpace(fullName) ||
+            !TypesByQualifiedName.TryGetValue(fullName, out var registered) ||
+            !string.Equals(registered.FullName, fullName, StringComparison.Ordinal))
+            throw new InvalidDataException($"The saved model holds a {fullName}, which is not a known model type.");
+
+        Type closed = CloseModelType<T>(registered);
+        if (!typeof(TModel).IsAssignableFrom(closed))
+            throw new InvalidDataException($"The saved model holds a {fullName}, which is not a {typeof(TModel).Name}.");
+
+        if (CreateModel(registered, closed) is not TModel model || model.GetType() != closed)
+            throw new InvalidDataException($"The model factory did not return the saved type {fullName}.");
+        return model;
+    }
+
+    private static Type CloseModelType<T>(Type openGenericType)
     {
         if (openGenericType is null)
         {
@@ -305,6 +327,11 @@ internal static class ModelTypeRegistry
                 "Ensure the type is a valid AiDotNet model.");
         }
 
+        return closedType;
+    }
+
+    private static IModelSerializer CreateModel(Type openGenericType, Type closedType)
+    {
         // Strategy 1: Try registered factory
         // Look up by the type's short name first, then check any registered alias
         // that maps to the same type (e.g., plugin-registered names).

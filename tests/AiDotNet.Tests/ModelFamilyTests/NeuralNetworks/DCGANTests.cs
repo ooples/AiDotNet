@@ -1,5 +1,6 @@
 using AiDotNet.Interfaces;
 using AiDotNet.NeuralNetworks;
+using AiDotNet.NeuralNetworks.Options;
 using AiDotNet.Tests.ModelFamilyTests.Base;
 
 namespace AiDotNet.Tests.ModelFamilyTests.NeuralNetworks;
@@ -40,5 +41,5 @@ public class DCGANTests : GANModelTestBase<float>
     protected override int MoreDataLongIterations => 80;
 
     protected override INeuralNetworkModel<float> CreateNetwork()
-        => new DCGAN<float>(latentSize: 100, imageChannels: 3, imageHeight: 32, imageWidth: 32);
+        => new DCGAN<float>(new DCGANOptions { ImageHeight = 32, ImageWidth = 32, GeneratorChannels = 32, DiscriminatorChannels = 32 });
 }

@@ -18,6 +18,10 @@ namespace AiDotNet.VisionLanguage.Encoders;
 /// </remarks>
 public class RegionCLIPOptions : ContrastiveEncoderOptions
 {
+    // The SGD paper rate is also the initial option value. When the user clears it, the
+    // native SGD path resolves this recipe while Adam-family optimizers retain their own defaults.
+    internal const double DefaultSgdLearningRate = 0.002;
+
     /// <summary>Initializes a new instance by copying from another instance.</summary>
     /// <param name="other">The options instance to copy from.</param>
     /// <exception cref="ArgumentNullException">Thrown when other is null.</exception>
@@ -100,7 +104,7 @@ public class RegionCLIPOptions : ContrastiveEncoderOptions
         TextEmbeddingDim = 512;
         ProjectionDim = 512;
         Temperature = 0.01;
-        LearningRate = 0.002;
+        LearningRate = DefaultSgdLearningRate;
         WeightDecay = 0.0;
     }
 }

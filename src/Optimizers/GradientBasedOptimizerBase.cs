@@ -701,6 +701,10 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
     /// </summary>
     private protected override void OnWorkingSolutionInitializing(IFullModel<T, TInput, TOutput> model)
     {
+        // Solvers with their own Optimize loop never reach Step's per-parameter rate check.
+        // Reject explicit decay before resetting state and report an unsupported paper default.
+        if (!SupportsLearningRatePerParameter)
+            _ = LayerwiseRateFactors(model as AiDotNet.NeuralNetworks.NeuralNetworkBase<T>);
         if (model is not AiDotNet.Interfaces.INeuralNetwork<T>) RestartJoinedState();
     }
 
@@ -4630,10 +4634,16 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
         // only when the clip-ahead of this very dictionary produced it.
         if (!matchedClippedAhead || !ReferenceEquals(_lastDeviceGradientNormOwner, context.Gradients))
             SetLastDeviceGradientNorm(null);
+        var parameterRates = ResolveParameterGroups(context);
+        var sourceParameters = context.Parameters;
         context = WithSparseLeavesAsValueViews(context);
+        if (parameterRates is not null || _decayExemptParameters is not null)
+            MapParameterGroups(sourceParameters, context.Parameters, ref parameterRates);
         if (RequiresLayerStatistics) AttachLayerStatistics(context);
-        var learningRateGroups = CaptureLearningRateGroups(context);
+        // A sharded step updates segments, so its rates all come from the parameter factors.
+        var learningRateGroups = _segmentParameters is null ? CaptureLearningRateGroups(context) : null;
         _stepLearningRateGroups = learningRateGroups;
+        _stepParameterRates = parameterRates;
         _stepNoGrad = new NoGradScope<T>();
         // GPU setup (batch scope, scalar upload) runs inside the protected region: if it throws, the finally still
         // disposes the step's no-grad scope, so later training work is not left running without gradient recording.
@@ -4685,7 +4695,9 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
                     TapeClipNormThreadCache.LastPreClipNormSq = MonitoringGlobalGradientSquaredNorm(context);
                 if (!ClipsGradientsInStepCore && !GradientsClippedAhead) ApplyConfiguredTapeGradientClipping(context);
                 if (ActiveLoopMomentum != 0.0) context = WithLoopMomentum(context);
+                var scaledParameters = SnapshotScaledParameters(context, parameterRates);
                 StepWithParameterCounts(context);
+                RescaleParameterChanges(scaledParameters);
                 ApplyLearningRateGroups(learningRateGroups);
                 gpuStepBatch.Commit();
             }
@@ -4696,9 +4708,11 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
                 Interlocked.Increment(ref _tapeStepCount);
                 AiDotNet.NeuralNetworks.Layers.DerivedTensorCacheGeneration.NoteMutatedMany(context.Parameters);
                 GradientsClippedAhead = false;
+                _decayExemptParameters = null;
                 _stepNoGrad?.Dispose();
                 _stepNoGrad = null;
                 _stepLearningRateGroups = null;
+                _stepParameterRates = null;
                 if (_layerStatistics is not null)
                 {
                     // Close this step's capture and open the next one (fresh row samples, per-step requests).
@@ -4712,6 +4726,189 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
         {
             gpuStepBatch.Dispose();
         }
+    }
+
+    /// <summary>
+    /// Whether this optimizer's change of a parameter is proportional to its learning rate, so a parameter can train at its
+    /// own rate. False for an optimizer whose update is not (a proximal step, a line search, one step size estimated over
+    /// all parameters, a running average of the parameters).
+    /// </summary>
+    internal virtual bool SupportsLearningRatePerParameter => true;
+
+    /// <summary>Whether the options leave biases and normalization parameters out of weight decay.</summary>
+    internal bool ExcludesBiasAndNormFromWeightDecay => GradientOptions.EffectiveExcludeBiasAndNormFromWeightDecay;
+
+    /// <summary>The layer-wise learning-rate decay in force; 1 when there is none.</summary>
+    internal double LayerwiseLearningRateDecay => GradientOptions.EffectiveLayerwiseLearningRateDecay;
+
+    // The parameters of the step that is running which take no weight decay, or null.
+    private HashSet<Tensor<T>>? _decayExemptParameters;
+
+    // Of a sharded step: the whole parameter each stepped segment belongs to.
+    private Dictionary<Tensor<T>, Tensor<T>>? _segmentParameters;
+
+    /// <summary>The whole parameter <paramref name="tensor"/> is a segment of, or the tensor itself.</summary>
+    internal Tensor<T> WholeParameterOf(Tensor<T> tensor)
+        => _segmentParameters is not null && _segmentParameters.TryGetValue(tensor, out var whole) ? whole : tensor;
+
+    /// <summary>
+    /// Says which parameter each segment of a sharded step belongs to, so that per-parameter rates and decay exemptions
+    /// reach it, until the returned scope is disposed.
+    /// </summary>
+    internal IDisposable UseSegmentParameters(Dictionary<Tensor<T>, Tensor<T>> segmentParameters)
+    {
+        _segmentParameters = segmentParameters;
+        return new SegmentScope(this);
+    }
+
+    private sealed class SegmentScope(GradientBasedOptimizerBase<T, TInput, TOutput> optimizer) : IDisposable
+    {
+        public void Dispose() => optimizer._segmentParameters = null;
+    }
+
+    /// <summary>The weight decay of <paramref name="parameter"/>: 0 when the options exempt it.</summary>
+    private protected double WeightDecayOf(Tensor<T> parameter, double weightDecay)
+        => _decayExemptParameters is not null && _decayExemptParameters.Contains(parameter) ? 0.0 : weightDecay;
+
+    /// <summary>The network whose parameters this optimizer steps, when it knows it.</summary>
+    internal AiDotNet.NeuralNetworks.NeuralNetworkBase<T>? SteppedNetwork
+        => _steppingNetwork is not null && _steppingNetwork.TryGetTarget(out var stepping)
+            ? stepping
+            : Model as AiDotNet.NeuralNetworks.NeuralNetworkBase<T>;
+
+    private bool _layerwiseDecayNoticeTraced;
+
+    private string OptimizedModelName => Model?.GetType().Name.Split('`')[0] ?? "the model";
+
+    /// <summary>
+    /// The rate factor of each parameter in one of <paramref name="network"/>'s depth groups under the layer-wise decay, or
+    /// null when none applies.
+    /// </summary>
+    /// <exception cref="InvalidOperationException">The user set a decay that cannot be applied to this model or optimizer. A
+    /// decay the paper states is reported as a trace warning instead.</exception>
+    internal Dictionary<Tensor<T>, double>? LayerwiseRateFactors(AiDotNet.NeuralNetworks.NeuralNetworkBase<T>? network)
+    {
+        double decay = GradientOptions.EffectiveLayerwiseLearningRateDecay;
+        if (network is not null) network.LayerwiseDecayNotice = null;
+        if (decay == 1.0) return null;
+
+        string reason;
+        if (!SupportsLearningRatePerParameter)
+        {
+            reason = $"{GetType().Name.Split('`')[0]} has no learning rate per parameter";
+        }
+        else if (network is null)
+        {
+            reason = $"{OptimizedModelName} does not train its parameters as separate layers";
+        }
+        else if (network.LearningRateDepthFactors(decay) is { } factors)
+        {
+            return factors;
+        }
+        else
+        {
+            reason = $"{network.GetType().Name.Split('`')[0]} does not say which parameters are at which depth (it does not "
+                + "override GetLearningRateDepthGroups)";
+        }
+
+        if (GradientOptions.LayerwiseLearningRateDecay is not null)
+            throw new InvalidOperationException(
+                $"The layer-wise learning-rate decay of {decay:G6} cannot be applied: {reason}. Remove "
+                + "LayerwiseLearningRateDecay from the optimizer's options, or set it to 1.");
+        string notice = $"The paper's layer-wise learning-rate decay of {decay:G6} was not applied: {reason}.";
+        if (network is not null) network.LayerwiseDecayNotice = notice;
+        if (!_layerwiseDecayNoticeTraced)
+        {
+            _layerwiseDecayNoticeTraced = true;
+            System.Diagnostics.Trace.TraceWarning(notice);
+        }
+        return null;
+    }
+
+    // The rate factors of the step's parameters, and (in _decayExemptParameters) those without weight decay. The rates are
+    // keyed by whole parameters, the exemptions by the caller's tensors.
+    private Dictionary<Tensor<T>, double>? ResolveParameterGroups(TapeStepContext<T> context)
+    {
+        _decayExemptParameters = null;
+        bool exempts = ExcludesBiasAndNormFromWeightDecay;
+        if (GradientOptions.EffectiveLayerwiseLearningRateDecay == 1.0 && !exempts && _segmentParameters is null) return null;
+
+        // Joined parameters are one vector of a model without a parameter list, so neither depth nor rank is known.
+        var network = StepsJoinedParameters ? null : SteppedNetwork;
+
+        var rates = LayerwiseRateFactors(network);
+        if (_segmentParameters is not null) network?.IncludeLayerLearningRateScales(ref rates);
+        if (!exempts) return rates;
+        if (StepsJoinedParameters)
+        {
+            if (GradientOptions.ExcludeBiasAndNormFromWeightDecay is not null)
+                throw new InvalidOperationException(
+                    $"ExcludeBiasAndNormFromWeightDecay cannot be applied: {OptimizedModelName} trains all its parameters as "
+                    + "one vector, so its biases are not known. Remove it from the optimizer's options.");
+            return rates;
+        }
+
+        var excluded = network?.DecayExcludedParameters(this);
+        var exempt = new HashSet<Tensor<T>>(TensorReferenceComparer<Tensor<T>>.Instance);
+        foreach (var parameter in context.Parameters)
+        {
+            var whole = WholeParameterOf(parameter);
+            if (whole.Rank <= 1 || excluded?.Contains(whole) == true) exempt.Add(parameter);
+        }
+
+        if (exempt.Count > 0) _decayExemptParameters = exempt;
+        return rates;
+    }
+
+    // Re-keys the step's groups to the tensors it updates: a segment takes its parameter's rate, and a sparse leaf is
+    // stepped through a view of its values.
+    private void MapParameterGroups(
+        IReadOnlyList<Tensor<T>> source, IReadOnlyList<Tensor<T>> stepped, ref Dictionary<Tensor<T>, double>? rates)
+    {
+        Dictionary<Tensor<T>, double>? mapped = null;
+        for (int i = 0; i < source.Count; i++)
+        {
+            if (rates is not null && rates.TryGetValue(WholeParameterOf(source[i]), out double factor) && factor != 1.0)
+                (mapped ??= new Dictionary<Tensor<T>, double>(TensorReferenceComparer<Tensor<T>>.Instance))[stepped[i]] = factor;
+            if (_decayExemptParameters is not null && !ReferenceEquals(source[i], stepped[i]) && _decayExemptParameters.Contains(source[i]))
+                _decayExemptParameters.Add(stepped[i]);
+        }
+
+        rates = mapped;
+    }
+
+    // Copies of the parameters that train at another rate than the optimizer's, before the step changes them.
+    private List<(Tensor<T> Parameter, Tensor<T> Before, double Factor)>? SnapshotScaledParameters(
+        TapeStepContext<T> context, Dictionary<Tensor<T>, double>? rates)
+    {
+        if (rates is null) return null;
+        var copies = new List<(Tensor<T> Parameter, Tensor<T> Before, double Factor)>(rates.Count);
+        foreach (var entry in rates)
+        {
+            var parameter = entry.Key;
+            if (parameter.Length == 0) continue;
+            bool changes = (context.Gradients.TryGetValue(parameter, out var gradient) && gradient is not null)
+                || SparseEmbeddingOptimizerHelpers.HasSparseEmbeddingGrad(parameter);
+            if (changes) copies.Add((parameter, Engine.TensorMultiplyScalar(parameter, NumOps.One), entry.Value));
+        }
+
+        return copies;
+    }
+
+    // before + factor * (after - before): the update is proportional to the rate, so this is the step at the
+    // parameter's own rate (see CaptureLearningRateGroups).
+    [AiDotNet.Attributes.ScalarKernel("Convert one learning rate factor per parameter tensor. The engine handles all element-wise operations.")]
+    private void RescaleParameterChanges(List<(Tensor<T> Parameter, Tensor<T> Before, double Factor)>? scaled)
+    {
+        if (scaled is null) return;
+        foreach (var (parameter, before, factor) in scaled)
+            RescaleParameterChange(parameter, before, factor);
+    }
+
+    private void RescaleParameterChange(Tensor<T> parameter, Tensor<T> before, double factor)
+    {
+        var change = Engine.TensorSubtract(parameter, before);
+        Engine.TensorCopy(Engine.TensorAdd(before, Engine.TensorMultiplyScalar(change, NumOps.FromDouble(factor))), parameter);
     }
 
     #region Variance reduction (SVRG; Johnson & Zhang, 2013)
@@ -5214,10 +5411,13 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
     /// <summary>The learning-rate groups of the step in progress; null outside a step or when no layer declares a policy.</summary>
     private List<(LayerBase<T> Layer, Vector<T> Before, double Factor, IReadOnlyList<(int Offset, int Length, double Factor)>? Segments)>? _stepLearningRateGroups;
 
+    // The running step's rate factors by parameter (layer-wise decay), or null.
+    private Dictionary<Tensor<T>, double>? _stepParameterRates;
+
     /// <summary>
     /// The factor the step's layer learning-rate policies will apply to <paramref name="parameter"/>'s change after
     /// <see cref="StepCore"/> returns: the product of the relative factors of every group whose layer (or a sub-layer of
-    /// it) owns the tensor. 1 outside a step or when no policy covers it.
+    /// it) owns the tensor, and of its layer-wise decay. 1 outside a step or when no policy covers it.
     /// </summary>
     /// <remarks>
     /// An optimizer that bounds the size of the change it writes (a trust region) divides its bound by this factor, so
@@ -5227,9 +5427,9 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
     /// which vary within one parameter vector.</exception>
     private protected double LayerLearningRateFactor(Tensor<T> parameter)
     {
+        double factor = _stepParameterRates is not null && _stepParameterRates.TryGetValue(parameter, out double own) ? own : 1.0;
         var groups = _stepLearningRateGroups;
-        if (groups is null) return 1.0;
-        double factor = 1.0;
+        if (groups is null) return factor;
         foreach (var (layer, _, groupFactor, segments) in groups)
         {
             if (!LayerOwnsTensor(layer, parameter)) continue;
