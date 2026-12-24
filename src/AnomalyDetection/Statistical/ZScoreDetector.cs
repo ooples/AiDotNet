@@ -25,7 +25,7 @@ namespace AiDotNet.AnomalyDetection.Statistical;
 /// <para>
 /// <b>Industry Standard Defaults:</b>
 /// - Threshold: 3.0 (flags ~0.3% of normally distributed data)
-/// - Contamination: 0.1 (10%) - used for automatic threshold tuning
+/// - Contamination: none, so the method's own cut-off labels the rows
 /// </para>
 /// </remarks>
 [ModelDomain(ModelDomain.MachineLearning)]
@@ -36,6 +36,11 @@ namespace AiDotNet.AnomalyDetection.Statistical;
 [ResearchPaper("Exploratory Data Analysis", "https://doi.org/10.1002/bimj.4710230408")]
 public partial class ZScoreDetector<T> : AnomalyDetectorBase<T>
 {
+    private protected override bool HasOwnThreshold => true;
+
+    // A row is an anomaly when |z| exceeds the configured threshold.
+    private protected override double OwnThreshold => _zThreshold;
+
     // Not readonly: an ensemble builds this detector in Fit, so a fresh instance must learn its configuration from the saved state.
     private double _zThreshold;
     // These fitted statistics are absent on a fresh detector. They join the persistent state once
@@ -47,8 +52,7 @@ public partial class ZScoreDetector<T> : AnomalyDetectorBase<T>
     private Vector<T>? _stds;
 
     /// <summary>
-    /// Gets the conventional Z-Score cut-off. It is reported for reference only: <see cref="AnomalyDetectorBase{T}.Predict"/>
-    /// flags the scores above <see cref="AnomalyDetectorBase{T}.Threshold"/>, which Fit sets from the contamination.
+    /// Gets the Z-Score cut-off. Predict flags the rows above it unless a contamination was given.
     /// </summary>
     public double ZThreshold => _zThreshold;
 
@@ -66,20 +70,17 @@ public partial class ZScoreDetector<T> : AnomalyDetectorBase<T>
     /// Creates a new Z-Score anomaly detector.
     /// </summary>
     /// <param name="zThreshold">
-    /// The conventional Z-Score cut-off, reported through <see cref="ZThreshold"/>. Default is 3.0 (industry standard).
-    /// Predict does not use it: it flags the scores above <see cref="AnomalyDetectorBase{T}.Threshold"/>, set from
-    /// the contamination, like every other detector (compare ScoreAnomalies with ZThreshold for the fixed rule).
+    /// A row is an anomaly when a feature lies more than this many standard deviations from its mean. Default is 3.
     /// Common values:
     /// - 2.0: More sensitive, flags ~5% of normal data
     /// - 3.0: Standard, flags ~0.3% of normal data
     /// - 4.0: Less sensitive, flags ~0.006% of normal data
     /// </param>
     /// <param name="contamination">
-    /// Expected proportion of anomalies; Fit sets <see cref="AnomalyDetectorBase{T}.Threshold"/> from it.
-    /// Default is 0.1 (10%).
+    /// The share of training rows to flag. Null (the default) flags by <paramref name="zThreshold"/> instead.
     /// </param>
     /// <param name="randomSeed">Random seed for reproducibility.</param>
-    public ZScoreDetector(double zThreshold = 3.0, double contamination = 0.1, int randomSeed = 42)
+    public ZScoreDetector(double zThreshold = 3.0, double? contamination = null, int randomSeed = 42)
         : base(contamination, randomSeed)
     {
         if (zThreshold <= 0)

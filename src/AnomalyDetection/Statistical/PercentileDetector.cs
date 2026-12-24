@@ -32,7 +32,7 @@ namespace AiDotNet.AnomalyDetection.Statistical;
 /// <b>Industry Standard Defaults:</b>
 /// - Low percentile: 5 (5th percentile)
 /// - High percentile: 95 (95th percentile)
-/// - Contamination: 0.1 (10%)
+/// - Contamination: none, so the method's own cut-off labels the rows
 /// </para>
 /// </remarks>
 [ModelDomain(ModelDomain.MachineLearning)]
@@ -43,6 +43,11 @@ namespace AiDotNet.AnomalyDetection.Statistical;
 [ResearchPaper("Exploratory Data Analysis", "https://doi.org/10.1002/bimj.4710230408")]
 public partial class PercentileDetector<T> : AnomalyDetectorBase<T>
 {
+    private protected override bool HasOwnThreshold => true;
+
+    // The score is the distance outside the two percentiles, so any positive score is an anomaly.
+    private protected override double OwnThreshold => 0.0;
+
     private readonly double _lowPercentile;
     private readonly double _highPercentile;
     [AiDotNet.Attributes.FittedParameter]
@@ -67,10 +72,12 @@ public partial class PercentileDetector<T> : AnomalyDetectorBase<T>
     /// </summary>
     /// <param name="lowPercentile">Low percentile threshold. Default is 5.</param>
     /// <param name="highPercentile">High percentile threshold. Default is 95.</param>
-    /// <param name="contamination">Expected proportion of anomalies. Default is 0.1 (10%).</param>
+    /// <param name="contamination">
+    /// The share of training rows to flag. Null (the default) flags by the two percentiles instead.
+    /// </param>
     /// <param name="randomSeed">Random seed for reproducibility. Default is 42.</param>
     public PercentileDetector(double lowPercentile = 5, double highPercentile = 95,
-        double contamination = 0.1, int randomSeed = 42)
+        double? contamination = null, int randomSeed = 42)
         : base(contamination, randomSeed)
     {
         if (lowPercentile < 0 || lowPercentile > 100)
@@ -100,16 +107,14 @@ public partial class PercentileDetector<T> : AnomalyDetectorBase<T>
     {
         ValidateInput(X);
 
-        T eps = NumOps.FromDouble(1e-10);
-
-        // Per-feature percentiles of the sorted columns and the range between them (floored at eps)
+        // Per-feature percentiles of the sorted columns and the range between them
         var engine = Engine;
         var (sorted, _) = engine.TensorSort(AnomalyTensorOps.ToTensor(X), 0, false);
         var low = AnomalyTensorOps.SortedColumnPercentile(sorted, _lowPercentile);
         var high = AnomalyTensorOps.SortedColumnPercentile(sorted, _highPercentile);
         _lowThresholds = low.ToVector();
         _highThresholds = high.ToVector();
-        _ranges = engine.TensorMax(engine.TensorSubtract(high, low), eps).ToVector();
+        _ranges = engine.TensorSubtract(high, low).ToVector();
 
         // Calculate scores for training data to set threshold
         var trainingScores = ScoreAnomaliesInternal(X);

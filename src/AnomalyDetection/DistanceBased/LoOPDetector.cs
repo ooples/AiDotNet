@@ -37,6 +37,10 @@ namespace AiDotNet.AnomalyDetection.DistanceBased;
 /// <para>
 /// Reference: Kriegel, H., et al. (2009). "LoOP: Local Outlier Probabilities." CIKM.
 /// </para>
+/// <para>
+/// <b>Saved files contain the training rows:</b> new rows are compared with them, so the detector cannot score without
+/// them. Do not share a saved detector when its training data is private.
+/// </para>
 /// </remarks>
 [ModelDomain(ModelDomain.MachineLearning)]
 [ModelCategory(ModelCategory.InstanceBased)]
@@ -47,12 +51,42 @@ namespace AiDotNet.AnomalyDetection.DistanceBased;
 [ResearchPaper("LoOP: Local Outlier Probabilities", "https://doi.org/10.1145/1645953.1646195")]
 public partial class LoOPDetector<T> : AnomalyDetectorBase<T>
 {
+    // Version 1: scores of duplicated rows changed. Version 2: the fitted distances are kept in double precision.
+    private protected override int ScoringVersion => 2;
+
+    private protected override bool ReadsOldFilesByName => true;
+
+    /// <inheritdoc/>
+    private protected override bool CanLoad(int savedVersion) => true;
+
+    /// <inheritdoc/>
+    /// <remarks>The formula is the same for rows without duplicates. The distances are computed again from the saved rows, in double precision.</remarks>
+    private protected override void AdoptOldFile(int savedVersion)
+    {
+        var trainingData = _trainingData
+            ?? throw new System.IO.InvalidDataException("LoOPDetector: the file has no training rows.");
+        _metric = DistanceMetricType.Euclidean;
+        var rows = RowDistances.Create(trainingData, _metric);
+        if (rows.Nearest(rows.Fitted, 1, true, out _).Any(distance => distance <= 0.0))
+        {
+            _isFitted = false;
+            throw new System.IO.InvalidDataException(
+                "LoOPDetector: this file was saved by an older version that scored duplicated rows wrongly, and its training rows " +
+                "contain duplicates. Refit the detector on the training data and save it again.");
+        }
+
+        FitDistances(rows, trainingData.Rows);
+        AllowForRounding();
+    }
+
     private readonly int _k;
     private readonly double _lambda;
+    private DistanceMetricType _metric;
     [Buffer]
     private Matrix<T>? _trainingData;
-    [Buffer]
-    private Vector<T>? _probabilisticDistances;
+    private double[]? _fittedDistances;
+    // nPLOF: lambda times the root mean square PLOF of the training points
+    private double _normalization;
 
     /// <summary>
     /// Gets the number of neighbors used for detection.
@@ -65,6 +99,11 @@ public partial class LoOPDetector<T> : AnomalyDetectorBase<T>
     public double Lambda => _lambda;
 
     /// <summary>
+    /// Gets the distance between rows.
+    /// </summary>
+    public DistanceMetricType Metric => _metric;
+
+    /// <summary>
     /// Creates a new LoOP anomaly detector.
     /// </summary>
     /// <param name="k">Number of nearest neighbors to consider. Default is 10.</param>
@@ -74,7 +113,11 @@ public partial class LoOPDetector<T> : AnomalyDetectorBase<T>
     /// </param>
     /// <param name="contamination">Expected proportion of anomalies. Default is 0.1 (10%).</param>
     /// <param name="randomSeed">Random seed for reproducibility. Default is 42.</param>
-    public LoOPDetector(int k = 10, double lambda = 3.0, double contamination = 0.1, int randomSeed = 42)
+    /// <param name="metric">
+    /// The distance between rows. Default is Euclidean. Mahalanobis uses the covariance of the training rows.
+    /// </param>
+    public LoOPDetector(int k = 10, double lambda = 3.0, double contamination = 0.1, int randomSeed = 42,
+        DistanceMetricType metric = DistanceMetricType.Euclidean)
         : base(contamination, randomSeed)
     {
         if (k < 1)
@@ -91,6 +134,7 @@ public partial class LoOPDetector<T> : AnomalyDetectorBase<T>
 
         _k = k;
         _lambda = lambda;
+        _metric = RowDistances.Checked(metric);
     }
 
     /// <inheritdoc/>
@@ -105,111 +149,87 @@ public partial class LoOPDetector<T> : AnomalyDetectorBase<T>
                 nameof(X));
         }
 
-        _trainingData = X;
-
-        // Compute probabilistic distances for training data
-        _probabilisticDistances = ComputeProbabilisticDistances(X);
-
-        // Calculate scores for training data to set threshold
-        var trainingScores = ScoreAnomaliesInternal(X);
-        SetThresholdFromContamination(trainingScores);
-
+        // Probabilistic distance of every training point: the root mean square distance to its neighbours
+        int n = X.Rows;
+        var rows = RowDistances.Create(X, _metric);
+        // A copy: changing the caller's matrix afterwards must not change the fitted model
+        _trainingData = X.Clone();
+        FitDistances(rows, n);
+        SetThresholdFromContamination(Score(rows, rows.Fitted, _fittedDistances ?? throw new InvalidOperationException("Model not properly fitted.")));
         _isFitted = true;
+    }
+
+    // The probabilistic distance of every training row and their normalization nPLOF
+    private void FitDistances(RowDistances rows, int n)
+    {
+        var nearest = rows.Nearest(rows.Fitted, _k, true, out var neighbors);
+        var probabilistic = new double[n];
+        for (int i = 0; i < n; i++)
+        {
+            double sum = 0.0;
+            for (int j = i * _k; j < (i + 1) * _k; j++) sum += nearest[j] * nearest[j];
+            probabilistic[i] = Math.Sqrt(sum / _k);
+        }
+
+        // nPLOF = lambda * sqrt(E[PLOF^2]) over the whole training set: one normalization for every object (Kriegel et al.
+        // 2009). The PLOF of a point whose neighbours are all duplicates is infinite. It would make the normalization
+        // infinite and every other score 0, so the expectation is taken over the finite ones.
+        int finite = 0;
+        double squares = 0.0;
+        for (int i = 0; i < n; i++)
+        {
+            double expected = 0.0;
+            for (int j = i * _k; j < (i + 1) * _k; j++) expected += probabilistic[neighbors[j]];
+            double plof = Plof(probabilistic[i], expected / _k);
+            if (!double.IsPositiveInfinity(plof))
+            {
+                finite++;
+                squares += plof * plof;
+            }
+        }
+
+        _fittedDistances = probabilistic;
+        _normalization = finite > 0 ? _lambda * Math.Sqrt(squares / finite) : 0.0;
     }
 
     /// <inheritdoc/>
     public override Vector<T> ScoreAnomalies(Matrix<T> X)
     {
         EnsureFitted();
-        return ScoreAnomaliesInternal(X);
-    }
-
-    private Vector<T> ScoreAnomaliesInternal(Matrix<T> X)
-    {
         ValidateInput(X);
-
-        var probDists = _probabilisticDistances ?? throw new InvalidOperationException("_probabilisticDistances has not been initialized.");
-        var trainingData = _trainingData ?? throw new InvalidOperationException("Model not properly fitted.");
-
-        var engine = Engine;
-        T k = NumOps.FromDouble(_k);
-        var training = AnomalyTensorOps.ToTensor(trainingData);
-        var pdTraining = probDists.AsTensor();
-
-        // PLOF of every training point within its training neighbourhood (itself excluded by index)
-        AnomalyTensorOps.NearestNeighbors(training, training, _k, true, true, out var trainingNeighbors);
-        var trainingExpected = engine.TensorDivideScalar(
-            engine.ReduceSum(AnomalyTensorOps.GatherByIndex(pdTraining, trainingNeighbors), new[] { 1 }, false), k);
-        var trainingPlof = Plof(pdTraining, trainingExpected);
-
-        // nPLOF = lambda * sqrt(E[PLOF^2]) with the expectation over the whole training set: one aggregate
-        // normalization for every object (Kriegel et al. 2009, the aggregate nPLOF; ELKI computes it once per relation)
-        T nplof = NumOps.Multiply(NumOps.FromDouble(_lambda), NumOps.Sqrt(engine.TensorMean(engine.TensorSquare(trainingPlof))));
-
-        // Query rows are scored in bounded blocks: only a [block, nTrain] distance matrix is live
-        return AnomalyTensorOps.MapRowBlocks(AnomalyTensorOps.ToTensor(X), trainingData.Rows,
-            query => ScoreBlock(query, training, pdTraining, nplof)).ToVector();
+        var rows = RowDistances.Create(
+            _trainingData ?? throw new InvalidOperationException("Model not properly fitted."), _metric);
+        return Score(rows, rows.Prepare(X),
+            _fittedDistances ?? throw new InvalidOperationException("Model not properly fitted."));
     }
 
-    // LoOP scores of one block of query rows against the training data, given the dataset-wide nPLOF.
-    private Tensor<T> ScoreBlock(Tensor<T> query, Tensor<T> training, Tensor<T> pdTraining, T nplof)
-    {
-        var engine = Engine;
-        // Neighbourhood of every point: the k nearest training points at a positive distance. Distances
-        // sort ascending, so after the zero distances the next (at most) k entries are the neighbours.
-        var (sortedSq, order) = AnomalyTensorOps.StableSortRows(
-            AnomalyTensorOps.PairwiseSquaredDistances(query, training), descending: false);
-        var positive = engine.TensorGreaterThan(sortedSq, NumOps.Zero);
-        var neighborMask = engine.TensorMultiply(positive,
-            engine.TensorLessThan(engine.TensorCumSum(positive, 1), NumOps.FromDouble(_k + 0.5)));
-        var count = engine.ReduceSum(neighborMask, new[] { 1 }, false);
-
-        // Probabilistic distance sqrt(sum(d^2) / |S|) and its expected value over the neighbours
-        var pdist = engine.TensorSqrt(engine.TensorDivide(
-            engine.ReduceSum(engine.TensorMultiply(neighborMask, sortedSq), new[] { 1 }, false), count));
-        var ePdist = engine.TensorDivide(
-            MaskedRowSum(AnomalyTensorOps.GatherByIndex(pdTraining, order), neighborMask), count);
-
-        // PLOF (Probabilistic LOF)
-        var plof = Plof(pdist, ePdist);
-
-        // LoOP = max(0, erf(PLOF / (sqrt(2) * nPLOF))) (Kriegel et al. 2009); with nPLOF = 0 it is 1 for a
-        // positive PLOF and 0 otherwise
-        if (!NumOps.GreaterThan(nplof, NumOps.Zero))
+    // LoOP = max(0, erf(PLOF / (sqrt(2) nPLOF))) (Kriegel et al. 2009). The first training row equal to a point is left
+    // out, so a training row passed back in gets the neighbourhood and score it had in training; further duplicates are
+    // neighbours at distance 0.
+    private Vector<T> Score(RowDistances rows, RowDistances.Query query, double[] probabilistic)
+        => RowDistances.ToVector<T>(rows.Score(query, (q, distances) =>
         {
-            return engine.TensorGreaterThan(plof, NumOps.Zero);
-        }
+            double squares = 0.0;
+            double expected = 0.0;
+            foreach (int o in RowDistances.Smallest(distances, rows.Count, _k, rows.FirstEqual(query, q)))
+            {
+                squares += distances[o] * distances[o];
+                expected += probabilistic[o];
+            }
 
-        var z = engine.TensorDivideScalar(plof, NumOps.Multiply(nplof, NumOps.FromDouble(Math.Sqrt(2))));
-        return engine.TensorMax(engine.TensorErf(z), NumOps.Zero);
-    }
+            double plof = Plof(Math.Sqrt(squares / _k), expected / _k);
+            if (!(plof > 0.0))
+            {
+                return 0.0;
+            }
 
-    // sum_j values[i, j] over the entries where mask[i, j] is 1 (masked-out entries never contribute,
-    // even when they are infinite or NaN).
-    private Tensor<T> MaskedRowSum(Tensor<T> values, Tensor<T> mask)
-    {
-        var engine = Engine;
-        var kept = engine.TensorWhere(mask, values, engine.TensorMultiplyScalar(mask, NumOps.Zero));
-        return engine.ReduceSum(kept, new[] { 1 }, false);
-    }
+            return _normalization > 0.0 && !double.IsPositiveInfinity(plof)
+                ? StatisticalSpecialFunctions.Erf(plof / (Math.Sqrt(2.0) * _normalization))
+                : 1.0;
+        }));
 
-    // PLOF = pdist / E[pdist] - 1 where E[pdist] > 0, else 0.
-    private Tensor<T> Plof(Tensor<T> pdist, Tensor<T> expected)
-    {
-        var engine = Engine;
-        var ratio = engine.TensorSubtractScalar(engine.TensorDivide(pdist, expected), NumOps.One);
-        return engine.TensorWhere(
-            engine.TensorGreaterThan(expected, NumOps.Zero), ratio, Tensor<T>.CreateZeros(new[] { pdist.Length }));
-    }
-
-    private Vector<T> ComputeProbabilisticDistances(Matrix<T> X)
-    {
-        // Probabilistic set distance of every training point over its k training neighbours (itself
-        // excluded by index): sqrt(sum(d^2) / k)
-        var data = AnomalyTensorOps.ToTensor(X);
-        var squared = AnomalyTensorOps.NearestNeighbors(data, data, _k, true, true, out _);
-        var engine = Engine;
-        return engine.TensorSqrt(engine.TensorDivideScalar(
-            engine.ReduceSum(squared, new[] { 1 }, false), NumOps.FromDouble(_k))).ToVector();
-    }
+    // PLOF = pdist / E[pdist] - 1. A point at a distance from neighbours that are all duplicates (E[pdist] = 0) has an
+    // infinite one and the outlier probability erf(infinity) = 1; a duplicate among them has 0.
+    private static double Plof(double distance, double expected)
+        => expected > 0.0 ? distance / expected - 1.0 : (distance > 0.0 ? double.PositiveInfinity : 0.0);
 }

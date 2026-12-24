@@ -97,7 +97,8 @@ public class ProbabilisticAnomalyDetectionTests
     [Fact(Timeout = 120000)]
     public async Task GMM_OutlierGetsHighestScore()
     {
-        var detector = new GMMDetector<double>(nComponents: 2);
+        // One component: with two, one of them fits the single outlier and scores it lowest (-8.576), in PyOD as here
+        var detector = new GMMDetector<double>();
         var data = CreateTestData();
         detector.Fit(data);
         var scores = detector.ScoreAnomalies(data);
@@ -108,7 +109,8 @@ public class ProbabilisticAnomalyDetectionTests
     [Fact(Timeout = 120000)]
     public async Task GMM_PredictClassifiesOutlierAsAnomaly()
     {
-        var detector = new GMMDetector<double>(nComponents: 2);
+        // One component: with two, one of them fits the single outlier and scores it lowest (-8.576), in PyOD as here
+        var detector = new GMMDetector<double>();
         var data = CreateTestData();
         detector.Fit(data);
         var predictions = detector.Predict(data);

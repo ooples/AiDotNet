@@ -6,8 +6,8 @@ namespace AiDotNet.AnomalyDetection.Linear;
 
 /// <summary>
 /// The FastMCD robust location and covariance estimate of scikit-learn's <c>MinCovDet</c> (raw FastMCD
-/// estimate, consistency correction and reweighting), shared by <see cref="MCDDetector{T}"/> and
-/// <see cref="EllipticEnvelopeDetector{T}"/> so both report the same robust Mahalanobis distances.
+/// estimate, consistency correction and reweighting), used by
+/// <see cref="EllipticEnvelopeDetector{T}"/>.
 /// </summary>
 /// <remarks>
 /// Reference: Rousseeuw, P.J., Van Driessen, K. (1999). "A Fast Algorithm for the Minimum Covariance
@@ -26,7 +26,60 @@ internal static class MinimumCovarianceDeterminant
     /// <summary>
     /// Support size h: scikit-learn's int(support_fraction * n), at least d + 1 for a full-rank covariance.
     /// </summary>
-    internal static int SupportSize(int n, int d, double supportFraction) => Math.Max(d + 1, (int)(n * supportFraction));
+    internal static int SupportSize(int n, int d, double? supportFraction)
+        => supportFraction is double fraction
+            ? Math.Max(d + 1, (int)(n * fraction))
+            : Math.Min((int)Math.Ceiling(0.5 * (n + d + 1)), n);
+
+    /// <summary>
+    /// The directions in which the rows vary, as a [d, r] matrix, or null when that is all d of them. The columns of
+    /// rows times this matrix are uncorrelated with variance 1.
+    /// </summary>
+    /// <remarks>
+    /// With a constant column, or one that is a combination of others, every subset has covariance determinant 0, so the
+    /// determinant cannot tell a clean subset from a contaminated one. scikit-learn then keeps a random subset and loses
+    /// the robustness. Searching among the varying directions gives the estimate of the same data without the
+    /// redundant columns, because the estimator is affine equivariant.
+    /// </remarks>
+    /// <param name="rows">The data ([n, d]).</param>
+    /// <param name="means">The mean of every column; exactly the value of a constant one.</param>
+    /// <param name="rank">The number of varying directions r.</param>
+    internal static Tensor<T>? VaryingDirections<T>(Matrix<T> rows, out Vector<T> means, out int rank)
+    {
+        var engine = Engine;
+        var numOps = MathHelper.GetNumericOperations<T>();
+        int d = rows.Columns;
+        Vector<T> deviations;
+        (means, deviations) = AnomalyTensorOps.ColumnMeanStd(rows);
+        var std = deviations.AsTensor();
+        var varies = engine.TensorGreaterThan(std, numOps.Zero);
+        var ones = Tensor<T>.CreateOnes(new[] { d });
+        var inverse = engine.TensorMultiply(varies, engine.TensorReciprocal(engine.TensorWhere(varies, std, ones)));
+
+        // Eigenvectors of the correlation matrix, so the units of the columns do not decide what counts as zero.
+        // The tolerance is that of scikit-learn's pinvh.
+        var standardized = AnomalyTensorOps.MultiplyRow(
+            AnomalyTensorOps.SubtractRow(AnomalyTensorOps.ToTensor(rows), means.AsTensor()), inverse);
+        var correlation = AnomalyTensorOps.Covariance(standardized, numOps.FromDouble(rows.Rows));
+        var (values, vectors) = AnomalyTensorOps.SymmetricEigenDescending(correlation);
+        var eigenvalues = AnomalyTensorOps.ToDoubles(values);
+        double epsilon = typeof(T) == typeof(float) ? 1.1920928955078125e-7 : 2.220446049250313e-16;
+        double tolerance = d * epsilon * Math.Max(0.0, eigenvalues[0]);
+        rank = 0;
+        while (rank < d && eigenvalues[rank] > tolerance)
+        {
+            rank++;
+        }
+
+        if (rank == d || rank == 0)
+        {
+            return null;
+        }
+
+        var kept = engine.TensorSlice(vectors, new[] { 0, 0 }, new[] { rank, d });
+        var scales = engine.TensorReciprocal(engine.TensorSqrt(engine.TensorSlice(values, new[] { 0 }, new[] { rank })));
+        return AnomalyTensorOps.MultiplyRow(engine.TensorTranspose(AnomalyTensorOps.MultiplyRow(kept, inverse)), scales);
+    }
 
     /// <summary>
     /// FastMCD's random starts: <see cref="CandidateCount"/> random h-subsets of the n rows drawn from
@@ -48,8 +101,8 @@ internal static class MinimumCovarianceDeterminant
     /// <paramref name="data"/> ([n, d]) from the given starting h-subsets, as scikit-learn's
     /// <c>MinCovDet(support_fraction).fit</c> computes <c>location_</c> and <c>covariance_</c>.
     /// </summary>
-    internal static (Tensor<T> Location, Tensor<T> Covariance) Estimate<T>(Tensor<T> data, double supportFraction,
-        int[][] starts, string owner)
+    internal static (Tensor<T> Location, Tensor<T> Covariance) Estimate<T>(Tensor<T> data, double? supportFraction,
+        int[][] starts, string owner, bool assumeCentered = false)
     {
         var engine = Engine;
         var numOps = MathHelper.GetNumericOperations<T>();
@@ -58,7 +111,27 @@ internal static class MinimumCovarianceDeterminant
         int h = SupportSize(n, d, supportFraction);
 
         // Raw MCD estimate (scikit-learn's fast_mcd): location and maximum-likelihood covariance of the support
-        var (rawLocation, rawCovariance) = d == 1 ? UnivariateMcd(data, h) : FastMcd(data, h, starts, owner);
+        Tensor<T> rawLocation;
+        Tensor<T> rawCovariance;
+        Tensor<T> supportMean;
+        if (d == 1)
+        {
+            (rawLocation, rawCovariance, supportMean) = UnivariateMcd(data, h);
+        }
+        else
+        {
+            (rawLocation, rawCovariance) = FastMcd(data, h, starts, owner);
+            supportMean = rawLocation;
+        }
+
+        var origin = Tensor<T>.CreateZeros(new[] { d });
+        if (assumeCentered)
+        {
+            // MinCovDet(assume_centered=True): the location is zero and the covariance of the same support is taken
+            // about zero
+            rawCovariance = AboutZero(rawCovariance, supportMean);
+            rawLocation = origin;
+        }
 
         // Consistency correction (MinCovDet.correct_covariance): the raw covariance times c(h / n), so the raw
         // squared distances are divided by it
@@ -72,6 +145,12 @@ internal static class MinimumCovarianceDeterminant
         int kept = (int)Math.Round(numOps.ToDouble(engine.TensorSum(engine.TensorLessThan(corrected, cutoff))));
         var keptRows = engine.TensorSlice(AnomalyTensorOps.StableOrder(corrected, descending: false), new[] { 0 }, new[] { kept });
         var (location, reweighted) = MeanCovariance(data, keptRows);
+        if (assumeCentered)
+        {
+            reweighted = AboutZero(reweighted, location);
+            location = origin;
+        }
+
         return (location, engine.TensorMultiplyScalar(reweighted, numOps.FromDouble(ConsistencyFactor(d, 0.975))));
     }
 
@@ -182,14 +261,15 @@ internal static class MinimumCovarianceDeterminant
 
     // scikit-learn's exact univariate MCD: the location is the mean of the midpoints of the shortest windows
     // of h sorted values, the support the h values nearest it, the covariance their (maximum-likelihood) variance.
-    private static (Tensor<T> location, Tensor<T> covariance) UnivariateMcd<T>(Tensor<T> data, int h)
+    private static (Tensor<T> location, Tensor<T> covariance, Tensor<T> supportMean) UnivariateMcd<T>(Tensor<T> data, int h)
     {
         var engine = Engine;
         var numOps = MathHelper.GetNumericOperations<T>();
         int n = data.Shape[0];
         if (h >= n)
         {
-            return MeanCovariance(data, AnomalyTensorOps.Range(n));
+            var (mean, variance) = MeanCovariance(data, AnomalyTensorOps.Range(n));
+            return (mean, variance, mean);
         }
 
         var (sorted, _) = engine.TensorSort(engine.Reshape(data, new[] { n }), 0, false);
@@ -203,8 +283,16 @@ internal static class MinimumCovarianceDeterminant
         var locationTensor = engine.Fill(1, location).AsTensor();
         var deviations = engine.TensorAbs(engine.TensorSubtractScalar(engine.Reshape(data, new[] { n }), location));
         var support = engine.TensorSlice(AnomalyTensorOps.StableOrder(deviations, descending: false), new[] { 0 }, new[] { h });
-        var (_, covariance) = MeanCovariance(data, support);
-        return (locationTensor, covariance);
+        var (supportMean, covariance) = MeanCovariance(data, support);
+        return (locationTensor, covariance, supportMean);
+    }
+
+    // The second moment about zero of rows with this mean and maximum-likelihood covariance: cov + mean mean'.
+    private static Tensor<T> AboutZero<T>(Tensor<T> covariance, Tensor<T> mean)
+    {
+        int d = mean.Length;
+        return Engine.TensorAdd(covariance, Engine.TensorMatMul(
+            Engine.Reshape(mean, new[] { d, 1 }), Engine.Reshape(mean, new[] { 1, d })));
     }
 
     // Mean and maximum-likelihood covariance (divisor = number of rows, scikit-learn's empirical_covariance)

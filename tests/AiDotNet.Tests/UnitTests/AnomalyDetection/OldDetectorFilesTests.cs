@@ -2,11 +2,14 @@ using System.Globalization;
 using System.IO.Compression;
 using System.Threading.Tasks;
 using AiDotNet.AnomalyDetection;
+using AiDotNet.AnomalyDetection.AngleBased;
 using AiDotNet.AnomalyDetection.ClusterBased;
 using AiDotNet.AnomalyDetection.DistanceBased;
 using AiDotNet.AnomalyDetection.Ensemble;
 using AiDotNet.AnomalyDetection.Linear;
 using AiDotNet.AnomalyDetection.NeuralNetwork;
+using AiDotNet.AnomalyDetection.Probabilistic;
+using AiDotNet.AnomalyDetection.Statistical;
 using AiDotNet.AnomalyDetection.TimeSeries;
 using AiDotNet.AnomalyDetection.TreeBased;
 using AiDotNet.Interfaces;
@@ -26,6 +29,16 @@ public class OldDetectorFilesTests
     [InlineData("AutoencoderDetector")]
     [InlineData("EllipticEnvelopeDetector")]
     [InlineData("FairCutForest")]
+    [InlineData("CBLOFDetector")]
+    [InlineData("DBSCANDetector")]
+    [InlineData("COFDetector")]
+    [InlineData("KNNDetector")]
+    [InlineData("LoOPDetector")]
+    [InlineData("LocalOutlierFactor")]
+    [InlineData("KernelPCADetector")]
+    [InlineData("GESDDetector")]
+    [InlineData("MADDetector")]
+    [InlineData("IsolationForest")]
     public async Task FileWithValidScores_PredictsAsTheReleaseDid(string name)
     {
         await Task.Yield();
@@ -55,11 +68,19 @@ public class OldDetectorFilesTests
     [InlineData("KMeansDetector", "penalty for small clusters")]
     [InlineData("LDCOFDetector", "nearest-neighbour densities")]
     [InlineData("XGBODDetector", "weights were reversed")]
-    [InlineData("RobustPCADetector", "shifted mean")]
+    [InlineData("RobustPCADetector", "distance to a mean")]
     [InlineData("DeepSVDDDetector", "centre was moved after training")]
     [InlineData("DevNetDetector", "random numbers")]
     [InlineData("SpectralResidualDetector", "padded with zeros")]
     [InlineData("ARIMADetector", "simplified estimate")]
+    [InlineData("ABODDetector", "left the squared distances out")]
+    [InlineData("FastABODDetector", "left the squared distances out")]
+    [InlineData("INFLODetector", "influence space")]
+    [InlineData("LOCIDetector", "fixed set of radii")]
+    [InlineData("SOSDetector", "bandwidths")]
+    [InlineData("PCADetector", "mixed two statistics")]
+    [InlineData("BayesianDetector", "prior had no effect")]
+    [InlineData("GMMDetector", "by their diagonals")]
     public async Task FileWithWrongScores_IsRefusedWithTheReason(string name, string reason)
     {
         await Task.Yield();
@@ -95,6 +116,29 @@ public class OldDetectorFilesTests
         Assert.Empty(Notices(trained));
     }
 
+    /// <summary>After new training an adopted detector works as one that never read an old file.</summary>
+    [Theory(Timeout = 120000)]
+    [InlineData("DBSCANDetector")]
+    [InlineData("COFDetector")]
+    [InlineData("LoOPDetector")]
+    [InlineData("LocalOutlierFactor")]
+    [InlineData("KernelPCADetector")]
+    [InlineData("GESDDetector")]
+    [InlineData("MADDetector")]
+    [InlineData("IsolationForest")]
+    public async Task TrainedAgain_ScoresAsANewDetector(string name)
+    {
+        await Task.Yield();
+        var rows = Rows(2);
+        var adopted = Create(name);
+        adopted.Deserialize(Saved(name));
+        adopted.Fit(rows);
+        var fresh = Create(name);
+        fresh.Fit(rows);
+        Assert.Equal(fresh.ScoreAnomalies(rows).ToArray(), adopted.ScoreAnomalies(rows).ToArray());
+        Assert.Equal(fresh.Threshold, adopted.Threshold);
+    }
+
     private static IReadOnlyList<string> Notices(FairCutForest<double> forest) => ((ITrainingNoticeSource)forest).TrainingNotices;
 
     private static AnomalyDetectorBase<double> Create(string name) => name switch
@@ -111,6 +155,24 @@ public class OldDetectorFilesTests
         "DevNetDetector" => new DevNetDetector<double>(),
         "SpectralResidualDetector" => new SpectralResidualDetector<double>(),
         "ARIMADetector" => new ARIMADetector<double>(),
+        "CBLOFDetector" => new CBLOFDetector<double>(),
+        "DBSCANDetector" => new DBSCANDetector<double>(),
+        "COFDetector" => new COFDetector<double>(),
+        "KNNDetector" => new KNNDetector<double>(),
+        "LoOPDetector" => new LoOPDetector<double>(),
+        "LocalOutlierFactor" => new LocalOutlierFactor<double>(),
+        "KernelPCADetector" => new KernelPCADetector<double>(),
+        "GESDDetector" => new GESDDetector<double>(),
+        "MADDetector" => new MADDetector<double>(),
+        "IsolationForest" => new IsolationForest<double>(),
+        "ABODDetector" => new ABODDetector<double>(),
+        "FastABODDetector" => new FastABODDetector<double>(),
+        "INFLODetector" => new INFLODetector<double>(),
+        "LOCIDetector" => new LOCIDetector<double>(),
+        "SOSDetector" => new SOSDetector<double>(),
+        "PCADetector" => new PCADetector<double>(),
+        "BayesianDetector" => new BayesianDetector<double>(),
+        "GMMDetector" => new GMMDetector<double>(),
         _ => throw new ArgumentOutOfRangeException(nameof(name)),
     };
 

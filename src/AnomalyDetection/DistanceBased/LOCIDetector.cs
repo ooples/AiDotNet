@@ -20,11 +20,11 @@ namespace AiDotNet.AnomalyDetection.DistanceBased;
 /// </para>
 /// <para>
 /// The algorithm works by:
-/// 1. For radii r up to the largest pairwise distance, count every point's neighbours within alpha * r
+/// 1. For every radius r at which a point's neighbourhood changes, count the neighbours within alpha * r
 /// 2. MDEF(p, r) = 1 - n(p, alpha r) / mean of n(q, alpha r) over the sampling neighbourhood N(p, r)
 ///    (Papadimitriou et al. 2003), and sigma_MDEF the standard deviation of those counts over that mean
 /// 3. The score is the largest MDEF / sigma_MDEF over the radii whose sampling neighbourhood holds at least
-///    KMax points; the paper flags MDEF &gt; 3 sigma_MDEF. A point denser than its neighbourhood (negative MDEF)
+///    MinNeighbors points; the paper flags MDEF &gt; 3 sigma_MDEF. A point denser than its neighbourhood (negative MDEF)
 ///    scores low.
 /// </para>
 /// <para>
@@ -36,11 +36,20 @@ namespace AiDotNet.AnomalyDetection.DistanceBased;
 /// <para>
 /// <b>Industry Standard Defaults:</b>
 /// - Alpha: 0.5 (neighborhood multiplier)
-/// - Contamination: 0.1 (10%)
+/// - MinNeighbors: 20
+/// - Deviations: 3, the paper's cut-off, unless a contamination share is given
 /// </para>
 /// <para>
 /// Reference: Papadimitriou, S., et al. (2003). "LOCI: Fast Outlier Detection Using
 /// the Local Correlation Integral." ICDE.
+/// </para>
+/// <para>
+/// PyOD's LOCI scores differ; set <c>allRadii: false</c> and a contamination of 0.1 to get them. The query rows also
+/// differ: PyOD scores a new batch only against itself, this detector always against the training rows.
+/// </para>
+/// <para>
+/// <b>Saved files contain the training rows:</b> new rows are compared with them, so the detector cannot score without
+/// them. Do not share a saved detector when its training data is private.
 /// </para>
 /// </remarks>
 [ModelDomain(ModelDomain.MachineLearning)]
@@ -51,16 +60,19 @@ namespace AiDotNet.AnomalyDetection.DistanceBased;
 [ResearchPaper("LOCI: Fast Outlier Detection Using the Local Correlation Integral", "https://doi.org/10.1109/ICDE.2003.1260802", Year = 2003, Authors = "Spiros Papadimitriou, Hiroyuki Kitagawa, Phillip B. Gibbons, Christos Faloutsos")]
 public partial class LOCIDetector<T> : AnomalyDetectorBase<T>
 {
-    /// <summary>Number of radii r = maxDistance * i / NumRadii, i = 1..NumRadii, at which MDEF is evaluated.</summary>
-    private const int NumRadii = 60;
+    // Version 1: every critical radius is examined instead of 60 evenly spaced ones.
+    private protected override int ScoringVersion => 1;
+
+    /// <inheritdoc/>
+    private protected override string? RetrainReason(int savedVersion) =>
+        "Older versions examined a fixed set of radii instead of every critical one.";
 
     private readonly double _alpha;
-    private readonly int _kMax;
+    private readonly int _minNeighbors;
+    private readonly double _deviations;
+    private readonly bool _allRadii;
     [Buffer]
     private Matrix<T>? _trainingData;
-
-    private T _maxRadius;
-
 
     /// <summary>
     /// Gets the alpha parameter (sampling neighborhood ratio).
@@ -70,7 +82,21 @@ public partial class LOCIDetector<T> : AnomalyDetectorBase<T>
     /// <summary>
     /// Gets the smallest sampling neighbourhood size at which MDEF is evaluated (the paper's n_min, 20).
     /// </summary>
-    public int KMax => _kMax;
+    public int MinNeighbors => _minNeighbors;
+
+    /// <summary>
+    /// Gets the number of standard deviations from which a point is an outlier (the paper's k_sigma, 3).
+    /// </summary>
+    public double Deviations => _deviations;
+
+    /// <summary>
+    /// Gets whether a point's score is the largest ratio over all radii, as in the paper, instead of PyOD's.
+    /// </summary>
+    public bool AllRadii => _allRadii;
+
+    private protected override bool HasOwnThreshold => true;
+
+    private protected override double OwnThreshold => _deviations;
 
     /// <summary>
     /// Creates a new LOCI anomaly detector.
@@ -79,29 +105,52 @@ public partial class LOCIDetector<T> : AnomalyDetectorBase<T>
     /// Neighborhood multiplier. The counting neighborhood radius is alpha times the sampling radius r.
     /// Default is 0.5. Must be between 0 and 1.
     /// </param>
-    /// <param name="kMax">
-    /// Smallest sampling neighbourhood N(p, r) at which MDEF is evaluated (the paper's n_min). Default is 20.
+    /// <param name="minNeighbors">
+    /// Smallest sampling neighbourhood N(p, r) at which MDEF is evaluated (the paper's n_min). Default is 20. With fewer
+    /// training rows, only the neighbourhoods that hold them all are evaluated.
     /// </param>
-    /// <param name="contamination">Expected proportion of anomalies. Default is 0.1 (10%).</param>
+    /// <param name="contamination">
+    /// Expected proportion of anomalies. Null, the default, labels by <paramref name="deviations"/>, the paper's rule; a
+    /// value sets the cut-off so that this share of the training rows is flagged.
+    /// </param>
     /// <param name="randomSeed">Random seed for reproducibility. Default is 42.</param>
-    public LOCIDetector(double alpha = 0.5, int kMax = 20, double contamination = 0.1, int randomSeed = 42)
+    /// <param name="deviations">
+    /// With <paramref name="contamination"/> null, a point is an outlier when MDEF exceeds this many of its standard
+    /// deviations. Default is 3. With <paramref name="allRadii"/> false it also ends the search over radii.
+    /// </param>
+    /// <param name="allRadii">
+    /// True, the default, scores a point by its largest ratio over all radii (the paper). False does what PyOD does: it
+    /// takes the ratio at the first radius that exceeds <paramref name="deviations"/>, or else at the last radius, counts
+    /// points strictly within alpha * r, and evaluates a radius when the mean count, not the neighbourhood, reaches
+    /// <paramref name="minNeighbors"/>. Where all counts are equal PyOD's ratio is 0 / 0; it is 0 here.
+    /// This changes the scores only. PyOD also labels a fixed share of the rows, so set <paramref name="contamination"/> to
+    /// 0.1, its default, to get its labels as well.
+    /// </param>
+    public LOCIDetector(double alpha = 0.5, int minNeighbors = 20, double? contamination = null, int randomSeed = 42,
+        double deviations = 3, bool allRadii = true)
         : base(contamination, randomSeed)
     {
-        _maxRadius = NumOps.Zero;
-        if (alpha <= 0 || alpha > 1)
+        if (!(alpha > 0) || alpha > 1)
         {
             throw new ArgumentOutOfRangeException(nameof(alpha),
                 "Alpha must be between 0 (exclusive) and 1 (inclusive). Recommended value is 0.5.");
         }
 
-        if (kMax < 1)
+        if (minNeighbors < 1)
         {
-            throw new ArgumentOutOfRangeException(nameof(kMax),
-                "KMax must be at least 1. Recommended value is 20.");
+            throw new ArgumentOutOfRangeException(nameof(minNeighbors),
+                "MinNeighbors must be at least 1. Recommended value is 20.");
+        }
+
+        if (!(deviations > 0) || double.IsInfinity(deviations))
+        {
+            throw new ArgumentOutOfRangeException(nameof(deviations), "Deviations must be positive. Recommended value is 3.");
         }
 
         _alpha = alpha;
-        _kMax = kMax;
+        _minNeighbors = minNeighbors;
+        _deviations = deviations;
+        _allRadii = allRadii;
     }
 
     /// <inheritdoc/>
@@ -116,222 +165,233 @@ public partial class LOCIDetector<T> : AnomalyDetectorBase<T>
                 nameof(X));
         }
 
-        _trainingData = X;
+        var rows = RowDistances.Create(X);
+        var sorted = SortedDistances(rows);
+        var scores = new double[X.Rows];
+        ForEachRow(rows, rows.Fitted, (i, distances) => scores[i] = Score(distances, sorted, false));
 
-        // The radius grid reaches the largest pairwise distance of the training data
-        _maxRadius = MaxPairwiseDistance(AnomalyTensorOps.ToTensor(X));
-
-        // Calculate scores for training data to set threshold
-        var trainingScores = ScoreAnomaliesInternal(X);
-        SetThresholdFromContamination(trainingScores);
-
+        // A copy: changing the caller's matrix afterwards must not change the fitted model
+        _trainingData = X.Clone();
+        SetThresholdFromContamination(RowDistances.ToVector<T>(scores));
         _isFitted = true;
     }
 
     /// <inheritdoc/>
+    /// <remarks>
+    /// Each row joins the training points as one more point and is scored on its own. A row equal to a training row gets
+    /// the score that row had in training.
+    /// </remarks>
     public override Vector<T> ScoreAnomalies(Matrix<T> X)
     {
         EnsureFitted();
-        return ScoreAnomaliesInternal(X);
-    }
-
-    private Vector<T> ScoreAnomaliesInternal(Matrix<T> X)
-    {
         ValidateInput(X);
-
-        var trainingData = _trainingData ?? throw new InvalidOperationException("Model not properly fitted.");
-        var engine = Engine;
-        int nTraining = trainingData.Rows;
-        var training = AnomalyTensorOps.ToTensor(trainingData);
-
-        // Sampling radii r_i = maxDistance * i / NumRadii and counting radii alpha * r_i
-        var radii = engine.TensorDivideScalar(
-            engine.TensorMultiplyScalar(engine.TensorArange<T>(1, NumRadii + 1, 1), _maxRadius), NumOps.FromDouble(NumRadii));
-        var countingRadii = engine.TensorMultiplyScalar(radii, NumOps.FromDouble(_alpha));
-
-        // Counting neighbourhood sizes n(q, alpha r) of every training point (itself included) for every radius,
-        // from bounded blocks of training rows (only a [block, nTraining] distance matrix is live)
-        var trainingParts = new List<Tensor<T>>[NumRadii];
-        for (int ri = 0; ri < NumRadii; ri++)
+        if (_trainingData is not { } trainingData)
         {
-            trainingParts[ri] = new List<Tensor<T>>();
+            throw new InvalidOperationException("Model not properly fitted.");
         }
 
-        int rowsPerBlock = Math.Max(1, Math.Min(nTraining, LociBlockElements / Math.Max(1, nTraining)));
-        for (int first = 0; first < nTraining; first += rowsPerBlock)
+        var rows = RowDistances.Create(trainingData);
+        var query = rows.Prepare(X);
+        var sorted = SortedDistances(rows);
+        var scores = new double[X.Rows];
+        ForEachRow(rows, query, (q, distances) => scores[q] = Score(distances, sorted, rows.FirstEqual(query, q) < 0));
+        return RowDistances.ToVector<T>(scores);
+    }
+
+    private static void ForEachRow(RowDistances rows, RowDistances.Query query, Action<int, double[]> action)
+    {
+        // Scoring one row visits n points at each of 2 n radii
+        long work = (long)Math.Min(1e18, 2.0 * query.Count * rows.Count * rows.Count);
+        CpuParallelSettings.ParallelForOrSerial(0, query.Count, work, i =>
         {
-            int count = Math.Min(rowsPerBlock, nTraining - first);
-            var blockDistances = AnomalyTensorOps.PairwiseDistances(
-                engine.TensorSlice(training, new[] { first, 0 }, new[] { count, training.Shape[1] }), training);
-            for (int ri = 0; ri < NumRadii; ri++)
+            var distances = new double[rows.Count];
+            rows.Fill(query, i, distances);
+            action(i, distances);
+        });
+    }
+
+    // Every training row's distances to all training rows, itself included, in ascending order and ended by NaN.
+    private static double[][] SortedDistances(RowDistances rows)
+    {
+        var sorted = new double[rows.Count][];
+        ForEachRow(rows, rows.Fitted, (i, distances) =>
+        {
+            Array.Sort(distances);
+            var ended = new double[distances.Length + 1];
+            Array.Copy(distances, ended, distances.Length);
+            ended[distances.Length] = double.NaN;
+            sorted[i] = ended;
+        });
+        return sorted;
+    }
+
+    // The largest MDEF(p, r) / sigma_MDEF(p, r) over the radii where the neighbourhood of p or its count changes: the
+    // distances d from p and d / alpha (Papadimitriou et al. 2003, section 4). With counts c over the N points within r
+    // it equals (sum c - N c_p) / sqrt(N sum c^2 - (sum c)^2), and the sums are whole numbers, so nothing is lost to
+    // rounding. When joins is set, p is a new point next to the training rows: it adds 1 to the counts it falls in.
+    private double Score(double[] distances, double[][] sorted, bool joins)
+    {
+        int n = distances.Length;
+        var order = new int[n];
+        for (int i = 0; i < n; i++) order[i] = i;
+        var own = (double[])distances.Clone();
+        Array.Sort(own, order);
+
+        // The counting radius alpha * r is kept beside r, so that d / alpha counts exactly the points within d
+        var radii = new double[2 * n];
+        var limits = new double[2 * n + 1];
+        for (int i = 0; i < n; i++)
+        {
+            radii[2 * i] = own[i];
+            limits[2 * i] = _alpha * own[i];
+            radii[2 * i + 1] = own[i] / _alpha;
+            limits[2 * i + 1] = own[i];
+        }
+
+        Array.Sort(radii, limits, 0, 2 * n);
+        int zeros = 0;
+        while (zeros < radii.Length && !(radii[zeros] > 0.0)) zeros++;
+        int events = radii.Length - zeros;
+        Array.Copy(radii, zeros, radii, 0, events);
+        Array.Copy(limits, zeros, limits, 0, events);
+        double limit = 0.0;
+        for (int e = 0; e < events; e++)
+        {
+            limit = Math.Max(limit, _allRadii ? limits[e] : radii[e] * _alpha);
+            // Leaving out the points at the limit is the same as counting up to the number just below it
+            limits[e] = _allRadii ? limit : BitConverter.Int64BitsToDouble(BitConverter.DoubleToInt64Bits(limit) - 1);
+        }
+
+        limits[events] = double.PositiveInfinity;
+
+        // The sums over the neighbourhood per radius, collected point by point. Whole numbers this size are exact in double.
+        var sums = new double[events];
+        var squares = new double[events];
+        var firstCounts = new double[events + 1];
+        var secondCounts = new double[events + 1];
+        int enters = 0;
+        int counted = 0;
+        for (int point = 0; point < n; point += 2)
+        {
+            while (enters < events && radii[enters] < own[point]) enters++;
+            if (enters == events) break;
+            int second = point + 1 < n ? point + 1 : point;
+            CountBoth(sorted[order[point]], sorted[order[second]], limits, enters, events, firstCounts, secondCounts);
+            Collect(firstCounts, point);
+            if (second > point)
             {
-                trainingParts[ri].Add(engine.ReduceSum(
-                    WithinRadius(blockDistances, engine.TensorSlice(countingRadii, new[] { ri }, new[] { 1 })), new[] { 1 }, false));
+                while (enters < events && radii[enters] < own[second]) enters++;
+                Collect(secondCounts, second);
             }
         }
 
-        var trainingCounts = new Tensor<T>[NumRadii];
-        for (int ri = 0; ri < NumRadii; ri++)
+        void Collect(double[] counts, int point)
         {
-            trainingCounts[ri] = trainingParts[ri].Count == 1
-                ? trainingParts[ri][0]
-                : engine.TensorConcatenate(trainingParts[ri].ToArray(), 0);
+            while (counted < events && limits[counted] < own[point]) counted++;
+            AddCounts(counts, enters, joins ? Math.Max(enters, counted) : events, 0.0, sums, squares);
+            if (joins) AddCounts(counts, Math.Max(enters, counted), events, 1.0, sums, squares);
         }
 
-        // Query rows are scored in bounded blocks: only a [block, nTraining] distance matrix is live
-        var queries = AnomalyTensorOps.ToTensor(X);
-        var scores = AnomalyTensorOps.MapRowBlocks(queries, nTraining,
-            query => ScoreBlock(query, training, trainingCounts, radii, countingRadii)).ToArray();
-
-        // A query farther from some training point than the training extent widens the data's extent, so its
-        // radii run to its own largest distance (the extent of the training points plus it)
-        var queryExtent = AnomalyTensorOps.MapRowBlocks(queries, nTraining,
-            query => engine.ReduceMax(AnomalyTensorOps.PairwiseDistances(query, training), new[] { 1 }, false));
-        var beyond = engine.TensorGreaterThan(queryExtent, _maxRadius);
-        int farCount = (int)Math.Round(NumOps.ToDouble(engine.TensorSum(beyond)));
-        if (farCount > 0)
+        long joined = joins ? 1 : 0;
+        long minimum = Math.Min(_minNeighbors, n);
+        int within = 0;
+        int ownCount = 0;
+        double best = double.NegativeInfinity;
+        for (int e = 0; e < events; e++)
         {
-            var farRows = engine.TensorSlice(AnomalyTensorOps.StableOrder(beyond, descending: true), new[] { 0 }, new[] { farCount });
-            var farScores = ScoreBeyondExtent(engine.TensorGather(queries, farRows, 0),
-                engine.TensorGather(queryExtent, farRows, 0), training);
-            var positions = farRows.ToArray();
-            var values = farScores.ToArray();
-            for (int f = 0; f < farCount; f++)
+            while (within < n && own[within] <= radii[e]) within++;
+            while (ownCount < n && own[ownCount] <= limits[e]) ownCount++;
+            long size = within + joined;
+            if (_allRadii && size < minimum) continue;
+
+            // A new point is a member of its own neighbourhood
+            long center = ownCount + joined;
+            long total = (long)sums[e] + joined * center;
+            long spread = size * ((long)squares[e] + joined * center * center) - total * total;
+            double ratio = spread > 0 ? (total - size * center) / Math.Sqrt(spread) : 0.0;
+            if (_allRadii)
             {
-                scores[positions[f]] = values[f];
+                best = Math.Max(best, ratio);
+            }
+            else if (total >= _minNeighbors * size)
+            {
+                best = ratio;
+                if (ratio > _deviations) break;
             }
         }
 
-        return new Vector<T>(scores);
+        // No radius was evaluated: every point is a copy of this one, or PyOD's mean count was never reached
+        return double.IsNegativeInfinity(best) ? 0.0 : best;
     }
 
-    // Scores of queries beyond the training extent, each on its own radius grid up to its extent. The training
-    // counts n(o, alpha r) at those radii come from every training row's sorted distances (binary search).
-    private Tensor<T> ScoreBeyondExtent(Tensor<T> queries, Tensor<T> extents, Tensor<T> training)
+    // For the limits [start, events): how many of the ascending distances are at most each limit, for two points at once.
+    // A merge whose steps add 0 or 1 instead of branching, because which side advances is unpredictable; the two merges
+    // overlap in the processor. Distances end in NaN and limits in infinity, so no step leaves the arrays.
+    private static void CountBoth(double[] first, double[] second, double[] limits, int start, int events,
+        double[] firstCounts, double[] secondCounts)
     {
-        var engine = Engine;
-        int farCount = queries.Shape[0];
-        int nTraining = training.Shape[0];
-        // r_i = extent * i / NumRadii, as the training grid
-        var steps = engine.TensorArange<T>(1, NumRadii + 1, 1);
-        var radii = engine.TensorDivideScalar(
-            engine.TensorMatMul(engine.Reshape(extents, new[] { farCount, 1 }), engine.Reshape(steps, new[] { 1, NumRadii })),
-            NumOps.FromDouble(NumRadii));
-        var countingRadii = engine.TensorMultiplyScalar(radii, NumOps.FromDouble(_alpha));
-        var flatCounting = engine.Reshape(countingRadii, new[] { farCount * NumRadii });
-
-        // [nTraining, farCount * NumRadii] counts, from bounded blocks of training rows
-        var parts = new List<Tensor<T>>();
-        int rowsPerBlock = Math.Max(1, Math.Min(nTraining, LociBlockElements / Math.Max(1, nTraining + farCount * NumRadii)));
-        for (int first = 0; first < nTraining; first += rowsPerBlock)
+        int n = first.Length - 1;
+        int a = AtMost(first, n, limits[start]);
+        int b = AtMost(second, n, limits[start]);
+        int i = start;
+        int j = start;
+        int both = n + events - start - Math.Max(a, b);
+        for (int step = 0; step < both; step++)
         {
-            int count = Math.Min(rowsPerBlock, nTraining - first);
-            var blockDistances = AnomalyTensorOps.PairwiseDistances(
-                engine.TensorSlice(training, new[] { first, 0 }, new[] { count, training.Shape[1] }), training);
-            var (sorted, _) = engine.TensorSort(blockDistances, 1, false);
-            var thresholds = AnomalyTensorOps.BroadcastRow(flatCounting, count);
-            parts.Add(engine.TensorSearchSorted(sorted, thresholds, right: true).Cast<T>());
+            firstCounts[i] = a;
+            secondCounts[j] = b;
+            int advanceFirst = first[a] <= limits[i] ? 1 : 0;
+            int advanceSecond = second[b] <= limits[j] ? 1 : 0;
+            a += advanceFirst;
+            i += 1 - advanceFirst;
+            b += advanceSecond;
+            j += 1 - advanceSecond;
         }
 
-        var counts = parts.Count == 1 ? parts[0] : engine.TensorConcatenate(parts.ToArray(), 0);
-        var results = new Tensor<T>[farCount];
-        for (int f = 0; f < farCount; f++)
+        while (i < events)
         {
-            var countsPerRadius = new Tensor<T>[NumRadii];
-            for (int ri = 0; ri < NumRadii; ri++)
-            {
-                countsPerRadius[ri] = engine.Reshape(
-                    engine.TensorSlice(counts, new[] { 0, f * NumRadii + ri }, new[] { nTraining, 1 }), new[] { nTraining });
-            }
-
-            results[f] = ScoreBlock(engine.TensorSlice(queries, new[] { f, 0 }, new[] { 1, queries.Shape[1] }), training,
-                countsPerRadius, engine.Reshape(engine.TensorSlice(radii, new[] { f, 0 }, new[] { 1, NumRadii }), new[] { NumRadii }),
-                engine.Reshape(engine.TensorSlice(countingRadii, new[] { f, 0 }, new[] { 1, NumRadii }), new[] { NumRadii }));
+            while (first[a] <= limits[i]) a++;
+            firstCounts[i++] = a;
         }
 
-        return engine.TensorConcatenate(results, 0);
+        while (j < events)
+        {
+            while (second[b] <= limits[j]) b++;
+            secondCounts[j++] = b;
+        }
     }
 
-    // Upper bound on the elements of one [rows, nTraining] block of distances.
-    private const int LociBlockElements = 1 << 22;
-
-    // LOCI scores of one block of query rows. A query equal to a training row is that row (the first such row);
-    // any other query joins the training points as one more point, so its own count and the counts of the
-    // training points near it include it. Score = max over the radii with |N(p, r)| >= n_min of
-    // MDEF(p, r) / sigma_MDEF(p, r) (0 when sigma_MDEF is 0, where MDEF is 0 too).
-    private Tensor<T> ScoreBlock(Tensor<T> query, Tensor<T> training, Tensor<T>[] trainingCounts, Tensor<T> radii,
-        Tensor<T> countingRadii)
+    private static int AtMost(double[] ascending, int n, double limit)
     {
-        var engine = Engine;
-        int m = query.Shape[0];
-        int nTraining = training.Shape[0];
-        var distances = AnomalyTensorOps.PairwiseDistances(query, training);
-        var equal = engine.TensorEquals(distances, Tensor<T>.CreateZeros(new[] { m, nTraining }));
-        var isTrainingRow = engine.ReduceMax(equal, new[] { 1 }, false);
-        var joins = engine.ScalarMinusTensor(NumOps.One, isTrainingRow);
-        var joinsWide = AnomalyTensorOps.BroadcastColumn(joins, nTraining);
-        var zeros = Tensor<T>.CreateZeros(new[] { m });
-        var ones = Tensor<T>.CreateOnes(new[] { m });
-        T minimumSize = NumOps.FromDouble(Math.Min(_kMax, nTraining) - 0.5);
-
-        var best = engine.Fill(m, NumOps.MinValue).AsTensor();
-        var evaluated = zeros;
-        for (int ri = 0; ri < NumRadii; ri++)
+        int low = 0;
+        int high = n;
+        while (low < high)
         {
-            var sampling = WithinRadius(distances, engine.TensorSlice(radii, new[] { ri }, new[] { 1 }));
-            var near = WithinRadius(distances, engine.TensorSlice(countingRadii, new[] { ri }, new[] { 1 }));
-
-            // n(p, alpha r) and n(q, alpha r) for the training points q (plus the query when it joins)
-            var ownCount = engine.TensorAdd(engine.ReduceSum(near, new[] { 1 }, false), joins);
-            var counts = engine.TensorAdd(AnomalyTensorOps.BroadcastRow(trainingCounts[ri], m), engine.TensorMultiply(near, joinsWide));
-
-            // Mean and population variance of the counts over N(p, r) (p itself included)
-            var size = engine.TensorAdd(engine.ReduceSum(sampling, new[] { 1 }, false), joins);
-            var mean = engine.TensorDivide(engine.TensorAdd(
-                engine.ReduceSum(engine.TensorMultiply(sampling, counts), new[] { 1 }, false),
-                engine.TensorMultiply(joins, ownCount)), size);
-            var deviation = engine.TensorSubtract(counts, AnomalyTensorOps.BroadcastColumn(mean, nTraining));
-            var ownDeviation = engine.TensorSubtract(ownCount, mean);
-            var variance = engine.TensorDivide(engine.TensorAdd(
-                engine.ReduceSum(engine.TensorMultiply(sampling, engine.TensorSquare(deviation)), new[] { 1 }, false),
-                engine.TensorMultiply(joins, engine.TensorSquare(ownDeviation))), size);
-
-            // MDEF / sigma_MDEF = (1 - n(p) / mean) / (std / mean) = (mean - n(p)) / std
-            var std = engine.TensorSqrt(variance);
-            var positiveStd = engine.TensorGreaterThan(std, NumOps.Zero);
-            var ratio = engine.TensorWhere(positiveStd,
-                engine.TensorDivide(engine.TensorNegate(ownDeviation), engine.TensorWhere(positiveStd, std, ones)), zeros);
-
-            var usable = engine.TensorGreaterThan(size, minimumSize);
-            evaluated = engine.TensorMax(evaluated, usable);
-            best = engine.TensorWhere(engine.TensorMultiply(usable, engine.TensorGreaterThan(ratio, best)), ratio, best);
+            int middle = (low + high) / 2;
+            if (ascending[middle] <= limit) low = middle + 1;
+            else high = middle;
         }
 
-        return engine.TensorWhere(evaluated, best, zeros);
+        return low;
     }
 
-    // 1 where distance <= radius (a [1] tensor), else 0; not-greater-than, so NaN distances count as within.
-    private Tensor<T> WithinRadius(Tensor<T> distances, Tensor<T> radius)
+    private static void AddCounts(double[] counts, int start, int end, double extra, double[] sums, double[] squares)
     {
-        var engine = Engine;
-        var radiusB = engine.TensorBroadcastTo(engine.Reshape(radius, new[] { 1, 1 }), new[] { distances.Shape[0], distances.Shape[1] });
-        return engine.ScalarMinusTensor(NumOps.One, engine.TensorGreaterThan(distances, radiusB));
-    }
-
-    // The largest distance between two training points, from bounded blocks of rows.
-    private T MaxPairwiseDistance(Tensor<T> data)
-    {
-        var engine = Engine;
-        int n = data.Shape[0];
-        int rowsPerBlock = Math.Max(1, Math.Min(n, LociBlockElements / Math.Max(1, n)));
-        var maxima = new List<Tensor<T>>();
-        for (int first = 0; first < n; first += rowsPerBlock)
+        int lanes = System.Numerics.Vector<double>.Count;
+        var add = new System.Numerics.Vector<double>(extra);
+        int e = start;
+        for (; e <= end - lanes; e += lanes)
         {
-            int count = Math.Min(rowsPerBlock, n - first);
-            var block = AnomalyTensorOps.PairwiseDistances(engine.TensorSlice(data, new[] { first, 0 }, new[] { count, data.Shape[1] }), data);
-            maxima.Add(engine.ReduceMax(engine.Reshape(block, new[] { count * n }), new[] { 0 }, true));
+            var count = new System.Numerics.Vector<double>(counts, e) + add;
+            (new System.Numerics.Vector<double>(sums, e) + count).CopyTo(sums, e);
+            (new System.Numerics.Vector<double>(squares, e) + count * count).CopyTo(squares, e);
         }
 
-        return engine.TensorMaxValue(engine.TensorConcatenate(maxima.ToArray(), 0));
+        for (; e < end; e++)
+        {
+            double count = counts[e] + extra;
+            sums[e] += count;
+            squares[e] += count * count;
+        }
     }
 }

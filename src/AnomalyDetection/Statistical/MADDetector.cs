@@ -33,7 +33,7 @@ namespace AiDotNet.AnomalyDetection.Statistical;
 /// <b>Industry Standard Defaults:</b>
 /// - Threshold: 3.5 MAD units
 /// - Scale factor: 1.4826 (for Gaussian consistency)
-/// - Contamination: 0.1 (10%)
+/// - Contamination: none, so the method's own cut-off labels the rows
 /// </para>
 /// <para>
 /// Reference: Leys, C., et al. (2013). "Detecting outliers: Do not use standard deviation
@@ -48,17 +48,47 @@ namespace AiDotNet.AnomalyDetection.Statistical;
 [ResearchPaper("Detecting outliers: Do not use standard deviation around the mean, use absolute deviation around the median", "https://doi.org/10.1016/j.jesp.2013.03.013", Year = 2013, Authors = "Christophe Leys, Christophe Ley, Olivier Klein, Philippe Bernard, Laurent Licata")]
 public partial class MADDetector<T> : AnomalyDetectorBase<T>
 {
+    private protected override bool HasOwnThreshold => true;
+
+    // A row is an anomaly when its scaled deviation from the median exceeds the configured threshold.
+    private protected override double OwnThreshold => _madThreshold;
+
+    // Version 1: the state holds the MADs without the scale factor.
+    private protected override int ScoringVersion => 1;
+
+    /// <inheritdoc/>
+    private protected override bool CanLoad(int savedVersion) => true;
+
+    /// <inheritdoc/>
+    /// <remarks>Its MADs contain the scale factor already.</remarks>
+    private protected override void AdoptOldFile(int savedVersion)
+    {
+        _madsAreScaled = true;
+    }
+
     private readonly double _madThreshold;
     private readonly double _scaleFactor;
     [Buffer]
     private Vector<T>? _medians;
     [Buffer]
     private Vector<T>? _mads;
+    // True for a file of version 0, whose MADs contain the scale factor
+    private bool _madsAreScaled;
 
     /// <summary>
     /// Gets the MAD threshold for anomaly detection.
     /// </summary>
     public double MADThreshold => _madThreshold;
+
+    /// <summary>
+    /// Gets the fitted median of each feature, or null before fitting.
+    /// </summary>
+    public Vector<T>? Medians => _medians;
+
+    /// <summary>
+    /// Gets the fitted median absolute deviation of each feature, without the scale factor, or null before fitting.
+    /// </summary>
+    public Vector<T>? MADs => _mads;
 
     /// <summary>
     /// Creates a new MAD anomaly detector.
@@ -69,10 +99,12 @@ public partial class MADDetector<T> : AnomalyDetectorBase<T>
     /// <param name="scaleFactor">
     /// Scale factor for MAD (1.4826 for consistency with std for normal data). Default is 1.4826.
     /// </param>
-    /// <param name="contamination">Expected proportion of anomalies. Default is 0.1 (10%).</param>
+    /// <param name="contamination">
+    /// The share of training rows to flag. Null (the default) flags by <paramref name="madThreshold"/> instead.
+    /// </param>
     /// <param name="randomSeed">Random seed for reproducibility. Default is 42.</param>
     public MADDetector(double madThreshold = 3.5, double scaleFactor = 1.4826,
-        double contamination = 0.1, int randomSeed = 42)
+        double? contamination = null, int randomSeed = 42)
         : base(contamination, randomSeed)
     {
         if (madThreshold <= 0)
@@ -96,16 +128,12 @@ public partial class MADDetector<T> : AnomalyDetectorBase<T>
     {
         ValidateInput(X);
 
-        T eps = NumOps.FromDouble(1e-10);
-        T scaleT = NumOps.FromDouble(_scaleFactor);
-
-        // Per-feature median and scaled MAD (floored at eps)
-        var engine = Engine;
+        // Per-feature median and MAD
         var data = AnomalyTensorOps.ToTensor(X);
         var medians = AnomalyTensorOps.ColumnMedians(data);
         _medians = medians.ToVector();
-        var mads = engine.TensorMultiplyScalar(AnomalyTensorOps.ColumnMads(data, medians), scaleT);
-        _mads = engine.TensorMax(mads, eps).ToVector();
+        _mads = AnomalyTensorOps.ColumnMads(data, medians).ToVector();
+        _madsAreScaled = false;
 
         // Calculate scores for training data to set threshold
         var trainingScores = ScoreAnomaliesInternal(X);
@@ -133,7 +161,8 @@ public partial class MADDetector<T> : AnomalyDetectorBase<T>
             throw new InvalidOperationException("Model not properly fitted.");
         }
 
-        // Largest |x - median| / MAD across features
-        return AnomalyTensorOps.MaxStandardizedDeviation(X, medians, mads);
+        // Largest |x - median| / (scaleFactor * MAD) across features
+        var scaled = _madsAreScaled ? mads : Engine.TensorMultiplyScalar(mads.AsTensor(), NumOps.FromDouble(_scaleFactor)).ToVector();
+        return AnomalyTensorOps.MaxStandardizedDeviation(X, medians, scaled);
     }
 }

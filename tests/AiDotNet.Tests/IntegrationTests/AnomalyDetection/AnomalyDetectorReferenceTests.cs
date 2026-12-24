@@ -4,6 +4,7 @@ using AiDotNet.AnomalyDetection.ClusterBased;
 using AiDotNet.AnomalyDetection.DistanceBased;
 using AiDotNet.AnomalyDetection.Linear;
 using AiDotNet.AnomalyDetection.TreeBased;
+using AiDotNet.Data.Loaders;
 using Xunit;
 
 namespace AiDotNet.Tests.IntegrationTests.AnomalyDetection;
@@ -39,28 +40,21 @@ public class AnomalyDetectorReferenceTests
     }
 
     [Fact(Timeout = 120000)]
-    public async System.Threading.Tasks.Task RobustPCA_ScoresTheResidualOffTheLowRankSubspace()
+    public async System.Threading.Tasks.Task RobustPCA_ScoresTheLengthOfTheSparsePart()
     {
         await System.Threading.Tasks.Task.Yield();
-        // Reference: tensorly 0.10.0's robust_pca (inexact ALM Principal Component Pursuit, Candes et al. 2011) on the
-        // centered data with reg_E = lambda = 1/sqrt(max(n, m)) and reg_J = 0.5 (tensorly sums the nuclear norms of
-        // both unfoldings of a matrix, so 0.5 gives ||L||_*), tol 1e-14, learning_rate 1.01, mu_init 1e-3; the score
-        // is ||(x - mean) - P_L (x - mean)|| with P_L the projector onto the row space of L (rank 1 here). The old score
-        // ||x - mean - mean_rows(L)|| was ~ the distance to the mean: 3.005 for row 0, 0.0125 for row 20 and 0.4875
-        // for the off-line row 39, which ranked only 21st.
+        // Reference: the optimum of Principal Component Pursuit (Candes et al. 2011) on the data as given, solved in numpy
+        // to 1e-14 and checked against its optimality conditions (pursuit in anomaly_detectors.py). The score is the
+        // length of the row's sparse part. With three columns that part is not sparse, so the off-line row does not stand
+        // out here unless the columns are centred: the method is made for many columns.
         var x = LineWithOffLineRow();
-        var detector = new RobustPCADetector<double>();
+        var detector = new RobustPCADetector<double>(maxIterations: 10000, tolerance: 1e-12);
         detector.Fit(x);
         var scores = detector.ScoreAnomalies(x);
 
-        Assert.Equal(0.0021352064323784123, scores[0], 1e-4);
-        Assert.Equal(0.012099503116736344, scores[20], 1e-4);
-        Assert.Equal(0.4441229379319439, scores[39], 1e-4);
-        for (int i = 0; i < 39; i++)
-        {
-            Assert.True(scores[39] > 10 * scores[i],
-                $"Off-line row scored {scores[39]}, on-line row {i} scored {scores[i]}.");
-        }
+        Assert.Equal(1.9217452567545905, scores[0], 1e-8);
+        Assert.Equal(0.4310811611111074, scores[20], 1e-8);
+        Assert.Equal(0.4157661182895199, scores[39], 1e-8);
 
         // Fit's threshold is calibrated on the same scores ScoreAnomalies returns.
         var labels = detector.Predict(x);
@@ -68,21 +62,135 @@ public class AnomalyDetectorReferenceTests
         {
             Assert.Equal(scores[i] > detector.Threshold ? -1.0 : 1.0, labels[i]);
         }
+
+        // Centred, the off-line row stands out, wherever the data lie
+        var centered = new RobustPCADetector<double>(maxIterations: 10000, tolerance: 1e-12, center: true);
+        Assert.True(centered.Center);
+        Assert.False(detector.Center);
+        centered.Fit(x);
+        var centeredScores = centered.ScoreAnomalies(x);
+        for (int i = 0; i < x.Rows - 1; i++) Assert.True(centeredScores[i] < 0.5 * centeredScores[x.Rows - 1]);
+
+        var moved = x.Clone();
+        for (int i = 0; i < x.Rows; i++) moved[i, 1] += 100.0;
+        var shifted = new RobustPCADetector<double>(maxIterations: 10000, tolerance: 1e-12, center: true);
+        shifted.Fit(moved);
+        var shiftedScores = shifted.ScoreAnomalies(moved);
+        for (int i = 0; i < x.Rows; i++) Assert.Equal(centeredScores[i], shiftedScores[i], 1e-8);
     }
 
-    [Fact]
-    public void RobustPCA_CentersInsideThePlaneOfItsInliers()
+    /// <summary>The notice appears without centring when the smaller side is below ln(larger side)^2.</summary>
+    [Theory(Timeout = 120000)]
+    [InlineData(40, 3, false, true)]
+    [InlineData(40, 3, true, false)]
+    [InlineData(40, 13, false, true)] // ln(40)^2 = 13.6
+    [InlineData(40, 14, false, false)]
+    [InlineData(13, 40, false, true)]
+    [InlineData(100, 40, false, false)]
+    public async System.Threading.Tasks.Task RobustPCA_NoticesDataTooSmallForThePaper(int rows, int columns, bool center, bool expected)
     {
-        // Every row satisfies z = x + y. The last is a gross outlier of the first column only; averaging each column over
-        // other rows would put the centre off the plane and let the subspace cover all three directions.
+        await System.Threading.Tasks.Task.Yield();
+        var random = new ReferenceLcg(5);
+        var x = new Matrix<double>(rows, columns);
+        for (int i = 0; i < rows; i++)
+        {
+            for (int j = 0; j < columns; j++) x[i, j] = random.Normal();
+        }
+
+        var detector = new RobustPCADetector<double>(center: center);
+        AiDotNet.Interfaces.ITrainingNoticeSource source = detector;
+        Assert.Empty(source.TrainingNotices);
+        detector.Fit(x);
+        Assert.Equal(expected, source.TrainingNotices.Count == 1);
+        if (expected) Assert.Contains("center: true", source.TrainingNotices[0]);
+
+        var loaded = new RobustPCADetector<double>(center: center);
+        loaded.Deserialize(detector.Serialize());
+        Assert.Equal(source.TrainingNotices, ((AiDotNet.Interfaces.ITrainingNoticeSource)loaded).TrainingNotices);
+        Assert.Equal(source.TrainingNotices, ((AiDotNet.Interfaces.ITrainingNoticeSource)detector.DeepCopy()).TrainingNotices);
+
+        // Training again replaces it
+        var large = new Matrix<double>(30, 20);
+        for (int i = 0; i < 30; i++)
+        {
+            for (int j = 0; j < 20; j++) large[i, j] = random.Normal();
+        }
+
+        detector.Fit(large);
+        Assert.Empty(source.TrainingNotices);
+    }
+
+    /// <summary>The notice reaches the caller of the builder and stays with the saved result.</summary>
+    [Fact(Timeout = 120000)]
+    public async System.Threading.Tasks.Task RobustPCA_NoticeIsInTheBuildResult()
+    {
+        var random = new ReferenceLcg(5);
+        var x = new Matrix<double>(40, 3);
+        for (int i = 0; i < x.Rows; i++)
+        {
+            for (int j = 0; j < x.Columns; j++) x[i, j] = random.Normal();
+        }
+
+        foreach (bool center in new[] { false, true })
+        {
+            var result = await new AiModelBuilder<double, Matrix<double>, Vector<double>>()
+                .ConfigureModel(new RobustPCADetector<double>(center: center))
+                .ConfigureDataLoader(new InMemoryDataLoader<double, Matrix<double>, Vector<double>>(x, new Vector<double>(x.Rows)))
+                .BuildAsync();
+            Assert.Equal(center ? 0 : 1, result.TrainingNotices.Count(n => n.StartsWith("Robust PCA", StringComparison.Ordinal)));
+        }
+    }
+
+    [Theory(Timeout = 120000)]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async System.Threading.Tasks.Task RobustPCA_StaysInsideThePlaneOfItsRows(bool center)
+    {
+        await System.Threading.Tasks.Task.Yield();
+        // Every row satisfies z = x + y, the last far out in the first column. The means of whole rows lie in that plane too,
+        // so its rows need no sparse part, and a row one unit off it in z needs one of length 1 (pursuit and split in
+        // anomaly_detectors.py).
         var plane = new Matrix<double>(new double[,]
         {
             { -2, 2, 0 }, { -1, 1, 0 }, { 0, 0, 0 }, { 1, -1, 0 }, { 2, -2, 0 }, { 10, 0, 10 },
         });
-        var detector = new RobustPCADetector<double>(lambda: 1);
+        var detector = new RobustPCADetector<double>(lambda: 1, tolerance: 1e-12, center: center);
         detector.Fit(plane);
-        var score = detector.ScoreAnomalies(new Matrix<double>(new double[,] { { 0, 0, 1 } }));
-        Assert.Equal(1.0 / Math.Sqrt(3.0), score[0], 1e-4);
+        foreach (double score in detector.ScoreAnomalies(plane).ToArray()) Assert.Equal(0.0, score, 1e-8);
+        var query = detector.ScoreAnomalies(new Matrix<double>(new double[,] { { 0, 0, 1 }, { 3, -2, 1 } }));
+        Assert.Equal(1.0, query[0], 1e-8);
+        Assert.Equal(0.0, query[1], 1e-8);
+    }
+
+    /// <summary>The paper's own setting: a low-rank matrix with a few corrupted entries, which the sparse part recovers.</summary>
+    [Fact(Timeout = 120000)]
+    public async System.Threading.Tasks.Task RobustPCA_FindsCorruptedRowsOfLowRankData()
+    {
+        await System.Threading.Tasks.Task.Yield();
+        var random = new ReferenceLcg(11);
+        var left = Enumerable.Range(0, 200).Select(_ => random.Normal()).ToArray();
+        var right = Enumerable.Range(0, 80).Select(_ => random.Normal()).ToArray();
+        var data = new double[100, 40];
+        for (int i = 0; i < 100; i++)
+        {
+            for (int j = 0; j < 40; j++) data[i, j] = left[2 * i] * right[2 * j] + left[2 * i + 1] * right[2 * j + 1];
+        }
+
+        for (int i = 0; i < 100; i += 10) data[i, i / 10 * 3] += 5.0;
+        var x = new Matrix<double>(data);
+        var detector = new RobustPCADetector<double>();
+        detector.Fit(x);
+        var scores = detector.ScoreAnomalies(x);
+        for (int i = 0; i < 100; i++) Assert.Equal(i % 10 == 0 ? 5.0 : 0.0, scores[i], 1e-4);
+        Assert.Equal(10, detector.Predict(x).ToArray().Count(label => label == -1.0));
+
+        // A new row on the same two axes scores 0, and its corrupted copy the size of the corruption
+        var rows = new double[2, 40];
+        for (int j = 0; j < 40; j++) rows[0, j] = rows[1, j] = 0.7 * right[2 * j] - 0.3 * right[2 * j + 1];
+        rows[1, 4] -= 3.0;
+        var query = detector.ScoreAnomalies(new Matrix<double>(rows));
+        Assert.Equal(0.0, query[0], 1e-4);
+        Assert.Equal(3.0, query[1], 1e-4);
     }
 
     private static Matrix<double> GaussianBlobs(int seed, double scale)
@@ -377,7 +485,7 @@ public class AnomalyDetectorReferenceTests
         var fresh = CreateDetector(name);
         var error = Assert.Throws<System.IO.InvalidDataException>(() => fresh.Deserialize(legacy));
         Assert.Contains("scoring version 0", error.Message);
-        Assert.Contains("version 1", error.Message);
+        Assert.Contains(name == "RobustPCA" ? "version 2" : "version 1", error.Message);
         Assert.Contains("Refit", error.Message);
     }
 }

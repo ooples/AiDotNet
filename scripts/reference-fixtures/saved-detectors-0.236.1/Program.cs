@@ -3,11 +3,14 @@
 using System.Globalization;
 using System.IO.Compression;
 using AiDotNet.AnomalyDetection;
+using AiDotNet.AnomalyDetection.AngleBased;
 using AiDotNet.AnomalyDetection.ClusterBased;
 using AiDotNet.AnomalyDetection.DistanceBased;
 using AiDotNet.AnomalyDetection.Ensemble;
 using AiDotNet.AnomalyDetection.Linear;
 using AiDotNet.AnomalyDetection.NeuralNetwork;
+using AiDotNet.AnomalyDetection.Probabilistic;
+using AiDotNet.AnomalyDetection.Statistical;
 using AiDotNet.AnomalyDetection.TimeSeries;
 using AiDotNet.AnomalyDetection.TreeBased;
 using AiDotNet.Tensors.LinearAlgebra;
@@ -26,6 +29,24 @@ var detectors = new (AnomalyDetectorBase<double> Detector, int Columns)[]
     (new DevNetDetector<double>(), 2),
     (new SpectralResidualDetector<double>(), 1),
     (new ARIMADetector<double>(), 1),
+    (new CBLOFDetector<double>(), 2),
+    (new DBSCANDetector<double>(), 2),
+    (new COFDetector<double>(), 2),
+    (new KNNDetector<double>(), 2),
+    (new LoOPDetector<double>(), 2),
+    (new LocalOutlierFactor<double>(), 2),
+    (new KernelPCADetector<double>(), 2),
+    (new GESDDetector<double>(), 2),
+    (new MADDetector<double>(), 2),
+    (new IsolationForest<double>(), 2),
+    (new ABODDetector<double>(), 2),
+    (new FastABODDetector<double>(), 2),
+    (new INFLODetector<double>(), 2),
+    (new LOCIDetector<double>(), 2),
+    (new SOSDetector<double>(), 2),
+    (new PCADetector<double>(), 2),
+    (new BayesianDetector<double>(), 2),
+    (new GMMDetector<double>(), 2),
 };
 Directory.CreateDirectory(args[0]);
 foreach (var (detector, columns) in detectors)

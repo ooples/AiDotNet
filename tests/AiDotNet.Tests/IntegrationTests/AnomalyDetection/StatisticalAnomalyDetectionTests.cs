@@ -103,12 +103,12 @@ public class StatisticalAnomalyDetectionTests
 
     #endregion
 
-    #region ModifiedZScoreDetector Tests
+    #region MADDetector with the 0.6745 scale (modified Z-score) Tests
 
     [Fact(Timeout = 120000)]
     public async Task ModifiedZScore_OutlierGetsHighestScore()
     {
-        var detector = new ModifiedZScoreDetector<double>();
+        var detector = new MADDetector<double>(scaleFactor: 1.0 / 0.6745);
         var data = CreateTestData();
         detector.Fit(data);
         var scores = detector.ScoreAnomalies(data);
@@ -119,7 +119,7 @@ public class StatisticalAnomalyDetectionTests
     [Fact(Timeout = 120000)]
     public async Task ModifiedZScore_PredictClassifiesOutlierAsAnomaly()
     {
-        var detector = new ModifiedZScoreDetector<double>();
+        var detector = new MADDetector<double>(scaleFactor: 1.0 / 0.6745);
         var data = CreateTestData();
         detector.Fit(data);
         var predictions = detector.Predict(data);
@@ -220,31 +220,6 @@ public class StatisticalAnomalyDetectionTests
     public async Task Grubbs_PredictClassifiesOutlierAsAnomaly()
     {
         var detector = new GrubbsTestDetector<double>();
-        var data = CreateTestData();
-        detector.Fit(data);
-        var predictions = detector.Predict(data);
-        AssertPredictClassifiesCorrectly(predictions, OutlierIndex);
-    }
-
-    #endregion
-
-    #region ESDDetector Tests
-
-    [Fact(Timeout = 120000)]
-    public async Task ESD_OutlierGetsHighestScore()
-    {
-        var detector = new ESDDetector<double>();
-        var data = CreateTestData();
-        detector.Fit(data);
-        var scores = detector.ScoreAnomalies(data);
-        Assert.Equal(data.Rows, scores.Length);
-        AssertOutlierScoresHighest(scores, OutlierIndex);
-    }
-
-    [Fact(Timeout = 120000)]
-    public async Task ESD_PredictClassifiesOutlierAsAnomaly()
-    {
-        var detector = new ESDDetector<double>();
         var data = CreateTestData();
         detector.Fit(data);
         var predictions = detector.Predict(data);
@@ -361,12 +336,10 @@ public class StatisticalAnomalyDetectionTests
         var detectors = new AnomalyDetectorBase<double>[]
         {
             new ZScoreDetector<double>(),
-            new ModifiedZScoreDetector<double>(),
             new IQRDetector<double>(),
             new MADDetector<double>(),
             new HampelDetector<double>(),
             new GrubbsTestDetector<double>(),
-            new ESDDetector<double>(),
             new GESDDetector<double>(),
             new ChiSquareDetector<double>(),
             new DixonQTestDetector<double>(),
@@ -385,12 +358,10 @@ public class StatisticalAnomalyDetectionTests
         var detectors = new AnomalyDetectorBase<double>[]
         {
             new ZScoreDetector<double>(),
-            new ModifiedZScoreDetector<double>(),
             new IQRDetector<double>(),
             new MADDetector<double>(),
             new HampelDetector<double>(),
             new GrubbsTestDetector<double>(),
-            new ESDDetector<double>(),
             new GESDDetector<double>(),
             new ChiSquareDetector<double>(),
             new DixonQTestDetector<double>(),
@@ -410,12 +381,10 @@ public class StatisticalAnomalyDetectionTests
         var detectors = new AnomalyDetectorBase<double>[]
         {
             new ZScoreDetector<double>(),
-            new ModifiedZScoreDetector<double>(),
             new IQRDetector<double>(),
             new MADDetector<double>(),
             new HampelDetector<double>(),
             new GrubbsTestDetector<double>(),
-            new ESDDetector<double>(),
             new GESDDetector<double>(),
             new ChiSquareDetector<double>(),
             new DixonQTestDetector<double>(),
@@ -487,13 +456,15 @@ public class StatisticalAnomalyDetectionTests
         detector.Fit(data);
         var scores = detector.ScoreAnomalies(data);
 
-        double maxScore = double.MinValue;
-        for (int i = 0; i < scores.Length; i++)
+        // The test finds exactly three outliers: R_3 = 3.179424 is the last statistic above its critical value.
+        // R_1 and R_2 are below theirs, so a test that stopped at the first step would find none (masking).
+        var labels = detector.Predict(data);
+        for (int i = 0; i < RosnerData.Length; i++)
         {
-            maxScore = Math.Max(maxScore, scores[i]);
+            Assert.Equal(i >= 51 ? -1.0 : 1.0, labels[i]);
+            Assert.Equal(i >= 51, scores[i] > 1.0);
         }
 
-        Assert.Equal(3.118906, maxScore, 1e-5);
         var critical = detector.CriticalValues;
         Assert.NotNull(critical);
         for (int i = 0; i < lambdaTable.Length; i++)

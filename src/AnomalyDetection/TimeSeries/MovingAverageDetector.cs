@@ -112,6 +112,7 @@ public class MovingAverageDetector<T> : AnomalyDetectorBase<T>
 
         // A point is an anomaly when it lies more than StdThreshold standard deviations from its window's mean.
         _threshold = NumOps.FromDouble(_stdThreshold);
+        SetTrainingScores(ScoreAnomaliesInternal(X));
 
         _isFitted = true;
     }

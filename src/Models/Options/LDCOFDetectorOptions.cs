@@ -39,6 +39,12 @@ public class LDCOFDetectorOptions : ModelOptions
     public double Beta { get; set; } = 5;
 
     /// <summary>
+    /// Gets or sets the number of k-means++ starts; the one with the smallest sum of squared distances is kept.
+    /// Default is 10.
+    /// </summary>
+    public int NInit { get; set; } = 10;
+
+    /// <summary>
     /// Gets or sets the expected proportion of anomalies, in (0, 0.5]. Default is 0.1 (10%).
     /// </summary>
     public double Contamination { get; set; } = 0.1;
@@ -54,6 +60,8 @@ public class LDCOFDetectorOptions : ModelOptions
             throw new ArgumentOutOfRangeException(nameof(Alpha), "Alpha must be in (0, 1]. Recommended is 0.9.");
         if (double.IsNaN(Beta) || Beta < 1)
             throw new ArgumentOutOfRangeException(nameof(Beta), "Beta must be at least 1. Recommended is 5.");
+        if (NInit < 1)
+            throw new ArgumentOutOfRangeException(nameof(NInit), "NInit must be at least 1. Recommended is 10.");
         if (double.IsNaN(Contamination) || Contamination <= 0 || Contamination > 0.5)
             throw new ArgumentOutOfRangeException(nameof(Contamination), "Contamination must be in (0, 0.5]. Recommended is 0.1.");
     }
