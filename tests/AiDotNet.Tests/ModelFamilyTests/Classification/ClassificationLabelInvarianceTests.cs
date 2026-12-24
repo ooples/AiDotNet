@@ -98,7 +98,7 @@ public class ClassificationLabelInvarianceTests
         [Name(typeof(ExtraTreesClassifier<>))] = new(() => new ExtraTreesClassifier<double>(new ExtraTreesClassifierOptions<double> { Seed = 7 })),
         [Name(typeof(GaussianNaiveBayes<>))] = new(() => new GaussianNaiveBayes<double>()),
         [Name(typeof(GradientBoostingClassifier<>))] = new(() => new GradientBoostingClassifier<double>(new GradientBoostingClassifierOptions<double> { Seed = 7 })),
-        [Name(typeof(HistGradientBoostingClassifier<>))] = new(() => new HistGradientBoostingClassifier<double>(seed: 7)),
+        [Name(typeof(HistGradientBoostingClassifier<>))] = new(() => new HistGradientBoostingClassifier<double>(new HistGradientBoostingClassifierOptions<double> { Seed = 7 })),
         [Name(typeof(HoeffdingTreeClassifier<>))] = new(() => new HoeffdingTreeClassifier<double>(new HoeffdingTreeOptions<double> { Seed = 7 })),
         [Name(typeof(KNeighborsClassifier<>))] = new(() => new KNeighborsClassifier<double>()),
         [Name(typeof(LabelPropagation<>))] = new(() => new LabelPropagation<double>()),

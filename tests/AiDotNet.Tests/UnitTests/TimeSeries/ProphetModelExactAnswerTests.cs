@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using AiDotNet.Models.Options;
 using AiDotNet.Tensors.LinearAlgebra;
 using AiDotNet.TimeSeries;
@@ -8,16 +9,14 @@ using Xunit;
 namespace AiDotNet.Tests.UnitTests.TimeSeries;
 
 /// <summary>
-/// Exact answers for the Prophet model (Taylor and Letham 2018): y(t) = g(t) + s(t) with the piecewise-linear
-/// trend g(t) = m + k·t + Σ_j δ_j·max(0, t - s_j) and the Fourier seasonality
-/// s(t) = Σ_n a_n·cos(2πnt/P) + b_n·sin(2πnt/P), evaluated by hand at chosen parameters; and the MAP fit on an
-/// exactly linear series, which with Prophet's target scaling (divide by the range) and time scaling
-/// (to [0, 1]) undone must give back the line and continue it.
+/// Exact answers for the Prophet model (Taylor and Letham 2018): the curve
+/// S·(m + k·u + Σ_j δ_j·max(0, u - s_j) + Σ_n a_n·sin(2πnt/P) + b_n·cos(2πnt/P)) evaluated by hand at chosen parameters, where
+/// u is the time scaled to [0, 1] over the training data, t the days since 1970-01-01 and S the largest absolute value of
+/// the series; and the fit of an exactly linear series, which must continue the line.
 /// </summary>
 /// <remarks>
-/// Each component (the changepoint times s_j, δ_j, k, m, the seasonal (a_1, b_1, a_2, b_2, ...) coefficients) is
-/// read and written at the offset the model's ParameterLayout gives for its field; m and k are in the data's
-/// units (k per unit of the time column).
+/// Every parameter is read and written at the offset the model's ParameterLayout gives for its field. As in prophet, they
+/// are on the scale of the fit.
 /// </remarks>
 public class ProphetModelExactAnswerTests
 {
@@ -25,7 +24,7 @@ public class ProphetModelExactAnswerTests
 
     // The offset of a named component in the parameter vector, read from the model's own layout.
     private static int Offset(AiDotNet.TimeSeries.TimeSeriesModelBase<double> model, string field) =>
-        checked((int)model.ParameterLayout.Slots.First(s => s.StableId.EndsWith("::" + field, StringComparison.Ordinal)).Offset!.Value);
+        checked((int)(model.ParameterLayout.Slots.First(s => s.StableId.EndsWith("::" + field, StringComparison.Ordinal)).Offset ?? -1));
 
     private static ProphetModel<double, Matrix<double>, Vector<double>> Train(
         ProphetOptions<double, Matrix<double>, Vector<double>> options, double start, double step, Func<double, double> f)
@@ -46,25 +45,22 @@ public class ProphetModelExactAnswerTests
     [Fact]
     public void Set_parameters_give_the_hand_computed_trend_and_seasonality()
     {
-        // Changepoints at t = 3 and 6, one period P = 5 (2·5 <= the span 11) with FourierOrder 2, so
-        // min(2, floor(5/2)) = 2 harmonics and 10 parameters: s1, s2, δ1, δ2, k, m, a1, b1, a2, b2.
+        // Times 0 to 11, changepoints at 3 and 6, one season of 5 days with two harmonics: 8 parameters. The series ends at
+        // its largest value, 22.
         var model = Train(
             new ProphetOptions<double, Matrix<double>, Vector<double>>
             {
                 Changepoints = new List<double> { 3.0, 6.0 },
-                SeasonalPeriods = new List<int> { 5 },
-                FourierOrder = 2,
-                OptimizeParameters = false,
+                DailySeasonality = false,
+                WeeklySeasonality = false,
+                Seasonalities = new List<ProphetSeasonality> { new() { Name = "five days", Period = 5.0, FourierOrder = 2 } },
             },
-            0.0, 1.0, t => Math.Sin(t) + 0.1 * t * t);
+            0.0, 1.0, t => t * t * 2.0 / 11.0);
 
-        double m = 1.5, k = 0.75, d1 = -0.5, d2 = 1.25, a1 = 2.0, b1 = -1.0, a2 = 0.5, b2 = 0.3;
+        double m = 0.15, k = 0.75, d1 = -0.5, d2 = 1.25, a1 = 0.2, b1 = -0.1, a2 = 0.05, b2 = 0.03;
         var parameters = model.GetParameters();
-        Assert.Equal(10, parameters.Length);
-        int cpTimes = Offset(model, "_changepointTimes"), delta = Offset(model, "_delta"),
-            season = Offset(model, "_seasonalComponents");
-        Assert.Equal(3.0, parameters[cpTimes]);
-        Assert.Equal(6.0, parameters[cpTimes + 1]);
+        Assert.Equal(8, parameters.Length);
+        int delta = Offset(model, "_delta"), season = Offset(model, "_seasonalComponents");
         parameters[delta] = d1;
         parameters[delta + 1] = d2;
         parameters[Offset(model, "_k")] = k;
@@ -77,56 +73,39 @@ public class ProphetModelExactAnswerTests
 
         double Expected(double t)
         {
-            double trend = m + k * t + d1 * Math.Max(0.0, t - 3.0) + d2 * Math.Max(0.0, t - 6.0);
-            double season = 0.0;
-            double[] a = { a1, a2 }, b = { b1, b2 };
-            for (int n = 1; n <= 2; n++)
-            {
-                season += a[n - 1] * Math.Cos(2.0 * Math.PI * n * t / 5.0) + b[n - 1] * Math.Sin(2.0 * Math.PI * n * t / 5.0);
-            }
-
-            return trend + season;
+            double trend = m + k * t / 11.0 + d1 * Math.Max(0.0, t - 3.0) / 11.0 + d2 * Math.Max(0.0, t - 6.0) / 11.0;
+            double angle = 2.0 * Math.PI * (t - 25569.0) / 5.0; // day 25569 is 1970-01-01
+            return 22.0 * (trend + a1 * Math.Sin(angle) + b1 * Math.Cos(angle) + a2 * Math.Sin(2.0 * angle) + b2 * Math.Cos(2.0 * angle));
         }
 
-        // Before, between and after the changepoints. Tolerance 1e-12: a handful of double operations on O(10) values.
+        // Before, between and after the changepoints. The angles are near 32,000, whose last digit is 4e-12.
         double[] times = { 2.0, 4.5, 7.25, 13.0 };
         var input = new Matrix<double>(times.Length, 1);
         for (int i = 0; i < times.Length; i++) input[i, 0] = times[i];
         var predicted = model.Predict(input);
-        for (int i = 0; i < times.Length; i++)
-        {
-            Assert.Equal(Expected(times[i]), predicted[i], 1e-12);
-        }
-
-        // Spot value by hand: t = 7.25 -> trend 1.5 + 5.4375 - 2.125 + 1.5625 = 6.375.
-        Assert.Equal(6.375, m + k * 7.25 + d1 * 4.25 + d2 * 1.25, 1e-12);
+        for (int i = 0; i < times.Length; i++) Assert.Equal(Expected(times[i]), predicted[i], 1e-9);
 
         // Forecast after a 12-step history reads the curve at t = 12, 13.
         var forecast = model.Forecast(new Vector<double>(N), 2);
-        Assert.Equal(Expected(12.0), forecast[0], 1e-12);
-        Assert.Equal(Expected(13.0), forecast[1], 1e-12);
+        Assert.Equal(Expected(12.0), forecast[0], 1e-9);
+        Assert.Equal(Expected(13.0), forecast[1], 1e-9);
     }
 
     [Fact]
     public void Exactly_linear_series_is_fitted_and_continued_exactly()
     {
-        // y = 3 + 2t at t = 10, 10.5, ..., 15.5. The target scale is the range 11 and time is scaled by the span
-        // 5.5 from tMin = 10; undoing both must give m = 3, k = 2. The default 10 changepoints carry a Laplace
-        // prior and the line is fitted with zero residual at δ = 0, so every δ is 0. No calendar period fits a
-        // span of 5.5 and detection is off, so there is no seasonality.
+        // y = 3 + 2t at t = 10, 10.5, ..., 15.5. The first 80% of 12 rows are 9, which leaves room for 8 changepoints; the
+        // line needs none of them. On the scale of the fit (largest value 34, span 5.5) it starts at 23/34 and rises by 11/34.
         var model = Train(
-            new ProphetOptions<double, Matrix<double>, Vector<double>> { AutoDetectSeasonality = false },
-            10.0, 0.5, t => 3.0 + 2.0 * t);
+            new ProphetOptions<double, Matrix<double>, Vector<double>> { DailySeasonality = false }, 10.0, 0.5, t => 3.0 + 2.0 * t);
 
-        // Tolerance 1e-8: the MAP solve is a least-squares fit with penalty rows, exact up to its round-off.
         var parameters = model.GetParameters();
-        // [10 changepoint times, 10 δ, k, m]: the times are evenly spread over the first 80% of the span.
-        Assert.Equal(10 + 10 + 2, parameters.Length);
-        int cpTimes = Offset(model, "_changepointTimes"), delta = Offset(model, "_delta");
-        for (int j = 0; j < 10; j++) Assert.Equal(10.0 + 0.44 * (j + 1), parameters[cpTimes + j], 1e-12);
-        for (int j = 0; j < 10; j++) Assert.Equal(0.0, parameters[delta + j], 1e-8);
-        Assert.Equal(2.0, parameters[Offset(model, "_k")], 1e-8);
-        Assert.Equal(3.0, parameters[Offset(model, "_m")], 1e-8);
+        int delta = Offset(model, "_delta");
+        // k, m, 8 changes and the coefficient of prophet's empty feature column.
+        Assert.Equal(11, parameters.Length);
+        for (int j = 0; j < 8; j++) Assert.Equal(0.0, parameters[delta + j], 1e-8);
+        Assert.Equal(11.0 / 34.0, parameters[Offset(model, "_k")], 1e-8);
+        Assert.Equal(23.0 / 34.0, parameters[Offset(model, "_m")], 1e-8);
 
         // The steps after the 12-observation history are t = 16, 16.5, 17: y = 35, 36, 37.
         var forecast = model.Forecast(new Vector<double>(N), 3);

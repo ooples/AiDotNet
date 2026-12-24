@@ -57,7 +57,7 @@ public class CrossEntropyLoss<T> : LossFunctionBase<T>
 
         if (predicted.Length > 0 && CanUseDirectCpu())
         {
-            return ComputeMeanDirectCpu(predicted.AsSpan(), actual.AsSpan(), NumericalStabilityHelper.SmallEpsilon, additiveEps: false);
+            return ComputeMeanDirectCpu(predicted.AsSpan(), actual.AsSpan());
         }
 
         // Clamp predicted values into [eps, 1 - eps] to prevent log(0)
@@ -72,48 +72,16 @@ public class CrossEntropyLoss<T> : LossFunctionBase<T>
     }
 
     /// <summary>
-    /// Calculates both Cross-Entropy loss and gradient on GPU in a single efficient pass.
+    /// Calculates the loss and its gradient on the current engine and leaves the gradient on the GPU.
     /// </summary>
-    /// <param name="predicted">The predicted GPU tensor (probability distribution).</param>
+    /// <param name="predicted">The predicted GPU tensor from the model.</param>
     /// <param name="actual">The actual (target) GPU tensor.</param>
     /// <returns>A tuple containing the loss value and gradient tensor.</returns>
-    public override (T Loss, Tensor<T> Gradient) CalculateLossAndGradientGpu(Tensor<T> predicted, Tensor<T> actual)
-    {
-        var engine = AiDotNetEngine.Current as DirectGpuTensorEngine;
-        var backend = engine?.GetBackend();
-
-        if (backend == null)
-        {
-            // Fall back to CPU if GPU backend not available
-            return base.CalculateLossAndGradientGpu(predicted, actual);
-        }
-
-        // Determine batch size and number of classes from shape
-        // Shape is typically [batchSize, numClasses] or [numClasses] for single sample
-        int batchSize, numClasses;
-        if (predicted.Shape.Length >= 2)
-        {
-            batchSize = predicted.Shape[0];
-            numClasses = predicted.Shape[^1];
-        }
-        else
-        {
-            batchSize = 1;
-            numClasses = predicted.Length;
-        }
-
-        // Compute loss on GPU
-        float lossValue = backend.CrossEntropyLoss(predicted.Buffer, actual.Buffer, batchSize, numClasses);
-
-        // Allocate gradient buffer and compute gradient on GPU
-        var gradientBuffer = backend.AllocateBuffer(predicted.Length);
-        backend.CrossEntropyBackward(predicted.Buffer, actual.Buffer, gradientBuffer, batchSize, numClasses);
-
-        // Create gradient tensor
-        var gradientTensor = GpuTensorHelper.UploadToGpu<T>(backend, gradientBuffer, predicted._shape, GpuTensorRole.Gradient);
-
-        return (NumOps.FromDouble(lossValue), gradientTensor);
-    }
+    /// <remarks>
+    /// Uses this class's own loss definition. The backends' kernel of the same name differs from it in scale or formula.
+    /// </remarks>
+    public override (T Loss, Tensor<T> Gradient) CalculateLossAndGradientGpu(Tensor<T> predicted, Tensor<T> actual) =>
+        base.CalculateLossAndGradientGpu(predicted, actual);
 
     /// <inheritdoc />
     public override Tensor<T> ComputeTapeLoss(Tensor<T> predicted, Tensor<T> target)
@@ -130,14 +98,15 @@ public class CrossEntropyLoss<T> : LossFunctionBase<T>
             && !target.HasPendingGpuData
             && predicted._shape.AsSpan().SequenceEqual(target._shape.AsSpan()))
         {
-            T val = ComputeMeanDirectCpu(predicted.AsSpan(), target.AsSpan(), 1e-7, additiveEps: true);
+            T val = ComputeMeanDirectCpu(predicted.AsSpan(), target.AsSpan());
             var scalar = TensorAllocator.Rent<T>(Array.Empty<int>());
             MemoryMarshal.GetReference(scalar.AsWritableSpan()) = val;
             return scalar;
         }
 
-        // CE = -mean(target * log(predicted + eps))
-        var safePred = Engine.TensorAddScalar(predicted, NumOps.FromDouble(1e-7));
+        // Clamp exactly as in CalculateLoss, so log(1) can never become positive.
+        var eps = NumOps.FromDouble(NumericalStabilityHelper.SmallEpsilon);
+        var safePred = Engine.TensorClamp(predicted, eps, NumOps.Subtract(NumOps.One, eps));
         var logP = Engine.TensorLog(safePred);
         var product = Engine.TensorMultiply(target, logP);
         var allAxes = Enumerable.Range(0, product.Shape.Length).ToArray();
@@ -153,8 +122,9 @@ public class CrossEntropyLoss<T> : LossFunctionBase<T>
             && (typeof(T) == typeof(double) || typeof(T) == typeof(float));
     }
 
-    private static T ComputeMeanDirectCpu(ReadOnlySpan<T> pSpan, ReadOnlySpan<T> ySpan, double eps, bool additiveEps)
+    private static T ComputeMeanDirectCpu(ReadOnlySpan<T> pSpan, ReadOnlySpan<T> ySpan)
     {
+        const double eps = NumericalStabilityHelper.SmallEpsilon;
         int n = pSpan.Length;
         double sum = 0.0;
         if (typeof(T) == typeof(double))
@@ -165,9 +135,7 @@ public class CrossEntropyLoss<T> : LossFunctionBase<T>
             for (int i = 0; i < n; i++)
             {
                 double p = Unsafe.Add(ref pRef, i);
-                double pSafe = additiveEps
-                    ? p + eps
-                    : (p < eps ? eps : (p > oneMinusEps ? oneMinusEps : p));
+                double pSafe = p < eps ? eps : (p > oneMinusEps ? oneMinusEps : p);
                 sum += Unsafe.Add(ref yRef, i) * Math.Log(pSafe);
             }
 
@@ -183,9 +151,7 @@ public class CrossEntropyLoss<T> : LossFunctionBase<T>
             for (int i = 0; i < n; i++)
             {
                 float p = Unsafe.Add(ref pRef, i);
-                double pSafe = additiveEps
-                    ? (double)(p + epsF)
-                    : (double)(p < epsF ? epsF : (p > oneMinusEpsF ? oneMinusEpsF : p));
+                double pSafe = p < epsF ? epsF : (p > oneMinusEpsF ? oneMinusEpsF : p);
                 sum += Unsafe.Add(ref yRef, i) * Math.Log(pSafe);
             }
 
