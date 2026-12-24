@@ -155,7 +155,7 @@ internal sealed class FusedTrainingStepRequest<T>
     /// consuming their generators again. A generator the forward reads directly is not known to the session.
     /// </para>
     /// <para>
-    /// Cost, once per plan: two no-grad forwards, and two copies of the trained tensors and the step state (before
+    /// Cost, once per plan: two no-grad forwards with temporary buffer snapshots, and two copies of the trained tensors and the step state (before
     /// the traced step and before the first replay; the first is held until the replay agrees) plus one copy of the
     /// traced step's draws.
     /// </para>
@@ -166,7 +166,7 @@ internal sealed class FusedTrainingStepRequest<T>
     /// Tensors a training step advances without the optimizer (running statistics, EMA codebooks) that no layer in
     /// <see cref="Layers"/> registers as a buffer, for <see cref="VerifyReplayAgreement"/>: they are put back with the
     /// trained tensors when a checked plan's step is undone. Null = only the layers' registered buffers. Asked for
-    /// only when a snapshot is taken or compared (twice per checked plan), not on every step.
+    /// when a snapshot or a diagnostic forward needs to preserve the current state.
     /// </summary>
     public Func<IReadOnlyList<Tensor<T>>>? StepState { get; init; }
 
@@ -633,20 +633,14 @@ internal sealed class FusedTrainingSession<T>
             {
                 if (request.Input.Length > 0 && request.Target.Length > 0)
                 {
-                    using var noGrad = new NoGradScope<T>();
-                    using var noDraws = CompiledStepRandom<T>.SuppressDraws();
-                    var eager = request.ComputeLoss(request.Forward(request.Input), request.Target);
-                    distributedEagerReplayLoss = eager.Length > 0 ? NumOps.ToDouble(eager[0]) : 0.0;
+                    distributedEagerReplayLoss = EagerLossForCheck(request);
                 }
             }
             else
             {
             try
             {
-                using var noGrad = new NoGradScope<T>();
-                using var noDraws = CompiledStepRandom<T>.SuppressDraws();
-                var eager = request.ComputeLoss(request.Forward(request.Input), request.Target);
-                eagerLoss = eager.Length > 0 ? NumOps.ToDouble(eager[0]) : 0.0;
+                eagerLoss = EagerLossForCheck(request);
             }
             catch (Exception ex) when (ex is not OutOfMemoryException)
             {
@@ -677,7 +671,7 @@ internal sealed class FusedTrainingSession<T>
             // while the traced step has already trained the weights on a different forward. Taken before the weights
             // are copied, so the copy holds whatever this forward sized.
             if (!isDistributed)
-                eagerLossOfTracedStep = TryEagerLossForCheck(request);
+                eagerLossOfTracedStep = TryEagerLossForCheck(request, firstStepState);
             trace = new PendingTrace
             {
                 Before = TakeSnapshot(request),
@@ -995,17 +989,33 @@ internal sealed class FusedTrainingSession<T>
         return Math.Abs(eager - compiled) <= ReplayAgreementTolerance * Math.Max(Math.Abs(eager), Math.Abs(compiled));
     }
 
-    // The eager loss of the request's step, without recording gradients, drawing per-step randomness or advancing
-    // per-step state. Null when the forward cannot run outside a tape: the traced step then goes unchecked, and the
-    // first replay's check, which runs the same forward, declines the plan.
-    private double? TryEagerLossForCheck(FusedTrainingStepRequest<T> request)
+    // Suppressing gradients and random draws does not prevent an objective from advancing
+    // running statistics. A diagnostic forward must leave the next real step its original state.
+    private static double EagerLossForCheck(FusedTrainingStepRequest<T> request,
+        (Tensor<T> Live, Tensor<T> Saved)[]? state = null)
     {
+        state ??= Capture(LiveStepState(request, LiveTrainedTensors(request)));
         try
         {
             using var noGrad = new NoGradScope<T>();
             using var noDraws = CompiledStepRandom<T>.SuppressDraws();
             var eager = request.ComputeLoss(request.Forward(request.Input), request.Target);
             return eager.Length > 0 ? NumOps.ToDouble(eager[0]) : 0.0;
+        }
+        finally
+        {
+            if (state.Length > 0) RestoreTrainedTensors(state);
+        }
+    }
+
+    // The eager loss of the request's step, without recording gradients, drawing per-step randomness or advancing
+    // per-step state. Null when the forward cannot run outside a tape: the traced step then goes unchecked, and the
+    // first replay's check, which runs the same forward, declines the plan.
+    private double? TryEagerLossForCheck(FusedTrainingStepRequest<T> request, (Tensor<T> Live, Tensor<T> Saved)[]? state)
+    {
+        try
+        {
+            return EagerLossForCheck(request, state);
         }
         catch (Exception ex) when (ex is not OutOfMemoryException)
         {
@@ -1167,11 +1177,19 @@ internal sealed class FusedTrainingSession<T>
     // The eager tape's gradient of the request's loss, with the same random draws suppressed as the replay check.
     private static bool EagerGradientNonZero(FusedTrainingStepRequest<T> request)
     {
-        using var noDraws = CompiledStepRandom<T>.SuppressDraws();
-        using var tape = new GradientTape<T>();
-        var loss = request.ComputeLoss(request.Forward(request.Input), request.Target);
-        var parameters = ((IEnumerable<Tensor<T>>?)request.Selection ?? EnumerateLiveParameters(request)).ToArray();
-        return AnyGradientNonZero(tape.ComputeGradients(loss, parameters));
+        var state = Capture(LiveStepState(request, LiveTrainedTensors(request)));
+        try
+        {
+            using var noDraws = CompiledStepRandom<T>.SuppressDraws();
+            using var tape = new GradientTape<T>();
+            var loss = request.ComputeLoss(request.Forward(request.Input), request.Target);
+            var parameters = ((IEnumerable<Tensor<T>>?)request.Selection ?? EnumerateLiveParameters(request)).ToArray();
+            return AnyGradientNonZero(tape.ComputeGradients(loss, parameters));
+        }
+        finally
+        {
+            if (state.Length > 0) RestoreTrainedTensors(state);
+        }
     }
 
     // A host-resident gradient is scanned in place, and its first nonzero element answers. A device gradient is reduced

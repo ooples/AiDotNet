@@ -47,6 +47,58 @@ public class CustomObjectiveFusedRoutingTests
         Assert.Equal(connected, AiDotNet.Training.CompiledTapeTrainingStep<float>.LossReachesSelectedParameter(plan));
     }
 
+    [Theory(Timeout = 120000)]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async System.Threading.Tasks.Task ZeroGradient_AdvancesRunningStateOnce_AndOnlyConnectedLossStaysFused(bool connected, bool verify)
+    {
+        await System.Threading.Tasks.Task.Yield();
+        var options = AiDotNet.Tensors.Engines.Optimization.TensorCodecOptions.Current;
+        bool saved = options.EnableCompilation;
+        try
+        {
+            options.EnableCompilation = true;
+            var engine = AiDotNet.Tensors.Engines.AiDotNetEngine.Current;
+            var optimizer = NewOptimizer();
+            var input = new Tensor<float>(new[] { 1 }, new Vector<float>(new[] { 2f }));
+            var weight = new Tensor<float>(new[] { 1 }, new Vector<float>(new[] { 7f }));
+            var running = new Tensor<float>(new[] { 1 });
+            var request = new AiDotNet.Training.FusedTrainingStepRequest<float>
+            {
+                Layers = Array.Empty<ITrainableLayer<float>>(),
+                ExtraParameters = new[] { weight },
+                Input = input,
+                Target = input,
+                Forward = static x => x,
+                ComputeLoss = (prediction, _) =>
+                {
+                    running[0] += 1f;
+                    var value = engine.TensorMultiplyScalar(prediction, 0.5f);
+                    if (connected) value = engine.TensorAdd(value, engine.TensorMultiplyScalar(weight, 0f));
+                    return engine.ReduceSum(value, null);
+                },
+                StepState = () => new[] { running },
+                VerifyReplayAgreement = verify,
+                Optimizer = optimizer,
+            };
+
+            var stepper = new AiDotNet.Training.TapeTrainingStepper<float>(new object());
+            var log = AiDotNet.Training.EagerTrainingLog.Collect();
+            Assert.Equal(1f, stepper.Step(request));
+            Assert.Equal(connected, stepper.LastStepFused);
+            if (!connected) Assert.Contains("no differentiable path", stepper.Session.LastMissReason ?? string.Empty);
+            Assert.Equal(connected ? 0 : 1, log.StepsOfTrainingWithoutGradient);
+            Assert.Equal(1f, running[0]);
+            Assert.Equal(7f, weight[0]);
+        }
+        finally
+        {
+            options.EnableCompilation = saved;
+        }
+    }
+
     public enum Objective { Arguments, CapturedTarget, CapturedScale, HostRead, HostReadOnStep3, StepNoise, StepIndices, CapturedTargetHostRead }
 
     private sealed class DeclaredHostReadLayer : ActivationLayer<float>
