@@ -99,7 +99,9 @@ public class TabularBackboneReferenceIssue3046Tests
 
         var a = model.Predict(x, null).ToArray();
         var b = model.Predict(shifted, null).ToArray();
-        for (int i = 0; i < a.Length; i++) Assert.Equal(a[i], b[i], 3);
+        // LayerNorm epsilon perturbs the result. Compare the error directly across rounding boundaries.
+        Assert.Equal(a.Length, b.Length);
+        for (int i = 0; i < a.Length; i++) Assert.InRange(Math.Abs(a[i] - b[i]), 0.0, 5e-4);
     }
 
     // Issue #3101: the published GFLU (pytorch_tabular 1.2.0 GatedFeatureLearningUnit with t_softmax), float64,
