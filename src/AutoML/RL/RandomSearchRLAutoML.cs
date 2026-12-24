@@ -304,7 +304,7 @@ internal sealed class RandomSearchRLAutoML<T>
                     Seed = seed
                 };
                 AutoMLHyperparameterApplicator.ApplyToOptions(options, parameters);
-                ShortenRollouts(options);
+                if (forTrial) ShortenRollouts(options);
                 return new PPOAgent<T>(options);
             }
 
@@ -318,7 +318,7 @@ internal sealed class RandomSearchRLAutoML<T>
                     Seed = seed
                 };
                 AutoMLHyperparameterApplicator.ApplyToOptions(options, parameters);
-                ShortenRollouts(options);
+                if (forTrial) ShortenRollouts(options);
                 return new A2CAgent<T>(options);
             }
 
