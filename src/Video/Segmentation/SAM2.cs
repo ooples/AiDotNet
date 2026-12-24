@@ -64,7 +64,7 @@ namespace AiDotNet.Video.Segmentation;
     Direction = TensorLayoutDirection.Input, BatchOptional = true)]
 [TensorLayout(TensorAxis.Batch, TensorAxis.Frames, TensorAxis.Height, TensorAxis.Width,
     Direction = TensorLayoutDirection.Output, BatchOptional = true)]
-public partial class SAM2<T> : NeuralNetworkBase<T>, ITrainingObjectiveProvider<T>
+public partial class SAM2<T> : NeuralNetworkBase<T>, ITrainingObjectiveProvider<T>, IVideoMaskPropagation<T>
 {
     private readonly SAM2Options _options;
     private readonly int _height;
@@ -81,7 +81,7 @@ public partial class SAM2<T> : NeuralNetworkBase<T>, ITrainingObjectiveProvider<
     /// <summary>The decoder's mask selection and the memory bank are data-dependent, so training stays on the eager tape.</summary>
     protected override bool SupportsFusedCompiledTraining => false;
 
-    private Sam2Runtime<T> Runtime => _runtime ?? throw new InvalidOperationException("The network is not initialized.");
+    internal Sam2Runtime<T> Runtime => _runtime ?? throw new InvalidOperationException("The network is not initialized.");
 
     /// <summary>The network.</summary>
     internal Sam2Network<T> Network => Runtime.Network;
@@ -199,6 +199,11 @@ public partial class SAM2<T> : NeuralNetworkBase<T>, ITrainingObjectiveProvider<
         => Track(frames, (h, w) => framePrompts.ToDictionary(kv => kv.Key, kv => Runtime.PointPrompt(kv.Value.Points, kv.Value.Labels, h, w)));
 
     // ------------------------------------------------------------------ images
+
+    /// <inheritdoc/>
+    Tensor<T> IVideoMaskPropagation<T>.PropagateMask(Tensor<T> frames, Tensor<T> mask, int maskFrame) =>
+        ComputerVision.Segmentation.Common.VideoMaskOps.Run(frames, mask, maskFrame, anyFrame: true, nameof(SAM2<T>),
+            (video, regions) => Runtime.Follow(video, regions, maskFrame));
 
     private (Tensor<T> Logits, Tensor<T> ObjectScore) SegmentImage(Tensor<T> image, Sam2Prompt<T> prompt, Tensor<T>? lowResLogits)
     {

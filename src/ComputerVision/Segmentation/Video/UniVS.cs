@@ -527,9 +527,8 @@ public partial class UniVS<T> : Common.VideoSegmentationBase<T>, AiDotNet.Interf
     /// <param name="tokens">The tokens of the new prompt.</param>
     /// <param name="length">The largest number of prompts the pool may hold afterwards.</param>
     /// <remarks>
-    /// In UniVS (Li et al. 2024, section 4.2) every target has its own memory pool, and the mask predicted for a frame
-    /// becomes a new visual prompt whose tokens update that pool. The paper gives no limit on its size; dropping the oldest
-    /// prompts, the first one included, is this library's way to bound memory use on long videos.
+    /// Each target has its own pool. A mask predicted for a frame supplies the next visual prompt.
+    /// This implementation bounds memory on long videos by dropping the oldest prompts, including the first.
     /// </remarks>
     /// <exception cref="ArgumentNullException"><paramref name="pool"/> or <paramref name="tokens"/> is null.</exception>
     /// <exception cref="ArgumentOutOfRangeException"><paramref name="length"/> is below 1.</exception>
