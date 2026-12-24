@@ -32096,6 +32096,8 @@ AiDotNet.TimeSeries.SARIMAModel<T>.GetFitStatistics() -> AiDotNet.TimeSeries.Tim
 AiDotNet.TimeSeries.SARIMAModel<T>.PredictWithIntervals(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! input, double confidence = 0.95) -> (AiDotNet.Tensors.LinearAlgebra.Vector<T>! Predictions, AiDotNet.Tensors.LinearAlgebra.Vector<T>! LowerBound, AiDotNet.Tensors.LinearAlgebra.Vector<T>! UpperBound)
 *REMOVED*AiDotNet.Models.Options.ARIMAOptions<T>.FitIntercept.get -> bool
 *REMOVED*AiDotNet.Models.Options.ARIMAOptions<T>.FitIntercept.set -> void
+*REMOVED*AiDotNet.Models.Options.MAModelOptions<T>.LearningRate.get -> double
+*REMOVED*AiDotNet.Models.Options.MAModelOptions<T>.LearningRate.set -> void
 *REMOVED*AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.ApplyTransformation.get -> bool
 *REMOVED*AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.ApplyTransformation.set -> void
 *REMOVED*AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.ComputePredictionIntervals.get -> bool

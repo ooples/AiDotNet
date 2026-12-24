@@ -90,40 +90,6 @@ public class MAModelOptions<T> : TimeSeriesRegressionOptions<T>
     public int MAOrder { get; set; } = 1;
 
     /// <summary>
-    /// Gets or sets the learning rate that controls the step size in each iteration of the optimization process.
-    /// </summary>
-    /// <value>The learning rate, defaulting to 0.01.</value>
-    /// <remarks>
-    /// <para>
-    /// The learning rate determines how large of a step the optimization algorithm takes in the direction
-    /// of the gradient during each iteration when estimating the MA model parameters. A higher learning
-    /// rate allows for faster convergence but risks overshooting the optimal solution or causing instability.
-    /// A lower learning rate provides more stability but may require more iterations to converge and
-    /// risks getting stuck in local optima. For MA models, the optimization typically involves minimizing
-    /// the sum of squared errors between observed values and the model's predictions.
-    /// </para>
-    /// <para><b>For Beginners:</b> This setting controls how quickly the model adjusts its parameters
-    /// during training.
-    /// 
-    /// Imagine you're trying to find the lowest point in a valley while blindfolded:
-    /// - The learning rate determines your step size as you move downhill
-    /// - A large learning rate (like 0.1) means taking big steps
-    /// - A small learning rate (like 0.001) means taking tiny steps
-    /// 
-    /// The default value of 0.01 provides a balance between:
-    /// - Speed: Higher values help the model learn faster
-    /// - Stability: Lower values help prevent the model from "overshooting" the best answer
-    /// 
-    /// If your model's parameters seem to be fluctuating wildly during training, try decreasing this value.
-    /// If training is proceeding very slowly, try increasing it.
-    /// 
-    /// Finding the right learning rate often requires experimentation - too high and the training might
-    /// become unstable, too low and it might take too long to converge.
-    /// </para>
-    /// </remarks>
-    public double LearningRate { get; set; } = 0.01;
-
-    /// <summary>
     /// Gets or sets the maximum number of iterations allowed for the optimization algorithm.
     /// </summary>
     /// <value>The maximum number of iterations, defaulting to 1000.</value>
@@ -146,7 +112,6 @@ public class MAModelOptions<T> : TimeSeriesRegressionOptions<T>
     /// The default value of 1000 is sufficient for many problems. You might need to increase it if:
     /// - You have a complex time series with many patterns
     /// - The model consistently stops due to reaching the maximum iterations without converging
-    /// - You're working with a low learning rate that requires more iterations
     /// 
     /// You might want to decrease it if:
     /// - Training is taking too long and you want faster results
