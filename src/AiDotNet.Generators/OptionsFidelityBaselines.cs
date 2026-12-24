@@ -67,19 +67,9 @@ internal static class OptionsFidelityBaselines
             "AiDotNet.Audio.Effects.NeuralParametricEQOptions.MaxFrequency",
             "AiDotNet.Audio.Effects.NeuralParametricEQOptions.MinFrequency",
             "AiDotNet.Audio.Effects.RoomImpulseResponseOptions.RT60WindowSeconds",
-            "AiDotNet.Audio.Emotion.Emotion2VecOptions.FftSize",
-            "AiDotNet.Audio.Emotion.Emotion2VecOptions.HopLength",
-            "AiDotNet.Audio.Emotion.Emotion2VecOptions.WeightDecay",
-            "AiDotNet.Audio.Emotion.HuBERTSEROptions.FftSize",
-            "AiDotNet.Audio.Emotion.HuBERTSEROptions.HopLength",
-            "AiDotNet.Audio.Emotion.HuBERTSEROptions.LearningRate",
-            "AiDotNet.Audio.Emotion.HuBERTSEROptions.WeightDecay",
             "AiDotNet.Audio.Emotion.Wav2SmallOptions.DistillationTemperature",
             "AiDotNet.Audio.Emotion.Wav2SmallOptions.FftSize",
             "AiDotNet.Audio.Emotion.Wav2SmallOptions.HopLength",
-            "AiDotNet.Audio.Emotion.WavLMSEROptions.FeatureLayerIndex",
-            "AiDotNet.Audio.Emotion.WavLMSEROptions.FftSize",
-            "AiDotNet.Audio.Emotion.WavLMSEROptions.HopLength",
             "AiDotNet.Audio.Fingerprinting.ConformerFPOptions.ConvKernelSize",
             "AiDotNet.Audio.Fingerprinting.ConformerFPOptions.SegmentDurationSec",
             "AiDotNet.Audio.Fingerprinting.ConformerFPOptions.Temperature",
@@ -136,10 +126,6 @@ internal static class OptionsFidelityBaselines
             "AiDotNet.Audio.Speaker.ECAPATDNNSpeakerOptions.WeightDecay",
             "AiDotNet.Audio.Speaker.SpeakerLMOptions.MaxSpeakers",
             "AiDotNet.Audio.Speaker.SpeakerLMOptions.Variant",
-            "AiDotNet.Audio.Speaker.WavLMSpeakerOptions.FftSize",
-            "AiDotNet.Audio.Speaker.WavLMSpeakerOptions.HopLength",
-            "AiDotNet.Audio.Speaker.WavLMSpeakerOptions.PoolingStrategy",
-            "AiDotNet.Audio.Speaker.WavLMSpeakerOptions.WeightDecay",
             "AiDotNet.Audio.SpeechRecognition.CTCDecoderOptions.LMWeight",
             "AiDotNet.Audio.SpeechRecognition.CTCDecoderOptions.MaxAudioLengthSeconds",
             "AiDotNet.Audio.SpeechRecognition.CTCDecoderOptions.UseLM",
@@ -664,7 +650,7 @@ internal static class OptionsFidelityBaselines
             "AiDotNet.VisionLanguage.VideoLanguage.VideoLanguageOptions.SystemPrompt",
         };
 
-    /// <summary>ADNOPT002: options classes of paper-citing models with no [PaperDefault], 1253 entries, keyed by type.</summary>
+    /// <summary>ADNOPT002: options classes of paper-citing models with no [PaperDefault], 1248 entries, keyed by type.</summary>
     internal static readonly System.Collections.Generic.HashSet<string> OptionsWithoutPaperDefaults =
         new System.Collections.Generic.HashSet<string>(System.StringComparer.Ordinal)
         {
@@ -827,14 +813,9 @@ internal static class OptionsFidelityBaselines
             "AiDotNet.ComputerVision.Segmentation.Video.DEVAOptions",
             "AiDotNet.ComputerVision.Segmentation.Video.EfficientTAMOptions",
             "AiDotNet.ComputerVision.Segmentation.Video.UniVSOptions",
-            "AiDotNet.Diffusion.Conditioning.CLIPTextConditionerOptions",
             "AiDotNet.Diffusion.Conditioning.ChatGLM3TextConditionerOptions",
-            "AiDotNet.Diffusion.Conditioning.DistilledT5TextConditionerOptions",
             "AiDotNet.Diffusion.Conditioning.GemmaTextConditionerOptions",
             "AiDotNet.Diffusion.Conditioning.Qwen2TextConditionerOptions",
-            "AiDotNet.Diffusion.Conditioning.SigLIP2TextConditionerOptions",
-            "AiDotNet.Diffusion.Conditioning.SigLIPTextConditionerOptions",
-            "AiDotNet.Diffusion.Conditioning.T5TextConditionerOptions",
             "AiDotNet.Document.Options.ABINetOptions",
             "AiDotNet.Document.Options.DessurtOptions",
             "AiDotNet.Document.Options.DiTOptions",
