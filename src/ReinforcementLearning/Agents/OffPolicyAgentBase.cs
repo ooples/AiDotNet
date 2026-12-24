@@ -169,6 +169,10 @@ public abstract partial class OffPolicyAgentBase<T> : DeepReinforcementLearningA
     /// updates and while the buffer holds less than a batch.
     /// </summary>
     public override T Train()
+        => TrainFromReplay(updateTargetsPerGradient: true);
+
+    /// <summary>Continuous agents update targets per gradient. Deep Q applies its schedule once per environment step.</summary>
+    private protected T TrainFromReplay(bool updateTargetsPerGradient)
     {
         int batchSize = InForce(_batchSizeOverride, _offPolicyOptions.BatchSize);
         int gradientSteps = InForce(_gradientStepsOverride, _offPolicyOptions.GradientSteps);
@@ -185,7 +189,7 @@ public abstract partial class OffPolicyAgentBase<T> : DeepReinforcementLearningA
             for (int batch = 0; batch < BatchesPerUpdate; batch++) total = NumOps.Add(total, UpdateOnBatch(batchSize, batch));
             _updates++;
             TrainingSteps++;
-            AfterUpdate(_updates);
+            if (updateTargetsPerGradient) AfterUpdate(_updates);
         }
 
         T loss = NumOps.Divide(total, NumOps.FromDouble(gradientSteps));
@@ -254,10 +258,8 @@ public abstract partial class OffPolicyAgentBase<T> : DeepReinforcementLearningA
     /// <summary>Makes one update on <paramref name="sample"/> and returns its loss.</summary>
     private protected abstract T Update(ReplaySample<T> sample);
 
-    /// <summary>Called after every update, with the number made so far.</summary>
-    private protected virtual void AfterUpdate(long updates)
-    {
-    }
+    /// <summary>Applies the target policy at the given gradient count, or environment step for deep Q.</summary>
+    private protected abstract void AfterUpdate(long updates);
 
     /// <summary>Moves <paramref name="target"/> to <paramref name="online"/> by the target rate.</summary>
     private protected void FollowOnline(INeuralNetwork<T> online, INeuralNetwork<T> target)

@@ -107,10 +107,8 @@ public class AgentReplayAfterCloneTests
     public void Qmix_RejectsInvalidActionsAndUnconsumedRows()
     {
         using var agent = new EpisodeTarget();
-        void Restore(int action, int rowCount)
+        void Restore(int[]? layout, int rowCount)
         {
-            // One terminal transition for two agents, followed by the final observation.
-            int[]? layout = [1, 1, 0, action];
             Tensor<double>? rows = new Tensor<double>(new[] { rowCount, 2 * 3 + 4 + 1 });
             var payload = new ModelStateRegistry<double>();
             payload.Declare("QMIXAgent.episodeLayout", () => layout, saved => layout = saved);
@@ -118,10 +116,12 @@ public class AgentReplayAfterCloneTests
             CopyState(payload, agent.EpisodeState);
         }
 
-        Restore(1, 2);
-        Assert.Throws<InvalidDataException>(() => Restore(-1, 2));
-        Assert.Throws<InvalidDataException>(() => Restore(2, 2));
-        Assert.Throws<InvalidDataException>(() => Restore(1, 3));
+        // A one-step episode needs two observation rows. A terminal observation alone is not an episode.
+        Restore([1, 1, 0, 1], 2);
+        Assert.Throws<InvalidDataException>(() => Restore([0, 1], 1));
+        Assert.Throws<InvalidDataException>(() => Restore([1, 1, 0, -1], 2));
+        Assert.Throws<InvalidDataException>(() => Restore([1, 1, 0, 2], 2));
+        Assert.Throws<InvalidDataException>(() => Restore([1, 1, 0, 1], 3));
     }
 
     private static RainbowDQNOptions<double> Rainbow(int nSteps) => new()
@@ -143,9 +143,10 @@ public class AgentReplayAfterCloneTests
         Assert.Throws<ArgumentException>(() => agent.StoreExperience(action, action, 1, state, false));
         Assert.Throws<ArgumentException>(() => agent.StoreExperience(state, state, 1, state, false, true));
         Assert.Throws<ArgumentException>(() => agent.StoreExperience(state, action, 1, action, false));
+        Assert.Throws<ArgumentException>(() => agent.Train(state, new Vector<double>(new[] { 0.1, 0.2, 1.0 })));
         Assert.Equal(0.0, agent.GetMetrics()["Steps"]);
         Assert.Equal(0.0, agent.GetMetrics()["ReplayBufferSize"]);
-        agent.Train(state, new Vector<double>(new[] { 0.1, 0.2, 1.0 }));
+        agent.Train(state, new Vector<double>(new[] { 0.1, 1.0, 0.2 }));
         Assert.Equal(1.0, agent.GetMetrics()["Steps"]);
         Assert.Equal(1.0, agent.GetMetrics()["ReplayBufferSize"]);
         Assert.Equal(1.0, agent.GetMetrics()["Updates"]);

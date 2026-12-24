@@ -628,6 +628,13 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         return (null, true);
     }
 
+    // A checkpoint without the student average or the prior generation cannot resume the same run.
+    private CheckpointManagement.CheckpointManager<T, TInput, TOutput> RequireDistillationCheckpointManager()
+        => _checkpointManager as CheckpointManagement.CheckpointManager<T, TInput, TOutput>
+            ?? throw new InvalidOperationException(
+                "Streaming distillation with UseEMA or multiple generations requires CheckpointManager<T, TInput, TOutput> " +
+                "to save the distillation state. Configure that manager or omit checkpointing.");
+
     private bool TryCoordinatedStreamingCheckpoint(
         int epoch,
         int batchInEpoch,
@@ -679,8 +686,9 @@ public partial class AiModelBuilder<T, TInput, TOutput>
 
         void SaveHere()
         {
-            if (writeTrainingState is not null && _checkpointManager is CheckpointManagement.CheckpointManager<T, TInput, TOutput> stateManager)
-                stateManager.SaveWithTrainingState(_model, _optimizer, epoch, stepInt, metrics, metadata, writeTrainingState);
+            if (writeTrainingState is not null)
+                RequireDistillationCheckpointManager().SaveWithTrainingState(
+                    _model, _optimizer, epoch, stepInt, metrics, metadata, writeTrainingState);
             else
                 _checkpointManager.SaveCheckpoint(_model, _optimizer, epoch, stepInt, metrics, metadata);
         }
@@ -695,8 +703,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 return true;
             }
 
-            if (writeTrainingState is not null && _checkpointManager is CheckpointManagement.CheckpointManager<T, TInput, TOutput> stateManager)
-                return stateManager.TryAutoSaveWithTrainingState(
+            if (writeTrainingState is not null)
+                return RequireDistillationCheckpointManager().TryAutoSaveWithTrainingState(
                     _model, _optimizer, epoch, stepInt, metrics, metricValue, minimizeMetric, metadata, writeTrainingState) is not null;
             var checkpointId = _checkpointManager.TryAutoSaveCheckpoint(
                 _model,

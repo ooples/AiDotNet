@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Threading.Tasks;
+using AiDotNet.CheckpointManagement;
 using AiDotNet.Configuration;
 using AiDotNet.Interfaces;
 using AiDotNet.Models.Options;
@@ -21,9 +22,10 @@ namespace AiDotNet.Tests.IntegrationTests.ReinforcementLearning;
 /// <summary>What the builder's reinforcement learning run does with every option of <see cref="RLTrainingOptions{T}"/>.</summary>
 public class RLTrainingLoopTests
 {
-    /// <summary>Walks through fixed observations; every action earns <c>step</c> as its reward.</summary>
-    private sealed class ScriptedEnvironment(int length, bool truncates = false) : IEnvironment<double>
+    /// <summary>Walks through fixed observations, earning the step number unless a reward sequence is supplied.</summary>
+    private sealed class ScriptedEnvironment(int length, bool truncates = false, double[]? rewards = null) : IEnvironment<double>
     {
+        private int _rewardIndex;
         private int _step;
 
         public int ObservationSpaceDimension => 2;
@@ -43,7 +45,7 @@ public class RLTrainingLoopTests
             bool done = _step >= length;
             var info = new Dictionary<string, object>();
             if (done && truncates) info[EnvironmentInfoKeys.Truncated] = true;
-            return (Observation(), _step, done, info);
+            return (Observation(), rewards is null ? _step : rewards[_rewardIndex++], done, info);
         }
 
         public void Seed(int seed) => Seeds.Add(seed);
@@ -665,6 +667,120 @@ public class RLTrainingLoopTests
             // Every episode earns the same, so the first two are the best and the sixth is the newest.
             var kept = new AiDotNet.CheckpointManagement.CheckpointManager<double, Vector<double>, Vector<double>>(directory).ListCheckpoints();
             Assert.Equal(new[] { 1, 2, 6 }, kept.Select(c => c.Epoch).OrderBy(e => e));
+        }
+        finally
+        {
+            if (Directory.Exists(directory)) Directory.Delete(directory, recursive: true);
+        }
+    }
+
+    [Theory]
+    [InlineData(0, 1)]
+    [InlineData(1, 2)]
+    [InlineData(2, 2)]
+    public async Task CheckpointRetention_UsesTheImprovementMetric(int evaluateEvery, int bestEpisode)
+    {
+        string directory = Path.Combine(Path.GetTempPath(), "aidotnet-rl-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            // Training averages fall from 100 to 50.5 to 50.33. Evaluation peaks at episode two.
+            double[] rewards = evaluateEvery switch
+            {
+                1 => [100, 1, 1, 100, 50, 0],
+                2 => [100, 1, 100, 50],
+                _ => [100, 1, 50],
+            };
+            await Build(new DQNAgent<double>(SmallDqn()), new RLTrainingOptions<double>
+            {
+                Environment = new ScriptedEnvironment(1, rewards: rewards), Episodes = 3, LogFrequency = 0,
+                EvaluationConfig = evaluateEvery == 0 ? null : new RLEvaluationConfig
+                {
+                    EvaluateEveryEpisodes = evaluateEvery, EvaluationEpisodes = 1,
+                },
+                CheckpointConfig = new RLCheckpointConfig { CheckpointDirectory = directory, SaveEveryEpisodes = 1, KeepBestN = 1 },
+            });
+
+            var kept = new CheckpointManager<double, Vector<double>, Vector<double>>(directory).ListCheckpoints();
+            Assert.Equal(new[] { bestEpisode, 3 }, kept.Select(c => c.Epoch).OrderBy(e => e));
+            var best = kept.Single(c => c.Epoch == bestEpisode);
+            Assert.Equal(evaluateEvery == 0 ? 100.0 : 50.5, best.Metrics["AverageReward"]);
+            if (evaluateEvery != 0) Assert.Equal(100.0, best.Metrics["EvaluationReward"]);
+            if (evaluateEvery != 1) Assert.DoesNotContain("EvaluationReward", kept.Single(c => c.Epoch == 3).Metrics.Keys);
+        }
+        finally
+        {
+            if (Directory.Exists(directory)) Directory.Delete(directory, recursive: true);
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task RepeatedResumes_KeepTheBestAndNewestIncludingLegacySaves(bool legacy)
+    {
+        string directory = Path.Combine(Path.GetTempPath(), "aidotnet-rl-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            for (int episode = 1; episode <= 5; episode++)
+            {
+                await Build(new DQNAgent<double>(SmallDqn()), new RLTrainingOptions<double>
+                {
+                    Environment = new ScriptedEnvironment(1), Episodes = episode, LogFrequency = 0,
+                    CheckpointConfig = new RLCheckpointConfig
+                    {
+                        CheckpointDirectory = directory, SaveEveryEpisodes = 1, KeepBestN = 1, ResumeFromLatest = true,
+                    },
+                });
+                var kept = new CheckpointManager<double, Vector<double>, Vector<double>>(directory).ListCheckpoints();
+                Assert.Equal(new[] { 1, episode }.Distinct(), kept.Select(c => c.Epoch).OrderBy(e => e));
+                if (legacy && episode == 1)
+                {
+                    // Version one had the same training payload without a run ID or a list of prior saves.
+                    string path = kept.Single().FilePath + ".train";
+                    byte[] bytes = File.ReadAllBytes(path);
+                    Assert.Equal(3, BitConverter.ToInt32(bytes, 0));
+                    Assert.Equal(0, BitConverter.ToInt32(bytes, bytes.Length - sizeof(int)));
+                    File.WriteAllBytes(path, BitConverter.GetBytes(1).Concat(bytes.Skip(20).Take(bytes.Length - 24)).ToArray());
+                }
+            }
+        }
+        finally
+        {
+            if (Directory.Exists(directory)) Directory.Delete(directory, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task Resume_DoesNotClaimAListedCheckpointFromAnotherRun()
+    {
+        string directory = Path.Combine(Path.GetTempPath(), "aidotnet-rl-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            RLTrainingOptions<double> Options(int episodes, bool resume, params double[] rewards) => new()
+            {
+                Environment = new ScriptedEnvironment(1, rewards: rewards), Episodes = episodes, LogFrequency = 0,
+                CheckpointConfig = new RLCheckpointConfig
+                {
+                    CheckpointDirectory = directory, SaveEveryEpisodes = 1, KeepBestN = 1, ResumeFromLatest = resume,
+                },
+            };
+
+            await Build(new DQNAgent<double>(SmallDqn()), Options(1, false, 1));
+            var foreign = new CheckpointManager<double, Vector<double>, Vector<double>>(directory).ListCheckpoints().Single();
+            await Build(new DQNAgent<double>(SmallDqn()), Options(2, false, 5, 5));
+            var latest = new CheckpointManager<double, Vector<double>, Vector<double>>(directory).ListCheckpoints().Single(c => c.Epoch == 2);
+
+            // Corrupt the sole prior ID in the latest sidecar. The referenced run must independently confirm ownership.
+            string path = latest.FilePath + ".train";
+            byte[] bytes = File.ReadAllBytes(path);
+            Assert.Equal(1, BitConverter.ToInt32(bytes, bytes.Length - 20));
+            Guid.Parse(foreign.CheckpointId).ToByteArray().CopyTo(bytes, bytes.Length - 16);
+            File.WriteAllBytes(path, bytes);
+            await Build(new DQNAgent<double>(SmallDqn()), Options(3, true, 100));
+
+            var kept = new CheckpointManager<double, Vector<double>, Vector<double>>(directory).ListCheckpoints();
+            Assert.Contains(kept, c => c.CheckpointId == foreign.CheckpointId);
+            Assert.DoesNotContain(kept, c => c.CheckpointId == latest.CheckpointId);
         }
         finally
         {

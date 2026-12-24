@@ -6,6 +6,7 @@ using AiDotNet.Models.Options;
 using AiDotNet.NeuralNetworks;
 using AiDotNet.ReinforcementLearning.ReplayBuffers;
 using AiDotNet.ReinforcementLearning.Training;
+using AiDotNet.Tensors.Engines.Autodiff;
 
 namespace AiDotNet.ReinforcementLearning.Agents;
 

@@ -2,7 +2,15 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Reflection;
+using System.IO;
+using AiDotNet.Attributes;
+using AiDotNet.Enums;
+using AiDotNet.Interfaces;
 using AiDotNet.LinearAlgebra;
+using AiDotNet.LossFunctions;
+using AiDotNet.Models;
+using AiDotNet.NeuralNetworks.Layers;
+using AiDotNet.Optimizers;
 using AiDotNet.Models.Options;
 using AiDotNet.NeuralNetworks;
 using AiDotNet.ReinforcementLearning.Agents.SAC;
@@ -100,6 +108,70 @@ public class SacActorCriticReachabilityTests
             // Reward correlated with the first action dimension so the objective is not degenerate.
             agent.StoreExperience(state, action, action[0] > 0.0 ? 1.0 : -1.0, nextState, false);
         }
+    }
+
+    [Fact]
+    public void AskingAboutAnExternalTensor_PreservesTheJointGradientClip()
+    {
+        using var plain = new ClippedNetwork();
+        using var observed = new ClippedNetwork();
+        var external = new Tensor<double>(new[] { 1 });
+        external[0] = 2;
+        plain.Step(external);
+        using var probe = TapeReachabilityProbe<double>.Arm(new[] { external });
+        observed.Step(external);
+
+        Assert.Contains(external, Assert.Single(probe.Observations).Reached);
+        Assert.Equal(2.0, external[0]);
+        // The trained gradients are (3,4). The external derivative of 12 is observation-only.
+        Assert.Equal(-0.06, plain.LayerParameter[0], 6);
+        Assert.Equal(-0.08, plain.ModelParameter[0], 6);
+        Assert.Equal(plain.LayerParameter[0], observed.LayerParameter[0], 10);
+        Assert.Equal(plain.ModelParameter[0], observed.ModelParameter[0], 10);
+    }
+
+    [TensorLayout(TensorAxis.Batch, TensorAxis.Features, Direction = TensorLayoutDirection.Input)]
+    [TensorLayout(TensorAxis.Batch, TensorAxis.Features, Direction = TensorLayoutDirection.Output)]
+    private sealed class ClippedNetwork : NeuralNetworkBase<double>
+    {
+        public Tensor<double> LayerParameter { get; }
+        public Tensor<double> ModelParameter { get; } = new(new[] { 1 });
+
+        public ClippedNetwork()
+            : base(new NeuralNetworkArchitecture<double>(inputType: InputType.OneDimensional,
+                taskType: NeuralNetworkTaskType.Regression, inputSize: 1, outputSize: 1),
+                new MeanSquaredErrorLoss<double>())
+        {
+            var dense = new DenseLayer<double>(1);
+            _ = dense.Forward(new Tensor<double>(new[] { 1, 1 }));
+            Layers.Add(dense);
+            LayerParameter = dense.GetTrainableParameters().First(p => p.Shape.Length == 1);
+            LayerParameter[0] = ModelParameter[0] = 0;
+        }
+
+        public override double MaxGradNormValue => 1;
+        protected override bool SupportsFusedCompiledTraining => false;
+        protected override IEnumerable<Tensor<double>> GetExtraTrainableTensors() { yield return ModelParameter; }
+
+        public void Step(Tensor<double> external)
+        {
+            var optimizer = new StochasticGradientDescentOptimizer<double, Tensor<double>, Tensor<double>>(null,
+                new StochasticGradientDescentOptimizerOptions<double, Tensor<double>, Tensor<double>>
+                {
+                    InitialLearningRate = 0.1, UseAdaptiveLearningRate = false, EnableGradientClipping = false
+                });
+            TrainCustomTapeStep(external, external,
+                x => Engine.TensorAdd(Engine.TensorMultiplyScalar(LayerParameter, 3),
+                    Engine.TensorAdd(Engine.TensorMultiplyScalar(ModelParameter, 4), Engine.TensorMultiplyScalar(x, 12))),
+                (prediction, _) => prediction, optimizer);
+        }
+
+        protected override void InitializeLayers() { }
+        public override void UpdateParameters(Vector<double> parameters) => SetParameters(parameters);
+        public override ModelMetadata<double> GetModelMetadata() => new() { Name = nameof(ClippedNetwork) };
+        protected override void SerializeNetworkSpecificData(BinaryWriter writer) { }
+        protected override void DeserializeNetworkSpecificData(BinaryReader reader) { }
+        protected override IFullModel<double, Tensor<double>, Tensor<double>> CreateNewInstance() => new ClippedNetwork();
     }
 
     [Fact]
