@@ -30,6 +30,13 @@ namespace AiDotNet.Models.Options;
 /// This class inherits from NonLinearRegressionOptions, so all the general non-linear regression settings
 /// are also available. The additional settings specific to Kernel Ridge Regression let you fine-tune how
 /// the algorithm balances fitting the data versus keeping the model simple.</para>
+/// <para><b>Compared with scikit-learn's KernelRidge:</b> without a gamma, scikit-learn uses 1 / (number of columns), which is
+/// <see cref="NonLinearRegressionOptions.GammaMode"/> = <see cref="KernelGammaMode.Auto"/> here. The default here is
+/// <see cref="KernelGammaMode.Scale"/>, 1 / (number of columns * variance of all entries), so that the kernel does not depend on the
+/// unit of the features; on a table whose entries have variance 1 both are the same. Two more differences remain at equal gamma:
+/// this model subtracts the mean of the targets before the fit and adds it to the predictions, and
+/// <see cref="NonLinearRegressionOptions.Coef0"/> starts at 0 instead of 1. The sigmoid kernel can give a matrix that is not
+/// positive definite, which the Cholesky decomposition refuses; use <see cref="MatrixDecompositionType.Lu"/> for it.</para>
 /// </remarks>
 public class KernelRidgeRegressionOptions : NonLinearRegressionOptions
 {

@@ -39,7 +39,7 @@ public class RidgeClassifierMultiClassTests
     public void Three_class_fit_matches_scikit_learn_decision_values_and_predictions()
     {
         var (x, y) = Data();
-        var model = new RidgeClassifier<double>(new LinearClassifierOptions<double> { Alpha = 1.0 });
+        var model = new RidgeClassifier<double>(new RidgeClassifierOptions<double> { Alpha = 1.0 });
 
         model.Train(x, y);
         var probe = ToMatrix(Probe);
@@ -63,7 +63,7 @@ public class RidgeClassifierMultiClassTests
     public void Three_class_parameters_are_the_per_class_weights_and_intercepts()
     {
         var (x, y) = Data();
-        var model = new RidgeClassifier<double>(new LinearClassifierOptions<double> { Alpha = 1.0 });
+        var model = new RidgeClassifier<double>(new RidgeClassifierOptions<double> { Alpha = 1.0 });
         model.Train(x, y);
 
         var parameters = model.GetParameters();
@@ -84,7 +84,7 @@ public class RidgeClassifierMultiClassTests
     public void Three_class_probabilities_sum_to_one_and_agree_with_predict()
     {
         var (x, y) = Data();
-        var model = new RidgeClassifier<double>(new LinearClassifierOptions<double> { Alpha = 1.0 });
+        var model = new RidgeClassifier<double>(new RidgeClassifierOptions<double> { Alpha = 1.0 });
         model.Train(x, y);
 
         var probabilities = model.PredictProbabilities(x);
@@ -110,7 +110,7 @@ public class RidgeClassifierMultiClassTests
     public void A_copy_of_a_three_class_fit_predicts_the_same()
     {
         var (x, y) = Data();
-        var model = new RidgeClassifier<double>(new LinearClassifierOptions<double> { Alpha = 1.0 });
+        var model = new RidgeClassifier<double>(new RidgeClassifierOptions<double> { Alpha = 1.0 });
         model.Train(x, y);
 
         var copy = (RidgeClassifier<double>)model.DeepCopy();
@@ -130,8 +130,8 @@ public class RidgeClassifierMultiClassTests
         var (x, y) = Data();
         var binaryLabels = new Vector<double>(y.Length);
         for (int i = 0; i < y.Length; i++) binaryLabels[i] = y[i] == 30.0 ? 1.0 : 0.0;
-        var refit = new RidgeClassifier<double>(new LinearClassifierOptions<double> { Alpha = 1.0 });
-        var fresh = new RidgeClassifier<double>(new LinearClassifierOptions<double> { Alpha = 1.0 });
+        var refit = new RidgeClassifier<double>(new RidgeClassifierOptions<double> { Alpha = 1.0 });
+        var fresh = new RidgeClassifier<double>(new RidgeClassifierOptions<double> { Alpha = 1.0 });
 
         refit.Train(x, y);
         refit.Train(x, binaryLabels);

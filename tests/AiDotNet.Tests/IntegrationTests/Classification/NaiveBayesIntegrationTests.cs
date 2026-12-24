@@ -243,7 +243,7 @@ public class NaiveBayesIntegrationTests
         x[2, 0] = 1.0; x[2, 1] = 10.0; y[2] = 1;
         x[3, 0] = 1.0; x[3, 1] = 10.0; y[3] = 1;
 
-        var gnb = new GaussianNaiveBayes<double>(new NaiveBayesOptions<double> { MinVariance = 1e-9 });
+        var gnb = new GaussianNaiveBayes<double>(new NaiveBayesOptions<double> { VarianceSmoothing = 1e-9 });
 
         // Act: Should not throw
         gnb.Train(x, y);
@@ -272,7 +272,7 @@ public class NaiveBayesIntegrationTests
         x[2, 0] = 10.0; y[2] = 1;
         x[3, 0] = 10.0; y[3] = 1;
 
-        var gnb = new GaussianNaiveBayes<double>(new NaiveBayesOptions<double> { MinVariance = 0.1 });
+        var gnb = new GaussianNaiveBayes<double>(new NaiveBayesOptions<double> { VarianceSmoothing = 0.1 });
         gnb.Train(x, y);
 
         // Act
@@ -717,7 +717,7 @@ public class NaiveBayesIntegrationTests
         x[0, 0] = 1; x[0, 1] = 1; y[0] = 0;
         x[1, 0] = 5; x[1, 1] = 5; y[1] = 1;
 
-        var gnb = new GaussianNaiveBayes<double>(new NaiveBayesOptions<double> { MinVariance = 0.1 });
+        var gnb = new GaussianNaiveBayes<double>(new NaiveBayesOptions<double> { VarianceSmoothing = 0.1 });
 
         // Act: Should not throw
         gnb.Train(x, y);
@@ -896,7 +896,7 @@ public class NaiveBayesIntegrationTests
         x[2, 0] = 0; x[2, 1] = 1; y[2] = 1;
         x[3, 0] = 1; x[3, 1] = 0; y[3] = 1;
 
-        var cnb = new CategoricalNaiveBayes<double>(new NaiveBayesOptions<double> { Alpha = 1.0 });
+        var cnb = new CategoricalNaiveBayes<double>(new NaiveBayesOptions<double> { Alpha = 1.0, MinCategories = new[] { 3 } });
         cnb.Train(x, y);
 
         // Act: Test with unseen category value (2)

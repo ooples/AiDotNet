@@ -119,15 +119,16 @@ public class LinearMarginPenaltyScaleTests
         LinearLoss loss, LinearPenalty penalty, double l1Ratio, double[] expectedWeights, double expectedIntercept)
     {
         var (x, y) = SparseData();
-        var model = new SGDClassifier<double>(new LinearClassifierOptions<double>
+        var model = new SGDClassifier<double>(new SGDClassifierOptions<double>
         {
             Loss = loss,
             Penalty = penalty,
             Alpha = 0.05,
-            L1Ratio = l1Ratio,
+            L1Ratio = penalty == LinearPenalty.ElasticNet ? l1Ratio : null,
+            LearningRateSchedule = SGDLearningRateSchedule.Constant,
             LearningRate = 0.01,
             MaxIterations = 20,
-            Tolerance = 0.0,
+            IterationsWithoutImprovement = 20,
             Shuffle = false
         });
         model.Train(x, y);
@@ -152,13 +153,14 @@ public class LinearMarginPenaltyScaleTests
     public void Perceptron_ElasticNet_MatchesScikitLearnStepForStep()
     {
         var (x, y) = SparseData();
-        var model = new PerceptronClassifier<double>(new LinearClassifierOptions<double>
+        var model = new PerceptronClassifier<double>(new PerceptronOptions<double>
         {
             Penalty = LinearPenalty.ElasticNet,
             Alpha = 0.01,
             L1Ratio = 0.5,
             LearningRate = 1.0,
             MaxIterations = 10,
+            IterationsWithoutImprovement = 10,
             Shuffle = false
         });
         model.Train(x, y);
@@ -178,11 +180,11 @@ public class LinearMarginPenaltyScaleTests
     public void SgdClassifier_RejectsL1RatioOutsideTheUnitInterval()
     {
         var (x, y) = SparseData();
-        var model = new SGDClassifier<double>(new LinearClassifierOptions<double>
+        var model = new SGDClassifier<double>(new SGDClassifierOptions<double>
         {
             Penalty = LinearPenalty.ElasticNet,
             L1Ratio = 1.5
         });
-        Assert.Throws<ArgumentOutOfRangeException>(() => model.Train(x, y));
+        Assert.Throws<InvalidOperationException>(() => model.Train(x, y));
     }
 }

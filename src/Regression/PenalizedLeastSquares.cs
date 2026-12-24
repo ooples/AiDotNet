@@ -217,7 +217,7 @@ internal static class PenalizedLeastSquares
         var targetVector = new Vector<double>(target);
 
         // With more features than rows the n x n dual system is the smaller one: b = X' (X X' + l2 I)^-1 y.
-        bool dual = columns > rows && ridgeSolver is null;
+        bool dual = columns > rows;
         var gram = dual ? matrix.Multiply(transposed) : transposed.Multiply(matrix);
         gram = RegressionEngineOps2.AddDiagonal(gram, l2);
         var right = dual ? targetVector : transposed.Multiply(targetVector);
@@ -401,7 +401,7 @@ internal static class PenalizedLeastSquares
     /// One-sided Jacobi: rotates <paramref name="vectors"/> (columns) in place until they are orthogonal, and returns
     /// the rotation's columns. The lengths left are the singular values.
     /// </summary>
-    private static double[][] Orthogonalize(double[][] vectors)
+    internal static double[][] Orthogonalize(double[][] vectors)
     {
         int count = vectors.Length;
         var rotation = new double[count][];

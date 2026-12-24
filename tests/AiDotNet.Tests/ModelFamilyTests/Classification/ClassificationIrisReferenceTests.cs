@@ -51,7 +51,7 @@ public class ClassificationIrisReferenceTests
         }
 
         // An explicit Alpha is still honoured: 1e-4 reproduces scikit-learn's RidgeClassifier(alpha=1e-4)
-        var small = new RidgeClassifier<double>(new LinearClassifierOptions<double> { Alpha = 1e-4 });
+        var small = new RidgeClassifier<double>(new RidgeClassifierOptions<double> { Alpha = 1e-4 });
         small.Train(Matrix("trainX"), new Vector<double>(Doubles(Fixture.Value["trainY"]!)));
         Assert.Equal(unregularized, Ints(small.Predict(testX)));
     }

@@ -27,6 +27,11 @@ namespace AiDotNet.Classification.MultiLabel;
 /// </list>
 /// </para>
 ///
+/// <para>
+/// Distances use the columns as given, as in the paper, so a column with large numbers decides which rows are near. Standardize
+/// columns of different size first: on scikit-learn's wine data that raises the accuracy from about 0.65 to 0.98.
+/// </para>
+///
 /// <para><b>Key formula:</b>
 /// P(H_l | E_l) = P(E_l | H_l) * P(H_l) / P(E_l)
 /// where H_l = label l is present, E_l = count of neighbors with label l</para>

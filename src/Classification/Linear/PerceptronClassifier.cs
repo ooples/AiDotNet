@@ -38,7 +38,7 @@ namespace AiDotNet.Classification.Linear;
 /// <example>
 /// <code>
 /// // Create the classic Perceptron classifier
-/// var options = new LinearClassifierOptions&lt;double&gt;();
+/// var options = new PerceptronOptions&lt;double&gt;();
 ///
 /// // Prepare linearly separable training data: 6 samples with 2 features
 /// var features = new Matrix&lt;double&gt;(6, 2);
@@ -72,111 +72,44 @@ namespace AiDotNet.Classification.Linear;
 public class PerceptronClassifier<T> : LinearClassifierBase<T>
 {
     /// <summary>
-    /// Initializes a new instance of the PerceptronClassifier class.
+    /// Creates a perceptron.
     /// </summary>
-    /// <param name="options">Configuration options for the classifier. When omitted, no penalty is applied
-    /// (<see cref="LinearPenalty.None"/>), matching scikit-learn's <c>Perceptron(penalty=None)</c> default.</param>
-    /// <param name="regularization">Optional regularization strategy.</param>
-    public PerceptronClassifier(LinearClassifierOptions<T>? options = null,
-        IRegularization<T, Matrix<T>, Vector<T>>? regularization = null)
-        : base(options ?? new LinearClassifierOptions<T> { Penalty = LinearPenalty.None }, regularization)
+    /// <param name="options">The settings, or null for the defaults, which are scikit-learn's.</param>
+    public PerceptronClassifier(PerceptronOptions<T>? options = null)
+        : base(options ?? new PerceptronOptions<T>())
     {
     }
 
-    /// <summary>
-    /// Returns the model type identifier for this classifier.
-    /// </summary>
+    private new PerceptronOptions<T> Options => (PerceptronOptions<T>)base.Options;
 
-    /// <summary>
-    /// Trains the Perceptron classifier on the provided data.
-    /// </summary>
-    public override void Train(Matrix<T> x, Vector<T> y)
+    /// <inheritdoc/>
+    public override bool SupportsSampleWeights => true;
+
+    /// <inheritdoc/>
+    public override void Train(Matrix<T> x, Vector<T> y) => TrainWeighted(x, y, null);
+
+    /// <inheritdoc/>
+    protected override void TrainWeighted(Matrix<T> x, Vector<T> y, Vector<T>? sampleWeights)
     {
-        if (x.Rows != y.Length)
-        {
-            throw new ArgumentException("Number of samples in X must match length of y.");
-        }
-
-        NumFeatures = x.Columns;
-        ClassLabels = ExtractClassLabels(y);
-        NumClasses = ClassLabels.Length;
-        TaskType = InferTaskType(y);
-
-        ClearClassMachines();
-        if (NumClasses < 2)
-        {
-            throw new ArgumentException(
-                $"PerceptronClassifier needs at least two classes to separate; the labels hold {NumClasses}.", nameof(y));
-        }
-
-        // More than two classes: one perceptron per class against the rest, as scikit-learn's Perceptron.
-        if (NumClasses > 2)
-        {
-            FitOneVsRest(y, signed => FitBinary(x, signed.ToArray()));
-            return;
-        }
-
-        FitBinary(x, SignedBinaryTargets(y).ToArray());
+        var settings = new SampleBySampleSettings { Loss = LinearLoss.Perceptron, Rate = Options.LearningRate };
+        SetPenalty(settings, Options.Penalty, Options.Alpha, Options.L1Ratio);
+        TrainRowByRow(x, y, sampleWeights, Options, settings);
     }
 
-    // Fits one perceptron on +1/-1 targets, leaving it in Weights and Intercept.
-    private void FitBinary(Matrix<T> x, T[] yBinary)
+    /// <inheritdoc/>
+    public override ModelMetadata<T> GetModelMetadata()
     {
-        InitializeWeights();
-        if (Weights is null)
-        {
-            throw new InvalidOperationException("Failed to initialize weights.");
-        }
-
-        BeginPenalizedFit();
-        T eta = NumOps.FromDouble(Options.LearningRate);
-        T alpha = NumOps.FromDouble(Options.Alpha);
-
-        // Training loop
-        for (int epoch = 0; epoch < Options.MaxIterations; epoch++)
-        {
-            int[] indices = ShuffleIndices(x.Rows);
-            int numErrors = 0;
-
-            foreach (int i in indices)
-            {
-                // Misclassification (margin <= 0) updates w = w + eta * y * x, with the penalty applied per sample in
-                // scikit-learn's order (Perceptron is SGD with the perceptron loss)
-                if (PerceptronStep(GetSample(x, i), yBinary[i], eta, alpha))
-                {
-                    numErrors++;
-                }
-            }
-
-            // Check for convergence (no errors = perfect classification)
-            if (numErrors == 0)
-            {
-                break;
-            }
-        }
+        var metadata = base.GetModelMetadata();
+        metadata.AdditionalInfo["LearningRate"] = Options.LearningRate;
+        metadata.AdditionalInfo["MaxIterations"] = Options.MaxIterations;
+        metadata.AdditionalInfo["Penalty"] = Options.Penalty.ToString();
+        if (Options.Penalty != LinearPenalty.None) metadata.AdditionalInfo["Alpha"] = Options.Alpha ?? 1e-4;
+        return metadata;
     }
 
-    /// <summary>
-    /// One perceptron update on a single sample; returns true when the sample was misclassified.
-    /// </summary>
-    private bool PerceptronStep(Vector<T> sample, T target, T eta, T alpha)
+    private protected override void AdaptOlderOptions()
     {
-        T margin = NumOps.Multiply(target, DecisionFunction(sample));
-        bool misclassified = NumOps.Compare(margin, NumOps.Zero) <= 0;
-
-        // scikit-learn's order: the margin at the current weights, the L2 shrink, the data step, the L1 penalty.
-        ApplyL2PenaltyPart(eta, alpha);
-        if (misclassified)
-        {
-            T scale = NumOps.Multiply(eta, target);
-            AddScaledSample(sample, scale);
-            if (Options.FitIntercept)
-            {
-                Intercept = NumOps.Add(Intercept, scale);
-            }
-        }
-
-        ApplyL1PenaltyPart(eta, alpha);
-        return misclassified;
+        if (Options.Penalty == LinearPenalty.None) Options.Alpha = null;
+        if (Options.Penalty != LinearPenalty.ElasticNet) Options.L1Ratio = null;
     }
 }

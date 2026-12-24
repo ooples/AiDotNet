@@ -76,6 +76,33 @@ internal sealed class KernelMap
 
     private bool IsPrecomputed => _custom is null && _type == KernelType.Precomputed;
 
+    /// <summary>The gamma that <paramref name="mode"/> derives from the training rows, for when none was given.</summary>
+    internal static double ChooseGamma(KernelGammaMode mode, double[] x, int columns)
+        => mode == KernelGammaMode.Auto ? 1.0 / Math.Max(1, columns) : ScaleGamma(x, columns);
+
+    /// <summary>The same from a matrix, read in blocks of rows instead of copying it.</summary>
+    internal static double ChooseGamma<T>(KernelGammaMode mode, Matrix<T> x)
+    {
+        if (mode == KernelGammaMode.Auto) return 1.0 / Math.Max(1, x.Columns);
+        if (x.Rows == 0 || x.Columns == 0) return 1.0;
+        const int Block = 1024;
+        double entries = (double)x.Rows * x.Columns, shift = DoubleArrays.From(x, 0, 1)[0], mean = 0.0, squares = 0.0;
+        for (int pass = 0; pass < 2; pass++)
+        {
+            for (int start = 0; start < x.Rows; start += Block)
+            {
+                foreach (double value in DoubleArrays.From(x, start, Math.Min(Block, x.Rows - start)))
+                {
+                    if (pass == 0) mean += (value - shift) / entries;
+                    else squares += (value - shift - mean) * (value - shift - mean);
+                }
+            }
+        }
+
+        double variance = squares / entries;
+        return ScaleFromVariance(x.Columns, variance);
+    }
+
     /// <summary>
     /// The coefficient scikit-learn calls "scale": 1 / (columns * variance of all entries), or 1 for constant data.
     /// </summary>
@@ -86,7 +113,14 @@ internal sealed class KernelMap
         foreach (double value in x) mean += (value - shift) / x.Length;
         foreach (double value in x) squares += (value - shift - mean) * (value - shift - mean);
         double variance = squares / x.Length;
-        return variance > 0.0 ? 1.0 / (columns * variance) : 1.0;
+        return ScaleFromVariance(columns, variance);
+    }
+
+    // Constant data has variance 0, and a variance near the smallest double has no finite reciprocal: both give 1.
+    private static double ScaleFromVariance(int columns, double variance)
+    {
+        double gamma = 1.0 / (columns * variance);
+        return variance > 0.0 && !double.IsInfinity(gamma) ? gamma : 1.0;
     }
 
     /// <summary>Prepares rows of a row-major matrix for <see cref="Row"/>.</summary>

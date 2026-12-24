@@ -160,45 +160,20 @@ public class NonLinearRegressionOptions : ModelOptions
     public KernelType KernelType { get; set; } = KernelType.RBF;
 
     /// <summary>
-    /// Gets or sets the gamma parameter that controls the influence range in RBF, Polynomial, and Sigmoid kernels.
+    /// Gets or sets the gamma coefficient of the RBF, polynomial, sigmoid and Laplacian kernels.
     /// </summary>
-    /// <value>The gamma parameter, defaulting to 1.0.</value>
+    /// <value>Positive. Null, the default, chooses it from the training data as <see cref="GammaMode"/> says.</value>
     /// <remarks>
-    /// <para>
-    /// The gamma parameter is a critical hyperparameter that controls the "reach" or influence of each training
-    /// example in kernel-based models. For the RBF kernel, gamma determines the width of the Gaussian function,
-    /// with smaller values creating a broader influence (smoother decision boundary) and larger values creating
-    /// a narrower influence (more complex, potentially overfitted boundary). In polynomial and sigmoid kernels,
-    /// gamma acts as a scaling factor for the dot product of the input vectors. The optimal value depends on
-    /// the scale of your features and the complexity of the underlying relationship.
-    /// </para>
-    /// <para><b>For Beginners:</b> This setting controls how "local" or "global" the influence
-    /// of each data point should be in your model.
-    /// 
-    /// The default value of 1.0 provides a moderate influence range:
-    /// - For RBF kernel: How quickly similarity decreases with distance
-    /// - For Polynomial kernel: How strongly to scale the dot product
-    /// - For Sigmoid kernel: Affects the steepness of the S-curve
-    /// 
-    /// Think of gamma like the focus setting on a camera:
-    /// - Low gamma (0.1): Wide focus, sees general trends but might miss details
-    /// - High gamma (10): Narrow focus, captures local details but might miss the big picture
-    /// 
-    /// You might want a lower gamma value if:
-    /// - Your model seems to be overfitting (works well on training data but poorly on new data)
-    /// - You want to capture broader, smoother trends
-    /// - Your data points are sparsely distributed
-    /// 
-    /// You might want a higher gamma value if:
-    /// - Your model seems to be underfitting (not capturing the complexity of your data)
-    /// - You need to model very localized patterns
-    /// - You have lots of training data to support a more complex model
-    /// 
-    /// Finding the right gamma often requires experimentation, possibly using techniques
-    /// like cross-validation to identify the value that generalizes best to new data.
-    /// </para>
+    /// <para><b>For Beginners:</b> Gamma controls how far the influence of one training example reaches. A small value reaches far and
+    /// gives a smooth curve; a large value stays close and follows every detail, which can overfit.</para>
     /// </remarks>
-    public double Gamma { get; set; } = 1.0;
+    public double? Gamma { get; set; }
+
+    /// <summary>
+    /// Gets or sets how gamma follows from the training data when <see cref="Gamma"/> is null.
+    /// </summary>
+    /// <value>Default is <see cref="KernelGammaMode.Scale"/>, as in scikit-learn's SVR. Constant training data gives 1.</value>
+    public KernelGammaMode GammaMode { get; set; } = KernelGammaMode.Scale;
 
     /// <summary>
     /// Gets or sets the coef0 parameter used in Polynomial and Sigmoid kernels.
@@ -282,4 +257,28 @@ public class NonLinearRegressionOptions : ModelOptions
     /// </para>
     /// </remarks>
     public int PolynomialDegree { get; set; } = 3;
+
+    /// <summary>
+    /// Checks the kernel options.
+    /// </summary>
+    /// <exception cref="InvalidOperationException">An option has a value that cannot be used.</exception>
+    public virtual void Validate()
+    {
+        if (!Enum.IsDefined(typeof(KernelType), KernelType)) throw new InvalidOperationException($"Unknown KernelType {KernelType}.");
+        if (!Enum.IsDefined(typeof(KernelGammaMode), GammaMode)) throw new InvalidOperationException($"Unknown GammaMode {GammaMode}.");
+        if (Gamma is { } gamma && (!(gamma > 0.0) || double.IsInfinity(gamma)))
+        {
+            throw new InvalidOperationException($"Gamma must be positive and finite, or null to choose it from the data, but is {gamma}.");
+        }
+
+        if (PolynomialDegree < 0)
+        {
+            throw new InvalidOperationException($"PolynomialDegree must be zero or more, but is {PolynomialDegree}.");
+        }
+
+        if (double.IsNaN(Coef0) || double.IsInfinity(Coef0))
+        {
+            throw new InvalidOperationException($"Coef0 must be finite, but is {Coef0}.");
+        }
+    }
 }

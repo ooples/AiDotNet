@@ -56,7 +56,16 @@ public class RAkELOptions<T> : ClassifierOptions<T>
     public int? NumModels { get; set; }
 
     /// <summary>
-    /// Gets or sets the random seed for reproducible results.
+    /// Gets or sets the seed that draws the labelsets.
     /// </summary>
+    /// <value>Default is null: <see cref="ModelOptions.Seed"/> is used, and without that one the labelsets differ each time.</value>
     public int? RandomSeed { get; set; }
+
+    /// <summary>Checks the options.</summary>
+    /// <exception cref="InvalidOperationException">An option is out of range.</exception>
+    public void Validate()
+    {
+        if (LabelsetSize < 2) throw new InvalidOperationException($"LabelsetSize must be at least 2, but is {LabelsetSize}.");
+        if (NumModels < 1) throw new InvalidOperationException($"NumModels must be at least 1, or null, but is {NumModels}.");
+    }
 }

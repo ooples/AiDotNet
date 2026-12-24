@@ -64,7 +64,38 @@ The probabilities depend on random folds, so the file holds their mean and sprea
 and `NuSupportVectorClassifierPaperTests` read it. `svm-0.236.1.json` holds files written by the published AiDotNet 0.236.1
 package and what that version predicted, for the tests that load older files.
 
+## Support vector regression
+
+`svr.py` writes `ModelFamilyTests/Regression/ReferenceData/svr.json`: scikit-learn 1.10.0's `SVR` with every kernel and row
+weights, solved to double precision. `SupportVectorRegressionPaperTests` reads it, and `svr-0.236.1.json`, which holds files
+written by the published AiDotNet 0.236.1 package and what that version predicted.
+
+## Kernel ridge regression
+
+`kernel_ridge.py` writes `ModelFamilyTests/Regression/ReferenceData/kernel-ridge.json`: scikit-learn's `KernelRidge` with the RBF,
+Laplacian, polynomial and sigmoid kernels, at an explicit gamma and at its default. `KernelGammaTests` reads it, and
+`kernel-gamma-0.236.1.json`, which holds files written by the published AiDotNet 0.236.1 package and what that version predicted.
+
+## Label chains
+
+`label_chain.py` writes
+`ModelFamilyTests/Classification/ReferenceData/label_chain.json`: scikit-learn's `ClassifierChain`, one logistic regression per label
+and logistic regression over label combinations, read by `LabelChainPaperTests`.
+
+## Nearest neighbors and naive Bayes
+
+`knn.py` writes `ModelFamilyTests/Classification/ReferenceData/knn.json`: scikit-learn 1.10.0's `KNeighborsClassifier` and
+`KNeighborsRegressor` with every metric and weighting. `KNeighborsClassifierPaperTests` and
+`KNearestNeighborsRegressionPaperTests` read it. `naive_bayes.py` writes `naive_bayes.json` there: the five naive Bayes
+classifiers with and without row weights, read by the tests in `NaiveBayesPaperTests.cs`. The files ending in `-0.236.1.json`
+were written by the published AiDotNet 0.236.1 package.
+
 ## Linear support vector classifier
+
+`linear_classifiers.py` writes `ModelFamilyTests/Classification/ReferenceData/linear_classifiers.json`: scikit-learn 1.10.0's
+`SGDClassifier` (also as the passive-aggressive models), `Perceptron` and `RidgeClassifier`, every one with the rows in their given
+order. `LinearClassifierReferenceTests` reads it, and `linear-0.236.1.json`, which holds files written by the published AiDotNet
+0.236.1 package and what that version predicted.
 
 `linear_svm.py` writes `ModelFamilyTests/Classification/ReferenceData/linear-svm.json`: scikit-learn 1.10.0's `LinearSVC` with
 both losses, both penalties, sample weights, class weights, the intercept options and Crammer and Singer's method. The hinge

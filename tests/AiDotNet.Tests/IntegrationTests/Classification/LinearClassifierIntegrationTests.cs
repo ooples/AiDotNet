@@ -39,7 +39,7 @@ public class LinearClassifierIntegrationTests
             y[10 + i] = 1;
         }
 
-        var options = new LinearClassifierOptions<double>
+        var options = new PerceptronOptions<double>
         {
             MaxIterations = 1000,
             LearningRate = 1.0,
@@ -74,7 +74,7 @@ public class LinearClassifierIntegrationTests
         var y = new Vector<double>(4);
         y[0] = 0; y[1] = 0; y[2] = 1; y[3] = 1;
 
-        var options = new LinearClassifierOptions<double>
+        var options = new PerceptronOptions<double>
         {
             MaxIterations = 100,
             LearningRate = 1.0,
@@ -113,11 +113,12 @@ public class LinearClassifierIntegrationTests
         x[4, 0] = 6; x[4, 1] = 0; y[4] = 2;
         x[5, 0] = 7; x[5, 1] = 0; y[5] = 2;
 
-        var perceptron = new PerceptronClassifier<double>(new LinearClassifierOptions<double>
+        var perceptron = new PerceptronClassifier<double>(new PerceptronOptions<double>
         {
             LearningRate = 1.0,
             Penalty = LinearPenalty.None,
             MaxIterations = 1000,
+            IterationsWithoutImprovement = 1000,
             FitIntercept = true,
             Shuffle = false,
         });
@@ -141,16 +142,15 @@ public class LinearClassifierIntegrationTests
             x[5 + i, 0] = 1 + 0.1 * i; x[5 + i, 1] = 0; y[5 + i] = 1;
         }
 
-        var optionsNoReg = new LinearClassifierOptions<double>
+        var optionsNoReg = new PerceptronOptions<double>
         {
             MaxIterations = 100,
             LearningRate = 0.5,
-            Alpha = 0,
             Penalty = LinearPenalty.None,
             Seed = 42
         };
 
-        var optionsWithReg = new LinearClassifierOptions<double>
+        var optionsWithReg = new PerceptronOptions<double>
         {
             MaxIterations = 100,
             LearningRate = 0.5,
@@ -205,7 +205,7 @@ public class LinearClassifierIntegrationTests
             x[10 + i, 0] = 3 + 0.2 * i; x[10 + i, 1] = 0.1 * i; y[10 + i] = 1;
         }
 
-        var options = new LinearClassifierOptions<double>
+        var options = new RidgeClassifierOptions<double>
         {
             Alpha = 1.0,
             FitIntercept = true
@@ -239,8 +239,8 @@ public class LinearClassifierIntegrationTests
             x[5 + i, 0] = 1 + 0.1 * i; x[5 + i, 1] = 0.1 * i; y[5 + i] = 1;
         }
 
-        var optionsLowAlpha = new LinearClassifierOptions<double> { Alpha = 0.01, FitIntercept = true };
-        var optionsHighAlpha = new LinearClassifierOptions<double> { Alpha = 100.0, FitIntercept = true };
+        var optionsLowAlpha = new RidgeClassifierOptions<double> { Alpha = 0.01, FitIntercept = true };
+        var optionsHighAlpha = new RidgeClassifierOptions<double> { Alpha = 100.0, FitIntercept = true };
 
         var ridgeLow = new RidgeClassifier<double>(optionsLowAlpha);
         var ridgeHigh = new RidgeClassifier<double>(optionsHighAlpha);
@@ -280,8 +280,8 @@ public class LinearClassifierIntegrationTests
         x[6, 0] = 2; x[6, 1] = -1; y[6] = 1;
         x[7, 0] = 1; x[7, 1] = -2; y[7] = 1;
 
-        var optionsWithIntercept = new LinearClassifierOptions<double> { Alpha = 1.0, FitIntercept = true };
-        var optionsWithoutIntercept = new LinearClassifierOptions<double> { Alpha = 1.0, FitIntercept = false };
+        var optionsWithIntercept = new RidgeClassifierOptions<double> { Alpha = 1.0, FitIntercept = true };
+        var optionsWithoutIntercept = new RidgeClassifierOptions<double> { Alpha = 1.0, FitIntercept = false };
 
         var ridgeWith = new RidgeClassifier<double>(optionsWithIntercept);
         var ridgeWithout = new RidgeClassifier<double>(optionsWithoutIntercept);
@@ -351,7 +351,7 @@ public class LinearClassifierIntegrationTests
             x[10 + i, 0] = 3 + 0.2 * i; x[10 + i, 1] = 0.1 * i; y[10 + i] = 1;
         }
 
-        var options = new LinearClassifierOptions<double>
+        var options = new SGDClassifierOptions<double>
         {
             Loss = LinearLoss.Hinge,
             LearningRate = 0.01,
@@ -389,7 +389,7 @@ public class LinearClassifierIntegrationTests
             x[10 + i, 0] = 1 + 0.1 * i; x[10 + i, 1] = 0.1 * i; y[10 + i] = 1;
         }
 
-        var options = new LinearClassifierOptions<double>
+        var options = new SGDClassifierOptions<double>
         {
             Loss = LinearLoss.Log,
             LearningRate = 0.1,
@@ -427,7 +427,7 @@ public class LinearClassifierIntegrationTests
             x[5 + i, 0] = 1 + 0.2 * i; x[5 + i, 1] = 0; y[5 + i] = 1;
         }
 
-        var options = new LinearClassifierOptions<double>
+        var options = new SGDClassifierOptions<double>
         {
             Loss = LinearLoss.SquaredHinge,
             LearningRate = 0.05,
@@ -472,7 +472,7 @@ public class LinearClassifierIntegrationTests
             y[i] = (i < 10) ? 0 : 1;
         }
 
-        var options = new LinearClassifierOptions<double>
+        var options = new SGDClassifierOptions<double>
         {
             Loss = LinearLoss.Hinge,
             LearningRate = 0.01,
@@ -515,7 +515,7 @@ public class LinearClassifierIntegrationTests
             x[5 + i, 0] = 5 + i; x[5 + i, 1] = 0; y[5 + i] = 1;
         }
 
-        var options = new LinearClassifierOptions<double>
+        var options = new SGDClassifierOptions<double>
         {
             Loss = LinearLoss.Hinge,
             LearningRate = 0.1,
@@ -784,7 +784,7 @@ public class LinearClassifierIntegrationTests
         x[4, 0] = 1; x[4, 1] = 0; y[4] = 1;
         x[5, 0] = 0.5; x[5, 1] = 0; y[5] = 1;
 
-        var options = new LinearClassifierOptions<double> { MaxIterations = 100, Seed = 42 };
+        var options = new PerceptronOptions<double> { MaxIterations = 100, Seed = 42 };
         var perceptron = new PerceptronClassifier<double>(options);
         perceptron.Train(x, y);
 
@@ -845,7 +845,7 @@ public class LinearClassifierIntegrationTests
         x[4, 0] = 1; x[4, 1] = 0; y[4] = 1;
         x[5, 0] = 0.5; x[5, 1] = 0; y[5] = 1;
 
-        var options = new LinearClassifierOptions<double> { MaxIterations = 200, Seed = 42 };
+        var options = new SGDClassifierOptions<double> { MaxIterations = 200, Seed = 42 };
         var sgd = new SGDClassifier<double>(options);
         sgd.Train(x, y);
 
@@ -953,7 +953,7 @@ public class LinearClassifierIntegrationTests
             x[5 + i, 0] = 1e4 + i * 1000; x[5 + i, 1] = 0; y[5 + i] = 1;
         }
 
-        var options = new LinearClassifierOptions<double>
+        var options = new SGDClassifierOptions<double>
         {
             LearningRate = 1e-8,  // Small learning rate for large features
             MaxIterations = 100,
@@ -995,7 +995,7 @@ public class LinearClassifierIntegrationTests
             y[5 + i] = 1;
         }
 
-        var options = new LinearClassifierOptions<double>
+        var options = new RidgeClassifierOptions<double>
         {
             Alpha = 1.0,  // Regularization helps with collinearity
             FitIntercept = true

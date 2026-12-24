@@ -23,47 +23,34 @@ namespace AiDotNet.Classification.Neighbors;
 /// </remarks>
 internal static class NeighborSearch
 {
-    /// <summary>Whether the fast search covers this element type and metric (cosine keeps its GEMM path).</summary>
-    internal static bool Supports<T>(DistanceMetric metric)
-        => (typeof(T) == typeof(double) || typeof(T) == typeof(float)) && metric != DistanceMetric.Cosine;
-
-    /// <summary>The matrix as row-major doubles.</summary>
-    internal static double[] RowMajor<T>(Matrix<T> matrix)
-        => matrix.Rows == 0 || matrix.Columns == 0
-            ? new double[matrix.Rows * matrix.Columns]
-            : Tensor<T>.FromMatrix(matrix).Cast<double>().ToArray();
-
     /// <summary>
-    /// The k nearest training rows of queries <paramref name="first"/> .. <paramref name="first"/> + rows - 1:
-    /// their indices and distances, <c>[rows, k]</c> row-major, nearest first.
+    /// The k nearest training rows of every query: their indices and distances, <c>[rows, k]</c> row-major, nearest first.
     /// </summary>
-    /// <param name="roundToSingle">Compute every distance in float arithmetic, as a float model computes and compares them.</param>
+    /// <remarks>For the cosine distance every row must have length one, or be zero.</remarks>
     internal static void Nearest(
-        double[] queries, int first, int rows, double[] train, int trainRows, int features, int k,
-        DistanceMetric metric, double p, bool roundToSingle, double[] distanceBuffer, int[] indices, double[] distances)
+        double[] queries, int rows, double[] train, int trainRows, int features, int k,
+        DistanceMetric metric, double p, int[] indices, double[] distances)
     {
-        bool euclidean = metric != DistanceMetric.Manhattan && metric != DistanceMetric.Chebyshev
-            && (metric != DistanceMetric.Minkowski || Math.Abs(p - 2.0) <= 1e-12);
+        bool euclidean = IsEuclidean(metric, p);
         int width = System.Numerics.Vector<double>.Count;
         bool simd = System.Numerics.Vector.IsHardwareAccelerated && features >= width;
         long work = (long)rows * trainRows * Math.Max(1, features);
         var options = new ParallelOptions { MaxDegreeOfParallelism = work >= 1 << 16 ? Environment.ProcessorCount : 1 };
-        Parallel.For(0, rows, options, () => new SelectionScratch(k), (r, _, scratch) =>
+        Parallel.For(0, rows, options, () => new SelectionScratch(k, trainRows), (r, _, scratch) =>
         {
-            int query = (first + r) * features;
-            int rowStart = r * trainRows;
+            double[] buffer = scratch.Distances;
             for (int j = 0; j < trainRows; j++)
             {
-                int point = j * features;
-                distanceBuffer[rowStart + j] = roundToSingle
-                    ? DistanceSingle(queries, query, train, point, features, metric, euclidean, p)
-                    : Distance(queries, query, train, point, features, metric, euclidean, p, simd, width);
+                buffer[j] = Distance(queries, r * features, train, j * features, features, metric, euclidean, p, simd, width);
             }
 
-            SelectNearest(distanceBuffer, rowStart, trainRows, k, scratch, indices, distances, r * k);
+            SelectNearest(buffer, 0, trainRows, k, scratch, indices, distances, r * k);
             return scratch;
         }, _ => { });
     }
+
+    private static bool IsEuclidean(DistanceMetric metric, double p)
+        => metric == DistanceMetric.Euclidean || (metric == DistanceMetric.Minkowski && Math.Abs(p - 2.0) <= 1e-12);
 
     /// <summary>
     /// The distance between two rows in double. A Euclidean or Minkowski sum of powers that overflows or underflows
@@ -98,6 +85,13 @@ internal static class NeighborSearch
             }
 
             return sum > 0.0 && sum < double.MaxValue ? Math.Sqrt(sum) : ScaledDistance(queries, query, train, point, features, 2.0);
+        }
+
+        if (metric == DistanceMetric.Cosine)
+        {
+            double dot = 0.0;
+            for (int f = 0; f < features; f++) dot += queries[query + f] * train[point + f];
+            return Math.Min(Math.Max(1.0 - dot, 0.0), 2.0);
         }
 
         if (metric == DistanceMetric.Manhattan)
@@ -140,63 +134,16 @@ internal static class NeighborSearch
     }
 
     /// <summary>
-    /// The distance a float model computes: every difference, power and sum rounded to float, as the element-wise
-    /// float operations round them, with the same scaled fallback. (Rounding only the final double distance could
-    /// break a tie the float arithmetic produces, and so pick a different neighbor.)
-    /// </summary>
-    private static double DistanceSingle(
-        double[] queries, int query, double[] train, int point, int features, DistanceMetric metric, bool euclidean, double p)
-    {
-        if (metric == DistanceMetric.Chebyshev)
-        {
-            float max = 0f;
-            for (int f = 0; f < features; f++) max = Math.Max(max, Math.Abs((float)queries[query + f] - (float)train[point + f]));
-            return max;
-        }
-
-        if (metric == DistanceMetric.Manhattan)
-        {
-            float sum = 0f;
-            for (int f = 0; f < features; f++) sum += Math.Abs((float)queries[query + f] - (float)train[point + f]);
-            return sum;
-        }
-
-        float order = (float)p;
-        float powers = 0f;
-        for (int f = 0; f < features; f++)
-        {
-            float diff = Math.Abs((float)queries[query + f] - (float)train[point + f]);
-            powers += euclidean ? diff * diff : (float)Math.Pow(diff, order);
-        }
-
-        if (powers > 0f && powers < float.MaxValue)
-        {
-            return euclidean ? (float)Math.Sqrt(powers) : (float)Math.Pow(powers, 1.0f / order);
-        }
-
-        float scale = 0f;
-        for (int f = 0; f < features; f++) scale = Math.Max(scale, Math.Abs((float)queries[query + f] - (float)train[point + f]));
-        if (scale == 0f || float.IsInfinity(scale) || float.IsNaN(scale)) return scale;
-
-        float scaledSum = 0f;
-        for (int f = 0; f < features; f++)
-        {
-            float unit = Math.Abs((float)queries[query + f] - (float)train[point + f]) / scale;
-            scaledSum += euclidean ? unit * unit : (float)Math.Pow(unit, order);
-        }
-
-        return scale * (euclidean ? (float)Math.Sqrt(scaledSum) : (float)Math.Pow(scaledSum, 1.0f / order));
-    }
-
-    /// <summary>
     /// Whether a search should go through a space-partitioning tree: always for <see cref="KNNAlgorithm.KDTree"/> and
     /// <see cref="KNNAlgorithm.BallTree"/>, never for <see cref="KNNAlgorithm.BruteForce"/> (or the cosine metric,
     /// which no metric tree bounds), and for <see cref="KNNAlgorithm.Auto"/> by scikit-learn's rule: a tree unless
     /// there are more than 15 features or k is at least half the training set.
     /// </summary>
-    internal static bool UseTree(KNNAlgorithm algorithm, DistanceMetric metric, int trainRows, int features, int k)
+    internal static bool UseTree(KNNAlgorithm algorithm, DistanceMetric metric, double p, int trainRows, int features, int k)
     {
         if (metric == DistanceMetric.Cosine || algorithm == KNNAlgorithm.BruteForce || trainRows == 0) return false;
+        // With p below 1 the triangle inequality fails, so no ball bounds its rows.
+        if (metric == DistanceMetric.Minkowski && p < 1.0) return false;
         if (algorithm == KNNAlgorithm.KDTree || algorithm == KNNAlgorithm.BallTree) return true;
         return features <= 15 && k < trainRows / 2;
     }
@@ -211,8 +158,8 @@ internal static class NeighborSearch
     /// A query first finds the k-th smallest distance with a bounded depth-first search, then collects every row no
     /// farther than it and replays the brute-force selection over those rows in row order, so the neighbors, their
     /// order and every tie are exactly the brute-force answer. Distances are the same functions the brute-force
-    /// search uses; the node bounds only decide which rows are measured, with a relative slack (1e-9 in double,
-    /// 1e-4 for float models) so rounding can never prune a row that belongs in the answer.
+    /// search uses; the node bounds only decide which rows are measured, with a relative slack (1e-9),
+    /// so rounding can never prune a row that belongs in the answer.
     /// </para>
     /// <para>
     /// Rows containing a NaN or an infinity cannot be placed by a bound, so a tree is not built over them
@@ -239,8 +186,7 @@ internal static class NeighborSearch
             _ball = ball;
             _metric = metric;
             _p = p;
-            _euclidean = metric != DistanceMetric.Manhattan && metric != DistanceMetric.Chebyshev
-                && (metric != DistanceMetric.Minkowski || Math.Abs(p - 2.0) <= 1e-12);
+            _euclidean = IsEuclidean(metric, p);
             _order = new int[trainRows];
             for (int i = 0; i < trainRows; i++) _order[i] = i;
 
@@ -370,18 +316,16 @@ internal static class NeighborSearch
         }
 
         /// <summary>The k nearest rows of each query, exactly as <see cref="NeighborSearch.Nearest"/> returns them.</summary>
-        internal void Nearest(double[] queries, int first, int rows, int k, bool single, int[] indices, double[] distances)
+        internal void Nearest(double[] queries, int rows, int k, int[] indices, double[] distances)
         {
             int width = System.Numerics.Vector<double>.Count;
             bool simd = System.Numerics.Vector.IsHardwareAccelerated && _features >= width;
-            double slack = single ? 1e-4 : 1e-9;
+            const double slack = 1e-9;
             var options = new ParallelOptions { MaxDegreeOfParallelism = rows >= 64 ? Environment.ProcessorCount : 1 };
-            Parallel.For(0, rows, options, () => new SelectionScratch(k), (r, _, scratch) =>
+            Parallel.For(0, rows, options, () => new SelectionScratch(k, 0), (r, _, scratch) =>
             {
-                int query = (first + r) * _features;
-                double Measure(int row) => single
-                    ? DistanceSingle(queries, query, _train, row * _features, _features, _metric, _euclidean, _p)
-                    : Distance(queries, query, _train, row * _features, _features, _metric, _euclidean, _p, simd, width);
+                int query = r * _features;
+                double Measure(int row) => Distance(queries, query, _train, row * _features, _features, _metric, _euclidean, _p, simd, width);
                 bool Pruned(int node, double threshold)
                 {
                     double bound = LowerBound(node, queries, query);
@@ -495,6 +439,8 @@ internal static class NeighborSearch
     private sealed class SelectionScratch
     {
         internal readonly double[] Heap;
+
+        internal readonly double[] Distances;
         internal readonly List<int> CandidateRows = new();
         internal readonly List<int> CandidatePositions = new();
         internal readonly List<double> CandidateValues = new();
@@ -502,8 +448,9 @@ internal static class NeighborSearch
         private int[] _sortRows = Array.Empty<int>();
         private double[] _sortValues = Array.Empty<double>();
 
-        internal SelectionScratch(int k)
+        internal SelectionScratch(int k, int rows)
         {
+            Distances = new double[rows];
             Heap = new double[Math.Max(k, 1)];
         }
 

@@ -163,17 +163,8 @@ public partial class QuadraticDiscriminantAnalysis<T> : ProbabilisticClassifierB
 
         for (int c = 0; c < NumClasses; c++)
         {
-            _classCovariances[c] = ComputeClassCovariance(x, y, c);
-
-            // Add regularization if specified
-            if (Options.RegularizationParam > 0)
-            {
-                _classCovariances[c] = AddRegularization(_classCovariances[c]);
-            }
-
-            // Compute inverse and log determinant
-            _classCovarianceInverses[c] = ComputeInverse(_classCovariances[c]);
-            logDets[c] = ComputeLogDeterminant(_classCovariances[c]);
+            var (covariance, inverse, logDeterminant) = ComputeClassCovariance(x, y, c);
+            (_classCovariances[c], _classCovarianceInverses[c], logDets[c]) = (covariance, inverse, NumOps.FromDouble(logDeterminant));
         }
 
         _classLogDets = Vector<T>.Wrap(logDets);
@@ -215,9 +206,10 @@ public partial class QuadraticDiscriminantAnalysis<T> : ProbabilisticClassifierB
     }
 
     /// <summary>
-    /// Computes the covariance matrix for a specific class.
+    /// Computes the covariance matrix for a specific class, with the regularization on its diagonal, its inverse and its
+    /// log determinant.
     /// </summary>
-    private Matrix<T> ComputeClassCovariance(Matrix<T> x, Vector<T> y, int classIndex)
+    private (Matrix<T> Covariance, Matrix<T> Inverse, double LogDeterminant) ComputeClassCovariance(Matrix<T> x, Vector<T> y, int classIndex)
     {
         if (ClassLabels is null)
         {
@@ -225,11 +217,6 @@ public partial class QuadraticDiscriminantAnalysis<T> : ProbabilisticClassifierB
         }
 
         var engine = Engine;
-        if (x.Rows == 0)
-        {
-            return new Matrix<T>(NumFeatures, NumFeatures);
-        }
-
         // Rows of this class, centered on the class mean; other rows are masked to zero
         var inClass = ClassMembership(y).Slice(1, classIndex, classIndex + 1);
         int count = engine.TensorCountNonzero(inClass);
@@ -239,40 +226,7 @@ public partial class QuadraticDiscriminantAnalysis<T> : ProbabilisticClassifierB
         // Sum of outer products divided by (n - 1) for unbiased estimate; the deviations are scaled by
         // 1 / sqrt(n - 1) before the products, so the sums only overflow Half when the covariance does
         var scaled = engine.TensorMultiplyScalar(centered, NumOps.FromDouble(1.0 / Math.Sqrt(Math.Max(1, count - 1))));
-        return engine.TensorMatMul(engine.TensorTranspose(scaled), scaled).ToMatrix();
-    }
-
-    /// <summary>
-    /// Adds regularization to the covariance matrix.
-    /// </summary>
-    private Matrix<T> AddRegularization(Matrix<T> covariance)
-    {
-        T regParam = NumOps.FromDouble(Options.RegularizationParam);
-
-        var engine = Engine;
-        return engine.TensorAdd(Tensor<T>.FromMatrix(covariance),
-            engine.TensorMultiplyScalar(engine.TensorEye<T>(NumFeatures), regParam)).ToMatrix();
-    }
-
-    /// <summary>
-    /// Computes the inverse of a matrix using Gaussian elimination.
-    /// </summary>
-    private Matrix<T> ComputeInverse(Matrix<T> matrix) => InvertMatrix(matrix);
-
-    /// <summary>
-    /// Computes the log determinant of a matrix using LU decomposition.
-    /// </summary>
-    private T ComputeLogDeterminant(Matrix<T> matrix)
-    {
-        if (matrix.Rows == 0)
-        {
-            return NumOps.Zero;
-        }
-
-        // log|det| = sum of log|pivot| of partially pivoted elimination; a pivot below 1e-12 in magnitude
-        // is replaced by 1e-12 and elimination continues with it
-        ForwardEliminate(Tensor<T>.FromMatrix(matrix), matrix.Rows, SmallPivotHandling.FloorMagnitude, out var pivots);
-        return Engine.TensorSum(Engine.TensorLog(Engine.TensorAbs(pivots)));
+        return CovarianceOf(scaled, Math.Max(0.0, Options.RegularizationParam));
     }
 
     /// <inheritdoc/>

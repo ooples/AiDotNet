@@ -1145,10 +1145,10 @@ def build_issue_cases(datasets):
     entry("Total least squares: scipy.linalg.svd of standardized [X | y], smallest singular vector, all 10 features, "
           "default options (#2815)", "OrthogonalRegression", d, pred, tol_closed_form(z[:, :-1], intercept=False))
 
-    # #2817: KernelRidgeRegression defaults: RBF with gamma = 1 / sum_j Var(X_j), LambdaKRR = 1, centred target.
-    gamma = 1.0 / d.xtr.var(axis=0).sum()
+    # #2817: KernelRidgeRegression defaults: RBF with gamma = 1 / (columns * Var(X)), LambdaKRR = 1, centred target.
+    gamma = 1.0 / (d.xtr.shape[1] * d.xtr.var())
     m = KernelRidge(alpha=1.0, kernel="rbf", gamma=gamma).fit(d.xtr, d.ytr - d.ytr.mean())
-    entry("sklearn.kernel_ridge.KernelRidge(alpha=1, kernel='rbf', gamma=1/sum Var(X_j)) on y - mean(y), default "
+    entry("sklearn.kernel_ridge.KernelRidge(alpha=1, kernel='rbf', gamma=1/(columns*Var(X))) on y - mean(y), default "
           "options (#2817)", "KernelRidgeRegression", d, m.predict(d.xte) + d.ytr.mean(), tol_closed_form(d.xtr))
 
     # #2820: LocallyWeightedRegression defaults: local linear LOESS, span 0.75 (q = floor(0.75 n) nearest training rows by

@@ -354,9 +354,9 @@ public partial class StackingClassifier<T> : MetaClassifierBase<T>
 
         var metaFeatures = CreatePredictionMetaFeatures(input);
 
-        if (ClassifierProbabilities.Of<T>(_finalEstimator) is { } probClassifier)
+        if (ClassifierProbabilities.Predict<T>(_finalEstimator, metaFeatures) is { } finalProbabilities)
         {
-            return probClassifier.PredictProbabilities(metaFeatures);
+            return finalProbabilities;
         }
 
         // Fall back to hard predictions

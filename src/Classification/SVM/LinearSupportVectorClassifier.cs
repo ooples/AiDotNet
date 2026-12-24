@@ -212,7 +212,7 @@ public partial class LinearSupportVectorClassifier<T> : ClassifierBase<T>, IDeci
         }
 
         // An input that is not finite always shows in the product, so only then the input itself is searched.
-        if (!finite) SvmTrainingRows<T>.Finite(input, nameof(input));
+        if (!finite) SvmTrainingRows.Finite(input, nameof(input));
         return decisions;
     }
 

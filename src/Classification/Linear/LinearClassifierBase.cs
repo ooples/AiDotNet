@@ -1,3 +1,4 @@
+using AiDotNet.Classification.SVM;
 using System.Text;
 using AiDotNet.Models.Options;
 using AiDotNet.Tensors.Helpers;
@@ -40,7 +41,7 @@ namespace AiDotNet.Classification.Linear;
 /// </para>
 /// </remarks>
 public abstract partial class LinearClassifierBase<T> : ProbabilisticClassifierBase<T>,
-    IParameterizable<T, Matrix<T>, Vector<T>>, IGradientComputable<T, Matrix<T>, Vector<T>>
+    IParameterizable<T, Matrix<T>, Vector<T>>, IGradientComputable<T, Matrix<T>, Vector<T>>, IFitReport<T>
 {
 
     /// <inheritdoc />
@@ -83,10 +84,8 @@ public abstract partial class LinearClassifierBase<T> : ProbabilisticClassifierB
     /// Initializes a new instance of the LinearClassifierBase class.
     /// </summary>
     /// <param name="options">Configuration options for the linear classifier.</param>
-    /// <param name="regularization">Optional regularization strategy.</param>
-    protected LinearClassifierBase(LinearClassifierOptions<T>? options = null,
-        IRegularization<T, Matrix<T>, Vector<T>>? regularization = null)
-        : base(options ?? new LinearClassifierOptions<T>(), regularization, new HingeLoss<T>())
+    protected LinearClassifierBase(LinearClassifierOptions<T>? options = null)
+        : base(options ?? new LinearClassifierOptions<T>(), null, new HingeLoss<T>())
     {
         Intercept = NumOps.Zero;
     }
@@ -98,9 +97,8 @@ public abstract partial class LinearClassifierBase<T> : ProbabilisticClassifierB
     {
         Weights = new Vector<T>(NumFeatures);
         Intercept = NumOps.Zero;
-        Random = Options.Seed.HasValue
-            ? RandomHelper.CreateSeededRandom(Options.Seed.Value)
-            : RandomHelper.CreateSecureRandom();
+        Random = FitSeed.Start(Options.Seed, out int usedSeed);
+        UsedSeed = usedSeed;
     }
 
     /// <summary>
@@ -224,8 +222,8 @@ public abstract partial class LinearClassifierBase<T> : ProbabilisticClassifierB
     /// </summary>
     /// <remarks>
     /// The step is clipped at zero, so a weight the penalty drives to zero stays there instead of oscillating
-    /// around it. The built-in stochastic learners use the cumulative form instead (<see cref="ApplyL1PenaltyPart"/>,
-    /// scikit-learn's), which also remembers how much penalty each weight has already absorbed.
+    /// around it. The built-in models that learn row by row use the cumulative form of Tsuruoka et al. (2009) instead,
+    /// which also remembers how much penalty each weight has already absorbed.
     /// </remarks>
     protected void ApplyL1Gradient(T learningRate, T alpha)
     {
@@ -256,89 +254,6 @@ public abstract partial class LinearClassifierBase<T> : ProbabilisticClassifierB
         Weights = Engine.Multiply(Weights, shrink);
     }
 
-    // Cumulative L1 penalty state of the current fit (Tsuruoka, Tsujii and Ananiadou 2009, as scikit-learn's SGD):
-    // the total L1 penalty every weight could have received so far, and the penalty each weight actually received.
-    private double _totalL1Penalty;
-    private Tensor<T>? _receivedL1Penalty;
-
-    /// <summary>
-    /// The share of <see cref="LinearClassifierOptions{T}.Alpha"/> that goes to the L1 term: 1 for L1, 0 for L2 and
-    /// none, <see cref="LinearClassifierOptions{T}.L1Ratio"/> for the elastic net (scikit-learn's l1_ratio).
-    /// </summary>
-    private double L1Share => Options.Penalty switch
-    {
-        LinearPenalty.L1 => 1.0,
-        LinearPenalty.ElasticNet => Options.L1Ratio,
-        _ => 0.0
-    };
-
-    /// <summary>
-    /// Starts a stochastic fit: validates the penalty options and clears the cumulative L1 penalty state.
-    /// </summary>
-    private protected void BeginPenalizedFit()
-    {
-        if (Options.Penalty == LinearPenalty.ElasticNet && !(Options.L1Ratio >= 0.0 && Options.L1Ratio <= 1.0))
-        {
-            throw new ArgumentOutOfRangeException(nameof(Options.L1Ratio), Options.L1Ratio,
-                "L1Ratio must lie in [0, 1].");
-        }
-
-        _totalL1Penalty = 0.0;
-        _receivedL1Penalty = null;
-    }
-
-    /// <summary>
-    /// The L2 part of the per-sample penalty step, applied after the sample's loss gradient is computed and before
-    /// the data step: w = w max(0, 1 - (1 - l1_ratio) lr alpha), as scikit-learn's SGD.
-    /// </summary>
-    /// <remarks>
-    /// Stochastic learners (SGD, perceptron) take one data step per sample, so the penalty is applied per sample
-    /// too, which makes the objective alpha (l1_ratio ||w||_1 + (1 - l1_ratio) / 2 ||w||^2) + mean loss. Applying it
-    /// once per epoch made <c>Alpha</c> about n/2 times weaker than documented.
-    /// </remarks>
-    private protected void ApplyL2PenaltyPart(T learningRate, T alpha)
-    {
-        if (Options.Penalty == LinearPenalty.L2 || Options.Penalty == LinearPenalty.ElasticNet)
-        {
-            ApplyL2Gradient(learningRate, NumOps.Multiply(alpha, NumOps.FromDouble(1.0 - L1Share)));
-        }
-    }
-
-    /// <summary>
-    /// The L1 part of the per-sample penalty step, applied after the data step: scikit-learn's cumulative L1
-    /// penalty. The total penalty u grows by l1_ratio lr alpha per sample, and each weight is pulled toward zero by
-    /// the part of u it has not yet received, clipped at zero.
-    /// </summary>
-    /// <remarks>
-    /// Unlike a plain truncated-gradient step, the cumulative form remembers how much penalty each weight has
-    /// absorbed, so a weight that a noisy data step pushes away from zero is pulled back by the full outstanding
-    /// penalty, and the weights of irrelevant features end at exactly zero.
-    /// </remarks>
-    private protected void ApplyL1PenaltyPart(T learningRate, T alpha)
-    {
-        double share = L1Share;
-        if (Weights is null || Weights.Length == 0 || share <= 0.0)
-        {
-            return;
-        }
-
-        _totalL1Penalty += share * NumOps.ToDouble(learningRate) * NumOps.ToDouble(alpha);
-        T total = NumOps.FromDouble(_totalL1Penalty);
-        var engine = Engine;
-        var w = Weights.AsTensor();
-        var received = _receivedL1Penalty ?? new Tensor<T>(new[] { Weights.Length });
-
-        // w > 0: max(0, w - (u + q)); w < 0: min(0, w + (u - q)); w = 0 stays.
-        var shrunkPositive = engine.TensorClampMin(engine.TensorSubtract(w, engine.TensorAddScalar(received, total)), NumOps.Zero);
-        var raisedNegative = engine.TensorAdd(w, engine.ScalarMinusTensor(total, received));
-        var clippedNegative = engine.TensorSubtract(raisedNegative, engine.TensorClampMin(raisedNegative, NumOps.Zero));
-        var updated = engine.TensorWhere(engine.TensorGreaterThan(w, NumOps.Zero), shrunkPositive,
-            engine.TensorWhere(engine.TensorLessThan(w, NumOps.Zero), clippedNegative, w));
-
-        _receivedL1Penalty = engine.TensorAdd(received, engine.TensorSubtract(updated, w));
-        Weights = updated.ToVector();
-    }
-
     /// <summary>
     /// Shuffles the training data indices.
     /// </summary>
@@ -350,7 +265,7 @@ public abstract partial class LinearClassifierBase<T> : ProbabilisticClassifierB
             indices[i] = i;
         }
 
-        if (Options.Shuffle && Random is not null)
+        if (Random is not null && Options is not StochasticLinearClassifierOptions<T> { Shuffle: false })
         {
             for (int i = n - 1; i > 0; i--)
             {
@@ -620,96 +535,148 @@ public abstract partial class LinearClassifierBase<T> : ProbabilisticClassifierB
         return Engine.Softmax(Tensor<T>.FromMatrix(ClassDecisionFunction(input)), 1).ToMatrix();
     }
 
-    /// <summary>
-    /// Fits more than two classes one against the rest: <paramref name="fitBinary"/> is given the +1/-1 targets of
-    /// each class in turn and must leave that machine in <see cref="Weights"/> and <see cref="Intercept"/>. The
-    /// machines are kept as one weight row and one intercept per class.
-    /// </summary>
-    private protected void FitOneVsRest(Vector<T> y, Action<Vector<T>> fitBinary)
-    {
-        if (ClassLabels is null)
-        {
-            throw new InvalidOperationException("Class labels have not been initialized.");
-        }
+    private int _iterationCount = -1;
+    private int _stopReason = -1;
+    private string _stopMessage = string.Empty;
+    private Vector<T> _objectiveHistory = new Vector<T>(0);
 
-        int classes = NumClasses;
-        int features = NumFeatures;
-        T[] labels = ClassLabels.ToArray();
-        T[] table = FilledVector(classes * features, NumOps.Zero).ToArray();
-        var intercepts = new T[classes];
-        T two = NumOps.FromDouble(2);
-        T one = NumOps.One;
-        var targets = y.AsTensor();
-        for (int c = 0; c < classes; c++)
+    /// <summary>
+    /// Gets how many steps training took, or null before training and for a solution that takes no steps.
+    /// </summary>
+    /// <remarks>A step is a pass over the rows. With several machines it is the largest number of any of them.</remarks>
+    public int? IterationCount => _iterationCount < 0 ? null : _iterationCount;
+
+    /// <summary>
+    /// Gets whether training reached its tolerance, or null when that is not known: before training, for a solution that takes no
+    /// steps, and when early stopping ended it.
+    /// </summary>
+    public bool? Converged => StopReason switch
+    {
+        SolverStopReason.Converged => true,
+        SolverStopReason.IterationLimit => false,
+        _ => null,
+    };
+
+    /// <summary>Gets why training stopped, or null when it took no steps.</summary>
+    public SolverStopReason? StopReason => _stopReason < 0 ? null : (SolverStopReason)_stopReason;
+
+    /// <summary>Gets what there is to know about how training stopped, else null.</summary>
+    public string? StopMessage => _stopMessage.Length == 0 ? null : _stopMessage;
+
+    /// <summary>
+    /// Gets the mean training objective of every pass, summed over the machines, or null when it was not recorded.
+    /// </summary>
+    public Vector<T>? ObjectiveHistory => _objectiveHistory.Length == 0 ? null : _objectiveHistory.Clone();
+
+    // Checks the training data and joins row and class weights.
+    private protected SvmTrainingRows<T> CheckedRows(Matrix<T> x, Vector<T> y, Vector<T>? sampleWeights)
+    {
+        Options.Validate();
+        if (x.Rows != y.Length) throw new ArgumentException("Number of samples in X must match length of y.");
+        if (Options.ClassWeights is { Count: > 0 } weights)
         {
-            var signed = y.Length == 0
-                ? new Vector<T>(0)
-                : Engine.TensorSubtractScalar(Engine.TensorMultiplyScalar(Engine.TensorEquals(targets, labels[c]), two), one).ToVector();
-            fitBinary(signed);
-            if (Weights is not null)
+            var present = new HashSet<double>(DoubleArrays.From(y));
+            double[] missing = weights.Keys.Where(label => !present.Contains(label)).ToArray();
+            if (missing.Length > 0)
             {
-                Array.Copy(FitToLength(Weights, features).ToArray(), 0, table, c * features, features);
+                throw new ArgumentException($"ClassWeights lists {string.Join(", ", missing)}, which is not among the training labels.", nameof(y));
             }
-
-            intercepts[c] = Intercept;
         }
 
-        _classWeights = new Tensor<T>(new[] { classes, features }, new Vector<T>(table)).ToMatrix();
-        _classIntercepts = new Vector<T>(intercepts);
-        Weights = null;
-        Intercept = NumOps.Zero;
+        return SvmTrainingRows<T>.Create(x, y, sampleWeights, Options, balanceBySampleWeight: false);
     }
 
-    /// <summary>Forgets the per-class machines of an earlier fit on more than two classes.</summary>
-    private protected void ClearClassMachines()
+    // Keeps the machines of a fit: one for two classes, else one per class.
+    private protected void KeepMachines(SvmTrainingRows<T> data, Vector<T> y, int features, double[] weights, double[] intercepts)
     {
-        _classWeights = null;
-        _classIntercepts = null;
+        NumFeatures = features;
+        ClassLabels = new Vector<T>(data.Labels);
+        NumClasses = data.Labels.Length;
+        TaskType = InferTaskType(y);
+        bool one = NumClasses == 2;
+        Weights = one ? DoubleArrays.ToVector<T>(weights) : null;
+        Intercept = one ? NumOps.FromDouble(intercepts[0]) : NumOps.Zero;
+        _classWeights = one ? null : DoubleArrays.ToMatrix<T>(weights, NumClasses, features);
+        _classIntercepts = one ? null : DoubleArrays.ToVector<T>(intercepts);
     }
 
-    /// <summary>
-    /// Maps labels to +1 (the last class label) and -1 (every other label).
-    /// </summary>
-    /// <param name="y">The label vector.</param>
-    /// <returns>The +1/-1 targets.</returns>
-    private protected Vector<T> SignedBinaryTargets(Vector<T> y)
+    private protected void KeepReport(int? iterations, SolverStopReason? reason, string message, double[] history)
     {
-        if (ClassLabels is null || y.Length == 0)
+        _iterationCount = iterations ?? -1;
+        _stopReason = reason is { } known ? (int)known : -1;
+        _stopMessage = message;
+        _objectiveHistory = DoubleArrays.ToVector<T>(history);
+        if (reason == SolverStopReason.IterationLimit)
         {
-            return new Vector<T>(y.Length);
+            System.Diagnostics.Trace.TraceWarning($"[AiDotNet] Warning: {TrainingWeights.NameOf(this)}: {message}");
         }
-
-        var engine = Engine;
-        var isPositive = engine.TensorEquals(y.AsTensor(), ClassLabels[ClassLabels.Length - 1]);
-        return engine.TensorSubtractScalar(engine.TensorMultiplyScalar(isPositive, NumOps.FromDouble(2)), NumOps.One).ToVector();
     }
 
-    /// <summary>
-    /// The first <see cref="ClassifierBase{T}.NumFeatures"/> values of row <paramref name="row"/>.
-    /// </summary>
-    private protected Vector<T> GetSample(Matrix<T> x, int row)
+    // The training of the models that learn from one row at a time. The caller sets what differs between them.
+    private protected void TrainRowByRow(
+        Matrix<T> x, Vector<T> y, Vector<T>? sampleWeights, StochasticLinearClassifierOptions<T> options, SampleBySampleSettings settings)
     {
-        return x.Columns == NumFeatures ? x.GetRow(row) : x.GetRowSegment(row, 0, NumFeatures);
+        var data = CheckedRows(x, y, sampleWeights);
+        settings.FitIntercept = options.FitIntercept;
+        settings.MaxEpochs = options.MaxIterations;
+        settings.Tolerance = options.Tolerance;
+        settings.Patience = options.IterationsWithoutImprovement;
+        settings.Shuffle = options.Shuffle;
+        settings.ValidationFraction = options.EarlyStopping ? options.ValidationFraction ?? 0.1 : null;
+        bool draws = options.Shuffle || options.EarlyStopping;
+        int usedSeed = 0;
+        if (draws) settings.Random = FitSeed.Start(options.Seed, out usedSeed);
+
+        var fit = SampleBySampleFit.Fit(data.Values, x.Columns, data.ClassOfRow, data.Labels.Length, data.Weights, settings);
+        KeepMachines(data, y, x.Columns, fit.Weights, fit.Intercepts);
+        UsedSeed = draws ? usedSeed : null;
+        KeepReport(fit.Epochs, fit.StopReason, fit.StopReason switch
+        {
+            SolverStopReason.IterationLimit =>
+                $"Training reached MaxIterations ({options.MaxIterations}) while it still improved. Raise it, or scale the features.",
+            SolverStopReason.SolverSpecific => "The accuracy on the rows kept back stopped improving.",
+            _ => string.Empty,
+        }, fit.History);
     }
 
-    /// <summary>
-    /// w = w + scale * sample.
-    /// </summary>
-    private protected void AddScaledSample(Vector<T> sample, T scale)
+    // Alpha and L1Ratio of the options as the trainer needs them.
+    private protected static void SetPenalty(SampleBySampleSettings settings, LinearPenalty penalty, double? alpha, double? l1Ratio)
     {
-        if (Weights is null) return;
-        Weights = Engine.Add(Weights, Engine.Multiply(sample, scale));
+        settings.Penalized = penalty != LinearPenalty.None;
+        settings.Alpha = alpha ?? 1e-4;
+        settings.L1Share = penalty switch
+        {
+            LinearPenalty.L1 => 1.0,
+            LinearPenalty.ElasticNet => l1Ratio ?? 0.15,
+            _ => 0.0,
+        };
+    }
+
+    /// <inheritdoc/>
+    protected override void RegisterState(AiDotNet.Models.ModelStateRegistry<T> state)
+    {
+        base.RegisterState(state);
+
+        // Up to 0.238.0 every linear model saved all options, also those it did not use, and had no fit report.
+        state.DeclareLayoutVersion("LinearClassifierBase.$layout", 1, saved =>
+        {
+            if (saved != 0) return;
+            (_iterationCount, _stopReason, _stopMessage, _objectiveHistory) = (-1, -1, string.Empty, new Vector<T>(0));
+            AdaptOlderOptions();
+        });
+    }
+
+    // Turns options from an older file into ones that mean the same in this version.
+    private protected virtual void AdaptOlderOptions()
+    {
     }
 
     /// <inheritdoc/>
     public override ModelMetadata<T> GetModelMetadata()
     {
         var metadata = base.GetModelMetadata();
-        metadata.AdditionalInfo["LearningRate"] = Options.LearningRate;
-        metadata.AdditionalInfo["MaxIterations"] = Options.MaxIterations;
-        metadata.AdditionalInfo["Penalty"] = Options.Penalty.ToString();
-        metadata.AdditionalInfo["Loss"] = Options.Loss.ToString();
-        metadata.AdditionalInfo["Alpha"] = Options.Alpha;
+        metadata.AdditionalInfo["FitIntercept"] = Options.FitIntercept;
+        metadata.AdditionalInfo["ClassWeightMode"] = Options.ClassWeightMode.ToString();
         return metadata;
     }
 }

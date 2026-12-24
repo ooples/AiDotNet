@@ -233,7 +233,7 @@ public class RidgeClassifierIrisMultiClassTests
     }
 
     private static RidgeClassifier<double> CreateScikitLearnDefault()
-        => new(new LinearClassifierOptions<double> { Alpha = 1.0, FitIntercept = true });
+        => new(new RidgeClassifierOptions<double> { Alpha = 1.0, FitIntercept = true });
 
     private static double Accuracy(Vector<double> predicted, double[] actual)
     {

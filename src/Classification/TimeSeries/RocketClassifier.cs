@@ -186,7 +186,7 @@ public partial class RocketClassifier<T> : ClassifierBase<T>, ITimeSeriesClassif
         var transformedData = TransformSequences(sequences);
 
         // Train internal Ridge classifier
-        _internalClassifier = new RidgeClassifier<T>(new LinearClassifierOptions<T>
+        _internalClassifier = new RidgeClassifier<T>(new RidgeClassifierOptions<T>
         {
             Alpha = 1.0,
             FitIntercept = true

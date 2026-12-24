@@ -69,215 +69,131 @@ namespace AiDotNet.Classification.Linear;
 public partial class RidgeClassifier<T> : LinearClassifierBase<T>
 {
     /// <summary>
-    /// Initializes a new instance of the RidgeClassifier class.
+    /// Creates a ridge classifier.
     /// </summary>
-    /// <param name="options">
-    /// Configuration options for the classifier. Defaults to <see cref="RidgeClassifierOptions{T}"/>, whose Alpha is
-    /// 1.0 as in RidgeRegression and scikit-learn's RidgeClassifier; a plain <see cref="LinearClassifierOptions{T}"/>
-    /// carries the SGD classifiers' Alpha of 0.0001, which leaves the ridge solve almost unregularized.
-    /// </param>
-    /// <param name="regularization">Optional regularization strategy.</param>
-    public RidgeClassifier(LinearClassifierOptions<T>? options = null,
-        IRegularization<T, Matrix<T>, Vector<T>>? regularization = null)
-        : base(options ?? new RidgeClassifierOptions<T>(), regularization)
+    /// <param name="options">The settings, or null for the defaults, which are scikit-learn's.</param>
+    public RidgeClassifier(RidgeClassifierOptions<T>? options = null)
+        : base(options ?? new RidgeClassifierOptions<T>())
     {
     }
 
-    /// <summary>
-    /// Trains the Ridge Classifier using closed-form solution.
-    /// </summary>
-    public override void Train(Matrix<T> x, Vector<T> y)
+    private new RidgeClassifierOptions<T> Options => (RidgeClassifierOptions<T>)base.Options;
+
+    /// <inheritdoc/>
+    public override bool SupportsSampleWeights => true;
+
+    /// <inheritdoc/>
+    public override void Train(Matrix<T> x, Vector<T> y) => TrainWeighted(x, y, null);
+
+    /// <inheritdoc/>
+    protected override void TrainWeighted(Matrix<T> x, Vector<T> y, Vector<T>? sampleWeights)
     {
-        if (x.Rows != y.Length)
+        var data = CheckedRows(x, y, sampleWeights);
+        int rows = x.Rows, classes = data.Labels.Length, machines = classes == 2 ? 1 : classes;
+
+        // One machine per class against the rest: 1 for the rows of the class, -1 for all others.
+        var targets = new double[machines * rows];
+        for (int m = 0; m < machines; m++)
         {
-            throw new ArgumentException("Number of samples in X must match length of y.");
+            int positive = classes == 2 ? 1 : m;
+            for (int i = 0; i < rows; i++) targets[m * rows + i] = data.ClassOfRow[i] == positive ? 1.0 : -1.0;
         }
 
-        NumFeatures = x.Columns;
-        ClassLabels = ExtractClassLabels(y);
-        NumClasses = ClassLabels.Length;
-        TaskType = InferTaskType(y);
-
-        if (NumClasses < 2)
+        var method = Options.Positive ? RidgeSystem.Method.Positive : Options.Solver switch
         {
-            throw new ArgumentException(
-                $"RidgeClassifier needs at least two classes to separate; the labels hold {NumClasses}.", nameof(y));
-        }
-
-        _classWeights = null;
-        _classIntercepts = null;
-        if (NumClasses > 2)
-        {
-            TrainOneVsAll(x, y);
-            return;
-        }
-
-        // Convert labels to +1/-1 for binary classification
-        var yRegression = SignedBinaryTargets(y);
-
-        // Center the data if fitting intercept
-        var xCentered = x;
-        T yMean = NumOps.Zero;
-        Vector<T>? xMean = null;
-
-        if (Options.FitIntercept)
-        {
-            xMean = ComputeMean(x);
-            yMean = ComputeMean(yRegression);
-
-            // Center X and y
-            xCentered = CenterMatrix(x, xMean);
-            yRegression = CenterVector(yRegression, yMean);
-        }
-
-        // Compute ridge regression solution: w = (X'X + alpha*I)^(-1) X'y
-        T alpha = NumOps.FromDouble(Options.Alpha);
-
-        // Vectorized: X'X = X^T @ X using Engine.TensorMatMul
-        var xTensor = Tensor<T>.FromMatrix(xCentered);
-        var xTranspose = xTensor.Transpose([1, 0]);
-        var xtxTensor = Engine.TensorMatMul(xTranspose, xTensor);
-
-        // Convert to Matrix and add regularization to diagonal
-        var xtx = Engine.TensorAdd(xtxTensor,
-            Engine.TensorMultiplyScalar(Engine.TensorEye<T>(NumFeatures), alpha)).ToMatrix();
-
-        // Vectorized: X'y = X^T @ y
-        var yTensor = Tensor<T>.FromVector(yRegression).Reshape(x.Rows, 1);
-        var xtyTensor = Engine.TensorMatMul(xTranspose, yTensor);
-        var xty = xtyTensor.Reshape(NumFeatures).ToVector();
-
-        // Solve the linear system using Cholesky or simple Gaussian elimination
-        Weights = SolveLinearSystem(xtx, xty);
-
-        // Compute intercept
-        if (Options.FitIntercept && xMean is not null)
-        {
-            // intercept = y_mean - w'x_mean
-            Intercept = NumOps.Subtract(yMean, Engine.DotProduct(Weights, xMean));
-        }
-        else
-        {
-            Intercept = NumOps.Zero;
-        }
+            RidgeClassifierSolver.Svd => RidgeSystem.Method.SingularValues,
+            RidgeClassifierSolver.ConjugateGradient => RidgeSystem.Method.ConjugateGradient,
+            _ => RidgeSystem.Method.Cholesky,
+        };
+        var fit = RidgeSystem.Solve(
+            data.Values, x.Columns, targets, machines, data.Weights, Options.Alpha, Options.FitIntercept, method,
+            Options.MaxIterations, Options.Tolerance ?? 1e-4);
+        KeepMachines(data, y, x.Columns, fit.Coefficients, fit.Intercepts);
+        bool limited = fit.Converged == false;
+        KeepReport(
+            fit.Steps, fit.Converged is null ? null : limited ? SolverStopReason.IterationLimit : SolverStopReason.Converged,
+            limited ? "The solver stopped before the tolerance. Raise MaxIterations, raise Alpha, or scale the features." : string.Empty,
+            Array.Empty<double>());
     }
 
-    /// <summary>
-    /// Fits more than two classes as scikit-learn's RidgeClassifier does: each class becomes a +1/-1 target and all
-    /// of them are solved against the same regularized system, W = (X'X + alpha I)^-1 X'Y, factored once.
-    /// </summary>
-    private void TrainOneVsAll(Matrix<T> x, Vector<T> y)
+    /// <inheritdoc/>
+    public override ModelMetadata<T> GetModelMetadata()
     {
-        var engine = Engine;
-        int classes = NumClasses;
-
-        // +1 where a row belongs to the class, -1 elsewhere: [rows, classes].
-        var targets = engine.TensorSubtractScalar(engine.TensorMultiplyScalar(ClassMembership(y), NumOps.FromDouble(2)), NumOps.One);
-
-        var xTensor = Tensor<T>.FromMatrix(x);
-        Tensor<T>? xMean = null;
-        Tensor<T>? yMean = null;
-        if (Options.FitIntercept)
-        {
-            xMean = engine.ReduceMean(xTensor, new[] { 0 }, true);
-            yMean = engine.ReduceMean(targets, new[] { 0 }, true);
-            xTensor = engine.TensorSubtract(xTensor, xMean);
-            targets = engine.TensorSubtract(targets, yMean);
-        }
-
-        var xTranspose = xTensor.Transpose([1, 0]);
-        var gram = engine.TensorAdd(engine.TensorMatMul(xTranspose, xTensor),
-            engine.TensorMultiplyScalar(engine.TensorEye<T>(NumFeatures), NumOps.FromDouble(Options.Alpha))).ToMatrix();
-
-        // [features, classes] = (X'X + alpha I)^-1 X'Y
-        var solution = engine.TensorMatMul(Tensor<T>.FromMatrix(InvertMatrix(gram)), engine.TensorMatMul(xTranspose, targets));
-        var weights = solution.Transpose([1, 0]);
-        _classWeights = weights.ToMatrix();
-
-        // intercept_c = mean(y_c) - w_c . mean(x)
-        _classIntercepts = xMean is not null && yMean is not null
-            ? engine.TensorSubtract(yMean.Reshape(classes), engine.TensorMatMul(weights, xMean.Reshape(NumFeatures, 1)).Reshape(classes)).ToVector()
-            : new Vector<T>(classes);
-
-        // The single weight vector belongs to the binary fit.
-        Weights = null;
-        Intercept = NumOps.Zero;
+        var metadata = base.GetModelMetadata();
+        metadata.AdditionalInfo["Alpha"] = Options.Alpha;
+        metadata.AdditionalInfo["Solver"] = Options.Solver.ToString();
+        metadata.AdditionalInfo["Positive"] = Options.Positive;
+        return metadata;
     }
 
-    /// <summary>
-    /// Computes the mean of each column in a matrix.
-    /// </summary>
-    private Vector<T> ComputeMean(Matrix<T> x)
+    private protected override void AdaptOlderOptions()
     {
-        if (x.Rows == 0)
-        {
-            return new Vector<T>(x.Columns);
-        }
-
-        return Engine.ReduceMean(Tensor<T>.FromMatrix(x), new[] { 0 }, false).ToVector();
-    }
-
-    /// <summary>
-    /// Computes the mean of a vector.
-    /// </summary>
-    private T ComputeMean(Vector<T> v)
-    {
-        return v.Length == 0 ? NumOps.Divide(NumOps.Zero, NumOps.Zero) : Engine.Mean(v);
-    }
-
-    /// <summary>
-    /// Centers a matrix by subtracting column means.
-    /// </summary>
-    private Matrix<T> CenterMatrix(Matrix<T> x, Vector<T> mean)
-    {
-        if (x.Rows == 0)
-        {
-            return new Matrix<T>(0, x.Columns);
-        }
-
-        return Engine.TensorSubtract(Tensor<T>.FromMatrix(x), mean.AsTensor().Reshape(1, mean.Length)).ToMatrix();
-    }
-
-    /// <summary>
-    /// Centers a vector by subtracting the mean.
-    /// </summary>
-    private Vector<T> CenterVector(Vector<T> v, T mean)
-    {
-        return v.Length == 0 ? new Vector<T>(0) : Engine.TensorSubtractScalar(v.AsTensor(), mean).ToVector();
-    }
-
-    /// <summary>
-    /// Solves Ax = b using Gaussian elimination with partial pivoting.
-    /// </summary>
-    private Vector<T> SolveLinearSystem(Matrix<T> a, Vector<T> b)
-    {
-        int n = a.Rows;
-        if (n == 0)
-        {
-            return new Vector<T>(0);
-        }
-
-        // Tiny pivots are clamped to +/-1e-12 so a singular system still returns a finite solution
-        return SolveByElimination(Tensor<T>.FromMatrix(a), b, SmallPivotHandling.ClampToMinimum);
+        // Older files hold the limits of the other linear models, which this one did not use.
+        (Options.MaxIterations, Options.Tolerance) = (null, null);
     }
 }
 
 /// <summary>
-/// Configuration options for <see cref="RidgeClassifier{T}"/>.
+/// Options for <see cref="RidgeClassifier{T}"/>. The defaults are those of scikit-learn's RidgeClassifier.
 /// </summary>
 /// <typeparam name="T">The data type used for calculations.</typeparam>
-/// <remarks>
-/// The same options as every linear classifier, with the ridge default regularization strength: Alpha = 1.0, as in
-/// <c>RidgeRegressionOptions</c> and scikit-learn's <c>RidgeClassifier</c> (issue #2821). The shared
-/// <see cref="LinearClassifierOptions{T}"/> default of 0.0001 suits the SGD-trained classifiers.
-/// </remarks>
 public class RidgeClassifierOptions<T> : LinearClassifierOptions<T>
 {
     /// <summary>
-    /// Initializes the options with Alpha = 1.0.
+    /// Gets or sets the strength of the penalty on large weights.
     /// </summary>
-    public RidgeClassifierOptions()
+    /// <value>Zero or more. Default is 1.</value>
+    public double Alpha { get; set; } = 1.0;
+
+    /// <summary>
+    /// Gets or sets how the equations are solved.
+    /// </summary>
+    /// <value>Default is <see cref="RidgeClassifierSolver.Auto"/>.</value>
+    public RidgeClassifierSolver Solver { get; set; } = RidgeClassifierSolver.Auto;
+
+    /// <summary>
+    /// Gets or sets whether no weight may be negative.
+    /// </summary>
+    /// <value>Default is false.</value>
+    /// <remarks>It has a solver of its own, so <see cref="Solver"/> has to stay at Auto. The intercept may be negative.</remarks>
+    public bool Positive { get; set; }
+
+    /// <summary>
+    /// Gets or sets the most steps for a solver that approaches the solution step by step.
+    /// </summary>
+    /// <value>Null, the default, means 10 times the smaller of rows and columns for ConjugateGradient, and 10000 with
+    /// <see cref="Positive"/>. Setting it with another solver is an error.</value>
+    public int? MaxIterations { get; set; }
+
+    /// <summary>
+    /// Gets or sets the error at which such a solver stops, relative to the error at the start.
+    /// </summary>
+    /// <value>Null, the default, means 0.0001. Setting it with another solver is an error.</value>
+    public double? Tolerance { get; set; }
+
+    /// <inheritdoc/>
+    public override void Validate()
     {
-        Alpha = 1.0;
+        base.Validate();
+        if (!(Alpha >= 0.0) || double.IsInfinity(Alpha)) throw new InvalidOperationException($"Alpha must be zero or more and finite, but is {Alpha}.");
+        if (!Enum.IsDefined(typeof(RidgeClassifierSolver), Solver)) throw new InvalidOperationException($"Unknown Solver {Solver}.");
+        if (Positive && Solver != RidgeClassifierSolver.Auto)
+        {
+            throw new InvalidOperationException("Positive has a solver of its own. Leave Solver at Auto.");
+        }
+
+        bool steps = Positive || Solver == RidgeClassifierSolver.ConjugateGradient;
+        if (MaxIterations is { } limit)
+        {
+            if (!steps) throw new InvalidOperationException("MaxIterations has no effect unless Solver is ConjugateGradient or Positive is set.");
+            if (limit < 1) throw new InvalidOperationException($"MaxIterations must be at least 1, but is {limit}.");
+        }
+
+        if (Tolerance is not { } tolerance) return;
+        if (!steps) throw new InvalidOperationException("Tolerance has no effect unless Solver is ConjugateGradient or Positive is set.");
+        if (!(tolerance > 0.0) || double.IsInfinity(tolerance))
+        {
+            throw new InvalidOperationException($"Tolerance must be positive and finite, but is {tolerance}.");
+        }
     }
 }

@@ -177,7 +177,7 @@ public abstract partial class SVMBase<T> : ProbabilisticClassifierBase<T>, IDeci
         int usedSeed = 0;
         var random = probability ? FitSeed.Start(Options.Seed, out usedSeed) : null;
 
-        double gamma = Options.Gamma ?? KernelMap.ScaleGamma(data.Values, x.Columns);
+        double gamma = Options.Gamma ?? KernelMap.ChooseGamma(Options.GammaMode, data.Values, x.Columns);
         var fit = KernelClassifierFit.Fit(
             data.Values, x.Columns, data.ClassOfRow, classes, data.Weights,
             new KernelMap(kernelType, gamma, coef0, degree, CustomKernel(custom)),
@@ -281,7 +281,7 @@ public abstract partial class SVMBase<T> : ProbabilisticClassifierBase<T>, IDeci
             ? kernel.Points(DoubleArrays.From(vectors), NumFeatures, Enumerable.Range(0, size).ToArray())
             : kernel.Points(Array.Empty<double>(), NumFeatures, _supportRows);
         return KernelClassifierFit.Decide(
-            SvmTrainingRows<T>.Finite(input, nameof(input)), input.Rows, NumFeatures, support, kernel,
+            SvmTrainingRows.Finite(input, nameof(input)), input.Rows, NumFeatures, support, kernel,
             DoubleArrays.From(_dualCoef), DoubleArrays.From(_intercept));
     }
 
@@ -557,7 +557,7 @@ public abstract partial class SVMBase<T> : ProbabilisticClassifierBase<T>, IDeci
         var custom = _machines == 0 ? Options.CustomKernel : _fitCustomKernel ? _trainedCustomKernel ?? Options.CustomKernel : null;
         metadata.AdditionalInfo["Kernel"] = custom?.GetType().Name ?? (_machines == 0 ? Options.Kernel : (KernelType)_fitKernel).ToString();
         metadata.AdditionalInfo["C"] = Options.C;
-        metadata.AdditionalInfo["Gamma"] = Options.Gamma?.ToString(System.Globalization.CultureInfo.InvariantCulture) ?? "scale";
+        metadata.AdditionalInfo["Gamma"] = Options.Gamma?.ToString(System.Globalization.CultureInfo.InvariantCulture) ?? Options.GammaMode.ToString().ToLowerInvariant();
         metadata.AdditionalInfo["NSupportVectors"] = NSupportVectors;
         return metadata;
     }

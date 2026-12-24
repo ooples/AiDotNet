@@ -1,6 +1,6 @@
 namespace AiDotNet.Classification.SVM;
 
-/// <summary>The checked training data of a support vector classifier.</summary>
+/// <summary>The checked training data of a support vector classifier or another linear classifier.</summary>
 internal sealed class SvmTrainingRows<T>
 {
     /// <summary>The rows of the input, one after another.</summary>
@@ -27,14 +27,14 @@ internal sealed class SvmTrainingRows<T>
         Matrix<T> x, Vector<T> y, Vector<T>? sampleWeights, IClassWeightOptions options, bool balanceBySampleWeight)
     {
         ValidationHelper<T>.ValidateInputData(x, y);
-        double[] values = Finite(x, nameof(x));
+        double[] values = SvmTrainingRows.Finite(x, nameof(x));
         // The solver takes integer class indices. Retain the exact label type for grouping, sorting and prediction.
         var targets = y.ToArray();
         var order = Comparer<T>.Create(MathHelper.GetNumericOperations<T>().Compare);
         var labels = targets.Distinct().OrderBy(label => label, order).ToArray();
         var weightKeys = DoubleArrays.From(new Vector<T>(labels));
-        if (!weightKeys.All(IsFinite)) throw new ArgumentException("The labels must not be NaN or infinite.", nameof(y));
-        if (labels.Length < 2) throw new ArgumentException("A support vector classifier needs at least two classes.", nameof(y));
+        if (!SvmTrainingRows.AllFinite(weightKeys, 0, weightKeys.Length)) throw new ArgumentException("The labels must not be NaN or infinite.", nameof(y));
+        if (labels.Length < 2) throw new ArgumentException("A classifier needs at least two classes.", nameof(y));
         if (options.ClassWeightMode == ClassWeightMode.Custom && weightKeys.Distinct().Count() != labels.Length)
             throw new ArgumentException("Custom class weights cannot distinguish these labels as double keys.", nameof(y));
 
@@ -53,18 +53,50 @@ internal sealed class SvmTrainingRows<T>
 
         return new SvmTrainingRows<T> { Values = values, Labels = labels, ClassOfRow = classOfRow, Weights = weights };
     }
+}
 
+/// <summary>Reads the entries of a matrix and checks that they are finite.</summary>
+internal static class SvmTrainingRows
+{
     /// <summary>The entries of a matrix, row by row; throws when one is not a finite number.</summary>
-    internal static double[] Finite(Matrix<T> matrix, string name)
-    {
-        double[] values = DoubleArrays.From(matrix);
-        foreach (double value in values)
-        {
-            if (!IsFinite(value)) throw new ArgumentException("The input must not contain NaN or infinite values.", name);
-        }
+    internal static double[] Finite<T>(Matrix<T> matrix, string name) => Finite(matrix, name, 0, matrix.Rows);
 
+    /// <summary>The entries of some rows of a matrix, row by row; throws when one is not a finite number.</summary>
+    internal static double[] Finite<T>(Matrix<T> matrix, string name, int start, int rows)
+    {
+        double[] values = DoubleArrays.From(matrix, start, rows);
+        DoubleArrays.InBlocks(rows, matrix.Columns, (first, count) =>
+        {
+            if (!AllFinite(values, first * matrix.Columns, count * matrix.Columns)) throw NotFinite(name);
+        });
         return values;
     }
 
-    private static bool IsFinite(double value) => !double.IsNaN(value) && !double.IsInfinity(value);
+    /// <summary>Throws when an entry of a matrix is not a finite number, without keeping a copy of the matrix.</summary>
+    internal static void RequireFinite<T>(Matrix<T> matrix, string name)
+    {
+        // Pieces that fit in the processor's cache.
+        int size = Math.Max(1, (1 << 13) / Math.Max(1, matrix.Columns));
+        DoubleArrays.InBlocks(matrix.Rows, matrix.Columns, (first, count) =>
+        {
+            for (int start = first; start < first + count; start += size)
+            {
+                double[] values = DoubleArrays.From(matrix, start, Math.Min(size, first + count - start));
+                if (!AllFinite(values, 0, values.Length)) throw NotFinite(name);
+            }
+        });
+    }
+
+    private static ArgumentException NotFinite(string name) => new("The input must not contain NaN or infinite values.", name);
+
+    // Zero times a finite number is zero; times NaN or infinity it is NaN, which stays in the sum.
+    internal static bool AllFinite(double[] values, int start, int count)
+    {
+        int width = System.Numerics.Vector<double>.Count, at = start, end = start + count;
+        var sums = System.Numerics.Vector<double>.Zero;
+        for (; at <= end - width; at += width) sums += new System.Numerics.Vector<double>(values, at) * System.Numerics.Vector<double>.Zero;
+        double sum = System.Numerics.Vector.Dot(sums, System.Numerics.Vector<double>.One);
+        for (; at < end; at++) sum += values[at] * 0.0;
+        return !double.IsNaN(sum);
+    }
 }

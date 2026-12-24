@@ -26,7 +26,7 @@ public class ClassificationDeepMathIntegrationTests
         var gnb = new GaussianNaiveBayes<double>(new NaiveBayesOptions<double>
         {
             FitPriors = true,
-            MinVariance = 1e-9
+            VarianceSmoothing = 1e-9
         });
 
         var x = new Matrix<double>(4, 2);
@@ -62,7 +62,7 @@ public class ClassificationDeepMathIntegrationTests
         var gnb = new GaussianNaiveBayes<double>(new NaiveBayesOptions<double>
         {
             FitPriors = true,
-            MinVariance = 1e-9
+            VarianceSmoothing = 1e-9
         });
 
         var x = new Matrix<double>(4, 2);
@@ -104,7 +104,7 @@ public class ClassificationDeepMathIntegrationTests
         var gnb = new GaussianNaiveBayes<double>(new NaiveBayesOptions<double>
         {
             FitPriors = true,
-            MinVariance = 1e-9
+            VarianceSmoothing = 1e-9
         });
 
         var x = new Matrix<double>(4, 1);
@@ -144,7 +144,7 @@ public class ClassificationDeepMathIntegrationTests
         var gnb = new GaussianNaiveBayes<double>(new NaiveBayesOptions<double>
         {
             FitPriors = true,
-            MinVariance = 1e-9
+            VarianceSmoothing = 1e-9
         });
 
         var x = new Matrix<double>(4, 1);
@@ -186,7 +186,7 @@ public class ClassificationDeepMathIntegrationTests
         var gnb = new GaussianNaiveBayes<double>(new NaiveBayesOptions<double>
         {
             FitPriors = true,
-            MinVariance = 1e-9
+            VarianceSmoothing = 1e-9
         });
 
         var x = new Matrix<double>(6, 1);
@@ -215,14 +215,14 @@ public class ClassificationDeepMathIntegrationTests
     }
 
     [Fact(Timeout = 120000)]
-    public async Task GaussianNB_MinVarianceProtection()
+    public async Task GaussianNB_VarianceSmoothingProtection()
     {
         // When all samples in a class have the same feature value,
-        // variance = 0, but MinVariance should prevent division by zero
+        // variance = 0, but VarianceSmoothing should prevent division by zero
         var gnb = new GaussianNaiveBayes<double>(new NaiveBayesOptions<double>
         {
             FitPriors = true,
-            MinVariance = 1e-6
+            VarianceSmoothing = 1e-6
         });
 
         var x = new Matrix<double>(4, 1);
@@ -237,7 +237,7 @@ public class ClassificationDeepMathIntegrationTests
 
         gnb.Train(x, y);
 
-        // Prediction should not throw (MinVariance prevents div by zero)
+        // Prediction should not throw (VarianceSmoothing prevents div by zero)
         var testX = new Matrix<double>(1, 1);
         testX[0, 0] = 5.0;
 
@@ -257,7 +257,7 @@ public class ClassificationDeepMathIntegrationTests
         var gnb = new GaussianNaiveBayes<double>(new NaiveBayesOptions<double>
         {
             FitPriors = true,
-            MinVariance = 1e-9
+            VarianceSmoothing = 1e-9
         });
 
         var x = new Matrix<double>(6, 2);
@@ -305,7 +305,7 @@ public class ClassificationDeepMathIntegrationTests
         {
             FitPriors = false,
             ClassPriors = new double[] { 0.9, 0.1 },
-            MinVariance = 1e-9
+            VarianceSmoothing = 1e-9
         });
 
         var x = new Matrix<double>(4, 1);
@@ -420,7 +420,7 @@ public class ClassificationDeepMathIntegrationTests
         var gnb = new GaussianNaiveBayes<double>(new NaiveBayesOptions<double>
         {
             FitPriors = true,
-            MinVariance = 1e-9
+            VarianceSmoothing = 1e-9
         });
 
         var x = new Matrix<double>(4, 2);
@@ -447,7 +447,7 @@ public class ClassificationDeepMathIntegrationTests
         var gnb2 = new GaussianNaiveBayes<double>(new NaiveBayesOptions<double>
         {
             FitPriors = true,
-            MinVariance = 1e-9
+            VarianceSmoothing = 1e-9
         });
         gnb2.Deserialize(serialized);
 
@@ -468,7 +468,7 @@ public class ClassificationDeepMathIntegrationTests
         var gnb = new GaussianNaiveBayes<double>(new NaiveBayesOptions<double>
         {
             FitPriors = true,
-            MinVariance = 1e-9
+            VarianceSmoothing = 1e-9
         });
 
         var x = new Matrix<double>(9, 2);
@@ -511,7 +511,7 @@ public class ClassificationDeepMathIntegrationTests
         var gnb = new GaussianNaiveBayes<double>(new NaiveBayesOptions<double>
         {
             FitPriors = true,
-            MinVariance = 1e-9
+            VarianceSmoothing = 1e-9
         });
 
         var x = new Matrix<double>(4, 5);
@@ -543,11 +543,11 @@ public class ClassificationDeepMathIntegrationTests
     [Fact(Timeout = 120000)]
     public async Task GaussianNB_SingleSamplePerClass()
     {
-        // When each class has only one sample, variance is 0 -> MinVariance kicks in
+        // When each class has only one sample, variance is 0 -> VarianceSmoothing kicks in
         var gnb = new GaussianNaiveBayes<double>(new NaiveBayesOptions<double>
         {
             FitPriors = true,
-            MinVariance = 1e-4
+            VarianceSmoothing = 1e-4
         });
 
         var x = new Matrix<double>(2, 1);
@@ -560,7 +560,7 @@ public class ClassificationDeepMathIntegrationTests
 
         gnb.Train(x, y);
 
-        // Should still predict correctly (MinVariance prevents NaN)
+        // Should still predict correctly (VarianceSmoothing prevents NaN)
         var testX = new Matrix<double>(1, 1);
         testX[0, 0] = 0.0;
 
@@ -579,7 +579,7 @@ public class ClassificationDeepMathIntegrationTests
         var gnb = new GaussianNaiveBayes<double>(new NaiveBayesOptions<double>
         {
             FitPriors = true,
-            MinVariance = 1e-9
+            VarianceSmoothing = 1e-9
         });
 
         var x = new Matrix<double>(4, 2);
@@ -663,7 +663,7 @@ public class ClassificationDeepMathIntegrationTests
         var gnb = new GaussianNaiveBayes<double>(new NaiveBayesOptions<double>
         {
             FitPriors = true,
-            MinVariance = 1e-9
+            VarianceSmoothing = 1e-9
         });
 
         var x = new Matrix<double>(4, 2);

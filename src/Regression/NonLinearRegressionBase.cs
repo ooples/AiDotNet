@@ -1,4 +1,6 @@
+using AiDotNet.Attributes;
 using AiDotNet.Helpers;
+using AiDotNet.Solvers.QuadraticProgramming;
 using AiDotNet.Serialization;
 using Newtonsoft.Json;
 
@@ -57,6 +59,20 @@ public abstract partial class NonLinearRegressionBase<T> : IRecordsUsedSeed, INo
     protected virtual void RegisterState(AiDotNet.Models.ModelStateRegistry<T> state)
     {
         AiDotNet.Helpers.FitSeed.Declare(state, nameof(UsedSeed), () => UsedSeed, seed => UsedSeed = seed);
+        // Up to 0.237.1 the options held the gamma of the fit. They are read after the state, so the change waits for them.
+        state.DeclareLayoutVersion("NonLinearRegressionBase.$gamma", 1, saved => _gammaIsInOptions = saved == 0);
+    }
+
+    // The gamma of the last fit, which prediction uses: the one in the options, or the one chosen from the training data.
+    private double _fittedGamma = 1.0;
+
+    [Scratch]
+    private bool _gammaIsInOptions;
+
+    private protected double FittedGamma
+    {
+        get => _fittedGamma;
+        set => _fittedGamma = value;
     }
     /// <summary>Generated state declarations for fields declared across this model's hierarchy.</summary>
     /// <param name="state">The registry to declare into.</param>
@@ -119,7 +135,7 @@ public abstract partial class NonLinearRegressionBase<T> : IRecordsUsedSeed, INo
     /// instead of learning general patterns (regularization).
     /// </para>
     /// </remarks>
-    protected NonLinearRegressionOptions Options { get; private set; }
+    protected NonLinearRegressionOptions Options { get; private protected set; }
 
     /// <inheritdoc/>
     public virtual ModelOptions GetOptions() => Options;
@@ -256,8 +272,10 @@ public abstract partial class NonLinearRegressionBase<T> : IRecordsUsedSeed, INo
     /// </remarks>
     public virtual void Train(Matrix<T> x, Vector<T> y)
     {
+        Options.Validate();
         ValidateInputs(x, y);
         InitializeModel(x, y);
+        _fittedGamma = Options.Gamma ?? KernelMap.ChooseGamma(Options.GammaMode, x);
         OptimizeModel(x, y);
         ExtractModelParameters();
     }
@@ -495,7 +513,7 @@ public abstract partial class NonLinearRegressionBase<T> : IRecordsUsedSeed, INo
     /// <returns>A [left.Rows, right.Rows] matrix of kernel values.</returns>
     private protected Matrix<T> KernelMatrix(Matrix<T> left, Matrix<T> right)
     {
-        return RegressionEngineOps2.KernelMatrix(left, right, Options);
+        return RegressionEngineOps2.KernelMatrix(left, right, Options, _fittedGamma);
     }
 
     /// <summary>
@@ -532,18 +550,18 @@ public abstract partial class NonLinearRegressionBase<T> : IRecordsUsedSeed, INo
                 // VECTORIZED: Use Engine operations for element-wise subtract and sum
                 var diff = (Vector<T>)Engine.Subtract(x1, x2);
                 T squaredDistance = Engine.DotProduct(diff, diff);
-                return NumOps.Exp(NumOps.Multiply(NumOps.FromDouble(-Options.Gamma), squaredDistance));
+                return NumOps.Exp(NumOps.Multiply(NumOps.FromDouble(-_fittedGamma), squaredDistance));
 
             case KernelType.Polynomial:
                 T dot = x1.DotProduct(x2);
                 return NumOps.Power(
-                    NumOps.Add(NumOps.Multiply(NumOps.FromDouble(Options.Gamma), dot), NumOps.FromDouble(Options.Coef0)),
+                    NumOps.Add(NumOps.Multiply(NumOps.FromDouble(_fittedGamma), dot), NumOps.FromDouble(Options.Coef0)),
                     NumOps.FromDouble(Options.PolynomialDegree)
                 );
 
             case KernelType.Sigmoid:
                 T sigmoidDot = x1.DotProduct(x2);
-                return MathHelper.Tanh(NumOps.Add(NumOps.Multiply(NumOps.FromDouble(Options.Gamma), sigmoidDot), NumOps.FromDouble(Options.Coef0))
+                return MathHelper.Tanh(NumOps.Add(NumOps.Multiply(NumOps.FromDouble(_fittedGamma), sigmoidDot), NumOps.FromDouble(Options.Coef0))
                 );
 
             case KernelType.Laplacian:
@@ -551,7 +569,7 @@ public abstract partial class NonLinearRegressionBase<T> : IRecordsUsedSeed, INo
                 var diffLap = (Vector<T>)Engine.Subtract(x1, x2);
                 var absDiff = (Vector<T>)Engine.Abs(diffLap);
                 T l1Distance = absDiff.Sum();
-                return NumOps.Exp(NumOps.Multiply(NumOps.FromDouble(-Options.Gamma), l1Distance));
+                return NumOps.Exp(NumOps.Multiply(NumOps.FromDouble(-_fittedGamma), l1Distance));
 
             default:
                 throw new ArgumentOutOfRangeException(nameof(Options.KernelType), Options.KernelType, "Unsupported kernel type");
@@ -609,7 +627,7 @@ public abstract partial class NonLinearRegressionBase<T> : IRecordsUsedSeed, INo
             AdditionalInfo = new Dictionary<string, object>
             {
                 ["KernelType"] = Options.KernelType,
-                ["Gamma"] = Options.Gamma,
+                ["Gamma"] = _fittedGamma,
                 ["Coef0"] = Options.Coef0,
                 ["PolynomialDegree"] = Options.PolynomialDegree,
                 ["SupportVectorsCount"] = SupportVectors.Rows
@@ -793,6 +811,22 @@ public abstract partial class NonLinearRegressionBase<T> : IRecordsUsedSeed, INo
         Regularization = RegularizationFactory.CreateRegularization<T, Matrix<T>, Vector<T>>(regularizationOptions);
 
         NumOps = MathHelper.GetNumericOperations<T>();
+        if (_gammaIsInOptions)
+        {
+            // Predictions keep the gamma of the file, whatever it is. 1 was the default, so the next training chooses it.
+            _gammaIsInOptions = false;
+            _fittedGamma = Options.Gamma ?? 1.0;
+            if (_fittedGamma == 1.0) Options.Gamma = null;
+        }
+
+        AfterDeserialize();
+    }
+
+    /// <summary>
+    /// Runs after a saved model was read completely, for models that turn an older layout into the current one.
+    /// </summary>
+    private protected virtual void AfterDeserialize()
+    {
     }
 
     /// <summary>
@@ -1266,7 +1300,8 @@ public abstract partial class NonLinearRegressionBase<T> : IRecordsUsedSeed, INo
             var lossCurrent = loss.CalculateLoss(predictions, target);
             var alphaGradients = Engine.Divide(
                 Engine.Subtract(new Vector<T>(lossesPlus), Engine.Fill(alphaCount, lossCurrent)), epsilon);
-            alphaGradients.AsSpan().CopyTo(gradients.AsWritableSpan());
+            // The bias comes first, as in GetParameters.
+            alphaGradients.AsSpan().CopyTo(gradients.AsWritableSpan().Slice(1));
         }
 
         // Gradient for bias term
@@ -1280,7 +1315,7 @@ public abstract partial class NonLinearRegressionBase<T> : IRecordsUsedSeed, INo
 
             var lossCurrentB = loss.CalculateLoss(predictions, target);
 
-            gradients[Alphas.Length] = NumOps.Divide(NumOps.Subtract(lossPlusB, lossCurrentB), epsilon);
+            gradients[0] = NumOps.Divide(NumOps.Subtract(lossPlusB, lossCurrentB), epsilon);
         }
         finally
         {

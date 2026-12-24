@@ -1,5 +1,6 @@
 using System.Text;
 using AiDotNet.Attributes;
+using AiDotNet.Classification.Meta;
 using AiDotNet.Enums;
 using AiDotNet.Interfaces;
 using AiDotNet.LinearAlgebra;
@@ -88,10 +89,10 @@ public partial class ClassifierChainClassifier<T> : MultiLabelClassifierBase<T>
     #region Fields
 
     /// <summary>
-    /// Initializes a new instance with default settings using Gaussian Naive Bayes as the base classifier.
+    /// Initializes a new instance with default settings using logistic regression as the base classifier.
     /// </summary>
     public ClassifierChainClassifier()
-        : this(() => new AiDotNet.Classification.NaiveBayes.GaussianNaiveBayes<T>())
+        : this(LabelChain.DefaultBase<T>)
     {
     }
 
@@ -106,6 +107,9 @@ public partial class ClassifierChainClassifier<T> : MultiLabelClassifierBase<T>
     /// </para>
     /// </remarks>
     private readonly Func<IClassifier<T>> _classifierFactory;
+
+    // The method of the last training or the loaded file, so changing the option later can't change a trained chain.
+    private int _trainedMethod;
 
     /// <summary>
     /// The trained binary classifiers in chain order.
@@ -126,21 +130,6 @@ public partial class ClassifierChainClassifier<T> : MultiLabelClassifierBase<T>
     /// </remarks>
     private int[]? _chainOrder;
 
-    /// <summary>
-    /// Random number generator for shuffling chain order.
-    /// </summary>
-    private readonly int? _seed;
-
-    /// <summary>
-    /// Whether to use a random chain order.
-    /// </summary>
-    private readonly bool _useRandomOrder;
-
-    /// <summary>
-    /// User-specified chain order (null means use natural or random order).
-    /// </summary>
-    private readonly int[]? _specifiedOrder;
-
     #endregion
 
     #region Constructors
@@ -149,10 +138,7 @@ public partial class ClassifierChainClassifier<T> : MultiLabelClassifierBase<T>
     /// Initializes a new instance of the ClassifierChainClassifier class with a classifier factory.
     /// </summary>
     /// <param name="classifierFactory">A function that creates binary classifiers. Called once per label.</param>
-    /// <param name="chainOrder">The order of labels in the chain. If null, uses natural order (0, 1, 2, ...).</param>
-    /// <param name="useRandomOrder">If true and chainOrder is null, uses a random order.</param>
-    /// <param name="seed">Random seed for reproducibility when using random order.</param>
-    /// <param name="options">Configuration options for the classifier.</param>
+    /// <param name="options">The order of the chain, cross-validation and what the links hand on; null for the defaults.</param>
     /// <param name="regularization">Regularization method to prevent overfitting.</param>
     /// <remarks>
     /// <para>
@@ -163,38 +149,35 @@ public partial class ClassifierChainClassifier<T> : MultiLabelClassifierBase<T>
     ///
     /// Example usage:
     /// <code>
-    /// // Natural order (0, 1, 2, ...)
-    /// var cc = new ClassifierChainClassifier&lt;double&gt;(() => new LogisticRegression&lt;double&gt;());
+    /// // Logistic regression in natural order (0, 1, 2, ...)
+    /// var chain = new ClassifierChainClassifier&lt;double&gt;();
     ///
-    /// // Specific order
-    /// var cc2 = new ClassifierChainClassifier&lt;double&gt;(
-    ///     () => new LogisticRegression&lt;double&gt;(),
-    ///     chainOrder: new int[] { 2, 0, 1 });  // Predict label 2 first, then 0, then 1
+    /// // Another base, label 2 first, then 0, then 1
+    /// var chain2 = new ClassifierChainClassifier&lt;double&gt;(
+    ///     () => new KNeighborsClassifier&lt;double&gt;(),
+    ///     new ClassifierChainOptions&lt;double&gt; { Order = new[] { 2, 0, 1 } });
     ///
-    /// // Random order
-    /// var cc3 = new ClassifierChainClassifier&lt;double&gt;(
-    ///     () => new LogisticRegression&lt;double&gt;(),
-    ///     useRandomOrder: true);
+    /// // Random order; ChainOrder shows it after training
+    /// var chain3 = new ClassifierChainClassifier&lt;double&gt;(
+    ///     () => new KNeighborsClassifier&lt;double&gt;(),
+    ///     new ClassifierChainOptions&lt;double&gt; { RandomOrder = true });
     /// </code>
     /// </para>
     /// </remarks>
     public ClassifierChainClassifier(
         Func<IClassifier<T>> classifierFactory,
-        int[]? chainOrder = null,
-        bool useRandomOrder = false,
-        int? seed = null,
-        ClassifierOptions<T>? options = null,
+        ClassifierChainOptions<T>? options = null,
         IRegularization<T, Matrix<T>, Vector<T>>? regularization = null)
-        : base(options, regularization)
+        : base(options ?? new ClassifierChainOptions<T>(), regularization)
     {
         Guard.NotNull(classifierFactory);
         _classifierFactory = classifierFactory;
-        _specifiedOrder = chainOrder;
-        _useRandomOrder = useRandomOrder;
-        _seed = seed;
+        ChainOptions.Validate();
     }
 
     #endregion
+
+    private ClassifierChainOptions<T> ChainOptions => (ClassifierChainOptions<T>)Options;
 
     #region Training
 
@@ -219,177 +202,11 @@ public partial class ClassifierChainClassifier<T> : MultiLabelClassifierBase<T>
     /// </remarks>
     protected override void TrainMultiLabelCore(Matrix<T> x, Matrix<T> y)
     {
-        // Determine chain order
-        _chainOrder = DetermineChainOrder();
-
-        _chainClassifiers = new IClassifier<T>[NumLabels];
-
-        // Train classifiers in chain order
-        for (int chainPosition = 0; chainPosition < NumLabels; chainPosition++)
-        {
-            int labelIndex = _chainOrder[chainPosition];
-
-            // Create augmented features: original features + previous label values
-            var augmentedX = CreateAugmentedFeatures(x, y, chainPosition);
-
-            // Train classifier on the binary labels for this label
-            var classifier = _classifierFactory();
-            classifier.Train(augmentedX, y.GetColumn(labelIndex));
-            _chainClassifiers[chainPosition] = classifier;
-        }
-    }
-
-    /// <summary>
-    /// Determines the order of labels in the chain.
-    /// </summary>
-    /// <returns>An array of label indices in chain order.</returns>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> This method decides which label to predict first, second, etc.
-    /// The order can be:
-    /// - User-specified: exactly what you requested
-    /// - Random: shuffled randomly (can help avoid biases from natural order)
-    /// - Natural: 0, 1, 2, 3, ... (simple default)
-    /// </para>
-    /// </remarks>
-    private int[] DetermineChainOrder()
-    {
-        if (_specifiedOrder is not null)
-        {
-            // Validate specified order
-            if (_specifiedOrder.Length != NumLabels)
-            {
-                throw new ArgumentException(
-                    $"Specified chain order has {_specifiedOrder.Length} elements but there are {NumLabels} labels.");
-            }
-
-            var seen = new HashSet<int>();
-            foreach (int idx in _specifiedOrder)
-            {
-                if (idx < 0 || idx >= NumLabels)
-                {
-                    throw new ArgumentException($"Invalid label index {idx} in chain order.");
-                }
-                if (!seen.Add(idx))
-                {
-                    throw new ArgumentException($"Duplicate label index {idx} in chain order.");
-                }
-            }
-
-            return _specifiedOrder;
-        }
-
-        var order = new int[NumLabels];
-        for (int i = 0; i < NumLabels; i++)
-        {
-            order[i] = i;
-        }
-
-        if (_useRandomOrder && order.Length > 1)
-        {
-            var random = AiDotNet.Helpers.FitSeed.Start(_seed, out int usedSeed);
-            UsedSeed = usedSeed;
-            // Fisher-Yates shuffle
-            for (int i = order.Length - 1; i > 0; i--)
-            {
-                int j = random.Next(i + 1);
-                (order[i], order[j]) = (order[j], order[i]);
-            }
-        }
-
-        return order;
-    }
-
-    /// <summary>
-    /// Creates augmented features for a position in the chain.
-    /// </summary>
-    /// <param name="x">Original features.</param>
-    /// <param name="y">Multi-label targets (used for getting previous labels during training).</param>
-    /// <param name="chainPosition">Current position in the chain.</param>
-    /// <returns>Augmented feature matrix with original features + previous label values.</returns>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> This method adds previous label predictions as new features.
-    /// For example, if we're at chain position 2 (third classifier):
-    /// - Original features: [f1, f2, f3, f4]
-    /// - Previous labels: [label0, label1]
-    /// - Augmented features: [f1, f2, f3, f4, label0, label1]
-    ///
-    /// During training, we use the actual label values from y.
-    /// During prediction, we use the predicted values from previous classifiers.
-    /// </para>
-    /// </remarks>
-    private Matrix<T> CreateAugmentedFeatures(Matrix<T> x, Matrix<T>? y, int chainPosition)
-    {
-        if (chainPosition <= 0)
-        {
-            return x;
-        }
-
-        // Add previous label values (during training, use actual labels from y); without y they stay zero
-        if (y is null)
-        {
-            return Engine.TensorConcatenate(new[]
-            {
-                Tensor<T>.FromMatrix(x),
-                new Tensor<T>(new[] { x.Rows, chainPosition })
-            }, 1).ToMatrix();
-        }
-
-        var chainOrder = _chainOrder ?? throw new InvalidOperationException("_chainOrder has not been initialized.");
-        var previous = new Vector<T>[chainPosition];
-        for (int p = 0; p < chainPosition; p++)
-        {
-            previous[p] = y.GetColumn(chainOrder[p]);
-        }
-
-        return AppendColumns(x, previous);
-    }
-
-    /// <summary>
-    /// Creates augmented features for prediction using previous predictions.
-    /// </summary>
-    /// <param name="x">Original features.</param>
-    /// <param name="previousPredictions">Predictions from previous classifiers in the chain.</param>
-    /// <param name="chainPosition">Current position in the chain.</param>
-    /// <returns>Augmented feature matrix.</returns>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> During prediction, we don't have actual labels. Instead, we use
-    /// the predictions from previous classifiers in the chain as the additional features.
-    /// </para>
-    /// </remarks>
-    private Matrix<T> CreateAugmentedFeaturesForPrediction(Matrix<T> x, IReadOnlyList<Vector<T>> previousPredictions, int chainPosition)
-    {
-        if (chainPosition <= 0)
-        {
-            return x;
-        }
-
-        var previous = new Vector<T>[chainPosition];
-        for (int p = 0; p < chainPosition; p++)
-        {
-            previous[p] = previousPredictions[p];
-        }
-
-        return AppendColumns(x, previous);
-    }
-
-    /// <summary>
-    /// [x | extra columns] as one column concatenation.
-    /// </summary>
-    private Matrix<T> AppendColumns(Matrix<T> x, IReadOnlyList<Vector<T>> extra)
-    {
-        if (extra.Count == 0)
-        {
-            return x;
-        }
-
-        return Engine.TensorConcatenate(new[]
-        {
-            Tensor<T>.FromMatrix(x),
-            Tensor<T>.FromMatrix(StackColumns(extra))
-        }, 1).ToMatrix();
+        int[] order = LabelChain.Order(ChainOptions, NumLabels, out int? usedSeed);
+        _chainClassifiers = LabelChain.Train(x, Array.ConvertAll(order, y.GetColumn), _classifierFactory, ChainOptions);
+        _chainOrder = order;
+        UsedSeed = usedSeed;
+        _trainedMethod = (int)ChainOptions.ChainMethod;
     }
 
     #endregion
@@ -413,46 +230,22 @@ public partial class ClassifierChainClassifier<T> : MultiLabelClassifierBase<T>
     /// The predictions propagate through the chain, allowing later classifiers to benefit
     /// from the predictions of earlier ones.
     /// </para>
+    /// <para>
+    /// Later links get the predicted labels, 0 or 1, as in training. A base classifier that has no probabilities gives 0 or 1 in the
+    /// result too.
+    /// </para>
     /// </remarks>
     public override Matrix<T> PredictMultiLabelProbabilities(Matrix<T> input)
     {
-        if (_chainClassifiers is null || _chainOrder is null)
+        if (_chainClassifiers is not { } links || _chainOrder is not { } order)
         {
             throw new InvalidOperationException("Model must be trained before making predictions.");
         }
 
-        var half = NumOps.FromDouble(0.5);
-        var probabilities = Enumerable.Repeat(new Vector<T>(input.Rows), NumLabels).ToArray();
-        var chainPredictions = new List<Vector<T>>(NumLabels);
-
-        // Predict in chain order
-        for (int chainPosition = 0; chainPosition < NumLabels; chainPosition++)
-        {
-            int labelIndex = _chainOrder[chainPosition];
-            var classifier = _chainClassifiers[chainPosition];
-
-            // Create augmented features with previous predictions
-            var augmentedX = CreateAugmentedFeaturesForPrediction(input, chainPredictions, chainPosition);
-
-            // Get predictions
-            Vector<T> prob;
-            if (ClassifierProbabilities.Of<T>(classifier) is { } probabilisticClassifier)
-            {
-                // Probability of positive class
-                var labelProbs = probabilisticClassifier.PredictProbabilities(augmentedX);
-                prob = PositiveClassProbability.Extract(classifier, labelProbs);
-            }
-            else
-            {
-                // Use 0.5 threshold for values in [0,1] range
-                prob = AtLeast(classifier.Predict(augmentedX), half);
-            }
-
-            probabilities[labelIndex] = prob;
-            chainPredictions.Add(prob);
-        }
-
-        return NumLabels == 0 ? new Matrix<T>(input.Rows, 0) : StackColumns(probabilities);
+        if (order.Length == 0) return new Matrix<T>(input.Rows, 0);
+        var results = LabelChain.Predict(input, links, (ClassifierChainMethod)_trainedMethod, LabelChainOutput.Probability);
+        Array.Sort(order.ToArray(), results);
+        return StackColumns(results);
     }
 
     #endregion
@@ -511,7 +304,8 @@ public partial class ClassifierChainClassifier<T> : MultiLabelClassifierBase<T>
             var binaryTarget = target.GetColumn(labelIdx);
 
             // Use augmented features to match training dimensions
-            var augmentedX = CreateAugmentedFeatures(input, target, chainIdx);
+            var previous = _chainOrder.Take(chainIdx).Select(target.GetColumn).ToArray();
+            var augmentedX = LabelChain.Append(input, previous);
             var gradients = ((IGradientComputable<T, Matrix<T>, Vector<T>>)classifier).ComputeGradients(augmentedX, binaryTarget, lossFunction);
             if (gradients.Length > 0)
             {

@@ -154,9 +154,7 @@ public partial class RadialBasisFunctionRegression<T> : NonLinearRegressionBase<
     /// <inheritdoc />
     protected override void OptimizeModel(Matrix<T> x, Vector<T> y)
     {
-        // Gamma is used as configured. A Gamma of exactly 1.0 (the default) used to be replaced by 1 / total feature
-        // variance and written back into the options, so the documented default and an explicit 1.0 meant something
-        // else, and a reused options object carried the first data set's scale into the next fit.
+        // The base class has set the gamma: the one in the options, or the one chosen from x.
         // Select centers
         _centers = SelectCenters(x);
 
@@ -387,7 +385,7 @@ public partial class RadialBasisFunctionRegression<T> : NonLinearRegressionBase<
 
         var bias = Engine.TensorOnesLike(new Tensor<T>(new[] { x.Rows, 1 }));
         var distances = Tensor<T>.FromMatrix(RegressionEngineOps2.PairwiseDistances(x, _centers));
-        T gamma = NumOps.FromDouble(_options.Gamma);
+        T gamma = NumOps.FromDouble(FittedGamma);
         var kernel = Engine.TensorExp(Engine.TensorNegate(
             Engine.TensorMultiplyScalar(Engine.TensorSquare(distances), gamma)));
         return Engine.TensorConcatenate(new[] { bias, Tensor<T>.FromMatrix(x), kernel }, 1).ToMatrix();

@@ -257,10 +257,8 @@ public partial class BaggingClassifier<T> : MetaClassifierBase<T>
             var filteredInput = SelectColumns(input, _featureIndicesPerEstimator[e]);
 
             Tensor<T> estProbs;
-            if (ClassifierProbabilities.Of<T>(_estimators[e]) is { } probClassifier)
+            if (ClassifierProbabilities.Predict<T>(_estimators[e], filteredInput) is { } rawProbs)
             {
-                var rawProbs = probClassifier.PredictProbabilities(filteredInput);
-
                 // Align estimator probabilities to ensemble label space
                 estProbs = Tensor<T>.FromMatrix(rawProbs.Columns == NumClasses
                     ? rawProbs

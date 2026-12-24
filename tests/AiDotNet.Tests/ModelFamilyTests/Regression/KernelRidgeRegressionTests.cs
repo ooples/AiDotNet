@@ -14,8 +14,8 @@ public class KernelRidgeRegressionTests : RegressionModelTestBase
 
     protected override string? Reference => "sklearn.kernel_ridge.KernelRidge(kernel='rbf', gamma=10, alpha=0.1) on y - mean(y)";
 
-    /// <summary>Issue #2817's own case: the defaults (RBF, gamma = 1 / sum Var(X_j), LambdaKRR = 1) on all ten features.</summary>
-    private const string IssueCase = "sklearn.kernel_ridge.KernelRidge(alpha=1, kernel='rbf', gamma=1/sum Var(X_j)) on y - mean(y), default options (#2817)";
+    /// <summary>Issue #2817's own case: the defaults (RBF, gamma = 1 / (columns * Var(X)), LambdaKRR = 1) on all ten features.</summary>
+    private const string IssueCase = "sklearn.kernel_ridge.KernelRidge(alpha=1, kernel='rbf', gamma=1/(columns*Var(X))) on y - mean(y), default options (#2817)";
 
     protected override IEnumerable<string> FurtherReferences => new[] { IssueCase };
 

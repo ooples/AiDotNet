@@ -1,7 +1,11 @@
+using AiDotNet.Enums;
+using AiDotNet.Helpers;
+using AiDotNet.Interfaces;
+
 namespace AiDotNet.Models.Options;
 
 /// <summary>
-/// Configuration options for linear classifiers.
+/// The options that every linear classifier has.
 /// </summary>
 /// <typeparam name="T">The data type used for calculations.</typeparam>
 /// <remarks>
@@ -24,42 +28,8 @@ namespace AiDotNet.Models.Options;
 /// - You want interpretable models (feature importance = weight magnitude)
 /// </para>
 /// </remarks>
-public class LinearClassifierOptions<T> : ClassifierOptions<T>
+public class LinearClassifierOptions<T> : ClassifierOptions<T>, IClassWeightOptions
 {
-    /// <summary>
-    /// Gets or sets the learning rate for gradient-based optimization.
-    /// </summary>
-    /// <value>
-    /// A positive learning rate. Default is 0.01.
-    /// </value>
-    /// <remarks>
-    /// <para>
-    /// Controls how much to adjust weights on each update.
-    /// - Too high: Training may oscillate or diverge
-    /// - Too low: Training will be slow to converge
-    /// </para>
-    /// </remarks>
-    public double LearningRate { get; set; } = 0.01;
-
-    /// <summary>
-    /// Gets or sets the maximum number of training iterations.
-    /// </summary>
-    /// <value>
-    /// The maximum iterations. Default is 1000.
-    /// </value>
-    public int MaxIterations { get; set; } = 1000;
-
-    /// <summary>
-    /// Gets or sets the convergence tolerance.
-    /// </summary>
-    /// <value>
-    /// The tolerance for convergence check. Default is 1e-4.
-    /// </value>
-    /// <remarks>
-    /// Training stops early if the loss improvement is below this threshold.
-    /// </remarks>
-    public double Tolerance { get; set; } = 1e-4;
-
     /// <summary>
     /// Gets or sets whether to fit an intercept term (bias).
     /// </summary>
@@ -77,56 +47,27 @@ public class LinearClassifierOptions<T> : ClassifierOptions<T>
     public bool FitIntercept { get; set; } = true;
 
     /// <summary>
-    /// Gets or sets the regularization strength (alpha).
+    /// Gets or sets how the classes are weighted.
     /// </summary>
-    /// <value>
-    /// A positive regularization parameter. Default is 0.0001.
-    /// </value>
+    /// <value>Default is <see cref="Enums.ClassWeightMode.None"/>.</value>
     /// <remarks>
-    /// Higher values mean stronger regularization, which prevents overfitting
-    /// but may increase bias. Set to 0 for no regularization.
+    /// A class weight counts like the same sample weight on every row of the class. <c>Balanced</c> gives a class the weight
+    /// rows / (classes * rows of the class). With three or more classes scikit-learn's SGDClassifier and Perceptron apply a class
+    /// weight only in the machine of that class; here it counts in every machine, as in RidgeClassifier.
     /// </remarks>
-    public double Alpha { get; set; } = 0.0001;
+    public ClassWeightMode ClassWeightMode { get; set; } = ClassWeightMode.None;
 
     /// <summary>
-    /// Gets or sets whether to shuffle training data at each epoch.
+    /// Gets or sets the weight per class label, for <see cref="Enums.ClassWeightMode.Custom"/>.
     /// </summary>
-    /// <value>
-    /// True (default) to shuffle; false to use data in original order.
-    /// </value>
-    public bool Shuffle { get; set; } = true;
+    /// <remarks>Labels that are not listed weigh 1. A listed label that is not in the training data is an error.</remarks>
+    public Dictionary<double, double>? ClassWeights { get; set; }
 
     /// <summary>
-    /// Gets or sets the penalty type for regularization.
+    /// Checks that the options are usable.
     /// </summary>
-    /// <value>
-    /// The penalty type. Default is L2.
-    /// </value>
-    public LinearPenalty Penalty { get; set; } = LinearPenalty.L2;
-
-    /// <summary>
-    /// Gets or sets the elastic-net mixing parameter, scikit-learn's <c>l1_ratio</c>: the share of
-    /// <see cref="Alpha"/> given to the L1 term when <see cref="Penalty"/> is <see cref="LinearPenalty.ElasticNet"/>.
-    /// </summary>
-    /// <value>A value in [0, 1]. Default is 0.15, scikit-learn's default.</value>
-    /// <remarks>
-    /// <para>
-    /// The penalized objective is alpha (l1_ratio ||w||_1 + (1 - l1_ratio) / 2 ||w||^2) + mean loss, so 0 is the pure
-    /// L2 penalty and 1 the pure L1 penalty. Only the elastic net reads it.
-    /// </para>
-    /// <para><b>For Beginners:</b> The elastic net mixes two penalties: L1, which can switch useless features off
-    /// entirely, and L2, which keeps every weight small. This sets the mix: 0.15 means 15% L1 and 85% L2.
-    /// </para>
-    /// </remarks>
-    public double L1Ratio { get; set; } = 0.15;
-
-    /// <summary>
-    /// Gets or sets the loss function type.
-    /// </summary>
-    /// <value>
-    /// The loss function. Default is Hinge (for SVM-style classifier).
-    /// </value>
-    public LinearLoss Loss { get; set; } = LinearLoss.Hinge;
+    /// <exception cref="InvalidOperationException">An option is out of range, or would have no effect.</exception>
+    public virtual void Validate() => TrainingWeights.ValidateOptions(this);
 }
 
 /// <summary>

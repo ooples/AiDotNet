@@ -74,10 +74,10 @@ namespace AiDotNet.Classification.Meta;
 public partial class ClassifierChain<T> : MetaClassifierBase<T>
 {
     /// <summary>
-    /// Initializes a new instance with default settings using Gaussian Naive Bayes as the base estimator.
+    /// Initializes a new instance with default settings using logistic regression as the base estimator.
     /// </summary>
     public ClassifierChain()
-        : this(() => new AiDotNet.Classification.NaiveBayes.GaussianNaiveBayes<T>())
+        : this(LabelChain.DefaultBase<T>)
     {
     }
 
@@ -101,6 +101,14 @@ public partial class ClassifierChain<T> : MetaClassifierBase<T>
     /// </summary>
     public int NumLabels => NumClasses;
 
+    // The method of the last training or the loaded file, so changing the option later can't change a trained chain.
+    private int _trainedMethod;
+
+    /// <summary>
+    /// Gets the order the chain was trained in, also when it was random: the label at each position, or null before training.
+    /// </summary>
+    public int[]? ChainOrder => _order?.ToArray();
+
     /// <summary>
     /// Gets or sets the label names if available.
     /// </summary>
@@ -118,6 +126,7 @@ public partial class ClassifierChain<T> : MetaClassifierBase<T>
         IRegularization<T, Matrix<T>, Vector<T>>? regularization = null)
         : base(options ?? new ClassifierChainOptions<T>(), estimatorFactory, regularization)
     {
+        Options.Validate();
     }
 
     /// <summary>
@@ -147,29 +156,13 @@ public partial class ClassifierChain<T> : MetaClassifierBase<T>
             ClassLabels = NumClasses == 0 ? new Vector<T>(0) : Engine.TensorArange<T>(0, NumClasses, 1).ToVector();
         }
 
-        // Determine chain order
-        _order = DetermineOrder();
+        int[] order = LabelChain.Order(Options, NumClasses, out int? usedSeed);
+        var links = LabelChain.Train(x, Array.ConvertAll(order, yMultiLabel.GetColumn), CreateBaseEstimator, Options);
         _classifiers = new IClassifier<T>[NumClasses];
-        var labelColumns = new Vector<T>[NumClasses];
-        for (int c = 0; c < NumClasses; c++)
-        {
-            labelColumns[c] = yMultiLabel.GetColumn(c);
-        }
-
-        // Train classifiers in chain order
-        var previous = new List<Vector<T>>(NumClasses);
-        for (int i = 0; i < NumClasses; i++)
-        {
-            int labelIdx = _order[i];
-
-            // Augmented features: original features + previous labels in chain order
-            var xAugmented = AugmentWithLabels(x, previous);
-
-            // Train classifier
-            _classifiers[labelIdx] = CreateBaseEstimator();
-            _classifiers[labelIdx].Train(xAugmented, labelColumns[labelIdx]);
-            previous.Add(labelColumns[labelIdx]);
-        }
+        for (int i = 0; i < order.Length; i++) _classifiers[order[i]] = links[i];
+        _order = order;
+        UsedSeed = usedSeed;
+        _trainedMethod = (int)Options.ChainMethod;
     }
 
     /// <summary>
@@ -191,74 +184,11 @@ public partial class ClassifierChain<T> : MetaClassifierBase<T>
         TrainMultiLabel(x, ClassMembership(y).ToMatrix());
     }
 
-    /// <summary>
-    /// Determines the order of labels in the chain.
-    /// </summary>
-    private int[] DetermineOrder()
-    {
-        var order = new int[NumClasses];
-
-        if (Options.Order is not null && Options.Order.Length == NumClasses)
-        {
-            // Use specified order
-            Array.Copy(Options.Order, order, NumClasses);
-        }
-        else if (Options.RandomOrder)
-        {
-            // Random order
-            for (int i = 0; i < NumClasses; i++)
-            {
-                order[i] = i;
-            }
-
-            var random = Options.Seed.HasValue
-                ? RandomHelper.CreateSeededRandom(Options.Seed.Value)
-                : RandomHelper.CreateSeededRandom(42);
-
-            for (int i = NumClasses - 1; i > 0; i--)
-            {
-                int j = random.Next(i + 1);
-                (order[i], order[j]) = (order[j], order[i]);
-            }
-        }
-        else
-        {
-            // Default order (0, 1, 2, ...)
-            for (int i = 0; i < NumClasses; i++)
-            {
-                order[i] = i;
-            }
-        }
-
-        return order;
-    }
-
-    /// <summary>
-    /// Creates augmented features by adding previous predictions.
-    /// </summary>
-    private Matrix<T> AugmentWithLabels(Matrix<T> x, IReadOnlyList<Vector<T>> previous)
-    {
-        var features = LeadingColumns(x, NumFeatures);
-        if (previous.Count == 0)
-        {
-            return features;
-        }
-
-        var parts = new Tensor<T>[previous.Count + 1];
-        parts[0] = Tensor<T>.FromMatrix(features);
-        for (int p = 0; p < previous.Count; p++)
-        {
-            parts[p + 1] = previous[p].AsTensor().Reshape(x.Rows, 1);
-        }
-
-        return Engine.TensorConcatenate(parts, 1).ToMatrix();
-    }
-
     /// <inheritdoc/>
     public override Vector<T> Predict(Matrix<T> input)
     {
         // For single-label prediction, return the class with highest probability
-        var probs = PredictProbabilities(input);
+        var probs = PredictChain(input, LabelChainOutput.Rank);
         if (ClassLabels is null)
         {
             throw new InvalidOperationException("ClassLabels has not been initialized.");
@@ -272,67 +202,24 @@ public partial class ClassifierChain<T> : MetaClassifierBase<T>
     /// </summary>
     /// <param name="input">The input features matrix.</param>
     /// <returns>A matrix of binary predictions for each label.</returns>
-    public Matrix<T> PredictMultiLabel(Matrix<T> input)
-    {
-        if (_classifiers is null || _order is null)
-        {
-            throw new InvalidOperationException("Model has not been trained.");
-        }
-
-        var half = NumOps.FromDouble(0.5);
-        var predictions = Enumerable.Repeat(new Vector<T>(input.Rows), NumClasses).ToArray();
-        var previous = new List<Vector<T>>(NumClasses);
-
-        // Predict in chain order, feeding previous predictions as features
-        for (int i = 0; i < NumClasses; i++)
-        {
-            int labelIdx = _order[i];
-            var labelPreds = _classifiers[labelIdx].Predict(AugmentWithLabels(input, previous));
-
-            // Threshold at 0.5 for binary
-            predictions[labelIdx] = AtLeast(labelPreds, half);
-            previous.Add(predictions[labelIdx]);
-        }
-
-        return NumClasses == 0 ? new Matrix<T>(input.Rows, 0) : StackColumns(predictions);
-    }
+    public Matrix<T> PredictMultiLabel(Matrix<T> input) => PredictChain(input, LabelChainOutput.Label);
 
     /// <inheritdoc/>
-    public Matrix<T> PredictMultiLabelProbabilities(Matrix<T> input)
+    /// <remarks>A base classifier that has no probabilities gives 0 or 1.</remarks>
+    public Matrix<T> PredictMultiLabelProbabilities(Matrix<T> input) => PredictChain(input, LabelChainOutput.Probability);
+
+    private Matrix<T> PredictChain(Matrix<T> input, LabelChainOutput output)
     {
-        if (_classifiers is null || _order is null)
+        if (_classifiers is not { } classifiers || _order is not { } order)
         {
             throw new InvalidOperationException("Model has not been trained.");
         }
 
-        var half = NumOps.FromDouble(0.5);
-        var probs = Enumerable.Repeat(new Vector<T>(input.Rows), NumClasses).ToArray();
-        var previous = new List<Vector<T>>(NumClasses);
-
-        // Predict in chain order, feeding previous thresholded predictions as features
-        for (int i = 0; i < NumClasses; i++)
-        {
-            int labelIdx = _order[i];
-            var xAugmented = AugmentWithLabels(input, previous);
-
-            Vector<T> labelPrediction;
-            if (ClassifierProbabilities.Of<T>(_classifiers[labelIdx]) is { } probClassifier)
-            {
-                // Get probabilities if available
-                var labelProbs = probClassifier.PredictProbabilities(xAugmented);
-                probs[labelIdx] = PositiveClassProbability.Extract(_classifiers[labelIdx], labelProbs);
-                labelPrediction = AtLeast(probs[labelIdx], half);
-            }
-            else
-            {
-                labelPrediction = AtLeast(_classifiers[labelIdx].Predict(xAugmented), half);
-                probs[labelIdx] = labelPrediction;
-            }
-
-            previous.Add(labelPrediction);
-        }
-
-        return NumClasses == 0 ? new Matrix<T>(input.Rows, 0) : StackColumns(probs);
+        if (order.Length == 0) return new Matrix<T>(input.Rows, 0);
+        var results = LabelChain.Predict(
+            LeadingColumns(input, NumFeatures), Array.ConvertAll(order, label => classifiers[label]), (ClassifierChainMethod)_trainedMethod, output);
+        Array.Sort(order.ToArray(), results);
+        return StackColumns(results);
     }
 
     /// <inheritdoc/>
@@ -356,15 +243,48 @@ public partial class ClassifierChain<T> : MetaClassifierBase<T>
 public class ClassifierChainOptions<T> : MetaClassifierOptions<T>
 {
     /// <summary>
-    /// Gets or sets the explicit order of labels in the chain.
+    /// Gets or sets the order of the labels in the chain: the label at each position, every label once.
     /// </summary>
-    /// <value>Array of label indices defining chain order.</value>
+    /// <value>Default is null: 0, 1, 2 and so on, or a random order with <see cref="RandomOrder"/>.</value>
     public int[]? Order { get; set; }
 
     /// <summary>
-    /// Gets or sets whether to use random chain order.
+    /// Gets or sets whether the labels are put in random order. An <see cref="Order"/> wins over it.
     /// </summary>
-    /// <value>True for random order. Default is false.</value>
+    /// <value>Default is false. The order differs each time unless <see cref="ModelOptions.Seed"/> is set.</value>
     public bool RandomOrder { get; set; } = false;
 
+    /// <summary>
+    /// Gets or sets the number of folds that produce what each link learns from. Every fold is predicted by a model trained on the
+    /// other folds.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// <b>For Beginners:</b> Without folds, a link learns from the true earlier labels, but later it only gets predicted ones, which
+    /// are sometimes wrong. With folds it learns from predictions too, so it trusts them only as far as they deserve. Training then
+    /// takes about one more fit per fold and label. 5 is a common choice.
+    /// </para>
+    /// </remarks>
+    /// <value>Default is null: learn from the true labels, as in the paper and in scikit-learn (cv=None). At least 2 otherwise.</value>
+    public int? CrossValidationFolds { get; set; }
+
+    /// <summary>
+    /// Gets or sets what a link hands to the links after it.
+    /// </summary>
+    /// <remarks>
+    /// Any choice but Predict suits a chain with <see cref="CrossValidationFolds"/>. Without them the links are trained on labels of
+    /// 0 and 1 and later see values of another kind. Training fails when the base classifier can't give the value.
+    /// </remarks>
+    /// <value>Default is <see cref="ClassifierChainMethod.Predict"/>, as in scikit-learn (chain_method="predict").</value>
+    public ClassifierChainMethod ChainMethod { get; set; } = ClassifierChainMethod.Predict;
+
+    /// <summary>Checks the options that don't depend on the data.</summary>
+    /// <exception cref="InvalidOperationException">An option is out of range.</exception>
+    public void Validate()
+    {
+        if (CrossValidationFolds < 2)
+            throw new InvalidOperationException($"CrossValidationFolds must be at least 2, or null, but is {CrossValidationFolds}.");
+        if (!Enum.IsDefined(typeof(ClassifierChainMethod), ChainMethod))
+            throw new InvalidOperationException($"ChainMethod has the unknown value {ChainMethod}.");
+    }
 }
