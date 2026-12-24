@@ -4758,10 +4758,13 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
     {
         if (scaled is null) return;
         foreach (var (parameter, before, factor) in scaled)
-        {
-            var change = Engine.TensorSubtract(parameter, before);
-            Engine.TensorCopy(Engine.TensorAdd(before, Engine.TensorMultiplyScalar(change, NumOps.FromDouble(factor))), parameter);
-        }
+            RescaleParameterChange(parameter, before, factor);
+    }
+
+    private void RescaleParameterChange(Tensor<T> parameter, Tensor<T> before, double factor)
+    {
+        var change = Engine.TensorSubtract(parameter, before);
+        Engine.TensorCopy(Engine.TensorAdd(before, Engine.TensorMultiplyScalar(change, NumOps.FromDouble(factor))), parameter);
     }
 
     /// <summary>Whether this optimizer explicitly reports every accepted or rejected native update for output handoffs.</summary>
