@@ -40,6 +40,7 @@ public class PReLUActivation<T> : ActivationFunctionBase<T>
     /// <summary>
     /// The scaling factor applied to negative inputs.
     /// </summary>
+    [AiDotNet.Training.StepSetting]
     private T _alpha;
 
     /// <summary>The slope for negative inputs.</summary>

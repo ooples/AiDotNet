@@ -110,6 +110,7 @@ public partial class ChainLoRAAdapter<T> : LoRAAdapterBase<T>
     /// <summary>
     /// The index of the currently active adapter being trained.
     /// </summary>
+    [AiDotNet.Training.StepSetting]
     private int _activeAdapterIndex;
 
     /// <summary>

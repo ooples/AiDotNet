@@ -218,6 +218,7 @@ public partial class GraphConvolutionalLayer<T> : LayerBase<T>, IAuxiliaryLossLa
     /// <summary>
     /// Indicates whether to use sparse (edge-based) or dense (adjacency matrix) aggregation.
     /// </summary>
+    [AiDotNet.Training.StepSetting]
     private bool _useSparseAggregation = false;
 
     // When true, a Forward with no adjacency set falls back to a self-loop

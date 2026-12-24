@@ -88,6 +88,7 @@ public partial class SpikingNeuralNetwork<T> : SequenceModelLayoutBase<T>
     /// and can be important for processing temporal patterns.
     /// </para>
     /// </remarks>
+    [AiDotNet.Training.StepSetting]
     private T _membraneDecay;
 
     /// <summary>
@@ -114,6 +115,7 @@ public partial class SpikingNeuralNetwork<T> : SequenceModelLayoutBase<T>
     /// chemical balance after firing before they can fire again.
     /// </para>
     /// </remarks>
+    [AiDotNet.Training.StepSetting]
     private int _refractoryPeriod;
 
     /// <summary>

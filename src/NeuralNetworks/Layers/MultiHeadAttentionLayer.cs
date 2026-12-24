@@ -163,7 +163,9 @@ public partial class MultiHeadAttentionLayer<T> : LayerBase<T>, IAuxiliaryLossLa
     private List<Tensor<T>>? _lastHeadOutputs = null;
 
     // Positional encoding support
+    [AiDotNet.Training.StepSetting]
     private RotaryPositionalEncodingLayer<T>? _ropeLayer;
+    [AiDotNet.Training.StepSetting]
     private ALiBiPositionalBiasLayer<T>? _alibiLayer;
 
     // RoPE / ALiBi hyper-parameters captured at ConfigurePositionalEncoding time so a
@@ -309,7 +311,9 @@ public partial class MultiHeadAttentionLayer<T> : LayerBase<T>, IAuxiliaryLossLa
     [TrainableParameter(Role = PersistentTensorRole.Biases, Shape = "*(_embeddingDimension)", Condition = nameof(_useValueBias))]
     private Tensor<T>? _valueBias;
 
+    [AiDotNet.Training.StepSetting]
     private bool _useQueryBias;
+    [AiDotNet.Training.StepSetting]
     private bool _useValueBias;
 
     /// <summary>
@@ -420,6 +424,7 @@ public partial class MultiHeadAttentionLayer<T> : LayerBase<T>, IAuxiliaryLossLa
     /// Number of adjacent projected frames combined into one attention position.
     /// A value of one preserves ordinary multi-head attention.
     /// </summary>
+    [AiDotNet.Training.StepSetting]
     private int _attentionGroupSize = 1;
 
     /// <summary>
@@ -461,6 +466,7 @@ public partial class MultiHeadAttentionLayer<T> : LayerBase<T>, IAuxiliaryLossLa
     /// <summary>
     /// Probability with which each post-softmax attention weight is zeroed during training (0 = disabled).
     /// </summary>
+    [AiDotNet.Training.StepSetting]
     private double _attentionDropoutRate;
 
     /// <summary>

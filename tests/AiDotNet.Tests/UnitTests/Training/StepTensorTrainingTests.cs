@@ -280,6 +280,28 @@ public class StepTensorTrainingTests
     }
 
     [Fact(Timeout = 120000)]
+    public async Task ValueChangedByAMethod_IsUsedFromTheNextStepOn()
+    {
+        await Task.Yield();
+        double[] Losses()
+        {
+            var activation = new PReLUActivation<double>(0.01);
+            var network = Network(6, 2, new DenseLayer<double>(8, (IActivationFunction<double>)activation),
+                new DenseLayer<double>(2, (IActivationFunction<double>)new IdentityActivation<double>()));
+            return Enumerable.Range(0, 5).Select(step =>
+            {
+                if (step == 3) activation.UpdateAlpha(0.5);
+                network.Train(Wave<double>(0.3 + step, 4, 6), Wave<double>(0.7 * step, 4, 2));
+                return network.GetLastLoss();
+            }).ToArray();
+        }
+
+        var expected = Compiled(false, Losses);
+        var actual = Compiled(true, Losses);
+        for (int step = 0; step < expected.Length; step++) Assert.Equal(expected[step], actual[step], 8);
+    }
+
+    [Fact(Timeout = 120000)]
     public async Task LearningRateThatChangesEveryStep_CompilesOnce()
     {
         await Task.Yield();
@@ -309,9 +331,10 @@ public class StepTensorTrainingTests
     public async Task PlansOfEarlierSettings_AreFreed()
     {
         await Task.Yield();
-        var attention = new MultiHeadAttentionLayer<double>(2, 4);
-        var network = Network(8, 1, attention, new DenseLayer<double>(1, (IActivationFunction<double>)new IdentityActivation<double>()));
-        var plans = PlansOfChangingSettings(network, attention, changes: 12);
+        var activation = new PReLUActivation<double>(0.01);
+        var network = Network(6, 2, new DenseLayer<double>(8, (IActivationFunction<double>)activation),
+            new DenseLayer<double>(2, (IActivationFunction<double>)new IdentityActivation<double>()));
+        var plans = PlansOfChangingSettings(network, activation, changes: 12);
 
         for (int i = 0; i < 3; i++)
         {
@@ -326,13 +349,13 @@ public class StepTensorTrainingTests
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
     private static List<WeakReference> PlansOfChangingSettings(
-        FeedForwardNeuralNetwork<double> network, MultiHeadAttentionLayer<double> attention, int changes)
+        FeedForwardNeuralNetwork<double> network, PReLUActivation<double> activation, int changes)
     {
         var plans = new List<WeakReference>();
         for (int change = 0; change < changes; change++)
         {
-            attention.UseCausalMask = change % 2 == 1;
-            network.Train(Wave<double>(change, 2, 4, 8), Wave<double>(2.0 * change, 2, 4, 1));
+            activation.UpdateAlpha(0.02 * (change + 1));
+            network.Train(Wave<double>(change, 4, 6), Wave<double>(2.0 * change, 4, 2));
             foreach (object plan in CompiledTapeTrainingStep<double>.ConfiguredPlansOf(network))
                 if (!plans.Any(known => ReferenceEquals(known.Target, plan))) plans.Add(new WeakReference(plan));
         }
