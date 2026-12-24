@@ -32,7 +32,30 @@ public class ForecastPathSamplerTests
         double[][] own = Enumerable.Range(1, Horizon)
             .Select(h => Levels.Select(level => Math.Pow(phi, h) * last + Deviation(phi, h) * Z(level)).ToArray()).ToArray();
         return ForecastPathSampler.Forecast(own, Levels, new[] { 0, 1, 2 }, steps, options,
-            drawn => drawn.Select(path => Levels.Select(level => phi * path[path.Length - 1] + Z(level)).ToArray()).ToArray());
+            drawn => drawn.Select(path => Levels.Select(level => phi * path.Span[path.Length - 1] + Z(level)).ToArray()).ToArray());
+    }
+
+    [Fact]
+    public void EachPathExposesOnlyItsPopulatedPrefixWithoutCopyingEarlierSteps()
+    {
+        var options = new ForecastSamplingOptions { Samples = 100, MaxPathsPerBatch = 100, Seed = 4 };
+        var first = new double[100][];
+        int step = 0;
+        ForecastPathSampler.Forecast(new[] { new[] { 1.0, 2.0, 3.0 } }, Levels, new[] { 1 }, 12, options,
+            drawn =>
+            {
+                step++;
+                Assert.Equal(first.Length, drawn.Length);
+                for (int i = 0; i < drawn.Length; i++)
+                {
+                    Assert.Equal(step, drawn[i].Length);
+                    Assert.True(System.Runtime.InteropServices.MemoryMarshal.TryGetArray(drawn[i], out var segment));
+                    if (step == 1) first[i] = segment.Array!;
+                    else Assert.Same(first[i], segment.Array);
+                }
+                return drawn.Select(_ => new[] { 1.0, 2.0, 3.0 }).ToArray();
+            });
+        Assert.Equal(11, step);
     }
 
     [Theory]

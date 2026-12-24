@@ -514,8 +514,19 @@ internal sealed partial class ForecasterTimeSeriesView<T> : TimeSeriesModelBase<
         double[][] own = ForecastAfter(history, new[] { 0 }, new[] { history.Length }, new[] { end }, levels, known)[0];
         return ForecastPathSampler.Forecast(own, levels, Enumerable.Range(0, levels.Length).ToArray(), steps, sampling, drawn =>
         {
-            int length = recent.Length + drawn[0].Length;
-            double[] values = drawn.SelectMany(path => recent.Concat(path)).ToArray();
+            // ForecastAfter reads only the final lookback for each path. Keep the full
+            // time offset below so trend and future covariates still use the actual step.
+            int generated = Math.Min(Lookback, drawn[0].Length);
+            int observed = Math.Min(recent.Length, Lookback - generated);
+            int length = observed + generated;
+            var values = new double[checked(drawn.Length * length)];
+            for (int path = 0; path < drawn.Length; path++)
+            {
+                int offset = path * length;
+                Array.Copy(recent, recent.Length - observed, values, offset, observed);
+                drawn[path].Span.Slice(drawn[path].Length - generated)
+                    .CopyTo(values.AsSpan(offset + observed, generated));
+            }
             var firsts = Enumerable.Range(0, drawn.Length).Select(i => i * length).ToArray();
             var forecasts = ForecastAfter(
                 ArimaEstimation.ToVector<T>(values), firsts, Array.ConvertAll(firsts, first => first + length),

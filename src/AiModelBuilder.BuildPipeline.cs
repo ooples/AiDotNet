@@ -2503,11 +2503,14 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         ITimeSeriesDecomposition<T> template, AiDotNet.Tensors.LinearAlgebra.Vector<T> series)
     {
         var type = template.GetType();
-        if (template is DecompositionMethods.TimeSeriesDecomposition.TimeSeriesDecompositionBase<T> known)
+        // OnSeries is internal. An external subclass inherits its base factory and cannot
+        // override it, so recreate that subclass through its public vector constructor.
+        if (type.Assembly == typeof(DecompositionMethods.TimeSeriesDecomposition.TimeSeriesDecompositionBase<T>).Assembly
+            && template is DecompositionMethods.TimeSeriesDecomposition.TimeSeriesDecompositionBase<T> known)
         {
             try
             {
-                if (known.OnSeries(series) is { } sameSettings) return sameSettings;
+                if (known.OnSeries(series) is { } sameSettings && sameSettings.GetType() == type) return sameSettings;
             }
             catch (ArgumentException ex)
             {

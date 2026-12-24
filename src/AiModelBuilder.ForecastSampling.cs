@@ -7,7 +7,13 @@ public partial class AiModelBuilder<T, TInput, TOutput>
 {
     private ForecastSamplingOptions? _forecastSampling;
 
-    /// <inheritdoc/>
+    /// <summary>
+    /// Configures how quantile forecasts past the model's trained horizon are sampled, for a forecaster used through
+    /// <c>AsTimeSeriesModel()</c>. The settings are saved with the model.
+    /// </summary>
+    /// <param name="options">The number of sampled futures, their seed and what lies beyond the trained levels.</param>
+    /// <returns>The builder instance for method chaining.</returns>
+    /// <remarks>The build throws for a model that cannot forecast quantiles.</remarks>
     public IAiModelBuilder<T, TInput, TOutput> ConfigureForecastSampling(ForecastSamplingOptions options)
     {
         if (options is null) throw new ArgumentNullException(nameof(options));

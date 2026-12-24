@@ -32105,8 +32105,6 @@ AiDotNet.Models.Options.ForecastSamplingOptions.MaxPathsPerBatch.get -> int
 AiDotNet.Models.Options.ForecastSamplingOptions.MaxPathsPerBatch.set -> void
 AiDotNet.Models.Options.ForecastSamplingOptions.Samples.get -> int?
 AiDotNet.Models.Options.ForecastSamplingOptions.Samples.set -> void
-AiDotNet.Models.Options.ForecastSamplingOptions.Seed.get -> int?
-AiDotNet.Models.Options.ForecastSamplingOptions.Seed.set -> void
 AiDotNet.Models.Options.ForecastSamplingOptions.UpperTail.get -> AiDotNet.Models.Options.ForecastTailOptions?
 AiDotNet.Models.Options.ForecastSamplingOptions.UpperTail.set -> void
 AiDotNet.Models.Options.ForecastSamplingOptions.Validate() -> void
@@ -32132,7 +32130,6 @@ AiDotNet.Interfaces.IQuantileTimeSeriesModel<T>.ForecastQuantiles(AiDotNet.Tenso
 AiDotNet.Models.Results.AiModelResult<T, TInput, TOutput>.ForecastQuantiles(AiDotNet.Tensors.LinearAlgebra.Vector<T>! history, int steps, double[]? quantiles = null, AiDotNet.Models.Options.ForecastSamplingOptions? sampling = null, AiDotNet.Tensors.LinearAlgebra.Matrix<T>? exogenousVariables = null) -> AiDotNet.Tensors.LinearAlgebra.Matrix<T>!
 AiDotNet.Finance.Base.ForecastingModelBase<T>.AsTimeSeriesModel(AiDotNet.Models.Options.TimeSeriesRegressionOptions<T>? options = null) -> AiDotNet.Interfaces.IQuantileTimeSeriesModel<T>!
 AiDotNet.AiModelBuilder<T, TInput, TOutput>.ConfigureForecastSampling(AiDotNet.Models.Options.ForecastSamplingOptions! options) -> AiDotNet.Interfaces.IAiModelBuilder<T, TInput, TOutput>!
-AiDotNet.Interfaces.IAiModelBuilder<T, TInput, TOutput>.ConfigureForecastSampling(AiDotNet.Models.Options.ForecastSamplingOptions! options) -> AiDotNet.Interfaces.IAiModelBuilder<T, TInput, TOutput>!
 AiDotNet.Configuration.YamlModelConfig.ForecastSampling.get -> AiDotNet.Models.Options.ForecastSamplingOptions?
 AiDotNet.Configuration.YamlModelConfig.ForecastSampling.set -> void
 *REMOVED*AiDotNet.Models.Options.STLDecompositionOptions<T>.LowPassBandwidth.get -> double

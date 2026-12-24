@@ -13,6 +13,25 @@ namespace AiDotNet.Tests.IntegrationTests.DecompositionMethods;
 /// </summary>
 public class AdditiveDecompositionPrecisionTests
 {
+    private sealed class CustomAdditive : AdditiveDecomposition<double>
+    {
+        public CustomAdditive(Vector<double> values) : base(values) => Input = values;
+        internal Vector<double> Input { get; }
+        protected override void Decompose() { }
+    }
+
+    [Fact]
+    public void ReportRecreatesTheConfiguredSubclassForTheNewSeries()
+    {
+        var builder = typeof(AiModelBuilder<double, Matrix<double>, Vector<double>>);
+        var recreate = builder.GetMethod("TryRedecompose",
+            System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static);
+        var source = new CustomAdditive(new Vector<double>(30));
+        var target = new Vector<double>(33);
+        var rebuilt = Assert.IsType<CustomAdditive>(recreate!.Invoke(null, new object[] { source, target }));
+        Assert.Same(target, rebuilt.Input);
+    }
+
     [Fact(Timeout = 120000)]
     public async Task STL_TwoFullSeasons_ProducesFiniteComponents()
     {
