@@ -1124,7 +1124,6 @@ internal static class OptionsFidelityBaselines
             "AiDotNet.Models.Options.NeuralNoiseReducerOptions",
             "AiDotNet.Models.Options.NeuralStressTestOptions<T>",
             "AiDotNet.Models.Options.NeuralVaROptions<T>",
-            "AiDotNet.Models.Options.NonLinearRegressionOptions",
             "AiDotNet.Models.Options.NonStationaryTransformerOptions<T>",
             "AiDotNet.Models.Options.OCTGANOptions<T>",
             "AiDotNet.Models.Options.ObjectDetectionOptions<T>",
