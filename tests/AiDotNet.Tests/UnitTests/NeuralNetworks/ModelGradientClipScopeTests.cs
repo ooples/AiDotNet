@@ -4,6 +4,7 @@ using System.IO;
 using System.Linq;
 using System.Threading.Tasks;
 using AiDotNet.Attributes;
+using AiDotNet.DistributedTraining;
 using AiDotNet.Enums;
 using AiDotNet.Interfaces;
 using AiDotNet.LossFunctions;
@@ -38,16 +39,40 @@ public class ModelGradientClipScopeTests
     private static Tensor<float> RowsOf(Tensor<float> batch, int from, int count) => new(
         batch.ToArray().Skip(from * batch.Shape[1]).Take(count * batch.Shape[1]).ToArray(), new[] { count, batch.Shape[1] });
 
+    /// <summary>One training step split over two ranks, each with half the rows; both must end at the same weights.</summary>
+    private static async Task<double[][]> DistributedStep(string path, double maxNorm)
+    {
+        string session = Guid.NewGuid().ToString("N");
+        var ranks = await Task.WhenAll(Enumerable.Range(0, 2).Select(rank => Task.Run(() =>
+        {
+            var backend = new InMemoryCommunicationBackend<float>(rank, 2, session);
+            backend.Initialize();
+            try
+            {
+                using var coordinator = new DistributedTapeCoordinator<float>(backend, DistributedStrategy.DDP);
+                return Step(path, maxNorm, coordinator, rank);
+            }
+            finally
+            {
+                backend.Shutdown();
+            }
+        })));
+        for (int p = 0; p < ranks[0].Length; p++)
+            Assert.Equal(ranks[0][p], ranks[1][p]);
+        return ranks[0];
+    }
+
     /// <summary>The change one training step makes to every distinct trained parameter.</summary>
-    private static double[][] Step(string path, double maxNorm)
+    private static double[][] Step(string path, double maxNorm, DistributedTapeCoordinator<float>? coordinator = null, int rank = 0)
     {
         var original = TensorCodecOptions.Current;
         try
         {
-            TensorCodecOptions.SetCurrent(new TensorCodecOptions { EnableCompilation = path == "compiled" });
+            TensorCodecOptions.SetCurrent(new TensorCodecOptions { EnableCompilation = path.EndsWith("compiled", StringComparison.Ordinal) });
             CompiledTapeTrainingStep<float>.Invalidate();
             CompiledTapeTrainingStep<float>.ResetFusedStepCount();
-            using var network = new SharedParameterNetwork(maxNorm);
+            using var network = path.StartsWith("outside", StringComparison.Ordinal)
+                ? new OutsideParameterNetwork(maxNorm) : new SharedParameterNetwork(maxNorm);
             network.SetBaseTrainOptimizer(new StochasticGradientDescentOptimizer<float, Tensor<float>, Tensor<float>>(null,
                 new StochasticGradientDescentOptimizerOptions<float, Tensor<float>, Tensor<float>>
                 {
@@ -58,6 +83,12 @@ public class ModelGradientClipScopeTests
             if (path == "streaming, two passes") network.StreamingGradientClipMode = StreamingGradientClipMode.ExactTwoPassCheckpointed;
 
             Tensor<float> input = Wave(3, 0.5, 0.2), target = Wave(3, 1.0, 1.1, shift: -4.0);
+            if (coordinator is not null)
+            {
+                input = RowsOf(input, rank * Rows / 2, Rows / 2);
+                target = RowsOf(target, rank * Rows / 2, Rows / 2);
+                network.DistributedCoordinator = coordinator;
+            }
             var parameters = network.Trained;
             var before = parameters.Select(p => p.ToArray()).ToArray();
             network.SetTrainingMode(true);
@@ -67,10 +98,13 @@ public class ModelGradientClipScopeTests
                     (RowsOf(input, 0, Rows / 2), RowsOf(target, 0, Rows / 2)),
                     (RowsOf(input, Rows / 2, Rows / 2), RowsOf(target, Rows / 2, Rows / 2)),
                 });
+            else if (path.Contains("custom"))
+                network.TrainOwnObjective(input, target);
             else
                 network.Train(input, target);
+            network.DistributedCoordinator = null;
 
-            Assert.Equal(path == "compiled" ? 1 : 0, CompiledTapeTrainingStep<float>.GetFusedStepCount());
+            Assert.Equal(path.EndsWith("compiled", StringComparison.Ordinal) ? 1 : 0, CompiledTapeTrainingStep<float>.GetFusedStepCount());
             if (path == "streaming, staged") Assert.Equal(StreamingGradientClipMode.ExactStagedGlobalNorm, network.LastSelectedStreamingClipMode);
             if (path == "streaming, two passes") Assert.Equal(StreamingGradientClipMode.ExactTwoPassCheckpointed, network.LastSelectedStreamingClipMode);
             return parameters.Select((p, i) => p.ToArray().Zip(before[i], (after, from) => (double)after - from).ToArray()).ToArray();
@@ -90,6 +124,11 @@ public class ModelGradientClipScopeTests
     [InlineData("accumulated")]
     [InlineData("streaming, staged")]
     [InlineData("streaming, two passes")]
+    [InlineData("distributed")]
+    [InlineData("streaming, distributed")]
+    [InlineData("custom, eager")]
+    [InlineData("custom, compiled")]
+    [InlineData("custom, distributed")]
     public async Task OneClippedStep_ScalesEveryTrainedParameterByOneNorm(string path)
     {
         await Task.Yield();
@@ -99,7 +138,8 @@ public class ModelGradientClipScopeTests
         // Leaving out any one parameter, or counting it twice, must be visible in the norm.
         Assert.All(unclipped, update => Assert.True(Norm(new[] { update }) / LearningRate > 0.25 * norm));
 
-        var clipped = Step(path, MaxNorm);
+        var clipped = path.EndsWith("distributed", StringComparison.Ordinal)
+            ? await DistributedStep(path, MaxNorm) : Step(path, MaxNorm);
 
         Assert.Equal(MaxNorm, Norm(clipped) / LearningRate, 4);
         for (int p = 0; p < clipped.Length; p++)
@@ -107,9 +147,28 @@ public class ModelGradientClipScopeTests
                 Assert.Equal(unclipped[p][i] * MaxNorm / norm, clipped[p][i], 5);
     }
 
+    /// <summary>A custom objective that trains nothing in <c>Layers</c> leaves the clip to its optimizer, on every path.</summary>
+    [Theory(Timeout = 60000)]
+    [InlineData("outside, custom, eager")]
+    [InlineData("outside, custom, compiled")]
+    [InlineData("outside, custom, distributed")]
+    public async Task ACustomObjectiveWithoutTrainedLayers_HasNoModelClip(string path)
+    {
+        await Task.Yield();
+        var unclipped = Step("outside, custom, eager", maxNorm: 1e9);
+        Assert.True(Norm(unclipped) / LearningRate > 4 * MaxNorm);
+
+        var step = path.EndsWith("distributed", StringComparison.Ordinal)
+            ? await DistributedStep(path, MaxNorm) : Step(path, MaxNorm);
+
+        for (int p = 0; p < step.Length; p++)
+            for (int i = 0; i < step[p].Length; i++)
+                Assert.Equal(unclipped[p][i], step[p][i], 5);
+    }
+
     [TensorLayout(TensorAxis.Batch, TensorAxis.Features, Direction = TensorLayoutDirection.Input)]
     [TensorLayout(TensorAxis.Batch, TensorAxis.Features, Direction = TensorLayoutDirection.Output)]
-    private sealed class SharedParameterNetwork : NeuralNetworkBase<float>
+    private class SharedParameterNetwork : NeuralNetworkBase<float>
     {
         private readonly double _maxNorm;
         private readonly DenseLayer<float> _shared = new(3);
@@ -148,6 +207,11 @@ public class ModelGradientClipScopeTests
             yield return _offset;
         }
 
+        protected IReadOnlyList<Tensor<float>> Outside => _head.GetTrainableParameters().Append(_offset).ToList();
+
+        public void TrainOwnObjective(Tensor<float> input, Tensor<float> target) => TrainWithCustomObjective(
+            input, target, (x, y) => new MeanSquaredErrorLoss<float>().ComputeTapeLoss(Run(x), y));
+
         private Tensor<float> Run(Tensor<float> input)
         {
             var once = Engine.TensorAdd(_shared.Forward(input), _offset);
@@ -173,5 +237,20 @@ public class ModelGradientClipScopeTests
         }
 
         protected override IFullModel<float, Tensor<float>, Tensor<float>> CreateNewInstance() => new SharedParameterNetwork(_maxNorm);
+    }
+
+    /// <summary>The same model with its one entry of <c>Layers</c> frozen, trained through an objective of its own.</summary>
+    [TensorLayout(TensorAxis.Batch, TensorAxis.Features, Direction = TensorLayoutDirection.Input)]
+    [TensorLayout(TensorAxis.Batch, TensorAxis.Features, Direction = TensorLayoutDirection.Output)]
+    private sealed class OutsideParameterNetwork : SharedParameterNetwork
+    {
+        private readonly double _norm;
+
+        public OutsideParameterNetwork(double maxNorm) : base(maxNorm) => _norm = maxNorm;
+
+        protected override IReadOnlyList<Tensor<float>> SelectTrainableParametersForTraining(IReadOnlyList<Tensor<float>> parameters)
+            => parameters.Where(p => Outside.Any(o => ReferenceEquals(o, p))).ToList();
+
+        protected override IFullModel<float, Tensor<float>, Tensor<float>> CreateNewInstance() => new OutsideParameterNetwork(_norm);
     }
 }

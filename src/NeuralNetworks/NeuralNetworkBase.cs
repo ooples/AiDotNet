@@ -18542,10 +18542,8 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         // It is absent when the model's layers own none of the trained parameters (VoxtLM trains model-owned
         // language-model layers).
         double effectiveModelClip = EffectiveMaxGradNormValue;
-        var modelClipScope = effectiveModelClip > 0.0
-            ? CollectLayerOwnedTrainableTensors(parameters)
-            : (IReadOnlyList<Tensor<T>>)Array.Empty<Tensor<T>>();
-        int modelClipped = modelClipScope.Count;
+        if (!clipCustomObjective || effectiveModelClip <= 0.0 || CustomObjectiveClipScope(parameters).Count == 0)
+            effectiveModelClip = 0.0;
 
         // The network's layers ride along so the compiled step's own lazy-init forward runs them in inference mode
         // (with none, that forward ran in training mode and a BatchNorm updated its running statistics an extra
@@ -18560,7 +18558,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
             Optimizer = resolvedOptimizer,
             ExtraParameters = parameters,
             Selection = parameters,
-            ModelGradientClip = !clipCustomObjective || modelClipped == 0 ? 0.0 : effectiveModelClip,
+            ModelGradientClip = effectiveModelClip,
             // Null: the clip covers every gradient of the step, as the plan's one global norm does.
             ModelGradientClipScope = null,
             ExcludesParametersFromWeightDecay = () => DecayExcludedParameters().Count > 0,
@@ -19887,9 +19885,18 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
     {
         if (UsesElementWiseGradientClipping || maxNorm <= 0.0 || double.IsNaN(maxNorm) || double.IsInfinity(maxNorm))
             return false;
-        ApplyGradientClipping(gradients, maxNorm, trainableParameters);
+        ApplyGradientClipping(gradients, maxNorm,
+            _customStepDepth == 0 ? trainableParameters : CustomObjectiveClipScope(trainableParameters));
         return true;
     }
+
+    /// <summary>
+    /// The parameters the model's own clip covers in a custom objective that trains <paramref name="trained"/>: all of
+    /// them, or none when none belongs to this network's layers. Such a model trains by a recipe whose optimizer brings
+    /// its own clip (VoxtLM).
+    /// </summary>
+    private IReadOnlyList<Tensor<T>> CustomObjectiveClipScope(IReadOnlyList<Tensor<T>> trained)
+        => CollectLayerOwnedTrainableTensors(trained).Count > 0 ? trained : Array.Empty<Tensor<T>>();
 
     private void ApplyGradientClipping(
         Dictionary<Tensor<T>, Tensor<T>> grads, double maxNorm,
@@ -21494,7 +21501,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
             var groups = GradientClippingGroups(trainableParams);
             if (groups is null)
             {
-                ApplyGradientClipping(grads, maxGradNorm, trainableParams);
+                ApplyGradientClipping(grads, maxGradNorm, CustomObjectiveClipScope(trainableParams));
             }
             else
             {
