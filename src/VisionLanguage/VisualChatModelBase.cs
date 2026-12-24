@@ -125,9 +125,14 @@ public abstract partial class VisualChatModelBase<T> : VisionLanguageModelBase<T
     public virtual string ModelId => PretrainedSource?.ToString() ?? GetType().Name.Split('`')[0];
 
     /// <inheritdoc/>
-    public string Answer(IReadOnlyList<Tensor<T>> images, string question, TextGenerationOptions? options = null)
+    public string Answer(IReadOnlyList<Tensor<T>> images, string question, TextGenerationOptions? options = null) =>
+        AnswerImages(images, question, options, tiledImage: false);
+
+    /// <summary>Preserves the distinction between separate images and tiles of one source image.</summary>
+    private protected string AnswerImages(IReadOnlyList<Tensor<T>> images, string question, TextGenerationOptions? options, bool tiledImage)
     {
-        var (sequence, decoding) = Run(new[] { Question(images, question) }, options, 1, reportsTokens: false)[0];
+        var turn = Question(images, question, tiledImage);
+        var (sequence, decoding) = Run(new[] { turn }, options, 1, reportsTokens: false)[0];
         return GeneratedTextBuilder.Text(sequence, RequireTokenizer(), decoding.StopSequences, trim: true);
     }
 
@@ -266,13 +271,13 @@ public abstract partial class VisualChatModelBase<T> : VisionLanguageModelBase<T
 
     // ---- Conversations ----
 
-    private VisualChatTurn<T> Question(IReadOnlyList<Tensor<T>> images, string question)
+    private VisualChatTurn<T> Question(IReadOnlyList<Tensor<T>> images, string question, bool tiledImage = false)
     {
         if (images is null) throw new ArgumentNullException(nameof(images));
         if (string.IsNullOrWhiteSpace(question)) throw new ArgumentException("A question is required.", nameof(question));
         foreach (var image in images) RequireInput(image, nameof(images));
         return new VisualChatTurn<T>(ChatRole.User,
-            images.Select(image => new VisualChatPart<T>(null, image)).Append(new VisualChatPart<T>(question, null)).ToList());
+            images.Select(image => new VisualChatPart<T>(null, image)).Append(new VisualChatPart<T>(question, null)).ToList()) { IsTiledImage = tiledImage };
     }
 
     /// <summary>Refuses a tensor that is not one of the model's inputs.</summary>

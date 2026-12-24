@@ -9,6 +9,9 @@ namespace AiDotNet.VisionLanguage;
 /// <summary>One message of a conversation: who said it, and its texts and images in order.</summary>
 internal sealed record VisualChatTurn<T>(ChatRole Role, IReadOnlyList<VisualChatPart<T>> Parts)
 {
+    /// <summary>Whether the image parts are tiles from a single source image.</summary>
+    internal bool IsTiledImage { get; init; }
+
     /// <summary>The turn's texts joined.</summary>
     public string Text => string.Concat(Parts.Select(part => part.Text));
 

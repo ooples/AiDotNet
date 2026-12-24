@@ -131,7 +131,7 @@ public partial class GOTOCR2<T> : VisualChatModelBase<T>, IVisualEncoder<T>
     int IVisualEncoder<T>.ImageChannels => 3;
 
     /// <summary>The most tokens an answer has unless the caller sets another number.</summary>
-    public int MaxGenerationLength => _options.MaxGenerationLength;
+    public int MaxGenerationLength => _options.AnswerLength;
 
     /// <summary>The tokens the decoder reads for one image: a quarter of the patches per side.</summary>
     public int ImageTokenCount => (_options.ImageSize / _options.PatchSize / 4) * (_options.ImageSize / _options.PatchSize / 4);
@@ -151,13 +151,13 @@ public partial class GOTOCR2<T> : VisualChatModelBase<T>, IVisualEncoder<T>
 
     private protected override TextGenerationOptions PublishedGeneration => new()
     {
-        MaxNewTokens = _options.MaxGenerationLength, Sample = false, NoRepeatNGramSize = 20,
+        MaxNewTokens = MaxGenerationLength, Sample = false, NoRepeatNGramSize = 20,
     };
 
     // The authors' code allows repetition when it reads several pages or squares.
     private protected override TextGenerationOptions PublishedGenerationFor(int images) => images < 2
         ? PublishedGeneration
-        : new TextGenerationOptions { MaxNewTokens = _options.MaxGenerationLength, Sample = false };
+        : new TextGenerationOptions { MaxNewTokens = MaxGenerationLength, Sample = false };
 
     /// <summary>Reads the text in an image.</summary>
     /// <param name="image">An RGB image <c>[3, height, width]</c> of any size, with values from 0 to 1.</param>
@@ -171,7 +171,7 @@ public partial class GOTOCR2<T> : VisualChatModelBase<T>, IVisualEncoder<T>
         IReadOnlyList<Tensor<T>> images = request.CutIntoSquares
             ? Network.Cut(image, request.MinSquares, request.MaxSquares)
             : new[] { image };
-        return Answer(images, query, options);
+        return AnswerImages(images, query, options, tiledImage: request.CutIntoSquares);
     }
 
     /// <summary>Reads several pages as one document, so that the text can go on from one page to the next.</summary>
@@ -182,6 +182,7 @@ public partial class GOTOCR2<T> : VisualChatModelBase<T>, IVisualEncoder<T>
     {
         if (pages is null) throw new ArgumentNullException(nameof(pages));
         if (pages.Count == 0) throw new ArgumentException("At least one page is required.", nameof(pages));
+        CheckPageCount(pages.Count, nameof(pages));
         return Answer(pages, (request ?? new OcrRequest()).Query(_options.FormatOutput, 1, 1, pages: true), options);
     }
 
@@ -197,9 +198,19 @@ public partial class GOTOCR2<T> : VisualChatModelBase<T>, IVisualEncoder<T>
         return Network.Encode(image);
     }
 
+    private void CheckPageCount(long count, string parameter)
+    {
+        if (count > _options.MaxPages)
+            throw new ArgumentException($"This request has {count} pages, exceeding MaxPages ({_options.MaxPages}).", parameter);
+    }
+
     // The conversation of the authors' code: no line break after <|im_end|>, and all images of a message in one <img> block.
     private protected override void WritePrompt(VisualPrompt<T> prompt, IReadOnlyList<VisualChatTurn<T>> turns)
     {
+        // Include earlier user messages in the same request. Check the whole document
+        // before the first page is encoded, including calls via the question and chat APIs.
+        if (_options.MaxPages != int.MaxValue)
+            CheckPageCount(turns.Sum(turn => turn.IsTiledImage ? 1L : turn.Parts.LongCount(part => part.Image is not null)), nameof(turns));
         if (_options.SystemPrompt.Length > 0 && turns.All(turn => turn.Role != ChatRole.System)) Message("system", _options.SystemPrompt);
         foreach (var turn in turns)
         {

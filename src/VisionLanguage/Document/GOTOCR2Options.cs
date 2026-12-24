@@ -25,10 +25,20 @@ namespace AiDotNet.VisionLanguage.Document;
 /// ViTDet encoder. <see cref="AiDotNet.VisionLanguage.Generative.GenerativeVLMOptions.DecoderDim"/> and
 /// <see cref="AiDotNet.VisionLanguage.Generative.GenerativeVLMOptions.NumDecoderLayers"/> describe the Qwen decoder.
 /// <see cref="AiDotNet.VisionLanguage.Generative.GenerativeVLMOptions.MaxSequenceLength"/> bounds the full prompt plus answer.
+/// By default any number of pages that fits the context can be read. Set <see cref="DocumentVLMOptions.MaxPages"/>
+/// to a positive integer to limit the pages per request. The squares cut from one image count as one page.
+/// </para>
+/// <para>
+/// <see cref="DocumentVLMOptions.MaxOutputTokens"/> and
+/// <see cref="AiDotNet.VisionLanguage.Generative.GenerativeVLMOptions.MaxGenerationLength"/> both default to 4096.
+/// Set either option to change the answer budget. If both differ from the default they must agree.
+/// An explicit MaxNewTokens on an individual request overrides this budget within the available context.
 /// </para>
 /// </remarks>
 public class GOTOCR2Options : DocumentVLMOptions
 {
+    private const int PublishedAnswerLength = 4096;
+
     /// <summary>Copies every option from <paramref name="other"/>.</summary>
     public GOTOCR2Options(GOTOCR2Options other)
     {
@@ -82,7 +92,9 @@ public class GOTOCR2Options : DocumentVLMOptions
         NumDecoderLayers = 24;
         VocabSize = 151860;
         MaxSequenceLength = 32768;
-        MaxGenerationLength = 4096;
+        MaxGenerationLength = PublishedAnswerLength;
+        MaxOutputTokens = PublishedAnswerLength;
+        MaxPages = int.MaxValue;
         DropoutRate = 0;
     }
 
@@ -139,6 +151,25 @@ public class GOTOCR2Options : DocumentVLMOptions
     /// <summary>The tokenizer, when it does not come from <see cref="Pretrained"/>. Text needs one of the two.</summary>
     public ITokenizer? Tokenizer { get; set; }
 
+    // Keep the two settings independent for copying and deserialization. A legacy caller
+    // that supplies only MaxGenerationLength must not be overridden by the alias default.
+    internal int AnswerLength
+    {
+        get
+        {
+            if (MaxGenerationLength <= 0)
+                throw new ArgumentException("MaxGenerationLength must be positive.", nameof(MaxGenerationLength));
+            if (MaxOutputTokens <= 0)
+                throw new ArgumentException("MaxOutputTokens must be positive.", nameof(MaxOutputTokens));
+            if (MaxGenerationLength != PublishedAnswerLength && MaxOutputTokens != PublishedAnswerLength &&
+                MaxGenerationLength != MaxOutputTokens)
+                throw new ArgumentException(
+                    $"MaxOutputTokens ({MaxOutputTokens}) and MaxGenerationLength ({MaxGenerationLength}) must agree when both differ from {PublishedAnswerLength}.",
+                    nameof(MaxOutputTokens));
+            return MaxOutputTokens == PublishedAnswerLength ? MaxGenerationLength : MaxOutputTokens;
+        }
+    }
+
     /// <summary>Throws if the configuration cannot build GOT-OCR2.</summary>
     public void Validate()
     {
@@ -163,8 +194,9 @@ public class GOTOCR2Options : DocumentVLMOptions
         int imageTokens = (ImageSize / PatchSize / 4) * (ImageSize / PatchSize / 4);
         if (imageTokens + 64 > MaxSequenceLength)
             throw new ArgumentException($"{imageTokens} image tokens leave too little of MaxSequenceLength ({MaxSequenceLength}) for the prompt and answer.", nameof(MaxSequenceLength));
-        if (MaxGenerationLength <= 0)
-            throw new ArgumentException("MaxGenerationLength must be positive.", nameof(MaxGenerationLength));
+        _ = AnswerLength;
+        if (MaxPages <= 0)
+            throw new ArgumentException("MaxPages must be positive.", nameof(MaxPages));
         if (VocabSize <= 0)
             throw new ArgumentException("VocabSize must be positive.", nameof(VocabSize));
         if (!(DropoutRate >= 0 && DropoutRate < 1))
@@ -178,10 +210,6 @@ public class GOTOCR2Options : DocumentVLMOptions
         if (SystemPrompt is null)
             throw new ArgumentException("SystemPrompt must not be null; use an empty text for no system message.", nameof(SystemPrompt));
         var defaults = new DocumentVLMOptions();
-        if (MaxOutputTokens != defaults.MaxOutputTokens)
-            throw new ArgumentException($"MaxOutputTokens is not used by GOT-OCR2: set {nameof(MaxGenerationLength)}.", nameof(MaxOutputTokens));
-        if (MaxPages != defaults.MaxPages)
-            throw new ArgumentException("MaxPages is not used by GOT-OCR2: ReadPages takes any number that fits in MaxSequenceLength.", nameof(MaxPages));
         if (IsOcrFree != defaults.IsOcrFree || ArchitectureType != defaults.ArchitectureType)
             throw new ArgumentException("GOT-OCR2 always reads the image itself, without another OCR step, and its architecture type is fixed.", nameof(IsOcrFree));
     }

@@ -507,7 +507,6 @@ internal static class OptionsFidelityBaselines
             "AiDotNet.Video.Options.VideoGigaGANOptions.DropoutRate",
             "AiDotNet.Video.Options.VideoGigaGANOptions.ModelPath",
             "AiDotNet.Video.Options.XVFIOptions.ModelPath",
-            "AiDotNet.VisionLanguage.Document.DocumentVLMOptions.MaxOutputTokens",
             "AiDotNet.VisionLanguage.Document.MPLUGDocOwl15Options.AbstractorDim",
             "AiDotNet.VisionLanguage.Document.MPLUGDocOwl15Options.NumAbstractorLayers",
             "AiDotNet.VisionLanguage.Document.MPLUGDocOwl2Options.AbstractorDim",

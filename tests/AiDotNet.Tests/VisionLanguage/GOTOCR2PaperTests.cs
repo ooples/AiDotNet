@@ -8,6 +8,7 @@ using AiDotNet.Enums;
 using AiDotNet.ModelLoading.Pretrained;
 using AiDotNet.Models.Options;
 using AiDotNet.NeuralNetworks;
+using AiDotNet.NeuralNetworks.Generation;
 using AiDotNet.Optimizers;
 using AiDotNet.Tensors.LinearAlgebra;
 using AiDotNet.Tests.ModelFamilyTests.Base;
@@ -49,6 +50,12 @@ public sealed class GOTOCR2PaperTests : IDisposable
             return OptionSensitivityOutcome.Sensitive;
         }
 
+        if (option is nameof(GOTOCR2Options.MaxPages) or nameof(GOTOCR2Options.MaxOutputTokens))
+        {
+            CheckDocumentLimit(option);
+            return OptionSensitivityOutcome.Sensitive;
+        }
+
         if (option != nameof(GOTOCR2Options.FormatOutput))
             return VisualChatReference.CheckChatOption(option, Small(tokenizer: Characters()), Create);
 
@@ -64,6 +71,38 @@ public sealed class GOTOCR2PaperTests : IDisposable
             Assert.Contains(formatted ? "OCR with format: " : "OCR: ", Assert.Single(tokenizer.Texts));
         }
         return OptionSensitivityOutcome.Sensitive;
+    }
+
+    // First-token scores cannot show how long a response is or how many pages can be
+    // read together. Hold the model and inputs fixed, vary just one limit and generate.
+    private static void CheckDocumentLimit(string option)
+    {
+        var page = new Tensor<double>(new[] { 3, 30, 44 });
+        var pair = new[] { page, page };
+        var settings = Small(tokenizer: Characters());
+        settings.Seed = 71;
+        settings.MaxGenerationLength = new GOTOCR2Options().MaxGenerationLength;
+        settings.MaxOutputTokens = 2;
+        settings.MaxPages = 2;
+        var decoding = new TextGenerationOptions { StopTokenIds = Array.Empty<int>(), Sample = false };
+        using var control = Create(settings);
+        Assert.Equal(2, control.AnswerAlternatives(pair, "OCR: ", 1, decoding).Single().TokenCount);
+
+        var adjusted = new GOTOCR2Options(settings);
+        if (option == nameof(GOTOCR2Options.MaxPages))
+        {
+            adjusted.MaxPages = 1;
+            using var single = Create(adjusted);
+            Assert.Equal(2, single.AnswerAlternatives(new[] { page }, "OCR: ", 1, decoding).Single().TokenCount);
+            Assert.Contains(nameof(GOTOCR2Options.MaxPages), Assert.Throws<ArgumentException>(
+                () => single.AnswerAlternatives(pair, "OCR: ", 1, decoding)).Message);
+        }
+        else
+        {
+            adjusted.MaxOutputTokens = 1;
+            using var shorter = Create(adjusted);
+            Assert.Equal(1, shorter.AnswerAlternatives(pair, "OCR: ", 1, decoding).Single().TokenCount);
+        }
     }
 
     private static GOTOCR2Options Small(PretrainedSource? source = null, ITokenizer? tokenizer = null) => new()
@@ -196,6 +235,74 @@ public sealed class GOTOCR2PaperTests : IDisposable
         Assert.Contains(tokenizer.Texts, text => text.Contains("</img>\nOCR with format: <|im_end|>"));
     }
 
+    [Fact(Timeout = 60000)]
+    public async Task DocumentLimits_ReachTheBuilderAndCountSourcePages()
+    {
+        var settings = Small(_reference.Checkpoint(), Characters());
+        settings.MaxGenerationLength = 4096;
+        settings.MaxOutputTokens = 2;
+        settings.MaxPages = 1;
+        using var model = Create(settings);
+        var result = new AiModelBuilder<double, Tensor<double>, Tensor<double>>()
+            .ConfigureModel(model)
+            .BuildForInference();
+        var page = _reference.Image(1);
+        var pages = new[] { page, _reference.Image(3) };
+        var decoding = new TextGenerationOptions { StopTokenIds = Array.Empty<int>(), Sample = false };
+        Assert.Equal(2, model.MaxGenerationLength);
+        Assert.Equal(2, result.AnswerQuestionAlternatives(page, "OCR: ", 1, decoding).Single().TokenCount);
+        decoding.MaxNewTokens = 3;
+        Assert.Equal(3, result.AnswerQuestionAlternatives(page, "OCR: ", 1, decoding).Single().TokenCount);
+        Assert.Equal(4096, settings.MaxGenerationLength);
+        Assert.Equal(2, settings.MaxOutputTokens);
+
+        Assert.Contains("MaxPages", Assert.Throws<ArgumentException>(() => model.ReadPages(pages)).Message);
+        Assert.Contains("MaxPages", Assert.Throws<ArgumentException>(() => result.AnswerQuestion(pages, "OCR: ")).Message);
+        Assert.Contains("MaxPages", Assert.Throws<ArgumentException>(
+            () => result.AnswerQuestionAlternatives(pages, "OCR: ", 1, decoding)).Message);
+        Assert.Contains("MaxPages", (await Assert.ThrowsAsync<ArgumentException>(() => result.AsChatClient().GetResponseAsync(new[]
+        {
+            new ChatMessage(ChatRole.User, new AiContent[] { _reference.Bitmap(1), new TextContent("Read") }),
+            ChatMessage.Assistant("OK"),
+            new ChatMessage(ChatRole.User, new AiContent[] { _reference.Bitmap(3), new TextContent("and this") }),
+        }))).Message);
+
+        // The wide image is split into several crops, all from the same physical page.
+        var wide = _reference.Image(2);
+        Assert.True(model.Network.Cut(wide, 1, 6).Count > 1);
+        model.ReadText(wide, new OcrRequest { CutIntoSquares = true }, decoding);
+        using var copied = Assert.IsType<GOTOCR2<double>>(AiDotNet.Models.CloneEngine.CopyConfiguration(model));
+        Assert.Equal(2, copied.MaxGenerationLength);
+        Assert.Contains("MaxPages", Assert.Throws<ArgumentException>(() => copied.ReadPages(pages)).Message);
+    }
+
+    [Fact(Timeout = 60000)]
+    public async Task AnswerLength_AcceptsEitherOptionAndRejectsConflicts()
+    {
+        await Task.Yield();
+        var defaults = new GOTOCR2Options();
+        Assert.Equal(4096, defaults.MaxGenerationLength);
+        Assert.Equal(4096, defaults.MaxOutputTokens);
+        // Configurations saved before the alias was supported may set only the
+        // generation length. Reading or copying the options must preserve that intent.
+        var original = Small(tokenizer: Characters());
+        using var legacy = Create(original);
+        Assert.Equal(40, legacy.MaxGenerationLength);
+        using var equal = Create(new GOTOCR2Options(original) { MaxOutputTokens = 40 });
+        Assert.Equal(40, equal.MaxGenerationLength);
+        var saved = Small();
+        saved.MaxGenerationLength = 4096;
+        saved.MaxOutputTokens = 3;
+        saved.MaxPages = 2;
+        var restored = Assert.IsType<GOTOCR2Options>(JObject.FromObject(saved).ToObject<GOTOCR2Options>());
+        using var reloaded = Create(restored);
+        Assert.Equal(3, reloaded.MaxGenerationLength);
+        Assert.Equal(2, restored.MaxPages);
+        var conflict = Assert.Throws<ArgumentException>(() => Create(new GOTOCR2Options(original) { MaxOutputTokens = 7 }));
+        Assert.Contains(nameof(GOTOCR2Options.MaxGenerationLength), conflict.Message);
+        Assert.Contains(nameof(GOTOCR2Options.MaxOutputTokens), conflict.Message);
+    }
+
     [Fact(Timeout = 600000)]
     public async Task SavedAndClonedModels_PredictTheSame_AndOldFilesAreRefused()
     {
@@ -280,8 +387,11 @@ public sealed class GOTOCR2PaperTests : IDisposable
             Assert.ThrowsAny<ArgumentException>(() => Create(options));
         }
         Refused(o => o.DropoutRate = 1);
-        Refused(o => o.MaxOutputTokens = 7);
-        Refused(o => o.MaxPages = 7);
+        Refused(o => o.MaxOutputTokens = 0);
+        Refused(o => o.MaxOutputTokens = -1);
+        Refused(o => o.MaxGenerationLength = 0);
+        Refused(o => o.MaxPages = 0);
+        Refused(o => o.MaxPages = -1);
         Refused(o => o.IsOcrFree = !o.IsOcrFree);
         Refused(o => o.ImageStd = new double[] { 1, 0, 1 });
         Refused(o => o.ImageStd = new[] { 1, double.PositiveInfinity, 1 });

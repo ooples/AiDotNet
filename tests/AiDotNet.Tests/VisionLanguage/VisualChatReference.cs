@@ -127,10 +127,6 @@ internal sealed class VisualChatReference : IDisposable
                 change = () => got.IsOcrFree = !got.IsOcrFree;
                 reason = "without another OCR";
                 break;
-            case nameof(DocumentVLMOptions.MaxPages) when settings is GOTOCR2Options pages:
-                change = () => pages.MaxPages++;
-                reason = "ReadPages";
-                break;
             default:
                 return null;
         }
