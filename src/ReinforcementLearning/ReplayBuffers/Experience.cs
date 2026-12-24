@@ -44,6 +44,7 @@ public record Experience<T, TState, TAction>(
     bool Done)
 {
     private bool[]? _nextLegalActions;
+    private int _steps = 1;
 
     /// <summary>Snapshot of legal next-state actions; null means unrestricted or terminal.</summary>
     public bool[]? NextLegalActions
@@ -84,7 +85,11 @@ public record Experience<T, TState, TAction>(
     /// The number of rewards summed in <see cref="Reward"/>: 1, or up to n for an n-step return. The value of
     /// <see cref="NextState"/> is discounted by gamma to this power.
     /// </summary>
-    public int Steps { get; init; } = 1;
+    public int Steps
+    {
+        get => _steps;
+        init => _steps = value > 0 ? value : throw new ArgumentOutOfRangeException(nameof(Steps), value, "A transition spans at least one step.");
+    }
 }
 
 /// <summary>

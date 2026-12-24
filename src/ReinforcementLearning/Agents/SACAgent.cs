@@ -116,6 +116,13 @@ public partial class SACAgent<T> : ContinuousOffPolicyAgentBase<T>
         CreateNetworkOptimizer(_options.QLearningRate));
 
     /// <inheritdoc/>
+    protected override void RegisterState(AiDotNet.Models.ModelStateRegistry<T> state)
+    {
+        base.RegisterState(state);
+        _alphaOptimizer?.RegisterState(state, "SACAgent.alphaOptimizer");
+    }
+
+    /// <inheritdoc/>
     protected override void RegisterComponents()
     {
         RegisterParameterComponent(ActorId, _actor);

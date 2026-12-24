@@ -508,12 +508,17 @@ public partial class QMIXAgent<T> : DeepReinforcementLearningAgentBase<T>, IGrad
 
     private void RestoreEpisodes(int[] layout, Tensor<T>? rows)
     {
-        Array.Clear(_episodes, 0, _episodes.Length);
-        if (rows is null) return;
+        if (rows is null)
+        {
+            if (layout.Length != 0) throw new InvalidDataException("The saved QMIX episode rows are missing.");
+            Array.Clear(_episodes, 0, _episodes.Length);
+            return;
+        }
         int agents = _options.NumAgents, width = _options.StateSize, stateWidth = _options.GlobalStateSize;
         if (rows.Rank != 2 || rows.Shape[1] != agents * width + stateWidth + 1)
             throw new InvalidDataException("The saved QMIX episodes do not fit the agent's options.");
         var stored = RLTensorOps.Rows(rows, rows.Shape[0]);
+        var decoded = new List<Episode>();
         int next = 0, row = 0;
         for (int slot = 0; next < layout.Length; slot++)
         {
@@ -523,18 +528,23 @@ public partial class QMIXAgent<T> : DeepReinforcementLearningAgentBase<T>, IGrad
             bool terminated = layout[next + 1] != 0;
             next += 2;
             var actions = Enumerable.Range(0, length).Select(t => layout.Skip(next + t * agents).Take(agents).ToArray()).ToArray();
+            if (actions.Any(step => step.Any(action => action < 0 || action >= _options.ActionSize)))
+                throw new InvalidDataException("A saved QMIX action is outside the configured action space.");
             next += length * agents;
             var own = stored.GetRange(row, length + 1);
             row += length + 1;
-            _episodes[slot] = new Episode
+            decoded.Add(new Episode
             {
                 Observations = own.Select(values => Enumerable.Range(0, agents).Select(i => values.GetSubVector(i * width, width)).ToArray()).ToArray(),
                 States = own.Select(values => values.GetSubVector(agents * width, stateWidth)).ToArray(),
                 Actions = actions,
                 Rewards = own.Take(length).Select(values => RLTensorOps.FirstValue(values.GetSubVector(agents * width + stateWidth, 1).AsTensor())).ToArray(),
                 Terminated = terminated,
-            };
+            });
         }
+        if (row != stored.Count) throw new InvalidDataException("The saved QMIX episode layout leaves unused rows.");
+        Array.Clear(_episodes, 0, _episodes.Length);
+        decoded.CopyTo(_episodes);
     }
 
     // pymarl's ReplayBuffer.sample: the buffer in slot order when it holds exactly a batch, else a batch drawn without

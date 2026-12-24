@@ -98,8 +98,8 @@ public abstract partial class OffPolicyAgentBase<T> : DeepReinforcementLearningA
     protected override void RegisterState(AiDotNet.Models.ModelStateRegistry<T> state)
     {
         base.RegisterState(state);
-        if (_offPolicyOptions.SaveReplayBuffer)
-            ReplayBufferPersistence.Declare(state, "OffPolicyAgentBase.replay", () => _replay);
+        ReplayBufferPersistence.Declare(state, "OffPolicyAgentBase.replay", () => _replay,
+            restored => _replay = restored, _offPolicyOptions.Seed, _offPolicyOptions.SaveReplayBuffer);
         for (int i = 0; i < _optimizers.Count; i++)
         {
             var optimizer = _optimizers[i];
@@ -124,11 +124,23 @@ public abstract partial class OffPolicyAgentBase<T> : DeepReinforcementLearningA
     public override void StoreExperience(
         Vector<T> state, Vector<T> action, T reward, Vector<T> nextState, bool terminated, bool truncated)
     {
-        AddToReplay(new Experience<T, Vector<T>, Vector<T>>(state, action, reward, nextState, terminated)
+        CheckWidth(state, _offPolicyOptions.StateSize, nameof(state));
+        CheckWidth(action, _offPolicyOptions.ActionSize, nameof(action));
+        CheckWidth(nextState, _offPolicyOptions.StateSize, nameof(nextState));
+        // Environments can reuse their vectors on the very next step. The replay buffer
+        // and Rainbow's unfinished n-step returns must both see the values at this step.
+        AddToReplay(new Experience<T, Vector<T>, Vector<T>>(state.Clone(), action.Clone(), reward, nextState.Clone(), terminated)
         {
             Truncated = truncated && !terminated,
         });
         _environmentSteps++;
+
+        static void CheckWidth(Vector<T> vector, int width, string name)
+        {
+            if (vector is null) throw new ArgumentNullException(name);
+            if (vector.Length != width)
+                throw new ArgumentException($"Expected {width} elements, received {vector.Length}.", name);
+        }
     }
 
     /// <summary>Puts a new one-step transition into the buffer.</summary>
@@ -269,7 +281,20 @@ public abstract partial class OffPolicyAgentBase<T> : DeepReinforcementLearningA
             _priorityBetaFinal = NumOps.ToDouble(priority.FinalBeta);
             _priorityBetaSteps = Positive(priority.BetaAnnealingSteps, nameof(priority.BetaAnnealingSteps));
             _priorityEpsilon = NumOps.ToDouble(priority.PriorityEpsilon);
-            _replay = new PrioritizedReplayBuffer<T>(_replay.Capacity, _offPolicyOptions.Seed, NumOps.ToDouble(priority.Alpha));
+            double alpha = NumOps.ToDouble(priority.Alpha);
+            if (_replay is PrioritizedReplayBuffer<T> current)
+            {
+                current.SetAlpha(alpha);
+            }
+            else
+            {
+                var replacement = new PrioritizedReplayBuffer<T>(_replay.Capacity, _offPolicyOptions.Seed, alpha);
+                if (_replay is IReplayBufferState<T, Vector<T>, Vector<T>> previous)
+                    replacement.Restore(previous.Entries, previous.Cursor, maximum: null);
+                else if (_replay.Count != 0)
+                    throw new InvalidOperationException("Cannot switch a nonempty custom replay buffer to prioritized replay without access to its entries.");
+                _replay = replacement;
+            }
         }
 
         if (options.TargetNetworkConfig is { } target)

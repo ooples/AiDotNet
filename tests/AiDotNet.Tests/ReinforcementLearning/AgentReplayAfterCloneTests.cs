@@ -1,11 +1,16 @@
 using System;
+using System.IO;
 using System.Linq;
+using AiDotNet.Configuration;
+using AiDotNet.Models;
 using AiDotNet.Models.Options;
 using AiDotNet.ReinforcementLearning.Agents;
 using AiDotNet.ReinforcementLearning.Agents.CQL;
 using AiDotNet.ReinforcementLearning.Agents.IQL;
 using AiDotNet.ReinforcementLearning.Agents.MADDPG;
 using AiDotNet.ReinforcementLearning.Agents.QMIX;
+using AiDotNet.ReinforcementLearning.Agents.Rainbow;
+using AiDotNet.ReinforcementLearning.ReplayBuffers;
 using AiDotNet.Tensors.LinearAlgebra;
 using Xunit;
 
@@ -17,6 +22,129 @@ namespace AiDotNet.Tests.ReinforcementLearning;
 public class AgentReplayAfterCloneTests
 {
     private const int Transitions = 8;
+
+    [Fact]
+    public void ReplayState_PreservesNativePrecisionAndHistoricalPriority()
+    {
+        var source = new PrioritizedReplayBuffer<float>(3, seed: 9, alpha: 0.789123456789);
+        var state = new Vector<float>(new[] { 2.0f });
+        var transition = new Experience<float>(state, state, 1f, state, false);
+        Assert.Equal(1, transition.Steps);
+        Assert.Throws<ArgumentOutOfRangeException>(() => transition with { Steps = 0 });
+        Assert.Throws<ArgumentOutOfRangeException>(() => transition with { Steps = -1 });
+        source.Add(transition with { Steps = 16_777_217 });
+        source.Add(transition);
+        const double maximum = 37.123456789123;
+        source.UpdatePriorities([0], [maximum], 0.0);
+        source.UpdatePriorities([0], [0.123456789123], 0.0);
+        source.Sample(1); // Advance the replay generator too.
+
+        IReplayBuffer<float, Vector<float>, Vector<float>> target =
+            new UniformReplayBuffer<float, Vector<float>, Vector<float>>(10, seed: 9);
+        var saved = new ModelStateRegistry<float>();
+        var restored = new ModelStateRegistry<float>();
+        ReplayBufferPersistence.Declare(saved, "replay", () => source);
+        ReplayBufferPersistence.Declare(restored, "replay", () => target, buffer => target = buffer, seed: 9);
+        CopyState(saved, restored);
+        var replay = Assert.IsType<PrioritizedReplayBuffer<float>>(target);
+        Assert.Equal(source.Capacity, replay.Capacity);
+        Assert.Equal(source.Alpha, replay.Alpha);
+        var entries = ((IReplayBufferState<float, Vector<float>, Vector<float>>)replay).Entries;
+        Assert.Equal(16_777_217, entries[0].Steps);
+        Assert.Equal(0.123456789123, entries[0].Priority);
+        source.Add(transition with { Reward = 3f });
+        replay.Add(transition with { Reward = 3f });
+        Assert.Equal(maximum, entries[2].Priority);
+        var expected = source.Sample(32, source.Alpha, 0.5);
+        var actual = replay.Sample(32, replay.Alpha, 0.5);
+        Assert.Equal(expected.Indices, actual.Indices);
+        Assert.Equal(expected.Weights, actual.Weights);
+    }
+
+    [Fact]
+    public void ScalarAdam_RestoresBothMomentsAndBiasCorrection()
+    {
+        var original = new ScalarAdam(0.01);
+        var resumed = new ScalarAdam(0.01);
+        double value = original.Step(original.Step(1.0, 0.5), -0.125);
+        var saved = new ModelStateRegistry<float>();
+        var restored = new ModelStateRegistry<float>();
+        original.RegisterState(saved, "alpha");
+        resumed.RegisterState(restored, "alpha");
+        CopyState(saved, restored);
+        Assert.Equal(original.Step(value, 1.1), resumed.Step(value, 1.1));
+    }
+
+    private static void CopyState(ModelStateRegistry<float> saved, ModelStateRegistry<float> restored)
+    {
+        using var stream = new MemoryStream();
+        using (var writer = new BinaryWriter(stream, System.Text.Encoding.UTF8, leaveOpen: true)) saved.WriteAll(writer);
+        stream.Position = 0;
+        using var reader = new BinaryReader(stream);
+        restored.ReadAll(reader);
+    }
+
+    private static RainbowDQNOptions<double> Rainbow(int nSteps) => new()
+    {
+        StateSize = 3, ActionSize = 2, UseDistributional = false, NSteps = nSteps, BatchSize = 1,
+        WarmupSteps = 0, TrainFrequency = 1, ReplayBufferSize = 16, Seed = 3, UseNoisyNetworks = false,
+        SharedLayers = [8], ValueStreamLayers = [4], AdvantageStreamLayers = [4],
+    };
+
+    [Fact]
+    public void MalformedTransitions_DoNotAdvanceTheAgent_AndGenericTargetsCanTrain()
+    {
+        using var agent = new RainbowDQNAgent<double>(Rainbow(1));
+        var state = Values(3, 1);
+        var action = Values(2, 2);
+        Assert.Throws<ArgumentNullException>(() => agent.StoreExperience(null!, action, 1, state, false));
+        Assert.Throws<ArgumentNullException>(() => agent.StoreExperience(state, null!, 1, state, false, true));
+        Assert.Throws<ArgumentNullException>(() => agent.StoreExperience(state, action, 1, null!, false));
+        Assert.Throws<ArgumentException>(() => agent.StoreExperience(action, action, 1, state, false));
+        Assert.Throws<ArgumentException>(() => agent.StoreExperience(state, state, 1, state, false, true));
+        Assert.Throws<ArgumentException>(() => agent.StoreExperience(state, action, 1, action, false));
+        Assert.Equal(0.0, agent.GetMetrics()["Steps"]);
+        Assert.Equal(0.0, agent.GetMetrics()["ReplayBufferSize"]);
+        agent.Train(state, new Vector<double>(new[] { 0.1, 0.2, 1.0 }));
+        Assert.Equal(1.0, agent.GetMetrics()["Steps"]);
+        Assert.Equal(1.0, agent.GetMetrics()["ReplayBufferSize"]);
+        Assert.Equal(1.0, agent.GetMetrics()["Updates"]);
+    }
+
+    [Fact]
+    public void PendingReturns_AreIndependentOfCallerMutations()
+    {
+        var replay = new UniformReplayBuffer<double, Vector<double>, Vector<double>>(10, seed: 2);
+        using var agent = new RainbowDQNAgent<double>(Rainbow(2));
+        agent.ApplyTrainingOptions(new RLTrainingOptions<double> { ReplayBuffer = replay });
+        var state = Values(3, 1);
+        var action = Values(2, 2);
+        var next = Values(3, 3);
+        agent.StoreExperience(state, action, 0, next, false);
+        state[0] = action[0] = 999.0;
+        agent.StoreExperience(Values(3, 3), Values(2, 4), 1, next, false);
+        next[0] = 999.0;
+        var entry = Assert.Single(replay.Sample(1));
+        Assert.Equal(Values(3, 1)[0], entry.State[0]);
+        Assert.Equal(Values(2, 2)[0], entry.Action[0]);
+        Assert.Equal(Values(3, 3)[0], entry.NextState[0]);
+    }
+
+    [Fact]
+    public void PrioritizedTrainingOptions_PreserveExperienceAndContinuationAcrossClone()
+    {
+        var options = Rainbow(1);
+        options.UsePrioritizedReplay = false;
+        using var agent = new RainbowDQNAgent<double>(options);
+        Fill(agent, 3, 2);
+        var training = new RLTrainingOptions<double> { UsePrioritizedReplay = true };
+        agent.ApplyTrainingOptions(training);
+        agent.Train();
+        agent.ApplyTrainingOptions(training);
+        Assert.Equal((double)Transitions, agent.GetMetrics()["ReplayBufferSize"]);
+        using var clone = (RainbowDQNAgent<double>)agent.Clone();
+        for (int i = 0; i < 3; i++) Assert.Equal(agent.Train(), clone.Train(), 12);
+    }
 
     private static Vector<double> Values(int length, int salt)
         => new(Enumerable.Range(0, length).Select(i => Math.Sin(1.7 * salt + 0.9 * i)).ToArray());

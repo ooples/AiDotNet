@@ -30915,6 +30915,8 @@ AiDotNet.ReinforcementLearning.ReplayBuffers.PrioritizedReplayBuffer<T>.Sample(i
 AiDotNet.ReinforcementLearning.ReplayBuffers.PrioritizedReplayBuffer<T>.Sample(int batchSize, double alpha, double beta) -> (System.Collections.Generic.List<AiDotNet.ReinforcementLearning.ReplayBuffers.Experience<T, AiDotNet.Tensors.LinearAlgebra.Vector<T>!, AiDotNet.Tensors.LinearAlgebra.Vector<T>!>!>! Batch, System.Collections.Generic.List<int>! Indices, System.Collections.Generic.List<double>! Weights)
 AiDotNet.ReinforcementLearning.ReplayBuffers.UniformReplayBuffer<T, TState, TAction>.UniformReplayBuffer(int capacity, int? seed = null, bool sampleWithReplacement = false) -> void
 override AiDotNet.ReinforcementLearning.Agents.CQL.CQLAgent<T>.OnParametersRestored() -> void
+override AiDotNet.ReinforcementLearning.Agents.CQL.CQLAgent<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
+override AiDotNet.ReinforcementLearning.Agents.SAC.SACAgent<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
 override AiDotNet.ReinforcementLearning.Agents.ContinuousOffPolicyAgentBase<T>.ApplyGradients(AiDotNet.Tensors.LinearAlgebra.Vector<T>! gradients, T learningRate) -> void
 override AiDotNet.ReinforcementLearning.Agents.ContinuousOffPolicyAgentBase<T>.Train(AiDotNet.Tensors.LinearAlgebra.Vector<T>! state, AiDotNet.Tensors.LinearAlgebra.Vector<T>! target) -> void
 override AiDotNet.ReinforcementLearning.Agents.DDPG.DDPGAgent<T>.ResetEpisode() -> void

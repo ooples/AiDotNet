@@ -642,7 +642,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         int gradientAccumulationSteps,
         bool forceSave,
         int? fitSeed = null,
-        int? fitBatchSize = null)
+        int? fitBatchSize = null,
+        Action<Stream>? writeTrainingState = null)
     {
         if (_checkpointManager is null || _optimizer is null || _model is null)
         {
@@ -674,16 +675,27 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             fitSeed,
             fitBatchSize);
 
+        void SaveHere()
+        {
+            if (writeTrainingState is not null && _checkpointManager is CheckpointManagement.CheckpointManager<T, TInput, TOutput> stateManager)
+                stateManager.SaveWithTrainingState(_model, _optimizer, epoch, stepInt, metrics, metadata, writeTrainingState);
+            else
+                _checkpointManager.SaveCheckpoint(_model, _optimizer, epoch, stepInt, metrics, metadata);
+        }
+
         if (distBackend is null || singleProcess)
         {
             AddStochasticCheckpointState(metadata, null);
             if (forceSave)
             {
-                _checkpointManager.SaveCheckpoint(_model, _optimizer, epoch, stepInt, metrics, metadata);
+                SaveHere();
                 _checkpointManager.UpdateAutoSaveState(stepInt, metricValue, minimizeMetric);
                 return true;
             }
 
+            if (writeTrainingState is not null && _checkpointManager is CheckpointManagement.CheckpointManager<T, TInput, TOutput> stateManager)
+                return stateManager.TryAutoSaveWithTrainingState(
+                    _model, _optimizer, epoch, stepInt, metrics, metricValue, minimizeMetric, metadata, writeTrainingState) is not null;
             var checkpointId = _checkpointManager.TryAutoSaveCheckpoint(
                 _model,
                 _optimizer,
@@ -732,7 +744,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 {
                     try
                     {
-                        _checkpointManager.SaveCheckpoint(_model, _optimizer, epoch, stepInt, metrics, metadata);
+                        SaveHere();
                         _checkpointManager.UpdateAutoSaveState(stepInt, metricValue, minimizeMetric);
                     }
                     catch (Exception ex)
@@ -753,7 +765,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                     try
                     {
                         _optimizer.Deserialize(consolidatedOptBytes);
-                        _checkpointManager.SaveCheckpoint(_model, _optimizer, epoch, stepInt, metrics, metadata);
+                        SaveHere();
                         _checkpointManager.UpdateAutoSaveState(stepInt, metricValue, minimizeMetric);
                     }
                     catch (Exception ex)
@@ -782,7 +794,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             {
                 try
                 {
-                    _checkpointManager.SaveCheckpoint(_model, _optimizer, epoch, stepInt, metrics, metadata);
+                    SaveHere();
                     _checkpointManager.UpdateAutoSaveState(stepInt, metricValue, minimizeMetric);
                 }
                 catch (Exception ex)
@@ -1627,7 +1639,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             int gradientAccumulationSteps,
             int? fitSeed,
             int? fitBatchSize,
-            StreamingQatSession? streamingQat = null)
+            StreamingQatSession? streamingQat = null,
+            Action<Stream>? writeTrainingState = null)
     {
         T lastLoss;
         if (distillationAccumulator is not null)
@@ -1687,7 +1700,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             gradientAccumulationSteps,
             forceSave: false,
             fitSeed: fitSeed,
-            fitBatchSize: fitBatchSize))
+            fitBatchSize: fitBatchSize,
+            writeTrainingState: writeTrainingState))
         {
             lastCheckpointStep = globalStep;
         }

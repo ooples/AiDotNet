@@ -2827,9 +2827,18 @@ public partial class AiModelBuilder<T, TInput, TOutput>
 
         using (ModelPersistenceGuard.InternalOperation())
         {
+            var pipeline = modelResult.PreprocessingInfo?.Pipeline;
+            Func<byte[], byte[]>? packAgent = null;
+            if (modelResult.Model is IRLAgent<T>
+                && pipeline?.GetStep("observation_normalizer") is ReinforcementLearning.Training.ObservationNormalizer<T>)
+            {
+                // Keep the fitted statistics inside the same authenticated ciphertext as the agent.
+                packAgent = bytes => ReinforcementLearning.Training.NormalizedAgentArtifact<T>.Pack(
+                    serializer, bytes, pipeline.ToJson());
+            }
             ModelLoader.SaveEncryptedWithMetadata(serializer, filePath, resolvedKey, inputShape, outputShape,
                 SerializationFormat.Binary, dynamicShapeInfo: null, decryptionToken,
-                ModelFileMetadata.FromExportConfig(_exportConfig, typeof(T)));
+                ModelFileMetadata.FromExportConfig(_exportConfig, typeof(T)), packAgent);
         }
 
         // Record trial operation only after save succeeded
@@ -2961,11 +2970,12 @@ public partial class AiModelBuilder<T, TInput, TOutput>
 
         byte[] data = File.ReadAllBytes(filePath);
         IModelSerializer model;
+        string? observationPipeline;
         using (ModelPersistenceGuard.InternalOperation())
         {
             try
             {
-                model = ModelLoader.LoadFromBytes<T>(data, resolvedKey, decryptionToken);
+                model = ModelLoader.LoadWithPreprocessing<T>(data, resolvedKey, decryptionToken, out observationPipeline);
             }
             catch (System.Security.Cryptography.CryptographicException) when (resolvedKey is not null)
             {
@@ -2974,7 +2984,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 string trialKey = GenerateTrialEncryptionKey();
                 if (trialKey != resolvedKey)
                 {
-                    model = ModelLoader.LoadFromBytes<T>(data, trialKey);
+                    model = ModelLoader.LoadWithPreprocessing<T>(data, trialKey, null, out observationPipeline);
                 }
                 else
                 {
@@ -2992,8 +3002,14 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 trialManager.RecordOperationOrThrow();
             }
 
-            var result = new AiModelResult<T, TInput, TOutput>();
-            result.Model = fullModel;
+            var result = observationPipeline is null
+                ? new AiModelResult<T, TInput, TOutput> { Model = fullModel }
+                : new AiModelResult<T, TInput, TOutput>(new AiModelResultOptions<T, TInput, TOutput>
+                {
+                    OptimizationResult = new OptimizationResult<T, TInput, TOutput> { BestSolution = fullModel },
+                    PreprocessingInfo = new PreprocessingInfo<T, TInput, TOutput>(
+                        PreprocessingPipeline<T, TInput, TInput>.FromJson(observationPipeline)),
+                });
             // After the model is set: the loss-attribution report measures it.
             AttachDiagnostics(result, trained: false);
 

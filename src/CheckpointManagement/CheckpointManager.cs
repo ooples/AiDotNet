@@ -46,16 +46,10 @@ public class CheckpointManager<T, TInput, TOutput> : CheckpointManagerBase<T, TI
     /// </summary>
     private const string FusedOptimizerSuffix = ".optfused";
 
-    /// <summary>The sidecar of the training run's own state (<see cref="TrainingStateWriter"/>).</summary>
+    /// <summary>The sidecar of the training run's own state.</summary>
     private const string TrainingSuffix = ".train";
 
-    /// <summary>
-    /// Writes state of the running training that belongs to neither the model nor the optimizer (a distillation run's
-    /// averaged weights and teacher) into every checkpoint saved while it is set.
-    /// </summary>
-    internal Action<Stream>? TrainingStateWriter { get; set; }
-
-    /// <summary>Opens the state <see cref="TrainingStateWriter"/> wrote with a checkpoint, or null when it has none.</summary>
+    /// <summary>Opens the training state written with a checkpoint, or null when it has none.</summary>
     internal Stream? OpenTrainingState(string checkpointId)
     {
         lock (SyncLock)
@@ -102,21 +96,28 @@ public class CheckpointManager<T, TInput, TOutput> : CheckpointManagerBase<T, TI
         return Save(new Checkpoint<T, TInput, TOutput>(model, optimizer, epoch, step, metrics, metadata), model);
     }
 
+    // Keep the writer local to the save: independent runs may share this manager.
+    internal string SaveWithTrainingState<TMetadata>(
+        IModel<TInput, TOutput, TMetadata> model, IOptimizer<T, TInput, TOutput> optimizer,
+        int epoch, int step, Dictionary<string, T> metrics, Dictionary<string, object>? metadata, Action<Stream> writer)
+        => Save(new Checkpoint<T, TInput, TOutput>(model, optimizer, epoch, step, metrics, metadata), model, writer);
+
     /// <summary>
     /// Saves a model that keeps its optimizer state itself, such as a reinforcement learning agent, which trains several
     /// networks with an optimizer each.
     /// </summary>
-    internal string SaveModelCheckpoint(ICheckpointableModel model, int epoch, int step, Dictionary<string, T> metrics)
+    internal string SaveModelCheckpoint(ICheckpointableModel model, int epoch, int step, Dictionary<string, T> metrics,
+        Action<Stream>? trainingState = null)
     {
         if (model == null)
             throw new ArgumentNullException(nameof(model));
 
         // The state goes into its own file, so the JSON names the model's type and does not repeat its fields.
         return Save(
-            new Checkpoint<T, TInput, TOutput>(model.GetType().Name, new Dictionary<string, object>(), null, epoch, step, metrics), model);
+            new Checkpoint<T, TInput, TOutput>(model.GetType().Name, new Dictionary<string, object>(), null, epoch, step, metrics), model, trainingState);
     }
 
-    private string Save(Checkpoint<T, TInput, TOutput> checkpoint, object model)
+    private string Save(Checkpoint<T, TInput, TOutput> checkpoint, object model, Action<Stream>? trainingState = null)
     {
         lock (SyncLock)
         {
@@ -160,7 +161,6 @@ public class CheckpointManager<T, TInput, TOutput> : CheckpointManagerBase<T, TI
                     });
                 if (model is ICheckpointableModel checkpointable)
                     Stage(StateSuffix, checkpointable.SaveState);
-                var trainingState = TrainingStateWriter;
                 if (trainingState is not null)
                     Stage(TrainingSuffix, trainingState);
                 Stage(string.Empty, stream => WriteJsonFile(checkpoint, stream));
@@ -543,6 +543,12 @@ public class CheckpointManager<T, TInput, TOutput> : CheckpointManagerBase<T, TI
         double? metricValue = null,
         bool shouldMinimize = true,
         Dictionary<string, object>? metadata = null)
+        => TryAutoSaveWithTrainingState(model, optimizer, epoch, step, metrics, metricValue, shouldMinimize, metadata, null);
+
+    internal string? TryAutoSaveWithTrainingState<TMetadata>(
+        IModel<TInput, TOutput, TMetadata> model, IOptimizer<T, TInput, TOutput> optimizer,
+        int epoch, int step, Dictionary<string, T> metrics, double? metricValue, bool shouldMinimize,
+        Dictionary<string, object>? metadata, Action<Stream>? writer)
     {
         if (model == null)
             throw new ArgumentNullException(nameof(model));
@@ -559,7 +565,9 @@ public class CheckpointManager<T, TInput, TOutput> : CheckpointManagerBase<T, TI
         }
 
         // Save the checkpoint
-        var checkpointId = SaveCheckpoint(model, optimizer, epoch, step, metrics, metadata);
+        var checkpointId = writer is null
+            ? SaveCheckpoint(model, optimizer, epoch, step, metrics, metadata)
+            : SaveWithTrainingState(model, optimizer, epoch, step, metrics, metadata, writer);
 
         // Update auto-save state for future checks
         UpdateAutoSaveState(step, effectiveMetricValue, shouldMinimize);
