@@ -15860,6 +15860,29 @@ override AiDotNet.ComputerVision.Segmentation.InstanceSegmentation.YOLO11Seg<T>.
 override AiDotNet.ComputerVision.Segmentation.InstanceSegmentation.YOLO26Seg<T>.RebindLayerAliases(System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.ILayer<T>!>! previousLayers, System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.ILayer<T>!>! replacementLayers) -> void
 override AiDotNet.ComputerVision.Segmentation.InstanceSegmentation.YOLOv12Seg<T>.RebindLayerAliases(System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.ILayer<T>!>! previousLayers, System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.ILayer<T>!>! replacementLayers) -> void
 override AiDotNet.ComputerVision.Segmentation.InstanceSegmentation.YOLOv8Seg<T>.RebindLayerAliases(System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.ILayer<T>!>! previousLayers, System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.ILayer<T>!>! replacementLayers) -> void
+AiDotNet.Models.Options.GradientBasedOptimizerOptions<T, TInput, TOutput>.LayerwiseLearningRateDecay.get -> double?
+AiDotNet.Models.Options.GradientBasedOptimizerOptions<T, TInput, TOutput>.LayerwiseLearningRateDecay.set -> void
+AiDotNet.Models.Options.GradientBasedOptimizerOptions<T, TInput, TOutput>.ExcludeBiasAndNormFromWeightDecay.get -> bool?
+AiDotNet.Models.Options.GradientBasedOptimizerOptions<T, TInput, TOutput>.ExcludeBiasAndNormFromWeightDecay.set -> void
+AiDotNet.Attributes.PaperOptimizerAttribute.ExcludeBiasAndNormFromWeightDecay.get -> bool
+AiDotNet.Attributes.PaperOptimizerAttribute.ExcludeBiasAndNormFromWeightDecay.set -> void
+virtual AiDotNet.NeuralNetworks.NeuralNetworkBase<T>.GetLearningRateDepthGroups() -> System.Collections.Generic.IReadOnlyList<System.Collections.Generic.IReadOnlyList<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!>!
+override AiDotNet.VisionLanguage.Encoders.DINOv3<T>.GetLearningRateDepthGroups() -> System.Collections.Generic.IReadOnlyList<System.Collections.Generic.IReadOnlyList<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!>!
+override AiDotNet.VisionLanguage.InstructionTuned.QwenVL<T>.GetLearningRateDepthGroups() -> System.Collections.Generic.IReadOnlyList<System.Collections.Generic.IReadOnlyList<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!>!
+override AiDotNet.VisionLanguage.InstructionTuned.MPLUGOwl2<T>.GetLearningRateDepthGroups() -> System.Collections.Generic.IReadOnlyList<System.Collections.Generic.IReadOnlyList<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!>!
+override AiDotNet.ComputerVision.Segmentation.Foundation.SAM<T>.GetLearningRateDepthGroups() -> System.Collections.Generic.IReadOnlyList<System.Collections.Generic.IReadOnlyList<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!>!
+override AiDotNet.VisionLanguage.Encoders.SAM<T>.GetLearningRateDepthGroups() -> System.Collections.Generic.IReadOnlyList<System.Collections.Generic.IReadOnlyList<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!>!
+override AiDotNet.ComputerVision.Segmentation.Mamba.VisionMamba<T>.GetLearningRateDepthGroups() -> System.Collections.Generic.IReadOnlyList<System.Collections.Generic.IReadOnlyList<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!>!
+override AiDotNet.Finance.NLP.FinBERT<T>.GetLearningRateDepthGroups() -> System.Collections.Generic.IReadOnlyList<System.Collections.Generic.IReadOnlyList<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!>!
+override AiDotNet.Video.Enhancement.MIAVSR<T>.SupportsFusedCompiledTraining.get -> bool
+*REMOVED*AiDotNet.VisionLanguage.Encoders.ContrastiveEncoderOptions.LearningRate.get -> double
+AiDotNet.VisionLanguage.Encoders.ContrastiveEncoderOptions.LearningRate.get -> double?
+*REMOVED*AiDotNet.VisionLanguage.Encoders.ContrastiveEncoderOptions.WeightDecay.get -> double
+AiDotNet.VisionLanguage.Encoders.ContrastiveEncoderOptions.WeightDecay.get -> double?
+*REMOVED*AiDotNet.VisionLanguage.Generative.GenerativeVLMOptions.LearningRate.get -> double
+AiDotNet.VisionLanguage.Generative.GenerativeVLMOptions.LearningRate.get -> double?
+*REMOVED*AiDotNet.VisionLanguage.Generative.GenerativeVLMOptions.WeightDecay.get -> double
+AiDotNet.VisionLanguage.Generative.GenerativeVLMOptions.WeightDecay.get -> double?
 override AiDotNet.ComputerVision.Segmentation.InstanceSegmentation.YOLOv9Seg<T>.RebindLayerAliases(System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.ILayer<T>!>! previousLayers, System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.ILayer<T>!>! replacementLayers) -> void
 *REMOVED*AiDotNet.Configuration.YamlModelConfig.TextToSpeech.get -> AiDotNet.Configuration.YamlTypeSection?
 *REMOVED*AiDotNet.Configuration.YamlModelConfig.TextToSpeech.set -> void

@@ -56,7 +56,7 @@ namespace AiDotNet.VisionLanguage.Encoders;
     Year = 2022,
     Authors = "Zhong et al."
 )]
-[PaperOptimizer(OptimizerKind.Sgd, LearningRate = 0.002, ReferenceBatchSize = 96,
+[PaperOptimizer(OptimizerKind.Sgd, LearningRate = RegionCLIPOptions.DefaultSgdLearningRate, ReferenceBatchSize = 96,
                 Source = "Zhong et al. 2021, Sec. 4.1: SGD with an image batch of 96, an initial "
                         + "learning rate of 0.002 and a maximum of 600k iterations.")]
 public partial class RegionCLIP<T> : VisionLanguageModelBase<T>, IContrastiveVisionLanguageModel<T>
@@ -120,7 +120,7 @@ public partial class RegionCLIP<T> : VisionLanguageModelBase<T>, IContrastiveVis
                 this,
                 new StochasticGradientDescentOptimizerOptions<T, Tensor<T>, Tensor<T>>
                 {
-                    InitialLearningRate = _options.LearningRate,
+                    InitialLearningRate = PaperOptimizerFactory.LearningRateFor(this, _options, OptimizerKind.Sgd),
                     UseAdaptiveLearningRate = false,
                 }));
         base.ImageSize = _options.ImageSize;
