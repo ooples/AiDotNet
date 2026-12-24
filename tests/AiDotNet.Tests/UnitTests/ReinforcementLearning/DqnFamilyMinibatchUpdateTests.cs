@@ -315,6 +315,7 @@ public class DqnFamilyMinibatchUpdateTests
         target.ReadAll(reader);
         Assert.Equal(1024.0, buffer.Alpha);
         Assert.Equal(1.0, Assert.Single(buffer.Sample(1)).Priority);
+    }
 
     private static T DeepQ<T, TNumber>(T options) where T : DeepQOptions<TNumber>
     {
