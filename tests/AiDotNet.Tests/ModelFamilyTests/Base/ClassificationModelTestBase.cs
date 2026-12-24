@@ -1080,7 +1080,17 @@ public abstract class ClassificationModelTestBase<T> : System.IDisposable
                 if (model is AiDotNet.TransferLearning.DomainAdaptation.IDomainAdaptiveClassifier<T> adaptive)
                     adaptive.SetTargetDomainData(targetX);
                 model.Train(x, y);
-            });
+            },
+            prepareOptions: options =>
+            {
+                if (option == "ClassWeights" && options is IClassWeightOptions weights)
+                {
+                    weights.ClassWeightMode = AiDotNet.Enums.ClassWeightMode.Custom;
+                    weights.ClassWeights = new Dictionary<double, double> { [0] = 3.0, [1] = 1.0 };
+                }
+            },
+            // An imbalanced training set needs a separate control from the ordinary balanced fixtures.
+            controlGroup: option is "ClassWeights" or "ClassWeightMode" ? option : null);
         OptionSensitivityHarness.AssertChangesObservableBehaviour(GetType(), option, probe);
     }
 
