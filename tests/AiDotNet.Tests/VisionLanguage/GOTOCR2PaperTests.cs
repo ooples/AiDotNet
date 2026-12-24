@@ -45,6 +45,23 @@ public sealed class GOTOCR2PaperTests : IDisposable
         new StochasticGradientDescentOptimizer<double, Tensor<double>, Tensor<double>>(null,
             new StochasticGradientDescentOptimizerOptions<double, Tensor<double>, Tensor<double>> { InitialLearningRate = 0.1, MaxIterations = 1, BatchSize = 2 }));
 
+    [Fact(Timeout = 60000)]
+    public async Task ConstructorTokenizer_TakesPrecedenceWithoutChangingTheCallersOptions()
+    {
+        await Task.Yield();
+        var configured = Characters();
+        var supplied = Characters();
+        var options = Small(tokenizer: configured);
+        using var model = new GOTOCR2<double>(
+            new NeuralNetworkArchitecture<double>(InputType.ThreeDimensional, NeuralNetworkTaskType.TextGeneration,
+                inputHeight: 30, inputWidth: 44, inputDepth: 3, outputSize: 102), options, tokenizer: supplied);
+
+        model.ReadText(_reference.Image(0), options: new() { MaxNewTokens = 1 });
+        Assert.NotEmpty(supplied.Texts);
+        Assert.Empty(configured.Texts);
+        Assert.Same(configured, options.Tokenizer);
+    }
+
     private Tensor<double> Batch() => new(_reference.Image(0).ToArray().Concat(_reference.Image(1).ToArray()).ToArray(), new[] { 2, 3, 30, 44 });
 
     private Tensor<double> Answers() => new(

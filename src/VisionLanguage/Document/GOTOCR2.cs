@@ -81,12 +81,15 @@ public partial class GOTOCR2<T> : VisualChatModelBase<T>, IVisualEncoder<T>
     /// <param name="architecture">The architecture.</param>
     /// <param name="modelPath">The path of the ONNX file.</param>
     /// <param name="options">The options; null for the defaults.</param>
-    public GOTOCR2(NeuralNetworkArchitecture<T> architecture, string modelPath, GOTOCR2Options? options = null)
+    /// <param name="tokenizer">Overrides the tokenizer in <paramref name="options"/>. ONNX prediction consumes tensors.</param>
+    public GOTOCR2(NeuralNetworkArchitecture<T> architecture, string modelPath, GOTOCR2Options? options = null,
+        ITokenizer? tokenizer = null)
         : base(architecture)
     {
         if (string.IsNullOrWhiteSpace(modelPath)) throw new ArgumentException("Model path cannot be null or empty.", nameof(modelPath));
         if (!File.Exists(modelPath)) throw new FileNotFoundException($"ONNX model not found: {modelPath}", modelPath);
         _options = new GOTOCR2Options(options ?? new GOTOCR2Options()) { ModelPath = modelPath };
+        if (tokenizer is not null) _options.Tokenizer = tokenizer;
         Options = _options;
         _options.Validate();
         base.ImageSize = _options.ImageSize;
@@ -99,11 +102,14 @@ public partial class GOTOCR2<T> : VisualChatModelBase<T>, IVisualEncoder<T>
     /// <param name="architecture">The architecture.</param>
     /// <param name="options">The options; null for the published model's sizes.</param>
     /// <param name="optimizer">The optimizer; null for the paper's AdamW with a cosine schedule.</param>
+    /// <param name="tokenizer">Overrides the tokenizer in <paramref name="options"/> for this model only.</param>
     public GOTOCR2(NeuralNetworkArchitecture<T> architecture, GOTOCR2Options? options = null,
-        IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null)
+        IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null, ITokenizer? tokenizer = null)
         : base(architecture)
     {
-        _options = options ?? new GOTOCR2Options();
+        _options = tokenizer is null
+            ? options ?? new GOTOCR2Options()
+            : new GOTOCR2Options(options ?? new GOTOCR2Options()) { Tokenizer = tokenizer };
         Options = _options;
         _options.Validate();
         _useNativeMode = true;
