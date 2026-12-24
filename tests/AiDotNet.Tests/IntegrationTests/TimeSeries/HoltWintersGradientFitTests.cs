@@ -1,5 +1,7 @@
 using System;
+using System.Collections.Generic;
 using System.Linq;
+using AiDotNet.Enums;
 using AiDotNet.Models.Options;
 using AiDotNet.Tensors.LinearAlgebra;
 using AiDotNet.TimeSeries;
@@ -30,36 +32,58 @@ public class HoltWintersGradientFitTests
         return y;
     }
 
-    [Theory]
-    [InlineData(true, 1)]
-    [InlineData(true, 12)]
-    [InlineData(false, 1)]
-    [InlineData(false, 12)]
-    public void Objective_gradient_matches_central_differences(bool additive, int horizon)
+    public static TheoryData<TrendComponent, bool, SeasonalComponent?, int> Forms()
     {
-        var y = IssueSeries(240);
-        const int period = 12;
-        var (level, trend, seasonal) = HoltWintersEstimation.InitialState(y, true, period, additive);
-        var objective = new HoltWintersObjective(
-            y, true, period, horizon, additive, 0, 1, 2, 3, 4, 5, 0, 0, 0, 0, 0, seasonal);
-        var x = new double[17];
-        x[0] = 0.3;
-        x[1] = 0.1;
-        x[2] = 0.2;
-        x[3] = level;
-        x[4] = trend;
-        Array.Copy(seasonal, 0, x, 5, period);
+        var data = new TheoryData<TrendComponent, bool, SeasonalComponent?, int>();
+        foreach (TrendComponent trend in new[] { TrendComponent.None, TrendComponent.Additive, TrendComponent.Multiplicative })
+        {
+            foreach (bool damped in trend == TrendComponent.None ? new[] { false } : new[] { false, true })
+            {
+                foreach (SeasonalComponent? season in new SeasonalComponent?[] { null, SeasonalComponent.Additive, SeasonalComponent.Multiplicative })
+                {
+                    data.Add(trend, damped, season, 1);
+                    data.Add(trend, damped, season, 12);
+                }
+            }
+        }
 
-        var gradient = new double[17];
+        return data;
+    }
+
+    [Theory]
+    [MemberData(nameof(Forms))]
+    public void Objective_gradient_matches_central_differences(TrendComponent trend, bool damped, SeasonalComponent? season, int horizon)
+    {
+        double[] y = IssueSeries(120).Select(value => value + 20.0).ToArray();
+        var form = new HoltWintersForm(trend, damped, season is null ? 0 : 12, season != SeasonalComponent.Multiplicative);
+        HoltWintersPoint start = HoltWintersEstimation.InitialState(y, form);
+        var layout = new HoltWintersLayout();
+        var values = new List<double>();
+        int Slot(double value)
+        {
+            values.Add(value);
+            return values.Count - 1;
+        }
+
+        layout.Alpha = Slot(0.3);
+        if (form.HasTrend) layout.Beta = Slot(0.35);
+        if (form.Period > 0) layout.Gamma = Slot(0.25);
+        if (form.DampedTrend) layout.Phi = Slot(0.93);
+        layout.Level = Slot(start.Level);
+        if (form.HasTrend) layout.Trend = Slot(start.Trend);
+        if (form.Period > 0)
+        {
+            layout.Seasonal = values.Count;
+            values.AddRange(start.Seasonal);
+        }
+
+        double[] x = values.ToArray();
+        var objective = new HoltWintersObjective(y, form, horizon, layout, start);
+        var gradient = new double[x.Length];
         double value = objective.Evaluate(x, gradient);
+        Assert.Equal(value, objective.Value(x));
 
-        // The value is the recursion's own mean squared forecast error.
-        double runLevel = level, runTrend = trend;
-        double run = HoltWintersEstimation.Run(
-            y, 0.3, 0.1, 0.2, ref runLevel, ref runTrend, (double[])seasonal.Clone(), true, null, horizon, additive);
-        Assert.Equal(run, value);
-
-        for (int i = 0; i < 17; i++)
+        for (int i = 0; i < x.Length; i++)
         {
             double h = 1e-6 * Math.Max(1.0, Math.Abs(x[i]));
             var plus = (double[])x.Clone();
@@ -78,10 +102,10 @@ public class HoltWintersGradientFitTests
     {
         // A fixed alpha of 0 and no trend: the best starting level for [1e-6, 3e-6] is their mean, 2e-6. An absolute
         // gradient floor stopped the search at the read-off 1e-6 (the gradient is ~1e-12 in these units).
-        var fit = HoltWintersEstimation.StateAfter(
-            new[] { 1e-6, 3e-6 }, 0.0, 0.0, 0.0, useTrend: false, period: 0, Array.Empty<double>(), horizon: 1, additive: true);
+        var form = new HoltWintersForm(TrendComponent.None, damped: false, period: 0, additiveSeason: true);
+        var fit = HoltWintersEstimation.StateAfter(new[] { 1e-6, 3e-6 }, form, new HoltWintersPoint(), horizon: 1);
 
-        Assert.Equal(2e-6, fit.InitialLevel, 12);
+        Assert.Equal(2e-6, fit.Start.Level, 12);
     }
 
     [Fact]
@@ -93,7 +117,7 @@ public class HoltWintersGradientFitTests
         var all = IssueSeries(n + 24);
         var model = new ExponentialSmoothingModel<double>(new ExponentialSmoothingOptions<double>
         {
-            UseTrend = true, UseSeasonal = true, SeasonalPeriod = 12,
+            TrendComponent = TrendComponent.Additive, Seasonality = SeasonalComponent.Auto, SeasonalPeriod = 12, FitHorizon = 12,
         });
         model.Train(new Matrix<double>(n, 1), new Vector<double>(all.Take(n).ToArray()));
 
@@ -108,17 +132,16 @@ public class HoltWintersGradientFitTests
     {
         // The error the restarted simplex fit reached on the issue series (one-step objective, additive season).
         var y = IssueSeries(500);
-        var fit = HoltWintersEstimation.Estimate(y, true, 12, 0.1, 0.3, 0.1, 0.1, 1, additive: true);
+        var form = new HoltWintersForm(TrendComponent.Additive, damped: false, period: 12, additiveSeason: true);
+        var fit = HoltWintersEstimation.Estimate(y, form, 0.1, 0.3, 0.1, 0.1, 1);
 
         // The reported score is the error of the returned parameters, replayed from their starting state.
-        double level = fit.InitialLevel, trend = fit.InitialTrend;
-        double replayed = HoltWintersEstimation.Run(
-            y, fit.Alpha, fit.Beta, fit.Gamma, ref level, ref trend, (double[])fit.InitialSeasonal.Clone(), true, null, 1, true);
+        double replayed = HoltWintersEstimation.StateFrom(y, form, fit.Start).SumOfSquares / y.Length;
         Assert.Equal(replayed, fit.Score, 12);
         Assert.True(replayed <= 1.2716928 + 1e-6, $"One-step MSE {replayed}; the simplex fit reached 1.2716928.");
-        Assert.InRange(fit.Alpha, 0.0, 1.0);
-        Assert.InRange(fit.Beta, 0.0, 1.0);
-        Assert.InRange(fit.Gamma, 0.0, 1.0);
+        Assert.InRange(fit.Start.Alpha, 0.0, 1.0);
+        Assert.InRange(fit.Start.Beta, 0.0, fit.Start.Alpha);
+        Assert.InRange(fit.Start.Gamma, 0.0, 1.0 - fit.Start.Alpha);
     }
 
 #if NET8_0_OR_GREATER
@@ -129,7 +152,7 @@ public class HoltWintersGradientFitTests
         // allocated a point and a seasonal copy per evaluation, hundreds of thousands of them on a long series.
         const int n = 4000;
         var y = new Vector<double>(IssueSeries(n));
-        var options = new ExponentialSmoothingOptions<double> { UseTrend = true, UseSeasonal = true, SeasonalPeriod = 12 };
+        var options = new ExponentialSmoothingOptions<double> { TrendComponent = TrendComponent.Additive, Seasonality = SeasonalComponent.Auto, SeasonalPeriod = 12, FitHorizon = 12 };
         new ExponentialSmoothingModel<double>(options).Train(new Matrix<double>(240, 1), new Vector<double>(IssueSeries(240)));
 
         long before = GC.GetAllocatedBytesForCurrentThread();

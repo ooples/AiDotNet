@@ -11,7 +11,11 @@ public class SARIMAModelTests : TimeSeriesModelTestBase
     protected override IFullModel<double, Matrix<double>, Vector<double>> CreateModel()
         => new SARIMAModel<double>(new AiDotNet.Models.Options.SARIMAOptions<double>
         {
+            P = 1,
             D = 1,              // first-difference to remove the linear trend in the test data
+            Q = 1,
+            SeasonalP = 1,
+            SeasonalQ = 1,
             SeasonalPeriod = 20 // Match test data's seasonal period
         });
 
@@ -21,6 +25,5 @@ public class SARIMAModelTests : TimeSeriesModelTestBase
         => new SARIMAModel<double>(new SARIMAOptions<double>
         {
             P = 0, D = 1, Q = 1, SeasonalP = 0, SeasonalD = 1, SeasonalQ = 1, SeasonalPeriod = 12,
-            AutoDetectSeasonality = false,
         });
 }

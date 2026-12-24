@@ -194,6 +194,26 @@ internal static class RidgeClassifierCv<T>
         return parameters.ToVector();
     }
 
+    /// <summary>
+    /// Predicts with a head that was fitted on the time steps themselves. Up to 0.237.1, <c>Train(Matrix, Vector)</c> of
+    /// the ROCKET classifiers fitted the head that way, without the convolutional transform, and a model saved by those
+    /// versions has nothing else to predict with.
+    /// </summary>
+    internal static Vector<T> PredictTimeSteps(Tensor<T> sequences, Vector<T> parameters, Vector<T> classLabels, int length)
+    {
+        int channels = sequences.Shape.Length > 2 ? sequences.Shape[2] : 1;
+        if (channels != 1 || sequences.Shape[1] != length)
+        {
+            throw new ArgumentException(
+                $"This model was trained by an earlier version on rows of {length} time steps, without the convolutional transform, " +
+                $"and can only predict such rows; the input has {sequences.Shape[1]} time steps and {channels} channel(s). " +
+                "Train the model again to use the transform.", nameof(sequences));
+        }
+
+        var rows = AiDotNetEngine.Current.Reshape(sequences, new[] { sequences.Shape[0], length }).ToMatrix();
+        return Predict(rows, parameters, classLabels, length);
+    }
+
     /// <summary>Predicts class labels with a parameter vector produced by <see cref="Fit"/>.</summary>
     internal static Vector<T> Predict(Matrix<T> features, Vector<T> parameters, Vector<T> classLabels, int featureCount)
     {

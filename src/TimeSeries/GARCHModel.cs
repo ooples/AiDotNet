@@ -1054,6 +1054,12 @@ public partial class GARCHModel<T> : TimeSeriesModelBase<T>
         Vector<T> meanPredictions = _meanModel.Predict(x);
         _residuals = (Vector<T>)Engine.Subtract(y, meanPredictions);
 
+        // A mean with differencing does not know the level the series starts from: that is no shock to its variance.
+        int startUp = _meanModel is TimeSeriesModelBase<T> mean ? mean.StartUpRows : 0;
+        if (_residuals.Length <= startUp)
+            throw new ArgumentException("The mean model's startup period leaves no residuals for estimating variance.", nameof(y));
+        if (startUp > 0) _residuals = new Vector<T>(_residuals.AsWritableSpan().Slice(startUp).ToArray());
+
         // Step 3: Initialize GARCH parameters
         InitializeParameters();
 
@@ -1122,10 +1128,12 @@ public partial class GARCHModel<T> : TimeSeriesModelBase<T>
     public override T PredictSingle(Vector<T> input)
     {
         // Make sure we have some volatility estimate to work with
+        if (input is null) throw new ArgumentNullException(nameof(input));
         EnsureFitted();
 
         // Get the mean prediction from the mean model
-        T meanPrediction = _meanModel.PredictSingle(input);
+        // A constant mean, the default, uses no past values.
+        T meanPrediction = _meanModel.PredictSingle(_meanModel is ARIMAModel<T> { IsConstant: true } ? new Vector<T>(0) : input);
 
         // The point prediction is the conditional mean, as in Predict. The conditional variance says how far an
         // observation may fall from it; adding a random draw of that size here, as this did, made every call

@@ -137,6 +137,21 @@ numpy 2.5.5, scipy 1.18.1 and statsmodels 0.15.0 from the environment above:
 .venv/Scripts/python -I scripts/reference-fixtures/ordinal_logit.py
 ```
 
+## Prophet: `prophet_forecasts.py` and `country_holidays.py`
+
+`prophet_forecasts.py` writes `prophet_reference.json` next to the file above, for `ProphetReferenceTests`: prophet 1.6.0 at the
+maximum of its own posterior density (its optimiser stops a little before it), certified by Stan's log density and gradient, plus
+the means and spreads of an MCMC run. `country_holidays.py` writes the holiday calendar that ships in the library
+(`src/TimeSeries/Data/`) from the `holidays` package, with its licence.
+
+```sh
+pip install numpy==2.5.5 prophet==1.6.0 holidays==0.111
+python scripts/reference-fixtures/prophet_forecasts.py
+python scripts/reference-fixtures/country_holidays.py
+```
+
+To bring the holidays up to date, raise the pinned `holidays` version in both scripts, run both and commit the files.
+
 ## Time series: `timeseries.py`
 
 Writes `tests/AiDotNet.Tests/ModelFamilyTests/TimeSeries/ReferenceData/timeseries_reference.json`.
@@ -164,6 +179,14 @@ every stored value is still compared. After changing the cases, run
 reference or exemption, and when a stored case is checked by no test.
 
 `mixed_effects_robust_errors.py` prints the standard errors in `UnitTests/Regression/MixedEffectsRobustErrorTests.cs`.
+
+## Decompositions
+
+`decompositions.py` writes
+`tests/AiDotNet.Tests/IntegrationTests/DecompositionMethods/ReferenceData/decompositions.json`: hard
+matrices (zero columns, low rank, repeated singular values, bad scaling, 1x1, wide, tall) with NumPy's
+singular values, ranks in double and float, and least-squares solutions. It needs numpy 2.5.5.
+A solution is stored as null when the condition number is 1e11 or more. Read by `SvdReferenceTests`.
 
 ## Scalers saved by a published release
 

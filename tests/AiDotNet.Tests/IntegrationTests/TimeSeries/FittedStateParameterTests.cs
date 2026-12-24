@@ -56,8 +56,11 @@ public class FittedStateParameterTests
             { LookbackWindow = 8, LabelLength = 4, ForecastHorizon = 2, EmbeddingDim = 8, FeedForwardDim = 16, NumAttentionHeads = 2, Epochs = 1 }),
         "Chronos" => new ChronosFoundationModel<double>(new ChronosOptions<double>
         {
-            ContextLength = 16, PredictionLength = 4, MinPast = 8, NumTokens = 32, ModelDim = 8, FeedForwardDim = 16,
-            KeyValueDim = 4, NumHeads = 2, NumLayers = 1, TrainingSteps = 2, BatchSize = 4,
+            T5 = new AiDotNet.Models.Options.ChronosT5Settings
+            {
+                ContextLength = 16, PredictionLength = 4, MinPast = 8, NumTokens = 32, ModelDim = 8, FeedForwardDim = 16,
+                KeyValueDim = 4, NumHeads = 2, NumLayers = 1, TrainingSteps = 2, BatchSize = 4,
+            },
         }),
         "DeepAR" => new DeepARModel<double>(new DeepAROptions<double>
             { LookbackWindow = 8, ForecastHorizon = 2, HiddenSize = 8, NumLayers = 1, NumSamples = 10, Epochs = 1 }),
