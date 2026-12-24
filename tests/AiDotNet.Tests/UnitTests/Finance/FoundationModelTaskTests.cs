@@ -446,4 +446,34 @@ public class FoundationModelTaskTests
         Assert.NotEqual(Trained(0), Trained(5));
         Assert.Throws<ArgumentOutOfRangeException>(() => Trained(-1));
     }
+
+    [Fact]
+    public void TimeMoE_RouterBalanceAndUpdatesAreIndependentOfCheckpointBoundaries()
+    {
+        (double Loss, double[] Parameters) Step(int segment)
+        {
+            using var model = new TimeMoE<double>(Arch(), new TimeMoEOptions<double>
+            {
+                ContextLength = Context, ForecastHorizon = 2, PatchLength = 4, HiddenDimension = 8, NumLayers = 3,
+                NumHeads = 2, IntermediateSize = 8, NumExperts = 3, NumActiveExperts = 1, DropoutRate = 0, Seed = 5,
+                RouterAuxLossWeight = 0.7,
+            });
+            var input = Series(2, 1);
+            model.Predict(input);
+            if (segment == 0) model.DisableGradientCheckpointing();
+            else model.EnableGradientCheckpointing(segment);
+            model.Train(input, new Tensor<double>(new[] { 2, 2 }, new Vector<double>(new double[] { 1, 2, 3, 4 })));
+            return (model.GetLastLoss(), model.GetParameters().ToArray());
+        }
+
+        var expected = Step(0);
+        foreach (int segment in new[] { 1, 2 })
+        {
+            var actual = Step(segment);
+            Assert.Equal(expected.Loss, actual.Loss, 9);
+            Assert.Equal(expected.Parameters.Length, actual.Parameters.Length);
+            for (int i = 0; i < actual.Parameters.Length; i++)
+                Assert.Equal(expected.Parameters[i], actual.Parameters[i], 9);
+        }
+    }
 }
