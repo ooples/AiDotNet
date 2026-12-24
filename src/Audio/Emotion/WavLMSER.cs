@@ -397,7 +397,7 @@ internal partial class WavLMSER<T> : AudioClassifierBase<T>, IEmotionRecognizer<
     public override Tensor<T> ForwardForTraining(Tensor<T> input)
     {
         ThrowIfDisposed();
-        return IsOnnxMode && OnnxEncoder is not null ? OnnxEncoder.Run(input) : Described(input, training: true);
+        return IsOnnxMode && OnnxEncoder is not null ? OnnxEncoder.Run(input) : Described(input, training: IsTrainingMode);
     }
 
     /// <inheritdoc />
