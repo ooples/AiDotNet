@@ -662,7 +662,10 @@ public class EnsembleTreeOptionsTests
     {
         AsyncDecisionTreeRegressionBase<double> model = name switch
         {
-            "QuantileForests" or "M5" or "DART" or "EBM" => SoftSplitModel(name),
+            "QuantileForests" or "DART" or "EBM" => SoftSplitModel(name),
+
+            // Pruning rightly reduces the linear target of Data() to one linear model, without a split to soften.
+            "M5" => new M5ModelTree<double>(new M5ModelTreeOptions { MaxDepth = 3, UsePruning = false }),
             "AdaBoostR2" => new AdaBoostR2Regression<double>(new AdaBoostR2RegressionOptions { NumberOfEstimators = 5, MaxDepth = 3, Seed = 7 }),
             "ConditionalInference" => new ConditionalInferenceTreeRegression<double>(new ConditionalInferenceTreeOptions { MaxDepth = 3, Seed = 7 }),
             _ => Ensemble(name, soft: false),
