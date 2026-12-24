@@ -119,9 +119,9 @@ public partial class BayesianRegression<T> : RegressionBase<T>
     /// </remarks>
     public BayesianRegression(BayesianRegressionOptions<T>? bayesianOptions = null,
                               IRegularization<T, Matrix<T>, Vector<T>>? regularization = null)
-        : base(bayesianOptions, regularization)
+        : base(bayesianOptions ??= new BayesianRegressionOptions<T>(), regularization)
     {
-        _bayesOptions = bayesianOptions ?? new BayesianRegressionOptions<T>();
+        _bayesOptions = bayesianOptions;
         _posteriorCovariance = new Matrix<T>(0, 0);
     }
 
