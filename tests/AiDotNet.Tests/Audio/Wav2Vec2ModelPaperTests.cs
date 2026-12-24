@@ -300,6 +300,24 @@ public class Wav2Vec2ModelPaperTests
         }
     }
 
+    /// <summary>The network's own last state is its output, which HuBERT's layer features read too.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void LastLayerState_IsTheEncoderOutput(bool stableLayerNorm)
+    {
+        var network = new AiDotNet.Audio.Foundations.Wav2Vec2Network<double>(AiDotNetEngine.Current,
+            new System.Collections.Generic.List<AiDotNet.NeuralNetworks.Layers.LayerBase<double>>(), new AiDotNet.Audio.Foundations.Wav2Vec2Configuration
+            {
+                ConvDims = new[] { 8, 8 }, ConvKernels = new[] { 10, 3 }, ConvStrides = new[] { 5, 2 }, HiddenSize = 16, Layers = 2,
+                Heads = 2, IntermediateSize = 32, PositionalConvKernel = 8, PositionalConvGroups = 4, StableLayerNorm = stableLayerNorm,
+            });
+        network.InitializeLikeReference(new Random(3));
+        var output = network.Forward(Recording(1, 400), training: false, new Random(5));
+        Assert.Equal(3, output.LayerStates.Count);
+        Assert.Equal(output.Hidden.ToArray(), output.LayerStates[2].ToArray());
+    }
+
     /// <summary>fairseq's require_same_masks: the utterances of a batch have as many masked frames, and channels, as each other.</summary>
     [Fact]
     public void Masks_CoverAsMuchOfEveryUtterance()
