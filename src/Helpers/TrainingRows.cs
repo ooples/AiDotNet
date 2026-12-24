@@ -17,6 +17,57 @@ internal interface IRowIndicatorModel
 }
 
 /// <summary>
+/// A model whose predictions cannot be compared with the targets it was trained on, so that an error, R² or accuracy
+/// would mean nothing.
+/// </summary>
+internal interface IModelWithoutScores
+{
+    /// <summary>Why there is no score, and what to use instead.</summary>
+    string NoScoreReason { get; }
+}
+
+/// <summary>
+/// Scores that don't exist: reading one throws an error with the reason instead of returning a number without meaning.
+/// </summary>
+internal static class MissingScores
+{
+    /// <summary>Why the model has no scores, or <c>null</c> when it has them.</summary>
+    internal static string? ReasonFor(object? model) => (model as IModelWithoutScores)?.NoScoreReason;
+
+    /// <summary>The value, or an error with the reason why there is none.</summary>
+    /// <exception cref="InvalidOperationException">There is a reason.</exception>
+    internal static TValue Read<TValue>(TValue value, string? reason, string name)
+        => reason is null ? value : throw new InvalidOperationException($"{name} is not available. {reason}");
+
+    /// <summary>Stops a search that would have to rank models by a score that doesn't exist.</summary>
+    /// <exception cref="NotSupportedException">The model has no score.</exception>
+    internal static void RefuseRanking(object? model, string search)
+    {
+        if (ReasonFor(model) is { } reason)
+        {
+            throw new NotSupportedException(
+                $"{search} compares models by their score, and {NameOf(model?.GetType())} has none. {reason}");
+        }
+    }
+
+    /// <summary>Stops a search over model types when one of them has no score.</summary>
+    /// <exception cref="NotSupportedException">A type has no score.</exception>
+    internal static void RefuseRanking(IEnumerable<Type> modelTypes, string search)
+    {
+        var without = modelTypes.Where(typeof(IModelWithoutScores).IsAssignableFrom).Select(NameOf).Distinct().ToList();
+        if (without.Count > 0)
+        {
+            throw new NotSupportedException(
+                $"{search} compares models by their score, and these have none: {string.Join(", ", without)}. Their " +
+                "predictions are effects, risks or survival times, which cannot be compared with the targets.");
+        }
+    }
+
+    // "TLearner" rather than "TLearner`1".
+    private static string NameOf(Type? type) => type?.Name.Split('`')[0] ?? "the model";
+}
+
+/// <summary>
 /// The rules for <see cref="TrainingRowData{T, TInput, TOutput}"/>, shared by the builder and cross-validation: what
 /// is valid, how it follows its rows, and how it reaches a model.
 /// </summary>

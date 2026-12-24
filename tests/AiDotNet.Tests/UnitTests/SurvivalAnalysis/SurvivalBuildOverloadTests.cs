@@ -4,6 +4,7 @@ using AiDotNet.Models.Options;
 using AiDotNet.Regression;
 using AiDotNet.SurvivalAnalysis;
 using AiDotNet.Tensors.LinearAlgebra;
+using AiDotNet.Tests.UnitTests.CausalInference;
 using Xunit;
 
 namespace AiDotNet.Tests.UnitTests.SurvivalAnalysis;
@@ -294,5 +295,35 @@ public class SurvivalBuildOverloadTests
             direct.FitSurvival(ownFeatures, ownTimes, ownEvents);
             Assert.Equal(direct.Predict(features).ToArray(), fold.Predict(features).ToArray());
         }
+    }
+
+    /// <summary>
+    /// A survival model predicts a risk or a median time, and a censored time is not when the event happened: reading an
+    /// error against the times names the concordance index instead of returning a number.
+    /// </summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Scores_DoNotExistAndNameTheConcordanceIndex(bool predictsARisk)
+    {
+        const int rows = 60;
+        var random = new Random(7);
+        var features = new Matrix<double>(rows, 2);
+        var times = new Vector<double>(rows);
+        var events = new Vector<int>(rows);
+        for (int i = 0; i < rows; i++)
+        {
+            features[i, 0] = random.NextDouble() * 10;
+            features[i, 1] = random.NextDouble();
+            times[i] = 1 + random.NextDouble() * 20;
+            events[i] = random.Next(3) == 0 ? 0 : 1;
+        }
+
+        SurvivalModelBase<double> Create() => predictsARisk
+            ? new CoxProportionalHazards<double>()
+            : new WeibullAFT<double>();
+
+        MissingScoreChecks.HasNoScores(
+            Create, builder => builder.Build(features, times, events), features, times, "CalculateConcordanceIndex");
     }
 }

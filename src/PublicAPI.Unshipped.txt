@@ -32097,3 +32097,7 @@ AiDotNet.Models.Options.CausalDiscoveryOptions.PruneLaggedEffects.get -> bool?
 AiDotNet.Models.Options.CausalDiscoveryOptions.PruneLaggedEffects.set -> void
 AiDotNet.Models.Options.CausalDiscoveryOptions.CentreSeries.get -> bool?
 AiDotNet.Models.Options.CausalDiscoveryOptions.CentreSeries.set -> void
+AiDotNet.Models.Results.CrossValidationResult<T, TInput, TOutput>.NoScoreReason.get -> string?
+AiDotNet.Models.Results.FoldResult<T, TInput, TOutput>.NoScoreReason.get -> string?
+AiDotNet.Models.Results.OptimizationResult<T, TInput, TOutput>.DatasetResult.NoScoreReason.get -> string?
+AiDotNet.Models.DataSetStats<T, TInput, TOutput>.NoScoreReason.get -> string?

@@ -92,12 +92,17 @@ public partial class AiModelResult<T, TInput, TOutput>
 
         var stats = new DataSetStats<T, TInput, TOutput>
         {
-            ErrorStats = datasetResult.ErrorStats ?? ErrorStats<T>.Empty(),
-            PredictionStats = datasetResult.PredictionStats ?? PredictionStats<T>.Empty(),
+            NoScoreReason = datasetResult.NoScoreReason,
             ActualBasicStats = datasetResult.ActualBasicStats ?? BasicStats<T>.Empty(),
             PredictedBasicStats = datasetResult.PredictedBasicStats ?? BasicStats<T>.Empty(),
             IsDataProvided = hasData
         };
+        if (datasetResult.NoScoreReason is null)
+        {
+            stats.ErrorStats = datasetResult.ErrorStats ?? ErrorStats<T>.Empty();
+            stats.PredictionStats = datasetResult.PredictionStats ?? PredictionStats<T>.Empty();
+        }
+
         stats.SetRows(features, actual, predicted);
         return stats;
     }
@@ -211,12 +216,14 @@ public partial class AiModelResult<T, TInput, TOutput>
         var evaluationData = new ModelEvaluationData<T, TInput, TOutput>
         {
             TrainingSet = trainingSet,
-            ValidationSet = validationSet ?? new DataSetStats<T, TInput, TOutput>(),
-            TestSet = testSet ?? new DataSetStats<T, TInput, TOutput>(),
-            ModelStats = TryCalculateModelStatsInternal(
-                statsForModelCalc.Features,
-                statsForModelCalc.Actual,
-                statsForModelCalc.Predicted)
+            ValidationSet = validationSet ?? new DataSetStats<T, TInput, TOutput> { NoScoreReason = trainingSet.NoScoreReason },
+            TestSet = testSet ?? new DataSetStats<T, TInput, TOutput> { NoScoreReason = trainingSet.NoScoreReason },
+            ModelStats = statsForModelCalc.NoScoreReason is null
+                ? TryCalculateModelStatsInternal(
+                    statsForModelCalc.Features,
+                    statsForModelCalc.Actual,
+                    statsForModelCalc.Predicted)
+                : ModelStats<T, TInput, TOutput>.Empty()
         };
 
         return evaluationData;
@@ -265,6 +272,21 @@ public partial class AiModelResult<T, TInput, TOutput>
 
         var predictions = Model.Predict(X);
         var inputSize = InputHelper<T, TInput>.GetInputSize(X);
+
+        if (MissingScores.ReasonFor(Model) is { } noScoreReason)
+        {
+            var withoutScores = new DataSetStats<T, TInput, TOutput>
+            {
+                NoScoreReason = noScoreReason,
+                Predicted = predictions,
+                Features = X,
+                Actual = y,
+                IsDataProvided = true
+            };
+
+            TryPopulateUncertaintyStatsInternal(withoutScores, X);
+            return withoutScores;
+        }
 
         if (!TryGetAlignedVectorsInternal(y, predictions, predictionType, out var actual, out var predicted))
         {

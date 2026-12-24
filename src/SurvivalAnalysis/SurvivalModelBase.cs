@@ -30,7 +30,7 @@ namespace AiDotNet.SurvivalAnalysis;
 /// - Managing trained model state
 /// </para>
 /// </remarks>
-public abstract partial class SurvivalModelBase<T> : IRowIndicatorModel, IRecordsUsedSeed, ISurvivalModel<T>, IModelShape, IParameterizable<T, Matrix<T>, Vector<T>>, IParameterManifestProvider, AiDotNet.Models.Parameters.IParameterChunkSource<T>
+public abstract partial class SurvivalModelBase<T> : IRowIndicatorModel, IModelWithoutScores, IRecordsUsedSeed, ISurvivalModel<T>, IModelShape, IParameterizable<T, Matrix<T>, Vector<T>>, IParameterManifestProvider, AiDotNet.Models.Parameters.IParameterChunkSource<T>
 {
     /// <summary>
     /// Gets the seed the last random draws came from, or null when nothing was drawn or no seed was recorded.
@@ -586,6 +586,12 @@ public abstract partial class SurvivalModelBase<T> : IRowIndicatorModel, IRecord
     /// model must see every row in the order it was given.
     /// </summary>
     internal bool HasSuppliedEvents => _suppliedEvents is not null;
+
+    /// <inheritdoc />
+    string IModelWithoutScores.NoScoreReason =>
+        "A survival model predicts a risk, a survival probability or a median time, and the time of a censored row is only " +
+        "when it was last seen, so an error, R² or accuracy against the times would mean nothing. Use the concordance " +
+        "index: CalculateConcordanceIndex(features, times, events) on the trained model.";
 
     /// <inheritdoc />
     Vector<int>? IRowIndicatorModel.WaitingIndicators

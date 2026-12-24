@@ -29,22 +29,41 @@ public class CrossValidationResult<T, TInput, TOutput>
     public int FoldCount => FoldResults.Count;
 
     /// <summary>
+    /// Why there are no scores, or <c>null</c> when there are.
+    /// </summary>
+    /// <remarks>
+    /// <para>The predictions of causal and survival models cannot be compared with the targets. For them
+    /// <see cref="R2Stats"/>, <see cref="RMSEStats"/>, <see cref="MAEStats"/> and <see cref="GetMetricStats"/> throw an
+    /// error with this text. Check this property first to avoid the error.</para>
+    /// <para><b>For Beginners:</b> If this has a text, the usual scores don't exist for your model, and the text says what
+    /// to look at instead.</para>
+    /// </remarks>
+    [JsonIgnore] // every fold has it
+    public string? NoScoreReason { get; }
+
+    /// <summary>
     /// Gets basic statistics (mean, standard deviation, etc.) for R² values across folds.
     /// </summary>
+    /// <exception cref="InvalidOperationException">There are no scores; <see cref="NoScoreReason"/> says why.</exception>
     [JsonIgnore] // the constructor computes it from the folds
-    public BasicStats<T> R2Stats { get; }
+    public BasicStats<T> R2Stats => MissingScores.Read(_r2Stats, NoScoreReason, nameof(R2Stats));
+    private readonly BasicStats<T> _r2Stats = BasicStats<T>.Empty();
 
     /// <summary>
     /// Gets basic statistics for RMSE values across folds.
     /// </summary>
+    /// <exception cref="InvalidOperationException">There are no scores; <see cref="NoScoreReason"/> says why.</exception>
     [JsonIgnore] // the constructor computes it from the folds
-    public BasicStats<T> RMSEStats { get; }
+    public BasicStats<T> RMSEStats => MissingScores.Read(_rmseStats, NoScoreReason, nameof(RMSEStats));
+    private readonly BasicStats<T> _rmseStats = BasicStats<T>.Empty();
 
     /// <summary>
     /// Gets basic statistics for MAE values across folds.
     /// </summary>
+    /// <exception cref="InvalidOperationException">There are no scores; <see cref="NoScoreReason"/> says why.</exception>
     [JsonIgnore] // the constructor computes it from the folds
-    public BasicStats<T> MAEStats { get; }
+    public BasicStats<T> MAEStats => MissingScores.Read(_maeStats, NoScoreReason, nameof(MAEStats));
+    private readonly BasicStats<T> _maeStats = BasicStats<T>.Empty();
 
     /// <summary>
     /// Gets a dictionary of feature importance scores aggregated across all folds.
@@ -141,15 +160,19 @@ public class CrossValidationResult<T, TInput, TOutput>
             (long)foldResults.Average(r => r.TrainingTime.Ticks)
         );
 
-        // Gather metrics from all folds
-        var r2Values = new Vector<T>([.. foldResults.Select(r => r.ValidationPredictionStats.R2)]);
-        var rmseValues = new Vector<T>([.. foldResults.Select(r => r.ValidationErrors.RMSE)]);
-        var maeValues = new Vector<T>([.. foldResults.Select(r => r.ValidationErrors.MAE)]);
+        NoScoreReason = foldResults.Select(fold => fold.NoScoreReason).FirstOrDefault(reason => reason is not null);
+        if (NoScoreReason is null)
+        {
+            // Gather metrics from all folds
+            var r2Values = new Vector<T>([.. foldResults.Select(r => r.ValidationPredictionStats.R2)]);
+            var rmseValues = new Vector<T>([.. foldResults.Select(r => r.ValidationErrors.RMSE)]);
+            var maeValues = new Vector<T>([.. foldResults.Select(r => r.ValidationErrors.MAE)]);
 
-        // Use our existing BasicStats class to calculate statistics across folds
-        R2Stats = new BasicStats<T>(new BasicStatsInputs<T> { Values = r2Values });
-        RMSEStats = new BasicStats<T>(new BasicStatsInputs<T> { Values = rmseValues });
-        MAEStats = new BasicStats<T>(new BasicStatsInputs<T> { Values = maeValues });
+            // Use our existing BasicStats class to calculate statistics across folds
+            _r2Stats = new BasicStats<T>(new BasicStatsInputs<T> { Values = r2Values });
+            _rmseStats = new BasicStats<T>(new BasicStatsInputs<T> { Values = rmseValues });
+            _maeStats = new BasicStats<T>(new BasicStatsInputs<T> { Values = maeValues });
+        }
 
         // Aggregate feature importance scores across folds
         FeatureImportanceStats = AggregateFeatureImportance(foldResults);
@@ -250,6 +273,7 @@ public class CrossValidationResult<T, TInput, TOutput>
     /// <param name="metricType">The type of the metric to analyze.</param>
     /// <returns>Basic statistics for the specified metric.</returns>
     /// <exception cref="ArgumentException">Thrown when an invalid metric type is provided.</exception>
+    /// <exception cref="InvalidOperationException">There are no scores; <see cref="NoScoreReason"/> says why.</exception>
     /// <remarks>
     /// <para>
     /// <b>For Beginners:</b> This method lets you get statistics (mean, standard deviation, etc.)
@@ -259,6 +283,7 @@ public class CrossValidationResult<T, TInput, TOutput>
     /// </remarks>
     public BasicStats<T> GetMetricStats(MetricType metricType)
     {
+        MissingScores.Read(metricType, NoScoreReason, $"The metric {metricType}");
         try
         {
             var values = FoldResults.Select(fold =>
@@ -308,6 +333,14 @@ public class CrossValidationResult<T, TInput, TOutput>
         report.AppendLine($"Average Training Time: {AverageTrainingTime.TotalSeconds:F2} seconds");
         report.AppendLine();
 
+        if (NoScoreReason is not null)
+        {
+            report.AppendLine($"Performance Metrics: none. {NoScoreReason}");
+            report.AppendLine();
+            AppendFeatureImportance(report);
+            return report.ToString();
+        }
+
         report.AppendLine("Performance Metrics (Mean ± Standard Deviation):");
         report.AppendLine($"R² Score: {R2Stats.Mean} ± {R2Stats.StandardDeviation}");
         report.AppendLine($"RMSE: {RMSEStats.Mean} ± {RMSEStats.StandardDeviation}");
@@ -325,7 +358,12 @@ public class CrossValidationResult<T, TInput, TOutput>
             // Metric not available, skip
         }
 
-        // Add feature importance if available
+        AppendFeatureImportance(report);
+        return report.ToString();
+    }
+
+    private void AppendFeatureImportance(StringBuilder report)
+    {
         if (FeatureImportanceStats.Count > 0)
         {
             report.AppendLine("Feature Importance (Mean ± Standard Deviation):");
@@ -342,8 +380,6 @@ public class CrossValidationResult<T, TInput, TOutput>
                 report.AppendLine($"- {feature}: {stats.Mean:F4} ± {stats.StandardDeviation:F4}");
             }
         }
-
-        return report.ToString();
     }
 
     /// <summary>

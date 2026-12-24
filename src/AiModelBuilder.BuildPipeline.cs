@@ -97,13 +97,26 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         /// </summary>
         public bool OnEpoch(int epoch, int totalEpochs, T epochLoss, IReadOnlyDictionary<string, T>? extraMetrics)
         {
+            return OnEpoch(epoch, totalEpochs, epochLoss, extraMetrics, hasLoss: true);
+        }
+
+        /// <summary>
+        /// Reports the training of a model without scores as one epoch. No loss is logged, the callbacks' metrics have no
+        /// "loss", and their Loss is 0: not a number would make a health monitor report a failed training.
+        /// </summary>
+        public bool OnTrainedWithoutScores()
+            => OnEpoch(0, 1, MathHelper.GetNumericOperations<T>().Zero, null, hasLoss: false);
+
+        private bool OnEpoch(
+            int epoch, int totalEpochs, T epochLoss, IReadOnlyDictionary<string, T>? extraMetrics, bool hasLoss)
+        {
             LastEpoch = epoch;
             LastLoss = epochLoss;
             EpochsObserved++;
             int effectiveTotal = totalEpochs > 0 ? totalEpochs : _totalEpochs;
             bool shouldContinue = _owner.InvokeTrainingEpoch(
                 epoch, effectiveTotal, epochLoss, _monitorSessionId, Elapsed, _cancellationToken, out var reason,
-                extraMetrics: extraMetrics);
+                extraMetrics: extraMetrics, hasLoss: hasLoss);
             if (!shouldContinue)
             {
                 EarlyStopTriggered = true;
@@ -149,6 +162,12 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         if (_configuredRegressionMetric is null && _configuredClassificationMetric is null
             && _configuredDistanceMetric is null && _configuredSimilarityMetric is null)
         {
+            return;
+        }
+
+        if (testResult.NoScoreReason is { } noScoreReason)
+        {
+            ReportMissing("The configured metric", noScoreReason, result);
             return;
         }
 
@@ -384,6 +403,13 @@ public partial class AiModelBuilder<T, TInput, TOutput>
     {
         if (_configuredDriftDetector is null)
         {
+            return;
+        }
+
+        // The detector watches the errors, which a model without scores doesn't have.
+        if (optimizationResult.TrainingResult.NoScoreReason is { } noScoreReason)
+        {
+            ReportMissing("The drift monitoring", noScoreReason, result);
             return;
         }
 
@@ -3303,7 +3329,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         CancellationToken cancellationToken,
         out string? stopReason,
         bool stepProgressReported = false,
-        IReadOnlyDictionary<string, T>? extraMetrics = null)
+        IReadOnlyDictionary<string, T>? extraMetrics = null,
+        bool hasLoss = true)
     {
         stopReason = null;
         double? stepsPerSecond = elapsed.TotalSeconds > 0 ? (epoch + 1) / elapsed.TotalSeconds : (double?)null;
@@ -3312,7 +3339,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         // per-epoch time-series (not just a single end-of-training snapshot).
         if (_trainingMonitor is not null && monitorSessionId is not null)
         {
-            _trainingMonitor.LogMetric(monitorSessionId, "loss", epochLoss, epoch);
+            if (hasLoss) _trainingMonitor.LogMetric(monitorSessionId, "loss", epochLoss, epoch);
             if (extraMetrics is not null)
             {
                 foreach (var metric in extraMetrics)
@@ -3330,7 +3357,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         bool shouldContinue = true;
         if (_trainingCallbacks.Count > 0)
         {
-            var metrics = new Dictionary<string, T> { ["loss"] = epochLoss };
+            var metrics = new Dictionary<string, T>();
+            if (hasLoss) metrics["loss"] = epochLoss;
             if (extraMetrics is not null)
             {
                 foreach (var metric in extraMetrics)
@@ -3354,8 +3382,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             }
         }
 
-        // (c) Consult a configured stopping criterion.
-        if (_configuredStoppingCriterion is not null)
+        // (c) Consult a configured stopping criterion, which decides from the losses.
+        if (_configuredStoppingCriterion is not null && hasLoss)
         {
             _stoppingLossHistory.Add(epochLoss);
 
@@ -5699,6 +5727,17 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         }
 
         var predictions = model.Predict(dataX);
+        if ((MissingScores.ReasonFor(model) ?? MissingScores.ReasonFor(_model)) is { } noScoreReason)
+        {
+            return new OptimizationResult<T, TInput, TOutput>.DatasetResult
+            {
+                X = dataX,
+                Y = dataY,
+                Predictions = predictions,
+                NoScoreReason = noScoreReason
+            };
+        }
+
         Vector<T> predictedVec;
         Vector<T> actualVec;
         try
@@ -5997,6 +6036,9 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         // Validate model is set (either by user, agent, or AutoML)
         if (_model == null)
             throw new InvalidOperationException("Model implementation must be specified. Use ConfigureModel() to set a model, ConfigureAutoML() for automatic model selection, or enable agent assistance.");
+
+        if (_hyperparameterOptimizer is not null && _hyperparameterSearchSpace is not null)
+            MissingScores.RefuseRanking(_model, "The hyperparameter search");
 
         // ============================================================================
         // SELF-SUPERVISED LEARNING PRETRAINING (#1361 #4) — runs BEFORE main training.
@@ -7139,21 +7181,30 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 // Compute evaluation metrics
                 int inputSize = InputHelper<T, TInput>.GetInputSize(directX);
                 TOutput trainPredOutput = model.Predict(directX);
-                var trainPredVec = ConversionsHelper.ConvertToVector<T, TOutput>(trainPredOutput);
-                var trainActual = ConversionsHelper.ConvertToVector<T, TOutput>(directY);
-
-                var trainErrorStats = new ErrorStats<T>(new ErrorStatsInputs<T>
+                var directTrainingResult = new OptimizationResult<T, TInput, TOutput>.DatasetResult
                 {
-                    Actual = trainActual,
-                    Predicted = trainPredVec,
-                    FeatureCount = inputSize
-                });
-                var trainPredStats = new PredictionStats<T>(new PredictionStatsInputs<T>
+                    X = directX,
+                    Y = directY,
+                    Predictions = trainPredOutput,
+                    NoScoreReason = MissingScores.ReasonFor(model) ?? MissingScores.ReasonFor(_model)
+                };
+                if (directTrainingResult.NoScoreReason is null)
                 {
-                    Actual = trainActual,
-                    Predicted = trainPredVec,
-                    NumberOfParameters = inputSize
-                });
+                    var trainPredVec = ConversionsHelper.ConvertToVector<T, TOutput>(trainPredOutput);
+                    var trainActual = ConversionsHelper.ConvertToVector<T, TOutput>(directY);
+                    directTrainingResult.ErrorStats = new ErrorStats<T>(new ErrorStatsInputs<T>
+                    {
+                        Actual = trainActual,
+                        Predicted = trainPredVec,
+                        FeatureCount = inputSize
+                    });
+                    directTrainingResult.PredictionStats = new PredictionStats<T>(new PredictionStatsInputs<T>
+                    {
+                        Actual = trainActual,
+                        Predicted = trainPredVec,
+                        NumberOfParameters = inputSize
+                    });
+                }
 
                 // Models that train opaquely report nothing, so drive the per-epoch callbacks/monitor
                 // once for them: this path still streams metrics and honors abort/cancellation signals
@@ -7162,19 +7213,11 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 // reported its own epochs above, which would otherwise append a bogus extra epoch 0.
                 if (epochBridge is { EpochsObserved: 0 })
                 {
-                    epochBridge.OnEpoch(0, trainErrorStats.MSE);
+                    if (directTrainingResult.NoScoreReason is null)
+                        epochBridge.OnEpoch(0, directTrainingResult.ErrorStats.MSE);
+                    else
+                        epochBridge.OnTrainedWithoutScores();
                 }
-
-                // trainPredOutput is already TOutput from model.Predict
-
-                var directTrainingResult = new OptimizationResult<T, TInput, TOutput>.DatasetResult
-                {
-                    X = directX,
-                    Y = directY,
-                    Predictions = trainPredOutput,
-                    ErrorStats = trainErrorStats,
-                    PredictionStats = trainPredStats
-                };
 
                 // Populate TestResult on the direct-training path too: without it, configured test metrics
                 // (ConfigureRegressionMetric/ConfigureClassificationMetric) have nothing to evaluate and the
@@ -7345,8 +7388,10 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 }
                 else if (trainRowData is not null)
                 {
+                    bool hasScores = MissingScores.ReasonFor(model) is null;
                     optimizationResult = TrainWithRowData(
-                        model, trainRowData, XTrain, yTrain, XVal, yVal, XTest, yTest, epochBridge);
+                        model, trainRowData, XTrain, yTrain, XVal, yVal, XTest, yTest, hasScores ? epochBridge : null);
+                    if (!hasScores) epochBridge?.OnTrainedWithoutScores();
                 }
                 else if (ShouldUseDirectSupervisedNeuralTraining(model)
                     && model is IOwnTrainingSetup<T> neuralNetwork
@@ -7470,21 +7515,30 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         // Finalize Training Infrastructure (after optimization)
         // ============================================================================
 
+        // Every partition of a model without scores says why, also one that was never evaluated and would read as 0.
+        var noScoreReason = MissingScores.ReasonFor(model) ?? MissingScores.ReasonFor(_model);
+        if (noScoreReason is not null)
+        {
+            optimizationResult.TrainingResult.NoScoreReason = noScoreReason;
+            optimizationResult.ValidationResult.NoScoreReason = noScoreReason;
+            optimizationResult.TestResult.NoScoreReason = noScoreReason;
+        }
+
         // Collect final metrics from optimization result
         var finalMetrics = new Dictionary<string, T>();
-        if (optimizationResult.TrainingResult.ErrorStats is not null)
+        if (optimizationResult.TrainingResult is { NoScoreReason: null, ErrorStats: not null })
         {
             finalMetrics["training_rmse"] = optimizationResult.TrainingResult.ErrorStats.RMSE;
             finalMetrics["training_mae"] = optimizationResult.TrainingResult.ErrorStats.MAE;
             finalMetrics["training_mse"] = optimizationResult.TrainingResult.ErrorStats.MSE;
         }
-        if (optimizationResult.ValidationResult.ErrorStats is not null)
+        if (optimizationResult.ValidationResult is { NoScoreReason: null, ErrorStats: not null })
         {
             finalMetrics["validation_rmse"] = optimizationResult.ValidationResult.ErrorStats.RMSE;
             finalMetrics["validation_mae"] = optimizationResult.ValidationResult.ErrorStats.MAE;
             finalMetrics["validation_mse"] = optimizationResult.ValidationResult.ErrorStats.MSE;
         }
-        if (optimizationResult.TestResult.ErrorStats is not null)
+        if (optimizationResult.TestResult is { NoScoreReason: null, ErrorStats: not null })
         {
             finalMetrics["test_rmse"] = optimizationResult.TestResult.ErrorStats.RMSE;
             finalMetrics["test_mae"] = optimizationResult.TestResult.ErrorStats.MAE;
@@ -7495,6 +7549,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         if (experimentRun is not null)
         {
             experimentRun.LogMetrics(finalMetrics, step: 1);
+            if (noScoreReason is not null)
+                experimentRun.LogParameter("no_score_reason", noScoreReason);
             experimentRun.LogParameter("training_duration_seconds", trainingDuration.TotalSeconds);
             experimentRun.Complete();
         }

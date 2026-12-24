@@ -30,7 +30,7 @@ namespace AiDotNet.CausalInference;
 /// - Managing fitted model state
 /// </para>
 /// </remarks>
-public abstract partial class CausalModelBase<T> : IRowIndicatorModel, IRecordsUsedSeed, ICausalModel<T>, IModelShape, IParameterManifestProvider, AiDotNet.Models.Parameters.IParameterChunkSource<T>
+public abstract partial class CausalModelBase<T> : IRowIndicatorModel, IModelWithoutScores, IRecordsUsedSeed, ICausalModel<T>, IModelShape, IParameterManifestProvider, AiDotNet.Models.Parameters.IParameterChunkSource<T>
 {
     /// <summary>
     /// Gets the seed the last random draws came from, or null when nothing was drawn or no seed was recorded.
@@ -620,6 +620,12 @@ public abstract partial class CausalModelBase<T> : IRowIndicatorModel, IRecordsU
     /// this model must see every row in the order it was given.
     /// </summary>
     internal bool HasSuppliedTreatment => _suppliedTreatment is not null;
+
+    /// <inheritdoc />
+    string IModelWithoutScores.NoScoreReason =>
+        "A causal model predicts the effect of the treatment or the chance of being treated, not the outcome, so an error, " +
+        "R² or accuracy against the outcomes would mean nothing. How certain the average effect is follows from the " +
+        "standard error that EstimateATE and EstimateATT return.";
 
     /// <inheritdoc />
     Vector<int>? IRowIndicatorModel.WaitingIndicators
