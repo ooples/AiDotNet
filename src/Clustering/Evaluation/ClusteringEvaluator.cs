@@ -287,6 +287,7 @@ public class ClusteringEvaluator<T>
     // One metric that fails does not cost the others.
     private double ValueOf(string name, Func<double> compute)
     {
+        _failures.Remove(name);
         try
         {
             return compute();

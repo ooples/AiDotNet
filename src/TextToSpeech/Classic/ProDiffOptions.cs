@@ -1,5 +1,28 @@
 namespace AiDotNet.TextToSpeech.Classic;
 
+/// <summary>Whether <see cref="ProDiff{T}"/> trains and samples as its released code or as its paper describes.</summary>
+public enum ProDiffRecipe
+{
+    /// <summary>The released code (Rongjiehuang/ProDiff), which the released weights need: the steps are 0..T₁ with noise at step
+    /// 0 too; the teacher minimizes half the mean absolute error plus half of 1 − SSIM; the student is told step t − S, learns the
+    /// denoiser alone, and minimizes the mean absolute error to its target.</summary>
+    Released = 0,
+
+    /// <summary>The paper's equations: step 0 is the clean spectrogram, the student is told step t, and both stages minimize the
+    /// mean squared error plus 1 − SSIM and train every layer.</summary>
+    Paper = 1,
+}
+
+/// <summary>The noise schedules of <see cref="ProDiff{T}"/>.</summary>
+public enum ProDiffNoiseSchedule
+{
+    /// <summary>The discretized variance-preserving SDE of the released configurations.</summary>
+    VpSde = 0,
+
+    /// <summary>The cosine schedule the paper names (Nichol and Dhariwal 2021).</summary>
+    Cosine = 1,
+}
+
 /// <summary>Options for ProDiff (Huang et al. 2022): FastSpeech 2's encoder and variance adaptor with a generator-based
 /// diffusion denoiser, distilled from a 4-step teacher into a 2-step model.</summary>
 /// <remarks>
@@ -8,14 +31,29 @@ namespace AiDotNet.TextToSpeech.Classic;
 /// (Rongjiehuang/ProDiff, <c>modules/ProDiff/config</c>, <c>egs/egs_bases/tts</c>): phoneme embedding 256, a 3-layer
 /// encoder pre-net, 4 FFT blocks (2 heads, filter 1024, kernels 9 and 1, dropout 0.05) and a final linear projection;
 /// variance predictors kernel 3, filter 256, dropout 0.5; pitch lookup table 300; a denoiser of 20 residual layers,
-/// 256 channels, kernel 3, no dilation; a cosine noise schedule; a 4-step teacher distilled into 2 steps; variance
+/// 256 channels, kernel 3, no dilation; a 4-step teacher distilled into 2 steps; variance
 /// losses weighted 0.1; Adam with β = (0.9, 0.98), ε = 1e-9 on the inverse-square-root schedule (factor 2, 2000 warmup
 /// steps) and gradient-norm clip 1; 22.05 kHz, 1024-point STFT, hop 256, 80 mel bins.
 /// </para>
+/// <para>
+/// The paper and the released code differ in the noise schedule, the step numbering and the losses. The defaults follow the
+/// released code, because the released weights work only with it; set <see cref="Recipe"/> to
+/// <see cref="ProDiffRecipe.Paper"/> and <see cref="NoiseSchedule"/> to <see cref="ProDiffNoiseSchedule.Cosine"/> for the paper.
+/// </para>
 /// <para><b>For Beginners:</b> These options configure the ProDiff model. Default values follow the original paper settings.</para>
 /// </remarks>
-public class ProDiffOptions : AcousticModelOptions
+public class ProDiffOptions : AcousticModelOptions, AiDotNet.Models.ISavedOptionsUpgrade
 {
+    /// <summary>A file that does not name <see cref="Recipe"/> was saved by a release that knew the paper's form alone, and its
+    /// network was trained for that.</summary>
+    void AiDotNet.Models.ISavedOptionsUpgrade.UpgradeSaved(ICollection<string> savedNames)
+    {
+        if (savedNames is null) throw new ArgumentNullException(nameof(savedNames));
+        if (savedNames.Contains(nameof(Recipe))) return;
+        Recipe = ProDiffRecipe.Paper;
+        NoiseSchedule = ProDiffNoiseSchedule.Cosine;
+    }
+
     /// <summary>Initializes a new instance by copying from another instance.</summary>
     /// <param name="other">The options instance to copy from.</param>
     /// <exception cref="ArgumentNullException">Thrown when other is null.</exception>
@@ -24,6 +62,10 @@ public class ProDiffOptions : AcousticModelOptions
     {
         NumDiffusionSteps = other.NumDiffusionSteps;
         TeacherDiffusionSteps = other.TeacherDiffusionSteps;
+        Recipe = other.Recipe;
+        NoiseSchedule = other.NoiseSchedule;
+        MinBeta = other.MinBeta;
+        MaxBeta = other.MaxBeta;
         CosineScheduleOffset = other.CosineScheduleOffset;
         WarmupSteps = other.WarmupSteps;
         OptimizerBeta1 = other.OptimizerBeta1;
@@ -75,7 +117,19 @@ public class ProDiffOptions : AcousticModelOptions
     /// <summary>Gets or sets the teacher's diffusion steps T₁ (4); a multiple of <see cref="NumDiffusionSteps"/>.</summary>
     public int TeacherDiffusionSteps { get; set; } = 4;
 
-    /// <summary>Gets or sets the cosine schedule's offset s (0.008, Nichol and Dhariwal 2021).</summary>
+    /// <summary>Gets or sets whether training and sampling follow the released code (the default) or the paper.</summary>
+    public ProDiffRecipe Recipe { get; set; } = ProDiffRecipe.Released;
+
+    /// <summary>Gets or sets the noise schedule (<see cref="ProDiffNoiseSchedule.VpSde"/>, as released).</summary>
+    public ProDiffNoiseSchedule NoiseSchedule { get; set; } = ProDiffNoiseSchedule.VpSde;
+
+    /// <summary>Gets or sets β_min of <see cref="ProDiffNoiseSchedule.VpSde"/> (0.1).</summary>
+    public double MinBeta { get; set; } = 0.1;
+
+    /// <summary>Gets or sets β_max of <see cref="ProDiffNoiseSchedule.VpSde"/> (40).</summary>
+    public double MaxBeta { get; set; } = 40.0;
+
+    /// <summary>Gets or sets the offset s of <see cref="ProDiffNoiseSchedule.Cosine"/> (0.008, Nichol and Dhariwal 2021).</summary>
     public double CosineScheduleOffset { get; set; } = 0.008;
 
     /// <summary>Gets or sets the inverse-square-root schedule's warmup steps (2000).</summary>

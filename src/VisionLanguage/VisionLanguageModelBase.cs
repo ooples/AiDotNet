@@ -294,9 +294,9 @@ public abstract partial class VisionLanguageModelBase<T> : NeuralNetworkBase<T>,
     /// <inheritdoc/>
     /// <exception cref="InvalidDataException">The saved connector's hidden width is not the one this model was built with, or
     /// the saved connector's own layers disagree on it.</exception>
-    private protected override void CheckBeforeDeserialize(Stream source)
+    private protected override void ValidateCheckpointBeforeRestore(Stream source)
     {
-        base.CheckBeforeDeserialize(source);
+        base.ValidateCheckpointBeforeRestore(source);
         if (IsOnnxMode || ConnectorOptions is null) return;
 
         // A model the loader created itself takes the file's architecture, and with it whether a caller supplied the layers.

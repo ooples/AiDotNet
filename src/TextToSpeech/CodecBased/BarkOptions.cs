@@ -213,7 +213,8 @@ public class BarkOptions : CodecTtsOptions
     /// <summary>Fine codebooks supplied rather than predicted.</summary>
     public int NumberOfFineCodebooksGiven { get; set; } = 1;
 
-    /// <summary>Maximum semantic history tokens included in a prompt.</summary>
+    /// <summary>Maximum semantic history tokens included in a prompt. Their embeddings are added to the text's, so a history
+    /// as long as the text takes no extra room.</summary>
     public int SemanticHistoryLength { get; set; } = 256;
 
     /// <summary>Maximum flattened coarse history tokens.</summary>
@@ -231,7 +232,8 @@ public class BarkOptions : CodecTtsOptions
     /// <summary>Fine transformer window stride.</summary>
     public int FineWindowStride { get; set; } = 512;
 
-    /// <summary>Maximum semantic tokens generated for one request.</summary>
+    /// <summary>Default limit on semantic tokens per request. Generating more than one token requires
+    /// room in the semantic block for the merged prompt, the inference marker and one preceding token.</summary>
     public int MaxSemanticNewTokens { get; set; } = 768;
 
     /// <summary>
@@ -332,8 +334,8 @@ public class BarkOptions : CodecTtsOptions
             throw new ArgumentException("TextPadTokenId is outside the semantic input vocabulary.");
         if (CoarseInferenceTokenId < 0 || CoarseInferenceTokenId >= Coarse.InputVocabularySize)
             throw new ArgumentException("CoarseInferenceTokenId is outside the coarse input vocabulary.");
-        if (Fine.InputVocabularySize < CodebookSize || Fine.OutputVocabularySize < CodebookSize)
-            throw new ArgumentException("Fine transformer vocabularies must contain the complete EnCodec codebook.");
+        if (Fine.InputVocabularySize <= CodebookSize || Fine.OutputVocabularySize < CodebookSize)
+            throw new ArgumentException("The fine stage needs every EnCodec token and an additional input row for the padding token.");
         if (FineWindowLength <= 0 || FineWindowLength > Fine.BlockSize)
             throw new ArgumentException("FineWindowLength must be positive and no larger than Fine.BlockSize.");
         if (FineWindowStride <= 0 || FineWindowStride > FineWindowLength)
@@ -345,8 +347,8 @@ public class BarkOptions : CodecTtsOptions
             throw new ArgumentException(
                 "CoarseSemanticContextLength + inference token + CoarseHistoryLength + CoarseSlidingWindowLength "
                 + "must fit Coarse.BlockSize.");
-        if (MaxSemanticNewTokens <= 0 || MaxTextLength + SemanticHistoryLength + 1 > Semantic.BlockSize)
+        if (MaxSemanticNewTokens <= 0 || MaxTextLength <= 0 || Math.Max(MaxTextLength, SemanticHistoryLength) >= Semantic.BlockSize)
             throw new ArgumentException(
-                "The semantic text, history, and inference marker must fit Semantic.BlockSize; generation advances through a sliding KV context.");
+                "The semantic prompt (the longer of MaxTextLength and SemanticHistoryLength, and the inference marker) must fit Semantic.BlockSize.");
     }
 }

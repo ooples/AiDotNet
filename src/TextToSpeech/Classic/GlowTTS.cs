@@ -163,7 +163,7 @@ public partial class GlowTTS<T> : TtsModelBase<T>, IAcousticModel<T>, ITrainingO
 
         var o = _options;
         int h = o.HiddenDim;
-        _embedding = new EmbeddingLayer<T>(o.VocabSize, h);
+        _embedding = TorchStart<T>.Embedding(o.VocabSize, h, 1.0 / Math.Sqrt(h));
         _prenet = new ResidualConvReluNormLayer<T>(h, o.PrenetKernelSize, o.PrenetLayers, o.PrenetDropout);
         for (int i = 0; i < o.NumEncoderLayers; i++)
             _encoderBlocks.Add(new RelativePositionTransformerBlock<T>(h, o.NumHeads, o.FilterChannels, o.EncoderKernelSize,

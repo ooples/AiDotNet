@@ -76,9 +76,6 @@ public partial class CosyVoice2<T> : CosyVoiceBase<T>
     private CosyVoice2Lm<T>? _lm;
     private CosyVoiceFlowConfiguration? _flowConfiguration;
 
-    /// <inheritdoc />
-    protected override double MelMaximumFrequency => _options.SampleRate / 2.0;
-
     /// <summary>
     /// Initializes a new instance of the <see cref="CosyVoice2{T}"/> class in ONNX inference mode.
     /// </summary>
@@ -131,6 +128,9 @@ public partial class CosyVoice2<T> : CosyVoiceBase<T>
 
     /// <inheritdoc />
     protected override CosyVoiceFamilyOptions Settings => _options;
+
+    /// <inheritdoc />
+    protected override double MelMaximumFrequency => Math.Min(_options.MelMaxFrequency, _options.SampleRate / 2.0);
 
     /// <inheritdoc />
     /// <remarks>Qwen's token table: every id the tokenizer gives lies below it.</remarks>

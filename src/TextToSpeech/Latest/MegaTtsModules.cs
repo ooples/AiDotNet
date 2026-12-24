@@ -170,7 +170,7 @@ internal sealed class MegaTtsContentEncoder<T>
         Width = width;
         if (!(dropout >= 0 && dropout < 1))
             throw new ArgumentOutOfRangeException(nameof(dropout), "Content dropout must be in [0, 1).");
-        Embedding = new TiedEmbeddingLayer<T>(vocabulary, width);
+        Embedding = TorchStart<T>.ScaledEmbedding(vocabulary, width);
         layers.Add(Embedding);
         if (dropout > 0)
         {
@@ -305,6 +305,13 @@ internal sealed class MegaTtsConvBlocks<T>
         LastNorm = new LayerNormalizationLayer<T>(width, 1e-5);
         layers.Add(LastNorm);
         PostNet = MegaTts3Ops.Conv(layers, width, outputs, postKernel, padding: postKernel / 2);
+        // NATSpeech's init_weights_func: Xavier-uniform weights beside PyTorch's bias.
+        foreach (var conv in Blocks.SelectMany(b => b).SelectMany(l => new[] { l.Conv, l.Pointwise }).Append(PostNet))
+        {
+            var random = conv.RandomSeed is int seed ? RandomHelper.CreateSeededRandom(seed) : RandomHelper.CreateSecureRandom();
+            double bound = Math.Sqrt(6.0 / ((conv.InputChannels + conv.OutputChannels) * conv.TorchWeightShape[2]));
+            conv.Reinitialize(() => bound * (2 * random.NextDouble() - 1), keepBias: true);
+        }
     }
 
     public int Width { get; }
