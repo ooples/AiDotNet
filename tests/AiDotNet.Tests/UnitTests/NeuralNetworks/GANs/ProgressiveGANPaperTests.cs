@@ -78,7 +78,7 @@ public class ProgressiveGANPaperTests
             model.Train(new Tensor<double>([batch, model.LatentSize], new Vector<double>(Values(step.GetProperty("z")))),
                 new Tensor<double>([batch, channels, size, size], new Vector<double>(Values(step.GetProperty("x")))));
             number++;
-            Assert.Equal(step.GetProperty("lossG").GetDouble(), model.LastLoss, 8);
+            Assert.Equal(step.GetProperty("lossG").GetDouble(), model.GetLastLoss(), 8);
             AssertClose(Values(step.GetProperty("afterD")), Flat(model.Discriminator), $"discriminator weights after step {number}", 1e-7);
             AssertClose(Values(step.GetProperty("afterG")), Flat(model.Generator), $"generator weights after step {number}", 1e-7);
         }

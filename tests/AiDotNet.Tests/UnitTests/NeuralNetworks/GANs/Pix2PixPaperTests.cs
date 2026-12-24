@@ -178,8 +178,8 @@ public class Pix2PixPaperTests
         string path = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N") + ".aidn");
         try
         {
-            result.SaveToFile(path);
-            var loaded = AiModelBuilder<double, Tensor<double>, Tensor<double>>.LoadModel(path);
+            result.SaveModel(path);
+            var loaded = new AiModelBuilder<double, Tensor<double>, Tensor<double>>().LoadModel(path);
             Assert.Equal(expected, loaded.Predict(image).ToArray());
         }
         finally
