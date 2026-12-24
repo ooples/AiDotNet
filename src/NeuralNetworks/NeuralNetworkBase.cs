@@ -8723,8 +8723,8 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         // rank equals the input's rank, this is a single sample — short-
         // circuit to Predict so the auto-promote path treats it correctly.
         int expectedUnbatchedRank = GetExpectedUnbatchedInputRank();
-        bool appearsUnbatched = expectedUnbatchedRank > 0
-            && input.Rank == expectedUnbatchedRank;
+        bool appearsUnbatched = IsOneSample(input)
+            || (expectedUnbatchedRank > 0 && input.Rank == expectedUnbatchedRank);
 
         if (input.Rank == 0 || appearsUnbatched || input.Shape[0] <= batchSize)
         {
@@ -8863,7 +8863,8 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         if (batchSize < 1) batchSize = 1;
 
         int expectedUnbatchedRank = GetExpectedUnbatchedInputRank();
-        bool appearsUnbatched = expectedUnbatchedRank > 0 && input.Rank == expectedUnbatchedRank;
+        bool appearsUnbatched = IsOneSample(input)
+            || (expectedUnbatchedRank > 0 && input.Rank == expectedUnbatchedRank);
 
         if (input.Rank == 0 || appearsUnbatched || input.Shape[0] <= batchSize)
         {
@@ -11045,6 +11046,36 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         _sequenceProbeResult = result;
         _sequenceProbeLayerType = type;
         return result;
+    }
+
+    /// <summary>
+    /// The number of axes of one sample, for a model that always reads them the same way and whose architecture does not
+    /// say so; <c>null</c> leaves it to the architecture's input shape.
+    /// </summary>
+    private protected virtual int? SampleRank => null;
+
+    /// <summary>
+    /// Whether <paramref name="input"/> is one sample, such as one sequence, rather than one sample per entry of its first
+    /// axis. One sample is never split, neither into training batches nor into chunks for predictions and scores.
+    /// </summary>
+    /// <remarks>
+    /// Rows of the size the architecture gives are samples of their own, also when a sequence layer reads them: only the
+    /// model (<see cref="SampleRank"/>) or an architecture with a sequence shape makes them one sequence.
+    /// </remarks>
+    internal bool IsOneSample(Tensor<T> input)
+    {
+        if (SampleRank is int rank) return input.Rank == rank;
+        if (Architecture is null) return false;
+        int[] declared = Architecture.GetInputShape();
+        if (declared.Length == 0 || input.Rank != declared.Length) return false;
+        for (int axis = 1; axis < declared.Length; axis++)
+        {
+            if (declared[axis] <= 0 || declared[axis] != input.Shape[axis]) return false;
+        }
+
+        // A sequence may be shorter or longer than the architecture's.
+        return declared[0] > 0 && input.Shape[0] == declared[0]
+            || declared.Length == 2 && declared[0] != 1 && FirstLayerTakesUnbatchedSequence();
     }
 
     private int GetExpectedUnbatchedInputRank()
