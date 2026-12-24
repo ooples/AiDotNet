@@ -109,6 +109,25 @@ public class CsmReferenceTests
         Assert.True(Math.Abs(loss - expected) <= 1e-6 * expected, $"loss {loss} vs {expected}");
     }
 
+    [Fact(Timeout = 120000)]
+    public async Task Framing_PreservesTokensThatSpanTheSpeakerTagBoundary()
+    {
+        await Task.Yield();
+        var options = TinyOptions(Load("csm_reference.json"), 3);
+        options.VocabSize = 128256;
+        var architecture = new NeuralNetworkArchitecture<double>(InputType.OneDimensional, NeuralNetworkTaskType.Regression, inputSize: 1, outputSize: 1);
+        using var model = new CSM<double>(architecture, options);
+        var newline = new[] { 198 };
+        var turn = new[] { 128000, 58, 15, 933, 128001 };
+        Assert.Equal(turn, model.TextFrames(turn, 0).Select(f => f.Text));
+        Assert.Contains("LoadTokenizer", Assert.Throws<InvalidOperationException>(() => model.TextFrames(newline, 0)).Message);
+        Assert.Throws<InvalidOperationException>(() => model.TextFrames(new[] { 128000, 58, 15, 933 }, 0));
+        Assert.Throws<ArgumentException>(() => model.TextFrames(new[] { 128000, 128001, 128001 }, 0));
+        SmallLlamaTokenizer.Load(model);
+        Assert.Equal(turn, model.TextFrames(newline, 0).Select(f => f.Text));
+        Assert.Equal(turn, model.TextFrames("\n", 0).Select(f => f.Text));
+    }
+
     [Fact(Timeout = 300000)]
     public async Task WithoutATokenizer_TextGivesAClearError_AndTokenIdsWork()
     {
@@ -123,9 +142,10 @@ public class CsmReferenceTests
         Assert.Contains("tokenizer.json of meta-llama/Llama-3.2-1B", message);
 
         using var loaded = SmallLlamaTokenizer.Load(new CSM<double>(architecture, options));
-        var ids = loaded.Tokenizer.Encode(" Hello there.");
-        Assert.Equal(loaded.TextFrames(" Hello there.", 7).Select(f => f.Text), model.TextFrames(ids, 7).Select(f => f.Text));
-        Assert.Contains("speaker 12", Assert.Throws<InvalidOperationException>(() => model.TextFrames(ids, 12)).Message);
+        var standalone = loaded.Tokenizer.Encode(" Hello there.");
+        Assert.Equal(loaded.TextFrames(" Hello there.", 7).Select(f => f.Text), loaded.TextFrames(standalone, 7).Select(f => f.Text));
+        Assert.Contains("complete turn", Assert.Throws<InvalidOperationException>(() => model.TextFrames(standalone, 7)).Message);
+        var ids = loaded.TextFrames(" Hello there.", 0).Select(f => f.Text).ToArray();
         var input = new Tensor<double>(new[] { ids.Length }, new Vector<double>(ids.Select(id => (double)id).ToArray()));
         var audio = model.Predict(input).ToArray();
         Assert.NotEmpty(audio);
