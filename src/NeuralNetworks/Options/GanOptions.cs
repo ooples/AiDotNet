@@ -105,5 +105,8 @@ public abstract class GanOptions : ModelHyperparameterOptions
         }
         Require(ImageChannels, nameof(ImageChannels));
         Require(InitialLearningRate, nameof(InitialLearningRate));
+        // Zero or a negative value turns clipping off, as the property documents.
+        if (double.IsNaN(MaxGradNorm) || double.IsInfinity(MaxGradNorm))
+            throw new ArgumentException($"MaxGradNorm must be finite; got {MaxGradNorm}.", nameof(MaxGradNorm));
     }
 }

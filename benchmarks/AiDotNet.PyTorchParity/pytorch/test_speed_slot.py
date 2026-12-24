@@ -159,11 +159,11 @@ class ReceiptTests(unittest.TestCase):
                           first_loss=2.0, last_loss=1.0, sm_mhz=1800, flags="")
                      for n in range(1, 10) for operation in ("train", "inference") for side, ms in (("aidotnet", 1.0), ("torch-compile", 2.0))]
 
-    def receipt(self):
+    def receipt(self, model=GAT):
         (self.directory / "protocol.json").write_text(json.dumps(self.info), encoding="utf-8")
         (self.directory / "assemblies.json").write_text(json.dumps(dict(tensorsLibrary={"AiDotNet.Tensors/1.0.0": "package"})), encoding="utf-8")
         with mock.patch.object(rm, "collect", return_value=(self.rows, [])):
-            return speed_slot.receipt(GAT, self.directory)
+            return speed_slot.receipt(model, self.directory)
 
     def test_source_hash_matches_the_record_checker_for_mixed_line_endings(self):
         source = self.directory / "helper.cs"
@@ -189,13 +189,66 @@ class ReceiptTests(unittest.TestCase):
         self.info["ai"]["changes"] = " M src/x.cs"
         self.assertRaisesRegex(ValueError, "uncommitted", self.receipt)
 
+    def test_pilots_require_their_own_full_model_cuda_rows(self):
+        medical = "AiDotNet.ComputerVision.Segmentation.Medical.MedicalSAM2`1"
+        self.info.update(models=["medical-sam2"], devices=["cuda"],
+                         rowArguments={"medical-sam2": rm.row_arguments("medical-sam2", smoke=False)})
+        for row in self.rows:
+            row["model"] = "medical-sam2"
+        self.assertEqual(2, len(self.receipt(medical)["measurements"]))
+        self.info["rowArguments"]["medical-sam2"] = rm.row_arguments("medical-sam2", smoke=True)
+        self.assertRaisesRegex(ValueError, "CUDA measurements", self.receipt, medical)
+        self.info["rowArguments"]["medical-sam2"] = rm.row_arguments("medical-sam2", smoke=False)
+        self.info.update(devices=["cpu"])
+        self.assertRaisesRegex(ValueError, "CUDA measurements", self.receipt, medical)
+        self.info.update(devices=["cuda"])
+        self.rows = [row for row in self.rows if row["operation"] == "train"]
+        self.assertRaisesRegex(ValueError, "CUDA measurements", self.receipt, medical)
+
+    def test_each_pilot_has_its_own_scope_and_source_dependencies(self):
+        expected = {
+            "DeepCoralClassifier": ("deep-coral", "model", "deep_coral"),
+            "MedicalSAM2": ("medical-sam2", "model", "medical_sam2"),
+            "Pheme": ("pheme-text-to-semantic", "stage", "pheme"),
+            "Vevo": ("vevo-text-to-content-style", "stage", "vevo"),
+            "MaskGCT": ("mask-gct-duration", "stage", "mask_gct"),
+            "EmotiVoice": ("emoti-voice-style", "stage", "emoti_voice"),
+        }
+        pilots = {model.rsplit(".", 1)[-1].split("`")[0]: (model, spec) for model, spec in rm.PILOTS.items()}
+        for name, (row, scope, module) in expected.items():
+            with self.subTest(model=name):
+                model, spec = pilots[name]
+                self.assertEqual((row, scope), (spec["row"], spec["scope"]))
+                sources = speed_slot.sources(model)
+                self.assertIn(f"benchmarks/AiDotNet.PyTorchParity/pytorch/{module}.py", sources)
+                if module != "deep_coral":
+                    self.assertIn("benchmarks/AiDotNet.PyTorchParity/pytorch/pilot_weights.py", sources)
+
+    def test_stage_measurements_are_never_signed_as_whole_models(self):
+        for model, spec in rm.PILOTS.items():
+            self.assertIn(spec["row"], rm.SELECTABLE_MODELS)
+            if spec["scope"] == "stage":
+                self.assertNotIn(model, speed_slot.ROWS)
+                self.assertRaisesRegex(ValueError, "No full-model", self.receipt, model)
+            else:
+                self.assertEqual([spec["row"]], speed_slot.ROWS[model])
+
     def test_every_listed_row_exists_and_every_class_is_found(self):
         for model, rows in speed_slot.ROWS.items():
-            self.assertLessEqual(set(rows), set(rm.MODELS))
+            self.assertLessEqual(set(rows), set(rm.SELECTABLE_MODELS))
             sources = speed_slot.sources(model)
             for path in ("Directory.Packages.props", "benchmarks/AiDotNet.PyTorchParity/New-SpeedEnvironment.ps1",
                          "benchmarks/AiDotNet.PyTorchParity/pytorch/requirements.txt"):
                 self.assertIn(path, sources, model)
+            if "deep-coral" in rows:
+                for path in ("src/TransferLearning/DomainAdaptation/DomainAdaptationClassifierBase.cs",
+                             "src/Models/Options/DomainAdaptationClassifierOptions.cs",
+                             "src/Helpers/TrainingWeights.cs", "src/AnomalyDetection/AnomalyTensorOps.cs",
+                             "benchmarks/AiDotNet.PyTorchParity/DeepCoralBench.cs",
+                             "benchmarks/AiDotNet.PyTorchParity/pytorch/deep_coral.py"):
+                    self.assertIn(path, sources)
+            if "medical-sam2" in rows:
+                self.assertIn("src/ComputerVision/Segmentation/Common/SegmentationModelBase.cs", sources)
             if "hifigan-v1" in rows:
                 self.assertIn("src/TextToSpeech/Vocoders/HiFiGanModules.cs", sources)
                 self.assertIn("src/TextToSpeech/Vocoders/HiFiGANOptions.cs", sources)

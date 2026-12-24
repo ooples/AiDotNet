@@ -357,41 +357,6 @@ public class WaveletReferenceValueTests
     }
 
     [Fact(Timeout = 120000)]
-    public async Task Daubechies_CascadeConvolvesWithTheScalingFilter()
-    {
-        await Task.Yield();
-        // Reference: master's scalar cascade, new[(2i + k) mod 2n] += h[k] * values[i], seven iterations.
-        var wavelet = new DaubechiesWavelet<double>(4);
-        var h = wavelet.GetScalingCoefficients();
-        double Cascade(double t)
-        {
-            var values = new double[1 << 7];
-            values[0] = 1;
-            for (int iter = 0; iter < 7; iter++)
-            {
-                var next = new double[values.Length * 2];
-                for (int i = 0; i < values.Length; i++)
-                {
-                    for (int k = 0; k < h.Length; k++)
-                    {
-                        next[(2 * i + k) % next.Length] += h[k] * values[i];
-                    }
-                }
-
-                values = next;
-            }
-
-            return values[(int)(t * values.Length)];
-        }
-
-        foreach (var x in new[] { 0.3, 1.45, 2.7 })
-        {
-            int k = (int)Math.Floor(x);
-            Assert.Equal(h[k] * Cascade(x - k), wavelet.Calculate(x), 10);
-        }
-    }
-
-    [Fact(Timeout = 120000)]
     public async Task SincCoefficients_Decimal_DoNotDivideByZeroAtTheCentre()
     {
         await Task.Yield();

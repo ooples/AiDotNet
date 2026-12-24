@@ -50,7 +50,7 @@ namespace AiDotNet.TextToSpeech.CodecBased;
     WarmupSteps = 500, Schedule = LearningRateSchedulerType.LinearWarmup, ReferenceBatchSize = 1024,
     Source = "Betker 2023, App. B.2, Table 2: autoregressive prior AdamW, learning rate 1e-4, betas 0.9/0.96, "
         + "weight decay 0.01, 500 warmup steps and batch size 1024.")]
-public partial class TortoiseTTS<T> : TtsModelBase<T>, ICodecTts<T>
+public partial class TortoiseTTS<T> : TtsModelBase<T>, ICodecTts<T>, ISampleBatchObjectiveModel<T, TtsTrainingSample<T>>
 {
     private readonly TortoiseTTSOptions _options;
     private readonly IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? _optimizer;
@@ -67,6 +67,7 @@ public partial class TortoiseTTS<T> : TtsModelBase<T>, ICodecTts<T>
     private IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? _vocoderDiscriminatorOptimizer;
     private bool _vocoderDiscriminatorTurn;
     private long _vocoderTrainingSteps;
+    private Random _trainingRandom;
     private bool _useNativeMode;
     private bool _disposed;
 
@@ -77,6 +78,7 @@ public partial class TortoiseTTS<T> : TtsModelBase<T>, ICodecTts<T>
         _options = options ?? new TortoiseTTSOptions();
         ValidateOptions(_options);
         Options = _options;
+        _trainingRandom = AiDotNet.Tensors.Helpers.RandomHelper.CreateSeededRandom(_options.SamplingSeed);
         ConfigureBaseProperties();
         if (string.IsNullOrWhiteSpace(modelPath)) throw new ArgumentException("Model path required.", nameof(modelPath));
         if (!File.Exists(modelPath)) throw new FileNotFoundException($"ONNX model not found: {modelPath}", modelPath);
@@ -94,6 +96,7 @@ public partial class TortoiseTTS<T> : TtsModelBase<T>, ICodecTts<T>
         _options = options ?? new TortoiseTTSOptions();
         ValidateOptions(_options);
         Options = _options;
+        _trainingRandom = AiDotNet.Tensors.Helpers.RandomHelper.CreateSeededRandom(_options.SamplingSeed);
         _useNativeMode = true;
         _optimizer = optimizer ?? (_options.TrainingComponent == TortoiseTrainingComponent.UnivNet
             ? new AdamOptimizer<T, Tensor<T>, Tensor<T>>(this, new AdamOptimizerOptions<T, Tensor<T>, Tensor<T>>
@@ -201,19 +204,49 @@ public partial class TortoiseTTS<T> : TtsModelBase<T>, ICodecTts<T>
         return _clvp!.Score(TextIds(textTokens), TortoiseOps<T>.IdsOf(speechTokens));
     }
 
+    int ISampleBatchObjectiveModel<T, TtsTrainingSample<T>>.MinimumBatchSize =>
+        _options.TrainingComponent == TortoiseTrainingComponent.Clvp ? 2 : 1;
+
+    int ISampleBatchObjectiveModel<T, TtsTrainingSample<T>>.BatchSize =>
+        _options.TrainingComponent == TortoiseTrainingComponent.Clvp ? _options.ClvpBatchSize : 1;
+
+    T ISampleBatchObjectiveModel<T, TtsTrainingSample<T>>.TrainBatch(IReadOnlyList<TtsTrainingSample<T>> samples)
+        => TrainClvpBatch(samples);
+
+    T ISampleBatchObjectiveModel<T, TtsTrainingSample<T>>.EvaluateBatch(IReadOnlyList<TtsTrainingSample<T>> samples)
+    {
+        bool wasTraining = IsTrainingMode;
+        SetTrainingMode(false);
+        try
+        {
+            using var _ = new NoGradScope<T>();
+            return ClvpBatch(samples, training: false);
+        }
+        finally { SetTrainingMode(wasTraining); }
+    }
+
     /// <summary>Trains CLVP with the released symmetric in-batch contrastive objective.</summary>
     public T TrainClvpBatch(IReadOnlyList<TtsTrainingSample<T>> samples)
+        => ClvpBatch(samples, training: true);
+
+    private T ClvpBatch(IReadOnlyList<TtsTrainingSample<T>> samples, bool training)
     {
         RequirePipeline();
         if (_options.TrainingComponent != TortoiseTrainingComponent.Clvp)
             throw new InvalidOperationException("Select the CLVP training component before training a contrastive batch.");
-        if (samples is null || samples.Count == 0) throw new ArgumentException("A nonempty CLVP batch is required.", nameof(samples));
-        if (_optimizer is null) throw new NotSupportedException("Native optimizer is unavailable.");
+        if (samples is null || samples.Count < 2)
+            throw new ArgumentException("CLVP learns to tell the examples of a batch apart, so it needs at least two.", nameof(samples));
         var texts = samples.Select(s => (IReadOnlyList<int>)TextIds(s.Tokens)).ToArray();
         var speech = samples.Select(s => (IReadOnlyList<int>)TortoiseOps<T>.IdsOf(s.CodecTokens is { } storedCodecTokens ? storedCodecTokens
             : EncodeToTokens(s.Audio ?? throw new ArgumentException("Every CLVP example requires CodecTokens or Audio.")))).ToArray();
+        var clvp = _clvp ?? throw new InvalidOperationException("CLVP is not initialized.");
+        if (!training)
+            return clvp.ContrastiveBatchLoss(texts, speech,
+                AiDotNet.Tensors.Helpers.RandomHelper.CreateSeededRandom(_options.SamplingSeed + 17), training: false)[0];
+        if (_optimizer is null) throw new NotSupportedException("Native optimizer is unavailable.");
+        int seed = _trainingRandom.Next();
         return TrainWithCustomObjective(samples[0].Tokens, samples[0].Tokens,
-            (_, _) => (_clvp ?? throw new InvalidOperationException("CLVP is not initialized.")).ContrastiveBatchLoss(texts, speech, AiDotNet.Tensors.Helpers.RandomHelper.CreateSeededRandom(_options.SamplingSeed + 17)), _optimizer);
+            (_, _) => clvp.ContrastiveBatchLoss(texts, speech, AiDotNet.Tensors.Helpers.RandomHelper.CreateSeededRandom(seed)), _optimizer);
     }
 
     /// <inheritdoc/>
@@ -222,14 +255,17 @@ public partial class TortoiseTTS<T> : TtsModelBase<T>, ICodecTts<T>
         RequirePipeline();
         if (_optimizer is null) throw new NotSupportedException("Native optimizer is unavailable.");
         if (_options.TrainingComponent == TortoiseTrainingComponent.UnivNet) return TrainVocoder(sample);
+        if (_options.TrainingComponent == TortoiseTrainingComponent.Clvp)
+            throw new NotSupportedException($"CLVP learns from a batch of at least two examples; call {nameof(TrainClvpBatch)}.");
         // The speech codes are the step's data: the frozen VQ-VAE's nearest-code search reads its features on the host,
         // so it runs before the objective a compiled plan replays.
-        // The frozen conditioning encoder's speaker vector is the same kind of step data (its perceiver reads its norm
-        // on the host).
         int[]? speech = _options.TrainingComponent == TortoiseTrainingComponent.SpeechTokenizer ? null : SpeechIds(sample);
         bool conditioned = _options.TrainingComponent is TortoiseTrainingComponent.Autoregressive or TortoiseTrainingComponent.Diffusion;
-        Tensor<T>? condition = conditioned ? Conditioning(sample) : null;
-        return TrainWithCustomObjective(sample.Tokens, sample.Tokens, (_, _) => BuildObjective(sample, speech, condition), _optimizer);
+        Tensor<T>? conditioningMel = conditioned ? ConditioningMel(sample) : null;
+        // One seed per step: every step draws its own timestep, noise and dropout, and a step computed twice repeats them.
+        int seed = _trainingRandom.Next();
+        return TrainWithCustomObjective(sample.Tokens, sample.Tokens,
+            (_, _) => BuildObjective(sample, seed, training: true, speech, conditioningMel), _optimizer);
     }
 
     /// <inheritdoc/>
@@ -241,7 +277,7 @@ public partial class TortoiseTTS<T> : TtsModelBase<T>, ICodecTts<T>
         try
         {
             using var _ = new NoGradScope<T>();
-            return BuildObjective(sample)[0];
+            return BuildObjective(sample, _options.SamplingSeed + 17, training: false)[0];
         }
         finally { SetTrainingMode(wasTraining); }
     }
@@ -404,28 +440,27 @@ public partial class TortoiseTTS<T> : TtsModelBase<T>, ICodecTts<T>
             : TortoiseOps<T>.IdsOf(EncodeToTokens(audio));
     }
 
-    private Tensor<T> Conditioning(TtsTrainingSample<T> sample)
+    // The conditioning encoder's input: the mel spectrogram of the reference recording.
+    private Tensor<T> ConditioningMel(TtsTrainingSample<T> sample)
     {
-        var audio = sample.Audio ?? throw new ArgumentException("TorToiSe training requires Audio.", nameof(sample));
-        var reference = sample.SpeakerReference ?? audio;
+        var reference = sample.SpeakerReference ?? sample.Audio
+            ?? throw new ArgumentException("TorToiSe training requires Audio.", nameof(sample));
         using var _ = new NoGradScope<T>();
-        var reference22 = Resample(reference, _options.SampleRate, _options.TokenizerSampleRate);
-        return _autoregressive!.Conditioning(AutoregressiveMel(PrefixOrPad(reference22, _options.ConditioningSamples)), false,
-            AiDotNet.Tensors.Helpers.RandomHelper.CreateSeededRandom(_options.SamplingSeed + 17));
+        return AutoregressiveMel(PrefixOrPad(Resample(reference, _options.SampleRate, _options.TokenizerSampleRate), _options.ConditioningSamples));
     }
 
-    private Tensor<T> BuildObjective(TtsTrainingSample<T> sample, int[]? speechIds = null, Tensor<T>? condition = null)
+    private Tensor<T> BuildObjective(TtsTrainingSample<T> sample, int seed, bool training, int[]? speechIds = null, Tensor<T>? conditioningMel = null)
     {
         var audio = sample.Audio ?? throw new ArgumentException("TorToiSe training requires Audio.", nameof(sample));
         if (_options.TrainingComponent == TortoiseTrainingComponent.UnivNet)
         {
             EnsureVocoderTraining();
-            var generated = UnivNetVocoder.Generate(DiffusionMel(audio), AiDotNet.Tensors.Helpers.RandomHelper.CreateSeededRandom(_options.SamplingSeed + 17));
+            var generated = UnivNetVocoder.Generate(DiffusionMel(audio), AiDotNet.Tensors.Helpers.RandomHelper.CreateSeededRandom(seed));
             return _vocoderTraining!.Generator(audio, generated, _vocoderTrainingSteps >= _options.VocoderTraining.PretrainingSteps);
         }
         int[] text = TextIds(sample.Tokens);
         var reference = sample.SpeakerReference ?? audio;
-        var random = AiDotNet.Tensors.Helpers.RandomHelper.CreateSeededRandom(_options.SamplingSeed + 17);
+        var random = AiDotNet.Tensors.Helpers.RandomHelper.CreateSeededRandom(seed);
 
         if (_options.TrainingComponent == TortoiseTrainingComponent.Clvp)
             return _clvp!.ContrastiveLoss(text, speechIds ?? SpeechIds(sample), random);
@@ -444,18 +479,22 @@ public partial class TortoiseTTS<T> : TtsModelBase<T>, ICodecTts<T>
             return loss;
         }
 
-        condition ??= Conditioning(sample);
+        var autoregressive = _autoregressive ?? throw new InvalidOperationException("The autoregressive model is not initialized.");
+        conditioningMel ??= ConditioningMel(sample);
         int[] speech = speechIds ?? SpeechIds(sample);
         if (_options.TrainingComponent == TortoiseTrainingComponent.Autoregressive)
-            return _autoregressive!.Loss(text, speech, condition, true, random);
+            // The conditioning encoder is part of this model and learns with it.
+            return autoregressive.Loss(text, speech, autoregressive.Conditioning(conditioningMel, training, random), training, random);
 
         if (_options.TrainingComponent == TortoiseTrainingComponent.Diffusion)
         {
             Tensor<T> latents;
-            using (new NoGradScope<T>()) latents = _autoregressive!.Latents(text, speech, condition);
+            using (new NoGradScope<T>())
+                latents = autoregressive.Latents(text, speech, autoregressive.Conditioning(conditioningMel, false, random));
             var target = DiffusionMel(audio);
             var speaker = DiffusionMel(PrefixOrPad(reference, _options.DiffusionConditioningSamples));
-            return _diffusion!.TrainingLoss(target, latents, speaker, random);
+            var diffusion = _diffusion ?? throw new InvalidOperationException("The diffusion decoder is not initialized.");
+            return diffusion.TrainingLoss(target, latents, speaker, random);
         }
 
         throw new InvalidOperationException("Unknown TorToiSe training component.");
@@ -552,6 +591,8 @@ public partial class TortoiseTTS<T> : TtsModelBase<T>, ICodecTts<T>
             throw new ArgumentException("The autoregressive width must be divisible by its attention heads.");
         if (options.ClvpDim <= 0 || options.ClvpHeads <= 0 || options.ClvpDim % options.ClvpHeads != 0)
             throw new ArgumentException("The CLVP width must be divisible by its attention heads.");
+        if (options.ClvpBatchSize < 2)
+            throw new ArgumentException("CLVP compares the examples of a batch, so ClvpBatchSize must be at least two.");
         if (options.DiffusionDim <= 0 || options.DiffusionHeads <= 0 || options.DiffusionDim % options.DiffusionHeads != 0)
             throw new ArgumentException("The diffusion width must be divisible by its attention heads.");
         if (options.TokenizerCompression != 4)

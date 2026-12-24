@@ -18,5 +18,8 @@ public class BigGANTests : GANModelTestBase<float>
     protected override int[] OutputShape => [1, 8, 8];
 
     protected override INeuralNetworkModel<float> CreateNetwork()
-        => new BigGAN<float>(latentSize: 16, numClasses: 10, classEmbeddingDim: 8, imageChannels: 1, imageHeight: 8, imageWidth: 8, options: new BigGANOptions { GeneratorChannels = 8, DiscriminatorChannels = 8 });
+        => new BigGAN<float>(new BigGANOptions
+        {
+            LatentSize = 16, NumClasses = 10, ClassEmbeddingDim = 8, ImageChannels = 1, ImageHeight = 8, ImageWidth = 8, GeneratorChannels = 8, DiscriminatorChannels = 8,
+        });
 }

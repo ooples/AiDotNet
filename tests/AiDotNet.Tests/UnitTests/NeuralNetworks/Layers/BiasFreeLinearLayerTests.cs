@@ -5,6 +5,39 @@ namespace AiDotNet.Tests.UnitTests.NeuralNetworks.Layers;
 
 public sealed class BiasFreeLinearLayerTests
 {
+    private sealed class RetryInitializer : AiDotNet.Initialization.IInitializationStrategy<double>
+    {
+        public bool IsLazy => false;
+        public bool LoadFromExternal => false;
+        public int Attempts { get; private set; }
+
+        public void InitializeWeights(Tensor<double> weights, int inputSize, int outputSize)
+        {
+            if (++Attempts == 1)
+            {
+                weights[0, 0] = -1.0;
+                throw new InvalidOperationException("Interrupted draw");
+            }
+            weights.AsWritableSpan().Fill(3.0);
+        }
+
+        public void InitializeBiases(Tensor<double> biases) => throw new InvalidOperationException("Layer has no bias.");
+    }
+
+    [Fact]
+    public void DeferredWeights_RetryInitializationAfterAPartialDraw()
+    {
+        var initializer = new RetryInitializer();
+        var layer = new BiasFreeLinearLayer<double>(2, 1, deferAllocation: true, initialization: initializer);
+        Assert.Throws<InvalidOperationException>(() => { _ = layer.Weights; });
+        Assert.False(layer.IsInitialized);
+
+        Assert.Equal(new[] { 3.0, 3.0 }, layer.Weights.ToArray());
+        Assert.True(layer.IsInitialized);
+        Assert.Same(layer.Weights, Assert.Single(layer.GetTrainableParameters()));
+        Assert.Equal(2, initializer.Attempts);
+    }
+
     [Fact]
     public void Forward_RankOneInput_PreservesTheBatchOptionalShapeContract()
     {

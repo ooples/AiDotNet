@@ -138,6 +138,11 @@ public partial class F5TTS<T> : FlowMatchingTtsModelBase<T>, IAcousticModel<T>
         _options.NumFunctionEvaluations, _options.CfgStrength, _options.SwayCoefficient, _options.FramesPerCharacter,
         _options.Speed, _options.SamplingSeed);
 
+    /// <inheritdoc />
+    protected override int TargetFftSize => _options.FftSize;
+
+    private protected override MelSpectrogramType MelType => _options.MelSpectrogramType;
+
     /// <inheritdoc/>
     protected internal override IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? TrainingOptimizer => _optimizer;
 

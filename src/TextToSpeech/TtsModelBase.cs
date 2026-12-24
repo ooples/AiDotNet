@@ -381,8 +381,19 @@ public abstract partial class TtsModelBase<T> : NeuralNetworkBase<T>, IShapeCont
             throw new ArgumentException(
                 $"{GetType().Name} reads the speaker from a recording; set {nameof(sample.SpeakerReference)} or {nameof(sample.Audio)}.",
                 nameof(sample));
+        if (sample.Audio is not null && sample.Mel is null && !_toldOfOlderMel && Options is IMelHistory { TrainedOnOlderMel: true })
+        {
+            _toldOfOlderMel = true;
+            System.Diagnostics.Trace.TraceWarning(
+                $"This {GetType().Name} was loaded from a file of release 0.236 or older, which trained on another mel spectrogram than the "
+                + "official code. Recordings are now read as the official code reads them, so further training moves the model to that mel. "
+                + "Train it again from the start, load official weights, or supply the mel yourself.");
+        }
         return TrainOnSample(sample);
     }
+
+    [AiDotNet.Attributes.Scratch]
+    private bool _toldOfOlderMel;
 
     /// <summary>Codebooks per frame of the codec tokens this model trains on (0 for a model that does not).</summary>
     public virtual int CodecTokenCodebooks => 0;
@@ -488,9 +499,9 @@ public abstract partial class TtsModelBase<T> : NeuralNetworkBase<T>, IShapeCont
         }
         else
         {
-            if (magnitude is null)
+            if (audio is null || magnitude is null)
                 throw new ArgumentException("Supply the recording or its mel spectrogram.", nameof(sample));
-            mel = spectrogram.LogMelOfMagnitude(magnitude);
+            mel = TargetMel(audio, magnitude, spectrogram);
         }
         int frames = mel.Shape[0];
 
@@ -509,6 +520,25 @@ public abstract partial class TtsModelBase<T> : NeuralNetworkBase<T>, IShapeCont
             pitch is null ? null : AlignToFrames(pitch, frames),
             energy is null ? null : AlignToFrames(energy, frames),
             linear);
+    }
+
+    /// <summary>The log-mel target <c>[frames, MelChannels]</c> of a recording: Tacotron 2's here. A model whose reference
+    /// code computes another one, or is spoken by a vocoder that reads another one, computes that.</summary>
+    private protected virtual Tensor<T> TargetMel(Tensor<T> audio, Tensor<T> magnitude, TacotronSpectrogram spectrogram)
+        => spectrogram.LogMelOfMagnitude(magnitude);
+
+    /// <summary>Frames <c>[count, columns]</c> of silence for the end of a log spectrogram: the logarithm of its floor. Zeros
+    /// would be frames of magnitude 1, louder than speech.</summary>
+    private protected Tensor<T> SilentFrames(int count, int columns, double floor = 1e-5)
+        => Engine.TensorAddScalar(new Tensor<T>(new[] { count, columns }), NumOps.FromDouble(Math.Log(floor)));
+
+    /// <summary>HiFi-GAN's log mel <c>[frames, MelChannels]</c> (its <c>mel_spectrogram</c>, which BigVGAN and Matcha-TTS
+    /// share): (FFT − hop) / 2 reflected samples on each side, <c>√(power + 1e-9)</c>, librosa's filters.</summary>
+    private protected Tensor<T> HiFiGanMel(Tensor<T> audio, double minFrequency, double maxFrequency)
+    {
+        using var _ = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
+        return new AiDotNet.TextToSpeech.Vocoders.DifferentiableMel<T>(Engine, SampleRate, TargetFftSize, HopSize, TargetWindowSize,
+            MelChannels, minFrequency, Math.Min(maxFrequency, SampleRate / 2.0)).Forward(audio);
     }
 
     /// <summary>Analysis window length, in samples, of the spectrograms the targets are computed with.</summary>
@@ -1100,4 +1130,17 @@ public abstract partial class TtsModelBase<T> : NeuralNetworkBase<T>, IShapeCont
         }
         base.Dispose(disposing);
     }
+}
+
+/// <summary>Options that remember that their model comes from a file of a release that trained on another mel spectrogram.</summary>
+internal interface IMelHistory : AiDotNet.Models.IPendingOptionsMigration
+{
+    /// <summary>Whether the loaded weights belong to the older mel spectrogram.</summary>
+    bool TrainedOnOlderMel { get; }
+}
+
+internal static class MelHistory
+{
+    /// <summary>What a file names when its weights still belong to the older mel spectrogram, so that saving it again keeps the notice.</summary>
+    internal const string OlderNote = "TrainedOnOlderMel";
 }

@@ -79,7 +79,7 @@ public sealed class MgieConditioningContractTests
         options: CreateOptions(),
         unet: unet, vae: vae, seed: 397525);
 
-    internal static MGIEOptions CreateOptions() => new()
+    internal static MGIEOptions<float> CreateOptions() => new()
         {
             ImageSize = 4,
             VisionPatchSize = 2,

@@ -595,9 +595,10 @@ public partial class SqueezeAndExcitationLayer<T> : LayerBase<T>, IAuxiliaryLoss
     private void DrawInitialWeights()
     {
         T scale = NumOps.FromDouble(0.1);
+        // Each bias follows its own weight, whose fan-in PyTorch's bias bound uses.
         InitializeTensor2D(_weights1, scale);
-        InitializeTensor2D(_weights2, scale);
         InitializeTensor1D(_bias1, scale);
+        InitializeTensor2D(_weights2, scale);
         InitializeTensor1D(_bias2, scale);
     }
 

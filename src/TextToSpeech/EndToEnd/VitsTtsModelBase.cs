@@ -224,7 +224,7 @@ public abstract partial class VitsTtsModelBase<T> : TtsModelBase<T>, IEndToEndTt
         var o = _vits;
         int h = o.HiddenDim, inter = o.InterChannels, gin = SpeakerChannels, width = EncoderWidth;
         int posteriorInput = PosteriorReadsMel ? o.MelChannels : o.FftSize / 2 + 1;
-        _embedding = new EmbeddingLayer<T>(o.VocabSize, h);
+        _embedding = TorchStart<T>.Embedding(o.VocabSize, h, 1.0 / Math.Sqrt(h));
         for (int i = 0; i < o.NumEncoderLayers; i++)
             _encoderBlocks.Add(new RelativePositionTransformerBlock<T>(width, o.NumHeads, o.FilterChannels, o.EncoderKernelSize, o.DropoutRate, o.RelativeWindow));
         _priorProjection = new Conv1DLayer<T>(width, 2 * inter, 1, 1, 1, 0);
@@ -235,7 +235,7 @@ public abstract partial class VitsTtsModelBase<T> : TtsModelBase<T>, IEndToEndTt
         }
         if (MultiSpeaker)
         {
-            _speakerTable = new EmbeddingLayer<T>(o.NumSpeakers, gin);
+            _speakerTable = TorchStart<T>.Embedding(o.NumSpeakers, gin);
             _acousticComponents.Add(_speakerTable);
         }
         if (gin > 0 && SpeakerConditionedEncoderBlock >= 0)
