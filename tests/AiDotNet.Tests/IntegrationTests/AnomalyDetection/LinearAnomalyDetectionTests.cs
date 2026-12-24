@@ -188,31 +188,6 @@ public class LinearAnomalyDetectionTests
 
     #endregion
 
-    #region MCDDetector Tests
-
-    [Fact(Timeout = 120000)]
-    public async Task MCD_OutlierGetsHighestScore()
-    {
-        var detector = new MCDDetector<double>();
-        var data = CreateTestData();
-        detector.Fit(data);
-        var scores = detector.ScoreAnomalies(data);
-        Assert.Equal(data.Rows, scores.Length);
-        AssertOutlierScoresHighest(scores, OutlierIndex);
-    }
-
-    [Fact(Timeout = 120000)]
-    public async Task MCD_PredictClassifiesOutlierAsAnomaly()
-    {
-        var detector = new MCDDetector<double>();
-        var data = CreateTestData();
-        detector.Fit(data);
-        var predictions = detector.Predict(data);
-        AssertPredictClassifiesCorrectly(predictions, OutlierIndex);
-    }
-
-    #endregion
-
     #region KernelPCADetector Tests
 
     [Fact(Timeout = 120000)]
@@ -249,6 +224,22 @@ public class LinearAnomalyDetectionTests
     #region RobustPCADetector Tests
 
     [Fact(Timeout = 120000)]
+    public async Task RobustPCA_ThresholdUsesTheSameFloatCenterAsScoring()
+    {
+        await Task.Yield();
+        var detector = new RobustPCADetector<float>(lambda: 0.1, center: true);
+        var rows = new Matrix<float>(new[,] { { 16777216f }, { 16777218f } });
+        detector.Fit(rows);
+
+        // The mean 16777217 lies halfway between the adjacent floats and rounds down.
+        var scores = detector.ScoreAnomalies(rows).ToArray();
+        Assert.Equal(new[] { 0f, 2f }, scores);
+        Assert.Equal(scores, detector.TrainingScores!.ToArray());
+        Assert.Equal(1.8f, detector.Threshold);
+        Assert.Equal(detector.TrainingLabels!.ToArray(), detector.Predict(rows).ToArray());
+    }
+
+    [Fact(Timeout = 120000)]
     public async Task RobustPCA_OutlierGetsHighestScore()
     {
         var detector = new RobustPCADetector<double>();
@@ -281,7 +272,6 @@ public class LinearAnomalyDetectionTests
             new PCADetector<double>(),
             new OneClassSVM<double>(),
             new EllipticEnvelopeDetector<double>(),
-            new MCDDetector<double>(),
             new KernelPCADetector<double>(),
             new RobustPCADetector<double>(),
         };

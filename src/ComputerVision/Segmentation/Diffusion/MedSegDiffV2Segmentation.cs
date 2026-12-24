@@ -86,8 +86,8 @@ public partial class MedSegDiffV2Segmentation<T> : Common.MedicalSegmentationBas
         : base(architecture, optimizer, lossFunction ?? new MeanSquaredErrorLoss<T>(),
             (options = Snapshot(options)).NumClasses, ModalitiesSupported)
     {
-        // GetOptions() returns a copy: the model runs on the validated snapshot, which callers cannot edit.
-        _options = options; Options = new MedSegDiffV2SegmentationOptions(_options);
+        // The model keeps a validated copy of the caller's options and reports that copy.
+        _options = options; Options = _options;
         _height = architecture.InputHeight > 0 ? architecture.InputHeight : 256;
         _width = architecture.InputWidth > 0 ? architecture.InputWidth : 256;
         InitializeLayers();
@@ -108,8 +108,8 @@ public partial class MedSegDiffV2Segmentation<T> : Common.MedicalSegmentationBas
         // The options are checked before the base opens the session.
         : base(architecture, onnxModelPath, (options = Snapshot(options)).NumClasses, ModalitiesSupported)
     {
-        // GetOptions() returns a copy: the model runs on the validated snapshot, which callers cannot edit.
-        _options = options; Options = new MedSegDiffV2SegmentationOptions(_options);
+        // The model keeps a validated copy of the caller's options and reports that copy.
+        _options = options; Options = _options;
         _height = architecture.InputHeight > 0 ? architecture.InputHeight : 256;
         _width = architecture.InputWidth > 0 ? architecture.InputWidth : 256;
         InitializeLayers();
@@ -133,7 +133,14 @@ public partial class MedSegDiffV2Segmentation<T> : Common.MedicalSegmentationBas
     /// <remarks>The fused foreground probabilities <c>[(B,) classes, H, W]</c> of the reverse diffusion, sampled with a
     /// generator seeded by the options' seed (42 when unset), so a prediction is reproducible.</remarks>
     protected override Tensor<T> Forward(Tensor<T> input)
-        => MedSegDiffV2Runtime<T>.Segment(Engine, Diffusion, input, _options.EnsembleSize, _options.Seed ?? 42);
+    {
+        // GetOptions() reports the live options, so the size may have changed since they were validated.
+        int ensemble = _options.EnsembleSize;
+        if (ensemble < 1)
+            throw new ArgumentException($"MedSegDiffV2SegmentationOptions.EnsembleSize is {ensemble}, but a prediction needs at least one sample.",
+                nameof(MedSegDiffV2SegmentationOptions.EnsembleSize));
+        return MedSegDiffV2Runtime<T>.Segment(Engine, Diffusion, input, ensemble, _options.Seed ?? 42);
+    }
 
     /// <inheritdoc />
     /// <remarks>A diffusion model's training forward is the denoising objective, which

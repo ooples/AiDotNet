@@ -28,6 +28,38 @@ internal static class ModelTypeRegistry
     private static readonly ConcurrentDictionary<string, Type> TypesByQualifiedName = new(StringComparer.OrdinalIgnoreCase);
     private static readonly ConcurrentDictionary<string, Func<Type, IModelSerializer>> Factories = new(StringComparer.OrdinalIgnoreCase);
 
+    // Models that no longer exist, and what to use instead.
+    private static readonly Dictionary<string, string> Removed = new(StringComparer.Ordinal)
+    {
+        ["AiDotNet.Regression.MultinomialLogisticRegression`1"] = "LogisticRegression, which now handles any number of classes",
+    };
+
+    /// <summary>
+    /// Explains that the model a file names was removed, or returns null when it was not.
+    /// </summary>
+    /// <param name="typeName">The type's name, with or without its namespace, type arguments and assembly.</param>
+    /// <param name="assemblyName">The outer assembly from the serialization binder, if supplied.</param>
+    /// <param name="allowShortName">Only a registry lookup may omit the namespace.</param>
+    internal static string? ExplainRemoved(string? typeName, string? assemblyName = null, bool allowShortName = true)
+    {
+        string text = (typeName ?? string.Empty).Trim();
+        // Commas inside a constructed generic belong to its arguments.
+        int separator = text.IndexOf(',', text.LastIndexOf(']') + 1);
+        if (separator >= 0)
+        {
+            assemblyName ??= text.Substring(separator + 1);
+            text = text.Substring(0, separator);
+        }
+        if (assemblyName is not null && !string.Equals(assemblyName.Split(',')[0].Trim(),
+            typeof(ModelTypeRegistry).Assembly.GetName().Name, StringComparison.OrdinalIgnoreCase)) return null;
+
+        string name = text.Split('[')[0].Trim();
+        if (allowShortName && name.IndexOf('.') < 0) name = "AiDotNet.Regression." + name;
+        if (!Removed.TryGetValue(name, out string? replacement)) return null;
+        string shortName = name.Substring(name.LastIndexOf('.') + 1).Split('`')[0];
+        return $"The file holds a {shortName}, which was removed, and it cannot be converted. Train a new model with {replacement}.";
+    }
+
     static ModelTypeRegistry()
     {
         DiscoverModelTypes(Assembly.GetExecutingAssembly());
@@ -212,7 +244,7 @@ internal static class ModelTypeRegistry
             }
         }
 
-        return null;
+        return ReplacedModelTypes.Find(assemblyQualifiedName);
     }
 
     // The value an omitted optional argument takes: its declared default, or default(T) when the default is

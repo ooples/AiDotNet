@@ -700,7 +700,7 @@ public class ConfigurationDeepMathIntegrationTests
         var config = new RLEarlyStoppingConfig<double>();
 
         // T? for double defaults to 0 (not null) due to generic type handling
-        Assert.Equal(0.0, config.RewardThreshold);
+        Assert.Null(config.RewardThreshold);
         Assert.Equal(100, config.PatienceEpisodes);
         Assert.Equal(0.01, config.MinImprovement);
     }

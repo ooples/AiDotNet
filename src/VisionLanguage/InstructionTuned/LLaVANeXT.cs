@@ -1,50 +1,53 @@
+using AiDotNet.Agentic.Models;
 using AiDotNet.Attributes;
-using AiDotNet.Extensions;
-using AiDotNet.Helpers;
+using AiDotNet.Enums;
 using AiDotNet.Interfaces;
+using AiDotNet.Models;
+using AiDotNet.ModelLoading.Pretrained;
 using AiDotNet.Models.Options;
 using AiDotNet.NeuralNetworks;
+using AiDotNet.NeuralNetworks.Generation;
+using AiDotNet.NeuralNetworks.Layers;
 using AiDotNet.Onnx;
 using AiDotNet.Optimizers;
-using AiDotNet.Tokenization;
+using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Tensors.LinearAlgebra;
 using AiDotNet.Tokenization.Interfaces;
+using AiDotNet.VisionLanguage.Generative;
 using AiDotNet.VisionLanguage.Interfaces;
 
 namespace AiDotNet.VisionLanguage.InstructionTuned;
 
 /// <summary>
-/// LLaVA-NeXT: improved reasoning, OCR, and world knowledge via dynamic high-resolution AnyRes.
+/// LLaVA-NeXT (LLaVA 1.6): answers questions about images, reading each in several high-resolution tiles.
 /// </summary>
 /// <typeparam name="T">The numeric type used for calculations.</typeparam>
 /// <remarks>
 /// <para>
-/// LLaVA-NeXT (Liu et al., 2024) extends LLaVA-1.5 with AnyRes dynamic resolution that processes
-/// high-resolution images by splitting them into multiple tiles, significantly improving OCR, chart
-/// understanding, and fine-grained visual reasoning while using LLaMA-3 as the language backbone.
+/// LLaVA-NeXT (Liu et al., 2024) gives CLIP's vision tower a small overview of the image and, beside it, the image cut into
+/// tiles at the best fitting of several resolutions. A two-layer projector turns the features into tokens for the language
+/// model, here Mistral-7B-Instruct-v0.2 as in <c>llava-hf/llava-v1.6-mistral-7b-hf</c>.
 /// </para>
 /// <para><b>References:</b>
-/// <list type="bullet"><item>Paper: "LLaVA-NeXT: Improved reasoning, OCR, and world knowledge" (Liu et al., 2024)</item></list></para>
-/// <para><b>For Beginners:</b> LLaVA-NeXT extends LLaVA-1.5 with a key innovation called
-/// AnyRes (Any Resolution) — instead of resizing all images to a fixed size, it splits
-/// high-resolution images into multiple tiles and processes each tile separately. This
-/// dramatically improves the model's ability to read text in images (OCR), understand
-/// charts and tables, and reason about fine visual details. It uses LLaMA-3 as the language
-/// backbone for stronger reasoning. The result is a model much better at tasks requiring
-/// visual precision, like reading small text or understanding complex diagrams. Default
-/// values follow the original paper settings.</para>
+/// <list type="bullet"><item>"LLaVA-NeXT: Improved reasoning, OCR, and world knowledge" (Liu et al., 2024),
+/// https://llava-vl.github.io/blog/2024-01-30-llava-next/</item></list></para>
+/// <para><b>For Beginners:</b> Show the model a picture and ask about it in plain words. Because it looks at the picture in
+/// tiles, it can read small text and see details that a single shrunken copy would lose. Load the published weights with
+/// <see cref="LLaVANeXTOptions.Pretrained"/>; without them the model knows nothing until it is trained.</para>
 /// </remarks>
 /// <example>
 /// <code>
-/// // Create a LLaVA-NeXT model for high-resolution visual reasoning
-/// // using AnyRes dynamic resolution with LLaMA-3 backbone
-/// var architecture = new NeuralNetworkArchitecture&lt;double&gt;(
-///     inputType: InputType.TwoDimensional,
-///     taskType: NeuralNetworkTaskType.ImageClassification,
-///     inputHeight: 224, inputWidth: 224, inputDepth: 3, outputSize: 512);
+/// var architecture = new NeuralNetworkArchitecture&lt;float&gt;(
+///     inputType: InputType.ThreeDimensional,
+///     taskType: NeuralNetworkTaskType.TextGeneration,
+///     inputHeight: 336, inputWidth: 336, inputDepth: 3, outputSize: 32064);
 ///
-/// var model = new LLaVANeXT&lt;double&gt;(architecture, new LLaVANeXTOptions());
-/// var image = Tensor&lt;double&gt;.CreateRandom(3, 224, 224);   // [3, H, W] RGB, the architecture's input size
-/// Tensor&lt;double&gt; caption = model.GenerateFromImage(image, "Describe this image.");
+/// var model = new LLaVANeXT&lt;float&gt;(architecture, new LLaVANeXTOptions
+/// {
+///     Pretrained = PretrainedSource.HuggingFace("llava-hf/llava-v1.6-mistral-7b-hf"),
+/// });
+/// var image = Tensor&lt;float&gt;.CreateRandom(3, 480, 640);   // red, green and blue from 0 to 1
+/// string answer = model.Answer(new[] { image }, "What is shown in this image?");
 /// </code>
 /// </example>
 [ModelDomain(ModelDomain.Vision)]
@@ -52,252 +55,221 @@ namespace AiDotNet.VisionLanguage.InstructionTuned;
 [ModelCategory(ModelCategory.Transformer)]
 [ModelTask(ModelTask.Generation)]
 [ModelTask(ModelTask.Classification)]
-[ModelComplexity(ModelComplexity.Medium)]
+[ModelComplexity(ModelComplexity.High)]
 [ModelInput(typeof(Tensor<>), typeof(Tensor<>))]
 [ResearchPaper(
     "LLaVA-NeXT: Improved reasoning, OCR, and world knowledge",
-    "https://arxiv.org/abs/2408.03326",
+    "https://llava-vl.github.io/blog/2024-01-30-llava-next/",
     Year = 2024,
     Authors = "Liu et al."
 )]
-public partial class LLaVANeXT<T> : VisionLanguageModelBase<T>, IInstructionTunedVLM<T>
+public partial class LLaVANeXT<T> : VisualChatModelBase<T>, IVisualEncoder<T>
 {
+    private const string ImageToken = "<image>";
+
     private readonly LLaVANeXTOptions _options;
-
     private readonly IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? _optimizer;
-    private readonly ITokenizer? _tokenizer;
-    private bool _useNativeMode;
-    private bool _disposed;
-    private int _encoderLayerEnd;
+    private readonly bool _useNativeMode;
+    private LLaVANeXTNetwork<T>? _network;
 
-    public LLaVANeXT(
-        NeuralNetworkArchitecture<T> architecture,
-        string modelPath,
-        LLaVANeXTOptions? options = null
-    )
+    /// <summary>Runs an exported ONNX graph. It predicts; it does not answer in text.</summary>
+    /// <param name="architecture">The architecture.</param>
+    /// <param name="modelPath">The path of the ONNX file.</param>
+    /// <param name="options">The options; null for the defaults.</param>
+    public LLaVANeXT(NeuralNetworkArchitecture<T> architecture, string modelPath, LLaVANeXTOptions? options = null)
         : base(architecture)
     {
-        _options = options ?? new LLaVANeXTOptions();
+        if (string.IsNullOrWhiteSpace(modelPath)) throw new ArgumentException("Model path cannot be null or empty.", nameof(modelPath));
+        if (!File.Exists(modelPath)) throw new FileNotFoundException($"ONNX model not found: {modelPath}", modelPath);
+        _options = new LLaVANeXTOptions(options ?? new LLaVANeXTOptions()) { ModelPath = modelPath };
         Options = _options;
-        _useNativeMode = false;
         base.ImageSize = _options.ImageSize;
-        base.ImageChannels = 3;
         base.EmbeddingDim = _options.DecoderDim;
-        PromptVocabularySize = _options.VocabSize;
-        if (string.IsNullOrWhiteSpace(modelPath))
-            throw new ArgumentException("Model path cannot be null or empty.", nameof(modelPath));
-        if (!File.Exists(modelPath))
-            throw new FileNotFoundException($"ONNX model not found: {modelPath}", modelPath);
-        _options.ModelPath = modelPath;
         OnnxModel = new OnnxModel<T>(modelPath, _options.OnnxOptions);
-        _tokenizer = ClipTokenizerFactory.CreateSimple(vocabSize: _options.VocabSize);
-        InitializeLayers();
     }
 
-    public LLaVANeXT(
-        NeuralNetworkArchitecture<T> architecture,
-        LLaVANeXTOptions? options = null,
-        IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null
-    )
+    /// <summary>Builds the network from its options, with the published weights when
+    /// <see cref="LLaVANeXTOptions.Pretrained"/> names them.</summary>
+    /// <param name="architecture">The architecture.</param>
+    /// <param name="options">The options; null for the published model's sizes.</param>
+    /// <param name="optimizer">The optimizer; null for AdamW with the options' learning rate and weight decay.</param>
+    public LLaVANeXT(NeuralNetworkArchitecture<T> architecture, LLaVANeXTOptions? options = null,
+        IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null)
         : base(architecture)
     {
         _options = options ?? new LLaVANeXTOptions();
         Options = _options;
-        _options.ValidateVisualSizing();
+        Validate(_options);
         _useNativeMode = true;
-        _optimizer = optimizer ?? new AdamWOptimizer<T, Tensor<T>, Tensor<T>>(this);
         base.ImageSize = _options.ImageSize;
-        base.ImageChannels = 3;
         base.EmbeddingDim = _options.DecoderDim;
-        PromptVocabularySize = _options.VocabSize;
-        _tokenizer = ClipTokenizerFactory.CreateSimple(vocabSize: _options.VocabSize);
+        _optimizer = optimizer ?? new AdamWOptimizer<T, Tensor<T>, Tensor<T>>(this, new AdamWOptimizerOptions<T, Tensor<T>, Tensor<T>>
+        {
+            InitialLearningRate = _options.LearningRate,
+            WeightDecay = _options.WeightDecay,
+        });
         InitializeLayers();
     }
 
-    /// <inheritdoc />
+    /// <summary>The width of the visual tokens.</summary>
     public int EmbeddingDimension => _options.DecoderDim;
     int IVisualEncoder<T>.ImageSize => _options.ImageSize;
     int IVisualEncoder<T>.ImageChannels => 3;
-    /// <inheritdoc />
+
+    /// <summary>The most tokens an answer has unless the caller sets another number.</summary>
     public int MaxGenerationLength => _options.MaxGenerationLength;
-    /// <inheritdoc />
-    public int DecoderEmbeddingDim => _options.DecoderDim;
-    /// <inheritdoc />
+
+    /// <summary>The language model's name.</summary>
     public string LanguageModelName => _options.LanguageModelName;
 
-    /// <inheritdoc />
+    internal LLaVANeXTNetwork<T> Network => _network ?? throw new NotSupportedException("LLaVA-NeXT has no native network in ONNX mode.");
+
+    /// <inheritdoc/>
+    protected internal override IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? TrainingOptimizer => _optimizer;
+
+    private protected override LlamaNetwork<T> Decoder => Network.Llm;
+    private protected override ITokenizer? ConfiguredTokenizer => _options.Tokenizer;
+    private protected override PretrainedSource? PretrainedSource => _options.Pretrained;
+    private protected override int ContextLength => _options.MaxSequenceLength;
+    private protected override TextGenerationOptions PublishedGeneration => new() { MaxNewTokens = _options.MaxGenerationLength, Sample = false };
+
+    /// <summary>The visual tokens <c>[tokens, width]</c> the language model reads for an image.</summary>
+    /// <param name="image">An RGB image <c>[3, height, width]</c> of any size, with values from 0 to 1.</param>
     public Tensor<T> EncodeImage(Tensor<T> image)
     {
         ThrowIfDisposed();
-        var p = PreprocessImage(image);
-        if (IsOnnxMode && OnnxModel is not null)
-            return L2Normalize(OnnxModel.Run(p));
-        var c = p;
-        for (int i = 0; i < _encoderLayerEnd; i++)
-            c = Layers[i].Forward(c);
-        return L2Normalize(c);
+        if (image is null) throw new ArgumentNullException(nameof(image));
+        if (IsOnnxMode && OnnxModel is not null) return OnnxModel.Run(PreprocessImage(image));
+        if (image.Rank != 3 || image.Shape[0] != 3 || image.Length == 0)
+            throw new ArgumentException($"An image must be RGB, [3, height, width]; got [{string.Join(", ", image.Shape.ToArray())}].", nameof(image));
+        SetTrainingMode(false);
+        using var _ = new NoGradScope<T>();
+        return Network.Encode(image);
     }
 
-    /// <summary>
-    /// Generates text using LLaVA-NeXT's AnyRes dynamic high-resolution architecture.
-    /// LLaVA-NeXT (Liu et al., 2024) extends LLaVA-1.5 with:
-    /// (1) AnyRes dynamic resolution: high-res images are split into up to 5 tiles
-    ///     at the best-fit grid layout, each encoded independently by CLIP-ViT,
-    /// (2) Base image + tile features: a low-res base image provides global context
-    ///     while tiles capture fine-grained local detail for OCR and charts,
-    /// (3) 2-layer MLP connector with GELU, same as LLaVA-1.5,
-    /// (4) LLaMA-3 decoder backbone.
-    /// </summary>
-    public Tensor<T> GenerateFromImage(Tensor<T> image, string? prompt = null)
+    // The chat template of llava-v1.6-mistral-7b-hf: a turn's images come before its text.
+    private protected override void WritePrompt(VisualPrompt<T> prompt, IReadOnlyList<VisualChatTurn<T>> turns)
     {
-        ThrowIfDisposed();
-        var p = PreprocessImage(image);
-        if (IsOnnxMode && OnnxModel is not null)
-            return OnnxModel.Run(p);
-
-        int maxTiles = _options.MaxImageTiles;
-
-        // Step 1: CLIP-ViT vision encoder
-        var visualFeatures = p;
-        for (int i = 0; i < _encoderLayerEnd; i++)
-            visualFeatures = Layers[i].Forward(visualFeatures);
-
-        // Embed the prompt tokens and append them to the visual token sequence
-        Tensor<T> fusedInput;
-        if (prompt is not null)
+        prompt.Text("<s>");
+        if (_options.SystemPrompt.Length > 0 && turns.All(turn => turn.Role != ChatRole.System)) System(_options.SystemPrompt);
+        foreach (var turn in turns)
         {
-            var promptTokens = TokenizeText(prompt);
-            fusedInput = FusePromptTokens(visualFeatures, promptTokens);
+            if (turn.Role != ChatRole.User && turn.Images.Count > 0)
+                throw new NotSupportedException("LLaVA-NeXT reads images only in the user's messages.");
+            switch (turn.Role)
+            {
+                case ChatRole.System:
+                    System(turn.Text);
+                    break;
+                case ChatRole.User:
+                    prompt.Text("[INST] ");
+                    foreach (var image in turn.Images) prompt.Features(Network.Encode(image), ImageToken).Text("\n");
+                    prompt.Text(turn.Text).Text(" [/INST]");
+                    break;
+                case ChatRole.Assistant:
+                    prompt.Text(" " + turn.Text + "</s> ");
+                    break;
+                default:
+                    throw new NotSupportedException($"LLaVA-NeXT has no messages of role {turn.Role}.");
+            }
         }
-        else
-        {
-            fusedInput = visualFeatures;
-        }
-
-        var output = fusedInput;
-        for (int i = _encoderLayerEnd; i < Layers.Count; i++)
-            output = Layers[i].Forward(output);
-
-        return output;
+        void System(string text) => prompt.Text("<<SYS>>\n" + text + "\n<</SYS>>\n\n");
     }
 
-    /// <inheritdoc />
-    public Tensor<T> Chat(
-        Tensor<T> image,
-        IEnumerable<(string Role, string Content)> conversationHistory,
-        string userMessage
-    )
-    {
-        ThrowIfDisposed();
-        var sb = new System.Text.StringBuilder();
-        sb.Append(_options.SystemPrompt);
-        foreach (var (role, content) in conversationHistory)
-            sb.Append($"\n{role}: {content}");
-        sb.Append($"\nUser: {userMessage}\nAssistant:");
-        return GenerateFromImage(image, sb.ToString());
-    }
-
+    /// <inheritdoc/>
     protected override void InitializeLayers()
     {
-        if (!_useNativeMode)
-            return;
-        if (Architecture.Layers is not null && Architecture.Layers.Count > 0)
+        if (_options is null || !_useNativeMode || _network is not null) return;
+        if (Architecture.Layers is { Count: > 0 })
+            throw new NotSupportedException("LLaVA-NeXT builds the published network from its options; custom layers are not supported.");
+        var layers = new List<LayerBase<T>>();
+        var network = new LLaVANeXTNetwork<T>(Engine, layers, _options);
+        if (_options.Pretrained is { } source) Load(network, source);
+        else network.Initialize(Tensors.Helpers.RandomHelper.CreateSeededRandom(_options.Seed ?? 42));
+        _network = network;
+        Layers.AddRange(layers);
+    }
+
+    private void Load(LLaVANeXTNetwork<T> network, PretrainedSource source)
+    {
+        var files = new PretrainedFiles(source);
+        var config = files.ReadConfig();
+        if ((string?)config["model_type"] is { } type && type != "llava_next")
+            throw new NotSupportedException($"{source} is a '{type}' model, not LLaVA-NeXT (llava_next).");
+        if ((string?)config.SelectToken("text_config.model_type") is { } language && language is not ("mistral" or "llama"))
+            throw new NotSupportedException($"{source} has a '{language}' language model; LLaVA-NeXT loads Mistral and Llama ones.");
+        RequireConfig(config, source,
+            ("text_config.num_attention_heads", _options.DecoderNumHeads, nameof(LLaVANeXTOptions.DecoderNumHeads)),
+            ("text_config.num_key_value_heads", _options.DecoderNumKeyValueHeads, nameof(LLaVANeXTOptions.DecoderNumKeyValueHeads)),
+            ("text_config.num_hidden_layers", _options.NumDecoderLayers, nameof(LLaVANeXTOptions.NumDecoderLayers)),
+            ("text_config.rope_theta", _options.RoPETheta, nameof(LLaVANeXTOptions.RoPETheta)),
+            ("text_config.rms_norm_eps", 1e-5, "the model's epsilon"),
+            ("vision_config.num_attention_heads", _options.VisionNumHeads, nameof(LLaVANeXTOptions.VisionNumHeads)),
+            ("vision_config.num_hidden_layers", _options.NumVisionLayers, nameof(LLaVANeXTOptions.NumVisionLayers)),
+            ("vision_config.image_size", _options.ImageSize, nameof(LLaVANeXTOptions.ImageSize)),
+            ("vision_feature_layer", -2, "the vision layer this model reads"));
+        using var opened = files.OpenWeights(PretrainedFiles.TransformersWeights, _ => true);
+        network.LoadTorchWeights(opened.Weights);
+        opened.RequireAllUsed();
+    }
+
+    private static void Validate(LLaVANeXTOptions options)
+    {
+        void Positive(double value, string name)
         {
-            Layers.AddRange(Architecture.Layers);
-            _encoderLayerEnd = Layers.Count / 2;
+            if (!(value > 0) || double.IsInfinity(value)) throw new ArgumentOutOfRangeException(name, value, $"{name} must be positive.");
         }
-        else
-        {
-            Layers.AddRange(
-                LayerHelper<T>.CreateDefaultLLaVAMLPProjectorLayers(
-                    _options.VisionDim,
-                    _options.VisionDim * 4,
-                    _options.DecoderDim,
-                    _options.NumVisionLayers,
-                    _options.NumDecoderLayers,
-                    _options.NumHeads,
-                    _options.DropoutRate
-                )
-            );
-            ComputeEncoderDecoderBoundary();
-        }
+        Positive(options.ImageSize, nameof(options.ImageSize));
+        Positive(options.PatchSize, nameof(options.PatchSize));
+        Positive(options.VocabSize, nameof(options.VocabSize));
+        Positive(options.ProjectionDim, nameof(options.ProjectionDim));
+        Positive(options.MaxSequenceLength, nameof(options.MaxSequenceLength));
+        Positive(options.MaxGenerationLength, nameof(options.MaxGenerationLength));
+        Positive(options.MaxVisualTokens, nameof(options.MaxVisualTokens));
+        Positive(options.RoPETheta, nameof(options.RoPETheta));
+        Positive(options.LearningRate, nameof(options.LearningRate));
+        if (!(options.WeightDecay >= 0) || double.IsInfinity(options.WeightDecay))
+            throw new ArgumentOutOfRangeException(nameof(options.WeightDecay), options.WeightDecay, "WeightDecay must not be negative.");
+        if (!(options.DropoutRate >= 0 && options.DropoutRate < 1))
+            throw new ArgumentOutOfRangeException(nameof(options.DropoutRate), options.DropoutRate, "DropoutRate must be at least 0 and below 1.");
+        if (options.ImageSize % options.PatchSize != 0)
+            throw new ArgumentException($"ImageSize ({options.ImageSize}) must be a multiple of PatchSize ({options.PatchSize}).", nameof(options));
+        if (options.ImageGridPinpoints is not { Length: > 0 } || options.ImageGridPinpoints.Any(p => p is not { Length: 2 }
+                || p[0] <= 0 || p[1] <= 0 || p[0] % options.ImageSize != 0 || p[1] % options.ImageSize != 0))
+            throw new ArgumentException($"{nameof(options.ImageGridPinpoints)} must list heights and widths that are multiples of ImageSize "
+                + $"({options.ImageSize}).", nameof(options));
+        if (options.ImageMean is not { Length: 3 } || options.ImageStd is not { Length: 3 } || options.ImageStd.Any(v => !(v > 0)))
+            throw new ArgumentException("ImageMean and ImageStd need three values, and ImageStd positive ones.", nameof(options));
+        var defaults = new LLaVANeXTOptions();
+        if (options.NumHeads != defaults.NumHeads)
+            throw new ArgumentException($"NumHeads is not used by LLaVA-NeXT: set {nameof(options.VisionNumHeads)} and {nameof(options.DecoderNumHeads)}.", nameof(options));
+        if (options.ArchitectureType != defaults.ArchitectureType || options.InstructionArchitectureType != defaults.InstructionArchitectureType)
+            throw new ArgumentException("The architecture type of LLaVA-NeXT cannot be changed: it is a decoder behind an MLP projector.", nameof(options));
     }
 
-    private void ComputeEncoderDecoderBoundary()
-    {
-        int lpb = _options.DropoutRate > 0 ? 6 : 5;
-        // PatchEmbedding + LayerNorm, the vision blocks, then the connector (Dense, Dense, LayerNorm).
-        _encoderLayerEnd = 2 + _options.NumVisionLayers * lpb + 3;
-    }
-
-    private Tensor<T> TokenizeText(string text)
-    {
-        if (_tokenizer is null)
-            throw new InvalidOperationException("Tokenizer not initialized.");
-        var encoding = _tokenizer.Encode(text);
-        int seqLen = Math.Min(encoding.TokenIds.Count, _options.MaxSequenceLength);
-        var tokens = TokenIdsToTensor(encoding.TokenIds, seqLen);
-        return tokens;
-    }
-
-    /// <inheritdoc />
-    protected override Tensor<T> PredictCore(Tensor<T> input)
-    {
-        ThrowIfDisposed();
-        if (IsOnnxMode && OnnxModel is not null)
-            return OnnxModel.Run(input);
-        var c = input;
-        foreach (var l in Layers)
-            c = l.Forward(c);
-        return c;
-    }
-
-    /// <inheritdoc />
-    /// <remarks>In this mode the weights belong to the loaded graph. The base refuses the
-    /// write on every parameter surface, so the guard is stated once here instead of being
-    /// repeated -- and cannot be applied to one surface and forgotten on another.</remarks>
+    /// <inheritdoc/>
     protected override bool SupportsParameterMutation => _useNativeMode;
-    /// <inheritdoc />
-    protected override Tensor<T> PreprocessImage(Tensor<T> image) =>
-        NormalizeImage(image, _options.ImageMean, _options.ImageStd);
 
-    /// <inheritdoc />
+    /// <summary>The image normalized with the options' mean and deviation, for an ONNX graph. The native network tiles and
+    /// normalizes images itself.</summary>
+    protected override Tensor<T> PreprocessImage(Tensor<T> image) => NormalizeImage(image, _options.ImageMean, _options.ImageStd);
+
+    /// <inheritdoc/>
     protected override Tensor<T> PostprocessOutput(Tensor<T> output) => output;
 
-    /// <inheritdoc />
+    /// <inheritdoc/>
     public override ModelMetadata<T> GetModelMetadata()
     {
         var m = new ModelMetadata<T>
         {
             Name = _useNativeMode ? "LLaVA-NeXT-Native" : "LLaVA-NeXT-ONNX",
-            Description =
-                "LLaVA-NeXT: Improved reasoning, OCR, and world knowledge (Liu et al., 2024)",
+            Description = "LLaVA-NeXT: Improved reasoning, OCR, and world knowledge (Liu et al., 2024)",
             FeatureCount = _options.DecoderDim,
             Complexity = _options.NumVisionLayers + _options.NumDecoderLayers,
         };
         m.AdditionalInfo["Architecture"] = "LLaVA-NeXT";
-        m.AdditionalInfo["InstructionType"] = _options.InstructionArchitectureType.ToString();
         m.AdditionalInfo["LanguageModel"] = _options.LanguageModelName;
-        m.AdditionalInfo["AnyRes"] = _options.EnableAnyRes.ToString();
+        m.AdditionalInfo["ImageGridPinpoints"] = string.Join(", ", _options.ImageGridPinpoints.Select(p => $"{p[0]}x{p[1]}"));
         return m;
-    }
-
-
-
-
-
-    private void ThrowIfDisposed()
-    {
-        if (_disposed)
-            throw new ObjectDisposedException(GetType().FullName ?? nameof(LLaVANeXT<T>));
-    }
-
-    /// <inheritdoc />
-    protected override void Dispose(bool disposing)
-    {
-        if (_disposed)
-            return;
-        _disposed = true;
-        base.Dispose(disposing);
     }
 }

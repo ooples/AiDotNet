@@ -96,6 +96,7 @@ public partial class Tacotron2<T> : TtsModelBase<T>, IAcousticModel<T>, ITrainin
             throw new ArgumentException("Model path required.", nameof(modelPath));
         if (!File.Exists(modelPath))
             throw new FileNotFoundException($"ONNX model not found: {modelPath}", modelPath);
+        FrontEnd.SymbolTextEncoder.Validate(nameof(Tacotron2Options), _options.TextSymbols, _options.VocabSize);
         _options.ModelPath = modelPath;
         OnnxModel = new OnnxModel<T>(modelPath, _options.OnnxOptions);
         InitializeLayers();
@@ -137,6 +138,11 @@ public partial class Tacotron2<T> : TtsModelBase<T>, IAcousticModel<T>, ITrainin
     /// <inheritdoc />
     public int MaxTextLength => _options.MaxTextLength;
 
+    /// <inheritdoc/>
+    private protected override List<int> ReadText(string text)
+        => FrontEnd.ModelText.Tacotron(new FrontEnd.TextTable(nameof(Tacotron2<T>), _options.TextSymbols ?? FrontEnd.TextSymbolTables.Tacotron2,
+            _options.VocabSize, MaxTextTokens), text, _options.TextCleaner, _options.UsePronunciationDictionary);
+
     /// <inheritdoc />
     public new int MelChannels => _options.MelChannels;
 
@@ -154,6 +160,7 @@ public partial class Tacotron2<T> : TtsModelBase<T>, IAcousticModel<T>, ITrainin
     /// <inheritdoc />
     protected override void InitializeLayers()
     {
+        FrontEnd.SymbolTextEncoder.Validate(nameof(Tacotron2Options), _options.TextSymbols, _options.VocabSize);
         if (!_useNativeMode)
             return;
         if (Architecture.Layers is not null && Architecture.Layers.Count > 0)

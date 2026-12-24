@@ -1,7 +1,6 @@
 using AiDotNet.Helpers;
 using AiDotNet.Interfaces;
 using AiDotNet.LinearAlgebra;
-using AiDotNet.Tensors.Helpers;
 
 namespace AiDotNet.ReinforcementLearning.Environments;
 
@@ -27,7 +26,6 @@ public partial class DeterministicBanditEnvironment<T> : IEnvironment<T>
     private readonly int _observationSpaceDimension;
     private readonly int _maxSteps;
     private readonly Vector<T> _armRewards;
-    private Random _random;
     private int _currentStep;
     [AiDotNet.Attributes.TrainableParameter]
     private Vector<T> _currentState;
@@ -47,18 +45,15 @@ public partial class DeterministicBanditEnvironment<T> : IEnvironment<T>
     /// <param name="actionSpaceSize">The number of arms/actions (default: 10).</param>
     /// <param name="observationSpaceDimension">The observation dimension (default: 1).</param>
     /// <param name="maxSteps">Maximum steps per episode (default: 100).</param>
-    /// <param name="seed">Random seed for reproducibility (default: 42).</param>
     public DeterministicBanditEnvironment(
         int actionSpaceSize = 10,
         int observationSpaceDimension = 1,
-        int maxSteps = 100,
-        int seed = 42)
+        int maxSteps = 100)
     {
         _numOps = MathHelper.GetNumericOperations<T>();
         _actionSpaceSize = actionSpaceSize;
         _observationSpaceDimension = observationSpaceDimension;
         _maxSteps = maxSteps;
-        _random = RandomHelper.CreateSeededRandom(seed);
         _currentStep = 0;
 
         // Initialize deterministic rewards for each arm
@@ -80,7 +75,7 @@ public partial class DeterministicBanditEnvironment<T> : IEnvironment<T>
         _currentStep = 0;
         // State is always zero for bandit
         _currentState = new Vector<T>(_observationSpaceDimension);
-        return _currentState;
+        return _currentState.Clone();
     }
 
     /// <inheritdoc/>
@@ -101,16 +96,17 @@ public partial class DeterministicBanditEnvironment<T> : IEnvironment<T>
         var info = new Dictionary<string, object>
         {
             ["action"] = actionIndex,
-            ["step"] = _currentStep
+            ["step"] = _currentStep,
+            [EnvironmentInfoKeys.Truncated] = done,
         };
 
-        return (_currentState, reward, done, info);
+        return (_currentState.Clone(), reward, done, info);
     }
 
     /// <inheritdoc/>
     public void Seed(int seed)
     {
-        _random = RandomHelper.CreateSeededRandom(seed);
+        // Nothing here is random.
     }
 
     /// <inheritdoc/>

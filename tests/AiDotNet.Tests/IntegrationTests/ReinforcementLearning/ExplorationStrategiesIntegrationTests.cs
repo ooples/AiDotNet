@@ -40,18 +40,33 @@ public class ExplorationStrategiesIntegrationTests
     [Fact(Timeout = 120000)]
     public async Task BoltzmannExploration_HandlesDiscreteAndContinuousActions()
     {
-        var strategy = new BoltzmannExploration<double>(temperatureStart: 1.0, temperatureEnd: 0.1, temperatureDecay: 1.0);
-        var discreteAction = CreateOneHotAction(3, 1);
-        var continuousAction = CreateVector(2, 0.25);
-
-        var discreteResult = strategy.GetExplorationAction(new Vector<double>(1), discreteAction, 3, AiDotNet.Tensors.Helpers.RandomHelper.CreateSeededRandom(3));
+        var discrete = new BoltzmannExploration<double>();
+        var state = new Vector<double>(1);
+        var discreteResult = discrete.GetExplorationAction(state, CreateOneHotAction(3, 1), 3,
+            AiDotNet.Tensors.Helpers.RandomHelper.CreateSeededRandom(3));
+        Assert.True(discrete.UsesActionValues);
         AssertOneHot(discreteResult, 3);
 
-        var continuousResult = strategy.GetExplorationAction(new Vector<double>(1), continuousAction, 2, AiDotNet.Tensors.Helpers.RandomHelper.CreateSeededRandom(3));
-        AssertVectorInRange(continuousResult, 2, -1.0, 1.0);
+        const double temperature = 0.1;
+        var continuous = new BoltzmannExploration<double>(temperatureStart: temperature, continuousActions: true);
+        Assert.False(continuous.UsesActionValues);
+        var policy = CreateVector(2, 0.25);
+        var result = continuous.GetExplorationAction(state, policy, 2,
+            AiDotNet.Tensors.Helpers.RandomHelper.CreateSeededRandom(3));
+        AssertVectorInRange(result, 2, -1.0, 1.0);
 
-        strategy.Update();
-        strategy.Reset();
+        var draws = AiDotNet.Tensors.Helpers.RandomHelper.CreateSeededRandom(3);
+        for (int i = 0; i < policy.Length; i++)
+        {
+            double expected = 0.25 + i * 0.05 + temperature * AiDotNet.Extensions.RandomExtensions.NextGaussian(draws);
+            Assert.InRange(expected, 0.01, 0.99);
+            Assert.Equal(expected, result[i], 12);
+        }
+
+        continuous.Update();
+        Assert.True(continuous.CurrentTemperature < temperature);
+        continuous.Reset();
+        Assert.Equal(temperature, continuous.CurrentTemperature);
     }
 
     [Fact(Timeout = 120000)]
@@ -82,6 +97,10 @@ public class ExplorationStrategiesIntegrationTests
 
         Assert.Throws<ArgumentException>(() => strategy.GetExplorationAction(new Vector<double>(1), policyAction, 3, AiDotNet.Tensors.Helpers.RandomHelper.CreateSeededRandom(5)));
 
+        Assert.IsAssignableFrom<IEpisodeAwareExploration>(strategy).StartEpisode();
+        var restarted = strategy.GetExplorationAction(new Vector<double>(1), policyAction, 2,
+            AiDotNet.Tensors.Helpers.RandomHelper.CreateSeededRandom(5));
+        Assert.Equal(result.ToArray(), restarted.ToArray());
         strategy.Reset();
     }
 
@@ -112,8 +131,24 @@ public class ExplorationStrategiesIntegrationTests
         var action = strategy.GetExplorationAction(new Vector<double>(1), policyAction, 2, AiDotNet.Tensors.Helpers.RandomHelper.CreateSeededRandom(7));
         AssertOneHot(action, 2);
 
-        strategy.UpdateDistribution(actionIndex: 0, reward: 1.0);
-        strategy.UpdateDistribution(actionIndex: 1, reward: 0.0);
+        var feedback = Assert.IsAssignableFrom<IRewardAwareExploration<double>>(strategy);
+        var expected = new ThompsonSamplingExploration<double>();
+        for (int i = 0; i < 12; i++)
+        {
+            feedback.ObserveReward(CreateOneHotAction(2, 0), 1);
+            feedback.ObserveReward(CreateOneHotAction(2, 1), 0);
+            expected.UpdateDistribution(actionIndex: 0, reward: 1.0);
+            expected.UpdateDistribution(actionIndex: 1, reward: 0.0);
+        }
+
+        var expectedDraws = AiDotNet.Tensors.Helpers.RandomHelper.CreateSeededRandom(9);
+        var draws = AiDotNet.Tensors.Helpers.RandomHelper.CreateSeededRandom(9);
+        for (int i = 0; i < 16; i++)
+        {
+            var state = new Vector<double>(1);
+            Assert.Equal(expected.GetExplorationAction(state, policyAction, 2, expectedDraws).ToArray(),
+                strategy.GetExplorationAction(state, policyAction, 2, draws).ToArray());
+        }
 
         strategy.Reset();
     }

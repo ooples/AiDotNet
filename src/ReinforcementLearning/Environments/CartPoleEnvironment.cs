@@ -143,8 +143,8 @@ public class CartPoleEnvironment<T> : IEnvironment<T>
         bool truncated = !terminated && _steps >= _maxSteps;
         bool done = terminated || truncated;
 
-        // Reward: +1 for each step the pole is balanced
-        T reward = done ? _numOps.Zero : _numOps.One;
+        // +1 for every step taken, including the one that ends the episode, as in Gymnasium.
+        T reward = _numOps.One;
 
         var info = new Dictionary<string, object>
         {
