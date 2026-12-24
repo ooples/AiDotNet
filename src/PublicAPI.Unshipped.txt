@@ -32720,3 +32720,7 @@ override AiDotNet.Diffusion.Video.LuminaT2XModel<T>.PublishedInferenceSteps.get 
 *REMOVED*AiDotNet.Models.Options.VaROptions<T>.TimeHorizon.set -> void
 AiDotNet.Finance.Base.RiskModelBase<T>.RiskModelBase(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, int numFeatures, double confidenceLevel = 0.95, AiDotNet.Interfaces.ILossFunction<T>? lossFunction = null) -> void
 AiDotNet.Finance.Base.RiskModelBase<T>.RiskModelBase(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, string! onnxModelPath, int numFeatures, double confidenceLevel = 0.95) -> void
+AiDotNet.Clustering.Options.ClusteringOptions<T>.SaveTrainingRows.get -> bool
+AiDotNet.Clustering.Options.ClusteringOptions<T>.SaveTrainingRows.set -> void
+AiDotNet.Models.Options.ModelSaveOptions.MaxRowsForDynamicTimeWarping.get -> int
+AiDotNet.Models.Options.ModelSaveOptions.MaxRowsForDynamicTimeWarping.set -> void
