@@ -25,17 +25,6 @@ public class VaROptions<T> : ModelOptions
     public double ConfidenceLevel { get; set; } = 0.95;
 
     /// <summary>
-    /// The time horizon for the risk assessment (in days).
-    /// </summary>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> This is how far into the future the risk is measured.
-    /// 1 = tomorrow, 10 = the next 10 days.
-    /// </para>
-    /// </remarks>
-    public int TimeHorizon { get; set; } = 1;
-
-    /// <summary>
     /// Number of input features used for risk calculation.
     /// </summary>
     /// <remarks>
@@ -60,8 +49,6 @@ public class VaROptions<T> : ModelOptions
     {
         if (ConfidenceLevel <= 0 || ConfidenceLevel >= 1)
             throw new ArgumentException("ConfidenceLevel must be between 0 and 1.", nameof(ConfidenceLevel));
-        if (TimeHorizon < 1)
-            throw new ArgumentException("TimeHorizon must be at least 1.", nameof(TimeHorizon));
         if (NumFeatures < 1)
             throw new ArgumentException("NumFeatures must be at least 1.", nameof(NumFeatures));
     }

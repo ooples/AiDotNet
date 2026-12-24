@@ -38,6 +38,8 @@ namespace AiDotNet.Clustering.Subspace;
 ///
 /// This makes SUBCLU much faster than brute-force subspace search.
 /// </para>
+/// <para><b>Privacy:</b> a saved file contains all training rows (standardized if the model does that), because the rule for new rows compares
+/// with them. Do not share the file if the data is private.</para>
 /// </remarks>
 /// <example>
 /// <code>

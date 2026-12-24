@@ -253,9 +253,8 @@ public class SyntheticDataReferenceFixTests
             original.MaxGradNorm = 2.5;
             original.NumFeatures = 3;
             original.ConfidenceLevel = 0.5;
-            original.TimeHorizon = 4;
             var clone = copy(original);
-            Assert.Equal((11, 2.5, 3, 0.5, 4), (clone.Seed ?? 0, clone.MaxGradNorm, clone.NumFeatures, clone.ConfidenceLevel, clone.TimeHorizon));
+            Assert.Equal((11, 2.5, 3, 0.5), (clone.Seed ?? 0, clone.MaxGradNorm, clone.NumFeatures, clone.ConfidenceLevel));
             Assert.Equal(0.7, temperature(clone));
             Assert.Equal(generator(original), generator(clone));
             Assert.NotSame(generator(original), generator(clone));

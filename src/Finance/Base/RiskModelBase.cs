@@ -38,11 +38,6 @@ public abstract partial class RiskModelBase<T> : FinancialModelBase<T>, IRiskMod
     protected double _confidenceLevel;
 
     /// <summary>
-    /// The time horizon for risk calculations in days.
-    /// </summary>
-    protected int _timeHorizon;
-
-    /// <summary>
     /// The options a risk model built without any takes: the options' defaults, with the feature count the
     /// architecture states when it states one.
     /// </summary>
@@ -76,18 +71,6 @@ public abstract partial class RiskModelBase<T> : FinancialModelBase<T>, IRiskMod
     public double ConfidenceLevel => _confidenceLevel;
 
     /// <summary>
-    /// Gets the time horizon for risk calculations.
-    /// </summary>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> This is the "prediction window" for risk.
-    /// A value of 1 means "what's the risk for tomorrow?".
-    /// A value of 10 means "what's the risk over the next 10 days?".
-    /// </para>
-    /// </remarks>
-    public int TimeHorizon => _timeHorizon;
-
-    /// <summary>
     /// The risk-adjusted-performance calculator used by <see cref="ComputeRiskRatios"/>. Defaults to the
     /// closed-form <see cref="AiDotNet.Finance.Risk.RiskRatios{T}"/>; assign a custom
     /// <see cref="AiDotNet.Finance.Interfaces.IRiskRatioCalculator{T}"/> to change the Sharpe/Sortino/
@@ -117,7 +100,6 @@ public abstract partial class RiskModelBase<T> : FinancialModelBase<T>, IRiskMod
     /// <param name="architecture">The neural network architecture.</param>
     /// <param name="numFeatures">Number of input features.</param>
     /// <param name="confidenceLevel">Confidence level (default 0.95).</param>
-    /// <param name="timeHorizon">Time horizon in days (default 1).</param>
     /// <param name="lossFunction">Loss function for training.</param>
     /// <remarks>
     /// <para>
@@ -125,15 +107,12 @@ public abstract partial class RiskModelBase<T> : FinancialModelBase<T>, IRiskMod
     /// You specify the network shape, what kind of data goes in, and your risk preferences.
     /// </para>
     /// </remarks>
-    protected RiskModelBase(NeuralNetworkArchitecture<T> architecture, int numFeatures, double confidenceLevel = 0.95, int timeHorizon = 1, ILossFunction<T>? lossFunction = null)
+    protected RiskModelBase(NeuralNetworkArchitecture<T> architecture, int numFeatures, double confidenceLevel = 0.95, ILossFunction<T>? lossFunction = null)
         : base(architecture, 1, 1, numFeatures, lossFunction)
     {
         if (confidenceLevel <= 0 || confidenceLevel >= 1)
             throw new ArgumentOutOfRangeException(nameof(confidenceLevel), "Confidence level must be between 0 and 1 (exclusive).");
-        if (timeHorizon < 1)
-            throw new ArgumentOutOfRangeException(nameof(timeHorizon), "Time horizon must be at least 1.");
         _confidenceLevel = confidenceLevel;
-        _timeHorizon = timeHorizon;
         Options = new RiskModelOptions<T>();
     }
 
@@ -144,22 +123,18 @@ public abstract partial class RiskModelBase<T> : FinancialModelBase<T>, IRiskMod
     /// <param name="onnxModelPath">Path to the ONNX model file.</param>
     /// <param name="numFeatures">Number of input features.</param>
     /// <param name="confidenceLevel">Confidence level (default 0.95).</param>
-    /// <param name="timeHorizon">Time horizon in days (default 1).</param>
     /// <remarks>
     /// <para>
     /// <b>For Beginners:</b> Loads a risk model that has already been trained.
     /// This is used when you want to calculate risk immediately without training a new network.
     /// </para>
     /// </remarks>
-    protected RiskModelBase(NeuralNetworkArchitecture<T> architecture, string onnxModelPath, int numFeatures, double confidenceLevel = 0.95, int timeHorizon = 1)
+    protected RiskModelBase(NeuralNetworkArchitecture<T> architecture, string onnxModelPath, int numFeatures, double confidenceLevel = 0.95)
         : base(architecture, onnxModelPath, 1, 1, numFeatures)
     {
         if (confidenceLevel <= 0 || confidenceLevel >= 1)
             throw new ArgumentOutOfRangeException(nameof(confidenceLevel), "Confidence level must be between 0 and 1 (exclusive).");
-        if (timeHorizon < 1)
-            throw new ArgumentOutOfRangeException(nameof(timeHorizon), "Time horizon must be at least 1.");
         _confidenceLevel = confidenceLevel;
-        _timeHorizon = timeHorizon;
         Options = new RiskModelOptions<T>();
     }
 
@@ -665,7 +640,7 @@ public abstract partial class RiskModelBase<T> : FinancialModelBase<T>, IRiskMod
     /// <param name="writer">Binary writer.</param>
     /// <remarks>
     /// <para>
-    /// <b>For Beginners:</b> Saves the risk settings (confidence level, time horizon) to a file
+    /// <b>For Beginners:</b> Saves the risk settings (the confidence level) to a file
     /// so the model remembers them when loaded later.
     /// </para>
     /// </remarks>
