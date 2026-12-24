@@ -8,6 +8,8 @@ using AiDotNet.Interpretability.Explainers;
 using AiDotNet.LinkFunctions;
 using AiDotNet.Preprocessing.FeatureSelection.Bioinformatics;
 using AiDotNet.Scoring;
+using AiDotNet.SurvivalAnalysis;
+using AiDotNet.Tensors.LinearAlgebra;
 using Xunit;
 
 namespace AiDotNet.Tests.UnitTests.Evaluation;
@@ -18,6 +20,19 @@ namespace AiDotNet.Tests.UnitTests.Evaluation;
 /// </summary>
 public class NormalFunctionReferenceTests
 {
+    [Fact]
+    public void LogNormalAft_EarlyDecimalSurvivalRoundsToOneWithoutOverflow()
+    {
+        var model = new LogNormalAFT<decimal>();
+        var x = new Matrix<decimal>(new decimal[,] { { -1 }, { -1 }, { 1 }, { 1 } });
+        var times = new Vector<decimal>(new[] { 0.375m, 2.666666666666667m, 0.375m, 2.666666666666667m });
+        model.FitSurvival(x, times, new Vector<int>(new[] { 1, 1, 1, 1 }));
+
+        var early = new Vector<decimal>(new[] { 0.000000001m });
+        Assert.Equal(1m, model.GetBaselineSurvival(early)[0]);
+        Assert.Equal(1m, model.PredictSurvivalProbability(new Matrix<decimal>(1, 1), early)[0, 0]);
+    }
+
     private static void AssertRelative(double expected, double actual) =>
         Assert.True(Math.Abs(expected - actual) <= 1e-12 * Math.Abs(expected), $"Expected {expected:R}, got {actual:R}.");
 
