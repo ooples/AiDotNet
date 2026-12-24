@@ -65,9 +65,17 @@ var echoCase = new JObject
     ["saved"] = Convert.ToBase64String(echo.Serialize()),
 };
 
-// A residual network with an auxiliary classifier, whose layer the release saves next to the network's own.
+// A residual network with an auxiliary classifier, whose layer the release saves next to the network's own. Its few layers
+// keep the file small: the default network saves 3.6 MB.
+DenseLayer<double> Relu() => new(4, new ReLUActivation<double>() as IActivationFunction<double>);
 var residual = new ResidualNeuralNetwork<double>(
-    new NeuralNetworkArchitecture<double>(InputType.OneDimensional, NeuralNetworkTaskType.Regression, inputSize: 2, outputSize: 1),
+    new NeuralNetworkArchitecture<double>(InputType.OneDimensional, NeuralNetworkTaskType.Regression, inputSize: 2, outputSize: 1,
+        layers: new List<ILayer<double>>
+        {
+            Relu(),
+            new ResidualLayer<double>(Relu()),
+            new DenseLayer<double>(1, new IdentityActivation<double>() as IActivationFunction<double>),
+        }),
     options: new ResidualNeuralNetworkOptions { Seed = 3 });
 residual.AddAuxiliaryClassifier(new DenseLayer<double>(1, new IdentityActivation<double>() as IActivationFunction<double>), 0);
 // The trained extreme learning machine keeps the ridge strength of 0.01 that this release always used.
