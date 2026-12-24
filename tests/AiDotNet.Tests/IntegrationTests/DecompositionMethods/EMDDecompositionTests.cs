@@ -49,7 +49,10 @@ public class EMDDecompositionTests
     private static double Gap(double[] a, double[] b)
     {
         Assert.Equal(a.Length, b.Length);
-        return a.Zip(b, (x, y) => Math.Abs(x - y)).Max();
+        double[] gaps = a.Zip(b, (x, y) => Math.Abs(x - y)).ToArray();
+        // Max leaves NaN out.
+        Assert.DoesNotContain(gaps, gap => double.IsNaN(gap));
+        return gaps.Max();
     }
 
     private static double[] Part<T>(TimeSeriesDecompositionBase<T> decomposition, DecompositionComponentType type)
@@ -181,14 +184,90 @@ public class EMDDecompositionTests
     {
         foreach (double[] y in new[] { Enumerable.Range(0, 30).Select(t => 0.5 * t).ToArray(), Enumerable.Repeat(4.0, 30).ToArray() })
         {
-            foreach (var algorithm in new[] { EMDAlgorithmType.Standard, EMDAlgorithmType.CompleteEnsemble })
+            foreach (var algorithm in new[] { EMDAlgorithmType.Standard, EMDAlgorithmType.Ensemble, EMDAlgorithmType.CompleteEnsemble })
             {
-                if (algorithm == EMDAlgorithmType.CompleteEnsemble && y[1] != y[0]) continue;
-                var decomposition = new EMDDecomposition<double>(new Vector<double>(y), new EMDDecompositionOptions<double> { Algorithm = algorithm });
+                var decomposition = new EMDDecomposition<double>(new Vector<double>(y),
+                    new EMDDecompositionOptions<double> { Algorithm = algorithm, EnsembleSize = 3, NoiseWidth = 0.0 });
                 Assert.Empty(decomposition.IntrinsicModeFunctions);
                 Assert.True(Gap(y, Part(decomposition, DecompositionComponentType.Trend)) < 1e-12);
             }
         }
+    }
+
+    /// <remarks>
+    /// Averaging an oscillation only over the copies that have it gives errors of 0.20 to 0.27, 0.78 to 1.22 and 0.16 to 0.22: one
+    /// found in few copies then counts in full and is missing from the trend.
+    /// </remarks>
+    [Theory]
+    [InlineData("curve", 0.14)]
+    [InlineData("half wave", 0.60)]
+    [InlineData("line", 0.13)]
+    public void An_oscillation_of_few_copies_hardly_counts(string shape, double limit)
+    {
+        double[] time = Enumerable.Range(0, 300).Select(t => t / 299.0).ToArray();
+        double[] trend = time.Select(t => shape == "curve" ? 3 * t + 1.5 * t * t : shape == "line" ? 4 * t : 2 * Math.Sin(Math.PI * t)).ToArray();
+        var y = new Vector<double>(time.Zip(trend, (t, level) => level + Math.Sin(40 * Math.PI * t) + 0.5 * Math.Sin(14 * Math.PI * t)).ToArray());
+        double off = new[] { 1, 2, 3 }.Average(seed =>
+        {
+            var options = new EMDDecompositionOptions<double> { Algorithm = EMDAlgorithmType.Ensemble, EnsembleSize = 100, NoiseWidth = 0.05, Seed = seed };
+            double[] found = Part(new EMDDecomposition<double>(y, options), DecompositionComponentType.Trend);
+            return Math.Sqrt(found.Zip(trend, (a, b) => (a - b) * (a - b)).Average());
+        });
+        Assert.True(off < limit, $"the trend is off by {off}");
+    }
+
+    [Fact]
+    public void What_the_copies_leave_stays_in_the_trend()
+    {
+        double[] y = { 5, 7, 5, 7, 5, 7, 5 };
+        var one = new EMDDecomposition<double>(new Vector<double>(y),
+            new EMDDecompositionOptions<double> { Algorithm = EMDAlgorithmType.Ensemble, MaxImf = 1, NoiseWidth = 0.0, EnsembleSize = 3 });
+        Assert.Single(one.IntrinsicModeFunctions);
+        Assert.All(Part(one, DecompositionComponentType.Trend), level => Assert.InRange(level, 5.5, 6.5));
+
+        double[] line = Enumerable.Range(0, 200).Select(t => 0.03 * t).ToArray();
+        double[] waves = line.Select((level, t) => level + Math.Sin(2 * Math.PI * t / 8) + 1.5 * Math.Sin(2 * Math.PI * t / 37)).ToArray();
+        var many = new EMDDecomposition<double>(new Vector<double>(waves),
+            new EMDDecompositionOptions<double> { Algorithm = EMDAlgorithmType.Ensemble, EnsembleSize = 50, Seed = 1 });
+        double[] trend = Part(many, DecompositionComponentType.Trend);
+        double off = Math.Sqrt(Enumerable.Range(10, 180).Average(t => Math.Pow(trend[t] - line[t], 2)));
+        Assert.True(off < 0.4, $"the trend is off by {off}");
+    }
+
+    [Theory]
+    [InlineData(1e200)]
+    [InlineData(1e-200)]
+    public void Huge_and_tiny_units_change_only_the_unit(double unit)
+    {
+        double[] y = Numbers(Cases.Value[0].GetProperty("series"));
+        double[][] Modes(EMDAlgorithmType algorithm, double scale)
+        {
+            Vector<double> Scaled(Func<double, double> value) => new(y.Select(v => value(v) * scale).ToArray());
+            var options = new EMDDecompositionOptions<double> { Algorithm = algorithm };
+            if (algorithm == EMDAlgorithmType.Multivariate) options.MultivariateSeries = Matrix<double>.FromColumns(Scaled(v => v * v));
+            return new EMDDecomposition<double>(Scaled(v => v), options).IntrinsicModeFunctions.Select(mode => mode.ToArray().Select(v => v / scale).ToArray()).ToArray();
+        }
+
+        foreach (var algorithm in new[] { EMDAlgorithmType.Standard, EMDAlgorithmType.Multivariate })
+        {
+            double[][] expected = Modes(algorithm, 1.0), actual = Modes(algorithm, unit);
+            Assert.Equal(expected.Length, actual.Length);
+            for (int k = 0; k < expected.Length; k++) Assert.True(Gap(expected[k], actual[k]) < 1e-9, $"{algorithm}, oscillation {k + 1}");
+        }
+    }
+
+    [Fact]
+    public void The_seed_of_the_base_class_is_the_seed()
+    {
+        double[] y = Numbers(Cases.Value[0].GetProperty("series"));
+        double[] Run()
+        {
+            var options = new EMDDecompositionOptions<double> { Algorithm = EMDAlgorithmType.Ensemble, EnsembleSize = 2 };
+            ((ModelOptions)options).Seed = 3;
+            return new EMDDecomposition<double>(new Vector<double>(y), options).IntrinsicModeFunctions[0].ToArray();
+        }
+
+        Assert.Equal(Run(), Run());
     }
 
     [Fact]

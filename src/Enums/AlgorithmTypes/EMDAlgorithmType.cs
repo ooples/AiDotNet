@@ -14,8 +14,12 @@ public enum EMDAlgorithmType
     Standard,
 
     /// <summary>The mean of the results for many copies of the series with noise added (EEMD, Wu and Huang 2009).</summary>
-    /// <remarks><para><b>For Beginners:</b> Separates oscillations better and takes longer. A little of the noise stays in the
-    /// result.</para></remarks>
+    /// <remarks>
+    /// <para>The trend is what the averaged oscillations leave of the series. It differs from the one of PyEMD's EEMD, which
+    /// averages the oscillations together with what is left of other copies.</para>
+    /// <para><b>For Beginners:</b> Separates oscillations better and takes longer. A little of the noise stays in the
+    /// result.</para>
+    /// </remarks>
     Ensemble,
 
     /// <summary>The ensemble method that averages after each oscillation (CEEMDAN, in the version of Colominas et al. 2014).</summary>

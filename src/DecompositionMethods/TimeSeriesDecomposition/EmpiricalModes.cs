@@ -43,12 +43,15 @@ internal sealed class EmpiricalModes
     }
 
     /// <summary>Wu and Huang (2009): the mean of the oscillations of many copies of the series with noise added.</summary>
+    /// <remarks>
+    /// Copies differ in how many oscillations they have, and one without a further oscillation counts as zero. PyEMD's EEMD
+    /// instead averages what is left of one copy with oscillations of others, and its trend comes out near zero.
+    /// </remarks>
     public (List<double[]> Modes, double[] Remainder) Ensemble(double[] series, double[][] noise, int most)
     {
         var trials = new List<double[]>[noise.Length];
-        // The remainder is a trend, even when another trial has an IMF at the same row.
         Parallel.For(0, noise.Length, trial => trials[trial] = Standard(Plus(series, noise[trial], 1.0), most).Modes);
-        var modes = Mean(trials, divideByAll: false);
+        List<double[]> modes = Mean(trials);
         double[] rest = (double[])series.Clone();
         foreach (double[] mode in modes) rest = Less(rest, mode);
         return (modes, rest);
@@ -66,8 +69,9 @@ internal sealed class EmpiricalModes
         });
 
         var first = new List<double[]>[noise.Length];
-        Parallel.For(0, noise.Length, trial => first[trial] = Rows(Plus(series, noises[trial][0], width), 1).Take(1).ToList());
-        List<double[]> modes = Mean(first, divideByAll: true);
+        Parallel.For(0, noise.Length, trial => first[trial] = Standard(Plus(series, noises[trial][0], width), 1).Modes);
+        List<double[]> modes = Mean(first);
+        if (modes.Count == 0) return (modes, series);
         double[] rest = Less(series, modes[0]);
         while (modes.Count < Math.Min(most, 101) && Rows(rest, 1).Count > 1 && !IsSmall(rest, range, power))
         {
@@ -80,7 +84,7 @@ internal sealed class EmpiricalModes
                 double[] copy = noises[trial].Count > number ? Plus(from, noises[trial][number], scale) : from;
                 means[trial] = new List<double[]> { Standard(copy, 1).Remainder };
             });
-            rest = Mean(means, divideByAll: true)[0];
+            rest = Mean(means)[0];
             modes.Add(Less(from, rest));
         }
 
@@ -95,7 +99,8 @@ internal sealed class EmpiricalModes
         return modes;
     }
 
-    private static List<double[]> Mean(List<double[]>[] trials, bool divideByAll)
+    /// <summary>The mean of each row over all trials; a trial with fewer rows counts as zero in the others.</summary>
+    private static List<double[]> Mean(List<double[]>[] trials)
     {
         var sums = new List<double[]>();
         for (int row = 0; row < trials.Max(t => t.Count); row++)
@@ -107,7 +112,7 @@ internal sealed class EmpiricalModes
                 for (int t = 0; t < sum.Length; t++) sum[t] += trial[row][t];
             }
 
-            double weight = 1.0 / (divideByAll ? trials.Length : having.Length);
+            double weight = 1.0 / trials.Length;
             sums.Add(sum.Select(v => v * weight).ToArray());
         }
 
