@@ -50,6 +50,11 @@ internal static class GanArchitectureSeed
 /// becomes better at creating realistic data, and the discriminator becomes better at distinguishing real from fake, 
 /// pushing each other to improve in a competitive process.
 /// </para>
+/// <para>
+/// A model file holds both networks and their running statistics. To resume training, save one
+/// optimizer checkpoint for each network at the same step. Restore both optimizer states after
+/// loading the model so that the next update uses the accumulated moments and step counters.
+/// </para>
 /// <para><b>For Beginners:</b> A GAN is like an art forger and an art detective competing against each other.
 /// 
 /// Think of it this way:
@@ -1719,42 +1724,6 @@ public partial class GenerativeAdversarialNetwork<T> : ImageGeneratorModelLayout
             ModelDataProvider = () => SerializeForMetadata()
         };
     }
-
-    /// <summary>
-    /// Serializes GAN-specific data to a binary writer.
-    /// </summary>
-    /// <param name="writer">The binary writer to write to.</param>
-    /// <remarks>
-    /// <para>
-    /// This method saves the state of the GAN to a binary stream. It serializes both the generator and discriminator
-    /// networks, as well as optimizer parameters like momentum and learning rate settings. This allows the GAN to be
-    /// restored later with its full state intact, including both networks and training parameters.
-    /// </para>
-    /// <para><b>For Beginners:</b> This saves the complete state of the GAN to a file.
-    /// 
-    /// When saving the GAN:
-    /// - Both the generator and discriminator networks are saved
-    /// - The optimizer state (momentum, learning rates, etc.) is saved
-    /// - Recent training history is saved
-    /// - All the parameters needed to resume training are preserved
-    /// 
-    /// This allows you to save your progress and continue training later,
-    /// share trained models with others, or deploy them in applications.
-    /// </para>
-    /// </remarks>
-    /// <summary>
-    /// Network-specific binary format version. Bumped whenever the layout
-    /// of <see cref="SerializeNetworkSpecificData"/> /
-    /// <see cref="DeserializeNetworkSpecificData"/> changes so older
-    /// checkpoints can be detected and migrated instead of silently
-    /// mis-aligning into mis-typed reads (a legacy v0 checkpoint without
-    /// the gradient-penalty fields would otherwise read its lossCount
-    /// payload into _useGradientPenalty and cascade-corrupt every
-    /// downstream field).
-    ///
-    /// Version 1: added _useGradientPenalty + _gradientPenaltyLambda.
-    /// </summary>
-    private const int GanSerializationVersion = 1;
 
     /// <summary>
     /// Gets named layer activations from the generator network.

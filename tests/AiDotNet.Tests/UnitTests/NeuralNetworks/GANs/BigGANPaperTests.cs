@@ -218,9 +218,19 @@ public class BigGANPaperTests
         loaded.Deserialize(model.Serialize());
         Assert.Equal(expected, loaded.Predict(input).ToArray());
 
-        // Another step from the same state gives the same model.
+        // The model round trip above is sufficient for inference. Training also needs the
+        // Adam moments and step counter held by each of the two optimizers.
+        static AiDotNet.Models.Checkpoint<double, Tensor<double>, Tensor<double>> Capture(NeuralNetworkBase<double> network)
+            => new(network, network.ResolveTrainingOptimizer(), epoch: 0, step: 2, metrics: new());
+
+        var generatorState = Capture(model.Generator);
+        var discriminatorState = Capture(model.Discriminator);
+        generatorState.RestoreOptimizer(loaded.Generator.ResolveTrainingOptimizer());
+        discriminatorState.RestoreOptimizer(loaded.Discriminator.ResolveTrainingOptimizer());
         foreach (var copy in new[] { model, loaded })
             copy.TrainStep(Random(8, 4, 1, 16, 16), copy.CreateOneHotLabels(4, 0), Random(9, 4, 6), copy.CreateOneHotLabels(4, 1));
+        AssertClose(Flat(model.Discriminator), Flat(loaded.Discriminator), "resumed discriminator weights", 1e-9);
+        AssertClose(Flat(model.Generator), Flat(loaded.Generator), "resumed generator weights", 1e-9);
         AssertClose(model.Predict(input).ToArray(), loaded.Predict(input).ToArray(), "images after a resumed step", 1e-9);
     }
 
