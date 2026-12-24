@@ -207,8 +207,6 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                     $"{parameterCount} were expected; streaming training needs one gradient per parameter.");
             }
 
-            // A model that fits the sample exactly has a zero gradient too.
-            state.AnyGradient = state.AnyGradient || numOps.ToDouble(loss) == 0 || HasNonZero(gradient);
             return (gradient, loss);
         }
 
@@ -244,12 +242,15 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 {
                     foreach (var (gradient, loss) in evaluated)
                     {
+                        // Record before summing: opposite gradients from different ranks can cancel.
+                        state.AnyGradient = state.AnyGradient || HasNonZero(gradient);
                         runningSum = runningSum.Add(gradient);
                         lossSum = AddLossScalars(lossSum, loss);
                     }
                 }
 
-                (runningSum, lossSum) = BroadcastRunningSums(distBackend, turn, runningSum, lossSum);
+                (runningSum, lossSum, state.AnyGradient) = BroadcastRunningSums(
+                    distBackend, turn, runningSum, lossSum, state.AnyGradient);
             }
 
             gradientSum = runningSum;
@@ -259,6 +260,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             for (int i = 0; i < inputs.Length; i++)
             {
                 var (gradient, loss) = Evaluate(i);
+                state.AnyGradient = state.AnyGradient || HasNonZero(gradient);
                 gradientSum = (gradientSum ?? new Vector<T>(parameterCount)).Add(gradient);
                 lossSum = AddLossScalars(lossSum, loss);
             }
@@ -297,20 +299,21 @@ public partial class AiModelBuilder<T, TInput, TOutput>
     }
 
     /// <summary>
-    /// Hands the running gradient and loss sums from the rank whose turn it is to every other rank, in one
-    /// collective that carries both.
+    /// Sends the running sums and accumulated evidence in the same collective, including to idle ranks.
     /// </summary>
-    private static (Vector<T> GradientSum, T LossSum) BroadcastRunningSums(
+    internal static (Vector<T> GradientSum, T LossSum, bool AnyGradient) BroadcastRunningSums(
         DistributedTraining.ICommunicationBackend<T> backend,
         int root,
         Vector<T> gradientSum,
-        T lossSum)
+        T lossSum,
+        bool anyGradient)
     {
         int parameterCount = gradientSum.Length;
+        var ops = MathHelper.GetNumericOperations<T>();
         Vector<T> running = backend.Broadcast(
-            Vector<T>.Concatenate(new List<Vector<T>> { gradientSum, new Vector<T>(new[] { lossSum }) }),
+            Vector<T>.Concatenate(new List<Vector<T>> { gradientSum, new Vector<T>(new[] { lossSum, anyGradient ? ops.One : ops.Zero }) }),
             root);
-        return (running.GetSubVector(0, parameterCount), running[parameterCount]);
+        return (running.GetSubVector(0, parameterCount), running[parameterCount], ops.Equals(running[parameterCount + 1], ops.One));
     }
 
     /// <summary>
@@ -330,13 +333,16 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         state.LossSum = numOps.Zero;
         state.SampleCount = 0;
         state.MicroBatches = 0;
+        bool anyGradient = state.AnyGradient;
+        state.AnyGradient = false;
         if (accumulatedSamples <= 0)
         {
             return numOps.Zero;
         }
 
-        // Other ranks' samples can have a gradient when this rank's have none.
-        Training.EagerTrainingLog.RecordGradients(state.AnyGradient || HasNonZero(gradientSum));
+        // A flat vector has no graph membership. An all-zero vector is inconclusive
+        // even when the loss is positive (for example, at a stationary point).
+        Training.EagerTrainingLog.RecordGradientVector(anyGradient);
 
         // Every rank holds the same parameters and the same sums, so the penalty and the update are the same on
         // every rank.

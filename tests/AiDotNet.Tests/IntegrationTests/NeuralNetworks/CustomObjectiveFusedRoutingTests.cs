@@ -28,6 +28,25 @@ public class CustomObjectiveFusedRoutingTests
 {
     private const int Steps = 6;
 
+    [Theory(Timeout = 120000)]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async System.Threading.Tasks.Task CompiledGradientEvidence_UsesConnectivityEvenAtAStationaryPoint(bool connected)
+    {
+        await System.Threading.Tasks.Task.Yield();
+        var engine = AiDotNet.Tensors.Engines.AiDotNetEngine.Current;
+        var weight = new Tensor<float>(new[] { 1 }, new Vector<float>(new[] { 2f }));
+        var data = new Tensor<float>(new[] { 1 }, new Vector<float>(new[] { 1f }));
+        var selected = new[] { weight };
+        using var scope = AiDotNet.Tensors.Engines.Compilation.GraphMode.EnableTraining(selected);
+        // Both losses are 1 and both gradients are 0. Using the weight in a discarded
+        // branch must not count as a path from the loss.
+        var zero = engine.TensorMultiplyScalar(weight, 0f);
+        var loss = engine.ReduceSum(engine.TensorAdd(data, connected ? zero : engine.TensorMultiplyScalar(data, 0f)), null);
+        using var plan = scope.CompileTraining(selected, loss);
+        Assert.Equal(connected, AiDotNet.Training.CompiledTapeTrainingStep<float>.LossReachesSelectedParameter(plan));
+    }
+
     public enum Objective { Arguments, CapturedTarget, CapturedScale, HostRead, HostReadOnStep3, StepNoise, StepIndices, CapturedTargetHostRead }
 
     private sealed class DeclaredHostReadLayer : ActivationLayer<float>
@@ -267,7 +286,7 @@ public class CustomObjectiveFusedRoutingTests
     [InlineData(Objective.StepIndices)]
     public async System.Threading.Tasks.Task AGuardedObjective_TrainsFused_AndMatchesEager(Objective objective)
     {
-        await System.Threading.Tasks.Task.CompletedTask;
+        await System.Threading.Tasks.Task.Yield();
         var (fused, divergence) = FusedVersusEager(objective);
         Assert.True(fused.ObjectiveSessionCommitted, $"{objective}: the custom objective did not commit a fused plan: "
             + (fused.LastObjectiveMissReason ?? "no reason recorded"));
@@ -280,7 +299,7 @@ public class CustomObjectiveFusedRoutingTests
     [Fact(Timeout = 120000)]
     public async System.Threading.Tasks.Task AConstantBuiltFromCapturedData_FollowsTheData_FusedOrNot()
     {
-        await System.Threading.Tasks.Task.CompletedTask;
+        await System.Threading.Tasks.Task.Yield();
         var (fused, divergence) = FusedVersusEager(Objective.CapturedTargetHostRead);
         Assert.True(divergence < 1e-4, $"a constant built from captured data diverged from eager by {divergence:E3} "
             + "(fused steps " + fused.CustomFusedStepCount + ", " + (fused.LastObjectiveMissReason ?? "no reason") + ")");
@@ -289,7 +308,7 @@ public class CustomObjectiveFusedRoutingTests
     [Fact(Timeout = 120000)]
     public async System.Threading.Tasks.Task AnObjectiveThatReadsItsOwnValues_TrainsEagerly_AndMatchesEager()
     {
-        await System.Threading.Tasks.Task.CompletedTask;
+        await System.Threading.Tasks.Task.Yield();
         var (fused, divergence) = FusedVersusEager(Objective.HostRead);
         Assert.False(fused.ObjectiveSessionCommitted, "a host-reading objective was replayed from a compiled plan.");
         Assert.True(divergence < 1e-4, $"a host-reading objective diverged from eager by {divergence:E3} "
@@ -299,7 +318,7 @@ public class CustomObjectiveFusedRoutingTests
     [Fact(Timeout = 120000)]
     public async System.Threading.Tasks.Task AnUndeclaredHostRead_AfterFusedTraining_IsRefusedBeforeUpdatingParameters()
     {
-        await System.Threading.Tasks.Task.CompletedTask;
+        await System.Threading.Tasks.Task.Yield();
         var options = AiDotNet.Tensors.Engines.Optimization.TensorCodecOptions.Current;
         bool previous = options.EnableCompilation;
         try
@@ -359,7 +378,7 @@ public class CustomObjectiveFusedRoutingTests
     [Fact(Timeout = 120000)]
     public async System.Threading.Tasks.Task AStepNoPlanCanReplay_AfterFusedSteps_RunsThroughThePlansOptimizer()
     {
-        await System.Threading.Tasks.Task.CompletedTask;
+        await System.Threading.Tasks.Task.Yield();
         // Steps 0-2 commit and replay the plan; step 3 reads its forward on the host, which no plan can replay. The
         // plan's moments cannot move to the eager optimizer, so that step used to throw. The eager tape now takes its
         // gradients and the plan's own optimizer applies them, and steps 4-5 replay the plan again: the run matches
@@ -376,7 +395,7 @@ public class CustomObjectiveFusedRoutingTests
     [Fact(Timeout = 120000)]
     public async System.Threading.Tasks.Task AReplayCheckThatFails_RedoesTheTracedStep_AndMatchesEager()
     {
-        await System.Threading.Tasks.Task.CompletedTask;
+        await System.Threading.Tasks.Task.Yield();
         var (fused, divergence) = FusedVersusEager(Objective.CapturedTarget, verified: true);
 
         // The plan baked the first step's target; its first replay on a new target disagreed with the eager forward,
@@ -393,7 +412,7 @@ public class CustomObjectiveFusedRoutingTests
     [Fact(Timeout = 120000)]
     public async System.Threading.Tasks.Task AReplayCheckThatFails_IsCaughtWhenTheLossIsSmall()
     {
-        await System.Threading.Tasks.Task.CompletedTask;
+        await System.Threading.Tasks.Task.Yield();
         // Targets of magnitude 1e-2 and a network that starts near zero output give losses around 1e-4. The replay
         // check compared losses with an absolute floor of 1e-3, so every such disagreement passed, the plan that had
         // frozen the first step's target was committed, and the run trained on that one target throughout.
@@ -406,7 +425,7 @@ public class CustomObjectiveFusedRoutingTests
     [Fact(Timeout = 120000)]
     public async System.Threading.Tasks.Task ACapturedTarget_TrainsFused_WhenTheLossIsSmall()
     {
-        await System.Threading.Tasks.Task.CompletedTask;
+        await System.Threading.Tasks.Task.Yield();
         // The guard compares the objective's signature and refills its data, so the loss magnitude does not enter.
         var (fused, divergence) = FusedVersusEager(Objective.CapturedTarget, targetScale: 0.01, initScale: 0.01);
         Assert.True(fused.ObjectiveSessionCommitted, "the custom objective did not commit a fused plan: "
@@ -419,7 +438,7 @@ public class CustomObjectiveFusedRoutingTests
     [InlineData(true)]
     public async System.Threading.Tasks.Task ACapturedTarget_InBuffersRefilledInPlace_StillMatchesEager(bool verified)
     {
-        await System.Threading.Tasks.Task.CompletedTask;
+        await System.Threading.Tasks.Task.Yield();
         // The caller keeps one input and one target tensor and refills them every step: whether the plan reads the
         // captured tensor live or the run goes back to the eager tape, every step must train on that step's data.
         var (_, divergence) = FusedVersusEager(Objective.CapturedTarget, verified, reuseBuffers: true);
@@ -429,7 +448,7 @@ public class CustomObjectiveFusedRoutingTests
     [Fact(Timeout = 120000)]
     public async System.Threading.Tasks.Task AnObjectiveOnAWarmupSchedule_TrainsFused_AndMatchesEager()
     {
-        await System.Threading.Tasks.Task.CompletedTask;
+        await System.Threading.Tasks.Task.Yield();
         // The rate changes on every one of these steps (a four-step linear warm-up, then decay): the fused custom
         // objective has to follow the schedule step for step, as the eager one does.
         var (fused, divergence) = FusedVersusEager(Objective.Arguments, warmup: true);
@@ -467,7 +486,7 @@ public class CustomObjectiveFusedRoutingTests
     [Fact(Timeout = 120000)]
     public async System.Threading.Tasks.Task ASecondObjectiveOnTheSameOptimizer_GetsItsOwnPlan_AndMatchesEager()
     {
-        await System.Threading.Tasks.Task.CompletedTask;
+        await System.Threading.Tasks.Task.Yield();
         // Both objectives share the optimizer, so they share its session. The plan traced for the first objective (mean
         // squared error) used to be replayed for the second (mean absolute error): the last three steps trained the
         // first objective again. The second objective signs differently, so it gets its own plan, which continues the
@@ -490,7 +509,7 @@ public class CustomObjectiveFusedRoutingTests
     [Fact(Timeout = 120000)]
     public async System.Threading.Tasks.Task AlternatingObjectivesOfAClonedModel_ReadEachOthersUpdates()
     {
-        await System.Threading.Tasks.Task.CompletedTask;
+        await System.Threading.Tasks.Task.Yield();
         var source = new FeedForwardNeuralNetwork<float>(new NeuralNetworkArchitecture<float>(
             inputType: InputType.OneDimensional, taskType: NeuralNetworkTaskType.Regression,
             complexity: NetworkComplexity.Simple, inputSize: 6, outputSize: 2) { RandomSeed = 42 });
