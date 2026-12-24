@@ -107,6 +107,7 @@ internal static class OptionSensitivityFixtureSetup
             // and the fingerprint alone would read as sensitivity.
             : network is AiDotNet.Audio.AudioGen.AudioGenModel<T> && option == "MaxTextLength" ? "audiogen-prompt-budget"
             : network is AiDotNet.TextToSpeech.VoiceCloning.Chatterbox<T> && option == "Watermark" ? "chatterbox-published-perth"
+            : network is AiDotNet.TextToSpeech.TtsModelBase<T> && option is "TextCleaner" or "UsePronunciationDictionary" ? "tts-text-ids"
             : network is AiDotNet.TextToSpeech.CodecBased.NaturalSpeech<T> && option == "AddBlank" ? "natural-phoneme-frontend"
             : network is AiDotNet.TextToSpeech.Vocoders.WaveGlow<T> && option == "SegmentSamples" ? "waveglow-recording-crop"
             : network is AiDotNet.TextToSpeech.Vocoders.UnivNet<T> && option == "SegmentSize" ? "univnet-recording-crop"
@@ -910,6 +911,10 @@ internal static class OptionSensitivityFixtureSetup
             return OptionSensitivityHarness.Fingerprint(OuteOptionFixture.Observe(oute, option));
         if (network is AiDotNet.Video.Enhancement.Upscale4KAgent<T> agent && option == "RollbackThreshold")
             return AiDotNet.Tests.Video.Upscale4KOptionFixture.Observe(agent);
+        if (network is AiDotNet.TextToSpeech.TtsModelBase<T> reader && option is "TextCleaner" or "UsePronunciationDictionary")
+            // These shape the ids a text becomes; Predict(Tensor) already receives ids.
+            return OptionSensitivityHarness.Fingerprint(reader.TextToTokens("Dr. Smith's  caf\u00e9 has 2 rooms")
+                .Select(AiDotNet.Tensors.Helpers.MathHelper.GetNumericOperations<T>().ToDouble));
         if (network is AiDotNet.TextToSpeech.CodecBased.NaturalSpeech<T> naturalFrontend && option == "AddBlank")
             // This is the actual text preprocessing path; Predict(Tensor) already receives phoneme IDs.
             // A punctuation token is phonemized without loading the optional eSpeak library.
@@ -2153,6 +2158,7 @@ internal static class OptionSensitivityFixtureSetup
     /// the perturbation tests the pair rather than the constructor's rejection of a mismatch.</summary>
     internal static void Reconcile(AiDotNet.Models.Options.ModelOptions options, string option)
     {
+        TinyTextTable.Reconcile(options, option);
         if (options is AiDotNet.TextToSpeech.Latest.MegaTTSOptions or AiDotNet.TextToSpeech.Latest.MegaTTS2Options)
             MegaTtsOptionFixture.Reconcile(options, option);
         if (options is AiDotNet.TextToSpeech.CodecBased.NaturalSpeech2Options naturalSpeech2)

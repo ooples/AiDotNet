@@ -25,6 +25,7 @@ public class VITSPaperTests
             inputSize: 8, outputSize: 64) { RandomSeed = 11 },
         new VITSOptions
         {
+            TextSymbols = TinyTextTable.Letters(32), TextPhonemizer = text => text,
             VocabSize = 32, HiddenDim = 16, InterChannels = 8, FilterChannels = 32, NumHeads = 2, NumEncoderLayers = 1,
             DropoutRate = 0.0, PosteriorLayers = 2, FlowLayers = 2, NumFlowSteps = 2, DurationPredictorDropout = 0.0,
             DurationPredictorFlows = 2, UpsampleRates = [4, 4], UpsampleKernelSizes = [8, 8], UpsampleInitialChannels = 16,

@@ -22,7 +22,7 @@ public class RLEarlyStoppingConfig<T>
     /// <summary>
     /// Stop training if average reward exceeds this threshold.
     /// </summary>
-    public T? RewardThreshold { get; set; }
+    public double? RewardThreshold { get; set; }
 
     /// <summary>
     /// Stop if no improvement for this many episodes.

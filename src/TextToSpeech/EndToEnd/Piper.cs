@@ -85,6 +85,11 @@ public partial class Piper<T> : StochasticDurationVitsBase<T>
         return Engine.TensorConcatenate(parts.ToArray(), 0);
     }
 
+    /// <inheritdoc/>
+    private protected override List<int> ReadText(string text)
+        => FrontEnd.ModelText.Piper(new FrontEnd.TextTable(nameof(Piper<T>), VitsOptions.TextSymbols ?? FrontEnd.TextSymbolTables.Piper,
+            VitsOptions.VocabSize, MaxTextTokens), text, VitsOptions.TextPhonemizer);
+
     /// <inheritdoc />
     public override ModelMetadata<T> GetModelMetadata()
     {

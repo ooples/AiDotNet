@@ -187,6 +187,19 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
     public Interfaces.IEmbeddingModel<T>? EmbeddingModel { get; private set; }
 
     /// <summary>
+    /// Gets how training went, for a model that trains in rounds and reports it: how many rounds it took, whether it
+    /// converged, why it stopped and how its objective changed. Null for every other model.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// This is the trained model's own report. The model saves it, so it is the same after this result is saved and
+    /// loaded.
+    /// </para>
+    /// </remarks>
+    [JsonIgnore]
+    public Interfaces.IFitReport<T>? FitReport => Model as Interfaces.IFitReport<T>;
+
+    /// <summary>
     /// Gets the options used to create this model result.
     /// </summary>
     /// <remarks>
@@ -6506,6 +6519,9 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
                     // need the original components when their dimensions differ from the defaults.
                     using (AiDotNet.NeuralNetworks.SerializedArchitectureAdoption.Begin())
                         Model.Deserialize(modelBytes);
+                    // A model can have something to say about an older file it just loaded
+                    if (Model is ITrainingNoticeSource source)
+                        TrainingNotices = TrainingNotices.Union(source.TrainingNotices).ToArray();
                 }
 
                 if (Model != null)
@@ -6551,6 +6567,11 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
             {
                 throw new InvalidOperationException("Deserialization resulted in a null object.");
             }
+        }
+        catch (JsonException ex) when (ex.InnerException is InvalidOperationException reason)
+        {
+            // The serializer only says which type name it could not use; the binder says why.
+            throw new InvalidOperationException($"Failed to deserialize the model: {reason.Message}", ex);
         }
         catch (Exception ex)
         {

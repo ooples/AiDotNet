@@ -37,6 +37,10 @@ namespace AiDotNet.AnomalyDetection.Ensemble;
 /// Reference: Zhao, Y., et al. (2021). "SUOD: Accelerating Large-Scale Unsupervised
 /// Heterogeneous Outlier Detection." MLSys.
 /// </para>
+/// <para>
+/// <b>Saved files contain training rows</b> whenever a base detector keeps them, as the neighbour-based ones do. Do not share
+/// a saved detector when its training data is private.
+/// </para>
 /// </remarks>
 [ModelDomain(ModelDomain.MachineLearning)]
 [ModelCategory(ModelCategory.Ensemble)]
@@ -52,8 +56,6 @@ public partial class SUODDetector<T> : AnomalyDetectorBase<T>
     private List<(T Min, T Max)>? _trainingScoreRanges;
     [Buffer]
     private Matrix<T>? _projectionMatrix;
-    [Buffer]
-    private Matrix<T>? _trainingData;
 
     /// <summary>
     /// Gets whether random projection is used.
@@ -91,7 +93,6 @@ public partial class SUODDetector<T> : AnomalyDetectorBase<T>
     {
         ValidateInput(X);
 
-        _trainingData = X;
         Matrix<T> processedData = X;
 
         // Apply random projection if enabled and beneficial

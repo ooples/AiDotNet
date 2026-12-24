@@ -7065,7 +7065,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                     "inputType: AiDotNet.Enums.InputType.OneDimensional, " +
                     "taskType: AiDotNet.Enums.NeuralNetworkTaskType.Regression, " +
                     "inputSize: 8, outputSize: 16), " +
-                    "new AiDotNet.TextToSpeech.DescriptionBased.PromptTTSOptions { EncoderDim = 32, HiddenDim = 32, MelChannels = 16, " +
+                    "new AiDotNet.TextToSpeech.DescriptionBased.PromptTTSOptions { TextSymbols = AiDotNet.Tests.TextToSpeech.TinyTextTable.Letters(64), VocabSize = 64, EncoderDim = 32, HiddenDim = 32, MelChannels = 16, " +
                     "NumEncoderLayers = 1, NumDecoderLayers = 1, NumHeads = 2, FftFilterSize = 64, " +
                     "VariancePredictorFilterSize = 32, StyleHiddenDim = 16, StyleLayers = 2, StyleHeads = 2, StyleIntermediateDim = 32 })";
             }
@@ -7169,7 +7169,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                     "inputType: AiDotNet.Enums.InputType.OneDimensional, " +
                     "taskType: AiDotNet.Enums.NeuralNetworkTaskType.Regression, " +
                     "inputSize: 4, outputSize: 512), " +
-                    "new AiDotNet.TextToSpeech.EndToEnd.YourTTSOptions { VocabSize = 32, HiddenDim = 16, InterChannels = 8, " +
+                    "new AiDotNet.TextToSpeech.EndToEnd.YourTTSOptions { VocabSize = 32, TextSymbols = AiDotNet.Tests.TextToSpeech.TinyTextTable.Letters(32), TextPhonemizer = text => text, HiddenDim = 16, InterChannels = 8, " +
                     "FilterChannels = 32, NumHeads = 2, NumEncoderLayers = 1, PosteriorLayers = 2, FlowLayers = 2, NumFlowSteps = 2, " +
                     "DurationPredictorFlows = 2, UpsampleRates = [4, 4], UpsampleKernelSizes = [8, 8], UpsampleInitialChannels = 16, " +
                     "ResblockKernelSizes = [3], ResblockDilationSizes = [[1, 3]], DiscriminatorPeriods = [2, 3], " +
@@ -7187,7 +7187,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                     "inputType: AiDotNet.Enums.InputType.OneDimensional, " +
                     "taskType: AiDotNet.Enums.NeuralNetworkTaskType.Regression, " +
                     "inputSize: 4, outputSize: 512), " +
-                    "new AiDotNet.TextToSpeech.EndToEnd.VITS2Options { VocabSize = 32, HiddenDim = 16, InterChannels = 8, " +
+                    "new AiDotNet.TextToSpeech.EndToEnd.VITS2Options { VocabSize = 32, TextSymbols = AiDotNet.Tests.TextToSpeech.TinyTextTable.Letters(32), TextPhonemizer = text => text, HiddenDim = 16, InterChannels = 8, " +
                     "FilterChannels = 32, NumHeads = 2, NumEncoderLayers = 1, PosteriorLayers = 2, FlowLayers = 2, NumFlowSteps = 2, " +
                     "DurationPredictorFilterChannels = 16, UpsampleRates = [4, 4], UpsampleKernelSizes = [8, 8], UpsampleInitialChannels = 16, " +
                     "ResblockKernelSizes = [3], ResblockDilationSizes = [[1, 3]], DiscriminatorPeriods = [2, 3], " +
@@ -7205,7 +7205,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                     "inputType: AiDotNet.Enums.InputType.OneDimensional, " +
                     "taskType: AiDotNet.Enums.NeuralNetworkTaskType.Regression, " +
                     "inputSize: 4, outputSize: 512), " +
-                    "new AiDotNet.TextToSpeech.EndToEnd.VITSOptions { VocabSize = 32, HiddenDim = 16, InterChannels = 8, " +
+                    "new AiDotNet.TextToSpeech.EndToEnd.VITSOptions { VocabSize = 32, TextSymbols = AiDotNet.Tests.TextToSpeech.TinyTextTable.Letters(32), TextPhonemizer = text => text, HiddenDim = 16, InterChannels = 8, " +
                     "FilterChannels = 32, NumHeads = 2, NumEncoderLayers = 1, PosteriorLayers = 2, FlowLayers = 2, NumFlowSteps = 2, " +
                     "DurationPredictorFlows = 2, UpsampleRates = [4, 4], UpsampleKernelSizes = [8, 8], UpsampleInitialChannels = 16, " +
                     "ResblockKernelSizes = [3], ResblockDilationSizes = [[1, 3]], DiscriminatorPeriods = [2, 3], " +
@@ -7255,7 +7255,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                     "inputType: AiDotNet.Enums.InputType.OneDimensional, " +
                     "taskType: AiDotNet.Enums.NeuralNetworkTaskType.Regression, " +
                     "inputSize: 8, outputSize: 16), " +
-                    "new AiDotNet.TextToSpeech.Classic.NonAttentiveTacotronOptions { SampleRate = 16000, HopSize = 200, " +
+                    "new AiDotNet.TextToSpeech.Classic.NonAttentiveTacotronOptions { TextSymbols = AiDotNet.Tests.TextToSpeech.TinyTextTable.Letters(64), VocabSize = 64, SampleRate = 16000, HopSize = 200, " +
                     "FftSize = 64, WindowSize = 64, MelChannels = 16, EmbeddingDim = 16, EncoderConvChannels = new[] { 16 }, " +
                     "EncoderLstmDim = 8, DurationLstmDim = 8, RangeLstmDim = 8, PositionalEmbeddingDim = 4, " +
                     "PrenetSizes = new[] { 8, 8 }, DecoderLstmDim = 16, PostnetDim = 8, PostnetLayers = 2, " +
@@ -7274,7 +7274,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                     "inputType: AiDotNet.Enums.InputType.OneDimensional, " +
                     "taskType: AiDotNet.Enums.NeuralNetworkTaskType.Regression, " +
                     "inputSize: 8, outputSize: 16), " +
-                    "new AiDotNet.TextToSpeech.Classic.ForwardTacotronOptions { MelChannels = 16, EmbeddingDim = 16, " +
+                    "new AiDotNet.TextToSpeech.Classic.ForwardTacotronOptions { TextPhonemizer = text => text, MelChannels = 16, EmbeddingDim = 16, " +
                     "SeriesEmbeddingDim = 8, DurationConvDim = 8, DurationRnnDim = 4, PitchConvDim = 8, PitchRnnDim = 4, " +
                     "EnergyConvDim = 8, EnergyRnnDim = 4, PrenetDim = 8, PrenetBankSize = 3, RnnDim = 8, PostnetChannels = 8, " +
                     "PostnetBankSize = 2, PitchMean = 150, PitchStd = 35, EnergyMean = 5, EnergyStd = 1.5, " +
@@ -7360,7 +7360,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                     "inputType: AiDotNet.Enums.InputType.OneDimensional, " +
                     "taskType: AiDotNet.Enums.NeuralNetworkTaskType.Regression, " +
                     "inputSize: 8, outputSize: 16), " +
-                    "new AiDotNet.TextToSpeech.FlowDiffusion.MatchaTTSOptions { HiddenDim = 16, NumHeads = 2, NumEncoderLayers = 1, " +
+                    "new AiDotNet.TextToSpeech.FlowDiffusion.MatchaTTSOptions { TextPhonemizer = text => text, HiddenDim = 16, NumHeads = 2, NumEncoderLayers = 1, " +
                     "FilterChannels = 32, DurationPredictorFilterChannels = 16, FlowDim = 16, DecoderHeads = 2, DecoderHeadDim = 8, " +
                     "DecoderMidBlocks = 1, MelChannels = 16, NumFlowSteps = 3 })";
             }
@@ -10222,7 +10222,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                     "taskType: AiDotNet.Enums.NeuralNetworkTaskType.Regression, " +
                     "inputSize: 8, outputSize: 16), " +
                     "new AiDotNet.TextToSpeech.FlowDiffusion.E2TTSOptions { HiddenDim = 16, NumHeads = 2, HeadDim = 8, " +
-                    "NumLayers = 2, VocabSize = 64, MelChannels = 16, NumFunctionEvaluations = 4 }" +
+                    "NumLayers = 2, TextSymbols = AiDotNet.Tests.TextToSpeech.TinyTextTable.Letters(64), VocabSize = 64, MelChannels = 16, NumFunctionEvaluations = 4 }" +
                     // The paper schedule warms up over 20K updates; the probes measure learning at a constant Adam rate.
                     ", optimizer: new AiDotNet.Optimizers.AdamOptimizer<double, AiDotNet.Tensors.LinearAlgebra.Tensor<double>, AiDotNet.Tensors.LinearAlgebra.Tensor<double>>(null))";
             }
@@ -10236,7 +10236,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                     "taskType: AiDotNet.Enums.NeuralNetworkTaskType.Regression, " +
                     "inputSize: 8, outputSize: 16), " +
                     "new AiDotNet.TextToSpeech.FlowDiffusion.F5TTSOptions { HiddenDim = 16, NumHeads = 2, HeadDim = 8, " +
-                    "NumLayers = 2, TextDim = 8, TextConvLayers = 1, VocabSize = 64, MelChannels = 16, NumFunctionEvaluations = 4 }" +
+                    "NumLayers = 2, TextDim = 8, TextConvLayers = 1, TextSymbols = AiDotNet.Tests.TextToSpeech.TinyTextTable.Letters(64), VocabSize = 64, MelChannels = 16, NumFunctionEvaluations = 4 }" +
                     ", optimizer: new AiDotNet.Optimizers.AdamOptimizer<double, AiDotNet.Tensors.LinearAlgebra.Tensor<double>, AiDotNet.Tensors.LinearAlgebra.Tensor<double>>(null))";
             }
             else if (model.ClassName == "SpeechT5" && model.TypeParameterCount == 1)
@@ -10419,7 +10419,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                     "inputType: AiDotNet.Enums.InputType.OneDimensional, " +
                     "taskType: AiDotNet.Enums.NeuralNetworkTaskType.Regression, " +
                     "inputSize: 4, outputSize: 512), " +
-                    "new AiDotNet.TextToSpeech.EndToEnd.PiperOptions { VocabSize = 32, HiddenDim = 16, InterChannels = 8, " +
+                    "new AiDotNet.TextToSpeech.EndToEnd.PiperOptions { VocabSize = 32, TextSymbols = AiDotNet.Tests.TextToSpeech.TinyTextTable.Letters(32), TextPhonemizer = text => text, HiddenDim = 16, InterChannels = 8, " +
                     "FilterChannels = 32, NumHeads = 2, NumEncoderLayers = 1, PosteriorLayers = 2, FlowLayers = 2, NumFlowSteps = 2, " +
                     "DurationPredictorFlows = 2, UpsampleRates = [4, 4], UpsampleKernelSizes = [8, 8], UpsampleInitialChannels = 16, " +
                     "ResblockKernelSizes = [3, 5], ResblockDilationSizes = [[1, 2], [2, 6]], DiscriminatorPeriods = [2, 3], " +
@@ -11942,7 +11942,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                     // Fine-tuning's regularizers (SpecAugment masking, LayerDrop, dropout) are switched off so the
                     // training invariants see a deterministic objective; the paper's values remain the defaults.
                     "options: new AiDotNet.Models.Options.Wav2Vec2ModelOptions { HiddenDim = 64, NumTransformerLayers = 2, NumHeads = 4, FfDim = 128, " +
-                    "HiddenDropout = 0.0, AttentionDropout = 0.0, ActivationDropout = 0.0, LayerDrop = 0.0, MaskTimeProbability = 0.0, FinalDropout = 0.0 }" + ")";
+                    "HiddenDropout = 0.0, AttentionDropout = 0.0, ActivationDropout = 0.0, LayerDrop = 0.0, MaskTimeProbability = 0.0, MaskFeatureProbability = 0.0, FinalDropout = 0.0 }" + ")";
             }
             else if (model.ClassName == "W2vBert" && model.TypeParameterCount == 1)
             {
@@ -13998,12 +13998,13 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                 // paper configurations and exercises the same trunk code. DINO additionally carries the paper's
                 // full transformer (900 queries, 6+6 layers, d=256), bounded here like every other generated
                 // fixture's widths; production defaults are untouched.
-                // DETR also takes the library's Nano size (d=128, 3+3 layers, 50 queries) through its existing
-                // ModelSize knob: 9.3 GB -> 4.3 GB. Not DBNet: at Nano two random images decode to identical
+                // DETR also takes d=128, 3+3 layers and 50 queries through DetrOptions, for the same reason. Not DBNet:
+                // at Nano two random images decode to identical
                 // regions, so DetectBatch_EqualsDetectingEachImageAlone cannot tell batch items apart, and Nano saved
                 // DBNet only 0.6 GB. DINO's transformer is bounded through DINOOptions below.
                 string backbone = model.ClassName == "DETR"
-                    ? ", Backbone = AiDotNet.Models.Options.BackboneType.ResNet18, Size = AiDotNet.Models.Options.ModelSize.Nano"
+                    ? ", Backbone = AiDotNet.Models.Options.BackboneType.ResNet18, Detr = new AiDotNet.Models.Options.DetrOptions "
+                      + "{ HiddenDimension = 128, AttentionHeads = 4, EncoderLayers = 3, DecoderLayers = 3, FeedForwardDimension = 512, Queries = 50 }"
                     : model.ClassName is "DINO" or "DBNet"
                         ? ", Backbone = AiDotNet.Models.Options.BackboneType.ResNet18"
                         : string.Empty;
@@ -16910,6 +16911,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                         or "NonAttentiveTacotron" or "PortaSpeech" or "ProDiff" or "CoMoSpeech" or "VoiceFlow" or "E2TTS"
                         or "F5TTS" or "MatchaTTS";
                     sb.AppendLine($"    protected override int[] OutputShape => new[] {{ 8, {(sixteenBins ? 16 : 80)} }};");
+                    if (model.ClassName == "VoiceFlow") sb.AppendLine("    protected override bool ReadsTokenIdsOnly => true;");
                 }
                 sb.AppendLine();
                 sb.AppendLine("    protected override AiDotNet.Tensors.LinearAlgebra.Tensor<double> CreateRandomTargetTensor(int[] shape, System.Random rng)");
@@ -20123,6 +20125,11 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
             sb.AppendLine("    protected override AiDotNet.ComputerVision.Detection.ObjectDetection.ObjectDetectorBase<double> CreatePositiveObjectDetector(");
             sb.AppendLine("        AiDotNet.Models.Options.ObjectDetectionOptions<double> options)");
             sb.AppendLine($"        => new {typeName}<double>(options);");
+            if (model.ClassName == "DETR")
+            {
+                sb.AppendLine();
+                sb.AppendLine("    protected override bool ReadsDetrOptions => true;");
+            }
         }
         if (family == TestFamily.ObjectDetection && model.ImplementsDetectionTraining)
         {

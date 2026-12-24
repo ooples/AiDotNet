@@ -44,6 +44,7 @@ public record Experience<T, TState, TAction>(
     bool Done)
 {
     private bool[]? _nextLegalActions;
+    private int _steps = 1;
 
     /// <summary>Snapshot of legal next-state actions; null means unrestricted or terminal.</summary>
     public bool[]? NextLegalActions
@@ -73,6 +74,22 @@ public record Experience<T, TState, TAction>(
     /// </para>
     /// </remarks>
     public double Priority { get; set; } = 1.0;
+
+    /// <summary>
+    /// Whether a time limit cut the episode after this transition. The episode has not reached a terminal state, so
+    /// <see cref="Done"/> is false and an agent still counts the value of <see cref="NextState"/>.
+    /// </summary>
+    public bool Truncated { get; init; }
+
+    /// <summary>
+    /// The number of rewards summed in <see cref="Reward"/>: 1, or up to n for an n-step return. The value of
+    /// <see cref="NextState"/> is discounted by gamma to this power.
+    /// </summary>
+    public int Steps
+    {
+        get => _steps;
+        init => _steps = value > 0 ? value : throw new ArgumentOutOfRangeException(nameof(Steps), value, "A transition spans at least one step.");
+    }
 }
 
 /// <summary>
