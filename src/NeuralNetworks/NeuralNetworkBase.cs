@@ -19712,12 +19712,13 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
         int needed = ActiveMixedPrecisionContext is null ? 1 : NonFiniteObservationsUnderLossScaling;
         if (_nonFiniteObservations >= needed) return;
 
+        // Anything still on the device waits for it: look at steps 1, 2, 4, ... 32 and then every 50th.
+        bool lookAtDevice = !Engine.SupportsGpu || step % 50 == 0 || (step <= 32 && (step & (step - 1)) == 0);
         bool nonFinite;
         if (_lastSteppedPlan is { } stepped && stepped.TryGetTarget(out var plan))
         {
-            // A device plan's verdict waits for the device: look at steps 1, 2, 4, ... 32 and then every 50th. The plan
-            // counts its skipped steps, so none in between is missed.
-            if (Engine.SupportsGpu && step % 50 != 0 && (step > 32 || (step & (step - 1)) != 0)) return;
+            // The plan counts its skipped steps, so none in between is missed.
+            if (!lookAtDevice) return;
             nonFinite = ActiveMixedPrecisionContext is null
                 ? Training.CompiledTapeTrainingStep<T>.PlanSkippedUpdates(plan) > 0
                 : LastStepHadNonFiniteGradients;
@@ -19725,9 +19726,8 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
         else
         {
             nonFinite = LastStepHadNonFiniteGradients;
-            // Without a clip nothing looked at the gradients. A loss already on the host tells the same story for free;
-            // one still on the device is read by whoever asks for it.
-            if (!nonFinite && _pendingLossTensor is null && _lastLoss is { } lossValue)
+            // Without a clip nothing looked at the gradients; the loss tells the same story.
+            if (!nonFinite && (lookAtDevice || _pendingLossTensor is null) && LastLoss is { } lossValue)
             {
                 double value = NumOps.ToDouble(lossValue);
                 nonFinite = double.IsNaN(value) || double.IsInfinity(value);
