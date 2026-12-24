@@ -412,9 +412,12 @@ public partial class FasterRCNN<T> : ObjectDetectorBase<T>, IDetectionTrainingMo
         return Engine.TensorAdd(proposalLoss, _boxHead.Loss(logits, deltas, samples, gold, _lossOptions));
     }
 
-    /// <summary>Samples the proposals of one image with the preset's policy for matching ground-truth regions.</summary>
+    /// <summary>
+    /// Samples the proposals of one image with the preset's policy for matching ground-truth regions. MMDetection's Faster R-CNN has
+    /// <c>match_low_quality=False</c> here, unlike its Mask R-CNN.
+    /// </summary>
     internal RcnnBoxHead<T>.Regions SampleRegions(double[] proposals, IReadOnlyList<double[]> gold, IReadOnlyList<int> classes, Random random)
-        => RcnnBoxHead<T>.Sample(proposals, gold, classes, _lossOptions, random, assignBestToItsObject: _settings.AssignsBestToItsObject);
+        => RcnnBoxHead<T>.Sample(proposals, gold, classes, _lossOptions, random, matchLowQuality: _settings.AssignsBestToItsObject ? false : null);
 
     /// <inheritdoc/>
     protected override List<Detection<T>> PostProcess(

@@ -68,6 +68,28 @@ public class FasterRcnnReferenceTests
         Assert.Equal(new[] { 1, secondClass }, sample.Classes);
     }
 
+    [Theory]
+    [InlineData(false, 1)]
+    [InlineData(true, 2)]
+    public void MmdetectionsLowQualityMatches_MoveAProposalToTheObjectItCoversBest(bool matchLowQuality, int expected)
+    {
+        // The proposal overlaps the first object by 10/11 and the second by 11/16, and is the best proposal of both. MMDetection's
+        // configurations switch the low-quality matches off for Faster R-CNN's box head and on for Mask R-CNN's.
+        double[] proposal = { 0, 0, 10, 11 };
+        var gold = new[] { new double[] { 0, 0, 10, 10 }, new double[] { 0, 0, 10, 16 } };
+        var classes = new[] { 0, 1 };
+
+        var sample = RcnnBoxHead<double>.Sample(proposal, gold, classes, new TwoStageDetectionLossOptions().TorchvisionSnapshot(), new Random(42), matchLowQuality);
+
+        Assert.Equal(new[] { expected, 1, 2 }, sample.Classes);
+        if (matchLowQuality) return;
+        using var model = new FasterRCNN<double>(new ObjectDetectionOptions<double>
+        {
+            Size = ModelSize.Nano, NumClasses = 2, InputSize = new[] { 64, 64 }, Rcnn = new RcnnOptions { Preset = RcnnPreset.MMDetection }
+        });
+        Assert.Equal(sample.Classes, model.SampleRegions(proposal, gold, classes, new Random(42)).Classes);
+    }
+
     [Fact]
     public void RawBatchTraining_UsesOneProposalLimitPerImage()
     {
@@ -84,7 +106,7 @@ public class FasterRcnnReferenceTests
     [Fact]
     public void ReferenceSgd_MomentumSurvivesAnArenaRewind()
     {
-        var optimizer = new ReferenceSgdOptimizer<double>(null!, learningRate: 0.1, momentum: 0.9, weightDecay: 0);
+        var optimizer = new ReferenceSgdOptimizer<double>(null, learningRate: 0.1, momentum: 0.9, weightDecay: 0);
         var parameter = new Tensor<double>(new[] { 256 });
         var gradient = new Tensor<double>(new[] { 256 });
         parameter.AsWritableSpan().Fill(1);
