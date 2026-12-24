@@ -32,6 +32,8 @@ namespace AiDotNet.Regression;
 /// how certain or uncertain that prediction is - like saying "I predict the value is about 42, 
 /// and I'm pretty confident it's between 40 and 44."
 /// </para>
+/// <para><b>Privacy:</b> a saved file contains all training rows, and weights that the targets can be worked out from,
+/// because predictions compare new rows with every training row. Do not share the file if the data is private.</para>
 /// </remarks>
 /// <example>
 /// <code>
