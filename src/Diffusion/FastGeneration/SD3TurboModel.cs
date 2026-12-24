@@ -68,6 +68,10 @@ public partial class SD3TurboModel<T> : LatentDiffusionModelBase<T>
     private StandardVAE<T> _vae;
     private readonly IConditioningModule<T>? _conditioner;
 
+    // The four steps of the published SD3-Turbo.
+    /// <inheritdoc />
+    protected override int PublishedInferenceSteps => DEFAULT_STEPS;
+
     /// <inheritdoc />
     public override INoisePredictor<T> NoisePredictor => _predictor;
     /// <inheritdoc />
