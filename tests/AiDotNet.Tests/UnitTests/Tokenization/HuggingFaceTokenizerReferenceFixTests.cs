@@ -972,7 +972,7 @@ public class ClipTokenIdNoticeTests : IDisposable
         string path = Path.Combine(_folder, "model.aimf");
         network.SaveModel(path);
         // Latin-1 maps every byte to one character and back. Spaces keep the header's length, and JSON ignores them.
-        var latin = Encoding.GetEncoding("ISO-8859-1");
+        var latin = System.Text.Encoding.GetEncoding("ISO-8859-1");
         string content = latin.GetString(File.ReadAllBytes(path));
         int marker = content.IndexOf(Marker, StringComparison.Ordinal);
         Assert.True(marker > 0);
