@@ -421,7 +421,7 @@ public partial class PixArtModel<T> : LatentDiffusionModelBase<T>
     /// <param name="count">Number of variations to generate.</param>
     /// <param name="width">Image width.</param>
     /// <param name="height">Image height.</param>
-    /// <param name="numInferenceSteps">Number of denoising steps.</param>
+    /// <param name="numInferenceSteps">Denoising steps. Omit to use the configured count or the model default.</param>
     /// <param name="guidanceScale">Classifier-free guidance scale.</param>
     /// <param name="baseSeed">Optional base seed (variations will use baseSeed, baseSeed+1, etc.).</param>
     /// <returns>List of generated image tensors.</returns>
@@ -431,7 +431,7 @@ public partial class PixArtModel<T> : LatentDiffusionModelBase<T>
         int count = 4,
         int width = 1024,
         int height = 1024,
-        int numInferenceSteps = 20,
+        int? numInferenceSteps = null,
         double? guidanceScale = null,
         int? baseSeed = null)
     {
@@ -461,7 +461,7 @@ public partial class PixArtModel<T> : LatentDiffusionModelBase<T>
     /// <param name="aspectRatio">Aspect ratio preset (e.g., "16:9", "4:3", "1:1", "9:16").</param>
     /// <param name="negativePrompt">Optional negative prompt.</param>
     /// <param name="baseResolution">Base resolution for calculation (default 1024).</param>
-    /// <param name="numInferenceSteps">Number of denoising steps.</param>
+    /// <param name="numInferenceSteps">Denoising steps. Omit to use the configured count or the model default.</param>
     /// <param name="guidanceScale">Classifier-free guidance scale.</param>
     /// <param name="seed">Optional random seed.</param>
     /// <returns>The generated image tensor.</returns>
@@ -470,7 +470,7 @@ public partial class PixArtModel<T> : LatentDiffusionModelBase<T>
         string aspectRatio = "1:1",
         string? negativePrompt = null,
         int baseResolution = 1024,
-        int numInferenceSteps = 20,
+        int? numInferenceSteps = null,
         double? guidanceScale = null,
         int? seed = null)
     {
