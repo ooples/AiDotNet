@@ -138,7 +138,9 @@ public class GpuDeviceIndexSelectionTests
     private sealed class DeviceNetwork : NeuralNetwork<float>
     {
         private readonly int _ordinal;
-        internal DirectGpuTensorEngine DeviceEngine { get; }
+        private DirectGpuTensorEngine? _observed;
+        internal DirectGpuTensorEngine DeviceEngine => _observed
+            ?? throw new InvalidOperationException("The device has not been checked during a model operation.");
         internal IEngine? DisposedOn { get; private set; }
         internal bool Trained { get; private set; }
         internal int Predictions { get; private set; }
@@ -148,12 +150,12 @@ public class GpuDeviceIndexSelectionTests
             : base(ProbeArchitecture(), lossFunction: new MeanSquaredErrorLoss<float>())
         {
             _ordinal = ordinal;
-            DeviceEngine = Assert.IsType<DirectGpuTensorEngine>(AiDotNetEngine.Current);
-            VerifyDevice();
+
         }
 
         internal void VerifyDevice()
         {
+            _observed ??= Assert.IsType<DirectGpuTensorEngine>(AiDotNetEngine.Current);
             Assert.Same(DeviceEngine, AiDotNetEngine.Current);
             Assert.Equal(_ordinal, GpuDeviceSelection.CurrentCudaDeviceOrdinal());
         }
@@ -181,7 +183,9 @@ public class GpuDeviceIndexSelectionTests
         protected override IFullModel<float, Tensor<float>, Tensor<float>> CreateNewInstance()
         {
             VerifyDevice();
-            return new DeviceNetwork(_ordinal);
+            var copy = new DeviceNetwork(_ordinal);
+            copy.VerifyDevice();
+            return copy;
         }
 
         protected override void Dispose(bool disposing)
@@ -192,7 +196,7 @@ public class GpuDeviceIndexSelectionTests
     }
 
     [SkippableFact]
-    public async Task TwoCudaDevices_KeepFactoryTrainingPredictionAndCloneOnTheirOwnEngine()
+    public async Task TwoCudaDevices_KeepPrebuiltTrainingPredictionAndCloneOnTheirOwnEngine()
     {
         // TestAssemblyDeterminismInit forces CPU for every test. This nonparallel collection
         // can lift that default for the two-device case without changing CUDA visibility.
@@ -236,9 +240,10 @@ public class GpuDeviceIndexSelectionTests
 
         async Task<AiModelResult<float, Tensor<float>, Tensor<float>>> TrainOn(int ordinal)
         {
-            DeviceNetwork? created = null;
+            Assert.Same(caller, AiDotNetEngine.Current);
+            var created = new DeviceNetwork(ordinal);
             var builder = new AiModelBuilder<float, Tensor<float>, Tensor<float>>()
-                .ConfigureModelFactory(() => created = new DeviceNetwork(ordinal))
+                .ConfigureModel(created)
                 .ConfigureCompilation(CompilationOptions.Eager);
             var config = new GpuAccelerationConfig
             {
@@ -249,12 +254,10 @@ public class GpuDeviceIndexSelectionTests
             var result = await ConfigureLoader(builder, config, async () =>
             {
                 await Task.Yield();
-                Assert.NotNull(created);
                 created.VerifyDevice();
             }).BuildAsync();
             try
             {
-                Assert.NotNull(created);
                 Assert.True(created.Trained);
                 Assert.Same(caller, AiDotNetEngine.Current);
                 return result;
@@ -506,82 +509,44 @@ public class ModelEngineLeaseTests
         public void Dispose() => throw new InvalidOperationException("engine cleanup failed");
     }
 
-    private sealed class ConstructorBoundModel : MockFullModel, IDisposable
+    [Fact]
+    public void PrebuiltModelUsesSelectedInferenceEngineAndRestoresCaller()
     {
-        internal IEngine CreatedOn { get; } = AiDotNetEngine.Current;
-        internal IEngine? DisposedOn { get; private set; }
-        internal ConstructorBoundModel(IEngine engine) : base(input =>
+        using var caller = new TrackingEngine();
+        using var scope = AiDotNetEngine.UseInCurrentContext(caller);
+        bool called = false;
+        var model = new MockFullModel(input =>
         {
-            Assert.Same(engine, AiDotNetEngine.Current);
+            Assert.IsType<CpuEngine>(AiDotNetEngine.Current);
+            Assert.NotSame(caller, AiDotNetEngine.Current);
+            called = true;
             return new Vector<double>(input.Rows);
-        }) { }
-        void IDisposable.Dispose() => DisposedOn = AiDotNetEngine.Current;
-    }
-
-    [Fact]
-    public void FactoryCreatesEachInferenceModelOnItsOwnSelectedEngine()
-    {
-        using var caller = new TrackingEngine();
-        using var scope = AiDotNetEngine.UseInCurrentContext(caller);
-        var models = new List<ConstructorBoundModel>();
+        });
         var builder = new AiModelBuilder<double, Matrix<double>, Vector<double>>();
-        var configured = builder.ConfigureGpuAcceleration(new GpuAccelerationConfig { UsageLevel = GpuUsageLevel.AlwaysCpu })
-            .ConfigureModelFactory(() =>
-            {
-                var model = new ConstructorBoundModel(AiDotNetEngine.Current);
-                models.Add(model);
-                return model;
-            });
-        Assert.Empty(models);
-        using var first = configured.BuildForInference();
-        using var second = configured.BuildForInference();
-        Assert.Equal(2, models.Count);
-        Assert.IsType<CpuEngine>(models[0].CreatedOn);
-        Assert.IsType<CpuEngine>(models[1].CreatedOn);
-        Assert.NotSame(models[0].CreatedOn, models[1].CreatedOn);
-        Assert.Null(builder.ConfiguredModel);
-        first.Predict(new Matrix<double>(1, 5));
-        second.Predict(new Matrix<double>(1, 5));
-        Assert.All(models, model => Assert.Null(model.DisposedOn));
-        Assert.Same(caller, AiDotNetEngine.Current);
-    }
-
-    [Fact]
-    public async Task FactoryFailedTrainingDisposesModelBeforeLeavingItsEngine()
-    {
-        using var caller = new TrackingEngine();
-        using var scope = AiDotNetEngine.UseInCurrentContext(caller);
-        var builder = new AiModelBuilder<double, Matrix<double>, Vector<double>>();
-        ConstructorBoundModel? model = null;
-        var failure = new InvalidOperationException("Diagnostic callback failed");
-        var configured = builder.ConfigureModelFactory(() => model = new ConstructorBoundModel(AiDotNetEngine.Current))
+        using var result = builder.ConfigureModel(model)
             .ConfigureGpuAcceleration(new GpuAccelerationConfig { UsageLevel = GpuUsageLevel.AlwaysCpu })
-            .ReportAccelerationStatus(_ => throw failure);
-
-        Assert.Same(failure, await Assert.ThrowsAsync<InvalidOperationException>(() => configured.BuildAsync()));
-        Assert.NotNull(model);
-        Assert.IsType<CpuEngine>(model.CreatedOn);
-        Assert.Same(model.CreatedOn, model.DisposedOn);
-        Assert.Null(builder.ConfiguredModel);
+            .BuildForInference();
+        Assert.Same(model, builder.ConfiguredModel);
+        Assert.Same(model, result.Model);
+        result.Predict(new Matrix<double>(1, 1));
+        Assert.True(called);
         Assert.Same(caller, AiDotNetEngine.Current);
     }
 
     [Fact]
-    public void ThrowingFactoryRestoresCallerAndCanBeReplacedByAnInstance()
+    public async Task PrebuiltModelRemainsConfiguredWhenBuildFails()
     {
         using var caller = new TrackingEngine();
         using var scope = AiDotNetEngine.UseInCurrentContext(caller);
         var builder = new AiModelBuilder<double, Matrix<double>, Vector<double>>();
         var model = new MockFullModel(input => new Vector<double>(input.Rows));
-        var failure = new InvalidOperationException("Construction failed");
+        var failure = new InvalidOperationException("Diagnostic callback failed");
         var configured = builder.ConfigureModel(model)
             .ConfigureGpuAcceleration(new GpuAccelerationConfig { UsageLevel = GpuUsageLevel.AlwaysCpu })
-            .ConfigureModelFactory(() => throw failure);
-        Assert.Same(failure, Assert.Throws<InvalidOperationException>(() => configured.BuildForInference()));
-        Assert.Same(caller, AiDotNetEngine.Current);
-        Assert.Null(builder.ConfiguredModel);
-        using var result = configured.ConfigureModel(model).BuildForInference();
+            .ReportAccelerationStatus(_ => throw failure);
+        Assert.Same(failure, await Assert.ThrowsAsync<InvalidOperationException>(() => configured.BuildAsync()));
         Assert.Same(model, builder.ConfiguredModel);
+        Assert.Same(caller, AiDotNetEngine.Current);
     }
 
     private static AiModelResult<double, Matrix<double>, Vector<double>> Bind(
@@ -704,6 +669,29 @@ public class ModelEngineLeaseTests
         await Assert.ThrowsAsync<ArithmeticException>(() => result.GenerateGreedyAsync(data, 1));
         Assert.Same(caller.Engine, AiDotNetEngine.Current);
         Assert.Same(original, ModelEngineLease.CurrentOptions);
+    }
+
+    [Fact]
+    public async Task CpuOffloadPreservesTheCallersCpuAcrossNestedSteps()
+    {
+        var prior = ModelEngineLease.Current;
+        var engine = new CpuEngine();
+        using var caller = AiDotNetEngine.UseInCurrentContext(engine);
+        using (CpuEngineScope.Enter())
+        {
+            Assert.Same(engine, AiDotNetEngine.Current);
+            Assert.Same(engine, ModelEngineLease.Current?.Engine);
+            Assert.Null(ModelEngineLease.CurrentOptions);
+            using (CpuEngineScope.Enter())
+            {
+                await Task.Yield();
+                Assert.Same(engine, AiDotNetEngine.Current);
+                Assert.Same(engine, ModelEngineLease.Current?.Engine);
+            }
+            Assert.Same(engine, AiDotNetEngine.Current);
+        }
+        Assert.Same(prior, ModelEngineLease.Current);
+        Assert.Same(engine, AiDotNetEngine.Current);
     }
 
     [Fact]
