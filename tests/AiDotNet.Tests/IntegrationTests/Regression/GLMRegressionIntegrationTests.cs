@@ -1,4 +1,10 @@
+using System;
+using System.IO;
+using System.Text;
 using AiDotNet.Enums;
+using AiDotNet.Interfaces;
+using Newtonsoft.Json;
+using Newtonsoft.Json.Linq;
 using AiDotNet.LinearAlgebra;
 using AiDotNet.Models;
 using AiDotNet.Models.Options;
@@ -16,6 +22,128 @@ public class GLMRegressionIntegrationTests
 {
     private const double Tolerance = 0.5;
     private const double LooseTolerance = 2.0;
+
+    [Fact]
+    public void OptionsCopy_PreservesAllRegressionSettings()
+    {
+        var gamma = new GammaRegressionOptions<double>(new GammaRegressionOptions<double>
+            { Seed = 9, UseIntercept = false, LinkFunction = GammaLinkFunction.Inverse, Dispersion = 4, LegacyLinearPrediction = false });
+        Assert.Equal(9, gamma.Seed);
+        Assert.False(gamma.UseIntercept);
+        Assert.Equal(GammaLinkFunction.Inverse, gamma.LinkFunction);
+        Assert.Equal(4.0, gamma.Dispersion);
+        Assert.False(gamma.LegacyLinearPrediction);
+        var inverse = new InverseGaussianRegressionOptions<double>(new InverseGaussianRegressionOptions<double>
+            { Tolerance = 0.003, Dispersion = 0.8, LegacyLinearPrediction = true });
+        Assert.Equal(0.003, inverse.Tolerance);
+        Assert.Equal(0.8, inverse.Dispersion);
+        Assert.True(inverse.LegacyLinearPrediction);
+        var counts = new NegativeBinomialRegressionOptions<double>(new NegativeBinomialRegressionOptions<double>
+            { MaxIterations = 13, Dispersion = 0.7, LegacyLinearPrediction = true });
+        Assert.Equal(13, counts.MaxIterations);
+        Assert.Equal(0.7, counts.Dispersion);
+        Assert.True(counts.LegacyLinearPrediction);
+        var poisson = new PoissonRegressionOptions<double>(new PoissonRegressionOptions<double>
+            { MaxIterations = 15, Seed = 41, UseIntercept = false });
+        Assert.Equal(15, poisson.MaxIterations);
+        Assert.Equal(41, poisson.Seed);
+        Assert.False(poisson.UseIntercept);
+        var tweedie = new TweedieRegressionOptions<double>(new TweedieRegressionOptions<double>
+            { PowerParameter = 1.8, Dispersion = 0.6 });
+        Assert.Equal(1.8, tweedie.PowerParameter);
+        Assert.Equal(0.6, tweedie.Dispersion);
+        Assert.Throws<ArgumentNullException>(() => new GammaRegressionOptions<double>(null!));
+        Assert.Throws<ArgumentNullException>(() => new InverseGaussianRegressionOptions<double>(null!));
+        Assert.Throws<ArgumentNullException>(() => new NegativeBinomialRegressionOptions<double>(null!));
+        Assert.Throws<ArgumentNullException>(() => new PoissonRegressionOptions<double>(null!));
+        Assert.Throws<ArgumentNullException>(() => new TweedieRegressionOptions<double>(null!));
+    }
+
+    // Build the historical coefficient envelope directly. It predates today's model writer.
+    private static byte[] Checkpoint(string family, bool block, bool seed = false, bool? linear = null)
+    {
+        var body = new JObject
+        {
+            ["Coefficients"] = new JArray(0.0),
+            ["Intercept"] = Math.Log(4.0),
+            ["RegularizationOptions"] = JObject.FromObject(new RegularizationOptions()),
+        };
+        if (block)
+        {
+            var state = new ModelStateRegistry<double>();
+            state.DeclareScalar(family + "._dispersion", () => 1.0, _ => { });
+            if (family == "NegativeBinomialRegression") state.DeclareScalar(family + "._yShift", () => 0.0, _ => { });
+            if (seed) state.DeclareSeed("UsedSeed", () => null, _ => { });
+            if (linear is { } flag) state.DeclareBoolean(family + "._predictsLinearly", () => flag, _ => { });
+            using var stream = new MemoryStream();
+            using (var writer = new BinaryWriter(stream, Encoding.UTF8, leaveOpen: true)) state.WriteAll(writer);
+            body["DeclaredState"] = Convert.ToBase64String(stream.ToArray());
+        }
+
+        var metadata = new ModelMetadata<double> { ModelData = Encoding.UTF8.GetBytes(body.ToString(Formatting.None)) };
+        return Encoding.UTF8.GetBytes(JsonConvert.SerializeObject(metadata));
+    }
+
+    [Theory]
+    [InlineData("GammaRegression")]
+    [InlineData("InverseGaussianRegression")]
+    [InlineData("NegativeBinomialRegression")]
+    public void KnownCheckpointScales_AreRestoredOnTheSameInstance(string family)
+    {
+        RegressionBase<double> model = family switch
+        {
+            "GammaRegression" => new GammaRegression<double>(),
+            "InverseGaussianRegression" => new InverseGaussianRegression<double>(),
+            _ => new NegativeBinomialRegression<double>(),
+        };
+        var x = CreateMatrix(new double[,] { { 1.0 } });
+        void Restore(byte[] bytes, bool linear)
+        {
+            model.Deserialize(bytes);
+            Assert.Equal(linear ? Math.Log(4.0) : 4.0, model.Predict(x)[0], 10);
+            if (model is ITrainingNoticeSource source)
+                Assert.Equal(linear, source.TrainingNotices.Count != 0);
+        }
+
+        Restore(Checkpoint(family, block: false), linear: true);
+        Restore(Checkpoint(family, block: true, seed: true), linear: false);
+        Restore(Checkpoint(family, block: true, seed: true, linear: true), linear: true);
+        Restore(Checkpoint(family, block: true, linear: false), linear: false);
+        var error = Assert.Throws<InvalidDataException>(() => model.Deserialize(Checkpoint(family, block: true)));
+        Assert.Contains("LegacyLinearPrediction", error.Message);
+        Assert.Equal(4.0, model.Predict(x)[0], 10);
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void AmbiguousCheckpoint_UsesOnlyTheConfiguredFacadeImportChoice(bool? linear)
+    {
+        var bytes = Checkpoint("NegativeBinomialRegression", block: true);
+        var envelope = new JObject
+        {
+            ["OptimizationResult"] = new JObject
+            {
+                ["BestSolution"] = new JObject { ["$type"] = typeof(NegativeBinomialRegression<double>).AssemblyQualifiedName },
+            },
+            ["SerializedModelData"] = Convert.ToBase64String(bytes),
+        };
+        var data = Encoding.UTF8.GetBytes(envelope.ToString(Formatting.None));
+        var builder = new AiModelBuilder<double, Matrix<double>, Vector<double>>();
+        builder.ConfigureModel(new NegativeBinomialRegression<double>(new() { LegacyLinearPrediction = linear }));
+        if (linear is null)
+        {
+            var error = Assert.Throws<InvalidOperationException>(() => builder.DeserializeModel(data));
+            Assert.Contains("LegacyLinearPrediction", error.Message);
+            return;
+        }
+
+        var result = builder.DeserializeModel(data);
+        var prediction = result.Predict(CreateMatrix(new double[,] { { 1.0 } }));
+        Assert.Equal(linear.Value ? Math.Log(4.0) : 4.0, prediction[0], 10);
+        Assert.Equal(linear.Value, result.TrainingNotices.Count != 0);
+    }
 
     #region Helper Methods
 
