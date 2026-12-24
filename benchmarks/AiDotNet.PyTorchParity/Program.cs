@@ -369,6 +369,14 @@ internal sealed class BenchmarkRunner(BenchmarkOptions options)
         using var dataset = options.DataDir is null ? null : new ScaleDataset(options.DataDir);
         foreach (var modelName in options.Models)
         {
+            var pilot = modelName.ToLowerInvariant() switch
+            {
+                "deep-coral" => "DeepCoralClassifier",
+                "medical-sam2" => "MedicalSAM2",
+                _ => null,
+            };
+            if (pilot is not null && (options.Seed < 0 || options.Precision != "fp32" || dataset is not null))
+                throw new ArgumentException($"{modelName} requires a nonnegative seed, FP32, and its paired numeric fixture.");
             if (dataset is not null)
             {
                 Console.WriteLine($"[bench] {modelName}: building network…");
@@ -408,7 +416,7 @@ internal sealed class BenchmarkRunner(BenchmarkOptions options)
             BenchmarkPhaseTelemetry.Mark(modelName, "complete");
             modelStart.Stop();
             Console.WriteLine($"[bench] {modelName}: complete in {modelStart.Elapsed.TotalSeconds:F2}s");
-            results.Add(new ModelReport(modelName, model is DeepCoralBench ? "DeepCoralClassifier" : "AiDotNetNeuralNetwork",
+            results.Add(new ModelReport(modelName, pilot ?? "AiDotNetNeuralNetwork",
                 BenchStats.DeviceName, model.ParameterCount, training, inference));
         }
 
@@ -677,6 +685,7 @@ internal sealed class AiDotNetTensorBackend(int seed, HifiBenchmarkFixture? hifi
         // + mean over nodes + Linear(64, 10). Input [B, 32 nodes, 16 features].
         "gcn" => new AiDotNetGcnModel(seed),
         "deep-coral" => new DeepCoralBench(seed),
+        "medical-sam2" => new MedicalSam2Bench(seed),
         // A small causal decoder LM: Embedding(512, 128) + 2x pre-RMSNorm block (causal MHA 4 heads, GELU FFN 512) +
         // RMSNorm + Linear(128, 512), next-token loss over 64 positions.
         "decoder-lm" => new AiDotNetDecoderLmModel(seed),

@@ -159,11 +159,11 @@ class ReceiptTests(unittest.TestCase):
                           first_loss=2.0, last_loss=1.0, sm_mhz=1800, flags="")
                      for n in range(1, 10) for operation in ("train", "inference") for side, ms in (("aidotnet", 1.0), ("torch-compile", 2.0))]
 
-    def receipt(self):
+    def receipt(self, model=GAT):
         (self.directory / "protocol.json").write_text(json.dumps(self.info), encoding="utf-8")
         (self.directory / "assemblies.json").write_text(json.dumps(dict(tensorsLibrary={"AiDotNet.Tensors/1.0.0": "package"})), encoding="utf-8")
         with mock.patch.object(rm, "collect", return_value=(self.rows, [])):
-            return speed_slot.receipt(GAT, self.directory)
+            return speed_slot.receipt(model, self.directory)
 
     def test_source_hash_matches_the_record_checker_for_mixed_line_endings(self):
         source = self.directory / "helper.cs"
@@ -188,6 +188,27 @@ class ReceiptTests(unittest.TestCase):
         self.info["launches"] = 9
         self.info["ai"]["changes"] = " M src/x.cs"
         self.assertRaisesRegex(ValueError, "uncommitted", self.receipt)
+
+    def test_pilots_require_their_own_full_model_cuda_rows(self):
+        medical = "AiDotNet.ComputerVision.Segmentation.Medical.MedicalSAM2`1"
+        self.info.update(models=["medical-sam2"], devices=["cuda"])
+        for row in self.rows:
+            row["model"] = "medical-sam2"
+        self.assertEqual(2, len(self.receipt(medical)["measurements"]))
+        self.info.update(devices=["cpu"])
+        self.assertRaisesRegex(ValueError, "CUDA measurements", self.receipt, medical)
+        self.info.update(devices=["cuda"])
+        self.rows = [row for row in self.rows if row["operation"] == "train"]
+        self.assertRaisesRegex(ValueError, "CUDA measurements", self.receipt, medical)
+
+    def test_stage_measurements_are_never_signed_as_whole_models(self):
+        for model, spec in rm.PILOTS.items():
+            self.assertIn(spec["row"], rm.MODELS)
+            if spec["scope"] == "stage":
+                self.assertNotIn(model, speed_slot.ROWS)
+                self.assertRaisesRegex(ValueError, "No full-model", self.receipt, model)
+            else:
+                self.assertEqual([spec["row"]], speed_slot.ROWS[model])
 
     def test_every_listed_row_exists_and_every_class_is_found(self):
         for model, rows in speed_slot.ROWS.items():

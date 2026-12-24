@@ -158,6 +158,13 @@ class DeepCoralTests(unittest.TestCase):
         self.assertIn("objective-mismatch", rm.summarize(rows, 9)[0]["flags"])
 
 
+    def test_one_changed_weight_count_in_a_later_launch_invalidates_a_pilot(self):
+        rows = (launch_rows("medical-sam2", "aidotnet", [1] * 9, batch=1)
+                + launch_rows("medical-sam2", "torch-compile", [1] * 9, batch=1))
+        rows[-1]["parameters"] += 1
+        self.assertIn("parameters-differ", rm.summarize(rows, 9)[0]["flags"])
+
+
 class SummaryTests(unittest.TestCase):
     def test_median_and_iqr_over_launches(self):
         ai = list(range(1, 10))

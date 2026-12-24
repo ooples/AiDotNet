@@ -54,8 +54,14 @@ FAMILIES = {
     "faster-rcnn": dict(family="detection", batch=1, inference=[1], train_batches=10, iterations=10),
     "gcn": dict(family="GNN (GCN)"),
     "gat": dict(family="GNN (GAT)", batch=1, inference=[1]),
-    "deep-coral": dict(family="Domain adaptation", batch=32, inference=[1, 8, 32]),
 }
+# The signing step and the model-record verifier read these same scopes and batch sizes.
+PILOTS = json.loads((HERE.parents[1] / "tools/ModelDone/speed-sources.json").read_text(encoding="utf-8-sig"))["pilots"]
+PILOT_ROWS = {item["row"] for item in PILOTS.values()}
+if len(PILOT_ROWS) != len(PILOTS) or any(item["scope"] not in ("model", "stage") for item in PILOTS.values()):
+    raise ValueError("Each pilot requires its own benchmark row and an explicit model or stage scope.")
+FAMILIES.update({item["row"]: {key: item[key] for key in ("family", "batch", "inference", "train_batches", "iterations")}
+                 for item in PILOTS.values()})
 MODELS = CORE_MODELS + list(FAMILIES)
 # --models accepts these group names as well as row names.
 GROUPS = {"core": CORE_MODELS, "families": list(FAMILIES), "all": MODELS}
@@ -665,7 +671,7 @@ def summarize(rows, launches):
             flags.add("missing-launches")
         ai_params = next(iter(ai.values()))["parameters"]
         torch_params = next(iter(by_side[best].values()))["parameters"]
-        if ai_params != torch_params:
+        if ai_params != torch_params or (model in PILOT_ROWS and any(i["parameters"] != ai_params for i in items)):
             flags.add("parameters-differ")
         losses = {}
         if operation == "train":
@@ -675,7 +681,7 @@ def summarize(rows, launches):
                 losses.update({f"{name}_first_loss": first, f"{name}_last_loss": last})
                 if not last < first:
                     flags.add("loss-not-falling")
-            if model == "deep-coral" and any(
+            if model in PILOT_ROWS and any(
                 not math.isclose(ai[i["launch"]][field], i[field], rel_tol=1e-4, abs_tol=1e-5)
                 for i in items if i["launch"] in ai for field in ("first_loss", "last_loss")
             ):

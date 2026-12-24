@@ -19,6 +19,19 @@
     "benchmarks/AiDotNet.PyTorchParity/*.py"
   ],
   "models": {
+    "MedicalSAM2": [
+      "src/ComputerVision/Segmentation/Medical/MedicalSAM2Options.cs",
+      "src/ComputerVision/Segmentation/Foundation/Sam2*.cs",
+      "src/ComputerVision/Segmentation/Common/MedicalSegmentationBase.cs",
+      "src/ComputerVision/Segmentation/UPerNetHead.cs",
+      "src/Models/Options/SegmentationModelOptions.cs",
+      "src/ModelLoading/TorchTensorSource.cs",
+      "src/TextToSpeech/CodecBased/SoundStormConformer.cs",
+      "src/TextToSpeech/CodecBased/T5Seq2Seq.cs",
+      "src/Models/Options/Gradient*OptimizerOptions.cs",
+      "benchmarks/AiDotNet.PyTorchParity/pytorch/medical_sam2.py",
+      "benchmarks/AiDotNet.PyTorchParity/pytorch/pilot_weights.py"
+    ],
     "DeepCoralClassifier": [
       "src/TransferLearning/DomainAdaptation/DomainAdaptationClassifierBase.cs",
       "src/Classification/ClassifierBase.cs",
@@ -41,5 +54,31 @@
     ],
     "DDPMModel": ["src/Diffusion/*.cs"],
     "FasterRCNN": ["src/ComputerVision/Detection/*.cs"]
+  },
+  "pilots": {
+    "AiDotNet.TransferLearning.DomainAdaptation.DeepCoralClassifier`1": {
+      "row": "deep-coral",
+      "scope": "model",
+      "family": "Domain adaptation",
+      "batch": 32,
+      "inference": [
+        1,
+        8,
+        32
+      ],
+      "train_batches": 20,
+      "iterations": 100
+    },
+    "AiDotNet.ComputerVision.Segmentation.Medical.MedicalSAM2`1": {
+      "row": "medical-sam2",
+      "scope": "model",
+      "family": "Medical segmentation",
+      "batch": 1,
+      "inference": [
+        1
+      ],
+      "train_batches": 5,
+      "iterations": 10
+    }
   }
 }

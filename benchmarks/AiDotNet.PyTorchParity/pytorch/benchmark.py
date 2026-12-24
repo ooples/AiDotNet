@@ -269,6 +269,7 @@ class TransformerClassifier(nn.Module):
 GRU_NOTE = ("Same reset-after recurrence and weight shapes; nn.GRU has a second (recurrent) bias per gate that "
             "AiDotNet's GRULayer folds into one, so a timing comparison rather than bitwise parity.")
 MODEL_NOTES = {
+    "medical-sam2": "Medical SAM 2 Small on one image. Seven annotated refinements and SGD. This row excludes volume propagation.",
     "deep-coral": "Full-batch SGD with momentum, source classification and target-domain CORAL. "
                   "First and last loss refer to the initial and fitted objective.",
     "gru": GRU_NOTE,
@@ -1971,6 +1972,9 @@ VISION_MODELS = ("resnet18", "resnet50", "vgg11", "mobilenetv2", "densenet121", 
 
 
 def make_model(name: str) -> tuple[nn.Module, tuple[int, ...]]:
+    if name == "medical-sam2":
+        from medical_sam2 import MedicalSam2Bench
+        return MedicalSam2Bench(torch.initial_seed()), (3, 256, 256)
     if name == "deep-coral":
         from deep_coral import DeepCoral, FEATURES
         return DeepCoral(torch.initial_seed()), (FEATURES,)
@@ -2141,7 +2145,9 @@ def benchmark_training(model: nn.Module, shape: tuple[int, ...], device: torch.d
                     synchronize(device)
                     gradient_seconds.append(time.perf_counter() - start_grad)
                 # Same global-norm clip AiDotNet applies by default (MaxGradNorm 1.0).
-                torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0, foreach=True if device.type == "cuda" else None)
+                clip = getattr(model, "gradient_clip_norm", 1.0)
+                if clip is not None:
+                    torch.nn.utils.clip_grad_norm_(model.parameters(), clip, foreach=True if device.type == "cuda" else None)
                 optimizer.step()
                 if model_name == "lstm" and fixture is not None:
                     fixture.trained(x, y)
@@ -2356,8 +2362,8 @@ def _run(args: argparse.Namespace) -> dict[str, object]:
         dataset = scale_data.ScaleDataset(args.data)
     for name in [item.strip() for item in args.models.split(",") if item.strip()]:
         mark_phase(name, "construction")
-        if name == "deep-coral" and (args.precision != "fp32" or not 0 <= args.seed <= 2147483647):
-            raise ValueError("Deep CORAL requires FP32 and a nonnegative 32-bit seed")
+        if name in ("deep-coral", "medical-sam2",) and (args.precision != "fp32" or not 0 <= args.seed <= 2147483647):
+            raise ValueError(f"{name} requires FP32 and a nonnegative 32-bit seed")
         model, shape = make_model(name)
         model.to(device)
         fixture = None
