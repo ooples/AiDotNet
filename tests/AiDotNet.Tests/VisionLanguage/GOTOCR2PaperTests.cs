@@ -89,6 +89,15 @@ public sealed class GOTOCR2PaperTests : IDisposable
         Assert.Equal((double)VisualChatReference.Get<JValue>(_reference.Fixture, "loss_after"), model.GetLastLoss(), 9);
     }
 
+    [Fact]
+    public void ExplicitPromptStillChecksPageAndSquareSettings()
+    {
+        Assert.Throws<ArgumentException>(() => new OcrRequest { Prompt = "Read", CutIntoSquares = true }.Query(false, 30, 44, pages: true));
+        Assert.Throws<ArgumentException>(() => new OcrRequest { Prompt = "Read", MinSquares = 0 }.Query(false, 30, 44, pages: false));
+        Assert.Throws<ArgumentException>(() => new OcrRequest { Prompt = "Read", MaxSquares = 0 }.Query(false, 30, 44, pages: false));
+        Assert.Equal("Read", new OcrRequest { Prompt = "Read" }.Query(false, 30, 44, pages: true));
+    }
+
     [Fact(Timeout = 600000)]
     public async Task ReadText_MatchesHuggingFace()
     {

@@ -10,6 +10,8 @@ using AiDotNet.NeuralNetworks.Layers;
 using AiDotNet.Serving.ContinuousBatching;
 using AiDotNet.Tensors.Engines;
 using AiDotNet.Tensors.LinearAlgebra;
+using AiDotNet.Tokenization.Interfaces;
+using Moq;
 using Xunit;
 
 namespace AiDotNet.Tests.UnitTests.NeuralNetworks.Generation;
@@ -282,6 +284,56 @@ public class TextGeneratorReferenceTests
         var error = Assert.Throws<ArgumentException>(() => TextDecoding.Resolve(
             options, new TextGenerationOptions { MaxNewTokens = 20 }, new[] { 2 }, count, room: 50, reportsTokens: false));
         Assert.Contains(setting, error.Message);
+    }
+
+    [Fact(Timeout = 60000)]
+    public async Task BeamAlternatives_SkipDuplicateTextsBeforePruning()
+    {
+        await Task.Yield();
+        var decoding = new TextDecoding { MaxNewTokens = 1, BeamCount = 2, StopTokenIds = new[] { 0, 1 } };
+        var generator = Generator(new FixedState(new[] { 4.0, 3, 2, 1 }), decoding, Array.Empty<int>());
+        var distinct = generator.Generate(2, s => s.EndsWithStopToken ? string.Empty : s.Tokens[0].ToString());
+        Assert.Equal(new[] { 0, 2 }, distinct.Select(s => s.Tokens[0]));
+        var all = generator.Generate(2, s => s.Tokens[0].ToString());
+        Assert.Equal(new[] { 0, 1 }, all.Select(s => s.Tokens[0]));
+    }
+
+    [Fact(Timeout = 60000)]
+    public async Task SampledBeams_RejectAnUndersizedResult()
+    {
+        await Task.Yield();
+        var decoding = new TextDecoding
+        {
+            MaxNewTokens = 1, BeamCount = 4, Sample = true, TopK = 1, Seed = 7, StopTokenIds = new[] { 5 }
+        };
+        var generator = Generator(new FixedState(new[] { 3.0, 2, 1, 0, -1, -2 }), decoding, Array.Empty<int>());
+        var error = Assert.Throws<InvalidOperationException>(() => generator.Generate(4, s => s.Tokens[0].ToString()));
+        Assert.Contains("2 distinct texts for 4 requested", error.Message);
+    }
+
+    [Fact(Timeout = 60000)]
+    public async Task TokenSpans_TrackSplitUtf8AcrossWindowsAndTrimInLinearWork()
+    {
+        await Task.Yield();
+        var bytes = System.Text.Encoding.UTF8.GetBytes(" " + new string('a', 10) + "🙂🙂" + new string('b', 32768) + " END");
+        int work = 0;
+        var tokenizer = new Mock<ITokenizer>();
+        tokenizer.Setup(t => t.Decode(It.IsAny<List<int>>(), true)).Returns((List<int> ids, bool _) =>
+        {
+            work += ids.Count;
+            return System.Text.Encoding.UTF8.GetString(ids.Select(id => (byte)id).ToArray());
+        });
+        var sequence = new GeneratedSequence(bytes.Select(b => (int)b).ToArray(), new double[bytes.Length],
+            Enumerable.Repeat(Array.Empty<(int, double)>(), bytes.Length).ToArray(), new int[bytes.Length], StopReason.MaxLength, false);
+        var result = GeneratedTextBuilder.Build(sequence, tokenizer.Object, new[] { "END" }, trim: true);
+        Assert.Equal(new string('a', 10) + "🙂🙂" + new string('b', 32768), result.Text);
+        Assert.Equal(0, result.Tokens[0].TextLength);
+        Assert.Equal(new[] { 0, 0, 0, 2 }, result.Tokens.Skip(15).Take(4).Select(t => t.TextLength));
+        Assert.Equal(14, result.Tokens[19].TextStart);
+        Assert.Equal(1, result.Tokens[19].TextLength);
+        Assert.Equal(result.Text.Length, result.Tokens.Sum(t => t.TextLength));
+        Assert.All(result.Tokens.Skip(bytes.Length - 4), t => Assert.Equal(0, t.TextLength));
+        Assert.InRange(work, bytes.Length, 18 * bytes.Length);
     }
 
     // The same scores at every step.

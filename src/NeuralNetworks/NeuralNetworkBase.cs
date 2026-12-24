@@ -9309,14 +9309,10 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         }
     }
 
-    private void CompleteAccumulatedUpdate(
+    private void RegularizeAndClipAccumulated(
         IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> optimizer,
         IReadOnlyList<Tensor<T>> parameters,
-        Dictionary<Tensor<T>, Tensor<T>> gradients,
-        T meanLoss,
-        bool skipUpdate = false,
-        Func<TapeStepContext<T>>? createContext = null,
-        Action<TapeStepContext<T>>? update = null)
+        Dictionary<Tensor<T>, Tensor<T>> gradients)
     {
         double maxGradNorm = EffectiveMaxGradNormValue;
         double accumGroupClipNorm = EffectiveGlobalGradNormClip(optimizer, maxGradNorm);
@@ -9349,10 +9345,22 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         {
             var singleGroup = accumClipGroups is { Count: 1 } && accumClipGroups[0] is { Count: > 0 }
                 ? accumClipGroups[0]
-                : CollectLayerOwnedTrainableTensorsForClipping(parameters);
+                : parameters;
             accumModelClip = g => ApplyGradientClipping(g, maxGradNorm, singleGroup);
         }
         Training.TapeTrainingStepper<T>.RegularizeAndClip(optimizer, parameters, gradients, OptimizerRegularizer(optimizer), accumModelClip);
+    }
+
+    private void CompleteAccumulatedUpdate(
+        IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> optimizer,
+        IReadOnlyList<Tensor<T>> parameters,
+        Dictionary<Tensor<T>, Tensor<T>> gradients,
+        T meanLoss,
+        bool skipUpdate = false,
+        Func<TapeStepContext<T>>? createContext = null,
+        Action<TapeStepContext<T>>? update = null)
+    {
+        RegularizeAndClipAccumulated(optimizer, parameters, gradients);
         PublishParameterGradients(gradients, sourcesOutliveStep: false);
         if (skipUpdate) return;
         var context = createContext?.Invoke() ?? new TapeStepContext<T>(parameters, gradients, meanLoss);
@@ -10891,16 +10899,9 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
             // TrainWithGradientAccumulation step produced visibly different
             // updates whenever the gradient norm exceeded the clip threshold
             // (the Issue1296 GradientAccumulation_MatchesFullBatchGradient
-            // probe caught exactly this). Clips over the layer-collected
-            // params only — the same set TrainWithTape clips — using the
-            // deterministic list order for the norm reduction.
-            // The optimizer's regularization goes on the side of the clips its RegularizationOrder chooses.
-            double maxGradNorm = EffectiveMaxGradNormValue;
-            Training.TapeTrainingStepper<T>.RegularizeAndClip(optimizer, paramsList, avgGrads,
-                OptimizerRegularizer(optimizer),
-                maxGradNorm > 0.0 && avgGrads.Count > 0
-                    ? g => ApplyGradientClipping(g, maxGradNorm, CollectLayerOwnedTrainableTensorsForClipping(paramsList))
-                    : null);
+            // probe caught exactly this). Both accumulation routes use
+            // all selected parameters unless the model specifies groups.
+            RegularizeAndClipAccumulated(optimizer, paramsList, avgGrads);
             PublishParameterGradients(avgGrads);
             // Include extra trainable tensors in the optimizer's
             // parameter list too, so its update step (and any per-
@@ -18568,6 +18569,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
             ObjectiveKey = verifyReplayAgreement ? warmupKey ?? forward.Method : null,
             // Each closure step is probed and keyed by the values and structure its plan would freeze.
             ClosureObjective = closureObjective,
+            StepState = CollectRegisteredBuffers,
         };
 
         // Both the plan and the eager step write the weights in place; an OOM from here on must not be retried.
@@ -18613,6 +18615,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
             {
                 // The caller's own eager step (its contracts: a finite check before any mutation, re-evaluation for line
                 // searches, per-component and per-group clipping). It opens its own step arena and updates caches itself.
+                using var replay = request.BeginEagerRetry();
                 lossValue = eagerFallback();
             }
             else
@@ -18740,8 +18743,9 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         // and scale update inside the plan (on the device on CUDA). FusedTrainingSession wires it; a configuration
         // with no fused form (FP8) declines to the eager MP wiring below.
         bool compilableCreditRule = creditRuleActive && CanCompileActiveCreditRule();
+        Training.FusedTrainingStepRequest<T>? retry = null;
         if ((!creditRuleActive || compilableCreditRule)
-            && TryTrainWithFusedOptimizer(input, expected, resolvedOptimizer, useStreamingDefaults, out bool streamedAfterOom))
+            && TryTrainWithFusedOptimizer(input, expected, resolvedOptimizer, useStreamingDefaults, out bool streamedAfterOom, out retry))
         {
             // A committed plan that ran out of device memory finished the step on the streaming path, not the plan.
             LastTrainingRoute = streamedAfterOom
@@ -18753,6 +18757,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         }
         // The fused path declined (or ran the step outside its plan and returned false): the eager tape below runs
         // it, and records its route once the tape has actually started.
+        using var retryDraws = retry?.BeginEagerRetry();
 
         // Loud one-time fallback warning. The fused path above is the fast path;
         // when it doesn't engage we drop to the eager tape every step — a large,
@@ -19531,8 +19536,22 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
             {
                 var singleGroup = clipGroups is { Count: 1 } && clipGroups[0] is { Count: > 0 }
                     ? clipGroups[0]
-                    : trainableParams;
-                eagerModelClip = g => ApplyGradientClipping(g, maxGradNorm, singleGroup);
+                    : selectedParameters;
+                eagerModelClip = g =>
+                {
+                    if (extraTrainableTensors.Count == 0)
+                    {
+                        ApplyGradientClipping(g, maxGradNorm, singleGroup);
+                        return;
+                    }
+
+                    // The fused plan clips the full selection together. The eager optimizer
+                    // owns only layer gradients, so include standalone trainable tensors here
+                    // before their separate update. Regularization may have replaced entries.
+                    foreach (var entry in g)
+                        allGrads[entry.Key] = entry.Value;
+                    ApplyGradientClipping(allGrads, maxGradNorm, singleGroup);
+                };
             }
             Training.TapeTrainingStepper<T>.RegularizeAndClip(opt, trainableParams, grads, OptimizerRegularizer(opt), eagerModelClip);
 
@@ -20775,8 +20794,10 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         Tensor<T> expected,
         IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> resolvedOptimizer,
         bool useStreamingDefaults,
-        out bool streamedAfterOom)
+        out bool streamedAfterOom,
+        out Training.FusedTrainingStepRequest<T>? retry)
     {
+        retry = null;
         streamedAfterOom = false;
         // Callers can still force the eager path via
         // <c>TensorCodecOptions.EnableCompilation = false</c> (handled
@@ -21090,6 +21111,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
                 OnGradients = _scatterFusedGradientsDelegate ??= ScatterFusedGradients,
                 OnEagerGradients = _publishEagerFallbackGradientsDelegate ??= PublishEagerFallbackGradients,
                 ClosureObjective = stagedObjective,
+                StepState = CollectRegisteredBuffers,
             };
         }
 
@@ -21144,6 +21166,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         {
             if (_stagedTrainingStep is not null)
             {
+                retry = request;
                 _stagingDeclinedFor = resolvedOptimizer;
                 _stagedTrainingStep.UseRealShape();
             }
@@ -24016,20 +24039,6 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         }
     }
 
-    private const int SerializationMagic = 0x4E444941; // "AIDN" (little-endian int)
-    // The reader and writer use the same version for the complete neural-network state.
-    private const int SerializationVersion = 10;
-
-    /// <summary>How the parameter values of a serialized network are stored.</summary>
-    private enum SerializedParameterEncoding : byte
-    {
-        /// <summary>8-byte IEEE doubles, used for every T other than float.</summary>
-        Float64 = 0,
-
-        /// <summary>4-byte IEEE floats, exact for a float network.</summary>
-        Float32 = 1,
-    }
-
     private static SerializedParameterEncoding ParameterEncodingForT
         => typeof(T) == typeof(float) ? SerializedParameterEncoding.Float32 : SerializedParameterEncoding.Float64;
 
@@ -24148,8 +24157,8 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         var encoding = ParameterEncodingForT;
         using var writer = new BinaryWriter(destination, System.Text.Encoding.UTF8, leaveOpen: true);
 
-        writer.Write(SerializationMagic);
-        writer.Write(SerializationVersion);
+        writer.Write(SavedNetworkHeader.Magic);
+        writer.Write(SavedNetworkHeader.Version);
         writer.Write((byte)encoding);
 
         // v10: the architecture that describes these layers, so a restore reproduces the model's input and
@@ -24374,21 +24383,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
     /// </summary>
     private void DeserializeInternalUnchecked(Stream payload)
     {
-        const int headerLength = 2 * sizeof(int);
-        var header = new byte[headerLength];
-        payload.Position = 0;
-        int headerRead = 0;
-        while (headerRead < headerLength)
-        {
-            int n = payload.Read(header, headerRead, headerLength - headerRead);
-            if (n == 0) break;
-            headerRead += n;
-        }
-        if (headerRead < headerLength || System.Buffers.Binary.BinaryPrimitives.ReadInt32LittleEndian(header) != SerializationMagic)
-            throw new InvalidDataException("Expected a versioned AIDN neural-network payload.");
-        int version = System.Buffers.Binary.BinaryPrimitives.ReadInt32LittleEndian(header.AsSpan(sizeof(int)));
-        if (version != SerializationVersion)
-            throw new InvalidDataException($"Serialized network format version {version} is unsupported. Expected {SerializationVersion}.");
+        long headerLength = SavedNetworkHeader.ReadPrefix(payload);
 
         // Declared state can change the live model. Check its payload version before installing any state.
         long innerLength = ModelStateEnvelope.ReadOwned(DeclaredState, payload, restoreAfterParameters: false);
@@ -24396,17 +24391,10 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         // subclass reading optional trailing data still sees the payload end exactly where it did.
         using var ms = new AiDotNet.Helpers.PayloadWindowStream(payload, 0, innerLength) { Position = headerLength };
         using var reader = new BinaryReader(ms);
-        var encoding = (SerializedParameterEncoding)reader.ReadByte();
-        if (encoding != SerializedParameterEncoding.Float64 && encoding != SerializedParameterEncoding.Float32)
-            throw new InvalidDataException($"Serialized network declares unknown parameter encoding {(byte)encoding}.");
-
         // Only skeletons adopt the saved descriptor. Lazy layers use it when resolving symbolic shapes.
         bool adopt = SerializedArchitectureAdoption.IsActive;
-        Architecture.ReadAndRestoreDescriptor(reader, apply: adopt);
-        int mirrorCount = reader.ReadInt32();
+        var (encoding, mirrorCount, layerCount) = SavedNetworkHeader.ReadDescriptor(Architecture, reader, adopt);
         int architectureLayerMirrorCount = adopt ? mirrorCount : -1;
-        int layerCount = reader.ReadInt32();
-        if (layerCount < 0) throw new InvalidDataException("Serialized network declares a negative layer count.");
 
         // A model that builds its layers on first use builds them first, so the restore reuses (and its own fields
         // keep pointing at) those layer instances instead of a later build appending a second set.
@@ -25160,6 +25148,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
                 "create an independent parameterized clone of",
                 sourceLayout);
         }
+        parameters = UpgradeParameters(parameters);
         long sourceParameterCount = ParameterCount;
         if (parameters.Length != sourceParameterCount)
         {
@@ -27627,6 +27616,12 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
     }
 
     /// <summary>
+    /// A parameter vector of an earlier release in this model's layout, or <paramref name="parameters"/> itself when there is
+    /// nothing to change. A model whose list of parameters has grown overrides it, so that vectors saved before still load.
+    /// </summary>
+    private protected virtual Vector<T> UpgradeParameters(Vector<T> parameters) => parameters;
+
+    /// <summary>
     /// Sets the parameters of the neural network.
     /// </summary>
     /// <param name="parameters">The parameters to set.</param>
@@ -27647,6 +27642,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
 
         // Restore must see the same model the count and the vector saw.
         EnsureParametersReady();
+        parameters = UpgradeParameters(parameters);
 
         // Capture the restore manifest from the exact vectors GetParameters emits. ParameterCount
         // is metadata and may deliberately describe construction-sized weights that have not been
@@ -27816,7 +27812,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
     /// (<see cref="SetParameters"/>, or a single layer's parameters written in place), then lets the model rebuild
     /// state it derives from its weights.
     /// </summary>
-    private void InvalidateCachesAfterParameterWrite()
+    private protected void InvalidateCachesAfterParameterWrite()
     {
         _compileHost.Invalidate();
         Training.TapeTrainingStep<T>.InvalidateCache();

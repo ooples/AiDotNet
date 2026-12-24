@@ -120,6 +120,7 @@ public class VisualChatModelBaseTests
         await Task.Yield();
         var (model, pictures) = Trained.Value;
         var address = new[] { new ChatMessage(ChatRole.User, new AiContent[] { ImageContent.FromUri("https://example.org/a.png") }) };
+        await Assert.ThrowsAsync<ArgumentException>(() => model.GetResponseAsync(new ChatMessage[] { null! }));
         await Assert.ThrowsAsync<NotSupportedException>(() => model.GetResponseAsync(address));
         await Assert.ThrowsAsync<NotSupportedException>(() => model.GetResponseAsync(
             new[] { ChatMessage.User("?") }, new ChatOptions { ResponseFormat = ChatResponseFormatKind.Json }));

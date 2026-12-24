@@ -105,6 +105,23 @@ public sealed class Qwen2VLPaperTests : IDisposable
     }
 
     [Fact(Timeout = 600000)]
+    public async Task TrainingUsesTheCurrentImagesWhenTheShapeIsUnchanged()
+    {
+        await Task.Yield();
+        using var model = Create(Small(_reference.Checkpoint(), Characters()));
+        model.Train(Batch(), Answers());
+        var swapped = new Tensor<double>(_reference.Image(1).ToArray().Concat(_reference.Image(0).ToArray()).ToArray(),
+            Batch().Shape.ToArray());
+        model.Train(swapped, Answers());
+
+        // The fresh network has the same weights at step two and has never seen the first image order.
+        using var fresh = Create(Small(_reference.Checkpoint("updated"), Characters()));
+        fresh.Train(swapped, Answers());
+        Assert.Equal(fresh.GetLastLoss(), model.GetLastLoss(), 9);
+        Assert.Equal(0, model.CustomFusedStepCount);
+    }
+
+    [Fact(Timeout = 600000)]
     public async Task Conversation_IsLaidOutAndAnsweredAsHuggingFaceDoes()
     {
         await Task.Yield();
