@@ -217,6 +217,8 @@ public class CsmReferenceTests
         {
             var options = TinyOptions(reference, 1);
             options.Watermark = true;
+            // The tiny model's untrained weights would otherwise choose codes that Mimi's codebook does not have.
+            options.ConstrainToCodebook = true;
             if (key is not null) options.WatermarkKey = key;
             var architecture = new NeuralNetworkArchitecture<double>(InputType.OneDimensional, NeuralNetworkTaskType.Regression, inputSize: 1, outputSize: 1);
             return new CSM<double>(architecture, options);
@@ -229,10 +231,17 @@ public class CsmReferenceTests
             return model;
         }
 
-        // Without a watermark model, generating may still fail after the key has been accepted.
+        // Past the key check, generation gives no audio or ends at the watermark model, which this test does not have. Any
+        // other failure is one.
         static bool AsksForKey(CSM<double> model)
-            => Record.Exception(() => model.Generate("Hello.", 0, Array.Empty<CsmSegment<double>>())) is InvalidOperationException error
-                && error.Message.Contains("its own watermark key");
+        {
+            var error = Record.Exception(() => model.Generate("Hello.", 0, Array.Empty<CsmSegment<double>>()));
+            if (error is null) return false;
+            string message = Assert.IsType<InvalidOperationException>(error).Message;
+            if (message.Contains("its own watermark key")) return true;
+            Assert.Contains(nameof(CSMOptions.WatermarkModelPath), message);
+            return false;
+        }
 
         int[] own = { 1, 2, 3, 4, 5 };
         var original = Create(own);
