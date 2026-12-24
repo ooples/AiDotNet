@@ -264,9 +264,17 @@ public class InstructionEditConditioningTests
         // xUnit enforces Timeout only on async tests; a synchronous [Fact(Timeout)] fails before it runs.
         await System.Threading.Tasks.Task.Yield();
         var model = new SmartEdit<double>(options: SmartOptions(8), seed: 3);
+        // Published tokenizers can be saved; one of the user's own type cannot.
         var bpe = AiDotNet.Tokenization.LanguageModelTokenizerFactory.CreateForBackbone(
             AiDotNet.Enums.LanguageModelBackbone.OPT, vocabSize: 300);
-        Assert.Throws<NotSupportedException>(() => model.InstructionTokenizer = bpe);
+        model.InstructionTokenizer = bpe;
+        Assert.Same(bpe, model.InstructionTokenizer);
+        var restored = new SmartEdit<double>(options: SmartOptions(8), seed: 3);
+        restored.Deserialize(model.Serialize());
+        Assert.NotNull(restored.InstructionTokenizer);
+        Assert.Equal(bpe.Encode("make the digit 1").TokenIds, restored.InstructionTokenizer!.Encode("make the digit 1").TokenIds);
+        model.InstructionTokenizer = null;
+        Assert.Throws<NotSupportedException>(() => model.InstructionTokenizer = new OwnTokenizer());
         Assert.Null(model.InstructionTokenizer);
     }
 
@@ -349,5 +357,10 @@ public class InstructionEditConditioningTests
         var smartOptions = SmartOptions(8);
         using var smart = new SmartEdit<double>(options: smartOptions, seed: 3);
         Assert.Same(smartOptions, smart.GetOptions());
+    }
+
+    private sealed class OwnTokenizer : AiDotNet.Tokenization.Algorithms.CharacterTokenizer
+    {
+        public OwnTokenizer() : base(new AiDotNet.Tokenization.Vocabulary.Vocabulary(), new AiDotNet.Tokenization.Models.SpecialTokens()) { }
     }
 }

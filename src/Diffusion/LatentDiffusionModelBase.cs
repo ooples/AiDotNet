@@ -1128,6 +1128,13 @@ public abstract partial class LatentDiffusionModelBase<T> : DiffusionModelBase<T
         return decoded;
     }
 
+    /// <inheritdoc />
+    public override void LoadModel(string filePath)
+    {
+        base.LoadModel(filePath);
+        Tokenization.ClipTokenIdNotice.AfterLoading(this, filePath);
+    }
+
     #endregion
 
     #region Helper Methods
