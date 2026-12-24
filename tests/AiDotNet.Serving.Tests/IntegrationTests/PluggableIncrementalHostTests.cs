@@ -1,8 +1,12 @@
 using System.Net;
 using System.Text;
 using AiDotNet.Agentic.Models.Local;
+using AiDotNet.Helpers;
 using AiDotNet.LinearAlgebra;
+using AiDotNet.Models.Results;
+using AiDotNet.Regression;
 using AiDotNet.Serving.Configuration;
+using AiDotNet.Serving.ContinuousBatching;
 using AiDotNet.Serving.Models;
 using AiDotNet.Serving.Models.OpenAi;
 using AiDotNet.Serving.Security.ApiKeys;
@@ -215,6 +219,169 @@ public sealed class PluggableIncrementalHostTests
         Assert.Equal(4, followUp.NumGenerated);
     }
 
+    private static GenerationRequest<double> Request(int count = 1) => new()
+    {
+        PromptTokenIds = new List<int> { 0 },
+        MaxNewTokens = count,
+        Temperature = 0,
+        EosTokenId = -1
+    };
+
+    private static async Task<List<int>> ReadStreamAsync(
+        CausalLanguageModelServableAdapter<double> adapter, GenerationRequest<double> request)
+    {
+        var result = new List<int>();
+        await foreach (int token in adapter.StreamGenerationAsync(request, -1))
+        {
+            result.Add(token);
+        }
+        return result;
+    }
+
+    [Fact]
+    public async Task Adapter_StreamingRejectsInvalidRequestsButAllowsAnEmptyCompletion()
+    {
+        using var stateless = new CausalLanguageModelServableAdapter<double>("stateless", new StatelessLm());
+        await Assert.ThrowsAsync<NotSupportedException>(() => ReadStreamAsync(stateless, Request()));
+
+        using var adapter = new CausalLanguageModelServableAdapter<double>(
+            "incremental", new CountingIncrementalCausalLm(2, new[] { 1 }));
+        var emptyPrompt = Request();
+        emptyPrompt.PromptTokenIds.Clear();
+        await Assert.ThrowsAsync<ArgumentException>(() => ReadStreamAsync(adapter, emptyPrompt));
+        Assert.Empty(await ReadStreamAsync(adapter, Request(0)));
+    }
+
+    [Fact(Timeout = 30000)]
+    public async Task Adapter_DisposingStreamEarlyJoinsProducerAndReleasesCache()
+    {
+        var lm = new CountingIncrementalCausalLm(2, new[] { 1 });
+        using var adapter = new CausalLanguageModelServableAdapter<double>("early-stop", lm);
+        var request = Request(1000);
+        var callbackStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var release = new ManualResetEventSlim();
+        request.OnTokenGenerated = _ =>
+        {
+            callbackStarted.TrySetResult();
+            if (!release.Wait(TimeSpan.FromSeconds(10))) throw new TimeoutException();
+        };
+
+        var iterator = adapter.StreamGenerationAsync(request, -1).GetAsyncEnumerator();
+        Assert.True(await iterator.MoveNextAsync());
+        await callbackStarted.Task;
+        var dispose = iterator.DisposeAsync().AsTask();
+        bool returnedBeforeCleanup = dispose.IsCompleted;
+        release.Set();
+        await dispose;
+
+        Assert.False(returnedBeforeCleanup);
+        Assert.Equal(2, lm.ResetCacheCalls);
+        Assert.Equal(0, lm.AppendTokenCalls);
+        Assert.Equal(new[] { 1 }, (await adapter.GenerateIncrementalAsync(Request())).GeneratedTokens);
+    }
+
+    [Fact(Timeout = 30000)]
+    public async Task Adapter_DisposeAllowsActiveRequestToFinishAndRejectsQueuedRequest()
+    {
+        var lm = new CountingIncrementalCausalLm(2, new[] { 1 });
+        using var adapter = new CausalLanguageModelServableAdapter<double>("dispose", lm);
+        var activeRequest = Request();
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var release = new ManualResetEventSlim();
+        activeRequest.OnTokenGenerated = _ =>
+        {
+            started.TrySetResult();
+            if (!release.Wait(TimeSpan.FromSeconds(10))) throw new TimeoutException();
+        };
+
+        var active = adapter.GenerateIncrementalAsync(activeRequest);
+        await started.Task;
+        using var canceled = new CancellationTokenSource();
+        await using var stream = adapter.StreamGenerationAsync(Request(), -1, canceled.Token).GetAsyncEnumerator();
+        var read = stream.MoveNextAsync().AsTask();
+        canceled.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => read.WaitAsync(TimeSpan.FromSeconds(5)));
+
+        var queued = adapter.GenerateIncrementalAsync(Request());
+        adapter.Dispose();
+        release.Set();
+
+        Assert.Equal(new[] { 1 }, (await active).GeneratedTokens);
+        await Assert.ThrowsAsync<ObjectDisposedException>(() => queued.WaitAsync(TimeSpan.FromSeconds(10)));
+        await Assert.ThrowsAsync<ObjectDisposedException>(() => ReadStreamAsync(adapter, Request()));
+        Assert.Equal(1, lm.StartSequenceCalls);
+    }
+
+    [Theory]
+    [InlineData(0f, false)]
+    [InlineData(1f, false)]
+    [InlineData(0f, true)]
+    [InlineData(1f, true)]
+    public async Task Adapter_RejectsUnusableScoresWithoutEmittingTokenZero(float temperature, bool mask)
+    {
+        var lm = new CountingIncrementalCausalLm(2, new[] { 1 });
+        using var adapter = new CausalLanguageModelServableAdapter<double>("invalid-logits", lm);
+        var request = Request();
+        request.Temperature = temperature;
+        if (mask)
+        {
+            request.Constraint = new RejectAllConstraint();
+        }
+        else
+        {
+            request.LogitBias = new Dictionary<int, float> { [0] = float.NaN, [1] = float.NaN };
+        }
+        var emitted = new List<int>();
+        request.OnTokenGenerated = emitted.Add;
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => adapter.GenerateIncrementalAsync(request));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => ReadStreamAsync(adapter, request));
+        Assert.Empty(emitted);
+        Assert.Equal(4, lm.ResetCacheCalls);
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    public async Task Adapter_SeededSamplingAgreesBetweenStreamAndBatch(int topK)
+    {
+        using var adapter = new CausalLanguageModelServableAdapter<double>(
+            "seeded", new CountingIncrementalCausalLm(3, new[] { 2 }));
+        var request = Request(32);
+        request.Temperature = 25;
+        request.Seed = 17;
+        request.TopK = topK;
+        var result = await adapter.GenerateIncrementalAsync(request);
+        Assert.Equal(result.GeneratedTokens, await ReadStreamAsync(adapter, request));
+        if (topK == 1)
+        {
+            Assert.All(result.GeneratedTokens, id => Assert.Equal(2, id));
+        }
+        else
+        {
+            // Without a filter, sample in vocabulary order. Scaled logits [0, 0, 1]
+            // have relative weights [1, 1, e], with the highest score deliberately last.
+            var random = RandomHelper.CreateSeededRandom(request.Seed.Value);
+            var expected = Enumerable.Range(0, request.MaxNewTokens)
+                .Select(_ => Math.Min(2, (int)(random.NextDouble() * (2 + Math.E))));
+            Assert.Equal(expected, result.GeneratedTokens);
+        }
+    }
+
+    private sealed class StatelessLm : ICausalLanguageModel<double>
+    {
+        public int VocabularySize => 2;
+        public Vector<double> NextTokenLogits(IReadOnlyList<int> tokenIds) => new(2);
+    }
+
+    private sealed class RejectAllConstraint : AiDotNet.Serving.StructuredOutput.ITokenConstraint
+    {
+        public void ApplyMask(Span<float> logits) => logits.Fill(float.NegativeInfinity);
+        public void Accept(int tokenId) => throw new InvalidOperationException("No token can be accepted.");
+        public bool IsComplete => false;
+        public bool IsTerminal => false;
+    }
+
     [Fact]
     public void StartupModel_And_LoadModelRequest_SupportGenerativeAndTokenizerFields()
     {
@@ -247,7 +414,7 @@ public sealed class PluggableIncrementalHostTests
     }
 
     [Fact(Timeout = 60000)]
-    public async Task ModelStartupService_AcceptsTokenizerRegistry_AndRejectsTraversalSafely()
+    public async Task ModelStartupService_SkipsTokenizerWhenModelIsMissing()
     {
         var tempDir = Path.Combine(Path.GetTempPath(), $"aidn-startup-{Guid.NewGuid():N}");
         Directory.CreateDirectory(tempDir);
@@ -264,7 +431,7 @@ public sealed class PluggableIncrementalHostTests
                     {
                         Name = "missing-model",
                         Path = "nonexistent.aidotnet",
-                        TokenizerPath = "../outside/tokenizer.json"
+                        TokenizerPath = "tokenizer.json"
                     }
                 }
             });
@@ -275,8 +442,8 @@ public sealed class PluggableIncrementalHostTests
                 options,
                 tokenizers);
 
-            // Missing model file is caught and logged; tokenizer traversal is never loaded.
             await startupService.StartAsync(CancellationToken.None);
+            Assert.False(repo.ModelExists("missing-model"));
             Assert.False(tokenizers.TryGet("missing-model", out _));
         }
         finally
@@ -286,6 +453,93 @@ public sealed class PluggableIncrementalHostTests
                 Directory.Delete(tempDir, recursive: true);
             }
         }
+    }
+
+    [Fact(Timeout = 60000)]
+    public async Task ModelStartupService_RegistersAllowedTokenizerAndRejectsExistingOutsideFile()
+    {
+        var root = Directory.CreateTempSubdirectory();
+        try
+        {
+            var models = root.CreateSubdirectory("models");
+            var outside = root.CreateSubdirectory("outside");
+            const string tokenizer = """
+                {"model":{"type":"WordPiece","vocab":{"[UNK]":0,"[CLS]":1,"[SEP]":2,"[PAD]":3,"[MASK]":4,"hello":5}}}
+                """;
+            File.WriteAllText(Path.Combine(models.FullName, "tokenizer.json"), tokenizer);
+            File.WriteAllText(Path.Combine(outside.FullName, "tokenizer.json"), tokenizer);
+
+            // Load the same valid prediction model twice so both requests reach tokenizer registration.
+            var regression = new SimpleRegression<double>();
+            regression.Train(new Matrix<double>(new double[,] { { 1 }, { 2 }, { 3 } }),
+                new Vector<double>(new double[] { 3, 5, 7 }));
+            var result = new AiModelResult<double, Matrix<double>, Vector<double>> { Model = regression };
+            result.OptimizationResult.BestSolution = regression;
+            using (ModelPersistenceGuard.InternalOperation())
+            {
+                result.SaveModel(Path.Combine(models.FullName, "model.bin"));
+            }
+
+            var repo = new ModelRepository();
+            var tokenizers = new TokenizerRegistry();
+            var options = Options.Create(new ServingOptions
+            {
+                ModelDirectory = models.FullName,
+                StartupModels = new List<StartupModel>
+                {
+                    new() { Name = "allowed", Path = "model.bin", TokenizerPath = "tokenizer.json" },
+                    new() { Name = "traversal", Path = "model.bin", TokenizerPath = "../outside/tokenizer.json" }
+                }
+            });
+            var service = new ModelStartupService(repo, NullLogger<ModelStartupService>.Instance, options, tokenizers);
+            await service.StartAsync(CancellationToken.None);
+
+            Assert.True(repo.ModelExists("allowed"));
+            Assert.True(repo.ModelExists("traversal"));
+            Assert.True(tokenizers.TryGet("allowed", out _));
+            Assert.False(tokenizers.TryGet("traversal", out _));
+        }
+        finally
+        {
+            root.Delete(recursive: true);
+        }
+    }
+
+    [Fact]
+    public void IncrementalTokenDecoder_CommitsSentencePieceBoundariesAndPreservesStopText()
+    {
+        var tokenizer = SentencePieceTokenizer.Train(new[] { "a a b" }, vocabSize: 64);
+        var pieces = tokenizer.ConvertTokensToIds(new List<string> { "\u2581a", "\u2581b" });
+        var ids = Enumerable.Repeat(pieces[0], 120).ToList();
+        ids.Add(pieces[1]);
+        var expected = tokenizer.Decode(ids);
+        Assert.Equal(string.Join(" ", Enumerable.Repeat("a", 120)) + " b", expected);
+
+        var tracking = new WindowTrackingTokenizer(tokenizer);
+        var decoder = new IncrementalTokenDecoder(tracking);
+        var output = new StringBuilder();
+        foreach (int id in ids)
+        {
+            output.Append(decoder.AppendAndGetDelta(id, Array.Empty<string>(), out bool stopped));
+            Assert.False(stopped);
+        }
+        output.Append(decoder.FlushRemaining());
+        Assert.Equal(expected, output.ToString());
+        Assert.Equal(expected, decoder.FullText);
+        Assert.True(tracking.MaxDecodeBatchLength <= 16);
+
+        // The final fifteen words straddle the last committed boundary at token 108.
+        var stop = string.Join(" ", Enumerable.Repeat("a", 14)) + " b";
+        decoder = new IncrementalTokenDecoder(tracking);
+        output.Clear();
+        string? matched = null;
+        foreach (int id in ids)
+        {
+            output.Append(decoder.AppendAndGetDelta(id, new[] { stop }, out bool stopped, out matched));
+            if (stopped) break;
+        }
+        Assert.Equal(stop, matched);
+        Assert.Equal(expected[..^stop.Length], output.ToString());
     }
 
     [Fact]
