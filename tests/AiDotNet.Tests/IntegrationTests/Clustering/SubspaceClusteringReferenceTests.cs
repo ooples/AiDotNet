@@ -157,6 +157,35 @@ public class SubspaceClusteringReferenceTests
     }
 
     [Fact(Timeout = 120000)]
+    public async Task Clique_WithManyRows_StopsATooLargeSearchOnASample_AndKeepsOtherResults()
+    {
+        await Task.Yield();
+        // Every column splits the rows into the same three groups, so all 1023 subspaces of the 10 columns are dense.
+        var data = new Matrix<double>(10000, 10);
+        for (int i = 0; i < 10000; i++)
+            for (int j = 0; j < 10; j++) data[i, j] = i % 3 * 4 + i * (j + 3) % 7 * 0.05;
+
+        CLIQUE<double> Fit(CLIQUEOptions<double> options)
+        {
+            var model = new CLIQUE<double>(options);
+            model.Train(data);
+            return model;
+        }
+
+        var error = Assert.Throws<InvalidOperationException>(() => Fit(new CLIQUEOptions<double> { MaxSubspaces = 100 }));
+        Assert.Contains("MaxSubspaceDimensions = 2", error.Message); // 10 columns and 45 pairs; the 120 triples would be too many
+        var match = System.Text.RegularExpressions.Regex.Match(error.Message, "DensityThreshold to ([0-9.]*[0-9])");
+        Assert.True(match.Success, error.Message);
+        double share = double.Parse(match.Groups[1].Value, System.Globalization.CultureInfo.InvariantCulture);
+        Fit(new CLIQUEOptions<double> { MaxSubspaces = 100, DensityThreshold = share });
+
+        var limited = Fit(new CLIQUEOptions<double> { MaxSubspaces = 100, MaxSubspaceDimensions = 2 });
+        var unlimited = Fit(new CLIQUEOptions<double> { MaxSubspaces = 0, MaxSubspaceDimensions = 2 });
+        Assert.Equal(3, limited.NumClusters);
+        Assert.Equal(Labels(unlimited.Labels), Labels(limited.Labels));
+    }
+
+    [Fact(Timeout = 120000)]
     public async Task Clique_OneRowNeverMakesADenseCell_UnlessMinPointsIsOne()
     {
         await Task.Yield();

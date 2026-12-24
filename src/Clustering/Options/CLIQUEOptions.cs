@@ -124,7 +124,8 @@ public class CLIQUEOptions<T> : ClusteringOptions<T>
     /// <remarks>
     /// <para>
     /// The number of subspaces can double with every feature, and each one takes time and memory for all rows. Without a limit,
-    /// training on many features can run for hours or use up the memory.
+    /// training on many features can run for hours or use up the memory. With 10000 rows or more, training first searches 2000
+    /// random rows with a stricter threshold, and stops there if even those have too many subspaces.
     /// </para>
     /// <para><b>For Beginners:</b> If you see this error, limit the search with MaxSubspaceDimensions, raise DensityThreshold or
     /// turn on PruneSubspaces. Raise this limit only if you have the time and memory for a longer search.
