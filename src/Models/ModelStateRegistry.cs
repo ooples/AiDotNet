@@ -2816,9 +2816,8 @@ public sealed class ModelStateRegistry<T>
                 foreach (var property in properties)
                 {
                     w.Write(property.Name);
-                    var value = property.GetValue(options);
-                    if (value is not null && !MaySave(property)) w.Write(OptionLeftOut);
-                    else WriteOption(w, value);
+                    if (!MaySave(property)) w.Write(OptionLeftOut);
+                    else WriteOption(w, property.GetValue(options));
                 }
             },
             r =>
@@ -2845,14 +2844,10 @@ public sealed class ModelStateRegistry<T>
                         string propertyName = r.ReadString();
                         named.Add(propertyName);
                         byName.TryGetValue(propertyName, out var target);
-                        var value = ReadOption(r, target?.PropertyType);
-                        if (ReferenceEquals(value, LeftOut)) notRestored.Add(propertyName);
-                        else if (value is null && options is not null && target is not null && IsMarkedNotSaved(target))
-                        {
-                            // The setting was empty when the model was saved. It is not the file's to decide, so a value
-                            // the loading model has stays, and is reported like any other setting left out.
-                            if (target.GetValue(options) is not null) notRestored.Add(propertyName);
-                        }
+                        // Earlier files could encode an excluded null as an ordinary null.
+                        bool excluded = target is not null && !MaySave(target);
+                        var value = ReadOption(r, excluded ? null : target?.PropertyType);
+                        if (excluded || ReferenceEquals(value, LeftOut)) notRestored.Add(propertyName);
                         else if (options is not null && target is not null) assignments.Add((target, value));
                     }
 
@@ -2874,8 +2869,10 @@ public sealed class ModelStateRegistry<T>
                     for (int i = 0; i < marker; i++)
                     {
                         var target = i < scalars.Count ? scalars[i] : null;
-                        var value = ReadOption(r, target?.PropertyType);
-                        if (options is not null && target is not null) assignments.Add((target, value));
+                        bool excluded = target is not null && !MaySave(target);
+                        var value = ReadOption(r, excluded ? null : target?.PropertyType);
+                        if (target is not null && (excluded || ReferenceEquals(value, LeftOut))) notRestored.Add(target.Name);
+                        else if (options is not null && target is not null) assignments.Add((target, value));
                     }
 
                     notRestored.AddRange(properties.Where(p => p.PropertyType.IsArray).Select(p => p.Name));
@@ -2951,11 +2948,8 @@ public sealed class ModelStateRegistry<T>
             && (IsCarriedScalar(element) || IsCarriedArray(element));
 
     private static bool MaySave(System.Reflection.PropertyInfo property)
-        => !IsMarkedNotSaved(property)
+        => !Attribute.IsDefined(property, typeof(NotSavedWithModelAttribute))
             && (IsCarriedScalar(property.PropertyType) || IsCarriedArray(property.PropertyType));
-
-    private static bool IsMarkedNotSaved(System.Reflection.PropertyInfo property)
-        => Attribute.IsDefined(property, typeof(NotSavedWithModelAttribute));
 
     private static bool SameOption(object? a, object? b)
         => a is Array first && b is Array second

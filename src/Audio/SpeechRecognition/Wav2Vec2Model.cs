@@ -530,7 +530,7 @@ public partial class Wav2Vec2Model<T> : AudioNeuralNetworkBase<T>, ISpeechRecogn
             throw new ArgumentOutOfRangeException(nameof(layerIndex),
                 $"Layer index {layerIndex} is out of range. Valid range: [{-NumLayers}, {NumLayers - 1}].");
         var waveform = PreprocessAudio(audio);
-        return Unbatch(audio, Encode(waveform).LayerStates[target + 1]);
+        return Unbatch(audio, EncoderLayer(Encode(waveform), target));
     }
 
     /// <inheritdoc />
@@ -541,18 +541,24 @@ public partial class Wav2Vec2Model<T> : AudioNeuralNetworkBase<T>, ISpeechRecogn
         if (layerWeights is not null && layerWeights.Length != NumLayers)
             throw new ArgumentException($"Give one weight per encoder layer ({NumLayers}).", nameof(layerWeights));
         var waveform = PreprocessAudio(audio);
-        var states = Encode(waveform).LayerStates;
+        var output = Encode(waveform);
         T Weight(int layer) => layerWeights is null ? NumOps.FromDouble(1.0 / NumLayers) : layerWeights[layer];
-        var sum = Engine.TensorMultiplyScalar(states[1], Weight(0));
-        for (int i = 1; i < NumLayers; i++) sum = Engine.TensorAdd(sum, Engine.TensorMultiplyScalar(states[i + 1], Weight(i)));
+        var sum = Engine.TensorMultiplyScalar(EncoderLayer(output, 0), Weight(0));
+        for (int i = 1; i < NumLayers; i++)
+            sum = Engine.TensorAdd(sum, Engine.TensorMultiplyScalar(EncoderLayer(output, i), Weight(i)));
         return Unbatch(audio, sum);
     }
+
+    // State zero is the positional embedding. Stable-layer-norm encoders normalize the final
+    // layer after recording its state, so Hidden is the representation exposed to the head.
+    private Tensor<T> EncoderLayer(Audio.Foundations.Wav2Vec2Network<T>.Output output, int index)
+        => index == NumLayers - 1 ? output.Hidden : output.LayerStates[index + 1];
 
     private Audio.Foundations.Wav2Vec2Network<T>.Output Encode(Tensor<T> waveform)
     {
         if (Encoder is null) throw new NotSupportedException("An ONNX file gives only its own output; layer features need the native network.");
         using var _ = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
-        return Encoder.Forward(Encoder.PadToOneFrame(waveform), training: false, _random);
+        return Encoder.Forward(Encoder.PadToReceptiveField(waveform), training: false, _random);
     }
 
     private Tensor<T> Unbatch(Tensor<T> waveform, Tensor<T> x)

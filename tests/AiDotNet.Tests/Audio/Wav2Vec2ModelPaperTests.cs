@@ -232,6 +232,47 @@ public class Wav2Vec2ModelPaperTests
         Assert.Throws<InvalidOperationException>(() => model.Transcribe(Recording(1, 3200)));
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void FinalLayerAndWeightedFeatures_UseTheEncoderOutput(bool stable)
+    {
+        using var model = Create(large: stable);
+        var input = Recording(1, 3200);
+        var expected = model.ExtractEmbeddings(input).ToArray();
+        Assert.Equal(expected, model.ExtractLayerFeatures(input, -1).ToArray());
+        Assert.Equal(expected, model.ExtractLayerFeatures(input, 1).ToArray());
+        Assert.Equal(expected, model.ExtractWeightedFeatures(input, new[] { 0.0, 1.0 }).ToArray());
+        var first = model.ExtractLayerFeatures(input, 0).ToArray();
+        Assert.NotEqual(expected, first);
+        Assert.Equal(first, model.ExtractWeightedFeatures(input, new[] { 1.0, 0.0 }).ToArray());
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ShortInputs_ProduceOneFramePerRowAcrossPredictionAndExtraction(bool stable)
+    {
+        using var model = Create(large: stable);
+        var batch = Recording(2, 100);
+        Assert.Equal(new[] { 2, 1, 32 }, model.Predict(batch).Shape.ToArray());
+        foreach (var extract in new Func<Tensor<double>, Tensor<double>>[]
+        {
+            model.ExtractEmbeddings, x => model.ExtractLayerFeatures(x, 0), x => model.ExtractWeightedFeatures(x)
+        })
+        {
+            var grouped = extract(batch);
+            Assert.Equal(new[] { 2, 1, 16 }, grouped.Shape.ToArray());
+            for (int i = 0; i < 2; i++)
+            {
+                var row = new Tensor<double>(batch.ToArray().Skip(i * 100).Take(100).ToArray(), new[] { 100 });
+                var single = extract(row);
+                Assert.Equal(new[] { 1, 16 }, single.Shape.ToArray());
+                AssertClose(single.ToArray(), grouped.ToArray().Skip(i * 16).Take(16).ToArray(), 1e-9);
+            }
+        }
+    }
+
     [Fact]
     public void EncoderCheckpoint_UsesBareNamesAndPreservesSingletonBatch()
     {
@@ -256,38 +297,6 @@ public class Wav2Vec2ModelPaperTests
             Assert.Equal(2, single.Rank);
             Assert.Equal(new[] { 1, single.Shape[0], single.Shape[1] }, grouped.Shape.ToArray());
             Assert.Equal(single.ToArray(), grouped.ToArray());
-        }
-    }
-
-    /// <summary>The last layer's features are the encoder output in both forms, also where the norm follows the last layer.</summary>
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public void LastLayerFeatures_AreTheEmbeddings(bool large)
-    {
-        using var model = Create(large);
-        var audio = Recording(1, 3200);
-        double[] embeddings = model.ExtractEmbeddings(audio).ToArray();
-        Assert.Equal(embeddings, model.ExtractLayerFeatures(audio).ToArray());
-        Assert.NotEqual(embeddings, model.ExtractLayerFeatures(audio, 0).ToArray());
-    }
-
-    /// <summary>A recording shorter than one frame is padded with zeros for the features as it is for the transcript.</summary>
-    [Fact]
-    public void ShortRecording_GivesOneFrameOfFeatures()
-    {
-        using var model = Create();
-        var audio = Recording(1, 100);
-        var padded = new Tensor<double>(new[] { 400 });
-        for (int t = 0; t < 100; t++) padded[t] = audio[t];
-        foreach (var extract in new Func<Tensor<double>, Tensor<double>>[]
-        {
-            model.ExtractEmbeddings, x => model.ExtractLayerFeatures(x), x => model.ExtractWeightedFeatures(x)
-        })
-        {
-            var features = extract(audio);
-            Assert.Equal(new[] { 1, 16 }, features.Shape.ToArray());
-            Assert.Equal(extract(padded).ToArray(), features.ToArray());
         }
     }
 

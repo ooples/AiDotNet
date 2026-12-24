@@ -95,46 +95,52 @@ public sealed class BestEpochRestoreTests
     }
 
     [Fact]
-    public void Restore_RejectsADeclaredTensorThatBecameAWeight_BeforeWritingAnything()
+    public void Restore_RejectsNewlySharedDeclarationsBeforeAnyWrite()
     {
         var layer = new GivenWeightsLayer(Filled(1, 0.1, Hidden, Hidden), Filled(2, 0.1, Hidden));
         using var network = Network(layer);
         var weight = layer.GetTrainableParameters()[0];
-        Tensor<float>? separate = Filled(3, 0.1, Hidden, Hidden);
-        network.TrainedStateDeclarations.Declare("separate", () => separate, value => separate = value);
+        Tensor<float>? first = new Tensor<float>(new[] { 1f }, new[] { 1 });
+        Tensor<float>? second = new Tensor<float>(new[] { 2f }, new[] { 1 });
+        network.TrainedStateDeclarations.Declare("first", () => first, value => first = value);
+        network.TrainedStateDeclarations.Declare("second", () => second, value => second = value);
         var copy = new TrainedStateCopy<float>(network);
         copy.Capture();
-        separate = weight;
+
+        second = first;
+        first[0] = 9f;
         weight[0] = 123f;
         var error = Assert.Throws<InvalidOperationException>(copy.Restore);
-        Assert.Contains("separate", error.Message);
+        Assert.Contains("second", error.Message);
+        Assert.Equal(9f, first[0]);
         Assert.Equal(123f, weight[0]);
     }
 
-    /// <summary>A list that has to be built again, because one of its tensors has another size, keeps the weight it shares.</summary>
     [Fact]
-    public void Restore_RebuildsADeclaredListAroundTheWeightItShares()
+    public void Restore_RebuildsAResizedListKeepingLayerAndListAliases()
     {
         var layer = new GivenWeightsLayer(Filled(1, 0.1, Hidden, Hidden), Filled(2, 0.1, Hidden));
         using var network = Network(layer);
         var weight = layer.GetTrainableParameters()[0];
-        var own = Filled(3, 0.1, 2, Hidden);
-        float[] expectedWeight = weight.ToArray();
-        float[] expectedOwn = own.ToArray();
-        var list = new List<Tensor<float>> { weight, own };
-        network.TrainedStateDeclarations.Declare("mixed", () => list, value => list = value);
+        var initial = weight[0];
+        var shared = new Tensor<float>(new[] { 7f }, new[] { 1 });
+        List<Tensor<float>>? state = new() { weight, shared, shared, Filled(3, 0.1, 2) };
+        var last = state[3].ToArray();
+        network.TrainedStateDeclarations.Declare("list", () => state, value => state = value);
         var copy = new TrainedStateCopy<float>(network);
         copy.Capture();
-        list = new List<Tensor<float>> { weight, Filled(4, 0.1, 3, Hidden) };
+
         weight[0] = 123f;
-
+        shared[0] = 9f;
+        state[3] = Filled(4, 0.1, 3);
         copy.Restore();
-
-        Assert.Equal(2, list.Count);
-        Assert.Same(weight, list[0]);
-        Assert.Equal(expectedWeight, weight.ToArray());
-        Assert.Equal(new[] { 2, Hidden }, list[1].Shape.ToArray());
-        Assert.Equal(expectedOwn, list[1].ToArray());
+        Assert.NotNull(state);
+        Assert.Same(weight, state[0]);
+        Assert.Equal(initial, state[0][0]);
+        Assert.Same(shared, state[1]);
+        Assert.Same(state[1], state[2]);
+        Assert.Equal(7f, state[2][0]);
+        Assert.Equal(last, state[3].ToArray());
     }
 
     [Fact]

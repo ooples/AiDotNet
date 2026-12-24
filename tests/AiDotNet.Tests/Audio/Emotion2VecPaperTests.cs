@@ -43,6 +43,25 @@ public class Emotion2VecPaperTests
     }
 
     [Fact]
+    public void TrainingOptimizer_UsesUnclippedPaperDefaultsAndPreservesCallerClipping()
+    {
+        using var model = Create((nameof(Emotion2VecOptions.LearningRate), 0.0002));
+        var actual = ((IOwnTrainingSetup<double>)model).ResolveTrainingOptimizer();
+        Assert.Same(model.TrainingOptimizer, actual);
+        var settings = Assert.IsType<AiDotNet.Models.Options.AdamOptimizerOptions<double, Tensor<double>, Tensor<double>>>(actual.GetOptions());
+        Assert.Equal(0.0002, settings.InitialLearningRate);
+        Assert.False(settings.EnableGradientClipping);
+        Assert.Equal(0.0, NeuralNetworkBase<double>.EffectiveGlobalGradNormClip(actual, model.MaxGradNormValue));
+
+        var supplied = new AiDotNet.Optimizers.AdamOptimizer<double, Tensor<double>, Tensor<double>>(null,
+            new AiDotNet.Models.Options.AdamOptimizerOptions<double, Tensor<double>, Tensor<double>>
+            { EnableGradientClipping = true });
+        using var custom = Create(supplied);
+        Assert.Same(supplied, ((IOwnTrainingSetup<double>)custom).ResolveTrainingOptimizer());
+        Assert.True(NeuralNetworkBase<double>.EffectiveGlobalGradNormClip(supplied, custom.MaxGradNormValue) > 0.0);
+    }
+
+    [Fact]
     public void DisabledClipping_PreservesGradientsAndRespectsPositiveOverrides()
     {
         using var model = new GradientProbe();
@@ -52,26 +71,6 @@ public class Emotion2VecPaperTests
             Assert.Same(gradient, model.Clip(gradient));
         using (model.ScopeMaxGradNormOverride(2.5))
             Assert.Equal(new[] { 1.5, 2.0 }, model.Clip(gradient).ToArray());
-    }
-
-    /// <summary>The optimizer the model builds for itself does not clip either; one that the caller hands over keeps its setting.</summary>
-    [Fact]
-    public void DefaultOptimizer_DoesNotClip()
-    {
-        static bool Clips(Emotion2Vec<double> model)
-        {
-            var field = typeof(Emotion2Vec<double>).GetField("_optimizer",
-                System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
-            var optimizer = Assert.IsAssignableFrom<IGradientBasedOptimizer<double, Tensor<double>, Tensor<double>>>(field?.GetValue(model));
-            return Assert.IsAssignableFrom<AiDotNet.Models.Options.GradientBasedOptimizerOptions<double, Tensor<double>, Tensor<double>>>(optimizer.GetOptions())
-                .EnableGradientClipping;
-        }
-
-        using var own = Create();
-        Assert.False(Clips(own));
-        using var given = Create(new AiDotNet.Optimizers.AdamWOptimizer<double, Tensor<double>, Tensor<double>>(null,
-            new AiDotNet.Models.Options.AdamWOptimizerOptions<double, Tensor<double>, Tensor<double>> { EnableGradientClipping = true }));
-        Assert.True(Clips(given));
     }
 
     private static Tensor<double> Clips(int batch = 2)

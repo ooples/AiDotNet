@@ -211,6 +211,28 @@ internal sealed class Wav2Vec2Network<T>
     public LayerNormalizationLayer<T> EncoderNorm { get; }
     public List<EncoderLayer> EncoderLayers { get; } = new();
 
+    /// <summary>The fewest samples the feature encoder turns into one frame.</summary>
+    public int ReceptiveField
+    {
+        get
+        {
+            int receptive = 1;
+            var c = Configuration;
+            for (int i = c.ConvKernels.Length - 1; i >= 0; i--) receptive = (receptive - 1) * c.ConvStrides[i] + c.ConvKernels[i];
+            return receptive;
+        }
+    }
+
+    /// <summary>Right-pad each preprocessed waveform to one complete encoder frame.</summary>
+    internal Tensor<T> PadToReceptiveField(Tensor<T> waveform)
+    {
+        if (waveform.Rank > 2) waveform = _engine.Reshape(waveform, new[] { waveform.Shape[0], waveform.Length / waveform.Shape[0] });
+        int missing = ReceptiveField - waveform.Shape[^1];
+        if (missing <= 0) return waveform;
+        int[] padding = waveform.Rank == 1 ? new[] { missing } : new[] { waveform.Shape[0], missing };
+        return _engine.TensorConcatenate(new[] { waveform, new Tensor<T>(padding) }, waveform.Rank - 1);
+    }
+
     /// <summary>The number of frames the feature encoder makes of <paramref name="samples"/> samples.</summary>
     public int Frames(int samples)
     {
@@ -312,39 +334,8 @@ internal sealed class Wav2Vec2Network<T>
                 hidden = Encode(layer, hidden, training, random);
             states.Add(hidden);
         }
-        if (c.StableLayerNorm)
-        {
-            // The last layer's state is the encoder output, after the final norm, as transformers returns it.
-            hidden = EncoderNorm.Forward(hidden);
-            states[states.Count - 1] = hidden;
-        }
-
+        if (c.StableLayerNorm) hidden = EncoderNorm.Forward(hidden);
         return new Output(hidden, features, states, raw, applied);
-    }
-
-    /// <summary>The fewest samples the feature encoder turns into one frame.</summary>
-    public int ReceptiveField
-    {
-        get
-        {
-            int receptive = 1;
-            for (int i = Configuration.ConvKernels.Length - 1; i >= 0; i--)
-                receptive = ((receptive - 1) * Configuration.ConvStrides[i]) + Configuration.ConvKernels[i];
-            return receptive;
-        }
-    }
-
-    /// <summary>Waveforms <c>[S]</c> or <c>[B, S]</c>, with zeros after them when they are shorter than one frame needs.</summary>
-    public Tensor<T> PadToOneFrame(Tensor<T> waveform)
-    {
-        int field = ReceptiveField, length = waveform.Shape[waveform.Rank - 1];
-        if (waveform.Rank > 2 || length >= field) return waveform;
-        var padded = new Tensor<T>(waveform.Rank == 1 ? new[] { field } : new[] { waveform.Shape[0], field });
-        int rows = waveform.Rank == 1 ? 1 : waveform.Shape[0];
-        var source = waveform.Contiguous().AsSpan();
-        var target = padded.AsWritableSpan();
-        for (int r = 0; r < rows; r++) source.Slice(r * length, length).CopyTo(target.Slice(r * field, length));
-        return padded;
     }
 
     // The feature encoder's convolutions, [B, L, C].

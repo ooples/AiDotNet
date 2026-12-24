@@ -148,6 +148,12 @@ public partial class DecisionTreeRegression<T> : DecisionTreeRegressionBase<T>
         _random = AiDotNet.Helpers.FitSeed.Start(_options.Seed, out _);
     }
 
+    private void StartFitRandom()
+    {
+        _random = AiDotNet.Helpers.FitSeed.Start(_options.Seed, out int usedSeed);
+        UsedSeed = usedSeed;
+    }
+
     /// <summary>
     /// Trains the decision tree model using the provided input features and target values.
     /// </summary>
@@ -187,8 +193,7 @@ public partial class DecisionTreeRegression<T> : DecisionTreeRegressionBase<T>
     /// </remarks>
     public override void Train(Matrix<T> x, Vector<T> y)
     {
-        _random = AiDotNet.Helpers.FitSeed.Start(_options.Seed, out int usedSeed);
-        UsedSeed = usedSeed;
+        StartFitRandom();
         // Both builders index targets by feature row. A short y would leave the fast builder's copied
         // target array zero-padded, training silently on invented targets; TrainWithWeights already rejects it.
         if (x.Rows != y.Length)
@@ -389,8 +394,7 @@ public partial class DecisionTreeRegression<T> : DecisionTreeRegressionBase<T>
     /// </remarks>
     public void TrainWithWeights(Matrix<T> x, Vector<T> y, Vector<T> sampleWeights)
     {
-        _random = AiDotNet.Helpers.FitSeed.Start(_options.Seed, out int usedSeed);
-        UsedSeed = usedSeed;
+        StartFitRandom();
         // Validate inputs
         if (x.Rows != y.Length || x.Rows != sampleWeights.Length)
         {
@@ -930,6 +934,7 @@ public partial class DecisionTreeRegression<T> : DecisionTreeRegressionBase<T>
     /// <param name="rows">The training rows; not modified.</param>
     internal void TrainOnColumns(double[][] columns, double[] target, int[] rows)
     {
+        StartFitRandom();
         if (_options.SplitCriterion != SplitCriterion.VarianceReduction)
             throw new InvalidOperationException("Column training implements the variance-reduction criterion only.");
         foreach (var column in columns)
