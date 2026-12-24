@@ -90,6 +90,101 @@ internal static class MaskDinoSetLoss
     /// </summary>
     internal static Tensor<T> Loss<T>(MaskDinoNetwork<T> network, Tensor<T> image, Tensor<T> target, int classes, int? ignoreIndex,
         MaskDinoLossWeights weights, Tensor<T>? prompts = null, PromptTokens<T>? layout = null, bool training = false)
+        => Shares(network, new[] { (image, target) }, classes, ignoreIndex, weights, _ => prompts, _ => layout, () => training)(0);
+
+    /// <summary>
+    /// The training loss of <paramref name="network"/> on a batch split into <paramref name="parts"/> (each
+    /// <c>[b, C, H, W]</c> images with their targets), as each part's share: its images' terms, normalized over the whole
+    /// batch (the segments of every part; with SimOTA, each prediction's matched pairs over every part), with the
+    /// denoising slots sized by the whole batch's largest image. The shares sum to the loss of the whole batch in one
+    /// part, so accumulating their gradients gives that loss's gradient.
+    /// </summary>
+    /// <remarks>
+    /// Each image draws its denoising noise and sampled points from a generator of its own, seeded from
+    /// <see cref="MaskDinoNetwork{T}.TrainingRandom"/> once per image when this is called; its draws are then the same
+    /// however the batch is split. With SimOTA the matched pairs of every part are counted by a no-gradient pass over the
+    /// parts before the first share, inside <paramref name="isolate"/> (which puts back the random state that pass
+    /// advances). <paramref name="prompts"/> and <paramref name="layout"/> give a part's prompts by its image count.
+    /// </remarks>
+    internal static Func<int, Tensor<T>> Shares<T>(MaskDinoNetwork<T> network, IReadOnlyList<(Tensor<T> Image, Tensor<T> Target)> parts,
+        int classes, int? ignoreIndex, MaskDinoLossWeights weights, Func<int, Tensor<T>?> prompts, Func<int, PromptTokens<T>?> layout,
+        Func<bool> training, Func<IDisposable>? isolate = null)
+    {
+        if (parts is null || parts.Count == 0) throw new ArgumentException("The batch has no part.", nameof(parts));
+        var random = network.TrainingRandom;
+        var offsets = new int[parts.Count + 1];
+        for (int k = 0; k < parts.Count; k++) offsets[k + 1] = offsets[k] + parts[k].Image.Shape[0];
+        var seeds = new int[offsets[parts.Count]];
+        for (int i = 0; i < seeds.Length; i++) seeds[i] = random.Next();
+        int segments = 0, largest = 0;
+        foreach (var (image, target) in parts)
+            foreach (int count in SegmentCounts(target, classes, image.Shape[0], ignoreIndex))
+            {
+                segments += count;
+                largest = Math.Max(largest, count);
+            }
+
+        var whole = new Normalizers(Math.Max(1, segments), largest);
+        bool countPairs = parts.Count > 1 && (weights.SimOta || weights.IouWeight != 0);
+        Tensor<T> Part(int k, Normalizers normalizers)
+        {
+            var (image, target) = parts[k];
+            int b = image.Shape[0];
+            var draws = Draws.PerImage(Enumerable.Range(offsets[k], b).Select(i => AiDotNet.Tensors.Helpers.RandomHelper.CreateSeededRandom(seeds[i])).ToArray());
+            return PartLoss(network, image, target, classes, ignoreIndex, weights, prompts(b), layout(b), training(), draws, normalizers);
+        }
+
+        return k =>
+        {
+            if (k < 0 || k >= parts.Count) throw new ArgumentOutOfRangeException(nameof(k));
+            if (countPairs && whole.PairTotals is null)
+            {
+                // Each prediction's matched pairs over the whole batch, counted before any share is taken.
+                var totals = new List<int>();
+                using (isolate?.Invoke())
+                using (new NoGradScope<T>())
+                {
+                    for (int p = 0; p < parts.Count; p++)
+                    {
+                        var recorder = new Normalizers(whole.Segments, whole.LargestImage) { Recorded = new List<int>() };
+                        Part(p, recorder);
+                        var recorded = recorder.Recorded ?? throw new InvalidOperationException("The pass recorded no pairs.");
+                        if (p > 0 && recorded.Count != totals.Count)
+                            throw new InvalidOperationException("The parts of the batch produced different numbers of predictions.");
+                        for (int j = 0; j < recorded.Count; j++)
+                        {
+                            if (p == 0) totals.Add(0);
+                            totals[j] += recorded[j];
+                        }
+                    }
+                }
+
+                whole.PairTotals = totals.ToArray();
+            }
+
+            return Part(k, whole.Restart());
+        };
+    }
+
+    /// <summary>A training pair with its batch axis: an unbatched image <c>[C, H, W]</c> and its target get one.</summary>
+    internal static (Tensor<T> Image, Tensor<T> Target) Batched<T>((Tensor<T> Input, Tensor<T> Target) pair)
+    {
+        if (pair.Input.Rank == 4) return (pair.Input, pair.Target);
+        var engine = AiDotNetEngine.Current;
+        return (engine.Reshape(pair.Input, new[] { 1 }.Concat(pair.Input.Shape.ToArray()).ToArray()),
+            engine.Reshape(pair.Target, new[] { 1 }.Concat(pair.Target.Shape.ToArray()).ToArray()));
+    }
+
+    // The segment count of every image of a semantic target (each class present is one segment).
+    private static IEnumerable<int> SegmentCounts<T>(Tensor<T> target, int classes, int batch, int? ignoreIndex)
+    {
+        if (target.Rank < 3) throw new ArgumentException("The target must be batched [B, K, H, W] or [B, H, W].", nameof(target));
+        int height = target.Shape[target.Rank - 2], width = target.Shape[target.Rank - 1];
+        return Mask2FormerNetwork<T>.SemanticSegments(target, classes, batch, height, width, ignoreIndex).Select(s => s.Classes.Length);
+    }
+
+    private static Tensor<T> PartLoss<T>(MaskDinoNetwork<T> network, Tensor<T> image, Tensor<T> target, int classes, int? ignoreIndex,
+        MaskDinoLossWeights weights, Tensor<T>? prompts, PromptTokens<T>? layout, bool training, Draws draws, Normalizers whole)
     {
         var random = network.TrainingRandom;
         network.SetDropoutTraining(training);
@@ -107,15 +202,82 @@ internal static class MaskDinoSetLoss
             var labels = truth.Segments.Select(s => s.Classes).ToArray();
             var denoising = c.DenoisingQueries <= 0 ? null
                 : c.Uninext is not null
-                    ? MaskDinoDenoising.CreateContrastive(labels, truth.Boxes, c.DenoisingQueries, UninextBoxNoiseScale, random.NextDouble, random.Next)
+                    ? MaskDinoDenoising.CreateContrastive(labels, truth.Boxes, c.DenoisingQueries, UninextBoxNoiseScale, draws.Of, draws.IntegerOf,
+                        whole.LargestImage)
                     : MaskDinoDenoising.Create(labels, truth.Boxes, c.Classes, c.DenoisingQueries, MaskDinoDenoising.DefaultNoiseScale,
-                        random.NextDouble, random.Next);
+                        draws.Of, draws.IntegerOf, whole.LargestImage);
             return Loss(network.Decode(maskFeatures, levels, encoderOutput: true, denoising, fused, image.Shape[2], image.Shape[3], prompts, decodeLayout), truth,
-                weights, denoising, random.NextDouble, tokenLayout);
+                weights, denoising, draws, tokenLayout, whole);
         }
         finally
         {
             network.SetDropoutTraining(false);
+        }
+    }
+
+    /// <summary>The random draws of the loss: one stream for the batch (the reference's order), or one per image.</summary>
+    private sealed class Draws
+    {
+        private readonly Func<double>? _shared;
+        private readonly Random[]? _images;
+
+        private Draws(Func<double>? shared, Random[]? images)
+        {
+            _shared = shared;
+            _images = images;
+        }
+
+        internal static Draws? Shared(Func<double>? uniform) => uniform is null ? null : new Draws(uniform, null);
+
+        internal static Draws PerImage(Random[] images) => new(null, images);
+
+        internal bool IsPerImage => _images is not null;
+
+        internal Func<double> Of(int image)
+            => _images is { } images ? images[image].NextDouble
+                : _shared ?? throw new InvalidOperationException("The draws have no generator.");
+
+        internal Func<int, int> IntegerOf(int image)
+            => _images is { } images ? images[image].Next
+                : throw new InvalidOperationException("Shared draws have no integer generator.");
+    }
+
+    /// <summary>The normalizers of a loss over a whole batch, which a part of it divides by instead of its own.</summary>
+    private sealed class Normalizers
+    {
+        private int _call;
+
+        internal Normalizers(double segments, int largestImage)
+        {
+            Segments = segments;
+            LargestImage = largestImage;
+        }
+
+        /// <summary>The whole batch's segments (at least 1).</summary>
+        internal double Segments { get; }
+
+        /// <summary>The largest segment count of an image of the whole batch (the denoising groups' slots).</summary>
+        internal int LargestImage { get; }
+
+        /// <summary>The whole batch's matched pairs of each prediction, in the order the loss scores them.</summary>
+        internal int[]? PairTotals { get; set; }
+
+        /// <summary>Set to collect the part's own matched pairs of each prediction instead.</summary>
+        internal List<int>? Recorded { get; set; }
+
+        internal Normalizers Restart()
+        {
+            _call = 0;
+            return this;
+        }
+
+        // The matched pairs a prediction divides by: the whole batch's when counted, the part's own otherwise.
+        internal int Pairs(int own)
+        {
+            Recorded?.Add(own);
+            if (PairTotals is not { } totals) return own;
+            if (_call >= totals.Length) throw new InvalidOperationException("The part scored more predictions than the batch.");
+            return totals[_call++];
         }
     }
 
@@ -128,22 +290,22 @@ internal static class MaskDinoSetLoss
         if (predictions is null || predictions.Count == 0) throw new ArgumentException("The decoder produced no prediction.", nameof(predictions));
         var final = predictions[predictions.Count - 1];
         var truth = Targets<T>.Create(target, classes, final.MaskLogits.Shape[0], final.Height, final.Width, ignoreIndex, weights);
-        return Loss(predictions, truth, weights, denoising, uniform);
+        return Loss(predictions, truth, weights, denoising, Draws.Shared(uniform));
     }
 
     private static Tensor<T> Loss<T>(IReadOnlyList<MaskDinoPrediction<T>> predictions, Targets<T> truth, MaskDinoLossWeights weights,
-        MaskDinoDenoising? denoising, Func<double>? uniform, TokenTargets? tokens = null)
+        MaskDinoDenoising? denoising, Draws? draws, TokenTargets? tokens = null, Normalizers? whole = null)
     {
-        if (weights.Points is not null && uniform is null)
-            throw new ArgumentException("Point-sampled mask terms need a generator.", nameof(uniform));
+        if (weights.Points is not null && draws is null)
+            throw new ArgumentException("Point-sampled mask terms need a generator.", nameof(draws));
         var engine = AiDotNetEngine.Current;
-        double count = Math.Max(1, truth.Segments.Sum(s => s.Classes.Length));
+        double count = whole?.Segments ?? Math.Max(1, truth.Segments.Sum(s => s.Classes.Length));
         Tensor<T>? total = null;
         foreach (var prediction in predictions)
         {
-            total = Add(engine, total, PredictionLoss(engine, prediction, truth, count, weights, null, uniform, tokens));
+            total = Add(engine, total, PredictionLoss(engine, prediction, truth, count, weights, null, draws, tokens, whole));
             if (prediction.Denoising is { } known && denoising is not null)
-                total = Add(engine, total, PredictionLoss(engine, known, truth, count * denoising.Groups, weights, denoising.Pairs, uniform, tokens));
+                total = Add(engine, total, PredictionLoss(engine, known, truth, count * denoising.Groups, weights, denoising.Pairs, draws, tokens, whole));
         }
 
         return total ?? throw new InvalidOperationException("The decoder produced no prediction.");
@@ -253,7 +415,8 @@ internal static class MaskDinoSetLoss
     }
 
     private static Tensor<T> PredictionLoss<T>(IEngine engine, MaskDinoPrediction<T> prediction, Targets<T> truth, double count,
-        MaskDinoLossWeights w, Func<int, (int[] Segment, int[] Prediction)>? fixedPairs, Func<double>? uniform, TokenTargets? tokens = null)
+        MaskDinoLossWeights w, Func<int, (int[] Segment, int[] Prediction)>? fixedPairs, Draws? draws, TokenTargets? tokens = null,
+        Normalizers? whole = null)
     {
         var ops = MathHelper.GetNumericOperations<T>();
         var segments = truth.Segments;
@@ -287,7 +450,7 @@ internal static class MaskDinoSetLoss
             else
             {
                 // The matcher draws its shared uniform points for every image (torch.rand(1, num_points, 2)).
-                var shared = points is null ? null : MaskPointSampling.UniformCoordinates(points.Points, Uniform(uniform));
+                var shared = points is null ? null : MaskPointSampling.UniformCoordinates(points.Points, Uniform(draws, i));
                 if (m > 0 && w.SimOta && !prediction.ClassAgnostic)
                 {
                     // HungarianMatcherVL.forward_ota (the class-agnostic encoder output keeps the Hungarian matcher).
@@ -369,8 +532,29 @@ internal static class MaskDinoSetLoss
             // loss_masks over the batch's matched pairs at once: importance-sampled points of the detached predictions.
             var rows = sampledRows.Count == 1 ? sampledRows[0] : engine.TensorConcatenate(sampledRows.ToArray(), 0);
             int r = rows.Shape[0];
-            var coords = MaskPointSampling.UncertainCoordinates(rows.Cast<double>().ToArray(), r, prediction.Height, prediction.Width,
-                points, Uniform(uniform));
+            var hostRows = rows.Cast<double>().ToArray();
+            double[] coords;
+            if (draws is { IsPerImage: true })
+            {
+                // Each image's rows (contiguous, in image order) at points from that image's own draws.
+                int columns = prediction.Height * prediction.Width;
+                coords = new double[r * points.Points * 2];
+                for (int start = 0; start < r;)
+                {
+                    int image = sampledTruth[start].Image, end = start;
+                    while (end < r && sampledTruth[end].Image == image) end++;
+                    var own = new double[(end - start) * columns];
+                    Array.Copy(hostRows, start * columns, own, 0, own.Length);
+                    var imageCoords = MaskPointSampling.UncertainCoordinates(own, end - start, prediction.Height, prediction.Width,
+                        points, Uniform(draws, image));
+                    Array.Copy(imageCoords, 0, coords, start * points.Points * 2, imageCoords.Length);
+                    start = end;
+                }
+            }
+            else
+            {
+                coords = MaskPointSampling.UncertainCoordinates(hostRows, r, prediction.Height, prediction.Width, points, Uniform(draws, 0));
+            }
             var x = MaskPointSampling.Sample(rows, prediction.Height, prediction.Width, coords, points.Points, false);
             var y = new Tensor<double>(MaskPointSampling.SampleMatched(truth.Hosts, sampledTruth, truth.Height, truth.Width, coords, points.Points),
                 new[] { r, points.Points }).Cast<T>();
@@ -378,16 +562,18 @@ internal static class MaskDinoSetLoss
         }
 
         if (classLoss is null) throw new ArgumentException("The prediction has no image.", nameof(prediction));
+        // The matched pairs over the whole batch when this is a part of one (its own otherwise).
+        int pairNorm = whole?.Pairs(pairTotal) ?? pairTotal;
         if (w.SimOta)
         {
             // With OTA every term divides by the prediction's matched pairs (len(idx[0])); none matched gives a zero loss.
-            if (pairTotal == 0) return engine.TensorMultiplyScalar(classLoss, ops.Zero);
-            count = pairTotal;
+            if (pairNorm == 0) return engine.TensorMultiplyScalar(classLoss, ops.Zero);
+            count = pairNorm;
         }
 
         var total = engine.TensorMultiplyScalar(classLoss, ops.FromDouble(w.ClassWeight / count));
         if (iouLoss is not null)
-            total = engine.TensorAdd(total, engine.TensorMultiplyScalar(iouLoss, ops.FromDouble(w.IouWeight / pairTotal)));
+            total = engine.TensorAdd(total, engine.TensorMultiplyScalar(iouLoss, ops.FromDouble(w.IouWeight / pairNorm)));
         if (maskLoss is not null && diceLoss is not null)
         {
             total = engine.TensorAdd(total, engine.TensorMultiplyScalar(maskLoss, ops.FromDouble(w.MaskWeight / count)));
@@ -403,8 +589,8 @@ internal static class MaskDinoSetLoss
         return total;
     }
 
-    private static Func<double> Uniform(Func<double>? uniform)
-        => uniform ?? throw new ArgumentException("Point-sampled mask terms need a generator.", nameof(uniform));
+    private static Func<double> Uniform(Draws? draws, int image)
+        => draws?.Of(image) ?? throw new ArgumentException("Point-sampled mask terms need a generator.", nameof(draws));
 
     /// <summary>The summed per-row mean mask loss (BCE or sigmoid focal) and the summed Dice loss of logits
     /// <paramref name="x"/> <c>[P, C]</c> against (possibly soft) targets <paramref name="y"/> over <paramref name="columns"/>

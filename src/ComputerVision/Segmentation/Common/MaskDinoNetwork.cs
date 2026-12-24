@@ -1041,9 +1041,21 @@ internal sealed class MaskDinoDenoising
     [AiDotNet.Attributes.ScalarKernel("Host construction of the denoising queries from the ground truth.")]
     internal static MaskDinoDenoising? Create(IReadOnlyList<int[]> labels, IReadOnlyList<double[]> boxes, int classes, int denoisingQueries,
         double noiseScale, Func<double> uniform, Func<int, int> integer)
+        => Create(labels, boxes, classes, denoisingQueries, noiseScale, _ => uniform, _ => integer, null);
+
+    /// <summary>
+    /// <see cref="Create(IReadOnlyList{int[]}, IReadOnlyList{double[]}, int, int, double, Func{double}, Func{int, int})"/>
+    /// with each copy's draws taken from its image's generators (<paramref name="uniform"/> and <paramref name="integer"/> by
+    /// image), so an image's noise does not depend on the other images of the batch, and with the slots per group sized
+    /// by <paramref name="largestImage"/> (the largest segment count of an image of the whole batch this one is part of;
+    /// null for this batch's own).
+    /// </summary>
+    [AiDotNet.Attributes.ScalarKernel("Host construction of the denoising queries from the ground truth.")]
+    internal static MaskDinoDenoising? Create(IReadOnlyList<int[]> labels, IReadOnlyList<double[]> boxes, int classes, int denoisingQueries,
+        double noiseScale, Func<int, Func<double>> uniform, Func<int, Func<int, int>> integer, int? largestImage)
     {
         int batch = labels.Count;
-        int singlePad = batch == 0 ? 0 : labels.Max(l => l.Length);
+        int singlePad = largestImage ?? (batch == 0 ? 0 : labels.Max(l => l.Length));
         if (singlePad == 0 || denoisingQueries <= 0) return null;
         int groups = denoisingQueries / singlePad;
         if (groups == 0) return null;
@@ -1067,9 +1079,9 @@ internal sealed class MaskDinoDenoising
         if (noiseScale > 0)
         {
             var flip = new bool[known];
-            for (int e = 0; e < known; e++) flip[e] = uniform() < noiseScale * 0.5;
+            for (int e = 0; e < known; e++) flip[e] = uniform(image[e])() < noiseScale * 0.5;
             for (int e = 0; e < known; e++)
-                if (flip[e]) knownLabels[e] = integer(classes);
+                if (flip[e]) knownLabels[e] = integer(image[e])(classes);
 
             var noised = new double[known * 4];
             for (int e = 0; e < known; e++)
@@ -1077,7 +1089,7 @@ internal sealed class MaskDinoDenoising
                 double w = knownBoxes[e * 4 + 2], h = knownBoxes[e * 4 + 3];
                 double[] diff = { w / 2, h / 2, w, h };
                 for (int j = 0; j < 4; j++)
-                    noised[e * 4 + j] = Math.Min(1.0, Math.Max(0.0, knownBoxes[e * 4 + j] + (uniform() * 2 - 1) * diff[j] * noiseScale));
+                    noised[e * 4 + j] = Math.Min(1.0, Math.Max(0.0, knownBoxes[e * 4 + j] + (uniform(image[e])() * 2 - 1) * diff[j] * noiseScale));
             }
 
             knownBoxes = noised;
@@ -1114,9 +1126,19 @@ internal sealed class MaskDinoDenoising
     [AiDotNet.Attributes.ScalarKernel("Host construction of the contrastive denoising queries from the ground truth.")]
     internal static MaskDinoDenoising? CreateContrastive(IReadOnlyList<int[]> labels, IReadOnlyList<double[]> boxes, int denoisingNumber,
         double boxNoiseScale, Func<double> uniform, Func<int, int> integer)
+        => CreateContrastive(labels, boxes, denoisingNumber, boxNoiseScale, _ => uniform, _ => integer, null);
+
+    /// <summary>
+    /// <see cref="CreateContrastive(IReadOnlyList{int[]}, IReadOnlyList{double[]}, int, double, Func{double}, Func{int, int})"/>
+    /// with each copy's draws taken from its image's generators, and the slots sized by <paramref name="largestImage"/>
+    /// (the whole batch's largest image, or null for this batch's own).
+    /// </summary>
+    [AiDotNet.Attributes.ScalarKernel("Host construction of the contrastive denoising queries from the ground truth.")]
+    internal static MaskDinoDenoising? CreateContrastive(IReadOnlyList<int[]> labels, IReadOnlyList<double[]> boxes, int denoisingNumber,
+        double boxNoiseScale, Func<int, Func<double>> uniform, Func<int, Func<int, int>> integer, int? largestImage)
     {
         int batch = labels.Count;
-        int single = batch == 0 ? 0 : labels.Max(l => l.Length);
+        int single = largestImage ?? (batch == 0 ? 0 : labels.Max(l => l.Length));
         if (single == 0 || denoisingNumber <= 0) return null;
         int groups = Math.Max(1, 2 * denoisingNumber / (2 * single));
 
@@ -1139,9 +1161,9 @@ internal sealed class MaskDinoDenoising
         if (boxNoiseScale > 0)
         {
             var sign = new double[known * 4];
-            for (int j = 0; j < sign.Length; j++) sign[j] = integer(2) * 2.0 - 1.0;
+            for (int j = 0; j < sign.Length; j++) sign[j] = integer(image[j / 4])(2) * 2.0 - 1.0;
             var part = new double[known * 4];
-            for (int j = 0; j < part.Length; j++) part[j] = uniform();
+            for (int j = 0; j < part.Length; j++) part[j] = uniform(image[j / 4])();
             var noised = new double[known * 4];
             for (int e = 0; e < known; e++)
             {

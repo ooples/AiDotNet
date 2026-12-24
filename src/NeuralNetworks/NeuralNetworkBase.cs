@@ -9012,11 +9012,19 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         List<Tensor<T>>? mpTargets = null;
         bool mpRestored = true;
         var outerLogicalExamples = AccumulationLogicalBatchExamples;
+        var outerAccumulatingBatch = AccumulatingBatch;
 
         try
         {
             AccumulationLogicalBatchExamples = logicalExamples;
-            if (TryTrainAccumulatedCompiled(preparedMicroBatches, loss, selectedParameters, resolvedOptimizer))
+            // A declared objective normalized over the whole batch: each micro-batch's share, weighted as this step
+            // weights its micro-batches.
+            AccumulatingBatch = BeginAccumulatedBatch(null, preparedMicroBatches,
+                k => DistributedTraining.DistributedTapeCoordinator<T>.CountValidElements(preparedMicroBatches[k].Target, loss));
+            // That share is evaluated on the host (its whole-batch normalizers and per-image draws); a compiled plan
+            // would replay the first micro-batch's.
+            if (AccumulatingBatch is null
+                && TryTrainAccumulatedCompiled(preparedMicroBatches, loss, selectedParameters, resolvedOptimizer))
             {
                 DropGpuActivationCacheForEagerStep();
                 return;
@@ -9147,6 +9155,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         finally
         {
             AccumulationLogicalBatchExamples = outerLogicalExamples;
+            AccumulatingBatch = outerAccumulatingBatch;
             RestoreMixedPrecisionMasterWeights(mpSnapshots, mpTargets, ref mpRestored);
             if (!wasTraining) SetTrainingMode(false);
         }
@@ -10761,11 +10770,27 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         bool wasTraining = IsTrainingMode;
         if (!wasTraining) SetTrainingMode(true);
         var outerLogicalExamples = AccumulationLogicalBatchExamples;
+        var outerAccumulatingBatch = AccumulatingBatch;
         try
         {
             int n = input.Shape[0];
             AccumulationLogicalBatchExamples = n;
             int nChunks = (n + batchSize - 1) / batchSize;
+            // A declared objective normalized over the whole batch sees every part before the first trains, so the parts
+            // are cut first; each part's loss is weighted by its rows below.
+            List<(Tensor<T> Input, Tensor<T> Target)>? parts = null;
+            if (SplitsDeclaredObjectiveOverBatch)
+            {
+                parts = new List<(Tensor<T> Input, Tensor<T> Target)>(nChunks);
+                for (int start = 0; start < n; start += batchSize)
+                {
+                    int end = Math.Min(start + batchSize, n);
+                    parts.Add((SliceAlongAxis0(input, start, end), SliceAlongAxis0(target, start, end)));
+                }
+
+                var cut = parts;
+                AccumulatingBatch = BeginAccumulatedBatch(input, cut, k => cut[k].Input.Shape[0]);
+            }
             Dictionary<Tensor<T>, Tensor<T>>? accumGrads = null;
             int totalSamples = 0;
 
@@ -10794,8 +10819,8 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
                 int end = Math.Min(start + batchSize, n);
                 int chunkSamples = end - start;
                 totalSamples += chunkSamples;
-                var xChunk = SliceAlongAxis0(input, start, end);
-                var yChunk = SliceAlongAxis0(target, start, end);
+                var xChunk = parts is null ? SliceAlongAxis0(input, start, end) : parts[chunkIdx].Input;
+                var yChunk = parts is null ? SliceAlongAxis0(target, start, end) : parts[chunkIdx].Target;
 
                 using var tape = new GradientTape<T>(Training.TrainingTapeOptions.Step);
                 Tensor<T> lossTensor;
@@ -10934,6 +10959,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         finally
         {
             AccumulationLogicalBatchExamples = outerLogicalExamples;
+            AccumulatingBatch = outerAccumulatingBatch;
             if (!wasTraining) SetTrainingMode(false);
         }
     }
@@ -16226,6 +16252,96 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         }
 
         return () => Engine.Reshape(objective.Loss(data), new[] { 1 });
+    }
+
+    /// <summary>
+    /// Whether this model's <see cref="DeclaredMicroBatchObjective"/> is normalized over the whole accumulated batch (the
+    /// target segments of every part, say) instead of over each micro-batch. Accumulation then hands the step's parts to
+    /// <see cref="AccumulatingBatch"/> before the first part trains, and the override returns each part's share through
+    /// it, so the accumulated gradient is the gradient of one step on the whole batch.
+    /// </summary>
+    private protected virtual bool SplitsDeclaredObjectiveOverBatch => false;
+
+    /// <summary>
+    /// The accumulated step in progress while a model that splits its declared objective over the batch trains one
+    /// (<see cref="SplitsDeclaredObjectiveOverBatch"/>); null otherwise.
+    /// </summary>
+    private protected AccumulatedBatch? AccumulatingBatch { get; private set; }
+
+    // The split of a declared objective over an accumulated step's parts, or null when the model does not split it.
+    // weight(k) is the weight the step's loop gives part k's loss (its rows, or the elements the loss counts).
+    private AccumulatedBatch? BeginAccumulatedBatch(Tensor<T>? whole, IReadOnlyList<(Tensor<T> Input, Tensor<T> Target)> parts,
+        Func<int, double> weight)
+    {
+        if (parts.Count == 0 || !SplitsDeclaredObjectiveOverBatch) return null;
+        var weights = new double[parts.Count];
+        for (int k = 0; k < weights.Length; k++) weights[k] = weight(k);
+        return new AccumulatedBatch(GetType().Name, whole, parts, weights);
+    }
+
+    /// <summary>
+    /// The parts of one accumulated step, for a declared objective normalized over all of them. The step's loop takes the
+    /// weighted mean of its parts' losses; each share is scaled so that mean is the sum of the shares, which is the
+    /// objective of the whole batch in one step.
+    /// </summary>
+    private protected sealed class AccumulatedBatch
+    {
+        private readonly Tensor<T>? _whole;
+        private readonly double[] _scale;
+        private Func<int, Tensor<T>>? _shares;
+
+        internal AccumulatedBatch(string model, Tensor<T>? whole, IReadOnlyList<(Tensor<T> Input, Tensor<T> Target)> parts,
+            double[] weights)
+        {
+            _whole = whole;
+            Parts = parts;
+            double total = 0;
+            foreach (double w in weights) total += w;
+            _scale = new double[weights.Length];
+            for (int k = 0; k < weights.Length; k++)
+            {
+                // A part the loop gives no weight would drop its share of the objective.
+                if (!(weights[k] > 0))
+                    throw new InvalidOperationException(
+                        $"{model} normalizes its objective over the accumulated batch, but part {k} has no target the step can weight.");
+                _scale[k] = total / weights[k];
+            }
+        }
+
+        /// <summary>The step's parts, in order; together they are the batch one step without accumulation trains.</summary>
+        internal IReadOnlyList<(Tensor<T> Input, Tensor<T> Target)> Parts { get; }
+
+        /// <summary>
+        /// The objective of <paramref name="input"/> when it is one of the step's parts (that part's share, scaled for
+        /// the loop's weighted mean) or the step's whole input (the sum of the shares); null for any other tensor.
+        /// </summary>
+        /// <param name="input">The input the step evaluates, compared by reference.</param>
+        /// <param name="split">Each part's share of the whole batch's objective, by part index. Called once per step, on
+        /// the first evaluation, so the draws it makes are the step's and the same on every evaluation.</param>
+        internal Func<Tensor<T>>? ObjectiveOf(Tensor<T> input,
+            Func<IReadOnlyList<(Tensor<T> Input, Tensor<T> Target)>, Func<int, Tensor<T>>> split)
+        {
+            int part = -1;
+            for (int k = 0; k < Parts.Count && part < 0; k++)
+                if (ReferenceEquals(Parts[k].Input, input)) part = k;
+            if (part < 0 && (_whole is null || !ReferenceEquals(_whole, input))) return null;
+            return () =>
+            {
+                var shares = _shares ??= split(Parts);
+                var engine = AiDotNetEngine.Current;
+                if (part < 0)
+                {
+                    var total = shares(0);
+                    for (int k = 1; k < Parts.Count; k++) total = engine.TensorAdd(total, shares(k));
+                    return total;
+                }
+
+                var share = shares(part);
+                return _scale[part] == 1.0
+                    ? share
+                    : engine.TensorMultiplyScalar(share, MathHelper.GetNumericOperations<T>().FromDouble(_scale[part]));
+            };
+        }
     }
 
     private bool _applyingLearningRule;

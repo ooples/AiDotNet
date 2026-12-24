@@ -1149,24 +1149,78 @@ public class MaskQueryTransformerArchitectureTests
         var objective = (ITrainingObjectiveProvider<double>)model;
         Assert.Equal(objective.EvaluateTrainingObjective(a, y), objective.EvaluateTrainingObjective(a, y));
 
-        Tensor<double> NativeLoss(Tensor<double> x) => model switch
-        {
-            MaskDINO<double> dino => dino.SetPredictionLoss(x, y),
-            MixedQueryTransformer<double> mixed => mixed.SetPredictionLoss(x, y),
-            UNINEXT<double> uni => uni.SetPredictionLoss(x, y),
-            _ => throw new InvalidOperationException(),
-        };
-        model.SetTrainingMode(true);
-        double expected;
-        using (model.BeginObjectiveEvaluation())
-        using (new NoGradScope<double>())
-            expected = (NativeLoss(a).ToArray()[0] + NativeLoss(b).ToArray()[0]) / 2;
+        // Accumulation over two parts with different numbers of target masks (3 and 2) trains the set-prediction loss with
+        // the whole batch's normalizers (5 masks; for UNINEXT each prediction's matched pairs over both images), the
+        // denoising slots of the batch's largest image and each image's own draws, so its gradient is the gradient of one
+        // step on the whole batch. On c0ee09d4a1 each part normalized by its own masks and the step averaged the parts
+        // (0.5 * (g3 / 3 + g2 / 2) instead of (g3 + g2) / 5), sized the second part's denoising groups by its own 2 masks,
+        // and drew both parts' noise and points from one shared stream in part order.
         var engine = AiDotNetEngine.Current;
-        model.TrainWithGradientAccumulation(engine.TensorConcatenate(new[] { a, b }, 0),
-            engine.TensorConcatenate(new[] { y, y }, 0), batchSize: 1);
-        Assert.Equal(expected, model.GetLastLoss(), 8);
+        var x = engine.TensorConcatenate(new[] { a, b }, 0);
+        var targets = engine.TensorConcatenate(new[] { y, TwoSegmentTarget() }, 0);
+        using var whole = DropoutFreeModel(name);
+        using var parts = DropoutFreeModel(name);
+        Assert.Equal(whole.GetParameters().ToArray(), parts.GetParameters().ToArray());
+
+        whole.Train(x, targets);
+        parts.TrainWithGradientAccumulation(x, targets, batchSize: 1);
+
+        var expected = whole.GetParameterGradients().ToArray();
+        var actual = parts.GetParameterGradients().ToArray();
+        Assert.Equal(expected.Length, actual.Length);
+        Assert.Contains(expected, v => v != 0);
+        for (int i = 0; i < expected.Length; i++)
+            Assert.True(Math.Abs(expected[i] - actual[i]) <= 1e-10 * Math.Max(1.0, Math.Abs(expected[i])),
+                $"Gradient {i}: one step {expected[i]}, accumulated {actual[i]}.");
+        var before = whole.GetParameters().ToArray();
+        var after = parts.GetParameters().ToArray();
+        for (int i = 0; i < before.Length; i++)
+            Assert.True(Math.Abs(before[i] - after[i]) <= 1e-10 * Math.Max(1.0, Math.Abs(before[i])),
+                $"Parameter {i}: one step {before[i]}, accumulated {after[i]}.");
+        Assert.Equal(whole.GetLastLoss(), parts.GetLastLoss(), 10);
     }
 
+    /// <summary>A model of the family with every dropout off (the deformable layers' and UNINEXT's fusion dropout) and
+    /// no gradient clip, so two training paths differ only in the gradient they compute.</summary>
+    private static SegmentationModelBase<double> DropoutFreeModel(string name)
+    {
+        switch (name)
+        {
+            case "MaskDINO":
+                return new MaskDINO<double>(Arch(), options: new MaskDINOOptions
+                {
+                    NumClasses = Classes, ArchitectureOverride = TinyMaskDino(TinyResNet(), 4, 0, false), Seed = 7, DropRate = 0,
+                    MaxGradNorm = 0,
+                });
+            case "MixedQueryTransformer":
+                return new MixedQueryTransformer<double>(Arch(), options: new MixedQueryTransformerOptions
+                {
+                    NumClasses = Classes, ArchitectureOverride = TinyMaskDino(TinyResNet(), 4, 2, false) with { TextDim = 12 }, Seed = 7,
+                    DropRate = 0, MaxGradNorm = 0,
+                });
+            case "UNINEXT":
+                return new UNINEXT<double>(Arch(), options: new UNINEXTOptions
+                {
+                    NumClasses = Classes,
+                    ArchitectureOverride = TinyUninext() with { Uninext = new UninextHeadConfiguration(16, 32, 4, FusionDropout: 0) },
+                    Seed = 7, DropRate = 0, MaxGradNorm = 0,
+                });
+            default:
+                throw new ArgumentOutOfRangeException(nameof(name));
+        }
+    }
+
+    /// <summary>A one-hot target with two segments: left half class 0, right half class 1.</summary>
+    private static Tensor<double> TwoSegmentTarget()
+    {
+        var y = new Tensor<double>(new[] { 1, Classes, Size, Size });
+        for (int r = 0; r < Size; r++)
+            for (int c = 0; c < Size; c++)
+                y[0, c < Size / 2 ? 0 : 1, r, c] = 1;
+        return y;
+    }
+
+    [Fact]
     [Fact]
     public void U2Seg_AccumulationUpdatesCascadeAlongsideTheSemanticHead()
     {

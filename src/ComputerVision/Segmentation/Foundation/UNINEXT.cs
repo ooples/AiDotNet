@@ -595,18 +595,23 @@ public partial class UNINEXT<T> : Common.PanopticSegmentationBase<T>, AiDotNet.I
     private protected override bool LearningRuleTakesStep(Tensor<T> input, Tensor<T> target)
         => _usesSetPredictionLoss && _network is not null;
 
+    private protected override bool SplitsDeclaredObjectiveOverBatch => _usesSetPredictionLoss && _network is not null;
+
+    // Under gradient accumulation each part's share of the whole batch's set-prediction loss (MaskDinoSetLoss.Shares).
     private protected override Func<Tensor<T>>? DeclaredMicroBatchObjective(Tensor<T> input, Tensor<T> target)
-        => LearningRuleTakesStep(input, target) ? () => SetPredictionLoss(input, target) : null;
+        => !LearningRuleTakesStep(input, target) ? null
+            : AccumulatingBatch?.ObjectiveOf(input, SetPredictionShares) ?? (() => SetPredictionLoss(input, target));
 
     /// <summary>The set-prediction loss of one training batch, recomputed from the input.</summary>
-    internal Tensor<T> SetPredictionLoss(Tensor<T> input, Tensor<T> expected)
+    internal Tensor<T> SetPredictionLoss(Tensor<T> input, Tensor<T> expected) => SetPredictionShares(new[] { (input, expected) })(0);
+
+    // The set-prediction loss of a batch given in parts, as each part's share: normalized over every part, with each
+    // image's draws from its own generator, so the shares sum to the loss of the batch in one part.
+    private Func<int, Tensor<T>> SetPredictionShares(IReadOnlyList<(Tensor<T> Input, Tensor<T> Target)> parts)
     {
         var network = _network ?? throw new InvalidOperationException("The native network is not initialized.");
-        bool hasBatch = input.Rank == 4;
-        var batched = hasBatch ? input : AddBatchDimension(input);
-        var target = hasBatch ? expected : Engine.Reshape(expected, new[] { 1 }.Concat(expected.Shape.ToArray()).ToArray());
-        return Common.MaskDinoSetLoss.Loss(network, batched, target, _options.NumClasses, _options.IgnoreIndex,
-            Common.MaskDinoLossWeights.Uninext, ClassPrompts(batched.Shape[0]), ClassTokens(batched.Shape[0]), training: IsTrainingMode);
+        return Common.MaskDinoSetLoss.Shares(network, parts.Select(part => Common.MaskDinoSetLoss.Batched(part)).ToList(), _options.NumClasses,
+            _options.IgnoreIndex, Common.MaskDinoLossWeights.Uninext, b => ClassPrompts(b), b => ClassTokens(b), () => IsTrainingMode, () => BeginObjectiveEvaluation());
     }
 
     /// <inheritdoc/>
