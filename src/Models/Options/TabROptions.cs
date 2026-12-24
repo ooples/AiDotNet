@@ -1,3 +1,5 @@
+using AiDotNet.NeuralNetworks.Tabular;
+
 namespace AiDotNet.Models.Options;
 
 /// <summary>
