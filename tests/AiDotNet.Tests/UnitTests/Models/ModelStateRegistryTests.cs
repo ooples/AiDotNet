@@ -238,6 +238,22 @@ public sealed class ModelStateRegistryTests
         Assert.Equal(payload.Length, payload.Position);
     }
 
+    /// <summary>A setting that is not saved keeps the loading model's value, also when it was empty at saving time.</summary>
+    [Fact]
+    public void SettingNotSaved_KeepsTheLoadingValue_WhenItWasEmptyInTheSavedModel()
+    {
+        var live = new ArrayOptions { RowNumbers = new[] { 4, 5 }, Marked = "mine", Counts = new[] { 1 } };
+        string notice = NoticeOf(() => RoundTrip(new ArrayOptions { Label = "saved" }, live));
+
+        Assert.Equal("saved", live.Label);
+        Assert.Null(live.Counts);
+        Assert.Equal(new[] { 4, 5 }, live.RowNumbers);
+        Assert.Equal("mine", live.Marked);
+        Assert.Contains(nameof(ArrayOptions.RowNumbers), notice);
+        Assert.Contains(nameof(ArrayOptions.Marked), notice);
+        Assert.Equal(string.Empty, NoticeOf(() => RoundTrip(new ArrayOptions(), new ArrayOptions())));
+    }
+
     private static void RoundTrip<TSource, TLive>(TSource source, TLive live)
         where TSource : class where TLive : class
     {
