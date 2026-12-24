@@ -388,7 +388,7 @@ public partial class MaskRCNN<T> : InstanceSegmenterBase<T>, IHostProposalVision
         var loss = _rpn.Loss(regions, gold, WholeInput(input), _lossOptions, random);
         var samples = _rpn.Proposals(regions, WholeInput(input), _settings.TrainingCandidates, _settings.TrainingProposals)
             .Select((proposals, b) => RcnnBoxHead<T>.Sample(proposals, gold[b], targets[b].Select(target => target.ClassId).ToList(), _lossOptions, random,
-                assignBestToItsObject: _settings.AssignsBestToItsObject)).ToList();
+                matchLowQuality: _settings.AssignsBestToItsObject ? true : null)).ToList();
         var (boxes, owners) = RcnnBoxHead<T>.Join(samples.Select(sample => sample.Boxes).ToList());
         var (logits, deltas) = _boxHead.Forward(pyramid, _backbone.Strides, boxes, owners);
         loss = Engine.TensorAdd(loss, _boxHead.Loss(logits, deltas, samples, gold, _lossOptions));

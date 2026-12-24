@@ -89,14 +89,21 @@ internal sealed class RcnnBoxHead<T> : CvParameterModule<T>
     /// <c>select_training_samples</c>: adds the objects to an image's proposals, matches them and draws the balanced sample
     /// the head trains on.
     /// </summary>
+    /// <param name="proposals">The image's proposals.</param>
+    /// <param name="gold">Its objects.</param>
+    /// <param name="goldClasses">The objects' classes.</param>
+    /// <param name="options">Thresholds and sample size.</param>
+    /// <param name="random">Draws the sample.</param>
+    /// <param name="matchLowQuality">With a value, MMDetection's assignment, in which every added object is its own; the value is its
+    /// <c>match_low_quality</c>: whether an object takes the proposals that overlap it the most from another object.</param>
     internal static Regions Sample(double[] proposals, IReadOnlyList<double[]> gold, IReadOnlyList<int> goldClasses,
-        TwoStageDetectionLossOptions options, Random random, bool assignBestToItsObject = false)
+        TwoStageDetectionLossOptions options, Random random, bool? matchLowQuality = null)
     {
         var boxes = proposals.Concat(gold.SelectMany(g => g)).ToArray();
         double threshold = options.StageForegroundIoU[0];
-        var matches = assignBestToItsObject
+        var matches = matchLowQuality is { } keepBest
             // MMDetection matches the proposals alone, and every added object is its own.
-            ? RcnnBoxes.Match(proposals, gold, threshold, threshold, keepBestOfEachObject: true, assignFrom: threshold)
+            ? RcnnBoxes.Match(proposals, gold, threshold, threshold, keepBestOfEachObject: keepBest, assignFrom: threshold)
                 .Concat(Enumerable.Range(0, gold.Count)).ToArray()
             : RcnnBoxes.Match(boxes, gold, threshold, threshold, keepBestOfEachObject: false);
         if (gold.Count > 0 && options.RoiBackgroundIoULow > 0)
