@@ -40,6 +40,9 @@ internal sealed partial class ForecasterTimeSeriesView<T> : TimeSeriesModelBase<
     private double[] _covariateMeans = Array.Empty<double>();
     private double[] _covariateDeviations = Array.Empty<double>();
     private int _trainedLength;
+    // The last training threw part-way: weights, series and scale no longer belong together.
+    [Scratch]
+    private bool _trainingFailed;
 
     /// <summary>For loading a saved model: the network comes from the saved data.</summary>
     public ForecasterTimeSeriesView()
@@ -165,6 +168,22 @@ internal sealed partial class ForecasterTimeSeriesView<T> : TimeSeriesModelBase<
     }
 
     protected override void TrainCore(Matrix<T> x, Vector<T> y)
+    {
+        _trainingFailed = true;
+        try
+        {
+            Fit(x, y);
+            _trainingFailed = false;
+        }
+        catch (OperationCanceledException)
+        {
+            // A cancelled training counts as trained, with the epochs it got to.
+            _trainingFailed = false;
+            throw;
+        }
+    }
+
+    private void Fit(Matrix<T> x, Vector<T> y)
     {
         int lookback = Lookback, horizon = Horizon, samples = y.Length - lookback - horizon + 1;
         _series = y.Clone();
@@ -445,9 +464,18 @@ internal sealed partial class ForecasterTimeSeriesView<T> : TimeSeriesModelBase<
 
     private void RequireTrained()
     {
+        RequireNoFailedTraining();
         // Without training the trend is zero and the scale one, so the network gets the raw history.
         if (_series.Length == 0 && !Network.ForecastsWithoutTraining)
             throw new InvalidOperationException("The model must be trained before forecasting.");
+    }
+
+    private void RequireNoFailedTraining()
+    {
+        if (_trainingFailed)
+            throw new InvalidOperationException(
+                "The last training of this model failed part-way, so its weights are neither the new nor the earlier ones. " +
+                "Train it again, or load a saved model.");
     }
 
     private Vector<T> Guarded(double[] values) => GuardPredictions(Tensor<T>.FromVector(ArimaEstimation.ToVector<T>(values)));
@@ -669,6 +697,7 @@ internal sealed partial class ForecasterTimeSeriesView<T> : TimeSeriesModelBase<
 
     protected override void SerializeCore(BinaryWriter writer)
     {
+        RequireNoFailedTraining();
         writer.Write(_network is not null);
         if (_network is null) return;
         var type = _network.GetType();
@@ -742,6 +771,7 @@ internal sealed partial class ForecasterTimeSeriesView<T> : TimeSeriesModelBase<
         sampling.LowerTail = ReadTail(reader, _sampling.LowerTail);
         sampling.UpperTail = ReadTail(reader, _sampling.UpperTail);
         _sampling = sampling;
+        _trainingFailed = false;
     }
 
     private static void WriteTail(BinaryWriter writer, ForecastTailOptions? tail)

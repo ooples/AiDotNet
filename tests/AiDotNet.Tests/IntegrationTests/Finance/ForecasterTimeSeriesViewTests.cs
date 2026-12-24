@@ -61,6 +61,25 @@ public class ForecasterTimeSeriesViewTests
         }
     }
 
+    /// <summary>A network whose training step throws, or cancels, once it has run the given number of steps.</summary>
+    private sealed class InterruptedNetwork : TCN<double>
+    {
+        public InterruptedNetwork()
+            : base(Architecture(), Settings(), Optimizer(3))
+        {
+        }
+
+        public int StepsLeft { get; set; } = int.MaxValue;
+
+        public Func<Exception> Interruption { get; set; } = () => new InvalidOperationException("step failed");
+
+        public override void Train(Tensor<double> input, Tensor<double> expectedOutput)
+        {
+            if (StepsLeft-- <= 0) throw Interruption();
+            base.Train(input, expectedOutput);
+        }
+    }
+
     private static (Matrix<double> Times, Vector<double> Series) Data()
     {
         var times = new Matrix<double>(Length, 1);
@@ -99,6 +118,49 @@ public class ForecasterTimeSeriesViewTests
         double[] halved = trained.Select(value => value / 2).ToArray();
         view.SetParameters(new Vector<double>(halved));
         Assert.Equal(halved, network.GetParameters().ToArray());
+    }
+
+    [Theory(Timeout = 120000)]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AFailedTraining_LeavesNoModelToForecastWith(bool trainedBefore)
+    {
+        await Task.Yield();
+        var (times, series) = Data();
+        var network = new InterruptedNetwork();
+        var view = (TimeSeriesModelBase<double>)network.AsTimeSeriesModel();
+        if (trainedBefore)
+        {
+            view.Train(times, series);
+            Assert.Equal(5, view.Forecast(series, 5).Length);
+        }
+
+        network.StepsLeft = 2;
+        Assert.Equal("step failed", Assert.Throws<InvalidOperationException>(() => view.Train(times, series)).Message);
+
+        foreach (Action use in new Action[]
+        {
+            () => view.Forecast(series, 5), () => view.PredictSingle(series), () => view.Serialize(),
+        })
+            Assert.Contains("failed part-way", Assert.Throws<InvalidOperationException>(use).Message);
+        Assert.Throws<InvalidOperationException>(() => view.Predict(Times(Length, 5)));
+
+        network.StepsLeft = int.MaxValue;
+        view.Train(times, series);
+        Assert.Equal(5, view.Forecast(series, 5).Length);
+    }
+
+    [Fact(Timeout = 120000)]
+    public async Task ACancelledTraining_StillForecasts()
+    {
+        await Task.Yield();
+        var (times, series) = Data();
+        var network = new InterruptedNetwork { StepsLeft = 2, Interruption = () => new OperationCanceledException() };
+        var view = (TimeSeriesModelBase<double>)network.AsTimeSeriesModel();
+
+        view.Train(times, series);
+
+        Assert.Equal(5, view.Forecast(series, 5).Length);
     }
 
     [Fact(Timeout = 120000)]
