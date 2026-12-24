@@ -258,6 +258,24 @@ public abstract class ReinforcementLearningTestBase<T>
         return false;
     }
 
+    /// <summary>
+    /// <c>GetOptions()</c> must hand back the options object the model reads, not another one its base class made.
+    /// </summary>
+    [ScaledFact(120000)]
+    public async Task GetOptions_ReturnsTheOptionsTheModelUses()
+    {
+        await Task.Yield();
+        var model = CreateModel();
+        try
+        {
+            ReportedOptions.AssertOwn(model);
+        }
+        finally
+        {
+            (model as IDisposable)?.Dispose();
+        }
+    }
+
     [ScaledFact(60000)]
     public async Task ActionSelection_ShouldBeFinite()
     {
