@@ -282,6 +282,14 @@ public partial class RepViTSAM<T> : Common.PromptableSegmentationBase<T>, Founda
     }
 
     /// <inheritdoc />
+    /// <remarks>Native prediction returns one mask at the input resolution, independent of the last decoder layer.</remarks>
+    public override int[] GetOutputShape() => _useNativeMode ? new[] { 1, _height, _width } : base.GetOutputShape();
+
+    /// <inheritdoc />
+    public override Dictionary<int, Tensor<T>> GetLayerActivations(Tensor<T> input) =>
+        _useNativeMode ? Network.ObserveLayerActivations(() => Predict(input)) : base.GetLayerActivations(input);
+
+    /// <inheritdoc />
     public override Dictionary<string, Tensor<T>> GetNamedLayerActivations(Tensor<T> input) => ObservedLayerActivations(input);
 
     /// <inheritdoc />

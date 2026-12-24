@@ -421,20 +421,11 @@ public class ActiveLearner<T, TInput, TOutput> : IActiveLearner<T, TInput, TOutp
                 correct++;
             }
 
-            // Compute loss using model's loss function
-            try
-            {
-                sampleLosses.Add(ComputeSampleLoss(predicted, expected));
-            }
-            catch
-            {
-                // Loss computation may not be available for all model types
-            }
+            // A partial sum divided by the full sample count would understate the loss.
+            sampleLosses.Add(ComputeSampleLoss(predicted, expected));
         }
 
-        T totalLoss = sampleLosses.Count > 0
-            ? AiDotNetEngine.Current.Sum(Vector<T>.FromList(sampleLosses))
-            : NumOps.Zero;
+        T totalLoss = AiDotNetEngine.Current.Sum(Vector<T>.FromList(sampleLosses));
         var accuracy = NumOps.FromDouble((double)correct / testData.Count);
         var avgLoss = NumOps.Divide(totalLoss, NumOps.FromDouble(testData.Count));
 
@@ -661,32 +652,25 @@ public class ActiveLearner<T, TInput, TOutput> : IActiveLearner<T, TInput, TOutp
 
     private T ComputeSampleLoss(TOutput predicted, TOutput expected)
     {
-        // Use the model's loss function for proper loss computation
+        var loss = _model.DefaultLossFunction;
+        if (loss is AiDotNet.Interfaces.ITensorSampleLoss<T> tensorLoss &&
+            predicted is Tensor<T> predictedTensor && expected is Tensor<T> targetTensor)
+            return tensorLoss.Score(predictedTensor, targetTensor);
+
+        Vector<T> predictedVector, expectedVector;
         try
         {
-            if (_model.DefaultLossFunction is AiDotNet.Interfaces.ITensorSampleLoss<T> tensorLoss &&
-                predicted is Tensor<T> predictedTensor && expected is Tensor<T> targetTensor)
-                return tensorLoss.Score(predictedTensor, targetTensor);
-
-            // Vector-based losses use flattened samples.
-            var predictedVector = ConversionsHelper.ConvertToVector<T, TOutput>(predicted);
-            var expectedVector = ConversionsHelper.ConvertToVector<T, TOutput>(expected);
-
-            // Use the model's default loss function for consistent loss computation
-            return _model.DefaultLossFunction.CalculateLoss(predictedVector, expectedVector);
+            predictedVector = ConversionsHelper.ConvertToVector<T, TOutput>(predicted);
+            expectedVector = ConversionsHelper.ConvertToVector<T, TOutput>(expected);
         }
-        catch (InvalidOperationException)
+        catch (InvalidOperationException) when (predicted is T && expected is T)
         {
-            // Fallback: For scalar types that can't be converted to vectors,
-            // compute MSE directly
-            if (predicted is T numPred && expected is T numExp)
-            {
-                var diff = NumOps.Subtract(numPred, numExp);
-                return NumOps.Multiply(diff, diff);
-            }
+            // Retain the scalar fallback only for conversion failures.
+            var diff = NumOps.Subtract((T)(object)predicted!, (T)(object)expected!);
+            return NumOps.Multiply(diff, diff);
         }
 
-        return NumOps.Zero;
+        return loss.CalculateLoss(predictedVector, expectedVector);
     }
 
     protected virtual void OnIterationCompleted(ActiveLearningIterationResult<T> result)

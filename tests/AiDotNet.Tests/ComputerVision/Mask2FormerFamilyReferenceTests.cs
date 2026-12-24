@@ -153,6 +153,25 @@ public class Mask2FormerFamilyReferenceTests
     }
 
     [Fact]
+    public void StagingALegacyPayload_RejectsMissingLayoutsWithoutInvokingMigrations()
+    {
+        var state = new AiDotNet.Models.ModelStateRegistry<double>();
+        bool migrated = false;
+        state.DeclareLayoutVersion("segmentation", 1, _ => migrated = true);
+        state.RefuseLayoutsBelow("segmentation", 1, version => $"unsupported layout {version}");
+        var saved = AiDotNet.Models.ModelStateEnvelope.AppendOwned(state, Array.Empty<byte>());
+        var invalidLength = (byte[])saved.Clone();
+        BitConverter.GetBytes(-1).CopyTo(invalidLength, invalidLength.Length - 8);
+        foreach (var file in new[] { Array.Empty<byte>(), new byte[16], invalidLength })
+        {
+            var error = Assert.Throws<System.IO.InvalidDataException>(() =>
+                AiDotNet.Models.ModelStateEnvelope.Stage(state, file, out _, out _, out _));
+            Assert.Contains("unsupported layout 0", error.Message);
+            Assert.False(migrated);
+        }
+    }
+
+    [Fact]
     public void Mask2Former_LegacyLayoutCheckpoint_IsRefusedBeforeTheModelChanges()
     {
         var configuration = Tiny(TinySwin());
@@ -822,6 +841,95 @@ public class Mask2FormerFamilyReferenceTests
     }
 
     [Fact]
+    public void U2Seg_InPlaceRestoreRollsBackEarlierLayersWhenTheFinalClassifierShapeDiffers()
+    {
+        U2Seg<double> Build(int classes, int seed) => new(Architecture(), options: new U2SegOptions
+        {
+            NumClasses = classes, NumInstanceClasses = 0, Seed = seed,
+            ArchitectureOverride = new U2SegConfiguration
+            {
+                Backbone = TinySwin(), FpnDim = 16, SemanticDim = 8, Groups = 4,
+                SemanticClasses = classes, InstanceClasses = 0,
+            }
+        });
+
+        using var destination = Build(Classes, 13);
+        using var incompatible = Build(Classes + 1, 29);
+        var image = Image(6);
+        var prediction = destination.Predict(image).ToArray();
+        Assert.Equal(new[] { 1, Classes + 1, Size, Size }, incompatible.Predict(image).Shape.ToArray());
+        var parameters = destination.GetParameters().ToArray();
+        var original = destination.Layers.ToArray();
+        var last = original.Length - 1;
+        Assert.Equal(original.Select(l => l.GetType()), incompatible.Layers.Select(l => l.GetType()));
+        Assert.NotEqual(original[last].GetParameters().Length, incompatible.Layers[last].GetParameters().Length);
+        Assert.True(original.Take(last).Select((layer, i) =>
+            !layer.GetParameters().ToArray().SequenceEqual(incompatible.Layers[i].GetParameters().ToArray())).Any(changed => changed),
+            "An earlier layer must carry different weights for the rollback check.");
+
+        var checkpoint = incompatible.Serialize();
+        var error = Assert.Throws<System.IO.InvalidDataException>(() => destination.Deserialize(checkpoint));
+        Assert.Contains($"Checkpoint layer {last} cannot be restored", error.Message);
+        Assert.Equal(original.Length, destination.Layers.Count);
+        for (int i = 0; i < original.Length; i++) Assert.Same(original[i], destination.Layers[i]);
+        Assert.Equal(parameters, destination.GetParameters().ToArray());
+        Assert.Equal(prediction, destination.Predict(image).ToArray());
+    }
+
+    private sealed class DistributedClipProbe : FeedForwardNeuralNetwork<double>
+    {
+        private readonly Tensor<double> _extra = new Tensor<double>(new[] { 1.0 }, new[] { 1, 1 });
+
+        protected override bool SupportsFusedCompiledTraining { get; }
+
+        internal DistributedClipProbe(bool enableFused) : base(new NeuralNetworkArchitecture<double>(
+            inputType: InputType.OneDimensional, taskType: NeuralNetworkTaskType.Regression,
+            inputSize: 1, outputSize: 1, layers: new List<ILayer<double>> { new BiasFreeLinearLayer<double>(1, 1) }))
+        {
+            SupportsFusedCompiledTraining = enableFused;
+            MaxGradNorm = 1.0;
+        }
+
+        protected override IEnumerable<Tensor<double>> GetExtraTrainableTensors()
+        {
+            yield return _extra;
+        }
+
+        internal void Step()
+        {
+            var one = new Tensor<double>(new[] { 1.0 }, new[] { 1, 1 });
+            TrainWithCustomObjective(one, one, (x, _) => Engine.TensorAdd(
+                Engine.TensorMultiplyScalar(ForwardForTraining(x), 3.0),
+                Engine.TensorMultiplyScalar(_extra, 4.0)));
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void DistributedCustomObjective_ClipsModelAndLayerGradientsTogether(bool enableFused)
+    {
+        var backend = new AiDotNet.DistributedTraining.InMemoryCommunicationBackend<double>(0, 1, Guid.NewGuid().ToString("N"));
+        try
+        {
+            using var model = new DistributedClipProbe(enableFused);
+            using var coordinator = new AiDotNet.DistributedTraining.DistributedTapeCoordinator<double>(backend, DistributedStrategy.DDP);
+            model.DistributedCoordinator = coordinator;
+            var previous = coordinator.ReducedGradientClip;
+
+            model.Step();
+
+            // dL/dW = 3 for the layer, dL/dExtra = 4 for the model. Dropping the latter reports a norm of 3.
+            Assert.Equal(5.0, model.TryGetLastGradientNorm(allowDeviceRead: true) ?? double.NaN, 10);
+            Assert.Same(previous, coordinator.ReducedGradientClip);
+        }
+        finally
+        {
+            if (backend.IsInitialized) backend.Shutdown();
+        }
+    }
+
+    [Fact]
     public void U2Seg_TinyConfiguration_CountShapeAndTrainingStep()
     {
         var configuration = new U2SegConfiguration
@@ -850,7 +958,7 @@ public class Mask2FormerFamilyReferenceTests
     }
 
     // A U2Seg with the cascade branch: the library's cascade head reads 256-channel FPN levels, the rest is reduced.
-    private static U2Seg<float> TinyPanopticU2Seg() => new(new NeuralNetworkArchitecture<float>(
+    internal static U2Seg<float> TinyPanopticU2Seg() => new(new NeuralNetworkArchitecture<float>(
             inputType: InputType.ThreeDimensional, taskType: NeuralNetworkTaskType.ImageSegmentation,
             inputHeight: Size, inputWidth: Size, inputDepth: 3, outputSize: Classes),
         options: new U2SegOptions
@@ -868,7 +976,7 @@ public class Mask2FormerFamilyReferenceTests
             },
         });
 
-    private static Tensor<float> FloatImage(int seed)
+    internal static Tensor<float> FloatImage(int seed)
     {
         var random = new Random(seed);
         var x = new Tensor<float>(new[] { 1, 3, Size, Size });
@@ -880,7 +988,7 @@ public class Mask2FormerFamilyReferenceTests
     /// A panoptic target <c>[1, Classes + 2, H, W]</c>: two touching objects (instance ids 1 and 2, cluster classes 0
     /// and 1) on semantic class 0 ("things"), stuff classes 1 (top) and 2 (bottom) elsewhere.
     /// </summary>
-    private static Tensor<float> PanopticTarget()
+    internal static Tensor<float> PanopticTarget()
     {
         var y = new Tensor<float>(new[] { 1, Classes + 2, Size, Size });
         for (int r = 0; r < Size; r++)
@@ -1534,12 +1642,21 @@ public class Mask2FormerFamilyReferenceTests
             for (int i = 0; i < m.Length; i++) y[n * m.Length + i] = m[i];
         }
         var model = TinyDeva(DEVATrainingStage.TemporalPropagation);
+        Assert.False(((ITrainingInputContract)model).TrainsOnPredictInputs);
         var before = model.GetParameters().ToArray();
+        var epochLosses = new List<double>();
         var result = await new AiDotNet.AiModelBuilder<double, Tensor<double>, Tensor<double>>()
             .ConfigureModel(model)
             .ConfigureDataLoader(new AiDotNet.Data.Loaders.InMemoryDataLoader<double, Tensor<double>, Tensor<double>>(x, y))
+            .ConfigureTrainingCallback(progress =>
+            {
+                epochLosses.Add(progress.Loss);
+                return true;
+            })
             .BuildAsync();
         Assert.NotNull(result);
+        Assert.NotEmpty(epochLosses);
+        Assert.All(epochLosses, loss => Assert.True(!double.IsNaN(loss) && !double.IsInfinity(loss)));
         var trained = (result.Model as NeuralNetworkBase<double>) ?? model;
         var after = trained.GetParameters().ToArray();
         Assert.Equal(before.Length, after.Length);
@@ -1829,5 +1946,45 @@ public class Mask2FormerFamilyReferenceTests
         Assert.Equal(expected, model.MaxGradNormValue, 12);
         Assert.Equal(expected, optimizer.TapeStepGradientClipNorm, 12);
         Assert.Equal(expected, NeuralNetworkBase<double>.EffectiveGlobalGradNormClip(optimizer, model.MaxGradNormValue), 12);
+    }
+}
+
+public sealed class SegmentationObjectiveContractTests
+{
+    [Fact]
+    public void MatchedPoints_UseTheirOwnCoordinatesEvenForRepeatedSegments()
+    {
+        double[][] images = { new double[] { 1, 2, 3, 4, 5, 6, 7, 8 }, new double[] { 9, 10, 11, 12 } };
+        var pairs = new[] { (0, 1), (1, 0), (0, 1) };
+        double[] coords = { 0, 0, 0.25, 0.75, 0.5, 0.5, 1, 1, 0.75, 0.25, 0.75, 0.75 };
+        double[] expanded = { 5, 6, 7, 8, 9, 10, 11, 12, 5, 6, 7, 8 };
+        Assert.Equal(MaskPointSampling.Sample(expanded, 3, 2, 2, coords, 2, false),
+            MaskPointSampling.SampleMatched(images, pairs, 2, 2, coords, 2));
+    }
+
+    [Fact]
+    public void MaskDinoFamily_OptionCopiesKeepTheConfiguredGradientLimit()
+    {
+        var mask = new MaskDINOOptions { MaxGradNorm = 0.125 };
+        var mixed = new MixedQueryTransformerOptions { MaxGradNorm = 0.25 };
+        Assert.Equal(mask.MaxGradNorm, new MaskDINOOptions(mask).MaxGradNorm);
+        Assert.Equal(mixed.MaxGradNorm, new MixedQueryTransformerOptions(mixed).MaxGradNorm);
+    }
+
+    [Fact]
+    public void U2Seg_ExposesOnlySupportedHeadSettings()
+    {
+        var options = new U2SegOptions();
+        Assert.Null(typeof(U2SegOptions).GetProperty("DropRate"));
+        Assert.Null(typeof(U2SegOptions).GetProperty("IgnoreIndex"));
+        Assert.Equal(28, options.NumClasses);
+        Assert.Equal(800, options.NumInstanceClasses);
+        options.Validate();
+        var copy = new U2SegOptions(new U2SegOptions { NumClasses = 5, NumInstanceClasses = 0 });
+        copy.Validate();
+        Assert.Equal(5, copy.NumClasses);
+        Assert.Equal(0, copy.NumInstanceClasses);
+        Assert.Throws<ArgumentException>(() => new U2SegOptions { NumClasses = 0 }.Validate());
+        Assert.Throws<ArgumentOutOfRangeException>(() => new U2SegOptions { NumInstanceClasses = -1 }.Validate());
     }
 }

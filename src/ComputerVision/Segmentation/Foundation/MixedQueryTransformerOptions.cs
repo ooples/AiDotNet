@@ -57,6 +57,7 @@ public class MixedQueryTransformerOptions : CustomBackboneSegmentationOptions
     /// Gets or sets the class labels a supplied text encoder embeds (one per class, in class order), or null for
     /// "class 0" to "class N-1". Unused without a text encoder.
     /// </summary>
+    /// <value>The default is <see langword="null"/>, which uses numbered labels starting at <c>class 0</c>.</value>
     /// <remarks>
     /// <para><b>For Beginners:</b> MQ-Former scores each object against the text embedding of every label, so labels
     /// from different datasets ("person", "pedestrian", ...) can share one model.</para>
@@ -82,8 +83,9 @@ public class MixedQueryTransformerOptions : CustomBackboneSegmentationOptions
     public double LearningRate { get; set; } = 1e-4;
 
     /// <summary>
-    /// Gets or sets the backbone size variant. Default: <see cref="MixedQueryTransformerModelSize.SwinBase"/>, the paper's default.
+    /// Gets or sets the backbone size variant.
     /// </summary>
+    /// <value>The default is <see cref="MixedQueryTransformerModelSize.SwinBase"/>.</value>
     /// <remarks>
     /// <para><b>For Beginners:</b> Which size of backbone to use. A larger one is more
     /// accurate and slower.</para>
@@ -114,5 +116,10 @@ public class MixedQueryTransformerOptions : CustomBackboneSegmentationOptions
     /// Learnable queries mixed with the <see cref="PanopticSegmentationOptions.NumQueries"/> conditional queries the
     /// encoder selects (100 learnable and 300 conditional in Wang et al. 2024, Sec. 4.1).
     /// </summary>
+    /// <value>The default is 100 (Wang et al. 2024, Sec. 4.1).</value>
+    /// <remarks>
+    /// <para><b>For Beginners:</b> The model learns these object queries during training and reuses them
+    /// alongside the queries selected for each image. More queries require more memory and time.</para>
+    /// </remarks>
     public int NumLearnableQueries { get; set; } = 100;
 }

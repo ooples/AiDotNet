@@ -332,32 +332,33 @@ internal static class MaskDinoSetLoss
 
             int pairs = segment.Length;
             pairTotal += pairs;
-            var querySelect = engine.TensorOneHot<T>(new Tensor<int>(matched, new[] { pairs }), n);
+            // A matched query can occur more than once. Backpropagation scatters and adds its rows.
+            var queryIndices = new Tensor<int>(matched, new[] { pairs });
             if (masks is not null && points is not null)
             {
-                sampledRows.Add(engine.TensorMatMul(querySelect, masks));                                // [P, HW]
+                sampledRows.Add(engine.TensorIndexSelectDiff(masks, queryIndices, 0));            // [P, HW]
                 foreach (int s in segment) sampledTruth.Add((i, s));
             }
             else if (masks is not null)
             {
-                var segmentSelect = engine.TensorOneHot<T>(new Tensor<int>(segment, new[] { pairs }), m);
-                var (mask, dice) = MaskTerms(engine, engine.TensorMatMul(querySelect, masks), engine.TensorMatMul(segmentSelect, segments[i].Masks),
-                    hw, w.FocalMaskLoss);
+                var targetIndices = new Tensor<int>(segment, new[] { pairs });
+                var (mask, dice) = MaskTerms(engine, engine.TensorIndexSelectDiff(masks, queryIndices, 0),
+                    engine.TensorIndexSelect(segments[i].Masks, targetIndices, 0), hw, w.FocalMaskLoss);
                 maskLoss = Add(engine, maskLoss, mask);
                 diceLoss = Add(engine, diceLoss, dice);
             }
 
-            var predictedBoxes = engine.TensorMatMul(querySelect, box);                                   // [P, 4]
+            var predictedBoxes = engine.TensorIndexSelectDiff(box, queryIndices, 0);              // [P, 4]
             var truthBoxes = new double[pairs * 4];
             for (int p = 0; p < pairs; p++) Array.Copy(truth.Boxes[i], segment[p] * 4, truthBoxes, p * 4, 4);
             var truthTensor = new Tensor<double>(truthBoxes, new[] { pairs, 4 }).Cast<T>();
             l1Loss = Add(engine, l1Loss, engine.ReduceSum(engine.TensorAbs(engine.TensorSubtract(predictedBoxes, truthTensor)), null));
-            giouLoss = Add(engine, giouLoss, engine.ReduceSum(engine.TensorGIoULoss(Corners(engine, predictedBoxes), Corners(engine, truthTensor)), null));
+            giouLoss = Add(engine, giouLoss, engine.ReduceSum(MatchedGIoULoss(engine, predictedBoxes, truthTensor), null));
             if (w.IouWeight != 0 && prediction.IouLogits is { } iouLogits)
             {
                 // loss_boxes' loss_boxiou: BCE of the matched IoU logits against the detached matched-box IoUs.
-                var logits = engine.TensorMatMul(querySelect, engine.Reshape(engine.TensorSlice(iouLogits, new[] { i, 0, 0 }, new[] { 1, n, 1 }),
-                    new[] { n, 1 }));                                                                                     // [P, 1]
+                var iou = engine.Reshape(engine.TensorSlice(iouLogits, new[] { i, 0, 0 }, new[] { 1, n, 1 }), new[] { n, 1 });
+                var logits = engine.TensorIndexSelectDiff(iou, queryIndices, 0);                 // [P, 1]
                 var iouTargets = new Tensor<double>(BoxIous(predictedBoxes.Cast<double>().ToArray(), truthBoxes, pairs), new[] { pairs, 1 }).Cast<T>();
                 iouLoss = Add(engine, iouLoss, engine.ReduceSum(engine.TensorSubtract(engine.Softplus(logits), engine.TensorMultiply(logits, iouTargets)), null));
             }
@@ -457,19 +458,38 @@ internal static class MaskDinoSetLoss
         return engine.TensorMultiply(engine.TensorMultiply(alphaT, modulation), crossEntropy);
     }
 
-    /// <summary>Boxes <c>[P, 4]</c> from (cx, cy, w, h) to (x1, y1, x2, y2).</summary>
-    private static Tensor<T> Corners<T>(IEngine engine, Tensor<T> boxes)
+    /// <summary>One minus generalized IoU for each matched pair of (cx, cy, w, h) boxes.</summary>
+    /// <remarks>
+    /// Mask DINO uses the diagonal of generalized_box_iou. Compute those pairs directly in linear
+    /// space. Each target covers at least one pixel of the original mask, so the union and enclosing
+    /// area are positive. Adding a fixed epsilon to both changes the loss and gradients of small boxes.
+    /// </remarks>
+    private static Tensor<T> MatchedGIoULoss<T>(IEngine engine, Tensor<T> predicted, Tensor<T> target)
     {
         var ops = MathHelper.GetNumericOperations<T>();
-        int p = boxes.Shape[0];
-        Tensor<T> Column(int j) => engine.TensorSlice(boxes, new[] { 0, j }, new[] { p, 1 });
-        var halfW = engine.TensorMultiplyScalar(Column(2), ops.FromDouble(0.5));
-        var halfH = engine.TensorMultiplyScalar(Column(3), ops.FromDouble(0.5));
-        return engine.TensorConcatenate(new[]
+        int pairs = predicted.Shape[0];
+        (Tensor<T> Start, Tensor<T> End) Corners(Tensor<T> boxes)
         {
-            engine.TensorSubtract(Column(0), halfW), engine.TensorSubtract(Column(1), halfH),
-            engine.TensorAdd(Column(0), halfW), engine.TensorAdd(Column(1), halfH),
-        }, 1);
+            var centre = engine.TensorSlice(boxes, new[] { 0, 0 }, new[] { pairs, 2 });
+            var half = engine.TensorMultiplyScalar(engine.TensorSlice(boxes, new[] { 0, 2 }, new[] { pairs, 2 }), ops.FromDouble(0.5));
+            return (engine.TensorSubtract(centre, half), engine.TensorAdd(centre, half));
+        }
+
+        Tensor<T> Area(Tensor<T> start, Tensor<T> end)
+        {
+            var size = engine.ReLU(engine.TensorSubtract(end, start));
+            return engine.TensorMultiply(engine.TensorSlice(size, new[] { 0, 0 }, new[] { pairs, 1 }),
+                engine.TensorSlice(size, new[] { 0, 1 }, new[] { pairs, 1 }));
+        }
+
+        var a = Corners(predicted);
+        var b = Corners(target);
+        var intersection = Area(engine.TensorMax(a.Start, b.Start), engine.TensorMin(a.End, b.End));
+        var union = engine.TensorSubtract(engine.TensorAdd(Area(a.Start, a.End), Area(b.Start, b.End)), intersection);
+        var hull = Area(engine.TensorMin(a.Start, b.Start), engine.TensorMax(a.End, b.End));
+        var giou = engine.TensorSubtract(engine.TensorDivide(intersection, union),
+            engine.TensorDivide(engine.TensorSubtract(hull, union), hull));
+        return engine.ScalarMinusTensor(ops.One, giou);
     }
 
     /// <summary>

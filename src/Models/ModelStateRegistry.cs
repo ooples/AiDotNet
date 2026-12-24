@@ -204,14 +204,21 @@ public static class ModelStateEnvelope
         hasFallibleCommit = false;
         isComplete = state is null || state.Count == 0;
         inner = payload;
-        if (payload.Length < TrailerLength) return () => { };
+        // Staging validates compatibility without running the resets or migrations of a load.
+        Action WithoutState()
+        {
+            state?.ValidateAbsentLayout();
+            return () => { };
+        }
+
+        if (payload.Length < TrailerLength) return WithoutState();
 
         int magic = BitConverter.ToInt32(payload, payload.Length - sizeof(int));
-        if (magic != Magic) return () => { };
+        if (magic != Magic) return WithoutState();
 
         int blockLength = BitConverter.ToInt32(payload, payload.Length - TrailerLength);
         int innerLength = payload.Length - TrailerLength - blockLength;
-        if (blockLength < 0 || innerLength < 0) return () => { };
+        if (blockLength < 0 || innerLength < 0) return WithoutState();
 
         Action commit = () => { };
         if (state is not null && state.Count > 0)
@@ -892,6 +899,14 @@ public sealed class ModelStateRegistry<T>
     /// </summary>
     internal void RestoreAbsentAfterParameters() => RestoreAbsent(restoreAfterParameters: null);
 
+    internal void ValidateAbsentLayout()
+    {
+        foreach (var entry in _entries)
+        {
+            if (entry.AbsentRefusal is not null) throw new InvalidDataException(entry.AbsentRefusal);
+        }
+    }
+
     /// <summary>
     /// Applies a payload without any declared-state block to one restore phase: every entry of that phase is absent,
     /// so its reset runs, and (outside the before-parameters phase) the absent-entry migrations run after the resets.
@@ -899,11 +914,7 @@ public sealed class ModelStateRegistry<T>
     /// <param name="restoreAfterParameters">The phase: null for a single-phase restore.</param>
     internal void RestoreAbsent(bool? restoreAfterParameters)
     {
-        foreach (var entry in _entries)
-        {
-            if (entry.AbsentRefusal is not null) throw new InvalidDataException(entry.AbsentRefusal);
-        }
-
+        ValidateAbsentLayout();
         foreach (var entry in _entries)
         {
             if (entry.ResetWhenAbsent is not null && InPhase(entry, restoreAfterParameters)) entry.ResetWhenAbsent();
@@ -3204,6 +3215,18 @@ public sealed class ModelStateRegistry<T>
         => Add(name,
             w => { var v = get(); w.Write(v is not null); if (v is not null) w.Write(v); },
             r => Assign(set, r.ReadBoolean() ? r.ReadString() : null));
+
+    // Validate constructor-owned layout at staging time, before any setters or layer writes.
+    internal void DeclareLayoutString(string name, string expected, string mismatch, string missing)
+    {
+        Add(name, w => w.Write(expected), r =>
+        {
+            if (!string.Equals(r.ReadString(), expected, StringComparison.Ordinal))
+                throw new InvalidDataException(mismatch);
+            return static () => { };
+        });
+        _entries[_entries.Count - 1].AbsentRefusal = missing;
+    }
 
     /// <summary>
     /// Declares a child model whose own state travels with this one -- an ensemble member, a base

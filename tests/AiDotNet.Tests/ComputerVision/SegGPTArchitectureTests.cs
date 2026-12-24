@@ -3,6 +3,7 @@ using System.IO;
 using System.Linq;
 using System.Text.Json;
 using AiDotNet.ComputerVision.Segmentation.Interactive;
+using AiDotNet.CurriculumLearning.DifficultyEstimators;
 using AiDotNet.Enums;
 using AiDotNet.Interfaces;
 using AiDotNet.ModelLoading;
@@ -196,6 +197,60 @@ public class SegGPTArchitectureTests
         // Sample ranking can retain a batch of one on one side and remove it on the other.
         var unbatched = new Tensor<double>(target.ToArray(), new[] { 3, 64, 32 });
         Assert.Equal(score, scorer.Score(predicted, unbatched));
+    }
+
+    [Fact]
+    public void SegmentInContext_UsesThePatchSizeAtConstruction()
+    {
+        var options = Small();
+        options.PatchSize = 16;
+        using var model = new SegGPT<double>(Architecture(48, 32), options: options);
+        options.PatchSize = 8;
+        options.IntermediateLayerIndices[0] = 0;
+
+        var configuration = model.BuildConfiguration();
+        Assert.Equal(16, configuration.PatchSize);
+        Assert.Equal(64, configuration.ImageHeight);
+        Assert.Equal(new[] { 2, 3 }, configuration.IntermediateIndices);
+        var result = model.SegmentInContext(Canvas(3, 24, 32), Canvas(3, 24, 32), Canvas(24, 32));
+        Assert.Equal(new[] { 3, 24, 32 }, result.Shape.ToArray());
+    }
+
+    [Theory]
+    [InlineData(30, 30)]
+    [InlineData(31, 32)]
+    [InlineData(48, 32)]
+    [InlineData(1, 5)]
+    public void ResizedCanvas_ScoresExactlyTheQueryRows(int height, int width)
+    {
+        var loss = new SegGPTInContextLoss<double>(16);
+        var scorer = (ITensorSampleLoss<double>)loss;
+        var predicted = new Tensor<double>(new[] { 3, height, width });
+        var target = Pattern(i => i / width % height < height / 2 ? 5.0 : 1.0, 3, height, width);
+        // Smooth-L1(1, beta=0.01) = 0.995. The much larger prompt error must not affect the mean.
+        Assert.Equal(0.995, scorer.Score(predicted, target), 10);
+        Assert.Equal(0.995, loss.ComputeTapeLoss(predicted, target).ToArray()[0], 10);
+        Assert.Throws<ArgumentException>(() => scorer.Score(predicted, Canvas(3, height, width + 1)));
+    }
+
+    [Fact]
+    public void Difficulty_ExplicitTensorLossAndModelDefaultBothIgnoreResizedPromptErrors()
+    {
+        var options = Small();
+        options.PatchSize = 16;
+        using var model = new SegGPT<double>(Architecture(30, 30), options: options);
+        var image = Canvas(3, 30, 30);
+        var target = model.Predict(image).Clone();
+        target[0, 14, 0] += 1.0;
+
+        var implicitLoss = new LossBasedDifficultyEstimator<double, Tensor<double>, Tensor<double>>(normalize: false);
+        var explicitLoss = new LossBasedDifficultyEstimator<double, Tensor<double>, Tensor<double>>(model.DefaultLossFunction, normalize: false);
+        Assert.Equal(0.0, implicitLoss.EstimateDifficulty(image, target, model));
+        Assert.Equal(0.0, explicitLoss.EstimateDifficulty(image, target, model));
+        target[0, 15, 0] += 1.0;
+        double expected = 0.995 / (3 * 15 * 30);
+        Assert.Equal(expected, implicitLoss.EstimateDifficulty(image, target, model), 10);
+        Assert.Equal(expected, explicitLoss.EstimateDifficulty(image, target, model), 10);
     }
 
     [Fact]

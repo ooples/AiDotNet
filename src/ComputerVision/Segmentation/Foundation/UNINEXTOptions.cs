@@ -46,8 +46,9 @@ public class UNINEXTOptions : CustomBackboneSegmentationOptions
     }
 
     /// <summary>
-    /// Gets or sets the backbone size variant. Default: <see cref="UNINEXTModelSize.R50"/>.
+    /// Gets or sets the backbone size variant.
     /// </summary>
+    /// <value>The default is <see cref="UNINEXTModelSize.R50"/>.</value>
     /// <remarks>
     /// <para><b>For Beginners:</b> Which size of backbone to use. A larger one is more
     /// accurate and slower.</para>
@@ -59,6 +60,7 @@ public class UNINEXTOptions : CustomBackboneSegmentationOptions
     /// by prompts: with a text encoder (the <c>textEncoder</c> constructor) each name is encoded as one prompt embedding,
     /// fused with the image and scored against every query.
     /// </summary>
+    /// <value>The default is <see langword="null"/>, which uses numbered labels starting at <c>class 0</c>.</value>
     /// <remarks>
     /// <para><b>For Beginners:</b> The words the model looks for, such as "person" or "car". Each becomes a prompt the
     /// model matches against the objects it finds.</para>
