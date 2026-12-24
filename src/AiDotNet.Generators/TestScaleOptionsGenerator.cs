@@ -495,8 +495,11 @@ public class TestScaleOptionsGenerator : IIncrementalGenerator
             synthesizedCount++;
         }
 
-        sb.AppendLine("    private static readonly (global::System.Type Type, string Property)[] Knobs =");
-        sb.AppendLine("    {");
+        // A single initializer with thousands of converted tuples can exhaust Roslyn's nullable walker.
+        // Keep its analysis bounded while filling one flat array in the original discovery order.
+        const int knobsPerMethod = 256;
+        const string knobType = "(global::System.Type Type, string Property)";
+        sb.AppendLine($"    private static readonly {knobType}[] Knobs = CreateKnobs();");
 
         var seen = new System.Collections.Generic.HashSet<string>(System.StringComparer.Ordinal);
         int typeCount = 0;
@@ -546,14 +549,33 @@ public class TestScaleOptionsGenerator : IIncrementalGenerator
 
             foreach (var property in knobs)
             {
-                sb.AppendLine($"        (typeof({typeOfArgument}), \"{property}\"),");
+                if (knobCount % knobsPerMethod == 0)
+                {
+                    if (knobCount != 0) sb.AppendLine("    }");
+                    sb.AppendLine();
+                    sb.AppendLine($"    private static void FillKnobs{knobCount / knobsPerMethod}({knobType}[] entries)");
+                    sb.AppendLine("    {");
+                }
+
+                sb.AppendLine($"        entries[{knobCount}] = (typeof({typeOfArgument}), \"{property}\");");
                 knobCount++;
             }
 
             typeCount++;
         }
 
-        sb.AppendLine("    };");
+        if (knobCount != 0) sb.AppendLine("    }");
+        sb.AppendLine();
+        sb.AppendLine($"    private static {knobType}[] CreateKnobs()");
+        sb.AppendLine("    {");
+        sb.AppendLine($"        var entries = new {knobType}[{knobCount}];");
+        for (int start = 0; start < knobCount; start += knobsPerMethod)
+        {
+            sb.AppendLine($"        FillKnobs{start / knobsPerMethod}(entries);");
+        }
+
+        sb.AppendLine("        return entries;");
+        sb.AppendLine("    }");
         sb.AppendLine();
 
         // WIDTH ARRAYS. A paper rebuild often states per-stage widths as an int[] (WaveGrad's upsample

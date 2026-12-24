@@ -160,10 +160,9 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             return trainable;
         }
 
-        // A factory's model is only available once the shared build has entered its engine scope.
-        var configured = _modelFactory is null ? RequireSampleModel() : null;
+        var configured = RequireSampleModel();
         var options = _sampleObjectiveTrainingOptions ?? new SampleObjectiveTrainingOptions();
-        _sampleObjectiveBuild = token => Task.FromResult(TrainOnSampleObjective(configured ?? RequireSampleModel(), samples, options, token));
+        _sampleObjectiveBuild = token => Task.FromResult(TrainOnSampleObjective(configured, samples, options, token));
         try
         {
             return await BuildAsync(cancellationToken).ConfigureAwait(false);
