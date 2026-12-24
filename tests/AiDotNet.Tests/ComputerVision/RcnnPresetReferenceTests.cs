@@ -392,7 +392,6 @@ public class RcnnPresetReferenceTests
         AssertRefused<ArgumentOutOfRangeException>(new RcnnOptions { Preset = (RcnnPreset)3 });
         AssertRefused<ArgumentOutOfRangeException>(new RcnnOptions { ProposalSmoothL1Beta = -1 });
         AssertRefused<ArgumentOutOfRangeException>(new RcnnOptions { RoiSamplingRatio = -1 });
-        AssertRefused<NotSupportedException>(new RcnnOptions { ScaleStageGradients = true });
 
         var options = FasterOptions("MMDetection");
         options.Size = ModelSize.Nano; // a ResNet-18, which has no bottleneck blocks

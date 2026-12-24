@@ -15,6 +15,7 @@ With no argument it compares the result with the committed fixture and exits wit
 import base64
 import os
 import sys
+import tempfile
 
 import cv2
 import numpy as np
@@ -64,6 +65,20 @@ def pickled_module():
     return {"epoch": -1, "model": None, "ema": module, "train_args": {"lr0": 0.01}}
 
 
+def write_module(path):
+    """Replace the checkpoint only after torch.save and the file close both succeed."""
+    temporary = tempfile.NamedTemporaryFile(dir=os.path.dirname(path), suffix=".pt", delete=False)
+    try:
+        with temporary:
+            torch.save(pickled_module(), temporary)
+        os.replace(temporary.name, path)
+    finally:
+        try:
+            os.unlink(temporary.name)
+        except FileNotFoundError:
+            pass
+
+
 def main():
     args = _fixture.parse_args(__doc__)
     image = photograph()
@@ -72,7 +87,7 @@ def main():
             "resized": resized_pixels()}
     _fixture.write_or_verify(_fixture.fixture_path(FIXTURE), data, args.write)
     if args.write:
-        torch.save(pickled_module(), MODULE)
+        write_module(MODULE)
 
 
 if __name__ == "__main__":
