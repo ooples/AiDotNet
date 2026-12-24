@@ -118,7 +118,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
     private static readonly System.Collections.Generic.HashSet<string> FoundationScaleVisionLanguageModels =
         new System.Collections.Generic.HashSet<string>(System.StringComparer.Ordinal)
     {
-        "LLaVA15", "LLaVANeXT", "LLaVAOneVision", "LLaVAOneVision15",
+        "LLaVA15", "LLaVAOneVision", "LLaVAOneVision15",
         "LLaVAMed", "LLaVACoT",
         "Ferret", "FerretV2", "Groma", "Shikra",
         "AquilaVL", "Aria", "Cambrian1", "Dragonfly", "DragonflyMed",
@@ -5842,7 +5842,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
             // built from the same CreateDefaultPerceiverResamplerLayers stack (mPLUG-Owl's visual
             // abstractor / Qwen-VL's resampler). Same token-consuming contract.
             or "MPLUGOwl" or "MPLUGOwl2" or "MPLUGOwl3"
-            or "QwenVL" or "Qwen2VL" or "Qwen25VL" or "Qwen3VL"
+            or "QwenVL" or "Qwen25VL" or "Qwen3VL"
             // MedFlamingo (Moor et al. 2023, AiDotNet.VisionLanguage.Medical) — same perceiver stack.
             or "MedFlamingo"
             // Vision-language-action robotics models (AiDotNet.VisionLanguage.Robotics.*) built from
@@ -5886,7 +5886,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
             // branch in EmitGeneratedTestClass); their [1,4,128] token InputShape matches that width.
             "OpenFlamingo" or "IDEFICS" or "IDEFICS2" or "IDEFICS3" => 128,
             "MPLUGOwl" or "MPLUGOwl2" or "MPLUGOwl3"
-                or "QwenVL" or "Qwen2VL" or "Qwen25VL" or "Qwen3VL" => 128,
+                or "QwenVL" or "Qwen25VL" or "Qwen3VL" => 128,
             "MedFlamingo" => 128,
             // Robotics VLA (PaLM-E, RT-2) built at CI-smoke VisionDim=128 (see the robotics
             // constructor branch in EmitGeneratedTestClass); their [1,4,128] token InputShape
@@ -7032,7 +7032,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                     "inputType: AiDotNet.Enums.InputType.OneDimensional, " +
                     "taskType: AiDotNet.Enums.NeuralNetworkTaskType.Regression, " +
                     "inputSize: 8, outputSize: 16), " +
-                    "new AiDotNet.TextToSpeech.DescriptionBased.PromptTTSOptions { EncoderDim = 32, HiddenDim = 32, MelChannels = 16, " +
+                    "new AiDotNet.TextToSpeech.DescriptionBased.PromptTTSOptions { TextSymbols = AiDotNet.Tests.TextToSpeech.TinyTextTable.Letters(64), VocabSize = 64, EncoderDim = 32, HiddenDim = 32, MelChannels = 16, " +
                     "NumEncoderLayers = 1, NumDecoderLayers = 1, NumHeads = 2, FftFilterSize = 64, " +
                     "VariancePredictorFilterSize = 32, StyleHiddenDim = 16, StyleLayers = 2, StyleHeads = 2, StyleIntermediateDim = 32 })";
             }
@@ -7136,7 +7136,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                     "inputType: AiDotNet.Enums.InputType.OneDimensional, " +
                     "taskType: AiDotNet.Enums.NeuralNetworkTaskType.Regression, " +
                     "inputSize: 4, outputSize: 512), " +
-                    "new AiDotNet.TextToSpeech.EndToEnd.YourTTSOptions { VocabSize = 32, HiddenDim = 16, InterChannels = 8, " +
+                    "new AiDotNet.TextToSpeech.EndToEnd.YourTTSOptions { VocabSize = 32, TextSymbols = AiDotNet.Tests.TextToSpeech.TinyTextTable.Letters(32), TextPhonemizer = text => text, HiddenDim = 16, InterChannels = 8, " +
                     "FilterChannels = 32, NumHeads = 2, NumEncoderLayers = 1, PosteriorLayers = 2, FlowLayers = 2, NumFlowSteps = 2, " +
                     "DurationPredictorFlows = 2, UpsampleRates = [4, 4], UpsampleKernelSizes = [8, 8], UpsampleInitialChannels = 16, " +
                     "ResblockKernelSizes = [3], ResblockDilationSizes = [[1, 3]], DiscriminatorPeriods = [2, 3], " +
@@ -7154,7 +7154,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                     "inputType: AiDotNet.Enums.InputType.OneDimensional, " +
                     "taskType: AiDotNet.Enums.NeuralNetworkTaskType.Regression, " +
                     "inputSize: 4, outputSize: 512), " +
-                    "new AiDotNet.TextToSpeech.EndToEnd.VITS2Options { VocabSize = 32, HiddenDim = 16, InterChannels = 8, " +
+                    "new AiDotNet.TextToSpeech.EndToEnd.VITS2Options { VocabSize = 32, TextSymbols = AiDotNet.Tests.TextToSpeech.TinyTextTable.Letters(32), TextPhonemizer = text => text, HiddenDim = 16, InterChannels = 8, " +
                     "FilterChannels = 32, NumHeads = 2, NumEncoderLayers = 1, PosteriorLayers = 2, FlowLayers = 2, NumFlowSteps = 2, " +
                     "DurationPredictorFilterChannels = 16, UpsampleRates = [4, 4], UpsampleKernelSizes = [8, 8], UpsampleInitialChannels = 16, " +
                     "ResblockKernelSizes = [3], ResblockDilationSizes = [[1, 3]], DiscriminatorPeriods = [2, 3], " +
@@ -7172,7 +7172,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                     "inputType: AiDotNet.Enums.InputType.OneDimensional, " +
                     "taskType: AiDotNet.Enums.NeuralNetworkTaskType.Regression, " +
                     "inputSize: 4, outputSize: 512), " +
-                    "new AiDotNet.TextToSpeech.EndToEnd.VITSOptions { VocabSize = 32, HiddenDim = 16, InterChannels = 8, " +
+                    "new AiDotNet.TextToSpeech.EndToEnd.VITSOptions { VocabSize = 32, TextSymbols = AiDotNet.Tests.TextToSpeech.TinyTextTable.Letters(32), TextPhonemizer = text => text, HiddenDim = 16, InterChannels = 8, " +
                     "FilterChannels = 32, NumHeads = 2, NumEncoderLayers = 1, PosteriorLayers = 2, FlowLayers = 2, NumFlowSteps = 2, " +
                     "DurationPredictorFlows = 2, UpsampleRates = [4, 4], UpsampleKernelSizes = [8, 8], UpsampleInitialChannels = 16, " +
                     "ResblockKernelSizes = [3], ResblockDilationSizes = [[1, 3]], DiscriminatorPeriods = [2, 3], " +
@@ -7222,7 +7222,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                     "inputType: AiDotNet.Enums.InputType.OneDimensional, " +
                     "taskType: AiDotNet.Enums.NeuralNetworkTaskType.Regression, " +
                     "inputSize: 8, outputSize: 16), " +
-                    "new AiDotNet.TextToSpeech.Classic.NonAttentiveTacotronOptions { SampleRate = 16000, HopSize = 200, " +
+                    "new AiDotNet.TextToSpeech.Classic.NonAttentiveTacotronOptions { TextSymbols = AiDotNet.Tests.TextToSpeech.TinyTextTable.Letters(64), VocabSize = 64, SampleRate = 16000, HopSize = 200, " +
                     "FftSize = 64, WindowSize = 64, MelChannels = 16, EmbeddingDim = 16, EncoderConvChannels = new[] { 16 }, " +
                     "EncoderLstmDim = 8, DurationLstmDim = 8, RangeLstmDim = 8, PositionalEmbeddingDim = 4, " +
                     "PrenetSizes = new[] { 8, 8 }, DecoderLstmDim = 16, PostnetDim = 8, PostnetLayers = 2, " +
@@ -7241,7 +7241,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                     "inputType: AiDotNet.Enums.InputType.OneDimensional, " +
                     "taskType: AiDotNet.Enums.NeuralNetworkTaskType.Regression, " +
                     "inputSize: 8, outputSize: 16), " +
-                    "new AiDotNet.TextToSpeech.Classic.ForwardTacotronOptions { MelChannels = 16, EmbeddingDim = 16, " +
+                    "new AiDotNet.TextToSpeech.Classic.ForwardTacotronOptions { TextPhonemizer = text => text, MelChannels = 16, EmbeddingDim = 16, " +
                     "SeriesEmbeddingDim = 8, DurationConvDim = 8, DurationRnnDim = 4, PitchConvDim = 8, PitchRnnDim = 4, " +
                     "EnergyConvDim = 8, EnergyRnnDim = 4, PrenetDim = 8, PrenetBankSize = 3, RnnDim = 8, PostnetChannels = 8, " +
                     "PostnetBankSize = 2, PitchMean = 150, PitchStd = 35, EnergyMean = 5, EnergyStd = 1.5, " +
@@ -7327,7 +7327,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                     "inputType: AiDotNet.Enums.InputType.OneDimensional, " +
                     "taskType: AiDotNet.Enums.NeuralNetworkTaskType.Regression, " +
                     "inputSize: 8, outputSize: 16), " +
-                    "new AiDotNet.TextToSpeech.FlowDiffusion.MatchaTTSOptions { HiddenDim = 16, NumHeads = 2, NumEncoderLayers = 1, " +
+                    "new AiDotNet.TextToSpeech.FlowDiffusion.MatchaTTSOptions { TextPhonemizer = text => text, HiddenDim = 16, NumHeads = 2, NumEncoderLayers = 1, " +
                     "FilterChannels = 32, DurationPredictorFilterChannels = 16, FlowDim = 16, DecoderHeads = 2, DecoderHeadDim = 8, " +
                     "DecoderMidBlocks = 1, MelChannels = 16, NumFlowSteps = 3 })";
             }
@@ -10204,7 +10204,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                     "taskType: AiDotNet.Enums.NeuralNetworkTaskType.Regression, " +
                     "inputSize: 8, outputSize: 16), " +
                     "new AiDotNet.TextToSpeech.FlowDiffusion.E2TTSOptions { HiddenDim = 16, NumHeads = 2, HeadDim = 8, " +
-                    "NumLayers = 2, VocabSize = 64, MelChannels = 16, NumFunctionEvaluations = 4 }" +
+                    "NumLayers = 2, TextSymbols = AiDotNet.Tests.TextToSpeech.TinyTextTable.Letters(64), VocabSize = 64, MelChannels = 16, NumFunctionEvaluations = 4 }" +
                     // The paper schedule warms up over 20K updates; the probes measure learning at a constant Adam rate.
                     ", optimizer: new AiDotNet.Optimizers.AdamOptimizer<double, AiDotNet.Tensors.LinearAlgebra.Tensor<double>, AiDotNet.Tensors.LinearAlgebra.Tensor<double>>(null))";
             }
@@ -10218,7 +10218,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                     "taskType: AiDotNet.Enums.NeuralNetworkTaskType.Regression, " +
                     "inputSize: 8, outputSize: 16), " +
                     "new AiDotNet.TextToSpeech.FlowDiffusion.F5TTSOptions { HiddenDim = 16, NumHeads = 2, HeadDim = 8, " +
-                    "NumLayers = 2, TextDim = 8, TextConvLayers = 1, VocabSize = 64, MelChannels = 16, NumFunctionEvaluations = 4 }" +
+                    "NumLayers = 2, TextDim = 8, TextConvLayers = 1, TextSymbols = AiDotNet.Tests.TextToSpeech.TinyTextTable.Letters(64), VocabSize = 64, MelChannels = 16, NumFunctionEvaluations = 4 }" +
                     ", optimizer: new AiDotNet.Optimizers.AdamOptimizer<double, AiDotNet.Tensors.LinearAlgebra.Tensor<double>, AiDotNet.Tensors.LinearAlgebra.Tensor<double>>(null))";
             }
             else if (model.ClassName == "SpeechT5" && model.TypeParameterCount == 1)
@@ -10401,7 +10401,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                     "inputType: AiDotNet.Enums.InputType.OneDimensional, " +
                     "taskType: AiDotNet.Enums.NeuralNetworkTaskType.Regression, " +
                     "inputSize: 4, outputSize: 512), " +
-                    "new AiDotNet.TextToSpeech.EndToEnd.PiperOptions { VocabSize = 32, HiddenDim = 16, InterChannels = 8, " +
+                    "new AiDotNet.TextToSpeech.EndToEnd.PiperOptions { VocabSize = 32, TextSymbols = AiDotNet.Tests.TextToSpeech.TinyTextTable.Letters(32), TextPhonemizer = text => text, HiddenDim = 16, InterChannels = 8, " +
                     "FilterChannels = 32, NumHeads = 2, NumEncoderLayers = 1, PosteriorLayers = 2, FlowLayers = 2, NumFlowSteps = 2, " +
                     "DurationPredictorFlows = 2, UpsampleRates = [4, 4], UpsampleKernelSizes = [8, 8], UpsampleInitialChannels = 16, " +
                     "ResblockKernelSizes = [3, 5], ResblockDilationSizes = [[1, 2], [2, 6]], DiscriminatorPeriods = [2, 3], " +
@@ -11924,7 +11924,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                     // Fine-tuning's regularizers (SpecAugment masking, LayerDrop, dropout) are switched off so the
                     // training invariants see a deterministic objective; the paper's values remain the defaults.
                     "options: new AiDotNet.Models.Options.Wav2Vec2ModelOptions { HiddenDim = 64, NumTransformerLayers = 2, NumHeads = 4, FfDim = 128, " +
-                    "HiddenDropout = 0.0, AttentionDropout = 0.0, ActivationDropout = 0.0, LayerDrop = 0.0, MaskTimeProbability = 0.0, FinalDropout = 0.0 }" + ")";
+                    "HiddenDropout = 0.0, AttentionDropout = 0.0, ActivationDropout = 0.0, LayerDrop = 0.0, MaskTimeProbability = 0.0, MaskFeatureProbability = 0.0, FinalDropout = 0.0 }" + ")";
             }
             else if (model.ClassName == "W2vBert" && model.TypeParameterCount == 1)
             {
@@ -12181,6 +12181,30 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                     "DecoderDim = 32, NumVisionLayers = 2, NumDecoderLayers = 2, NumHeads = 4, " +
                     "QFormerDim = 32, NumQFormerLayers = 2, NumQueryTokens = 8, NumQFormerHeads = 4, " +
                     "VocabSize = 32, DropoutRate = 0.0 })";
+            }
+            else if (model.ClassName == "Qwen2VL" && model.TypeParameterCount == 1)
+            {
+                // The published topology with small widths: patches of 7 px, four joined into a token.
+                constructorExpr = $"new {typeName}<double>(new AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<double>(" +
+                    "inputType: AiDotNet.Enums.InputType.ThreeDimensional, " +
+                    "taskType: AiDotNet.Enums.NeuralNetworkTaskType.TextGeneration, " +
+                    "inputHeight: 28, inputWidth: 56, inputDepth: 3, outputSize: 32), " +
+                    "new AiDotNet.VisionLanguage.InstructionTuned.Qwen2VLOptions { PatchSize = 7, VisionDim = 16, VisionNumHeads = 2, " +
+                    "VisionFfnDim = 32, NumVisionLayers = 2, DecoderDim = 32, DecoderNumHeads = 4, DecoderNumKeyValueHeads = 2, " +
+                    "DecoderFfnDim = 64, NumDecoderLayers = 2, RotarySections = new[] { 2, 1, 1 }, VocabSize = 32, " +
+                    "MaxSequenceLength = 256, MinPixels = 196, MaxPixels = 1568 })";
+            }
+            else if (model.ClassName == "LLaVANeXT" && model.TypeParameterCount == 1)
+            {
+                // The published topology with small widths: tiles of 28 px in 7 px patches, an image of two tiles.
+                constructorExpr = $"new {typeName}<double>(new AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<double>(" +
+                    "inputType: AiDotNet.Enums.InputType.ThreeDimensional, " +
+                    "taskType: AiDotNet.Enums.NeuralNetworkTaskType.TextGeneration, " +
+                    "inputHeight: 28, inputWidth: 56, inputDepth: 3, outputSize: 32), " +
+                    "new AiDotNet.VisionLanguage.InstructionTuned.LLaVANeXTOptions { ImageSize = 28, PatchSize = 7, VisionDim = 16, " +
+                    "VisionNumHeads = 2, VisionFfnDim = 32, NumVisionLayers = 2, ProjectionDim = 32, DecoderDim = 32, " +
+                    "DecoderNumHeads = 4, DecoderNumKeyValueHeads = 2, DecoderFfnDim = 64, NumDecoderLayers = 2, " +
+                    "VocabSize = 32, MaxSequenceLength = 256, ImageGridPinpoints = new[] { new[] { 28, 56 }, new[] { 56, 28 } } })";
             }
             else if (model.ClassName == "VideoLLaMA2" && model.TypeParameterCount == 1)
             {
@@ -13439,7 +13463,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                 // GOT-OCR2 (Wei et al. 2024): SAM ViTDet-B (windowed + global blocks, decomposed relative positions,
                 // conv neck) -> two stride-2 convs -> a Qwen decoder whose ChatML prompt holds one <imgpad> slot per
                 // image token. The IDENTICAL architecture at CI-smoke size: a 128 px page, patch 16 (an 8x8 grid, 4x4
-                // windows, every 2nd block global) and 4 image tokens. The special ids sit just below the image tokens.
+                // windows, every 2nd block global) and 4 image tokens.
                 constructorExpr = $"new {typeName}<double>(new AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<double>(" +
                     "inputType: AiDotNet.Enums.InputType.ThreeDimensional, " +
                     "taskType: AiDotNet.Enums.NeuralNetworkTaskType.TextGeneration, " +
@@ -13447,7 +13471,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                     "new AiDotNet.VisionLanguage.Document.GOTOCR2Options { ImageSize = 128, PatchSize = 16, VisionDim = 16, " +
                     "NumVisionLayers = 2, NumHeads = 2, VisionMlpDim = 32, WindowSize = 4, GlobalAttentionEvery = 2, NeckChannels = 8, " +
                     "DecoderDim = 16, NumDecoderLayers = 1, DecoderHeads = 2, DecoderKeyValueHeads = 1, DecoderFeedForwardDim = 32, " +
-                    "VocabSize = 64, EndOfTextTokenId = 58, ImStartTokenId = 59, ImEndTokenId = 60, MaxSequenceLength = 160, " +
+                    "VocabSize = 64, MaxSequenceLength = 160, " +
                     "MaxGenerationLength = 4, DropoutRate = 0.0 })";
             }
             else if ((model.ClassName is "Surya" or "MPLUGDocOwl" or "MPLUGDocOwl15"
@@ -13515,12 +13539,12 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                     "NumVisionLayers = 2, NumAbstractorLayers = 1, NumDecoderLayers = 2, " +
                     "MaxVisualTokens = 4, NumHeads = 4, NumAbstractorHeads = 4, DropoutRate = 0.0 })";
             }
-            else if ((model.ClassName is "QwenVL" or "Qwen2VL" or "Qwen25VL" or "Qwen3VL")
+            else if ((model.ClassName is "QwenVL" or "Qwen25VL" or "Qwen3VL")
                      && model.TypeParameterCount == 1
                      && typeName.StartsWith(
                          "AiDotNet.VisionLanguage.InstructionTuned.", System.StringComparison.Ordinal))
             {
-                // Qwen-VL / Qwen2-VL / Qwen2.5-VL / Qwen3-VL (Bai et al. 2023-2024) build the same
+                // Qwen-VL / Qwen2.5-VL / Qwen3-VL (Bai et al. 2023-2024) build the same
                 // stack with Resampler-named option fields. Same CI-smoke reduction (all dims 128;
                 // MaxVisualTokens=4 so the resampler emits the [1,4,128] the OutputShape expects).
                 string vlmOptionsType = $"AiDotNet.VisionLanguage.InstructionTuned.{model.ClassName}Options";
@@ -15475,6 +15499,11 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
             sb.AppendLine("    // InputShape/OutputShape come from LatentDiffusionTestBase:");
             sb.AppendLine("    // { LatentChannels, 16, 16 }, derived from this model's own latent depth.");
         }
+        else if (model.ClassName is "LLaVANeXT" or "Qwen2VL")
+        {
+            sb.AppendLine("    protected override int[] InputShape => new[] { 3, 28, 56 };");
+            sb.AppendLine("    protected override int[] OutputShape => new[] { 1, 32 };");
+        }
         else if (isTemporalVideoModel)
         {
             // Temporal video: [frames, channels, height, width]. Dims must
@@ -16858,6 +16887,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                         or "NonAttentiveTacotron" or "PortaSpeech" or "ProDiff" or "CoMoSpeech" or "VoiceFlow" or "E2TTS"
                         or "F5TTS" or "MatchaTTS";
                     sb.AppendLine($"    protected override int[] OutputShape => new[] {{ 8, {(sixteenBins ? 16 : 80)} }};");
+                    if (model.ClassName == "VoiceFlow") sb.AppendLine("    protected override bool ReadsTokenIdsOnly => true;");
                 }
                 sb.AppendLine();
                 sb.AppendLine("    protected override AiDotNet.Tensors.LinearAlgebra.Tensor<double> CreateRandomTargetTensor(int[] shape, System.Random rng)");

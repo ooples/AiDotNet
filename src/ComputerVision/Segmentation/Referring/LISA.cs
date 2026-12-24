@@ -245,6 +245,20 @@ public partial class LISA<T> : Common.ReferringSegmentationBase<T>
         return hasBatch ? logits : Engine.Reshape(logits, logits.Shape.ToArray().Skip(1).ToArray());
     }
 
+    [Scratch]
+    private bool _resizesForClip;
+
+    /// <inheritdoc/>
+    /// <remarks>Off for a step whose images are resized for CLIP: see <see cref="LisaNetwork{T}.ResizesForClip"/>.</remarks>
+    protected override bool SupportsFusedCompiledTraining => !_resizesForClip;
+
+    /// <inheritdoc/>
+    protected override void OnTrainingStepStarting(Tensor<T> input, Tensor<T> target)
+    {
+        base.OnTrainingStepStarting(input, target);
+        _resizesForClip = Network.ResizesForClip(input.Shape[input.Rank - 2], input.Shape[input.Rank - 1]);
+    }
+
     /// <inheritdoc />
     public override Tensor<T> ForwardForTraining(Tensor<T> input) => Forward(input);
 

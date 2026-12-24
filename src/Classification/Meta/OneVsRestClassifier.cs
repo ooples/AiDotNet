@@ -269,10 +269,9 @@ public partial class OneVsRestClassifier<T> : MetaClassifierBase<T>
     private Vector<T> GetEstimatorScores(IClassifier<T> estimator, Matrix<T> input)
     {
         // Try to get probabilities if available
-        if (estimator is IProbabilisticClassifier<T> probClassifier)
+        if (ClassifierProbabilities.OrSquashedDecisions(estimator, input) is { } probs)
         {
             // Get probability of positive class (class 1)
-            var probs = probClassifier.PredictProbabilities(input);
             return PositiveClassProbability.Extract(estimator, probs);
         }
 

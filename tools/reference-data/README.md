@@ -25,6 +25,7 @@ that produce those values, so you can check them yourself or regenerate them.
 | `s3tokenizer_reference.py` | `TextToSpeech/ReferenceData/s3tokenizer_reference.json` | xingchensong/S3Tokenizer v1 at 9bf5d84, the PyTorch form of CosyVoice's `speech_tokenizer_v1` (pass a checkout with `--s3tokenizer`) |
 | `cosyvoice2_flow_reference.py` | `TextToSpeech/ReferenceData/cosyvoice2_flow_reference.json` | FunAudioLLM/CosyVoice's `CausalMaskedDiffWithXvec` (UpsampleConformerEncoder, CausalConditionalCFM/Decoder), offline and streaming (pass `--cosyvoice` and `--matcha`) |
 | `hift24_reference.py` | `TextToSpeech/ReferenceData/hift24_reference.json` | FunAudioLLM/CosyVoice's `HiFTGenerator` at 24 kHz (three stages) and its `SineGen2`, CosyVoice 2's vocoder (pass `--cosyvoice`) |
+| `vocoders_saved_by_0.236.1.cs` | `TextToSpeech/ReferenceData/vocoders_saved_by_0.236.1.json` | AiDotNet 0.236.1 itself: small vocoders saved by that release, with the waveforms it made (run it in a console project that references that package) |
 | `cosyvoice2_lm_reference.py` | `TextToSpeech/ReferenceData/cosyvoice2_lm_reference.json` | FunAudioLLM/CosyVoice's `Qwen2LM` over transformers 5.18's `Qwen2ForCausalLM` (pass `--cosyvoice` and `--matcha`) |
 | `cosyvoice_frontend_reference.py` | `TextToSpeech/ReferenceData/cosyvoice_frontend_reference.json` | FunAudioLLM/CosyVoice's `text_normalize` without an external normalizer, with inflect 7.3.1 (pass a checkout with `--cosyvoice`) |
 | `world_harvest_reference.py` | `TextToSpeech/ReferenceData/world_harvest_reference.json` | pyworld 0.3.5's `harvest` and `stonemask` (WORLD's C++), and CosyVoice's `compute_f0` built on them |
@@ -44,6 +45,8 @@ that produce those values, so you can check them yourself or regenerate them.
 | `xvector_reference.py` | `TextToSpeech/ReferenceData/pyannote_xvector_reference.json` | pyannote.audio `XVectorSincNet` |
 | `espeak_g2p_reference.py` | `TextToSpeech/ReferenceData/espeak_arctic_phonemes.json` | espeak-ng through `phonemizer` (the front end Pheme was trained with) |
 | `g2p_resources.py` | `src/TextToSpeech/FrontEnd/Resources/cmudict.tsv.gz` and `nrl_rules.tsv` (the English G2P's data, not a test fixture) | CMUdict and NRL Report 7948's rules, from pinned sources |
+| `classic_tts_text_resources.py` | `src/TextToSpeech/FrontEnd/Resources/f5tts_pinyin_vocabulary.txt.gz` and `cmudict_tacotron_changes.tsv.gz` (data of the classic models' text front ends, not a test fixture) | F5-TTS's vocabulary and the CMUdict 0.7 that Glow-TTS ships |
+| `classic_tts_text_reference.py` | `classic_tts_text_reference.json` | the official text code of Tacotron, Deep Voice 3, Transformer TTS, Tacotron 2, Glow-TTS, Grad-TTS, CoMoSpeech, SpeedySpeech, VITS, VITS 2, Matcha-TTS, ForwardTacotron and F5-TTS |
 | `parler_tts_reference.py` | `TextToSpeech/ReferenceData/parler_tts_reference.json` | huggingface/parler-tts's `ParlerTTSForConditionalGeneration` (needs `--parler`, a checkout of huggingface/parler-tts, and its own environment; see below) |
 | `prompttts_style_reference.py` | `TextToSpeech/ReferenceData/prompttts_style_reference.json` | THUDM/P-tuning-v2's `BertPrefixForSequenceClassification` (PromptTTS's style encoder; needs `--ptuning`, a checkout of THUDM/P-tuning-v2, and the Parler-TTS environment) |
 | `styletts_reference.py` | `TextToSpeech/ReferenceData/styletts_reference.json` | yl4579/StyleTTS's `models.py`, `Utils/ASR` and `Utils/JDC`, and resemble-ai/monotonic_align (needs `--styletts`, a checkout of yl4579/StyleTTS, and the Parler-TTS environment with torchaudio, munch, pyyaml and monotonic_align built from its repository) |
@@ -157,10 +160,23 @@ class-embedding table.
 | `seem_reference.py` | `ComputerVision/ReferenceData/seem_reference.json` | UX-Decoder/Segment-Everything-Everywhere-All-At-Once@7b2e76db (`seem_v1`), microsoft/BiomedParse@db5c1078 (`seem_demo`); spatial queries use the same evenly spaced picks as AiDotNet instead of random ones |
 | `davit_reference.py` | `ComputerVision/ReferenceData/davit_reference.json` | microsoft/X-Decoder@165f8a63 (v2.0) `davit.py` with `davitd3_unicl_lang.yaml`; detectron2 shimmed |
 | `ovsam_reference.py` | `ComputerVision/ReferenceData/ovsam_reference.json` | HarborYuan/ovsam@b6f33a33, mmdetection v3.3.0@44ebd17b; mmcv's RoIAlign via `torchvision.ops.roi_align` |
+| `deep_rl_reference.py` | `ReinforcementLearning/ReferenceData/deep_rl_reference.json` | five updates each of DQN, Double DQN, Dueling DQN, Rainbow, DDPG, TD3, SAC, CQL and IQL, written from the papers in PyTorch |
 
 ```
 python -I tools/reference-data/pidnet_vmamba_reference.py          # verify; add --write to regenerate
 ```
+
+### Deep reinforcement learning
+
+Run the following command in a Python environment with PyTorch installed. It regenerates all ten cases in memory
+and checks the committed fixture without changing it. It exits with status 1 if verification fails. The comparison
+checks all keys, lengths and value types and allows an absolute difference of at most `1e-12` for float64 values.
+
+```
+python tools/reference-data/deep_rl_reference.py
+```
+
+To replace the fixture, add `--write` and then run `DeepRlReferenceTests`.
 
 ## Regenerate a fixture
 
