@@ -188,6 +188,84 @@ public class ModelEngineLeaseTests
         public void Dispose() => throw new InvalidOperationException("engine cleanup failed");
     }
 
+    private sealed class ConstructorBoundModel : MockFullModel, IDisposable
+    {
+        internal IEngine CreatedOn { get; } = AiDotNetEngine.Current;
+        internal IEngine? DisposedOn { get; private set; }
+        internal ConstructorBoundModel(IEngine engine) : base(input =>
+        {
+            Assert.Same(engine, AiDotNetEngine.Current);
+            return new Vector<double>(input.Rows);
+        }) { }
+        void IDisposable.Dispose() => DisposedOn = AiDotNetEngine.Current;
+    }
+
+    [Fact]
+    public void FactoryCreatesEachInferenceModelOnItsOwnSelectedEngine()
+    {
+        using var caller = new TrackingEngine();
+        using var scope = AiDotNetEngine.UseInCurrentContext(caller);
+        var models = new List<ConstructorBoundModel>();
+        var builder = new AiModelBuilder<double, Matrix<double>, Vector<double>>();
+        var configured = builder.ConfigureGpuAcceleration(new GpuAccelerationConfig { UsageLevel = GpuUsageLevel.AlwaysCpu })
+            .ConfigureModelFactory(() =>
+            {
+                var model = new ConstructorBoundModel(AiDotNetEngine.Current);
+                models.Add(model);
+                return model;
+            });
+        Assert.Empty(models);
+        using var first = configured.BuildForInference();
+        using var second = configured.BuildForInference();
+        Assert.Equal(2, models.Count);
+        Assert.IsType<CpuEngine>(models[0].CreatedOn);
+        Assert.IsType<CpuEngine>(models[1].CreatedOn);
+        Assert.NotSame(models[0].CreatedOn, models[1].CreatedOn);
+        Assert.Null(builder.ConfiguredModel);
+        first.Predict(new Matrix<double>(1, 5));
+        second.Predict(new Matrix<double>(1, 5));
+        Assert.All(models, model => Assert.Null(model.DisposedOn));
+        Assert.Same(caller, AiDotNetEngine.Current);
+    }
+
+    [Fact]
+    public async Task FactoryFailedTrainingDisposesModelBeforeLeavingItsEngine()
+    {
+        using var caller = new TrackingEngine();
+        using var scope = AiDotNetEngine.UseInCurrentContext(caller);
+        var builder = new AiModelBuilder<double, Matrix<double>, Vector<double>>();
+        ConstructorBoundModel? model = null;
+        var failure = new InvalidOperationException("Diagnostic callback failed");
+        var configured = builder.ConfigureModelFactory(() => model = new ConstructorBoundModel(AiDotNetEngine.Current))
+            .ConfigureGpuAcceleration(new GpuAccelerationConfig { UsageLevel = GpuUsageLevel.AlwaysCpu })
+            .ReportAccelerationStatus(_ => throw failure);
+
+        Assert.Same(failure, await Assert.ThrowsAsync<InvalidOperationException>(() => configured.BuildAsync()));
+        Assert.NotNull(model);
+        Assert.IsType<CpuEngine>(model.CreatedOn);
+        Assert.Same(model.CreatedOn, model.DisposedOn);
+        Assert.Null(builder.ConfiguredModel);
+        Assert.Same(caller, AiDotNetEngine.Current);
+    }
+
+    [Fact]
+    public void ThrowingFactoryRestoresCallerAndCanBeReplacedByAnInstance()
+    {
+        using var caller = new TrackingEngine();
+        using var scope = AiDotNetEngine.UseInCurrentContext(caller);
+        var builder = new AiModelBuilder<double, Matrix<double>, Vector<double>>();
+        var model = new MockFullModel(input => new Vector<double>(input.Rows));
+        var failure = new InvalidOperationException("Construction failed");
+        var configured = builder.ConfigureModel(model)
+            .ConfigureGpuAcceleration(new GpuAccelerationConfig { UsageLevel = GpuUsageLevel.AlwaysCpu })
+            .ConfigureModelFactory(() => throw failure);
+        Assert.Same(failure, Assert.Throws<InvalidOperationException>(() => configured.BuildForInference()));
+        Assert.Same(caller, AiDotNetEngine.Current);
+        Assert.Null(builder.ConfiguredModel);
+        using var result = configured.ConfigureModel(model).BuildForInference();
+        Assert.Same(model, builder.ConfiguredModel);
+    }
+
     private static AiModelResult<double, Matrix<double>, Vector<double>> Bind(
         ModelEngineLease handle, Action inspect, bool inference = true)
     {
