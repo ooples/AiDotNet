@@ -220,7 +220,8 @@ internal static class DiffusionSchedulerCheckpoint<T>
             {
                 throw new InvalidOperationException(
                     "Scheduler config mismatch: the checkpoint was saved with a custom scheduler (not one this library "
-                    + $"can rebuild) whose {configDifference}. Create the model with an equivalent scheduler.");
+                    + $"can rebuild) whose {configDifference}. Pass an equivalent scheduler to the model's constructor "
+                    + "through its scheduler argument, then load again.");
             }
 
             return current;
@@ -266,7 +267,9 @@ internal static class DiffusionSchedulerCheckpoint<T>
                 clipSample) is string mismatch)
         {
             throw new InvalidOperationException(
-                $"Scheduler config mismatch: {mismatch}. Create a model with matching scheduler config.");
+                $"Scheduler config mismatch: {mismatch}. The file was saved with another scheduler; a file this old does not "
+                + "say which kind. Pass that scheduler to the model's constructor through its scheduler argument, then "
+                + "load again.");
         }
 
         return current;

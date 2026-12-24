@@ -110,7 +110,7 @@ public sealed class PredictorParameterIoDiskFootprintTests : DiffusionUnitTestBa
             inputChannels: 4, hiddenSize: 32, numJointLayers: 1, numSingleLayers: 0,
             numHeads: 4, patchSize: 2, contextDim: 16, seed: 42);
         dropped.PredictNoise(new Tensor<float>(new[] { 1, 4, 8, 8 }), timestep: 25,
-            new Tensor<float>(new[] { 1, 1, 16 }));
+            new Tensor<float>(new[] { 1, 1, 16 }), new Tensor<float>(new[] { 1, 2048 }));
         Assert.True(WeightRegistry.GetStreamingReport().RegisteredEntryCount > 0,
             "Precondition: a streamed forward leaves its weights registered.");
     }

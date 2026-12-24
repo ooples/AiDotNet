@@ -1867,6 +1867,16 @@ public abstract partial class NoisePredictorBase<T> : IRecordsUsedSeed, INoisePr
     }
 
     /// <summary>
+    /// Gives a guidance-distilled network the scale it embeds, until the result is disposed. Null, for a network without such an
+    /// input: guidance then combines two predictions.
+    /// </summary>
+    internal virtual IDisposable? BeginGuidance(double scale) => null;
+
+    /// <summary>Receives every prediction. Tests use it to see that a comparison had something to compare.</summary>
+    [Scratch]
+    internal Action<Tensor<T>>? PredictionObserver;
+
+    /// <summary>
     /// Starts a predictor forward that may need transparent weight streaming.
     /// The returned scope registers resolved lazy weights on successful completion
     /// and releases any in-flight streaming reservations if the first forward fails.
@@ -1976,6 +1986,7 @@ public abstract partial class NoisePredictorBase<T> : IRecordsUsedSeed, INoisePr
         {
             _owner.RegisterResolvedStreamingWeights();
             _completed = true;
+            _owner.PredictionObserver?.Invoke(result);
             return result;
         }
 
@@ -2349,6 +2360,17 @@ public abstract partial class NoisePredictorBase<T> : IRecordsUsedSeed, INoisePr
     /// </summary>
     internal virtual int TimestepSinusoidDim => TimeEmbeddingDim;
 
+    /// <summary>
+    /// Whether the timestep embedding holds the cosines before the sines (diffusers' <c>flip_sin_to_cos</c>). Default: false.
+    /// </summary>
+    internal virtual bool TimestepCosineFirst => false;
+
+    /// <summary>
+    /// What is subtracted from the number of frequencies when they are spaced (diffusers' <c>downscale_freq_shift</c>):
+    /// frequency i is exp(-ln(10000) i / (half - shift)). Default: 1, so that the last frequency is 1 / 10000.
+    /// </summary>
+    internal virtual double TimestepFrequencyShift => 1;
+
     [Scratch]
     private readonly Dictionary<int, Tensor<T>> _timestepEmbeddingCache = new();
 
@@ -2406,7 +2428,8 @@ public abstract partial class NoisePredictorBase<T> : IRecordsUsedSeed, INoisePr
 
     /// <summary>
     /// The sinusoidal embedding of a continuous timestep, [1, <see cref="TimestepSinusoidDim"/>]: sin(t f_i) and
-    /// cos(t f_i) with f_i = exp(-i ln(10000) / (half - 1)), the integer embedding's formula at a real t.
+    /// cos(t f_i) with f_i = exp(-i ln(10000) / (half - 1)), the integer embedding's formula at a real t. A network whose
+    /// published form puts the cosines first or spaces the frequencies differently uses that form.
     /// </summary>
     /// <param name="timestep">The continuous timestep.</param>
     /// <returns>The embedding.</returns>
@@ -2454,6 +2477,7 @@ public abstract partial class NoisePredictorBase<T> : IRecordsUsedSeed, INoisePr
         var embSpan = embedding.AsWritableSpan();
 
         var logScale = TimestepLogScale(halfDim);
+        bool cosineFirst = TimestepCosineFirst;
 
         var values = new double[width];
         for (int i = 0; i < halfDim; i++)
@@ -2461,8 +2485,8 @@ public abstract partial class NoisePredictorBase<T> : IRecordsUsedSeed, INoisePr
             var freq = Math.Exp(-i * logScale);
             var angle = timestep * freq;
 
-            values[i] = Math.Sin(angle);
-            values[i + halfDim] = Math.Cos(angle);
+            values[cosineFirst ? i + halfDim : i] = Math.Sin(angle);
+            values[cosineFirst ? i : i + halfDim] = Math.Cos(angle);
         }
 
         ConversionsHelper.FromDoubles<T>(values, embSpan);
@@ -2490,21 +2514,24 @@ public abstract partial class NoisePredictorBase<T> : IRecordsUsedSeed, INoisePr
             return new Tensor<T>(new[] { batch, width });
         var angles = Engine.TensorMultiply(
             Engine.Reshape(timesteps, new[] { batch, 1 }), TimestepFrequencies(halfDim));      // [B, half]
+        var sines = Engine.TensorSin(angles);
+        var cosines = Engine.TensorCos(angles);
+        var (first, second) = TimestepCosineFirst ? (cosines, sines) : (sines, cosines);
         var parts = width % 2 == 0
-            ? new[] { Engine.TensorSin(angles), Engine.TensorCos(angles) }
-            : new[] { Engine.TensorSin(angles), Engine.TensorCos(angles), new Tensor<T>(new[] { batch, 1 }) };
+            ? new[] { first, second }
+            : new[] { first, second, new Tensor<T>(new[] { batch, 1 }) };
         return Engine.TensorConcatenate(parts, 1);
     }
 
-    // ln(10000) / (half - 1), the log spacing of the sinusoid frequencies; a single frequency (half == 1) is 1, so
+    // ln(10000) / (half - shift), the log spacing of the sinusoid frequencies; a single frequency (half == 1) is 1, so
     // the spacing is unused and zero rather than a division by zero.
-    private static double TimestepLogScale(int halfDim) =>
-        halfDim > 1 ? Math.Log(10000.0) / (halfDim - 1) : 0.0;
+    private double TimestepLogScale(int halfDim) =>
+        halfDim > 1 ? Math.Log(10000.0) / (halfDim - TimestepFrequencyShift) : 0.0;
 
     [Scratch]
     private Tensor<T>? _timestepFrequencies;
 
-    // exp(-i * ln(10000) / (half - 1)) for i < half, as [1, half]; the frequencies of GetTimestepEmbedding(int).
+    // exp(-i * ln(10000) / (half - shift)) for i < half, as [1, half]; the frequencies of GetTimestepEmbedding(int).
     private Tensor<T> TimestepFrequencies(int halfDim)
     {
         if (_timestepFrequencies is { } cached && cached.Length == halfDim)
@@ -2856,6 +2883,34 @@ public abstract partial class NoisePredictorBase<T> : IRecordsUsedSeed, INoisePr
         stream.Flush();
     }
 
+    /// <summary>
+    /// The value of a pixel in the masked area of the image an inpainting network reads: 0, the middle of the range, as Stable
+    /// Diffusion Inpainting does, unless the network was trained with another one.
+    /// </summary>
+    internal virtual double MaskedPixelValue => 0.0;
+
+    /// <summary>The parts of the denoiser that training reads but never changes.</summary>
+    internal virtual IEnumerable<object> FrozenParts => Array.Empty<object>();
+
+    /// <summary>Called before a training step collects the parameters it changes.</summary>
+    internal virtual void PrepareForTraining()
+    {
+    }
+
+    /// <summary>One prediction of a generation, for a network that acts only in part of the steps or not without a prompt.</summary>
+    /// <param name="noisySample">What the network reads.</param>
+    /// <param name="timestep">The timestep.</param>
+    /// <param name="conditioning">The text.</param>
+    /// <param name="step">The step's number, from 0.</param>
+    /// <param name="steps">The number of steps.</param>
+    /// <param name="textless">Whether this is the prediction guidance steers away from.</param>
+    internal virtual Tensor<T> PredictSamplingStep(
+        Tensor<T> noisySample, int timestep, Tensor<T>? conditioning, int step, int steps, bool textless) =>
+        PredictNoise(noisySample, timestep, conditioning);
+
+    /// <summary>What the error about a save of another network adds, such as which older saves are refused and why.</summary>
+    internal virtual string SavedArchitectureNote => string.Empty;
+
     /// <inheritdoc />
     public virtual void LoadState(Stream stream)
     {
@@ -2883,38 +2938,10 @@ public abstract partial class NoisePredictorBase<T> : IRecordsUsedSeed, INoisePr
         {
             throw new InvalidOperationException(
                 $"Architecture mismatch: saved ({savedInputChannels}, {savedOutputChannels}, {savedBaseChannels}, {savedTimeEmbeddingDim}) " +
-                $"vs current ({InputChannels}, {OutputChannels}, {BaseChannels}, {TimeEmbeddingDim}).");
+                $"vs current ({InputChannels}, {OutputChannels}, {BaseChannels}, {TimeEmbeddingDim}).{SavedArchitectureNote}");
         }
 
-        // Matches the writer above, and still reads a file written before it: a legacy payload opens
-        // with the vector length, so anything that is not the sentinel is handed to the flat reader
-        // with that length already consumed.
-        int parameterMarker = reader.ReadInt32();
-        if (parameterMarker == AiDotNet.Models.Parameters.ChunkedParameterPayload<T>.Marker)
-        {
-            SetParameterChunks(AiDotNet.Models.Parameters.ChunkedParameterPayload<T>.ReadAfterMarker(reader));
-        }
-        else
-        {
-            if (parameterMarker < 0)
-            {
-                throw new InvalidOperationException(
-                    $"Unsupported parameter payload marker: {parameterMarker}.");
-            }
-
-            // The legacy payload's vector length was already consumed above while distinguishing it
-            // from the chunked sentinel. DeserializeVector(reader, expectedLength) expects to read
-            // that prefix itself, so calling it here interpreted the first parameter bytes as a
-            // second length and failed for nested predictor state. Read the known-length body
-            // directly; ReadValue remains the exact inverse of SerializeVector's WriteValue for T.
-            var parameters = new Vector<T>(parameterMarker);
-            for (int i = 0; i < parameterMarker; i++)
-            {
-                parameters[i] = SerializationHelper<T>.ReadValue(reader);
-            }
-
-            SetParameters(parameters);
-        }
+        AiDotNet.Models.Parameters.ChunkedParameterPayload<T>.Restore(reader, GetType(), SetParameterChunks, SetParameters, SavedArchitectureNote);
 
         // Older direct checkpoints carry no seed. Never attribute loaded weights to the receiver's constructor.
         UsedSeed = version >= 2 && reader.ReadBoolean() ? reader.ReadInt32() : null;

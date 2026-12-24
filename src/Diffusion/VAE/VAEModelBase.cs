@@ -999,14 +999,7 @@ public abstract partial class VAEModelBase<T> : IRecordsUsedSeed, IVAEModel<T>, 
                 $"vs current ({InputChannels}, {LatentChannels}, {DownsampleFactor}).");
         }
 
-        // A payload written before the per-tensor block opens with the flat vector LENGTH, never negative.
-        int parameterMarker = reader.ReadInt32();
-        if (parameterMarker == AiDotNet.Models.Parameters.ChunkedParameterPayload<T>.Marker)
-            SetParameterChunks(AiDotNet.Models.Parameters.ChunkedParameterPayload<T>.ReadAfterMarker(reader));
-        else if (parameterMarker < 0)
-            throw new InvalidOperationException($"Unsupported parameter payload marker: {parameterMarker}.");
-        else
-            SetParameters(AiDotNet.Models.Parameters.ChunkedParameterPayload<T>.ReadLegacyFlatBody(reader, parameterMarker));
+        AiDotNet.Models.Parameters.ChunkedParameterPayload<T>.Restore(reader, GetType(), SetParameterChunks, SetParameters);
 
         // Older direct checkpoints carry no seed. Never attribute loaded weights to the receiver's constructor.
         UsedSeed = version >= 3 && reader.ReadBoolean() ? reader.ReadInt32() : null;

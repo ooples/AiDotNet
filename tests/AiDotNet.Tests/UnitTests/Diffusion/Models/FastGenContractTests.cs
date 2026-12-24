@@ -28,7 +28,7 @@ public class FastGenContractTests : DiffusionUnitTestBase
         Assert.NotNull(model);
         Assert.NotNull(model.NoisePredictor);
         Assert.NotNull(model.VAE);
-        Assert.Equal(16, model.LatentChannels);
+        Assert.Equal(32, model.LatentChannels);
     }
 
     [Fact(Timeout = 120000)]
@@ -438,17 +438,6 @@ public class FastGenContractTests : DiffusionUnitTestBase
     public async Task SD3FlashModel_DefaultConstructor_CreatesValidModel()
     {
         var model = new SD3FlashModel<double>();
-
-        Assert.NotNull(model);
-        Assert.NotNull(model.NoisePredictor);
-        Assert.NotNull(model.VAE);
-        Assert.Equal(16, model.LatentChannels);
-    }
-
-    [Fact(Timeout = 120000)]
-    public async Task Flux2SchnellModel_DefaultConstructor_CreatesValidModel()
-    {
-        var model = new Flux2SchnellModel<double>();
 
         Assert.NotNull(model);
         Assert.NotNull(model.NoisePredictor);

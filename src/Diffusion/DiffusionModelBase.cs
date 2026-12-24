@@ -2282,6 +2282,9 @@ public abstract partial class DiffusionModelBase<T> : IRecordsUsedSeed, IDiffusi
 
     #region ICheckpointableModel Implementation
 
+    /// <summary>What the error about saved weights that do not fit adds about this model's network.</summary>
+    private protected virtual string SavedArchitectureNote => string.Empty;
+
     /// <summary>
     /// The <see cref="SaveState"/> payload version: 3 adds the recorded seed after the weights, 2 records the scheduler family and settings; 1 (still read) recorded
     /// six scheduler config values only.
@@ -2354,18 +2357,7 @@ public abstract partial class DiffusionModelBase<T> : IRecordsUsedSeed, IDiffusi
             _ => throw new InvalidOperationException($"Unsupported model version: {version}"),
         };
 
-        // Matches the writer above, and still reads a file written before it: a legacy payload opens
-        // with the vector length, so anything that is not the sentinel is handed to the flat reader
-        // with that length already consumed.
-        int parameterMarker = reader.ReadInt32();
-        if (parameterMarker == AiDotNet.Models.Parameters.ChunkedParameterPayload<T>.Marker)
-        {
-            SetParameterChunks(AiDotNet.Models.Parameters.ChunkedParameterPayload<T>.ReadAfterMarker(reader));
-        }
-        else
-        {
-            SetParameters(AiDotNet.Models.Parameters.ChunkedParameterPayload<T>.ReadLegacyFlatBody(reader, parameterMarker));
-        }
+        AiDotNet.Models.Parameters.ChunkedParameterPayload<T>.Restore(reader, GetType(), SetParameterChunks, SetParameters, SavedArchitectureNote);
 
         // Older direct checkpoints carry no seed. Never attribute loaded weights to the receiver's constructor.
         UsedSeed = version >= 3 && reader.ReadBoolean() ? reader.ReadInt32() : null;

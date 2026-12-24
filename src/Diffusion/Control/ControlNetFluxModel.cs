@@ -91,6 +91,10 @@ public partial class ControlNetFluxModel<T> : LatentDiffusionModelBase<T>, AiDot
     private readonly IConditioningModule<T>? _conditioner;
     private readonly ControlType _controlType;
 
+    // diffusers' FluxControlNetPipeline default.
+    /// <inheritdoc />
+    protected override int PublishedInferenceSteps => 28;
+
     /// <inheritdoc />
     public override INoisePredictor<T> NoisePredictor => _predictor;
     /// <inheritdoc />
@@ -147,6 +151,7 @@ public partial class ControlNetFluxModel<T> : LatentDiffusionModelBase<T>, AiDot
             baseChannels: VaeSize.BaseChannels ?? 128,
             channelMultipliers: new[] { 1, 2, 4, 4 },
             numResBlocksPerLevel: VaeSize.NumResBlocksPerLevel ?? 2,
+            latentScaleFactor: 0.3611,
             seed: seed);
 
         // A quarter of the double- and single-stream blocks, rounded up (5 and 10 at FLUX.1 scale).

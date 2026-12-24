@@ -6605,6 +6605,7 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
             TypeNameHandling = TypeNameHandling.Auto,
             SerializationBinder = new SafeSerializationBinder(),
             Converters = JsonConverterRegistry.GetAllConverters(),
+<<<<<<< ours
             ConstructorHandling = ConstructorHandling.AllowNonPublicDefaultConstructor
         });
 
@@ -6621,6 +6622,14 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
         }
 
         return new();
+=======
+            ConstructorHandling = ConstructorHandling.AllowNonPublicDefaultConstructor,
+            ContractResolver = new AiModelResultContractResolver()
+        };
+        // Metadata must be readable before the caller can construct the concrete model.
+        var deserializedObject = JsonConvert.DeserializeAnonymousType(jsonString, new { ModelMetaData = (ModelMetadata<T>?)null }, settings);
+        return deserializedObject?.ModelMetaData ?? new();
+>>>>>>> theirs
     }
 
     /// <summary>

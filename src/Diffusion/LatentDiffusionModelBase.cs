@@ -377,6 +377,10 @@ public abstract partial class LatentDiffusionModelBase<T> : DiffusionModelBase<T
 
     #region ILatentDiffusionModel<T> Implementation
 
+    /// <inheritdoc />
+    private protected override string SavedArchitectureNote =>
+        (NoisePredictor as NoisePredictors.NoisePredictorBase<T>)?.SavedArchitectureNote ?? string.Empty;
+
     /// <summary>The number of denoising steps the published model samples with.</summary>
     /// <remarks>Generation uses it when neither the call nor
     /// <see cref="DiffusionModelOptions{T}.DefaultInferenceSteps"/> sets a number.</remarks>
@@ -516,6 +520,8 @@ public abstract partial class LatentDiffusionModelBase<T> : DiffusionModelBase<T
 
         var effectiveGuidanceScale = guidanceScale ?? GuidanceScale;
         var useCFG = effectiveGuidanceScale > 1.0 && NoisePredictor.SupportsCFG;
+        // A guidance-distilled denoiser reads the scale itself.
+        using var guidance = (NoisePredictor as NoisePredictors.NoisePredictorBase<T>)?.BeginGuidance(effectiveGuidanceScale);
 
         // Encode text prompts
         var promptTokens = Conditioner.Tokenize(prompt);
@@ -591,6 +597,8 @@ public abstract partial class LatentDiffusionModelBase<T> : DiffusionModelBase<T
 
         var effectiveGuidanceScale = guidanceScale ?? GuidanceScale;
         var useCFG = effectiveGuidanceScale > 1.0 && NoisePredictor.SupportsCFG;
+        // A guidance-distilled denoiser reads the scale itself.
+        using var guidance = (NoisePredictor as NoisePredictors.NoisePredictorBase<T>)?.BeginGuidance(effectiveGuidanceScale);
 
         // Encode input image to latent
         var latents = EncodeToLatent(inputImage, sampleMode: false);
@@ -686,6 +694,8 @@ public abstract partial class LatentDiffusionModelBase<T> : DiffusionModelBase<T
 
         var effectiveGuidanceScale = guidanceScale ?? GuidanceScale;
         var useCFG = effectiveGuidanceScale > 1.0 && NoisePredictor.SupportsCFG;
+        // A guidance-distilled denoiser reads the scale itself.
+        using var guidance = (NoisePredictor as NoisePredictors.NoisePredictorBase<T>)?.BeginGuidance(effectiveGuidanceScale);
 
         // Encode input image to latent
         var originalLatents = EncodeToLatent(inputImage, sampleMode: false);
@@ -770,6 +780,8 @@ public abstract partial class LatentDiffusionModelBase<T> : DiffusionModelBase<T
         Tensor<T>? promptEmbedding = null;
         Tensor<T>? negativeEmbedding = null;
         var effectiveGuidanceScale = guidanceScale ?? GuidanceScale;
+        // A guidance-distilled denoiser reads the scale itself.
+        using var guidance = (NoisePredictor as NoisePredictors.NoisePredictorBase<T>)?.BeginGuidance(effectiveGuidanceScale);
         if (Conditioner != null)
         {
             promptEmbedding = Conditioner.EncodeText(Conditioner.Tokenize(prompt));

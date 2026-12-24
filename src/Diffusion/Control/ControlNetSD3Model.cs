@@ -88,6 +88,10 @@ public partial class ControlNetSD3Model<T> : LatentDiffusionModelBase<T>, AiDotN
     private readonly IConditioningModule<T>? _conditioner;
     private readonly ControlType _controlType;
 
+    // diffusers' StableDiffusion3ControlNetPipeline default.
+    /// <inheritdoc />
+    protected override int PublishedInferenceSteps => 28;
+
     /// <inheritdoc />
     public override INoisePredictor<T> NoisePredictor => _predictor;
     /// <inheritdoc />
@@ -130,11 +134,7 @@ public partial class ControlNetSD3Model<T> : LatentDiffusionModelBase<T>, AiDotN
     [MemberNotNull(nameof(_predictor), nameof(_vae), nameof(_controlNet))]
     private void InitializeLayers(MMDiTXNoisePredictor<T>? predictor, StandardVAE<T>? vae, int? seed)
     {
-        _predictor = predictor ?? new MMDiTXNoisePredictor<T>(
-            seed: seed,
-            hiddenSizeOverride: PredictorSize.HiddenSize ?? 0,
-            numLayersOverride: PredictorSize.NumLayers ?? 0,
-            numHeadsOverride: PredictorSize.NumHeads ?? 0);
+        _predictor = predictor ?? new MMDiTXNoisePredictor<T>(new MMDiTOptions().With(PredictorSize), seed: seed);
 
         _vae = vae ?? new StandardVAE<T>(
             inputChannels: 3,

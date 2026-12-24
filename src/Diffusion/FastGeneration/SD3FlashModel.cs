@@ -68,7 +68,6 @@ public partial class SD3FlashModel<T> : LatentDiffusionModelBase<T>
     private StandardVAE<T> _vae;
     private readonly IConditioningModule<T>? _conditioner;
 
-    // This class's documented number.
     /// <inheritdoc />
     protected override int PublishedInferenceSteps => DEFAULT_STEPS;
 
@@ -109,15 +108,7 @@ public partial class SD3FlashModel<T> : LatentDiffusionModelBase<T>
     [MemberNotNull(nameof(_predictor), nameof(_vae))]
     private void InitializeLayers(MMDiTXNoisePredictor<T>? predictor, StandardVAE<T>? vae, int? seed)
     {
-        _predictor = predictor ?? new MMDiTXNoisePredictor<T>(
-            variant: MMDiTXVariant.Medium,
-            inputChannels: LATENT_CHANNELS,
-            patchSize: 2,
-            contextDim: 4096,
-            seed: seed,
-            hiddenSizeOverride: PredictorSize.HiddenSize ?? 0,
-            numLayersOverride: PredictorSize.NumLayers ?? 0,
-            numHeadsOverride: PredictorSize.NumHeads ?? 0);
+        _predictor = predictor ?? new MMDiTXNoisePredictor<T>(new MMDiTOptions().With(PredictorSize), seed: seed);
 
         _vae = vae ?? new StandardVAE<T>(
             inputChannels: 3, latentChannels: LATENT_CHANNELS,
