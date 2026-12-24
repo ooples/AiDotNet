@@ -343,8 +343,10 @@ public partial class LatentConsistencyModel<T> : LatentDiffusionModelBase<T>
     {
         if (!_unet.SupportsCFG && !string.IsNullOrEmpty(negativePrompt))
             throw new ArgumentException(
-                "A latent consistency model makes one guided prediction per step and has no unconditional one for a negative "
-                + "prompt to replace. Leave the negative prompt out.", nameof(negativePrompt));
+                "This latent consistency model can't use a negative prompt: guidance is built into the distilled network, which gets the "
+                + "guidance scale as an input and makes one prediction per step. There is no second, unconditional prediction that a "
+                + "negative prompt could replace. Leave the negative prompt out, and set the strength with guidanceScale.",
+                nameof(negativePrompt));
     }
 
     #endregion

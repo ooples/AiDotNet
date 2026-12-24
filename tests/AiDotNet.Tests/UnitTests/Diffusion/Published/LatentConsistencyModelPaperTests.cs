@@ -96,9 +96,17 @@ public class LatentConsistencyModelPaperTests
         var model = Model(reference, ReferenceUNet());
         var image = new Tensor<double>(new[] { 1, 3, 16, 16 });
         var mask = new Tensor<double>(new[] { 1, 1, 16, 16 });
-        Assert.Contains("negative prompt", Assert.Throws<ArgumentException>(() => model.GenerateFromText("a cat", "dog", 16, 16)).Message);
-        Assert.Contains("negative prompt", Assert.Throws<ArgumentException>(() => model.ImageToImage(image, "a cat", "dog")).Message);
-        Assert.Contains("negative prompt", Assert.Throws<ArgumentException>(() => model.Inpaint(image, mask, "a cat", "dog")).Message);
+        foreach (var generate in new Action[]
+        {
+            () => model.GenerateFromText("a cat", "dog", 16, 16),
+            () => model.ImageToImage(image, "a cat", "dog"),
+            () => model.Inpaint(image, mask, "a cat", "dog"),
+        })
+        {
+            var error = Assert.Throws<ArgumentException>(generate);
+            Assert.Contains("negative prompt", error.Message);
+            Assert.Contains("guidance is built into the distilled network", error.Message);
+        }
     }
 
     [Fact]
