@@ -2091,8 +2091,6 @@ def benchmark_training(model: nn.Module, shape: tuple[int, ...], device: torch.d
     # optimizer_impl "fused" selects AdamW's single-kernel implementation (CPU and CUDA); "default" lets PyTorch pick
     # (foreach on CUDA).
     adamw_options = {"fused": True} if optimizer_impl == "fused" else {}
-    if model_name == "deep-coral":
-        model.prepare_fit(batch_size, device, fused=optimizer_impl == "fused")
     optimizer = (None if hasattr(model, "train_step")
                  else model.make_optimizer(**adamw_options) if model_name in PILOT_MODELS
                  else model.make_optimizer() if hasattr(model, "make_optimizer")
@@ -2105,12 +2103,23 @@ def benchmark_training(model: nn.Module, shape: tuple[int, ...], device: torch.d
     # time is pure training, not each framework's very different synthetic-data RNG cost.
     pool: list[tuple[torch.Tensor, torch.Tensor]] = []
     fixture = getattr(model, "_benchmark_fixture", None)
-    for index in range(batches):
+    if model_name == "deep-coral":
+        # DeepCoralBench.Train constructs both domains and their labels once per fit. Exclude
+        # optimizer setup and replay of the same full batch from the data-loading measurement.
+        synchronize(device)
         start_data = time.perf_counter()
-        pool.append(fixture.pool[index] if fixture is not None else synthetic_batch(batch_size, shape, device, model))
-
+        model.prepare_domains(batch_size, device)
         synchronize(device)
         data_seconds.append(time.perf_counter() - start_data)
+        model.prepare_optimizer(fused=optimizer_impl == "fused")
+        pool = [model.make_batch(batch_size, device)] * batches
+        synchronize(device)  # Finish the initial target shuffle before timing the first epoch.
+    else:
+        for index in range(batches):
+            start_data = time.perf_counter()
+            pool.append(fixture.pool[index] if fixture is not None else synthetic_batch(batch_size, shape, device, model))
+            synchronize(device)
+            data_seconds.append(time.perf_counter() - start_data)
 
     start_total = time.perf_counter()
     first_loss: torch.Tensor | None = None

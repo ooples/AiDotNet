@@ -14,21 +14,26 @@ class DotNetRandom:
 
     BIG = 2147483647
 
+    @staticmethod
+    def _subtract(left, right):
+        # System.Random wraps each subtraction as an unchecked Int32 before testing its sign.
+        return ((left - right + 0x80000000) & 0xFFFFFFFF) - 0x80000000
+
     def __init__(self, seed):
         state = [0] * 56
-        mj = 161803398 - abs(seed)
+        mj = self._subtract(161803398, abs(seed))
         state[55] = mj
         mk = 1
         for i in range(1, 55):
             at = 21 * i % 55
             state[at] = mk
-            mk = mj - mk
+            mk = self._subtract(mj, mk)
             if mk < 0:
                 mk += self.BIG
             mj = state[at]
         for _ in range(4):
             for i in range(1, 56):
-                state[i] -= state[1 + (i + 30) % 55]
+                state[i] = self._subtract(state[i], state[1 + (i + 30) % 55])
                 if state[i] < 0:
                     state[i] += self.BIG
         self.state, self.first, self.second = state, 0, 21
@@ -36,7 +41,7 @@ class DotNetRandom:
     def next(self):
         self.first = self.first % 55 + 1
         self.second = self.second % 55 + 1
-        value = self.state[self.first] - self.state[self.second]
+        value = self._subtract(self.state[self.first], self.state[self.second])
         if value == self.BIG:
             value -= 1
         if value < 0:
@@ -81,12 +86,15 @@ class DeepCoral(nn.Module):
                 layer.weight.copy_(glorot(layer.in_features, layer.out_features, self.rng).T)
                 layer.bias.zero_()
 
-    def prepare_fit(self, rows, device, fused):
+    def prepare_domains(self, rows, device):
         if rows < CLASSES:
             raise ValueError("Deep CORAL needs all 31 classes in each batch")
         self.source = domain(rows).to(device)
         self.target = domain(rows, target=True).to(device)
         self.labels = (torch.arange(rows) % CLASSES).to(device)
+
+    def prepare_optimizer(self, fused):
+        rows, device = len(self.labels), self.labels.device
         # Fit shuffles the target first, then the source. Thereafter it consumes the source order
         # before drawing a fresh target order as the preceding one runs out.
         self.first_target_order = self.shuffle(rows, device)
