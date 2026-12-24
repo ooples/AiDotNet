@@ -29,22 +29,34 @@ internal sealed class TorchCheckpointFile : TorchTensorSource, IDisposable
         _state = state;
     }
 
-    /// <summary>Opens a checkpoint by its extension (a torch.save archive under another name is recognized).</summary>
+    /// <summary>Opens a checkpoint using the requested format, its suffix or a recognized header.</summary>
     /// <param name="path">The checkpoint.</param>
     /// <param name="strictAxes">Whether a shape the loader gives must equal the stored axes (otherwise only the counts
     /// must agree).</param>
     /// <param name="include">For a PyTorch archive, which tensors to unpickle (a training checkpoint's optimizer state need
     /// not be held); a safetensors file reads only what the loader asks for anyway.</param>
-    public static TorchCheckpointFile Open(string path, bool strictAxes = false, Func<string, bool>? include = null)
+    /// <param name="detectedFormat">A detector's content-based choice, independent of the downloaded file name.</param>
+    public static TorchCheckpointFile Open(string path, bool strictAxes = false, Func<string, bool>? include = null,
+        Format? detectedFormat = null)
     {
         if (!File.Exists(path)) throw new FileNotFoundException($"The checkpoint {path} is missing.", path);
-        if (path.EndsWith(".pt", StringComparison.OrdinalIgnoreCase) || path.EndsWith(".pth", StringComparison.OrdinalIgnoreCase)
-            || path.EndsWith(".tar", StringComparison.OrdinalIgnoreCase) || path.EndsWith(".ckpt", StringComparison.OrdinalIgnoreCase)
-            || path.EndsWith(".bin", StringComparison.OrdinalIgnoreCase)
-            || (!path.EndsWith(".safetensors", StringComparison.OrdinalIgnoreCase) && IsZipArchive(path)))
+        // Other callers retain explicit format requests. In particular, a .safetensors file must
+        // not silently fall back to a pickle. Unknown suffixes still get content detection.
+        var format = detectedFormat ?? (Path.GetExtension(path).ToLowerInvariant() switch
+        {
+            ".safetensors" => Format.Safetensors,
+            ".pt" or ".pth" or ".tar" or ".ckpt" or ".bin" or ".pkl" or ".npz" => Format.ByExtension,
+            _ => DetectFormat(path),
+        });
+        if (format is Format.Torch or Format.NumPyPickle or Format.ByExtension)
         {
             var loader = new ComputerVision.Weights.WeightLoader();
-            var state = include is null ? loader.LoadWeights(path) : loader.LoadWeights(path, include);
+            var state = format switch
+            {
+                Format.Torch => loader.LoadPyTorchWeights(path, include),
+                Format.NumPyPickle => loader.LoadNumPyPickle(path, include),
+                _ => include is null ? loader.LoadWeights(path) : loader.LoadWeights(path, include),
+            };
             return new TorchCheckpointFile(path, null, null, state) { _strictAxes = strictAxes };
         }
         var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 1 << 16, FileOptions.RandomAccess);
@@ -59,11 +71,32 @@ internal sealed class TorchCheckpointFile : TorchTensorSource, IDisposable
         }
     }
 
-    // torch.save writes a zip archive under any name (fairseq's vocoders as g_00500000).
-    private static bool IsZipArchive(string path)
+    internal enum Format { Unknown, Torch, NumPyPickle, Safetensors, ByExtension }
+
+    // A torch.save file may have any name. The pre-ZIP format starts with the pickled
+    // PyTorch magic integer 0x1950a86a20f9469cfc6c. Protocols 4 and 5 may frame that LONG1.
+    internal static Format DetectFormat(string path)
     {
         using var stream = File.OpenRead(path);
-        return stream.ReadByte() == 'P' && stream.ReadByte() == 'K';
+        var head = new byte[24];
+        int read = 0;
+        while (read < head.Length)
+        {
+            int count = stream.Read(head, read, head.Length - read);
+            if (count == 0) break;
+            read += count;
+        }
+        if (read >= 4 && head[0] == 'P' && head[1] == 'K' && head[2] == 3 && head[3] == 4)
+            return Format.Torch;
+        if (read >= 9 && head[8] == '{')
+        {
+            long length = BitConverter.ToInt64(head, 0);
+            if (length > 0 && length <= stream.Length - 8) return Format.Safetensors;
+        }
+        if (read < 2 || head[0] != 0x80 || head[1] is < 2 or > 5) return Format.Unknown;
+        int start = read >= 11 && head[2] == 0x95 ? 11 : 2;
+        ReadOnlySpan<byte> magic = [0x8A, 10, 0x6C, 0xFC, 0x9C, 0x46, 0xF9, 0x20, 0x6A, 0xA8, 0x50, 0x19, 0x2E];
+        return head.AsSpan(start, read - start).StartsWith(magic) ? Format.Torch : Format.NumPyPickle;
     }
 
     /// <summary>Opens a Hugging Face model directory's safetensors weights (its <c>model.safetensors.index.json</c> shards,

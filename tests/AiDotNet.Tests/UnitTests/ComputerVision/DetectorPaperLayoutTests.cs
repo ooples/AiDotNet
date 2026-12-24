@@ -72,9 +72,8 @@ public class DetectorPaperLayoutTests
         // The convolutions resolve their shapes on the first forward; count after it.
         model.Predict(new Tensor<double>(new[] { 1, 3, 64, 64 }));
 
-        // torchvision's 41,808,406, plus the BatchNorm running statistics, plus 771 for the RPN's 2k-way softmax
-        // objectness (Ren et al. 2015) where torchvision uses k sigmoid scores.
-        Assert.Equal(41_808_406L + ResNet50RunningStatistics + 771, model.ParameterCount);
-        Assert.Equal(41_808_406L + 771, model.TrainableParameterCount);
+        // torchvision's 41,808,406 (fasterrcnn_resnet50_fpn with ordinary batch norms), plus the running statistics.
+        Assert.Equal(41_808_406L + ResNet50RunningStatistics, model.ParameterCount);
+        Assert.Equal(41_808_406L, model.TrainableParameterCount);
     }
 }

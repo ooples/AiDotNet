@@ -43,8 +43,8 @@ public enum PortaSpeechTrainingPhase
 /// post-net negative log-likelihood; see <see cref="CurrentPhase"/>.
 /// </para>
 /// <para>Supervision: phoneme durations (<see cref="TtsTrainingSample{T}.Durations"/>), summed per word. Words are
-/// <see cref="TtsTrainingSample{T}.WordLengths"/> when given, otherwise runs of non-space tokens with every space its
-/// own boundary word.</para>
+/// <see cref="TtsTrainingSample{T}.WordLengths"/> when given, otherwise runs of phones with every separator and
+/// punctuation mark its own word, read from the symbol table.</para>
 /// <para><b>For Beginners:</b> PortaSpeech plans speech word by word, sketches a spectrogram with a small variational
 /// autoencoder, and then sharpens the details with a normalizing flow, keeping the whole model small.</para>
 /// </remarks>
@@ -158,6 +158,11 @@ public partial class PortaSpeech<T> : TtsModelBase<T>, IAcousticModel<T>
     int ITtsModel<T>.SampleRate => _options.SampleRate;
     /// <inheritdoc />
     public int MaxTextLength => _options.MaxTextLength;
+
+    /// <inheritdoc/>
+    private protected override List<int> ReadText(string text)
+        => FrontEnd.ModelText.NatSpeech(new FrontEnd.TextTable(nameof(PortaSpeech<T>), _options.TextSymbols ?? FrontEnd.TextSymbolTables.NatSpeech,
+            _options.VocabSize, MaxTextTokens), text);
     /// <inheritdoc />
     public new int MelChannels => _options.MelChannels;
     /// <inheritdoc />
@@ -184,6 +189,7 @@ public partial class PortaSpeech<T> : TtsModelBase<T>, IAcousticModel<T>
 
     protected override void InitializeLayers()
     {
+        FrontEnd.SymbolTextEncoder.Validate(nameof(PortaSpeechOptions), _options.TextSymbols, _options.VocabSize);
         if (!_useNativeMode)
             return;
         if (Architecture.Layers is not null && Architecture.Layers.Count > 0)
@@ -231,7 +237,9 @@ public partial class PortaSpeech<T> : TtsModelBase<T>, IAcousticModel<T>
 
     // ---------------------------------------------------------------- linguistic encoder
 
-    /// <summary>Tokens per word: the caller's, or runs of non-space tokens with each space token its own word.</summary>
+    /// <summary>Tokens per word: the caller's, or, as NATSpeech counts them, runs of phones with every separator,
+    /// punctuation mark and text end its own word. A legacy token vocabulary without a matching table
+    /// uses the space ID from its input domain.</summary>
     private int[] ResolveWords(Tensor<T> tokens, int[]? wordLengths)
     {
         int count = tokens.Length;
@@ -241,16 +249,26 @@ public partial class PortaSpeech<T> : TtsModelBase<T>, IAcousticModel<T>
                 throw new ArgumentException($"Word lengths must be positive and sum to the {count} tokens.", nameof(wordLengths));
             return wordLengths;
         }
-        var domain = GetInputDomain(new[] { count });
+        var symbols = _options.TextSymbols ?? FrontEnd.TextSymbolTables.NatSpeech;
+        var ids = Engine.Reshape(tokens, new[] { count }).Cast<int>().ToArray();
+        var domain = symbols.Length == _options.VocabSize ? default : GetInputDomain(new[] { count });
+        return InferWordLengths(ids, symbols, _options.VocabSize, domain);
+    }
+
+    internal static int[] InferWordLengths(int[] ids, string[] symbols, int vocabularySize, LayerInputDomain domain)
+    {
+        // Older token inputs mapped the character code for space into the resolved
+        // index interval, including its offset for a shifted vocabulary.
         int range = Math.Max(1, domain.MaxExclusive - domain.MinInclusive);
-        double space = domain.IsResolved ? domain.MinInclusive + ' ' % range : ' ';
-        var isSpace = Engine.TensorLessThan(Engine.TensorAbs(Engine.TensorAddScalar(Engine.Reshape(tokens, new[] { count }),
-            NumOps.FromDouble(-space))), NumOps.FromDouble(0.5)).Cast<int>().ToArray();
+        int space = domain.IsResolved ? domain.MinInclusive + ' ' % range : ' ';
         var words = new List<int>();
         int run = 0;
-        for (int i = 0; i < count; i++)
+        foreach (int id in ids)
         {
-            if (isSpace[i] != 0)
+            bool separator = symbols.Length == vocabularySize
+                ? id >= 0 && id < symbols.Length && FrontEnd.NatSpeechFrontEnd.IsSilence(symbols[id])
+                : id == space;
+            if (separator)
             {
                 if (run > 0) words.Add(run);
                 words.Add(1);

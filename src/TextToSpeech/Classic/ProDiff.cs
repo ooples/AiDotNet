@@ -111,6 +111,7 @@ public partial class ProDiff<T> : VarianceAdaptorTtsModelBase<T>, IAcousticModel
         if (!File.Exists(modelPath))
             throw new FileNotFoundException($"ONNX model not found: {modelPath}", modelPath);
         _options.ModelPath = modelPath;
+        FrontEnd.SymbolTextEncoder.Validate(nameof(ProDiffOptions), _options.TextSymbols, _options.VocabSize);
         OnnxModel = new OnnxModel<T>(modelPath, _options.OnnxOptions);
         InitializeLayers();
     }
@@ -140,6 +141,11 @@ public partial class ProDiff<T> : VarianceAdaptorTtsModelBase<T>, IAcousticModel
     int ITtsModel<T>.SampleRate => _options.SampleRate;
     /// <inheritdoc />
     public int MaxTextLength => _options.MaxTextLength;
+
+    /// <inheritdoc/>
+    private protected override List<int> ReadText(string text)
+        => FrontEnd.ModelText.NatSpeech(new FrontEnd.TextTable(nameof(ProDiff<T>), _options.TextSymbols ?? FrontEnd.TextSymbolTables.NatSpeech,
+            _options.VocabSize, MaxTextTokens), text);
     /// <inheritdoc />
     public new int MelChannels => _options.MelChannels;
     /// <inheritdoc />
@@ -227,6 +233,7 @@ public partial class ProDiff<T> : VarianceAdaptorTtsModelBase<T>, IAcousticModel
 
     protected override void InitializeLayers()
     {
+        FrontEnd.SymbolTextEncoder.Validate(nameof(ProDiffOptions), _options.TextSymbols, _options.VocabSize);
         if (!_useNativeMode)
             return;
         if (Architecture.Layers is not null && Architecture.Layers.Count > 0)

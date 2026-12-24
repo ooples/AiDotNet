@@ -33,11 +33,14 @@ public class TacotronOptions : AcousticModelOptions
         MaxDecoderSteps = other.MaxDecoderSteps;
         GriffinLimIterations = other.GriffinLimIterations;
         GriffinLimPower = other.GriffinLimPower;
+        TextCleaner = other.TextCleaner;
+        UsePronunciationDictionary = other.UsePronunciationDictionary;
     }
 
     /// <summary>Creates the paper's configuration.</summary>
     public TacotronOptions()
     {
+        VocabSize = 149; // the 149 symbols of keithito/tacotron
         SampleRate = 24000;
         HopSize = 300;
         FftSize = 2048;
@@ -89,4 +92,14 @@ public class TacotronOptions : AcousticModelOptions
 
     /// <summary>Gets or sets the power the predicted magnitudes are raised to before Griffin–Lim (1.2).</summary>
     public double GriffinLimPower { get; set; } = 1.2;
+
+    /// <summary>How text is prepared before its characters are looked up (<see cref="TextCleaner.English"/>, as in the
+    /// official training configuration).</summary>
+    /// <remarks><b>For Beginners:</b> Choose the cleaner the model was trained with; for another language than English,
+    /// usually <see cref="TextCleaner.Transliteration"/> or <see cref="TextCleaner.Basic"/>.</remarks>
+    public TextCleaner TextCleaner { get; set; } = TextCleaner.English;
+
+    /// <summary>Whether words found in the CMU Pronouncing Dictionary are read as their sounds instead of their letters
+    /// (off in the official code). Sounds can also be written in the text, in braces: "{HH AH0 L OW1}".</summary>
+    public bool UsePronunciationDictionary { get; set; }
 }

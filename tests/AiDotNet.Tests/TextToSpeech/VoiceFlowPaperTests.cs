@@ -78,8 +78,10 @@ public class VoiceFlowPaperTests
     {
         await Task.Yield();
         var model = CreateModel();
-        var mel = model.Synthesize("hello");
-        Assert.Equal(mel.ToVector().ToArray(), model.Synthesize("hello").ToVector().ToArray());
+        var tokens = Sample().Tokens;
+        var mel = model.Predict(tokens);
+        Assert.Equal(mel.ToVector().ToArray(), model.Predict(tokens).ToVector().ToArray());
+        Assert.Throws<NotSupportedException>(() => model.Synthesize("hello"));
         Assert.Equal(2, mel.Rank);
         Assert.Equal(MelBins, mel.Shape[1]);
         for (int i = 0; i < mel.Length; i++) Assert.True(AiDotNet.Helpers.NumericalStabilityHelper.IsFinite(mel[i]));

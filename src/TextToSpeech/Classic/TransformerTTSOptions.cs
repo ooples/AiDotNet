@@ -36,11 +36,14 @@ public class TransformerTTSOptions : AcousticModelOptions
         PostnetDropout = other.PostnetDropout;
         StopTokenPositiveWeight = other.StopTokenPositiveWeight;
         MaxDecoderSteps = other.MaxDecoderSteps;
+        TextCleaner = other.TextCleaner;
+        UsePronunciationDictionary = other.UsePronunciationDictionary;
     }
 
     /// <summary>Creates the paper's configuration.</summary>
     public TransformerTTSOptions()
     {
+        VocabSize = 149; // the 149 symbols of keithito/tacotron
         // Preserve the native Adam fallback's existing rate and unregularized objective.
         LearningRate = 1e-3;
         WeightDecay = 0;
@@ -86,4 +89,14 @@ public class TransformerTTSOptions : AcousticModelOptions
 
     /// <summary>Gets or sets the most decoder steps synthesis runs before the stop token fires.</summary>
     public int MaxDecoderSteps { get; set; } = 1000;
+
+    /// <summary>How text is prepared before its characters are looked up (<see cref="TextCleaner.English"/>, as in the
+    /// official training configuration).</summary>
+    /// <remarks><b>For Beginners:</b> Choose the cleaner the model was trained with; for another language than English,
+    /// usually <see cref="TextCleaner.Transliteration"/> or <see cref="TextCleaner.Basic"/>.</remarks>
+    public TextCleaner TextCleaner { get; set; } = TextCleaner.English;
+
+    /// <summary>Whether words found in the CMU Pronouncing Dictionary are read as their sounds instead of their letters
+    /// (off in the official code). Sounds can also be written in the text, in braces: "{HH AH0 L OW1}".</summary>
+    public bool UsePronunciationDictionary { get; set; }
 }
