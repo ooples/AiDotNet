@@ -712,47 +712,23 @@ public partial class RecurrentLayer<T> : LayerBase<T>, IShapeContract
     }
 
     /// <summary>
-    /// Initializes the weights and biases of the recurrent layer with proper scaling.
+    /// Draws the starting weights and biases: from <see cref="LayerBase{T}.InitializationStrategy"/> when the caller set one,
+    /// otherwise as <c>torch.nn.RNN</c>.
     /// </summary>
-    /// <remarks>
-    /// This private method initializes the weights using Xavier/Glorot initialization, which scales
-    /// the random values based on the dimensions of the matrices to help with training dynamics.
-    /// The input weights and hidden weights are initialized separately with their own scaling factors,
-    /// and the biases are initialized to zero. This initialization strategy helps prevent vanishing
-    /// or exploding gradients during training.
-    /// </remarks>
     private void InitializeParameters()
     {
-        // VECTORIZED: Initialize weights and biases (Xavier/Glorot initialization).
-        // Critical: COPY into the existing lazy-allocated tensors in
-        // place — replacing the field references would discard the
-        // AllocateLazyWeight registration from EnsureInitialized.
-        // Closes review-comment #1271.7BpD.
-        int hiddenSize = _inputWeights.Shape[0];
-        int inputSize = _inputWeights.Shape[1];
+        // The tensors are filled in place: they are the ones AllocateLazyWeight registered.
+        if (InitializationStrategy is { IsLazy: false })
+        {
+            InitializeLayerWeights(_inputWeights, _inputSize, _hiddenSize);
+            InitializeLayerWeights(_hiddenWeights, _hiddenSize, _hiddenSize);
+            InitializeLayerBiases(_biases);
+            return;
+        }
 
-        T inputScale = NumOps.Sqrt(NumOps.FromDouble(NumericalStabilityHelper.SafeDiv(2.0, (hiddenSize + inputSize))));
-        T hiddenScale = NumOps.Sqrt(NumOps.FromDouble(NumericalStabilityHelper.SafeDiv(2.0, (hiddenSize + hiddenSize))));
-        T half = NumOps.FromDouble(0.5);
-
-        // Generate random input weights: (random - 0.5) * scale, copy in place.
-        var inputRandom = Tensor<T>.CreateRandom(Random, _inputWeights.Length, 1).Reshape(_inputWeights._shape);
-        var inputHalf = new Tensor<T>(_inputWeights._shape);
-        inputHalf.Fill(half);
-        var inputCentered = Engine.TensorSubtract(inputRandom, inputHalf);
-        var inputFinal = Engine.TensorMultiplyScalar(inputCentered, inputScale);
-        inputFinal.AsSpan().CopyTo(_inputWeights.AsWritableSpan());
-
-        // Generate random hidden weights: (random - 0.5) * scale, copy in place.
-        var hiddenRandom = Tensor<T>.CreateRandom(Random, _hiddenWeights.Length, 1).Reshape(_hiddenWeights._shape);
-        var hiddenHalf = new Tensor<T>(_hiddenWeights._shape);
-        hiddenHalf.Fill(half);
-        var hiddenCentered = Engine.TensorSubtract(hiddenRandom, hiddenHalf);
-        var hiddenFinal = Engine.TensorMultiplyScalar(hiddenCentered, hiddenScale);
-        hiddenFinal.AsSpan().CopyTo(_hiddenWeights.AsWritableSpan());
-
-        // Initialize biases to zero (already in-place via Fill).
-        _biases.Fill(NumOps.Zero);
+        RecurrentStart.Fill(_inputWeights, _hiddenSize, Random);
+        RecurrentStart.Fill(_hiddenWeights, _hiddenSize, Random);
+        RecurrentStart.Fill(_biases, _hiddenSize, Random, draws: 2);
     }
 
     /// <summary>

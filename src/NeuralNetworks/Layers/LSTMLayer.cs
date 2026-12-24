@@ -1076,125 +1076,33 @@ public partial class LSTMLayer<T> : LayerBase<T>, IShapeContract
 
 
     /// <summary>
-    /// Initializes the weights of the LSTM layer.
+    /// Draws the starting weights: from <see cref="LayerBase{T}.InitializationStrategy"/> when the caller set one, otherwise as
+    /// <c>torch.nn.LSTM</c>, with a forget gate that starts open.
     /// </summary>
     /// <remarks>
-    /// <para>
-    /// This method initializes all the weights and biases of the LSTM layer using Xavier/Glorot initialization.
-    /// This initialization technique helps prevent vanishing or exploding gradients by setting the initial values
-    /// to random numbers scaled by a factor based on the input and hidden sizes.
-    /// </para>
-    /// <para><b>For Beginners:</b> This method sets up the initial values for the layer's weights.
-    /// 
-    /// When creating a neural network:
-    /// - Weights need good starting values for effective training
-    /// - Xavier/Glorot initialization is a smart way to choose these values
-    /// - It scales the random values based on the size of the network
-    /// - This helps prevent training problems like vanishing or exploding gradients
-    /// 
-    /// Think of it like setting up a balanced starting point that will help the
-    /// network learn more effectively.
-    /// </para>
+    /// <para><b>For Beginners:</b> Weights need random starting values, or every unit would learn the same thing. Their size
+    /// matters too: too small and nothing gets through the layer, too large and training becomes unstable.</para>
     /// </remarks>
     private void InitializeWeights()
     {
-        // Glorot/Xavier UNIFORM initialization: U(-limit, limit) with limit = sqrt(6 / (fan_in + fan_out)),
-        // per Glorot & Bengio 2010 eq. 16, and matching Keras glorot_uniform / PyTorch xavier_uniform_.
-        // InitializeWeight draws U(-0.5, 0.5), so it is handed 2*limit and scales that draw onto (-limit, limit).
-        //
-        // This previously passed sqrt(2 / (fan_in + fan_out)) - the Glorot standard DEVIATION - as a multiplier
-        // on a U(-0.5, 0.5) draw, which yields a standard deviation of only sqrt(2/n)/sqrt(12), i.e. 0.289x the
-        // Glorot value the comment claimed. Every LSTM in the library therefore started ~3.5x too small: with a
-        // 1-feature input and 40 hidden units the gates sat at sigmoid(~0.06) and the cell state never charged,
-        // so the hidden state stayed near zero and the analytic gradient on the input weights measured 3.3E-8
-        // against a loss of 0.4 - a recurrent trunk that is registered and serialized but cannot learn.
-        T limit = NumOps.Sqrt(NumOps.FromDouble(NumericalStabilityHelper.SafeDiv(6.0, (_inputSize + _hiddenSize))));
-        T scale = NumOps.Multiply(NumOps.FromDouble(2.0), limit);
+        var weights = new[] { _weightsFi, _weightsIi, _weightsCi, _weightsOi, _weightsFh, _weightsIh, _weightsCh, _weightsOh };
+        if (InitializationStrategy is { IsLazy: false })
+        {
+            foreach (var weight in weights) InitializeLayerWeights(weight, weight.Shape[1], _hiddenSize);
+            foreach (var bias in new[] { _biasF, _biasI, _biasC, _biasO }) InitializeLayerBiases(bias);
+            return;
+        }
 
-        InitializeWeight(_weightsFi, scale);
-        InitializeWeight(_weightsIi, scale);
-        InitializeWeight(_weightsCi, scale);
-        InitializeWeight(_weightsOi, scale);
-        InitializeWeight(_weightsFh, scale);
-        InitializeWeight(_weightsIh, scale);
-        InitializeWeight(_weightsCh, scale);
-        InitializeWeight(_weightsOh, scale);
+        foreach (var weight in weights) RecurrentStart.Fill(weight, _hiddenSize, Random);
 
-        // Forget-gate bias starts at 1.0 so the cell state is retained rather than half-erased at step one;
-        // the remaining gate biases start at zero. Jozefowicz et al. 2015 section 3 recommends this, Keras
-        // applies it by default (unit_forget_bias=True) and TensorFlow's LSTMCell defaults forget_bias=1.0.
-        // DeepAR (Salinas et al. 2020) section 4 states it outright: "standard LSTM cells with a forget bias
-        // set to 1.0 in all experiment". With a zero forget bias the gate opens at sigmoid(0)=0.5, halving
-        // the cell state every step, so over a 96-step context nothing survives to carry a gradient.
+        // PyTorch draws the biases too. These keep a rule with sources of its own: the forget gate's bias starts at 1.0, so the
+        // cell state is retained rather than half-erased at step one, and the others at zero. Jozefowicz et al. 2015 section 3
+        // recommends it for every LSTM, Keras applies it by default (unit_forget_bias=True) and TensorFlow's LSTMCell defaults
+        // to forget_bias=1.0. DeepAR (Salinas et al. 2020) section 4 states it outright: "standard LSTM cells with a forget bias
+        // set to 1.0 in all experiment". Near zero the gate opens at sigmoid(0)=0.5, halving the cell state every step, so over
+        // a 96-step context nothing survives to carry a gradient.
         _biasF.Fill(NumOps.One);
-        InitializeBias(_biasI);
-        InitializeBias(_biasC);
-        InitializeBias(_biasO);
-    }
-
-    /// <summary>
-    /// Initializes a weight tensor with scaled random values.
-    /// </summary>
-    /// <param name="weight">The weight tensor to initialize.</param>
-    /// <param name="scale">The scale factor for initialization.</param>
-    /// <remarks>
-    /// <para>
-    /// This method initializes a weight tensor with random values between -0.5 and 0.5, scaled by the provided
-    /// scale factor. This is part of the Xavier/Glorot initialization technique, which helps improve training
-    /// convergence.
-    /// </para>
-    /// <para><b>For Beginners:</b> This method fills a weight tensor with smart random values.
-    ///
-    /// When initializing weights:
-    /// - Each value is set to a small random number
-    /// - The numbers are centered around zero (between -0.5 and 0.5) then scaled
-    /// - The scale factor adjusts the range based on the network size
-    ///
-    /// This approach helps the network start learning effectively from the beginning.
-    /// </para>
-    /// </remarks>
-    private void InitializeWeight(Tensor<T> weight, T scale)
-    {
-        // Uniform [0, 1) from the layer's own stream, so a seeded layer (an architecture seed, or the
-        // construction seed scope) initializes the same way wherever it is built. The unseeded
-        // overload drew from the process-shared generator, so two identically seeded models got
-        // different LSTM weights depending on what had drawn from it first.
-        var randomTensor = Tensor<T>.CreateRandom(Random, weight.Shape[0], weight.Shape[1]);
-
-        // Shift to [-0.5, 0.5] range: random - 0.5
-        var halfTensor = new Tensor<T>(weight._shape);
-        halfTensor.Fill(NumOps.FromDouble(0.5));
-        var shifted = Engine.TensorSubtract(randomTensor, halfTensor);
-
-        // Scale by the scale factor and copy to weight tensor using flat indexer
-        var scaled = Engine.TensorMultiplyScalar(shifted, scale);
-        Engine.TensorCopy(scaled, weight);
-    }
-
-    /// <summary>
-    /// Initializes a bias tensor with zeros.
-    /// </summary>
-    /// <param name="bias">The bias tensor to initialize.</param>
-    /// <remarks>
-    /// <para>
-    /// This method initializes a bias tensor with zeros. While weights typically need random initialization,
-    /// biases are often initialized to zero or small constant values, as they don't suffer from the symmetry
-    /// issues that would cause problems with all-zero weights.
-    /// </para>
-    /// <para><b>For Beginners:</b> This method sets all values in a bias tensor to zero.
-    ///
-    /// Unlike weights, which need random values:
-    /// - Biases can start at zero
-    /// - During training, they'll adjust as needed
-    /// - Starting at zero is a neutral position
-    ///
-    /// Think of biases like the "default settings" that get adjusted during training.
-    /// </para>
-    /// </remarks>
-    private void InitializeBias(Tensor<T> bias)
-    {
-        // Use tensor Fill method to initialize bias with zeros
-        bias.Fill(NumOps.Zero);
+        foreach (var bias in new[] { _biasI, _biasC, _biasO }) bias.Fill(NumOps.Zero);
     }
 
     /// <summary>

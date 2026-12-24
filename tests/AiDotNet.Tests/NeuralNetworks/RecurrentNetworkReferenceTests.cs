@@ -6,6 +6,7 @@ using System.Threading.Tasks;
 using AiDotNet.ActivationFunctions;
 using AiDotNet.Enums;
 using AiDotNet.Helpers;
+using AiDotNet.Initialization;
 using AiDotNet.Interfaces;
 using AiDotNet.LossFunctions;
 using AiDotNet.Models.Options;
@@ -264,6 +265,72 @@ public class RecurrentNetworkReferenceTests
 
         model.Train(rows, new Tensor<double>(new[] { 3, 2 }));
         Assert.True(model.GetLastLoss() > 0);
+    }
+
+    private const int StartInputs = 48, StartHidden = 64;
+
+    // The layer's parameters after its first use: every weight, then every bias.
+    private static double[] Start(LayerBase<double> layer, IInitializationStrategy<double>? strategy = null)
+    {
+        layer.InitializationStrategy = strategy;
+        _ = layer.Forward(new Tensor<double>(new[] { 1, 2, StartInputs }));
+        return layer.GetParameters().ToArray();
+    }
+
+    public static IEnumerable<object[]> StartCases() => new[]
+    {
+        new object[] { "rnn", 1, 1 }, new object[] { "lstm", 4, 4 }, new object[] { "gru", 3, 3 },
+    };
+
+    private static LayerBase<double> StartLayer(string name) => name switch
+    {
+        "rnn" => new RecurrentLayer<double>(StartHidden),
+        "lstm" => new LSTMLayer<double>(StartHidden),
+        _ => new GRULayer<double>(StartHidden),
+    };
+
+    [Theory]
+    [MemberData(nameof(StartCases))]
+    public void NewLayers_StartWithinTorchsBound(string name, int gates, int biases)
+    {
+        var values = Start(StartLayer(name));
+        int weights = gates * StartHidden * (StartInputs + StartHidden);
+        Assert.Equal(weights + biases * StartHidden, values.Length);
+
+        // torch.nn.RNNBase.reset_parameters: uniform within 1 / sqrt(hidden size). Per matrix, so that none keeps another rule.
+        double bound = 1.0 / Math.Sqrt(StartHidden);
+        var sizes = Enumerable.Repeat(StartHidden * StartInputs, gates).Concat(Enumerable.Repeat(StartHidden * StartHidden, gates));
+        int offset = 0;
+        foreach (int size in sizes)
+        {
+            var matrix = values.Skip(offset).Take(size).ToArray();
+            offset += size;
+            Assert.InRange(matrix.Max(Math.Abs), 0.98 * bound, bound);
+            Assert.InRange(Math.Sqrt(matrix.Average(v => v * v)), 0.94 * bound / Math.Sqrt(3), 1.06 * bound / Math.Sqrt(3));
+        }
+
+        var bias = values.Skip(weights).ToArray();
+        if (name == "lstm")
+        {
+            Assert.Equal(StartHidden, bias.Count(v => v == 1.0)); // the forget gate
+            Assert.Equal(3 * StartHidden, bias.Count(v => v == 0.0));
+        }
+        else
+        {
+            Assert.InRange(bias.Max(Math.Abs), bound, 2 * bound); // the sum of torch's two biases
+        }
+    }
+
+    [Theory]
+    [MemberData(nameof(StartCases))]
+    public void AnInitializationStrategy_ReplacesTheDefaultStart(string name, int gates, int biases)
+    {
+        var values = Start(StartLayer(name), new ConstantInitializationStrategy<double>(0.25));
+        int weights = gates * StartHidden * (StartInputs + StartHidden);
+        Assert.All(values.Take(weights), v => Assert.Equal(0.25, v));
+        var expected = new Tensor<double>(new[] { biases * StartHidden });
+        new ConstantInitializationStrategy<double>(0.25).InitializeBiases(expected);
+        Assert.Equal(expected.ToArray(), values.Skip(weights).ToArray());
     }
 
     [Fact]
