@@ -9,14 +9,25 @@ internal static class MovingAverageDecomposition
 {
     /// <summary>Splits <paramref name="y"/>. Trend and residual are NaN where the filter reaches past the series, unless
     /// <paramref name="extrapolateTrend"/> is positive.</summary>
+    /// <exception cref="ArgumentException">The filter does not fit the series, or a multiplicative trend is not positive.</exception>
     internal static (double[] Trend, double[] Seasonal, double[] Residual) Split(
         double[] y, int period, double[]? filter, bool twoSided, int extrapolateTrend, bool multiplicative)
     {
         int n = y.Length;
         double[] trend = Filter(y, filter ?? SeasonalAverage(period), twoSided);
+        bool[] filled = trend.Select(double.IsNaN).ToArray();
         if (extrapolateTrend > 0)
         {
             Extrapolate(trend, Math.Min(extrapolateTrend, n - 1) + 1);
+        }
+
+        // Ratios to such a trend have no meaning. statsmodels divides by it and returns seasonal factors that are wrong everywhere.
+        int low = multiplicative ? Array.FindIndex(trend, value => value <= 0.0) : -1;
+        if (low >= 0)
+        {
+            throw new ArgumentException(filled[low]
+                ? $"A multiplicative decomposition needs a positive trend, but ExtrapolateTrend continues it to {trend[low]} at index {low}, along a straight line that falls below zero. Set ExtrapolateTrend to 0, or use AdditiveDecomposition."
+                : $"A multiplicative decomposition needs a positive trend, but the moving average is {trend[low]} at index {low}. Use a Filter whose weights are not negative and not all zero, or AdditiveDecomposition.");
         }
 
         var sums = new double[period];

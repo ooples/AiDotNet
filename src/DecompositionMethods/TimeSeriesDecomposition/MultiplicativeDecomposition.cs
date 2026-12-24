@@ -31,7 +31,8 @@ public class MultiplicativeDecomposition<T> : TimeSeriesDecompositionBase<T>
     /// </summary>
     /// <param name="timeSeries">The series. It must be complete, positive, and cover at least two seasonal cycles.</param>
     /// <param name="options">The settings. Null uses the defaults, for monthly data.</param>
-    /// <exception cref="ArgumentException">A setting does not fit the series, or a value is missing, infinite, zero or negative.</exception>
+    /// <exception cref="ArgumentException">A setting does not fit the series, a value is missing, infinite, zero or negative, or
+    /// the trend of the MovingAverage algorithm is zero or negative somewhere.</exception>
     /// <remarks>
     /// <para><b>For Beginners:</b> The decomposition is ready when the object is created. A seasonal value of 1.2 means 20% above
     /// the trend. With the default settings the trend and the residual are NaN for the first and last half cycle;

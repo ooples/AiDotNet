@@ -209,6 +209,34 @@ public class ClassicalDecompositionReferenceTests
     }
 
     [Fact]
+    public void A_multiplicative_trend_must_stay_positive()
+    {
+        // statsmodels 0.15.0 continues the trend of the first series to -20.98 and that of the second to -16.58, and divides by it.
+        double[] falling = Enumerable.Range(0, 24).Select(t => 100.0 - 99.0 * t / 23.0).Concat(Enumerable.Repeat(0.5, 12)).ToArray();
+        string Message(double[] y, Action<MultiplicativeDecompositionOptions<double>> set)
+        {
+            var options = new MultiplicativeDecompositionOptions<double>();
+            set(options);
+            return Assert.Throws<ArgumentException>(() => new MultiplicativeDecomposition<double>(new Vector<double>(y), options)).Message;
+        }
+
+        foreach (double[] y in new[] { falling, falling.Reverse().ToArray() })
+        {
+            string message = Message(y, o => o.ExtrapolateTrend = 12);
+            Assert.Contains("ExtrapolateTrend continues it to -", message);
+            Assert.Contains("at index", message);
+            Assert.Contains("AdditiveDecomposition", message);
+
+            // Both ways out work.
+            Assert.NotNull(new MultiplicativeDecomposition<double>(new Vector<double>(y)));
+            Assert.NotNull(new AdditiveDecomposition<double>(new Vector<double>(y), new AdditiveDecompositionOptions<double> { ExtrapolateTrend = 12 }));
+        }
+
+        Assert.Contains("the moving average is 0 at index 0", Message(falling, o => o.Filter = new Vector<double>(1)));
+        Assert.Contains("the moving average is -100 at index 0", Message(falling, o => o.Filter = new Vector<double>(new[] { -1.0 })));
+    }
+
+    [Fact]
     public void Settings_and_series_that_cannot_work_say_why()
     {
         (_, double[] y) = Load("monthly");
