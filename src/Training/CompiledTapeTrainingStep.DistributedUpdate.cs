@@ -157,7 +157,7 @@ public static partial class CompiledTapeTrainingStep<T>
         // Shared memory with float device gradients: the gradients go straight into the shared slots and back (see
         // TryExchangeInSharedSlots); the loss is read on its own first, since the metadata collectives use the slots.
         var slotBackend = typeof(T) == typeof(float) && coordinator.WorldSize > 1 && !state.SlotStagingFailed
-            ? coordinator.Backend as SharedMemoryCommunicationBackend<T> : null;
+            ? coordinator.SharedMemory : null;
         // Otherwise the page-locked copy path (float plans on a backend with it): every gradient and the loss in one
         // batch of async copies and a single wait, written back stream-ordered before the update. Otherwise the
         // per-buffer Read/Write below.
@@ -293,15 +293,39 @@ public static partial class CompiledTapeTrainingStep<T>
         var slots = state.SlotStaging!;
         // The weights first: the gather uses the slots, which hold the gradients from the download to the last read.
         var weights = shm.AllGatherFloat((float)rankWeight);
-        exchange.DownloadInto(slots, rank * state.SlotStride);
-        shm.ReduceSlotPartitions(length, weights);
-        for (int q = 0; q < worldSize; q++)
+        // Failure exchange uses these same slots. Keep every rank in the raw barriers until all reads have
+        // finished, then report local transfer errors before any rank can apply an update.
+        Exception? failure = null;
+        try
         {
-            var (offset, count) = shm.SlotPartition(q, length);
-            if (count > 0) exchange.UploadRangeFrom(slots, q * state.SlotStride, offset, count);
+            exchange.DownloadInto(slots, rank * state.SlotStride);
         }
-        slots.WaitForTransfers();   // the uploads read the peers' slots, which are written again next step
+        catch (Exception ex)
+        {
+            failure = ex;
+            try { slots.WaitForTransfers(); }
+            catch (Exception pending) { failure = new AggregateException(ex, pending); }
+        }
+        shm.ReduceSlotPartitions(length, weights);
+        try
+        {
+            if (failure is null)
+            {
+                for (int q = 0; q < worldSize; q++)
+                {
+                    var (offset, count) = shm.SlotPartition(q, length);
+                    if (count > 0) exchange.UploadRangeFrom(slots, q * state.SlotStride, offset, count);
+                }
+            }
+        }
+        catch (Exception ex) { failure = ex; }
+        try { slots.WaitForTransfers(); }
+        catch (Exception ex) { failure = failure is null ? ex : new AggregateException(failure, ex); }
         shm.FinishSlotReads(length);
+        if (coordinator.Backend is FailureSharingBackend<T> sharing)
+            sharing.CompleteSlotTransfers(failure);
+        else if (failure is not null)
+            System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(failure).Throw();
         return true;
     }
 
@@ -312,7 +336,7 @@ public static partial class CompiledTapeTrainingStep<T>
         if (coordinator.WorldSize > 1)
         {
             // Shared memory: scaled straight into this rank's slot and summed straight back into the staging.
-            if (coordinator.Backend is SharedMemoryCommunicationBackend<T> shm
+            if (coordinator.SharedMemory is { } shm
                 && shm.TryAllReduceScaledSum(staged, (float)rankWeight, staged))
             {
                 exchange.WriteStaged();
