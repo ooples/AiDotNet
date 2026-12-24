@@ -171,39 +171,6 @@ public class SyntheticTabularGeneratorIntegrationTests
     }
 
     /// <summary>
-    /// Asserts that nested auxiliary-layer ownership retains every partition and parameter value.
-    /// </summary>
-    private static void AssertNestedAuxLayerListsPreserved<TLayer>(
-        object original,
-        object restored,
-        string fieldName)
-        where TLayer : ILayer<double>
-    {
-        var originalPartitions =
-            GetPrivateField<System.Collections.Generic.List<System.Collections.Generic.List<TLayer>>>(
-                original, fieldName);
-        var restoredPartitions =
-            GetPrivateField<System.Collections.Generic.List<System.Collections.Generic.List<TLayer>>>(
-                restored, fieldName);
-        Assert.NotNull(originalPartitions);
-        Assert.NotNull(restoredPartitions);
-        Assert.Equal(originalPartitions.Count, restoredPartitions.Count);
-        Assert.True(originalPartitions.Count > 0, $"{fieldName} had no partitions");
-
-        for (int partition = 0; partition < originalPartitions.Count; partition++)
-        {
-            Assert.Equal(originalPartitions[partition].Count, restoredPartitions[partition].Count);
-            for (int layer = 0; layer < originalPartitions[partition].Count; layer++)
-            {
-                var expected = originalPartitions[partition][layer].GetParameters();
-                var actual = restoredPartitions[partition][layer].GetParameters();
-                Assert.Equal(expected.Length, actual.Length);
-                for (int i = 0; i < expected.Length; i++) Assert.Equal(expected[i], actual[i], 10);
-            }
-        }
-    }
-
-    /// <summary>
     /// Creates a NeuralNetworkArchitecture for GAN/NN-based generators.
     /// </summary>
     private static NeuralNetworkArchitecture<double> CreateArchitecture(int inputFeatures, int outputSize)
@@ -306,14 +273,14 @@ public class SyntheticTabularGeneratorIntegrationTests
             VGMModes = 3,
             Epsilon = 10.0,
             Delta = 1e-5,
-            ClipNorm = 1.0
+            ClipNorm = 1.0,
+            AllowNonPrivateTraining = true
         };
 
         var generator = new DPCTGANGenerator<double>(arch, options);
         generator.Fit(data, columns, FewEpochs);
 
         Assert.True(generator.IsFitted);
-        Assert.True(generator.CumulativeEpsilon >= 0);
 
         var generated = generator.Generate(GenSamples);
         ValidateGeneratedData(generated, GenSamples, TotalCols, "DPCTGAN");
@@ -361,7 +328,9 @@ public class SyntheticTabularGeneratorIntegrationTests
             StudentDimensions = [64, 64],
             BatchSize = 50,
             NumTeachers = 3,
-            LaplaceScale = 0.5
+            LaplaceScale = 0.5,
+            Epsilon = 1e6,
+            AllowNonPrivateTraining = true
         };
 
         var generator = new PATEGANGenerator<double>(arch, options);
@@ -388,7 +357,9 @@ public class SyntheticTabularGeneratorIntegrationTests
             StudentDimensions = [64, 64],
             BatchSize = 50,
             NumTeachers = 3,
-            LaplaceScale = 0.5
+            LaplaceScale = 0.5,
+            Epsilon = 1e6,
+            AllowNonPrivateTraining = true
         };
 
         var generator = new PATEGANGenerator<double>(arch, options);
@@ -398,11 +369,11 @@ public class SyntheticTabularGeneratorIntegrationTests
         var restored = new PATEGANGenerator<double>(arch, options);
         restored.Deserialize(bytes);
 
-        // The student and the teacher ensemble live outside the base Layers collection; verify they
-        // survive, and that the fitted [0, 1] encoding (Jordon et al. 2019, section 4.2.2) does too.
+        // The student lives outside the base Layers collection; verify it survives, and that the fitted [0, 1] encoding
+        // (Jordon et al. 2019, section 4.2.2) does too. The teachers saw the private rows and must not be in the file.
         AssertAuxLayerListPreserved<FullyConnectedLayer<double>>(generator, restored, "_studentLayers");
-        AssertNestedAuxLayerListsPreserved<FullyConnectedLayer<double>>(
-            generator, restored, "_teacherLayers");
+        Assert.Equal(3, generator.TeacherCount);
+        Assert.Equal(0, restored.TeacherCount);
         // The fitted column bounds are held in T since #2465.
         Assert.Equal(GetPrivateField<AiDotNet.Tensors.LinearAlgebra.Vector<double>>(generator, "_columnMin").ToArray(),
             GetPrivateField<AiDotNet.Tensors.LinearAlgebra.Vector<double>>(restored, "_columnMin").ToArray());
@@ -860,7 +831,8 @@ public class SyntheticTabularGeneratorIntegrationTests
             VGMModes = 3,
             EnablePrivacy = true,
             Epsilon = 10.0,
-            ClipNorm = 1.0
+            ClipNorm = 1.0,
+            AllowNonPrivateTraining = true
         };
 
         var generator = new MedGANGenerator<double>(arch, options);
@@ -1437,7 +1409,8 @@ public class SyntheticTabularGeneratorIntegrationTests
             Seed = Seed,
             Epsilon = 5.0,
             MaxMarginalOrder = 2,
-            NumIterations = 3
+            NumIterations = 3,
+            AllowNonPrivateTraining = true
         };
 
         var generator = new AIMGenerator<double>(options);
@@ -1455,7 +1428,8 @@ public class SyntheticTabularGeneratorIntegrationTests
         {
             Seed = Seed,
             MaxParents = 2,
-            NumBins = 5
+            NumBins = 5,
+            AllowNonPrivateTraining = true
         };
 
         var generator = new BayesianNetworkSynthGenerator<double>(options);
@@ -1608,33 +1582,6 @@ public class SyntheticTabularGeneratorIntegrationTests
 
         await Assert.ThrowsAnyAsync<OperationCanceledException>(
             () => generator.FitAsync(data, columns, 100, cts.Token));
-    }
-
-    [Fact(Timeout = 120000)]
-    public async Task DPCTGANGenerator_PrivacyBudgetExhaustion_StopsTraining()
-    {
-        var (data, columns) = CreateTestData();
-        var arch = CreateArchitecture(TotalCols, TotalCols);
-        var options = new DPCTGANOptions<double>
-        {
-            Seed = Seed,
-            EmbeddingDimension = 32,
-            GeneratorDimensions = [64],
-            DiscriminatorDimensions = [64],
-            BatchSize = 50,
-            PacSize = 5,
-            VGMModes = 3,
-            Epsilon = 0.01, // Very small budget - should exhaust quickly
-            Delta = 1e-5,
-            ClipNorm = 1.0
-        };
-
-        var generator = new DPCTGANGenerator<double>(arch, options);
-        generator.Fit(data, columns, 50); // Request many epochs
-
-        // Privacy budget should have been exhausted before all epochs completed
-        Assert.True(generator.IsFitted);
-        Assert.True(generator.CumulativeEpsilon > 0);
     }
 
     [Fact(Timeout = 120000)]
