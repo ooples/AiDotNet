@@ -1,4 +1,10 @@
+using System.Buffers;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using AiDotNet.Helpers;
+using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Tensors.Engines.Compilation;
 using AiDotNet.Tensors.LinearAlgebra;
 using AiDotNet.Enums;
 using AiDotNet.Attributes;
@@ -74,12 +80,21 @@ public class GroupLassoSelector<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, I
             throw new ArgumentException("Target length must match rows in data.");
 
         _nInputFeatures = data.Columns;
+        int n = data.Rows;
         int p = data.Columns;
+
+        if (_groupAssignments is not null && _groupAssignments.Length < p)
+            throw new ArgumentException("Group assignments must have one entry per feature.");
+
+        if ((typeof(T) == typeof(double) || typeof(T) == typeof(float)) &&
+            Engine.GetType() == typeof(CpuEngine) && !GraphMode.IsActive && GradientTape<T>.Current is null && n > 0 && p > 0)
+        {
+            FitCpuDirect(data, target, n, p);
+            return;
+        }
 
         // Use provided groups or create individual groups
         var groups = _groupAssignments ?? Enumerable.Range(0, p).ToArray();
-        if (groups.Length < p)
-            throw new ArgumentException("Group assignments must have one entry per feature.");
         groups = groups.Take(p).ToArray();
 
         // Standardize (population std, 1 for a constant column)
@@ -94,6 +109,383 @@ public class GroupLassoSelector<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, I
             Engine.TensorAbs(coefficients), Math.Min(_nFeaturesToSelect, p));
 
         IsFitted = true;
+    }
+
+    private void FitCpuDirect(Matrix<T> data, Vector<T> target, int n, int p)
+    {
+        var dataSpan = data.AsSpan();
+        var targetSpan = target.AsSpan();
+
+        int[] uniqueGroups = ArrayPool<int>.Shared.Rent(p);
+        int[] groupMap = ArrayPool<int>.Shared.Rent(p);
+        int[] groupCounts = ArrayPool<int>.Shared.Rent(p);
+        double[] groupThresh = ArrayPool<double>.Shared.Rent(p);
+        double[] groupNormSq = ArrayPool<double>.Shared.Rent(p);
+
+        double[] xStd = ArrayPool<double>.Shared.Rent(n * p);
+        double[] xMeans = ArrayPool<double>.Shared.Rent(p);
+        double[] xInvStds = ArrayPool<double>.Shared.Rent(p);
+        double[] hessian = ArrayPool<double>.Shared.Rent(p * p);
+        double[] xty = ArrayPool<double>.Shared.Rent(p);
+        double[] coef = ArrayPool<double>.Shared.Rent(p);
+        double[] mom = ArrayPool<double>.Shared.Rent(p);
+        double[] next = ArrayPool<double>.Shared.Rent(p);
+        double[] absScores = ArrayPool<double>.Shared.Rent(p);
+
+        try
+        {
+            int nGroups;
+            if (_groupAssignments is null)
+            {
+                nGroups = p;
+                for (int j = 0; j < p; j++)
+                {
+                    groupMap[j] = j;
+                    groupCounts[j] = 1;
+                }
+            }
+            else
+            {
+                for (int j = 0; j < p; j++)
+                    uniqueGroups[j] = _groupAssignments[j];
+                Array.Sort(uniqueGroups, 0, p);
+                nGroups = 0;
+                for (int j = 0; j < p; j++)
+                {
+                    if (nGroups == 0 || uniqueGroups[j] != uniqueGroups[nGroups - 1])
+                        uniqueGroups[nGroups++] = uniqueGroups[j];
+                }
+                Array.Clear(groupCounts, 0, nGroups);
+                for (int j = 0; j < p; j++)
+                {
+                    int gid = Array.BinarySearch(uniqueGroups, 0, nGroups, _groupAssignments[j]);
+                    groupMap[j] = gid;
+                    groupCounts[gid]++;
+                }
+            }
+
+            Array.Clear(xMeans, 0, p);
+            Array.Clear(xInvStds, 0, p);
+            Array.Clear(hessian, 0, p * p);
+            Array.Clear(xty, 0, p);
+            Array.Clear(coef, 0, p);
+            Array.Clear(mom, 0, p);
+
+            double invN = 1.0 / n;
+
+            if (typeof(T) == typeof(double))
+            {
+                ref double xRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(dataSpan));
+                ref double yRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(targetSpan));
+
+                for (int i = 0; i < n; i++)
+                {
+                    int rowBase = i * p;
+                    for (int j = 0; j < p; j++)
+                        xMeans[j] += Unsafe.Add(ref xRef, rowBase + j);
+                }
+                for (int j = 0; j < p; j++)
+                    xMeans[j] *= invN;
+
+                for (int i = 0; i < n; i++)
+                {
+                    int rowBase = i * p;
+                    for (int j = 0; j < p; j++)
+                    {
+                        double dx = Unsafe.Add(ref xRef, rowBase + j) - xMeans[j];
+                        xStd[rowBase + j] = dx;
+                        xInvStds[j] += dx * dx;
+                    }
+                }
+
+                for (int j = 0; j < p; j++)
+                {
+                    double s = Math.Sqrt(xInvStds[j] * invN);
+                    xInvStds[j] = s < 1e-10 ? 1.0 : (1.0 / s);
+                }
+
+                for (int i = 0; i < n; i++)
+                {
+                    int rowBase = i * p;
+                    double yi = Unsafe.Add(ref yRef, i);
+                    for (int j = 0; j < p; j++)
+                    {
+                        double xij = xStd[rowBase + j] * xInvStds[j];
+                        xStd[rowBase + j] = xij;
+                        xty[j] += xij * yi;
+                    }
+
+                    for (int j = 0; j < p; j++)
+                    {
+                        double xij = xStd[rowBase + j];
+                        int hRow = j * p;
+                        for (int k = j; k < p; k++)
+                            hessian[hRow + k] += xij * xStd[rowBase + k];
+                    }
+                }
+            }
+            else
+            {
+                ref float xRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(dataSpan));
+                ref float yRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(targetSpan));
+
+                for (int i = 0; i < n; i++)
+                {
+                    int rowBase = i * p;
+                    for (int j = 0; j < p; j++)
+                        xMeans[j] += Unsafe.Add(ref xRef, rowBase + j);
+                }
+                for (int j = 0; j < p; j++)
+                    xMeans[j] *= invN;
+
+                for (int i = 0; i < n; i++)
+                {
+                    int rowBase = i * p;
+                    for (int j = 0; j < p; j++)
+                    {
+                        double dx = Unsafe.Add(ref xRef, rowBase + j) - xMeans[j];
+                        xStd[rowBase + j] = dx;
+                        xInvStds[j] += dx * dx;
+                    }
+                }
+
+                for (int j = 0; j < p; j++)
+                {
+                    double s = Math.Sqrt(xInvStds[j] * invN);
+                    xInvStds[j] = s < 1e-10 ? 1.0 : (1.0 / s);
+                }
+
+                for (int i = 0; i < n; i++)
+                {
+                    int rowBase = i * p;
+                    double yi = Unsafe.Add(ref yRef, i);
+                    for (int j = 0; j < p; j++)
+                    {
+                        double xij = xStd[rowBase + j] * xInvStds[j];
+                        xStd[rowBase + j] = xij;
+                        xty[j] += xij * yi;
+                    }
+
+                    for (int j = 0; j < p; j++)
+                    {
+                        double xij = xStd[rowBase + j];
+                        int hRow = j * p;
+                        for (int k = j; k < p; k++)
+                            hessian[hRow + k] += xij * xStd[rowBase + k];
+                    }
+                }
+            }
+
+            for (int j = 0; j < p; j++)
+            {
+                xty[j] *= invN;
+                int hRow = j * p;
+                for (int k = j; k < p; k++)
+                {
+                    double h = hessian[hRow + k] * invN;
+                    hessian[hRow + k] = h;
+                    hessian[k * p + j] = h;
+                }
+            }
+
+            double lipschitz = ComputeLargestEigenvalue(hessian, p);
+            if (lipschitz > 0.0)
+            {
+                double step = 1.0 / (lipschitz * (1.0 + 1e-10));
+                for (int g = 0; g < nGroups; g++)
+                    groupThresh[g] = step * _alpha * Math.Sqrt(groupCounts[g]);
+
+                const double tol = 1e-6;
+                double t = 1.0;
+
+                for (int iter = 0; iter < _maxIterations; iter++)
+                {
+                    ApplyGroupProxStep(hessian, xty, mom, next, groupMap, groupThresh, groupNormSq, p, nGroups, step);
+
+                    double maxChange = 0.0;
+                    double tNext = 0.5 * (1.0 + Math.Sqrt(1.0 + 4.0 * t * t));
+                    double beta = (t - 1.0) / tNext;
+                    for (int j = 0; j < p; j++)
+                    {
+                        double diff = next[j] - coef[j];
+                        double ch = Math.Abs(diff);
+                        if (ch > maxChange) maxChange = ch;
+                        mom[j] = next[j] + beta * diff;
+                        coef[j] = next[j];
+                    }
+                    t = tNext;
+
+                    if (maxChange < tol)
+                    {
+                        ApplyGroupProxStep(hessian, xty, coef, next, groupMap, groupThresh, groupNormSq, p, nGroups, step);
+                        double maxRes = 0.0;
+                        for (int j = 0; j < p; j++)
+                        {
+                            double r = Math.Abs(next[j] - coef[j]);
+                            if (r > maxRes) maxRes = r;
+                        }
+                        if (maxRes < tol)
+                            break;
+                    }
+                }
+            }
+
+            var coefVec = new Vector<T>(p);
+            var coefSpan = coefVec.AsWritableSpan();
+            if (typeof(T) == typeof(double))
+            {
+                ref double dstRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(coefSpan));
+                for (int j = 0; j < p; j++)
+                {
+                    double c = coef[j];
+                    absScores[j] = Math.Abs(c);
+                    Unsafe.Add(ref dstRef, j) = c;
+                }
+            }
+            else
+            {
+                ref float dstRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(coefSpan));
+                for (int j = 0; j < p; j++)
+                {
+                    double c = coef[j];
+                    absScores[j] = Math.Abs(c);
+                    Unsafe.Add(ref dstRef, j) = (float)c;
+                }
+            }
+
+            _coefficients = coefVec;
+            _selectedIndices = SelectTopKIndicesSorted(absScores, p, Math.Min(_nFeaturesToSelect, p));
+            IsFitted = true;
+        }
+        finally
+        {
+            ArrayPool<int>.Shared.Return(uniqueGroups);
+            ArrayPool<int>.Shared.Return(groupMap);
+            ArrayPool<int>.Shared.Return(groupCounts);
+            ArrayPool<double>.Shared.Return(groupThresh);
+            ArrayPool<double>.Shared.Return(groupNormSq);
+            ArrayPool<double>.Shared.Return(xStd);
+            ArrayPool<double>.Shared.Return(xMeans);
+            ArrayPool<double>.Shared.Return(xInvStds);
+            ArrayPool<double>.Shared.Return(hessian);
+            ArrayPool<double>.Shared.Return(xty);
+            ArrayPool<double>.Shared.Return(coef);
+            ArrayPool<double>.Shared.Return(mom);
+            ArrayPool<double>.Shared.Return(next);
+            ArrayPool<double>.Shared.Return(absScores);
+        }
+    }
+
+    private static void ApplyGroupProxStep(
+        double[] hessian, double[] xty, double[] point, double[] dst,
+        int[] groupMap, double[] groupThresh, double[] groupNormSq, int p, int nGroups, double step)
+    {
+        Array.Clear(groupNormSq, 0, nGroups);
+        for (int j = 0; j < p; j++)
+        {
+            int hRow = j * p;
+            double grad = -xty[j];
+            for (int k = 0; k < p; k++)
+                grad += hessian[hRow + k] * point[k];
+
+            double v = point[j] - step * grad;
+            dst[j] = v;
+            groupNormSq[groupMap[j]] += v * v;
+        }
+
+        for (int g = 0; g < nGroups; g++)
+        {
+            double norm = Math.Sqrt(groupNormSq[g]);
+            if (norm > groupThresh[g] && norm > 0.0)
+                groupNormSq[g] = 1.0 - groupThresh[g] / norm;
+            else
+                groupNormSq[g] = 0.0;
+        }
+
+        for (int j = 0; j < p; j++)
+            dst[j] *= groupNormSq[groupMap[j]];
+    }
+
+    private static double ComputeLargestEigenvalue(double[] h, int p)
+    {
+        var hTensor = new Tensor<double>(new[] { p, p });
+        h.AsSpan(0, p * p).CopyTo(hTensor.AsWritableSpan());
+        var (values, _) = PreprocessingTensorOps.SymmetricEigh(hTensor);
+        var valSpan = values.AsSpan();
+        double maxEig = 0.0;
+        for (int i = 0; i < p; i++)
+        {
+            double v = valSpan[i];
+            if (v > maxEig)
+                maxEig = v;
+        }
+        return maxEig;
+    }
+
+    private static int[] SelectTopKIndicesSorted(double[] scores, int p, int k)
+    {
+        if (k <= 0)
+            return [];
+
+        if (k >= p)
+        {
+            var all = new int[p];
+            for (int i = 0; i < p; i++)
+                all[i] = i;
+            return all;
+        }
+
+        var heap = new int[k];
+        for (int i = 0; i < k; i++)
+            heap[i] = i;
+
+        for (int i = (k >> 1) - 1; i >= 0; i--)
+            SiftDownWorst(heap, scores, k, i);
+
+        for (int j = k; j < p; j++)
+        {
+            if (IsBetter(scores[j], j, scores[heap[0]], heap[0]))
+            {
+                heap[0] = j;
+                SiftDownWorst(heap, scores, k, 0);
+            }
+        }
+
+        Array.Sort(heap);
+        return heap;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static bool IsBetter(double scoreA, int idxA, double scoreB, int idxB)
+    {
+        if (double.IsNaN(scoreA))
+            return double.IsNaN(scoreB) && idxA < idxB;
+        if (double.IsNaN(scoreB))
+            return true;
+        return scoreA > scoreB || (scoreA == scoreB && idxA < idxB);
+    }
+
+    private static void SiftDownWorst(int[] heap, double[] scores, int size, int pos)
+    {
+        int item = heap[pos];
+        double itemScore = scores[item];
+        int half = size >> 1;
+
+        while (pos < half)
+        {
+            int child = (pos << 1) + 1;
+            int right = child + 1;
+            if (right < size && IsBetter(scores[heap[child]], heap[child], scores[heap[right]], heap[right]))
+                child = right;
+
+            if (IsBetter(scores[heap[child]], heap[child], itemScore, item))
+                break;
+
+            heap[pos] = heap[child];
+            pos = child;
+        }
+
+        heap[pos] = item;
     }
 
     /// <inheritdoc />
