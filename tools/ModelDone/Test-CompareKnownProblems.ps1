@@ -27,13 +27,13 @@ function New-FailingTests([string[]] $Tests, [string[]] $Shards = @('Unit A')) {
     $failures = @($Tests | ForEach-Object { $class = $_.Substring(0, $_.LastIndexOf('.')); @{ identity = "${class}::$_" } })
     Write-File '.github/ci-test-baseline.json' (ConvertTo-Json -Depth 4 -InputObject @{ failures = $failures; shards = @($Shards | ForEach-Object { @{ name = $_; conclusion = 'failure' } }) })
 }
-function Assert-Exit([string] $Name, [int] $Expected, [scriptblock] $Change, [string] $Mentions = '', [string] $Base = 'base') {
-    Invoke-TestGit checkout -q -f $Base
+function Assert-Exit([string] $Name, [int] $Expected, [scriptblock] $Change, [string] $Mentions = '') {
+    Invoke-TestGit checkout -q -f base
     Invoke-TestGit clean -qfd
     & $Change
     Invoke-TestGit add -A
     Invoke-TestGit commit -q --allow-empty -m $Name
-    $output = (& $pwshPath -NoProfile -File $script -BaseCommit $Base -Repository $root 2>&1 | Out-String)
+    $output = (& $pwshPath -NoProfile -File $script -BaseCommit base -Repository $root 2>&1 | Out-String)
     $code = $LASTEXITCODE
     if ($code -ne $Expected -or ($Mentions -and -not $output.Contains($Mentions))) {
         $failures.Add("${Name}: exit $code, expected $Expected (must mention '$Mentions')`n$output")
@@ -101,40 +101,6 @@ try {
     Assert-Exit 'an exemption in a combined attribute list is read' 1 { Write-File 'src/Options.cs' (New-Options "$kept`n  [Obsolete, OptionBehaviourExempt(`"Hidden.`"), Other]") } 'O.Pace: Hidden.'
     Assert-Exit 'an exemption the parser cannot read is an error' 2 { Write-File 'src/Options.cs' ("using Skip = AiDotNet.Attributes.OptionBehaviourExemptAttribute;`n" + (New-Options '[Skip("reason")]')) }
     Assert-Exit 'a moved exemption passes' 0 { Remove-Item (Join-Path $root 'src/Options.cs'); Write-File 'src/Sub/Options.cs' (New-Options ($kept -replace 'N\.A\.', 'N.B.')) }
-    $listsFile = '.github/accepted-problem-lists.json'
-    $newList = 'src/NewCheckBaseline.txt'
-    $start = "# header`n2`tN.A.Foo<T>.Rate`n1`tN.A.Foo<T>.Depth`n"
-    function New-ListAcceptance([string] $List, [string] $Because = 'The check is new; these cases existed before it.') {
-        return ConvertTo-Json -InputObject @(@{ list = $List; acceptedBecause = $Because })
-    }
-    Assert-Exit 'a new list without an acceptance fails' 1 { Write-File $newList $start } $listsFile
-    Assert-Exit 'an accepted new list passes' 0 { Write-File $newList $start; Write-File $listsFile (New-ListAcceptance $newList) } "$newList (2 entries)"
-    Assert-Exit 'an accepted new list in code passes' 0 { Write-File 'src/Gen/OtherBaselines.cs' 'class O { static HashSet<string> More = new HashSet<string>() { "N.A.Foo<T>" }; }'; Write-File $listsFile (New-ListAcceptance 'src/Gen/OtherBaselines.cs / More') } 'OtherBaselines.cs / More (1 entries)'
-    Assert-Exit 'an acceptance of another list fails' 1 { Write-File $newList $start; Write-File $listsFile (New-ListAcceptance 'src/OtherBaseline.txt') } 'N.A.Foo<T>.Rate'
-    Assert-Exit 'an acceptance of a list without a written reason is an error' 2 { Write-File $newList $start; Write-File $listsFile (New-ListAcceptance $newList '<why the owner agrees>') } 'acceptedBecause'
-    Assert-Exit 'an acceptance cannot enlarge an existing list' 1 { New-Lists @($a, $b) @('global::N.A.Bar<T>') "3`tADNELEM001|N.A.Foo<T>.Run(int)"; Write-File $listsFile (New-ListAcceptance 'src/ElementWiseBaseline.txt') } '2 -> 3'
-    Assert-Exit 'an acceptance cannot enlarge an existing list in code' 1 { New-Lists @($a, $b) @('global::N.A.Bar<T>', 'global::N.A.Baz<T>') $counted; Write-File $listsFile (New-ListAcceptance 'src/Gen/DefectBaselines.cs / UntestedModels') } 'Baz<T>'
-    Assert-Exit 'an acceptance cannot add a failing test' 1 { New-FailingTests @('N.A.FooTests.Runs', 'N.A.FooTests.Stops', 'N.A.FooTests.Waits'); Write-File $listsFile (New-ListAcceptance '.github/ci-test-baseline.json / failures') } 'FooTests.Waits'
-    Assert-Exit 'an accepted list cannot replace a removed one' 1 { Remove-Item (Join-Path $root 'src/ElementWiseBaseline.txt'); Write-File $newList $start; Write-File $listsFile (New-ListAcceptance $newList) } 'N.A.Foo<T>.Rate'
-    Assert-Exit 'an existing list copied to another directory cannot be accepted' 1 { Write-File 'tests/ElementWiseBaseline.txt' $start; Write-File $listsFile (New-ListAcceptance 'tests/ElementWiseBaseline.txt') } 'N.A.Foo<T>.Rate'
-
-    Invoke-TestGit checkout -q -f base
-    Invoke-TestGit clean -qfd
-    Write-File $newList $start
-    Write-File $listsFile (New-ListAcceptance $newList)
-    Invoke-TestGit add -A
-    Invoke-TestGit commit -q -m accepted
-    Invoke-TestGit tag accepted
-    Assert-Exit 'an accepted list may shrink' 0 { Write-File $newList "# header`n1`tN.A.Foo<T>.Rate`n" } 'Removed entries: 1' accepted
-    Assert-Exit 'an accepted list may not grow' 1 { Write-File $newList "${start}1`tN.A.Foo<T>.Heads`n" } 'Foo<T>.Heads' accepted
-    Assert-Exit 'an accepted list may not raise a count' 1 { Write-File $newList ($start -replace '2', '3') } '2 -> 3' accepted
-    Assert-Exit 'a new reason does not reopen an accepted list' 1 { Write-File $newList "${start}1`tN.A.Foo<T>.Heads`n"; Write-File $listsFile (New-ListAcceptance $newList 'Another reason that is long enough.') } 'Foo<T>.Heads' accepted
-    Invoke-TestGit checkout -q -f accepted
-    Remove-Item (Join-Path $root $newList)
-    Invoke-TestGit add -A
-    Invoke-TestGit commit -q -m deleted
-    Invoke-TestGit tag deleted
-    Assert-Exit 'an old acceptance does not bring a deleted list back' 1 { Write-File $newList $start } 'N.A.Foo<T>.Rate' deleted
     Assert-Exit 'a removed exemption passes' 0 { Write-File 'src/Options.cs' (New-Options '') } 'Removed exemptions: 1'
 }
 finally {

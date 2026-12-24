@@ -13,11 +13,6 @@
     .github/accepted-option-exemptions.json. An acceptance names the exemption, repeats the attribute's reason and says
     why the owner agrees. The required code-owner review keeps contributors from approving their own.
 
-    A list for a new check starts with the problems that exist already. It passes only when the base commit has no such
-    list at all, the change removes no other list, and the change itself adds an entry to
-    .github/accepted-problem-lists.json that names the list and says why the owner agrees. An acceptance the base commit
-    already has counts for nothing, so an accepted list may only shrink from then on, also after it was deleted.
-
     Exit code 0: no list grew. 1: a list grew. 2: the lists could not be compared.
 #>
 [CmdletBinding()]
@@ -164,30 +159,6 @@ function Get-Acceptances([string] $Commit) {
     return , $parsed
 }
 
-$acceptedListsPath = '.github/accepted-problem-lists.json'
-
-# The accepted new lists of one commit as "list -> why the owner agrees".
-function Get-AcceptedLists([string] $Commit) {
-    $lists = [Collections.Generic.Dictionary[string, string]]::new([StringComparer]::Ordinal)
-    if ((Invoke-Git @('ls-tree', '--name-only', $Commit, '--', $acceptedListsPath)).Count -eq 0) { return , $lists }
-    $parsed = (Invoke-Git @('show', "${Commit}:$acceptedListsPath")) -join "`n" | ConvertFrom-Json -NoEnumerate
-    if ($parsed -isnot [array]) { throw "${acceptedListsPath}: must be a JSON array" }
-    foreach ($entry in $parsed) {
-        foreach ($field in 'list', 'acceptedBecause') {
-            $value = if ($entry.PSObject.Properties[$field]) { $entry.$field } else { $null }
-            if ($value -isnot [string] -or -not $value.Trim()) { throw "${acceptedListsPath}: every entry needs a non-blank '$field'" }
-        }
-        if ($entry.acceptedBecause.Trim().Length -lt 20 -or $entry.acceptedBecause -match '^\s*<') {
-            throw "${acceptedListsPath}: '$($entry.list)' needs a real explanation in 'acceptedBecause' (20 characters or more)"
-        }
-        $lists[$entry.list] = $entry.acceptedBecause
-    }
-    return , $lists
-}
-
-# File name and list name without the directory, so a list copied to another directory is not a new one.
-function Get-ListName([string] $Id) { return $Id.Substring($Id.LastIndexOf('/') + 1) }
-
 try {
     $base = (Invoke-Git @('rev-parse', '--verify', "$BaseCommit^{commit}"))[0]
     $head = (Invoke-Git @('rev-parse', '--verify', "$HeadCommit^{commit}"))[0]
@@ -208,20 +179,9 @@ try {
         foreach ($name in $lists.Keys) { $after["$path|$name"] = $lists[$name] }
     }
 
-    $acceptedBefore = Get-AcceptedLists $base
-    $acceptedNow = Get-AcceptedLists $head
-    $acceptedLists = [Collections.Generic.List[string]]::new()
-    $knownNames = [Collections.Generic.HashSet[string]]::new([string[]] @($before.Keys | ForEach-Object { Get-ListName $_ }), [StringComparer]::OrdinalIgnoreCase)
-    $removesList = @($before.Keys | Where-Object { -not $after.ContainsKey($_) }).Count -gt 0
-
     foreach ($id in ($after.Keys | Sort-Object)) {
         $label = $id.TrimEnd('|') -replace '\|', ' / '
         $new = $after[$id]
-        if ($acceptedNow.ContainsKey($label) -and -not $acceptedBefore.ContainsKey($label) -and -not $removesList -and
-            -not $knownNames.Contains((Get-ListName $id)) -and -not $id.StartsWith("$failingTestsPath|", [StringComparison]::Ordinal)) {
-            $acceptedLists.Add("$label ($($new.Count) entries): $($acceptedNow[$label])")
-            continue
-        }
         $old = if ($before.ContainsKey($id)) { $before[$id] } else { [Collections.Generic.Dictionary[string, string]]::new() }
         $moved = @{}
         foreach ($key in $old.Keys) {
@@ -292,7 +252,7 @@ catch {
 $md = [Collections.Generic.List[string]]::new()
 $md.Add('## Known-problem lists'); $md.Add('')
 $md.Add("New entries: **$($grown.Count)**. Removed entries: $removedCount. Changed outcomes: $($changed.Count). New option exemptions: **$($refused.Count + $accepted.Count)** ($($accepted.Count) accepted). Removed exemptions: $removedExemptions.")
-foreach ($section in @(@{ Title = 'New entries (not allowed)'; Rows = $grown }, @{ Title = 'New lists with an acceptance'; Rows = $acceptedLists }, @{ Title = 'Changed outcomes'; Rows = $changed },
+foreach ($section in @(@{ Title = 'New entries (not allowed)'; Rows = $grown }, @{ Title = 'Changed outcomes'; Rows = $changed },
         @{ Title = 'New exemptions without an acceptance (not allowed)'; Rows = @($refused | ForEach-Object { "$($_.Key): $($_.Reason)" }) },
         @{ Title = 'New exemptions with an acceptance'; Rows = $accepted })) {
     if ($section.Rows.Count -eq 0) { continue }
@@ -304,7 +264,7 @@ $report = $md -join "`n"
 if ($SummaryFile) { Add-Content -LiteralPath $SummaryFile -Value $report -Encoding utf8 }
 Write-Host $report
 if ($grown.Count -gt 0) {
-    Write-Host "::error title=Known-problem lists::$($grown.Count) new entr(ies). Fix the problem instead of listing it. Only the list of a new check may start with entries: see $acceptedListsPath in this script's description."
+    Write-Host "::error title=Known-problem lists::$($grown.Count) new entr(ies). Fix the problem instead of listing it."
 }
 if ($refused.Count -gt 0) {
     Write-Host "::error title=Option exemptions::$($refused.Count) new [OptionBehaviourExempt] use(s) without an acceptance. Make the option work or remove it. If it truly cannot show in a test, add the entry printed below to $acceptedPath and say in 'acceptedBecause' why that is right; the repository owner has to approve that file."
