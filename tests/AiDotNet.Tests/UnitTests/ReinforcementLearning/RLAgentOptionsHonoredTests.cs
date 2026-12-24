@@ -32,6 +32,23 @@ public class RLAgentOptionsHonoredTests
 {
     private const int StateSize = 4;
 
+    [Fact]
+    public void TD3_UsesPaperLearningRatesAndBatchSize_AndCopiesExplicitOverrides()
+    {
+        var options = new TD3Options<double>();
+        Assert.Equal(0.001, options.ActorLearningRate);
+        Assert.Equal(0.001, options.CriticLearningRate);
+        Assert.Equal(100, options.BatchSize);
+
+        options.ActorLearningRate = 0.0003;
+        options.CriticLearningRate = 0.0003;
+        options.BatchSize = 256;
+        var copy = new TD3Options<double>(options);
+        Assert.Equal(0.0003, copy.ActorLearningRate);
+        Assert.Equal(0.0003, copy.CriticLearningRate);
+        Assert.Equal(256, copy.BatchSize);
+    }
+
     private static List<(Vector<double> State, Vector<double> Action, double Reward, Vector<double> Next, bool Done)>
         DiscreteData(int count, int actionSize, int seed)
     {
