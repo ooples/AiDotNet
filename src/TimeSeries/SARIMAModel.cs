@@ -153,6 +153,15 @@ public partial class SARIMAModel<T> : TimeSeriesModelBase<T>, IRegressionErrorMo
         return _fitConstant ? first : 0.0;
     }
 
+    // PredictSingle gets past values only: what depends on the time or on regressors cannot be left out silently.
+    private void EnsureLagsSuffice()
+    {
+        string? needed = _trainingRegressors.Columns > 0 ? "regressors" : _fitLinear ? "a linear trend" : null;
+        if (needed is null) return;
+        throw new InvalidOperationException(
+            $"This model has {needed}, which past values alone do not give: call Predict with the time and the regressors, if any, of each step.");
+    }
+
     // Differencing gives up the first values: their level is unknown.
     internal override int StartUpRows => _fitD + (_fitSeasonalD * _fitPeriod);
 
@@ -490,6 +499,7 @@ public partial class SARIMAModel<T> : TimeSeriesModelBase<T>, IRegressionErrorMo
     /// </summary>
     /// <param name="input">The recent values of the series, newest first (<c>input[k - 1]</c> is the value k steps back), at least max(p, P·m) of them, optionally followed by the most recent one-step errors, newest first (up to max(q, (Q - 1)·m + 1) of them; missing errors count as zero). It is not a history oldest first: use <c>Forecast(history, steps)</c> for the values after a history.</param>
     /// <returns>The predicted value.</returns>
+    /// <exception cref="InvalidOperationException">The model is not trained, or its predictions need the time or regressors.</exception>
     /// <remarks>
     /// <para>
     /// <b>For Beginners:</b>
@@ -514,6 +524,7 @@ public partial class SARIMAModel<T> : TimeSeriesModelBase<T>, IRegressionErrorMo
             throw new InvalidOperationException("The model must be trained before making predictions.");
         }
 
+        EnsureLagsSuffice();
         // The regular and seasonal polynomials multiply, so the lags reach to p + sP and the errors to q + sQ.
         SarimaxForm form = FittedForm();
         int lags = form.P + form.SeasonalP * form.Period;

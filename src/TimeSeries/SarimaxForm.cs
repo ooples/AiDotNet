@@ -60,6 +60,55 @@ internal sealed class SarimaxForm
         return result;
     }
 
+    /// <summary>
+    /// How many of the <see cref="Degree"/> levels the differencing uses up can be told from the observed values. Two values
+    /// one season apart, for example, say nothing about the seasons in between when those are never observed.
+    /// </summary>
+    internal int KnownLevels(bool[] seen)
+    {
+        // What the differencing removes: for each place in the season a polynomial of degree below D, and the powers of time
+        // from D on that they all share.
+        int phases = SeasonalD > 0 ? Period : 1, known = 0;
+        double Power(int t, int power) => Math.Pow(seen.Length < 2 ? 0.0 : 2.0 * t / (seen.Length - 1.0) - 1.0, power);
+        double[][] shared = Enumerable.Range(SeasonalD, D)
+            .Select(power => Enumerable.Range(0, seen.Length).Select(t => seen[t] ? Power(t, power) : 0.0).ToArray()).ToArray();
+        double[] sizes = Array.ConvertAll(shared, column => column.Sum(value => value * value));
+        var directions = new List<(int First, int Step, double[] Values)>();
+
+        bool Add(double[] column, double size, int first, int step)
+        {
+            // Twice, because one pass of Gram and Schmidt leaves rounding of the size of what it removes.
+            for (int pass = 0; pass < 2; pass++)
+            {
+                foreach (var (from, by, direction) in directions)
+                {
+                    if (by > 1 && step > 1 && from != first) continue;
+                    double along = 0.0;
+                    for (int t = from; t < column.Length; t += by) along += direction[t] * column[t];
+                    for (int t = from; t < column.Length; t += by) column[t] -= along * direction[t];
+                }
+            }
+
+            double left = column.Sum(value => value * value);
+            if (!(left > 1e-20 * size)) return false;
+            directions.Add((first, step, Array.ConvertAll(column, value => value / Math.Sqrt(left))));
+            return true;
+        }
+
+        for (int phase = 0; phase < phases; phase++)
+        {
+            for (int power = 0; power < SeasonalD; power++)
+            {
+                var column = new double[seen.Length];
+                for (int t = phase; t < seen.Length; t += phases) if (seen[t]) column[t] = Power(t, power);
+                if (Add(column, column.Sum(value => value * value), phase, phases)) known++;
+            }
+        }
+
+        for (int k = 0; k < shared.Length; k++) if (Add(shared[k], sizes[k], 0, 1)) known++;
+        return known;
+    }
+
     private static double[] Difference(double[] series, int lag)
     {
         var result = new double[Math.Max(series.Length - lag, 0)];

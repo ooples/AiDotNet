@@ -151,9 +151,20 @@ public partial class ARIMAModel<T> : TimeSeriesModelBase<T>, IRegressionErrorMod
     {
         if (_regressionCoefficients.Length == 0 || !(_fitConstant || _fitLinear)) return 0.0;
         double first = NumOps.ToDouble(_regressionCoefficients[0]);
-        // A regression constant is the mean of the series; with one difference the slope is the mean of the differences.
-        return first * (1.0 - FittedForm().Product(
+        // A regression constant is the mean of the series. A slope is the mean of its differences: once for a regular one, and
+        // once for every step of the season for a seasonal one.
+        double steps = !_fitConstant && _fitSeasonalD > 0 ? _fitPeriod : 1.0;
+        return steps * first * (1.0 - FittedForm().Product(
             ArimaEstimation.ToDoubles(_arCoefficients), ArimaEstimation.ToDoubles(_sarCoefficients), -1.0).Sum());
+    }
+
+    // PredictSingle gets past values only: what depends on the time or on regressors cannot be left out silently.
+    private void EnsureLagsSuffice()
+    {
+        string? needed = _trainingRegressors.Columns > 0 ? "regressors" : _fitLinear && _fitConstant ? "a linear trend" : null;
+        if (needed is null) return;
+        throw new InvalidOperationException(
+            $"This model has {needed}, which past values alone do not give: call Predict with the time and the regressors, if any, of each step.");
     }
 
     // Nothing but a constant: the prediction is the same at every time, whatever came before.
@@ -471,6 +482,7 @@ public partial class ARIMAModel<T> : TimeSeriesModelBase<T>, IRegressionErrorMod
     /// </summary>
     /// <param name="input">The most recent values of the (differenced) series, newest first: <c>input[k - 1]</c> is the value k steps back. At most as many values as the largest autoregressive lag the fit uses (p + P·s with a seasonal part; none for a fit without autoregressive terms); lags past the end of a shorter input are left out, and the moving-average terms contribute nothing because no innovations are passed. It is not a history oldest first: use <c>Forecast(history, steps)</c> for the values after a history.</param>
     /// <returns>The predicted value.</returns>
+    /// <exception cref="InvalidOperationException">The model is not trained, or its predictions need the time or regressors.</exception>
     /// <remarks>
     /// <para><b>For Beginners:</b>
     /// This method generates a single prediction based on your input data.</para>
@@ -486,14 +498,15 @@ public partial class ARIMAModel<T> : TimeSeriesModelBase<T>, IRegressionErrorMod
     /// </remarks>
     public override T PredictSingle(Vector<T> input)
     {
-        // Start with the constant term as the baseline prediction
-        T prediction = NumOps.FromDouble(RecursionConstant());
-
         // Check if model has been trained
         if (!IsTrained)
         {
             throw new InvalidOperationException("Model must be trained before making predictions.");
         }
+
+        EnsureLagsSuffice();
+        // Start with the constant term as the baseline prediction
+        T prediction = NumOps.FromDouble(RecursionConstant());
 
         // The input holds the most recent values of the (differenced) series, newest first: input[0] is one step
         // back, input[k - 1] is k steps back. No innovations are passed, so the moving-average terms contribute

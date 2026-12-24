@@ -101,6 +101,9 @@ internal sealed class SarimaxPredictor
             likelihood -= 0.5 * (Math.Log(2.0 * Math.PI) + Math.Log(FittedVariance[t]) + error * error / FittedVariance[t]);
         }
 
+        // A series fitted without error: its density has no bound, and the filter's stand-in for the variance means nothing.
+        if (_model.Variance == 0.0) likelihood = double.PositiveInfinity;
+
         double n = _series.Length - _model.Form.Degree;
         double k = _model.Form.Coefficients + _model.Regression.Length + 1.0;
         if (_trendInState) k += (_constant ? 1.0 : 0.0) + (_linear ? 1.0 : 0.0);
@@ -190,7 +193,7 @@ internal sealed class SarimaxPredictor
     }
 
     // The choice of orders needs every value: gaps are filled on a straight line between their neighbours.
-    private static double[] Interpolated(double[] series)
+    internal static double[] Interpolated(double[] series)
     {
         var filled = (double[])series.Clone();
         int before = -1;

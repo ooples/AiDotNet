@@ -67,6 +67,11 @@ internal static class SarimaxEstimation
                 nameof(regressors));
         }
 
+        if (double.IsNegativeInfinity(white.LogLikelihood))
+        {
+            throw new ArgumentException("The observed values of the series do not determine this model.", nameof(series));
+        }
+
         double[] best = zero;
         if (count > 0 && !double.IsPositiveInfinity(white.LogLikelihood))
         {
