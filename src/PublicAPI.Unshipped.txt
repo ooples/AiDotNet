@@ -32354,6 +32354,7 @@ AiDotNet.Models.Options.GANDALFOptions<T>.Clone() -> AiDotNet.Models.Options.GAN
 override AiDotNet.Models.Options.GANDALFOptions<T>.Validate(int columnCount) -> void
 AiDotNet.NeuralNetworks.Tabular.GANDALFNetwork<T>.NumStages.get -> int
 override AiDotNet.NeuralNetworks.Tabular.GANDALFNetwork<T>.OnTrainingStepStarting(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! target) -> void
+override AiDotNet.NeuralNetworks.Tabular.GANDALFNetwork<T>.TrainWithGradientAccumulation(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! target, int batchSize) -> void
 static AiDotNet.Helpers.LayerHelper<T>.CreateDefaultGANDALFLayers(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, AiDotNet.Models.Options.GANDALFOptions<T>? options = null) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
 AiDotNet.NeuralNetworks.Layers.GandalfGFLULayer<T>.GandalfGFLULayer(int numFeatures, int numStages = 6, double dropoutRate = 0, double initialFeatureSparsity = 0.3, bool learnSparsity = true) -> void
 AiDotNet.NeuralNetworks.Layers.TabularFeatureEncoderLayer<T>
