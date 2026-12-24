@@ -753,7 +753,15 @@ public partial class Wav2Vec2Model<T> : AudioNeuralNetworkBase<T>, ISpeechRecogn
 
     /// <inheritdoc/>
     public override Tensor<T> ForwardForTraining(Tensor<T> input)
-        => RunModel(PreprocessAudio(input), training: true);
+        => RunModel(PreprocessAudio(input), training: IsTrainingMode);
+
+    /// <inheritdoc />
+    // Supervised models with ordinary prediction inputs use this path for epoch selection.
+    // A transcript row is a sequence of ids, not a per-frame target for the generic loss.
+    private protected override T HeldOutObjective(Tensor<T> input, Tensor<T> target, ILossFunction<T> loss)
+        => LearningRuleTakesStep(input, target)
+            ? ((ITrainingObjectiveProvider<T>)this).EvaluateTrainingObjective(input, target)
+            : base.HeldOutObjective(input, target, loss);
 
     /// <inheritdoc />
     /// <remarks>
