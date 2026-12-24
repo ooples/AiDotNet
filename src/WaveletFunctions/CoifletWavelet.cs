@@ -37,14 +37,14 @@ namespace AiDotNet.WaveletFunctions;
 public class CoifletWavelet<T> : WaveletFunctionBase<T>
 {
     /// <summary>
-    /// The coefficients of the Coiflet wavelet.
-    /// </summary>
-    private readonly T[] _coefficients;
-
-    /// <summary>
     /// The order of the Coiflet wavelet.
     /// </summary>
     private readonly int _order;
+
+    /// <summary>
+    /// The wavelet as a function, made at the first call of <see cref="Calculate(T)"/>.
+    /// </summary>
+    private CompactWavelet? _function;
 
     /// <summary>
     /// Initializes a new instance of the CoifletWavelet class with the specified order.
@@ -81,102 +81,30 @@ public class CoifletWavelet<T> : WaveletFunctionBase<T>
             throw new ArgumentException("Order must be between 1 and 5.", nameof(order));
 
         _order = order;
-        double[] doubleCoefficients = CoifletWavelet<T>.GetCoifletCoefficients(order);
-        _coefficients = [.. doubleCoefficients.Select(c => NumOps.FromDouble(c))];
     }
 
     /// <summary>
     /// Calculates the value of the Coiflet wavelet function at point x.
     /// </summary>
     /// <param name="x">The point at which to evaluate the wavelet function.</param>
-    /// <returns>The value of the wavelet function at point x.</returns>
+    /// <returns>The value of the wavelet function at point x; zero outside the support, which starts at 0.</returns>
     /// <remarks>
     /// <para>
+    /// The wavelet is <c>psi(x) = sqrt(2) * sum_k g[k] * phi(2x - k)</c>, with <c>g</c> the filter of
+    /// <see cref="GetWaveletCoefficients"/> and <c>phi</c> the scaling function that the filter of
+    /// <see cref="GetScalingCoefficients"/> defines. The value is exact up to rounding: it is the function that
+    /// PyWavelets' <c>wavefun</c> approaches when its level grows.
+    /// </para>
+    /// <para>
     /// <b>For Beginners:</b>
-    /// This method gives you the actual value of the Coiflet wavelet function at a specific point.
-    /// 
-    /// The Coiflet wavelet is constructed as a linear combination of shifted scaling functions:
-    /// 1. It checks if the point is within the support of the wavelet (0 to 6*order-1)
-    /// 2. For each coefficient, it applies the scaling function shifted to different positions
-    /// 3. It multiplies each shifted function by the corresponding coefficient
-    /// 4. It sums these weighted functions to get the final result
-    /// 
-    /// The scaling function itself is defined recursively through a two-scale relation,
-    /// which makes exact calculation challenging. This implementation uses an approximation
-    /// approach.
-    /// 
-    /// You might use this method to visualize the wavelet or to directly apply the wavelet
-    /// to a signal at specific points.
+    /// This wavelet has no simple formula. It is defined by its filters, and this method works out its height at one
+    /// point from them, for example to draw the wavelet or to use it as a kernel.
     /// </para>
     /// </remarks>
     public override T Calculate(T x)
     {
-        double t = Convert.ToDouble(x);
-        if (t < 0 || t > 6 * _order - 1)
-            return NumOps.Zero;
-
-        // Only the integer shift k = floor(t) puts t - k in [0, 1), so the sum over k has a single term.
-        int k = (int)Math.Floor(t);
-        if (k >= 6 * _order)
-            return NumOps.Zero;
-
-        return NumOps.Multiply(_coefficients[k], NumOps.FromDouble(ScalingFunction(t - k)));
-    }
-
-    /// <summary>
-    /// Evaluates the scaling function at point t using a recursive approximation.
-    /// </summary>
-    /// <param name="t">The point at which to evaluate the scaling function.</param>
-    /// <returns>The value of the scaling function at point t.</returns>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b>
-    /// The scaling function is the basic building block used to construct the wavelet.
-    ///
-    /// For Coiflet wavelets, the scaling function satisfies a two-scale relation:
-    /// f(t) = S c_k f(2t-k)
-    ///
-    /// This is a recursive definition, which makes exact calculation challenging.
-    /// This method implements a simple recursive approximation that:
-    /// 1. Checks if the point is within the support [0,1]
-    /// 2. If so, calculates the function value using the two-scale relation
-    ///
-    /// In practice, this recursive approach has limitations and would typically be
-    /// replaced by more sophisticated numerical methods for accurate calculation.
-    /// However, it illustrates the fundamental recursive nature of wavelet scaling functions.
-    /// </para>
-    /// </remarks>
-    private double ScalingFunction(double t)
-    {
-        return ScalingFunctionRecursive(t, 0);
-    }
-
-    /// <summary>
-    /// Recursive helper for scaling function with depth limit to prevent stack overflow.
-    /// </summary>
-    private double ScalingFunctionRecursive(double t, int depth)
-    {
-        // Base case: outside support
-        if (t < 0 || t > 1)
-            return 0;
-
-        // Base case: max recursion depth reached - return approximation
-        const int MaxDepth = 10;
-        if (depth >= MaxDepth)
-            return 1.0; // Return constant approximation at max depth
-
-        double result = 0;
-        for (int k = 0; k < 6 * _order; k++)
-        {
-            double shiftedT = 2 * t - k;
-            // Only recurse if the shifted value is within support
-            if (shiftedT >= 0 && shiftedT <= 1)
-            {
-                result += Convert.ToDouble(_coefficients[k]) * ScalingFunctionRecursive(shiftedT, depth + 1);
-            }
-        }
-
-        return result;
+        _function ??= new CompactWavelet(HostDoubles.Of(GetScalingCoefficients()), HostDoubles.Of(GetWaveletCoefficients()));
+        return NumOps.FromDouble(_function.Value(Convert.ToDouble(x)));
     }
 
     /// <summary>
@@ -285,14 +213,13 @@ public class CoifletWavelet<T> : WaveletFunctionBase<T>
     /// satisfy specific mathematical properties that make Coiflet wavelets useful for
     /// signal analysis.
     /// 
-    /// The coefficients are normalized to ensure proper energy preservation during
-    /// the decomposition process.
+    /// Their squares add up to 1, so the decomposition preserves the energy of the signal.
     /// </para>
     /// </remarks>
     public override Vector<T> GetScalingCoefficients()
     {
-        double[] coeffs = CoifletWavelet<T>.GetCoifletCoefficients(_order);
-        return NormalizeAndConvert(coeffs);
+        // The table holds PyWavelets' dec_lo. As in the other classes, the filter is its rec_lo, the same values backwards.
+        return WaveletEngineOps<T>.Reverse(HostDoubles.ToVector<T>(GetCoifletCoefficients(_order)));
     }
 
     /// <summary>
@@ -326,15 +253,7 @@ public class CoifletWavelet<T> : WaveletFunctionBase<T>
     /// </remarks>
     public override Vector<T> GetWaveletCoefficients()
     {
-        double[] coeffs = CoifletWavelet<T>.GetCoifletCoefficients(_order);
-        int n = coeffs.Length;
-        double[] highPass = new double[n];
-        for (int i = 0; i < n; i++)
-        {
-            highPass[i] = Math.Pow(-1, i) * coeffs[n - 1 - i];
-        }
-
-        return NormalizeAndConvert(highPass);
+        return WaveletEngineOps<T>.QuadratureMirror(GetScalingCoefficients());
     }
 
     /// <summary>
@@ -410,35 +329,5 @@ public class CoifletWavelet<T> : WaveletFunctionBase<T>
                 ],
             _ => throw new ArgumentOutOfRangeException(nameof(order), "Unsupported Coiflet order."),
         };
-    }
-
-    /// <summary>
-    /// Normalizes and converts an array of double coefficients to type T.
-    /// </summary>
-    /// <param name="coeffs">The array of double coefficients to normalize and convert.</param>
-    /// <returns>A vector of normalized coefficients of type T.</returns>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b>
-    /// This helper method performs two important tasks:
-    /// 
-    /// 1. Normalization: It adjusts the coefficients so that their energy (sum of squares)
-    ///    equals 1. This ensures that the wavelet transform preserves the energy of the signal.
-    /// 
-    /// 2. Type conversion: It converts the double-precision coefficients to the generic
-    ///    numeric type T used by the class.
-    /// 
-    /// Normalization is important because it ensures that the wavelet transform doesn't
-    /// artificially amplify or reduce the signal's energy. It's a standard practice in
-    /// wavelet design to ensure consistent results regardless of the specific wavelet used.
-    /// 
-    /// The type conversion allows the class to work with different numeric types (float, double, etc.)
-    /// while maintaining the same coefficient values.
-    /// </para>
-    /// </remarks>
-    private Vector<T> NormalizeAndConvert(double[] coeffs)
-    {
-        double normFactor = Math.Sqrt(coeffs.Sum(c => c * c));
-        return new Vector<T>([.. coeffs.Select(c => NumOps.FromDouble(c / normFactor))]);
     }
 }

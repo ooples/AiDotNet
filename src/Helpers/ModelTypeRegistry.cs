@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.IO;
 using System.Reflection;
 using System.Runtime.CompilerServices;
 #if AIDN_LEGACY_TFM
@@ -26,6 +27,38 @@ internal static class ModelTypeRegistry
     private static readonly ConcurrentDictionary<string, Type> TypesByName = new(StringComparer.OrdinalIgnoreCase);
     private static readonly ConcurrentDictionary<string, Type> TypesByQualifiedName = new(StringComparer.OrdinalIgnoreCase);
     private static readonly ConcurrentDictionary<string, Func<Type, IModelSerializer>> Factories = new(StringComparer.OrdinalIgnoreCase);
+
+    // Models that no longer exist, and what to use instead.
+    private static readonly Dictionary<string, string> Removed = new(StringComparer.Ordinal)
+    {
+        ["AiDotNet.Regression.MultinomialLogisticRegression`1"] = "LogisticRegression, which now handles any number of classes",
+    };
+
+    /// <summary>
+    /// Explains that the model a file names was removed, or returns null when it was not.
+    /// </summary>
+    /// <param name="typeName">The type's name, with or without its namespace, type arguments and assembly.</param>
+    /// <param name="assemblyName">The outer assembly from the serialization binder, if supplied.</param>
+    /// <param name="allowShortName">Only a registry lookup may omit the namespace.</param>
+    internal static string? ExplainRemoved(string? typeName, string? assemblyName = null, bool allowShortName = true)
+    {
+        string text = (typeName ?? string.Empty).Trim();
+        // Commas inside a constructed generic belong to its arguments.
+        int separator = text.IndexOf(',', text.LastIndexOf(']') + 1);
+        if (separator >= 0)
+        {
+            assemblyName ??= text.Substring(separator + 1);
+            text = text.Substring(0, separator);
+        }
+        if (assemblyName is not null && !string.Equals(assemblyName.Split(',')[0].Trim(),
+            typeof(ModelTypeRegistry).Assembly.GetName().Name, StringComparison.OrdinalIgnoreCase)) return null;
+
+        string name = text.Split('[')[0].Trim();
+        if (allowShortName && name.IndexOf('.') < 0) name = "AiDotNet.Regression." + name;
+        if (!Removed.TryGetValue(name, out string? replacement)) return null;
+        string shortName = name.Substring(name.LastIndexOf('.') + 1).Split('`')[0];
+        return $"The file holds a {shortName}, which was removed, and it cannot be converted. Train a new model with {replacement}.";
+    }
 
     static ModelTypeRegistry()
     {
@@ -211,7 +244,7 @@ internal static class ModelTypeRegistry
             }
         }
 
-        return null;
+        return ReplacedModelTypes.Find(assemblyQualifiedName);
     }
 
     // The value an omitted optional argument takes: its declared default, or default(T) when the default is
@@ -238,6 +271,27 @@ internal static class ModelTypeRegistry
     /// <returns>An IModelSerializer instance ready for deserialization.</returns>
     /// <exception cref="InvalidOperationException">Thrown when the instance cannot be created.</exception>
     public static IModelSerializer CreateInstance<T>(Type openGenericType)
+        => CreateModel(openGenericType, CloseModelType<T>(openGenericType));
+
+    /// <summary>Restores an embedded model by its exact registered full name. A checkpoint cannot
+    /// request assembly loading, select an alias or run a constructor outside the expected family.</summary>
+    internal static TModel CreateRegistered<T, TModel>(string fullName) where TModel : class, IModelSerializer
+    {
+        if (string.IsNullOrWhiteSpace(fullName) ||
+            !TypesByQualifiedName.TryGetValue(fullName, out var registered) ||
+            !string.Equals(registered.FullName, fullName, StringComparison.Ordinal))
+            throw new InvalidDataException($"The saved model holds a {fullName}, which is not a known model type.");
+
+        Type closed = CloseModelType<T>(registered);
+        if (!typeof(TModel).IsAssignableFrom(closed))
+            throw new InvalidDataException($"The saved model holds a {fullName}, which is not a {typeof(TModel).Name}.");
+
+        if (CreateModel(registered, closed) is not TModel model || model.GetType() != closed)
+            throw new InvalidDataException($"The model factory did not return the saved type {fullName}.");
+        return model;
+    }
+
+    private static Type CloseModelType<T>(Type openGenericType)
     {
         if (openGenericType is null)
         {
@@ -273,6 +327,11 @@ internal static class ModelTypeRegistry
                 "Ensure the type is a valid AiDotNet model.");
         }
 
+        return closedType;
+    }
+
+    private static IModelSerializer CreateModel(Type openGenericType, Type closedType)
+    {
         // Strategy 1: Try registered factory
         // Look up by the type's short name first, then check any registered alias
         // that maps to the same type (e.g., plugin-registered names).

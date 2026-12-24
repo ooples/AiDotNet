@@ -109,6 +109,9 @@ public partial class Vocos<T> : GanVocoderBase<T>
         _periods = new HiFiGanDiscriminators<T>(Engine, o.DiscriminatorPeriods, 0, useScaleDiscriminator: false, widthDivisor: o.DiscriminatorWidthDivisor,
             initialization: AiDotNet.Tensors.Helpers.RandomHelper.CreateSeededRandom(InitializationSeed + 13));
         var random = AiDotNet.Tensors.Helpers.RandomHelper.CreateSeededRandom(InitializationSeed + 17);
+        // Loading can switch discriminator families. The previous layers have already been disposed.
+        _bands = null;
+        _resolutions = null;
         if (o.MultiBandResolutionDiscriminators)
         {
             _bands = VocoderOps.Seeded(random, () => new MultiBandSpectrogramDiscriminators<T>(Engine, o.ResolutionFftSizes, o.ResolutionHopSizes,

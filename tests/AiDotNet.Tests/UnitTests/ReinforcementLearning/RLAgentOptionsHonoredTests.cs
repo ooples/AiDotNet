@@ -1,9 +1,11 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Reflection;
 using AiDotNet.Interfaces;
 using AiDotNet.Models.Options;
 using AiDotNet.NeuralNetworks;
+using AiDotNet.NeuralNetworks.Layers;
 using AiDotNet.Optimizers;
 using AiDotNet.ReinforcementLearning.Agents;
 using AiDotNet.ReinforcementLearning.Agents.A2C;
@@ -29,6 +31,23 @@ namespace AiDotNet.Tests.UnitTests.ReinforcementLearning;
 public class RLAgentOptionsHonoredTests
 {
     private const int StateSize = 4;
+
+    [Fact]
+    public void TD3_UsesPaperLearningRatesAndBatchSize_AndCopiesExplicitOverrides()
+    {
+        var options = new TD3Options<double>();
+        Assert.Equal(0.001, options.ActorLearningRate);
+        Assert.Equal(0.001, options.CriticLearningRate);
+        Assert.Equal(100, options.BatchSize);
+
+        options.ActorLearningRate = 0.0003;
+        options.CriticLearningRate = 0.0003;
+        options.BatchSize = 256;
+        var copy = new TD3Options<double>(options);
+        Assert.Equal(0.0003, copy.ActorLearningRate);
+        Assert.Equal(0.0003, copy.CriticLearningRate);
+        Assert.Equal(256, copy.BatchSize);
+    }
 
     private static List<(Vector<double> State, Vector<double> Action, double Reward, Vector<double> Next, bool Done)>
         DiscreteData(int count, int actionSize, int seed)
@@ -152,7 +171,7 @@ public class RLAgentOptionsHonoredTests
             StateSize = StateSize,
             ActionSize = 2,
             BatchSize = 8,
-            BufferSize = 64,
+            ReplayBufferSize = 64,
             CQLNumActions = 4,
             PolicyHiddenLayers = new List<int> { 8 },
             QHiddenLayers = new List<int> { 8 },
@@ -231,13 +250,32 @@ public class RLAgentOptionsHonoredTests
             NumAtoms = 5,
         });
 
-        var defaultSigma = Build(0.5).NoisyLayerSigmaInits;
-        var smallSigma = Build(0.1).NoisyLayerSigmaInits;
-
         // Fortunato et al. 2018, Sec. 3.2: factorised noise starts at sigma_0 / sqrt(p) for p inputs.
-        Assert.NotEmpty(defaultSigma);
-        Assert.All(defaultSigma, s => Assert.Equal(0.5 / Math.Sqrt(32), s, 12));
-        Assert.All(smallSigma, s => Assert.Equal(0.1 / Math.Sqrt(32), s, 12));
+        foreach (double sigma in new[] { 0.5, 0.1 })
+        {
+            using var agent = Build(sigma);
+            foreach (var network in agent.GetNetworks().Cast<NeuralNetworkBase<double>>())
+            {
+                var head = network.Layers.OfType<DuelingCombinationLayer<double>>().Single();
+                Tensor<double>[] Scales(string name)
+                {
+                    var field = typeof(DuelingCombinationLayer<double>).GetField(name, BindingFlags.Instance | BindingFlags.NonPublic);
+                    return Assert.IsType<Tensor<double>[]>(field?.GetValue(head));
+                }
+
+                var weights = Scales("_noisyWeightScales");
+                var biases = Scales("_noisyBiasScales");
+                Assert.NotEmpty(weights);
+                Assert.Equal(weights.Length, biases.Length);
+                for (int layer = 0; layer < weights.Length; layer++)
+                {
+                    double expected = sigma / Math.Sqrt(weights[layer].Shape[0]);
+                    Assert.Equal(weights[layer].Shape[1], biases[layer].Length);
+                    Assert.All(weights[layer].ToVector().ToArray(), value => Assert.Equal(expected, value, 12));
+                    Assert.All(biases[layer].ToVector().ToArray(), value => Assert.Equal(expected, value, 12));
+                }
+            }
+        }
     }
 
     private static MuZeroAgent<double> SmallMuZero(
@@ -859,7 +897,7 @@ public class RLAgentOptionsHonoredTests
         {
             StateSize = StateSize,
             ActionSize = 3,
-            BufferSize = 64,
+            ReplayBufferSize = 64,
             PolicyHiddenLayers = new List<int> { 8 },
             QHiddenLayers = new List<int> { 8 },
             TargetEntropy = target,

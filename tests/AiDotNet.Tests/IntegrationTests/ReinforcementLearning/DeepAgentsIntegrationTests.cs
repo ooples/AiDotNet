@@ -56,7 +56,7 @@ public class DeepAgentsIntegrationTests
         Assert.DoesNotContain(layout.Slots,
             slot => slot.StableId.Contains("DeepReinforcementLearningAgentBase<T>::Networks"));
         Assert.Contains(layout.Slots,
-            slot => slot.StableId.Contains("DQNAgent<T>::_targetNetwork")
+            slot => slot.StableId.Contains("DeepQAgentBase<T>::_targetNetwork")
                 && slot.Role == ParameterSlotRole.Buffer);
         // The online network is registered by the legacy RegisterComponents hook, whose durable
         // owner ID deliberately does not depend on the private field name. Its semantic contract is
@@ -106,6 +106,7 @@ public class DeepAgentsIntegrationTests
             ReplayBufferSize = 4,
             TargetUpdateFrequency = 1,
             WarmupSteps = 0,
+            TrainFrequency = 1,
             EpsilonStart = 0.0,
             EpsilonEnd = 0.0,
             EpsilonDecay = 1.0,
@@ -126,6 +127,7 @@ public class DeepAgentsIntegrationTests
             ReplayBufferSize = 4,
             TargetUpdateFrequency = 1,
             WarmupSteps = 0,
+            TrainFrequency = 1,
             EpsilonStart = 0.0,
             EpsilonEnd = 0.0,
             EpsilonDecay = 1.0,
@@ -146,6 +148,7 @@ public class DeepAgentsIntegrationTests
             ReplayBufferSize = 4,
             TargetUpdateFrequency = 1,
             WarmupSteps = 0,
+            TrainFrequency = 1,
             EpsilonStart = 0.0,
             EpsilonEnd = 0.0,
             EpsilonDecay = 1.0,
@@ -167,6 +170,7 @@ public class DeepAgentsIntegrationTests
             BatchSize = 1,
             ReplayBufferSize = 4,
             WarmupSteps = 0,
+            TrainFrequency = 1,
             EpsilonStart = 0.0,
             EpsilonEnd = 0.0,
             EpsilonDecay = 1.0,
@@ -311,9 +315,6 @@ public class DeepAgentsIntegrationTests
         });
 
         ExerciseReplayAgent(ddpg, ContinuousStateSize, ContinuousActionSize, false, 2, true);
-        Assert.Throws<NotSupportedException>(() => ddpg.ComputeGradients(
-            CreateState(ContinuousStateSize, 0.1),
-            CreateContinuousAction(ContinuousActionSize, 0.2)));
 
         var td3 = new TD3Agent<double>(new TD3Options<double>
         {
@@ -331,15 +332,10 @@ public class DeepAgentsIntegrationTests
             TargetNoiseClip = 0.0,
             ActorHiddenLayers = new List<int> { 4 },
             CriticHiddenLayers = new List<int> { 4 },
-            LearningRate = LearningRate,
-            LossFunction = CreateLoss(),
             Seed = 65
         });
 
         ExerciseReplayAgent(td3, ContinuousStateSize, ContinuousActionSize, false, 2, true);
-        Assert.Throws<NotSupportedException>(() => td3.ComputeGradients(
-            CreateState(ContinuousStateSize, 0.1),
-            CreateContinuousAction(ContinuousActionSize, 0.2)));
 
         var sac = new SACAgent<double>(new SACOptions<double>
         {
@@ -382,7 +378,7 @@ public class DeepAgentsIntegrationTests
             CQLAlpha = 1.0,
             CQLTargetActionGap = 0.0,
             BatchSize = 1,
-            BufferSize = 4,
+            ReplayBufferSize = 4,
             PolicyHiddenLayers = new List<int> { 4 },
             QHiddenLayers = new List<int> { 4 },
             Seed = 81
@@ -401,7 +397,7 @@ public class DeepAgentsIntegrationTests
             TargetUpdateTau = 0.1,
             Temperature = 1.0,
             BatchSize = 1,
-            BufferSize = 4,
+            ReplayBufferSize = 4,
             PolicyHiddenLayers = new List<int> { 4 },
             QHiddenLayers = new List<int> { 4 },
             ValueHiddenLayers = new List<int> { 4 },
@@ -645,6 +641,8 @@ public class DeepAgentsIntegrationTests
 
         var loss = agent.Train();
         Assert.False(double.IsNaN(loss), $"{agent.GetType().Name} Train returned NaN.");
+        if (agent is DeepQAgentBase<double>)
+            Assert.Equal(1.0, agent.GetMetrics()["Updates"]);
         AssertAgentState(agent, supportsSerialization);
     }
 

@@ -92,6 +92,8 @@ internal static class OptionSensitivityFixtureSetup
         => ForecasterOptionFixture.ControlGroup(network, option) is { Length: > 0 } forecaster ? forecaster
             : UsesT5Tokenization(network, option) ? "t5-tokenization"
             : network is AiDotNet.ComputerVision.Segmentation.Video.DEVA<T> && DevaOptionFixture.Handles(option) ? "deva-video-" + option
+            : TtsMelOptionFixture.Handles(network, option) ? "tts-mel-" + option
+            : network is AiDotNet.TextToSpeech.Classic.ProDiff<T> && option == "CosineScheduleOffset" ? "prodiff-cosine"
             : network is AiDotNet.Video.Segmentation.XMem<T> && option == "MemoryTopK" ? "xmem-memory-readout"
             : network is AiDotNet.Audio.MusicAnalysis.MusicStructureAnalyzer<T> && IsMusicStructureFrontEndOption(option)
                 ? "music-structure-front-end"
@@ -107,6 +109,7 @@ internal static class OptionSensitivityFixtureSetup
             // and the fingerprint alone would read as sensitivity.
             : network is AiDotNet.Audio.AudioGen.AudioGenModel<T> && option == "MaxTextLength" ? "audiogen-prompt-budget"
             : network is AiDotNet.TextToSpeech.VoiceCloning.Chatterbox<T> && option == "Watermark" ? "chatterbox-published-perth"
+            : network is AiDotNet.TextToSpeech.TtsModelBase<T> && option is "TextCleaner" or "UsePronunciationDictionary" ? "tts-text-ids"
             : network is AiDotNet.TextToSpeech.CodecBased.NaturalSpeech<T> && option == "AddBlank" ? "natural-phoneme-frontend"
             : network is AiDotNet.TextToSpeech.Vocoders.WaveGlow<T> && option == "SegmentSamples" ? "waveglow-recording-crop"
             : network is AiDotNet.TextToSpeech.Vocoders.UnivNet<T> && option == "SegmentSize" ? "univnet-recording-crop"
@@ -906,8 +909,14 @@ internal static class OptionSensitivityFixtureSetup
             return OptionSensitivityHarness.Fingerprint(SpearOptionFixture.Observe(spear, option));
         if (network is AiDotNet.TextToSpeech.Latest.OuteTTS<T> oute && OuteOptionFixture.Handles(option))
             return OptionSensitivityHarness.Fingerprint(OuteOptionFixture.Observe(oute, option));
+        if (TtsMelOptionFixture.Handles(network, option))
+            return OptionSensitivityHarness.Fingerprint(TtsMelOptionFixture.Observe(network, option));
         if (network is AiDotNet.Video.Enhancement.Upscale4KAgent<T> agent && option == "RollbackThreshold")
             return AiDotNet.Tests.Video.Upscale4KOptionFixture.Observe(agent);
+        if (network is AiDotNet.TextToSpeech.TtsModelBase<T> reader && option is "TextCleaner" or "UsePronunciationDictionary")
+            // These shape the ids a text becomes; Predict(Tensor) already receives ids.
+            return OptionSensitivityHarness.Fingerprint(reader.TextToTokens("Dr. Smith's  caf\u00e9 has 2 rooms")
+                .Select(AiDotNet.Tensors.Helpers.MathHelper.GetNumericOperations<T>().ToDouble));
         if (network is AiDotNet.TextToSpeech.CodecBased.NaturalSpeech<T> naturalFrontend && option == "AddBlank")
             // This is the actual text preprocessing path; Predict(Tensor) already receives phoneme IDs.
             // A punctuation token is phonemized without loading the optional eSpeak library.
@@ -2144,6 +2153,7 @@ internal static class OptionSensitivityFixtureSetup
     /// the perturbation tests the pair rather than the constructor's rejection of a mismatch.</summary>
     internal static void Reconcile(AiDotNet.Models.Options.ModelOptions options, string option)
     {
+        TinyTextTable.Reconcile(options, option);
         if (options is AiDotNet.TextToSpeech.Latest.MegaTTSOptions or AiDotNet.TextToSpeech.Latest.MegaTTS2Options)
             MegaTtsOptionFixture.Reconcile(options, option);
         if (options is AiDotNet.TextToSpeech.CodecBased.NaturalSpeech2Options naturalSpeech2)
@@ -2220,6 +2230,8 @@ internal static class OptionSensitivityFixtureSetup
         }
         if (options is AiDotNet.TextToSpeech.Latest.MegaTTSOptions or AiDotNet.TextToSpeech.Latest.MegaTTS2Options)
             MegaTtsOptionFixture.Prepare(options, option);
+        if (options is AiDotNet.TextToSpeech.Classic.ProDiffOptions proDiff && option == "CosineScheduleOffset")
+            proDiff.NoiseSchedule = AiDotNet.TextToSpeech.Classic.ProDiffNoiseSchedule.Cosine;
         if (options is AiDotNet.TextToSpeech.Classic.NonAttentiveTacotronOptions nonAttentive)
             NonAttentiveTacotronOptionFixture.Prepare(nonAttentive, option);
         if (options is AiDotNet.TextToSpeech.CodecBased.VALLEOptions vallE && option == "PromptSeconds")
@@ -3066,40 +3078,6 @@ internal static class OptionSensitivityFixtureSetup
         }
 
         return emptied;
-    }
-
-    internal static void UseConfiguredOptimizer<T>(INeuralNetworkModel<T> network, string option)
-    {
-        if (network is not AiDotNet.TextToSpeech.TtsModelBase<T>
-            and not AiDotNet.Audio.Codecs.NeuralAudioCodecBase<T>
-            and not AiDotNet.SpeechRecognition.NeMo.CanaryQwen<T>
-            and not AiDotNet.SpeechRecognition.NeMo.NemotronSpeech<T>
-            and not AiDotNet.SpeechRecognition.AlibabaASR.Paraformer<T>
-            and not AiDotNet.SpeechRecognition.AlibabaASR.ParaformerLarge<T>
-            and not AiDotNet.SpeechRecognition.AlibabaASR.SeACo<T>
-            and not AiDotNet.SpeechRecognition.AlibabaASR.Qwen3ASR<T>
-            and not AiDotNet.SpeechRecognition.AlibabaASR.Qwen3ASRSmall<T>
-            and not AiDotNet.SpeechRecognition.AlibabaASR.FunASRNano<T>
-            and not AiDotNet.SpeechRecognition.LLMIntegrated.GraniteSpeech<T>
-            and not AiDotNet.SpeechRecognition.LLMIntegrated.SALM<T>
-            and not AiDotNet.SpeechRecognition.Specialized.VoxtLM<T>
-            and not AiDotNet.Finance.Forecasting.Foundation.Chronos<T>
-            and not AiDotNet.Video.Denoising.ShiftNet<T>
-            and not AiDotNet.Audio.Foundations.HuBERT<T>
-            && !(network is AiDotNet.Finance.Forecasting.Foundation.ChronosBolt<T> && option == "EndLearningRate")
-            && !ForecasterOptionFixture.UsesPaperSchedule(network, option)) return;
-        // The generated fixtures inject constant-rate optimizers for convergence invariants, and a rebuilt probe
-        // inherits the shell's optimizer, whose schedule was built from the shell's options (an ASR model's
-        // WarmupSteps). Reconstruct option probes without that override so the paper optimizer reads its settings.
-        const System.Reflection.BindingFlags flags = System.Reflection.BindingFlags.Instance
-            | System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.DeclaredOnly;
-        for (var type = network.GetType(); type is not null; type = type.BaseType)
-        {
-            foreach (var field in type.GetFields(flags))
-                if (field.Name is "_suppliedOptimizer" or "_optimizer" or "_vocoderBaseOptimizer"
-                    && field.FieldType.IsInterface && field.FieldType.Name.StartsWith("IGradientBasedOptimizer", StringComparison.Ordinal))
-                    field.SetValue(network, null);
-        }
     }
 
     internal static void Prepare<T>(INeuralNetworkModel<T> network)

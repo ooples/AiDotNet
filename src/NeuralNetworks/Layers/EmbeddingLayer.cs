@@ -360,6 +360,11 @@ public partial class EmbeddingLayer<T> : LayerBase<T>, IAuxiliaryLossLayer<T>, I
         return _embeddingTensor;
     }
 
+    /// <summary>What the table is drawn from when it is first used; null keeps this layer's default. A model sets it to the
+    /// start its reference trains from.</summary>
+    [Scratch]
+    internal IInitializationStrategy<T>? TableStart { get; set; }
+
     /// <summary>The number of rows (tokens) in the embedding table.</summary>
     internal int VocabularySize => _vocabularySize;
 
@@ -465,6 +470,13 @@ public partial class EmbeddingLayer<T> : LayerBase<T>, IAuxiliaryLossLayer<T>, I
     {
         int vocabSize = _embeddingTensor.Shape[0];
         int embeddingDim = _embeddingTensor.Shape[1];
+        if (TableStart is { } start)
+        {
+            if (RandomSeed is int seed && start is AiDotNet.Initialization.InitializationStrategyBase<T> seedable)
+                start = seedable.WithSeededRandom(RandomHelper.CreateSeededRandom(seed));
+            start.InitializeWeights(_embeddingTensor, vocabSize, embeddingDim);
+            return;
+        }
 
         // Initialize embedding tensor with small random values using Engine operations
         T scale = NumOps.Sqrt(NumericalStabilityHelper.SafeDiv(NumOps.FromDouble(1.0), NumOps.FromDouble(embeddingDim)));

@@ -15,6 +15,13 @@ using Newtonsoft.Json.Serialization;
 
 namespace AiDotNet.Models;
 
+/// <summary>A diagnostic about the origin of saved weights that must survive another save.
+/// Named options readers already consume and ignore unknown keys.</summary>
+internal interface IPendingOptionsMigration
+{
+    string? PendingMigrationKey { get; }
+}
+
 internal interface IValidatableModelState
 {
     void ValidateModelState();
@@ -2785,12 +2792,10 @@ public sealed class ModelStateRegistry<T>
     /// the same contract.
     /// </para>
     /// <para>
-    /// SCALARS ONLY, DELIBERATELY. Settings that are objects -- a regularization strategy, a kernel,
-    /// a delegate -- are reproduced by the constructor that built them, and writing them here would
-    /// mean a second, weaker copy of what the clone plan already does properly. Restricting the scope
-    /// is not the same as dropping state silently: the boundary is a property's type, it is the same
-    /// on both sides of the round-trip, and it is stated here rather than discovered from a wrong
-    /// prediction.
+    /// The named format carries scalar properties and the small integer arrays explicitly marked with
+    /// <see cref="SavedIntArrayAttribute"/>. Arrays use the existing string tag so older readers can skip
+    /// an unfamiliar option without losing the next declaration. The positional format remains scalar-only.
+    /// The constructor still supplies strategies, kernels and delegates.
     /// </para>
     /// </remarks>
     public void DeclareOptions<TOptions>(string name, Func<TOptions?> get)
@@ -2801,13 +2806,19 @@ public sealed class ModelStateRegistry<T>
                 var options = get();
                 if (options is null) { w.Write(-1); return; }
 
-                var properties = ScalarOptionProperties(options.GetType());
+                var properties = SavedOptionProperties(options.GetType(), named: true);
+                string? marker = (options as IPendingOptionsMigration)?.PendingMigrationKey;
                 w.Write(NamedOptionsFormat);
-                w.Write(properties.Count);
+                w.Write(properties.Count + (marker is null ? 0 : 1));
                 foreach (var property in properties)
                 {
                     w.Write(property.Name);
                     WriteScalarOption(w, property.GetValue(options));
+                }
+                if (marker is not null)
+                {
+                    w.Write(marker);
+                    WriteScalarOption(w, true);
                 }
             },
             r =>
@@ -2820,8 +2831,9 @@ public sealed class ModelStateRegistry<T>
                 // or every later declaration reads from the wrong offset.
                 var properties = options is null
                     ? new List<System.Reflection.PropertyInfo>()
-                    : ScalarOptionProperties(options.GetType());
+                    : SavedOptionProperties(options.GetType(), named: marker == NamedOptionsFormat);
                 var assignments = new List<(System.Reflection.PropertyInfo Property, object? Value)>();
+                var savedNames = new List<string>();
 
                 if (marker == NamedOptionsFormat)
                 {
@@ -2830,6 +2842,7 @@ public sealed class ModelStateRegistry<T>
                     for (int i = 0; i < count; i++)
                     {
                         string propertyName = r.ReadString();
+                        savedNames.Add(propertyName);
                         byName.TryGetValue(propertyName, out var target);
                         var value = ReadScalarOption(r, target?.PropertyType);
                         if (options is not null && target is not null) assignments.Add((target, value));
@@ -2870,6 +2883,7 @@ public sealed class ModelStateRegistry<T>
                 {
                     var live = get() ?? options;   // re-fetched: an earlier entry may have replaced the options object
                     foreach (var (property, value) in assignments) property.SetValue(live, value);
+                    if (live is ISavedOptionsUpgrade older) older.UpgradeSaved(savedNames);
                 };
 
                 bool aliased = false;
@@ -2883,17 +2897,31 @@ public sealed class ModelStateRegistry<T>
                 return new FallibleCommit(commit).Run;
             });
 
-    /// <summary>The settable scalar settings of an options type, in a stable order.</summary>
+    /// <summary>Captures exactly the option fields that a checkpoint reader may replace, preserving
+    /// the identity of the model's options object if a graph replacement subsequently fails.</summary>
+    internal static Action CaptureOptionsRollback(object options)
+    {
+        var entries = SavedOptionProperties(options.GetType(), named: true).Select(p => (Property: p, Value: p.GetValue(options))).ToArray();
+        return () =>
+        {
+            foreach (var (property, old) in entries)
+                if (!Equals(property.GetValue(options), old)) property.SetValue(options, old);
+        };
+    }
+
+    /// <summary>The settings carried by an options payload in stable name order.</summary>
     /// <param name="type">The options type.</param>
+    /// <param name="named">Whether the payload identifies individual settings by name.</param>
     /// <returns>The properties carried by <see cref="DeclareOptions"/>.</returns>
     /// <remarks>
     /// Ordered by name so the reader walks what the writer wrote. Reflection order is not specified
     /// and can differ between runtimes, which would silently pair one setting's bytes with another's.
     /// </remarks>
-    private static List<System.Reflection.PropertyInfo> ScalarOptionProperties(Type type)
+    private static List<System.Reflection.PropertyInfo> SavedOptionProperties(Type type, bool named)
         => type.GetProperties(System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Instance)
             .Where(p => p.CanRead && p.CanWrite && p.GetIndexParameters().Length == 0)
-            .Where(p => IsCarriedScalar(p.PropertyType))
+            .Where(p => IsCarriedScalar(p.PropertyType) || (named && p.PropertyType == typeof(int[])
+                && p.IsDefined(typeof(SavedIntArrayAttribute), inherit: true)))
             .OrderBy(p => p.Name, StringComparer.Ordinal)
             .ToList();
 
@@ -2932,6 +2960,10 @@ public sealed class ModelStateRegistry<T>
             case double v: w.Write(OptionDouble); w.Write(v); break;
             case float v: w.Write(OptionFloat); w.Write(v); break;
             case string v: w.Write(OptionString); w.Write(v); break;
+            case int[] values:
+                w.Write(OptionString);
+                w.Write(string.Join(",", values.Select(v => v.ToString(System.Globalization.CultureInfo.InvariantCulture))));
+                break;
             // An enum travels as its underlying integer, so renaming a member does not move values.
             default:
                 w.Write(OptionEnum);
@@ -2957,6 +2989,14 @@ public sealed class ModelStateRegistry<T>
                 $"An options payload carries an unknown value tag {tag}."),
         };
 
+        if (target == typeof(int[]))
+        {
+            if (value is not string text)
+                throw new InvalidDataException("Expected an integer list in the saved options.");
+            if (text.Length == 0) return Array.Empty<int>();
+            return text.Split(',').Select(item => int.Parse(item, System.Globalization.NumberStyles.Integer,
+                System.Globalization.CultureInfo.InvariantCulture)).ToArray();
+        }
         if (value is null || target is null) return null;
 
         var bare = Nullable.GetUnderlyingType(target) ?? target;
@@ -3714,4 +3754,19 @@ public sealed class ModelStateRegistry<T>
         for (int i = 0; i < source.Length; i++)
             CopyDoublesInPlace($"{name}[{i}]", destination[i], source[i]);
     }
+}
+
+/// <summary>Options that recognise a file saved by an older release and take over the settings that release used but did not
+/// store, because it had no option for them.</summary>
+internal interface ISavedOptionsUpgrade
+{
+    /// <summary>Called after the saved settings have been applied.</summary>
+    /// <param name="savedNames">The names of every setting in the file, including those that no longer exist.</param>
+    void UpgradeSaved(ICollection<string> savedNames);
+}
+
+/// <summary>Includes a small integer array in name-tagged option payloads. Legacy positional layouts stay scalar-only.</summary>
+[AttributeUsage(AttributeTargets.Property)]
+internal sealed class SavedIntArrayAttribute : Attribute
+{
 }

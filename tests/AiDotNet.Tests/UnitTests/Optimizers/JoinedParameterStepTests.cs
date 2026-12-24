@@ -34,6 +34,45 @@ namespace AiDotNet.Tests.UnitTests.Optimizers;
 [Collection("EngineCurrentGlobalState")]
 public class JoinedParameterStepTests
 {
+    [Fact]
+    public void DirectOptimize_RefusesUnsupportedLayerwiseDecayBeforeUpdatingTheModel()
+    {
+        var model = new LinearVectorModel(2);
+        var original = model.GetParameters().ToArray();
+        var optimizer = new BFGSOptimizer<double, Matrix<double>, Vector<double>>(model,
+            new BFGSOptimizerOptions<double, Matrix<double>, Vector<double>> { LayerwiseLearningRateDecay = 0.75 });
+        var (x, y) = LinearData(12, 2);
+        var input = new OptimizationInputData<double, Matrix<double>, Vector<double>>
+        {
+            XTrain = x, YTrain = y, XValidation = x, YValidation = y, XTest = x, YTest = y
+        };
+
+        var error = Assert.Throws<InvalidOperationException>(() => optimizer.Optimize(input));
+        Assert.Contains("LayerwiseLearningRateDecay", error.Message);
+        Assert.Equal(original, model.GetParameters().ToArray());
+    }
+
+    [Fact]
+    public void GroupedL2_ChangingVectorExemptionsChangesTheCachedPlanKey()
+    {
+        var options = new AdamOptimizerOptions<double, Tensor<double>, Tensor<double>>
+        {
+            ExcludeBiasAndNormFromWeightDecay = false
+        };
+        var optimizer = new AdamOptimizer<double, Tensor<double>, Tensor<double>>(null, options);
+        var parameters = new[] { new Tensor<double>(new[] { 2 }), new Tensor<double>(new[] { 2, 2 }) };
+        var before = AiDotNet.Training.FusedParameterGroupPolicy<double>.Create(optimizer, null, 0.1, true)!;
+        options.ExcludeBiasAndNormFromWeightDecay = true;
+        var after = AiDotNet.Training.FusedParameterGroupPolicy<double>.Create(optimizer, null, 0.1, true)!;
+
+        Assert.NotEqual(before.Key, after.Key);
+        var original = before.Resolve(parameters)!;
+        var updated = after.Resolve(parameters)!;
+        Assert.Equal(0.1, original.WeightDecays[original.Assignments[0]]);
+        Assert.Equal(0.0, updated.WeightDecays[updated.Assignments[0]]);
+        Assert.Equal(0.1, updated.WeightDecays[updated.Assignments[1]]);
+    }
+
     private static Vector<double> V(params double[] values) => new(values);
 
     private static AdamOptimizer<double, Matrix<double>, Vector<double>> Adam(double rate) =>

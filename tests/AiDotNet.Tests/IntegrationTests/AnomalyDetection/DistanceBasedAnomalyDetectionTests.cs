@@ -1,5 +1,9 @@
 using AiDotNet.AnomalyDetection;
+using AiDotNet.AnomalyDetection.AngleBased;
+using AiDotNet.AnomalyDetection.ClusterBased;
 using AiDotNet.AnomalyDetection.DistanceBased;
+using AiDotNet.Enums;
+using AiDotNet.Models.Options;
 using AiDotNet.LinearAlgebra;
 using Xunit;
 using System.Threading.Tasks;
@@ -13,6 +17,60 @@ namespace AiDotNet.Tests.IntegrationTests.AnomalyDetection;
 public class DistanceBasedAnomalyDetectionTests
 {
     private const int OutlierIndex = 29; // Last row
+
+    [Fact]
+    public void IdenticalRows_DecimalAngleScoresAndThresholdSaturateAtTheTypedMinimum()
+    {
+        var rows = new Matrix<decimal>(new decimal[3, 1]);
+        foreach (var detector in new AnomalyDetectorBase<decimal>[] { new ABODDetector<decimal>(), new FastABODDetector<decimal>(k: 2) })
+        {
+            detector.Fit(rows);
+            Assert.Equal(decimal.MinValue, detector.Threshold);
+            Assert.All(detector.TrainingScores!.ToArray(), value => Assert.Equal(decimal.MinValue, value));
+        }
+    }
+
+    [Fact]
+    public void MedianOfLargeFiniteNeighborDistances_RemainsFinite()
+    {
+        var detector = new KNNDetector<float>(k: 2, method: KNNScoreMethod.Median);
+        detector.Fit(new Matrix<float>(new float[,] { { 0 }, { 2e38f }, { 3e38f } }));
+        Assert.InRange(detector.TrainingScores![0], 2.49999e38f, 2.50001e38f);
+        Assert.InRange(detector.Threshold, 2e38f, 2.5e38f);
+    }
+
+    [Fact]
+    public void Dbscan_ZeroEstimatedRadiusIncludesOnlyExactMatches()
+    {
+        var detector = new DBSCANDetector<double>(contamination: 0.1);
+        detector.Fit(new Matrix<double>(new double[5, 1]));
+        Assert.Equal(0.0, detector.Threshold);
+        Assert.All(detector.TrainingScores!.ToArray(), score => Assert.Equal(0.0, score));
+        Assert.Equal(new[] { 1.0, -1.0 }, detector.Predict(new Matrix<double>(new double[,] { { 0 }, { 100 } })).ToArray());
+    }
+
+    [Fact]
+    public void Ldcof_PreservesClusterSpreadUnderTranslation()
+    {
+        var detector = new LDCOFDetector<double>(new LDCOFDetectorOptions { NumClusters = 1 });
+        foreach (double shift in new[] { 0.0, 1e12 })
+        {
+            detector.Fit(new Matrix<double>(new[,] { { shift - 0.25 }, { shift + 0.25 } }));
+            Assert.Equal(new[] { 1.0, 1.0 }, detector.TrainingScores!.ToArray());
+        }
+        detector.Fit(new Matrix<double>(new[,] { { 0.1 }, { 0.1 }, { 0.1 } }));
+        Assert.All(detector.TrainingScores!.ToArray(), score => Assert.InRange(score, 0, 1e-15));
+    }
+
+    [Fact]
+    public void LocalOutlierFactor_HalfDuplicatesHaveUnitDensityRatios()
+    {
+        var rows = new Matrix<Half>(new Half[5, 1]);
+        var detector = new LocalOutlierFactor<Half>(numNeighbors: 2);
+        detector.Fit(rows);
+        Assert.All(detector.TrainingScores!.ToArray(), value => Assert.Equal((Half)1, value));
+        Assert.All(detector.ScoreAnomalies(rows).ToArray(), value => Assert.Equal((Half)1, value));
+    }
 
     private static Matrix<double> CreateTestData()
     {
@@ -334,8 +392,8 @@ public class DistanceBasedAnomalyDetectionTests
     [Fact(Timeout = 120000)]
     public async Task SOS_OutlierGetsHighestScore()
     {
-        // 30 points cannot reach the default perplexity 30 (at most 29 other points), which only worked while
-        // ScoreAnomalies scored [X; X] (#2833); perplexity 10 is reachable
+        // A perplexity cannot exceed the number of other points (29 here); 30 only worked while
+        // ScoreAnomalies scored [X; X] (#2833)
         var detector = new SOSDetector<double>(perplexity: 10);
         var data = CreateTestData();
         detector.Fit(data);

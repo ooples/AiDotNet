@@ -98,6 +98,7 @@ public partial class MatchaTTS<T> : TtsModelBase<T>, IEndToEndTts<T>, IAcousticM
         if (!File.Exists(modelPath))
             throw new FileNotFoundException($"ONNX model not found: {modelPath}", modelPath);
         _options.ModelPath = modelPath;
+        FrontEnd.SymbolTextEncoder.Validate(nameof(MatchaTTSOptions), _options.TextSymbols, _options.VocabSize);
         OnnxModel = new OnnxModel<T>(modelPath, _options.OnnxOptions);
         InitializeLayers();
     }
@@ -130,6 +131,12 @@ public partial class MatchaTTS<T> : TtsModelBase<T>, IEndToEndTts<T>, IAcousticM
     int ITtsModel<T>.SampleRate => _options.SampleRate;
     /// <inheritdoc />
     public int MaxTextLength => _options.MaxTextLength;
+
+    /// <inheritdoc/>
+    /// <remarks>As in the official code, symbol 0 goes between and around the text's symbols.</remarks>
+    private protected override List<int> ReadText(string text)
+        => FrontEnd.SymbolTextEncoder.Intersperse(FrontEnd.ModelText.Vits(new FrontEnd.TextTable(nameof(MatchaTTS<T>),
+            _options.TextSymbols ?? FrontEnd.TextSymbolTables.Vits, _options.VocabSize, MaxTextTokens), text, _options.TextPhonemizer, removeBrackets: true), 0);
     /// <inheritdoc />
     public new int HiddenDim => _options.HiddenDim;
     /// <inheritdoc />
@@ -146,6 +153,7 @@ public partial class MatchaTTS<T> : TtsModelBase<T>, IEndToEndTts<T>, IAcousticM
 
     protected override void InitializeLayers()
     {
+        FrontEnd.SymbolTextEncoder.Validate(nameof(MatchaTTSOptions), _options.TextSymbols, _options.VocabSize);
         if (!_useNativeMode)
             return;
         if (Architecture.Layers is not null && Architecture.Layers.Count > 0)
@@ -156,7 +164,7 @@ public partial class MatchaTTS<T> : TtsModelBase<T>, IEndToEndTts<T>, IAcousticM
 
         var o = _options;
         int h = o.HiddenDim;
-        _embedding = new EmbeddingLayer<T>(o.VocabSize, h);
+        _embedding = TorchStart<T>.Embedding(o.VocabSize, h, 1.0 / Math.Sqrt(h));
         _prenet = new ResidualConvReluNormLayer<T>(h, o.PrenetKernelSize, o.PrenetLayers, o.PrenetDropout);
         for (int i = 0; i < o.NumEncoderLayers; i++)
             _encoderBlocks.Add(new RelativePositionTransformerBlock<T>(h, o.NumHeads, o.FilterChannels, o.EncoderKernelSize,
@@ -297,6 +305,14 @@ public partial class MatchaTTS<T> : TtsModelBase<T>, IEndToEndTts<T>, IAcousticM
     // The condition under which the rule above takes the step.
     private protected override bool LearningRuleTakesStep(Tensor<T> input, Tensor<T> expectedOutput)
         => HasPaperLayers;
+
+    /// <inheritdoc />
+    protected override int TargetFftSize => _options.FftSize;
+
+    /// <inheritdoc />
+    /// <remarks>HiFi-GAN's mel spectrogram, as Matcha-TTS's <c>utils/audio.py</c> computes it; the mel statistics belong to it.</remarks>
+    private protected override Tensor<T> TargetMel(Tensor<T> audio, Tensor<T> magnitude, TacotronSpectrogram spectrogram)
+        => HiFiGanMel(audio, _options.MelMinFrequency, _options.MelMaxFrequency);
 
     /// <inheritdoc />
     /// <remarks>Matcha-TTS finds its own alignment with monotonic alignment search, so a token/mel pair is its whole supervision.</remarks>

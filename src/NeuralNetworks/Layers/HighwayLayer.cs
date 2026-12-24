@@ -426,6 +426,18 @@ public partial class HighwayLayer<T> : LayerBase<T>, IAuxiliaryLossLayer<T>, ISh
         _gateBias.Fill(NumOps.FromDouble(-1.0));
     }
 
+    /// <summary>Draws the layer again as two PyTorch <c>nn.Linear</c> whose transform bias is zeroed: ForwardTacotron's
+    /// highway network.</summary>
+    internal void StartAsTorch()
+    {
+        var strategy = AiDotNet.TextToSpeech.TorchStart<T>.Seeded(new AiDotNet.Initialization.TorchDefaultInitializationStrategy<T>(), this);
+        int size = _transformWeights.Shape[0];
+        strategy.InitializeWeights(_transformWeights, size, size);
+        _transformBias.Fill(NumOps.Zero);
+        strategy.InitializeWeights(_gateWeights, size, size);
+        strategy.InitializeBiases(_gateBias);
+    }
+
     /// <summary>
     /// Initializes a 2D tensor with scaled random values.
     /// </summary>

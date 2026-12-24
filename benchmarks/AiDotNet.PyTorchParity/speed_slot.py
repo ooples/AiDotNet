@@ -30,6 +30,8 @@ ROWS = {
     "AiDotNet.NeuralNetworks.MobileNetV2Network`1": ["mobilenetv2"],
     "AiDotNet.NeuralNetworks.DenseNetNetwork`1": ["densenet121"],
     "AiDotNet.NeuralNetworks.VisionTransformer`1": ["vit"],
+    # A token or predictor stage is useful in the matrix but cannot sign off a complete model.
+    **{model: [spec["row"]] for model, spec in run_matrix.PILOTS.items() if spec["scope"] == "model"},
     "AiDotNet.NeuralNetworks.GraphNeuralNetwork`1": ["gcn"],
     "AiDotNet.NeuralNetworks.GraphAttentionNetwork`1": ["gat"],
     "AiDotNet.Diffusion.DDPMModel`1": ["ddpm"],
@@ -77,6 +79,8 @@ def peak_memory(directory, row, configuration):
 
 def receipt(model, directory):
     """The receipt of one run directory. Raise when the run is not a complete, clean comparison."""
+    if model not in ROWS:
+        raise ValueError(f"No full-model speed workload for {model}")
     info = json.loads((directory / "protocol.json").read_text(encoding="utf-8"))
     rows, problems = run_matrix.collect(directory)
     if problems:
@@ -94,6 +98,15 @@ def receipt(model, directory):
             aiDotNetMs=row["ai_median_ms"], pytorchMs=row["torch_median_ms"], pytorchConfiguration=row["torch_configuration"],
             aiDotNetPeakMb=peak_memory(directory, row["model"], "aidotnet"),
             pytorchPeakMb=peak_memory(directory, row["model"], row["torch_configuration"])))
+    if model in run_matrix.PILOTS:
+        spec = run_matrix.PILOTS[model]
+        expected = {("train", spec["batch"]), *(("inference", n) for n in spec["inference"])}
+        if (info.get("devices") != ["cuda"] or any(r["device"] != "cuda" for r in rows)
+                or info.get("rowArguments", {}).get(spec["row"]) != run_matrix.row_arguments(spec["row"], smoke=False)
+                or len(measurements) != len(expected)
+                or any(item["row"] != spec["row"] or item["launches"] != run_matrix.DEFAULT_LAUNCHES for item in measurements)
+                or {(item["operation"], item["batch"]) for item in measurements} != expected):
+            raise ValueError(f"Missing or unexpected full-model CUDA measurements for {model}")
     libraries = json.loads((directory / "assemblies.json").read_text(encoding="utf-8"))["tensorsLibrary"]
     return dict(schema=1, model=model, commit=info["ai"]["commit"], measured=info["started"], gpu=info["gpu"], cpu=info["cpu"],
                 clockMhz=info["clockLockRequest"]["sm"], tensors=sorted(libraries), torch=info["torch"], precision="fp32",

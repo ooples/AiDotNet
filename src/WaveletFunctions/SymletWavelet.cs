@@ -66,6 +66,11 @@ public class SymletWavelet<T> : WaveletFunctionBase<T>
     private readonly Vector<T> _highRecon;
 
     /// <summary>
+    /// The wavelet as a function, made at the first call of <see cref="Calculate(T)"/>.
+    /// </summary>
+    private CompactWavelet? _function;
+
+    /// <summary>
     /// Initializes a new instance of the SymletWavelet class with the specified order.
     /// </summary>
     /// <param name="order">The order of the Symlet wavelet. Default is 4.</param>
@@ -75,15 +80,15 @@ public class SymletWavelet<T> : WaveletFunctionBase<T>
     /// The order parameter determines the properties of the Symlet wavelet.
     /// 
     /// In Symlet wavelets, the order N means:
-    /// - The wavelet has N/2 vanishing moments
+    /// - The wavelet has N vanishing moments
     /// - The support width is 2N-1
     /// - There are 2N coefficients in the filter
     /// 
     /// Common orders include:
-    /// - sym2 (order=2): 1 vanishing moment, support width of 3
-    /// - sym4 (order=4): 2 vanishing moments, support width of 7
-    /// - sym6 (order=6): 3 vanishing moments, support width of 11
-    /// - sym8 (order=8): 4 vanishing moments, support width of 15
+    /// - sym2 (order=2): 2 vanishing moments, support width of 3
+    /// - sym4 (order=4): 4 vanishing moments, support width of 7
+    /// - sym6 (order=6): 6 vanishing moments, support width of 11
+    /// - sym8 (order=8): 8 vanishing moments, support width of 15
     /// 
     /// Higher orders create wavelets that:
     /// - Can ignore more complex polynomial trends
@@ -92,7 +97,7 @@ public class SymletWavelet<T> : WaveletFunctionBase<T>
     /// - Can better represent complex signals
     /// 
     /// The default order of 4 (sym4) provides a good balance for most applications.
-    /// It has 2 vanishing moments and a support width of 7, making it effective yet
+    /// It has 4 vanishing moments and a support width of 7, making it effective yet
     /// computationally efficient.
     /// </para>
     /// </remarks>
@@ -106,61 +111,24 @@ public class SymletWavelet<T> : WaveletFunctionBase<T>
     /// Calculates the value of the Symlet wavelet function at point x.
     /// </summary>
     /// <param name="x">The point at which to evaluate the wavelet function.</param>
-    /// <returns>The value of the wavelet function at point x.</returns>
+    /// <returns>The value of the wavelet function at point x; zero outside the support, which starts at 0.</returns>
     /// <remarks>
     /// <para>
+    /// The wavelet is <c>psi(x) = sqrt(2) * sum_k g[k] * phi(2x - k)</c>, with <c>g</c> the filter of
+    /// <see cref="GetWaveletCoefficients"/> and <c>phi</c> the scaling function that the filter of
+    /// <see cref="GetScalingCoefficients"/> defines. The value is exact up to rounding: it is the function that
+    /// PyWavelets' <c>wavefun</c> approaches when its level grows.
+    /// </para>
+    /// <para>
     /// <b>For Beginners:</b>
-    /// This method gives you the actual value of the Symlet wavelet at a specific point.
-    /// 
-    /// Like Daubechies wavelets, Symlet wavelets don't have a simple formula.
-    /// Instead, they're defined implicitly through their filter coefficients and a
-    /// recursive relationship called the two-scale relation.
-    /// 
-    /// This method approximates the wavelet value using the cascade algorithm:
-    /// 1. Start with a delta function (a single spike)
-    /// 2. Repeatedly apply the two-scale relation to refine the approximation
-    /// 3. After several iterations, interpolate to find the value at the specific point
-    /// 
-    /// The cascade algorithm works by:
-    /// - Starting with a simple approximation
-    /// - Repeatedly applying the filter coefficients to refine the approximation
-    /// - Doubling the resolution with each iteration
-    /// 
-    /// After multiple iterations, this converges to a good approximation of the wavelet function.
-    /// Linear interpolation is then used to find the value at the exact point requested.
+    /// This wavelet has no simple formula. It is defined by its filters, and this method works out its height at one
+    /// point from them, for example to draw the wavelet or to use it as a kernel.
     /// </para>
     /// </remarks>
     public override T Calculate(T x)
     {
-        // Approximate the wavelet function using the cascade algorithm
-        int iterations = 8; // Number of iterations for approximation
-        int points = 1024; // Number of points to evaluate
-
-        var phi = new Vector<T>(points);
-        phi.Fill(NumOps.Zero);
-        phi[points / 2] = NumOps.One; // Initial delta function
-
-        int filterLength = _lowRecon.Length;
-        for (int i = 0; i < iterations; i++)
-        {
-            // new[(2j + k) mod 2p] += h[k] * phi[j]: upsample by two, then convolve periodically with h (a
-            // correlation over a window starting L-1 samples earlier), keeping the first p samples.
-            phi = WaveletEngineOps<T>.PeriodicCorrelate(
-                WaveletEngineOps<T>.Upsample(phi, 2), _lowRecon, 1, points, -(filterLength - 1));
-        }
-
-        // Interpolate to find the value at x
-        T xScaled = NumOps.Multiply(x, NumOps.FromDouble(points - 1));
-        int index = (int)Convert.ToDouble(xScaled);
-        T fraction = NumOps.Subtract(xScaled, NumOps.FromDouble(index));
-
-        if (index >= points - 1)
-            return phi[points - 1];
-
-        return NumOps.Add(
-            phi[index],
-            NumOps.Multiply(fraction, NumOps.Subtract(phi[index + 1], phi[index]))
-        );
+        _function ??= new CompactWavelet(HostDoubles.Of(_lowRecon), HostDoubles.Of(_highRecon));
+        return NumOps.FromDouble(_function.Value(Convert.ToDouble(x)));
     }
 
     /// <summary>

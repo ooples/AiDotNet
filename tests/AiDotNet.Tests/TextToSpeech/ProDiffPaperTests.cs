@@ -32,8 +32,10 @@ public class ProDiffPaperTests
             DropoutRate = 0.0, VariancePredictorFilterSize = 16, VariancePredictorDropout = 0.0, NumPitchBins = 16,
             NumEnergyBins = 16, DenoiserLayers = 2, DenoiserChannels = 16, MelChannels = MelBins, FftSize = 64,
             HopSize = 16, SampleRate = 8000,
-        },
-        new AiDotNet.Optimizers.AdamOptimizer<double, Tensor<double>, Tensor<double>>(null));
+            // The paper uses cosine noise and optimizes the joint objective. The released student
+            // freezes the encoder and adaptor and fits L1 alone (covered by ProDiffReferenceTests).
+            Recipe = ProDiffRecipe.Paper, NoiseSchedule = ProDiffNoiseSchedule.Cosine,
+        });
 
     private static TtsTrainingSample<double> Sample()
     {
@@ -72,16 +74,24 @@ public class ProDiffPaperTests
         var model = CreateModel();
         var sample = Sample();
         for (int i = 0; i < 5; i++) model.Train(sample);
+        static double[] Weights(ProDiffDenoiser<double> denoiser) =>
+            denoiser.Layers.SelectMany(layer => layer.GetParameters().ToArray()).ToArray();
+
         long parameters = model.ParameterCount;
+        var teacherWeights = Weights(PrivateState.NotNull(model.Denoiser, "trained denoiser"));
         model.BeginDistillation();
         Assert.Equal(ProDiffTrainingPhase.Distillation, model.CurrentPhase);
         // The frozen teacher is not a trainable part of the student.
         Assert.Equal(parameters, model.ParameterCount);
+        var teacher = Assert.IsType<ProDiffDenoiser<double>>(PrivateState.Required(typeof(ProDiff<double>), "_teacher", model));
+        Assert.Equal(teacherWeights, Weights(teacher));
 
         double before = model.EvaluateTrainingObjective(sample);
         for (int i = 0; i < 30; i++) model.Train(sample);
         double after = model.EvaluateTrainingObjective(sample);
         Assert.True(after < before, $"Distillation objective did not fall ({before} -> {after}).");
+        Assert.Equal(teacherWeights, Weights(teacher));
+        Assert.NotEqual(teacherWeights, Weights(PrivateState.NotNull(model.Denoiser, "student denoiser")));
     }
 
     [Fact(Timeout = 120000)]

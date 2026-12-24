@@ -569,7 +569,10 @@ internal sealed class PypinyinReader
     private static readonly Lazy<PypinyinReader> XttsInstance =
         new(() => new PypinyinReader("xtts_pypinyin_chars.tsv.gz", "xtts_pypinyin_phrases.tsv.gz",
             PypinyinSegmentation.Release050), isThreadSafe: true);
+    private static readonly Lazy<PypinyinReader> Tone3SandhiInstance =
+        new(() => new PypinyinReader("gptsovits_pypinyin_chars.tsv.gz", "gptsovits_pypinyin_phrases.tsv.gz", sandhi: true), isThreadSafe: true);
 
+    private readonly bool _sandhi;
     private readonly PypinyinSegmentation _segmentation;
     private readonly Dictionary<string, string[]> _phrases = new(StringComparer.Ordinal);
     private readonly HashSet<string> _phrasePrefixes = new(StringComparer.Ordinal);
@@ -584,21 +587,26 @@ internal sealed class PypinyinReader
     /// <summary>XTTS's complete TONE3 syllables, with the neutral tone written as five, segmented as the pypinyin
     /// 0.50.0 that Coqui's reference was generated with.</summary>
     public static PypinyinReader XttsTone3 => XttsInstance.Value;
+    /// <summary>pypinyin's TONE3 style with <c>tone_sandhi=True</c> and an unmarked neutral tone (F5-TTS). Its files hold a
+    /// syllable, its initial and its final, with the neutral tone as five; this reader takes the syllable.</summary>
+    public static PypinyinReader Tone3Sandhi => Tone3SandhiInstance.Value;
 
     private PypinyinReader(string characters, string phrases,
-        PypinyinSegmentation segmentation = PypinyinSegmentation.Release055)
+        PypinyinSegmentation segmentation = PypinyinSegmentation.Release055, bool sandhi = false)
     {
         _segmentation = segmentation;
+        _sandhi = sandhi;
+        string Syllable(string reading) => sandhi ? reading.Split(',')[0].TrimEnd('5') : reading;
         foreach (var line in ChineseText.ReadLines(characters))
         {
             int tab = line.IndexOf('\t');
-            _characters[line.Substring(0, tab)] = line.Substring(tab + 1);
+            _characters[line.Substring(0, tab)] = Syllable(line.Substring(tab + 1));
         }
         foreach (var line in ChineseText.ReadLines(phrases))
         {
             int tab = line.IndexOf('\t');
             string phrase = line.Substring(0, tab);
-            _phrases[phrase] = line.Substring(tab + 1).Split(' ');
+            _phrases[phrase] = line.Substring(tab + 1).Split(' ').Select(Syllable).ToArray();
             var codepoints = ChineseText.Codepoints(phrase);
             var prefix = new StringBuilder();
             foreach (var c in codepoints)
@@ -701,9 +709,37 @@ internal sealed class PypinyinReader
     // character's (a character without a reading is kept as written). mmseg yields phrases and single characters only.
     private IEnumerable<string> Convert(List<string> piece)
     {
-        if (piece.Count > 1 && _phrases.TryGetValue(string.Concat(piece), out var readings))
-            return readings;
-        return piece.Select(c => _characters.TryGetValue(c, out var reading) ? reading : c);
+        var readings = piece.Count > 1 && _phrases.TryGetValue(string.Concat(piece), out var phrase)
+            ? phrase
+            : piece.Select(c => _characters.TryGetValue(c, out var reading) ? reading : c).ToArray();
+        return _sandhi ? Sandhi(piece, readings) : readings;
+    }
+
+    // pypinyin's ToneSandhiMixin (MIT) on one phrase: third tones, then \u4E0D (bu), then \u4E00 (yi).
+    private static string[] Sandhi(List<string> piece, string[] readings)
+    {
+        var result = (string[])readings.Clone();
+        int Tone(int i) => result[i].Length > 0 && char.IsDigit(result[i][result[i].Length - 1]) ? result[i][result[i].Length - 1] - '0' : 0;
+        void SetTone(int i, int tone)
+        {
+            if (Tone(i) != 0) result[i] = result[i].Substring(0, result[i].Length - 1) + tone.ToString(CultureInfo.InvariantCulture);
+        }
+
+        // The run of third tones that ends the phrase sets how many third tones, from the phrase's start, turn into second tones.
+        int run = 0;
+        for (int i = result.Length - 1; i >= 0 && Tone(i) == 3; i--) run++;
+        for (int i = 0, changed = 0; i < result.Length && changed < run - 1; i++)
+            if (Tone(i) == 3)
+            {
+                SetTone(i, 2);
+                changed++;
+            }
+
+        foreach (var (character, final) in new[] { ("\u4E0D", 4), ("\u4E00", 1) })
+            for (int i = 0; i < piece.Count; i++)
+                if (piece[i] == character)
+                    SetTone(i, i == piece.Count - 1 ? final : Tone(i + 1) == 4 ? Tone(i) == 4 ? 2 : Tone(i) : 4);
+        return result;
     }
 }
 

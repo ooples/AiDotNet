@@ -32,7 +32,7 @@ internal static class NonPublicConfigurationCopy
                 var getter = property.GetGetMethod(true);
                 var setter = property.GetSetMethod(true);
                 if (getter is null || setter is null || (getter.IsPublic && setter.IsPublic)) continue;
-                if (property.GetCustomAttributes(true).Any(a => a.GetType().Name is "NotConfigurationAttribute" or "ExternalResourceAttribute"))
+                if (property.GetCustomAttributes(true).Any(a => a.GetType().Name is "NotConfigurationAttribute" or "ExternalResourceAttribute" or "ScratchAttribute"))
                     continue;
                 var value = property.GetValue(source);
                 property.SetValue(target, value is Array array ? array.Clone() : value);
