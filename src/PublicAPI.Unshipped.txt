@@ -1,4 +1,9 @@
 #nullable enable
+AiDotNet.Enums.RbfCenterInitialization.FromFirstTrainingBatch = 2 -> AiDotNet.Enums.RbfCenterInitialization
+AiDotNet.Enums.RbfWidthInitialization.StandardizedInput = 2 -> AiDotNet.Enums.RbfWidthInitialization
+override AiDotNet.NeuralNetworks.Layers.RBFLayer<T>.OnParameterValuesChanged() -> void
+AiDotNet.NeuralNetworks.Options.RadialBasisFunctionNetworkOptions.UseTrainingExamplesAsCenters.get -> bool
+AiDotNet.NeuralNetworks.Options.RadialBasisFunctionNetworkOptions.UseTrainingExamplesAsCenters.set -> void
 override AiDotNet.ComputerVision.Segmentation.Semantic.DiffCut<T>.OnMutableConstructorConfigurationRestored() -> void
 override AiDotNet.ComputerVision.Segmentation.Semantic.DiffSeg<T>.OnMutableConstructorConfigurationRestored() -> void
 *REMOVED*static AiDotNet.Helpers.LayerHelper<T>.ComputeProprietaryAPIEncoderBoundary(int numVisionLayers, double dropoutRate) -> int
@@ -24979,8 +24984,6 @@ AiDotNet.Preprocessing.FeatureSelection.Filter.SelectFPR<T>.ScoreFunction.get ->
 *REMOVED*AiDotNet.Preprocessing.FeatureSelection.Filter.Univariate.SelectFdr<T>.SelectFdr(double alpha = 0.05, AiDotNet.Preprocessing.FeatureSelection.Filter.Univariate.SelectKBestScoreFunc scoringFunction = AiDotNet.Preprocessing.FeatureSelection.Filter.Univariate.SelectKBestScoreFunc.FRegression, int[]? columnIndices = null) -> void
 AiDotNet.Preprocessing.FeatureSelection.Filter.Univariate.SelectFdr<T>.SelectFdr(double alpha = 0.05, AiDotNet.Preprocessing.FeatureSelection.Filter.Univariate.SelectKBestScoreFunc scoringFunction = AiDotNet.Preprocessing.FeatureSelection.Filter.Univariate.SelectKBestScoreFunc.FClassif, int[]? columnIndices = null) -> void
 *REMOVED*AiDotNet.Preprocessing.FeatureSelection.Filter.Univariate.SelectFpr<T>.SelectFpr(double alpha = 0.05, AiDotNet.Preprocessing.FeatureSelection.Filter.Univariate.SelectKBestScoreFunc scoringFunction = AiDotNet.Preprocessing.FeatureSelection.Filter.Univariate.SelectKBestScoreFunc.FRegression, int[]? columnIndices = null) -> void
-AiDotNet.ModelFactoryBuilderExtensions
-static AiDotNet.ModelFactoryBuilderExtensions.ConfigureModelFactory<T, TInput, TOutput>(this AiDotNet.Interfaces.IAiModelBuilder<T, TInput, TOutput>! builder, System.Func<AiDotNet.Interfaces.IFullModel<T, TInput, TOutput>!>! factory) -> AiDotNet.Interfaces.IAiModelBuilder<T, TInput, TOutput>!
 AiDotNet.Models.Options.RootMeanSquarePropagationOptimizerOptions<T, TInput, TOutput>.UsePyTorchFormula.get -> bool
 AiDotNet.Models.Options.RootMeanSquarePropagationOptimizerOptions<T, TInput, TOutput>.UsePyTorchFormula.set -> void
 AiDotNet.Models.Options.MuonOptimizerOptions<T, TInput, TOutput>.OrthogonalizeEmbeddingAndHead.get -> bool

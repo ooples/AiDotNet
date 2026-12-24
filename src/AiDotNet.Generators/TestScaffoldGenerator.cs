@@ -1236,6 +1236,9 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
             // Measure the same fixed example in evaluation mode at both endpoints; the strict
             // decrease assertion and iteration count remain unchanged.
             { "VMamba", new WarmupIterationOverride(deterministicMemorizationLoss: true) },
+            // ViLT draws a fresh dropout mask in each update. Training-mode samples rose from
+            // 1.285921 to 1.355341 while evaluating the same two updates gave 1.341075 to 1.336422.
+            { "ViLT", new WarmupIterationOverride(deterministicMemorizationLoss: true) },
             // DiTTo samples a fresh timestep and Gaussian noise during each update.
             // Compare its seeded evaluation objective at both endpoints, retaining 100 steps and 1%.
             { "DiTToTTS", new WarmupIterationOverride(deterministicMemorizationLoss: true) },
@@ -5807,6 +5810,9 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
     private static bool IsTwoFrameModel(ModelTestInfo model)
         => IsFrameInterpolationModel(model) || IsOpticalFlowModel(model);
 
+    private static bool IsClipTextConditioner(ModelTestInfo model)
+        => model.ClassName is "CLIPTextConditioner" or "SigLIPTextConditioner" or "SigLIP2TextConditioner";
+
     /// <summary>
     /// VisionLanguage models that consume POST-PATCH-EMBEDDING tokens of shape
     /// [batch, num_tokens, vision_dim] rather than raw images. Single source of truth for the
@@ -5891,7 +5897,9 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
             // reduced VisionDim. Paper default (1024) with DecoderDim=4096 / 24+32 layers
             // OOMs on construction.
             "LEOVL" or "PointLLM" or "SceneLLM" or "ThreeDLLM" or "ThreeDGraphLLM" => 128,
-            _ => 768, // SigLIP2, ViLT
+            // Preserve all 12 heads and blocks, with four features per head in the fixture.
+            "ViLT" => 48,
+            _ => 768, // SigLIP2
         };
 
     /// <summary>
@@ -6035,9 +6043,16 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                     + "AiDotNet.Tokenization.ClipTokenizerFactory.CreateShapeCompatibleForTesting(), "
                     + $"options: new AiDotNet.Diffusion.Conditioning.{model.ClassName}Options "
                     + "{ HiddenSize = 16, NumLayers = 1, NumHeads = 2"
+                    // Start sensitivity probes at the supplied tokenizer's vocabulary and a valid
+                    // dropout probability. Perturbing null with 1 or 2 gives invalid configurations.
+                    + (IsClipTextConditioner(model) ? ", VocabularySize = AiDotNet.Tokenization.ClipTokenizerFactory.DefaultVocabSize, AttentionDropout = 0.0" : string.Empty)
                     + (groupedQuery ? ", NumKvHeads = 2" : string.Empty)
                     // The published T5 trains with dropout 0.1; the invariants compare deterministic objectives.
-                    + (model.ClassName is "T5TextConditioner" or "DistilledT5TextConditioner" ? ", DropoutRate = 0.0" : string.Empty) + " })";
+                    // Use the tokenizer's row count and the published T5 relative-position defaults.
+                    // Perturbing null directly would try one or two rows/buckets or a distance of one or two.
+                    + (model.ClassName is "T5TextConditioner" or "DistilledT5TextConditioner"
+                        ? ", DropoutRate = 0.0, VocabularySize = AiDotNet.Tokenization.ClipTokenizerFactory.DefaultVocabSize, RelativeAttentionBuckets = 32, RelativeAttentionMaxDistance = 128"
+                        : string.Empty) + " })";
             }
             else if (model.ClassName == "FastText" && model.TypeParameterCount == 1)
             {
@@ -8340,6 +8355,18 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                     "inputHeight: 128, inputWidth: 128, inputDepth: 3, outputSize: 4), " +
                     "options: new AiDotNet.ComputerVision.Segmentation.OpenVocabulary.MaskAdapterOptions { NumClasses = 4 })";
             }
+            else if (model.ClassName == "EoMT" && model.TypeParameterCount == 1)
+            {
+                // The paper's ViT-L with 200 queries exhausts the fidelity runner when a probe builds
+                // the control and its perturbations. Scale the selected ViT as in the reference tests
+                // so ModelSize still changes the network. A 32 px image keeps a 2x2 patch grid.
+                constructorExpr = $"new {typeName}<double>(new AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<double>(" +
+                    "inputType: AiDotNet.Enums.InputType.ThreeDimensional, " +
+                    "taskType: AiDotNet.Enums.NeuralNetworkTaskType.MultiClassClassification, " +
+                    "inputHeight: 32, inputWidth: 32, inputDepth: 3, outputSize: 4), " +
+                    "options: new AiDotNet.ComputerVision.Segmentation.Foundation.EoMTOptions { " +
+                    "NumClasses = 4, NumQueries = 5, ArchitectureScale = new AiDotNet.ComputerVision.Segmentation.Common.ArchitectureScale(16, 3) })";
+            }
             else if (model.ClassName == "Mask2Former" && model.TypeParameterCount == 1)
             {
                 // Mask2Former (Cheng et al. 2022): masked-attention mask transformer — production 150-class /
@@ -9242,6 +9269,19 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                     "new AiDotNet.Models.Options.BloombergGPTOptions<double> { MaxSequenceLength = 16, " +
                     "VocabularySize = 64, HiddenDimension = 32, NumAttentionHeads = 4, " +
                     "IntermediateDimension = 64, NumLayers = 2, DropoutRate = 0.0 })";
+            }
+            else if (model.ClassName == "ViLT" && model.TypeParameterCount == 1)
+            {
+                // Rebuilding the 768-wide encoder for each perturbation took up to 117 seconds
+                // for one option. Keep the patch projection, 12 transformer blocks, 12 heads,
+                // dropout and optimizer intact. Only the per-head width changes in this fixture.
+                int width = GetTokenConsumingVlmVisionDim(model.ClassName);
+                constructorExpr = $"new {typeName}<double>(new AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<double>(" +
+                    "inputType: AiDotNet.Enums.InputType.OneDimensional, " +
+                    "taskType: AiDotNet.Enums.NeuralNetworkTaskType.Regression, " +
+                    $"inputSize: {width}, outputSize: 4), " +
+                    "new AiDotNet.VisionLanguage.Foundational.ViLTOptions { " +
+                    $"VisionDim = {width}, TextDim = {width}, FusionDim = {width} }})";
             }
             else if (model.ClassName == "BridgeTower" && model.TypeParameterCount == 1)
             {
@@ -10529,7 +10569,10 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
             {
                 // MaskGCT is w2v-BERT 2.0, a RepCodec, a 24 kHz codec and three 1024-1536-wide transformers; keep every one
                 // (two w2v-BERT layers at width 32, 32 semantic codes, two acoustic layers of 16 codes still hopping 480
-                // samples, generators and duration predictor at width 16 with one layer) and the phone vocabulary's 1,024.
+                // samples, one layer per generator and duration predictor) and the phone vocabulary's 1,024.
+                // DiffLlama's post_init redraws the adaptive RMSNorm scales. At width 16 the phone prefix changes
+                // the masked cross-entropy by less than a float32 rounding step. Use one eighth of the released
+                // text-to-semantic width (192 of 1,536), keeping the acoustic and duration branches at 16.
                 // The harness's voice is a recording without a transcript, so the target's length is given (0.2 s); two
                 // decoding steps per stage. The paper's 32000-step warmup leaves the rate near zero for the probes' steps,
                 // so the ramp is shortened, and the rate is raised to 1e-3 so fifteen randomly masked steps descend.
@@ -10542,7 +10585,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                     "SemanticCodebookSize = 32, SemanticCodebookDim = 4, SemanticCodecDim = 16, SemanticCodecIntermediate = 32, " +
                     "SemanticCodecLayers = 1, CodecEncoderDim = 2, CodecLatentDim = 16, NumQuantizers = 2, CodebookSize = 16, " +
                     "CodebookDim = 4, VocosDim = 16, VocosIntermediate = 32, VocosLayers = 1, HiddenDim = 16, " +
-                    "TextToSemanticDim = 16, TextToSemanticLayers = 1, TextToSemanticHeads = 2, SemanticToAcousticLayers = 1, " +
+                    "TextToSemanticDim = 192, TextToSemanticLayers = 1, TextToSemanticHeads = 2, SemanticToAcousticLayers = 1, " +
                     "SemanticToAcousticHeads = 2, DurationDim = 16, DurationLayers = 1, DurationHeads = 2, " +
                     "TextToSemanticSteps = 2, SemanticToAcousticSteps = new[] { 2, 1 }, TargetDurationSeconds = 0.2, LearningRate = 1e-3, " +
                     SmokeWarmupSteps + " })";
@@ -16341,9 +16384,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
             // per each model's *Options.cs default:
             //   GPT4Point.VisionDim = 512, Helix.VisionDim = 1024,
             //   Octo.VisionDim = 384, SigLIP2.VisionEmbeddingDim = 768,
-            //   ViLT.FusionDim = 768 (vision/text/fusion dims all 768, so
-            //   the helper's projection layers collapse to identity and the
-            //   first joint-encoder attention sees the 768-d fusion tokens).
+            //   ViLT projects patches into the fixture's shared vision, text and fusion width.
             // num_tokens kept small (4) so attention intermediates stay
             // bounded; batch=1 since these are per-sample models.
             // Single source of truth for the post-patch-embedding vision_dim (KOSMOS2 = 1024, etc.).
@@ -16443,6 +16484,13 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
             // ACGAN's, because each TrainStep reads Shape[0] as the batch.
             sb.AppendLine("    protected override int[] InputShape => new[] { 1, 16 };");
             sb.AppendLine("    protected override int[] OutputShape => new[] { 1, 4 };");
+        }
+        else if (IsClipTextConditioner(model))
+        {
+            // These vision models' text branches take token IDs [batch, length] and return
+            // one hidden vector per token at the width configured by the constructor above.
+            sb.AppendLine("    protected override int[] InputShape => new[] { 1, 8 };");
+            sb.AppendLine("    protected override int[] OutputShape => new[] { 1, 8, 16 };");
         }
         else if (isVisionModel)
         {
@@ -17388,9 +17436,8 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                     sb.AppendLine("    protected override int[] OutputShape => new[] { 9600 };");
                     sb.AppendLine("    protected override string? SynthesisUnavailableReason => AiDotNet.TextToSpeech.FrontEnd.EspeakNg.IsAvailable ? null");
                     sb.AppendLine("        : \"MaskGCT phonemizes English with eSpeak NG (libespeak-ng), which is not installed here.\";");
-                    // Each step draws its own step, prompt and mask, so at the paper's 1e-4 fifteen steps only wander
-                    // (3.511717 to 3.550057 on the fixed evaluation draw); at the fixture's 1e-3 they lower it to 3.338378, a
-                    // drop of 4.9%, five times the threshold below.
+                    // The memorization check compares the actual losses on steps 1 and 15, each with its own
+                    // prompt and mask. Keep the full one-percent decrease requirement.
                     sb.AppendLine("    protected override double MemorizationTaskLossThreshold => 0.99;");
                     AppendObjectiveSensitivityProbes(sb, new[]
                     {
@@ -17827,13 +17874,15 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                 sb.AppendLine("    protected override int[] InputShape => new[] { 3200 };");
                 sb.AppendLine("    protected override int[] OutputShape => new[] { 1, 16 };");
             }
-            else if (model.ClassName == "GenreClassifier")
+            else if (model.ClassName == "GenreClassifier"
+                && model.FullyQualifiedName.StartsWith("global::AiDotNet.Audio.Classification.", System.StringComparison.Ordinal))
             {
                 // Tzanetakis and Cook's 30 musical surface features per recording in, one posterior per genre (the
                 // paper's ten) out. The features have a fixed width, so the variable axis is the batch of recordings.
                 sb.AppendLine("    protected override int[] InputShape => new[] { 1, 30 };");
                 sb.AppendLine("    protected override int[] OutputShape => new[] { 1, 10 };");
                 sb.AppendLine("    protected override int VariableLengthAxis => 0;");
+                sb.AppendLine("    protected override string SavesTrainingExamplesBecause => \"EM fits the genre's Gaussian means to the only recording in this batch. Scoring uses those 30 feature values.\";");
             }
             else if (model.ClassName == "CRNNEventDetector")
             {
@@ -17845,9 +17894,11 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
             }
             else if (model.ClassName == "AudioEventDetector")
             {
-                // One log-mel patch (32 frames of 16 bins) in, one presence probability per label out.
-                sb.AppendLine("    protected override int[] InputShape => new[] { 32, 16 };");
-                sb.AppendLine("    protected override int[] OutputShape => new[] { 4 };");
+                // Give the BatchNorm classifier two independent log-mel patches and one label vector
+                // per patch. Duration varies along the frame axis, while the mel filterbank is fixed.
+                sb.AppendLine("    protected override int[] InputShape => new[] { 2, 32, 16 };");
+                sb.AppendLine("    protected override int[] OutputShape => new[] { 2, 4 };");
+                sb.AppendLine("    protected override int VariableLengthAxis => 1;");
             }
             else if (model.ClassName == "MedicalASR")
             {
@@ -18165,6 +18216,9 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                 // The vision path already closes this gap through
                 // GeneratedVisionFixtureContract.TryGetArchitectureSpatialSize; the mechanism was
                 // simply never wired up for audio. Reuse it rather than adding a second parser.
+                // As in AudioEventDetector, normalize across independent examples and keep
+                // the batch axis through the four per-clip sigmoid labels.
+                int audioBatch = model.ClassName == "PANNs" ? 2 : 1;
                 if (model.ClassName == "CAMPlusPlus" && TryGetVisionFixtureSpatialSize(constructorExpr, out int camFrames, out int camBands))
                 {
                     // Eight utterances: the embedding's affine-free BatchNorm normalizes across the batch in
@@ -18175,18 +18229,20 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                 }
                 else if (TryGetVisionFixtureSpatialSize(constructorExpr, out int audioHeight, out int audioWidth))
                 {
-                    sb.AppendLine($"    protected override int[] InputShape => new[] {{ 1, {audioHeight}, {audioWidth} }};");
+                    sb.AppendLine($"    protected override int[] InputShape => new[] {{ {audioBatch}, {audioHeight}, {audioWidth} }};");
                 }
                 else
                 {
-                    sb.AppendLine("    protected override int[] InputShape => new[] { 1, 64, 32 };");
+                    sb.AppendLine($"    protected override int[] InputShape => new[] {{ {audioBatch}, 64, 32 }};");
                 }
-                sb.AppendLine("    protected override int[] OutputShape => new[] { 4 };");
-                if (model.ClassName == "PANNs")
+                if (audioBatch > 1)
                 {
-                    // [batch, time, mel] layout: time is the variable-length axis. NumMels is fixed by
-                    // CNN14's input batch-normalization parameters and must not be halved by the probe.
+                    sb.AppendLine($"    protected override int[] OutputShape => new[] {{ {audioBatch}, 4 }};");
                     sb.AppendLine("    protected override int VariableLengthAxis => 1;");
+                }
+                else
+                {
+                    sb.AppendLine("    protected override int[] OutputShape => new[] { 4 };");
                 }
                 // MoreData_ShouldNotDegrade trains two clones on TWO DIFFERENT
                 // seeded random regression tasks (input/target vs input2/target2)
@@ -18242,11 +18298,8 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                 // NeuralNoiseReducer) keep the default counts.
                 if (Fp32TestClassNames.Contains(model.ClassName) || model.ClassName == "FRCRN")
                 {
-                    // PANNs needs real steps here, not the shared cost cap. Training_ShouldReduceLoss
-                    // runs TrainingIterations * 3, so 2 gives only SIX Adam steps at this fixture's
-                    // LearningRate = 1e-4 and the measured loss moved on noise (0.715793 -> 0.716948).
-                    // Its whole 28-test suite runs in ~13 s, so it can afford the steps that the heavier
-                    // members of this list cannot; every other model keeps the cap.
+                    // PANNs uses the paper's Adam rate of 1e-3. Its memorization window is
+                    // independent of the shared ten-step trained-versus-untrained checks.
                     sb.AppendLine(model.ClassName switch
                     {
                         "PANNs" => "    protected override int TrainingIterations => 60;",
@@ -23485,16 +23538,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
             // 120 s timeout and let gradients drift to NaN. Routed through the VL
             // token-feature InputShape branch, which applies this smoke-test override.
             "Florence2" => true,
-            // ViLT (Kim et al. 2021): single-stream fusion with FusionDim=768 and
-            // NumFusionLayers=12 (~73 stacked attention/FFN/LayerNorm sublayers at
-            // d=768, fp64). Once the architecture-vs-InputShape dim fix (#1725) lets
-            // the forward run, a single Predict already walks all 12 fusion blocks;
-            // the default 10/100/200-iter training invariants then overflow the
-            // 120/180 s xUnit timeouts (measured: ForwardPass_AfterTraining and
-            // LossStrictlyDecreasesOnMemorizationTask both time out). Apply the same
-            // smoke-test iteration override as SigLIP2/Florence2 — the fusion depth
-            // and width stay paper-faithful; only the iteration COUNT is reduced so
-            // the train path is exercised without overflowing the budget.
+            // ViLT keeps its existing iteration budgets and all 12 fusion blocks at fixture width.
             "ViLT" => true,
             // Gemma3 (Google 2025): VisionDim=1152, DecoderDim=3584, 27 vision
             // layers, 36 decoder layers, ImageSize=896 SigLIP-SO. Default Adam
