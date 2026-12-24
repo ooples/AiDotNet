@@ -14,6 +14,7 @@ using AiDotNet.Models;
 using AiDotNet.Models.Options;
 using AiDotNet.Models.Results;
 using AiDotNet.Regression;
+using AiDotNet.SurvivalAnalysis;
 using AiDotNet.Tensors.LinearAlgebra;
 using AiDotNet.TrainingMonitoring;
 using Newtonsoft.Json;
@@ -360,7 +361,7 @@ public class CausalBuildOverloadTests
 
     [Theory]
     [InlineData(typeof(TLearner<double>))]
-    [InlineData(typeof(global::AiDotNet.SurvivalAnalysis.CoxProportionalHazards<double>))]
+    [InlineData(typeof(CoxProportionalHazards<double>))]
     public void AutoML_RefusesAModelTypeWithoutScores(Type modelType)
     {
         var search = new RandomSearchAutoML<double, Matrix<double>, Vector<double>>();
@@ -370,6 +371,88 @@ public class CausalBuildOverloadTests
 
         Assert.Contains(modelType.Name.Split('`')[0], error.Message, StringComparison.Ordinal);
         Assert.DoesNotContain("MultipleRegression", error.Message, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// Every fold learns from its own rows' events. Without them, a model reads the first covariate as the event:
+    /// silently when that covariate is 0 or 1, and with an error otherwise.
+    /// </summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void CrossValidation_TrainsEverySurvivalFoldWithItsOwnEvents(bool firstCovariateIsBinary)
+    {
+        const int rows = 60;
+        var random = new Random(5);
+        var features = new Matrix<double>(rows, 2);
+        var times = new Vector<double>(rows);
+        var events = new Vector<int>(rows);
+        for (int i = 0; i < rows; i++)
+        {
+            features[i, 0] = firstCovariateIsBinary ? random.Next(2) : random.NextDouble() * 10;
+            features[i, 1] = random.NextDouble();
+            times[i] = 1 + random.NextDouble() * 20;
+            events[i] = random.Next(3) == 0 ? 0 : 1;
+        }
+
+        var result = new AiModelBuilder<double, Matrix<double>, Vector<double>>()
+            .ConfigureModel(new CoxProportionalHazards<double>())
+            .ConfigureCrossValidation(new KFoldCrossValidator<double, Matrix<double>, Vector<double>>(
+                new CrossValidationOptions { NumberOfFolds = 3 }))
+            .Build(features, times, events);
+
+        var folds = result.CrossValidationResult?.FoldResults;
+        Assert.NotNull(folds);
+        Assert.Equal(3, folds.Count);
+        foreach (var fold in folds)
+        {
+            var own = fold.TrainingIndices;
+            Assert.NotNull(own);
+            var ownFeatures = new Matrix<double>(own.Length, 2);
+            var ownTimes = new Vector<double>(own.Length);
+            var ownEvents = new Vector<int>(own.Length);
+            for (int i = 0; i < own.Length; i++)
+            {
+                ownFeatures[i, 0] = features[own[i], 0];
+                ownFeatures[i, 1] = features[own[i], 1];
+                ownTimes[i] = times[own[i]];
+                ownEvents[i] = events[own[i]];
+            }
+
+            var direct = new CoxProportionalHazards<double>();
+            direct.FitSurvival(ownFeatures, ownTimes, ownEvents);
+            Assert.Equal(direct.Predict(features).ToArray(), fold.Predict(features).ToArray());
+        }
+    }
+
+    /// <summary>
+    /// A survival model predicts a risk or a median time, and a censored time is not when the event happened: reading an
+    /// error against the times names the concordance index instead of returning a number.
+    /// </summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void SurvivalScores_DoNotExistAndNameTheConcordanceIndex(bool predictsARisk)
+    {
+        const int rows = 60;
+        var random = new Random(7);
+        var features = new Matrix<double>(rows, 2);
+        var times = new Vector<double>(rows);
+        var events = new Vector<int>(rows);
+        for (int i = 0; i < rows; i++)
+        {
+            features[i, 0] = random.NextDouble() * 10;
+            features[i, 1] = random.NextDouble();
+            times[i] = 1 + random.NextDouble() * 20;
+            events[i] = random.Next(3) == 0 ? 0 : 1;
+        }
+
+        SurvivalModelBase<double> Create() => predictsARisk
+            ? new CoxProportionalHazards<double>()
+            : new WeibullAFT<double>();
+
+        MissingScoreChecks.HasNoScores(
+            Create, builder => builder.Build(features, times, events), features, times, "CalculateConcordanceIndex");
     }
 
     private const int LargerRows = 60;
