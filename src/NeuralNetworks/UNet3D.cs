@@ -3,6 +3,7 @@ using AiDotNet.Attributes;
 using AiDotNet.ComputerVision.Segmentation.Common;
 using AiDotNet.ComputerVision.Segmentation.Medical;
 using AiDotNet.Enums;
+using AiDotNet.Exceptions;
 using AiDotNet.Helpers;
 using AiDotNet.Interfaces;
 using AiDotNet.LossFunctions;
