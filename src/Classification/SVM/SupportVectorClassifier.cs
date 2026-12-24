@@ -159,6 +159,7 @@ public partial class SupportVectorClassifier<T> : SVMBase<T>
         if (NumClasses > 2)
         {
             TrainMultiClass(y);
+            KeepSupportingRows();
             return;
         }
 
@@ -167,6 +168,17 @@ public partial class SupportVectorClassifier<T> : SVMBase<T>
 
         // Train using simplified SMO
         TrainSMO();
+        KeepSupportingRows();
+    }
+
+    private void KeepSupportingRows()
+    {
+        KeepSupportingRows(ref _xTrain, ref _yTrain, ref _alphas);
+
+        // Copies of all rows that only the training loop reads.
+        _xTrainRows = null;
+        _yTrainArr = null;
+        _alphasArr = null;
     }
 
     /// <summary>
