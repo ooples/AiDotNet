@@ -84,12 +84,13 @@ public partial class VariancePredictorLayer<T> : LayerBase<T>, IShapeContract
         _dropoutRate = dropoutRate;
 
         _conv1 = new Conv1DLayer<T>(inputChannels: inputSize, outputChannels: filterSize, kernelSize: kernelSize,
-            activation: new ReLUActivation<T>());
+            activation: new ReLUActivation<T>(), initializationStrategy: new AiDotNet.Initialization.TorchDefaultInitializationStrategy<T>());
         _norm1 = new LayerNormalizationLayer<T>(filterSize);
         _conv2 = new Conv1DLayer<T>(inputChannels: filterSize, outputChannels: filterSize, kernelSize: kernelSize,
-            activation: new ReLUActivation<T>());
+            activation: new ReLUActivation<T>(), initializationStrategy: new AiDotNet.Initialization.TorchDefaultInitializationStrategy<T>());
         _norm2 = new LayerNormalizationLayer<T>(filterSize);
-        _projection = new DenseLayer<T>(outputSize, new IdentityActivation<T>() as IActivationFunction<T>);
+        _projection = new DenseLayer<T>(outputSize, new IdentityActivation<T>() as IActivationFunction<T>,
+            new AiDotNet.Initialization.TorchDefaultInitializationStrategy<T>());
         if (dropoutRate > 0)
         {
             _dropout1 = new DropoutLayer<T>(dropoutRate);

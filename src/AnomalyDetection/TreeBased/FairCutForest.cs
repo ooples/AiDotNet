@@ -48,7 +48,7 @@ namespace AiDotNet.AnomalyDetection.TreeBased;
 [ModelComplexity(ModelComplexity.Medium)]
 [ModelInput(typeof(Matrix<>), typeof(Vector<>))]
 [ResearchPaper("Robust Random Cut Forest Based Anomaly Detection on Streams", "https://doi.org/10.1145/2806416.2806568")]
-public partial class FairCutForest<T> : AnomalyDetectorBase<T>
+public partial class FairCutForest<T> : AnomalyDetectorBase<T>, ITrainingNoticeSource
 {
     private readonly int _numTrees;
     private readonly int _maxSamples;
@@ -59,6 +59,29 @@ public partial class FairCutForest<T> : AnomalyDetectorBase<T>
     /// <inheritdoc/>
     /// <remarks>Version 1: uniform range-weighted random cuts (was a median split).</remarks>
     private protected override int ScoringVersion => 1;
+
+    /// <inheritdoc/>
+    /// <remarks>Version 0 built other trees, which are in its files, and scored with them in the same way.</remarks>
+    private protected override bool CanLoad(int savedVersion) => true;
+
+    // True for a forest of version 0, also after it was saved again
+    private bool _splitsAtMedians;
+
+    /// <inheritdoc/>
+    IReadOnlyList<string> ITrainingNoticeSource.TrainingNotices => _splitsAtMedians
+        ? new[]
+        {
+            "This FairCutForest was trained by an older version, which split near the median instead of at random cuts. It scores as " +
+            "it did then. Train it again to get the scores of the published method.",
+        }
+        : Array.Empty<string>();
+
+    /// <inheritdoc/>
+    protected override void RegisterState(AiDotNet.Models.ModelStateRegistry<T> state)
+    {
+        base.RegisterState(state);
+        state.ResetWhenAbsent("FairCutForest._splitsAtMedians", () => _splitsAtMedians = LoadedScoringVersion == 0);
+    }
 
     /// <summary>
     /// Gets the number of trees in the forest.
@@ -133,6 +156,7 @@ public partial class FairCutForest<T> : AnomalyDetectorBase<T>
         var trainingScores = ScoreAnomaliesInternal(X);
         SetThresholdFromContamination(trainingScores);
 
+        _splitsAtMedians = false;
         _isFitted = true;
     }
 

@@ -9,6 +9,7 @@ using AiDotNet.NeuralNetworks;
 using AiDotNet.NeuralNetworks.Layers;
 using AiDotNet.Onnx;
 using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.TextToSpeech.FrontEnd;
 using AiDotNet.TextToSpeech.Vocoders;
 
 namespace AiDotNet.TextToSpeech.CodecBased;
@@ -289,6 +290,8 @@ public partial class MARS5TTS<T> : TtsModelBase<T>
     /// <inheritdoc />
     /// <remarks>The release's <c>tts</c>: a deep clone when the voice has a transcript and <see cref="MARS5TTSOptions.DeepClone"/>
     /// is set, a shallow one otherwise.</remarks>
+    /// <exception cref="NotSupportedException">The speech tokenizer has merges, as the released checkpoints' has: turning them
+    /// back into codes is not available in this version.</exception>
     public override Tensor<T> Synthesize(string text)
     {
         ThrowIfDisposed();
@@ -324,6 +327,9 @@ public partial class MARS5TTS<T> : TtsModelBase<T>
     /// <summary>The release's <c>tts</c> after tokenization.</summary>
     private double[] Tts(List<int> textTokens, int textLength, PromptInfo prompt, bool deep)
     {
+        if (SpeechTokenizer.HasMerges)
+            throw UnavailableTextStep.Error("Turning MARS5's merged speech tokens back into codec codes",
+                "Leave MARS5TTSOptions.SpeechTokenizerModel null to train and use a model whose speech tokens are the codes themselves.");
         bool wasTraining = IsTrainingMode;
         SetTrainingMode(false);
         try
@@ -340,7 +346,10 @@ public partial class MARS5TTS<T> : TtsModelBase<T>
             var arTokens = Generate(sequence, prompt.Codes, firstCodec, (int)Math.Round(o.EosEstimatedLengthFactor * textLength), random);
             // Parse the AR output: the tokens from first_codec_idx on, less the text vocabulary, clamped at 0, decoded.
             var generated = arTokens.Skip(firstCodec).Select(t => Math.Max(0, t - textVocab)).ToList();
-            var codes = SpeechTokenizer.DecodeCodes(generated).Where(c => c >= 0 && c < o.CodebookSize).ToArray();
+            if (generated.Any(t => t >= o.CodebookSize && !SpeechTokenizer.Specials.Values.Contains(t)))
+                throw new InvalidOperationException("The model generated a token outside its speech vocabulary.");
+            // Without merges the tokens below the codebook size are the codes; the others are special tokens.
+            var codes = generated.Where(t => t < o.CodebookSize).ToArray();
             if (codes.Length == 0) return Array.Empty<double>();
             var dsh = new Mars5DiffusionSampling(o.JumpLength, o.JumpSamples, LastGreedy: false, o.X0Temperature, o.NarGuidance, ScaledInference: true,
                 DeepClone: deep, o.Q0OverrideSteps);

@@ -135,6 +135,11 @@ public partial class DaubechiesWavelet<T> : WaveletFunctionBase<T>
     private readonly Vector<T> _waveletCoefficients;
 
     /// <summary>
+    /// The wavelet as a function, made at the first call of <see cref="Calculate(T)"/>.
+    /// </summary>
+    private CompactWavelet? _function;
+
+    /// <summary>
     /// Initializes a new instance of the DaubechiesWavelet class with the specified order.
     /// </summary>
     /// <param name="order">The order of the Daubechies wavelet. Default is 4.</param>
@@ -185,95 +190,24 @@ public partial class DaubechiesWavelet<T> : WaveletFunctionBase<T>
     /// Calculates the value of the Daubechies wavelet function at point x.
     /// </summary>
     /// <param name="x">The point at which to evaluate the wavelet function.</param>
-    /// <returns>The value of the wavelet function at point x.</returns>
+    /// <returns>The value of the wavelet function at point x; zero outside the support, which starts at 0.</returns>
     /// <remarks>
     /// <para>
+    /// The wavelet is <c>psi(x) = sqrt(2) * sum_k g[k] * phi(2x - k)</c>, with <c>g</c> the filter of
+    /// <see cref="GetWaveletCoefficients"/> and <c>phi</c> the scaling function that the filter of
+    /// <see cref="GetScalingCoefficients"/> defines. The value is exact up to rounding: it is the function that
+    /// PyWavelets' <c>wavefun</c> approaches when its level grows.
+    /// </para>
+    /// <para>
     /// <b>For Beginners:</b>
-    /// This method gives you the actual value of the Daubechies wavelet at a specific point.
-    /// 
-    /// Daubechies wavelets don't have a simple formula like some other wavelets.
-    /// Instead, they're defined implicitly through their scaling coefficients and a
-    /// recursive relationship called the two-scale relation:
-    /// 
-    /// f(t) = S h_k · f(2t-k)
-    /// 
-    /// This method approximates the wavelet value using:
-    /// 1. The cascade algorithm to compute the scaling function values
-    /// 2. A linear combination of shifted scaling functions to get the wavelet value
-    /// 
-    /// The calculation is only valid within the support of the wavelet (0 to order-1).
-    /// Outside this range, the function returns zero.
-    /// 
-    /// This approach provides a reasonable approximation of the wavelet function,
-    /// which is useful for visualization and understanding the wavelet's shape.
+    /// This wavelet has no simple formula. It is defined by its filters, and this method works out its height at one
+    /// point from them, for example to draw the wavelet or to use it as a kernel.
     /// </para>
     /// </remarks>
     public override T Calculate(T x)
     {
-        double t = Convert.ToDouble(x);
-        if (t < 0 || t > _order - 1)
-            return NumOps.Zero;
-
-        // Only the integer shift k = floor(t) puts t - k in [0, 1), so the sum over k has a single term.
-        int k = (int)Math.Floor(t);
-        if (k >= _scalingCoefficients.Length)
-            return NumOps.Zero;
-
-        return NumOps.Multiply(_scalingCoefficients[k], CascadeAlgorithm(t - k));
-    }
-
-    /// <summary>
-    /// Implements the cascade algorithm to approximate the scaling function at point t.
-    /// </summary>
-    /// <param name="t">The point at which to evaluate the scaling function.</param>
-    /// <param name="iterations">The number of iterations for the cascade algorithm. Default is 7.</param>
-    /// <returns>The approximated value of the scaling function at point t.</returns>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b>
-    /// The cascade algorithm is a numerical method to compute values of the scaling function
-    /// when no explicit formula exists.
-    /// 
-    /// The scaling function satisfies a two-scale relation:
-    /// f(t) = S h_k · f(2t-k)
-    /// 
-    /// This is a recursive definition, which makes exact calculation challenging.
-    /// The cascade algorithm solves this by:
-    /// 
-    /// 1. Starting with a simple approximation (a single impulse)
-    /// 2. Repeatedly applying the two-scale relation to refine the approximation
-    /// 3. After several iterations, converging to a good approximation of the scaling function
-    /// 
-    /// Each iteration doubles the resolution of the approximation, which is why
-    /// the number of points grows exponentially (2^iterations).
-    /// 
-    /// The default of 7 iterations provides a reasonable balance between accuracy
-    /// and computational efficiency for most purposes.
-    /// </para>
-    /// </remarks>
-    private T CascadeAlgorithm(double t, int iterations = 7)
-    {
-        if (t < 0 || t > 1)
-            return NumOps.Zero;
-
-        var values = new Vector<T>(1 << iterations);
-        values.Fill(NumOps.Zero);
-        values[0] = NumOps.One;
-
-        int filterLength = _scalingCoefficients.Length;
-        for (int iter = 0; iter < iterations; iter++)
-        {
-            // new[(2i + k) mod 2n] += h[k] * values[i]: upsample by two, then convolve periodically with h, i.e.
-            // correlate with the reversed h over a window that starts L-1 samples before each output (as
-            // PeriodicSynthesis does; correlating with h itself reverses the scaling function).
-            int newLength = values.Length * 2;
-            values = WaveletEngineOps<T>.PeriodicCorrelate(
-                WaveletEngineOps<T>.Upsample(values, 2), WaveletEngineOps<T>.Reverse(_scalingCoefficients),
-                1, newLength, -(filterLength - 1));
-        }
-
-        int index_t = (int)(t * values.Length);
-        return values[index_t];
+        _function ??= new CompactWavelet(HostDoubles.Of(_scalingCoefficients), HostDoubles.Of(_waveletCoefficients));
+        return NumOps.FromDouble(_function.Value(Convert.ToDouble(x)));
     }
 
     /// <summary>

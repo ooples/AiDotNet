@@ -218,6 +218,19 @@ exit $LASTEXITCODE
     Assert-Case 'fitted state replaces gradients for a model without them' 0 { Edit-Evidence { param($e) $e[1].quantities = @('fittedState', 'predictions') } }
 
     Assert-Speed 'a fast model with a signed receipt is done' $true { Write-Speed }
+    $manifest = 'repo/tools/ModelDone/speed-sources.json'
+    $ordinary = [IO.File]::ReadAllText((Join-Path $root $manifest))
+    $scoped = ($ordinary | ConvertFrom-Json -AsHashtable)
+    $scoped.pilots = @{ $model = @{ scope = 'stage'; row = 'foo'; batch = 64; inference = @(1) } }
+    Assert-Speed 'token stage evidence cannot certify the full model' $false { Write-File $manifest (ConvertTo-Json -InputObject $scoped -Depth 8); Write-Speed } 'measures a stage only'
+    $scoped.pilots[$model].scope = 'model'
+    Assert-Speed 'every pilot row must have all launches' $false { Write-File $manifest (ConvertTo-Json -InputObject $scoped -Depth 8); Write-Speed } 'missing or unexpected full-model'
+    $matchedRows = @(
+        @{ row = 'foo'; operation = 'train'; batch = 64; launches = 9; aiDotNetMs = 1.0; pytorchMs = 2.0 },
+        @{ row = 'foo'; operation = 'inference'; batch = 1; launches = 9; aiDotNetMs = 1.0; pytorchMs = 2.0 })
+    Assert-Speed 'matched complete model evidence qualifies' $true { Write-File $manifest (ConvertTo-Json -InputObject $scoped -Depth 8); Write-Speed @{ measurements = $matchedRows } }
+    $matchedRows[1].row = 'another-pilot'
+    Assert-Speed 'another pilot cannot fill an inference row' $false { Write-File $manifest (ConvertTo-Json -InputObject $scoped -Depth 8); Write-Speed @{ measurements = $matchedRows } } 'missing or unexpected full-model'
     Assert-Speed 'a dependency version change invalidates the receipt' $false { Write-Speed; Write-File 'repo/Directory.Packages.props' '<Project><ItemGroup /></Project>' } 'Directory.Packages.props'
     Write-File 'repo/Directory.Packages.props' '<Project />'
     Assert-Speed 'a receipt without a valid signature proves nothing' $false { Write-Speed -Signature 'forged' } 'could not be verified'

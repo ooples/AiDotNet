@@ -12,7 +12,7 @@ namespace AiDotNet.VisionLanguage.Generative;
 /// <para><b>For Beginners:</b> These options configure the Generative model. Default values follow the original paper settings.</para>
 /// </remarks>
 [DimensionDivisibility(nameof(DecoderDim), nameof(NumHeads))]
-public class GenerativeVLMOptions : ModelOptions
+public class GenerativeVLMOptions : ModelOptions, AiDotNet.Optimizers.IModelTrainingDefaults
 {
     /// <summary>Initializes a new instance with default values.</summary>
     public GenerativeVLMOptions() { }
@@ -91,9 +91,18 @@ public class GenerativeVLMOptions : ModelOptions
     /// <summary>Gets or sets ONNX runtime options.</summary>
     public OnnxModelOptions OnnxOptions { get; set; } = new();
 
-    /// <summary>Gets or sets the learning rate.</summary>
-    public double LearningRate { get; set; } = 1e-4;
+    /// <summary>
+    /// Gets or sets the learning rate the model trains with when it is given no optimizer. Null, the default, uses the
+    /// rate the model's paper states, or 1e-4 when the paper states none.
+    /// </summary>
+    public double? LearningRate { get; set; }
 
-    /// <summary>Gets or sets the weight decay.</summary>
-    public double WeightDecay { get; set; } = 0.01;
+    /// <summary>
+    /// Gets or sets the weight decay the model trains with when it is given no optimizer. Null, the default, uses the
+    /// value the model's paper states, or 0.01 when the paper states none.
+    /// </summary>
+    public double? WeightDecay { get; set; }
+
+    double AiDotNet.Optimizers.IModelTrainingDefaults.DefaultLearningRate => 1e-4;
+    double AiDotNet.Optimizers.IModelTrainingDefaults.DefaultWeightDecay => 0.01;
 }

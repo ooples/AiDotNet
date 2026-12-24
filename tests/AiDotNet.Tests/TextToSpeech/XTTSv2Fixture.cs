@@ -38,6 +38,7 @@ internal static class XTTSv2Fixture
     private static TOptions Configure<TOptions>(TOptions options) where TOptions : XTTSv2Options
     {
         options.TokenizerPath = Tokenizer.Value;
+        options.Language = "hi";      // Hindi's cleaner only lowercases and collapses spaces; the others' rules are not available.
         options.NumCodebooks = 1;
         options.CodebookSize = 16;
         options.AudioVocabularySize = 18;
@@ -84,7 +85,7 @@ internal static class XTTSv2Fixture
 
     private static string CreateTokenizer()
     {
-        string path = Path.Combine(Path.GetTempPath(), "aidotnet-xttsv2-tiny-tokenizer-v1.json");
+        string path = Path.Combine(Path.GetTempPath(), "aidotnet-xttsv2-tiny-tokenizer-v2.json");
         if (!File.Exists(path))
         {
             File.WriteAllText(path, """
@@ -92,7 +93,7 @@ internal static class XTTSv2Fixture
                   "added_tokens": [
                     { "id": 0, "content": "[START]", "special": true },
                     { "id": 1, "content": "[STOP]", "special": true },
-                    { "id": 2, "content": "[en]", "special": true },
+                    { "id": 2, "content": "[hi]", "special": true },
                     { "id": 3, "content": "[SPACE]", "special": true }
                   ],
                   "pre_tokenizer": {

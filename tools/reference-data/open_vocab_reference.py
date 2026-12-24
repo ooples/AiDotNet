@@ -321,7 +321,12 @@ def catseg_cases():
         model.sem_seg_head.predictor.clip_model = nn.Module()
         model.sem_seg_head.predictor.clip_model.visual = visual
         model.sem_seg_head.predictor.transformer = aggregator
-        ref.fill(model)
+        # Shifted-window masks describe the window geometry. Swin registers them as
+        # floating-point buffers, but they must retain the constructor's 0 and -100.
+        masks = tuple(key for key, _ in model.named_buffers() if key.endswith(".attn_mask"))
+        if len(masks) != len(aggregator.layers):
+            raise ValueError("Expected one shifted-window mask per CAT-Seg layer")
+        ref.fill(model, skip=masks)
         return model.eval()
 
     def run(model, images, text):

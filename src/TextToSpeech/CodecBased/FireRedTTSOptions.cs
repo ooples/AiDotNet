@@ -386,6 +386,7 @@ public class FireRedTTSOptions : ModelOptions
 
     /// <summary>The release's <c>text_split</c> drops a last piece of 15 characters or more; false (the default) keeps
     /// it.</summary>
+    [AiDotNet.Attributes.OptionBehaviourExempt("Text splitting is not available in this version; it throws NotSupportedException.")]
     public bool ReleaseTextSplit { get; set; }
 
     /// <summary>The seed of the sampled tokens and the flow's noise.</summary>

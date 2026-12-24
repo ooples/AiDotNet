@@ -48,14 +48,10 @@ internal sealed record SpiritLmPitchQuantizerConfiguration
 /// width. Each latent frame's code is its nearest codebook row (squared distance, the first on a tie).</para>
 /// <para>Decoder: a 3-tap convolution to the width, four residual stacks each followed by a stride-2 transposed
 /// convolution (the last to the latent width), and a 3-tap convolution to the two channels.</para>
-/// <para>Training (<see cref="TrainingLoss"/>): Jukebox's straight-through bottleneck with the commitment loss
-/// <c>‖sg(e) − z‖² / numel</c>, the codebook moved by exponential moving averages of the assigned latents (codes used less
-/// than once on average restarted from random latents), and the reconstruction loss the configuration names: L1 against
-/// the input, the voicing channel weighted by <see cref="SpiritLmPitchQuantizerConfiguration.VoicingScale"/>.</para>
+/// <para>Training is unavailable. Existing codebooks and their moving averages remain part of model state.</para>
 /// </remarks>
 internal sealed class SpiritLmPitchQuantizer<T>
 {
-    private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
     private readonly IEngine _constructionEngine;
     private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private double[]? _codeSum;
@@ -188,154 +184,6 @@ internal sealed class SpiritLmPitchQuantizer<T>
             values[frames + t] = voiced[t];
         }
         return new Tensor<T>(ConversionsHelper.FromDoubles<T>(values), new[] { 1, 2, frames });
-    }
-
-    /// <summary>
-    /// The training loss of an input <c>[1, 2, frames]</c> (frames a multiple of 16): the weighted L1 reconstruction plus
-    /// the commitment loss, through the straight-through bottleneck; the codebook moves by its moving averages
-    /// (<paramref name="random"/> draws restarts).
-    /// </summary>
-    private Random? _activeRandom;
-
-    public Tensor<T> TrainingLoss(Tensor<T> x, Random random)
-    {
-        var c = Configuration;
-        var z = Encode(x);
-        int width = z.Shape[1], frames = z.Shape[2];
-        _activeRandom = random;
-        var quantized = AiDotNet.Training.CompiledStepHostValue<T>.ComputeStateful(
-            "SpiritLmPitchQuantize",
-            this,
-            stateTag: 1,
-            new[] { z },
-            new[] { 1, width, frames },
-            static (self, _, inputs, dest) => self.ExecuteQuantize(inputs[0], dest));
-        var difference = _engine.TensorSubtract(quantized, z);
-        var commit = _engine.TensorMultiplyScalar(_engine.ReduceSum(_engine.TensorMultiply(difference, difference), null, false),
-            NumOps.FromDouble(1.0 / difference.Length));
-        // z + sg(e − z): the decoder's input carries e forward and the gradient to z.
-        var straight = _engine.TensorAdd(z, _engine.StopGradient(difference));
-        var reconstruction = Decode(straight);
-        int length = Math.Min(reconstruction.Shape[2], x.Shape[2]);
-        var weightValues = new T[2 * length];
-        weightValues.AsSpan(0, length).Fill(NumOps.One);
-        weightValues.AsSpan(length, length).Fill(NumOps.FromDouble(c.VoicingScale));
-        var weights = new Tensor<T>(weightValues, new[] { 1, 2, length });
-        var error = _engine.TensorMultiply(_engine.TensorAbs(_engine.TensorSubtract(
-            _engine.TensorSlice(reconstruction, new[] { 0, 0, 0 }, new[] { 1, 2, length }),
-            _engine.TensorSlice(x, new[] { 0, 0, 0 }, new[] { 1, 2, length }))), weights);
-        var recon = _engine.TensorMultiplyScalar(_engine.ReduceSum(error, null, false), NumOps.FromDouble(1.0 / (2.0 * length)));
-        return _engine.TensorAdd(recon, _engine.TensorMultiplyScalar(commit, NumOps.FromDouble(c.CommitWeight)));
-    }
-
-    private void ExecuteQuantize(Tensor<T> zVal, Tensor<T> dest)
-    {
-        int width = zVal.Shape[1], frames = zVal.Shape[2];
-        bool shouldMutate = !AiDotNet.Training.CompiledStepRandom<T>.InNonStepForward;
-        var rng = _activeRandom ?? AiDotNet.Tensors.Helpers.RandomHelper.CreateSeededRandom(0);
-        if (shouldMutate && !CodebookInitialized) InitializeCodebook(zVal, rng);
-        var codes = Nearest(zVal);
-        var flat = new double[width * frames];
-        for (int f = 0; f < frames; f++)
-            for (int i = 0; i < width; i++)
-                flat[i * frames + f] = Codebook[codes[f], i];
-        new Tensor<double>(flat, new[] { 1, width, frames }).Cast<T>().AsSpan().CopyTo(dest.AsWritableSpan());
-        if (shouldMutate) UpdateCodebook(zVal, codes, rng);
-    }
-
-    // The latents as rows [frames, width].
-    private static double[][] Rows(Tensor<T> z)
-    {
-        int width = z.Shape[1], frames = z.Shape[2];
-        var rows = new double[frames][];
-        var values = ConversionsHelper.ToDoubles<T>(z.ToArray().AsSpan(0, width * frames));
-        for (int f = 0; f < frames; f++)
-        {
-            rows[f] = new double[width];
-            for (int i = 0; i < width; i++) rows[f][i] = values[i * frames + f];
-        }
-        return rows;
-    }
-
-    // Jukebox's _tile: too few latents are repeated, with noise of std 0.01/√width, to cover the codebook.
-    private double[][] Tile(double[][] rows, Random random)
-    {
-        int codes = Configuration.Codes, width = Configuration.LatentDim;
-        if (rows.Length >= codes) return rows;
-        int repeats = (codes + rows.Length - 1) / rows.Length;
-        double std = 0.01 / Math.Sqrt(width);
-        var tiled = new double[rows.Length * repeats][];
-        for (int r = 0; r < tiled.Length; r++)
-        {
-            tiled[r] = new double[width];
-            for (int i = 0; i < width; i++)
-                tiled[r][i] = rows[r % rows.Length][i] + std * Math.Sqrt(-2.0 * Math.Log(1.0 - random.NextDouble())) * Math.Cos(2.0 * Math.PI * random.NextDouble());
-        }
-        return tiled;
-    }
-
-    private double[][] RandomRows(double[][] rows, Random random)
-    {
-        var tiled = Tile(rows, random);
-        var order = Enumerable.Range(0, tiled.Length).ToArray();
-        for (int i = order.Length - 1; i > 0; i--)
-        {
-            int j = random.Next(i + 1);
-            (order[i], order[j]) = (order[j], order[i]);
-        }
-        return order.Take(Configuration.Codes).Select(i => tiled[i]).ToArray();
-    }
-
-    private void InitializeCodebook(Tensor<T> z, Random random)
-    {
-        var chosen = RandomRows(Rows(z), random);
-        int codes = Configuration.Codes, width = Configuration.LatentDim;
-        Codebook = new double[codes, width];
-        _codeSum = new double[codes * width];
-        _codeCount = new double[codes];
-        for (int k = 0; k < codes; k++)
-        {
-            _codeCount[k] = 1;
-            for (int i = 0; i < width; i++) Codebook[k, i] = _codeSum[k * width + i] = chosen[k][i];
-        }
-        CodebookInitialized = true;
-    }
-
-    // Jukebox's update_k: k_sum and k_elem by EMA, codes with k_elem under 1 restarted from random latents.
-    private void UpdateCodebook(Tensor<T> z, int[] codes, Random random)
-    {
-        int count = Configuration.Codes, width = Configuration.LatentDim;
-        double mu = Configuration.Decay;
-        var rows = Rows(z);
-        if (_codeSum is null || _codeCount is null)
-        {
-            // A loaded codebook continues from itself, one use per code (restore_k).
-            _codeSum = new double[count * width];
-            _codeCount = new double[count];
-            for (int k = 0; k < count; k++)
-            {
-                _codeCount[k] = 1;
-                for (int i = 0; i < width; i++) _codeSum[k * width + i] = Codebook[k, i];
-            }
-        }
-        var batchSum = new double[count * width];
-        var batchCount = new double[count];
-        for (int f = 0; f < rows.Length; f++)
-        {
-            batchCount[codes[f]]++;
-            for (int i = 0; i < width; i++) batchSum[codes[f] * width + i] += rows[f][i];
-        }
-        var restarts = RandomRows(rows, random);
-        for (int k = 0; k < count; k++)
-        {
-            _codeCount[k] = mu * _codeCount[k] + (1 - mu) * batchCount[k];
-            bool used = _codeCount[k] >= 1.0;
-            for (int i = 0; i < width; i++)
-            {
-                _codeSum[k * width + i] = mu * _codeSum[k * width + i] + (1 - mu) * batchSum[k * width + i];
-                Codebook[k, i] = used ? _codeSum[k * width + i] / _codeCount[k] : restarts[k][i];
-            }
-        }
     }
 
     /// <summary>Declares the codebook and its moving averages as model state: they move outside the optimizer.</summary>

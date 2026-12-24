@@ -187,19 +187,18 @@ For custom object detection, you can fine-tune or train on your own dataset:
 var options = new ObjectDetectionOptions<float>
 {
     NumClasses = 10,  // Your custom class count
-    ClassNames = new[] { "class1", "class2", ... },
-    UsePretrained = false  // Train from scratch
+    ClassNames = new[] { "class1", "class2", ... }
 };
 ```
 
-### Multi-Scale Detection
+### Higher input resolution
 
-For better accuracy on images with objects at various scales:
+YOLOv8 currently supports one input resolution per detector. Enabling `UseMultiScale` throws
+`NotSupportedException`. To process images at a higher resolution, set `InputSize` instead.
 
 ```csharp
 var options = new ObjectDetectionOptions<float>
 {
-    UseMultiScale = true,  // 2-3x slower but more accurate
     InputSize = new[] { 1280, 1280 }  // Higher resolution
 };
 ```

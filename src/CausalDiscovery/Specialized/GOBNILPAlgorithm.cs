@@ -71,6 +71,7 @@ public class GOBNILPAlgorithm<T> : CausalDiscoveryBase<T>
 
     public GOBNILPAlgorithm(CausalDiscoveryOptions? options = null)
     {
+        RejectForeignOptions(options);
         _maxParents = options?.MaxParents ?? 3;
         _maxBranchIterations = options?.MaxIterations ?? 1000;
     }

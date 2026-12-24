@@ -135,7 +135,7 @@ public class MCSLAlgorithm<T> : ContinuousOptimizationBase<T>
         var effective = Engine.TensorMultiply(W, ClampedSigmoid(M, tau));
         var maskedW = Engine.TensorWhere(offDiagonal, effective, Engine.TensorZerosLike(effective));
 
-        return ThresholdWithFallback(maskedW.ToMatrix(), WThreshold, data);
+        return ThresholdAndClean(maskedW.ToMatrix(), WThreshold);
     }
 
     /// <summary>Adam first and second moments for the weights W and the mask logits M.</summary>

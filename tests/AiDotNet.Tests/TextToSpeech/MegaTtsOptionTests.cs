@@ -47,6 +47,45 @@ public class MegaTtsOptionTests
         }
     }
 
+    [Theory(Timeout = 120000)]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AlternatingUpdates_AfterClone_KeepTheSnapshotAndReplayTheAcousticStep(bool second)
+    {
+        await Task.Yield();
+        var firstOptions = MegaTtsModelReferenceTests.TinyOptions();
+        var secondOptions = MegaTts2ModelReferenceTests.TinyOptions();
+        firstOptions.MelChannels = secondOptions.MelChannels = 16;
+        // A full-length window fixes the start at zero so the next step reuses the same acoustic plan.
+        firstOptions.DiscriminatorWindows = secondOptions.DiscriminatorWindows = new[] { 16 };
+        using TtsModelBase<double> model = second
+            ? new MegaTTS2<double>(Architecture(), secondOptions)
+            : new MegaTTS<double>(Architecture(), firstOptions);
+        var sample = new TtsTrainingSample<double>
+        {
+            Tokens = new Tensor<double>(new double[] { 1, 2, 3, 4, 5, 6, 7, 8 }, new[] { 8 }),
+            Durations = Enumerable.Repeat(2, 8).ToArray(),
+            Mel = new Tensor<double>(Enumerable.Range(0, 16 * 16).Select(i => (i % 19) * 0.1 - 1.0).ToArray(), new[] { 16, 16 }),
+        };
+        var initial = model.EvaluateTrainingObjective(sample);
+        using var snapshot = (TtsModelBase<double>)model.Clone();
+        var weights = FirstDiscriminatorKernel(model);
+        var before = weights.ToArray();
+        Assert.True(AiDotNet.Helpers.NumericalStabilityHelper.IsFinite(model.Train(sample)));
+        Assert.False(before.SequenceEqual(weights.ToArray()));
+        Assert.True(AiDotNet.Helpers.NumericalStabilityHelper.IsFinite(model.Train(sample)));
+        Assert.Equal(before, FirstDiscriminatorKernel(snapshot).ToArray());
+        Assert.Equal(initial, snapshot.EvaluateTrainingObjective(sample));
+
+        static Tensor<double> FirstDiscriminatorKernel(TtsModelBase<double> network)
+        {
+            var discriminator = network is MegaTTS<double> first
+                ? first.Network.Discriminator
+                : ((MegaTTS2<double>)network).Network.Discriminator;
+            return discriminator.Windows[0].Convs[0].GetTrainableParameters()[0];
+        }
+    }
+
     [Fact(Timeout = 120000)]
     public async Task ContextLimit_RejectsAnExtraSentenceInProsodyTraining()
     {

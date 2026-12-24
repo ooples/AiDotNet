@@ -82,7 +82,7 @@ public partial class CascadeRCNN<T> : ObjectDetectorBase<T>, IDetectionTrainingM
         _roiOutputSize = roiOutputSize;
 
         // Backbone: ResNet-50 with FPN
-        Backbone = new ResNet<T>(options: new ResNetBackboneOptions { Variant = ResNetVariant.ResNet50 });
+        Backbone = new ResNet<T>(options: new ResNetBackboneOptions { Variant = ResNetBackboneSelection.ResolveOptional(options.Backbone, "Cascade R-CNN") });
         Neck = new FPN<T>(Backbone.OutputChannels.ToArray(), outputChannels: 256);
 
         // Region Proposal Network
@@ -442,9 +442,9 @@ public partial class CascadeRCNN<T> : ObjectDetectorBase<T>, IDetectionTrainingM
         // Apply NMS
         var nmsResults = ApplyNms(candidateDetections, nmsThreshold);
 
-        if (nmsResults.Count > Options.MaxDetections)
+        if (nmsResults.Count > MaxDetections)
         {
-            return nmsResults.Take(Options.MaxDetections).ToList();
+            return nmsResults.Take(MaxDetections).ToList();
         }
 
         return nmsResults;

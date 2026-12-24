@@ -98,6 +98,7 @@ public partial class DeepVoice3<T> : TtsModelBase<T>, IAcousticModel<T>
         if (!File.Exists(modelPath))
             throw new FileNotFoundException($"ONNX model not found: {modelPath}", modelPath);
         _options.ModelPath = modelPath;
+        FrontEnd.SymbolTextEncoder.Validate(nameof(DeepVoice3Options), _options.TextSymbols, _options.VocabSize);
         OnnxModel = new OnnxModel<T>(modelPath, _options.OnnxOptions);
         InitializeLayers();
     }
@@ -120,6 +121,7 @@ public partial class DeepVoice3<T> : TtsModelBase<T>, IAcousticModel<T>
             var modelPath = _options.ModelPath!;
             if (!File.Exists(modelPath))
                 throw new FileNotFoundException($"ONNX model not found: {modelPath}", modelPath);
+            FrontEnd.SymbolTextEncoder.Validate(nameof(DeepVoice3Options), _options.TextSymbols, _options.VocabSize);
             OnnxModel = new OnnxModel<T>(modelPath, _options.OnnxOptions);
             InitializeLayers();
             return;
@@ -141,6 +143,11 @@ public partial class DeepVoice3<T> : TtsModelBase<T>, IAcousticModel<T>
     int ITtsModel<T>.SampleRate => _options.SampleRate;
     /// <inheritdoc />
     public int MaxTextLength => _options.MaxTextLength;
+
+    /// <inheritdoc/>
+    private protected override List<int> ReadText(string text)
+        => FrontEnd.ModelText.Tacotron(new FrontEnd.TextTable(nameof(DeepVoice3<T>), _options.TextSymbols ?? FrontEnd.TextSymbolTables.Tacotron,
+            _options.VocabSize, MaxTextTokens), text, _options.TextCleaner, _options.UsePronunciationDictionary, end: true, endMark: true);
     /// <inheritdoc />
     public new int MelChannels => _options.MelChannels;
     /// <inheritdoc />
@@ -167,6 +174,7 @@ public partial class DeepVoice3<T> : TtsModelBase<T>, IAcousticModel<T>
 
     protected override void InitializeLayers()
     {
+        FrontEnd.SymbolTextEncoder.Validate(nameof(DeepVoice3Options), _options.TextSymbols, _options.VocabSize);
         if (!_useNativeMode)
             return;
         if (Architecture.Layers is not null && Architecture.Layers.Count > 0)
@@ -183,7 +191,7 @@ public partial class DeepVoice3<T> : TtsModelBase<T>, IAcousticModel<T>
             => new(input, output, 1, 1, 0, Math.Sqrt(stdMul * (1.0 - p) / input));
 
         _dropout = p > 0 ? new DropoutLayer<T>(p) : null;
-        _embedding = new EmbeddingLayer<T>(o.VocabSize, o.EmbeddingDim);
+        _embedding = TorchStart<T>.Embedding(o.VocabSize, o.EmbeddingDim, 0.1);
         _encoderIn = Linear(o.EmbeddingDim, o.EncoderChannels);
         for (int i = 0; i < o.NumEncoderLayers; i++)
             _encoderBlocks.Add(new GatedConvolutionBlockLayer<T>(o.EncoderChannels, o.EncoderChannels, o.ConvKernelSize, 1,
@@ -443,12 +451,12 @@ public partial class DeepVoice3<T> : TtsModelBase<T>, IAcousticModel<T>
             throw new ArgumentException($"Expected a linear spectrogram [{frames}, {bins}], got [{string.Join(", ", linear.Shape)}].", nameof(sample));
         int steps = (frames + r - 1) / r;
 
-        // Ground truth grouped into r-frame rows, zero-padded at the end.
+        // Ground truth grouped into r-frame rows, padded with silence at the end.
         Tensor<T> PadFrames(Tensor<T> rows, int columns)
         {
             var kept = Engine.TensorSlice(rows, new[] { 0, 0 }, new[] { frames, columns });
             return steps * r == frames ? kept
-                : Engine.TensorConcatenate(new[] { kept, new Tensor<T>(new[] { steps * r - frames, columns }) }, 0);
+                : Engine.TensorConcatenate(new[] { kept, SilentFrames(steps * r - frames, columns) }, 0);
         }
         var groups = Engine.Reshape(PadFrames(targets.Mel, mel), new[] { steps, r * mel });
         var paddedLinear = PadFrames(linear, bins);

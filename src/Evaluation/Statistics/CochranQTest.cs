@@ -122,7 +122,7 @@ public class CochranQTest<T> : IClassifierComparisonTest<T>
         double a = df / 2.0;
         double x2 = x / 2.0;
 
-        return LowerIncompleteGamma(a, x2) / GammaFunction(a);
+        return LowerIncompleteGamma(a, x2) / Math.Exp(StatisticalSpecialFunctions.LogGamma(a));
     }
 
     private double LowerIncompleteGamma(double a, double x)
@@ -146,7 +146,7 @@ public class CochranQTest<T> : IClassifierComparisonTest<T>
         else
         {
             // Continued fraction for large x
-            return GammaFunction(a) - UpperIncompleteGamma(a, x);
+            return Math.Exp(StatisticalSpecialFunctions.LogGamma(a)) - UpperIncompleteGamma(a, x);
         }
     }
 
@@ -173,25 +173,5 @@ public class CochranQTest<T> : IClassifierComparisonTest<T>
         }
 
         return Math.Exp(-x + a * Math.Log(x)) * h;
-    }
-
-    private double GammaFunction(double x)
-    {
-        // Lanczos approximation
-        double[] coefficients = { 76.18009172947146, -86.50532032941677, 24.01409824083091,
-            -1.231739572450155, 0.1208650973866179e-2, -0.5395239384953e-5 };
-
-        double y = x;
-        double tmp = x + 5.5;
-        tmp -= (x + 0.5) * Math.Log(tmp);
-        double sum = 1.000000000190015;
-
-        for (int j = 0; j < 6; j++)
-        {
-            y += 1;
-            sum += coefficients[j] / y;
-        }
-
-        return Math.Exp(-tmp + Math.Log(2.5066282746310005 * sum / x));
     }
 }

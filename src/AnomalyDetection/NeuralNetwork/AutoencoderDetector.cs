@@ -54,6 +54,10 @@ public partial class AutoencoderDetector<T> : AnomalyDetectorBase<T>
     /// <remarks>Version 1: the network trains on and scores rows standardized with the training mean and std.</remarks>
     private protected override int ScoringVersion => 1;
 
+    /// <inheritdoc/>
+    /// <remarks>Version 0 differs only in not standardizing. Its files hold no means and deviations, so their rows stay as they are.</remarks>
+    private protected override bool CanLoad(int savedVersion) => true;
+
     private readonly int _encodingDim;
     private readonly int _epochs;
     private readonly double _learningRate;
@@ -72,9 +76,10 @@ public partial class AutoencoderDetector<T> : AnomalyDetectorBase<T>
     // Per-feature training mean and standard deviation: the network trains on and scores standardized rows
     // (pyod's AutoEncoder standardizes by default), so the ranking does not depend on feature units and SGD
     // stays stable when features are in the tens or thousands.
-    [Buffer]
+    // Conditional: files of version 0 have none.
+    [Buffer(Availability = AiDotNet.Models.Parameters.ParameterAvailability.Conditional)]
     private Vector<T>? _dataMeans;
-    [Buffer]
+    [Buffer(Availability = AiDotNet.Models.Parameters.ParameterAvailability.Conditional)]
     private Vector<T>? _dataStds;
 
     private int _inputDim;
@@ -243,12 +248,23 @@ public partial class AutoencoderDetector<T> : AnomalyDetectorBase<T>
     private int EffectiveEncodingDim() => _encodingDim > 0 ? _encodingDim : Math.Max(1, _inputDim / 2);
 
     /// <inheritdoc/>
+    protected override void RegisterState(AiDotNet.Models.ModelStateRegistry<T> state)
+    {
+        base.RegisterState(state);
+        state.ResetWhenAbsent("AutoencoderDetector._dataMeans", () => _dataMeans = null);
+        state.ResetWhenAbsent("AutoencoderDetector._dataStds", () => _dataStds = null);
+    }
+
+    /// <inheritdoc/>
     /// <remarks>Allocates the weights with the restored input width so the saved parameter values can be loaded into a fresh instance.</remarks>
     protected override void PrepareFittedShapesForRestore()
     {
-        if (_inputDim > 0 && _encoderWeights is null)
+        int width = EffectiveEncodingDim();
+        if (_inputDim > 0 && (_encoderWeights is null || _encoderWeights.Rows != _inputDim || _encoderWeights.Columns != width))
         {
-            InitializeWeights(_inputDim, EffectiveEncodingDim());
+            // The destination may already have been fitted to a different feature count.
+            InitializeWeights(_inputDim, width);
+            InvalidateParameterComponents();
         }
     }
 

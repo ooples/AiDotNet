@@ -126,7 +126,7 @@ public partial class CausalForest<T> : CausalModelBase<T>
     /// <summary>
     /// Random number generator for reproducibility.
     /// </summary>
-    private Random _random = null!;
+    private Random _random;
 
     /// <summary>
     /// The trained causal trees.
@@ -211,6 +211,9 @@ public partial class CausalForest<T> : CausalModelBase<T>
         _honest = honest;
         _honestFraction = honestFraction;
         _sampleFraction = sampleFraction;
+        // Sample previews must draw the same sequence as a fit with this seed.
+        // FitForest restarts the stream and records the seed used by the actual fit.
+        _random = AiDotNet.Helpers.FitSeed.Start(seed, out _);
     }
 
     /// <summary>

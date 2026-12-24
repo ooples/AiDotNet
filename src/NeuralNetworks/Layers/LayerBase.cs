@@ -7210,6 +7210,7 @@ public abstract class LayerBase<T> : ILayer<T>, ITrainableLayer<T>, IParameterSo
             for (int i = 0; i < count; i++) values[i] = NumOps.FromDouble(reader.ReadDouble());
         }
         SetParameters(Vector<T>.FromArray(values));
+        if (count > 0) OnParameterValuesChanged();
     }
 
     // Bumped 0xA1D07E01 -> 0xA1D07E02 when the resolved input shape joined the payload. A reader
@@ -10204,6 +10205,14 @@ public abstract class LayerBase<T> : ILayer<T>, ITrainableLayer<T>, IParameterSo
         || OwnParameterMaxLearningRates is { Count: > 0 };
 
     /// <summary>
+    /// Whether this layer declares a rate that is not one constant factor per parameter tensor: a cap (its factor follows
+    /// the schedule) or a rate for part of its parameters.
+    /// </summary>
+    internal bool DeclaresNonUniformLearningRatePolicy =>
+        _maxLearningRate.HasValue || OwnParameterLearningRateSegments is { Count: > 0 }
+        || OwnParameterMaxLearningRates is { Count: > 0 };
+
+    /// <summary>
     /// Gets the number of tensors held by this layer's base registration list.
     /// </summary>
     /// <remarks>
@@ -12005,6 +12014,9 @@ public abstract class LayerBase<T> : ILayer<T>, ITrainableLayer<T>, IParameterSo
                     ? sb.WithSeededRandom(rng)
                     : new Initialization.EagerInitializationStrategy<T>(rng);
             seeded.InitializeWeights(tensor, fanIn, fanOut);
+            // The bias that follows may depend on the weight just drawn (PyTorch's bound uses its fan-in), which only this
+            // copy knows; the configured strategy would start the bias at zero.
+            _seededBiasStrategy = InitializationStrategy is null || InitializationStrategy.IsLazy ? null : seeded;
             return;
         }
 
@@ -12025,11 +12037,17 @@ public abstract class LayerBase<T> : ILayer<T>, ITrainableLayer<T>, IParameterSo
     /// </summary>
     protected void InitializeLayerBiases(Tensor<T> tensor)
     {
-        if (InitializationStrategy is not null)
-            InitializationStrategy.InitializeBiases(tensor);
+        var strategy = _seededBiasStrategy ?? InitializationStrategy;
+        _seededBiasStrategy = null;
+        if (strategy is not null)
+            strategy.InitializeBiases(tensor);
         else
             tensor.AsWritableSpan().Clear();
     }
+
+    // The seeded copy that drew the last weight, until the bias beside it is drawn.
+    [Scratch]
+    private IInitializationStrategy<T>? _seededBiasStrategy;
 
     #endregion
 
@@ -12088,6 +12106,7 @@ public abstract class LayerBase<T> : ILayer<T>, ITrainableLayer<T>, IParameterSo
 
     #endregion
 
+    /// <summary>Notifies the layer after successfully restoring a nonempty parameter payload.</summary>
     protected virtual void OnParameterValuesChanged()
     {
     }

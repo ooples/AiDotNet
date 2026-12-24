@@ -1,45 +1,48 @@
-using AiDotNet.ActivationFunctions;
+using System.Collections.Generic;
+using System.Linq;
 using AiDotNet.Attributes;
 using AiDotNet.Enums;
 using AiDotNet.Interfaces;
-using AiDotNet.LossFunctions;
 using AiDotNet.Models;
+using AiDotNet.Models.Options;
 using AiDotNet.NeuralNetworks.Layers;
 using AiDotNet.NeuralNetworks.Options;
+using AiDotNet.Training;
 
 namespace AiDotNet.NeuralNetworks;
 
 /// <summary>
-/// Progressive GAN (ProGAN, Karras et al. 2017) — a GAN that generates high-resolution
-/// images by progressively growing the generator and discriminator.
-///
-/// For Beginners:
-/// Progressive GAN trains a GAN to generate large images by starting small (4x4) and
-/// adding layers to grow the resolution. As in every GAN, the generator's input is a
-/// 1D latent vector z; the original paper's generator "applies a dense layer that
-/// projects the latent vector … followed by reshaping into a 4×4 spatial feature map
-/// before convolutions" (Karras et al. 2017), exactly the DCGAN/Goodfellow 2014 §3
-/// latent→dense→reshape→conv-upsample pattern.
-///
-/// This implementation derives from <see cref="GenerativeAdversarialNetwork{T}"/>,
-/// which supplies the proven tape-based adversarial training, and builds a
-/// paper-faithful 1D-latent generator and strided-conv discriminator (single logit +
-/// BCE-with-logits) sized to the target resolution (4·2^maxResolutionLevel). The
-/// progressive-growing schedule (per-resolution fade-in, minibatch-stddev, pixel-norm)
-/// is tracked as configuration; the network is built directly at the target resolution.
-///
-/// Based on "Progressive Growing of GANs for Improved Quality, Stability, and Variation"
-/// by Karras et al. (2018).
+/// The progressive GAN (Karras et al. 2018): it learns 4x4 images first and grows both networks, one doubling at a time, to
+/// the final size.
 /// </summary>
+/// <remarks>
+/// <para>
+/// Written from the paper: equalized learning rates, pixelwise feature normalization, the minibatch standard deviation, the
+/// Wasserstein loss with gradient penalty and drift term, new layers that fade in, and images from an average of the
+/// generator's weights. Training images always have the final size and are shrunk to the size the networks have grown to;
+/// generated images have the final size too, enlarged by repeating pixels until the networks are fully grown.
+/// </para>
+/// <para>
+/// By default the networks grow with the number of training images seen: 800,000 per new size to fade it in and 800,000 to
+/// settle. For a small data set lower <see cref="ProgressiveGANOptions.FadeImages"/> and
+/// <see cref="ProgressiveGANOptions.StabilizationImages"/>, or training ends at a small size.
+/// </para>
+/// <para><b>For Beginners:</b> Painting a large picture is easier when you first block in the rough shapes and add detail
+/// later. This model learns in the same order.</para>
+/// </remarks>
 /// <example>
 /// <code>
-/// var noise = Tensor&lt;float&gt;.CreateRandom(new[] { 1, 512 });
-/// var trainX = Tensor&lt;float&gt;.CreateRandom(4, 8);
-/// var trainY = Tensor&lt;float&gt;.CreateRandom(4, 2);
+/// // 32x32 images: 4 * 2^3.
+/// var model = new ProgressiveGAN&lt;float&gt;(new ProgressiveGANOptions
+/// {
+///     MaxResolutionLevel = 3, LatentSize = 64, GeneratorChannels = 64, DiscriminatorChannels = 64, FadeImages = 5000, StabilizationImages = 5000,
+/// });
+/// // Real images in [-1, 1], and as many rows of noise.
+/// var images = Tensor&lt;float&gt;.CreateRandom(16, 3, 32, 32);
 /// var result = new AiModelBuilder&lt;float, Tensor&lt;float&gt;, Tensor&lt;float&gt;&gt;()
-///     .ConfigureModel(new ProgressiveGAN&lt;float&gt;(latentSize: 512, imageChannels: 3, options: new ProgressiveGANOptions { MaxResolutionLevel = 6 }))
-///     .Build(trainX, trainY);
-/// var generated = result.Predict(noise);
+///     .ConfigureModel(model)
+///     .Build(model.GenerateRandomNoiseTensor(16, 64), images);
+/// var generated = result.Predict(model.GenerateRandomNoiseTensor(4, 64));
 /// </code>
 /// </example>
 /// <typeparam name="T">The numeric type for computations (e.g., double, float).</typeparam>
@@ -53,304 +56,341 @@ namespace AiDotNet.NeuralNetworks;
 [ResearchPaper("Progressive Growing of GANs for Improved Quality, Stability, and Variation", "https://arxiv.org/abs/1710.10196", Year = 2018, Authors = "Tero Karras, Timo Aila, Samuli Laine, Jaakko Lehtinen")]
 public partial class ProgressiveGAN<T> : GenerativeAdversarialNetwork<T>
 {
-    // The paper's values. They live on ProgressiveGANOptions' constructor now -- these
-    // remain only as the named source of those defaults, and are no longer what the
-    // optimizers are built from, which is what made InitialLearningRate and
-    // LearningRateDecay unreadable configuration.
-    private const double DefaultLearningRate = 0.001;
-    private const double DefaultLearningRateDecay = 0.9999;
-
     private readonly ProgressiveGANOptions _options;
-    private readonly int _latentSize;
-    private readonly int _imageChannels;
-    private readonly int _maxResolutionLevel;
-    private readonly int _baseFeatureMaps;
+    private readonly ILossFunction<T>? _lossFunction;
+    private double _alpha = 1.0;
 
-    /// <summary>Gets the size of the latent (noise) vector input to the generator.</summary>
-    public int LatentSize => _latentSize;
+    // The fade-in of the step being recorded, so that a compiled step reads it from its data.
+    [Scratch]
+    private Tensor<T>? _stepAlpha;
 
-    /// <summary>Gets the current resolution level (0 = 4x4, 1 = 8x8, 2 = 16x16, …).</summary>
+    /// <summary>
+    /// Gets the network that holds the average of the generator's weights and generates the images, or null when
+    /// <see cref="ProgressiveGANOptions.AverageDecay"/> is 0.
+    /// </summary>
+    public NeuralNetworkBase<T>? AveragedGenerator { get; private set; }
+
+    /// <summary>Gets the length of the noise.</summary>
+    public int LatentSize => _options.LatentSize;
+
+    /// <summary>Gets the level of the final images, which have 4 * 2^level pixels a side.</summary>
+    public int MaxResolutionLevel => _options.MaxResolutionLevel;
+
+    /// <summary>Gets the level the networks have grown to.</summary>
     public int CurrentResolutionLevel { get; private set; }
 
-    /// <summary>Gets the maximum resolution level the network can achieve.</summary>
-    public int MaxResolutionLevel => _maxResolutionLevel;
+    /// <summary>Gets how many real images the model has trained on, which decides when it grows.</summary>
+    public long ImagesShown { get; private set; }
 
-    /// <summary>Gets or sets the alpha value for smooth fade-in of new layers.</summary>
-    public double Alpha { get; set; }
-
-    /// <summary>Gets or sets whether to use minibatch standard deviation.</summary>
-    public bool UseMinibatchStdDev { get; set; }
-
-    /// <summary>Gets or sets whether to use pixel normalization in the generator.</summary>
-    public bool UsePixelNormalization { get; set; }
-
-    /// <summary>Gets the last computed gradient penalty value (monitoring only).</summary>
-    public T LastGradientPenalty { get; private set; }
-
-    /// <summary>Gets the current spatial resolution (4 · 2^CurrentResolutionLevel).</summary>
-    public int GetCurrentResolution() => 4 * (int)Math.Pow(2, CurrentResolutionLevel);
-
-    /// <summary>
-    /// Initializes a ProgressiveGAN with paper-faithful architectures built for the
-    /// target resolution (4·2^maxResolutionLevel). This is the primary constructor; the
-    /// generator takes a 1D latent vector (Karras et al. 2017 / Goodfellow 2014).
-    /// </summary>
-    /// <param name="latentSize">Size of the latent (noise) vector input to the generator.</param>
-    /// <param name="imageChannels">Number of image channels (1 grayscale, 3 RGB).</param>
-    /// <param name="maxResolutionLevel">Target resolution level (image size = 4·2^level).</param>
-    /// <param name="baseFeatureMaps">Base feature maps (initial generator channels).</param>
-    /// <param name="lossFunction">Optional loss; defaults to BCE-with-logits for stable training.</param>
-    /// <param name="options">Optional ProgressiveGAN options.</param>
-    public ProgressiveGAN(
-        int latentSize,
-        int imageChannels,
-        ProgressiveGANOptions? options = null,
-        ILossFunction<T>? lossFunction = null)
-        : base(
-            CreateProgressiveGANGeneratorArchitecture(latentSize, imageChannels, 4 * (1 << Math.Max(0, (options?.MaxResolutionLevel ?? 6))), (options?.GeneratorChannels ?? 512)),
-            CreateProgressiveGANDiscriminatorArchitecture(imageChannels, 4 * (1 << Math.Max(0, (options?.MaxResolutionLevel ?? 6))), (options?.GeneratorChannels ?? 512)),
-            InputType.ThreeDimensional,
-            generatorOptimizer: null,
-            discriminatorOptimizer: null,
-            lossFunction ?? new BinaryCrossEntropyWithLogitsLoss<T>(),
-            options: null,
-            defaultGeneratorOptimizerOptions: CreateAdamOptimizerOptions(
-                (options ??= new ProgressiveGANOptions()).InitialLearningRate,
-                0.0, 0.99, options.LearningRateDecay),
-            defaultDiscriminatorOptimizerOptions: CreateAdamOptimizerOptions(
-                options.InitialLearningRate, 0.0, 0.99, options.LearningRateDecay))
+    /// <summary>Gets or sets how far the current level has faded in, from 0 (not at all) to 1.</summary>
+    /// <exception cref="InvalidOperationException">Thrown when set while the model grows by itself.</exception>
+    /// <exception cref="ArgumentOutOfRangeException">Thrown when set to a value outside 0 to 1.</exception>
+    [Scratch] // _alpha holds the value; restoring must not go through the setter.
+    public double Alpha
     {
-        _options = options ?? new ProgressiveGANOptions();
-        _options.Validate();
-        if (latentSize <= 0)
-            throw new ArgumentOutOfRangeException(nameof(latentSize), latentSize, "Latent size must be positive.");
-        if (imageChannels <= 0)
-            throw new ArgumentOutOfRangeException(nameof(imageChannels), imageChannels, "Image channels must be positive.");
-        if (_options.MaxResolutionLevel < 0)
-            throw new ArgumentOutOfRangeException(nameof(_options.MaxResolutionLevel), _options.MaxResolutionLevel, "Max resolution level must be non-negative.");
+        get => _alpha;
+        set
+        {
+            if (_options.AutomaticGrowth)
+                throw new InvalidOperationException("The model fades new layers in by itself; set ProgressiveGANOptions.AutomaticGrowth to false to do it yourself.");
+            if (!(value is >= 0.0 and <= 1.0)) throw new ArgumentOutOfRangeException(nameof(value), value, "Alpha must be from 0 to 1.");
+            _alpha = value;
+            SynchronizeBodyState();
+        }
+    }
 
+    /// <summary>Gets the side of the images the networks work on now.</summary>
+    /// <returns>4 * 2^<see cref="CurrentResolutionLevel"/>.</returns>
+    public int GetCurrentResolution() => 4 << CurrentResolutionLevel;
+
+    /// <summary>Creates a progressive GAN.</summary>
+    /// <param name="options">The settings; those of the paper's 1024x1024 model when null.</param>
+    /// <param name="generatorOptimizer">The generator's optimizer; Adam with the configured rates when null.</param>
+    /// <param name="discriminatorOptimizer">The discriminator's optimizer; Adam with the configured rates when null.</param>
+    /// <param name="lossFunction">
+    /// The loss of the discriminator's scores against 1 for real and 0 for generated images; the Wasserstein loss when null.
+    /// </param>
+    /// <exception cref="ArgumentException">Thrown when a setting is out of its range.</exception>
+    public ProgressiveGAN(
+        ProgressiveGANOptions? options = null,
+        IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? generatorOptimizer = null,
+        IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? discriminatorOptimizer = null,
+        ILossFunction<T>? lossFunction = null)
+        : base(GeneratorArchitecture(options ??= new ProgressiveGANOptions()),
+            DiscriminatorArchitecture(options),
+            InputType.ThreeDimensional,
+            generatorOptimizer,
+            discriminatorOptimizer,
+            lossFunction,
+            new GenerativeAdversarialNetworkOptions { MaxGradNorm = options.MaxGradNorm, DiscriminatorSteps = options.CriticIterations, Seed = options.Seed },
+            OptimizerOptions(options),
+            OptimizerOptions(options))
+    {
+        _options = options;
         Options = _options;
-        _latentSize = latentSize;
-        _imageChannels = imageChannels;
-        _maxResolutionLevel = _options.MaxResolutionLevel;
-        _baseFeatureMaps = _options.GeneratorChannels;
-        // The network is built directly at the target resolution, so report the
-        // current level as the max (GetCurrentResolution then matches the output).
-        CurrentResolutionLevel = _options.MaxResolutionLevel;
-        Alpha = 1.0;
-        UseMinibatchStdDev = true;
-        UsePixelNormalization = true;
-        LastGradientPenalty = NumOps.Zero;
+        _lossFunction = lossFunction;
+        CurrentResolutionLevel = options.StartResolutionLevel;
+        EnableGradientPenalty(options.GradientPenaltyWeight > 0.0, options.GradientPenaltyWeight);
+        if (options.AverageDecay > 0.0) AveragedGenerator = GeneratorAverage<T>.Create(GeneratorArchitecture(options), Generator);
+        SynchronizeBodyState();
     }
 
-    /// <summary>
-    /// Backward-compatible constructor that accepts explicit generator/discriminator
-    /// architectures. The architectures are used only to derive image channels (a GAN
-    /// generator always consumes a 1D latent, so the paper-faithful generator and
-    /// discriminator are built internally from latentSize / resolution).
-    /// </summary>
-    /// <param name="generatorArchitecture">Generator architecture (image-channel fallback only).</param>
-    /// <param name="discriminatorArchitecture">Discriminator architecture (image-channel fallback only).</param>
-    /// <param name="latentSize">Size of the latent vector.</param>
-    /// <param name="imageChannels">Number of image channels.</param>
-    /// <param name="maxResolutionLevel">Target resolution level (image size = 4·2^level).</param>
-    /// <param name="baseFeatureMaps">Base feature maps (initial generator channels).</param>
-    /// <param name="inputType">Retained for API compatibility (unused — the generator is 1D-latent).</param>
-    /// <param name="lossFunction">Optional loss function.</param>
-    /// <param name="initialLearningRate">Retained for API compatibility (the base GAN configures its optimizers).</param>
-    /// <param name="learningRateDecay">Retained for API compatibility.</param>
-    /// <param name="options">Optional ProgressiveGAN options.</param>
-    public ProgressiveGAN(
-        NeuralNetworkArchitecture<T> generatorArchitecture,
-        NeuralNetworkArchitecture<T> discriminatorArchitecture,
-        ProgressiveGANOptions? options = null,
-        ILossFunction<T>? lossFunction = null)
-        : this((options?.LatentSize ?? 512),
-               (options?.ImageChannels ?? 3) > 0 ? (options?.ImageChannels ?? 3) : (discriminatorArchitecture.InputDepth > 0 ? discriminatorArchitecture.InputDepth : 3), lossFunction: lossFunction, options: options)
+    private static AdamOptimizerOptions<T, Tensor<T>, Tensor<T>> OptimizerOptions(ProgressiveGANOptions options)
     {
+        var adam = CreateAdamOptimizerOptions(options.InitialLearningRate, options.Beta1, options.Beta2);
+        adam.UseAdaptiveBetas = false;
+        return adam;
     }
 
-    /// <summary>
-    /// Builds the paper-faithful generator architecture: a 1D latent vector projected by
-    /// a dense layer, reshaped into a small spatial feature map, then upsampled by
-    /// transposed convolutions to the target image (Karras et al. 2017, Radford 2015 §3).
-    /// </summary>
-    private static NeuralNetworkArchitecture<T> CreateProgressiveGANGeneratorArchitecture(
-        int latentSize,
-        int imageChannels,
-        int imageSize,
-        int baseFeatureMaps)
+    private static NeuralNetworkArchitecture<T> GeneratorArchitecture(ProgressiveGANOptions options)
+        => GanArchitectureSeed.Build(options.Seed, "generator", () => CreateGeneratorArchitecture(options));
+
+    private static NeuralNetworkArchitecture<T> CreateGeneratorArchitecture(ProgressiveGANOptions options)
     {
-        int targetSize = imageSize;
-        int initialSpatialSize = ComputeInitialSpatialSize(targetSize);
-        int initialChannels = baseFeatureMaps;
-        int initialFeatureMapSize = initialChannels * initialSpatialSize * initialSpatialSize;
+        options.Validate();
+        var body = new ProgressiveGeneratorBody<T>(options.LatentSize, options.ImageChannels, options.MaxResolutionLevel,
+            options.GeneratorChannels, options.ChannelBudget, options.LeakySlope, options.UsePixelNormalization, options.NormalizeLatent,
+            options.UseEqualizedLearningRate);
+        int size = 4 << options.MaxResolutionLevel;
+        return new NeuralNetworkArchitecture<T>(InputType.OneDimensional, NeuralNetworkTaskType.Generative, NetworkComplexity.Medium,
+            inputSize: options.LatentSize, outputSize: options.ImageChannels * size * size, layers: new List<ILayer<T>> { body });
+    }
 
-        var layers = new List<ILayer<T>>
+    private static NeuralNetworkArchitecture<T> DiscriminatorArchitecture(ProgressiveGANOptions options)
+        => GanArchitectureSeed.Build(options.Seed, "discriminator", () => CreateDiscriminatorArchitecture(options));
+
+    private static NeuralNetworkArchitecture<T> CreateDiscriminatorArchitecture(ProgressiveGANOptions options)
+    {
+        var body = new ProgressiveDiscriminatorBody<T>(options.ImageChannels, options.MaxResolutionLevel, options.DiscriminatorChannels,
+            options.ChannelBudget, options.LeakySlope, options.UseMinibatchStdDev, options.MinibatchStdDevGroupSize, options.UseEqualizedLearningRate);
+        int size = 4 << options.MaxResolutionLevel;
+        return new NeuralNetworkArchitecture<T>(InputType.ThreeDimensional, NeuralNetworkTaskType.BinaryClassification,
+            NetworkComplexity.Medium, inputDepth: options.ImageChannels, inputHeight: size, inputWidth: size, outputSize: 1,
+            layers: new List<ILayer<T>> { body });
+    }
+
+    /// <summary>Moves both networks on to the next size, whose layers start faded out (<see cref="Alpha"/> 0).</summary>
+    /// <exception cref="InvalidOperationException">Thrown when the model grows by itself or is fully grown.</exception>
+    public void Grow()
+    {
+        if (_options.AutomaticGrowth)
+            throw new InvalidOperationException("The model grows by itself; set ProgressiveGANOptions.AutomaticGrowth to false to do it yourself.");
+        if (CurrentResolutionLevel == MaxResolutionLevel)
+            throw new InvalidOperationException($"The networks have reached their final size of {GetCurrentResolution()} pixels.");
+        MoveTo(CurrentResolutionLevel + 1);
+        _alpha = 0.0;
+        SynchronizeBodyState();
+    }
+
+    private void MoveTo(int level)
+    {
+        if (level == CurrentResolutionLevel) return;
+        CurrentResolutionLevel = level;
+        if (!_options.ResetOptimizersOnGrowth) return;
+        Generator.ResetBaseTrainOptimizerState();
+        Discriminator.ResetBaseTrainOptimizerState();
+    }
+
+    // The paper's schedule: the first size settles; every further one fades in, then settles.
+    private void FollowSchedule()
+    {
+        if (!_options.AutomaticGrowth) return;
+        long beyondFirst = ImagesShown - _options.StabilizationImages;
+        long perLevel = _options.FadeImages + _options.StabilizationImages;
+        int start = _options.StartResolutionLevel;
+        long grown = beyondFirst < 0 ? 0 : perLevel == 0 ? MaxResolutionLevel : 1 + beyondFirst / perLevel;
+        MoveTo((int)Math.Min(MaxResolutionLevel, start + grown));
+        bool latest = grown > 0 && start + grown <= MaxResolutionLevel && perLevel > 0;
+        long within = latest ? beyondFirst % perLevel : _options.FadeImages;
+        _alpha = within < _options.FadeImages ? (double)within / _options.FadeImages : 1.0;
+        SynchronizeBodyState();
+    }
+
+    private protected override void OnDeserialized()
+    {
+        base.OnDeserialized();
+        SynchronizeBodyState();
+    }
+
+    // Inherited prediction and discrimination methods call the inner networks directly.
+    private void SynchronizeBodyState()
+    {
+        GeneratorBody(Generator);
+        if (AveragedGenerator is { } average) GeneratorBody(average);
+        DiscriminatorBody();
+    }
+
+    private ProgressiveGeneratorBody<T> GeneratorBody(NeuralNetworkBase<T> network)
+    {
+        var body = (ProgressiveGeneratorBody<T>)network.Layers[0];
+        body.Level = CurrentResolutionLevel;
+        body.Alpha = _alpha;
+        return body;
+    }
+
+    private ProgressiveDiscriminatorBody<T> DiscriminatorBody()
+    {
+        var body = (ProgressiveDiscriminatorBody<T>)Discriminator.Layers[0];
+        body.Level = CurrentResolutionLevel;
+        body.Alpha = _alpha;
+        return body;
+    }
+
+    internal override int FeatureLayerCount => CurrentResolutionLevel + 1;
+
+    internal override (Tensor<T> Scores, List<Tensor<T>> Features) DiscriminatorFeatures(Tensor<T> images, int[] layers)
+    {
+        var maps = new List<Tensor<T>>();
+        var scores = DiscriminatorBody().Score(images, _stepAlpha ?? One(_alpha), CurrentResolutionLevel, _alpha < 1.0, maps);
+        return (scores, maps.Where((_, level) => Array.IndexOf(layers, level) >= 0).ToList());
+    }
+
+    private Tensor<T> One(double value)
+    {
+        var tensor = new Tensor<T>([1]);
+        Engine.TensorFill(tensor, NumOps.FromDouble(value));
+        return tensor;
+    }
+
+    /// <summary>Runs one training iteration at the size the networks have grown to, and grows them on schedule.</summary>
+    /// <param name="input">The noise, [batch, <see cref="LatentSize"/>].</param>
+    /// <param name="expectedOutput">As many real images of the final size.</param>
+    /// <returns>Always true: the iteration is this model's training step.</returns>
+    /// <exception cref="ArgumentException">Thrown when a shape does not fit.</exception>
+    protected override bool TryApplyLearningRule(Tensor<T> input, Tensor<T> expectedOutput)
+    {
+        var noise = WithBatchAxis(input, InputType.OneDimensional);
+        var images = WithBatchAxis(expectedOutput, InputType.ThreeDimensional);
+        if (noise.Rank != 2 || noise.Shape[1] != LatentSize)
+            throw new ArgumentException($"The noise must be [batch, {LatentSize}]; got [{string.Join(", ", noise._shape)}].", nameof(input));
+        int batch = noise.Shape[0], size = 4 << MaxResolutionLevel;
+        if (images.Rank != 4 || images.Shape[0] != batch || images.Shape[1] != _options.ImageChannels || images.Shape[2] != size || images.Shape[3] != size)
+            throw new ArgumentException(
+                $"The images must be [{batch}, {_options.ImageChannels}, {size}, {size}]; got [{string.Join(", ", images._shape)}].", nameof(expectedOutput));
+
+        FollowSchedule();
+        Generator.SetTrainingMode(true);
+        Discriminator.SetTrainingMode(true);
+        var alpha = One(_alpha);
+        var realImages = RealImages(images, alpha);
+        T discriminatorLoss = NumOps.Zero;
+        for (int step = 0; step < _options.CriticIterations; step++)
+            discriminatorLoss = StepDiscriminator(realImages, step == 0 ? noise : GenerateRandomNoiseTensor(batch, LatentSize), alpha);
+        T generatorLoss = StepGenerator(realImages, noise, alpha);
+
+        RecordLosses(discriminatorLoss, generatorLoss);
+        ImagesShown += (long)batch * _options.CriticIterations;
+        if (AveragedGenerator is { } average) GeneratorAverage<T>.Update(average, Generator, _options.AverageDecay);
+        return true;
+    }
+
+    // Shrunk to the current size and, while it fades in, blended with the next smaller one (section 2). The first size has
+    // no smaller one, so neither the networks nor the real images fade there, whatever Alpha is.
+    private Tensor<T> RealImages(Tensor<T> images, Tensor<T> alpha)
+    {
+        using var noGradient = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
+        images = DiscriminatorBody().Shrink(images, MaxResolutionLevel - CurrentResolutionLevel);
+        return CurrentResolutionLevel > 0 && _alpha < 1.0
+            ? ProgressiveGanArchitecture.Blend(Engine, Engine.Upsample(ProgressiveGanArchitecture.Halve(Engine, images), 2, 2), images, alpha)
+            : images;
+    }
+
+    // Only capture the phase, never a training tensor or its arena. Score at the saved resolution
+    // with the current critic weights even when Grow() has changed the public inference resolution.
+    private Func<Tensor<T>, List<Tensor<T>>?, Tensor<T>> CriticAt(int level, double alpha)
+        => (images, features) => DiscriminatorBody().Score(images, One(alpha), level, alpha < 1.0, features);
+
+    private T StepDiscriminator(Tensor<T> realImages, Tensor<T> noise, Tensor<T> alpha)
+    {
+        int level = CurrentResolutionLevel;
+        bool fading = _alpha < 1.0;
+        Tensor<T> fakeImages;
+        using (new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>())
+            fakeImages = Engine.StopGradient(GeneratorBody(Generator).Generate(noise, alpha, level, fading));
+        RememberBatch(realImages, fakeImages, CriticAt(level, _alpha));
+        int[] shape = realImages._shape;
+        int length = realImages.Length;
+        var body = DiscriminatorBody();
+        return Step(Discriminator, StepInputPacking<T>.Pack(realImages, fakeImages, alpha,
+            TrainingObjective<T>.Weight(NumOps.FromDouble(_options.DriftPenalty))), data =>
         {
-            new DenseLayer<T>(initialFeatureMapSize, (IActivationFunction<T>?)new IdentityActivation<T>()),
-            new ReshapeLayer<T>([initialChannels, initialSpatialSize, initialSpatialSize]),
-        };
+            var real = StepInputPacking<T>.Slice(data, 0, shape);
+            var fake = StepInputPacking<T>.Slice(data, length, shape);
+            var fade = StepInputPacking<T>.Slice(data, 2 * length, [1]);
+            Tensor<T> Critic(Tensor<T> images) => body.Score(images, fade, level, fading, null);
+            var realScores = Critic(real);
+            var fakeScores = Critic(fake);
+            var loss = _lossFunction is null
+                ? Engine.TensorSubtract(Mean(fakeScores), Mean(realScores))
+                : Engine.TensorAdd(AdversarialLoss(realScores, targetIsReal: true), AdversarialLoss(fakeScores, targetIsReal: false));
+            if (_options.DriftPenalty > 0.0)
+                loss = Engine.TensorAdd(loss, TrainingObjective<T>.Scale(Mean(Engine.TensorMultiply(realScores, realScores)),
+                    StepInputPacking<T>.Slice(data, 2 * length + 1, [1])));
+            return WithGradientPenalty(loss, real, fake, Critic);
+        });
+    }
 
-        int currentChannels = initialChannels;
-        int currentSize = initialSpatialSize;
-
-        while (currentSize < targetSize)
+    private T StepGenerator(Tensor<T> realImages, Tensor<T> noise, Tensor<T> alpha)
+    {
+        int level = CurrentResolutionLevel;
+        bool fading = _alpha < 1.0, matchFeatures = MatchesFeatures;
+        int[] noiseShape = noise._shape, imageShape = realImages._shape;
+        int noiseLength = noise.Length;
+        var generator = GeneratorBody(Generator);
+        var discriminator = DiscriminatorBody();
+        var data = matchFeatures ? StepInputPacking<T>.Pack(noise, alpha, realImages, FeatureMatchingScale()) : StepInputPacking<T>.Pack(noise, alpha);
+        return Step(Generator, data, packed =>
         {
-            bool isFinal = currentSize * 2 >= targetSize;
-            int nextChannels = isFinal ? imageChannels : Math.Max(imageChannels, currentChannels / 2);
-            IActivationFunction<T> activation = isFinal
-                ? new TanhActivation<T>()
-                : new ReLUActivation<T>();
-
-            layers.Add(new DeconvolutionalLayer<T>(
-                outputDepth: nextChannels,
-                kernelSize: 4,
-                stride: 2,
-                padding: 1,
-                activationFunction: activation));
-
-            if (!isFinal)
+            var fade = StepInputPacking<T>.Slice(packed, noiseLength, [1]);
+            var maps = new List<Tensor<T>>();
+            var generated = generator.Generate(StepInputPacking<T>.Slice(packed, 0, noiseShape), fade, level, fading);
+            var scores = discriminator.Score(generated, fade, level, fading, matchFeatures ? maps : null);
+            var loss = _lossFunction is null ? Engine.TensorNegate(Mean(scores)) : AdversarialLoss(scores, targetIsReal: true);
+            if (!matchFeatures) return loss;
+            var layers = FeatureLayers();
+            _stepAlpha = fade;
+            try
             {
-                layers.Add(new BatchNormalizationLayer<T>());
+                return WithFeatureMatching(loss, StepInputPacking<T>.Slice(packed, noiseLength + 1, imageShape),
+                    maps.Where((_, index) => Array.IndexOf(layers, index) >= 0).ToList(),
+                    StepInputPacking<T>.Slice(packed, noiseLength + 1 + realImages.Length, [1]));
             }
-
-            currentChannels = nextChannels;
-            currentSize *= 2;
-        }
-
-        return new NeuralNetworkArchitecture<T>(
-            InputType.OneDimensional,
-            NeuralNetworkTaskType.Generative,
-            NetworkComplexity.Medium,
-            inputSize: latentSize,
-            outputSize: imageChannels * imageSize * imageSize,
-            layers: layers);
-    }
-
-    /// <summary>
-    /// Builds the paper-faithful discriminator architecture: strided convolutions
-    /// downsample the image, BatchNorm after every conv except the input layer,
-    /// LeakyReLU(0.2) throughout, and a final conv collapses to a single LOGIT (no
-    /// sigmoid; BCE-with-logits is the criterion). Radford 2015 §3.
-    /// </summary>
-    private static NeuralNetworkArchitecture<T> CreateProgressiveGANDiscriminatorArchitecture(
-        int imageChannels,
-        int imageSize,
-        int baseFeatureMaps)
-    {
-        var layers = new List<ILayer<T>>();
-
-        int targetSize = imageSize;
-        int currentSize = targetSize;
-        int currentChannels = baseFeatureMaps;
-
-        layers.Add(new ConvolutionalLayer<T>(
-            outputDepth: baseFeatureMaps,
-            kernelSize: 4,
-            stride: 2,
-            padding: 1,
-            activationFunction: new LeakyReLUActivation<T>(0.2)));
-        currentSize /= 2;
-
-        while (currentSize > 4)
-        {
-            int nextChannels = currentChannels * 2;
-            layers.Add(new ConvolutionalLayer<T>(
-                outputDepth: nextChannels,
-                kernelSize: 4,
-                stride: 2,
-                padding: 1,
-                activationFunction: new IdentityActivation<T>()));
-            layers.Add(new BatchNormalizationLayer<T>());
-            layers.Add(new ActivationLayer<T>((IActivationFunction<T>)new LeakyReLUActivation<T>(0.2)));
-            currentChannels = nextChannels;
-            currentSize /= 2;
-        }
-
-        layers.Add(new ConvolutionalLayer<T>(
-            outputDepth: 1,
-            kernelSize: 4,
-            stride: 1,
-            padding: 0,
-            activationFunction: new IdentityActivation<T>()));
-        layers.Add(new FlattenLayer<T>());
-
-        return new NeuralNetworkArchitecture<T>(
-            InputType.ThreeDimensional,
-            NeuralNetworkTaskType.BinaryClassification,
-            NetworkComplexity.Medium,
-            inputDepth: imageChannels,
-            inputHeight: imageSize,
-            inputWidth: imageSize,
-            outputSize: 1,
-            layers: layers);
-    }
-
-    /// <summary>
-    /// Computes the generator's initial spatial size: 4 for standard power-of-two-times-4
-    /// sizes, otherwise the largest 2..8 factor giving a reasonable number of stages.
-    /// </summary>
-    private static int ComputeInitialSpatialSize(int targetSize)
-    {
-        if (targetSize <= 0)
-        {
-            throw new ArgumentOutOfRangeException(nameof(targetSize), targetSize,
-                "Target image size must be positive.");
-        }
-
-        if (targetSize >= 4 && IsPowerOfTwo(targetSize / 4) && targetSize % 4 == 0)
-        {
-            return 4;
-        }
-
-        for (int numUpsampleLayers = 2; numUpsampleLayers <= 6; numUpsampleLayers++)
-        {
-            int divisor = 1 << numUpsampleLayers;
-            if (targetSize % divisor == 0)
+            finally
             {
-                int initialSize = targetSize / divisor;
-                if (initialSize >= 2 && initialSize <= 8)
-                {
-                    return initialSize;
-                }
+                _stepAlpha = null;
             }
-        }
-
-        return Math.Min(4, targetSize);
+        });
     }
 
-    /// <summary>Checks if a number is a power of two.</summary>
-    private static bool IsPowerOfTwo(int n) => n > 0 && (n & (n - 1)) == 0;
+    private Tensor<T> Mean(Tensor<T> values) => Engine.ReduceMean(values, Enumerable.Range(0, values.Rank).ToArray(), keepDims: false);
+
+    // Each size, with and without fading, has its own compiled steps.
+    private T Step(NeuralNetworkBase<T> network, Tensor<T> data, Func<Tensor<T>, Tensor<T>> loss)
+        => TrainAdversarialStep(network, data, loss, $"{CurrentResolutionLevel} {_alpha < 1.0} {_options.DriftPenalty > 0.0}");
+
+    /// <summary>Generates images of the final size, at the detail the networks have grown to.</summary>
+    /// <param name="input">The noise, [batch, <see cref="LatentSize"/>] or one row.</param>
+    /// <returns>The images.</returns>
+    protected override Tensor<T> PredictCore(Tensor<T> input)
+    {
+        var body = GeneratorBody(AveragedGenerator ?? Generator);
+        var rows = WithBatchAxis(input, InputType.OneDimensional);
+        if (DifferentiablePrediction) return body.Forward(rows);
+        using var noGradient = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
+        return body.Forward(rows).Clone();
+    }
 
     /// <inheritdoc/>
     public override ModelMetadata<T> GetModelMetadata()
     {
-        var metadata = new ModelMetadata<T>
-        {
-            Name = "ProgressiveGAN",
-            Version = "1.0",
-            AdditionalInfo = new Dictionary<string, object>
-            {
-                ["ModelType"] = "ProgressiveGAN",
-                ["LatentSize"] = _latentSize,
-                ["ImageChannels"] = _imageChannels,
-                ["MaxResolutionLevel"] = _maxResolutionLevel,
-                ["CurrentResolutionLevel"] = CurrentResolutionLevel,
-                ["CurrentResolution"] = GetCurrentResolution(),
-                ["BaseFeatureMaps"] = _baseFeatureMaps,
-                ["UseMinibatchStdDev"] = UseMinibatchStdDev,
-                ["UsePixelNormalization"] = UsePixelNormalization
-            }
-        };
-
+        var metadata = base.GetModelMetadata();
+        metadata.Name = "ProgressiveGAN";
         metadata.SetProperty("ModelType", "ProgressiveGAN");
-        metadata.SetProperty("LatentSize", _latentSize);
-        metadata.SetProperty("ImageChannels", _imageChannels);
-        metadata.SetProperty("MaxResolutionLevel", _maxResolutionLevel);
+        metadata.SetProperty("LatentSize", LatentSize);
+        metadata.SetProperty("MaxResolutionLevel", MaxResolutionLevel);
         metadata.SetProperty("CurrentResolutionLevel", CurrentResolutionLevel);
         metadata.SetProperty("CurrentResolution", GetCurrentResolution());
-
+        metadata.SetProperty("ImagesShown", ImagesShown);
         return metadata;
     }
 }
