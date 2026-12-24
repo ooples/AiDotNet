@@ -58,7 +58,8 @@ def training_losses(model):
                 "masks": torch.stack([ellipse(*o[1:]) for o in objects])} for objects in boxes.OBJECTS]
     sizes = [(boxes.HEIGHT, boxes.WIDTH)] * 2
     features = model.backbone(images)
-    proposals, rpn = model.rpn(ImageList(images, sizes), features, targets)
+    # Use the same float64 objectness labels and native-precision cross-check as Faster R-CNN.
+    proposals, rpn = boxes.training_proposals(model, ImageList(images, sizes), features, targets)
     # torchvision resamples the target masks through .to(rois) (float64 here), as the rest of the step.
     _, roi = model.roi_heads(features, proposals, sizes, targets)
     return {**rpn, **roi}
