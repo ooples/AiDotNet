@@ -378,6 +378,7 @@ public partial class AiModelResult<T, TInput, TOutput>
                 metrics: metrics);
         }
 
+        normalizedNewData = ApplySelectedFeaturesForPrediction(normalizedNewData);
         lock (_monteCarloDropoutLock)
         {
             SetMonteCarloMode(mcDropoutLayers, enabled: true);
@@ -609,6 +610,7 @@ public partial class AiModelResult<T, TInput, TOutput>
         var normalizedNewData = PreprocessingInfo?.IsFitted == true
             ? PreprocessingInfo.TransformFeatures(newData)
             : newData;
+        normalizedNewData = ApplySelectedFeaturesForPrediction(normalizedNewData);
         var rng = uq.RandomSeed.HasValue ? RandomHelper.CreateSeededRandom(uq.RandomSeed.Value) : RandomHelper.CreateSecureRandom();
 
         var samples = new List<Tensor<T>>(effectiveSamples);
@@ -715,6 +717,7 @@ public partial class AiModelResult<T, TInput, TOutput>
         var normalizedNewData = PreprocessingInfo?.IsFitted == true
             ? PreprocessingInfo.TransformFeatures(newData)
             : newData;
+        normalizedNewData = ApplySelectedFeaturesForPrediction(normalizedNewData);
         var inputTensor = ConvertToTensorSafe(normalizedNewData, "normalized input data");
 
         var uqResult = estimator.PredictWithUncertainty(inputTensor);

@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Threading.Tasks;
+using AiDotNet.AnomalyDetection.Statistical;
 using AiDotNet.Augmentation;
 using AiDotNet.Augmentation.Tabular;
 using AiDotNet.CrossValidators;
@@ -11,6 +12,7 @@ using AiDotNet.Models.Options;
 using AiDotNet.Models.Results;
 using AiDotNet.Optimizers;
 using AiDotNet.Preprocessing;
+using AiDotNet.Preprocessing.DataPreparation;
 using AiDotNet.Preprocessing.Scalers;
 using AiDotNet.Regression;
 using AiDotNet.Tensors.LinearAlgebra;
@@ -89,6 +91,26 @@ public class FoldPreparationTests
                 Assert.Equal(fold.PredictedValues[i], predictions[i], 8);
             }
         }
+    }
+
+    [Fact]
+    public void Fold_outlier_detection_refits_on_the_current_rows_and_preserves_the_original_detector()
+    {
+        var (x, y) = Data();
+        using var original = new ZScoreDetector<double>(zThreshold: 2.25);
+        original.Fit(x);
+        var fullMeans = original.Means!.ToArray();
+        var operation = new OutlierRemovalOperation<double>(original);
+        int[] rows = Enumerable.Range(0, x.Rows / 2).ToArray();
+        var fold = operation.CopyForFold();
+        using var detector = Assert.IsType<ZScoreDetector<double>>(fold.Detector);
+        Assert.NotSame(original, detector);
+        Assert.Equal(original.ZThreshold, detector.ZThreshold);
+        fold.FitResample(Select(x, rows), Select(y, rows));
+
+        for (int column = 0; column < x.Columns; column++)
+            Assert.Equal(rows.Average(row => x[row, column]), detector.Means![column], 8);
+        Assert.Equal(fullMeans, original.Means!.ToArray());
     }
 
     [Theory(Timeout = 120000)]

@@ -178,6 +178,12 @@ public class NestedCrossValidator<T, TInput, TOutput> : CrossValidatorBase<T, TI
             }
             else
             {
+                // A neural optimizer retains the starting weights. The selected inner model has
+                // already trained on some of the rows about to be held out for early stopping.
+                // Parameter-vector optimizers reseed their own working solution.
+                if (bestModel is AiDotNet.Interfaces.INeuralNetwork<T>)
+                    bestModel = model.DeepCopy();
+
                 // Perform outer fold evaluation using the best model and optimizer
                 var (trainingRows, stoppingRows) = SplitForOptimizer(Enumerable.Range(0, trainIndices.Length).ToArray());
                 prepared = PrepareFold(

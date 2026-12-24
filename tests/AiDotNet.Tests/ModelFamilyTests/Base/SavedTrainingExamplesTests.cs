@@ -52,6 +52,19 @@ public class SavedTrainingExamplesTests
     }
 
     [Fact]
+    public void AShortCloneProbe_StillChecksTheTargetAndAllowsTheCloneComparison()
+    {
+        var input = Tensor(Measured.Take(3).ToArray(), value => value);
+        var target = Tensor(Measured, value => value);
+        void Check(byte[] bytes) => SavedTrainingExamples.Check("Clone", bytes, input, target,
+            Array.Empty<Tensor<double>>(), reason: null, allowShortInput: true);
+
+        Check(new byte[100]);
+        var failure = Assert.ThrowsAny<Exception>(() => Check(Measured.SelectMany(BitConverter.GetBytes).ToArray()));
+        Assert.Contains("training target", failure.Message);
+    }
+
+    [Fact]
     public void A_batch_that_was_cached_after_preprocessing_is_found()
     {
         var input = Tensor(Measured, value => value);

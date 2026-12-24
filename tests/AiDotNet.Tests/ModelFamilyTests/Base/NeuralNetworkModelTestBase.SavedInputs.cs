@@ -19,5 +19,5 @@ public abstract partial class NeuralNetworkModelTestBase<T>
     private void AssertSavedNetworkHasNoTrainingExample(INeuralNetworkModel<T> network, Tensor<T> input, Tensor<T> target)
         => SavedTrainingExamples.Check(
             network.GetType().Name, network.Serialize(), input, target,
-            SavedTrainingExamples.Preprocessed(network, input), SavesTrainingExamplesBecause);
+            SavedTrainingExamples.Preprocessed(network, input), SavesTrainingExamplesBecause, allowShortInput: true);
 }
