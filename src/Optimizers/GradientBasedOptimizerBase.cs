@@ -4602,6 +4602,7 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
         // A sharded step updates segments, so its rates all come from the parameter factors.
         var learningRateGroups = _segmentParameters is null ? CaptureLearningRateGroups(context) : null;
         _stepLearningRateGroups = learningRateGroups;
+        _stepParameterRates = parameterRates;
         _stepNoGrad = new NoGradScope<T>();
         // GPU setup (batch scope, scalar upload) runs inside the protected region: if it throws, the finally still
         // disposes the step's no-grad scope, so later training work is not left running without gradient recording.
@@ -4670,6 +4671,7 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
                 _stepNoGrad?.Dispose();
                 _stepNoGrad = null;
                 _stepLearningRateGroups = null;
+                _stepParameterRates = null;
                 if (_layerStatistics is not null)
                 {
                     // Close this step's capture and open the next one (fresh row samples, per-step requests).
@@ -5368,10 +5370,13 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
     /// <summary>The learning-rate groups of the step in progress; null outside a step or when no layer declares a policy.</summary>
     private List<(LayerBase<T> Layer, Vector<T> Before, double Factor, IReadOnlyList<(int Offset, int Length, double Factor)>? Segments)>? _stepLearningRateGroups;
 
+    // The running step's rate factors by parameter (layer-wise decay), or null.
+    private Dictionary<Tensor<T>, double>? _stepParameterRates;
+
     /// <summary>
     /// The factor the step's layer learning-rate policies will apply to <paramref name="parameter"/>'s change after
     /// <see cref="StepCore"/> returns: the product of the relative factors of every group whose layer (or a sub-layer of
-    /// it) owns the tensor. 1 outside a step or when no policy covers it.
+    /// it) owns the tensor, and of its layer-wise decay. 1 outside a step or when no policy covers it.
     /// </summary>
     /// <remarks>
     /// An optimizer that bounds the size of the change it writes (a trust region) divides its bound by this factor, so
@@ -5381,9 +5386,9 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
     /// which vary within one parameter vector.</exception>
     private protected double LayerLearningRateFactor(Tensor<T> parameter)
     {
+        double factor = _stepParameterRates is not null && _stepParameterRates.TryGetValue(parameter, out double own) ? own : 1.0;
         var groups = _stepLearningRateGroups;
-        if (groups is null) return 1.0;
-        double factor = 1.0;
+        if (groups is null) return factor;
         foreach (var (layer, _, groupFactor, segments) in groups)
         {
             if (!LayerOwnsTensor(layer, parameter)) continue;

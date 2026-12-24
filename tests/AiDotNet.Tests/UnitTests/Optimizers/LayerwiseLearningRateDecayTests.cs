@@ -278,6 +278,41 @@ public class LayerwiseLearningRateDecayTests
         Assert.Equal(WeightDecay, after.WeightDecays[after.Assignments[1]]);
     }
 
+    /// <summary>Plain SGD that records the rate factor each parameter is said to train at during the step.</summary>
+    private sealed class FactorProbe(StochasticGradientDescentOptimizerOptions<double, Tensor<double>, Tensor<double>> options)
+        : StochasticGradientDescentOptimizer<double, Tensor<double>, Tensor<double>>(null, options)
+    {
+        public Dictionary<Tensor<double>, double> Seen { get; } =
+            new(AiDotNet.Helpers.TensorReferenceComparer<Tensor<double>>.Instance);
+
+        protected override void StepCore(TapeStepContext<double> context)
+        {
+            foreach (var parameter in context.Parameters) Seen[parameter] = LayerLearningRateFactor(parameter);
+            base.StepCore(context);
+        }
+    }
+
+    /// <summary>An optimizer that bounds its own change divides the bound by this factor, so it has to know the decay.</summary>
+    [Fact]
+    public void AStepKnowsTheFactorOfEachParameter() => Run(false, () =>
+    {
+        var probe = new FactorProbe(new StochasticGradientDescentOptimizerOptions<double, Tensor<double>, Tensor<double>>
+        {
+            InitialLearningRate = Rate, EnableGradientClipping = false, LayerwiseLearningRateDecay = LayerDecay,
+        });
+        var model = Twin(null, probe);
+        var (x, y) = Batch(model, 0);
+        model.Train(x, y);
+
+        var expected = model.LearningRateDepthFactors(LayerDecay);
+        Assert.NotNull(expected);
+        if (expected is null) return;
+        Assert.NotEmpty(probe.Seen);
+        Assert.Contains(probe.Seen.Values, factor => factor < 1.0);
+        foreach (var entry in probe.Seen)
+            Assert.Equal(expected.TryGetValue(entry.Key, out double factor) ? factor : 1.0, entry.Value, 12);
+    });
+
     /// <summary>L2 regularization that spares biases and norms compiles, and trains as on the eager tape.</summary>
     [Fact]
     public void L2WithExemptParameters_CompilesToTheEagerResult()
