@@ -201,6 +201,34 @@ public class RLAgentTrainingBehaviourTests
         Assert.False(double.IsNaN(loss) || double.IsInfinity(loss), $"REINFORCE loss {loss} is not finite.");
     }
 
+    // StepsPerUpdate gathers whole episodes: with 5, two episodes of 3 steps make one update, at the end of the second.
+    [Theory]
+    [InlineData(1, new[] { 3, 6 })]
+    [InlineData(5, new[] { 6 })]
+    public void REINFORCE_LearnsFromWholeEpisodesOfAtLeastStepsPerUpdate(int stepsPerUpdate, int[] expectedUpdates)
+    {
+        var agent = new AiDotNet.ReinforcementLearning.Agents.REINFORCE.REINFORCEAgent<double>(new REINFORCEOptions<double>
+        {
+            StateSize = 2,
+            ActionSize = 2,
+            StepsPerUpdate = stepsPerUpdate,
+            Seed = 3,
+        });
+        var updates = new List<int>();
+        var state = new Vector<double>(new[] { 0.3, -0.2 });
+        var action = new Vector<double>(new[] { 1.0, 0.0 });
+
+        for (int step = 1; step <= 6; step++)
+        {
+            var before = agent.GetParameters().ToArray();
+            agent.StoreExperience(state, action, 1.0, state, done: step % 3 == 0);
+            agent.Train();
+            if (!before.SequenceEqual(agent.GetParameters().ToArray())) updates.Add(step);
+        }
+
+        Assert.Equal(expectedUpdates, updates);
+    }
+
     // ── PPO gradient-norm clipping (Schulman et al. 2017 reference settings: max_grad_norm 0.5) ──────────────────
 
     [Fact]
