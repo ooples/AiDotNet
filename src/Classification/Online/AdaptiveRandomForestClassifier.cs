@@ -86,7 +86,28 @@ public partial class AdaptiveRandomForestClassifier<T> : ClassifierBase<T>, IOnl
 
     /// <inheritdoc/>
     public override ModelOptions GetOptions() => _options;
-    private readonly Random _random;
+
+    /// <summary>The ensemble's random numbers; null until the first draw.</summary>
+    private Random? _random;
+
+    /// <summary>
+    /// The stream starts with the ensemble and runs on through later batches. A loaded model starts it again from its
+    /// recorded seed.
+    /// </summary>
+    private Random Draws
+    {
+        get
+        {
+            if (_random is null)
+            {
+                _random = AiDotNet.Helpers.FitSeed.Start(UsedSeed ?? _options.Seed, out int usedSeed);
+                UsedSeed = usedSeed;
+            }
+
+            return _random;
+        }
+    }
+
     private readonly List<T> _knownClasses;
     private readonly List<TreeMember> _ensemble;
 
@@ -159,9 +180,6 @@ public partial class AdaptiveRandomForestClassifier<T> : ClassifierBase<T>, IOnl
         : base(options)
     {
         _options = options ?? new AdaptiveRandomForestOptions<T>();
-        _random = _options.Seed.HasValue
-            ? RandomHelper.CreateSeededRandom(_options.Seed.Value)
-            : RandomHelper.CreateSecureRandom();
         _knownClasses = new List<T>();
         _ensemble = new List<TreeMember>();
     }
@@ -461,7 +479,7 @@ public partial class AdaptiveRandomForestClassifier<T> : ClassifierBase<T>, IOnl
             TieThreshold = _options.TieThreshold,
             MaxDepth = _options.MaxTreeDepth,
             NumBins = _options.NumBins,
-            Seed = _random.Next()
+            Seed = Draws.Next()
         };
 
         return new HoeffdingTreeClassifier<T>(treeOptions);
@@ -512,7 +530,7 @@ public partial class AdaptiveRandomForestClassifier<T> : ClassifierBase<T>, IOnl
         do
         {
             k++;
-            p *= _random.NextDouble();
+            p *= Draws.NextDouble();
         } while (p > L);
 
         return k - 1;
@@ -522,7 +540,7 @@ public partial class AdaptiveRandomForestClassifier<T> : ClassifierBase<T>, IOnl
     {
         for (int i = array.Length - 1; i > 0; i--)
         {
-            int j = _random.Next(i + 1);
+            int j = Draws.Next(i + 1);
             (array[i], array[j]) = (array[j], array[i]);
         }
     }

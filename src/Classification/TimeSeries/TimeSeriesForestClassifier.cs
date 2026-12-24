@@ -80,7 +80,6 @@ public partial class TimeSeriesForestClassifier<T> : ClassifierBase<T>, ITimeSer
 
     /// <inheritdoc/>
     public override ModelOptions GetOptions() => _options;
-    private readonly Random _random;
     private List<IntervalTree>? _trees;
     private bool _isFitted;
 
@@ -133,9 +132,6 @@ public partial class TimeSeriesForestClassifier<T> : ClassifierBase<T>, ITimeSer
         : base(options)
     {
         _options = options ?? new TimeSeriesForestOptions<T>();
-        _random = _options.Seed.HasValue
-            ? RandomHelper.CreateSeededRandom(_options.Seed.Value)
-            : RandomHelper.CreateSecureRandom();
     }
 
     /// <inheritdoc />
@@ -168,6 +164,8 @@ public partial class TimeSeriesForestClassifier<T> : ClassifierBase<T>, ITimeSer
             Math.Max(_options.MinIntervalLength, (int)(seqLen * _options.MinIntervalFraction))));
         int maxInterval = Math.Min(seqLen, Math.Max(minInterval, (int)(seqLen * _options.MaxIntervalFraction)));
 
+        var random = AiDotNet.Helpers.FitSeed.Start(_options.Seed, out int usedSeed);
+        UsedSeed = usedSeed;
         _trees = new List<IntervalTree>(_options.NumTrees);
 
         // Deng et al. 2013: each tree sees sqrt(m) random intervals, summarized by mean, standard deviation and
@@ -185,18 +183,18 @@ public partial class TimeSeriesForestClassifier<T> : ClassifierBase<T>, ITimeSer
                 // The start first, then the length, as sktime's _get_intervals draws them: start ~ U{0, ..., m - min - 1},
                 // length = max(min, U{0, ..., m - start - 2}), capped at the maximum interval length. Drawing the length
                 // first and then a start that fits it gave a different spread of intervals.
-                starts[k] = _random.Next(0, Math.Max(1, seqLen - minInterval));
+                starts[k] = random.Next(0, Math.Max(1, seqLen - minInterval));
                 int room = seqLen - starts[k];
-                int drawn = minInterval < room ? Math.Max(minInterval, _random.Next(0, Math.Max(1, room - 1))) : minInterval;
+                int drawn = minInterval < room ? Math.Max(minInterval, random.Next(0, Math.Max(1, room - 1))) : minInterval;
                 int intervalLength = Math.Min(Math.Min(maxInterval, room), Math.Max(minInterval, drawn));
                 ends[k] = starts[k] + intervalLength;
-                channels[k] = _random.Next(0, NumChannels);
+                channels[k] = random.Next(0, NumChannels);
             }
 
             var tree = new IntervalTree { IntervalStarts = starts, IntervalEnds = ends, ChannelIndices = channels };
             var features = TreeFeatures(sequences, tree);
             var rows = new Tensor<int>(Enumerable.Range(0, numSamples).ToArray(), new[] { numSamples });
-            tree.Root = BuildTree(features, oneHotLabels, rows, 0);
+            tree.Root = BuildTree(features, oneHotLabels, rows, 0, random);
             _trees.Add(tree);
         }
 
@@ -329,7 +327,7 @@ public partial class TimeSeriesForestClassifier<T> : ClassifierBase<T>, ITimeSer
             engine.TensorBroadcastTo(engine.Reshape(classes.AsTensor(), new[] { 1, classes.Length }), shape));
     }
 
-    private DecisionTreeNode BuildTree(Matrix<T> features, Tensor<T> oneHot, Tensor<int> rows, int depth)
+    private DecisionTreeNode BuildTree(Matrix<T> features, Tensor<T> oneHot, Tensor<int> rows, int depth, Random random)
     {
         var engine = AiDotNetEngine.Current;
         int n = rows.Length;
@@ -344,7 +342,7 @@ public partial class TimeSeriesForestClassifier<T> : ClassifierBase<T>, ITimeSer
             return CreateLeafNode(y);
         }
 
-        var (bestFeature, bestThreshold, found) = FindBestSplit(x, y, _random);
+        var (bestFeature, bestThreshold, found) = FindBestSplit(x, y, random);
         if (!found)
         {
             return CreateLeafNode(y);
@@ -361,8 +359,8 @@ public partial class TimeSeriesForestClassifier<T> : ClassifierBase<T>, ITimeSer
             FeatureIndex = bestFeature,
             Threshold = bestThreshold,
             IsLeaf = false,
-            Left = BuildTree(features, oneHot, left, depth + 1),
-            Right = BuildTree(features, oneHot, right, depth + 1)
+            Left = BuildTree(features, oneHot, left, depth + 1, random),
+            Right = BuildTree(features, oneHot, right, depth + 1, random)
         };
     }
 

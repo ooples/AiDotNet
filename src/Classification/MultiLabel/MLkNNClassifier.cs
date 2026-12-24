@@ -75,7 +75,6 @@ public partial class MLkNNClassifier<T> : MultiLabelClassifierBase<T>
 
     /// <inheritdoc/>
     public override ModelOptions GetOptions() => _options;
-    private readonly Random _random;
     [AiDotNet.Attributes.FittedParameter]
     private Matrix<T> _trainFeatures = new Matrix<T>(0, 0);
     [AiDotNet.Attributes.FittedParameter]
@@ -97,9 +96,6 @@ public partial class MLkNNClassifier<T> : MultiLabelClassifierBase<T>
         : base()
     {
         _options = options ?? new MLkNNOptions<T>();
-        _random = _options.RandomSeed.HasValue
-            ? RandomHelper.CreateSeededRandom(_options.RandomSeed.Value)
-            : RandomHelper.CreateSecureRandom();
     }
 
     /// <inheritdoc />

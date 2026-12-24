@@ -57,6 +57,7 @@ public class NeuralNetworkRegressionActivationDerivativeTests
     {
         var model = new NeuralNetworkRegression<double>(new NeuralNetworkRegressionOptions<double, Matrix<double>, Vector<double>>
         {
+            Seed = 42,
             LayerSizes = new List<int> { 2, 4, 1 },
             Epochs = 20,
             BatchSize = 64,

@@ -129,9 +129,9 @@ public partial class EasyEnsembleClassifier<T> : ClassifierBase<T>
     private readonly string _samplingStrategy;
 
     /// <summary>
-    /// Random number generator.
+    /// The configured seed, or null to draw a new one for every fit.
     /// </summary>
-    private readonly Random _random;
+    private readonly int? _seed;
 
     /// <summary>
     /// Whether to use soft voting (probability averaging) vs hard voting.
@@ -189,9 +189,7 @@ public partial class EasyEnsembleClassifier<T> : ClassifierBase<T>
         _samplingStrategy = samplingStrategy;
         _softVoting = softVoting;
         _subClassifiers = [];
-        _random = seed.HasValue
-            ? RandomHelper.CreateSeededRandom(seed.Value)
-            : RandomHelper.CreateSecureRandom();
+        _seed = seed;
     }
 
     /// <summary>
@@ -231,6 +229,8 @@ public partial class EasyEnsembleClassifier<T> : ClassifierBase<T>
         }
 
         _subClassifiers.Clear();
+        var random = AiDotNet.Helpers.FitSeed.Start(_seed, out int usedSeed);
+        UsedSeed = usedSeed;
 
         // Group samples by class
         var classSamples = new Dictionary<int, List<int>>();
@@ -265,7 +265,7 @@ public partial class EasyEnsembleClassifier<T> : ClassifierBase<T>
         for (int s = 0; s < _nSubsets; s++)
         {
             // Create balanced subset
-            var subsetIndices = CreateBalancedSubset(classSamples, minoritySize, minorityClass);
+            var subsetIndices = CreateBalancedSubset(classSamples, minoritySize, minorityClass, random);
 
             // Extract subset data
             var (subX, subY) = SelectSamples(x, y, subsetIndices);
@@ -286,13 +286,14 @@ public partial class EasyEnsembleClassifier<T> : ClassifierBase<T>
     /// <param name="classSamples">Samples grouped by class.</param>
     /// <param name="samplesPerClass">Target samples per class.</param>
     /// <param name="minorityClass">Index of minority class.</param>
+    /// <param name="random">The fit's random numbers.</param>
     /// <returns>Indices of selected samples.</returns>
     /// <remarks>
     /// <para><b>For Beginners:</b> Keeps all minority samples and randomly selects an equal
     /// number from each majority class. This creates a balanced training set.</para>
     /// </remarks>
     private int[] CreateBalancedSubset(Dictionary<int, List<int>> classSamples,
-        int samplesPerClass, int minorityClass)
+        int samplesPerClass, int minorityClass, Random random)
     {
         var selected = new List<int>();
 
@@ -325,7 +326,7 @@ public partial class EasyEnsembleClassifier<T> : ClassifierBase<T>
             else
             {
                 // Undersample majority class using the computed target
-                var shuffled = samples.OrderBy(_ => _random.Next()).Take(targetSamples).ToList();
+                var shuffled = samples.OrderBy(_ => random.Next()).Take(targetSamples).ToList();
                 selected.AddRange(shuffled);
             }
         }

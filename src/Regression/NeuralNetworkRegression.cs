@@ -80,17 +80,20 @@ public partial class NeuralNetworkRegression<T> : NonLinearRegressionBase<T>
     /// <summary>Standard deviation of the training targets; one when they are constant.</summary>
     private T _targetScale;
 
-    /// <summary>Seed for the mini-batch shuffler when Options.Seed is not set (Seed + 1 otherwise), so training is reproducible by default.</summary>
-    private const int ShuffleSeed = 42;
-
-    /// <summary>Reused shuffler; created lazily so the sequence continues across epochs.</summary>
+    /// <summary>
+    /// Reused mini-batch shuffler, one past the network's seed; created lazily so the sequence continues across epochs.
+    /// </summary>
     private Random? _shuffleRandom;
-
-    /// <summary>Seed for weight initialization when Options.Seed is not set, so two runs build the same starting network.</summary>
-    private const int InitializationSeed = 1337;
 
     /// <summary>Reused initializer, so re-initializing layers continues the same sequence.</summary>
     private Random? _initializationRandom;
+
+    /// <summary>
+    /// The seed the network was started from. Training goes on from the current weights, so it is drawn once per
+    /// network, not again when the same network is trained further.
+    /// </summary>
+    private int NetworkSeed => UsedSeed ??= AiDotNet.Helpers.FitSeed.Choose(_options.Seed);
+
     private Vector<T>? _olsCoefficients;
 
 
@@ -198,7 +201,7 @@ public partial class NeuralNetworkRegression<T> : NonLinearRegressionBase<T>
             // data produce identical networks. Matrix.CreateRandom and Vector.CreateRandom draw
             // from an unseeded generator, which made training irreproducible and showed up as an
             // intermittently failing training-versus-test error comparison.
-            _initializationRandom ??= RandomHelper.CreateSeededRandom(_options.Seed ?? InitializationSeed);
+            _initializationRandom ??= RandomHelper.CreateSeededRandom(NetworkSeed);
 
             // Glorot and Bengio (2010) uniform: U(-a, a) with a = sqrt(6 / (fan_in + fan_out)), variance 2 / (fan_in + fan_out).
             double scaleValue = Math.Sqrt(6.0 / (inputSize + outputSize));
@@ -396,7 +399,7 @@ public partial class NeuralNetworkRegression<T> : NonLinearRegressionBase<T>
         // produce different networks, which showed up as an intermittently failing
         // training-versus-test error comparison. A fresh instance per call would also discard the
         // sequence between epochs, so the shuffler is created once and reused.
-        _shuffleRandom ??= RandomHelper.CreateSeededRandom(_options.Seed is int seed ? unchecked(seed + 1) : ShuffleSeed);
+        _shuffleRandom ??= RandomHelper.CreateSeededRandom(unchecked(NetworkSeed + 1));
         var random = _shuffleRandom;
         int n = array.Length;
         for (int i = n - 1; i > 0; i--)

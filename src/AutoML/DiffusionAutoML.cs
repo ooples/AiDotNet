@@ -269,8 +269,11 @@ namespace AiDotNet.AutoML
     public class DiffusionAutoML<T> : AutoMLModelBase<T, Tensor<T>, Tensor<T>>
     {
         private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
-        private readonly Random _random;
+        private Random _random;
         private readonly int? _seed;
+
+        /// <summary>The seed of the current search.</summary>
+        private int SearchSeed => UsedSeed ??= AiDotNet.Helpers.FitSeed.Choose(_seed);
 
         /// <summary>
         /// Gets the best diffusion configuration found during search.
@@ -303,9 +306,8 @@ namespace AiDotNet.AutoML
         public DiffusionAutoML(int? seed = null)
         {
             _seed = seed;
-            _random = seed.HasValue
-                ? RandomHelper.CreateSeededRandom(seed.Value)
-                : RandomHelper.CreateSecureRandom();
+            _random = AiDotNet.Helpers.FitSeed.Start(seed, out int usedSeed);
+            UsedSeed = usedSeed;
 
             // Set default search space
             SetSearchSpace(GetDefaultDiffusionSearchSpace());
@@ -326,6 +328,8 @@ namespace AiDotNet.AutoML
             CancellationToken cancellationToken = default)
         {
             Status = AutoMLStatus.Running;
+            _random = AiDotNet.Helpers.FitSeed.Start(_seed, out int usedSeed);
+            UsedSeed = usedSeed;
             var stopwatch = Stopwatch.StartNew();
 
             try
@@ -447,11 +451,8 @@ namespace AiDotNet.AutoML
                 }
             }
 
-            // Add seed if configured
-            if (_seed.HasValue)
-            {
-                parameters["Seed"] = _seed.Value + _trialHistory.Count;
-            }
+            // Each trial has its own seed, derived from the search's.
+            parameters["Seed"] = unchecked(SearchSeed + _trialHistory.Count);
 
             return Task.FromResult(parameters);
         }
@@ -542,7 +543,7 @@ namespace AiDotNet.AutoML
                 ["BaseChannels"] = 128,
                 ["NumResBlocks"] = 2,
                 ["LatentDim"] = 4,
-                ["Seed"] = _seed ?? 42
+                ["Seed"] = SearchSeed
             };
         }
 
@@ -651,7 +652,7 @@ namespace AiDotNet.AutoML
 
             return Task.Run(() =>
             {
-                var samples = diffusion.GenerateConditioned(validationInputs, _seed ?? 0);
+                var samples = diffusion.GenerateConditioned(validationInputs, SearchSeed);
                 if (samples.Length != validationTargets.Length)
                 {
                     throw new ArgumentException(

@@ -9,7 +9,7 @@ namespace AiDotNet.Tests.ModelFamilyTests.Regression;
 public class NeuralNetworkRegressionTests : RegressionModelTestBase
 {
     protected override IFullModel<double, Matrix<double>, Vector<double>> CreateModel()
-        => new NeuralNetworkRegression<double>();
+        => new NeuralNetworkRegression<double>(new NeuralNetworkRegressionOptions<double, Matrix<double>, Vector<double>> { Seed = 42 });
 
     protected override string? Reference =>
         "sklearn.neural_network.MLPRegressor((10,), relu, adam lr=0.001, batch 32, 100 epochs, shuffle=True) on raw X, standardized y";

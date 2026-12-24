@@ -125,11 +125,6 @@ public partial class MixedEffectsModel<T> : NonLinearRegressionBase<T>
     public override ModelOptions GetOptions() => _options;
 
     /// <summary>
-    /// Random number generator.
-    /// </summary>
-    private readonly Random _random;
-
-    /// <summary>
     /// Initializes a new instance of Mixed-Effects Model.
     /// </summary>
     /// <param name="options">Configuration options.</param>
@@ -140,7 +135,6 @@ public partial class MixedEffectsModel<T> : NonLinearRegressionBase<T>
     {
         _options = options ?? new MixedEffectsModelOptions();
         _residualVariance = NumOps.One;
-        _random = _options.Seed.HasValue ? RandomHelper.CreateSeededRandom(_options.Seed.Value) : RandomHelper.CreateSecureRandom();
     }
 
     /// <summary>

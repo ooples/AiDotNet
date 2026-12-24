@@ -149,9 +149,9 @@ public partial class BalancedBaggingClassifier<T> : ClassifierBase<T>
     private readonly bool _bootstrapMinority;
 
     /// <summary>
-    /// Random number generator.
+    /// The configured seed, or null to draw a new one for every fit.
     /// </summary>
-    private readonly Random _random;
+    private readonly int? _seed;
 
     /// <summary>
     /// Initializes a new instance of BalancedBaggingClassifier.
@@ -189,9 +189,7 @@ public partial class BalancedBaggingClassifier<T> : ClassifierBase<T>
         _samplingRatio = samplingRatio;
         _bootstrapMinority = bootstrapMinority;
         _baseClassifiers = [];
-        _random = seed.HasValue
-            ? RandomHelper.CreateSeededRandom(seed.Value)
-            : RandomHelper.CreateSecureRandom();
+        _seed = seed;
     }
 
     /// <summary>
@@ -230,6 +228,8 @@ public partial class BalancedBaggingClassifier<T> : ClassifierBase<T>
         TaskType = InferTaskType(y);
 
         _baseClassifiers.Clear();
+        var random = AiDotNet.Helpers.FitSeed.Start(_seed, out int usedSeed);
+        UsedSeed = usedSeed;
 
         // Group samples by class
         var classSamples = new Dictionary<int, List<int>>();
@@ -256,7 +256,7 @@ public partial class BalancedBaggingClassifier<T> : ClassifierBase<T>
         for (int t = 0; t < _nEstimators; t++)
         {
             // Create balanced bootstrap sample
-            var sampleIndices = CreateBalancedBootstrap(classSamples, minoritySize, majoritySampleSize);
+            var sampleIndices = CreateBalancedBootstrap(classSamples, minoritySize, majoritySampleSize, random);
 
             // Build decision tree on balanced sample
             var tree = BuildTree(features, y, sampleIndices, 0);
@@ -270,13 +270,14 @@ public partial class BalancedBaggingClassifier<T> : ClassifierBase<T>
     /// <param name="classSamples">Samples grouped by class.</param>
     /// <param name="minoritySize">Number of samples from minority class.</param>
     /// <param name="majoritySampleSize">Number of samples from majority class.</param>
+    /// <param name="random">The fit's random numbers.</param>
     /// <returns>Indices of selected samples.</returns>
     /// <remarks>
     /// <para><b>For Beginners:</b> Creates a training set where classes are balanced according
     /// to the sampling ratio. Uses bootstrap (with replacement) sampling.</para>
     /// </remarks>
     private int[] CreateBalancedBootstrap(Dictionary<int, List<int>> classSamples,
-        int minoritySize, int majoritySampleSize)
+        int minoritySize, int majoritySampleSize, Random random)
     {
         var selected = new List<int>();
         // Find minority class (compatible with .NET Framework 4.7.1)
@@ -291,14 +292,14 @@ public partial class BalancedBaggingClassifier<T> : ClassifierBase<T>
                 // Bootstrap sampling (with replacement)
                 for (int i = 0; i < sampleSize; i++)
                 {
-                    int idx = _random.Next(samples.Count);
+                    int idx = random.Next(samples.Count);
                     selected.Add(samples[idx]);
                 }
             }
             else
             {
                 // Without replacement for minority if bootstrapMinority is false
-                var shuffled = samples.OrderBy(_ => _random.Next()).Take(sampleSize);
+                var shuffled = samples.OrderBy(_ => random.Next()).Take(sampleSize);
                 selected.AddRange(shuffled);
             }
         }

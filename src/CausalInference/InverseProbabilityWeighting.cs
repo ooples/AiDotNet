@@ -180,6 +180,8 @@ public partial class InverseProbabilityWeighting<T> : CausalModelBase<T>
     {
         ValidateFitData(x, treatment);
         NumFeatures = x.Columns;
+        // A new fit has a new seed, drawn when a standard error first needs one.
+        UsedSeed = null;
 
         // Cache data for predictions
         _cachedFeatures = x;

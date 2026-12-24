@@ -77,7 +77,6 @@ public partial class HoeffdingTreeClassifier<T> : ClassifierBase<T>, IOnlineClas
 
     /// <inheritdoc/>
     public override ModelOptions GetOptions() => _options;
-    private readonly Random _random;
     private HoeffdingNode? _root;
     private readonly List<T> _knownClasses;
 
@@ -230,9 +229,6 @@ public partial class HoeffdingTreeClassifier<T> : ClassifierBase<T>, IOnlineClas
         if (_options.NumBins <= 1)
             throw new ArgumentOutOfRangeException(nameof(options), "NumBins must be > 1.");
 
-        _random = _options.Seed.HasValue
-            ? RandomHelper.CreateSeededRandom(_options.Seed.Value)
-            : RandomHelper.CreateSecureRandom();
         _knownClasses = new List<T>();
         _root = CreateLeaf(0);
     }

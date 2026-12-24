@@ -156,9 +156,9 @@ public partial class BalancedRandomForestClassifier<T> : ClassifierBase<T>
     private readonly string _samplingStrategy;
 
     /// <summary>
-    /// Random number generator.
+    /// The configured seed, or null to draw a new one for every fit.
     /// </summary>
-    private readonly Random _random;
+    private readonly int? _seed;
 
     /// <summary>
     /// Whether to use bootstrap sampling (with replacement).
@@ -208,9 +208,7 @@ public partial class BalancedRandomForestClassifier<T> : ClassifierBase<T>
         _samplingStrategy = samplingStrategy;
         _bootstrap = bootstrap;
         _trees = [];
-        _random = seed.HasValue
-            ? RandomHelper.CreateSeededRandom(seed.Value)
-            : RandomHelper.CreateSecureRandom();
+        _seed = seed;
     }
 
     /// <summary>
@@ -249,6 +247,8 @@ public partial class BalancedRandomForestClassifier<T> : ClassifierBase<T>
         TaskType = InferTaskType(y);
 
         _trees.Clear();
+        var random = AiDotNet.Helpers.FitSeed.Start(_seed, out int usedSeed);
+        UsedSeed = usedSeed;
 
         // Group samples by class
         var classSamples = new Dictionary<int, List<int>>();
@@ -278,10 +278,10 @@ public partial class BalancedRandomForestClassifier<T> : ClassifierBase<T>
         for (int t = 0; t < _nEstimators; t++)
         {
             // Create balanced bootstrap sample
-            var sampleIndices = CreateBalancedBootstrap(classSamples, minoritySize);
+            var sampleIndices = CreateBalancedBootstrap(classSamples, minoritySize, random);
 
             // Build tree on balanced sample
-            var tree = BuildTree(features, y, sampleIndices, 0, actualMaxFeatures);
+            var tree = BuildTree(features, y, sampleIndices, 0, actualMaxFeatures, random);
             _trees.Add(tree);
         }
     }
@@ -291,13 +291,14 @@ public partial class BalancedRandomForestClassifier<T> : ClassifierBase<T>
     /// </summary>
     /// <param name="classSamples">Samples grouped by class.</param>
     /// <param name="samplesPerClass">Number of samples per class.</param>
+    /// <param name="random">The fit's random numbers.</param>
     /// <returns>Indices of selected samples.</returns>
     /// <remarks>
     /// <para><b>For Beginners:</b> This creates a dataset where each class has the same number
     /// of samples. For minority class, we sample with replacement (might repeat samples).
     /// For majority class, we undersample (use fewer samples).</para>
     /// </remarks>
-    private int[] CreateBalancedBootstrap(Dictionary<int, List<int>> classSamples, int samplesPerClass)
+    private int[] CreateBalancedBootstrap(Dictionary<int, List<int>> classSamples, int samplesPerClass, Random random)
     {
         var selected = new List<int>();
 
@@ -305,7 +306,7 @@ public partial class BalancedRandomForestClassifier<T> : ClassifierBase<T>
         {
             for (int i = 0; i < samplesPerClass; i++)
             {
-                int idx = _random.Next(samples.Count);
+                int idx = random.Next(samples.Count);
                 selected.Add(samples[idx]);
             }
         }
@@ -321,6 +322,7 @@ public partial class BalancedRandomForestClassifier<T> : ClassifierBase<T>
     /// <param name="sampleIndices">Indices of samples to use.</param>
     /// <param name="depth">Current depth.</param>
     /// <param name="maxFeatures">Features to consider per split.</param>
+    /// <param name="random">The fit's random numbers.</param>
     /// <returns>Root node of the tree.</returns>
     /// <remarks>
     /// <para><b>For Beginners:</b> Builds the tree by finding the best split at each node:
@@ -332,7 +334,7 @@ public partial class BalancedRandomForestClassifier<T> : ClassifierBase<T>
     /// </para>
     /// </remarks>
     private DecisionTreeNode BuildTree(Tensor<T> x, Vector<T> y, int[] sampleIndices,
-        int depth, int maxFeatures)
+        int depth, int maxFeatures, Random random)
     {
         // Class distribution, majority class (the first wins ties) and class probabilities
         var engine = Engine;
@@ -358,7 +360,7 @@ public partial class BalancedRandomForestClassifier<T> : ClassifierBase<T>
 
         // Randomly select features to consider
         var featureIndices = Enumerable.Range(0, NumFeatures).ToArray();
-        ShuffleArray(featureIndices);
+        ShuffleArray(featureIndices, random);
         var selectedFeatures = featureIndices.Take(maxFeatures).ToArray();
 
         // Find best split
@@ -377,8 +379,8 @@ public partial class BalancedRandomForestClassifier<T> : ClassifierBase<T>
         var (bestLeftIndices, bestRightIndices) = PartitionByThreshold(x, sampleIndices, bestFeature, bestThreshold);
 
         // Recursively build children
-        var leftChild = BuildTree(x, y, bestLeftIndices, depth + 1, maxFeatures);
-        var rightChild = BuildTree(x, y, bestRightIndices, depth + 1, maxFeatures);
+        var leftChild = BuildTree(x, y, bestLeftIndices, depth + 1, maxFeatures, random);
+        var rightChild = BuildTree(x, y, bestRightIndices, depth + 1, maxFeatures, random);
 
         return new DecisionTreeNode
         {
@@ -395,14 +397,15 @@ public partial class BalancedRandomForestClassifier<T> : ClassifierBase<T>
     /// Shuffles an array in place.
     /// </summary>
     /// <param name="array">Array to shuffle.</param>
+    /// <param name="random">The fit's random numbers.</param>
     /// <remarks>
     /// <para><b>For Beginners:</b> Fisher-Yates shuffle - creates a random permutation of the array.</para>
     /// </remarks>
-    private void ShuffleArray<TArray>(TArray[] array)
+    private void ShuffleArray<TArray>(TArray[] array, Random random)
     {
         for (int i = array.Length - 1; i > 0; i--)
         {
-            int j = _random.Next(i + 1);
+            int j = random.Next(i + 1);
             (array[i], array[j]) = (array[j], array[i]);
         }
     }

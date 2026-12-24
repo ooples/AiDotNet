@@ -142,16 +142,8 @@ public partial class LabelSpreading<T> : SemiSupervisedClassifierBase<T>, IProba
     /// </summary>
     private int _numLabeled;
 
-    /// <summary>
-    /// Random number generator for tie-breaking.
-    /// </summary>
-    private readonly Random _random;
-
     /// <summary>The seed this model was built with, kept so a clone can be built the same way.</summary>
-    /// <remarks>
-    /// The Random built from it cannot be read back, so without this the seed is gone the
-    /// moment the constructor returns and the model cannot be rebuilt from its own state.
-    /// </remarks>
+    /// <remarks>The method itself draws no random numbers.</remarks>
     private readonly int? _seed;
 
 
@@ -176,7 +168,6 @@ public partial class LabelSpreading<T> : SemiSupervisedClassifierBase<T>, IProba
         _maxIterations = 30;
         _tolerance = NumOps.FromDouble(1e-3);
         _alpha = NumOps.FromDouble(0.2);
-        _random = RandomHelper.CreateSecureRandom();
     }
 
     /// <summary>
@@ -214,9 +205,6 @@ public partial class LabelSpreading<T> : SemiSupervisedClassifierBase<T>, IProba
         _alpha = alpha;
 
         _seed = seed;
-        _random = seed.HasValue
-            ? RandomHelper.CreateSeededRandom(seed.Value)
-            : RandomHelper.CreateSecureRandom();
 
         // Validate alpha is in [0, 1]
         if (NumOps.Compare(_alpha, NumOps.Zero) < 0 || NumOps.Compare(_alpha, NumOps.One) > 0)
@@ -586,7 +574,7 @@ public partial class LabelSpreading<T> : SemiSupervisedClassifierBase<T>, IProba
     /// </remarks>
     public override IFullModel<T, Matrix<T>, Vector<T>> WithParameters(Vector<T> parameters)
     {
-        return new LabelSpreading<T>(_kernel, _maxIterations, _tolerance, _alpha, _random.Next());
+        return new LabelSpreading<T>(_kernel, _maxIterations, _tolerance, _alpha, _seed);
     }
 
     /// <summary>

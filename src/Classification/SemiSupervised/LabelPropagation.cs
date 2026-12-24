@@ -123,16 +123,8 @@ public partial class LabelPropagation<T> : SemiSupervisedClassifierBase<T>, IPro
     /// </summary>
     private int _numLabeled;
 
-    /// <summary>
-    /// Random number generator for tie-breaking.
-    /// </summary>
-    private readonly Random _random;
-
     /// <summary>The seed this model was built with, kept so a clone can be built the same way.</summary>
-    /// <remarks>
-    /// The Random built from it cannot be read back, so without this the seed is gone the
-    /// moment the constructor returns and the model cannot be rebuilt from its own state.
-    /// </remarks>
+    /// <remarks>The method itself draws no random numbers.</remarks>
     private readonly int? _seed;
 
 
@@ -155,7 +147,6 @@ public partial class LabelPropagation<T> : SemiSupervisedClassifierBase<T>, IPro
         _kernel = CreateDefaultKernel();
         _maxIterations = 1000;
         _tolerance = NumOps.FromDouble(1e-3);
-        _random = RandomHelper.CreateSecureRandom();
     }
 
     /// <summary>
@@ -187,9 +178,6 @@ public partial class LabelPropagation<T> : SemiSupervisedClassifierBase<T>, IPro
         _tolerance = tolerance;
 
         _seed = seed;
-        _random = seed.HasValue
-            ? RandomHelper.CreateSeededRandom(seed.Value)
-            : RandomHelper.CreateSecureRandom();
     }
 
     #endregion
@@ -553,7 +541,7 @@ public partial class LabelPropagation<T> : SemiSupervisedClassifierBase<T>, IPro
     /// </remarks>
     public override IFullModel<T, Matrix<T>, Vector<T>> WithParameters(Vector<T> parameters)
     {
-        return new LabelPropagation<T>(_kernel, _maxIterations, _tolerance, _random.Next());
+        return new LabelPropagation<T>(_kernel, _maxIterations, _tolerance, _seed);
     }
 
     /// <summary>

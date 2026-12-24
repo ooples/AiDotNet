@@ -161,6 +161,8 @@ public partial class XLearner<T> : CausalModelBase<T>
     {
         int p = features.Columns;
         NumFeatures = p;
+        // A new fit has a new seed, drawn when a standard error first needs one.
+        UsedSeed = null;
 
         var treatmentInt = BinarizeTreatment(treatment);
         ValidateCausalData(features, treatmentInt, outcome);

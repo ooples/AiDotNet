@@ -125,6 +125,8 @@ public partial class SLearner<T> : CausalModelBase<T>
         int n = features.Rows;
         int p = features.Columns;
         NumFeatures = p;
+        // A new fit has a new seed, drawn when a standard error first needs one.
+        UsedSeed = null;
 
         // Fit the same 0/1 indicator that validation accepts and prediction evaluates at; fitting the raw magnitudes
         // (e.g. 0.2 and 0.8) would scale the treatment coefficient away from the 0-to-1 contrast.

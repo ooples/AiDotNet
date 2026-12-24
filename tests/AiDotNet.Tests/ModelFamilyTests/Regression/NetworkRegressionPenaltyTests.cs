@@ -45,6 +45,7 @@ public class NetworkRegressionPenaltyTests
             }, regularization)
             : new NeuralNetworkRegression<double>(new NeuralNetworkRegressionOptions<double, Matrix<double>, Vector<double>>
             {
+                Seed = 42,
                 LayerSizes = new List<int> { 1, 1 }, Epochs = 6000, BatchSize = Rows, LearningRate = 0.002,
             }, regularization);
         model.Train(x, y);

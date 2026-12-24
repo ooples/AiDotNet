@@ -945,8 +945,9 @@ public abstract partial class CausalModelBase<T> : IRecordsUsedSeed, ICausalMode
 
         // A fresh generator per call, not one shared across calls: the point of a seed here is that
         // asking the same fitted model for the same standard error twice gives the same number, and a
-        // generator carried between calls would advance its sequence and quietly break that.
-        var random = AiDotNet.Helpers.FitSeed.Start(RandomSeed, out int usedSeed);
+        // generator carried between calls would advance its sequence and quietly break that. Without a configured seed
+        // it is the one the fit recorded, so UsedSeed keeps describing the fit.
+        var random = AiDotNet.Helpers.FitSeed.Start(RandomSeed ?? UsedSeed, out int usedSeed);
         UsedSeed = usedSeed;
         var estimates = new List<T>();
         var failures = new BootstrapFailures(1);
@@ -1052,7 +1053,7 @@ public abstract partial class CausalModelBase<T> : IRecordsUsedSeed, ICausalMode
 
         // The generator and draws of CalculateBootstrapStandardError, so each estimate sees the resamples it would
         // see alone.
-        var random = AiDotNet.Helpers.FitSeed.Start(RandomSeed, out int usedSeed);
+        var random = AiDotNet.Helpers.FitSeed.Start(RandomSeed ?? UsedSeed, out int usedSeed);
         UsedSeed = usedSeed;
         var collected = estimates.Select(_ => new List<T>()).ToArray();
         // Why resamples were dropped, kept for the error raised when too few survive.

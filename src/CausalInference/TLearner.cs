@@ -132,6 +132,8 @@ public partial class TLearner<T> : CausalModelBase<T>
     public override void Fit(Matrix<T> features, Vector<T> treatment, Vector<T> outcome)
     {
         NumFeatures = features.Columns;
+        // A new fit has a new seed, drawn when a standard error first needs one.
+        UsedSeed = null;
 
         var treatmentInt = BinarizeTreatment(treatment);
         ValidateCausalData(features, treatmentInt, outcome);

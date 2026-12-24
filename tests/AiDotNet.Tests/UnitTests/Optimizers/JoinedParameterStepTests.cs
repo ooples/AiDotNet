@@ -586,6 +586,7 @@ public class JoinedParameterStepTests
         {
             "network" => new NeuralNetworkRegression<double>(new NeuralNetworkRegressionOptions<double, Matrix<double>, Vector<double>>
             {
+                Seed = 42,
                 LayerSizes = new List<int> { 3, 8, 1 },
                 Epochs = 5,
                 OptimizerFactory = _ => NewOptimizer(),

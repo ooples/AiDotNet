@@ -195,6 +195,7 @@ public class OptimizationReviewRegressionTests
         var cloned = clone.Predict(x);
         var restored = new NeuralNetworkRegression<double>(new NeuralNetworkRegressionOptions<double, Matrix<double>, Vector<double>>
         {
+            Seed = 42,
             LayerSizes = [1, 4, 1],
             HiddenActivationFunction = new TanhActivation<double>(),
             OutputActivationFunction = new IdentityActivation<double>(),
@@ -218,6 +219,7 @@ public class OptimizationReviewRegressionTests
         var owners = new List<IFullModel<double, Matrix<double>, Vector<double>>>();
         var options = new NeuralNetworkRegressionOptions<double, Matrix<double>, Vector<double>>
         {
+            Seed = 42,
             LayerSizes = [1, 2, 1],
             OptimizerFactory = owner =>
             {
@@ -359,6 +361,7 @@ public class OptimizationReviewRegressionTests
         var restored = new NeuralNetworkRegression<double>(
             new NeuralNetworkRegressionOptions<double, Matrix<double>, Vector<double>>
             {
+                Seed = 42,
                 LayerSizes = [1, 3, 1],
             });
 

@@ -114,7 +114,7 @@ public partial class PropensityScoreMatching<T> : CausalModelBase<T>
     /// <summary>
     /// Random number generator for tie-breaking.
     /// </summary>
-    private Random _random;
+    private Random? _random;
 
     /// <summary>
     /// Cached treatment vector from fitting.
@@ -190,9 +190,6 @@ public partial class PropensityScoreMatching<T> : CausalModelBase<T>
         _caliper = caliper;
         _withReplacement = withReplacement;
         _matchRatio = matchRatio;
-        _random = seed.HasValue
-            ? RandomHelper.CreateSeededRandom(seed.Value)
-            : RandomHelper.CreateSecureRandom();
     }
 
     /// <summary>
@@ -208,6 +205,8 @@ public partial class PropensityScoreMatching<T> : CausalModelBase<T>
     {
         ValidateFitData(x, treatment);
         NumFeatures = x.Columns;
+        _random = AiDotNet.Helpers.FitSeed.Start(RandomSeed, out int usedSeed);
+        UsedSeed = usedSeed;
 
         // Fit logistic regression for propensity scores
         _propensityCoefficients = FitLogisticRegression(x, treatment);
@@ -619,7 +618,14 @@ public partial class PropensityScoreMatching<T> : CausalModelBase<T>
         var targetIndices = Engine.Reshape(targetCoordinates, new[] { targetCoordinates.Length });
 
         // Shuffle the sources for random matching order (one draw per source, as before)
-        var shuffled = sourceIndices.ToArray().OrderBy(_ => _random.Next()).ToArray();
+        if (_random is null)
+        {
+            _random = AiDotNet.Helpers.FitSeed.Start(RandomSeed ?? UsedSeed, out int usedSeed);
+            UsedSeed = usedSeed;
+        }
+
+        var random = _random;
+        var shuffled = sourceIndices.ToArray().OrderBy(_ => random.Next()).ToArray();
         var sourceScores = Engine.TensorIndexSelect(propensityScores, new Tensor<int>(shuffled, new[] { shuffled.Length }), 0);
         var targetScores = Engine.TensorIndexSelect(propensityScores, targetIndices, 0);
 
@@ -778,9 +784,7 @@ public partial class PropensityScoreMatching<T> : CausalModelBase<T>
                 ? seedToken.ToObject<int>()
                 : null;
         RestoreRandomSeed(restoredSeed);
-        _random = restoredSeed.HasValue
-            ? RandomHelper.CreateSeededRandom(restoredSeed.Value)
-            : RandomHelper.CreateSecureRandom();
+        _random = null;   // started again from the seed at the next draw
 
         var coeffsToken = modelDataObj["PropensityCoefficients"];
         if (coeffsToken is not null)

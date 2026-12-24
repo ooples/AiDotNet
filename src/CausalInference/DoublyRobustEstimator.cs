@@ -190,6 +190,8 @@ public partial class DoublyRobustEstimator<T> : CausalModelBase<T>
     {
         ValidateCausalData(x, treatment, outcome);
         NumFeatures = x.Columns;
+        // Cross-fitting assigns the folds at random; without it, only a standard error draws anything.
+        UsedSeed = _useCrossFitting ? AiDotNet.Helpers.FitSeed.Choose(RandomSeed) : null;
 
         if (_useCrossFitting)
         {
@@ -451,10 +453,9 @@ public partial class DoublyRobustEstimator<T> : CausalModelBase<T>
     private T ComputeDRATE_CrossFit(Matrix<T> x, Vector<int> treatment, Vector<T> outcome)
     {
         int n = x.Rows;
-        // Seeded when the estimator has a seed, so a seeded cross-fit estimate is reproducible.
-        var random = RandomSeed.HasValue
-            ? RandomHelper.CreateSeededRandom(RandomSeed.Value)
-            : RandomHelper.CreateSecureRandom();
+        // The fit's seed, so the same fitted model always gives the same cross-fit estimate.
+        var random = AiDotNet.Helpers.FitSeed.Start(RandomSeed ?? UsedSeed, out int usedSeed);
+        UsedSeed = usedSeed;
 
         // Create fold assignments
         var indices = Enumerable.Range(0, n).OrderBy(i => random.Next()).ToArray();

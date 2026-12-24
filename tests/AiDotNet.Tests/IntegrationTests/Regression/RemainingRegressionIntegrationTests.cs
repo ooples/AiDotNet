@@ -629,6 +629,7 @@ public class RemainingRegressionIntegrationTests
         // Arrange
         var options = new NeuralNetworkRegressionOptions<double, Matrix<double>, Vector<double>>
         {
+            Seed = 42,
             LayerSizes = new List<int> { 1, 10, 1 },
             Epochs = 100,
             LearningRate = 0.01
@@ -650,6 +651,7 @@ public class RemainingRegressionIntegrationTests
         // Arrange - quadratic data y = x^2
         var options = new NeuralNetworkRegressionOptions<double, Matrix<double>, Vector<double>>
         {
+            Seed = 42,
             LayerSizes = new List<int> { 1, 20, 10, 1 },
             Epochs = 200,
             LearningRate = 0.01
@@ -679,6 +681,7 @@ public class RemainingRegressionIntegrationTests
         // Arrange
         var options = new NeuralNetworkRegressionOptions<double, Matrix<double>, Vector<double>>
         {
+            Seed = 42,
             LayerSizes = new List<int> { 1, 5, 1 },
             Epochs = 50
         };

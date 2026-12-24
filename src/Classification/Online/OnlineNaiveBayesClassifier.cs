@@ -94,7 +94,6 @@ public partial class OnlineNaiveBayesClassifier<T> : ClassifierBase<T>, IOnlineC
 
     /// <inheritdoc/>
     public override ModelOptions GetOptions() => _options;
-    private readonly Random _random;
     private readonly List<T> _knownClasses;
     private readonly Dictionary<int, ClassStatistics> _classStats;
 
@@ -127,9 +126,6 @@ public partial class OnlineNaiveBayesClassifier<T> : ClassifierBase<T>, IOnlineC
         : base(options)
     {
         _options = options ?? new OnlineNaiveBayesOptions<T>();
-        _random = _options.Seed.HasValue
-            ? RandomHelper.CreateSeededRandom(_options.Seed.Value)
-            : RandomHelper.CreateSecureRandom();
         _knownClasses = new List<T>();
         _classStats = new Dictionary<int, ClassStatistics>();
     }
