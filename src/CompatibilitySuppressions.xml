@@ -81979,6 +81979,48 @@
   </Suppression>
   <Suppression>
     <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:AiDotNet.Diffusion.DiffusionModelBase`1.Generate(System.Int32[],System.Int32,System.Nullable{System.Int32},AiDotNet.Tensors.LinearAlgebra.Vector{`0})</Target>
+    <Left>lib/net10.0/AiDotNet.dll</Left>
+    <Right>lib/net10.0/AiDotNet.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:AiDotNet.Diffusion.DiffusionModelBase`1.Generate(System.Int32[],System.Int32,System.Nullable{System.Int32},AiDotNet.Tensors.LinearAlgebra.Vector{`0})</Target>
+    <Left>lib/net471/AiDotNet.dll</Left>
+    <Right>lib/net471/AiDotNet.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:AiDotNet.Diffusion.DiffusionModelBase`1.Generate(System.Int32[],System.Int32,System.Nullable{System.Int32},AiDotNet.Tensors.LinearAlgebra.Vector{`0})</Target>
+    <Left>lib/net8.0/AiDotNet.dll</Left>
+    <Right>lib/net8.0/AiDotNet.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:AiDotNet.Diffusion.Audio.AudioLDMModel`1.GenerateAudio(System.String,System.String,System.Nullable{System.Double},System.Int32,System.Double,System.Nullable{System.Int32})</Target>
+    <Left>lib/net10.0/AiDotNet.dll</Left>
+    <Right>lib/net10.0/AiDotNet.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:AiDotNet.Diffusion.Audio.AudioLDMModel`1.GenerateAudio(System.String,System.String,System.Nullable{System.Double},System.Int32,System.Double,System.Nullable{System.Int32})</Target>
+    <Left>lib/net471/AiDotNet.dll</Left>
+    <Right>lib/net471/AiDotNet.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:AiDotNet.Diffusion.Audio.AudioLDMModel`1.GenerateAudio(System.String,System.String,System.Nullable{System.Double},System.Int32,System.Double,System.Nullable{System.Int32})</Target>
+    <Left>lib/net8.0/AiDotNet.dll</Left>
+    <Right>lib/net8.0/AiDotNet.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
     <Target>M:AiDotNet.Diffusion.Extensions.AiModelResultDiffusionExtensions.Generate``3(AiDotNet.Models.Results.AiModelResult{``0,``1,``2},System.Int32[],System.Int32,System.Nullable{System.Int32})</Target>
     <Left>lib/net10.0/AiDotNet.dll</Left>
     <Right>lib/net10.0/AiDotNet.dll</Right>
@@ -82042,21 +82084,21 @@
   </Suppression>
   <Suppression>
     <DiagnosticId>CP0002</DiagnosticId>
-    <Target>M:AiDotNet.Diffusion.Audio.AudioLDMModel`1.GenerateAudio(System.String,System.String,System.Nullable{System.Double},System.Int32,System.Double,System.Nullable{System.Int32})</Target>
+    <Target>M:AiDotNet.Diffusion.Audio.AudioLDM2Model`1.GenerateAudio(System.String,System.String,System.Nullable{System.Double},System.Int32,System.Double,System.Nullable{System.Int32})</Target>
     <Left>lib/net10.0/AiDotNet.dll</Left>
     <Right>lib/net10.0/AiDotNet.dll</Right>
     <IsBaselineSuppression>true</IsBaselineSuppression>
   </Suppression>
   <Suppression>
     <DiagnosticId>CP0002</DiagnosticId>
-    <Target>M:AiDotNet.Diffusion.Audio.AudioLDMModel`1.GenerateAudio(System.String,System.String,System.Nullable{System.Double},System.Int32,System.Double,System.Nullable{System.Int32})</Target>
+    <Target>M:AiDotNet.Diffusion.Audio.AudioLDM2Model`1.GenerateAudio(System.String,System.String,System.Nullable{System.Double},System.Int32,System.Double,System.Nullable{System.Int32})</Target>
     <Left>lib/net471/AiDotNet.dll</Left>
     <Right>lib/net471/AiDotNet.dll</Right>
     <IsBaselineSuppression>true</IsBaselineSuppression>
   </Suppression>
   <Suppression>
     <DiagnosticId>CP0002</DiagnosticId>
-    <Target>M:AiDotNet.Diffusion.Audio.AudioLDMModel`1.GenerateAudio(System.String,System.String,System.Nullable{System.Double},System.Int32,System.Double,System.Nullable{System.Int32})</Target>
+    <Target>M:AiDotNet.Diffusion.Audio.AudioLDM2Model`1.GenerateAudio(System.String,System.String,System.Nullable{System.Double},System.Int32,System.Double,System.Nullable{System.Int32})</Target>
     <Left>lib/net8.0/AiDotNet.dll</Left>
     <Right>lib/net8.0/AiDotNet.dll</Right>
     <IsBaselineSuppression>true</IsBaselineSuppression>

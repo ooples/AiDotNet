@@ -15,7 +15,9 @@ using AiDotNet.Diffusion.VAE;
 using AiDotNet.Enums;
 using AiDotNet.Interfaces;
 using AiDotNet.Models.Options;
+using AiDotNet.Models.Results;
 using AiDotNet.Tensors.LinearAlgebra;
+using Moq;
 using Xunit;
 
 namespace AiDotNet.Tests.UnitTests.Diffusion.Schedulers;
@@ -115,6 +117,101 @@ public class PublishedInferenceStepsTests
         Assert.Equal(expected, model.Predictor.Timesteps.Count);
     }
 
+    [Theory]
+    [InlineData(null, 0, 3)]
+    [InlineData(null, 5, 5)]
+    [InlineData(2, 5, 2)]
+    public async System.Threading.Tasks.Task FacadeUsesTheModelsScheduleForGenerationAndTelemetry(
+        int? requested, int configured, int expected)
+    {
+        var options = new DiffusionModelOptions<double> { DefaultInferenceSteps = configured };
+        using var model = new ThreeStepModel(options, new DDIMScheduler<double>(SchedulerConfig<double>.CreateStableDiffusion()));
+        var monitor = new Mock<ITrainingMonitor<double>>();
+        var result = new AiModelResult<double, Tensor<double>, Tensor<double>>(
+            new AiModelResultOptions<double, Tensor<double>, Tensor<double>>
+            {
+                OptimizationResult = new OptimizationResult<double, Tensor<double>, Tensor<double>> { BestSolution = model },
+                TrainingMonitor = monitor.Object
+            });
+        var progress = new ProgressRecorder();
+        int[] shape = [1, 4, 4, 4];
+        if (requested is int count)
+        {
+            result.Generate(shape, count);
+            await result.GenerateAsync(shape, count, progress: progress);
+            result.GenerateBatch(shape, 2, count);
+        }
+        else
+        {
+            result.Generate(shape);
+            await result.GenerateAsync(shape, progress: progress);
+            result.GenerateBatch(shape, 2);
+        }
+        Assert.Equal(new[] { 0.0, 1.0 }, progress.Reports);
+        Assert.Equal(4, model.CoreCalls.Count);
+        Assert.All(model.CoreCalls, call => Assert.Equal(expected, call.Steps));
+        foreach (string operation in new[] { "Generate", "GenerateAsync", "GenerateBatch" })
+        {
+            monitor.Verify(m => m.LogMetrics("inference",
+                It.Is<Dictionary<string, double>>(metrics => metrics.ContainsKey(operation + ".result_count") && metrics[operation + ".result_count"] == expected), 0), Times.Once);
+        }
+    }
+
+    [Theory]
+    [InlineData(0, 100, 200)]
+    [InlineData(5, 5, 5)]
+    public void AudioLdmReturnsTheAlreadyDecodedResult(int configured, int audioSteps, int musicSteps)
+    {
+        using var model = new AudioLdmProbe(configured);
+        Assert.Same(model.Sentinel, model.GenerateAudio("probe"));
+        Assert.Equal(audioSteps, model.LastSteps);
+        Assert.Same(model.Sentinel, model.GenerateMusic("probe"));
+        Assert.Equal(musicSteps, model.LastSteps);
+        Assert.Same(model.Sentinel, model.GenerateAudio("probe", numInferenceSteps: 7));
+        Assert.Equal(7, model.LastSteps);
+    }
+
+    private sealed class AudioLdmProbe : AudioLDMModel<double>
+    {
+        public AudioLdmProbe(int configured)
+            : base(options: new DiffusionModelOptions<double> { DefaultInferenceSteps = configured },
+                unet: new UNetNoisePredictor<double>(inputChannels: 8, outputChannels: 8, baseChannels: 32,
+                    channelMultipliers: [1, 2], numResBlocks: 1, attentionResolutions: [1], contextDim: 0,
+                    numHeads: 2, inputHeight: 8, seed: 3),
+                audioVAE: new AudioVAE<double>(blockOutChannels: [8, 8], layersPerBlock: 1, normGroups: 4, seed: 3),
+                seed: 3)
+        {
+        }
+
+        public Tensor<double> Sentinel { get; } = new([1, 2]);
+        public int? LastSteps { get; private set; }
+
+        public override Tensor<double> GenerateFromText(string prompt, string? negativePrompt = null,
+            double? durationSeconds = null, int? numInferenceSteps = null, double guidanceScale = 3.0, int? seed = null)
+        {
+            LastSteps = numInferenceSteps;
+            return Sentinel;
+        }
+    }
+
+    private sealed class ProgressRecorder : IProgress<double>
+    {
+        public List<double> Reports { get; } = new();
+        public void Report(double value) => Reports.Add(value);
+    }
+
+    [Fact]
+    public void GenerateAndPredictDispatchToTheProtectedCoreWithResolvedSteps()
+    {
+        using var model = new ThreeStepModel(new DiffusionModelOptions<double>(),
+            new DDIMScheduler<double>(SchedulerConfig<double>.CreateStableDiffusion()));
+        int[] shape = [1, 4, 4, 4];
+        model.Generate(shape, numInferenceSteps: 2);
+        model.Predict(new Tensor<double>(shape));
+
+        Assert.Equal(new[] { (2, false), (3, true) }, model.CoreCalls);
+    }
+
     [Fact]
     public void GenerationHelpersLeaveOmittedCountsUnset()
     {
@@ -135,9 +232,10 @@ public class PublishedInferenceStepsTests
         Check(typeof(StableDiffusion15Model<double>), nameof(StableDiffusion15Model<double>.GenerateVariations));
         Check(typeof(IAudioDiffusionModel<double>), nameof(IAudioDiffusionModel<double>.GenerateMusic));
         Check(typeof(AudioDiffusionModelBase<double>), nameof(AudioDiffusionModelBase<double>.GenerateMusic));
-        Check(typeof(AudioLDMModel<double>), nameof(AudioLDMModel<double>.GenerateAudio));
         Check(typeof(AudioLDMModel<double>), nameof(AudioLDMModel<double>.GenerateMusic));
+        Check(typeof(AudioLDMModel<double>), nameof(AudioLDMModel<double>.GenerateAudio));
         Check(typeof(AudioLDM2Model<double>), nameof(AudioLDM2Model<double>.GenerateMusic));
+        Check(typeof(AudioLDM2Model<double>), nameof(AudioLDM2Model<double>.GenerateAudio));
         Check(typeof(StableCascadeModel<double>), nameof(StableCascadeModel<double>.Generate));
         Check(typeof(StableCascadeModel<double>), nameof(StableCascadeModel<double>.GenerateAsync));
     }
@@ -296,8 +394,14 @@ public class PublishedInferenceStepsTests
             return noise;
         }
 
-        protected override Tensor<double> Generate(int[] shape, int numInferenceSteps, int? seed, Vector<double>? initialSample) =>
-            base.Generate(shape, numInferenceSteps, seed, ConstantStart ? new Vector<double>(Enumerable.Repeat(0.5, 64).ToArray()) : initialSample);
+        public List<(int Steps, bool HasInitialSample)> CoreCalls { get; } = new();
+
+        protected override Tensor<double> GenerateCore(int[] shape, int numInferenceSteps, int? seed, Vector<double>? initialSample)
+        {
+            CoreCalls.Add((numInferenceSteps, initialSample is not null));
+            return base.GenerateCore(shape, numInferenceSteps, seed,
+                ConstantStart ? new Vector<double>(Enumerable.Repeat(0.5, 64).ToArray()) : initialSample);
+        }
     }
 
     private sealed class FormulaPredictor : NoisePredictorBase<double>

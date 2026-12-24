@@ -293,7 +293,7 @@ public abstract partial class LatentDiffusionModelBase<T> : DiffusionModelBase<T
         // DiffusionModelBase.Predict no longer hashes the input to derive
         // a seed — the prior commit in this branch
         // (predict-treats-input-as-noisy-sample) wired Predict to forward
-        // the input as the initial sample to Generate so the prior comment
+        // the input as the initial sample to GenerateCore so the prior comment
         // about "seed-derivation hash" was stale once that landed.
         var shapedInput = new Tensor<T>(genShape);
         int copyLen = Math.Min(input.Length, shapedInput.Length);

@@ -367,7 +367,7 @@ public partial class AudioLDM2Model<T> : AudioDiffusionModelBase<T>
     /// <param name="prompt">Text description of the desired audio.</param>
     /// <param name="negativePrompt">Optional negative prompt.</param>
     /// <param name="durationSeconds">Duration of audio to generate (max 30s).</param>
-    /// <param name="numInferenceSteps">Number of denoising steps.</param>
+    /// <param name="numInferenceSteps">Denoising steps. Omit to use the configured count or 150 steps.</param>
     /// <param name="guidanceScale">Classifier-free guidance scale.</param>
     /// <param name="seed">Optional random seed.</param>
     /// <returns>Audio waveform tensor [1, samples].</returns>
@@ -385,7 +385,7 @@ public partial class AudioLDM2Model<T> : AudioDiffusionModelBase<T>
         string prompt,
         string? negativePrompt = null,
         double? durationSeconds = null,
-        int numInferenceSteps = 150,
+        int? numInferenceSteps = null,
         double guidanceScale = 4.0,
         int? seed = null)
     {
@@ -396,7 +396,7 @@ public partial class AudioLDM2Model<T> : AudioDiffusionModelBase<T>
             prompt,
             negativePrompt,
             duration,
-            numInferenceSteps,
+            InferenceSteps(numInferenceSteps, fallback: 150),
             guidanceScale,
             seed);
 
