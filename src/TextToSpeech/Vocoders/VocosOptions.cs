@@ -78,13 +78,16 @@ public class VocosOptions : VocoderOptions
     public int ResolutionDiscriminatorChannels { get; set; } = 32;
 
     /// <summary>Gets or sets the resolution discriminators' FFT sizes (2048, 1024, 512).</summary>
+    [AiDotNet.Models.SavedIntArray]
     public int[] ResolutionFftSizes { get; set; } = [2048, 1024, 512];
 
     /// <summary>Gets or sets the resolution discriminators' hops (512, 256, 128: a quarter of the FFT
     /// sizes).</summary>
+    [AiDotNet.Models.SavedIntArray]
     public int[] ResolutionHopSizes { get; set; } = [512, 256, 128];
 
     /// <summary>Gets or sets the resolution discriminators' windows (2048, 1024, 512).</summary>
+    [AiDotNet.Models.SavedIntArray]
     public int[] ResolutionWindowSizes { get; set; } = [2048, 1024, 512];
 
     /// <summary>Gets or sets whether each resolution discriminator reads the real and imaginary parts of the spectrogram in
@@ -118,14 +121,16 @@ public class VocosOptions : VocoderOptions
     /// <summary>Gets or sets the seed of the training draws and the reference initialization.</summary>
     public int SamplingSeed { get; set; }
 
-    internal override string AddedNetworkSettings => FormattableString.Invariant($"{nameof(MultiBandResolutionDiscriminators)}={MultiBandResolutionDiscriminators}");
+    internal override string AddedNetworkSettings => FormattableString.Invariant(
+        $"bands={MultiBandResolutionDiscriminators},fft={string.Join(",", ResolutionFftSizes)},hop={string.Join(",", ResolutionHopSizes)},window={string.Join(",", ResolutionWindowSizes)}");
 
     private protected override void UseSettingsOfOlderRelease(ICollection<string> savedNames)
     {
-        MultiBandResolutionDiscriminators = false;
-        AverageFeatureLayers = true;
-        // A model file does not hold lists, so the old defaults stand in for the ones it lacks unless the caller chose others.
-        if (savedNames.Contains(nameof(ResolutionFftSizes))) return;
+        if (!savedNames.Contains(nameof(MultiBandResolutionDiscriminators))) MultiBandResolutionDiscriminators = false;
+        if (!savedNames.Contains(nameof(AverageFeatureLayers))) AverageFeatureLayers = true;
+        // The three arrays describe one set of resolutions. Preserve it if either the file or caller supplied it.
+        if (savedNames.Contains(nameof(ResolutionFftSizes)) || savedNames.Contains(nameof(ResolutionHopSizes))
+            || savedNames.Contains(nameof(ResolutionWindowSizes))) return;
         var current = new VocosOptions();
         if (!ResolutionFftSizes.SequenceEqual(current.ResolutionFftSizes) || !ResolutionHopSizes.SequenceEqual(current.ResolutionHopSizes)
             || !ResolutionWindowSizes.SequenceEqual(current.ResolutionWindowSizes)) return;

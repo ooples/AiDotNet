@@ -60,7 +60,7 @@ public class VocoderOptions : ModelOptions, AiDotNet.Models.ISavedOptionsUpgrade
     {
         if (savedNames is null) throw new ArgumentNullException(nameof(savedNames));
         if (savedNames.Any(n => n.Equals("NumDiffusionSteps", StringComparison.OrdinalIgnoreCase)))
-            UseSettingsOfOlderRelease(savedNames);
+            UseSettingsOfOlderRelease(new HashSet<string>(savedNames, StringComparer.OrdinalIgnoreCase));
     }
 
     /// <summary>Sets the options added after release 0.236 to what that release did.</summary>

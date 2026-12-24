@@ -149,6 +149,6 @@ public class BigVGANOptions : VocoderOptions
 
     private protected override void UseSettingsOfOlderRelease(ICollection<string> savedNames)
     {
-        SnakeBeta = false;
+        if (!savedNames.Contains(nameof(SnakeBeta))) SnakeBeta = false;
     }
 }

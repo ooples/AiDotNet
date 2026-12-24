@@ -87,6 +87,6 @@ public class MelGANOptions : VocoderOptions
 
     private protected override void UseSettingsOfOlderRelease(ICollection<string> savedNames)
     {
-        ResidualOutputKernelSize = 3;
+        if (!savedNames.Contains(nameof(ResidualOutputKernelSize))) ResidualOutputKernelSize = 3;
     }
 }

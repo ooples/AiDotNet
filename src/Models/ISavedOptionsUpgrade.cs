@@ -8,3 +8,9 @@ internal interface ISavedOptionsUpgrade
     /// <param name="savedNames">The names of every setting in the file, including those that no longer exist.</param>
     void UpgradeSaved(ICollection<string> savedNames);
 }
+
+/// <summary>Includes a small integer array in name-tagged option payloads. Legacy positional layouts stay scalar-only.</summary>
+[AttributeUsage(AttributeTargets.Property)]
+internal sealed class SavedIntArrayAttribute : Attribute
+{
+}
