@@ -1544,6 +1544,7 @@ shard:
       FullyQualifiedName~AiDotNet.Tests.Video.FlowFormerPlusPlusPaperTests.|
       FullyQualifiedName~AiDotNet.Tests.Video.MemFlowPaperTests.|
       FullyQualifiedName~AiDotNet.Tests.Video.VideoFlowPaperTests.|
+      FullyQualifiedName~AiDotNet.Tests.Video.FlowImageEncoderTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.TabNetInferenceTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.Layers.ConvolutionalLayerGroupsTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.Layers.Elementwise02RegressionTests.|
