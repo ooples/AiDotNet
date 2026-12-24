@@ -8235,6 +8235,12 @@ public abstract partial class NeuralNetworkModelTestBase<T> : IAsyncLifetime
         bool hasReplaceableDefaults;
         using (var shapeProbe = CreateNetwork())
         {
+            if (shapeProbe is AiDotNet.Finance.Forecasting.Neural.DeepFactor<T>
+                && option is "NumSeries" or "NumFeatures" or "Epochs" or "BatchSize")
+            {
+                AiDotNet.Tests.UnitTests.Finance.DeepFactorReferenceTests.AssertDatasetOption<T>(GetType(), option);
+                return;
+            }
             input = CreateRandomTensor(EffectiveInputShape, rng);
             target = CreateLossCompatibleTarget(shapeProbe, ShapeCheckedOutputShape, rng);
             controlGroup = OptionSensitivityFixtureSetup.ResolveEffectiveControlGroup(shapeProbe, option, steps);

@@ -97,6 +97,13 @@ public class AudioModelsThroughTheBuilderTests
         protected override void InitializeLayers() { }
     }
 
+    private sealed class SelectionProbe : GradientDescentOptimizer<double, Tensor<double>, Tensor<double>>
+    {
+        private SelectionProbe() : base(model: null) { }
+
+        public static bool UsesSequenceInput(NeuralNetworkBase<double> model) => HasNonFlatNeuralInput(model);
+    }
+
     [Fact]
     public void AudioFeatureSelection_ValidatesIndicesAndRetainsLayerlessSelections()
     {
@@ -110,7 +117,15 @@ public class AudioModelsThroughTheBuilderTests
         layerless.SetActiveFeatureIndices(new[] { 0 });
         Assert.True(layerless.IsFeatureUsed(0));
         // A sample index is not a dense feature column in a native waveform model.
-        waveform.SetActiveFeatureIndices(new[] { 10000 });
+        Assert.Throws<NotSupportedException>(() => waveform.SetActiveFeatureIndices(new[] { 0 }));
+        Assert.Throws<NotSupportedException>(() => waveform.SetActiveFeatureIndices(new[] { 10000 }));
+
+        // The optimizer must keep all samples even when the first layer alone looks tabular.
+        Assert.False(SelectionProbe.UsesSequenceInput(layerless));
+        using var flatFirst = new LayerlessSpeaker();
+        flatFirst.Layers.Add(new AiDotNet.NeuralNetworks.Layers.DenseLayer<double>(5));
+        Assert.Single(flatFirst.Layers[0].GetInputShape());
+        Assert.True(SelectionProbe.UsesSequenceInput(flatFirst));
     }
 
     private static Tensor<double> Filled(int[] shape, Func<int, double> value)

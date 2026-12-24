@@ -26,7 +26,7 @@ namespace AiDotNet.Kernels;
 /// - All dimensions must use the same base kernel (but can have different lengthscales)
 /// </para>
 /// </remarks>
-public class GridKernel<T> : IKernelFunction<T>
+public class GridKernel<T> : IKernelFunction<T>, IColumnKernel<T>
 {
     /// <summary>
     /// Base kernels for each dimension.
@@ -161,6 +161,15 @@ public class GridKernel<T> : IKernelFunction<T>
         }
 
         _precomputed = true;
+    }
+
+    /// <inheritdoc/>
+    IKernelFunction<T> IColumnKernel<T>.SelectColumns(int[] active, int inputFeatures)
+    {
+        KernelColumnSelection.RequireFullWidth(this, NumDimensions, active, inputFeatures);
+        return new GridKernel<T>(
+            Array.ConvertAll(active, feature => _dimensionKernels[feature]),
+            Array.ConvertAll(active, feature => _gridCoordinates[feature]));
     }
 
     /// <summary>

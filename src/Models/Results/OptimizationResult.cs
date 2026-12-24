@@ -887,6 +887,12 @@ public class OptimizationResult<T, TInput, TOutput>
         }
 
         /// <summary>
+        /// The scores of a survival model on these rows, or null for other models.
+        /// </summary>
+        [JsonProperty(NullValueHandling = NullValueHandling.Ignore)]
+        internal SurvivalStats? SurvivalStats { get; set; }
+
+        /// <summary>
         /// Gets or sets the basic descriptive statistics for the actual target values.
         /// </summary>
         /// <value>A BasicStats&lt;T&gt; object containing descriptive statistics for the actual values.</value>
