@@ -24148,6 +24148,17 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         else writer.Write(numeric);
     }
 
+    /// <summary>Reads <paramref name="count"/> saved parameter values into one vector.</summary>
+    private Vector<T> ReadParameterVector(BinaryReader reader, SerializedParameterEncoding encoding, int count)
+    {
+        var values = new T[count];
+        for (int i = 0; i < count; i++)
+        {
+            values[i] = ReadParameterValue(reader, encoding);
+        }
+        return new Vector<T>(values);
+    }
+
     private T ReadParameterValue(BinaryReader reader, SerializedParameterEncoding encoding)
         => encoding == SerializedParameterEncoding.Float32
             ? NumOps.FromDouble(reader.ReadSingle())
@@ -24799,22 +24810,14 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
             Vector<T>? parametersVector = null;
             if (paramCount > 0)
             {
-                parametersVector = new Vector<T>(paramCount);
-                for (int j = 0; j < paramCount; j++)
-                {
-                    parametersVector[j] = ReadParameterValue(reader, encoding);
-                }
+                parametersVector = ReadParameterVector(reader, encoding, paramCount);
             }
 
             Vector<T>? extraParametersVector = null;
             int extraCount = reader.ReadInt32();
             if (extraCount > 0)
             {
-                extraParametersVector = new Vector<T>(extraCount);
-                for (int j = 0; j < extraCount; j++)
-                {
-                    extraParametersVector[j] = ReadParameterValue(reader, encoding);
-                }
+                extraParametersVector = ReadParameterVector(reader, encoding, extraCount);
             }
 
             // Create the layer.
@@ -24984,8 +24987,8 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
                 try
                 {
                     backup.Position = 0;
-                    using var rollback = new BinaryReader(backup, System.Text.Encoding.UTF8, leaveOpen: true);
-                    for (int i = 0; i < saved; i++) ((LayerBase<T>)previousLayers[i]).Deserialize(rollback);
+                    using var restore = new BinaryReader(backup, System.Text.Encoding.UTF8, leaveOpen: true);
+                    for (int i = 0; i < saved; i++) ((LayerBase<T>)previousLayers[i]).Deserialize(restore);
                 }
                 finally
                 {
