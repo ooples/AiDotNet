@@ -19,6 +19,7 @@ import numpy as np
 import sklearn
 import statsmodels
 import statsmodels.api as sm
+from sklearn.exceptions import ConvergenceWarning
 from sklearn.linear_model import GammaRegressor, PoissonRegressor, TweedieRegressor
 
 PINNED = {"sklearn": "1.10.0", "statsmodels": "0.15.0", "numpy": "2.5.5"}
@@ -55,17 +56,29 @@ def fit_glm(x, y, family, intercept, weights):
         start[0] = family.link(np.average(y, weights=weights))
     fit = model.fit(start_params=start, maxiter=2000, tol=1e-14, tol_criterion="params", scale="X2")
     params = np.asarray(fit.params)
-    assert np.abs(model.score(params, scale=1.0) / np.linalg.norm(exog, axis=0)).max() < 1e-7, (family, intercept)
+    residual = np.abs(model.score(params, scale=1.0) / np.linalg.norm(exog, axis=0)).max()
+    if not residual < 1e-7 or not np.isfinite(fit.scale):
+        raise ValueError(f"Invalid GLM fit for {family}, intercept={intercept}, scaled score={residual}")
     return params, float(fit.scale)
+
+
+def check_poisson_kkt(exog, y, params, penalties, l1_ratio):
+    """Check the subgradient of mean negative log likelihood plus the elastic-net penalty."""
+    gradient = exog.T @ (np.exp(exog @ params) - y) / len(y) + (1.0 - l1_ratio) * penalties * params
+    bound = l1_ratio * penalties
+    residual = np.where(params == 0.0, np.maximum(np.abs(gradient) - bound, 0.0),
+                        np.abs(gradient + bound * np.sign(params)))
+    if not residual.max() < 1e-7:
+        raise ValueError(f"Poisson penalty KKT residual {residual.max()} at L1 ratio {l1_ratio}")
 
 
 def main():
     versions = {"sklearn": sklearn.__version__, "statsmodels": statsmodels.__version__, "numpy": np.__version__}
     if versions != PINNED:
         sys.exit(f"Pinned versions required {PINNED}; found {versions}")
-    warnings.simplefilter("ignore")
+    warnings.simplefilter("error", ConvergenceWarning)
     x, targets, weights = data()
-    cases, skipped = [], []
+    cases = []
 
     def split(params, intercept):
         params = np.asarray(params, dtype=float)
@@ -82,7 +95,10 @@ def main():
                         ("InverseGaussian", "positive", 3.0, lambda **k: TweedieRegressor(power=3, link="log", **k)),
                         ("Tweedie", "amounts", 1.5, lambda **k: TweedieRegressor(power=1.5, link="log", **k)),
                         ("Tweedie", "amounts", 0.0, lambda **k: TweedieRegressor(power=0, link="log", **k))):
-                    m = make(alpha=alpha, fit_intercept=intercept, solver="newton-cholesky", tol=1e-13, max_iter=10000)
+                    # Gaussian and inverse Gaussian log links can have negative pointwise curvature. Use L-BFGS
+                    # directly there instead of allowing Newton to issue a fallback warning.
+                    solver = "lbfgs" if power in (0.0, 3.0) else "newton-cholesky"
+                    m = make(alpha=alpha, fit_intercept=intercept, solver=solver, tol=1e-13, max_iter=10000)
                     m.fit(x, targets[target], sample_weight=w)
                     cases.append(case(source="sklearn", model=model, target=target, power=power, link="Log", l1=0.0,
                                       l2=alpha * float(w.sum()), weighted=weighted, intercept=intercept, alpha=None,
@@ -100,7 +116,9 @@ def main():
                     ("InverseGaussian", "positive", 3.0, "Identity", sm.families.InverseGaussian(LINKS.Identity()), 1.0),
                     ("Tweedie", "amounts", 1.5, "Log", sm.families.Tweedie(LINKS.Log(), var_power=1.5), 1.0),
                     ("Tweedie", "amounts", 1.5, "Power", sm.families.Tweedie(LINKS.Power(-0.5), var_power=1.5), 1.0),
-                    ("Tweedie", "amounts", 1.5, "Identity", sm.families.Tweedie(LINKS.Identity(), var_power=1.5), 1.0),
+                    # With weights, statsmodels leaves the positive mean domain for the zero-inflated
+                    # amounts, both with and without an intercept. Exercise both fits on the mild target.
+                    ("Tweedie", "mild" if weighted else "amounts", 1.5, "Identity", sm.families.Tweedie(LINKS.Identity(), var_power=1.5), 1.0),
                     ("Tweedie", "counts", 1.0, "Power", sm.families.Poisson(), 1.0),
                     ("Tweedie", "positive", 2.0, "Power", sm.families.Gamma(LINKS.InversePower()), 1.0),
                     ("Tweedie", "amounts", 0.0, "Identity", sm.families.Gaussian(), 1.0)):
@@ -108,8 +126,7 @@ def main():
                 try:
                     params, scale = fit_glm(x, targets[target], family, intercept, w)
                 except (AssertionError, ValueError, FloatingPointError, np.linalg.LinAlgError) as error:
-                    skipped.append(f"{name}: {type(error).__name__}")
-                    continue
+                    raise RuntimeError(f"Missing required reference fit: {name}") from error
                 coefficients, value = split(params * factor, intercept)
                 cases.append(case(source="statsmodels", model=model, target=target, power=power, link=link, l1=0.0, l2=0.0,
                                   weighted=weighted, intercept=intercept, alpha=None, coefficients=coefficients,
@@ -145,20 +162,27 @@ def main():
         for strength in (0.05, 0.3):
             exog = np.column_stack([np.ones(len(x)), x])
             penalties = np.array([0.0, strength, strength, strength])
-            fit = sm.GLM(targets["counts"], exog, family=sm.families.Poisson()).fit_regularized(
+            # A zero start can discard a feature before coordinate descent revisits it. Begin
+            # with all coefficients fitted and verify the inactive coordinates independently.
+            poisson = sm.GLM(targets["counts"], exog, family=sm.families.Poisson())
+            fit = poisson.fit_regularized(
                 alpha=penalties, L1_wt=l1_ratio, maxiter=100000, cnvrg_tol=1e-13, zero_tol=1e-10,
-                start_params=np.array([np.log(targets["counts"].mean()), 0.0, 0.0, 0.0]))
+                start_params=poisson.fit().params)
+            check_poisson_kkt(exog, targets["counts"], fit.params, penalties, l1_ratio)
             coefficients, value = split(fit.params, True)
             cases.append(case(source="statsmodels", model="Poisson", target="counts", power=1.0, link="Log",
                               l1=len(x) * strength * l1_ratio, l2=len(x) * strength * (1.0 - l1_ratio), weighted=False,
                               intercept=True, alpha=None, coefficients=coefficients, interceptValue=value, dispersion=None))
 
+    # 40 scikit-learn, 56 GLMs, 8 fixed and 4 estimated negative binomial, 4 elastic-net fits.
+    if len(cases) != 112:
+        raise RuntimeError(f"Expected 112 reference fits, got {len(cases)}")
     out = {"versions": versions, "x": x.tolist(), "weights": weights.tolist(), "repeats": whole.tolist(),
            "targets": {name: y.tolist() for name, y in targets.items()}, "cases": cases}
     with open(OUT, "w", encoding="utf-8", newline="\n") as f:
-        json.dump(out, f, indent=1)
+        json.dump(out, f, indent=1, allow_nan=False)
         f.write("\n")
-    print(len(cases), "cases; no reference for", skipped)
+    print(len(cases), "reference fits checked")
 
 
 if __name__ == "__main__":

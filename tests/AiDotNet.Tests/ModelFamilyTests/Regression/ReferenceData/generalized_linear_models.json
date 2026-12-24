@@ -793,11 +793,11 @@
    "intercept": true,
    "alpha": null,
    "coefficients": [
-    0.48735917473809437,
-    -0.013408840529157173,
-    0.04030736212071032
+    0.48735926577638544,
+    -0.01340880137232569,
+    0.040307719539933055
    ],
-   "interceptValue": 0.4059550098405403,
+   "interceptValue": 0.4059541389034549,
    "dispersion": null
   },
   {
@@ -831,11 +831,11 @@
    "intercept": true,
    "alpha": null,
    "coefficients": [
-    0.887738225583406,
-    -0.02190475695817362,
-    0.23233499498190313
+    0.8877382261918444,
+    -0.02190475677622977,
+    0.23233500064003204
    ],
-   "interceptValue": -0.7294671382394023,
+   "interceptValue": -0.7294671439033482,
    "dispersion": null
   },
   {
@@ -888,11 +888,11 @@
    "intercept": true,
    "alpha": null,
    "coefficients": [
-    0.08355087253111944,
-    -0.009175580910831602,
-    0.00045925550210523325
+    0.08355087358508934,
+    -0.00917558097703797,
+    0.000459256369909492
    ],
-   "interceptValue": 1.0612626208819205,
+   "interceptValue": 1.061262619238005,
    "dispersion": null
   },
   {
@@ -926,11 +926,11 @@
    "intercept": true,
    "alpha": null,
    "coefficients": [
-    0.48187510618179685,
-    -0.02012273179535966,
-    0.003824772804987981
+    0.4818751059632444,
+    -0.0201227318144928,
+    0.003824772855495499
    ],
-   "interceptValue": 0.16101295746648173,
+   "interceptValue": 0.16101295840397586,
    "dispersion": null
   },
   {
@@ -1287,9 +1287,9 @@
    "intercept": false,
    "alpha": null,
    "coefficients": [
-    0.5268687247716615,
-    0.003981101239424574,
-    0.04219053530976756
+    0.5268687366152934,
+    0.003981094497375206,
+    0.04219110240218372
    ],
    "interceptValue": 0.0,
    "dispersion": null
@@ -1382,9 +1382,9 @@
    "intercept": false,
    "alpha": null,
    "coefficients": [
-    0.10566637534494405,
-    0.043461716188199516,
-    0.0005795921892617411
+    0.10566637536745205,
+    0.04346171617578854,
+    0.0005795931118657017
    ],
    "interceptValue": 0.0,
    "dispersion": null
@@ -1781,11 +1781,11 @@
    "intercept": true,
    "alpha": null,
    "coefficients": [
-    0.47525645552880036,
-    -0.01037609133895846,
-    0.05505507600342122
+    0.475256455527945,
+    -0.010376091339150434,
+    0.055055076037776235
    ],
-   "interceptValue": 0.37662383389229975,
+   "interceptValue": 0.37662383389616405,
    "dispersion": null
   },
   {
@@ -1819,11 +1819,11 @@
    "intercept": true,
    "alpha": null,
    "coefficients": [
-    1.1931564609906706,
-    -0.03559806233967121,
-    1.090026903352051
+    1.1931564581259668,
+    -0.03559806242210414,
+    1.0900269223282224
    ],
-   "interceptValue": -1.0072503969007816,
+   "interceptValue": -1.0072503878243106,
    "dispersion": null
   },
   {
@@ -1876,11 +1876,11 @@
    "intercept": true,
    "alpha": null,
    "coefficients": [
-    0.08323102786037533,
-    -0.021610531935134,
-    0.0005962422026556316
+    0.08323102950546928,
+    -0.021610530671591986,
+    0.0005962370846299262
    ],
-   "interceptValue": 1.3902459070954074,
+   "interceptValue": 1.390245877221812,
    "dispersion": null
   },
   {
@@ -1914,11 +1914,11 @@
    "intercept": true,
    "alpha": null,
    "coefficients": [
-    0.7507477666525092,
-    -0.033683762837268705,
-    0.016554398637575213
+    0.7507477665007817,
+    -0.0336837618275229,
+    0.01655439931085893
    ],
-   "interceptValue": 0.0926301583002353,
+   "interceptValue": 0.09263013768828995,
    "dispersion": null
   },
   {
@@ -2114,6 +2114,25 @@
   {
    "source": "statsmodels",
    "model": "Tweedie",
+   "target": "mild",
+   "power": 1.5,
+   "link": "Identity",
+   "l1": 0.0,
+   "l2": 0.0,
+   "weighted": true,
+   "intercept": true,
+   "alpha": null,
+   "coefficients": [
+    -0.11729227802227962,
+    -0.009623860415114514,
+    -9.398762419316263
+   ],
+   "interceptValue": 1.7423717621538286,
+   "dispersion": 0.016510570959213332
+  },
+  {
+   "source": "statsmodels",
+   "model": "Tweedie",
    "target": "counts",
    "power": 1.0,
    "link": "Power",
@@ -2256,9 +2275,9 @@
    "intercept": false,
    "alpha": null,
    "coefficients": [
-    0.5117264241248907,
-    0.004822180014967804,
-    0.05939136053353547
+    0.5117262835621779,
+    0.004822189830879452,
+    0.05939107507584294
    ],
    "interceptValue": 0.0,
    "dispersion": null
@@ -2351,9 +2370,9 @@
    "intercept": false,
    "alpha": null,
    "coefficients": [
-    0.11275613840203343,
-    0.04436002630863533,
-    0.0007790685312673923
+    0.11275613873580864,
+    0.044360026296915496,
+    0.0007790702772385469
    ],
    "interceptValue": 0.0,
    "dispersion": null
@@ -2589,6 +2608,25 @@
   {
    "source": "statsmodels",
    "model": "Tweedie",
+   "target": "mild",
+   "power": 1.5,
+   "link": "Identity",
+   "l1": 0.0,
+   "l2": 0.0,
+   "weighted": true,
+   "intercept": false,
+   "alpha": null,
+   "coefficients": [
+    0.026315757750994182,
+    0.05673333438130308,
+    3.406080945817685
+   ],
+   "interceptValue": 0.0,
+   "dispersion": 0.0715653673717514
+  },
+  {
+   "source": "statsmodels",
+   "model": "Tweedie",
    "target": "counts",
    "power": 1.0,
    "link": "Power",
@@ -2769,11 +2807,11 @@
    "intercept": true,
    "alpha": null,
    "coefficients": [
-    0.36288903033158154,
-    0.0199992982197227,
+    0.3628890303313478,
+    0.019999298219948985,
     0.0
    ],
-   "interceptValue": -0.16675010668928064,
+   "interceptValue": -0.16675010669354695,
    "dispersion": null
   },
   {
@@ -2788,11 +2826,11 @@
    "intercept": true,
    "alpha": null,
    "coefficients": [
-    0.17408011607899793,
-    0.0,
+    0.16026687033258177,
+    0.01813960015488172,
     0.0
    ],
-   "interceptValue": 0.5813130457768981,
+   "interceptValue": 0.2483331882502802,
    "dispersion": null
   },
   {
@@ -2807,11 +2845,11 @@
    "intercept": true,
    "alpha": null,
    "coefficients": [
-    0.375635549913401,
-    0.020351363368634214,
+    0.3756355499134015,
+    0.02035136336863369,
     0.0
    ],
-   "interceptValue": -0.19826252630061428,
+   "interceptValue": -0.19826252630060426,
    "dispersion": null
   },
   {
@@ -2826,11 +2864,11 @@
    "intercept": true,
    "alpha": null,
    "coefficients": [
-    0.2501128041764249,
-    0.019740813409249533,
+    0.2501128041762269,
+    0.01974081340946786,
     0.0
    ],
-   "interceptValue": 0.05138321075732292,
+   "interceptValue": 0.05138321075314814,
    "dispersion": null
   }
  ]

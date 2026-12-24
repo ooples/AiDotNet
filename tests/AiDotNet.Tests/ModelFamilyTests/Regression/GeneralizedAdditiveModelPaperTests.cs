@@ -142,6 +142,11 @@ public class GeneralizedAdditiveModelPaperTests
     [Fact]
     public void TheGradient_VanishesAtALeastSquaresFit_AndMatchesDifferences()
     {
+        var (normalX, normalY) = Data("Normal");
+        var leastSquares = new GeneralizedAdditiveModel<double>(new() { Smoothing = 0.0, NumSplines = 6 });
+        leastSquares.Train(normalX, normalY);
+        Assert.All(leastSquares.ComputeGradients(normalX, normalY).ToArray(), value => Assert.Equal(0.0, value, 6));
+
         var (x, y) = Data("Poisson");
         var model = new GeneralizedAdditiveModel<double>(new() { Distribution = AdditiveModelDistribution.Poisson, NumSplines = 6 });
         model.Train(x, y);
