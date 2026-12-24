@@ -15,7 +15,6 @@
 1	AiDotNet.Document.GraphBased.LayoutGraph`1.ctor
 1	AiDotNet.Finance.Forecasting.Foundation.ChronosBolt`1.ctor
 1	AiDotNet.Finance.Forecasting.Foundation.LLMTime`1.ctor
-1	AiDotNet.Finance.Forecasting.Neural.TCN`1.GetOrCreateBaseOptimizer
 1	AiDotNet.Finance.Forecasting.StateSpace.RWKVForecaster`1.SupportsFusedCompiledTraining
 1	AiDotNet.Finance.Trading.Factors.FactorVAE`1.DefaultSamplingSeed
 1	AiDotNet.Models.Options.AdamOptimizerOptions`3.UseAMSGrad
