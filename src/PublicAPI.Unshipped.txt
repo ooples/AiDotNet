@@ -31113,3 +31113,20 @@ override AiDotNet.Classification.Neighbors.KNeighborsClassifier<T>.RegisterState
 override AiDotNet.Classification.NaiveBayes.NaiveBayesBase<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
 AiDotNet.Classification.SemiSupervised.SelfTrainingClassifier<T>.PredictProbabilities(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Matrix<T>!
 AiDotNet.Classification.SemiSupervised.SelfTrainingClassifier<T>.PredictLogProbabilities(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Matrix<T>!
+*REMOVED*AiDotNet.Classification.MultiLabel.ClassifierChainClassifier<T>.ClassifierChainClassifier(System.Func<AiDotNet.Interfaces.IClassifier<T>!>! classifierFactory, int[]? chainOrder = null, bool useRandomOrder = false, int? seed = null, AiDotNet.Models.Options.ClassifierOptions<T>? options = null, AiDotNet.Interfaces.IRegularization<T, AiDotNet.Tensors.LinearAlgebra.Matrix<T>!, AiDotNet.Tensors.LinearAlgebra.Vector<T>!>? regularization = null) -> void
+*REMOVED*AiDotNet.Classification.MultiLabel.RAkELClassifier<T>.RAkELClassifier(int labelsetSize = 3, int numLabelsets = 0, int? seed = null, AiDotNet.Models.Options.ClassifierOptions<T>? options = null, AiDotNet.Interfaces.IRegularization<T, AiDotNet.Tensors.LinearAlgebra.Matrix<T>!, AiDotNet.Tensors.LinearAlgebra.Vector<T>!>? regularization = null) -> void
+AiDotNet.Classification.Meta.ClassifierChain<T>.ChainOrder.get -> int[]?
+AiDotNet.Classification.Meta.ClassifierChainOptions<T>.ChainMethod.get -> AiDotNet.Enums.ClassifierChainMethod
+AiDotNet.Classification.Meta.ClassifierChainOptions<T>.ChainMethod.set -> void
+AiDotNet.Classification.Meta.ClassifierChainOptions<T>.CrossValidationFolds.get -> int?
+AiDotNet.Classification.Meta.ClassifierChainOptions<T>.CrossValidationFolds.set -> void
+AiDotNet.Classification.Meta.ClassifierChainOptions<T>.Validate() -> void
+AiDotNet.Classification.MultiLabel.ClassifierChainClassifier<T>.ClassifierChainClassifier(System.Func<AiDotNet.Interfaces.IClassifier<T>!>! classifierFactory, AiDotNet.Classification.Meta.ClassifierChainOptions<T>? options = null, AiDotNet.Interfaces.IRegularization<T, AiDotNet.Tensors.LinearAlgebra.Matrix<T>!, AiDotNet.Tensors.LinearAlgebra.Vector<T>!>? regularization = null) -> void
+AiDotNet.Classification.MultiLabel.RAkELClassifier<T>.RAkELClassifier(AiDotNet.Models.Options.RAkELOptions<T>? options = null, AiDotNet.Interfaces.IRegularization<T, AiDotNet.Tensors.LinearAlgebra.Matrix<T>!, AiDotNet.Tensors.LinearAlgebra.Vector<T>!>? regularization = null) -> void
+AiDotNet.Classification.MultiLabel.RAkELClassifier<T>.RAkELClassifier(System.Func<AiDotNet.Interfaces.IClassifier<T>!>! classifierFactory, AiDotNet.Models.Options.RAkELOptions<T>? options = null, AiDotNet.Interfaces.IRegularization<T, AiDotNet.Tensors.LinearAlgebra.Matrix<T>!, AiDotNet.Tensors.LinearAlgebra.Vector<T>!>? regularization = null) -> void
+AiDotNet.Enums.ClassifierChainMethod
+AiDotNet.Enums.ClassifierChainMethod.Predict = 0 -> AiDotNet.Enums.ClassifierChainMethod
+AiDotNet.Enums.ClassifierChainMethod.PredictProbability = 1 -> AiDotNet.Enums.ClassifierChainMethod
+AiDotNet.Enums.ClassifierChainMethod.PredictLogProbability = 2 -> AiDotNet.Enums.ClassifierChainMethod
+AiDotNet.Enums.ClassifierChainMethod.DecisionFunction = 3 -> AiDotNet.Enums.ClassifierChainMethod
+AiDotNet.Models.Options.RAkELOptions<T>.Validate() -> void

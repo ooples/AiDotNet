@@ -1,3 +1,4 @@
+using AiDotNet.Models.Options;
 using System;
 using System.Collections.Generic;
 using System.Threading.Tasks;
@@ -42,7 +43,7 @@ public class FreshInstanceRestoreTests
     public static IEnumerable<object[]> MultiLabelModels()
     {
         yield return Case("LabelPowerset", () => new LabelPowerset<double>());
-        yield return Case("RAkELClassifier", () => new RAkELClassifier<double>(labelsetSize: 2, seed: 7));
+        yield return Case("RAkELClassifier", () => new RAkELClassifier<double>(new RAkELOptions<double> { LabelsetSize = 2, RandomSeed = 7 }));
         yield return Case("BinaryRelevance", () => new BinaryRelevance<double>());
     }
 

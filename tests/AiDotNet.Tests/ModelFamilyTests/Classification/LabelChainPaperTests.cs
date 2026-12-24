@@ -9,8 +9,10 @@ using AiDotNet.Classification.NaiveBayes;
 using AiDotNet.Classification.Neighbors;
 using AiDotNet.Classification.Ordinal;
 using AiDotNet.Classification.SVM;
+using AiDotNet.Enums;
 using AiDotNet.Interfaces;
 using AiDotNet.Models.Options;
+using AiDotNet.Models.Results;
 using AiDotNet.Tensors.LinearAlgebra;
 using AiDotNet.Tests.ModelFamilyTests.Base;
 using Xunit;
@@ -74,7 +76,7 @@ public class LabelChainPaperTests
         Near(Rows(c, "chainLabels"), chain.PredictMultiLabel(q), 0.0);
         Near(Rows(c, "chainProbabilities"), chain.PredictMultiLabelProbabilities(q), 1e-6);
 
-        var second = new ClassifierChainClassifier<double>(DefaultLink, Order(c));
+        var second = new ClassifierChainClassifier<double>(DefaultLink, new ClassifierChainOptions<double> { Order = Order(c) });
         second.Train(Rows(c, "x"), Rows(c, "y"));
         Near(Rows(c, "chainProbabilities"), second.PredictMultiLabelProbabilities(q), 1e-6);
     }
@@ -97,11 +99,8 @@ public class LabelChainPaperTests
     {
         var c = Case(name);
         var y = Rows(c, "y");
-        var classes = new Vector<double>(y.Rows);
-        for (int i = 0; i < y.Rows; i++) classes[i] = y[i, 1] + 2.0 * y[i, 2];
-        var chain = Chain(Order(c), () => new SupportVectorClassifier<double>(
-            new SVMOptions<double> { Kernel = AiDotNet.Enums.KernelType.Linear, Tolerance = 1e-8 }));
-        chain.Train(Rows(c, "x"), classes);
+        var chain = Chain(Order(c), Machine);
+        chain.Train(Rows(c, "x"), Classes(y));
 
         var q = Rows(c, "q");
         Near(Rows(c, "machineLabels"), chain.PredictMultiLabel(q), 0.0);
@@ -124,7 +123,7 @@ public class LabelChainPaperTests
         Near(Rows(c, "separateProbabilities"), separate.PredictMultiLabelProbabilities(Rows(c, "q")), 1e-6);
 
         // Three labels in sets of three: one set, so the result is one regression over the label combinations.
-        var sets = new RAkELClassifier<double>(labelsetSize: 3, seed: 1);
+        var sets = new RAkELClassifier<double>();
         sets.Train(Rows(c, "x"), Rows(c, "y"));
         Near(Rows(c, "powersetProbabilities"), sets.PredictMultiLabelProbabilities(Rows(c, "q")), 1e-3);
     }
@@ -159,8 +158,8 @@ public class LabelChainPaperTests
             var pairs = new (MultiLabelClassifierBase<double> Trained, MultiLabelClassifierBase<double> Opened)[]
             {
                 (new BinaryRelevance<double>(link), new BinaryRelevance<double>()),
-                (new ClassifierChainClassifier<double>(link, Order(c)), new ClassifierChainClassifier<double>()),
-                (new RAkELClassifier<double>(seed: 1), new RAkELClassifier<double>()),
+                (new ClassifierChainClassifier<double>(link, new ClassifierChainOptions<double> { Order = Order(c) }), new ClassifierChainClassifier<double>()),
+                (new RAkELClassifier<double>(new RAkELOptions<double> { RandomSeed = 1 }), new RAkELClassifier<double>()),
             };
             foreach (var (trained, opened) in pairs)
             {
@@ -183,7 +182,7 @@ public class LabelChainPaperTests
         var c = Case("iris");
         Assert.Throws<ArgumentException>(() => Chain(order).TrainMultiLabel(Rows(c, "x"), Rows(c, "y")));
         Assert.Throws<ArgumentException>(
-            () => new ClassifierChainClassifier<double>(DefaultLink, order).Train(Rows(c, "x"), Rows(c, "y")));
+            () => new ClassifierChainClassifier<double>(DefaultLink, new ClassifierChainOptions<double> { Order = order }).Train(Rows(c, "x"), Rows(c, "y")));
     }
 
     [Fact]
@@ -201,23 +200,197 @@ public class LabelChainPaperTests
 
         int[] Trained(int? seed)
         {
-            var chain = new ClassifierChainClassifier<double>(DefaultLink, useRandomOrder: true, seed: seed);
+            var chain = new ClassifierChainClassifier<double>(
+                DefaultLink, new ClassifierChainOptions<double> { RandomOrder = true, Seed = seed });
             chain.Train(x, y);
             return chain.ChainOrder ?? Array.Empty<int>();
         }
 
-        Matrix<double> Probabilities(int? seed)
+        int[] TrainedSingle(int? seed)
         {
             var chain = new ClassifierChain<double>(DefaultLink, new ClassifierChainOptions<double> { RandomOrder = true, Seed = seed });
+            Assert.Null(chain.ChainOrder);
             chain.TrainMultiLabel(x, y);
-            return chain.PredictMultiLabelProbabilities(x);
+            return chain.ChainOrder ?? Array.Empty<int>();
         }
 
-        Assert.Equal(Enumerable.Range(0, 12), Trained(3).OrderBy(label => label));
-        Assert.Equal(Trained(3), Trained(3));
-        Assert.NotEqual(Trained(null), Trained(null));
-        Near(Probabilities(3), Probabilities(3), 0.0);
-        var (first, second) = (Probabilities(null), Probabilities(null));
-        Assert.Contains(Enumerable.Range(0, 24 * 12), at => first[at / 12, at % 12] != second[at / 12, at % 12]);
+        foreach (Func<int?, int[]> trained in new Func<int?, int[]>[] { Trained, TrainedSingle })
+        {
+            Assert.Equal(Enumerable.Range(0, 12), trained(3).OrderBy(label => label));
+            Assert.Equal(trained(3), trained(3));
+            Assert.NotEqual(trained(null), trained(null));
+        }
+    }
+
+    [Theory]
+    [InlineData("iris", ClassifierChainMethod.Predict, "predict")]
+    [InlineData("iris", ClassifierChainMethod.PredictProbability, "predict_proba")]
+    [InlineData("iris", ClassifierChainMethod.PredictLogProbability, "predict_log_proba")]
+    [InlineData("iris", ClassifierChainMethod.DecisionFunction, "decision_function")]
+    [InlineData("wine", ClassifierChainMethod.Predict, "predict")]
+    [InlineData("wine", ClassifierChainMethod.PredictProbability, "predict_proba")]
+    [InlineData("several labels", ClassifierChainMethod.Predict, "predict")]
+    [InlineData("several labels", ClassifierChainMethod.PredictProbability, "predict_proba")]
+    [InlineData("several labels", ClassifierChainMethod.PredictLogProbability, "predict_log_proba")]
+    [InlineData("several labels", ClassifierChainMethod.DecisionFunction, "decision_function")]
+    public void Folds_and_methods_match_scikit_learn(string name, ClassifierChainMethod method, string reference)
+    {
+        var c = Case(name);
+        var expected = c.GetProperty("folds").GetProperty(reference);
+        bool machine = method == ClassifierChainMethod.DecisionFunction;
+        Func<IClassifier<double>> link = machine ? Machine : DefaultLink;
+        var options = new ClassifierChainOptions<double> { Order = Order(c), CrossValidationFolds = 4, ChainMethod = method };
+        var chain = new ClassifierChain<double>(link, options);
+        chain.TrainMultiLabel(Rows(c, "x"), Rows(c, "y"));
+        Near(Rows(expected, "labels"), chain.PredictMultiLabel(Rows(c, "q")), 0.0);
+        if (!machine) Near(Rows(expected, "output"), chain.PredictMultiLabelProbabilities(Rows(c, "q")), 1e-5);
+
+        var second = new ClassifierChainClassifier<double>(link, options);
+        second.Train(Rows(c, "x"), Rows(c, "y"));
+        Near(chain.PredictMultiLabelProbabilities(Rows(c, "q")), second.PredictMultiLabelProbabilities(Rows(c, "q")), 0.0);
+
+        // The method belongs to the trained chain, so a file opened by a chain with other options keeps it.
+        var opened = new ClassifierChain<double>();
+        opened.Deserialize(chain.Serialize());
+        Near(chain.PredictMultiLabelProbabilities(Rows(c, "q")), opened.PredictMultiLabelProbabilities(Rows(c, "q")), 0.0);
+        Assert.Equal(Order(c), opened.ChainOrder);
+    }
+
+    [Theory]
+    [MemberData(nameof(Names))]
+    public void Folds_are_dealt_like_scikit_learns(string name)
+    {
+        var c = Case(name);
+        var label = Rows(c, "y").GetColumn(Order(c)[0]);
+        Assert.Equal(
+            c.GetProperty("foldOfFirstLabel").EnumerateArray().Select(value => value.GetInt32()),
+            AiDotNet.Classification.LabelChain.Folds(label, 4));
+    }
+
+    [Fact]
+    public void Options_that_cannot_work_are_refused()
+    {
+        foreach (int folds in new[] { 1, 0, -3 })
+        {
+            var options = new ClassifierChainOptions<double> { CrossValidationFolds = folds };
+            Assert.Throws<InvalidOperationException>(options.Validate);
+            Assert.Throws<InvalidOperationException>(() => new ClassifierChain<double>(DefaultLink, options));
+            Assert.Throws<InvalidOperationException>(() => new ClassifierChainClassifier<double>(DefaultLink, options));
+        }
+
+        Assert.Throws<InvalidOperationException>(() => new RAkELClassifier<double>(new RAkELOptions<double> { LabelsetSize = 1 }));
+        Assert.Throws<InvalidOperationException>(() => new RAkELClassifier<double>(new RAkELOptions<double> { NumModels = 0 }));
+
+        var c = Case("iris");
+        var many = new ClassifierChainOptions<double> { CrossValidationFolds = 1000 };
+        var error = Assert.Throws<ArgumentException>(
+            () => new ClassifierChain<double>(DefaultLink, many).TrainMultiLabel(Rows(c, "x"), Rows(c, "y")));
+        Assert.Contains("CrossValidationFolds", error.Message);
+    }
+
+    [Theory]
+    [InlineData(ClassifierChainMethod.DecisionFunction, null)]
+    [InlineData(ClassifierChainMethod.DecisionFunction, 3)]
+    [InlineData(ClassifierChainMethod.PredictProbability, null)]
+    [InlineData(ClassifierChainMethod.PredictLogProbability, 3)]
+    public void A_base_that_lacks_what_the_method_needs_is_refused(ClassifierChainMethod method, int? folds)
+    {
+        var c = Case("iris");
+        var options = new ClassifierChainOptions<double> { ChainMethod = method, CrossValidationFolds = folds };
+        Func<IClassifier<double>> link = method == ClassifierChainMethod.DecisionFunction ? () => new KNeighborsClassifier<double>() : Machine;
+        var error = Assert.Throws<InvalidOperationException>(
+            () => new ClassifierChain<double>(link, options).TrainMultiLabel(Rows(c, "x"), Rows(c, "y")));
+        Assert.Contains("ChainMethod", error.Message);
+        Assert.Throws<InvalidOperationException>(
+            () => new ClassifierChainClassifier<double>(link, options).Train(Rows(c, "x"), Rows(c, "y")));
+    }
+
+    [Fact]
+    public void Label_sets_use_the_base_they_are_given()
+    {
+        var c = Case("several labels");
+        var (x, y, q) = (Rows(c, "x"), Rows(c, "y"), Rows(c, "q"));
+
+        // Three labels in sets of three: one set, the same as a label powerset with this base.
+        var sets = new RAkELClassifier<double>(() => new KNeighborsClassifier<double>());
+        sets.Train(x, y);
+        var powerset = new LabelPowerset<double>(() => new KNeighborsClassifier<double>());
+        powerset.Train(x, y);
+        Near(powerset.PredictMultiLabelProbabilities(q), sets.PredictMultiLabelProbabilities(q), 1e-12);
+
+        // A base without probabilities gives the predicted combination, and a file keeps the base.
+        var plain = new RAkELClassifier<double>(Machine);
+        plain.Train(x, y);
+        var labels = plain.PredictMultiLabelProbabilities(q);
+        Assert.All(labels.ToArray().Cast<double>(), value => Assert.True(value is 0.0 or 1.0));
+        foreach (var trained in new[] { sets, plain })
+        {
+            var opened = new RAkELClassifier<double>();
+            opened.Deserialize(trained.Serialize());
+            Near(trained.PredictMultiLabelProbabilities(q), opened.PredictMultiLabelProbabilities(q), 0.0);
+        }
+    }
+
+    [Fact]
+    public void The_builder_trains_saves_and_loads_a_single_label_chain()
+    {
+        var c = Case("iris");
+        var (x, y, q) = (Rows(c, "x"), Rows(c, "y"), Rows(c, "q"));
+        var classes = Classes(y);
+        ClassifierChain<double> Create() => new(DefaultLink, Options(c));
+        var direct = Create();
+        direct.Train(x, classes);
+        var result = new AiModelBuilder<double, Matrix<double>, Vector<double>>().ConfigureModel(Create()).Build(
+            x, classes, new AiDotNet.Models.Inputs.TrainingRowData<double, Matrix<double>, Vector<double>>
+            {
+                ValidationFeatures = x, ValidationLabels = classes,
+            });
+        var restored = new AiModelResult<double, Matrix<double>, Vector<double>>();
+        restored.Deserialize(result.Serialize());
+        Assert.Equal(direct.Predict(q).ToArray(), result.Predict(q).ToArray());
+        Assert.Equal(direct.Predict(q).ToArray(), restored.Predict(q).ToArray());
+    }
+
+    [Theory]
+    [InlineData("chain")]
+    [InlineData("own regression")]
+    [InlineData("neighbors")]
+    public void The_builder_trains_saves_and_loads_models_with_several_labels(string kind)
+    {
+        var c = Case("several labels");
+        var (x, y, q) = (Rows(c, "x"), Rows(c, "y"), Rows(c, "q"));
+        var sets = new RAkELOptions<double> { LabelsetSize = 2, NumModels = 2, RandomSeed = 5 };
+        MultiLabelClassifierBase<double> Create() => kind switch
+        {
+            "chain" => new ClassifierChainClassifier<double>(DefaultLink, Options(c)),
+            "neighbors" => new RAkELClassifier<double>(() => new KNeighborsClassifier<double>(), sets),
+            _ => new RAkELClassifier<double>(sets),
+        };
+        var direct = Create();
+        direct.Train(x, y);
+        var result = new AiModelBuilder<double, Matrix<double>, Matrix<double>>().ConfigureModel(Create()).Build(
+            x, y, new AiDotNet.Models.Inputs.TrainingRowData<double, Matrix<double>, Matrix<double>>
+            {
+                ValidationFeatures = x, ValidationLabels = y,
+            });
+        var restored = new AiModelResult<double, Matrix<double>, Matrix<double>>();
+        restored.Deserialize(result.Serialize());
+        Near(direct.Predict(q), result.Predict(q), 0.0);
+        Near(direct.Predict(q), restored.Predict(q), 0.0);
+    }
+
+    private static ClassifierChainOptions<double> Options(JsonElement of) => new()
+    {
+        Order = Order(of), CrossValidationFolds = 4, ChainMethod = ClassifierChainMethod.PredictProbability,
+    };
+
+    private static IClassifier<double> Machine() => new SupportVectorClassifier<double>(
+        new SVMOptions<double> { Kernel = KernelType.Linear, Tolerance = 1e-8 });
+
+    private static Vector<double> Classes(Matrix<double> oneHot)
+    {
+        var classes = new Vector<double>(oneHot.Rows);
+        for (int i = 0; i < oneHot.Rows; i++) classes[i] = oneHot[i, 1] + 2.0 * oneHot[i, 2];
+        return classes;
     }
 }

@@ -5,6 +5,7 @@ using AiDotNet.Helpers;
 using AiDotNet.Interfaces;
 using AiDotNet.Regression;
 using AiDotNet.Tensors.Helpers;
+using AiDotNet.Validation;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
 
@@ -71,7 +72,7 @@ public partial class RAkELClassifier<T> : MultiLabelClassifierBase<T>
     public int LabelsetSize { get; private set; }
 
     /// <summary>
-    /// Gets the number of labelsets to create.
+    /// Gets the number of labelsets that were asked for: 0 before training means two per label.
     /// </summary>
     public int NumLabelsets { get; private set; }
 
@@ -99,51 +100,70 @@ public partial class RAkELClassifier<T> : MultiLabelClassifierBase<T>
     private List<Dictionary<int, int[]>> _inverseLabelMaps;
 
     /// <summary>
-    /// Random instance for reproducibility.
+    /// With a base classifier of the caller's, one per labelset that has more than one label combination; else empty.
     /// </summary>
-    private readonly Random _random;
+    private IClassifier<T>[] _labelsetClassifiers = Array.Empty<IClassifier<T>>();
+
+    private readonly Func<IClassifier<T>> _classifierFactory;
+
+    // The factory is required, so every call is unambiguous although both constructors have optional parameters.
+#pragma warning disable RS0026, RS0027
+    /// <summary>
+    /// Creates a RAkEL classifier that uses logistic regression over the label combinations of every labelset.
+    /// </summary>
+    /// <param name="options">The size and number of the labelsets and the seed; null for the defaults.</param>
+    /// <param name="regularization">Regularization method.</param>
+    public RAkELClassifier(RAkELOptions<T>? options = null, IRegularization<T, Matrix<T>, Vector<T>>? regularization = null)
+        : this(OwnRegression, options, regularization)
+    {
+    }
 
     /// <summary>
-    /// Creates a new RAkEL classifier.
+    /// Creates a RAkEL classifier that trains the given kind of classifier on every labelset.
     /// </summary>
-    /// <param name="labelsetSize">Size of each random labelset (default: 3).</param>
-    /// <param name="numLabelsets">Number of labelsets (default: 0 = auto-calculate as 2*numLabels).</param>
-    /// <param name="seed">Random seed for reproducibility (optional).</param>
-    /// <param name="options">Classifier options.</param>
+    /// <param name="classifierFactory">
+    /// Creates a classifier for several classes: every label combination of a labelset is a class. Called once per labelset.
+    /// </param>
+    /// <param name="options">The size and number of the labelsets and the seed; null for the defaults.</param>
     /// <param name="regularization">Regularization method.</param>
     public RAkELClassifier(
-        int labelsetSize = 3,
-        int numLabelsets = 0,
-        int? seed = null,
-        ClassifierOptions<T>? options = null,
+        Func<IClassifier<T>> classifierFactory,
+        RAkELOptions<T>? options = null,
         IRegularization<T, Matrix<T>, Vector<T>>? regularization = null)
-        : base(options, regularization)
+        : base(options ?? new RAkELOptions<T>(), regularization)
     {
-        if (labelsetSize < 2)
-            throw new ArgumentOutOfRangeException(nameof(labelsetSize), "Labelset size must be at least 2.");
-
-        LabelsetSize = labelsetSize;
-        NumLabelsets = numLabelsets;
+        Guard.NotNull(classifierFactory);
+        _classifierFactory = classifierFactory;
+        LabelsetOptions.Validate();
+        LabelsetSize = LabelsetOptions.LabelsetSize;
+        NumLabelsets = LabelsetOptions.NumModels ?? 0;
         _labelsets = new List<int[]>();
         _labelsetWeights = new List<Matrix<T>>();
         _labelCombinationMaps = new List<Dictionary<string, int>>();
         _inverseLabelMaps = new List<Dictionary<int, int[]>>();
-
-        _random = seed.HasValue
-            ? RandomHelper.CreateSeededRandom(seed.Value)
-            : RandomHelper.CreateSecureRandom();
     }
+#pragma warning restore RS0026, RS0027
+
+    private RAkELOptions<T> LabelsetOptions => (RAkELOptions<T>)Options;
+
+    // Stands for the built-in regression, which is fitted for all combinations at once and is no IClassifier.
+    private static IClassifier<T> OwnRegression()
+        => throw new InvalidOperationException("The built-in regression is fitted without a classifier.");
 
     /// <summary>
     /// Core training implementation for RAkEL.
     /// </summary>
     protected override void TrainMultiLabelCore(Matrix<T> features, Matrix<T> labels)
     {
+        LabelsetOptions.Validate();
+        LabelsetSize = LabelsetOptions.LabelsetSize;
+        NumLabelsets = LabelsetOptions.NumModels ?? Math.Max(2, 2 * NumLabels);
         int effectiveLabelsetSize = Math.Min(LabelsetSize, NumLabels);
-
-        // Auto-calculate number of labelsets if not specified
-        if (NumLabelsets <= 0)
-            NumLabelsets = Math.Max(2, 2 * NumLabels);
+        var random = (LabelsetOptions.RandomSeed ?? LabelsetOptions.Seed) is { } seed
+            ? RandomHelper.CreateSeededRandom(seed)
+            : RandomHelper.CreateSecureRandom();
+        bool own = _classifierFactory.Equals((Func<IClassifier<T>>)OwnRegression);
+        var classifiers = new List<IClassifier<T>>();
 
         // Generate random labelsets
         _labelsets.Clear();
@@ -151,7 +171,7 @@ public partial class RAkELClassifier<T> : MultiLabelClassifierBase<T>
         _labelCombinationMaps.Clear();
         _inverseLabelMaps.Clear();
 
-        _labelsets.AddRange(SampleDistinctLabelsets(NumLabels, effectiveLabelsetSize, NumLabelsets));
+        _labelsets.AddRange(SampleDistinctLabelsets(random, NumLabels, effectiveLabelsetSize, NumLabelsets));
 
         // Train a Label Powerset classifier for each labelset
         int numSamples = features.Rows;
@@ -193,8 +213,19 @@ public partial class RAkELClassifier<T> : MultiLabelClassifierBase<T>
 
             int numClasses = combinationMap.Count;
 
-            _labelsetWeights.Add(FitCombinations(rows, numSamples, features.Columns, trueClasses, numClasses));
+            if (own)
+            {
+                _labelsetWeights.Add(FitCombinations(rows, numSamples, features.Columns, trueClasses, numClasses));
+            }
+            else if (numClasses > 1)
+            {
+                var classifier = _classifierFactory();
+                classifier.Train(features, new Vector<T>(Array.ConvertAll(trueClasses, k => NumOps.FromDouble(k))));
+                classifiers.Add(classifier);
+            }
         }
+
+        _labelsetClassifiers = classifiers.ToArray();
     }
 
     /// <summary>
@@ -211,6 +242,29 @@ public partial class RAkELClassifier<T> : MultiLabelClassifierBase<T>
         var ones = new Tensor<T>(new[] { x.Rows, 1 });
         Engine.TensorFill(ones, NumOps.One);
         return Engine.TensorConcatenate(new[] { features, ones }, 1);
+    }
+
+    private Tensor<T> CombinationProbabilities(IClassifier<T> classifier, Matrix<T> input, int combinations)
+    {
+        if (ClassifierProbabilities.Predict<T>(classifier, input) is not { } probabilities)
+        {
+            return Certain(classifier.Predict(input), combinations);
+        }
+
+        if (probabilities.Columns != combinations)
+        {
+            throw new InvalidOperationException(
+                $"The base classifier gave probabilities for {probabilities.Columns} classes, but was trained on {combinations}.");
+        }
+
+        return Tensor<T>.FromMatrix(probabilities);
+    }
+
+    // Probability one for the predicted combination, for classifiers that only name it.
+    private Tensor<T> Certain(Vector<T> predicted, int combinations)
+    {
+        int[] indices = Array.ConvertAll(DoubleArrays.From(predicted), k => (int)Math.Round(k));
+        return Engine.TensorOneHot<T>(new Tensor<int>(indices, new[] { indices.Length }), combinations);
     }
 
     /// <summary>
@@ -242,7 +296,7 @@ public partial class RAkELClassifier<T> : MultiLabelClassifierBase<T>
     /// C(<paramref name="numLabels"/>, <paramref name="size"/>) possible ones (RAkELo: each chosen set is
     /// removed before the next draw). The count is capped at C(L, k). Each labelset is sorted ascending.
     /// </summary>
-    private List<int[]> SampleDistinctLabelsets(int numLabels, int size, int count)
+    private List<int[]> SampleDistinctLabelsets(Random random, int numLabels, int size, int count)
     {
         var result = new List<int[]>();
         if (numLabels <= 0 || size <= 0 || count <= 0) return result;
@@ -271,7 +325,7 @@ public partial class RAkELClassifier<T> : MultiLabelClassifierBase<T>
 
             for (int i = 0; i < target; i++)
             {
-                int pick = i + _random.Next(all.Count - i);
+                int pick = i + random.Next(all.Count - i);
                 (all[i], all[pick]) = (all[pick], all[i]);
                 result.Add(all[i]);
             }
@@ -283,7 +337,7 @@ public partial class RAkELClassifier<T> : MultiLabelClassifierBase<T>
         var seen = new HashSet<string>();
         while (result.Count < target)
         {
-            var labelset = GenerateRandomLabelset(size);
+            var labelset = GenerateRandomLabelset(random, size);
             if (seen.Add(string.Join(",", labelset)))
             {
                 result.Add(labelset);
@@ -314,14 +368,14 @@ public partial class RAkELClassifier<T> : MultiLabelClassifierBase<T>
     /// <summary>
     /// Generates a uniformly random labelset of the specified size (sorted ascending).
     /// </summary>
-    private int[] GenerateRandomLabelset(int size)
+    private int[] GenerateRandomLabelset(Random random, int size)
     {
         var available = Enumerable.Range(0, NumLabels).ToList();
         var labelset = new int[size];
 
         for (int i = 0; i < size; i++)
         {
-            int idx = _random.Next(available.Count);
+            int idx = random.Next(available.Count);
             labelset[i] = available[idx];
             available.RemoveAt(idx);
         }
@@ -346,10 +400,10 @@ public partial class RAkELClassifier<T> : MultiLabelClassifierBase<T>
         var labelVotes = new Tensor<T>(new[] { numSamples, NumLabels });
 
         // Accumulate votes from each labelset classifier
+        int nextClassifier = 0;
         for (int ls = 0; ls < _labelsets.Count; ls++)
         {
             var labelset = _labelsets[ls];
-            var weights = _labelsetWeights[ls];
             var inverseLabelMap = _inverseLabelMaps[ls];
             int numClasses = inverseLabelMap.Count;
 
@@ -362,8 +416,12 @@ public partial class RAkELClassifier<T> : MultiLabelClassifierBase<T>
                 continue;
             }
 
-            // Class probabilities: softmax of [x | 1] W
-            var probs = engine.Softmax(engine.TensorMatMul(augmented, Tensor<T>.FromMatrix(weights)), 1);
+            // Without weights a classifier of the caller's was trained, or none when every row had the same combination.
+            var probs = ls < _labelsetWeights.Count
+                ? engine.Softmax(engine.TensorMatMul(augmented, Tensor<T>.FromMatrix(_labelsetWeights[ls])), 1)
+                : numClasses == 1
+                    ? Certain(new Vector<T>(numSamples), 1)
+                    : CombinationProbabilities(_labelsetClassifiers[nextClassifier++], input, numClasses);
 
             // Vote for each label: probability-weighted label values of every class combination
             var votes = engine.TensorMatMul(probs, CombinationMatrix(inverseLabelMap, numClasses, labelset.Length));
@@ -425,6 +483,7 @@ public partial class RAkELClassifier<T> : MultiLabelClassifierBase<T>
             "labelset-weights",
             new AiDotNet.Models.Parameters.MatrixCollectionParameterSource<T>(
                 () => _labelsetWeights));
+        foreach (var classifier in _labelsetClassifiers) RegisterParameterComponent(classifier);
     }
 
     /// <inheritdoc />

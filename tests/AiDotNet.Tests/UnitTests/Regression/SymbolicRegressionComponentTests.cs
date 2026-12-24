@@ -144,12 +144,12 @@ public class SymbolicRegressionComponentTests
             for (int j = 0; j < 5; j++) labels[i, j] = random.NextDouble() < 0.4 ? 1 : 0;
         }
 
-        var rakel = new RAkELClassifier<double>(labelsetSize: 3, numLabelsets: 10, seed: 1);
+        var rakel = new RAkELClassifier<double>(new RAkELOptions<double> { NumModels = 10, RandomSeed = 1 });
         rakel.Train(features, labels);
         Assert.Equal(10, rakel.Labelsets.Select(s => string.Join(",", s)).Distinct().Count());
 
         // More labelsets than C(5, 3) = 10 are capped at the 10 distinct ones (RAkELo, Tsoumakas et al. 2011).
-        var capped = new RAkELClassifier<double>(labelsetSize: 3, numLabelsets: 25, seed: 1);
+        var capped = new RAkELClassifier<double>(new RAkELOptions<double> { NumModels = 25, RandomSeed = 1 });
         capped.Train(features, labels);
         Assert.Equal(10, capped.Labelsets.Count);
         Assert.Equal(10, capped.Labelsets.Select(s => string.Join(",", s)).Distinct().Count());
