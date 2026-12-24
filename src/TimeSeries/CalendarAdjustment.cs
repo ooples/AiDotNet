@@ -5,20 +5,18 @@ namespace AiDotNet.TimeSeries;
 /// </summary>
 internal static class CalendarAdjustment
 {
-    private const double MillisecondsPerDay = 86400000.0;
-
     /// <summary>How a list of dates goes on after its last one. All zero when the dates are unevenly spaced.</summary>
     internal readonly struct Step
     {
-        internal Step(double milliseconds, int months, int dayOfMonth, bool workingDays)
+        internal Step(long ticks, int months, int dayOfMonth, bool workingDays)
         {
-            Milliseconds = milliseconds;
+            Ticks = ticks;
             Months = months;
             DayOfMonth = dayOfMonth;
             WorkingDays = workingDays;
         }
 
-        internal double Milliseconds { get; }
+        internal long Ticks { get; }
 
         internal int Months { get; }
 
@@ -28,11 +26,6 @@ internal static class CalendarAdjustment
         internal bool WorkingDays { get; }
     }
 
-    // Truncate sub-millisecond ticks before converting to double so late times stay on the same date.
-    internal static double ToMilliseconds(DateTime date) => date.Ticks / TimeSpan.TicksPerMillisecond;
-
-    internal static DateTime FromMilliseconds(double milliseconds) => new DateTime((long)milliseconds * TimeSpan.TicksPerMillisecond);
-
     internal static Step FindStep(DateTime[] dates)
     {
         if (dates.Length < 2) return default;
@@ -40,7 +33,7 @@ internal static class CalendarAdjustment
         TimeSpan gap = dates[1] - dates[0];
         if (Enumerable.Range(0, last).All(i => dates[i + 1] - dates[i] == gap))
         {
-            return new Step(gap.TotalMilliseconds, 0, 0, false);
+            return new Step(gap.Ticks, 0, 0, false);
         }
 
         int months = MonthsBetween(dates[0], dates[1]);
@@ -48,17 +41,17 @@ internal static class CalendarAdjustment
         if (months > 0 && Enumerable.Range(0, last).All(i => MonthsBetween(dates[i], dates[i + 1]) == months)
             && dates.All(date => date.TimeOfDay == dates[0].TimeOfDay && date.Day == DayIn(date.Year, date.Month, day)))
         {
-            return new Step(0.0, months, day, false);
+            return new Step(0, months, day, false);
         }
 
         bool workingDays = Enumerable.Range(0, last).All(i => NextWorkingDay(dates[i]) == dates[i + 1]);
-        return new Step(0.0, 0, 0, workingDays);
+        return new Step(0, 0, 0, workingDays);
     }
 
     /// <summary>The date a number of steps after <paramref name="last"/>.</summary>
     internal static DateTime After(DateTime last, Step step, int steps)
     {
-        if (step.Milliseconds > 0.0) return FromMilliseconds(ToMilliseconds(last) + steps * step.Milliseconds);
+        if (step.Ticks > 0) return last.AddTicks(checked(steps * step.Ticks));
         if (step.Months > 0)
         {
             DateTime month = new DateTime(last.Year, last.Month, 1).AddMonths(steps * step.Months);

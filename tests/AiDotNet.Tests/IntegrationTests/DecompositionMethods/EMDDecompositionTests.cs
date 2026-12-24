@@ -30,6 +30,47 @@ public class EMDDecompositionTests
         Assert.All(Part(decomposition, DecompositionComponentType.Trend), value => Assert.Equal(6.0, value, 12));
     }
 
+    [Fact]
+    public void A_large_constant_companion_cannot_hide_an_oscillation_or_change_its_level()
+    {
+        var y = new[] { 0.0, 2, 0, 2, 0, 2, 0 };
+        var fit = new EMDDecomposition<double>(new Vector<double>(y), new EMDDecompositionOptions<double>
+        {
+            Algorithm = EMDAlgorithmType.Multivariate,
+            MultivariateSeries = Matrix<double>.FromColumns(Enumerable.Repeat(1e200, y.Length).ToArray())
+        });
+        var mode = Assert.Single(fit.MultivariateIntrinsicModeFunctions);
+        Assert.All(mode.GetColumn(1).ToArray(), v => Assert.Equal(0.0, v));
+        Assert.True(Gap(y.Select(v => v - 1.0).ToArray(), mode.GetColumn(0).ToArray()) < 1e-12);
+        Assert.All(Part(fit, DecompositionComponentType.Trend), v => Assert.Equal(1.0, v, 12));
+    }
+
+    [Fact]
+    public void Complete_ensemble_extracts_only_genuine_first_modes()
+    {
+        var options = new EMDDecompositionOptions<double>
+            { Algorithm = EMDAlgorithmType.CompleteEnsemble, NoiseWidth = 0.0, EnsembleSize = 1, Seed = 7 };
+        var ramp = Enumerable.Range(0, 7).Select(t => (double)t).ToArray();
+        var smooth = new EMDDecomposition<double>(new Vector<double>(ramp), options);
+        Assert.Empty(smooth.IntrinsicModeFunctions);
+        Assert.True(Gap(ramp, Part(smooth, DecompositionComponentType.Trend)) < 1e-12);
+        var wave = new[] { 0.0, 2, 0, 2, 0, 2, 0 };
+        var oscillating = new EMDDecomposition<double>(new Vector<double>(wave), options);
+        var mode = Assert.Single(oscillating.IntrinsicModeFunctions);
+        Assert.True(Gap(wave.Select(v => v - 1.0).ToArray(), mode.ToArray()) < 1e-12);
+    }
+
+    [Fact]
+    public void A_trial_without_a_mode_does_not_dilute_another_trials_first_mode()
+    {
+        var method = new EmpiricalModes { MaxSifting = 100, Envelope = EMDEnvelopeType.Cubic, EnergyRatio = 0.2 };
+        var series = Enumerable.Range(0, 7).Select(t => (double)t).ToArray();
+        double[] noise = { -1, 1, -1, 1, -1, 1, -1 };
+        double[] First(params double[][] trials) =>
+            Assert.Single(method.CompleteEnsemble(series, trials, 2.0, 0.01, 0.05, 1).Modes);
+        Assert.Equal(First(noise), First(new double[series.Length], noise));
+    }
+
     [Theory]
     [InlineData(1e200)]
     [InlineData(1e-200)]

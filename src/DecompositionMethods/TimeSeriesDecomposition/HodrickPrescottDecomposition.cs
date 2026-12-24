@@ -30,6 +30,9 @@ namespace AiDotNet.DecompositionMethods.TimeSeriesDecomposition;
 public class HodrickPrescottDecomposition<T> : TimeSeriesDecompositionBase<T>
 {
     private readonly HodrickPrescottDecompositionOptions<T> _options;
+    // Reserve headroom for second differences and the banded solve. A power of two
+    // preserves the exact differences of straight lines in the scaled observations.
+    private static readonly double ObservationScale = Math.Pow(2.0, 128);
 
     /// <summary>
     /// Decomposes a series.
@@ -77,17 +80,22 @@ public class HodrickPrescottDecomposition<T> : TimeSeriesDecompositionBase<T>
     /// </remarks>
     private static double[] TwoSidedCycle(double[] y, double lambda)
     {
+        bool rescale = y.Any(value => Math.Abs(value) > double.MaxValue / ObservationScale);
+        if (rescale) y = y.Select(value => value / ObservationScale).ToArray();
         int m = y.Length - 2;
         var pivots = new double[m];
         var first = new double[m];
         var second = new double[m];
         var z = new double[m];
+        // Multiply both sides by lambda below one, so even a subnormal lambda has a finite diagonal.
+        double weight = Math.Min(lambda, 1.0);
+        double diagonal = weight / lambda + 6.0 * weight;
         for (int i = 0; i < m; i++)
         {
             // The element next to the diagonal, times the pivot of its column.
-            double beside = i > 0 ? -4.0 - (i > 1 ? second[i] * first[i - 1] : 0.0) : 0.0;
-            pivots[i] = 1.0 / lambda + 6.0;
-            z[i] = y[i] - 2.0 * y[i + 1] + y[i + 2];
+            double beside = i > 0 ? -4.0 * weight - (i > 1 ? second[i] * first[i - 1] : 0.0) : 0.0;
+            pivots[i] = diagonal;
+            z[i] = weight * (y[i] - 2.0 * y[i + 1] + y[i + 2]);
             if (i > 0)
             {
                 first[i] = beside / pivots[i - 1];
@@ -103,7 +111,7 @@ public class HodrickPrescottDecomposition<T> : TimeSeriesDecompositionBase<T>
                 second[i] = factor;
             }
 
-            if (i + 2 < m) second[i + 2] = 1.0;
+            if (i + 2 < m) second[i + 2] = weight;
         }
 
         for (int i = m - 1; i >= 0; i--)
@@ -119,6 +127,11 @@ public class HodrickPrescottDecomposition<T> : TimeSeriesDecompositionBase<T>
             cycle[i] += z[i];
             cycle[i + 1] -= 2.0 * z[i];
             cycle[i + 2] += z[i];
+        }
+
+        if (rescale)
+        {
+            for (int t = 0; t < cycle.Length; t++) cycle[t] *= ObservationScale;
         }
 
         return cycle;
@@ -143,15 +156,21 @@ public class HodrickPrescottDecomposition<T> : TimeSeriesDecompositionBase<T>
         double varianceNow = measurement, covariance = 0.0, varianceBefore = measurement;
         for (int t = 2; t < y.Length; t++)
         {
+            // Scale the current update only. A future extreme must never round an earlier
+            // observation down to zero in the one-sided filter.
+            double largest = Math.Max(Math.Abs(y[t]), Math.Max(Math.Abs(now), Math.Abs(before)));
+            double scale = largest > double.MaxValue / ObservationScale ? ObservationScale : 1.0;
+            double observation = y[t] / scale;
+            double current = now / scale;
             // Predict: the trend goes on with its slope.
-            double predicted = 2.0 * now - before;
+            double predicted = 2.0 * current - before / scale;
             double variance = 4.0 * varianceNow - 4.0 * covariance + varianceBefore + process;
             double shared = 2.0 * varianceNow - covariance;
 
             // Correct by the part of the error that the trend takes on.
-            double error = y[t] - predicted, total = variance + measurement;
-            cycle[t] = error * (measurement / total);
-            before = now + shared / total * error;
+            double error = observation - predicted, total = variance + measurement;
+            cycle[t] = error * (measurement / total) * scale;
+            before = (current + shared / total * error) * scale;
             now = y[t] - cycle[t];
             varianceBefore = varianceNow - shared * shared / total;
             varianceNow = measurement * (variance / total);

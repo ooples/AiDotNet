@@ -190,6 +190,32 @@ public class STLOptionsTests
         for (int month = 0; month < 12; month++) Assert.Equal(months[month] / mean, factors[month], 0.02);
     }
 
+    [Theory]
+    [InlineData(false, 1000)]
+    [InlineData(true, 1000)]
+    [InlineData(false, 1)]
+    [InlineData(true, 1)]
+    public void Submillisecond_steps_preserve_the_exact_holiday_boundary(bool inferStep, int ticks)
+    {
+        const int count = 24;
+        DateTime holiday = new(2020, 1, 2);
+        DateTime start = holiday.AddTicks(-count * ticks);
+        var model = Fit(o =>
+        {
+            o.AdjustForHolidays = true;
+            o.Holidays[holiday] = 2.0;
+            if (inferStep)
+                o.Dates = Enumerable.Range(0, count).Select(t => start.AddTicks(t * ticks)).ToArray();
+            else
+            {
+                o.StartDate = start;
+                o.Interval = TimeSpan.FromTicks(ticks);
+            }
+        }, Series(count: count));
+        Assert.Equal(1.0, model.CalendarFactorAt(count - 1));
+        Assert.Equal(2.0, model.CalendarFactorAt(count));
+    }
+
     [Fact]
     public void Monthly_and_working_day_dates_carry_on_past_the_end()
     {

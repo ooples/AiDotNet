@@ -24,6 +24,10 @@ internal static class MovingAverageDecomposition
         for (int t = 0; t < n; t++)
         {
             if (double.IsNaN(trend[t])) continue;
+            if (multiplicative && (trend[t] == 0.0 || double.IsInfinity(trend[t])))
+            {
+                throw new ArgumentException($"A multiplicative trend must be finite and nonzero, but is {trend[t]} at index {t}.", nameof(filter));
+            }
             sums[t % period] += multiplicative ? y[t] / trend[t] : y[t] - trend[t];
             counts[t % period]++;
         }
@@ -38,8 +42,13 @@ internal static class MovingAverageDecomposition
             }
 
             sums[p] /= counts[p];
+            if (multiplicative && (sums[p] == 0.0 || double.IsInfinity(sums[p]) || double.IsNaN(sums[p])))
+                throw new ArgumentException($"The trend filter gives no finite nonzero seasonal factor at phase {p}.", nameof(filter));
             mean += sums[p] / period;
         }
+
+        if (multiplicative && (mean == 0.0 || double.IsInfinity(mean) || double.IsNaN(mean)))
+            throw new ArgumentException("The trend filter gives no finite nonzero seasonal mean.", nameof(filter));
 
         var seasonal = new double[n];
         var residual = new double[n];
