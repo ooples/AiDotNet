@@ -221,6 +221,9 @@ internal sealed partial class ForecasterTimeSeriesView<T> : TimeSeriesModelBase<
             : long.MaxValue;
         if (stepsLeft != long.MaxValue) epochs = int.MaxValue;
 
+        // The order of the windows follows the network's seed unless the series settings have their own.
+        if (Options.Seed is null) UsedSeed ??= Network.UsedSeed;
+
         // Early stopping leaves the epoch with the lowest loss, not the ones it waited through.
         byte[]? best = null;
         double bestLoss = double.PositiveInfinity;
