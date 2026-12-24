@@ -92,7 +92,8 @@ def add(data, model="C", kernel="RBF", weighted=False, class_weight=None, rest=F
     print(data, model, kernel, weighted, class_weight, rest, tolerance, flush=True)
     cases.append({
         "data": data, "model": model, "kernel": kernel, "weighted": weighted, "classWeight": class_weight, "rest": rest,
-        "c": given["C"], "nu": given["nu"], "gamma": None if given["gamma"] == "scale" else given["gamma"],
+        "c": given["C"], "nu": given["nu"], "gamma": None if given["gamma"] in ("scale", "auto") else given["gamma"],
+        **({"gammaMode": "Auto"} if given["gamma"] == "auto" else {}),
         "degree": given["degree"], "coef0": given["coef0"], "support": support, "tolerance": tolerance,
         "decision": np.atleast_2d(estimator.decision_function(fit_q).T).T.tolist(),
         "labels": estimator.predict(fit_q).tolist(), "labelsBreakTies": broken.predict(fit_q).tolist(),
@@ -107,6 +108,9 @@ for data in DATA:
             add(data, model, kernel, **({"nu": 0.79} if kernel in ("Sigmoid", "Linear") else {}))
         add(data, model, weighted=True)
 add("two", gamma=0.4, C=10.0)
+for data in ("two", "three"):
+    for model in ("C", "Nu"):
+        add(data, model, gamma="auto")
 add("two", kernel="Polynomial", degree=2, coef0=1.5, gamma=0.3)
 add("two", kernel="Sigmoid", coef0=-0.5, gamma=0.1)
 for data in CLASS_WEIGHTS:

@@ -92,7 +92,7 @@ def refined(k, y, upper, epsilon, model):
 
 def add(data, kernel="RBF", weighted=False, C=1.0, epsilon=0.1, gamma="scale", degree=3, coef0=0.0):
     x, y, query, weights = (DATA[data][k] for k in ("x", "y", "query", "weights"))
-    value = 1.0 / (x.shape[1] * x.var()) if gamma == "scale" else gamma
+    value = {"scale": 1.0 / (x.shape[1] * x.var()), "auto": 1.0 / x.shape[1]}.get(gamma, gamma)
     if weighted:
         x, y, weights = (v[weights > 0] for v in (x, y, weights))
     else:
@@ -114,7 +114,8 @@ def add(data, kernel="RBF", weighted=False, C=1.0, epsilon=0.1, gamma="scale", d
     print(data, kernel, weighted, C, epsilon, gamma, tolerance, model.support_.size, flush=True)
     cases.append({
         "data": data, "kernel": kernel, "weighted": weighted, "c": C, "epsilon": epsilon,
-        "gamma": 0.0 if gamma == "scale" else gamma, "degree": degree, "coef0": coef0,
+        "gamma": 0.0 if gamma in ("scale", "auto") else gamma,
+        **({"gammaMode": "Auto"} if gamma == "auto" else {}), "degree": degree, "coef0": coef0,
         "support": int(np.count_nonzero(coef)), "intercept": intercept, "predictions": predictions.tolist()})
 
 
@@ -126,6 +127,9 @@ add("small", gamma=0.4, C=10.0, epsilon=0.0)
 add("small", "Polynomial", degree=2, coef0=1.5, gamma=0.3)
 add("small", "Sigmoid", coef0=-0.5, gamma=0.1)
 add("small", epsilon=50.0)
+for data in DATA:
+    add(data, gamma="auto")
+add("small", "Polynomial", gamma="auto")
 
 OUT.write_text(json.dumps({
     "source": f"scripts/reference-fixtures/svr.py, scikit-learn {sklearn.__version__}, numpy {np.__version__}",

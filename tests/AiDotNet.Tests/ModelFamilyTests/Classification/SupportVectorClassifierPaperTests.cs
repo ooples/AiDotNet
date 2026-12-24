@@ -84,6 +84,7 @@ internal static class SvmReference
             C = entry.GetProperty("c").GetDouble(),
             Kernel = (KernelType)Enum.Parse(typeof(KernelType), entry.GetProperty("kernel").GetString() ?? string.Empty),
             Gamma = entry.GetProperty("gamma").ValueKind == JsonValueKind.Null ? null : entry.GetProperty("gamma").GetDouble(),
+            GammaMode = entry.TryGetProperty("gammaMode", out _) ? KernelGammaMode.Auto : KernelGammaMode.Scale,
             Degree = entry.GetProperty("degree").GetInt32(),
             Coef0 = entry.GetProperty("coef0").GetDouble(),
             Tolerance = 1e-10,

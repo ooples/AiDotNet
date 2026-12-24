@@ -76,6 +76,10 @@ internal sealed class KernelMap
 
     private bool IsPrecomputed => _custom is null && _type == KernelType.Precomputed;
 
+    /// <summary>The gamma that <paramref name="mode"/> derives from the training rows, for when none was given.</summary>
+    internal static double ChooseGamma(KernelGammaMode mode, double[] x, int columns)
+        => mode == KernelGammaMode.Auto ? 1.0 / Math.Max(1, columns) : ScaleGamma(x, columns);
+
     /// <summary>
     /// The coefficient scikit-learn calls "scale": 1 / (columns * variance of all entries), or 1 for constant data.
     /// </summary>

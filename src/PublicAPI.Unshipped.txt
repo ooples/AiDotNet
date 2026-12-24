@@ -31130,3 +31130,10 @@ AiDotNet.Enums.ClassifierChainMethod.PredictProbability = 1 -> AiDotNet.Enums.Cl
 AiDotNet.Enums.ClassifierChainMethod.PredictLogProbability = 2 -> AiDotNet.Enums.ClassifierChainMethod
 AiDotNet.Enums.ClassifierChainMethod.DecisionFunction = 3 -> AiDotNet.Enums.ClassifierChainMethod
 AiDotNet.Models.Options.RAkELOptions<T>.Validate() -> void
+AiDotNet.Enums.KernelGammaMode
+AiDotNet.Enums.KernelGammaMode.Auto = 1 -> AiDotNet.Enums.KernelGammaMode
+AiDotNet.Enums.KernelGammaMode.Scale = 0 -> AiDotNet.Enums.KernelGammaMode
+AiDotNet.Models.Options.SVMOptions<T>.GammaMode.get -> AiDotNet.Enums.KernelGammaMode
+AiDotNet.Models.Options.SVMOptions<T>.GammaMode.set -> void
+AiDotNet.Models.Options.SupportVectorRegressionOptions.GammaMode.get -> AiDotNet.Enums.KernelGammaMode
+AiDotNet.Models.Options.SupportVectorRegressionOptions.GammaMode.set -> void

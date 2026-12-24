@@ -169,7 +169,7 @@ public partial class SupportVectorRegression<T> : NonLinearRegressionBase<T>, IF
         int[] rows = Enumerable.Range(0, x.Rows).Where(i => weights is null || weights[i] > 0.0).ToArray();
         if (rows.Length == 0) throw new ArgumentException("Every row has weight zero.", nameof(sampleWeights));
 
-        double gamma = Options.Gamma > 0.0 ? Options.Gamma : KernelMap.ScaleGamma(values, x.Columns);
+        double gamma = Options.Gamma > 0.0 ? Options.Gamma : KernelMap.ChooseGamma(Options.GammaMode, values, x.Columns);
         var kernel = new KernelMap(Options.KernelType, gamma, Options.Coef0, Options.PolynomialDegree);
 
         // Two multipliers per row, one for each side of the tube (Smola and Scholkopf, equation 10):
@@ -335,7 +335,7 @@ public partial class SupportVectorRegression<T> : NonLinearRegressionBase<T>, IF
         var metadata = base.GetModelMetadata();
         metadata.AdditionalInfo["Epsilon"] = Options.Epsilon;
         metadata.AdditionalInfo["C"] = Options.C;
-        metadata.AdditionalInfo["Gamma"] = Options.Gamma > 0.0 ? Options.Gamma : "scale";
+        metadata.AdditionalInfo["Gamma"] = Options.Gamma > 0.0 ? Options.Gamma : Options.GammaMode.ToString().ToLowerInvariant();
         metadata.AdditionalInfo["SupportVectorsCount"] = Alphas.Length;
         return metadata;
     }

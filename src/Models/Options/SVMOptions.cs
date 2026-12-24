@@ -105,7 +105,7 @@ public class SVMOptions<T> : ClassifierOptions<T>, IClassWeightOptions
     /// Gets or sets the kernel coefficient gamma.
     /// </summary>
     /// <value>
-    /// The gamma value, or null for "scale" (1 / (n_features * variance)). Default is null.
+    /// The gamma value, or null to derive it as <see cref="GammaMode"/> says. Default is null.
     /// </value>
     /// <remarks>
     /// <para>
@@ -124,6 +124,22 @@ public class SVMOptions<T> : ClassifierOptions<T>, IClassWeightOptions
     /// </para>
     /// </remarks>
     public double? Gamma { get; set; } = null;
+
+    /// <summary>
+    /// Gets or sets how gamma is derived from the training data when none is given.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// A <see cref="Gamma"/> that you set yourself always wins over this. The derived value does not change that option, so training again
+    /// on other data derives it again.
+    /// </para>
+    /// <para>
+    /// <b>For Beginners:</b> Scale takes the size of your numbers into account and is the safe choice. Auto only counts the columns and
+    /// suits columns that were already standardized.
+    /// </para>
+    /// </remarks>
+    /// <value>Default is <see cref="KernelGammaMode.Scale"/>, as in scikit-learn (gamma="scale").</value>
+    public KernelGammaMode GammaMode { get; set; } = KernelGammaMode.Scale;
 
     /// <summary>
     /// Gets or sets the degree for polynomial kernel.
@@ -292,6 +308,7 @@ public class SVMOptions<T> : ClassifierOptions<T>, IClassWeightOptions
     {
         if (!(C > 0.0) || double.IsInfinity(C)) throw new InvalidOperationException($"C must be positive and finite, but is {C}.");
         if (!Enum.IsDefined(typeof(KernelType), Kernel)) throw new InvalidOperationException($"Unknown Kernel {Kernel}.");
+        if (!Enum.IsDefined(typeof(KernelGammaMode), GammaMode)) throw new InvalidOperationException($"Unknown GammaMode {GammaMode}.");
         if (Gamma is { } gamma && (!(gamma >= 0.0) || double.IsInfinity(gamma)))
             throw new InvalidOperationException($"Gamma must be zero or more and finite, but is {gamma}.");
         if (Degree < 0) throw new InvalidOperationException($"Degree must be zero or more, but is {Degree}.");

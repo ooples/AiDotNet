@@ -168,7 +168,7 @@ public abstract partial class SVMBase<T> : ProbabilisticClassifierBase<T>, IDeci
             random = RandomHelper.CreateSeededRandom(Options.Seed.Value);
         }
 
-        double gamma = Options.Gamma ?? KernelMap.ScaleGamma(data.Values, x.Columns);
+        double gamma = Options.Gamma ?? KernelMap.ChooseGamma(Options.GammaMode, data.Values, x.Columns);
         var fit = KernelClassifierFit.Fit(
             data.Values, x.Columns, data.ClassOfRow, classes, data.Weights,
             new KernelMap(Options.Kernel, gamma, Options.Coef0, Options.Degree, CustomKernel()),
@@ -540,7 +540,7 @@ public abstract partial class SVMBase<T> : ProbabilisticClassifierBase<T>, IDeci
         var metadata = base.GetModelMetadata();
         metadata.AdditionalInfo["Kernel"] = Options.CustomKernel is { } custom ? custom.GetType().Name : Options.Kernel.ToString();
         metadata.AdditionalInfo["C"] = Options.C;
-        metadata.AdditionalInfo["Gamma"] = Options.Gamma?.ToString(System.Globalization.CultureInfo.InvariantCulture) ?? "scale";
+        metadata.AdditionalInfo["Gamma"] = Options.Gamma?.ToString(System.Globalization.CultureInfo.InvariantCulture) ?? Options.GammaMode.ToString().ToLowerInvariant();
         metadata.AdditionalInfo["NSupportVectors"] = NSupportVectors;
         return metadata;
     }

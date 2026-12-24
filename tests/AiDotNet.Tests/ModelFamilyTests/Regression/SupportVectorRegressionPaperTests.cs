@@ -89,6 +89,7 @@ public class SupportVectorRegressionPaperTests
             C = entry.GetProperty("c").GetDouble(),
             Epsilon = entry.GetProperty("epsilon").GetDouble(),
             Gamma = entry.GetProperty("gamma").GetDouble(),
+            GammaMode = entry.TryGetProperty("gammaMode", out _) ? KernelGammaMode.Auto : KernelGammaMode.Scale,
             PolynomialDegree = entry.GetProperty("degree").GetInt32(),
             Coef0 = entry.GetProperty("coef0").GetDouble(),
             Tolerance = 1e-12,
@@ -249,6 +250,33 @@ public class SupportVectorRegressionPaperTests
         Close(direct.Predict(query).ToArray(), result.Predict(query), 0.0);
         Close(direct.Predict(query).ToArray(), restored.Predict(query), 0.0);
         Assert.Equal(direct.IterationCount, result.FitReport?.IterationCount);
+    }
+
+    [Fact]
+    public void AGammaThatIsSet_WinsOverTheMode_AndADerivedOneFollowsTheData()
+    {
+        var (x, y, query, _) = Data("small");
+        double[] Predict(double gamma, KernelGammaMode mode)
+        {
+            var model = new SupportVectorRegression<double>(new SupportVectorRegressionOptions { Gamma = gamma, GammaMode = mode });
+            model.Train(x, y);
+            return model.Predict(query).ToArray();
+        }
+
+        Assert.Equal(Predict(0.4, KernelGammaMode.Scale), Predict(0.4, KernelGammaMode.Auto));
+        Assert.NotEqual(Predict(0.0, KernelGammaMode.Scale), Predict(0.0, KernelGammaMode.Auto));
+
+        // Trained on wider columns first, the same model must end up with the gamma of the second data.
+        var options = new SupportVectorRegressionOptions();
+        var again = new SupportVectorRegression<double>(options);
+        var wide = new Matrix<double>(x.Rows, x.Columns);
+        for (int i = 0; i < x.Rows; i++)
+            for (int j = 0; j < x.Columns; j++) wide[i, j] = 10.0 * x[i, j];
+        again.Train(wide, y);
+        Assert.Equal(0.0, options.Gamma);
+        again.Train(x, y);
+        Assert.Equal(Predict(0.0, KernelGammaMode.Scale), again.Predict(query).ToArray());
+        Assert.Throws<InvalidOperationException>(new SupportVectorRegressionOptions { GammaMode = (KernelGammaMode)9 }.Validate);
     }
 
     [Fact]
