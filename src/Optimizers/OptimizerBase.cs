@@ -184,6 +184,10 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IRecordsUsedSeed, IOpt
     private int _plateauReductionsUsed;
     private int _earlyStopHistoryFloor;
 
+    // Whether Optimize ran since this instance was made or loaded; what puts back the settings that run changes.
+    private bool _hasRun;
+    private Action? _restoreRunSettings;
+
     // Whether the current window holds losses (lower is better) recorded by a loop outside Optimize, rather than
     // scores from FitnessCalculator, whose direction may differ.
     private bool _historyHoldsLosses;
@@ -1011,13 +1015,23 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IRecordsUsedSeed, IOpt
         return matched;
     }
 
+    // Whether the rows of the input are samples that can be scored apart. The model's declared axes decide where it has
+    // any for this rank; most models declare none, and for them the rule of training batches and predictions decides.
+    // The nodes of a graph are never apart.
+    private static bool SplitsByRow(NeuralNetworks.NeuralNetworkBase<T> network, Tensor<T> input)
+    {
+        if (input.Rank < 2 || network.IsOneSample(input) || network.Layers.Any(layer => layer is IGraphConvolutionLayer<T>)) return false;
+        var type = network.GetType();
+        return !ShapeInference.InputLayouts(type).Any(layout => layout.AxesForRank(input.Rank) is not null)
+            || DeclaresLeadingBatch(type, input.Rank);
+    }
+
     // The loss in chunks of EvaluationBatchSize rows, as predictions are made, so its memory is that of one chunk.
-    private T MeanHeldOutLoss(
+    internal T MeanHeldOutLoss(
         NeuralNetworks.NeuralNetworkBase<T> network, ILossFunction<T> loss, Tensor<T> input, Tensor<T> target)
     {
-        int rows = input.Rank > 1 ? input.Shape[0] : 1;
-        bool splits = rows > 1 && target.Rank > 0 && target.Shape[0] == rows
-            && DeclaresLeadingBatch(network.GetType(), input.Rank);
+        int rows = SplitsByRow(network, input) ? input.Shape[0] : 1;
+        bool splits = rows > 1 && target.Rank > 0 && target.Shape[0] == rows;
         while (true)
         {
             int chunk = Math.Max(1, Math.Min(EvaluationBatchSize, _heldOutRows));
@@ -1037,10 +1051,11 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IRecordsUsedSeed, IOpt
     // The most rows of held-out data that fitted in memory at once.
     private int _heldOutRows = int.MaxValue;
 
+    // A loss that reports what its mean divides by is summed chunk by chunk, so outputs over a large vocabulary are never
+    // held together. For any other loss the outputs are collected and scored once.
     internal T MeanHeldOutLoss(
         NeuralNetworks.NeuralNetworkBase<T> network, ILossFunction<T> loss, Tensor<T> input, Tensor<T> target, int rows, int chunk)
     {
-        bool rootMeanSquare = loss is LossFunctions.RootMeanSquaredErrorLoss<T>;
         double sum = 0.0;
         long weight = 0;
         for (int start = 0; start < rows; start += chunk)
@@ -1050,23 +1065,23 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IRecordsUsedSeed, IOpt
             using var reduction = LossFunctions.MeanReductionCapture<T>.Begin();
             T part = network.EvaluateHeldOutLoss(InputHelper<T, Tensor<T>>.GetBatch(input, indices), batchTarget, loss);
 
+            // Terms the model adds belong to the forward of the whole set.
+            if (network.HeldOutLossHasOwnTerms) return network.EvaluateHeldOutLoss(input, target, loss);
+
             // Use the layout of this forward. An ignored target contributes neither
             // a loss nor a unit to the denominator, even in an entirely masked chunk.
-            var record = reduction.Captured;
-            long count = record?.Loss.CountMeanReductionElements(batchTarget, record.Layout)
-                ?? (loss as LossFunctions.LossFunctionBase<T>)?.CountMeanReductionElements(batchTarget)
-                ?? indices.Length;
+            if (reduction.Captured is not { } record || !ReferenceEquals(record.Loss, loss)
+                || record.Loss.CountMeanReductionElements(batchTarget, record.Layout) is not long count)
+            {
+                T whole = network.EvaluateHeldOutLoss(input, target, loss, chunk);
+                return network.HeldOutLossHasOwnTerms ? network.EvaluateHeldOutLoss(input, target, loss) : whole;
+            }
             if (count == 0) continue;
-            double value = NumOps.ToDouble(part);
-            // RMSE applies its square root after the whole mean, including the
-            // small offset used by its training objective.
-            sum += (rootMeanSquare ? value * value : value) * count;
+            sum += NumOps.ToDouble(part) * count;
             weight += count;
         }
 
-        if (weight == 0) return NumOps.Zero;
-        double mean = sum / weight;
-        return NumOps.FromDouble(rootMeanSquare ? Math.Sqrt(mean) : mean);
+        return weight == 0 ? NumOps.Zero : NumOps.FromDouble(sum / weight);
     }
 
     /// <summary>Turns a loss into a score in the direction of the fitness calculator.</summary>
@@ -1802,6 +1817,7 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IRecordsUsedSeed, IOpt
     protected OptimizationResult<T, TInput, TOutput> CreateOptimizationResult(OptimizationStepData<T, TInput, TOutput> bestStepData, OptimizationInputData<T, TInput, TOutput> input)
     {
         ReleaseRunScratch();
+        RestoreRunSettings();
         // Single-trajectory contract (Adam, SGD, RMSProp, etc.): the working
         // solution IS the user's model — already trained in place by the
         // optimizer's per-iteration UpdateSolution. ReferenceEquals returns
@@ -2325,7 +2341,13 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IRecordsUsedSeed, IOpt
         // Early stopping compares a run with this history; left in place, it would stop the next run in its first epochs.
         FitnessList.Clear();
         IterationHistoryList.Clear();
+        _hasObservedFitness = false;
         ResetAdaptiveParameters();
+        // Not every optimizer's own initialization calls the shared one, which clears these.
+        IterationsWithoutImprovement = 0;
+        IterationsWithImprovement = 0;
+        _plateauReductionsUsed = 0;
+        _earlyStopHistoryFloor = 0;
         ResetSolverState();
     }
 
@@ -2449,9 +2471,11 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IRecordsUsedSeed, IOpt
     /// True when |previous - current| is below <paramref name="tolerance"/>: the scalar per-iteration convergence
     /// test shared by the iterative optimizers (one comparison per iteration, not per element). A network's loss is
     /// compared relative to its size, because its scale is that of the targets.
+    /// Always false when <c>UseEarlyStopping</c> is off: such a run takes all its iterations.
     /// </summary>
     protected bool FitnessChangeBelow(T previous, T current, double tolerance)
     {
+        if (!Options.UseEarlyStopping) return false;
         T threshold = NumOps.FromDouble(tolerance);
         if (_scoresLoss)
         {
@@ -2962,6 +2986,10 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IRecordsUsedSeed, IOpt
         try
         {
             staged.Commit();
+
+            // The next run starts from the state just loaded.
+            _hasRun = false;
+            _restoreRunSettings = null;
         }
         catch (Exception failure) when (snapshot is not null)
         {
@@ -3420,8 +3448,26 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IRecordsUsedSeed, IOpt
     protected virtual IFullModel<T, TInput, TOutput> InitializeWorkingSolution(TInput trainingData)
     {
         var solution = PrepareWorkingSolution(trainingData);
-        DataParallel?.Begin(solution, trainingData, ShuffleSeed);
+        // Processes share out whole samples, so one sample is one row for them.
+        DataParallel?.Begin(solution, OneSampleOf(trainingData) is { } sample ? WithSampleAxis<TInput>(sample) : trainingData, ShuffleSeed);
         return solution;
+    }
+
+    /// <summary><paramref name="data"/> when it is one sample of the network this optimizer trains, such as one sequence;
+    /// otherwise <c>null</c>.</summary>
+    private protected Tensor<T>? OneSampleOf(TInput data)
+    {
+        var model = _model;
+        while (model is DistributedTraining.IShardedModel<T, TInput, TOutput> sharded) model = sharded.WrappedModel;
+        return data is Tensor<T> sample && model is NeuralNetworks.NeuralNetworkBase<T> network && network.IsOneSample(sample)
+            ? sample : null;
+    }
+
+    /// <summary>One sample as a batch of one: the same values with a first axis of length 1.</summary>
+    private protected static TData WithSampleAxis<TData>(Tensor<T> sample)
+    {
+        object batch = sample.Reshape(new[] { 1 }.Concat(sample.Shape.ToArray()).ToArray());
+        return (TData)batch;
     }
 
     /// <summary>
@@ -3437,8 +3483,10 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IRecordsUsedSeed, IOpt
     {
         if (trainingData == null) throw new ArgumentNullException(nameof(trainingData));
 
-        // A run without a configured seed gets one of its own, which all its batches are shuffled from.
-        if (!Options.Seed.HasValue) Random = StartRunSeed();
+        // A run without a configured seed gets one of its own, which all its batches are shuffled from. A configured
+        // seed starts its stream again with every run, except in a warm start, which goes on where the last run ended.
+        BeginRun();
+        if (!Options.Seed.HasValue || !WarmStartFromBoundModel) Random = StartRunSeed();
 
         var model = RequireModel();
         OnWorkingSolutionInitializing(model);
@@ -3914,6 +3962,52 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IRecordsUsedSeed, IOpt
     /// than about the method.
     /// </remarks>
     protected Random CreateSearchRandom() => Random = StartRunSeed();
+
+    /// <summary>Starts a run of a search: what an earlier run left behind is cleared, and the run gets its seed.</summary>
+    /// <returns>The random stream of the run.</returns>
+    private protected Random StartRun()
+    {
+        BeginRun();
+        return StartRunSeed();
+    }
+
+    /// <summary>
+    /// Clears what an earlier <see cref="Optimize"/> of this instance left behind, so that a second run gives what a new
+    /// instance would: adapted rates, moments, schedules and histories start over.
+    /// </summary>
+    /// <remarks>
+    /// The first run keeps the state it finds, because it may come from a file. A warm start continues the last run.
+    /// </remarks>
+    private void BeginRun()
+    {
+        RestoreRunSettings();
+        if (_hasRun && !WarmStartFromBoundModel) Reset();
+        _hasRun = true;
+
+        // Some methods adapt a setting itself while they run (ADMM's penalty, for example).
+        var options = Options;
+        var settings = options.GetType()
+            .GetProperties(System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Instance)
+            .Where(p => p.CanRead && p.CanWrite && p.GetIndexParameters().Length == 0
+                && (p.PropertyType == typeof(double) || p.PropertyType == typeof(int)))
+            .Select(p => (Property: p, Value: p.GetValue(options)))
+            .ToArray();
+        _restoreRunSettings = () =>
+        {
+            foreach (var (property, value) in settings)
+            {
+                if (!Equals(property.GetValue(options), value)) property.SetValue(options, value);
+            }
+        };
+    }
+
+    /// <summary>Puts back the settings that a run changed, once.</summary>
+    private void RestoreRunSettings()
+    {
+        var restore = _restoreRunSettings;
+        _restoreRunSettings = null;
+        restore?.Invoke();
+    }
 
     /// <summary>
     /// Chooses the seed of a new run, the configured one or else a random one, records it in <see cref="UsedSeed"/> and

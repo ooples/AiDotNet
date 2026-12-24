@@ -126,6 +126,9 @@ public partial class DifferentialEvolutionOptimizer<T, TInput, TOutput> : Optimi
         _currentMutationRate = NumOps.FromDouble(_deOptions.MutationRate);
     }
 
+    /// <summary>Puts the adapted crossover and mutation rates back to the configured ones.</summary>
+    private protected override void ResetSolverState() => InitializeAdaptiveParameters();
+
     /// <summary>
     /// Performs the main optimization process using the Differential Evolution algorithm.
     /// </summary>
@@ -139,7 +142,7 @@ public partial class DifferentialEvolutionOptimizer<T, TInput, TOutput> : Optimi
     /// </remarks>
     public override OptimizationResult<T, TInput, TOutput> Optimize(OptimizationInputData<T, TInput, TOutput> inputData)
     {
-        Random = StartRunSeed();
+        Random = StartRun();
         InitializeAdaptiveParameters();
         var population = InitializePopulation(inputData.XTrain, _deOptions.PopulationSize);
         // Use model's parameter count instead of input dimensions for trial vectors
