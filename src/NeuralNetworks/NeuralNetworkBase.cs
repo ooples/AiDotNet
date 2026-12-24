@@ -24501,9 +24501,10 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
             if (paramCount > 0)
             {
                 parametersVector = new Vector<T>(paramCount);
+                var parameterValues = parametersVector.AsWritableSpan();
                 for (int j = 0; j < paramCount; j++)
                 {
-                    parametersVector[j] = ReadParameterValue(reader, encoding);
+                    parameterValues[j] = ReadParameterValue(reader, encoding);
                 }
             }
 
@@ -24512,9 +24513,10 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
             if (extraCount > 0)
             {
                 extraParametersVector = new Vector<T>(extraCount);
+                var extraValues = extraParametersVector.AsWritableSpan();
                 for (int j = 0; j < extraCount; j++)
                 {
-                    extraParametersVector[j] = ReadParameterValue(reader, encoding);
+                    extraValues[j] = ReadParameterValue(reader, encoding);
                 }
             }
 
