@@ -191,6 +191,7 @@ public class PublishedInferenceStepsTests
         Check(typeof(AudioLDMModel<double>), nameof(AudioLDMModel<double>.GenerateMusic));
         Check(typeof(AudioLDMModel<double>), nameof(AudioLDMModel<double>.GenerateAudio));
         Check(typeof(AudioLDM2Model<double>), nameof(AudioLDM2Model<double>.GenerateMusic));
+        Check(typeof(AudioLDM2Model<double>), nameof(AudioLDM2Model<double>.GenerateAudio));
         Check(typeof(StableCascadeModel<double>), nameof(StableCascadeModel<double>.Generate));
         Check(typeof(StableCascadeModel<double>), nameof(StableCascadeModel<double>.GenerateAsync));
     }
