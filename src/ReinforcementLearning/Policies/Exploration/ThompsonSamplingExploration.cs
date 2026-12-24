@@ -35,7 +35,7 @@ namespace AiDotNet.ReinforcementLearning.Policies.Exploration
         "https://doi.org/10.2307/2332286",
         Year = 1933,
         Authors = "Thompson, W. R.")]
-    public class ThompsonSamplingExploration<T> : ExplorationStrategyBase<T>
+    public class ThompsonSamplingExploration<T> : ExplorationStrategyBase<T>, IRewardAwareExploration<T>
     {
         private readonly Dictionary<int, BetaDistribution> _actionDistributions;
         private readonly double _priorAlpha;
@@ -127,7 +127,7 @@ namespace AiDotNet.ReinforcementLearning.Policies.Exploration
         /// <summary>
         /// Counts a reward above 0.5 as a success of the action and any other as a failure.
         /// </summary>
-        public override void ObserveReward(Vector<T> action, T reward)
+        public void ObserveReward(Vector<T> action, T reward)
             => UpdateDistribution(RLTensorOps.ArgMax(action), NumOps.ToDouble(reward));
 
         /// <inheritdoc/>

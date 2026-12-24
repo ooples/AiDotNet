@@ -30899,9 +30899,12 @@ AiDotNet.ReinforcementLearning.Agents.DeepQAgentBase<T>
 AiDotNet.ReinforcementLearning.Agents.OffPolicyAgentBase<T>
 AiDotNet.ReinforcementLearning.Environments.DeterministicBanditEnvironment<T>.DeterministicBanditEnvironment(int actionSpaceSize = 10, int observationSpaceDimension = 1, int maxSteps = 100) -> void
 AiDotNet.ReinforcementLearning.Policies.Exploration.BoltzmannExploration<T>.BoltzmannExploration(double temperatureStart = 1, double temperatureEnd = 0.01, double temperatureDecay = 0.995, bool continuousActions = false) -> void
-AiDotNet.ReinforcementLearning.Policies.Exploration.IExplorationStrategy<T>.ObserveReward(AiDotNet.Tensors.LinearAlgebra.Vector<T>! action, T reward) -> void
-AiDotNet.ReinforcementLearning.Policies.Exploration.IExplorationStrategy<T>.StartEpisode() -> void
-AiDotNet.ReinforcementLearning.Policies.Exploration.IExplorationStrategy<T>.UsesActionValues.get -> bool
+AiDotNet.ReinforcementLearning.Policies.Exploration.IActionValueExploration
+AiDotNet.ReinforcementLearning.Policies.Exploration.IActionValueExploration.UsesActionValues.get -> bool
+AiDotNet.ReinforcementLearning.Policies.Exploration.IEpisodeAwareExploration
+AiDotNet.ReinforcementLearning.Policies.Exploration.IEpisodeAwareExploration.StartEpisode() -> void
+AiDotNet.ReinforcementLearning.Policies.Exploration.IRewardAwareExploration<T>
+AiDotNet.ReinforcementLearning.Policies.Exploration.IRewardAwareExploration<T>.ObserveReward(AiDotNet.Tensors.LinearAlgebra.Vector<T>! action, T reward) -> void
 AiDotNet.ReinforcementLearning.ReplayBuffers.Experience<T, TState, TAction>.Steps.get -> int
 AiDotNet.ReinforcementLearning.ReplayBuffers.Experience<T, TState, TAction>.Steps.init -> void
 AiDotNet.ReinforcementLearning.ReplayBuffers.Experience<T, TState, TAction>.Truncated.get -> bool
@@ -30935,12 +30938,10 @@ override AiDotNet.ReinforcementLearning.Agents.OffPolicyAgentBase<T>.Train() -> 
 override AiDotNet.ReinforcementLearning.Agents.QMIX.QMIXAgent<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
 override AiDotNet.ReinforcementLearning.Agents.TD3.TD3Agent<T>.OnParametersRestored() -> void
 override AiDotNet.ReinforcementLearning.Policies.Exploration.BoltzmannExploration<T>.UsesActionValues.get -> bool
-override AiDotNet.ReinforcementLearning.Policies.Exploration.OrnsteinUhlenbeckNoise<T>.StartEpisode() -> void
-override AiDotNet.ReinforcementLearning.Policies.Exploration.ThompsonSamplingExploration<T>.ObserveReward(AiDotNet.Tensors.LinearAlgebra.Vector<T>! action, T reward) -> void
+AiDotNet.ReinforcementLearning.Policies.Exploration.OrnsteinUhlenbeckNoise<T>.StartEpisode() -> void
+AiDotNet.ReinforcementLearning.Policies.Exploration.ThompsonSamplingExploration<T>.ObserveReward(AiDotNet.Tensors.LinearAlgebra.Vector<T>! action, T reward) -> void
 override AiDotNet.ReinforcementLearning.Policies.Exploration.UpperConfidenceBoundExploration<T>.UsesActionValues.get -> bool
 virtual AiDotNet.ReinforcementLearning.Agents.DeepQAgentBase<T>.ComputeGradients(AiDotNet.Tensors.LinearAlgebra.Vector<T>! input, AiDotNet.Tensors.LinearAlgebra.Vector<T>! target, AiDotNet.Interfaces.ILossFunction<T>? lossFunction = null) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
-virtual AiDotNet.ReinforcementLearning.Policies.Exploration.ExplorationStrategyBase<T>.ObserveReward(AiDotNet.Tensors.LinearAlgebra.Vector<T>! action, T reward) -> void
-virtual AiDotNet.ReinforcementLearning.Policies.Exploration.ExplorationStrategyBase<T>.StartEpisode() -> void
 virtual AiDotNet.ReinforcementLearning.Policies.Exploration.ExplorationStrategyBase<T>.UsesActionValues.get -> bool
 AiDotNet.Interfaces.IRecordsUsedSeed
 AiDotNet.Interfaces.IRecordsUsedSeed.UsedSeed.get -> int?
