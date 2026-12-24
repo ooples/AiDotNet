@@ -150,6 +150,44 @@ public sealed class ModelFileLoadingTests
         }
     }
 
+    /// <summary>An agent trained on normalized observations is served raw observations and acts as it did after training.</summary>
+    [Fact]
+    public async Task Agent_with_normalized_observations_is_served_with_them()
+    {
+        var directory = Directory.CreateTempSubdirectory();
+        try
+        {
+            string path = Path.Combine(directory.FullName, "agent.bin");
+            var result = await new AiModelBuilder<double, Vector<double>, Vector<double>>()
+                .ConfigureReinforcementLearning(new AiDotNet.Configuration.RLTrainingOptions<double>
+                {
+                    Environment = new AiDotNet.ReinforcementLearning.Environments.CartPoleEnvironment<double>(maxSteps: 30, seed: 5),
+                    Episodes = 10, LogFrequency = 0, NormalizeObservations = true,
+                })
+                .ConfigureModel(new AiDotNet.ReinforcementLearning.Agents.DQN.DQNAgent<double>(new AiDotNet.Models.Options.DQNOptions<double>
+                {
+                    StateSize = 4, ActionSize = 2, HiddenLayers = [8, 6], BatchSize = 4, WarmupSteps = 4, TrainFrequency = 1, Seed = 7,
+                }))
+                .BuildAsync();
+            using (ModelPersistenceGuard.InternalOperation()) result.SaveModel(path);
+
+            using var served = ServableModelWrapper<double>.LoadServable(path, "agent");
+
+            Assert.Null(served.LoadNotice);
+            Assert.Equal(new[] { 4 }, served.InputShape);
+            var random = new Random(3);
+            for (int i = 0; i < 50; i++)
+            {
+                var raw = new Vector<double>(Enumerable.Range(0, 4).Select(_ => random.NextDouble() - 0.5).ToArray());
+                Assert.Equal(result.Predict(raw).ToArray(), served.Predict(raw).ToArray());
+            }
+        }
+        finally
+        {
+            directory.Delete(recursive: true);
+        }
+    }
+
     private static T Unused<T>() where T : class => DispatchProxy.Create<T, UnusedDependency>();
 
     [Fact]

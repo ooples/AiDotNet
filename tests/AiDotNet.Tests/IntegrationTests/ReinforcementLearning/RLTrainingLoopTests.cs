@@ -296,8 +296,6 @@ public class RLTrainingLoopTests
 
             foreach (bool throughBuilder in new[] { true, false })
                 Assert.Equal(expected, await SavedModelProcess.PredictAsync(path, throughBuilder, SavedModelProcess.InputKind.Vector, rows));
-            using (var served = AiDotNet.Serving.Models.ServableModelWrapper<double>.LoadServable(path, "agent"))
-                Assert.Equal(expected, rows.SelectMany(row => served.Predict(new Vector<double>(row)).ToArray()));
 
             var loaded = new AiModelBuilder<double, Vector<double>, Vector<double>>().LoadModel(path);
             var continuedAgent = loaded.Model ?? throw new InvalidOperationException("The file held no agent.");
