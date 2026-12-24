@@ -44,6 +44,8 @@ public class ConditionalInferenceTreeOptions : DecisionTreeOptions
         SplitCriterion = other.SplitCriterion;
         UseSoftTree = other.UseSoftTree;
         SoftTreeTemperature = other.SoftTreeTemperature;
+        ScaleSoftTreeTemperature = other.ScaleSoftTreeTemperature;
+        SoftTreeSpread = other.SoftTreeSpread;
 
         // ConditionalInferenceTreeOptions
         SignificanceLevel = other.SignificanceLevel;

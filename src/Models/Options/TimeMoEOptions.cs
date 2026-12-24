@@ -30,27 +30,21 @@ namespace AiDotNet.Models.Options;
 /// with Mixture of Experts", ICLR 2025. https://openreview.net/forum?id=e1wDDFmlVu
 /// </para>
 /// </remarks>
-public class TimeMoEOptions<T> : TimeSeriesRegressionOptions<T>
+public class TimeMoEOptions<T> : TimeSeriesFoundationModelOptions
 {
     /// <summary>
     /// Initializes a new instance with default values.
     /// </summary>
     public TimeMoEOptions()
     {
+        DropoutRate = 0.1;
     }
 
     /// <summary>
     /// Initializes a new instance by copying from another instance.
     /// </summary>
-    public TimeMoEOptions(TimeMoEOptions<T> other)
+    public TimeMoEOptions(TimeMoEOptions<T> other) : base(other)
     {
-        if (other == null)
-            throw new ArgumentNullException(nameof(other));
-
-        // Seed is declared on ModelOptions rather than in this file, so a copy constructor
-        // written from the local declarations alone misses it. Losing it on a clone silently
-        // changes deterministic initialization.
-        Seed = other.Seed;
         ContextLength = other.ContextLength;
         ForecastHorizon = other.ForecastHorizon;
         PatchLength = other.PatchLength;
@@ -58,7 +52,6 @@ public class TimeMoEOptions<T> : TimeSeriesRegressionOptions<T>
         NumLayers = other.NumLayers;
         NumHeads = other.NumHeads;
         IntermediateSize = other.IntermediateSize;
-        DropoutRate = other.DropoutRate;
         ModelSize = other.ModelSize;
         NumExperts = other.NumExperts;
         NumActiveExperts = other.NumActiveExperts;
@@ -108,12 +101,6 @@ public class TimeMoEOptions<T> : TimeSeriesRegressionOptions<T>
     public int IntermediateSize { get; set; } = 4096;
 
     /// <summary>
-    /// Gets or sets the dropout rate.
-    /// </summary>
-    /// <value>Defaults to 0.1.</value>
-    public double DropoutRate { get; set; } = 0.1;
-
-    /// <summary>
     /// Gets or sets the model size variant.
     /// </summary>
     /// <value>Defaults to <see cref="FoundationModelSize.Large"/>.</value>
@@ -144,12 +131,12 @@ public class TimeMoEOptions<T> : TimeSeriesRegressionOptions<T>
     /// <summary>
     /// Gets or sets the auxiliary loss weight for the router load balancing.
     /// </summary>
-    /// <value>Defaults to 0.01.</value>
+    /// <value>Defaults to 0.02, as in the published configuration.</value>
     /// <remarks>
     /// <para><b>For Beginners:</b> This loss encourages the router to distribute tokens
     /// evenly across experts, preventing some experts from being overloaded while others
     /// are idle.
     /// </para>
     /// </remarks>
-    public double RouterAuxLossWeight { get; set; } = 0.01;
+    public double RouterAuxLossWeight { get; set; } = 0.02;
 }

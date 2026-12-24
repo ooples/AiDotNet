@@ -2635,8 +2635,8 @@ public sealed class ModelStateRegistry<T>
         Func<DecisionTreeNode<T>?> get,
         Action<DecisionTreeNode<T>?> set)
         => Add(name,
-            w => WriteNode(w, get()),
-            r => Assign(set, ReadNode(r, name)));
+            w => { w.Write(TreeWithMissingRoute); WriteNode(w, get()); },
+            r => Assign(set, ReadTree(r, name)));
 
     private static void WriteNode(BinaryWriter w, DecisionTreeNode<T>? node)
     {
@@ -2648,6 +2648,7 @@ public sealed class ModelStateRegistry<T>
         w.Write(Ops.ToDouble(node.Threshold));
         w.Write(Ops.ToDouble(node.Prediction));
         w.Write(node.IsLeaf);
+        w.Write(node.MissingGoesLeft);
 
         if (node.LinearModel is null)
         {
@@ -2667,10 +2668,28 @@ public sealed class ModelStateRegistry<T>
         WriteNode(w, node.Right);
     }
 
-    private static DecisionTreeNode<T>? ReadNode(BinaryReader r, string name)
-    {
-        if (!r.ReadBoolean()) return null;
+    // An older tree starts directly with the root's presence flag (0 or 1). Its nodes hold no side for missing values,
+    // which always went right.
+    private const byte TreeWithMissingRoute = 2;
 
+    private static DecisionTreeNode<T>? ReadTree(BinaryReader r, string name)
+    {
+        byte first = r.ReadByte();
+        if (first == TreeWithMissingRoute) return r.ReadBoolean() ? ReadNodeBody(r, name, hasMissingRoute: true) : null;
+        if (first > 1)
+        {
+            throw new InvalidDataException(
+                $"State '{name}' holds a tree in an unknown format ({first}). Load it with the AiDotNet version that saved it.");
+        }
+
+        return first == 0 ? null : ReadNodeBody(r, name, hasMissingRoute: false);
+    }
+
+    private static DecisionTreeNode<T>? ReadNode(BinaryReader r, string name, bool hasMissingRoute)
+        => r.ReadBoolean() ? ReadNodeBody(r, name, hasMissingRoute) : null;
+
+    private static DecisionTreeNode<T> ReadNodeBody(BinaryReader r, string name, bool hasMissingRoute)
+    {
         var node = new DecisionTreeNode<T>
         {
             FeatureIndex = r.ReadInt32(),
@@ -2678,6 +2697,7 @@ public sealed class ModelStateRegistry<T>
             Threshold = Ops.FromDouble(r.ReadDouble()),
             Prediction = Ops.FromDouble(r.ReadDouble()),
             IsLeaf = r.ReadBoolean(),
+            MissingGoesLeft = hasMissingRoute && r.ReadBoolean(),
         };
 
         if (r.ReadBoolean())
@@ -2699,8 +2719,8 @@ public sealed class ModelStateRegistry<T>
             node.LinearModel = leaf as RegressionBase<T>;
         }
 
-        node.Left = ReadNode(r, name);
-        node.Right = ReadNode(r, name);
+        node.Left = ReadNode(r, name, hasMissingRoute);
+        node.Right = ReadNode(r, name, hasMissingRoute);
         return node;
     }
 

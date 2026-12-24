@@ -5687,6 +5687,11 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         }
 
         var predictions = model.Predict(dataX);
+        if (SurvivalStats.TryScore(model, dataX, dataY, predictions) is { } survivalSet)
+        {
+            return SurvivalDatasetResult(survivalSet);
+        }
+
         Vector<T> predictedVec;
         Vector<T> actualVec;
         try
@@ -5727,6 +5732,42 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 NumberOfParameters = featureCount
             }),
         };
+    }
+
+    private static OptimizationResult<T, TInput, TOutput>.DatasetResult SurvivalDatasetResult(
+        DataSetStats<T, TInput, TOutput> scores) => new()
+    {
+        X = scores.Features,
+        Y = scores.Actual,
+        Predictions = scores.Predicted,
+        ErrorStats = scores.ErrorStats,
+        PredictionStats = scores.PredictionStats,
+        ActualBasicStats = scores.ActualBasicStats,
+        SurvivalStats = scores.SurvivalStats
+    };
+
+    /// <summary>
+    /// Adds the scores of one partition to the metrics of the run: the errors, or the survival scores the rows allow.
+    /// </summary>
+    private static void AddFinalMetrics(
+        Dictionary<string, T> metrics, string partition, OptimizationResult<T, TInput, TOutput>.DatasetResult result)
+    {
+        if (result.SurvivalStats is { } survival)
+        {
+            var numOps = MathHelper.GetNumericOperations<T>();
+            void Add(string name, double? value)
+            {
+                if (value is double score) metrics[$"{partition}_{name}"] = numOps.FromDouble(score);
+            }
+
+            Add("concordance_index", survival.ConcordanceIndex);
+        }
+        else if (result.ErrorStats is { } errors)
+        {
+            metrics[$"{partition}_rmse"] = errors.RMSE;
+            metrics[$"{partition}_mae"] = errors.MAE;
+            metrics[$"{partition}_mse"] = errors.MSE;
+        }
     }
 
     private static bool HasRows(TInput data) => data switch
@@ -6743,7 +6784,14 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                         }
 #pragma warning restore CS8604
 
-                        // The validation error, or the training error without validation rows. Neither is a failed trial.
+                        // Survival trials use 1 minus concordance. Score also handles searches that maximize.
+                        if ((trialResult.ValidationResult.SurvivalStats?.ConcordanceIndex is not null
+                            ? trialResult.ValidationResult.SurvivalStats
+                            : trialResult.TrainingResult.SurvivalStats) is { } survivalScores)
+                        {
+                            return Score(numOps.FromDouble(survivalScores.Loss));
+                        }
+
                         return Score(TrialError(trialResult, XVal, yVal, XTrain, yTrain, convertedX.Columns));
                     }
                     finally
@@ -7147,13 +7195,14 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 var trainPredVec = ConversionsHelper.ConvertToVector<T, TOutput>(trainPredOutput);
                 var trainActual = ConversionsHelper.ConvertToVector<T, TOutput>(directY);
 
-                var trainErrorStats = new ErrorStats<T>(new ErrorStatsInputs<T>
+                var survivalTraining = SurvivalStats.TryScore(model, directX, directY, trainPredOutput);
+                var trainErrorStats = survivalTraining?.ErrorStats ?? new ErrorStats<T>(new ErrorStatsInputs<T>
                 {
                     Actual = trainActual,
                     Predicted = trainPredVec,
                     FeatureCount = inputSize
                 });
-                var trainPredStats = new PredictionStats<T>(new PredictionStatsInputs<T>
+                var trainPredStats = survivalTraining?.PredictionStats ?? new PredictionStats<T>(new PredictionStatsInputs<T>
                 {
                     Actual = trainActual,
                     Predicted = trainPredVec,
@@ -7167,7 +7216,10 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 // reported its own epochs above, which would otherwise append a bogus extra epoch 0.
                 if (epochBridge is { EpochsObserved: 0 })
                 {
-                    epochBridge.OnEpoch(0, trainErrorStats.MSE);
+                    // A survival model reports 1 minus its concordance index: it has no squared error.
+                    epochBridge.OnEpoch(0, survivalTraining?.SurvivalStats is { } survivalScores
+                        ? MathHelper.GetNumericOperations<T>().FromDouble(survivalScores.Loss)
+                        : trainErrorStats.MSE);
                 }
 
                 // trainPredOutput is already TOutput from model.Predict
@@ -7178,7 +7230,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                     Y = directY,
                     Predictions = trainPredOutput,
                     ErrorStats = trainErrorStats,
-                    PredictionStats = trainPredStats
+                    PredictionStats = trainPredStats,
+                    SurvivalStats = survivalTraining?.SurvivalStats
                 };
 
                 // Populate TestResult on the direct-training path too: without it, configured test metrics
@@ -7477,24 +7530,9 @@ public partial class AiModelBuilder<T, TInput, TOutput>
 
         // Collect final metrics from optimization result
         var finalMetrics = new Dictionary<string, T>();
-        if (optimizationResult.TrainingResult.ErrorStats is not null)
-        {
-            finalMetrics["training_rmse"] = optimizationResult.TrainingResult.ErrorStats.RMSE;
-            finalMetrics["training_mae"] = optimizationResult.TrainingResult.ErrorStats.MAE;
-            finalMetrics["training_mse"] = optimizationResult.TrainingResult.ErrorStats.MSE;
-        }
-        if (optimizationResult.ValidationResult.ErrorStats is not null)
-        {
-            finalMetrics["validation_rmse"] = optimizationResult.ValidationResult.ErrorStats.RMSE;
-            finalMetrics["validation_mae"] = optimizationResult.ValidationResult.ErrorStats.MAE;
-            finalMetrics["validation_mse"] = optimizationResult.ValidationResult.ErrorStats.MSE;
-        }
-        if (optimizationResult.TestResult.ErrorStats is not null)
-        {
-            finalMetrics["test_rmse"] = optimizationResult.TestResult.ErrorStats.RMSE;
-            finalMetrics["test_mae"] = optimizationResult.TestResult.ErrorStats.MAE;
-            finalMetrics["test_mse"] = optimizationResult.TestResult.ErrorStats.MSE;
-        }
+        AddFinalMetrics(finalMetrics, "training", optimizationResult.TrainingResult);
+        AddFinalMetrics(finalMetrics, "validation", optimizationResult.ValidationResult);
+        AddFinalMetrics(finalMetrics, "test", optimizationResult.TestResult);
 
         // Log final metrics to experiment run
         if (experimentRun is not null)
