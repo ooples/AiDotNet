@@ -75,6 +75,11 @@ public partial class AffinityPropagation<T> : ClusteringBase<T>, ITrainingNotice
     private int _numIterations;
     private bool _notConverged;
 
+    // Only in files of older versions, which scaled the rows before the fit.
+    private Vector<T>? _featureMeans;
+    private Vector<T>? _featureStds;
+    private Matrix<T>? _standardizedExemplars;
+
     /// <summary>
     /// Initializes a new AffinityPropagation instance.
     /// </summary>
@@ -116,6 +121,9 @@ public partial class AffinityPropagation<T> : ClusteringBase<T>, ITrainingNotice
     {
         ClearInOlderFiles(state, "AffinityPropagation._numIterations", () => _numIterations = 0);
         state.ResetWhenAbsent("AffinityPropagation._notConverged", () => _notConverged = false);
+        state.ResetWhenAbsent("AffinityPropagation._featureMeans", () => _featureMeans = null);
+        state.ResetWhenAbsent("AffinityPropagation._featureStds", () => _featureStds = null);
+        state.ResetWhenAbsent("AffinityPropagation._standardizedExemplars", () => _standardizedExemplars = null);
     }
 
     /// <inheritdoc />
@@ -150,6 +158,7 @@ public partial class AffinityPropagation<T> : ClusteringBase<T>, ITrainingNotice
         int[] labels;
         _numIterations = 0;
         _notConverged = false;
+        (_featureMeans, _featureStds, _standardizedExemplars) = (null, null, null);
         if (AllEqual(similarity, preferences, n))
         {
             // Nothing tells the rows apart: each is its own cluster, or they are one.
@@ -384,6 +393,8 @@ public partial class AffinityPropagation<T> : ClusteringBase<T>, ITrainingNotice
         {
             return ClusteringTensorOps.FromIntArray<T>(Enumerable.Repeat(-1, x.Rows).ToArray());
         }
+
+        if (_standardizedExemplars is not null && ColumnsAreFeatures) return PredictByCenters(x, _featureMeans, _featureStds, _standardizedExemplars);
 
         int[] labels = ColumnsAreFeatures
             ? ClusteringTensorOps.NearestCenters(_options.DistanceMetric ?? new EuclideanDistance<T>(), x, ClusterCenters)
