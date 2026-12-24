@@ -41,6 +41,9 @@ public class Wav2Vec2PretrainingReferenceTests
         return waveform;
     }
 
+    private static TValue Required<TValue>(TValue? value) where TValue : class
+        => value ?? throw new System.InvalidOperationException("The value under test is missing.");
+
     [Fact(Timeout = 120000)]
     public async Task Pretraining_ReadsNoTargetAndMovesEveryPart()
     {
@@ -141,7 +144,7 @@ public class Wav2Vec2PretrainingReferenceTests
     {
         await Task.Yield();
         var changed = Small();
-        typeof(Wav2Vec2PretrainingOptions).GetProperty(setting)!.SetValue(changed, value);
+        Required(typeof(Wav2Vec2PretrainingOptions).GetProperty(setting)).SetValue(changed, value);
         using var usual = Create(Small());
         using var other = Create(changed);
         var waveform = Waveform(16000);
