@@ -290,6 +290,18 @@ public static class DeserializationHelper
             additionalParams["ResetAfter"] = bool.FalseString;
         }
 
+        // A message passing layer saved before it had a candidate state has no weights for one and keeps the update it was
+        // trained with.
+        if (genericDefForValidation == typeof(MessagePassingLayer<>)
+            && (additionalParams is null
+                || !additionalParams.Keys.Any(key => string.Equals(key, "candidateState", StringComparison.OrdinalIgnoreCase))))
+        {
+            additionalParams = additionalParams is null
+                ? new Dictionary<string, object>()
+                : new Dictionary<string, object>(additionalParams, additionalParams.Comparer);
+            additionalParams["candidateState"] = bool.FalseString;
+        }
+
         // Rebuild from saved constructor state when the layer declares it via [LayerState]. This
         // calls the layer's real constructor with the values it was originally given, so nothing is
         // inferred from inputShape -- which is what let a dynamic (-1) axis reach a constructor and

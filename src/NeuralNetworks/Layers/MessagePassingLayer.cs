@@ -51,6 +51,11 @@ public delegate Vector<T> UpdateFunction<T>(Vector<T> nodeFeatures, Vector<T> ag
 /// - m_v = AGGREGATE({MESSAGE(h_u, h_v, e_uv) : u âˆˆ N(v)})
 /// - h_v' = UPDATE(h_v, m_v)
 ///
+/// UPDATE is the gated recurrent unit of Gilmer et al. (2017), as their code (brain-research/mpnn, GRUUpdate) has it:
+/// z = sigmoid(W_z m + U_z h), r = sigmoid(W_r m + U_r h), c = tanh(W m + U (r * h)), h' = (1 - z) * h + z * c, here with a
+/// bias in each of the three. As in the paper, node features narrower than the state are padded with zeros; wider ones
+/// reach the gates in full, and their first <c>outputFeatures</c> values are the state.
+///
 /// where h_v are node features, e_uv are edge features, and N(v) is the neighborhood of v.
 /// </para>
 /// <para><b>For Beginners:</b> Think of message passing like spreading information through a network.
@@ -179,7 +184,26 @@ public partial class MessagePassingLayer<T> : LayerBase<T>, IGraphConvolutionLay
     private Tensor<T> _resetBias;
 
     /// <summary>
-    /// Edge feature transformation weights (optional).
+    /// Candidate state weights: the message's [messageFeatures, outputFeatures] and the reset state's
+    /// [outputFeatures, outputFeatures]. Empty in a layer of an earlier release (<see cref="_candidateState"/>).
+    /// </summary>
+    [TrainableParameter(Role = PersistentTensorRole.Weights)]
+    private Tensor<T> _candidateMessageWeights;
+
+    [TrainableParameter(Role = PersistentTensorRole.Weights)]
+    private Tensor<T> _candidateWeights;
+
+    [TrainableParameter(Role = PersistentTensorRole.Biases)]
+    private Tensor<T> _candidateBias;
+
+    /// <summary>
+    /// Whether the update builds a candidate state from the reset gate. Earlier releases computed that gate but
+    /// mixed the state with the message itself; a layer they saved has no candidate weights and keeps that calculation.
+    /// </summary>
+    private readonly bool _candidateState;
+
+    /// <summary>
+    /// Edge feature weights of a layer saved by an earlier release, which never used them.
     /// Shape: [edgeFeatureDim, messageFeatures]
     /// </summary>
     private Tensor<T>? _edgeWeights;
@@ -319,8 +343,23 @@ public partial class MessagePassingLayer<T> : LayerBase<T>, IGraphConvolutionLay
         bool useEdgeFeatures = false,
         int edgeFeatureDim = 0,
         IActivationFunction<T>? activationFunction = null)
+        : this(inputFeatures, outputFeatures, messageFeatures, useEdgeFeatures, edgeFeatureDim, activationFunction,
+            candidateState: true)
+    {
+    }
+
+    /// <summary>Creates the layer, or with <paramref name="candidateState"/> off the one of earlier releases.</summary>
+    internal MessagePassingLayer(
+        int inputFeatures,
+        int outputFeatures,
+        int messageFeatures,
+        bool useEdgeFeatures,
+        int edgeFeatureDim,
+        IActivationFunction<T>? activationFunction,
+        bool candidateState)
         : base([inputFeatures], [outputFeatures], activationFunction ?? new IdentityActivation<T>())
     {
+        _candidateState = candidateState;
         _edgeFeatureDim = edgeFeatureDim;
         _inputFeatures = inputFeatures;
         _outputFeatures = outputFeatures;
@@ -349,8 +388,12 @@ public partial class MessagePassingLayer<T> : LayerBase<T>, IGraphConvolutionLay
         _resetMessageWeights = new Tensor<T>([_messageFeatures, outputFeatures]);
         _resetBias = new Tensor<T>([outputFeatures]);
 
-        // Edge feature transformation
-        if (useEdgeFeatures && edgeFeatureDim > 0)
+        // Candidate state
+        _candidateMessageWeights = new Tensor<T>(candidateState ? new[] { _messageFeatures, outputFeatures } : new[] { 0 });
+        _candidateWeights = new Tensor<T>(candidateState ? new[] { outputFeatures, outputFeatures } : new[] { 0 });
+        _candidateBias = new Tensor<T>(candidateState ? new[] { outputFeatures } : new[] { 0 });
+
+        if (!candidateState && useEdgeFeatures && edgeFeatureDim > 0)
         {
             _edgeWeights = new Tensor<T>([edgeFeatureDim, _messageFeatures]);
         }
@@ -368,6 +411,13 @@ public partial class MessagePassingLayer<T> : LayerBase<T>, IGraphConvolutionLay
         RegisterTrainableParameter(_resetWeights, PersistentTensorRole.Weights);
         RegisterTrainableParameter(_resetMessageWeights, PersistentTensorRole.Weights);
         RegisterTrainableParameter(_resetBias, PersistentTensorRole.Biases);
+        if (candidateState)
+        {
+            RegisterTrainableParameter(_candidateMessageWeights, PersistentTensorRole.Weights);
+            RegisterTrainableParameter(_candidateWeights, PersistentTensorRole.Weights);
+            RegisterTrainableParameter(_candidateBias, PersistentTensorRole.Biases);
+        }
+
         if (_edgeWeights is not null) RegisterTrainableParameter(_edgeWeights, PersistentTensorRole.Weights);
     }
 
@@ -391,6 +441,13 @@ public partial class MessagePassingLayer<T> : LayerBase<T>, IGraphConvolutionLay
         // Initialize reset weights
         InitializeTensor(_resetWeights, scaleUpd);
         InitializeTensor(_resetMessageWeights, scaleUpd);
+
+        if (_candidateState)
+        {
+            InitializeTensor(_candidateMessageWeights, scaleUpd);
+            InitializeTensor(_candidateWeights, scaleUpd);
+            _candidateBias.Fill(NumOps.Zero);
+        }
 
         // Initialize edge weights if used
         if (_edgeWeights != null)
@@ -618,8 +675,18 @@ public partial class MessagePassingLayer<T> : LayerBase<T>, IGraphConvolutionLay
 
         // Concat src + tgt (+ edge) along the feature axis to form per-edge input.
         Tensor<T> messageInput;
-        if (_useEdgeFeatures && _edgeFeatures != null && _edgeFeatures.Shape[1] >= numNodes * numNodes)
+        if (_useEdgeFeatures && _edgeFeatureDim > 0)
         {
+            if (_edgeFeatures is null)
+                throw new InvalidOperationException("This layer was built with useEdgeFeatures. Call SetEdgeFeatures before Forward.");
+            if (_edgeFeatures.Shape[0] != batchSize || _edgeFeatures.Shape[1] != numNodes * numNodes
+                || _edgeFeatures.Shape[2] != _edgeFeatureDim)
+            {
+                throw new InvalidOperationException(
+                    $"Edge features must have shape [{batchSize}, {numNodes * numNodes}, {_edgeFeatureDim}] for this input, " +
+                    $"but have [{string.Join(", ", _edgeFeatures.Shape.ToArray())}].");
+            }
+
             int edgeFeatDim = _edgeFeatures.Shape[2];
             // _edgeFeatures is stored as [batch, numNodes*numNodes, edgeFeatDim]
             // â€” reshape to [batch, numNodes, numNodes, edgeFeatDim] so it concats
@@ -661,7 +728,7 @@ public partial class MessagePassingLayer<T> : LayerBase<T>, IGraphConvolutionLay
         // Step 2: aggregate by summing over the j axis (axis=2 of [B, N(i), N(j), M]).
         var aggregated = Engine.ReduceSum(maskedMessages, new[] { 2 }, keepDims: false);
 
-        // Step 3: Update node features (GRU-style update), bulk-vectorized.
+        // Step 3: Update node features (GRU), bulk-vectorized.
         // ----------------------------------------------------------------
         // Original implementation walked every (b, i, f) cell in scalar to compute
         // reset = Ïƒ(b_r + inputÂ·W_r + aggÂ·W_mr), update = Ïƒ(b_u + inputÂ·W_u + aggÂ·W_mu),
@@ -694,18 +761,31 @@ public partial class MessagePassingLayer<T> : LayerBase<T>, IGraphConvolutionLay
         updateLogitsFlat = Engine.TensorAdd(updateLogitsFlat, updateBiasBcast);
         var updateFlat = Engine.Sigmoid(updateLogitsFlat);
 
-        // Output combiner: (1 - update) * input_padded + update * agg_padded.
+        // Output combiner: (1 - update) * input_padded + update * candidate.
         // The original conditional `f < inputFeatures ? processInput : 0` zeros
         // any feature-axis index that exceeds the input/message feature width.
         // Build padded versions explicitly so the elementwise multiply works on
         // matching [BÂ·N, outputFeatures] tensors.
         var inputPaddedFlat = PadOrSliceLastAxis(inputFlatBN, _inputFeatures, _outputFeatures);
-        var aggPaddedFlat = PadOrSliceLastAxis(aggFlatBN, _messageFeatures, _outputFeatures);
+        Tensor<T> candidateFlat;
+        if (_candidateState)
+        {
+            // Candidate: tanh(agg @ W + (reset * state) @ U + b)
+            candidateFlat = Engine.TensorMatMul(aggFlatBN, _candidateMessageWeights);
+            candidateFlat = Engine.TensorAdd(candidateFlat,
+                Engine.TensorMatMul(Engine.TensorMultiply(resetFlat, inputPaddedFlat), _candidateWeights));
+            candidateFlat = Engine.TensorAdd(candidateFlat, Engine.Reshape(_candidateBias, [1, _outputFeatures]));
+            candidateFlat = Engine.Tanh(candidateFlat);
+        }
+        else
+        {
+            candidateFlat = PadOrSliceLastAxis(aggFlatBN, _messageFeatures, _outputFeatures);
+        }
 
-        // out = (1 - update) * inputPadded + update * aggPadded
+        // out = (1 - update) * inputPadded + update * candidate
         var oneMinusUpdate = Engine.ScalarMinusTensor(NumOps.One, updateFlat);
         var oldContribution = Engine.TensorMultiply(oneMinusUpdate, inputPaddedFlat);
-        var newContribution = Engine.TensorMultiply(updateFlat, aggPaddedFlat);
+        var newContribution = Engine.TensorMultiply(updateFlat, candidateFlat);
         var outputFlat = Engine.TensorAdd(oldContribution, newContribution);
         var output = Engine.Reshape(outputFlat, [batchSize, numNodes, _outputFeatures]);
 
@@ -777,6 +857,13 @@ public partial class MessagePassingLayer<T> : LayerBase<T>, IGraphConvolutionLay
             _resetBias
         };
 
+        if (_candidateState)
+        {
+            parameters.Add(_candidateMessageWeights);
+            parameters.Add(_candidateWeights);
+            parameters.Add(_candidateBias);
+        }
+
         if (_edgeWeights != null)
         {
             parameters.Add(_edgeWeights);
@@ -791,28 +878,23 @@ public partial class MessagePassingLayer<T> : LayerBase<T>, IGraphConvolutionLay
     /// <param name="parameters">The list of parameter tensors to set.</param>
     public void SetParameterTensors(List<Tensor<T>> parameters)
     {
-        int expectedCount = _edgeWeights != null ? 11 : 10;
-        if (parameters.Count != expectedCount)
+        if (parameters is null) throw new ArgumentNullException(nameof(parameters));
+        var current = GetParameterTensors();
+        if (parameters.Count != current.Count)
+            throw new ArgumentException($"Expected {current.Count} parameter tensors, but got {parameters.Count}");
+        for (int i = 0; i < current.Count; i++)
         {
-            throw new ArgumentException($"Expected {expectedCount} parameter tensors, but got {parameters.Count}");
+            if (!parameters[i].Shape.ToArray().SequenceEqual(current[i].Shape.ToArray()))
+            {
+                throw new ArgumentException(
+                    $"Parameter tensor {i} has shape [{string.Join(", ", parameters[i].Shape.ToArray())}], expected " +
+                    $"[{string.Join(", ", current[i].Shape.ToArray())}].", nameof(parameters));
+            }
         }
 
-        int idx = 0;
-        _messageWeights1 = parameters[idx++];
-        _messageWeights2 = parameters[idx++];
-        _messageBias1 = parameters[idx++];
-        _messageBias2 = parameters[idx++];
-        _updateWeights = parameters[idx++];
-        _updateMessageWeights = parameters[idx++];
-        _updateBias = parameters[idx++];
-        _resetWeights = parameters[idx++];
-        _resetMessageWeights = parameters[idx++];
-        _resetBias = parameters[idx++];
-
-        if (_edgeWeights != null && idx < parameters.Count)
-        {
-            _edgeWeights = parameters[idx++];
-        }
+        // Copied into the registered tensors, so training, saving and the parameter vector see the new values.
+        for (int i = 0; i < current.Count; i++)
+            Engine.TensorCopy(parameters[i], current[i]);
     }
 
     /// <inheritdoc/>
