@@ -17,6 +17,11 @@ public partial class AiModelResult<T, TInput, TOutput>
 
     private ModelEvaluationData<T, TInput, TOutput>? _cachedEvaluation;
 
+    // The clustering scores need the training rows, which a saved file leaves out, so the file holds the scores. The
+    // rest of the evaluation is a view of the optimization result and is built again after loading.
+    [JsonProperty("ClusteringMetrics", NullValueHandling = NullValueHandling.Ignore)]
+    private ClusteringScores? _clusteringScores;
+
     /// <summary>
     /// Gets the trained model's evaluation metrics, computed once from the data the model was built on and cached.
     /// </summary>
@@ -42,7 +47,13 @@ public partial class AiModelResult<T, TInput, TOutput>
     /// cheap and never re-runs the model. To evaluate on a brand-new dataset instead, call
     /// <see cref="GetDataSetStats"/> or <see cref="EvaluateFull"/> with that data.
     /// </para>
+    /// <para>
+    /// A loaded result has the same statistics. The rows behind them (<c>Features</c>, <c>Actual</c> and
+    /// <c>Predicted</c>) are in the file only when it was saved with <see cref="ModelSaveOptions.IncludeTrainingData"/>;
+    /// reading them otherwise throws an error that says so.
+    /// </para>
     /// </remarks>
+    [JsonIgnore]
     public ModelEvaluationData<T, TInput, TOutput> Evaluation =>
         _cachedEvaluation ??= BuildCachedEvaluationInternal();
 
@@ -75,20 +86,20 @@ public partial class AiModelResult<T, TInput, TOutput>
             return new DataSetStats<T, TInput, TOutput>();
         }
 
-        bool hasData = (object?)datasetResult.X != null
-            && InputHelper<T, TInput>.GetInputSize(datasetResult.X) > 0;
+        var (features, actual, predicted) = datasetResult.Rows;
+        bool hasData = features.IsLeftOut
+            || ((object?)features.Stored != null && InputHelper<T, TInput>.GetInputSize(features.Stored) > 0);
 
-        return new DataSetStats<T, TInput, TOutput>
+        var stats = new DataSetStats<T, TInput, TOutput>
         {
             ErrorStats = datasetResult.ErrorStats ?? ErrorStats<T>.Empty(),
             PredictionStats = datasetResult.PredictionStats ?? PredictionStats<T>.Empty(),
             ActualBasicStats = datasetResult.ActualBasicStats ?? BasicStats<T>.Empty(),
             PredictedBasicStats = datasetResult.PredictedBasicStats ?? BasicStats<T>.Empty(),
-            Predicted = datasetResult.Predictions,
-            Features = datasetResult.X,
-            Actual = datasetResult.Y,
             IsDataProvided = hasData
         };
+        stats.SetRows(features, actual, predicted);
+        return stats;
     }
 
     /// <summary>
@@ -99,6 +110,12 @@ public partial class AiModelResult<T, TInput, TOutput>
     {
         if (Model is not IClustering<T> clusteringModel)
         {
+            return;
+        }
+
+        if (_clusteringScores is not null)
+        {
+            evaluation.ClusteringMetrics = _clusteringScores;
             return;
         }
 
@@ -117,7 +134,7 @@ public partial class AiModelResult<T, TInput, TOutput>
         }
 
         // Box through object first: a type pattern on the unconstrained TInput is not allowed directly.
-        object? trainingFeatures = trainingResult.X;
+        object? trainingFeatures = trainingResult.Rows.X.Stored;
         if (trainingFeatures is not Matrix<T> trainingData
             || trainingData.Rows == 0
             || labels.Length != trainingData.Rows)
@@ -127,7 +144,8 @@ public partial class AiModelResult<T, TInput, TOutput>
 
         try
         {
-            evaluation.ClusteringMetrics = new ClusterMetrics<T>().Evaluate(trainingData, labels);
+            _clusteringScores = new ClusterMetrics<T>().Evaluate(trainingData, labels);
+            evaluation.ClusteringMetrics = _clusteringScores;
         }
         catch (Exception ex) when (ex is InvalidOperationException or ArgumentException or ArithmeticException)
         {
