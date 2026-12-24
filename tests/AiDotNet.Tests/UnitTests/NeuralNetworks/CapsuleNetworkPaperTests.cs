@@ -4,6 +4,8 @@ using AiDotNet.Enums;
 using AiDotNet.LossFunctions;
 using AiDotNet.NeuralNetworks;
 using AiDotNet.NeuralNetworks.Options;
+using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
 using AiDotNet.Tensors.LinearAlgebra;
 using Xunit;
 
@@ -84,6 +86,27 @@ public class CapsuleNetworkPaperTests
         }
     }
 
+    [Fact(Timeout = 120000)]
+    public async Task ZeroCapsulesHaveZeroScoresAndAZeroDerivative()
+    {
+        await Task.Yield();
+        var (network, images, _) = ReferenceNetwork();
+        using (network)
+        {
+            network.SetParameters(new Vector<double>(new double[network.GetParameters().Length]));
+            Assert.All(network.Predict(images).ToArray(), score => Assert.Equal(0.0, score));
+
+            var parameters = network.CollectModelTrainableTensors();
+            using var tape = new GradientTape<double>();
+            var scores = network.ForwardForTraining(images);
+            var total = AiDotNetEngine.Current.ReduceSum(scores, new[] { 0, 1 }, keepDims: false);
+            var gradients = tape.ComputeGradients(total, sources: parameters);
+            Assert.NotEmpty(gradients);
+            foreach (var gradient in gradients.Values)
+                Assert.All(gradient.ToArray(), value => Assert.Equal(0.0, value));
+        }
+    }
+
     [Theory(Timeout = 120000)]
     [InlineData(true)]
     [InlineData(false)]
@@ -149,6 +172,14 @@ public class CapsuleNetworkPaperTests
         configured.SetLossFunction(custom);
         configured.Deserialize(saved);
         Assert.Same(custom, configured.DefaultLossFunction);
+        // Positive class: (0.7 - 0.4)^2. Absent classes: 0.1 * ((0.3 - 0.2)^2 + (0.5 - 0.2)^2).
+        const double customMean = (0.09 + 0.1 * (0.01 + 0.09)) / 3;
+        Assert.Equal(customMean, configured.DefaultLossFunction.CalculateLoss(scores, labels), 12);
+
+        using var supplied = new CapsuleNetwork<double>(Architecture<double>(9, 3), lossFunction: custom, options: SmallOptions());
+        supplied.Deserialize(saved);
+        Assert.Same(custom, supplied.DefaultLossFunction);
+        Assert.Equal(customMean, supplied.DefaultLossFunction.CalculateLoss(scores, labels), 12);
     }
 
     [Fact(Timeout = 120000)]

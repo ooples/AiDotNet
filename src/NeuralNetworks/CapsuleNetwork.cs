@@ -60,8 +60,8 @@ public partial class CapsuleNetwork<T> : ImageClassifierModelLayoutBase<T>, IDia
 {
     private readonly CapsuleNetworkOptions _options;
     private readonly bool _usesDefaultOptimizer;
-
-    // Says how this instance was built, so a file must not restore it: it would replace a loss the caller gave.
+    // Whether this instance owns its loss is a caller choice. Restoring the source's flag would
+    // overwrite a loss configured on the destination when refreshing the saved margin settings.
     [Scratch]
     private bool _usesDefaultLoss;
 
@@ -398,9 +398,12 @@ public partial class CapsuleNetwork<T> : ImageClassifierModelLayoutBase<T>, IDia
     }
 
     private Tensor<T> ClassScores(Tensor<T> capsules)
-        => Engine.TensorSqrt(Engine.TensorAddScalar(
-            Engine.ReduceSum(Engine.TensorMultiply(capsules, capsules), new[] { 2 }, keepDims: false),
-            NumOps.FromDouble(1e-12)));
+    {
+        // Row norms give exactly zero for an empty class capsule and a finite gradient there.
+        int batch = capsules.Shape[0], classes = capsules.Shape[1];
+        var rows = Engine.Reshape(capsules, new[] { batch * classes, capsules.Shape[2] });
+        return Engine.Reshape(Engine.TensorNorm(rows, axis: 1), new[] { batch, classes });
+    }
 
     private Tensor<T> Unbatch(Tensor<T> scores, bool batched)
         => batched ? scores : Engine.Reshape(scores, new[] { scores.Shape[1] });
@@ -428,9 +431,23 @@ public partial class CapsuleNetwork<T> : ImageClassifierModelLayoutBase<T>, IDia
         int classes = Architecture.OutputSize;
         if (labels.Length == batch * classes)
         {
-            var rows = Engine.Reshape(labels, new[] { batch, classes });
-            RequireClassRows(rows);
-            return rows;
+            // Multi-label tasks may mark several classes (Sabour et al. 2017, Sec. 3), and a single class is present or not.
+            bool exactlyOne = classes > 1 && Architecture.TaskType != Enums.NeuralNetworkTaskType.MultiLabelClassification;
+            var values = ConversionsHelper.ToDoubles<T>(labels.AsSpan());
+            for (int row = 0; row < batch; row++)
+            {
+                int selected = 0;
+                for (int column = 0; column < classes; column++)
+                {
+                    double value = values[row * classes + column];
+                    if (value == 1.0) selected++;
+                    else if (value != 0.0)
+                        throw new ArgumentException($"One-hot row {row} contains a value other than 0 or 1.", nameof(labels));
+                }
+                if (exactlyOne && selected != 1)
+                    throw new ArgumentException($"One-hot row {row} must select exactly one class.", nameof(labels));
+            }
+            return Engine.Reshape(labels, new[] { batch, classes });
         }
 
 
@@ -443,22 +460,5 @@ public partial class CapsuleNetwork<T> : ImageClassifierModelLayoutBase<T>, IDia
         if (!(lowest >= 0) || !(highest < classes))
             throw new ArgumentException($"Class indices must lie between 0 and {classes - 1}.", nameof(labels));
         return Engine.TensorOneHot<T>(Engine.Reshape(labels, new[] { batch }).Cast<int>(), classes);
-    }
-
-    // Every value must be 0 or 1. A row marks exactly one class, except in multi-label tasks, where the margin loss
-    // allows several (Sabour et al. 2017, Sec. 3), and with a single class, which is present or not.
-    private void RequireClassRows(Tensor<T> labels)
-    {
-        using var noGrad = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
-        // Between 0 and 1, v - v * v is never negative, and it is zero only at 0 and 1.
-        double between = NumOps.ToDouble(Engine.TensorSum(Engine.TensorSubtract(labels, Engine.TensorMultiply(labels, labels))));
-        if (!(NumOps.ToDouble(Engine.TensorMinValue(labels)) >= 0) || !(NumOps.ToDouble(Engine.TensorMaxValue(labels)) <= 1) || between != 0)
-            throw new ArgumentException("Class rows must hold only zeros and ones.", nameof(labels));
-
-        if (labels.Shape[1] == 1 || Architecture.TaskType == Enums.NeuralNetworkTaskType.MultiLabelClassification) return;
-
-        var marked = Engine.ReduceSum(labels, new[] { 1 }, keepDims: false);
-        if (NumOps.ToDouble(Engine.TensorMinValue(marked)) != 1 || NumOps.ToDouble(Engine.TensorMaxValue(marked)) != 1)
-            throw new ArgumentException("Each class row must mark exactly one class.", nameof(labels));
     }
 }

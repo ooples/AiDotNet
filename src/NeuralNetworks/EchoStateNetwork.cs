@@ -970,7 +970,14 @@ public partial class EchoStateNetwork<T> : SequenceModelLayoutBase<T>
     {
         var drive = Engine.TensorMatMul(sequences, Tensor<T>.FromMatrix(_inputWeights));
         drive = Activate(drive, _reservoirInputScalarActivation, _reservoirInputVectorActivation);
-        return Engine.TensorAdd(drive, new Tensor<T>(new[] { 1, _reservoirSize }, _reservoirBias));
+        return AddBias(drive, _reservoirBias);
+    }
+
+    // Broadcast the same row across every batch and, for sequence inputs, every time step.
+    private Tensor<T> AddBias(Tensor<T> values, Vector<T> bias)
+    {
+        var row = new Tensor<T>(new[] { 1, bias.Length }, bias);
+        return Engine.TensorAdd(values, Engine.TensorBroadcastTo(row, values._shape));
     }
 
     // x(t) = (1 - a) x(t-1) + a f(drive + x(t-1) W)
@@ -992,9 +999,7 @@ public partial class EchoStateNetwork<T> : SequenceModelLayoutBase<T>
     {
         const int maxSteps = 200;
         // Released readouts were fitted without the input projection activation.
-        var drive = Engine.TensorAdd(
-            Engine.TensorMatMul(input, Tensor<T>.FromMatrix(_inputWeights)),
-            new Tensor<T>(new[] { 1, _reservoirSize }, _reservoirBias));
+        var drive = AddBias(Engine.TensorMatMul(input, Tensor<T>.FromMatrix(_inputWeights)), _reservoirBias);
         var weights = Tensor<T>.FromMatrix(_reservoirWeights);
         var state = new Tensor<T>(new[] { 1, _reservoirSize });
         T tolerance = NumOps.FromDouble(1e-6);
@@ -1016,8 +1021,7 @@ public partial class EchoStateNetwork<T> : SequenceModelLayoutBase<T>
     {
         // Earlier releases fitted W_out directly on the settled state.
         var features = _readoutUsesSettledState ? states : ReservoirOutput(states);
-        var linear = Engine.TensorAdd(
-            Engine.TensorMatMul(features, _outputWeights), new Tensor<T>(new[] { 1, _outputSize }, _outputBias));
+        var linear = AddBias(Engine.TensorMatMul(features, _outputWeights), _outputBias);
         return Activate(linear, _outputScalarActivation, _outputVectorActivation);
     }
 

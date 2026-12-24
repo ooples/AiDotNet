@@ -22761,7 +22761,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         // compressed width. AIDOTNET_ADAM8BIT=1 / AIDOTNET_BF16_ADAM=1 force a rung for testing; =0 pins it off.
         if (DefaultLearningRate is { } defaultRate) _baseTrainOptimizerLearningRate = defaultRate;
         if (ShouldUseEightBitOptimizer())
-            return _baseTrainOptimizer = DefaultLearningRate is { } eightBitRate
+            return _baseTrainOptimizer = DefaultBaseOptimizerLearningRate is { } eightBitRate
                 ? new Adam8BitOptimizer<T, Tensor<T>, Tensor<T>>(
                     this, new Models.Options.Adam8BitOptimizerOptions<T, Tensor<T>, Tensor<T>> { InitialLearningRate = eightBitRate })
                 : new Adam8BitOptimizer<T, Tensor<T>, Tensor<T>>(this);
@@ -22773,7 +22773,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
                 UseBFloat16MomentStorage = true,
                 UseAMSGrad = false,
             };
-            if (DefaultLearningRate is { } compactRate) compact.InitialLearningRate = compactRate;
+            if (DefaultBaseOptimizerLearningRate is { } compactRate) compact.InitialLearningRate = compactRate;
             return _baseTrainOptimizer = new Adam8BitOptimizer<T, Tensor<T>, Tensor<T>>(this, compact);
         }
 
@@ -22782,12 +22782,12 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         // this optimizer and engage — if that external default ever flips, the fused
         // fast path must not silently regress.
         var standard = new Models.Options.AdamOptimizerOptions<T, Tensor<T>, Tensor<T>> { UseAMSGrad = false };
-        if (DefaultLearningRate is { } rate) standard.InitialLearningRate = rate;
+        if (DefaultBaseOptimizerLearningRate is { } rate) standard.InitialLearningRate = rate;
         return _baseTrainOptimizer = new AdamOptimizer<T, Tensor<T>, Tensor<T>>(this, standard);
     }
 
     /// <summary>The learning rate of the shared default optimizer, or null for the optimizer's own default.</summary>
-    private protected virtual double? DefaultLearningRate => null;
+    private protected virtual double? DefaultBaseOptimizerLearningRate => null;
 
     /// <summary>
     /// G2 proactive rung: whether to store optimizer moments as BF16 (half the fp32 footprint, minimal

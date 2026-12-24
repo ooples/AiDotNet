@@ -640,11 +640,12 @@ public partial class PrimaryCapsuleLayer<T> : LayerBase<T>, IShapeContract
         var convNHWC = Engine.TensorPermute(convNCHW, [0, 2, 3, 1]);
         var output = Engine.Reshape(convNHWC, [batchSize, outputHeight, outputWidth, _capsuleChannels, _capsuleDimension]);
 
-        // Apply activation (Squash) to each capsule vector
-        // SquashActivation expects 2D input [numCapsules, capsuleDim], so reshape and apply
+        // Treat each capsule as one row. Leave custom activations on the usual layer dispatch.
         int totalCapsules = batchSize * outputHeight * outputWidth * _capsuleChannels;
         var flatOutput = Engine.Reshape(output, [totalCapsules, _capsuleDimension]);
-        var activatedFlat = ApplyActivation(flatOutput);
+        var activatedFlat = (VectorActivation?.GetType() ?? ScalarActivation?.GetType()) == typeof(SquashActivation<T>)
+            ? DigitCapsuleLayer<T>.SquashRows(Engine, flatOutput)
+            : ApplyActivation(flatOutput);
         var squashed = Engine.Reshape(activatedFlat, [batchSize, outputHeight, outputWidth, _capsuleChannels, _capsuleDimension]);
 
         // Restore output shape to match original input rank

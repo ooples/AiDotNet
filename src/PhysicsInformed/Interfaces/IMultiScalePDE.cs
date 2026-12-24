@@ -181,42 +181,4 @@ namespace AiDotNet.PhysicsInformed.Interfaces
             PDEDerivatives<T> coarseDerivatives,
             PDEDerivatives<T> fineDerivatives);
     }
-
-    /// <summary>
-    /// Configuration options for multi-scale PINN training.
-    /// </summary>
-    /// <typeparam name="T">The numeric type.</typeparam>
-    public class MultiScaleTrainingOptions<T> : AiDotNet.Models.Options.ModelOptions
-    {
-        /// <summary>
-        /// Whether to use adaptive scale weighting during training.
-        /// </summary>
-        public bool UseAdaptiveScaleWeighting { get; set; } = true;
-
-        /// <summary>
-        /// Whether to train scales sequentially (coarse to fine) or simultaneously.
-        /// </summary>
-        /// <remarks>
-        /// Sequential training can be more stable:
-        /// 1. First train coarse scale until convergence
-        /// 2. Then add fine scale and continue training
-        /// This is called "progressive training" or "curriculum learning".
-        /// </remarks>
-        public bool UseSequentialScaleTraining { get; set; } = false;
-
-        /// <summary>
-        /// Number of epochs to pre-train each scale before adding the next.
-        /// </summary>
-        public int ScalePretrainingEpochs { get; set; } = 100;
-
-        /// <summary>
-        /// Coupling loss weight (balances scale coupling vs individual scale losses).
-        /// </summary>
-        public T? CouplingWeight { get; set; }
-
-        /// <summary>
-        /// Individual weights for each scale (overrides automatic weighting).
-        /// </summary>
-        public T[]? ManualScaleWeights { get; set; }
-    }
 }
