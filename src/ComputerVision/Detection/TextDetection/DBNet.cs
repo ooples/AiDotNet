@@ -1,39 +1,30 @@
 using System.IO;
-using AiDotNet.Augmentation.Image;
-using AiDotNet.ComputerVision.Detection.Backbones;
 using AiDotNet.Attributes;
+using AiDotNet.ComputerVision.Detection.Backbones;
+using AiDotNet.ComputerVision.Detection.ObjectDetection;
+using AiDotNet.ComputerVision.Weights;
 using AiDotNet.Enums;
-using AiDotNet.Extensions;
-using AiDotNet.Tensors;
-using AiDotNet.Tensors.LinearAlgebra;
+using AiDotNet.Models.Options;
+using AiDotNet.TextToSpeech.CodecBased;
 
 namespace AiDotNet.ComputerVision.Detection.TextDetection;
 
 /// <summary>
-/// DBNet (Differentiable Binarization Network) text detector.
+/// DBNet (Differentiable Binarization) text detector.
 /// </summary>
 /// <typeparam name="T">The numeric type used for calculations.</typeparam>
 /// <remarks>
-/// <para><b>For Beginners:</b> DBNet is a state-of-the-art text detector that uses
-/// differentiable binarization to segment text regions. Unlike traditional methods
-/// that use a fixed threshold, DBNet learns an adaptive threshold for each pixel,
-/// making it more robust to varying text appearances.</para>
-///
-/// <para>Key features:
-/// - Differentiable binarization for end-to-end training
-/// - Adaptive thresholding per pixel
-/// - Fast inference with single-pass architecture
-/// - Works well for both regular and irregular text shapes
+/// <para><b>For Beginners:</b> DBNet finds the words in a photograph, bent ones too. For every pixel it says how likely it lies in
+/// the core of a word; each connected core is then grown back to the size of its word. While training it also learns, for every
+/// pixel, the threshold that separates neighbouring words best.</para>
+/// <para>
+/// The network is the paper's without deformable convolutions: a ResNet, a feature pyramid whose four levels are merged at a
+/// quarter of the image's size, and two equal heads that bring the probability map and the threshold map to its full size. The
+/// authors' code has no licence and was not used; what the paper leaves open follows the independent implementation in
+/// MMOCR (Apache-2.0), against which this one is verified and whose DBNet weights
+/// <see cref="LoadWeightsAsync"/> reads. <see cref="DBNetOptions{T}"/> has every setting.
 /// </para>
-///
-/// <para>Architecture, as in the paper and its reference implementation: a ResNet backbone; a feature
-/// pyramid whose four levels are reduced to a common width by 1x1 lateral convolutions, merged top-down,
-/// smoothed by 3x3 convolutions to a quarter of that width and upsampled to 1/4 resolution and
-/// concatenated; then two identical heads - convolution, batch norm, ReLU, then two stride-2 transposed
-/// convolutions back to full resolution - predicting the probability map and the threshold map.</para>
-///
-/// <para>Reference: Liao et al., "Real-time Scene Text Detection with Differentiable
-/// Binarization", AAAI 2020</para>
+/// <para>Reference: Liao et al., "Real-time Scene Text Detection with Differentiable Binarization", AAAI 2020</para>
 /// </remarks>
 [ModelDomain(ModelDomain.Vision)]
 [ModelCategory(ModelCategory.NeuralNetwork)]
@@ -46,642 +37,435 @@ namespace AiDotNet.ComputerVision.Detection.TextDetection;
     Authors = "Minghui Liao, Zhaoyi Wan, Cong Yao, Kai Chen, Xiang Bai")]
 public partial class DBNet<T> : TextDetectorBase<T>
 {
+    private const int WeightFileMagic = 0x44424E54; // "DBNT" in ASCII
+    private const int WeightFileVersion = 3;
+
+    /// <summary>The coarsest feature map's stride, which both sides of the network's input are a multiple of.</summary>
+    private const int CoarsestStride = 32;
+
+    /// <summary>Keeps the losses' denominators above 0.</summary>
+    private const double Epsilon = 1e-6;
+
     private readonly DbFeaturePyramid<T> _pyramid;
     private readonly DbHead<T> _probabilityHead;
     private readonly DbHead<T> _thresholdHead;
-    private readonly int _hiddenDim;
-    private readonly double _k;
+
+    [Scratch]
+    private readonly DBNetSettings _settings;
 
     /// <inheritdoc/>
-    public override string Name => $"DBNet-{Options.Size}";
+    public override string Name => "DBNet";
 
-    /// <summary>
-    /// Creates a new DBNet text detector.
-    /// </summary>
-    /// <param name="options">Text detection options.</param>
-    /// <param name="k">Amplification factor for differentiable binarization (default 50).</param>
-    public DBNet(TextDetectionOptions<T> options, double k = 50.0) : base(options)
+    /// <summary>Creates a DBNet with random weights.</summary>
+    /// <param name="options">The options; <see cref="DBNetOptions{T}"/> has DBNet's own settings.</param>
+    /// <exception cref="ArgumentException">A setting is out of range, or two do not fit together.</exception>
+    public DBNet(TextDetectionOptions<T> options) : base(options)
     {
-        _hiddenDim = GetHiddenDim(options.Size);
-        _k = k;
-
-        // ResNet backbone: DB-ResNet-50 by default, DB-ResNet-18 (also in the paper) when the options say so.
-        Backbone = new ResNet<T>(options: new ResNetBackboneOptions { Variant = ResNetBackboneSelection.Resolve(options.Backbone) });
-
-        // Feature pyramid (the paper's FPN, mmocr FPNC): the fused map has _hiddenDim channels at 1/4
-        // resolution - 256 at the default size, as in the paper.
-        _pyramid = new DbFeaturePyramid<T>(Backbone.OutputChannels, _hiddenDim);
-
-        // Probability and threshold heads, each back to full input resolution.
-        _probabilityHead = new DbHead<T>(_hiddenDim);
-        _thresholdHead = new DbHead<T>(_hiddenDim);
+        _settings = DBNetSettings.Create(options);
+        Backbone = new ResNet<T>(options: new ResNetBackboneOptions { Variant = _settings.ResNet });
+        var random = AiDotNet.NeuralNetworks.Layers.LayerInitializationSeedScope.NextRandom();
+        _pyramid = new DbFeaturePyramid<T>(Backbone.OutputChannels, _settings.Channels, random);
+        _probabilityHead = new DbHead<T>(_settings.Channels, random);
+        _thresholdHead = new DbHead<T>(_settings.Channels, random);
+        SetTrainingMode(false);
     }
 
-    /// <inheritdoc />
-    /// <remarks>Also switches the heads' batch-norm layers.</remarks>
+    private protected override double PublishedConfidenceThreshold => 0.3;
+
+    /// <inheritdoc/>
     public override void SetTrainingMode(bool training)
     {
         base.SetTrainingMode(training);
-        _probabilityHead.SetTrainingMode(training);
-        _thresholdHead.SetTrainingMode(training);
+        _probabilityHead?.SetTrainingMode(training);
+        _thresholdHead?.SetTrainingMode(training);
     }
 
-    private static int GetHiddenDim(ModelSize size) => size switch
+    private DetectionImageTransform Transform(int imageHeight, int imageWidth)
     {
-        ModelSize.Nano => 64,
-        ModelSize.Small => 128,
-        ModelSize.Medium => 256,
-        ModelSize.Large => 384,
-        ModelSize.XLarge => 512,
-        _ => 256
-    };
+        if (ConfiguredInputSize() is not { } size)
+            return DetectionImageTransform.Create(ImageResizeMode.ShortestEdge, imageHeight, imageWidth, _settings.ShortestSide, _settings.LongestSide,
+                PixelInterpolation.OpenCv);
+        if (size.Height % CoarsestStride != 0 || size.Width % CoarsestStride != 0)
+            throw new ArgumentException($"DBNet needs an InputSize of multiples of {CoarsestStride}; got {size.Height}x{size.Width}.", nameof(Options.InputSize));
+        return DetectionImageTransform.Create(ImageResizeMode.Stretch, imageHeight, imageWidth, size.Height, size.Width, PixelInterpolation.OpenCv);
+    }
+
+    private protected override (int Height, int Width) NetworkSize(int imageHeight, int imageWidth)
+    {
+        var transform = Transform(imageHeight, imageWidth);
+        return (transform.ResizedHeight + transform.Bottom, transform.ResizedWidth + transform.Right);
+    }
 
     /// <inheritdoc/>
-    protected override List<Tensor<T>> Forward(Tensor<T> input)
-    {
-        var fused = _pyramid.Forward(EnsureBackbone.ExtractFeatures(input));
-
-        var probMap = _probabilityHead.Forward(fused);
-        var threshMap = _thresholdHead.Forward(fused);
-
-        // Apply differentiable binarization: DB = 1 / (1 + exp(-k * (P - T)))
-        var binaryMap = ApplyDifferentiableBinarization(probMap, threshMap, _k);
-
-        return new List<Tensor<T>> { probMap, threshMap, binaryMap };
-    }
-
-    /// <summary>The training shrink ratio r of the text kernel (Liao et al. 2020, Section 3.4).</summary>
-    internal const double ShrinkRatio = 0.4;
-
-    /// <summary>The threshold map's target range, [0.3, 0.7] in the reference.</summary>
-    internal const double ThresholdMin = 0.3, ThresholdMax = 0.7;
-
-    /// <summary>The paper's optimizer (Liao et al. 2020, Section 4.2): SGD with momentum 0.9 at learning rate 0.007.</summary>
-    protected override AiDotNet.Interfaces.IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? CreateTrainingOptimizer()
-        => PaperSgdMomentum(0.007, 0.9);
+    /// <remarks>The parameters do not depend on the image's size, so the smallest one serves.</remarks>
+    protected override int[] DeferredParameterProbeShape => new[] { 1, 3, CoarsestStride, CoarsestStride };
 
     /// <summary>
-    /// DBNet's loss (Liao et al. 2020, Section 3.4; reference DBLoss):
-    /// <c>L = L_s + alpha L_b + beta L_t</c>, with alpha = 1 and beta = 10.
+    /// Resizes the images (0 to 255) as OpenCV does, subtracts the mean, divides by the standard deviation and adds zeros at the
+    /// bottom and the right up to multiples of 32.
+    /// </summary>
+    protected override Tensor<T> Preprocess(Tensor<T> image)
+    {
+        if (image.Shape[image.Rank - 3] != 3)
+            throw new ArgumentException($"DBNet takes images with three channels; got {image.Shape[image.Rank - 3]}.", nameof(image));
+        var transform = Transform(image.Shape[image.Rank - 2], image.Shape[image.Rank - 1]);
+        var batched = image.Rank == 3 ? Engine.Reshape(image, new[] { 1, image.Shape[0], image.Shape[1], image.Shape[2] }) : image;
+        var prepared = transform.Pad(CvTensorOps<T>.NormalizeChannels(transform.Resize(batched), _settings.Mean, _settings.Deviation), 0.0);
+        NoteResolvedInput(prepared);
+        return prepared;
+    }
+
+    private Tensor<T> Fuse(Tensor<T> input) => _pyramid.Forward(EnsureBackbone.ExtractFeatures(input));
+
+    /// <inheritdoc/>
+    /// <remarks>The probability map, the threshold map and the binary map, each of the input's size.</remarks>
+    protected override List<Tensor<T>> Forward(Tensor<T> input) => ForwardForLoss(input).Take(3).ToList();
+
+    /// <summary>The three maps, and the probability map before the sigmoid, which the cross-entropy reads.</summary>
+    private protected override List<Tensor<T>> ForwardForLoss(Tensor<T> input)
+    {
+        var fused = Fuse(input);
+        var logits = _probabilityHead.Forward(fused);
+        var probability = Engine.Sigmoid(logits);
+        var threshold = Engine.Sigmoid(_thresholdHead.Forward(fused));
+        return new List<Tensor<T>> { probability, threshold, ApplyDifferentiableBinarization(probability, threshold, _settings.Factor), logits };
+    }
+
+    /// <summary>The probability map alone: the threshold map only serves training.</summary>
+    private protected override List<Tensor<T>> ForwardForDetection(Tensor<T> input)
+        => new() { Engine.Sigmoid(_probabilityHead.Forward(Fuse(input))) };
+
+    /// <summary>The paper's approximate binary map, <c>1 / (1 + exp(-k (P - T)))</c> (Eq. 2).</summary>
+    internal static Tensor<T> ApplyDifferentiableBinarization(Tensor<T> prob, Tensor<T> thresh, double k)
+    {
+        var engine = AiDotNetEngine.Current;
+        return engine.Sigmoid(engine.TensorMultiplyScalar(engine.TensorSubtract(prob, thresh), MathHelper.GetNumericOperations<T>().FromDouble(k)));
+    }
+
+    /// <summary>The paper's optimizer (Sec. 4.2): SGD with momentum, weight decay and a polynomial decay of the learning rate.</summary>
+    protected override AiDotNet.Interfaces.IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? CreateTrainingOptimizer()
+        => new ReferenceSgdOptimizer<T>(this, _settings.LearningRate, _settings.Momentum, _settings.WeightDecay,
+            new AiDotNet.LearningRateSchedulers.PolynomialLRScheduler(_settings.LearningRate, _settings.DecaySteps, _settings.DecayPower,
+                _settings.MinimumLearningRate));
+
+    /// <summary>The loss a training step minimizes, without taking the step.</summary>
+    internal Tensor<T> TrainingLoss(Tensor<T> images, TextDetectionTrainingBatch targets, int imageWidth, int imageHeight)
+        => TextDetectionLoss(ForwardForLoss(Preprocess(images)), targets, imageWidth, imageHeight);
+
+    /// <summary>
+    /// The paper's loss (Sec. 3.4), the weighted sum of
     /// <list type="bullet">
-    /// <item><c>L_s</c>: BCE on the probability map against the shrunk text kernels, with 3:1 hard negative mining.</item>
-    /// <item><c>L_b</c>: dice on the approximate binary map against the same kernels.</item>
-    /// <item><c>L_t</c>: L1 on the threshold map inside each text's dilated border band.</item>
+    /// <item>the cross-entropy of the probability map against the shrunk texts, over their pixels and the hardest others,</item>
+    /// <item>the L1 distance of the threshold map from its target around the texts' borders,</item>
+    /// <item>one minus the Dice coefficient of the binary map and the shrunk texts.</item>
     /// </list>
     /// </summary>
-    protected override Tensor<T> TextDetectionLoss(List<Tensor<T>> outputs, TextDetectionTrainingBatch targets,
-        int imageWidth, int imageHeight)
+    protected override Tensor<T> TextDetectionLoss(List<Tensor<T>> outputs, TextDetectionTrainingBatch targets, int imageWidth, int imageHeight)
     {
-        var prob = outputs[0];
-        var thresh = outputs[1];
-        var binary = outputs[2];
-        int batch = prob.Shape[0], mapHeight = prob.Shape[2], mapWidth = prob.Shape[3];
-        var kernels = new List<double[][,]>();
-        var masks = new List<double[][,]>();
-        var borders = new List<double[][,]>();
-        var borderMasks = new List<double[][,]>();
-        for (int b = 0; b < batch; b++)
-        {
-            var (kernel, mask, border, borderMask) = BuildTargets(targets[b], imageWidth, imageHeight, mapWidth, mapHeight);
-            kernels.Add(new[] { kernel });
-            masks.Add(new[] { mask });
-            borders.Add(new[] { border });
-            borderMasks.Add(new[] { borderMask });
-        }
-        var kernelT = MapTensor(kernels);
-        var maskT = MapTensor(masks);
-        var borderT = MapTensor(borders);
-        var borderMaskT = MapTensor(borderMasks);
+        var logits = outputs[3];
+        int batch = logits.Shape[0], mapHeight = logits.Shape[2], mapWidth = logits.Shape[3];
+        var transform = Transform(imageHeight, imageWidth);
+        double scaleX = (double)transform.ResizedWidth / imageWidth, scaleY = (double)transform.ResizedHeight / imageHeight;
+        var maps = Enumerable.Range(0, batch).Select(b => BuildTargets(
+            targets[b].Select(text => TextTargetGeometry.Scale(text.Points, scaleX, scaleY)).ToList(), mapWidth, mapHeight, _settings,
+            targets[b].Select(text => text.Ignore).ToList())).ToArray();
+        var kernel = MapTensor(maps.Select(m => new[] { m.Kernel }).ToList());
+        var mask = MapTensor(maps.Select(m => new[] { m.Mask }).ToList());
+        var border = MapTensor(maps.Select(m => new[] { m.Border }).ToList());
+        var borderMask = MapTensor(maps.Select(m => new[] { m.BorderMask }).ToList());
 
-        var bce = BinaryCrossEntropyMap(prob, kernelT);
-        var probabilityLoss = WeightedMean(bce, HardNegativeWeights(bce, kernelT, maskT, 3.0));
-        var thresholdLoss = WeightedMean(Engine.TensorAbs(Engine.TensorSubtract(thresh, borderT)), borderMaskT);
-        var binaryLoss = DiceLoss(binary, kernelT, maskT);
-        // One shape for the three terms: the reductions above return rank 0 or [1] depending on the path, and adding a
-        // rank-0 term to a [1] term broadcasts forward but hands the rank-0 input a [1] gradient in backward, which
-        // failed the step ("Tensor shapes must match. Got [] and [1]").
-        Tensor<T> Scalar(Tensor<T> t) => Engine.Reshape(t, new[] { 1 });
-        return Engine.TensorAdd(Engine.TensorAdd(Scalar(probabilityLoss), Scalar(binaryLoss)),
-            Engine.TensorMultiplyScalar(Scalar(thresholdLoss), NumOps.FromDouble(10.0)));
+        var entropy = Engine.TensorSubtract(Engine.Softplus(logits), Engine.TensorMultiply(logits, kernel));
+        var probabilityLoss = MaskedMean(entropy, HardNegativeWeights(entropy, kernel, mask, _settings.NegativeRatio));
+        var thresholdLoss = MaskedMean(Engine.TensorAbs(Engine.TensorSubtract(outputs[1], border)), borderMask);
+        // One shape for the three terms, because a reduction returns rank 0 or [1] depending on its path.
+        Tensor<T> Weighted(Tensor<T> loss, double weight) => Engine.TensorMultiplyScalar(Engine.Reshape(loss, new[] { 1 }), NumOps.FromDouble(weight));
+        return Engine.TensorAdd(
+            Engine.TensorAdd(Weighted(probabilityLoss, _settings.ProbabilityWeight), Weighted(thresholdLoss, _settings.ThresholdWeight)),
+            Weighted(DiceLoss(outputs[2], kernel, mask), _settings.BinaryWeight));
     }
 
+    private Tensor<T> MaskedMean(Tensor<T> values, Tensor<T> weights)
+        => Engine.TensorDivide(Engine.ReduceSum(Engine.TensorMultiply(values, weights), null),
+            Engine.TensorAddScalar(Engine.ReduceSum(weights, null), NumOps.FromDouble(Epsilon)));
+
     /// <summary>
-    /// The reference MakeShrinkMap and MakeBorderMap for one image. The kernel is each polygon shrunk by
-    /// <c>D = A (1 - r^2) / L</c>. Polygons too small to shrink are ignored (masked out). The border target is
-    /// <c>1 - distance / D</c> inside the polygon dilated by D, mapped into [0.3, 0.7].
+    /// The targets of one image, whose texts are given in pixels of the maps:
+    /// <list type="bullet">
+    /// <item>The kernel is 1 inside each text shrunk by <c>area * (1 - r^2) / perimeter</c>, rounded to whole pixels.</item>
+    /// <item>The mask is 0 on texts that are to be ignored or too small, or of which the shrinking leaves nothing or several parts.</item>
+    /// <item>The border falls from the maximum threshold on a text's border to the minimum at that distance from it.</item>
+    /// <item>The border's mask is 1 inside the texts grown by that distance.</item>
+    /// </list>
     /// </summary>
     internal static (double[,] Kernel, double[,] Mask, double[,] Border, double[,] BorderMask) BuildTargets(
-        IReadOnlyList<TextPolygonTarget> polygons, int imageWidth, int imageHeight, int mapWidth, int mapHeight)
+        IReadOnlyList<(double X, double Y)[]> polygons, int mapWidth, int mapHeight, DBNetSettings settings,
+        IReadOnlyList<bool>? ignored = null)
     {
         var kernel = new double[mapHeight, mapWidth];
         var mask = new double[mapHeight, mapWidth];
-        var canvas = new double[mapHeight, mapWidth];
+        var closeness = new double[mapHeight, mapWidth];
         var borderMask = new double[mapHeight, mapWidth];
         for (int y = 0; y < mapHeight; y++) for (int x = 0; x < mapWidth; x++) mask[y, x] = 1.0;
-        foreach (var target in polygons)
+        void Fill(double[,] map, IReadOnlyList<(int X, int Y)> polygon, double value)
         {
-            var polygon = ToMap(target, imageWidth, imageHeight, mapWidth, mapHeight);
-            double distance = TextTargetGeometry.ShrinkDistance(polygon, ShrinkRatio);
-            var shrunk = TextTargetGeometry.Area(polygon) < 1.0 || distance <= 0 ? null : TextTargetGeometry.Offset(polygon, distance);
+            var filled = TextContourGeometry.Fill(polygon, 0, 0, mapWidth, mapHeight);
+            for (int i = 0; i < filled.Length; i++) if (filled[i]) map[i / mapWidth, i % mapWidth] = value;
+        }
+
+        double kept = 1 - (settings.ShrinkRatio * settings.ShrinkRatio);
+        for (int index = 0; index < polygons.Count; index++)
+        {
+            var polygon = polygons[index];
+            var pixels = polygon.Select(p => ((int)p.X, (int)p.Y)).ToArray();
+            double shrinking = Math.Floor((TextContourGeometry.Area(pixels) * kept / (TextContourGeometry.Perimeter(pixels) + 0.001)) + 0.5);
+            var shrunk = ignored?[index] != true && IsLargeEnough(polygon, settings.MinimumTextSize) ? TextContourGeometry.Outline(pixels, -shrinking) : null;
             if (shrunk is null)
             {
-                TextTargetGeometry.Fill(mask, polygon, 0.0);
+                Fill(mask, pixels, 0.0);
                 continue;
             }
-            TextTargetGeometry.Fill(kernel, shrunk, 1.0);
-            var dilated = TextTargetGeometry.Offset(polygon, -distance);
-            if (dilated is null) continue;
-            var (x0, y0, x1, y1) = TextTargetGeometry.Bounds(dilated, mapWidth, mapHeight);
-            for (int y = y0; y <= y1; y++)
-                for (int x = x0; x <= x1; x++)
+            Fill(kernel, shrunk, 1.0);
+
+            double distance = TextTargetGeometry.ShrinkDistance(polygon, settings.ShrinkRatio);
+            var grown = TextContourGeometry.Outline(pixels, distance) ?? pixels.ToList();
+            Fill(borderMask, grown, 1.0);
+            int x1 = Math.Min(grown.Max(p => p.X), mapWidth - 1), y1 = Math.Min(grown.Max(p => p.Y), mapHeight - 1);
+            for (int y = Math.Max(grown.Min(p => p.Y), 0); y <= y1; y++)
+                for (int x = Math.Max(grown.Min(p => p.X), 0); x <= x1; x++)
                 {
-                    if (!TextTargetGeometry.Contains(dilated, x + 0.5, y + 0.5)) continue;
-                    double d = TextTargetGeometry.DistanceToBoundary(polygon, x + 0.5, y + 0.5);
-                    double value = 1.0 - Math.Min(1.0, d / distance);
-                    if (value > canvas[y, x]) canvas[y, x] = value;
-                    borderMask[y, x] = 1.0;
+                    double nearest = Enumerable.Range(0, polygon.Length).Min(i => EdgeDistance(x, y, polygon[i], polygon[(i + 1) % polygon.Length]));
+                    closeness[y, x] = Math.Max(closeness[y, x], 1.0 - Math.Min(nearest / distance, 1.0));
                 }
         }
+
         var border = new double[mapHeight, mapWidth];
         for (int y = 0; y < mapHeight; y++)
             for (int x = 0; x < mapWidth; x++)
-                border[y, x] = (canvas[y, x] * (ThresholdMax - ThresholdMin)) + ThresholdMin;
+                border[y, x] = (closeness[y, x] * (settings.MaximumThreshold - settings.MinimumThreshold)) + settings.MinimumThreshold;
         return (kernel, mask, border, borderMask);
     }
 
+    private static bool IsLargeEnough((double X, double Y)[] polygon, double minimumSide)
+        => TextTargetGeometry.Area(polygon) >= 1.0 && ShorterSide(TextTargetGeometry.MinAreaRectangle(polygon)) >= minimumSide;
+
+    private static double ShorterSide(IReadOnlyList<(double X, double Y)> rectangle)
+        => Math.Sqrt(Math.Min(SquaredDistance(rectangle[0], rectangle[1]), SquaredDistance(rectangle[1], rectangle[2])));
+
+    private static double SquaredDistance((double X, double Y) a, (double X, double Y) b) => ((b.X - a.X) * (b.X - a.X)) + ((b.Y - a.Y) * (b.Y - a.Y));
+
     /// <summary>
-    /// Online hard negative mining (reference BalanceCrossEntropyLoss). Every positive counts; of the
-    /// negatives, only the <c>ratio * positives</c> with the largest current loss do. The weights are constants,
-    /// so the selection itself carries no gradient.
+    /// The distance from a pixel to an edge as the published training measures it: to the edge's line for a pixel within the circle
+    /// that has the edge as its diameter, for any other to the nearer end.
     /// </summary>
-    private Tensor<T> HardNegativeWeights(Tensor<T> loss, Tensor<T> kernel, Tensor<T> mask, double ratio)
+    private static double EdgeDistance(double x, double y, (double X, double Y) a, (double X, double Y) b)
     {
-        return AiDotNet.Training.CompiledStepHostValue<T>.Compute(
-            "DBNetHardNegativeWeights",
-            new[] { loss, kernel, mask },
-            loss.Shape.ToArray(),
-            (inputs, outputWeights) =>
+        double toA = SquaredDistance((x, y), a), toB = SquaredDistance((x, y), b), length = SquaredDistance(a, b);
+        if (length - toA - toB < 0) return Math.Sqrt(Math.Min(toA, toB));
+        return length > 0 ? Math.Abs(((b.X - a.X) * (a.Y - y)) - ((a.X - x) * (b.Y - a.Y))) / Math.Sqrt(length) : 0.0;
+    }
+
+    /// <summary>
+    /// 1 for every text pixel and, of the others, for the <paramref name="ratio"/> times as many with the largest loss; 0 for the
+    /// rest and where the mask is 0. The selection itself has no gradient.
+    /// </summary>
+    private static Tensor<T> HardNegativeWeights(Tensor<T> loss, Tensor<T> kernel, Tensor<T> mask, double ratio)
+        => AiDotNet.Training.CompiledStepHostValue<T>.Compute("DBNetHardNegativeWeights", new[] { loss, kernel, mask }, loss.Shape.ToArray(),
+            (inputs, output) =>
             {
-                var lossVals = inputs[0].Cast<double>().ToArray();
-                var kernelVals = inputs[1].Cast<double>().ToArray();
-                var maskVals = inputs[2].Cast<double>().ToArray();
-                var weights = new double[lossVals.Length];
-                var negatives = new List<(double Loss, int Index)>();
+                double[] losses = AiDotNet.Helpers.ConversionsHelper.ToDoubles<T>(inputs[0].ToArray());
+                double[] text = AiDotNet.Helpers.ConversionsHelper.ToDoubles<T>(inputs[1].ToArray());
+                double[] counted = AiDotNet.Helpers.ConversionsHelper.ToDoubles<T>(inputs[2].ToArray());
+                var weights = new double[losses.Length];
+                var negatives = new List<double>();
                 int positives = 0;
-                for (int i = 0; i < lossVals.Length; i++)
+                for (int i = 0; i < losses.Length; i++)
                 {
-                    if (maskVals[i] < 0.5) continue;
-                    if (kernelVals[i] > 0.5)
-                    {
-                        weights[i] = 1.0;
-                        positives++;
-                    }
-                    else
-                    {
-                        negatives.Add((lossVals[i], i));
-                    }
+                    if (counted[i] < 0.5) continue;
+                    if (text[i] < 0.5) negatives.Add(losses[i]);
+                    else (weights[i], positives) = (1.0, positives + 1);
                 }
 
                 int keep = (int)Math.Min(negatives.Count, positives * ratio);
-                foreach (var (_, index) in negatives.OrderByDescending(n => n.Loss).Take(keep))
-                    weights[index] = 1.0;
-
-                var typed = new Tensor<double>(outputWeights._shape, new Vector<double>(weights)).Cast<T>();
-                typed.AsSpan().CopyTo(outputWeights.AsWritableSpan());
+                if (keep > 0)
+                {
+                    // Every loss above the smallest one kept counts, and as many equal to it as there is room for.
+                    double smallest = HardNegativeSelection.KthLargest(negatives.ToArray(), keep);
+                    int equal = keep - negatives.Count(value => value > smallest);
+                    for (int i = 0; i < losses.Length; i++)
+                        if (counted[i] >= 0.5 && text[i] < 0.5 && (losses[i] > smallest || (losses[i] == smallest && equal-- > 0))) weights[i] = 1.0;
+                }
+                AiDotNet.Helpers.ConversionsHelper.FromDoubles<T>(weights, output.AsWritableSpan());
             });
-    }
+
     /// <inheritdoc/>
-    protected override List<TextRegion<T>> PostProcess(
-        List<Tensor<T>> outputs,
-        int imageWidth,
-        int imageHeight,
-        double confidenceThreshold)
+    /// <remarks>
+    /// Each border of the thresholded probability map, simplified, is a candidate with the mean probability inside it as its
+    /// confidence. It is grown back to the whole text and reported as the smallest rectangle around it or as a polygon. Regions are
+    /// not suppressed by one another, as no two borders of a map cross. They come back in the order of their confidence.
+    /// </remarks>
+    protected override List<TextRegion<T>> PostProcess(List<Tensor<T>> outputs, int imageWidth, int imageHeight, double confidenceThreshold)
     {
-        var probMap = outputs[0];
-        var binaryMap = outputs[2];
+        int height = outputs[0].Shape[2], width = outputs[0].Shape[3];
+        double[] probability = AiDotNet.Helpers.ConversionsHelper.ToDoubles<T>(outputs[0].ToArray());
+        var transform = Transform(imageHeight, imageWidth);
+        double scaleX = (double)imageWidth / transform.ResizedWidth, scaleY = (double)imageHeight / transform.ResizedHeight;
 
-        int mapH = binaryMap.Shape[2];
-        int mapW = binaryMap.Shape[3];
-
-        double scaleX = (double)imageWidth / mapW;
-        double scaleY = (double)imageHeight / mapH;
-
-        // Binarize the probability map
-        double binThreshold = NumOps.ToDouble(Options.BinaryThreshold);
-        var textMask = new bool[mapH, mapW];
-
-        for (int h = 0; h < mapH; h++)
+        var regions = new List<(double Score, TextRegion<T> Region)>();
+        foreach (var contour in TextContourGeometry.Contours(probability.Select(p => p > _settings.MapThreshold).ToArray(), height, width))
         {
-            for (int w = 0; w < mapW; w++)
-            {
-                textMask[h, w] = NumOps.ToDouble(binaryMap[0, 0, h, w]) > binThreshold;
-            }
+            var border = TextContourGeometry.Simplify(contour, _settings.Tolerance * TextContourGeometry.Perimeter(contour));
+            if (border.Count < 4) continue;
+            double score = MeanInside(probability, width, border);
+            if (score < confidenceThreshold) continue;
+            var grown = TextContourGeometry.Outline(border, TextContourGeometry.Area(border) * _settings.UnclipRatio / TextContourGeometry.Perimeter(border));
+            if (grown is null) continue;
+
+            var polygon = grown.Select(p => ((double)p.X, (double)p.Y)).ToArray();
+            var rectangle = TextTargetGeometry.MinAreaRectangle(polygon);
+            if (rectangle.Length != 4 || (_settings.Polygons ? polygon.Length < 4 : ShorterSide(rectangle) < _settings.MinimumTextWidth)) continue;
+            var region = TextRegion<T>.FromPolygon(
+                (_settings.Polygons ? polygon : rectangle).Select(p => (NumOps.FromDouble(p.Item1 * scaleX), NumOps.FromDouble(p.Item2 * scaleY))).ToList(),
+                NumOps.FromDouble(score));
+            region.RegionType = TextRegionType.Word;
+            region.RotationAngle = Math.Atan2((rectangle[1].Y - rectangle[0].Y) * scaleY, (rectangle[1].X - rectangle[0].X) * scaleX) * 180.0 / Math.PI;
+            regions.Add((score, region));
         }
-
-        // Find connected components
-        var components = FindConnectedComponents(textMask, mapH, mapW);
-
-        // Convert components to text regions
-        var regions = new List<TextRegion<T>>();
-
-        foreach (var component in components)
-        {
-            if (component.Count < 10)
-                continue;
-
-            // Compute bounding contour
-            var contour = GetContour(component, textMask, mapH, mapW);
-
-            if (contour.Count < 4)
-                continue;
-
-            // Compute average probability as confidence
-            double avgProb = 0;
-            foreach (var (h, w) in component)
-            {
-                avgProb += NumOps.ToDouble(probMap[0, 0, h, w]);
-            }
-            avgProb /= component.Count;
-
-            if (avgProb < confidenceThreshold)
-                continue;
-
-            // The binary map marks the SHRUNK text kernel (training shrinks each polygon by
-            // D = A (1 - r^2) / L, Liao et al. 2020 Eq. 7), so the detection must be dilated back out:
-            // D' = A' r' / L' with r' = 1.5 (Eq. 10). Without it every box was the shrunk kernel.
-            var polygon = UnclipMinAreaRectangle(contour, UnclipRatio)
-                .Select(p => (X: Math.Min(Math.Max(p.X * scaleX, 0.0), imageWidth),
-                              Y: Math.Min(Math.Max(p.Y * scaleY, 0.0), imageHeight)))
-                .ToList();
-
-            if (polygon.Count >= 4)
-            {
-                var region = TextRegion<T>.FromPolygon(
-                    polygon.Select(p => (NumOps.FromDouble(p.X), NumOps.FromDouble(p.Y))).ToList(),
-                    NumOps.FromDouble(avgProb));
-
-                region.RegionType = TextRegionType.Word;
-                regions.Add(region);
-            }
-        }
-
-        // Apply polygon NMS
-        regions = ApplyPolygonNMS(regions, 0.3);
-
-        // Limit to max detections
-        if (regions.Count > Options.MaxDetections)
-        {
-            regions = regions
-                .OrderByDescending(r => NumOps.ToDouble(r.Confidence))
-                .Take(Options.MaxDetections)
-                .ToList();
-        }
-
-        return regions;
+        return regions.OrderByDescending(r => r.Score).Take(Options.MaxDetections).Select(r => r.Region).ToList();
     }
 
-    internal static Tensor<T> ApplyDifferentiableBinarization(Tensor<T> prob, Tensor<T> thresh, double k)
+    private static double MeanInside(double[] map, int mapWidth, List<(int X, int Y)> polygon)
     {
-        // DB (Liao et al. 2020): B = 1 / (1 + exp(-k (P - T))). Engine ops, so the binarization step -
-        // the whole point of DBNet - passes gradient to both the probability and threshold heads.
-        var engine = AiDotNetEngine.Current;
-        var scaled = engine.TensorMultiplyScalar(
-            engine.TensorSubtract(prob, thresh), MathHelper.GetNumericOperations<T>().FromDouble(k));
-        return engine.Sigmoid(scaled);
+        int left = polygon.Min(p => p.X), top = polygon.Min(p => p.Y);
+        int width = polygon.Max(p => p.X) - left + 1, height = polygon.Max(p => p.Y) - top + 1;
+        var filled = TextContourGeometry.Fill(polygon, left, top, width, height);
+        double sum = 0;
+        int count = 0;
+        for (int i = 0; i < filled.Length; i++)
+            if (filled[i]) (sum, count) = (sum + map[((top + (i / width)) * mapWidth) + left + (i % width)], count + 1);
+        return sum / count;
     }
 
     /// <inheritdoc/>
-    protected override long GetHeadParameterCount()
-        => _pyramid.ParameterCount + _probabilityHead.ParameterCount + _thresholdHead.ParameterCount;
+    protected override long GetHeadParameterCount() => _pyramid.ParameterCount + _probabilityHead.ParameterCount + _thresholdHead.ParameterCount;
 
     /// <inheritdoc/>
+    /// <remarks>
+    /// Reads this library's own files and MMOCR's DBNet checkpoints for a ResNet without deformable convolutions, given as a path or
+    /// an address.
+    /// </remarks>
     public override async Task LoadWeightsAsync(string pathOrUrl, CancellationToken cancellationToken = default)
     {
-        byte[] data;
-        if (pathOrUrl.StartsWith("http://", StringComparison.OrdinalIgnoreCase) ||
-            pathOrUrl.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
+        string path = await DetectorCheckpoint.ResolveFileAsync(new WeightDownloader(), pathOrUrl, cancellationToken).ConfigureAwait(false);
+        if (DetectorCheckpoint.IsTorch(path))
         {
-            using var download = AiDotNet.Helpers.SharedHttp.WithTimeout(AiDotNet.Helpers.SharedHttp.DefaultTimeout, cancellationToken);
-            data = await SharedHttp.Downloads.GetByteArrayWithCancellationAsync(pathOrUrl, download.Token).ConfigureAwait(false);
-        }
-        else
-        {
-            // Use Task.Run for net471 compatibility (ReadAllBytesAsync not available)
-            data = await Task.Run(() => File.ReadAllBytes(pathOrUrl), cancellationToken).ConfigureAwait(false);
+            DetectorCheckpoint.Load(path, Name, "neck.lateral_convs.0.conv.weight", LoadTorchWeights,
+                name => name.EndsWith("num_batches_tracked", StringComparison.Ordinal) || name.StartsWith("data_preprocessor.", StringComparison.Ordinal));
+            return;
         }
 
-        using var stream = new MemoryStream(data);
+        using var stream = File.OpenRead(path);
         using var reader = new BinaryReader(stream);
-
-        // Read and verify header
-        int magic = reader.ReadInt32();
-        if (magic != 0x44424E54) // "DBNT" in ASCII
-        {
-            throw new InvalidDataException($"Invalid DBNet model file. Expected magic 0x44424E54, got 0x{magic:X8}");
-        }
-
+        if (reader.ReadInt32() != WeightFileMagic) throw new InvalidDataException("This is not a DBNet weight file: its first bytes are different.");
         int version = reader.ReadInt32();
-        if (version != 2)
-        {
-            throw new InvalidDataException(
-                $"Unsupported DBNet model version: {version}. Version 2 is the paper architecture (feature " +
-                "pyramid with two upsampling heads); version 1 files hold the earlier concatenation decoder, " +
-                "whose layout no longer exists and cannot be loaded into it.");
-        }
-
-        string name = reader.ReadString();
-        int hiddenDim = reader.ReadInt32();
-        double k = reader.ReadDouble();
-
-        if (name != Name)
-        {
-            throw new InvalidOperationException(
-                $"DBNet configuration mismatch. Expected name={Name}, got name={name}");
-        }
-
-        if (hiddenDim != _hiddenDim)
-        {
-            throw new InvalidOperationException(
-                $"DBNet configuration mismatch. Expected hiddenDim={_hiddenDim}, got hiddenDim={hiddenDim}");
-        }
-
-        // Validate k parameter within tolerance for floating point comparison
-        const double tolerance = 1e-12;
-        if (Math.Abs(k - _k) > tolerance)
-        {
-            throw new InvalidOperationException(
-                $"DBNet configuration mismatch. Expected k={_k}, got k={k}");
-        }
-
-        // Read component weights
+        if (version != WeightFileVersion)
+            throw DetectorCheckpoint.UnsupportedVersion(Name, version, WeightFileVersion, (1, "0.232.0 or earlier"), (2, "0.233.0 or later"));
+        string shape = reader.ReadString();
+        if (shape != WeightFileShape)
+            throw new InvalidDataException($"The weight file holds a DBNet with {shape}, but this model has {WeightFileShape}.");
+        RestartWeightAveraging();
+        EnsureDeferredShapesResolved();
         EnsureBackbone.ReadParameters(reader);
         _pyramid.ReadParameters(reader);
         _probabilityHead.ReadParameters(reader);
         _thresholdHead.ReadParameters(reader);
     }
 
+    // Everything that decides the shape of the weights.
+    private string WeightFileShape => FormattableString.Invariant($"{_settings.ResNet} and {_settings.Channels} pyramid channels");
+
     /// <inheritdoc/>
     public override void SaveWeights(string path)
     {
+        EnsureDeferredShapesResolved();
         using var stream = File.Create(path);
         using var writer = new BinaryWriter(stream);
-
-        // Write header
-        writer.Write(0x44424E54); // "DBNT" in ASCII
-        writer.Write(2); // Version 2: feature pyramid + upsampling heads
-        writer.Write(Name);
-        writer.Write(_hiddenDim);
-        writer.Write(_k);
-
-        // Write component weights
+        writer.Write(WeightFileMagic);
+        writer.Write(WeightFileVersion);
+        writer.Write(WeightFileShape);
         EnsureBackbone.WriteParameters(writer);
         _pyramid.WriteParameters(writer);
         _probabilityHead.WriteParameters(writer);
         _thresholdHead.WriteParameters(writer);
     }
 
-    private List<List<(int H, int W)>> FindConnectedComponents(bool[,] mask, int height, int width)
+    /// <summary>Loads a state dict of MMOCR's DBNet.</summary>
+    internal void LoadTorchWeights(ModelLoading.TorchTensorSource source)
     {
-        var components = new List<List<(int H, int W)>>();
-        var visited = new bool[height, width];
-
-        for (int h = 0; h < height; h++)
-        {
-            for (int w = 0; w < width; w++)
-            {
-                if (mask[h, w] && !visited[h, w])
-                {
-                    var component = new List<(int H, int W)>();
-                    FloodFill(mask, visited, h, w, height, width, component);
-                    if (component.Count > 0)
-                    {
-                        components.Add(component);
-                    }
-                }
-            }
-        }
-
-        return components;
-    }
-
-    private void FloodFill(
-        bool[,] mask,
-        bool[,] visited,
-        int startH,
-        int startW,
-        int height,
-        int width,
-        List<(int H, int W)> component)
-    {
-        var stack = new Stack<(int H, int W)>();
-        stack.Push((startH, startW));
-
-        while (stack.Count > 0)
-        {
-            var (h, w) = stack.Pop();
-
-            if (h < 0 || h >= height || w < 0 || w >= width)
-                continue;
-
-            if (visited[h, w] || !mask[h, w])
-                continue;
-
-            visited[h, w] = true;
-            component.Add((h, w));
-
-            stack.Push((h - 1, w));
-            stack.Push((h + 1, w));
-            stack.Push((h, w - 1));
-            stack.Push((h, w + 1));
-        }
-    }
-
-    private List<(int H, int W)> GetContour(
-        List<(int H, int W)> component,
-        bool[,] mask,
-        int height,
-        int width)
-    {
-        // Find boundary pixels (pixels with at least one non-text neighbor)
-        var boundary = new HashSet<(int H, int W)>();
-
-        foreach (var (h, w) in component)
-        {
-            bool isBoundary = false;
-
-            // Check 4-connected neighbors
-            if (h == 0 || !mask[h - 1, w]) isBoundary = true;
-            if (h == height - 1 || !mask[h + 1, w]) isBoundary = true;
-            if (w == 0 || !mask[h, w - 1]) isBoundary = true;
-            if (w == width - 1 || !mask[h, w + 1]) isBoundary = true;
-
-            if (isBoundary)
-            {
-                boundary.Add((h, w));
-            }
-        }
-
-        // Order boundary points by angle from centroid
-        double cx = boundary.Average(p => p.W);
-        double cy = boundary.Average(p => p.H);
-
-        return boundary
-            .OrderBy(p => Math.Atan2(p.H - cy, p.W - cx))
-            .ToList();
-    }
-
-    /// <summary>The paper's inference dilation ratio r' (Liao et al. 2020, Section 3.5).</summary>
-    internal const double UnclipRatio = 1.5;
-
-    /// <summary>
-    /// Dilates a detected kernel back to its text region: the component's minimum-area rectangle grown by
-    /// D' = A' r' / L' on every side.
-    /// </summary>
-    /// <remarks>
-    /// This is the reference post-process (mini box, unclip, mini box again). For a rectangle the Vatti offset
-    /// by D' followed by its minimum-area rectangle is exactly the rectangle with each side moved out by D',
-    /// so no general polygon clipper is needed.
-    /// </remarks>
-    internal static List<(double X, double Y)> UnclipMinAreaRectangle(IReadOnlyList<(int H, int W)> points, double ratio)
-        => TextBoxGeometry.MinAreaRectangle(points, (width, height) =>
-            width + height > 0 ? width * height * ratio / (2 * (width + height)) : 0.0);
-
-    // Andrew's monotone chain; returns the hull counter-clockwise without the closing point.
-    private List<TextRegion<T>> ApplyPolygonNMS(List<TextRegion<T>> regions, double iouThreshold)
-    {
-        if (regions.Count == 0)
-            return regions;
-
-        var sorted = regions.OrderByDescending(r => NumOps.ToDouble(r.Confidence)).ToList();
-        var selected = new List<TextRegion<T>>();
-        var used = new bool[sorted.Count];
-
-        for (int i = 0; i < sorted.Count; i++)
-        {
-            if (used[i]) continue;
-
-            selected.Add(sorted[i]);
-            used[i] = true;
-
-            for (int j = i + 1; j < sorted.Count; j++)
-            {
-                if (used[j]) continue;
-
-                double iou = ComputeBoxIoU(sorted[i].Box, sorted[j].Box);
-                if (iou > iouThreshold)
-                {
-                    used[j] = true;
-                }
-            }
-        }
-
-        return selected;
-    }
-
-    private double ComputeBoxIoU(BoundingBox<T> a, BoundingBox<T> b)
-    {
-        double ax1 = NumOps.ToDouble(a.X1);
-        double ay1 = NumOps.ToDouble(a.Y1);
-        double ax2 = NumOps.ToDouble(a.X2);
-        double ay2 = NumOps.ToDouble(a.Y2);
-
-        double bx1 = NumOps.ToDouble(b.X1);
-        double by1 = NumOps.ToDouble(b.Y1);
-        double bx2 = NumOps.ToDouble(b.X2);
-        double by2 = NumOps.ToDouble(b.Y2);
-
-        double intersectX1 = Math.Max(ax1, bx1);
-        double intersectY1 = Math.Max(ay1, by1);
-        double intersectX2 = Math.Min(ax2, bx2);
-        double intersectY2 = Math.Min(ay2, by2);
-
-        double intersectW = Math.Max(0, intersectX2 - intersectX1);
-        double intersectH = Math.Max(0, intersectY2 - intersectY1);
-        double intersect = intersectW * intersectH;
-
-        double areaA = (ax2 - ax1) * (ay2 - ay1);
-        double areaB = (bx2 - bx1) * (by2 - by1);
-        double union = areaA + areaB - intersect;
-
-        return union > 0 ? intersect / union : 0;
+        RestartWeightAveraging();
+        EnsureDeferredShapesResolved();
+        ((ResNet<T>)EnsureBackbone).LoadTorchWeights(source.WithPrefix("backbone."));
+        _pyramid.LoadTorchWeights(source.WithPrefix("neck."));
+        _probabilityHead.LoadTorchWeights(source.WithPrefix("det_head.binarize."));
+        _thresholdHead.LoadTorchWeights(source.WithPrefix("det_head.threshold."));
     }
 }
 
 /// <summary>
-/// DBNet's feature pyramid (Liao et al. 2020; mmocr <c>FPNC</c>): 1x1 lateral convolutions to a common
-/// width, a top-down merge, 3x3 smoothing to a quarter of that width per level, and all levels
-/// upsampled to the finest level's resolution and concatenated.
+/// DBNet's feature pyramid: 1x1 convolutions bring the backbone's levels to one width, each level adds the coarser one, 3x3
+/// convolutions reduce each to a quarter of the width, and all are concatenated at the finest level's size, the finest first.
 /// </summary>
 internal sealed class DbFeaturePyramid<T> : CvParameterModule<T>
 {
     private readonly Conv2D<T>[] _lateral;
     private readonly Conv2D<T>[] _smooth;
 
-    public DbFeaturePyramid(IReadOnlyList<int> stageChannels, int width)
+    public DbFeaturePyramid(IReadOnlyList<int> stageChannels, int width, Random random)
     {
-        if (width % 4 != 0)
+        // Kaiming's normal rule over the outputs.
+        Conv2D<T> Convolution(int inputs, int outputs, int kernel)
         {
-            throw new ArgumentException($"The pyramid width must be divisible by 4; got {width}.", nameof(width));
+            var conv = new Conv2D<T>(inputs, outputs, kernel, padding: kernel / 2, bias: false);
+            CvTensorOps<T>.FillNormal(conv.Layer.GetFilters(), random, Math.Sqrt(2.0 / ((double)outputs * kernel * kernel)));
+            return conv;
         }
 
-        _lateral = stageChannels.Select(channels => new Conv2D<T>(channels, width, kernelSize: 1)).ToArray();
-        _smooth = stageChannels.Select(_ => new Conv2D<T>(width, width / 4, kernelSize: 3, padding: 1)).ToArray();
+        _lateral = stageChannels.Select(channels => Convolution(channels, width, 1)).ToArray();
+        _smooth = stageChannels.Select(_ => Convolution(width, width / 4, 3)).ToArray();
     }
 
     public Tensor<T> Forward(List<Tensor<T>> features)
     {
-        if (features.Count != _lateral.Length)
-        {
-            throw new ArgumentException(
-                $"Expected {_lateral.Length} backbone stages, got {features.Count}.", nameof(features));
-        }
-
-        var engine = AiDotNetEngine.Current;
-        int levels = features.Count;
-        var merged = new Tensor<T>[levels];
-        for (int i = levels - 1; i >= 0; i--)
-        {
-            var lateral = _lateral[i].Forward(features[i]);
-            merged[i] = i == levels - 1
-                ? lateral
-                : engine.TensorAdd(lateral, CvTensorOps<T>.ResizeNearest(merged[i + 1], lateral.Shape[2], lateral.Shape[3]));
-        }
-
+        var merged = features.Select((feature, i) => _lateral[i].Forward(feature)).ToArray();
+        for (int i = merged.Length - 2; i >= 0; i--)
+            merged[i] = AiDotNetEngine.Current.TensorAdd(merged[i], CvTensorOps<T>.ResizeNearest(merged[i + 1], merged[i].Shape[2], merged[i].Shape[3]));
         int height = merged[0].Shape[2], width = merged[0].Shape[3];
-        var smoothed = new Tensor<T>[levels];
-        for (int i = 0; i < levels; i++)
-        {
-            // Deepest level first, as the reference implementation concatenates them.
-            var level = _smooth[levels - 1 - i].Forward(merged[levels - 1 - i]);
-            smoothed[i] = i == levels - 1 ? level : CvTensorOps<T>.ResizeNearest(level, height, width);
-        }
-
-        return engine.TensorConcatenate(smoothed, 1);
+        var levels = merged.Select((level, i) => i == 0 ? _smooth[i].Forward(level) : CvTensorOps<T>.ResizeNearest(_smooth[i].Forward(level), height, width));
+        return AiDotNetEngine.Current.TensorConcatenate(levels.ToArray(), 1);
     }
 
     protected override IEnumerable<IParameterSource<T>?> ParameterChildren() => _lateral.Concat(_smooth);
 
     public void WriteParameters(BinaryWriter writer)
     {
-        foreach (var conv in _lateral.Concat(_smooth))
-        {
-            conv.WriteParameters(writer);
-        }
+        foreach (var conv in _lateral.Concat(_smooth)) conv.WriteParameters(writer);
     }
 
     public void ReadParameters(BinaryReader reader)
     {
-        foreach (var conv in _lateral.Concat(_smooth))
-        {
-            conv.ReadParameters(reader);
-        }
+        foreach (var conv in _lateral.Concat(_smooth)) conv.ReadParameters(reader);
+    }
+
+    public void LoadTorchWeights(ModelLoading.TorchTensorSource source)
+    {
+        foreach (var (name, convs) in new[] { ("lateral_convs", _lateral), ("smooth_convs", _smooth) })
+            for (int i = 0; i < convs.Length; i++)
+                TorchParameters.Conv2d(convs[i].Layer, source, $"{name}.{i}.conv.weight", convs[i].Layer.GetFilters().Shape.ToArray(), null);
     }
 }
 
 /// <summary>
-/// One DBNet prediction head (probability or threshold): 3x3 convolution to a quarter of the width,
-/// batch norm and ReLU, a stride-2 transposed convolution with batch norm and ReLU, and a stride-2
-/// transposed convolution to one channel, then a sigmoid - from 1/4 resolution back to full.
+/// One head of DBNet, up to its sigmoid: a 3x3 convolution to a quarter of the width and two transposed convolutions that each
+/// double the size, with batch normalization and ReLU after the first two.
 /// </summary>
 internal sealed class DbHead<T> : CvParameterModule<T>
 {
@@ -691,22 +475,21 @@ internal sealed class DbHead<T> : CvParameterModule<T>
     private readonly BatchNorm2D<T> _norm2;
     private readonly ConvTranspose2D<T> _up2;
 
-    public DbHead(int width)
+    public DbHead(int width, Random random)
     {
         int inner = width / 4;
-        _conv = new Conv2D<T>(width, inner, kernelSize: 3, padding: 1);
+        _conv = new Conv2D<T>(width, inner, kernelSize: 3, padding: 1, bias: false);
         _norm1 = new BatchNorm2D<T>(inner);
-        _up1 = new ConvTranspose2D<T>(inner, inner, kernelSize: 2, stride: 2);
+        _up1 = new ConvTranspose2D<T>(inner, inner, kernelSize: 2, stride: 2, random);
         _norm2 = new BatchNorm2D<T>(inner);
-        _up2 = new ConvTranspose2D<T>(inner, 1, kernelSize: 2, stride: 2);
+        _up2 = new ConvTranspose2D<T>(inner, 1, kernelSize: 2, stride: 2, random);
     }
 
     public Tensor<T> Forward(Tensor<T> x)
     {
         var engine = AiDotNetEngine.Current;
         var h = engine.ReLU(_norm1.Forward(_conv.Forward(x)));
-        h = engine.ReLU(_norm2.Forward(_up1.Forward(h)));
-        return engine.Sigmoid(_up2.Forward(h));
+        return _up2.Forward(engine.ReLU(_norm2.Forward(_up1.Forward(h))));
     }
 
     public void SetTrainingMode(bool training)
@@ -734,5 +517,16 @@ internal sealed class DbHead<T> : CvParameterModule<T>
         _up1.ReadParameters(reader);
         _norm2.ReadParameters(reader);
         _up2.ReadParameters(reader);
+    }
+
+    /// <summary>Loads the <c>nn.Sequential</c> the published heads are: the numbers are its positions.</summary>
+    public void LoadTorchWeights(ModelLoading.TorchTensorSource source)
+    {
+        var filters = _conv.Layer.GetFilters().Shape.ToArray();
+        TorchParameters.Conv2d(_conv.Layer, source, "0.weight", filters, null);
+        TorchParameters.BatchNorm(_norm1.Layer, source, "1.", filters[0]);
+        YoloTorchWeights.ConvTranspose2d(source, _up1.Layer, "3");
+        TorchParameters.BatchNorm(_norm2.Layer, source, "4.", filters[0]);
+        YoloTorchWeights.ConvTranspose2d(source, _up2.Layer, "6");
     }
 }

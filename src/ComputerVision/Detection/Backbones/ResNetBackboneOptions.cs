@@ -27,6 +27,12 @@ public class ResNetBackboneOptions : DetectionBackboneOptions
     /// </remarks>
     public ResNetVariant Variant { get; set; } = ResNetVariant.ResNet50;
 
+    /// <summary>Whether a bottleneck block strides in its first 1x1 convolution (Detectron2) instead of its 3x3.</summary>
+    internal bool DownsampleInFirstConvolution { get; set; }
+
+    /// <summary>The "vd" ResNet of RT-DETR: a stem of three 3x3 convolutions and average-pooled shortcuts.</summary>
+    internal bool DeepStem { get; set; }
+
     /// <summary>detectron2's FrozenBatchNorm2d in place of BatchNorm (fixed affine and statistics, never trained), as
     /// the Mask2Former-family R50 configurations use. Internal: set by the networks that embed this backbone.</summary>
     internal bool FrozenBatchNorm { get; set; }

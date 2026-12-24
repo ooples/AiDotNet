@@ -60,6 +60,9 @@ public partial class YOLOv8<T> : ObjectDetectorBase<T>, IDetectionTrainingModel<
     /// <param name="options">Detection options.</param>
     public YOLOv8(ObjectDetectionOptions<T> options) : base(options)
     {
+        if (options.Backbone is { } backboneType && backboneType != BackboneType.CSPDarknet)
+            throw new ArgumentException($"YOLOv8 is defined with its own CSP backbone and cannot be built on {backboneType}.", nameof(options));
+
         // YOLOv8's own backbone (Conv/C2f stages + SPPF) and PAN-FPN neck with C2f, at the size's
         // depth/width/max-channel scale. This ran a YOLOv4/v5-style CSPDarknet and a generic PANet.
         Backbone = new YOLOv8Backbone<T>(new YoloBackboneOptions { Size = options.Size });
@@ -181,9 +184,9 @@ public partial class YOLOv8<T> : ObjectDetectorBase<T>, IDetectionTrainingModel<
         var nmsResults = ApplyNms(candidateDetections, nmsThreshold);
 
         // Limit to max detections
-        if (nmsResults.Count > Options.MaxDetections)
+        if (nmsResults.Count > MaxDetections)
         {
-            return nmsResults.Take(Options.MaxDetections).ToList();
+            return nmsResults.Take(MaxDetections).ToList();
         }
 
         return nmsResults;
@@ -241,6 +244,7 @@ public partial class YOLOv8<T> : ObjectDetectorBase<T>, IDetectionTrainingModel<
         // Read head parameters
         _head.ReadParameters(reader);
 
+        RestartWeightAveraging();
         return Task.CompletedTask;
     }
 

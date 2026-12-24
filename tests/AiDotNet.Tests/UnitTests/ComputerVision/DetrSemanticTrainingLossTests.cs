@@ -255,10 +255,10 @@ public sealed class DetrSemanticTrainingLossTests
         var gradients = tape.ComputeGradients(objective, new[] { predicted });
         Assert.True(gradients.TryGetValue(predicted, out var gradient));
         Assert.NotNull(gradient);
-        Near(GIoULoss(coordinates, gold), objective[0], 1e-6);
+        Near(GIoULoss(coordinates, gold, EngineEpsilon), objective[0], 1e-6);
         for (int coordinate = 0; coordinate < 4; coordinate++)
         {
-            double expected = FiniteDifference(coordinates, coordinate, box => GIoULoss(box, gold));
+            double expected = FiniteDifference(coordinates, coordinate, box => GIoULoss(box, gold, EngineEpsilon));
             Near(expected, gradient[0, coordinate], 2e-5);
         }
     }
@@ -293,7 +293,11 @@ public sealed class DetrSemanticTrainingLossTests
     private static double[] CenterToCorners(double[] box) =>
         new[] { box[0] - box[2] / 2, box[1] - box[3] / 2, box[0] + box[2] / 2, box[1] + box[3] / 2 };
 
-    private static double GIoULoss(double[] predicted, double[] target)
+    // The engine's own GIoU loss adds 1e-7 to union and enclosure, including their occurrence in the enclosure-union
+    // numerator; the set loss is exact, as the reference implementations are.
+    private const double EngineEpsilon = 1e-7;
+
+    private static double GIoULoss(double[] predicted, double[] target, double epsilon = 0)
     {
         double intersection = Math.Max(0, Math.Min(predicted[2], target[2]) - Math.Max(predicted[0], target[0]))
             * Math.Max(0, Math.Min(predicted[3], target[3]) - Math.Max(predicted[1], target[1]));
@@ -301,10 +305,6 @@ public sealed class DetrSemanticTrainingLossTests
             + (target[2] - target[0]) * (target[3] - target[1]) - intersection;
         double enclosure = (Math.Max(predicted[2], target[2]) - Math.Min(predicted[0], target[0]))
             * (Math.Max(predicted[3], target[3]) - Math.Min(predicted[1], target[1]));
-        // The existing engine's GIoU contract adds 1e-7 to union and enclosure, including their
-        // occurrence in the enclosure-union numerator. Model that rule explicitly, not by widening
-        // tolerances. It matters at identical boxes, where the stabilized loss is slightly nonzero.
-        const double epsilon = 1e-7;
         return 1 - intersection / (union + epsilon) + (enclosure - union) / (enclosure + epsilon);
     }
 

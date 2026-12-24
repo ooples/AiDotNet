@@ -1,4 +1,5 @@
 using AiDotNet.ComputerVision.Detection.TextDetection;
+using AiDotNet.ComputerVision.OCR.EndToEnd;
 using AiDotNet.Metrics;
 using AiDotNet.Models.Options;
 using AiDotNet.Models.Parameters;
@@ -32,12 +33,6 @@ public abstract class TextDetectionTestBase<T> : DetectionModelTestBase<T>
     /// <summary>Generated factory for a bounded, controlled positive fixture; normal defaults stay unchanged.</summary>
     protected abstract TextDetectorBase<T> CreatePositiveTextDetector(TextDetectionOptions<T> options);
 
-    /// <summary>
-    /// Adam learning rate of the overfit test, or null for the model's own optimizer. For a model whose reference rate
-    /// fine-tunes a pretrained backbone, while this test trains from random weights.
-    /// </summary>
-    protected virtual double? FromScratchLearningRate => null;
-
     /// <summary>Confidence threshold used when the test does not vary it.</summary>
     protected virtual double DetectConfidenceThreshold => 0.05;
 
@@ -66,8 +61,7 @@ public abstract class TextDetectionTestBase<T> : DetectionModelTestBase<T>
         using var arena = TensorArena.Create();
         using var detector = CreatePositiveTextDetector(new TextDetectionOptions<T>
         {
-            InputSize = new[] { 64, 64 },
-            Size = ModelSize.Nano
+            InputSize = new[] { 64, 64 }
         });
         detector.SetTrainingMode(false);
         var image = new Tensor<T>(new[] { 1, 3, 64, 64 });
@@ -99,31 +93,27 @@ public abstract class TextDetectionTestBase<T> : DetectionModelTestBase<T>
         switch (detector)
         {
             case CRAFT<T>:
-                // CRAFT's scores are conv_cls's raw outputs (no sigmoid, as the reference), so the zeroed network scores
-                // 0 everywhere; its two one-channel score biases at 0.5 mark the whole map as text and link (above
-                // both 0.4 mask thresholds) and make the component's mean region score, its confidence, exactly 0.5.
-                foreach (var scoreBias in trainable.Where(chunk => chunk.Tensor.Rank == 1 && chunk.Tensor.Length == 1))
-                    scoreBias.Tensor.Fill(ToT(0.5));
-                // One 32x32 component: niter = int(sqrt(1024 * 32 / 1024) * 2) = 11, so the reference dilation
-                // grows each side by (1 + 11) / 2 = 6 cells, [-6, 37] at stride 2, clipped to the 64x64 image.
-                AssertPositiveTextResult(detector.Detect(image, DetectConfidenceThreshold), 1, (0, 0, 64, 64));
+                // CRAFT's scores are raw convolution outputs, so the zeroed network scores 0 everywhere. The last convolution's
+                // bias, the only one with two elements, sets both scores of every pixel to 0.5, above the thresholds 0.4 for
+                // characters and links: the whole 32x32 map is one text. Its pixels grow by int(sqrt(1024 * 32 / 1024) * 2) = 11
+                // and stay within the map, whose corners 0 and 31 lie at 0 and 62 pixels of the image.
+                Assert.Single(trainable, chunk => chunk.Tensor.Rank == 1 && chunk.Tensor.Length == 2).Tensor.Fill(ToT(0.5));
+                AssertPositiveTextResult(detector.Detect(image, DetectConfidenceThreshold), 1, (0, 0, 62, 62));
                 break;
             case DBNet<T>:
-                // The uniform head marks the whole 16x16 map as one kernel: its 15x15 minimum-area rectangle is
-                // dilated by D' = A' r' / L' = 225 * 1.5 / 60 = 5.625 cells, i.e. [-22.5, 82.5] px at stride 4,
-                // and clipped to the 64x64 image. Before the unclip existed this pinned the kernel, (0,0)-(63,63).
-                AssertPositiveTextResult(detector.Detect(image, DetectConfidenceThreshold), 1, (0, 0, 64, 64));
+                // The uniform head marks the whole 64x64 map as one kernel, whose border runs from pixel 0 to 63. It grows by
+                // D' = A' r' / L' = 63^2 * 1.5 / 252 = 23.625 pixels, to [-23.625, 86.625], which Clipper rounds to whole pixels.
+                AssertPositiveTextResult(detector.Detect(image, DetectConfidenceThreshold), 1, (-24, -24, 87, 87));
                 break;
             case EAST<T>:
                 // The actual RBOX head is the unique trainable five-element bias. A changed or
                 // ambiguous layout fails here instead of guessing which equal-shaped tensor to edit.
                 var geometryBias = Assert.Single(trainable,
                     chunk => chunk.Tensor.Rank == 1 && chunk.Tensor.Length == 5).Tensor;
-                // EAST bounds its RBOX head as the paper does: each distance is sigmoid(raw) * map side (16 here: the
-                // paper's output is at 1/4 of the 64-pixel image) and the angle is (sigmoid(raw) - 0.5) * pi / 2. The
-                // biases are the inverse of the geometry wanted.
-                double DistanceBias(double distance) => Math.Log(distance / (16.0 - distance));
-                var overlappingGeometry = new[] { 2.0, 2.9, 2.0, 2.9, 0.0 };
+                // Each distance is 512 * sigmoid(raw) pixels and the angle is (sigmoid(raw) - 0.5) * pi. The biases are the
+                // inverse of the geometry wanted.
+                double DistanceBias(double distance) => Math.Log(distance / (512.0 - distance));
+                var overlappingGeometry = new[] { 8.0, 11.6, 8.0, 11.6, 0.0 };
                 for (int index = 0; index < 4; index++)
                     geometryBias[index] = ToT(DistanceBias(overlappingGeometry[index]));
                 geometryBias[4] = ToT(0);
@@ -139,28 +129,43 @@ public abstract class TextDetectionTestBase<T> : DetectionModelTestBase<T>
                         for (int index = 0; index < overlappingGeometry.Length; index++)
                             Assert.Equal(overlappingGeometry[index], ToD(raw[0, (index + 1) * 256 + cell]), 10);
                     }
-                // Locality-aware NMS, worked by hand. Each cell's box is 23.2x16 px around its centre, 4 px apart:
-                // the ratios of the 8-pixel-stride case this replaced (46.4x32 px, 8 px apart), so every overlap is
-                // unchanged. Walking a row, the running score-weighted merge absorbs cells 0-6: cell 6 is 12 px from
-                // the mean of cells 0-5, IoU 9.2 / 37.2 = 0.247. Cell 7 is 16 px from the mean (cell 3) of cells 0-6,
-                // IoU 7.2 / 39.2 = 0.184, below the 0.2 threshold, so it starts a group; cells 7-13 merge the same way
-                // and cells 14-15 (IoU 0.706) form a third. The groups are centred at x 14, 42 and 60 px, with
-                // summed scores 3.5, 3.5 and 1. Standard NMS: rows k apart overlap by (16 - 4k) / (16 + 4k), so it
-                // keeps rows 0, 3, 6, 9, 12 and 15 of each group (0.143 at k = 3); the groups at x 42 and 60 overlap
-                // by 5.2 / 41.2 = 0.126 and both stay. 3 x 6 = 18 regions, the first (score 3.5, row-major first)
-                // being row 0's left group, x 14 +- 11.6, y 2 +- 8. Zero distances are not a valid positive fixture.
-                AssertPositiveTextResult(detector.Detect(image, DetectConfidenceThreshold), 18, (2.4, -6, 25.6, 10));
+                // Locality-aware NMS, worked by hand. Each cell's box is 23.2x16 px around the pixel (4x, 4y). A box with two
+                // corners outside the 64x64 image is dropped, which leaves columns 3-13 and rows 2-13. Walking a row, the
+                // running score-weighted merge absorbs columns 3-9: column 9 is 14 px from the mean of columns 3-8, IoU
+                // 9.2 / 37.2 = 0.247. Column 10 is 16 px from the mean (column 6) of columns 3-9, IoU 7.2 / 39.2 = 0.184, below
+                // the 0.2 threshold, so columns 10-13 form a second group. The groups are centred at x 24 and 46 px, overlap by
+                // 1.2 / 45.2 = 0.027 and have summed scores 3.5 and 2. Standard NMS: rows k apart overlap by
+                // (16 - 4k) / (16 + 4k), 0.333 at k = 2 and 0.143 at k = 3, so rows 2, 5, 8 and 11 of each group stay:
+                // 2 x 4 = 8 regions, the first being row 2's left group, x 24 +- 11.6, y 8 +- 8.
+                AssertPositiveTextResult(detector.Detect(image, DetectConfidenceThreshold), 8, (12.4, 0, 35.6, 16));
 
-                for (int index = 0; index < 4; index++) geometryBias[index] = ToT(DistanceBias(0.25));
+                // Boxes of 2x2 px do not touch each other. Those of the first row and the first column lose two corners.
+                for (int index = 0; index < 4; index++) geometryBias[index] = ToT(DistanceBias(1.0));
                 geometryBias[4] = ToT(0);
                 var separated = detector.Detect(image, DetectConfidenceThreshold);
-                AssertPositiveTextResult(separated, 256, (1, 1, 3, 3));
+                AssertPositiveTextResult(separated, 225, (3, 3, 5, 5));
                 for (int index = 0; index < separated.TextRegions.Count; index++)
                 {
-                    double left = 4 * (index % 16) + 1;
-                    double top = 4 * (index / 16) + 1;
+                    double left = 4 * (index % 15) + 3;
+                    double top = 4 * (index / 15) + 3;
                     AssertBoxEquals(separated.TextRegions[index], (left, top, left + 2, top + 2));
                 }
+                break;
+            case ABCNet<T>:
+                // Zero weights give every location the confidence sqrt(0.5 * 0.5). Distances of half a stride make each box its
+                // location's own cell, and the curves run along the cell's upper and lower side. Boxes of one level only touch, those of
+                // different levels overlap by a quarter at most, and the one cell of stride 128 is, within the image, the one of
+                // stride 64 again: 64 + 16 + 4 + 1 texts, the first in the corner.
+                Assert.Single(trainable, chunk => chunk.Tensor.Rank == 1 && chunk.Tensor.Length == 4).Tensor.Fill(ToT(0.5));
+                var curves = Assert.Single(trainable, chunk => chunk.Tensor.Rank == 1 && chunk.Tensor.Length == 16).Tensor;
+                for (int point = 0; point < 8; point++)
+                {
+                    curves[2 * point] = ToT(point % 4 / 3.0);
+                    curves[(2 * point) + 1] = ToT(point / 4);
+                }
+                var cells = detector.Detect(image, DetectConfidenceThreshold);
+                AssertPositiveTextResult(cells, 85, (0, 0, 8, 8));
+                Assert.All(cells.TextRegions, region => Assert.NotNull(region.Text));
                 break;
             default:
                 throw new InvalidOperationException("This text detector has no typed positive-fixture oracle.");
@@ -193,7 +198,7 @@ public abstract class TextDetectionTestBase<T> : DetectionModelTestBase<T>
     /// update never reaches cannot pass this. A loss that only shrinks also cannot pass, because H-mean is
     /// measured on the decoded detections at the model's configured threshold, not on the loss.
     /// </summary>
-    // EAST and DBNet take 160 updates (see the generator). EAST's full VGG16 stem measured 2.2-3.9 s per update on
+    // EAST takes 160 updates (see the generator). EAST's full VGG16 stem measured 2.2-3.9 s per update on
     // this fixture and 0.5-1.6 s per H-mean evaluation (32 of them), the same at 8fc2a895ee as at this head, so a run
     // that needs most of its budget takes 6-7 minutes. It stops at H-mean 1.0 (from step 120 on), which passed in 4m02s.
     [ScaledFact(600000)]
@@ -203,11 +208,9 @@ public abstract class TextDetectionTestBase<T> : DetectionModelTestBase<T>
         using var arena = TensorArena.Create();
         using var detector = CreatePositiveTextDetector(new TextDetectionOptions<T>
         {
-            InputSize = new[] { 64, 64 },
-            Size = ModelSize.Nano
+            InputSize = new[] { 64, 64 }
         });
         var image = new Tensor<T>(new[] { 1, 3, 64, 64 });
-        if (FromScratchLearningRate is { } rate) detector.UseAdamForTraining(rate);
         var words = new[]
         {
             // White text in the detectors' [0, 255] pixel domain; drawn at 1 it was 1/255 after preprocessing, a
@@ -217,7 +220,13 @@ public abstract class TextDetectionTestBase<T> : DetectionModelTestBase<T>
         };
         var batch = new TextDetectionTrainingBatch(new[]
         {
-            words.Select((w, i) => TextPolygonTarget.FromBox(w.Left, w.Top, w.Right, w.Bottom, i == 0 ? "HI" : "TEL"))
+            words.Select((w, i) => new TextPolygonTarget(
+                new[] { (w.Left, w.Top), (w.Right, w.Top), (w.Right, w.Bottom), (w.Left, w.Bottom) }, i == 0 ? "HI" : "TEL", ignore: false,
+                // Five pixels wide and one apart, each drawn as a 3x3 block. Only CRAFT reads the characters.
+                Enumerable.Range(0, i == 0 ? 2 : 3).Select(c => new[]
+                {
+                    (w.Left + (18.0 * c), w.Top), (w.Left + (18.0 * c) + 15, w.Top), (w.Left + (18.0 * c) + 15, w.Bottom), (w.Left + (18.0 * c), w.Bottom),
+                })))
         });
         var groundTruth = words.Select(w => TextRegion<T>.FromPolygon(new List<(T X, T Y)>
         {
@@ -274,6 +283,8 @@ public abstract class TextDetectionTestBase<T> : DetectionModelTestBase<T>
         }
 
         if (detector is CRAFT<T>) CenterCraftScores(detector, first);
+        if (detector is EAST<T>) ShortenEastDistances(detector);
+        if (detector is DBNet<T>) CenterDbnetProbability(detector, first);
 
         // Zero keeps every scored region, so the comparison sees as much decoder output as it can.
         var aloneFirst = detector.Detect(first, 0.0);
@@ -291,20 +302,50 @@ public abstract class TextDetectionTestBase<T> : DetectionModelTestBase<T>
         Assert.Throws<ArgumentException>(() => detector.Detect(batch));
     }
 
+    // An untrained EAST predicts distances around 256 pixels, half its largest one, so every box has its corners outside a small
+    // image and is dropped, as the published decoder does. Around 8 pixels they fit.
+    private static void ShortenEastDistances(TextDetectorBase<T> detector)
+    {
+        var bias = Assert.Single(detector.GetParameterStateChunks(), chunk => chunk.Role == ParameterSlotRole.Trainable
+            && chunk.Tensor.Rank == 1 && chunk.Tensor.Length == 5).Tensor;
+        for (int index = 0; index < 4; index++) bias[index] = ToT(Math.Log(8.0 / (512.0 - 8.0)));
+        AiDotNet.Tensors.Engines.AiDotNetEngine.Current.InvalidatePersistentTensor(bias);
+    }
+
+    // An untrained DBNet's probabilities lie around 0.5, all above the map's threshold, so the whole image is one region. Shifting
+    // the heads' last biases puts the image's median probability on that threshold.
+    private static void CenterDbnetProbability(TextDetectorBase<T> detector, Tensor<T> image)
+    {
+        static double Logit(double p) => Math.Log(p / (1 - p));
+        // Predict concatenates the probability, the threshold and the binary map, each of the same size.
+        var maps = detector.Predict(image);
+        var probability = Enumerable.Range(0, maps.Length / 3).Select(i => ToD(maps[i])).OrderBy(v => v).ToArray();
+        double shift = Logit(0.3) - Logit(probability[probability.Length / 2]);
+        var biases = detector.GetParameterStateChunks()
+            .Where(chunk => chunk.Role == ParameterSlotRole.Trainable && chunk.Tensor.Rank == 1 && chunk.Tensor.Length == 1)
+            .ToArray();
+        Assert.Equal(2, biases.Length);
+        foreach (var bias in biases)
+        {
+            bias.Tensor[0] = ToT(ToD(bias.Tensor[0]) + shift);
+            AiDotNet.Tensors.Engines.AiDotNetEngine.Current.InvalidatePersistentTensor(bias.Tensor);
+        }
+    }
+
     // CRAFT's scores are raw convolution outputs, and its decoder ignores every pixel below the reference's 0.4 text and
     // link thresholds, so an untrained network usually gives no region. Shifting both score biases by one constant puts
     // the image's median region score on the threshold: half of its map becomes text, and which half depends on the image.
     private static void CenterCraftScores(TextDetectorBase<T> detector, Tensor<T> image)
     {
-        // Predict concatenates the region map and the affinity map, each of the same size.
+        // Predict concatenates the character map and the link map, each of the same size.
+        const double characterThreshold = 0.4;
         var scores = detector.Predict(image);
         var region = Enumerable.Range(0, scores.Length / 2).Select(i => ToD(scores[i])).OrderBy(v => v).ToArray();
-        double shift = CRAFT<T>.LowTextThreshold - region[region.Length / 2];
-        var biases = detector.GetParameterStateChunks()
-            .Where(chunk => chunk.Role == ParameterSlotRole.Trainable && chunk.Tensor.Rank == 1 && chunk.Tensor.Length == 1)
-            .ToArray();
-        Assert.Equal(2, biases.Length);
-        foreach (var bias in biases) bias.Tensor[0] = ToT(ToD(bias.Tensor[0]) + shift);
+        double shift = characterThreshold - region[region.Length / 2];
+        var bias = Assert.Single(detector.GetParameterStateChunks(), chunk => chunk.Role == ParameterSlotRole.Trainable
+            && chunk.Tensor.Rank == 1 && chunk.Tensor.Length == 2).Tensor;
+        for (int i = 0; i < 2; i++) bias[i] = ToT(ToD(bias[i]) + shift);
+        AiDotNet.Tensors.Engines.AiDotNetEngine.Current.InvalidatePersistentTensor(bias);
     }
 
     private static void AssertSameRegions(TextDetectionResult<T> expected, TextDetectionResult<T> actual, string label)

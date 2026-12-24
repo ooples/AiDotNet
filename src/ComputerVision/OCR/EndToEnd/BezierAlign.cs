@@ -54,22 +54,10 @@ public static class BezierAlign
     /// </remarks>
     public static Tensor<T> ControlPointTensor<T>(CubicBezierCurve<T> topCurve, CubicBezierCurve<T> bottomCurve)
     {
-        var numOps = MathHelper.GetNumericOperations<T>();
-        var t = new Tensor<T>(new[] { ControlPointCount, 2 });
-
-        for (int k = 0; k < CubicBezierCurve<T>.ControlPointCount; k++)
-        {
-            var (tx, ty) = topCurve.ControlPoint(k);
-            t[(k * 2) + 0] = numOps.FromDouble(tx);
-            t[(k * 2) + 1] = numOps.FromDouble(ty);
-
-            var (bx, by) = bottomCurve.ControlPoint(k);
-            int row = CubicBezierCurve<T>.ControlPointCount + k;
-            t[(row * 2) + 0] = numOps.FromDouble(bx);
-            t[(row * 2) + 1] = numOps.FromDouble(by);
-        }
-
-        return t;
+        var points = Enumerable.Range(0, CubicBezierCurve<T>.ControlPointCount);
+        double[] values = points.Select(k => topCurve.ControlPoint(k)).Concat(points.Select(k => bottomCurve.ControlPoint(k)))
+            .SelectMany(p => new[] { p.X, p.Y }).ToArray();
+        return new Tensor<double>(values, new[] { ControlPointCount, 2 }).Cast<T>();
     }
 
     /// <summary>
@@ -89,28 +77,58 @@ public static class BezierAlign
         if (outputWidth <= 0)
             throw new ArgumentOutOfRangeException(nameof(outputWidth), outputWidth, "outputWidth must be positive.");
 
-        var numOps = MathHelper.GetNumericOperations<T>();
-        var coeff = new Tensor<T>(new[] { outputHeight * outputWidth, ControlPointCount });
+        return new Tensor<double>(Coefficients(outputHeight, outputWidth), new[] { outputHeight * outputWidth, ControlPointCount }).Cast<T>();
+    }
 
-        for (int i = 0; i < outputHeight; i++)
+    private static double[] Coefficients(int outputHeight, int outputWidth)
+    {
+        var coefficients = new double[outputHeight * outputWidth * ControlPointCount];
+        for (int j = 0; j < outputWidth; j++)
         {
-            double s = (i + 0.5) / outputHeight;
-            for (int j = 0; j < outputWidth; j++)
+            double[] basis = CubicBezierCurve<double>.BernsteinBasis((j + 0.5) / outputWidth);
+            for (int i = 0; i < outputHeight; i++)
             {
-                double t = (j + 0.5) / outputWidth;
-                var basis = CubicBezierCurve<T>.BernsteinBasis(t);
-
-                int row = (i * outputWidth) + j;
-                int off = row * ControlPointCount;
-                for (int k = 0; k < 4; k++)
+                double s = (i + 0.5) / outputHeight;
+                int row = ((i * outputWidth) + j) * ControlPointCount;
+                for (int k = 0; k < basis.Length; k++)
                 {
-                    coeff[off + k] = numOps.FromDouble((1.0 - s) * basis[k]);
-                    coeff[off + 4 + k] = numOps.FromDouble(s * basis[k]);
+                    coefficients[row + k] = (1.0 - s) * basis[k];
+                    coefficients[row + basis.Length + k] = s * basis[k];
                 }
             }
         }
+        return coefficients;
+    }
 
-        return coeff;
+    /// <summary>
+    /// Rectifies several texts of one image in a single sampling, <c>[texts, C, outputHeight, outputWidth]</c>. The gradient reaches the
+    /// features, not the control points, which are given in pixels of the feature map.
+    /// </summary>
+    /// <param name="engine">The engine that records the sampling.</param>
+    /// <param name="features">The feature map, <c>[1, C, H, W]</c>.</param>
+    /// <param name="texts">Eight control points per text, the upper curve's first.</param>
+    /// <param name="outputHeight">Rectified height, in pixels.</param>
+    /// <param name="outputWidth">Rectified width, in pixels.</param>
+    internal static Tensor<T> SampleAll<T>(IEngine engine, Tensor<T> features, IReadOnlyList<(double X, double Y)[]> texts, int outputHeight, int outputWidth)
+    {
+        int channels = features.Shape[1], height = features.Shape[2], width = features.Shape[3], cells = outputHeight * outputWidth;
+        double[] coefficients = Coefficients(outputHeight, outputWidth);
+        var grid = new double[texts.Count * cells * 2];
+        for (int t = 0; t < texts.Count; t++)
+            for (int cell = 0; cell < cells; cell++)
+            {
+                double x = 0, y = 0;
+                for (int k = 0; k < ControlPointCount; k++)
+                {
+                    x += coefficients[(cell * ControlPointCount) + k] * texts[t][k].X;
+                    y += coefficients[(cell * ControlPointCount) + k] * texts[t][k].Y;
+                }
+                grid[2 * ((t * cells) + cell)] = (((2 * x) + 1) / width) - 1;
+                grid[(2 * ((t * cells) + cell)) + 1] = (((2 * y) + 1) / height) - 1;
+            }
+        // The texts lie one below the other in one tall grid.
+        var sampled = engine.GridSample(features, new Tensor<double>(grid, new[] { 1, texts.Count * outputHeight, outputWidth, 2 }).Cast<T>());
+        return engine.TensorPermute(engine.Reshape(sampled, new[] { channels, texts.Count, outputHeight, outputWidth }), new[] { 1, 0, 2, 3 });
     }
 
     /// <summary>

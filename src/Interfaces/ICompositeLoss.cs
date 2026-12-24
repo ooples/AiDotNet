@@ -14,11 +14,11 @@ namespace AiDotNet.Interfaces;
 /// The unit of a DECLARED objective. A model whose paper objective is a sum over several heads cannot
 /// express that through a single prediction tensor: whatever the prediction omits receives no gradient,
 /// so that branch trains not at all — silently, since the loss still falls and every generic invariant
-/// still passes. ABCNet is the case in hand; its recognition head was never supervised.
+/// still passes. This library's first ABCNet was such a case; its recognition head was never supervised.
 /// </para>
 /// <para>
 /// <b>Weight</b> is part of the declaration rather than folded into the loss function because the paper
-/// states it separately and readers compare against the paper. ABCNet's objective is
+/// states it separately and readers compare against the paper. A text spotter's objective is
 /// <c>L_det + L_bezier + L_rec</c>; Inception's auxiliary classifier is weighted 0.4. A weight buried
 /// inside a custom loss cannot be read off, cross-checked, or reported.
 /// </para>
@@ -45,7 +45,7 @@ public readonly record struct OutputSpec<T>(string Name, ILossFunction<T> Loss, 
 /// which is its virtue, but nothing can INSPECT it: no tool can report which term dominates, no test can
 /// assert that a branch is supervised at all, and a loop that forgets a term produces a model that
 /// silently never trains part of itself. That is precisely the failure this interface exists to make
-/// impossible — ABCNet's recognizer went untrained and no test noticed, because there was nothing to
+/// impossible — the first ABCNet's recognizer went untrained and no test noticed, because there was nothing to
 /// notice with.
 /// </para>
 /// <para>

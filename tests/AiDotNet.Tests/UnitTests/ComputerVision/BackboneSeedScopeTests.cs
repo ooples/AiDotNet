@@ -22,7 +22,7 @@ public class BackboneSeedScopeTests
 {
     private static double[] StandaloneBackboneAfterSeededDetector()
     {
-        _ = new CRAFT<double>(new TextDetectionOptions<double> { InputSize = new[] { 32, 32 }, Size = ModelSize.Nano, RandomSeed = 5 });
+        _ = new CRAFT<double>(new TextDetectionOptions<double> { InputSize = new[] { 32, 32 }, RandomSeed = 5 });
         var backbone = new VGG16BNBackbone<double>();
         var image = new Tensor<double>(new[] { 1, 3, 32, 32 });
         backbone.ExtractFeatures(image); // materialize the lazily sized weights

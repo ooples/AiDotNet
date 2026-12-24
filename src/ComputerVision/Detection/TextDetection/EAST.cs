@@ -1,11 +1,11 @@
-﻿using System.IO;
-using AiDotNet.Augmentation.Image;
-using AiDotNet.ComputerVision.Detection.Backbones;
+using System.IO;
 using AiDotNet.Attributes;
+using AiDotNet.ComputerVision.Detection.Backbones;
+using AiDotNet.ComputerVision.Detection.ObjectDetection;
+using AiDotNet.ComputerVision.Weights;
 using AiDotNet.Enums;
-using AiDotNet.Extensions;
-using AiDotNet.Tensors;
-using AiDotNet.Tensors.LinearAlgebra;
+using AiDotNet.Models.Options;
+using AiDotNet.TextToSpeech.CodecBased;
 
 namespace AiDotNet.ComputerVision.Detection.TextDetection;
 
@@ -14,18 +14,14 @@ namespace AiDotNet.ComputerVision.Detection.TextDetection;
 /// </summary>
 /// <typeparam name="T">The numeric type used for calculations.</typeparam>
 /// <remarks>
-/// <para><b>For Beginners:</b> EAST is a fast and accurate text detector that directly
-/// predicts word or text-line bounding boxes in one forward pass. It outputs a score map
-/// showing where text is likely to be, plus geometry (box coordinates or rotated rectangles)
-/// for each text region.</para>
-///
-/// <para>Key features:
-/// - Single-shot detection (no region proposals)
-/// - Supports both axis-aligned and rotated bounding boxes
-/// - Fast inference suitable for real-time applications
-/// - Works well for both horizontal and multi-oriented text
+/// <para><b>For Beginners:</b> EAST finds the words in a photograph in one pass. For every fourth pixel it says how likely
+/// text is there and where the edges of that word are; the many answers for one word are then merged into one.</para>
+/// <para>
+/// The network is the paper's: VGG16's maps after pooling-2 to pooling-5, merged from the coarsest to the finest (Fig. 3), then a
+/// score map and either four distances and an angle (RBOX) or eight corner offsets (QUAD) at a quarter of the image's size. The
+/// authors published no code. What the paper leaves open follows the MIT-licensed SakuraRiven/EAST, whose weights
+/// (<c>east_vgg16.pth</c>) <see cref="LoadWeightsAsync"/> reads. <see cref="EASTOptions{T}"/> has every setting.
 /// </para>
-///
 /// <para>Reference: Zhou et al., "EAST: An Efficient and Accurate Scene Text Detector", CVPR 2017</para>
 /// </remarks>
 [ModelDomain(ModelDomain.Vision)]
@@ -39,766 +35,546 @@ namespace AiDotNet.ComputerVision.Detection.TextDetection;
     Authors = "Xinyu Zhou, Cong Yao, He Wen, Yuzhi Wang, Shuchang Zhou, Weiran He, Jiajun Liang")]
 public partial class EAST<T> : TextDetectorBase<T>
 {
-    // Merging stages 2-4 (Zhou et al. 2017, Eq. 2): conv1x1 then conv3x3 over [unpool(h); f], 128, 64 and 32 channels.
-    // One field per module: parameter discovery (training, serialization, counting) walks fields of parameter
-    // sources, and does not look inside an array of tuples, so the merging branch held that way never trained.
-    private readonly Conv2D<T> _reduce2, _reduce3, _reduce4, _fuse2, _fuse3, _fuse4;
-    private readonly BatchNorm2D<T> _reduceNorm2, _reduceNorm3, _reduceNorm4, _fuseNorm2, _fuseNorm3, _fuseNorm4;
+    private const int WeightFileMagic = 0x45415354; // "EAST" in ASCII
+    private const int WeightFileVersion = 3;
 
-    private (Conv2D<T> Reduce, BatchNorm2D<T> ReduceNorm, Conv2D<T> Fuse, BatchNorm2D<T> FuseNorm)[] _stages => new[]
-    {
-        (_reduce2, _reduceNorm2, _fuse2, _fuseNorm2),
-        (_reduce3, _reduceNorm3, _fuse3, _fuseNorm3),
-        (_reduce4, _reduceNorm4, _fuse4, _fuseNorm4),
-    };
-    // g4 = conv3x3(h4), 32 channels (Eq. 1).
-    private readonly Conv2D<T> _finalConv;
-    private readonly BatchNorm2D<T> _finalNorm;
-    private readonly Conv2D<T> _scoreHead;
-    private readonly Conv2D<T> _geometryHead;
-    private readonly bool _useRotatedBoxes;
+    /// <summary>The output maps have one cell per four pixels, at the pixels (4x, 4y).</summary>
+    private const int Stride = 4;
+
+    /// <summary>The coarsest feature map's stride, which both sides of the network's input are a multiple of.</summary>
+    private const int CoarsestStride = 32;
 
     /// <summary>Output channels of merging stages 2, 3 and 4 (Fig. 3).</summary>
     private static readonly int[] StageChannels = { 128, 64, 32 };
 
+    private const int FinalChannels = 32;
+
+    // Merging stages 2-4 (Eq. 2): conv1x1, then conv3x3 over [unpool(h); f]. One field per module: parameter discovery does not
+    // look inside an array of tuples.
+    private readonly Conv2D<T> _reduce2, _reduce3, _reduce4, _fuse2, _fuse3, _fuse4;
+    private readonly BatchNorm2D<T> _reduceNorm2, _reduceNorm3, _reduceNorm4, _fuseNorm2, _fuseNorm3, _fuseNorm4;
+
+    // g4 = conv3x3(h4) (Eq. 1).
+    private readonly Conv2D<T> _finalConv;
+    private readonly BatchNorm2D<T> _finalNorm;
+    private readonly Conv2D<T> _scoreHead;
+    private readonly Conv2D<T> _geometryHead;
+
+    [Scratch]
+    private readonly EASTSettings _settings;
+
+    private (Conv2D<T> Conv, BatchNorm2D<T> Norm)[] NormalizedConvolutions => new[]
+    {
+        (_reduce2, _reduceNorm2), (_fuse2, _fuseNorm2), (_reduce3, _reduceNorm3), (_fuse3, _fuseNorm3),
+        (_reduce4, _reduceNorm4), (_fuse4, _fuseNorm4), (_finalConv, _finalNorm),
+    };
+
     /// <inheritdoc/>
     public override string Name => "EAST";
 
-    /// <summary>
-    /// The minimum mean score-map value inside a detected box (after locality-aware NMS) for the box to be kept;
-    /// the per-pixel threshold is the detection call's confidence threshold. The paper does not state either; 0.1 is
-    /// the public reimplementation's box_thresh (argman/EAST eval.py).
-    /// </summary>
-    public double BoxScoreThreshold { get; set; } = 0.1;
-
-    /// <summary>
-    /// Creates a new EAST text detector: the paper's VGG16 stem, feature-merging branch and output layer.
-    /// </summary>
-    /// <param name="options">Text detection options.</param>
-    /// <param name="useRotatedBoxes">Whether to predict rotated boxes (RBOX) or quadrilaterals (QUAD).</param>
-    /// <remarks>
-    /// <para>The stem is VGG16, the paper's commonly used base model (Tab. 2): the feature maps after pooling-2 to
-    /// pooling-5 are f4 to f1 (Sec. 3.2). The merging branch unpools (bilinear x2) and concatenates as Eq. 1-2 state,
-    /// with the channel counts of Fig. 3. The paper does not say how its convolutions are normalized; each is followed
-    /// by batch normalization and ReLU, as in the public reimplementations (argman/EAST).</para>
-    /// </remarks>
-    public EAST(TextDetectionOptions<T> options, bool useRotatedBoxes = true) : base(options)
+    /// <summary>Creates an EAST with random weights.</summary>
+    /// <param name="options">The options; <see cref="EASTOptions{T}"/> has EAST's own settings.</param>
+    /// <exception cref="ArgumentException">A setting is out of range, or two do not fit together.</exception>
+    public EAST(TextDetectionOptions<T> options) : base(options)
     {
-        _useRotatedBoxes = useRotatedBoxes;
+        _settings = EASTSettings.Create(options);
+        var random = AiDotNet.NeuralNetworks.Layers.LayerInitializationSeedScope.NextRandom();
+        Backbone = _settings.ResNet is { } variant
+            ? new ResNet<T>(options: new ResNetBackboneOptions { Variant = variant })
+            : new VGG16Backbone<T>(new VGG16BackboneOptions { BatchNormalization = _settings.BatchNormalization, Seed = random.Next() });
+        var f = Backbone.OutputChannels; // finest first: f4, f3, f2, f1
 
-        Backbone = new VGG16Backbone<T>();
-        var f = Backbone.OutputChannels;               // finest first: f4, f3, f2, f1
-        // h1 = f1 (512 channels at 1/32); each stage concatenates the next finer stem map.
-        _reduce2 = new Conv2D<T>(f[3] + f[2], StageChannels[0], kernelSize: 1);
+        // Kaiming's normal rule over the outputs with zero biases, as the backbone starts.
+        Conv2D<T> Convolution(int inputs, int outputs, int kernel)
+        {
+            var conv = new Conv2D<T>(inputs, outputs, kernel, padding: kernel / 2, xavier: random);
+            CvTensorOps<T>.FillNormal(conv.Layer.GetFilters(), random, Math.Sqrt(2.0 / ((double)outputs * kernel * kernel)));
+            return conv;
+        }
+
+        _reduce2 = Convolution(f[3] + f[2], StageChannels[0], 1);
         _reduceNorm2 = new BatchNorm2D<T>(StageChannels[0]);
-        _fuse2 = new Conv2D<T>(StageChannels[0], StageChannels[0], kernelSize: 3, padding: 1);
+        _fuse2 = Convolution(StageChannels[0], StageChannels[0], 3);
         _fuseNorm2 = new BatchNorm2D<T>(StageChannels[0]);
-        _reduce3 = new Conv2D<T>(StageChannels[0] + f[1], StageChannels[1], kernelSize: 1);
+        _reduce3 = Convolution(StageChannels[0] + f[1], StageChannels[1], 1);
         _reduceNorm3 = new BatchNorm2D<T>(StageChannels[1]);
-        _fuse3 = new Conv2D<T>(StageChannels[1], StageChannels[1], kernelSize: 3, padding: 1);
+        _fuse3 = Convolution(StageChannels[1], StageChannels[1], 3);
         _fuseNorm3 = new BatchNorm2D<T>(StageChannels[1]);
-        _reduce4 = new Conv2D<T>(StageChannels[1] + f[0], StageChannels[2], kernelSize: 1);
+        _reduce4 = Convolution(StageChannels[1] + f[0], StageChannels[2], 1);
         _reduceNorm4 = new BatchNorm2D<T>(StageChannels[2]);
-        _fuse4 = new Conv2D<T>(StageChannels[2], StageChannels[2], kernelSize: 3, padding: 1);
+        _fuse4 = Convolution(StageChannels[2], StageChannels[2], 3);
         _fuseNorm4 = new BatchNorm2D<T>(StageChannels[2]);
-        _finalConv = new Conv2D<T>(StageChannels[2], 32, kernelSize: 3, padding: 1);
-        _finalNorm = new BatchNorm2D<T>(32);
-
-        // Output layer: conv1x1 to the score map, and to 4 distances + 1 angle (RBOX) or 8 offsets (QUAD).
-        _scoreHead = new Conv2D<T>(32, 1, kernelSize: 1);
-        _geometryHead = new Conv2D<T>(32, useRotatedBoxes ? 5 : 8, kernelSize: 1);
+        _finalConv = Convolution(StageChannels[2], FinalChannels, 3);
+        _finalNorm = new BatchNorm2D<T>(FinalChannels);
+        _scoreHead = Convolution(FinalChannels, 1, 1);
+        _geometryHead = Convolution(FinalChannels, GeometryChannels, 1);
+        SetTrainingMode(false);
     }
+
+    private int GeometryChannels => _settings.RotatedBoxes ? 5 : 8;
+
+    private protected override double PublishedConfidenceThreshold => 0.9;
 
     /// <inheritdoc/>
     public override void SetTrainingMode(bool training)
     {
         base.SetTrainingMode(training);
         if (_finalNorm is null) return;
-        foreach (var stage in _stages)
-        {
-            stage.ReduceNorm.SetTrainingMode(training);
-            stage.FuseNorm.SetTrainingMode(training);
-        }
-        _finalNorm.SetTrainingMode(training);
+        foreach (var (_, norm) in NormalizedConvolutions) norm.SetTrainingMode(training);
     }
 
+    private protected override (int Height, int Width) NetworkSize(int imageHeight, int imageWidth)
+    {
+        if (ConfiguredInputSize() is { } size)
+        {
+            if (size.Height % CoarsestStride != 0 || size.Width % CoarsestStride != 0)
+                throw new ArgumentException($"EAST needs an InputSize of multiples of {CoarsestStride}; got {size.Height}x{size.Width}.", nameof(Options.InputSize));
+            return size;
+        }
+        return (Math.Max(imageHeight / CoarsestStride, 1) * CoarsestStride, Math.Max(imageWidth / CoarsestStride, 1) * CoarsestStride);
+    }
+
+    /// <inheritdoc/>
+    /// <remarks>The parameters do not depend on the image's size, so the smallest one serves.</remarks>
+    protected override int[] DeferredParameterProbeShape => new[] { 1, 3, CoarsestStride, CoarsestStride };
+
     /// <summary>
-    /// The base preprocessing (resize, then pixels / 255), then the ImageNet normalization of the VGG16 stem's
-    /// torchvision weights: (x - mean) / std per channel. The paper initializes the stem from ImageNet (Sec. 4.2) and does
-    /// not state its input normalization; this is the domain those weights expect.
+    /// Resizes the images (0 to 255) as Pillow's bilinear filter does and scales each channel to 0..1, minus the mean, divided by
+    /// the standard deviation.
     /// </summary>
     protected override Tensor<T> Preprocess(Tensor<T> image)
     {
-        var x = base.Preprocess(image);
-        if (x.Shape[1] != 3) return x;
-        var mean = new Tensor<T>(new[] { 1, 3, 1, 1 }, new Vector<T>(new[] { 0.485, 0.456, 0.406 }.Select(NumOps.FromDouble).ToArray()));
-        var inverse = new Tensor<T>(new[] { 1, 3, 1, 1 }, new Vector<T>(new[] { 1 / 0.229, 1 / 0.224, 1 / 0.225 }.Select(NumOps.FromDouble).ToArray()));
-        var shape = x.Shape.ToArray();
-        return Engine.TensorMultiply(Engine.TensorSubtract(x, Engine.TensorBroadcastTo(mean, shape)), Engine.TensorBroadcastTo(inverse, shape));
+        if (image.Shape[image.Rank - 3] != 3)
+            throw new ArgumentException($"EAST takes images with three channels; got {image.Shape[image.Rank - 3]}.", nameof(image));
+        var (height, width) = NetworkSize(image.Shape[image.Rank - 2], image.Shape[image.Rank - 1]);
+        var batched = image.Rank == 3 ? Engine.Reshape(image, new[] { 1, image.Shape[0], image.Shape[1], image.Shape[2] }) : image;
+        var scaled = Engine.TensorMultiplyScalar(CvTensorOps<T>.ResizePillow(batched, height, width), NumOps.FromDouble(1.0 / 255.0));
+        var prepared = CvTensorOps<T>.NormalizeChannels(scaled, _settings.Mean, _settings.Deviation);
+        NoteResolvedInput(prepared);
+        return prepared;
     }
 
-    /// <summary>The score and geometry maps <c>[B, 1, H/4, W/4]</c> and <c>[B, 5 or 8, H/4, W/4]</c> of images
-    /// <c>[B, 3, H, W]</c>.</summary>
-    internal List<Tensor<T>> Maps(Tensor<T> images) => Forward(images);
-
-    /// <summary>
-    /// Loads a state dict named as the reference transcription names it (tools/reference-data/east_reference.py):
-    /// <c>stem.features.{i}</c> for torchvision's VGG16, <c>merge.{k}.reduce</c>, <c>.reduce_norm</c>, <c>.fuse</c>,
-    /// <c>.fuse_norm</c>, then <c>final</c>, <c>final_norm</c>, <c>score</c> and <c>geometry</c>.
-    /// </summary>
-    internal void LoadTorchWeights(Func<string, int[], double[]> read) => LoadTorchWeights(AiDotNet.ModelLoading.TorchTensorSource.From(read));
-
-    /// <summary>Loads the reference transcription's state dict straight from <paramref name="source"/> into the layers.</summary>
-    internal void LoadTorchWeights(AiDotNet.ModelLoading.TorchTensorSource source)
-    {
-        // The head convolutions size themselves on their first forward.
-        using (new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>())
-            Forward(new Tensor<T>(new[] { 1, 3, 32, 32 }));
-        ((VGG16Backbone<T>)EnsureBackbone).LoadTorchWeights(source.WithPrefix("stem."));
-        void Conv(Conv2D<T> conv, string name, int outputs, int inputs, int kernel)
-            => AiDotNet.TextToSpeech.CodecBased.TorchParameters.Conv2d(conv.Layer, source, name + ".weight", new[] { outputs, inputs, kernel, kernel },
-                name + ".bias");
-        void Norm(BatchNorm2D<T> norm, string name, int channels)
-            => AiDotNet.TextToSpeech.CodecBased.TorchParameters.BatchNorm(norm.Layer, source, name + ".", channels);
-        var f = EnsureBackbone.OutputChannels;
-        int previous = f[f.Count - 1];
-        for (int i = 0; i < _stages.Length; i++)
-        {
-            int skip = f[f.Count - 2 - i], channels = StageChannels[i];
-            Conv(_stages[i].Reduce, $"merge.{i}.reduce", channels, previous + skip, 1);
-            Norm(_stages[i].ReduceNorm, $"merge.{i}.reduce_norm", channels);
-            Conv(_stages[i].Fuse, $"merge.{i}.fuse", channels, channels, 3);
-            Norm(_stages[i].FuseNorm, $"merge.{i}.fuse_norm", channels);
-            previous = channels;
-        }
-        Conv(_finalConv, "final", 32, previous, 3);
-        Norm(_finalNorm, "final_norm", 32);
-        Conv(_scoreHead, "score", 1, 32, 1);
-        Conv(_geometryHead, "geometry", _useRotatedBoxes ? 5 : 8, 32, 1);
-    }
-
-    private Tensor<T> ConvNormRelu(Conv2D<T> conv, BatchNorm2D<T> norm, Tensor<T> x) => Engine.ReLU(norm.Forward(conv.Forward(x)));
+    /// <summary>The loss a training step minimizes, without taking the step.</summary>
+    internal Tensor<T> TrainingLoss(Tensor<T> images, TextDetectionTrainingBatch targets, int imageWidth, int imageHeight)
+        => TextDetectionLoss(Forward(Preprocess(images)), targets, imageWidth, imageHeight);
 
     /// <inheritdoc/>
     protected override List<Tensor<T>> Forward(Tensor<T> input)
     {
-        var features = EnsureBackbone.ExtractFeatures(input);     // f4 (1/4) .. f1 (1/32)
+        var features = EnsureBackbone.ExtractFeatures(input); // f4 (1/4) to f1 (1/32)
+        var convolutions = NormalizedConvolutions;
+        Tensor<T> Apply(int i, Tensor<T> x) => Engine.ReLU(convolutions[i].Norm.Forward(convolutions[i].Conv.Forward(x)));
+
         var h = features[features.Count - 1];
-        for (int i = 0; i < _stages.Length; i++)
+        for (int i = 0; i < StageChannels.Length; i++)
         {
-            var (reduce, reduceNorm, fuse, fuseNorm) = _stages[i];
             var skip = features[features.Count - 2 - i];
-            var x = CvTensorOps<T>.ConcatChannels(BilinearUpsample(h, skip.Shape[2], skip.Shape[3]), skip);
-            h = ConvNormRelu(fuse, fuseNorm, ConvNormRelu(reduce, reduceNorm, x));
+            var unpooled = Engine.Interpolate(h, new[] { skip.Shape[2], skip.Shape[3] }, InterpolateMode.Bilinear, alignCorners: true);
+            h = Apply((2 * i) + 1, Apply(2 * i, CvTensorOps<T>.ConcatChannels(unpooled, skip)));
         }
-        var g = ConvNormRelu(_finalConv, _finalNorm, h);
-
-        var score = ApplySigmoid(_scoreHead.Forward(g));
-        var geometry = BoundGeometry(_geometryHead.Forward(g));
-        return new List<Tensor<T>> { score, geometry };
-    }
-
-    /// <inheritdoc/>
-    protected override List<TextRegion<T>> PostProcess(
-        List<Tensor<T>> outputs,
-        int imageWidth,
-        int imageHeight,
-        double confidenceThreshold)
-    {
-        var score = outputs[0];
-        var geometry = outputs[1];
-
-        int scoreH = score.Shape[2];
-        int scoreW = score.Shape[3];
-
-        double scaleX = (double)imageWidth / scoreW;
-        double scaleY = (double)imageHeight / scoreH;
-
-        var regions = new List<TextRegion<T>>();
-
-        // Find text pixels and decode boxes
-        for (int h = 0; h < scoreH; h++)
-        {
-            for (int w = 0; w < scoreW; w++)
-            {
-                double scoreVal = NumOps.ToDouble(score[0, 0, h, w]);
-
-                if (scoreVal < confidenceThreshold)
-                    continue;
-
-                // Decode geometry
-                var polygon = DecodeGeometry(geometry, h, w, scaleX, scaleY);
-
-                if (polygon.Count >= 4)
-                {
-                    var region = TextRegion<T>.FromPolygon(
-                        polygon.Select(p => (NumOps.FromDouble(p.X), NumOps.FromDouble(p.Y))).ToList(),
-                        NumOps.FromDouble(scoreVal));
-
-                    region.RegionType = TextRegionType.Word;
-
-                    if (_useRotatedBoxes)
-                    {
-                        // Extract rotation angle
-                        double angle = NumOps.ToDouble(geometry[0, 4, h, w]);
-                        region.RotationAngle = angle * 180.0 / Math.PI;
-                    }
-
-                    regions.Add(region);
-                }
-            }
-        }
-
-        // Locality-aware NMS (Zhou et al. 2017, Algorithm 1), one of the paper's two contributions: the
-        // per-pixel geometries arrive in row-major order, neighbours in a row that overlap are merged by
-        // score-weighted averaging of their vertices, and only then does standard NMS run. Plain NMS over
-        // thousands of per-pixel boxes, as before, keeps one pixel's box instead of the row's consensus.
-        regions = ApplyTextNMS(LocalityAwareMerge(regions, 0.2), 0.2);
-
-        // The merged score is a SUM (it orders the NMS above); report the box's mean score-map value, as the
-        // reference does after LANMS, so confidences stay in [0, 1]. The reference filters that mean with its own,
-        // lower threshold (box_thresh 0.1 against score_map_thresh 0.8 for pixels): the mean covers the whole box while
-        // only its shrunk core is text in the score map, so a well-trained detector's box means sit near the core's
-        // share of the box. Filtering them with the pixel threshold removed every box once training succeeded.
-        foreach (var region in regions)
-            region.Confidence = NumOps.FromDouble(MeanScoreInside(region, score, scaleX, scaleY));
-        regions = regions.Where(r => NumOps.ToDouble(r.Confidence) > BoxScoreThreshold).ToList();
-
-        // Limit to max detections
-        if (regions.Count > Options.MaxDetections)
-        {
-            regions = regions
-                .OrderByDescending(r => NumOps.ToDouble(r.Confidence))
-                .Take(Options.MaxDetections)
-                .ToList();
-        }
-
-        return regions;
+        var g = Apply(convolutions.Length - 1, h);
+        return new List<Tensor<T>> { Engine.Sigmoid(_scoreHead.Forward(g)), BoundGeometry(_geometryHead.Forward(g)) };
     }
 
     /// <summary>
-    /// The paper's RBOX geometry output (Zhou et al. 2017; reference model.py): the four edge distances are
-    /// <c>sigmoid * text_scale</c> and the angle is <c>(sigmoid - 0.5) * pi / 2</c>. Distances are in map pixels,
-    /// and the map side stands in for the 512-pixel text scale at stride 4. Without this bound the distances
-    /// could go negative, and the IoU loss is undefined there. QUAD offsets stay linear, as in the paper.
+    /// The geometry in pixels of the network's input. RBOX: the distances to the top, right, bottom and left edge are
+    /// <c>sigmoid * <see cref="EASTOptions{T}.MaximumDistance"/></c> and the angle, by which the rectangle is turned clockwise in
+    /// the image, is <c>(sigmoid - 0.5) * pi</c>. QUAD: the offsets are the layer's own output.
     /// </summary>
     private Tensor<T> BoundGeometry(Tensor<T> raw)
     {
-        if (!_useRotatedBoxes) return raw;
+        if (!_settings.RotatedBoxes) return raw;
         int b = raw.Shape[0], h = raw.Shape[2], w = raw.Shape[3];
-        var distances = Engine.TensorMultiplyScalar(
-            Engine.Sigmoid(Engine.TensorSlice(raw, new[] { 0, 0, 0, 0 }, new[] { b, 4, h, w })), NumOps.FromDouble(Math.Max(h, w)));
+        var bounded = Engine.Sigmoid(raw);
+        var distances = Engine.TensorMultiplyScalar(Engine.TensorSlice(bounded, new[] { 0, 0, 0, 0 }, new[] { b, 4, h, w }),
+            NumOps.FromDouble(_settings.MaximumDistance));
         var angle = Engine.TensorMultiplyScalar(
-            Engine.TensorAddScalar(Engine.Sigmoid(Engine.TensorSlice(raw, new[] { 0, 4, 0, 0 }, new[] { b, 1, h, w })), NumOps.FromDouble(-0.5)),
-            NumOps.FromDouble(Math.PI / 2));
+            Engine.TensorAddScalar(Engine.TensorSlice(bounded, new[] { 0, 4, 0, 0 }, new[] { b, 1, h, w }), NumOps.FromDouble(-0.5)),
+            NumOps.FromDouble(Math.PI));
         return Engine.TensorConcatenate(new[] { distances, angle }, 1);
     }
 
-    /// <summary>The paper's optimizer (Zhou et al. 2017, Sec. 3.5): Adam starting at 1e-3, decayed to one tenth every
-    /// 27300 minibatches, stopping at 1e-5.</summary>
-    protected override AiDotNet.Interfaces.IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? CreateTrainingOptimizer()
-        => PaperAdam(1e-3, new AiDotNet.LearningRateSchedulers.StepLRScheduler(1e-3, stepSize: 27300, gamma: 0.1, minLearningRate: 1e-5));
+    /// <summary>A quadrilateral with the sum of its merged pixels' scores, which orders the suppression, and their number.</summary>
+    private sealed class MergedQuad
+    {
+        public MergedQuad((double X, double Y)[] corners, double score) => (Corners, Score, Pixels) = (corners, score, 1);
 
-    /// <summary>
-    /// EAST's loss (Zhou et al. 2017, Section 3.4): <c>L = L_s + lambda_g L_g</c> with lambda_g = 1. <c>L_s</c> is
-    /// class-balanced cross-entropy on the score map. <c>L_g</c> is taken on positive pixels only: for RBOX it is
-    /// <c>-log IoU + 10 (1 - cos(theta - theta*))</c>, and for QUAD it is smooth-L1 on the vertex offsets,
-    /// normalised by 8 times the quad's shorter edge.
-    /// </summary>
-    protected override Tensor<T> TextDetectionLoss(List<Tensor<T>> outputs, TextDetectionTrainingBatch targets,
-        int imageWidth, int imageHeight)
+        public (double X, double Y)[] Corners { get; }
+        public double Score { get; private set; }
+        public int Pixels { get; private set; }
+
+        /// <summary>Averages the corners weighted by the scores.</summary>
+        public void Merge((double X, double Y)[] corners, double score)
+        {
+            double total = Score + score;
+            for (int k = 0; k < Corners.Length; k++)
+                Corners[k] = (((Corners[k].X * Score) + (corners[k].X * score)) / total, ((Corners[k].Y * Score) + (corners[k].Y * score)) / total);
+            (Score, Pixels) = (total, Pixels + 1);
+        }
+    }
+
+    /// <inheritdoc/>
+    /// <remarks>
+    /// A quadrilateral with two or more corners outside the image is dropped. The rest go through locality-aware suppression
+    /// (Algorithm 1). A region's confidence is the mean score of the pixels merged into it.
+    /// </remarks>
+    protected override List<TextRegion<T>> PostProcess(List<Tensor<T>> outputs, int imageWidth, int imageHeight, double confidenceThreshold)
     {
         var score = outputs[0];
-        var geometry = outputs[1];
+        int mapHeight = score.Shape[2], mapWidth = score.Shape[3];
+        double inputHeight = mapHeight * Stride, inputWidth = mapWidth * Stride;
+        // A pixel without any score has no weight to be merged with.
+        double threshold = Math.Max(confidenceThreshold, 0.0);
+        var scores = AiDotNet.Helpers.ConversionsHelper.ToDoubles<T>(score.ToArray());
+        var geometry = AiDotNet.Helpers.ConversionsHelper.ToDoubles<T>(outputs[1].ToArray());
+
+        var merged = new List<MergedQuad>();
+        for (int cell = 0; cell < mapHeight * mapWidth; cell++)
+        {
+            double s = scores[cell];
+            if (!(s > threshold)) continue;
+            var corners = DecodeGeometry(geometry, cell, mapHeight * mapWidth, Stride * (cell % mapWidth), Stride * (cell / mapWidth));
+            if (corners.Count(p => p.X < 0 || p.X >= inputWidth || p.Y < 0 || p.Y >= inputHeight) > 1) continue;
+            var last = merged.Count > 0 ? merged[merged.Count - 1] : null;
+            if (last is not null && Metrics.TextDetectionMetrics<double>.PolygonIoU(last.Corners, corners) > _settings.NmsThreshold) last.Merge(corners, s);
+            else merged.Add(new MergedQuad(corners, s));
+        }
+
+        var kept = new List<MergedQuad>();
+        foreach (var candidate in merged.OrderByDescending(q => q.Score))
+        {
+            if (kept.Count >= Options.MaxDetections) break;
+            if (kept.All(q => Metrics.TextDetectionMetrics<double>.PolygonIoU(q.Corners, candidate.Corners) <= _settings.NmsThreshold)) kept.Add(candidate);
+        }
+
+        double scaleX = imageWidth / inputWidth, scaleY = imageHeight / inputHeight;
+        return kept.Select(quad =>
+        {
+            var region = TextRegion<T>.FromPolygon(
+                quad.Corners.Select(p => (NumOps.FromDouble(p.X * scaleX), NumOps.FromDouble(p.Y * scaleY))).ToList(),
+                NumOps.FromDouble(quad.Score / quad.Pixels));
+            region.RegionType = TextRegionType.Word;
+            region.RotationAngle = Math.Atan2((quad.Corners[1].Y - quad.Corners[0].Y) * scaleY, (quad.Corners[1].X - quad.Corners[0].X) * scaleX)
+                * 180.0 / Math.PI;
+            return region;
+        }).ToList();
+    }
+
+    /// <summary>The corners, from the top left one clockwise, that the pixel (<paramref name="x"/>, <paramref name="y"/>) predicts.</summary>
+    private (double X, double Y)[] DecodeGeometry(double[] geometry, int cell, int cells, double x, double y)
+    {
+        double At(int channel) => geometry[(channel * cells) + cell];
+        var corners = new (double X, double Y)[4];
+        if (!_settings.RotatedBoxes)
+        {
+            for (int k = 0; k < 4; k++) corners[k] = (x + At(2 * k), y + At((2 * k) + 1));
+            return corners;
+        }
+
+        double top = At(0), right = At(1), bottom = At(2), left = At(3), cos = Math.Cos(At(4)), sin = Math.Sin(At(4));
+        (double X, double Y) Turn(double u, double v) => (x + (u * cos) - (v * sin), y + (u * sin) + (v * cos));
+        corners[0] = Turn(-left, -top);
+        corners[1] = Turn(right, -top);
+        corners[2] = Turn(right, bottom);
+        corners[3] = Turn(-left, bottom);
+        return corners;
+    }
+
+    /// <summary>The paper's optimizer (Sec. 3.5): Adam from 1e-3, a tenth of it every 27300 minibatches, down to 1e-5.</summary>
+    protected override AiDotNet.Interfaces.IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? CreateTrainingOptimizer()
+        => PaperAdam(_settings.LearningRate, new AiDotNet.LearningRateSchedulers.StepLRScheduler(_settings.LearningRate,
+            stepSize: _settings.DecaySteps, gamma: _settings.DecayFactor, minLearningRate: _settings.MinimumLearningRate));
+
+    /// <summary>
+    /// The paper's loss (Sec. 3.4): <c>L = L_s + lambda_g L_g</c>. <c>L_s</c> is the score map's loss. <c>L_g</c> is the mean
+    /// over the text pixels: for RBOX <c>-log IoU + lambda_theta (1 - cos(theta - theta*))</c>, for QUAD the smooth L1 loss of
+    /// the offsets divided by eight times the quadrilateral's shortest edge.
+    /// </summary>
+    protected override Tensor<T> TextDetectionLoss(List<Tensor<T>> outputs, TextDetectionTrainingBatch targets, int imageWidth, int imageHeight)
+    {
+        var score = outputs[0];
         int batch = score.Shape[0], mapHeight = score.Shape[2], mapWidth = score.Shape[3];
         var scores = new List<double[][,]>();
         var geometries = new List<double[][,]>();
         var norms = new List<double[][,]>();
+        var masks = new List<double[][,]>();
         for (int b = 0; b < batch; b++)
         {
-            var (s, geometryTarget, n) = BuildTargets(targets[b], imageWidth, imageHeight, mapWidth, mapHeight, _useRotatedBoxes);
+            var (s, g, n) = BuildTargets(targets[b].Where(t => !t.Ignore).ToList(), imageWidth, imageHeight, mapWidth, mapHeight, _settings.RotatedBoxes, _settings.ShrinkRatio);
             scores.Add(new[] { s });
-            geometries.Add(geometryTarget);
+            geometries.Add(g);
             norms.Add(new[] { n });
+            masks.Add(new[] { CountedPixels(targets[b].Where(t => t.Ignore), s, imageWidth, imageHeight) });
         }
+        double text = scores.Sum(maps => maps[0].Cast<double>().Sum());
         var y = MapTensor(scores);
-        var g = MapTensor(geometries);
+        var geometryLoss = _settings.RotatedBoxes
+            ? RotatedBoxLoss(outputs[1], MapTensor(geometries), y)
+            : QuadLoss(outputs[1], MapTensor(geometries), y, MapTensor(norms));
+        double pixels = masks.Sum(maps => maps[0].Cast<double>().Sum());
+        return Engine.TensorAdd(ScoreLoss(score, y, text, pixels < y.Length ? MapTensor(masks) : null, pixels), Engine.TensorMultiplyScalar(geometryLoss, NumOps.FromDouble(_settings.GeometryWeight)));
+    }
 
-        // Class-balanced cross-entropy: beta = 1 - |Y*| / |Y|.
-        double positives = 0;
-        for (int i = 0; i < y.Length; i++) positives += NumOps.ToDouble(y[i]);
-        double beta = 1.0 - (positives / y.Length);
+    /// <summary>0 at the pixels of the texts to ignore, except where another text is learned, and 1 elsewhere.</summary>
+    private static double[,] CountedPixels(IEnumerable<TextPolygonTarget> ignored, double[,] score, int imageWidth, int imageHeight)
+    {
+        int height = score.GetLength(0), width = score.GetLength(1);
+        var counted = new double[height, width];
+        for (int row = 0; row < height; row++) for (int column = 0; column < width; column++) counted[row, column] = 1.0;
+        foreach (var target in ignored)
+        {
+            var pixels = ToMap(target, imageWidth, imageHeight, width, height).Select(p => ((int)p.X, (int)p.Y)).ToArray();
+            var filled = TextContourGeometry.Fill(pixels, 0, 0, width, height);
+            for (int i = 0; i < filled.Length; i++) if (filled[i] && score[i / width, i % width] == 0) counted[i / width, i % width] = 0.0;
+        }
+        return counted;
+    }
+
+    /// <param name="score">The score map.</param>
+    /// <param name="y">Its target.</param>
+    /// <param name="text">The number of text pixels.</param>
+    /// <param name="mask">1 at the pixels that count and 0 at the others, or null when all count.</param>
+    /// <param name="pixels">The number of pixels that count.</param>
+    private Tensor<T> ScoreLoss(Tensor<T> score, Tensor<T> y, double text, Tensor<T>? mask, double pixels)
+    {
+        if (mask is not null) score = Engine.TensorMultiply(score, mask);
+        if (_settings.ScoreLoss == EASTScoreLoss.Dice)
+        {
+            // The Dice coefficient says nothing about a batch without text; the published training skips such a batch.
+            if (text <= 0) return Engine.TensorMultiplyScalar(Engine.ReduceSum(score, null), NumOps.Zero);
+            var common = Engine.ReduceSum(Engine.TensorMultiply(y, score), null);
+            var total = Engine.TensorAddScalar(Engine.ReduceSum(score, null), NumOps.FromDouble(text + 1e-5));
+            return Engine.TensorAddScalar(Engine.TensorMultiplyScalar(Engine.TensorDivide(common, total), NumOps.FromDouble(-2.0)), NumOps.One);
+        }
+
+        // beta = 1 - |Y*| / |Y| weighs the text pixels, 1 - beta the others.
+        double beta = 1.0 - (text / Math.Max(pixels, 1.0));
         var p = Engine.TensorClamp(score, NumOps.FromDouble(1e-6), NumOps.FromDouble(1 - 1e-6));
-        var ones = Engine.TensorAddScalar(Engine.TensorMultiplyScalar(y, NumOps.Zero), NumOps.One);
-        var positiveTerm = Engine.TensorMultiplyScalar(Engine.TensorMultiply(y, Engine.TensorLog(p)), NumOps.FromDouble(beta));
-        var negativeTerm = Engine.TensorMultiplyScalar(
+        var ones = CvTensorOps<T>.Fill(y.Shape.ToArray(), NumOps.One);
+        var positive = Engine.TensorMultiplyScalar(Engine.TensorMultiply(y, Engine.TensorLog(p)), NumOps.FromDouble(beta));
+        var negative = Engine.TensorMultiplyScalar(
             Engine.TensorMultiply(Engine.TensorSubtract(ones, y), Engine.TensorLog(Engine.TensorSubtract(ones, p))), NumOps.FromDouble(1 - beta));
-        var scoreLoss = Engine.TensorMultiplyScalar(Engine.ReduceSum(Engine.TensorAdd(positiveTerm, negativeTerm), null), NumOps.FromDouble(-1.0 / y.Length));
+        var entropy = Engine.TensorAdd(positive, negative);
+        if (mask is not null) entropy = Engine.TensorMultiply(entropy, mask);
+        return Engine.TensorMultiplyScalar(Engine.ReduceSum(entropy, null), NumOps.FromDouble(-1.0 / Math.Max(pixels, 1.0)));
+    }
 
-        Tensor<T> Channel(Tensor<T> t, int c) => Engine.TensorSlice(t, new[] { 0, c, 0, 0 }, new[] { batch, 1, mapHeight, mapWidth });
-        Tensor<T> geometryLoss;
-        if (_useRotatedBoxes)
-        {
-            var (d0, d1, d2, d3, theta) = (Channel(geometry, 0), Channel(geometry, 1), Channel(geometry, 2), Channel(geometry, 3), Channel(geometry, 4));
-            var (t0, t1, t2, t3, thetaT) = (Channel(g, 0), Channel(g, 1), Channel(g, 2), Channel(g, 3), Channel(g, 4));
-            var predictedArea = Engine.TensorMultiply(Engine.TensorAdd(d0, d2), Engine.TensorAdd(d1, d3));
-            var targetArea = Engine.TensorMultiply(Engine.TensorAdd(t0, t2), Engine.TensorAdd(t1, t3));
-            var interWidth = Engine.TensorAdd(Engine.TensorMin(d1, t1), Engine.TensorMin(d3, t3));
-            var interHeight = Engine.TensorAdd(Engine.TensorMin(d0, t0), Engine.TensorMin(d2, t2));
-            var intersection = Engine.TensorMultiply(interWidth, interHeight);
-            var union = Engine.TensorSubtract(Engine.TensorAdd(predictedArea, targetArea), intersection);
-            var iouLoss = Engine.TensorMultiplyScalar(Engine.TensorLog(Engine.TensorDivide(
-                Engine.TensorAddScalar(intersection, NumOps.One), Engine.TensorAddScalar(union, NumOps.One))), NumOps.FromDouble(-1.0));
-            var angleLoss = Engine.TensorSubtract(ones, Engine.TensorCos(Engine.TensorSubtract(theta, thetaT)));
-            geometryLoss = WeightedMean(Engine.TensorAdd(iouLoss, Engine.TensorMultiplyScalar(angleLoss, NumOps.FromDouble(10.0))), y);
-        }
-        else
-        {
-            var difference = Engine.TensorAbs(Engine.TensorSubtract(geometry, g));
-            var clipped = Engine.TensorMin(difference, Engine.TensorAddScalar(Engine.TensorMultiplyScalar(difference, NumOps.Zero), NumOps.One));
-            var smoothL1 = Engine.TensorAdd(Engine.TensorMultiplyScalar(Engine.TensorSquare(clipped), NumOps.FromDouble(0.5)), Engine.TensorSubtract(difference, clipped));
-            var perPixel = Engine.ReduceSum(smoothL1, new[] { 1 }, keepDims: true);
-            var weighted = Engine.TensorMultiply(perPixel, MapTensor(norms));
-            geometryLoss = WeightedMean(weighted, y);
-        }
-        return Engine.TensorAdd(scoreLoss, geometryLoss);
+    private Tensor<T> RotatedBoxLoss(Tensor<T> geometry, Tensor<T> target, Tensor<T> y)
+    {
+        int batch = y.Shape[0], height = y.Shape[2], width = y.Shape[3];
+        Tensor<T> Channel(Tensor<T> t, int c) => Engine.TensorSlice(t, new[] { 0, c, 0, 0 }, new[] { batch, 1, height, width });
+        var p = Enumerable.Range(0, 5).Select(c => Channel(geometry, c)).ToArray();
+        var t = Enumerable.Range(0, 5).Select(c => Channel(target, c)).ToArray();
+        Tensor<T> Area(Tensor<T>[] d) => Engine.TensorMultiply(Engine.TensorAdd(d[0], d[2]), Engine.TensorAdd(d[1], d[3]));
+        var intersection = Area(Enumerable.Range(0, 4).Select(c => Engine.TensorMin(p[c], t[c])).ToArray());
+        var union = Engine.TensorSubtract(Engine.TensorAdd(Area(p), Area(t)), intersection);
+        var overlap = Engine.TensorLog(Engine.TensorDivide(Engine.TensorAddScalar(intersection, NumOps.One), Engine.TensorAddScalar(union, NumOps.One)));
+        var angle = Engine.TensorMultiplyScalar(
+            Engine.TensorSubtract(CvTensorOps<T>.Fill(y.Shape.ToArray(), NumOps.One), Engine.TensorCos(Engine.TensorSubtract(p[4], t[4]))),
+            NumOps.FromDouble(_settings.AngleWeight));
+        return WeightedMean(Engine.TensorSubtract(angle, overlap), y);
+    }
+
+    private Tensor<T> QuadLoss(Tensor<T> geometry, Tensor<T> target, Tensor<T> y, Tensor<T> norm)
+    {
+        var difference = Engine.TensorAbs(Engine.TensorSubtract(geometry, target));
+        var clipped = Engine.TensorMin(difference, CvTensorOps<T>.Fill(difference.Shape.ToArray(), NumOps.One));
+        var smooth = Engine.TensorAdd(Engine.TensorMultiplyScalar(Engine.TensorSquare(clipped), NumOps.FromDouble(0.5)), Engine.TensorSubtract(difference, clipped));
+        return WeightedMean(Engine.TensorMultiply(Engine.ReduceSum(smooth, new[] { 1 }, keepDims: true), norm), y);
     }
 
     /// <summary>
-    /// EAST's targets for one image, in map pixels:
+    /// The targets of one image at the pixels (4x, 4y) of the network's input:
     /// <list type="bullet">
-    /// <item>The score map is each quad offset inwards by 0.3 times its shortest edge. The paper moves each vertex by 0.3 r_i, where r_i is its shorter adjacent edge; for a rectangle the two are the same.</item>
-    /// <item>For RBOX, a positive pixel's geometry is its distances to the top, right, bottom and left edges of
-    /// the quad's minimum-area rectangle, plus that rectangle's angle in [-pi/4, pi/4).</item>
-    /// <item>For QUAD, it is the offsets from the pixel centre to the four vertices, the first being the vertex
-    /// with the smallest x + y.</item>
+    /// <item>The score is 1 inside each quadrilateral shrunk as in Sec. 3.3.1.</item>
+    /// <item>For RBOX, a text pixel has its distances to the top, right, bottom and left edge of the quadrilateral's
+    /// minimum-area rectangle and that rectangle's angle in [-pi/4, pi/4).</item>
+    /// <item>For QUAD, it has the offsets to the four corners, from the one with the smallest x + y on.</item>
     /// </list>
     /// </summary>
-    internal static (double[,] Score, double[][,] Geometry, double[,] Norm) BuildTargets(
-        IReadOnlyList<TextPolygonTarget> polygons, int imageWidth, int imageHeight, int mapWidth, int mapHeight, bool rotatedBoxes)
+    internal static (double[,] Score, double[][,] Geometry, double[,] Norm) BuildTargets(IReadOnlyList<TextPolygonTarget> polygons,
+        int imageWidth, int imageHeight, int mapWidth, int mapHeight, bool rotatedBoxes, double shrinkRatio)
     {
-        int channels = rotatedBoxes ? 5 : 8;
         var score = new double[mapHeight, mapWidth];
         var norm = new double[mapHeight, mapWidth];
-        var geometry = Enumerable.Range(0, channels).Select(_ => new double[mapHeight, mapWidth]).ToArray();
+        var geometry = Enumerable.Range(0, rotatedBoxes ? 5 : 8).Select(_ => new double[mapHeight, mapWidth]).ToArray();
         foreach (var target in polygons)
-            WritePolygonTargets(target, imageWidth, imageHeight, mapWidth, mapHeight, rotatedBoxes, score, geometry, norm);
+        {
+            var polygon = ToMap(target, imageWidth, imageHeight, mapWidth * Stride, mapHeight * Stride);
+            if (TextTargetGeometry.Area(polygon) < 1.0) continue;
+            var quad = polygon.Length == 4 ? polygon : TextTargetGeometry.MinAreaRectangle(polygon);
+            double shortest = Enumerable.Range(0, 4).Min(i => Length(quad[i], quad[(i + 1) % 4]));
+            if (shortest <= 0) continue;
+            var shrunk = Shrink(quad, shrinkRatio);
+            var rectangle = TextTargetGeometry.MinAreaRectangle(quad);
+            var frame = RotatedBoxFrame(rectangle);
+            double centerX = rectangle.Average(p => p.X), centerY = rectangle.Average(p => p.Y);
+            int start = TopLeftVertex(quad);
+
+            int x0 = Math.Max((int)Math.Ceiling(shrunk.Min(p => p.X) / Stride), 0), x1 = Math.Min((int)Math.Floor(shrunk.Max(p => p.X) / Stride), mapWidth - 1);
+            int y0 = Math.Max((int)Math.Ceiling(shrunk.Min(p => p.Y) / Stride), 0), y1 = Math.Min((int)Math.Floor(shrunk.Max(p => p.Y) / Stride), mapHeight - 1);
+            for (int row = y0; row <= y1; row++)
+                for (int column = x0; column <= x1; column++)
+                {
+                    double x = column * Stride, y = row * Stride;
+                    if (!TextTargetGeometry.Contains(shrunk, x, y)) continue;
+                    score[row, column] = 1.0;
+                    norm[row, column] = 1.0 / (8.0 * shortest);
+                    var values = rotatedBoxes
+                        ? RotatedBoxGeometry(x - centerX, y - centerY, frame)
+                        : Enumerable.Range(0, 8).Select(i => i % 2 == 0 ? quad[(start + (i / 2)) % 4].X - x : quad[(start + (i / 2)) % 4].Y - y).ToArray();
+                    for (int c = 0; c < values.Length; c++) geometry[c][row, column] = values[c];
+                }
+        }
         return (score, geometry, norm);
     }
 
+    private static double Length((double X, double Y) a, (double X, double Y) b)
+        => Math.Sqrt(((b.X - a.X) * (b.X - a.X)) + ((b.Y - a.Y) * (b.Y - a.Y)));
+
     /// <summary>
-    /// Writes one text polygon's score, geometry and normalisation targets into the maps: every pixel inside the
-    /// polygon shrunk by 0.3 of its shortest edge is positive (Zhou et al. 2017, EAST §3.3.1).
+    /// The paper's shrinking (Sec. 3.3.1): every corner has the reference length r, its shorter adjacent edge. The two ends of an
+    /// edge move toward each other by <paramref name="ratio"/> times their own r, first on the pair of opposite edges that is longer on
+    /// average, then on the other pair.
     /// </summary>
-    private static void WritePolygonTargets(
-        TextPolygonTarget target, int imageWidth, int imageHeight, int mapWidth, int mapHeight, bool rotatedBoxes,
-        double[,] score, double[][,] geometry, double[,] norm)
+    internal static (double X, double Y)[] Shrink(IReadOnlyList<(double X, double Y)> quad, double ratio)
     {
-        var polygon = ToMap(target, imageWidth, imageHeight, mapWidth, mapHeight);
-        if (TextTargetGeometry.Area(polygon) < 1.0) return;
-        var quad = polygon.Length == 4 ? polygon : TextTargetGeometry.MinAreaRectangle(polygon);
-        double shortest = Enumerable.Range(0, 4).Min(i =>
-            Math.Sqrt(Math.Pow(quad[(i + 1) % 4].X - quad[i].X, 2) + Math.Pow(quad[(i + 1) % 4].Y - quad[i].Y, 2)));
-        var shrunk = TextTargetGeometry.Offset(quad, 0.3 * shortest);
-        if (shrunk is null) return;
-
-        var rect = TextTargetGeometry.MinAreaRectangle(quad);
-        var (theta, width, height) = RotatedBoxFrame(rect);
-        double cx = rect.Average(p => p.X), cy = rect.Average(p => p.Y);
-        int start = TopLeftVertex(quad);
-
-        double pixelNorm = 1.0 / (8.0 * Math.Max(shortest, 1e-6));
-        var (x0, y0, x1, y1) = TextTargetGeometry.Bounds(shrunk, mapWidth, mapHeight);
-        for (int py = y0; py <= y1; py++)
-            for (int px = x0; px <= x1; px++)
-            {
-                double sx = px + 0.5, sy = py + 0.5;
-                if (!TextTargetGeometry.Contains(shrunk, sx, sy)) continue;
-                score[py, px] = 1.0;
-                norm[py, px] = pixelNorm;
-                if (rotatedBoxes)
-                    WriteRotatedBoxGeometry(geometry, py, px, sx - cx, sy - cy, theta, width, height);
-                else
-                    WriteQuadGeometry(geometry, py, px, sx, sy, quad, start);
-            }
+        var edges = Enumerable.Range(0, 4).Select(i => Length(quad[i], quad[(i + 1) % 4])).ToArray();
+        var reach = Enumerable.Range(0, 4).Select(i => ratio * Math.Min(edges[i], edges[(i + 3) % 4])).ToArray();
+        var result = quad.ToArray();
+        int first = edges[0] + edges[2] > edges[1] + edges[3] ? 0 : 1;
+        foreach (int edge in new[] { first, first + 2, 1 - first, 3 - first })
+        {
+            int a = edge % 4, b = (edge + 1) % 4;
+            var (p, q) = (result[a], result[b]);
+            double length = Length(p, q);
+            if (length <= 0) continue;
+            double ux = (q.X - p.X) / length, uy = (q.Y - p.Y) / length;
+            result[a] = (p.X + (reach[a] * ux), p.Y + (reach[a] * uy));
+            result[b] = (q.X - (reach[b] * ux), q.Y - (reach[b] * uy));
+        }
+        return result;
     }
 
     /// <summary>
-    /// The rotated box's angle, width and height, with the angle folded into [-pi/4, pi/4) by swapping width and
-    /// height on each quarter turn, so every box has one canonical RBOX description.
+    /// The rectangle's angle, width and height, with the angle folded into [-pi/4, pi/4) by swapping width and height on each
+    /// quarter turn, so every rectangle has one description.
     /// </summary>
-    private static (double Theta, double Width, double Height) RotatedBoxFrame(IReadOnlyList<(double X, double Y)> rect)
+    private static (double Angle, double Width, double Height) RotatedBoxFrame(IReadOnlyList<(double X, double Y)> rectangle)
     {
-        double ex = rect[1].X - rect[0].X, ey = rect[1].Y - rect[0].Y;
-        double theta = Math.Atan2(ey, ex);
-        double width = Math.Sqrt((ex * ex) + (ey * ey));
-        double height = Math.Sqrt(Math.Pow(rect[3].X - rect[0].X, 2) + Math.Pow(rect[3].Y - rect[0].Y, 2));
-        while (theta >= Math.PI / 4) { theta -= Math.PI / 2; (width, height) = (height, width); }
-        while (theta < -Math.PI / 4) { theta += Math.PI / 2; (width, height) = (height, width); }
-        return (theta, width, height);
+        double angle = Math.Atan2(rectangle[1].Y - rectangle[0].Y, rectangle[1].X - rectangle[0].X);
+        double width = Length(rectangle[0], rectangle[1]), height = Length(rectangle[0], rectangle[3]);
+        while (angle >= Math.PI / 4) { angle -= Math.PI / 2; (width, height) = (height, width); }
+        while (angle < -Math.PI / 4) { angle += Math.PI / 2; (width, height) = (height, width); }
+        return (angle, width, height);
     }
 
-    /// <summary>
-    /// Index of the vertex with the smallest x + y, the QUAD target's starting (top-left) vertex.
-    /// </summary>
+    /// <summary>The distances to the top, right, bottom and left edge and the angle, at an offset from the rectangle's center.</summary>
+    private static double[] RotatedBoxGeometry(double dx, double dy, (double Angle, double Width, double Height) frame)
+    {
+        double cos = Math.Cos(frame.Angle), sin = Math.Sin(frame.Angle), u = (dx * cos) + (dy * sin), v = (dy * cos) - (dx * sin);
+        return new[] { (frame.Height / 2) + v, (frame.Width / 2) - u, (frame.Height / 2) - v, (frame.Width / 2) + u, frame.Angle };
+    }
+
+    /// <summary>The index of the corner with the smallest x + y, where the paper's QUAD target starts.</summary>
     private static int TopLeftVertex(IReadOnlyList<(double X, double Y)> quad)
     {
         int start = 0;
         for (int i = 1; i < 4; i++)
-        {
             if (quad[i].X + quad[i].Y < quad[start].X + quad[start].Y) start = i;
-        }
         return start;
-    }
-
-    /// <summary>
-    /// RBOX target at one pixel: distances to the top, right, bottom and left edges of the rotated box, then its
-    /// angle. (<paramref name="dx"/>, <paramref name="dy"/>) is the pixel's offset from the box centre.
-    /// </summary>
-    private static void WriteRotatedBoxGeometry(
-        double[][,] geometry, int py, int px, double dx, double dy, double theta, double width, double height)
-    {
-        double ux = Math.Cos(theta), uy = Math.Sin(theta);
-        double pu = (dx * ux) + (dy * uy);
-        double pv = (dx * -uy) + (dy * ux);
-        geometry[0][py, px] = (height / 2) + pv; // top
-        geometry[1][py, px] = (width / 2) - pu;  // right
-        geometry[2][py, px] = (height / 2) - pv; // bottom
-        geometry[3][py, px] = (width / 2) + pu;  // left
-        geometry[4][py, px] = theta;
-    }
-
-    /// <summary>
-    /// QUAD target at one pixel: the offset to each of the four vertices, starting from the top-left one.
-    /// </summary>
-    private static void WriteQuadGeometry(
-        double[][,] geometry, int py, int px, double sx, double sy, IReadOnlyList<(double X, double Y)> quad, int start)
-    {
-        for (int v = 0; v < 4; v++)
-        {
-            var vertex = quad[(start + v) % 4];
-            geometry[2 * v][py, px] = vertex.X - sx;
-            geometry[(2 * v) + 1][py, px] = vertex.Y - sy;
-        }
-    }
-    private List<(double X, double Y)> DecodeGeometry(
-        Tensor<T> geometry,
-        int h,
-        int w,
-        double scaleX,
-        double scaleY)
-    {
-        double centerX = (w + 0.5) * scaleX;
-        double centerY = (h + 0.5) * scaleY;
-
-        if (_useRotatedBoxes)
-        {
-            // RBOX format: 4 distances from pixel to box edges + angle
-            double d0 = NumOps.ToDouble(geometry[0, 0, h, w]) * scaleY; // top
-            double d1 = NumOps.ToDouble(geometry[0, 1, h, w]) * scaleX; // right
-            double d2 = NumOps.ToDouble(geometry[0, 2, h, w]) * scaleY; // bottom
-            double d3 = NumOps.ToDouble(geometry[0, 3, h, w]) * scaleX; // left
-            double angle = NumOps.ToDouble(geometry[0, 4, h, w]);
-
-            // Compute rotated rectangle corners
-            double boxHeight = d0 + d2;
-            double boxWidth = d1 + d3;
-
-            double cos = Math.Cos(angle);
-            double sin = Math.Sin(angle);
-
-            // Box center offset from pixel
-            double offsetX = (d1 - d3) / 2;
-            double offsetY = (d2 - d0) / 2;
-
-            double cx = centerX + offsetX * cos - offsetY * sin;
-            double cy = centerY + offsetX * sin + offsetY * cos;
-
-            // Compute 4 corners
-            double hw = boxWidth / 2;
-            double hh = boxHeight / 2;
-
-            return new List<(double X, double Y)>
-            {
-                (cx - hw * cos + hh * sin, cy - hw * sin - hh * cos), // top-left
-                (cx + hw * cos + hh * sin, cy + hw * sin - hh * cos), // top-right
-                (cx + hw * cos - hh * sin, cy + hw * sin + hh * cos), // bottom-right
-                (cx - hw * cos - hh * sin, cy - hw * sin + hh * cos)  // bottom-left
-            };
-        }
-        else
-        {
-            // QUAD format: 8 offsets to 4 corners
-            var points = new List<(double X, double Y)>();
-            for (int i = 0; i < 4; i++)
-            {
-                double offsetX = NumOps.ToDouble(geometry[0, i * 2, h, w]) * scaleX;
-                double offsetY = NumOps.ToDouble(geometry[0, i * 2 + 1, h, w]) * scaleY;
-                points.Add((centerX + offsetX, centerY + offsetY));
-            }
-            return points;
-        }
     }
 
     /// <inheritdoc/>
     protected override long GetHeadParameterCount()
-        => _stages.Sum(s => s.Reduce.GetParameterCount() + s.ReduceNorm.GetParameterCount() + s.Fuse.GetParameterCount() + s.FuseNorm.GetParameterCount())
-           + _finalConv.GetParameterCount() + _finalNorm.GetParameterCount() + _scoreHead.GetParameterCount() + _geometryHead.GetParameterCount();
-
-    private IEnumerable<(Action<BinaryWriter> Write, Action<BinaryReader> Read)> HeadParts()
-    {
-        foreach (var (reduce, reduceNorm, fuse, fuseNorm) in _stages)
-        {
-            yield return (reduce.WriteParameters, reduce.ReadParameters);
-            yield return (reduceNorm.WriteParameters, reduceNorm.ReadParameters);
-            yield return (fuse.WriteParameters, fuse.ReadParameters);
-            yield return (fuseNorm.WriteParameters, fuseNorm.ReadParameters);
-        }
-        yield return (_finalConv.WriteParameters, _finalConv.ReadParameters);
-        yield return (_finalNorm.WriteParameters, _finalNorm.ReadParameters);
-        yield return (_scoreHead.WriteParameters, _scoreHead.ReadParameters);
-        yield return (_geometryHead.WriteParameters, _geometryHead.ReadParameters);
-    }
+        => NormalizedConvolutions.Sum(part => part.Conv.GetParameterCount() + part.Norm.GetParameterCount())
+           + _scoreHead.GetParameterCount() + _geometryHead.GetParameterCount();
 
     /// <inheritdoc/>
+    /// <remarks>
+    /// Reads this library's own files and the VGG16-BN checkpoint of SakuraRiven/EAST (<c>east_vgg16.pth</c>), given as a path or an
+    /// address.
+    /// </remarks>
     public override async Task LoadWeightsAsync(string pathOrUrl, CancellationToken cancellationToken = default)
     {
-        byte[] data;
-        if (pathOrUrl.StartsWith("http://", StringComparison.OrdinalIgnoreCase) ||
-            pathOrUrl.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
+        string path = await DetectorCheckpoint.ResolveFileAsync(new WeightDownloader(), pathOrUrl, cancellationToken).ConfigureAwait(false);
+        if (DetectorCheckpoint.IsTorch(path))
         {
-            using var download = AiDotNet.Helpers.SharedHttp.WithTimeout(AiDotNet.Helpers.SharedHttp.DefaultTimeout, cancellationToken);
-            data = await SharedHttp.Downloads.GetByteArrayWithCancellationAsync(pathOrUrl, download.Token).ConfigureAwait(false);
-        }
-        else
-        {
-            // Use Task.Run for net471 compatibility (ReadAllBytesAsync not available)
-            data = await Task.Run(() => File.ReadAllBytes(pathOrUrl), cancellationToken).ConfigureAwait(false);
+            DetectorCheckpoint.Load(path, Name, "merge.conv1.weight", LoadTorchWeights,
+                name => name.EndsWith("num_batches_tracked", StringComparison.Ordinal));
+            return;
         }
 
-        using var stream = new MemoryStream(data);
+        using var stream = File.OpenRead(path);
         using var reader = new BinaryReader(stream);
-
-        int magic = reader.ReadInt32();
-        if (magic != 0x45415354) // "EAST" in ASCII
-            throw new InvalidDataException($"Invalid EAST model file. Expected magic 0x45415354, got 0x{magic:X8}");
+        if (reader.ReadInt32() != WeightFileMagic) throw new InvalidDataException("This is not an EAST weight file: its first bytes are different.");
         int version = reader.ReadInt32();
-        if (version != 2)
-            throw new InvalidDataException($"Unsupported EAST model version: {version} (this build reads version 2, the VGG16 network).");
-        bool useRotatedBoxes = reader.ReadBoolean();
-        if (useRotatedBoxes != _useRotatedBoxes)
-            throw new InvalidOperationException(
-                $"EAST configuration mismatch. Expected useRotatedBoxes={_useRotatedBoxes}, got {useRotatedBoxes}.");
-
+        if (version != WeightFileVersion)
+            throw DetectorCheckpoint.UnsupportedVersion("EAST", version, WeightFileVersion, (1, "0.235.0 or earlier"), (2, "0.236.0 or later"));
+        string shape = reader.ReadString();
+        if (shape != WeightFileShape)
+            throw new InvalidDataException($"The weight file holds an EAST with {shape}, but this model has {WeightFileShape}.");
+        RestartWeightAveraging();
+        EnsureDeferredShapesResolved();
         EnsureBackbone.ReadParameters(reader);
-        foreach (var part in HeadParts()) part.Read(reader);
+        foreach (var (conv, norm) in NormalizedConvolutions)
+        {
+            conv.ReadParameters(reader);
+            norm.ReadParameters(reader);
+        }
+        _scoreHead.ReadParameters(reader);
+        _geometryHead.ReadParameters(reader);
     }
+
+    // Everything that decides the shape or the meaning of the weights.
+    private string WeightFileShape => FormattableString.Invariant(
+        $"{(_settings.ResNet is { } variant ? $"{variant}" : _settings.BatchNormalization ? "VGG16-BN" : "VGG16")}, {(_settings.RotatedBoxes ? $"rotated boxes up to {_settings.MaximumDistance} pixels" : "quadrilaterals")}");
 
     /// <inheritdoc/>
     public override void SaveWeights(string path)
     {
+        EnsureDeferredShapesResolved();
         using var stream = File.Create(path);
         using var writer = new BinaryWriter(stream);
-        writer.Write(0x45415354); // "EAST" in ASCII
-        writer.Write(2);          // version 2: the VGG16 network
-        writer.Write(_useRotatedBoxes);
+        writer.Write(WeightFileMagic);
+        writer.Write(WeightFileVersion);
+        writer.Write(WeightFileShape);
         EnsureBackbone.WriteParameters(writer);
-        foreach (var part in HeadParts()) part.Write(writer);
+        foreach (var (conv, norm) in NormalizedConvolutions)
+        {
+            conv.WriteParameters(writer);
+            norm.WriteParameters(writer);
+        }
+        _scoreHead.WriteParameters(writer);
+        _geometryHead.WriteParameters(writer);
     }
 
     /// <summary>
-    /// Elementwise Sigmoid, delegated to the engine.
+    /// Loads a state dict of SakuraRiven/EAST. It has the distances and the angle in two layers, the distances in the order top,
+    /// bottom, left, right, and an angle that turns the rectangle back, which is this model's with the opposite sign:
+    /// <c>sigmoid(-x) - 0.5 = -(sigmoid(x) - 0.5)</c>.
     /// </summary>
-    /// <remarks>
-    /// This was a scalar loop that read each element out to <c>double</c> and wrote a fresh
-    /// tensor. Arithmetically identical, but it severed the autodiff tape: the gradient chain
-    /// stopped here, so every trainable layer UPSTREAM of this call received no gradient and
-    /// silently never trained. The engine op records itself on the tape.
-    /// </remarks>
-    private Tensor<T> ApplySigmoid(Tensor<T> x) => Engine.Sigmoid(x);
-
-    private Tensor<T> BilinearUpsample(Tensor<T> x, int targetH, int targetW)
-        // Asymmetric bilinear (src = dst * in / out, no half-pixel offset), as the loop it replaces.
-        => CvTensorOps<T>.ResizeBilinearAsymmetric(x, targetH, targetW);
-
-    // Merges consecutive (row-major) regions whose boxes overlap by more than the threshold: vertices are
-    // averaged by score, and the merged score is the sum of the parts.
-    private List<TextRegion<T>> LocalityAwareMerge(List<TextRegion<T>> regions, double iouThreshold)
+    internal void LoadTorchWeights(ModelLoading.TorchTensorSource source)
     {
-        var merged = new List<TextRegion<T>>();
-        List<(double X, double Y)>? polygon = null;
-        double polygonScore = 0, angleSum = 0;
-        // Unweighted fallbacks for a merge whose scores sum to zero (only reachable with a 0.0 confidence
-        // threshold): a score-weighted average there divides by zero and yields non-finite vertices and angle.
-        double angleUnweightedSum = 0;
-        int parts = 0;
-
-        void Flush()
+        if (EnsureBackbone is not VGG16Backbone<T> vgg || !_settings.BatchNormalization || !_settings.RotatedBoxes)
+            throw new InvalidOperationException($"The published weights are for VGG16-BN with rotated boxes, and this EAST has {WeightFileShape}.");
+        RestartWeightAveraging();
+        EnsureDeferredShapesResolved();
+        vgg.LoadTorchWeights(source.WithPrefix("extractor."));
+        var convolutions = NormalizedConvolutions;
+        for (int i = 0; i < convolutions.Length; i++)
         {
-            if (polygon is null) return;
-            var region = TextRegion<T>.FromPolygon(
-                polygon.Select(p => (NumOps.FromDouble(p.X), NumOps.FromDouble(p.Y))).ToList(),
-                NumOps.FromDouble(polygonScore));
-            region.RegionType = TextRegionType.Word;
-            if (_useRotatedBoxes)
-                region.RotationAngle = polygonScore > 0 ? angleSum / polygonScore : angleUnweightedSum / parts;
-            merged.Add(region);
+            var (conv, norm) = convolutions[i];
+            TorchParameters.Conv2d(conv.Layer, source, $"merge.conv{i + 1}.weight", conv.Layer.GetFilters().Shape.ToArray(), $"merge.conv{i + 1}.bias");
+            TorchParameters.BatchNorm(norm.Layer, source, $"merge.bn{i + 1}.", conv.Layer.GetFilters().Shape[0]);
         }
-
-        foreach (var next in regions)
-        {
-            double s = NumOps.ToDouble(next.Confidence);
-            var points = next.Polygon?.Select(v => (X: NumOps.ToDouble(v.X), Y: NumOps.ToDouble(v.Y))).ToList();
-            if (points is null || points.Count == 0) continue;
-
-            // Overlap of the quadrilaterals themselves, as LANMS does: their axis-aligned boxes overlap for rotated
-            // neighbouring words whose quadrilaterals are disjoint, which merged them.
-            if (polygon is not null && polygon.Count == points.Count
-                && Metrics.TextDetectionMetrics<double>.PolygonIoU(polygon, points) > iouThreshold)
-            {
-                double total = polygonScore + s;
-                if (total > 0)
-                {
-                    for (int k = 0; k < polygon.Count; k++)
-                        polygon[k] = ((polygon[k].X * polygonScore + points[k].X * s) / total,
-                                      (polygon[k].Y * polygonScore + points[k].Y * s) / total);
-                }
-                else
-                {
-                    // Every part so far scored zero: average the vertices with equal weight per part.
-                    for (int k = 0; k < polygon.Count; k++)
-                        polygon[k] = ((polygon[k].X * parts + points[k].X) / (parts + 1),
-                                      (polygon[k].Y * parts + points[k].Y) / (parts + 1));
-                }
-                polygonScore = total;
-                angleSum += s * next.RotationAngle;
-                angleUnweightedSum += next.RotationAngle;
-                parts++;
-                continue;
-            }
-
-            Flush();
-            polygon = points;
-            polygonScore = s;
-            angleSum = s * next.RotationAngle;
-            angleUnweightedSum = next.RotationAngle;
-            parts = 1;
-        }
-
-        Flush();
-        return merged;
-    }
-
-    // The decoded quadrilateral in doubles, or null when a region carries no polygon.
-    private List<(double X, double Y)>? PolygonOf(TextRegion<T> region)
-    {
-        var polygon = region.Polygon?.Select(v => (X: NumOps.ToDouble(v.X), Y: NumOps.ToDouble(v.Y))).ToList();
-        return polygon is { Count: >= 3 } ? polygon : null;
-    }
-
-    // Polygon IoU when both regions carry their quadrilateral (always, for EAST's own output); box IoU otherwise.
-    private double RegionIoU(TextRegion<T> a, TextRegion<T> b)
-        => PolygonOf(a) is { } pa && PolygonOf(b) is { } pb
-            ? Metrics.TextDetectionMetrics<double>.PolygonIoU(pa, pb)
-            : ComputeBoxIoU(a.Box, b.Box);
-
-    // Even-odd ray casting: whether a point lies inside a simple polygon.
-    private static bool Contains(List<(double X, double Y)> polygon, double x, double y)
-    {
-        bool inside = false;
-        for (int i = 0, j = polygon.Count - 1; i < polygon.Count; j = i++)
-        {
-            var (xi, yi) = polygon[i];
-            var (xj, yj) = polygon[j];
-            if ((yi > y) != (yj > y) && x < ((xj - xi) * (y - yi) / (yj - yi)) + xi)
-                inside = !inside;
-        }
-        return inside;
-    }
-
-    // Mean score-map value over the cells whose centres fall inside the region's quadrilateral (its box when it has
-    // none): averaging the whole axis-aligned box of a rotated word diluted the score with background corners.
-    private double MeanScoreInside(TextRegion<T> region, Tensor<T> score, double scaleX, double scaleY)
-    {
-        var quadrilateral = PolygonOf(region);
-        var (left, top, right, bottom) = region.Box.ToXYXY();
-        double sum = 0;
-        int count = 0;
-        // Only cells whose centre (i + 0.5) * scale can lie in [low, high] are visited, instead of the whole map
-        // for every region (up to 1000 regions x 6,400 cells at the default size). The inclusive centre test
-        // below stays the source of truth; the bounds are widened by one cell so rounding cannot drop a cell.
-        int hMin = Math.Max(0, (int)Math.Floor(top / scaleY - 0.5) - 1);
-        int hMax = Math.Min(score.Shape[2] - 1, (int)Math.Ceiling(bottom / scaleY - 0.5) + 1);
-        int wMin = Math.Max(0, (int)Math.Floor(left / scaleX - 0.5) - 1);
-        int wMax = Math.Min(score.Shape[3] - 1, (int)Math.Ceiling(right / scaleX - 0.5) + 1);
-        for (int h = hMin; h <= hMax; h++)
-            for (int w = wMin; w <= wMax; w++)
-            {
-                double cx = (w + 0.5) * scaleX, cy = (h + 0.5) * scaleY;
-                if (cx < left || cx > right || cy < top || cy > bottom) continue;
-                if (quadrilateral is not null && !Contains(quadrilateral, cx, cy)) continue;
-                sum += NumOps.ToDouble(score[0, 0, h, w]);
-                count++;
-            }
-        return count > 0 ? sum / count : 0.0;
-    }
-
-    private List<TextRegion<T>> ApplyTextNMS(List<TextRegion<T>> regions, double iouThreshold)
-    {
-        if (regions.Count == 0)
-            return regions;
-
-        var sorted = regions.OrderByDescending(r => NumOps.ToDouble(r.Confidence)).ToList();
-        var selected = new List<TextRegion<T>>();
-        var used = new bool[sorted.Count];
-
-        for (int i = 0; i < sorted.Count; i++)
-        {
-            if (used[i]) continue;
-
-            selected.Add(sorted[i]);
-            used[i] = true;
-
-            for (int j = i + 1; j < sorted.Count; j++)
-            {
-                if (used[j]) continue;
-
-                double iou = RegionIoU(sorted[i], sorted[j]);
-                if (iou > iouThreshold)
-                {
-                    used[j] = true;
-                }
-            }
-        }
-
-        return selected;
-    }
-
-    private double ComputeBoxIoU(BoundingBox<T> a, BoundingBox<T> b)
-    {
-        double ax1 = NumOps.ToDouble(a.X1);
-        double ay1 = NumOps.ToDouble(a.Y1);
-        double ax2 = NumOps.ToDouble(a.X2);
-        double ay2 = NumOps.ToDouble(a.Y2);
-
-        double bx1 = NumOps.ToDouble(b.X1);
-        double by1 = NumOps.ToDouble(b.Y1);
-        double bx2 = NumOps.ToDouble(b.X2);
-        double by2 = NumOps.ToDouble(b.Y2);
-
-        double intersectX1 = Math.Max(ax1, bx1);
-        double intersectY1 = Math.Max(ay1, by1);
-        double intersectX2 = Math.Min(ax2, bx2);
-        double intersectY2 = Math.Min(ay2, by2);
-
-        double intersectW = Math.Max(0, intersectX2 - intersectX1);
-        double intersectH = Math.Max(0, intersectY2 - intersectY1);
-        double intersect = intersectW * intersectH;
-
-        double areaA = (ax2 - ax1) * (ay2 - ay1);
-        double areaB = (bx2 - bx1) * (by2 - by1);
-        double union = areaA + areaB - intersect;
-
-        return union > 0 ? intersect / union : 0;
+        TorchParameters.Conv2d(_scoreHead.Layer, source, "output.conv1.weight", new[] { 1, FinalChannels, 1, 1 }, "output.conv1.bias");
+        double[] distances = source.Read("output.conv2.weight", new[] { 4, FinalChannels, 1, 1 }), distanceBiases = source.Read("output.conv2.bias", new[] { 4 });
+        double[] angle = source.Read("output.conv3.weight", new[] { 1, FinalChannels, 1, 1 }), angleBias = source.Read("output.conv3.bias", new[] { 1 });
+        var order = new[] { 0, 3, 1, 2 }; // top, right, bottom, left
+        var weights = order.SelectMany(i => distances.Skip(i * FinalChannels).Take(FinalChannels)).Concat(angle.Select(v => -v)).ToArray();
+        var biases = order.Select(i => distanceBiases[i]).Concat(angleBias.Select(v => -v)).ToArray();
+        TorchParameters.Conv2d(_geometryHead.Layer, ModelLoading.TorchTensorSource.From((name, _) => name == "weight" ? weights : biases),
+            "weight", new[] { GeometryChannels, FinalChannels, 1, 1 }, "bias");
     }
 }

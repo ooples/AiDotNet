@@ -127,10 +127,8 @@ public readonly struct CubicBezierCurve<T>
     /// vertices as equally spaced in t pulls the fitted curve toward the densely-annotated stretch.
     /// </para>
     /// <para>
-    /// The fit is UNCONSTRAINED — the end control points are solved for rather than pinned to the first
-    /// and last input points. Pinning them is a common shortcut that forces the curve through two
-    /// possibly-noisy annotation vertices and pushes that error into the interior control points, which
-    /// are what the detector has to regress.
+    /// The first and the last point are the curve's end control points, as in ABCNet's paper (Liu et al. 2020, Sec. 2.1.1); least squares
+    /// finds the two between them.
     /// </para>
     /// <para>
     /// WHAT THIS DOES NOT PROMISE, because chord length is a heuristic for the unknown true parameter:
@@ -143,10 +141,8 @@ public readonly struct CubicBezierCurve<T>
     /// chord length is proportional to <c>t</c> — a straight edge, which is the common rectangular case.
     /// </para>
     /// <para>
-    /// Fewer than four points cannot determine four control points, so the normal equations are
-    /// singular. Rather than fail, the system is solved in a least-norm sense by falling back to a
-    /// degree-raised interpretation of the available points, which is exact for the 2-point (straight
-    /// segment) case that a rectangular text instance produces.
+    /// Two or three points do not determine both inner control points. Of the curves that fit them equally well, the result is the one
+    /// whose inner control points are nearest to the thirds of the straight line between the ends; for two points that is the line.
     /// </para>
     /// </remarks>
     public static CubicBezierCurve<T> Fit(IReadOnlyList<(double X, double Y)> points)
@@ -157,49 +153,34 @@ public readonly struct CubicBezierCurve<T>
 
         var t = ChordLengthParameters(points);
 
-        // Normal equations: (M^T M) P = M^T Q, with M the m x 4 Bernstein design matrix.
-        var ata = new double[ControlPointCount, ControlPointCount];
-        var atqx = new double[ControlPointCount];
-        var atqy = new double[ControlPointCount];
-
+        // Normal equations of the inner control points, for their offsets from the thirds of the straight line between the ends. A tiny
+        // ridge keeps them solvable where the points leave the offsets open, and pulls those to zero.
+        var (first, last) = (points[0], points[points.Count - 1]);
+        var one = (X: first.X + ((last.X - first.X) / 3), Y: first.Y + ((last.Y - first.Y) / 3));
+        var two = (X: first.X + ((last.X - first.X) * 2 / 3), Y: first.Y + ((last.Y - first.Y) * 2 / 3));
+        const double ridge = 1e-9;
+        double a11 = ridge, a12 = 0, a22 = ridge, x1 = 0, x2 = 0, y1 = 0, y2 = 0;
         for (int i = 0; i < points.Count; i++)
         {
             var b = BernsteinBasis(t[i]);
-            for (int r = 0; r < ControlPointCount; r++)
-            {
-                for (int c = 0; c < ControlPointCount; c++) ata[r, c] += b[r] * b[c];
-                atqx[r] += b[r] * points[i].X;
-                atqy[r] += b[r] * points[i].Y;
-            }
+            double x = points[i].X - (b[0] * first.X) - (b[1] * one.X) - (b[2] * two.X) - (b[3] * last.X);
+            double y = points[i].Y - (b[0] * first.Y) - (b[1] * one.Y) - (b[2] * two.Y) - (b[3] * last.Y);
+            a11 += b[1] * b[1];
+            a12 += b[1] * b[2];
+            a22 += b[2] * b[2];
+            x1 += b[1] * x;
+            x2 += b[2] * x;
+            y1 += b[1] * y;
+            y2 += b[2] * y;
         }
-
-        // With fewer than 4 distinct parameters the normal matrix is rank-deficient. A tiny Tikhonov
-        // ridge toward the straight-line control points keeps it solvable while leaving the
-        // well-determined case numerically unchanged (the ridge is 1e-9 against diagonal entries of
-        // order 1). It is NOT a general regularizer — it exists only to make the degenerate case
-        // produce the straight segment those points actually describe.
-        var (sx, sy) = (points[0].X, points[0].Y);
-        var (ex, ey) = (points[points.Count - 1].X, points[points.Count - 1].Y);
-        const double ridge = 1e-9;
-        for (int r = 0; r < ControlPointCount; r++)
+        double determinant = (a11 * a22) - (a12 * a12);
+        return new CubicBezierCurve<T>(new[]
         {
-            double frac = r / (double)(ControlPointCount - 1);
-            ata[r, r] += ridge;
-            atqx[r] += ridge * (sx + ((ex - sx) * frac));
-            atqy[r] += ridge * (sy + ((ey - sy) * frac));
-        }
-
-        double[] px = SolveFourByFour(ata, atqx);
-        double[] py = SolveFourByFour(ata, atqy);
-
-        var control = new (double X, double Y)[ControlPointCount];
-        for (int i = 0; i < ControlPointCount; i++) control[i] = (px[i], py[i]);
-        return new CubicBezierCurve<T>(control);
+            first, (one.X + (((a22 * x1) - (a12 * x2)) / determinant), one.Y + (((a22 * y1) - (a12 * y2)) / determinant)),
+            (two.X + (((a11 * x2) - (a12 * x1)) / determinant), two.Y + (((a11 * y2) - (a12 * y1)) / determinant)), last,
+        });
     }
 
-    /// <summary>
-    /// Cumulative chord-length parameters in <c>[0, 1]</c>, one per input point.
-    /// </summary>
     private static double[] ChordLengthParameters(IReadOnlyList<(double X, double Y)> points)
     {
         var cumulative = new double[points.Count];
@@ -234,53 +215,4 @@ public readonly struct CubicBezierCurve<T>
     /// partial pivoting is what keeps the fit stable when a text instance is nearly straight — the case
     /// where the interior basis columns become close to collinear.
     /// </remarks>
-    private static double[] SolveFourByFour(double[,] a, double[] b)
-    {
-        const int n = ControlPointCount;
-        var m = new double[n, n + 1];
-        for (int r = 0; r < n; r++)
-        {
-            for (int c = 0; c < n; c++) m[r, c] = a[r, c];
-            m[r, n] = b[r];
-        }
-
-        for (int col = 0; col < n; col++)
-        {
-            int pivot = col;
-            for (int r = col + 1; r < n; r++)
-                if (Math.Abs(m[r, col]) > Math.Abs(m[pivot, col])) pivot = r;
-
-            if (Math.Abs(m[pivot, col]) < 1e-300)
-            {
-                throw new InvalidOperationException(
-                    "The Bezier fit's normal equations are singular even after regularization; the "
-                    + "input points do not determine a curve.");
-            }
-
-            if (pivot != col)
-            {
-                for (int c = col; c <= n; c++) (m[col, c], m[pivot, c]) = (m[pivot, c], m[col, c]);
-            }
-
-            for (int r = col + 1; r < n; r++)
-            {
-                // No exact-zero shortcut on `factor`: a magnitude test cannot stand in for one
-                // (a 1e-300 factor against a 1e300 pivot row still contributes), and at 4x4 the
-                // skip saves five multiply-subtracts. Always eliminate.
-                //
-                // RE-APPLIED: this fix landed in c52dc3e9d and the #1995 merge reverted it.
-                double factor = m[r, col] / m[col, col];
-                for (int c = col; c <= n; c++) m[r, c] -= factor * m[col, c];
-            }
-        }
-
-        var x = new double[n];
-        for (int r = n - 1; r >= 0; r--)
-        {
-            double sum = m[r, n];
-            for (int c = r + 1; c < n; c++) sum -= m[r, c] * x[c];
-            x[r] = sum / m[r, r];
-        }
-        return x;
-    }
 }

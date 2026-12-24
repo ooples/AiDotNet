@@ -34,12 +34,19 @@ public abstract class ObjectDetectionTestBase<T> : DetectionModelTestBase<T>
     /// <summary>Generated options factory for a bounded positive fixture; normal defaults stay unchanged.</summary>
     protected abstract ObjectDetectorBase<T> CreatePositiveObjectDetector(ObjectDetectionOptions<T> options);
 
+    /// <summary>Whether the detector takes its dimensions from <see cref="ObjectDetectionOptions{T}.Detr"/>.</summary>
+    protected virtual bool ReadsDetrOptions => false;
+
+    private ObjectDetectionOptions<T> PositiveOptions() => ReadsDetrOptions
+        ? ObjectDetectionPositiveFixture<T>.CreateDetrOptions()
+        : ObjectDetectionPositiveFixture<T>.CreateOptions();
+
     /// <summary>Used only by generated models that implement the real typed training capability.</summary>
     protected void VerifySemanticDetectionTraining()
     {
         foreach (bool emptyTargets in new[] { false, true })
         {
-            using var detector = CreatePositiveObjectDetector(ObjectDetectionPositiveFixture<T>.CreateOptions());
+            using var detector = CreatePositiveObjectDetector(PositiveOptions());
             switch (detector)
             {
                 case AiDotNet.ComputerVision.Detection.ObjectDetection.DETR.DETR<T>:
@@ -114,6 +121,8 @@ public abstract class ObjectDetectionTestBase<T> : DetectionModelTestBase<T>
         double expected = recorded is not null ? double.NaN : IndependentSigmoidSetObjective(logits, boxes, queries, classes,
             emptyTargets ? -1 : goldClass, gold, varifocal);
 
+        if (detector is AiDotNet.ComputerVision.Detection.ObjectDetection.DETR.RTDETR<T> recording) recording.KeepsTrainingRecord = true;
+        if (detector is AiDotNet.ComputerVision.Detection.ObjectDetection.DETR.DINO<T> recordingDino) recordingDino.KeepsTrainingRecord = true;
         if (trainingStep is null) training.TrainDetections(input, batch);
         else trainingStep(input, batch);
         if (recorded is not null) expected = IndependentDetrObjective(recorded(), logits, boxes, queries, classes, emptyTargets ? -1 : goldClass, gold, varifocal);
@@ -131,7 +140,7 @@ public abstract class ObjectDetectionTestBase<T> : DetectionModelTestBase<T>
     /// <summary>
     /// Checks one Faster R-CNN or Cascade R-CNN step on the live model. Proposal sampling is random here, so the exact
     /// objective values are checked against independent oracles in TwoStageDetectionLossTests; this invariant proves
-    /// the real training route: one image per step is enforced before any update, the recorded loss is finite and
+    /// the real training route: a batch the model cannot train on is refused before any update, the recorded loss is finite and
     /// positive, the proposal network moves, and with objects present the detection stages move as well.
     /// </summary>
     internal static void VerifyTwoStageSemanticStep(ObjectDetectorBase<T> detector, bool emptyTargets)
@@ -139,13 +148,12 @@ public abstract class ObjectDetectionTestBase<T> : DetectionModelTestBase<T>
         var training = Assert.IsAssignableFrom<AiDotNet.Interfaces.IDetectionTrainingModel<T>>(detector);
         var ops = MathHelper.GetNumericOperations<T>();
 
+        // Cascade R-CNN takes one image per step; Faster R-CNN takes any number, each with its own targets.
         using var twoImages = new Tensor<T>(new[] { 2, 3, 64, 64 });
-        var twoTargets = new AiDotNet.ComputerVision.Detection.DetectionTrainingBatch<T>(new[]
-        {
-            Array.Empty<AiDotNet.ComputerVision.Detection.DetectionTrainingTarget<T>>(),
-            Array.Empty<AiDotNet.ComputerVision.Detection.DetectionTrainingTarget<T>>()
-        });
-        Assert.Throws<ArgumentException>(() => training.TrainDetections(twoImages, twoTargets));
+        bool onePerStep = detector is AiDotNet.ComputerVision.Detection.ObjectDetection.RCNN.CascadeRCNN<T>;
+        var refused = new AiDotNet.ComputerVision.Detection.DetectionTrainingBatch<T>(Enumerable.Range(0, onePerStep ? 2 : 1)
+            .Select(_ => Array.Empty<AiDotNet.ComputerVision.Detection.DetectionTrainingTarget<T>>()).ToArray());
+        Assert.Throws<ArgumentException>(() => training.TrainDetections(twoImages, refused));
         Assert.Equal(0, ops.ToDouble(detector.GetLastLoss()));
 
         using var input = new Tensor<T>(new[] { 1, 3, 64, 64 });
@@ -173,7 +181,7 @@ public abstract class ObjectDetectionTestBase<T> : DetectionModelTestBase<T>
         {
             string stageField = detector is AiDotNet.ComputerVision.Detection.ObjectDetection.RCNN.CascadeRCNN<T>
                 ? "::_stages"
-                : "::_fcClassifier";
+                : "::_boxHead";
             Assert.Contains(moved, id => id.Contains(stageField));
         }
     }
@@ -330,9 +338,8 @@ public abstract class ObjectDetectionTestBase<T> : DetectionModelTestBase<T>
         if (matched < 0) return classification;
         var predicted = Box(matched);
         double boxL1 = predicted.Zip(gold, (left, right) => Math.Abs(left - right)).Sum();
-        const double stabilizer = 1e-7; // Engine GIoU loss contract, as in IndependentDetrBoxObjective.
         var (intersection, union, enclosure) = Overlap(predicted, gold);
-        double giouLoss = 1 - intersection / (union + stabilizer) + (enclosure - union) / (enclosure + stabilizer);
+        double giouLoss = 1 - intersection / union + (enclosure - union) / enclosure;
         return classification + 5 * boxL1 + 2 * giouLoss;
     }
 
@@ -406,13 +413,12 @@ public abstract class ObjectDetectionTestBase<T> : DetectionModelTestBase<T>
         }
 
         double boxTerms = 0;
-        const double stabilizer = 1e-7;
         foreach (int query in positives)
         {
             var predicted = boxes.Skip(query * 4).Take(4).ToArray();
             double l1 = predicted.Zip(gold, (left, right) => Math.Abs(left - right)).Sum();
             var (intersection, union, enclosure) = Overlap(predicted, gold);
-            boxTerms += 5 * l1 + 2 * (1 - intersection / (union + stabilizer) + (enclosure - union) / (enclosure + stabilizer));
+            boxTerms += 5 * l1 + 2 * (1 - intersection / union + (enclosure - union) / enclosure);
         }
         return (classification + boxTerms) / positives.Length;
     }
@@ -482,8 +488,9 @@ public abstract class ObjectDetectionTestBase<T> : DetectionModelTestBase<T>
         const double learningRate = 1e-4, weightDecay = 1e-4, adamEpsilon = 1e-8;
         static double AdamWFirstStep(double p0, double g) => p0 - learningRate * g / (Math.Abs(g) + adamEpsilon) - learningRate * weightDecay * p0;
         double denominator = emptyTargets ? 5 : 1 + 49 * 0.1;
-        double expectedLoss = Math.Log(3) + (emptyTargets ? 0 : IndependentDetrBoxObjective(
-            Enumerable.Repeat(boxCoordinate, 4).ToArray(), targetBox));
+        // Every decoder layer adds the same loss, because the zeroed layers all give the same outputs.
+        double expectedLoss = ObjectDetectionPositiveFixture<T>.DetrLayers * (Math.Log(3) + (emptyTargets ? 0 : IndependentDetrBoxObjective(
+            Enumerable.Repeat(boxCoordinate, 4).ToArray(), targetBox)));
         double tolerance = typeof(T) == typeof(float) ? 2e-5 : 2e-8;
         Assert.InRange(Math.Abs(expectedLoss - ops.ToDouble(detector.GetLastLoss())), 0, tolerance);
         double parameterTolerance = typeof(T) == typeof(float) ? 2e-7 : 2e-8;
@@ -521,8 +528,7 @@ public abstract class ObjectDetectionTestBase<T> : DetectionModelTestBase<T>
         double union = predicted[2] * predicted[3] + target[2] * target[3] - intersection;
         double enclosure = (Math.Max(p[2], t[2]) - Math.Min(p[0], t[0]))
             * (Math.Max(p[3], t[3]) - Math.Min(p[1], t[1]));
-        const double stabilityEpsilon = 1e-7; // Existing engine GIoU contract, not a loss correction.
-        double giou = 1 - intersection / (union + stabilityEpsilon) + (enclosure - union) / (enclosure + stabilityEpsilon);
+        double giou = 1 - intersection / union + (enclosure - union) / enclosure;
         double l1 = predicted.Zip(target, (left, right) => Math.Abs(left - right)).Sum();
         return 5 * l1 + 2 * giou;
     }
@@ -552,14 +558,24 @@ public abstract class ObjectDetectionTestBase<T> : DetectionModelTestBase<T>
         // No TensorArena: an arena returns nothing until it is disposed, so one held across a hundred training steps
         // keeps every step's tensors. Measured on Cascade R-CNN: 1.2 GB more live heap per step inside an arena (26 GB
         // by step 20, then OutOfMemory), against a flat ~3.9 GB without one.
-        using var detector = CreatePositiveObjectDetector(ObjectDetectionPositiveFixture<T>.CreateOptions());
+        var options = PositiveOptions();
+        if (options.Detr is { } detr)
+        {
+            // DETR's published recipe fine-tunes a pretrained backbone; from random weights the authors' own code does not
+            // learn this image reliably with it. Without dropout and with the backbone at the full rate it learns it with
+            // each of 8 seeds, in at most 50 steps; the budget is twice that. The rule was fixed before the runs and is
+            // recorded in tools/reference-data/detr_learning_image.py. DETR's defaults stay the published ones.
+            detr.Dropout = 0;
+            detr.BackboneLearningRate = 1e-4;
+        }
+        using var detector = CreatePositiveObjectDetector(options);
         var training = Assert.IsAssignableFrom<AiDotNet.Interfaces.IDetectionTrainingModel<T>>(detector);
         var ops = MathHelper.GetNumericOperations<T>();
         const int size = 64;
 
         // Two solid rectangles on a dark background, each in a colour of its own, so the class is visible in the
         // pixels: class 0 red at (6, 8)-(26, 30), class 1 green at (34, 30)-(58, 58). Detect reads [0, 255] pixels
-        // and normalizes them; TrainDetections reads network input, the same image in [0, 1].
+        // and normalizes them; TrainDetections reads network input, the same image after the detector's own preprocessing.
         // YOLOv9 and YOLOv10 get two objects of one size and 140 steps: ultralytics 8.4.253 itself never learned class 0 of
         // the other detectors' image with YOLOv10n (4 seeds, 200 steps), and needed up to 180 steps with YOLOv9t. The rule was fixed
         // before the runs: the first of four listed images that ultralytics learns with every one of 8 seeds of both models
@@ -567,19 +583,30 @@ public abstract class ObjectDetectionTestBase<T> : DetectionModelTestBase<T>
         // the image nor the budget may be adapted to this library's result.
         bool dualHeadYolo = detector is AiDotNet.ComputerVision.Detection.ObjectDetection.YOLO.YOLOv9<T>
             or AiDotNet.ComputerVision.Detection.ObjectDetection.YOLO.YOLOv10<T>;
-        int stepBudget = dualHeadYolo ? 140 : OverfitStepBudget;
+        // The authors' RT-DETR and DINO learn this image with their published recipes and each of 8 seeds, in at most 25 and 20
+        // steps, chosen by the same rule in tools/reference-data/rtdetr_learning_image.py and dino_learning_image.py.
+        int stepBudget = detector switch
+        {
+            _ when dualHeadYolo => 140,
+            AiDotNet.ComputerVision.Detection.ObjectDetection.DETR.RTDETR<T> => 50,
+            AiDotNet.ComputerVision.Detection.ObjectDetection.DETR.DINO<T> => 40,
+            _ => OverfitStepBudget
+        };
         var objects = dualHeadYolo
             ? new[] { (Class: 0, Left: 4, Top: 20, Right: 28, Bottom: 44), (Class: 1, Left: 36, Top: 20, Right: 60, Bottom: 44) }
             : new[] { (Class: 0, Left: 6, Top: 8, Right: 26, Bottom: 30), (Class: 1, Left: 34, Top: 30, Right: 58, Bottom: 58) };
         var pixels = new Tensor<T>(new[] { 1, 3, size, size });
-        var network = new Tensor<T>(new[] { 1, 3, size, size });
         foreach (var o in objects)
             for (int y = o.Top; y < o.Bottom; y++)
                 for (int x = o.Left; x < o.Right; x++)
                 {
                     pixels[0, o.Class, y, x] = ops.FromDouble(255);
-                    network[0, o.Class, y, x] = ops.One;
                 }
+        var preprocess = typeof(ObjectDetectorBase<T>).GetMethod("Preprocess",
+            System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic, null, new[] { typeof(Tensor<T>) }, null)
+            ?? throw new MissingMethodException("Preprocess");
+        var network = Assert.IsType<Tensor<T>>(preprocess.Invoke(detector, new object[] { pixels }));
+        Assert.Equal(new[] { 1, 3, size, size }, network.Shape.ToArray());
 
         var batch = new AiDotNet.ComputerVision.Detection.DetectionTrainingBatch<T>(new[]
         {
@@ -629,7 +656,7 @@ public abstract class ObjectDetectionTestBase<T> : DetectionModelTestBase<T>
     {
         await Task.Yield();
         using var arena = TensorArena.Create();
-        using var detector = CreatePositiveObjectDetector(ObjectDetectionPositiveFixture<T>.CreateOptions());
+        using var detector = CreatePositiveObjectDetector(PositiveOptions());
         ObjectDetectionPositiveFixture<T>.Verify(detector);
     }
 

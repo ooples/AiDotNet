@@ -76,14 +76,7 @@ public partial class SceneTextReader<T> : ModelBase<T, Tensor<T>, Tensor<T>>
         // Initialize detector based on options
         var detectionOptions = new TextDetectionOptions<T>
         {
-            Architecture = options.DetectionModel switch
-            {
-                TextDetectionModel.CRAFT => TextDetectionArchitecture.CRAFT,
-                TextDetectionModel.EAST => TextDetectionArchitecture.EAST,
-                TextDetectionModel.DBNet => TextDetectionArchitecture.DBNet,
-                _ => TextDetectionArchitecture.DBNet
-            },
-            ConfidenceThreshold = options.ConfidenceThreshold,
+            ConfidenceThreshold = NumOps.ToDouble(options.ConfidenceThreshold),
             RandomSeed = options.RandomSeed
         };
 

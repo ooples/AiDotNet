@@ -7237,8 +7237,8 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
     /// </para>
     /// <para>
     /// Uses the LINEAR reading of Layers, which is correct for the overwhelming majority of models and
-    /// wrong for branched ones - exactly the case that produced ABCNet's false conv -> dense report. A
-    /// model that declares a LayerGraph should validate through its own runs instead; ABCNet does.
+    /// wrong for branched ones - exactly the case that produced the first ABCNet's false conv -> dense report. A
+    /// model that declares a LayerGraph should validate through its own runs instead.
     /// </para>
     /// </remarks>
     /// <summary>
@@ -7252,7 +7252,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
     /// exactly this and none was a defect: TRIE pairs the VISUAL encoder's last convolution with the TEXT
     /// encoder's first dense; VideoMAE pairs the classification head with the first layer of the
     /// reconstruction decoder; SAM2's own factory says "other branches must be created separately";
-    /// ABCNet's recognition branch is entered through a permute+reshape.
+    /// the first ABCNet's recognition branch was entered through a permute+reshape.
     /// </para>
     /// <para>
     /// A flat list cannot distinguish a branch boundary from a genuine mismatch - the information is not

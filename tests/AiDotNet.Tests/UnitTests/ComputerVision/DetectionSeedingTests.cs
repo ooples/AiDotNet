@@ -134,7 +134,7 @@ public sealed class DetectionSeedingTests
         }), Image(3, 64, 64)),
         "DBNet" => (new DBNet<double>(new TextDetectionOptions<double>
         {
-            InputSize = new[] { 64, 64 }, Size = ModelSize.Nano, RandomSeed = seed
+            InputSize = new[] { 64, 64 }, RandomSeed = seed
         }), Image(3, 64, 64)),
         "CRNN" => (new CRNN<double>(new OCROptions<double>
         {

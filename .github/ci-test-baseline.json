@@ -321,9 +321,6 @@
                          "identity":  "AiDotNet.Tests.ModelFamilyTests.Generated.ABCLayerTests::AiDotNet.Tests.ModelFamilyTests.Generated.ABCLayerTests.Serialize_Deserialize_ShouldPreserveBehavior"
                      },
                      {
-                         "identity":  "AiDotNet.Tests.ModelFamilyTests.Generated.ABCNetTests::AiDotNet.Tests.ModelFamilyTests.Generated.ABCNetTests.DifferentInputs_AfterTraining_ShouldProduceDifferentOutputs"
-                     },
-                     {
                          "identity":  "AiDotNet.Tests.ModelFamilyTests.Generated.ABINetTests::AiDotNet.Tests.ModelFamilyTests.Generated.ABINetTests.MoreData_ShouldNotDegrade"
                      },
                      {

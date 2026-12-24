@@ -68,6 +68,17 @@ public class TextRegion<T>
     public TextRegionType RegionType { get; set; } = TextRegionType.Word;
 
     /// <summary>
+    /// What the text says, or null when the model only finds text. Empty when a model that reads text saw no character here.
+    /// </summary>
+    public string? Text { get; set; }
+
+    /// <summary>
+    /// The control points of the cubic Bezier curves along the text, or null for a model without them: four along the upper side and then
+    /// four along the lower one, both from left to right.
+    /// </summary>
+    public IReadOnlyList<(T X, T Y)>? ControlPoints { get; set; }
+
+    /// <summary>
     /// Creates a new text region.
     /// </summary>
     public TextRegion(BoundingBox<T> box, T confidence)
@@ -133,43 +144,20 @@ public enum TextRegionType
 /// <typeparam name="T">The numeric type used for calculations.</typeparam>
 public class TextDetectionOptions<T>
 {
-    private static readonly INumericOperations<T> NumOps =
-        Tensors.Helpers.MathHelper.GetNumericOperations<T>();
+    /// <summary>
+    /// Backbone network, or null for the one the model was published with. A backbone the model cannot use is an error.
+    /// </summary>
+    public BackboneType? Backbone { get; set; }
 
     /// <summary>
-    /// Text detection architecture to use.
+    /// Size [height, width] an image is resized to, or null for the way the model was published with.
     /// </summary>
-    public TextDetectionArchitecture Architecture { get; set; } = TextDetectionArchitecture.DBNet;
+    public int[]? InputSize { get; set; }
 
     /// <summary>
-    /// Backbone network type.
+    /// Minimum confidence for text to be found, from 0 to 1, or null for the model's published value.
     /// </summary>
-    public BackboneType Backbone { get; set; } = BackboneType.ResNet50;
-
-    /// <summary>
-    /// Model size variant.
-    /// </summary>
-    public ModelSize Size { get; set; } = ModelSize.Medium;
-
-    /// <summary>
-    /// Input image size (height, width).
-    /// </summary>
-    public int[] InputSize { get; set; } = new[] { 640, 640 };
-
-    /// <summary>
-    /// Minimum confidence threshold for text detection.
-    /// </summary>
-    public T ConfidenceThreshold { get; set; } = NumOps.FromDouble(0.5);
-
-    /// <summary>
-    /// Threshold for text/background binarization.
-    /// </summary>
-    public T BinaryThreshold { get; set; } = NumOps.FromDouble(0.3);
-
-    /// <summary>
-    /// Polygon simplification threshold.
-    /// </summary>
-    public double PolygonSimplificationEpsilon { get; set; } = 0.002;
+    public double? ConfidenceThreshold { get; set; }
 
     /// <summary>
     /// Maximum number of detections.
@@ -177,39 +165,11 @@ public class TextDetectionOptions<T>
     public int MaxDetections { get; set; } = 1000;
 
     /// <summary>
-    /// Whether to detect at multiple scales.
-    /// </summary>
-    public bool UseMultiScale { get; set; } = false;
-
-    /// <summary>
-    /// Whether to use pretrained weights.
-    /// </summary>
-    public bool UsePretrained { get; set; } = true;
-
-    /// <summary>
-    /// URL for pretrained weights.
-    /// </summary>
-    public string? WeightsUrl { get; set; }
-
-    /// <summary>
     /// Seed for weight initialization, so two models built from equal options start from equal weights.
     /// Default: 42, matching <see cref="AiDotNet.Models.Options.ObjectDetectionOptions{T}.Seed"/>.
     /// Null leaves initialization unseeded.
     /// </summary>
     public int? RandomSeed { get; set; } = 42;
-}
-
-/// <summary>
-/// Text detection architecture types.
-/// </summary>
-public enum TextDetectionArchitecture
-{
-    /// <summary>CRAFT: Character Region Awareness for Text detection.</summary>
-    CRAFT,
-    /// <summary>EAST: Efficient and Accurate Scene Text detector.</summary>
-    EAST,
-    /// <summary>DBNet: Differentiable Binarization Network.</summary>
-    DBNet
 }
 
 /// <summary>
@@ -247,7 +207,13 @@ public abstract partial class TextDetectorBase<T> : VisionTaskModelBase<T>, AiDo
     /// <summary>
     /// Gets the default minimum confidence a text region needs to be reported.
     /// </summary>
-    public double ConfidenceThreshold => NumOps.ToDouble(Options.ConfidenceThreshold);
+    public double ConfidenceThreshold => Options.ConfidenceThreshold ?? PublishedConfidenceThreshold;
+
+    /// <summary>The threshold the model was published with.</summary>
+    private protected virtual double PublishedConfidenceThreshold => 0.5;
+
+    /// <summary>The size the network sees of an image: the configured one, or the way the model was published with.</summary>
+    private protected virtual (int Height, int Width) NetworkSize(int imageHeight, int imageWidth) => ConfiguredInputSize() ?? (640, 640);
 
     /// <summary>Creates a new text detector.</summary>
     protected TextDetectorBase(TextDetectionOptions<T> options)
@@ -268,7 +234,7 @@ public abstract partial class TextDetectorBase<T> : VisionTaskModelBase<T>, AiDo
     /// <param name="image">Input image tensor [1, channels, height, width].</param>
     /// <returns>Text detection result.</returns>
     public virtual TextDetectionResult<T> Detect(Tensor<T> image)
-        => Detect(image, NumOps.ToDouble(Options.ConfidenceThreshold));
+        => Detect(image, ConfidenceThreshold);
 
     /// <summary>
     /// Detects text regions in one image with a custom confidence threshold.
@@ -293,7 +259,7 @@ public abstract partial class TextDetectorBase<T> : VisionTaskModelBase<T>, AiDo
     /// <param name="images">Input image tensor [batch, channels, height, width].</param>
     /// <returns>One result per image, in batch order.</returns>
     public virtual IReadOnlyList<TextDetectionResult<T>> DetectBatch(Tensor<T> images)
-        => DetectBatch(images, NumOps.ToDouble(Options.ConfidenceThreshold));
+        => DetectBatch(images, ConfidenceThreshold);
 
     /// <summary>
     /// Detects text regions in every image of a batch with a custom confidence threshold.
@@ -309,7 +275,7 @@ public abstract partial class TextDetectorBase<T> : VisionTaskModelBase<T>, AiDo
         int originalHeight = images.Shape[2];
         int originalWidth = images.Shape[3];
 
-        var batchOutputs = Forward(Preprocess(images));
+        var batchOutputs = ForwardForDetection(Preprocess(images));
         var results = new List<TextDetectionResult<T>>(batchSize);
         for (int i = 0; i < batchSize; i++)
         {
@@ -340,7 +306,7 @@ public abstract partial class TextDetectorBase<T> : VisionTaskModelBase<T>, AiDo
 
     private Tensor<T> PreprocessCore(Tensor<T> image)
     {
-        var (height, width) = GetValidatedInputSize();
+        var (height, width) = NetworkSize(image.Shape[image.Rank - 2], image.Shape[image.Rank - 1]);
         // Keep the original asymmetric pixel mapping, but execute through the selected engine so
         // prediction/training share inference's pixel domain without forcing GPU data onto the CPU
         // or cutting the gradient path to an upstream image-producing model.
@@ -349,12 +315,14 @@ public abstract partial class TextDetectorBase<T> : VisionTaskModelBase<T>, AiDo
         return Engine.TensorMultiplyScalar(resized, NumOps.FromDouble(1.0 / 255.0));
     }
 
-    private (int Height, int Width) GetValidatedInputSize()
+    /// <summary><see cref="TextDetectionOptions{T}.InputSize"/>, checked, or null when it is not set.</summary>
+    private protected (int Height, int Width)? ConfiguredInputSize()
     {
         // InputSize is publicly mutable: validate at each consuming boundary and return the
         // validated values rather than reading the caller-owned array again after validation.
         var inputSize = Options.InputSize;
-        if (inputSize is null || inputSize.Length != 2)
+        if (inputSize is null) return null;
+        if (inputSize.Length != 2)
         {
             throw new ArgumentException(
                 "InputSize must contain exactly two positive dimensions [height, width].",
@@ -377,6 +345,15 @@ public abstract partial class TextDetectorBase<T> : VisionTaskModelBase<T>, AiDo
     /// Forward pass through the network.
     /// </summary>
     protected abstract List<Tensor<T>> Forward(Tensor<T> input);
+
+    /// <summary>The outputs <see cref="PostProcess"/> reads, where that is not everything <see cref="Forward"/> gives.</summary>
+    private protected virtual List<Tensor<T>> ForwardForDetection(Tensor<T> input) => Forward(input);
+
+    /// <summary>The outputs <see cref="TextDetectionLoss"/> reads, where it needs others than <see cref="Forward"/> gives.</summary>
+    private protected virtual List<Tensor<T>> ForwardForLoss(Tensor<T> input) => Forward(input);
+
+    /// <summary>The targets of a training step with what the model itself has to find out about them, before the step starts.</summary>
+    internal virtual TextDetectionTrainingBatch CompleteTargets(Tensor<T> images, TextDetectionTrainingBatch targets) => targets;
 
     /// <summary>
     /// Post-processes network outputs to get text regions.
@@ -411,86 +388,6 @@ public abstract partial class TextDetectorBase<T> : VisionTaskModelBase<T>, AiDo
     /// Saves model weights.
     /// </summary>
     public abstract void SaveWeights(string path);
-
-    /// <summary>
-    /// Converts polygon points to a minimum area rotated rectangle.
-    /// </summary>
-    protected (double cx, double cy, double width, double height, double angle)
-        FitMinAreaRect(List<(double X, double Y)> points)
-    {
-        if (points.Count < 4)
-            return (0, 0, 0, 0, 0);
-
-        // Simple axis-aligned bounding box (could be extended to rotated rect)
-        double minX = points.Min(p => p.X);
-        double maxX = points.Max(p => p.X);
-        double minY = points.Min(p => p.Y);
-        double maxY = points.Max(p => p.Y);
-
-        double cx = (minX + maxX) / 2;
-        double cy = (minY + maxY) / 2;
-        double width = maxX - minX;
-        double height = maxY - minY;
-
-        return (cx, cy, width, height, 0);
-    }
-
-    /// <summary>
-    /// Simplifies a polygon using Douglas-Peucker algorithm.
-    /// </summary>
-    protected List<(double X, double Y)> SimplifyPolygon(
-        List<(double X, double Y)> points,
-        double epsilon)
-    {
-        if (points.Count <= 4)
-            return points;
-
-        // Find point with max distance from line between first and last
-        double maxDist = 0;
-        int maxIdx = 0;
-
-        var start = points[0];
-        var end = points[^1];
-
-        for (int i = 1; i < points.Count - 1; i++)
-        {
-            double dist = PerpendicularDistance(points[i], start, end);
-            if (dist > maxDist)
-            {
-                maxDist = dist;
-                maxIdx = i;
-            }
-        }
-
-        if (maxDist > epsilon)
-        {
-            var left = SimplifyPolygon(points.Take(maxIdx + 1).ToList(), epsilon);
-            var right = SimplifyPolygon(points.Skip(maxIdx).ToList(), epsilon);
-
-            return left.Take(left.Count - 1).Concat(right).ToList();
-        }
-
-        return new List<(double X, double Y)> { start, end };
-    }
-
-    private double PerpendicularDistance(
-        (double X, double Y) point,
-        (double X, double Y) lineStart,
-        (double X, double Y) lineEnd)
-    {
-        double dx = lineEnd.X - lineStart.X;
-        double dy = lineEnd.Y - lineStart.Y;
-        double length = Math.Sqrt(dx * dx + dy * dy);
-
-        if (length < 1e-10)
-            return Math.Sqrt(
-                (point.X - lineStart.X) * (point.X - lineStart.X) +
-                (point.Y - lineStart.Y) * (point.Y - lineStart.Y));
-
-        return Math.Abs(
-            dy * point.X - dx * point.Y + lineEnd.X * lineStart.Y - lineEnd.Y * lineStart.X
-        ) / length;
-    }
 
     #region ModelBase Overrides
 
@@ -528,8 +425,9 @@ public abstract partial class TextDetectorBase<T> : VisionTaskModelBase<T>, AiDo
         if (targets.ImageCount != batch)
             throw new ArgumentException($"{targets.ImageCount} target lists for a batch of {batch} images.", nameof(targets));
         int height = images.Shape[images.Rank - 2], width = images.Shape[images.Rank - 1];
+        targets = CompleteTargets(images, targets);
         TrainWithTargets<List<Tensor<T>>, TextDetectionTrainingBatch>(images, targets,
-            input => Forward(Preprocess(input)),
+            input => ForwardForLoss(Preprocess(input)),
             (outputs, batchTargets) => TextDetectionLoss(outputs, batchTargets, width, height));
     }
 
@@ -551,23 +449,14 @@ public abstract partial class TextDetectorBase<T> : VisionTaskModelBase<T>, AiDo
     {
         int batch = perImageChannels.Count, channels = perImageChannels[0].Length;
         int height = perImageChannels[0][0].GetLength(0), width = perImageChannels[0][0].GetLength(1);
-        var tensor = new Tensor<T>(new[] { batch, channels, height, width });
+        int cells = height * width;
+        var values = new double[batch * channels * cells];
         for (int b = 0; b < batch; b++)
             for (int ch = 0; ch < channels; ch++)
-                for (int y = 0; y < height; y++)
-                    for (int x = 0; x < width; x++)
-                        tensor[b, ch, y, x] = NumOps.FromDouble(perImageChannels[b][ch][y, x]);
+                Buffer.BlockCopy(perImageChannels[b][ch], 0, values, ((b * channels) + ch) * cells * sizeof(double), cells * sizeof(double));
+        var tensor = new Tensor<T>(new[] { batch, channels, height, width });
+        AiDotNet.Helpers.ConversionsHelper.FromDoubles<T>(values, tensor.AsWritableSpan());
         return tensor;
-    }
-
-    /// <summary>Elementwise binary cross-entropy of probabilities <paramref name="p"/> against <paramref name="y"/>, clamped away from 0 and 1.</summary>
-    protected Tensor<T> BinaryCrossEntropyMap(Tensor<T> p, Tensor<T> y)
-    {
-        var clamped = Engine.TensorClamp(p, NumOps.FromDouble(1e-6), NumOps.FromDouble(1 - 1e-6));
-        var ones = Engine.TensorAddScalar(Engine.TensorMultiplyScalar(y, NumOps.Zero), NumOps.One);
-        var positive = Engine.TensorMultiply(y, Engine.TensorLog(clamped));
-        var negative = Engine.TensorMultiply(Engine.TensorSubtract(ones, y), Engine.TensorLog(Engine.TensorSubtract(ones, clamped)));
-        return Engine.TensorMultiplyScalar(Engine.TensorAdd(positive, negative), NumOps.FromDouble(-1.0));
     }
 
     /// <summary>
@@ -600,7 +489,7 @@ public abstract partial class TextDetectorBase<T> : VisionTaskModelBase<T>, AiDo
     {
         get
         {
-            var (height, width) = GetValidatedInputSize();
+            var (height, width) = NetworkSize(640, 640);
             return new[] { 1, InputChannels, height, width };
         }
     }

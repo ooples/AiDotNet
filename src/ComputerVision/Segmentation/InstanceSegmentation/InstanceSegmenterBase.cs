@@ -140,7 +140,21 @@ public class InstanceSegmentationOptions<T>
     /// <summary>
     /// Confidence threshold for detection.
     /// </summary>
-    public T ConfidenceThreshold { get; set; } = NumOps.FromDouble(0.5);
+    /// <remarks>Left unset, Mask R-CNN uses torchvision's 0.05.</remarks>
+    public T ConfidenceThreshold
+    {
+        get => _confidenceThreshold;
+        set
+        {
+            _confidenceThreshold = value;
+            HasConfidenceThreshold = true;
+        }
+    }
+
+    private T _confidenceThreshold = NumOps.FromDouble(0.5);
+
+    /// <summary>Whether <see cref="ConfidenceThreshold"/> was set.</summary>
+    internal bool HasConfidenceThreshold { get; private set; }
 
     /// <summary>
     /// NMS threshold for suppression.
@@ -160,7 +174,24 @@ public class InstanceSegmentationOptions<T>
     /// <summary>
     /// Input image size [height, width].
     /// </summary>
-    public int[] InputSize { get; set; } = new[] { 640, 640 };
+    /// <remarks>
+    /// For Mask R-CNN the two values are the shortest and the longest side an image is resized to; left unset, they are
+    /// torchvision's 800 and 1333.
+    /// </remarks>
+    public int[] InputSize
+    {
+        get => _inputSize;
+        set
+        {
+            _inputSize = value;
+            HasInputSize = true;
+        }
+    }
+
+    private int[] _inputSize = { 640, 640 };
+
+    /// <summary>Whether <see cref="InputSize"/> was set.</summary>
+    internal bool HasInputSize { get; private set; }
 
     /// <summary>
     /// Whether to use pretrained weights.
@@ -188,6 +219,12 @@ public class InstanceSegmentationOptions<T>
     /// models trained with the R-CNN objectives, such as Mask R-CNN. Null uses the published settings.
     /// </summary>
     public AiDotNet.ComputerVision.Detection.Losses.TwoStageDetectionLossOptions? TwoStageLoss { get; set; }
+
+    /// <summary>
+    /// Proposal and anchor settings of Mask R-CNN, or null for its published values. Any other instance segmenter throws a
+    /// <see cref="NotSupportedException"/> when built with them.
+    /// </summary>
+    public AiDotNet.Models.Options.RcnnOptions? Rcnn { get; set; }
 }
 
 /// <summary>
@@ -231,6 +268,8 @@ public abstract partial class InstanceSegmenterBase<T> : ModelBase<T, Tensor<T>,
     protected InstanceSegmenterBase(InstanceSegmentationOptions<T> options)
     {
         Options = options ?? throw new ArgumentNullException(nameof(options));
+        if (options.Rcnn is not null && !SupportsRcnnOptions)
+            throw new NotSupportedException($"{GetType().Name} does not read InstanceSegmentationOptions.Rcnn; leave it null.");
         // Arm the per-layer initialization seed scope before the derived constructor builds any layer
         // (the same root-model contract ObjectDetectorBase, TextDetectorBase and OCRBase follow). Every
         // layer, the BackboneLayerShims adapters' inner layers, and the necks and heads that draw from
@@ -239,6 +278,21 @@ public abstract partial class InstanceSegmenterBase<T> : ModelBase<T, Tensor<T>,
         AiDotNet.NeuralNetworks.Layers.LayerInitializationSeedScope.ResetForModelConstruction(Options.RandomSeed);
         AiDotNet.NeuralNetworks.Layers.LayerInitializationSeedScope.OfferSeedToNestedBackbone();
     }
+
+    /// <summary>Whether the model reads <see cref="InstanceSegmentationOptions{T}.Rcnn"/>.</summary>
+    private protected virtual bool SupportsRcnnOptions => false;
+
+    /// <summary>The trainable tensors a training step leaves as they are. None by default.</summary>
+    internal virtual IEnumerable<Tensor<T>> FrozenTensors() => Array.Empty<Tensor<T>>();
+
+    /// <summary>The model's own training optimizer. Null, the default, is plain SGD at <see cref="TrainingLearningRate"/>.</summary>
+    private protected virtual IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? CreateTrainingOptimizer() => null;
+
+    // Kept for the life of the model, so its momentum carries from step to step; a rebuilt copy starts fresh.
+    [AiDotNet.Attributes.Scratch]
+    private IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? _trainingOptimizer;
+
+    private IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? TrainingOptimizer => _trainingOptimizer ??= CreateTrainingOptimizer();
 
     [AiDotNet.Attributes.Scratch]
     private protected bool IsTrainingMode;
@@ -310,7 +364,8 @@ public abstract partial class InstanceSegmenterBase<T> : ModelBase<T, Tensor<T>,
                         x, Forward, DataOutputIndices, expectedOutput, out predictionCount)
                     : CvTensorOps<T>.ConcatenateTrainableOutputs(
                         Forward(x), DataOutputIndices, expectedOutput, out predictionCount),
-                (predicted, target) => CvTensorOps<T>.MeanSquaredErrorOverPredictions(predicted, target, predictionCount)));
+                (predicted, target) => CvTensorOps<T>.MeanSquaredErrorOverPredictions(predicted, target, predictionCount),
+                TrainingOptimizer));
         }
         finally
         {
@@ -333,7 +388,7 @@ public abstract partial class InstanceSegmenterBase<T> : ModelBase<T, Tensor<T>,
         try
         {
             RecordTrainingLoss(TensorModelTrainer<T>.StepWithTargets(
-                this, input, targets, NumOps.FromDouble(TrainingLearningRate), forward, loss));
+                this, input, targets, NumOps.FromDouble(TrainingLearningRate), forward, loss, TrainingOptimizer));
         }
         finally
         {

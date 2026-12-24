@@ -73,7 +73,7 @@ public sealed class LayerNode<T>
 /// <typeparam name="T">The numeric type used for calculations.</typeparam>
 /// <remarks>
 /// <para>
-/// WHY THIS EXISTS. The flat <c>Layers</c> list cannot express what these models actually do. ABCNet has
+/// WHY THIS EXISTS. The flat <c>Layers</c> list cannot express what these models actually do. A text spotter has
 /// two detection heads reading one backbone, and a permute-plus-flatten between its last convolution and
 /// its dense head. A positional walk of that list therefore reports mismatches that are not real, and — far
 /// worse — the inherited sequential training path computes the WRONG GRAPH while raising nothing.

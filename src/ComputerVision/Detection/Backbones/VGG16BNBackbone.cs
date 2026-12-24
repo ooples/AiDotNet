@@ -85,16 +85,18 @@ public partial class VGG16BNBackbone<T> : NeuralNetworkBase<T>, IDetectionBackbo
     {
         VGG16BNBackboneOptions.OrDefault(options).Validate();
         IActivationFunction<T>? linear = null; // the ReLU follows the batch norm, not the conv
+        // CRAFT starts from ImageNet weights; without them its code draws every kernel by Xavier's uniform rule with zero biases.
+        var xavier = new AiDotNet.Initialization.XavierUniformConvolutionStrategy<T>();
         _blocks = BlockChannels
             .Select(block => block
-                .Select(channels => (new ConvolutionalLayer<T>(channels, 3, 1, 1, linear),
+                .Select(channels => (new ConvolutionalLayer<T>(channels, 3, 1, 1, linear, xavier),
                                      new BatchNormalizationLayer<T>()))
                 .ToArray())
             .ToList();
         _pools = Enumerable.Range(0, 4).Select(_ => new MaxPoolingLayer<T>(2, 2)).ToList();
         // fc6 has no activation: CRAFT's slice5 is MaxPool(3, 1, 1), Conv(dilation 6), Conv(1x1) with nothing between.
-        _fc6 = new DilatedConvolutionalLayer<T>(1024, 3, 6, 1, 6, activation: new IdentityActivation<T>());
-        _fc7 = new ConvolutionalLayer<T>(1024, 1, 1, 0, linear);
+        _fc6 = new DilatedConvolutionalLayer<T>(1024, 3, 6, 1, 6, activation: new IdentityActivation<T>(), initializationStrategy: xavier);
+        _fc7 = new ConvolutionalLayer<T>(1024, 1, 1, 0, linear, xavier);
         EnsureArchitectureInitialized();
 
         // Layers are created in training mode; a new backbone predicts, so its batch norms must start on
@@ -161,12 +163,7 @@ public partial class VGG16BNBackbone<T> : NeuralNetworkBase<T>, IDetectionBackbo
         }
 
         // slice5: 0 is the stride-1 max pool, 1 is fc6 (dilated 3x3), 2 is fc7 (1x1).
-        _fc6.MaterializeParameters();
-        var fc6 = _fc6.GetTrainableParameters();
-        source.CopyTo("slice5.1.weight", fc6[0].Shape.ToArray(), fc6[0]);
-        source.CopyTo("slice5.1.bias", new[] { fc6[1].Length }, fc6[1]);
-        Engine.InvalidatePersistentTensor(fc6[0]);
-        Engine.InvalidatePersistentTensor(fc6[1]);
+        TextDetection.CraftWeights.Conv(source, _fc6, "slice5.1");
         _fc7.MaterializeParameters();
         AiDotNet.TextToSpeech.CodecBased.TorchParameters.Conv2d(_fc7, source, "slice5.2.weight", _fc7.GetFilters().Shape.ToArray(),
             "slice5.2.bias");

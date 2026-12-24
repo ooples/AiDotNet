@@ -9,16 +9,14 @@ using Xunit;
 namespace AiDotNet.Tests.UnitTests.ComputerVision;
 
 /// <summary>
-/// EAST post-processing works on each word's quadrilateral: locality-aware merging, NMS and rescoring decided overlap
-/// and averaged scores over the axis-aligned box instead, so neighbouring rotated words were merged or suppressed and
-/// background corners diluted their confidence.
+/// EAST's post-processing measures overlap between the words' quadrilaterals. Measured between their axis-aligned boxes,
+/// neighbouring rotated words would merge or suppress each other.
 /// </summary>
 public class EastRotatedWordTests
 {
     private sealed class Probe : EAST<double>
     {
-        public Probe() : base(new TextDetectionOptions<double> { InputSize = new[] { 64, 64 }, Size = ModelSize.Nano },
-            useRotatedBoxes: false)
+        public Probe() : base(new EASTOptions<double> { UseRotatedBoxes = false })
         {
         }
 
@@ -45,26 +43,26 @@ public class EastRotatedWordTests
     }
 
     [Fact(Timeout = 120000)]
-    public async System.Threading.Tasks.Task Neighbouring_rotated_words_stay_separate_and_score_by_their_own_area()
+    public async System.Threading.Tasks.Task Neighbouring_rotated_words_stay_separate_and_score_by_their_own_pixels()
     {
         await System.Threading.Tasks.Task.Yield();
         const int cells = 10, size = 40;
-        const double scale = (double)size / cells;
+        const int stride = size / cells;
         var score = new Tensor<double>(new[] { 1, 1, cells, cells });
         var geometry = new Tensor<double>(new[] { 1, 8, cells, cells });
         int pixelsA = 0, pixelsB = 0;
         for (int h = 0; h < cells; h++)
             for (int w = 0; w < cells; w++)
             {
-                double cx = (w + 0.5) * scale, cy = (h + 0.5) * scale;
-                var word = Inside(WordA, cx, cy) ? WordA : Inside(WordB, cx, cy) ? WordB : null;
+                double x = w * stride, y = h * stride;
+                var word = Inside(WordA, x, y) ? WordA : Inside(WordB, x, y) ? WordB : null;
                 if (word is null) continue;
                 if (word == WordA) pixelsA++; else pixelsB++;
                 score[0, 0, h, w] = 1.0;
                 for (int k = 0; k < 4; k++)
                 {
-                    geometry[0, 2 * k, h, w] = (word[k].X - cx) / scale;
-                    geometry[0, (2 * k) + 1, h, w] = (word[k].Y - cy) / scale;
+                    geometry[0, 2 * k, h, w] = word[k].X - x;
+                    geometry[0, (2 * k) + 1, h, w] = word[k].Y - y;
                 }
             }
         Assert.True(pixelsA > 1 && pixelsB > 1, $"the fixture lit {pixelsA} and {pixelsB} pixels; each word needs several");
@@ -75,6 +73,6 @@ public class EastRotatedWordTests
         Assert.Equal(2, regions.Count);
         foreach (var region in regions)
             Assert.True(Math.Abs(region.Confidence - 1.0) < 1e-9,
-                $"a word scored {region.Confidence}: its confidence averaged cells outside its quadrilateral");
+                $"a word scored {region.Confidence} though each of its pixels scores 1");
     }
 }

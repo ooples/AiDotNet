@@ -58,20 +58,29 @@ internal static class ContrastiveDenoising<T>
     /// Builds the CDN queries for a batch (reference <c>prepare_for_cdn</c>). Returns null when no image has a
     /// target: the reference then adds no denoising queries and its denoising losses are zero.
     /// </summary>
+    /// <param name="rtDetr">
+    /// RT-DETR's version: <paramref name="denoisingQueries"/> divided by the most objects gives the groups at any budget, and
+    /// the slots an image leaves empty hold a zero box instead of a centred one. Without box noise the boxes stay as they are
+    /// instead of being taken to logit space.
+    /// </param>
     public static ContrastiveDenoisingPlan<T>? Plan(DetectionTrainingBatch<T> targets, int numClasses,
-        int denoisingQueries, double labelNoiseRatio, double boxNoiseScale, Random random)
+        int denoisingQueries, double labelNoiseRatio, double boxNoiseScale, Random random, bool rtDetr = false)
     {
-        var ops = MathHelper.GetNumericOperations<T>();
         int batch = targets.ImageCount;
         int singlePad = Enumerable.Range(0, batch).Max(b => targets[b].Count);
         if (singlePad == 0 || denoisingQueries <= 0) return null;
         int dnNumber = 2 * denoisingQueries;
-        int groups = dnNumber >= 100 ? dnNumber / (2 * singlePad) : Math.Max(1, dnNumber);
+        int groups = rtDetr || dnNumber >= 100 ? dnNumber / (2 * singlePad) : Math.Max(1, dnNumber);
         if (groups == 0) groups = 1;
         int pad = 2 * groups * singlePad;
         var labels = new int[batch * pad];
         var boxes = new double[batch * pad * 4];
+        bool logits = !rtDetr || boxNoiseScale > 0;
+        if (rtDetr && logits) for (int i = 0; i < boxes.Length; i++) boxes[i] = DetrEmbeddings.InverseSigmoid(0.0);
         var occupied = new bool[batch * pad];
+        // Each image's boxes, one (cx, cy, w, h) after the other.
+        var gold = Enumerable.Range(0, batch).Select(b => ConversionsHelper.ToDoubles<T>(targets[b]
+            .SelectMany(target => new[] { target.CenterX, target.CenterY, target.Width, target.Height }).ToArray())).ToArray();
 
         // Reference order: every (copy r, concatenated target) entry, copy-major; even copies are positive.
         for (int r = 0; r < 2 * groups; r++)
@@ -88,7 +97,7 @@ internal static class ContrastiveDenoising<T>
                     if (labelNoiseRatio > 0 && random.NextDouble() < labelNoiseRatio * 0.5) label = random.Next(numClasses);
                     labels[slot] = label;
 
-                    double cx = ops.ToDouble(gt.CenterX), cy = ops.ToDouble(gt.CenterY), w = ops.ToDouble(gt.Width), h = ops.ToDouble(gt.Height);
+                    double cx = gold[b][t * 4], cy = gold[b][(t * 4) + 1], w = gold[b][(t * 4) + 2], h = gold[b][(t * 4) + 3];
                     double[] corners = { cx - (w / 2), cy - (h / 2), cx + (w / 2), cy + (h / 2) };
                     if (boxNoiseScale > 0)
                     {
@@ -101,7 +110,7 @@ internal static class ContrastiveDenoising<T>
                         }
                     }
                     double[] noised = { (corners[0] + corners[2]) / 2, (corners[1] + corners[3]) / 2, corners[2] - corners[0], corners[3] - corners[1] };
-                    for (int c = 0; c < 4; c++) boxes[(slot * 4) + c] = DetrEmbeddings.InverseSigmoid(noised[c]);
+                    for (int c = 0; c < 4; c++) boxes[(slot * 4) + c] = logits ? DetrEmbeddings.InverseSigmoid(noised[c]) : noised[c];
                 }
             }
         }

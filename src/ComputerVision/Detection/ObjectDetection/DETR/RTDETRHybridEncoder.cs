@@ -1,28 +1,31 @@
-using System.IO;
 using AiDotNet.ActivationFunctions;
 using AiDotNet.ComputerVision.Detection.Backbones;
 using AiDotNet.Helpers;
+using AiDotNet.ModelLoading;
 using AiDotNet.Models.Parameters;
+using AiDotNet.NeuralNetworks.Layers;
 using AiDotNet.Tensors;
 using AiDotNet.Tensors.Engines;
-using AiDotNet.Tensors.Helpers;
 using AiDotNet.Tensors.LinearAlgebra;
+using AiDotNet.TextToSpeech.CodecBased;
 
 namespace AiDotNet.ComputerVision.Detection.ObjectDetection.DETR;
 
 /// <summary>
-/// The reference <c>ConvNormLayer</c>: a convolution with padding <c>(k - 1) / 2</c>, then BatchNorm
+/// The reference <c>ConvNormLayer</c>: a convolution without bias and with padding <c>(k - 1) / 2</c>, then BatchNorm
 /// (PyTorch defaults: eps 1e-5, momentum 0.1), then an optional SiLU.
 /// </summary>
 internal sealed class RtdetrConvNorm<T> : CvParameterModule<T>
 {
+    private readonly int _outChannels;
     private readonly Conv2D<T> _conv;
     private readonly BatchNorm2D<T> _norm;
     private readonly SiLUActivation<T>? _activation;
 
     public RtdetrConvNorm(int inChannels, int outChannels, int kernelSize, int stride = 1, bool silu = false)
     {
-        _conv = new Conv2D<T>(inChannels, outChannels, kernelSize, stride, (kernelSize - 1) / 2);
+        _outChannels = outChannels;
+        _conv = new Conv2D<T>(inChannels, outChannels, kernelSize, stride, (kernelSize - 1) / 2, bias: false);
         _norm = new BatchNorm2D<T>(outChannels);
         _activation = silu ? new SiLUActivation<T>() : null;
     }
@@ -35,12 +38,21 @@ internal sealed class RtdetrConvNorm<T> : CvParameterModule<T>
 
     public void SetTrainingMode(bool training) => _norm.SetTrainingMode(training);
 
+    /// <summary>The live BatchNorm scale.</summary>
+    internal Tensor<T> NormGamma => _norm.Gamma;
+
     /// <summary>The live BatchNorm shift (test access for controlled-weight fixtures).</summary>
     internal Tensor<T> NormBeta => _norm.Beta;
 
-    public void Write(BinaryWriter writer) { _conv.WriteParameters(writer); _norm.WriteParameters(writer); }
+    /// <summary>Loads the convolution <paramref name="conv"/> and the batch norm <paramref name="norm"/>.</summary>
+    internal void LoadTorchWeights(TorchTensorSource source, string conv, string norm)
+    {
+        YoloTorchWeights.Copy(source, conv + ".weight", _conv.Layer.GetFilters());
+        TorchParameters.BatchNorm(_norm.Layer, source, norm + ".", _outChannels);
+    }
 
-    public void Read(BinaryReader reader) { _conv.ReadParameters(reader); _norm.ReadParameters(reader); }
+    /// <summary>Loads a reference <c>ConvNormLayer</c>.</summary>
+    internal void LoadTorchWeights(TorchTensorSource source, string prefix) => LoadTorchWeights(source, prefix + ".conv", prefix + ".norm");
 
     protected override IEnumerable<IParameterSource<T>?> ParameterChildren() { yield return _conv; yield return _norm; }
 }
@@ -63,9 +75,11 @@ internal sealed class RtdetrRepVggBlock<T> : CvParameterModule<T>
 
     public void SetTrainingMode(bool training) { _conv3.SetTrainingMode(training); _conv1.SetTrainingMode(training); }
 
-    public void Write(BinaryWriter writer) { _conv3.Write(writer); _conv1.Write(writer); }
-
-    public void Read(BinaryReader reader) { _conv3.Read(reader); _conv1.Read(reader); }
+    internal void LoadTorchWeights(TorchTensorSource source, string prefix)
+    {
+        _conv3.LoadTorchWeights(source, prefix + ".conv1");
+        _conv1.LoadTorchWeights(source, prefix + ".conv2");
+    }
 
     protected override IEnumerable<IParameterSource<T>?> ParameterChildren() { yield return _conv3; yield return _conv1; }
 }
@@ -107,18 +121,12 @@ internal sealed class RtdetrCspRepLayer<T> : CvParameterModule<T>
         _conv3?.SetTrainingMode(training);
     }
 
-    public void Write(BinaryWriter writer)
+    internal void LoadTorchWeights(TorchTensorSource source, string prefix)
     {
-        _conv1.Write(writer); _conv2.Write(writer);
-        foreach (var block in _bottlenecks) block.Write(writer);
-        _conv3?.Write(writer);
-    }
-
-    public void Read(BinaryReader reader)
-    {
-        _conv1.Read(reader); _conv2.Read(reader);
-        foreach (var block in _bottlenecks) block.Read(reader);
-        _conv3?.Read(reader);
+        _conv1.LoadTorchWeights(source, prefix + ".conv1");
+        _conv2.LoadTorchWeights(source, prefix + ".conv2");
+        for (int i = 0; i < _bottlenecks.Count; i++) _bottlenecks[i].LoadTorchWeights(source, $"{prefix}.bottlenecks.{i}");
+        _conv3?.LoadTorchWeights(source, prefix + ".conv3");
     }
 
     protected override IEnumerable<IParameterSource<T>?> ParameterChildren()
@@ -131,8 +139,8 @@ internal sealed class RtdetrCspRepLayer<T> : CvParameterModule<T>
 }
 
 /// <summary>
-/// AIFI, the reference <c>TransformerEncoderLayer</c>: post-norm, GELU, no dropout. Self-attention uses
-/// <c>q = k = src + pos</c> and <c>v = src</c>. Initialization is <c>nn.MultiheadAttention</c>'s: Xavier
+/// AIFI, the reference <c>TransformerEncoderLayer</c>: post-norm with GELU. Self-attention uses
+/// <c>q = k = src + pos</c> and <c>v = src</c>. Initialization is <c>nn.MultiheadAttention</c>'s: one Xavier matrix for the
 /// in-projections with zero bias, and an out-projection with zero bias.
 /// </summary>
 internal sealed class RtdetrAifiLayer<T> : CvParameterModule<T>
@@ -148,7 +156,10 @@ internal sealed class RtdetrAifiLayer<T> : CvParameterModule<T>
     private readonly DetrLinear<T> _linear2;
     private readonly LayerNorm<T> _norm2;
 
-    public RtdetrAifiLayer(int dModel, int numHeads, int feedForward)
+    // After the attention, inside and after the feed-forward block, and on the attention weights.
+    private readonly List<LayerBase<T>> _dropouts = new();
+
+    public RtdetrAifiLayer(int dModel, int numHeads, int feedForward, double dropout)
     {
         if (dModel % numHeads != 0) throw new ArgumentException($"{dModel} is not divisible by {numHeads} heads.", nameof(numHeads));
         _dModel = dModel;
@@ -156,49 +167,58 @@ internal sealed class RtdetrAifiLayer<T> : CvParameterModule<T>
         _query = new DetrLinear<T>(dModel, dModel);
         _key = new DetrLinear<T>(dModel, dModel);
         _value = new DetrLinear<T>(dModel, dModel);
-        _query.XavierUniformZeroBias();
-        _key.XavierUniformZeroBias();
-        _value.XavierUniformZeroBias();
+        foreach (var projection in new[] { _query, _key, _value }) projection.XavierUniformZeroBias(fanOut: 3 * dModel);
         _output = new DetrLinear<T>(dModel, dModel);
         _output.Bias.Fill(MathHelper.GetNumericOperations<T>().Zero);
         _norm1 = new LayerNorm<T>(dModel, 1e-5);
         _linear1 = new DetrLinear<T>(dModel, feedForward);
         _linear2 = new DetrLinear<T>(feedForward, dModel);
         _norm2 = new LayerNorm<T>(dModel, 1e-5);
+        if (dropout > 0)
+            for (int i = 0; i < 4; i++) _dropouts.Add(new DropoutLayer<T>(dropout));
     }
+
+    internal IEnumerable<LayerBase<T>> Dropouts() => _dropouts;
+
+    private Tensor<T> Drop(int index, Tensor<T> x) => _dropouts.Count == 0 ? x : _dropouts[index].Forward(x);
 
     public Tensor<T> Forward(Tensor<T> source, Tensor<T> position)
     {
         var engine = AiDotNetEngine.Current;
-        int batch = source.Shape[0], tokens = source.Shape[1], headDim = _dModel / _numHeads;
         var withPosition = engine.TensorAdd(source, position);
+        var attended = Attend(_query.Forward(withPosition), _key.Forward(withPosition), _value.Forward(source));
+        var x = _norm1.Forward(engine.TensorAdd(source, Drop(0, _output.Forward(attended))));
+        // Exact (erf) GELU: the reference TransformerEncoderLayer uses nn.GELU(), not the tanh approximation.
+        var hidden = Drop(1, ActivationHelper.ExactGelu(_linear1.Forward(x), engine));
+        return _norm2.Forward(engine.TensorAdd(x, Drop(2, _linear2.Forward(hidden))));
+    }
+
+    private Tensor<T> Attend(Tensor<T> query, Tensor<T> key, Tensor<T> value)
+    {
+        int headDim = _dModel / _numHeads;
+        double scale = 1.0 / Math.Sqrt(headDim);
+        if (_dropouts.Count > 0)
+            return CvTensorOps<T>.MultiHeadAttention(query, key, value, _numHeads, scale, weightTransform: weights => Drop(3, weights));
+
+        var engine = AiDotNetEngine.Current;
+        int batch = query.Shape[0], tokens = query.Shape[1];
         Tensor<T> Heads(Tensor<T> x) => engine.TensorPermute(engine.Reshape(x, new[] { batch, tokens, _numHeads, headDim }), new[] { 0, 2, 1, 3 });
         // #2312: the attention weights are discarded here, so the fused tape-aware kernel
         // computes the same attention without materializing the [B, heads, tokens, tokens]
         // score matrix that dominates encoder memory at detection token counts.
-        var q = Heads(_query.Forward(withPosition));
-        var k = Heads(_key.Forward(withPosition));
-        var v = Heads(_value.Forward(source));
-        double scale = 1.0 / Math.Sqrt(headDim);
         var context = AiDotNet.Tensors.Engines.Compilation.GraphMode.IsActive
-            ? engine.ScaledDotProductAttention(q, k, v, mask: null, scale: scale, out _)
-            : engine.FlashAttention(q, k, v, scale, isCausal: false, out _, attentionBias: null);
-        var merged = engine.Reshape(engine.TensorPermute(context, new[] { 0, 2, 1, 3 }), new[] { batch, tokens, _dModel });
-        var x = _norm1.Forward(engine.TensorAdd(source, _output.Forward(merged)));
-        // Exact (erf) GELU: the reference TransformerEncoderLayer uses nn.GELU(), not the tanh approximation.
-        return _norm2.Forward(engine.TensorAdd(x, _linear2.Forward(ActivationHelper.ExactGelu(_linear1.Forward(x), engine))));
+            ? engine.ScaledDotProductAttention(Heads(query), Heads(key), Heads(value), mask: null, scale: scale, out _)
+            : engine.FlashAttention(Heads(query), Heads(key), Heads(value), scale, isCausal: false, out _, attentionBias: null);
+        return engine.Reshape(engine.TensorPermute(context, new[] { 0, 2, 1, 3 }), new[] { batch, tokens, _dModel });
     }
 
-    public void Write(BinaryWriter writer)
+    internal void LoadTorchWeights(TorchTensorSource source, string prefix)
     {
-        _query.Write(writer); _key.Write(writer); _value.Write(writer); _output.Write(writer);
-        _norm1.WriteParameters(writer); _linear1.Write(writer); _linear2.Write(writer); _norm2.WriteParameters(writer);
-    }
-
-    public void Read(BinaryReader reader)
-    {
-        _query.Read(reader); _key.Read(reader); _value.Read(reader); _output.Read(reader);
-        _norm1.ReadParameters(reader); _linear1.Read(reader); _linear2.Read(reader); _norm2.ReadParameters(reader);
+        DetrAttention<T>.LoadTorchWeights(source, prefix + ".self_attn", _query, _key, _value, _output);
+        _norm1.LoadTorchWeights(source, prefix + ".norm1");
+        _linear1.LoadTorchWeights(source, prefix + ".linear1");
+        _linear2.LoadTorchWeights(source, prefix + ".linear2");
+        _norm2.LoadTorchWeights(source, prefix + ".norm2");
     }
 
     protected override IEnumerable<IParameterSource<T>?> ParameterChildren()
@@ -208,29 +228,25 @@ internal sealed class RtdetrAifiLayer<T> : CvParameterModule<T>
     }
 
     /// <summary>
-    /// <c>build_2d_sincos_position_embedding(w, h, dim, temperature)</c>, as written in the reference. It is
-    /// built from <c>meshgrid(arange(w), arange(h), indexing='ij')</c>, so token <c>t</c>'s w-coordinate is
-    /// <c>t / h</c> and its h-coordinate is <c>t % h</c>. The features are flattened as <c>y * w + x</c>,
-    /// and this quirk is kept. Returns <c>[h * w, dim]</c> as (w.sin, w.cos, h.sin, h.cos).
+    /// <c>build_2d_sincos_position_embedding(w, h, dim, temperature)</c>: <c>[h * w, dim]</c> row by row, as the features are
+    /// flattened, with the sines and cosines of the row and then those of the column.
     /// </summary>
     public static double[] SinCosPositionalEncoding(int width, int height, int dim, double temperature)
     {
         if (dim % 4 != 0) throw new ArgumentException("The 2-D sin-cos encoding needs a dimension divisible by 4.", nameof(dim));
-        int posDim = dim / 4;
+        int quarter = dim / 4;
         var result = new double[width * height * dim];
-        for (int t = 0; t < width * height; t++)
-        {
-            int column = t / height, row = t % height; // grid indices, not fractions
-            double w = column, h = row;
-            for (int i = 0; i < posDim; i++)
-            {
-                double omega = 1.0 / Math.Pow(temperature, (double)i / posDim);
-                result[(t * dim) + i] = Math.Sin(w * omega);
-                result[(t * dim) + posDim + i] = Math.Cos(w * omega);
-                result[(t * dim) + (2 * posDim) + i] = Math.Sin(h * omega);
-                result[(t * dim) + (3 * posDim) + i] = Math.Cos(h * omega);
-            }
-        }
+        for (int y = 0; y < height; y++)
+            for (int x = 0; x < width; x++)
+                for (int i = 0; i < quarter; i++)
+                {
+                    double omega = 1.0 / Math.Pow(temperature, (double)i / quarter);
+                    int at = (((y * width) + x) * dim) + i;
+                    result[at] = Math.Sin(y * omega);
+                    result[at + quarter] = Math.Cos(y * omega);
+                    result[at + (2 * quarter)] = Math.Sin(x * omega);
+                    result[at + (3 * quarter)] = Math.Cos(x * omega);
+                }
         return result;
     }
 }
@@ -239,7 +255,7 @@ internal sealed class RtdetrAifiLayer<T> : CvParameterModule<T>
 /// The reference <c>HybridEncoder</c>:
 /// <list type="bullet">
 /// <item>A 1x1 ConvNorm projection of S3-S5.</item>
-/// <item>AIFI (one intra-scale transformer layer) on S5 only.</item>
+/// <item>AIFI (intra-scale transformer layers) on S5 only.</item>
 /// <item>CCFM: a top-down FPN (1x1 lateral ConvNorm+SiLU, 2x nearest upsample, concat, CSPRepLayer),
 /// then a bottom-up PAN (3x3 stride-2 ConvNorm+SiLU, concat, CSPRepLayer).</item>
 /// </list>
@@ -249,45 +265,49 @@ internal sealed class RtdetrHybridEncoder<T> : CvParameterModule<T>
     private readonly int _hidden;
     private readonly double _temperature;
     private readonly List<RtdetrConvNorm<T>> _inputProjections = new();
-    private readonly RtdetrAifiLayer<T> _aifi;
+    private readonly List<RtdetrAifiLayer<T>> _aifi = new();
     private readonly List<RtdetrConvNorm<T>> _lateral = new();
     private readonly List<RtdetrCspRepLayer<T>> _fpn = new();
     private readonly List<RtdetrConvNorm<T>> _downsample = new();
     private readonly List<RtdetrCspRepLayer<T>> _pan = new();
+    private (int Height, int Width, Tensor<T> Values)? _positions;
 
-    public RtdetrHybridEncoder(IReadOnlyList<int> inChannels, int hidden, int numHeads, int feedForward, double expansion, double temperature)
+    public RtdetrHybridEncoder(IReadOnlyList<int> inChannels, RtdetrSettings settings)
     {
         if (inChannels.Count != 3) throw new ArgumentException("The hybrid encoder takes S3, S4 and S5.", nameof(inChannels));
-        _hidden = hidden;
-        _temperature = temperature;
-        foreach (int channels in inChannels) _inputProjections.Add(new RtdetrConvNorm<T>(channels, hidden, 1));
-        _aifi = new RtdetrAifiLayer<T>(hidden, numHeads, feedForward);
+        _hidden = settings.EncoderHidden;
+        _temperature = settings.PositionalTemperature;
+        foreach (int channels in inChannels) _inputProjections.Add(new RtdetrConvNorm<T>(channels, _hidden, 1));
+        for (int i = 0; i < settings.EncoderLayers; i++)
+            _aifi.Add(new RtdetrAifiLayer<T>(_hidden, settings.Heads, settings.EncoderFeedForward, settings.EncoderDropout));
         for (int i = 0; i < 2; i++)
         {
-            _lateral.Add(new RtdetrConvNorm<T>(hidden, hidden, 1, silu: true));
-            _fpn.Add(new RtdetrCspRepLayer<T>(2 * hidden, hidden, 3, expansion));
-            _downsample.Add(new RtdetrConvNorm<T>(hidden, hidden, 3, 2, silu: true));
-            _pan.Add(new RtdetrCspRepLayer<T>(2 * hidden, hidden, 3, expansion));
+            _lateral.Add(new RtdetrConvNorm<T>(_hidden, _hidden, 1, silu: true));
+            _fpn.Add(new RtdetrCspRepLayer<T>(2 * _hidden, _hidden, settings.EncoderBlocks, settings.EncoderExpansion));
+            _downsample.Add(new RtdetrConvNorm<T>(_hidden, _hidden, 3, 2, silu: true));
+            _pan.Add(new RtdetrCspRepLayer<T>(2 * _hidden, _hidden, settings.EncoderBlocks, settings.EncoderExpansion));
         }
     }
 
-    public int Hidden => _hidden;
+    /// <summary>
+    /// The scales of the input projections' batch norms. The authors' weight-decay rules exempt norms by the word "norm" in
+    /// their name, which these lack.
+    /// </summary>
+    internal IEnumerable<Tensor<T>> UnnamedNormScales() => _inputProjections.Select(projection => projection.NormGamma);
 
     public List<Tensor<T>> Forward(IReadOnlyList<Tensor<T>> features)
     {
         var engine = AiDotNetEngine.Current;
         var projected = features.Select((feature, i) => _inputProjections[i].Forward(feature)).ToList();
 
-        // AIFI on S5: flatten [B, C, H, W] -> [B, H*W, C], attend, restore.
-        var s5 = projected[2];
-        int batch = s5.Shape[0], h = s5.Shape[2], w = s5.Shape[3];
-        var tokens = engine.TensorPermute(engine.Reshape(s5, new[] { batch, _hidden, h * w }), new[] { 0, 2, 1 });
-        var numOps = MathHelper.GetNumericOperations<T>();
-        var pe = RtdetrAifiLayer<T>.SinCosPositionalEncoding(w, h, _hidden, _temperature);
-        var position = engine.TensorBroadcastTo(
-            new Tensor<T>(pe.Select(v => numOps.FromDouble(v)).ToArray(), new[] { 1, h * w, _hidden }), new[] { batch, h * w, _hidden });
-        var attended = _aifi.Forward(tokens, position);
-        projected[2] = engine.Reshape(engine.TensorPermute(attended, new[] { 0, 2, 1 }), new[] { batch, _hidden, h, w });
+        if (_aifi.Count > 0)
+        {
+            int height = projected[2].Shape[2], width = projected[2].Shape[3];
+            var tokens = CvTensorOps<T>.FlattenSpatial(projected[2]);
+            var position = engine.TensorBroadcastTo(Positions(height, width), tokens.Shape.ToArray());
+            foreach (var layer in _aifi) tokens = layer.Forward(tokens, position);
+            projected[2] = CvTensorOps<T>.UnflattenSpatial(tokens, height, width);
+        }
 
         // Top-down: inner = [S5']; for S4 then S3: lateral the coarse map, upsample, concat, fuse.
         var inner = new List<Tensor<T>> { projected[2] };
@@ -310,39 +330,35 @@ internal sealed class RtdetrHybridEncoder<T> : CvParameterModule<T>
         return outs;
     }
 
+    private Tensor<T> Positions(int height, int width)
+    {
+        if (_positions is { } cached && cached.Height == height && cached.Width == width) return cached.Values;
+        var values = new Tensor<double>(RtdetrAifiLayer<T>.SinCosPositionalEncoding(width, height, _hidden, _temperature),
+            new[] { 1, height * width, _hidden }).Cast<T>();
+        _positions = (height, width, values);
+        return values;
+    }
+
     public void SetTrainingMode(bool training)
     {
-        foreach (var p in _inputProjections) p.SetTrainingMode(training);
+        foreach (var layer in _inputProjections.Concat(_lateral).Concat(_downsample)) layer.SetTrainingMode(training);
+        foreach (var layer in _fpn.Concat(_pan)) layer.SetTrainingMode(training);
+        foreach (var dropout in _aifi.SelectMany(layer => layer.Dropouts())) dropout.SetTrainingMode(training);
+    }
+
+    internal void LoadTorchWeights(TorchTensorSource source)
+    {
+        for (int i = 0; i < _inputProjections.Count; i++) _inputProjections[i].LoadTorchWeights(source, $"input_proj.{i}.0", $"input_proj.{i}.1");
+        for (int i = 0; i < _aifi.Count; i++) _aifi[i].LoadTorchWeights(source, $"encoder.0.layers.{i}");
         for (int i = 0; i < 2; i++)
         {
-            _lateral[i].SetTrainingMode(training);
-            _fpn[i].SetTrainingMode(training);
-            _downsample[i].SetTrainingMode(training);
-            _pan[i].SetTrainingMode(training);
+            _lateral[i].LoadTorchWeights(source, $"lateral_convs.{i}");
+            _fpn[i].LoadTorchWeights(source, $"fpn_blocks.{i}");
+            _downsample[i].LoadTorchWeights(source, $"downsample_convs.{i}");
+            _pan[i].LoadTorchWeights(source, $"pan_blocks.{i}");
         }
     }
 
-    public void Write(BinaryWriter writer)
-    {
-        foreach (var p in _inputProjections) p.Write(writer);
-        _aifi.Write(writer);
-        for (int i = 0; i < 2; i++) { _lateral[i].Write(writer); _fpn[i].Write(writer); _downsample[i].Write(writer); _pan[i].Write(writer); }
-    }
-
-    public void Read(BinaryReader reader)
-    {
-        foreach (var p in _inputProjections) p.Read(reader);
-        _aifi.Read(reader);
-        for (int i = 0; i < 2; i++) { _lateral[i].Read(reader); _fpn[i].Read(reader); _downsample[i].Read(reader); _pan[i].Read(reader); }
-    }
-
     protected override IEnumerable<IParameterSource<T>?> ParameterChildren()
-    {
-        foreach (var p in _inputProjections) yield return p;
-        yield return _aifi;
-        foreach (var l in _lateral) yield return l;
-        foreach (var f in _fpn) yield return f;
-        foreach (var d in _downsample) yield return d;
-        foreach (var p in _pan) yield return p;
-    }
+        => _inputProjections.Concat<IParameterSource<T>?>(_aifi).Concat(_lateral).Concat(_fpn).Concat(_downsample).Concat(_pan);
 }

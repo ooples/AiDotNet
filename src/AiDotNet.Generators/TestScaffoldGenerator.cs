@@ -5575,7 +5575,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
         if (model.ExtendsObjectDetectorBase)
             return TestFamily.ObjectDetection;
 
-        // Priority 10b: Text detection (CRAFT, DBNet, EAST).
+        // Priority 10b: Text detection (CRAFT, DBNet, EAST, ABCNet).
         if (model.ExtendsTextDetectorBase)
             return TestFamily.TextDetection;
 
@@ -13896,25 +13896,28 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                 // six seconds per call on a CPU fixture. Sixteen steps exercise the same decoder.
                 bool pinInputSize = family == TestFamily.ObjectDetection || family == TestFamily.TextDetection;
                 bool pinDecodeLength = family == TestFamily.OCR;
-                // DETR, DINO and DBNet build a ResNet trunk, ResNet-50 by default; at the fixture's 64x64 that
+                // DETR, DINO, DBNet and ABCNet build a ResNet trunk, ResNet-50 by default; at the fixture's 64x64 that
                 // trunk is most of each model, and the three together kept Generated D within a few hundred MB of
                 // the 16 GB runner (DINO's copy invariants alone reached 11.5 GB). ResNet-18 is one of DBNet's own
                 // paper configurations and exercises the same trunk code. DINO additionally carries the paper's
                 // full transformer (900 queries, 6+6 layers, d=256), bounded here like every other generated
                 // fixture's widths; production defaults are untouched.
-                // DETR also takes the library's Nano size (d=128, 3+3 layers, 50 queries) through its existing
-                // ModelSize knob: 9.3 GB -> 4.3 GB. Not DBNet: at Nano two random images decode to identical
-                // regions, so DetectBatch_EqualsDetectingEachImageAlone cannot tell batch items apart, and Nano saved
-                // DBNet only 0.6 GB. DINO's transformer is bounded through DINOOptions below.
+                // DETR also takes d=128, 3+3 layers and 50 queries through DetrOptions, for the same reason. DINO's
+                // transformer is bounded through DINOOptions below.
                 string backbone = model.ClassName == "DETR"
-                    ? ", Backbone = AiDotNet.Models.Options.BackboneType.ResNet18, Size = AiDotNet.Models.Options.ModelSize.Nano"
-                    : model.ClassName is "DINO" or "DBNet"
+                    ? ", Backbone = AiDotNet.Models.Options.BackboneType.ResNet18, Detr = new AiDotNet.Models.Options.DetrOptions "
+                      + "{ HiddenDimension = 128, AttentionHeads = 4, EncoderLayers = 3, DecoderLayers = 3, FeedForwardDimension = 512, Queries = 50 }"
+                    : model.ClassName is "DINO" or "DBNet" or "ABCNet"
                         ? ", Backbone = AiDotNet.Models.Options.BackboneType.ResNet18"
                         : string.Empty;
                 constructorExpr = model.ClassName == "DINO"
                     ? $"new {typeName}<double>(new AiDotNet.Models.Options.DINOOptions<double> {{ InputSize = new[] {{ 64, 64 }}{backbone}, "
                       + "HiddenDimension = 64, NumHeads = 8, NumEncoderLayers = 1, NumDecoderLayers = 1, FeedForwardDimension = 128, "
                       + "NumQueries = 16, NumSamplingPoints = 4, DenoisingQueries = 8 })"
+                    // RT-DETR's smallest published model, trained at the fixture's size instead of squares of 480 to 800 pixels.
+                    : model.ClassName == "RTDETR"
+                    ? $"new {typeName}<double>(new AiDotNet.Models.Options.RTDETROptions<double> {{ InputSize = new[] {{ 64, 64 }}, "
+                      + "Size = AiDotNet.Models.Options.ModelSize.Nano, TrainingSizes = new int[0] })"
                     : pinInputSize
                     ? $"new {typeName}<double>(new {model.OptionsOnlyParamTypeName} {{ InputSize = new[] {{ 64, 64 }}{backbone} }})"
                     : pinDecodeLength
@@ -19980,23 +19983,22 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
             sb.AppendLine();
             sb.AppendLine("    protected override AiDotNet.ComputerVision.Detection.TextDetection.TextDetectorBase<double> CreatePositiveTextDetector(");
             sb.AppendLine("        AiDotNet.ComputerVision.Detection.TextDetection.TextDetectionOptions<double> options)");
-            sb.AppendLine($"        => new {typeName}<double>(options);");
-            if (model.ClassName == "EAST" || model.ClassName == "DBNet")
+            // CRAFT trains at 1e-3 here, where the paper goes on from pretrained weights at 1e-4. On this fixture's image the authors'
+            // code, from random weights, reaches H-mean 1.0 within the 60 steps with seven of eight seeds at either rate: after
+            // 5 to 25 steps at 1e-4, where the eighth has not after 160, and after 5 steps at 1e-3, where the eighth takes 105.
+            sb.AppendLine(model.ClassName switch
             {
-                // Both train from scratch here, where their papers start from ImageNet weights. EAST's stem is VGG16 with
-                // no normalization layer: on this fixture H-mean 0.8 at 80 steps and 1.0 from 120 on, through 240.
-                // DBNet trains at the paper's SGD rate (0.007): H-mean 0.667 at 60 steps with the loss still falling
-                // (2.99 to 0.73), 1.0 within 160. Neither could train on the fixture before its text was drawn in the
-                // detectors' [0, 255] pixel domain.
+                "CRAFT" => $"        => new {typeName}<double>(new AiDotNet.Models.Options.CRAFTOptions<double> {{ InputSize = options.InputSize, LearningRate = 1e-3 }});",
+                "ABCNet" => $"        => new {typeName}<double>(new AiDotNet.Models.Options.ABCNetOptions<double> {{ InputSize = options.InputSize, Backbone = AiDotNet.Models.Options.BackboneType.ResNet18 }});",
+                _ => $"        => new {typeName}<double>(options);",
+            });
+            if (model.ClassName == "EAST")
+            {
+                // It trains from scratch here, where the paper starts from ImageNet weights. On this fixture's
+                // image SakuraRiven/EAST with VGG16-BN reaches H-mean 1.0 after 30 to 55 steps with seven of eight seeds and
+                // after 160 with the eighth.
                 sb.AppendLine();
                 sb.AppendLine("    protected override int OverfitStepBudget => 160;");
-            }
-            if (model.ClassName == "CRAFT")
-            {
-                // The reference's 1e-4 fine-tunes a pretrained VGG16-BN; this fixture trains from random weights. The
-                // step budget and the H-mean floor are the shared ones.
-                sb.AppendLine();
-                sb.AppendLine("    protected override double? FromScratchLearningRate => 1e-3;");
             }
         }
         if (family == TestFamily.ObjectDetection && model.HasOptionsOnlyConstructor)
@@ -20007,6 +20009,11 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
             sb.AppendLine("    protected override AiDotNet.ComputerVision.Detection.ObjectDetection.ObjectDetectorBase<double> CreatePositiveObjectDetector(");
             sb.AppendLine("        AiDotNet.Models.Options.ObjectDetectionOptions<double> options)");
             sb.AppendLine($"        => new {typeName}<double>(options);");
+            if (model.ClassName == "DETR")
+            {
+                sb.AppendLine();
+                sb.AppendLine("    protected override bool ReadsDetrOptions => true;");
+            }
         }
         if (family == TestFamily.ObjectDetection && model.ImplementsDetectionTraining)
         {

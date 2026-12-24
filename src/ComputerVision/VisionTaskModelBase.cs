@@ -61,6 +61,71 @@ public abstract class VisionTaskModelBase<T> : ModelBase<T, Tensor<T>, Tensor<T>
         IsTrainingMode = training;
     }
 
+    /// <summary>The moving average to keep of the weights while training, or null for none.</summary>
+    private protected virtual AiDotNet.Models.Options.WeightAveragingOptions? WeightAveraging => null;
+
+    [AiDotNet.Attributes.Scratch]
+    private VisionLanguage.EmaTeacher<T>? _weightAverage;
+
+    // The weights training continues from while the model holds their average.
+    [AiDotNet.Attributes.Scratch]
+    private Tensor<T>[]? _trainedWeights;
+
+    /// <summary>
+    /// Runs a training step on the trained weights and leaves the model with their average, if one is kept. Its cost is a few
+    /// copies of the weights per step; every other reader of the model then needs no special care.
+    /// </summary>
+    private void WithWeightAverage(Action step)
+    {
+        if (WeightAveraging is not { Enabled: true } settings)
+        {
+            step();
+            return;
+        }
+
+        settings.Validate();
+        EnsureDeferredShapesResolved();
+        if (_weightAverage is null)
+        {
+            _weightAverage = new VisionLanguage.EmaTeacher<T>(AiDotNet.Tensors.Engines.AiDotNetEngine.Current,
+                () => TensorModelTrainer<T>.LiveTrainableTensors(this).Concat(TensorModelTrainer<T>.LiveStepState(this)).ToArray(),
+                settings.DecayAt);
+            _weightAverage.Start();
+        }
+        else if (_trainedWeights is not null)
+        {
+            _weightAverage.Restore(_trainedWeights);
+        }
+
+        var average = _weightAverage;
+        try
+        {
+            step();
+            average.Update();
+        }
+        finally
+        {
+            _trainedWeights = average.SwapIn();
+        }
+    }
+
+    /// <summary>Forgets the average and the weights training would continue from: the model's weights were replaced.</summary>
+    private protected void RestartWeightAveraging()
+    {
+        _weightAverage = null;
+        _trainedWeights = null;
+    }
+
+    /// <inheritdoc />
+    public override void SetParameters(Vector<T> parameters)
+    {
+        base.SetParameters(parameters);
+        RestartWeightAveraging();
+    }
+
+    /// <summary>The trainable tensors a training step leaves as they are. None by default.</summary>
+    internal virtual IEnumerable<Tensor<T>> FrozenTensors() => Array.Empty<Tensor<T>>();
+
     /// <summary>The step size of the plain-SGD update used when <see cref="CreateTrainingOptimizer"/> returns null. Defaults to 0.001.</summary>
     protected virtual double TrainingLearningRate => 0.001;
 
@@ -81,12 +146,6 @@ public abstract class VisionTaskModelBase<T> : ModelBase<T, Tensor<T>, Tensor<T>
     protected virtual IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? CreateTrainingOptimizer() => null;
 
     private IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? TrainingOptimizer => _trainingOptimizer ??= CreateTrainingOptimizer();
-
-    /// <summary>
-    /// Trains with Adam at <paramref name="learningRate"/> instead of the model's own optimizer, for a run from random
-    /// weights of a model whose published rate fine-tunes pretrained ones.
-    /// </summary>
-    internal void UseAdamForTraining(double learningRate) => _trainingOptimizer = PaperAdam(learningRate);
 
     /// <summary>Adam (Kingma and Ba 2015) with betas (0.9, 0.999) and epsilon 1e-8.</summary>
     protected IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> PaperAdam(double learningRate)
@@ -197,20 +256,23 @@ public abstract class VisionTaskModelBase<T> : ModelBase<T, Tensor<T>, Tensor<T>
     {
         if (input is null) throw new ArgumentNullException(nameof(input));
         if (expectedOutput is null) throw new ArgumentNullException(nameof(expectedOutput));
-        bool wasTraining = IsTrainingMode;
-        SetTrainingMode(true);
-        RawStepTarget = expectedOutput;
-        try
+        WithWeightAverage(() =>
         {
-            RecordTrainingLoss(TensorModelTrainer<T>.Step(
-                this, input, expectedOutput, NumOps.FromDouble(TrainingLearningRate), TrainingForward, RawStepLoss,
-                TrainingOptimizer));
-        }
-        finally
-        {
-            RawStepTarget = null;
-            SetTrainingMode(wasTraining);
-        }
+            bool wasTraining = IsTrainingMode;
+            SetTrainingMode(true);
+            RawStepTarget = expectedOutput;
+            try
+            {
+                RecordTrainingLoss(TensorModelTrainer<T>.Step(
+                    this, input, expectedOutput, NumOps.FromDouble(TrainingLearningRate), TrainingForward, RawStepLoss,
+                    TrainingOptimizer));
+            }
+            finally
+            {
+                RawStepTarget = null;
+                SetTrainingMode(wasTraining);
+            }
+        });
     }
 
     /// <summary>
@@ -234,18 +296,21 @@ public abstract class VisionTaskModelBase<T> : ModelBase<T, Tensor<T>, Tensor<T>
         if (targets is null) throw new ArgumentNullException(nameof(targets));
         if (forward is null) throw new ArgumentNullException(nameof(forward));
         if (loss is null) throw new ArgumentNullException(nameof(loss));
-        NoteResolvedInput(input);
-        bool wasTraining = IsTrainingMode;
-        SetTrainingMode(true);
-        try
+        WithWeightAverage(() =>
         {
-            RecordTrainingLoss(TensorModelTrainer<T>.StepWithTargets(
-                this, input, targets, NumOps.FromDouble(TrainingLearningRate), forward, loss, TrainingOptimizer));
-        }
-        finally
-        {
-            SetTrainingMode(wasTraining);
-        }
+            NoteResolvedInput(input);
+            bool wasTraining = IsTrainingMode;
+            SetTrainingMode(true);
+            try
+            {
+                RecordTrainingLoss(TensorModelTrainer<T>.StepWithTargets(
+                    this, input, targets, NumOps.FromDouble(TrainingLearningRate), forward, loss, TrainingOptimizer));
+            }
+            finally
+            {
+                SetTrainingMode(wasTraining);
+            }
+        });
     }
 
     /// <inheritdoc />
@@ -357,6 +422,7 @@ public abstract class VisionTaskModelBase<T> : ModelBase<T, Tensor<T>, Tensor<T>
         if (data is null) throw new ArgumentNullException(nameof(data));
         EnsureDeferredShapesResolved();
         base.Deserialize(data);
+        RestartWeightAveraging();
     }
 
     /// <summary>

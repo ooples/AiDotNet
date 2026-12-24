@@ -34,20 +34,37 @@ public sealed class TwoStageDetectionLossOptions
     public double RpnPositiveFraction { get; set; } = 0.5;
 
     /// <summary>Weight lambda of the proposal box-regression term.</summary>
-    /// <remarks><para><b>For Beginners:</b> balances box correction against object-versus-background scoring.</para></remarks>
-    public double RpnRegressionWeight { get; set; } = 10.0;
+    /// <remarks>
+    /// <para>Left unset, it is Ren et al.'s 10 for a proposal head with two logits per anchor and detectron2's 1 for one with
+    /// a single logit; the two heads normalize the term differently. A value set here applies to either head.</para>
+    /// <para><b>For Beginners:</b> balances box correction against object-versus-background scoring.</para>
+    /// </remarks>
+    public double RpnRegressionWeight { get => ConfiguredRpnRegressionWeight ?? 10.0; set => ConfiguredRpnRegressionWeight = value; }
+
+    /// <summary>The value given to <see cref="RpnRegressionWeight"/>, or null when it was left unset.</summary>
+    internal double? ConfiguredRpnRegressionWeight { get; private set; }
 
     /// <summary>Regions of interest sampled per image for the detection-head loss.</summary>
-    /// <remarks><para><b>For Beginners:</b> how many proposals per image teach the final classifier.</para></remarks>
-    public int RoiBatchSizePerImage { get; set; } = 64;
+    /// <remarks>
+    /// <para>Left unset, it is Girshick's 64, and 512 for Faster R-CNN, which follows torchvision.</para>
+    /// <para><b>For Beginners:</b> how many proposals per image teach the final classifier.</para>
+    /// </remarks>
+    public int RoiBatchSizePerImage { get => _roiBatchSizePerImage ?? 64; set => _roiBatchSizePerImage = value; }
+
+    private int? _roiBatchSizePerImage;
 
     /// <summary>Largest fraction of the RoI sample drawn from foreground proposals.</summary>
     /// <remarks><para><b>For Beginners:</b> 0.25 keeps three background examples per object example.</para></remarks>
     public double RoiForegroundFraction { get; set; } = 0.25;
 
     /// <summary>Lower bound of the background IoU interval [low, foreground threshold).</summary>
-    /// <remarks><para><b>For Beginners:</b> proposals overlapping nothing at all are skipped as too easy.</para></remarks>
-    public double RoiBackgroundIoULow { get; set; } = 0.1;
+    /// <remarks>
+    /// <para>Left unset, it is Girshick's 0.1, and 0 for Faster R-CNN, which follows torchvision.</para>
+    /// <para><b>For Beginners:</b> proposals overlapping an object by less than this are skipped as too easy.</para>
+    /// </remarks>
+    public double RoiBackgroundIoULow { get => _roiBackgroundIoULow ?? 0.1; set => _roiBackgroundIoULow = value; }
+
+    private double? _roiBackgroundIoULow;
 
     /// <summary>Weight of the detection-head box-regression term.</summary>
     /// <remarks><para><b>For Beginners:</b> balances box correction against class scoring in the final head.</para></remarks>
@@ -63,7 +80,8 @@ public sealed class TwoStageDetectionLossOptions
 
     /// <summary>
     /// Per-stage weights (wx, wy, ww, wh) the box-regression targets are multiplied by, and the predicted deltas
-    /// divided by when decoded. Null means unit weights (raw deltas).
+    /// divided by when decoded. Null means unit weights (raw deltas), and (10, 10, 5, 5) for Faster R-CNN, which follows
+    /// torchvision.
     /// </summary>
     /// <remarks>
     /// <para>The reference Cascade R-CNN (Detectron <c>CASCADE_RCNN.BBOX_REG_WEIGHTS</c>) normalizes each stage's targets
@@ -72,6 +90,17 @@ public sealed class TwoStageDetectionLossOptions
     /// <para><b>For Beginners:</b> scales the box corrections each stage learns, so small corrections still matter.</para>
     /// </remarks>
     public double[][]? StageBoxRegressionWeights { get; set; }
+
+    /// <summary>A copy for a one-stage head whose unset values are torchvision's (<c>FasterRCNN.__init__</c>).</summary>
+    internal TwoStageDetectionLossOptions TorchvisionSnapshot()
+    {
+        var copy = Snapshot(1);
+        copy.ConfiguredRpnRegressionWeight ??= 1.0;
+        copy._roiBatchSizePerImage ??= 512;
+        copy._roiBackgroundIoULow ??= 0.0;
+        copy.StageBoxRegressionWeights ??= new[] { new[] { 10.0, 10.0, 5.0, 5.0 } };
+        return copy;
+    }
 
     internal TwoStageDetectionLossOptions Snapshot(int stages)
     {

@@ -19,11 +19,11 @@ namespace AiDotNet.Tests.NeuralNetworks.Graph;
 /// was false.
 /// </para>
 /// <para>
-/// The four are kept here by name because each is a DIFFERENT way of being branched, and a fix that
+/// The three are kept here by name because each is a DIFFERENT way of being branched, and a fix that
 /// handled only one shape would look complete: TRIE flattens a visual encoder and a text encoder; SAM2
 /// returns only its image encoder as a chainable sequence and wires other branches separately; VideoMAE
 /// follows a classification head with a reconstruction decoder that consumes ENCODER features, not the
-/// classifier's; ABCNet enters its recognition branch through a permute+reshape.
+/// classifier's.
 /// </para>
 /// </remarks>
 public class TracedChainValidationTests
@@ -32,7 +32,6 @@ public class TracedChainValidationTests
     public TracedChainValidationTests(ITestOutputHelper output) => _out = output;
 
     [Theory]
-    [InlineData("ABCNet")]
     [InlineData("SAM2")]
     [InlineData("TRIE")]
     [InlineData("VideoMAE")]

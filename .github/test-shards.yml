@@ -1599,7 +1599,6 @@ shard:
       FullyQualifiedName~AiDotNet.Tests.ModelLoading.ModelHubCatalogParityTests.|
       FullyQualifiedName~AiDotNet.Tests.ModelLoading.ModelHubTests.|
       FullyQualifiedName~AiDotNet.Tests.MssCloneVsSerializeLocalization.|
-      FullyQualifiedName~AiDotNet.Tests.NeuralNetworks.Graph.ABCNetJointLossTests.|
       FullyQualifiedName~AiDotNet.Tests.NeuralNetworks.Graph.ForecastOutputRankDiagnosticTests.|
       FullyQualifiedName~AiDotNet.Tests.NeuralNetworks.Graph.FrameInterpolationShapeContractTests.|
       FullyQualifiedName~AiDotNet.Tests.NeuralNetworks.Graph.LayerForwardTracingTests.|

@@ -1,165 +1,252 @@
-"""EAST reference: a PyTorch transcription of the paper's network (Zhou et al. 2017, "EAST: An Efficient and Accurate
-Scene Text Detector", Sec. 3.2 and Fig. 3) with the VGG16 stem.
+"""Reference values for EAST (EastReferenceTests) from an MIT-licensed implementation of the paper.
 
-No official code was released. The transcription follows the paper where it is explicit and the public
-reimplementation (argman/EAST) where it is not:
-  * stem: torchvision's vgg16().features (configuration D, no batch norm); the feature maps after pooling-2 to
-    pooling-5 are f4 (1/4) to f1 (1/32);
-  * merging branch (Eq. 1-2): h1 = f1; for stages 2-4, g = unpool(h), h = conv3x3(conv1x1([g; f])) with 128, 64 and
-    32 channels (Fig. 3); then g4 = conv3x3(h4) with 32 channels. Each convolution is followed by batch norm and ReLU
-    (argman); unpool is a x2 bilinear resize with TF1's resize_bilinear (asymmetric: src = dst * in / out), as argman's
-    tf.image.resize_bilinear;
-  * output layer: conv1x1 to a sigmoid score map, and to 5 RBOX channels: four distances sigmoid * text scale (the
-    map side here) and the angle (sigmoid - 0.5) * pi / 2 (argman model.py).
-VGG16 has 14.7 million weights, too many to record, so every parameter is generated from an integer hash of its name
-and index (synthetic(), reproduced exactly by the C# test) and the network runs in eval mode on two 3x64x96 images
-generated the same way. Recorded: the score and geometry maps, the loss (the mean squared score map plus the mean squared geometry map) and the
-loss after one plain SGD step (lr 0.01) on every parameter.
-Default: verify; --write: regenerate tests/AiDotNet.Tests/ComputerVision/ReferenceData/east_reference.json.
+The authors published no code. The network, the losses and the decoding come from SakuraRiven/EAST (MIT, commit
+cec7ae98f9c21a475b935f74f4c3969f3a989bd4); what it leaves to the paper (arXiv 1704.03155) is written here from the paper. Every
+state-dict tensor is filled from the hash formula of yolo_seg_reference.py, and in float64 on the CPU this records:
+
+- the score and geometry maps of a 64x96 input in inference mode;
+- the training loss of two images for each setting of the loss, with sums over the gradients of all parameters. The balanced
+  cross-entropy is the paper's equation 4 and 5; the implementation has only the dice loss;
+- the losses of STEPS steps of Adam and the maps after them;
+- the detections of a 110x170 image: sides rounded down to a multiple of 32, locality-aware NMS as in the paper's Algorithm 1;
+- what the published checkpoint detects in a drawn image with text, which is stored in the fixture.
+
+The training targets are exact: a rectangle moved in by 0.3 of its shorter side, sampled at the pixels (4x, 4y). The implementation
+rounds the moved corners to whole cells first.
+
+Set EAST_SOURCE to a checkout at that commit and EAST_CHECKPOINTS to a directory with its published east_vgg16.pth.
+
+python tools/reference-data/east_reference.py [--write]
 """
-import argparse
-import json
+import base64
+import contextlib
+import hashlib
+import io
 import math
 import os
 import sys
+import types
 
-FIXTURE = "tests/AiDotNet.Tests/ComputerVision/ReferenceData/east_reference.json"
+import numpy as np
+import torch
+from PIL import Image, ImageDraw, ImageFont
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import _fixture  # noqa: E402  (beside this script)
+import rcnn_checkpoint_reference as checkpoints  # noqa: E402
+import yolo_seg_reference as shared  # noqa: E402
+
+SOURCE = os.environ["EAST_SOURCE"]
+
+
+def overlap(a, b):
+    """The IoU of two convex quadrilaterals."""
+    def area(p):
+        return 0.5 * sum((p[i - 1][0] * p[i][1]) - (p[i][0] * p[i - 1][1]) for i in range(len(p)))
+    a, b = ([tuple(v) for v in np.reshape(q[:8], (4, 2))] for q in (a, b))
+    a, b = (q if area(q) > 0 else q[::-1] for q in (a, b))
+    inside = a
+    for i in range(4):
+        (px, py), (qx, qy), kept = b[i - 1], b[i], []
+        side = [((qx - px) * (y - py)) - ((qy - py) * (x - px)) for x, y in inside]
+        for j in range(len(inside)):
+            if (side[j - 1] >= 0) != (side[j] >= 0):
+                t = side[j - 1] / (side[j - 1] - side[j])
+                kept.append(tuple(u + (t * (v - u)) for u, v in zip(inside[j - 1], inside[j])))
+            if side[j] >= 0:
+                kept.append(inside[j])
+        inside = kept
+    common = area(inside) if len(inside) > 2 else 0.0
+    return common / (area(a) + area(b) - common)
+
+
+def locality_aware_nms(boxes, threshold):
+    """Algorithm 1: neighbours in row order merge by score, then standard NMS runs on the sums of the scores."""
+    merged = []
+    for box in boxes:
+        box = np.append(box, 1.0)
+        if merged and overlap(merged[-1], box) > threshold:
+            last, total = merged[-1], merged[-1][8] + box[8]
+            merged[-1] = np.concatenate([((last[:8] * last[8]) + (box[:8] * box[8])) / total, [total, last[9] + 1]])
+        else:
+            merged.append(box)
+    kept = []
+    for box in sorted(merged, key=lambda b: -b[8]):
+        if all(overlap(other, box) <= threshold for other in kept):
+            kept.append(box)
+    return np.array(kept)
+
+
+# dataset.py and detect.py import packages this script does not need; shapely only crops training images.
+for name in ("shapely", "shapely.geometry", "lanms", "cv2"):
+    sys.modules[name] = types.ModuleType(name)
+sys.modules["shapely.geometry"].Polygon = None
+sys.modules["lanms"].merge_quadrangle_n9 = locality_aware_nms
+sys.path.insert(1, SOURCE)
+import detect as decoding  # noqa: E402
+import loss as losses  # noqa: E402
+import model as networks  # noqa: E402
+
+# get_boxes stores the corners in float32.
+DOUBLE = types.SimpleNamespace(**{name: getattr(np, name) for name in ("argwhere", "argsort", "zeros", "array", "concatenate", "dot", "around")})
+DOUBLE.zeros, DOUBLE.float32 = (lambda shape, dtype: np.zeros(shape)), None
+decoding.np = DOUBLE
+
+
+class Corners(np.ndarray):
+    """Keeps float64 where get_boxes asks for float32."""
+    def astype(self, dtype, *args, **kwargs):
+        return np.asarray(self)
+
+
+DOUBLE.zeros = lambda shape, dtype=None: np.zeros(shape).view(Corners)
+
+DATA = "tests/AiDotNet.Tests/ComputerVision/ReferenceData/"
+OUT = _fixture.fixture_path(DATA + "east_reference.json")
+STEPS, GAIN, STRIDE = 10, 1.0, 5
+HEIGHT, WIDTH, IMAGE, CONFIDENCE = 64, 96, (110, 170), 0.45
+# Per image: center x, y, width, height and angle (degrees, clockwise in the image) of the text, in pixels.
+TEXTS = [[(40, 30, 60, 34, 12)], [(50, 32, 80, 42, 0)]]
+# The score varies more over the map, and the distances are about 20 pixels instead of 256.
+SPREAD, SHIFT = {"output.conv1.weight": 4.0}, {"output.conv2.bias": -3.2}
+LOSSES = {
+    "Default": {"score": "BalancedCrossEntropy", "angle_weight": 10.0, "geometry_weight": 1.0},
+    "Dice": {"score": "Dice", "angle_weight": 10.0, "geometry_weight": 1.0},
+    "Weights": {"score": "BalancedCrossEntropy", "angle_weight": 3.0, "geometry_weight": 0.5},
+}
+
+
+def value(name, shape):
+    if name.endswith(".weight") and len(shape) == 1:  # batch-norm scales
+        name = name[:-len("weight")] + "bn.weight"
+    return (shared.value(name, shape, GAIN) * SPREAD.get(name, 1.0)) + SHIFT.get(name, 0.0)
 
 
 def build():
-    import torch
-    import torch.nn as nn
-    import torchvision
-
-    def resize_asymmetric(x, out_h, out_w):
-        def taps(size_in, size_out):
-            src = torch.arange(size_out, dtype=torch.float64) * size_in / size_out
-            i0 = src.floor().long()
-            i1 = torch.clamp(i0 + 1, max=size_in - 1)
-            w1 = src - i0.double()
-            return i0, i1, 1 - w1, w1
-        y0, y1, wy0, wy1 = taps(x.shape[2], out_h)
-        x0, x1, wx0, wx1 = taps(x.shape[3], out_w)
-        rows = x[:, :, y0, :] * wy0[None, None, :, None] + x[:, :, y1, :] * wy1[None, None, :, None]
-        return rows[:, :, :, x0] * wx0 + rows[:, :, :, x1] * wx1
-
-    class Stage(nn.Module):
-        def __init__(self, inputs, channels):
-            super().__init__()
-            self.reduce = nn.Conv2d(inputs, channels, 1)
-            self.reduce_norm = nn.BatchNorm2d(channels)
-            self.fuse = nn.Conv2d(channels, channels, 3, padding=1)
-            self.fuse_norm = nn.BatchNorm2d(channels)
-
-        def forward(self, x):
-            x = torch.relu(self.reduce_norm(self.reduce(x)))
-            return torch.relu(self.fuse_norm(self.fuse(x)))
-
-    class East(nn.Module):
-        def __init__(self):
-            super().__init__()
-            self.stem = torchvision.models.vgg16(weights=None)
-            del self.stem.classifier, self.stem.avgpool
-            self.merge = nn.ModuleList([Stage(512 + 512, 128), Stage(128 + 256, 64), Stage(64 + 128, 32)])
-            self.final = nn.Conv2d(32, 32, 3, padding=1)
-            self.final_norm = nn.BatchNorm2d(32)
-            self.score = nn.Conv2d(32, 1, 1)
-            self.geometry = nn.Conv2d(32, 5, 1)
-
-        def forward(self, images):
-            features, x = [], images
-            for i, layer in enumerate(self.stem.features):
-                x = layer(x)
-                if i in (9, 16, 23, 30):           # pool2 .. pool5
-                    features.append(x)
-            h = features[-1]
-            for i, stage in enumerate(self.merge):
-                skip = features[-2 - i]
-                h = stage(torch.cat([resize_asymmetric(h, skip.shape[2], skip.shape[3]), skip], dim=1))
-            g = torch.relu(self.final_norm(self.final(h)))
-            score = torch.sigmoid(self.score(g))
-            raw = self.geometry(g)
-            side = max(raw.shape[2], raw.shape[3])
-            geometry = torch.cat([torch.sigmoid(raw[:, :4]) * side, (torch.sigmoid(raw[:, 4:]) - 0.5) * math.pi / 2], dim=1)
-            return score, geometry
-
-    model = East().double()
+    model = networks.EAST(pretrained=False).double()
     with torch.no_grad():
         for name, tensor in model.state_dict().items():
-            if name.endswith("num_batches_tracked"):
-                continue
-            tensor.copy_(torch.tensor(synthetic(name, list(tensor.shape)), dtype=torch.float64).reshape(tensor.shape))
-    return model.eval()
+            if tensor.is_floating_point():
+                tensor.copy_(value(name, list(tensor.shape)))
+    return model
 
 
-def uniforms(name, count):
-    """u in [0, 1) from FNV-1a of the name and a xorshift of the index; exact integer arithmetic."""
-    h = 2166136261
-    for ch in name.encode("ascii"):
-        h = ((h ^ ch) * 16777619) & 0xFFFFFFFF
-    out = []
-    for j in range(count):
-        x = (h ^ ((j * 2654435761) & 0xFFFFFFFF)) & 0xFFFFFFFF
-        x ^= (x << 13) & 0xFFFFFFFF
-        x ^= x >> 17
-        x ^= (x << 5) & 0xFFFFFFFF
-        out.append(x / 4294967296.0)
-    return out
+def wave(height, width, *phases):
+    i = torch.arange(3 * height * width, dtype=torch.float64)
+    return torch.stack([(0.5 + 0.5 * torch.sin(0.1 * i + p)).reshape(3, height, width) for p in phases])
 
 
-def synthetic(name, shape):
-    """A parameter's values: uniform with the variance of Kaiming init for weights, near-identity batch norms."""
-    count = 1
-    for d in shape:
-        count *= d
-    u = uniforms(name, count)
-    if name.endswith("running_var") or (name.endswith("norm.weight")):
-        return [0.5 + v for v in u]
-    if name.endswith("running_mean") or name.endswith(".bias"):
-        return [0.1 * (2 * v - 1) for v in u]
-    fan_in = count // shape[0]
-    bound = math.sqrt(6.0 / fan_in)
-    return [bound * (2 * v - 1) for v in u]
+def targets():
+    """The score map and the distances to the top, bottom, left and right edge with the angle as model.py orders and turns them."""
+    y, x = torch.meshgrid(torch.arange(0, HEIGHT, 4, dtype=torch.float64), torch.arange(0, WIDTH, 4, dtype=torch.float64), indexing="ij")
+    scores, geometries = [], []
+    for ((cx, cy, w, h, degrees),) in TEXTS:
+        angle = math.radians(degrees)
+        u = ((x - cx) * math.cos(angle)) + ((y - cy) * math.sin(angle))
+        v = ((y - cy) * math.cos(angle)) - ((x - cx) * math.sin(angle))
+        margin = 0.3 * min(w, h)
+        inside = ((u.abs() < (w / 2) - margin) & (v.abs() < (h / 2) - margin)).double()
+        geometry = torch.stack([(h / 2) + v, (h / 2) - v, (w / 2) + u, (w / 2) - u, torch.full_like(u, -angle)])
+        scores.append(inside[None])
+        geometries.append(geometry * inside)
+    return torch.stack(scores), torch.stack(geometries)
+
+
+def loss_of(model, s):
+    score, geometry = model((wave(HEIGHT, WIDTH, 0.3, 1.1) - 0.5) / 0.5)
+    gt_score, gt_geometry = targets()
+    with contextlib.redirect_stdout(io.StringIO()):
+        dice = losses.get_dice_loss(gt_score, score)
+        total = losses.Loss(s["angle_weight"])(gt_score, score, gt_geometry, geometry, torch.zeros_like(gt_score))
+    geometry_loss = total - dice
+    if s["score"] == "Dice":
+        return dice + (s["geometry_weight"] * geometry_loss)
+    beta = 1 - gt_score.mean()
+    entropy = -(beta * gt_score * score.log()) - ((1 - beta) * (1 - gt_score) * (1 - score).log())
+    return entropy.mean() + (s["geometry_weight"] * geometry_loss)
+
+
+def maps(model):
+    with torch.no_grad():
+        score, geometry = model.eval()((wave(HEIGHT, WIDTH, 0.3) - 0.5) / 0.5)
+    return torch.cat([score.reshape(-1), geometry.reshape(-1)])[::STRIDE].tolist()
+
+
+def gradients(s):
+    model = build().train()
+    total = loss_of(model, s)
+    total.backward()
+    pairs = [(p.grad, p.detach()) for p in model.parameters()]
+    return {"settings": s, "loss": float(total), "gradient_abs_sum": float(sum(g.abs().sum() for g, _ in pairs)),
+            "gradient_square_sum": float(sum((g * g).sum() for g, _ in pairs)),
+            "gradient_weight_sum": float(sum((g * p).sum() for g, p in pairs))}
+
+
+def train():
+    model = build().train()
+    optimizer, steps = torch.optim.Adam(model.parameters(), lr=1e-3), []
+    for _ in range(STEPS):
+        total = loss_of(model, LOSSES["Default"])
+        optimizer.zero_grad()
+        total.backward()
+        optimizer.step()
+        steps.append(float(total))
+    return {"losses": steps, "maps": maps(model)}
+
+
+def detections(model, pixels, threshold):
+    """x1, y1 to x4, y4 in the image and the mean score of the merged pixels."""
+    image, ratio_height, ratio_width = decoding.resize_img(Image.fromarray(pixels))
+    x = (torch.from_numpy(np.array(image)).permute(2, 0, 1).double()[None] / 255 - 0.5) / 0.5
+    with torch.no_grad():
+        score, geometry = model.eval()(x)
+    boxes = decoding.get_boxes(score[0].numpy(), geometry[0].numpy(), score_thresh=threshold)
+    if boxes is None:
+        return []
+    ratios = np.array([ratio_width, ratio_height] * 4)
+    return [[*(box[:8] / ratios).tolist(), float(box[8] / box[9])] for box in boxes]
+
+
+def drawing():
+    """Dark words on a light sign, one of them turned."""
+    canvas = Image.new("L", (330, 200), 225)
+    draw = ImageDraw.Draw(canvas)
+    draw.text((20, 22), "STATION", font=ImageFont.load_default(36), fill=20)
+    draw.text((196, 30), "Exit 24", font=ImageFont.load_default(28), fill=60)
+    turned = Image.new("L", (200, 50), 0)
+    ImageDraw.Draw(turned).text((10, 4), "Platform", font=ImageFont.load_default(34), fill=255)
+    turned = turned.rotate(14, resample=Image.BILINEAR, expand=True)
+    canvas.paste(30, (70, 90), turned)
+    return np.array(canvas)
+
+
+def published():
+    path = os.path.join(os.environ["EAST_CHECKPOINTS"], "east_vgg16.pth")
+    model = networks.EAST(pretrained=False).double()
+    model.load_state_dict(checkpoints.legacy_state(path))
+    with open(path, "rb") as handle:
+        digest = hashlib.sha256(handle.read()).hexdigest()
+    gray = drawing() if not os.path.exists(OUT) or "published" not in (stored := _fixture.load(DATA + "east_reference.json")) else \
+        np.frombuffer(base64.b64decode(stored["published"]["gray"]), np.uint8).reshape(stored["published"]["image"])
+    return {"file": "east_vgg16.pth", "sha256": digest, "image": list(gray.shape), "gray": base64.b64encode(gray.tobytes()).decode(),
+            "detections": detections(model, np.repeat(gray[:, :, None], 3, 2), 0.9)}
 
 
 def compute():
-    import torch
-    model = build()
-    images = torch.tensor(uniforms("images", 2 * 3 * 64 * 96), dtype=torch.float64).reshape(2, 3, 64, 96)
-
-    def loss_of(score, geometry):
-        return (score ** 2).mean() + (geometry ** 2).mean()
-
-    score, geometry = model(images)
-    loss = loss_of(score, geometry)
-    model.zero_grad()
-    loss.backward()
-    with torch.no_grad():
-        for p in model.parameters():
-            if p.grad is not None:
-                p -= 0.01 * p.grad
-        after = loss_of(*model(images)).item()
-    return {"score": score.detach().flatten().tolist(),
-            "geometry": geometry.detach().flatten().tolist(), "loss": loss.item(), "loss_after_sgd": after}
-
-
-def main():
-    parser = argparse.ArgumentParser()
-    parser.add_argument("--write", action="store_true")
-    args = parser.parse_args()
-    result = compute()
-    if args.write:
-        os.makedirs(os.path.dirname(FIXTURE), exist_ok=True)
-        with open(FIXTURE, "w", encoding="utf-8", newline="\n") as f:
-            json.dump(result, f)
-        print("wrote", round(result["loss"], 9), round(result["loss_after_sgd"], 9))
-        return
-    with open(FIXTURE, encoding="utf-8") as f:
-        stored = json.load(f)
-    same = abs(stored["loss"] - result["loss"]) < 1e-12 and abs(stored["loss_after_sgd"] - result["loss_after_sgd"]) < 1e-12
-    print("fixture matches" if same else "fixture differs")
-    sys.exit(0 if same else 1)
+    i = np.arange(3 * IMAGE[0] * IMAGE[1], dtype=np.float64)
+    pixels = np.round(255 * (0.5 + 0.5 * np.sin(0.1 * i + 0.3))).reshape(3, *IMAGE).transpose(1, 2, 0).astype(np.uint8)
+    data = {"source": "SakuraRiven/EAST cec7ae98f9c21a475b935f74f4c3969f3a989bd4", "gain": GAIN, "spread": SPREAD, "shift": SHIFT, "stride": STRIDE, "input": [HEIGHT, WIDTH],
+            "image": list(IMAGE), "confidence": CONFIDENCE, "texts": TEXTS, "maps": maps(build()),
+            "losses": {name: gradients(s) for name, s in LOSSES.items()}, "training": train(),
+            "detections": detections(build(), pixels, CONFIDENCE), "published": published()}
+    print({name: (c["loss"], c["gradient_abs_sum"]) for name, c in data["losses"].items()}, data["training"]["losses"])
+    print("score", min(data["maps"][:77]), max(data["maps"][:77]), "positives", targets()[0].sum(dim=(1, 2, 3)).tolist())
+    print(len(data["detections"]), data["detections"][:4])
+    print(np.round(np.array(data["published"]["detections"]), 2).tolist(), flush=True)
+    return data
 
 
 if __name__ == "__main__":
-    main()
+    arguments = _fixture.parse_args(__doc__)
+    values = {"generator": "tools/reference-data/east_reference.py", "torch": torch.__version__, **compute()}
+    _fixture.write_or_verify(OUT, values, arguments.write, relative_tolerance=1e-9, versions=("generator", "torch"))

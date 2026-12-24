@@ -14,8 +14,8 @@ namespace AiDotNet.Tests.UnitTests.ComputerVision.OCR;
 /// <remarks>
 /// Both are parameter-free geometry, so their correctness is a property of the operation rather than of
 /// trained weights, which makes them fully checkable. Each test targets a specific way the scheme gets
-/// silently simplified: uniform instead of chord-length parameterization, pinned instead of fitted end
-/// control points, an axis-aligned instead of curve-following sampling grid, pixel corners instead of
+/// silently changed: uniform instead of chord-length parameterization, end control points other than the
+/// first and the last annotated point (Sec. 2.1.1), an axis-aligned instead of curve-following sampling grid, pixel corners instead of
 /// centres, and a swapped top/bottom curve.
 /// </remarks>
 public class BezierTextRepresentationTests

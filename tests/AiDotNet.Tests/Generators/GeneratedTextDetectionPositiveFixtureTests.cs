@@ -14,7 +14,7 @@ namespace AiDotNet.Tests.Generators;
 /// <summary>Uses the real scaffold generator and actual detector metadata, not hand-written leaf fixtures.</summary>
 public sealed class GeneratedTextDetectionPositiveFixtureTests
 {
-    public enum TextDetectorKind { Craft, DifferentiableBinarization, East }
+    public enum TextDetectorKind { Craft, DifferentiableBinarization, East, BezierCurves }
     public enum InvalidPositiveResult { Empty, EmptyPolygon, DegeneratePolygon, InvertedBox, NonFinitePolygon, NonFiniteBox, InvalidConfidence, BoxDoesNotBoundPolygon }
 
     private static readonly Lazy<IReadOnlyDictionary<TextDetectorKind, SyntaxTree>> GeneratedFixtures = new(GenerateFixtures);
@@ -26,6 +26,7 @@ public sealed class GeneratedTextDetectionPositiveFixtureTests
     [InlineData(TextDetectorKind.Craft)]
     [InlineData(TextDetectorKind.DifferentiableBinarization)]
     [InlineData(TextDetectorKind.East)]
+    [InlineData(TextDetectorKind.BezierCurves)]
     public async Task GeneratedPositiveFactory_UsesTheTypedOptionsConstructor(TextDetectorKind kind)
     {
         await Task.Yield();
@@ -33,15 +34,19 @@ public sealed class GeneratedTextDetectionPositiveFixtureTests
         var factory = Assert.Single(declaration.Members.OfType<MethodDeclarationSyntax>(),
             method => method.Identifier.ValueText == "CreatePositiveTextDetector");
         Assert.Equal("TextDetectionOptions<double>", Assert.Single(factory.ParameterList.Parameters).Type?.ToString().Split('.').Last());
-        var construction = Assert.Single(factory.DescendantNodes().OfType<ObjectCreationExpressionSyntax>());
+        // The detector is the outermost creation; its argument is the profile itself or the detector's own options with the profile's size.
+        var construction = factory.DescendantNodes().OfType<ObjectCreationExpressionSyntax>().First();
         Assert.Equal(ModelType(kind).Name.Split('`')[0] + "<double>", construction.Type.ToString().Split('.').Last());
-        Assert.Equal("options", Assert.Single(construction.ArgumentList?.Arguments ?? default).ToString());
+        string argument = Assert.Single(construction.ArgumentList?.Arguments ?? default).ToString();
+        if (kind is TextDetectorKind.Craft or TextDetectorKind.BezierCurves) Assert.Contains("InputSize = options.InputSize", argument, StringComparison.Ordinal);
+        else Assert.Equal("options", argument);
     }
 
     [Theory(Timeout = 120000)]
     [InlineData(TextDetectorKind.Craft)]
     [InlineData(TextDetectorKind.DifferentiableBinarization)]
     [InlineData(TextDetectorKind.East)]
+    [InlineData(TextDetectorKind.BezierCurves)]
     public async Task GeneratedPositiveInvariant_RunsTheActualDetector(TextDetectorKind kind)
     {
         await Task.Yield();
@@ -53,6 +58,7 @@ public sealed class GeneratedTextDetectionPositiveFixtureTests
     [InlineData(TextDetectorKind.Craft)]
     [InlineData(TextDetectorKind.DifferentiableBinarization)]
     [InlineData(TextDetectorKind.East)]
+    [InlineData(TextDetectorKind.BezierCurves)]
     public async Task GeneratedDefaultFixture_PreservesTheExistingGeometryInvariants(TextDetectorKind kind)
     {
         await Task.Yield();
@@ -176,7 +182,7 @@ public sealed class GeneratedTextDetectionPositiveFixtureTests
             var fixture = Assert.Single(generated, item => item.HintName == hintName);
             fixtures.Add(kind, fixture.SyntaxTree);
         }
-        Assert.Equal(3, fixtures.Count);
+        Assert.Equal(4, fixtures.Count);
         return fixtures;
     }
 
@@ -198,6 +204,7 @@ public sealed class GeneratedTextDetectionPositiveFixtureTests
         TextDetectorKind.Craft => typeof(CRAFT<double>),
         TextDetectorKind.DifferentiableBinarization => typeof(DBNet<double>),
         TextDetectorKind.East => typeof(EAST<double>),
+        TextDetectorKind.BezierCurves => typeof(ABCNet<double>),
         _ => throw new ArgumentOutOfRangeException(nameof(kind))
     };
 }

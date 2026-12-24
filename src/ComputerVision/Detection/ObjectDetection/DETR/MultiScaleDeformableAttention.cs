@@ -1,4 +1,3 @@
-using System.IO;
 using AiDotNet.Models.Parameters;
 using AiDotNet.Tensors;
 using AiDotNet.Tensors.Engines;
@@ -228,29 +227,18 @@ internal sealed class MultiScaleDeformableAttention<T> : CvParameterModule<T>
         return Linear(output, _outputWeight, _outputBias);
     }
 
-    /// <summary>Writes the configuration and parameters.</summary>
-    public void WriteParameters(BinaryWriter writer)
+    /// <summary>Loads the authors' module, whose four linear layers have the same names in Deformable DETR, DINO and RT-DETR.</summary>
+    internal void LoadTorchWeights(AiDotNet.ModelLoading.TorchTensorSource source, string prefix)
     {
-        if (writer is null) throw new ArgumentNullException(nameof(writer));
-        writer.Write(_dModel);
-        writer.Write(_numLevels);
-        writer.Write(_numHeads);
-        writer.Write(_numPoints);
-        foreach (var tensor in OwnParameterTensors())
-            for (int i = 0; i < tensor.Length; i++) writer.Write(_numOps.ToDouble(tensor[i]));
-    }
-
-    /// <summary>Reads parameters written by <see cref="WriteParameters"/>, rejecting another configuration.</summary>
-    public void ReadParameters(BinaryReader reader)
-    {
-        if (reader is null) throw new ArgumentNullException(nameof(reader));
-        int dModel = reader.ReadInt32(), levels = reader.ReadInt32(), heads = reader.ReadInt32(), points = reader.ReadInt32();
-        if (dModel != _dModel || levels != _numLevels || heads != _numHeads || points != _numPoints)
-            throw new InvalidOperationException(
-                $"MultiScaleDeformableAttention configuration mismatch: expected d={_dModel}, levels={_numLevels}, heads={_numHeads}, " +
-                $"points={_numPoints}; read d={dModel}, levels={levels}, heads={heads}, points={points}.");
-        foreach (var tensor in OwnParameterTensors())
-            for (int i = 0; i < tensor.Length; i++) tensor[i] = _numOps.FromDouble(reader.ReadDouble());
+        foreach (var (name, weight, bias) in new[]
+        {
+            ("sampling_offsets", _offsetWeight, _offsetBias), ("attention_weights", _attentionWeight, _attentionBias),
+            ("value_proj", _valueWeight, _valueBias), ("output_proj", _outputWeight, _outputBias),
+        })
+        {
+            source.CopyTransposedTo($"{prefix}.{name}.weight", weight.Shape[1], weight.Shape[0], weight);
+            source.CopyTo($"{prefix}.{name}.bias", new[] { bias.Length }, bias);
+        }
     }
 
     /// <inheritdoc/>

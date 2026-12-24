@@ -217,13 +217,16 @@ public static class PretrainedRegistry
         ["swin-t-imagenet"] = "https://github.com/SwinTransformer/storage/releases/download/v1.0.0/swin_tiny_patch4_window7_224.pth",
         ["swin-s-imagenet"] = "https://github.com/SwinTransformer/storage/releases/download/v1.0.0/swin_small_patch4_window7_224.pth",
 
+        // Two-stage detectors (torchvision, COCO category ids: NumClasses = 90)
+        ["fasterrcnnm-coco"] = "https://download.pytorch.org/models/fasterrcnn_resnet50_fpn_coco-258fb6c6.pth",
+
         // DETR weights
         ["detr-resnet50-coco"] = "https://dl.fbaipublicfiles.com/detr/detr-r50-e632da11.pth",
         ["detr-resnet101-coco"] = "https://dl.fbaipublicfiles.com/detr/detr-r101-2c7b67e5.pth",
 
         // Text detection
-        ["craft-general"] = "https://github.com/clovaai/CRAFT-pytorch/releases/download/v1.0/craft_mlt_25k.pth",
-        ["dbnet-general"] = "https://github.com/MhLiao/DB/releases/download/v1.0/db_resnet50-pretrained.pth",
+        ["craft-general"] = "https://huggingface.co/Manbehindthemadness/craft_mlt_25k/resolve/31829d3ed627880337df7c4a5c12804f08ce7d2a/craft_mlt_25k.pth",
+        ["dbnet-general"] = "https://download.openmmlab.com/mmocr/textdet/dbnet/dbnet_resnet50_1200e_icdar2015/dbnet_resnet50_1200e_icdar2015_20221102_115917-54f50589.pth",
 
         // OCR recognition
         ["crnn-english"] = "https://github.com/clovaai/deep-text-recognition-benchmark/releases/download/v1.0/crnn.pth",

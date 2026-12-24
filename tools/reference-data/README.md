@@ -111,7 +111,7 @@ with the values that differ. A mismatch exits with code 1.
 ## Segmentation references
 
 The segmentation generators (`medical_unet_reference.py`, `swinunetr_reference.py`, `transunet_reference.py`,
-`universeg_reference.py`, `vimunet_reference.py`, `yolo_seg_reference.py`, `medsegdiffv2_reference.py`) run in their own environment, built with
+`universeg_reference.py`, `vimunet_reference.py`, `yolo_seg_reference.py`, `detection_shared_reference.py`, `faster_rcnn_reference.py`, `mask_rcnn_reference.py`, `rcnn_checkpoint_reference.py`, `rcnn_preset_reference.py`, `detr_reference.py`, `rtdetr_reference.py`, `dino_reference.py`, `medsegdiffv2_reference.py`) run in their own environment, built with
 the PyTorch release their fixtures record (`"torch": "2.15.0+cpu"`) rather than the shared `requirements.txt` pin.
 The pinned packages go in with one pip command, so pip installs their dependencies (torch's `typing_extensions`,
 `sympy`, `filelock` and so on) but cannot move any of them off its pin:
@@ -189,3 +189,10 @@ python tools/reference-data/cosyvoice_diffro_reference.py
 ```
 
 With PyTorch 2.6.0 and transformers 5.2.0, this standalone generator writes `cosyvoice_diffro_reference.json`. Original Qwen and T5 forwards supply the complete policy/reward outputs, all 43 learned-tensor gradients, frozen-reference checks, and an actual reward-pretraining SGD step. Package versions and source-file hashes are recorded. The T5 token-to-text reward is an explicit native realization; original CosyVoice reward architecture, weights and fitted hyperparameters are not claimed. See [the DiffRO review](../../docs/text-to-speech/cosyvoice-diffro-review.md).
+
+## DINO weights of an earlier release
+
+`ComputerVision/ReferenceData/dino_0_236_1_head.bin` is the first 512 bytes of a file that DINO of the published AiDotNet 0.236.1
+package saved with `SaveWeights` (`DINO<float>`, ResNet-18, 5 classes, width 32, 4 heads, one encoder and one decoder layer, 9 queries).
+The whole file has 91,252,892 bytes and the SHA-256 `84530cd9cf3754fb6e887ac710831d4a9205e157f0182a50ad2b7ad44f555cbc`. The test needs
+its real header: the loader refuses the version before it reads any weight.

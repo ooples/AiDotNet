@@ -41,7 +41,15 @@ internal class Conv2D<T> : IParameterSource<T>, IParameterChunkSource<T>, IParam
     private readonly int _stride;
     private readonly int _padding;
 
-    public Conv2D(int inChannels, int outChannels, int kernelSize, int stride = 1, int padding = 0)
+    /// <param name="bias">
+    /// False for a convolution without a bias whose weights exist at once and start as PyTorch's do, uniform within
+    /// 1 / sqrt(fan-in).
+    /// </param>
+    /// <param name="xavier">
+    /// Where to draw the weights of a convolution with a bias from, so that they exist at once, by Xavier's uniform rule and with
+    /// zero biases. Null leaves both to the layer.
+    /// </param>
+    public Conv2D(int inChannels, int outChannels, int kernelSize, int stride = 1, int padding = 0, bool bias = true, Random? xavier = null)
     {
         if (inChannels <= 0) throw new ArgumentOutOfRangeException(nameof(inChannels));
         if (outChannels <= 0) throw new ArgumentOutOfRangeException(nameof(outChannels));
@@ -54,8 +62,24 @@ internal class Conv2D<T> : IParameterSource<T>, IParameterChunkSource<T>, IParam
         _kernelSize = kernelSize;
         _stride = stride;
         _padding = padding;
-        _layer = new ConvolutionalLayer<T>(outChannels, kernelSize, stride, padding,
-            (Interfaces.IActivationFunction<T>?)null);
+        if (bias && xavier is not null)
+        {
+            _layer = ConvolutionalLayer<T>.WithInputDepth(inChannels, outChannels, kernelSize, stride, padding,
+                initializationStrategy: new Initialization.ZeroInitializationStrategy<T>());
+            CvTensorOps<T>.FillUniform(_layer.GetFilters(), xavier, Math.Sqrt(6.0 / (((double)inChannels + outChannels) * kernelSize * kernelSize)));
+            return;
+        }
+
+        if (bias)
+        {
+            _layer = new ConvolutionalLayer<T>(outChannels, kernelSize, stride, padding,
+                (Interfaces.IActivationFunction<T>?)null);
+            return;
+        }
+
+        _layer = ConvolutionalLayer<T>.WithInputDepth(inChannels, outChannels, kernelSize, stride, padding,
+            initializationStrategy: new Initialization.ZeroInitializationStrategy<T>(), biasMode: Enums.BiasMode.Never);
+        CvTensorOps<T>.FillUniform(_layer.GetFilters(), LayerInitializationSeedScope.NextRandom(), 1.0 / Math.Sqrt((double)inChannels * kernelSize * kernelSize));
     }
 
     public Tensor<T> Forward(Tensor<T> input)
@@ -227,6 +251,9 @@ internal class Dense<T> : IParameterSource<T>, IParameterChunkSource<T>, IParame
     }
     private readonly int _inDim;
     private readonly int _outDim;
+
+    /// <summary>The wrapped layer, for loaders that copy a checkpoint into its weights.</summary>
+    internal DenseLayer<T> Layer => _layer;
 
     public int InputSize => _inDim;
     public int OutputSize => _outDim;
@@ -596,13 +623,34 @@ internal class ConvTranspose2D<T> : IParameterSource<T>, IParameterChunkSource<T
     private readonly DeconvolutionalLayer<T> _layer;
     private readonly int _inChannels;
 
-    public ConvTranspose2D(int inChannels, int outChannels, int kernelSize, int stride)
+    /// <summary>The wrapped layer, for loaders that copy a checkpoint into its weights.</summary>
+    internal DeconvolutionalLayer<T> Layer => _layer;
+
+    /// <summary>Creates the convolution.</summary>
+    /// <param name="inChannels">The input's channels.</param>
+    /// <param name="outChannels">The output's channels.</param>
+    /// <param name="kernelSize">The kernel's side.</param>
+    /// <param name="stride">The factor the input's sides grow by when it equals the kernel's side.</param>
+    /// <param name="random">
+    /// Where to draw weights and biases that exist at once and start as PyTorch's do, uniform within
+    /// 1 / sqrt(outChannels * kernelSize^2). Null leaves both to the layer.
+    /// </param>
+    public ConvTranspose2D(int inChannels, int outChannels, int kernelSize, int stride, Random? random = null)
     {
         if (inChannels <= 0) throw new ArgumentOutOfRangeException(nameof(inChannels));
         if (outChannels <= 0) throw new ArgumentOutOfRangeException(nameof(outChannels));
         _inChannels = inChannels;
-        _layer = new DeconvolutionalLayer<T>(outChannels, kernelSize, stride, padding: 0,
-            activationFunction: new AiDotNet.ActivationFunctions.IdentityActivation<T>());
+        var identity = new AiDotNet.ActivationFunctions.IdentityActivation<T>();
+        if (random is null)
+        {
+            _layer = new DeconvolutionalLayer<T>(outChannels, kernelSize, stride, padding: 0, activationFunction: identity);
+            return;
+        }
+
+        _layer = DeconvolutionalLayer<T>.WithInputDepth(inChannels, outChannels, kernelSize, stride, padding: 0, activationFunction: identity);
+        _layer.MaterializeParameters();
+        double bound = 1.0 / Math.Sqrt((double)outChannels * kernelSize * kernelSize);
+        foreach (var tensor in _layer.GetTrainableParameters()) CvTensorOps<T>.FillUniform(tensor, random, bound);
     }
 
     public Tensor<T> Forward(Tensor<T> input)

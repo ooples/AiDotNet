@@ -1,66 +1,52 @@
-﻿using System;
-using System.Collections.Generic;
 using System.IO;
 using AiDotNet.Attributes;
+using AiDotNet.ComputerVision.Detection;
+using AiDotNet.ComputerVision.Detection.Backbones;
+using AiDotNet.ComputerVision.Detection.Necks;
+using AiDotNet.ComputerVision.Detection.ObjectDetection;
+using AiDotNet.ComputerVision.Detection.ObjectDetection.RCNN;
+using AiDotNet.ComputerVision.Detection.PostProcessing;
+using AiDotNet.ComputerVision.Detection.TextDetection;
+using AiDotNet.ComputerVision.Weights;
 using AiDotNet.Enums;
-using AiDotNet.Helpers;
-using AiDotNet.Interfaces;
-using AiDotNet.LinearAlgebra;
+using AiDotNet.LearningRateSchedulers;
 using AiDotNet.LossFunctions;
-using AiDotNet.Models;
+using AiDotNet.ModelLoading;
 using AiDotNet.Models.Options;
-using AiDotNet.NeuralNetworks;
-using AiDotNet.NeuralNetworks.Graph;
-using AiDotNet.NeuralNetworks.Layers;
-using AiDotNet.Tensors.Engines;
-using AiDotNet.Tensors.LinearAlgebra;
 
 namespace AiDotNet.ComputerVision.OCR.EndToEnd;
 
 /// <summary>
-/// ABCNet: single-shot scene text spotting that regresses a cubic Bezier boundary per text instance and
-/// rectifies each instance with BezierAlign before recognizing it.
+/// ABCNet: finds text of any shape, bent text too, and reads it, both in one pass.
 /// </summary>
 /// <typeparam name="T">The numeric type used for calculations.</typeparam>
 /// <remarks>
+/// <para><b>For Beginners:</b> ABCNet describes the upper and the lower border of a word with one smooth curve each. It samples what it
+/// saw of the image along these curves, which straightens the word, and reads the straightened word letter by letter.
+/// <see cref="TextRegion{T}.Text"/> of each region <c>Detect</c> gives holds what it read, and
+/// <see cref="TextRegion{T}.ControlPoints"/> the curves.</para>
 /// <para>
-/// Liu, Chen, Shen, He, Jin and Wang, "ABCNet: Real-time Scene Text Spotting with Adaptive Bezier-Curve
-/// Network" (CVPR 2020 oral, pp. 9809-9818, arXiv:2002.10200).
+/// The network is written from the paper alone: a ResNet with a feature pyramid; an anchor-free detector in the manner of FCOS with
+/// 16 more outputs for the control points of the two curves; BezierAlign on the maps at a quarter, an eighth and a sixteenth of the
+/// image's size; and a recognizer of six convolutions, a bidirectional LSTM and a linear layer, trained with CTC. In training the
+/// recognizer reads along the annotated curves, in use along the found ones.
 /// </para>
 /// <para>
-/// The two contributions live in <see cref="CubicBezierCurve{T}"/> and <see cref="BezierAlign"/>, each
-/// independently testable; this class is what composes them into a spotter. What makes it ABCNet rather
-/// than a generic two-stage pipeline is that the SAME feature map feeds both branches and the curve
-/// parameters are what connect them: the detection head regresses eight control points, and BezierAlign
-/// reads the recognition branch's input through those very control points. A pipeline that detects a box,
-/// crops the image, and hands the crop to a separate recognizer — which is what
-/// <see cref="SceneTextReader{T}"/> does, honestly and usefully — shares no gradient between the two and
-/// cannot represent a curved instance at all.
+/// Left open by the paper, and decided here:
+/// <list type="bullet">
+/// <item>The detector's towers, losses, matching rule and thresholds are those of torchvision's FCOS, on the cell centres of the FCOS
+/// paper.</item>
+/// <item>The control points are relative to the upper left corner of the whole text's upright box, in strides of the location's level, and
+/// learn with a smooth L1 loss.</item>
+/// <item>A text is read from the level the feature pyramid paper assigns its box to, within the three the paper names, and sampled at the
+/// centres of the output's cells, as RoIAlign does.</item>
+/// <item>The recognizer's convolutions are followed by ReLU alone.</item>
+/// </list>
+/// The authors' code may not be used commercially and was neither read nor used, and its weights cannot be loaded.
+/// <see cref="ABCNetOptions{T}"/> has every setting.
 /// </para>
-/// <para>
-/// SINGLE SHOT, and that is the source of the paper's real-time claim: text/not-text scores and the 16
-/// curve coordinates come from two 1x1 convolutions over one shared feature map, with no proposal stage
-/// and no per-anchor refinement.
-/// </para>
-/// <para>
-/// The recognition branch is deliberately lightweight — convolutions plus a per-column classifier over
-/// the rectified strip, trained with CTC. The paper's argument is that BezierAlign has already done the
-/// hard part: once the instance is straightened, an attention-based recognizer earns very little over a
-/// cheap one, and its cost would remove the speed advantage.
-/// </para>
-/// <para><b>For Beginners:</b> Text in real photos is often curved — around a logo, along a sign. ABCNet
-/// describes each piece of text with a smooth curve along its top and bottom edges, uses those curves to
-/// straighten the text out, and then reads the straightened version. It finds and reads text in one pass
-/// rather than two separate stages.</para>
+/// <para>Reference: Liu et al., "ABCNet: Real-time Scene Text Spotting with Adaptive Bezier-Curve Network", CVPR 2020</para>
 /// </remarks>
-/// <example>
-/// <code>
-/// var image = Tensor&lt;double&gt;.CreateRandom(1, 3, 32, 32);
-/// var model = new ABCNet&lt;double&gt;(new ABCNetOptions&lt;double&gt; { InputHeight = 256, InputWidth = 256 });
-/// foreach (var instance in model.Spot(image))
-///     Console.WriteLine($"score {instance.Score}, {instance.CharacterIndices.Count} characters");
-/// </code>
-/// </example>
 [ModelDomain(ModelDomain.Vision)]
 [ModelCategory(ModelCategory.NeuralNetwork)]
 [ModelTask(ModelTask.Detection)]
@@ -71,760 +57,402 @@ namespace AiDotNet.ComputerVision.OCR.EndToEnd;
     "https://arxiv.org/abs/2002.10200",
     Year = 2020,
     Authors = "Yuliang Liu, Hao Chen, Chunhua Shen, Tong He, Lianwen Jin, Liangwei Wang")]
-[TensorLayout(TensorAxis.Batch, TensorAxis.Channels, TensorAxis.Height, TensorAxis.Width,
-    Direction = TensorLayoutDirection.Input, BatchOptional = true)]
-[TensorLayout(TensorAxis.Batch, TensorAxis.Time, TensorAxis.Classes,
-    Direction = TensorLayoutDirection.Output, BatchOptional = true)]
-public partial class ABCNet<T> : NeuralNetworkBase<T>, ICompositeLoss<T>
+public partial class ABCNet<T> : TextDetectorBase<T>
 {
-    /// <summary>Coordinates the Bezier head regresses: 8 control points, (x, y) each.</summary>
-    public const int BezierCoordinateCount = 16;
+    private const int WeightFileMagic = 0x4142434E; // "ABCN" in ASCII
+    private const int WeightFileVersion = 1;
 
-    private const int BackboneLayerCount = 3;
-    private const int DetectionHeadLayerCount = 2;
-    private const int RecognitionLayerCount = 3;
+    /// <summary>The backbone's coarsest stride, which both sides of the network's input are a multiple of.</summary>
+    private const int CoarsestStride = 32;
 
-    /// <summary>Total layers this model routes, in order: backbone, then heads, then recognition.</summary>
-    public const int ExpectedLayerCount =
-        BackboneLayerCount + DetectionHeadLayerCount + RecognitionLayerCount;
+    /// <summary>The strides of the levels the recognizer reads from.</summary>
+    private static readonly int[] ReadingStrides = { 4, 8, 16 };
 
-    private readonly ABCNetOptions<T> _options;
-    private readonly IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> _optimizer;
-    private readonly ILossFunction<T> _lossFunction;
+    /// <summary>The four outputs of the detector, before the maps the recognizer reads from.</summary>
+    private const int DetectionOutputs = 4;
 
-    // The declared wiring. Two graphs because the model has two entry points; see BuildGraph.
-    private LayerGraph<T>? _detectionGraph;
-    private LayerGraph<T>? _recognitionGraph;
+    private readonly FPN<T> _pyramid;
+    private readonly AbcDetector<T> _detector;
+    private readonly AbcRecognizer<T> _recognizer;
 
-    // The tensor engine comes from NeuralNetworkBase's own Engine member rather than a local one, so
-    // this model records on the same engine as every other layer it drives. Declaring a second one here
-    // shadowed the base's and would have let the two diverge after an engine switch.
+    [Scratch]
+    private readonly ABCNetSettings _settings;
 
-    /// <summary>A spotted text instance: where it is, how confident, and what it says.</summary>
-    /// <param name="Score">Text confidence at the detecting feature-map position.</param>
-    /// <param name="ControlPoints">
-    /// The 8 control points in IMAGE pixel coordinates — four along the top edge then four along the
-    /// bottom. Image rather than feature-map coordinates because that is what a caller drawing the
-    /// boundary needs; the conversion is by <see cref="ABCNetOptions{T}.FeatureStride"/>.
-    /// </param>
-    /// <param name="CharacterIndices">
-    /// CTC-decoded character class indices, blanks and repeats already collapsed.
-    /// </param>
-    public readonly record struct TextInstance(
-        double Score,
-        IReadOnlyList<(double X, double Y)> ControlPoints,
-        IReadOnlyList<int> CharacterIndices);
+    /// <inheritdoc/>
+    public override string Name => "ABCNet";
 
-    /// <summary>Creates the model with the paper's defaults.</summary>
-    public ABCNet()
-        : this(new ABCNetOptions<T>())
+    /// <summary>Creates an ABCNet with random weights.</summary>
+    /// <param name="options">The options; <see cref="ABCNetOptions{T}"/> has ABCNet's own settings.</param>
+    /// <exception cref="ArgumentException">A setting is out of range, or two do not fit together.</exception>
+    public ABCNet(TextDetectionOptions<T> options) : base(options)
     {
+        _settings = ABCNetSettings.Create(options);
+        Backbone = new ResNet<T>(options: new ResNetBackboneOptions { Variant = _settings.ResNet });
+        _pyramid = new FPN<T>(Backbone.OutputChannels.ToArray(), _settings.Channels, weightGain: 3.0);
+        var random = AiDotNet.NeuralNetworks.Layers.LayerInitializationSeedScope.NextRandom();
+        _detector = new AbcDetector<T>(_settings.Channels, random);
+        _recognizer = new AbcRecognizer<T>(_settings.Channels, _settings.Hidden, _settings.Classes, random);
+        SetTrainingMode(false);
     }
 
-    /// <summary>Creates the model.</summary>
-    /// <param name="options">Configuration; defaults are the paper's where it states them.</param>
-    /// <param name="architecture">
-    /// Optional custom architecture. If it supplies layers there must be exactly
-    /// <see cref="ExpectedLayerCount"/> of them, in this class's documented order — see
-    /// <see cref="InitializeLayers"/>.
-    /// </param>
-    /// <param name="optimizer">
-    /// Optional optimizer. The default is the paper's SGD with momentum, at
-    /// <see cref="ABCNetOptions{T}.LearningRate"/> and <see cref="ABCNetOptions{T}.Momentum"/>.
-    /// </param>
-    /// <param name="lossFunction">
-    /// Optional loss for the inherited training surface. The paper's objective is a sum of a detection
-    /// loss over the score map, an L1 loss on the Bezier coordinates, and a CTC loss on the recognition
-    /// branch; a pointwise loss over the detection tensor is what the base training surface can express.
-    /// </param>
-    public ABCNet(
-        ABCNetOptions<T> options,
-        NeuralNetworkArchitecture<T>? architecture = null,
-        IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null,
-        ILossFunction<T>? lossFunction = null)
-        : base(ResolveArchitecture(options, architecture), lossFunction ?? new MeanSquaredErrorLoss<T>())
+    private protected override double PublishedConfidenceThreshold => 0.2;
+
+    private DetectionImageTransform Transform(int imageHeight, int imageWidth)
     {
-        _options = options;
-        Options = _options;
-        _lossFunction = lossFunction ?? new MeanSquaredErrorLoss<T>();
-        // THE OPTIMIZER NOW MATCHES THE RATE. ABCNetOptions.LearningRate defaults to the paper's
-        // 0.01, which is an SGD-WITH-MOMENTUM rate; the default optimizer here was Adam, whose step
-        // is roughly the learning rate itself, so 0.01 was about two orders of magnitude too large
-        // for it. The note previously left on this line said exactly that -- reproducing the paper
-        // means injecting SGD, and staying on Adam means dropping to about 1e-4 -- but the code kept
-        // the one combination it warned against, and the oversized steps drove the shared backbone's
-        // ReLUs negative until every input produced the same constant detection map.
-        //
-        // Take the paper's side of that choice rather than retuning its published rate: SGD with
-        // momentum, which this optimizer applies with InitialMomentum defaulting to the paper's 0.9.
-        // Injecting an optimizer still overrides all of it.
-        _optimizer = optimizer ?? new StochasticGradientDescentOptimizer<T, Tensor<T>, Tensor<T>>(
-            this,
-            new StochasticGradientDescentOptimizerOptions<T, Tensor<T>, Tensor<T>>
+        if (ConfiguredInputSize() is not { } size)
+            return DetectionImageTransform.Create(ImageResizeMode.ShortestEdge, imageHeight, imageWidth, _settings.ShortestSide, _settings.LongestSide);
+        if (size.Height % CoarsestStride != 0 || size.Width % CoarsestStride != 0)
+            throw new ArgumentException($"ABCNet needs an InputSize of multiples of {CoarsestStride}; got {size.Height}x{size.Width}.", nameof(Options.InputSize));
+        return DetectionImageTransform.Create(ImageResizeMode.Stretch, imageHeight, imageWidth, size.Height, size.Width);
+    }
+
+    private protected override (int Height, int Width) NetworkSize(int imageHeight, int imageWidth)
+    {
+        var transform = Transform(imageHeight, imageWidth);
+        return (transform.ResizedHeight + transform.Bottom, transform.ResizedWidth + transform.Right);
+    }
+
+    /// <inheritdoc/>
+    /// <remarks>The parameters do not depend on the image's size, so the smallest one serves.</remarks>
+    protected override int[] DeferredParameterProbeShape => new[] { 1, 3, CoarsestStride, CoarsestStride };
+
+    /// <summary>
+    /// Resizes the images (0 to 255), subtracts the mean, divides by the standard deviation and adds zeros at the bottom and the right up
+    /// to multiples of 32.
+    /// </summary>
+    protected override Tensor<T> Preprocess(Tensor<T> image)
+    {
+        if (image.Shape[image.Rank - 3] != 3)
+            throw new ArgumentException($"ABCNet takes images with three channels; got {image.Shape[image.Rank - 3]}.", nameof(image));
+        var transform = Transform(image.Shape[image.Rank - 2], image.Shape[image.Rank - 1]);
+        var batched = image.Rank == 3 ? Engine.Reshape(image, new[] { 1, image.Shape[0], image.Shape[1], image.Shape[2] }) : image;
+        var prepared = transform.Pad(CvTensorOps<T>.NormalizeChannels(transform.Resize(batched), _settings.Mean, _settings.Deviation), 0.0);
+        NoteResolvedInput(prepared);
+        return prepared;
+    }
+
+    /// <inheritdoc/>
+    /// <remarks>
+    /// The detector's outputs over all locations: the text scores before the sigmoid, the distances to the box's sides in strides, the
+    /// centre-ness before the sigmoid, and the control points in strides. What the texts say depends on where they are found and only
+    /// comes with <c>Detect</c>.
+    /// </remarks>
+    protected override List<Tensor<T>> Forward(Tensor<T> input) => ForwardForLoss(input).Take(DetectionOutputs).ToList();
+
+    /// <summary>The detector's outputs and the three maps the recognizer reads from.</summary>
+    private protected override List<Tensor<T>> ForwardForLoss(Tensor<T> input)
+    {
+        var levels = _pyramid.Forward(EnsureBackbone.ExtractFeatures(input));
+        var found = _detector.Forward(levels.Skip(1).ToList());
+        return new List<Tensor<T>> { found.Scores, found.Boxes, found.Centerness, found.Curves, levels[0], levels[1], levels[2] };
+    }
+
+    private protected override List<Tensor<T>> ForwardForDetection(Tensor<T> input) => ForwardForLoss(input);
+
+    /// <summary>The paper's schedule (Sec. 3.1): SGD whose learning rate falls to a tenth twice.</summary>
+    protected override AiDotNet.Interfaces.IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? CreateTrainingOptimizer()
+        => new ReferenceSgdOptimizer<T>(this, _settings.LearningRate, _settings.Momentum, _settings.WeightDecay,
+            _settings.Milestones.Length == 0 ? null : new MultiStepLRScheduler(_settings.LearningRate, _settings.Milestones, _settings.DecayFactor));
+
+    /// <summary>Refuses texts the model cannot learn before anything changes.</summary>
+    internal override TextDetectionTrainingBatch CompleteTargets(Tensor<T> images, TextDetectionTrainingBatch targets)
+    {
+        for (int i = 0; i < targets.ImageCount; i++) AbcTargets.Texts(targets[i], 1.0, 1.0, _settings);
+        return targets;
+    }
+
+    /// <summary>The loss a training step minimizes, without taking the step.</summary>
+    internal Tensor<T> TrainingLoss(Tensor<T> images, TextDetectionTrainingBatch targets, int imageWidth, int imageHeight)
+        => TextDetectionLoss(ForwardForLoss(Preprocess(images)), targets, imageWidth, imageHeight);
+
+    /// <summary>
+    /// FCOS's three losses, a focal loss for the text scores, one minus the GIoU for the boxes and a cross-entropy for the centre-ness, and
+    /// the control points' smooth L1 loss, each summed over its locations and divided by the number of text locations; and the CTC
+    /// loss of the texts whose transcription is known, divided by their lengths and averaged.
+    /// </summary>
+    protected override Tensor<T> TextDetectionLoss(List<Tensor<T>> outputs, TextDetectionTrainingBatch targets, int imageWidth, int imageHeight)
+    {
+        var transform = Transform(imageHeight, imageWidth);
+        var (inputHeight, inputWidth) = NetworkSize(imageHeight, imageWidth);
+        var locations = AbcTargets.Locations(inputHeight, inputWidth);
+        var texts = Enumerable.Range(0, targets.ImageCount).Select(b => AbcTargets.Texts(targets[b],
+            (double)transform.ResizedWidth / imageWidth, (double)transform.ResizedHeight / imageHeight, _settings)).ToArray();
+        var loss = DetectionLoss(outputs, texts, locations);
+        var known = texts.SelectMany((list, image) => list.Where(text => text.Labels is not null).Select(text => (Image: image, Text: text))).ToArray();
+        if (known.Length == 0 || _settings.RecognitionWeight == 0) return loss;
+        var scores = Read(outputs, known.Select(k => k.Image).ToArray(), known.Select(k => k.Text.Box).ToArray(), known.Select(k => k.Text.Curves).ToArray(),
+            out int[] order);
+        return Engine.TensorAdd(loss, Weighted(RecognitionLoss(scores, order.Select(i => known[i].Text.Labels ?? Array.Empty<int>()).ToArray()),
+            _settings.RecognitionWeight));
+    }
+
+    // One shape for all terms, because a reduction returns rank 0 or [1] depending on its path.
+    private Tensor<T> Weighted(Tensor<T> loss, double weight)
+        => Engine.TensorMultiplyScalar(Engine.Reshape(loss, new[] { 1 }), NumOps.FromDouble(weight));
+
+    private Tensor<T> DetectionLoss(List<Tensor<T>> outputs, AbcText[][] texts, AbcTargets.Location[] locations)
+    {
+        int total = texts.Length * locations.Length;
+        var isText = new double[total];
+        var counted = new double[total];
+        var rows = new List<int>();
+        var matched = new List<(AbcTargets.Location Location, AbcText Text)>();
+        for (int b = 0; b < texts.Length; b++)
+        {
+            int[] matches = AbcTargets.Match(locations, texts[b], _settings.Radius);
+            for (int i = 0; i < matches.Length; i++)
             {
-                InitialLearningRate = _options.LearningRate,
-                InitialMomentum = _options.Momentum,
-            });
-
-        InitializeLayers();
-    }
-
-    private static NeuralNetworkArchitecture<T> ResolveArchitecture(
-        ABCNetOptions<T> options, NeuralNetworkArchitecture<T>? architecture)
-    {
-        Guard.NotNull(options);
-        options.Validate();
-
-        return architecture ?? new NeuralNetworkArchitecture<T>(
-            inputType: InputType.ThreeDimensional,
-            taskType: NeuralNetworkTaskType.Regression,
-            inputHeight: options.InputHeight,
-            inputWidth: options.InputWidth,
-            inputDepth: options.InputChannels,
-            outputSize: 1 + BezierCoordinateCount);
-    }
-
-    /// <summary>Gets the detection feature-map height.</summary>
-    public int FeatureHeight => _options.InputHeight / _options.FeatureStride;
-
-    /// <summary>Gets the detection feature-map width.</summary>
-    public int FeatureWidth => _options.InputWidth / _options.FeatureStride;
-
-    /// <summary>
-    /// Builds the layers, in the ONE order this class routes them.
-    /// </summary>
-    /// <remarks>
-    /// <para>
-    /// The order is part of the contract because the forward pass is BRANCHED and therefore cannot be a
-    /// plain sequential walk: layers 0-2 are the shared backbone, 3 is the text-score head, 4 is the
-    /// Bezier coordinate head, and 5-7 are the recognition branch. A custom layer list is accepted only
-    /// at exactly this length, rather than being padded or truncated — silently misrouting a
-    /// caller's layers would produce a model that trains and predicts while computing something else
-    /// entirely.
-    /// </para>
-    /// <para>
-    /// The Bezier head is LINEAR while the score head is sigmoid. That asymmetry matters: the head
-    /// regresses signed OFFSETS from each feature position to each control point, so squashing it to
-    /// [0, 1] would make every control point fall below and to the right of its own position and no
-    /// curve could ever bend upward.
-    /// </para>
-    /// </remarks>
-    protected override void InitializeLayers()
-    {
-        if (Architecture.Layers is not null && Architecture.Layers.Count > 0)
-        {
-            if (Architecture.Layers.Count != ExpectedLayerCount)
-            {
-                throw new ArgumentException(
-                    $"ABCNet routes a branched forward pass and needs exactly {ExpectedLayerCount} layers "
-                    + $"in its documented order (backbone x{BackboneLayerCount}, score head, Bezier head, "
-                    + $"recognition x{RecognitionLayerCount}); got {Architecture.Layers.Count}.");
-            }
-
-            Layers.AddRange(Architecture.Layers);
-            return;
-        }
-
-        int c = _options.FeatureChannels;
-
-        // Shared backbone, total stride 4.
-        Layers.Add(new ConvolutionalLayer<T>(c / 4, 7, 2, 3, new ReLUActivation<T>() as IActivationFunction<T>));
-        Layers.Add(new ConvolutionalLayer<T>(c / 2, 3, 2, 1, new ReLUActivation<T>() as IActivationFunction<T>));
-        Layers.Add(new ConvolutionalLayer<T>(c, 3, 1, 1, new ReLUActivation<T>() as IActivationFunction<T>));
-
-        // Detection heads, both 1x1 over the shared map.
-        Layers.Add(new ConvolutionalLayer<T>(1, 1, 1, 0, new SigmoidActivation<T>() as IActivationFunction<T>));
-        Layers.Add(new ConvolutionalLayer<T>(BezierCoordinateCount, 1, 1, 0));
-
-        // Recognition branch, over the BezierAlign-rectified strip.
-        Layers.Add(new ConvolutionalLayer<T>(c / 2, 3, 1, 1, new ReLUActivation<T>() as IActivationFunction<T>));
-        Layers.Add(new ConvolutionalLayer<T>(c / 2, 3, 1, 1, new ReLUActivation<T>() as IActivationFunction<T>));
-        Layers.Add(new DenseLayer<T>(_options.NumCharacterClasses));
-
-        BuildGraph();
-        ValidateLayerContracts();
-    }
-
-    /// <summary>
-    /// Checks the declared layer layouts and throws when the SEQUENTIAL parts of the chain disagree.
-    /// </summary>
-    /// <remarks>
-    /// <para>
-    /// ADJACENT IN <c>Layers</c> IS NOT THE SAME AS ADJACENT IN DATAFLOW, and this model breaks that
-    /// assumption in both available ways — which is precisely why it was worth piloting the contract here.
-    /// </para>
-    /// <para>
-    /// (1) BRANCHING: layers 3 and 4 are the two detection heads. Both read layer 2's output and neither
-    /// feeds the other, so treating 2-&gt;3-&gt;4-&gt;5 as a pipeline would report mismatches that are not real.
-    /// </para>
-    /// <para>
-    /// (2) EXPLICIT RESHAPES BETWEEN LAYERS: the recognition branch permutes and flattens
-    /// <c>[C, h, w]</c> into <c>[w, C*h]</c> between the last convolution and the dense head — see
-    /// <see cref="RecognizeRectified"/>. That transformation is real dataflow but it is NOT a layer, so a
-    /// naive adjacency check reports conv-&gt;dense as incompatible. It genuinely is incompatible AS A DIRECT
-    /// HAND-OFF; the reshape is what makes it correct.
-    /// </para>
-    /// <para>
-    /// So only the runs that are actually contiguous get validated: the backbone (0-2) and the two
-    /// recognition convolutions (5-6). The dense head is entered through a reshape and therefore has no
-    /// layout-adjacent predecessor to check against. Validating a false pair would be worse than
-    /// validating nothing — it would train readers to ignore the failure.
-    /// </para>
-    /// </remarks>
-    private void ValidateLayerContracts()
-    {
-        if (_detectionGraph is null || _recognitionGraph is null) return;
-
-        // The runs come from the GRAPH now, not from hand-written index ranges. That is the whole point of
-        // migrating: ContiguousRuns breaks a run at a fan-out and at an edge transform, which is exactly
-        // where two layers stop meeting directly — so the false positive the pilot hit (conv -> dense
-        // across a permute) cannot be constructed any more, and nobody has to remember which indices are
-        // safe to compare.
-        Validate(_detectionGraph, "detection");
-        Validate(_recognitionGraph, "recognition");
-
-        void Validate(LayerGraph<T> graph, string what)
-        {
-            int run = 0;
-            foreach (var contiguous in graph.ContiguousRuns())
-                LayerContractValidator.ValidateOrThrow(contiguous, $"{nameof(ABCNet<T>)} {what} run {run++}");
-        }
-    }
-
-    /// <summary>
-    /// Declares the model's real wiring: a shared backbone feeding two detection heads, and a separate
-    /// per-instance recognition chain.
-    /// </summary>
-    /// <remarks>
-    /// <para>
-    /// TWO GRAPHS, because ABCNet genuinely has two entry points. The detection graph runs once over the
-    /// image. The recognition graph runs once PER DETECTED INSTANCE over a BezierAlign-rectified strip, so
-    /// it is not reachable from the image input and cannot be a sub-path of the first.
-    /// </para>
-    /// <para>
-    /// The detection graph is where the FAN-OUT lives: both heads read the backbone's output and neither
-    /// feeds the other. That is precisely the structure the inherited sequential training path cannot
-    /// represent — it would run head A into head B — and precisely the structure whose backward needs the
-    /// gradient contributions of both heads SUMMED at the backbone.
-    /// </para>
-    /// <para>
-    /// The recognition graph carries the permute-and-flatten as an EDGE rather than a layer, so the flat
-    /// <c>Layers</c> projection still contains exactly the eight parameter-owning layers that parameter
-    /// counting, cloning and serialization expect.
-    /// </para>
-    /// </remarks>
-    /// <inheritdoc />
-    /// <remarks>
-    /// Both graphs, because this model has two entry points. Declaring them is what stops the base's
-    /// linear reading of <c>Layers</c> from pairing the score head with the Bezier head, and the last
-    /// recognition convolution with the dense head it only reaches through a permute+reshape - neither
-    /// of which is a hand-off that exists.
-    /// </remarks>
-    protected override IEnumerable<LayerGraph<T>>? DeclaredLayerGraphs
-    {
-        get
-        {
-            if (_detectionGraph is null || _recognitionGraph is null) return null;
-            return new[] { _detectionGraph, _recognitionGraph };
-        }
-    }
-    private void BuildGraph()
-    {
-        if (Layers.Count != ExpectedLayerCount) return;   // a custom list; its author owns the wiring
-
-        var detection = new LayerGraphBuilder<T>();
-        int stem = detection.Add(Layers[0]);
-        int mid = detection.Add(Layers[1], stem);
-        int trunk = detection.Add(Layers[2], mid);
-        int scores = detection.Add(Layers[BackboneLayerCount], trunk);
-        int coords = detection.Add(Layers[BackboneLayerCount + 1], trunk);
-        int stacked = detection.AddJoin(
-            layer: null,
-            inputs: new[] { scores, coords },
-            combine: parts =>
-            {
-                int channelAxis = parts[0].Rank == 4 ? 1 : 0;
-                return Engine.Concat(new[] { parts[0], parts[1] }, channelAxis);
-            },
-            description: "concat score map with the 16 Bezier coordinate channels");
-        _detectionGraph = detection.Output(stacked).Build();
-
-        int recogStart = BackboneLayerCount + DetectionHeadLayerCount;
-        var recognition = new LayerGraphBuilder<T>();
-        int r0 = recognition.Add(Layers[recogStart]);
-        int r1 = recognition.Add(Layers[recogStart + 1], r0);
-        int r2 = recognition.AddVia(
-            Layers[ExpectedLayerCount - 1], r1,
-            transform: f => ColumnsAsBatch(f),
-            description: "permute [C,h,w] -> [w,C,h] then flatten to [w, C*h] so each column is classified");
-        _recognitionGraph = recognition.Output(r2).Build();
-    }
-
-    /// <summary>Runs the shared backbone.</summary>
-    private Tensor<T> Backbone(Tensor<T> image)
-    {
-        var f = image;
-        for (int i = 0; i < BackboneLayerCount; i++) f = Layers[i].Forward(f);
-        return f;
-    }
-
-    /// <summary>
-    /// The detection output: the text score map stacked with the Bezier coordinate map,
-    /// <c>[1 + 16, FeatureHeight, FeatureWidth]</c>.
-    /// </summary>
-    /// <remarks>
-    /// Both heads are returned together because they are jointly what the detection loss is computed
-    /// against, and because keeping them in one tensor is what lets the inherited training surface reach
-    /// the whole detection branch in a single step.
-    /// </remarks>
-    protected Tensor<T> ComputeDetection(Tensor<T> input)
-    {
-        Guard.NotNull(input);
-
-        // Executed through the declared graph, so the branch structure lives in exactly one place. Written
-        // out by hand here as well, it could drift from what BuildGraph says and the layout validation
-        // would then be checking a shape the forward pass never produces.
-        if (_detectionGraph is not null) return _detectionGraph.Forward(input);
-
-        var features = Backbone(input);
-        var scores = Layers[BackboneLayerCount].Forward(features);
-        var coords = Layers[BackboneLayerCount + 1].Forward(features);
-
-        int channelAxis = scores.Rank == 4 ? 1 : 0;
-        return Engine.Concat(new[] { scores, coords }, channelAxis);
-    }
-
-    /// <inheritdoc />
-    /// <remarks>
-    /// <para>
-    /// The inherited resolver walks <c>Layers</c> in list order and hands each layer its predecessor's
-    /// output shape. For this model that is the wrong dataflow twice over: the Bezier head would be sized
-    /// against the SCORE head's single output channel instead of the trunk's <c>FeatureChannels</c>, and
-    /// the recognition branch would be sized against the Bezier head instead of the rectified strip. The
-    /// first is not a subtle mis-size — it fails outright, because the head is a convolution whose input
-    /// depth is then pinned to 1 while every real forward feeds it the full trunk.
-    /// </para>
-    /// <para>
-    /// Resolving through the declared graphs uses the same wiring the forward pass uses, so the two cannot
-    /// drift. The recognition graph starts from the RECTIFIED STRIP rather than the image: BezierAlign
-    /// samples a fixed <c>BezierSampleHeight</c>×<c>BezierSampleWidth</c> grid off the trunk, so its input
-    /// shape is known without running detection first.
-    /// </para>
-    /// </remarks>
-    protected override void ResolveLazyLayerShapes()
-    {
-        if (LayerShapesResolved) return;
-
-        if (_detectionGraph is null || _recognitionGraph is null)
-        {
-            // A caller-supplied layer list, whose author owns the wiring: no graph was built, so there is
-            // nothing better on offer than the inherited sequential walk.
-            base.ResolveLazyLayerShapes();
-            return;
-        }
-
-        var inputShape = TryGetArchitectureInputShape();
-        if (inputShape is null)
-        {
-            base.ResolveLazyLayerShapes();
-            return;
-        }
-
-        _detectionGraph.ResolveShapes(inputShape);
-
-        // The strip BezierAlign produces off the trunk: trunk channels over the configured sample grid.
-        // Batch-free by construction — Sample rectifies one instance at a time.
-        _recognitionGraph.ResolveShapes(
-            new[] { _options.FeatureChannels, _options.BezierSampleHeight, _options.BezierSampleWidth });
-
-        MarkLayerShapesResolved();
-    }
-
-    /// <inheritdoc />
-    /// <remarks>
-    /// <para>
-    /// GRAPH-DRIVEN, and it has to be. The inherited training forward walks <c>Layers</c> in order, which
-    /// for this model would feed the score head into the coordinate head and the coordinate head into the
-    /// recognition convolutions — a graph this model does not have. That mistake raises nothing: it trains,
-    /// the loss falls, and every generic invariant passes while the computation is wrong. Routing the
-    /// training forward through the same graph the prediction path uses is what makes the two agree by
-    /// construction rather than by review.
-    /// </para>
-    /// <para>
-    /// The tape sees a genuine fan-out here — the trunk feeds both heads — so the backward must SUM the two
-    /// heads' contributions into the shared trunk rather than take either one. That accumulation is the
-    /// tape's, and it is covered by dedicated finite-difference checks
-    /// (<c>FanOutGradientAccumulationTests</c> in the Tensors package) precisely because its failure mode is
-    /// silent: a backward that overwrote instead of accumulating would still produce finite, plausible
-    /// gradients.
-    /// </para>
-    /// </remarks>
-    public override Tensor<T> ForwardForTraining(Tensor<T> input)
-    {
-        // Required of every override that does not call base: stochastic layers derive their masks from
-        // RandomSeed, and without this wiring they would train on an unseeded stream.
-        EnsureLayerRandomSeedsWired();
-        return ComputeDetection(input);
-    }
-
-    /// <inheritdoc />
-    /// <remarks>
-    /// <para>
-    /// THE PAPER'S OBJECTIVE IS A SUM, and declaring it is what finally supervises the recognizer.
-    /// Liu et al. train detection and recognition JOINTLY - a score-map term, an L1 term on the Bezier
-    /// coordinates, and a CTC term over the recognition head. Returning only the detection tensor from
-    /// the training forward meant layers 5-7 received no gradient whatsoever: the model trained its
-    /// detector and left its recognizer at initialisation, while the loss fell and every generic
-    /// invariant passed.
-    /// </para>
-    /// <para>
-    /// Two terms rather than three because the detection tensor already carries the score map AND the
-    /// sixteen Bezier channels concatenated - one loss over it covers both of the paper's detection
-    /// terms. Splitting them would need separate weights the paper does not give.
-    /// </para>
-    /// <para>
-    /// Equal weights, deliberately: the paper states its objective as an unweighted sum. A weight is
-    /// visible here precisely so it can be checked against the paper rather than buried in a loss.
-    /// </para>
-    /// </remarks>
-    public IReadOnlyList<OutputSpec<T>> DeclaredOutputs => new[]
-    {
-        new OutputSpec<T>("detection", _lossFunction, 1.0),
-        new OutputSpec<T>("recognition", _lossFunction, 1.0),
-    };
-
-    /// <inheritdoc />
-    /// <remarks>
-    /// <para>
-    /// RECOGNITION IS COMPUTED THROUGH THE PREDICTED CURVE, which is the coupling that makes this one
-    /// model rather than a detector bolted to a recognizer. BezierAlign samples the shared trunk
-    /// features THROUGH the control points the Bezier head just regressed, so gradient from the
-    /// recognition term flows back into the coordinate head. Sampling through detached coordinates
-    /// would reproduce the arithmetic and lose the paper's actual argument.
-    /// </para>
-    /// <para>
-    /// The control points come from the feature-space decode of the CURRENT prediction, so the two
-    /// heads are genuinely wired together during training and not merely summed.
-    /// </para>
-    /// </remarks>
-    public IReadOnlyList<Tensor<T>> ComputeOutputs(Tensor<T> input)
-    {
-        Guard.NotNull(input);
-        EnsureLayerRandomSeedsWired();
-
-        var detection = ComputeDetection(input);
-        var features = Backbone(input);
-        var controlPoints = TrainingControlPoints(detection);
-        var recognition = RecognizeRectified(features, controlPoints);
-
-        return new[] { detection, recognition };
-    }
-
-    /// <inheritdoc />
-    protected override Tensor<T> PredictCore(Tensor<T> input) => ComputeDetection(input);
-
-    /// <summary>
-    /// Detects text instances, decoding each feature position's regressed offsets into control points.
-    /// </summary>
-    /// <param name="image">Input image, <c>[C, H, W]</c> or <c>[1, C, H, W]</c>.</param>
-    /// <returns>
-    /// Instances above <see cref="ABCNetOptions{T}.ConfidenceThreshold"/>, highest scoring first, capped
-    /// at <see cref="ABCNetOptions{T}.MaxInstances"/>. Character indices are empty — use
-    /// <see cref="Spot"/> to recognize as well.
-    /// </returns>
-    /// <remarks>
-    /// Offsets are decoded RELATIVE to the detecting position, which is what makes a single-shot head
-    /// able to place a curve anywhere in the image: an absolute-coordinate head would have to learn the
-    /// position of every instance from the feature values alone.
-    /// </remarks>
-    public IReadOnlyList<TextInstance> DetectInstances(Tensor<T> image)
-    {
-        Guard.NotNull(image);
-
-        var detection = ComputeDetection(image);
-        return DecodeDetections(detection);
-    }
-
-    private IReadOnlyList<TextInstance> DecodeDetections(Tensor<T> detection)
-    {
-        // Batch is 1 in both the [C,H,W] and [1,C,H,W] cases, so the channel planes start at element 0
-        // either way and the rank does not change the indexing.
-        int h = detection.Shape[detection.Rank - 2];
-        int w = detection.Shape[detection.Rank - 1];
-        int plane = h * w;
-
-        var found = new List<TextInstance>();
-        double stride = _options.FeatureStride;
-
-        for (int y = 0; y < h; y++)
-        {
-            for (int x = 0; x < w; x++)
-            {
-                double score = Convert.ToDouble(detection[(y * w) + x]);
-                if (score < _options.ConfidenceThreshold) continue;
-
-                var control = new (double X, double Y)[BezierAlign.ControlPointCount];
-                for (int k = 0; k < BezierAlign.ControlPointCount; k++)
-                {
-                    // Channel 0 is the score, so coordinate channels start at 1.
-                    double dx = Convert.ToDouble(detection[((1 + (2 * k)) * plane) + (y * w) + x]);
-                    double dy = Convert.ToDouble(detection[((1 + (2 * k) + 1) * plane) + (y * w) + x]);
-                    control[k] = ((x + dx) * stride, (y + dy) * stride);
-                }
-
-                found.Add(new TextInstance(score, control, Array.Empty<int>()));
+                int row = (b * locations.Length) + i;
+                counted[row] = matches[i] == -2 ? 0.0 : 1.0;
+                if (matches[i] < 0) continue;
+                isText[row] = 1.0;
+                rows.Add(row);
+                matched.Add((locations[i], texts[b][matches[i]]));
             }
         }
 
-        found.Sort(static (a, b) => b.Score.CompareTo(a.Score));
-        if (found.Count > _options.MaxInstances) found.RemoveRange(_options.MaxInstances, found.Count - _options.MaxInstances);
-        return found;
+        var logits = Engine.Reshape(outputs[0], new[] { total });
+        double each = 1.0 / Math.Max(1, rows.Count);
+        var loss = Weighted(Engine.ReduceSum(FocalLoss(logits, isText, counted), null), each);
+        if (rows.Count == 0) return loss;
+
+        int count = rows.Count;
+        Tensor<T> Rows(Tensor<T> output, int columns) => CvTensorOps<T>.Select(Engine.Reshape(output, new[] { total, columns }), rows.ToArray(), 0);
+        var strides = matched.Select(m => (double)AbcTargets.Strides[m.Location.Level]).ToArray();
+
+        // left and top count downwards from the location, right and bottom upwards.
+        var centers = Constant(matched.SelectMany(m => new[] { m.Location.X, m.Location.Y, m.Location.X, m.Location.Y }).ToArray(), count, 4);
+        var steps = Constant(strides.SelectMany(s => new[] { -s, -s, s, s }).ToArray(), count, 4);
+        var boxes = Engine.TensorAdd(centers, Engine.TensorMultiply(Rows(outputs[1], 4), steps));
+        var goals = Constant(matched.SelectMany(m => new[] { m.Text.Box.X1, m.Text.Box.Y1, m.Text.Box.X2, m.Text.Box.Y2 }).ToArray(), count, 4);
+        var overlap = Engine.ReduceSum(Engine.ScalarMinusTensor(NumOps.One, BoxOverlap<T>.GIoU(boxes, goals)), null);
+
+        var centerness = Constant(matched.Select(m => Centerness(m.Location, m.Text.Box)).ToArray(), count, 1);
+        var centerLogits = Rows(outputs[2], 1);
+        var centerLoss = Engine.ReduceSum(Engine.TensorSubtract(Engine.Softplus(centerLogits), Engine.TensorMultiply(centerLogits, centerness)), null);
+
+        double[] curves = matched.SelectMany((m, i) => m.Text.Curves.SelectMany(p => new[] { (p.X - m.Text.Box.X1) / strides[i], (p.Y - m.Text.Box.Y1) / strides[i] })).ToArray();
+        var curveLoss = RcnnBoxLoss<T>.SmoothL1Sum(Rows(outputs[3], 2 * BezierAlign.ControlPointCount), curves, _settings.BezierBeta);
+
+        loss = Engine.TensorAdd(loss, Weighted(overlap, each));
+        loss = Engine.TensorAdd(loss, Weighted(centerLoss, each));
+        return Engine.TensorAdd(loss, Weighted(curveLoss, each * _settings.BezierWeight / (2 * BezierAlign.ControlPointCount)));
     }
 
-    /// <summary>
-    /// Detects and recognizes every text instance in one pass over the shared features.
-    /// </summary>
-    /// <param name="image">Input image, <c>[C, H, W]</c> or <c>[1, C, H, W]</c>.</param>
-    /// <remarks>
-    /// The backbone runs ONCE and both branches read its output, which is the whole point of the
-    /// single-shot design. Re-running a backbone per instance is what the two-stage pipelines do and is
-    /// where their cost goes.
-    /// </remarks>
-    public IReadOnlyList<TextInstance> Spot(Tensor<T> image)
+    private static Tensor<T> Constant(double[] values, params int[] shape) => new Tensor<double>(values, shape).Cast<T>();
+
+    private static double Centerness(AbcTargets.Location location, (double X1, double Y1, double X2, double Y2) box)
     {
-        Guard.NotNull(image);
+        double left = location.X - box.X1, right = box.X2 - location.X, top = location.Y - box.Y1, bottom = box.Y2 - location.Y;
+        return Math.Sqrt(Math.Min(left, right) / Math.Max(left, right) * (Math.Min(top, bottom) / Math.Max(top, bottom)));
+    }
 
-        var features = Backbone(image);
-        var scores = Layers[BackboneLayerCount].Forward(features);
-        var coords = Layers[BackboneLayerCount + 1].Forward(features);
-        int channelAxis = scores.Rank == 4 ? 1 : 0;
-        var detected = DecodeDetections(Engine.Concat(new[] { scores, coords }, channelAxis));
+    /// <summary>The focal loss <c>-alpha_t (1 - p_t)^gamma log(p_t)</c> of each location that counts, and 0 for the others.</summary>
+    private Tensor<T> FocalLoss(Tensor<T> logits, double[] isText, double[] counted)
+    {
+        var text = Constant(isText, isText.Length);
+        var entropy = Engine.TensorSubtract(Engine.Softplus(logits), Engine.TensorMultiply(logits, text));
+        var loss = Engine.TensorMultiply(entropy, Constant(isText.Select((t, i) => counted[i] * (t > 0 ? _settings.Alpha : 1 - _settings.Alpha)).ToArray(), isText.Length));
+        if (_settings.Gamma == 0) return loss;
+        // 1 - p_t is 1 - p for a text and p for the rest.
+        var wrong = Engine.TensorAdd(Engine.TensorMultiply(Engine.Sigmoid(logits), Constant(isText.Select(t => t > 0 ? -1.0 : 1.0).ToArray(), isText.Length)), text);
+        return Engine.TensorMultiply(loss, Engine.TensorPower(wrong, NumOps.FromDouble(_settings.Gamma)));
+    }
 
-        var spotted = new List<TextInstance>(detected.Count);
-        foreach (var instance in detected)
+    private Tensor<T> RecognitionLoss(Tensor<T> scores, int[][] labels)
+    {
+        // CTCLoss reads the number of texts, and for each its length and its labels.
+        double[] encoded = new[] { (double)labels.Length }.Concat(labels.SelectMany(l => new[] { (double)l.Length }.Concat(l.Select(label => (double)label)))).ToArray();
+        var each = new CTCLoss<T>(_settings.Classes, blankIndex: _settings.Blank)
+            .ComputePerSequenceTapeLoss(Engine.TensorLogSoftmax(scores, axis: -1), Constant(encoded, encoded.Length));
+        return Engine.ReduceSum(Engine.TensorMultiply(each, Constant(labels.Select(l => 1.0 / ((double)l.Length * labels.Length)).ToArray(), labels.Length)), null);
+    }
+
+    /// <summary>The recognizer's scores for texts at the given curves, <c>[texts, columns, classes]</c>.</summary>
+    /// <param name="outputs">What <see cref="ForwardForLoss"/> gave.</param>
+    /// <param name="images">The image of each text.</param>
+    /// <param name="boxes">The box of each text, whose size picks the level it is read from.</param>
+    /// <param name="curves">The control points of each text, in pixels of the network's input.</param>
+    /// <param name="order">Which text each row of the result belongs to.</param>
+    private Tensor<T> Read(List<Tensor<T>> outputs, int[] images, (double X1, double Y1, double X2, double Y2)[] boxes, (double X, double Y)[][] curves,
+        out int[] order)
+    {
+        var rows = CvTensorOps<T>.FromRows(boxes.Select(b => new[] { b.X1, b.Y1, b.X2, b.Y2 }.Select(NumOps.FromDouble).ToArray()).ToList(), 4);
+        int[] levels = FpnRoIPooler<T>.AssignLevels(rows, ReadingStrides);
+        var places = new List<int>();
+        var samples = new List<Tensor<T>>();
+        foreach (var group in Enumerable.Range(0, images.Length).GroupBy(i => (Image: images[i], Level: levels[i])))
         {
-            // Back to FEATURE-MAP coordinates: BezierAlign samples the feature map, while the reported
-            // control points are in image pixels.
-            var featureSpace = new (double X, double Y)[BezierAlign.ControlPointCount];
-            for (int k = 0; k < BezierAlign.ControlPointCount; k++)
+            var map = DetectionOutputBatching<T>.SliceItem(new List<Tensor<T>> { outputs[DetectionOutputs + group.Key.Level] }, group.Key.Image)[0];
+            double stride = ReadingStrides[group.Key.Level];
+            // The first cell's centre lies half a stride into the image.
+            var points = group.Select(i => curves[i].Select(p => ((p.X / stride) - 0.5, (p.Y / stride) - 0.5)).ToArray()).ToArray();
+            samples.Add(BezierAlign.SampleAll(Engine, map, points, _settings.SampleHeight, _settings.SampleWidth));
+            places.AddRange(group);
+        }
+        order = places.ToArray();
+        return _recognizer.Forward(samples.Count == 1 ? samples[0] : Engine.TensorConcatenate(samples.ToArray(), 0));
+    }
+
+    /// <inheritdoc/>
+    /// <remarks>
+    /// The locations above the threshold, the most certain ones of each level, compete by the overlap of their upright boxes. Each
+    /// one left becomes a region with the polygon along its two curves, those curves' control points and the text read between them. They
+    /// come back in the order of their confidence.
+    /// </remarks>
+    protected override List<TextRegion<T>> PostProcess(List<Tensor<T>> outputs, int imageWidth, int imageHeight, double confidenceThreshold)
+    {
+        var transform = Transform(imageHeight, imageWidth);
+        var (inputHeight, inputWidth) = NetworkSize(imageHeight, imageWidth);
+        var found = Candidates(outputs, AbcTargets.Locations(inputHeight, inputWidth), transform.ResizedWidth, transform.ResizedHeight, confidenceThreshold);
+        if (found.Count == 0) return new List<TextRegion<T>>();
+        string[] words = Transcribe(outputs, found);
+
+        double scaleX = (double)imageWidth / transform.ResizedWidth, scaleY = (double)imageHeight / transform.ResizedHeight;
+        var regions = new List<TextRegion<T>>();
+        for (int i = 0; i < found.Count; i++)
+        {
+            var points = found[i].Curves.Select(p => (X: p.X * scaleX, Y: p.Y * scaleY)).ToArray();
+            var upper = new CubicBezierCurve<double>(points.Take(4).ToArray());
+            var lower = new CubicBezierCurve<double>(points.Skip(4).ToArray());
+            double[] steps = Enumerable.Range(0, _settings.PointsPerCurve).Select(k => k / (_settings.PointsPerCurve - 1.0)).ToArray();
+            var polygon = steps.Select(upper.Evaluate).Concat(steps.Reverse().Select(lower.Evaluate)).ToArray();
+            if (TextTargetGeometry.Area(polygon) <= 0) continue; // the two curves coincide
+
+            List<(T X, T Y)> Convert(IEnumerable<(double X, double Y)> list) => list.Select(p => (NumOps.FromDouble(p.X), NumOps.FromDouble(p.Y))).ToList();
+            var region = TextRegion<T>.FromPolygon(Convert(polygon), NumOps.FromDouble(found[i].Score));
+            region.Text = words[i];
+            region.ControlPoints = Convert(points);
+            region.RotationAngle = Math.Atan2(points[3].Y - points[0].Y, points[3].X - points[0].X) * 180.0 / Math.PI;
+            regions.Add(region);
+        }
+        return regions;
+    }
+
+    /// <summary>A found text, in pixels of the network's input.</summary>
+    private readonly record struct Candidate(double Score, (double X1, double Y1, double X2, double Y2) Box, (double X, double Y)[] Curves);
+
+    private List<Candidate> Candidates(List<Tensor<T>> outputs, AbcTargets.Location[] locations, int width, int height, double threshold)
+    {
+        double[] Values(int output) => AiDotNet.Helpers.ConversionsHelper.ToDoubles<T>(outputs[output].ToArray());
+        double[] logits = Values(0), boxes = Values(1), centers = Values(2), curves = Values(3);
+        double Sigmoid(double x) => 1.0 / (1.0 + Math.Exp(-x));
+        const int coordinates = 2 * BezierAlign.ControlPointCount;
+        var candidates = Enumerable.Range(0, locations.Length)
+            .Select(i => (Index: i, Score: Math.Sqrt(Sigmoid(logits[i]) * Sigmoid(centers[i])))).Where(c => c.Score > threshold)
+            .GroupBy(c => locations[c.Index].Level).SelectMany(level => level.OrderByDescending(c => c.Score).Take(_settings.Candidates))
+            .Select(c =>
             {
-                featureSpace[k] = (instance.ControlPoints[k].X / _options.FeatureStride,
-                                   instance.ControlPoints[k].Y / _options.FeatureStride);
-            }
+                var (x, y, level) = locations[c.Index];
+                double stride = AbcTargets.Strides[level];
+                double Side(int side) => boxes[(4 * c.Index) + side] * stride;
+                double x1 = x - Side(0), y1 = y - Side(1);
+                var points = Enumerable.Range(0, BezierAlign.ControlPointCount).Select(k => (
+                    x1 + (curves[(coordinates * c.Index) + (2 * k)] * stride), y1 + (curves[(coordinates * c.Index) + (2 * k) + 1] * stride))).ToArray();
+                return new Candidate(c.Score, (x1, y1, x + Side(2), y + Side(3)), points);
+            }).OrderByDescending(c => c.Score);
 
-            var logits = RecognizeRectified(features, ControlPointTensor(featureSpace));
-            spotted.Add(instance with { CharacterIndices = CtcGreedyDecode(logits) });
+        (double X1, double Y1, double X2, double Y2) Clip((double X1, double Y1, double X2, double Y2) b)
+            => (Math.Min(Math.Max(b.X1, 0), width), Math.Min(Math.Max(b.Y1, 0), height), Math.Min(Math.Max(b.X2, 0), width), Math.Min(Math.Max(b.Y2, 0), height));
+        var kept = new List<Candidate>();
+        foreach (var candidate in candidates)
+        {
+            if (kept.Count == Options.MaxDetections) break;
+            if (kept.All(better => Overlap(Clip(better.Box), Clip(candidate.Box)) <= _settings.NmsThreshold)) kept.Add(candidate);
         }
-
-        return spotted;
+        return kept;
     }
 
-    /// <summary>
-    /// Control points for the TRAINING path, sliced from the detection tensor with engine ops so the
-    /// tape survives.
-    /// </summary>
-    /// <remarks>
-    /// <para>
-    /// SEPARATE FROM THE INFERENCE DECODE, and it has to be. <see cref="DecodeDetections"/> reads
-    /// values out into CLR doubles to rank and threshold instances - correct for inference, fatal here:
-    /// the moment a value leaves the tensor the tape is severed, and the recognition term would train
-    /// nothing in the coordinate head. Everything below stays in engine ops for exactly that reason.
-    /// </para>
-    /// <para>
-    /// A FIXED feature position, not the highest-scoring one. Selecting by argmax is not
-    /// differentiable, and a straight-through approximation would put a fiction in the gradient path.
-    /// A fixed position still routes the recognition loss through coordinates the Bezier head actually
-    /// regressed, which is the coupling the paper relies on; which position it is does not change that.
-    /// </para>
-    /// <para>
-    /// The head regresses OFFSETS from the sampling position, so the position is added back to reach
-    /// feature-map coordinates - the same decode the inference path performs, done tensor-side.
-    /// </para>
-    /// </remarks>
-    private Tensor<T> TrainingControlPoints(Tensor<T> detection)
+    private static double Overlap((double X1, double Y1, double X2, double Y2) a, (double X1, double Y1, double X2, double Y2) b)
     {
-        int rank = detection.Rank;
-        int channelAxis = rank == 4 ? 1 : 0;
-        int heightAxis = rank - 2;
-        int widthAxis = rank - 1;
-
-        // Channels 1..16 are the Bezier coordinates; channel 0 is the score map.
-        var coords = Engine.TensorNarrow(detection, channelAxis, 1, BezierCoordinateCount);
-
-        // One spatial position, kept near the middle so the decoded curve lands inside the feature map
-        // rather than hard against a corner.
-        int py = detection.Shape[heightAxis] / 2;
-        int px = detection.Shape[widthAxis] / 2;
-        coords = Engine.TensorNarrow(coords, heightAxis, py, 1);
-        coords = Engine.TensorNarrow(coords, widthAxis, px, 1);
-
-        var offsets = Engine.Reshape(coords, new[] { BezierAlign.ControlPointCount, 2 });
-
-        // Offsets are relative to the sampling position, so add it back. A constant addend, so it
-        // contributes no gradient of its own while leaving the offsets fully differentiable.
-        var origin = new Tensor<T>(new[] { BezierAlign.ControlPointCount, 2 });
-        for (int k = 0; k < BezierAlign.ControlPointCount; k++)
-        {
-            origin[(k * 2) + 0] = NumOps.FromDouble(px);
-            origin[(k * 2) + 1] = NumOps.FromDouble(py);
-        }
-
-        return Engine.TensorAdd(offsets, origin);
+        double common = Math.Max(Math.Min(a.X2, b.X2) - Math.Max(a.X1, b.X1), 0) * Math.Max(Math.Min(a.Y2, b.Y2) - Math.Max(a.Y1, b.Y1), 0);
+        double all = ((a.X2 - a.X1) * (a.Y2 - a.Y1)) + ((b.X2 - b.X1) * (b.Y2 - b.Y1)) - common;
+        return all > 0 ? common / all : 0.0;
     }
 
-    /// <summary>
-    /// Turns a rectified strip into one row per COLUMN, so the dense head classifies each column.
-    /// </summary>
-    /// <remarks>
-    /// <para>
-    /// RANK-AWARE, because the two callers do not agree on rank. Inference rectifies one instance at a
-    /// time and hands over <c>[C, h, w]</c>; training runs through the base, which auto-promotes an
-    /// unbatched input to <c>[1, C, H, W]</c>, so the strip arrives as <c>[B, C, h, w]</c>. The previous
-    /// version read its axes rank-agnostically (<c>Rank - 3</c>) but then permuted with a hardcoded
-    /// <c>[2, 0, 1]</c> - correct for rank 3 and a throw for rank 4, which is exactly what the joint
-    /// objective hit the moment it ran the recognition branch during training.
-    /// </para>
-    /// <para>
-    /// Columns become the leading axis either way, since CTC treats them as the time steps: collapsing
-    /// the strip to one vector would discard the left-to-right ordering that distinguishes characters.
-    /// </para>
-    /// </remarks>
-    private Tensor<T> ColumnsAsBatch(Tensor<T> strip)
+    /// <summary>What each text says: the likeliest class of each column, with repetitions merged and the blanks dropped.</summary>
+    private string[] Transcribe(List<Tensor<T>> outputs, List<Candidate> found)
     {
-        int channels = strip.Shape[strip.Rank - 3];
-        int height = strip.Shape[strip.Rank - 2];
-        int width = strip.Shape[strip.Rank - 1];
-
-        if (strip.Rank == 3)
-        {
-            // [C, h, w] -> [w, C, h] -> [w, C*h]
-            var columnsFirst = Engine.TensorPermute(strip, new[] { 2, 0, 1 });
-            return Engine.Reshape(columnsFirst, new[] { width, channels * height });
-        }
-
-        if (strip.Rank == 4)
-        {
-            // [B, C, h, w] -> [B, w, C, h] -> [B*w, C*h]. Batch and column fold into one leading axis
-            // because the classifier is per-column and indifferent to which image a column came from.
-            int batch = strip.Shape[0];
-            var columnsFirst = Engine.TensorPermute(strip, new[] { 0, 3, 1, 2 });
-            return Engine.Reshape(columnsFirst, new[] { batch * width, channels * height });
-        }
-
-        throw new ArgumentException(
-            $"The rectified strip must be [C, h, w] or [B, C, h, w]; got rank {strip.Rank}.",
-            nameof(strip));
+        var scores = Read(outputs, new int[found.Count], found.Select(c => c.Box).ToArray(), found.Select(c => c.Curves).ToArray(), out int[] order);
+        double[] values = AiDotNet.Helpers.ConversionsHelper.ToDoubles<T>(scores.ToArray());
+        int columns = scores.Shape[1], classes = scores.Shape[2];
+        var words = new string[found.Count];
+        for (int row = 0; row < order.Length; row++) words[order[row]] = Decode(values, row * columns * classes, columns, _settings);
+        return words;
     }
 
-    private static Tensor<T> ControlPointTensor(IReadOnlyList<(double X, double Y)> points)
+    /// <summary>The text of one row of class scores, which start at <paramref name="start"/> and follow each other column by column.</summary>
+    internal static string Decode(double[] scores, int start, int columns, ABCNetSettings settings)
     {
-        var numOps = MathHelper.GetNumericOperations<T>();
-        var t = new Tensor<T>(new[] { BezierAlign.ControlPointCount, 2 });
-        for (int k = 0; k < BezierAlign.ControlPointCount; k++)
+        var word = new System.Text.StringBuilder();
+        int previous = settings.Blank;
+        for (int column = 0; column < columns; column++)
         {
-            t[(k * 2) + 0] = numOps.FromDouble(points[k].X);
-            t[(k * 2) + 1] = numOps.FromDouble(points[k].Y);
-        }
-        return t;
-    }
-
-    /// <summary>
-    /// Rectifies one instance with BezierAlign and returns per-column character logits.
-    /// </summary>
-    /// <param name="features">The shared feature map.</param>
-    /// <param name="controlPoints">
-    /// <c>[8, 2]</c> control points in FEATURE-MAP coordinates, top curve first.
-    /// </param>
-    /// <returns>Logits shaped <c>[BezierSampleWidth, NumCharacterClasses]</c>.</returns>
-    /// <remarks>
-    /// One classifier per rectified COLUMN, which is what makes CTC applicable: the columns are the time
-    /// steps. Collapsing the strip to a single vector instead would discard the left-to-right ordering
-    /// that tells the characters apart.
-    /// </remarks>
-    public Tensor<T> RecognizeRectified(Tensor<T> features, Tensor<T> controlPoints)
-    {
-        Guard.NotNull(features);
-        Guard.NotNull(controlPoints);
-
-        var strip = BezierAlign.Sample(
-            Engine, features, controlPoints, _options.BezierSampleHeight, _options.BezierSampleWidth);
-
-        // Through the declared graph, whose edge transform IS the permute-and-flatten below. Keeping the
-        // sequence in one place is what stops the executed path and the validated path from disagreeing.
-        if (_recognitionGraph is not null) return _recognitionGraph.Forward(strip);
-
-        var f = Layers[BackboneLayerCount + DetectionHeadLayerCount].Forward(strip);
-        f = Layers[BackboneLayerCount + DetectionHeadLayerCount + 1].Forward(f);
-
-        var flattened = ColumnsAsBatch(f);
-
-        return Layers[ExpectedLayerCount - 1].Forward(flattened);
-    }
-
-    /// <summary>
-    /// Greedy CTC decode: argmax per column, then collapse repeats and drop blanks.
-    /// </summary>
-    /// <param name="logits">Per-column logits, <c>[columns, classes]</c>.</param>
-    /// <remarks>
-    /// <para>
-    /// REPEATS ARE COLLAPSED BEFORE BLANKS ARE DROPPED, and the order is not interchangeable. CTC's
-    /// blank is what separates a genuine double letter from one character spanning two columns: dropping
-    /// blanks first would turn the sequence <c>l - blank - l</c> into <c>l l</c> and then into a single
-    /// <c>l</c>, silently deleting a letter from every word containing a double.
-    /// </para>
-    /// <para>
-    /// Class 0 is the blank, following the convention that the blank precedes the alphabet.
-    /// </para>
-    /// </remarks>
-    public static IReadOnlyList<int> CtcGreedyDecode(Tensor<T> logits)
-    {
-        Guard.NotNull(logits);
-        if (logits.Rank != 2)
-            throw new ArgumentException($"Logits must be [columns, classes]; got rank {logits.Rank}.", nameof(logits));
-
-        const int blank = 0;
-        int columns = logits.Shape[0];
-        int classes = logits.Shape[1];
-
-        var decoded = new List<int>(columns);
-        int previous = -1;
-
-        for (int c = 0; c < columns; c++)
-        {
-            int best = 0;
-            double bestValue = double.NegativeInfinity;
-            for (int k = 0; k < classes; k++)
-            {
-                double v = Convert.ToDouble(logits[(c * classes) + k]);
-                if (v > bestValue) { bestValue = v; best = k; }
-            }
-
-            if (best != previous && best != blank) decoded.Add(best);
+            int first = start + (column * settings.Classes), best = 0;
+            for (int c = 1; c < settings.Classes; c++) if (scores[first + c] > scores[first + best]) best = c;
+            if (best != previous && best != settings.Blank) word.Append(best == settings.Other ? '\uFFFD' : settings.Characters[best]);
             previous = best;
         }
-
-        return decoded;
+        return word.ToString();
     }
 
-    // UpdateParameters restated the base verbatim; ModelBase routes it to SetParameters.
-    /// <inheritdoc />
-    public override ModelMetadata<T> GetModelMetadata() => new()
+    /// <inheritdoc/>
+    protected override long GetHeadParameterCount() => _pyramid.GetParameterCount() + _detector.ParameterCount + _recognizer.ParameterCount;
+
+    /// <inheritdoc/>
+    /// <remarks>Reads this library's own files, given as a path or an address. The authors' weights may not be used commercially and are not supported.</remarks>
+    public override async Task LoadWeightsAsync(string pathOrUrl, CancellationToken cancellationToken = default)
     {
-        AdditionalInfo = new Dictionary<string, object>
+        string path = await DetectorCheckpoint.ResolveFileAsync(new WeightDownloader(), pathOrUrl, cancellationToken).ConfigureAwait(false);
+        using var stream = File.OpenRead(path);
+        using var reader = new BinaryReader(stream);
+        if (stream.Length < 8 || reader.ReadInt32() != WeightFileMagic)
+            throw new InvalidDataException("This is not an ABCNet weight file of this library: its first bytes are different.");
+        int version = reader.ReadInt32();
+        if (version != WeightFileVersion)
+            throw new InvalidDataException($"The ABCNet weight file has version {version}, and this library reads version {WeightFileVersion}.");
+        string shape = reader.ReadString();
+        if (shape != WeightFileShape)
+            throw new InvalidDataException($"The weight file holds an ABCNet with {shape}, but this model has {WeightFileShape}.");
+        RestartWeightAveraging();
+        EnsureDeferredShapesResolved();
+        EnsureBackbone.ReadParameters(reader);
+        _pyramid.ReadParameters(reader);
+        foreach (var part in new AiDotNet.Interfaces.IParameterSource<T>[] { _detector, _recognizer })
         {
-            { "ModelName", "ABCNet" },
-            { "FeatureChannels", _options.FeatureChannels },
-            { "FeatureStride", _options.FeatureStride },
-            { "BezierSampleHeight", _options.BezierSampleHeight },
-            { "BezierSampleWidth", _options.BezierSampleWidth },
-            { "NumCharacterClasses", _options.NumCharacterClasses },
-        },
-        ModelDataProvider = () => this.Serialize(),
-    };
+            var values = new T[checked((int)part.ParameterCount)];
+            for (int i = 0; i < values.Length; i++) values[i] = NumOps.FromDouble(reader.ReadDouble());
+            part.SetParameters(new Vector<T>(values));
+        }
+    }
 
-    /// <inheritdoc />
+    // Everything that decides the shape of the weights, and the meaning of the classes.
+    private string WeightFileShape
+        => FormattableString.Invariant($"{_settings.ResNet}, {_settings.Channels} feature channels, LSTMs {_settings.Hidden} wide and the characters \"{_settings.Characters}\"");
 
+    /// <inheritdoc/>
+    public override void SaveWeights(string path)
+    {
+        EnsureDeferredShapesResolved();
+        using var stream = File.Create(path);
+        using var writer = new BinaryWriter(stream);
+        writer.Write(WeightFileMagic);
+        writer.Write(WeightFileVersion);
+        writer.Write(WeightFileShape);
+        EnsureBackbone.WriteParameters(writer);
+        _pyramid.WriteParameters(writer);
+        foreach (var part in new AiDotNet.Interfaces.IParameterSource<T>[] { _detector, _recognizer })
+            foreach (T value in part.GetParameters()) writer.Write(NumOps.ToDouble(value));
+    }
 
-    /// <inheritdoc />
-
+    /// <summary>Loads a state dict with torchvision's FCOS names for the detector and <c>recognition.</c> before the recognizer's.</summary>
+    internal void LoadTorchWeights(TorchTensorSource source)
+    {
+        RestartWeightAveraging();
+        EnsureDeferredShapesResolved();
+        ((ResNet<T>)EnsureBackbone).LoadTorchWeights(source.WithPrefix("backbone.body."));
+        _pyramid.LoadTorchWeights(source.WithPrefix("backbone.fpn."));
+        _detector.LoadTorchWeights(source);
+        _recognizer.LoadTorchWeights(source.WithPrefix("recognition."));
+    }
 }

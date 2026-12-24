@@ -7,10 +7,15 @@ namespace AiDotNet.ComputerVision.Detection.Backbones;
 /// </summary>
 /// <remarks>
 /// <para><b>For Beginners:</b> VGG16 is the feature extractor EAST's text detector sits on. Its knobs are how many
-/// channels the input image has and the seed of its initial weights.</para>
+/// channels the input image has, whether it normalizes its features and the seed of its initial weights.</para>
 /// </remarks>
 public class VGG16BackboneOptions : DetectionBackboneOptions
 {
+    /// <summary>
+    /// Whether a batch normalization follows every convolution (torchvision's <c>vgg16_bn</c>). Default: false, as in the paper.
+    /// </summary>
+    public bool BatchNormalization { get; set; }
+
     /// <summary>
     /// Throws when a value on this instance cannot produce a working backbone.
     /// </summary>

@@ -2,8 +2,10 @@ using System.IO;
 using AiDotNet.Attributes;
 using AiDotNet.Enums;
 using AiDotNet.Extensions;
+using AiDotNet.Initialization;
 using AiDotNet.Interfaces;
 using AiDotNet.LossFunctions;
+using AiDotNet.ModelLoading;
 using AiDotNet.Models;
 using AiDotNet.NeuralNetworks;
 using AiDotNet.NeuralNetworks.Layers;
@@ -41,6 +43,8 @@ public partial class SwinTransformer<T> : NeuralNetworkBase<T>, IDetectionBackbo
 
     private readonly PatchEmbeddingBlock<T> _patchEmbed;
     private readonly List<SwinStage<T>> _stages;
+    private readonly int _firstNormalizedStage;
+    private readonly List<SwinLayerNorm<T>> _outputNorms = new List<SwinLayerNorm<T>>();
     private readonly SwinVariant _variant;
     private readonly int _embedDim;
     private readonly int _windowSize;
@@ -60,6 +64,7 @@ public partial class SwinTransformer<T> : NeuralNetworkBase<T>, IDetectionBackbo
         : base(DetectionBackboneArchitecture<T>.Create((options ??= new SwinTransformerOptions()).InChannels, options.Seed),
               new MeanSquaredErrorLoss<T>())
     {
+        options.Validate();
         _variant = options.Variant;
         _windowSize = options.WindowSize;
         _inChannels = options.InChannels;
@@ -72,15 +77,22 @@ public partial class SwinTransformer<T> : NeuralNetworkBase<T>, IDetectionBackbo
         for (int i = 0; i < 4; i++) outputChannels[i] = embedDim * (1 << i);
         OutputChannels = outputChannels;
 
-        _patchEmbed = new PatchEmbeddingBlock<T>(patchSize: 4, embedDim: embedDim);
+        _firstNormalizedStage = options.FirstNormalizedStage ?? 4;
+        bool detection = options.FirstNormalizedStage is not null;
+        _patchEmbed = new PatchEmbeddingBlock<T>(patchSize: 4, embedDim: embedDim, detection);
 
         // Stage i runs its blocks at embedDim * 2^i; stages 2-4 open with the patch merge that doubles the width
         // (Liu et al. 2021, Fig. 3; transformers SwinStage merges at the end of the previous stage, which is the same
         // computation). Building each stage at the pre-merge width and merging after its blocks ran Swin-T's blocks at
         // 96, 96, 192, 384 and never ran a block on the 1/32, 768-channel map.
+        int firstBlock = 0, lastBlock = depths.Sum() - 1;
         for (int i = 0; i < 4; i++)
         {
-            _stages.Add(new SwinStage<T>(outputChannels[i], depths[i], numHeads[i], options.WindowSize, mergeFirst: i > 0));
+            int first = firstBlock;
+            _stages.Add(new SwinStage<T>(outputChannels[i], depths[i], numHeads[i], options.WindowSize, mergeFirst: i > 0,
+                block => options.StochasticDepthRate * (first + block) / lastBlock, detection));
+            firstBlock += depths[i];
+            if (i >= _firstNormalizedStage) _outputNorms.Add(new SwinLayerNorm<T>(outputChannels[i]));
         }
     }
 
@@ -126,7 +138,8 @@ public partial class SwinTransformer<T> : NeuralNetworkBase<T>, IDetectionBackbo
         for (int i = 0; i < _stages.Count; i++)
         {
             x = _stages[i].Forward(x, height, width, out height, out width);
-            var featureMap = ReshapeToFeatureMap(x, height, width, i);
+            var normalized = i >= _firstNormalizedStage ? _outputNorms[i - _firstNormalizedStage].Forward(x) : x;
+            var featureMap = ReshapeToFeatureMap(normalized, height, width, i);
             features.Add(featureMap);
         }
         return features;
@@ -204,6 +217,7 @@ public partial class SwinTransformer<T> : NeuralNetworkBase<T>, IDetectionBackbo
         writer.Write(_stages.Count);
         _patchEmbed.WriteParameters(writer);
         foreach (var stage in _stages) stage.WriteParameters(writer);
+        foreach (var norm in _outputNorms) norm.WriteParameters(writer);
     }
 
     /// <inheritdoc />
@@ -225,6 +239,38 @@ public partial class SwinTransformer<T> : NeuralNetworkBase<T>, IDetectionBackbo
 
         _patchEmbed.ReadParameters(reader);
         foreach (var stage in _stages) stage.ReadParameters(reader);
+        foreach (var norm in _outputNorms) norm.ReadParameters(reader);
+    }
+
+    /// <summary>Loads the weights of the authors' network, under its names.</summary>
+    internal void LoadTorchWeights(TorchTensorSource source)
+    {
+        _patchEmbed.LoadTorchWeights(source, "patch_embed");
+        for (int i = 0; i < _stages.Count; i++)
+            _stages[i].LoadTorchWeights(source, $"layers.{i}", mergePrefix: $"layers.{i - 1}.downsample");
+        for (int i = 0; i < _outputNorms.Count; i++)
+            _outputNorms[i].LoadTorchWeights(source, $"norm{_firstNormalizedStage + i}");
+    }
+
+    /// <summary>
+    /// The weights of the first <paramref name="count"/> of five parts: the patch embedding, then the stages, each with the merge
+    /// that opens it and the norm of its feature map.
+    /// </summary>
+    internal IEnumerable<Tensor<T>> FirstLayers(int count)
+    {
+        if (count < 1) return Array.Empty<Tensor<T>>();
+        var layers = _patchEmbed.EnumerateLayers().Concat(_stages.Take(count - 1).SelectMany(stage => stage.EnumerateLayers()));
+        return layers.SelectMany(layer => TensorModelTrainer<T>.TrainableTensors((AiDotNet.Models.Parameters.IParameterChunkSource<T>)layer))
+            .Concat(_patchEmbed.ExtraParameterTensors())
+            .Concat(_stages.Take(count - 1).SelectMany(stage => stage.ExtraParameterTensors()))
+            .Concat(_outputNorms.Take(Math.Max(0, count - 1 - _firstNormalizedStage)).SelectMany(norm => norm.ParameterTensors()));
+    }
+
+    /// <inheritdoc />
+    public override void SetTrainingMode(bool isTraining)
+    {
+        base.SetTrainingMode(isTraining);
+        foreach (var stage in _stages) stage.SetTrainingMode(isTraining);
     }
 
     public virtual void Freeze() => IsFrozen = true;
@@ -306,7 +352,8 @@ public partial class SwinTransformer<T> : NeuralNetworkBase<T>, IDetectionBackbo
     }
 
     private List<Tensor<T>> StageParameterTensors()
-        => _patchEmbed.ExtraParameterTensors().Concat(_stages.SelectMany(stage => stage.ExtraParameterTensors())).ToList();
+        => _patchEmbed.ExtraParameterTensors().Concat(_stages.SelectMany(stage => stage.ExtraParameterTensors()))
+            .Concat(_outputNorms.SelectMany(norm => norm.ParameterTensors())).ToList();
 }
 
 /// <summary>
@@ -322,6 +369,19 @@ public enum SwinVariant
     SwinBase,
     /// <summary>Swin-Large: ~197M parameters.</summary>
     SwinLarge
+}
+
+/// <summary>How the layers of a Swin block start and load.</summary>
+internal static class SwinInitialization<T>
+{
+    /// <summary>PyTorch's default weights, which the authors' detection code starts from, or null for the layer's own.</summary>
+    internal static IInitializationStrategy<T>? Create(bool torchDefaults)
+        => torchDefaults ? new TorchDefaultInitializationStrategy<T>(LayerInitializationSeedScope.NextRandom()) : null;
+
+    /// <summary>Loads an <c>nn.Linear</c>.</summary>
+    internal static void Load(TorchTensorSource source, DenseLayer<T> layer, string prefix, int inputs, int outputs, bool bias = true)
+        => AiDotNet.TextToSpeech.CodecBased.TorchParameters.Linear(AiDotNetEngine.Current, layer, inputs, outputs,
+            source.Read(prefix + ".weight", new[] { outputs, inputs }), bias ? source.Read(prefix + ".bias", new[] { outputs }) : null);
 }
 
 /// <summary>
@@ -341,10 +401,12 @@ internal class PatchEmbeddingBlock<T>
     private readonly SwinLayerNorm<T> _norm;
     private readonly int _patchSize;
 
-    public PatchEmbeddingBlock(int patchSize, int embedDim)
+    /// <param name="torchDefaults">Whether the projection starts from PyTorch's default weights.</param>
+    public PatchEmbeddingBlock(int patchSize, int embedDim, bool torchDefaults = false)
     {
         _patchSize = patchSize;
-        _proj = new ConvolutionalLayer<T>(outputDepth: embedDim, kernelSize: patchSize, stride: patchSize, padding: 0);
+        _proj = new ConvolutionalLayer<T>(outputDepth: embedDim, kernelSize: patchSize, stride: patchSize, padding: 0,
+            initializationStrategy: SwinInitialization<T>.Create(torchDefaults));
         _norm = new SwinLayerNorm<T>(embedDim);
     }
 
@@ -363,6 +425,13 @@ internal class PatchEmbeddingBlock<T>
     {
         BackboneSerialization.ReadLayerParameters(reader, _proj);
         _norm.ReadParameters(reader);
+    }
+
+    /// <summary>Loads the authors' embedding.</summary>
+    internal void LoadTorchWeights(TorchTensorSource source, string prefix)
+    {
+        YoloTorchWeights.Conv2d(source, _proj, prefix + ".proj");
+        _norm.LoadTorchWeights(source, prefix + ".norm");
     }
 
     /// <summary>The embedding LayerNorm's gamma and beta.</summary>
@@ -399,7 +468,9 @@ internal class SwinStage<T>
     /// <param name="numHeads">Attention heads per block.</param>
     /// <param name="windowSize">Window edge.</param>
     /// <param name="mergeFirst">Whether the stage opens with a patch merge from <c>dim / 2</c> to <paramref name="dim"/>.</param>
-    public SwinStage(int dim, int depth, int numHeads, int windowSize, bool mergeFirst)
+    /// <param name="skipRate">Each block's stochastic depth rate; null for none.</param>
+    /// <param name="detection">Whether to build the network of the authors' detection code.</param>
+    public SwinStage(int dim, int depth, int numHeads, int windowSize, bool mergeFirst, Func<int, double>? skipRate = null, bool detection = false)
     {
         _dim = dim;
         _depth = depth;
@@ -408,9 +479,21 @@ internal class SwinStage<T>
         {
             bool shiftWindows = i % 2 == 1;
             _blocks.Add(new SwinTransformerBlock<T>(dim, numHeads, windowSize,
-                shiftSize: shiftWindows ? windowSize / 2 : 0));
+                shiftSize: shiftWindows ? windowSize / 2 : 0, skipRate?.Invoke(i) ?? 0.0, detection));
         }
-        if (mergeFirst) _patchMerge = new PatchMergingBlock<T>(dim / 2);
+        if (mergeFirst) _patchMerge = new PatchMergingBlock<T>(dim / 2, detection);
+    }
+
+    /// <summary>Loads the authors' stage, which keeps its merge at the end of the stage before.</summary>
+    internal void LoadTorchWeights(TorchTensorSource source, string prefix, string mergePrefix)
+    {
+        _patchMerge?.LoadTorchWeights(source, mergePrefix);
+        for (int i = 0; i < _blocks.Count; i++) _blocks[i].LoadTorchWeights(source, $"{prefix}.blocks.{i}");
+    }
+
+    internal void SetTrainingMode(bool training)
+    {
+        foreach (var block in _blocks) block.SetTrainingMode(training);
     }
 
     /// <summary>
@@ -516,8 +599,21 @@ internal class SwinTransformerBlock<T>
     private readonly DenseLayer<T> _mlpFc1;
     private readonly DenseLayer<T> _mlpFc2;
 
-    public SwinTransformerBlock(int dim, int numHeads, int windowSize, int shiftSize)
+    // Stochastic depth: the probability of leaving out each of the two residual branches for an image.
+    private readonly double _skipRate;
+    private readonly Random? _skipRandom;
+    private bool _training;
+
+    // The authors' detection code pads a map to whole windows and always shifts; their classifier never shifts a single window.
+    private readonly bool _alwaysShifts;
+
+    /// <param name="skipRate">The stochastic depth rate.</param>
+    /// <param name="detection">Whether to build the block of the authors' detection code.</param>
+    public SwinTransformerBlock(int dim, int numHeads, int windowSize, int shiftSize, double skipRate = 0.0, bool detection = false)
     {
+        _skipRate = skipRate;
+        if (skipRate > 0) _skipRandom = AiDotNet.NeuralNetworks.Layers.LayerInitializationSeedScope.NextRandom();
+        _alwaysShifts = detection;
         _numOps = MathHelper.GetNumericOperations<T>();
         _dim = dim;
         _numHeads = numHeads;
@@ -529,8 +625,8 @@ internal class SwinTransformerBlock<T>
         _norm1 = new SwinLayerNorm<T>(dim);
         _norm2 = new SwinLayerNorm<T>(dim);
 
-        _qkvProj = new DenseLayer<T>(dim * 3, (Interfaces.IActivationFunction<T>?)null);
-        _outProj = new DenseLayer<T>(dim, (Interfaces.IActivationFunction<T>?)null);
+        _qkvProj = new DenseLayer<T>(dim * 3, (Interfaces.IActivationFunction<T>?)null, SwinInitialization<T>.Create(detection));
+        _outProj = new DenseLayer<T>(dim, (Interfaces.IActivationFunction<T>?)null, SwinInitialization<T>.Create(detection));
 
         int biasTableSize = (2 * windowSize - 1) * (2 * windowSize - 1);
         _relativePositionBiasTable = new Tensor<T>(new[] { biasTableSize, numHeads });
@@ -539,8 +635,33 @@ internal class SwinTransformerBlock<T>
         _relativePositionIndex = ComputeRelativePositionIndex(windowSize);
 
         int mlpHiddenDim = dim * 4;
-        _mlpFc1 = new DenseLayer<T>(mlpHiddenDim, (Interfaces.IActivationFunction<T>?)null);
-        _mlpFc2 = new DenseLayer<T>(dim, (Interfaces.IActivationFunction<T>?)null);
+        _mlpFc1 = new DenseLayer<T>(mlpHiddenDim, (Interfaces.IActivationFunction<T>?)null, SwinInitialization<T>.Create(detection));
+        _mlpFc2 = new DenseLayer<T>(dim, (Interfaces.IActivationFunction<T>?)null, SwinInitialization<T>.Create(detection));
+    }
+
+    internal void SetTrainingMode(bool training) => _training = training;
+
+    /// <summary>Loads the authors' block.</summary>
+    internal void LoadTorchWeights(TorchTensorSource source, string prefix)
+    {
+        _norm1.LoadTorchWeights(source, prefix + ".norm1");
+        SwinInitialization<T>.Load(source, _qkvProj, prefix + ".attn.qkv", _dim, 3 * _dim);
+        SwinInitialization<T>.Load(source, _outProj, prefix + ".attn.proj", _dim, _dim);
+        source.CopyTo(prefix + ".attn.relative_position_bias_table", _relativePositionBiasTable.Shape.ToArray(), _relativePositionBiasTable);
+        _norm2.LoadTorchWeights(source, prefix + ".norm2");
+        SwinInitialization<T>.Load(source, _mlpFc1, prefix + ".mlp.fc1", _dim, 4 * _dim);
+        SwinInitialization<T>.Load(source, _mlpFc2, prefix + ".mlp.fc2", 4 * _dim, _dim);
+    }
+
+    /// <summary>In training, zeroes the branch for each image with the skip rate and scales the others to keep its mean.</summary>
+    private Tensor<T> Skip(Tensor<T> branch)
+    {
+        if (!_training || _skipRandom is not { } random) return branch;
+        var kept = new double[branch.Shape[0]];
+        for (int i = 0; i < kept.Length; i++) kept[i] = random.NextDouble() < _skipRate ? 0.0 : 1.0 / (1.0 - _skipRate);
+        var engine = AiDotNetEngine.Current;
+        return engine.TensorMultiply(branch, engine.TensorBroadcastTo(
+            new Tensor<double>(kept, new[] { kept.Length, 1, 1 }).Cast<T>(), branch.Shape.ToArray()));
     }
 
     private void InitializeRelativePositionBias()
@@ -586,11 +707,11 @@ internal class SwinTransformerBlock<T>
 
         var normed1 = _norm1.Forward(input);
         var attnOut = WindowAttention(normed1, h, w);
-        var x = AddTensors(input, attnOut);
+        var x = AddTensors(input, Skip(attnOut));
 
         var normed2 = _norm2.Forward(x);
         var mlpOut = ApplyMLP(normed2);
-        x = AddTensors(x, mlpOut);
+        x = AddTensors(x, Skip(mlpOut));
 
         return x;
     }
@@ -611,7 +732,8 @@ internal class SwinTransformerBlock<T>
 
         // A grid that fits in one window is not shifted (the reference block sets shift_size = 0 when
         // min(input_resolution) <= window_size): shifting a single window would only mask tokens from each other.
-        int shift = Math.Min(h, w) <= _windowSize ? 0 : _shiftSize;
+        // The detection code has no such rule.
+        int shift = !_alwaysShifts && Math.Min(h, w) <= _windowSize ? 0 : _shiftSize;
         if (shift > 0) spatial = CyclicShift(spatial, -shift);
 
         var (windows, numWindowsH, numWindowsW) = WindowPartition(spatial);
@@ -819,6 +941,13 @@ internal class SwinLayerNorm<T>
         for (int i = 0; i < _dim; i++) _beta[i] = _numOps.FromDouble(reader.ReadDouble());
     }
 
+    /// <summary>Loads an <c>nn.LayerNorm</c>.</summary>
+    internal void LoadTorchWeights(TorchTensorSource source, string prefix)
+    {
+        source.CopyTo(prefix + ".weight", new[] { _dim }, _gamma);
+        source.CopyTo(prefix + ".bias", new[] { _dim }, _beta);
+    }
+
     /// <summary>The learnable scale and shift, as live tensors.</summary>
     internal IEnumerable<Tensor<T>> ParameterTensors()
     {
@@ -844,12 +973,20 @@ internal class PatchMergingBlock<T>
     private readonly SwinLayerNorm<T> _norm;
     private readonly int _dim;
 
-    public PatchMergingBlock(int dim)
+    /// <param name="torchDefaults">Whether the reduction starts from PyTorch's default weights.</param>
+    public PatchMergingBlock(int dim, bool torchDefaults = false)
     {
         _dim = dim;
         // Swin's merge: LayerNorm over the 4C concatenation, then a bias-free 4C -> 2C reduction.
         _norm = new SwinLayerNorm<T>(4 * dim);
-        _reduction = new DenseLayer<T>(dim * 2, (Interfaces.IActivationFunction<T>?)null, biasMode: BiasMode.Never);
+        _reduction = new DenseLayer<T>(dim * 2, (Interfaces.IActivationFunction<T>?)null, SwinInitialization<T>.Create(torchDefaults), BiasMode.Never);
+    }
+
+    /// <summary>Loads the authors' merge.</summary>
+    internal void LoadTorchWeights(TorchTensorSource source, string prefix)
+    {
+        _norm.LoadTorchWeights(source, prefix + ".norm");
+        SwinInitialization<T>.Load(source, _reduction, prefix + ".reduction", 4 * _dim, 2 * _dim, bias: false);
     }
 
     /// <summary>The merge LayerNorm's gamma and beta.</summary>

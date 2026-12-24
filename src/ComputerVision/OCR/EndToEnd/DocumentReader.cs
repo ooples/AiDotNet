@@ -57,8 +57,7 @@ public partial class DocumentReader<T> : ModelBase<T, Tensor<T>, Tensor<T>>
         // Use DBNet for document text detection (works well with clean documents)
         var detectionOptions = new TextDetectionOptions<T>
         {
-            Architecture = TextDetectionArchitecture.DBNet,
-            ConfidenceThreshold = NumOps.FromDouble(0.3), // Lower threshold for documents
+            ConfidenceThreshold = 0.3, // Lower threshold for documents
             RandomSeed = options.RandomSeed
         };
 
