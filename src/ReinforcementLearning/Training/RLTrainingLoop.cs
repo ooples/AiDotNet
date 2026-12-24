@@ -350,10 +350,10 @@ internal sealed class RLTrainingLoop<T>
         _savedHere.Add(newest);
 
         // A periodic save between evaluations can be the newest, but has no evaluation score to rank.
-        string metric = _options.EvaluationConfig is null ? RewardMetric : EvaluationMetric;
+        string metric = RetentionMetric;
         var rewards = _checkpoints.ListCheckpoints()
             .Where(saved => saved.Metrics.ContainsKey(metric))
-            .ToDictionary(saved => saved.CheckpointId, saved => _numOps.ToDouble(saved.Metrics[metric]));
+            .ToDictionary(saved => saved.CheckpointId, SavedReward);
         var keep = new HashSet<string>(_savedHere.Where(rewards.ContainsKey)
             .OrderByDescending(id => rewards[id]).Take(config.KeepBestN)) { newest };
         foreach (string id in _savedHere.Where(id => !keep.Contains(id)).ToList())
@@ -362,6 +362,10 @@ internal sealed class RLTrainingLoop<T>
             _savedHere.Remove(id);
         }
     }
+
+    private string RetentionMetric => _options.EvaluationConfig is null ? RewardMetric : EvaluationMetric;
+
+    private double SavedReward(CheckpointMetadata<T> saved) => _numOps.ToDouble(saved.Metrics[RetentionMetric]);
 
     private void WriteTrainingState(Stream stream)
     {
