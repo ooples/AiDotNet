@@ -37,11 +37,11 @@ public sealed class ForecasterScaleAndBatchRegressionTests
         "TSDiff" => new TSDiff<double>(Arch(1, 2), new TSDiffOptions<double>
         {
             SequenceLength = 16, ForecastHorizon = 2, HiddenDimension = 8, NumResidualBlocks = 1, NumDiffusionSteps = 4,
-            NumSamples = 2, NumAttentionHeads = 2, DropoutRate = 0, Seed = 3,
+            NumSamples = 2, DropoutRate = 0, Seed = 3,
         }),
         "TimeDiff" => new TimeDiff<double>(Arch(1, 2), new TimeDiffOptions<double>
         {
-            ContextLength = 16, ForecastHorizon = 2, HiddenDimension = 8, NumLayers = 1, NumHeads = 2, DiffusionSteps = 4,
+            ContextLength = 16, ForecastHorizon = 2, HiddenDimension = 8, NumLayers = 1, DiffusionSteps = 4,
             DropoutRate = 0, Seed = 3,
         }),
         "CSDI" => new CSDI<double>(Arch(1, 16), new CSDIOptions<double>
@@ -117,7 +117,7 @@ public sealed class ForecasterScaleAndBatchRegressionTests
         var model = new TSDiff<double>(Arch(1, 2), new TSDiffOptions<double>
         {
             SequenceLength = 16, ForecastHorizon = 2, HiddenDimension = 8, NumResidualBlocks = 1, NumDiffusionSteps = 4,
-            NumSamples = 2, NumAttentionHeads = 2, DropoutRate = 0, Seed = 3, TrainingBatchSize = 3,
+            NumSamples = 2, DropoutRate = 0, Seed = 3, TrainingBatchSize = 3,
             UnconditionalProbability = 0,
         });
         Func<int, double> value = i => i < 16 ? Series(i) : (10 * Series(i - 16)) + 100;

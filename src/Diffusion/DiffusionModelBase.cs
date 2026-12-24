@@ -62,7 +62,6 @@ public abstract partial class DiffusionModelBase<T> : IRecordsUsedSeed, IDiffusi
             this, typeof(DiffusionModelBase<T>), _parameterRegistry, GetParameters);
     }
 
-
     // Held across Train calls: the fused plan owns the optimizer state, so a session built per call would
     // restart the moments every step.
     private AiDotNet.Training.FusedTrainingSession<T>? _fusedSession;
@@ -383,11 +382,6 @@ public abstract partial class DiffusionModelBase<T> : IRecordsUsedSeed, IDiffusi
     /// The optional neural network architecture blueprint for custom layer configuration.
     /// </summary>
     private readonly NeuralNetworkArchitecture<T>? _architecture;
-
-    /// <summary>
-    /// Active feature indices used by the model.
-    /// </summary>
-    private HashSet<int> _activeFeatureIndices = new HashSet<int>();
 
     /// <summary>
     /// G5 (#1624) quantization-aware-training hook, created lazily on the first <see cref="Train"/> step
@@ -1727,7 +1721,6 @@ public abstract partial class DiffusionModelBase<T> : IRecordsUsedSeed, IDiffusi
         _qatHook = null;
     }
 
-
     /// <summary>
     /// Whether quantization-aware training is engaged for <see cref="Train"/> (G5, #1624). Opt-in and OFF
     /// by default at every model size; turn it on/off explicitly via
@@ -2278,7 +2271,6 @@ public abstract partial class DiffusionModelBase<T> : IRecordsUsedSeed, IDiffusi
         return DynamicShapeInfo.None;
     }
 
-
     /// <inheritdoc />
     /// <remarks>Streams the payload into the file, so the model's size is not limited by a byte array.</remarks>
     public virtual void SaveModel(string filePath)
@@ -2301,6 +2293,9 @@ public abstract partial class DiffusionModelBase<T> : IRecordsUsedSeed, IDiffusi
     #endregion
 
     #region ICheckpointableModel Implementation
+
+    /// <summary>What the error about saved weights that do not fit adds about this model's network.</summary>
+    private protected virtual string SavedArchitectureNote => string.Empty;
 
     /// <summary>
     /// The <see cref="SaveState"/> payload version: 3 adds the recorded seed after the weights, 2 records the scheduler family and settings; 1 (still read) recorded
@@ -2374,60 +2369,11 @@ public abstract partial class DiffusionModelBase<T> : IRecordsUsedSeed, IDiffusi
             _ => throw new InvalidOperationException($"Unsupported model version: {version}"),
         };
 
-        // Matches the writer above, and still reads a file written before it: a legacy payload opens
-        // with the vector length, so anything that is not the sentinel is handed to the flat reader
-        // with that length already consumed.
-        int parameterMarker = reader.ReadInt32();
-        if (parameterMarker == AiDotNet.Models.Parameters.ChunkedParameterPayload<T>.Marker)
-        {
-            SetParameterChunks(AiDotNet.Models.Parameters.ChunkedParameterPayload<T>.ReadAfterMarker(reader));
-        }
-        else
-        {
-            SetParameters(AiDotNet.Models.Parameters.ChunkedParameterPayload<T>.ReadLegacyFlatBody(reader, parameterMarker));
-        }
+        AiDotNet.Models.Parameters.ChunkedParameterPayload<T>.Restore(reader, GetType(), SetParameterChunks, SetParameters, SavedArchitectureNote);
 
         // Older direct checkpoints carry no seed. Never attribute loaded weights to the receiver's constructor.
         UsedSeed = version >= 3 && reader.ReadBoolean() ? reader.ReadInt32() : null;
         _scheduler = scheduler;
-    }
-
-    #endregion
-
-    #region IFeatureAware Implementation
-
-    /// <summary>
-    /// Ensures active feature indices are initialized with default values if empty.
-    /// </summary>
-    private void EnsureActiveFeatureIndicesInitialized()
-    {
-        if (_activeFeatureIndices.Count == 0 && ParameterCount > 0)
-        {
-            for (int i = 0; i < ParameterCount; i++)
-            {
-                _activeFeatureIndices.Add(i);
-            }
-        }
-    }
-
-    /// <inheritdoc />
-    public virtual IEnumerable<int> GetActiveFeatureIndices()
-    {
-        EnsureActiveFeatureIndicesInitialized();
-        return _activeFeatureIndices;
-    }
-
-    /// <inheritdoc />
-    public virtual void SetActiveFeatureIndices(IEnumerable<int> featureIndices)
-    {
-        _activeFeatureIndices = new HashSet<int>(featureIndices);
-    }
-
-    /// <inheritdoc />
-    public virtual bool IsFeatureUsed(int featureIndex)
-    {
-        EnsureActiveFeatureIndicesInitialized();
-        return _activeFeatureIndices.Contains(featureIndex);
     }
 
     #endregion
@@ -2999,7 +2945,6 @@ public abstract partial class DiffusionModelBase<T> : IRecordsUsedSeed, IDiffusi
     }
 
     #endregion
-
 
     #region Helper Methods
 

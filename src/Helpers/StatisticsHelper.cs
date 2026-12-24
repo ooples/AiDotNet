@@ -506,7 +506,8 @@ public static class StatisticsHelper<T>
         return splitCriterion switch
         {
             SplitCriterion.VarianceReduction => CalculateVarianceReduction(y, leftIndices, rightIndices),
-            SplitCriterion.MeanSquaredError => CalculateMeanSquaredError(y, leftIndices, rightIndices),
+            // The error left after the split: less is better, and the caller keeps the largest score.
+            SplitCriterion.MeanSquaredError => _numOps.Negate(CalculateMeanSquaredError(y, leftIndices, rightIndices)),
             SplitCriterion.MeanAbsoluteError => CalculateMeanAbsoluteError(y, leftIndices, rightIndices),
             SplitCriterion.FriedmanMSE => CalculateFriedmanMSE(y, leftIndices, rightIndices),
             _ => throw new ArgumentException("Invalid split criterion"),

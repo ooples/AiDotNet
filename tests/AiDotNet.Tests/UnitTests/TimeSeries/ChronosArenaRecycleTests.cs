@@ -60,11 +60,13 @@ public sealed class ChronosArenaRecycleTests
 
     private static long SamplingArenaPeak(int samples)
     {
-        var configuration = new ChronosConfiguration(ContextLength: 12, PredictionLength: 8, NumTokens: 64, LowLimit: -15,
-            HighLimit: 15, ModelDim: 16, FeedForwardDim: 32, KeyValueDim: 8, Heads: 2, Layers: 2, Dropout: 0,
-            RelativeBuckets: 8, RelativeMaxDistance: 16, NumSamples: samples, Temperature: 1, TopK: 50, TopP: 1);
+        var settings = new ChronosT5Settings
+        {
+            ContextLength = 12, PredictionLength = 8, NumTokens = 64, ModelDim = 16, FeedForwardDim = 32, KeyValueDim = 8,
+            NumHeads = 2, NumLayers = 2, RelativeAttentionBuckets = 8, RelativeAttentionMaxDistance = 16, NumSamples = samples,
+        };
         var core = new ChronosT5<double>(AiDotNet.Tensors.Engines.AiDotNetEngine.Current,
-            new System.Collections.Generic.List<AiDotNet.NeuralNetworks.Layers.LayerBase<double>>(), configuration);
+            new System.Collections.Generic.List<AiDotNet.NeuralNetworks.Layers.LayerBase<double>>(), settings, dropoutRate: 0);
         core.InitializeLikeReference(new Random(5));
         var context = new double[12];
         for (int i = 0; i < context.Length; i++) context[i] = Math.Sin(i * 0.4);
