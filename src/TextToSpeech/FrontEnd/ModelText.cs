@@ -32,6 +32,9 @@ internal static class ModelText
     internal static List<int> Tacotron(TextTable table, string text, TextCleaner cleaner, bool dictionary, bool end = false, bool endMark = false)
     {
         var ids = Cut(table.Encoder().EncodeTacotronText(text, cleaner, dictionary, endMark), table.Maximum);
+        // Preserve an empty encoding for PreprocessText to reject. EOS and blanks
+        // describe a sequence and cannot supply its missing content.
+        if (ids.Count == 0) return ids;
         int endId = Array.IndexOf(table.Symbols, "~");
         if (end && endId >= 0) ids.Add(endId);
         return table.Blank ? SymbolTextEncoder.Intersperse(ids, table.Symbols.Length) : ids;

@@ -80,6 +80,7 @@ internal sealed class SymbolTextEncoder
     /// <summary><paramref name="blank"/> between and around the ids (the official <c>intersperse</c>).</summary>
     internal static List<int> Intersperse(IReadOnlyList<int> ids, int blank)
     {
+        if (ids.Count == 0) return new List<int>();
         var result = new List<int>(2 * ids.Count + 1) { blank };
         foreach (int id in ids)
         {

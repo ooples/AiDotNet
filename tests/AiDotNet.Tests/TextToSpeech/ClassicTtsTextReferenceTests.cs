@@ -1,5 +1,6 @@
 using AiDotNet.Enums;
 using AiDotNet.NeuralNetworks;
+using AiDotNet.NeuralNetworks.Layers;
 using AiDotNet.TextToSpeech;
 using AiDotNet.TextToSpeech.Classic;
 using AiDotNet.TextToSpeech.EndToEnd;
@@ -68,6 +69,29 @@ public sealed class ClassicTtsTextReferenceTests
         var expected = Ids(model);
         Assert.Equal(text.Length, expected.Length);
         for (int i = 0; i < text.Length; i++) Assert.Equal(expected[i], Read(model, text[i]).ToArray());
+    }
+
+    [Fact]
+    public void UnknownCharacters_CannotBecomeBlankOrEndOnlySequences()
+    {
+        var glow = Table(TextSymbolTables.Tacotron2, blank: true);
+        var deepVoice = Table(TextSymbolTables.Tacotron);
+        Assert.Empty(ModelText.Tacotron(glow, "\u2603", TextCleaner.None, dictionary: false));
+        Assert.Empty(ModelText.Tacotron(deepVoice, "\u2603", TextCleaner.None, dictionary: false, end: true, endMark: true));
+        Assert.Empty(SymbolTextEncoder.Intersperse(Array.Empty<int>(), 0));
+        Assert.Equal(new[] { 0, 7, 0 }, SymbolTextEncoder.Intersperse(new[] { 7 }, 0));
+    }
+
+    [Fact]
+    public void PortaSpeech_UsesLegacySpaceForUnmatchedVocabulariesAndSilenceForKnownPhones()
+    {
+        var symbols = TextSymbolTables.NatSpeech;
+        Assert.Equal(new[] { 1, 1, 1 }, PortaSpeech<double>.InferWordLengths(
+            new[] { 10, 32, 20 }, symbols, 256, LayerInputDomain.Indices(256)));
+        Assert.Equal(new[] { 2, 1, 1, 1 }, PortaSpeech<double>.InferWordLengths(
+            new[] { 6, 7, 5, 5, 8 }, symbols, 16, LayerInputDomain.Indices(5, 21)));
+        Assert.Equal(new[] { 2, 1, 1 }, PortaSpeech<double>.InferWordLengths(
+            new[] { 1, 2, 0, 1 }, new[] { "<EOS>", "AA", "B" }, 3, LayerInputDomain.Indices(3)));
     }
 
     [Fact]
