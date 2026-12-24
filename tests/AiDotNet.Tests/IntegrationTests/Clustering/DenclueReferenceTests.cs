@@ -70,6 +70,44 @@ public class DenclueReferenceTests
         Assert.Equal(result.Predict(data).ToArray(), loaded.Predict(data).ToArray());
     }
 
+    /// <summary>The defaults follow the data: another unit changes nothing, and separate groups are found in any unit.</summary>
+    [Theory(Timeout = 120000)]
+    [InlineData(1.0)]
+    [InlineData(0.001)]
+    [InlineData(5000.0)]
+    public async Task DefaultsFollowTheScaleOfTheData(double unit)
+    {
+        await Task.Yield();
+        var random = new Random(5);
+        var data = new Matrix<double>(240, 2);
+        for (int i = 0; i < data.Rows; i++)
+        {
+            data[i, 0] = unit * (6 * (i % 3) + random.NextDouble() + random.NextDouble());
+            data[i, 1] = unit * (i % 3 == 1 ? 5 : 0) + unit * (random.NextDouble() + random.NextDouble());
+        }
+
+        var model = new Denclue<double>();
+        model.Train(data);
+        var loaded = new Denclue<double>();
+        loaded.Deserialize(model.Serialize());
+
+        Assert.Equal(Enumerable.Range(0, data.Rows).Select(i => i % 3), Labels(model.Labels));
+        Assert.Equal(Labels(model.Labels), Labels(loaded.Predict(data)));
+        Assert.Equal(model.FittedBandwidth, loaded.FittedBandwidth);
+        Assert.InRange(model.FittedBandwidth / unit, 0.05, 3);
+    }
+
+    /// <summary>Equal rows have no spread to choose a bandwidth from; they are one cluster.</summary>
+    [Fact(Timeout = 120000)]
+    public async Task EqualRowsAreOneCluster()
+    {
+        await Task.Yield();
+        var data = new Matrix<double>(20, 2);
+        var model = new Denclue<double>();
+        model.Train(data);
+        Assert.All(Labels(model.Labels), label => Assert.Equal(0, label));
+    }
+
     [Fact(Timeout = 120000)]
     public async Task InvalidSettingsAndData_AreRejected()
     {
@@ -139,32 +177,5 @@ public class DenclueReferenceTests
         });
         model.Train(Matrix<T>(reference, "data"));
         return model;
-    }
-
-    /// <summary>
-    /// A file saved by 0.236.1, which standardized the rows: its attractors mean something else now, so it is refused with
-    /// what to do, and the model that was asked to load it stays as it was.
-    /// </summary>
-    [Fact(Timeout = 120000)]
-    public async Task AFileOfAnOlderRelease_IsRefusedAndLeavesTheModelAsItWas()
-    {
-        await Task.Yield();
-        var document = JObject.Parse(File.ReadAllText(Path.Combine(
-            AppContext.BaseDirectory, "IntegrationTests", "Clustering", "ReferenceData", "denclue_0.236.1.json")));
-        byte[] file = Convert.FromBase64String(document.Value<string>("file") ?? throw new InvalidDataException("No file."));
-        var data = new Matrix<double>(60, 3);
-        for (int i = 0; i < data.Rows; i++)
-        {
-            for (int j = 0; j < data.Columns; j++) data[i, j] = Math.Sin(0.37 * i + 1.3 * j) + 0.05 * i;
-        }
-
-        var model = new Denclue<double>();
-        model.Train(data);
-        var before = model.Predict(data).ToArray();
-
-        var refused = Assert.Throws<InvalidDataException>(() => model.Deserialize(file));
-
-        Assert.Contains("Refit the model and save it again", refused.Message);
-        Assert.Equal(before, model.Predict(data).ToArray());
     }
 }

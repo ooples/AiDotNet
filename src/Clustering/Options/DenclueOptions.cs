@@ -51,7 +51,11 @@ public class DenclueOptions<T> : ClusteringOptions<T>
     /// <summary>
     /// Gets or sets the bandwidth parameter for the Gaussian kernel.
     /// </summary>
-    /// <value>Bandwidth (h). Default is 1.0.</value>
+    /// <value>
+    /// Bandwidth (h) in the units of the data. Default is null: chosen from the data. As the paper advises, the fit takes the middle of
+    /// the longest range of bandwidths, by their ratio, over which the number of clusters stays the same. It tries 28 values from 2
+    /// down to 0.05 standard deviations on at most 500 rows. <c>Denclue.FittedBandwidth</c> has the result.
+    /// </value>
     /// <remarks>
     /// <para>
     /// Controls the width of the Gaussian kernel used for density estimation.
@@ -59,35 +63,38 @@ public class DenclueOptions<T> : ClusteringOptions<T>
     /// smooth it out.
     /// </para>
     /// </remarks>
-    public double Bandwidth { get; set; } = 1.0;
+    public double? Bandwidth { get; set; }
 
     /// <summary>
     /// Gets or sets the minimum density threshold for cluster attractors.
     /// </summary>
-    /// <value>Minimum density. Default is 0.01.</value>
+    /// <value>
+    /// Minimum density. Default is null: the density of three training rows in the same place, which works for any number of columns
+    /// and any scale.
+    /// </value>
     /// <remarks>
     /// <para>
     /// Points converging to attractors with density below this threshold
     /// are considered noise and not assigned to any cluster.
     /// </para>
     /// </remarks>
-    public double MinDensity { get; set; } = 0.01;
+    public double? MinDensity { get; set; }
 
     /// <summary>
-    /// Gets or sets the convergence threshold for hill climbing.
+    /// Gets or sets the convergence threshold for hill climbing, as a part of the bandwidth.
     /// </summary>
-    /// <value>Convergence threshold. Default is 1e-6.</value>
+    /// <value>Convergence threshold. A point stops climbing after a step shorter than this times the bandwidth. Default is 1e-6.</value>
     public double ConvergenceThreshold { get; set; } = 1e-6;
 
     /// <summary>
     /// Gets or sets the distance threshold for merging attractors.
     /// </summary>
-    /// <value>Attractor merge threshold. Default is 0.1.</value>
+    /// <value>Attractor merge threshold in the units of the data. Default is null: a tenth of the bandwidth.</value>
     /// <remarks>
     /// <para>
     /// Attractors closer than this threshold are merged into a single cluster.
     /// This helps avoid creating many tiny clusters from nearly identical attractors.
     /// </para>
     /// </remarks>
-    public double AttractorMergeThreshold { get; set; } = 0.1;
+    public double? AttractorMergeThreshold { get; set; }
 }

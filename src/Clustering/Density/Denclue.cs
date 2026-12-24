@@ -84,12 +84,18 @@ public partial class Denclue<T> : ClusteringBase<T>
     private int[] _attractorClusters = Array.Empty<int>();
 
     /// <summary>
-    /// The training rows: the kernel density estimate that Predict climbs. A file without them is from a version that
-    /// standardized the rows.
+    /// The training rows: the kernel density estimate that Predict climbs.
     /// </summary>
     [AiDotNet.Attributes.FittedParameter]
-    [AiDotNet.Attributes.RequiredState]
     private Matrix<T>? _densityRows;
+
+    private double _bandwidth;
+    private double _minDensity;
+    private double _mergeDistance;
+
+    // Only in files of releases up to 0.236, which scaled the rows before the fit.
+    private Vector<T>? _featureMeans;
+    private Vector<T>? _featureStds;
 
     /// <summary>
     /// Initializes a new DENCLUE instance.
@@ -109,11 +115,22 @@ public partial class Denclue<T> : ClusteringBase<T>
     public T[][]? Attractors => _attractors;
 
     /// <summary>
+    /// Gets the bandwidth of the last fit: <see cref="DenclueOptions{T}.Bandwidth"/>, or the one chosen from the data.
+    /// </summary>
+    public double FittedBandwidth => _bandwidth;
+
+    /// <summary>
     /// Gets the density values at each attractor.
     /// </summary>
     public T[]? AttractorDensities => _attractorDensities;
 
     /// <inheritdoc />
+
+    /// <inheritdoc />
+    private protected override void RegisterOlderFiles(AiDotNet.Models.ModelStateRegistry<T> state)
+    {
+        ClearInOlderFiles(state, "Denclue._densityRows", () => _densityRows = null);
+    }
 
     /// <inheritdoc />
     public override IFullModel<T, Matrix<T>, Vector<T>> WithParameters(Vector<T> parameters)
@@ -131,12 +148,16 @@ public partial class Denclue<T> : ClusteringBase<T>
         ValidateFit(x);
         NumFeatures = x.Columns;
         _densityRows = x.Clone();
+        (_featureMeans, _featureStds) = (null, null);
 
-        T minDensity = NumOps.FromDouble(_options.MinDensity);
-        T mergeThreshold = NumOps.FromDouble(_options.AttractorMergeThreshold);
+        _bandwidth = _options.Bandwidth ?? ChooseBandwidth(x);
+        _minDensity = _options.MinDensity ?? RowsForACluster * Math.Pow(2 * Math.PI * _bandwidth * _bandwidth, -x.Columns / 2.0) / n;
+        _mergeDistance = _options.AttractorMergeThreshold ?? _bandwidth * MergePart;
+        T minDensity = NumOps.FromDouble(_minDensity);
+        T mergeThreshold = NumOps.FromDouble(_mergeDistance);
 
         // Find attractors for each point via hill climbing (all points climb together)
-        var pointAttractors = HillClimb(x, out var pointDensities);
+        var pointAttractors = HillClimb(x, x, _options.MaxIterations, out var pointDensities);
         var isNoise = ClusteringTensorOps.LessThanFlags(pointDensities, minDensity);
         var densities = pointDensities.ToArray();
 
@@ -207,23 +228,176 @@ public partial class Denclue<T> : ClusteringBase<T>
     {
         if (x.Rows == 0 || x.Columns == 0) throw new ArgumentException("DENCLUE needs at least one row and one column.");
         if (ClusteringTensorOps.ContainsNonFinite(x)) throw new ArgumentException("Input data contains NaN or Infinity values.");
-        if (!(_options.Bandwidth > 0) || double.IsInfinity(_options.Bandwidth))
+        if (_options.Bandwidth is { } bandwidth && (!(bandwidth > 0) || double.IsInfinity(bandwidth)))
         {
-            throw new ArgumentException($"Bandwidth must be a finite number above zero, not {_options.Bandwidth}.");
+            throw new ArgumentException($"Bandwidth must be a finite number above zero, not {bandwidth}.");
         }
 
-        if (!(_options.MinDensity >= 0)) throw new ArgumentException($"MinDensity must be zero or more, not {_options.MinDensity}.");
+        if (_options.MinDensity is { } density && !(density >= 0)) throw new ArgumentException($"MinDensity must be zero or more, not {density}.");
         if (!(_options.ConvergenceThreshold >= 0))
         {
             throw new ArgumentException($"ConvergenceThreshold must be zero or more, not {_options.ConvergenceThreshold}.");
         }
 
-        if (!(_options.AttractorMergeThreshold >= 0))
+        if (_options.AttractorMergeThreshold is { } merge && !(merge >= 0))
         {
-            throw new ArgumentException($"AttractorMergeThreshold must be zero or more, not {_options.AttractorMergeThreshold}.");
+            throw new ArgumentException($"AttractorMergeThreshold must be zero or more, not {merge}.");
         }
 
         if (_options.MaxIterations < 1) throw new ArgumentException($"MaxIterations must be at least 1, not {_options.MaxIterations}.");
+    }
+
+    // The defaults of MinDensity and AttractorMergeThreshold, in rows and in bandwidths.
+    private const double RowsForACluster = 3;
+    private const double MergePart = 0.1;
+
+    /// <summary>
+    /// The paper's choice of sigma: the number of attractors stays the same over the longest range of bandwidths. Ranges are compared by the
+    /// ratio of their ends, and one with a single attractor does not count.
+    /// </summary>
+    private double ChooseBandwidth(Matrix<T> x)
+    {
+        const int candidates = 28, most = 500;
+        int d = x.Columns;
+        if (x.Rows > most)
+        {
+            var random = RandomHelper.CreateSeededRandom(0);
+            x = ClusteringTensorOps.SelectRows(x, Enumerable.Range(0, x.Rows).OrderBy(_ => random.Next()).Take(most).OrderBy(row => row).ToArray());
+        }
+
+        int n = x.Rows;
+        double[] rows = HostDoubles.Of(x);
+        double variance = 0;
+        for (int c = 0; c < d; c++)
+        {
+            double mean = 0, sum = 0;
+            for (int row = 0; row < n; row++) mean += rows[row * d + c] / n;
+            for (int row = 0; row < n; row++) sum += (rows[row * d + c] - mean) * (rows[row * d + c] - mean);
+            variance += sum / Math.Max(1, n - 1) / d;
+        }
+
+        double spread = Math.Sqrt(variance);
+        if (!(spread > 0)) return 1;
+
+        // From the smallest bandwidth up, each one climbs from the tops of the one before: a wider kernel joins tops and hardly ever makes new ones.
+        var tried = new List<(double Bandwidth, int Attractors)>();
+        double[] starts = rows;
+        for (int i = candidates - 1; i >= 0; i--)
+        {
+            double bandwidth = spread * 2 * Math.Pow(0.025, i / (candidates - 1.0));
+            tried.Add((bandwidth, CountAttractors(ref starts, rows, d, bandwidth)));
+        }
+
+        tried.Reverse();
+        int many = tried.FindIndex(3, candidate => candidate.Attractors > n / 4);
+        if (many >= 0) tried.RemoveRange(many + 1, tried.Count - many - 1);
+
+        double best = spread, longest = -1;
+        for (int first = 0; first < tried.Count;)
+        {
+            int last = first;
+            while (last + 1 < tried.Count && tried[last + 1].Attractors == tried[first].Attractors) last++;
+            double ratio = tried[first].Bandwidth / tried[last].Bandwidth;
+            if (tried[first].Attractors > 1 && ratio > longest)
+            {
+                longest = ratio;
+                best = Math.Sqrt(tried[first].Bandwidth * tried[last].Bandwidth);
+            }
+
+            first = last + 1;
+        }
+
+        return best;
+    }
+
+    // The attractors with the density of at least RowsForACluster rows in one place. The starts become the different tops they lead to.
+    private static int CountAttractors(ref double[] starts, double[] rows, int d, double bandwidth)
+    {
+        double[] tops = Climb(starts, rows, d, bandwidth, 1e-4 * bandwidth, 150, out var rowsAtTop);
+        double near = MergePart * bandwidth * MergePart * bandwidth;
+        var different = new List<double>();
+        int count = 0;
+        // The tops of clusters come first, so a top without enough rows never stands for one of them
+        foreach (int i in Enumerable.Range(0, rowsAtTop.Length).OrderBy(i => rowsAtTop[i] >= RowsForACluster ? 0 : 1))
+        {
+            bool known = false;
+            for (int other = 0; other < different.Count && !known; other += d)
+            {
+                double distance = 0;
+                for (int c = 0; c < d; c++) distance += (tops[i * d + c] - different[other + c]) * (tops[i * d + c] - different[other + c]);
+                known = distance < near;
+            }
+
+            if (known) continue;
+            different.AddRange(new ArraySegment<double>(tops, i * d, d));
+            if (rowsAtTop[i] >= RowsForACluster) count++;
+        }
+
+        starts = different.ToArray();
+        return count;
+    }
+
+    /// <summary>
+    /// Mean-shift hill climbing on the kernel density of the rows. Every point climbs until a step is shorter than the tolerance.
+    /// </summary>
+    /// <param name="starts">The points to climb from [points, columns].</param>
+    /// <param name="rows">The data [rows, columns].</param>
+    /// <param name="d">The number of columns.</param>
+    /// <param name="bandwidth">The standard deviation of the kernel.</param>
+    /// <param name="tolerance">The length of the last step.</param>
+    /// <param name="steps">The most steps of a point.</param>
+    /// <param name="weights">The sum of the kernel weights of all rows where each point ends.</param>
+    private static double[] Climb(double[] starts, double[] rows, int d, double bandwidth, double tolerance, int steps, out double[] weights)
+    {
+        int count = starts.Length / d;
+        var ends = new double[starts.Length];
+        var sums = new double[count];
+        Parallel.For(0, count, i =>
+        {
+            var point = new double[d];
+            var next = new double[d];
+            Array.Copy(starts, i * d, point, 0, d);
+            bool climbing = steps > 0;
+            for (int step = 0; ; step++)
+            {
+                sums[i] = Shift(point, rows, bandwidth, next);
+                if (!climbing) break;
+                double moved = 0;
+                for (int c = 0; c < d; c++) moved += (next[c] - point[c]) * (next[c] - point[c]);
+                (point, next) = (next, point);
+                climbing = Math.Sqrt(moved) >= tolerance && step + 1 < steps;
+            }
+
+            Array.Copy(point, 0, ends, i * d, d);
+        });
+        weights = sums;
+        return ends;
+    }
+
+    // The sum of the kernel weights at a point, and the weighted mean of the rows (the point itself if all weights are zero).
+    private static double Shift(double[] point, double[] rows, double bandwidth, double[] mean)
+    {
+        int d = point.Length;
+        double total = 0, twoH2 = 2 * bandwidth * bandwidth;
+        Array.Clear(mean, 0, d);
+        for (int start = 0; start < rows.Length; start += d)
+        {
+            double distance = 0;
+            for (int c = 0; c < d; c++) distance += (point[c] - rows[start + c]) * (point[c] - rows[start + c]);
+            double weight = Math.Exp(-distance / twoH2);
+            total += weight;
+            for (int c = 0; c < d; c++) mean[c] += weight * rows[start + c];
+        }
+
+        for (int c = 0; c < d; c++) mean[c] = total > 0 ? mean[c] / total : point[c];
+        return total;
+    }
+
+    // The kernel density of a sum of weights: (2 pi h^2)^(-d/2) / n times the sum.
+    private Vector<T> Densities(double[] weights, int rows, int d)
+    {
+        double scale = Math.Pow(2 * Math.PI * _bandwidth * _bandwidth, -d / 2.0) / rows;
+        return HostDoubles.ToVector<T>(weights.Select(weight => weight * scale).ToArray());
     }
 
     // The paper joins two attractors when a path between them has at least MinDensity everywhere. The paths tried here go in
@@ -232,19 +406,19 @@ public partial class Denclue<T> : ClusteringBase<T>
     private int[] ConnectedAttractors(Matrix<T> attractors, Matrix<T> data)
     {
         int k = attractors.Rows, d = data.Columns;
-        KernelPass(data, data, out var densities);
-        var tooLow = ClusteringTensorOps.LessThanFlags(densities, NumOps.FromDouble(_options.MinDensity));
+        HillClimb(data, data, 0, out var densities);
+        var tooLow = ClusteringTensorOps.LessThanFlags(densities, NumOps.FromDouble(_minDensity));
         var dense = Enumerable.Range(0, data.Rows).Where(row => !tooLow[row]).ToArray();
         var points = HostDoubles.Of(attractors).Concat(HostDoubles.Of(ClusteringTensorOps.SelectRows(data, dense))).ToArray();
         int count = points.Length / d;
         double[] rows = HostDoubles.Of(data);
         var distance = RowDistances.Between<T>(null, d);
-        double step = _options.Bandwidth / 4;
-        double twoH2 = 2 * _options.Bandwidth * _options.Bandwidth;
-        double least = _options.MinDensity * data.Rows * Math.Pow(Math.PI * twoH2, d / 2.0);
+        double step = _bandwidth / 4;
+        double twoH2 = 2 * _bandwidth * _bandwidth;
+        double least = _minDensity * data.Rows * Math.Pow(Math.PI * twoH2, d / 2.0);
 
         // Beyond this distance, all rows together at one place do not give the density.
-        double reach = 2 * _options.Bandwidth * Math.Sqrt(2 * Math.Max(0, Math.Log(data.Rows / least)));
+        double reach = 2 * _bandwidth * Math.Sqrt(2 * Math.Max(0, Math.Log(data.Rows / least)));
 
         bool StaysDense(int from, int to, double length)
         {
@@ -312,79 +486,13 @@ public partial class Denclue<T> : ClusteringBase<T>
 
     // Predict override is below (after the attractor computation methods)
 
-    private Matrix<T> HillClimb(Matrix<T> data, out Vector<T> densities) => HillClimb(data, data, out densities);
-
-    /// <summary>
-    /// Mean-shift hill climbing of <paramref name="start"/> on the kernel density estimate of <paramref name="data"/>.
-    /// </summary>
-    private Matrix<T> HillClimb(Matrix<T> start, Matrix<T> data, out Vector<T> densities)
+    // Climbs from the start rows on the kernel density of the data. With no steps the densities are those of the start rows.
+    private Matrix<T> HillClimb(Matrix<T> start, Matrix<T> data, int steps, out Vector<T> densities)
     {
-        // Every point climbs until its mean-shift step is shorter than the threshold; converged points stay put
-        T convergenceThreshold = NumOps.FromDouble(_options.ConvergenceThreshold);
-        var current = start;
-        var next = KernelPass(current, data, out densities);
-        var active = Engine.Fill(start.Rows, NumOps.One).AsTensor();
-
-        for (int iter = 0; iter < _options.MaxIterations; iter++)
-        {
-            var step = Engine.TensorWhere(
-                Engine.TensorBroadcastTo(Engine.Reshape(active, new[] { start.Rows, 1 }), new[] { start.Rows, start.Columns }),
-                Tensor<T>.FromMatrix(next),
-                Tensor<T>.FromMatrix(current)).ToMatrix();
-
-            var following = KernelPass(step, data, out densities);
-            var movement = ClusteringTensorOps.RowEuclidean(Tensor<T>.FromMatrix(current), Tensor<T>.FromMatrix(step));
-
-            current = step;
-            next = following;
-            active = Engine.TensorMultiply(active, Engine.ScalarMinusTensor(NumOps.One, Engine.TensorLessThan(movement, convergenceThreshold)));
-            if (!HasActive(active))
-            {
-                break;
-            }
-        }
-
-        return current;
-    }
-
-    /// <summary>True while some point is still climbing.</summary>
-    private bool HasActive(Tensor<T> active) => NumOps.GreaterThan(Engine.TensorSum(active), NumOps.Zero);
-
-    /// <summary>
-    /// One Gaussian-kernel pass: the density at every point, (2 pi h^2)^(-d/2) / n * sum_j exp(-|p - x_j|^2 / 2h^2),
-    /// and its mean-shift update sum_j w_j x_j / sum_j w_j (the point itself when the weights vanish).
-    /// </summary>
-    private Matrix<T> KernelPass(Matrix<T> points, Matrix<T> data, out Vector<T> densities)
-    {
-        int m = points.Rows;
-        int n = data.Rows;
-        int d = data.Columns;
-        T twoH2 = NumOps.FromDouble(2.0 * _options.Bandwidth * _options.Bandwidth);
-        T scale = NumOps.FromDouble(Math.Pow(2 * Math.PI * _options.Bandwidth * _options.Bandwidth, -d / 2.0) / n);
-        var dataT = Tensor<T>.FromMatrix(data);
-
-        var shifted = new Matrix<T>(m, d);
-        var densityParts = new List<Vector<T>>();
-        int block = Math.Max(1, (1 << 22) / Math.Max(1, n));
-        for (int start = 0; start < m; start += block)
-        {
-            int rows = Math.Min(block, m - start);
-            var chunk = points.GetSubMatrix(start, 0, rows, d);
-            var weights = Engine.TensorExp(Engine.TensorDivideScalar(
-                Engine.TensorNegate(Tensor<T>.FromMatrix(ClusteringTensorOps.SquaredDistances(chunk, data))), twoH2));
-            var weightSums = Engine.ReduceSum(weights, new[] { 1 }, true);
-            var numerator = Engine.TensorMatMul(weights, dataT);
-
-            var positive = Engine.TensorBroadcastTo(Engine.TensorGreaterThan(weightSums, NumOps.Zero), new[] { rows, d });
-            var safeSums = Engine.TensorWhere(
-                Engine.TensorGreaterThan(weightSums, NumOps.Zero), weightSums, Engine.TensorOnesLike(weightSums));
-            var update = Engine.TensorDivide(numerator, Engine.TensorBroadcastTo(safeSums, new[] { rows, d }));
-            shifted.SetSubMatrix(start, 0, Engine.TensorWhere(positive, update, Tensor<T>.FromMatrix(chunk)).ToMatrix());
-            densityParts.Add(Engine.TensorMultiplyScalar(Engine.Reshape(weightSums, new[] { rows }), scale).ToVector());
-        }
-
-        densities = densityParts.Count == 0 ? new Vector<T>(0) : Vector<T>.Concatenate(densityParts.ToArray());
-        return shifted;
+        double[] ends = Climb(
+            HostDoubles.Of(start), HostDoubles.Of(data), data.Columns, _bandwidth, _options.ConvergenceThreshold * _bandwidth, steps, out var weights);
+        densities = Densities(weights, data.Rows, data.Columns);
+        return HostDoubles.ToMatrix<T>(ends, start.Rows, start.Columns);
     }
 
     /// <summary>
@@ -405,7 +513,7 @@ public partial class Denclue<T> : ClusteringBase<T>
         }
 
         var rows = _densityRows ?? throw new InvalidOperationException("The model has no training rows. Train it first.");
-        KernelPass(ClusteringTensorOps.TileRow(point, 1).ToMatrix(), rows, out var densities);
+        HillClimb(ClusteringTensorOps.TileRow(point, 1).ToMatrix(), rows, 0, out var densities);
         return densities[0];
     }
 
@@ -426,7 +534,8 @@ public partial class Denclue<T> : ClusteringBase<T>
             return new Vector<T>(0);
         }
 
-        if (_attractors is not { Length: > 0 } || _densityRows is null)
+        if (_densityRows is null) return PredictByCenters(x, _featureMeans, _featureStds);
+        if (_attractors is not { Length: > 0 })
         {
             // No attractors: every point is unassigned
             return Engine.Fill(x.Rows, NumOps.FromDouble(-1));
@@ -434,8 +543,8 @@ public partial class Denclue<T> : ClusteringBase<T>
 
         // Climb the training density from every new row, exactly as Train climbs the training rows.
         var attractors = Matrix<T>.FromRows(_attractors.Cast<IEnumerable<T>>().ToArray());
-        var climbed = HillClimb(x, _densityRows, out var densities);
-        var isNoise = ClusteringTensorOps.LessThanFlags(densities, NumOps.FromDouble(_options.MinDensity));
+        var climbed = HillClimb(x, _densityRows, _options.MaxIterations, out var densities);
+        var isNoise = ClusteringTensorOps.LessThanFlags(densities, NumOps.FromDouble(_minDensity));
         return ClusteringTensorOps.FromIntArray<T>(AssignToAttractors(climbed, isNoise, attractors));
     }
 
@@ -448,7 +557,7 @@ public partial class Denclue<T> : ClusteringBase<T>
         var nearest = ClusteringTensorOps.NearestCenters(new EuclideanDistance<T>(), climbed, attractors);
         var distances = ClusteringTensorOps.Distances(climbed, attractors);
         var within = ClusteringTensorOps.LessThanFlags(
-            ClusteringTensorOps.Flatten(distances), NumOps.FromDouble(_options.AttractorMergeThreshold));
+            ClusteringTensorOps.Flatten(distances), NumOps.FromDouble(_mergeDistance));
 
         var labels = new int[climbed.Rows];
         int k = attractors.Rows;
