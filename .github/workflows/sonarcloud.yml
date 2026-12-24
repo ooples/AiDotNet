@@ -4742,13 +4742,9 @@ jobs:
           retention-days: 30
 
 
-  # Issue #2554: the two-process, two-GPU acceptance tests and the throughput comparison against PyTorch DDP (gloo).
-  # They need two NVIDIA GPUs in one machine; the only runner with two is rtx3090ti-aidotnet (RTX 3090 + RTX 3090 Ti),
-  # which is also the only runner labelled sm86. Both GPUs stay visible: the job never sets CUDA_VISIBLE_DEVICES, and
-  # each worker process the tests start binds its own device. It runs only when a change touches distributed training
-  # (or on a schedule / manual run), so other pull requests do not queue behind the one two-GPU machine.
-  # Decides on a hosted runner whether the change touches distributed training, so an unrelated pull request never
-  # waits for the one two-GPU machine just to learn it has nothing to run there.
+  # Issue #2554: selection and per-model engine isolation need the two real devices used by the
+  # distributed acceptance suite. Classify paths on a hosted runner, without running pull request code.
+  # Untrusted forks can be classified but can never run on the persistent CUDA machine.
   two-gpu-distributed-scope:
     name: Two-GPU distributed acceptance scope
     runs-on: ubuntu-latest
@@ -4757,30 +4753,60 @@ jobs:
     permissions:
       contents: read
       pull-requests: read
-    if: "${{ !cancelled() && needs.validation-source.outputs.execute_validation == 'true' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && github.event.pull_request.draft != true && !startsWith(github.head_ref, 'release-please--') }}"
+    if: "${{ !cancelled() && needs.validation-source.outputs.execute_validation == 'true' && github.event.pull_request.draft != true && !startsWith(github.head_ref, 'release-please--') }}"
     outputs:
       run: ${{ steps.scope.outputs.run }}
     defaults:
       run:
         shell: pwsh
     steps:
-      - name: Decide whether this change touches distributed training
+      - name: Classify distributed, GPU selection and model engine changes
         id: scope
         env:
           GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          BEFORE: ${{ github.event.before }}
         run: |
           $ErrorActionPreference = 'Stop'
-          $pattern = '^(src/DistributedTraining/|tests/AiDotNet\.Tests/(IntegrationTests|UnitTests)/DistributedTraining/|benchmarks/AiDotNet\.PyTorchParity/pytorch/bench_pytorch_ddp_gloo\.py$|\.github/workflows/sonarcloud\.yml$)'
-          if ('${{ github.event_name }}' -eq 'pull_request') {
-            $files = @(gh api --paginate "repos/${{ github.repository }}/pulls/${{ github.event.pull_request.number }}/files" -q '.[].filename')
-          } elseif ('${{ github.event_name }}' -eq 'push' -and '${{ github.event.before }}' -notmatch '^0+$') {
-            $files = @(gh api "repos/${{ github.repository }}/compare/${{ github.event.before }}...${{ github.sha }}" -q '.files[].filename')
-          } else {
-            $files = @('(scheduled or manual run)')
+          $patterns = @(
+            '^src/(DistributedTraining|Engines)/'
+            '^src/(AiModelBuilder|NeuralNetworks/NeuralNetworkBase)(\.[^/]+)?\.cs$'
+            '^src/(.*/)?AiModelResult[^/]*\.cs$'
+            '^tests/AiDotNet\.Tests/(IntegrationTests|UnitTests)/(DistributedTraining|Engines)/'
+            '^(src|tests)/.*(VisionMamba|VimNetwork|GpuDevice|GpuSelection|GpuAcceleration|GpuExecution|DeviceIndex|ModelEngine|EngineScope|EngineIsolation|PerModelGpu|CallerAssignedEngine|BuildAsyncFacadeTransformerLM)'
+            '^benchmarks/AiDotNet\.PyTorchParity/pytorch/bench_pytorch_ddp_gloo\.py$'
+            '^\.github/workflows/sonarcloud\.yml$'
+          ) -join '|'
+          # A call added or removed in a new facade can affect isolation even outside the known files.
+          $symbols = 'GpuDeviceSelection|GpuAccelerationConfig|GpuExecutionOptions|DeviceIndex|ModelEngineLease|EnterModelEngine|BindModelEngine|ConfigureModelFactory|AcquireInferenceEngine|ApplyGpuConfigurationCore'
+          $required = $true
+          if ($env:GITHUB_EVENT_NAME -eq 'pull_request') {
+            $url = "repos/$env:GITHUB_REPOSITORY/pulls/$env:PR_NUMBER"
+            $rows = @(gh api --paginate "$url/files?per_page=100" -q '.[] | @json')
+            if ($LASTEXITCODE -ne 0) { throw 'Cannot list the changed files for two-GPU validation.' }
+            $pr = gh api $url -q '{head: .head.sha, count: .changed_files}' | ConvertFrom-Json
+            if ($LASTEXITCODE -ne 0 -or !$pr.head -or $null -eq $pr.count) { throw 'Cannot verify the two-GPU change set.' }
+            # GitHub caps the list of PR files. An incomplete or superseded comparison cannot waive the job.
+            $required = $rows.Count -eq 0 -or $pr.head -cne $env:PR_HEAD -or $pr.count -ne $rows.Count
+          } elseif ($env:GITHUB_EVENT_NAME -eq 'push' -and $env:BEFORE -and $env:BEFORE -notmatch '^0+$') {
+            $rows = @(gh api "repos/$env:GITHUB_REPOSITORY/compare/$env:BEFORE...$env:GITHUB_SHA" -q '.files[] | @json')
+            if ($LASTEXITCODE -ne 0) { throw 'Cannot compare commits for two-GPU validation.' }
+            $required = $rows.Count -eq 0 -or $rows.Count -ge 300 # GitHub comparison file limit
           }
-          $hit = @($files | Where-Object { $_ -match $pattern -or $_ -eq '(scheduled or manual run)' })
-          Write-Host "Matching files: $($hit -join ', ')"
-          "run=$($hit.Count -gt 0)".ToLowerInvariant() >> $env:GITHUB_OUTPUT
+          if (!$required) {
+            foreach ($row in $rows) {
+              $file = $row | ConvertFrom-Json
+              if (!$file.filename) { throw 'Missing filename in two-GPU change set.' }
+              if ($file.filename -match $patterns -or $file.previous_filename -match $patterns -or
+                  ($file.filename -match '\.cs$' -and (!$file.patch -or $file.patch -match $symbols))) {
+                $required = $true
+                break
+              }
+            }
+          }
+          Write-Host "Two-GPU acceptance required: $required"
+          "run=$required".ToLowerInvariant() >> $env:GITHUB_OUTPUT
 
   two-gpu-distributed-acceptance:
     name: Two-GPU distributed acceptance and PyTorch DDP throughput
@@ -4869,6 +4895,8 @@ jobs:
           AIDOTNET_DIST_BENCH_FIXTURES: ${{ github.workspace }}/two-gpu-results/fixtures
         run: |
           New-Item -ItemType Directory -Path two-gpu-results -Force | Out-Null
+          $report = 'two-gpu-results/two-gpu.trx'
+          if (Test-Path -LiteralPath $report) { Remove-Item -LiteralPath $report -Force }
           # Diagnostic: the benchmark's rank-0 steps stall for ~1.2 s at a fixed period on both transports. Sample every
           # GPU client and the GPUs' clocks/throttle state once a second while the tests run, so the uploaded evidence
           # shows whether another process (or throttling) shares the GPUs during the stalls.
@@ -4891,7 +4919,9 @@ jobs:
             foreach ($p in $samplers) { if (-not $p.HasExited) { Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue } }
           }
           if ($LASTEXITCODE -ne 0) { throw 'Two-GPU acceptance tests failed.' }
-          [xml]$trx = Get-Content -Raw (Get-ChildItem two-gpu-results -Filter two-gpu.trx -Recurse | Select-Object -First 1).FullName
+          if (!(Test-Path -LiteralPath $report -PathType Leaf)) { throw 'Two-GPU acceptance produced no test report.' }
+          [xml]$trx = Get-Content -Raw -LiteralPath $report
+          if ([int]$trx.TestRun.ResultSummary.Counters.executed -lt 1) { throw 'Two-GPU acceptance executed no tests.' }
           $results = @($trx.TestRun.Results.UnitTestResult)
           $skipped = @($results | Where-Object { $_.outcome -ne 'Passed' })
           Write-Host "Executed $($results.Count) tests; not passed: $($skipped.Count)"
@@ -4900,7 +4930,7 @@ jobs:
           $engineTests = 'AiDotNet.Tests.IntegrationTests.Engines.GpuDeviceIndexSelectionTests'
           $distributedTests = 'AiDotNet.Tests.IntegrationTests.DistributedTraining.MultiProcessGpuDistributedAcceptanceTests'
           foreach ($name in @(
-            "$engineTests.TwoCudaDevices_KeepFactoryTrainingPredictionAndCloneOnTheirOwnEngine",
+            "$engineTests.TwoCudaDevices_KeepPrebuiltTrainingPredictionAndCloneOnTheirOwnEngine",
             "$engineTests.DeviceIndexOne_TrainsOnTheSecondDevice",
             "$engineTests.MissingDevice_FallsBackToFirstWithoutChangingCaller",
             "$distributedTests.TwoProcess_CpuDeterministicAndTwoGpuStreaming_ReproducesSingleProcessRun"
@@ -4962,8 +4992,24 @@ jobs:
       - paper-fidelity
       - model-done
       - required-gpu-contracts
+      - two-gpu-distributed-scope
+      - two-gpu-distributed-acceptance
 
     steps:
+      - name: Require a successful two-GPU run for scoped changes
+        shell: pwsh
+        env:
+          SCOPE_RESULT: ${{ needs.two-gpu-distributed-scope.result }}
+          REQUIRED: ${{ needs.two-gpu-distributed-scope.outputs.run }}
+          RESULT: ${{ needs.two-gpu-distributed-acceptance.result }}
+        run: |
+          if ($env:SCOPE_RESULT -cne 'success' -or $env:REQUIRED -cnotin @('true', 'false')) {
+            throw 'Two-GPU acceptance scope did not return a valid decision.'
+          }
+          if ($env:REQUIRED -ceq 'true' -and $env:RESULT -cne 'success') {
+            throw "Two-GPU acceptance was required but reported '$env:RESULT'."
+          }
+
       - name: Checkout gate policy
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v4
 
