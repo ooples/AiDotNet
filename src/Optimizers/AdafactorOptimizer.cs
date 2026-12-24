@@ -99,6 +99,11 @@ public class AdafactorOptimizer<T, TInput, TOutput> : GradientBasedOptimizerBase
     /// </remarks>
     private static bool IsFactorable(int[] shape) => shape.Length >= 2 && shape[shape.Length - 1] > 1;
 
+    // Two axes must reach the threshold, as in the reference implementations: a table that is long but narrow keeps
+    // its full second moment.
+    private bool IsLargeEnoughToFactor(int[] shape) =>
+        shape.Count(axis => axis >= _options.MinimumDimensionToFactor) >= 2;
+
     private static (int Rows, int Columns) AsMatrix(int[] shape)
     {
         int columns = shape[shape.Length - 1];
@@ -138,7 +143,7 @@ public class AdafactorOptimizer<T, TInput, TOutput> : GradientBasedOptimizerBase
             if (SparseEmbeddingOptimizerHelpers.TryGetEffectiveGradient(
                     context, param, Engine, out var gradient))
             {
-                bool factored = _options.Factored && IsFactorable(param._shape);
+                bool factored = _options.Factored && IsFactorable(param._shape) && IsLargeEnoughToFactor(param._shape);
                 Tensor<T>? rowState = null;
                 Tensor<T>? columnState = null;
                 Tensor<T>? fullState = null;
@@ -213,7 +218,9 @@ public class AdafactorOptimizer<T, TInput, TOutput> : GradientBasedOptimizerBase
         // implementations do (transformers' Adafactor: clip, multiply by lr, then average).
         double rate = _options.UseRelativeStepSize
             ? Math.Min(1e-2, 1.0 / Math.Sqrt(_tapeStep))
-            : _options.InitialLearningRate > 0 ? _options.InitialLearningRate : NumOps.ToDouble(CurrentLearningRate);
+            : _options.LearningRateScheduler is null && _options.InitialLearningRate > 0
+                ? _options.InitialLearningRate
+                : NumOps.ToDouble(CurrentLearningRate);
         bool scaleByParameters = _options.MultiplyByParameterScale is bool explicitScale
             ? explicitScale
             : _options.UseRelativeStepSize;
@@ -244,7 +251,9 @@ public class AdafactorOptimizer<T, TInput, TOutput> : GradientBasedOptimizerBase
         // enter the second-moment estimate.
         if (applyWeightDecay)
         {
-            var decayTerm = alphaTensor is not null
+            var decayTerm = !_options.ScaleWeightDecayByStepSize
+                ? engine.TensorMultiplyScalar(parameter, NumOps.FromDouble(decay))
+                : alphaTensor is not null
                 ? engine.TensorMultiply(parameter, engine.TensorMultiplyScalar(alphaTensor, NumOps.FromDouble(decay)))
                 : engine.TensorMultiplyScalar(parameter, NumOps.FromDouble(rate * decay));
             next = engine.TensorSubtract(next, decayTerm);

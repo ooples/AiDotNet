@@ -318,8 +318,8 @@ public sealed class DocumentPaperReferenceTests
             inputType: InputType.ThreeDimensional, taskType: NeuralNetworkTaskType.MultiClassClassification,
             inputHeight: 32, inputWidth: 32, inputDepth: 3, outputSize: 64);
         using AiDotNet.Document.DocumentNeuralNetworkBase<double> model = matcha
-            ? new AiDotNet.Document.PixelToSequence.MATCHA<double>(arch, options: new MATCHAOptions { ImageSize = 32, MaxSequenceLength = 8, EncoderDim = 32, DecoderDim = 32, EncoderLayers = 1, DecoderLayers = 1, NumHeads = 2, VocabSize = 64, MaxPatchesPerImage = 4 })
-            : new AiDotNet.Document.PixelToSequence.Pix2Struct<double>(arch, options: new Pix2StructOptions { ImageSize = 32, PatchSize = 16, MaxPatches = 4, MaxSequenceLength = 8, HiddenDim = 32, NumEncoderLayers = 1, NumDecoderLayers = 1, NumHeads = 2, VocabSize = 64 });
+            ? new AiDotNet.Document.PixelToSequence.MATCHA<double>(arch, options: new MATCHAOptions { MaxPatches = 4, MaxSequenceLength = 8, HiddenDim = 32, FeedForwardDim = 64, NumEncoderLayers = 1, NumDecoderLayers = 1, NumHeads = 2, VocabSize = 64 })
+            : new AiDotNet.Document.PixelToSequence.Pix2Struct<double>(arch, options: new Pix2StructOptions { MaxPatches = 4, MaxSequenceLength = 8, HiddenDim = 32, FeedForwardDim = 64, NumEncoderLayers = 1, NumDecoderLayers = 1, NumHeads = 2, VocabSize = 64 });
         var page = new Tensor<double>(new[] { 3, 32, 32 }, new Vector<double>(Enumerable.Range(0, 3 * 32 * 32).Select(i => (double)(i % 2)).ToArray()));
         var processed = model.PreprocessForInspection(page).ToArray();
         Assert.Equal(page.Length, processed.Length);

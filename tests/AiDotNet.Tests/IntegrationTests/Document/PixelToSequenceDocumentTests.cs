@@ -22,7 +22,7 @@ namespace AiDotNet.Tests.IntegrationTests.Document;
 /// </para>
 /// <para>
 /// The previous fixtures shrank only the image and kept every other paper default, in double
-/// precision: MATCHA at 1536-wide 18+18 layers with a 50,265-token vocabulary is ~1.3 B parameters
+/// precision: MATCHA, then at 1536-wide 18+18 layers with a 50,265-token vocabulary, was ~1.3 B parameters
 /// (~10.7 GB of weights), Dessurt ~0.5 B (~3.9 GB). Their Predict tests pushed the xUnit host to a
 /// measured 26.35 GB peak on the Integration D shard, and on the 16 GB GitHub runner the job was
 /// killed ("The runner has received a shutdown signal") while MATCHA_Predict was running
@@ -87,8 +87,8 @@ public class PixelToSequenceDocumentTests
         CreateArchitecture(),
         options: new Pix2StructOptions
         {
-            ImageSize = ImageSize, PatchSize = 16, MaxPatches = 64, MaxSequenceLength = TestSequence,
-            HiddenDim = TestWidth, NumEncoderLayers = TestLayers, NumDecoderLayers = TestLayers,
+            MaxPatches = 64, MaxSequenceLength = TestSequence, MaxPositions = 64,
+            HiddenDim = TestWidth, FeedForwardDim = 2 * TestWidth, KeyValueDim = 16, NumEncoderLayers = TestLayers, NumDecoderLayers = TestLayers,
             NumHeads = TestHeads, VocabSize = TestVocab
         });
 
@@ -105,9 +105,9 @@ public class PixelToSequenceDocumentTests
         CreateArchitecture(),
         options: new MATCHAOptions
         {
-            ImageSize = ImageSize, MaxSequenceLength = TestSequence, EncoderDim = TestWidth,
-            DecoderDim = TestWidth, EncoderLayers = TestLayers, DecoderLayers = TestLayers,
-            NumHeads = TestHeads, VocabSize = TestVocab, MaxPatchesPerImage = 64
+            MaxPatches = 64, MaxSequenceLength = TestSequence, MaxPositions = 64,
+            HiddenDim = TestWidth, FeedForwardDim = 2 * TestWidth, KeyValueDim = 16, NumEncoderLayers = TestLayers,
+            NumDecoderLayers = TestLayers, NumHeads = TestHeads, VocabSize = TestVocab
         });
 
     /// <summary>
@@ -220,8 +220,8 @@ public class PixelToSequenceDocumentTests
     {
         using var model = new Pix2Struct<double>(CreateArchitecture(), options: new Pix2StructOptions
         {
-            ImageSize = ImageSize, PatchSize = 16, MaxPatches = maxPatches, MaxSequenceLength = TestSequence,
-            HiddenDim = TestWidth, NumEncoderLayers = TestLayers, NumDecoderLayers = TestLayers,
+            MaxPatches = maxPatches, MaxSequenceLength = TestSequence, MaxPositions = 64,
+            HiddenDim = TestWidth, FeedForwardDim = 2 * TestWidth, KeyValueDim = 16, NumEncoderLayers = TestLayers, NumDecoderLayers = TestLayers,
             NumHeads = TestHeads, VocabSize = TestVocab
         });
         // A horizontal ramp: pixel value = column / width, the same in every row and channel.
@@ -300,9 +300,7 @@ public class PixelToSequenceDocumentTests
     [Fact(Timeout = 120000)]
     public async Task MATCHA_Predict_ReturnsOutput()
     {
-        // MatCha uses Pix2Struct's image processor: with MaxPatchesPerImage = 64 the 64 x 64 page is rescaled to the
-        // largest grid within the budget, 8 x 8 patches of 16 (128 x 128), so the encoder emits 64 positions.
-        AssertPredictReturnsOutput(CreateMatcha(), 1, 64, 256);
+        AssertPredictReturnsOutput(CreateMatcha(), 1, 1, 256);
     }
 
     [Fact(Timeout = 120000)]

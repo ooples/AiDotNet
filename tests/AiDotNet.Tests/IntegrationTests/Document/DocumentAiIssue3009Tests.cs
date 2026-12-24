@@ -261,8 +261,8 @@ public class DocumentAiIssue3009Tests
         using var m = new Pix2Struct<double>(
             new NeuralNetworkArchitecture<double>(InputType.ThreeDimensional, NeuralNetworkTaskType.MultiClassClassification,
                 inputHeight: 64, inputWidth: 64, inputDepth: 3, outputSize: 64),
-            options: new Pix2StructOptions { ImageSize = 64, PatchSize = 16, MaxPatches = 16, MaxSequenceLength = 8,
-                HiddenDim = 32, NumEncoderLayers = 1, NumDecoderLayers = 1, NumHeads = 2, VocabSize = 64 });
+            options: new Pix2StructOptions { MaxPatches = 16, MaxSequenceLength = 8,
+                HiddenDim = 32, FeedForwardDim = 64, NumEncoderLayers = 1, NumDecoderLayers = 1, NumHeads = 2, VocabSize = 64 });
         var processed = m.PreprocessForInspection(page);
         Assert.Equal(new[] { 1, 3, 48, 64 }, processed.Shape.ToArray());
         Assert.Equal(-1.4766279458999634, processed[0, 0, 0, 0], 5);
@@ -281,8 +281,8 @@ public class DocumentAiIssue3009Tests
         using var m = new MATCHA<double>(
             new NeuralNetworkArchitecture<double>(InputType.ThreeDimensional, NeuralNetworkTaskType.MultiClassClassification,
                 inputHeight: 64, inputWidth: 64, inputDepth: 3, outputSize: 64),
-            options: new MATCHAOptions { ImageSize = 64, MaxSequenceLength = 8, EncoderDim = 32, DecoderDim = 32,
-                EncoderLayers = 1, DecoderLayers = 1, NumHeads = 2, VocabSize = 64, MaxPatchesPerImage = 16 });
+            options: new MATCHAOptions { MaxPatches = 16, MaxSequenceLength = 8,
+                HiddenDim = 32, FeedForwardDim = 64, NumEncoderLayers = 1, NumDecoderLayers = 1, NumHeads = 2, VocabSize = 64 });
         using var crop = Crop(h, w, 9);
         var processed = m.PreprocessForInspection(crop);
         Assert.Equal(new[] { 1, 3, expectedH, expectedW }, processed.Shape.ToArray());

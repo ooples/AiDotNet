@@ -1513,7 +1513,7 @@ internal static class OptionSensitivityFixtureSetup
 
     internal static Tensor<T> ObservationInput<T>(INeuralNetworkModel<T> network, Tensor<T> input, string option)
     {
-        if (network is AiDotNet.Document.PixelToSequence.Pix2Struct<T> && option == "MaxPatches")
+        if (network is AiDotNet.Document.PixelToSequence.Pix2StructModelBase<T> && option == "MaxPatches")
         {
             // The budget rescales the image to the largest patch grid that fits. A square image at the fixture's
             // 2x2 grid gives the same grid for caps 4 to 8; a strip one patch high and sixteen wide gives 1 x cap.

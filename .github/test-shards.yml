@@ -1510,6 +1510,8 @@ shard:
     # SafetensorsFloatDecodeTests and MoEPackedExpertsTests, 10 tests from #2732, added since).
     filter: >-
       Category!=GPU&Category!=Stress&Category!=Sweep&(
+      FullyQualifiedName~AiDotNet.Tests.UnitTests.Document.Pix2StructPaperTests.|
+      FullyQualifiedName~AiDotNet.Tests.UnitTests.Document.MATCHAPaperTests.|
       FullyQualifiedName~AiDotNet.Tests.ModelLoading.MoELoadStagingTests.|
       FullyQualifiedName~AiDotNet.Tests.ModelLoading.SafetensorsFloatDecodeTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.Layers.MoEPackedExpertsTests.|

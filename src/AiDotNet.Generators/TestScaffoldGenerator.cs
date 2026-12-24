@@ -8854,7 +8854,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
             {
                 // The collision registry deliberately assigns Pix2StructTests to the trainable
                 // PixelToSequence implementation, not the separate VisionLanguage wrapper. Its
-                // paper defaults are 1024-wide with 18+18 layers and a 50,000-token head; merely
+                // defaults are 1536-wide with 18+18 layers and a 50,244-token head; merely
                 // selecting FP32 still leaves the generated training and clone probes above the
                 // 120-second gate. Exercise the same patch encoder -> transformer encoder/decoder
                 // -> vocabulary head through the public scale parameters at CI size. Production
@@ -8863,7 +8863,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                     "inputType: AiDotNet.Enums.InputType.ThreeDimensional, " +
                     "taskType: AiDotNet.Enums.NeuralNetworkTaskType.MultiClassClassification, " +
                     "inputHeight: 32, inputWidth: 32, inputDepth: 3, outputSize: 64), " +
-                    "options: new AiDotNet.Document.Options.Pix2StructOptions { ImageSize = 32, PatchSize = 16, MaxPatches = 4, MaxSequenceLength = 8, HiddenDim = 32, NumEncoderLayers = 1, NumDecoderLayers = 1, NumHeads = 2, VocabSize = 64 }" + ")";
+                    "options: new AiDotNet.Document.Options.Pix2StructOptions { MaxPatches = 4, MaxSequenceLength = 8, HiddenDim = 32, FeedForwardDim = 64, KeyValueDim = 16, NumEncoderLayers = 1, NumDecoderLayers = 1, NumHeads = 2, VocabSize = 64, MaxPositions = 16, WarmupSteps = 0 }" + ")";
             }
             else if (model.ClassName == "Donut" && model.TypeParameterCount == 1
                      && typeName.StartsWith(
@@ -8890,15 +8890,13 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                      && typeName.StartsWith(
                          "AiDotNet.Document.PixelToSequence.", System.StringComparison.Ordinal))
             {
-                // MATCHA (Liu et al. 2023) defaults to 1536-wide 18+18-layer Pix2Struct and a
-                // 50,265-token output, which exhausted J-M after the malformed conv->attention layout
-                // surfaced two explicit failures. Keep the production ctor defaults untouched and use
-                // the same patch encoder -> transformer encoder/decoder -> vocabulary head at smoke scale.
+                // MATCHA (Liu et al. 2023) is Pix2Struct's network at Base size (768 wide, 12+12 layers, 50,244
+                // word pieces); this is the same network small enough for the generated training tests.
                 constructorExpr = $"new {typeName}<double>(new AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<double>(" +
                     "inputType: AiDotNet.Enums.InputType.ThreeDimensional, " +
                     "taskType: AiDotNet.Enums.NeuralNetworkTaskType.MultiClassClassification, " +
                     "inputHeight: 32, inputWidth: 32, inputDepth: 3, outputSize: 64), " +
-                    "options: new AiDotNet.Document.Options.MATCHAOptions { ImageSize = 32, MaxSequenceLength = 8, EncoderDim = 32, DecoderDim = 32, EncoderLayers = 1, DecoderLayers = 1, NumHeads = 2, VocabSize = 64, MaxPatchesPerImage = 4 }" + ")";
+                    "options: new AiDotNet.Document.Options.MATCHAOptions { MaxPatches = 4, MaxSequenceLength = 8, HiddenDim = 32, FeedForwardDim = 64, KeyValueDim = 16, NumEncoderLayers = 1, NumDecoderLayers = 1, NumHeads = 2, VocabSize = 64, MaxPositions = 16, WarmupSteps = 0 }" + ")";
             }
             else if (model.ClassName == "REaLTabFormerGenerator" && model.TypeParameterCount == 1
                      && typeName.StartsWith(
@@ -15927,9 +15925,9 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                  && typeName.StartsWith(
                      "AiDotNet.Document.PixelToSequence.", System.StringComparison.Ordinal))
         {
-            // The bounded constructor above uses four 16x16 patch tokens and a 64-token head.
+            // The scores of the first word piece, over the fixture's 64.
             sb.AppendLine("    protected override int[] InputShape => new[] { 3, 32, 32 };");
-            sb.AppendLine("    protected override int[] OutputShape => new[] { 1, 4, 64 };");
+            sb.AppendLine("    protected override int[] OutputShape => new[] { 1, 1, 64 };");
             // The Pix2Struct image processor standardizes each page by its own mean and std (Lee et al. 2023),
             // so a page scaled 10x is the same page after preprocessing by design: the scaled-input invariant
             // does not apply.
@@ -15948,9 +15946,9 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                  && typeName.StartsWith(
                      "AiDotNet.Document.PixelToSequence.", System.StringComparison.Ordinal))
         {
-            // 32x32 with 16x16 patches gives four encoder tokens; the reduced vocabulary head is 64.
+            // The scores of the first word piece, over the fixture's 64.
             sb.AppendLine("    protected override int[] InputShape => new[] { 3, 32, 32 };");
-            sb.AppendLine("    protected override int[] OutputShape => new[] { 1, 4, 64 };");
+            sb.AppendLine("    protected override int[] OutputShape => new[] { 1, 1, 64 };");
             // The Pix2Struct image processor standardizes each page by its own mean and std (Lee et al. 2023),
             // so a page scaled 10x is the same page after preprocessing by design: the scaled-input invariant
             // does not apply.

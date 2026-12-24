@@ -2,110 +2,97 @@ using AiDotNet.Attributes;
 using AiDotNet.Document.Interfaces;
 using AiDotNet.Document.Options;
 using AiDotNet.Enums;
-using AiDotNet.Helpers;
 using AiDotNet.Interfaces;
-using AiDotNet.LinearAlgebra;
 using AiDotNet.LossFunctions;
 using AiDotNet.NeuralNetworks;
-using AiDotNet.NeuralNetworks.Layers;
-using AiDotNet.Optimizers;
-using Microsoft.ML.OnnxRuntime;
+using AiDotNet.Tokenization.Interfaces;
 
 namespace AiDotNet.Document.PixelToSequence;
 
 /// <summary>
-/// MATCHA (Math-Aware Transformer for Chart Harvesting and Analysis) for chart understanding.
+/// MatCha (Liu et al. 2023): Pix2Struct trained further on writing the data table behind a chart and on arithmetic, so that it
+/// answers questions about charts.
 /// </summary>
 /// <typeparam name="T">The numeric type used for calculations.</typeparam>
 /// <remarks>
 /// <para>
-/// MATCHA is designed specifically for understanding charts and plots, combining
-/// math-aware pre-training with visual encoding to extract data, answer questions,
-/// and summarize chart content.
+/// The network is <see cref="Pix2Struct{T}"/>'s Base size. DePlot, which writes the table of a chart, is a further checkpoint of the
+/// same network and loads here too.
 /// </para>
-/// <para>
-/// <b>For Beginners:</b> MATCHA specializes in understanding charts:
-/// 1. Reads bar charts, line graphs, pie charts, scatter plots
-/// 2. Extracts underlying numerical data
-/// 3. Answers questions about chart content
-/// 4. Generates summaries of chart insights
-///
-/// Key features:
-/// - Math-aware pre-training for numerical reasoning
-/// - Pix2Struct-based architecture
-/// - Chart derendering (image to data table)
-/// - Chart QA and summarization
-///
-/// Example usage:
+/// <para><b>For Beginners:</b> Download a checkpoint such as <c>google/matcha-chartqa</c>, then ask it about a chart:
 /// <code>
-/// var model = new MATCHA&lt;float&gt;(architecture);
-/// var result = model.AnswerQuestion(chartImage, "What is the highest value?");
+/// var model = new MATCHA&lt;float&gt;(architecture, new MATCHAOptions { PretrainedModelPath = "checkpoints/matcha-chartqa" });
+/// var answer = model.AnswerQuestion(chart, "What is the highest value?");
 /// </code>
 /// </para>
-/// <para>
-/// <b>Reference:</b> "MatCha: Enhancing Visual Language Pretraining with Math Reasoning and Chart Derendering" (ACL 2023)
-/// https://arxiv.org/abs/2212.09662
-/// </para>
+/// <para><b>Reference:</b> "MatCha: Enhancing Visual Language Pretraining with Math Reasoning and Chart Derendering" (ACL 2023),
+/// https://arxiv.org/abs/2212.09662</para>
 /// </remarks>
 [ModelDomain(ModelDomain.Vision)]
 [ModelDomain(ModelDomain.Language)]
 [ModelCategory(ModelCategory.NeuralNetwork)]
 [ModelCategory(ModelCategory.Transformer)]
-[ModelTask(ModelTask.Classification)]
-[ModelTask(ModelTask.Detection)]
+[ModelTask(ModelTask.TextGeneration)]
 [ModelComplexity(ModelComplexity.High)]
 [ModelInput(typeof(Tensor<>), typeof(Tensor<>))]
 [ResearchPaper("MatCha: Enhancing Visual Language Pretraining with Math Reasoning and Chart Derendering", "https://doi.org/10.48550/arXiv.2212.09662", Year = 2023, Authors = "Fangyu Liu, Francesco Piccinno, Syrine Krichene, Chenxi Pang, Kenton Lee, Mandar Joshi, Yasemin Altun, Nigel Collier, Julian Martin Eisenschlos")]
-public partial class MATCHA<T> : DocumentNeuralNetworkBase<T>, IDocumentQA<T>, ITableExtractor<T>
+public partial class MATCHA<T> : Pix2StructModelBase<T>, ITableExtractor<T>
 {
     private readonly MATCHAOptions _options;
-
-    #region Fields
-
     private readonly bool _useNativeMode;
-    private readonly InferenceSession? _onnxSession;
-    private readonly IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> _optimizer;
-    private readonly int _encoderDim;
-    private readonly int _decoderDim;
-    private readonly int _encoderLayers;
-    private readonly int _decoderLayers;
-    private readonly int _numHeads;
-    private readonly int _vocabSize;
-    private readonly int _maxPatchesPerImage;
+    private readonly string? _onnxModelPath;
+    private readonly ITokenizer? _tokenizer;
+    private readonly IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? _optimizer;
 
-    // Native mode layers
-    private readonly List<ILayer<T>> _encoderLayersList = [];
-    private readonly List<ILayer<T>> _decoderLayersList = [];
-    private bool _nativeLayersInitialized;
+    private protected override Pix2StructFamilyOptions Settings => _options;
 
-    // Learnable embeddings
+    private protected override bool RunsLayers => _useNativeMode;
 
-    #endregion
+    private protected override ITokenizer? TextTokenizer => _tokenizer;
 
-    #region Properties
+    /// <summary>Runs an exported MatCha model.</summary>
+    /// <param name="architecture">The architecture; its layers are not used.</param>
+    /// <param name="onnxModelPath">An ONNX graph that takes <c>flattened_patches</c>, <c>attention_mask</c> and
+    /// <c>decoder_input_ids</c>, or a folder with Optimum's <c>encoder_model.onnx</c> and <c>decoder_model.onnx</c>.</param>
+    /// <param name="tokenizer">Tokenizer of the exported model; without one the text methods do not work.</param>
+    /// <param name="options">Sizes of the exported model.</param>
+    /// <exception cref="FileNotFoundException">There is no graph at the path.</exception>
+    public MATCHA(NeuralNetworkArchitecture<T> architecture, string onnxModelPath, ITokenizer? tokenizer = null, MATCHAOptions? options = null)
+        : base(architecture, null, 0)
+    {
+        _options = options ?? new MATCHAOptions();
+        Options = _options;
+        _useNativeMode = false;
+        _onnxModelPath = onnxModelPath;
+        StartOnnx(onnxModelPath);
+        _options.Validate();
+        _tokenizer = ResolveTokenizer(tokenizer);
+    }
 
-    /// <inheritdoc/>
-    public override DocumentType SupportedDocumentTypes => DocumentType.All;
-
-    /// <inheritdoc/>
-    public override bool RequiresOCR => false;
-
-    /// <inheritdoc/>
-    public int ExpectedImageSize => ImageSize;
-
-    /// <summary>
-    /// Gets the maximum patches per image.
-    /// </summary>
-    public int MaxPatchesPerImage => _maxPatchesPerImage;
-
-    /// <summary>
-    /// Gets the supported chart types.
-    /// </summary>
-    public IReadOnlyList<string> SupportedChartTypes { get; } =
-    [
-        "bar_chart", "line_chart", "pie_chart", "scatter_plot",
-        "area_chart", "histogram", "box_plot", "heatmap"
-    ];
+    /// <summary>Creates a MatCha model that can be trained.</summary>
+    /// <param name="architecture">The architecture. Layers given in it replace the network of the paper.</param>
+    /// <param name="options">Sizes, checkpoint folder and training settings; null uses the published MatCha size.</param>
+    /// <param name="tokenizer">Tokenizer for questions and answers; null uses the one in
+    /// <see cref="Pix2StructFamilyOptions.PretrainedModelPath"/>. Without one the text methods do not work.</param>
+    /// <param name="optimizer">Optimizer; null uses the authors' Adafactor.</param>
+    /// <param name="lossFunction">Loss over the scores <c>[word pieces, vocabulary]</c> and the ids, where -100 does not count; null
+    /// uses the cross-entropy with <see cref="Pix2StructFamilyOptions.ZLoss"/>.</param>
+    public MATCHA(
+        NeuralNetworkArchitecture<T> architecture,
+        MATCHAOptions? options = null,
+        ITokenizer? tokenizer = null,
+        IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null,
+        ILossFunction<T>? lossFunction = null)
+        : base(architecture, lossFunction, (options ?? new MATCHAOptions()).MaxGradNorm)
+    {
+        _options = options ?? new MATCHAOptions();
+        _options.Validate();
+        Options = _options;
+        _useNativeMode = true;
+        _tokenizer = ResolveTokenizer(tokenizer);
+        _optimizer = optimizer ?? CreateDefaultOptimizer();
+        StartNative();
+    }
 
     /// <inheritdoc/>
     public bool SupportsBorderedTables => true;
@@ -114,565 +101,114 @@ public partial class MATCHA<T> : DocumentNeuralNetworkBase<T>, IDocumentQA<T>, I
     public bool SupportsBorderlessTables => true;
 
     /// <inheritdoc/>
+    /// <remarks>The text form of a table that the model writes has no merged cells.</remarks>
     public bool SupportsMergedCells => false;
 
-    #endregion
-
-    #region Constructors
-
-    /// <summary>
-    /// Creates a MATCHA model using a pre-trained ONNX model for inference.
-    /// </summary>
-    public MATCHA(
-        NeuralNetworkArchitecture<T> architecture,
-        string onnxModelPath,
-        MATCHAOptions? options = null,
-        IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null,
-        ILossFunction<T>? lossFunction = null)
-        : base(architecture: architecture, lossFunction ?? new CrossEntropyWithLogitsLoss<T>(), 1.0)
-    {
-        _options = options ?? new MATCHAOptions();
-        Options = _options;
-
-        if (string.IsNullOrWhiteSpace(onnxModelPath))
-            throw new ArgumentNullException(nameof(onnxModelPath));
-        if (!File.Exists(onnxModelPath))
-            throw new FileNotFoundException($"ONNX model not found: {onnxModelPath}", onnxModelPath);
-
-        _useNativeMode = false;
-        // Validated after the path checks so a missing model file reports itself
-        // as FileNotFoundException rather than being pre-empted by the options.
-        _options.Validate();
-
-        _encoderDim = _options.EncoderDim;
-        _decoderDim = _options.DecoderDim;
-        _encoderLayers = _options.EncoderLayers;
-        _decoderLayers = _options.DecoderLayers;
-        _numHeads = _options.NumHeads;
-        _vocabSize = _options.VocabSize;
-        _maxPatchesPerImage = _options.MaxPatchesPerImage;
-        _optimizer = optimizer ?? new AdamOptimizer<T, Tensor<T>, Tensor<T>>(this);
-
-        ImageSize = _options.ImageSize;
-        MaxSequenceLength = _options.MaxSequenceLength;
-
-        _onnxSession = new InferenceSession(onnxModelPath);
-
-        InitializeLayers();
-    }
-
-    /// <summary>
-    /// Creates a MATCHA model using native layers for training and inference.
-    /// </summary>
-    /// <remarks>
-    /// <para>
-    /// <b>Default Configuration (MATCHA from ACL 2023):</b>
-    /// - Based on Pix2Struct architecture
-    /// - Variable-resolution patch encoding
-    /// - Math-aware pre-training
-    /// - Chart derendering capability
-    /// - 18 encoder + 18 decoder layers
-    /// </para>
-    /// </remarks>
-    public MATCHA(
-        NeuralNetworkArchitecture<T> architecture,
-        MATCHAOptions? options = null,
-        IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null,
-        ILossFunction<T>? lossFunction = null)
-        : base(architecture: architecture, lossFunction ?? new CrossEntropyWithLogitsLoss<T>(), 1.0)
-    {
-        _options = options ?? new MATCHAOptions();
-        _options.Validate();
-        Options = _options;
-
-        _useNativeMode = true;
-        _encoderDim = _options.EncoderDim;
-        _decoderDim = _options.DecoderDim;
-        _encoderLayers = _options.EncoderLayers;
-        _decoderLayers = _options.DecoderLayers;
-        _numHeads = _options.NumHeads;
-        _vocabSize = _options.VocabSize;
-        _maxPatchesPerImage = _options.MaxPatchesPerImage;
-        _optimizer = optimizer ?? new AdamOptimizer<T, Tensor<T>, Tensor<T>>(this);
-
-        ImageSize = _options.ImageSize;
-        MaxSequenceLength = _options.MaxSequenceLength;
-
-        // Native layers/embeddings are materialized on first use to avoid
-        // constructor-time allocation for metadata and construction probes.
-        if (Architecture.Layers is { Count: > 0 })
-        {
-            EnsureNativeInitialized();
-        }
-    }
-
-    #endregion
-
-    #region Initialization
-
     /// <inheritdoc/>
-    protected override void InitializeLayers()
-    {
-        if (!_useNativeMode)
-        {
-            return;
-        }
+    /// <exception cref="NotSupportedException">Always: the model writes text about a whole image and never says where something
+    /// is.</exception>
+    public IEnumerable<TableRegion<T>> DetectTables(Tensor<T> documentImage) => throw new NotSupportedException(
+        "MATCHA writes the table of a whole chart image; it does not find where tables are. Crop the chart, or use a table detector, then call RecognizeStructure.");
 
-        if (Architecture.Layers is not null && Architecture.Layers.Count > 0)
-        {
-            Layers.AddRange(Architecture.Layers);
-            ValidateCustomLayers(Layers);
-            return;
-        }
-
-        var (encoderLayers, decoderLayers) = LayerHelper<T>.CreateDefaultMATCHALayers(
-            encoderDim: _encoderDim,
-            decoderDim: _decoderDim,
-            encoderLayers: _encoderLayers,
-            decoderLayers: _decoderLayers,
-            numHeads: _numHeads,
-            vocabSize: _vocabSize,
-            maxPatchesPerImage: _maxPatchesPerImage);
-
-        _encoderLayersList.AddRange(encoderLayers);
-        _decoderLayersList.AddRange(decoderLayers);
-        Layers.AddRange(encoderLayers);
-        Layers.AddRange(decoderLayers);
-    }
-
-    private void EnsureNativeInitialized()
-    {
-        if (!_useNativeMode || _nativeLayersInitialized)
-        {
-            return;
-        }
-
-        BuildFromConstructionSequence(InitializeLayers);
-        _nativeLayersInitialized = true;
-        InvalidateParameterCountCache();
-    }
-
-    #endregion
-
-    #region IDocumentQA Implementation
-
-    /// <inheritdoc/>
-    public DocumentQAResult<T> AnswerQuestion(Tensor<T> documentImage, string question)
-    {
-        return AnswerQuestion(documentImage, question, 256, 0.0);
-    }
-
-    /// <inheritdoc/>
-    public DocumentQAResult<T> AnswerQuestion(Tensor<T> documentImage, string question, int maxAnswerLength, double temperature = 0.0)
-    {
-        ValidateImageShape(documentImage);
-        var startTime = DateTime.UtcNow;
-
-        var preprocessed = PreprocessDocument(documentImage);
-        var output = _useNativeMode
-            ? ForwardAfterNativeInitialization(preprocessed)
-            : RunOnnxInference(preprocessed);
-
-        var (answer, confidence) = DecodeOutput(output, maxAnswerLength, temperature);
-
-        return new DocumentQAResult<T>
-        {
-            Answer = answer,
-            Confidence = confidence,
-            Question = question,
-            ProcessingTimeMs = (DateTime.UtcNow - startTime).TotalMilliseconds
-        };
-    }
-
-    /// <inheritdoc/>
-    public IEnumerable<DocumentQAResult<T>> AnswerQuestions(Tensor<T> documentImage, IEnumerable<string> questions)
-    {
-        foreach (var q in questions)
-            yield return AnswerQuestion(documentImage, q);
-    }
-
-    /// <inheritdoc/>
-    public Dictionary<string, DocumentQAResult<T>> ExtractFields(Tensor<T> documentImage, IEnumerable<string> fieldPrompts)
-    {
-        var results = new Dictionary<string, DocumentQAResult<T>>();
-        foreach (var field in fieldPrompts)
-            results[field] = AnswerQuestion(documentImage, $"What is the {field} shown in this chart?");
-        return results;
-    }
-
-    /// <summary>
-    /// Decodes the answer rows: greedy at temperature 0, sampled otherwise. The confidence is the mean softmax
-    /// probability of the tokens kept in the answer (0 when none is).
-    /// </summary>
-    private (string Text, T Confidence) DecodeOutput(Tensor<T> output, int maxLength, double temperature)
-    {
-        var tokens = new List<int>();
-        var probabilities = new List<T>();
-        var (steps, stepProbabilities) = DocumentTensorOps.DecodeRows(Engine, output, maxLength, temperature, RandomHelper.Shared.Next());
-        for (int step = 0; step < steps.Length; step++)
-        {
-            int maxIdx = steps[step];
-            // Special tokens: 0=PAD, 1=BOS, 2=EOS
-            if (maxIdx == 2) break; // EOS token
-            if (maxIdx <= 2) continue; // Skip special tokens
-            tokens.Add(maxIdx);
-            probabilities.Add(stepProbabilities[step]);
-        }
-
-        return (DecodeTokensToText(tokens), DocumentTensorOps.Mean(Engine, probabilities.ToArray()));
-    }
-
-    /// <summary>
-    /// Converts token IDs to text using character-level decoding.
-    /// </summary>
-    private static string DecodeTokensToText(List<int> tokens)
-    {
-        if (tokens.Count == 0) return string.Empty;
-
-        var sb = new System.Text.StringBuilder();
-        foreach (int token in tokens)
-        {
-            char c = token switch
-            {
-                >= 3 and <= 34 => (char)(token - 3 + 32),   // Space, punctuation, digits
-                >= 35 and <= 60 => (char)(token - 35 + 65), // A-Z
-                >= 61 and <= 86 => (char)(token - 61 + 97), // a-z
-                >= 87 and <= 214 => (char)(token - 87 + 128), // Extended ASCII
-                _ => '?' // Unknown token
-            };
-            sb.Append(c);
-        }
-
-        return sb.ToString();
-    }
-
-    #endregion
-
-    #region ITableExtractor Implementation
-
-    /// <inheritdoc/>
-    public IEnumerable<TableRegion<T>> DetectTables(Tensor<T> documentImage)
-    {
-        ValidateImageShape(documentImage);
-        var preprocessed = PreprocessDocument(documentImage);
-        var output = _useNativeMode
-            ? ForwardAfterNativeInitialization(preprocessed)
-            : RunOnnxInference(preprocessed);
-
-        // MATCHA detects chart/table regions
-        yield return new TableRegion<T>
-        {
-            BoundingBox = new Vector<T>([
-                NumOps.FromDouble(0),
-                NumOps.FromDouble(0),
-                NumOps.FromDouble(ImageSize),
-                NumOps.FromDouble(ImageSize)
-            ]),
-            Image = documentImage,
-            Confidence = NumOps.FromDouble(0.9),
-            PageIndex = 0,
-            TableIndex = 0
-        };
-    }
-
-    /// <inheritdoc/>
+    /// <summary>Writes the data table behind a chart.</summary>
+    /// <param name="tableImage">An image <c>[C, H, W]</c> or <c>[1, C, H, W]</c> of one chart or table.</param>
+    /// <returns>The table. Its confidence, and that of each cell, is the mean probability of the word pieces of the whole table.</returns>
+    /// <remarks>Needs a checkpoint that was trained to write tables, such as DePlot. Rows are separated by line breaks (which the
+    /// published vocabulary writes as <c>&lt;0x0A&gt;</c>) and cells by <c>|</c>; a first row <c>TITLE | ...</c> is kept as a row and is
+    /// not the header.</remarks>
     public TableStructureResult<T> RecognizeStructure(Tensor<T> tableImage)
     {
-        ValidateImageShape(tableImage);
-        var preprocessed = PreprocessDocument(tableImage);
-        var output = _useNativeMode
-            ? ForwardAfterNativeInitialization(preprocessed)
-            : RunOnnxInference(preprocessed);
+        if (tableImage is null) throw new ArgumentNullException(nameof(tableImage));
+        var (text, confidence) = Write(_options.TablePrompt is { Length: > 0 } prompt ? AddQuestionHeader(tableImage, prompt) : tableImage,
+            Array.Empty<int>(), MaxSequenceLength, 0.0);
+        return ParseTable(text, confidence);
+    }
 
-        // MATCHA can derender charts to data tables
-        var cells = ExtractChartData(output, 0.5);
-
+    internal static TableStructureResult<T> ParseTable(string text, T confidence)
+    {
+        var rows = text.Replace("<0x0A>", "\n").Split('\n').Where(line => line.Trim().Length > 0)
+            .Select(line => line.Trim().Trim('|').Split('|').Select(cell => cell.Trim()).ToArray()).ToArray();
+        int header = rows.Length > 1 && rows[0].Length <= 2 && rows[0][0].Equals("TITLE", StringComparison.OrdinalIgnoreCase) ? 1 : 0;
         return new TableStructureResult<T>
         {
-            Cells = cells,
-            NumRows = cells.Count > 0 ? cells.Max(c => c.Row) + 1 : 0,
-            NumColumns = cells.Count > 0 ? cells.Max(c => c.Column) + 1 : 0,
-            Confidence = NumOps.FromDouble(0.85)
+            NumRows = rows.Length,
+            NumColumns = rows.Length == 0 ? 0 : rows.Max(row => row.Length),
+            HeaderRows = rows.Length == 0 ? Array.Empty<int>() : new[] { header },
+            Cells = rows.SelectMany((row, r) => row.Select((cell, c) => new TableCell<T>
+            {
+                Row = r,
+                Column = c,
+                Text = cell,
+                IsHeader = r == header,
+                Confidence = confidence,
+            })).ToList(),
+            Confidence = confidence,
         };
     }
 
     /// <inheritdoc/>
+    /// <remarks>The image is read as one chart, so there is one table, or none if the model wrote nothing.</remarks>
     public IEnumerable<List<List<string>>> ExtractTableContent(Tensor<T> documentImage)
     {
-        var tables = DetectTables(documentImage);
-        foreach (var table in tables)
-        {
-            var structure = RecognizeStructure(table.Image ?? documentImage);
-            yield return structure.ToStringGrid();
-        }
+        var table = RecognizeStructure(documentImage);
+        if (table.NumRows > 0) yield return table.ToStringGrid();
     }
 
     /// <inheritdoc/>
-    public string ExportTables(Tensor<T> documentImage, TableExportFormat format)
-    {
-        var tables = DetectTables(documentImage).ToList();
-        if (tables.Count == 0)
-            return string.Empty;
+    /// <remarks>The image is read as one chart. Excel gives a SpreadsheetML 2003 workbook.</remarks>
+    public string ExportTables(Tensor<T> documentImage, TableExportFormat format) => Export(RecognizeStructure(documentImage), format);
 
-        var structure = RecognizeStructure(tables[0].Image ?? documentImage);
-        return format switch
+    internal static string Export(TableStructureResult<T> table, TableExportFormat format)
+    {
+        if (table.NumRows == 0) return string.Empty;
+        var grid = table.ToStringGrid();
+        int header = table.HeaderRows.Count > 0 ? table.HeaderRows[0] : -1;
+        switch (format)
         {
-            TableExportFormat.CSV => ExportToCsv(structure),
-            TableExportFormat.JSON => ExportToJson(structure),
-            TableExportFormat.HTML => ExportToHtml(structure),
-            TableExportFormat.Markdown => ExportToMarkdown(structure),
-            TableExportFormat.Excel => ExportToHtml(structure), // Simplified: use HTML for Excel
-            _ => throw new ArgumentException($"Unsupported format: {format}")
-        };
-    }
-
-    private List<TableCell<T>> ExtractChartData(Tensor<T> output, double threshold)
-    {
-        throw new NotSupportedException(
-            "MATCHA chart data extraction requires a task-specific decoder and is not implemented for raw output tensors.");
-    }
-
-    private string ExportToCsv(TableStructureResult<T> table)
-    {
-        var sb = new System.Text.StringBuilder();
-        var grouped = table.Cells.GroupBy(c => c.Row).OrderBy(g => g.Key);
-        foreach (var row in grouped)
-        {
-            var values = row.OrderBy(c => c.Column).Select(c => c.Text);
-            sb.AppendLine(string.Join(",", values));
-        }
-        return sb.ToString();
-    }
-
-    private string ExportToJson(TableStructureResult<T> table)
-    {
-        var rows = new List<Dictionary<string, string>>();
-        var headers = table.Cells.Where(c => c.IsHeader).OrderBy(c => c.Column).Select(c => c.Text).ToList();
-        var dataRows = table.Cells.Where(c => !c.IsHeader).GroupBy(c => c.Row).OrderBy(g => g.Key);
-
-        foreach (var row in dataRows)
-        {
-            var rowDict = new Dictionary<string, string>();
-            foreach (var cell in row.OrderBy(c => c.Column))
-            {
-                string header = cell.Column < headers.Count ? headers[cell.Column] : $"Col{cell.Column}";
-                rowDict[header] = cell.Text;
-            }
-            rows.Add(rowDict);
+            case TableExportFormat.CSV:
+                return Lines(grid.Select(row => string.Join(",", row.Select(cell =>
+                    cell.IndexOfAny(new[] { ',', '"', '\n', '\r' }) < 0 ? cell : $"\"{cell.Replace("\"", "\"\"")}\""))));
+            case TableExportFormat.JSON:
+                var names = new List<string>();
+                for (int c = 0; c < table.NumColumns; c++)
+                {
+                    string name = header >= 0 && grid[header][c].Length > 0 ? grid[header][c] : $"Column{c + 1}", unique = name;
+                    for (int copy = 2; names.Contains(unique); copy++) unique = $"{name} ({copy})";
+                    names.Add(unique);
+                }
+                return System.Text.Json.JsonSerializer.Serialize(grid.Skip(header + 1)
+                    .Select(row => names.Select((name, c) => (name, cell: row[c])).ToDictionary(pair => pair.name, pair => pair.cell)).ToList());
+            case TableExportFormat.HTML:
+                return Lines(new[] { "<table>" }.Concat(grid.Select((row, r) =>
+                {
+                    string tag = r == header ? "th" : "td";
+                    return $"<tr>{string.Concat(row.Select(cell => $"<{tag}>{System.Net.WebUtility.HtmlEncode(cell)}</{tag}>"))}</tr>";
+                })).Append("</table>"));
+            case TableExportFormat.Markdown:
+                // Markdown needs its header first; a title row goes above the table.
+                var above = grid.Take(Math.Max(header, 0)).Select(row => string.Join(" ", row.Where(cell => cell.Length > 0)) + Environment.NewLine);
+                var body = grid.Skip(Math.Max(header, 0)).Select(row => $"| {string.Join(" | ", row.Select(cell => cell.Replace("|", "\\|")))} |").ToList();
+                body.Insert(1, $"| {string.Join(" | ", Enumerable.Repeat("---", table.NumColumns))} |");
+                return Lines(above.Concat(body));
+            case TableExportFormat.Excel:
+                System.Xml.Linq.XNamespace sheet = "urn:schemas-microsoft-com:office:spreadsheet";
+                return "<?xml version=\"1.0\"?>" + Environment.NewLine + "<?mso-application progid=\"Excel.Sheet\"?>" + Environment.NewLine
+                    + new System.Xml.Linq.XElement(sheet + "Workbook",
+                        new System.Xml.Linq.XAttribute(System.Xml.Linq.XNamespace.Xmlns + "ss", sheet.NamespaceName),
+                        new System.Xml.Linq.XElement(sheet + "Worksheet", new System.Xml.Linq.XAttribute(sheet + "Name", "Table"),
+                            new System.Xml.Linq.XElement(sheet + "Table", grid.Select(row => new System.Xml.Linq.XElement(sheet + "Row",
+                                row.Select(cell => new System.Xml.Linq.XElement(sheet + "Cell", new System.Xml.Linq.XElement(sheet + "Data",
+                                    new System.Xml.Linq.XAttribute(sheet + "Type",
+                                        double.TryParse(cell, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out double number)
+                                        && !double.IsNaN(number) && !double.IsInfinity(number) ? "Number" : "String"),
+                                    cell))))))));
+            default:
+                throw new ArgumentOutOfRangeException(nameof(format), format, "Unknown export format.");
         }
 
-        return System.Text.Json.JsonSerializer.Serialize(rows);
-    }
-
-    private string ExportToHtml(TableStructureResult<T> table)
-    {
-        var sb = new System.Text.StringBuilder();
-        sb.AppendLine("<table>");
-        var grouped = table.Cells.GroupBy(c => c.Row).OrderBy(g => g.Key);
-        foreach (var row in grouped)
-        {
-            sb.AppendLine("<tr>");
-            foreach (var cell in row.OrderBy(c => c.Column))
-            {
-                string tag = cell.IsHeader ? "th" : "td";
-                sb.AppendLine($"<{tag}>{cell.Text}</{tag}>");
-            }
-            sb.AppendLine("</tr>");
-        }
-        sb.AppendLine("</table>");
-        return sb.ToString();
-    }
-
-    private string ExportToMarkdown(TableStructureResult<T> table)
-    {
-        var sb = new System.Text.StringBuilder();
-        var grouped = table.Cells.GroupBy(c => c.Row).OrderBy(g => g.Key).ToList();
-        bool headerDone = false;
-
-        foreach (var row in grouped)
-        {
-            var values = row.OrderBy(c => c.Column).Select(c => c.Text);
-            sb.AppendLine("| " + string.Join(" | ", values) + " |");
-            if (!headerDone && row.Any(c => c.IsHeader))
-            {
-                sb.AppendLine("| " + string.Join(" | ", row.Select(_ => "---")) + " |");
-                headerDone = true;
-            }
-        }
-        return sb.ToString();
-    }
-
-    #endregion
-
-    #region IDocumentModel Implementation
-
-    /// <inheritdoc/>
-    public Tensor<T> EncodeDocument(Tensor<T> documentImage)
-    {
-        ValidateImageShape(documentImage);
-        var preprocessed = PreprocessDocument(documentImage);
-        return _useNativeMode
-            ? ForwardAfterNativeInitialization(preprocessed)
-            : RunOnnxInference(preprocessed);
+        static string Lines(IEnumerable<string> lines) => string.Concat(lines.Select(line => line + Environment.NewLine));
     }
 
     /// <inheritdoc/>
-    public void ValidateInputShape(Tensor<T> documentImage)
-    {
-        ValidateImageShape(documentImage);
-    }
-
-    /// <inheritdoc/>
-    public string GetModelSummary()
-    {
-        var sb = new System.Text.StringBuilder();
-        sb.AppendLine("MATCHA Model Summary");
-        sb.AppendLine("====================");
-        sb.AppendLine($"Mode: {(_useNativeMode ? "Native (Trainable)" : "ONNX (Inference)")}");
-        sb.AppendLine($"Architecture: Pix2Struct-based with Math Pre-training");
-        sb.AppendLine($"Encoder Dimension: {_encoderDim}");
-        sb.AppendLine($"Decoder Dimension: {_decoderDim}");
-        sb.AppendLine($"Encoder Layers: {_encoderLayers}");
-        sb.AppendLine($"Decoder Layers: {_decoderLayers}");
-        sb.AppendLine($"Attention Heads: {_numHeads}");
-        sb.AppendLine($"Max Image Size: {ImageSize}x{ImageSize}");
-        sb.AppendLine($"Max Patches: {_maxPatchesPerImage}");
-        sb.AppendLine($"Max Sequence Length: {MaxSequenceLength}");
-        sb.AppendLine($"Vocabulary Size: {_vocabSize}");
-        sb.AppendLine($"Chart Understanding: Yes");
-        sb.AppendLine($"Math-Aware: Yes");
-        sb.AppendLine($"Total Layers: {Layers.Count}");
-        return sb.ToString();
-    }
-
-    #endregion
-
-    #region Preprocessing
-
-    /// <summary>
-    /// Applies MATCHA's preprocessing: per-image standardization, as the Pix2Struct image processor does
-    /// (Lee et al. 2023; MatCha reuses it): <c>(x - mean) / max(std, 1 / sqrt(N))</c> over each whole page.
-    /// </summary>
-    protected override Tensor<T> ApplyDefaultPreprocessing(Tensor<T> rawImage)
-        => Pix2Struct<T>.ResizeToPatchBudget(
-            DocumentTensorOps.StandardizePerImage(Engine, EnsureBatchDimension(rawImage)), _maxPatchesPerImage, MatchaPatchSize);
-
-    /// <summary>MatCha's (Pix2Struct's) patch size, the PatchEmbeddingLayer's in CreateDefaultMATCHALayers.</summary>
-    private const int MatchaPatchSize = 16;
-
-    /// <summary>
-    /// Applies MATCHA's industry-standard postprocessing: pass-through (chart QA outputs are already final).
-    /// </summary>
-    protected override Tensor<T> ApplyDefaultPostprocessing(Tensor<T> modelOutput) => modelOutput;
-
-    #endregion
-
-    #region Serialization
-
-    /// <inheritdoc/>
-    public override ModelMetadata<T> GetModelMetadata()
-    {
-        return new ModelMetadata<T>
-        {
-            Name = "MATCHA",
-            Description = "MATCHA for chart understanding with math reasoning (ACL 2023)",
-            FeatureCount = _encoderDim,
-            Complexity = _encoderLayers + _decoderLayers,
-            AdditionalInfo = new Dictionary<string, object>
-            {
-                { "encoder_dim", _encoderDim },
-                { "decoder_dim", _decoderDim },
-                { "encoder_layers", _encoderLayers },
-                { "decoder_layers", _decoderLayers },
-                { "num_heads", _numHeads },
-                { "vocab_size", _vocabSize },
-                { "max_patches", _maxPatchesPerImage },
-                { "image_size", ImageSize },
-                { "use_native_mode", _useNativeMode }
-            },
-            ModelDataProvider = () => SafeSerializeMaterializedModel()
-        };
-    }
-
-    private byte[] SafeSerializeMaterializedModel()
-    {
-        return _useNativeMode && !_nativeLayersInitialized
-            ? Array.Empty<byte>()
-            : SafeSerialize();
-    }
-
-    #endregion
-
-    #region NeuralNetworkBase Implementation
-
-    /// <inheritdoc />
-    /// <remarks>
-    /// MATCHA builds its encoder and decoder lists inside EnsureNativeInitialized, so in native mode there is nothing for the base to walk until that has run.
-    /// <para>
-    /// This replaces separate ParameterCount, GetParameters and SetParameters overrides that
-    /// each ran the initializer and then called base. The base calls this hook from all of
-    /// them, so the count, the vector, the restore and the chunks cannot observe different
-    /// stages of construction.
-    /// </para>
-    /// </remarks>
-    protected override void EnsureParametersReady()
-    {
-        if (_useNativeMode)
-        {
-            EnsureNativeInitialized();
-        }
-    }
-
-    /// <inheritdoc/>
-    protected override Tensor<T> PredictCore(Tensor<T> input)
-    {
-        var preprocessed = PreprocessDocument(input);
-        return _useNativeMode
-            ? ForwardAfterNativeInitialization(preprocessed)
-            : RunOnnxInference(preprocessed);
-    }
-
-    private Tensor<T> ForwardAfterNativeInitialization(Tensor<T> input)
-    {
-        EnsureNativeInitialized();
-        return Forward(input);
-    }
-
-    /// <inheritdoc/>
-    public override Tensor<T> ForwardForTraining(Tensor<T> input)
-    {
-        EnsureNativeInitialized();
-        return base.ForwardForTraining(PreprocessDocument(input));
-    }
-
-    /// <inheritdoc/>
-    public override Dictionary<string, Tensor<T>> GetNamedLayerActivations(Tensor<T> input)
-    {
-        if (_useNativeMode)
-        {
-            EnsureNativeInitialized();
-            input = PreprocessDocument(input);
-        }
-
-        return base.GetNamedLayerActivations(input);
-    }
-
-    // UpdateParameters is NOT overridden. It used to throw NotSupportedException; the base
-    // implementation is virtual now and distributes a flat vector over the same enumeration
-    // GetParameters folds, which this model already exposes correctly. The throw existed
-    // because the member was ABSTRACT and demanded an answer -- 572 models answered it the
-    // same way.
-    #endregion
-
-    #region Disposal
-
-    /// <inheritdoc/>
-    protected override void Dispose(bool disposing)
-    {
-        if (disposing)
-            _onnxSession?.Dispose();
-        base.Dispose(disposing);
-    }
-
-    #endregion
+    public override ModelMetadata<T> GetModelMetadata() => Describe("MATCHA", "MatCha, chart question answering and chart-to-table (ACL 2023)");
 }

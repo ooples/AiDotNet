@@ -26,11 +26,13 @@ public class Pix2StructOptionControlTests
         },
         options: new Pix2StructOptions
         {
-            ImageSize = 32,
             PatchSize = 16,
             MaxPatches = 4,
             MaxSequenceLength = 8,
             HiddenDim = 16,
+            FeedForwardDim = 32,
+            KeyValueDim = 8,
+            MaxPositions = 16,
             NumEncoderLayers = 1,
             NumDecoderLayers = 1,
             NumHeads = 2,

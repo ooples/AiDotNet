@@ -1,62 +1,27 @@
-using AiDotNet.Models.Options;
+using AiDotNet.Attributes;
 
 namespace AiDotNet.Document.Options;
 
 /// <summary>
-/// Configuration options for the Pix2Struct document model.
+/// Sizes and training settings of <see cref="PixelToSequence.Pix2Struct{T}"/>. The defaults are Pix2Struct-Large.
 /// </summary>
-public class Pix2StructOptions : DocumentNeuralNetworkOptions
+/// <remarks>
+/// <para><b>For Beginners:</b> Pix2Struct-Base has <c>HiddenDim = 768</c>, <c>FeedForwardDim = 2048</c>, <c>NumHeads = 12</c> and
+/// 12 encoder and 12 decoder layers.</para>
+/// </remarks>
+[PaperDefault(nameof(HiddenDim), 1536, Source = "Lee et al. 2023, Sec. 3.2: the Large model has a hidden size of 1536")]
+[PaperDefault(nameof(NumEncoderLayers), 18, Source = "Lee et al. 2023, Sec. 3.2: the Large model has 18 layers")]
+[PaperDefault(nameof(NumDecoderLayers), 18, Source = "Lee et al. 2023, Sec. 3.2: the Large model has 18 layers")]
+public class Pix2StructOptions : Pix2StructFamilyOptions
 {
-    /// <summary>
-    /// Initializes a new instance of the <see cref="Pix2StructOptions"/> class carrying
-    /// this model's shipped defaults.
-    /// </summary>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> You do not need to set any of these. They are the values this
-    /// model has always used, moved here from its constructor so they can be seen and
-    /// changed in one place.
-    /// </para>
-    /// <para>
-    /// Carried over unchanged. Whether each matches the published paper is verified, and
-    /// corrected where it does not, in a later phase of issue #2090.
-    /// </para>
-    /// </remarks>
+    /// <summary>Creates the options of Pix2Struct-Large.</summary>
     public Pix2StructOptions()
     {
-        ImageSize = 2048;
-        PatchSize = 16;
         MaxPatches = 4096;
-        MaxSequenceLength = 1024;
-        HiddenDim = 1024;
+        HiddenDim = 1536;
+        FeedForwardDim = 3968;
+        NumHeads = 24;
         NumEncoderLayers = 18;
         NumDecoderLayers = 18;
-        NumHeads = 16;
-        VocabSize = 50000;
-    }
-
-
-    /// <summary>
-    /// Gets or sets the max patches.
-    /// </summary>
-    public int MaxPatches { get; set; }
-
-    /// <summary>
-    /// Throws if a value this model requires has been left unset or is not positive.
-    /// </summary>
-    /// <exception cref="ArgumentException">
-    /// Thrown when a required dimension is zero or negative.
-    /// </exception>
-    public void Validate()
-    {
-        // This model renders the page as an image, so it needs a size. The family base
-        // cannot require this: 15 of the 29 document models work from text and layout
-        // coordinates and have no image at all.
-        Require(ImageSize, nameof(ImageSize));
-        // The patch budget is computed from both: a zero patch size yields zero output extents, and a zero budget is
-        // clamped to a single patch, silently ignoring the configured value.
-        Require(PatchSize, nameof(PatchSize));
-        Require(MaxPatches, nameof(MaxPatches));
-        ValidateCore();
     }
 }

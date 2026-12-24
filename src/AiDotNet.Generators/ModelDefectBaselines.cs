@@ -87,8 +87,6 @@ internal static class ModelDefectBaselines
             "CreateDefaultZipformerLayers",
             "CreateDessurtDecoderLayers",
             "CreateDessurtEncoderLayers",
-            "CreateMATCHADecoderLayers",
-            "CreateMATCHAEncoderLayers",
             "CreatePortfolioAttentionTrunk",
             "CreateVITSLayers",
         };

@@ -98,4 +98,16 @@ public class AdafactorOptimizerOptions<T, TInput, TOutput> : GradientBasedOptimi
 
     /// <summary>Decoupled weight decay, applied to the parameters rather than the gradient.</summary>
     public double WeightDecay { get; set; } = 0.0;
+
+    /// <summary>
+    /// Whether <see cref="WeightDecay"/> is multiplied by the size of the step, as in transformers' Adafactor (default). False
+    /// takes the stated fraction off the weights at every step whatever the learning rate, as in t5x's Adafactor.
+    /// </summary>
+    public bool ScaleWeightDecayByStepSize { get; set; } = true;
+
+    /// <summary>
+    /// A matrix keeps the factored second moment only if both its axes are at least this long (default 0: every matrix).
+    /// t5x and optax use 128.
+    /// </summary>
+    public int MinimumDimensionToFactor { get; set; }
 }
