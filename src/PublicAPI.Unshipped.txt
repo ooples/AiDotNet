@@ -32329,3 +32329,4 @@ AiDotNet.Models.Options.TOTOOptions<T>.MinLearningRate.set -> void
 *REMOVED*AiDotNet.Models.Options.TOTOOptions<T>.TotalTrainingSteps.get -> int
 *REMOVED*AiDotNet.Models.Options.TOTOOptions<T>.TotalTrainingSteps.set -> void
 override AiDotNet.Models.Options.TOTOOptions<T>.Validate() -> void
+AiDotNet.Finance.Forecasting.Foundation.TimeGPT<T>.ForecastWithIntervals(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input, double? confidenceLevel = null) -> (AiDotNet.Tensors.LinearAlgebra.Tensor<T>! Forecast, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! Lower, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! Upper)

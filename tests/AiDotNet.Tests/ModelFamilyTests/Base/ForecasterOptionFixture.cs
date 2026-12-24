@@ -6,6 +6,7 @@ using AiDotNet.Finance.Forecasting.Foundation;
 using AiDotNet.Interfaces;
 using AiDotNet.Models.Options;
 using AiDotNet.Optimizers;
+using AiDotNet.Tensors.Engines;
 using AiDotNet.Tensors.Helpers;
 using AiDotNet.Tensors.LinearAlgebra;
 
@@ -24,6 +25,7 @@ internal static class ForecasterOptionFixture
             || network is CCDM<T> && option is "ContrastiveTemperature" or "NumNegatives"
             || network is UniTS<T> && option == "NumClasses"
             || network is TimeGPT<T> && option is "FineTuningSteps" or "FineTuningLearningRate"
+                or "ConfidenceLevel" or "UseConformalPrediction"
             || network is MOMENT<T> && option == "MaskRatio"
             || network is TimesFM<T> && option == "MaxContextLength"
                 ? "forecaster-" + option
@@ -94,6 +96,21 @@ internal static class ForecasterOptionFixture
         {
             decoder.SetTrainingMode(false);
             return Fingerprint(decoder.AutoregressiveForecast(Series<T>(decoder.SequenceLength), 2 * decoder.PredictionHorizon));
+        }
+
+        if (network is TimeGPT<T> forecaster && option is "ConfidenceLevel" or "UseConformalPrediction")
+        {
+            network.SetTrainingMode(false);
+            var series = Series<T>(forecaster.SequenceLength);
+            // Without conformal prediction the model has its point forecast only.
+            if (!forecaster.UseConformalPrediction) return Fingerprint(forecaster.Predict(series));
+            var ops = MathHelper.GetNumericOperations<T>();
+            var forecast = forecaster.Predict(series);
+            var contexts = Enumerable.Repeat(series, 39).ToList();
+            var actuals = Enumerable.Range(1, 39)
+                .Select(error => AiDotNetEngine.Current.TensorAddScalar(forecast, ops.FromDouble(error))).ToList();
+            forecaster.CalibrateConformalPrediction(contexts, actuals);
+            return Fingerprint(forecaster.ForecastWithIntervals(series).Upper);
         }
 
         if (network is MOMENT<T> && option == "MaskRatio")

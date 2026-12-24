@@ -253,7 +253,7 @@ public partial class TimeGPT<T> : ForecastingModelBase<T>
     public bool UseConformalPrediction => _useConformalPrediction;
 
     /// <summary>
-    /// Gets the confidence level for prediction intervals.
+    /// Gets the confidence level <see cref="ForecastWithIntervals"/> uses when none is given.
     /// </summary>
     /// <remarks>
     /// <para><b>For Beginners:</b> The probability that the true value falls within the interval.
@@ -312,7 +312,7 @@ public partial class TimeGPT<T> : ForecastingModelBase<T>
         _numHeads = options.NumHeads;
         _dropout = options.DropoutRate;
         _useConformalPrediction = options.UseConformalPrediction;
-        _confidenceLevel = options.ConfidenceLevel;
+        _confidenceLevel = RequireLevel(options.ConfidenceLevel);
         _fineTuningSteps = options.FineTuningSteps;
         _fineTuningLearningRate = options.FineTuningLearningRate;
         _numFeatures = 1;
@@ -356,7 +356,7 @@ public partial class TimeGPT<T> : ForecastingModelBase<T>
         _numHeads = options.NumHeads;
         _dropout = options.DropoutRate;
         _useConformalPrediction = options.UseConformalPrediction;
-        _confidenceLevel = options.ConfidenceLevel;
+        _confidenceLevel = RequireLevel(options.ConfidenceLevel);
         _fineTuningSteps = options.FineTuningSteps;
         _fineTuningLearningRate = options.FineTuningLearningRate;
         _numFeatures = (options ??= new TimeGPTOptions<T>()).NumFeatures;
@@ -802,7 +802,21 @@ public partial class TimeGPT<T> : ForecastingModelBase<T>
         foreach (double level in quantiles)
             if (ErrorRank(level, windows) > windows)
                 throw new ArgumentException(
-                    $"The quantile {level} needs more calibration windows than the {windows} given.", nameof(quantiles));
+                    $"The quantile {level:0.####} needs at least {WindowsNeeded(level)} calibration windows; {windows} were given.",
+                    nameof(quantiles));
+    }
+
+    private static double RequireLevel(double confidenceLevel)
+        => confidenceLevel > 0.0 && confidenceLevel < 1.0
+            ? confidenceLevel
+            : throw new ArgumentOutOfRangeException(
+                nameof(confidenceLevel), confidenceLevel, "The confidence level must lie strictly between 0 and 1.");
+
+    /// <summary>The fewest windows whose errors can cover the level's interval: coverage / (1 - coverage), rounded up.</summary>
+    private static long WindowsNeeded(double level)
+    {
+        double coverage = Math.Abs(2.0 * level - 1.0);
+        return (long)Math.Ceiling(coverage / (1.0 - coverage) - 1e-6);
     }
 
     /// <summary>
@@ -832,6 +846,37 @@ public partial class TimeGPT<T> : ForecastingModelBase<T>
         var center = Engine.Reshape(forecast, new[] { forecast.Length / _forecastHorizon, _forecastHorizon, 1 });
         return Engine.TensorAdd(
             center, new Tensor<double>(new[] { 1, _forecastHorizon, quantiles.Length }, new Vector<double>(offsets)).Cast<T>());
+    }
+
+    /// <summary>
+    /// The forecast with a prediction interval around it, measured from the calibration errors of each forecast step.
+    /// </summary>
+    /// <param name="input">The series to forecast.</param>
+    /// <param name="confidenceLevel">
+    /// The share of actual values the interval should hold, between 0 and 1. Null uses the options' ConfidenceLevel.
+    /// </param>
+    /// <returns>The forecast and the interval's bounds, each [batch, horizon].</returns>
+    /// <exception cref="NotSupportedException">Thrown before <see cref="CalibrateConformalPrediction"/> was called, or with
+    /// UseConformalPrediction off.</exception>
+    /// <exception cref="ArgumentException">Thrown when the level needs more calibration windows than were given.</exception>
+    /// <remarks>
+    /// <para>
+    /// The split-conformal interval: with n calibration windows, each bound is the ceil((n + 1) x level)-th smallest
+    /// absolute error away from the forecast. A 95% interval needs at least 19 windows.
+    /// </para>
+    /// <para><b>For Beginners:</b> At a level of 0.95, about 95 of 100 actual values should lie between the two bounds. A
+    /// higher level gives a wider interval.
+    /// </para>
+    /// </remarks>
+    public (Tensor<T> Forecast, Tensor<T> Lower, Tensor<T> Upper) ForecastWithIntervals(
+        Tensor<T> input, double? confidenceLevel = null)
+    {
+        double level = RequireLevel(confidenceLevel ?? _confidenceLevel);
+        var bands = Forecast(input, new[] { (1.0 - level) / 2.0, 0.5, (1.0 + level) / 2.0 });
+        return (Band(1), Band(0), Band(2));
+
+        Tensor<T> Band(int index) => Engine.Reshape(
+            Engine.TensorNarrow(bands, 2, index, 1).Contiguous(), new[] { bands.Shape[0], bands.Shape[1] });
     }
 
     /// <summary>

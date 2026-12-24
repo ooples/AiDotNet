@@ -160,16 +160,19 @@ public class TimeGPTOptions<T> : TimeSeriesFoundationModelOptions
     public bool UseConformalPrediction { get; set; } = true;
 
     /// <summary>
-    /// Gets or sets the confidence level for prediction intervals.
+    /// Gets or sets the confidence level of the prediction intervals ForecastWithIntervals returns.
     /// </summary>
-    /// <value>The confidence level, defaulting to 0.90 (90%).</value>
+    /// <value>The confidence level, strictly between 0 and 1, defaulting to 0.95 (95%).</value>
     /// <remarks>
+    /// <para>
+    /// A level needs level / (1 - level) calibration windows or more: 19 for 0.95, 9 for 0.90.
+    /// </para>
     /// <para><b>For Beginners:</b> The probability that the true value falls within
     /// the prediction interval. Common values: 0.80 (80%), 0.90 (90%), 0.95 (95%).
     /// Higher confidence = wider intervals.
     /// </para>
     /// </remarks>
-    public double ConfidenceLevel { get; set; } = 0.90;
+    public double ConfidenceLevel { get; set; } = 0.95;
 
     /// <summary>
     /// Gets or sets the number of fine-tuning steps for domain adaptation.

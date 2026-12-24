@@ -17,7 +17,7 @@ public class TimeGPTConformalTests
     private const int Context = 16;
     private const int Horizon = 2;
 
-    private static TimeGPT<double> Model(bool useConformal = true)
+    private static TimeGPT<double> Model(bool useConformal = true, double? confidence = null)
         => new(
             new NeuralNetworkArchitecture<double>(
                 InputType.OneDimensional, NeuralNetworkTaskType.Regression, inputSize: Context, outputSize: Horizon) { RandomSeed = 5 },
@@ -25,6 +25,7 @@ public class TimeGPTConformalTests
             {
                 ContextLength = Context, ForecastHorizon = Horizon, HiddenDimension = 8, NumLayers = 1, NumHeads = 2,
                 DropoutRate = 0, Seed = 3, UseConformalPrediction = useConformal,
+                ConfidenceLevel = confidence ?? new TimeGPTOptions<double>().ConfidenceLevel,
             });
 
     private static Tensor<double> Window(Random random)
@@ -106,6 +107,60 @@ public class TimeGPTConformalTests
         Assert.Contains("CalibrateConformalPrediction",
             Assert.Throws<NotSupportedException>(() => Model().Forecast(context, new[] { 0.9 })).Message);
         Assert.Throws<NotSupportedException>(() => Model(useConformal: false).Forecast(context, new[] { 0.9 }));
+    }
+
+    [Fact]
+    public void Intervals_UseTheConfiguredLevelUnlessTheCallNamesOne()
+    {
+        var random = new Random(3);
+        var model = Model();
+        Assert.Equal(0.95, model.ConfidenceLevel);
+        Calibrate(model, random, Enumerable.Range(1, 19).Select(e => ((double)e, 10.0 * e)));
+        var context = Window(random);
+        var center = model.Predict(context).ToArray();
+
+        // 19 windows: ceil(20 x 0.95) = the 19th error by default, ceil(20 x 0.8) = the 16th on request.
+        AssertInterval(model.ForecastWithIntervals(context), 19);
+        AssertInterval(model.ForecastWithIntervals(context, 0.8), 16);
+
+        var configured = Model(confidence: 0.5);
+        Calibrate(configured, new Random(3), Enumerable.Range(1, 19).Select(e => ((double)e, 10.0 * e)));
+        AssertInterval(configured.ForecastWithIntervals(context), 10);
+
+        void AssertInterval((Tensor<double> Forecast, Tensor<double> Lower, Tensor<double> Upper) interval, double error)
+        {
+            Assert.Equal(new[] { 1, Horizon }, interval.Lower.Shape.ToArray());
+            for (int t = 0; t < Horizon; t++)
+            {
+                double unit = t == 0 ? 1 : 10;
+                Assert.Equal(center[t], interval.Forecast[0, t], 8);
+                Assert.Equal(center[t] - error * unit, interval.Lower[0, t], 8);
+                Assert.Equal(center[t] + error * unit, interval.Upper[0, t], 8);
+            }
+        }
+    }
+
+    [Fact]
+    public void Intervals_NameTheWindowsTheyNeed()
+    {
+        var model = Model();
+        var random = new Random(3);
+        Calibrate(model, random, Enumerable.Range(1, 18).Select(e => ((double)e, 2.0 * e)));
+        Assert.Contains("at least 19 calibration windows; 18 were given",
+            Assert.Throws<ArgumentException>(() => model.ForecastWithIntervals(Window(random))).Message);
+        Assert.Throws<ArgumentOutOfRangeException>(() => model.ForecastWithIntervals(Window(random), 1.0));
+        Assert.Throws<ArgumentOutOfRangeException>(() => Model(confidence: 95));
+        Assert.Throws<NotSupportedException>(() => Model().ForecastWithIntervals(Window(random)));
+    }
+
+    [Fact]
+    public void SaveLoadAndClone_KeepTheConfidenceLevel()
+    {
+        var model = Model(confidence: 0.9);
+        var loaded = Model();
+        loaded.Deserialize(model.Serialize());
+        Assert.Equal(0.9, loaded.ConfidenceLevel);
+        Assert.Equal(0.9, Assert.IsType<TimeGPT<double>>(model.Clone()).ConfidenceLevel);
     }
 
     [Fact]
