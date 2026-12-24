@@ -338,6 +338,7 @@ public partial class CLIQUE<T> : ClusteringBase<T>
             if (_options.PruneSubspaces) level = PruneByDescriptionLength(level);
             allDenseUnits.AddRange(level.SelectMany(subspace => subspace.Units));
             if (k == maxDim) break;
+            if (_options.MaxSubspaces > 0) CheckLimit(FewestInNextLevel(cells, d, level, densityThreshold));
             level = NextLevel(cells, d, level, densityThreshold, CheckLimit);
         }
 
@@ -502,6 +503,41 @@ public partial class CLIQUE<T> : ClusteringBase<T>
         }
 
         return 0;
+    }
+
+    // How many subspaces of the next level have dense units at least, or 0 if there are not enough candidates to exceed MaxSubspaces.
+    // Many candidates have none, so their number alone says little: some are searched, and the share with dense units, less five
+    // standard deviations, is used for all. So a search that is too large stops before a whole level is built.
+    private int FewestInNextLevel(int[] cells, int d, List<Subspace> level, int densityThreshold)
+    {
+        const int SampleSize = 1024;
+        var random = RandomHelper.CreateSeededRandom(0);
+        var sample = new List<(int[] Dimensions, Subspace Parent)>(SampleSize);
+        int candidates = 0;
+        foreach (var pair in JoinedDimensions(level))
+        {
+            candidates++;
+            if (sample.Count < SampleSize)
+            {
+                sample.Add(pair);
+                continue;
+            }
+
+            // Every candidate ends up in the sample with the same probability.
+            int place = random.Next(candidates);
+            if (place < SampleSize) sample[place] = pair;
+        }
+
+        if (candidates <= Math.Max(SampleSize, _options.MaxSubspaces)) return 0;
+        int dense = 0;
+        Parallel.For(0, sample.Count, i =>
+        {
+            if (DenseUnits(cells, d, sample[i].Dimensions, sample[i].Parent.Units, densityThreshold).Units.Count > 0)
+                Interlocked.Increment(ref dense);
+        });
+        double share = (double)dense / SampleSize;
+        double fewest = (share - 5 * Math.Sqrt(share * (1 - share) / SampleSize)) * candidates;
+        return (int)Math.Max(0, Math.Min(fewest, int.MaxValue));
     }
 
     private List<Subspace> NextLevel(int[] cells, int d, List<Subspace> level, int densityThreshold, Action<int> checkLimit)

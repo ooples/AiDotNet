@@ -186,6 +186,21 @@ public class SubspaceClusteringReferenceTests
     }
 
     [Fact(Timeout = 120000)]
+    public async Task Clique_ManyCandidatesWithoutDenseUnits_DoNotStopTheSearch()
+    {
+        await Task.Yield();
+        // 40 columns of noise: nearly all 780 pairs have a dense unit, and practically none of their 9880 triples.
+        var random = new Random(1);
+        var data = new Matrix<double>(500, 40);
+        for (int i = 0; i < 500; i++)
+            for (int j = 0; j < 40; j++) data[i, j] = random.NextDouble();
+        var model = new CLIQUE<double>(new CLIQUEOptions<double> { MinPoints = 9, MaxSubspaces = 2000 });
+        model.Train(data);
+        var clusters = model.SubspaceClusters ?? throw new InvalidOperationException("No subspace clusters.");
+        Assert.InRange(clusters.Select(cluster => string.Join(",", cluster.Dimensions)).Distinct().Count(), 700, 2000);
+    }
+
+    [Fact(Timeout = 120000)]
     public async Task Clique_OneRowNeverMakesADenseCell_UnlessMinPointsIsOne()
     {
         await Task.Yield();
