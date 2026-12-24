@@ -33,6 +33,45 @@ public class VideoMemoryAndInpaintingRegressionTests
         return t;
     }
 
+    [Fact]
+    public void VideoInpaintingOptions_KeepTheMaskSeedWhenCopied()
+    {
+        Assert.Equal(17, new FlowLensOptions(new FlowLensOptions { Seed = 17 }).Seed);
+        Assert.Equal(17, new AVIDOptions(new AVIDOptions { Seed = 17 }).Seed);
+        Assert.Equal(17, new FuseFormerOptions(new FuseFormerOptions { Seed = 17 }).Seed);
+        Assert.Equal(17, new STTNOptions(new STTNOptions { Seed = 17 }).Seed);
+    }
+
+    [Fact]
+    public void FlowLens_TrainingMasksReplayTheModelSeedAndAdvanceEachStep()
+    {
+        var options = new FlowLensOptions { Seed = 17, NumFeatures = 8 };
+        using var first = new MaskProbe(options);
+        using var second = new MaskProbe(new FlowLensOptions(options));
+        using var different = new MaskProbe(new FlowLensOptions(options) { Seed = 23 });
+        using var explicitSeed = new MaskProbe(new FlowLensOptions(options) { Seed = 23 }, architectureSeed: 17);
+
+        var firstStep = first.NextMask();
+        Assert.Equal(firstStep, second.NextMask());
+        Assert.Equal(firstStep, explicitSeed.NextMask());
+        Assert.NotEqual(firstStep, different.NextMask());
+        var secondStep = first.NextMask();
+        Assert.NotEqual(firstStep, secondStep);
+        Assert.Equal(secondStep, second.NextMask());
+    }
+
+    private sealed class MaskProbe : FlowLens<float>
+    {
+        public MaskProbe(FlowLensOptions options, int? architectureSeed = null)
+            : base(new NeuralNetworkArchitecture<float>(InputType.FourDimensional, NeuralNetworkTaskType.Regression,
+                inputFrames: 4, inputHeight: 32, inputWidth: 32, inputDepth: 3, outputSize: 4)
+            { RandomSeed = architectureSeed }, options)
+        {
+        }
+
+        public float[] NextMask() => CreateTrainingMask(4, 32, 32).ToArray();
+    }
+
     // ---- Item 1: XMem reads memory by key-query affinity ----
 
     [Fact]

@@ -1,5 +1,10 @@
+using System.Collections.Generic;
+using System.Linq;
 using AiDotNet.Enums;
+using AiDotNet.Interfaces;
+using AiDotNet.NeuralNetworks;
 using AiDotNet.NeuralNetworks.Layers;
+using AiDotNet.NeuralNetworks.Options;
 using AiDotNet.Tensors.LinearAlgebra;
 using Xunit;
 
@@ -10,6 +15,7 @@ namespace AiDotNet.Tests.UnitTests.NeuralNetworks.Layers;
 /// The original Uniform(0, 1) draw could produce a width near 0, whose unit outputs exactly 0 for every input: the
 /// generated Forward_DifferentInputs invariant failed whenever an unseeded run drew such widths.
 /// </summary>
+[Collection("NonParallelIntegration")]
 public class RBFLayerInitializationTests
 {
     private static double[] Widths(RBFLayer<double> layer)
@@ -155,6 +161,54 @@ public class RBFLayerInitializationTests
         Assert.Equal(placed, clone.GetParameters().ToArray());
     }
 
+    [Theory]
+    [InlineData(RbfCenterInitialization.FromFirstBatch, false)]
+    [InlineData(RbfCenterInitialization.FromFirstBatch, true)]
+    [InlineData(RbfCenterInitialization.FromFirstTrainingBatch, false)]
+    [InlineData(RbfCenterInitialization.FromFirstTrainingBatch, true)]
+    public void Eager_network_clone_preserves_pending_or_fitted_centers(RbfCenterInitialization mode, bool fitted)
+    {
+        const int dims = 4, centers = 3;
+        using NeuralNetworkBase<double> source = mode == RbfCenterInitialization.FromFirstBatch
+            ? new NeuralNetwork<double>(new NeuralNetworkArchitecture<double>(
+                InputType.OneDimensional, NeuralNetworkTaskType.Regression, inputSize: dims, outputSize: centers,
+                layers: new List<ILayer<double>> { new RBFLayer<double>(dims, centers) }))
+            : new RadialBasisFunctionNetwork<double>(new NeuralNetworkArchitecture<double>(
+                InputType.OneDimensional, NeuralNetworkTaskType.Regression, inputSize: dims, outputSize: 1),
+                options: new RadialBasisFunctionNetworkOptions { NumCenters = centers, UseTrainingExamplesAsCenters = true });
+        var layer = Assert.Single(source.Layers.OfType<RBFLayer<double>>());
+        layer.SetTrainingMode(true);
+        if (fitted) layer.Forward(Batch(centers, dims, 41));
+        var original = layer.GetParameters().ToArray();
+
+        bool previous = NeuralNetworkBase<double>.UseCopyOnWriteDeepCopy;
+        try
+        {
+            NeuralNetworkBase<double>.UseCopyOnWriteDeepCopy = false;
+            using var copy = (NeuralNetworkBase<double>)source.DeepCopy();
+            var clone = Assert.Single(copy.Layers.OfType<RBFLayer<double>>());
+            Assert.NotSame(layer, clone);
+            Assert.Equal(original, clone.GetParameters().ToArray());
+            if (mode == RbfCenterInitialization.FromFirstTrainingBatch)
+            {
+                clone.SetTrainingMode(false);
+                clone.Forward(Batch(centers, dims, 42));
+                Assert.Equal(original, clone.GetParameters().ToArray());
+            }
+
+            var training = Batch(centers, dims, 43);
+            clone.SetTrainingMode(true);
+            clone.Forward(training);
+            if (fitted) Assert.Equal(original, clone.GetParameters().ToArray());
+            else Assert.Equal(training.ToArray(), Centers(clone, dims));
+            Assert.Equal(original, layer.GetParameters().ToArray());
+        }
+        finally
+        {
+            NeuralNetworkBase<double>.UseCopyOnWriteDeepCopy = previous;
+        }
+    }
+
     [Fact]
     public void A_batch_smaller_than_the_layer_places_one_centre_per_row_and_keeps_the_rest()
     {
@@ -167,6 +221,44 @@ public class RBFLayerInitializationTests
         for (int i = 0; i < centers; i++)
         for (int d = 0; d < dims; d++)
             Assert.Equal(i < rows ? batch[i * dims + d] : before[i * dims + d], after[i * dims + d], 15);
+    }
+
+    [Fact]
+    public void RestoringFittedCentersDisarmsPendingPlacement()
+    {
+        var source = new RBFLayer<double>(4, 3);
+        source.Forward(Batch(6, 4, 7));
+        var expected = source.GetParameters().ToArray();
+        using var stream = new System.IO.MemoryStream();
+        using (var writer = new System.IO.BinaryWriter(stream, System.Text.Encoding.UTF8, leaveOpen: true))
+            source.Serialize(writer);
+        foreach (var mode in new[] { RbfCenterInitialization.FromFirstBatch, RbfCenterInitialization.FromFirstTrainingBatch })
+        {
+            var restored = new RBFLayer<double>(4, 3, centerInitialization: mode);
+            stream.Position = 0;
+            using var reader = new System.IO.BinaryReader(stream, System.Text.Encoding.UTF8, leaveOpen: true);
+            restored.Deserialize(reader);
+            restored.SetTrainingMode(false);
+            restored.Forward(Batch(6, 4, 8));
+            Assert.Equal(expected, restored.GetParameters().ToArray());
+            restored.SetTrainingMode(true);
+            restored.Forward(Batch(6, 4, 9));
+            Assert.Equal(expected, restored.GetParameters().ToArray());
+        }
+    }
+
+    [Fact]
+    public void Fitted_layer_state_keeps_the_original_center_and_width_layout()
+    {
+        // Earlier fitted layers store (width policy 0, center policy 1), followed by the center rows and widths.
+        var layer = new RBFLayer<double>(2, 2, widthInitialization: (RbfWidthInitialization)0,
+            centerInitialization: (RbfCenterInitialization)1);
+        double[] fitted = { 1, -1, 3, 2, 0.5, 2 };
+        layer.SetParameters(new Vector<double>(fitted));
+        var response = layer.Forward(new Tensor<double>(new[] { 1.0, -1.0 }, new[] { 1, 2 }));
+        Assert.Equal(1, response.GetFlat(0), 12);
+        Assert.Equal(Math.Exp(-13.0 / 8), response.GetFlat(1), 12);
+        Assert.Equal(fitted, layer.GetParameters().ToArray());
     }
 
     [Fact]

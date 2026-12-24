@@ -7,7 +7,9 @@ namespace AiDotNet.Tests.VisionLanguage;
 internal static class NormalizationOptionFixture
 {
     internal static bool Handles<T>(INeuralNetworkModel<T> model, string option)
-        => (model is VinVL<T> or UNITER<T>) && (option is "ImageMean" or "ImageStd");
+        // The generated ViLT training fixture supplies patch embeddings. The raw RGB
+        // normalization belongs to EncodeImage and FuseImageText, before those embeddings.
+        => (model is VinVL<T> or UNITER<T> or ViLT<T>) && (option is "ImageMean" or "ImageStd");
 
     internal static long Observe<T>(INeuralNetworkModel<T> model)
     {
