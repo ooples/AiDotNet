@@ -141,7 +141,10 @@ internal static class ImageTranslationNetworks<T>
         generator.SetTrainingMode(!evaluationMode);
         try
         {
-            return evaluationMode ? generator.Predict(images) : generator.ForwardForTrainingDetached(images);
+            if (evaluationMode) return generator.Predict(images);
+            if (!NeuralNetworkBase<T>.DifferentiablePrediction) return generator.ForwardForTrainingDetached(images);
+            using var hold = AiDotNet.Training.CompiledStepRandom<T>.HoldStepState();
+            return generator.ForwardForTraining(images);
         }
         finally
         {

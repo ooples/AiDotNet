@@ -298,6 +298,8 @@ public partial class GenerativeAdversarialNetwork<T> : ImageGeneratorModelLayout
     /// </summary>
     [Scratch]
     private Tensor<T>? _lastFakeBatch;
+    [Scratch]
+    private Func<Tensor<T>, Tensor<T>>? _batchCritic;
 
     /// <summary>
     /// Stores the last computed gradient penalty value for diagnostics.
@@ -960,11 +962,12 @@ public partial class GenerativeAdversarialNetwork<T> : ImageGeneratorModelLayout
     }
 
     /// <summary>Keeps the images the auxiliary losses are reported for.</summary>
-    internal void RememberBatch(Tensor<T> realImages, Tensor<T> fakeImages)
+    internal void RememberBatch(Tensor<T> realImages, Tensor<T> fakeImages, Func<Tensor<T>, Tensor<T>>? critic = null)
     {
         if (!HasAuxiliaryTerm) return;
         _lastRealBatch = realImages.Clone();
         _lastFakeBatch = fakeImages.Clone();
+        _batchCritic = critic;
     }
 
     /// <summary>Records the losses of a derived model's own training step.</summary>
@@ -1008,6 +1011,8 @@ public partial class GenerativeAdversarialNetwork<T> : ImageGeneratorModelLayout
             return Discriminator.BinaryCrossEntropyOnTape(scores, targetIsReal);
         var target = new Tensor<T>(scores._shape);
         if (targetIsReal) Engine.TensorFill(target, NumOps.One);
+        else if (_lossFunction is HingeLoss<T> or SquaredHingeLoss<T> or WassersteinLoss<T>)
+            Engine.TensorFill(target, NumOps.Negate(NumOps.One));
         return _lossFunction.ComputeTapeLoss(scores, target);
     }
 
@@ -1024,7 +1029,7 @@ public partial class GenerativeAdversarialNetwork<T> : ImageGeneratorModelLayout
             StepTarget,
             data => matchFeatures
                 ? GeneratorLoss(StepInputPacking<T>.Slice(data, 0, noiseShape), StepInputPacking<T>.Slice(data, noise.Length, realShape))
-                : GeneratorLoss(data, null),
+                : GeneratorLoss(data, null, realShape),
             static (loss, _) => loss,
             out T loss);
         _lastGeneratorLoss = loss;
@@ -1043,9 +1048,11 @@ public partial class GenerativeAdversarialNetwork<T> : ImageGeneratorModelLayout
 
     // The non-saturating loss -mean log D(G(z)) (Goodfellow et al. 2014, section 3), with the distance between the mean
     // features of real and generated images when that is switched on (Salimans et al. 2016, section 3.1).
-    private Tensor<T> GeneratorLoss(Tensor<T> noise, Tensor<T>? realImages)
+    private Tensor<T> GeneratorLoss(Tensor<T> noise, Tensor<T>? realImages, int[]? imageShape = null)
     {
         var generated = Generator.ForwardForTraining(noise);
+        if (imageShape is not null && generated.Rank != imageShape.Length)
+            generated = Engine.Reshape(generated, imageShape);
         if (realImages is null) return AdversarialLoss(Discriminator.ForwardForTraining(generated), targetIsReal: true);
 
         var layers = FeatureLayers();
@@ -1433,7 +1440,7 @@ public partial class GenerativeAdversarialNetwork<T> : ImageGeneratorModelLayout
     /// </remarks>
     public void EnableGradientPenalty(bool enable = true)
     {
-        _useGradientPenalty = enable;
+        EnableGradientPenalty(enable, _gradientPenaltyLambda);
     }
 
     /// <summary>
@@ -1447,15 +1454,11 @@ public partial class GenerativeAdversarialNetwork<T> : ImageGeneratorModelLayout
     /// </param>
     public void EnableGradientPenalty(bool enable, double lambda)
     {
-        // Only validate lambda when actually enabling — a caller disabling
-        // the penalty doesn't care about the magnitude argument and should
-        // not be forced to pass a positive sentinel.
-        if (enable)
-        {
-            if (lambda <= 0)
-                throw new ArgumentOutOfRangeException(nameof(lambda), "λ must be > 0.");
-            _gradientPenaltyLambda = lambda;
-        }
+        if (enable && (!(lambda > 0.0) || double.IsInfinity(lambda)))
+            throw new ArgumentOutOfRangeException(nameof(lambda), "The penalty coefficient must be positive and finite.");
+        if (_useGradientPenalty == enable && (!enable || _gradientPenaltyLambda == lambda)) return;
+        Discriminator.InvalidateCustomTrainingPlan();
+        if (enable) _gradientPenaltyLambda = lambda;
         _useGradientPenalty = enable;
     }
 
@@ -1622,7 +1625,9 @@ public partial class GenerativeAdversarialNetwork<T> : ImageGeneratorModelLayout
         if (real == null || fake == null)
             return NumOps.Zero;
 
-        return ComputeGradientPenalty(real, fake, _gradientPenaltyLambda);
+        if (_batchCritic is not { } critic) return ComputeGradientPenalty(real, fake, _gradientPenaltyLambda);
+        return InInferenceMode(() => NumOps.Multiply(NumOps.FromDouble(_gradientPenaltyLambda),
+            WassersteinCriticStep<T>.GradientPenalty(Engine, real, fake, critic, Random)[0]));
     }
 
     /// <summary>

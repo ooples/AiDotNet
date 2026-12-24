@@ -95,6 +95,7 @@ public partial class ProgressiveGAN<T> : GenerativeAdversarialNetwork<T>
                 throw new InvalidOperationException("The model fades new layers in by itself; set ProgressiveGANOptions.AutomaticGrowth to false to do it yourself.");
             if (!(value is >= 0.0 and <= 1.0)) throw new ArgumentOutOfRangeException(nameof(value), value, "Alpha must be from 0 to 1.");
             _alpha = value;
+            SyncBodies();
         }
     }
 
@@ -131,6 +132,7 @@ public partial class ProgressiveGAN<T> : GenerativeAdversarialNetwork<T>
         CurrentResolutionLevel = options.StartResolutionLevel;
         EnableGradientPenalty(options.GradientPenaltyWeight > 0.0, options.GradientPenaltyWeight);
         if (options.AverageDecay > 0.0) AveragedGenerator = GeneratorAverage<T>.Create(GeneratorArchitecture(options), Generator);
+        SyncBodies();
     }
 
     private static AdamOptimizerOptions<T, Tensor<T>, Tensor<T>> OptimizerOptions(ProgressiveGANOptions options)
@@ -171,6 +173,7 @@ public partial class ProgressiveGAN<T> : GenerativeAdversarialNetwork<T>
             throw new InvalidOperationException($"The networks have reached their final size of {GetCurrentResolution()} pixels.");
         MoveTo(CurrentResolutionLevel + 1);
         _alpha = 0.0;
+        SyncBodies();
     }
 
     private void MoveTo(int level)
@@ -194,6 +197,14 @@ public partial class ProgressiveGAN<T> : GenerativeAdversarialNetwork<T>
         bool latest = grown > 0 && start + grown <= MaxResolutionLevel && perLevel > 0;
         long within = latest ? beyondFirst % perLevel : _options.FadeImages;
         _alpha = within < _options.FadeImages ? (double)within / _options.FadeImages : 1.0;
+        SyncBodies();
+    }
+
+    private void SyncBodies()
+    {
+        GeneratorBody(Generator);
+        if (AveragedGenerator is { } average) GeneratorBody(average);
+        DiscriminatorBody();
     }
 
     private ProgressiveGeneratorBody<T> GeneratorBody(NeuralNetworkBase<T> network)
@@ -277,7 +288,9 @@ public partial class ProgressiveGAN<T> : GenerativeAdversarialNetwork<T>
         Tensor<T> fakeImages;
         using (new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>())
             fakeImages = Engine.StopGradient(GeneratorBody(Generator).Generate(noise, alpha, level, fading));
-        RememberBatch(realImages, fakeImages);
+        double batchAlpha = _alpha;
+        RememberBatch(realImages, fakeImages, points =>
+            DiscriminatorBody().Score(points, One(batchAlpha), level, fading, null));
         int[] shape = realImages._shape;
         int length = realImages.Length;
         var body = DiscriminatorBody();
@@ -342,8 +355,11 @@ public partial class ProgressiveGAN<T> : GenerativeAdversarialNetwork<T>
     /// <returns>The images.</returns>
     protected override Tensor<T> PredictCore(Tensor<T> input)
     {
+        var body = GeneratorBody(AveragedGenerator ?? Generator);
+        var rows = WithBatchAxis(input, InputType.OneDimensional);
+        if (DifferentiablePrediction) return body.Forward(rows);
         using var noGradient = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
-        return GeneratorBody(AveragedGenerator ?? Generator).Forward(WithBatchAxis(input, InputType.OneDimensional)).Clone();
+        return body.Forward(rows).Clone();
     }
 
     /// <inheritdoc/>

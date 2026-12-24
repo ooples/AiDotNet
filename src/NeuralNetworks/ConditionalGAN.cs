@@ -269,6 +269,9 @@ public partial class ConditionalGAN<T> : GenerativeAdversarialNetwork<T>
     /// </remarks>
     protected override Tensor<T> PredictCore(Tensor<T> input)
     {
+        // The inherited generation helpers already supply the full noise and condition row.
+        if (input.Rank is 1 or 2 && input.Shape[input.Rank - 1] == Generator.Architecture.InputSize)
+            return Generator.Predict(input);
         Generator.SetTrainingMode(false);
 
         bool wasSingleSample = input.Rank == 1;

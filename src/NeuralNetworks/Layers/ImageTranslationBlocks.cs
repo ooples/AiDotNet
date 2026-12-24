@@ -354,7 +354,7 @@ internal sealed partial class ResNetTranslationBody<T> : LayerBase<T>, IShapeCon
 
     public override bool SupportsTraining => true;
 
-    // The size returns to the input's when both sides are divisible by four, and to the next multiple of four otherwise.
+    // Two stride-two convolutions and their inverses preserve only sides divisible by four.
     public IReadOnlyList<OutputAxisContract>? OutputAxesFor(int inputRank)
         => ImageTranslationShapes.Image(inputRank, _outputChannels);
 
@@ -363,6 +363,8 @@ internal sealed partial class ResNetTranslationBody<T> : LayerBase<T>, IShapeCon
     protected override Tensor<T> ForwardTraced(Tensor<T> input)
     {
         var h = ImageTranslationArchitecture.AsBatch(Engine, input, _inputChannels, "ResNet generator");
+        if (h.Shape[2] % 4 != 0 || h.Shape[3] % 4 != 0)
+            throw new ArgumentException("ResNet generator image dimensions must be divisible by four.", nameof(input));
         int next = 0;
         Tensor<T> Step(Tensor<T> x)
         {

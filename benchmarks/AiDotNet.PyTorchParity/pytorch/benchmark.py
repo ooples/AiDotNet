@@ -40,6 +40,7 @@ import statistics
 import subprocess
 import threading
 import time
+from collections.abc import Callable
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
@@ -2050,8 +2051,9 @@ def synthetic_batch(batch_size: int, shape: tuple[int, ...], device: torch.devic
 
 
 def benchmark_training(model: nn.Module, shape: tuple[int, ...], device: torch.device, epochs: int, batches: int, batch_size: int, breakdown: bool = False,
-                       optimizer_impl: str = "default", cuda_graphs: bool = False, model_name: str = "") -> TrainingResult:
-    criterion = nn.CrossEntropyLoss()
+                       optimizer_impl: str = "default", cuda_graphs: bool = False, model_name: str = "",
+                       criterion: Callable[[torch.Tensor, torch.Tensor], torch.Tensor] | None = None) -> TrainingResult:
+    criterion = criterion or nn.CrossEntropyLoss()
     # A row whose model trains with another recipe (the detector's paper SGD) builds its own optimizer.
     # A row whose step updates several networks (the GAN) owns its optimizers and its whole step (train_step).
     # optimizer_impl "fused" selects AdamW's single-kernel implementation (CPU and CUDA); "default" lets PyTorch pick
@@ -2127,7 +2129,7 @@ def benchmark_training(model: nn.Module, shape: tuple[int, ...], device: torch.d
                     synchronize(device)
                     gradient_seconds.append(time.perf_counter() - start_grad)
                 # Same global-norm clip AiDotNet applies by default (MaxGradNorm 1.0).
-                torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
+                torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0, foreach=True if device.type == "cuda" else None)
                 optimizer.step()
                 if model_name == "lstm" and fixture is not None:
                     fixture.trained(x, y)
@@ -2284,6 +2286,8 @@ def run(args: argparse.Namespace) -> dict[str, object]:
     if fixture_path is None and getattr(args, "hifigan_workload_receipt", None) is not None:
         raise ValueError("--hifigan-workload-receipt requires --hifigan-fixture")
     selected = [item.strip() for item in args.models.split(",") if item.strip()]
+    if "dcgan" in selected and args.batch_size < 2:
+        raise ValueError("The DCGAN projection uses BatchNorm1d during training. Use --batch-size 2 or larger.")
     if "hifigan-v1" in selected and args.batch_size != 1:
         # Checked here, before the synthetic batch pool is built and retained, not in the first train step.
         raise ValueError("The hifigan-v1 row trains one utterance per step: use --batch-size 1.")
@@ -2385,13 +2389,22 @@ def _run(args: argparse.Namespace) -> dict[str, object]:
                     return fixture.numeric(original, model, args.lstm_numerics)
             else:
                 model = torch.compile(model, **compile_options)
+        criterion = None
+        if args.loss_impl == "triton":
+            if device.type != "cuda" or any(hasattr(original, a) for a in ("train_step", "training_loss")) or \
+                    getattr(original, "loss_from_forward", False) or getattr(original, "regression", False):
+                raise SystemExit(f"{name} on {device.type} does not train with cross-entropy on CUDA; --loss-impl triton does not apply")
+            import triton_loss
+
+            triton_loss.verify(device)
+            criterion = triton_loss.cross_entropy
         if dataset is not None:
             adamw_options = {"fused": True} if args.optimizer_impl == "fused" else {}
             optimizer = torch.optim.AdamW(model.parameters(), **optimizer_settings, **adamw_options)
             scale = scale_data.train(model, shape, dataset, device, args.epochs, args.batch_size, args.seed, optimizer,
                                      cuda_graphs, synchronize, begin_step,
                                      lambda: ResourceMonitor(track_gpu=device.type == "cuda",
-                                                             gpu_id=cuda_smi_id(device), torch_device=device))
+                                                             gpu_id=cuda_smi_id(device), torch_device=device), criterion=criterion)
             if args.compile:
                 total = torch._dynamo.utils.counters["stats"]["unique_graphs"]
                 compiled_graphs[name] = total - sum(compiled_graphs.values())
@@ -2407,7 +2420,7 @@ def _run(args: argparse.Namespace) -> dict[str, object]:
         mark_phase(name, "construction-complete")
         mark_phase(name, "training-prepare")
         training = benchmark_training(model, shape, device, args.epochs, args.train_batches, args.batch_size, args.breakdown,
-                                      args.optimizer_impl, cuda_graphs, model_name=name)
+                                      args.optimizer_impl, cuda_graphs, model_name=name, criterion=criterion)
         mark_phase(name, "training-complete")
         model.eval()
         inference = benchmark_inference(model, shape, device, args.inference_iterations, args.warmup_iterations,
@@ -2438,6 +2451,7 @@ def _run(args: argparse.Namespace) -> dict[str, object]:
             "compile_rnn": bool(args.compile_rnn),
             "compiled_graphs": compiled_graphs if args.compile else None,
             "optimizer_impl": args.optimizer_impl,
+            "loss_impl": args.loss_impl,
             "epochs": args.epochs,
             "train_batches": args.train_batches,
             "batch_size": args.batch_size,
@@ -2483,6 +2497,8 @@ def main() -> None:
                         help="Under --compile, also trace nn.LSTM/nn.GRU (torch._dynamo.config.allow_rnn); otherwise they run eagerly.")
     parser.add_argument("--optimizer-impl", default="default", choices=["default", "fused"],
                         help="AdamW implementation: PyTorch's default choice (foreach on CUDA) or the fused kernel.")
+    parser.add_argument("--loss-impl", default="default", choices=["default", "triton"],
+                        help="Cross-entropy implementation: PyTorch's, or one Triton kernel for the loss and its gradient (CUDA).")
     parser.add_argument("--output", type=Path, default=Path("../results/pytorch.json"))
     parser.add_argument("--hifigan-fixture", type=Path)
     parser.add_argument("--hifigan-workload-receipt", type=Path)

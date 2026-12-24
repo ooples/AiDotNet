@@ -19,11 +19,12 @@ public class DerivedGanTrainingTests
 {
     private const int Batch = 4;
 
-    private static GenerativeAdversarialNetwork<double> Create(string model, int discriminatorSteps = 1)
+    private static GenerativeAdversarialNetwork<double> Create(string model, int discriminatorSteps = 1, double maxGradNorm = 0.0)
     {
         if (model == "SAGAN")
             return new SAGAN<double>(8, 1, 16, 16, new SAGANOptions
             {
+                MaxGradNorm = maxGradNorm,
                 GeneratorChannels = 4, DiscriminatorChannels = 4, UseSpectralNormalization = false, CriticIterations = discriminatorSteps, Seed = 3,
             }, attentionLayers: [1]);
         return new ConditionalGAN<double>(
@@ -31,7 +32,7 @@ public class DerivedGanTrainingTests
                 inputSize: 11, outputSize: 16),
             new NeuralNetworkArchitecture<double>(InputType.OneDimensional, NeuralNetworkTaskType.BinaryClassification, NetworkComplexity.Simple,
                 inputSize: 16, outputSize: 1),
-            3, InputType.OneDimensional, options: new ConditionalGANOptions { DiscriminatorSteps = discriminatorSteps, Seed = 3 });
+            3, InputType.OneDimensional, options: new ConditionalGANOptions { DiscriminatorSteps = discriminatorSteps, Seed = 3, MaxGradNorm = maxGradNorm });
     }
 
     private static Tensor<double> Real(string model) => model == "SAGAN" ? Random(1, Batch, 1, 16, 16) : Random(1, Batch, 16);
@@ -50,6 +51,8 @@ public class DerivedGanTrainingTests
         Fill(gan.Discriminator, 12);
         change?.Invoke(gan);
         gan.Train(Random(2, Batch, 8), Real(model));
+        var critic = gan.Discriminator;
+        Assert.Equal(steps, critic.CustomEagerStepCount + critic.CustomFusedStepCount + critic.CustomOutsidePlanStepCount);
         return (gan.Generator.GetParameters().ToArray(), gan.Discriminator.GetParameters().ToArray());
     }
 
@@ -85,5 +88,38 @@ public class DerivedGanTrainingTests
         Assert.NotEqual(plain.Generator, matched.Generator);
         Assert.Equal(plain.Discriminator, matched.Discriminator);
         Assert.All(matched.Generator.Concat(matched.Discriminator), value => Assert.False(double.IsNaN(value) || double.IsInfinity(value)));
+    }
+
+    [Theory(Timeout = 300000)]
+    [InlineData("SAGAN")]
+    [InlineData("ConditionalGAN")]
+    public async Task PenaltyAndClipping_AffectTheRequestedUpdates(string model)
+    {
+        await Task.Yield();
+        (double Loss, double Movement) Measure(bool penalty, double norm)
+        {
+            using var gan = Create(model, maxGradNorm: norm);
+            Fill(gan.Generator, 11);
+            Fill(gan.Discriminator, 12);
+            var before = gan.Discriminator.GetParameters().ToArray();
+            gan.TrainStep(Real(model), Random(2, Batch, 8));
+            var after = gan.Discriminator.GetParameters().ToArray();
+            if (penalty) gan.EnableGradientPenalty(true, 10.0);
+            var loss = gan.TrainStep(Real(model), Random(3, Batch, 8)).discriminatorLoss;
+            return (loss, before.Zip(after, (a, b) => Math.Abs(a - b)).Sum());
+        }
+
+        var plain = Measure(false, 0.0);
+        Assert.True(Measure(true, 0.0).Loss > plain.Loss);
+        Assert.True(plain.Movement > 0);
+        Assert.True(Measure(false, 1e-16).Movement < plain.Movement * 0.1);
+    }
+
+    [Fact]
+    public void ConditionalGan_GenerateImagesAcceptsFullGeneratorRows()
+    {
+        using var gan = Create("ConditionalGAN");
+        var input = Random(1, Batch, 11);
+        Assert.Equal(gan.Generator.Predict(input).ToArray(), gan.GenerateImages(input).ToArray());
     }
 }

@@ -119,14 +119,14 @@ public class ProgressiveGANOptions : GanOptions
         Check(StartResolutionLevel >= 0 && StartResolutionLevel <= MaxResolutionLevel, nameof(StartResolutionLevel), "must be from 0 to MaxResolutionLevel");
         Check(FadeImages >= 0, nameof(FadeImages), "must be 0 or more");
         Check(StabilizationImages >= 0, nameof(StabilizationImages), "must be 0 or more");
-        Check(LeakySlope >= 0.0, nameof(LeakySlope), "must be 0 or more");
+        Check(LeakySlope >= 0.0 && !double.IsInfinity(LeakySlope), nameof(LeakySlope), "must be finite and nonnegative");
         Check(MinibatchStdDevGroupSize >= 0, nameof(MinibatchStdDevGroupSize), "must be 0 or more");
-        Check(GradientPenaltyWeight >= 0.0, nameof(GradientPenaltyWeight), "must be 0 or more");
-        Check(DriftPenalty >= 0.0, nameof(DriftPenalty), "must be 0 or more");
+        Check(GradientPenaltyWeight >= 0.0 && !double.IsInfinity(GradientPenaltyWeight), nameof(GradientPenaltyWeight), "must be finite and nonnegative");
+        Check(DriftPenalty >= 0.0 && !double.IsInfinity(DriftPenalty), nameof(DriftPenalty), "must be finite and nonnegative");
         Check(Beta1 is >= 0.0 and < 1.0, nameof(Beta1), "must be at least 0 and below 1");
         Check(Beta2 is >= 0.0 and < 1.0, nameof(Beta2), "must be at least 0 and below 1");
         Check(AverageDecay is >= 0.0 and < 1.0, nameof(AverageDecay), "must be at least 0 and below 1");
-        Check(MaxGradNorm >= 0.0, nameof(MaxGradNorm), "must be 0 or more");
+        Check(MaxGradNorm >= 0.0 && !double.IsInfinity(MaxGradNorm), nameof(MaxGradNorm), "must be finite and nonnegative");
     }
 
     private static void Check(bool valid, string name, string range)
