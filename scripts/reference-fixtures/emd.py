@@ -28,13 +28,16 @@ def standard(x, max_imf=-1, **settings):
     return {"modes": modes.tolist(), "trend": rest.tolist()}
 
 
-def ensemble(x, noise, **settings):
+def ensemble(x, noise, all_copies=False, **settings):
     # EEMD normally mixes the remainder of shorter trials into an IMF row.
-    # Average the actual IMFs returned by each PyEMD run, then recover the trend.
+    # Average the actual IMFs returned by each PyEMD run, then recover the trend. PyEMD averages over the trials that have
+    # the IMF; with all_copies, one without it counts as zero.
     width = 0.05 * np.ptp(x)
     trials = [standard(x + width * row, **settings)["modes"] for row in noise]
-    modes = [np.mean([trial[i] for trial in trials if i < len(trial)], axis=0)
-             for i in range(max(map(len, trials)))]
+    modes = []
+    for i in range(max(map(len, trials))):
+        having = [trial[i] for trial in trials if i < len(trial)]
+        modes.append(np.sum(having, axis=0) / len(trials) if all_copies else np.mean(having, axis=0))
     return {"modes": [mode.tolist() for mode in modes], "trend": (x - sum(modes)).tolist()}
 
 
@@ -67,6 +70,7 @@ def main():
         entry["strict"] = standard(x, energy_ratio_thr=0.0, std_thr=0.0, svar_thr=0.0001, range_thr=0.5, total_power_thr=0.0)
         entry["few"] = standard(x, MAX_ITERATION=3)
         entry["ensemble"] = ensemble(x, noise)
+        entry["ensemble_all"] = ensemble(x, noise, all_copies=True)
         entry["complete"] = complete(x, noise)
         cases.append(entry)
     with open(OUT, "w", encoding="utf-8", newline="\n") as f:

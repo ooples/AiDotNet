@@ -43,6 +43,7 @@ public class EMDDecompositionOptions<T> : ModelOptions
         TotalPowerThreshold = other.TotalPowerThreshold;
         EnsembleSize = other.EnsembleSize;
         NoiseWidth = other.NoiseWidth;
+        ModeAverage = other.ModeAverage;
         MultivariateSeries = other.MultivariateSeries?.Clone();
     }
 
@@ -155,6 +156,20 @@ public class EMDDecompositionOptions<T> : ModelOptions
     public double? NoiseWidth { get; set; }
 
     /// <summary>
+    /// Gets or sets how the two ensemble variants average an oscillation that not every noisy copy has.
+    /// </summary>
+    /// <value>CopiesWithMode by default, as in PyEMD. The other variants do not use it.</value>
+    /// <remarks>
+    /// <para>Wu and Huang (2009) assume that every copy has the oscillation and do not say what to do otherwise. With either value
+    /// the trend is the series less the averaged oscillations, so the oscillations and the trend add up to the original series.
+    /// In CompleteEnsemble it matters for the first oscillation only; the later ones come from the mean over all copies.</para>
+    /// <para><b>For Beginners:</b> The two values differ only when some copies have fewer oscillations than others. AllCopies then
+    /// keeps an oscillation that few copies have from counting in full and from being missing in the trend.</para>
+    /// </remarks>
+    [PaperDefault(EnsembleModeAverage.CopiesWithMode, Source = "PyEMD 1.10.16, EEMD.ensemble_mean: the mean over the trials that have the row")]
+    public EnsembleModeAverage ModeAverage { get; set; } = EnsembleModeAverage.CopiesWithMode;
+
+    /// <summary>
     /// Gets or sets the other series for the multivariate variant.
     /// </summary>
     /// <value>One column for each series and one row for each time. The multivariate variant needs it, the others refuse it.</value>
@@ -172,6 +187,8 @@ public class EMDDecompositionOptions<T> : ModelOptions
             throw new ArgumentOutOfRangeException(nameof(Algorithm), Algorithm, "Unknown EMD algorithm.");
         if (!Enum.IsDefined(typeof(EMDEnvelopeType), Envelope))
             throw new ArgumentOutOfRangeException(nameof(Envelope), Envelope, "Unknown EMD envelope.");
+        if (!Enum.IsDefined(typeof(EnsembleModeAverage), ModeAverage))
+            throw new ArgumentOutOfRangeException(nameof(ModeAverage), ModeAverage, "Unknown way to average oscillations.");
 
         if (MaxImf < 1)
         {

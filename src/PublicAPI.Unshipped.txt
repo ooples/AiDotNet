@@ -32391,6 +32391,9 @@ AiDotNet.Enums.AlgorithmTypes.EMDEnvelopeType.Pchip = 2 -> AiDotNet.Enums.Algori
 AiDotNet.Enums.AlgorithmTypes.EMDEnvelopeType.CubicHermite = 3 -> AiDotNet.Enums.AlgorithmTypes.EMDEnvelopeType
 AiDotNet.Enums.AlgorithmTypes.EMDEnvelopeType.Linear = 4 -> AiDotNet.Enums.AlgorithmTypes.EMDEnvelopeType
 AiDotNet.Enums.AlgorithmTypes.EMDEnvelopeType.Quadratic = 5 -> AiDotNet.Enums.AlgorithmTypes.EMDEnvelopeType
+AiDotNet.Enums.AlgorithmTypes.EnsembleModeAverage
+AiDotNet.Enums.AlgorithmTypes.EnsembleModeAverage.CopiesWithMode = 0 -> AiDotNet.Enums.AlgorithmTypes.EnsembleModeAverage
+AiDotNet.Enums.AlgorithmTypes.EnsembleModeAverage.AllCopies = 1 -> AiDotNet.Enums.AlgorithmTypes.EnsembleModeAverage
 AiDotNet.Models.Options.EMDDecompositionOptions<T>.Algorithm.get -> AiDotNet.Enums.AlgorithmTypes.EMDAlgorithmType
 AiDotNet.Models.Options.EMDDecompositionOptions<T>.Algorithm.set -> void
 AiDotNet.Models.Options.EMDDecompositionOptions<T>.MaxImf.get -> int?
@@ -32411,6 +32414,8 @@ AiDotNet.Models.Options.EMDDecompositionOptions<T>.TotalPowerThreshold.get -> do
 AiDotNet.Models.Options.EMDDecompositionOptions<T>.TotalPowerThreshold.set -> void
 AiDotNet.Models.Options.EMDDecompositionOptions<T>.EnsembleSize.get -> int
 AiDotNet.Models.Options.EMDDecompositionOptions<T>.EnsembleSize.set -> void
+AiDotNet.Models.Options.EMDDecompositionOptions<T>.ModeAverage.get -> AiDotNet.Enums.AlgorithmTypes.EnsembleModeAverage
+AiDotNet.Models.Options.EMDDecompositionOptions<T>.ModeAverage.set -> void
 AiDotNet.Models.Options.EMDDecompositionOptions<T>.NoiseWidth.get -> double?
 AiDotNet.Models.Options.EMDDecompositionOptions<T>.NoiseWidth.set -> void
 AiDotNet.Models.Options.EMDDecompositionOptions<T>.MultivariateSeries.get -> AiDotNet.Tensors.LinearAlgebra.Matrix<T>?

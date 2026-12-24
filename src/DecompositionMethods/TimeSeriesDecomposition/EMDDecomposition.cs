@@ -126,6 +126,7 @@ public class EMDDecomposition<T> : TimeSeriesDecompositionBase<T>
         var method = new EmpiricalModes
         {
             Envelope = _options.Envelope,
+            ModeAverage = _options.ModeAverage,
             MaxSifting = _options.MaxSiftingIterations,
             EnergyRatio = _options.EnergyRatioThreshold,
             StandardDeviation = _options.StandardDeviationThreshold,
@@ -178,8 +179,11 @@ public class EMDDecomposition<T> : TimeSeriesDecompositionBase<T>
             double midpoint = low < 0.0 && high > 0.0 ? low / 2.0 + high / 2.0 : low + (high - low) / 2.0;
             centred[c] = channels[c].Select(v => v - midpoint).ToArray();
             double deviation = EmpiricalModes.Deviation(centred[c]);
-            sizes[c] = deviation > 0.0 ? deviation : 1.0;
-            for (int t = 0; t < series.Length; t++) centred[c][t] /= sizes[c];
+            // A channel that only rounding keeps from being constant has no oscillation. Dividing by its deviation would blow
+            // the rounding up to the size of the other channels.
+            bool constant = deviation <= 1e-15 * Math.Max(Math.Abs(low), Math.Abs(high));
+            sizes[c] = constant ? 1.0 : deviation;
+            for (int t = 0; t < series.Length; t++) centred[c][t] = constant ? 0.0 : centred[c][t] / sizes[c];
         }
         var (modes, _) = MultivariateModes.Decompose(centred,
             _options.Envelope, _options.MaxSiftingIterations, _options.MaxImf ?? int.MaxValue, _options.RangeThreshold ?? 0.001);
