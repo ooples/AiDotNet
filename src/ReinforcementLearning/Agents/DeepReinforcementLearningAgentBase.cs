@@ -282,8 +282,33 @@ public abstract partial class DeepReinforcementLearningAgentBase<T> : Reinforcem
 
         // theta <- theta - lr * g
         var updated = Engine.Subtract(currentParams, Engine.Multiply(gradients, learningRate));
-        SetParameters(updated);
+        ApplyingGradients = true;
+        try
+        {
+            SetParameters(updated);
+        }
+        finally
+        {
+            ApplyingGradients = false;
+        }
     }
+
+    /// <summary>
+    /// Whether the parameters being set come from <see cref="ApplyGradients"/>. Such an update moves the trained networks
+    /// only, as a training step does, so an agent does not copy them to its target networks.
+    /// </summary>
+    [AiDotNet.Attributes.Scratch]
+    private protected bool ApplyingGradients { get; private set; }
+
+    /// <summary>
+    /// The gradients of a loss of one of this agent's networks, at that network's place in <c>GetParameters()</c> and zero
+    /// everywhere else.
+    /// </summary>
+    /// <remarks>The parameter registry decides the order of the networks, so the places are read from it. The order in
+    /// which an agent registers or lists its networks says nothing about them.</remarks>
+    private protected Vector<T> ComputeAgentGradients(
+        INeuralNetwork<T> network, Vector<T> input, Vector<T> target, ILossFunction<T>? lossFunction)
+        => PlaceInParameters(network, ComputeGradientsForNetwork(network, [network], input, target, lossFunction));
 
     /// <summary>
     /// Computes gradients of the loss with respect to this agent's PARAMETERS, laid out to match

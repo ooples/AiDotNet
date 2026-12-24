@@ -794,6 +794,32 @@ public abstract partial class ReinforcementLearningAgentBase<T> : IRecordsUsedSe
     }
 
     /// <summary>
+    /// A vector the length of <see cref="GetParameters"/> that holds <paramref name="values"/> where
+    /// <paramref name="component"/> has its parameters, and zero everywhere else.
+    /// </summary>
+    private protected Vector<T> PlaceInParameters(IParameterSource<T> component, Vector<T> values)
+    {
+        var all = new Vector<T>(checked((int)ParameterCount));
+        int offset = 0;
+        foreach (var registered in _parameterRegistry.CurrentComponents)
+        {
+            int width = checked((int)registered.ParameterCount);
+            if (ReferenceEquals(registered, component))
+            {
+                if (values.Length != width)
+                    throw new InvalidOperationException(
+                        $"{component.GetType().Name} has {width} parameters, but {values.Length} values were given for them.");
+                values.AsSpan().CopyTo(all.AsWritableSpan().Slice(offset, width));
+                return all;
+            }
+
+            offset += width;
+        }
+
+        throw new InvalidOperationException($"{component.GetType().Name} is not among the parameters of {GetType().Name}.");
+    }
+
+    /// <summary>
     /// Yields this agent's registered state as per-component chunks, each carrying the stable ID and
     /// role of the component it came from.
     /// </summary>
