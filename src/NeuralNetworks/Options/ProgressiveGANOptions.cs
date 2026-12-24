@@ -126,7 +126,6 @@ public class ProgressiveGANOptions : GanOptions
         Check(Beta1 is >= 0.0 and < 1.0, nameof(Beta1), "must be at least 0 and below 1");
         Check(Beta2 is >= 0.0 and < 1.0, nameof(Beta2), "must be at least 0 and below 1");
         Check(AverageDecay is >= 0.0 and < 1.0, nameof(AverageDecay), "must be at least 0 and below 1");
-        Check(MaxGradNorm >= 0.0 && !double.IsInfinity(MaxGradNorm), nameof(MaxGradNorm), "must be finite and nonnegative");
     }
 
     private static void Check(bool valid, string name, string range)

@@ -481,6 +481,7 @@ public partial class ConditionalGAN<T> : GenerativeAdversarialNetwork<T>
         {
             Network = Generator,
             Optimizer = GeneratorOptimizer,
+            Settings = FeatureMatchingSettings,
             OnLoss = loss =>
             {
                 _lastGeneratorLoss = loss;

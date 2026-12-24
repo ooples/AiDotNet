@@ -480,6 +480,7 @@ public partial class InfoGAN<T> : ImageGeneratorModelLayoutBase<T>
                 })
             {
                 Network = Generator,
+                Settings = CodeSettings,
                 Optimizer = _generatorOptimizer,
                 OnLoss = loss => _lastGeneratorLoss = loss,
             },
@@ -488,11 +489,17 @@ public partial class InfoGAN<T> : ImageGeneratorModelLayoutBase<T>
                 data => CodeLoss(QNetwork.ForwardForTraining(data[0]), data[1]))
             {
                 Network = QNetwork,
+                Settings = CodeSettings,
                 Optimizer = _qNetworkOptimizer,
                 OnLoss = loss => _lastMutualInfoLoss = loss,
             },
         };
     }
+
+    // What CodeLoss reads of the options.
+    private string CodeSettings => Training.TrainingObjective<T>.SettingsKey(
+        _options.NumCategoricalCodes, _options.CategoricalCodeDimension, _options.NumContinuousCodes);
+
     /// <summary>
     /// The negative of InfoGAN's mutual-information lower bound, as a loss: the cross-entropy of each
     /// categorical code's softmax prediction plus the squared error of the continuous codes' predicted means

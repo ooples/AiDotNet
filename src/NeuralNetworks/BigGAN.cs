@@ -423,9 +423,8 @@ public partial class BigGAN<T> : GenerativeAdversarialNetwork<T>
             : layer.GetSubLayers().Where(part => layer is not BigGanGeneratorBody<T> body || !ReferenceEquals(part, body.ClassEmbedding)).SelectMany(SpectralMaps);
 
     private T Step(NeuralNetworkBase<T> network, Tensor<T> data, Func<Tensor<T>, Tensor<T>> loss)
-        => TrainAdversarialStep(network, data, StepTarget, loss);
-
-    private static readonly Tensor<T> StepTarget = new([1]);
+        => TrainAdversarialStep(network, data, loss,
+            _options.SplitDiscriminatorBatch, _options.DiscriminatorOrthogonalPenalty, _options.GeneratorOrthogonalPenalty);
 
     /// <inheritdoc/>
     protected override Tensor<T> PredictCore(Tensor<T> input)
@@ -439,8 +438,8 @@ public partial class BigGAN<T> : GenerativeAdversarialNetwork<T>
         metadata.SetProperty("ModelType", "BigGAN");
         metadata.SetProperty("LatentSize", LatentSize);
         metadata.SetProperty("NumClasses", NumClasses);
-        metadata.SetProperty("ImageHeight", _options.ImageHeight);
-        metadata.SetProperty("ImageWidth", _options.ImageWidth);
+        metadata.SetProperty("ImageHeight", Discriminator.Architecture.InputHeight);
+        metadata.SetProperty("ImageWidth", Discriminator.Architecture.InputWidth);
         return metadata;
     }
 }

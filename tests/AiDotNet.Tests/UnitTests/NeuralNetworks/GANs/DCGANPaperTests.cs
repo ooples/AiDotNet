@@ -195,13 +195,73 @@ public class DCGANPaperTests
         Assert.NotEqual(plain, TrainedDiscriminator(_ => { }, clipped));
     }
 
+    [Theory]
+    [InlineData(0.0)]
+    [InlineData(-1.0)]
+    public void MaxGradNorm_OfZeroOrLess_TurnsClippingOff(double norm)
+    {
+        double[] Train(double maxGradNorm)
+        {
+            var options = Small();
+            options.Seed = 3;
+            options.MaxGradNorm = maxGradNorm;
+            var model = new DCGAN<double>(options);
+            for (int step = 0; step < 2; step++)
+                model.Train(Random(1 + step, 2, options.LatentSize), Random(5 + step, 2, options.ImageChannels, options.ImageHeight, options.ImageWidth));
+            return Weights(model.Generator).Concat(Weights(model.Discriminator)).ToArray();
+        }
+
+        // No gradient reaches a norm of 1e9, so that bound never clips either.
+        AssertClose(Train(1e9), Train(norm), "weights after two steps", 1e-9);
+        Assert.NotEqual(Train(1e-9), Train(norm));
+    }
+
+    [Fact]
+    public void MaxGradNorm_MustBeFinite_InEveryGan()
+    {
+        foreach (double norm in new[] { double.NaN, double.PositiveInfinity, double.NegativeInfinity })
+        {
+            foreach (Action validate in new Action[]
+            {
+                new GenerativeAdversarialNetworkOptions { MaxGradNorm = norm }.Validate, new ConditionalGANOptions { MaxGradNorm = norm }.Validate,
+                new DCGANOptions { MaxGradNorm = norm }.Validate, new BigGANOptions { MaxGradNorm = norm }.Validate,
+                new ProgressiveGANOptions { MaxGradNorm = norm }.Validate, new Pix2PixOptions { MaxGradNorm = norm }.Validate,
+                new CycleGANOptions { MaxGradNorm = norm }.Validate, new SAGANOptions { MaxGradNorm = norm }.Validate,
+                new InfoGANOptions { MaxGradNorm = norm }.Validate, new StyleGANOptions { MaxGradNorm = norm }.Validate,
+                new WGANOptions { MaxGradNorm = norm }.Validate, new WGANGPOptions { MaxGradNorm = norm }.Validate,
+            })
+            {
+                Assert.Contains("MaxGradNorm", Assert.ThrowsAny<ArgumentException>(validate).Message);
+            }
+        }
+
+        foreach (double norm in new[] { 0.0, -1.0 })
+        {
+            new GenerativeAdversarialNetworkOptions { MaxGradNorm = norm }.Validate();
+            new BigGANOptions { MaxGradNorm = norm }.Validate();
+            new ProgressiveGANOptions { MaxGradNorm = norm }.Validate();
+            new Pix2PixOptions { MaxGradNorm = norm }.Validate();
+            new CycleGANOptions { MaxGradNorm = norm }.Validate();
+        }
+    }
+
+    [Fact]
+    public void LatentDistribution_ChangedToAnUndefinedValue_IsRefusedWhenDrawing()
+    {
+        var options = Small();
+        var model = new DCGAN<double>(options);
+        options.LatentDistribution = (GanLatentDistribution)2;
+        Assert.Throws<InvalidOperationException>(() => model.GenerateRandomNoiseTensor(2, options.LatentSize));
+    }
+
     [Fact]
     public void SettingsOutOfRange_AreRefused()
     {
         foreach (Action<DCGANOptions> change in new Action<DCGANOptions>[]
         {
             o => o.ImageHeight = 4, o => o.ImageWidth = 18, o => o.KernelSize = 2, o => o.CriticIterations = 0, o => o.Beta1 = 1,
-            o => o.WeightDecay = -1, o => o.LatentSize = 0, o => o.LeakySlope = -1, o => o.InitializationDeviation = 0, o => o.MaxGradNorm = -1,
+            o => o.WeightDecay = -1, o => o.LatentSize = 0, o => o.LeakySlope = -1, o => o.InitializationDeviation = 0, o => o.MaxGradNorm = double.NaN,
+            o => o.LatentDistribution = (GanLatentDistribution)2,
             o => o.WeightDecay = double.PositiveInfinity, o => o.LeakySlope = double.PositiveInfinity,
         })
         {

@@ -432,6 +432,9 @@ Four more rows wrap shipped model classes (`MoreFamilyRows.cs`), each against a 
 | `gat` | `GraphAttentionNetwork` | Cora-sized graph: 2,708 nodes, 1,433 features, 8x8 heads, 7 classes | 92,373 |
 | `dcgan` | `DCGAN` | 64x64 images, latent 100, one D + one G update per step. Generator batch normalization requires at least 2 training examples per batch. | 6,357,632 |
 
+`dcgan` normalizes batches with the authors' epsilon of 1e-8 on both sides. Results taken before 2026-12-24 were measured with
+different settings, 1e-5 in the PyTorch twin and 1e-8 in AiDotNet, so don't compare them with newer ones.
+
 `gat` treats the whole graph as one sample: run it with `--batch-size 1 --inference-batches 1` on both sides. Both sides evaluate attention over the graph's 13,540 stored entries: AiDotNet's layer through its CSR kernel, the twin through `EdgeGATLayer` (gather, per-row softmax by scatter, aggregation by `index_add`, as PyG's `GATConv`). `test_gat_twin.py` checks the edge layer's outputs and gradients against the dense masked reference. The first A-6 run used that dense reference as the twin, which computed every one of the 2,708² node pairs (542x the attention work), and reported a 45.5x training ratio that measured dense against sparse. The gat rows above are a re-run on 2026-11-25 with the edge twin (flagged `busy-cpu`: other processes held the CPU during some launches; no CI job ran). Under
 `--compile`, a twin with its own objective (`training_loss`, or the GAN's `train_step` networks) is compiled too, so
 compiled training is what gets timed.

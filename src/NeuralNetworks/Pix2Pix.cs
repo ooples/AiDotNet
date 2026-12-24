@@ -212,6 +212,7 @@ public partial class Pix2Pix<T> : ImageTranslationModelLayoutBase<T>
                     NumOps.FromDouble(0.5)))
             {
                 Network = Discriminator,
+                Settings = TrainingObjective<T>.SettingsKey(_options.AdversarialLoss),
                 Optimizer = _discriminatorOptimizer,
                 OnLoss = loss => _lastDiscriminatorLoss = loss,
             },
@@ -227,6 +228,7 @@ public partial class Pix2Pix<T> : ImageTranslationModelLayoutBase<T>
                 })
             {
                 Network = Generator,
+                Settings = TrainingObjective<T>.SettingsKey(_options.AdversarialLoss, _options.L1Lambda),
                 Optimizer = _generatorOptimizer,
                 OnLoss = loss => { _lastGeneratorLoss = loss; LastLoss = loss; },
             },

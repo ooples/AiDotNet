@@ -28,22 +28,6 @@ public class BigGANPaperTests
         GeneratorChannels = 2, DiscriminatorChannels = 2, AttentionResolutions = [8],
     };
 
-    [Theory]
-    [InlineData(0.0)]
-    [InlineData(0.5)]
-    public void ConditionalGeneration_KeepsTheConstructedDimensions(double decay)
-    {
-        var options = Small();
-        options.AverageDecay = decay;
-        using var model = new BigGAN<double>(options);
-        options.LatentSize = 9;
-        options.NumClasses = 4;
-        Assert.Equal(6, model.LatentSize);
-        Assert.Equal(3, model.NumClasses);
-        var generated = model.GenerateConditional(Random(4, 2, 6), model.CreateOneHotLabels(2, 1));
-        Assert.Equal(new[] { 2, 1, 16, 16 }, generated.Shape.ToArray());
-    }
-
     private static Tensor<double> Tensor(JsonElement values, params int[] shape) => new(shape, new Vector<double>(Values(values)));
 
     private static Tensor<double> Classes(JsonElement classes, int count)
@@ -223,13 +207,16 @@ public class BigGANPaperTests
         }
     }
 
-    [Fact(Timeout = 300000)]
-    public async Task SavedLoadedAndClonedModels_GenerateTheSame()
+    // With averaging from step 3, the resumed step is the first averaged one, so it depends on the saved step count.
+    [Theory(Timeout = 300000)]
+    [InlineData(0)]
+    [InlineData(3)]
+    public async Task SavedLoadedAndClonedModels_GenerateTheSame(int averageStart)
     {
         await Task.Yield();
         var options = Small();
         options.AverageDecay = 0.5;
-        options.AverageStart = 0;
+        options.AverageStart = averageStart;
         var model = new BigGAN<double>(options);
         for (int step = 0; step < 2; step++)
             model.TrainStep(Random(1 + step, 4, 1, 16, 16), model.CreateOneHotLabels(4, 1), Random(5 + step, 4, 6), model.CreateOneHotLabels(4, 2));
@@ -238,7 +225,7 @@ public class BigGANPaperTests
         var expected = model.Predict(input).ToArray();
         Assert.Equal(expected, model.Predict(input).ToArray());
         Assert.NotEqual(expected, model.GenerateConditional(Random(3, 3, 6), model.CreateOneHotLabels(3, 0)).ToArray());
-        Assert.NotEqual(expected, model.Generator.Predict(input).ToArray());
+        if (averageStart == 0) Assert.NotEqual(expected, model.Generator.Predict(input).ToArray());
         Assert.Equal(expected, model.Clone().Predict(input).ToArray());
         var loaded = new BigGAN<double>(options);
         loaded.Deserialize(model.Serialize());
@@ -258,6 +245,7 @@ public class BigGANPaperTests
         AssertClose(Flat(model.Discriminator), Flat(loaded.Discriminator), "resumed discriminator weights", 1e-9);
         AssertClose(Flat(model.Generator), Flat(loaded.Generator), "resumed generator weights", 1e-9);
         AssertClose(model.Predict(input).ToArray(), loaded.Predict(input).ToArray(), "images after a resumed step", 1e-9);
+        Assert.NotEqual(loaded.Generator.Predict(input).ToArray(), loaded.Predict(input).ToArray());
     }
 
     [Fact(Timeout = 120000)]
@@ -342,16 +330,21 @@ public class BigGANPaperTests
     {
         var options = Small();
         options.AverageDecay = averageDecay;
-        var model = new BigGAN<double>(options);
+        using var model = new BigGAN<double>(options);
         options.LatentSize = 12;
         options.NumClasses = 4;
+        options.ImageHeight = 32;
+        options.ImageWidth = 64;
         Assert.Equal(6, model.LatentSize);
         Assert.Equal(3, model.NumClasses);
         var labels = model.CreateOneHotLabels(2, 2);
         Assert.Equal(new[] { 2, 3 }, labels.Shape.ToArray());
         var noise = Random(3, 2, 6);
         var images = model.GenerateConditional(noise, labels);
-        Assert.Equal(2 * 16 * 16, images.Length);
+        Assert.Equal(new[] { 2, 1, 16, 16 }, images.Shape.ToArray());
+        var metadata = model.GetModelMetadata();
+        Assert.Equal(16, metadata.Properties["ImageHeight"]);
+        Assert.Equal(16, metadata.Properties["ImageWidth"]);
         Assert.Throws<ArgumentOutOfRangeException>(() => model.CreateOneHotLabels(2, 3));
     }
 
@@ -361,7 +354,7 @@ public class BigGANPaperTests
         foreach (Action<BigGANOptions> change in new Action<BigGANOptions>[]
         {
             o => o.LatentSize = 7, o => o.ImageHeight = 18, o => o.ImageWidth = 4, o => o.NumClasses = 0, o => o.PowerIterations = 0,
-            o => o.AverageDecay = 1, o => o.TruncationThreshold = 0, o => o.AttentionResolutions = [0], o => o.Beta2 = 1, o => o.CriticIterations = 0,
+            o => o.AverageDecay = 1, o => o.TruncationThreshold = 0, o => o.AttentionResolutions = [0], o => o.Initialization = (ImageTranslationInitialization)99, o => o.Beta2 = 1, o => o.CriticIterations = 0,
             o => o.GeneratorOrthogonalPenalty = double.PositiveInfinity, o => o.DiscriminatorOrthogonalPenalty = double.PositiveInfinity,
         })
         {

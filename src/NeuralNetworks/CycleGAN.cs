@@ -249,6 +249,8 @@ public partial class CycleGAN<T> : ImageTranslationModelLayoutBase<T>
             new TrainingObjective<T>(new[] { a, b }, data => GeneratorLoss(data[0], data[1]))
             {
                 Network = GeneratorAtoB,
+                Settings = TrainingObjective<T>.SettingsKey(_options.AdversarialLoss, _options.CycleWeightA, _options.CycleWeightB,
+                    _options.IdentityWeight),
                 Optimizer = _generatorOptimizer,
                 Parameters = () => Both(GeneratorAtoB, GeneratorBtoA),
                 OnLoss = loss => { _lastGeneratorLoss = loss; LastLoss = loss; },
@@ -258,6 +260,7 @@ public partial class CycleGAN<T> : ImageTranslationModelLayoutBase<T>
                 DiscriminatorLoss(DiscriminatorB, data[2], data[3])))
             {
                 Network = DiscriminatorA,
+                Settings = TrainingObjective<T>.SettingsKey(_options.AdversarialLoss),
                 Optimizer = _discriminatorOptimizer,
                 Parameters = () => Both(DiscriminatorA, DiscriminatorB),
                 OnLoss = loss => _lastDiscriminatorLoss = loss,

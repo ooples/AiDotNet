@@ -203,6 +203,32 @@ public class ProgressiveGANPaperTests
     }
 
     [Fact]
+    public void Training_WithTheWrongRank_IsRefusedWithTheExpectedShape()
+    {
+        var model = new ProgressiveGAN<double>(Small());
+        Assert.Throws<ArgumentException>(() => model.Train(Random(1, 2, 6), Random(2, 2, 1)));
+        Assert.Throws<ArgumentException>(() => model.Train(Random(1, 2, 6, 1), Random(2, 2, 1, 16, 16)));
+    }
+
+    [Fact]
+    public void Alpha_AtTheFirstSize_ChangesNothing()
+    {
+        double[] Train(double alpha)
+        {
+            var options = Small();
+            options.AutomaticGrowth = false;
+            options.GradientPenaltyWeight = 0;
+            options.Seed = 3;
+            var model = new ProgressiveGAN<double>(options);
+            model.Alpha = alpha;
+            model.Train(Random(1, 4, 6), Random(2, 4, 1, 16, 16));
+            return Flat(model.Generator).Concat(Flat(model.Discriminator)).ToArray();
+        }
+
+        Assert.Equal(Train(1.0), Train(0.5));
+    }
+
+    [Fact]
     public void PredictWithGradients_TracksTheLatentInput()
     {
         var model = new ProgressiveGAN<double>(Small());

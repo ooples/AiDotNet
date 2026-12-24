@@ -285,7 +285,7 @@ public class Pix2PixPaperTests
             o => o.Discriminator = (ImageTranslationDiscriminatorType)99, o => o.Normalization = (ImageTranslationNormalization)99,
             o => o.Initialization = (ImageTranslationInitialization)99, o => o.AdversarialLoss = (AdversarialLossType)99,
             o => o.L1Lambda = -1, o => o.ImageHeight = 30, o => o.UNetDepth = 4, o => o.DropoutRate = 1, o => o.DiscriminatorLayers = 6,
-            o => o.InitializationGain = 0, o => o.Beta1 = 1, o => o.DecayEpochs = -1, o => o.MaxGradNorm = -1, o => o.InputChannels = 0,
+            o => o.InitializationGain = 0, o => o.Beta1 = 1, o => o.DecayEpochs = -1, o => o.MaxGradNorm = double.NaN, o => o.InputChannels = 0,
         })
         {
             var options = Small();

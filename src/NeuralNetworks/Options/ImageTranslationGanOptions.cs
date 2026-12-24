@@ -178,7 +178,7 @@ public abstract class ImageTranslationGanOptions : ModelHyperparameterOptions
         RequireThat(Beta1 is >= 0.0 and < 1.0, nameof(Beta1), "must be at least 0 and below 1");
         RequireThat(Beta2 is >= 0.0 and < 1.0, nameof(Beta2), "must be at least 0 and below 1");
         RequireThat(DecayEpochs >= 0, nameof(DecayEpochs), "must be 0 or more");
-        RequireThat(MaxGradNorm >= 0.0 && !double.IsInfinity(MaxGradNorm), nameof(MaxGradNorm), "must be 0 or more");
+        RequireThat(!double.IsNaN(MaxGradNorm) && !double.IsInfinity(MaxGradNorm), nameof(MaxGradNorm), "must be finite; zero or less turns clipping off");
     }
 
     /// <summary>Throws for the setting <paramref name="name"/> unless <paramref name="valid"/>.</summary>

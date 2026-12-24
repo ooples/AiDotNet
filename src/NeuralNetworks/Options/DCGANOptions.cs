@@ -81,7 +81,7 @@ public class DCGANOptions : GanOptions
         Check(Beta1 is >= 0.0 and < 1.0, nameof(Beta1), "must be at least 0 and below 1");
         Check(Beta2 is >= 0.0 and < 1.0, nameof(Beta2), "must be at least 0 and below 1");
         Check(WeightDecay >= 0.0 && !double.IsInfinity(WeightDecay), nameof(WeightDecay), "must be finite and nonnegative");
-        Check(MaxGradNorm >= 0.0 && !double.IsInfinity(MaxGradNorm), nameof(MaxGradNorm), "must be finite and nonnegative");
+        Check(Enum.IsDefined(typeof(GanLatentDistribution), LatentDistribution), nameof(LatentDistribution), "must be a defined GanLatentDistribution value");
     }
 
     private static void Check(bool valid, string name, string range)

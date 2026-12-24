@@ -1022,14 +1022,17 @@ public partial class GenerativeAdversarialNetwork<T> : ImageGeneratorModelLayout
     internal string? GradientPenaltyEagerReason => UseAuxiliaryLoss && _useGradientPenalty
         ? "Gradient penalty differentiates a nested tape (createGraph: true)." : null;
 
-    // A compiled step uses the target shape to distinguish phases, for example a new resolution.
+    // A compiled step freezes the settings its objective reads, so each combination has its own plan (see
+    // ObjectiveTarget). The generator's step also reads those of feature matching.
     // The penalized critic needs a live tape for its inner derivative, even in models that
     // assemble their own objectives. Its optimizer keeps the moments of earlier compiled steps.
-    internal T TrainAdversarialStep(NeuralNetworkBase<T> network, Tensor<T> data, Tensor<T> target,
-        Func<Tensor<T>, Tensor<T>> objective)
+    internal T TrainAdversarialStep(NeuralNetworkBase<T> network, Tensor<T> data,
+        Func<Tensor<T>, Tensor<T>> objective, params object?[] settings)
         => ReferenceEquals(network, Discriminator) && GradientPenaltyEagerReason is { } reason
             ? network.TrainObjectiveFused(data, objective, eagerReason: reason)
-            : network.TrainCustomTapeStep(data, target, objective, static (value, _) => value);
+            : network.TrainCustomTapeStep(data, network.ObjectiveTarget(Training.TrainingObjective<T>.SettingsKey(settings)
+                + "/" + (ReferenceEquals(network, Generator) ? FeatureMatchingSettings : string.Empty)),
+                objective, static (value, _) => value);
 
     private Tensor<T> DiscriminatorLoss(Tensor<T> realImages, Tensor<T> fakeImages)
     {
@@ -1074,7 +1077,7 @@ public partial class GenerativeAdversarialNetwork<T> : ImageGeneratorModelLayout
         int[] noiseShape = noise._shape, realShape = realImages._shape;
         var deferred = Generator.TrainCustomTapeStepDeferred(
             matchFeatures ? StepInputPacking<T>.Pack(noise, realImages) : noise,
-            StepTarget,
+            Generator.ObjectiveTarget(FeatureMatchingSettings),
             data => matchFeatures
                 ? GeneratorLoss(StepInputPacking<T>.Slice(data, 0, noiseShape), realShape, StepInputPacking<T>.Slice(data, noise.Length, realShape))
                 : GeneratorLoss(data, realShape, null),
@@ -1121,6 +1124,11 @@ public partial class GenerativeAdversarialNetwork<T> : ImageGeneratorModelLayout
     }
 
     internal bool MatchesFeatures => UseAuxiliaryLoss && UseFeatureMatching;
+
+    /// <summary>What the generator's loss reads of feature matching; empty when it is off.</summary>
+    internal string FeatureMatchingSettings => MatchesFeatures
+        ? Training.TrainingObjective<T>.SettingsKey(FeatureMatchingWeight, NumOps.ToDouble(AuxiliaryLossWeight), FeatureLayers())
+        : string.Empty;
 
     /// <summary>The number of feature maps <see cref="FeatureMatchingLayers"/> can choose from.</summary>
     internal virtual int FeatureLayerCount => Discriminator.Layers.Count;

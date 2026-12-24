@@ -272,7 +272,8 @@ MODEL_NOTES = {
     "gru": GRU_NOTE,
     "gat": "One sample is the whole Cora-sized graph (2,708 nodes); run at --batch-size 1 --inference-batches 1. "
            "Dense masked attention on both sides.",
-    "dcgan": "One training step updates the discriminator then the generator; the loss is the discriminator's.",
+    "dcgan": "One training step updates the discriminator then the generator; the loss is the discriminator's. "
+             "Batch normalization epsilon 1e-8 on both sides, as the authors' code; results from before 2026-12-24 used 1e-5 here.",
     "wav2vec2-base": "Feature encoder frozen and LayerDrop 0 on both sides; CTC loss averaged per utterance (not "
                      "transformers' sum or target-length reduction).",
     "hifigan-v1": "One utterance per step: run at --batch-size 1. A step updates the discriminators then the "
@@ -1428,6 +1429,8 @@ def autocast_region(device: torch.device) -> contextlib.AbstractContextManager:
     return contextlib.nullcontext()
 
 DCGAN_LATENT, DCGAN_IMAGE = 100, 64
+# The epsilon of the authors' batchnorm (dcgan_code, lib/ops.py), which AiDotNet's DCGAN uses too; PyTorch defaults to 1e-5.
+DCGAN_EPSILON = 1e-8
 
 
 class DCGAN64(nn.Module):
@@ -1444,13 +1447,13 @@ class DCGAN64(nn.Module):
         super().__init__()
 
         def up(inputs: int, outputs: int) -> list[nn.Module]:
-            return [nn.ConvTranspose2d(inputs, outputs, 4, 2, 1, bias=False), nn.BatchNorm2d(outputs), nn.ReLU(True)]
+            return [nn.ConvTranspose2d(inputs, outputs, 4, 2, 1, bias=False), nn.BatchNorm2d(outputs, eps=DCGAN_EPSILON), nn.ReLU(True)]
 
         def down(inputs: int, outputs: int) -> list[nn.Module]:
-            return [nn.Conv2d(inputs, outputs, 4, 2, 1, bias=False), nn.BatchNorm2d(outputs), nn.LeakyReLU(0.2, True)]
+            return [nn.Conv2d(inputs, outputs, 4, 2, 1, bias=False), nn.BatchNorm2d(outputs, eps=DCGAN_EPSILON), nn.LeakyReLU(0.2, True)]
 
         self.generator = nn.Sequential(
-            nn.Linear(DCGAN_LATENT, 512 * 4 * 4, bias=False), nn.BatchNorm1d(512 * 4 * 4), nn.ReLU(True),
+            nn.Linear(DCGAN_LATENT, 512 * 4 * 4, bias=False), nn.BatchNorm1d(512 * 4 * 4, eps=DCGAN_EPSILON), nn.ReLU(True),
             nn.Unflatten(1, (512, 4, 4)),
             *up(512, 256), *up(256, 128), *up(128, 64), nn.ConvTranspose2d(64, 3, 4, 2, 1, bias=False), nn.Tanh())
         self.discriminator = nn.Sequential(

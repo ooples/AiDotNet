@@ -164,7 +164,7 @@ public class BigGANOptions : GanOptions
         Check(AverageStart >= 0, nameof(AverageStart), "must be 0 or more");
         Check(GeneratorOrthogonalPenalty >= 0.0 && !double.IsInfinity(GeneratorOrthogonalPenalty), nameof(GeneratorOrthogonalPenalty), "must be finite and nonnegative");
         Check(DiscriminatorOrthogonalPenalty >= 0.0 && !double.IsInfinity(DiscriminatorOrthogonalPenalty), nameof(DiscriminatorOrthogonalPenalty), "must be finite and nonnegative");
-        Check(MaxGradNorm >= 0.0 && !double.IsInfinity(MaxGradNorm), nameof(MaxGradNorm), "must be finite and nonnegative");
+        Check(Enum.IsDefined(typeof(ImageTranslationInitialization), Initialization), nameof(Initialization), "must be a defined ImageTranslationInitialization value");
         Check(AttentionResolutions is not null && AttentionResolutions.All(size => size > 0), nameof(AttentionResolutions), "must hold positive sizes");
     }
 

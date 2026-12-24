@@ -16367,7 +16367,9 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         // two layouts of the same length ([2, 8] + [2, 3] and [1, 16] + [1, 6]) would share a plan whose slices were
         // traced for the first. The target, which the loss never reads, carries the layout instead: a [1, k] row whose
         // k numbers this model's distinct layouts, so each layout gets its own plan and a repeated one reuses its plan.
-        var layoutTarget = new Tensor<T>(new[] { 1, DeclaredObjectiveLayoutCode(shapes) });
+        // The settings the loss reads are frozen into a plan like the layout, so they are numbered with it.
+        var layoutTarget = ObjectiveTarget(
+            string.Join(";", shapes.Select(shape => string.Join(",", shape))) + "/" + objective.Settings);
         return TrainCustomTapeStep(
             packed,
             layoutTarget,
@@ -16385,12 +16387,19 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
             eagerReason: objective.EagerReason);
     }
 
+    /// <summary>
+    /// The target of an objective that doesn't read its target: a <c>[1, k]</c> row, with k the number of
+    /// <paramref name="variant"/> among those this network has trained with. Compiled plans are cached by shape, so what a
+    /// trace freezes (a layout, a loss weight) must be part of the variant; a new variant's plan goes on with the
+    /// optimizer's moments.
+    /// </summary>
+    internal Tensor<T> ObjectiveTarget(string variant) => new(new[] { 1, DeclaredObjectiveLayoutCode(variant) });
+
     private Dictionary<string, int>? _declaredObjectiveLayouts;
 
-    // 1, 2, ... for each distinct list of part shapes a declared objective has packed on this model.
-    private int DeclaredObjectiveLayoutCode(int[][] shapes)
+    // 1, 2, ... for each distinct variant (part shapes and settings) of the objectives trained on this model.
+    private int DeclaredObjectiveLayoutCode(string layout)
     {
-        string layout = string.Join(";", shapes.Select(shape => string.Join(",", shape)));
         _declaredObjectiveLayouts ??= new Dictionary<string, int>(StringComparer.Ordinal);
         if (!_declaredObjectiveLayouts.TryGetValue(layout, out int code))
         {
