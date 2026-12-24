@@ -376,10 +376,12 @@ public partial class AdaBoostClassifier<T> : EnsembleClassifierBase<T>
         base.RegisterState(state);
         state.DeclareLayoutVersion("AdaBoostClassifier.$votes", 1, saved =>
         {
-            // 0.236.1 used votes for either setting. Weights that are all exactly 1 are SAMME.R's, from a later version.
+            // Both 0.236.1 and the first builds with softmax predate this marker. The release trained
+            // ordinary trees on resampled rows. The later weighted stumps have no per-tree random state,
+            // even when their votes and algorithm setting are indistinguishable from a released fit.
             if (saved < 1)
-                _countsVotes = Options.Algorithm != AdaBoostAlgorithm.SAMME_R || _estimatorWeights is not { Length: > 0 } weights
-                    || weights.ToArray().Any(weight => !NumOps.Equals(weight, NumOps.One));
+                _countsVotes = Estimators.Count > 0 &&
+                    Estimators.All(tree => tree is DecisionTreeClassifier<T> { HasTreeTrainingRandom: true });
         });
     }
 

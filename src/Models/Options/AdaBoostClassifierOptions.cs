@@ -71,6 +71,9 @@ public class AdaBoostClassifierOptions<T> : ClassifierOptions<T>
     /// The algorithm: SAMME or SAMME.R. Default is SAMME, as in scikit-learn.
     /// </value>
     /// <remarks>
+    /// <para><b>For Beginners:</b> The default, SAMME, asks each small tree to pick one class. More accurate
+    /// trees have more say. SAMME.R also considers how sure each tree is, which can be misleading when a tree
+    /// has seen very few examples of a class.</para>
     /// SAMME lets every weak learner vote for one class and weights the vote by the learner's accuracy.
     /// SAMME.R (Real) adds up the learners' log-probabilities instead. With single-split trees and more than two
     /// classes these are poor estimates, and it often predicts worse; scikit-learn has removed it.

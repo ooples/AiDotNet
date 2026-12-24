@@ -192,6 +192,164 @@ public class TreeRegressionReferenceTests
         Assert.Equal(expected, model.Predict(x).ToArray());
     }
 
+    [Fact]
+    public void Released_fixtures_cover_every_required_model()
+    {
+        // MemberData enumerates what is present, so a partial regeneration must fail separately.
+        string[] required =
+        {
+            "AdaBoostClassifier", "DARTClassifier", "DecisionTreeRegression", "DeepHit", "DeepSurv",
+            "ExplainableBoostingClassifier", "ExplainableBoostingClassifier/pairs",
+            "ExplainableBoostingMachineRegression", "ExplainableBoostingMachineRegression/pairs",
+            "GradientBoostingClassifier", "GradientBoostingClassifier/three classes", "GradientBoostingRegression",
+            "HistGradientBoostingClassifier", "HistGradientBoostingRegression", "M5ModelTree", "M5ModelTree/means",
+            "NGBoostClassifier", "NGBoostRegression", "QuantileRegressionForests", "RandomForestRegression",
+        };
+        Assert.All(required, name => Assert.Contains(name, Reference.Value.Released.Keys));
+    }
+
+    [Fact]
+    public void AdaBoost_distinguishes_released_votes_from_intermediate_SAMME_without_a_scoring_marker()
+    {
+        var x = ReleasedInputs();
+        var loaded = new AdaBoostClassifier<double>();
+        loaded.Deserialize(Unzip(Reference.Value.Released["AdaBoostClassifier"].File));
+        // At (0, -4) the released stumps vote for 2, 1, 0, 1 and 0. Sum their weights by class.
+        double[] shares = { 0.3521242059676394, 0.35681742231480423, 0.29105837171755644 };
+        void CheckVotes()
+        {
+            var scores = loaded.PredictProbabilities(x);
+            for (int c = 0; c < shares.Length; c++) Assert.Equal(shares[c], scores[0, c], 12);
+        }
+        CheckVotes();
+        loaded.Deserialize(loaded.Serialize());
+        CheckVotes();
+
+        var intermediate = new AdaBoostClassifier<double>(new AdaBoostClassifierOptions<double>
+        {
+            Algorithm = AdaBoostAlgorithm.SAMME, NEstimators = 1, Seed = 1,
+        });
+        intermediate.Train(x, new Vector<double>(Enumerable.Range(0, x.Rows).Select(i => x[i, 0] < 3 ? 0.0 : 1.0).ToArray()));
+        // A perfect binary stump gives scores (+1, -1), even though the estimator's weight is exactly one.
+        double p = 1.0 / (1.0 + Math.Exp(-2.0));
+        var bytes = RewriteEntry(intermediate.Serialize(), "AdaBoostClassifier.$votes");
+        loaded.Deserialize(RewriteEntry(bytes, "AdaBoostClassifier._countsVotes"));
+        Assert.Equal(p, loaded.PredictProbabilities(x)[0, 0], 12);
+        loaded.Deserialize(loaded.Serialize());
+        Assert.Equal(1.0 - p, loaded.PredictProbabilities(x)[0, 1], 12);
+    }
+
+    [Fact]
+    public void Released_histogram_classifier_lacks_split_gains_until_retrained()
+    {
+        var loaded = new HistGradientBoostingClassifier<double>();
+        loaded.Deserialize(Unzip(Reference.Value.Released["HistGradientBoostingClassifier"].File));
+        Assert.NotEmpty(loaded.GetActiveFeatureIndices());
+        Assert.Empty(loaded.GetFeatureImportance());
+        var copy = new HistGradientBoostingClassifier<double>();
+        copy.Deserialize(loaded.Serialize());
+        Assert.Empty(copy.GetFeatureImportance());
+
+        var x = ReleasedInputs();
+        copy.Train(x, new Vector<double>(Enumerable.Range(0, x.Rows).Select(i => x[i, 0] < 3 ? 0.0 : 1.0).ToArray()));
+        Assert.Equal(1.0, copy.GetFeatureImportance().Values.Sum(), 12);
+        loaded.Deserialize(RewriteEntry(copy.Serialize(), "HistGradientBoostingClassifier._missingSplitGains"));
+        Assert.Equal(1.0, loaded.GetFeatureImportance().Values.Sum(), 12);
+    }
+
+    [Theory]
+    [InlineData("_trees", "[null,{},{}]")]
+    [InlineData("_trees", "[{LeftChild:{}},{},{}]")]
+    [InlineData("_trees", "[{RightChild:{}},{},{}]")]
+    [InlineData("_trees", "[{LeftChild:{},RightChild:{},FeatureIndex:-1},{},{}]")]
+    [InlineData("_trees", "[{LeftChild:{},RightChild:{},FeatureIndex:2},{},{}]")]
+    [InlineData("_trees", "[{LeftChild:{},RightChild:{},BinThreshold:-1},{},{}]")]
+    [InlineData("_binBoundaries", "[null,[0.5]]")]
+    public void Incomplete_histogram_splits_are_rejected(string field, string json)
+    {
+        var payload = Unzip(Reference.Value.Released["HistGradientBoostingClassifier"].File);
+        var broken = RewriteEntry(payload, "HistGradientBoostingClassifier." + field, json);
+        Assert.Throws<InvalidDataException>(() => new HistGradientBoostingClassifier<double>().Deserialize(broken));
+    }
+
+    [Fact]
+    public void Histogram_threshold_past_the_final_edge_always_takes_the_left_child()
+    {
+        var payload = Unzip(Reference.Value.Released["HistGradientBoostingClassifier"].File);
+        var model = new HistGradientBoostingClassifier<double>();
+        model.Deserialize(RewriteEntry(payload, "HistGradientBoostingClassifier._trees",
+            "[{LeftChild:{LeafValue:2},RightChild:{LeafValue:-2},BinThreshold:999},{},{}]"));
+        var x = ReleasedInputs();
+        double[] first = model.PredictProbabilities(x).GetColumn(0).ToArray();
+        model.Deserialize(RewriteEntry(payload, "HistGradientBoostingClassifier._trees", "[{LeafValue:2},{},{}]"));
+        Assert.Equal(first, model.PredictProbabilities(x).GetColumn(0).ToArray());
+    }
+
+    [Fact]
+    public async Task Refused_released_quantile_forest_leaves_existing_fit_intact()
+    {
+        var (x, y) = Data("plain_data");
+        var model = new QuantileRegressionForests<double>(new QuantileRegressionForestsOptions
+        {
+            NumberOfTrees = 7, MaxDepth = 4, Seed = 2,
+        });
+        model.Train(x, y);
+        var expected = (await model.PredictQuantileAsync(x, 0.8)).ToArray();
+        var old = Unzip(Reference.Value.Released["QuantileRegressionForests"].File);
+        Assert.Throws<InvalidDataException>(() => model.Deserialize(old));
+        Assert.Equal(7, model.NumberOfTrees);
+        Assert.Equal(expected, (await model.PredictQuantileAsync(x, 0.8)).ToArray());
+    }
+
+    [Fact]
+    public async Task Headered_NGBoost_without_a_target_marker_replaces_a_released_fit()
+    {
+        var x = ReleasedInputs();
+        var model = new NGBoostRegression<double>(new NGBoostRegressionOptions<double> { NumberOfIterations = 3 });
+        model.Train(x, new Vector<double>(Enumerable.Range(0, x.Rows).Select(i => 70 + x[i, 0] - x[i, 1]).ToArray()));
+        var expected = model.Predict(x).ToArray();
+        var headered = RewriteEntry(model.Serialize(), "NGBoostRegression._standardizedTargets");
+        model.Deserialize(Unzip(Reference.Value.Released["NGBoostRegression"].File));
+        model.Deserialize(headered);
+        Assert.Equal(expected, model.Predict(x).ToArray());
+        Assert.Equal(x.Rows, (await model.PredictDistributionsAsync(x)).Length);
+    }
+
+    // Preserve the model body and every other entry. Omit one added field, or substitute a legacy JSON object.
+    private static byte[] RewriteEntry(byte[] file, string name, string? json = null)
+    {
+        using var input = new BinaryReader(new MemoryStream(file));
+        using var output = new MemoryStream();
+        using var writer = new BinaryWriter(output);
+        int start = file.Length - 8 - BitConverter.ToInt32(file, file.Length - 8);
+        writer.Write(input.ReadBytes(start));
+        int entries = input.ReadInt32();
+        writer.Write(json is null ? entries - 1 : entries);
+        int changed = 0;
+        for (int i = 0; i < entries; i++)
+        {
+            string key = input.ReadString();
+            byte[] data = input.ReadBytes(input.ReadInt32());
+            if (key == name)
+            {
+                changed++;
+                if (json is null) continue;
+                using var buffer = new MemoryStream();
+                using var replacement = new BinaryWriter(buffer);
+                replacement.Write(true);
+                replacement.Write(JToken.Parse(json).ToString(Formatting.None));
+                data = buffer.ToArray();
+            }
+            writer.Write(key);
+            writer.Write(data.Length);
+            writer.Write(data);
+        }
+        Assert.Equal(1, changed);
+        writer.Write(checked((int)output.Length - start));
+        writer.Write(BitConverter.ToInt32(file, file.Length - 4));
+        return output.ToArray();
+    }
+
     // Explainable boosting models with pairs load, but do not predict: see their own test.
     public static IEnumerable<object[]> ReleasedModels(bool refused) => Reference.Value.Released.Keys
         .Where(name => !name.EndsWith("/pairs", StringComparison.Ordinal) && RefusedReleasedModels.Contains(name) == refused).Select(name => new object[] { name });

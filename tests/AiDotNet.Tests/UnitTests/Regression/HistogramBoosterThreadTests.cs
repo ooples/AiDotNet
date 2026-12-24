@@ -78,6 +78,25 @@ public class HistogramBoosterThreadTests
         Assert.Equal(Probabilities(1), Probabilities(threads));
     }
 
+    [Fact]
+    public void Helper_trees_use_the_callers_scoped_engine()
+    {
+        int caller = Environment.CurrentManagedThreadId;
+        var limit = new ParallelOptions { MaxDegreeOfParallelism = 2 };
+        var engine = new CpuEngine();
+        using var scope = AiDotNetEngine.UseInCurrentContext(engine);
+        using var helperRan = new ManualResetEventSlim();
+        WorkSharing.For(2, limit, _ =>
+        {
+            if (Environment.CurrentManagedThreadId != caller)
+                helperRan.Set();
+            else if (WorkSharing.Threads(limit) > 1)
+                Assert.True(helperRan.Wait(TimeSpan.FromSeconds(20)), "A helper must execute one of the pieces.");
+            Assert.Same(engine, AiDotNetEngine.Current);
+        });
+        Assert.Equal(WorkSharing.Threads(limit) > 1, helperRan.IsSet);
+    }
+
     [Theory]
     [InlineData(1)]
     [InlineData(4)]

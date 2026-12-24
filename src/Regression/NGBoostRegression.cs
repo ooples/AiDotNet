@@ -123,6 +123,7 @@ public partial class NGBoostRegression<T> : AsyncDecisionTreeRegressionBase<T>
     protected override void RegisterState(AiDotNet.Models.ModelStateRegistry<T> state)
     {
         base.RegisterState(state);
+        state.ResetWhenAbsent("NGBoostRegression._standardizedTargets", () => _standardizedTargets = false);
         state.ResetWhenAbsent("NGBoostRegression._scalings", () => _scalings = new Vector<T>(0));
     }
 

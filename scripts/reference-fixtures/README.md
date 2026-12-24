@@ -111,16 +111,12 @@ for (int i = 0; i < 60; i++)
 var saved = new SortedDictionary<string, object>(StringComparer.Ordinal);
 void Add(string name, AiDotNet.Interfaces.IFullModel<double, Matrix<double>, Vector<double>> model, Vector<double> y)
 {
-    try
-    {
-        model.Train(x, y);
-        double[] expected = model.Predict(x).ToArray();
-        using var packed = new MemoryStream();
-        using (var zip = new GZipStream(packed, CompressionLevel.SmallestSize, leaveOpen: true)) zip.Write(model.Serialize());
-        saved[name] = new { file = Convert.ToBase64String(packed.ToArray()), expected };
-        Console.WriteLine($"{name} {packed.Length}");
-    }
-    catch (Exception e) { Console.WriteLine($"{name} FAILED {e}"); }
+    model.Train(x, y);
+    double[] expected = model.Predict(x).ToArray();
+    using var packed = new MemoryStream();
+    using (var zip = new GZipStream(packed, CompressionLevel.SmallestSize, leaveOpen: true)) zip.Write(model.Serialize());
+    saved[name] = new { file = Convert.ToBase64String(packed.ToArray()), expected };
+    Console.WriteLine($"{name} {packed.Length}");
 }
 
 // AdaBoost in that release could only be trained on the labels 0, 1, 2...
