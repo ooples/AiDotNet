@@ -432,8 +432,17 @@ public partial class UniVS<T> : Common.VideoSegmentationBase<T>, AiDotNet.Interf
     [Scratch]
     private readonly Dictionary<int, Tensor<T>> _corrections = [];
 
-    /// <summary>The pixel embedding <c>[D, h*w]</c> of <paramref name="frame"/>: the pixel decoder's stride-4 mask features.</summary>
-    private (Tensor<T> Embedding, int Height, int Width) EmbedFrame(Tensor<T> frame)
+    /// <summary>The backbone's coarsest features are 32 times smaller than the frame.</summary>
+    private const int Stride = 32;
+
+    /// <summary>
+    /// The pixel embedding <c>[D, h*w]</c> of <paramref name="frame"/>: the pixel decoder's stride-4 mask features.
+    /// <c>Frame</c> is the frame's own size when it was padded to multiples of 32, null when a network without this
+    /// structure (ONNX or custom layers) got it as it is.
+    /// </summary>
+    /// <remarks>Without padding, a frame of another size is resized by a factor other than 4 on the way back, which shifts
+    /// the mask. The paper doesn't say how such frames are tracked; the padding on both sides follows XMem.</remarks>
+    private (Tensor<T> Embedding, int Height, int Width, (int Height, int Width)? Frame) EmbedFrame(Tensor<T> frame)
     {
         if (frame is null) throw new ArgumentNullException(nameof(frame));
         var batched = frame.Rank == 4 ? frame : AddBatchDimension(frame);
@@ -442,7 +451,7 @@ public partial class UniVS<T> : Common.VideoSegmentationBase<T>, AiDotNet.Interf
         {
             var output = Predict(batched);
             int od = output.Shape[1], oh = output.Shape[2], ow = output.Shape[3];
-            return (Engine.Reshape(output, new[] { od, oh * ow }), oh, ow);
+            return (Engine.Reshape(output, new[] { od, oh * ow }), oh, ow, null);
         }
 
         SetTrainingMode(false);
@@ -450,12 +459,41 @@ public partial class UniVS<T> : Common.VideoSegmentationBase<T>, AiDotNet.Interf
         {
             var chained = Predict(batched);
             int cd = chained.Shape[1], ch = chained.Shape[2], cw = chained.Shape[3];
-            return (Engine.Reshape(chained, new[] { cd, ch * cw }), ch, cw);
+            return (Engine.Reshape(chained, new[] { cd, ch * cw }), ch, cw, null);
         }
 
-        var (features, _) = _network.Encode(batched);                                                             // [1, D, h, w]
+        var (features, _) = _network.Encode(Common.VideoMaskOps.PadToStride(batched, Stride));                    // [1, D, h, w]
         int d = features.Shape[1], h = features.Shape[2], w = features.Shape[3];
-        return (Engine.Reshape(features, new[] { d, h * w }), h, w);
+        return (Engine.Reshape(features, new[] { d, h * w }), h, w, (batched.Shape[2], batched.Shape[3]));
+    }
+
+    /// <summary>The masks <c>[O, H, W]</c> on the grid of the pixel embedding, padded as the frame was.</summary>
+    private Tensor<T> ToGrid(Tensor<T> masks, int h, int w, (int Height, int Width)? frame)
+    {
+        if (frame is { } size)
+        {
+            int o = masks.Shape[0];
+            var onFrame = Common.VideoTrackingOps.Resize(masks, size.Height, size.Width, InterpolateMode.Bilinear);
+            var padded = Common.VideoMaskOps.PadToStride(Engine.Reshape(onFrame, new[] { 1, o, size.Height, size.Width }), Stride);
+            masks = Engine.Reshape(padded, new[] { o, padded.Shape[2], padded.Shape[3] });
+        }
+
+        return Common.VideoTrackingOps.Resize(masks, h, w, InterpolateMode.Area);
+    }
+
+    /// <summary>Mask logits <c>[1, h, w]</c> on the grid of the pixel embedding, at the masks' size without the padding.</summary>
+    private Tensor<T> FromGrid(Tensor<T> logits, (int Height, int Width)? frame)
+    {
+        if (frame is { } size)
+        {
+            int height = Common.VideoMaskOps.Padded(size.Height, Stride), width = Common.VideoMaskOps.Padded(size.Width, Stride);
+            var padded = Common.VideoTrackingOps.Resize(logits, height, width, InterpolateMode.Bilinear);
+            var cropped = Common.VideoMaskOps.CropFromStride(
+                Engine.Reshape(padded, new[] { 1, 1, height, width }), size.Height, size.Width, Stride);
+            logits = Engine.Reshape(cropped, new[] { 1, size.Height, size.Width });
+        }
+
+        return Common.VideoTrackingOps.Resize(logits, _maskHeight, _maskWidth, InterpolateMode.Bilinear);
     }
 
     /// <summary>
@@ -528,9 +566,9 @@ public partial class UniVS<T> : Common.VideoSegmentationBase<T>, AiDotNet.Interf
     }
 
     /// <summary>Feeds the masks <c>[O, H, W]</c> back to the prompt memory as visual prompts.</summary>
-    private void RememberMasks(Tensor<T> embedding, Tensor<T> masks, int h, int w)
+    private void RememberMasks(Tensor<T> embedding, Tensor<T> masks, int h, int w, (int Height, int Width)? size)
     {
-        var small = Common.VideoTrackingOps.Resize(masks, h, w, InterpolateMode.Area);
+        var small = ToGrid(masks, h, w, size);
         for (int i = 0; i < _objectIds.Length; i++)
         {
             var mask = Engine.Reshape(Engine.TensorSlice(small, new[] { i, 0, 0 }, new[] { 1, h, w }), new[] { h * w });
@@ -551,15 +589,15 @@ public partial class UniVS<T> : Common.VideoSegmentationBase<T>, AiDotNet.Interf
         _objectIds = objectIds.ToArray();
         _promptMemory.Clear();
         _corrections.Clear();
-        var (embedding, h, w) = EmbedFrame(frame);
+        var (embedding, h, w, size) = EmbedFrame(frame);
         using var noGrad = new NoGradScope<T>();
-        RememberMasks(embedding, objectMasks, h, w);
+        RememberMasks(embedding, objectMasks, h, w, size);
     }
 
     /// <inheritdoc/>
     protected override VideoSegmentationResult<T> PropagateToFrameInternal(Tensor<T> frame, int frameIndex)
     {
-        var (embedding, h, w) = EmbedFrame(frame);
+        var (embedding, h, w, size) = EmbedFrame(frame);
         int o = _objectIds.Length, hm = _maskHeight, wm = _maskWidth;
         using var noGrad = new NoGradScope<T>();
         var rows = new Tensor<T>[o];
@@ -587,12 +625,12 @@ public partial class UniVS<T> : Common.VideoSegmentationBase<T>, AiDotNet.Interf
 
             var query = PromptQuery(Engine.TensorConcatenate(pool.ToArray(), 0));                          // [1, D]
             var logits = Engine.Reshape(Engine.TensorMatMul(query, embedding), new[] { 1, h, w });
-            rows[i] = Engine.TensorSigmoid(Common.VideoTrackingOps.Resize(logits, hm, wm, InterpolateMode.Bilinear));
+            rows[i] = Engine.TensorSigmoid(FromGrid(logits, size));
         }
 
         _corrections.Clear();
         var masks = o == 0 ? new Tensor<T>(new[] { 0, hm, wm }) : Engine.TensorConcatenate(rows, 0);
-        RememberMasks(embedding, masks, h, w);
+        RememberMasks(embedding, masks, h, w, size);
         var (confidences, visible) = Common.VideoTrackingOps.Statistics(masks);
         return new VideoSegmentationResult<T>
         {
