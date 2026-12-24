@@ -70,25 +70,25 @@ internal static class AutoMLDefaultCandidateModelsPolicy
                 {
                     AutoMLBudgetPreset.CI => new Type[]
                     {
-                        typeof(MultinomialLogisticRegression<>),
+                        typeof(LogisticRegression<>),
                         typeof(RandomForestClassifier<>)
                     },
                     AutoMLBudgetPreset.Fast => new Type[]
                     {
-                        typeof(MultinomialLogisticRegression<>),
+                        typeof(LogisticRegression<>),
                         typeof(RandomForestClassifier<>),
                         typeof(GradientBoostingClassifier<>)
                     },
                     AutoMLBudgetPreset.Thorough => new Type[]
                     {
-                        typeof(MultinomialLogisticRegression<>),
+                        typeof(LogisticRegression<>),
                         typeof(RandomForestClassifier<>),
                         typeof(GradientBoostingClassifier<>),
                         typeof(KNeighborsClassifier<>)
                     },
                     _ => new Type[]
                     {
-                        typeof(MultinomialLogisticRegression<>),
+                        typeof(LogisticRegression<>),
                         typeof(RandomForestClassifier<>),
                         typeof(GradientBoostingClassifier<>),
                         typeof(KNeighborsClassifier<>)

@@ -135,7 +135,7 @@ public class VisionModelContractRegressionTests
 
     private static ObjectDetectionOptions<double> Small() => new()
     {
-        Size = ModelSize.Nano, NumClasses = 5, InputSize = new[] { 64, 64 }, UsePretrained = false
+        Size = ModelSize.Nano, NumClasses = 5, InputSize = new[] { 64, 64 }
     };
 
     [Fact]

@@ -63,6 +63,9 @@ public partial class YOLOv11<T> : ObjectDetectorBase<T>, IDetectionTrainingModel
     /// <param name="options">Detection options.</param>
     public YOLOv11(ObjectDetectionOptions<T> options) : base(options)
     {
+        if (options.Backbone is { } backboneType && backboneType != BackboneType.CSPDarknet)
+            throw new ArgumentException($"YOLOv11 is defined with its own CSP backbone and cannot be built on {backboneType}.", nameof(options));
+
         // YOLO11's own architecture (yolo11.yaml): C3k2 stages, SPPF and C2PSA attention in the backbone,
         // C3k2 in the PAN neck. This was the YOLOv4/v5 CSPDarknet with an SPPF and a generic attention
         // block bolted onto every neck output, neither of which is YOLO11's design.
@@ -171,9 +174,9 @@ public partial class YOLOv11<T> : ObjectDetectorBase<T>, IDetectionTrainingModel
         var nmsResults = ApplyNms(candidateDetections, nmsThreshold);
 
         // Limit to max detections
-        if (nmsResults.Count > Options.MaxDetections)
+        if (nmsResults.Count > MaxDetections)
         {
-            return nmsResults.Take(Options.MaxDetections).ToList();
+            return nmsResults.Take(MaxDetections).ToList();
         }
 
         return nmsResults;

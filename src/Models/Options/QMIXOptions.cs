@@ -28,6 +28,7 @@ public class QMIXOptions<T> : ReinforcementLearningOptions<T>
     /// <summary>Creates the options with the paper's defaults.</summary>
     public QMIXOptions()
     {
+        LearningRate = MathHelper.GetNumericOperations<T>().FromDouble(5e-4);
         BatchSize = 32;
         ReplayBufferSize = 5000;
         TargetUpdateFrequency = 200;

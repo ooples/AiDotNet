@@ -39,6 +39,11 @@ namespace AiDotNet.AnomalyDetection.TimeSeries;
 /// Reference: Yeh, C.C.M., et al. (2016). "Matrix Profile I: All Pairs Similarity Joins for
 /// Time Series: A Unifying View." IEEE ICDM.
 /// </para>
+/// <para>
+/// <b>Saved files contain the training series.</b> It supplies the mean and standard deviation for value deviations.
+/// New windows are compared with training windows only when the new series is too short for a self-join.
+/// Do not share a saved detector when its training data is private.
+/// </para>
 /// </remarks>
 [ModelDomain(ModelDomain.MachineLearning)]
 [ModelDomain(ModelDomain.TimeSeries)]
