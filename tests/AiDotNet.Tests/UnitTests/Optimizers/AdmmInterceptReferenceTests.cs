@@ -55,6 +55,22 @@ public class AdmmInterceptReferenceTests
     }
 
     [Fact]
+    public void DefaultPenalty_IsAnL1OfStrengthOneTenth_WithAndWithoutOptions()
+    {
+        foreach (var optimizer in new[]
+                 {
+                     new ADMMOptimizer<double, Matrix<double>, Vector<double>>(null),
+                     new ADMMOptimizer<double, Matrix<double>, Vector<double>>(
+                         null, new ADMMOptimizerOptions<double, Matrix<double>, Vector<double>>()),
+                 })
+        {
+            var penalty = Assert.IsType<L1Regularization<double, Matrix<double>, Vector<double>>>(optimizer.ActiveRegularization);
+            Assert.Equal(0.1, penalty.GetOptions().Strength);
+            Assert.False(optimizer.RegularizationExplicitlyConfigured);
+        }
+    }
+
+    [Fact]
     public void ModelThatIsNotLinearInTheFeatures_IsRefusedWithTheCounts()
     {
         var optimizer = new ADMMOptimizer<double, Matrix<double>, Vector<double>>(

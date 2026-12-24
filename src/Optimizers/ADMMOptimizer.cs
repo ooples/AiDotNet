@@ -36,11 +36,6 @@ public partial class ADMMOptimizer<T, TInput, TOutput> : GradientBasedOptimizerB
     private int _iteration;
 
     /// <summary>
-    /// The regularization method used in the optimization.
-    /// </summary>
-    private IRegularization<T, TInput, TOutput> _regularization;
-
-    /// <summary>
     /// The auxiliary variable in ADMM algorithm.
     /// </summary>
     [AiDotNet.Attributes.Buffer]
@@ -71,10 +66,9 @@ public partial class ADMMOptimizer<T, TInput, TOutput> : GradientBasedOptimizerB
         IFullModel<T, TInput, TOutput>? model,
         ADMMOptimizerOptions<T, TInput, TOutput>? options = null,
         IEngine? engine = null)
-        : base(model, options ?? new())
+        : base(model, options ?? new ADMMOptimizerOptions<T, TInput, TOutput>())
     {
-        _options = options ?? new ADMMOptimizerOptions<T, TInput, TOutput>();
-        _regularization = _options.Regularization;
+        _options = (ADMMOptimizerOptions<T, TInput, TOutput>)GradientOptions;
         _z = Vector<T>.Empty();
         _u = Vector<T>.Empty();
 
@@ -105,10 +99,9 @@ public partial class ADMMOptimizer<T, TInput, TOutput> : GradientBasedOptimizerB
     /// Backs <see cref="CreateForFunction"/>: the same setup with no model.
     /// </summary>
     private ADMMOptimizer(ADMMOptimizerOptions<T, TInput, TOutput>? options)
-        : base(null, options ?? new())
+        : base(null, options ?? new ADMMOptimizerOptions<T, TInput, TOutput>())
     {
-        _options = options ?? new ADMMOptimizerOptions<T, TInput, TOutput>();
-        _regularization = _options.Regularization;
+        _options = (ADMMOptimizerOptions<T, TInput, TOutput>)GradientOptions;
         _z = Vector<T>.Empty();
         _u = Vector<T>.Empty();
 
@@ -334,10 +327,10 @@ public partial class ADMMOptimizer<T, TInput, TOutput> : GradientBasedOptimizerB
         // not an option: "changing Regularize would change every model that regularizes." L1's
         // Regularize IS its own prox (soft-thresholding), so that path already agrees and is untouched;
         // ElasticNet and custom regularizers keep their existing behaviour.
-        if (_regularization is L2Regularization<T, TInput, TOutput>)
+        if (Regularization is L2Regularization<T, TInput, TOutput>)
         {
             double rho = _options.Rho;
-            double strength = _regularization.GetOptions().Strength;
+            double strength = Regularization.GetOptions().Strength;
             double scaled = (rho > 0.0 && !double.IsInfinity(rho)) ? strength / rho : strength;
             return (Vector<T>)Engine.Multiply(xPlusU, NumOps.FromDouble(1.0 / (1.0 + scaled)));
         }
@@ -361,19 +354,19 @@ public partial class ADMMOptimizer<T, TInput, TOutput> : GradientBasedOptimizerB
             double rho = _options.Rho;
             if (!(rho > 0.0) || double.IsInfinity(rho))
             {
-                return _regularization;
+                return Regularization;
             }
 
             // Copy the configured options and override only Strength, so Type and L1Ratio survive — a
             // fresh RegularizationOptions would reset them and make GetOptions() describe a different
             // regularizer than the one being applied.
             var rescaled = ProximalGradientDescentOptimizer<T, TInput, TOutput>.CloneWithStrength(
-                _regularization.GetOptions(), _regularization.GetOptions().Strength / rho);
-            return _regularization switch
+                Regularization.GetOptions(), Regularization.GetOptions().Strength / rho);
+            return Regularization switch
             {
                 L1Regularization<T, TInput, TOutput> => new L1Regularization<T, TInput, TOutput>(rescaled),
                 L2Regularization<T, TInput, TOutput> => new L2Regularization<T, TInput, TOutput>(rescaled),
-                _ => _regularization,
+                _ => Regularization,
             };
         }
     }
@@ -479,33 +472,12 @@ public partial class ADMMOptimizer<T, TInput, TOutput> : GradientBasedOptimizerB
         if (options is ADMMOptimizerOptions<T, TInput, TOutput> admmOptions)
         {
             _options = admmOptions;
-            _regularization = GetRegularizationFromOptions(admmOptions);
+            Regularization = admmOptions.Regularization;
         }
         else
         {
             throw new ArgumentException("Invalid options type. Expected ADMMOptimizerOptions.");
         }
-    }
-
-    /// <summary>
-    /// Creates a regularization object based on the provided options.
-    /// </summary>
-    /// <param name="options">The ADMM optimizer options containing regularization settings.</param>
-    /// <returns>An instance of IRegularization&lt;T> based on the specified regularization type.</returns>
-    /// <remarks>
-    /// <para><b>For Beginners:</b> This method chooses the right kind of regularization based on your settings.
-    /// Regularization helps prevent overfitting, which is when a model performs well on training data but poorly on new data.
-    /// </para>
-    /// </remarks>
-    private IRegularization<T, TInput, TOutput> GetRegularizationFromOptions(ADMMOptimizerOptions<T, TInput, TOutput> options)
-    {
-        return options.RegularizationType switch
-        {
-            RegularizationType.L1 => new L1Regularization<T, TInput, TOutput>(new RegularizationOptions { Strength = options.RegularizationStrength }),
-            RegularizationType.L2 => new L2Regularization<T, TInput, TOutput>(new RegularizationOptions { Strength = options.RegularizationStrength }),
-            RegularizationType.ElasticNet => new ElasticNetRegularization<T, TInput, TOutput>(new RegularizationOptions { Strength = options.RegularizationStrength, L1Ratio = options.ElasticNetMixing }),
-            _ => new NoRegularization<T, TInput, TOutput>()
-        };
     }
 
     /// <summary>
@@ -537,7 +509,7 @@ public partial class ADMMOptimizer<T, TInput, TOutput> : GradientBasedOptimizerB
     protected override string GenerateGradientCacheKey(IFullModel<T, TInput, TOutput> model, TInput X, TOutput y)
     {
         var baseKey = base.GenerateGradientCacheKey(model, X, y);
-        return $"{baseKey}_ADMM_{_options.Rho}_{_regularization?.GetType().Name}_{_options.AbsoluteTolerance}_{_iteration}";
+        return $"{baseKey}_ADMM_{_options.Rho}_{Regularization.GetType().Name}_{_options.AbsoluteTolerance}_{_iteration}";
     }
 
     /// <inheritdoc />
