@@ -34,7 +34,7 @@ namespace AiDotNet.Kernels;
 /// - Good initialization: subset of training data or k-means centroids
 /// </para>
 /// </remarks>
-public class InducingPointKernel<T> : IKernelFunction<T>
+public class InducingPointKernel<T> : IKernelFunction<T>, IColumnKernel<T>
 {
     /// <summary>
     /// The base kernel function.
@@ -177,6 +177,16 @@ public class InducingPointKernel<T> : IKernelFunction<T>
         var (factor, info) = LinalgDispatch<T>.CholeskyEx(Tensor<T>.FromMatrix(_Kzz));
         _Lzz = info.GetFlatIndexValue(0) == 0 ? factor.ToMatrix() : CholeskyDecomposition(_Kzz);
         _matricesValid = true;
+    }
+
+    /// <inheritdoc/>
+    IKernelFunction<T> IColumnKernel<T>.SelectColumns(int[] active, int inputFeatures)
+    {
+        KernelColumnSelection.RequireFullWidth(this, _inducingPoints.Columns, active, inputFeatures);
+        return new InducingPointKernel<T>(
+            _baseKernel.SelectColumns(active, _inducingPoints.Columns),
+            InputFeatureSelection.Columns(Tensor<T>.FromMatrix(_inducingPoints), active).ToMatrix(),
+            _jitter);
     }
 
     /// <summary>

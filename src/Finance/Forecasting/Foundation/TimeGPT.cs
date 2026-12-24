@@ -76,7 +76,7 @@ namespace AiDotNet.Finance.Forecasting.Foundation;
 [ModelTask(ModelTask.Forecasting)]
 [ModelComplexity(ModelComplexity.High)]
 [ModelInput(typeof(Tensor<>), typeof(Tensor<>))]
-[ResearchPaper("TimeGPT-1", "https://arxiv.org/abs/2310.03589", Year = 2023, Authors = "Azul Garza, Max Mergenthaler-Canseco")]
+[ResearchPaper("TimeGPT-1", "https://arxiv.org/abs/2310.03589", Year = 2023, Authors = "Azul Garza, Cristian Challu, Max Mergenthaler-Canseco")]
 [PaperOptimizer(OptimizerKind.Adam,
                 Source = "Garza and Mergenthaler-Canseco 2023, Sec. 3: TimeGPT was trained using Adam "
                         + "with a learning rate decay strategy that reduced the rate to 12 percent of "
@@ -929,6 +929,8 @@ public partial class TimeGPT<T> : ForecastingModelBase<T>
     /// specific domain data can improve accuracy. Only a few hundred steps are typically needed.
     /// </para>
     /// </remarks>
+    /// <exception cref="InvalidOperationException">The model uses ONNX or has committed a fused training
+    /// plan whose optimizer state cannot be preserved across a temporary optimizer change.</exception>
     public void FineTune(List<Tensor<T>> trainingData, List<Tensor<T>> targets)
     {
         if (!_useNativeMode)
@@ -946,18 +948,18 @@ public partial class TimeGPT<T> : ForecastingModelBase<T>
         if (_fineTuningSteps <= 0)
             return;
 
-        var rand = RandomHelper.CreateSecureRandom();
+        var rand = _options.Seed is int seed
+            ? RandomHelper.CreateSeededRandom(seed)
+            : RandomHelper.CreateSecureRandom();
 
-        for (int step = 0; step < _fineTuningSteps; step++)
+        WithTemporaryTrainOptimizer(() => CreateRecipeOptimizer(_fineTuningLearningRate), () =>
         {
-            // Random sample from training data
-            int idx = rand.Next(trainingData.Count);
-            var input = trainingData[idx];
-            var target = targets[idx];
-
-            // Training step with reduced learning rate
-            Train(input, target);
-        }
+            for (int step = 0; step < _fineTuningSteps; step++)
+            {
+                int idx = rand.Next(trainingData.Count);
+                Train(trainingData[idx], targets[idx]);
+            }
+        });
     }
 
     /// <summary>

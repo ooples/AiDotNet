@@ -102,8 +102,8 @@ public partial class BaseClassesIntegrationTests
 
         var names = agent.FeatureNames;
         Assert.Equal(agent.FeatureCount, names.Length);
-        Assert.True(agent.IsFeatureUsed(0));
-        Assert.False(agent.IsFeatureUsed(agent.FeatureCount));
+        // An agent observes whole states, so it offers no selection of input columns.
+        Assert.False((object)agent is AiDotNet.Interfaces.IFeatureAware);
 
         var importance = agent.GetFeatureImportance();
         // ReinforcementLearningAgentBase.GetFeatureImportance returns an

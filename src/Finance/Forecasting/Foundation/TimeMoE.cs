@@ -96,6 +96,7 @@ public partial class TimeMoE<T> : TimeSeriesFoundationModelBase<T>
     private FoundationModelSize _modelSize;
     private int _numExperts;
     private int _numActiveExperts;
+    private double _routerAuxLossWeight;
 
     #endregion
 
@@ -115,8 +116,8 @@ public partial class TimeMoE<T> : TimeSeriesFoundationModelBase<T>
     public override bool IsChannelIndependent => true;
     /// <inheritdoc/>
     public override bool UseNativeMode => _useNativeMode;
-    /// <inheritdoc/>
-    public override FoundationModelSize ModelSize => _modelSize;
+    /// <summary>The published size this model is configured as.</summary>
+    public FoundationModelSize ModelSize => _modelSize;
     /// <inheritdoc/>
     public override int MaxContextLength => _contextLength;
     /// <inheritdoc/>
@@ -196,6 +197,63 @@ public partial class TimeMoE<T> : TimeSeriesFoundationModelBase<T>
         _modelSize = options.ModelSize;
         _numExperts = options.NumExperts;
         _numActiveExperts = options.NumActiveExperts;
+        _routerAuxLossWeight = options.RouterAuxLossWeight;
+        if (double.IsNaN(_routerAuxLossWeight) || double.IsInfinity(_routerAuxLossWeight) || _routerAuxLossWeight < 0)
+            throw new ArgumentOutOfRangeException(nameof(options), _routerAuxLossWeight,
+                "RouterAuxLossWeight must be finite and not negative.");
+    }
+
+    /// <inheritdoc/>
+    /// <remarks>
+    /// The router load-balancing loss of the published code (<c>load_balancing_loss_func</c> in
+    /// <c>modeling_time_moe.py</c>): over the tokens of all blocks together, N times the sum over the N experts of the
+    /// share of tokens sent to the expert times its mean router probability, weighted by
+    /// <see cref="TimeMoEOptions{T}.RouterAuxLossWeight"/>. It is smallest when the experts are used equally.
+    /// </remarks>
+    protected override Tensor<T>? ConsumeAuxiliaryTapeLoss()
+    {
+        var routing = TakeRoutingTotals(out double tokens);
+        return routing is { } totals ? RouterBalance(totals.Probabilities, totals.Selections, tokens) : null;
+    }
+
+    // The global balance is the dot product of the two sums. Per-segment dot
+    // products omit cross-block terms and give gradients the wrong scale.
+    internal override Tensor<T>? ConsumeCheckpointAuxiliary(out double count)
+    {
+        var routing = TakeRoutingTotals(out count);
+        return routing is { } totals
+            ? Engine.TensorConcatenate(new[] { totals.Probabilities, totals.Selections }, 0)
+            : null;
+    }
+
+    internal override Tensor<T> FinalizeCheckpointAuxiliary(Tensor<T> total, double count)
+        => RouterBalance(Engine.TensorNarrow(total, 0, 0, _numExperts),
+                         Engine.TensorNarrow(total, 0, _numExperts, _numExperts), count);
+
+    private (Tensor<T> Probabilities, Tensor<T> Selections)? TakeRoutingTotals(out double tokens)
+    {
+        Tensor<T>? probabilities = null;
+        Tensor<T>? selections = null;
+        tokens = 0;
+        foreach (var block in Layers.OfType<TimeMoEBlockLayer<T>>())
+        {
+            if (block.TakeRouting() is not { } routing) continue;
+            tokens += routing.Probabilities.Shape[0];
+            var probability = Engine.ReduceSum(routing.Probabilities, new[] { 0 }, keepDims: false);
+            var selection = Engine.ReduceSum(routing.Selection, new[] { 0 }, keepDims: false);
+            probabilities = probabilities is null ? probability : Engine.TensorAdd(probabilities, probability);
+            selections = selections is null ? selection : Engine.TensorAdd(selections, selection);
+        }
+
+        if (probabilities is null || selections is null || tokens == 0 || _routerAuxLossWeight == 0) return null;
+        return (probabilities, selections);
+    }
+
+    private Tensor<T> RouterBalance(Tensor<T> probabilities, Tensor<T> selections, double tokens)
+    {
+        var balance = Engine.ReduceSum(Engine.TensorMultiply(selections, probabilities), new[] { 0 }, keepDims: true);
+        return Engine.TensorMultiplyScalar(
+            Engine.Reshape(balance, new[] { 1 }), NumOps.FromDouble(_routerAuxLossWeight * _numExperts / (tokens * tokens)));
     }
 
     #endregion
@@ -424,8 +482,16 @@ public partial class TimeMoE<T> : TimeSeriesFoundationModelBase<T>
             addedBatchDim = true;
         }
 
-        foreach (var layer in Layers)
-            current = layer.Forward(current);
+        if (IsTrainingMode)
+        {
+            // Preserve the forecast's normalization while allowing the shared stack to checkpoint each segment.
+            current = ForwardForTrainingPrefix(current, Layers.Count);
+        }
+        else
+        {
+            foreach (var layer in Layers)
+                current = layer.Forward(current);
+        }
 
         if (addedBatchDim && current.Rank == 2 && current.Shape[0] == 1)
             current = Engine.Reshape(current, new[] { current.Shape[1] });

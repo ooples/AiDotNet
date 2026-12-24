@@ -1852,7 +1852,7 @@ public partial class ConvolutionalLayer<T> : LayerBase<T>, IShapeContract
         if (_kernelsGradient == null || (UseBias && _biasesGradient == null))
             return;
 
-        if (Engine is DirectGpuTensorEngine gpuEngine)
+        if (DeviceKernelEngine is { } gpuEngine)
         {
             float lr = (float)NumOps.ToDouble(learningRate);
 
@@ -1891,7 +1891,7 @@ public partial class ConvolutionalLayer<T> : LayerBase<T>, IShapeContract
         // Notify engine that parameters have changed (for GPU cache invalidation if needed)
         // Note: SgdMomentumUpdateGpu updates in-place on GPU, so cache is valid but CPU is stale.
         // We keep using GPU buffers for forward pass.
-        if (!(Engine is DirectGpuTensorEngine))
+        if (DeviceKernelEngine is null)
         {
             Engine.InvalidatePersistentTensor(_kernels);
             Engine.InvalidatePersistentTensor(_biases);

@@ -4,6 +4,7 @@ using System.IO;
 using System.Linq;
 using System.Text.Json;
 using System.Threading.Tasks;
+using AiDotNet.Models.Options;
 using AiDotNet.NeuralNetworks.Layers;
 using AiDotNet.Tensors.Engines;
 using AiDotNet.Tensors.Engines.Autodiff;
@@ -41,15 +42,17 @@ public class ChronosReferenceTests
 
     private static bool[] Bools(JsonElement e) => e.EnumerateArray().Select(v => v.GetBoolean()).ToArray();
 
-    private static ChronosConfiguration Configuration(int topK = 50, int samples = 20) =>
-        new(ContextLength: 12, PredictionLength: 4, NumTokens: 64, LowLimit: -15, HighLimit: 15, ModelDim: 16,
-            FeedForwardDim: 32, KeyValueDim: 8, Heads: 2, Layers: 2, Dropout: 0, RelativeBuckets: 8, RelativeMaxDistance: 16,
-            NumSamples: samples, Temperature: 1, TopK: topK, TopP: 1);
+    private static ChronosT5Settings Settings(int topK = 50, int samples = 20) => new()
+    {
+        ContextLength = 12, PredictionLength = 4, NumTokens = 64, LowLimit = -15, HighLimit = 15, ModelDim = 16,
+        FeedForwardDim = 32, KeyValueDim = 8, NumHeads = 2, NumLayers = 2, RelativeAttentionBuckets = 8,
+        RelativeAttentionMaxDistance = 16, NumSamples = samples, Temperature = 1, TopK = topK, TopP = 1,
+    };
 
-    private static (ChronosT5<double> core, List<LayerBase<double>> layers) Core(JsonElement state, ChronosConfiguration configuration)
+    private static (ChronosT5<double> core, List<LayerBase<double>> layers) Core(JsonElement state, ChronosT5Settings settings)
     {
         var layers = new List<LayerBase<double>>();
-        var core = new ChronosT5<double>(AiDotNetEngine.Current, layers, configuration);
+        var core = new ChronosT5<double>(AiDotNetEngine.Current, layers, settings, dropoutRate: 0);
         core.LoadTorchWeights((name, shape) =>
         {
             var v = Values(state.GetProperty(name));
@@ -99,7 +102,7 @@ public class ChronosReferenceTests
     {
         await Task.Yield();
         var f = Fixture();
-        var (core, layers) = Core(f.GetProperty("state"), Configuration());
+        var (core, layers) = Core(f.GetProperty("state"), Settings());
         var series = Values(f.GetProperty("series"));
         var windows = new List<(double[] Context, double[] Future)>
         {
@@ -133,7 +136,7 @@ public class ChronosReferenceTests
     {
         await Task.Yield();
         var f = Fixture();
-        var (core, _) = Core(f.GetProperty("generator_state"), Configuration(topK: 1, samples: 2));
+        var (core, _) = Core(f.GetProperty("generator_state"), Settings(topK: 1, samples: 2));
         var context = Values(f.GetProperty("series")).Take(16).ToArray();
         var scale = core.Tokenizer.Context(context).Scale;
         var expected = Ints(f.GetProperty("generated")).Select(t => core.Tokenizer.Value(t, scale)).ToArray();
