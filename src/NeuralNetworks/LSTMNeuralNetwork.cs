@@ -134,15 +134,13 @@ public partial class LSTMNeuralNetwork<T> : SequenceModelLayoutBase<T>
         IActivationFunction<T>? inputGateActivation = null,
         IActivationFunction<T>? cellGateActivation = null,
         IActivationFunction<T>? outputGateActivation = null,
-        LSTMOptions? options = null,
-        IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null) :
+        LSTMOptions? options = null) :
         base(architecture, lossFunction ?? NeuralNetworkHelper<T>.GetDefaultLossFunction(architecture.TaskType),
             (options ??= new LSTMOptions()).MaxGradNorm)
     {
         _options = options ?? new LSTMOptions();
         _options.Validate();
         Options = _options;
-        _optimizer = optimizer;
 
         var cell = SameActivation<IActivationFunction<T>>(new TanhActivation<T>(), "cell and output",
             cellGateActivation, outputActivation);
@@ -151,6 +149,23 @@ public partial class LSTMNeuralNetwork<T> : SequenceModelLayoutBase<T>
         _createLstm = hiddenSize => new LSTMLayer<T>(hiddenSize, cell, gate);
 
         InitializeLayers();
+    }
+
+    /// <summary>
+    /// Creates an LSTM with a supplied optimizer. The scalar cell activation also applies to the output,
+    /// and the forget, input and output gates share the gate activation.
+    /// </summary>
+    public LSTMNeuralNetwork(
+        IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer,
+        NeuralNetworkArchitecture<T> architecture,
+        ILossFunction<T>? lossFunction,
+        IActivationFunction<T>? cellActivation,
+        IActivationFunction<T>? gateActivation,
+        LSTMOptions? options)
+        : this(architecture, lossFunction, cellActivation, gateActivation, gateActivation,
+            cellActivation, gateActivation, options)
+    {
+        _optimizer = optimizer;
     }
 
     /// <summary>
@@ -208,15 +223,13 @@ public partial class LSTMNeuralNetwork<T> : SequenceModelLayoutBase<T>
         IVectorActivationFunction<T>? inputGateVectorActivation = null,
         IVectorActivationFunction<T>? cellGateVectorActivation = null,
         IVectorActivationFunction<T>? outputGateVectorActivation = null,
-        LSTMOptions? options = null,
-        IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null) :
+        LSTMOptions? options = null) :
         base(architecture, lossFunction ?? NeuralNetworkHelper<T>.GetDefaultLossFunction(architecture.TaskType),
             (options ??= new LSTMOptions()).MaxGradNorm)
     {
         _options = options ?? new LSTMOptions();
         _options.Validate();
         Options = _options;
-        _optimizer = optimizer;
 
         var cell = SameActivation<IVectorActivationFunction<T>>(new TanhActivation<T>(), "cell and output",
             cellGateVectorActivation, outputVectorActivation);
@@ -231,7 +244,24 @@ public partial class LSTMNeuralNetwork<T> : SequenceModelLayoutBase<T>
         InitializeLayers();
     }
 
-    private protected override double? DefaultLearningRate => _options.LearningRate;
+    /// <summary>
+    /// Creates an LSTM with a supplied optimizer. The vector cell activation also applies to the output,
+    /// and the forget, input and output gates share the gate activation.
+    /// </summary>
+    public LSTMNeuralNetwork(
+        IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer,
+        NeuralNetworkArchitecture<T> architecture,
+        ILossFunction<T>? lossFunction,
+        IVectorActivationFunction<T>? cellVectorActivation,
+        IVectorActivationFunction<T>? gateVectorActivation,
+        LSTMOptions? options)
+        : this(architecture, lossFunction, cellVectorActivation, gateVectorActivation, gateVectorActivation,
+            cellVectorActivation, gateVectorActivation, options)
+    {
+        _optimizer = optimizer;
+    }
+
+    private protected override double? DefaultBaseOptimizerLearningRate => _options.LearningRate;
 
     // An LSTM layer has one activation for its cell values and one for its three gates.
     private static TActivation SameActivation<TActivation>(TActivation standard, string places, params TActivation?[] given)

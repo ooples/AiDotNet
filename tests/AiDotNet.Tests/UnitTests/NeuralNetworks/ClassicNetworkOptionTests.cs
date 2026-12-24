@@ -82,8 +82,10 @@ public class ClassicNetworkOptionTests
         await Task.Yield();
         IGradientBasedOptimizer<double, Tensor<double>, Tensor<double>> Optimizer() => new AdamOptimizer<double, Tensor<double>, Tensor<double>>(
             null, new AdamOptimizerOptions<double, Tensor<double>, Tensor<double>> { InitialLearningRate = 0.03 });
-        Assert.Equal(0.03, FirstStep(new LSTMNeuralNetwork<double>(Architecture(), outputActivation: null,
-            options: new LSTMOptions { HiddenSize = 4 }, optimizer: Optimizer())), 0.0003);
+        Assert.Equal(0.03, FirstStep(new LSTMNeuralNetwork<double>(Optimizer(), Architecture(), lossFunction: null,
+            cellActivation: null, gateActivation: null, options: new LSTMOptions { HiddenSize = 4 })), 0.0003);
+        Assert.Equal(0.03, FirstStep(new LSTMNeuralNetwork<double>(Optimizer(), Architecture(), lossFunction: null,
+            cellVectorActivation: null, gateVectorActivation: null, options: new LSTMOptions { HiddenSize = 4 })), 0.0003);
         Assert.Equal(0.03, FirstStep(new RecurrentNeuralNetwork<double>(Architecture(),
             options: new RecurrentNeuralNetworkOptions { HiddenSize = 4 }, optimizer: Optimizer())), 0.0003);
     }

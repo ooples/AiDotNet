@@ -594,7 +594,9 @@ public partial class DigitCapsuleLayer<T> : LayerBase<T>, IShapeContract
         var output = TensorAllocator.Rent<T>([batchSize, _numClasses, _outputCapsuleDimension]);
 
         var softmaxActivation = new SoftmaxActivation<T>();
-        var biasExpanded = HasBias ? Engine.Reshape(_biases, [1, _numClasses, _outputCapsuleDimension]) : null;
+        var biasExpanded = HasBias
+            ? Engine.TensorBroadcastTo(Engine.Reshape(_biases, [1, _numClasses, _outputCapsuleDimension]), output._shape)
+            : null;
         for (int iteration = 0; iteration < _routingIterations; iteration++)
         {
             var routingWeights = softmaxActivation.Activate(couplings); // [B,I,C]
@@ -606,7 +608,7 @@ public partial class DigitCapsuleLayer<T> : LayerBase<T>, IShapeContract
 
             // activation - SquashActivation expects 2D [numCapsules, capsuleDim]
             // weightedSum is [B, C, outDim], reshape to [B*C, outDim] for activation
-            if (biasExpanded is not null) weightedSum = Engine.TensorBroadcastAdd(weightedSum, biasExpanded);
+            if (biasExpanded is not null) weightedSum = Engine.TensorAdd(weightedSum, biasExpanded);
             var flatWeightedSum = Engine.Reshape(weightedSum, [batchSize * _numClasses, _outputCapsuleDimension]);
             var flatActivated = ApplyActivation(flatWeightedSum);
             var activated = Engine.Reshape(flatActivated, [batchSize, _numClasses, _outputCapsuleDimension]);

@@ -424,13 +424,13 @@ public partial class CapsuleNetwork<T> : ImageClassifierModelLayoutBase<T>, IDia
         int classes = Architecture.OutputSize;
         if (labels.Length == batch * classes)
         {
-            var values = labels.AsSpan();
+            var values = ConversionsHelper.ToDoubles<T>(labels.AsSpan());
             for (int row = 0; row < batch; row++)
             {
                 int selected = 0;
                 for (int column = 0; column < classes; column++)
                 {
-                    double value = NumOps.ToDouble(values[row * classes + column]);
+                    double value = values[row * classes + column];
                     if (value == 1.0) selected++;
                     else if (value != 0.0)
                         throw new ArgumentException($"One-hot row {row} contains a value other than 0 or 1.", nameof(labels));

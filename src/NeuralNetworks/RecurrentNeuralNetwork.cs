@@ -132,7 +132,7 @@ public partial class RecurrentNeuralNetwork<T> : SequenceModelLayoutBase<T>
         InitializeRecurrentLayers();
     }
 
-    private protected override double? DefaultLearningRate => _options.LearningRate;
+    private protected override double? DefaultBaseOptimizerLearningRate => _options.LearningRate;
 
     /// <inheritdoc />
     protected override void RegisterState(AiDotNet.Models.ModelStateRegistry<T> state)
