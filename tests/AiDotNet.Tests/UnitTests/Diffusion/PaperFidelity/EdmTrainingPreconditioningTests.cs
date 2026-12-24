@@ -2,6 +2,7 @@ using System;
 using System.Linq;
 using AiDotNet.Diffusion.Schedulers;
 using AiDotNet.Diffusion.TextToImage;
+using AiDotNet.Enums;
 using AiDotNet.Interfaces;
 using AiDotNet.Tensors.LinearAlgebra;
 using Xunit;
@@ -26,6 +27,9 @@ public class EdmTrainingPreconditioningTests
                 new[] { timestep });
 
         public double ModelTimestep(int timestep) => TrainingModelTimestep(timestep);
+
+        public double Target(int timestep) => ComputeTrainingTarget(
+            new Vector<double>(new[] { 1.0 }), new Vector<double>(new[] { 0.0 }), timestep)[0];
     }
 
     [Fact]
@@ -103,6 +107,39 @@ public class EdmTrainingPreconditioningTests
 
         Assert.True(noisePerfect > ceiling * noiseUntrained, $"{noisePerfect / noiseUntrained:F2} times the start");
         Assert.True(lossNegated > ceiling * lossUntrained, $"{lossNegated / lossUntrained:F2} times the start");
+    }
+
+    [Theory]
+    [InlineData(DiffusionPredictionType.Epsilon, true)]
+    [InlineData(DiffusionPredictionType.Sample, true)]
+    [InlineData(DiffusionPredictionType.VPrediction, true)]
+    [InlineData(DiffusionPredictionType.VPrediction, false)]
+    public void EulerTraining_UsesTheTrainingTableAndNativeTarget(DiffusionPredictionType type, bool karras)
+    {
+        var config = new SchedulerConfig<double>(1000, 0.00085, 0.012, BetaSchedule.ScaledLinear,
+            clipSample: false, predictionType: type);
+        var scheduler = new EulerDiscreteScheduler<double>(config, karras, 0.002, 700.0, continuousTimesteps: true);
+        using var model = new Probe(scheduler);
+        double alpha = scheduler.GetAlphaCumulativeProduct(0);
+        double expected = type == DiffusionPredictionType.VPrediction ? -Math.Sqrt(1.0 - alpha)
+            : type == DiffusionPredictionType.Sample ? 1.0 : 0.0;
+        Assert.Null(model.Pair(new[] { 1.0 }, new[] { 0.0 }, 0));
+        Assert.Equal(expected, model.Target(0), 12);
+        double time = model.ModelTimestep(0);
+        scheduler.SetTimesteps(25);
+        Assert.Equal(time, model.ModelTimestep(0), 12);
+        Assert.Equal(expected, model.Target(0), 12);
+    }
+
+    [Fact]
+    public void InvertedFlow_TrainingTimeIsIndependentOfInference()
+    {
+        var scheduler = new FlowMatchingScheduler<double>(SchedulerConfig<double>.CreateRectifiedFlow()) { InvertSigmas = true };
+        using var model = new Probe(scheduler);
+        Assert.Equal(1.0, model.ModelTimestep(0));
+        scheduler.SetTimesteps(1000);
+        Assert.Equal(1.0, model.ModelTimestep(0));
+        Assert.Equal(0.999, ((IContinuousModelTimesteps)scheduler).ModelTimestep(0), 10);
     }
 
     [Fact]

@@ -244,9 +244,48 @@ internal static class FlowMatching<T>
         return Engine.TensorMultiply(Engine.TensorMultiplyScalar(x, NumOps.FromDouble(0.5)), Engine.TensorAddScalar(erf, NumOps.One));
     }
 
+    /// <summary>
+    /// GMA's content-only <c>Attention</c> (one head): <c>to_qk</c> splits into q and k of
+    /// <paramref name="headDim"/> channels each and the result is <c>softmax(extraScale q k^T / sqrt(headDim))</c>, [B, N, N].
+    /// </summary>
+    internal static Tensor<T> ContextAttention(ConvolutionalLayer<T> toQueryKey, Tensor<T> inp, int headDim, double extraScale = 1.0)
+    {
+        int b = inp.Shape[0], h = inp.Shape[2], w = inp.Shape[3];
+        int n = h * w;
+        var qk = toQueryKey.Forward(inp);
+        var q = Engine.TensorPermute(Engine.Reshape(Engine.TensorNarrow(qk, 1, 0, headDim), [b, headDim, n]), [0, 2, 1]).Contiguous();
+        var k = Engine.Reshape(Engine.TensorNarrow(qk, 1, headDim, headDim), [b, headDim, n]).Contiguous();
+        q = Engine.TensorMultiplyScalar(q, NumOps.FromDouble(extraScale / Math.Sqrt(headDim)));
+        return Engine.Softmax(Engine.BatchMatMul(q, k), axis: -1);
+    }
+
+    /// <summary>GMA's <c>Aggregate</c> without the residual: <c>attention · to_v(x)</c>, [B, C, H, W].</summary>
+    internal static Tensor<T> Aggregate(ConvolutionalLayer<T> toValue, Tensor<T> attention, Tensor<T> x)
+    {
+        var v = toValue.Forward(x);
+        int b = v.Shape[0], c = v.Shape[1], h = v.Shape[2], w = v.Shape[3];
+        var tokens = Engine.TensorPermute(Engine.Reshape(v, [b, c, h * w]), [0, 2, 1]).Contiguous();
+        var output = Engine.BatchMatMul(attention, tokens);
+        return Engine.Reshape(Engine.TensorPermute(output, [0, 2, 1]).Contiguous(), [b, c, h, w]);
+    }
+
+    /// <summary>A learned scalar read as a [1, 1, 1, 1] tensor (GMA's <c>gamma</c>), stored in a 1x1 bias-free dense layer.</summary>
+    internal static Tensor<T> Scalar(DenseLayer<T> holder)
+        => Engine.Reshape(holder.Forward(Tensor<T>.CreateDefault([1, 1], NumOps.One)), [1, 1, 1, 1]);
+
+    /// <summary>A 1x1 bias-free dense layer holding one learned scalar.</summary>
+    internal static DenseLayer<T> ScalarHolder()
+    {
+        // Materialize GMA's zero gate before any forward. Inspecting parameters must never reset it.
+        var holder = new DenseLayer<T>(1, (IActivationFunction<T>)new IdentityActivation<T>(), biasMode: BiasMode.Never);
+        _ = holder.Forward(Tensor<T>.CreateDefault([1, 1], NumOps.One));
+        holder.SetParameters(new Vector<T>(1));
+        return holder;
+    }
+
     /// <summary>Linear projection without bias, as GMFlow's attention projections are declared.</summary>
-    internal static DenseLayer<T> Linear(int outputs, bool bias = false)
-        => new(outputs, (IActivationFunction<T>)new IdentityActivation<T>(), biasMode: bias ? BiasMode.Always : BiasMode.Never);
+    internal static DenseLayer<T> Linear(int outputs, bool bias = false, IInitializationStrategy<T>? init = null)
+        => new(outputs, (IActivationFunction<T>)new IdentityActivation<T>(), init, biasMode: bias ? BiasMode.Always : BiasMode.Never);
 }
 
 /// <summary>

@@ -35,6 +35,10 @@ namespace AiDotNet.Optimizers;
 /// </remarks>
 public class ScheduleFreeAdamWOptimizer<T, TInput, TOutput> : GradientBasedOptimizerBase<T, TInput, TOutput>
 {
+    /// <inheritdoc/>
+    /// <remarks>This optimizer's update is not proportional to one learning rate per parameter.</remarks>
+    internal override bool SupportsLearningRatePerParameter => false;
+
     private ScheduleFreeAdamWOptimizerOptions<T, TInput, TOutput> _options
         => (ScheduleFreeAdamWOptimizerOptions<T, TInput, TOutput>)Options;
 
@@ -94,8 +98,6 @@ public class ScheduleFreeAdamWOptimizer<T, TInput, TOutput> : GradientBasedOptim
         double beta = _options.Interpolation;
         double beta2 = _options.Beta2;
         double epsilon = _options.Epsilon;
-        double decay = _options.WeightDecay;
-        bool applyWeightDecay = double.IsNaN(decay) || Math.Abs(decay) > 0.0;
         double gamma = StepSize(_tapeStep);
 
         // Equal-weighted averaging: c = 1/t makes x the running mean of every z so far.
@@ -112,6 +114,8 @@ public class ScheduleFreeAdamWOptimizer<T, TInput, TOutput> : GradientBasedOptim
             if (SparseEmbeddingOptimizerHelpers.TryGetEffectiveGradient(
                     context, param, Engine, out var gradient))
             {
+                double decay = WeightDecayOf(param, _options.WeightDecay);
+                bool applyWeightDecay = double.IsNaN(decay) || Math.Abs(decay) > 0.0;
                 StepParameter(
                     param, gradient, beta, beta2, epsilon, decay, applyWeightDecay, gamma, c, gpuResident);
             }

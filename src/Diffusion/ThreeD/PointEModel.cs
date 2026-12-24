@@ -322,6 +322,7 @@ public partial class PointEModel<T> : ThreeDDiffusionModelBase<T>
     /// <summary>
     /// Returns the denoised sample unchanged (it is not an image latent); image latents still decode through the image VAE.
     /// </summary>
+    /// <exception cref="ArgumentException">The tensor is neither a sample of this model nor an image latent.</exception>
     /// <remarks>
     /// Point-E (Nichol et al., 2022) diffuses the coloured point cloud itself (XYZ + RGB per point); there is no latent
     /// autoencoder in its pipeline, so the denoised sample already is the output. The <see cref="VAE"/> only encodes conditioning images, and it reads 4-channel latents, so routing a
@@ -335,6 +336,7 @@ public partial class PointEModel<T> : ThreeDDiffusionModelBase<T>
         int imageLatentChannels = VAE.LatentChannels;
         if (latent.Rank == 4 && latent.Shape[1] == imageLatentChannels && imageLatentChannels != LatentChannels)
             return base.DecodeFromLatent(latent);
+        RequireOwnSample(latent);
         return latent;
     }
 
