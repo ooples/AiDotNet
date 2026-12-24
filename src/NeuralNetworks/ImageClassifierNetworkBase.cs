@@ -207,7 +207,6 @@ public abstract class ImageClassifierNetworkBase<T> : ImageClassifierModelLayout
     protected override Tensor<T> PredictCore(Tensor<T> input)
     {
         SetTrainingMode(false);
-        using var _ = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
         // #1622 verify-then-trust compiled gate; no-op unless acceleration is engaged.
         return Accelerate(input, () => Forward(input));
     }
