@@ -1,0 +1,72 @@
+{
+  "model": "AiDotNet.TransferLearning.DomainAdaptation.DeepCoralClassifier`1",
+  "status": "NotYetVerified",
+  "done": false,
+  "points": {
+    "output": {
+      "proven": true,
+      "tests": [
+        "AiDotNet.Tests.ModelDone.DeepCoralModelDoneTests.Probabilities_MatchThePapersNetwork"
+      ],
+      "fixtures": [
+        {
+          "path": "tests/AiDotNet.Tests/TransferLearning/ReferenceData/deep_coral_reference.json",
+          "sha256": "1dc5553b958b7c7a6a762a985578a0be543cc997ea305ce25d83b6a929a2a969",
+          "referenceKind": "paper"
+        }
+      ]
+    },
+    "trainingStep": {
+      "proven": true,
+      "tests": [
+        "AiDotNet.Tests.ModelDone.DeepCoralModelDoneTests.TrainingStep_MatchesThePapersObjective"
+      ],
+      "fixtures": [
+        {
+          "path": "tests/AiDotNet.Tests/TransferLearning/ReferenceData/deep_coral_reference.json",
+          "sha256": "1dc5553b958b7c7a6a762a985578a0be543cc997ea305ce25d83b6a929a2a969",
+          "referenceKind": "paper"
+        }
+      ]
+    },
+    "options": {
+      "proven": false,
+      "missing": [
+        "DecisionThreshold: not measured"
+      ],
+      "exempt": [
+        "TaskType"
+      ]
+    },
+    "features": {
+      "proven": true,
+      "tests": [
+        "AiDotNet.Tests.ModelDone.DeepCoralModelDoneTests.TrainingStep_MatchesThePapersObjective"
+      ]
+    },
+    "builder": {
+      "proven": true,
+      "tests": [
+        "AiDotNet.Tests.ModelDone.DeepCoralModelDoneTests.Builder_TrainsPredictsSavesLoadsAndClones"
+      ]
+    },
+    "speed": {
+      "proven": false,
+      "missing": [
+        "no signed speed receipt"
+      ]
+    },
+    "lists": {
+      "proven": false,
+      "missing": [
+        "OptionsFidelityBaselines.cs: 1 for ClassifierOptions`1"
+      ]
+    },
+    "start": {
+      "proven": false,
+      "missing": [
+        "no measurement"
+      ]
+    }
+  }
+}

@@ -222,8 +222,9 @@ public class EmotiVoiceOptions : TtsModelOptions
     /// <summary>Adam β₂ (0.9).</summary>
     public double Beta2 { get; set; } = 0.9;
 
-    /// <summary>Adam ε (1e-9).</summary>
-    public double Epsilon { get; set; } = 1e-9;
+    /// <summary>Adam ε (1e-8, the value the released training runs with: its configuration file also lists 1e-9, but the
+    /// training script never passes that to the optimizer).</summary>
+    public double Epsilon { get; set; } = 1e-8;
 
     /// <summary>Learning-rate decay per epoch (0.999875).</summary>
     public double LearningRateDecay { get; set; } = 0.999875;
