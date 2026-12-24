@@ -103,11 +103,12 @@ internal enum LayerDropPolicy
 internal sealed class Wav2Vec2Network<T>
 {
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
 
     public Wav2Vec2Network(IEngine engine, List<LayerBase<T>> layers, Wav2Vec2Configuration configuration)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         Configuration = configuration ?? throw new ArgumentNullException(nameof(configuration));
         var c = configuration;
         if (c.ConvDims is null || c.ConvKernels is null || c.ConvStrides is null)

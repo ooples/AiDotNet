@@ -50,7 +50,8 @@ internal sealed record HubertConfiguration
 internal sealed class HubertNetwork<T>
 {
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
 
     internal sealed record ConvLayer(BiasFreeLinearLayer<T> Conv, LayerBase<T>? Norm);
 
@@ -59,7 +60,7 @@ internal sealed class HubertNetwork<T>
 
     public HubertNetwork(IEngine engine, List<LayerBase<T>> layers, HubertConfiguration configuration)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         Configuration = configuration;
         var c = configuration;
         if (c.ConvDims.Length == 0 || c.ConvDims.Length != c.ConvKernels.Length || c.ConvDims.Length != c.ConvStrides.Length)

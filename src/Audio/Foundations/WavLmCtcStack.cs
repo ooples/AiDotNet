@@ -14,13 +14,14 @@ namespace AiDotNet.Audio.Foundations;
 internal sealed class WavLmCtcStack<T>
 {
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly int _vocabSize;
 
     /// <summary>Builds the encoder and head, initialized as <c>WavLMForCTC</c> initializes them.</summary>
     public WavLmCtcStack(IEngine engine, WavLmConfiguration configuration, int vocabSize, int seed)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         _vocabSize = vocabSize;
         var layers = new List<LayerBase<T>>();
         Network = new WavLmNetwork<T>(engine, layers, configuration);

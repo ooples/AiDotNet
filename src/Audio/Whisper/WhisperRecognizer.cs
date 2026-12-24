@@ -11,11 +11,12 @@ namespace AiDotNet.Audio.Whisper;
 internal sealed class WhisperRecognizer<T>
 {
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
 
     public WhisperRecognizer(IEngine engine, List<LayerBase<T>> layers, WhisperDimensions dimensions, int seed)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         Network = new OpenAiWhisperNetwork<T>(engine, layers, dimensions, Tensors.Helpers.RandomHelper.CreateSeededRandom(seed));
         Transcriber = new OpenAiWhisperTranscriber<T>(engine, Network);
         Seed = seed;

@@ -40,7 +40,8 @@ internal sealed record WhisperDimensions(int Mels, int AudioContext, int AudioSt
 internal sealed class OpenAiWhisperNetwork<T>
 {
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
 
     internal sealed class Attention
     {
@@ -60,7 +61,7 @@ internal sealed class OpenAiWhisperNetwork<T>
 
     public OpenAiWhisperNetwork(IEngine engine, List<LayerBase<T>> layers, WhisperDimensions dimensions, Random initialization)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         Dimensions = dimensions;
         var d = dimensions;
         if (d.AudioState % d.AudioHeads != 0 || d.TextState % d.TextHeads != 0)

@@ -35,7 +35,8 @@ internal sealed class UtteranceHead<T>
     }
 
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly int _states, _width, _projection, _outputs;
     private readonly int[] _delayWidths;
 
@@ -47,7 +48,7 @@ internal sealed class UtteranceHead<T>
     public UtteranceHead(IEngine engine, List<LayerBase<T>> layers, int states, int width, int projection, int outputs, int[]? delayWidths = null)
     {
         if (delayWidths is not null) ValidateDelayWidths(delayWidths);
-        (_engine, _states, _width, _projection, _outputs, _delayWidths) = (engine, states, width, projection, outputs, delayWidths?.ToArray() ?? Array.Empty<int>());
+        (_constructionEngine, _states, _width, _projection, _outputs, _delayWidths) = (engine, states, width, projection, outputs, delayWidths?.ToArray() ?? Array.Empty<int>());
         static DenseLayer<T> Linear(int size) => new(size, (IActivationFunction<T>)new IdentityActivation<T>());
         LayerWeights = new BiasFreeLinearLayer<T>(1, states);
         Projector = Linear(projection);
