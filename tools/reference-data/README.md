@@ -160,6 +160,10 @@ class-embedding table.
 | `seem_reference.py` | `ComputerVision/ReferenceData/seem_reference.json` | UX-Decoder/Segment-Everything-Everywhere-All-At-Once@7b2e76db (`seem_v1`), microsoft/BiomedParse@db5c1078 (`seem_demo`); spatial queries use the same evenly spaced picks as AiDotNet instead of random ones |
 | `davit_reference.py` | `ComputerVision/ReferenceData/davit_reference.json` | microsoft/X-Decoder@165f8a63 (v2.0) `davit.py` with `davitd3_unicl_lang.yaml`; detectron2 shimmed |
 | `ovsam_reference.py` | `ComputerVision/ReferenceData/ovsam_reference.json` | HarborYuan/ovsam@b6f33a33, mmdetection v3.3.0@44ebd17b; mmcv's RoIAlign via `torchvision.ops.roi_align` |
+| `tts_mel_reference.py` | `TextToSpeech/ReferenceData/tts_mel_reference.json` | Pass `--official DIR`. Put the F5-TTS, Matcha-TTS, BigVGAN and StyleTTS checkouts under `DIR` in `f5-tts`, `matcha`, `bigvgan` and `styletts` respectively. Non-Attentive Tacotron uses librosa. |
+| `bark_reference.py` | `TextToSpeech/ReferenceData/bark_reference.json` | suno-ai/bark's `GPT` and `FineGPT` at a small size: the semantic prompt with its text and history embeddings added, and the fine stage's heads (pass a checkout with `--official`) |
+| `prodiff_reference.py` | `TextToSpeech/ReferenceData/prodiff_reference.json` | Rongjiehuang/ProDiff's noise schedules, `GaussianDiffusion` of teacher and student (training loss, distillation target, sampling) and mel losses, with its `DiffNet`, around a fixed stand-in for FastSpeech 2's output (pass a checkout with `--official`) |
+| `speech_models_saved_by_0.236.1.cs` | `TextToSpeech/ReferenceData/speech_models_saved_by_0.236.1.json` | Run the generator in a console project referencing NuGet AiDotNet 0.236.1. It saves a small ProDiff with its mel spectrogram and a small Bark. The JSON `package` field records the release DLL’s assembly version, 0.204.0.0. |
 | `deep_rl_reference.py` | `ReinforcementLearning/ReferenceData/deep_rl_reference.json` | five updates each of DQN, Double DQN, Dueling DQN, Rainbow, DDPG, TD3, SAC, CQL and IQL, written from the papers in PyTorch |
 
 ```

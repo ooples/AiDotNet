@@ -12564,6 +12564,61 @@ AiDotNet.SpeechRecognition.Foundation.HuBERTASROptions.FreezeFeatureEncoder.set 
 AiDotNet.SpeechRecognition.Foundation.HuBERTASROptions.FreezeFeatureEncoder.get -> bool
 override AiDotNet.SpeechRecognition.LLMIntegrated.GraniteSpeech<T>.PreprocessAudio(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! rawAudio) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
 override AiDotNet.SpeechRecognition.LLMIntegrated.GraniteSpeech<T>.ForwardForTraining(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+AiDotNet.TextToSpeech.Classic.ProDiffRecipe
+AiDotNet.TextToSpeech.Classic.ProDiffRecipe.Released = 0 -> AiDotNet.TextToSpeech.Classic.ProDiffRecipe
+AiDotNet.TextToSpeech.Classic.ProDiffRecipe.Paper = 1 -> AiDotNet.TextToSpeech.Classic.ProDiffRecipe
+AiDotNet.TextToSpeech.Classic.ProDiffNoiseSchedule
+AiDotNet.TextToSpeech.Classic.ProDiffNoiseSchedule.VpSde = 0 -> AiDotNet.TextToSpeech.Classic.ProDiffNoiseSchedule
+AiDotNet.TextToSpeech.Classic.ProDiffNoiseSchedule.Cosine = 1 -> AiDotNet.TextToSpeech.Classic.ProDiffNoiseSchedule
+AiDotNet.TextToSpeech.Classic.ProDiffOptions.Recipe.get -> AiDotNet.TextToSpeech.Classic.ProDiffRecipe
+AiDotNet.TextToSpeech.Classic.ProDiffOptions.Recipe.set -> void
+AiDotNet.TextToSpeech.Classic.ProDiffOptions.NoiseSchedule.get -> AiDotNet.TextToSpeech.Classic.ProDiffNoiseSchedule
+AiDotNet.TextToSpeech.Classic.ProDiffOptions.NoiseSchedule.set -> void
+AiDotNet.TextToSpeech.Classic.ProDiffOptions.MinBeta.get -> double
+AiDotNet.TextToSpeech.Classic.ProDiffOptions.MinBeta.set -> void
+AiDotNet.TextToSpeech.Classic.ProDiffOptions.MaxBeta.get -> double
+AiDotNet.TextToSpeech.Classic.ProDiffOptions.MaxBeta.set -> void
+AiDotNet.TextToSpeech.Classic.GradTTSOptions.MelMaxFrequency.get -> double
+AiDotNet.TextToSpeech.Classic.GradTTSOptions.MelMaxFrequency.set -> void
+AiDotNet.TextToSpeech.Classic.GradTTSOptions.MelMinFrequency.get -> double
+AiDotNet.TextToSpeech.Classic.GradTTSOptions.MelMinFrequency.set -> void
+AiDotNet.TextToSpeech.Classic.NonAttentiveTacotronOptions.MelLogOffset.get -> double
+AiDotNet.TextToSpeech.Classic.NonAttentiveTacotronOptions.MelLogOffset.set -> void
+AiDotNet.TextToSpeech.Classic.NonAttentiveTacotronOptions.MelMaxFrequency.get -> double
+AiDotNet.TextToSpeech.Classic.NonAttentiveTacotronOptions.MelMaxFrequency.set -> void
+AiDotNet.TextToSpeech.Classic.NonAttentiveTacotronOptions.MelMinFrequency.get -> double
+AiDotNet.TextToSpeech.Classic.NonAttentiveTacotronOptions.MelMinFrequency.set -> void
+AiDotNet.TextToSpeech.FlowDiffusion.CoMoSpeechOptions.MelMaxFrequency.get -> double
+AiDotNet.TextToSpeech.FlowDiffusion.CoMoSpeechOptions.MelMaxFrequency.set -> void
+AiDotNet.TextToSpeech.FlowDiffusion.CoMoSpeechOptions.MelMinFrequency.get -> double
+AiDotNet.TextToSpeech.FlowDiffusion.CoMoSpeechOptions.MelMinFrequency.set -> void
+AiDotNet.TextToSpeech.FlowDiffusion.E2TTSOptions.MelSpectrogramType.get -> AiDotNet.TextToSpeech.FlowDiffusion.MelSpectrogramType
+AiDotNet.TextToSpeech.FlowDiffusion.E2TTSOptions.MelSpectrogramType.set -> void
+AiDotNet.TextToSpeech.FlowDiffusion.F5TTSOptions.MelSpectrogramType.get -> AiDotNet.TextToSpeech.FlowDiffusion.MelSpectrogramType
+AiDotNet.TextToSpeech.FlowDiffusion.F5TTSOptions.MelSpectrogramType.set -> void
+AiDotNet.TextToSpeech.FlowDiffusion.MatchaTTSOptions.MelMaxFrequency.get -> double
+AiDotNet.TextToSpeech.FlowDiffusion.MatchaTTSOptions.MelMaxFrequency.set -> void
+AiDotNet.TextToSpeech.FlowDiffusion.MatchaTTSOptions.MelMinFrequency.get -> double
+AiDotNet.TextToSpeech.FlowDiffusion.MatchaTTSOptions.MelMinFrequency.set -> void
+AiDotNet.TextToSpeech.FlowDiffusion.MelSpectrogramType
+AiDotNet.TextToSpeech.FlowDiffusion.MelSpectrogramType.BigVgan = 1 -> AiDotNet.TextToSpeech.FlowDiffusion.MelSpectrogramType
+AiDotNet.TextToSpeech.FlowDiffusion.MelSpectrogramType.Vocos = 0 -> AiDotNet.TextToSpeech.FlowDiffusion.MelSpectrogramType
+AiDotNet.TextToSpeech.StyleEmotion.StyleTTSOptions.WavePadding.get -> int
+AiDotNet.TextToSpeech.StyleEmotion.StyleTTSOptions.WavePadding.set -> void
+AiDotNet.TextToSpeech.StyleEmotion.StyleTtsBaseOptions.MelFilterSampleRate.get -> int
+AiDotNet.TextToSpeech.StyleEmotion.StyleTtsBaseOptions.MelFilterSampleRate.set -> void
+override AiDotNet.TextToSpeech.Classic.GradTTS<T>.TargetFftSize.get -> int
+override AiDotNet.TextToSpeech.FlowDiffusion.CoMoSpeech<T>.TargetFftSize.get -> int
+override AiDotNet.TextToSpeech.FlowDiffusion.MatchaTTS<T>.TargetFftSize.get -> int
+override AiDotNet.TextToSpeech.FlowDiffusion.F5TTS<T>.TargetFftSize.get -> int
+override AiDotNet.TextToSpeech.FlowDiffusion.E2TTS<T>.TargetFftSize.get -> int
+AiDotNet.TextToSpeech.CodecBased.TortoiseTTSOptions.ClvpBatchSize.get -> int
+AiDotNet.TextToSpeech.CodecBased.TortoiseTTSOptions.ClvpBatchSize.set -> void
+AiDotNet.TextToSpeech.CodecBased.CosyVoice2Options.MelMaxFrequency.get -> double
+AiDotNet.TextToSpeech.CodecBased.CosyVoice2Options.MelMaxFrequency.set -> void
+AiDotNet.TextToSpeech.FlowDiffusion.DiTToTTSOptions.MelMaxFrequency.get -> double
+AiDotNet.TextToSpeech.FlowDiffusion.DiTToTTSOptions.MelMaxFrequency.set -> void
+override AiDotNet.TextToSpeech.CodecBased.CosyVoice2<T>.MelMaximumFrequency.get -> double
 override AiDotNet.SpeechRecognition.LLMIntegrated.AudioPaLM<T>.TryApplyLearningRule(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! expected) -> bool
 AiDotNet.SpeechRecognition.Foundation.Data2VecASROptions.FeedForwardDim.get -> int
 AiDotNet.SpeechRecognition.Foundation.Data2VecASROptions.FeedForwardDim.set -> void
@@ -21848,7 +21903,6 @@ override AiDotNet.NeuralNetworks.Layers.TorchLstmCellLayer<T>.RequiresMultipleIn
 override AiDotNet.NeuralNetworks.Layers.TorchLstmCellLayer<T>.ResetState() -> void
 override AiDotNet.NeuralNetworks.Layers.TorchLstmCellLayer<T>.SupportsTraining.get -> bool
 override AiDotNet.TextToSpeech.Classic.AdaSpeech<T>.TargetWindowSize.get -> int
-override AiDotNet.TextToSpeech.CodecBased.CosyVoice2<T>.MelMaximumFrequency.get -> double
 override AiDotNet.TextToSpeech.CodecBased.CosyVoice3<T>.BuildFlow(System.Collections.Generic.List<AiDotNet.NeuralNetworks.Layers.LayerBase<T>!>! layers, System.Random! initialization) -> void
 override AiDotNet.TextToSpeech.CodecBased.CosyVoice3<T>.BuildLanguageModel(System.Collections.Generic.List<AiDotNet.NeuralNetworks.Layers.LayerBase<T>!>! layers, System.Random! initialization) -> void
 override AiDotNet.TextToSpeech.CodecBased.CosyVoice3<T>.BuildSpeechTokenizer(System.Collections.Generic.List<AiDotNet.NeuralNetworks.Layers.LayerBase<T>!>! layers, System.Random! initialization) -> void

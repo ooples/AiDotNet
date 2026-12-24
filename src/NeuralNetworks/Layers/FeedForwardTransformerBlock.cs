@@ -119,14 +119,18 @@ public partial class FeedForwardTransformerBlock<T> : LayerBase<T>, IShapeContra
         _conditionSize = conditionSize;
         _prependCondition = prependCondition;
 
-        _attention = new MultiHeadAttentionLayer<T>(numHeads, hiddenSize / numHeads, activationFunction: new IdentityActivation<T>());
+        _attention = new MultiHeadAttentionLayer<T>(numHeads, hiddenSize / numHeads, activationFunction: new IdentityActivation<T>())
+        {
+            StartsAsFairseq = true,
+        };
         if (conditionSize > 0)
             _attentionConditionalNorm = new ConditionalLayerNormalizationLayer<T>(hiddenSize, conditionSize);
         else
             _attentionNorm = new LayerNormalizationLayer<T>(hiddenSize);
         _conv1 = new Conv1DLayer<T>(inputChannels: hiddenSize, outputChannels: filterSize, kernelSize: firstKernelSize,
-            activation: new ReLUActivation<T>());
-        _conv2 = new Conv1DLayer<T>(inputChannels: filterSize, outputChannels: hiddenSize, kernelSize: secondKernelSize);
+            activation: new ReLUActivation<T>(), initializationStrategy: new AiDotNet.Initialization.TorchDefaultInitializationStrategy<T>());
+        _conv2 = new Conv1DLayer<T>(inputChannels: filterSize, outputChannels: hiddenSize, kernelSize: secondKernelSize,
+            initializationStrategy: new AiDotNet.Initialization.TorchDefaultInitializationStrategy<T>());
         if (conditionSize > 0)
             _convConditionalNorm = new ConditionalLayerNormalizationLayer<T>(hiddenSize, conditionSize);
         else

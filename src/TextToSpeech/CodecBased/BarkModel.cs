@@ -27,16 +27,18 @@ public enum BarkGenerationStage
 }
 
 /// <summary>Stage-specific sampling and generation controls.</summary>
+/// <remarks>The defaults are those of the released pipeline: temperatures 0.7, 0.7 and 0.5, and every token a candidate
+/// (no top-k).</remarks>
 public sealed class BarkGenerationOptions
 {
     /// <summary>Semantic sampling controls.</summary>
-    public SamplingOptions SemanticSampling { get; init; } = new() { Temperature = 0.7, TopK = 50 };
+    public SamplingOptions SemanticSampling { get; init; } = new() { Temperature = 0.7 };
 
     /// <summary>Coarse sampling controls.</summary>
-    public SamplingOptions CoarseSampling { get; init; } = new() { Temperature = 0.7, TopK = 50 };
+    public SamplingOptions CoarseSampling { get; init; } = new() { Temperature = 0.7 };
 
     /// <summary>Fine-acoustic sampling controls. Bark's released pipeline uses temperature 0.5.</summary>
-    public SamplingOptions FineSampling { get; init; } = new() { Temperature = 0.5, TopK = 50 };
+    public SamplingOptions FineSampling { get; init; } = new() { Temperature = 0.5 };
 
     /// <summary>Maximum semantic tokens; null uses <see cref="BarkOptions.MaxSemanticNewTokens"/>.</summary>
     public int? MaxSemanticTokens { get; init; }
@@ -181,6 +183,53 @@ public partial class BarkModel<T> : TtsModelBase<T>
         StreamingTraining = StreamingTrainingMode.Auto;
     }
 
+    /// <inheritdoc />
+    /// <remarks>Up to release 0.236 the semantic stage read text and history one after the other, and every head had weights and a
+    /// bias of its own. No setting of the official network reproduces such a model, so its file is refused before this model
+    /// changes.</remarks>
+    private protected override void ValidateCheckpointBeforeRestore(Stream source)
+    {
+        if (IsSavedByOlderRelease(source))
+            throw new NotSupportedException(
+                "This Bark file was saved by release 0.236 or older. Its network reads the prompt in another order and has separate "
+                + "output heads, so this release would generate other speech from it. Load it with release 0.236.1, or train or load "
+                + "the weights again with this release. This model was not changed.");
+    }
+
+    // Reads up to the first stage's description. A payload that does not hold one is left to the base class to judge.
+    private bool IsSavedByOlderRelease(Stream source)
+    {
+        if (!source.CanSeek || source.Length == 0) return false;
+        try
+        {
+            source.Position = 0;
+            using var reader = new BinaryReader(source, System.Text.Encoding.UTF8, leaveOpen: true);
+            reader.ReadInt32();                                                          // magic
+            reader.ReadInt32();                                                          // format version
+            reader.ReadByte();                                                           // parameter encoding
+            Architecture.ReadAndRestoreDescriptor(reader, apply: false);
+            reader.ReadInt32();                                                          // mirrored layers
+            if (reader.ReadInt32() <= 0) return false;                                   // layers
+            if (!reader.ReadString().Contains("BarkTransformerStageLayer")) return false;
+            for (int shape = 0; shape < 2; shape++)
+                for (int left = reader.ReadInt32(); left > 0; left--) reader.ReadInt32();
+            for (int left = reader.ReadInt32(); left > 0; left--)
+            {
+                if (reader.ReadString() == BarkTransformerStageLayer<T>.OfficialFormKey) return false;
+                reader.ReadString();
+            }
+            return true;
+        }
+        catch (Exception exception) when (exception is EndOfStreamException or InvalidDataException or FormatException)
+        {
+            return false;
+        }
+        finally
+        {
+            source.Position = 0;
+        }
+    }
+
     /// <summary>The validated Bark configuration.</summary>
     public BarkOptions BarkConfiguration => new(_options);
 
@@ -244,8 +293,15 @@ public partial class BarkModel<T> : TtsModelBase<T>
         var semanticRandom = StageRandom(generationOptions.SemanticSampling);
         cancellationToken.ThrowIfCancellationRequested();
 
-        var context = BuildSemanticPrompt(textTokenIds, history);
+        var prompt = BuildSemanticPrompt(textTokenIds, history);
         int maxNewTokens = generationOptions.MaxSemanticTokens ?? _options.MaxSemanticNewTokens;
+        // The first prediction needs only the prompt and inference marker. A second prediction
+        // must also condition on the preceding token, even when the cache is disabled.
+        if (maxNewTokens > 1 && _options.Semantic.BlockSize - prompt.Text.Count <= 1)
+            throw new ArgumentException(
+                "Multi-token semantic generation requires room for a previous token. Increase Semantic.BlockSize or request one token.",
+                nameof(generationOptions));
+
         var generated = new List<int>(maxNewTokens);
         Vector<T>? nextLogits = null;
 
@@ -254,11 +310,7 @@ public partial class BarkModel<T> : TtsModelBase<T>
             cancellationToken.ThrowIfCancellationRequested();
             if (step == 0 || !_options.UseKeyValueCache || nextLogits is null)
             {
-                var visible = Tail(context, _options.Semantic.BlockSize);
-                var logits = _options.UseKeyValueCache
-                    ? _semantic.BeginCachedSequence(ToTokenTensor(visible))
-                    : _semantic.ForwardUncached(ToTokenTensor(visible));
-                nextLogits = _semantic.LastTokenLogits(logits);
+                nextLogits = SemanticLogits(prompt, generated, _options.UseKeyValueCache);
             }
 
             var masked = RestrictLogits(
@@ -280,7 +332,6 @@ public partial class BarkModel<T> : TtsModelBase<T>
                 continue;
 
             generated.Add(next);
-            context.Add(next);
             if (_options.UseKeyValueCache && step + 1 < maxNewTokens)
             {
                 if (_semantic.CachedTokenCount < _options.Semantic.BlockSize)
@@ -711,18 +762,29 @@ public partial class BarkModel<T> : TtsModelBase<T>
     /// the text contributes to generation before any sampling. Used to check that the text reaches the model when the
     /// sampled tokens of an untrained network cannot show it.
     /// </summary>
-    internal Vector<T> FirstSemanticLogits(IReadOnlyList<int> textTokenIds)
+    internal Vector<T> FirstSemanticLogits(IReadOnlyList<int> textTokenIds, BarkHistoryPrompt? history = null)
     {
         ThrowIfDisposed();
         if (textTokenIds is null) throw new ArgumentNullException(nameof(textTokenIds));
-        var context = BuildSemanticPrompt(textTokenIds, null);
         using var _ = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
-        return _semantic.LastTokenLogits(_semantic.ForwardUncached(ToTokenTensor(Tail(context, _options.Semantic.BlockSize))));
+        return SemanticLogits(BuildSemanticPrompt(textTokenIds, history), Array.Empty<int>(), useCache: false);
     }
 
-    private List<int> BuildSemanticPrompt(IReadOnlyList<int> textTokenIds, BarkHistoryPrompt? history)
+    // The prompt fills one position per text token, not two: the history's embeddings are added to the text's. If the block is
+    // full, the oldest generated tokens drop out and the prompt stays.
+    private Vector<T> SemanticLogits((List<int> Text, List<int> History) prompt, IReadOnlyList<int> generated, bool useCache)
     {
-        var prompt = new List<int>(_options.MaxTextLength + _options.SemanticHistoryLength + 1);
+        int room = _options.Semantic.BlockSize - prompt.Text.Count - 1;
+        var following = new List<int> { _options.SemanticInferenceTokenId };
+        for (int index = Math.Max(0, generated.Count - room); index < generated.Count; index++) following.Add(generated[index]);
+        return _semantic.LastTokenLogits(_semantic.ForwardMergedPrompt(
+            ToTokenTensor(prompt.Text), ToTokenTensor(prompt.History), ToTokenTensor(following), useCache));
+    }
+
+    private (List<int> Text, List<int> History) BuildSemanticPrompt(IReadOnlyList<int> textTokenIds, BarkHistoryPrompt? history)
+    {
+        int length = Math.Max(_options.MaxTextLength, _options.SemanticHistoryLength);
+        var text = new List<int>(length);
         int textCount = Math.Min(textTokenIds.Count, _options.MaxTextLength);
         for (int index = 0; index < textCount; index++)
         {
@@ -731,19 +793,16 @@ public partial class BarkModel<T> : TtsModelBase<T>
                 throw new ArgumentOutOfRangeException(
                     nameof(textTokenIds),
                     $"Text token {textTokenIds[index]} plus offset {_options.TextEncodingOffset} is outside the semantic vocabulary.");
-            prompt.Add(encoded);
+            text.Add(encoded);
         }
-        while (prompt.Count < _options.MaxTextLength)
-            prompt.Add(_options.TextPadTokenId);
+        while (text.Count < length) text.Add(_options.TextPadTokenId);
 
         var semanticHistory = history?.SemanticTokens ?? Array.Empty<int>();
-        int historyStart = Math.Max(0, semanticHistory.Count - _options.SemanticHistoryLength);
-        for (int index = historyStart; index < semanticHistory.Count; index++)
-            prompt.Add(semanticHistory[index]);
-        while (prompt.Count < _options.MaxTextLength + _options.SemanticHistoryLength)
-            prompt.Add(_options.SemanticPadTokenId);
-        prompt.Add(_options.SemanticInferenceTokenId);
-        return Tail(prompt, _options.Semantic.BlockSize);
+        var voice = new List<int>(length);
+        for (int index = Math.Max(0, semanticHistory.Count - _options.SemanticHistoryLength); index < semanticHistory.Count; index++)
+            voice.Add(semanticHistory[index]);
+        while (voice.Count < length) voice.Add(_options.SemanticPadTokenId);
+        return (text, voice);
     }
 
     private (List<int> Semantic, List<int> Coarse, int BaseSemanticIndex) BuildCoarseContexts(
@@ -935,14 +994,6 @@ public partial class BarkModel<T> : TtsModelBase<T>
         => stageOptions.Seed is int seed
             ? AiDotNet.Tensors.Helpers.RandomHelper.CreateSeededRandom(seed)
             : _requestRandom ?? AiDotNet.Tensors.Helpers.RandomHelper.CreateSeededRandom(_options.SamplingSeed);
-
-    private static List<int> Tail(IReadOnlyList<int> values, int count)
-    {
-        int start = Math.Max(0, values.Count - count);
-        var result = new List<int>(values.Count - start);
-        for (int index = start; index < values.Count; index++) result.Add(values[index]);
-        return result;
-    }
 
     private void ValidateCodecTokens(int[,] tokens)
     {
