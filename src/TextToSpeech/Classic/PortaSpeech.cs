@@ -238,7 +238,8 @@ public partial class PortaSpeech<T> : TtsModelBase<T>, IAcousticModel<T>
     // ---------------------------------------------------------------- linguistic encoder
 
     /// <summary>Tokens per word: the caller's, or, as NATSpeech counts them, runs of phones with every separator,
-    /// punctuation mark and text end its own word. Without a matching symbol table all tokens are one word.</summary>
+    /// punctuation mark and text end its own word. A legacy token vocabulary without a matching table
+    /// uses the space ID from its input domain.</summary>
     private int[] ResolveWords(Tensor<T> tokens, int[]? wordLengths)
     {
         int count = tokens.Length;
@@ -250,13 +251,24 @@ public partial class PortaSpeech<T> : TtsModelBase<T>, IAcousticModel<T>
         }
         var symbols = _options.TextSymbols ?? FrontEnd.TextSymbolTables.NatSpeech;
         var ids = Engine.Reshape(tokens, new[] { count }).Cast<int>().ToArray();
-        bool known = symbols.Length == _options.VocabSize;
-        var isSeparator = ids.Select(id => known && id >= 0 && id < symbols.Length && FrontEnd.NatSpeechFrontEnd.IsSilence(symbols[id])).ToArray();
+        var domain = symbols.Length == _options.VocabSize ? default : GetInputDomain(new[] { count });
+        return InferWordLengths(ids, symbols, _options.VocabSize, domain);
+    }
+
+    internal static int[] InferWordLengths(int[] ids, string[] symbols, int vocabularySize, LayerInputDomain domain)
+    {
+        // Older token inputs mapped the character code for space into the resolved
+        // index interval, including its offset for a shifted vocabulary.
+        int range = Math.Max(1, domain.MaxExclusive - domain.MinInclusive);
+        int space = domain.IsResolved ? domain.MinInclusive + ' ' % range : ' ';
         var words = new List<int>();
         int run = 0;
-        for (int i = 0; i < count; i++)
+        foreach (int id in ids)
         {
-            if (isSeparator[i])
+            bool separator = symbols.Length == vocabularySize
+                ? id >= 0 && id < symbols.Length && FrontEnd.NatSpeechFrontEnd.IsSilence(symbols[id])
+                : id == space;
+            if (separator)
             {
                 if (run > 0) words.Add(run);
                 words.Add(1);
