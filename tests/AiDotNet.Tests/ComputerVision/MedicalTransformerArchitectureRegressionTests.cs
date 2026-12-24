@@ -178,7 +178,7 @@ public class MedicalTransformerArchitectureRegressionTests
     }
 
     [Fact]
-    public void Options_ReturnedByGetOptions_DoNotChangeTheModel()
+    public void SpatialDimensions_StayAsBuilt_WhenTheReportedOptionsChange()
     {
         var model = new SwinUNETR<double>(Architecture(32, 32, 1, 2),
             options: new SwinUNETROptions { NumClasses = 2, ModelSize = SwinUNETRModelSize.Tiny, SpatialDimensions = 2 });
