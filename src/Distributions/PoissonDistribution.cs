@@ -138,7 +138,7 @@ public class PoissonDistribution<T> : DistributionBase<T>
         if (lambda >= 30)
         {
             // Normal approximation: X ~ N(λ, λ) for large λ
-            double z = NormalQuantile(pVal);
+            double z = StatisticalSpecialFunctions.InverseNormal(pVal);
             double guess = lambda + z * Math.Sqrt(lambda);
             int center = Math.Max(0, (int)Math.Round(guess));
             // Search in a narrow band around the guess
@@ -340,21 +340,5 @@ public class PoissonDistribution<T> : DistributionBase<T>
         }
 
         return 1.0 - Math.Exp(logPrefix) * f;
-    }
-
-    /// <summary>
-    /// Approximate normal quantile using rational approximation (Abramowitz and Stegun).
-    /// </summary>
-    private static double NormalQuantile(double p)
-    {
-        if (p <= 0) return double.NegativeInfinity;
-        if (p >= 1) return double.PositiveInfinity;
-        if (Math.Abs(p - 0.5) < 1e-15) return 0.0;
-
-        // Rational approximation
-        double t = p < 0.5 ? Math.Sqrt(-2.0 * Math.Log(p)) : Math.Sqrt(-2.0 * Math.Log(1.0 - p));
-        double z = t - (2.515517 + t * (0.802853 + t * 0.010328))
-                       / (1.0 + t * (1.432788 + t * (0.189269 + t * 0.001308)));
-        return p < 0.5 ? -z : z;
     }
 }

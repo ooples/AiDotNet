@@ -151,7 +151,7 @@ public class BorutaFS<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISupervised
 
         // Threshold: at least (expected + z*std) hits
         // Using percentile to determine z-score
-        double zScore = NormalInverse(_percentile / 100.0);
+        double zScore = StatisticalSpecialFunctions.InverseNormal(_percentile / 100.0);
         double threshold = expectedHits + zScore * stdHits;
 
         // Select confirmed features
@@ -173,50 +173,6 @@ public class BorutaFS<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISupervised
         // Use absolute Pearson correlation as simple importance measure (0 for a constant feature or target)
         return Engine.TensorAbs(PreprocessingTensorOps.TargetCorrelations(
             Tensor<T>.FromMatrix(data), Tensor<T>.FromVector(target))).ToVector();
-    }
-
-    /// <summary>
-    /// Inverse standard normal CDF by Acklam's rational approximation (relative error below 1.2e-9):
-    /// a central rational function in <c>(p - 0.5)^2</c> for <c>0.02425 &lt;= p &lt;= 0.97575</c> and a tail rational
-    /// function in <c>sqrt(-2 ln(min(p, 1 - p)))</c> beyond.
-    /// </summary>
-    private static double NormalInverse(double p)
-    {
-        if (p <= 0) return double.NegativeInfinity;
-        if (p >= 1) return double.PositiveInfinity;
-
-        double[] a = [
-            -3.969683028665376e+01, 2.209460984245205e+02,
-            -2.759285104469687e+02, 1.383577518672690e+02,
-            -3.066479806614716e+01, 2.506628277459239e+00
-        ];
-        double[] b = [
-            -5.447609879822406e+01, 1.615858368580409e+02,
-            -1.556989798598866e+02, 6.680131188771972e+01, -1.328068155288572e+01
-        ];
-        double[] c = [
-            -7.784894002430293e-03, -3.223964580411365e-01,
-            -2.400758277161838e+00, -2.549732539343734e+00,
-            4.374664141464968e+00, 2.938163982698783e+00
-        ];
-        double[] d = [
-            7.784695709041462e-03, 3.224671290700398e-01,
-            2.445134137142996e+00, 3.754408661907416e+00
-        ];
-        const double pLow = 0.02425;
-
-        if (p < pLow || p > 1 - pLow)
-        {
-            double tail = Math.Sqrt(-2 * Math.Log(p < pLow ? p : 1 - p));
-            double result = (((((c[0] * tail + c[1]) * tail + c[2]) * tail + c[3]) * tail + c[4]) * tail + c[5]) /
-                            ((((d[0] * tail + d[1]) * tail + d[2]) * tail + d[3]) * tail + 1);
-            return p < pLow ? result : -result;
-        }
-
-        double q = p - 0.5;
-        double r = q * q;
-        return (((((a[0] * r + a[1]) * r + a[2]) * r + a[3]) * r + a[4]) * r + a[5]) * q /
-               (((((b[0] * r + b[1]) * r + b[2]) * r + b[3]) * r + b[4]) * r + 1);
     }
     /// <inheritdoc />
     public Matrix<T> FitTransform(Matrix<T> data, Vector<T> target)
@@ -453,7 +409,7 @@ public class BorutaFS<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISupervised
 
             double expectedHits = _nIterations * 0.5;
             double stdHits = Math.Sqrt(_nIterations * 0.25);
-            double zScore = NormalInverse(_percentile / 100.0);
+            double zScore = StatisticalSpecialFunctions.InverseNormal(_percentile / 100.0);
             double threshold = expectedHits + zScore * stdHits;
 
             int confirmedCount = 0;
