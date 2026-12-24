@@ -17,10 +17,9 @@ Default: verify; --write: regenerate tests/AiDotNet.Tests/NeuralNetworks/Referen
 """
 import argparse
 import json
-import os
-import sys
+from pathlib import Path
 
-FIXTURE = "tests/AiDotNet.Tests/NeuralNetworks/ReferenceData/vision_tower_reference.json"
+FIXTURE = Path(__file__).resolve().parents[2] / "tests/AiDotNet.Tests/NeuralNetworks/ReferenceData/vision_tower_reference.json"
 WIDTH, HEADS, INNER, DEPTH, PATCH = 16, 2, 24, 2, 4
 
 
@@ -217,13 +216,32 @@ def compute():
     return result
 
 
+def verify(stored, expected, path="fixture"):
+    """Check every field and report the first mismatch, including its tensor index."""
+    if isinstance(expected, dict):
+        if not isinstance(stored, dict) or stored.keys() != expected.keys():
+            raise ValueError(f"{path}: different fields")
+        for key, value in expected.items():
+            verify(stored[key], value, f"{path}.{key}")
+    elif isinstance(expected, list):
+        if not isinstance(stored, list) or len(stored) != len(expected):
+            raise ValueError(f"{path}: expected {len(expected)} entries")
+        for i, value in enumerate(expected):
+            verify(stored[i], value, f"{path}[{i}]")
+    elif isinstance(expected, float):
+        if type(stored) not in (int, float) or not abs(stored - expected) < 1e-12:
+            raise ValueError(f"{path}: expected {expected}, found {stored}")
+    elif type(stored) is not type(expected) or stored != expected:
+        raise ValueError(f"{path}: expected {expected}, found {stored}")
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--write", action="store_true")
     args = parser.parse_args()
     result = compute()
     if args.write:
-        os.makedirs(os.path.dirname(FIXTURE), exist_ok=True)
+        FIXTURE.parent.mkdir(parents=True, exist_ok=True)
         with open(FIXTURE, "w", encoding="utf-8", newline="\n") as f:
             json.dump(result, f)
         for name, case in result["cases"].items():
@@ -231,9 +249,11 @@ def main():
         return
     with open(FIXTURE, encoding="utf-8") as f:
         stored = json.load(f)
-    same = all(abs(stored["cases"][n][k] - case[k]) < 1e-12 for n, case in result["cases"].items() for k in ("loss", "loss_after_sgd"))
-    print("fixture matches" if same else "fixture differs")
-    sys.exit(0 if same else 1)
+    try:
+        verify(stored, result)
+    except ValueError as error:
+        raise SystemExit(f"fixture differs: {error}") from None
+    print("fixture matches")
 
 
 if __name__ == "__main__":

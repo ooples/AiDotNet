@@ -194,6 +194,7 @@ public partial class AquilaVL<T> : VisionLanguageModelBase<T>, IInstructionTuned
                 )
             );
         }
+        CaptureEncoderBoundary();
     }
 
     /// <inheritdoc />
