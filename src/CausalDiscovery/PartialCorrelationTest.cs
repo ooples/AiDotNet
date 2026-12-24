@@ -62,9 +62,13 @@ internal sealed class PartialCorrelationTest
     /// <param name="values">The table row by row; one row per observation, one column per variable.</param>
     /// <param name="observations">The number of rows.</param>
     /// <param name="variables">The number of columns.</param>
+    /// <param name="precision">
+    /// The relative rounding error of the values: 2^-52 for data computed in double, 2^-23 for data computed in
+    /// float. It decides which variations count as rounding error.
+    /// </param>
     /// <exception cref="ArgumentException">When the sizes don't fit together or a value is not finite.</exception>
-    public PartialCorrelationTest(double[] values, int observations, int variables)
-        : this(observations, variables, ColumnsOf(values, observations, variables))
+    public PartialCorrelationTest(double[] values, int observations, int variables, double precision = MachineEpsilon)
+        : this(observations, variables, ColumnsOf(values, observations, variables), precision)
     {
     }
 
@@ -74,11 +78,18 @@ internal sealed class PartialCorrelationTest
     /// <param name="column">
     /// Gives a new array with the values of a variable. It is called once per variable, by several threads.
     /// </param>
-    public PartialCorrelationTest(int observations, int variables, Func<int, double[]> column)
+    /// <param name="precision">
+    /// The relative rounding error of the values: 2^-52 for data computed in double, 2^-23 for data computed in
+    /// float. It decides which variations count as rounding error.
+    /// </param>
+    public PartialCorrelationTest(int observations, int variables, Func<int, double[]> column,
+        double precision = MachineEpsilon)
     {
         Guard.NotNull(column);
         if (observations < 1) throw new ArgumentOutOfRangeException(nameof(observations), "At least one observation is needed.");
         if (variables < 1) throw new ArgumentOutOfRangeException(nameof(variables), "At least one variable is needed.");
+        if (!(precision >= MachineEpsilon && precision < 1.0))
+            throw new ArgumentOutOfRangeException(nameof(precision), "The precision must be from 2^-52 to below 1.");
         Observations = observations;
         Variables = variables;
         _columns = new double[variables][];
@@ -89,7 +100,7 @@ internal sealed class PartialCorrelationTest
         Parallel.For(0, variables, i =>
         {
             double[] values = column(i);
-            (_constant[i], _rounding[i]) = Standardize(values);
+            (_constant[i], _rounding[i]) = Standardize(values, precision);
             _columns[i] = values;
         });
         Parallel.For(0, variables, i =>
@@ -269,7 +280,7 @@ internal sealed class PartialCorrelationTest
     /// Centres a column and scales it to unit length. A column whose variation is no more than rounding error is
     /// constant and becomes zero.
     /// </summary>
-    private static (bool Constant, double Rounding) Standardize(double[] column)
+    private static (bool Constant, double Rounding) Standardize(double[] column, double precision)
     {
         if (CausalColumns.Center(column, 1, 0, column) == 0) return (true, 0.0);
         // Remove any rounding error in the first centering pass before constructing the QR basis.
@@ -277,7 +288,7 @@ internal sealed class PartialCorrelationTest
         for (int i = 0; i < column.Length; i++) column[i] -= mean;
 
         double length = Math.Sqrt(Dot(column, column));
-        double error = Math.Sqrt(column.Length) * MachineEpsilon;
+        double error = Math.Sqrt(column.Length) * precision;
         if (length <= RoundingSafety * error)
         {
             Array.Clear(column, 0, column.Length);
