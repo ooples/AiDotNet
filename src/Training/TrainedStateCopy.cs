@@ -49,6 +49,7 @@ internal sealed class TrainedStateCopy<T>
     private readonly Dictionary<ModelStateRegistry<T>.LiveState, object> _declared = new(EntryComparer.Instance);
     private readonly Dictionary<object, IReadOnlyList<(string Name, int[] Shape, T[] Values)>> _inputSized
         = new(TensorReferenceComparer<object>.Instance);
+    private readonly Dictionary<object, byte[]> _undeclared = new(TensorReferenceComparer<object>.Instance);
     private bool _captured;
 
     // Of the pass that is running.
@@ -69,7 +70,13 @@ internal sealed class TrainedStateCopy<T>
         _values = new Dictionary<(object Owner, int Index), T[]>(OwnerComparer.Instance);
         _declared.Clear();
         _inputSized.Clear();
+        _undeclared.Clear();
         Run(Pass.Capture);
+        foreach (var network in _networks)
+        {
+            if (network.SaveUndeclaredState() is { } state) _undeclared.Add(network, state);
+        }
+
         _reusable = new Dictionary<(object Owner, int Index), T[]>(OwnerComparer.Instance);
         _captured = true;
     }
@@ -93,6 +100,9 @@ internal sealed class TrainedStateCopy<T>
             // Nested networks first, so the outer one rebuilds what it derives from finished parts.
             while (pending > 0)
             {
+                // What it writes can include values the pass above put back, so only what still differs is read again.
+                if (_undeclared.TryGetValue(restoring[pending - 1], out var state))
+                    restoring[pending - 1].RestoreUndeclaredState(state);
                 restoring[pending - 1].TrainedStateDeclarations.RefreshAfterLiveRestore();
                 restoring[--pending].EndTrainedStateRestore();
             }
@@ -117,6 +127,15 @@ internal sealed class TrainedStateCopy<T>
         foreach (var layer in network.Layers.ToArray())
         {
             if (layer is not null) TryLayer(layer, seen);
+        }
+
+        try
+        {
+            _ = network.SaveUndeclaredState();
+        }
+        catch (Exception ex) when (ex is NotSupportedException or NotImplementedException)
+        {
+            throw NotRestorable($"the data {Name(network)} saves itself", ex);
         }
 
         foreach (var entry in network.TrainedStateDeclarations.LiveStates())
