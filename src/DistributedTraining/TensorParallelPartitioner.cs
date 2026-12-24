@@ -297,13 +297,11 @@ internal static class TensorParallelPartitioner<T>
         return t;
     }
 
-    // A DenseLayer bias is the final outDim entries of its parameter vector (after the weight matrix).
-    private static Tensor<T> DenseBias(DenseLayer<T> dense, int outDim)
+    // The shard format always has a bias vector, even when the dense layer has no bias parameters.
+    internal static Tensor<T> DenseBias(DenseLayer<T> dense, int outDim)
     {
-        var p = dense.GetParameters();
-        int start = p.Length - outDim;
-        if (start < 0) return Zeros(outDim);
-        return new Tensor<T>(p.AsSpan().Slice(start, outDim).ToArray(), new[] { outDim });
+        if (!dense.UseBias) return Zeros(outDim);
+        return new Tensor<T>(dense.GetBiases().ToArray(), new[] { outDim });
     }
 
     private static int MaxTokenId(EmbeddingLayer<T> embedding)

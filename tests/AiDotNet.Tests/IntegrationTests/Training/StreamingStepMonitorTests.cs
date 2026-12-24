@@ -36,6 +36,26 @@ public class StreamingStepMonitorTests
 
     public StreamingStepMonitorTests(ITestOutputHelper output) => _output = output;
 
+    [Fact]
+    public void DeferredLossFailure_DropsOnlyThatWindowAndResumesReporting()
+    {
+        var monitor = new RecordingMonitor();
+        string session = monitor.StartSession("Deferred loss");
+        using var reporter = new StreamingStepMonitorReporter<float>(monitor, session, 2, null, 0, null, 0);
+        reporter.OnStep(1, true, 0, 4, 0.01, 4, 1, 1,
+            deferredStepLoss: new Tensor<float>(new[] { 12f }, new[] { 1 }));
+        // An invalid monitoring copy fails during the reduction, before the monitor receives any metric.
+        reporter.OnStep(2, true, 0, 8, 0.01, 4, 1, 1,
+            deferredStepLoss: new Tensor<float>(new[] { 2 }));
+        reporter.OnStep(3, true, 3, 12, 0.01, 4, 1, 1);
+        reporter.OnStep(4, true, 7, 16, 0.01, 4, 1, 1);
+        monitor.EndSession(session);
+
+        Assert.Equal(new[] { 4 }, monitor.Steps("train_loss"));
+        Assert.Equal(new[] { 7.0 }, monitor.Values("train_loss"));
+        Assert.Equal(new[] { 5.0 }, monitor.Values("train_loss_avg"));
+    }
+
     internal static StreamingDataLoader<float, Tensor<float>, Tensor<float>> Loader(int samples = N)
     {
         var rng = AiDotNet.Tensors.Helpers.RandomHelper.CreateSeededRandom(3);
