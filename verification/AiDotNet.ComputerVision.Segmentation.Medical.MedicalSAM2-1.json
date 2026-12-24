@@ -1,0 +1,62 @@
+{
+  "model": "AiDotNet.ComputerVision.Segmentation.Medical.MedicalSAM2`1",
+  "status": "NotYetVerified",
+  "done": false,
+  "points": {
+    "output": {
+      "proven": false,
+      "missing": [
+        "no measurement"
+      ]
+    },
+    "trainingStep": {
+      "proven": false,
+      "missing": [
+        "no measurement"
+      ]
+    },
+    "options": {
+      "proven": true,
+      "exempt": [
+        "DropRate",
+        "EncoderLayerCount",
+        "IgnoreIndex",
+        "MaxGradNorm",
+        "NumClasses"
+      ]
+    },
+    "features": {
+      "proven": false,
+      "missing": [
+        "LoadPretrainedWeights: no test",
+        "SegmentImageSet: no test",
+        "SegmentVolume: no test",
+        "TrainOnVolume: no test"
+      ]
+    },
+    "builder": {
+      "proven": true,
+      "tests": [
+        "AiDotNet.Tests.ModelDone.NetworkModelDoneTests.MedicalSAM2_Builder"
+      ]
+    },
+    "speed": {
+      "proven": false,
+      "missing": [
+        "no signed speed receipt"
+      ]
+    },
+    "lists": {
+      "proven": false,
+      "missing": [
+        "ElementWiseBaseline.txt: 2 for MedicalSAM2`1"
+      ]
+    },
+    "start": {
+      "proven": false,
+      "missing": [
+        "no measurement"
+      ]
+    }
+  }
+}
