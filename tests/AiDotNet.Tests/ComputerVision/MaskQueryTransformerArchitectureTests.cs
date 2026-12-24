@@ -1180,6 +1180,38 @@ public class MaskQueryTransformerArchitectureTests
         Assert.Equal(whole.GetLastLoss(), parts.GetLastLoss(), 10);
     }
 
+    // Evaluating the training objective between steps puts back every draw it made (the loss's sampled points and
+    // denoising noise, the fusion dropout), so three steps with an evaluation before each train the same weights as
+    // three steps without. Before the owner's c0ee09d4a1 the evaluation advanced the network's training generator
+    // without BeginObjectiveEvaluation, and the next step drew different values.
+    [Theory]
+    [InlineData("MaskDINO")]
+    [InlineData("MixedQueryTransformer")]
+    [InlineData("UNINEXT")]
+    public void EvaluatingTheObjective_BetweenSteps_LeavesTheTrainingUnchanged(string name)
+    {
+        double[] Trained(bool evaluate)
+        {
+            using var model = ClipModel(name, null, false);
+            var x = Image(3);
+            var y = Target();
+            var provider = (ITrainingObjectiveProvider<double>)model;
+            for (int step = 0; step < 3; step++)
+            {
+                if (evaluate)
+                {
+                    double objective = provider.EvaluateTrainingObjective(x, y);
+                    Assert.False(double.IsNaN(objective) || double.IsInfinity(objective));
+                }
+                model.Train(x, y);
+            }
+
+            return model.GetParameters().ToArray();
+        }
+
+        Assert.Equal(Trained(evaluate: false), Trained(evaluate: true));
+    }
+
     /// <summary>A model of the family with every dropout off (the deformable layers' and UNINEXT's fusion dropout) and
     /// no gradient clip, so two training paths differ only in the gradient they compute.</summary>
     private static SegmentationModelBase<double> DropoutFreeModel(string name)
