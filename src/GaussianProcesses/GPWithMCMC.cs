@@ -232,12 +232,12 @@ public partial class GPWithMCMC<T> : GaussianProcessBase<T>
     /// <summary>
     /// Gets whether the GP is trained.
     /// </summary>
-    public bool IsTrained => _isTrained;
+    public bool IsTrained => _isTrained && TrainingDataIsCurrent;
 
     /// <summary>
     /// Gets the number of stored MCMC samples.
     /// </summary>
-    public int NumStoredSamples => _samples?.Count ?? 0;
+    public int NumStoredSamples => TrainingDataIsCurrent ? _samples?.Count ?? 0 : 0;
 
     /// <summary>
     /// Gets the MCMC samples [lengthscale, outputVariance, noiseVariance].
@@ -256,6 +256,7 @@ public partial class GPWithMCMC<T> : GaussianProcessBase<T>
     /// </remarks>
     public List<double[]> GetSamples()
     {
+        EnsureFitIsCurrent();
         if (_samples is null)
             throw new InvalidOperationException("Model not trained.");
 
@@ -270,6 +271,12 @@ public partial class GPWithMCMC<T> : GaussianProcessBase<T>
         return _samples
             .Select(s => new[] { s[0], s[1] * scale, s[2] * scale })
             .ToList();
+    }
+
+    /// <inheritdoc/>
+    private protected override void ValidateKernelSelection(int[] active, int width)
+    {
+        Kernels.KernelColumnSelection.SelectColumns(_kernel, active, width);
     }
 
     /// <summary>
@@ -293,7 +300,7 @@ public partial class GPWithMCMC<T> : GaussianProcessBase<T>
     /// Slice sampling automatically adapts step sizes, making it robust.
     /// </para>
     /// </remarks>
-    public override void Fit(Matrix<T> X, Vector<T> y)
+    protected override void FitCore(Matrix<T> X, Vector<T> y)
     {
         Guard.NotNull(X);
         _X = X;
@@ -336,12 +343,13 @@ public partial class GPWithMCMC<T> : GaussianProcessBase<T>
             _centeredYDouble[i] = _numOps.ToDouble(_y[i]);
 
         _baseKernelDouble = new double[n, n];
+        var selectedKernel = OnSelection(_kernel);
         for (int i = 0; i < n; i++)
         {
             var xi = GetRow(FittedX, i);
             for (int j = i; j < n; j++)
             {
-                double kval = _numOps.ToDouble(_kernel.Calculate(xi, GetRow(FittedX, j)));
+                double kval = _numOps.ToDouble(selectedKernel.Calculate(xi, GetRow(FittedX, j)));
                 _baseKernelDouble[i, j] = kval;
                 _baseKernelDouble[j, i] = kval;
             }
@@ -415,7 +423,7 @@ public partial class GPWithMCMC<T> : GaussianProcessBase<T>
     /// This properly accounts for uncertainty in both the function AND hyperparameters.
     /// </para>
     /// </remarks>
-    public override (T mean, T variance) Predict(Vector<T> x)
+    protected override (T mean, T variance) PredictCore(Vector<T> x)
     {
         if (!_isTrained || _X is null || _y is null || _samples is null ||
             _choleskyFactors is null || _alphaVectors is null)
@@ -533,6 +541,7 @@ public partial class GPWithMCMC<T> : GaussianProcessBase<T>
     /// </remarks>
     public Dictionary<string, (double Mean, double Std)> GetPosteriorStatistics()
     {
+        EnsureFitIsCurrent();
         if (_samples is null || _samples.Count == 0)
             throw new InvalidOperationException("Model not trained.");
 
@@ -565,7 +574,7 @@ public partial class GPWithMCMC<T> : GaussianProcessBase<T>
         // logParams[0] (lengthscale) is intentionally not applied to the kernel matrix here, and this is
         // NOT a regression from the cached-kernel optimization: on master BOTH BuildKernelMatrix(lengthscale,
         // …) and ComputeCrossCovariance(x, lengthscale, …) accepted a lengthscale argument but never used it
-        // — each called the generic _kernel.Calculate(…), whose lengthscale is fixed at kernel construction.
+        // — each called the generic OnSelection(_kernel).Calculate(…), whose lengthscale is fixed at kernel construction.
         // So the sampled lengthscale has always been vestigial for a generic IKernelFunction: it feeds only
         // the prior below (and is reported by GetPosteriorStatistics), never the training kernel or the
         // predictive cross-covariance. Caching _baseKernelDouble therefore reproduces the previous posterior
@@ -756,6 +765,7 @@ public partial class GPWithMCMC<T> : GaussianProcessBase<T>
         int n = FittedX.Rows;
         var K = new Matrix<T>(n, n);
 
+        var selectedKernel = OnSelection(_kernel);
         for (int i = 0; i < n; i++)
         {
             var xi = GetRow(FittedX, i);
@@ -765,7 +775,7 @@ public partial class GPWithMCMC<T> : GaussianProcessBase<T>
 
                 // Scale kernel output by MCMC-sampled outputVar.
                 // The base kernel provides correlation structure; outputVar scales magnitude.
-                double kval = _numOps.ToDouble(_kernel.Calculate(xi, xj)) * outputVar;
+                double kval = _numOps.ToDouble(selectedKernel.Calculate(xi, xj)) * outputVar;
 
                 // Add noise variance to diagonal
                 if (i == j)
@@ -790,10 +800,11 @@ public partial class GPWithMCMC<T> : GaussianProcessBase<T>
         // Scale kernel output by MCMC-sampled output variance.
         // The base kernel provides the correlation structure; outputVar scales the magnitude.
         T scale = _numOps.FromDouble(outputVar);
+        var selectedKernel = OnSelection(_kernel);
         for (int i = 0; i < n; i++)
         {
             var xi = GetRow(FittedX, i);
-            kstar[i] = _numOps.Multiply(_kernel.Calculate(x, xi), scale);
+            kstar[i] = _numOps.Multiply(selectedKernel.Calculate(x, xi), scale);
         }
 
         return kstar;
