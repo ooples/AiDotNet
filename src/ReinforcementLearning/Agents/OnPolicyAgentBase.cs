@@ -84,6 +84,9 @@ public abstract partial class OnPolicyAgentBase<T> : DeepReinforcementLearningAg
     internal override LearningSchedule Learning => new(LearningUnit.Rollout, _options.StepsPerUpdate);
 
     /// <inheritdoc/>
+    internal override int CollectedSteps => _rollout.Count;
+
+    /// <inheritdoc/>
     protected override void RegisterComponents()
     {
         RegisterParameterComponent(PolicyId, _policyNetwork);
@@ -240,7 +243,12 @@ public abstract partial class OnPolicyAgentBase<T> : DeepReinforcementLearningAg
         if (steps.Count == 0) return NumOps.Zero;
         var last = steps[steps.Count - 1];
         if (!SupervisedUpdateRequested && !Learning.IsDue(steps.Count, last.Done || last.Truncated)) return NumOps.Zero;
+        return LearnFromCollected();
+    }
 
+    /// <summary>Makes an update from the collected steps and starts a new rollout.</summary>
+    private protected T LearnFromCollected()
+    {
         T loss = Learn(Prepare());
         _rollout.Clear();
         TrainingSteps++;
@@ -279,7 +287,7 @@ public abstract partial class OnPolicyAgentBase<T> : DeepReinforcementLearningAg
 
         var (advantages, returns) = RLTensorOps.Gae(rewards, values, nextValues, cuts, DiscountFactor, _options.GaeLambda);
         var logProbabilities = LogProbabilityAndEntropy(_policyNetwork.Predict(states), actions, count).LogProbability.ToVector();
-        return new PolicyRollout<T>(states, actions, advantages, returns, logProbabilities, values);
+        return new PolicyRollout<T>(states, actions, advantages, returns, logProbabilities, values, cuts.Count(cut => cut));
     }
 
     /// <summary>Makes every update the rollout is worth; the default is one on all of it.</summary>
@@ -292,6 +300,7 @@ public abstract partial class OnPolicyAgentBase<T> : DeepReinforcementLearningAg
         var advantages = Pick(rollout.Advantages, rows);
         if (_options.NormalizeAdvantages && count > 1)
             advantages = Vector<T>.FromEnumerable(RLTensorOps.NormalizeAdvantages(advantages.ToList()));
+        advantages = WeightAdvantages(advantages, rollout);
 
         // Everything that changes per step travels with the targets, so a compiled step reads it anew every time.
         var data = Engine.Concat(
@@ -307,6 +316,9 @@ public abstract partial class OnPolicyAgentBase<T> : DeepReinforcementLearningAg
         _updates++;
         return loss;
     }
+
+    /// <summary>The advantages as the policy's objective sees them; unchanged unless an agent weights its episodes.</summary>
+    private protected virtual Vector<T> WeightAdvantages(Vector<T> advantages, PolicyRollout<T> rollout) => advantages;
 
     /// <summary>Changes the weights by one step on the prepared batch.</summary>
     private protected virtual T Apply(Tensor<T> states, Tensor<T> data, int count)

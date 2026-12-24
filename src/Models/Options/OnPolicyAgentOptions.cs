@@ -108,7 +108,9 @@ public abstract class OnPolicyAgentOptions<T> : ModelOptions
 
     /// <summary>
     /// The number of environment steps collected for each update. REINFORCE learns from whole episodes only: it updates
-    /// at the end of the episode in which this number is reached, so its default of 1 gives one update per episode.
+    /// at the end of the episode in which this number is reached, so its default of 1 gives one update per episode. Episodes
+    /// that are left over when training ends make one last, smaller update. The other agents need a full rollout and keep
+    /// the steps of an unfinished one for the next training.
     /// </summary>
     public int StepsPerUpdate { get; set; } = 5;
 

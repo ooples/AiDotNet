@@ -231,6 +231,9 @@ public partial class TRPOAgent<T> : DeepReinforcementLearningAgentBase<T>, IGrad
     internal override LearningSchedule Learning => new(LearningUnit.Rollout, _options.StepsPerUpdate);
 
     /// <inheritdoc/>
+    internal override int CollectedSteps => _rollout.Count;
+
+    /// <inheritdoc/>
     internal override long? WeightUpdates => _updateCount;
 
     /// <inheritdoc/>

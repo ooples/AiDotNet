@@ -37,7 +37,10 @@ public class REINFORCEOptions<T> : OnPolicyAgentOptions<T>
     /// </summary>
     public bool UseBaseline { get; set; }
 
-    /// <summary>Whether the loss is summed over the steps, as Williams' episodic update is, instead of averaged.</summary>
+    /// <summary>
+    /// Whether the loss is summed over the steps of an episode, as Williams' episodic update is, and averaged over the
+    /// episodes of an update. Otherwise it is averaged over all steps.
+    /// </summary>
     [AiDotNet.Attributes.PaperDefault(true, Source = "Williams 1992, episodic REINFORCE: the update sums the eligibilities over the time steps")]
     public bool SumOverSteps { get; set; } = true;
 }
