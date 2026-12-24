@@ -21497,28 +21497,27 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
             recomputeLoss,
             hooks, objectiveTerms);
 
-        T lossValue;
-        if (clipCustomObjective && _distributedCoordinator is { } coordinator)
-        {
-            // Only this synchronous custom objective includes model-owned tensors in the
-            // reduced norm. Preserve the layer-only hook used by other training surfaces.
-            var previousClip = coordinator.ReducedGradientClip;
-            try
-            {
-                coordinator.ReducedGradientClip = ClipCustomObjectiveNorm;
-                lossValue = TakeStep();
-            }
-            finally
-            {
-                coordinator.ReducedGradientClip = previousClip;
-            }
-        }
-        else
-        {
-            lossValue = TakeStep();
-        }
+        T lossValue = WithReducedCustomObjectiveClip(clipCustomObjective, TakeStep);
         LastLoss = lossValue;
         return lossValue;
+    }
+
+    private T WithReducedCustomObjectiveClip(bool enabled, Func<T> takeStep)
+    {
+        if (!enabled || _distributedCoordinator is not { } coordinator) return takeStep();
+
+        // Both compiled and eager custom objectives reduce the full set of trained tensors.
+        // Other training surfaces keep their own hook, including after a nested eager retry.
+        var previousClip = coordinator.ReducedGradientClip;
+        try
+        {
+            coordinator.ReducedGradientClip = ClipCustomObjectiveNorm;
+            return takeStep();
+        }
+        finally
+        {
+            coordinator.ReducedGradientClip = previousClip;
+        }
     }
 
     internal void MarkDistributedMutationStarted() => MarkTrainMutationStarted();
@@ -21747,11 +21746,11 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         T lossValue;
         try
         {
-            lossValue = TrainCustomTapeStep(
+            lossValue = WithReducedCustomObjectiveClip(clipCustomObjective, () => TrainCustomTapeStep(
                 input, expected, _ => Objective(), static (loss, _) => loss,
                 optimizer, parameterProvider: null, sessionPerOptimizer: true,
                 verifyReplayAgreement: false, warmupKey: objectiveKey,
-                eagerFallback: eagerStep, closureObjective: Objective, clipCustomObjective: clipCustomObjective);
+                eagerFallback: eagerStep, closureObjective: Objective, clipCustomObjective: clipCustomObjective));
         }
         finally
         {

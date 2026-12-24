@@ -880,10 +880,15 @@ public class Mask2FormerFamilyReferenceTests
     {
         private readonly Tensor<double> _extra = new Tensor<double>(new[] { 1.0 }, new[] { 1, 1 });
 
-        internal DistributedClipProbe() : base(new NeuralNetworkArchitecture<double>(
+        protected override bool SupportsFusedCompiledTraining { get; }
+
+        internal DistributedClipProbe(bool enableFused) : base(new NeuralNetworkArchitecture<double>(
             inputType: InputType.OneDimensional, taskType: NeuralNetworkTaskType.Regression,
             inputSize: 1, outputSize: 1, layers: new List<ILayer<double>> { new BiasFreeLinearLayer<double>(1, 1) }))
-            => MaxGradNorm = 1.0;
+        {
+            SupportsFusedCompiledTraining = enableFused;
+            MaxGradNorm = 1.0;
+        }
 
         protected override IEnumerable<Tensor<double>> GetExtraTrainableTensors()
         {
@@ -899,13 +904,15 @@ public class Mask2FormerFamilyReferenceTests
         }
     }
 
-    [Fact]
-    public void DistributedCustomObjective_ClipsModelAndLayerGradientsTogether()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void DistributedCustomObjective_ClipsModelAndLayerGradientsTogether(bool enableFused)
     {
         var backend = new AiDotNet.DistributedTraining.InMemoryCommunicationBackend<double>(0, 1, Guid.NewGuid().ToString("N"));
         try
         {
-            using var model = new DistributedClipProbe();
+            using var model = new DistributedClipProbe(enableFused);
             using var coordinator = new AiDotNet.DistributedTraining.DistributedTapeCoordinator<double>(backend, DistributedStrategy.DDP);
             model.DistributedCoordinator = coordinator;
             var previous = coordinator.ReducedGradientClip;
