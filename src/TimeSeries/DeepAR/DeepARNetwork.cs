@@ -46,7 +46,8 @@ internal sealed record DeepARConfiguration(int Covariates, int HiddenSize, int L
 internal sealed class DeepARNetwork<T>
 {
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
 
     public DeepARNetwork(IEngine engine, List<LayerBase<T>> layers, DeepARConfiguration configuration)
         : this(engine, configuration, layers, null)
@@ -60,7 +61,7 @@ internal sealed class DeepARNetwork<T>
     private DeepARNetwork(IEngine engine, DeepARConfiguration configuration, List<LayerBase<T>>? created,
         IReadOnlyList<ILayer<T>>? restored)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         Configuration = configuration;
         var c = configuration;
         if (c.Covariates < 0 || c.HiddenSize <= 0 || c.Layers <= 0)
