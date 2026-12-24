@@ -209,7 +209,7 @@ public partial class GANDALFNetwork<T> : TabularNeuralNetworkBase<T>
             .OrderBy(group => group.Key)
             .ToArray();
         var means = columns.Select(group => group.Average()).ToArray();
-        var importance = Tensor<double>.FromVector(new Vector<double>(means)).Cast<T>().ToVector();
+        var importance = Tensor<double>.FromVector(new Vector<double>(means)).Cast<T>().ToVector().ToArray();
         return columns.Select((group, index) => (group.Key, Value: importance[index]))
             .ToDictionary(entry => $"feature_{entry.Key}", entry => entry.Value);
     }
