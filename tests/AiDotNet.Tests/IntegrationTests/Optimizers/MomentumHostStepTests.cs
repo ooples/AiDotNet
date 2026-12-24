@@ -10,7 +10,7 @@ namespace AiDotNet.Tests.IntegrationTests.Optimizers;
 /// <summary>
 /// On the CPU, the momentum step updates velocity and parameter in one pass over the arrays. The tensor-op form it
 /// replaces allocated three parameter-sized tensors per parameter per step (680 MB over five FasterRCNN steps in an
-/// allocation trace). The pass must compute velocity = momentum * velocity + lr * grad and parameter -= velocity exactly,
+/// allocation trace). The pass must compute velocity = momentum * velocity + grad and parameter -= lr * velocity exactly,
 /// on the vector lanes and on the tail.
 /// </summary>
 [Collection("EngineCurrentGlobalState")]
@@ -18,16 +18,19 @@ public class MomentumHostStepTests
 {
     private sealed class MutableMomentum : MomentumOptimizer<float, Tensor<float>, Tensor<float>>
     {
-        public MutableMomentum() : base(null, new MomentumOptimizerOptions<float, Tensor<float>, Tensor<float>>
+        public MutableMomentum(bool velocityIncludesLearningRate = false) : base(null, new MomentumOptimizerOptions<float, Tensor<float>, Tensor<float>>
         {
             InitialLearningRate = 0.1, InitialMomentum = 0.9, EnableGradientClipping = false, UseAdaptiveMomentum = false,
+            VelocityIncludesLearningRate = velocityIncludesLearningRate,
         }) { }
 
         public void SetRate(float rate) => CurrentLearningRate = rate;
     }
 
-    [Fact]
-    public void HostStep_FollowsTheMomentumUpdate_OnLanesAndTail()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void HostStep_FollowsTheMomentumUpdate_OnLanesAndTail(bool velocityIncludesLearningRate)
     {
         var saved = AiDotNetEngine.Current;
         try
@@ -38,7 +41,7 @@ public class MomentumHostStepTests
             var initial = new float[length];
             for (int i = 0; i < length; i++) initial[i] = (float)(random.NextDouble() * 2 - 1);
             var parameter = new Tensor<float>((float[])initial.Clone(), new[] { length });
-            var optimizer = new MutableMomentum();
+            var optimizer = new MutableMomentum(velocityIncludesLearningRate);
 
             var expected = initial.Select(v => (double)v).ToArray();
             var velocity = new double[length];
@@ -52,8 +55,8 @@ public class MomentumHostStepTests
                     new Dictionary<Tensor<float>, Tensor<float>> { [parameter] = gradient }, 0f));
                 for (int i = 0; i < length; i++)
                 {
-                    velocity[i] = 0.9 * velocity[i] + rate * gradientValues[i];
-                    expected[i] -= velocity[i];
+                    velocity[i] = 0.9 * velocity[i] + (velocityIncludesLearningRate ? rate : 1.0) * gradientValues[i];
+                    expected[i] -= (velocityIncludesLearningRate ? 1.0 : rate) * velocity[i];
                 }
             }
 

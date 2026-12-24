@@ -1,4 +1,9 @@
 #nullable enable
+AiDotNet.Enums.RbfCenterInitialization.FromFirstTrainingBatch = 2 -> AiDotNet.Enums.RbfCenterInitialization
+AiDotNet.Enums.RbfWidthInitialization.StandardizedInput = 2 -> AiDotNet.Enums.RbfWidthInitialization
+override AiDotNet.NeuralNetworks.Layers.RBFLayer<T>.OnParameterValuesChanged() -> void
+AiDotNet.NeuralNetworks.Options.RadialBasisFunctionNetworkOptions.UseTrainingExamplesAsCenters.get -> bool
+AiDotNet.NeuralNetworks.Options.RadialBasisFunctionNetworkOptions.UseTrainingExamplesAsCenters.set -> void
 override AiDotNet.ComputerVision.Segmentation.Semantic.DiffCut<T>.OnMutableConstructorConfigurationRestored() -> void
 override AiDotNet.ComputerVision.Segmentation.Semantic.DiffSeg<T>.OnMutableConstructorConfigurationRestored() -> void
 *REMOVED*static AiDotNet.Helpers.LayerHelper<T>.ComputeProprietaryAPIEncoderBoundary(int numVisionLayers, double dropoutRate) -> int
@@ -24956,6 +24961,59 @@ AiDotNet.Preprocessing.FeatureSelection.Filter.SelectFPR<T>.ScoreFunction.get ->
 *REMOVED*AiDotNet.Preprocessing.FeatureSelection.Filter.Univariate.SelectFdr<T>.SelectFdr(double alpha = 0.05, AiDotNet.Preprocessing.FeatureSelection.Filter.Univariate.SelectKBestScoreFunc scoringFunction = AiDotNet.Preprocessing.FeatureSelection.Filter.Univariate.SelectKBestScoreFunc.FRegression, int[]? columnIndices = null) -> void
 AiDotNet.Preprocessing.FeatureSelection.Filter.Univariate.SelectFdr<T>.SelectFdr(double alpha = 0.05, AiDotNet.Preprocessing.FeatureSelection.Filter.Univariate.SelectKBestScoreFunc scoringFunction = AiDotNet.Preprocessing.FeatureSelection.Filter.Univariate.SelectKBestScoreFunc.FClassif, int[]? columnIndices = null) -> void
 *REMOVED*AiDotNet.Preprocessing.FeatureSelection.Filter.Univariate.SelectFpr<T>.SelectFpr(double alpha = 0.05, AiDotNet.Preprocessing.FeatureSelection.Filter.Univariate.SelectKBestScoreFunc scoringFunction = AiDotNet.Preprocessing.FeatureSelection.Filter.Univariate.SelectKBestScoreFunc.FRegression, int[]? columnIndices = null) -> void
+AiDotNet.Models.Options.RootMeanSquarePropagationOptimizerOptions<T, TInput, TOutput>.UsePyTorchFormula.get -> bool
+AiDotNet.Models.Options.RootMeanSquarePropagationOptimizerOptions<T, TInput, TOutput>.UsePyTorchFormula.set -> void
+AiDotNet.Models.Options.MuonOptimizerOptions<T, TInput, TOutput>.OrthogonalizeEmbeddingAndHead.get -> bool
+AiDotNet.Models.Options.MuonOptimizerOptions<T, TInput, TOutput>.OrthogonalizeEmbeddingAndHead.set -> void
+AiDotNet.NeuralNetworks.Layers.GroupedQueryAttentionLayer<T>.GroupedQueryAttentionLayer(int sequenceLength, int embeddingDimension, int numHeads, int numKVHeads, AiDotNet.Interfaces.IActivationFunction<T>? activationFunction, AiDotNet.Initialization.IInitializationStrategy<T>? initializationStrategy, bool deferAllocation, int? headDimension, bool useProjectionBias, double attnLogitSoftcap, bool useCausalMask, int slidingWindowSize, bool useOutputBias) -> void
+AiDotNet.NeuralNetworks.Layers.PreLNTransformerBlock<T>.PreLNTransformerBlock(int hiddenSize, int ffnDim, AiDotNet.NeuralNetworks.Layers.LayerBase<T>! attention, AiDotNet.Interfaces.IActivationFunction<T>? ffnActivation, bool gated, AiDotNet.Enums.BiasMode ffnBiasMode) -> void
+AiDotNet.Models.Options.ExactWriteOptimizerOptions<T, TInput, TOutput>
+AiDotNet.Models.Options.ExactWriteOptimizerOptions<T, TInput, TOutput>.Eta.get -> double
+AiDotNet.Models.Options.ExactWriteOptimizerOptions<T, TInput, TOutput>.Eta.set -> void
+AiDotNet.Models.Options.ExactWriteOptimizerOptions<T, TInput, TOutput>.ExactWriteOptimizerOptions() -> void
+AiDotNet.Models.Options.ExactWriteOptimizerOptions<T, TInput, TOutput>.ExactWriteOptimizerOptions(AiDotNet.Models.Options.ExactWriteOptimizerOptions<T, TInput, TOutput>! other) -> void
+AiDotNet.Models.Options.ExactWriteOptimizerOptions<T, TInput, TOutput>.FactorRefreshEvery.get -> int
+AiDotNet.Models.Options.ExactWriteOptimizerOptions<T, TInput, TOutput>.FactorRefreshEvery.set -> void
+AiDotNet.Models.Options.ExactWriteOptimizerOptions<T, TInput, TOutput>.PriorSteps.get -> double
+AiDotNet.Models.Options.ExactWriteOptimizerOptions<T, TInput, TOutput>.PriorSteps.set -> void
+AiDotNet.Models.Options.ExactWriteOptimizerOptions<T, TInput, TOutput>.StatSubsample.get -> double
+AiDotNet.Models.Options.ExactWriteOptimizerOptions<T, TInput, TOutput>.StatSubsample.set -> void
+AiDotNet.Models.Options.ExactWriteOptimizerOptions<T, TInput, TOutput>.TransportEvery.get -> int
+AiDotNet.Models.Options.ExactWriteOptimizerOptions<T, TInput, TOutput>.TransportEvery.set -> void
+AiDotNet.Models.Options.ExactWriteOptimizerOptions<T, TInput, TOutput>.TrustRegion.get -> double
+AiDotNet.Models.Options.ExactWriteOptimizerOptions<T, TInput, TOutput>.TrustRegion.set -> void
+AiDotNet.Models.Options.ExactWriteOptimizerOptions<T, TInput, TOutput>.Validate() -> void
+AiDotNet.Optimizers.ExactWriteOptimizer<T, TInput, TOutput>
+AiDotNet.Optimizers.ExactWriteOptimizer<T, TInput, TOutput>.ExactWriteOptimizer(AiDotNet.Interfaces.IFullModel<T, TInput, TOutput>? model = null, AiDotNet.Models.Options.ExactWriteOptimizerOptions<T, TInput, TOutput>? options = null) -> void
+AiDotNet.Optimizers.GradientBasedOptimizerBase<T, TInput, TOutput>.ResetLayerStatistics() -> void
+override AiDotNet.Optimizers.ExactWriteOptimizer<T, TInput, TOutput>.CreateLayerStatisticsCapture() -> AiDotNet.Tensors.Engines.Autodiff.LayerStatisticsCapture<T>!
+override AiDotNet.Optimizers.ExactWriteOptimizer<T, TInput, TOutput>.OnLayerStatisticsStepBegin(AiDotNet.Tensors.Engines.Autodiff.LayerStatisticsCapture<T>! capture) -> void
+override AiDotNet.Optimizers.ExactWriteOptimizer<T, TInput, TOutput>.RequiresLayerStatistics.get -> bool
+override AiDotNet.Optimizers.ExactWriteOptimizer<T, TInput, TOutput>.Reset() -> void
+override AiDotNet.Optimizers.ExactWriteOptimizer<T, TInput, TOutput>.StepCore(AiDotNet.Tensors.Engines.Autodiff.TapeStepContext<T>! context) -> void
+override AiDotNet.Optimizers.ExactWriteOptimizer<T, TInput, TOutput>.UpdateOptions(AiDotNet.Models.Options.OptimizationAlgorithmOptions<T, TInput, TOutput>! options) -> void
+virtual AiDotNet.Optimizers.GradientBasedOptimizerBase<T, TInput, TOutput>.CreateLayerStatisticsCapture() -> AiDotNet.Tensors.Engines.Autodiff.LayerStatisticsCapture<T>!
+virtual AiDotNet.Optimizers.GradientBasedOptimizerBase<T, TInput, TOutput>.OnLayerStatisticsStepBegin(AiDotNet.Tensors.Engines.Autodiff.LayerStatisticsCapture<T>! capture) -> void
+virtual AiDotNet.Optimizers.GradientBasedOptimizerBase<T, TInput, TOutput>.RequiresLayerStatistics.get -> bool
+override AiDotNet.Optimizers.ExactWriteOptimizer<T, TInput, TOutput>.ValidateRestoredOptions(AiDotNet.Models.Options.OptimizationAlgorithmOptions<T, TInput, TOutput>! options) -> void
+override AiDotNet.Optimizers.MomentumOptimizer<T, TInput, TOutput>.ValidateRestoredOptions(AiDotNet.Models.Options.OptimizationAlgorithmOptions<T, TInput, TOutput>! options) -> void
+override AiDotNet.Optimizers.RootMeanSquarePropagationOptimizer<T, TInput, TOutput>.ValidateRestoredOptions(AiDotNet.Models.Options.OptimizationAlgorithmOptions<T, TInput, TOutput>! options) -> void
+AiDotNet.Models.Options.GradientBasedOptimizerOptions<T, TInput, TOutput>.VarianceReduction.get -> AiDotNet.Models.Options.VarianceReductionOptions?
+AiDotNet.Models.Options.GradientBasedOptimizerOptions<T, TInput, TOutput>.VarianceReduction.set -> void
+AiDotNet.Models.Options.VarianceReductionOptions
+AiDotNet.Models.Options.VarianceReductionOptions.RefreshEveryEpochs.get -> int
+AiDotNet.Models.Options.VarianceReductionOptions.RefreshEveryEpochs.set -> void
+AiDotNet.Models.Options.VarianceReductionOptions.StartEpoch.get -> int
+AiDotNet.Models.Options.VarianceReductionOptions.StartEpoch.set -> void
+AiDotNet.Models.Options.VarianceReductionOptions.Validate() -> void
+AiDotNet.Models.Options.VarianceReductionOptions.VarianceReductionOptions() -> void
+AiDotNet.Models.Options.VarianceReductionOptions.VarianceReductionOptions(AiDotNet.Models.Options.VarianceReductionOptions! other) -> void
+AiDotNet.Attributes.PaperOptimizerAttribute.VelocityIncludesLearningRate.get -> bool
+AiDotNet.Attributes.PaperOptimizerAttribute.VelocityIncludesLearningRate.set -> void
+AiDotNet.Models.Options.MomentumOptimizerOptions<T, TInput, TOutput>.VelocityIncludesLearningRate.get -> bool
+AiDotNet.Models.Options.MomentumOptimizerOptions<T, TInput, TOutput>.VelocityIncludesLearningRate.set -> void
+AiDotNet.Models.Options.RootMeanSquarePropagationOptimizerOptions<T, TInput, TOutput>.VelocityIncludesLearningRate.get -> bool
+AiDotNet.Models.Options.RootMeanSquarePropagationOptimizerOptions<T, TInput, TOutput>.VelocityIncludesLearningRate.set -> void
 AiDotNet.Preprocessing.FeatureSelection.Filter.Univariate.SelectFpr<T>.SelectFpr(double alpha = 0.05, AiDotNet.Preprocessing.FeatureSelection.Filter.Univariate.SelectKBestScoreFunc scoringFunction = AiDotNet.Preprocessing.FeatureSelection.Filter.Univariate.SelectKBestScoreFunc.FClassif, int[]? columnIndices = null) -> void
 *REMOVED*AiDotNet.Preprocessing.FeatureSelection.Filter.Univariate.SelectFwe<T>.SelectFwe(double alpha = 0.05, AiDotNet.Preprocessing.FeatureSelection.Filter.Univariate.SelectKBestScoreFunc scoringFunction = AiDotNet.Preprocessing.FeatureSelection.Filter.Univariate.SelectKBestScoreFunc.FRegression, int[]? columnIndices = null) -> void
 AiDotNet.Preprocessing.FeatureSelection.Filter.Univariate.SelectFwe<T>.SelectFwe(double alpha = 0.05, AiDotNet.Preprocessing.FeatureSelection.Filter.Univariate.SelectKBestScoreFunc scoringFunction = AiDotNet.Preprocessing.FeatureSelection.Filter.Univariate.SelectKBestScoreFunc.FClassif, int[]? columnIndices = null) -> void

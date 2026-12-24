@@ -51,7 +51,8 @@ public class StreamingOptimizerParityTests
         return Math.Sqrt(num / Math.Max(1e-30, den));
     }
 
-    private void RunParity(string name, IStreamingOptimizer<double> opt, RefUpdate reference, int momentCount, double tol)
+    private void RunParity(string name, IStreamingOptimizer<double> opt, RefUpdate reference, int momentCount, double tol,
+        Func<int, double>? rate = null)
     {
         var streamParam = new Tensor<double>(new[] { N });
         var refParam = InitParams();
@@ -61,6 +62,7 @@ public class StreamingOptimizerParityTests
         for (int step = 1; step <= Steps; step++)
         {
             var g = Grad(step);
+            if (rate is not null) ((IStreamingOptimizerLearningRate)opt).SetLearningRate(rate(step));
 
             opt.BeginStep();
             var gradTensor = new Tensor<double>(new[] { N });
@@ -87,11 +89,80 @@ public class StreamingOptimizerParityTests
 
     [Fact] public void Momentum_TracksFp64()
         => RunParity("Momentum", new StreamingMomentum8Bit<double>(Lr, 0.9),
-            (p, g, st, t) => { st[0] = 0.9 * st[0] + Lr * g; return p - st[0]; }, 1, 0.03);
+            (p, g, st, t) => { st[0] = 0.9 * st[0] + g; return p - Lr * st[0]; }, 1, 0.03);
 
     [Fact] public void Nesterov_TracksFp64()
         => RunParity("Nesterov", new StreamingNesterov8Bit<double>(Lr, 0.9),
-            (p, g, st, t) => { st[0] = 0.9 * st[0] + Lr * g; return p - (0.9 * st[0] + Lr * g); }, 1, 0.03);
+            (p, g, st, t) => { st[0] = 0.9 * st[0] + g; return p - Lr * (g + 0.9 * st[0]); }, 1, 0.03);
+
+    // A rate that changes at every step: warmup from zero, then a tenfold drop.
+    private static double ChangingRate(int step) => step <= 20 ? Lr * (step - 1) / 20 : step <= 40 ? Lr : Lr / 10;
+
+    /// <summary>
+    /// With a changing rate the two velocity forms are different updates: PyTorch's applies the current rate to the whole
+    /// velocity, the classic one keeps each gradient at the rate it arrived with.
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Momentum_WithAChangingRate_TracksFp64(bool classic)
+        => RunParity("Momentum", new StreamingMomentum8Bit<double>(Lr, 0.9, classic), (p, g, st, t) =>
+        {
+            double lr = ChangingRate(t);
+            st[0] = 0.9 * st[0] + (classic ? lr * g : g);
+            return p - (classic ? st[0] : lr * st[0]);
+        }, 1, 0.005, ChangingRate);
+
+    [Fact] public void Nesterov_WithAChangingRate_TracksFp64()
+        => RunParity("Nesterov", new StreamingNesterov8Bit<double>(Lr, 0.9),
+            (p, g, st, t) => { st[0] = 0.9 * st[0] + g; return p - ChangingRate(t) * (g + 0.9 * st[0]); }, 1, 0.005, ChangingRate);
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void RmsPropWithMomentum_WithAChangingRate_TracksFp64(bool classic)
+        => RunParity("RMSProp with momentum",
+            new StreamingRmsProp8Bit<double>(Lr, 0.9, 1e-3, momentum: 0.9, epsilonInsideRoot: classic, velocityIncludesLearningRate: classic),
+            (p, g, st, t) =>
+            {
+                double lr = ChangingRate(t);
+                st[0] = 0.9 * st[0] + 0.1 * g * g;
+                double d = g / (classic ? Math.Sqrt(st[0] + 1e-3) : Math.Sqrt(st[0]) + 1e-3);
+                st[1] = 0.9 * st[1] + (classic ? lr * d : d);
+                return p - (classic ? st[1] : lr * st[1]);
+            }, 2, 0.05, ChangingRate);
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void RmsPropMomentum_PreservesVelocityAcrossRateDropAndOverflow(bool classic)
+    {
+        // One value uses the exact block maximum, so this isolates the update rule.
+        using var opt = new StreamingRmsProp8Bit<double>(Lr, 0.9, 1e-3,
+            momentum: 0.9, epsilonInsideRoot: classic, velocityIncludesLearningRate: classic);
+        var param = new Tensor<double>(new[] { 1 });
+        var grad = new Tensor<double>(new[] { 1 });
+        double sq = 0, velocity = 0, expected = 0;
+        for (int i = 0; i < 14; i++)
+        {
+            double lr = i < 10 ? Lr : Lr / 10;
+            bool overflow = i == 11;
+            grad[0] = overflow ? double.MaxValue : 1.0;
+            opt.SetLearningRate(lr);
+            opt.BeginStep();
+            opt.Apply(param, grad);
+            opt.EndStep();
+
+            if (!overflow)
+            {
+                sq = 0.9 * sq + 0.1;
+                double scaled = 1.0 / (classic ? Math.Sqrt(sq + 1e-3) : Math.Sqrt(sq) + 1e-3);
+                velocity = 0.9 * velocity + (classic ? lr * scaled : scaled);
+                expected -= classic ? velocity : lr * velocity;
+            }
+            Assert.Equal(expected, param[0], 6);
+        }
+    }
 
     [Fact] public void RmsProp_TracksFp64()
         => RunParity("RMSProp", new StreamingRmsProp8Bit<double>(Lr, 0.9, 1e-8),
