@@ -6,6 +6,9 @@
 # ONNX models are protobuf bytes, never text.
 *.onnx binary
 
+# Signed over their exact bytes.
+verification/speed/** -text
+
 ###############################################################################
 # Set default behavior for command prompt diff.
 #

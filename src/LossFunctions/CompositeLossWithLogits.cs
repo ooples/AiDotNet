@@ -21,6 +21,7 @@ namespace AiDotNet.LossFunctions;
 public sealed class CompositeLossWithLogits<T> : LossFunctionBase<T>
 {
     private readonly CompositeLoss<T> _probabilityLoss;
+    internal override bool CouplesRows => _probabilityLoss.CouplesRows;
 
     /// <summary>It keeps a result between calls when its composite's terms do.</summary>
     internal override bool KeepsResultsBetweenCalls => _probabilityLoss.KeepsResultsBetweenCalls;

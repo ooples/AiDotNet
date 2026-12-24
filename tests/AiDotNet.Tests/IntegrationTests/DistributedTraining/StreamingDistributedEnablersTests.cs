@@ -1582,7 +1582,7 @@ public sealed partial class StreamingDistributedEnablersTests : IDisposable
 
         public bool AutoSyncGradients => true;
         public ICommunicationBackend<float> CommunicationBackend { get; }
-        public int MinimumParameterGroupSize => 64;
+        public int MinimumParameterGroupSize => 1024;
         public bool EnableGradientCompression => false;
         public float LearningRate => 0.01f;
         public bool CpuOffloadOptimizer => false;
