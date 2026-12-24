@@ -19,6 +19,32 @@ public class BayesianRegressionPaperTests
 {
     private const double Tolerance = 1e-7;
 
+    [Fact]
+    public void FractionalWeightsKeepEstimatedNoiseAndVariancePositive()
+    {
+        var model = new BayesianRegression<double>(new BayesianRegressionOptions<double>
+        {
+            Alpha = 1.0, Beta = null, MaxIterations = 1,
+        });
+        model.Train(new Matrix<double>(new double[,] { { -100 }, { 100 } }),
+            new Vector<double>(new[] { -1.0, 1.0 }), new Vector<double>(new[] { 0.01, 0.01 }));
+        Assert.True(model.NoisePrecision > 0.0);
+        Assert.True(model.PredictWithUncertainty(new Matrix<double>(new double[,] { { 0 } })).Variance[0] > 0.0);
+    }
+
+    [Fact]
+    public void LargeCollinearFeaturesKeepPriorVarianceInTheNullSpace()
+    {
+        var model = new BayesianRegression<double>(new BayesianRegressionOptions<double>
+        {
+            Alpha = 1.0, Beta = null, MaxIterations = 1, UseIntercept = false,
+        });
+        model.Train(new Matrix<double>(new double[,] { { -1e6, -1e6 }, { 1e6, 1e6 } }),
+            new Vector<double>(new[] { -1.0, 1.0 }));
+        var variance = model.PredictWithUncertainty(new Matrix<double>(new double[,] { { 1, -1 }, { 0, 0 } })).Variance;
+        Close(2.0, variance[0] - variance[1], "null-space variance");
+    }
+
     private static void Close(double expected, double actual, string what, double tolerance = Tolerance)
         => Assert.True(Math.Abs(expected - actual) <= tolerance * (1.0 + Math.Abs(expected)), $"{what}: expected {expected:R}, got {actual:R}.");
 

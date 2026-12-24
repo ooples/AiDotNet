@@ -21,6 +21,15 @@ namespace AiDotNet.Tests.ModelFamilyTests.Regression;
 /// </summary>
 public class OrthogonalRegressionPaperTests
 {
+    [Fact]
+    public void ZeroTargetProjection_CanStillMinimizePenalizedTotalLeastSquares()
+    {
+        var x = new Matrix<double>(new double[,] { { -1 }, { 0 }, { 1 } });
+        var y = new Vector<double>(new[] { 1.0, -2.0, 1.0 });
+        double coefficient = PenalizedTotalLeastSquares.Fit(x, y, 0.1)[0];
+        Assert.Equal(Math.Sqrt(40.0) - 1.0, coefficient * coefficient, 9);
+    }
+
     private static IRegularization<T, Matrix<T>, Vector<T>> L2<T>(double strength)
         => new L2Regularization<T, Matrix<T>, Vector<T>>(new RegularizationOptions { Type = RegularizationType.L2, Strength = strength });
 
