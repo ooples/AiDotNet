@@ -66,13 +66,14 @@ public partial class DocOwl<T> : DocumentNeuralNetworkBase<T>, IDocumentQA<T>, I
     private readonly bool _useNativeMode;
     private readonly InferenceSession? _onnxSession;
     private readonly IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> _optimizer;
-    private readonly int _visionDim;
-    private readonly int _languageDim;
-    private readonly int _visionLayers;
-    private readonly int _languageLayers;
-    private readonly int _numHeads;
-    private readonly int _visionNumHeads;
-    private readonly int _vocabSize;
+    // Read from the options, which a load replaces: the sizes always describe the layers the model has.
+    private int _visionDim => _options.VisionDim;
+    private int _languageDim => _options.LanguageDim;
+    private int _visionLayers => _options.VisionLayers;
+    private int _languageLayers => _options.LanguageLayers;
+    private int _numHeads => _options.NumHeads;
+    private int _visionNumHeads => _options.VisionNumHeads ?? 16;
+    private int _vocabSize => _options.VocabSize;
 
     // The width of the vision encoder's patches (ViT-L/14).
     private const int VisionPatchSize = 14;
@@ -154,13 +155,6 @@ public partial class DocOwl<T> : DocumentNeuralNetworkBase<T>, IDocumentQA<T>, I
         // as FileNotFoundException rather than being pre-empted by the options.
         _options.Validate();
 
-        _visionDim = _options.VisionDim;
-        _languageDim = _options.LanguageDim;
-        _visionLayers = _options.VisionLayers;
-        _languageLayers = _options.LanguageLayers;
-        _numHeads = _options.NumHeads;
-        _visionNumHeads = _options.VisionNumHeads ?? 16;
-        _vocabSize = _options.VocabSize;
         _optimizer = optimizer ?? new AdamOptimizer<T, Tensor<T>, Tensor<T>>(this);
 
         ImageSize = _options.ImageSize;
@@ -206,19 +200,20 @@ public partial class DocOwl<T> : DocumentNeuralNetworkBase<T>, IDocumentQA<T>, I
                 + $"MaxSequenceLength ({_options.MaxSequenceLength}). Use a smaller image or a longer sequence.", nameof(options));
 
         _useNativeMode = true;
-        _visionDim = _options.VisionDim;
-        _languageDim = _options.LanguageDim;
-        _visionLayers = _options.VisionLayers;
-        _languageLayers = _options.LanguageLayers;
-        _numHeads = _options.NumHeads;
-        _visionNumHeads = _options.VisionNumHeads ?? 16;
-        _vocabSize = _options.VocabSize;
         _optimizer = optimizer ?? new AdamOptimizer<T, Tensor<T>, Tensor<T>>(this);
 
         ImageSize = _options.ImageSize;
         MaxSequenceLength = _options.MaxSequenceLength;
 
         InitializeLayers();
+    }
+
+    /// <inheritdoc/>
+    protected override void OnMutableConstructorConfigurationRestored()
+    {
+        base.OnMutableConstructorConfigurationRestored();
+        ImageSize = _options.ImageSize;
+        MaxSequenceLength = _options.MaxSequenceLength;
     }
 
     #endregion

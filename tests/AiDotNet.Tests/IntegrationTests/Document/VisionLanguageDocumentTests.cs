@@ -90,6 +90,44 @@ public class VisionLanguageDocumentTests
         using var fits = new DocOwl<double>(CreateArchitecture(), With(112, 64));
     }
 
+    /// <summary>
+    /// Version 0.236.1 reduced a DocOwl with an image of at most 64 pixels to a small model without notice. Such a file
+    /// brings its real sizes with it and answers as that version did, whatever model it is loaded into.
+    /// </summary>
+    [Fact]
+    public void DocOwl_AFileOfAModelThatWasReducedWithoutNotice_KeepsItsSizesAndAnswers()
+    {
+        var saved = Newtonsoft.Json.Linq.JObject.Parse(File.ReadAllText(Path.Combine(AppContext.BaseDirectory,
+            "UnitTests", "VisionLanguage", "ReferenceData", "docowl_0_236_1.json")));
+        float[] Values(string name) => (saved[name] ?? throw new InvalidDataException(name)).ToObject<float[]>() ?? [];
+        using var model = new DocOwl<float>(new NeuralNetworkArchitecture<float>(InputType.ThreeDimensional,
+            NeuralNetworkTaskType.MultiClassClassification, inputHeight: 28, inputWidth: 28, inputDepth: 3, outputSize: 16),
+            options: SmallDocOwlOptions());
+        model.Deserialize(Convert.FromBase64String((string?)saved["file"] ?? throw new InvalidDataException("file")));
+
+        var image = new Tensor<float>(new[] { 1, 3, 28, 28 }, new Vector<float>(
+            Enumerable.Range(0, 3 * 28 * 28).Select(i => (i % 11) / 11f).ToArray()));
+        var tokens = new Tensor<float>(new[] { 4 }, new Vector<float>(new[] { 3f, 250f, 7f, 90f }));
+        void Check(DocOwl<float> loaded)
+        {
+            Assert.Equal((16, 16, 4, 28, 64), (loaded.VisionDim, loaded.LanguageDim, loaded.VisionNumHeads, loaded.ImageSize, loaded.MaxSequenceLength));
+            var own = Assert.IsType<DocOwlOptions>(loaded.GetOptions());
+            Assert.Equal((2, 2, 4, 256), (own.VisionLayers, own.LanguageLayers, own.NumHeads, own.VocabSize));
+            loaded.SetTrainingMode(false);
+            Same(Values("image"), loaded.Predict(image).ToArray());
+            Same(Values("imageAndText"), loaded.Predict(image, tokens).ToArray());
+        }
+        static void Same(float[] expected, float[] actual)
+        {
+            Assert.Equal(expected.Length, actual.Length);
+            for (int i = 0; i < expected.Length; i++) Assert.True(Math.Abs(expected[i] - actual[i]) < 1e-4f, $"value {i}: {expected[i]} before, {actual[i]} now");
+        }
+
+        Check(model);
+        using var copy = Assert.IsType<DocOwl<float>>(model.DeepCopy());
+        Check(copy);
+    }
+
     private static Tensor<double> CreateTokenIds(int count, int offset = 0, int vocab = 64)
     {
         var data = new Vector<double>(count);

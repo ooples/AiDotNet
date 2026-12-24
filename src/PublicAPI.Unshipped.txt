@@ -32085,3 +32085,4 @@ AiDotNet.TextToSpeech.CodecBased.UniAudio<T>.CompletedCodecSteps.get -> long
 AiDotNet.TextToSpeech.VoiceCloning.OpenVoice<T>.CompletedTrainingSteps.get -> long
 AiDotNet.TextToSpeech.VoiceCloning.OpenVoiceV2<T>.CompletedTrainingSteps.get -> long
 override AiDotNet.NeuralRadianceFields.Models.GaussianSplatting<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
+override AiDotNet.Document.VisionLanguage.DocOwl<T>.OnMutableConstructorConfigurationRestored() -> void
