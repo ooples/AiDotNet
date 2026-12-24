@@ -170,6 +170,44 @@ public class RBFLayerInitializationTests
     }
 
     [Fact]
+    public void RestoringFittedCentersDisarmsPendingPlacement()
+    {
+        var source = new RBFLayer<double>(4, 3);
+        source.Forward(Batch(6, 4, 7));
+        var expected = source.GetParameters().ToArray();
+        using var stream = new System.IO.MemoryStream();
+        using (var writer = new System.IO.BinaryWriter(stream, System.Text.Encoding.UTF8, leaveOpen: true))
+            source.Serialize(writer);
+        foreach (var mode in new[] { RbfCenterInitialization.FromFirstBatch, RbfCenterInitialization.FromFirstTrainingBatch })
+        {
+            var restored = new RBFLayer<double>(4, 3, centerInitialization: mode);
+            stream.Position = 0;
+            using var reader = new System.IO.BinaryReader(stream, System.Text.Encoding.UTF8, leaveOpen: true);
+            restored.Deserialize(reader);
+            restored.SetTrainingMode(false);
+            restored.Forward(Batch(6, 4, 8));
+            Assert.Equal(expected, restored.GetParameters().ToArray());
+            restored.SetTrainingMode(true);
+            restored.Forward(Batch(6, 4, 9));
+            Assert.Equal(expected, restored.GetParameters().ToArray());
+        }
+    }
+
+    [Fact]
+    public void Fitted_layer_state_keeps_the_original_center_and_width_layout()
+    {
+        // Earlier fitted layers store (width policy 0, center policy 1), followed by the center rows and widths.
+        var layer = new RBFLayer<double>(2, 2, widthInitialization: (RbfWidthInitialization)0,
+            centerInitialization: (RbfCenterInitialization)1);
+        double[] fitted = { 1, -1, 3, 2, 0.5, 2 };
+        layer.SetParameters(new Vector<double>(fitted));
+        var response = layer.Forward(new Tensor<double>(new[] { 1.0, -1.0 }, new[] { 1, 2 }));
+        Assert.Equal(1, response.GetFlat(0), 12);
+        Assert.Equal(Math.Exp(-13.0 / 8), response.GetFlat(1), 12);
+        Assert.Equal(fitted, layer.GetParameters().ToArray());
+    }
+
+    [Fact]
     public void As_initialized_keeps_the_centres_the_layer_was_given()
     {
         const int dims = 4, centers = 3;

@@ -15,6 +15,12 @@ namespace AiDotNet.NeuralNetworks;
 /// radial basis function, followed by a linear output layer. This architecture makes them particularly effective for
 /// function approximation, classification, and systems control problems.
 /// </para>
+/// <para>
+/// For standardized inputs, the default network uses independent unit-normal centers and an initial
+/// width equal to the square root of the input dimension. It never copies input rows into its centers.
+/// <see cref="RadialBasisFunctionNetworkOptions.UseTrainingExamplesAsCenters"/> opts into placing
+/// centers on training examples. Those rows may appear verbatim in a saved model or clone.
+/// </para>
 /// <para><b>For Beginners:</b> A Radial Basis Function Network is a special type of neural network designed to learn patterns differently than standard networks.
 /// 
 /// Think of it like a weather prediction system:
@@ -268,7 +274,8 @@ public partial class RadialBasisFunctionNetwork<T> : VectorModelLayoutBase<T>
         else
         {
             // Use default layer configuration if no layers are provided
-            Layers.AddRange(LayerHelper<T>.CreateDefaultRBFNetworkLayers(Architecture, _hiddenSize, _radialBasisFunction));
+            Layers.AddRange(LayerHelper<T>.CreateRBFNetworkLayers(
+                Architecture, _hiddenSize, _radialBasisFunction, _options.UseTrainingExamplesAsCenters));
         }
     }
 

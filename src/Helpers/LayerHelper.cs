@@ -3114,6 +3114,13 @@ public static partial class LayerHelper<T>
         NeuralNetworkArchitecture<T> architecture,
         int hiddenSize = 0,
         IRadialBasisFunction<T>? rbfFunction = null)
+        => CreateRBFNetworkLayers(architecture, hiddenSize, rbfFunction, useTrainingExamplesAsCenters: false);
+
+    internal static IEnumerable<ILayer<T>> CreateRBFNetworkLayers(
+        NeuralNetworkArchitecture<T> architecture,
+        int hiddenSize,
+        IRadialBasisFunction<T>? rbfFunction,
+        bool useTrainingExamplesAsCenters)
     {
         var inputShape = architecture.GetInputShape();
         int inputSize = inputShape[0];
@@ -3137,7 +3144,13 @@ public static partial class LayerHelper<T>
             // Input layer defines the expected input shape for the network.
             new InputLayer<T>(inputSize),
             // RBF Layer
-            new RBFLayer<T>(inputSize, hiddenSize, rbf),
+            useTrainingExamplesAsCenters
+                ? new RBFLayer<T>(inputSize, hiddenSize, rbf,
+                    centerInitialization: RbfCenterInitialization.FromFirstTrainingBatch)
+                : new RBFLayer<T>(inputSize, hiddenSize, rbf,
+                    initializationStrategy: new NormalInitializationStrategy<T>(standardDeviation: 1),
+                    widthInitialization: RbfWidthInitialization.StandardizedInput,
+                    centerInitialization: RbfCenterInitialization.AsInitialized),
             // Output Layer (Dense)
             new DenseLayer<T>(outputSize, new IdentityActivation<T>() as IActivationFunction<T>),
         };
