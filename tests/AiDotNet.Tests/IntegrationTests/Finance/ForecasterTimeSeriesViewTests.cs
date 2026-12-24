@@ -43,18 +43,97 @@ public class ForecasterTimeSeriesViewTests
     private static TCN<double> Network(int epochs = 3) => new(Architecture(), Settings(), Optimizer(epochs));
 
     [Fact]
+    public void Tcn_recipe_uses_the_configured_rate_epochs_and_batch_size()
+    {
+        var settings = Settings();
+        settings.LearningRate = 0.0007;
+        settings.Epochs = 3;
+        settings.BatchSize = 7;
+        using var network = new TCN<double>(Architecture(), settings);
+        var active = Assert.IsType<Adam>(((IOwnTrainingSetup<double>)network).ResolveTrainingOptimizer());
+        var options = Assert.IsType<AdamOptions>(active.GetOptions());
+        Assert.Equal(settings.LearningRate, options.InitialLearningRate);
+        Assert.Equal(settings.Epochs, options.MaxIterations);
+        Assert.Equal(settings.BatchSize, options.BatchSize);
+
+        var (times, series) = Data();
+        var view = Assert.IsAssignableFrom<TimeSeriesModelBase<double>>(network.AsTimeSeriesModel());
+        int completed = 0;
+        view.TrainingEpochCallback = _ => { completed++; return true; };
+        view.Train(times, series);
+        Assert.Equal(settings.Epochs, completed);
+        int windows = Length - Lookback - Horizon + 1;
+        Assert.Equal(settings.Epochs * (windows / settings.BatchSize), active.CurrentStep);
+    }
+
+    [Theory]
+    [InlineData(0, 8)]
+    [InlineData(2, 0)]
+    public void Tcn_rejects_an_empty_training_schedule(int epochs, int batchSize)
+    {
+        var settings = Settings();
+        settings.Epochs = epochs;
+        settings.BatchSize = batchSize;
+        Assert.Throws<ArgumentException>(() => new TCN<double>(Architecture(), settings));
+    }
+
+    [Fact(Timeout = 120000)]
+    public async Task Tcn_default_rate_is_stable_during_the_first_two_updates()
+    {
+        await Task.Yield();
+        // Reproduce the old MoreData probe's 512 uniform samples, data seed 42 and network seed 1234.
+        // The current input contract requires the context length and feature axis explicitly.
+        var options = new TCNOptions<double> { LookbackWindow = 512, Seed = 1234 };
+        var architecture = new NeuralNetworkArchitecture<double>(InputType.OneDimensional,
+            NeuralNetworkTaskType.Regression, inputSize: 1, outputSize: options.ForecastHorizon);
+        using var network = new TCN<double>(architecture, options);
+        var optimizer = ((IOwnTrainingSetup<double>)network).ResolveTrainingOptimizer();
+        Assert.Equal(0.002, Assert.IsType<AdamOptions>(optimizer.GetOptions()).InitialLearningRate);
+
+        var random = AiDotNet.Tensors.Helpers.RandomHelper.CreateSeededRandom(42);
+        double[] Samples(int count) => Enumerable.Range(0, count).Select(_ => random.NextDouble()).ToArray();
+        var input = new Tensor<double>(Samples(options.LookbackWindow), new[] { 1, options.LookbackWindow, 1 });
+        var expected = Samples(options.ForecastHorizon);
+        var target = new Tensor<double>(expected, network.Predict(input).Shape.ToArray());
+        double Error() => network.Predict(input).ToArray().Zip(expected, (a, b) => (a - b) * (a - b)).Average();
+        double initial = Error();
+        network.Train(input, target);
+        double first = Error();
+        network.Train(input, target);
+        double second = Error();
+        Assert.True(NumericalStabilityHelper.IsFinite(initial) && first < initial && second < first,
+            $"Cold-start MSE should decrease on both updates. Measured {initial:R}, {first:R}, {second:R}.");
+    }
+
+    [Fact]
     public void Tcn_uses_the_builder_optimizer_only_for_the_duration_of_its_override()
     {
         var supplied = Optimizer(3);
         var configured = Optimizer(1);
-        using var network = new TCN<double>(Architecture(), Settings(), supplied);
+        var settings = Settings();
+        settings.LearningRate = 0.007;
+        settings.Epochs = 5;
+        settings.BatchSize = 8;
+        using var network = new TCN<double>(Architecture(), settings, supplied);
+        var suppliedOptions = Assert.IsType<AdamOptions>(supplied.GetOptions());
+        Assert.Equal(0.01, suppliedOptions.InitialLearningRate);
+        Assert.Equal(3, suppliedOptions.MaxIterations);
+        Assert.Equal(16, suppliedOptions.BatchSize);
         var setup = (IOwnTrainingSetup<double>)network;
         Assert.Same(supplied, network.TrainingOptimizer);
         Assert.Same(supplied, setup.ResolveTrainingOptimizer());
         network.SetBaseTrainOptimizer(configured);
         Assert.Same(configured, setup.ResolveTrainingOptimizer());
+        var (times, series) = Data();
+        var view = Assert.IsAssignableFrom<TimeSeriesModelBase<double>>(network.AsTimeSeriesModel());
+        view.Train(times, series);
+        Assert.Equal(4, configured.CurrentStep); // one epoch, four full batches of 16 windows
+        Assert.Equal(0, supplied.CurrentStep);
         network.SetBaseTrainOptimizer(null);
         Assert.Same(supplied, setup.ResolveTrainingOptimizer());
+        view.Train(times, series);
+        Assert.Equal(12, supplied.CurrentStep); // three epochs of four batches
+        Assert.Equal(4, configured.CurrentStep);
     }
 
     /// <summary>A forecaster with known quantiles: the network's forecast plus a normal spread of 2 scaled units.</summary>

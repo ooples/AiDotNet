@@ -273,8 +273,6 @@ internal static class OptionsFidelityBaselines
             "AiDotNet.Models.Options.StockformerOptions<T>.DropoutRate",
             "AiDotNet.Models.Options.StockformerOptions<T>.NumAssets",
             "AiDotNet.Models.Options.StockformerOptions<T>.SpatialSamples",
-            "AiDotNet.Models.Options.TCNOptions<T>.BatchSize",
-            "AiDotNet.Models.Options.TCNOptions<T>.Epochs",
             "AiDotNet.Models.Options.TSMixerOptions<T>.LossFunction",
             "AiDotNet.Models.Options.TSMixerOptions<T>.UseBatchNorm",
             "AiDotNet.Models.Options.TabNetOptions<T>.EnablePreTraining",

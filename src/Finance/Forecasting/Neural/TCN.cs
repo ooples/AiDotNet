@@ -219,11 +219,7 @@ public partial class TCN<T> : ForecastingModelBase<T>
         OnnxSession = new InferenceSession(onnxModelPath);
         OnnxModelPath = onnxModelPath;
 
-        // The rate this model publishes on its own options. Built bare, the optimizer
-        // would use its own default instead and LearningRate would be configuration that
-        // nothing reads — the defect that diverged MusicFlamingo's training.
-        _optimizer = optimizer
-            ?? CreateRecipeOptimizer(_options.LearningRate);
+        _optimizer = optimizer ?? CreateTcnOptimizer();
         _lossFunction = lossFunction ?? new MeanSquaredErrorLoss<T>();
 
         _lookbackWindow = options.LookbackWindow;
@@ -257,7 +253,9 @@ public partial class TCN<T> : ForecastingModelBase<T>
     /// </summary>
     /// <param name="architecture">The neural network architecture configuration.</param>
     /// <param name="options">Configuration options for the model.</param>
-    /// <param name="optimizer">Optional optimizer.</param>
+    /// <param name="optimizer">Optional optimizer. When supplied, its learning rate, iteration count and batch
+    /// size take precedence over the TCN options. Otherwise the model uses Adam with the options' learning rate
+    /// and the time-series view uses their epoch count and batch size.</param>
     /// <param name="lossFunction">Optional loss function.</param>
     /// <remarks>
     /// <para>
@@ -284,11 +282,7 @@ public partial class TCN<T> : ForecastingModelBase<T>
         OnnxSession = null;
         OnnxModelPath = null;
 
-        // The rate this model publishes on its own options. Built bare, the optimizer
-        // would use its own default instead and LearningRate would be configuration that
-        // nothing reads — the defect that diverged MusicFlamingo's training.
-        _optimizer = optimizer
-            ?? CreateRecipeOptimizer(_options.LearningRate);
+        _optimizer = optimizer ?? CreateTcnOptimizer();
         _lossFunction = lossFunction ?? new MeanSquaredErrorLoss<T>();
 
         _lookbackWindow = options.LookbackWindow;
@@ -357,6 +351,18 @@ public partial class TCN<T> : ForecastingModelBase<T>
         }
     }
 
+    // The time-series view takes the training schedule from the active optimizer. Configure
+    // only the model's own recipe here so constructor and builder overrides keep their settings.
+    private IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> CreateTcnOptimizer()
+    {
+        var optimizer = CreateRecipeOptimizer(_options.LearningRate);
+        var settings = optimizer.GetOptions();
+        settings.MaxIterations = _options.Epochs;
+        if (settings is AdamOptimizerOptions<T, Tensor<T>, Tensor<T>> adam)
+            adam.BatchSize = _options.BatchSize;
+        return optimizer;
+    }
+
     /// <summary>
     /// Validates the TCN options.
     /// </summary>
@@ -379,6 +385,10 @@ public partial class TCN<T> : ForecastingModelBase<T>
             errors.Add("KernelSize must be at least 2.");
         if (options.NumLayers < 1)
             errors.Add("NumLayers must be at least 1.");
+        if (options.Epochs < 1)
+            errors.Add("Epochs must be at least 1.");
+        if (options.BatchSize < 1)
+            errors.Add("BatchSize must be at least 1.");
         if (options.DropoutRate < 0 || options.DropoutRate >= 1)
             errors.Add("DropoutRate must be between 0 and 1 (exclusive).");
 
