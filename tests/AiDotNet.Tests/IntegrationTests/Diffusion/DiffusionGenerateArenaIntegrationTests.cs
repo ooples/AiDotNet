@@ -6,7 +6,7 @@ namespace AiDotNet.Tests.IntegrationTests.Diffusion;
 
 /// <summary>
 /// Forward-caching-allocator tests for the diffusion denoising loop
-/// (<see cref="DiffusionModelBase{T}.Generate(int[], int, int?)"/>) — the second
+/// (<see cref="DiffusionModelBase{T}.Generate(int[], int?, int?)"/>) — the second
 /// consumer-side boundary named in Tensors #661 ("NeuralNetworkBase.Predict / the
 /// diffusion denoise loop"). The loop now runs inside one <c>TensorArena</c> with a
 /// <c>Reset()</c> per step (gated by <see cref="InferenceArenaSettings.Enabled"/>),
