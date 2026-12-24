@@ -5,6 +5,7 @@ using System.Linq;
 using System.Text.Json;
 using AiDotNet.Enums;
 using AiDotNet.Interfaces;
+using AiDotNet.Models;
 using AiDotNet.Models.Options;
 using AiDotNet.Regression;
 using AiDotNet.Regularization;
