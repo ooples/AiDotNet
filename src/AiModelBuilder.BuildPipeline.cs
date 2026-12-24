@@ -5044,6 +5044,9 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         //   Optimize loop does not;
         // - for a network with LoRA adapters or weights sized on its first forward, which an optimizer's Optimize loop
         //   cannot start from: the loop steps the configured gradient optimizer through Train.
+        // - for an architecture with caller-defined layers. The optimizer's initial snapshot deep-copies the
+        //   architecture, but a custom layer can own shared tensors without a constructor that can rebuild them.
+        //   The direct loop checks restorability before training and restores the live tensors in place.
         // A configured gradient optimizer without those settings runs its own Optimize loop instead: mini-batches,
         // schedule, early stopping and best-epoch selection.
         if (typeof(TInput) != typeof(Tensor<T>) || typeof(TOutput) != typeof(Tensor<T>)
@@ -5053,8 +5056,10 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         }
 
         if (!_trainsWithModelOptimizer
-            && (model is not NeuralNetworks.NeuralNetworkBase<T>
+            && (model is not NeuralNetworks.NeuralNetworkBase<T> network
                 || (_mixedPrecisionConfig is null && _memoryConfig is null && _loraConfiguration is null
+                    && !network.Architecture.Layers.Exists(static layer =>
+                        NeuralNetworks.Layers.LayerCloning.IsDeclaredOutsideAiDotNet(layer.GetType()))
                     && CanInitializeParameters(model))))
         {
             return false;
