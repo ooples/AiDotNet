@@ -262,10 +262,43 @@ public partial class SpeedySpeech<T> : TtsModelBase<T>, IAcousticModel<T>
         return new Tensor<double>(table, new[] { frames, channels }).Cast<T>();
     }
 
-    /// <summary>Inference durations: <c>exp</c> of the prediction, at least one frame, rounded.</summary>
-    private int[] InferenceDurations(Tensor<T> logDurations)
+    /// <summary>
+    /// Round exp(log duration) with a one-frame minimum. Only predictions above MaxMelLength are
+    /// shortened. Preserve one frame per phoneme and share the remaining frames proportionally.
+    /// Teacher durations used in training stay exact.
+    /// </summary>
+    internal int[] InferenceDurations(Tensor<T> logDurations)
     {
-        return RoundedIds(Engine.TensorMax(Engine.TensorExp(logDurations), NumOps.One));
+        int limit = _options.MaxMelLength;
+        if (limit < 1 || limit < logDurations.Length)
+            throw new ArgumentOutOfRangeException(nameof(_options.MaxMelLength), limit,
+                $"SpeedySpeech requires at least one frame for each of {logDurations.Length} phonemes.");
+
+        // Bound before exponentiation and conversion to int. A large prediction can otherwise wrap
+        // either an individual duration or the allocation size in the length regulator.
+        var bounded = Engine.TensorMin(logDurations, NumOps.FromDouble(Math.Log(limit)));
+        int[] durations = RoundedIds(Engine.TensorMax(Engine.TensorExp(bounded), NumOps.One));
+        long extra = 0;
+        foreach (int duration in durations)
+        {
+            if (duration < 1) throw new InvalidOperationException("Invalid SpeedySpeech duration prediction.");
+            extra += duration - 1;
+        }
+
+        int budget = limit - durations.Length;
+        if (extra <= budget) return durations;
+
+        // Rounding cumulative boundaries keeps the sum exact even for many short phonemes.
+        long cumulative = 0;
+        int assigned = 0;
+        for (int i = 0; i < durations.Length; i++)
+        {
+            cumulative += durations[i] - 1;
+            int boundary = (int)Math.Round((decimal)cumulative * budget / extra);
+            durations[i] = 1 + boundary - assigned;
+            assigned = boundary;
+        }
+        return durations;
     }
 
     /// <inheritdoc />
