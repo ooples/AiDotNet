@@ -151,9 +151,9 @@ public partial class ExplainableBoostingMachineRegression<T> : AsyncDecisionTree
     /// <param name="options">Configuration options for the algorithm.</param>
     public ExplainableBoostingMachineRegression(
         ExplainableBoostingMachineOptions? options = null)
-        : base(options)
+        : base(options ??= new ExplainableBoostingMachineOptions())
     {
-        _options = options ?? new ExplainableBoostingMachineOptions();
+        _options = options;
         _shapeFunctions = [];
         _binEdges = [];
         _interactionPairs = [];

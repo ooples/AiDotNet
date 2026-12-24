@@ -113,6 +113,9 @@ public partial class DARTRegression<T> : AsyncDecisionTreeRegressionBase<T>
     /// </summary>
     private readonly DARTOptions _options;
 
+    /// <inheritdoc/>
+    public override ModelOptions GetOptions() => _options;
+
     /// <summary>
     /// Random number generator.
     /// </summary>
