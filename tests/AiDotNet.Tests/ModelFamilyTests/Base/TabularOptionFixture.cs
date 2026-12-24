@@ -5,7 +5,7 @@ namespace AiDotNet.Tests.ModelFamilyTests.Base;
 
 /// <summary>
 /// Trains a network for tables on several rows where one row can't show an option: rows that are normalized together need a
-/// batch to split, and pre-training has settings of its own.
+/// batch to split, thresholds start at percentiles of the rows, and pre-training has settings of its own.
 /// </summary>
 internal static class TabularOptionFixture
 {
@@ -18,6 +18,11 @@ internal static class TabularOptionFixture
         if (option == "VirtualBatchSize") set(option, 4);
         // One entry for each of the ten columns; the two categories share a group.
         if (option == "ColumnGroups") set(option, new[] { 0, 0, 1, 2, 3, 4, 5, 6, 7, 8 });
+        if (IsAveraging(option))
+        {
+            set("CheckpointInterval", 2);
+            set("AveragedCheckpoints", 2);
+        }
         if (option.StartsWith("Pretraining", StringComparison.Ordinal))
         {
             set("PretrainingEpochs", 2);
@@ -33,12 +38,23 @@ internal static class TabularOptionFixture
             learner.Pretrain(Table<T>(columns), epochs: null, batchSize: null);
             return true;
         }
+        if (network is NODENetwork<T> node && IsAveraging(option))
+        {
+            for (int step = 0; step < 6; step++) TrainOnRows();
+            node.AverageCheckpoints();
+            return true;
+        }
         if (!NeedsRows(option)) return false;
-        network.Train(Table<T>(columns), Numbers<T>(Rows, network.Architecture.OutputSize, seed: 7));
+        TrainOnRows();
         return true;
+
+        void TrainOnRows() => network.Train(Table<T>(columns), Numbers<T>(Rows, network.Architecture.OutputSize, seed: 7));
     }
 
-    private static bool NeedsRows(string option) => option is "VirtualBatchSize" or "BatchNormalizationMomentum";
+    private static bool NeedsRows(string option) => option is "VirtualBatchSize" or "BatchNormalizationMomentum"
+        or "ThresholdInitBeta" or "ThresholdInitCutoff";
+
+    private static bool IsAveraging(string option) => option is "CheckpointInterval" or "AveragedCheckpoints";
 
     // The first two columns are the categories that PrepareTable declares, with 3 and 4 values.
     private static Tensor<T> Table<T>(int columns)
