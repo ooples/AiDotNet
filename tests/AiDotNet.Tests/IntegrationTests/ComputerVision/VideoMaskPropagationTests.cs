@@ -474,6 +474,14 @@ public class VideoMaskPropagationTests
             ? new DEVA<double>(architecture, options: new DEVAOptions { ModelSize = DEVAModelSize.Base, MergeEvery = 0 })
             : new UniVS<double>(architecture, options: new UniVSOptions { ModelSize = UniVSModelSize.R50 });
         model.SetTrainingMode(false);
+        if (!deva)
+        {
+            // Untrained, UniVS gives logits so large that every mask value rounds to 1. Smaller weights keep them apart.
+            var weights = model.GetParameters();
+            for (int i = 0; i < weights.Length; i++) weights[i] *= 0.3;
+            model.SetParameters(weights);
+        }
+
         var video = new Tensor<double>(new[] { 2, 3, height, width });
         for (int i = 0; i < video.Length; i++) video[i] = 0.5 + (0.5 * Math.Sin(0.23 * i));
         var mask = new Tensor<double>(new[] { 1, height, width });
