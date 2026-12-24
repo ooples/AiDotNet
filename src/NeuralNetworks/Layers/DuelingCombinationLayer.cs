@@ -236,6 +236,12 @@ public partial class DuelingCombinationLayer<T> : LayerBase<T>, IShapeContract
     /// <summary>The noise scale the constructor was given, or null for ordinary streams.</summary>
     internal double? NoisySigma => _noisySigma;
 
+    // SignedRootNoise draws on the host. A captured training step would reuse its first
+    // noise sample on every update and leave the checkpointed generator out of sequence.
+    internal override string? CompiledTrainingGraphBreakReason => _noisySigma.HasValue
+        ? "Noisy dueling streams draw fresh factorized noise on every training forward."
+        : null;
+
     /// <summary>What the gradient into the shared features is multiplied by.</summary>
     internal double SharedGradientScale => _sharedGradientScale;
 

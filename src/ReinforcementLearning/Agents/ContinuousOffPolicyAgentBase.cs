@@ -61,8 +61,26 @@ public abstract partial class ContinuousOffPolicyAgentBase<T> : OffPolicyAgentBa
     {
         var (means, logStds) = GaussianParameters(output, count, logStdMin, logStdMax);
         var raw = Engine.TensorAdd(means, Engine.TensorMultiply(Engine.TensorExp(logStds), noise));
-        return (PolicyDistributionHelper<T>.SquashAction(Engine, raw, 1.0),
-            PolicyDistributionHelper<T>.ComputeSquashedGaussianLogProb(Engine, means, logStds, raw, 1.0));
+        return (Engine.TensorTanh(raw), SquashedLogProbability(logStds, raw, noise));
+    }
+
+    /// <summary>
+    /// Log density after the tanh transform, summed over the action dimensions. A sample already supplies its
+    /// standardized residual, which is still accurate when a small standard deviation rounds the sample to its mean.
+    /// </summary>
+    private protected Tensor<T> SquashedLogProbability(Tensor<T> logStds, Tensor<T> raw, Tensor<T> standardized)
+    {
+        var gaussian = Engine.TensorSubtract(
+            Engine.TensorMultiplyScalar(Engine.TensorSquare(standardized), NumOps.FromDouble(-0.5)), logStds);
+        // log(1 - tanh(u)^2) = 2(log 2 - |u| - log(1 + exp(-2|u|))). The exponential stays in [0, 1]
+        // even for saturated actions. Adding epsilon to a rounded Jacobian biases the temperature and policy losses.
+        var magnitude = Engine.TensorAbs(raw);
+        var tail = Engine.TensorExp(Engine.TensorMultiplyScalar(magnitude, NumOps.FromDouble(-2.0)));
+        var logJacobian = Engine.TensorMultiplyScalar(Engine.TensorSubtract(
+            Engine.TensorAddScalar(Engine.TensorNegate(magnitude), NumOps.FromDouble(Math.Log(2.0))),
+            Engine.TensorLog(Engine.TensorAddScalar(tail, NumOps.One))), NumOps.FromDouble(2.0));
+        return Engine.TensorAddScalar(Engine.ReduceSum(Engine.TensorSubtract(gaussian, logJacobian), [1], keepDims: false),
+            NumOps.FromDouble(-0.5 * _continuousOptions.ActionSize * Math.Log(2.0 * Math.PI)));
     }
 
     /// <summary>Splits a policy output into means and clamped log standard deviations.</summary>
