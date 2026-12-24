@@ -56,8 +56,13 @@ public class StableDiffusion15Options<T> : TextToImageOptions<T>, AiDotNet.Model
     /// null, random weights.
     /// </summary>
     /// <remarks>
-    /// A part passed to the model's constructor is used instead of the published one, which is then not read. The published noise
-    /// schedule replaces the one in these options.
+    /// <para>A part passed to the model's constructor is used instead of the published one, which is then not read. The noise
+    /// schedule is the published one: a schedule setting changed to another value is an error, and so is a size.</para>
+    /// <para><b>Files:</b> diffusers' layout, local or on the hub, with one folder per part: <c>unet</c>, <c>vae</c>,
+    /// <c>text_encoder</c>, <c>tokenizer</c> and <c>scheduler</c>, the weights as <c>.safetensors</c> or PyTorch <c>.bin</c>
+    /// files. A single <c>.ckpt</c> file with the whole model is not read.</para>
+    /// <para><b>Licence:</b> the library contains no copy of these weights and downloads nothing unless this is set. Stable
+    /// Diffusion 1.5 is published under the CreativeML Open RAIL-M licence, which restricts some uses.</para>
     /// </remarks>
     public PretrainedSource? Pretrained { get; set; }
 
