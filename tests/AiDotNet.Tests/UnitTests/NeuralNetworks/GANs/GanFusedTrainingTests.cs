@@ -148,7 +148,7 @@ public class GanFusedTrainingTests
     [Theory(Timeout = 120000)]
     [InlineData(false)]
     [InlineData(true)]
-    public async Task ChangedFeatureMatching_ReusesTheOptimizerAndOnlyReplaysMatchingObjectives(bool conditional)
+    public async Task ChangedFeatureMatching_KeepsTheOptimizerAndReplaysMatchingObjectives(bool conditional)
     {
         await Task.Yield();
         GenerativeAdversarialNetwork<double> Make()
@@ -207,22 +207,24 @@ public class GanFusedTrainingTests
                 reference.Add((Step(eager, step), eager.Generator.GetParameters().ToArray()));
 
             TensorCodecOptions.SetCurrent(new TensorCodecOptions { EnableCompilation = true });
-            ICompiledTrainingPlanIntrospection<double>? originalPlan = null;
+            var plans = new List<object>();
             for (int step = 1; step <= 7; step++)
             {
                 double loss = Step(compiled, step);
                 var plan = Assert.IsAssignableFrom<ICompiledTrainingPlanIntrospection<double>>(
                     Assert.Single(CompiledTapeTrainingStep<double>.ConfiguredPlansOf(compiled.Generator)));
-                originalPlan ??= plan;
-                Assert.Same(originalPlan, plan);
+                if (!plans.Any(known => ReferenceEquals(known, plan))) plans.Add(plan);
+                // Steps 5 and 6 change the layers and switch the term off; step 7 returns to the first plan.
+                Assert.Same(plans[step switch { 5 => 1, 6 => 2, _ => 0 }], plan);
                 Assert.Equal(step, plan.OptimizerStep);
                 Assert.InRange(Math.Abs(reference[step - 1].Loss - loss), 0, Tolerance);
                 Assert.InRange(Worst(reference[step - 1].Weights, compiled.Generator.GetParameters().ToArray()), 0, Tolerance);
             }
 
-            // The weights are inputs of the plan; only other layers and switching the term off need a live tape.
-            Assert.Equal(2, compiled.Generator.CustomOutsidePlanStepCount);
-            Assert.Equal(5, compiled.Generator.CustomFusedStepCount);
+            // The weights are inputs of the plan; other layers and switching the term off compile one plan each.
+            Assert.Equal(3, plans.Count);
+            Assert.Equal(0, compiled.Generator.CustomOutsidePlanStepCount);
+            Assert.Equal(7, compiled.Generator.CustomFusedStepCount);
             Assert.Equal(0, compiled.Generator.CustomEagerStepCount);
         }
         finally
@@ -589,6 +591,8 @@ public class GanFusedTrainingTests
         {
             case "matching weight": gan.FeatureMatchingWeight = value; break;
             case "shared weight": gan.AuxiliaryLossWeight = value; break;
+            case "layers": gan.FeatureMatchingLayers = [(int)value]; break;
+            case "matching off": gan.EnableFeatureMatching(false); break;
             default: throw new ArgumentException($"Unknown setting {setting}.", nameof(setting));
         }
     }
@@ -775,8 +779,12 @@ public class GanFusedTrainingTests
     [Theory(Timeout = 300000)]
     [InlineData("GAN", "matching weight", 50.0)]
     [InlineData("GAN", "shared weight", 50.0)]
+    [InlineData("GAN", "layers", -1.0)]
+    [InlineData("GAN", "matching off", 0.0)]
     [InlineData("ConditionalGAN", "matching weight", 50.0)]
     [InlineData("ConditionalGAN", "shared weight", 50.0)]
+    [InlineData("ConditionalGAN", "layers", -1.0)]
+    [InlineData("ConditionalGAN", "matching off", 0.0)]
     [InlineData("BigGAN", "generator penalty", 10.0)]
     [InlineData("BigGAN", "discriminator penalty", 10.0)]
     [InlineData("BigGAN", "matching weight", 50.0)]

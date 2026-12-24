@@ -1030,10 +1030,7 @@ public partial class GenerativeAdversarialNetwork<T> : ImageGeneratorModelLayout
         Func<Tensor<T>, Tensor<T>> objective, string settings = "")
     {
         bool isDiscriminator = ReferenceEquals(network, Discriminator);
-        var reason = isDiscriminator
-            ? GradientPenaltyEagerReason
-            : FeatureMatchingEagerReason(network.FusedSession.IsCommitted, settings);
-        return reason is not null
+        return isDiscriminator && GradientPenaltyEagerReason is { } reason
             ? network.TrainObjectiveFused(data, objective, eagerReason: reason)
             : network.TrainCustomTapeStep(data,
                 network.ObjectiveTarget(isDiscriminator ? settings : settings + "/" + FeatureMatchingSettings),
@@ -1089,7 +1086,7 @@ public partial class GenerativeAdversarialNetwork<T> : ImageGeneratorModelLayout
                     StepInputPacking<T>.Slice(data, noise.Length + realImages.Length, [1]))
                 : GeneratorLoss(data, realShape, null, null),
             static (loss, _) => loss,
-            out T loss, FeatureMatchingEagerReason(Generator.FusedSession.IsCommitted));
+            out T loss);
         _lastGeneratorLoss = loss;
         _pendingGeneratorLoss = deferred;
         if (deferred is null || deferred.Length != 1)
@@ -1135,29 +1132,11 @@ public partial class GenerativeAdversarialNetwork<T> : ImageGeneratorModelLayout
     internal Tensor<T> FeatureMatchingScale()
         => StepInputPacking<T>.Weight(NumOps.Multiply(AuxiliaryLossWeight, NumOps.FromDouble(FeatureMatchingWeight)));
 
-    /// <summary>The layers the generator's loss matches; empty when feature matching is off.</summary>
+    /// <summary>
+    /// The layers the generator's loss matches, read at every step so that in-place edits count; empty when feature
+    /// matching is off. They are constants of a compiled step, so each selection has a plan of its own.
+    /// </summary>
     internal string FeatureMatchingSettings => MatchesFeatures ? "features " + string.Join(",", FeatureLayers()) : string.Empty;
-
-    // The matched layers are constants in a traced objective. Keep a copy of the selection that built the plan, so that
-    // in-place edits are visible, with the other settings of that plan. The weights are inputs of the plan.
-    [Scratch]
-    private (string Settings, string Layers)? _compiledFeatureMatching;
-
-    internal string? FeatureMatchingEagerReason(bool committed, string settings = "")
-    {
-        string layers = FeatureMatchingSettings;
-        // Other settings, such as the size a progressive GAN has grown to, select another plan, which is traced with the
-        // current layers.
-        if (!committed || _compiledFeatureMatching is not { } compiled || compiled.Settings != settings)
-        {
-            _compiledFeatureMatching = (settings, layers);
-            return null;
-        }
-
-        // Run the changed loss on a live tape and apply its gradients through the committed
-        // optimizer. Returning to the original layers can then replay the same plan.
-        return compiled.Layers == layers ? null : "Feature matching differs from the compiled generator objective.";
-    }
 
     /// <summary>The number of feature maps <see cref="FeatureMatchingLayers"/> can choose from.</summary>
     internal virtual int FeatureLayerCount => Discriminator.Layers.Count;
