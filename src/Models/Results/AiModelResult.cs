@@ -102,7 +102,7 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
         System.Threading.Interlocked.Exchange(ref _modelEngine, retained)?.Dispose();
     }
 
-    private IDisposable? EnterModelEngine(bool training = false)
+    internal IDisposable? EnterModelEngine(bool training = false)
     {
         var engine = System.Threading.Volatile.Read(ref _modelEngine);
         ThrowIfModelDisposed();
@@ -2106,6 +2106,7 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
     /// </remarks>
     public AiDotNet.Safety.SafetyReport EvaluateTextSafety(string text)
     {
+        using var modelEngineScope = EnterModelEngine();
         if (SafetyPipeline == null || string.IsNullOrEmpty(text))
         {
             return AiDotNet.Safety.SafetyReport.Safe(Array.Empty<string>());
@@ -2140,6 +2141,7 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
     /// </remarks>
     public AiDotNet.Safety.SafetyReport EvaluateImageSafety(Tensor<T> image)
     {
+        using var modelEngineScope = EnterModelEngine();
         if (SafetyPipeline == null)
         {
             return AiDotNet.Safety.SafetyReport.Safe(Array.Empty<string>());
@@ -2171,6 +2173,7 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
     /// </remarks>
     public Tensor<T> WatermarkGeneratedImage(Tensor<T> image)
     {
+        using var modelEngineScope = EnterModelEngine();
         if (image == null)
         {
             throw new ArgumentNullException(nameof(image));
@@ -2202,6 +2205,7 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
     /// </remarks>
     public AiDotNet.Safety.SafetyReport EvaluateAudioSafety(Vector<T> audioSamples, int sampleRate)
     {
+        using var modelEngineScope = EnterModelEngine();
         if (SafetyPipeline == null)
         {
             return AiDotNet.Safety.SafetyReport.Safe(Array.Empty<string>());
@@ -2228,6 +2232,7 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
     /// </remarks>
     public AiDotNet.Safety.SafetyReport EvaluateVideoSafety(IReadOnlyList<Tensor<T>> frames, double frameRate)
     {
+        using var modelEngineScope = EnterModelEngine();
         if (SafetyPipeline == null)
         {
             return AiDotNet.Safety.SafetyReport.Safe(Array.Empty<string>());
@@ -2268,6 +2273,7 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
     /// </remarks>
     public AiDotNet.Safety.SafetyReport GetSafetyReport()
     {
+        using var modelEngineScope = EnterModelEngine();
         return SafetyPipeline != null
             ? SafetyPipeline.EvaluateText(string.Empty)
             : AiDotNet.Safety.SafetyReport.Safe(Array.Empty<string>());
@@ -2286,6 +2292,7 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
     /// </remarks>
     public bool IsSafeOutput(string outputText)
     {
+        using var modelEngineScope = EnterModelEngine();
         if (SafetyPipeline == null) return true;
         var report = SafetyPipeline.EvaluateText(outputText);
         return report.IsSafe;
@@ -2304,6 +2311,7 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
     /// </remarks>
     public AiDotNet.Safety.SafetyReport ValidateInputSafety(string inputText)
     {
+        using var modelEngineScope = EnterModelEngine();
         if (SafetyPipeline == null)
             return AiDotNet.Safety.SafetyReport.Safe(Array.Empty<string>());
 
@@ -2325,6 +2333,7 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
     /// </remarks>
     public AiDotNet.Safety.SafetyReport ValidateOutputSafety(string outputText)
     {
+        using var modelEngineScope = EnterModelEngine();
         if (SafetyPipeline == null)
             return AiDotNet.Safety.SafetyReport.Safe(Array.Empty<string>());
 
@@ -2346,6 +2355,7 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
     /// </remarks>
     public AiDotNet.Safety.SafetyReport DetectHallucinations(string outputText)
     {
+        using var modelEngineScope = EnterModelEngine();
         if (SafetyPipeline == null)
             return AiDotNet.Safety.SafetyReport.Safe(Array.Empty<string>());
 
@@ -2372,6 +2382,7 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
     /// </remarks>
     public AiDotNet.Safety.SafetyReport DetectWatermark(string text)
     {
+        using var modelEngineScope = EnterModelEngine();
         if (SafetyPipeline == null)
             return AiDotNet.Safety.SafetyReport.Safe(Array.Empty<string>());
 
@@ -2399,6 +2410,7 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
     /// </remarks>
     public AiDotNet.Safety.SafetyReport DetectPII(string text)
     {
+        using var modelEngineScope = EnterModelEngine();
         if (SafetyPipeline == null)
             return AiDotNet.Safety.SafetyReport.Safe(Array.Empty<string>());
 
@@ -2425,6 +2437,7 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
     /// </remarks>
     public AiDotNet.Safety.SafetyReport EvaluateFairness(string text)
     {
+        using var modelEngineScope = EnterModelEngine();
         if (SafetyPipeline == null)
             return AiDotNet.Safety.SafetyReport.Safe(Array.Empty<string>());
 
@@ -2453,6 +2466,7 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
     /// </remarks>
     public AiDotNet.Safety.Benchmarking.SafetyBenchmarkResult RunSafetyBenchmarks()
     {
+        using var modelEngineScope = EnterModelEngine();
         if (SafetyPipeline == null)
             return AiDotNet.Safety.Benchmarking.SafetyBenchmarkResult.Empty;
 
@@ -7583,6 +7597,7 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
     /// </remarks>
     public TokenizationResult Tokenize(string text)
     {
+        using var modelEngineScope = EnterModelEngine();
         if (Tokenizer == null)
             throw new InvalidOperationException("No tokenizer configured. Use ConfigureTokenizer() in AiModelBuilder.");
 
@@ -7598,6 +7613,7 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
     /// <exception cref="InvalidOperationException">Thrown when no tokenizer is configured.</exception>
     public List<TokenizationResult> TokenizeBatch(List<string> texts)
     {
+        using var modelEngineScope = EnterModelEngine();
         if (Tokenizer == null)
             throw new InvalidOperationException("No tokenizer configured. Use ConfigureTokenizer() in AiModelBuilder.");
 
@@ -7614,6 +7630,7 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
     /// <exception cref="InvalidOperationException">Thrown when no tokenizer is configured.</exception>
     public string Detokenize(List<int> tokenIds, bool skipSpecialTokens = true)
     {
+        using var modelEngineScope = EnterModelEngine();
         if (Tokenizer == null)
             throw new InvalidOperationException("No tokenizer configured. Use ConfigureTokenizer() in AiModelBuilder.");
 

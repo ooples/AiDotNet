@@ -278,6 +278,8 @@ public class ModelEngineLeaseTests
         result.Dispose();
         Assert.Equal(0, engine.DisposeCount);
         Assert.Throws<ObjectDisposedException>(() => result.BeginInferenceSession());
+        Assert.Throws<ObjectDisposedException>(() => result.EvaluateTextSafety("probe"));
+        Assert.Throws<ObjectDisposedException>(() => result.Tokenize("probe"));
         Assert.Throws<ObjectDisposedException>(() => session.CreateSequence());
         Assert.Throws<ObjectDisposedException>(() => sequence.Predict(new Matrix<double>(1, 5)));
         Assert.Throws<ObjectDisposedException>(sequence.Reset);
