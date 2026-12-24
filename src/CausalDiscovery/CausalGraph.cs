@@ -11,9 +11,9 @@ namespace AiDotNet.CausalDiscovery;
 /// </summary>
 /// <remarks>
 /// <para>
-/// A causal graph stores a weighted adjacency matrix and, for every ordered pair (i, j) with a nonzero
-/// weight at [i, j], the endpoint marks of the edge recorded there (<see cref="EdgeEndpoint"/>): the mark at
-/// i and the mark at j. A directed edge i -&gt; j (Tail at i, Arrow at j) is recorded at [i, j] only, so the
+/// A causal graph stores a weighted adjacency matrix and the endpoint marks of each edge
+/// (<see cref="EdgeEndpoint"/>). The marks record which edges exist even when a nonlinear relationship
+/// has zero linear slope. A directed edge i -&gt; j (Tail at i, Arrow at j) is recorded at [i, j] only, so the
 /// two directions of a pair are independent: i -&gt; j together with j -&gt; i is an exact directed 2-cycle
 /// (feedback). Every other edge (undirected i — j with Tail at both ends, bidirected i &lt;-&gt; j for a
 /// latent common cause, and the Circle edges of a PAG) is one edge recorded at both [i, j] and [j, i] as
@@ -46,7 +46,8 @@ public class CausalGraph<T>
     /// Gets the weighted adjacency matrix where entry [i,j] represents the causal effect from variable i to variable j.
     /// </summary>
     /// <remarks>
-    /// <para>A non-zero entry at [i,j] means there is a directed edge from variable i to variable j.</para>
+    /// <para>Use <see cref="HasEdge"/> to distinguish an absent edge from an edge with zero weight.
+    /// Use <see cref="GetEndpoints"/> to inspect its direction.</para>
     /// </remarks>
     public Matrix<T> AdjacencyMatrix { get; }
 
@@ -81,15 +82,14 @@ public class CausalGraph<T>
     /// <param name="sourceMarks">
     /// [d x d] marks at i of the edge recorded at [i, j]; give it together with <paramref name="targetMarks"/>.
     /// When both are null, every nonzero off-diagonal weight [i, j] is the directed edge i -&gt; j, so nonzero
-    /// weights in both directions are a directed 2-cycle (undirected edges must be marked explicitly).
+    /// weights in both directions are a directed 2-cycle. Explicit marks can also represent zero-weight edges.
     /// </param>
     /// <param name="targetMarks">[d x d] marks at j of the edge recorded at [i, j].</param>
     /// <exception cref="ArgumentException">
     /// Thrown when the matrix is not square, the names don't match the dimension, or the marks are invalid:
     /// only one of the two mark matrices is given; a mark matrix is not [d x d]; a diagonal entry is marked;
     /// an entry has a mark at only one end; an entry is (Arrow, Tail) (record that edge at [j, i] instead);
-    /// a non-directed edge at [i, j] is not mirrored at [j, i]; a directed edge has a zero weight; a nonzero
-    /// weight has no marks; or a non-directed edge has zero weight in both directions.
+    /// a non-directed edge at [i, j] is not mirrored at [j, i]; or a nonzero off-diagonal weight has no marks.
     /// </exception>
     [JsonConstructor]
     public CausalGraph(Matrix<T> adjacencyMatrix, string[] featureNames,
@@ -209,10 +209,10 @@ public class CausalGraph<T>
     /// Adds or replaces the directed edge from -&gt; to with weight <paramref name="weight"/>. A non-directed
     /// edge between the two variables is removed; a directed edge to -&gt; from is kept, which makes a 2-cycle.
     /// </summary>
-    /// <exception cref="ArgumentException">When from equals to or the weight is zero.</exception>
+    /// <exception cref="ArgumentException">When from equals to.</exception>
     public void SetDirectedEdge(int from, int to, T weight)
     {
-        ValidateEdgeUpdate(from, to, weight);
+        ValidateEdgeUpdate(from, to);
         if (!IsDirectedSlot(from, to) && _sourceMarks[from, to] != EdgeEndpoint.None)
             ClearSlots(from, to);
         AdjacencyMatrix[from, to] = weight;
@@ -224,10 +224,10 @@ public class CausalGraph<T>
     /// Sets the edge between <paramref name="i"/> and <paramref name="j"/> to an undirected edge with weight
     /// <paramref name="weight"/> in both directions, replacing any edges between them.
     /// </summary>
-    /// <exception cref="ArgumentException">When i equals j or the weight is zero.</exception>
+    /// <exception cref="ArgumentException">When i equals j.</exception>
     public void SetUndirectedEdge(int i, int j, T weight)
     {
-        ValidateEdgeUpdate(i, j, weight);
+        ValidateEdgeUpdate(i, j);
         AdjacencyMatrix[i, j] = weight;
         AdjacencyMatrix[j, i] = weight;
         _sourceMarks[i, j] = EdgeEndpoint.Tail;
@@ -384,7 +384,7 @@ public class CausalGraph<T>
     /// </summary>
     /// <param name="fromIndex">Source variable index.</param>
     /// <param name="toIndex">Target variable index.</param>
-    /// <returns>The edge weight, or zero if no edge exists.</returns>
+    /// <returns>The edge weight, or zero if no edge exists. Use <see cref="HasEdge"/> to distinguish the two.</returns>
     public T GetEdgeWeight(int fromIndex, int toIndex)
     {
         ValidateIndex(fromIndex);
@@ -401,14 +401,14 @@ public class CausalGraph<T>
     }
 
     /// <summary>
-    /// Returns whether the weight recorded from one variable to another is nonzero: a directed edge
-    /// from -&gt; to, or a non-directed (undirected, bidirected or PAG) edge between them.
+    /// Returns whether a directed edge from -&gt; to or a non-directed edge between them is recorded,
+    /// including edges with zero weight. Diagonal entries have no marks and are reported only when nonzero.
     /// </summary>
     public bool HasEdge(int fromIndex, int toIndex)
     {
         ValidateIndex(fromIndex);
         ValidateIndex(toIndex);
-        return !IsZero(AdjacencyMatrix[fromIndex, toIndex]);
+        return HasEdgeAt(fromIndex, toIndex);
     }
 
     /// <summary>
@@ -439,20 +439,25 @@ public class CausalGraph<T>
     /// <summary>
     /// Gets all edges in the graph as (from, to, weight) tuples, optionally filtered by minimum weight.
     /// </summary>
-    /// <param name="minAbsWeight">Minimum absolute weight to include an edge. Default: 0 (all non-zero edges).</param>
+    /// <param name="minAbsWeight">A positive threshold keeps only weights whose magnitude exceeds it.
+    /// The default of zero includes every recorded edge.</param>
     /// <returns>List of (from, to, weight) tuples.</returns>
     public List<(int From, int To, T Weight)> GetEdges(double minAbsWeight = 0.0)
     {
         var edges = new List<(int From, int To, T Weight)>();
-        var flat = Tensor<T>.FromMatrix(AdjacencyMatrix).Reshape(new[] { NumVariables * NumVariables });
-        var kept = Engine.TensorGreaterThan(Engine.TensorAbs(flat), _numOps.FromDouble(minAbsWeight));
-        int[] positions = Engine.TensorNonzero(kept).ToArray();
+        int[] positions = EdgePositions().ToArray();
         if (positions.Length == 0)
             return edges;
 
-        T[] weights = Engine.TensorIndexSelect(flat, new Tensor<int>(positions, new[] { positions.Length }), 0).ToArray();
+        var flat = Tensor<T>.FromMatrix(AdjacencyMatrix).Reshape(new[] { NumVariables * NumVariables });
+        var selected = Engine.TensorIndexSelect(flat, new Tensor<int>(positions, new[] { positions.Length }), 0);
+        var kept = minAbsWeight > 0
+            ? Engine.TensorGreaterThan(Engine.TensorAbs(selected), _numOps.FromDouble(minAbsWeight)).ToArray()
+            : null;
+        T[] weights = selected.ToArray();
         for (int e = 0; e < positions.Length; e++)
         {
+            if (kept is not null && IsZero(kept[e])) continue;
             edges.Add((positions[e] / NumVariables, positions[e] % NumVariables, weights[e]));
         }
 
@@ -487,16 +492,10 @@ public class CausalGraph<T>
     }
 
     /// <summary>
-    /// Gets the number of nonzero weights in the adjacency matrix (an undirected edge counts in both directions).
+    /// Gets the number of recorded edges, including zero-weight edges. Mirrored edges count in both directions.
     /// </summary>
     [JsonIgnore]
-    public int EdgeCount
-    {
-        get
-        {
-            return Engine.TensorCountNonzero(Tensor<T>.FromMatrix(AdjacencyMatrix));
-        }
-    }
+    public int EdgeCount => EdgePositions().Count();
 
     /// <summary>
     /// Gets the density of the graph (fraction of possible edges that exist).
@@ -711,6 +710,16 @@ public class CausalGraph<T>
     [JsonProperty("LaggedSummary")]
     internal bool IsLaggedSummary { get; set; }
 
+    private bool HasEdgeAt(int from, int to)
+        => from == to ? !IsZero(AdjacencyMatrix[from, to]) : _sourceMarks[from, to] != EdgeEndpoint.None;
+
+    private IEnumerable<int> EdgePositions()
+    {
+        for (int i = 0; i < NumVariables; i++)
+            for (int j = 0; j < NumVariables; j++)
+                if (HasEdgeAt(i, j)) yield return i * NumVariables + j;
+    }
+
     private bool IsZero(T value)
     {
         return _numOps.Equals(value, _numOps.Zero);
@@ -851,12 +860,7 @@ public class CausalGraph<T>
                         nameof(source));
                 }
 
-                if (atI == EdgeEndpoint.Tail && atJ == EdgeEndpoint.Arrow)
-                {
-                    if (!weights[i * d + j])
-                        throw new ArgumentException($"The directed edge {i} -> {j} has a zero weight.", nameof(source));
-                    continue;
-                }
+                if (atI == EdgeEndpoint.Tail && atJ == EdgeEndpoint.Arrow) continue;
 
                 // A non-directed edge is one edge recorded at both [i, j] and [j, i] as mirror images.
                 if (source[j, i] != atJ || target[j, i] != atI)
@@ -864,19 +868,15 @@ public class CausalGraph<T>
                     throw new ArgumentException(
                         $"The non-directed edge at [{i}, {j}] must be mirrored at [{j}, {i}].", nameof(source));
                 }
-
-                if (!weights[i * d + j] && !weights[j * d + i])
-                    throw new ArgumentException($"The edge between {i} and {j} has zero weight in both directions.", nameof(source));
             }
         }
     }
 
-    private void ValidateEdgeUpdate(int a, int b, T weight)
+    private void ValidateEdgeUpdate(int a, int b)
     {
         ValidateIndex(a);
         ValidateIndex(b);
         if (a == b) throw new ArgumentException("An edge needs two different variables.", nameof(b));
-        if (IsZero(weight)) throw new ArgumentException("An edge weight must be nonzero.", nameof(weight));
     }
 
     private int GetIndex(string variableName)

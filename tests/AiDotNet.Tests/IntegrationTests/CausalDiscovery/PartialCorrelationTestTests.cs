@@ -26,6 +26,44 @@ public class PartialCorrelationTestTests
     }
 
     [Fact]
+    public void Regression_ZeroSlopeStaysZeroWhenTheScaleRatioOverflows()
+    {
+        var rows = new double[] { -2e-200, 4e200, -1e-200, 1e200, 1e-200, 1e200, 2e-200, 4e200 };
+        var statistics = new GaussianStatistics(rows, 4, 2);
+        Assert.Equal(0.0, statistics.RegressionCoefficients(1, new[] { 0 })[0]);
+    }
+
+    [Fact]
+    public void Regression_FiniteNonzeroSlopeSurvivesOverflowingScaleRatio()
+    {
+        // The two rows at x = 0 enlarge the response spread without changing the slope.
+        var rows = new double[] { -1e-155, -1e125, 1e-155, 1e125, 0, -1e155, 0, 1e155 };
+        var statistics = new GaussianStatistics(rows, 4, 2);
+        double slope = statistics.RegressionCoefficients(1, new[] { 0 })[0];
+        Assert.Equal(1.0, slope / 1e280, 12);
+    }
+
+    [Fact]
+    public void Regression_NonzeroSlopesSurviveUnderflowingScaleRatios()
+    {
+        // y = (x2 - x1) * 1e-322. Each ratio of standard deviations rounds to zero
+        // but the fitted slopes are still about twenty times the smallest double.
+        var rows = new double[] { -1e163, -1e163, 0, 1e163, 1e163, 0, 0, -1e159, -1e-163, 0, 1e159, 1e-163 };
+        var statistics = new GaussianStatistics(rows, 4, 3);
+        var slopes = statistics.RegressionCoefficients(2, new[] { 0, 1 });
+        Assert.Equal(-1e-322, slopes[0]);
+        Assert.Equal(1e-322, slopes[1]);
+    }
+
+    [Fact]
+    public void Regression_RejectsUnrepresentableSlope()
+    {
+        var rows = new double[] { -1e-200, -1e200, 1e-200, 1e200, -1e-200, -1e200, 1e-200, 1e200 };
+        var statistics = new GaussianStatistics(rows, 4, 2);
+        Assert.Throws<InvalidOperationException>(() => statistics.RegressionCoefficients(1, new[] { 0 }));
+    }
+
+    [Fact]
     public void Regression_LargeInterceptDoesNotHideTheSlope()
     {
         var rows = new double[10];

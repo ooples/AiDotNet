@@ -179,7 +179,7 @@ public class DAGMANonlinear<T> : ContinuousOptimizationBase<T>
             // Every update makes new tensors, so these keep the values.
             var start = (_W1, _b1, _W2, _b2);
             bool decay = false;
-            while (!Minimize(data, mu, iterations, learningRate, decay))
+            while (!Minimize(data, mu, iterations, learningRate, decay, stage + 1))
             {
                 (_W1, _b1, _W2, _b2) = start;
                 learningRate *= 0.5;
@@ -210,7 +210,7 @@ public class DAGMANonlinear<T> : ContinuousOptimizationBase<T>
     /// One stage: Adam on mu (score + lambda1 ||W1||_1) + h. Returns false when h became negative beyond rounding,
     /// that is, when the weights left the region in which it measures cycles, or when a value is not finite.
     /// </summary>
-    private bool Minimize(Matrix<T> data, double mu, int iterations, double learningRate, bool decay)
+    private bool Minimize(Matrix<T> data, double mu, int iterations, double learningRate, bool decay, int stage)
     {
         var (mW1, vW1) = (Engine.TensorZerosLike(_W1), Engine.TensorZerosLike(_W1));
         var (mB1, vB1) = (Engine.TensorZerosLike(_b1), Engine.TensorZerosLike(_b1));
@@ -226,16 +226,27 @@ public class DAGMANonlinear<T> : ContinuousOptimizationBase<T>
 
             _lastIterations++;
             double correction1 = 1 - Math.Pow(ADAM_BETA1, i + 1), correction2 = 1 - Math.Pow(ADAM_BETA2, i + 1);
-            Update(ref _W1, step.W1, ref mW1, ref vW1);
-            Update(ref _b1, step.B1, ref mB1, ref vB1);
-            Update(ref _W2, step.W2, ref mW2, ref vW2);
-            Update(ref _b2, step.B2, ref mB2, ref vB2);
+            // Check the whole step before committing any parameter. An overflowing second moment
+            // can leave the parameter finite and unchanged even when the objective looks valid.
+            var nextW1 = Update(nameof(_W1), _W1, step.W1, mW1, vW1);
+            var nextB1 = Update(nameof(_b1), _b1, step.B1, mB1, vB1);
+            var nextW2 = Update(nameof(_W2), _W2, step.W2, mW2, vW2);
+            var nextB2 = Update(nameof(_b2), _b2, step.B2, mB2, vB2);
+            (_W1, mW1, vW1) = nextW1;
+            (_b1, mB1, vB1) = nextB1;
+            (_W2, mW2, vW2) = nextW2;
+            (_b2, mB2, vB2) = nextB2;
 
-            void Update(ref Tensor<T> parameter, Tensor<T> gradient, ref Tensor<T> m, ref Tensor<T> v)
+            (Tensor<T> Parameter, Tensor<T> M, Tensor<T> V) Update(
+                string name, Tensor<T> parameter, Tensor<T> gradient, Tensor<T> m, Tensor<T> v)
             {
                 var penalized = Engine.TensorAdd(gradient, Engine.TensorMultiplyScalar(parameter, penalty));
-                (parameter, m, v) = AdamUpdate(parameter, penalized, m, v, ADAM_BETA1, ADAM_BETA2, 1e-8, learningRate,
+                var next = AdamUpdate(parameter, penalized, m, v, ADAM_BETA1, ADAM_BETA2, 1e-8, learningRate,
                     correction1, correction2);
+                if (!AllFinite(next.Parameter) || !AllFinite(next.M) || !AllFinite(next.V))
+                    throw new InvalidOperationException(
+                        $"DAGMA Nonlinear produced a non-finite Adam update for {name} at stage {stage}, iteration {i + 1}.");
+                return next;
             }
 
             if (decay && (i + 1) % CHECKPOINT_INTERVAL == 0) learningRate *= LEARNING_RATE_DECAY;
@@ -253,6 +264,8 @@ public class DAGMANonlinear<T> : ContinuousOptimizationBase<T>
     /// <remarks>Without cycles h is 0, and its rounding error in <typeparamref name="T"/> can be negative.</remarks>
     private bool ValidObjective(double h, double objective)
         => h >= -8 * _W2.Shape[0] * Precision && !double.IsInfinity(h) && !double.IsNaN(objective) && !double.IsInfinity(objective);
+
+    private bool AllFinite(Tensor<T> tensor) => Engine.TensorCountNonzero(Engine.TensorIsFinite(tensor)) == tensor.Length;
 
     #endregion
 
@@ -365,17 +378,31 @@ public class DAGMANonlinear<T> : ContinuousOptimizationBase<T>
         gW2 = Engine.TensorMultiplyScalar(gW2, scoreScale);
         gB2 = Engine.TensorMultiplyScalar(gB2, scoreScale);
 
-        // dh/dW1[j, i, k] = 2 W1[j, i, k] (sI - A)^-1[j, i]
-        var m = Engine.TensorSubtract(
-            Engine.TensorMultiplyScalar(Engine.TensorEye<T>(d), NumOps.FromDouble(DOMAIN)), SquaredNorms());
-        double acyclicity = d * Math.Log(DOMAIN) - LogAbsDeterminant(m);
-        if (InvertSmallMatrix(m.ToMatrix()) is { } inverse)
+        // det(sI - A) must be positive. The sign of U alone misses the row swaps made by
+        // partial pivoting. Use one factorization for the sign, log magnitude and gradient.
+        var identity = Engine.TensorEye<T>(d);
+        var m = Engine.TensorSubtract(Engine.TensorMultiplyScalar(identity, NumOps.FromDouble(DOMAIN)), SquaredNorms());
+        var (lu, pivots) = LinalgDispatch<T>.LuFactor(m);
+        var diagonal = Engine.TensorDiagonal(lu);
+        var magnitudes = Engine.TensorAbs(diagonal);
+        int swaps = Engine.TensorCountNonzero(Engine.TensorSubtract(pivots, Engine.TensorArange<int>(0, d)));
+        int negatives = Engine.TensorCountNonzero(Engine.TensorLessThan(diagonal, NumOps.Zero));
+        // Use the small-matrix inverse tolerance. Requiring positive pivots in magnitude also
+        // rejects zero when the element type rounds that tolerance to zero.
+        if (((swaps + negatives) & 1) != 0 || !AllFinite(diagonal)
+            || Engine.TensorCountNonzero(Engine.TensorGreaterThan(magnitudes, NumOps.FromDouble(1e-12))) != d)
         {
-            var perUnit = Engine.TensorBroadcastTo(
-                Tensor<T>.FromMatrix(inverse).Reshape(new[] { d, d, 1 }), new[] { d, d, h });
-            gW1 = Engine.TensorAdd(gW1,
-                Engine.TensorMultiplyScalar(Engine.TensorMultiply(perUnit, _W1), NumOps.FromDouble(2.0)));
+            // The barrier is undefined outside the domain or at a singular pivot. Retry the stage
+            // without solving a singular system or accepting gradients with the barrier missing.
+            return (double.PositiveInfinity, double.PositiveInfinity, gW1, gB1, gW2, gB2);
         }
+        double acyclicity = d * Math.Log(DOMAIN) - NumOps.ToDouble(Engine.TensorSum(Engine.TensorLog(magnitudes)));
+
+        // dh/dW1[j, i, k] = 2 W1[j, i, k] (sI - A)^-1[j, i]
+        var inverse = LinalgDispatch<T>.LuSolve(lu, pivots, identity);
+        var perUnit = Engine.TensorBroadcastTo(inverse.Reshape(new[] { d, d, 1 }), new[] { d, d, h });
+        gW1 = Engine.TensorAdd(gW1,
+            Engine.TensorMultiplyScalar(Engine.TensorMultiply(perUnit, _W1), NumOps.FromDouble(2.0)));
 
         double l1 = NumOps.ToDouble(Engine.TensorSum(Engine.TensorAbs(_W1)));
         gW1 = Engine.TensorAdd(gW1,

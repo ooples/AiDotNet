@@ -204,6 +204,48 @@ public class CausalDiscoveryReferenceTests
         Assert.Equal(before - 4 * Math.Log(4), probe.Score(data), 12);
     }
 
+    [Theory]
+    [InlineData(CausalDiscoveryAlgorithmType.PC, EdgeEndpoint.Tail, CausalGraphKind.Cpdag)]
+    [InlineData(CausalDiscoveryAlgorithmType.FCI, EdgeEndpoint.Circle, CausalGraphKind.Pag)]
+    public void KernelIndependence_KeepsDependenceWithZeroLinearSlope(
+        CausalDiscoveryAlgorithmType type, EdgeEndpoint mark, CausalGraphKind kind)
+    {
+        // X and X² are dependent but uncorrelated. A linear independence test removes this pair.
+        var data = new Matrix<double>(128, 2);
+        double[] samples = [-2, -1, 1, 2];
+        for (int row = 0; row < data.Rows; row++)
+        {
+            double x = samples[row % samples.Length];
+            data[row, 0] = x;
+            data[row, 1] = x * x;
+        }
+
+        var options = new CausalDiscoveryOptions { IndependenceTest = ConditionalIndependenceTest.Kernel };
+        var graph = CausalDiscoveryAlgorithmFactory<double>.Create(type, options).DiscoverStructure(data);
+        Assert.Equal(kind, graph.Kind);
+        Assert.Equal(2, graph.EdgeCount);
+        Assert.Equal(1.0, graph.Density);
+        foreach (var (i, j) in new[] { (0, 1), (1, 0) })
+        {
+            Assert.True(graph.HasEdge(i, j));
+            Assert.Equal((mark, mark), graph.GetEndpoints(i, j));
+            Assert.Equal(0.0, graph.GetEdgeWeight(i, j));
+            Assert.Contains((i, j, 0.0), graph.GetEdges());
+        }
+        Assert.Empty(graph.GetEdges(0.001));
+
+        // Resolving the direction keeps exactly the marked slot, including a zero coefficient.
+        options.RequiredEdges = [(1, 0)];
+        var directed = CausalDiscoveryAlgorithmFactory<double>.Create(type, options).DiscoverStructure(data);
+        Assert.Equal((1, 0, 0.0), Assert.Single(directed.GetEdges()));
+        Assert.Equal((EdgeEndpoint.Tail, EdgeEndpoint.Arrow), directed.GetEndpoints(1, 0));
+        Assert.Equal(new[] { 1 }, directed.GetParents(0));
+        Assert.False(directed.HasEdge(0, 1));
+
+        var linear = CausalDiscoveryAlgorithmFactory<double>.Create(type, new CausalDiscoveryOptions());
+        Assert.Empty(linear.DiscoverStructure(data).GetEdges());
+    }
+
     [Fact]
     public void KernelIndependence_DetectsVariationAtLargeOffsets()
     {
@@ -277,17 +319,28 @@ public class CausalDiscoveryReferenceTests
             var graph = method.DiscoverStructure(Data(cases[k]));
 
             var marks = Item(cases[k], "marks").ToObject<int[][]>() ?? throw new InvalidDataException("No marks.");
-            var endpoints = new[] { EdgeEndpoint.None, EdgeEndpoint.Tail, EdgeEndpoint.Arrow, EdgeEndpoint.Circle };
-            for (int i = 0; i < marks.Length; i++)
+            AssertMarks(marks, graph, $"{algorithm} case {k}");
+        }
+    }
+
+    internal static void AssertMarks(int[][] marks, CausalGraph<double> graph, string name)
+    {
+        var endpoints = new[] { EdgeEndpoint.None, EdgeEndpoint.Tail, EdgeEndpoint.Arrow, EdgeEndpoint.Circle };
+        Assert.Equal(marks.Length, graph.FeatureNames.Length);
+        for (int from = 0; from < marks.Length; from++)
+        {
+            for (int to = 0; to < marks.Length; to++)
             {
-                for (int j = i + 1; j < marks.Length; j++)
-                {
-                    // A directed edge is stored from its cause only.
-                    var (from, to) = marks[i][j] == 1 && marks[j][i] == 2 ? (j, i) : (i, j);
-                    var expected = (endpoints[marks[to][from]], endpoints[marks[from][to]]);
-                    Assert.True(expected == graph.GetEndpoints(from, to),
-                        $"{algorithm} case {k}, edge {from}-{to}: {graph.GetEndpoints(from, to)}, reference {expected}");
-                }
+                if (from == to) continue;
+                // Pair marks describe both ends. A directed edge has only a cause-to-effect
+                // entry in CausalGraph. Check both slots, even for an expected absent edge,
+                // so an unexpected edge in the reverse slot cannot escape the comparison.
+                var pair = (endpoints[marks[to][from]], endpoints[marks[from][to]]);
+                var expected = pair == (EdgeEndpoint.Arrow, EdgeEndpoint.Tail)
+                    ? (EdgeEndpoint.None, EdgeEndpoint.None)
+                    : pair;
+                var actual = graph.GetEndpoints(from, to);
+                Assert.True(expected == actual, $"{name}, slot [{from},{to}] has {actual}, expected {expected}");
             }
         }
     }
@@ -301,10 +354,12 @@ public class CausalDiscoveryReferenceTests
         foreach (var (from, to, effect) in new[] { (0, 1, -2.0), (0, 2, 0.5) })
         {
             // The direction within the equivalence class is not identified; the regression slope of either direction is.
-            bool forward = graph.AdjacencyMatrix[from, to] != 0;
-            Assert.True(forward || graph.AdjacencyMatrix[to, from] != 0);
-            if (forward) Assert.InRange(graph.AdjacencyMatrix[from, to], effect - 0.1, effect + 0.1);
-            else Assert.Equal(Math.Sign(effect), Math.Sign(graph.AdjacencyMatrix[to, from]));
+            bool forward = graph.HasEdge(from, to);
+            Assert.NotEqual(forward, graph.HasEdge(to, from));
+            // X and the noise have unit variance. The reverse slope is Cov(X, child) / Var(child).
+            double expected = forward ? effect : effect / (effect * effect + 1);
+            double actual = forward ? graph.GetEdgeWeight(from, to) : graph.GetEdgeWeight(to, from);
+            Assert.InRange(actual, expected - 0.1, expected + 0.1);
         }
 
         var known = new CausalGraph<double>(new Matrix<double>(new double[,] { { 0, -2 }, { 0, 0 } }), ["X", "Y"]);

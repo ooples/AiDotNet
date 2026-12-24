@@ -90,6 +90,73 @@ public class ContinuousOptimizationCausalDiscoveryTests
         Assert.Throws<InvalidOperationException>(() => algorithm.DiscoverStructure(data, new[] { "x", "y" }));
     }
 
+    private static Matrix<double> IdenticalCenteredColumns() =>
+        new(new double[,] { { -1, -1 }, { 0, 0 }, { 1, 1 } });
+
+    [Theory(Timeout = 30000)]
+    [InlineData(1.0, 0.0, "_W2")]
+    [InlineData(0.0, 1.0, "_b2")]
+    public async Task DAGMANonlinear_RejectsOverflowingSecondMoment(double weight, double bias, string parameter)
+    {
+        await Task.Yield();
+        // L2 is applied to Adam's gradient only. Its square can overflow while the loss and parameters stay finite.
+        var algorithm = new DAGMANonlinear<double>(new CausalDiscoveryOptions
+        {
+            HiddenUnits = 1, MaxIterations = 1, WeightDecay = 1e200,
+        })
+        {
+            InitialOutputLayer = [weight, weight, bias, bias],
+        };
+        var error = Assert.Throws<InvalidOperationException>(() => algorithm.DiscoverStructure(IdenticalCenteredColumns()));
+        Assert.Contains("Adam", error.Message);
+        Assert.Contains("stage 1", error.Message);
+        Assert.Contains(parameter, error.Message);
+    }
+
+    [Fact(Timeout = 30000)]
+    public async Task DAGMANonlinear_RetriesNegativeDeterminantEvenWhenLogMagnitudeLooksValid()
+    {
+        await Task.Yield();
+        static (int Iterations, double FinalH, double FinalLoss) Run(double rate)
+        {
+            var algorithm = new DAGMANonlinear<double>(new CausalDiscoveryOptions
+            {
+                LearningRate = rate, HiddenUnits = 1, MaxIterations = 1,
+            })
+            {
+                InitialOutputLayer = [1, 1, 0, 0],
+            };
+            algorithm.DiscoverStructure(IdenticalCenteredColumns());
+            return algorithm.GetLastRunInfo();
+        }
+
+        // A is approximately 0.64 everywhere after the first 0.8 step. det(I - A) is -0.28,
+        // so -log|det| is positive despite the invalid step. Retry from the same start at 0.4.
+        var direct = Run(0.4);
+        var retried = Run(0.8);
+        Assert.Equal(4, direct.Iterations);
+        Assert.Equal(direct.Iterations + 1, retried.Iterations);
+        Assert.Equal(direct.FinalH, retried.FinalH, 12);
+        Assert.Equal(direct.FinalLoss, retried.FinalLoss, 12);
+    }
+
+    [Fact(Timeout = 30000)]
+    public async Task DAGMANonlinear_AcceptsPositiveDeterminantAfterPivoting()
+    {
+        await Task.Yield();
+        // Only the first output's input weights move. The first column of I - A is about [0.36, -0.64].
+        // Pivoting swaps the rows, so the sign of U alone would reject this positive determinant.
+        var algorithm = new DAGMANonlinear<double>(new CausalDiscoveryOptions
+        {
+            LearningRate = 0.8, HiddenUnits = 1, MaxIterations = 1,
+        })
+        {
+            InitialOutputLayer = [1, 0, 0, 0],
+        };
+        algorithm.DiscoverStructure(IdenticalCenteredColumns());
+        Assert.Equal(4, algorithm.GetLastRunInfo().Iterations);
+    }
+
     [Fact(Timeout = 30000)]
     public async Task DAGMANonlinear_ExhaustedStageDoesNotReturnAGraph()
     {

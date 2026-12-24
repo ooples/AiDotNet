@@ -3,7 +3,7 @@ using AiDotNet.Tensors.Engines;
 
 namespace AiDotNet.CausalDiscovery;
 
-/// <summary>Centres one column without losing small differences to a large common offset.</summary>
+/// <summary>Centres columns and converts fitted coefficients between their measurement scales.</summary>
 internal static class CausalColumns
 {
     /// <summary>
@@ -39,6 +39,22 @@ internal static class CausalColumns
         double mean = sum / column.Length;
         for (int i = 0; i < column.Length; i++) column[i] -= mean;
         return scale;
+    }
+
+    /// <summary>Computes coefficient × targetScale / sourceScale without losing a representable result.</summary>
+    internal static double RescaleCoefficient(double coefficient, double targetScale, double sourceScale)
+    {
+        if (coefficient == 0 || targetScale == 0) return 0;
+        double ratio = targetScale / sourceScale;
+        const double minNormal = 2.2250738585072014e-308;
+        if (ratio >= minNormal && !double.IsInfinity(ratio)) return coefficient * ratio;
+
+        // A ratio of two finite positive doubles can span 2098 binary exponents.
+        // Moving 600 bits from each side puts even the most extreme ratio back
+        // in the normal range. Apply both powers of two to the product in turn.
+        double factor = Math.Pow(2, double.IsInfinity(ratio) ? 600 : -600);
+        double balancedRatio = (targetScale / factor) / (sourceScale * factor);
+        return (coefficient * factor) * balancedRatio * factor;
     }
 }
 
@@ -213,7 +229,12 @@ internal sealed class GaussianStatistics : IIndependenceTest
             TrySolve(target, predictors, RedundantRidge, slopes);
 
         for (int c = 0; c < k; c++)
-            slopes[c] = IsConstant(predictors[c]) ? 0 : slopes[c] * (_scale[target] / _scale[predictors[c]]);
+        {
+            slopes[c] = IsConstant(predictors[c]) ? 0
+                : CausalColumns.RescaleCoefficient(slopes[c], _scale[target], _scale[predictors[c]]);
+            if (double.IsNaN(slopes[c]) || double.IsInfinity(slopes[c]))
+                throw new InvalidOperationException("The regression slope is not finite in the supplied units. Rescale the variables.");
+        }
         return slopes;
     }
 

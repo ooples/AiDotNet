@@ -298,15 +298,14 @@ public abstract class CausalDiscoveryBase<T> : IRecordsUsedSeed, ICausalDiscover
     /// <summary>
     /// Converts pair-end marks (<paramref name="pairMarks"/>[i, j] = mark at the j end of the edge between i and
     /// j) to the per-entry marks of <see cref="CausalGraph{T}"/>: Tail at i with Arrow at j is the directed edge
-    /// i -&gt; j recorded at [i, j] only (dropped when its weight is zero), and every other edge is mirrored at
-    /// [i, j] and [j, i]. A pair whose weights are zero in both directions gets no edge, and a weight without
-    /// marks is removed from the returned weights.
+    /// i -&gt; j recorded at [i, j] only. Every other edge is mirrored at [i, j] and [j, i].
+    /// Marks determine which edges exist. A nonlinear dependence can have zero linear slope in both directions.
+    /// Weights without marks are removed from the returned weights.
     /// </summary>
     private (Matrix<T> Weights, EdgeEndpoint[,] Source, EdgeEndpoint[,] Target) SlotMarks(EdgeEndpoint[,] pairMarks,
         Matrix<T> adjacency)
     {
         int d = adjacency.Rows;
-        var weighted = NonZeroFlags(adjacency);
         var source = new EdgeEndpoint[d, d];
         var target = new EdgeEndpoint[d, d];
         for (int i = 0; i < d; i++)
@@ -315,16 +314,16 @@ public abstract class CausalDiscoveryBase<T> : IRecordsUsedSeed, ICausalDiscover
             {
                 EdgeEndpoint atJ = pairMarks[i, j], atI = pairMarks[j, i];
                 if (atJ == EdgeEndpoint.None || atI == EdgeEndpoint.None) continue;
-                bool forward = weighted[i * d + j], backward = weighted[j * d + i];
-                if (!forward && !backward) continue;
 
                 if (atI == EdgeEndpoint.Tail && atJ == EdgeEndpoint.Arrow)
                 {
-                    if (forward) { source[i, j] = EdgeEndpoint.Tail; target[i, j] = EdgeEndpoint.Arrow; }
+                    source[i, j] = atI;
+                    target[i, j] = atJ;
                 }
                 else if (atJ == EdgeEndpoint.Tail && atI == EdgeEndpoint.Arrow)
                 {
-                    if (backward) { source[j, i] = EdgeEndpoint.Tail; target[j, i] = EdgeEndpoint.Arrow; }
+                    source[j, i] = atJ;
+                    target[j, i] = atI;
                 }
                 else
                 {
