@@ -198,7 +198,7 @@ public class AdamWOptimizerOptions<T, TInput, TOutput> : GradientBasedOptimizerO
         for (int start = 0; start < entries.Length; start += block.Length)
         {
             int count = Math.Min(block.Length, entries.Length - start);
-            ConversionsHelper.ToDoubles(entries.Slice(start, count), block.AsSpan(0, count));
+            AiDotNet.Helpers.ConversionsHelper.ToDoubles(entries.Slice(start, count), block.AsSpan(0, count));
             for (int i = 0; i < count; i++)
             {
                 if (!(block[i] >= 0.0 && block[i] <= largest))
