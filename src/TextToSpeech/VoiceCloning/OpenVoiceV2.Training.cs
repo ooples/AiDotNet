@@ -6,6 +6,13 @@ public partial class OpenVoiceV2<T>
 {
     private OpenVoiceTrainingController<T>? _training;
     private readonly bool _usesDefaultOptimizer;
+
+    /// <summary>
+    /// The completed training steps, one per utterance, starting at <see cref="OpenVoiceTrainingOptions.TrainingSteps"/>
+    /// of the options the model was built with.
+    /// </summary>
+    public long CompletedTrainingSteps => _options.Training.TrainingSteps;
+
     internal OpenVoiceTrainingController<T> TrainingForAudit => EnsurePaperTraining();
     /// <inheritdoc/>
     protected override TtsSupervision RequiredSupervision => _native is null ? TtsSupervision.None : TtsSupervision.Recording;

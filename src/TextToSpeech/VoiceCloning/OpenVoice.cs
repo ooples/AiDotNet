@@ -77,7 +77,9 @@ public partial class OpenVoice<T> : TtsModelBase<T>, IEndToEndTts<T>, IVoiceClon
     )
         : base(architecture)
     {
-        _options = options ?? new OpenVoiceOptions();
+        // The model's own settings: training counts steps and epochs in them, and models built from one options object
+        // must not see each other's.
+        _options = options is null ? new OpenVoiceOptions() : (OpenVoiceOptions)AiDotNet.Models.CloneEngine.CopyConfiguration(options);
         Options = _options;
         _useNativeMode = false;
         base.SampleRate = _options.SampleRate;
@@ -100,7 +102,9 @@ public partial class OpenVoice<T> : TtsModelBase<T>, IEndToEndTts<T>, IVoiceClon
     )
         : base(architecture)
     {
-        _options = options ?? new OpenVoiceOptions();
+        // The model's own settings: training counts steps and epochs in them, and models built from one options object
+        // must not see each other's.
+        _options = options is null ? new OpenVoiceOptions() : (OpenVoiceOptions)AiDotNet.Models.CloneEngine.CopyConfiguration(options);
         Options = _options;
         _useNativeMode = true;
         _optimizer = optimizer ?? new AdamWOptimizer<T, Tensor<T>, Tensor<T>>(this);

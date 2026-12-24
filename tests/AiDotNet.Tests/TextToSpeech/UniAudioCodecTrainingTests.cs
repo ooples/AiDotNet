@@ -17,9 +17,11 @@ public sealed class UniAudioCodecTrainingTests
     public void SwitchingBackToLanguageModel_CopyRetainsCodecCriticGraph()
     {
         var options = Options(); using var model = Model(options);
-        Assert.True(options.IncludeCodecDiscriminators);
-        options.TrainingComponent = UniAudioTrainingComponent.LanguageModel;
-        var copy = new UniAudioOptions(options);
+        Assert.False(options.IncludeCodecDiscriminators);
+        var own = Assert.IsType<UniAudioOptions>(model.GetOptions());
+        Assert.True(own.IncludeCodecDiscriminators);
+        own.TrainingComponent = UniAudioTrainingComponent.LanguageModel;
+        var copy = new UniAudioOptions(own);
         using var restored = Model(copy);
         Assert.True(copy.IncludeCodecDiscriminators);
         Assert.NotNull(Field<UniAudioCodecGan<double>>(restored, "_codecGan"));
@@ -81,7 +83,8 @@ public sealed class UniAudioCodecTrainingTests
         Assert.Equal(TtsSupervision.Recording, model.TrainingSupervision);
         Assert.Equal(0, model.MaxGradNormValue);
         for (int step = 0; step < 2; step++) Assert.True(TtsPaperNumerics.IsFinite(model.Train(CodecSample())));
-        Assert.Equal(2, options.CodecTraining.CompletedSteps);
+        Assert.Equal(2, model.CompletedCodecSteps);
+        Assert.Equal(0, options.CodecTraining.CompletedSteps);
         Assert.True(Changed(codecBefore, codec));
         Assert.True(Changed(criticsBefore, critics));
         Assert.False(Changed(languageBefore, language));
@@ -94,7 +97,7 @@ public sealed class UniAudioCodecTrainingTests
     {
         var options = Options(); using var model = Model(options);
         model.Train(CodecSample());
-        options.TrainingComponent = UniAudioTrainingComponent.LanguageModel;
+        Assert.IsType<UniAudioOptions>(model.GetOptions()).TrainingComponent = UniAudioTrainingComponent.LanguageModel;
         var codec = Parameters(Field<List<LayerBase<double>>>(model, "_codecLayers"));
         var language = Parameters(Field<List<LayerBase<double>>>(model, "_languageLayers"));
         var critics = Parameters(Field<UniAudioCodecGan<double>>(model, "_codecGan").Layers);
@@ -148,7 +151,28 @@ public sealed class UniAudioCodecTrainingTests
         Assert.True(TtsPaperNumerics.IsFinite(model.EvaluateTrainingObjective(CodecSample())));
         Assert.False(Changed(before, parameters));
         Assert.Equal(codebook, quantizer.Codebook(0).ToArray());
-        Assert.Equal(1, options.CodecTraining.CompletedSteps);
+        Assert.Equal(1, model.CompletedCodecSteps);
         Assert.Equal(mode, model.IsTrainingMode);
+    }
+
+    [Fact]
+    public void ModelsSharingOneOptionsObject_TrainLikeModelsOnTheirOwn()
+    {
+        double[] Trained(UniAudioOptions options, bool epoch)
+        {
+            using var model = Model(options);
+            if (epoch) model.SetCodecTrainingEpoch(3);
+            for (int i = 0; i < 2; i++) model.Train(CodecSample());
+            Assert.Equal(2, model.CompletedCodecSteps);
+            return model.GetParameters().ToArray();
+        }
+
+        UniAudioOptions Seeded() { var options = Options(); options.Seed = 7; return options; }
+        var shared = Seeded();
+        string before = OptionsText.Of(shared);
+        Trained(shared, epoch: true);
+        Assert.Equal(before, OptionsText.Of(shared));
+        Assert.Equal(Trained(Seeded(), epoch: false), Trained(shared, epoch: false));
+        Assert.Equal(before, OptionsText.Of(shared));
     }
 }

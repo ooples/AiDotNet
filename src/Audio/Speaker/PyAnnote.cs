@@ -151,13 +151,16 @@ public partial class PyAnnote<T> : SpeakerRecognitionBase<T>, ISpeakerDiarizer<T
     /// <para>The network has to be trained, or loaded with the authors' weights, before its answers mean anything.</para>
     /// </remarks>
     public DiarizationResult<T> Diarize(Tensor<T> audio, int? numSpeakers = null, int minSpeakers = 1, int maxSpeakers = 10)
+        => Diarize(audio, _options.ClusteringThreshold, numSpeakers, minSpeakers, maxSpeakers);
+
+    private DiarizationResult<T> Diarize(Tensor<T> audio, double clusteringThreshold, int? numSpeakers, int minSpeakers, int maxSpeakers)
     {
         ThrowIfDisposed();
         if (audio is null) throw new ArgumentNullException(nameof(audio));
         int most = numSpeakers ?? _options.MaxSpeakers ?? maxSpeakers, fewest = numSpeakers ?? Math.Min(minSpeakers, most);
         if (most < 1) throw new ArgumentOutOfRangeException(nameof(maxSpeakers), most, "A recording needs at least one speaker.");
         var samples = audio.ToArray();
-        var segments = samples.Length == 0 ? new List<SpeakerSegment<T>>() : Segments(samples, fewest, most);
+        var segments = samples.Length == 0 ? new List<SpeakerSegment<T>>() : Segments(samples, clusteringThreshold, fewest, most);
 
         double totalDuration = (double)samples.Length / _options.SampleRate;
         var speakerLabels = segments.Select(s => s.Speaker).Distinct().ToList();
@@ -173,7 +176,7 @@ public partial class PyAnnote<T> : SpeakerRecognitionBase<T>, ISpeakerDiarizer<T
     }
 
     [AiDotNet.Attributes.ScalarKernel("One confidence per turn of a speaker.")]
-    private List<SpeakerSegment<T>> Segments(T[] samples, int fewest, int most)
+    private List<SpeakerSegment<T>> Segments(T[] samples, double clusteringThreshold, int fewest, int most)
     {
         int rate = _options.SampleRate, size = (int)Math.Round(_options.ChunkDurationSeconds * rate), hop = (int)Math.Round(_options.ChunkStepSeconds * rate);
         if (size <= 0) throw new InvalidOperationException($"ChunkDurationSeconds must be positive, got {_options.ChunkDurationSeconds}.");
@@ -202,7 +205,7 @@ public partial class PyAnnote<T> : SpeakerRecognitionBase<T>, ISpeakerDiarizer<T
         {
             var voices = active.Select((chunk, c) => Enumerable.Range(0, chunk[0].Length)
                 .Select(s => Voice(embedder, samples, starts[c], chunk, s, step, length)).ToArray()).ToArray();
-            owners = PowersetDiarization.Cluster(voices, _options.ClusteringThreshold, fewest, most);
+            owners = PowersetDiarization.Cluster(voices, clusteringThreshold, fewest, most);
         }
         else
         {
@@ -421,19 +424,8 @@ public partial class PyAnnote<T> : SpeakerRecognitionBase<T>, ISpeakerDiarizer<T
     public DiarizationResult<T> RefineDiarization(Tensor<T> audio, DiarizationResult<T> previousResult, T mergeThreshold)
     {
         ThrowIfDisposed();
-        double threshold = NumOps.ToDouble(mergeThreshold);
-
-        // Re-diarize with adjusted clustering
-        var origThreshold = _options.ClusteringThreshold;
-        _options.ClusteringThreshold = threshold;
-        try
-        {
-            return Diarize(audio);
-        }
-        finally
-        {
-            _options.ClusteringThreshold = origThreshold;
-        }
+        // Diarize again with this threshold, which applies to this call only.
+        return Diarize(audio, NumOps.ToDouble(mergeThreshold), numSpeakers: null, minSpeakers: 1, maxSpeakers: 10);
     }
 
     #endregion

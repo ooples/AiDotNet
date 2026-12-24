@@ -29,7 +29,8 @@ public sealed class OpenVoiceTrainingIntegrationTests
             : new OpenVoice<double>(architecture, new OpenVoiceOptions { HiddenDim = 4, InterChannels = 4, SpeakerEmbeddingDim = 3, FftSize = 512, Training = training });
         int previous = model.GetParameters().Length;
         var controller = versionTwo ? ((OpenVoiceV2<double>)model).TrainingForAudit : ((OpenVoice<double>)model).TrainingForAudit;
-        Assert.True(training.IncludeTrainingComponents);
+        Assert.False(training.IncludeTrainingComponents);
+        long Steps() => versionTwo ? ((OpenVoiceV2<double>)model).CompletedTrainingSteps : ((OpenVoice<double>)model).CompletedTrainingSteps;
         Assert.True(model.GetParameters().Length > previous);
         IReadOnlyList<Tensor<double>> Parameters(IReadOnlyList<LayerBase<double>> layers)
             => TapeTrainingStep<double>.CollectParameters(layers.Cast<ILayer<double>>().ToList());
@@ -58,11 +59,13 @@ public sealed class OpenVoiceTrainingIntegrationTests
         var tokens = new Tensor<double>(new[] { 3 }, new Vector<double>(new[] { 1.0, 4.0, 7.0 }));
         model.Train(tokens, audio);
         Assert.Equal(new[] { "discriminator", "generator" }, phases);
-        Assert.Equal(1, training.TrainingSteps);
+        Assert.Equal(1, Steps());
+        Assert.Equal(0, training.TrainingSteps);
         model.SetTrainingMode(true);
         double evaluation = model.EvaluateTrainingObjective(new TtsTrainingSample<double> { Tokens = tokens, Audio = audio });
         Assert.True(!double.IsNaN(evaluation) && !double.IsInfinity(evaluation)); Assert.True(model.IsTrainingMode);
-        Assert.Equal(1, training.TrainingSteps);
+        Assert.Equal(1, Steps());
+        Assert.Equal(0, training.TrainingSteps);
         using var copy = (TtsModelBase<double>)model.DeepCopy();
         Assert.Equal(model.GetParameters().ToArray(), copy.GetParameters().ToArray());
         double copiedEvaluation = copy.EvaluateTrainingObjective(new TtsTrainingSample<double> { Tokens = tokens, Audio = audio });
@@ -77,5 +80,40 @@ public sealed class OpenVoiceTrainingIntegrationTests
         double restoredEvaluation = restored.EvaluateTrainingObjective(new TtsTrainingSample<double> { Tokens = tokens, Audio = audio });
         Assert.True(Math.Abs(evaluation - restoredEvaluation) < 1e-10,
             "Restoring into an inference-only instance must reconstruct the trained auxiliary graph.");
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ModelsSharingOneOptionsObject_TrainLikeModelsOnTheirOwn(bool versionTwo)
+    {
+        AiDotNetEngine.ResetToCpu();
+        OpenVoiceTrainingOptions Training() => new()
+        {
+            IpaVocabularySize = 17, IpaFilterChannels = 8, IpaHeads = 1, IpaLayers = 1, IpaDropout = 0,
+            SegmentFrames = 4, MelChannels = 4, DiscriminatorWidthDivisor = 64
+        };
+        AiDotNet.Models.Options.ModelOptions Options() => versionTwo
+            ? new OpenVoiceV2Options { HiddenDim = 4, DecoderDim = 4, SpeakerEmbeddingDim = 3, FftSize = 512, Seed = 7, Training = Training() }
+            : new OpenVoiceOptions { HiddenDim = 4, InterChannels = 4, SpeakerEmbeddingDim = 3, FftSize = 512, Seed = 7, Training = Training() };
+        var audio = new Tensor<double>(new[] { 2048 }, new Vector<double>(Enumerable.Range(0, 2048).Select(i => .2 * Math.Sin(i * .11))));
+        var tokens = new Tensor<double>(new[] { 3 }, new Vector<double>(new[] { 1.0, 4.0, 7.0 }));
+        double[] Trained(AiDotNet.Models.Options.ModelOptions options)
+        {
+            var architecture = new NeuralNetworkArchitecture<double>(InputType.OneDimensional, NeuralNetworkTaskType.Regression,
+                inputSize: 1, outputSize: 1) { RandomSeed = 2294 };
+            using TtsModelBase<double> model = versionTwo
+                ? new OpenVoiceV2<double>(architecture, (OpenVoiceV2Options)options)
+                : new OpenVoice<double>(architecture, (OpenVoiceOptions)options);
+            model.Train(tokens, audio);
+            return model.GetParameters().ToArray();
+        }
+
+        var shared = Options();
+        string before = OptionsText.Of(shared);
+        Trained(shared);
+        Assert.Equal(before, OptionsText.Of(shared));
+        Assert.Equal(Trained(Options()), Trained(shared));
+        Assert.Equal(before, OptionsText.Of(shared));
     }
 }

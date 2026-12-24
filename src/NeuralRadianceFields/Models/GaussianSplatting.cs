@@ -405,6 +405,8 @@ public partial class GaussianSplatting<T> : AiDotNet.NeuralNetworks.VectorModelL
     private readonly bool _useSphericalHarmonics;
     private readonly int _shDegree; // Degree of spherical harmonics (0-3)
     private int _trainingStep;
+    // The densification window derived from the length of the last configured run; 0 = the paper's window applies.
+    private int _shortRunDensificationStart, _shortRunDensificationEnd;
 
     /// <inheritdoc />
     public override bool SupportsTraining => true;
@@ -589,8 +591,17 @@ public partial class GaussianSplatting<T> : AiDotNet.NeuralNetworks.VectorModelL
     // from GaussianSplattingOptions if set, else the paper default (Kerbl et al. 2023).
     // Reading via these getters (not the raw fields) lets DensifyAndPrune honor the new
     // schedule knobs without breaking legacy callers who set only the original fields.
-    internal int EffectiveDensificationStartIteration => _options.DensificationStartIteration ?? 500;
-    internal int EffectiveDensificationEndIteration   => _options.DensificationEndIteration   ?? 15000;
+    /// <inheritdoc />
+    protected override void RegisterState(AiDotNet.Models.ModelStateRegistry<T> state)
+    {
+        base.RegisterState(state);
+        // Files of earlier versions hold the derived window in their options, not here.
+        state.ResetWhenAbsent("GaussianSplatting._shortRunDensificationStart", () => _shortRunDensificationStart = 0);
+        state.ResetWhenAbsent("GaussianSplatting._shortRunDensificationEnd", () => _shortRunDensificationEnd = 0);
+    }
+
+    internal int EffectiveDensificationStartIteration => _options.DensificationStartIteration ?? (_shortRunDensificationStart > 0 ? _shortRunDensificationStart : 500);
+    internal int EffectiveDensificationEndIteration   => _options.DensificationEndIteration   ?? (_shortRunDensificationEnd > 0 ? _shortRunDensificationEnd : 15000);
     internal double EffectiveGradientNormThreshold    => _options.GradientNormThreshold      ?? SplitGradientThreshold;
     internal double EffectiveOpacityPruneThreshold    => _options.OpacityPruneThreshold      ?? PruneOpacityThreshold;
     internal int EffectiveMaxGaussianCount            => _options.MaxGaussianCount           ?? MaxGaussians;
@@ -1963,17 +1974,13 @@ public partial class GaussianSplatting<T> : AiDotNet.NeuralNetworks.VectorModelL
         // of MaxIterations when the caller didn't explicitly set them. Explicit values override
         // the auto-scaling — advanced users retain full control.
         int totalIters = options.MaxIterations > 0 ? options.MaxIterations : 100;
-        if (_options.DensificationStartIteration is null && totalIters < 500)
-        {
-            // Start at ~5% of the run so the initial cloud has time to stabilize but there's
-            // still room for densification to grow it before the end freeze.
-            _options.DensificationStartIteration = Math.Max(1, totalIters / 20);
-        }
-        if (_options.DensificationEndIteration is null && totalIters < 15000)
-        {
-            // Stop densifying in the last ~15% so final iterations converge with a fixed cloud.
-            _options.DensificationEndIteration = Math.Max(2, (int)(totalIters * 0.85));
-        }
+        // The window belongs to this run, so it is kept in the model and never written into the options: a later run of
+        // another length derives its own.
+        // Start at ~5% of the run so the initial cloud has time to stabilize but there's
+        // still room for densification to grow it before the end freeze.
+        _shortRunDensificationStart = totalIters < 500 ? Math.Max(1, totalIters / 20) : 0;
+        // Stop densifying in the last ~15% so final iterations converge with a fixed cloud.
+        _shortRunDensificationEnd = totalIters < 15000 ? Math.Max(2, (int)(totalIters * 0.85)) : 0;
 
         // Per-attribute learning rates from Kerbl et al. 2023, "3D Gaussian Splatting for
         // Real-Time Radiance Field Rendering" (SIGGRAPH 2023), Section 5 / Appendix B: position

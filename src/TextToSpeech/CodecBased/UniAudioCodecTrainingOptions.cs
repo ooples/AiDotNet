@@ -78,9 +78,9 @@ public sealed class UniAudioCodecTrainingOptions
     public double WeightDecay { get; set; } = 0.01;
     /// <summary>The released exponential learning-rate multiplier per completed codec epoch.</summary>
     public double EpochDecay { get; set; } = 0.999;
-    /// <summary>Completed codec epochs, retained with the training configuration when resuming.</summary>
+    /// <summary>Completed codec epochs to resume from. The model counts on in its own copy and saves it.</summary>
     public int Epoch { get; set; }
-    /// <summary>Completed generator/discriminator step pairs.</summary>
+    /// <summary>Completed generator/discriminator step pairs to resume from. The model counts on in its own copy, see <see cref="UniAudio{T}.CompletedCodecSteps"/>.</summary>
     public long CompletedSteps { get; set; }
     /// <summary>The generator includes adversarial losses after this step (zero in the release).</summary>
     public long AdversarialStartStep { get; set; }

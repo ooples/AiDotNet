@@ -178,4 +178,34 @@ public class GaussianSplattingDensificationTests
         // CHANGED. Either splits raced under the MaxGaussians cap, or prune emptied the cloud.
         Assert.NotEqual(startCount, gs.GaussianCount);
     }
+
+    [Fact]
+    public void The_window_of_a_short_run_belongs_to_that_run_and_not_to_the_options()
+    {
+        var shared = new GaussianSplattingOptions { ShDegree = 0, EnableSpatialIndex = false, MaxGaussians = 8 };
+        string before = OptionsText.Of(shared);
+        var first = BuildGS(shared);
+        var second = BuildGS(shared);
+        static void Run(GaussianSplatting<double> model, int iterations) => model.ApplyOptimizerHyperparameters(
+            new OptimizationAlgorithmOptions<double, Tensor<double>, Tensor<double>> { MaxIterations = iterations });
+        static (int, int) Window(GaussianSplatting<double> model)
+            => (model.EffectiveDensificationStartIteration, model.EffectiveDensificationEndIteration);
+
+        Run(first, 100);
+        Assert.Equal((5, 85), Window(first));
+        Assert.Equal(before, OptionsText.Of(shared));
+        Assert.Equal((500, 15000), Window(second));
+
+        // The window is saved with the model.
+        var loaded = BuildGS(new GaussianSplattingOptions { ShDegree = 0, EnableSpatialIndex = false, MaxGaussians = 8 });
+        loaded.Deserialize(first.Serialize());
+        Assert.Equal((5, 85), Window(loaded));
+
+        // Another run of the same model derives its own window.
+        Run(first, 200);
+        Assert.Equal((10, 170), Window(first));
+        Run(first, 30000);
+        Assert.Equal((500, 15000), Window(first));
+        Assert.Equal(before, OptionsText.Of(shared));
+    }
 }

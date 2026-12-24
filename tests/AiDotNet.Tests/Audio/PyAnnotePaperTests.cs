@@ -252,6 +252,13 @@ public class PyAnnotePaperTests
             var long1 = Voices(24000, Who);
             int count = clustered.Diarize(long1).NumSpeakers;
             Assert.True(speakers ? count <= 2 : count > 2, $"{count} speakers at threshold {threshold}");
+
+            // Refining at that threshold does the same and leaves the settings alone.
+            using var refined = With("ClusteringThreshold", 2.0 - threshold);
+            refined.SetEmbedder(voices);
+            string before = OptionsText.Of(refined.GetOptions());
+            Assert.Equal(count, refined.RefineDiarization(long1, result, threshold).NumSpeakers);
+            Assert.Equal(before, OptionsText.Of(refined.GetOptions()));
         }
         // Voices need a network that tells them apart.
         Assert.Throws<InvalidOperationException>(() => model.ExtractSpeakerEmbeddings(x, result));

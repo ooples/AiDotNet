@@ -15,6 +15,12 @@ public partial class UniAudio<T>
     private Random? _codecRandom;
     private bool _codecDiscriminatorTurn;
 
+    /// <summary>
+    /// The universal codec's completed generator/discriminator step pairs, starting at
+    /// <see cref="UniAudioCodecTrainingOptions.CompletedSteps"/> of the options the model was built with.
+    /// </summary>
+    public long CompletedCodecSteps => _options.CodecTraining.CompletedSteps;
+
     /// <summary>The last universal-codec generator loss, including commitment.</summary>
     public double LastCodecGeneratorLoss { get; private set; }
     /// <summary>The last universal-codec discriminator loss.</summary>

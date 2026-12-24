@@ -114,7 +114,6 @@ public partial class NeuralVaR<T> : RiskModelBase<T>
         options.Validate();
 
         _lossFunction = ResolveTrainingLoss(_options, lossFunction);
-        _options.LossFunction = _lossFunction;
         _optimizer = optimizer ?? new AdamOptimizer<T, Tensor<T>, Tensor<T>>(this);
 
         InitializeLayers();
@@ -144,7 +143,6 @@ public partial class NeuralVaR<T> : RiskModelBase<T>
         options.Validate();
 
         _lossFunction = LossFunction;
-        _options.LossFunction = _lossFunction;
         _optimizer = optimizer ?? new AdamOptimizer<T, Tensor<T>, Tensor<T>>(this);
 
         InitializeLayers();

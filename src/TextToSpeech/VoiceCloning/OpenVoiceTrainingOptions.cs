@@ -21,7 +21,7 @@ public sealed class OpenVoiceTrainingOptions
         SamplingSeed = other.SamplingSeed; TrainingSteps = other.TrainingSteps;
     }
 
-    /// <summary>Builds the auxiliary prior/discriminators before first training; training enables and retains this flag automatically.</summary>
+    /// <summary>Builds the auxiliary prior/discriminators before first training; the model enables and saves it in its own copy once it trains.</summary>
     public bool IncludeTrainingComponents { get; set; }
     /// <summary>Size of the caller's universal IPA phoneme-token inventory. Training tokens must use this inventory, not an ARPAbet replacement.</summary>
     public int IpaVocabularySize { get; set; } = 256;
@@ -65,6 +65,6 @@ public sealed class OpenVoiceTrainingOptions
     public int UpdatesPerEpoch { get; set; } = 1000;
     /// <summary>Gets or sets the random seed used during sampling. Defaults to <c>2294</c>.</summary>
     public int SamplingSeed { get; set; } = 2294;
-    /// <summary>Completed utterance steps, retained with the options for draw/schedule continuation.</summary>
+    /// <summary>Completed utterance steps to resume from; they decide the draws and the learning rate. The model counts on in its own copy, see <see cref="OpenVoice{T}.CompletedTrainingSteps"/>.</summary>
     public long TrainingSteps { get; set; }
 }

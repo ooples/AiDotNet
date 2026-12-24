@@ -32081,3 +32081,7 @@ static AiDotNet.Diffusion.Extensions.AiModelResultDiffusionExtensions.GenerateBa
 virtual AiDotNet.Diffusion.Audio.AudioLDMModel<T>.GenerateAudio(string! prompt, string? negativePrompt = null, double? durationSeconds = null, int? numInferenceSteps = null, double guidanceScale = 3.5, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
 *REMOVED*virtual AiDotNet.Diffusion.Audio.AudioLDM2Model<T>.GenerateAudio(string! prompt, string? negativePrompt = null, double? durationSeconds = null, int numInferenceSteps = 150, double guidanceScale = 4, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
 virtual AiDotNet.Diffusion.Audio.AudioLDM2Model<T>.GenerateAudio(string! prompt, string? negativePrompt = null, double? durationSeconds = null, int? numInferenceSteps = null, double guidanceScale = 4, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+AiDotNet.TextToSpeech.CodecBased.UniAudio<T>.CompletedCodecSteps.get -> long
+AiDotNet.TextToSpeech.VoiceCloning.OpenVoice<T>.CompletedTrainingSteps.get -> long
+AiDotNet.TextToSpeech.VoiceCloning.OpenVoiceV2<T>.CompletedTrainingSteps.get -> long
+override AiDotNet.NeuralRadianceFields.Models.GaussianSplatting<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void

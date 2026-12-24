@@ -77,7 +77,9 @@ public partial class OpenVoiceV2<T> : TtsModelBase<T>, IEndToEndTts<T>, IVoiceCl
     )
         : base(architecture)
     {
-        _options = options ?? new OpenVoiceV2Options();
+        // The model's own settings: training counts steps and epochs in them, and models built from one options object
+        // must not see each other's.
+        _options = options is null ? new OpenVoiceV2Options() : (OpenVoiceV2Options)AiDotNet.Models.CloneEngine.CopyConfiguration(options);
         Options = _options;
         _useNativeMode = false;
         base.SampleRate = _options.SampleRate;
@@ -100,7 +102,9 @@ public partial class OpenVoiceV2<T> : TtsModelBase<T>, IEndToEndTts<T>, IVoiceCl
     )
         : base(architecture)
     {
-        _options = options ?? new OpenVoiceV2Options();
+        // The model's own settings: training counts steps and epochs in them, and models built from one options object
+        // must not see each other's.
+        _options = options is null ? new OpenVoiceV2Options() : (OpenVoiceV2Options)AiDotNet.Models.CloneEngine.CopyConfiguration(options);
         Options = _options;
         _useNativeMode = true;
         // Honor the model's paper-derived optimizer options rather than AdamW's generic defaults.

@@ -66,7 +66,9 @@ public partial class UniAudio<T> : TtsModelBase<T>, ICodecTts<T>
     public UniAudio(NeuralNetworkArchitecture<T> architecture, string modelPath, UniAudioOptions? options = null)
         : base(architecture)
     {
-        _options = options ?? new UniAudioOptions();
+        // The model's own settings: training counts steps and epochs in them, and models built from one options object
+        // must not see each other's.
+        _options = options is null ? new UniAudioOptions() : (UniAudioOptions)AiDotNet.Models.CloneEngine.CopyConfiguration(options);
         ValidateOptions(_options);
         Options = _options;
         ConfigureBaseProperties();
@@ -83,7 +85,9 @@ public partial class UniAudio<T> : TtsModelBase<T>, ICodecTts<T>
         IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null)
         : base(architecture)
     {
-        _options = options ?? new UniAudioOptions();
+        // The model's own settings: training counts steps and epochs in them, and models built from one options object
+        // must not see each other's.
+        _options = options is null ? new UniAudioOptions() : (UniAudioOptions)AiDotNet.Models.CloneEngine.CopyConfiguration(options);
         ValidateOptions(_options);
         Options = _options;
         _useNativeMode = true;
