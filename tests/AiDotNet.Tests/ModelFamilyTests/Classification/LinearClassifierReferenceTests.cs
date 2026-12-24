@@ -465,6 +465,25 @@ public class LinearClassifierReferenceTests
         Assert.Equal(before, Snapshot(options));
     }
 
+    /// <summary>
+    /// Today a drawn seed is written into the options, and nothing else is. A shared solution that keeps the seed in the model is
+    /// planned; this test then has to change.
+    /// </summary>
+    [Theory]
+    [InlineData("sgd")]
+    [InlineData("perceptron")]
+    [InlineData("passiveAggressive")]
+    public void Training_WithoutASeed_WritesOnlyTheDrawnSeedIntoTheOptions(string model)
+    {
+        var (x, y, _) = Data("three");
+        var options = NewOptions(model);
+        string[] before = Snapshot(options);
+        Create(options).Train(x, y);
+        string changed = Assert.Single(Snapshot(options).Except(before));
+        Assert.Equal($"Seed={options.Seed}", changed);
+        Assert.NotNull(options.Seed);
+    }
+
     // Every option that can be read, as text.
     private static string[] Snapshot(object options)
         => options.GetType().GetProperties().Where(property => property.CanRead && property.GetIndexParameters().Length == 0)
