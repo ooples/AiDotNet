@@ -78,7 +78,7 @@ public partial class EfficientTAM<T> : Common.VideoSegmentationBase<T>, ITrainin
     /// <inheritdoc/>
     public override IReadOnlyList<OutputAxisContract>? OutputAxesFor(int inputRank) => SpatialStrideContract(inputRank, 1);
 
-    private Sam2Runtime<T> Runtime => _runtime ?? throw new InvalidOperationException("The network is not initialized.");
+    internal Sam2Runtime<T> Runtime => _runtime ?? throw new InvalidOperationException("The network is not initialized.");
 
     /// <summary>The network.</summary>
     internal Sam2Network<T> Network => Runtime.Network;
@@ -197,6 +197,13 @@ public partial class EfficientTAM<T> : Common.VideoSegmentationBase<T>, ITrainin
             _trackers[objectIds[i]] = tracker;
         }
     }
+
+    /// <inheritdoc/>
+    private protected override bool FollowsFromAnyFrame => true;
+
+    /// <inheritdoc/>
+    private protected override IReadOnlyList<Tensor<T>> FollowRegions(List<Tensor<T>> frames, Tensor<T> regions, int maskFrame) =>
+        Runtime.Follow(frames, regions, maskFrame);
 
     /// <summary>Tracks every object into the next frame <c>[3, H, W]</c>; an object given a correction is prompted with that
     /// mask on this frame.</summary>

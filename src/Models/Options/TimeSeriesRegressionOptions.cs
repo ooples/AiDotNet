@@ -19,6 +19,10 @@ namespace AiDotNet.Models.Options;
 /// </remarks>
 public class TimeSeriesRegressionOptions<T> : RegressionOptions<T>
 {
+    // Preserve derived settings and inherited training options. Models copy mutable collections separately.
+    internal static TOptions CopyForModel<TOptions>(TOptions options) where TOptions : TimeSeriesRegressionOptions<T>
+        => (TOptions)options.MemberwiseClone();
+
     /// <summary>
     /// Gets or sets the number of input features (variables) observed at each time step.
     /// </summary>
@@ -329,6 +333,7 @@ public class TimeSeriesRegressionOptions<T> : RegressionOptions<T>
         Seed = other.Seed;
 
         // Time-series settings.
+        NumFeatures = other.NumFeatures;
         LagOrder = other.LagOrder;
         IncludeTrend = other.IncludeTrend;
         Trend = other.Trend;
