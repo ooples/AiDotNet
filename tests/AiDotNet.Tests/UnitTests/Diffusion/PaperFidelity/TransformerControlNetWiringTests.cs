@@ -4,6 +4,7 @@ using AiDotNet.Diffusion.Control;
 using AiDotNet.Diffusion.NoisePredictors;
 using AiDotNet.Diffusion.VAE;
 using AiDotNet.Interfaces;
+using AiDotNet.Models.Options;
 using AiDotNet.Tensors.LinearAlgebra;
 using Xunit;
 
@@ -71,6 +72,20 @@ public class ControlNetFluxWiringTests : TransformerControlNetWiringTestBase
         ((ControlNetFluxModel<float>)model).GenerateWithControl(
             "", control, width: 16, height: 16, numInferenceSteps: 1, guidanceScale: 1.0, seed: 7);
 
+    [Theory]
+    [InlineData(null, 0, 28)]
+    [InlineData(null, 3, 3)]
+    [InlineData(2, 3, 2)]
+    public void GenerateWithControl_TakesTheCallsStepsThenTheOptionsThenThePublished(int? requested, int inOptions, int expected)
+    {
+        var model = new ControlNetFluxModel<float>(
+            options: new DiffusionModelOptions<float> { DefaultInferenceSteps = inOptions },
+            predictor: SmallTransformerParts.Flux(), vae: SmallTransformerParts.Vae(), seed: 1);
+        model.GenerateWithControl("", Control(vertical: true), width: 16, height: 16,
+            numInferenceSteps: requested, guidanceScale: 1.0, seed: 7);
+        Assert.Equal(expected, model.Scheduler.Timesteps.Length);
+    }
+
     [Fact]
     public void CopiesAQuarterOfEachBlockStack()
     {
@@ -119,4 +134,18 @@ public class ControlNetSD3WiringTests : TransformerControlNetWiringTestBase
     internal override Tensor<float> GenerateWithControl(DiffusionModelBase<float> model, Tensor<float> control) =>
         ((ControlNetSD3Model<float>)model).GenerateWithControl(
             "", control, width: 16, height: 16, numInferenceSteps: 1, guidanceScale: 1.0, seed: 7);
+
+    [Theory]
+    [InlineData(null, 0, 28)]
+    [InlineData(null, 3, 3)]
+    [InlineData(2, 3, 2)]
+    public void GenerateWithControl_TakesTheCallsStepsThenTheOptionsThenThePublished(int? requested, int inOptions, int expected)
+    {
+        var model = new ControlNetSD3Model<float>(
+            options: new DiffusionModelOptions<float> { DefaultInferenceSteps = inOptions },
+            predictor: SmallTransformerParts.SD3(), vae: SmallTransformerParts.Vae(), seed: 1);
+        model.GenerateWithControl("", Control(vertical: true), width: 16, height: 16,
+            numInferenceSteps: requested, guidanceScale: 1.0, seed: 7);
+        Assert.Equal(expected, model.Scheduler.Timesteps.Length);
+    }
 }

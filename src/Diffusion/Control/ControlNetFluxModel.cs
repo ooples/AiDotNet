@@ -176,7 +176,7 @@ public partial class ControlNetFluxModel<T> : LatentDiffusionModelBase<T>, AiDot
     /// <param name="negativePrompt">Optional negative prompt.</param>
     /// <param name="width">Output width in pixels.</param>
     /// <param name="height">Output height in pixels.</param>
-    /// <param name="numInferenceSteps">Number of denoising steps.</param>
+    /// <param name="numInferenceSteps">Denoising steps. Omit to use the configured count or the model default (28).</param>
     /// <param name="guidanceScale">Guidance scale, or null for the model's default.</param>
     /// <param name="conditioningStrength">How strongly the control acts (the scale of its residuals; 0 turns it off).</param>
     /// <param name="seed">Optional random seed.</param>
@@ -187,7 +187,7 @@ public partial class ControlNetFluxModel<T> : LatentDiffusionModelBase<T>, AiDot
         string? negativePrompt = null,
         int width = 1024,
         int height = 1024,
-        int numInferenceSteps = 50,
+        int? numInferenceSteps = null,
         double? guidanceScale = null,
         double conditioningStrength = 1.0,
         int? seed = null)
@@ -199,7 +199,7 @@ public partial class ControlNetFluxModel<T> : LatentDiffusionModelBase<T>, AiDot
                 $"The control image must be [1, 3, {height}, {width}]; its latent is [{string.Join(", ", controlLatent.Shape)}].",
                 nameof(controlImage));
         return SampleWithNoisePrediction(
-            prompt, negativePrompt, latentShape, numInferenceSteps, guidanceScale, seed,
+            prompt, negativePrompt, latentShape, InferenceSteps(numInferenceSteps), guidanceScale, seed,
             (latents, timestep, conditioning) => _controlNet.PredictNoise(
                 _predictor, latents, timestep, conditioning, controlLatent, conditioningStrength));
     }
