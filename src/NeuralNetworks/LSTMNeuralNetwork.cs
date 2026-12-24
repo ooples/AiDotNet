@@ -231,7 +231,7 @@ public partial class LSTMNeuralNetwork<T> : SequenceModelLayoutBase<T>
         InitializeLayers();
     }
 
-    private protected override double? DefaultLearningRate => _options.LearningRate;
+    private protected override double? BaseOptimizerLearningRate => _options.LearningRate;
 
     // An LSTM layer has one activation for its cell values and one for its three gates.
     private static TActivation SameActivation<TActivation>(TActivation standard, string places, params TActivation?[] given)

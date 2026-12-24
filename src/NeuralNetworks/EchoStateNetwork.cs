@@ -964,7 +964,7 @@ public partial class EchoStateNetwork<T> : SequenceModelLayoutBase<T>
     {
         var drive = Engine.TensorMatMul(sequences, Tensor<T>.FromMatrix(_inputWeights));
         drive = Activate(drive, _reservoirInputScalarActivation, _reservoirInputVectorActivation);
-        return Engine.TensorBroadcastAdd(drive, new Tensor<T>(new[] { 1, _reservoirSize }, _reservoirBias));
+        return AddBias(drive, new Tensor<T>(new[] { 1, _reservoirSize }, _reservoirBias));
     }
 
     // x(t) = (1 - a) x(t-1) + a f(drive + x(t-1) W)
@@ -981,12 +981,15 @@ public partial class EchoStateNetwork<T> : SequenceModelLayoutBase<T>
             Engine.TensorMultiplyScalar(activated, _leakingRate));
     }
 
+    private Tensor<T> AddBias(Tensor<T> values, Tensor<T> bias)
+        => Engine.TensorAdd(values, Engine.TensorBroadcastTo(bias, values.Shape.ToArray()));
+
     // The state earlier releases fitted their readout on: one input repeated until the state stops moving.
     private Tensor<T> SettledState(Tensor<T> input)
     {
         const int maxSteps = 200;
         // Released readouts were fitted without the input projection activation.
-        var drive = Engine.TensorBroadcastAdd(
+        var drive = AddBias(
             Engine.TensorMatMul(input, Tensor<T>.FromMatrix(_inputWeights)),
             new Tensor<T>(new[] { 1, _reservoirSize }, _reservoirBias));
         var weights = Tensor<T>.FromMatrix(_reservoirWeights);
@@ -1010,7 +1013,7 @@ public partial class EchoStateNetwork<T> : SequenceModelLayoutBase<T>
     {
         // Earlier releases fitted W_out directly on the settled state.
         var features = _readoutUsesSettledState ? states : ReservoirOutput(states);
-        var linear = Engine.TensorBroadcastAdd(
+        var linear = AddBias(
             Engine.TensorMatMul(features, _outputWeights), new Tensor<T>(new[] { 1, _outputSize }, _outputBias));
         return Activate(linear, _outputScalarActivation, _outputVectorActivation);
     }
