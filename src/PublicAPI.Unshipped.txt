@@ -12345,6 +12345,61 @@ AiDotNet.SpeechRecognition.Foundation.HuBERTASROptions.FreezeFeatureEncoder.set 
 AiDotNet.SpeechRecognition.Foundation.HuBERTASROptions.FreezeFeatureEncoder.get -> bool
 override AiDotNet.SpeechRecognition.LLMIntegrated.GraniteSpeech<T>.PreprocessAudio(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! rawAudio) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
 override AiDotNet.SpeechRecognition.LLMIntegrated.GraniteSpeech<T>.ForwardForTraining(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+AiDotNet.TextToSpeech.Classic.ProDiffRecipe
+AiDotNet.TextToSpeech.Classic.ProDiffRecipe.Released = 0 -> AiDotNet.TextToSpeech.Classic.ProDiffRecipe
+AiDotNet.TextToSpeech.Classic.ProDiffRecipe.Paper = 1 -> AiDotNet.TextToSpeech.Classic.ProDiffRecipe
+AiDotNet.TextToSpeech.Classic.ProDiffNoiseSchedule
+AiDotNet.TextToSpeech.Classic.ProDiffNoiseSchedule.VpSde = 0 -> AiDotNet.TextToSpeech.Classic.ProDiffNoiseSchedule
+AiDotNet.TextToSpeech.Classic.ProDiffNoiseSchedule.Cosine = 1 -> AiDotNet.TextToSpeech.Classic.ProDiffNoiseSchedule
+AiDotNet.TextToSpeech.Classic.ProDiffOptions.Recipe.get -> AiDotNet.TextToSpeech.Classic.ProDiffRecipe
+AiDotNet.TextToSpeech.Classic.ProDiffOptions.Recipe.set -> void
+AiDotNet.TextToSpeech.Classic.ProDiffOptions.NoiseSchedule.get -> AiDotNet.TextToSpeech.Classic.ProDiffNoiseSchedule
+AiDotNet.TextToSpeech.Classic.ProDiffOptions.NoiseSchedule.set -> void
+AiDotNet.TextToSpeech.Classic.ProDiffOptions.MinBeta.get -> double
+AiDotNet.TextToSpeech.Classic.ProDiffOptions.MinBeta.set -> void
+AiDotNet.TextToSpeech.Classic.ProDiffOptions.MaxBeta.get -> double
+AiDotNet.TextToSpeech.Classic.ProDiffOptions.MaxBeta.set -> void
+AiDotNet.TextToSpeech.Classic.GradTTSOptions.MelMaxFrequency.get -> double
+AiDotNet.TextToSpeech.Classic.GradTTSOptions.MelMaxFrequency.set -> void
+AiDotNet.TextToSpeech.Classic.GradTTSOptions.MelMinFrequency.get -> double
+AiDotNet.TextToSpeech.Classic.GradTTSOptions.MelMinFrequency.set -> void
+AiDotNet.TextToSpeech.Classic.NonAttentiveTacotronOptions.MelLogOffset.get -> double
+AiDotNet.TextToSpeech.Classic.NonAttentiveTacotronOptions.MelLogOffset.set -> void
+AiDotNet.TextToSpeech.Classic.NonAttentiveTacotronOptions.MelMaxFrequency.get -> double
+AiDotNet.TextToSpeech.Classic.NonAttentiveTacotronOptions.MelMaxFrequency.set -> void
+AiDotNet.TextToSpeech.Classic.NonAttentiveTacotronOptions.MelMinFrequency.get -> double
+AiDotNet.TextToSpeech.Classic.NonAttentiveTacotronOptions.MelMinFrequency.set -> void
+AiDotNet.TextToSpeech.FlowDiffusion.CoMoSpeechOptions.MelMaxFrequency.get -> double
+AiDotNet.TextToSpeech.FlowDiffusion.CoMoSpeechOptions.MelMaxFrequency.set -> void
+AiDotNet.TextToSpeech.FlowDiffusion.CoMoSpeechOptions.MelMinFrequency.get -> double
+AiDotNet.TextToSpeech.FlowDiffusion.CoMoSpeechOptions.MelMinFrequency.set -> void
+AiDotNet.TextToSpeech.FlowDiffusion.E2TTSOptions.MelSpectrogramType.get -> AiDotNet.TextToSpeech.FlowDiffusion.MelSpectrogramType
+AiDotNet.TextToSpeech.FlowDiffusion.E2TTSOptions.MelSpectrogramType.set -> void
+AiDotNet.TextToSpeech.FlowDiffusion.F5TTSOptions.MelSpectrogramType.get -> AiDotNet.TextToSpeech.FlowDiffusion.MelSpectrogramType
+AiDotNet.TextToSpeech.FlowDiffusion.F5TTSOptions.MelSpectrogramType.set -> void
+AiDotNet.TextToSpeech.FlowDiffusion.MatchaTTSOptions.MelMaxFrequency.get -> double
+AiDotNet.TextToSpeech.FlowDiffusion.MatchaTTSOptions.MelMaxFrequency.set -> void
+AiDotNet.TextToSpeech.FlowDiffusion.MatchaTTSOptions.MelMinFrequency.get -> double
+AiDotNet.TextToSpeech.FlowDiffusion.MatchaTTSOptions.MelMinFrequency.set -> void
+AiDotNet.TextToSpeech.FlowDiffusion.MelSpectrogramType
+AiDotNet.TextToSpeech.FlowDiffusion.MelSpectrogramType.BigVgan = 1 -> AiDotNet.TextToSpeech.FlowDiffusion.MelSpectrogramType
+AiDotNet.TextToSpeech.FlowDiffusion.MelSpectrogramType.Vocos = 0 -> AiDotNet.TextToSpeech.FlowDiffusion.MelSpectrogramType
+AiDotNet.TextToSpeech.StyleEmotion.StyleTTSOptions.WavePadding.get -> int
+AiDotNet.TextToSpeech.StyleEmotion.StyleTTSOptions.WavePadding.set -> void
+AiDotNet.TextToSpeech.StyleEmotion.StyleTtsBaseOptions.MelFilterSampleRate.get -> int
+AiDotNet.TextToSpeech.StyleEmotion.StyleTtsBaseOptions.MelFilterSampleRate.set -> void
+override AiDotNet.TextToSpeech.Classic.GradTTS<T>.TargetFftSize.get -> int
+override AiDotNet.TextToSpeech.FlowDiffusion.CoMoSpeech<T>.TargetFftSize.get -> int
+override AiDotNet.TextToSpeech.FlowDiffusion.MatchaTTS<T>.TargetFftSize.get -> int
+override AiDotNet.TextToSpeech.FlowDiffusion.F5TTS<T>.TargetFftSize.get -> int
+override AiDotNet.TextToSpeech.FlowDiffusion.E2TTS<T>.TargetFftSize.get -> int
+AiDotNet.TextToSpeech.CodecBased.TortoiseTTSOptions.ClvpBatchSize.get -> int
+AiDotNet.TextToSpeech.CodecBased.TortoiseTTSOptions.ClvpBatchSize.set -> void
+AiDotNet.TextToSpeech.CodecBased.CosyVoice2Options.MelMaxFrequency.get -> double
+AiDotNet.TextToSpeech.CodecBased.CosyVoice2Options.MelMaxFrequency.set -> void
+AiDotNet.TextToSpeech.FlowDiffusion.DiTToTTSOptions.MelMaxFrequency.get -> double
+AiDotNet.TextToSpeech.FlowDiffusion.DiTToTTSOptions.MelMaxFrequency.set -> void
+override AiDotNet.TextToSpeech.CodecBased.CosyVoice2<T>.MelMaximumFrequency.get -> double
 override AiDotNet.SpeechRecognition.LLMIntegrated.AudioPaLM<T>.TryApplyLearningRule(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! expected) -> bool
 AiDotNet.SpeechRecognition.Foundation.Data2VecASROptions.FeedForwardDim.get -> int
 AiDotNet.SpeechRecognition.Foundation.Data2VecASROptions.FeedForwardDim.set -> void
@@ -19181,6 +19236,291 @@ override AiDotNet.Video.Enhancement.DAMVSR<T>.GetOutputDomain(int[]? outputShape
 override AiDotNet.Video.Enhancement.DAMVSR<T>.OnTrainingStepEnded(bool succeeded) -> void
 override AiDotNet.Video.Enhancement.DAMVSR<T>.RegisterComponents() -> void
 override AiDotNet.Video.Enhancement.DAMVSR<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
+override AiDotNet.Diffusion.DDPMModel<T>.IsBatchedTrainingSample(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! sample) -> bool
+override AiDotNet.NeuralNetworks.Layers.BiasFreeLinearLayer<T>.IsInitialized.get -> bool
+override AiDotNet.VisionLanguage.Editing.SmartEdit<T>.TrainingParameterRoot.get -> object!
+override AiDotNet.VisionLanguage.Editing.SmartEdit<T>.GuidanceScale.get -> double
+*REMOVED*AiDotNet.VisionLanguage.Editing.EditingVLMOptions
+*REMOVED*AiDotNet.VisionLanguage.Editing.EditingVLMOptions.EditHeadLayers.get -> int
+*REMOVED*AiDotNet.VisionLanguage.Editing.EditingVLMOptions.EditHeadLayers.set -> void
+*REMOVED*AiDotNet.VisionLanguage.Editing.EditingVLMOptions.EditingVLMOptions() -> void
+*REMOVED*AiDotNet.VisionLanguage.Editing.EditingVLMOptions.EditingVLMOptions(AiDotNet.VisionLanguage.Editing.EditingVLMOptions! other) -> void
+*REMOVED*AiDotNet.VisionLanguage.Editing.EditingVLMOptions.GuidanceScale.get -> double
+*REMOVED*AiDotNet.VisionLanguage.Editing.EditingVLMOptions.GuidanceScale.set -> void
+*REMOVED*AiDotNet.VisionLanguage.Editing.EditingVLMOptions.NumDiffusionSteps.get -> int
+*REMOVED*AiDotNet.VisionLanguage.Editing.EditingVLMOptions.NumDiffusionSteps.set -> void
+*REMOVED*AiDotNet.VisionLanguage.Editing.EditingVLMOptions.OutputImageSize.get -> int
+*REMOVED*AiDotNet.VisionLanguage.Editing.EditingVLMOptions.OutputImageSize.set -> void
+*REMOVED*AiDotNet.VisionLanguage.Editing.EmuEdit<T>.EmuEdit(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>? architecture = null, AiDotNet.VisionLanguage.Editing.EmuEditOptions? options = null, AiDotNet.Models.Options.DiffusionModelOptions<T>? diffusionOptions = null, AiDotNet.Interfaces.INoiseScheduler<T>? scheduler = null, AiDotNet.Diffusion.NoisePredictors.UNetNoisePredictor<T>? unet = null, AiDotNet.Diffusion.VAE.StandardVAE<T>? vae = null, int? seed = null) -> void
+AiDotNet.VisionLanguage.Editing.EmuEdit<T>.EmuEdit(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>? architecture = null, AiDotNet.VisionLanguage.Editing.EmuEditOptions<T>? options = null, AiDotNet.Interfaces.INoiseScheduler<T>? scheduler = null, AiDotNet.Diffusion.NoisePredictors.UNetNoisePredictor<T>? unet = null, AiDotNet.Diffusion.VAE.StandardVAE<T>? vae = null, int? seed = null) -> void
+*REMOVED*AiDotNet.VisionLanguage.Editing.EmuEditOptions
+*REMOVED*AiDotNet.VisionLanguage.Editing.EmuEditOptions.CrossAttentionDim.get -> int
+*REMOVED*AiDotNet.VisionLanguage.Editing.EmuEditOptions.CrossAttentionDim.set -> void
+*REMOVED*AiDotNet.VisionLanguage.Editing.EmuEditOptions.EmuEditOptions() -> void
+*REMOVED*AiDotNet.VisionLanguage.Editing.EmuEditOptions.EmuEditOptions(AiDotNet.VisionLanguage.Editing.EmuEditOptions! other) -> void
+*REMOVED*AiDotNet.VisionLanguage.Editing.EmuEditOptions.EnablePreciseEditing.get -> bool
+*REMOVED*AiDotNet.VisionLanguage.Editing.EmuEditOptions.EnablePreciseEditing.set -> void
+*REMOVED*AiDotNet.VisionLanguage.Editing.EmuEditOptions.UNetAttentionResolutions.get -> int[]!
+*REMOVED*AiDotNet.VisionLanguage.Editing.EmuEditOptions.UNetAttentionResolutions.set -> void
+*REMOVED*AiDotNet.VisionLanguage.Editing.EmuEditOptions.UNetBaseChannels.get -> int
+*REMOVED*AiDotNet.VisionLanguage.Editing.EmuEditOptions.UNetBaseChannels.set -> void
+*REMOVED*AiDotNet.VisionLanguage.Editing.EmuEditOptions.UNetChannelMultipliers.get -> int[]!
+*REMOVED*AiDotNet.VisionLanguage.Editing.EmuEditOptions.UNetChannelMultipliers.set -> void
+*REMOVED*AiDotNet.VisionLanguage.Editing.EmuEditOptions.UNetNumResBlocks.get -> int
+*REMOVED*AiDotNet.VisionLanguage.Editing.EmuEditOptions.UNetNumResBlocks.set -> void
+*REMOVED*AiDotNet.VisionLanguage.Editing.EmuEditOptions.VaeBaseChannels.get -> int
+*REMOVED*AiDotNet.VisionLanguage.Editing.EmuEditOptions.VaeBaseChannels.set -> void
+*REMOVED*AiDotNet.VisionLanguage.Editing.EmuEditOptions.VaeChannelMultipliers.get -> int[]!
+*REMOVED*AiDotNet.VisionLanguage.Editing.EmuEditOptions.VaeChannelMultipliers.set -> void
+*REMOVED*AiDotNet.VisionLanguage.Editing.EmuEditOptions.VaeNumResBlocksPerLevel.get -> int
+*REMOVED*AiDotNet.VisionLanguage.Editing.EmuEditOptions.VaeNumResBlocksPerLevel.set -> void
+*REMOVED*AiDotNet.VisionLanguage.Editing.MGIE<T>.MGIE(AiDotNet.NeuralNetworks.LLaVANeuralNetwork<T>! instructionEncoder, AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>? architecture = null, AiDotNet.VisionLanguage.Editing.MGIEOptions? options = null, AiDotNet.Models.Options.DiffusionModelOptions<T>? diffusionOptions = null, AiDotNet.Interfaces.INoiseScheduler<T>? scheduler = null, AiDotNet.Diffusion.NoisePredictors.UNetNoisePredictor<T>? unet = null, AiDotNet.Diffusion.VAE.StandardVAE<T>? vae = null, int? seed = null) -> void
+*REMOVED*AiDotNet.VisionLanguage.Editing.MGIE<T>.MGIE(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>? architecture = null, AiDotNet.VisionLanguage.Editing.MGIEOptions? options = null, AiDotNet.Models.Options.DiffusionModelOptions<T>? diffusionOptions = null, AiDotNet.Interfaces.INoiseScheduler<T>? scheduler = null, AiDotNet.Diffusion.NoisePredictors.UNetNoisePredictor<T>? unet = null, AiDotNet.Diffusion.VAE.StandardVAE<T>? vae = null, int? seed = null) -> void
+AiDotNet.VisionLanguage.Editing.MGIE<T>.MGIE(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>? architecture = null, AiDotNet.VisionLanguage.Editing.MGIEOptions<T>? options = null, AiDotNet.Interfaces.INoiseScheduler<T>? scheduler = null, AiDotNet.Diffusion.NoisePredictors.UNetNoisePredictor<T>? unet = null, AiDotNet.Diffusion.VAE.StandardVAE<T>? vae = null, int? seed = null, AiDotNet.NeuralNetworks.LLaVANeuralNetwork<T>? instructionEncoder = null) -> void
+*REMOVED*AiDotNet.VisionLanguage.Editing.MGIEOptions
+*REMOVED*AiDotNet.VisionLanguage.Editing.MGIEOptions.ConditionDropoutProbability.get -> double
+*REMOVED*AiDotNet.VisionLanguage.Editing.MGIEOptions.ConditionDropoutProbability.set -> void
+*REMOVED*AiDotNet.VisionLanguage.Editing.MGIEOptions.EditHiddenDim.get -> int
+*REMOVED*AiDotNet.VisionLanguage.Editing.MGIEOptions.EditHiddenDim.set -> void
+*REMOVED*AiDotNet.VisionLanguage.Editing.MGIEOptions.EditLossWeight.get -> double
+*REMOVED*AiDotNet.VisionLanguage.Editing.MGIEOptions.EditLossWeight.set -> void
+*REMOVED*AiDotNet.VisionLanguage.Editing.MGIEOptions.EditNumHeads.get -> int
+*REMOVED*AiDotNet.VisionLanguage.Editing.MGIEOptions.EditNumHeads.set -> void
+*REMOVED*AiDotNet.VisionLanguage.Editing.MGIEOptions.EditQueryCount.get -> int
+*REMOVED*AiDotNet.VisionLanguage.Editing.MGIEOptions.EditQueryCount.set -> void
+*REMOVED*AiDotNet.VisionLanguage.Editing.MGIEOptions.EditTokenCount.get -> int
+*REMOVED*AiDotNet.VisionLanguage.Editing.MGIEOptions.EditTokenCount.set -> void
+*REMOVED*AiDotNet.VisionLanguage.Editing.MGIEOptions.EnableExpressiveInstructions.get -> bool
+*REMOVED*AiDotNet.VisionLanguage.Editing.MGIEOptions.EnableExpressiveInstructions.set -> void
+*REMOVED*AiDotNet.VisionLanguage.Editing.MGIEOptions.ImageGuidanceScale.get -> double
+*REMOVED*AiDotNet.VisionLanguage.Editing.MGIEOptions.ImageGuidanceScale.set -> void
+*REMOVED*AiDotNet.VisionLanguage.Editing.MGIEOptions.InstructionLossWeight.get -> double
+*REMOVED*AiDotNet.VisionLanguage.Editing.MGIEOptions.InstructionLossWeight.set -> void
+*REMOVED*AiDotNet.VisionLanguage.Editing.MGIEOptions.MGIEOptions() -> void
+*REMOVED*AiDotNet.VisionLanguage.Editing.MGIEOptions.MGIEOptions(AiDotNet.VisionLanguage.Editing.MGIEOptions! other) -> void
+*REMOVED*AiDotNet.VisionLanguage.Editing.MGIEOptions.TrainableLanguageModelScope.get -> AiDotNet.Enums.LanguageModelTrainableScope
+*REMOVED*AiDotNet.VisionLanguage.Editing.MGIEOptions.TrainableLanguageModelScope.set -> void
+*REMOVED*AiDotNet.VisionLanguage.Editing.MGIEOptions.VisionPatchSize.get -> int
+*REMOVED*AiDotNet.VisionLanguage.Editing.MGIEOptions.VisionPatchSize.set -> void
+*REMOVED*AiDotNet.VisionLanguage.Editing.SmartEdit<T>.SmartEdit(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>? architecture = null, AiDotNet.VisionLanguage.Editing.SmartEditOptions? options = null, AiDotNet.Models.Options.DiffusionModelOptions<T>? diffusionOptions = null, AiDotNet.Interfaces.INoiseScheduler<T>? scheduler = null, AiDotNet.Diffusion.NoisePredictors.UNetNoisePredictor<T>? unet = null, AiDotNet.Diffusion.VAE.StandardVAE<T>? vae = null, int? seed = null) -> void
+AiDotNet.VisionLanguage.Editing.SmartEdit<T>.SmartEdit(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>? architecture = null, AiDotNet.VisionLanguage.Editing.SmartEditOptions<T>? options = null, AiDotNet.Interfaces.INoiseScheduler<T>? scheduler = null, AiDotNet.Diffusion.NoisePredictors.UNetNoisePredictor<T>? unet = null, AiDotNet.Diffusion.VAE.StandardVAE<T>? vae = null, int? seed = null) -> void
+*REMOVED*AiDotNet.VisionLanguage.Editing.SmartEditOptions
+*REMOVED*AiDotNet.VisionLanguage.Editing.SmartEditOptions.CrossAttentionDim.get -> int
+*REMOVED*AiDotNet.VisionLanguage.Editing.SmartEditOptions.CrossAttentionDim.set -> void
+*REMOVED*AiDotNet.VisionLanguage.Editing.SmartEditOptions.EnableComplexReasoning.get -> bool
+*REMOVED*AiDotNet.VisionLanguage.Editing.SmartEditOptions.EnableComplexReasoning.set -> void
+*REMOVED*AiDotNet.VisionLanguage.Editing.SmartEditOptions.SmartEditOptions() -> void
+*REMOVED*AiDotNet.VisionLanguage.Editing.SmartEditOptions.SmartEditOptions(AiDotNet.VisionLanguage.Editing.SmartEditOptions! other) -> void
+*REMOVED*AiDotNet.VisionLanguage.Editing.SmartEditOptions.UNetAttentionResolutions.get -> int[]!
+*REMOVED*AiDotNet.VisionLanguage.Editing.SmartEditOptions.UNetAttentionResolutions.set -> void
+*REMOVED*AiDotNet.VisionLanguage.Editing.SmartEditOptions.UNetBaseChannels.get -> int
+*REMOVED*AiDotNet.VisionLanguage.Editing.SmartEditOptions.UNetBaseChannels.set -> void
+*REMOVED*AiDotNet.VisionLanguage.Editing.SmartEditOptions.UNetChannelMultipliers.get -> int[]!
+*REMOVED*AiDotNet.VisionLanguage.Editing.SmartEditOptions.UNetChannelMultipliers.set -> void
+*REMOVED*AiDotNet.VisionLanguage.Editing.SmartEditOptions.UNetNumResBlocks.get -> int
+*REMOVED*AiDotNet.VisionLanguage.Editing.SmartEditOptions.UNetNumResBlocks.set -> void
+*REMOVED*AiDotNet.VisionLanguage.Editing.SmartEditOptions.VaeBaseChannels.get -> int
+*REMOVED*AiDotNet.VisionLanguage.Editing.SmartEditOptions.VaeBaseChannels.set -> void
+*REMOVED*AiDotNet.VisionLanguage.Editing.SmartEditOptions.VaeChannelMultipliers.get -> int[]!
+*REMOVED*AiDotNet.VisionLanguage.Editing.SmartEditOptions.VaeChannelMultipliers.set -> void
+*REMOVED*AiDotNet.VisionLanguage.Editing.SmartEditOptions.VaeNumResBlocksPerLevel.get -> int
+*REMOVED*AiDotNet.VisionLanguage.Editing.SmartEditOptions.VaeNumResBlocksPerLevel.set -> void
+AiDotNet.VisionLanguage.Editing.EmuEditOptions<T>
+AiDotNet.VisionLanguage.Editing.EmuEditOptions<T>.EmuEditOptions() -> void
+AiDotNet.VisionLanguage.Editing.EmuEditOptions<T>.EmuEditOptions(AiDotNet.VisionLanguage.Editing.EmuEditOptions<T>! other) -> void
+AiDotNet.VisionLanguage.Editing.SmartEditOptions<T>
+AiDotNet.VisionLanguage.Editing.SmartEditOptions<T>.SmartEditOptions() -> void
+AiDotNet.VisionLanguage.Editing.SmartEditOptions<T>.SmartEditOptions(AiDotNet.VisionLanguage.Editing.SmartEditOptions<T>! other) -> void
+AiDotNet.VisionLanguage.Editing.MGIEOptions<T>
+AiDotNet.VisionLanguage.Editing.MGIEOptions<T>.MGIEOptions() -> void
+AiDotNet.VisionLanguage.Editing.MGIEOptions<T>.MGIEOptions(AiDotNet.VisionLanguage.Editing.MGIEOptions<T>! other) -> void
+AiDotNet.VisionLanguage.Editing.EmuEditOptions<T>.ImageSize.get -> int
+AiDotNet.VisionLanguage.Editing.EmuEditOptions<T>.ImageSize.set -> void
+AiDotNet.VisionLanguage.Editing.EmuEditOptions<T>.EditHeadLayers.get -> int
+AiDotNet.VisionLanguage.Editing.EmuEditOptions<T>.EditHeadLayers.set -> void
+AiDotNet.VisionLanguage.Editing.EmuEditOptions<T>.NumHeads.get -> int
+AiDotNet.VisionLanguage.Editing.EmuEditOptions<T>.NumHeads.set -> void
+AiDotNet.VisionLanguage.Editing.EmuEditOptions<T>.VocabSize.get -> int
+AiDotNet.VisionLanguage.Editing.EmuEditOptions<T>.VocabSize.set -> void
+AiDotNet.VisionLanguage.Editing.EmuEditOptions<T>.MaxSequenceLength.get -> int
+AiDotNet.VisionLanguage.Editing.EmuEditOptions<T>.MaxSequenceLength.set -> void
+AiDotNet.VisionLanguage.Editing.EmuEditOptions<T>.DropoutRate.get -> double
+AiDotNet.VisionLanguage.Editing.EmuEditOptions<T>.DropoutRate.set -> void
+AiDotNet.VisionLanguage.Editing.EmuEditOptions<T>.OutputImageSize.get -> int
+AiDotNet.VisionLanguage.Editing.EmuEditOptions<T>.OutputImageSize.set -> void
+AiDotNet.VisionLanguage.Editing.EmuEditOptions<T>.NumDiffusionSteps.get -> int
+AiDotNet.VisionLanguage.Editing.EmuEditOptions<T>.NumDiffusionSteps.set -> void
+AiDotNet.VisionLanguage.Editing.EmuEditOptions<T>.GuidanceScale.get -> double
+AiDotNet.VisionLanguage.Editing.EmuEditOptions<T>.GuidanceScale.set -> void
+AiDotNet.VisionLanguage.Editing.EmuEditOptions<T>.WeightDecay.get -> double
+AiDotNet.VisionLanguage.Editing.EmuEditOptions<T>.WeightDecay.set -> void
+AiDotNet.VisionLanguage.Editing.EmuEditOptions<T>.EnablePreciseEditing.get -> bool
+AiDotNet.VisionLanguage.Editing.EmuEditOptions<T>.EnablePreciseEditing.set -> void
+AiDotNet.VisionLanguage.Editing.EmuEditOptions<T>.UNetBaseChannels.get -> int
+AiDotNet.VisionLanguage.Editing.EmuEditOptions<T>.UNetBaseChannels.set -> void
+AiDotNet.VisionLanguage.Editing.EmuEditOptions<T>.UNetChannelMultipliers.get -> int[]!
+AiDotNet.VisionLanguage.Editing.EmuEditOptions<T>.UNetChannelMultipliers.set -> void
+AiDotNet.VisionLanguage.Editing.EmuEditOptions<T>.UNetNumResBlocks.get -> int
+AiDotNet.VisionLanguage.Editing.EmuEditOptions<T>.UNetNumResBlocks.set -> void
+AiDotNet.VisionLanguage.Editing.EmuEditOptions<T>.UNetAttentionResolutions.get -> int[]!
+AiDotNet.VisionLanguage.Editing.EmuEditOptions<T>.UNetAttentionResolutions.set -> void
+AiDotNet.VisionLanguage.Editing.EmuEditOptions<T>.CrossAttentionDim.get -> int
+AiDotNet.VisionLanguage.Editing.EmuEditOptions<T>.CrossAttentionDim.set -> void
+AiDotNet.VisionLanguage.Editing.EmuEditOptions<T>.VaeBaseChannels.get -> int
+AiDotNet.VisionLanguage.Editing.EmuEditOptions<T>.VaeBaseChannels.set -> void
+AiDotNet.VisionLanguage.Editing.EmuEditOptions<T>.VaeChannelMultipliers.get -> int[]!
+AiDotNet.VisionLanguage.Editing.EmuEditOptions<T>.VaeChannelMultipliers.set -> void
+AiDotNet.VisionLanguage.Editing.EmuEditOptions<T>.VaeNumResBlocksPerLevel.get -> int
+AiDotNet.VisionLanguage.Editing.EmuEditOptions<T>.VaeNumResBlocksPerLevel.set -> void
+AiDotNet.VisionLanguage.Editing.SmartEditOptions<T>.ImageSize.get -> int
+AiDotNet.VisionLanguage.Editing.SmartEditOptions<T>.ImageSize.set -> void
+AiDotNet.VisionLanguage.Editing.SmartEditOptions<T>.VisionDim.get -> int
+AiDotNet.VisionLanguage.Editing.SmartEditOptions<T>.VisionDim.set -> void
+AiDotNet.VisionLanguage.Editing.SmartEditOptions<T>.DecoderDim.get -> int
+AiDotNet.VisionLanguage.Editing.SmartEditOptions<T>.DecoderDim.set -> void
+AiDotNet.VisionLanguage.Editing.SmartEditOptions<T>.NumVisionLayers.get -> int
+AiDotNet.VisionLanguage.Editing.SmartEditOptions<T>.NumVisionLayers.set -> void
+AiDotNet.VisionLanguage.Editing.SmartEditOptions<T>.NumDecoderLayers.get -> int
+AiDotNet.VisionLanguage.Editing.SmartEditOptions<T>.NumDecoderLayers.set -> void
+AiDotNet.VisionLanguage.Editing.SmartEditOptions<T>.EditHeadLayers.get -> int
+AiDotNet.VisionLanguage.Editing.SmartEditOptions<T>.EditHeadLayers.set -> void
+AiDotNet.VisionLanguage.Editing.SmartEditOptions<T>.NumHeads.get -> int
+AiDotNet.VisionLanguage.Editing.SmartEditOptions<T>.NumHeads.set -> void
+AiDotNet.VisionLanguage.Editing.SmartEditOptions<T>.VocabSize.get -> int
+AiDotNet.VisionLanguage.Editing.SmartEditOptions<T>.VocabSize.set -> void
+AiDotNet.VisionLanguage.Editing.SmartEditOptions<T>.MaxSequenceLength.get -> int
+AiDotNet.VisionLanguage.Editing.SmartEditOptions<T>.MaxSequenceLength.set -> void
+AiDotNet.VisionLanguage.Editing.SmartEditOptions<T>.MaxGenerationLength.get -> int
+AiDotNet.VisionLanguage.Editing.SmartEditOptions<T>.MaxGenerationLength.set -> void
+AiDotNet.VisionLanguage.Editing.SmartEditOptions<T>.DropoutRate.get -> double
+AiDotNet.VisionLanguage.Editing.SmartEditOptions<T>.DropoutRate.set -> void
+AiDotNet.VisionLanguage.Editing.SmartEditOptions<T>.ImageMean.get -> double[]!
+AiDotNet.VisionLanguage.Editing.SmartEditOptions<T>.ImageMean.set -> void
+AiDotNet.VisionLanguage.Editing.SmartEditOptions<T>.ImageStd.get -> double[]!
+AiDotNet.VisionLanguage.Editing.SmartEditOptions<T>.ImageStd.set -> void
+AiDotNet.VisionLanguage.Editing.SmartEditOptions<T>.OutputImageSize.get -> int
+AiDotNet.VisionLanguage.Editing.SmartEditOptions<T>.OutputImageSize.set -> void
+AiDotNet.VisionLanguage.Editing.SmartEditOptions<T>.NumDiffusionSteps.get -> int
+AiDotNet.VisionLanguage.Editing.SmartEditOptions<T>.NumDiffusionSteps.set -> void
+AiDotNet.VisionLanguage.Editing.SmartEditOptions<T>.GuidanceScale.get -> double
+AiDotNet.VisionLanguage.Editing.SmartEditOptions<T>.GuidanceScale.set -> void
+AiDotNet.VisionLanguage.Editing.SmartEditOptions<T>.WeightDecay.get -> double
+AiDotNet.VisionLanguage.Editing.SmartEditOptions<T>.WeightDecay.set -> void
+AiDotNet.VisionLanguage.Editing.SmartEditOptions<T>.EnableComplexReasoning.get -> bool
+AiDotNet.VisionLanguage.Editing.SmartEditOptions<T>.EnableComplexReasoning.set -> void
+AiDotNet.VisionLanguage.Editing.SmartEditOptions<T>.UNetBaseChannels.get -> int
+AiDotNet.VisionLanguage.Editing.SmartEditOptions<T>.UNetBaseChannels.set -> void
+AiDotNet.VisionLanguage.Editing.SmartEditOptions<T>.UNetChannelMultipliers.get -> int[]!
+AiDotNet.VisionLanguage.Editing.SmartEditOptions<T>.UNetChannelMultipliers.set -> void
+AiDotNet.VisionLanguage.Editing.SmartEditOptions<T>.UNetNumResBlocks.get -> int
+AiDotNet.VisionLanguage.Editing.SmartEditOptions<T>.UNetNumResBlocks.set -> void
+AiDotNet.VisionLanguage.Editing.SmartEditOptions<T>.UNetAttentionResolutions.get -> int[]!
+AiDotNet.VisionLanguage.Editing.SmartEditOptions<T>.UNetAttentionResolutions.set -> void
+AiDotNet.VisionLanguage.Editing.SmartEditOptions<T>.CrossAttentionDim.get -> int
+AiDotNet.VisionLanguage.Editing.SmartEditOptions<T>.CrossAttentionDim.set -> void
+AiDotNet.VisionLanguage.Editing.SmartEditOptions<T>.VaeBaseChannels.get -> int
+AiDotNet.VisionLanguage.Editing.SmartEditOptions<T>.VaeBaseChannels.set -> void
+AiDotNet.VisionLanguage.Editing.SmartEditOptions<T>.VaeChannelMultipliers.get -> int[]!
+AiDotNet.VisionLanguage.Editing.SmartEditOptions<T>.VaeChannelMultipliers.set -> void
+AiDotNet.VisionLanguage.Editing.SmartEditOptions<T>.VaeNumResBlocksPerLevel.get -> int
+AiDotNet.VisionLanguage.Editing.SmartEditOptions<T>.VaeNumResBlocksPerLevel.set -> void
+AiDotNet.VisionLanguage.Editing.MGIEOptions<T>.ImageSize.get -> int
+AiDotNet.VisionLanguage.Editing.MGIEOptions<T>.ImageSize.set -> void
+AiDotNet.VisionLanguage.Editing.MGIEOptions<T>.VisionDim.get -> int
+AiDotNet.VisionLanguage.Editing.MGIEOptions<T>.VisionDim.set -> void
+AiDotNet.VisionLanguage.Editing.MGIEOptions<T>.DecoderDim.get -> int
+AiDotNet.VisionLanguage.Editing.MGIEOptions<T>.DecoderDim.set -> void
+AiDotNet.VisionLanguage.Editing.MGIEOptions<T>.NumVisionLayers.get -> int
+AiDotNet.VisionLanguage.Editing.MGIEOptions<T>.NumVisionLayers.set -> void
+AiDotNet.VisionLanguage.Editing.MGIEOptions<T>.NumDecoderLayers.get -> int
+AiDotNet.VisionLanguage.Editing.MGIEOptions<T>.NumDecoderLayers.set -> void
+AiDotNet.VisionLanguage.Editing.MGIEOptions<T>.EditHeadLayers.get -> int
+AiDotNet.VisionLanguage.Editing.MGIEOptions<T>.EditHeadLayers.set -> void
+AiDotNet.VisionLanguage.Editing.MGIEOptions<T>.NumHeads.get -> int
+AiDotNet.VisionLanguage.Editing.MGIEOptions<T>.NumHeads.set -> void
+AiDotNet.VisionLanguage.Editing.MGIEOptions<T>.VocabSize.get -> int
+AiDotNet.VisionLanguage.Editing.MGIEOptions<T>.VocabSize.set -> void
+AiDotNet.VisionLanguage.Editing.MGIEOptions<T>.MaxSequenceLength.get -> int
+AiDotNet.VisionLanguage.Editing.MGIEOptions<T>.MaxSequenceLength.set -> void
+AiDotNet.VisionLanguage.Editing.MGIEOptions<T>.MaxGenerationLength.get -> int
+AiDotNet.VisionLanguage.Editing.MGIEOptions<T>.MaxGenerationLength.set -> void
+AiDotNet.VisionLanguage.Editing.MGIEOptions<T>.DropoutRate.get -> double
+AiDotNet.VisionLanguage.Editing.MGIEOptions<T>.DropoutRate.set -> void
+AiDotNet.VisionLanguage.Editing.MGIEOptions<T>.ImageMean.get -> double[]!
+AiDotNet.VisionLanguage.Editing.MGIEOptions<T>.ImageMean.set -> void
+AiDotNet.VisionLanguage.Editing.MGIEOptions<T>.ImageStd.get -> double[]!
+AiDotNet.VisionLanguage.Editing.MGIEOptions<T>.ImageStd.set -> void
+AiDotNet.VisionLanguage.Editing.MGIEOptions<T>.OutputImageSize.get -> int
+AiDotNet.VisionLanguage.Editing.MGIEOptions<T>.OutputImageSize.set -> void
+AiDotNet.VisionLanguage.Editing.MGIEOptions<T>.NumDiffusionSteps.get -> int
+AiDotNet.VisionLanguage.Editing.MGIEOptions<T>.NumDiffusionSteps.set -> void
+AiDotNet.VisionLanguage.Editing.MGIEOptions<T>.GuidanceScale.get -> double
+AiDotNet.VisionLanguage.Editing.MGIEOptions<T>.GuidanceScale.set -> void
+AiDotNet.VisionLanguage.Editing.MGIEOptions<T>.WeightDecay.get -> double
+AiDotNet.VisionLanguage.Editing.MGIEOptions<T>.WeightDecay.set -> void
+AiDotNet.VisionLanguage.Editing.MGIEOptions<T>.EnableExpressiveInstructions.get -> bool
+AiDotNet.VisionLanguage.Editing.MGIEOptions<T>.EnableExpressiveInstructions.set -> void
+AiDotNet.VisionLanguage.Editing.MGIEOptions<T>.VisionPatchSize.get -> int
+AiDotNet.VisionLanguage.Editing.MGIEOptions<T>.VisionPatchSize.set -> void
+AiDotNet.VisionLanguage.Editing.MGIEOptions<T>.EditHiddenDim.get -> int
+AiDotNet.VisionLanguage.Editing.MGIEOptions<T>.EditHiddenDim.set -> void
+AiDotNet.VisionLanguage.Editing.MGIEOptions<T>.EditNumHeads.get -> int
+AiDotNet.VisionLanguage.Editing.MGIEOptions<T>.EditNumHeads.set -> void
+AiDotNet.VisionLanguage.Editing.MGIEOptions<T>.EditTokenCount.get -> int
+AiDotNet.VisionLanguage.Editing.MGIEOptions<T>.EditTokenCount.set -> void
+AiDotNet.VisionLanguage.Editing.MGIEOptions<T>.EditQueryCount.get -> int
+AiDotNet.VisionLanguage.Editing.MGIEOptions<T>.EditQueryCount.set -> void
+AiDotNet.VisionLanguage.Editing.MGIEOptions<T>.ImageGuidanceScale.get -> double
+AiDotNet.VisionLanguage.Editing.MGIEOptions<T>.ImageGuidanceScale.set -> void
+AiDotNet.VisionLanguage.Editing.MGIEOptions<T>.ConditionDropoutProbability.get -> double
+AiDotNet.VisionLanguage.Editing.MGIEOptions<T>.ConditionDropoutProbability.set -> void
+AiDotNet.VisionLanguage.Editing.MGIEOptions<T>.InstructionLossWeight.get -> double
+AiDotNet.VisionLanguage.Editing.MGIEOptions<T>.InstructionLossWeight.set -> void
+AiDotNet.VisionLanguage.Editing.MGIEOptions<T>.EditLossWeight.get -> double
+AiDotNet.VisionLanguage.Editing.MGIEOptions<T>.EditLossWeight.set -> void
+AiDotNet.VisionLanguage.Editing.MGIEOptions<T>.TrainableLanguageModelScope.get -> AiDotNet.Enums.LanguageModelTrainableScope
+AiDotNet.VisionLanguage.Editing.MGIEOptions<T>.TrainableLanguageModelScope.set -> void
+AiDotNet.VisionLanguage.Editing.SmartEditOptions<T>.ImageGuidanceScale.get -> double
+AiDotNet.VisionLanguage.Editing.SmartEditOptions<T>.ImageGuidanceScale.set -> void
+AiDotNet.VisionLanguage.Editing.SmartEditOptions<T>.GenerationTemperature.get -> double
+AiDotNet.VisionLanguage.Editing.SmartEditOptions<T>.GenerationTemperature.set -> void
+AiDotNet.VisionLanguage.Editing.SmartEditOptions<T>.ConditionDropoutProbability.get -> double
+AiDotNet.VisionLanguage.Editing.SmartEditOptions<T>.ConditionDropoutProbability.set -> void
+AiDotNet.VisionLanguage.Editing.SmartEditOptions<T>.LoraRank.get -> int
+AiDotNet.VisionLanguage.Editing.SmartEditOptions<T>.LoraRank.set -> void
+AiDotNet.VisionLanguage.Editing.SmartEditOptions<T>.LoraAlpha.get -> double
+AiDotNet.VisionLanguage.Editing.SmartEditOptions<T>.LoraAlpha.set -> void
+override AiDotNet.Video.Motion.FlowFormerPlusPlus<T>.ForwardForTraining(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.Video.Motion.FlowFormerPlusPlus<T>.ResolveLazyLayerShapes() -> void
+override AiDotNet.Video.Motion.FlowFormerPlusPlus<T>.SupportsBatchedEstimateFlow.get -> bool
+override AiDotNet.Video.Motion.MemFlow<T>.ForwardForTraining(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.Video.Motion.MemFlow<T>.ResolveLazyLayerShapes() -> void
+override AiDotNet.Video.Motion.MemFlow<T>.SupportsBatchedEstimateFlow.get -> bool
+override AiDotNet.Video.Motion.VideoFlow<T>.ForwardForTraining(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.Video.Motion.VideoFlow<T>.ResolveLazyLayerShapes() -> void
+override AiDotNet.Video.Motion.VideoFlow<T>.SupportsBatchedEstimateFlow.get -> bool
+AiDotNet.Diffusion.Schedulers.EulerDiscreteScheduler<T>.EulerDiscreteScheduler(AiDotNet.Diffusion.Schedulers.SchedulerConfig<T>! config, bool useKarrasSigmas, double? sigmaMin = null, double? sigmaMax = null, bool continuousTimesteps = false) -> void
+override AiDotNet.Diffusion.Schedulers.EulerDiscreteScheduler<T>.GetAlphaCumulativeProduct(int timestep) -> T
+*REMOVED*virtual AiDotNet.Diffusion.LatentDiffusionModelBase<T>.BlendLatentsWithMask(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! generated, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! original, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! mask, int timestep) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+virtual AiDotNet.Diffusion.LatentDiffusionModelBase<T>.BlendLatentsWithMask(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! generated, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! original, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! noise, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! mask, int? nextTimestep) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+AiDotNet.Models.Options.DiffusionInpaintingOptions
+AiDotNet.Models.Options.DiffusionInpaintingOptions.DiffusionInpaintingOptions() -> void
+AiDotNet.Models.Options.DiffusionInpaintingOptions.DiffusionInpaintingOptions(AiDotNet.Models.Options.DiffusionInpaintingOptions! other) -> void
+AiDotNet.Models.Options.DiffusionInpaintingOptions.PreserveUnmaskedPixels.get -> bool
+AiDotNet.Models.Options.DiffusionInpaintingOptions.PreserveUnmaskedPixels.set -> void
+AiDotNet.Models.Options.DiffusionInpaintingOptions.MaskBlurRadius.get -> double
+AiDotNet.Models.Options.DiffusionInpaintingOptions.MaskBlurRadius.set -> void
+AiDotNet.Models.Options.DiffusionInpaintingOptions.MaskThreshold.get -> double?
+AiDotNet.Models.Options.DiffusionInpaintingOptions.MaskThreshold.set -> void
+AiDotNet.Models.Options.DiffusionInpaintingOptions.MaskCropPadding.get -> int?
+AiDotNet.Models.Options.DiffusionInpaintingOptions.MaskCropPadding.set -> void
+AiDotNet.Models.Options.DiffusionInpaintingOptions.MaskCropGenerationHeight.get -> int?
+AiDotNet.Models.Options.DiffusionInpaintingOptions.MaskCropGenerationHeight.set -> void
+AiDotNet.Models.Options.DiffusionInpaintingOptions.MaskCropGenerationWidth.get -> int?
+AiDotNet.Models.Options.DiffusionInpaintingOptions.MaskCropGenerationWidth.set -> void
+AiDotNet.Models.Options.DiffusionInpaintingOptions.Validate() -> void
+AiDotNet.Models.Options.DiffusionModelOptions<T>.Inpainting.get -> AiDotNet.Models.Options.DiffusionInpaintingOptions!
+AiDotNet.Models.Options.DiffusionModelOptions<T>.Inpainting.set -> void
 override AiDotNet.Video.Enhancement.DAMVSR<T>.ResolveLazyLayerShapes() -> void
 override AiDotNet.Video.Enhancement.DAMVSR<T>.SupportsFusedCompiledTraining.get -> bool
 *REMOVED*AiDotNet.Video.Options.DAMVSROptions.DeformableGroups.get -> int
@@ -21131,7 +21471,6 @@ override AiDotNet.NeuralNetworks.Layers.TorchLstmCellLayer<T>.RequiresMultipleIn
 override AiDotNet.NeuralNetworks.Layers.TorchLstmCellLayer<T>.ResetState() -> void
 override AiDotNet.NeuralNetworks.Layers.TorchLstmCellLayer<T>.SupportsTraining.get -> bool
 override AiDotNet.TextToSpeech.Classic.AdaSpeech<T>.TargetWindowSize.get -> int
-override AiDotNet.TextToSpeech.CodecBased.CosyVoice2<T>.MelMaximumFrequency.get -> double
 override AiDotNet.TextToSpeech.CodecBased.CosyVoice3<T>.BuildFlow(System.Collections.Generic.List<AiDotNet.NeuralNetworks.Layers.LayerBase<T>!>! layers, System.Random! initialization) -> void
 override AiDotNet.TextToSpeech.CodecBased.CosyVoice3<T>.BuildLanguageModel(System.Collections.Generic.List<AiDotNet.NeuralNetworks.Layers.LayerBase<T>!>! layers, System.Random! initialization) -> void
 override AiDotNet.TextToSpeech.CodecBased.CosyVoice3<T>.BuildSpeechTokenizer(System.Collections.Generic.List<AiDotNet.NeuralNetworks.Layers.LayerBase<T>!>! layers, System.Random! initialization) -> void
@@ -30507,7 +30846,6 @@ override AiDotNet.VisionLanguage.Editing.EmuEdit<T>.PredictTrainingNoise(AiDotNe
 AiDotNet.VisionLanguage.Editing.SmartEdit<T>.InstructionTokenizer.get -> AiDotNet.Tokenization.Interfaces.ITokenizer?
 AiDotNet.VisionLanguage.Editing.SmartEdit<T>.InstructionTokenizer.set -> void
 AiDotNet.VisionLanguage.Editing.SmartEdit<T>.TrainEdit(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! sourceImage, string! instruction, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! editedImage) -> void
-override AiDotNet.VisionLanguage.Editing.SmartEdit<T>.PredictTrainingNoise(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! noisySample, int[]! timesteps, bool isBatched, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! expectedOutput) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
 *REMOVED*AiDotNet.Diffusion.NoisePredictors.UNetNoisePredictor<T>.UNetNoisePredictor(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>? architecture = null, int inputChannels = 4, int? outputChannels = null, int baseChannels = 320, int[]? channelMultipliers = null, int numResBlocks = 2, int[]? attentionResolutions = null, int contextDim = 768, int numHeads = 8, int inputHeight = 64, System.Collections.Generic.List<AiDotNet.Diffusion.NoisePredictors.UNetNoisePredictor<T>.UNetBlock!>? encoderBlocks = null, System.Collections.Generic.List<AiDotNet.Diffusion.NoisePredictors.UNetNoisePredictor<T>.UNetBlock!>? middleBlocks = null, System.Collections.Generic.List<AiDotNet.Diffusion.NoisePredictors.UNetNoisePredictor<T>.UNetBlock!>? decoderBlocks = null, AiDotNet.Interfaces.ILossFunction<T>? lossFunction = null, int? seed = null) -> void
 static AiDotNet.Diffusion.TextToImage.SDXLRefiner<T>.CreateRefinerUNet(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>? architecture = null, int? seed = null) -> AiDotNet.Diffusion.NoisePredictors.UNetNoisePredictor<T>!
 override AiDotNet.ReinforcementLearning.Agents.Planning.DynaQAgent<T>.StoreExperience(AiDotNet.Tensors.LinearAlgebra.Vector<T>! state, AiDotNet.Tensors.LinearAlgebra.Vector<T>! action, T reward, AiDotNet.Tensors.LinearAlgebra.Vector<T>! nextState, bool terminated, bool truncated) -> void

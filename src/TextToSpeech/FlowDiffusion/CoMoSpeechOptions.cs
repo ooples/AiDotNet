@@ -17,8 +17,21 @@ namespace AiDotNet.TextToSpeech.FlowDiffusion;
 /// </para>
 /// <para><b>For Beginners:</b> These options configure the CoMoSpeech model. Default values follow the original paper settings.</para>
 /// </remarks>
-public class CoMoSpeechOptions : EndToEndTtsOptions
+public class CoMoSpeechOptions : EndToEndTtsOptions, IMelHistory, AiDotNet.Models.ISavedOptionsUpgrade
 {
+    private bool _trainedOnOlderMel;
+
+    bool IMelHistory.TrainedOnOlderMel => _trainedOnOlderMel;
+
+    string? AiDotNet.Models.IPendingOptionsMigration.PendingMigrationKey => _trainedOnOlderMel ? MelHistory.OlderNote : null;
+
+    /// <summary>A file that does not name <see cref="MelMaxFrequency"/> was trained on the mel spectrogram of an older release.</summary>
+    void AiDotNet.Models.ISavedOptionsUpgrade.UpgradeSaved(ICollection<string> savedNames)
+    {
+        if (savedNames is null) throw new ArgumentNullException(nameof(savedNames));
+        _trainedOnOlderMel = !savedNames.Contains(nameof(MelMaxFrequency)) || savedNames.Contains(MelHistory.OlderNote);
+    }
+
     /// <summary>Initializes a new instance by copying from another instance.</summary>
     /// <param name="other">The options instance to copy from.</param>
     /// <exception cref="ArgumentNullException">Thrown when other is null.</exception>
@@ -46,6 +59,9 @@ public class CoMoSpeechOptions : EndToEndTtsOptions
         SegmentFrames = other.SegmentFrames;
         LengthScale = other.LengthScale;
         SamplingSeed = other.SamplingSeed;
+        MelMinFrequency = other.MelMinFrequency;
+        MelMaxFrequency = other.MelMaxFrequency;
+        _trainedOnOlderMel = other._trainedOnOlderMel;
         TextSymbols = (string[]?)other.TextSymbols?.Clone();
         TextCleaner = other.TextCleaner;
         UsePronunciationDictionary = other.UsePronunciationDictionary;
@@ -133,6 +149,12 @@ public class CoMoSpeechOptions : EndToEndTtsOptions
 
     /// <summary>Gets or sets the seed of the training draws and the inference sample, for repeatable runs.</summary>
     public int SamplingSeed { get; set; }
+
+    /// <summary>Gets or sets the lowest frequency of the mel bands, in Hz (0).</summary>
+    public double MelMinFrequency { get; set; }
+
+    /// <summary>Gets or sets the highest frequency of the mel bands, in Hz (8,000), at most half the sample rate.</summary>
+    public double MelMaxFrequency { get; set; } = 8000;
 
     /// <summary>The symbols the model reads, in the order of their ids; null for the table of NVIDIA/tacotron2.
     /// <see cref="TtsModelOptions.VocabSize"/> must be their number.</summary>
