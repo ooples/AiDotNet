@@ -55,6 +55,15 @@ public static class PaperFidelityResultLog
     private static readonly string s_fileName =
         "paper-fidelity-" + Process.GetCurrentProcess().Id.ToString(CultureInfo.InvariantCulture) + ".jsonl";
 
+    /// <summary>The name a model has in the records: its generic type definition's full name.</summary>
+    /// <param name="modelType">The model's type, open or closed.</param>
+    /// <returns>The name.</returns>
+    public static string ModelKey(Type modelType)
+    {
+        var definition = modelType.IsGenericType ? modelType.GetGenericTypeDefinition() : modelType;
+        return definition.FullName ?? definition.Name;
+    }
+
     /// <summary>
     /// Appends one record, or does nothing when <see cref="DirectoryVariable"/> is unset. Never throws: a
     /// result that cannot be written must not change the verdict of the test that produced it.
@@ -65,23 +74,41 @@ public static class PaperFidelityResultLog
     /// <param name="property">The option, test or options-type name the case is about.</param>
     /// <param name="outcome">The measured verdict.</param>
     /// <param name="failure">What was observed when the outcome is not a pass; null otherwise.</param>
-    public static void Record(PaperFidelityCheck check, Type fixtureType, string? modelKey, string property, string outcome, string? failure)
+    /// <param name="testMethod">The generated test method for a paper-defaults check.</param>
+    public static void Record(PaperFidelityCheck check, Type fixtureType, string? modelKey, string property, string outcome, string? failure,
+        string? testMethod = null)
     {
-        string? directory = Environment.GetEnvironmentVariable(DirectoryVariable);
-        if (string.IsNullOrWhiteSpace(directory) || fixtureType is null)
+        if (fixtureType is null)
         {
             return;
         }
 
+        // A different row of the same xUnit theory cannot prove this option was measured.
+        if (check == PaperFidelityCheck.OptionSensitivity)
+            testMethod = $"Options_EachShouldChangeObservableBehaviour(option: \"{property}\")";
+        var fixture = fixtureType.FullName ?? fixtureType.Name;
         var line = new StringBuilder(256)
             .Append("{\"check\":").Append(Quote(check.ToString()))
-            .Append(",\"fixture\":").Append(Quote(fixtureType.FullName ?? fixtureType.Name))
+            .Append(",\"fixture\":").Append(Quote(fixture))
+            .Append(",\"test\":").Append(testMethod is null ? "null" : Quote(fixture + "." + testMethod))
             .Append(",\"model\":").Append(modelKey is null ? "null" : Quote(modelKey))
             .Append(",\"property\":").Append(Quote(property))
             .Append(",\"outcome\":").Append(Quote(outcome))
             .Append(",\"failure\":").Append(failure is null ? "null" : Quote(failure))
             .Append('}')
             .ToString();
+        Write(line);
+    }
+
+    /// <summary>Appends one JSON object as a line, or does nothing when <see cref="DirectoryVariable"/> is unset.</summary>
+    /// <param name="line">The object, without line breaks.</param>
+    internal static void Write(string line)
+    {
+        string? directory = Environment.GetEnvironmentVariable(DirectoryVariable);
+        if (string.IsNullOrWhiteSpace(directory))
+        {
+            return;
+        }
 
         try
         {
