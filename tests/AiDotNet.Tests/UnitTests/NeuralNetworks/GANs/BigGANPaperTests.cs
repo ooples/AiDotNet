@@ -57,14 +57,12 @@ public class BigGANPaperTests
     private static IEnumerable<SpectralMapLayer<double>> Maps(ILayer<double> layer)
         => layer is SpectralMapLayer<double> map ? new[] { map } : layer.GetSubLayers().SelectMany(Maps);
 
-    // The weights in the authors' order, without the running statistics.
+    // PyTorch walks parameters in submodule registration order, with each block's maps,
+    // normalization and attention together. The serialized vector groups the layer arrays.
     private static List<Tensor<double>> Weights(NeuralNetworkBase<double> network)
     {
         network.MaterializeParameters();
-        var segments = new List<(Tensor<double>? Tensor, int Length, bool IsBuffer)>();
-        ((LayerBase<double>)network.Layers[0]).AppendFlatParameterLayout(segments);
-        return segments.Where(segment => !segment.IsBuffer && segment.Length > 0)
-            .Select(segment => segment.Tensor ?? throw new InvalidOperationException("A weight has no tensor.")).ToList();
+        return network.CollectModelTrainableTensors().ToList();
     }
 
     private static double[] Flat(NeuralNetworkBase<double> network) => Weights(network).SelectMany(w => w.ToArray()).ToArray();
@@ -149,6 +147,20 @@ public class BigGANPaperTests
         var (widths, downsample) = BigGanArchitecture.DiscriminatorBlocks(stages);
         Assert.Equal(discriminator, widths);
         Assert.Equal(halvings, downsample.Count(halve => halve));
+    }
+
+    [Theory]
+    [InlineData(16, 4)]
+    [InlineData(8, 0)]
+    public void SmallDiscriminator_UsesTheAuthorsAttentionTable(int resolution, int count)
+    {
+        var options = Small();
+        options.LatentSize = 8;
+        options.ImageHeight = options.ImageWidth = 32;
+        options.AttentionResolutions = [resolution];
+        using var model = new BigGAN<double>(options);
+        var discriminator = Assert.IsType<BigGanDiscriminatorBody<double>>(model.Discriminator.Layers[0]);
+        Assert.Equal(count, discriminator.AttentionCount);
     }
 
     // Counted with the authors' code for 128x128 images, 96 channels and 1000 classes.

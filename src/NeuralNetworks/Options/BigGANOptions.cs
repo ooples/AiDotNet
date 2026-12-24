@@ -66,7 +66,8 @@ public class BigGANOptions : GanOptions
     [OptionBehaviourExempt("Only a weight of almost zero reaches this floor; a healthy network never does.")]
     public double SpectralEpsilon { get; set; } = 1e-6;
 
-    /// <summary>Gets or sets the constant added to the variance in batch normalization. Default: 0.00001.</summary>
+    /// <summary>Gets or sets the constant added to the variance in conditioned batch normalization. Default: 0.00001.</summary>
+    /// <remarks>The generator's final unconditional normalization always uses 0.00001.</remarks>
     public double NormalizationEpsilon { get; set; } = 1e-5;
 
     /// <summary>Gets or sets whether the networks contain self-attention blocks. Default: true.</summary>
@@ -75,7 +76,10 @@ public class BigGANOptions : GanOptions
     /// <summary>
     /// Gets or sets the sizes of the feature maps (their shorter side) that a self-attention block follows. Default: 64.
     /// </summary>
-    /// <remarks>Sizes that a network does not reach are ignored, so 32x32 images get no attention by default.</remarks>
+    /// <remarks>
+    /// Sizes outside the architecture's attention table are ignored. As in BigGAN-PyTorch, the 32x32 discriminator
+    /// uses the size 16 for all four blocks and therefore has no attention at the default setting.
+    /// </remarks>
     public int[] AttentionResolutions { get; set; } = [64];
 
     /// <summary>

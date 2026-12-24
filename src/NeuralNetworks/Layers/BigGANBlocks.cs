@@ -472,7 +472,9 @@ internal sealed partial class BigGanGeneratorBody<T> : LayerBase<T>, IShapeContr
         }
 
         int last = widths[_stages] * featureMaps;
-        _outputNorm = new BatchNormalizationLayer<T>(last, normalizationEpsilon, 0.9);
+        // BigGAN-PyTorch passes BN_eps to the conditioned blocks. Its final unconditional
+        // normalization uses the batch norm default even when the conditioned epsilon changes.
+        _outputNorm = new BatchNormalizationLayer<T>(last, epsilon: 1e-5, momentum: 0.9);
         RegisterSubLayer(_outputNorm);
         _output = Map(SpectralMapKind.Convolution, last, imageChannels, 3);
     }
@@ -600,7 +602,10 @@ internal sealed partial class BigGanDiscriminatorBody<T> : LayerBase<T>, IShapeC
             if (inputs != outputs || downsample[block])
                 _convolutions[3 * block + 2] = Map(SpectralMapKind.Convolution, inputs, outputs, 1);
             if (downsample[block]) size /= 2;
-            if (Array.IndexOf(attentionResolutions, size) >= 0)
+            // The 32-pixel D_arch table labels all four residual blocks with 16 for
+            // attention, including the blocks after the second spatial reduction.
+            int attentionSize = Math.Min(imageHeight, imageWidth) == 32 ? 16 : size;
+            if (Array.IndexOf(attentionResolutions, attentionSize) >= 0)
             {
                 var attention = new PooledSelfAttentionLayer<T>(outputs, powerIterations, spectralEpsilon, start);
                 _attentions[block] = attention;
