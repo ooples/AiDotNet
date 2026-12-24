@@ -245,6 +245,40 @@ public class ContinuousOptimizationCausalDiscoveryTests
         CausalDiscoveryTestHelper.AssertGraphAPIConsistency(graph);
     }
 
+    [Fact]
+    public void CORL_UniformRescalingPreservesFloatEdges()
+    {
+        static bool[] Discover(double scale)
+        {
+            var rng = AiDotNet.Tensors.Helpers.RandomHelper.CreateSeededRandom(42);
+            var data = new Matrix<float>(200, 4);
+            for (int i = 0; i < data.Rows; i++)
+            {
+                double a = 2 * rng.NextDouble() - 1;
+                double b = 0.8 * a + 0.2 * rng.NextDouble() - 0.1;
+                double c = 0.6 * b + 0.2 * rng.NextDouble() - 0.1;
+                double d = -0.7 * a + 0.2 * rng.NextDouble() - 0.1;
+                data[i, 0] = (float)(a * scale);
+                data[i, 1] = (float)(b * scale);
+                data[i, 2] = (float)(c * scale);
+                data[i, 3] = (float)(d * scale);
+            }
+
+            var algo = new CORLAlgorithm<float>(new AiDotNet.Models.Options.CausalDiscoveryOptions { Seed = 42 });
+            var weights = algo.DiscoverStructure(data).AdjacencyMatrix;
+            var edges = new bool[16];
+            for (int i = 0; i < 4; i++)
+                for (int j = 0; j < 4; j++)
+                    edges[4 * i + j] = weights[i, j] != 0;
+            return edges;
+        }
+
+        bool[] expected = Discover(1);
+        Assert.Contains(true, expected);
+        foreach (double scale in new[] { 0.1, 10.0, 1000.0 })
+            Assert.Equal(expected, Discover(scale));
+    }
+
     [Fact(Timeout = 120000)]
     public async Task CORL_FindsCausalStructure()
     {

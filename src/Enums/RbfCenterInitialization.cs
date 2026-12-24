@@ -7,7 +7,8 @@ namespace AiDotNet.Enums;
 /// <para>
 /// An RBF network's centres are points in the input space (Broomhead and Lowe 1988; Moody and Darken 1989). Placed
 /// at random near the origin they can sit far from every input, and with Gaussian units that leaves every unit at
-/// exp(-large) = 0 for every input. The papers place them on the training data, which is the default here.
+/// exp(-large) = 0 for every input. The standalone layer keeps its original first-batch policy. The default
+/// network instead uses independently initialized centres and a width matched to standardized inputs.
 /// </para>
 /// <para><b>For Beginners:</b> Each RBF unit reacts to inputs close to its centre. Putting the centres on real
 /// examples guarantees every unit starts out reacting to something.</para>
@@ -28,4 +29,10 @@ public enum RbfCenterInitialization
     /// or centres already placed from data.
     /// </summary>
     AsInitialized,
+
+    /// <summary>
+    /// Select centres as in <see cref="FromFirstBatch"/>, but only on a training forward. Prediction leaves
+    /// placement pending. Selected training examples may appear verbatim in the saved parameters.
+    /// </summary>
+    FromFirstTrainingBatch,
 }
