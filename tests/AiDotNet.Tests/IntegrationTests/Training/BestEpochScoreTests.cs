@@ -70,6 +70,30 @@ public sealed class BestEpochScoreTests
             Assert.Equal(whole, optimizer.MeanHeldOutLoss(network, loss, x, y, Rows, chunk), 5);
     }
 
+    private sealed class RetainingLoss : MeanSquaredErrorLoss<float>
+    {
+        public bool ObservedDetachedCall { get; private set; }
+
+        public override Tensor<float> ComputeTapeLoss(Tensor<float> predicted, Tensor<float> target)
+        {
+            ObservedDetachedCall = AiDotNet.Tensors.Engines.TensorScope.Current is null;
+            return base.ComputeTapeLoss(predicted, target);
+        }
+    }
+
+    [Fact]
+    public void RetainingLoss_IsolatedFromAnOuterTensorScope()
+    {
+        var loss = new RetainingLoss();
+        using var network = Linear(1, NeuralNetworkTaskType.Regression, loss);
+        var (x, _) = Labelled(indices: true);
+        var y = new Tensor<float>(new[] { Rows, 1 });
+        using var scope = AiDotNet.Tensors.Engines.TensorScope.Begin();
+        _ = network.EvaluateHeldOutLoss(x, y, loss);
+        Assert.True(loss.ObservedDetachedCall);
+        Assert.Same(scope, AiDotNet.Tensors.Engines.TensorScope.Current);
+    }
+
     private sealed class ObservedAdam(AdamOptions options) : Adam(null, options)
     {
         public void Observe(float metric) => OnFitnessObserved(metric);
@@ -275,6 +299,40 @@ public sealed class BestEpochScoreTests
         Assert.IsType<DefaultFitnessCalculator<float, Tensor<float>, Tensor<float>>>(new AdamOptions(new AdamOptions()).FitnessCalculator);
         var chosen = new RSquaredFitnessCalculator<float, Tensor<float>, Tensor<float>>();
         Assert.Same(chosen, new AdamOptions(new AdamOptions { FitnessCalculator = chosen }).FitnessCalculator);
+    }
+
+    [Theory(Timeout = 120000)]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task TrainingLossTrials_ScoreTheReturnedModelOnTheRequestedSplit(bool useTesting)
+    {
+        await Task.Yield();
+        var (x, _) = Labelled(indices: true, noise: 0.25);
+        var data = Splits(x, new Tensor<float>(new[] { Rows, 1 }));
+        var validation = new Tensor<float>(new[] { Rows, 1 });
+        var test = new Tensor<float>(new[] { Rows, 1 });
+        for (int row = 0; row < Rows; row++)
+        {
+            validation[row, 0] = 5 + x[row, 0];
+            test[row, 0] = 9 + x[row, 1];
+        }
+        data.YValidation = validation;
+        data.YTest = test;
+        using var network = Linear(1, NeuralNetworkTaskType.Regression, new MeanSquaredErrorLoss<float>());
+        var options = new AdamOptions { UseTrainingLossAsFitness = true, MaxIterations = 2, BatchSize = 10 };
+        if (useTesting)
+            options.FitnessCalculator = new MeanSquaredErrorFitnessCalculator<float, Tensor<float>, Tensor<float>>(DataSetType.Testing);
+        var optimizer = new Adam(network, options);
+        var result = optimizer.Optimize(data);
+        var returned = result.BestSolution ?? throw new InvalidOperationException("No model was returned.");
+        var prediction = returned.Predict(x).ToArray();
+        double expected = prediction.Zip((useTesting ? test : validation).ToArray(), (p, y) => (double)(p - y) * (p - y)).Average();
+
+        Assert.False(optimizer.TryGetRunError(result, out _));
+        bool wasTraining = network.IsTrainingMode;
+        Assert.True(optimizer.TryGetRunError(result, out float error, data));
+        Assert.Equal(expected, error, 4);
+        Assert.Equal(wasTraining, network.IsTrainingMode);
     }
 
     /// <summary>A regression is scored by its mean squared error; the sign says that higher scores are better.</summary>

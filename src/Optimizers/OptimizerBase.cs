@@ -943,6 +943,9 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IRecordsUsedSeed, IOpt
     private bool _scoresLoss;
     private bool _scoreIsNegated;
 
+    /// <summary>Whether this run tracked mini-batch training loss instead of evaluating the returned model.</summary>
+    private protected bool ScoredTrainingBatches { get; set; }
+
     /// <summary>Whether the options' user chose no fitness calculator.</summary>
     private bool UsesDefaultFitness => FitnessCalculator is DefaultFitnessCalculator<T, TInput, TOutput>;
 
@@ -1070,10 +1073,44 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IRecordsUsedSeed, IOpt
 
     /// <summary>
     /// What a finished run is judged by, lower being better: the score of the fitness calculator the user chose, else the
-    /// loss. False when the run was scored by neither.
+    /// loss. Mini-batch scores may describe an earlier epoch, so a search must measure the returned solution.
+    /// False when neither a usable score nor the data to measure one are available.
     /// </summary>
-    internal bool TryGetRunError(OptimizationResult<T, TInput, TOutput> result, out T error)
+    internal bool TryGetRunError(OptimizationResult<T, TInput, TOutput> result, out T error,
+        OptimizationInputData<T, TInput, TOutput>? trialData = null)
     {
+        if (ScoredTrainingBatches)
+        {
+            error = NumOps.Zero;
+            if (trialData is null || result.BestSolution is not { } returned) return false;
+            var input = new ModelEvaluationInput<T, TInput, TOutput> { Model = returned, InputData = trialData };
+            var network = returned as NeuralNetworks.NeuralNetworkBase<T>;
+            bool wasTraining = network?.IsTrainingMode ?? false;
+            network?.SetTrainingMode(false);
+            try
+            {
+                if (!TryTrainingObjectiveFitness(input, out T score))
+                {
+                    if (UsesDefaultFitness)
+                    {
+                        if (!TryLossFitness(returned, trialData, trainsItself: false, new FitDetectorResult<T>(), out score))
+                            return false;
+                        error = NumOps.Negate(score);
+                        return true;
+                    }
+
+                    bool oneSet = FitnessCalculator is IPreferredDataSetFitnessCalculator<T, TInput, TOutput>;
+                    score = FitnessCalculator.CalculateFitnessScore(EvaluateModelDirectly(input, scoredSetOnly: oneSet));
+                }
+                error = FitnessCalculator.IsHigherScoreBetter ? NumOps.Negate(score) : score;
+                return true;
+            }
+            finally
+            {
+                network?.SetTrainingMode(wasTraining);
+            }
+        }
+
         bool chosen = !UsesDefaultFitness;
         error = _scoreIsNegated || (chosen && FitnessCalculator.IsHigherScoreBetter)
             ? NumOps.Negate(result.BestFitnessScore)
