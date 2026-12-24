@@ -22,10 +22,10 @@ public class NetworkLoadingSweepTests
     private const int Workers = 2;
 
     /// <summary>
-    /// Networks for which this test finds no input or options, so it says nothing about loading them. Take a network out
-    /// when the test can build it; add one only with a reason.
+    /// Networks for which this test finds no input or options, so it says nothing about loading them, each with the
+    /// reason. Take a network out when the test can build it.
     /// </summary>
-    private static readonly string[] CannotBeBuiltHere = [];
+    private static readonly Dictionary<string, string> CannotBeBuiltHere = new(StringComparer.Ordinal);
 
     private readonly ITestOutputHelper _output;
 
@@ -71,7 +71,7 @@ public class NetworkLoadingSweepTests
             }
         }));
 
-        _output.WriteLine($"Listed as impossible to build here, in all parts: {CannotBeBuiltHere.Length}");
+        _output.WriteLine($"Listed as impossible to build here, in all parts: {CannotBeBuiltHere.Count}");
         foreach (var kind in outcomes.GroupBy(outcome => outcome.Outcome.Kind))
         {
             _output.WriteLine($"{kind.Key}: {kind.Count()} of {outcomes.Length}");
@@ -82,8 +82,9 @@ public class NetworkLoadingSweepTests
         Assert.Contains(outcomes, outcome => outcome.Outcome.Kind == SavedModelProcess.Outcome.Same);
         var notBuilt = outcomes.Where(outcome => outcome.Outcome.Kind == SavedModelProcess.Outcome.NotBuilt)
             .Select(outcome => outcome.Name).OrderBy(name => name, StringComparer.Ordinal).ToArray();
-        var listed = CannotBeBuiltHere.Intersect(outcomes.Select(outcome => outcome.Name))
+        var listed = CannotBeBuiltHere.Keys.Intersect(outcomes.Select(outcome => outcome.Name))
             .OrderBy(name => name, StringComparer.Ordinal).ToArray();
+        Assert.DoesNotContain(CannotBeBuiltHere, entry => string.IsNullOrWhiteSpace(entry.Value));
         Assert.True(listed.SequenceEqual(notBuilt),
             $"{notBuilt.Length} of {outcomes.Length} networks can't be built here, but {listed.Length} are listed. "
             + $"Not listed: {string.Join(", ", notBuilt.Except(listed))}. Listed, but built: {string.Join(", ", listed.Except(notBuilt))}.");
