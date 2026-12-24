@@ -1025,9 +1025,14 @@ public partial class GenerativeAdversarialNetwork<T> : ImageGeneratorModelLayout
     // assemble their own objectives. Its optimizer keeps the moments of earlier compiled steps.
     internal T TrainAdversarialStep(NeuralNetworkBase<T> network, Tensor<T> data, Tensor<T> target,
         Func<Tensor<T>, Tensor<T>> objective)
-        => ReferenceEquals(network, Discriminator) && GradientPenaltyEagerReason is { } reason
+    {
+        var reason = ReferenceEquals(network, Discriminator)
+            ? GradientPenaltyEagerReason
+            : FeatureMatchingEagerReason(network.FusedSession.IsCommitted);
+        return reason is not null
             ? network.TrainObjectiveFused(data, objective, eagerReason: reason)
             : network.TrainCustomTapeStep(data, target, objective, static (value, _) => value);
+    }
 
     private Tensor<T> DiscriminatorLoss(Tensor<T> realImages, Tensor<T> fakeImages)
     {
@@ -1077,7 +1082,7 @@ public partial class GenerativeAdversarialNetwork<T> : ImageGeneratorModelLayout
                 ? GeneratorLoss(StepInputPacking<T>.Slice(data, 0, noiseShape), realShape, StepInputPacking<T>.Slice(data, noise.Length, realShape))
                 : GeneratorLoss(data, realShape, null),
             static (loss, _) => loss,
-            out T loss);
+            out T loss, FeatureMatchingEagerReason(Generator.FusedSession.IsCommitted));
         _lastGeneratorLoss = loss;
         _pendingGeneratorLoss = deferred;
         if (deferred is null || deferred.Length != 1)
@@ -1119,6 +1124,32 @@ public partial class GenerativeAdversarialNetwork<T> : ImageGeneratorModelLayout
     }
 
     internal bool MatchesFeatures => UseAuxiliaryLoss && UseFeatureMatching;
+
+    // These host values are constants in a traced objective. Keep a snapshot of the settings
+    // that built the plan, including a copy of the layer selection so in-place edits are visible.
+    [Scratch]
+    private (double Weight, T AuxiliaryWeight, int[] Layers)? _compiledFeatureMatching;
+
+    internal string? FeatureMatchingEagerReason(bool committed)
+    {
+        if (!MatchesFeatures && _compiledFeatureMatching is null) return null;
+        int[]? layers = MatchesFeatures ? FeatureLayers() : null;
+        if (!committed)
+        {
+            _compiledFeatureMatching = layers is null ? null : (FeatureMatchingWeight, AuxiliaryLossWeight, layers);
+            return null;
+        }
+
+        if (layers is not null && _compiledFeatureMatching is { } previous
+            && previous.Weight.Equals(FeatureMatchingWeight)
+            && EqualityComparer<T>.Default.Equals(previous.AuxiliaryWeight, AuxiliaryLossWeight)
+            && previous.Layers.SequenceEqual(layers))
+            return null;
+
+        // Run the changed loss on a live tape and apply its gradients through the committed
+        // optimizer. Returning to the original settings can then replay the same plan.
+        return "Feature matching differs from the compiled generator objective.";
+    }
 
     /// <summary>The number of feature maps <see cref="FeatureMatchingLayers"/> can choose from.</summary>
     internal virtual int FeatureLayerCount => Discriminator.Layers.Count;

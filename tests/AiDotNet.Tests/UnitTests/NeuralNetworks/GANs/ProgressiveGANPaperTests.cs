@@ -332,9 +332,31 @@ public class ProgressiveGANPaperTests
     }
 
     [Fact]
+    public void LevelZero_HasNoLowerResolutionToFadeFrom()
+    {
+        double[] TrainCritic(double alpha)
+        {
+            var options = Small();
+            options.AutomaticGrowth = false;
+            options.StartResolutionLevel = 0;
+            options.GradientPenaltyWeight = 0;
+            using var model = new ProgressiveGAN<double>(options) { Alpha = alpha };
+            Randomize(model);
+            model.Train(Random(1, 4, 6), Random(2, 4, 1, 16, 16));
+            return Flat(model.Discriminator);
+        }
+
+        Assert.Equal(TrainCritic(1), TrainCritic(0));
+    }
+
+    [Fact]
     public void WrongShapesAndSettings_AreRefused()
     {
         var model = new ProgressiveGAN<double>(Small());
+        Assert.Throws<ArgumentException>("input", () => model.Train(Random(1, 2, 6, 1), Random(2, 2, 1, 16, 16)));
+        Assert.Throws<ArgumentException>("expectedOutput", () => model.Train(Random(1, 2, 6), Random(2, 2, 1)));
+        Assert.Throws<ArgumentException>("expectedOutput", () => model.Train(Random(1, 2, 6), Random(2, 2, 1, 16, 16, 1)));
+        Assert.Equal(0, model.ImagesShown);
         Assert.Throws<ArgumentException>(() => model.Train(Random(1, 2, 5), Random(2, 2, 1, 16, 16)));
         Assert.Throws<ArgumentException>(() => model.Train(Random(1, 2, 6), Random(2, 2, 1, 8, 8)));
         foreach (Action<ProgressiveGANOptions> change in new Action<ProgressiveGANOptions>[]

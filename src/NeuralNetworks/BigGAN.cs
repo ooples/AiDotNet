@@ -55,6 +55,8 @@ public partial class BigGAN<T> : GenerativeAdversarialNetwork<T>
 {
     private readonly BigGANOptions _options;
     private readonly ILossFunction<T>? _lossFunction;
+    private readonly int _imageHeight;
+    private readonly int _imageWidth;
     private int _generatorSteps;
 
     /// <summary>
@@ -111,6 +113,8 @@ public partial class BigGAN<T> : GenerativeAdversarialNetwork<T>
         _options = options;
         LatentSize = options.LatentSize;
         NumClasses = options.NumClasses;
+        _imageHeight = options.ImageHeight;
+        _imageWidth = options.ImageWidth;
         Options = _options;
         _lossFunction = lossFunction;
         UseTruncation = options.UseTruncation;
@@ -439,8 +443,8 @@ public partial class BigGAN<T> : GenerativeAdversarialNetwork<T>
         metadata.SetProperty("ModelType", "BigGAN");
         metadata.SetProperty("LatentSize", LatentSize);
         metadata.SetProperty("NumClasses", NumClasses);
-        metadata.SetProperty("ImageHeight", _options.ImageHeight);
-        metadata.SetProperty("ImageWidth", _options.ImageWidth);
+        metadata.SetProperty("ImageHeight", _imageHeight);
+        metadata.SetProperty("ImageWidth", _imageWidth);
         return metadata;
     }
 }

@@ -190,6 +190,9 @@ public class DCGANPaperTests
         var twoSteps = Small();
         twoSteps.CriticIterations = 2;
         Assert.NotEqual(plain, TrainedDiscriminator(_ => { }, twoSteps));
+        var disabled = Small();
+        disabled.MaxGradNorm = -1;
+        Assert.Equal(plain, TrainedDiscriminator(_ => { }, disabled));
         var clipped = Small();
         clipped.MaxGradNorm = 1e-9;
         Assert.NotEqual(plain, TrainedDiscriminator(_ => { }, clipped));
@@ -201,7 +204,8 @@ public class DCGANPaperTests
         foreach (Action<DCGANOptions> change in new Action<DCGANOptions>[]
         {
             o => o.ImageHeight = 4, o => o.ImageWidth = 18, o => o.KernelSize = 2, o => o.CriticIterations = 0, o => o.Beta1 = 1,
-            o => o.WeightDecay = -1, o => o.LatentSize = 0, o => o.LeakySlope = -1, o => o.InitializationDeviation = 0, o => o.MaxGradNorm = -1,
+            o => o.WeightDecay = -1, o => o.LatentSize = 0, o => o.LeakySlope = -1, o => o.InitializationDeviation = 0, o => o.MaxGradNorm = double.NaN,
+            o => o.LatentDistribution = (GanLatentDistribution)2,
             o => o.WeightDecay = double.PositiveInfinity, o => o.LeakySlope = double.PositiveInfinity,
         })
         {

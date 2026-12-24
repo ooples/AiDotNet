@@ -8,6 +8,8 @@ import tempfile
 from types import SimpleNamespace
 import unittest
 
+import torch
+
 import benchmark
 import benchmark_telemetry
 
@@ -50,6 +52,18 @@ class BenchmarkArgumentTests(unittest.TestCase):
             benchmark._reject_artifact_collisions(arguments(output=report, lstm_fixture=Path(temp) / "fixture",
                                                             lstm_numerics=Path(temp) / "numerics"))
             benchmark._reject_artifact_collisions(arguments(output=report))
+
+
+class DcganContractTests(unittest.TestCase):
+    def test_normalization_matches_the_csharp_projection_and_blocks(self):
+        with torch.device("meta"):
+            model = benchmark.DCGAN64()
+        projection = [layer for layer in model.generator if isinstance(layer, torch.nn.BatchNorm1d)]
+        up = [layer for layer in model.generator if isinstance(layer, torch.nn.BatchNorm2d)]
+        down = [layer for layer in model.discriminator if isinstance(layer, torch.nn.BatchNorm2d)]
+        self.assertEqual([1e-8], [layer.eps for layer in projection])
+        self.assertEqual([1e-8] * 3, [layer.eps for layer in up])
+        self.assertEqual([1e-8] * 3, [layer.eps for layer in down])
 
 
 class PhaseMarkerTests(unittest.TestCase):

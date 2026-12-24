@@ -144,6 +144,91 @@ public class GanFusedTrainingTests
         }
     }
 
+    [Theory(Timeout = 120000)]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ChangedFeatureMatching_ReusesTheOptimizerAndOnlyReplaysMatchingObjectives(bool conditional)
+    {
+        await Task.Yield();
+        GenerativeAdversarialNetwork<double> Make()
+        {
+            if (!conditional) return Build();
+            var gan = BuildConditional();
+            gan.Generator.Predict(Data(9, 0));
+            gan.Discriminator.Predict(Data(7, 0));
+            return gan;
+        }
+
+        using var eager = Make();
+        using var compiled = Make();
+        compiled.Generator.SetParameters(eager.Generator.GetParameters());
+        compiled.Discriminator.SetParameters(eager.Discriminator.GetParameters());
+
+        double Step(GenerativeAdversarialNetwork<double> gan, int step)
+        {
+            switch (step)
+            {
+                case 1:
+                    gan.EnableFeatureMatching();
+                    gan.FeatureMatchingLayers = new[] { 0 };
+                    break;
+                case 3:
+                    gan.FeatureMatchingWeight = 0;
+                    break;
+                case 4:
+                    gan.FeatureMatchingWeight = 1;
+                    gan.AuxiliaryLossWeight = 0.5;
+                    break;
+                case 5:
+                    gan.AuxiliaryLossWeight = 1;
+                    gan.FeatureMatchingLayers![0] = -1;
+                    break;
+                case 6:
+                    gan.UseAuxiliaryLoss = false;
+                    break;
+                case 7:
+                    gan.UseAuxiliaryLoss = true;
+                    gan.FeatureMatchingLayers![0] = 0;
+                    break;
+            }
+            var real = Data(4, 100 + step);
+            return gan is ConditionalGAN<double> cgan
+                ? cgan.TrainStep(real, OneHot(3, step), Data(6, step)).generatorLoss
+                : gan.TrainStep(real, Data(8, step)).generatorLoss;
+        }
+
+        var original = TensorCodecOptions.Current;
+        try
+        {
+            TensorCodecOptions.SetCurrent(new TensorCodecOptions { EnableCompilation = false });
+            var reference = new List<(double Loss, double[] Weights)>();
+            for (int step = 1; step <= 7; step++)
+                reference.Add((Step(eager, step), eager.Generator.GetParameters().ToArray()));
+
+            TensorCodecOptions.SetCurrent(new TensorCodecOptions { EnableCompilation = true });
+            ICompiledTrainingPlanIntrospection<double>? originalPlan = null;
+            for (int step = 1; step <= 7; step++)
+            {
+                double loss = Step(compiled, step);
+                var plan = Assert.IsAssignableFrom<ICompiledTrainingPlanIntrospection<double>>(
+                    Assert.Single(CompiledTapeTrainingStep<double>.ConfiguredPlansOf(compiled.Generator)));
+                originalPlan ??= plan;
+                Assert.Same(originalPlan, plan);
+                Assert.Equal(step, plan.OptimizerStep);
+                Assert.InRange(Math.Abs(reference[step - 1].Loss - loss), 0, Tolerance);
+                Assert.InRange(Worst(reference[step - 1].Weights, compiled.Generator.GetParameters().ToArray()), 0, Tolerance);
+            }
+
+            Assert.Equal(4, compiled.Generator.CustomOutsidePlanStepCount);
+            Assert.Equal(3, compiled.Generator.CustomFusedStepCount);
+            Assert.Equal(0, compiled.Generator.CustomEagerStepCount);
+        }
+        finally
+        {
+            TensorCodecOptions.SetCurrent(original);
+        }
+    }
+
     private static double Worst(IReadOnlyList<double> a, IReadOnlyList<double> b)
     {
         Assert.Equal(a.Count, b.Count);

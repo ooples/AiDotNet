@@ -261,10 +261,10 @@ public partial class ProgressiveGAN<T> : GenerativeAdversarialNetwork<T>
     {
         var noise = WithBatchAxis(input, InputType.OneDimensional);
         var images = WithBatchAxis(expectedOutput, InputType.ThreeDimensional);
-        int batch = noise.Shape[0], size = 4 << MaxResolutionLevel;
-        if (noise.Shape[1] != LatentSize)
+        if (noise.Rank != 2 || noise.Shape[1] != LatentSize)
             throw new ArgumentException($"The noise must be [batch, {LatentSize}]; got [{string.Join(", ", noise._shape)}].", nameof(input));
-        if (images.Shape[0] != batch || images.Shape[1] != _options.ImageChannels || images.Shape[2] != size || images.Shape[3] != size)
+        int batch = noise.Shape[0], size = 4 << MaxResolutionLevel;
+        if (images.Rank != 4 || images.Shape[0] != batch || images.Shape[1] != _options.ImageChannels || images.Shape[2] != size || images.Shape[3] != size)
             throw new ArgumentException(
                 $"The images must be [{batch}, {_options.ImageChannels}, {size}, {size}]; got [{string.Join(", ", images._shape)}].", nameof(expectedOutput));
 
@@ -289,7 +289,7 @@ public partial class ProgressiveGAN<T> : GenerativeAdversarialNetwork<T>
     {
         using var noGradient = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
         images = DiscriminatorBody().Shrink(images, MaxResolutionLevel - CurrentResolutionLevel);
-        return _alpha < 1.0
+        return CurrentResolutionLevel > 0 && _alpha < 1.0
             ? ProgressiveGanArchitecture.Blend(Engine, Engine.Upsample(ProgressiveGanArchitecture.Halve(Engine, images), 2, 2), images, alpha)
             : images;
     }
