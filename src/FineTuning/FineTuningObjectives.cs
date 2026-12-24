@@ -58,7 +58,7 @@ internal static class FineTuningObjectives<T>
             total = total is null ? share : Add(total, share);
         }
 
-        return total ?? throw new ArgumentException("A ranking needs at least two answers.", nameof(best));
+        return total is not null ? Total(total) : throw new ArgumentException("A ranking needs at least two answers.", nameof(best));
     }
 
     /// <summary>Σ max(0, p(worse) − p(better) + margin) over all pairs of a ranking (Yuan et al., "RRHF", 2023, eq. 2, which has
