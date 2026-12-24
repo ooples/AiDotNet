@@ -81,6 +81,50 @@ public class DiffusionCheckpointSchedulerFamilyTests
         model.LoadState(stream);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void EarlierVersionTwoRecords_UseHistoricalDefaultsForRebuildAndReuse(bool flow)
+    {
+        var config = NonDefaultConfig(DiffusionPredictionType.VPrediction);
+        INoiseScheduler<float> original = flow
+            ? new FlowMatchingScheduler<float>(config)
+            : new EulerDiscreteScheduler<float>(config);
+        var current = Record(original);
+        using var reader = new BinaryReader(new MemoryStream(current));
+        reader.ReadString(); // family
+        reader.BaseStream.Position += 5 * sizeof(int) + 3 * sizeof(double) + 3 * sizeof(bool);
+        int header = (int)reader.BaseStream.Position;
+        int count = reader.ReadInt32();
+        using var legacy = new MemoryStream();
+        using var writer = new BinaryWriter(legacy, System.Text.Encoding.UTF8, leaveOpen: true);
+        writer.Write(current, 0, header);
+        writer.Write(flow ? count - 1 : 0);
+        for (int i = 0; i < count; i++)
+        {
+            int start = (int)reader.BaseStream.Position;
+            string key = reader.ReadString();
+            byte tag = reader.ReadByte();
+            reader.BaseStream.Position += tag switch
+            {
+                0 => 0, 1 => sizeof(int), 2 => sizeof(double), 3 => sizeof(bool),
+                _ => throw new InvalidDataException()
+            };
+            if (flow && key != "invert_sigmas")
+                writer.Write(current, start, (int)reader.BaseStream.Position - start);
+        }
+        writer.Flush();
+        legacy.Position = 0;
+        using var input = new BinaryReader(legacy);
+        Assert.Equal(current, Record(DiffusionSchedulerCheckpoint<float>.ReadScheduler(input)!));
+        legacy.Position = 0;
+        NoiseSchedulerBase<float> changed = flow
+            ? new FlowMatchingScheduler<float>(config) { InvertSigmas = true }
+            : new EulerDiscreteScheduler<float>(config, true);
+        changed.CreatedByDiffusionModel = true;
+        Assert.Equal(current, Record(DiffusionSchedulerCheckpoint<float>.ReadAndResolve(input, changed)));
+    }
+
     private static byte[] Record(INoiseScheduler<float> scheduler)
     {
         using var stream = new MemoryStream();
@@ -134,7 +178,7 @@ public class DiffusionCheckpointSchedulerFamilyTests
             new DDIMScheduler<float>(eps),
             new DDPMScheduler<float>(eps),
             new PNDMScheduler<float>(eps),
-            new EulerDiscreteScheduler<float>(eps),
+            new EulerDiscreteScheduler<float>(v, useKarrasSigmas: true, sigmaMin: 0.002, sigmaMax: 700.0, continuousTimesteps: true),
             new EulerAncestralDiscreteScheduler<float>(eps),
             new HeunDiscreteScheduler<float>(eps),
             new LMSDiscreteScheduler<float>(eps, order: 3),
@@ -155,6 +199,7 @@ public class DiffusionCheckpointSchedulerFamilyTests
                 dynamicShiftRule: FlowMatchingDynamicShiftRule.SquareRootLinearTimeShift, shiftTerminal: 0.2)
             {
                 SigmaGrid = FlowMatchingSigmaGrid.SchedulerDefault,
+                InvertSigmas = true,
             },
             new FlowDPMSolverScheduler<float>(v, solverOrder: 1),
             new RectifiedFlowScheduler<float>(v),
@@ -241,6 +286,36 @@ public class DiffusionCheckpointSchedulerFamilyTests
         new object[] { "OmniGen (flow matching)", (Func<DiffusionModelBase<float>>)(() => OmniGen()), OmniGenLatent },
         new object[] { "Consistency (consistency sampling)", (Func<DiffusionModelBase<float>>)(() => Consistency()), new[] { 1, 4, 8, 8 } },
     };
+
+    [Fact]
+    public void OmniGen_EmbedsADirectCallsTimestepAsItDoesAfterGenerating()
+    {
+        using var model = OmniGen();
+        var sample = new Tensor<float>(OmniGenLatent);
+        for (int i = 0; i < sample.Length; i++) sample.SetFlat(i, (float)Math.Sin(0.7 * i));
+        const int Timestep = 123;
+        var first = model.PredictNoise(sample, Timestep).ToArray();
+        model.Generate(OmniGenLatent, 2, 11);
+        var later = model.PredictNoise(sample, Timestep).ToArray();
+        for (int i = 0; i < first.Length; i++) Assert.Equal(first[i], later[i], 4);
+    }
+
+    [Fact]
+    public void Euler_KeepsItsScheduleWhenANewOneIsRejected()
+    {
+        var scheduler = new EulerDiscreteScheduler<double>(
+            SchedulerConfig<double>.CreateDefault(), useKarrasSigmas: true, sigmaMin: 1.0, sigmaMax: 1.0);
+        scheduler.SetTimesteps(1);
+        int[] timesteps = scheduler.Timesteps.ToArray();
+        var sample = new Vector<double>(new[] { 0.5, -0.25 });
+        var noise = new Vector<double>(new[] { 0.1, 0.2 });
+        var expected = scheduler.Step(noise, timesteps[0], sample, 0.0).ToArray();
+
+        Assert.Throws<ArgumentException>(() => scheduler.SetTimesteps(2));
+
+        Assert.Equal(timesteps, scheduler.Timesteps);
+        Assert.Equal(expected, scheduler.Step(noise, timesteps[0], sample, 0.0).ToArray());
+    }
 
     [Theory]
     [MemberData(nameof(ModelFamilies))]

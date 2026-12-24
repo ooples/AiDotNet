@@ -214,7 +214,7 @@ public partial class PromptTTS<T> : VarianceAdaptorTtsModelBase<T>, IAcousticMod
         // Content encoder: FastSpeech 2's phoneme embedding, positions and blocks, each block reading the style first.
         var encoder = new List<ILayer<T>>
         {
-            new EmbeddingLayer<T>(o.VocabSize, d),
+            TorchStart<T>.Embedding(o.VocabSize, d),
             new PositionalEncodingLayer<T>(o.MaxTextLength, d),
         };
         for (int i = 0; i < o.NumEncoderLayers; i++)

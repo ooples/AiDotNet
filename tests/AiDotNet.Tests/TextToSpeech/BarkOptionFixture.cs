@@ -18,7 +18,8 @@ internal static class BarkOptionFixture
     {
         var ops = AiDotNet.Tensors.Helpers.MathHelper.GetNumericOperations<T>();
         if (option is "MaxTextLength" or "TextPadTokenId" or "SemanticHistoryLength" or "SemanticPadTokenId" or "SemanticInferenceTokenId")
-            return TtsPaperNumerics.Fingerprint(model.FirstSemanticLogits(new[] { 3 }).Select(value => ops.ToDouble(value)));
+            return TtsPaperNumerics.Fingerprint(model.FirstSemanticLogits(new[] { 3 }, option == "SemanticHistoryLength"
+                ? new BarkHistoryPrompt { SemanticTokens = new[] { 1, 3, 5, 7, 9, 11, 13, 15 } } : null).Select(value => ops.ToDouble(value)));
 
         var generation = new BarkGenerationOptions { AllowEarlyStop = false, MaxSemanticTokens = 8 };
         if (option is "SamplingSeed" or "SemanticVocabularySize")

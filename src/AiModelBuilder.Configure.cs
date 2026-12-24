@@ -1530,6 +1530,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         // The scope flows through every build route and its workers. Only the result retains the engine on success.
         using var lease = ApplyGpuConfigurationCore();
         using var engineScope = lease.Enter();
+        ApplyForecastSampling();
         ThrowIfRowDataNeverReachesTraining();
         ReportAccelerationIfRequested();
         var result = await BuildOnSelectedEngineAsync(cancellationToken).ConfigureAwait(false);

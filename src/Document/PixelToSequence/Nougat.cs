@@ -59,7 +59,7 @@ namespace AiDotNet.Document.PixelToSequence;
 [ResearchPaper("Nougat: Neural Optical Understanding for Academic Documents", "https://doi.org/10.48550/arXiv.2308.13418", Year = 2023, Authors = "Lukas Blecher, Guillem Cucurull, Thomas Scialom, Robert Stojnic")]
 [PaperOptimizer(OptimizerKind.AdamW, LearningRate = 5e-5, ReferenceBatchSize = 192,
                 MinLearningRate = 7.5e-6, DecayRate = 0.9996, StepSize = 15,
-                Schedule = LearningRateSchedulerType.Exponential,
+                Schedule = LearningRateSchedulerType.Step,
                 Source = "Blecher et al. 2023, Sec. 4: an AdamW optimizer trained for 3 epochs at an "
                         + "effective batch size of 192, with an initial learning rate of 5e-5 reduced by "
                         + "a factor of 0.9996 every 15 updates until it reaches 7.5e-6. This model "

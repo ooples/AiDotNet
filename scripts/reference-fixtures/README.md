@@ -336,6 +336,24 @@ matrices (zero columns, low rank, repeated singular values, bad scaling, 1x1, wi
 singular values, ranks in double and float, and least-squares solutions. It needs numpy 2.5.5.
 A solution is stored as null when the condition number is 1e11 or more. Read by `SvdReferenceTests`.
 
+## Time-series decompositions: `timeseries_decompositions.py`
+
+Writes `tests/AiDotNet.Tests/IntegrationTests/DecompositionMethods/ReferenceData/timeseries_decompositions.json`: five
+generated series and their components by statsmodels `seasonal_decompose` and `STL` under several settings.
+`ClassicalDecompositionReferenceTests` compares with them. It needs only numpy 2.5.5 and statsmodels 0.15.0:
+
+```sh
+.venv/Scripts/python -I scripts/reference-fixtures/timeseries_decompositions.py
+```
+
+`ssa.py` writes `ssa.json` beside it for `SSADecompositionTests`, with numpy 2.5.5 and pyts 0.14.2.
+`wavelets.py` writes `wavelets.json` for `WaveletDecompositionTests`, with numpy 2.5.5 and PyWavelets 1.10.0.
+`wavelet_functions.py` writes `wavelet_functions.json` for `WaveletFunctionReferenceTests`, with numpy 2.5.5, scipy 1.18.1 and
+PyWavelets 1.10.0.
+`hodrick_prescott.py` writes `hodrick_prescott.json` for `HodrickPrescottDecompositionTests`, with numpy 2.5.5 and
+statsmodels 0.15.0.
+`emd.py` writes `emd.json` for `EMDDecompositionTests`, with numpy 2.5.5, scipy 1.18.1 and EMD-signal 1.10.16.
+
 ## Scalers saved by a published release
 
 `released_scalers/` writes

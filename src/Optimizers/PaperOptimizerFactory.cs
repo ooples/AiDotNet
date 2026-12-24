@@ -91,25 +91,40 @@ internal static class PaperOptimizerFactory
     /// <param name="learningRateSchedulerOverride">An exact native schedule, independent of the generic optimizer loop budget.</param>
     /// <param name="batchSizeOverride">The batch the model actually trains at, when its options configure one. Only then is
     /// the paper's rate rescaled to it; 0 keeps the paper's rate.</param>
+    /// <param name="layerwiseLearningRateDecayOverride">The paper's layer-wise decay for this model's size, when the paper
+    /// states one per size (SAM: 0.8 for ViT-H and ViT-L, 0.6 for ViT-B).</param>
     /// <param name="phase">The training phase whose declaration applies (a paper can state one optimizer for
     /// pre-training and another for fine-tuning, as AlignTTS and AdaSpeech do).</param>
     internal static IGradientBasedOptimizer<T, TInput, TOutput>? CreateFor<T, TInput, TOutput>(
         IFullModel<T, TInput, TOutput> model, string component = "", int warmupStepsOverride = 0,
         TrainingPhase phase = TrainingPhase.PreTraining, double? learningRateOverride = null,
         double? weightDecayOverride = null, int modelDimensionOverride = 0, int trainingStepsOverride = 0,
-        ILearningRateScheduler? learningRateSchedulerOverride = null, int batchSizeOverride = 0)
+        ILearningRateScheduler? learningRateSchedulerOverride = null, int batchSizeOverride = 0,
+        double? layerwiseLearningRateDecayOverride = null)
     {
         if (model is null) return null;
-        learningRateOverride ??= _flowLearningRate.Value;
+        var defaults = TrainingDefaultsOf(model);
+        learningRateOverride ??= ConfiguredLearningRate(defaults) ?? _flowLearningRate.Value;
+        weightDecayOverride = Valid(weightDecayOverride, nameof(weightDecayOverride), positive: false)
+            ?? ConfiguredWeightDecay(defaults);
         if (learningRateOverride is { } rate && (double.IsNaN(rate) || double.IsInfinity(rate) || rate <= 0))
             throw new ArgumentOutOfRangeException(
                 nameof(learningRateOverride), rate, "A learning-rate override must be finite and positive.");
 
         var recipe = Find(model, component, phase);
+        // A recipe without a rate trains at the one the model's options document. Noam computes its own.
+        if (recipe is not null && defaults is not null && !learningRateOverride.HasValue
+            && double.IsNaN(recipe.LearningRate) && recipe.Schedule != LearningRateSchedulerType.Noam)
+            learningRateOverride = defaults.DefaultLearningRate;
+        // AdamW already applies decoupled decay. For other optimizers a positive recipe value
+        // would introduce an L2 term the paper never specified.
+        if (recipe is { Optimizer: OptimizerKind.AdamW } && double.IsNaN(recipe.WeightDecay))
+            weightDecayOverride ??= defaults?.DefaultWeightDecay;
         // A model whose own options configure a warmup (S4Options.WarmupSteps) applies it to its paper
         // recipe here, so the declared optimizer and the model's configuration agree rather than the
         // configured warmup reaching only the fallback optimizer.
-        if (recipe is not null && (warmupStepsOverride > 0 || learningRateOverride.HasValue || weightDecayOverride.HasValue))
+        if (recipe is not null && (warmupStepsOverride > 0 || learningRateOverride.HasValue || weightDecayOverride.HasValue
+            || layerwiseLearningRateDecayOverride.HasValue))
             recipe = Merge(new PaperOptimizerAttribute(OptimizerKind.Unspecified)
             {
                 Phase = recipe.Phase,
@@ -120,6 +135,7 @@ internal static class PaperOptimizerFactory
                 WarmupSteps = warmupStepsOverride,
                 LearningRate = learningRateOverride ?? double.NaN,
                 WeightDecay = weightDecayOverride ?? double.NaN,
+                LayerwiseLearningRateDecay = layerwiseLearningRateDecayOverride ?? double.NaN,
             }, recipe);
         if (recipe is null)
         {
@@ -137,7 +153,11 @@ internal static class PaperOptimizerFactory
             modelDimensionOverride, trainingStepsOverride, scaleLearningRateToBatch: !learningRateOverride.HasValue,
             learningRateSchedulerOverride: learningRateSchedulerOverride, batchSizeOverride: batchSizeOverride);
 
-        if (optimizer is null)
+        if (optimizer is not null)
+        {
+            LeaveStatedClippingToOptimizer(model, recipe);
+        }
+        else
         {
             unhonoured.Add(
                 $"the paper specifies {recipe.Optimizer}, which has no gradient-based implementation "
@@ -156,6 +176,72 @@ internal static class PaperOptimizerFactory
         });
 
         return optimizer;
+    }
+
+    /// <summary>
+    /// The options of an Adam or AdamW optimizer <paramref name="model"/> was given none for: the learning rate and weight
+    /// decay of the model's own options when it documents any, instead of the optimizer's.
+    /// </summary>
+    internal static TOptions DefaultOptionsFor<T, TInput, TOutput, TOptions>(
+        IFullModel<T, TInput, TOutput>? model, TOptions options)
+        where TOptions : GradientBasedOptimizerOptions<T, TInput, TOutput>
+    {
+        if (model is null || TrainingDefaultsOf(model) is not { } defaults) return options;
+        options.InitialLearningRate = LearningRateFor(model, defaults);
+        if (options is AdamWOptimizerOptions<T, TInput, TOutput> adamW) adamW.WeightDecay = WeightDecayFor(model, defaults);
+        return options;
+    }
+
+    /// <summary>
+    /// Resolves the model's configured rate, then its paper's rate for the selected optimizer,
+    /// then the documented default. The default selection accepts Adam-family recipes.
+    /// </summary>
+    internal static double LearningRateFor(object model, IModelTrainingDefaults defaults, OptimizerKind? optimizer = null)
+        => ConfiguredLearningRate(defaults)
+            ?? _flowLearningRate.Value
+            ?? PaperValue(model, static recipe => recipe.LearningRate, optimizer)
+            ?? defaults.DefaultLearningRate;
+
+    /// <summary>The weight decay of that optimizer, chosen the same way.</summary>
+    internal static double WeightDecayFor(object model, IModelTrainingDefaults defaults)
+        => ConfiguredWeightDecay(defaults)
+            ?? PaperValue(model, static recipe => recipe.WeightDecay)
+            ?? defaults.DefaultWeightDecay;
+
+    private static IModelTrainingDefaults? TrainingDefaultsOf<T, TInput, TOutput>(IFullModel<T, TInput, TOutput> model)
+        => (model as NeuralNetworks.NeuralNetworkBase<T>)?.GetOptions() as IModelTrainingDefaults;
+
+    /// <summary>Checks a supplied learning rate while leaving a model-specific fallback to the caller.</summary>
+    internal static double? ConfiguredLearningRate(IModelTrainingDefaults? defaults)
+        => Valid(defaults?.LearningRate, nameof(IModelTrainingDefaults.LearningRate), positive: true);
+
+    /// <summary>Checks supplied weight decay while leaving a model-specific fallback to the caller.</summary>
+    internal static double? ConfiguredWeightDecay(IModelTrainingDefaults? defaults)
+        => Valid(defaults?.WeightDecay, nameof(IModelTrainingDefaults.WeightDecay), positive: false);
+
+    // Find skips a declaration that names no optimizer, but its rate still counts for Adam.
+    private static double? PaperValue(object model, Func<PaperOptimizerAttribute, double> value, OptimizerKind? optimizer = null)
+    {
+        var recipe = Find(model) ?? model.GetType()
+            .GetCustomAttributes(typeof(PaperOptimizerAttribute), inherit: true)
+            .Cast<PaperOptimizerAttribute>()
+            .FirstOrDefault(static declared => declared.Optimizer == OptimizerKind.Unspecified
+                && declared.Phase == TrainingPhase.PreTraining
+                && declared.Component.Length == 0 && declared.Variant.Length == 0);
+        if (recipe is null || (optimizer is { } required
+            ? recipe.Optimizer != required
+            : recipe.Optimizer is not (OptimizerKind.Unspecified or OptimizerKind.Adam or OptimizerKind.AdamW or OptimizerKind.Adam8Bit)))
+            return null;
+        double stated = value(recipe);
+        return double.IsNaN(stated) ? null : stated;
+    }
+
+    private static double? Valid(double? value, string name, bool positive)
+    {
+        if (value is { } set && (double.IsNaN(set) || double.IsInfinity(set) || set < 0.0 || (positive && set == 0.0)))
+            throw new ArgumentOutOfRangeException(
+                name, set, $"The model's {name} must be finite and {(positive ? "positive" : "non-negative")}.");
+        return value;
     }
 
     /// <summary>
@@ -265,6 +351,7 @@ internal static class PaperOptimizerFactory
             if (trainingStepsOverride > 0) options.MaxIterations = trainingStepsOverride;
             else if (recipe.Epochs > 0) options.MaxIterations = recipe.Epochs;
             if (!double.IsNaN(recipe.LearningRate)) options.InitialLearningRate = recipe.LearningRate;
+            ApplyParameterGroups(options, recipe);
 
             // Adafactor normally derives its own step size. A paper that states a rate -- AudioPaLM
             // fine-tunes at a constant 5e-5 -- means that rule must stand down, or the stated rate
@@ -538,6 +625,7 @@ internal static class PaperOptimizerFactory
         }
 
         var mismatches = new List<string>();
+        var cautions = new List<string>();
         object? options = null;
         try { options = optimizer.GetOptions(); }
         catch (Exception)
@@ -555,8 +643,25 @@ internal static class PaperOptimizerFactory
             Compare(options, "Epsilon", recipe.Epsilon, "Epsilon", mismatches);
             Compare(options, "WeightDecay", recipe.WeightDecay, "WeightDecay", mismatches);
             CompareCoupledWeightDecay<T, TInput, TOutput>(options, recipe.WeightDecay, mismatches);
-            Compare(options, "MaxGradientNorm", recipe.MaxGradientNorm, "MaxGradientNorm", mismatches);
+            bool clippingOff = options.GetType().GetProperty("EnableGradientClipping")?.GetValue(options) is false;
+            if (double.IsNaN(recipe.MaxGradientNorm))
+            {
+                if (UnstatedClipping(options) is { } caution) cautions.Add(caution);
+            }
+            else if (!clippingOff)
+            {
+                Compare(options, "MaxGradientNorm", recipe.MaxGradientNorm, "MaxGradientNorm", mismatches);
+            }
+            else if (recipe.MaxGradientNorm > 0.0)
+            {
+                mismatches.Add($"the paper clips gradients at norm {recipe.MaxGradientNorm:G6}; clipping is switched off here");
+            }
         }
+
+        LeaveStatedClippingToOptimizer(model, recipe);
+
+        // The decay and the exemption are the paper's defaults for the optimizer the model built; a user's options win.
+        if (options is GradientBasedOptimizerOptions<T, TInput, TOutput> grouped) ApplyParameterGroups(grouped, recipe);
 
         Record(model, new TrainingRecipeReport
         {
@@ -565,6 +670,7 @@ internal static class PaperOptimizerFactory
             AppliedOptimizer = optimizer.GetType().Name,
             Source = recipe.Source,
             Unhonoured = mismatches,
+            Cautions = cautions,
         });
 
         return optimizer;
@@ -608,6 +714,22 @@ internal static class PaperOptimizerFactory
         return (ratio, "linear scaling rule, Goyal et al. 2017; Krizhevsky 2014 Sec. 5 measured "
             + "both this and sqrt(k) and reports this one worked best");
     }
+
+    /// <summary>Records the recipe's layer-wise decay and weight-decay exemption as the paper's defaults.</summary>
+    private static void ApplyParameterGroups<T, TInput, TOutput>(
+        GradientBasedOptimizerOptions<T, TInput, TOutput> options, PaperOptimizerAttribute recipe)
+    {
+        if (!double.IsNaN(recipe.LayerwiseLearningRateDecay))
+        {
+            if (!(recipe.LayerwiseLearningRateDecay > 0.0 && recipe.LayerwiseLearningRateDecay <= 1.0))
+                throw new ArgumentOutOfRangeException(nameof(recipe), recipe.LayerwiseLearningRateDecay,
+                    "A declared layer-wise learning-rate decay must be greater than 0 and at most 1.");
+            options.PaperLayerwiseLearningRateDecay = recipe.LayerwiseLearningRateDecay;
+        }
+
+        if (recipe.ExcludeBiasAndNormFromWeightDecay) options.PaperExcludesBiasAndNormFromWeightDecay = true;
+    }
+
     /// <summary>Applies the Adam-family moments, and stops them being adapted away.</summary>
     /// <remarks>
     /// UseAdaptiveBetas defaults to true and clamps the running betas into [MinBeta1, MaxBeta1]
@@ -663,6 +785,8 @@ internal static class PaperOptimizerFactory
                 child.LayerwiseLearningRateDecay, parent.LayerwiseLearningRateDecay),
 
             UseNesterov = child.UseNesterov || parent.UseNesterov,
+            ExcludeBiasAndNormFromWeightDecay =
+                child.ExcludeBiasAndNormFromWeightDecay || parent.ExcludeBiasAndNormFromWeightDecay,
             VelocityIncludesLearningRate = child.VelocityIncludesLearningRate || parent.VelocityIncludesLearningRate,
             WarmupSteps = child.WarmupSteps > 0 ? child.WarmupSteps : parent.WarmupSteps,
             StepSize = child.StepSize > 0 ? child.StepSize : parent.StepSize,
@@ -720,14 +844,6 @@ internal static class PaperOptimizerFactory
                 $"the paper keeps an exponential moving average of the weights at decay "
                 + $"{recipe.EmaDecay:G6} and evaluates the averaged weights; this library trains the "
                 + "raw weights, so the model produced here is not the one the paper reports");
-        }
-
-        if (!double.IsNaN(recipe.LayerwiseLearningRateDecay))
-        {
-            _pendingUnhonoured.Value?.Add(
-                $"the paper scales the learning rate per layer by {recipe.LayerwiseLearningRateDecay:G6}; "
-                + "a single rate is applied to every parameter here, which disturbs the pretrained "
-                + "features that schedule exists to preserve");
         }
 
         if (recipe.EarlyStoppingPatience > 0)
@@ -1076,10 +1192,12 @@ internal static class PaperOptimizerFactory
                 warmupInitLr: FirstWarmupRate(baseRate, warmupSteps),
                 decayMode: LinearWarmupScheduler.DecayMode.Constant);
 
-        // These three already ramp; wrapping them would warm up twice.
+        // These already ramp; wrapping them would warm up twice.
         if (recipe.Schedule is LearningRateSchedulerType.LinearWarmup
                             or LearningRateSchedulerType.TriStage
-                            or LearningRateSchedulerType.Noam)
+                            or LearningRateSchedulerType.Noam
+                            or LearningRateSchedulerType.NoamHoldAnnealing
+                            or LearningRateSchedulerType.OneCycle)
         {
             return scheduler;
         }
@@ -1180,14 +1298,44 @@ internal static class PaperOptimizerFactory
         return (int)(property.GetValue(options) ?? 0);
     }
 
+    /// <summary>The note for an optimizer that clips although its recipe states no clipping, else null.</summary>
+    /// <remarks>
+    /// The options clip at norm 1 unless told otherwise. A paper's silence does not show that its authors trained
+    /// without clipping, so the setting stays and the report names it.
+    /// </remarks>
+    private static string? UnstatedClipping(object options)
+    {
+        var type = options.GetType();
+        if (type.GetProperty("EnableGradientClipping")?.GetValue(options) is not true) return null;
+        return $"gradients are clipped at norm {type.GetProperty("MaxGradientNorm")?.GetValue(options):G6}, which the declared "
+            + "recipe does not state. Setting EnableGradientClipping = false disables the optimizer's clip only. "
+            + "The model can still apply its own gradient limit.";
+    }
+
+    /// <summary>
+    /// Stops the network's own default clip of 1 from overriding a paper that clips at a larger norm or not at all.
+    /// </summary>
+    /// <remarks>A network and its optimizer both clip, and the smaller norm wins.</remarks>
+    private static void LeaveStatedClippingToOptimizer<T, TInput, TOutput>(
+        IFullModel<T, TInput, TOutput> model, PaperOptimizerAttribute recipe)
+    {
+        if (model is NeuralNetworks.NeuralNetworkBase<T> network
+            && (recipe.MaxGradientNorm > NeuralNetworks.NeuralNetworkBase<T>.DefaultMaxGradNorm || recipe.MaxGradientNorm <= 0.0))
+            network.LeavesDefaultClippingToOptimizer = true;
+    }
+
     /// <summary>Applies schedule and gradient-clipping settings, which live on the gradient-based base.</summary>
     private static void ConfigureScheduleAndClipping(object options, PaperOptimizerAttribute recipe, double baseRate, int modelDimensionOverride,
         ILearningRateScheduler? schedulerOverride)
     {
         if (!double.IsNaN(recipe.MaxGradientNorm))
         {
-            SetBool(options, "EnableGradientClipping", true);
+            SetBool(options, "EnableGradientClipping", recipe.MaxGradientNorm > 0.0);
             SetDouble(options, "MaxGradientNorm", recipe.MaxGradientNorm);
+        }
+        else if (UnstatedClipping(options) is { } caution)
+        {
+            NoteCaution(caution);
         }
 
         if (schedulerOverride is null && recipe.Schedule == LearningRateSchedulerType.Constant && recipe.WarmupSteps <= 0) return;
@@ -1233,6 +1381,10 @@ internal static class PaperOptimizerFactory
         // A floor of zero is the usual published one, and it is also the correct fallback for the
         // schedulers below, all of which decay towards zero when no floor is named.
         double floor = double.IsNaN(recipe.MinLearningRate) ? 0.0 : recipe.MinLearningRate;
+        // A smaller batch can scale the cyclic peak below the published floor. In that case
+        // keep the published floor-to-peak ratio so the cycle still has a positive amplitude.
+        if (recipe.Schedule == LearningRateSchedulerType.Cyclic && floor >= baseRate && recipe.LearningRate > floor)
+            floor = baseRate * (floor / recipe.LearningRate);
 
         try
         {
@@ -1276,9 +1428,10 @@ internal static class PaperOptimizerFactory
                 LearningRateSchedulerType.Cyclic
                     when recipe.StepSize > 0 && !double.IsNaN(recipe.LearningRate)
                     => new CyclicLRScheduler(
-                           baseLearningRate: floor, maxLearningRate: recipe.LearningRate,
+                           baseLearningRate: floor, maxLearningRate: baseRate,
                            stepSizeUp: FittedHalfCycle(recipe.StepSize, totalSteps),
-                           mode: recipe.CyclicPolicy),
+                           mode: recipe.CyclicPolicy,
+                           gamma: double.IsNaN(recipe.DecayRate) ? 1.0 : recipe.DecayRate),
 
                 LearningRateSchedulerType.MultiStep
                     when recipe.MilestoneFractions.Length > 0 && totalSteps > 0
@@ -1298,16 +1451,21 @@ internal static class PaperOptimizerFactory
                 LearningRateSchedulerType.NoamHoldAnnealing
                     when warmupSteps > 0 && !double.IsNaN(recipe.LearningRate)
                     => new NoamHoldAnnealingScheduler(
-                           recipe.LearningRate, warmupSteps,
+                           baseRate, warmupSteps,
                            holdSteps: double.IsNaN(recipe.HoldFraction) || totalSteps <= 0
                                ? 0 : (int)Math.Round(totalSteps * recipe.HoldFraction),
                            decayRate: double.IsNaN(recipe.DecayRate) ? 0.5 : recipe.DecayRate),
 
+                // With a StepSize the factor is reached over that many steps, along a smooth curve: rate^(step / StepSize),
+                // as tf.train.exponential_decay does. A paper that decays in jumps declares Step instead.
                 LearningRateSchedulerType.Exponential when !double.IsNaN(recipe.DecayRate)
-                    => new ExponentialLRScheduler(baseRate, recipe.DecayRate, floor),
+                    => new ExponentialLRScheduler(
+                           baseRate,
+                           recipe.StepSize > 1 ? Math.Pow(recipe.DecayRate, 1.0 / recipe.StepSize) : recipe.DecayRate,
+                           floor),
 
                 LearningRateSchedulerType.Step when recipe.StepSize > 0 && !double.IsNaN(recipe.DecayRate)
-                    => new StepLRScheduler(baseRate, recipe.StepSize, recipe.DecayRate),
+                    => new StepLRScheduler(baseRate, recipe.StepSize, recipe.DecayRate, floor),
 
                 // "Divide the rate by 10 when the error plateaus" is how a whole generation of
                 // vision papers state their schedule, so leaving it unmapped would report the most
@@ -1329,7 +1487,9 @@ internal static class PaperOptimizerFactory
                            endLearningRate: floor),
 
                 LearningRateSchedulerType.OneCycle when totalSteps > 0
-                    => new OneCycleLRScheduler(baseRate, totalSteps),
+                    => warmupSteps > 0
+                        ? new OneCycleLRScheduler(baseRate, totalSteps, pctStart: (double)warmupSteps / totalSteps)
+                        : new OneCycleLRScheduler(baseRate, totalSteps),
 
                 // Reached only when an arm could not match because RUNTIME data is missing --
                 // no known run length, no discoverable model dimension. A malformed or
