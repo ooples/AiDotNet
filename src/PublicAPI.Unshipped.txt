@@ -27321,6 +27321,8 @@ AiDotNet.AiModelBuilder<T, TInput, TOutput>.Build<TSample>(System.Collections.Ge
 AiDotNet.AiModelBuilder<T, TInput, TOutput>.BuildAsync<TSample>(System.Collections.Generic.IReadOnlyList<TSample>! samples) -> System.Threading.Tasks.Task<AiDotNet.Models.Results.AiModelResult<T, TInput, TOutput>!>!
 AiDotNet.AiModelBuilder<T, TInput, TOutput>.BuildAsync<TSample>(System.Collections.Generic.IReadOnlyList<TSample>! samples, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.Task<AiDotNet.Models.Results.AiModelResult<T, TInput, TOutput>!>!
 AiDotNet.AiModelBuilder<T, TInput, TOutput>.ConfigureSampleObjectiveTraining(AiDotNet.Models.Options.SampleObjectiveTrainingOptions! options) -> AiDotNet.Interfaces.IAiModelBuilder<T, TInput, TOutput>!
+AiDotNet.ModelFactoryBuilderExtensions
+static AiDotNet.ModelFactoryBuilderExtensions.ConfigureModelFactory<T, TInput, TOutput>(this AiDotNet.Interfaces.IAiModelBuilder<T, TInput, TOutput>! builder, System.Func<AiDotNet.Interfaces.IFullModel<T, TInput, TOutput>!>! factory) -> AiDotNet.Interfaces.IAiModelBuilder<T, TInput, TOutput>!
 AiDotNet.Audio.MusicGen.MusicGenModel<T>.EvaluateTrainingObjective(AiDotNet.Audio.MusicGen.MusicGenTrainingSample<T>! sample) -> T
 AiDotNet.Configuration.YamlModelConfig.SampleObjectiveTraining.get -> AiDotNet.Models.Options.SampleObjectiveTrainingOptions?
 AiDotNet.Configuration.YamlModelConfig.SampleObjectiveTraining.set -> void

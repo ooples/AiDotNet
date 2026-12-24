@@ -56,11 +56,11 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         ResetPerBuildRobustnessState();
         RejectBuildTimeAdversarialTraining(RobustnessBuildPath.InferenceOnly);
 
-        if (_model is null)
+        if (_model is null && _modelFactory is null)
         {
             throw new InvalidOperationException(
                 "BuildForInference needs a model. Call ConfigureModel with the already-trained model " +
-                "you want to predict with.");
+                "or use ConfigureModelFactory to construct it on the selected engine.");
         }
 
         // A pipeline that has not been fitted cannot transform anything, and there is no training pass
@@ -77,6 +77,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         using var lease = AcquireInferenceEngine();
         using var engineScope = lease.Enter();
         using var callingThread = AiDotNet.Configuration.CompilationRuntimeSettings.SaveThread();
+        using var created = CreateFactoryModel();
         ApplyCompilationSettings(setAsProcessDefault: true);
 
         var options = new AiModelResultOptions<T, TInput, TOutput>
@@ -110,6 +111,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
 
         var result = new AiModelResult<T, TInput, TOutput>(options);
         result.BindModelEngine(lease);
+        created?.TransferToResult();
         return result;
     }
 }
