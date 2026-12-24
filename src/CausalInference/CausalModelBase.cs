@@ -1301,6 +1301,17 @@ public abstract partial class CausalModelBase<T> : IRecordsUsedSeed, ICausalMode
         var centered = Engine.TensorSubtract(features, Engine.TensorBroadcastTo(columnMean, new[] { n, p }));
         var centeredTarget = Engine.TensorSubtractScalar(target, targetMean);
 
+        if (lambda == 0.0)
+        {
+            // Ordinary least squares on the covariates themselves, as scikit-learn's LinearRegression: where they depend on
+            // each other, the slopes of smallest norm. One common scale keeps that norm the norm of the slopes.
+            T peak = PeakMagnitude(centered), height = PeakMagnitude(centeredTarget);
+            var fitted = LinalgDispatch<T>.LeastSquares(Engine.TensorDivideScalar(centered, peak),
+                Engine.Reshape(Engine.TensorDivideScalar(centeredTarget, height), new[] { n, 1 }));
+            var slopes = Engine.TensorMultiplyScalar(Engine.Reshape(fitted, new[] { p }), NumOps.Divide(height, peak)).ToVector();
+            return (slopes, NumOps.Subtract(targetMean, Engine.DotProduct(Engine.Reshape(columnMean, new[] { p }).ToVector(), slopes)));
+        }
+
         // Pre-scale so nothing squared can overflow a narrow T: X_c = √n·Z·S and y_c = √n·m·t, so the slopes are
         // w = m·S⁻¹v with (Z'Z + λS⁻²)v = Z't.
         var columnScale = ColumnScale(centered);
@@ -1312,7 +1323,7 @@ public abstract partial class CausalModelBase<T> : IRecordsUsedSeed, ICausalMode
 
         var scale = Engine.Reshape(columnScale, new[] { p });
         var ridge = Engine.TensorDiag(Engine.TensorMultiplyScalar(Engine.TensorReciprocal(Engine.TensorSquare(scale)), NumOps.FromDouble(lambda)));
-        // Without a penalty, covariates that depend on each other share the weight, as in scikit-learn's LinearRegression.
+        // A small penalty can be rounded away; the solution of smallest norm is then its limit.
         var v = LinalgDispatch<T>.SolveOrMinimumNorm(Engine.TensorAdd(Engine.TensorMatMul(zTransposed, z), ridge), Engine.TensorMatMul(zTransposed, t));
 
         var weights = Engine.TensorMultiplyScalar(Engine.TensorDivide(Engine.Reshape(v, new[] { p }), scale), targetScale).ToVector();

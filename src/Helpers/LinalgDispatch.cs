@@ -200,26 +200,46 @@ internal static class LinalgDispatch<T>
 
         var engine = AiDotNet.Tensors.Engines.AiDotNetEngine.Current;
         int n = a.Shape[a.Rank - 1], batch = pivots.Length, columns = b.Shape[b.Rank - 1];
-        // In double, so that a GPU engine's single-precision kernels don't decide which singular values count as zero.
         var matrices = engine.Reshape(Wide(a), new[] { batch, n, n });
         if (double.IsNaN(engine.TensorSum(engine.TensorMultiplyScalar(matrices, 0.0)))) return solution;
-        var right = engine.Reshape(Wide(b), new[] { batch, n, columns });
 
-        var (u, singular, vh) = LinalgDispatch<double>.Svd(matrices, false);
-        var ones = engine.TensorOnesLike(singular);
-        double precision = typeof(T) == typeof(float) ? Math.Pow(2.0, -23) : typeof(T) == typeof(Half) ? Math.Pow(2.0, -10) : Math.Pow(2.0, -52);
-        var smallest = engine.TensorMultiplyScalar(engine.ReduceMax(singular, new[] { 1 }, true), n * precision);
-        var kept = engine.TensorGreaterThan(singular, engine.TensorBroadcastTo(smallest, new[] { batch, n }));
-        var inverse = engine.TensorMultiply(kept, engine.TensorDivide(ones, engine.TensorWhere(kept, singular, ones)));
-        var projected = engine.TensorMultiply(
-            engine.TensorBatchMatMul(engine.TensorPermute(u, new[] { 0, 2, 1 }), right),
-            engine.TensorBroadcastTo(engine.Reshape(inverse, new[] { batch, n, 1 }), new[] { batch, n, columns }));
-        var fitted = engine.TensorBatchMatMul(engine.TensorPermute(vh, new[] { 0, 2, 1 }), projected);
-
+        var fitted = MinimumNorm(matrices, engine.Reshape(Wide(b), new[] { batch, n, columns }));
         var failed = new Tensor<double>(Array.ConvertAll(pivots, pivot => pivot == 0 ? 0.0 : 1.0), new[] { batch, 1, 1 });
         var merged = engine.TensorWhere(engine.TensorBroadcastTo(failed, new[] { batch, n, columns }), fitted,
             engine.Reshape(Wide(solution), new[] { batch, n, columns }));
         return Narrow(engine.Reshape(merged, solution.Shape.ToArray()));
+    }
+
+    /// <summary>
+    /// The least-squares solution of smallest norm of <c>a x = b</c> from the singular value decomposition, for
+    /// <paramref name="a"/> <c>[m, n]</c> of any shape and rank and <paramref name="b"/> <c>[m, k]</c>. As in
+    /// numpy.linalg.lstsq, a singular value counts as zero below max(m, n) times the precision of T times the largest one.
+    /// </summary>
+    internal static Tensor<T> LeastSquares(Tensor<T> a, Tensor<T> b)
+    {
+        var engine = AiDotNet.Tensors.Engines.AiDotNetEngine.Current;
+        int m = a.Shape[0], n = a.Shape[1], columns = b.Shape[1];
+        var solution = MinimumNorm(engine.Reshape(Wide(a), new[] { 1, m, n }), engine.Reshape(Wide(b), new[] { 1, m, columns }));
+        return Narrow(engine.Reshape(solution, new[] { n, columns }));
+    }
+
+    // [batch, m, n] and [batch, m, k] to [batch, n, k]. In double, so that a GPU engine's single-precision kernels don't
+    // decide which singular values count as zero.
+    private static Tensor<double> MinimumNorm(Tensor<double> a, Tensor<double> b)
+    {
+        var engine = AiDotNet.Tensors.Engines.AiDotNetEngine.Current;
+        int batch = a.Shape[0], columns = b.Shape[2], count = Math.Min(a.Shape[1], a.Shape[2]);
+        double precision = typeof(T) == typeof(float) ? Math.Pow(2.0, -23) : typeof(T) == typeof(Half) ? Math.Pow(2.0, -10) : Math.Pow(2.0, -52);
+
+        var (u, singular, vh) = LinalgDispatch<double>.Svd(a, false);
+        var ones = engine.TensorOnesLike(singular);
+        var smallest = engine.TensorMultiplyScalar(engine.ReduceMax(singular, new[] { 1 }, true), Math.Max(a.Shape[1], a.Shape[2]) * precision);
+        var kept = engine.TensorGreaterThan(singular, engine.TensorBroadcastTo(smallest, new[] { batch, count }));
+        var inverse = engine.TensorMultiply(kept, engine.TensorDivide(ones, engine.TensorWhere(kept, singular, ones)));
+        var projected = engine.TensorMultiply(
+            engine.TensorBatchMatMul(engine.TensorPermute(u, new[] { 0, 2, 1 }), b),
+            engine.TensorBroadcastTo(engine.Reshape(inverse, new[] { batch, count, 1 }), new[] { batch, count, columns }));
+        return engine.TensorBatchMatMul(engine.TensorPermute(vh, new[] { 0, 2, 1 }), projected);
     }
 
     /// <summary>The inverse, or the Moore-Penrose pseudoinverse of a singular matrix <c>[n, n]</c>.</summary>

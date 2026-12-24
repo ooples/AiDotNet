@@ -165,6 +165,9 @@ reference or exemption, and when a stored case is checked by no test.
 
 `mixed_effects_robust_errors.py` prints the standard errors in `UnitTests/Regression/MixedEffectsRobustErrorTests.cs`.
 
+`singular_systems.py` writes `tests/AiDotNet.Tests/UnitTests/LinearAlgebra/ReferenceData/singular_systems.json` for
+`SingularSystemTests`, with NumPy 2.5.5 and scikit-learn 1.10.0.
+
 ## Scalers saved by a published release
 
 `released_scalers/` writes

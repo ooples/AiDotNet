@@ -1,5 +1,7 @@
 using System;
+using System.IO;
 using System.Linq;
+using System.Text.Json;
 using AiDotNet.CausalInference;
 using AiDotNet.GaussianProcesses;
 using AiDotNet.Helpers;
@@ -138,5 +140,57 @@ public class SingularSystemTests
         var error = Assert.Throws<InvalidOperationException>(() => FeatureSelectionTensorOps.BarycenterWeights(x, neighbours, 2, 0.0));
         Assert.Contains("regularization", error.Message);
         Assert.All(FeatureSelectionTensorOps.BarycenterWeights(x, neighbours, 2, 1e-3).ToArray(), value => Assert.False(double.IsNaN(value)));
+    }
+
+    private static readonly Lazy<JsonElement> Reference = new(() => JsonDocument.Parse(File.ReadAllText(Path.Combine(
+        AppContext.BaseDirectory, "UnitTests", "LinearAlgebra", "ReferenceData", "singular_systems.json"))).RootElement);
+
+    private static double[] Numbers(JsonElement parent, string name)
+        => parent.GetProperty(name).EnumerateArray().Select(value => value.GetDouble()).ToArray();
+
+    private static void MatchesLinearRegression<T>(double tolerance)
+    {
+        var ops = MathHelper.GetNumericOperations<T>();
+        foreach (JsonElement test in Reference.Value.GetProperty("learners").EnumerateArray())
+        {
+            int rows = test.GetProperty("rows").GetInt32(), columns = test.GetProperty("columns").GetInt32();
+            Matrix<T> x = Of<T>(new[] { rows, columns }, Numbers(test, "x")).ToMatrix();
+            Vector<T> treatment = Of<T>(new[] { rows }, Numbers(test, "treatment")).ToVector();
+            Vector<T> y = Of<T>(new[] { rows }, Numbers(test, "y")).ToVector();
+            double[] expected = Numbers(test, "tLearner");
+            Matrix<T> points = Of<T>(new[] { expected.Length, columns }, Numbers(test, "new")).ToMatrix();
+
+            var separate = new TLearner<T>(lambda: 0.0);
+            separate.Fit(x, treatment, y);
+            Vector<T> effect = separate.EstimateTreatmentEffect(points);
+            var single = new SLearner<T>(lambda: 0.0);
+            single.Fit(x, treatment, y);
+            Vector<T> shared = single.EstimateTreatmentEffect(points);
+            for (int i = 0; i < expected.Length; i++)
+            {
+                Assert.Equal(expected[i], ops.ToDouble(effect[i]), tolerance);
+                Assert.Equal(test.GetProperty("sLearner").GetDouble(), ops.ToDouble(shared[i]), tolerance);
+            }
+        }
+    }
+
+    [Fact]
+    public void Learners_without_a_penalty_match_LinearRegression_of_scikit_learn()
+    {
+        MatchesLinearRegression<double>(1e-10);
+        MatchesLinearRegression<float>(1e-4);
+    }
+
+    [Fact]
+    public void Policy_evaluation_without_regularization_matches_lstsq_of_numpy()
+    {
+        JsonElement test = Reference.Value.GetProperty("policy");
+        double[] states = Numbers(test, "states"), next = Numbers(test, "next"), rewards = Numbers(test, "rewards"), expected = Numbers(test, "weights");
+        bool[] done = test.GetProperty("done").EnumerateArray().Select(value => value.GetBoolean()).ToArray();
+        Vector<double> Row(double[] values, int row) => new(values.Skip(3 * row).Take(3).ToArray());
+        var samples = Enumerable.Range(0, rewards.Length).Select(i => (Row(states, i), 0, rewards[i], Row(next, i), done[i])).ToList();
+
+        Matrix<double> weights = RLTensorOps.Lstdq(samples, (state, _) => state, _ => 0, test.GetProperty("gamma").GetDouble(), 0.0, 1, 3);
+        for (int i = 0; i < 3; i++) Assert.Equal(expected[i], weights[0, i], 1e-10);
     }
 }

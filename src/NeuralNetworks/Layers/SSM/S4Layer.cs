@@ -535,11 +535,41 @@ public partial class S4Layer<T> : LayerBase<T>, IShapeContract
         var halfStepA = Engine.TensorMultiply(a, Engine.TensorMultiplyScalar(step, NumOps.FromDouble(0.5)));
         var backward = Engine.TensorSubtract(identity, halfStepA);
         var forward = Engine.TensorAdd(identity, halfStepA);
-        var solution = LinalgDispatch<T>.Solve(backward, Engine.TensorConcatenate([forward, b], axis: 2));
+        var solution = SolveDiscretization(backward, Engine.TensorConcatenate([forward, b], axis: 2));
         var discreteA = Engine.TensorNarrow(solution, 2, 0, n);
         var discreteB = Engine.TensorMultiply(Engine.TensorNarrow(solution, 2, n, 1), step);
         return (discreteA, discreteB);
     }
+
+    // AiDotNet.Tensors 0.156.0 answers a singular matrix with values that aren't finite, 0.157.0 with an exception.
+    private Tensor<T> SolveDiscretization(Tensor<T> backward, Tensor<T> right)
+    {
+        Tensor<T> solution;
+        try
+        {
+            solution = LinalgDispatch<T>.Solve(backward, right);
+        }
+        catch (ArgumentException error) when (SingularChannel(backward) >= 0)
+        {
+            throw SingularDiscretization(SingularChannel(backward), error);
+        }
+
+        double sum = NumOps.ToDouble(Engine.TensorSum(solution));
+        if ((double.IsNaN(sum) || double.IsInfinity(sum)) && SingularChannel(backward) is var channel && channel >= 0)
+            throw SingularDiscretization(channel, null);
+        return solution;
+    }
+
+    private int SingularChannel(Tensor<T> backward)
+    {
+        using var noGrad = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
+        var (_, pivots) = LinalgDispatch<T>.SolveEx(backward, BatchedIdentity(_stateDimension));
+        return Array.FindIndex(pivots.ToArray(), pivot => pivot != 0);
+    }
+
+    private static InvalidOperationException SingularDiscretization(int channel, Exception? cause) => new(
+        $"The bilinear discretization of channel {channel} doesn't exist: its state matrix has the eigenvalue 2 / step, so I - step/2 A "
+        + "is singular. A stable state matrix has no eigenvalue with a positive real part.", cause);
 
     /// <inheritdoc/>
     /// <remarks>

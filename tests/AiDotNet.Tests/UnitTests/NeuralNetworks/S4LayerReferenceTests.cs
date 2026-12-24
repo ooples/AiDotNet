@@ -287,6 +287,20 @@ public class S4LayerReferenceTests
     }
 
     [Fact]
+    public void ASingularDiscretization_IsAnErrorThatNamesTheChannel()
+    {
+        var layer = new S4Layer<double>(8, 2, 2, useLowRankCorrection: false);
+        Load(layer.LogStep, new[] { 0.0, 0.0 });
+        Load(layer.NormalA, new[] { -1.0, 0.0, 0.0, -1.0, 2.0, 0.0, 0.0, 2.0 });
+        var error = Assert.Throws<InvalidOperationException>(() => layer.ComputeKernel(8));
+        Assert.Contains("channel 1", error.Message);
+
+        // Weights that have become NaN in training aren't a singular matrix.
+        Load(layer.NormalA, new[] { -1.0, 0.0, 0.0, -1.0, double.NaN, 0.0, 0.0, -1.0 });
+        Assert.Contains(layer.ComputeKernel(8).ToArray(), double.IsNaN);
+    }
+
+    [Fact]
     public void StateSpaceMaxLearningRate_CapsOnlyAPBAndStep()
     {
         var layer = new S4Layer<double>(8, 2, 4);
