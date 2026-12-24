@@ -455,6 +455,21 @@ namespace AiDotNet.Tokenization.Algorithms
             if (normalized.Length == 0)
                 yield break;
 
+            if (_pipeline?.SplitStages is { Count: > 0 } stages)
+            {
+                var spans = new List<(int Index, int Length)> { (0, normalized.Length) };
+                foreach (var stage in stages)
+                {
+                    var next = new List<(int Index, int Length)>();
+                    foreach (var span in spans)
+                        stage.Apply(normalized, span.Index, span.Length, next);
+                    spans = next;
+                }
+                foreach (var span in spans)
+                    yield return span;
+                yield break;
+            }
+
             var mode = _pipeline?.PreTokenization ?? BpePreTokenization.Regex;
             if (mode == BpePreTokenization.WholeText)
             {
@@ -541,7 +556,8 @@ namespace AiDotNet.Tokenization.Algorithms
             foreach (var piece in pieces)
             {
                 int start = pos;
-                pos += piece.Length;
+                // A suffix belongs to the last symbol, without consuming any source characters.
+                pos = Math.Min(rawWord.Length, pos + piece.Length);
                 var offset = offsets is null || aligned is null
                     ? (0, 0)
                     : MapOffsets(aligned, wordIndex + start, wordIndex + pos, fullText);
@@ -636,6 +652,10 @@ namespace AiDotNet.Tokenization.Algorithms
                 i += n;
             }
 
+            // CLIP's merge table and vocabulary distinguish word-final symbols (e.g. "a</w>").
+            if (_pipeline?.EndOfWordSuffix is { Length: > 0 } suffix)
+                tokens[tokens.Count - 1] += suffix;
+
             while (tokens.Count > 1)
             {
                 // Find the best pair to merge
@@ -719,12 +739,7 @@ namespace AiDotNet.Tokenization.Algorithms
             // The tokenizer.json decoders run in order whenever the file has any (e.g. Llama's Replace "\u2581" -> " ",
             // ByteFallback, Fuse, Strip; GPT-2's ByteLevel; or a ByteLevel followed by a Replace).
             if (_pipeline?.Decoders is { Count: > 0 } decoders)
-            {
-                var decoded = new List<string>(tokens);
-                foreach (var step in decoders)
-                    decoded = step.Apply(decoded);
-                return string.Concat(decoded);
-            }
+                return TokenDecoderStep.Decode(tokens, decoders);
 
             if (!_byteLevel)
             {
