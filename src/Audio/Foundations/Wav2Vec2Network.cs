@@ -211,6 +211,28 @@ internal sealed class Wav2Vec2Network<T>
     public LayerNormalizationLayer<T> EncoderNorm { get; }
     public List<EncoderLayer> EncoderLayers { get; } = new();
 
+    /// <summary>The fewest samples the feature encoder turns into one frame.</summary>
+    public int ReceptiveField
+    {
+        get
+        {
+            int receptive = 1;
+            var c = Configuration;
+            for (int i = c.ConvKernels.Length - 1; i >= 0; i--) receptive = (receptive - 1) * c.ConvStrides[i] + c.ConvKernels[i];
+            return receptive;
+        }
+    }
+
+    /// <summary>Right-pad each preprocessed waveform to one complete encoder frame.</summary>
+    internal Tensor<T> PadToReceptiveField(Tensor<T> waveform)
+    {
+        if (waveform.Rank > 2) waveform = _engine.Reshape(waveform, new[] { waveform.Shape[0], waveform.Length / waveform.Shape[0] });
+        int missing = ReceptiveField - waveform.Shape[^1];
+        if (missing <= 0) return waveform;
+        int[] padding = waveform.Rank == 1 ? new[] { missing } : new[] { waveform.Shape[0], missing };
+        return _engine.TensorConcatenate(new[] { waveform, new Tensor<T>(padding) }, waveform.Rank - 1);
+    }
+
     /// <summary>The number of frames the feature encoder makes of <paramref name="samples"/> samples.</summary>
     public int Frames(int samples)
     {
