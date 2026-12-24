@@ -165,13 +165,13 @@ public class FitnessDirectionRegressionTests
         Assert.Equal(higherIsBetter, At(2.0) > At(1.0));
     }
 
-    private sealed class FirstCoordinateProcess : IGaussianProcess<double>
+    private sealed class FirstCoordinateProcess : AiDotNet.GaussianProcesses.GaussianProcessBase<double>
     {
-        public void Fit(Matrix<double> X, Vector<double> y) { }
+        public override void Fit(Matrix<double> X, Vector<double> y) { }
 
-        public (double mean, double variance) Predict(Vector<double> x) => (x[0], 1.0);
+        public override (double mean, double variance) Predict(Vector<double> x) => (x[0], 1.0);
 
-        public void UpdateKernel(IKernelFunction<double> kernel) { }
+        public override void UpdateKernel(IKernelFunction<double> kernel) { }
     }
 
     /// <summary>Settings that adapt to progress read a falling error as progress.</summary>
