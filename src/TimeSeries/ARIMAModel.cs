@@ -114,14 +114,6 @@ public partial class ARIMAModel<T> : TimeSeriesModelBase<T>, IRegressionErrorMod
     // Files written before the flag existed carry only the threshold, which was zero without a calibration.
     private bool HasAnomalyThreshold => _hasAnomalyThreshold || !NumOps.Equals(_anomalyThreshold, NumOps.Zero);
 
-    /// <inheritdoc/>
-    private protected override void ClearStateBeforeRestore()
-    {
-        base.ClearStateBeforeRestore();
-        _hasAnomalyThreshold = false;
-        _anomalyThreshold = NumOps.Zero;
-    }
-
     /// <summary>
     /// The standard deviation of residuals computed during training.
     /// </summary>
@@ -168,6 +160,26 @@ public partial class ARIMAModel<T> : TimeSeriesModelBase<T>, IRegressionErrorMod
         ArimaEstimation.ToDoubles(_arCoefficients), _seasonalArCoefficients,
         ArimaEstimation.ToDoubles(_maCoefficients), _seasonalMaCoefficients,
         NumOps.ToDouble(_constant), _fitPeriod, _multiplicativeRecursion);
+
+    /// <inheritdoc/>
+    protected override void RegisterState(AiDotNet.Models.ModelStateRegistry<T> state)
+    {
+        base.RegisterState(state);
+        // A file saved before the flag existed must not inherit a previous fit's threshold.
+        state.ResetWhenAbsent("ARIMAModel._hasAnomalyThreshold", () =>
+        {
+            _hasAnomalyThreshold = false;
+            _anomalyThreshold = NumOps.Zero;
+        });
+    }
+
+    /// <inheritdoc/>
+    public override void Reset()
+    {
+        base.Reset();
+        _hasAnomalyThreshold = false;
+        _anomalyThreshold = _residualMean = _residualStdDev = NumOps.Zero;
+    }
 
     /// <summary>Writes the state-format marker after the base payload.</summary>
     protected override void SerializeCore(BinaryWriter writer)
@@ -429,8 +441,6 @@ public partial class ARIMAModel<T> : TimeSeriesModelBase<T>, IRegressionErrorMod
         _constant = NumOps.FromDouble(intercept);
 
         // Step 4: If anomaly detection is enabled, compute threshold from the one-step innovations
-        _hasAnomalyThreshold = false;
-        _anomalyThreshold = NumOps.Zero;
         if (_arimaOptions.EnableAnomalyDetection)
         {
             int warmup = fit.ArLags.Length == 0 ? 0 : fit.ArLags.Max();

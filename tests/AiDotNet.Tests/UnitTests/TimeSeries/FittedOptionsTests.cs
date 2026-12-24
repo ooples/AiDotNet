@@ -127,6 +127,23 @@ public class FittedOptionsTests
         Assert.Throws<InvalidOperationException>(() => model.GetAnomalyThreshold());
         Assert.Throws<InvalidOperationException>(() => model.DetectAnomalies(y));
         Assert.Throws<InvalidOperationException>(() => model.DetectAnomaliesDetailed(y));
+
+        model.SetAnomalyThreshold(0);
+        model.Reset();
+        Assert.Throws<InvalidOperationException>(() => model.GetAnomalyThreshold());
+    }
+
+    [Fact]
+    public void Arima_RestoresTheFittedThresholdWithTheModel()
+    {
+        var model = new ARIMAModel<double>(new ARIMAOptions<double> { EnableAnomalyDetection = true });
+        var y = Observations();
+        model.Train(Times(0, Count), y);
+        Assert.True(model.GetAnomalyThreshold() > 0);
+        var restored = new ARIMAModel<double>();
+        restored.Deserialize(model.Serialize());
+        Assert.Equal(model.GetAnomalyThreshold(), restored.GetAnomalyThreshold());
+        Assert.Equal(model.DetectAnomalies(y), restored.DetectAnomalies(y));
     }
 
     [Fact]
@@ -156,6 +173,8 @@ public class FittedOptionsTests
 
         model.Train(x, y);
         Assert.Equal(Count, model.DetectAnomalies(x, y).Length);
+        model.Reset();
+        Assert.Throws<InvalidOperationException>(() => model.GetAnomalyThreshold());
     }
 
     [Theory]

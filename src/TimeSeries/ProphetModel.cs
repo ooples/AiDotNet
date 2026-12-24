@@ -198,15 +198,6 @@ public partial class ProphetModel<T, TInput, TOutput> : TimeSeriesModelBase<T>
     // Files written before the flag existed carry only the threshold, which was zero without a calibration.
     private bool HasAnomalyThreshold => _hasAnomalyThreshold || !NumOps.Equals(_anomalyThreshold, NumOps.Zero);
 
-    /// <inheritdoc/>
-    private protected override void ClearStateBeforeRestore()
-    {
-        base.ClearStateBeforeRestore();
-        _fittedFourierOrder = 0;
-        _hasAnomalyThreshold = false;
-        _anomalyThreshold = NumOps.Zero;
-    }
-
     /// <summary>
     /// The standard deviation of residuals computed during training.
     /// </summary>
@@ -1112,9 +1103,6 @@ public partial class ProphetModel<T, TInput, TOutput> : TimeSeriesModelBase<T>
 
         // Compute residual statistics if anomaly detection or prediction intervals are enabled
         // _residualStdDev is needed for both features
-        _hasAnomalyThreshold = false;
-        _anomalyThreshold = NumOps.Zero;
-        _residualStdDev = NumOps.Zero;
         if (_prophetOptions.EnableAnomalyDetection || _prophetOptions.ComputePredictionIntervals)
         {
             ComputeAnomalyThresholdFromTraining(x, y);
@@ -1601,6 +1589,27 @@ public partial class ProphetModel<T, TInput, TOutput> : TimeSeriesModelBase<T>
     {
         _anomalyThreshold = threshold;
         _hasAnomalyThreshold = true;
+    }
+
+    /// <inheritdoc/>
+    protected override void RegisterState(AiDotNet.Models.ModelStateRegistry<T> state)
+    {
+        base.RegisterState(state);
+        // A file saved before the flag existed must not inherit a previous fit's threshold.
+        state.ResetWhenAbsent("ProphetModel._hasAnomalyThreshold", () =>
+        {
+            _hasAnomalyThreshold = false;
+            _anomalyThreshold = NumOps.Zero;
+        });
+        state.ResetWhenAbsent("ProphetModel._fittedFourierOrder", () => _fittedFourierOrder = 0);
+    }
+
+    /// <inheritdoc/>
+    public override void Reset()
+    {
+        base.Reset();
+        _hasAnomalyThreshold = false;
+        _anomalyThreshold = _residualMean = _residualStdDev = NumOps.Zero;
     }
 
     /// <summary>
