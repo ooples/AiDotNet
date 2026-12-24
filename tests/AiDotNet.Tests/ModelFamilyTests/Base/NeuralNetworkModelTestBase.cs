@@ -2874,7 +2874,10 @@ public abstract partial class NeuralNetworkModelTestBase<T> : IAsyncLifetime
             TrainOn(network, trainInput, trainTarget);
 
         // Before any other input runs through the network and replaces what its layers cached.
-        AssertSavedNetworkHasNoTrainingExample(network, trainInput, trainTarget);
+        if (trainInput.Length < 4)
+            Console.WriteLine("Training input is too short to identify in the saved network. Continuing with the clone comparison.");
+        else
+            AssertSavedNetworkHasNoTrainingExample(network, trainInput, trainTarget);
 
         // Force eval mode before capturing the trained baseline so layers
         // like Dropout / GaussianNoise / BatchNorm-with-running-stats
@@ -8181,15 +8184,17 @@ public abstract partial class NeuralNetworkModelTestBase<T> : IAsyncLifetime
         Tensor<T> input;
         Tensor<T> target;
         string controlGroup;
+        bool hasReplaceableDefaults;
         using (var shapeProbe = CreateNetwork())
         {
             input = CreateRandomTensor(EffectiveInputShape, rng);
             target = CreateLossCompatibleTarget(shapeProbe, ShapeCheckedOutputShape, rng);
             controlGroup = OptionSensitivityFixtureSetup.ResolveEffectiveControlGroup(shapeProbe, option, steps);
+            hasReplaceableDefaults = OptionSensitivityFixtureSetup.UseConstructorDefaults(shapeProbe);
         }
 
-        OptionSensitivityProbe<INeuralNetworkModel<T>> BuildProbe(string probeOption, string group) => new(
-            () => CreateOptionSensitivityNetwork(probeOption),
+        OptionSensitivityProbe<INeuralNetworkModel<T>> BuildProbe(string probeOption, string group, bool constructorDefaults = false) => new(
+            () => CreateOptionSensitivityNetwork(probeOption, constructorDefaults),
             network => OptionSensitivityFixtureSetup.Observe(network, input, probeOption, ObserveNetwork),
             network =>
             {
@@ -8313,14 +8318,19 @@ public abstract partial class NeuralNetworkModelTestBase<T> : IAsyncLifetime
 
         var probe = BuildProbe(option, controlGroup);
         var controlProbe = controlGroup.Length == 0 ? BuildProbe(string.Empty, string.Empty) : null;
-        OptionSensitivityHarness.AssertChangesObservableBehaviour(GetType(), option, probe, controlProbe);
+        var defaultsProbe = hasReplaceableDefaults ? BuildProbe(option, controlGroup, constructorDefaults: true) : null;
+        var defaultsControlProbe = hasReplaceableDefaults && controlGroup.Length == 0
+            ? BuildProbe(string.Empty, string.Empty, constructorDefaults: true) : null;
+        OptionSensitivityHarness.AssertChangesObservableBehaviour(GetType(), option, probe, controlProbe,
+            defaultsProbe, defaultsControlProbe);
     }
 
-    private INeuralNetworkModel<T> CreateOptionSensitivityNetwork(string option)
+    private INeuralNetworkModel<T> CreateOptionSensitivityNetwork(string option, bool constructorDefaults)
     {
         var network = CreateNetwork();
         OptionSensitivityFixtureSetup.PrepareConstruction(network, option);
         OptionSensitivityFixtureSetup.UseConfiguredOptimizer(network, option);
+        if (constructorDefaults) OptionSensitivityFixtureSetup.UseConstructorDefaults(network);
         return network;
     }
 

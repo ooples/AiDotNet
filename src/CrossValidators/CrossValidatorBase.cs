@@ -1,3 +1,4 @@
+using AiDotNet.Optimizers;
 using AiDotNet.Models.Inputs;
 using AiDotNet.Helpers;
 using AiDotNet.NeuralNetworks;
@@ -217,7 +218,7 @@ public abstract class CrossValidatorBase<T, TInput, TOutput> : IRecordsUsedSeed,
     }
 
     /// <summary>The row data of a fold's training rows. A given validation set is prepared as the training rows were.</summary>
-    private protected static TrainingRowData<T, TInput, TOutput>? RowDataForFold(
+    internal static TrainingRowData<T, TInput, TOutput>? SelectFoldRows(
         TrainingRowData<T, TInput, TOutput>? rowData, int[] trainingRows, PreparedFold<T, TInput, TOutput> prepared)
     {
         if (TrainingRows.Select(rowData, trainingRows) is not { } selected) return null;
@@ -296,7 +297,7 @@ public abstract class CrossValidatorBase<T, TInput, TOutput> : IRecordsUsedSeed,
             {
                 TrainingRows.RequireWholeGroups(rowData?.QueryGroups, trainIndices, validationIndices);
                 TrainingRows.Train(
-                    foldModel, prepared.TrainingFeatures, prepared.TrainingTargets, RowDataForFold(rowData, trainIndices, prepared));
+                    foldModel, prepared.TrainingFeatures, prepared.TrainingTargets, SelectFoldRows(rowData, trainIndices, prepared));
             }
             else
             {
@@ -404,6 +405,7 @@ public abstract class CrossValidatorBase<T, TInput, TOutput> : IRecordsUsedSeed,
             )
             {
                 Preparation = prepared,
+                SelectedFeatures = selectedFeatures?.ToList(),
             };
 
             foldResult.SurvivalStats = SurvivalStats.TryScore(foldModel, validationFeatures, yValidation, validationPredictions)?.SurvivalStats;

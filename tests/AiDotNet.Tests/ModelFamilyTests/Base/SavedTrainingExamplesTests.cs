@@ -20,6 +20,14 @@ public class SavedTrainingExamplesTests
     private static readonly double[] Tokens = { 17, 402, 3, 88, 951, 17, 260, 5, 733, 64, 12, 509 };
 
     [Fact]
+    public void A_cached_four_value_tail_is_found()
+    {
+        byte[] tail = Measured.Skip(8).SelectMany(BitConverter.GetBytes).ToArray();
+        Assert.Equal(SavedTrainingExamples.Finding.Found,
+            SavedTrainingExamples.Search(tail, Tensor<double>(Measured, value => value)));
+    }
+
+    [Fact]
     public void A_cached_batch_is_found_in_double() => ControlFinds<double>(Measured, value => value);
 
     [Fact]

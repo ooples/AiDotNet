@@ -1,0 +1,88 @@
+{
+  "model": "AiDotNet.TextToSpeech.FlowDiffusion.MaskGCT`1",
+  "status": "NotYetVerified",
+  "done": false,
+  "points": {
+    "output": {
+      "proven": false,
+      "missing": [
+        "no measurement"
+      ]
+    },
+    "trainingStep": {
+      "proven": false,
+      "missing": [
+        "no measurement"
+      ]
+    },
+    "options": {
+      "proven": false,
+      "missing": [
+        "defaults: not shown to match the paper",
+        "Language: not measured",
+        "MaxTextLength: Insensitive",
+        "MaxTextLength: sensitivity test missing or did not pass",
+        "ModelPath: not measured",
+        "OnnxOptions: not measured",
+        "OpenJTalkDictionaryPath: not measured",
+        "PolyphoneModelPath: not measured"
+      ],
+      "exempt": [
+        "HopSize",
+        "NumQuantizers"
+      ]
+    },
+    "features": {
+      "proven": false,
+      "missing": [
+        "CodebookSize: no test",
+        "CodecFrameRate: no test",
+        "CreateVoice: no test",
+        "DecodeFromTokens: no test",
+        "EncodeToTokens: no test",
+        "LoadReferenceWeights: no test",
+        "LoadSemanticModel: no test",
+        "LoadStatistics: no test",
+        "MaxTextLength: no test",
+        "NumCodebooks: no test",
+        "Phonemize: no test"
+      ]
+    },
+    "builder": {
+      "proven": false,
+      "missing": [
+        "no measurement"
+      ]
+    },
+    "speed": {
+      "proven": false,
+      "missing": [
+        "no signed speed receipt"
+      ]
+    },
+    "lists": {
+      "proven": false,
+      "missing": [
+        "DefectBaselines.cs: 1 for MaskGCT`1",
+        "OptionsFidelityBaselines.cs: 1 for MaskGCTOptions",
+        "RuntimeFidelityBaseline.cs: 2 for MaskGCT`1"
+      ]
+    },
+    "start": {
+      "proven": false,
+      "missing": [
+        "the start is assumed: no code is published for the duration predictor and the paper does not say how it starts; the three generators are compared with the released classes"
+      ],
+      "tests": [
+        "AiDotNet.Tests.TextToSpeech.MaskGctReferenceTests.GeneratorWeights_StartAsTheReleasedClasses"
+      ],
+      "fixtures": [
+        {
+          "path": "tests/AiDotNet.Tests/TextToSpeech/ReferenceData/maskgct_reference.json",
+          "sha256": "fad989b67758bb044537be228feb201dcb2224936b7c3718f7ee4d7cfb1509b8",
+          "referenceKind": "approximation"
+        }
+      ]
+    }
+  }
+}

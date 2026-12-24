@@ -1496,7 +1496,6 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         const string notice = "The model was trained on images that the transform of the ImageClassificationDataset changed. " +
             "Predict does not apply it: give new images the same transform first.";
         result.GetModelMetadata().SetProperty("NewInputsNotice", notice);
-        Console.WriteLine($"[AiDotNet] Warning: {notice}");
     }
 
     private async Task<AiModelResult<T, TInput, TOutput>> BuildCoreAsync(CancellationToken cancellationToken)
@@ -1603,27 +1602,30 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         // DATA LOADER PATH - check if data loader is configured and provides input/output data
         if (_dataLoader is IInputOutputDataLoader<T, TInput, TOutput> inputOutputLoader)
         {
-            // Load data if not already loaded
-            if (!_dataLoader.IsLoaded)
+            result = await BuildOnAllProcessesAsync(async () =>
             {
-                await _dataLoader.LoadAsync(cancellationToken).ConfigureAwait(false);
-            }
+                // Load data if not already loaded
+                if (!_dataLoader.IsLoaded)
+                {
+                    await _dataLoader.LoadAsync(cancellationToken).ConfigureAwait(false);
+                }
 
-            cancellationToken.ThrowIfCancellationRequested();
+                cancellationToken.ThrowIfCancellationRequested();
 
-            // Get features and labels from the typed loader
-            var features = inputOutputLoader.Features;
-            var labels = inputOutputLoader.Labels;
+                // Get features and labels from the typed loader
+                var features = inputOutputLoader.Features;
+                var labels = inputOutputLoader.Labels;
 
-            // Delegate to the internal supervised training method
-            try
-            {
-                result = await BuildSupervisedInternalAsync(features, labels, cancellationToken).ConfigureAwait(false);
-            }
-            finally
-            {
-                ReleaseModelOptimizer();
-            }
+                // Delegate to the internal supervised training method
+                try
+                {
+                    return await BuildSupervisedInternalAsync(features, labels, cancellationToken).ConfigureAwait(false);
+                }
+                finally
+                {
+                    ReleaseModelOptimizer();
+                }
+            }).ConfigureAwait(false);
             NoteTransformedImages(result);
 
             await RunBenchmarksIfConfiguredAsync(result).ConfigureAwait(false);
@@ -1633,23 +1635,26 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         // STREAMING DATA LOADER PATH - check if data loader is a streaming loader
         if (_dataLoader is IStreamingDataLoader<T, TInput, TOutput> streamingLoader)
         {
-            // Load/prepare the streaming loader if not already loaded
-            if (!_dataLoader.IsLoaded)
+            result = await BuildOnAllProcessesAsync(async () =>
             {
-                await _dataLoader.LoadAsync(cancellationToken).ConfigureAwait(false);
-            }
+                // Load/prepare the streaming loader if not already loaded
+                if (!_dataLoader.IsLoaded)
+                {
+                    await _dataLoader.LoadAsync(cancellationToken).ConfigureAwait(false);
+                }
 
-            cancellationToken.ThrowIfCancellationRequested();
+                cancellationToken.ThrowIfCancellationRequested();
 
-            // True streaming training - train on batches without materializing all data
-            try
-            {
-                result = await BuildStreamingSupervisedAsync(streamingLoader, cancellationToken).ConfigureAwait(false);
-            }
-            finally
-            {
-                ReleaseModelOptimizer();
-            }
+                // True streaming training - train on batches without materializing all data
+                try
+                {
+                    return await BuildStreamingSupervisedAsync(streamingLoader, cancellationToken).ConfigureAwait(false);
+                }
+                finally
+                {
+                    ReleaseModelOptimizer();
+                }
+            }, streaming: true).ConfigureAwait(false);
 
             await RunBenchmarksIfConfiguredAsync(result).ConfigureAwait(false);
             return result;

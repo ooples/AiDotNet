@@ -485,6 +485,7 @@ public class PredictionStats<T>
     /// This is especially useful for time series data like speech recognition, gesture recognition,
     /// or any data where timing may vary.
     /// </remarks>
+    /// <exception cref="InvalidOperationException">The saved result contains neither this value nor the data needed to compute it.</exception>
     [JsonIgnore]
     public T DynamicTimeWarping
     {
@@ -520,6 +521,15 @@ public class PredictionStats<T>
     public DistributionFitResult<T> BestDistributionFit { get { EnsureFullStatsComputed(); return _bestDistributionFit; } private set { _bestDistributionFit = value; } }
 
     /// <summary>
+    /// Whether only <see cref="R2"/> was calculated, as in the scoring of every training step. The other values are
+    /// placeholders then, so a finished result replaces these statistics by complete ones.
+    /// </summary>
+    internal bool HoldsOnlyR2 { get; private set; }
+
+    private PredictionStatsInputs<T>? _deferredInputs;
+    private bool _fullStatsComputed;
+
+    /// <summary>
     /// Creates a new PredictionStats instance and calculates all prediction metrics.
     /// </summary>
     /// <param name="inputs">The inputs containing actual values, predicted values, and calculation parameters.</param>
@@ -535,15 +545,6 @@ public class PredictionStats<T>
     /// - NumberOfParameters: How many features your model uses
     /// - Other settings that control specific calculations
     /// </remarks>
-    /// <summary>
-    /// Whether only <see cref="R2"/> was calculated, as in the scoring of every training step. The other values are
-    /// placeholders then, so a finished result replaces these statistics by complete ones.
-    /// </summary>
-    internal bool HoldsOnlyR2 { get; private set; }
-
-    private PredictionStatsInputs<T>? _deferredInputs;
-    private bool _fullStatsComputed;
-
     internal PredictionStats(PredictionStatsInputs<T> inputs)
     {
         _numOps = MathHelper.GetNumericOperations<T>();

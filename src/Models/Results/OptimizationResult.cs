@@ -543,15 +543,14 @@ public class OptimizationResult<T, TInput, TOutput>
         };
     }
 
-    // A detector may record a value per observation (Cook's distances) or nested results that hold some. Only single
-    // numbers, and named sets of them, are known not to.
+    // Even named score maps may contain one entry per observation. Keep only scalar statistics.
     private static Dictionary<string, object> DetectorStatistics(Dictionary<string, object>? recorded)
     {
         var kept = new Dictionary<string, object>();
         if (recorded is null) return kept;
         foreach (var entry in recorded)
         {
-            if (entry.Value is T or Dictionary<string, T> or Dictionary<string, double>
+            if (entry.Value is T
                 || entry.Value is not null && entry.Value.GetType().IsPrimitive)
             {
                 kept[entry.Key] = entry.Value;

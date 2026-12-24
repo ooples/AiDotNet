@@ -315,10 +315,11 @@ public partial class AnimateDiffModel<T> : VideoDiffusionModelBase<T>
         int height = 512,
         int? numFrames = null,
         int? fps = null,
-        int numInferenceSteps = 50,
+        int? numInferenceSteps = null,
         double guidanceScale = 7.5,
         int? seed = null)
     {
+        int steps = InferenceSteps(numInferenceSteps);
         if (_conditioner == null)
             throw new InvalidOperationException("Text-to-video generation requires a conditioning module.");
 
@@ -350,7 +351,7 @@ public partial class AnimateDiffModel<T> : VideoDiffusionModelBase<T>
                 promptEmbedding,
                 negativeEmbedding,
                 guidanceScale,
-                numInferenceSteps,
+                steps,
                 seed)
             : GenerateWithSlidingWindow(
                 effectiveNumFrames,
@@ -359,7 +360,7 @@ public partial class AnimateDiffModel<T> : VideoDiffusionModelBase<T>
                 promptEmbedding,
                 negativeEmbedding,
                 guidanceScale,
-                numInferenceSteps,
+                steps,
                 seed);
     }
 

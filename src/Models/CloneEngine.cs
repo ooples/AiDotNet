@@ -176,7 +176,17 @@ public static partial class CloneEngine
 
         var type = source.GetType();
         var plan = CloneRegistry.GetPlan(type);
-        var clone = Construct(type, plan, source);
+        object clone;
+        bool rebuilding = s_isRebuildingModel;
+        s_isRebuildingModel = source is not ModelOptions;
+        try
+        {
+            clone = Construct(type, plan, source);
+        }
+        finally
+        {
+            s_isRebuildingModel = rebuilding;
+        }
         var pending = new List<(ClonePlanEntry Entry, object? Value)>();
 
         foreach (var entry in plan.Entries)
@@ -210,6 +220,15 @@ public static partial class CloneEngine
         RebindSourceBoundOptimizers(source, clone);
         return clone;
     }
+
+    [ThreadStatic]
+    private static bool s_isRebuildingModel;
+
+    /// <summary>
+    /// Whether this thread is inside the constructor of a copy that receives its source's weights afterwards. A model that
+    /// reads published weights in its constructor skips reading them then.
+    /// </summary>
+    internal static bool IsRebuildingModel => s_isRebuildingModel;
 
     /// <summary>
     /// Gives the copy its own optimizer wherever it would otherwise share the source's.

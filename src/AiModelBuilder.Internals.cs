@@ -1357,13 +1357,6 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         }
     }
 
-    private static (IFullModel<T, TInput, TOutput> Model, IOptimizer<T, TInput, TOutput> Optimizer) CreateDistributedPair(
-        IFullModel<T, TInput, TOutput> distributedModel,
-        IOptimizer<T, TInput, TOutput> distributedOptimizer)
-    {
-        return (distributedModel, distributedOptimizer);
-    }
-
     /// <summary>
     /// Computes deep ensemble members and attaches them to the result when deep ensemble uncertainty quantification is enabled.
     /// </summary>
@@ -1399,11 +1392,11 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         }
 
         var ensembleSize = Math.Max(2, options.DeepEnsembleSize);
-        var members = new List<IFullModel<T, TInput, TOutput>>(capacity: ensembleSize);
+        var members = new List<(IFullModel<T, TInput, TOutput> Model, List<int>? Features)>(ensembleSize);
 
         if (result.OptimizationResult.BestSolution != null)
         {
-            members.Add(result.OptimizationResult.BestSolution);
+            members.Add((result.OptimizationResult.BestSolution, result.OptimizationResult.SelectedFeatureIndices));
         }
 
         var baseSeed = options.RandomSeed ?? Environment.TickCount;
@@ -1429,7 +1422,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             }
             if (memberResult.BestSolution != null)
             {
-                members.Add(memberResult.BestSolution);
+                members.Add((memberResult.BestSolution, memberResult.SelectedFeatureIndices));
             }
         }
 

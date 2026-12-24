@@ -99,7 +99,7 @@ public partial class Vevo<T>
         return r;
     }
 
-    private Func<Tensor<T>> Objective(TtsTrainingSample<T> sample, Random random, bool training)
+    internal Func<Tensor<T>> Objective(TtsTrainingSample<T> sample, Random random, bool training)
     {
         Validation.Guard.NotNull(sample);
         var o = _options;
@@ -156,13 +156,15 @@ public partial class Vevo<T>
         var o = _options;
         bool flow = stage == VevoStage.Acoustic;
         double rate = flow ? o.FlowLearningRate : o.LearningRate;
-        int warmup = Math.Max(1, o.WarmupSteps);
+        int warmup = Math.Max(0, o.WarmupSteps), timescale = warmup > 0 ? warmup : 10_000;
         var options = new AdamWOptimizerOptions<T, Tensor<T>, Tensor<T>>
         {
             InitialLearningRate = rate, Beta1 = o.Beta1, Beta2 = o.Beta2, Epsilon = o.Epsilon, WeightDecay = o.WeightDecay,
             EnableGradientClipping = true, MaxGradientNorm = flow ? 0.2 : 1.0,
-            // transformers' get_inverse_sqrt_schedule: 1-indexed linear warm-up (LambdaLRScheduler evaluates step 0 on batch 1), then √(warmup / step).
-            LearningRateScheduler = new LambdaLRScheduler(rate, step => step < warmup ? (step + 1.0) / (warmup + 1.0) : 1.0 / Math.Sqrt((step + 1.0) / warmup)),
+            // transformers' get_inverse_sqrt_schedule, which the trainers use: update n (from 0) has the rate n / warmup, so the
+            // first moves nothing, then sqrt(warmup / n). Without a warm-up the decay starts from a timescale of 10,000 updates.
+            LearningRateScheduler = new LambdaLRScheduler(rate, step => step < warmup ? (double)step / warmup
+                : 1.0 / Math.Sqrt((double)(step + timescale - warmup) / timescale)),
             SchedulerStepMode = SchedulerStepMode.StepPerBatch,
             MaskParameters = Training.TapeTrainingStep<T>.CollectParameters(StageLayers().Cast<ILayer<T>>().ToList(), -1).ToList(),
         };

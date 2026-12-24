@@ -80,7 +80,7 @@ public class TabularGeneratorReferenceIssue3103Tests
             "CopulaGAN" => Fit(new CopulaGANGenerator<double>(arch, new CopulaGANOptions<double>
                 { Seed = 1, EmbeddingDimension = 3, GeneratorDimensions = hidden, DiscriminatorDimensions = disc, PacSize = 2, BatchSize = 10 }), m, cols),
             "DPCTGAN" => Fit(new DPCTGANGenerator<double>(arch, new DPCTGANOptions<double>
-                { Seed = 1, EmbeddingDimension = 3, GeneratorDimensions = hidden, DiscriminatorDimensions = disc, PacSize = 2, BatchSize = 10 }), m, cols),
+                { AllowNonPrivateTraining = true, Seed = 1, EmbeddingDimension = 3, GeneratorDimensions = hidden, DiscriminatorDimensions = disc, PacSize = 2, BatchSize = 10 }), m, cols),
             _ => Fit(new CTABGANPlusGenerator<double>(arch, new CTABGANPlusOptions<double>
                 { Seed = 1, EmbeddingDimension = 3, GeneratorDimensions = hidden, DiscriminatorDimensions = disc, PacSize = 2, BatchSize = 10 }), m, cols),
         };

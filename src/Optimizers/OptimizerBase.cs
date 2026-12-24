@@ -609,8 +609,9 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IRecordsUsedSeed, IOpt
         IFullModel<T, TInput, TOutput> solution,
         OptimizationInputData<T, TInput, TOutput> inputData)
     {
-        string cacheKey = GenerateCacheKey(solution, inputData);
-        var cachedStepData = ModelCache.GetCachedStepData(cacheKey);
+        // Several processes agree on every fitness, so none of them may skip the exchange because of its cache.
+        string? cacheKey = DataParallel is null ? GenerateCacheKey(solution, inputData) : null;
+        var cachedStepData = cacheKey is null ? null : ModelCache.GetCachedStepData(cacheKey);
 
         if (cachedStepData != null)
         {
@@ -655,7 +656,7 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IRecordsUsedSeed, IOpt
         {
             nn?.SetTrainingMode(wasTraining);
         }
-        ModelCache.CacheStepData(cacheKey, stepData);
+        if (cacheKey is not null) ModelCache.CacheStepData(cacheKey, stepData);
 
         return stepData;
     }
@@ -693,7 +694,12 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IRecordsUsedSeed, IOpt
         nnGuard?.SetTrainingMode(false);
         try
         {
-            return PrepareAndEvaluateSolutionCore(solution, inputData);
+            if (DataParallel is not { } processes) return PrepareAndEvaluateSolutionCore(solution, inputData);
+
+            processes.SynchronizeBuffers(solution);
+            var stepData = PrepareAndEvaluateSolutionCore(solution, inputData);
+            stepData.FitnessScore = processes.ShareFitness(stepData.FitnessScore);
+            return stepData;
         }
         finally
         {
@@ -740,6 +746,7 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IRecordsUsedSeed, IOpt
         {
             selectedFeaturesIndices = RandomlySelectFeatures(
                 totalFeatures, Options.MinimumFeatures, Options.MaximumFeatures);
+            if (DataParallel is { } processes) selectedFeaturesIndices = processes.ShareIndices(selectedFeaturesIndices);
         }
 
         // Step 2: Apply feature selection to the model BEFORE we check the cache.
@@ -755,8 +762,8 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IRecordsUsedSeed, IOpt
         }
 
         // Step 3: Generate cache key based on the selected features and check cache
-        string cacheKey = GenerateCacheKey(solution, inputData);
-        var cachedStepData = ModelCache.GetCachedStepData(cacheKey);
+        string? cacheKey = DataParallel is null ? GenerateCacheKey(solution, inputData) : null;
+        var cachedStepData = cacheKey is null ? null : ModelCache.GetCachedStepData(cacheKey);
 
         if (cachedStepData != null)
         {
@@ -839,7 +846,7 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IRecordsUsedSeed, IOpt
                 () => ModelHelper<T, TInput, TOutput>.GetColumnVectors(trainingInput, columns));
         }
 
-        ModelCache.CacheStepData(cacheKey, stepData);
+        if (cacheKey is not null) ModelCache.CacheStepData(cacheKey, stepData);
 
         return stepData;
     }
@@ -2248,6 +2255,16 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IRecordsUsedSeed, IOpt
         bool isLoss,
         (int Patience, double MinDelta)? threshold = null)
     {
+        bool stop = RecordIterationAndDecideToStop(iteration, stepData, isLoss, threshold);
+        return DataParallel?.Any(stop) ?? stop;
+    }
+
+    private bool RecordIterationAndDecideToStop(
+        int iteration,
+        OptimizationStepData<T, TInput, TOutput> stepData,
+        bool isLoss,
+        (int Patience, double MinDelta)? threshold)
+    {
         // Iterations count up within a run, so one that does not follow the last entry starts a new run. Its patience
         // must not be spent against the best of the run before it.
         int recorded = IterationHistoryList.Count;
@@ -3158,6 +3175,22 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IRecordsUsedSeed, IOpt
     /// </para>
     /// </remarks>
     protected virtual IFullModel<T, TInput, TOutput> InitializeWorkingSolution(TInput trainingData)
+    {
+        var solution = PrepareWorkingSolution(trainingData);
+        DataParallel?.Begin(solution, trainingData, ShuffleSeed);
+        return solution;
+    }
+
+    /// <summary>
+    /// The other processes this optimizer trains with, or <c>null</c> when it trains alone. The builder sets it for the
+    /// length of a build.
+    /// </summary>
+    internal DistributedTraining.DataParallelRun<T, TInput, TOutput>? DataParallel { get; set; }
+
+    /// <summary>The configured seed of the batch order, or <c>null</c> without one.</summary>
+    private protected virtual int? ShuffleSeed => null;
+
+    private IFullModel<T, TInput, TOutput> PrepareWorkingSolution(TInput trainingData)
     {
         if (trainingData == null) throw new ArgumentNullException(nameof(trainingData));
 

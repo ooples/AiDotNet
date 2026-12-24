@@ -162,8 +162,8 @@ public class NestedCrossValidator<T, TInput, TOutput> : CrossValidatorBase<T, TI
                 "Ensure the outer cross-validator populates TrainingIndices in FoldResult.");
             var outerTrainX = InputHelper<T, TInput>.GetBatch(X, trainIndices);
             var outerTrainY = InputHelper<T, TOutput>.GetBatch(y, trainIndices);
-            var outerTrainRowData = TrainingRows.Select(rowData, trainIndices);
 
+            var outerTrainRowData = TrainingRows.Select(rowData, trainIndices);
             // Perform inner cross-validation with the optimizer
             var innerResult = Validate(
                 _innerValidator, model, outerTrainX, outerTrainY, optimizer, FoldPreparation, outerTrainRowData);
@@ -174,7 +174,7 @@ public class NestedCrossValidator<T, TInput, TOutput> : CrossValidatorBase<T, TI
             if (prepared is not null)
             {
                 TrainingRows.Train(
-                    bestModel, prepared.TrainingFeatures, prepared.TrainingTargets, RowDataForFold(rowData, trainIndices, prepared));
+                    bestModel, prepared.TrainingFeatures, prepared.TrainingTargets, SelectFoldRows(rowData, trainIndices, prepared));
             }
             else
             {
@@ -271,6 +271,8 @@ public class NestedCrossValidator<T, TInput, TOutput> : CrossValidatorBase<T, TI
             )
             {
                 SurvivalStats = SurvivalStats.TryScore(bestModel, validationFeatures, outerValidationY, validationPredictions)?.SurvivalStats,
+                Preparation = prepared,
+                SelectedFeatures = selectedFeatures?.ToList(),
             };
 
             nestedResults.Add(adjustedFoldResult);

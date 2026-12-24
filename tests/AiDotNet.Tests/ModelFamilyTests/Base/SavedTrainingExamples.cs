@@ -107,7 +107,7 @@ internal static class SavedTrainingExamples
         if (length < ShortestRun) return Finding.CannotJudge;
 
         int tried = 0;
-        for (int start = 0; start + length <= values.Length && tried < MostRuns; start += length)
+        for (int start = 0; start <= values.Length - ShortestRun && tried < MostRuns; start += length)
         {
             double[] run = values.Skip(start).Take(length).ToArray();
             if (!IsVaried(run)) continue;
