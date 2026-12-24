@@ -1,4 +1,5 @@
-﻿using System.IO;
+﻿using System.Linq;
+using System.IO;
 using AiDotNet.Attributes;
 using AiDotNet.Enums;
 using AiDotNet.Helpers;
@@ -100,7 +101,11 @@ public abstract partial class TextConditioningBase<T> : NeuralNetworkBase<T>, IC
         : base(architecture, lossFunction ?? new MeanSquaredErrorLoss<T>())
     {
         Guard.NotNull(tokenizer);
-        if (options is not null) Options = options;
+        if (options is not null)
+        {
+            Options = options;
+            MaxGradNorm = NumOps.FromDouble(options.MaxGradNorm);
+        }
         Tokenizer = tokenizer;
         MaxSequenceLength = maxSequenceLength;
         EmbeddingDimension = embeddingDimension;
@@ -131,11 +136,36 @@ public abstract partial class TextConditioningBase<T> : NeuralNetworkBase<T>, IC
 
     /// <inheritdoc />
     public virtual Tensor<T> Encode(Tensor<T> input) =>
-        EncodeCompiled(input, RunLayerStack);
+        OnEncoded(EncodeCompiled(input, RunLayerStack), input);
 
     /// <inheritdoc />
-    public virtual Tensor<T> EncodeText(Tensor<T> tokenIds, Tensor<T>? attentionMask = null) =>
-        RunLayerStack(tokenIds);
+    /// <remarks>
+    /// <paramref name="attentionMask"/> holds one value per token; zero marks padding, which no token then attends to. An
+    /// encoder that cannot hide padding throws for a mask with a zero in it.
+    /// </remarks>
+    public virtual Tensor<T> EncodeText(Tensor<T> tokenIds, Tensor<T>? attentionMask = null)
+    {
+        Guard.NotNull(tokenIds);
+        return OnEncoded(attentionMask is not null && HidesTokens(attentionMask, tokenIds)
+            ? EncodeMasked(tokenIds, attentionMask)
+            : RunLayerStack(tokenIds), tokenIds);
+    }
+
+    /// <summary>Encodes <paramref name="tokenIds"/> with the zero positions of <paramref name="attentionMask"/> hidden.</summary>
+    private protected virtual Tensor<T> EncodeMasked(Tensor<T> tokenIds, Tensor<T> attentionMask) =>
+        throw new NotSupportedException(
+            $"{GetType().Name} cannot hide padding from its attention. Encode each prompt without padding instead of passing a mask.");
+
+    /// <summary>Called with every encoding before it is returned, and the ids it came from.</summary>
+    private protected virtual Tensor<T> OnEncoded(Tensor<T> encoded, Tensor<T> tokenIds) => encoded;
+
+    private bool HidesTokens(Tensor<T> attentionMask, Tensor<T> tokenIds)
+    {
+        if (attentionMask.Length != tokenIds.Length)
+            throw new ArgumentException(
+                $"The attention mask holds {attentionMask.Length} values for {tokenIds.Length} token ids.", nameof(attentionMask));
+        return TextEncoderMath<T>.HidesAny(attentionMask);
+    }
 
     /// <summary>
     /// PyTorch-style direct forward pass: walk the inherited
@@ -195,7 +225,7 @@ public abstract partial class TextConditioningBase<T> : NeuralNetworkBase<T>, IC
     /// <inheritdoc />
     public virtual Tensor<T> Tokenize(string text)
     {
-        var result = Tokenizer.Encode(text, BuildEncodingOptions());
+        var result = Tokenizer.Encode(PrepareText(text), BuildEncodingOptions());
         return BuildTokenTensor(new List<TokenizationResult> { result });
     }
 
@@ -203,7 +233,7 @@ public abstract partial class TextConditioningBase<T> : NeuralNetworkBase<T>, IC
     public virtual Tensor<T> TokenizeBatch(string[] texts)
     {
         Guard.NotNull(texts);
-        var resultList = Tokenizer.EncodeBatch(new List<string>(texts), BuildEncodingOptions());
+        var resultList = Tokenizer.EncodeBatch(texts.Select(PrepareText).ToList(), BuildEncodingOptions());
         return BuildTokenTensor(resultList);
     }
 
@@ -218,13 +248,16 @@ public abstract partial class TextConditioningBase<T> : NeuralNetworkBase<T>, IC
     {
         var options = BuildEncodingOptions();
         options.Padding = false;
-        var ids = Tokenizer.Encode(text, options).TokenIds;
+        var ids = Tokenizer.Encode(PrepareText(text), options).TokenIds;
         int count = Math.Min(ids.Count, MaxSequenceLength);
         if (count == 0) return null;
         var packed = new int[count];
         ids.CopyTo(0, packed, 0, count);
         return new Tensor<int>(new[] { 1, count }, new Vector<int>(packed)).Cast<T>();
     }
+
+    /// <summary>What the published model does to a prompt before its tokenizer reads it. Nothing, unless overridden.</summary>
+    private protected virtual string PrepareText(string text) => text;
 
     /// <summary>
     /// Per-conditioner encoding options. Subclasses can override to alter
@@ -243,10 +276,19 @@ public abstract partial class TextConditioningBase<T> : NeuralNetworkBase<T>, IC
     /// Packs <see cref="TokenizationResult"/>s into a <c>[batch, seqLen]</c>
     /// token-ID tensor for <see cref="EmbeddingLayer{T}"/>.
     /// </summary>
-    private Tensor<T> BuildTokenTensor(List<TokenizationResult> results)
+    private Tensor<T> BuildTokenTensor(List<TokenizationResult> results) => BuildTokenTensor(results, MaxSequenceLength);
+
+    /// <summary><see cref="TokenizeBatch"/> padded or cut to <paramref name="length"/> tokens, special tokens included.</summary>
+    internal Tensor<T> TokenizeBatch(string[] texts, int length)
+    {
+        var options = BuildEncodingOptions();
+        options.MaxLength = length;
+        return BuildTokenTensor(Tokenizer.EncodeBatch(texts.Select(PrepareText).ToList(), options), length);
+    }
+
+    private static Tensor<T> BuildTokenTensor(List<TokenizationResult> results, int seqLen)
     {
         int batchSize = results.Count;
-        int seqLen = MaxSequenceLength;
         // Token ids are integral: pack them (zero-padded / truncated to seqLen) and convert to T in one bulk cast.
         var tokenIds = new int[batchSize * seqLen];
         for (int b = 0; b < batchSize; b++)

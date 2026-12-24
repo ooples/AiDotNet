@@ -202,6 +202,11 @@
 	  <EmbeddedResource Include="../catalog/v1/index.json" LogicalName="AiDotNet.catalog.v1.index.json" />
 	</ItemGroup>
 
+	<!-- ModelMetadata.VerificationStatus reads these. tools/ModelDone builds them from test results in CI. -->
+	<ItemGroup>
+	  <EmbeddedResource Include="../verification/*.json" LogicalName="AiDotNet.verification.%(Filename).json" />
+	</ItemGroup>
+
 	<!-- Exclude the AiDotNet.Serving project files from this project -->
 	<ItemGroup>
 	  <Compile Remove="AiDotNet.Serving\**\*.cs" />
