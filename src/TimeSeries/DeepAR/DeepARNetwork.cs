@@ -444,10 +444,11 @@ internal sealed class DeepARNetwork<T>
     /// are required when the network has covariates, and <paramref name="items"/> when it has items.
     /// With <paramref name="rowRandoms"/> each history row draws its paths from its own generator (one per row), so a
     /// batch of rows samples exactly what each row would sample alone; otherwise every row shares
-    /// <paramref name="random"/>.
+    /// <paramref name="random"/>. With <paramref name="separatePathStreams"/>, each path takes one seed
+    /// from its row and then draws independently of the number of other paths being evaluated.
     /// </summary>
     public double[][][] Sample(double[,] history, double[,,]? historyCovariates, double[,,]? futureCovariates, int horizon, int samples,
-        Random random, int[]? items = null, Random[]? rowRandoms = null)
+        Random random, int[]? items = null, Random[]? rowRandoms = null, bool separatePathStreams = false)
     {
         if (rowRandoms is not null && rowRandoms.Length != history.GetLength(0))
             throw new ArgumentException($"Supply one generator per history row ({history.GetLength(0)}).", nameof(rowRandoms));
@@ -482,9 +483,14 @@ internal sealed class DeepARNetwork<T>
         var rowEmbedding = embedding is null ? null : Repeat(embedding);
         var rowScale = new double[rows];
         var last = new double[rows];
+        var streams = new Random[rows];
         for (int b = 0; b < batch; b++)
             for (int s = 0; s < samples; s++)
             {
+                // A path owns all draws for its horizon, including rejection sampling. Allocate
+                // only the current batch's streams and preserve the default forecaster's sequence.
+                var source = rowRandoms is null ? random : rowRandoms[b];
+                streams[b * samples + s] = separatePathStreams ? RandomHelper.CreateSeededRandom(source.Next()) : source;
                 rowScale[b * samples + s] = scale[b];
                 last[b * samples + s] = history[b, length];
             }
@@ -512,7 +518,7 @@ internal sealed class DeepARNetwork<T>
             for (int r = 0; r < rows; r++)
             {
                 double draw = Draw(NumOps.ToDouble(p.A[r, 0]), NumOps.ToDouble(p.B[r, 0]), p.C is null ? 0 : NumOps.ToDouble(p.C[r, 0]),
-                    rowRandoms is null ? random : rowRandoms[r / samples]);
+                    streams[r]);
                 result[r / samples][r % samples][h] = draw;
                 last[r] = draw;
             }

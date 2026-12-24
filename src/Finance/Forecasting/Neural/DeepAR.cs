@@ -97,7 +97,9 @@ public partial class DeepAR<T> : ForecastingModelBase<T>, ITrainingObjectiveProv
         => _options is { CovariateSize: > 0 }
             ? base.GetInputShapeConstraint() with
             {
-                ExactAxisSizes = new[] { 0, SequenceLength + PredictionHorizon, NumFeatures + _options.CovariateSize },
+                // With age enabled, Batched accepts either a supplied age column or a counted age.
+                // Keep the time axis fixed and let Batched check those two feature widths.
+                ExactAxisSizes = new[] { 0, SequenceLength + PredictionHorizon, _options.UseAgeFeature ? 0 : NumFeatures + _options.CovariateSize },
             }
             : base.GetInputShapeConstraint();
 
@@ -350,9 +352,10 @@ public partial class DeepAR<T> : ForecastingModelBase<T>, ITrainingObjectiveProv
         for (int r = 0; r < paths.Length; r++) paths[r] = new List<double[]>(samples);
         for (int drawn = 0; drawn < samples; drawn += perBatch)
         {
-            // Each row's generator goes on where the last batch left it.
+            // With an explicit seed, each row consumes one seed per path in order across batches.
             var batch = Network.Sample(
-                rows, past, future, horizon, Math.Min(perBatch, samples - drawn), InferenceRandom(), items, randoms);
+                rows, past, future, horizon, Math.Min(perBatch, samples - drawn), InferenceRandom(), items, randoms,
+                separatePathStreams: sampling?.Seed is not null);
             for (int r = 0; r < paths.Length; r++) paths[r].AddRange(batch[r]);
         }
 

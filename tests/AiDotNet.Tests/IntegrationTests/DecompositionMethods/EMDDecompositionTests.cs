@@ -31,6 +31,20 @@ public class EMDDecompositionTests
     }
 
     [Fact]
+    public void Multivariate_trend_preserves_small_observations_across_a_large_range()
+    {
+        double[] observations = [0, 1, 1e17];
+        var fit = new EMDDecomposition<double>(new Vector<double>(observations), new EMDDecompositionOptions<double>
+        {
+            Algorithm = EMDAlgorithmType.Multivariate,
+            MultivariateSeries = new Matrix<double>(observations.Length, 1)
+        });
+
+        Assert.Empty(fit.IntrinsicModeFunctions);
+        Assert.Equal(observations, Part(fit, DecompositionComponentType.Trend));
+    }
+
+    [Fact]
     public void A_large_constant_companion_cannot_hide_an_oscillation_or_change_its_level()
     {
         var y = new[] { 0.0, 2, 0, 2, 0, 2, 0 };

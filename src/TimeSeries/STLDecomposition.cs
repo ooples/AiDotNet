@@ -628,6 +628,11 @@ public partial class STLDecomposition<T> : TimeSeriesModelBase<T>
         double factor = HolidayFactor(date);
         if (_dayOfWeekFactors.Length > 0) factor *= _dayOfWeekFactors[(int)date.DayOfWeek];
         if (_monthOfYearFactors.Length > 0) factor *= _monthOfYearFactors[date.Month - 1];
+        if (double.IsNaN(factor) || double.IsInfinity(factor) || factor <= 0.0)
+        {
+            throw new ArgumentException(
+                $"The combined calendar factor for {date:yyyy-MM-dd} must be finite and positive. Rescale the calendar factors.");
+        }
         return factor;
     }
 

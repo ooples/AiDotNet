@@ -131,6 +131,41 @@ public sealed class DeepARForecasterCovariateTests
     }
 
     [Fact]
+    public void Predict_AcceptsBothAgeLayoutsAndRejectsOtherWidths()
+    {
+        using var model = Model(1, 1, true);
+        var counted = model.Predict(Input(1, 1));
+        Assert.Equal(new[] { 2, Horizon, 1 }, counted.Shape.ToArray());
+        Assert.Equal(counted.ToArray(), model.Predict(Input(1, 1, withAge: true)).ToArray());
+        Assert.ThrowsAny<ArgumentException>(() => model.Predict(Input(1, 0)));
+        Assert.ThrowsAny<ArgumentException>(() => model.Predict(Input(1, 3)));
+    }
+
+    [Theory]
+    [InlineData("Gaussian")]
+    [InlineData("StudentT")]
+    [InlineData("NegativeBinomial")]
+    public void SeededPaths_AreIndependentOfTheBatchLimit(string likelihood)
+    {
+        var options = Options(1, true);
+        options.LikelihoodType = likelihood;
+        using var model = new DeepAR<double>(new NeuralNetworkArchitecture<double>(
+            InputType.OneDimensional, NeuralNetworkTaskType.Regression, inputSize: 2, outputSize: 2), options);
+        var input = Input(2, 1);
+        for (int b = 0; b < 2; b++)
+            for (int t = 0; t < Length; t++)
+                for (int s = 0; s < 2; s++) input[b, t, s] = Math.Round(input[b, t, s]);
+
+        double[] Draw(int batch, int seed = 31) => model.SampleQuantiles(input, Horizon, new[] { 0.1, 0.5, 0.9 },
+            new ForecastSamplingOptions { Samples = 11, MaxPathsPerBatch = batch, Seed = seed }).ToArray();
+
+        double[] all = Draw(11);
+        Assert.Equal(all, Draw(1));
+        Assert.Equal(all, Draw(4)); // Uneven final batch.
+        Assert.NotEqual(all, Draw(4, 32));
+    }
+
+    [Fact]
     public void AnAgeColumn_ReplacesTheCountedAge()
     {
         using var model = Model(1, 1, true);

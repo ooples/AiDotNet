@@ -137,6 +137,37 @@ public class STLOptionsTests
             new[] { -15.888880464270333, 16.987940109006562, 0.16113292837489468, 25.030280913758773, -24.05123948735775 });
     }
 
+    [Theory]
+    [InlineData(1e200)]
+    [InlineData(1e-200)]
+    public void Combined_calendar_factors_must_not_overflow_or_underflow(double multiplier)
+    {
+        var error = Assert.Throws<ArgumentException>(() => Fit(o =>
+        {
+            o.StartDate = Start;
+            o.AdjustForDayOfWeek = o.AdjustForMonthOfYear = true;
+            o.DayOfWeekFactors = new Vector<double>(Enumerable.Repeat(multiplier, 7).ToArray());
+            o.MonthOfYearFactors = new Vector<double>(Enumerable.Repeat(multiplier, 12).ToArray());
+        }));
+        Assert.Contains("combined calendar factor", error.Message);
+    }
+
+    [Fact]
+    public void A_forecast_holiday_cannot_overflow_an_estimated_weekday_factor()
+    {
+        const int count = 700;
+        var holiday = Start.AddDays(count + 2); // Friday has a factor above one.
+        var model = Fit(o =>
+        {
+            o.StartDate = Start;
+            o.AdjustForDayOfWeek = o.AdjustForHolidays = true;
+            o.Holidays = new Dictionary<DateTime, double> { [holiday] = double.MaxValue };
+        }, Series(t => WeekdayFactors[(int)Start.AddDays(t).DayOfWeek], count));
+
+        var error = Assert.Throws<ArgumentException>(() => Ahead(model, 3, count));
+        Assert.Contains("combined calendar factor", error.Message);
+    }
+
     [Fact]
     public void Given_weekday_factors_are_divided_out_and_put_back()
     {
