@@ -885,12 +885,13 @@ public static partial class CompiledTapeTrainingStep<T>
         _configuredOptimizerConfig = contract.Configuration;
     }
 
-    // The clip and the coefficients of the running plan are updated only after every invariant passed.
+    // Ordinary compiled steps can install new coefficients. A declared graph break borrows the
+    // committed optimizer and must check its existing coefficients before running the objective.
     private static bool TryPreflightOptimizer(OptimizerContract current, double clip, bool updateClip,
-        bool newSelectionLifecycle = false)
+        bool newSelectionLifecycle = false, bool declaredBreak = false)
     {
         if (_configuredPlan is null) return true;
-        if (CurrentState.optimizerContract is { } running && !running.Configuration.Equals(current.Configuration)
+        if (!declaredBreak && CurrentState.optimizerContract is { } running && !running.Configuration.Equals(current.Configuration)
             && running.MatchesExceptCoefficients(current, compareParameters: !newSelectionLifecycle))
             TryChangePlanCoefficients(running.WithCoefficientsOf(current));
         if (CurrentState.optimizerContract is not { } configured || !configured.Matches(current, compareParameters: !newSelectionLifecycle))
@@ -957,7 +958,7 @@ public static partial class CompiledTapeTrainingStep<T>
                 config.Int8MinQuantizedLength, config.Extras,
                 l2, l2AfterClip && l2 > 0);
             if (_configuredPlan is not AiDotNet.Tensors.Engines.Compilation.CompiledTrainingPlan<T>
-                || !TryPreflightOptimizer(contract, clip, updateClip: false))
+                || !TryPreflightOptimizer(contract, clip, updateClip: false, declaredBreak: true))
             {
                 _lastFallbackException ??= new InvalidOperationException("A declared graph break requires a configured optimizer.");
                 return false;
@@ -975,7 +976,7 @@ public static partial class CompiledTapeTrainingStep<T>
                     trained[parameter] = gradient;
             bool reached = trained.Count > 0;
             request.OnGradients?.Invoke(trained);
-            if (!TryPreflightOptimizer(contract, clip, updateClip: true)
+            if (!TryPreflightOptimizer(contract, clip, updateClip: true, declaredBreak: true)
                 || !TryApplyGradientsThroughConfiguredPlan(trained)) return false;
             EagerTrainingLog.RecordGradients(reached);
             CurrentState.closureState?.RecordOutsidePlanStep(request.GraphBreakReason);
