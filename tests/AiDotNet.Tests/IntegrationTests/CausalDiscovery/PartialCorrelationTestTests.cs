@@ -7,6 +7,38 @@ namespace AiDotNet.Tests.IntegrationTests.CausalDiscovery;
 /// <summary>The partial-correlation test on the columns of a table; exact cases worked out by hand.</summary>
 public class PartialCorrelationTestTests
 {
+    [Theory]
+    [InlineData(0.0)]
+    [InlineData(1.0)]
+    public void OrthogonalConditionWithTinySpread_PreservesIdenticalResiduals(double offset)
+    {
+        const double delta = 1.0 / 140737488355328.0; // 2^-47
+        var rows = new double[8 * 3];
+        for (int i = 0; i < 8; i++)
+        {
+            rows[3 * i] = rows[3 * i + 1] = i % 4 < 2 ? -1 : 1;
+            rows[3 * i + 2] = offset + (i % 2 == 0 ? delta : -delta);
+        }
+        var test = new PartialCorrelationTest(rows, 8, 3);
+        Assert.Equal((1.0, 0.0), test.Test(0, 1, new[] { 2 }));
+        // Conditioning on the duplicate itself leaves exactly zero residual for the first variable.
+        Assert.Equal((0.0, 1.0), test.Test(0, 2, new[] { 1 }));
+    }
+
+    [Fact]
+    public void Regression_LargeInterceptDoesNotHideTheSlope()
+    {
+        var rows = new double[10];
+        for (int i = 0; i < 5; i++)
+        {
+            rows[2 * i] = i - 2;
+            rows[2 * i + 1] = 1e14 + (2 * (i - 2));
+        }
+        var statistics = new GaussianStatistics(rows, 5, 2);
+        Assert.False(statistics.IsConstant(1));
+        Assert.Equal(2.0, statistics.RegressionCoefficients(1, new[] { 0 })[0], 12);
+    }
+
     private static void AssertClose(double statistic, double pValue, (double Statistic, double PValue) actual)
     {
         Assert.Equal(statistic, actual.Statistic, 12);

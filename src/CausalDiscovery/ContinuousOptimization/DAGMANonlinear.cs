@@ -163,6 +163,8 @@ public class DAGMANonlinear<T> : ContinuousOptimizationBase<T>
         InitializeMLPParameters(d, _hiddenSize);
 
         double mu = INITIAL_MU;
+        // As in dagma.nonlinear, later stages reuse the rate of a successful retry.
+        // An exhausted stage throws before its rate or weights can propagate.
         double learningRate = _learningRate;
         _lastIterations = 0;
         for (int stage = 0; stage < STAGES; stage++)
@@ -178,13 +180,16 @@ public class DAGMANonlinear<T> : ContinuousOptimizationBase<T>
                 (_W1, _b1, _W2, _b2) = start;
                 learningRate *= 0.5;
                 decay = true;
-                if (learningRate < SMALLEST_LEARNING_RATE) break;
+                if (learningRate < SMALLEST_LEARNING_RATE)
+                    throw new InvalidOperationException($"DAGMA Nonlinear could not stay in the domain at stage {stage + 1}.");
             }
 
             mu *= MU_FACTOR;
         }
 
         var final = ComputeObjectiveAndGradients(data, 1);
+        if (!ValidObjective(final.H, final.Objective))
+            throw new InvalidOperationException("DAGMA Nonlinear could not evaluate the final graph.");
         _lastH = final.H;
         _lastLoss = final.Objective - final.H;
 
@@ -209,7 +214,7 @@ public class DAGMANonlinear<T> : ContinuousOptimizationBase<T>
         for (int i = 0; i < iterations; i++)
         {
             var step = ComputeObjectiveAndGradients(data, mu);
-            if (step.H < 0) return false;
+            if (!ValidObjective(step.H, step.Objective)) return false;
 
             _lastIterations++;
             double correction1 = 1 - Math.Pow(ADAM_BETA1, i + 1), correction2 = 1 - Math.Pow(ADAM_BETA2, i + 1);
@@ -231,8 +236,14 @@ public class DAGMANonlinear<T> : ContinuousOptimizationBase<T>
             previous = step.Objective;
         }
 
-        return true;
+        // The loop inspected the parameters before updating them. Validate the saved candidate too,
+        // including when a single step was requested or the convergence check ended the loop.
+        var candidate = ComputeObjectiveAndGradients(data, mu);
+        return ValidObjective(candidate.H, candidate.Objective);
     }
+
+    private static bool ValidObjective(double h, double objective)
+        => h >= 0 && !double.IsInfinity(h) && !double.IsNaN(objective) && !double.IsInfinity(objective);
 
     #endregion
 

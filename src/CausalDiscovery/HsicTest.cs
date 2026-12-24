@@ -63,10 +63,12 @@ internal static class HsicTest
             Samples = columns[0].Length;
             RowMeans = new double[Samples];
             _buffer = Array.Empty<double>();
-            double median = MedianDistance();
-            IsConstant = !(median > 0);
+            IsConstant = columns.All(column => column.All(value => value == column[0]));
             if (IsConstant) return;
 
+            double median = MedianDistance();
+            if (!(median > 0) || double.IsInfinity(median) || double.IsInfinity(1 / median))
+                throw new InvalidOperationException("Cannot estimate a finite HSIC bandwidth. Rescale the data.");
             _factor = -1 / median;
             bool store = Samples <= StoredSamples;
             var stored = store ? new double[Samples * (Samples - 1) / 2] : Array.Empty<double>();
@@ -137,10 +139,17 @@ internal static class HsicTest
             for (int i = 0; i < Math.Min(Samples, WidthSamples); i++)
                 for (int j = 0; j < i; j++)
                     if (Distance(i, j) is > 0 and var distance) distances.Add(distance);
-            if (distances.Count == 0) return 0;
+            // A constant prefix says nothing about the remaining observations. In that case use distances
+            // from the first sample to every other sample to obtain a bandwidth in linear time.
+            if (distances.Count == 0)
+            {
+                for (int i = WidthSamples; i < Samples; i++)
+                    if (Distance(i, 0) is > 0 and var distance) distances.Add(distance);
+                if (distances.Count == 0) return 0;
+            }
             distances.Sort();
             int middle = distances.Count / 2;
-            return distances.Count % 2 == 1 ? distances[middle] : (distances[middle - 1] + distances[middle]) / 2;
+            return distances.Count % 2 == 1 ? distances[middle] : (distances[middle - 1] / 2) + (distances[middle] / 2);
         }
     }
 }

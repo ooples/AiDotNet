@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Threading.Tasks;
@@ -22,6 +23,70 @@ namespace AiDotNet.Tests.IntegrationTests.CausalDiscovery;
 /// </summary>
 public class CausalDiscoveryReferenceTests
 {
+    private sealed class TwoColliderTest : IIndependenceTest
+    {
+        public int Variables => 6;
+        public double PValue(int i, int j, int[] given, int count)
+            => i == 0 && j == 1 && count == 2 && given.Take(count).Contains(2) && given.Take(count).Contains(4) ? 1 : 0;
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void PossibleDSep_FollowsTheActualEdgeAfterEachCollider(bool orderIndependent)
+    {
+        // The only separating set for 0-1 contains 2 and 4. Reaching 4 requires 0 -> 2 <-> 3 <- 4.
+        // The circles on 3-5-4 let 3 be a possible ancestor of 4.
+        var marks = new EdgeEndpoint[6, 6];
+        marks[0, 1] = marks[1, 0] = EdgeEndpoint.Circle;
+        marks[0, 2] = marks[2, 3] = marks[3, 2] = marks[4, 3] = EdgeEndpoint.Arrow;
+        marks[2, 0] = marks[3, 4] = EdgeEndpoint.Tail;
+        marks[3, 5] = marks[5, 3] = marks[4, 5] = marks[5, 4] = EdgeEndpoint.Circle;
+        var separators = new Dictionary<(int, int), HashSet<int>>();
+        var graph = new FCIAlgorithm<double>.Pag(marks, separators, new TwoColliderTest(), new EdgeKnowledge(null, null),
+            0.05, 2, int.MaxValue, orderIndependent, false);
+        graph.RemoveEdgesByPossibleDSep();
+        Assert.Equal(EdgeEndpoint.None, marks[0, 1]);
+        Assert.Equal(EdgeEndpoint.None, marks[1, 0]);
+        Assert.True(separators[(0, 1)].SetEquals(new[] { 2, 4 }));
+    }
+
+    private sealed class ScoringProbe : ScoreBasedBase<double>
+    {
+        public override string Name => nameof(ScoringProbe);
+
+        public double Score(Matrix<double> data) => ComputeBIC(data, 0, new());
+
+        protected override Matrix<double> DiscoverStructureCore(Matrix<double> data)
+        {
+            _ = Score(data);
+            throw new InvalidOperationException("Simulate failure after statistics are cached.");
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ScoringOutsideDiscovery_SeesInPlaceEditsEvenAfterFailure(bool failFirst)
+    {
+        var data = new Matrix<double>(new double[,] { { -1, 0 }, { -1, 1 }, { 1, 0 }, { 1, 1 } });
+        var probe = new ScoringProbe();
+        double before = probe.Score(data);
+        if (failFirst) Assert.Throws<InvalidOperationException>(() => probe.DiscoverStructure(data));
+        for (int i = 0; i < data.Rows; i++) data[i, 0] *= 2;
+        Assert.Equal(before - 4 * Math.Log(4), probe.Score(data), 12);
+    }
+
+    [Fact]
+    public void KernelIndependence_DetectsVariationAtLargeOffsets()
+    {
+        const double offset = 1125899906842624.0; // 2^50
+        var data = new double[128];
+        for (int i = 0; i < 64; i++) data[2 * i] = data[2 * i + 1] = offset + (i % 2 == 0 ? 1 : -1);
+        var test = new KernelIndependence(data, 64, 2);
+        Assert.InRange(test.PValue(0, 1, Array.Empty<int>(), 0), 0.0, 0.001);
+    }
+
     private static readonly Lazy<JObject> Fixture = new(() => JObject.Parse(File.ReadAllText(Path.Combine(
         AppContext.BaseDirectory, "IntegrationTests", "CausalDiscovery", "ReferenceData",
         "causal_discovery_reference.json"))));
@@ -332,7 +397,11 @@ public class CausalDiscoveryReferenceTests
     {
         await Task.Yield();
         var data = Data(Item(Item(Fixture.Value, "lagged"), 0));
-        var graph = new GrangerCausalityAlgorithm<double>().DiscoverStructure(data);
+        var algorithm = new GrangerCausalityAlgorithm<double>();
+        var graph = algorithm.DiscoverStructure(data);
         Assert.Throws<InvalidOperationException>(() => graph.ComputeInterventionalDistribution(0, 1.0, 1, data));
+        var summary = Assert.IsType<LaggedCausalGraph<double>>(algorithm.LaggedGraph).ToSummaryGraph();
+        Assert.Throws<InvalidOperationException>(() => summary.ComputeInterventionalDistribution(0, 1.0, 1, data));
+        Assert.Throws<InvalidOperationException>(() => summary.GetErrorIndependencePValues(data));
     }
 }

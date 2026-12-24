@@ -687,6 +687,7 @@ public class CausalGraph<T>
             for (int i = 0; i < n; i++) error[i] = values[(i * d) + j];
             for (int source = 0; source < d; source++)
             {
+                if (source == j) continue;
                 double weight = weights[(source * d) + j];
                 if (weight == 0) continue;
                 if (_sourceMarks[source, j] != EdgeEndpoint.Tail || _targetMarks[source, j] != EdgeEndpoint.Arrow)
@@ -694,6 +695,8 @@ public class CausalGraph<T>
                 for (int i = 0; i < n; i++) error[i] -= weight * values[(i * d) + source];
             }
 
+            if (error.Any(v => double.IsNaN(v) || double.IsInfinity(v)))
+                throw new InvalidOperationException($"Non-finite residuals for {FeatureNames[j]}. Check the edge weights and data scale.");
             kernels[j] = new HsicTest.Kernel(error);
         }
 

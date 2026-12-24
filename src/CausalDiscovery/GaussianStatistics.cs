@@ -3,6 +3,45 @@ using AiDotNet.Tensors.Engines;
 
 namespace AiDotNet.CausalDiscovery;
 
+/// <summary>Centres one column without losing small differences to a large common offset.</summary>
+internal static class CausalColumns
+{
+    /// <summary>
+    /// Writes a centred column divided by the returned scale. Zero denotes an exactly constant column.
+    /// The output can alias the input for a single column.
+    /// </summary>
+    internal static double Center(double[] data, int stride, int index, double[] column)
+    {
+        double low = data[index], high = low;
+        for (int i = 1; i < column.Length; i++)
+        {
+            double value = data[(i * stride) + index];
+            low = Math.Min(low, value);
+            high = Math.Max(high, value);
+        }
+
+        if (low == high)
+        {
+            Array.Clear(column, 0, column.Length);
+            return 0;
+        }
+
+        // Subtract the endpoint nearest zero before scaling. If the range crosses zero, subtracting
+        // either endpoint could overflow, so use zero itself. The scaled samples lie in [-1, 1].
+        double origin = low > 0 ? low : high < 0 ? high : 0;
+        double scale = Math.Max(high - origin, origin - low);
+        double sum = 0;
+        for (int i = 0; i < column.Length; i++)
+        {
+            column[i] = (data[(i * stride) + index] - origin) / scale;
+            sum += column[i];
+        }
+        double mean = sum / column.Length;
+        for (int i = 0; i < column.Length; i++) column[i] -= mean;
+        return scale;
+    }
+}
+
 /// <summary>
 /// The correlation matrix and the column scales of a data set, from which every linear-Gaussian quantity a structure
 /// search needs (partial correlations, Fisher-z p-values, residual variances, regression coefficients) follows
@@ -45,29 +84,23 @@ internal sealed class GaussianStatistics : IIndependenceTest
 
         // Columns with unit sum of squares; dividing by the largest deviation first keeps the squares finite.
         var unit = new double[values.Length];
+        var column = new double[samples];
         for (int j = 0; j < variables; j++)
         {
-            double mean = 0;
-            for (int i = 0; i < samples; i++) mean += values[i * variables + j] / samples;
-
-            double largest = 0;
-            for (int i = 0; i < samples; i++)
-                largest = Math.Max(largest, Math.Abs(values[i * variables + j] - mean));
-
-            // The mean of a constant column is only accurate to rounding.
-            if (largest <= 1e-13 * Math.Abs(mean)) continue;
+            double scale = CausalColumns.Center(values, variables, j, column);
+            if (scale == 0) continue;
 
             double squares = 0;
             for (int i = 0; i < samples; i++)
             {
-                double deviation = (values[i * variables + j] - mean) / largest;
+                double deviation = column[i];
                 unit[i * variables + j] = deviation;
                 squares += deviation * deviation;
             }
 
             double norm = Math.Sqrt(squares);
             for (int i = 0; i < samples; i++) unit[i * variables + j] /= norm;
-            _scale[j] = largest * (norm / Math.Sqrt(samples));
+            _scale[j] = scale * (norm / Math.Sqrt(samples));
         }
 
         var engine = AiDotNetEngine.Current;

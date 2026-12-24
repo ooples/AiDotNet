@@ -69,6 +69,53 @@ public class ContinuousOptimizationCausalDiscoveryTests
         CausalDiscoveryTestHelper.AssertGraphAPIConsistency(graph);
     }
 
+    [Theory(Timeout = 30000)]
+    [InlineData(double.NaN)]
+    [InlineData(double.PositiveInfinity)]
+    [InlineData(double.NegativeInfinity)]
+    public async Task DAGMA_RejectsNonFinitePenalties(double penalty)
+    {
+        await Task.Yield();
+        var options = new CausalDiscoveryOptions { SparsityPenalty = penalty };
+        Assert.Throws<ArgumentOutOfRangeException>(() => new DAGMALinear<double>(options));
+        Assert.Throws<ArgumentOutOfRangeException>(() => new DAGMANonlinear<double>(options));
+    }
+
+    [Fact(Timeout = 30000)]
+    public async Task DAGMALinear_StopsOnCovarianceOverflow()
+    {
+        await Task.Yield();
+        var data = new Matrix<double>(new double[,] { { 1e200, 1 }, { -1e200, -1 }, { 0, 2 } });
+        var algorithm = new DAGMALinear<double>(new CausalDiscoveryOptions { MaxIterations = 1 });
+        Assert.Throws<InvalidOperationException>(() => algorithm.DiscoverStructure(data, new[] { "x", "y" }));
+    }
+
+    [Fact(Timeout = 30000)]
+    public async Task DAGMANonlinear_ExhaustedStageDoesNotReturnAGraph()
+    {
+        await Task.Yield();
+        // No reduction of the learning rate can produce a finite loss for this data.
+        var data = new Matrix<double>(new double[,] { { 1e200, 1 }, { -1e200, -1 }, { 0, 2 } });
+        var algorithm = new DAGMANonlinear<double>(new CausalDiscoveryOptions { LearningRate = 1e-10, MaxIterations = 1 });
+        var error = Assert.Throws<InvalidOperationException>(() => algorithm.DiscoverStructure(data, new[] { "x", "y" }));
+        Assert.Contains("stage 1", error.Message);
+    }
+
+    [Fact(Timeout = 30000)]
+    public async Task DAGMANonlinear_ValidatesTheLastUpdateOfASingleStepStage()
+    {
+        await Task.Yield();
+        var algorithm = new DAGMANonlinear<double>(new CausalDiscoveryOptions
+        {
+            LearningRate = 1, MaxIterations = 1, Seed = 7
+        });
+        algorithm.DiscoverStructure(CreateSyntheticData(), FeatureNames);
+        var info = algorithm.GetLastRunInfo();
+        // The first large step leaves the domain. Four accepted stages require at least one retry.
+        Assert.True(info.Iterations > 4);
+        Assert.InRange(info.FinalH, 0.0, double.MaxValue);
+    }
+
     [Fact(Timeout = 120000)]
     public async Task DAGMALinear_FindsCausalStructure()
     {
