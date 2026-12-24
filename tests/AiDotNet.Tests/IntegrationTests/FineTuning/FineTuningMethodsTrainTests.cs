@@ -7,11 +7,13 @@ using System.Reflection;
 using System.Threading;
 using System.Threading.Tasks;
 using AiDotNet.CheckpointManagement;
+using AiDotNet.Configuration;
 using AiDotNet.Data.Loaders;
 using AiDotNet.Enums;
 using AiDotNet.FineTuning;
 using AiDotNet.Interfaces;
 using AiDotNet.LoRA;
+using AiDotNet.LoRA.Adapters;
 using AiDotNet.Models;
 using AiDotNet.Models.Options;
 using AiDotNet.NeuralNetworks;
@@ -106,20 +108,52 @@ public class FineTuningMethodsTrainTests
         Assert.Contains("ConfigureTokenizer", error.Message);
     }
 
-    [Fact(Timeout = 120000)]
-    public async Task ConfigureLoRA_HoldsForFineTuning_TheFrozenWeightsStay()
+    [Theory(Timeout = 120000)]
+    [InlineData(false)]
+    [InlineData(true)]   // QLoRA
+    public async Task ConfigureLoRA_HoldsForFineTuning_TheFrozenWeightsStay(bool compressedBase)
     {
         var task = Classification();
         var start = new Start();
         var built = (NeuralNetworkBase<double>)await Build(task, Preference(task), start,
-            builder => builder.ConfigureLoRA(new DefaultLoRAConfiguration<double>(rank: 2, alpha: 4)));
+            builder => builder.ConfigureLoRA(new DefaultLoRAConfiguration<double>(rank: 2, alpha: 4,
+                loraAdapter: compressedBase ? new QLoRAAdapter<double>(Prototype(), rank: 2) : null)));
         var before = (NeuralNetworkBase<double>)(start.Model ?? throw new InvalidOperationException("No starting model."));
         var trainable = built.CollectTrainableParameters();
         double moved = LargestChange(Join(before.CollectTrainableParameters()), Join(trainable));
         int changed = start.Weights.Zip(built.GetParameters().ToArray(), (a, b) => a != b).Count(different => different);
+        if (compressedBase) Assert.Contains(built.Layers, layer => layer is QLoRAAdapter<double>);
         Assert.True(moved > 0, "The adapters didn't learn.");
         Assert.True(changed <= trainable.Sum(tensor => tensor.Length) && changed < start.Weights.Length,
             $"{changed} of {start.Weights.Length} weights changed, {trainable.Sum(tensor => tensor.Length)} are trainable.");
+    }
+
+    /// <summary>Batches differ from step to step, so a compiled step that kept its first batch would end elsewhere.</summary>
+    [Theory(Timeout = 300000)]
+    [InlineData(FineTuningMethodType.DPO)]
+    [InlineData(FineTuningMethodType.KTO)]
+    [InlineData(FineTuningMethodType.RRHF)]
+    public async Task ConfigureJitCompilation_GivesTheSameWeights(FineTuningMethodType method)
+    {
+        var task = Text();
+        var network = task.Network();
+        network.Predict(new Tensor<double>(new[] { 1.0 }, new[] { 1, 1 }));   // creates the weights
+        var weights = network.GetParameters();
+        async Task<double[]> Train(JitCompilationConfig compilation)
+        {
+            network = task.Network();
+            network.Predict(new Tensor<double>(new[] { 1.0 }, new[] { 1, 1 }));
+            network.SetParameters(weights);
+            var same = new Problem { Network = () => network, X = task.X, Y = task.Y };
+            var built = await Build(same, new FineTuningConfiguration<double, Tensor<double>, Tensor<double>>
+            {
+                Enabled = true, Options = Options(method), TrainingData = DataFor(method, task),
+            }, new Start(), builder => builder.ConfigureJitCompilation(compilation));
+            return built.GetParameters().ToArray();
+        }
+
+        double largest = LargestChange(await Train(JitCompilationConfig.Disabled), await Train(JitCompilationConfig.Default));
+        Assert.True(largest < 1e-9, $"Largest difference {largest:R}");
     }
 
     [Fact(Timeout = 120000)]
@@ -291,6 +325,13 @@ public class FineTuningMethodsTrainTests
         if (values.All(v => v >= 0) && Math.Abs(values.Sum() - 1) < 1e-6) return values.Select(v => Math.Log(Math.Max(v, 1e-300))).ToArray();
         double largest = values.Max(), total = Math.Log(values.Sum(v => Math.Exp(v - largest))) + largest;
         return values.Select(v => v - total).ToArray();
+    }
+
+    private static DenseLayer<double> Prototype()
+    {
+        var layer = new DenseLayer<double>(Classes);
+        layer.Forward(new Tensor<double>(new[] { 1, Features }));   // gives it its input size
+        return layer;
     }
 
     private static double LargestChange(double[] a, double[] b) => a.Zip(b, (x, y) => Math.Abs(x - y)).Max();
