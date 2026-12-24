@@ -78,6 +78,9 @@ internal sealed class ProphetDesign
 
     internal double ChangepointPrior { get; private set; }
 
+    /// <summary>The time of the first training row, whether or not it had a value.</summary>
+    internal double Origin { get; private set; }
+
     /// <summary>How far apart most training rows are.</summary>
     internal double Spacing { get; private set; }
 
@@ -155,15 +158,16 @@ internal sealed class ProphetDesign
         int n = y.Length;
 
         design.Start = time[0];
+        design.Origin = input[0].Min();
         design.Span = time[n - 1] - time[0];
         if (!(design.Span > 0.0)) throw new ArgumentException("Prophet needs observations at two different times at least.");
         design.LearnScale(settings, columns, y, logistic);
-        design.LearnRegressors(settings, columns);
+        design.LearnRegressors(settings, columns, kept);
         design.LearnSeasons(settings, time);
         design.LearnHolidays(settings, time);
         design.LearnChangepoints(settings, time);
 
-        Rows rows = design.Prepare(columns);
+        Rows rows = design.Prepare(columns, kept);
         double[] scaled = new double[n];
         for (int i = 0; i < n; i++) scaled[i] = (y[i] - rows.Floor[i]) / design.Scale;
         return (design, rows, scaled);
@@ -217,12 +221,12 @@ internal sealed class ProphetDesign
         if (!(Scale > 0.0)) Scale = 1.0;
     }
 
-    private void LearnRegressors(ProphetSettings settings, double[][] columns)
+    private void LearnRegressors(ProphetSettings settings, double[][] columns, int[] originalRows)
     {
         for (int k = 0; k < _regressors.Count; k++)
         {
             double[] values = columns[k + 1];
-            CheckFinite(values, $"Regressor column {k + 1}");
+            CheckFinite(values, $"Regressor column {k + 1}", originalRows);
             double first = values[0];
             bool constant = Array.TrueForAll(values, value => value == first);
             bool binary = Array.TrueForAll(values, value => value == 0.0 || value == 1.0);
@@ -257,7 +261,9 @@ internal sealed class ProphetDesign
         double step = shortest + MidnightSlack;
 
         // prophet keeps its default yearly order below half the sampling rate; an order somebody chose is used as it is.
-        int yearly = settings.YearlyOrder == 10 ? Math.Min(10, (int)(365.25 / (2.0 * shortest) + 1e-9)) : settings.YearlyOrder;
+        int yearly = settings.YearlyOrder ?? (int)Math.Min(10, 365.25 / (2.0 * shortest) + 1e-9);
+        if (settings.Yearly == true && yearly == 0)
+            throw new ArgumentException("The observations are too far apart to infer a yearly pattern. Specify YearlyFourierOrder or disable yearly seasonality.");
         Automatic("yearly", 365.25, yearly, settings.Yearly, span >= 730.0);
         Automatic("weekly", 7.0, settings.WeeklyOrder, settings.Weekly, span >= 14.0 && step < 7.0);
         Automatic("daily", 1.0, settings.DailyOrder, settings.Daily, span >= 2.0 && step < 1.0);
@@ -375,7 +381,7 @@ internal sealed class ProphetDesign
 
     /// <summary>Brings input rows into the form the model computes with.</summary>
     /// <exception cref="ArgumentException">The input lacks a column or holds a value the model cannot use.</exception>
-    internal Rows Prepare(double[][] input)
+    internal Rows Prepare(double[][] input, int[]? originalRows = null)
     {
         CheckWidth(input, InputColumns);
         double[] time = input[0];
@@ -383,13 +389,13 @@ internal sealed class ProphetDesign
         int n = time.Length;
         double[] floor = new double[n], capacity = new double[Growth == ProphetGrowth.Logistic ? n : 0];
         for (int i = 0; i < n; i++) floor[i] = _floorColumn >= 0 ? input[_floorColumn][i] : _floor;
-        CheckFinite(floor, "The floor column");
+        CheckFinite(floor, "The floor column", originalRows);
         for (int i = 0; i < capacity.Length; i++)
         {
             double limit = _capacityColumn >= 0 ? input[_capacityColumn][i] : _capacity;
             if (!(limit > floor[i]) || double.IsInfinity(limit))
             {
-                throw new ArgumentException($"The capacity must be a number above the floor in every row; row {i} has the capacity {limit} and the floor {floor[i]}.");
+                throw new ArgumentException($"The capacity must be a number above the floor in every row; row {originalRows?[i] ?? i} has the capacity {limit} and the floor {floor[i]}.");
             }
 
             capacity[i] = (limit - floor[i]) / Scale;
@@ -484,10 +490,10 @@ internal sealed class ProphetDesign
         return _holidayColumns.Select(column => columns[(column.Name, column.Offset)]).ToArray();
     }
 
-    private static void CheckFinite(double[] values, string name)
+    private static void CheckFinite(double[] values, string name, int[]? originalRows = null)
     {
         int bad = Array.FindIndex(values, value => double.IsNaN(value) || double.IsInfinity(value));
-        if (bad >= 0) throw new ArgumentException($"{name} holds {values[bad]} in row {bad}; Prophet needs a finite number there.");
+        if (bad >= 0) throw new ArgumentException($"{name} holds {values[bad]} in row {originalRows?[bad] ?? bad}; Prophet needs a finite number there.");
     }
 
     /// <summary>For every feature, whether its effect is a share of the trend.</summary>
@@ -516,6 +522,7 @@ internal sealed class ProphetDesign
         writer.Write(Start);
         writer.Write(Span);
         writer.Write(Scale);
+        writer.Write(Origin);
         writer.Write(Spacing);
         writer.Write(TrainingRows);
         writer.Write(ChangepointPrior);
@@ -574,6 +581,7 @@ internal sealed class ProphetDesign
             Start = reader.ReadDouble(),
             Span = reader.ReadDouble(),
             Scale = reader.ReadDouble(),
+            Origin = reader.ReadDouble(),
             Spacing = reader.ReadDouble(),
             TrainingRows = reader.ReadInt32(),
             ChangepointPrior = reader.ReadDouble(),

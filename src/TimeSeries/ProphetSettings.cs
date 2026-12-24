@@ -21,7 +21,7 @@ internal sealed class ProphetSettings
     internal bool? Yearly { get; set; }
     internal bool? Weekly { get; set; }
     internal bool? Daily { get; set; }
-    internal int YearlyOrder { get; set; } = 10;
+    internal int? YearlyOrder { get; set; }
     internal int WeeklyOrder { get; set; } = 3;
     internal int DailyOrder { get; set; } = 4;
     internal ProphetComponentMode SeasonalityMode { get; set; }
@@ -54,7 +54,7 @@ internal sealed class ProphetSettings
         Require(IsPositive(ChangepointPriorScale), "ChangePointPriorScale must be above 0.");
         Require(IsPositive(SeasonalityPriorScale), "SeasonalityPriorScale must be above 0.");
         Require(IsPositive(HolidayPriorScale), "HolidayPriorScale must be above 0.");
-        Require(YearlyOrder > 0 && WeeklyOrder > 0 && DailyOrder > 0,
+        Require((YearlyOrder is null || YearlyOrder > 0) && WeeklyOrder > 0 && DailyOrder > 0,
             "YearlyFourierOrder, WeeklyFourierOrder and DailyFourierOrder must be above 0; switch a seasonality off with YearlySeasonality, WeeklySeasonality or DailySeasonality.");
         Require(Array.TrueForAll(Changepoints, IsFinite), "Changepoints must be finite times.");
 

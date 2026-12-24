@@ -520,10 +520,22 @@ internal static class HoltWintersEstimation
             for (int h = 0; h < steps; h++)
             {
                 double value = Predict(form, level, trend, state.Phi, seasonal, offset + h) + sigma * NormalDistribution.Sample(random);
+                if (double.IsNaN(value) || double.IsInfinity(value))
+                    throw new InvalidOperationException("The simulated Holt-Winters forecast is not finite.");
+                // A negative deseasoned observation can turn the growth factor negative before a fractional power.
+                if (form.MultiplicativeTrend || (form.Period > 0 && !form.AdditiveSeason))
+                {
+                    double floor = form.Period > 0 && form.AdditiveSeason ? Math.Max(0.0, seasonal[(offset + h) % form.Period]) : 0.0;
+                    value = Math.Max(value, floor);
+                }
                 values[h][path] = value;
                 Step(form, state, value, offset + h, ref level, ref trend, seasonal);
+                // A path that starts again from almost nothing can grow without bound; it is far outside the quantiles by then.
+                if (form.MultiplicativeTrend) (level, trend) = (Within(level), Within(trend));
             }
         }
+
+        static double Within(double value) => Math.Min(Math.Max(value, 0.0), 1e150);
 
         var lower = new double[steps];
         var upper = new double[steps];

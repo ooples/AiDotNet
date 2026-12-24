@@ -137,7 +137,7 @@ internal static class DynamicRegressionEstimation
             SarimaxParameters fitted = SarimaxEstimation.Fit(
                 form, rest, Array.Empty<double[]>(), Array.Empty<int>(), maxIterations, tolerance, cancellation);
             errors = new SarimaxParameters(stationary) { Ar = fitted.Ar, Ma = fitted.Ma, Variance = fitted.Variance };
-            if (form.Coefficients == 0 || settled || cancellation.IsCancellationRequested) break;
+            if (form.Coefficients == 0 || (settled && round > 0) || cancellation.IsCancellationRequested) break;
         }
 
         return (answer[count - 1], answer.Take(columns.Length).ToArray(), errors);

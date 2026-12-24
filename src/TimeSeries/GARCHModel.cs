@@ -1073,6 +1073,7 @@ public partial class GARCHModel<T> : TimeSeriesModelBase<T>
     public override T PredictSingle(Vector<T> input)
     {
         // Make sure we have some volatility estimate to work with
+        if (input is null) throw new ArgumentNullException(nameof(input));
         EnsureFitted();
 
         // Get the mean prediction from the mean model
