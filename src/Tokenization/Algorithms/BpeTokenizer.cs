@@ -74,6 +74,9 @@ namespace AiDotNet.Tokenization.Algorithms
         // decoders) when the tokenizer was loaded from one; null keeps the plain behavior of the public constructor.
         private readonly BpePipelineOptions? _pipeline;
 
+        /// <summary>Whether the vocabulary marks the last symbol of a word, as CLIP's does with <c>&lt;/w&gt;</c>.</summary>
+        internal bool MarksWordEnds => _pipeline is { EndOfWordSuffix.Length: > 0 };
+
         /// <summary>
         /// Creates a new BPE tokenizer with the specified vocabulary and merge rules.
         /// </summary>
@@ -116,6 +119,7 @@ namespace AiDotNet.Tokenization.Algorithms
 
             // Build the added-token splitter, longest-first so a longer token wins over a prefix of it.
             var specials = specialTokenStrings?.Where(s => !string.IsNullOrEmpty(s)).Distinct().ToList();
+            WholeTokens = specials ?? new List<string>();
             if (specials is { Count: > 0 })
             {
                 var alternation = string.Join(
@@ -136,6 +140,15 @@ namespace AiDotNet.Tokenization.Algorithms
             pattern ??= @"'s|'t|'re|'ve|'m|'ll|'d| ?\p{L}+| ?\p{N}+| ?[^\s\p{L}\p{N}]+|\s+(?!\S)|\s+";
             _patternRegex = new Regex(pattern, RegexOptions.Compiled, RegexTimeout);
         }
+
+        // What a saved model records to build the same tokenizer; one with a pipeline is recorded by its files instead.
+        internal IReadOnlyDictionary<(string, string), int> Merges => _bpeMerges;
+        internal IReadOnlyList<string> WholeTokens { get; }
+        internal string Pattern => _patternRegex.ToString();
+        internal bool ByteLevel => _byteLevel;
+        internal bool AddBosToken => _addBosToken;
+        internal string? BosToken => _bosToken;
+        internal bool HasPipeline => _pipeline is not null;
 
         /// <summary>
         /// Creates a BPE tokenizer that runs the stages of a Hugging Face tokenizer.json around BPE.
@@ -736,6 +749,17 @@ namespace AiDotNet.Tokenization.Algorithms
             if (tokens == null || tokens.Count == 0)
                 return string.Empty;
 
+            var text = JoinTokens(tokens);
+            // The marker stands for the space the pre-tokenizer dropped. Hugging Face's CLIPTokenizer replaces it after the
+            // file's decoders; for any other tokenizer the file's decoders alone decide.
+            return _pipeline is { EndOfWordSuffix: { Length: > 0 } suffix } pipeline
+                && (pipeline.DecodesAsClip || pipeline.Decoders is not { Count: > 0 }) && text.Contains(suffix)
+                ? text.Replace(suffix, " ").Trim()
+                : text;
+        }
+
+        private string JoinTokens(List<string> tokens)
+        {
             // The tokenizer.json decoders run in order whenever the file has any (e.g. Llama's Replace "\u2581" -> " ",
             // ByteFallback, Fuse, Strip; GPT-2's ByteLevel; or a ByteLevel followed by a Replace).
             if (_pipeline?.Decoders is { Count: > 0 } decoders)
