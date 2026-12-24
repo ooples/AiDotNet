@@ -255,13 +255,13 @@ public class RFCIAlgorithm<T> : ConstraintBasedBase<T>
         ApplyMeekRules(adj, oriented, bidirected, d);
 
         // Build weighted adjacency matrix
-        // Bidirected (latent confounder), oriented i → j and unoriented edges keep |corr|;
+        // Bidirected (latent confounder), oriented i → j and unoriented edges are kept;
         // an edge oriented j → i is skipped.
         var edgeMask = new bool[d * d];
         for (int i = 0; i < d; i++)
             for (int j = 0; j < d; j++)
                 edgeMask[i * d + j] = adj[i, j] && (bidirected[i, j] || oriented[i, j] || !oriented[j, i]);
-        var W = ApplyEdgeMask(edgeMask, ComputeAbsoluteCorrelationMatrix(data));
+        var W = WeighEdges(data, edgeMask);
 
         // PAG marks: bidirected i <-> j (latent confounder) is Arrow at both ends, an oriented i -> j is
         // Tail at i and Arrow at j, and an edge left unoriented is Circle at both ends (i o-o j).

@@ -54,6 +54,7 @@ public class PNLAlgorithm<T> : FunctionalBase<T>
 
     public PNLAlgorithm(CausalDiscoveryOptions? options = null)
     {
+        RejectForeignOptions(options);
         if (options?.EdgeThreshold.HasValue == true)
             _threshold = Math.Max(0, Math.Min(1, options.EdgeThreshold.Value));
     }

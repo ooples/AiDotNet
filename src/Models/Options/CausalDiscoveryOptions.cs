@@ -70,6 +70,21 @@ public class CausalDiscoveryOptions : ModelOptions
         DefaultKlWeight = other.DefaultKlWeight;
         MaxKlWeight = other.MaxKlWeight;
         UseKlWarmUp = other.UseKlWarmUp;
+        MaxPathLength = other.MaxPathLength;
+        WeightDecay = other.WeightDecay;
+        ColliderPriority = other.ColliderPriority;
+        RequiredEdges = other.RequiredEdges?.ToArray();
+        ForbiddenEdges = other.ForbiddenEdges?.ToArray();
+        IndependenceTest = other.IndependenceTest;
+        OrderIndependentOrientation = other.OrderIndependentOrientation;
+        ForbiddenEdgesAllowHiddenCauses = other.ForbiddenEdgesAllowHiddenCauses;
+        LingamMeasure = other.LingamMeasure;
+        RequiredPaths = other.RequiredPaths?.ToArray();
+        ForbiddenPaths = other.ForbiddenPaths?.ToArray();
+        ApplyPathsSoftly = other.ApplyPathsSoftly;
+        LagSelection = other.LagSelection;
+        PruneLaggedEffects = other.PruneLaggedEffects;
+        CentreSeries = other.CentreSeries;
     }
 
     /// <summary>
@@ -133,7 +148,7 @@ public class CausalDiscoveryOptions : ModelOptions
     public double? SparsityPenalty { get; set; }
 
     /// <summary>
-    /// Edge weight threshold for pruning. Default: null (0.3).
+    /// Edge weight threshold for pruning. Default: null (0.3; 0 for DirectLiNGAM, ICA-LiNGAM and VAR-LiNGAM).
     /// </summary>
     /// <remarks>
     /// <para>After optimization, edges with absolute weight below this threshold are removed.
@@ -143,7 +158,8 @@ public class CausalDiscoveryOptions : ModelOptions
     public double? EdgeThreshold { get; set; }
 
     /// <summary>
-    /// Maximum conditioning set size for constraint-based methods. Default: null (3).
+    /// Maximum conditioning set size for constraint-based methods. Default: null (no limit for PC and FCI,
+    /// 3 for the others).
     /// </summary>
     /// <remarks>
     /// <para>Limits the size of conditioning sets tested in PC/FCI algorithms.
@@ -152,7 +168,7 @@ public class CausalDiscoveryOptions : ModelOptions
     public int? MaxConditioningSetSize { get; set; }
 
     /// <summary>
-    /// Maximum number of outer iterations for optimization-based methods. Default: null (100).
+    /// Maximum number of outer iterations for optimization-based methods. Default: null (100; 1000 for ICA-LiNGAM).
     /// </summary>
     public int? MaxIterations { get; set; }
 
@@ -199,7 +215,7 @@ public class CausalDiscoveryOptions : ModelOptions
     /// </summary>
     /// <remarks>
     /// <para>Supported values: "l2" (least squares), "logistic", "poisson".
-    /// Matches the NOTEARS reference implementation.</para>
+    /// Matches the NOTEARS reference implementation. DAGMA Linear has no "poisson" and throws for it.</para>
     /// </remarks>
     public string? LossType { get; set; }
 
@@ -250,7 +266,7 @@ public class CausalDiscoveryOptions : ModelOptions
     }
 
     /// <summary>
-    /// Maximum lag order for time-series causal discovery methods. Default: null (3).
+    /// Maximum lag order for time-series causal discovery methods. Default: null (1 for VAR-LiNGAM, 3 for the others).
     /// </summary>
     /// <remarks>
     /// <para>Controls how many past time steps are considered for lagged effects in methods
@@ -405,4 +421,199 @@ public class CausalDiscoveryOptions : ModelOptions
     /// <see cref="MaxKlWeight"/> over the first 25% of epochs. When false, uses a fixed weight.</para>
     /// </remarks>
     public bool? UseKlWarmUp { get; set; }
+
+    /// <summary>
+    /// Longest discriminating path, in edges, that orientation rule R4 of FCI uses. Default: null (no limit).
+    /// </summary>
+    /// <value>A nonnegative number of edges, or null for unlimited length.</value>
+    /// <remarks>
+    /// <para><b>For Beginners:</b> A smaller limit can speed up FCI. Set it below three to disable this orientation rule.</para>
+    /// <para>This limits rule R4 only: the search for separating sets on possibly d-connecting paths (Possible-D-SEP)
+    /// has no limit. The shortest discriminating path has 3 edges, so smaller values switch the rule off. Any other
+    /// method throws when this is set.</para>
+    /// </remarks>
+    public int? MaxPathLength { get; set; }
+
+    /// <summary>
+    /// Weight of the L2 penalty on all network parameters in DAGMA Nonlinear. Default: null (0.005).
+    /// </summary>
+    /// <value>A finite nonnegative penalty weight, or null for 0.005.</value>
+    /// <remarks>
+    /// <para><b>For Beginners:</b> Larger weights discourage large network parameters. Zero disables this penalty.</para>
+    /// <para>Any other method throws when this is set.</para>
+    /// </remarks>
+    public double? WeightDecay { get; set; }
+
+    /// <summary>
+    /// What PC does when two colliders give an edge opposite directions. Default: null
+    /// (<see cref="Enums.ColliderPriority.KeepExisting"/>).
+    /// </summary>
+    /// <value>A defined ColliderPriority value, or null for KeepExisting.</value>
+    /// <remarks>
+    /// <para><b>For Beginners:</b> When two discoveries disagree on an arrow, this choice determines which direction PC keeps.</para>
+    /// <para>Any other method throws when this is set.</para>
+    /// </remarks>
+    public ColliderPriority? ColliderPriority { get; set; }
+
+    /// <summary>
+    /// Edges you know to be there, as column indices (cause, effect), for PC, FCI and DAGMA Linear. Default: null (none).
+    /// </summary>
+    /// <value>Pairs of distinct zero-based column indices with no cycles or forbidden edges, or null for no requirements.</value>
+    /// <remarks>
+    /// <para>
+    /// PC and FCI still test the edge. When the tests keep it, it gets this direction. DAGMA Linear rewards a
+    /// weight on the edge instead of penalizing it, which doesn't guarantee that it stays. An index that the data don't
+    /// have, a cycle, or an edge that is also forbidden throws, and so does any other method when this is set.
+    /// </para>
+    /// <para><b>For Beginners:</b> use this for what you know beforehand, such as that age can influence income.</para>
+    /// </remarks>
+    public (int From, int To)[]? RequiredEdges { get; set; }
+
+    /// <summary>
+    /// Edges that cannot be there, as column indices (cause, effect), for PC, FCI and DAGMA Linear. Default: null (none).
+    /// </summary>
+    /// <value>Pairs of distinct zero-based column indices that are not required, or null for no exclusions.</value>
+    /// <remarks>
+    /// <para>
+    /// Forbid both directions to keep two variables apart. When only one direction is forbidden and the tests of PC
+    /// or FCI keep the edge, it gets the other direction. For FCI that is a strong statement, as in causal-learn: it also
+    /// excludes that a hidden variable causes both, unless <see cref="ForbiddenEdgesAllowHiddenCauses"/> is set. An index that the data don't have, or an edge that is also required,
+    /// throws, and so does any other method when this is set.
+    /// </para>
+    /// <para><b>For Beginners:</b> use this for what is impossible, such as that income influences age.</para>
+    /// </remarks>
+    public (int From, int To)[]? ForbiddenEdges { get; set; }
+
+    /// <summary>
+    /// The independence test of PC and FCI. Default: null (<see cref="ConditionalIndependenceTest.FisherZ"/>).
+    /// </summary>
+    /// <value>FisherZ, ChiSquare, GSquare or Kernel, or null for FisherZ.</value>
+    /// <remarks>
+    /// <para><b>For Beginners:</b> Use FisherZ for linear Gaussian data, ChiSquare or GSquare for categories, and Kernel to detect nonlinear relationships.</para>
+    /// <para>
+    /// The test only decides the graph: edge weights are linear effects whatever the test. Any other method throws when
+    /// this is set.
+    /// </para>
+    /// </remarks>
+    public ConditionalIndependenceTest? IndependenceTest { get; set; }
+
+    /// <summary>
+    /// Whether FCI gives the same graph for every order of the columns. Default: null (false, as in causal-learn).
+    /// </summary>
+    /// <value>True to collect marks together, false for sequential updates, or null for false.</value>
+    /// <remarks>
+    /// <para><b>For Beginners:</b> Enable this when the order of the input columns should have as little influence as possible on the arrows.</para>
+    /// <para>
+    /// The tests of a limited sample can contradict each other, and then the order in which the rules are applied decides
+    /// the marks. When this is true, each rule first collects all its marks and then sets them together. An arrowhead
+    /// wins over a tail, so contradicting evidence shows as a two-headed edge (Colombo and Maathuis 2014). Separating
+    /// sets of one size are all collected too, which takes more tests.
+    /// </para>
+    /// <para>
+    /// The graph then no longer depends on the order, but it isn't closer to the truth: in simulations slightly fewer
+    /// marks were right than without it. When a p-value equals the significance level up to rounding, the order can still
+    /// matter. Any other method throws when this is set.
+    /// </para>
+    /// </remarks>
+    public bool? OrderIndependentOrientation { get; set; }
+
+    /// <summary>
+    /// What a forbidden edge from a to b means for FCI when the tests keep a and b adjacent. Default: null (false: b causes
+    /// a, as in causal-learn).
+    /// </summary>
+    /// <value>True to allow a hidden common cause, false to require the reverse arrow, or null for false.</value>
+    /// <remarks>
+    /// <para><b>For Beginners:</b> Enable this if an unmeasured variable might explain why two measurements move together.</para>
+    /// <para>
+    /// When this is true, the edge only gets an arrowhead at a: either b causes a or a hidden variable causes both.
+    /// Any other method throws when this is set.
+    /// </para>
+    /// </remarks>
+    public bool? ForbiddenEdgesAllowHiddenCauses { get; set; }
+
+    /// <summary>
+    /// How DirectLiNGAM measures which variable is not caused by the others. Default: null (PairwiseLikelihood). Any other
+    /// method throws when this is set.
+    /// </summary>
+    /// <value>PairwiseLikelihood or Kernel, or null for PairwiseLikelihood.</value>
+    /// <remarks>
+    /// <para><b>For Beginners:</b> The default is faster. Kernel makes fewer assumptions about the noise.</para>
+    /// </remarks>
+    public LingamMeasure? LingamMeasure { get; set; }
+
+    /// <summary>
+    /// Pairs of column indices for which DirectLiNGAM knows that the first variable affects the second, directly or through
+    /// other variables. Default: null (none).
+    /// </summary>
+    /// <value>Pairs of distinct zero-based column indices consistent with the other paths, or null for no required paths.</value>
+    /// <remarks>
+    /// <para><b>For Beginners:</b> Use this when you know one variable influences another but the influence may pass through an intermediate variable.</para>
+    /// <para>
+    /// The first variable then comes before the second in the causal order. That alone does not put an edge between them:
+    /// edges are still those that the data support. A cycle, or a path that <see cref="ForbiddenPaths"/> contradicts, throws.
+    /// Any other method throws when this is set; for direct effects see <see cref="RequiredEdges"/>.
+    /// </para>
+    /// </remarks>
+    public (int From, int To)[]? RequiredPaths { get; set; }
+
+    /// <summary>
+    /// Pairs of column indices for which DirectLiNGAM knows that the first variable does not affect the second, neither
+    /// directly nor through other variables. Default: null (none).
+    /// </summary>
+    /// <value>Pairs of distinct zero-based column indices consistent with the required paths, or null for no forbidden paths.</value>
+    /// <remarks>
+    /// <para><b>For Beginners:</b> Use this to rule out an influence even through intermediate variables.</para>
+    /// <para>
+    /// There is then no edge from the first variable to the second. As in lingam, forbidding only one direction also puts
+    /// the second variable before the first; forbid both directions when neither affects the other. Any other method throws
+    /// when this is set.
+    /// </para>
+    /// </remarks>
+    public (int From, int To)[]? ForbiddenPaths { get; set; }
+
+    /// <summary>
+    /// Whether <see cref="RequiredPaths"/> and <see cref="ForbiddenPaths"/> only guide DirectLiNGAM's search for the next
+    /// variable, instead of fixing the order. Default: null (false). Any other method throws when this is set.
+    /// </summary>
+    /// <value>True for search guidance, false for a fixed ordering constraint, or null for false.</value>
+    /// <remarks>
+    /// <para><b>For Beginners:</b> Enable this if you are uncertain about the causal order. Explicitly forbidden edges still stay out.</para>
+    /// <para>Edges against <see cref="ForbiddenPaths"/> are left out either way.</para>
+    /// </remarks>
+    public bool? ApplyPathsSoftly { get; set; }
+
+    /// <summary>
+    /// How VAR-LiNGAM chooses the number of lags, up to <see cref="MaxLag"/>. Default: null (Bic). Any other method throws
+    /// when this is set.
+    /// </summary>
+    /// <value>Bic, Aic, HannanQuinn, FinalPredictionError or None, or null for Bic.</value>
+    /// <remarks>
+    /// <para><b>For Beginners:</b> Choose None to use the maximum lag. The other choices estimate how many earlier observations help explain the current one.</para>
+    /// </remarks>
+    public LagSelectionCriterion? LagSelection { get; set; }
+
+    /// <summary>
+    /// Whether VAR-LiNGAM estimates the effects within a time step and from earlier ones together with an adaptive lasso,
+    /// which removes the effects that the data don't support. Default: null (true). Any other method throws when this is set.
+    /// </summary>
+    /// <value>True to prune with adaptive lasso, false to keep the fitted effects, or null for true.</value>
+    /// <remarks>
+    /// <para><b>For Beginners:</b> Keep pruning enabled for a simpler graph with fewer weak links over time.</para>
+    /// <para>When this is false, the lagged effects follow from the vector autoregression, and hardly any is exactly zero.</para>
+    /// </remarks>
+    public bool? PruneLaggedEffects { get; set; }
+
+    /// <summary>
+    /// Whether VAR-LiNGAM subtracts the mean of each series first. Default: null (true). Any other method throws when this
+    /// is set.
+    /// </summary>
+    /// <value>True to remove each series mean, false to preserve its level, or null for true.</value>
+    /// <remarks>
+    /// <para><b>For Beginners:</b> Centring lets the model work with changes around each typical level. Disable it when the zero point already has meaning.</para>
+    /// <para>
+    /// false gives the result of the Python package lingam, which has no intercept and leaves centring to its caller. That
+    /// changes the causal order when a mean is far from zero: with a mean of 10 on 57 of 100 simulated data sets.
+    /// </para>
+    /// </remarks>
+    public bool? CentreSeries { get; set; }
 }
