@@ -87,7 +87,7 @@ public sealed class RuntimeFileTests
         Restore(saved, destination);
 
         Assert.Equal(Draw(source, 64), Draw(destination, 64));
-        string text = Encoding.UTF8.GetString(saved);
+        string text = System.Text.Encoding.UTF8.GetString(saved);
         Assert.DoesNotContain("_impl", text, StringComparison.Ordinal);
         Assert.DoesNotContain("SeedArray", text, StringComparison.OrdinalIgnoreCase);
     }
