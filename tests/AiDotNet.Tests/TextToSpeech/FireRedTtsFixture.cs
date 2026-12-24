@@ -95,7 +95,7 @@ internal static class FireRedTtsFixture
         MaxNewTokens = 8, Candidates = 2, ConstrainToSemanticTokens = true, Temperature = 0.1, LearningRate = 1e-3,
     };
 
-    private static FireRedTTS<T> Build<T>(double? learningRate = null)
+    internal static FireRedTTS<T> CreateUntrained<T>(double? learningRate = null)
     {
         var options = Options();
         if (learningRate is { } rate) options.LearningRate = rate;
@@ -120,7 +120,7 @@ internal static class FireRedTtsFixture
         try
         {
             // Taught at 1e-2 (the suite's own steps run at the fixture's 1e-3).
-            var model = Build<double>(1e-2);
+            var model = CreateUntrained<double>(1e-2);
             var reference = Recording<double>();
             var pairs = new[]
             {
@@ -150,7 +150,7 @@ internal static class FireRedTtsFixture
 
     public static FireRedTTS<T> Create<T>()
     {
-        var model = Build<T>();
+        var model = CreateUntrained<T>();
         var ops = MathHelper.GetNumericOperations<T>();
         model.SetParameters(new Vector<T>(Trained.Value.Select(v => ops.FromDouble(v)).ToArray()));
         return model;
