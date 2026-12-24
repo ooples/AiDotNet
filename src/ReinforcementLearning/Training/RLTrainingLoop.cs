@@ -99,7 +99,7 @@ internal sealed class RLTrainingLoop<T>
             throw new InvalidOperationException(
                 "An exploration strategy replaces the agent's own exploration, so RLTrainingOptions.ExplorationSchedule would have no effect. Set one of them.");
 
-        if (exploration is { UsesActionValues: true })
+        if (exploration is IActionValueExploration { UsesActionValues: true })
             _actionValues = agent as IActionValueProvider<T> ?? throw new NotSupportedException(
                 $"{exploration.GetType().Name} needs the value of every action, which {agent.GetType().Name} does not provide.");
         _explorationRandom = exploration is null
@@ -162,7 +162,7 @@ internal sealed class RLTrainingLoop<T>
     {
         var raw = _environment.Reset();
         _agent.ResetEpisode();
-        _exploration?.StartEpisode();
+        if (_exploration is IEpisodeAwareExploration episodic) episodic.StartEpisode();
         _curiosity?.Reset();
         _discountedReturn = 0.0;
         var played = new Episode(Observe(raw, learn: true));
@@ -181,7 +181,7 @@ internal sealed class RLTrainingLoop<T>
         // An environment's time limit, or the step cap, cuts an episode off in a state that still has a value.
         bool truncated = EnvironmentInfoKeys.IsTruncated(info) || (!ended && played.Steps >= _options.MaxStepsPerEpisode);
         bool terminated = ended && !truncated;
-        _exploration?.ObserveReward(action, reward);
+        if (_exploration is IRewardAwareExploration<T> observer) observer.ObserveReward(action, reward);
 
         var next = Observe(rawNext, learn: true);
         double learned = LearnedReward(_numOps.ToDouble(reward));

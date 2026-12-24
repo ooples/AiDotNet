@@ -26,23 +26,34 @@ namespace AiDotNet.ReinforcementLearning.Policies.Exploration
         /// </summary>
         void Update();
 
-        /// <summary>
-        /// Resets internal state (e.g., for new episodes or training sessions).
-        /// </summary>
+        /// <summary>Restores all exploration state at the start of a training run.</summary>
         void Reset();
+    }
 
-        /// <summary>
-        /// Called when a new episode begins. Schedules go on across episodes; only state that belongs to one episode,
-        /// such as correlated noise, starts over.
-        /// </summary>
+    /// <summary>Optional notification for strategies with state that belongs to a single episode.</summary>
+    /// <remarks>Exploration schedules and action reward estimates continue across episodes.</remarks>
+    public interface IEpisodeAwareExploration
+    {
+        /// <summary>Starts a new episode, clearing only episode-specific state such as correlated noise.</summary>
         void StartEpisode();
+    }
 
-        /// <summary>Reports the reward the environment gave for <paramref name="action"/>.</summary>
+    /// <summary>Optional feedback for strategies that learn from individual rewards.</summary>
+    /// <typeparam name="T">The numeric type of the action and reward.</typeparam>
+    public interface IRewardAwareExploration<T>
+    {
+        /// <summary>Records the outcome of an action taken by the strategy.</summary>
+        /// <param name="action">The action sent to the environment.</param>
+        /// <param name="reward">The reward returned by the environment before shaping.</param>
         void ObserveReward(Vector<T> action, T reward);
+    }
 
-        /// <summary>
-        /// Whether <c>policyAction</c> must hold the value of every action rather than the chosen action.
-        /// </summary>
+    /// <summary>Specifies when exploration needs a score for each available action.</summary>
+    public interface IActionValueExploration
+    {
+        /// <summary>Gets whether the strategy needs all action values as its policy input.</summary>
+        /// <value>True when the agent must provide one score per action.</value>
+        /// <remarks>For example, discrete Boltzmann exploration samples from the scores of all actions.</remarks>
         bool UsesActionValues { get; }
     }
 }
