@@ -486,6 +486,18 @@ internal static class OptionSensitivityFixtureSetup
             return OptionSensitivityHarness.Fingerprint(wavLm.ForwardForTraining(LongWaveform<T>())
                 .Select(AiDotNet.Tensors.Helpers.MathHelper.GetNumericOperations<T>().ToDouble));
         }
+        if (network is AiDotNet.Audio.SpeechRecognition.Wav2Vec2Model<T> wav2Vec2 && option == "ReturnTimestamps")
+        {
+            // Acts in Transcribe, which then returns one segment per word. An untrained head may hear only blanks, so its
+            // bias makes every frame the letter "E" (symbol 5): one word.
+            var ops = AiDotNet.Tensors.Helpers.MathHelper.GetNumericOperations<T>();
+            var head = wav2Vec2.Layers[wav2Vec2.Layers.Count - 1];
+            var weights = head.GetParameters();
+            weights[weights.Length - 32 + 5] = ops.FromDouble(1000);
+            head.SetParameters(weights);
+            var result = wav2Vec2.Transcribe(Waveform<T>(16000));
+            return OptionSensitivityHarness.Fingerprint(new[] { (double)result.Text.Length, result.Segments.Count });
+        }
         if (network is AiDotNet.Interfaces.ISpeechRecognizer<T> whisper && option is "Temperatures" or "WordTimestamps"
             && OpenAiWhisperNetworks.Contains(network.GetType().Name))
         {

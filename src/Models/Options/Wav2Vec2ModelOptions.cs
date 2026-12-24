@@ -63,7 +63,7 @@ public class Wav2Vec2ModelOptions : AudioNeuralNetworkOptions
     public int HiddenDim { get; set; }
 
     /// <summary>
-    /// Gets or sets the num transformer layers.
+    /// Gets or sets the number of transformer layers; <see cref="NeuralNetworkOptions.EncoderLayerCount"/> replaces it when set.
     /// </summary>
     [AiDotNet.Attributes.PaperDefault(12, Source = "Baevski et al. 2020, Sec. 4.2: the BASE model.")]
     public int NumTransformerLayers { get; set; }
@@ -98,6 +98,7 @@ public class Wav2Vec2ModelOptions : AudioNeuralNetworkOptions
         ValidateCore();
         if (!(LearningRate > 0) || double.IsInfinity(LearningRate))
             throw new ArgumentOutOfRangeException(nameof(LearningRate), "The peak learning rate must be positive and finite.");
+        if (TransformerLayers < 1) throw new ArgumentException("EncoderLayerCount must be at least 1.");
         if (FeatureEncoderDim < 1) throw new ArgumentException("FeatureEncoderDim must be at least 1.");
         Pretraining?.Validate();
         if (MaxAudioLengthSeconds < 1) throw new ArgumentException("MaxAudioLengthSeconds must be at least 1.");
@@ -177,14 +178,16 @@ public class Wav2Vec2ModelOptions : AudioNeuralNetworkOptions
     /// <para><b>For Beginners:</b> Pre-training lets the model learn what speech sounds like from recordings nobody has
     /// written down. Leave this unset to train on recordings with their transcripts.</para>
     /// </remarks>
-    [AiDotNet.Attributes.OptionBehaviourExempt("Unset by default; setting it builds the pre-training network. Covered by Wav2Vec2PretrainingReferenceTests.Pretraining_SettingsChangeTheObjective.")]
     public Wav2Vec2PretrainingOptions? Pretraining { get; set; }
+
+    /// <summary>The network's depth. All of its transformer layers belong to the encoder, so both options name the same number.</summary>
+    internal int TransformerLayers => EncoderLayerCount ?? NumTransformerLayers;
 
     internal AiDotNet.Audio.Foundations.Wav2Vec2Configuration ToConfiguration() => new()
     {
         ConvDims = Enumerable.Repeat(FeatureEncoderDim, 7).ToArray(),
         HiddenSize = HiddenDim,
-        Layers = NumTransformerLayers,
+        Layers = TransformerLayers,
         Heads = NumHeads,
         IntermediateSize = FfDim,
         PositionalConvGroups = PositionalConvGroups,
