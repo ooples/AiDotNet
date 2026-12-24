@@ -6617,6 +6617,121 @@ public abstract class NeuralNetworkModelTestBase<T> : IAsyncLifetime
     }
 
     /// <summary>
+    /// A value changed by a method of the model or of one of its layers must reach the next compiled training step.
+    /// </summary>
+    /// <remarks>
+    /// Each Set/Update/Configure/Enable method that takes simple arguments is called after two steps, once with and once
+    /// without compilation, and two more steps are trained. Methods that could not be tried (other arguments, refused
+    /// values, no time left) are written to the findings report.
+    /// </remarks>
+    [ScaledFact(120000)]
+    public async Task ValueChangedByAMethod_ReachesTheNextCompiledStep()
+    {
+        await Task.Yield();
+        const int steps = 4;
+        const long parameterLimit = 1_000_000;
+        var batches = new List<(Tensor<T> Input, Tensor<T> Target)>();
+        // The network itself is owner -1; a layer is its index. One layer of each type is enough.
+        var changes = new List<(int Owner, System.Reflection.MethodInfo Method, object?[] Arguments)>();
+        var untried = new List<string>();
+        using (var shapes = CreateNetwork())
+        {
+            if (TrainingInvariantsNotApplicable(shapes)) return;
+            var owners = new List<(int Index, object Value)> { (-1, shapes) };
+            if (shapes is NeuralNetworkBase<T> network)
+                owners.AddRange(network.Layers.Select((layer, index) => (index, (object)layer))
+                    .GroupBy(entry => entry.Item2.GetType()).Select(group => group.First()));
+            foreach (var (index, value) in owners)
+                foreach (var method in StepSettingMethods.Of(value.GetType()))
+                    if (StepSettingMethods.Arguments(method) is { } arguments) changes.Add((index, method, arguments));
+                    else untried.Add($"{value.GetType().Name}.{method.Name} (arguments)");
+
+            if (changes.Count > 0 && shapes.ParameterCount > parameterLimit)
+            {
+                untried.AddRange(changes.Select(change => $"{change.Method.DeclaringType?.Name}.{change.Method.Name} (model size)"));
+                changes.Clear();
+            }
+
+            var rng = ModelTestHelpers.CreateSeededRandom();
+            for (int step = 0; changes.Count > 0 && step < steps; step++)
+            {
+                var input = CreateRandomTensor(EffectiveInputShape, rng);
+                batches.Add((input, ResolveTrainingObjectiveTarget(shapes, input,
+                    CreateLossCompatibleTarget(shapes, ShapeCheckedOutputShape, rng))));
+            }
+        }
+
+        double[] Losses(bool compiled, int owner, System.Reflection.MethodInfo method, object?[] arguments)
+        {
+            var before = AiDotNet.Tensors.Engines.Optimization.TensorCodecOptions.Current;
+            AiDotNet.Tensors.Engines.Optimization.TensorCodecOptions.SetCurrent(
+                new AiDotNet.Tensors.Engines.Optimization.TensorCodecOptions { EnableCompilation = compiled });
+            try
+            {
+                using var network = CreateNetwork();
+                PrepareForSupervisedTrainingInvariant(network, batches[0].Input);
+                var losses = new double[steps];
+                for (int step = 0; step < steps; step++)
+                {
+                    if (step == 2)
+                    {
+                        object target = network;
+                        if (owner >= 0 && network is NeuralNetworkBase<T> layered) target = layered.Layers[owner];
+                        method.Invoke(target, arguments);
+                    }
+                    TrainOn(network, batches[step].Input, batches[step].Target);
+                    losses[step] = ConvertToDouble(network.GetLastLoss());
+                }
+                return losses;
+            }
+            finally
+            {
+                AiDotNet.Tensors.Engines.Optimization.TensorCodecOptions.SetCurrent(before);
+            }
+        }
+
+        var failures = new List<string>();
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        double relative = typeof(T) == typeof(double) ? 1e-6 : 1e-3;
+        foreach (var (owner, method, arguments) in changes)
+        {
+            string name = $"{method.DeclaringType?.Name}.{method.Name}";
+            if (clock.Elapsed.TotalSeconds > 60)
+            {
+                untried.Add(name + " (time)");
+                continue;
+            }
+
+            double[] expected, repeated;
+            try
+            {
+                expected = Losses(compiled: false, owner, method, arguments);
+                repeated = Losses(compiled: false, owner, method, arguments);
+            }
+            catch (Exception refused) when (refused is not OutOfMemoryException)
+            {
+                untried.Add($"{name} ({(refused.InnerException ?? refused).GetType().Name} without compilation)");
+                continue;
+            }
+
+            var actual = Losses(compiled: true, owner, method, arguments);
+            for (int step = 0; step < steps; step++)
+            {
+                double allowed = relative * System.Math.Max(1.0, System.Math.Abs(expected[step]))
+                    + 10.0 * System.Math.Abs(expected[step] - repeated[step]);
+                if (System.Math.Abs(actual[step] - expected[step]) <= allowed
+                    || (double.IsNaN(actual[step]) && double.IsNaN(expected[step]))) continue;
+                failures.Add($"{name}: step {step + 1} has loss {actual[step]:G9} with compilation, {expected[step]:G9} without");
+                break;
+            }
+        }
+
+        if (untried.Count > 0)
+            ReportGradientFinding(GradientReportFile, GetType().Name, "METHODS NOT TRIED: " + string.Join(", ", untried));
+        Assert.True(failures.Count == 0, string.Join(Environment.NewLine, failures));
+    }
+
+    /// <summary>
     /// A training step must move the parameters somewhere that DEPENDS ON THE TARGET.
     /// </summary>
     /// <remarks>

@@ -11,6 +11,7 @@ using AiDotNet.NeuralNetworks;
 using AiDotNet.NeuralNetworks.Layers;
 using AiDotNet.Tensors.Engines.Optimization;
 using AiDotNet.Tensors.LinearAlgebra;
+using AiDotNet.Tests.ModelFamilyTests.Base;
 using AiDotNet.Training;
 using Xunit;
 
@@ -188,6 +189,61 @@ public class StepTensorTrainingTests
         }
     }
 
+    // Calls each Set/Update/Configure/Enable method with simple arguments between steps. Methods that cannot be called so
+    // go to untried.
+    private static IEnumerable<string> MethodDisagreements(string name, Func<object> createOwner, Func<object, ILayer<double>> layerOf,
+        ICollection<string> untried)
+    {
+        foreach (var method in StepSettingMethods.Of(createOwner().GetType()))
+        {
+            string label = name + "." + method.Name;
+            if (StepSettingMethods.Arguments(method) is not { } arguments)
+            {
+                untried.Add(label + " (arguments)");
+                continue;
+            }
+
+            double[] Losses()
+            {
+                object owner = createOwner();
+                var network = Network(6, 2, layerOf(owner), new DenseLayer<double>(2, (IActivationFunction<double>)new IdentityActivation<double>()));
+                return Enumerable.Range(0, 5).Select(step =>
+                {
+                    if (step == 3) method.Invoke(owner, arguments);
+                    network.Train(Wave<double>(0.3 + step, 4, 6), Wave<double>(0.7 * step, 4, 2));
+                    return network.GetLastLoss();
+                }).ToArray();
+            }
+
+            double[] expected, repeated;
+            try
+            {
+                expected = Compiled(false, Losses);
+                repeated = Compiled(false, Losses);
+            }
+            catch (Exception refused) when (refused is not OutOfMemoryException)
+            {
+                untried.Add($"{label} ({(refused.InnerException ?? refused).GetType().Name} without compilation)");
+                continue;
+            }
+
+            var actual = Compiled(true, Losses);
+            for (int step = 0; step < expected.Length; step++)
+            {
+                double allowed = (1e-7 * Math.Max(1.0, Math.Abs(expected[step]))) + (10.0 * Math.Abs(expected[step] - repeated[step]));
+                if (Math.Abs(actual[step] - expected[step]) <= allowed) continue;
+                yield return $"{label}: step {step + 1} has loss {actual[step]:G9} with compilation, {expected[step]:G9} without";
+                break;
+            }
+        }
+    }
+
+    // Kept as a trace line: the list of methods no test changes a value through.
+    private static void ReportUntried(List<string> untried)
+    {
+        if (untried.Count > 0) System.Diagnostics.Trace.WriteLine("Methods not tried: " + string.Join(", ", untried));
+    }
+
     private static object? Argument(ParameterInfo parameter) => parameter.Name switch
     {
         "rank" or "maxRank" or "weightRank" or "ttRank" or "defaultRank" or "expertRank" => 2,
@@ -216,6 +272,7 @@ public class StepTensorTrainingTests
     {
         await Task.Yield();
         var failures = new List<string>();
+        var untried = new List<string>();
         int covered = 0;
         foreach (var type in Concrete(typeof(StandardLoRAAdapter<>)).Where(type => typeof(ILayer<double>).IsAssignableFrom(type)))
         {
@@ -228,8 +285,10 @@ public class StepTensorTrainingTests
             }
             covered++;
             if (Disagreement(type.Name, Create) is { } failure) failures.Add(failure);
+            else failures.AddRange(MethodDisagreements(type.Name, Create, owner => (ILayer<double>)owner, untried));
         }
 
+        ReportUntried(untried);
         Assert.True(covered >= 30, $"only {covered} adapters were found");
         Assert.True(failures.Count == 0, string.Join(Environment.NewLine, failures));
     }
@@ -239,6 +298,7 @@ public class StepTensorTrainingTests
     {
         await Task.Yield();
         var failures = new List<string>();
+        var untried = new List<string>();
         int covered = 0;
         foreach (var type in Concrete(typeof(ReLUActivation<>)).Where(type => typeof(IActivationFunction<double>).IsAssignableFrom(type)))
         {
@@ -252,8 +312,11 @@ public class StepTensorTrainingTests
             ILayer<double> Create() => new DenseLayer<double>(8, (IActivationFunction<double>)constructor.Invoke(arguments));
             covered++;
             if (Disagreement(type.Name, Create) is { } failure) failures.Add(failure);
+            else failures.AddRange(MethodDisagreements(type.Name, () => constructor.Invoke(arguments),
+                owner => new DenseLayer<double>(8, (IActivationFunction<double>)owner), untried));
         }
 
+        ReportUntried(untried);
         Assert.True(covered >= 30, $"only {covered} activations were found");
         Assert.True(failures.Count == 0, string.Join(Environment.NewLine, failures));
     }
