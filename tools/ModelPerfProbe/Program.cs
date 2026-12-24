@@ -65,14 +65,15 @@ internal static class Program
             IReadOnlyList<CensusRecord>? remeasured = options.RemeasuredDirectory is null
                 ? null
                 : LoadRecords(options.RemeasuredDirectory);
-            CompareBaseline(records, baseline, options, diagnostics, history, intents, priorWorkloads, remeasured);
+            var holds = new List<HeldRegression>();
+            CompareBaseline(records, baseline, options, diagnostics, history, intents, priorWorkloads, remeasured, holds);
             DetectCohortOutliers(records, diagnostics);
             ValidateAbsoluteCeilings(records, options, diagnostics);
 
             var summary = BuildSummary(records, diagnostics, options.ExpectedCount);
             WriteJson(options.OutputPath!, summary);
             if (options.WriteBaselinePath is not null)
-                WriteJson(options.WriteBaselinePath, BuildBaseline(records, options.Commit));
+                WriteJson(options.WriteBaselinePath, BuildBaseline(records, options.Commit, holds));
 
             PrintSummary(summary, options.OutputPath!);
             if (options.SuspectsPath is not null)
@@ -265,7 +266,8 @@ internal static class Program
         IReadOnlyList<BaselineDocument>? historyDocuments = null,
         IReadOnlyList<PerfIntent>? declaredIntents = null,
         IReadOnlyDictionary<string, string>? priorWorkloads = null,
-        IReadOnlyList<CensusRecord>? remeasuredRecords = null)
+        IReadOnlyList<CensusRecord>? remeasuredRecords = null,
+        ICollection<HeldRegression>? holds = null)
     {
         IReadOnlyList<BaselineDocument> history = historyDocuments ?? Array.Empty<BaselineDocument>();
         IReadOnlyList<PerfIntent> intents = declaredIntents ?? Array.Empty<PerfIntent>();
@@ -280,6 +282,7 @@ internal static class Program
 
         Dictionary<(string Fixture, string EnvironmentKey, string Metric), List<SeriesPoint>> seriesIndex =
             IndexHistory(history);
+        var openHolds = IndexHolds(baseline, history);
 
         var index = baseline.Entries.ToDictionary(
             entry => (entry.Fixture, entry.Environment),
@@ -305,14 +308,16 @@ internal static class Program
             BaselineDocument source = baseline;
             if (!index.TryGetValue((record.Fixture, record.Environment), out BaselineEntry? prior))
             {
-                if (!older.TryGetValue((record.Fixture, record.Environment), out var fromSeries))
+                if (older.TryGetValue((record.Fixture, record.Environment), out var fromSeries))
+                {
+                    (prior, source) = fromSeries;
+                }
+                else
                 {
                     missingByEnvironment.TryGetValue(record.Environment, out int missingCount);
                     missingByEnvironment[record.Environment] = missingCount + 1;
-                    continue;
+                    // An open hold can still supply a reference without a recent measurement.
                 }
-
-                (prior, source) = fromSeries;
             }
 
             // A DIFFERENT WORKLOAD IS NOT A REGRESSION. A fixture whose input shape or parameter count changed
@@ -321,21 +326,22 @@ internal static class Program
             // The prior workload comes from the baseline entry, or, for a baseline written before entries carried
             // it, from that run's own records. Unknown on either side still compares, so nothing escapes silently.
             // The prior records are the latest run's, so they say nothing about an entry from an older one.
-            string priorWorkload = !string.IsNullOrEmpty(prior.Workload)
+            string priorWorkload = !string.IsNullOrEmpty(prior?.Workload)
                 ? prior.Workload
                 : ReferenceEquals(source, baseline) && priorWorkloads is not null
                     && priorWorkloads.TryGetValue(record.Fixture, out string? recorded) ? recorded : "";
-            if (priorWorkload.Length > 0 && record.Workload.Length > 0
-                && !string.Equals(priorWorkload, record.Workload, StringComparison.Ordinal))
+            bool workloadChanged = priorWorkload.Length > 0 && record.Workload.Length > 0
+                && !string.Equals(priorWorkload, record.Workload, StringComparison.Ordinal);
+            if (workloadChanged)
             {
                 diagnostics.Add(Diagnostic.Warning(record.Fixture, "workload",
                     $"workload changed ({priorWorkload} -> {record.Workload}); not compared with the prior baseline"));
-                continue;
+                // A return to a previously held workload still has its own reference.
             }
 
             // Does this fixture's allocation confirm that it is genuinely doing more work?
-            bool allocationRegressed =
-                record.Metrics.TryGetValue("allocatedBytes", out double allocNow)
+            bool allocationRegressed = prior is not null
+                && record.Metrics.TryGetValue("allocatedBytes", out double allocNow)
                 && prior.Metrics.TryGetValue("allocatedBytes", out double allocWas)
                 && allocWas > 0.0
                 && allocNow / allocWas > options.CorroborationRatio;
@@ -343,8 +349,8 @@ internal static class Program
             // A timing-only slowdown can be real without allocating more (for example, an
             // accidentally quadratic loop). Whole-workload process CPU is an independent signal
             // that separates that case from a descheduled Stopwatch phase.
-            bool cpuRegressed =
-                record.Metrics.TryGetValue("cpuMs", out double cpuNow)
+            bool cpuRegressed = prior is not null
+                && record.Metrics.TryGetValue("cpuMs", out double cpuNow)
                 && prior.Metrics.TryGetValue("cpuMs", out double cpuWas)
                 && cpuWas > 0.0
                 && cpuNow / cpuWas > options.CorroborationRatio;
@@ -354,7 +360,18 @@ internal static class Program
                 // Utilization ratios are diagnostic direction signals, not monotonic costs: a
                 // higher CPU/wall ratio generally means the engine used the machine better.
                 if (metric.EndsWith("Ratio", StringComparison.Ordinal)) continue;
-                if (!prior.Metrics.TryGetValue(metric, out double previous) || previous <= 0.0) continue;
+                var holdKey = (record.Fixture, SeriesKey(record.Environment, ClassifyMetric(metric), record.PeakSource), metric, record.Workload);
+                if (!openHolds.TryGetValue(holdKey, out var held) && !workloadChanged)
+                {
+                    holdKey.Item4 = "";
+                    openHolds.TryGetValue(holdKey, out held);
+                }
+                if (workloadChanged && held is null) continue;
+                if (prior is null || !prior.Metrics.TryGetValue(metric, out double previous) || previous <= 0.0)
+                {
+                    if (held is null) continue;
+                    previous = held.Reference;
+                }
 
                 MetricStability stability = ClassifyMetric(metric);
                 if (stability is MetricStability.Derived or MetricStability.RunnerScoped) continue;
@@ -363,7 +380,7 @@ internal static class Program
                 // five times and missed short peaks (UnifiedMultimodalNetwork: 749 MB on seven nights, 450 MB on
                 // one); the runner's own high-water mark does not. Against a polled baseline the honest reading
                 // is higher, so the first runner-measured peaks start a new series instead of failing the gate.
-                if (stability is MetricStability.Memory
+                if (held is null && prior is not null && stability is MetricStability.Memory
                     && !string.Equals(prior.PeakSource ?? "", record.PeakSource, StringComparison.Ordinal))
                 {
                     diagnostics.Add(Diagnostic.Warning(record.Fixture, metric,
@@ -401,10 +418,41 @@ internal static class Program
                 // on a repository that has not accumulated a window yet.
                 (string Fixture, string EnvironmentKey, string Metric) seriesKey =
                     (record.Fixture, SeriesKey(record.Environment, stability, record.PeakSource), metric);
+                // The point comparison above already refuses a prior run of another workload; the series has to as
+                // well. InternImage grew from 27.7M to 54.7M parameters, and the first night after that was judged
+                // against the median of both networks (1049 and 1252 tape entries) and failed for a change that
+                // the exact latest baseline already contained.
                 IReadOnlyList<SeriesPoint> series = seriesIndex.TryGetValue(seriesKey, out List<SeriesPoint>? cached)
-                    ? cached
+                    ? OfWorkload(cached, record.Workload)
                     : Array.Empty<SeriesPoint>();
-                if (series.Count >= MinimumSeriesPoints)
+
+                // AN UNACCEPTED COST STAYS RED. Every run publishes its measurements, so the night after a regression
+                // the regressed level was the baseline and the same cost passed unseen: XLSTMLanguageModel went from
+                // 46 to 511 tape entries and would have failed once. The run that fails therefore records the level it
+                // failed against, and every later run is judged against that until the cost is back or accepted.
+                // This run now decides the hold for this workload only.
+                openHolds.Remove(holdKey);
+
+                PerfIntent? accepted = AcceptedLevel(intents, record.Fixture, metric);
+                if (accepted is not null && (current / accepted.Value <= limit || current - accepted.Value <= noiseFloor))
+                {
+                    if (held is not null || current / previous > limit && current - previous > noiseFloor)
+                        diagnostics.Add(Diagnostic.Warning(record.Fixture, metric,
+                            $"{current:F2} is within the accepted level {accepted.Value:F2}: {accepted.Reason}"));
+                    continue;
+                }
+
+                if (accepted is not null)
+                {
+                    // Reapply the allowance to the named level on each run. A published measurement
+                    // within its noise floor does not itself establish a higher accepted cost.
+                    previous = accepted.Value;
+                }
+                else if (held is not null)
+                {
+                    previous = held.Reference;
+                }
+                else if (series.Count >= MinimumSeriesPoints)
                 {
                     StepChange? step = FindLastStep(series, limit, noiseFloor);
                     if (step is not null)
@@ -448,7 +496,8 @@ internal static class Program
                 if (ratio <= limit || current - previous <= noiseFloor) continue;
 
                 bool timing = stability is MetricStability.Timing or MetricStability.VolatileTiming;
-                if (timing && !allocationRegressed && !cpuRegressed)
+                // The two noise allowances below compare with runs that already include a held regression.
+                if (timing && held is null && !allocationRegressed && !cpuRegressed)
                 {
                     diagnostics.Add(Diagnostic.Warning(record.Fixture, metric,
                         $"timing moved {ratio:F2}x ({previous:F2} -> {current:F2}) but neither "
@@ -479,7 +528,7 @@ internal static class Program
                 //
                 // Still reported, because a fixture creeping toward the top of its envelope is worth
                 // seeing before it leaves it.
-                if (timing && series.Count >= MinimumSeriesPoints)
+                if (timing && held is null && series.Count >= MinimumSeriesPoints)
                 {
                     double envelope = series.Max(point => point.Value);
                     if (current - envelope <= noiseFloor)
@@ -494,16 +543,33 @@ internal static class Program
                     }
                 }
 
-                PerfIntent? directIntent = IntentForBaseline(intents, source.Commit, record.Fixture, metric);
+                string referenceCommit = held?.BaselineCommit ?? source.Commit;
+                PerfIntent? directIntent = IntentForBaseline(intents, referenceCommit, record.Fixture, metric)
+                    ?? (held is null ? null : IntentForBaseline(intents, held.FirstCommit, record.Fixture, metric));
                 if (directIntent is not null)
                 {
                     diagnostics.Add(Diagnostic.Warning(record.Fixture, metric,
                         $"regressed {ratio:F2}x ({previous:F2} -> {current:F2}) from declared baseline "
-                        + $"{source.Commit}"
+                        + $"{referenceCommit}"
                         + (directIntent.Origin.Length > 0 ? $", caused by {directIntent.Origin}" : "")
                         + $"; declared: {directIntent.Reason}"));
                     continue;
                 }
+
+                void Hold() => holds?.Add(new HeldRegression
+                {
+                    Fixture = record.Fixture,
+                    Environment = record.Environment,
+                    Metric = metric,
+                    Reference = previous,
+                    Workload = record.Workload,
+                    PeakSource = stability is MetricStability.Memory ? record.PeakSource : null,
+                    BaselineCommit = referenceCommit,
+                    FirstCommit = held?.FirstCommit ?? options.Commit,
+                });
+                string open = held is null ? "" : $"; not accepted since {held.FirstCommit}";
+                string howToAccept = ". Fix it, or accept it in .github/model-performance-intent.json with commit, fixture, "
+                    + $"metric, reason and \"value\": {current.ToString("R", System.Globalization.CultureInfo.InvariantCulture)}";
 
                 // RE-MEASURED BEFORE IT FAILS. One sample from a shared 4-vCPU runner is all the census
                 // has, and a noisy neighbour lands on a different fixture each night: MoshiTests'
@@ -515,6 +581,7 @@ internal static class Program
                 {
                     double[] again = remeasuredRecords
                         .Where(r => string.Equals(r.Fixture, record.Fixture, StringComparison.Ordinal))
+                        .Where(r => string.Equals(r.Workload, record.Workload, StringComparison.Ordinal))
                         .Select(r => r.Metrics.TryGetValue(metric, out double value) ? value : double.NaN)
                         .Where(value => !double.IsNaN(value) && value > 0.0)
                         .ToArray();
@@ -533,22 +600,64 @@ internal static class Program
 
                         diagnostics.Add(Diagnostic.Error(record.Fixture, metric,
                             $"regressed {ratio:F2}x ({previous:F2} -> {current:F2}) and reproduced: re-measured "
-                            + $"{again.Length} time(s) at best {best:F2} ({bestRatio:F2}x); limit is {limit:F2}x"));
+                            + $"{again.Length} time(s) at best {best:F2} ({bestRatio:F2}x); limit is {limit:F2}x"
+                            + open + howToAccept));
+                        Hold();
                         continue;
                     }
                 }
 
                 diagnostics.Add(Diagnostic.Error(record.Fixture, metric,
-                    $"regressed {ratio:F2}x ({previous:F2} -> {current:F2}); limit is {limit:F2}x"));
+                    $"regressed {ratio:F2}x ({previous:F2} -> {current:F2}); limit is {limit:F2}x" + open + howToAccept));
+                Hold();
             }
         }
+
+        foreach (var pending in openHolds.Values)
+            if (pending is not null) holds?.Add(pending);
 
         foreach ((string environment, int missingCount) in missingByEnvironment)
         {
             diagnostics.Add(Diagnostic.Warning("<census>", "baseline",
                 $"no environment-qualified baseline in the series for {environment}; " +
-                $"skipped {missingCount} fixture comparison(s)"));
+                $"skipped {missingCount} direct fixture comparison(s), checking any open holds"));
         }
+    }
+
+    /// <summary>
+    /// The regressions still open in the latest run that measured each fixture metric on comparable machines.
+    /// </summary>
+    /// <remarks>The newest measurement decides, held or not, so a hold that a later run released stays released.</remarks>
+    private static Dictionary<(string Fixture, string EnvironmentKey, string Metric, string Workload), HeldRegression?> IndexHolds(
+        BaselineDocument baseline, IReadOnlyList<BaselineDocument> history)
+    {
+        var index = new Dictionary<(string Fixture, string EnvironmentKey, string Metric, string Workload), HeldRegression?>();
+        foreach (BaselineDocument document in new[] { baseline }.Concat(history
+            .Where(document => Array.IndexOf(ComparableBaselineSchemaVersions, document.SchemaVersion) >= 0)
+            .OrderByDescending(document => document.GeneratedUtc)))
+        {
+            foreach (BaselineEntry entry in document.Entries)
+            {
+                foreach (var hold in entry.Held ?? Array.Empty<HeldRegression>())
+                {
+                    if (ClassifyMetric(hold.Metric) is MetricStability.Memory)
+                        hold.PeakSource ??= entry.PeakSource;
+                    index.TryAdd((entry.Fixture, SeriesKey(entry.Environment, ClassifyMetric(hold.Metric), hold.PeakSource),
+                        hold.Metric, hold.Workload), hold);
+                }
+                foreach (string metric in entry.Metrics.Keys)
+                {
+                    // Only a measurement of the same workload can release an older hold.
+                    index.TryAdd((entry.Fixture, SeriesKey(entry.Environment, ClassifyMetric(metric), entry.PeakSource),
+                        metric, entry.Workload ?? ""), null);
+                }
+            }
+            foreach (HeldRegression hold in document.UnmeasuredHolds ?? [])
+                index.TryAdd((hold.Fixture, SeriesKey(hold.Environment, ClassifyMetric(hold.Metric), hold.PeakSource),
+                    hold.Metric, hold.Workload), hold);
+        }
+
+        return index;
     }
 
     /// <summary>
@@ -911,6 +1020,129 @@ internal static class Program
         if (!comparisonDiagnostics.Any(d => d.Severity == "error" && d.Metric == Allocated))
             return Fail("an unknown prior workload must still be compared, so nothing escapes silently");
 
+        // The series behind the point obeys the same rule. InternImage's real counts: the network grew, the first run
+        // of the new one is the baseline, and the second run, identical to it, failed against the two networks' median.
+        const string Entries = "tapeEntries";
+        BaselineDocument Counted(string commit, int day, string workload, double entries)
+        {
+            BaselineDocument document = DirectBaseline(commit, (Entries, entries));
+            document.GeneratedUtc = new DateTimeOffset(2026, 3, day, 0, 0, 0, TimeSpan.Zero);
+            document.Entries[0].Workload = workload;
+            return document;
+        }
+        CensusRecord CountedRun(string workload, double entries) => new()
+        {
+            Fixture = Fixture,
+            Model = "Synthetic",
+            Status = "ok",
+            Environment = Environment,
+            Cohort = "System.Single|10^1",
+            Phase = "",
+            Error = "",
+            Workload = workload,
+            Metrics = new Dictionary<string, double>(StringComparer.Ordinal) { [Entries] = entries },
+        };
+        const string Smaller = "3x32x32|27728436", Larger = "3x32x32|54723956";
+        BaselineDocument grown = Counted("eeeeeee", 5, Larger, 1252);
+        BaselineDocument[] grownSeries =
+        [
+            Counted("aaaaaaa", 1, Smaller, 1040), Counted("bbbbbbb", 2, Smaller, 1040),
+            Counted("ccccccc", 3, Smaller, 1049), Counted("ddddddd", 4, Smaller, 1049), grown,
+        ];
+        comparisonDiagnostics.Clear();
+        CompareBaseline([CountedRun(Larger, 1252)], grown, new Options(), comparisonDiagnostics, grownSeries);
+        if (comparisonDiagnostics.Any(d => d.Severity == "error"))
+            return Fail("a run identical to the latest run of its workload must not be judged against another workload's history");
+
+        comparisonDiagnostics.Clear();
+        CompareBaseline([CountedRun(Larger, 1400)], grown, new Options(), comparisonDiagnostics, grownSeries);
+        if (!comparisonDiagnostics.Any(d => d.Severity == "error" && d.Metric == Entries))
+            return Fail("a count above the latest run of the same workload must remain an error");
+
+        // A regression nobody accepted stays an error on every later run, although each run publishes the regressed
+        // level as its baseline. XLSTMLanguageModel's real counts.
+        BaselineDocument Published(int day, double entries, List<HeldRegression> open)
+        {
+            BaselineDocument document = BuildBaseline([CountedRun(Smaller, entries)], $"night{day:D3}", open);
+            document.GeneratedUtc = new DateTimeOffset(2026, 4, day, 0, 0, 0, TimeSpan.Zero);
+            return document;
+        }
+        var nights = new List<BaselineDocument>();
+        for (int day = 1; day <= 4; day++) nights.Add(Published(day, 46, new List<HeldRegression>()));
+        for (int day = 5; day <= 10; day++)
+        {
+            var open = new List<HeldRegression>();
+            comparisonDiagnostics.Clear();
+            Options measured = Options.Parse(["--self-test", "--commit", $"night{day:D3}"])!;
+            CompareBaseline([CountedRun(Smaller, 511)], nights[nights.Count - 1], measured, comparisonDiagnostics,
+                nights, holds: open);
+            if (!comparisonDiagnostics.Any(d => d.Severity == "error" && d.Metric == Entries) || open.Count != 1
+                || Math.Abs(open[0].Reference - 46) > 0.5)
+                return Fail($"an unaccepted regression must stay an error against its old level (night {day})");
+            nights.Add(Published(day, 511, open));
+        }
+
+        var carried = new List<HeldRegression>();
+        comparisonDiagnostics.Clear();
+        CompareBaseline([CountedRun(Larger, 900)], nights.Last(), new Options(), comparisonDiagnostics, nights, holds: carried);
+        if (carried.Count != 1 || carried[0].Workload != Smaller)
+            return Fail("a different workload must preserve the open hold");
+        var otherWorkload = BuildBaseline([CountedRun(Larger, 900)], "night011", carried);
+        comparisonDiagnostics.Clear();
+        CompareBaseline([CountedRun(Smaller, 511)], otherWorkload, new Options(), comparisonDiagnostics, []);
+        if (!comparisonDiagnostics.Any(d => d.Severity == "error" && d.Metric == Entries))
+            return Fail("a returning workload must still be compared with its held reference");
+
+        // A missed run must not discard the hold, even if the history window is unavailable.
+        carried.Clear();
+        CompareBaseline([], otherWorkload, new Options(), comparisonDiagnostics, holds: carried);
+        var missed = BuildBaseline([], "night012", carried);
+        var restored = JsonSerializer.Deserialize<BaselineDocument>(JsonSerializer.Serialize(missed, JsonOptions), JsonOptions)!;
+        comparisonDiagnostics.Clear();
+        carried.Clear();
+        CompareBaseline([CountedRun(Smaller, 511)], restored, new Options(), comparisonDiagnostics, holds: carried);
+        if (!comparisonDiagnostics.Any(d => d.Severity == "error" && d.Metric == Entries)
+            || carried.Count != 1 || carried[0].FirstCommit != "night005" || carried[0].Reference != 46)
+            return Fail("a missed measurement must retain the original regression and its reference");
+
+        // Back at the old level, the hold is released.
+        var released = new List<HeldRegression>();
+        comparisonDiagnostics.Clear();
+        CompareBaseline([CountedRun(Smaller, 46)], nights[nights.Count - 1], new Options(), comparisonDiagnostics,
+            nights, holds: released);
+        if (comparisonDiagnostics.Any(d => d.Severity == "error") || released.Count != 0)
+            return Fail("a held regression that is fixed must be released");
+
+        // A written acceptance of the level clears it; a cost beyond that level is an error again.
+        PerfIntent[] acceptance =
+            [new PerfIntent { Commit = "night005", Fixture = Fixture, Metric = Entries, Value = 511, Reason = "paper formula" }];
+        comparisonDiagnostics.Clear();
+        CompareBaseline([CountedRun(Smaller, 511)], nights[nights.Count - 1], new Options(), comparisonDiagnostics,
+            nights, acceptance, holds: released);
+        if (comparisonDiagnostics.Any(d => d.Severity == "error") || released.Count != 0
+            || !comparisonDiagnostics.Any(d => d.Message.Contains("paper formula", StringComparison.Ordinal)))
+            return Fail("a held regression accepted with a reason must be released and reported");
+
+        comparisonDiagnostics.Clear();
+        CompareBaseline([CountedRun(Smaller, 700)], nights[nights.Count - 1], new Options(), comparisonDiagnostics,
+            nights, acceptance, holds: released);
+        if (!comparisonDiagnostics.Any(d => d.Severity == "error" && d.Metric == Entries)
+            || released.Count != 1 || released[0].FirstCommit != "night005")
+            return Fail("an accepted level must not cover a cost beyond it");
+
+        var latest = BuildBaseline([CountedRun(Smaller, 511)], "level001", []);
+        foreach (int cost in new[] { 536, 561 })
+        {
+            comparisonDiagnostics.Clear();
+            released.Clear();
+            CompareBaseline([CountedRun(Smaller, cost)], latest, new Options(), comparisonDiagnostics,
+                [], acceptance, holds: released);
+            if (comparisonDiagnostics.Any(d => d.Severity == "error" && d.Metric == Entries) != (cost == 561)
+                || (cost == 561 && (released.Count != 1 || released[0].Reference != 511)))
+                return Fail("successive noise-floor increases must still be compared with the accepted level");
+            latest = BuildBaseline([CountedRun(Smaller, cost)], $"level{cost}", released);
+        }
+
         // A memory peak measured by the runner is not compared with one the shard script polled every 250 ms
         // (UnifiedMultimodalNetwork: 749 MB on seven nights, 450 MB polled once); the same source still is.
         const string Peak = "peakPrivateMemoryBytes";
@@ -948,6 +1180,19 @@ internal static class Program
         CompareBaseline([Peaked("")], PeakedBaseline(null), new Options(), comparisonDiagnostics);
         if (!comparisonDiagnostics.Any(d => d.Severity == "error" && d.Metric == Peak))
             return Fail("polled peaks must still be compared with each other");
+        carried.Clear();
+        CompareBaseline([Peaked("")], PeakedBaseline(null), new Options(), comparisonDiagnostics, holds: carried);
+        var changedSource = BuildBaseline([Peaked("runner")], "changed0", carried);
+        if (changedSource.Entries.Single().Held is not null || changedSource.UnmeasuredHolds?.Length != 1)
+            return Fail("a polled hold must stay separate from the runner measurement");
+        comparisonDiagnostics.Clear();
+        CompareBaseline([Peaked("runner")], changedSource, new Options(), comparisonDiagnostics);
+        if (comparisonDiagnostics.Any(d => d.Severity == "error" && d.Metric == Peak))
+            return Fail("a polled hold must not be applied to runner peaks");
+        comparisonDiagnostics.Clear();
+        CompareBaseline([Peaked("")], changedSource, new Options(), comparisonDiagnostics);
+        if (!comparisonDiagnostics.Any(d => d.Severity == "error" && d.Metric == Peak))
+            return Fail("the original polled hold must still be active when polling resumes");
         var allocationIntent = new[]
         {
             new PerfIntent
@@ -1065,6 +1310,9 @@ internal static class Program
 
         [JsonPropertyName("reason")] public string Reason { get; set; } = "";
 
+        /// <summary>Optional: the accepted cost. Requires a fixture and a metric, and does not expire.</summary>
+        [JsonPropertyName("value")] public double Value { get; set; }
+
         public bool Covers(string fixture, string metric) =>
             (string.IsNullOrEmpty(Fixture) || string.Equals(Fixture, fixture, StringComparison.Ordinal))
             && (string.IsNullOrEmpty(Metric) || string.Equals(Metric, metric, StringComparison.Ordinal));
@@ -1107,6 +1355,14 @@ internal static class Program
                 continue;
             }
 
+            if (intent.Value < 0.0 || double.IsNaN(intent.Value) || intent.Value > 0.0
+                && (string.IsNullOrWhiteSpace(intent.Fixture) || string.IsNullOrWhiteSpace(intent.Metric)))
+            {
+                diagnostics.Add(Diagnostic.Error("<census>", "intent",
+                    $"the declared intent for {commit} accepts a level, which must be positive and name one fixture and one metric"));
+                continue;
+            }
+
             intent.Commit = commit;
             intent.Origin = intent.Origin?.Trim() ?? "";
             intent.Fixture = intent.Fixture?.Trim() ?? "";
@@ -1124,7 +1380,7 @@ internal static class Program
     {
         foreach (PerfIntent intent in intents)
         {
-            if (!intent.Covers(fixture, metric)) continue;
+            if (intent.Value > 0.0 || !intent.Covers(fixture, metric)) continue;
             if (string.IsNullOrEmpty(intent.Commit)) continue;
             if (Same(step.ToCommit, intent.Commit) || Same(step.FromCommit, intent.Commit))
             {
@@ -1135,6 +1391,11 @@ internal static class Program
         return null;
     }
 
+
+    /// <summary>The highest explicitly accepted cost for this fixture and metric, independent of subsequent measurements.</summary>
+    private static PerfIntent? AcceptedLevel(IReadOnlyList<PerfIntent> intents, string fixture, string metric)
+        => intents.Where(intent => intent.Value > 0.0 && intent.Covers(fixture, metric))
+            .OrderByDescending(intent => intent.Value).FirstOrDefault();
 
     /// <summary>
     /// Finds an intent leased to the exact baseline used by a direct comparison.
@@ -1149,7 +1410,7 @@ internal static class Program
     {
         foreach (PerfIntent intent in intents)
         {
-            if (intent.Covers(fixture, metric) && Same(baselineCommit, intent.Commit)) return intent;
+            if (intent.Value == 0.0 && intent.Covers(fixture, metric) && Same(baselineCommit, intent.Commit)) return intent;
         }
 
         return null;
@@ -1183,16 +1444,18 @@ internal static class Program
     /// <summary>One measurement of one fixture, in order.</summary>
     private sealed class SeriesPoint
     {
-        public SeriesPoint(string commit, DateTimeOffset takenUtc, double value)
+        public SeriesPoint(string commit, DateTimeOffset takenUtc, double value, string? workload = null)
         {
             Commit = commit ?? "";
             TakenUtc = takenUtc;
             Value = value;
+            Workload = workload;
         }
 
         public string Commit { get; }
         public DateTimeOffset TakenUtc { get; }
         public double Value { get; }
+        public string? Workload { get; }
     }
 
     /// <summary>A sustained level shift inside a series, and the commits it happened between.</summary>
@@ -1276,7 +1539,7 @@ internal static class Program
                         points = new List<SeriesPoint>();
                         index.Add(key, points);
                     }
-                    points.Add(new SeriesPoint(document.Commit, document.GeneratedUtc, value));
+                    points.Add(new SeriesPoint(document.Commit, document.GeneratedUtc, value, entry.Workload));
                 }
             }
         }
@@ -1389,6 +1652,13 @@ internal static class Program
 
         return latest;
     }
+
+    /// <summary>The points that measured <paramref name="workload"/>, or did not record which workload they measured.</summary>
+    private static IReadOnlyList<SeriesPoint> OfWorkload(IReadOnlyList<SeriesPoint> series, string workload)
+        => workload.Length == 0
+            ? series
+            : series.Where(point => string.IsNullOrEmpty(point.Workload)
+                || string.Equals(point.Workload, workload, StringComparison.Ordinal)).ToList();
 
     /// <summary>
     /// The level the current run should be judged against: the series median since its last step.
@@ -1648,20 +1918,37 @@ internal static class Program
         return documents;
     }
 
-    private static BaselineDocument BuildBaseline(IReadOnlyList<CensusRecord> records, string commit) => new()
+    private static BaselineDocument BuildBaseline(IReadOnlyList<CensusRecord> records, string commit,
+        IReadOnlyCollection<HeldRegression> holds)
     {
-        SchemaVersion = CurrentBaselineSchemaVersion,
-        GeneratedUtc = DateTimeOffset.UtcNow,
-        Commit = commit,
-        Entries = records.Where(record => record.Status == "ok").Select(record => new BaselineEntry
+        BaselineEntry[] entries = records.Where(record => record.Status == "ok").Select(record => new BaselineEntry
         {
             Fixture = record.Fixture,
             Environment = record.Environment,
             Workload = record.Workload.Length > 0 ? record.Workload : null,
             PeakSource = record.PeakSource.Length > 0 ? record.PeakSource : null,
             Metrics = new Dictionary<string, double>(record.Metrics),
-        }).OrderBy(entry => entry.Fixture, StringComparer.Ordinal).ToArray(),
-    };
+            Held = HoldsFor(record, holds),
+        }).OrderBy(entry => entry.Fixture, StringComparer.Ordinal).ToArray();
+        HeldRegression[] unmeasured = holds.Except(entries.SelectMany(entry => entry.Held ?? [])).ToArray();
+        return new BaselineDocument
+        {
+            SchemaVersion = CurrentBaselineSchemaVersion,
+            GeneratedUtc = DateTimeOffset.UtcNow,
+            Commit = commit,
+            Entries = entries,
+            UnmeasuredHolds = unmeasured.Length == 0 ? null : unmeasured,
+        };
+    }
+
+    private static HeldRegression[]? HoldsFor(CensusRecord record, IReadOnlyCollection<HeldRegression> holds)
+    {
+        HeldRegression[] own = holds.Where(hold => string.Equals(hold.Fixture, record.Fixture, StringComparison.Ordinal)
+            && string.Equals(hold.Environment, record.Environment, StringComparison.Ordinal)
+            && (ClassifyMetric(hold.Metric) is not MetricStability.Memory
+                || string.Equals(hold.PeakSource ?? "", record.PeakSource, StringComparison.Ordinal))).ToArray();
+        return own.Length > 0 ? own : null;
+    }
 
     private static void WriteJson<T>(string path, T value)
     {
@@ -1732,7 +2019,7 @@ internal static class Program
                 || diagnostics[0].Metric != "status"
                 || !diagnostics[0].Message.Contains("backward", StringComparison.Ordinal))
                 return Fail("timeout phase diagnostic");
-            BaselineDocument generatedBaseline = BuildBaseline(records, "0123456789abcdef");
+            BaselineDocument generatedBaseline = BuildBaseline(records, "0123456789abcdef", []);
             if (generatedBaseline.SchemaVersion != CurrentBaselineSchemaVersion
                 || generatedBaseline.Entries.Length != 1
                 || generatedBaseline.Commit != "0123456789abcdef"
@@ -2057,6 +2344,8 @@ internal static class Program
         [JsonPropertyName("commit")] public string Commit { get; set; } = "";
 
         [JsonPropertyName("entries")] public BaselineEntry[] Entries { get; set; } = Array.Empty<BaselineEntry>();
+        /// <summary>Open regressions whose fixture, environment or measurement source is absent from this run.</summary>
+        [JsonPropertyName("unmeasuredHolds")] public HeldRegression[]? UnmeasuredHolds { get; set; }
     }
 
     private sealed class BaselineEntry
@@ -2068,6 +2357,21 @@ internal static class Program
         /// <summary>Who measured the memory peaks (see <see cref="CensusRecord.PeakSource"/>); absent means polled.</summary>
         [JsonPropertyName("peakSource")] public string? PeakSource { get; set; }
         [JsonPropertyName("metrics")] public Dictionary<string, double> Metrics { get; set; } = new();
+        /// <summary>The regressions this run failed on; the next run is judged against their references.</summary>
+        [JsonPropertyName("held")] public HeldRegression[]? Held { get; set; }
+    }
+
+    /// <summary>A regression nobody has fixed or accepted, and the level it is judged against.</summary>
+    private sealed class HeldRegression
+    {
+        [JsonPropertyName("fixture")] public string Fixture { get; set; } = "";
+        [JsonPropertyName("environment")] public string Environment { get; set; } = "";
+        [JsonPropertyName("metric")] public string Metric { get; set; } = "";
+        [JsonPropertyName("reference")] public double Reference { get; set; }
+        [JsonPropertyName("workload")] public string Workload { get; set; } = "";
+        [JsonPropertyName("peakSource")] public string? PeakSource { get; set; }
+        [JsonPropertyName("baselineCommit")] public string BaselineCommit { get; set; } = "";
+        [JsonPropertyName("firstCommit")] public string FirstCommit { get; set; } = "";
     }
 
     private sealed class SummaryDocument
