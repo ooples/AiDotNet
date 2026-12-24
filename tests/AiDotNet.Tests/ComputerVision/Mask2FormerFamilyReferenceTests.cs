@@ -897,6 +897,25 @@ public class Mask2FormerFamilyReferenceTests
         return y;
     }
 
+    // U2Seg's panoptic objective cannot be split over accumulated parts (its FPN's BatchNorms normalize with the whole
+    // batch's statistics): gradient accumulation refuses it, naming the model and the reason, before any update. Before,
+    // each part trained the configured loss on K class planes against the K + 2 target planes, without the cascade terms.
+    [Fact]
+    public void U2Seg_GradientAccumulation_RefusesThePanopticObjectiveBeforeUpdating()
+    {
+        using var model = TinyPanopticU2Seg();
+        var engine = AiDotNet.Tensors.Engines.AiDotNetEngine.Current;
+        var x = engine.TensorConcatenate(new[] { FloatImage(3), FloatImage(4) }, 0);
+        var y = engine.TensorConcatenate(new[] { PanopticTarget(), PanopticTarget() }, 0);
+        var before = model.GetParameters().ToArray();
+
+        var error = Assert.Throws<NotSupportedException>(() => model.TrainWithGradientAccumulation(x, y, 1));
+
+        Assert.Contains("U2Seg", error.Message);
+        Assert.Contains("BatchNorm", error.Message);
+        Assert.Equal(before, model.GetParameters().ToArray());
+    }
+
     [Fact]
     public void U2Seg_ReportsOneThingClassAndTheStuffClusters()
     {

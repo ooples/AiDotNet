@@ -9004,6 +9004,11 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
             return;
         }
 
+        // A model's own objective split over the micro-batches, each weighted as this step weights its micro-batches.
+        var outerAccumulatedObjective = _accumulatedObjective;
+        _accumulatedObjective = BeginAccumulatedObjective(preparedMicroBatches,
+            part => DistributedTraining.DistributedTapeCoordinator<T>.CountValidElements(part.Target, loss));
+
         bool wasTraining = IsTrainingMode;
         if (!wasTraining) SetTrainingMode(true);
 
@@ -9016,7 +9021,10 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         try
         {
             AccumulationLogicalBatchExamples = logicalExamples;
-            if (TryTrainAccumulatedCompiled(preparedMicroBatches, loss, selectedParameters, resolvedOptimizer))
+            // A split objective evaluates each part's share on the host (its draws and whole-batch normalizers); a
+            // compiled plan would replay the first part's.
+            if (_accumulatedObjective is null
+                && TryTrainAccumulatedCompiled(preparedMicroBatches, loss, selectedParameters, resolvedOptimizer))
             {
                 DropGpuActivationCacheForEagerStep();
                 return;
@@ -9149,6 +9157,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
             AccumulationLogicalBatchExamples = outerLogicalExamples;
             RestoreMixedPrecisionMasterWeights(mpSnapshots, mpTargets, ref mpRestored);
             if (!wasTraining) SetTrainingMode(false);
+            _accumulatedObjective = outerAccumulatedObjective;
         }
     }
 
@@ -9494,6 +9503,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         Tensor<T> mbTarget,
         LossFunctions.LossFunctionBase<T> loss)
     {
+        if (_accumulatedObjective?.Evaluate(mbInput) is { } share) return (share, mbTarget);
         if (DeclaredMicroBatchObjective(mbInput, mbTarget) is { } declared) return (declared(), mbTarget);
         if (FusedReadoutForTraining() is { } fusedReadout)
         {
@@ -10729,6 +10739,38 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         target = accumulatedPair.Target ?? throw new InvalidOperationException(
             $"{GetType().Name}.{nameof(PrepareTrainingPair)} returned no target for a training step.");
 
+        if (input.Shape[0] == target.Shape[0] && _distributedCoordinator is null && _mixedPrecisionContext is null
+            && DefinesAccumulatedObjective())
+        {
+            // The model's own objective, split over the parts: the parts are cut first, so each part's share is the
+            // whole batch's objective restricted to it.
+            int rows = input.Shape[0];
+            var parts = new List<(Tensor<T> Input, Tensor<T> Target)>((rows + batchSize - 1) / batchSize);
+            for (int start = 0; start < rows; start += batchSize)
+            {
+                int end = Math.Min(start + batchSize, rows);
+                parts.Add((SliceAlongAxis0(input, start, end), SliceAlongAxis0(target, start, end)));
+            }
+
+            var outerAccumulatedObjective = _accumulatedObjective;
+            _accumulatedObjective = BeginAccumulatedObjective(parts, part => part.Input.Shape[0]);
+            try
+            {
+                TrainWithGradientAccumulationParts(input, target, batchSize, parts);
+            }
+            finally
+            {
+                _accumulatedObjective = outerAccumulatedObjective;
+            }
+            return;
+        }
+
+        TrainWithGradientAccumulationParts(input, target, batchSize, parts: null);
+    }
+
+    private void TrainWithGradientAccumulationParts(Tensor<T> input, Tensor<T> target, int batchSize,
+        IReadOnlyList<(Tensor<T> Input, Tensor<T> Target)>? parts)
+    {
         if (input.Shape[0] != target.Shape[0])
         {
             throw new ArgumentException(
@@ -10794,12 +10836,16 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
                 int end = Math.Min(start + batchSize, n);
                 int chunkSamples = end - start;
                 totalSamples += chunkSamples;
-                var xChunk = SliceAlongAxis0(input, start, end);
-                var yChunk = SliceAlongAxis0(target, start, end);
+                var xChunk = parts is null ? SliceAlongAxis0(input, start, end) : parts[chunkIdx].Input;
+                var yChunk = parts is null ? SliceAlongAxis0(target, start, end) : parts[chunkIdx].Target;
 
                 using var tape = new GradientTape<T>(Training.TrainingTapeOptions.Step);
                 Tensor<T> lossTensor;
-                if (DeclaredMicroBatchObjective(xChunk, yChunk) is { } declared)
+                if (_accumulatedObjective?.Evaluate(xChunk) is { } share)
+                {
+                    lossTensor = share;
+                }
+                else if (DeclaredMicroBatchObjective(xChunk, yChunk) is { } declared)
                 {
                     lossTensor = declared();
                 }
@@ -10909,16 +10955,20 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
             var fullParams = paramsList.ToList();
             var contextInput = input;
             Func<Tensor<T>>? wholeBatchObjective = null;
+            var plan = _accumulatedObjective;
             var context = new TapeStepContext<T>(
                 fullParams, avgGrads, avgLoss,
                 input, target,
                 // The composite objective re-runs the heads on the step's INPUT; passing the prediction ran the model
                 // on its own output.
-                // An accumulated declared objective is whole after the first of the two.
-                (inp, tgt) => (wholeBatchObjective ??= DeclaredMicroBatchObjective(inp, tgt)) is { } whole
-                    ? whole()
-                    : GuardedTrainingForward(contextInput = inp),
-                (pred, tgt) => AccumulatesDeclaredObjective
+                // An accumulated declared objective is whole after the first of the two; so is the model's own split
+                // objective, whose shares (with the step's draws) sum to the whole batch's.
+                (inp, tgt) => plan is not null
+                    ? plan.Whole()
+                    : (wholeBatchObjective ??= DeclaredMicroBatchObjective(inp, tgt)) is { } whole
+                        ? whole()
+                        : GuardedTrainingForward(contextInput = inp),
+                (pred, tgt) => plan is not null || AccumulatesDeclaredObjective
                     ? pred
                     : ApplyCompositeObjective(loss.ComputeTapeLoss(pred, tgt), contextInput),
                 parameterBuffer: null);
@@ -16208,6 +16258,92 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
     /// </summary>
     private protected virtual bool AccumulatesDeclaredObjective => false;
 
+    /// <summary>
+    /// A model's own training objective (the one its learning rule trains) split over the parts of one accumulated step,
+    /// or null when accumulation trains the prediction against the target (or the declared objective).
+    /// </summary>
+    /// <param name="parts">The step's parts, in order; together they are the batch one non-accumulated step trains.</param>
+    /// <returns>Each part's share of the whole batch's objective, by part index: the objective restricted to that part's
+    /// examples but normalized over the whole batch (the number of target segments of every part, say), with the step's
+    /// random draws made once, here, so the shares sum to the objective of one step on the whole batch and the
+    /// accumulated gradient is that step's gradient.</returns>
+    /// <remarks>
+    /// Called once per accumulated step, before any part is trained. A model whose objective cannot be split (one
+    /// normalized with statistics of the whole batch's activations, such as a BatchNorm in training mode) throws a
+    /// <see cref="NotSupportedException"/> naming the reason here, before the step updates anything.
+    /// </remarks>
+    private protected virtual Func<int, Tensor<T>>? AccumulatedObjective(IReadOnlyList<(Tensor<T> Input, Tensor<T> Target)> parts)
+        => null;
+
+    private bool DefinesAccumulatedObjective()
+        => _definesAccumulatedObjective ??= IsOverridden(
+            new Func<IReadOnlyList<(Tensor<T> Input, Tensor<T> Target)>, Func<int, Tensor<T>>?>(AccumulatedObjective));
+
+    private bool? _definesAccumulatedObjective;
+
+    // The model's split objective of the accumulated step in progress, or null.
+    private AccumulatedObjectivePlan? _accumulatedObjective;
+
+    // Asks the model for its split objective over parts; weight is the weight the step's loop gives each part's loss (its
+    // rows, or the elements the loss counts), so each share is scaled by the total weight over the part's weight and the
+    // loop's weighted mean of the scaled shares is their sum.
+    private AccumulatedObjectivePlan? BeginAccumulatedObjective(
+        IReadOnlyList<(Tensor<T> Input, Tensor<T> Target)> parts, Func<(Tensor<T> Input, Tensor<T> Target), double> weight)
+    {
+        if (parts.Count == 0 || !DefinesAccumulatedObjective()) return null;
+        var share = AccumulatedObjective(parts);
+        return share is null ? null : new AccumulatedObjectivePlan(GetType().Name, parts, share, parts.Select(weight).ToArray());
+    }
+
+    private sealed class AccumulatedObjectivePlan
+    {
+        private readonly IReadOnlyList<(Tensor<T> Input, Tensor<T> Target)> _parts;
+        private readonly Func<int, Tensor<T>> _share;
+        private readonly double[] _scale;
+
+        internal AccumulatedObjectivePlan(string model, IReadOnlyList<(Tensor<T> Input, Tensor<T> Target)> parts,
+            Func<int, Tensor<T>> share, double[] weights)
+        {
+            _parts = parts;
+            _share = share;
+            double total = weights.Sum();
+            _scale = new double[weights.Length];
+            for (int k = 0; k < weights.Length; k++)
+            {
+                // A part the loop gives no weight would drop its share of the objective.
+                if (!(weights[k] > 0))
+                    throw new InvalidOperationException(
+                        $"{model} splits its objective over the accumulated parts, but part {k} has no target the step can weight.");
+                _scale[k] = total / weights[k];
+            }
+        }
+
+        // The share of the part whose input is input (by reference), scaled for the loop's weighted mean; null for a
+        // tensor that is not one of the parts.
+        internal Tensor<T>? Evaluate(Tensor<T> input)
+        {
+            for (int k = 0; k < _parts.Count; k++)
+            {
+                if (!ReferenceEquals(_parts[k].Input, input)) continue;
+                var share = _share(k);
+                return _scale[k] == 1.0
+                    ? share
+                    : AiDotNetEngine.Current.TensorMultiplyScalar(share, MathHelper.GetNumericOperations<T>().FromDouble(_scale[k]));
+            }
+
+            return null;
+        }
+
+        // The whole batch's objective: the sum of the shares.
+        internal Tensor<T> Whole()
+        {
+            var engine = AiDotNetEngine.Current;
+            var total = _share(0);
+            for (int k = 1; k < _parts.Count; k++) total = engine.TensorAdd(total, _share(k));
+            return total;
+        }
+    }
+
     // Evaluates the declared objective of one micro-batch on the current tape; null when accumulation does not train it.
     // What the declaration computes (normalized inputs, draws) is the step's data: it stays off the tape and is the same
     // however often the objective is evaluated.
@@ -19919,6 +20055,12 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
     {
         if (UsesElementWiseGradientClipping || maxNorm <= 0.0 || double.IsNaN(maxNorm) || double.IsInfinity(maxNorm))
             return false;
+        if (_reducedClipIsCustomObjective)
+        {
+            // A custom-objective step: the tensors and groups its one-process clip covers (ClipCustomObjectiveGradients).
+            if (gradients.Count > 0) ClipCustomObjectiveGradientNorm(gradients, maxNorm);
+            return true;
+        }
         ApplyGradientClipping(gradients, maxNorm, CollectLayerOwnedTrainableTensorsForClipping(trainableParameters));
         return true;
     }
@@ -21453,7 +21595,10 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
             ReportsRetainedOutputOutcome = Training.TapeTrainingStepper<T>.ReportsRetainedOutputOutcome(opt),
 
             RegularizeGradients = isDistributed ? OptimizerRegularizer(opt) : null,
-            ModelGradientClip = isDistributed && clipCustomObjective ? MaxGradNormValue : 0.0,
+            // The coordinator clips the reduced gradients through ClipReducedGradients, which this step points at the
+            // custom-objective clip: every trained tensor (model-owned extras and GradientClippingGroups included) at the
+            // effective norm, as the one-process step clips them.
+            ModelGradientClip = isDistributed && clipCustomObjective ? EffectiveMaxGradNormValue : 0.0,
             // An armed probe only ever ADDS questions: its tensors are differentiated, never updated.
             GradientSources = probe is not null && probe.Requested.Count > 0
                 ? parameters =>
@@ -21471,34 +21616,48 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
             },
         };
 
-        T lossValue = Training.TapeTrainingStepper<T>.EagerTapeStep(
-            objective,
-            CollectModelTrainableTensors,
-            context =>
-            {
-                if (isDistributed)
+        bool outerReducedClip = _reducedClipIsCustomObjective;
+        _reducedClipIsCustomObjective = isDistributed && clipCustomObjective;
+        T lossValue;
+        try
+        {
+            lossValue = Training.TapeTrainingStepper<T>.EagerTapeStep(
+                objective,
+                CollectModelTrainableTensors,
+                context =>
                 {
-                    if (clipCustomObjective)
-                        ClampGradientsByModelValueClip(context.Gradients);
-                }
-                else
-                {
-                    Training.TapeTrainingStepper<T>.RegularizeAndClip(opt, context.Parameters, context.Gradients,
-                        OptimizerRegularizer(opt), clipCustomObjective ? ClipCustomObjectiveGradients : null);
-                }
-                MarkTrainMutationStarted();
-                opt.Step(context);
-                InvalidateWeightCachesAfterSuccessfulWeightUpdate();
-                StepSchedulerIfSupported(opt);
-            },
-            input,
-            target,
-            recomputeForward,
-            recomputeLoss,
-            hooks, objectiveTerms);
+                    if (isDistributed)
+                    {
+                        if (clipCustomObjective)
+                            ClampGradientsByModelValueClip(context.Gradients);
+                    }
+                    else
+                    {
+                        Training.TapeTrainingStepper<T>.RegularizeAndClip(opt, context.Parameters, context.Gradients,
+                            OptimizerRegularizer(opt), clipCustomObjective ? ClipCustomObjectiveGradients : null);
+                    }
+                    MarkTrainMutationStarted();
+                    opt.Step(context);
+                    InvalidateWeightCachesAfterSuccessfulWeightUpdate();
+                    StepSchedulerIfSupported(opt);
+                },
+                input,
+                target,
+                recomputeForward,
+                recomputeLoss,
+                hooks, objectiveTerms);
+        }
+        finally
+        {
+            _reducedClipIsCustomObjective = outerReducedClip;
+        }
         LastLoss = lossValue;
         return lossValue;
     }
+
+    // Set for the duration of a distributed custom-objective step (see StepOnSharedTape): the coordinator's clip of the
+    // reduced gradients is then the custom-objective clip, not the layer-owned global-norm clip.
+    private bool _reducedClipIsCustomObjective;
 
     internal void MarkDistributedMutationStarted() => MarkTrainMutationStarted();
 
@@ -21532,23 +21691,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
     {
         if (grads.Count == 0) return;
         double maxGradNorm = EffectiveMaxGradNormValue;
-        if (maxGradNorm > 0.0)
-        {
-            var trainableParams = CollectModelTrainableTensors();
-            var groups = GradientClippingGroups(trainableParams);
-            if (groups is null)
-            {
-                ApplyGradientClipping(grads, maxGradNorm, trainableParams);
-            }
-            else
-            {
-                foreach (var group in groups)
-                    ApplyGradientClipping(grads, maxGradNorm, group);
-                // Each group was clipped to its own norm; no single global norm describes the step.
-                _lastGradientNormIsGlobal = false;
-            }
-            PublishParameterGradients(grads);
-        }
+        if (maxGradNorm > 0.0) ClipCustomObjectiveGradientNorm(grads, maxGradNorm);
         double clipValue = GradientValueClip;
         if (clipValue > 0.0)
         {
@@ -21563,6 +21706,27 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
             }
             PublishParameterGradients(grads);
         }
+    }
+
+    // The norm part of ClipCustomObjectiveGradients: every selected trainable tensor, including registered parameters
+    // outside Layers, or each GradientClippingGroups group, at maxGradNorm. The distributed custom-objective step's
+    // reduced-gradient clip runs this too (ClipReducedGradients), so both clip the same tensors.
+    private void ClipCustomObjectiveGradientNorm(Dictionary<Tensor<T>, Tensor<T>> grads, double maxGradNorm)
+    {
+        var trainableParams = CollectModelTrainableTensors();
+        var groups = GradientClippingGroups(trainableParams);
+        if (groups is null)
+        {
+            ApplyGradientClipping(grads, maxGradNorm, trainableParams);
+        }
+        else
+        {
+            foreach (var group in groups)
+                ApplyGradientClipping(grads, maxGradNorm, group);
+            // Each group was clipped to its own norm; no single global norm describes the step.
+            _lastGradientNormIsGlobal = false;
+        }
+        PublishParameterGradients(grads);
     }
 
     /// <summary>Trains the sum of independently recomputable loss terms, retaining one term's graph at a time.</summary>
@@ -24425,10 +24589,47 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
             throw new ArgumentException("Serialized data cannot be empty.", nameof(source));
 
         ModelPersistenceGuard.EnforceBeforeDeserialize();
-        DeserializeInternalUnchecked(source);
-        _ = ModelStateEnvelope.ReadOwned(DeclaredState, source, restoreAfterParameters: true);
-        OnMutableConstructorConfigurationRestored();
-        InvalidateWeightCachesAfterSuccessfulWeightUpdate();
+        // A model restored in place writes the checkpoint into its live layers and declared state one record at a time,
+        // so a record rejected late would leave the earlier ones written. Its own state is kept first and put back on
+        // any failure: a rejected checkpoint leaves the model as it was.
+        using var rollback = RequiresInPlaceLayerRestore ? new AiDotNet.Helpers.ChunkedMemoryStream() : null;
+        if (rollback is not null)
+        {
+            WriteNetworkPayloadUnchecked(rollback);
+            ModelStateEnvelope.AppendOwned(DeclaredState, rollback);
+        }
+
+        try
+        {
+            ReadCheckpoint(source);
+        }
+        catch (Exception error) when (rollback is not null)
+        {
+            rollback.Position = 0;
+            try
+            {
+                ReadCheckpoint(rollback);
+            }
+            catch (Exception restoreError)
+            {
+                throw new AggregateException(
+                    $"{GetType().Name} rejected the checkpoint and could not put its own state back.", error, restoreError);
+            }
+            throw;
+        }
+        finally
+        {
+            // Derived weight packs and resident buffers never outlive a load, whether it succeeded or was put back.
+            InvalidateParameterCountCache();
+            InvalidateWeightCachesAfterSuccessfulWeightUpdate();
+        }
+
+        void ReadCheckpoint(Stream payload)
+        {
+            DeserializeInternalUnchecked(payload);
+            _ = ModelStateEnvelope.ReadOwned(DeclaredState, payload, restoreAfterParameters: true);
+            OnMutableConstructorConfigurationRestored();
+        }
     }
 
     /// <summary>
@@ -28502,6 +28703,21 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
     /// every component that holds the same instance sees the rewind.
     /// </remarks>
     internal ObjectiveEvaluationScope BeginObjectiveEvaluation() => new ObjectiveEvaluationScope(this);
+
+    /// <summary>
+    /// The value of a model's own training objective (a set-prediction loss, say) outside a step: no gradient is
+    /// recorded, and the draws the objective makes (sampled points, denoising noise) come from the step's generators but
+    /// are put back afterwards (<see cref="BeginObjectiveEvaluation"/>), so evaluating it between two steps leaves the
+    /// training that follows unchanged and two evaluations of one batch agree.
+    /// </summary>
+    private protected T EvaluateOwnObjectiveOutsideStep(Func<Tensor<T>> objective)
+    {
+        if (objective is null) throw new ArgumentNullException(nameof(objective));
+        using var noGrad = new NoGradScope<T>();
+        using var notAStep = BeginObjectiveEvaluation();
+        var value = objective();
+        return value.Length > 0 ? value[0] : NumOps.Zero;
+    }
 
     /// <summary>The scope <see cref="BeginObjectiveEvaluation"/> returns.</summary>
     internal sealed class ObjectiveEvaluationScope : IDisposable

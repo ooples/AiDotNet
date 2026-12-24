@@ -1131,6 +1131,200 @@ public class MaskQueryTransformerArchitectureTests
         Assert.Same(first, restored.Layers[0]);
     }
 
+    // Supplied whole-network layers build no native network, so the set-prediction rule steps aside and the standard step
+    // trains the layers (before, LearningRuleTakesStep still reported the rule and the step refused to train).
+    [Theory]
+    [InlineData("MaskDINO")]
+    [InlineData("MixedQueryTransformer")]
+    [InlineData("UNINEXT")]
+    public void SuppliedWholeNetworkLayers_TrainWithTheStandardStep(string name)
+    {
+        using var model = ClipModel(name, null, suppliedLayers: true);
+        var before = model.GetParameters().ToArray();
+        model.Train(Image(3), Target());
+        Assert.NotEqual(before, model.GetParameters().ToArray());
+    }
+
+    /// <summary>A model of the family with every dropout off (the deformable layers' and UNINEXT's fusion dropout).</summary>
+    private static SegmentationModelBase<double> DropoutFreeModel(string name, double maxGradNorm)
+    {
+        switch (name)
+        {
+            case "MaskDINO":
+                return new MaskDINO<double>(Arch(), options: new MaskDINOOptions
+                {
+                    NumClasses = Classes, ArchitectureOverride = TinyMaskDino(TinyResNet(), 4, 0, false), Seed = 7, DropRate = 0,
+                    MaxGradNorm = maxGradNorm,
+                });
+            case "MixedQueryTransformer":
+                return new MixedQueryTransformer<double>(Arch(), options: new MixedQueryTransformerOptions
+                {
+                    NumClasses = Classes, ArchitectureOverride = TinyMaskDino(TinyResNet(), 4, 2, false) with { TextDim = 12 }, Seed = 7,
+                    DropRate = 0, MaxGradNorm = maxGradNorm,
+                });
+            case "UNINEXT":
+                return new UNINEXT<double>(Arch(), options: new UNINEXTOptions
+                {
+                    NumClasses = Classes, ArchitectureOverride = TinyUninext() with { Uninext = new UninextHeadConfiguration(16, 32, 4, FusionDropout: 0) },
+                    Seed = 7, DropRate = 0, MaxGradNorm = maxGradNorm,
+                });
+            default:
+                throw new ArgumentOutOfRangeException(nameof(name));
+        }
+    }
+
+    private static Tensor<double> Batch(params Tensor<double>[] parts) => AiDotNetEngine.Current.TensorConcatenate(parts, 0);
+
+    /// <summary>A one-hot target with two segments: left half class 0, right half class 1.</summary>
+    private static Tensor<double> TwoSegmentTarget()
+    {
+        var y = new Tensor<double>(new[] { 1, Classes, Size, Size });
+        for (int r = 0; r < Size; r++)
+            for (int c = 0; c < Size; c++)
+                y[0, c < Size / 2 ? 0 : 1, r, c] = 1;
+        return y;
+    }
+
+    // Gradient accumulation over two parts trains the set-prediction loss with the whole batch's normalizers (5 segments,
+    // or UNINEXT's matched pairs of each prediction over both images) and each image's own draws, so its gradient is the
+    // gradient of one step on the whole batch. Before, each part trained the configured loss on the class map instead.
+    [Theory]
+    [InlineData("MaskDINO")]
+    [InlineData("MixedQueryTransformer")]
+    [InlineData("UNINEXT")]
+    public void GradientAccumulation_TrainsTheSetObjectiveAsOneStepOnTheWholeBatch(string name)
+    {
+        var x = Batch(Image(3), Image(4));
+        var y = Batch(Target(), TwoSegmentTarget());
+        using var whole = DropoutFreeModel(name, 0.0);
+        using var parts = DropoutFreeModel(name, 0.0);
+        Assert.Equal(whole.GetParameters().ToArray(), parts.GetParameters().ToArray());
+
+        whole.Train(x, y);
+        parts.TrainWithGradientAccumulation(x, y, 1);
+
+        var expected = whole.GetParameterGradients().ToArray();
+        var actual = parts.GetParameterGradients().ToArray();
+        Assert.Equal(expected.Length, actual.Length);
+        Assert.Contains(expected, v => v != 0);
+        for (int i = 0; i < expected.Length; i++)
+            Assert.True(Math.Abs(expected[i] - actual[i]) <= 1e-10 * Math.Max(1.0, Math.Abs(expected[i])),
+                $"Gradient {i}: one step {expected[i]}, accumulated {actual[i]}.");
+        Assert.Equal(whole.GetParameters().ToArray(), parts.GetParameters().ToArray(), new Tolerance(1e-10));
+    }
+
+    private sealed class Tolerance : IEqualityComparer<double>
+    {
+        private readonly double _tolerance;
+        internal Tolerance(double tolerance) => _tolerance = tolerance;
+        public bool Equals(double a, double b) => Math.Abs(a - b) <= _tolerance * Math.Max(1.0, Math.Abs(a));
+        public int GetHashCode(double value) => 0;
+    }
+
+    // Evaluating the training objective between two steps puts back the draws it made, so the training that follows is
+    // the same as without it. Before, the evaluation advanced the network's training generator (sampled points, denoising
+    // noise) and the next step drew different values.
+    [Theory]
+    [InlineData("MaskDINO")]
+    [InlineData("MixedQueryTransformer")]
+    [InlineData("UNINEXT")]
+    public void EvaluatingTheObjective_BetweenSteps_LeavesTheTrainingUnchanged(string name)
+    {
+        double[] Trained(bool evaluate)
+        {
+            using var model = DropoutFreeModel(name, 0.01);
+            var x = Image(3);
+            var y = Target();
+            model.Train(x, y);
+            if (evaluate)
+            {
+                var provider = (ITrainingObjectiveProvider<double>)model;
+                double first = provider.EvaluateTrainingObjective(x, y);
+                Assert.Equal(first, provider.EvaluateTrainingObjective(x, y));
+            }
+            model.Train(x, y);
+            return model.GetParameters().ToArray();
+        }
+
+        Assert.Equal(Trained(evaluate: false), Trained(evaluate: true));
+    }
+
+    // A one-rank data-parallel step of the set-prediction objective clips the reduced gradients as one process clips them:
+    // every trained tensor at MaxGradNorm, including the deformable modules the model registers outside its layers. Before,
+    // the reduced clip covered the layer-owned tensors only, and the registered ones took their unclipped gradient.
+    [Fact]
+    public void DistributedCustomObjectiveStep_ClipsEveryTrainedTensorAsOneProcess()
+    {
+        var x = Image(3);
+        var y = Target();
+        using var local = DropoutFreeModel("MaskDINO", 0.01);
+        local.Train(x, y);
+
+        using var distributed = DropoutFreeModel("MaskDINO", 0.01);
+        var backend = new AiDotNet.DistributedTraining.InMemoryCommunicationBackend<double>(0, 1, "clip_" + Guid.NewGuid().ToString("N"));
+        backend.Initialize();
+        try
+        {
+            using var coordinator = new AiDotNet.DistributedTraining.DistributedTapeCoordinator<double>(backend, DistributedStrategy.DDP);
+            distributed.DistributedCoordinator = coordinator;
+            distributed.Train(x, y);
+            distributed.DistributedCoordinator = null;
+        }
+        finally
+        {
+            if (backend.IsInitialized) backend.Shutdown();
+        }
+
+        Assert.Equal(local.GetParameters().ToArray(), distributed.GetParameters().ToArray(), new Tolerance(1e-10));
+    }
+
+    // A checkpoint whose last trained layer cannot be restored (its saved input shape is changed, which the type check
+    // before the write pass does not read) is rejected after the earlier layers were written; the model is then put back:
+    // its parameters, declared state and predictions are those from before the load.
+    [Fact]
+    public void RejectedCheckpoint_LeavesTheModelAsItWas()
+    {
+        using var saved = ClipModel("MaskDINO", null, false);
+        saved.Train(Image(3), Target());
+        var checkpoint = saved.Serialize();
+        using var restored = ClipModel("MaskDINO", null, false);
+
+        int last = Enumerable.Range(0, restored.Layers.Count).Last(i => restored.Layers[i].ParameterCount > 0);
+        var type = restored.Layers[last].GetType();
+        string identity = AiDotNet.Helpers.DeserializationHelper.GetLayerTypeIdentity(type.IsGenericType ? type.GetGenericTypeDefinition() : type);
+        byte[] encoded;
+        using (var buffer = new MemoryStream())
+        {
+            using (var writer = new BinaryWriter(buffer, System.Text.Encoding.UTF8, leaveOpen: true)) writer.Write(identity);
+            encoded = buffer.ToArray();
+        }
+
+        int at = -1;
+        for (int i = checkpoint.Length - encoded.Length; i >= 0 && at < 0; i--)
+            if (checkpoint.AsSpan(i, encoded.Length).SequenceEqual(encoded)) at = i;
+        Assert.True(at > 0, "The checkpoint does not hold the layer's record.");
+        var corrupt = (byte[])checkpoint.Clone();
+        int shapeAt = at + encoded.Length, rank = BitConverter.ToInt32(corrupt, shapeAt);
+        Assert.True(rank > 0);
+        for (int d = 0; d < rank; d++)
+        {
+            int offset = shapeAt + sizeof(int) * (d + 1);
+            BitConverter.GetBytes(BitConverter.ToInt32(corrupt, offset) * 2 + 1).CopyTo(corrupt, offset);
+        }
+
+        var image = Image(1);
+        var prediction = restored.Predict(image).ToArray();
+        var parameters = restored.GetParameters().ToArray();
+        var state = restored.Serialize();
+        Assert.NotEqual(parameters, saved.GetParameters().ToArray());
+
+        Assert.ThrowsAny<Exception>(() => restored.Deserialize(corrupt));
+
+        Assert.Equal(parameters, restored.GetParameters().ToArray());
+        Assert.Equal(prediction, restored.Predict(image).ToArray());
+        Assert.Equal(state, restored.Serialize());
+    }
+
     private static SegmentationModelBase<double> ClipModel(string name, double? userNorm, bool suppliedLayers)
     {
         var layers = suppliedLayers
