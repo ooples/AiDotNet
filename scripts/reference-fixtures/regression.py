@@ -840,7 +840,8 @@ def build_mixed_and_learned(datasets):
     # ---- DeepHit with no hidden layer, one risk, no ranking term, no censoring: multinomial logistic regression -----
     # The network is then one softmax over the time bins, linear in x, and its loss is the negative log-likelihood of
     # each subject's bin: exactly unpenalized multinomial logistic regression of the bin index. AiDotNet's grid: K equal
-    # bins from min(t) to max(t) + 1% of the range, bin = number of interior edges <= t; Predict = sum_k p_k * center_k.
+    # bins from min(t) to max(t) + 1% of the range, bin = number of interior edges <= t; Predict = sum_k p_k * center_k,
+    # where the last bin ends at max(t), plus max(t) times the chance of no event, which is zero at the maximum.
     hit = Data("diabetes", DIABETES, features=[2, 8])
     bins = 5
     lo, hi = hit.ytr.min(), hit.ytr.max()
@@ -848,6 +849,7 @@ def build_mixed_and_learned(datasets):
     edges = lo + np.arange(bins + 1) * ((hi - lo) / bins)
     labels = np.searchsorted(edges[1:-1], hit.ytr, side="right")
     assert len(np.unique(labels)) == bins
+    edges[-1] = hit.ytr.max()  # the padding only assigns bins; the last bin ends at the largest observed time
     centers = (edges[:-1] + edges[1:]) / 2
     clf = LogisticRegression(C=np.inf, solver="lbfgs", tol=1e-12, max_iter=100000).fit(hit.xtr, labels)
     entry("sklearn LogisticRegression(C=inf, no penalty) on the time bin (DeepHit, no hidden layer, 5 bins, no ranking "
