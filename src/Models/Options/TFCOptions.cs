@@ -17,24 +17,24 @@ namespace AiDotNet.Models.Options;
 /// <b>Reference:</b> Zhang et al., "Self-Supervised Contrastive Pre-Training For Time Series via Time-Frequency Consistency", NeurIPS 2022.
 /// </para>
 /// </remarks>
-public class TFCOptions<T> : TimeSeriesRegressionOptions<T>
+public class TFCOptions<T> : TimeSeriesFoundationModelOptions
 {
     /// <summary>Creates options with the default values.</summary>
-    public TFCOptions() { }
+    public TFCOptions()
+    {
+        DropoutRate = 0.1;
+    }
 
     /// <summary>Creates a copy of another options instance.</summary>
     /// <param name="other">The options to copy.</param>
-    public TFCOptions(TFCOptions<T> other)
+    public TFCOptions(TFCOptions<T> other) : base(other)
     {
-        if (other == null) throw new ArgumentNullException(nameof(other));
         // Seed is declared on ModelOptions rather than in this file, so a copy constructor
         // written from the local declarations alone misses it. Losing it on a clone silently
         // changes deterministic initialization.
-        Seed = other.Seed;
         ContextLength = other.ContextLength; ForecastHorizon = other.ForecastHorizon;
         HiddenDimension = other.HiddenDimension; ProjectionDimension = other.ProjectionDimension;
-        NumTimeLayers = other.NumTimeLayers; NumFreqLayers = other.NumFreqLayers;
-        DropoutRate = other.DropoutRate; ContrastiveTemperature = other.ContrastiveTemperature;
+        NumTimeLayers = other.NumTimeLayers; NumFreqLayers = other.NumFreqLayers;ContrastiveTemperature = other.ContrastiveTemperature;
     }
 
     /// <summary>Number of past time steps the model reads as context.</summary>
@@ -49,8 +49,6 @@ public class TFCOptions<T> : TimeSeriesRegressionOptions<T>
     public int NumTimeLayers { get; set; } = 4;
     /// <summary>Number of layers of the frequency-domain encoder.</summary>
     public int NumFreqLayers { get; set; } = 4;
-    /// <summary>Dropout probability applied during training.</summary>
-    public double DropoutRate { get; set; } = 0.1;
     /// <summary>Temperature of the contrastive (NT-Xent) loss.</summary>
     public double ContrastiveTemperature { get; set; } = 0.07;
 }

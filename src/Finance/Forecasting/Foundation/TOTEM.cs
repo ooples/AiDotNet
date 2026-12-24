@@ -63,7 +63,7 @@ namespace AiDotNet.Finance.Forecasting.Foundation;
 [ModelTask(ModelTask.Forecasting)]
 [ModelTask(ModelTask.Embedding)]
 [ModelComplexity(ModelComplexity.High)]
-[ResearchPaper("TOTEM: TOkenized Time Series EMbeddings", "https://arxiv.org/abs/2402.16412")]
+[ResearchPaper("TOTEM: TOkenized Time Series EMbeddings for General Time Series Analysis", "https://arxiv.org/abs/2402.16412", Year = 2024, Authors = "Sabera Talukder, Yisong Yue, Georgia Gkioxari")]
     [ModelInput(typeof(Tensor<>), typeof(Tensor<>))]
 [PaperOptimizer(OptimizerKind.Adam, LearningRate = 1e-4,
                 Schedule = LearningRateSchedulerType.OneCycle,
@@ -126,8 +126,6 @@ public partial class TOTEM<T> : TimeSeriesFoundationModelBase<T>
     public override bool IsChannelIndependent => true;
     /// <inheritdoc/>
     public override bool UseNativeMode => _useNativeMode;
-    /// <inheritdoc/>
-    public override FoundationModelSize ModelSize => FoundationModelSize.Base;
     /// <inheritdoc/>
     public override int MaxContextLength => _contextLength;
     /// <inheritdoc/>

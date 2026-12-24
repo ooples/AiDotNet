@@ -53,7 +53,7 @@ internal abstract class FullPrecisionStreamingOptimizer<T>
 
     public void SetLearningRate(double learningRate)
     {
-        if (learningRate > 0.0 && !double.IsNaN(learningRate) && !double.IsInfinity(learningRate))
+        if (learningRate >= 0.0 && !double.IsNaN(learningRate) && !double.IsInfinity(learningRate))
             LearningRate = learningRate;
     }
 

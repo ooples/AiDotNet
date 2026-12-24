@@ -278,6 +278,7 @@ public partial class AiModelResult<T, TInput, TOutput>
     /// </remarks>
     public UncertaintyPredictionResult<T, TOutput> PredictWithUncertainty(TInput newData, int? numSamples = null)
     {
+        using var modelEngineScope = EnterModelEngine();
         if (Model == null)
         {
             throw new InvalidOperationException("Model is not initialized.");

@@ -1065,6 +1065,7 @@ var labels = data;
 // Create Exponential Smoothing model with options
 var options = new ExponentialSmoothingOptions<double>
 {
+    TrendComponent = AiDotNet.Enums.TrendComponent.Additive,
     InitialAlpha = 0.3  // Smoothing factor (0-1)
 };
 

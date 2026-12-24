@@ -105,15 +105,17 @@ namespace AiDotNet.Tests.UnitTests.PhysicsInformed
         }
 
         [Fact(Timeout = 60000)]
-        public async Task MultiScaleTrainingOptions_DefaultValues_AreReasonable()
+        public async Task MultiScalePINNOptions_DefaultValues_AreReasonable()
         {
             // Arrange & Act
-            var options = new MultiScaleTrainingOptions<double>();
+            var options = new MultiScalePINNOptions();
 
             // Assert
             Assert.True(options.UseAdaptiveScaleWeighting);
             Assert.False(options.UseSequentialScaleTraining);
             Assert.Equal(100, options.ScalePretrainingEpochs);
+            Assert.Equal(1.0, options.CouplingWeight);
+            Assert.Null(options.ManualScaleWeights);
         }
 
         #endregion

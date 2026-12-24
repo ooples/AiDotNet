@@ -66,7 +66,7 @@ namespace AiDotNet.Finance.Forecasting.Foundation;
 [ModelCategory(ModelCategory.FoundationModel)]
 [ModelTask(ModelTask.Forecasting)]
 [ModelComplexity(ModelComplexity.High)]
-[ResearchPaper("TEST: Text Prototype Aligned Embedding for Time Series", "https://arxiv.org/abs/2308.08241")]
+[ResearchPaper("TEST: Text Prototype Aligned Embedding to Activate LLM's Ability for Time Series", "https://arxiv.org/abs/2308.08241", Year = 2023, Authors = "Chenxi Sun, Hongyan Li, Yaliang Li, Shenda Hong")]
     [ModelInput(typeof(Tensor<>), typeof(Tensor<>))]
 [PaperOptimizer(OptimizerKind.Adam, LearningRate = 0.001, Beta1 = 0.9, Beta2 = 0.999,
                 Provenance = RecipeProvenance.Stated,
@@ -115,8 +115,6 @@ public partial class TEST<T> : TimeSeriesFoundationModelBase<T>
     public override bool IsChannelIndependent => true;
     /// <inheritdoc/>
     public override bool UseNativeMode => _useNativeMode;
-    /// <inheritdoc/>
-    public override FoundationModelSize ModelSize => FoundationModelSize.Base;
     /// <inheritdoc/>
     public override int MaxContextLength => _contextLength;
     /// <inheritdoc/>
@@ -252,7 +250,6 @@ public partial class TEST<T> : TimeSeriesFoundationModelBase<T>
                 { "NumLayers", _numLayers },
                 { "NumPrototypes", _numPrototypes },
                 { "AlignmentWeight", _alignmentWeight },
-                { "ModelSize", ModelSize.ToString() },
                 { "UseNativeMode", _useNativeMode },
                 { "ParameterCount", GetParameterCount() }
             },

@@ -141,7 +141,11 @@ internal sealed class TapeTrainingStepper<T>
     {
         LastStepHybrid = Session.LastStepRanOutsidePlan;
         LastStepFused = !LastStepHybrid;
-        if (LastStepHybrid) HybridStepCount++;
+        if (LastStepHybrid)
+        {
+            HybridStepCount++;
+            using (EagerTrainingLog.Step(Session.LastMissReason)) { }
+        }
         else FusedStepCount++;
     }
 
@@ -158,6 +162,7 @@ internal sealed class TapeTrainingStepper<T>
         LastStepFused = false;
         LastStepHybrid = false;
         EagerStepCount++;
+        using var eagerStep = EagerTrainingLog.Step(Session.LastMissReason);
         return EagerStep(request, _owner);
     }
 
@@ -190,6 +195,8 @@ internal sealed class TapeTrainingStepper<T>
     }
 
     private bool _closureObjectiveWarmed;
+    // Why the last closure objective step was left to the eager tape.
+    private string? _closureMissReason;
     private AiDotNet.Optimizers.StochasticGradientDescentOptimizer<T, Tensor<T>, Tensor<T>>? _plainSgd;
     private double _plainSgdLearningRate = double.NaN;
 
@@ -239,8 +246,12 @@ internal sealed class TapeTrainingStepper<T>
     {
         retry = null;
         loss = NumOps.Zero;
+        _closureMissReason = null;
         if (!AiDotNet.Tensors.Engines.Optimization.TensorCodecOptions.Current.EnableCompilation)
+        {
+            _closureMissReason = EagerTrainingLog.CompilationTurnedOff;
             return false;
+        }
 
         if (!_closureObjectiveWarmed)
         {
@@ -283,6 +294,7 @@ internal sealed class TapeTrainingStepper<T>
         if (!TryFusedStep(request, out loss))
         {
             retry = request;
+            _closureMissReason = Session.LastMissReason;
             EagerStepCount++;
             LastStepFused = false;
             LastStepHybrid = false;
@@ -515,6 +527,9 @@ internal sealed class TapeTrainingStepper<T>
                 RegularizeGradients = applyOptimizerRegularization ? OptimizerRegularization(optimizer) : null,
                 ModelGradientClip = modelGradientClip,
                 Optimizer = optimizer,
+                EagerReason = beforeUpdate is not null
+                    ? "the step restores its weights between the backward pass and the update"
+                    : ForOwner(optimizer)._closureMissReason,
                 ReportsRetainedOutputOutcome = ReportsRetainedOutputOutcome(optimizer),
 
                 BeforeUpdate = beforeUpdate,
@@ -566,7 +581,12 @@ internal sealed class TapeTrainingStepper<T>
             placeholder,
             (_, _) => objective(),
             (value, _) => value,
-            new EagerStepHooks { OnGradients = onGradients, ReportsRetainedOutputOutcome = true });
+            new EagerStepHooks
+            {
+                OnGradients = onGradients,
+                ReportsRetainedOutputOutcome = true,
+                EagerReason = owner is null ? null : ForOwner(owner)._closureMissReason,
+            });
     }
 
     /// <summary>
@@ -600,6 +620,7 @@ internal sealed class TapeTrainingStepper<T>
         Guard.NotNull(microObjective);
         Guard.NotNull(optimizer);
         Guard.Positive(microBatchCount);
+        using var eagerStep = EagerTrainingLog.Step("gradient accumulation over several objectives runs on the eager tape");
 
         var ownerNet = ResolveOwner(parameters, microObjective, onGradients) as NeuralNetworks.NeuralNetworkBase<T>;
         if (ownerNet?.DistributedCoordinator is { } preCoord)
@@ -785,6 +806,8 @@ internal sealed class TapeTrainingStepper<T>
     {
         /// <summary>Optional model owner whose distributed coordinator or mixed-precision context governs the step.</summary>
         public object? Owner { get; init; }
+        /// <summary>Why the step runs on the eager tape; null when its training path has no compiled form.</summary>
+        public string? EagerReason { get; init; }
         /// <summary>The callback owner guarantees explicit acceptance/rejection reporting; unknown callbacks are unsupported for handoffs.</summary>
         public bool ReportsRetainedOutputOutcome { get; init; }
 
@@ -854,6 +877,7 @@ internal sealed class TapeTrainingStepper<T>
         Guard.NotNull(objective);
         Guard.NotNull(parameterProvider);
         Guard.NotNull(update);
+        using var eagerStep = EagerTrainingLog.Step(hooks?.EagerReason);
         RetainedOutputCapture<T>.RequireReportingUpdater(hooks?.ReportsRetainedOutputOutcome == true);
 
         if (objectiveTerms is not null)

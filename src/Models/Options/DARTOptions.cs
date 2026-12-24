@@ -1,3 +1,7 @@
+using AiDotNet.Attributes;
+using AiDotNet.Enums;
+using AiDotNet.TreeBoosting;
+
 namespace AiDotNet.Models.Options;
 
 /// <summary>
@@ -31,7 +35,7 @@ namespace AiDotNet.Models.Options;
 /// Additive Regression Trees". AISTATS 2015.
 /// </para>
 /// </remarks>
-public class DARTOptions
+public class DARTOptions : ModelOptions
 {
     /// <summary>
     /// Gets or sets the number of boosting iterations (trees to build).
@@ -74,12 +78,14 @@ public class DARTOptions
     /// Gets or sets the dropout mode.
     /// </summary>
     /// <value>Default is Uniform.</value>
+    [PaperDefault(DARTDropoutMode.Uniform, Source = "Rashmi and Gilad-Bachrach 2015, Sec. 3: every tree is dropped with the same probability")]
     public DARTDropoutMode DropoutMode { get; set; } = DARTDropoutMode.Uniform;
 
     /// <summary>
     /// Gets or sets the normalization strategy after dropout.
     /// </summary>
     /// <value>Default is Tree.</value>
+    [PaperDefault(DARTNormalization.Tree, Source = "Rashmi and Gilad-Bachrach 2015, Sec. 3: the new tree counts 1/k of its size before all are scaled by k/(k+1)")]
     public DARTNormalization Normalization { get; set; } = DARTNormalization.Tree;
 
     /// <summary>
@@ -95,6 +101,78 @@ public class DARTOptions
     public double SubsampleFraction { get; set; } = 1.0;
 
     /// <summary>
+    /// Gets or sets whether a trained model blends the two sides of every split near its threshold when it predicts.
+    /// </summary>
+    /// <value>Default is false: hard splits.</value>
+    /// <remarks>
+    /// Each split sends a row left with weight <c>sigma((threshold - x) / temperature)</c> and right with the rest.
+    /// Training always uses hard splits, so this can be changed without training again.
+    /// <para><b>For Beginners:</b> Enable this to blend the predictions on either side of a numeric cutoff,
+    /// reducing abrupt jumps for similar inputs.</para>
+    /// </remarks>
+    public bool UseSoftTree { get; set; }
+
+    /// <summary>
+    /// Gets or sets how wide the blending around a threshold is when <see cref="UseSoftTree"/> is set. Values near 0 give
+    /// the hard splits back.
+    /// </summary>
+    /// <value>Default is 1.0.</value>
+    /// <remarks>
+    /// <para><b>For Beginners:</b> With soft prediction enabled, larger values blend predictions farther from each
+    /// cutoff. Small values keep decisions sharper.</para>
+    /// </remarks>
+    /// <exception cref="ArgumentOutOfRangeException">The value is zero, negative, NaN or infinite.</exception>
+    public double SoftTreeTemperature
+    {
+        get => _softTreeTemperature;
+        set
+        {
+            SoftSplit.ValidateTemperature(value);
+            _softTreeTemperature = value;
+        }
+    }
+
+    private double _softTreeTemperature = 1.0;
+
+    /// <summary>
+    /// Gets or sets whether <see cref="SoftTreeTemperature"/> is relative to the spread of each column.
+    /// </summary>
+    /// <value>Default is false: the temperature is in the units of the column a split tests.</value>
+    /// <remarks>
+    /// <para>
+    /// When true, the temperature at a split is <see cref="SoftTreeTemperature"/> times the spread of that split's column
+    /// in the training data (see <see cref="SoftTreeSpread"/>), so one value suits columns on very different scales. The
+    /// spreads are saved with the model, and the setting can be changed after training.
+    /// </para>
+    /// <para><b>For Beginners:</b> Turn this on when some columns hold large numbers (such as income) and others small
+    /// ones (such as age), and you want the same amount of smoothing for all of them.</para>
+    /// </remarks>
+    public bool ScaleSoftTreeTemperature { get; set; }
+
+    /// <summary>
+    /// Gets or sets how the spread of a column is measured for <see cref="ScaleSoftTreeTemperature"/>.
+    /// </summary>
+    /// <value>Default is the standard deviation. It has no effect while the temperature is not relative.</value>
+    /// <remarks>
+    /// Missing and infinite values do not count. A column with extreme outliers has a large standard deviation, and so
+    /// very soft splits; the interquartile range avoids that.
+    /// <para><b>For Beginners:</b> When scaling the temperature by each column, use standard deviation for typical
+    /// data or the interquartile range to reduce the influence of outliers.</para>
+    /// </remarks>
+    /// <exception cref="ArgumentOutOfRangeException">The value is not defined.</exception>
+    public SoftTreeSpread SoftTreeSpread
+    {
+        get => _softTreeSpread;
+        set
+        {
+            SoftSplit.ValidateSpread(value);
+            _softTreeSpread = value;
+        }
+    }
+
+    private SoftTreeSpread _softTreeSpread;
+
+    /// <summary>
     /// Gets or sets the L2 regularization strength for leaf weights.
     /// </summary>
     /// <value>Default is 0.0.</value>
@@ -105,11 +183,6 @@ public class DARTOptions
     /// </summary>
     /// <value>Default is 0.0.</value>
     public double MinSplitGain { get; set; } = 0.0;
-
-    /// <summary>
-    /// Gets or sets the random seed for reproducibility.
-    /// </summary>
-    public int? Seed { get; set; }
 
     /// <summary>
     /// Gets or sets whether to skip dropout during the first k iterations.

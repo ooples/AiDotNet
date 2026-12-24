@@ -124,10 +124,10 @@ public partial class NegativeBinomialRegression<T> : RegressionBase<T>
 
 
     public NegativeBinomialRegression(NegativeBinomialRegressionOptions<T>? options = null, IRegularization<T, Matrix<T>, Vector<T>>? regularization = null)
-        : base(options, regularization)
+        : base(options ??= new NegativeBinomialRegressionOptions<T>(), regularization)
     {
         _yShift = NumOps.Zero;
-        _options = options ?? new NegativeBinomialRegressionOptions<T>();
+        _options = options;
         _dispersion = NumOps.One;
     }
 
