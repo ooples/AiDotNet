@@ -43,6 +43,32 @@ namespace AiDotNet.AnomalyDetection.Statistical;
 [ResearchPaper("Analysis of Extreme Values", "https://doi.org/10.1214/aoms/1177729747", Year = 1950, Authors = "Wilfrid J. Dixon")]
 public partial class DixonQTestDetector<T> : AnomalyDetectorBase<T>
 {
+    // Version 1: a file of version 0 can come from a release that labelled rows by the cut-off of the test, not by the
+    // threshold it saved.
+    private protected override int ScoringVersion => 1;
+
+    /// <inheritdoc/>
+    private protected override bool CanLoad(int savedVersion) => true;
+
+    /// <inheritdoc/>
+    /// <remarks>The file does not contain <see cref="Alpha"/>: the setting of this detector applies.</remarks>
+    private protected override void AdoptOldFile(int savedVersion)
+    {
+        if (LoadedFromRelease) _threshold = NumOps.FromDouble(ReleasedCriticalValue(_nSamples, _alpha));
+    }
+
+    // The critical value up to 0.237.1. Its table is the one for a two-sided level of 0.10, and it was used for 0.05.
+    private static double ReleasedCriticalValue(int n, double alpha)
+    {
+        double[] table =
+        {
+            0.941, 0.765, 0.642, 0.560, 0.507, 0.468, 0.437, 0.412, 0.392, 0.376, 0.361, 0.349, 0.338, 0.329, 0.320, 0.313, 0.306,
+            0.300, 0.295, 0.290, 0.285, 0.281, 0.277,
+        };
+        double value = n > 25 ? 0.27 + 1.0 / n : table[n - 3];
+        return alpha == 0.05 ? value : Math.Min(1.0, value * (Math.Log(0.05) / Math.Log(alpha)));
+    }
+
     private protected override bool HasOwnThreshold => true;
 
     // The two-sided critical value of Dixon's Q for the fitted sample size.
@@ -82,7 +108,7 @@ public partial class DixonQTestDetector<T> : AnomalyDetectorBase<T>
     public DixonQTestDetector(double alpha = 0.05, double? contamination = null, int randomSeed = 42)
         : base(contamination, randomSeed)
     {
-        if (alpha <= 0 || alpha >= 1)
+        if (!(alpha > 0 && alpha < 1))
         {
             throw new ArgumentOutOfRangeException(nameof(alpha),
                 "Alpha must be between 0 and 1. Recommended value is 0.05.");
@@ -159,8 +185,9 @@ public partial class DixonQTestDetector<T> : AnomalyDetectorBase<T>
     /// <param name="n">The sample size, at least 3.</param>
     /// <returns>The Q that a clean sample exceeds, at either end, with probability <see cref="Alpha"/>.</returns>
     /// <remarks>
-    /// Computed from the exact distribution of the ratio for any sample size and significance level, so it is not
-    /// limited to published tables. It agrees with them: 0.710 for n = 5 and 0.466 for n = 10 at 5%.
+    /// Numerically integrates the probability that either end exceeds the cutoff, counting simultaneous
+    /// exceedances once. At 5% the cutoffs round to 0.710 for n = 5 and 0.466 for n = 10.
+    /// Accuracy can decrease for extreme significance levels as normal probabilities round to zero or one.
     /// </remarks>
     /// <exception cref="ArgumentOutOfRangeException">Thrown when n is below 3.</exception>
     public double GetQCritical(int n)

@@ -41,6 +41,20 @@ namespace AiDotNet.AnomalyDetection.Statistical;
 [ResearchPaper("Contributions to the Mathematical Theory of Evolution", "https://doi.org/10.1098/rsta.1900.0009")]
 public partial class ChiSquareDetector<T> : AnomalyDetectorBase<T>
 {
+    // Version 1: a file of version 0 can come from a release that labelled rows by the cut-off of the test, not by the
+    // threshold it saved.
+    private protected override int ScoringVersion => 1;
+
+    /// <inheritdoc/>
+    private protected override bool CanLoad(int savedVersion) => true;
+
+    /// <inheritdoc/>
+    /// <remarks>The file contains the critical value.</remarks>
+    private protected override void AdoptOldFile(int savedVersion)
+    {
+        if (LoadedFromRelease) _threshold = _chiSquareCritical;
+    }
+
     private protected override bool HasOwnThreshold => true;
 
     // The chi-square critical value at the configured significance level.
@@ -83,11 +97,7 @@ public partial class ChiSquareDetector<T> : AnomalyDetectorBase<T>
         : base(contamination, randomSeed)
     {
         _chiSquareCritical = NumOps.Zero;
-        if (alpha <= 0 || alpha >= 1)
-        {
-            throw new ArgumentOutOfRangeException(nameof(alpha),
-                "Alpha must be between 0 and 1. Recommended value is 0.05.");
-        }
+        RequireSignificance(alpha, nameof(alpha));
 
         _alpha = alpha;
     }

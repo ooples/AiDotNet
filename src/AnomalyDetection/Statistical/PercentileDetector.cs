@@ -80,13 +80,13 @@ public partial class PercentileDetector<T> : AnomalyDetectorBase<T>
         double? contamination = null, int randomSeed = 42)
         : base(contamination, randomSeed)
     {
-        if (lowPercentile < 0 || lowPercentile > 100)
+        if (!(lowPercentile >= 0 && lowPercentile <= 100))
         {
             throw new ArgumentOutOfRangeException(nameof(lowPercentile),
                 "LowPercentile must be between 0 and 100.");
         }
 
-        if (highPercentile < 0 || highPercentile > 100)
+        if (!(highPercentile >= 0 && highPercentile <= 100))
         {
             throw new ArgumentOutOfRangeException(nameof(highPercentile),
                 "HighPercentile must be between 0 and 100.");

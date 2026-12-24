@@ -79,14 +79,23 @@ internal static class EmpiricalTails
     // The sign of the skewness, which is that of the third central moment.
     private static int SkewSign(double[] sample, double[] rows)
     {
-        double size = sample.Length + rows.Length;
+        // Both arrays are sorted. Scale by a power of two so the mean and the sum of
+        // cubes stay finite without introducing new rounding errors for symmetric data.
+        double largest = Math.Max(Math.Abs(sample[0]), Math.Abs(sample[sample.Length - 1]));
+        if (rows.Length != 0) largest = Math.Max(largest, Math.Max(Math.Abs(rows[0]), Math.Abs(rows[rows.Length - 1])));
+        if (largest == 0.0) return 0;
+        const long exponentMask = 0x7ff0000000000000L;
+        double scale = BitConverter.Int64BitsToDouble(BitConverter.DoubleToInt64Bits(largest) & exponentMask);
+        if (scale == 0.0) scale = double.Epsilon; // Subnormal inputs
+
         double sum = 0.0;
-        foreach (double value in sample) sum += value;
-        foreach (double value in rows) sum += value;
-        double mean = sum / size;
+        foreach (double value in sample) sum += value / scale;
+        foreach (double value in rows) sum += value / scale;
+        double mean = sum / (sample.Length + (double)rows.Length);
+        static double Cube(double x) => x * x * x;
         double cubes = 0.0;
-        foreach (double value in sample) cubes += (value - mean) * (value - mean) * (value - mean);
-        foreach (double value in rows) cubes += (value - mean) * (value - mean) * (value - mean);
+        foreach (double value in sample) cubes += Cube(value / scale - mean);
+        foreach (double value in rows) cubes += Cube(value / scale - mean);
         return Math.Sign(cubes);
     }
 }

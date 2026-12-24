@@ -53,8 +53,21 @@ namespace AiDotNet.AnomalyDetection.TimeSeries;
 [ModelComplexity(ModelComplexity.Low)]
 [ModelInput(typeof(Matrix<>), typeof(Vector<>))]
 [ResearchPaper("Time Series Analysis: Forecasting and Control", "https://doi.org/10.1002/9781118619193")]
-public class MovingAverageDetector<T> : AnomalyDetectorBase<T>
+public partial class MovingAverageDetector<T> : AnomalyDetectorBase<T>
 {
+    // Version 1: a file of version 0 can come from a release that counted a point in its own window.
+    private protected override int ScoringVersion => 1;
+
+    /// <inheritdoc/>
+    private protected override bool CanLoad(int savedVersion) => true;
+
+    /// <inheritdoc/>
+    /// <remarks>The releases compared a point with a window that ends at that point, and their threshold belongs to that.</remarks>
+    private protected override void AdoptOldFile(int savedVersion) => _windowHasPoint = LoadedFromRelease;
+
+    // True for a file of a release up to 0.237.1
+    private bool _windowHasPoint;
+
     private readonly int _windowSize;
     private readonly double _stdThreshold;
 
@@ -111,7 +124,8 @@ public class MovingAverageDetector<T> : AnomalyDetectorBase<T>
         }
 
         // A point is an anomaly when it lies more than StdThreshold standard deviations from its window's mean.
-        _threshold = NumOps.FromDouble(_stdThreshold);
+        _threshold = UsableThreshold(_stdThreshold);
+        _windowHasPoint = false;
         SetTrainingScores(ScoreAnomaliesInternal(X));
 
         _isFitted = true;
@@ -136,6 +150,8 @@ public class MovingAverageDetector<T> : AnomalyDetectorBase<T>
         }
 
         int n = X.Rows;
+        if (_windowHasPoint) return ScoreAsReleased(X.GetColumn(0).AsTensor(), Math.Min(_windowSize, n));
+
         int w = _windowSize;
         if (n <= w)
         {
@@ -163,5 +179,18 @@ public class MovingAverageDetector<T> : AnomalyDetectorBase<T>
         var deviation = engine.TensorAbs(engine.TensorSubtract(scored, mean));
         var scores = engine.TensorConcatenate(new[] { Tensor<T>.CreateZeros(new[] { w }), engine.TensorDivide(deviation, std) }, 0);
         return scores.ToVector();
+    }
+
+    // The score up to 0.237.1: the distance from the mean of the window that ends at the point, in its standard deviations
+    private Vector<T> ScoreAsReleased(Tensor<T> series, int window)
+    {
+        var engine = Engine;
+        var windows = AnomalyTensorOps.TrailingWindows(series, window, out var mask);
+        var counts = engine.ReduceSum(mask, new[] { 1 }, false);
+        var mean = engine.TensorDivide(engine.ReduceSum(windows, new[] { 1 }, false), counts);
+        var centered = engine.TensorMultiply(engine.TensorSubtract(windows, AnomalyTensorOps.BroadcastColumn(mean, window)), mask);
+        var std = engine.TensorSqrt(engine.TensorDivide(engine.ReduceSum(engine.TensorSquare(centered), new[] { 1 }, false), counts));
+        std = engine.TensorMax(std, NumOps.FromDouble(1e-10));
+        return engine.TensorDivide(engine.TensorAbs(engine.TensorSubtract(series, mean)), std).ToVector();
     }
 }

@@ -10,6 +10,16 @@ namespace AiDotNet.AnomalyDetection.Statistical;
 /// </remarks>
 internal static class DixonQDistribution
 {
+    // Truncate the normal extremes to [-8, 10] (omitted mass below 7e-16 per observation).
+    // Twelve panels per axis with 16 nodes each resolve the small-sample cutoffs. Tests compare
+    // n = 3 to 30 and alpha = 0.01 to 0.99 to independent integration within 1e-7 in Q.
+    // All 0 < alpha < 1 are accepted. Extreme tails can lose accuracy to normal CDF rounding.
+    private const double MinimumExtreme = -8.0;
+    private const double MaximumExtreme = 10.0;
+    private const int QuadraturePanels = 12;
+    private const int MaxBisectionIterations = 60;
+    private const double CriticalValueTolerance = 1e-12; // Width in Q, independent of quadrature error.
+
     private static readonly double[] HalfNodes =
     {
         0.0950125098376374, 0.2816035507792589, 0.4580167776572274, 0.6178762444026438,
@@ -25,34 +35,44 @@ internal static class DixonQDistribution
     /// <summary>The value that Q exceeds at one end or the other with probability <paramref name="alpha"/>.</summary>
     internal static double TwoSidedCriticalValue(int n, double alpha)
     {
-        double low = 0.0;
+        double low = n == 3 ? 0.5 : 0.0; // Two adjacent gaps sum to the range for three observations.
         double high = 1.0;
-        for (int i = 0; i < 60 && high - low > 1e-12; i++)
+        for (int i = 0; i < MaxBisectionIterations && high - low > CriticalValueTolerance; i++)
         {
             double middle = 0.5 * (low + high);
-            if (2.0 * UpperTail(n, middle) > alpha) low = middle;
+            if (TwoSidedTail(n, middle) > alpha) low = middle;
             else high = middle;
         }
 
         return 0.5 * (low + high);
     }
 
-    /// <summary>P(Q &gt; r) for the largest value.</summary>
-    internal static double UpperTail(int n, double r)
+    // Symmetry gives two equal one-sided probabilities. Subtract the probability that both gaps exceed r.
+    private static double TwoSidedTail(int n, double r)
     {
-        var (x, xWeights) = Rule(-8.0, 10.0, 12);
-        var (v, vWeights) = Rule(0.0, 18.0, 12);
+        var (x, xWeights) = Rule(MinimumExtreme, MaximumExtreme, QuadraturePanels);
+        var (v, vWeights) = Rule(0.0, MaximumExtreme - MinimumExtreme, QuadraturePanels);
         double total = 0.0;
         for (int i = 0; i < x.Length; i++)
         {
             double inner = 0.0;
             for (int j = 0; j < v.Length; j++)
             {
-                double between = NormalCdf(x[i] - r * v[j]) - NormalCdf(x[i] - v[j]);
-                if (between > 0.0)
+                double minimum = x[i] - v[j];
+                double gap = r * v[j];
+                double upper = NormalCdf(x[i] - gap);
+                double between = upper - NormalCdf(minimum);
+                if (between <= 0.0) continue;
+
+                double mass = 2.0 * Math.Pow(between, n - 2);
+                if (r < 0.5)
                 {
-                    inner += vWeights[j] * NormalDensity(x[i] - v[j]) * Math.Pow(between, n - 2);
+                    // Both ends qualify only if every interior value lies in (minimum + gap, maximum - gap).
+                    double overlap = upper - NormalCdf(minimum + gap);
+                    if (overlap > 0.0) mass -= Math.Pow(overlap, n - 2);
                 }
+
+                inner += vWeights[j] * NormalDensity(minimum) * mass;
             }
 
             total += xWeights[i] * NormalDensity(x[i]) * inner;

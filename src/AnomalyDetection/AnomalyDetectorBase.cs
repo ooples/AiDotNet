@@ -61,7 +61,7 @@ public abstract partial class AnomalyDetectorBase<T> : ModelBase<T, Matrix<T>, V
     protected override void RegisterState(AiDotNet.Models.ModelStateRegistry<T> state)
     {
         base.RegisterState(state);
-        state.DeclareAfterRestore("AnomalyDetectorBase.$fittedShapes", () =>
+        state.DeclareAfterRestore(FittedShapesStateName, () =>
         {
             // The restored generator already holds the saved continuation; weight allocation below may draw
             // from it, and those draws are thrown away when the saved parameters are poured in. Put the
@@ -78,6 +78,9 @@ public abstract partial class AnomalyDetectorBase<T> : ModelBase<T, Matrix<T>, V
             state.DeclareInt32(ScoringVersionStateName, () => ScoringVersion, _ => { });
         }
     }
+
+    // Written since 0.238.0; a file without it comes from a release up to 0.237.1
+    private const string FittedShapesStateName = "AnomalyDetectorBase.$fittedShapes";
 
     private const string ScoringVersionStateName = "AnomalyDetectorBase.$scoringVersion";
 
@@ -136,6 +139,12 @@ public abstract partial class AnomalyDetectorBase<T> : ModelBase<T, Matrix<T>, V
         else base.SetParameters(parameters);
     }
 
+    /// <summary>
+    /// Whether the file being loaded was written by a release up to 0.237.1, where some detectors labelled rows by another
+    /// cut-off than their threshold.
+    /// </summary>
+    private protected bool LoadedFromRelease { get; private set; }
+
     /// <summary>The scoring version of the file being loaded, for state that older files lack.</summary>
     private protected int LoadedScoringVersion { get; private set; }
 
@@ -151,7 +160,8 @@ public abstract partial class AnomalyDetectorBase<T> : ModelBase<T, Matrix<T>, V
     {
         if (data is not null && ScoringVersion > 0)
         {
-            int? saved = SavedScoringVersion(data, GetType().FullName ?? GetType().Name, out bool isThisModelsState);
+            int? saved = SavedScoringVersion(data, GetType().FullName ?? GetType().Name, out bool isThisModelsState, out bool isRelease);
+            LoadedFromRelease = isRelease;
             int version = saved ?? 0;
             if (isThisModelsState && version != ScoringVersion && (version > ScoringVersion || !CanLoad(version)))
             {
@@ -178,14 +188,23 @@ public abstract partial class AnomalyDetectorBase<T> : ModelBase<T, Matrix<T>, V
             _skipsParameters = false;
             OldParameters = null;
         }
+
+        if (_isFitted && double.IsNaN(NumOps.ToDouble(_threshold)))
+        {
+            _isFitted = false;
+            throw new System.IO.InvalidDataException(
+                $"{GetType().Name.Split('`')[0]}: the threshold in this file is not a number, so the saved detector would never " +
+                "flag a row. Train the detector again and save it.");
+        }
     }
 
     // The scoring version a payload written by ModelBase.Serialize records, or null when it records none. Reads the
     // layout only (magic, type name, parameter count, parameters, then the name-framed state block); whether the
     // payload is this model's state at all is left to ModelBase.Deserialize, which reports a mismatch itself.
-    private static int? SavedScoringVersion(byte[] data, string liveType, out bool isThisModelsState)
+    private static int? SavedScoringVersion(byte[] data, string liveType, out bool isThisModelsState, out bool isRelease)
     {
         isThisModelsState = false;
+        isRelease = true;
         try
         {
             using var stream = new System.IO.MemoryStream(data, writable: false);
@@ -205,6 +224,7 @@ public abstract partial class AnomalyDetectorBase<T> : ModelBase<T, Matrix<T>, V
                 string name = reader.ReadString();
                 int length = reader.ReadInt32();
                 if (length < 0) return null;
+                if (string.Equals(name, FittedShapesStateName, StringComparison.Ordinal)) isRelease = false;
                 if (string.Equals(name, ScoringVersionStateName, StringComparison.Ordinal))
                     return length >= sizeof(int) ? reader.ReadInt32() : null;
                 stream.Position += length;
@@ -434,14 +454,18 @@ public abstract partial class AnomalyDetectorBase<T> : ModelBase<T, Matrix<T>, V
     /// </remarks>
     protected void SetThresholdFromContamination(Vector<T> scores)
     {
-        _trainingScores = scores;
+        // Every comparison with NaN is false, so a NaN score or threshold would silently flag nothing
+        for (int i = 0; i < scores.Length; i++) _ = UsableThreshold(NumOps.ToDouble(scores[i]));
         if (_useOwnThreshold)
         {
-            _threshold = NumOps.FromDouble(OwnThreshold);
+            T own = UsableThreshold(OwnThreshold);
+            _trainingScores = scores;
+            _threshold = own;
             return;
         }
 
         var sortedScores = scores.ToArray();
+        _trainingScores = scores;
         Array.Sort(sortedScores, (a, b) => NumOps.LessThan(a, b) ? -1 : (NumOps.GreaterThan(a, b) ? 1 : 0));
         int n = sortedScores.Length;
         if (n == 0)
@@ -466,7 +490,37 @@ public abstract partial class AnomalyDetectorBase<T> : ModelBase<T, Matrix<T>, V
 
         double lo = NumOps.ToDouble(sortedScores[lower]);
         double hi = NumOps.ToDouble(sortedScores[upper]);
-        _threshold = NumOps.FromDouble(lo + fraction * (hi - lo));
+        // Opposite finite extremes can overflow when subtracted. A typed bound may also round out of
+        // range on a double round trip, even for two identical scores.
+        double threshold = lo < 0 && hi > 0 ? (1 - fraction) * lo + fraction * hi : lo + fraction * (hi - lo);
+        _threshold = UsableThreshold(threshold);
+    }
+
+    /// <summary>A threshold in the numeric type, kept within its range.</summary>
+    /// <exception cref="InvalidOperationException">The value is NaN, which would flag nothing without an error.</exception>
+    private protected T UsableThreshold(double value)
+        => double.IsNaN(value)
+            ? throw new InvalidOperationException(
+                $"{GetType().Name.Split('`')[0]}: a training score or the threshold is not a number, so rows cannot be labelled. " +
+                "Check the training data for extreme values and rescale them.")
+            : AnomalyTensorOps.SaturatingFromDouble<T>(value);
+
+    /// <summary>Checks a setting that has to be a positive finite number.</summary>
+    private protected static void RequirePositive(double value, string name, string advice)
+    {
+        if (!(value > 0.0) || double.IsInfinity(value))
+        {
+            throw new ArgumentOutOfRangeException(name, $"{name} must be a positive finite number, got {value}. {advice}");
+        }
+    }
+
+    /// <summary>Checks a significance level, which lies between 0 and 1, both exclusive.</summary>
+    private protected static void RequireSignificance(double alpha, string name)
+    {
+        if (!(alpha > 0.0 && alpha < 1.0))
+        {
+            throw new ArgumentOutOfRangeException(name, $"{name} must be between 0 and 1, got {alpha}. Recommended value is 0.05.");
+        }
     }
 
     // === ModelBase abstract implementations ===

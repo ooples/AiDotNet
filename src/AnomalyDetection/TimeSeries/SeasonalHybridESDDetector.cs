@@ -114,11 +114,7 @@ public partial class SeasonalHybridESDDetector<T> : AnomalyDetectorBase<T>
                 "SeasonLength must be at least 2. Common values are 7 (weekly) or 24 (hourly/daily).");
         }
 
-        if (alpha <= 0 || alpha >= 1)
-        {
-            throw new ArgumentOutOfRangeException(nameof(alpha),
-                "Alpha must be between 0 and 1. Recommended value is 0.05.");
-        }
+        RequireSignificance(alpha, nameof(alpha));
 
         _seasonLength = seasonLength;
         _alpha = alpha;
@@ -173,7 +169,7 @@ public partial class SeasonalHybridESDDetector<T> : AnomalyDetectorBase<T>
         }
 
         if (double.IsNegativeInfinity(threshold)) threshold = scores.Min() - 1;
-        _threshold = NumOps.FromDouble(threshold);
+        _threshold = UsableThreshold(threshold);
         SetTrainingScores(trainingScores);
         _anomalyCount = anomalies.Count;
 

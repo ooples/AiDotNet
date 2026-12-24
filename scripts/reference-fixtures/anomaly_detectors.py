@@ -101,7 +101,13 @@ def datasets():
     corners = np.array([[0, 0], [30, 0], [0, 30], [30, 30], [60, 15]])
     groups = np.round(np.r_[[c + rng.normal(size=2) for c, n in zip(corners, (70, 12, 10, 6, 2)) for _ in range(n)]], 6)
     groups_query = np.round(np.r_[corners + 1.5, rng.uniform(-5, 60, size=(10, 2))], 6)
-    return {"groups": (groups, groups_query), "blobs": (blobs, blobs_query), "counts": (counts, counts_query), "plain": (plain, query), "constant": (constant, constant_query),
+    # More features than rows on 6 directions, in whole numbers so that the rank is exact. With as many directions as rows
+    # minus one ("wide"), the paper's PCA score is (n - 1)^2 / n for every training row, and labels would be left to rounding.
+    whole = np.random.default_rng(20261224)
+    mixing = whole.integers(-3, 4, size=(6, 40))
+    lowrank = (whole.integers(-4, 5, size=(30, 6)) @ mixing).astype(float)
+    lowrank_query = (whole.integers(-6, 7, size=(6, 6)) @ mixing).astype(float)
+    return {"lowrank": (lowrank, lowrank_query), "groups": (groups, groups_query), "blobs": (blobs, blobs_query), "counts": (counts, counts_query), "plain": (plain, query), "constant": (constant, constant_query),
             "duplicates": (duplicates, duplicates_query), "wide": (wide, wide_query),
             "missing": (missing, missing_query)}
 
@@ -176,21 +182,31 @@ def sos(x, q, perplexity, metric, squared, eps):
 
 def loci(x, q, alpha, n_min):
     """Papadimitriou et al. (2003): the largest MDEF / sigma_MDEF over all critical radii of the point."""
-    def score(points, p):
+    def scores(points, indices):
         d = cdist(points, points)
-        own = d[p][d[p] > 0]
-        best = -np.inf
-        for r, a in [(v, alpha * v) for v in own] + [(v / alpha, v) for v in own]:
-            within = d[p] <= r
-            if within.sum() < min(n_min, len(x)):
-                continue
-            c = (d[within] <= a).sum(1).astype(float)
-            mean, sd = c.mean(), c.std()
-            best = max(best, (mean - (d[p] <= a).sum()) / sd if sd > 0 else 0.0)
-        return best if np.isfinite(best) else 0.0
-    train = np.array([score(x, i) for i in range(len(x))])
+        # A sample changes at d(p, i). Its neighbours' counts change at every d(i, j) / alpha,
+        # even when neither endpoint is p. Evaluate the union for all centres on these small fixtures.
+        pairs = np.unique(d[d > 0])
+        radii = np.union1d(pairs, pairs / alpha)
+        if not len(radii):
+            return np.zeros(len(indices))
+        counts = np.stack([np.searchsorted(np.sort(row), alpha * radii, side="right") for row in d])
+        counts_squared = counts * counts
+        result = []
+        for p in indices:
+            within = d[p, :, None] <= radii
+            size = within.sum(axis=0)
+            total = np.sum(counts, axis=0, where=within)
+            squares = np.sum(counts_squared, axis=0, where=within)
+            variance = size * squares - total * total
+            use = (size >= min(n_min, len(x))) & (variance > 0)
+            ratios = (total[use] - size[use] * counts[p, use]) / np.sqrt(variance[use])
+            result.append(ratios.max(initial=0.0))  # at the largest radius, every count is equal
+        return np.array(result)
+
+    train = scores(x, range(len(x)))
     same = [first_equal(row, x) for row in q]  # a row equal to a training row is that row
-    return train, np.array([score(np.r_[x, row[None]], len(x)) if i is None else train[i] for row, i in zip(q, same)])
+    return train, np.array([scores(np.r_[x, row[None]], [len(x)])[0] if i is None else train[i] for row, i in zip(q, same)])
 
 
 def loci_pyod(x, q, alpha, k):
@@ -540,9 +556,10 @@ def decomposition_cases(data):
 
     for name in ("plain", "constant", "duplicates", "wide"):
         x, q = data[name]
-        add("PCADetector", name, *pca(x, q, None, True, True), 0, "paper")
+        every = "lowrank" if name == "wide" else name  # all the directions of "wide" give every row the same score
+        add("PCADetector", every, *pca(*data[every], None, True, True), 0, "paper")
         add("PCADetector", name, *pca(x, q, 2, True, True), 2, "paper")
-        add("PCADetector", name, *pca(x, q, None, True, False), 0, "paper-raw")
+        add("PCADetector", every, *pca(*data[every], None, True, False), 0, "paper-raw")
         for option, arguments in (("pyod", {}), ("pyod-raw", {"standardization": False})):
             if (name, option) == ("duplicates", "pyod"):
                 continue  # the axes of two standardized columns are (1, 1) and (1, -1): PyOD's sign is a matter of rounding

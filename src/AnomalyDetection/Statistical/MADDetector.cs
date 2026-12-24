@@ -108,17 +108,9 @@ public partial class MADDetector<T> : AnomalyDetectorBase<T>
         double? contamination = null, int randomSeed = 42)
         : base(contamination, randomSeed)
     {
-        if (madThreshold <= 0)
-        {
-            throw new ArgumentOutOfRangeException(nameof(madThreshold),
-                "MADThreshold must be positive. Recommended is 3.5.");
-        }
+        RequirePositive(madThreshold, nameof(madThreshold), "Recommended is 3.5.");
 
-        if (scaleFactor <= 0)
-        {
-            throw new ArgumentOutOfRangeException(nameof(scaleFactor),
-                "ScaleFactor must be positive. Standard is 1.4826.");
-        }
+        RequirePositive(scaleFactor, nameof(scaleFactor), "Standard is 1.4826.");
 
         _madThreshold = madThreshold;
         _scaleFactor = scaleFactor;

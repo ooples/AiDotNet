@@ -36,6 +36,20 @@ namespace AiDotNet.AnomalyDetection.Statistical;
 [ResearchPaper("Exploratory Data Analysis", "https://doi.org/10.1002/bimj.4710230408")]
 public partial class ZScoreDetector<T> : AnomalyDetectorBase<T>
 {
+    // Version 1: a file of version 0 can come from a release that labelled rows by the cut-off of the test, not by the
+    // threshold it saved.
+    private protected override int ScoringVersion => 1;
+
+    /// <inheritdoc/>
+    private protected override bool CanLoad(int savedVersion) => true;
+
+    /// <inheritdoc/>
+    /// <remarks>The file does not contain <see cref="ZThreshold"/>: the setting of this detector applies.</remarks>
+    private protected override void AdoptOldFile(int savedVersion)
+    {
+        if (LoadedFromRelease) _threshold = NumOps.FromDouble(_zThreshold);
+    }
+
     private protected override bool HasOwnThreshold => true;
 
     // A row is an anomaly when |z| exceeds the configured threshold.
@@ -83,10 +97,10 @@ public partial class ZScoreDetector<T> : AnomalyDetectorBase<T>
     public ZScoreDetector(double zThreshold = 3.0, double? contamination = null, int randomSeed = 42)
         : base(contamination, randomSeed)
     {
-        if (zThreshold <= 0)
+        if (!(zThreshold > 0) || double.IsInfinity(zThreshold))
         {
             throw new ArgumentOutOfRangeException(nameof(zThreshold),
-                "Z-Score threshold must be positive. Common values are 2.0, 3.0, or 4.0.");
+                "Z-Score threshold must be finite and positive. Common values are 2.0, 3.0, or 4.0.");
         }
 
         _zThreshold = zThreshold;

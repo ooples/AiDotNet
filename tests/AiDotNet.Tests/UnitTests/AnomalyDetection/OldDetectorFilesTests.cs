@@ -40,6 +40,10 @@ public class OldDetectorFilesTests
     [InlineData("MADDetector")]
     [InlineData("GMMDetector")]
     [InlineData("IsolationForest")]
+    [InlineData("ZScoreDetector")]
+    [InlineData("ChiSquareDetector")]
+    [InlineData("DixonQTestDetector")]
+    [InlineData("MovingAverageDetector")]
     public async Task FileWithValidScores_PredictsAsTheReleaseDid(string name)
     {
         await Task.Yield();
@@ -53,7 +57,7 @@ public class OldDetectorFilesTests
 
         // Nothing of an earlier training may remain, such as the means and deviations the old autoencoder did not have
         var refilled = Create(name);
-        refilled.Fit(Rows(3));
+        refilled.Fit(Rows(name == "MovingAverageDetector" ? 1 : 3));
         refilled.Deserialize(Saved(name));
         Assert.Equal(loaded.ScoreAnomalies(rows).ToArray(), refilled.ScoreAnomalies(rows).ToArray());
 
@@ -62,6 +66,24 @@ public class OldDetectorFilesTests
         again.Deserialize(loaded.Serialize());
         Assert.Equal(loaded.ScoreAnomalies(rows).ToArray(), again.ScoreAnomalies(rows).ToArray());
         Assert.Equal(labels, again.Predict(rows).ToArray());
+    }
+
+    /// <summary>
+    /// The releases labelled rows by the cut-off of the test. Chi-square: the Wilson-Hilferty value for 2 degrees of freedom at
+    /// 5%, as saved. Dixon: 0.27 + 1 / 48.
+    /// </summary>
+    [Theory(Timeout = 120000)]
+    [InlineData("ZScoreDetector", 3.0, 0.0)]
+    [InlineData("ChiSquareDetector", 5.99, 0.1)]
+    [InlineData("DixonQTestDetector", 0.27 + 1.0 / 48, 1e-15)]
+    public async Task OldStatisticalDetector_KeepsItsCutoff(string name, double cutoff, double tolerance)
+    {
+        await Task.Yield();
+        var loaded = Create(name);
+        loaded.Deserialize(Saved(name));
+        Assert.Equal(cutoff, loaded.Threshold, tolerance);
+        var far = new Matrix<double>(1, 2) { [0, 0] = 100.0 };
+        Assert.Equal(-1.0, loaded.Predict(far)[0]);
     }
 
     [Theory(Timeout = 120000)]
@@ -232,6 +254,10 @@ public class OldDetectorFilesTests
         "DevNetDetector" => new DevNetDetector<double>(),
         "SpectralResidualDetector" => new SpectralResidualDetector<double>(),
         "ARIMADetector" => new ARIMADetector<double>(),
+        "ZScoreDetector" => new ZScoreDetector<double>(),
+        "ChiSquareDetector" => new ChiSquareDetector<double>(),
+        "DixonQTestDetector" => new DixonQTestDetector<double>(),
+        "MovingAverageDetector" => new MovingAverageDetector<double>(),
         "CBLOFDetector" => new CBLOFDetector<double>(),
         "DBSCANDetector" => new DBSCANDetector<double>(),
         "COFDetector" => new COFDetector<double>(),

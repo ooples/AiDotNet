@@ -47,6 +47,10 @@ var detectors = new (AnomalyDetectorBase<double> Detector, int Columns)[]
     (new PCADetector<double>(), 2),
     (new BayesianDetector<double>(), 2),
     (new GMMDetector<double>(), 2),
+    (new ZScoreDetector<double>(), 2),
+    (new ChiSquareDetector<double>(), 2),
+    (new DixonQTestDetector<double>(), 2),
+    (new MovingAverageDetector<double>(), 1),
 };
 Directory.CreateDirectory(args[0]);
 foreach (var (detector, columns) in detectors)

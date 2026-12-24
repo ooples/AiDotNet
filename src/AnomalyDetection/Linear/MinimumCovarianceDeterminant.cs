@@ -42,9 +42,13 @@ internal static class MinimumCovarianceDeterminant
     /// redundant columns, because the estimator is affine equivariant.
     /// </remarks>
     /// <param name="rows">The data ([n, d]).</param>
+    /// <param name="assumeCentered">Whether the final covariance is taken about zero.</param>
     /// <param name="means">The mean of every column; exactly the value of a constant one.</param>
     /// <param name="rank">The number of varying directions r.</param>
-    internal static Tensor<T>? VaryingDirections<T>(Matrix<T> rows, out Vector<T> means, out int rank)
+    /// <param name="intercept">An additional direction with projection one on all rows when the
+    /// affine span misses the requested origin. This direction is constant during support selection.</param>
+    internal static Tensor<T>? VaryingDirections<T>(Matrix<T> rows, bool assumeCentered, out Vector<T> means,
+        out int rank, out Tensor<T>? intercept)
     {
         var engine = Engine;
         var numOps = MathHelper.GetNumericOperations<T>();
@@ -71,9 +75,36 @@ internal static class MinimumCovarianceDeterminant
             rank++;
         }
 
+        intercept = null;
         if (rank == d || rank == 0)
         {
             return null;
+        }
+
+        if (assumeCentered)
+        {
+            // The rows of N span the null space of the centered data. In unscaled coordinates
+            // N*x = N*mean = c on every row. A nonzero c adds exactly one direction to the
+            // second moment about zero, even when there are several redundant columns.
+            var nullRows = engine.TensorSlice(vectors, new[] { rank, 0 }, new[] { d - rank, d });
+            // Express constants in their own units, just as varying features were standardized.
+            var magnitude = engine.TensorAbs(means.AsTensor());
+            var constantScale = engine.TensorWhere(engine.TensorGreaterThan(magnitude, numOps.Zero), magnitude, ones);
+            var units = engine.TensorWhere(varies, inverse, engine.TensorReciprocal(constantScale));
+            var basis = AnomalyTensorOps.MultiplyRow(nullRows, units);
+            var mean = engine.Reshape(means.AsTensor(), new[] { d, 1 });
+            var c = engine.TensorMatMul(basis, mean);
+            var squared = engine.TensorSum(engine.TensorSquare(c));
+            // Compare second moments with the same rank tolerance as above. A projection
+            // due only to eigensolver roundoff must not create a spurious intercept.
+            double meanSquared = numOps.ToDouble(engine.TensorSum(engine.TensorSquare(
+                engine.TensorMultiply(means.AsTensor(), units))));
+            if (numOps.ToDouble(squared) > tolerance * Math.Max(1.0, meanSquared))
+            {
+                // a = N'c/(c'c) gives x'a = 1, so the extra coordinate can be restored
+                // after FastMCD has selected its support among the varying coordinates.
+                intercept = engine.TensorDivideScalar(engine.TensorMatMul(engine.TensorTranspose(basis), c), squared);
+            }
         }
 
         var kept = engine.TensorSlice(vectors, new[] { 0, 0 }, new[] { rank, d });
@@ -102,13 +133,13 @@ internal static class MinimumCovarianceDeterminant
     /// <c>MinCovDet(support_fraction).fit</c> computes <c>location_</c> and <c>covariance_</c>.
     /// </summary>
     internal static (Tensor<T> Location, Tensor<T> Covariance) Estimate<T>(Tensor<T> data, double? supportFraction,
-        int[][] starts, string owner, bool assumeCentered = false)
+        int[][] starts, string owner, bool assumeCentered = false, bool includeIntercept = false)
     {
         var engine = Engine;
         var numOps = MathHelper.GetNumericOperations<T>();
         int n = data.Shape[0];
         int d = data.Shape[1];
-        int h = SupportSize(n, d, supportFraction);
+        int h = SupportSize(n, includeIntercept ? d + 1 : d, supportFraction);
 
         // Raw MCD estimate (scikit-learn's fast_mcd): location and maximum-likelihood covariance of the support
         Tensor<T> rawLocation;
@@ -122,6 +153,17 @@ internal static class MinimumCovarianceDeterminant
         {
             (rawLocation, rawCovariance) = FastMcd(data, h, starts, owner);
             supportMean = rawLocation;
+        }
+
+        if (includeIntercept)
+        {
+            // Restore the constant coordinate before taking the second moment about zero.
+            // Its centered covariance is zero, but its mean and cross moments are not.
+            data = engine.TensorConcatenate(new[] { data, Tensor<T>.CreateOnes(new[] { n, 1 }) }, 1);
+            supportMean = engine.TensorConcatenate(new[] { supportMean, Tensor<T>.CreateOnes(new[] { 1 }) }, 0);
+            rawCovariance = engine.TensorConcatenate(new[] { rawCovariance, Tensor<T>.CreateZeros(new[] { d, 1 }) }, 1);
+            rawCovariance = engine.TensorConcatenate(new[] { rawCovariance, Tensor<T>.CreateZeros(new[] { 1, d + 1 }) }, 0);
+            d++;
         }
 
         var origin = Tensor<T>.CreateZeros(new[] { d });

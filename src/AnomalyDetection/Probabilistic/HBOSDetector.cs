@@ -228,9 +228,13 @@ public partial class HBOSDetector<T> : AnomalyDetectorBase<T>
         }
 
         edges[bins] = high;
-        if (!(edges[1] > edges[0]) || double.IsInfinity(step))
+        for (int b = 0; b < bins; b++)
         {
-            throw new ArgumentException("A feature's range is too narrow or too wide to divide into bins. Rescale it.");
+            double width = edges[b + 1] - edges[b];
+            if (!(width > 0.0) || double.IsInfinity(width))
+            {
+                throw new ArgumentException("A feature's range is too narrow or too wide to divide into bins. Rescale it.");
+            }
         }
 
         return edges;

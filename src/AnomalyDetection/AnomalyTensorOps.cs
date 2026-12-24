@@ -18,6 +18,12 @@ internal static class AnomalyTensorOps
     // Upper bound on the elements of one block of row pairs materialised by the pairwise helpers.
     private const int PairBlockElements = 1 << 22;
 
+    // Student and chi-square quantiles use the same bisection. Bound doubling for probabilities
+    // rounded to one. Two hundred halvings cover tiny tails while 1e-13 leaves room for CDF roundoff.
+    private const double QuantileBracketLimit = 1e15;
+    private const int QuantileMaxIterations = 200;
+    private const double QuantileRelativeTolerance = 1e-13;
+
     private static IEngine Engine => AiDotNetEngine.Current;
 
     private static bool IsDirectCpu<T>()
@@ -364,13 +370,13 @@ internal static class AnomalyTensorOps
         var distribution = new AiDotNet.Distributions.StudentTDistribution<double>(degreesOfFreedom);
         double lo = 0;
         double hi = 1;
-        while (distribution.Cdf(hi) < p && hi < 1e15)
+        while (distribution.Cdf(hi) < p && hi < QuantileBracketLimit)
         {
             lo = hi;
             hi *= 2;
         }
 
-        for (int i = 0; i < 200 && hi - lo > 1e-13 * hi; i++)
+        for (int i = 0; i < QuantileMaxIterations && hi - lo > QuantileRelativeTolerance * hi; i++)
         {
             double mid = 0.5 * (lo + hi);
             if (distribution.Cdf(mid) < p)
@@ -393,13 +399,13 @@ internal static class AnomalyTensorOps
         var distribution = new AiDotNet.Distributions.GammaDistribution<double>(degreesOfFreedom / 2.0, 0.5);
         double lo = 0;
         double hi = degreesOfFreedom + 1.0;
-        while (distribution.Cdf(hi) < p && hi < 1e15)
+        while (distribution.Cdf(hi) < p && hi < QuantileBracketLimit)
         {
             lo = hi;
             hi *= 2;
         }
 
-        for (int i = 0; i < 200 && hi - lo > 1e-13 * hi; i++)
+        for (int i = 0; i < QuantileMaxIterations && hi - lo > QuantileRelativeTolerance * hi; i++)
         {
             double mid = 0.5 * (lo + hi);
             if (distribution.Cdf(mid) < p) lo = mid;
@@ -510,15 +516,18 @@ internal static class AnomalyTensorOps
     /// </summary>
     internal static Tensor<T> FromDoubles<T>(double[] values, params int[] shape)
     {
-        var numOps = MathHelper.GetNumericOperations<T>();
-        double largest = numOps.ToDouble(numOps.MaxValue);
-        var bounded = new double[values.Length];
-        for (int i = 0; i < bounded.Length; i++)
-        {
-            bounded[i] = Math.Max(-largest, Math.Min(largest, values[i]));
-        }
+        var bounded = new T[values.Length];
+        for (int i = 0; i < bounded.Length; i++) bounded[i] = SaturatingFromDouble<T>(values[i]);
+        return Tensor<T>.FromVector(Vector<T>.Wrap(bounded), shape);
+    }
 
-        return Tensor<double>.FromVector(Vector<double>.Wrap(bounded), shape).Cast<T>();
+    /// <summary>Return typed bounds directly. For example, decimal.MaxValue rounds up to 2^96 as a double.</summary>
+    internal static T SaturatingFromDouble<T>(double value)
+    {
+        var ops = MathHelper.GetNumericOperations<T>();
+        if (value >= ops.ToDouble(ops.MaxValue)) return ops.MaxValue;
+        if (value <= ops.ToDouble(ops.MinValue)) return ops.MinValue;
+        return ops.FromDouble(value);
     }
 
     /// <summary>
@@ -571,10 +580,10 @@ internal static class AnomalyTensorOps
                     engine.ReduceSum(ascending, new[] { 1 }, false), numOps.FromDouble(k)).ToVector();
             case KNNScoreMethod.Median:
                 var upper = engine.TensorSliceAxis(ascending, 1, k / 2);
-                return k % 2 == 1
-                    ? upper.ToVector()
-                    : engine.TensorMultiplyScalar(engine.TensorAdd(engine.TensorSliceAxis(ascending, 1, k / 2 - 1), upper),
-                        numOps.FromDouble(0.5)).ToVector();
+                if (k % 2 == 1) return upper.ToVector();
+                var half = numOps.FromDouble(0.5);
+                return engine.TensorAdd(engine.TensorMultiplyScalar(engine.TensorSliceAxis(ascending, 1, k / 2 - 1), half),
+                    engine.TensorMultiplyScalar(upper, half)).ToVector();
             default:
                 return engine.TensorSliceAxis(ascending, 1, k - 1).ToVector();
         }

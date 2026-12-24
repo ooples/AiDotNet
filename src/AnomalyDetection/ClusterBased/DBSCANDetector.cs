@@ -111,10 +111,10 @@ public partial class DBSCANDetector<T> : AnomalyDetectorBase<T>
     public DBSCANDetector(double? epsilon = null, int? minPts = null, double? contamination = null, int randomSeed = 42)
         : base(contamination, randomSeed)
     {
-        if (epsilon.HasValue && !(epsilon.Value > 0))
+        if (epsilon.HasValue && (!(epsilon.Value > 0) || double.IsInfinity(epsilon.Value)))
         {
             throw new ArgumentOutOfRangeException(nameof(epsilon),
-                "Epsilon must be positive if specified.");
+                "Epsilon must be finite and positive if specified.");
         }
 
         if (minPts.HasValue && minPts.Value < 1)
@@ -185,6 +185,13 @@ public partial class DBSCANDetector<T> : AnomalyDetectorBase<T>
         for (int i = 0; i < scores.Length; i++)
         {
             double distance = nearest[i * k + k - 1];
+            // Identical rows can give an estimated radius of zero. Only exact matches lie in that
+            // neighbourhood. Every positive distance has an unbounded ratio, saturated by ToVector.
+            if (epsilon == 0)
+            {
+                scores[i] = !noCore && distance == 0 ? 0.0 : double.PositiveInfinity;
+                continue;
+            }
             // Rounding must not turn a distance just above epsilon into a score of 1
             scores[i] = distance > epsilon || noCore ? Math.Max(distance / epsilon, JustAboveOne) : distance / epsilon;
         }
@@ -192,7 +199,8 @@ public partial class DBSCANDetector<T> : AnomalyDetectorBase<T>
         return RowDistances.ToVector<T>(scores);
     }
 
-    private static readonly double JustAboveOne = typeof(T) == typeof(float) ? 1.0000001192092896 : 1.0000000000000002;
+    private static readonly double JustAboveOne = typeof(T) == typeof(Half) ? 1.0 + 1.0 / 1024.0
+        : typeof(T) == typeof(float) ? 1.0000001192092896 : 1.0000000000000002;
 
     // The paper reads epsilon off the bend of the sorted k-distances; the 90th percentile stands in for that.
     private static double NinetiethPercentile(double[] nearest, int k)

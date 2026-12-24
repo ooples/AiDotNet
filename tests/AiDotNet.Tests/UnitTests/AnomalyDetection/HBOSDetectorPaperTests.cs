@@ -19,6 +19,17 @@ public class HBOSDetectorPaperTests
     private static readonly double[] SecondHeights = { 0.32, 0.32, 0.32, 0.32, 0.32, 0.32, 0.32, 0.32, 0.08, 0.08 };
 
     [Theory(Timeout = 60000)]
+    [InlineData(1.9999999999999998, 2.0000000000000004)]
+    [InlineData(-double.MaxValue, double.MaxValue)]
+    public async Task Fit_RejectsCollapsedOrNonFiniteBinWidths(double low, double high)
+    {
+        await Task.Yield();
+        var detector = new HBOSDetector<double>(nBins: 3);
+        var rows = new Matrix<double>(new[,] { { low }, { high } });
+        Assert.Contains("Rescale", Assert.Throws<ArgumentException>(() => detector.Fit(rows)).Message);
+    }
+
+    [Theory(Timeout = 60000)]
     [InlineData(0.1)]
     [InlineData(1e-9)]
     public async Task Score_IsTheSumOfLogInverseHeights(double alpha)

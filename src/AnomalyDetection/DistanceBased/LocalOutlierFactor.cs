@@ -232,7 +232,7 @@ public partial class LocalOutlierFactor<T> : AnomalyDetectorBase<T>
         var mean = engine.TensorDivideScalar(
             engine.ReduceSum(reach, new[] { 1 }, false), NumOps.FromDouble(distances.Shape[1]));
         return _densityGuard > 0.0
-            ? engine.TensorReciprocal(engine.TensorAddScalar(mean, NumOps.FromDouble(_densityGuard)))
+            ? engine.TensorReciprocal(engine.TensorAddScalar(mean, NumericTolerance.Of<T>(_densityGuard)))
             : engine.TensorMin(engine.TensorReciprocal(mean), NumOps.MaxValue);
     }
 }

@@ -136,20 +136,30 @@ public partial class LDCOFDetector<T> : AnomalyDetectorBase<T>
         var (centers, _, sizes) = ClusterCenters.Fit(rows, X.Rows, X.Columns, k, _nInit, 100,
             RandomHelper.CreateSeededRandom(_randomSeed));
         var isLarge = ClusterCenters.Large(sizes, _alpha, _beta, true);
+        // Distinguish genuine spread from a constant cluster whose computed centre has roundoff.
+        // Compare members per coordinate so a large offset on one axis cannot hide spread on another.
+        const double twoUlpsAtOne = 4.440892098500626e-16;
+        var first = Enumerable.Repeat(-1, k).ToArray();
+        var varies = new bool[k];
         var totals = new double[k];
         var counts = new int[k];
         for (int i = 0; i < X.Rows; i++)
         {
             int c = ClusterCenters.Nearest(rows, i * X.Columns, centers, k, X.Columns, null, out double distance);
+            if (first[c] < 0) first[c] = i;
+            for (int j = 0; j < X.Columns && !varies[c]; j++)
+            {
+                double a = rows[first[c] * X.Columns + j], b = rows[i * X.Columns + j];
+                varies[c] = Math.Abs(a - b) > twoUlpsAtOne * Math.Max(Math.Abs(a), Math.Abs(b));
+            }
             totals[c] += distance;
             counts[c]++;
         }
 
         // A large cluster whose members all sit on its center has average 0, up to the rounding of that center; use 1 so
         // the ratio stays finite (its members then score their plain distance, 0).
-        double rounding = 1e-12 * rows.Max(v => Math.Abs(v));
         _averageDistances = RowDistances.ToVector<T>(Enumerable.Range(0, k)
-            .Select(c => isLarge[c] && totals[c] > rounding * counts[c] ? totals[c] / counts[c] : 1.0).ToArray());
+            .Select(c => isLarge[c] && varies[c] && totals[c] > 0 ? totals[c] / counts[c] : 1.0).ToArray());
         _isLargeCluster = RowDistances.ToVector<T>(isLarge.Select(l => l ? 1.0 : 0.0).ToArray());
         _clusterCenters = ClusterCenters.ToMatrix<T>(centers, Enumerable.Range(0, k).ToArray(), X.Columns);
 

@@ -173,7 +173,8 @@ public partial class RobustPCADetector<T> : AnomalyDetectorBase<T>, ITrainingNot
         var center = new double[d];
         for (int j = 0; _centered && j < d; j++) center[j] = ColumnMean(values, j);
         _center = RowDistances.ToVector<T>(center);
-        Subtract(values, center);
+        // Calibrate on the same representable center that ScoreAnomalies will use.
+        Subtract(values, AnomalyTensorOps.ToDoubles(_center.AsTensor()));
         _penalty = _lambda ?? 1.0 / Math.Sqrt(Math.Max(n, d));
         var (axes, singular) = RowSpace(AnomalyTensorOps.FromDoubles<double>(values, n, d), values.Sum(v => Math.Abs(v)));
         _axes = axes;
