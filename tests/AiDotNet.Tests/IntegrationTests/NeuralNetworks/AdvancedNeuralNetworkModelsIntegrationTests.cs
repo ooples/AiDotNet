@@ -604,11 +604,12 @@ public class AdvancedNeuralNetworkModelsIntegrationTests
             inputWidth: inputShape[1],
             outputSize: 768);
 
-        var network = new SiameseNeuralNetwork<float>(architecture);
+        using var network = new SiameseNeuralNetwork<float>(architecture,
+            options: new SiameseNeuralNetworkOptions { MaxSequenceLength = inputShape[1] });
 
-        // SiameseNeuralNetwork expects [batchSize, seqLen] for simple embedding lookup
-        var input = Tensor<float>.CreateRandom([1, 32]);
-        for (int i = 0; i < input.Length; i++) input.SetFlat(i, (float)Math.Floor(input.GetFlat(i) * 100));
+        // The input is one sequence of token IDs, one per position.
+        var input = new Tensor<float>(inputShape);
+        for (int i = 0; i < input.Length; i++) input.SetFlat(i, i);
 
         // Act
         var result = network.Predict(input);

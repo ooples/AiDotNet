@@ -610,7 +610,9 @@ public partial class DigitCapsuleLayer<T> : LayerBase<T>, IShapeContract
             // weightedSum is [B, C, outDim], reshape to [B*C, outDim] for activation
             if (biasExpanded is not null) weightedSum = Engine.TensorAdd(weightedSum, biasExpanded);
             var flatWeightedSum = Engine.Reshape(weightedSum, [batchSize * _numClasses, _outputCapsuleDimension]);
-            var flatActivated = ApplyActivation(flatWeightedSum);
+            var flatActivated = VectorActivation?.GetType() == typeof(SquashActivation<T>)
+                ? SquashRows(Engine, flatWeightedSum)
+                : ApplyActivation(flatWeightedSum);
             var activated = Engine.Reshape(flatActivated, [batchSize, _numClasses, _outputCapsuleDimension]);
             output = activated;
 
@@ -651,6 +653,14 @@ public partial class DigitCapsuleLayer<T> : LayerBase<T>, IShapeContract
         return flattenedOutput;
     }
 
+    // Sabour et al., Eq. 1. Cancel one norm before division: s * ||s|| / (1 + ||s||²).
+    // This is zero at the origin without perturbing nonzero vectors at every routing step.
+    internal static Tensor<T> SquashRows(IEngine engine, Tensor<T> vectors)
+    {
+        var norm = engine.TensorNorm(vectors, axis: 1, keepDims: true);
+        var denominator = engine.TensorAddScalar(engine.TensorSquare(norm), MathHelper.GetNumericOperations<T>().One);
+        return engine.TensorMultiply(vectors, engine.TensorDivide(norm, denominator));
+    }
 
     /// <summary>
     /// Updates the layer's weights using the calculated gradients and the specified learning rate.

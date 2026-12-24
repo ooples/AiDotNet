@@ -4,6 +4,8 @@ using AiDotNet.Enums;
 using AiDotNet.LossFunctions;
 using AiDotNet.NeuralNetworks;
 using AiDotNet.NeuralNetworks.Options;
+using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
 using AiDotNet.Tensors.LinearAlgebra;
 using Xunit;
 
@@ -81,6 +83,27 @@ public class CapsuleNetworkPaperTests
             var drawn = network.Reconstruct(images, labels);
             Assert.Equal(images.Shape.ToArray(), drawn.Shape.ToArray());
             Close(Values(reference, "reconstruction"), drawn.ToArray(), 1e-9, "pixel");
+        }
+    }
+
+    [Fact(Timeout = 120000)]
+    public async Task ZeroCapsulesHaveZeroScoresAndAZeroDerivative()
+    {
+        await Task.Yield();
+        var (network, images, _) = ReferenceNetwork();
+        using (network)
+        {
+            network.SetParameters(new Vector<double>(new double[network.GetParameters().Length]));
+            Assert.All(network.Predict(images).ToArray(), score => Assert.Equal(0.0, score));
+
+            var parameters = network.CollectModelTrainableTensors();
+            using var tape = new GradientTape<double>();
+            var scores = network.ForwardForTraining(images);
+            var total = AiDotNetEngine.Current.ReduceSum(scores, new[] { 0, 1 }, keepDims: false);
+            var gradients = tape.ComputeGradients(total, sources: parameters);
+            Assert.NotEmpty(gradients);
+            foreach (var gradient in gradients.Values)
+                Assert.All(gradient.ToArray(), value => Assert.Equal(0.0, value));
         }
     }
 

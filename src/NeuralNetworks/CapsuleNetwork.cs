@@ -394,9 +394,12 @@ public partial class CapsuleNetwork<T> : ImageClassifierModelLayoutBase<T>, IDia
     }
 
     private Tensor<T> ClassScores(Tensor<T> capsules)
-        => Engine.TensorSqrt(Engine.TensorAddScalar(
-            Engine.ReduceSum(Engine.TensorMultiply(capsules, capsules), new[] { 2 }, keepDims: false),
-            NumOps.FromDouble(1e-12)));
+    {
+        // Row norms give exactly zero for an empty class capsule and a finite gradient there.
+        int batch = capsules.Shape[0], classes = capsules.Shape[1];
+        var rows = Engine.Reshape(capsules, new[] { batch * classes, capsules.Shape[2] });
+        return Engine.Reshape(Engine.TensorNorm(rows, axis: 1), new[] { batch, classes });
+    }
 
     private Tensor<T> Unbatch(Tensor<T> scores, bool batched)
         => batched ? scores : Engine.Reshape(scores, new[] { scores.Shape[1] });
