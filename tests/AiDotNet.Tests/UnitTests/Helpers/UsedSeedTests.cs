@@ -331,5 +331,12 @@ public class UsedSeedTests : IDisposable
         Assert.NotEqual(firstSeed, secondSeed);
         Assert.Equal(first, Run(Search(name, firstSeed)));
         Assert.Equal(second, Run(Search(name, secondSeed)));
+
+        if (name is "ParticleSwarm" or "DifferentialEvolution")
+        {
+            var repeated = Search(name, firstSeed);
+            Assert.Equal(first, Run(repeated));
+            Assert.Equal(first, Run(repeated));
+        }
     }
 }

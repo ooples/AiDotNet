@@ -140,6 +140,7 @@ public partial class DifferentialEvolutionOptimizer<T, TInput, TOutput> : Optimi
     public override OptimizationResult<T, TInput, TOutput> Optimize(OptimizationInputData<T, TInput, TOutput> inputData)
     {
         Random = StartRunSeed();
+        InitializeAdaptiveParameters();
         var population = InitializePopulation(inputData.XTrain, _deOptions.PopulationSize);
         // Use model's parameter count instead of input dimensions for trial vectors
         int paramCount = (int)population.Count > 0 ? (int)InterfaceGuard.Parameterizable(population[0]).ParameterCount : InputHelper<T, TInput>.GetInputSize(inputData.XTrain);

@@ -1631,9 +1631,9 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
     /// <inheritdoc/>
     internal override Action UseFitnessCalculator(IFitnessCalculator<T, TInput, TOutput> calculator)
     {
-        bool turns = calculator.IsHigherScoreBetter != FitnessCalculator.IsHigherScoreBetter;
+        bool changed = !ReferenceEquals(calculator, FitnessCalculator);
         var restore = base.UseFitnessCalculator(calculator);
-        if (!turns || !_adaptiveSchedulerStepsOnFitness
+        if (!changed || !_adaptiveSchedulerStepsOnFitness
             || _learningRateScheduler is not LearningRateSchedulers.AdaptiveFitnessScheduler scheduler) return restore;
 
         var restoreDirection = scheduler.UseScoreDirection(calculator.IsHigherScoreBetter);
