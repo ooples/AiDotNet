@@ -7,8 +7,17 @@ namespace AiDotNet.Models.Options;
 /// </summary>
 /// <typeparam name="T">The numeric type used for calculations.</typeparam>
 /// <remarks>
-/// <para><b>For Beginners:</b> The defaults are those of PyEMD. Usually only <see cref="Algorithm"/> needs a decision: the
-/// ensemble variants take longer, but keep oscillations of different speed apart better.</para>
+/// <para><b>For Beginners:</b> Start with the standard algorithm. If one mode mixes fast and slow oscillations,
+/// try averaging noisy copies with one of the ensemble algorithms.</para>
+/// <para><b>Reference.</b> Huang et al. (1998) describe
+/// <a href="https://doi.org/10.1098/rspa.1998.0193">empirical mode decomposition</a>.
+/// The stopping thresholds and ensemble defaults here follow PyEMD 1.10.16.</para>
+/// <para><b>Architecture and size.</b> Each sifting round subtracts the mean of the upper and lower envelopes.
+/// The data determine how many intrinsic mode functions emerge. There are no trained weights.
+/// For N observations and C channels, each retained mode holds N × C values, including the primary series.
+/// Longer series require longer envelope fits. Extra channels add projection and reconstruction work in
+/// the multivariate algorithm. Ensemble variants repeat the analysis on <see cref="EnsembleSize"/> noisy copies.
+/// Use <see cref="MaxImf"/> to bound the number of modes and <see cref="MaxSiftingIterations"/> to limit each sift.</para>
 /// </remarks>
 public class EMDDecompositionOptions<T> : ModelOptions
 {
@@ -159,6 +168,11 @@ public class EMDDecompositionOptions<T> : ModelOptions
     /// <exception cref="ArgumentException">A setting is out of range, or does not go with the variant.</exception>
     public virtual void Validate()
     {
+        if (!Enum.IsDefined(typeof(EMDAlgorithmType), Algorithm))
+            throw new ArgumentOutOfRangeException(nameof(Algorithm), Algorithm, "Unknown EMD algorithm.");
+        if (!Enum.IsDefined(typeof(EMDEnvelopeType), Envelope))
+            throw new ArgumentOutOfRangeException(nameof(Envelope), Envelope, "Unknown EMD envelope.");
+
         if (MaxImf < 1)
         {
             throw new ArgumentOutOfRangeException(nameof(MaxImf), MaxImf, "At least 1 oscillation must be allowed.");
