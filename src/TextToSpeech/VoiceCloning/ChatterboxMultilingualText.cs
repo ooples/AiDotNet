@@ -105,12 +105,18 @@ internal sealed class ChatterboxMultilingualText
     private static bool IsKanji(int c) => c >= 19968 && c <= 40959;
 
     // hiragana_normalize: kana, Latin letters and punctuation stay; then NFKD. Kanji would become hiragana.
-    private static string Hiragana(string text)
+    internal static string Hiragana(string text)
     {
-        foreach (char c in text)
-            if (IsKanji(c) || char.IsSurrogate(c) || c >= (char)0xE000)
-                throw UnavailableTextStep.Error($"Reading Japanese kanji and special symbols (here U+{(int)c:X4}) as hiragana",
+        for (int i = 0; i < text.Length; i++)
+        {
+            int codePoint = char.ConvertToUtf32(text, i);
+            if (codePoint > 0xFFFF) i++;
+            // Small hiragana and katakana in the supplementary Small Kana Extension block.
+            if (codePoint is >= 0x1B150 and <= 0x1B152 or >= 0x1B164 and <= 0x1B167) continue;
+            if (IsKanji(codePoint) || codePoint >= 0xE000)
+                throw UnavailableTextStep.Error($"Reading Japanese kanji and special symbols (here U+{codePoint:X4}) as hiragana",
                     "Write the text in hiragana or katakana.");
+        }
         return text.Normalize(NormalizationForm.FormKD);
     }
 

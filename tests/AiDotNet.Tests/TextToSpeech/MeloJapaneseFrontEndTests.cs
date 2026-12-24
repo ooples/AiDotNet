@@ -5,6 +5,7 @@ using System.Linq;
 using System.Text.Json;
 using System.Threading.Tasks;
 using AiDotNet.TextToSpeech.FrontEnd;
+using AiDotNet.TextToSpeech.VoiceCloning;
 using Xunit;
 
 namespace AiDotNet.Tests.TextToSpeech;
@@ -20,6 +21,8 @@ public class MeloJapaneseFrontEndTests
     {
         const string name = "melo_japanese_reference.json";
         string relative = Path.Combine("TextToSpeech", "ReferenceData", name);
+        string copied = Path.Combine(AppContext.BaseDirectory, relative);
+        if (File.Exists(copied)) return JsonDocument.Parse(File.ReadAllText(copied)).RootElement;
         var dir = new DirectoryInfo(AppContext.BaseDirectory);
         while (dir is not null && !File.Exists(Path.Combine(dir.FullName, "tests", "AiDotNet.Tests", relative))) dir = dir.Parent;
         string path = Path.Combine(dir?.FullName ?? throw new FileNotFoundException(name), "tests", "AiDotNet.Tests", relative);
@@ -55,6 +58,25 @@ public class MeloJapaneseFrontEndTests
             Assert.Equal(Join(s.GetProperty("tones")), string.Join(" ", tones));
             Assert.Equal(Join(s.GetProperty("word2ph")), string.Join(" ", perPiece));
         }
+    }
+
+    [Fact]
+    public void ConsecutiveLongVowels_RequireAPrecedingLetter()
+    {
+        var frontEnd = MeloJapaneseFrontEnd.Default;
+        Assert.Equal("アーー", frontEnd.Normalize("アーー"));
+        // The released phoneme fixture gives a long-vowel mark no separate phone.
+        Assert.Equal(new[] { "a" }, frontEnd.KatakanaToPhonemes("アーー"));
+        Assert.Throws<NotSupportedException>(() => frontEnd.Normalize("ーア"));
+    }
+
+    [Fact]
+    public void Chatterbox_PreservesSupplementaryKana_ButRequiresAReadingForKanji()
+    {
+        const string kana = "ア\U0001B150\U0001B152\U0001B164\U0001B167";
+        Assert.Equal(kana, ChatterboxMultilingualText.Hiragana(kana));
+        var error = Assert.Throws<NotSupportedException>(() => ChatterboxMultilingualText.Hiragana(kana + "\U00020000"));
+        Assert.Contains("U+20000", error.Message);
     }
 
     [Fact(Timeout = 300000)]

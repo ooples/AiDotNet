@@ -73,14 +73,19 @@ internal static class FishSpeechText
         }
     }
 
+    internal static void RequireTextSupport(FishSpeechVersion version)
+    {
+        if (version != FishSpeechVersion.V15)
+            throw UnavailableTextStep.Error("Fish Speech 1.4's text cleaning",
+                "Tokenize the text with the release's own code and pass the ids to Predict, or use Fish Speech 1.5.");
+    }
+
     /// <summary><c>clean_text</c> of the release: stripped, its symbols mapped, emoji removed, and runs of commas cut
     /// to their first character.</summary>
     /// <exception cref="NotSupportedException">The version is 1.4: its text cleaning is not available in this version.</exception>
     public static string Clean(string text, FishSpeechVersion version)
     {
-        if (version != FishSpeechVersion.V15)
-            throw UnavailableTextStep.Error("Fish Speech 1.4's text cleaning",
-                "Tokenize the text with the release's own code and pass the ids to Predict, or use Fish Speech 1.5.");
+        RequireTextSupport(version);
         var builder = new StringBuilder();
         foreach (var c in PythonStrip(text))
             if (Symbols15.TryGetValue(c, out var replacement)) builder.Append(replacement);
