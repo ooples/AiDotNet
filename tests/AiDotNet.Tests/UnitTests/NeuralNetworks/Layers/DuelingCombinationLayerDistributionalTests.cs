@@ -65,13 +65,19 @@ public class DuelingCombinationLayerDistributionalTests
         var layer = new DuelingCombinationLayer<double>(FeatureDim, Actions, Atoms, Array.Empty<int>(), new[] { 6 }, seed: 5);
         var valueWeights = Field(layer, "_valueWeights");
         for (int i = 0; i < valueWeights.Length; i++) valueWeights[i] = 0.0;
+        var valueBias = Field(layer, "_valueBias");
 
-        var logits = layer.Forward(Features());
-        // With V = 0 the output is A − mean_a A, which sums to zero over actions for every atom separately.
-        for (int z = 0; z < Atoms; z++)
+        // Isolate the advantage stream, then check that a distinct value for each atom
+        // shifts the mean across actions by exactly that amount.
+        foreach (double offset in new[] { 0.0, 0.5 })
         {
-            double sum = Enumerable.Range(0, Actions).Sum(a => logits[0, a * Atoms + z]);
-            Assert.Equal(0.0, sum, 12);
+            for (int z = 0; z < Atoms; z++) valueBias[z] = offset * (z + 1);
+            var logits = layer.Forward(Features());
+            for (int z = 0; z < Atoms; z++)
+            {
+                double sum = Enumerable.Range(0, Actions).Sum(a => logits[0, a * Atoms + z]);
+                Assert.Equal(Actions * valueBias[z], sum, 12);
+            }
         }
     }
 

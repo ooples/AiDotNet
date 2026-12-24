@@ -188,12 +188,9 @@ public partial class DuelingCombinationLayer<T> : LayerBase<T>, IShapeContract
         _advantageWeights = new Tensor<T>([LastWidth(_advantageHiddenWidths, featureDim), actionSize * numAtoms]);
         _advantageBias = new Tensor<T>([actionSize * numAtoms]);
 
-        // Glorot-uniform initialisation, separate range per head:
-        // U(-sqrt(6 / (fan_in + fan_out)), +same). The value and advantage heads draw first, in that order, so a
-        // head without hidden streams initialises exactly as it always did.
+        // Linear layers draw both weights and biases uniformly in ±1/sqrt(fan_in).
         InitializeUniform(_valueWeights, _valueBias, rng);
         InitializeUniform(_advantageWeights, _advantageBias, rng);
-        // Biases zeroed (PyTorch default for linear layers).
 
         _valueHiddenWeights = new Tensor<T>[_valueHiddenWidths.Length];
         _valueHiddenBiases = new Tensor<T>[_valueHiddenWidths.Length];
@@ -235,6 +232,12 @@ public partial class DuelingCombinationLayer<T> : LayerBase<T>, IShapeContract
 
     /// <summary>The noise scale the constructor was given, or null for ordinary streams.</summary>
     internal double? NoisySigma => _noisySigma;
+
+    // The parameter vector carries noise scales, but not the next random draws.
+    internal void RegisterNoiseState(AiDotNet.Models.ModelStateRegistry<T> state, string name)
+    {
+        if (_noisySigma.HasValue) state.DeclareRandom(name, () => _rng);
+    }
 
     // SignedRootNoise draws on the host. A captured training step would reuse its first
     // noise sample on every update and leave the checkpointed generator out of sequence.

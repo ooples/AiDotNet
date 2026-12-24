@@ -31051,6 +31051,7 @@ override AiDotNet.ReinforcementLearning.Agents.OffPolicyAgentBase<T>.StoreExperi
 override AiDotNet.ReinforcementLearning.Agents.OffPolicyAgentBase<T>.StoreExperience(AiDotNet.Tensors.LinearAlgebra.Vector<T>! state, AiDotNet.Tensors.LinearAlgebra.Vector<T>! action, T reward, AiDotNet.Tensors.LinearAlgebra.Vector<T>! nextState, bool terminated, bool truncated) -> void
 override AiDotNet.ReinforcementLearning.Agents.OffPolicyAgentBase<T>.Train() -> T
 override AiDotNet.ReinforcementLearning.Agents.QMIX.QMIXAgent<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
+override AiDotNet.ReinforcementLearning.Agents.Rainbow.RainbowDQNAgent<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
 override AiDotNet.ReinforcementLearning.Agents.TD3.TD3Agent<T>.OnParametersRestored() -> void
 override AiDotNet.ReinforcementLearning.Policies.Exploration.BoltzmannExploration<T>.UsesActionValues.get -> bool
 AiDotNet.ReinforcementLearning.Policies.Exploration.OrnsteinUhlenbeckNoise<T>.StartEpisode() -> void
