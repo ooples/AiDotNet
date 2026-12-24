@@ -1,3 +1,4 @@
+using AiDotNet.Interfaces;
 using AiDotNet.Models.Options;
 using AiDotNet.NeuralNetworks.Tabular;
 
@@ -46,12 +47,37 @@ internal static class TabularOptionFixture
             node.AverageCheckpoints();
             return true;
         }
+        if (network is TabRNetwork<T> retrieval && ChangesOnlyTheWork(option))
+        {
+            // Known rows outside the batch, which these settings divide.
+            retrieval.SetCandidates(Table<T>(columns, seed: 11), Numbers<T>(Rows, network.Architecture.OutputSize, seed: 13));
+            TrainOnRows();
+            return true;
+        }
         if (!NeedsRows(option)) return false;
         TrainOnRows();
         return true;
 
         void TrainOnRows() => network.Train(Table<T>(columns), Numbers<T>(Rows, network.Architecture.OutputSize, seed: 7));
     }
+
+    /// <summary>
+    /// Adds the work of the last training step to an observation when <paramref name="option"/> must leave the result alone:
+    /// how many blocks of known rows were encoded, the largest one, and how many rows kept their gradients.
+    /// </summary>
+    internal static long ObserveWork<T>(INeuralNetworkModel<T> network, string option, long observed)
+    {
+        if (network is not TabRNetwork<T> retrieval || !ChangesOnlyTheWork(option)) return observed;
+        var blocks = retrieval.TrainingBlocks;
+        return OptionSensitivityHarness.Combine(observed, OptionSensitivityHarness.Fingerprint(new double[]
+        {
+            blocks.Count, blocks.Select(block => block.Rows).DefaultIfEmpty(0).Max(),
+            blocks.Where(block => block.WithGradients).Sum(block => block.Rows),
+        }));
+    }
+
+    // MemorySettings_ChangeTheBlocksAndNotTheResult proves that the result stays the same.
+    private static bool ChangesOnlyTheWork(string option) => option is "MemoryEfficient" or "CandidateBatchSize";
 
     private static bool NeedsRows(string option) => option is "VirtualBatchSize" or "BatchNormalizationMomentum"
         or "ThresholdInitBeta" or "ThresholdInitCutoff"
@@ -60,9 +86,9 @@ internal static class TabularOptionFixture
     private static bool IsAveraging(string option) => option is "CheckpointInterval" or "AveragedCheckpoints";
 
     // The first two columns are the categories that PrepareTable declares, with 3 and 4 values.
-    private static Tensor<T> Table<T>(int columns)
+    private static Tensor<T> Table<T>(int columns, int seed = 3)
     {
-        var random = new Random(3);
+        var random = new Random(seed);
         var values = new double[Rows * columns];
         for (int i = 0; i < values.Length; i++)
             values[i] = (i % columns) switch

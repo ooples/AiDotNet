@@ -176,6 +176,10 @@ public partial class TabRNetwork<T> : TabularNeuralNetworkBase<T>
     /// <summary>The neighbours differ from step to step, which a recorded step can't replay.</summary>
     protected override bool SupportsFusedCompiledTraining => false;
 
+    /// <summary>Gets the blocks of known rows that the last training step encoded.</summary>
+    internal IReadOnlyList<(int Rows, bool WithGradients)> TrainingBlocks
+        => Encoder?.TrainingBlocks ?? Array.Empty<(int Rows, bool WithGradients)>();
+
     private TabREncoderLayer<T>? Encoder => Layers.OfType<TabREncoderLayer<T>>().FirstOrDefault();
 
     /// <summary>

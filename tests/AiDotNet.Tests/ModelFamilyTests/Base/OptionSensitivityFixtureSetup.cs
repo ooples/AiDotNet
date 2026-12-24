@@ -235,7 +235,7 @@ internal static class OptionSensitivityFixtureSetup
     {
         if (network is AiDotNet.TextToSpeech.EndToEnd.Kokoro<T> kokoro)
             return KokoroOptionFixture.Observe(kokoro, option);
-        var task = ObserveTask(network, input, option, observe);
+        var task = TabularOptionFixture.ObserveWork(network, option, ObserveTask(network, input, option, observe));
         var ops = AiDotNet.Tensors.Helpers.MathHelper.GetNumericOperations<T>();
         if (network is AiDotNet.ComputerVision.Segmentation.Video.DEVA<T> deva && DevaOptionFixture.Handles(option))
             task = OptionSensitivityHarness.Combine(task, DevaOptionFixture.Observe(deva, option));

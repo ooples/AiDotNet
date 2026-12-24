@@ -283,6 +283,38 @@ public class TabRNetworkPaperTests
     }
 
     [Fact(Timeout = 60000)]
+    public async Task MemorySettings_ChangeTheBlocksAndNotTheResult()
+    {
+        await Task.Yield();
+        // A step on 4 of the 12 known rows encodes the other 8.
+        var (x, y) = Table(12);
+        ((int, bool)[] Blocks, double Loss, double[] Weights, double[] Output) Run(bool memoryEfficient, int candidateBatchSize)
+        {
+            var options = Small();
+            (options.MemoryEfficient, options.CandidateBatchSize) = (memoryEfficient, candidateBatchSize);
+            var network = Classifier(options);
+            network.SetCandidates(x, y);
+            network.Train(Rows(x, 0, 1, 2, 3), Rows(y, 0, 1, 2, 3));
+            return (network.TrainingBlocks.ToArray(), network.GetLastLoss(), TrainedWeights(network), Predicted(network, x));
+        }
+        var plain = Run(false, 0);
+        Assert.Equal(new[] { (8, true) }, plain.Blocks);
+
+        void SameResult((int, bool)[] blocks, bool memoryEfficient, int candidateBatchSize)
+        {
+            var run = Run(memoryEfficient, candidateBatchSize);
+            Assert.Equal(blocks, run.Blocks);
+            Assert.Equal(plain.Loss, run.Loss, 12);
+            AssertClose(plain.Weights, run.Weights, 1e-10, "weights");
+            AssertClose(plain.Output, run.Output, 1e-10, "output");
+        }
+        SameResult([(5, true), (3, true)], false, 5);
+        // Everything without gradients, then the four neighbours of each of the four rows with them.
+        SameResult([(8, false), (16, true)], true, 0);
+        SameResult([(5, false), (3, false), (16, true)], true, 5);
+    }
+
+    [Fact(Timeout = 60000)]
     public async Task ManyRows_ArePredictedOneByOne()
     {
         await Task.Yield();

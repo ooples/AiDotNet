@@ -85,6 +85,10 @@ public partial class TabREncoderLayer<T> : LayerBase<T>, IShapeContract
     // The known rows of the next forward pass, set by the network.
     [Scratch]
     private TabRLookup<T>? _lookup;
+
+    // What the last training step encoded of the known rows, block by block.
+    [Scratch]
+    private readonly List<(int Rows, bool WithGradients)> _trainingBlocks = new();
     private readonly DerivedTensorCache<T> _keyCache = new();
 
     /// <summary>Creates the layer.</summary>
@@ -274,11 +278,18 @@ public partial class TabREncoderLayer<T> : LayerBase<T>, IShapeContract
     /// <summary>Sets the known rows the next forward passes look at, or null for none.</summary>
     internal void Use(TabRLookup<T>? lookup) => _lookup = lookup;
 
+    /// <summary>
+    /// Gets the blocks of known rows that the last training step encoded, in order. The settings that save memory change these
+    /// and not the result.
+    /// </summary>
+    internal IReadOnlyList<(int Rows, bool WithGradients)> TrainingBlocks => _trainingBlocks;
+
     /// <inheritdoc/>
     protected override Tensor<T> ForwardTraced(Tensor<T> input)
     {
         var rows = input.Rank == 1 ? Engine.Reshape(input, new[] { 1, input.Shape[0] }) : input;
         var lookup = _lookup;
+        if (lookup is { IsTraining: true }) _trainingBlocks.Clear();
         // The known rows come first, as in the authors' code: it decides the order in which batch norm sees them.
         var known = lookup is { Known: { } table } ? KnownKeys(lookup, table) : null;
         var x = Encode(rows);
@@ -333,21 +344,28 @@ public partial class TabREncoderLayer<T> : LayerBase<T>, IShapeContract
 
     private Tensor<T> Keys(Tensor<T> encoded) => _key.Forward(_keyNorm is null ? encoded : _keyNorm.Forward(encoded));
 
-    private Tensor<T> KeysInParts(Tensor<T> rows)
+    private Tensor<T> TrainingKeys(Tensor<T> rows, bool withGradients)
+    {
+        _trainingBlocks.Add((rows.Shape[0], withGradients));
+        return Keys(Encode(rows));
+    }
+
+    private Tensor<T> KeysInParts(Tensor<T> rows, bool training = false)
     {
         int count = rows.Shape[0];
-        if (_candidateBatchSize == 0 || count <= _candidateBatchSize) return Keys(Encode(rows));
+        Tensor<T> KeysOf(Tensor<T> part) => training ? TrainingKeys(part, withGradients: !_memoryEfficient) : Keys(Encode(part));
+        if (_candidateBatchSize == 0 || count <= _candidateBatchSize) return KeysOf(rows);
         var parts = new List<Tensor<T>>();
         for (int start = 0; start < count; start += _candidateBatchSize)
-            parts.Add(Keys(Encode(Engine.TensorNarrow(rows, 0, start, Math.Min(_candidateBatchSize, count - start)))));
+            parts.Add(KeysOf(Engine.TensorNarrow(rows, 0, start, Math.Min(_candidateBatchSize, count - start))));
         return Engine.TensorConcatenate(parts.ToArray(), axis: 0);
     }
 
     private Tensor<T> KnownKeys(TabRLookup<T> lookup, Tensor<T> known)
     {
-        if (lookup.IsTraining && !_memoryEfficient) return KeysInParts(known);
+        if (lookup.IsTraining && !_memoryEfficient) return KeysInParts(known, training: true);
         using var noGrad = new NoGradScope<T>();
-        if (lookup.IsTraining) return KeysInParts(known);
+        if (lookup.IsTraining) return KeysInParts(known, training: true);
         if (lookup.Keys is { } keys) return keys;
         // A linear encoder has four weights, few enough for the cache to watch, so repeated predictions reuse the keys.
         if (_numberEmbedding is null && _encoderBlockCount == 0 && _keyNorm is null && DerivedTensorCache<T>.CanUse(Engine)
@@ -385,8 +403,8 @@ public partial class TabREncoderLayer<T> : LayerBase<T>, IShapeContract
         if (lookup.IsTraining && _memoryEfficient)
         {
             var batchRows = batch is null ? null : Engine.TensorIndexSelect(rows, Indexes(lookup.BatchRows), 0);
-            neighborKeys = Keys(Encode(Engine.TensorIndexSelect(
-                Joined(batchRows, lookup.Known) ?? throw new InvalidOperationException("There are no known rows."), chosen, 0)));
+            neighborKeys = TrainingKeys(Engine.TensorIndexSelect(
+                Joined(batchRows, lookup.Known) ?? throw new InvalidOperationException("There are no known rows."), chosen, 0), withGradients: true);
         }
         else
         {

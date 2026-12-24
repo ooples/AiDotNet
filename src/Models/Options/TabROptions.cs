@@ -357,14 +357,11 @@ public class TabROptions<T> : TabularNetworkOptions
     /// <remarks>
     /// The result is the same without dropout and batch normalization in the encoder. Use it when the known rows don't fit in memory.
     /// </remarks>
-    [AiDotNet.Attributes.OptionBehaviourExempt("It saves memory and doesn't change the result; the reference values of TabRNetworkPaperTests cover it.")]
     public bool MemoryEfficient { get; set; }
 
     /// <summary>Gets or sets how many known rows are encoded at once.</summary>
     /// <value>0 by default: all of them.</value>
-    [AiDotNet.Attributes.OptionBehaviourExempt("It saves memory and doesn't change the result; the reference values of TabRNetworkPaperTests cover it.")]
     public int CandidateBatchSize { get; set; }
-
 
     /// <inheritdoc/>
     public override void Validate(int columnCount)
