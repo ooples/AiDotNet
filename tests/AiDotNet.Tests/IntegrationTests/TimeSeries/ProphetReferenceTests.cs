@@ -73,6 +73,34 @@ public class ProphetReferenceTests
     }
 
     [Fact]
+    public void AnomalyThreshold_BelongsToTheCurrentFit()
+    {
+        const int count = 42;
+        var x = Days(count);
+        var y = WeeklySeries(count, 4);
+        var model = new ProphetModel<double, Matrix<double>, Vector<double>>();
+        var options = Assert.IsType<ProphetOptions<double, Matrix<double>, Vector<double>>>(model.GetOptions());
+        options.EnableAnomalyDetection = true;
+        model.Train(x, y);
+        Assert.True(model.GetAnomalyThreshold() > 0);
+        model.SetAnomalyThreshold(0);
+        Assert.Equal(0d, model.GetAnomalyThreshold());
+        Assert.Equal(count, model.DetectAnomalies(x, y).Length);
+
+        options.EnableAnomalyDetection = false;
+        model.Train(x, y);
+        options.EnableAnomalyDetection = true;
+        Assert.Throws<InvalidOperationException>(() => model.GetAnomalyThreshold());
+        Assert.Throws<InvalidOperationException>(() => model.DetectAnomalies(x, y));
+        Assert.Throws<InvalidOperationException>(() => model.DetectAnomaliesDetailed(x, y));
+
+        model.SetAnomalyThreshold(0);
+        Assert.Equal(0d, model.GetAnomalyThreshold());
+        model.Reset();
+        Assert.Throws<InvalidOperationException>(() => model.GetAnomalyThreshold());
+    }
+
+    [Fact]
     public void AnomalyCalibration_ExcludesTheSameMissingRowsFromTargetsAndRegressors()
     {
         const int n = 60;
@@ -393,6 +421,8 @@ public class ProphetReferenceTests
         ProphetModel<double, Matrix<double>, Vector<double>> model = Trained<double>(c);
         Matrix<double> rows = Rows<double>(c, 0, RowCount(c));
         var expected = model.PredictWithIntervals(rows);
+        Assert.IsType<ProphetOptions<double, Matrix<double>, Vector<double>>>(model.GetOptions()).EnableAnomalyDetection = true;
+        model.SetAnomalyThreshold(0.125);
 
         // The receiving model starts from default options: the file has to carry every setting.
         var loaded = new ProphetModel<double, Matrix<double>, Vector<double>>();
@@ -400,6 +430,7 @@ public class ProphetReferenceTests
         var copies = new[] { loaded, Assert.IsType<ProphetModel<double, Matrix<double>, Vector<double>>>(model.Clone()) };
         foreach (var copy in copies)
         {
+            Assert.Equal(0.125, copy.GetAnomalyThreshold());
             var actual = copy.PredictWithIntervals(rows);
             Assert.Equal(expected.Predictions.ToArray(), actual.Predictions.ToArray());
             Assert.Equal(expected.LowerBound.ToArray(), actual.LowerBound.ToArray());
@@ -626,21 +657,6 @@ public class ProphetReferenceTests
         var years = new ProphetModel<double, Matrix<double>, Vector<double>>(
             new ProphetOptions<double, Matrix<double>, Vector<double>> { CountryHolidays = "US" });
         Assert.Contains("1970", Assert.Throws<ArgumentException>(() => years.Train(Days(n, 0.0), WeeklySeries(n, 5))).Message);
-    }
-
-    [Fact]
-    public void Anomalies_need_a_threshold_from_the_last_fit_or_from_the_caller()
-    {
-        Vector<double> y = WeeklySeries(60, 9);
-        var model = new ProphetModel<double, Matrix<double>, Vector<double>>();
-        model.Train(Days(60), y);
-        Assert.IsType<ProphetOptions<double, Matrix<double>, Vector<double>>>(model.GetOptions()).EnableAnomalyDetection = true;
-
-        Assert.Throws<InvalidOperationException>(() => model.DetectAnomalies(Days(60), y));
-        model.SetAnomalyThreshold(100.0);
-        Assert.DoesNotContain(true, model.DetectAnomalies(Days(60), y));
-        model.Train(Days(60), y);
-        Assert.InRange(model.GetAnomalyThreshold(), 0.1, 10.0);
     }
 
     [Fact]
