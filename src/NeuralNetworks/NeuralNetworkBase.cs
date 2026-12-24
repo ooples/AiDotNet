@@ -567,6 +567,8 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         {
             _creditRule = rule;
             _fusedSession?.Reset(stickyDisable: FusedTrainingDisabledByConfiguration);
+            // A compiled backprop plan computes the old objective's gradients; the next step recompiles for the new rule.
+            _compiledGradients?.Reset();
         }
         if (seed.HasValue)
         {
@@ -2541,7 +2543,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         }
 
         // Try to use deferred scope for batched execution with optimization
-        var deferredScope = gpuEngine.BeginDeferredScope();
+        var deferredScope = gpuEngine.BeginDeferredScope(AiDotNet.Engines.ModelEngineLease.CurrentOptions);
         if (deferredScope != null)
         {
             try
@@ -2660,7 +2662,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         }
 
         // Try to use deferred scope with async execution
-        var deferredScope = gpuEngine.BeginDeferredScope();
+        var deferredScope = gpuEngine.BeginDeferredScope(AiDotNet.Engines.ModelEngineLease.CurrentOptions);
         if (deferredScope != null)
         {
             try
@@ -12865,6 +12867,8 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
                         new AiDotNet.Tensors.Engines.Autodiff.GradientTapeOptions { Persistent = false, SuppressArenaScope = true }))
                     {
                         var reInputDetached = eng.StopGradient(reInput);
+                        // Layer statistics (Kronecker-factored optimizers) pair layers across the segment boundary.
+                        AiDotNet.Tensors.Engines.Autodiff.LayerStatisticsCapture<T>.RegisterAlias(reInputDetached, reInput);
                         var reOutput = reInputDetached;
                         Tensor<T>? reAuxiliary;
                         using (AiDotNet.Training.Memory.GradientCheckpointingContext.EnterRecompute(segmentState))
@@ -12877,6 +12881,8 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
                                 throw new InvalidOperationException(
                                     $"Checkpoint segment {capturedSeg} changed the size or count of its auxiliary term on replay.");
                         }
+                        if (!ReferenceEquals(reOutput, reInputDetached))
+                            AiDotNet.Tensors.Engines.Autodiff.LayerStatisticsCapture<T>.RegisterAlias(reOutput, output);
                         if ((reAuxiliary is not null) != capturedHasAuxiliary)
                             throw new InvalidOperationException(
                                 $"Checkpoint segment {capturedStart}..{capturedEnd - 1} of {GetType().Name} produced an "
@@ -16164,6 +16170,27 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
     protected bool TryTrainDeclaredObjectives(Tensor<T> input, Tensor<T> target)
         => TryTrainDeclaredObjectives(input, target, runStandardStep: false);
 
+    private static void PrepareLaterObjectiveWrites(IReadOnlyList<Training.TrainingObjective<T>> objectives)
+    {
+        // An earlier plan can read a network that is updated later (InfoGAN's generator reads Q).
+        // Detach the clone's pending writes before tracing that read so replay sees the same storage.
+        for (int i = 1; i < objectives.Count; i++)
+        {
+            var objective = objectives[i];
+            Guard.NotNull(objective);
+            var owner = objective.Network;
+            // A custom parameter provider is only valid after the objective's forward.
+            // Never force a lazy initialization or claim read-only networks outside the step.
+            if (owner is null || objective.Parameters is not null || owner.HasUninitializedParameters)
+                continue;
+
+            var parameters = owner.CollectModelTrainableTensors();
+            for (int p = 0; p < parameters.Count; p++)
+                if (parameters[p].HasPendingCopyOnWritePeer)
+                    parameters[p].EnsureOwnedForDeviceWrite();
+        }
+    }
+
     private bool TryTrainDeclaredObjectives(Tensor<T> input, Tensor<T> target, bool runStandardStep)
     {
         bool wasTraining = IsTrainingMode;
@@ -16187,6 +16214,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
                 });
                 return true;
             }
+            PrepareLaterObjectiveWrites(objectives);
             foreach (var objective in objectives)
             {
                 Guard.NotNull(objective);
@@ -18615,7 +18643,20 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         }
 
         bool creditRuleActive = _creditRule is { IsExactBackprop: false };
-        if (!creditRuleActive && ShouldUseStreamingTraining())
+        // An active variance-reduction epoch needs this batch's gradient at the anchor parameters, which only the eager
+        // tape below computes; the compiled and streaming paths would skip the correction.
+        var varianceReductionOptimizer = resolvedOptimizer as Optimizers.GradientBasedOptimizerBase<T, Tensor<T>, Tensor<T>>;
+        varianceReductionOptimizer?.RequireVarianceReductionEpochAnnounced();
+        bool varianceReductionActive = varianceReductionOptimizer is { VarianceReductionActive: true };
+        Training.CompiledStepRandom<T>.CaptureScope? varianceReductionDraws = null;
+        if (_distributedCoordinator is not null && varianceReductionOptimizer is { UsesLayerStatistics: true })
+            throw new NotSupportedException(
+                $"{varianceReductionOptimizer.GetType().Name} computes its update from each rank's own layer statistics, " +
+                "so data-parallel replicas would apply different updates; it does not support distributed training.");
+        if (varianceReductionActive && (creditRuleActive || StreamingTraining == StreamingTrainingMode.ForceOn))
+            throw new NotSupportedException(
+                "Variance reduction cannot be combined with a non-backprop credit rule or StreamingTrainingMode.ForceOn.");
+        if (!creditRuleActive && !varianceReductionActive && ShouldUseStreamingTraining())
         {
             LastTrainingRoute = "memory-bounded streaming (optimizer-in-backward)";
             using var streamedStep = Training.EagerTrainingLog.Step(StreamingTraining == StreamingTrainingMode.ForceOn
@@ -18652,6 +18693,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         bool compilableCreditRule = creditRuleActive && CanCompileActiveCreditRule();
         Training.FusedTrainingStepRequest<T>? retry = null;
         if ((!creditRuleActive || compilableCreditRule)
+            && !varianceReductionActive
             && TryTrainWithFusedOptimizer(input, expected, resolvedOptimizer, useStreamingDefaults, out bool streamedAfterOom, out retry))
         {
             if (streamedAfterOom)
@@ -18799,6 +18841,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         // Attached auxiliary heads are stepped by the optimizer but are not views of the flat buffer (it covers Layers
         // only), so the step runs without the buffer while they are attached.
         if (!optimizerRequiresFlatBuffer
+            || varianceReductionOptimizer is { VarianceReductionConfigured: true }
             || _auxiliaryTrainingHeads is { Count: > 0 }
             || _distributedCoordinator is not null
             || IsWeightStreamingActive
@@ -18959,6 +19002,13 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
                     extraTrainableTensors = extrasList;
                 }
             }
+
+            // The anchor gradient runs at anchor values of the layer-owned parameters only. Model-owned extras would
+            // keep their live values in that pass and bias g_anchor, so such a model is refused before any update.
+            if (varianceReductionActive && extraTrainableTensors.Count > 0)
+                throw new NotSupportedException(
+                    $"Variance reduction is not supported for {GetType().Name}: it trains {extraTrainableTensors.Count} " +
+                    "model-owned parameter tensor(s) outside its layers, which the anchor snapshot does not cover.");
 
             var loss = LossFunction as LossFunctions.LossFunctionBase<T>
                 ?? throw new InvalidOperationException("LossFunction must derive from LossFunctionBase<T> for tape-based training.");
@@ -19172,6 +19222,9 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
             {
             stepTape = new GradientTape<T>(Training.TrainingTapeOptions.Step);
             LastTrainingRoute = "eager tape";
+            // Variance reduction runs a second forward of this batch at the anchor weights; it replays this forward's
+            // random draws (dropout masks, per-step counters) so the gradient pair differs only by the weights.
+            if (varianceReductionActive) varianceReductionDraws = Training.CompiledStepRandom<T>.CaptureDraws();
             try
             {
             if (FusedReadoutForTraining() is { } fusedReadout)
@@ -19208,6 +19261,11 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
                 // later work on this thread recording onto it.
                 stepTape.Dispose();
                 throw;
+            }
+            finally
+            {
+                // Closes the capture (its draws stay readable) so nothing after the forward is recorded into it.
+                varianceReductionDraws?.Dispose();
             }
             }
             using var tape = stepTape;
@@ -19415,6 +19473,11 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
             // that drive loss up by orders of magnitude on the very first
             // iteration. Skipped when MaxGradNorm <= 0 (the default).
             // The optimizer's regularization goes on the side of the clips its RegularizationOrder chooses.
+            // Variance reduction (SVRG): g <- g + g_full - g_anchor, before the regularization and every clip below.
+            if (varianceReductionActive && varianceReductionOptimizer is not null && !mpSkipOptimizerStep)
+                ApplyVarianceReductionStepCorrection(varianceReductionOptimizer, input, expected, trainableParams, grads,
+                    varianceReductionDraws);
+
             double maxGradNorm = EffectiveMaxGradNormValue;
             double groupClipNorm = EffectiveGlobalGradNormClip(opt, maxGradNorm);
             var fullTrainableForGroups = extraTrainableTensors.Count == 0
@@ -19932,13 +19995,15 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
                 if (g is null || g.Length == 0) continue;
                 deviceGrads.Add((AiDotNet.Tensors.LinearAlgebra.Tensor<float>)(object)g);
             }
+            // Not read here: the norm is exact (integer accumulation), so it is non-finite exactly when an element is,
+            // and a non-finite norm leaves the gradients unscaled, as the host path below does. Reading it would drain
+            // the device every step; LastStepHadNonFiniteGradients and the norm accessors read it when asked.
             var deviceNorm = AiDotNet.Tensors.Engines.Gpu.GpuOptimizer.TryClipGradNorm(deviceGrads, maxNorm);
-            if (deviceNorm is not null && deviceNorm.IsFinite)
+            if (deviceNorm is not null)
             {
                 _lastDeviceGradientNorm = deviceNorm;
                 return;
             }
-            deviceNorm?.Dispose(); // Float accumulation can overflow on finite gradients; use the double host fallback.
         }
 
         // Step 1: total L2 norm across all gradient tensors, iterating in
@@ -20612,6 +20677,45 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         return _forwardForTrainingOverridden == 0;
     }
 
+    private Training.CompiledGradientsStep<T>? _compiledGradients;
+
+    /// <summary>Steps that ran the compiled forward and backward with the optimizer's own update.</summary>
+    internal long CompiledGradientsStepCount => _compiledGradients?.CompiledStepCount ?? 0;
+
+    /// <summary>
+    /// The compiled forward and backward for an optimizer without a fused kernel: the plan computes the loss and the
+    /// gradients, and the optimizer's own <c>Step(TapeStepContext)</c> applies them after the same regularization and
+    /// clipping the eager tape applies. The optimizer keeps its state, so a declined step falls back to the eager tape
+    /// with nothing lost.
+    /// </summary>
+    private bool TryTrainWithCompiledGradients(Training.FusedTrainingStepRequest<T> request, Tensor<T> input, Tensor<T> expected)
+    {
+        if (request.Optimizer is not Optimizers.GradientBasedOptimizerBase<T, Tensor<T>, Tensor<T>> optimizer
+            || request.ExtraParameters is { Count: > 0 } || _mixedPrecisionContext is not null || _distributedCoordinator is not null)
+            return false;
+
+        // A caller can keep one arena open across an entire fit. The plan owns its reusable
+        // buffers. Let backward kernels and the optimizer release their scratch after each
+        // update without enrolling those allocations in the caller's arena.
+        using var noArena = AiDotNet.Tensors.Helpers.TensorArena.Suspend();
+        var step = _compiledGradients ??= new Training.CompiledGradientsStep<T>();
+        if (!step.TryStep(request, optimizer.PrepareLayerStatistics, out var parameters, out var gradients, out var lossTensor))
+        {
+            _pendingFusedMissReason = step.LastMissReason;
+            return false;
+        }
+
+        T lossValue = lossTensor.Length > 0 ? lossTensor[0] : NumOps.Zero;
+        LastLoss = lossValue;
+        CompleteAccumulatedUpdate(optimizer, parameters, gradients, lossValue,
+            createContext: () => new TapeStepContext<T>(
+                parameters, gradients, lossValue, input, expected,
+                (inp, _) => request.Forward(inp),
+                (pred, tgt) => request.ComputeLoss(pred, tgt),
+                parameterBuffer: null));
+        return true;
+    }
+
     /// <summary>
     /// Whether the training forward's structure is computed on the host from each batch (a point cloud's voxels,
     /// neighbourhoods and orders), so that a plan can replay it only when <see cref="StageCompiledTrainingStep"/> has
@@ -21079,6 +21183,9 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
 
         if (outcome == Training.FusedStepOutcome.Declined)
         {
+            if (FusedSession.LastDeclineWasUnmappedOptimizer && TryTrainWithCompiledGradients(request, input, expected))
+                return true;
+
             if (_stagedTrainingStep is not null)
             {
                 retry = request;
@@ -25354,9 +25461,13 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         long distinctCount = distinct.Length;
         var ascendingRank = engine.TensorSearchSorted(distinct, keyed, false).Cast<long>();
         var descendingRank = engine.TensorAddScalar(engine.TensorNegate(ascendingRank), distinctCount - 1);
+        // Positions 0..n-1 as a host vector: the device engines keep 64-bit integers off the device (a float buffer is
+        // exact only to 2^24), so TensorArange<long> on a GPU engine is a declined fallback on every evaluation.
+        var positions = new long[n];
+        for (int i = 0; i < n; i++) positions[i] = i;
         var key = engine.TensorAdd(
             engine.TensorMultiplyScalar(descendingRank, (long)n),
-            engine.TensorArange<long>(0, n, 1));
+            new Tensor<long>(positions, new[] { n }));
         return engine.TensorArgsort(key, 0, false).ToArray();
     }
 
@@ -28902,6 +29013,9 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
             // materializes) the layers of the model it is tearing down.
             Training.CompiledTapeTrainingStep<T>.Forget(this);
             Training.TapeTrainingStep<T>.InvalidateCache();
+            // The compiled-gradient plans read the layers' parameter tensors and hold the batch buffers.
+            _compiledGradients?.Dispose();
+            _compiledGradients = null;
             _compileHost.Dispose();
             _stagedObjectivePlans?.Clear();
             _stagedObjectivePlans = null;

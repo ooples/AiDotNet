@@ -4,6 +4,9 @@ using System.Threading.Tasks;
 using AiDotNet.Diffusion.Conditioning;
 using AiDotNet.Enums;
 using AiDotNet.ModelLoading.Pretrained;
+using AiDotNet.NeuralNetworks;
+using AiDotNet.Tests.ModelFamilyTests.Base;
+using AiDotNet.Training;
 using Xunit;
 
 namespace AiDotNet.Tests.UnitTests.Diffusion.Conditioning;
@@ -250,6 +253,68 @@ public class SigLIP2TextConditionerPaperTests
     }
 }
 
+/// <summary>Dropout on the shared training path for the CLIP and T5 text stacks.</summary>
+public class TextEncoderDropoutTests
+{
+    [Theory(Timeout = 120000)]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task TrainingRedrawsSeededMasksAndPredictionRemainsDeterministic(bool t5)
+    {
+        await Task.Yield();
+        var input = new Tensor<float>(Enumerable.Range(1, 8).Select(i => (float)i).ToArray(), new[] { 1, 8 });
+        var target = new Tensor<float>(Enumerable.Range(0, 128).Select(i => (float)Math.Cos(i)).ToArray(), new[] { 1, 8, 16 });
+
+        (float[] Prediction, float[] Parameters, float[] First, float[] Second) Run(double rate)
+        {
+            var architecture = new NeuralNetworkArchitecture<float>(InputType.TwoDimensional, NeuralNetworkTaskType.Custom,
+                complexity: NetworkComplexity.Deep, inputSize: 1) { RandomSeed = 1337 };
+            var tokenizer = AiDotNet.Tokenization.ClipTokenizerFactory.CreateShapeCompatibleForTesting(32);
+            using TextConditioningBase<float> model = t5
+                ? new T5TextConditioner<float>(tokenizer, architecture, new T5TextConditionerOptions
+                {
+                    HiddenSize = 16, NumLayers = 1, NumHeads = 2, VocabularySize = 32, FeedForwardSize = 64,
+                    KeyValueSize = 8, DropoutRate = rate, Seed = 1337
+                })
+                : new SigLIP2TextConditioner<float>(tokenizer, architecture, new SigLIP2TextConditionerOptions
+                {
+                    HiddenSize = 16, NumLayers = 1, NumHeads = 2, VocabularySize = 32, IntermediateSize = 64,
+                    AttentionDropout = rate, Seed = 1337
+                });
+            model.SetTrainingMode(false);
+            var prediction = model.Predict(input).ToArray();
+            Assert.Equal(prediction, model.Predict(input).ToArray());
+            model.SetTrainingMode(true);
+
+            float[] Step()
+            {
+                using var capture = CompiledStepRandom<float>.CaptureDraws();
+                model.Train(input, target);
+                // Replays overwrite their recorded masks in place. Snapshot this step's masks.
+                return capture.Draws.Cast<Tensor<float>>().SelectMany(mask => mask.ToArray()).ToArray();
+            }
+
+            var first = Step();
+            var second = Step();
+            return (prediction, model.GetParameters().ToArray(), first, second);
+        }
+
+        var off = Run(0.0);
+        var on = Run(0.1);
+        var repeat = Run(0.1);
+        Assert.Equal(off.Prediction, on.Prediction);
+        Assert.Empty(off.First);
+        Assert.Empty(off.Second);
+        Assert.NotEmpty(on.First);
+        Assert.NotEmpty(on.Second);
+        Assert.NotEqual(on.First, on.Second);
+        Assert.Equal(on.First, repeat.First);
+        Assert.Equal(on.Second, repeat.Second);
+        Assert.Equal(on.Parameters, repeat.Parameters);
+        Assert.NotEqual(off.Parameters, on.Parameters);
+    }
+}
+
 /// <summary>T5's encoder against Hugging Face's T5EncoderModel.</summary>
 public class T5TextConditionerPaperTests
 {
@@ -283,6 +348,32 @@ public class T5TextConditionerPaperTests
 /// <summary>The distilled T5: T5's encoder at half its depth, started from chosen teacher layers.</summary>
 public class DistilledT5TextConditionerPaperTests
 {
+    internal static void AssertTeacherLayerOption<T>(Type fixtureType)
+    {
+        // The generic fixture has no checkpoint. Use one student block and a two-block teacher,
+        // so the default first block and the explicit second block are both valid choices.
+        using var reference = new TextEncoderReference("t5_v11");
+        var teacher = reference.Checkpoint();
+        var ids = reference.Ids.Cast<T>();
+        var probe = new OptionSensitivityProbe<DistilledT5TextConditioner<T>>(
+            () => new DistilledT5TextConditioner<T>(TextEncoderReference.Tokenizer(), options: new DistilledT5TextConditionerOptions
+            {
+                Pretrained = teacher, NumLayers = 1,
+            }),
+            model => OptionSensitivityHarness.Fingerprint(model.EncodeText(ids).Cast<double>().ToArray()),
+            train: null,
+            // Configuration replay leaves weight restoration to the caller. Load the teacher
+            // through each rebuilt student's own mapping before observing its encoded tokens.
+            prepareModel: model =>
+            {
+                using var checkpoint = TextEncoderCheckpoint.OpenWeights((DistilledT5TextConditionerOptions)model.GetOptions(), _ => true)
+                    ?? throw new InvalidOperationException("The teacher checkpoint was lost during student reconstruction.");
+                model.LoadTorchWeights(checkpoint.Weights);
+            },
+            controlGroup: "t5-teacher");
+        OptionSensitivityHarness.AssertChangesObservableBehaviour(fixtureType, nameof(DistilledT5TextConditionerOptions.TeacherLayers), probe);
+    }
+
     private static DistilledT5TextConditioner<double> Create(PretrainedSource source, int layers, int[]? teacherLayers = null) =>
         new(TextEncoderReference.Tokenizer(), options: new DistilledT5TextConditionerOptions
         {
@@ -312,8 +403,11 @@ public class DistilledT5TextConditionerPaperTests
                 : n.StartsWith("encoder.block.", StringComparison.Ordinal) ? null : n);
             return Create(source, 1).EncodeText(reference.Ids).ToArray();
         }
-        Assert.Equal(OnlyBlock(0), Create(teacher, 1).EncodeText(reference.Ids).ToArray());
-        Assert.Equal(OnlyBlock(1), Create(teacher, 1, new[] { 1 }).EncodeText(reference.Ids).ToArray());
+        var first = OnlyBlock(0);
+        var second = OnlyBlock(1);
+        Assert.NotEqual(first, second);
+        Assert.Equal(first, Create(teacher, 1).EncodeText(reference.Ids).ToArray());
+        Assert.Equal(second, Create(teacher, 1, new[] { 1 }).EncodeText(reference.Ids).ToArray());
 
         Assert.Throws<System.IO.InvalidDataException>(() => Create(teacher, 3));
         Assert.Throws<ArgumentException>(() => Create(teacher, 1, new[] { 2 }));

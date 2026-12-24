@@ -195,7 +195,7 @@ internal sealed partial class T5TextEncoderLayer<T> : LayerBase<T>, IShapeContra
             padding = TextEncoderMath<T>.PaddingBias(attentionMask, batch, length);
         }
 
-        double dropout = IsTrainingMode && GradientTape<T>.Current is not null ? _dropout : 0.0;
+        double dropout = TextEncoderMath<T>.TrainingDropout(IsTrainingMode, _dropout);
         Tensor<T> Drop(Tensor<T> value) => TextEncoderMath<T>.Dropout(Engine, value, dropout, Random);
         // Every block adds the one table's bias [heads, S, S] to its scores.
         var bias = Engine.TensorPermute(

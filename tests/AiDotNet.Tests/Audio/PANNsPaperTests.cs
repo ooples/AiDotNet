@@ -55,9 +55,19 @@ public class PANNsPaperTests
     {
         using var model = Create();
         model.LoadTorchWeights(Weight);
-        var y = model.Predict(Clips());
+        var clips = Clips();
+        var y = model.Predict(clips);
         Assert.Equal(new[] { 2, 3 }, y.Shape.ToArray());
         for (int k = 0; k < Expected.Length; k++) Assert.InRange(y.ToArray()[k] - Expected[k], -1e-7, 1e-7);
+
+        // An unbatched [frames, mel] patch must retain its own label vector when batched with another.
+        for (int row = 0; row < 2; row++)
+        {
+            var patch = new Tensor<double>(clips.ToArray().Skip(row * 22 * 16).Take(22 * 16).ToArray(), new[] { 22, 16 });
+            var single = model.Predict(patch);
+            Assert.Equal(new[] { 1, 3 }, single.Shape.ToArray());
+            for (int k = 0; k < 3; k++) Assert.Equal(y[row, k], single[0, k], 9);
+        }
     }
 
     [Fact]
