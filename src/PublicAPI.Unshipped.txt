@@ -22233,6 +22233,174 @@ AiDotNet.ReinforcementLearning.Policies.DeterministicPolicy<T>.DeterministicPoli
 AiDotNet.ReinforcementLearning.Policies.DiscretePolicy<T>.DiscretePolicy(AiDotNet.Interfaces.INeuralNetwork<T>! policyNetwork, AiDotNet.ReinforcementLearning.Policies.DiscretePolicyOptions<T>! options) -> void
 AiDotNet.ReinforcementLearning.Policies.MixedPolicy<T>.MixedPolicy(AiDotNet.Interfaces.INeuralNetwork<T>! discreteNetwork, AiDotNet.Interfaces.INeuralNetwork<T>! continuousNetwork, AiDotNet.ReinforcementLearning.Policies.MixedPolicyOptions<T>! options) -> void
 AiDotNet.ReinforcementLearning.Policies.MultiModalPolicy<T>.MultiModalPolicy(AiDotNet.Interfaces.INeuralNetwork<T>! policyNetwork, AiDotNet.ReinforcementLearning.Policies.MultiModalPolicyOptions<T>! options) -> void
+override AiDotNet.Classification.TimeSeries.RocketClassifier<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
+AiDotNet.Models.Options.ExponentialSmoothingOptions<T>.FitHorizon.get -> int
+AiDotNet.Models.Options.ExponentialSmoothingOptions<T>.Seasonality.get -> AiDotNet.Enums.SeasonalComponent?
+*REMOVED*AiDotNet.Models.Options.DynamicRegressionWithARIMAErrorsOptions<T>.DecompositionType.get -> AiDotNet.Enums.MatrixDecompositionType
+*REMOVED*AiDotNet.Models.Options.DynamicRegressionWithARIMAErrorsOptions<T>.DecompositionType.set -> void
+*REMOVED*AiDotNet.Models.Options.DynamicRegressionWithARIMAErrorsOptions<T>.ExternalRegressors.get -> int
+*REMOVED*AiDotNet.Models.Options.DynamicRegressionWithARIMAErrorsOptions<T>.ExternalRegressors.set -> void
+override AiDotNet.TimeSeries.DynamicRegressionWithARIMAErrors<T>.DeserializeCore(System.IO.BinaryReader! reader) -> void
+override AiDotNet.TimeSeries.DynamicRegressionWithARIMAErrors<T>.Forecast(AiDotNet.Tensors.LinearAlgebra.Vector<T>! history, int steps) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
+override AiDotNet.TimeSeries.DynamicRegressionWithARIMAErrors<T>.SerializeCore(System.IO.BinaryWriter! writer) -> void
+AiDotNet.Enums.TrendComponent
+AiDotNet.Enums.TrendComponent.None = 0 -> AiDotNet.Enums.TrendComponent
+AiDotNet.Enums.TrendComponent.Additive = 1 -> AiDotNet.Enums.TrendComponent
+AiDotNet.Enums.TrendComponent.Multiplicative = 2 -> AiDotNet.Enums.TrendComponent
+AiDotNet.TimeSeries.TimeSeriesFitStatistics
+AiDotNet.TimeSeries.TimeSeriesFitStatistics.LogLikelihood.get -> double
+AiDotNet.TimeSeries.TimeSeriesFitStatistics.Aic.get -> double
+AiDotNet.TimeSeries.TimeSeriesFitStatistics.Aicc.get -> double
+AiDotNet.TimeSeries.TimeSeriesFitStatistics.Bic.get -> double
+AiDotNet.TimeSeries.TimeSeriesFitStatistics.Hqic.get -> double
+AiDotNet.Models.Options.ExponentialSmoothingOptions<T>.TrendComponent.get -> AiDotNet.Enums.TrendComponent
+AiDotNet.Models.Options.ExponentialSmoothingOptions<T>.TrendComponent.set -> void
+AiDotNet.Models.Options.ExponentialSmoothingOptions<T>.DampedTrend.get -> bool
+AiDotNet.Models.Options.ExponentialSmoothingOptions<T>.DampedTrend.set -> void
+AiDotNet.Models.Options.ExponentialSmoothingOptions<T>.UseBoxCox.get -> bool
+AiDotNet.Models.Options.ExponentialSmoothingOptions<T>.UseBoxCox.set -> void
+AiDotNet.Models.Options.ExponentialSmoothingOptions<T>.BoxCoxLambda.get -> double?
+AiDotNet.Models.Options.ExponentialSmoothingOptions<T>.BoxCoxLambda.set -> void
+AiDotNet.TimeSeries.ExponentialSmoothingModel<T>.GetFitStatistics() -> AiDotNet.TimeSeries.TimeSeriesFitStatistics!
+AiDotNet.TimeSeries.ExponentialSmoothingModel<T>.PredictWithIntervals(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! input, double confidence = 0.95) -> (AiDotNet.Tensors.LinearAlgebra.Vector<T>! Predictions, AiDotNet.Tensors.LinearAlgebra.Vector<T>! LowerBound, AiDotNet.Tensors.LinearAlgebra.Vector<T>! UpperBound)
+*REMOVED*AiDotNet.Models.Options.ExponentialSmoothingOptions<T>.UseTrend.get -> bool
+*REMOVED*AiDotNet.Models.Options.ExponentialSmoothingOptions<T>.UseTrend.set -> void
+*REMOVED*AiDotNet.Models.Options.ExponentialSmoothingOptions<T>.UseSeasonal.get -> bool
+*REMOVED*AiDotNet.Models.Options.ExponentialSmoothingOptions<T>.UseSeasonal.set -> void
+AiDotNet.Models.Options.ARIMAOptions<T>.ExogenousCount.get -> int
+AiDotNet.Models.Options.ARIMAOptions<T>.ExogenousCount.set -> void
+AiDotNet.TimeSeries.ARIMAModel<T>.GetFitStatistics() -> AiDotNet.TimeSeries.TimeSeriesFitStatistics!
+AiDotNet.TimeSeries.ARIMAModel<T>.PredictWithIntervals(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! input, double confidence = 0.95) -> (AiDotNet.Tensors.LinearAlgebra.Vector<T>! Predictions, AiDotNet.Tensors.LinearAlgebra.Vector<T>! LowerBound, AiDotNet.Tensors.LinearAlgebra.Vector<T>! UpperBound)
+AiDotNet.Models.Options.SARIMAOptions<T>.ExogenousCount.get -> int
+AiDotNet.Models.Options.SARIMAOptions<T>.ExogenousCount.set -> void
+AiDotNet.TimeSeries.SARIMAModel<T>.GetFitStatistics() -> AiDotNet.TimeSeries.TimeSeriesFitStatistics!
+AiDotNet.TimeSeries.SARIMAModel<T>.PredictWithIntervals(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! input, double confidence = 0.95) -> (AiDotNet.Tensors.LinearAlgebra.Vector<T>! Predictions, AiDotNet.Tensors.LinearAlgebra.Vector<T>! LowerBound, AiDotNet.Tensors.LinearAlgebra.Vector<T>! UpperBound)
+*REMOVED*AiDotNet.Models.Options.ARIMAOptions<T>.FitIntercept.get -> bool
+*REMOVED*AiDotNet.Models.Options.ARIMAOptions<T>.FitIntercept.set -> void
+*REMOVED*AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.ApplyTransformation.get -> bool
+*REMOVED*AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.ApplyTransformation.set -> void
+*REMOVED*AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.ComputePredictionIntervals.get -> bool
+*REMOVED*AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.ComputePredictionIntervals.set -> void
+*REMOVED*AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.DailySeasonality.get -> bool
+*REMOVED*AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.ForecastHorizon.get -> int
+*REMOVED*AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.ForecastHorizon.set -> void
+*REMOVED*AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.FourierOrder.get -> int
+*REMOVED*AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.FourierOrder.set -> void
+*REMOVED*AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.Holidays.get -> System.Collections.Generic.List<System.DateTime>!
+*REMOVED*AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.InitialChangepointValue.get -> double
+*REMOVED*AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.InitialChangepointValue.set -> void
+*REMOVED*AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.InitialTrendValue.get -> double
+*REMOVED*AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.InitialTrendValue.set -> void
+*REMOVED*AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.OptimizeParameters.get -> bool
+*REMOVED*AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.OptimizeParameters.set -> void
+*REMOVED*AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.Optimizer.get -> AiDotNet.Interfaces.IOptimizer<T, AiDotNet.Tensors.LinearAlgebra.Matrix<T>!, AiDotNet.Tensors.LinearAlgebra.Vector<T>!>?
+*REMOVED*AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.Optimizer.set -> void
+*REMOVED*AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.RegressorCount.get -> int
+*REMOVED*AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.RegressorCount.set -> void
+*REMOVED*AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.SeasonalPeriods.get -> System.Collections.Generic.List<int>!
+*REMOVED*AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.SeasonalPeriods.set -> void
+*REMOVED*AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.TransformPrediction.get -> System.Func<T, T>!
+*REMOVED*AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.TransformPrediction.set -> void
+*REMOVED*AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.WeeklySeasonality.get -> bool
+*REMOVED*AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.YearlySeasonality.get -> bool
+*REMOVED*AiDotNet.TimeSeries.ProphetModel<T, TInput, TOutput>.IsOptimized.get -> bool
+*REMOVED*override AiDotNet.TimeSeries.ProphetModel<T, TInput, TOutput>.ApplyParameters(AiDotNet.Tensors.LinearAlgebra.Vector<T>! parameters) -> void
+AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.Growth.get -> AiDotNet.Enums.ProphetGrowth
+AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.Growth.set -> void
+AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.Capacity.get -> double?
+AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.Capacity.set -> void
+AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.CapacityColumn.get -> int?
+AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.CapacityColumn.set -> void
+AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.Floor.get -> double
+AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.Floor.set -> void
+AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.FloorColumn.get -> int?
+AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.FloorColumn.set -> void
+AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.Scaling.get -> AiDotNet.Enums.ProphetScaling
+AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.Scaling.set -> void
+AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.ChangepointCount.get -> int
+AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.ChangepointCount.set -> void
+AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.ChangepointRange.get -> double
+AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.ChangepointRange.set -> void
+AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.YearlySeasonality.get -> bool?
+AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.WeeklySeasonality.get -> bool?
+AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.DailySeasonality.get -> bool?
+AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.ProphetOptions(AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>! other) -> void
+AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.YearlyFourierOrder.get -> int?
+AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.YearlyFourierOrder.set -> void
+AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.WeeklyFourierOrder.get -> int
+AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.WeeklyFourierOrder.set -> void
+AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.DailyFourierOrder.get -> int
+AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.DailyFourierOrder.set -> void
+AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.SeasonalityMode.get -> AiDotNet.Enums.ProphetComponentMode
+AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.SeasonalityMode.set -> void
+AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.Seasonalities.get -> System.Collections.Generic.List<AiDotNet.Models.Options.ProphetSeasonality!>!
+AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.Seasonalities.set -> void
+AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.Holidays.get -> System.Collections.Generic.List<AiDotNet.Models.Options.ProphetHoliday!>!
+AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.CountryHolidays.get -> string?
+AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.CountryHolidays.set -> void
+AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.HolidaysMode.get -> AiDotNet.Enums.ProphetComponentMode?
+AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.HolidaysMode.set -> void
+AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.Regressors.get -> System.Collections.Generic.List<AiDotNet.Models.Options.ProphetRegressor!>!
+AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.Regressors.set -> void
+AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.IncludeCurveUncertainty.get -> bool?
+AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.IncludeCurveUncertainty.set -> void
+AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.MatchProphetPredictions.get -> bool
+AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.MatchProphetPredictions.set -> void
+AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.McmcSamples.get -> int
+AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.McmcSamples.set -> void
+AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.UncertaintySamples.get -> int
+AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.UncertaintySamples.set -> void
+AiDotNet.Enums.ProphetGrowth
+AiDotNet.Enums.ProphetGrowth.Linear = 0 -> AiDotNet.Enums.ProphetGrowth
+AiDotNet.Enums.ProphetGrowth.Logistic = 1 -> AiDotNet.Enums.ProphetGrowth
+AiDotNet.Enums.ProphetGrowth.Flat = 2 -> AiDotNet.Enums.ProphetGrowth
+AiDotNet.Enums.ProphetComponentMode
+AiDotNet.Enums.ProphetComponentMode.Additive = 0 -> AiDotNet.Enums.ProphetComponentMode
+AiDotNet.Enums.ProphetComponentMode.Multiplicative = 1 -> AiDotNet.Enums.ProphetComponentMode
+AiDotNet.Enums.ProphetScaling
+AiDotNet.Enums.ProphetScaling.AbsMax = 0 -> AiDotNet.Enums.ProphetScaling
+AiDotNet.Enums.ProphetScaling.MinMax = 1 -> AiDotNet.Enums.ProphetScaling
+AiDotNet.Models.Options.ProphetSeasonality
+AiDotNet.Models.Options.ProphetSeasonality.ProphetSeasonality() -> void
+AiDotNet.Models.Options.ProphetSeasonality.Name.get -> string!
+AiDotNet.Models.Options.ProphetSeasonality.Name.set -> void
+AiDotNet.Models.Options.ProphetSeasonality.Period.get -> double
+AiDotNet.Models.Options.ProphetSeasonality.Period.set -> void
+AiDotNet.Models.Options.ProphetSeasonality.FourierOrder.get -> int
+AiDotNet.Models.Options.ProphetSeasonality.FourierOrder.set -> void
+AiDotNet.Models.Options.ProphetSeasonality.PriorScale.get -> double?
+AiDotNet.Models.Options.ProphetSeasonality.PriorScale.set -> void
+AiDotNet.Models.Options.ProphetSeasonality.Mode.get -> AiDotNet.Enums.ProphetComponentMode?
+AiDotNet.Models.Options.ProphetSeasonality.Mode.set -> void
+AiDotNet.Models.Options.ProphetSeasonality.ConditionColumn.get -> int?
+AiDotNet.Models.Options.ProphetSeasonality.ConditionColumn.set -> void
+AiDotNet.Models.Options.ProphetHoliday
+AiDotNet.Models.Options.ProphetHoliday.ProphetHoliday() -> void
+AiDotNet.Models.Options.ProphetHoliday.Name.get -> string!
+AiDotNet.Models.Options.ProphetHoliday.Name.set -> void
+AiDotNet.Models.Options.ProphetHoliday.Date.get -> System.DateTime
+AiDotNet.Models.Options.ProphetHoliday.Date.set -> void
+AiDotNet.Models.Options.ProphetHoliday.LowerWindow.get -> int
+AiDotNet.Models.Options.ProphetHoliday.LowerWindow.set -> void
+AiDotNet.Models.Options.ProphetHoliday.UpperWindow.get -> int
+AiDotNet.Models.Options.ProphetHoliday.UpperWindow.set -> void
+AiDotNet.Models.Options.ProphetHoliday.PriorScale.get -> double?
+AiDotNet.Models.Options.ProphetHoliday.PriorScale.set -> void
+AiDotNet.Models.Options.ProphetRegressor
+AiDotNet.Models.Options.ProphetRegressor.ProphetRegressor() -> void
+AiDotNet.Models.Options.ProphetRegressor.PriorScale.get -> double?
+AiDotNet.Models.Options.ProphetRegressor.PriorScale.set -> void
+AiDotNet.Models.Options.ProphetRegressor.Standardize.get -> bool?
+AiDotNet.Models.Options.ProphetRegressor.Standardize.set -> void
+AiDotNet.Models.Options.ProphetRegressor.Mode.get -> AiDotNet.Enums.ProphetComponentMode?
+AiDotNet.Models.Options.ProphetRegressor.Mode.set -> void
+override AiDotNet.TimeSeries.ProphetModel<T, TInput, TOutput>.SerializeCore(System.IO.BinaryWriter! writer) -> void
+override AiDotNet.TimeSeries.ProphetModel<T, TInput, TOutput>.DeserializeCore(System.IO.BinaryReader! reader) -> void
+override AiDotNet.TimeSeries.ARIMAModel<T>.OnParametersRestored() -> void
+override AiDotNet.TimeSeries.SARIMAModel<T>.OnParametersRestored() -> void
+override AiDotNet.TimeSeries.SARIMAModel<T>.Reset() -> void
+override AiDotNet.TimeSeries.ExponentialSmoothingModel<T>.ValidateTrainingInputs(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! x, AiDotNet.Tensors.LinearAlgebra.Vector<T>! y) -> void
+*REMOVED*override AiDotNet.TimeSeries.ProphetModel<T, TInput, TOutput>.OnParametersRestored() -> void
 AiDotNet.ReinforcementLearning.ReplayBuffers.PrioritizedReplayBuffer<T>.PrioritizedReplayBuffer(int capacity, int? seed = null) -> void
 override AiDotNet.Models.Options.AMSGradOptimizerOptions<T, TInput, TOutput>.MaxLearningRate.get -> double
 override AiDotNet.Models.Options.AMSGradOptimizerOptions<T, TInput, TOutput>.MaxLearningRate.set -> void
@@ -27754,17 +27922,13 @@ AiDotNet.Models.Options.SARIMAOptions<T>.AutoDetectSeasonality.set -> void
 AiDotNet.Models.Options.ARIMAOptions<T>.AutoDetectSeasonality.get -> bool
 AiDotNet.Models.Options.ModelSaveOptions.ModelSaveOptions(AiDotNet.Models.Options.ModelSaveOptions! other) -> void
 AiDotNet.Models.Options.ExponentialSmoothingOptions<T>.FitHorizon.set -> void
-AiDotNet.Models.Options.ExponentialSmoothingOptions<T>.FitHorizon.get -> int?
 override AiDotNet.TimeSeries.ProphetModel<T, TInput, TOutput>.Forecast(AiDotNet.Tensors.LinearAlgebra.Vector<T>! history, int steps) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
-AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.AutoDetectSeasonality.get -> bool
-AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.AutoDetectSeasonality.set -> void
 AiDotNet.Classification.Linear.LinearClassifierBase<T>.ClassDecisionFunction(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Matrix<T>!
 AiDotNet.Enums.SeasonalComponent
 AiDotNet.Enums.SeasonalComponent.Auto = 0 -> AiDotNet.Enums.SeasonalComponent
 AiDotNet.Enums.SeasonalComponent.Additive = 1 -> AiDotNet.Enums.SeasonalComponent
 AiDotNet.Enums.SeasonalComponent.Multiplicative = 2 -> AiDotNet.Enums.SeasonalComponent
 AiDotNet.Models.Options.ExponentialSmoothingOptions<T>.Seasonality.set -> void
-AiDotNet.Models.Options.ExponentialSmoothingOptions<T>.Seasonality.get -> AiDotNet.Enums.SeasonalComponent
 AiDotNet.Models.Options.TimeSeriesRegressionOptions<T>.Trend.set -> void
 AiDotNet.Models.Options.TimeSeriesRegressionOptions<T>.Trend.get -> AiDotNet.Enums.AutoRegressiveTrend
 override AiDotNet.TimeSeries.GARCHModel<T>.Forecast(AiDotNet.Tensors.LinearAlgebra.Vector<T>! history, int steps) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!

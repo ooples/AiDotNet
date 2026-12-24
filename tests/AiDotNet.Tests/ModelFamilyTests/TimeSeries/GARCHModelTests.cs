@@ -11,6 +11,9 @@ public class GARCHModelTests : TimeSeriesModelTestBase
     protected override IFullModel<double, Matrix<double>, Vector<double>> CreateModel()
         => new GARCHModel<double>();
 
+    // The default mean is a constant, as in Python's arch_model: only the variance moves. A trend needs a MeanModel with one.
+    protected override bool CanCaptureTrend => false;
+
     public override string? Reference => "GARCH(1,1) Gaussian maximum likelihood, constant mean (scipy.optimize)";
 
     // GARCH(1,1) on the residuals of a constant mean: the mean model is ARIMA(0,0,0) with an intercept and no
@@ -22,8 +25,7 @@ public class GARCHModelTests : TimeSeriesModelTestBase
             GARCHOrder = 1,
             MeanModel = new ARIMAModel<double>(new ARIMAOptions<double>
             {
-                P = 0, D = 0, Q = 0, SeasonalP = 0, SeasonalD = 0, SeasonalQ = 0,
-                AutoDetectSeasonality = false, FitIntercept = true,
+                P = 0, D = 0, Q = 0,
             }),
         });
 
@@ -58,8 +60,7 @@ public class GARCHModelTests : TimeSeriesModelTestBase
         MaxIterations = maxIterations,
         MeanModel = new ARIMAModel<double>(new ARIMAOptions<double>
         {
-            P = 0, D = 0, Q = 0, SeasonalP = 0, SeasonalD = 0, SeasonalQ = 0,
-            AutoDetectSeasonality = false, FitIntercept = true,
+            P = 0, D = 0, Q = 0,
         }),
     };
 
@@ -218,6 +219,28 @@ public class GARCHModelTests : TimeSeriesModelTestBase
         double[] expected = Coefficients(u);
         double[] fitted = { Field(model, "_omega")[0], Field(model, "_alpha")[0], Field(model, "_beta")[0] };
         for (int i = 0; i < 3; i++) Xunit.Assert.Equal(expected[i], fitted[i], 12);
+    }
+
+    // The default mean is flat; an ARIMA mean with a drift follows a trend, and its unknown first level is no shock.
+    [Xunit.Fact(Timeout = 120000)]
+    public async System.Threading.Tasks.Task A_mean_model_with_a_drift_follows_a_trend()
+    {
+        await System.Threading.Tasks.Task.Yield();
+        var (x, y) = Returns(300);
+        for (int t = 0; t < 300; t++) y[t] += 1000.0 + (0.5 * t);
+        var flat = new GARCHModel<double>();
+        var rising = new GARCHModel<double>(new GARCHModelOptions<double>
+        {
+            MeanModel = new ARIMAModel<double>(new ARIMAOptions<double>
+            {
+                P = 1, D = 1, Q = 1, Trend = AiDotNet.Enums.AutoRegressiveTrend.ConstantAndLinear,
+            }),
+        });
+        flat.Train(x, y);
+        rising.Train(x, y);
+        Xunit.Assert.Equal(flat.Forecast(y, 40)[0], flat.Forecast(y, 40)[39], 1e-9);
+        Xunit.Assert.InRange(rising.Forecast(y, 40)[39] - rising.Forecast(y, 40)[0], 17.0, 22.0);
+        Xunit.Assert.InRange(rising.ForecastVariance(1)[0], 0.1, 10.0);
     }
 
     // The facade exposes the variance: AiModelResult.PredictVariance returns the GARCH variance forecast, and a
