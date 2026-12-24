@@ -68,6 +68,10 @@ public partial class SD3FlashModel<T> : LatentDiffusionModelBase<T>
     private StandardVAE<T> _vae;
     private readonly IConditioningModule<T>? _conditioner;
 
+    // This class's documented number.
+    /// <inheritdoc />
+    protected override int PublishedInferenceSteps => DEFAULT_STEPS;
+
     /// <inheritdoc />
     public override INoisePredictor<T> NoisePredictor => _predictor;
     /// <inheritdoc />
