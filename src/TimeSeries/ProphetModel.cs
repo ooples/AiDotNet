@@ -183,8 +183,6 @@ public partial class ProphetModel<T, TInput, TOutput> : TimeSeriesModelBase<T>
             for (int row = 0; row < draws.Length; row++) _draws.SetRow(row, ArimaEstimation.ToVector<T>(draws[row]));
         }
 
-        // A threshold from an earlier training does not belong to this fit.
-        _hasAnomalyThreshold = false;
         if (_prophetOptions.EnableAnomalyDetection) ComputeAnomalyThresholdFromTraining(x, y);
     }
 
