@@ -32041,3 +32041,4 @@ override AiDotNet.Diffusion.TextToImage.StableCascadeModel<T>.PublishedInference
 override AiDotNet.Diffusion.TextToImage.StableDiffusion35Model<T>.PublishedInferenceSteps.get -> int
 override AiDotNet.Diffusion.TextToImage.StableDiffusion3Model<T>.PublishedInferenceSteps.get -> int
 override AiDotNet.Diffusion.Video.LuminaT2XModel<T>.PublishedInferenceSteps.get -> int
+override AiDotNet.Diffusion.LatentDiffusionModelBase<T>.LoadModel(string! filePath) -> void
