@@ -886,11 +886,12 @@ public static partial class CompiledTapeTrainingStep<T>
     }
 
     // The clip and the coefficients of the running plan are updated only after every invariant passed.
+    // With adoptCoefficients false, changed coefficients are refused like any other changed setting.
     private static bool TryPreflightOptimizer(OptimizerContract current, double clip, bool updateClip,
-        bool newSelectionLifecycle = false)
+        bool newSelectionLifecycle = false, bool adoptCoefficients = true)
     {
         if (_configuredPlan is null) return true;
-        if (CurrentState.optimizerContract is { } running && !running.Configuration.Equals(current.Configuration)
+        if (adoptCoefficients && CurrentState.optimizerContract is { } running && !running.Configuration.Equals(current.Configuration)
             && running.MatchesExceptCoefficients(current, compareParameters: !newSelectionLifecycle))
             TryChangePlanCoefficients(running.WithCoefficientsOf(current));
         if (CurrentState.optimizerContract is not { } configured || !configured.Matches(current, compareParameters: !newSelectionLifecycle))
@@ -956,8 +957,17 @@ public static partial class CompiledTapeTrainingStep<T>
                 config.MomentStorage == AiDotNet.Enums.OptimizerMomentStorage.Int8Blockwise ? config.Int8MomentBlockSize : 0,
                 config.Int8MinQuantizedLength, config.Extras,
                 l2, l2AfterClip && l2 > 0);
+            // A declared break continues the committed optimizer, so its settings must be the plan's. Only an optimizer
+            // that adapts its own momentum or rho may differ; a beta changed from outside is refused.
+            bool adaptsItself = config.Type switch
+            {
+                AiDotNet.Tensors.Engines.Compilation.OptimizerType.SGDMomentum => request.Optimizer.GetOptions().UseAdaptiveMomentum,
+                AiDotNet.Tensors.Engines.Compilation.OptimizerType.AdaDelta => request.Optimizer.GetOptions()
+                    is AiDotNet.Models.Options.AdaDeltaOptimizerOptions<T, Tensor<T>, Tensor<T>> { UseAdaptiveRho: true },
+                _ => false,
+            };
             if (_configuredPlan is not AiDotNet.Tensors.Engines.Compilation.CompiledTrainingPlan<T>
-                || !TryPreflightOptimizer(contract, clip, updateClip: false))
+                || !TryPreflightOptimizer(contract, clip, updateClip: false, adoptCoefficients: adaptsItself))
             {
                 _lastFallbackException ??= new InvalidOperationException("A declared graph break requires a configured optimizer.");
                 return false;
@@ -974,7 +984,7 @@ public static partial class CompiledTapeTrainingStep<T>
                 if (gradients.TryGetValue(parameter, out var gradient) && gradient is not null)
                     trained[parameter] = gradient;
             request.OnGradients?.Invoke(trained);
-            if (!TryPreflightOptimizer(contract, clip, updateClip: true)
+            if (!TryPreflightOptimizer(contract, clip, updateClip: true, adoptCoefficients: adaptsItself)
                 || !TryApplyGradientsThroughConfiguredPlan(trained)) return false;
             CurrentState.closureState?.RecordOutsidePlanStep(request.GraphBreakReason);
             if (CurrentState.closureState is { } closure)
@@ -1990,8 +2000,19 @@ public static partial class CompiledTapeTrainingStep<T>
                 CompiledOpShapeCache? tracedShapes;
                 bool trainsItsOwnStep;
                 string? tracedReason;
-                using (probeDraws is null ? null : CompiledStepRandom<T>.ReplayDraws(probeDraws))
-                    traced = CompileClosurePlan(objective, parameters, out tracedGuard, out tracedLeaves, out tracedShapes, out trainsItsOwnStep, out tracedReason);
+                try
+                {
+                    using (probeDraws is null ? null : CompiledStepRandom<T>.ReplayDraws(probeDraws))
+                        traced = CompileClosurePlan(objective, parameters, out tracedGuard, out tracedLeaves, out tracedShapes, out trainsItsOwnStep, out tracedReason);
+                }
+                catch (Exception ex) when (configured is not null)
+                {
+                    // Only this step's trace failed. The configured plan holds the optimizer's moments and has not run,
+                    // so it stays: the caller's general failure path would drop it, and the moments with it.
+                    Fd($"closure objective could not be compiled for this step: {ex.GetType().Name}: {ex.Message}");
+                    _lastFallbackException = ex;
+                    return false;
+                }
                 if (tracedGuard is null && !trainsItsOwnStep)
                 {
                     traced.Dispose();
