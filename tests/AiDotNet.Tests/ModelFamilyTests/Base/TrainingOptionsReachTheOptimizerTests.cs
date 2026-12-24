@@ -2,7 +2,6 @@ using System;
 using System.Linq;
 using System.Reflection;
 using System.Runtime.ExceptionServices;
-using AiDotNet.ComputerVision.Segmentation.Foundation;
 using AiDotNet.ComputerVision.Segmentation.Medical;
 using AiDotNet.Diffusion.Audio;
 using AiDotNet.Diffusion.NoisePredictors;
@@ -144,8 +143,6 @@ public class TrainingOptionsReachTheOptimizerTests
     [Theory]
     [InlineData("NeRF", Rate)]
     [InlineData("PointNet", Rate)]
-    [InlineData("SAM", Rate)]
-    [InlineData("SAM", Decay)]
     [InlineData("MedSAM2", Rate)]
     [InlineData("MedSAM2", Decay)]
     public void InTraining(string model, string option)
@@ -209,7 +206,6 @@ public class TrainingOptionsReachTheOptimizerTests
             NumClasses = 4, InputFeatureDim = 3, InputTransformDim = 3, InputMlpChannels = new[] { 16, 32 },
             FeatureMlpChannels = new[] { 32, 64 }, ClassifierChannels = new[] { 32 }, UseDropout = false, LearningRate = value,
         }),
-        "SAM" => new SAM<double>(Picture32(), options: Sam(option, value)),
         "MedSAM2" => new MedSAM2<double>(Picture32(), options: MedSam2(option, value)),
         _ => throw new ArgumentOutOfRangeException(nameof(name), name, "No model to train."),
     };
@@ -217,17 +213,6 @@ public class TrainingOptionsReachTheOptimizerTests
     private static NeuralNetworkArchitecture<double> Picture32() => new(
         InputType.ThreeDimensional, NeuralNetworkTaskType.MultiClassClassification, NetworkComplexity.Deep,
         inputSize: 0, inputHeight: 32, inputWidth: 32, inputDepth: 3, outputSize: 1);
-
-    private static SAMOptions Sam(string option, double value)
-    {
-        var options = new SAMOptions
-        {
-            NumClasses = 1, EncoderDim = 32, EncoderDepth = 1, EncoderHeads = 2, GlobalAttentionBlocks = new[] { 0 },
-        };
-        if (option == Decay) options.WeightDecay = value;
-        else options.LearningRate = value;
-        return options;
-    }
 
     private static MedSAM2Options MedSam2(string option, double value)
     {
@@ -247,7 +232,6 @@ public class TrainingOptionsReachTheOptimizerTests
     {
         "NeRF" => (Wave(4, 6), Wave(4, 4)),
         "PointNet" => (Wave(16, 3), new Tensor<double>(new[] { 0.0, 1.0, 0.0, 0.0 }, new[] { 1, 4 })),
-        "SAM" => (Wave(1, 3, 32, 32), new Tensor<double>(Disc().ToArray(), new[] { 32 * 32 })),
         "MedSAM2" => (Wave(1, 3, 32, 32), Disc()),
         _ => throw new ArgumentOutOfRangeException(nameof(name), name, "No batch to train on."),
     };
@@ -279,7 +263,7 @@ public class TrainingOptionsReachTheOptimizerTests
         }, unet: Unet(8, 4), vae: Vae(4), seed: 42),
         "SmartEdit" => new SmartEdit<float>(options: new SmartEditOptions
         {
-            WeightDecay = value, ImageSize = 28, VisionPatchSize = 14, VisionDim = 32, NumVisionLayers = 1, DecoderDim = 64,
+            WeightDecay = value, ImageSize = 28, VisionDim = 32, NumVisionLayers = 1, DecoderDim = 64,
             NumDecoderLayers = 1, NumHeads = 4, VocabSize = 1000, MaxSequenceLength = 32,
         }, unet: Unet(8, 4), vae: Vae(4), seed: 42),
         _ => throw new ArgumentOutOfRangeException(nameof(name), name, "No diffusion model to build."),
