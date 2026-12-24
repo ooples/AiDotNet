@@ -237,10 +237,10 @@ public class ShadowedOptionsTests
         if (type == typeof(bool)) return new object[] { start is not true, start is true };
         if (type == typeof(string)) return new object[] { start + "x" };
         if (type.IsEnum) return Enum.GetValues(type).Cast<object>();
-        if (type.IsPrimitive)
+        if (type.IsPrimitive && type != typeof(char))
         {
             double number = start is null ? 0.0 : Convert.ToDouble(start);
-            return new[] { number + 1.0, number * 0.5, 2.0, 0.25 }.Select(other => Convert.ChangeType(other, type));
+            return new[] { number + 1.0, number * 0.5, 2.0, 0.25 }.SelectMany(other => Made(() => Convert.ChangeType(other, type)));
         }
 
         if (type.IsArray)
@@ -253,7 +253,8 @@ public class ShadowedOptionsTests
             return new object[] { array };
         }
 
-        if (type.IsGenericType && typeof(System.Collections.IEnumerable).IsAssignableFrom(type) && type.GetGenericArguments().Length == 1)
+        if (type.IsGenericType && type.GetGenericArguments().Length == 1
+            && type.IsAssignableFrom(typeof(List<>).MakeGenericType(type.GetGenericArguments()[0])))
         {
             Type element = type.GetGenericArguments()[0];
             var list = (System.Collections.IList?)Activator.CreateInstance(typeof(List<>).MakeGenericType(element));
@@ -277,7 +278,14 @@ public class ShadowedOptionsTests
             Implementations[type] = made;
         }
 
-        return made.Where(t => t != start?.GetType()).Take(1).Select(t => Activator.CreateInstance(t)).OfType<object>();
+        return made.Where(t => t != start?.GetType()).SelectMany(t => Made(() => Activator.CreateInstance(t))).Take(1);
+    }
+
+    // The value, or nothing when it cannot be made: a number outside the type's range, a constructor that refuses.
+    private static IEnumerable<object> Made(Func<object?> make)
+    {
+        try { return make() is { } value ? new[] { value } : Array.Empty<object>(); }
+        catch (Exception error) when (error is OverflowException or TargetInvocationException) { return Array.Empty<object>(); }
     }
 
     private static Type? Closed(Type definition)
