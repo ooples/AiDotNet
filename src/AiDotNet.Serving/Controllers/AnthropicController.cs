@@ -39,6 +39,7 @@ public sealed class AnthropicController : ControllerBase
     private readonly ITextGenerationService _textGeneration;
     private readonly ILogger<AnthropicController> _logger;
     private readonly Configuration.ServingLimitsOptions _limits;
+    private readonly IChatTemplateRegistry _chatTemplates;
 
     /// <summary>
     /// Initializes a new instance of the <see cref="AnthropicController"/> class.
@@ -48,12 +49,14 @@ public sealed class AnthropicController : ControllerBase
     /// <param name="textGeneration">The text generation service.</param>
     /// <param name="logger">The controller logger.</param>
     /// <param name="limits">Optional per-request generation limits.</param>
+    /// <param name="chatTemplates">Per-model templates shared with the OpenAI-compatible API.</param>
     public AnthropicController(
         IModelRepository modelRepository,
         ITokenizerRegistry tokenizers,
         ITextGenerationService textGeneration,
         ILogger<AnthropicController> logger,
-        Configuration.ServingLimitsOptions? limits = null)
+        Configuration.ServingLimitsOptions? limits = null,
+        IChatTemplateRegistry? chatTemplates = null)
     {
         Guard.NotNull(modelRepository);
         _modelRepository = modelRepository;
@@ -66,6 +69,7 @@ public sealed class AnthropicController : ControllerBase
         // Same contract as OpenAiController: when no ServingLimitsOptions is registered, the defaults apply,
         // so this route can never bypass the deployment's generation caps.
         _limits = limits ?? new Configuration.ServingLimitsOptions();
+        _chatTemplates = chatTemplates ?? new ChatTemplateRegistry();
     }
 
     /// <summary>
@@ -96,15 +100,16 @@ public sealed class AnthropicController : ControllerBase
             return AnthropicError(StatusCodes.Status400BadRequest, "'messages' is required and cannot be empty.");
         }
 
-        string prompt = RenderAnthropicPrompt(request);
         if (TryPrepare(request.Model, out var ctx, out _))
         {
+            string prompt = RenderAnthropicPrompt(request, _chatTemplates.GetForModel(ctx.ModelName));
             int tokenCount = Math.Max(1, ctx.Tokenizer.Encode(prompt).TokenIds.Count);
             return Ok(new AnthropicCountTokensResponse { InputTokens = tokenCount });
         }
 
         // Fallback heuristic if called for token estimation before a model is specified
-        int approxTokens = Math.Max(1, (prompt.Length + 3) / 4);
+        string fallback = RenderAnthropicPrompt(request, LegacyChatTemplate.Instance);
+        int approxTokens = Math.Max(1, (fallback.Length + 3) / 4);
         return Ok(new AnthropicCountTokensResponse { InputTokens = approxTokens });
     }
 
@@ -123,7 +128,8 @@ public sealed class AnthropicController : ControllerBase
             return error ?? AnthropicError(StatusCodes.Status500InternalServerError, "The model could not be prepared.", "api_error");
         }
 
-        string prompt = RenderAnthropicPrompt(request);
+        var template = _chatTemplates.GetForModel(ctx.ModelName);
+        string prompt = RenderAnthropicPrompt(request, template);
         ctx.PromptTokenIds = ctx.Tokenizer.Encode(prompt).TokenIds.ToArray();
         int maxTokens = request.ResolveMaxTokens(DefaultMaxTokens);
         var limitError = CheckLimits(ctx.PromptTokenCount, maxTokens);
@@ -143,7 +149,7 @@ public sealed class AnthropicController : ControllerBase
             StopTokenIds = ctx.StopTokenIds
         };
 
-        var stops = request.ResolveStop();
+        var stops = request.ResolveStop().Concat(template.DefaultStopStrings).Distinct(StringComparer.Ordinal).ToList();
         string id = "msg_" + Guid.NewGuid().ToString("N").Substring(0, 24);
         string reportedModel = string.IsNullOrWhiteSpace(request.Model) ? ctx.ModelName : request.Model;
         var sw = Stopwatch.StartNew();
@@ -296,21 +302,21 @@ public sealed class AnthropicController : ControllerBase
         return new EmptyResult();
     }
 
-    private static string RenderAnthropicPrompt(AnthropicMessageRequest request)
+    private static string RenderAnthropicPrompt(AnthropicMessageRequest request, IServingChatTemplate template)
     {
-        var turns = new List<(string Role, string Content)>();
+        var turns = new List<Models.OpenAi.ChatMessage>();
         string sys = request.SystemText();
         if (!string.IsNullOrWhiteSpace(sys))
         {
-            turns.Add(("system", sys));
+            turns.Add(new Models.OpenAi.ChatMessage { Role = "system", Content = sys });
         }
 
         foreach (var msg in request.Messages)
         {
-            turns.Add((msg.Role, msg.TextContent()));
+            turns.Add(new Models.OpenAi.ChatMessage { Role = msg.Role, Content = msg.TextContent() });
         }
 
-        return ChatTemplate.Render(turns);
+        return template.Render(turns);
     }
 
     private sealed class GenContext

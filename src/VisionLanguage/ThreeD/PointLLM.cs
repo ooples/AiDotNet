@@ -88,6 +88,8 @@ public partial class PointLLM<T> : VisionLanguageModelBase<T>, IThreeDVisionLang
     private PointLlmNetwork<T>? _network;
     private GlammTokenizer? _tokenizer;
     private HashSet<Tensor<T>>? _trainable;
+    // Keep a stable parameter identity for the optimizer. The full token table remains the checkpoint format.
+    private Tensor<T>? _alignmentMarkers;
 
     /// <summary>Creates PointLLM with freshly initialized weights.</summary>
     /// <param name="architecture">The network's input and output sizes; custom layers are not supported.</param>
@@ -134,6 +136,12 @@ public partial class PointLLM<T> : VisionLanguageModelBase<T>, IThreeDVisionLang
         if (Architecture.Layers is { Count: > 0 })
             throw new NotSupportedException("PointLLM builds the paper's network; custom layers are not supported.");
         var o = _options;
+        if ((long)o.MaxSequenceLength <= (long)o.PointGroups + 1)
+            throw new ArgumentOutOfRangeException(nameof(o.MaxSequenceLength), o.MaxSequenceLength,
+                "The sequence needs room for the point groups, the class token and at least one text token.");
+        if (o.MaxGenerationLength <= 0)
+            throw new ArgumentOutOfRangeException(nameof(o.MaxGenerationLength), o.MaxGenerationLength,
+                "At least one generation token must be allowed.");
         if (o.MaxPoints < Math.Max(o.PointGroups, o.PointGroupSize))
             throw new ArgumentException($"MaxPoints ({o.MaxPoints}) must cover PointGroups ({o.PointGroups}) and PointGroupSize ({o.PointGroupSize}).");
         if (o.VocabSize <= AddedTokens.Length)
@@ -153,6 +161,8 @@ public partial class PointLLM<T> : VisionLanguageModelBase<T>, IThreeDVisionLang
                 Heads = o.LlmHeads, KeyValueHeads = o.LlmKeyValueHeads, Intermediate = o.LlmIntermediate,
             });
         _network.InitializeLikeReference(Tensors.Helpers.RandomHelper.CreateSeededRandom(o.Seed ?? 42));
+        if (_trainingStage == PointLLMTrainingStage.FeatureAlignment)
+            _alignmentMarkers = new Tensor<T>(new[] { 2, o.LlmHidden });
         Layers.AddRange(layers);
     }
 
@@ -186,7 +196,7 @@ public partial class PointLLM<T> : VisionLanguageModelBase<T>, IThreeDVisionLang
         _network.Encoder.Freeze();
     }
 
-    /// <summary>The parts the chosen stage trains: the projector with the token table, or the projector with the whole language
+    /// <summary>The parts the chosen stage trains: the projector with the two point markers, or the projector with the whole language
     /// model. The point encoder never trains.</summary>
     protected override IReadOnlyList<Tensor<T>> SelectTrainableParametersForTraining(IReadOnlyList<Tensor<T>> candidates)
     {
@@ -194,11 +204,12 @@ public partial class PointLLM<T> : VisionLanguageModelBase<T>, IThreeDVisionLang
         {
             var layers = new List<NeuralNetworks.Layers.LayerBase<T>>(Network.Projector);
             if (_trainingStage == PointLLMTrainingStage.InstructionTuning) layers.AddRange(Network.LanguageLayers);
-            else layers.Add(TokenTable);
             _trainable = new HashSet<Tensor<T>>(AiDotNet.Training.TapeTrainingStep<T>.CollectParameters(layers),
                 TensorReferenceComparer<Tensor<T>>.Instance);
         }
-        return candidates.Where(_trainable.Contains).ToList();
+        var selected = candidates.Where(_trainable.Contains).ToList();
+        if (_alignmentMarkers is { } markers) selected.Add(markers);
+        return selected;
     }
 
     private NeuralNetworks.Layers.BiasFreeLinearLayer<T> TokenTable
@@ -346,9 +357,9 @@ public partial class PointLLM<T> : VisionLanguageModelBase<T>, IThreeDVisionLang
         return (ids, labels);
     }
 
-    private Tensor<T> Loss(Tensor<T> features, List<int> ids, int[] labels)
+    private Tensor<T> Loss(Tensor<T> features, List<int> ids, int[] labels, Tensor<T>? markers = null)
     {
-        var (embeddings, stretched) = Network.Sequence(ids, labels, Single(Network.Project(features)));
+        var (embeddings, stretched) = Network.Sequence(ids, labels, Single(Network.Project(features)), markers);
         var (_, logits) = Network.Llm.ForwardWithLogits(embeddings);
         return Network.Llm.CausalLmLoss(logits, stretched ?? throw new InvalidOperationException("The labels were not stretched."));
     }
@@ -363,24 +374,21 @@ public partial class PointLLM<T> : VisionLanguageModelBase<T>, IThreeDVisionLang
             throw new InvalidOperationException($"This PointLLM was initialized for {_trainingStage}. Construct a new model to change the training stage and its optimizer.");
         var (ids, labels) = Supervision(sample);
         var features = Features(Cloud(sample));   // the encoder is frozen: once per step, outside the differentiated part
-        T Step() => TrainWithCustomObjective(features, features, (x, _) => Loss(x, ids, labels), _optimizer);
-        if (_trainingStage == PointLLMTrainingStage.InstructionTuning) return Step();
+        if (_alignmentMarkers is not { } markers)
+            return TrainWithCustomObjective(features, features, (x, _) => Loss(x, ids, labels), _optimizer);
 
-        // Feature alignment adjusts only <p_start> and <p_end>, which end the token table; the optimizer sees the whole table.
-        int frozen = Tokenizer.IdOf("<p_start>") * _options.LlmHidden;
-        var before = LlamaNetwork<T>.Paged(TokenTable.Weights).AsWritableSpan().Slice(0, frozen).ToArray();
-        try
-        {
-            return Step();
-        }
-        finally
-        {
-            // Also when the step throws after its update: the next step would take the changed rows for the frozen ones.
-            var table = LlamaNetwork<T>.Paged(TokenTable.Weights);
-            before.AsSpan().CopyTo(table.AsWritableSpan());
-            table.IncrementVersion();
-            Engine.InvalidatePersistentTensor(table);
-        }
+        // A checkpoint restore or SetParameters can replace the table between calls.
+        // Only its final two rows participate in alignment, including adaptive optimizer state.
+        var table = LlamaNetwork<T>.Paged(TokenTable.Weights);
+        int offset = table.Length - markers.Length;
+        table.AsSpan().Slice(offset).CopyTo(markers.AsWritableSpan());
+        markers.IncrementVersion();
+        Engine.InvalidatePersistentTensor(markers);
+        T loss = TrainWithCustomObjective(features, features, (x, _) => Loss(x, ids, labels, markers), _optimizer);
+        markers.AsSpan().CopyTo(table.AsWritableSpan().Slice(offset));
+        table.IncrementVersion();
+        Engine.InvalidatePersistentTensor(table);
+        return loss;
     }
 
     /// <summary>The paper's loss on a conversation about a point cloud, without training.</summary>
@@ -453,6 +461,7 @@ public partial class PointLLM<T> : VisionLanguageModelBase<T>, IThreeDVisionLang
         if (_disposed)
             return;
         _disposed = true;
+        if (disposing) _alignmentMarkers?.Dispose();
         base.Dispose(disposing);
     }
 }

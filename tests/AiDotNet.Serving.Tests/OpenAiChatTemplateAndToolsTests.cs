@@ -9,6 +9,7 @@ using System.Threading.Tasks;
 using AiDotNet.Serving.Configuration;
 using AiDotNet.Serving.Controllers;
 using AiDotNet.Serving.Models;
+using AiDotNet.Serving.Models.Anthropic;
 using AiDotNet.Serving.Models.OpenAi;
 using AiDotNet.Serving.Services;
 using AiDotNet.Tokenization.Interfaces;
@@ -24,6 +25,121 @@ namespace AiDotNet.Serving.Tests;
 
 public sealed class OpenAiChatTemplateAndToolsTests
 {
+    [Theory]
+    [InlineData("chatml", "<|im_start|>")]
+    [InlineData("llama3", "<|start_header_id|>")]
+    [InlineData("legacy", "User: Hi")]
+    public async Task StartupTemplateOverridesTokenizerDetectionForBothChatApis(string name, string marker)
+    {
+        const string model = "test-model";
+        var templates = new ChatTemplateRegistry();
+        var tokenizers = new TokenizerRegistry(templates);
+        var tokenizer = new CharTestTokenizer();
+        tokenizers.Register(model, tokenizer);
+        templates.Register(model, name == "chatml" ? Llama3ChatTemplate.Instance : ChatMlChatTemplate.Instance);
+        var repo = new StubModelRepository(model);
+        var startup = new ModelStartupService(repo, NullLogger<ModelStartupService>.Instance,
+            Microsoft.Extensions.Options.Options.Create(new ServingOptions()), tokenizers, templates);
+        startup.TryRegisterStartupTokenizer(new StartupModel { Name = model, ChatTemplate = name });
+        var generation = new StubTextGenerationService(tokenizer, "ok");
+        var openAi = new OpenAiController(repo, tokenizers, generation, NullLogger<OpenAiController>.Instance,
+            chatTemplates: templates);
+        var anthropic = new AnthropicController(repo, tokenizers, generation, NullLogger<AnthropicController>.Instance,
+            chatTemplates: templates);
+
+        Assert.IsType<OkObjectResult>(await openAi.ChatCompletions(new ChatCompletionRequest
+        {
+            Model = model, Messages = { new ChatMessage { Role = "user", Content = "Hi" } }
+        }, CancellationToken.None));
+        string expected = generation.LastPrompt;
+        Assert.Contains(marker, expected);
+        var request = new AnthropicMessageRequest
+        {
+            Model = model, Messages = { new AnthropicMessage { Role = "user", Content = "Hi" } }
+        };
+        Assert.IsType<OkObjectResult>(await anthropic.Messages(request, CancellationToken.None));
+        Assert.Equal(expected, generation.LastPrompt);
+        var count = Assert.IsType<OkObjectResult>(anthropic.CountTokens(request));
+        Assert.Equal(expected.Length, Assert.IsType<AnthropicCountTokensResponse>(count.Value).InputTokens);
+    }
+
+    [Fact]
+    public async Task UnsupportedChatTemplateFailsBeforeStartupModelLoading()
+    {
+        var options = new ServingOptions();
+        options.StartupModels.Add(new StartupModel { Name = "lm", Path = "missing.bin", ChatTemplate = "unknown" });
+        var service = new ModelStartupService(new StubModelRepository("lm"), NullLogger<ModelStartupService>.Instance,
+            Microsoft.Extensions.Options.Options.Create(options), chatTemplates: new ChatTemplateRegistry());
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(() => service.StartAsync(CancellationToken.None));
+        Assert.Contains("ChatTemplate", error.Message);
+    }
+
+    [Fact]
+    public void TokenizerSourceAllowsRootAndHubIdsButRejectsTraversal()
+    {
+        var root = Directory.CreateTempSubdirectory();
+        try
+        {
+            string Resolve(string source) => ModelStartupService.ResolveTokenizerSource(root.FullName, source)
+                ?? throw new InvalidOperationException("Valid tokenizer source was rejected.");
+            Assert.Equal(root.FullName, Path.TrimEndingDirectorySeparator(Resolve(".")));
+            Assert.Equal(root.FullName, Resolve(root.FullName));
+            Assert.Equal("gpt2", Resolve("gpt2"));
+            Assert.Equal("org/repo-name", Resolve("org/repo-name"));
+            var local = root.CreateSubdirectory("gpt2");
+            Assert.Equal(local.FullName, Resolve("gpt2"));
+            foreach (string invalid in new[] { "../outside", root.FullName + "-other", "org/../missing.json", "org/sub/repo", "a..b" })
+                Assert.Null(ModelStartupService.ResolveTokenizerSource(root.FullName, invalid));
+        }
+        finally
+        {
+            root.Delete(recursive: true);
+        }
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task NonStreamingPlainRequestStopsAtFirstDecodedMatch(bool chat)
+    {
+        var (controller, generation, _) = CreateTestController("abcSTOPdiscarded");
+        if (chat)
+        {
+            var response = await controller.ChatCompletions(new ChatCompletionRequest
+            {
+                Model = "test-model", Messages = { new ChatMessage { Role = "user", Content = "Hi" } }, Stop = "STOP"
+            }, CancellationToken.None);
+            var result = Assert.IsType<ChatCompletionResponse>(Assert.IsType<OkObjectResult>(response).Value);
+            Assert.Equal("abc", Assert.Single(result.Choices).Message?.Content);
+            Assert.NotNull(result.Usage);
+            Assert.Equal(3, result.Usage.CompletionTokens);
+        }
+        else
+        {
+            var response = await controller.Completions(new CompletionRequest
+            {
+                Model = "test-model", Prompt = "Hi", Stop = "STOP"
+            }, CancellationToken.None);
+            var result = Assert.IsType<CompletionResponse>(Assert.IsType<OkObjectResult>(response).Value);
+            Assert.Equal("abc", Assert.Single(result.Choices).Text);
+            Assert.NotNull(result.Usage);
+            Assert.Equal(3, result.Usage.CompletionTokens);
+        }
+        Assert.Equal(7, generation.StreamTokensRead);
+    }
+
+    [Fact]
+    public async Task NonStreamingStopRequestReportsProducerErrors()
+    {
+        var (controller, generation, _) = CreateTestController("abcdef");
+        generation.FailStream = true;
+        var response = await controller.Completions(new CompletionRequest
+        {
+            Model = "test-model", Prompt = "Hi", Stop = "STOP"
+        }, CancellationToken.None);
+        Assert.Equal(StatusCodes.Status500InternalServerError, Assert.IsType<ObjectResult>(response).StatusCode);
+    }
+
     private static List<ToolDefinition> SampleTools() => new()
     {
         new ToolDefinition
@@ -364,6 +480,8 @@ public sealed class OpenAiChatTemplateAndToolsTests
         private readonly CharTestTokenizer _tokenizer;
         public string OutputText { get; set; }
         public string LastPrompt { get; private set; } = string.Empty;
+        public int StreamTokensRead { get; private set; }
+        public bool FailStream { get; set; }
 
         public StubTextGenerationService(CharTestTokenizer tokenizer, string outputText)
         {
@@ -415,6 +533,8 @@ public sealed class OpenAiChatTemplateAndToolsTests
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 await Task.Yield();
+                if (FailStream) throw new InvalidOperationException("test producer failure");
+                StreamTokensRead++;
                 yield return tok;
             }
         }
