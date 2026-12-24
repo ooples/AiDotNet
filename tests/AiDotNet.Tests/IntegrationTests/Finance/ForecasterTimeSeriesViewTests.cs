@@ -42,7 +42,7 @@ public class ForecasterTimeSeriesViewTests
     private static TCN<double> Network(int epochs = 3) => new(Architecture(), Settings(), Optimizer(epochs));
 
     /// <summary>A forecaster with known quantiles: the network's forecast plus a normal spread of 2 scaled units.</summary>
-    private sealed class QuantileNetwork : TCN<double>
+    private class QuantileNetwork : TCN<double>
     {
         public QuantileNetwork()
             : base(Architecture(), Settings(), Optimizer(1))
@@ -58,6 +58,18 @@ public class ForecasterTimeSeriesViewTests
             var values = point.ToArray()
                 .SelectMany(value => quantiles.Select(level => value + 2 * StatisticalSpecialFunctions.InverseNormal(level))).ToArray();
             return new Tensor<double>(new[] { historicalData.Shape[0], Horizon, quantiles.Length }, new Vector<double>(values));
+        }
+    }
+
+    /// <summary>The same, keeping every input it forecasts from.</summary>
+    private sealed class RecordingNetwork : QuantileNetwork
+    {
+        public List<double[]> Inputs { get; } = new();
+
+        protected override Tensor<double> ForecastCore(Tensor<double> historicalData, double[]? quantiles)
+        {
+            Inputs.Add(historicalData.ToArray());
+            return base.ForecastCore(historicalData, quantiles);
         }
     }
 
@@ -148,6 +160,32 @@ public class ForecasterTimeSeriesViewTests
         network.StepsLeft = int.MaxValue;
         view.Train(times, series);
         Assert.Equal(5, view.Forecast(series, 5).Length);
+    }
+
+    [Theory(Timeout = 120000)]
+    [InlineData(Length)]
+    [InlineData(3)] // shorter than the input, which is filled on the left
+    public async Task ASampledFuture_IsReadThroughASlidingWindow(int observed)
+    {
+        await Task.Yield();
+        var (times, series) = Data();
+        var network = new RecordingNetwork();
+        var view = network.AsTimeSeriesModel();
+        view.Train(times, series);
+        network.Inputs.Clear();
+        const int steps = Lookback + 6;
+
+        view.ForecastQuantiles(series.GetSubVector(Length - observed, observed), steps, new[] { 0.5 }, new ForecastSamplingOptions { Samples = 1, Seed = 5 });
+
+        // The model's own horizon first, then one input per later step, each the one before it moved on by a value.
+        Assert.Equal(steps, network.Inputs.Count);
+        for (int step = 1; step < steps; step++)
+        {
+            Assert.Equal(Lookback, network.Inputs[step].Length);
+            int known = Math.Min(Lookback - 1, observed + step - 1);
+            for (int t = Lookback - 1 - known; t < Lookback - 1; t++)
+                Assert.Equal(network.Inputs[step - 1][t + 1], network.Inputs[step][t], 10);
+        }
     }
 
     [Fact(Timeout = 120000)]

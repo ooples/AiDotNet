@@ -563,14 +563,22 @@ internal sealed partial class ForecasterTimeSeriesView<T> : TimeSeriesModelBase<
         int kept = Math.Min(history.Length, Lookback);
         double[] recent = ArimaEstimation.ToDoubles(history.GetSubVector(history.Length - kept, kept));
         double[][] own = ForecastAfter(history, new[] { 0 }, new[] { history.Length }, new[] { end }, levels, known)[0];
-        return ForecastPathSampler.Forecast(own, levels, Enumerable.Range(0, levels.Length).ToArray(), steps, sampling, drawn =>
+        return ForecastPathSampler.Forecast(own, levels, Enumerable.Range(0, levels.Length).ToArray(), steps, sampling, (paths, drawn) =>
         {
-            int length = recent.Length + drawn[0].Length;
-            double[] values = drawn.SelectMany(path => recent.Concat(path)).ToArray();
-            var firsts = Enumerable.Range(0, drawn.Length).Select(i => i * length).ToArray();
+            // Only what the network reads: the end of the history, as long as it still reaches that far, and of the path.
+            int fromPath = Math.Min(drawn, Lookback), fromHistory = Math.Min(recent.Length, Lookback - fromPath);
+            int length = fromHistory + fromPath;
+            var values = new double[paths.Length * length];
+            for (int i = 0; i < paths.Length; i++)
+            {
+                Array.Copy(recent, recent.Length - fromHistory, values, i * length, fromHistory);
+                Array.Copy(paths[i], drawn - fromPath, values, i * length + fromHistory, fromPath);
+            }
+
+            var firsts = Enumerable.Range(0, paths.Length).Select(i => i * length).ToArray();
             var forecasts = ForecastAfter(
                 ArimaEstimation.ToVector<T>(values), firsts, Array.ConvertAll(firsts, first => first + length),
-                Enumerable.Repeat(end + drawn[0].Length, drawn.Length).ToArray(), levels, known);
+                Enumerable.Repeat(end + drawn, paths.Length).ToArray(), levels, known);
             return Array.ConvertAll(forecasts, horizon => horizon[0]);
         });
     }

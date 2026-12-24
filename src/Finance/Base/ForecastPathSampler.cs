@@ -15,8 +15,9 @@ namespace AiDotNet.Finance.Base;
 internal static class ForecastPathSampler
 {
     /// <summary>Forecasts the next step's levels, <c>[paths][levels]</c>, for each path's values drawn so far.</summary>
-    /// <param name="drawn">The drawn values, <c>[paths][steps]</c>, that continue the history.</param>
-    public delegate double[][] NextStep(double[][] drawn);
+    /// <param name="paths">The futures of this batch. They are the sampler's own arrays, for reading only.</param>
+    /// <param name="length">How many values of each are drawn so far; what comes after them means nothing yet.</param>
+    public delegate double[][] NextStep(double[][] paths, int length);
 
     /// <param name="own">The model's quantiles over its horizon, <c>[horizon][levels]</c>.</param>
     /// <param name="levels">The model's levels, ascending.</param>
@@ -39,7 +40,7 @@ internal static class ForecastPathSampler
         var random = sampling.Seed is int seed ? RandomHelper.CreateSeededRandom(seed) : RandomHelper.CreateSecureRandom();
         int count = sampling.Samples ?? 1000;
         var paths = new double[count][];
-        for (int path = 0; path < count; path++) paths[path] = Array.Empty<double>();
+        for (int path = 0; path < count; path++) paths[path] = new double[steps];
 
         for (int step = 0; step < steps; step++)
         {
@@ -55,7 +56,7 @@ internal static class ForecastPathSampler
                 for (int start = 0; start < count; start += sampling.MaxPathsPerBatch)
                 {
                     int size = Math.Min(sampling.MaxPathsPerBatch, count - start);
-                    double[][] forecasts = next(paths.Skip(start).Take(size).ToArray());
+                    double[][] forecasts = next(paths.Skip(start).Take(size).ToArray(), step);
                     for (int i = 0; i < size; i++)
                         drawn[start + i] = distribution.Values(forecasts[i], new[] { uniforms[start + i] })[0];
                 }
@@ -70,11 +71,7 @@ internal static class ForecastPathSampler
                 }
             }
 
-            for (int path = 0; path < count; path++)
-            {
-                Array.Resize(ref paths[path], step + 1);
-                paths[path][step] = drawn[path];
-            }
+            for (int path = 0; path < count; path++) paths[path][step] = drawn[path];
 
             if (step < own.Length) continue;
             Array.Sort(drawn);

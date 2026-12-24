@@ -32,7 +32,7 @@ public class ForecastPathSamplerTests
         double[][] own = Enumerable.Range(1, Horizon)
             .Select(h => Levels.Select(level => Math.Pow(phi, h) * last + Deviation(phi, h) * Z(level)).ToArray()).ToArray();
         return ForecastPathSampler.Forecast(own, Levels, new[] { 0, 1, 2 }, steps, options,
-            drawn => drawn.Select(path => Levels.Select(level => phi * path[path.Length - 1] + Z(level)).ToArray()).ToArray());
+            (paths, drawn) => paths.Select(path => Levels.Select(level => phi * path[drawn - 1] + Z(level)).ToArray()).ToArray());
     }
 
     [Theory]
@@ -61,7 +61,7 @@ public class ForecastPathSamplerTests
     {
         double[][] own = { new[] { 1.0, 2, 3 }, new[] { 4.0, 5, 6 } };
         double[][] forecast = ForecastPathSampler.Forecast(own, Levels, new[] { 2, 0 }, 2, new ForecastSamplingOptions(),
-            _ => throw new InvalidOperationException("not needed"));
+            (_, _) => throw new InvalidOperationException("not needed"));
         Assert.Equal(new[] { 3.0, 1.0 }, forecast[0]);
         Assert.Equal(new[] { 6.0, 4.0 }, forecast[1]);
     }
@@ -74,6 +74,31 @@ public class ForecastPathSamplerTests
         Assert.Equal(first, Forecast(1, 0, 6, Options(9, 7)));
         Assert.NotEqual(first[5], Forecast(1, 0, 6, Options(10, 256))[5]);
         Assert.NotEqual(Forecast(1, 0, 6, Options(null, 256))[5], Forecast(1, 0, 6, Options(null, 256))[5]);
+    }
+
+    [Fact]
+    public void EachPathIsStoredOnce_AndGrowsByOneValuePerStep()
+    {
+        const int steps = 9;
+        double[][] own = Enumerable.Range(1, Horizon).Select(h => Levels.Select(level => h + Z(level)).ToArray()).ToArray();
+        double[][]? first = null;
+        var lengths = new List<int>();
+        var before = new double[4][];
+        ForecastPathSampler.Forecast(own, Levels, new[] { 1 }, steps, new ForecastSamplingOptions { Samples = 4, Seed = 2 }, (paths, drawn) =>
+        {
+            first ??= paths;
+            for (int i = 0; i < 4; i++)
+            {
+                Assert.Same(first[i], paths[i]);
+                if (before[i] is { } earlier) Assert.Equal(earlier, paths[i].Take(drawn - 1));
+                before[i] = paths[i].Take(drawn).ToArray();
+            }
+
+            lengths.Add(drawn);
+            return paths.Select(path => Levels.Select(level => path[drawn - 1] + Z(level)).ToArray()).ToArray();
+        });
+
+        Assert.Equal(Enumerable.Range(1, steps - 1), lengths);
     }
 
     private static double[] Read(double[] levels, double[] values, ForecastSamplingOptions options, params double[] at)
