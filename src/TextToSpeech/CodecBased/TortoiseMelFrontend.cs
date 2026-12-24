@@ -5,7 +5,8 @@ namespace AiDotNet.TextToSpeech.CodecBased;
 /// <summary>The distinct TorchMelSpectrogram and TacotronSTFT front ends in the TorToiSe release.</summary>
 internal sealed class TortoiseMelFrontend<T>
 {
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly CenteredLogMel<T> _autoregressive, _diffusion;
     private readonly int _arBands, _diffusionBands;
     private double[] _normalization;
@@ -37,7 +38,7 @@ internal sealed class TortoiseMelFrontend<T>
 
     internal TortoiseMelFrontend(IEngine engine, TortoiseTTSOptions options)
     {
-        _engine = engine; _arBands = options.AutoregressiveMelChannels; _diffusionBands = options.MelChannels;
+        _constructionEngine = engine; _arBands = options.AutoregressiveMelChannels; _diffusionBands = options.MelChannels;
         _autoregressive = new CenteredLogMel<T>(engine, options.TokenizerSampleRate, options.AutoregressiveFftSize,
             options.AutoregressiveHopSize, options.AutoregressiveFftSize, _arBands, 0,
             Math.Min(8000, options.TokenizerSampleRate / 2.0), 1e-5, htkScale: true, naturalLog: true,

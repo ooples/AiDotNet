@@ -56,7 +56,8 @@ internal sealed record SpiritLmPitchQuantizerConfiguration
 internal sealed class SpiritLmPitchQuantizer<T>
 {
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private double[]? _codeSum;
     private double[]? _codeCount;
 
@@ -64,7 +65,7 @@ internal sealed class SpiritLmPitchQuantizer<T>
 
     public SpiritLmPitchQuantizer(IEngine engine, List<LayerBase<T>> layers, SpiritLmPitchQuantizerConfiguration configuration, Random initialization)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         Configuration = configuration;
         var c = configuration;
         TLayer Own<TLayer>(TLayer layer) where TLayer : LayerBase<T> { layers.Add(layer); return layer; }

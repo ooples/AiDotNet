@@ -65,14 +65,15 @@ internal sealed class StepAudioCore<T>
 {
     private static readonly INumericOperations<T> Ops = MathHelper.GetNumericOperations<T>();
     private const int TokenizerRate = 16000, ChunkSamples = 30 * 16000;
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private StepAudioTokens? _tokens;
     private KaldiFbank<T>? _speakerFbank;
     private DifferentiableMel<T>? _mel;
 
     public StepAudioCore(IEngine engine, StepAudioOptions options, StepAudioLayers<T> layers, int seed)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         Options = options;
         var o = options;
         if (o.DropoutRate != 0)

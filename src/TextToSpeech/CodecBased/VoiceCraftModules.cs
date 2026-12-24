@@ -97,7 +97,8 @@ internal static class VoiceCraftPhoneTokenizer
 /// <summary>VoiceCraft's released pre-norm Transformer encoder layer used as a causal decoder block.</summary>
 internal sealed class VoiceCraftTransformerBlock<T>
 {
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly int _dimension, _heads;
     private readonly LayerNormalizationLayer<T> _norm1, _norm2;
     private readonly DenseLayer<T> _query, _key, _value, _attentionOut, _ffIn, _ffOut;
@@ -106,7 +107,7 @@ internal sealed class VoiceCraftTransformerBlock<T>
     internal VoiceCraftTransformerBlock(IEngine engine, List<LayerBase<T>> owner, int dimension, int heads,
         int feedForward, double dropout)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         _dimension = dimension;
         _heads = heads;
         var identity = new IdentityActivation<T>() as IActivationFunction<T>;
@@ -175,7 +176,8 @@ internal sealed class VoiceCraftTransformerBlock<T>
 /// <summary>The released decoder-only Transformer and its four independent two-layer prediction heads.</summary>
 internal sealed class VoiceCraftNetwork<T>
 {
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly VoiceCraftOptions _options;
     private readonly EmbeddingLayer<T> _textEmbedding;
     private readonly EmbeddingLayer<T>[] _audioEmbeddings;
@@ -188,7 +190,7 @@ internal sealed class VoiceCraftNetwork<T>
 
     internal VoiceCraftNetwork(IEngine engine, List<LayerBase<T>> owner, VoiceCraftOptions options)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         _options = options;
         var identity = new IdentityActivation<T>() as IActivationFunction<T>;
         _textEmbedding = VoiceCraftOps<T>.Own(owner,

@@ -11,7 +11,8 @@ namespace AiDotNet.TextToSpeech.CodecBased;
 public sealed class CosyVoiceToken2TextReward<T> : ICosyVoiceTokenReward<T>
 {
     private static readonly INumericOperations<T> Ops = MathHelper.GetNumericOperations<T>();
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly List<LayerBase<T>> _layers = new();
     private readonly TiedEmbeddingLayer<T> _speechEmbedding;
     private readonly T5Seq2Seq<T> _network;
@@ -25,7 +26,7 @@ public sealed class CosyVoiceToken2TextReward<T> : ICosyVoiceTokenReward<T>
             || heads <= 0 || modelDim % heads != 0 || encoderLayers <= 0 || decoderLayers <= 0
             || decoderStartTokenId < 0 || decoderStartTokenId >= textVocabulary)
             throw new ArgumentException("Invalid token-to-text vocabulary, Transformer dimensions or decoder start ID.");
-        _engine = AiDotNetEngine.Current;
+        _constructionEngine = AiDotNetEngine.Current;
         SpeechVocabularySize = speechVocabulary;
         TextVocabularySize = textVocabulary;
         var random = AiDotNet.Tensors.Helpers.RandomHelper.CreateSeededRandom(initializationSeed);

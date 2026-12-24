@@ -18,7 +18,8 @@ namespace AiDotNet.TextToSpeech.CodecBased;
 internal sealed class ZonosSpeakerEncoder<T>
 {
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly CenteredComplexStft<T> _stft;
     private readonly Tensor<T> _mel;            // [bins, mels]
     private readonly Dictionary<int, TorchaudioResample<T>> _resamplers = new();
@@ -31,7 +32,7 @@ internal sealed class ZonosSpeakerEncoder<T>
     public ZonosSpeakerEncoder(IEngine engine, List<LayerBase<T>> layers, int[]? blocks = null, int channels = 64, int melBins = 80,
         int embedding = 256, int ldaDim = 128)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         blocks ??= new[] { 10, 20, 64, 3 };
         if (blocks.Length != 4 || melBins % 8 != 0) throw new ArgumentException("Four stages over a mel axis that halves three times.");
         Blocks = blocks;

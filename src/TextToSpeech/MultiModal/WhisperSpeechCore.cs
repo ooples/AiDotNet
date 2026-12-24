@@ -30,7 +30,8 @@ internal sealed class WhisperSpeechLayers<T>
 internal sealed class WhisperSpeechCore<T>
 {
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly WhisperSpeechOptions _o;
     private OpenAiWhisperTranscriber<T>? _transcriber;
 
@@ -53,7 +54,7 @@ internal sealed class WhisperSpeechCore<T>
 
     public WhisperSpeechCore(IEngine engine, WhisperSpeechOptions options, WhisperSpeechLayers<T> layers, int? seed)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         _o = options;
         var o = options;
         if (double.IsNaN(o.VqCodebookDecay) || o.VqCodebookDecay is < 0 or >= 1)

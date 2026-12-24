@@ -17,14 +17,15 @@ namespace AiDotNet.TextToSpeech.CodecBased;
 internal sealed class UpsampleConformerEncoder<T>
 {
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
 
     /// <param name="configuration">The lower stack (its blocks, chunk size and dropout); the upper stack has four blocks.</param>
     /// <param name="lookahead">Frames the look-ahead convolution reads ahead (<c>pre_lookahead_len</c>, 3).</param>
     public UpsampleConformerEncoder(IEngine engine, List<LayerBase<T>> layers, WenetEncoderConfiguration configuration, int lookahead,
         Random initialization)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         Configuration = configuration;
         Lookahead = lookahead;
         int d = configuration.OutputSize;
@@ -146,14 +147,15 @@ internal sealed class CosyVoice2Lm<T>
 
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
     private const int Ignore = -1;
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly TiedEmbeddingLayer<T>? _llmEmbedding;
     private readonly DenseLayer<T>? _head;
     private readonly BiasFreeLinearLayer<T>? _biasFreeHead;
 
     public CosyVoice2Lm(IEngine engine, List<LayerBase<T>> layers, CosyVoice2LmConfiguration configuration, Random initialization)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         Configuration = configuration;
         var c = configuration;
         if (c.Qwen.VocabSize <= 0 || c.Qwen.IncludeHead)

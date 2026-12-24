@@ -31,12 +31,13 @@ internal sealed record VallETransformerConfiguration(
 /// </remarks>
 internal sealed class VallEEncoderLayer<T>
 {
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly VallETransformerConfiguration _c;
 
     public VallEEncoderLayer(IEngine engine, List<LayerBase<T>> layers, VallETransformerConfiguration configuration)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         _c = configuration;
         var identity = new IdentityActivation<T>() as IActivationFunction<T>;
         InProjection = Own(layers, new DenseLayer<T>(3 * _c.ModelDim, identity));
@@ -107,11 +108,12 @@ internal sealed class VallEEncoderLayer<T>
 /// </summary>
 internal sealed class VallETransformer<T>
 {
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
 
     public VallETransformer(IEngine engine, List<LayerBase<T>> layers, VallETransformerConfiguration configuration)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         Configuration = configuration;
         for (int i = 0; i < configuration.Layers; i++) Layers.Add(new VallEEncoderLayer<T>(engine, layers, configuration));
         FinalNorm = VallEEncoderLayer<T>.Own(layers, new LayerNormalizationLayer<T>(configuration.ModelDim));
@@ -229,13 +231,14 @@ internal sealed class VallETransformer<T>
 /// </summary>
 internal sealed class VallEPositionalEncoding<T>
 {
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly int _dim;
     private readonly double _dropout;
 
     public VallEPositionalEncoding(IEngine engine, List<LayerBase<T>> layers, int dim, double dropout, bool learnScale)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         _dim = dim;
         _dropout = dropout;
         if (learnScale)

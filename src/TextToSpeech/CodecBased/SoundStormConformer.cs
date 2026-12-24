@@ -387,14 +387,15 @@ internal sealed record SoundStormConformerConfiguration(
 /// </remarks>
 internal sealed class SoundStormConformerBlock<T>
 {
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly SoundStormConformerConfiguration _c;
     private readonly int _inner;
     private readonly int _convInner;
 
     public SoundStormConformerBlock(IEngine engine, List<LayerBase<T>> layers, SoundStormConformerConfiguration c)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         _c = c;
         _inner = c.Heads * c.HeadDim;
         _convInner = c.Dim * c.ConvExpansion;
