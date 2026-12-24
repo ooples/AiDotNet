@@ -71,6 +71,10 @@ public partial class SDXLTurboModel<T> : LatentDiffusionModelBase<T>
     private StandardVAE<T> _vae;
     private readonly IConditioningModule<T>? _conditioner;
 
+    // num_inference_steps of the published model card.
+    /// <inheritdoc />
+    protected override int PublishedInferenceSteps => DEFAULT_STEPS;
+
     /// <inheritdoc />
     public override INoisePredictor<T> NoisePredictor => _predictor;
     /// <inheritdoc />
