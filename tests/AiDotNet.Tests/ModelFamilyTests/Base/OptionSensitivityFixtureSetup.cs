@@ -1742,11 +1742,11 @@ internal static class OptionSensitivityFixtureSetup
 
     private static bool TryTrainOptionCore<T>(INeuralNetworkModel<T> network, Tensor<T> input, string option)
     {
+        if (ForecasterOptionFixture.TryTrain(network, input, option)) return true;
         if (network is AiDotNet.NeuralNetworks.Tabular.TabularNeuralNetworkBase<T> table
             && table.GetOptions() is AiDotNet.Models.Options.TabularNetworkOptions
             && TabularOptionFixture.TryTrain(table, input.Shape[input.Rank - 1], option))
             return true;
-        if (ForecasterOptionFixture.TryTrain(network, input, option)) return true;
         if (network is AiDotNet.Audio.LanguageIdentification.Wav2Vec2LanguageIdentifier<T> lid && option == "FeatureProjectionDropout")
         {
             // The projection dropout acts before SpecAugment's time masks (10-frame spans, at least two). The fixture's
@@ -2197,8 +2197,8 @@ internal static class OptionSensitivityFixtureSetup
 
     internal static void PrepareOptions(AiDotNet.Models.Options.ModelOptions options, string option)
     {
-        if (options is AiDotNet.Models.Options.TabularNetworkOptions table) PrepareTable(table, option);
         ForecasterOptionFixture.PrepareOptions(options, option);
+        if (options is AiDotNet.Models.Options.TabularNetworkOptions table) PrepareTable(table, option);
         // Step schedules whose first switch is hundreds of thousands of batches out: bring the switch inside the
         // probe's training steps so the scheduled rate is the one a step actually uses.
         if (options is AiDotNet.VisionLanguage.Grounding.GroundingDINOOptions grounding && option == "TextThreshold")

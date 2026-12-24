@@ -7498,6 +7498,346 @@ AiDotNet.TextToSpeech.CodecBased.Vevo<T>.Phonemize(string! text, string! languag
 override AiDotNet.TextToSpeech.CodecBased.Vevo<T>.PreprocessText(string! text) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
 override AiDotNet.TextToSpeech.CodecBased.VALLE<T>.Generate(int[]! target, int[]! enrolled, int[,]! prompt, AiDotNet.TextToSpeech.TtsVoice<T>! voice, System.Random! random) -> int[,]!
 override AiDotNet.TextToSpeech.CodecBased.UniAudio<T>.Synthesize(string! text) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*AiDotNet.NeuralNetworks.Tabular.FTTransformerBase<T>
+*REMOVED*AiDotNet.NeuralNetworks.Tabular.FTTransformerBase<T>.ActivateForHead(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! clsRepresentation) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*AiDotNet.NeuralNetworks.Tabular.FTTransformerBase<T>.EmbeddingDimension.get -> int
+*REMOVED*AiDotNet.NeuralNetworks.Tabular.FTTransformerBase<T>.Engine.get -> AiDotNet.Tensors.Engines.IEngine!
+*REMOVED*AiDotNet.NeuralNetworks.Tabular.FTTransformerBase<T>.ForwardBackbone(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! numericalFeatures, AiDotNet.Tensors.LinearAlgebra.Matrix<int>? categoricalIndices = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*AiDotNet.NeuralNetworks.Tabular.FTTransformerBase<T>.FTTransformerBase(int numNumericalFeatures, AiDotNet.Models.Options.FTTransformerOptions<T>? options = null) -> void
+*REMOVED*AiDotNet.NeuralNetworks.Tabular.FTTransformerBase<T>.GetAttentionWeights() -> System.Collections.Generic.List<AiDotNet.Tensors.LinearAlgebra.Tensor<T>?>!
+*REMOVED*AiDotNet.NeuralNetworks.Tabular.FTTransformerBase<T>.NumLayers.get -> int
+*REMOVED*AiDotNet.NeuralNetworks.Tabular.FTTransformerBase<T>.SequenceLength.get -> int
+*REMOVED*AiDotNet.NeuralNetworks.Tabular.FTTransformerBase<T>.SetTrainingMode(bool isTraining) -> void
+*REMOVED*AiDotNet.NeuralNetworks.Tabular.FTTransformerClassifier<T>
+*REMOVED*AiDotNet.NeuralNetworks.Tabular.FTTransformerClassifier<T>.ComputeAccuracy(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! numericalFeatures, int[]! targets, AiDotNet.Tensors.LinearAlgebra.Matrix<int>? categoricalIndices = null) -> T
+*REMOVED*AiDotNet.NeuralNetworks.Tabular.FTTransformerClassifier<T>.ComputeCrossEntropyLoss(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! probabilities, int[]! targets) -> T
+*REMOVED*AiDotNet.NeuralNetworks.Tabular.FTTransformerClassifier<T>.ComputeF1Score(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! numericalFeatures, int[]! targets, AiDotNet.Tensors.LinearAlgebra.Matrix<int>? categoricalIndices = null) -> T
+*REMOVED*AiDotNet.NeuralNetworks.Tabular.FTTransformerClassifier<T>.Forward(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! numericalFeatures) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*AiDotNet.NeuralNetworks.Tabular.FTTransformerClassifier<T>.Forward(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! numericalFeatures, AiDotNet.Tensors.LinearAlgebra.Matrix<int>? categoricalIndices = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*AiDotNet.NeuralNetworks.Tabular.FTTransformerClassifier<T>.FTTransformerClassifier(int numNumericalFeatures, int numClasses, AiDotNet.Models.Options.FTTransformerOptions<T>? options = null) -> void
+*REMOVED*AiDotNet.NeuralNetworks.Tabular.FTTransformerClassifier<T>.NumClasses.get -> int
+*REMOVED*AiDotNet.NeuralNetworks.Tabular.FTTransformerClassifier<T>.Predict(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! numericalFeatures) -> int[]!
+*REMOVED*AiDotNet.NeuralNetworks.Tabular.FTTransformerClassifier<T>.Predict(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! numericalFeatures, AiDotNet.Tensors.LinearAlgebra.Matrix<int>? categoricalIndices = null) -> int[]!
+*REMOVED*AiDotNet.NeuralNetworks.Tabular.FTTransformerClassifier<T>.PredictProbabilities(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! numericalFeatures) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*AiDotNet.NeuralNetworks.Tabular.FTTransformerClassifier<T>.PredictProbabilities(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! numericalFeatures, AiDotNet.Tensors.LinearAlgebra.Matrix<int>? categoricalIndices = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*AiDotNet.NeuralNetworks.Tabular.FTTransformerClassifier<T>.TrainStep(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! numericalFeatures, int[]! targets, T learningRate, AiDotNet.Tensors.LinearAlgebra.Matrix<int>? categoricalIndices = null) -> T
+*REMOVED*AiDotNet.NeuralNetworks.Tabular.FTTransformerRegression<T>
+*REMOVED*AiDotNet.NeuralNetworks.Tabular.FTTransformerRegression<T>.ComputeMAELoss(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! predictions, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! targets) -> T
+*REMOVED*AiDotNet.NeuralNetworks.Tabular.FTTransformerRegression<T>.ComputeMAPE(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! numericalFeatures, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! targets, AiDotNet.Tensors.LinearAlgebra.Matrix<int>? categoricalIndices = null) -> T
+*REMOVED*AiDotNet.NeuralNetworks.Tabular.FTTransformerRegression<T>.ComputeMSELoss(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! predictions, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! targets) -> T
+*REMOVED*AiDotNet.NeuralNetworks.Tabular.FTTransformerRegression<T>.ComputeR2Score(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! numericalFeatures, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! targets, AiDotNet.Tensors.LinearAlgebra.Matrix<int>? categoricalIndices = null) -> T
+*REMOVED*AiDotNet.NeuralNetworks.Tabular.FTTransformerRegression<T>.ComputeRMSE(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! numericalFeatures, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! targets, AiDotNet.Tensors.LinearAlgebra.Matrix<int>? categoricalIndices = null) -> T
+*REMOVED*AiDotNet.NeuralNetworks.Tabular.FTTransformerRegression<T>.Forward(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! numericalFeatures) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*AiDotNet.NeuralNetworks.Tabular.FTTransformerRegression<T>.Forward(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! numericalFeatures, AiDotNet.Tensors.LinearAlgebra.Matrix<int>? categoricalIndices = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*AiDotNet.NeuralNetworks.Tabular.FTTransformerRegression<T>.FTTransformerRegression(int numNumericalFeatures, int outputDimension = 1, AiDotNet.Models.Options.FTTransformerOptions<T>? options = null) -> void
+*REMOVED*AiDotNet.NeuralNetworks.Tabular.FTTransformerRegression<T>.OutputDimension.get -> int
+*REMOVED*AiDotNet.NeuralNetworks.Tabular.FTTransformerRegression<T>.Predict(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! numericalFeatures) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*AiDotNet.NeuralNetworks.Tabular.FTTransformerRegression<T>.Predict(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! numericalFeatures, AiDotNet.Tensors.LinearAlgebra.Matrix<int>? categoricalIndices = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*AiDotNet.NeuralNetworks.Tabular.FTTransformerRegression<T>.TrainStep(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! numericalFeatures, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! targets, T learningRate, AiDotNet.Tensors.LinearAlgebra.Matrix<int>? categoricalIndices = null) -> T
+*REMOVED*override AiDotNet.NeuralNetworks.Tabular.FTTransformerClassifier<T>.ResetState() -> void
+*REMOVED*override AiDotNet.NeuralNetworks.Tabular.FTTransformerClassifier<T>.UpdateParameters(T learningRate) -> void
+*REMOVED*override AiDotNet.NeuralNetworks.Tabular.FTTransformerRegression<T>.ResetState() -> void
+*REMOVED*override AiDotNet.NeuralNetworks.Tabular.FTTransformerRegression<T>.UpdateParameters(T learningRate) -> void
+*REMOVED*readonly AiDotNet.NeuralNetworks.Tabular.FTTransformerBase<T>.EncoderLayers -> System.Collections.Generic.List<AiDotNet.NeuralNetworks.Layers.TransformerEncoderLayer<T>!>!
+*REMOVED*readonly AiDotNet.NeuralNetworks.Tabular.FTTransformerBase<T>.FinalLayerNorm -> AiDotNet.NeuralNetworks.Layers.LayerNormalizationLayer<T>!
+*REMOVED*readonly AiDotNet.NeuralNetworks.Tabular.FTTransformerBase<T>.NumCategoricalFeatures -> int
+*REMOVED*readonly AiDotNet.NeuralNetworks.Tabular.FTTransformerBase<T>.NumFeatures -> int
+*REMOVED*readonly AiDotNet.NeuralNetworks.Tabular.FTTransformerBase<T>.NumNumericalFeatures -> int
+*REMOVED*readonly AiDotNet.NeuralNetworks.Tabular.FTTransformerBase<T>.NumOps -> AiDotNet.Tensors.Interfaces.INumericOperations<T>!
+*REMOVED*readonly AiDotNet.NeuralNetworks.Tabular.FTTransformerBase<T>.Options -> AiDotNet.Models.Options.FTTransformerOptions<T>!
+*REMOVED*readonly AiDotNet.NeuralNetworks.Tabular.FTTransformerBase<T>.Tokenizer -> AiDotNet.NeuralNetworks.Tabular.FeatureTokenizer<T>!
+*REMOVED*virtual AiDotNet.NeuralNetworks.Tabular.FTTransformerBase<T>.GetExtraTrainableLayers() -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
+*REMOVED*virtual AiDotNet.NeuralNetworks.Tabular.FTTransformerBase<T>.GetFeatureImportance() -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
+*REMOVED*virtual AiDotNet.NeuralNetworks.Tabular.FTTransformerBase<T>.GetParameterGradients() -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
+*REMOVED*virtual AiDotNet.NeuralNetworks.Tabular.FTTransformerBase<T>.GetParameters() -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
+*REMOVED*virtual AiDotNet.NeuralNetworks.Tabular.FTTransformerBase<T>.ParameterCount.get -> long
+*REMOVED*virtual AiDotNet.NeuralNetworks.Tabular.FTTransformerBase<T>.ResetState() -> void
+*REMOVED*virtual AiDotNet.NeuralNetworks.Tabular.FTTransformerBase<T>.SetParameters(AiDotNet.Tensors.LinearAlgebra.Vector<T>! parameters) -> void
+*REMOVED*virtual AiDotNet.NeuralNetworks.Tabular.FTTransformerBase<T>.UpdateParameters(T learningRate) -> void
+*REMOVED*AiDotNet.Models.Options.FTTransformerOptions<T>.CategoricalCardinalities.get -> int[]?
+*REMOVED*AiDotNet.Models.Options.FTTransformerOptions<T>.CategoricalCardinalities.set -> void
+*REMOVED*AiDotNet.Models.Options.FTTransformerOptions<T>.DropoutRate.get -> double
+*REMOVED*AiDotNet.Models.Options.FTTransformerOptions<T>.DropoutRate.set -> void
+*REMOVED*AiDotNet.Models.Options.FTTransformerOptions<T>.FeedForwardMultiplier.get -> int
+*REMOVED*AiDotNet.Models.Options.FTTransformerOptions<T>.UseReGLU.get -> bool
+*REMOVED*AiDotNet.Models.Options.FTTransformerOptions<T>.UseReGLU.set -> void
+*REMOVED*static AiDotNet.Helpers.LayerHelper<T>.CreateDefaultFTTransformerLayers(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, int numFeatures = 50, int embeddingDimension = 192, int numHeads = 8, int numLayers = 3, int numClasses = 2, double dropoutRate = 0.1) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
+AiDotNet.NeuralNetworks.Layers.TabularTokenizerLayer<T>
+AiDotNet.NeuralNetworks.Layers.TabularTokenizerLayer<T>.OutputAxesFor(int inputRank) -> System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.OutputAxisContract>?
+override AiDotNet.NeuralNetworks.Layers.TabularTokenizerLayer<T>.ForwardTraced(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.NeuralNetworks.Layers.TabularTokenizerLayer<T>.HasCompleteConstructionObjectState.get -> bool
+override AiDotNet.NeuralNetworks.Layers.TabularTokenizerLayer<T>.ResetState() -> void
+override AiDotNet.NeuralNetworks.Layers.TabularTokenizerLayer<T>.SupportsTraining.get -> bool
+override AiDotNet.NeuralNetworks.Layers.TabularTokenizerLayer<T>.WriteConstructionObjects(System.Collections.Generic.Dictionary<string!, object!>! __values) -> void
+override AiDotNet.NeuralNetworks.Layers.TabularTokenizerLayer<T>.WriteConstructionState(System.Collections.Generic.Dictionary<string!, string!>! __metadata) -> void
+AiDotNet.NeuralNetworks.Layers.TabularTokenizerLayer<T>.TabularTokenizerLayer(int columnCount, int embeddingDimension, int[]? categoricalColumns = null, int[]? categoricalCardinalities = null, bool prependClassToken = false, bool useNumericalBias = true, bool useCategoricalBias = true, double initializationScale = 1, bool normalInitialization = false) -> void
+AiDotNet.NeuralNetworks.Layers.TabularTransformerBlockLayer<T>
+AiDotNet.NeuralNetworks.Layers.TabularTransformerBlockLayer<T>.OutputAxesFor(int inputRank) -> System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.OutputAxisContract>?
+override AiDotNet.NeuralNetworks.Layers.TabularTransformerBlockLayer<T>.SupportsTraining.get -> bool
+override AiDotNet.NeuralNetworks.Layers.TabularTransformerBlockLayer<T>.ForwardTraced(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.NeuralNetworks.Layers.TabularTransformerBlockLayer<T>.ResetState() -> void
+override AiDotNet.NeuralNetworks.Layers.TabularTransformerBlockLayer<T>.WriteConstructionState(System.Collections.Generic.Dictionary<string!, string!>! __metadata) -> void
+override AiDotNet.NeuralNetworks.Layers.TabularTransformerBlockLayer<T>.HasCompleteConstructionObjectState.get -> bool
+override AiDotNet.NeuralNetworks.Layers.TabularTransformerBlockLayer<T>.WriteConstructionObjects(System.Collections.Generic.Dictionary<string!, object!>! __values) -> void
+override AiDotNet.NeuralNetworks.Layers.TabularTransformerBlockLayer<T>.AppendDeclaredParameterComponents(System.Collections.Generic.List<AiDotNet.NeuralNetworks.Layers.LayerBase<T>.DeclaredParameterComponent>! components) -> void
+override AiDotNet.NeuralNetworks.Layers.TabularTransformerBlockLayer<T>.DeclaredSubLayerShapes() -> System.Collections.Generic.IReadOnlyList<(AiDotNet.NeuralNetworks.Layers.LayerBase<T>? Child, AiDotNet.Tensors.LinearAlgebra.TensorShape InputShape)>!
+override AiDotNet.NeuralNetworks.Layers.TabularTransformerBlockLayer<T>.HasDeclaredSubLayerStructure.get -> bool
+override AiDotNet.NeuralNetworks.Layers.TabularTransformerBlockLayer<T>.EnsureInitialized() -> void
+override AiDotNet.NeuralNetworks.Layers.TabularTransformerBlockLayer<T>.GetSubLayers() -> System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.ILayer<T>!>!
+AiDotNet.NeuralNetworks.Layers.TabularTransformerBlockLayer<T>.TabularTransformerBlockLayer(int embeddingDimension, int numHeads, int feedForwardDimension, AiDotNet.Enums.TabularFeedForwardActivation feedForwardActivation = AiDotNet.Enums.TabularFeedForwardActivation.ReGLU, bool normalizeAttentionInput = true, double attentionDropoutRate = 0, double feedForwardDropoutRate = 0, double residualDropoutRate = 0, double layerNormEpsilon = 1E-05, int tokenCount = 0, int compressedTokenCount = 0, bool shareKeyValueCompression = false, bool normalizeFirst = true, bool firstTokenOnly = false) -> void
+AiDotNet.Enums.TabularFeedForwardActivation
+AiDotNet.Enums.TabularFeedForwardActivation.ReLU = 0 -> AiDotNet.Enums.TabularFeedForwardActivation
+AiDotNet.Enums.TabularFeedForwardActivation.GELU = 1 -> AiDotNet.Enums.TabularFeedForwardActivation
+AiDotNet.Enums.TabularFeedForwardActivation.ReGLU = 2 -> AiDotNet.Enums.TabularFeedForwardActivation
+AiDotNet.Enums.TabularFeedForwardActivation.GEGLU = 3 -> AiDotNet.Enums.TabularFeedForwardActivation
+AiDotNet.Models.Options.TabularNetworkOptions
+AiDotNet.Models.Options.TabularNetworkOptions.TabularNetworkOptions() -> void
+AiDotNet.Models.Options.TabularNetworkOptions.TabularNetworkOptions(AiDotNet.Models.Options.TabularNetworkOptions! other) -> void
+virtual AiDotNet.Models.Options.TabularNetworkOptions.Validate(int columnCount) -> void
+AiDotNet.Models.Options.TabularNetworkOptions.CategoricalColumns.get -> int[]?
+AiDotNet.Models.Options.TabularNetworkOptions.CategoricalColumns.set -> void
+AiDotNet.Models.Options.TabularNetworkOptions.CategoricalCardinalities.get -> int[]?
+AiDotNet.Models.Options.TabularNetworkOptions.CategoricalCardinalities.set -> void
+AiDotNet.Models.Options.FTTransformerOptions<T>.FTTransformerOptions(AiDotNet.Models.Options.FTTransformerOptions<T>! other) -> void
+override AiDotNet.Models.Options.FTTransformerOptions<T>.Validate(int columnCount) -> void
+AiDotNet.Models.Options.FTTransformerOptions<T>.FeedForwardMultiplier.get -> double
+AiDotNet.Models.Options.FTTransformerOptions<T>.FeedForwardActivation.get -> AiDotNet.Enums.TabularFeedForwardActivation
+AiDotNet.Models.Options.FTTransformerOptions<T>.FeedForwardActivation.set -> void
+AiDotNet.Models.Options.FTTransformerOptions<T>.AttentionDropoutRate.get -> double
+AiDotNet.Models.Options.FTTransformerOptions<T>.AttentionDropoutRate.set -> void
+AiDotNet.Models.Options.FTTransformerOptions<T>.FeedForwardDropoutRate.get -> double
+AiDotNet.Models.Options.FTTransformerOptions<T>.FeedForwardDropoutRate.set -> void
+AiDotNet.Models.Options.FTTransformerOptions<T>.ResidualDropoutRate.get -> double
+AiDotNet.Models.Options.FTTransformerOptions<T>.ResidualDropoutRate.set -> void
+AiDotNet.Models.Options.FTTransformerOptions<T>.UseCategoricalBias.get -> bool
+AiDotNet.Models.Options.FTTransformerOptions<T>.UseCategoricalBias.set -> void
+AiDotNet.Models.Options.FTTransformerOptions<T>.KeyValueCompressionRatio.get -> double?
+AiDotNet.Models.Options.FTTransformerOptions<T>.KeyValueCompressionRatio.set -> void
+AiDotNet.Models.Options.FTTransformerOptions<T>.ShareKeyValueCompression.get -> bool
+AiDotNet.Models.Options.FTTransformerOptions<T>.ShareKeyValueCompression.set -> void
+AiDotNet.Models.Options.FTTransformerOptions<T>.LearningRate.get -> double
+AiDotNet.Models.Options.FTTransformerOptions<T>.LearningRate.set -> void
+static AiDotNet.Helpers.LayerHelper<T>.CreateDefaultFTTransformerLayers(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, AiDotNet.Models.Options.FTTransformerOptions<T>? options = null) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
+AiDotNet.NeuralNetworks.Tabular.FTTransformerNetwork<T>.GetAttentionFeatureImportance(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! rows) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
+override AiDotNet.NeuralNetworks.Tabular.TabularNeuralNetworkBase<T>.DeserializeNetworkSpecificData(System.IO.BinaryReader! reader) -> void
+*REMOVED*AiDotNet.Models.Options.AutoIntOptions<T>.CategoricalCardinalities.get -> int[]?
+*REMOVED*AiDotNet.Models.Options.AutoIntOptions<T>.CategoricalCardinalities.set -> void
+*REMOVED*AiDotNet.Models.Options.AutoIntOptions<T>.DropoutRate.get -> double
+*REMOVED*AiDotNet.Models.Options.AutoIntOptions<T>.DropoutRate.set -> void
+*REMOVED*AiDotNet.Models.Options.AutoIntOptions<T>.HiddenActivation.get -> AiDotNet.Interfaces.IActivationFunction<T>?
+*REMOVED*AiDotNet.Models.Options.AutoIntOptions<T>.HiddenActivation.set -> void
+*REMOVED*AiDotNet.Models.Options.AutoIntOptions<T>.HiddenVectorActivation.get -> AiDotNet.Interfaces.IVectorActivationFunction<T>?
+*REMOVED*AiDotNet.Models.Options.AutoIntOptions<T>.HiddenVectorActivation.set -> void
+*REMOVED*AiDotNet.Models.Options.AutoIntOptions<T>.MLPHiddenDimensions.get -> int[]!
+*REMOVED*AiDotNet.Models.Options.AutoIntOptions<T>.MLPHiddenDimensions.set -> void
+*REMOVED*AiDotNet.NeuralNetworks.Layers.InteractingLayer<T>.GetAttentionScores() -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>?
+*REMOVED*AiDotNet.NeuralNetworks.Layers.InteractingLayer<T>.InteractingLayer(int embeddingDim, int numHeads = 2, int? attentionDim = null, bool useResidual = true, double initScale = 0.02) -> void
+*REMOVED*AiDotNet.NeuralNetworks.Tabular.AutoIntBase<T>
+*REMOVED*AiDotNet.NeuralNetworks.Tabular.AutoIntBase<T>.AutoIntBase(int numNumericalFeatures, AiDotNet.Models.Options.AutoIntOptions<T>? options = null) -> void
+*REMOVED*AiDotNet.NeuralNetworks.Tabular.AutoIntBase<T>.EmbedFeatures(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! numericalFeatures, AiDotNet.Tensors.LinearAlgebra.Matrix<int>? categoricalIndices = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*AiDotNet.NeuralNetworks.Tabular.AutoIntBase<T>.Engine.get -> AiDotNet.Tensors.Engines.IEngine!
+*REMOVED*AiDotNet.NeuralNetworks.Tabular.AutoIntBase<T>.ForwardBackbone(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! numericalFeatures, AiDotNet.Tensors.LinearAlgebra.Matrix<int>? categoricalIndices = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*AiDotNet.NeuralNetworks.Tabular.AutoIntBase<T>.GetInteractionWeights() -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>?
+*REMOVED*AiDotNet.NeuralNetworks.Tabular.AutoIntBase<T>.MLPOutputDimension.get -> int
+*REMOVED*AiDotNet.NeuralNetworks.Tabular.AutoIntClassifier<T>
+*REMOVED*AiDotNet.NeuralNetworks.Tabular.AutoIntClassifier<T>.AutoIntClassifier(int numNumericalFeatures, int numClasses, AiDotNet.Models.Options.AutoIntOptions<T>? options = null) -> void
+*REMOVED*AiDotNet.NeuralNetworks.Tabular.AutoIntClassifier<T>.ComputeAccuracy(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! numericalFeatures, AiDotNet.Tensors.LinearAlgebra.Vector<int>! targets, AiDotNet.Tensors.LinearAlgebra.Matrix<int>? categoricalIndices = null) -> T
+*REMOVED*AiDotNet.NeuralNetworks.Tabular.AutoIntClassifier<T>.ComputeCrossEntropyLoss(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! probabilities, AiDotNet.Tensors.LinearAlgebra.Vector<int>! targets) -> T
+*REMOVED*AiDotNet.NeuralNetworks.Tabular.AutoIntClassifier<T>.Forward(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! numericalFeatures, AiDotNet.Tensors.LinearAlgebra.Matrix<int>? categoricalIndices = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*AiDotNet.NeuralNetworks.Tabular.AutoIntClassifier<T>.NumClasses.get -> int
+*REMOVED*AiDotNet.NeuralNetworks.Tabular.AutoIntClassifier<T>.Predict(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! numericalFeatures, AiDotNet.Tensors.LinearAlgebra.Matrix<int>? categoricalIndices = null) -> AiDotNet.Tensors.LinearAlgebra.Vector<int>!
+*REMOVED*AiDotNet.NeuralNetworks.Tabular.AutoIntClassifier<T>.PredictProbabilities(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! numericalFeatures, AiDotNet.Tensors.LinearAlgebra.Matrix<int>? categoricalIndices = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*AiDotNet.NeuralNetworks.Tabular.AutoIntClassifier<T>.TrainStep(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! numericalFeatures, AiDotNet.Tensors.LinearAlgebra.Vector<int>! targets, T learningRate, AiDotNet.Tensors.LinearAlgebra.Matrix<int>? categoricalIndices = null) -> T
+*REMOVED*AiDotNet.NeuralNetworks.Tabular.AutoIntRegression<T>
+*REMOVED*AiDotNet.NeuralNetworks.Tabular.AutoIntRegression<T>.AutoIntRegression(int numNumericalFeatures, int outputDimension = 1, AiDotNet.Models.Options.AutoIntOptions<T>? options = null) -> void
+*REMOVED*AiDotNet.NeuralNetworks.Tabular.AutoIntRegression<T>.ComputeMAELoss(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! predictions, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! targets) -> T
+*REMOVED*AiDotNet.NeuralNetworks.Tabular.AutoIntRegression<T>.ComputeMSELoss(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! predictions, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! targets) -> T
+*REMOVED*AiDotNet.NeuralNetworks.Tabular.AutoIntRegression<T>.ComputeR2Score(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! numericalFeatures, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! targets, AiDotNet.Tensors.LinearAlgebra.Matrix<int>? categoricalIndices = null) -> T
+*REMOVED*AiDotNet.NeuralNetworks.Tabular.AutoIntRegression<T>.ComputeR2Score(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! predictions, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! targets) -> T
+*REMOVED*AiDotNet.NeuralNetworks.Tabular.AutoIntRegression<T>.ComputeRMSE(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! numericalFeatures, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! targets, AiDotNet.Tensors.LinearAlgebra.Matrix<int>? categoricalIndices = null) -> T
+*REMOVED*AiDotNet.NeuralNetworks.Tabular.AutoIntRegression<T>.ComputeRMSE(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! predictions, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! targets) -> T
+*REMOVED*AiDotNet.NeuralNetworks.Tabular.AutoIntRegression<T>.Forward(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! numericalFeatures, AiDotNet.Tensors.LinearAlgebra.Matrix<int>? categoricalIndices = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*AiDotNet.NeuralNetworks.Tabular.AutoIntRegression<T>.OutputDimension.get -> int
+*REMOVED*AiDotNet.NeuralNetworks.Tabular.AutoIntRegression<T>.Predict(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! numericalFeatures, AiDotNet.Tensors.LinearAlgebra.Matrix<int>? categoricalIndices = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*AiDotNet.NeuralNetworks.Tabular.AutoIntRegression<T>.TrainStep(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! numericalFeatures, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! targets, T learningRate, AiDotNet.Tensors.LinearAlgebra.Matrix<int>? categoricalIndices = null) -> T
+*REMOVED*override AiDotNet.NeuralNetworks.Layers.InteractingLayer<T>.DeclaredParameterTensors() -> System.Collections.Generic.IReadOnlyList<(AiDotNet.Tensors.LinearAlgebra.Tensor<T>? Tensor, AiDotNet.Tensors.Engines.PersistentTensorRole Role)>!
+*REMOVED*override AiDotNet.NeuralNetworks.Layers.InteractingLayer<T>.GetTrainableParameters() -> System.Collections.Generic.IReadOnlyList<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!
+*REMOVED*override AiDotNet.NeuralNetworks.Layers.InteractingLayer<T>.GetTrainableParametersUnmaterialized() -> System.Collections.Generic.IReadOnlyList<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!
+*REMOVED*override AiDotNet.NeuralNetworks.Layers.InteractingLayer<T>.ReturnPooledParameters() -> void
+*REMOVED*override AiDotNet.NeuralNetworks.Layers.InteractingLayer<T>.SetTrainableParameters(System.Collections.Generic.IReadOnlyList<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>! parameters) -> void
+*REMOVED*override AiDotNet.NeuralNetworks.Layers.InteractingLayer<T>.UpdateParameters(T learningRate) -> void
+*REMOVED*override AiDotNet.NeuralNetworks.Layers.InteractingLayer<T>.ZeroGrad() -> void
+*REMOVED*override AiDotNet.NeuralNetworks.Tabular.AutoIntClassifier<T>.ResetState() -> void
+*REMOVED*override AiDotNet.NeuralNetworks.Tabular.AutoIntClassifier<T>.UpdateParameters(T learningRate) -> void
+*REMOVED*override AiDotNet.NeuralNetworks.Tabular.AutoIntRegression<T>.ResetState() -> void
+*REMOVED*override AiDotNet.NeuralNetworks.Tabular.AutoIntRegression<T>.UpdateParameters(T learningRate) -> void
+*REMOVED*readonly AiDotNet.NeuralNetworks.Tabular.AutoIntBase<T>.NumCategoricalFeatures -> int
+*REMOVED*readonly AiDotNet.NeuralNetworks.Tabular.AutoIntBase<T>.NumNumericalFeatures -> int
+*REMOVED*readonly AiDotNet.NeuralNetworks.Tabular.AutoIntBase<T>.Options -> AiDotNet.Models.Options.AutoIntOptions<T>!
+*REMOVED*readonly AiDotNet.NeuralNetworks.Tabular.AutoIntBase<T>.TotalFeatures -> int
+*REMOVED*static AiDotNet.Helpers.LayerHelper<T>.CreateDefaultAutoIntLayers(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, int numFeatures = 50, int embeddingDimension = 16, int numHeads = 2, int numLayers = 3, int numClasses = 2, double dropoutRate = 0, AiDotNet.Interfaces.IVectorActivationFunction<T>? hiddenVectorActivation = null) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
+*REMOVED*static readonly AiDotNet.NeuralNetworks.Tabular.AutoIntBase<T>.NumOps -> AiDotNet.Tensors.Interfaces.INumericOperations<T>!
+*REMOVED*virtual AiDotNet.NeuralNetworks.Layers.InteractingLayer<T>.GetParameterRoles() -> System.Collections.Generic.Dictionary<string!, string!>!
+*REMOVED*virtual AiDotNet.NeuralNetworks.Tabular.AutoIntBase<T>.GetExtraTrainableLayers() -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.IParameterSource<T>!>!
+*REMOVED*virtual AiDotNet.NeuralNetworks.Tabular.AutoIntBase<T>.GetParameters() -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
+*REMOVED*virtual AiDotNet.NeuralNetworks.Tabular.AutoIntBase<T>.ParameterCount.get -> long
+*REMOVED*virtual AiDotNet.NeuralNetworks.Tabular.AutoIntBase<T>.ResetState() -> void
+*REMOVED*virtual AiDotNet.NeuralNetworks.Tabular.AutoIntBase<T>.SetParameters(AiDotNet.Tensors.LinearAlgebra.Vector<T>! parameters) -> void
+*REMOVED*virtual AiDotNet.NeuralNetworks.Tabular.AutoIntBase<T>.UpdateParameters(T learningRate) -> void
+AiDotNet.Models.Options.AutoIntOptions<T>.AttentionDropoutRate.get -> double
+AiDotNet.Models.Options.AutoIntOptions<T>.AttentionDropoutRate.set -> void
+AiDotNet.Models.Options.AutoIntOptions<T>.AutoIntOptions(AiDotNet.Models.Options.AutoIntOptions<T>! other) -> void
+AiDotNet.Models.Options.AutoIntOptions<T>.Clone() -> AiDotNet.Models.Options.AutoIntOptions<T>!
+AiDotNet.Models.Options.AutoIntOptions<T>.DeepBatchNormDecay.get -> double
+AiDotNet.Models.Options.AutoIntOptions<T>.DeepBatchNormDecay.set -> void
+AiDotNet.Models.Options.AutoIntOptions<T>.DeepDropoutRate.get -> double
+AiDotNet.Models.Options.AutoIntOptions<T>.DeepDropoutRate.set -> void
+AiDotNet.Models.Options.AutoIntOptions<T>.DeepHiddenDimensions.get -> int[]?
+AiDotNet.Models.Options.AutoIntOptions<T>.DeepHiddenDimensions.set -> void
+AiDotNet.Models.Options.AutoIntOptions<T>.EmbeddingDropoutRate.get -> double
+AiDotNet.Models.Options.AutoIntOptions<T>.EmbeddingDropoutRate.set -> void
+AiDotNet.Models.Options.AutoIntOptions<T>.LearningRate.get -> double
+AiDotNet.Models.Options.AutoIntOptions<T>.LearningRate.set -> void
+AiDotNet.Models.Options.AutoIntOptions<T>.UseDeepBatchNorm.get -> bool
+AiDotNet.Models.Options.AutoIntOptions<T>.UseDeepBatchNorm.set -> void
+AiDotNet.Models.Options.AutoIntOptions<T>.UseFirstOrderTerm.get -> bool
+AiDotNet.Models.Options.AutoIntOptions<T>.UseFirstOrderTerm.set -> void
+AiDotNet.NeuralNetworks.Layers.AutoIntLayer<T>
+AiDotNet.NeuralNetworks.Layers.AutoIntLayer<T>.AutoIntLayer(int columnCount, int outputCount, int embeddingDimension = 16, int numLayers = 3, int numHeads = 2, int attentionDimension = 32, int[]? categoricalColumns = null, int[]? categoricalCardinalities = null, bool useResidual = true, double attentionDropoutRate = 0, double embeddingDropoutRate = 0, double embeddingInitScale = 0.01, bool useFirstOrderTerm = false, int[]? deepHiddenDimensions = null, double deepDropoutRate = 0.5, double deepBatchNormDecay = 0) -> void
+AiDotNet.NeuralNetworks.Layers.AutoIntLayer<T>.OutputAxesFor(int inputRank) -> System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.OutputAxisContract>?
+AiDotNet.NeuralNetworks.Layers.InteractingLayer<T>.InteractingLayer(int embeddingDim, int numHeads, int attentionDim, bool useResidual = true, double dropoutRate = 0) -> void
+AiDotNet.NeuralNetworks.Tabular.AutoIntNetwork<T>.GetAttentionMaps(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! rows) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>![]!
+override AiDotNet.Models.Options.AutoIntOptions<T>.Validate(int columnCount) -> void
+override AiDotNet.NeuralNetworks.Layers.AutoIntLayer<T>.AppendDeclaredParameterComponents(System.Collections.Generic.List<AiDotNet.NeuralNetworks.Layers.LayerBase<T>.DeclaredParameterComponent>! components) -> void
+override AiDotNet.NeuralNetworks.Layers.AutoIntLayer<T>.EnsureInitialized() -> void
+override AiDotNet.NeuralNetworks.Layers.AutoIntLayer<T>.ForwardTraced(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.NeuralNetworks.Layers.AutoIntLayer<T>.GetSubLayers() -> System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.ILayer<T>!>!
+override AiDotNet.NeuralNetworks.Layers.AutoIntLayer<T>.HasCompleteConstructionObjectState.get -> bool
+override AiDotNet.NeuralNetworks.Layers.AutoIntLayer<T>.HasDeclaredSubLayerStructure.get -> bool
+override AiDotNet.NeuralNetworks.Layers.AutoIntLayer<T>.ResetState() -> void
+override AiDotNet.NeuralNetworks.Layers.AutoIntLayer<T>.SupportsTraining.get -> bool
+override AiDotNet.NeuralNetworks.Layers.AutoIntLayer<T>.WriteConstructionObjects(System.Collections.Generic.Dictionary<string!, object!>! __values) -> void
+override AiDotNet.NeuralNetworks.Layers.AutoIntLayer<T>.WriteConstructionState(System.Collections.Generic.Dictionary<string!, string!>! __metadata) -> void
+override AiDotNet.NeuralNetworks.Layers.InteractingLayer<T>.DeclaredSubLayerShapes() -> System.Collections.Generic.IReadOnlyList<(AiDotNet.NeuralNetworks.Layers.LayerBase<T>? Child, AiDotNet.Tensors.LinearAlgebra.TensorShape InputShape)>!
+override AiDotNet.NeuralNetworks.Layers.InteractingLayer<T>.EnsureInitialized() -> void
+override AiDotNet.NeuralNetworks.Layers.InteractingLayer<T>.GetSubLayers() -> System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.ILayer<T>!>!
+override AiDotNet.NeuralNetworks.Layers.InteractingLayer<T>.HasDeclaredSubLayerStructure.get -> bool
+static AiDotNet.Helpers.LayerHelper<T>.CreateDefaultAutoIntLayers(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, AiDotNet.Models.Options.AutoIntOptions<T>? options = null) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
+*REMOVED*AiDotNet.NeuralNetworks.Tabular.GANDALFBase<T>
+*REMOVED*AiDotNet.NeuralNetworks.Tabular.GANDALFBase<T>.Engine.get -> AiDotNet.Tensors.Engines.IEngine!
+*REMOVED*AiDotNet.NeuralNetworks.Tabular.GANDALFBase<T>.ForwardBackbone(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! features) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*AiDotNet.NeuralNetworks.Tabular.GANDALFBase<T>.GANDALFBase(int numFeatures, AiDotNet.Models.Options.GANDALFOptions<T>? options = null) -> void
+*REMOVED*AiDotNet.NeuralNetworks.Tabular.GANDALFBase<T>.GetFeatureImportance(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! features) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
+*REMOVED*readonly AiDotNet.NeuralNetworks.Tabular.GANDALFBase<T>.NumFeatures -> int
+*REMOVED*readonly AiDotNet.NeuralNetworks.Tabular.GANDALFBase<T>.NumOps -> AiDotNet.Tensors.Interfaces.INumericOperations<T>!
+*REMOVED*readonly AiDotNet.NeuralNetworks.Tabular.GANDALFBase<T>.Options -> AiDotNet.Models.Options.GANDALFOptions<T>!
+*REMOVED*virtual AiDotNet.NeuralNetworks.Tabular.GANDALFBase<T>.GetExtraTrainableLayers() -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.IParameterSource<T>!>!
+*REMOVED*virtual AiDotNet.NeuralNetworks.Tabular.GANDALFBase<T>.GetParameters() -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
+*REMOVED*virtual AiDotNet.NeuralNetworks.Tabular.GANDALFBase<T>.ParameterCount.get -> long
+*REMOVED*virtual AiDotNet.NeuralNetworks.Tabular.GANDALFBase<T>.ResetState() -> void
+*REMOVED*virtual AiDotNet.NeuralNetworks.Tabular.GANDALFBase<T>.SetParameters(AiDotNet.Tensors.LinearAlgebra.Vector<T>! parameters) -> void
+*REMOVED*virtual AiDotNet.NeuralNetworks.Tabular.GANDALFBase<T>.UpdateParameters(T learningRate) -> void
+*REMOVED*AiDotNet.NeuralNetworks.Tabular.GANDALFClassifier<T>
+*REMOVED*AiDotNet.NeuralNetworks.Tabular.GANDALFClassifier<T>.ComputeAccuracy(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! features, AiDotNet.Tensors.LinearAlgebra.Vector<int>! targets) -> T
+*REMOVED*AiDotNet.NeuralNetworks.Tabular.GANDALFClassifier<T>.ComputeCrossEntropyLoss(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! probabilities, AiDotNet.Tensors.LinearAlgebra.Vector<int>! targets) -> T
+*REMOVED*AiDotNet.NeuralNetworks.Tabular.GANDALFClassifier<T>.Forward(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! features) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*AiDotNet.NeuralNetworks.Tabular.GANDALFClassifier<T>.GANDALFClassifier(int numFeatures, int numClasses, AiDotNet.Models.Options.GANDALFOptions<T>? options = null) -> void
+*REMOVED*AiDotNet.NeuralNetworks.Tabular.GANDALFClassifier<T>.NumClasses.get -> int
+*REMOVED*AiDotNet.NeuralNetworks.Tabular.GANDALFClassifier<T>.Predict(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! features) -> AiDotNet.Tensors.LinearAlgebra.Vector<int>!
+*REMOVED*AiDotNet.NeuralNetworks.Tabular.GANDALFClassifier<T>.PredictProbabilities(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! features) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*AiDotNet.NeuralNetworks.Tabular.GANDALFClassifier<T>.TrainStep(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! features, AiDotNet.Tensors.LinearAlgebra.Vector<int>! targets, T learningRate) -> T
+*REMOVED*override AiDotNet.NeuralNetworks.Tabular.GANDALFClassifier<T>.ResetState() -> void
+*REMOVED*override AiDotNet.NeuralNetworks.Tabular.GANDALFClassifier<T>.UpdateParameters(T learningRate) -> void
+*REMOVED*AiDotNet.NeuralNetworks.Tabular.GANDALFRegression<T>
+*REMOVED*AiDotNet.NeuralNetworks.Tabular.GANDALFRegression<T>.ComputeMAELoss(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! predictions, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! targets) -> T
+*REMOVED*AiDotNet.NeuralNetworks.Tabular.GANDALFRegression<T>.ComputeMSELoss(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! predictions, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! targets) -> T
+*REMOVED*AiDotNet.NeuralNetworks.Tabular.GANDALFRegression<T>.ComputeR2Score(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! features, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! targets) -> T
+*REMOVED*AiDotNet.NeuralNetworks.Tabular.GANDALFRegression<T>.ComputeRMSE(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! features, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! targets) -> T
+*REMOVED*AiDotNet.NeuralNetworks.Tabular.GANDALFRegression<T>.Forward(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! features) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*AiDotNet.NeuralNetworks.Tabular.GANDALFRegression<T>.GANDALFRegression() -> void
+*REMOVED*AiDotNet.NeuralNetworks.Tabular.GANDALFRegression<T>.GANDALFRegression(int numFeatures, int outputDimension = 1, AiDotNet.Models.Options.GANDALFOptions<T>? options = null) -> void
+*REMOVED*AiDotNet.NeuralNetworks.Tabular.GANDALFRegression<T>.OutputDimension.get -> int
+*REMOVED*AiDotNet.NeuralNetworks.Tabular.GANDALFRegression<T>.Predict(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! features) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*AiDotNet.NeuralNetworks.Tabular.GANDALFRegression<T>.TrainStep(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! features, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! targets, T learningRate) -> T
+*REMOVED*override AiDotNet.NeuralNetworks.Tabular.GANDALFRegression<T>.ResetState() -> void
+*REMOVED*override AiDotNet.NeuralNetworks.Tabular.GANDALFRegression<T>.UpdateParameters(T learningRate) -> void
+*REMOVED*AiDotNet.Models.Options.GANDALFOptions<T>.GatingHiddenDimension.get -> int
+*REMOVED*AiDotNet.Models.Options.GANDALFOptions<T>.GatingHiddenDimension.set -> void
+*REMOVED*AiDotNet.Models.Options.GANDALFOptions<T>.LeafDimension.get -> int
+*REMOVED*AiDotNet.Models.Options.GANDALFOptions<T>.LeafDimension.set -> void
+*REMOVED*AiDotNet.Models.Options.GANDALFOptions<T>.NumGatingLayers.get -> int
+*REMOVED*AiDotNet.Models.Options.GANDALFOptions<T>.NumGatingLayers.set -> void
+*REMOVED*AiDotNet.Models.Options.GANDALFOptions<T>.NumTrees.get -> int
+*REMOVED*AiDotNet.Models.Options.GANDALFOptions<T>.NumTrees.set -> void
+*REMOVED*AiDotNet.Models.Options.GANDALFOptions<T>.Temperature.get -> double
+*REMOVED*AiDotNet.Models.Options.GANDALFOptions<T>.Temperature.set -> void
+*REMOVED*AiDotNet.Models.Options.GANDALFOptions<T>.TreeDepth.get -> int
+*REMOVED*AiDotNet.Models.Options.GANDALFOptions<T>.TreeDepth.set -> void
+*REMOVED*AiDotNet.Models.Options.GANDALFOptions<T>.UseBatchNorm.get -> bool
+*REMOVED*AiDotNet.Models.Options.GANDALFOptions<T>.UseBatchNorm.set -> void
+*REMOVED*AiDotNet.Models.Options.GANDALFOptions<T>.WeightDecay.get -> double
+*REMOVED*AiDotNet.Models.Options.GANDALFOptions<T>.WeightDecay.set -> void
+*REMOVED*AiDotNet.NeuralNetworks.Layers.GandalfGFLULayer<T>.GandalfGFLULayer(int numFeatures, int numStages = 6) -> void
+*REMOVED*AiDotNet.NeuralNetworks.Tabular.GANDALFNetwork<T>.NumTrees.get -> int
+*REMOVED*AiDotNet.NeuralNetworks.Tabular.GANDALFNetwork<T>.TreeDepth.get -> int
+*REMOVED*override AiDotNet.NeuralNetworks.Layers.GandalfGFLULayer<T>.UpdateParameters(T learningRate) -> void
+AiDotNet.Models.Options.GANDALFOptions<T>.NumStages.get -> int
+AiDotNet.Models.Options.GANDALFOptions<T>.NumStages.set -> void
+AiDotNet.Models.Options.GANDALFOptions<T>.InitialFeatureSparsity.get -> double
+AiDotNet.Models.Options.GANDALFOptions<T>.InitialFeatureSparsity.set -> void
+AiDotNet.Models.Options.GANDALFOptions<T>.LearnSparsity.get -> bool
+AiDotNet.Models.Options.GANDALFOptions<T>.LearnSparsity.set -> void
+AiDotNet.Models.Options.GANDALFOptions<T>.UseInputBatchNorm.get -> bool
+AiDotNet.Models.Options.GANDALFOptions<T>.UseInputBatchNorm.set -> void
+AiDotNet.Models.Options.GANDALFOptions<T>.VirtualBatchSize.get -> int?
+AiDotNet.Models.Options.GANDALFOptions<T>.VirtualBatchSize.set -> void
+AiDotNet.Models.Options.GANDALFOptions<T>.CategoricalEmbeddingDimensions.get -> int[]?
+AiDotNet.Models.Options.GANDALFOptions<T>.CategoricalEmbeddingDimensions.set -> void
+AiDotNet.Models.Options.GANDALFOptions<T>.EmbeddingDropoutRate.get -> double
+AiDotNet.Models.Options.GANDALFOptions<T>.EmbeddingDropoutRate.set -> void
+AiDotNet.Models.Options.GANDALFOptions<T>.StartFromTargetMean.get -> bool
+AiDotNet.Models.Options.GANDALFOptions<T>.StartFromTargetMean.set -> void
+AiDotNet.Models.Options.GANDALFOptions<T>.LearningRate.get -> double
+AiDotNet.Models.Options.GANDALFOptions<T>.LearningRate.set -> void
+AiDotNet.Models.Options.GANDALFOptions<T>.GANDALFOptions(AiDotNet.Models.Options.GANDALFOptions<T>! other) -> void
+AiDotNet.Models.Options.GANDALFOptions<T>.Clone() -> AiDotNet.Models.Options.GANDALFOptions<T>!
+override AiDotNet.Models.Options.GANDALFOptions<T>.Validate(int columnCount) -> void
+AiDotNet.NeuralNetworks.Tabular.GANDALFNetwork<T>.NumStages.get -> int
+override AiDotNet.NeuralNetworks.Tabular.GANDALFNetwork<T>.OnTrainingStepStarting(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! target) -> void
+override AiDotNet.NeuralNetworks.Tabular.GANDALFNetwork<T>.TrainWithGradientAccumulation(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! target, int batchSize) -> void
+static AiDotNet.Helpers.LayerHelper<T>.CreateDefaultGANDALFLayers(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, AiDotNet.Models.Options.GANDALFOptions<T>? options = null) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
+AiDotNet.NeuralNetworks.Layers.GandalfGFLULayer<T>.GandalfGFLULayer(int numFeatures, int numStages = 6, double dropoutRate = 0, double initialFeatureSparsity = 0.3, bool learnSparsity = true) -> void
+AiDotNet.NeuralNetworks.Layers.TabularFeatureEncoderLayer<T>
+AiDotNet.NeuralNetworks.Layers.TabularFeatureEncoderLayer<T>.TabularFeatureEncoderLayer(int columnCount, int[]? categoricalColumns = null, int[]? categoricalCardinalities = null, int[]? embeddingDimensions = null, bool normalizeNumbers = true, int virtualBatchSize = 0, double dropoutRate = 0) -> void
+AiDotNet.NeuralNetworks.Layers.TabularFeatureEncoderLayer<T>.OutputAxesFor(int inputRank) -> System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.OutputAxisContract>?
+AiDotNet.NeuralNetworks.Layers.OutputOffsetLayer<T>
+AiDotNet.NeuralNetworks.Layers.OutputOffsetLayer<T>.OutputOffsetLayer(int outputCount) -> void
+override AiDotNet.NeuralNetworks.Layers.OutputOffsetLayer<T>.IsShapePreserving.get -> bool
+AiDotNet.NeuralNetworks.Layers.OutputOffsetLayer<T>.OutputAxesFor(int inputRank) -> System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.OutputAxisContract>?
+override AiDotNet.NeuralNetworks.Layers.OutputOffsetLayer<T>.AppendDeclaredParameterComponents(System.Collections.Generic.List<AiDotNet.NeuralNetworks.Layers.LayerBase<T>.DeclaredParameterComponent>! components) -> void
+override AiDotNet.NeuralNetworks.Layers.OutputOffsetLayer<T>.DeclaredParameterTensors() -> System.Collections.Generic.IReadOnlyList<(AiDotNet.Tensors.LinearAlgebra.Tensor<T>? Tensor, AiDotNet.Tensors.Engines.PersistentTensorRole Role)>!
+override AiDotNet.NeuralNetworks.Layers.OutputOffsetLayer<T>.ForwardTraced(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.NeuralNetworks.Layers.OutputOffsetLayer<T>.GetTrainableParameters() -> System.Collections.Generic.IReadOnlyList<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!
+override AiDotNet.NeuralNetworks.Layers.OutputOffsetLayer<T>.GetTrainableParametersUnmaterialized() -> System.Collections.Generic.IReadOnlyList<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!
+override AiDotNet.NeuralNetworks.Layers.OutputOffsetLayer<T>.HasCompleteConstructionObjectState.get -> bool
+override AiDotNet.NeuralNetworks.Layers.OutputOffsetLayer<T>.ResetState() -> void
+override AiDotNet.NeuralNetworks.Layers.OutputOffsetLayer<T>.ReturnPooledParameters() -> void
+override AiDotNet.NeuralNetworks.Layers.OutputOffsetLayer<T>.SetTrainableParameters(System.Collections.Generic.IReadOnlyList<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>! parameters) -> void
+override AiDotNet.NeuralNetworks.Layers.OutputOffsetLayer<T>.SupportsTraining.get -> bool
+override AiDotNet.NeuralNetworks.Layers.OutputOffsetLayer<T>.WriteConstructionObjects(System.Collections.Generic.Dictionary<string!, object!>! __values) -> void
+override AiDotNet.NeuralNetworks.Layers.OutputOffsetLayer<T>.WriteConstructionState(System.Collections.Generic.Dictionary<string!, string!>! __metadata) -> void
+override AiDotNet.NeuralNetworks.Layers.OutputOffsetLayer<T>.ZeroGrad() -> void
+virtual AiDotNet.NeuralNetworks.Layers.OutputOffsetLayer<T>.GetParameterRoles() -> System.Collections.Generic.Dictionary<string!, string!>!
+override AiDotNet.NeuralNetworks.Layers.TabularFeatureEncoderLayer<T>.AppendDeclaredParameterComponents(System.Collections.Generic.List<AiDotNet.NeuralNetworks.Layers.LayerBase<T>.DeclaredParameterComponent>! components) -> void
+override AiDotNet.NeuralNetworks.Layers.TabularFeatureEncoderLayer<T>.EnsureInitialized() -> void
+override AiDotNet.NeuralNetworks.Layers.TabularFeatureEncoderLayer<T>.ForwardTraced(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.NeuralNetworks.Layers.TabularFeatureEncoderLayer<T>.GetSubLayers() -> System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.ILayer<T>!>!
+override AiDotNet.NeuralNetworks.Layers.TabularFeatureEncoderLayer<T>.HasCompleteConstructionObjectState.get -> bool
+override AiDotNet.NeuralNetworks.Layers.TabularFeatureEncoderLayer<T>.HasDeclaredSubLayerStructure.get -> bool
+override AiDotNet.NeuralNetworks.Layers.TabularFeatureEncoderLayer<T>.ResetState() -> void
+override AiDotNet.NeuralNetworks.Layers.TabularFeatureEncoderLayer<T>.SupportsTraining.get -> bool
+override AiDotNet.NeuralNetworks.Layers.TabularFeatureEncoderLayer<T>.WriteConstructionObjects(System.Collections.Generic.Dictionary<string!, object!>! __values) -> void
+override AiDotNet.NeuralNetworks.Layers.TabularFeatureEncoderLayer<T>.WriteConstructionState(System.Collections.Generic.Dictionary<string!, string!>! __metadata) -> void
 override AiDotNet.TextToSpeech.CodecBased.Zonos<T>.Synthesize(string! text) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
 AiDotNet.TextToSpeech.CodecBased.Zonos<T>.Generate(string! text, double[]? speaker, int[,]? audioPrefix = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
 override AiDotNet.TextToSpeech.Vocoders.APNet2<T>.AdversarialTerms(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! generated, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! real) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
@@ -21673,6 +22013,81 @@ override AiDotNet.Video.FrameInterpolation.XVFI<T>.RegisterComponents() -> void
 override AiDotNet.Video.FrameInterpolation.XVFI<T>.ResolveLazyLayerShapes() -> void
 override AiDotNet.Video.FrameInterpolation.XVFI<T>.SupportsFusedCompiledTraining.get -> bool
 override AiDotNet.Video.FrameInterpolation.XVFI<T>.SupportsParameterMutation.get -> bool
+AiDotNet.Kernels.IColumnKernel<T>
+AiDotNet.Kernels.IColumnKernel<T>.SelectColumns(int[]! active, int inputFeatures) -> AiDotNet.Interfaces.IKernelFunction<T>!
+AiDotNet.Models.Results.AiModelResult<T, TInput, TOutput>.EagerTrainingReason.get -> string?
+AiDotNet.Models.Results.AiModelResult<T, TInput, TOutput>.EagerTrainingStepCount.get -> int
+*REMOVED*virtual AiDotNet.NeuralNetworks.NeuralNetworkBase<T>.TrainBatchGpuDeferred(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! target, AiDotNet.Interfaces.IGpuOptimizerConfig! config, AiDotNet.Tensors.Engines.Gpu.GpuExecutionOptions? options = null) -> T
+*REMOVED*virtual AiDotNet.NeuralNetworks.NeuralNetworkBase<T>.TrainBatchGpuDeferredAsync(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! target, AiDotNet.Interfaces.IGpuOptimizerConfig! config, AiDotNet.Tensors.Engines.Gpu.GpuExecutionOptions? options = null, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<T>!
+*REMOVED*abstract AiDotNet.GaussianProcesses.GaussianProcessBase<T>.Fit(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! X, AiDotNet.Tensors.LinearAlgebra.Vector<T>! y) -> void
+*REMOVED*abstract AiDotNet.GaussianProcesses.GaussianProcessBase<T>.Predict(AiDotNet.Tensors.LinearAlgebra.Vector<T>! x) -> (T mean, T variance)
+*REMOVED*override AiDotNet.GaussianProcesses.DeepGaussianProcess<T>.Fit(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! X, AiDotNet.Tensors.LinearAlgebra.Vector<T>! y) -> void
+*REMOVED*override AiDotNet.GaussianProcesses.DeepGaussianProcess<T>.Predict(AiDotNet.Tensors.LinearAlgebra.Vector<T>! x) -> (T mean, T variance)
+*REMOVED*override AiDotNet.GaussianProcesses.GPWithMCMC<T>.Fit(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! X, AiDotNet.Tensors.LinearAlgebra.Vector<T>! y) -> void
+*REMOVED*override AiDotNet.GaussianProcesses.GPWithMCMC<T>.Predict(AiDotNet.Tensors.LinearAlgebra.Vector<T>! x) -> (T mean, T variance)
+*REMOVED*override AiDotNet.GaussianProcesses.HeteroscedasticGaussianProcess<T>.Fit(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! X, AiDotNet.Tensors.LinearAlgebra.Vector<T>! y) -> void
+*REMOVED*override AiDotNet.GaussianProcesses.HeteroscedasticGaussianProcess<T>.Predict(AiDotNet.Tensors.LinearAlgebra.Vector<T>! x) -> (T mean, T variance)
+*REMOVED*override AiDotNet.GaussianProcesses.MultiOutputGaussianProcess<T>.Fit(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! X, AiDotNet.Tensors.LinearAlgebra.Vector<T>! y) -> void
+*REMOVED*override AiDotNet.GaussianProcesses.MultiOutputGaussianProcess<T>.Predict(AiDotNet.Tensors.LinearAlgebra.Vector<T>! x) -> (T mean, T variance)
+*REMOVED*override AiDotNet.GaussianProcesses.MultiTaskGaussianProcess<T>.Fit(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! X, AiDotNet.Tensors.LinearAlgebra.Vector<T>! y) -> void
+*REMOVED*override AiDotNet.GaussianProcesses.MultiTaskGaussianProcess<T>.Predict(AiDotNet.Tensors.LinearAlgebra.Vector<T>! x) -> (T mean, T variance)
+*REMOVED*override AiDotNet.GaussianProcesses.SparseGaussianProcess<T>.Fit(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! X, AiDotNet.Tensors.LinearAlgebra.Vector<T>! y) -> void
+*REMOVED*override AiDotNet.GaussianProcesses.SparseGaussianProcess<T>.Predict(AiDotNet.Tensors.LinearAlgebra.Vector<T>! x) -> (T mean, T variance)
+*REMOVED*override AiDotNet.GaussianProcesses.SparseVariationalGaussianProcess<T>.Fit(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! X, AiDotNet.Tensors.LinearAlgebra.Vector<T>! y) -> void
+*REMOVED*override AiDotNet.GaussianProcesses.SparseVariationalGaussianProcess<T>.Predict(AiDotNet.Tensors.LinearAlgebra.Vector<T>! x) -> (T mean, T variance)
+*REMOVED*override AiDotNet.GaussianProcesses.StandardGaussianProcess<T>.Fit(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! X, AiDotNet.Tensors.LinearAlgebra.Vector<T>! y) -> void
+*REMOVED*override AiDotNet.GaussianProcesses.StandardGaussianProcess<T>.Predict(AiDotNet.Tensors.LinearAlgebra.Vector<T>! x) -> (T mean, T variance)
+*REMOVED*override AiDotNet.GaussianProcesses.StudentTGaussianProcess<T>.Fit(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! X, AiDotNet.Tensors.LinearAlgebra.Vector<T>! y) -> void
+*REMOVED*override AiDotNet.GaussianProcesses.StudentTGaussianProcess<T>.Predict(AiDotNet.Tensors.LinearAlgebra.Vector<T>! x) -> (T mean, T variance)
+*REMOVED*override AiDotNet.GaussianProcesses.VariationalGaussianProcess<T>.Fit(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! X, AiDotNet.Tensors.LinearAlgebra.Vector<T>! y) -> void
+*REMOVED*override AiDotNet.GaussianProcesses.VariationalGaussianProcess<T>.Predict(AiDotNet.Tensors.LinearAlgebra.Vector<T>! x) -> (T mean, T variance)
+*REMOVED*AiDotNet.Finance.Volatility.ClassicalVolatilityModelBase<T>.GetActiveFeatureIndices() -> System.Collections.Generic.IEnumerable<int>!
+*REMOVED*AiDotNet.Finance.Volatility.ClassicalVolatilityModelBase<T>.IsFeatureUsed(int featureIndex) -> bool
+*REMOVED*AiDotNet.Finance.Volatility.ClassicalVolatilityModelBase<T>.SetActiveFeatureIndices(System.Collections.Generic.IEnumerable<int>! featureIndices) -> void
+*REMOVED*AiDotNet.ModelLoading.Pretrained.OnnxFullModelAdapter<T>.GetActiveFeatureIndices() -> System.Collections.Generic.IEnumerable<int>!
+*REMOVED*AiDotNet.ModelLoading.Pretrained.OnnxFullModelAdapter<T>.IsFeatureUsed(int featureIndex) -> bool
+*REMOVED*AiDotNet.ModelLoading.Pretrained.OnnxFullModelAdapter<T>.SetActiveFeatureIndices(System.Collections.Generic.IEnumerable<int>! featureIndices) -> void
+*REMOVED*virtual AiDotNet.Diffusion.DiffusionModelBase<T>.GetActiveFeatureIndices() -> System.Collections.Generic.IEnumerable<int>!
+*REMOVED*virtual AiDotNet.Diffusion.DiffusionModelBase<T>.IsFeatureUsed(int featureIndex) -> bool
+*REMOVED*virtual AiDotNet.Diffusion.DiffusionModelBase<T>.SetActiveFeatureIndices(System.Collections.Generic.IEnumerable<int>! featureIndices) -> void
+*REMOVED*virtual AiDotNet.Diffusion.NoisePredictors.NoisePredictorBase<T>.GetActiveFeatureIndices() -> System.Collections.Generic.IEnumerable<int>!
+*REMOVED*virtual AiDotNet.Diffusion.NoisePredictors.NoisePredictorBase<T>.IsFeatureUsed(int featureIndex) -> bool
+*REMOVED*virtual AiDotNet.Diffusion.NoisePredictors.NoisePredictorBase<T>.SetActiveFeatureIndices(System.Collections.Generic.IEnumerable<int>! featureIndices) -> void
+*REMOVED*virtual AiDotNet.Diffusion.VAE.VAEModelBase<T>.GetActiveFeatureIndices() -> System.Collections.Generic.IEnumerable<int>!
+*REMOVED*virtual AiDotNet.Diffusion.VAE.VAEModelBase<T>.IsFeatureUsed(int featureIndex) -> bool
+*REMOVED*virtual AiDotNet.Diffusion.VAE.VAEModelBase<T>.SetActiveFeatureIndices(System.Collections.Generic.IEnumerable<int>! featureIndices) -> void
+*REMOVED*virtual AiDotNet.ReinforcementLearning.Agents.ReinforcementLearningAgentBase<T>.GetActiveFeatureIndices() -> System.Collections.Generic.IEnumerable<int>!
+*REMOVED*virtual AiDotNet.ReinforcementLearning.Agents.ReinforcementLearningAgentBase<T>.IsFeatureUsed(int featureIndex) -> bool
+*REMOVED*virtual AiDotNet.ReinforcementLearning.Agents.ReinforcementLearningAgentBase<T>.SetActiveFeatureIndices(System.Collections.Generic.IEnumerable<int>! indices) -> void
+*REMOVED*override AiDotNet.NeuralNetworks.SuperNet<T>.SetActiveFeatureIndices(System.Collections.Generic.IEnumerable<int>! featureIndices) -> void
+AiDotNet.GaussianProcesses.GaussianProcessBase<T>.Fit(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! X, AiDotNet.Tensors.LinearAlgebra.Vector<T>! y) -> void
+AiDotNet.GaussianProcesses.GaussianProcessBase<T>.Predict(AiDotNet.Tensors.LinearAlgebra.Vector<T>! x) -> (T mean, T variance)
+abstract AiDotNet.GaussianProcesses.GaussianProcessBase<T>.FitCore(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! X, AiDotNet.Tensors.LinearAlgebra.Vector<T>! y) -> void
+abstract AiDotNet.GaussianProcesses.GaussianProcessBase<T>.PredictCore(AiDotNet.Tensors.LinearAlgebra.Vector<T>! x) -> (T mean, T variance)
+override AiDotNet.GaussianProcesses.GaussianProcessBase<T>.GetActiveFeatureIndices() -> System.Collections.Generic.IEnumerable<int>!
+override AiDotNet.GaussianProcesses.GaussianProcessBase<T>.IsFeatureUsed(int featureIndex) -> bool
+override AiDotNet.GaussianProcesses.GaussianProcessBase<T>.RegisterGeneratedState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
+override AiDotNet.GaussianProcesses.GaussianProcessBase<T>.SetActiveFeatureIndices(System.Collections.Generic.IEnumerable<int>! featureIndices) -> void
+override AiDotNet.GaussianProcesses.DeepGaussianProcess<T>.FitCore(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! X, AiDotNet.Tensors.LinearAlgebra.Vector<T>! y) -> void
+override AiDotNet.GaussianProcesses.DeepGaussianProcess<T>.PredictCore(AiDotNet.Tensors.LinearAlgebra.Vector<T>! x) -> (T mean, T variance)
+override AiDotNet.GaussianProcesses.GPWithMCMC<T>.FitCore(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! X, AiDotNet.Tensors.LinearAlgebra.Vector<T>! y) -> void
+override AiDotNet.GaussianProcesses.GPWithMCMC<T>.PredictCore(AiDotNet.Tensors.LinearAlgebra.Vector<T>! x) -> (T mean, T variance)
+override AiDotNet.GaussianProcesses.HeteroscedasticGaussianProcess<T>.FitCore(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! X, AiDotNet.Tensors.LinearAlgebra.Vector<T>! y) -> void
+override AiDotNet.GaussianProcesses.HeteroscedasticGaussianProcess<T>.PredictCore(AiDotNet.Tensors.LinearAlgebra.Vector<T>! x) -> (T mean, T variance)
+override AiDotNet.GaussianProcesses.MultiOutputGaussianProcess<T>.FitCore(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! X, AiDotNet.Tensors.LinearAlgebra.Vector<T>! y) -> void
+override AiDotNet.GaussianProcesses.MultiOutputGaussianProcess<T>.PredictCore(AiDotNet.Tensors.LinearAlgebra.Vector<T>! x) -> (T mean, T variance)
+override AiDotNet.GaussianProcesses.MultiTaskGaussianProcess<T>.FitCore(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! X, AiDotNet.Tensors.LinearAlgebra.Vector<T>! y) -> void
+override AiDotNet.GaussianProcesses.MultiTaskGaussianProcess<T>.PredictCore(AiDotNet.Tensors.LinearAlgebra.Vector<T>! x) -> (T mean, T variance)
+override AiDotNet.GaussianProcesses.SparseGaussianProcess<T>.FitCore(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! X, AiDotNet.Tensors.LinearAlgebra.Vector<T>! y) -> void
+override AiDotNet.GaussianProcesses.SparseGaussianProcess<T>.PredictCore(AiDotNet.Tensors.LinearAlgebra.Vector<T>! x) -> (T mean, T variance)
+override AiDotNet.GaussianProcesses.SparseVariationalGaussianProcess<T>.FitCore(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! X, AiDotNet.Tensors.LinearAlgebra.Vector<T>! y) -> void
+override AiDotNet.GaussianProcesses.SparseVariationalGaussianProcess<T>.PredictCore(AiDotNet.Tensors.LinearAlgebra.Vector<T>! x) -> (T mean, T variance)
+override AiDotNet.GaussianProcesses.StandardGaussianProcess<T>.FitCore(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! X, AiDotNet.Tensors.LinearAlgebra.Vector<T>! y) -> void
+override AiDotNet.GaussianProcesses.StandardGaussianProcess<T>.PredictCore(AiDotNet.Tensors.LinearAlgebra.Vector<T>! x) -> (T mean, T variance)
+override AiDotNet.GaussianProcesses.StudentTGaussianProcess<T>.FitCore(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! X, AiDotNet.Tensors.LinearAlgebra.Vector<T>! y) -> void
+override AiDotNet.GaussianProcesses.StudentTGaussianProcess<T>.PredictCore(AiDotNet.Tensors.LinearAlgebra.Vector<T>! x) -> (T mean, T variance)
+override AiDotNet.GaussianProcesses.VariationalGaussianProcess<T>.FitCore(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! X, AiDotNet.Tensors.LinearAlgebra.Vector<T>! y) -> void
+override AiDotNet.GaussianProcesses.VariationalGaussianProcess<T>.PredictCore(AiDotNet.Tensors.LinearAlgebra.Vector<T>! x) -> (T mean, T variance)
 static AiDotNet.Video.Options.XVFIOptions.Vimeo() -> AiDotNet.Video.Options.XVFIOptions!
 *REMOVED*AiDotNet.Video.Options.XVFIOptions.DropoutRate.get -> double
 *REMOVED*AiDotNet.Video.Options.XVFIOptions.DropoutRate.set -> void
@@ -22157,6 +22572,174 @@ AiDotNet.ReinforcementLearning.Policies.DeterministicPolicy<T>.DeterministicPoli
 AiDotNet.ReinforcementLearning.Policies.DiscretePolicy<T>.DiscretePolicy(AiDotNet.Interfaces.INeuralNetwork<T>! policyNetwork, AiDotNet.ReinforcementLearning.Policies.DiscretePolicyOptions<T>! options) -> void
 AiDotNet.ReinforcementLearning.Policies.MixedPolicy<T>.MixedPolicy(AiDotNet.Interfaces.INeuralNetwork<T>! discreteNetwork, AiDotNet.Interfaces.INeuralNetwork<T>! continuousNetwork, AiDotNet.ReinforcementLearning.Policies.MixedPolicyOptions<T>! options) -> void
 AiDotNet.ReinforcementLearning.Policies.MultiModalPolicy<T>.MultiModalPolicy(AiDotNet.Interfaces.INeuralNetwork<T>! policyNetwork, AiDotNet.ReinforcementLearning.Policies.MultiModalPolicyOptions<T>! options) -> void
+override AiDotNet.Classification.TimeSeries.RocketClassifier<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
+AiDotNet.Models.Options.ExponentialSmoothingOptions<T>.FitHorizon.get -> int
+AiDotNet.Models.Options.ExponentialSmoothingOptions<T>.Seasonality.get -> AiDotNet.Enums.SeasonalComponent?
+*REMOVED*AiDotNet.Models.Options.DynamicRegressionWithARIMAErrorsOptions<T>.DecompositionType.get -> AiDotNet.Enums.MatrixDecompositionType
+*REMOVED*AiDotNet.Models.Options.DynamicRegressionWithARIMAErrorsOptions<T>.DecompositionType.set -> void
+*REMOVED*AiDotNet.Models.Options.DynamicRegressionWithARIMAErrorsOptions<T>.ExternalRegressors.get -> int
+*REMOVED*AiDotNet.Models.Options.DynamicRegressionWithARIMAErrorsOptions<T>.ExternalRegressors.set -> void
+override AiDotNet.TimeSeries.DynamicRegressionWithARIMAErrors<T>.DeserializeCore(System.IO.BinaryReader! reader) -> void
+override AiDotNet.TimeSeries.DynamicRegressionWithARIMAErrors<T>.Forecast(AiDotNet.Tensors.LinearAlgebra.Vector<T>! history, int steps) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
+override AiDotNet.TimeSeries.DynamicRegressionWithARIMAErrors<T>.SerializeCore(System.IO.BinaryWriter! writer) -> void
+AiDotNet.Enums.TrendComponent
+AiDotNet.Enums.TrendComponent.None = 0 -> AiDotNet.Enums.TrendComponent
+AiDotNet.Enums.TrendComponent.Additive = 1 -> AiDotNet.Enums.TrendComponent
+AiDotNet.Enums.TrendComponent.Multiplicative = 2 -> AiDotNet.Enums.TrendComponent
+AiDotNet.TimeSeries.TimeSeriesFitStatistics
+AiDotNet.TimeSeries.TimeSeriesFitStatistics.LogLikelihood.get -> double
+AiDotNet.TimeSeries.TimeSeriesFitStatistics.Aic.get -> double
+AiDotNet.TimeSeries.TimeSeriesFitStatistics.Aicc.get -> double
+AiDotNet.TimeSeries.TimeSeriesFitStatistics.Bic.get -> double
+AiDotNet.TimeSeries.TimeSeriesFitStatistics.Hqic.get -> double
+AiDotNet.Models.Options.ExponentialSmoothingOptions<T>.TrendComponent.get -> AiDotNet.Enums.TrendComponent
+AiDotNet.Models.Options.ExponentialSmoothingOptions<T>.TrendComponent.set -> void
+AiDotNet.Models.Options.ExponentialSmoothingOptions<T>.DampedTrend.get -> bool
+AiDotNet.Models.Options.ExponentialSmoothingOptions<T>.DampedTrend.set -> void
+AiDotNet.Models.Options.ExponentialSmoothingOptions<T>.UseBoxCox.get -> bool
+AiDotNet.Models.Options.ExponentialSmoothingOptions<T>.UseBoxCox.set -> void
+AiDotNet.Models.Options.ExponentialSmoothingOptions<T>.BoxCoxLambda.get -> double?
+AiDotNet.Models.Options.ExponentialSmoothingOptions<T>.BoxCoxLambda.set -> void
+AiDotNet.TimeSeries.ExponentialSmoothingModel<T>.GetFitStatistics() -> AiDotNet.TimeSeries.TimeSeriesFitStatistics!
+AiDotNet.TimeSeries.ExponentialSmoothingModel<T>.PredictWithIntervals(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! input, double confidence = 0.95) -> (AiDotNet.Tensors.LinearAlgebra.Vector<T>! Predictions, AiDotNet.Tensors.LinearAlgebra.Vector<T>! LowerBound, AiDotNet.Tensors.LinearAlgebra.Vector<T>! UpperBound)
+*REMOVED*AiDotNet.Models.Options.ExponentialSmoothingOptions<T>.UseTrend.get -> bool
+*REMOVED*AiDotNet.Models.Options.ExponentialSmoothingOptions<T>.UseTrend.set -> void
+*REMOVED*AiDotNet.Models.Options.ExponentialSmoothingOptions<T>.UseSeasonal.get -> bool
+*REMOVED*AiDotNet.Models.Options.ExponentialSmoothingOptions<T>.UseSeasonal.set -> void
+AiDotNet.Models.Options.ARIMAOptions<T>.ExogenousCount.get -> int
+AiDotNet.Models.Options.ARIMAOptions<T>.ExogenousCount.set -> void
+AiDotNet.TimeSeries.ARIMAModel<T>.GetFitStatistics() -> AiDotNet.TimeSeries.TimeSeriesFitStatistics!
+AiDotNet.TimeSeries.ARIMAModel<T>.PredictWithIntervals(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! input, double confidence = 0.95) -> (AiDotNet.Tensors.LinearAlgebra.Vector<T>! Predictions, AiDotNet.Tensors.LinearAlgebra.Vector<T>! LowerBound, AiDotNet.Tensors.LinearAlgebra.Vector<T>! UpperBound)
+AiDotNet.Models.Options.SARIMAOptions<T>.ExogenousCount.get -> int
+AiDotNet.Models.Options.SARIMAOptions<T>.ExogenousCount.set -> void
+AiDotNet.TimeSeries.SARIMAModel<T>.GetFitStatistics() -> AiDotNet.TimeSeries.TimeSeriesFitStatistics!
+AiDotNet.TimeSeries.SARIMAModel<T>.PredictWithIntervals(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! input, double confidence = 0.95) -> (AiDotNet.Tensors.LinearAlgebra.Vector<T>! Predictions, AiDotNet.Tensors.LinearAlgebra.Vector<T>! LowerBound, AiDotNet.Tensors.LinearAlgebra.Vector<T>! UpperBound)
+*REMOVED*AiDotNet.Models.Options.ARIMAOptions<T>.FitIntercept.get -> bool
+*REMOVED*AiDotNet.Models.Options.ARIMAOptions<T>.FitIntercept.set -> void
+*REMOVED*AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.ApplyTransformation.get -> bool
+*REMOVED*AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.ApplyTransformation.set -> void
+*REMOVED*AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.ComputePredictionIntervals.get -> bool
+*REMOVED*AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.ComputePredictionIntervals.set -> void
+*REMOVED*AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.DailySeasonality.get -> bool
+*REMOVED*AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.ForecastHorizon.get -> int
+*REMOVED*AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.ForecastHorizon.set -> void
+*REMOVED*AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.FourierOrder.get -> int
+*REMOVED*AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.FourierOrder.set -> void
+*REMOVED*AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.Holidays.get -> System.Collections.Generic.List<System.DateTime>!
+*REMOVED*AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.InitialChangepointValue.get -> double
+*REMOVED*AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.InitialChangepointValue.set -> void
+*REMOVED*AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.InitialTrendValue.get -> double
+*REMOVED*AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.InitialTrendValue.set -> void
+*REMOVED*AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.OptimizeParameters.get -> bool
+*REMOVED*AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.OptimizeParameters.set -> void
+*REMOVED*AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.Optimizer.get -> AiDotNet.Interfaces.IOptimizer<T, AiDotNet.Tensors.LinearAlgebra.Matrix<T>!, AiDotNet.Tensors.LinearAlgebra.Vector<T>!>?
+*REMOVED*AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.Optimizer.set -> void
+*REMOVED*AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.RegressorCount.get -> int
+*REMOVED*AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.RegressorCount.set -> void
+*REMOVED*AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.SeasonalPeriods.get -> System.Collections.Generic.List<int>!
+*REMOVED*AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.SeasonalPeriods.set -> void
+*REMOVED*AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.TransformPrediction.get -> System.Func<T, T>!
+*REMOVED*AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.TransformPrediction.set -> void
+*REMOVED*AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.WeeklySeasonality.get -> bool
+*REMOVED*AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.YearlySeasonality.get -> bool
+*REMOVED*AiDotNet.TimeSeries.ProphetModel<T, TInput, TOutput>.IsOptimized.get -> bool
+*REMOVED*override AiDotNet.TimeSeries.ProphetModel<T, TInput, TOutput>.ApplyParameters(AiDotNet.Tensors.LinearAlgebra.Vector<T>! parameters) -> void
+AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.Growth.get -> AiDotNet.Enums.ProphetGrowth
+AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.Growth.set -> void
+AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.Capacity.get -> double?
+AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.Capacity.set -> void
+AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.CapacityColumn.get -> int?
+AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.CapacityColumn.set -> void
+AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.Floor.get -> double
+AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.Floor.set -> void
+AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.FloorColumn.get -> int?
+AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.FloorColumn.set -> void
+AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.Scaling.get -> AiDotNet.Enums.ProphetScaling
+AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.Scaling.set -> void
+AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.ChangepointCount.get -> int
+AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.ChangepointCount.set -> void
+AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.ChangepointRange.get -> double
+AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.ChangepointRange.set -> void
+AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.YearlySeasonality.get -> bool?
+AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.WeeklySeasonality.get -> bool?
+AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.DailySeasonality.get -> bool?
+AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.ProphetOptions(AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>! other) -> void
+AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.YearlyFourierOrder.get -> int?
+AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.YearlyFourierOrder.set -> void
+AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.WeeklyFourierOrder.get -> int
+AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.WeeklyFourierOrder.set -> void
+AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.DailyFourierOrder.get -> int
+AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.DailyFourierOrder.set -> void
+AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.SeasonalityMode.get -> AiDotNet.Enums.ProphetComponentMode
+AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.SeasonalityMode.set -> void
+AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.Seasonalities.get -> System.Collections.Generic.List<AiDotNet.Models.Options.ProphetSeasonality!>!
+AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.Seasonalities.set -> void
+AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.Holidays.get -> System.Collections.Generic.List<AiDotNet.Models.Options.ProphetHoliday!>!
+AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.CountryHolidays.get -> string?
+AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.CountryHolidays.set -> void
+AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.HolidaysMode.get -> AiDotNet.Enums.ProphetComponentMode?
+AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.HolidaysMode.set -> void
+AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.Regressors.get -> System.Collections.Generic.List<AiDotNet.Models.Options.ProphetRegressor!>!
+AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.Regressors.set -> void
+AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.IncludeCurveUncertainty.get -> bool?
+AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.IncludeCurveUncertainty.set -> void
+AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.MatchProphetPredictions.get -> bool
+AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.MatchProphetPredictions.set -> void
+AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.McmcSamples.get -> int
+AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.McmcSamples.set -> void
+AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.UncertaintySamples.get -> int
+AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.UncertaintySamples.set -> void
+AiDotNet.Enums.ProphetGrowth
+AiDotNet.Enums.ProphetGrowth.Linear = 0 -> AiDotNet.Enums.ProphetGrowth
+AiDotNet.Enums.ProphetGrowth.Logistic = 1 -> AiDotNet.Enums.ProphetGrowth
+AiDotNet.Enums.ProphetGrowth.Flat = 2 -> AiDotNet.Enums.ProphetGrowth
+AiDotNet.Enums.ProphetComponentMode
+AiDotNet.Enums.ProphetComponentMode.Additive = 0 -> AiDotNet.Enums.ProphetComponentMode
+AiDotNet.Enums.ProphetComponentMode.Multiplicative = 1 -> AiDotNet.Enums.ProphetComponentMode
+AiDotNet.Enums.ProphetScaling
+AiDotNet.Enums.ProphetScaling.AbsMax = 0 -> AiDotNet.Enums.ProphetScaling
+AiDotNet.Enums.ProphetScaling.MinMax = 1 -> AiDotNet.Enums.ProphetScaling
+AiDotNet.Models.Options.ProphetSeasonality
+AiDotNet.Models.Options.ProphetSeasonality.ProphetSeasonality() -> void
+AiDotNet.Models.Options.ProphetSeasonality.Name.get -> string!
+AiDotNet.Models.Options.ProphetSeasonality.Name.set -> void
+AiDotNet.Models.Options.ProphetSeasonality.Period.get -> double
+AiDotNet.Models.Options.ProphetSeasonality.Period.set -> void
+AiDotNet.Models.Options.ProphetSeasonality.FourierOrder.get -> int
+AiDotNet.Models.Options.ProphetSeasonality.FourierOrder.set -> void
+AiDotNet.Models.Options.ProphetSeasonality.PriorScale.get -> double?
+AiDotNet.Models.Options.ProphetSeasonality.PriorScale.set -> void
+AiDotNet.Models.Options.ProphetSeasonality.Mode.get -> AiDotNet.Enums.ProphetComponentMode?
+AiDotNet.Models.Options.ProphetSeasonality.Mode.set -> void
+AiDotNet.Models.Options.ProphetSeasonality.ConditionColumn.get -> int?
+AiDotNet.Models.Options.ProphetSeasonality.ConditionColumn.set -> void
+AiDotNet.Models.Options.ProphetHoliday
+AiDotNet.Models.Options.ProphetHoliday.ProphetHoliday() -> void
+AiDotNet.Models.Options.ProphetHoliday.Name.get -> string!
+AiDotNet.Models.Options.ProphetHoliday.Name.set -> void
+AiDotNet.Models.Options.ProphetHoliday.Date.get -> System.DateTime
+AiDotNet.Models.Options.ProphetHoliday.Date.set -> void
+AiDotNet.Models.Options.ProphetHoliday.LowerWindow.get -> int
+AiDotNet.Models.Options.ProphetHoliday.LowerWindow.set -> void
+AiDotNet.Models.Options.ProphetHoliday.UpperWindow.get -> int
+AiDotNet.Models.Options.ProphetHoliday.UpperWindow.set -> void
+AiDotNet.Models.Options.ProphetHoliday.PriorScale.get -> double?
+AiDotNet.Models.Options.ProphetHoliday.PriorScale.set -> void
+AiDotNet.Models.Options.ProphetRegressor
+AiDotNet.Models.Options.ProphetRegressor.ProphetRegressor() -> void
+AiDotNet.Models.Options.ProphetRegressor.PriorScale.get -> double?
+AiDotNet.Models.Options.ProphetRegressor.PriorScale.set -> void
+AiDotNet.Models.Options.ProphetRegressor.Standardize.get -> bool?
+AiDotNet.Models.Options.ProphetRegressor.Standardize.set -> void
+AiDotNet.Models.Options.ProphetRegressor.Mode.get -> AiDotNet.Enums.ProphetComponentMode?
+AiDotNet.Models.Options.ProphetRegressor.Mode.set -> void
+override AiDotNet.TimeSeries.ProphetModel<T, TInput, TOutput>.SerializeCore(System.IO.BinaryWriter! writer) -> void
+override AiDotNet.TimeSeries.ProphetModel<T, TInput, TOutput>.DeserializeCore(System.IO.BinaryReader! reader) -> void
+override AiDotNet.TimeSeries.ARIMAModel<T>.OnParametersRestored() -> void
+override AiDotNet.TimeSeries.SARIMAModel<T>.OnParametersRestored() -> void
+override AiDotNet.TimeSeries.SARIMAModel<T>.Reset() -> void
+override AiDotNet.TimeSeries.ExponentialSmoothingModel<T>.ValidateTrainingInputs(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! x, AiDotNet.Tensors.LinearAlgebra.Vector<T>! y) -> void
+*REMOVED*override AiDotNet.TimeSeries.ProphetModel<T, TInput, TOutput>.OnParametersRestored() -> void
 AiDotNet.ReinforcementLearning.ReplayBuffers.PrioritizedReplayBuffer<T>.PrioritizedReplayBuffer(int capacity, int? seed = null) -> void
 override AiDotNet.Models.Options.AMSGradOptimizerOptions<T, TInput, TOutput>.MaxLearningRate.get -> double
 override AiDotNet.Models.Options.AMSGradOptimizerOptions<T, TInput, TOutput>.MaxLearningRate.set -> void
@@ -28901,10 +29484,6 @@ AiDotNet.Training.Memory.TrainingMemoryConfig.CheckpointingMode.set -> void
 AiDotNet.TimeSeries.DynamicRegressionWithARIMAErrors<T>.Forecast(AiDotNet.Tensors.LinearAlgebra.Vector<T>! history, AiDotNet.Tensors.LinearAlgebra.Matrix<T>! historyExogenous, AiDotNet.Tensors.LinearAlgebra.Matrix<T>! futureExogenous) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
 override AiDotNet.TimeSeries.ARIMAModel<T>.SerializeCore(System.IO.BinaryWriter! writer) -> void
 override AiDotNet.TimeSeries.ARIMAModel<T>.DeserializeCore(System.IO.BinaryReader! reader) -> void
-override AiDotNet.TimeSeries.ARIMAModel<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
-override AiDotNet.TimeSeries.ProphetModel<T, TInput, TOutput>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
-override AiDotNet.TimeSeries.ARIMAModel<T>.Reset() -> void
-override AiDotNet.TimeSeries.ProphetModel<T, TInput, TOutput>.Reset() -> void
 override AiDotNet.TimeSeries.SARIMAModel<T>.SerializeCore(System.IO.BinaryWriter! writer) -> void
 override AiDotNet.TimeSeries.SARIMAModel<T>.DeserializeCore(System.IO.BinaryReader! reader) -> void
 AiDotNet.Configuration.RLTrainingOptions<T>.RewardShapingDiscount.get -> double
@@ -32324,730 +32903,6 @@ static AiDotNet.Diffusion.Extensions.AiModelResultDiffusionExtensions.GenerateBa
 virtual AiDotNet.Diffusion.Audio.AudioLDMModel<T>.GenerateAudio(string! prompt, string? negativePrompt = null, double? durationSeconds = null, int? numInferenceSteps = null, double guidanceScale = 3.5, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
 *REMOVED*virtual AiDotNet.Diffusion.Audio.AudioLDM2Model<T>.GenerateAudio(string! prompt, string? negativePrompt = null, double? durationSeconds = null, int numInferenceSteps = 150, double guidanceScale = 4, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
 virtual AiDotNet.Diffusion.Audio.AudioLDM2Model<T>.GenerateAudio(string! prompt, string? negativePrompt = null, double? durationSeconds = null, int? numInferenceSteps = null, double guidanceScale = 4, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
-*REMOVED*AiDotNet.Models.Options.BetaRegressionOptions.Seed.get -> int?
-*REMOVED*AiDotNet.Models.Options.BetaRegressionOptions.Seed.set -> void
-*REMOVED*AiDotNet.Models.Options.DARTOptions.Seed.get -> int?
-*REMOVED*AiDotNet.Models.Options.DARTOptions.Seed.set -> void
-*REMOVED*AiDotNet.Models.Options.SuperLearnerOptions.Seed.get -> int?
-*REMOVED*AiDotNet.Models.Options.SuperLearnerOptions.Seed.set -> void
-*REMOVED*AiDotNet.Models.Options.ZeroInflatedRegressionOptions.Seed.get -> int?
-*REMOVED*AiDotNet.Models.Options.ZeroInflatedRegressionOptions.Seed.set -> void
-override AiDotNet.Regression.BetaRegression<T>.GetOptions() -> AiDotNet.Models.Options.ModelOptions!
-override AiDotNet.Regression.DARTRegression<T>.GetOptions() -> AiDotNet.Models.Options.ModelOptions!
-override AiDotNet.Regression.SuperLearner<T>.GetOptions() -> AiDotNet.Models.Options.ModelOptions!
-override AiDotNet.Regression.ZeroInflatedRegression<T>.GetOptions() -> AiDotNet.Models.Options.ModelOptions!
-*REMOVED*AiDotNet.Diffusion.StyleTransfer.UniVSTAdaInStylization<T>.UniVSTAdaInStylization(AiDotNet.Diffusion.StyleTransfer.UniVSTOptions? options = null) -> void
-*REMOVED*AiDotNet.Diffusion.StyleTransfer.UniVSTConsistentSmoothing<T>.UniVSTConsistentSmoothing(AiDotNet.Diffusion.StyleTransfer.UniVSTOptions? options = null) -> void
-*REMOVED*AiDotNet.Diffusion.StyleTransfer.UniVSTModel<T>.UniVSTModel(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>? architecture = null, AiDotNet.Models.Options.DiffusionModelOptions<T>? options = null, AiDotNet.Diffusion.StyleTransfer.UniVSTOptions? univstOptions = null, AiDotNet.Interfaces.INoiseScheduler<T>? scheduler = null, AiDotNet.Diffusion.NoisePredictors.UNetNoisePredictor<T>? predictor = null, AiDotNet.Diffusion.VAE.StandardVAE<T>? vae = null, AiDotNet.Interfaces.IConditioningModule<T>? conditioner = null, int? seed = null) -> void
-*REMOVED*AiDotNet.Diffusion.StyleTransfer.UniVSTModel<T>.UniVSTOptions.get -> AiDotNet.Diffusion.StyleTransfer.UniVSTOptions!
-*REMOVED*AiDotNet.Diffusion.StyleTransfer.UniVSTOptions
-*REMOVED*AiDotNet.Diffusion.StyleTransfer.UniVSTOptions.BetaAtRampEnd.get -> double
-*REMOVED*AiDotNet.Diffusion.StyleTransfer.UniVSTOptions.BetaAtRampEnd.set -> void
-*REMOVED*AiDotNet.Diffusion.StyleTransfer.UniVSTOptions.BetaAtRampStart.get -> double
-*REMOVED*AiDotNet.Diffusion.StyleTransfer.UniVSTOptions.BetaAtRampStart.set -> void
-*REMOVED*AiDotNet.Diffusion.StyleTransfer.UniVSTOptions.DdimSteps.get -> int
-*REMOVED*AiDotNet.Diffusion.StyleTransfer.UniVSTOptions.DdimSteps.set -> void
-*REMOVED*AiDotNet.Diffusion.StyleTransfer.UniVSTOptions.KeyValueAdaInEndFraction.get -> double
-*REMOVED*AiDotNet.Diffusion.StyleTransfer.UniVSTOptions.KeyValueAdaInEndFraction.set -> void
-*REMOVED*AiDotNet.Diffusion.StyleTransfer.UniVSTOptions.KeyValueAdaInStartFraction.get -> double
-*REMOVED*AiDotNet.Diffusion.StyleTransfer.UniVSTOptions.KeyValueAdaInStartFraction.set -> void
-*REMOVED*AiDotNet.Diffusion.StyleTransfer.UniVSTOptions.LatentAdaInEndFraction.get -> double
-*REMOVED*AiDotNet.Diffusion.StyleTransfer.UniVSTOptions.LatentAdaInEndFraction.set -> void
-*REMOVED*AiDotNet.Diffusion.StyleTransfer.UniVSTOptions.LatentAdaInStartFraction.get -> double
-*REMOVED*AiDotNet.Diffusion.StyleTransfer.UniVSTOptions.LatentAdaInStartFraction.set -> void
-*REMOVED*AiDotNet.Diffusion.StyleTransfer.UniVSTOptions.MaskAnchorHistory.get -> int
-*REMOVED*AiDotNet.Diffusion.StyleTransfer.UniVSTOptions.MaskAnchorHistory.set -> void
-*REMOVED*AiDotNet.Diffusion.StyleTransfer.UniVSTOptions.MaskDownsampleRate.get -> double
-*REMOVED*AiDotNet.Diffusion.StyleTransfer.UniVSTOptions.MaskDownsampleRate.set -> void
-*REMOVED*AiDotNet.Diffusion.StyleTransfer.UniVSTOptions.MaskFeatureTimestepFraction.get -> double
-*REMOVED*AiDotNet.Diffusion.StyleTransfer.UniVSTOptions.MaskFeatureTimestepFraction.set -> void
-*REMOVED*AiDotNet.Diffusion.StyleTransfer.UniVSTOptions.MaskFeatureUpBlockIndex.get -> int
-*REMOVED*AiDotNet.Diffusion.StyleTransfer.UniVSTOptions.MaskFeatureUpBlockIndex.set -> void
-*REMOVED*AiDotNet.Diffusion.StyleTransfer.UniVSTOptions.MaskMatchNeighbors.get -> int
-*REMOVED*AiDotNet.Diffusion.StyleTransfer.UniVSTOptions.MaskMatchNeighbors.set -> void
-*REMOVED*AiDotNet.Diffusion.StyleTransfer.UniVSTOptions.NumFrames.get -> int
-*REMOVED*AiDotNet.Diffusion.StyleTransfer.UniVSTOptions.NumFrames.set -> void
-*REMOVED*AiDotNet.Diffusion.StyleTransfer.UniVSTOptions.QueryBlendGamma.get -> double
-*REMOVED*AiDotNet.Diffusion.StyleTransfer.UniVSTOptions.QueryBlendGamma.set -> void
-*REMOVED*AiDotNet.Diffusion.StyleTransfer.UniVSTOptions.SmoothingEndFraction.get -> double
-*REMOVED*AiDotNet.Diffusion.StyleTransfer.UniVSTOptions.SmoothingEndFraction.set -> void
-*REMOVED*AiDotNet.Diffusion.StyleTransfer.UniVSTOptions.SmoothingHalfWindow.get -> int
-*REMOVED*AiDotNet.Diffusion.StyleTransfer.UniVSTOptions.SmoothingHalfWindow.set -> void
-*REMOVED*AiDotNet.Diffusion.StyleTransfer.UniVSTOptions.SmoothingStartFraction.get -> double
-*REMOVED*AiDotNet.Diffusion.StyleTransfer.UniVSTOptions.SmoothingStartFraction.set -> void
-*REMOVED*AiDotNet.Diffusion.StyleTransfer.UniVSTOptions.UniVSTOptions() -> void
-*REMOVED*AiDotNet.Diffusion.StyleTransfer.UniVSTOptions.Validate() -> void
-AiDotNet.Diffusion.StyleTransfer.UniVSTAdaInStylization<T>.UniVSTAdaInStylization(AiDotNet.Diffusion.StyleTransfer.UniVSTOptions<T>? options = null) -> void
-AiDotNet.Diffusion.StyleTransfer.UniVSTConsistentSmoothing<T>.UniVSTConsistentSmoothing(AiDotNet.Diffusion.StyleTransfer.UniVSTOptions<T>? options = null) -> void
-AiDotNet.Diffusion.StyleTransfer.UniVSTModel<T>.UniVSTModel(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>? architecture = null, AiDotNet.Diffusion.StyleTransfer.UniVSTOptions<T>? options = null, AiDotNet.Interfaces.INoiseScheduler<T>? scheduler = null, AiDotNet.Diffusion.NoisePredictors.UNetNoisePredictor<T>? predictor = null, AiDotNet.Diffusion.VAE.StandardVAE<T>? vae = null, AiDotNet.Interfaces.IConditioningModule<T>? conditioner = null, int? seed = null) -> void
-AiDotNet.Diffusion.StyleTransfer.UniVSTModel<T>.UniVSTOptions.get -> AiDotNet.Diffusion.StyleTransfer.UniVSTOptions<T>!
-AiDotNet.Diffusion.StyleTransfer.UniVSTOptions<T>
-AiDotNet.Diffusion.StyleTransfer.UniVSTOptions<T>.BetaAtRampEnd.get -> double
-AiDotNet.Diffusion.StyleTransfer.UniVSTOptions<T>.BetaAtRampEnd.set -> void
-AiDotNet.Diffusion.StyleTransfer.UniVSTOptions<T>.BetaAtRampStart.get -> double
-AiDotNet.Diffusion.StyleTransfer.UniVSTOptions<T>.BetaAtRampStart.set -> void
-AiDotNet.Diffusion.StyleTransfer.UniVSTOptions<T>.DdimSteps.get -> int
-AiDotNet.Diffusion.StyleTransfer.UniVSTOptions<T>.DdimSteps.set -> void
-AiDotNet.Diffusion.StyleTransfer.UniVSTOptions<T>.KeyValueAdaInEndFraction.get -> double
-AiDotNet.Diffusion.StyleTransfer.UniVSTOptions<T>.KeyValueAdaInEndFraction.set -> void
-AiDotNet.Diffusion.StyleTransfer.UniVSTOptions<T>.KeyValueAdaInStartFraction.get -> double
-AiDotNet.Diffusion.StyleTransfer.UniVSTOptions<T>.KeyValueAdaInStartFraction.set -> void
-AiDotNet.Diffusion.StyleTransfer.UniVSTOptions<T>.LatentAdaInEndFraction.get -> double
-AiDotNet.Diffusion.StyleTransfer.UniVSTOptions<T>.LatentAdaInEndFraction.set -> void
-AiDotNet.Diffusion.StyleTransfer.UniVSTOptions<T>.LatentAdaInStartFraction.get -> double
-AiDotNet.Diffusion.StyleTransfer.UniVSTOptions<T>.LatentAdaInStartFraction.set -> void
-AiDotNet.Diffusion.StyleTransfer.UniVSTOptions<T>.MaskAnchorHistory.get -> int
-AiDotNet.Diffusion.StyleTransfer.UniVSTOptions<T>.MaskAnchorHistory.set -> void
-AiDotNet.Diffusion.StyleTransfer.UniVSTOptions<T>.MaskDownsampleRate.get -> double
-AiDotNet.Diffusion.StyleTransfer.UniVSTOptions<T>.MaskDownsampleRate.set -> void
-AiDotNet.Diffusion.StyleTransfer.UniVSTOptions<T>.MaskFeatureTimestepFraction.get -> double
-AiDotNet.Diffusion.StyleTransfer.UniVSTOptions<T>.MaskFeatureTimestepFraction.set -> void
-AiDotNet.Diffusion.StyleTransfer.UniVSTOptions<T>.MaskFeatureUpBlockIndex.get -> int
-AiDotNet.Diffusion.StyleTransfer.UniVSTOptions<T>.MaskFeatureUpBlockIndex.set -> void
-AiDotNet.Diffusion.StyleTransfer.UniVSTOptions<T>.MaskMatchNeighbors.get -> int
-AiDotNet.Diffusion.StyleTransfer.UniVSTOptions<T>.MaskMatchNeighbors.set -> void
-AiDotNet.Diffusion.StyleTransfer.UniVSTOptions<T>.NumFrames.get -> int
-AiDotNet.Diffusion.StyleTransfer.UniVSTOptions<T>.NumFrames.set -> void
-AiDotNet.Diffusion.StyleTransfer.UniVSTOptions<T>.QueryBlendGamma.get -> double
-AiDotNet.Diffusion.StyleTransfer.UniVSTOptions<T>.QueryBlendGamma.set -> void
-AiDotNet.Diffusion.StyleTransfer.UniVSTOptions<T>.SmoothingEndFraction.get -> double
-AiDotNet.Diffusion.StyleTransfer.UniVSTOptions<T>.SmoothingEndFraction.set -> void
-AiDotNet.Diffusion.StyleTransfer.UniVSTOptions<T>.SmoothingHalfWindow.get -> int
-AiDotNet.Diffusion.StyleTransfer.UniVSTOptions<T>.SmoothingHalfWindow.set -> void
-AiDotNet.Diffusion.StyleTransfer.UniVSTOptions<T>.SmoothingStartFraction.get -> double
-AiDotNet.Diffusion.StyleTransfer.UniVSTOptions<T>.SmoothingStartFraction.set -> void
-AiDotNet.Diffusion.StyleTransfer.UniVSTOptions<T>.UniVSTOptions() -> void
-AiDotNet.Diffusion.StyleTransfer.UniVSTOptions<T>.Validate() -> void
-AiDotNet.Diffusion.StyleTransfer.UniVSTOptions<T>.UniVSTOptions(AiDotNet.Diffusion.StyleTransfer.UniVSTOptions<T>! other) -> void
-*REMOVED*AiDotNet.PhysicsInformed.Interfaces.MultiScaleTrainingOptions<T>
-*REMOVED*AiDotNet.PhysicsInformed.Interfaces.MultiScaleTrainingOptions<T>.CouplingWeight.get -> T?
-*REMOVED*AiDotNet.PhysicsInformed.Interfaces.MultiScaleTrainingOptions<T>.CouplingWeight.set -> void
-*REMOVED*AiDotNet.PhysicsInformed.Interfaces.MultiScaleTrainingOptions<T>.ManualScaleWeights.get -> T[]?
-*REMOVED*AiDotNet.PhysicsInformed.Interfaces.MultiScaleTrainingOptions<T>.ManualScaleWeights.set -> void
-*REMOVED*AiDotNet.PhysicsInformed.Interfaces.MultiScaleTrainingOptions<T>.MultiScaleTrainingOptions() -> void
-*REMOVED*AiDotNet.PhysicsInformed.Interfaces.MultiScaleTrainingOptions<T>.ScalePretrainingEpochs.get -> int
-*REMOVED*AiDotNet.PhysicsInformed.Interfaces.MultiScaleTrainingOptions<T>.ScalePretrainingEpochs.set -> void
-*REMOVED*AiDotNet.PhysicsInformed.Interfaces.MultiScaleTrainingOptions<T>.UseAdaptiveScaleWeighting.get -> bool
-*REMOVED*AiDotNet.PhysicsInformed.Interfaces.MultiScaleTrainingOptions<T>.UseAdaptiveScaleWeighting.set -> void
-*REMOVED*AiDotNet.PhysicsInformed.Interfaces.MultiScaleTrainingOptions<T>.UseSequentialScaleTraining.get -> bool
-*REMOVED*AiDotNet.PhysicsInformed.Interfaces.MultiScaleTrainingOptions<T>.UseSequentialScaleTraining.set -> void
-*REMOVED*AiDotNet.PhysicsInformed.PINNs.MultiScalePINN<T>.MultiScalePINN(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, AiDotNet.PhysicsInformed.Interfaces.IMultiScalePDE<T>! multiScalePDE, AiDotNet.PhysicsInformed.Interfaces.IBoundaryCondition<T>![]! boundaryConditions, AiDotNet.PhysicsInformed.Interfaces.IInitialCondition<T>? initialCondition = null, AiDotNet.PhysicsInformed.Interfaces.MultiScaleTrainingOptions<T>? trainingOptions = null, AiDotNet.Interfaces.IGradientBasedOptimizer<T, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>? optimizer = null, AiDotNet.PhysicsInformed.Options.MultiScalePINNOptions? options = null) -> void
-*REMOVED*AiDotNet.PointCloud.Models.PointNet<T>.PointNet(AiDotNet.Models.Options.PointNetOptions! options, AiDotNet.Interfaces.ILossFunction<T>? lossFunction = null, AiDotNet.PointCloud.Options.PointNetOptions? modelOptions = null) -> void
-*REMOVED*AiDotNet.PointCloud.Models.PointNetPlusPlus<T>.PointNetPlusPlus(AiDotNet.Models.Options.PointNetPlusPlusOptions! options, AiDotNet.Interfaces.ILossFunction<T>? lossFunction = null, AiDotNet.PointCloud.Options.PointNetPlusPlusOptions? modelOptions = null, AiDotNet.Interfaces.IGradientBasedOptimizer<T, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>? optimizer = null) -> void
-*REMOVED*AiDotNet.PointCloud.Options.PointNetOptions
-*REMOVED*AiDotNet.PointCloud.Options.PointNetOptions.PointNetOptions() -> void
-*REMOVED*AiDotNet.PointCloud.Options.PointNetPlusPlusOptions
-*REMOVED*AiDotNet.PointCloud.Options.PointNetPlusPlusOptions.PointNetPlusPlusOptions() -> void
-*REMOVED*AiDotNet.Regression.StepwiseRegression<T>.StepwiseRegression(AiDotNet.Models.Options.StepwiseRegressionOptions<T>? options = null, AiDotNet.Models.PredictionStatsOptions? predictionOptions = null, AiDotNet.Interfaces.IFitnessCalculator<T, AiDotNet.Tensors.LinearAlgebra.Matrix<T>!, AiDotNet.Tensors.LinearAlgebra.Vector<T>!>? fitnessCalculator = null, AiDotNet.Interfaces.IRegularization<T, AiDotNet.Tensors.LinearAlgebra.Matrix<T>!, AiDotNet.Tensors.LinearAlgebra.Vector<T>!>? regularization = null) -> void
-AiDotNet.PhysicsInformed.Options.MultiScalePINNOptions.CouplingWeight.get -> double
-AiDotNet.PhysicsInformed.Options.MultiScalePINNOptions.CouplingWeight.set -> void
-AiDotNet.PhysicsInformed.Options.MultiScalePINNOptions.ManualScaleWeights.get -> double[]?
-AiDotNet.PhysicsInformed.Options.MultiScalePINNOptions.ManualScaleWeights.set -> void
-AiDotNet.PhysicsInformed.Options.MultiScalePINNOptions.ScalePretrainingEpochs.get -> int
-AiDotNet.PhysicsInformed.Options.MultiScalePINNOptions.ScalePretrainingEpochs.set -> void
-AiDotNet.PhysicsInformed.Options.MultiScalePINNOptions.UseAdaptiveScaleWeighting.get -> bool
-AiDotNet.PhysicsInformed.Options.MultiScalePINNOptions.UseAdaptiveScaleWeighting.set -> void
-AiDotNet.PhysicsInformed.Options.MultiScalePINNOptions.UseSequentialScaleTraining.get -> bool
-AiDotNet.PhysicsInformed.Options.MultiScalePINNOptions.UseSequentialScaleTraining.set -> void
-AiDotNet.PhysicsInformed.PINNs.MultiScalePINN<T>.MultiScalePINN(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, AiDotNet.PhysicsInformed.Interfaces.IMultiScalePDE<T>! multiScalePDE, AiDotNet.PhysicsInformed.Interfaces.IBoundaryCondition<T>![]! boundaryConditions, AiDotNet.PhysicsInformed.Interfaces.IInitialCondition<T>? initialCondition = null, AiDotNet.Interfaces.IGradientBasedOptimizer<T, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>? optimizer = null, AiDotNet.PhysicsInformed.Options.MultiScalePINNOptions? options = null) -> void
-AiDotNet.PointCloud.Models.PointNet<T>.PointNet(AiDotNet.Models.Options.PointNetOptions! options, AiDotNet.Interfaces.ILossFunction<T>? lossFunction = null) -> void
-AiDotNet.PointCloud.Models.PointNetPlusPlus<T>.PointNetPlusPlus(AiDotNet.Models.Options.PointNetPlusPlusOptions! options, AiDotNet.Interfaces.ILossFunction<T>? lossFunction = null, AiDotNet.Interfaces.IGradientBasedOptimizer<T, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>? optimizer = null) -> void
-AiDotNet.Regression.StepwiseRegression<T>.StepwiseRegression(AiDotNet.Models.Options.StepwiseRegressionOptions<T>? options = null, AiDotNet.Interfaces.IFitnessCalculator<T, AiDotNet.Tensors.LinearAlgebra.Matrix<T>!, AiDotNet.Tensors.LinearAlgebra.Vector<T>!>? fitnessCalculator = null, AiDotNet.Interfaces.IRegularization<T, AiDotNet.Tensors.LinearAlgebra.Matrix<T>!, AiDotNet.Tensors.LinearAlgebra.Vector<T>!>? regularization = null) -> void
-*REMOVED*AiDotNet.Diffusion.StyleTransfer.UniVSTMaskPropagation<T>.UniVSTMaskPropagation(int neighbors = 10, int anchorHistory = 9, double downsampleRate = 0.5, int? seed = null) -> void
-AiDotNet.Diffusion.StyleTransfer.UniVSTMaskPropagation<T>.UniVSTMaskPropagation(int neighbors = 15, int anchorHistory = 9, double downsampleRate = 0.3, int? seed = null) -> void
-*REMOVED*AiDotNet.NER.Options.SpanBasedNEROptions.NegativeSpanSampleRatio.get -> int
-*REMOVED*AiDotNet.NER.Options.SpanBasedNEROptions.NegativeSpanSampleRatio.set -> void
-*REMOVED*AiDotNet.NER.Options.SpanBasedNEROptions.UseNegativeSampling.get -> bool
-AiDotNet.NER.Options.SpanBasedNEROptions.NegativeSpansPerSentence.get -> int
-AiDotNet.NER.Options.SpanBasedNEROptions.NegativeSpansPerSentence.set -> void
-AiDotNet.NER.Options.SpanBasedNEROptions.UseNegativeSampling.get -> bool?
-AiDotNet.Diffusion.StyleTransfer.UniVSTModel<T>.PropagateMask(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! frames, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! mask, int maskFrame = 0) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
-AiDotNet.Interfaces.IVideoMaskPropagation<T>
-AiDotNet.Interfaces.IVideoMaskPropagation<T>.PropagateMask(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! frames, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! mask, int maskFrame = 0) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
-AiDotNet.Models.Results.AiModelResult<T, TInput, TOutput>.PropagateMask(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! frames, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! mask, int maskFrame = 0) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
-*REMOVED*AiDotNet.NeuralNetworks.Tabular.FTTransformerBase<T>
-*REMOVED*AiDotNet.NeuralNetworks.Tabular.FTTransformerBase<T>.ActivateForHead(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! clsRepresentation) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
-*REMOVED*AiDotNet.NeuralNetworks.Tabular.FTTransformerBase<T>.EmbeddingDimension.get -> int
-*REMOVED*AiDotNet.NeuralNetworks.Tabular.FTTransformerBase<T>.Engine.get -> AiDotNet.Tensors.Engines.IEngine!
-*REMOVED*AiDotNet.NeuralNetworks.Tabular.FTTransformerBase<T>.ForwardBackbone(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! numericalFeatures, AiDotNet.Tensors.LinearAlgebra.Matrix<int>? categoricalIndices = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
-*REMOVED*AiDotNet.NeuralNetworks.Tabular.FTTransformerBase<T>.FTTransformerBase(int numNumericalFeatures, AiDotNet.Models.Options.FTTransformerOptions<T>? options = null) -> void
-*REMOVED*AiDotNet.NeuralNetworks.Tabular.FTTransformerBase<T>.GetAttentionWeights() -> System.Collections.Generic.List<AiDotNet.Tensors.LinearAlgebra.Tensor<T>?>!
-*REMOVED*AiDotNet.NeuralNetworks.Tabular.FTTransformerBase<T>.NumLayers.get -> int
-*REMOVED*AiDotNet.NeuralNetworks.Tabular.FTTransformerBase<T>.SequenceLength.get -> int
-*REMOVED*AiDotNet.NeuralNetworks.Tabular.FTTransformerBase<T>.SetTrainingMode(bool isTraining) -> void
-*REMOVED*AiDotNet.NeuralNetworks.Tabular.FTTransformerClassifier<T>
-*REMOVED*AiDotNet.NeuralNetworks.Tabular.FTTransformerClassifier<T>.ComputeAccuracy(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! numericalFeatures, int[]! targets, AiDotNet.Tensors.LinearAlgebra.Matrix<int>? categoricalIndices = null) -> T
-*REMOVED*AiDotNet.NeuralNetworks.Tabular.FTTransformerClassifier<T>.ComputeCrossEntropyLoss(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! probabilities, int[]! targets) -> T
-*REMOVED*AiDotNet.NeuralNetworks.Tabular.FTTransformerClassifier<T>.ComputeF1Score(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! numericalFeatures, int[]! targets, AiDotNet.Tensors.LinearAlgebra.Matrix<int>? categoricalIndices = null) -> T
-*REMOVED*AiDotNet.NeuralNetworks.Tabular.FTTransformerClassifier<T>.Forward(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! numericalFeatures) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
-*REMOVED*AiDotNet.NeuralNetworks.Tabular.FTTransformerClassifier<T>.Forward(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! numericalFeatures, AiDotNet.Tensors.LinearAlgebra.Matrix<int>? categoricalIndices = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
-*REMOVED*AiDotNet.NeuralNetworks.Tabular.FTTransformerClassifier<T>.FTTransformerClassifier(int numNumericalFeatures, int numClasses, AiDotNet.Models.Options.FTTransformerOptions<T>? options = null) -> void
-*REMOVED*AiDotNet.NeuralNetworks.Tabular.FTTransformerClassifier<T>.NumClasses.get -> int
-*REMOVED*AiDotNet.NeuralNetworks.Tabular.FTTransformerClassifier<T>.Predict(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! numericalFeatures) -> int[]!
-*REMOVED*AiDotNet.NeuralNetworks.Tabular.FTTransformerClassifier<T>.Predict(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! numericalFeatures, AiDotNet.Tensors.LinearAlgebra.Matrix<int>? categoricalIndices = null) -> int[]!
-*REMOVED*AiDotNet.NeuralNetworks.Tabular.FTTransformerClassifier<T>.PredictProbabilities(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! numericalFeatures) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
-*REMOVED*AiDotNet.NeuralNetworks.Tabular.FTTransformerClassifier<T>.PredictProbabilities(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! numericalFeatures, AiDotNet.Tensors.LinearAlgebra.Matrix<int>? categoricalIndices = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
-*REMOVED*AiDotNet.NeuralNetworks.Tabular.FTTransformerClassifier<T>.TrainStep(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! numericalFeatures, int[]! targets, T learningRate, AiDotNet.Tensors.LinearAlgebra.Matrix<int>? categoricalIndices = null) -> T
-*REMOVED*AiDotNet.NeuralNetworks.Tabular.FTTransformerRegression<T>
-*REMOVED*AiDotNet.NeuralNetworks.Tabular.FTTransformerRegression<T>.ComputeMAELoss(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! predictions, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! targets) -> T
-*REMOVED*AiDotNet.NeuralNetworks.Tabular.FTTransformerRegression<T>.ComputeMAPE(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! numericalFeatures, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! targets, AiDotNet.Tensors.LinearAlgebra.Matrix<int>? categoricalIndices = null) -> T
-*REMOVED*AiDotNet.NeuralNetworks.Tabular.FTTransformerRegression<T>.ComputeMSELoss(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! predictions, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! targets) -> T
-*REMOVED*AiDotNet.NeuralNetworks.Tabular.FTTransformerRegression<T>.ComputeR2Score(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! numericalFeatures, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! targets, AiDotNet.Tensors.LinearAlgebra.Matrix<int>? categoricalIndices = null) -> T
-*REMOVED*AiDotNet.NeuralNetworks.Tabular.FTTransformerRegression<T>.ComputeRMSE(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! numericalFeatures, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! targets, AiDotNet.Tensors.LinearAlgebra.Matrix<int>? categoricalIndices = null) -> T
-*REMOVED*AiDotNet.NeuralNetworks.Tabular.FTTransformerRegression<T>.Forward(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! numericalFeatures) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
-*REMOVED*AiDotNet.NeuralNetworks.Tabular.FTTransformerRegression<T>.Forward(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! numericalFeatures, AiDotNet.Tensors.LinearAlgebra.Matrix<int>? categoricalIndices = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
-*REMOVED*AiDotNet.NeuralNetworks.Tabular.FTTransformerRegression<T>.FTTransformerRegression(int numNumericalFeatures, int outputDimension = 1, AiDotNet.Models.Options.FTTransformerOptions<T>? options = null) -> void
-*REMOVED*AiDotNet.NeuralNetworks.Tabular.FTTransformerRegression<T>.OutputDimension.get -> int
-*REMOVED*AiDotNet.NeuralNetworks.Tabular.FTTransformerRegression<T>.Predict(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! numericalFeatures) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
-*REMOVED*AiDotNet.NeuralNetworks.Tabular.FTTransformerRegression<T>.Predict(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! numericalFeatures, AiDotNet.Tensors.LinearAlgebra.Matrix<int>? categoricalIndices = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
-*REMOVED*AiDotNet.NeuralNetworks.Tabular.FTTransformerRegression<T>.TrainStep(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! numericalFeatures, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! targets, T learningRate, AiDotNet.Tensors.LinearAlgebra.Matrix<int>? categoricalIndices = null) -> T
-*REMOVED*override AiDotNet.NeuralNetworks.Tabular.FTTransformerClassifier<T>.ResetState() -> void
-*REMOVED*override AiDotNet.NeuralNetworks.Tabular.FTTransformerClassifier<T>.UpdateParameters(T learningRate) -> void
-*REMOVED*override AiDotNet.NeuralNetworks.Tabular.FTTransformerRegression<T>.ResetState() -> void
-*REMOVED*override AiDotNet.NeuralNetworks.Tabular.FTTransformerRegression<T>.UpdateParameters(T learningRate) -> void
-*REMOVED*readonly AiDotNet.NeuralNetworks.Tabular.FTTransformerBase<T>.EncoderLayers -> System.Collections.Generic.List<AiDotNet.NeuralNetworks.Layers.TransformerEncoderLayer<T>!>!
-*REMOVED*readonly AiDotNet.NeuralNetworks.Tabular.FTTransformerBase<T>.FinalLayerNorm -> AiDotNet.NeuralNetworks.Layers.LayerNormalizationLayer<T>!
-*REMOVED*readonly AiDotNet.NeuralNetworks.Tabular.FTTransformerBase<T>.NumCategoricalFeatures -> int
-*REMOVED*readonly AiDotNet.NeuralNetworks.Tabular.FTTransformerBase<T>.NumFeatures -> int
-*REMOVED*readonly AiDotNet.NeuralNetworks.Tabular.FTTransformerBase<T>.NumNumericalFeatures -> int
-*REMOVED*readonly AiDotNet.NeuralNetworks.Tabular.FTTransformerBase<T>.NumOps -> AiDotNet.Tensors.Interfaces.INumericOperations<T>!
-*REMOVED*readonly AiDotNet.NeuralNetworks.Tabular.FTTransformerBase<T>.Options -> AiDotNet.Models.Options.FTTransformerOptions<T>!
-*REMOVED*readonly AiDotNet.NeuralNetworks.Tabular.FTTransformerBase<T>.Tokenizer -> AiDotNet.NeuralNetworks.Tabular.FeatureTokenizer<T>!
-*REMOVED*virtual AiDotNet.NeuralNetworks.Tabular.FTTransformerBase<T>.GetExtraTrainableLayers() -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
-*REMOVED*virtual AiDotNet.NeuralNetworks.Tabular.FTTransformerBase<T>.GetFeatureImportance() -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
-*REMOVED*virtual AiDotNet.NeuralNetworks.Tabular.FTTransformerBase<T>.GetParameterGradients() -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
-*REMOVED*virtual AiDotNet.NeuralNetworks.Tabular.FTTransformerBase<T>.GetParameters() -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
-*REMOVED*virtual AiDotNet.NeuralNetworks.Tabular.FTTransformerBase<T>.ParameterCount.get -> long
-*REMOVED*virtual AiDotNet.NeuralNetworks.Tabular.FTTransformerBase<T>.ResetState() -> void
-*REMOVED*virtual AiDotNet.NeuralNetworks.Tabular.FTTransformerBase<T>.SetParameters(AiDotNet.Tensors.LinearAlgebra.Vector<T>! parameters) -> void
-*REMOVED*virtual AiDotNet.NeuralNetworks.Tabular.FTTransformerBase<T>.UpdateParameters(T learningRate) -> void
-*REMOVED*AiDotNet.Models.Options.FTTransformerOptions<T>.CategoricalCardinalities.get -> int[]?
-*REMOVED*AiDotNet.Models.Options.FTTransformerOptions<T>.CategoricalCardinalities.set -> void
-*REMOVED*AiDotNet.Models.Options.FTTransformerOptions<T>.DropoutRate.get -> double
-*REMOVED*AiDotNet.Models.Options.FTTransformerOptions<T>.DropoutRate.set -> void
-*REMOVED*AiDotNet.Models.Options.FTTransformerOptions<T>.FeedForwardMultiplier.get -> int
-*REMOVED*AiDotNet.Models.Options.FTTransformerOptions<T>.UseReGLU.get -> bool
-*REMOVED*AiDotNet.Models.Options.FTTransformerOptions<T>.UseReGLU.set -> void
-*REMOVED*static AiDotNet.Helpers.LayerHelper<T>.CreateDefaultFTTransformerLayers(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, int numFeatures = 50, int embeddingDimension = 192, int numHeads = 8, int numLayers = 3, int numClasses = 2, double dropoutRate = 0.1) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
-AiDotNet.NeuralNetworks.Layers.TabularTokenizerLayer<T>
-AiDotNet.NeuralNetworks.Layers.TabularTokenizerLayer<T>.OutputAxesFor(int inputRank) -> System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.OutputAxisContract>?
-override AiDotNet.NeuralNetworks.Layers.TabularTokenizerLayer<T>.ForwardTraced(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
-override AiDotNet.NeuralNetworks.Layers.TabularTokenizerLayer<T>.HasCompleteConstructionObjectState.get -> bool
-override AiDotNet.NeuralNetworks.Layers.TabularTokenizerLayer<T>.ResetState() -> void
-override AiDotNet.NeuralNetworks.Layers.TabularTokenizerLayer<T>.SupportsTraining.get -> bool
-override AiDotNet.NeuralNetworks.Layers.TabularTokenizerLayer<T>.WriteConstructionObjects(System.Collections.Generic.Dictionary<string!, object!>! __values) -> void
-override AiDotNet.NeuralNetworks.Layers.TabularTokenizerLayer<T>.WriteConstructionState(System.Collections.Generic.Dictionary<string!, string!>! __metadata) -> void
-AiDotNet.NeuralNetworks.Layers.TabularTokenizerLayer<T>.TabularTokenizerLayer(int columnCount, int embeddingDimension, int[]? categoricalColumns = null, int[]? categoricalCardinalities = null, bool prependClassToken = false, bool useNumericalBias = true, bool useCategoricalBias = true, double initializationScale = 1, bool normalInitialization = false) -> void
-AiDotNet.NeuralNetworks.Layers.TabularTransformerBlockLayer<T>
-AiDotNet.NeuralNetworks.Layers.TabularTransformerBlockLayer<T>.OutputAxesFor(int inputRank) -> System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.OutputAxisContract>?
-override AiDotNet.NeuralNetworks.Layers.TabularTransformerBlockLayer<T>.SupportsTraining.get -> bool
-override AiDotNet.NeuralNetworks.Layers.TabularTransformerBlockLayer<T>.ForwardTraced(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
-override AiDotNet.NeuralNetworks.Layers.TabularTransformerBlockLayer<T>.ResetState() -> void
-override AiDotNet.NeuralNetworks.Layers.TabularTransformerBlockLayer<T>.WriteConstructionState(System.Collections.Generic.Dictionary<string!, string!>! __metadata) -> void
-override AiDotNet.NeuralNetworks.Layers.TabularTransformerBlockLayer<T>.HasCompleteConstructionObjectState.get -> bool
-override AiDotNet.NeuralNetworks.Layers.TabularTransformerBlockLayer<T>.WriteConstructionObjects(System.Collections.Generic.Dictionary<string!, object!>! __values) -> void
-override AiDotNet.NeuralNetworks.Layers.TabularTransformerBlockLayer<T>.AppendDeclaredParameterComponents(System.Collections.Generic.List<AiDotNet.NeuralNetworks.Layers.LayerBase<T>.DeclaredParameterComponent>! components) -> void
-override AiDotNet.NeuralNetworks.Layers.TabularTransformerBlockLayer<T>.DeclaredSubLayerShapes() -> System.Collections.Generic.IReadOnlyList<(AiDotNet.NeuralNetworks.Layers.LayerBase<T>? Child, AiDotNet.Tensors.LinearAlgebra.TensorShape InputShape)>!
-override AiDotNet.NeuralNetworks.Layers.TabularTransformerBlockLayer<T>.HasDeclaredSubLayerStructure.get -> bool
-override AiDotNet.NeuralNetworks.Layers.TabularTransformerBlockLayer<T>.EnsureInitialized() -> void
-override AiDotNet.NeuralNetworks.Layers.TabularTransformerBlockLayer<T>.GetSubLayers() -> System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.ILayer<T>!>!
-AiDotNet.NeuralNetworks.Layers.TabularTransformerBlockLayer<T>.TabularTransformerBlockLayer(int embeddingDimension, int numHeads, int feedForwardDimension, AiDotNet.Enums.TabularFeedForwardActivation feedForwardActivation = AiDotNet.Enums.TabularFeedForwardActivation.ReGLU, bool normalizeAttentionInput = true, double attentionDropoutRate = 0, double feedForwardDropoutRate = 0, double residualDropoutRate = 0, double layerNormEpsilon = 1E-05, int tokenCount = 0, int compressedTokenCount = 0, bool shareKeyValueCompression = false, bool normalizeFirst = true, bool firstTokenOnly = false) -> void
-AiDotNet.Enums.TabularFeedForwardActivation
-AiDotNet.Enums.TabularFeedForwardActivation.ReLU = 0 -> AiDotNet.Enums.TabularFeedForwardActivation
-AiDotNet.Enums.TabularFeedForwardActivation.GELU = 1 -> AiDotNet.Enums.TabularFeedForwardActivation
-AiDotNet.Enums.TabularFeedForwardActivation.ReGLU = 2 -> AiDotNet.Enums.TabularFeedForwardActivation
-AiDotNet.Enums.TabularFeedForwardActivation.GEGLU = 3 -> AiDotNet.Enums.TabularFeedForwardActivation
-AiDotNet.Models.Options.TabularNetworkOptions
-AiDotNet.Models.Options.TabularNetworkOptions.TabularNetworkOptions() -> void
-AiDotNet.Models.Options.TabularNetworkOptions.TabularNetworkOptions(AiDotNet.Models.Options.TabularNetworkOptions! other) -> void
-virtual AiDotNet.Models.Options.TabularNetworkOptions.Validate(int columnCount) -> void
-AiDotNet.Models.Options.TabularNetworkOptions.CategoricalColumns.get -> int[]?
-AiDotNet.Models.Options.TabularNetworkOptions.CategoricalColumns.set -> void
-AiDotNet.Models.Options.TabularNetworkOptions.CategoricalCardinalities.get -> int[]?
-AiDotNet.Models.Options.TabularNetworkOptions.CategoricalCardinalities.set -> void
-AiDotNet.Models.Options.FTTransformerOptions<T>.FTTransformerOptions(AiDotNet.Models.Options.FTTransformerOptions<T>! other) -> void
-override AiDotNet.Models.Options.FTTransformerOptions<T>.Validate(int columnCount) -> void
-AiDotNet.Models.Options.FTTransformerOptions<T>.FeedForwardMultiplier.get -> double
-AiDotNet.Models.Options.FTTransformerOptions<T>.FeedForwardActivation.get -> AiDotNet.Enums.TabularFeedForwardActivation
-AiDotNet.Models.Options.FTTransformerOptions<T>.FeedForwardActivation.set -> void
-AiDotNet.Models.Options.FTTransformerOptions<T>.AttentionDropoutRate.get -> double
-AiDotNet.Models.Options.FTTransformerOptions<T>.AttentionDropoutRate.set -> void
-AiDotNet.Models.Options.FTTransformerOptions<T>.FeedForwardDropoutRate.get -> double
-AiDotNet.Models.Options.FTTransformerOptions<T>.FeedForwardDropoutRate.set -> void
-AiDotNet.Models.Options.FTTransformerOptions<T>.ResidualDropoutRate.get -> double
-AiDotNet.Models.Options.FTTransformerOptions<T>.ResidualDropoutRate.set -> void
-AiDotNet.Models.Options.FTTransformerOptions<T>.UseCategoricalBias.get -> bool
-AiDotNet.Models.Options.FTTransformerOptions<T>.UseCategoricalBias.set -> void
-AiDotNet.Models.Options.FTTransformerOptions<T>.KeyValueCompressionRatio.get -> double?
-AiDotNet.Models.Options.FTTransformerOptions<T>.KeyValueCompressionRatio.set -> void
-AiDotNet.Models.Options.FTTransformerOptions<T>.ShareKeyValueCompression.get -> bool
-AiDotNet.Models.Options.FTTransformerOptions<T>.ShareKeyValueCompression.set -> void
-AiDotNet.Models.Options.FTTransformerOptions<T>.LearningRate.get -> double
-AiDotNet.Models.Options.FTTransformerOptions<T>.LearningRate.set -> void
-static AiDotNet.Helpers.LayerHelper<T>.CreateDefaultFTTransformerLayers(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, AiDotNet.Models.Options.FTTransformerOptions<T>? options = null) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
-AiDotNet.NeuralNetworks.Tabular.FTTransformerNetwork<T>.GetAttentionFeatureImportance(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! rows) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
-override AiDotNet.NeuralNetworks.Tabular.TabularNeuralNetworkBase<T>.DeserializeNetworkSpecificData(System.IO.BinaryReader! reader) -> void
-*REMOVED*AiDotNet.Models.Options.AutoIntOptions<T>.CategoricalCardinalities.get -> int[]?
-*REMOVED*AiDotNet.Models.Options.AutoIntOptions<T>.CategoricalCardinalities.set -> void
-*REMOVED*AiDotNet.Models.Options.AutoIntOptions<T>.DropoutRate.get -> double
-*REMOVED*AiDotNet.Models.Options.AutoIntOptions<T>.DropoutRate.set -> void
-*REMOVED*AiDotNet.Models.Options.AutoIntOptions<T>.HiddenActivation.get -> AiDotNet.Interfaces.IActivationFunction<T>?
-*REMOVED*AiDotNet.Models.Options.AutoIntOptions<T>.HiddenActivation.set -> void
-*REMOVED*AiDotNet.Models.Options.AutoIntOptions<T>.HiddenVectorActivation.get -> AiDotNet.Interfaces.IVectorActivationFunction<T>?
-*REMOVED*AiDotNet.Models.Options.AutoIntOptions<T>.HiddenVectorActivation.set -> void
-*REMOVED*AiDotNet.Models.Options.AutoIntOptions<T>.MLPHiddenDimensions.get -> int[]!
-*REMOVED*AiDotNet.Models.Options.AutoIntOptions<T>.MLPHiddenDimensions.set -> void
-*REMOVED*AiDotNet.NeuralNetworks.Layers.InteractingLayer<T>.GetAttentionScores() -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>?
-*REMOVED*AiDotNet.NeuralNetworks.Layers.InteractingLayer<T>.InteractingLayer(int embeddingDim, int numHeads = 2, int? attentionDim = null, bool useResidual = true, double initScale = 0.02) -> void
-*REMOVED*AiDotNet.NeuralNetworks.Tabular.AutoIntBase<T>
-*REMOVED*AiDotNet.NeuralNetworks.Tabular.AutoIntBase<T>.AutoIntBase(int numNumericalFeatures, AiDotNet.Models.Options.AutoIntOptions<T>? options = null) -> void
-*REMOVED*AiDotNet.NeuralNetworks.Tabular.AutoIntBase<T>.EmbedFeatures(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! numericalFeatures, AiDotNet.Tensors.LinearAlgebra.Matrix<int>? categoricalIndices = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
-*REMOVED*AiDotNet.NeuralNetworks.Tabular.AutoIntBase<T>.Engine.get -> AiDotNet.Tensors.Engines.IEngine!
-*REMOVED*AiDotNet.NeuralNetworks.Tabular.AutoIntBase<T>.ForwardBackbone(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! numericalFeatures, AiDotNet.Tensors.LinearAlgebra.Matrix<int>? categoricalIndices = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
-*REMOVED*AiDotNet.NeuralNetworks.Tabular.AutoIntBase<T>.GetInteractionWeights() -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>?
-*REMOVED*AiDotNet.NeuralNetworks.Tabular.AutoIntBase<T>.MLPOutputDimension.get -> int
-*REMOVED*AiDotNet.NeuralNetworks.Tabular.AutoIntClassifier<T>
-*REMOVED*AiDotNet.NeuralNetworks.Tabular.AutoIntClassifier<T>.AutoIntClassifier(int numNumericalFeatures, int numClasses, AiDotNet.Models.Options.AutoIntOptions<T>? options = null) -> void
-*REMOVED*AiDotNet.NeuralNetworks.Tabular.AutoIntClassifier<T>.ComputeAccuracy(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! numericalFeatures, AiDotNet.Tensors.LinearAlgebra.Vector<int>! targets, AiDotNet.Tensors.LinearAlgebra.Matrix<int>? categoricalIndices = null) -> T
-*REMOVED*AiDotNet.NeuralNetworks.Tabular.AutoIntClassifier<T>.ComputeCrossEntropyLoss(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! probabilities, AiDotNet.Tensors.LinearAlgebra.Vector<int>! targets) -> T
-*REMOVED*AiDotNet.NeuralNetworks.Tabular.AutoIntClassifier<T>.Forward(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! numericalFeatures, AiDotNet.Tensors.LinearAlgebra.Matrix<int>? categoricalIndices = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
-*REMOVED*AiDotNet.NeuralNetworks.Tabular.AutoIntClassifier<T>.NumClasses.get -> int
-*REMOVED*AiDotNet.NeuralNetworks.Tabular.AutoIntClassifier<T>.Predict(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! numericalFeatures, AiDotNet.Tensors.LinearAlgebra.Matrix<int>? categoricalIndices = null) -> AiDotNet.Tensors.LinearAlgebra.Vector<int>!
-*REMOVED*AiDotNet.NeuralNetworks.Tabular.AutoIntClassifier<T>.PredictProbabilities(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! numericalFeatures, AiDotNet.Tensors.LinearAlgebra.Matrix<int>? categoricalIndices = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
-*REMOVED*AiDotNet.NeuralNetworks.Tabular.AutoIntClassifier<T>.TrainStep(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! numericalFeatures, AiDotNet.Tensors.LinearAlgebra.Vector<int>! targets, T learningRate, AiDotNet.Tensors.LinearAlgebra.Matrix<int>? categoricalIndices = null) -> T
-*REMOVED*AiDotNet.NeuralNetworks.Tabular.AutoIntRegression<T>
-*REMOVED*AiDotNet.NeuralNetworks.Tabular.AutoIntRegression<T>.AutoIntRegression(int numNumericalFeatures, int outputDimension = 1, AiDotNet.Models.Options.AutoIntOptions<T>? options = null) -> void
-*REMOVED*AiDotNet.NeuralNetworks.Tabular.AutoIntRegression<T>.ComputeMAELoss(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! predictions, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! targets) -> T
-*REMOVED*AiDotNet.NeuralNetworks.Tabular.AutoIntRegression<T>.ComputeMSELoss(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! predictions, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! targets) -> T
-*REMOVED*AiDotNet.NeuralNetworks.Tabular.AutoIntRegression<T>.ComputeR2Score(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! numericalFeatures, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! targets, AiDotNet.Tensors.LinearAlgebra.Matrix<int>? categoricalIndices = null) -> T
-*REMOVED*AiDotNet.NeuralNetworks.Tabular.AutoIntRegression<T>.ComputeR2Score(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! predictions, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! targets) -> T
-*REMOVED*AiDotNet.NeuralNetworks.Tabular.AutoIntRegression<T>.ComputeRMSE(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! numericalFeatures, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! targets, AiDotNet.Tensors.LinearAlgebra.Matrix<int>? categoricalIndices = null) -> T
-*REMOVED*AiDotNet.NeuralNetworks.Tabular.AutoIntRegression<T>.ComputeRMSE(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! predictions, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! targets) -> T
-*REMOVED*AiDotNet.NeuralNetworks.Tabular.AutoIntRegression<T>.Forward(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! numericalFeatures, AiDotNet.Tensors.LinearAlgebra.Matrix<int>? categoricalIndices = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
-*REMOVED*AiDotNet.NeuralNetworks.Tabular.AutoIntRegression<T>.OutputDimension.get -> int
-*REMOVED*AiDotNet.NeuralNetworks.Tabular.AutoIntRegression<T>.Predict(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! numericalFeatures, AiDotNet.Tensors.LinearAlgebra.Matrix<int>? categoricalIndices = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
-*REMOVED*AiDotNet.NeuralNetworks.Tabular.AutoIntRegression<T>.TrainStep(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! numericalFeatures, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! targets, T learningRate, AiDotNet.Tensors.LinearAlgebra.Matrix<int>? categoricalIndices = null) -> T
-*REMOVED*override AiDotNet.NeuralNetworks.Layers.InteractingLayer<T>.DeclaredParameterTensors() -> System.Collections.Generic.IReadOnlyList<(AiDotNet.Tensors.LinearAlgebra.Tensor<T>? Tensor, AiDotNet.Tensors.Engines.PersistentTensorRole Role)>!
-*REMOVED*override AiDotNet.NeuralNetworks.Layers.InteractingLayer<T>.GetTrainableParameters() -> System.Collections.Generic.IReadOnlyList<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!
-*REMOVED*override AiDotNet.NeuralNetworks.Layers.InteractingLayer<T>.GetTrainableParametersUnmaterialized() -> System.Collections.Generic.IReadOnlyList<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!
-*REMOVED*override AiDotNet.NeuralNetworks.Layers.InteractingLayer<T>.ReturnPooledParameters() -> void
-*REMOVED*override AiDotNet.NeuralNetworks.Layers.InteractingLayer<T>.SetTrainableParameters(System.Collections.Generic.IReadOnlyList<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>! parameters) -> void
-*REMOVED*override AiDotNet.NeuralNetworks.Layers.InteractingLayer<T>.UpdateParameters(T learningRate) -> void
-*REMOVED*override AiDotNet.NeuralNetworks.Layers.InteractingLayer<T>.ZeroGrad() -> void
-*REMOVED*override AiDotNet.NeuralNetworks.Tabular.AutoIntClassifier<T>.ResetState() -> void
-*REMOVED*override AiDotNet.NeuralNetworks.Tabular.AutoIntClassifier<T>.UpdateParameters(T learningRate) -> void
-*REMOVED*override AiDotNet.NeuralNetworks.Tabular.AutoIntRegression<T>.ResetState() -> void
-*REMOVED*override AiDotNet.NeuralNetworks.Tabular.AutoIntRegression<T>.UpdateParameters(T learningRate) -> void
-*REMOVED*readonly AiDotNet.NeuralNetworks.Tabular.AutoIntBase<T>.NumCategoricalFeatures -> int
-*REMOVED*readonly AiDotNet.NeuralNetworks.Tabular.AutoIntBase<T>.NumNumericalFeatures -> int
-*REMOVED*readonly AiDotNet.NeuralNetworks.Tabular.AutoIntBase<T>.Options -> AiDotNet.Models.Options.AutoIntOptions<T>!
-*REMOVED*readonly AiDotNet.NeuralNetworks.Tabular.AutoIntBase<T>.TotalFeatures -> int
-*REMOVED*static AiDotNet.Helpers.LayerHelper<T>.CreateDefaultAutoIntLayers(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, int numFeatures = 50, int embeddingDimension = 16, int numHeads = 2, int numLayers = 3, int numClasses = 2, double dropoutRate = 0, AiDotNet.Interfaces.IVectorActivationFunction<T>? hiddenVectorActivation = null) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
-*REMOVED*static readonly AiDotNet.NeuralNetworks.Tabular.AutoIntBase<T>.NumOps -> AiDotNet.Tensors.Interfaces.INumericOperations<T>!
-*REMOVED*virtual AiDotNet.NeuralNetworks.Layers.InteractingLayer<T>.GetParameterRoles() -> System.Collections.Generic.Dictionary<string!, string!>!
-*REMOVED*virtual AiDotNet.NeuralNetworks.Tabular.AutoIntBase<T>.GetExtraTrainableLayers() -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.IParameterSource<T>!>!
-*REMOVED*virtual AiDotNet.NeuralNetworks.Tabular.AutoIntBase<T>.GetParameters() -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
-*REMOVED*virtual AiDotNet.NeuralNetworks.Tabular.AutoIntBase<T>.ParameterCount.get -> long
-*REMOVED*virtual AiDotNet.NeuralNetworks.Tabular.AutoIntBase<T>.ResetState() -> void
-*REMOVED*virtual AiDotNet.NeuralNetworks.Tabular.AutoIntBase<T>.SetParameters(AiDotNet.Tensors.LinearAlgebra.Vector<T>! parameters) -> void
-*REMOVED*virtual AiDotNet.NeuralNetworks.Tabular.AutoIntBase<T>.UpdateParameters(T learningRate) -> void
-AiDotNet.Models.Options.AutoIntOptions<T>.AttentionDropoutRate.get -> double
-AiDotNet.Models.Options.AutoIntOptions<T>.AttentionDropoutRate.set -> void
-AiDotNet.Models.Options.AutoIntOptions<T>.AutoIntOptions(AiDotNet.Models.Options.AutoIntOptions<T>! other) -> void
-AiDotNet.Models.Options.AutoIntOptions<T>.Clone() -> AiDotNet.Models.Options.AutoIntOptions<T>!
-AiDotNet.Models.Options.AutoIntOptions<T>.DeepBatchNormDecay.get -> double
-AiDotNet.Models.Options.AutoIntOptions<T>.DeepBatchNormDecay.set -> void
-AiDotNet.Models.Options.AutoIntOptions<T>.DeepDropoutRate.get -> double
-AiDotNet.Models.Options.AutoIntOptions<T>.DeepDropoutRate.set -> void
-AiDotNet.Models.Options.AutoIntOptions<T>.DeepHiddenDimensions.get -> int[]?
-AiDotNet.Models.Options.AutoIntOptions<T>.DeepHiddenDimensions.set -> void
-AiDotNet.Models.Options.AutoIntOptions<T>.EmbeddingDropoutRate.get -> double
-AiDotNet.Models.Options.AutoIntOptions<T>.EmbeddingDropoutRate.set -> void
-AiDotNet.Models.Options.AutoIntOptions<T>.LearningRate.get -> double
-AiDotNet.Models.Options.AutoIntOptions<T>.LearningRate.set -> void
-AiDotNet.Models.Options.AutoIntOptions<T>.UseDeepBatchNorm.get -> bool
-AiDotNet.Models.Options.AutoIntOptions<T>.UseDeepBatchNorm.set -> void
-AiDotNet.Models.Options.AutoIntOptions<T>.UseFirstOrderTerm.get -> bool
-AiDotNet.Models.Options.AutoIntOptions<T>.UseFirstOrderTerm.set -> void
-AiDotNet.NeuralNetworks.Layers.AutoIntLayer<T>
-AiDotNet.NeuralNetworks.Layers.AutoIntLayer<T>.AutoIntLayer(int columnCount, int outputCount, int embeddingDimension = 16, int numLayers = 3, int numHeads = 2, int attentionDimension = 32, int[]? categoricalColumns = null, int[]? categoricalCardinalities = null, bool useResidual = true, double attentionDropoutRate = 0, double embeddingDropoutRate = 0, double embeddingInitScale = 0.01, bool useFirstOrderTerm = false, int[]? deepHiddenDimensions = null, double deepDropoutRate = 0.5, double deepBatchNormDecay = 0) -> void
-AiDotNet.NeuralNetworks.Layers.AutoIntLayer<T>.OutputAxesFor(int inputRank) -> System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.OutputAxisContract>?
-AiDotNet.NeuralNetworks.Layers.InteractingLayer<T>.InteractingLayer(int embeddingDim, int numHeads, int attentionDim, bool useResidual = true, double dropoutRate = 0) -> void
-AiDotNet.NeuralNetworks.Tabular.AutoIntNetwork<T>.GetAttentionMaps(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! rows) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>![]!
-override AiDotNet.Models.Options.AutoIntOptions<T>.Validate(int columnCount) -> void
-override AiDotNet.NeuralNetworks.Layers.AutoIntLayer<T>.AppendDeclaredParameterComponents(System.Collections.Generic.List<AiDotNet.NeuralNetworks.Layers.LayerBase<T>.DeclaredParameterComponent>! components) -> void
-override AiDotNet.NeuralNetworks.Layers.AutoIntLayer<T>.EnsureInitialized() -> void
-override AiDotNet.NeuralNetworks.Layers.AutoIntLayer<T>.ForwardTraced(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
-override AiDotNet.NeuralNetworks.Layers.AutoIntLayer<T>.GetSubLayers() -> System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.ILayer<T>!>!
-override AiDotNet.NeuralNetworks.Layers.AutoIntLayer<T>.HasCompleteConstructionObjectState.get -> bool
-override AiDotNet.NeuralNetworks.Layers.AutoIntLayer<T>.HasDeclaredSubLayerStructure.get -> bool
-override AiDotNet.NeuralNetworks.Layers.AutoIntLayer<T>.ResetState() -> void
-override AiDotNet.NeuralNetworks.Layers.AutoIntLayer<T>.SupportsTraining.get -> bool
-override AiDotNet.NeuralNetworks.Layers.AutoIntLayer<T>.WriteConstructionObjects(System.Collections.Generic.Dictionary<string!, object!>! __values) -> void
-override AiDotNet.NeuralNetworks.Layers.AutoIntLayer<T>.WriteConstructionState(System.Collections.Generic.Dictionary<string!, string!>! __metadata) -> void
-override AiDotNet.NeuralNetworks.Layers.InteractingLayer<T>.DeclaredSubLayerShapes() -> System.Collections.Generic.IReadOnlyList<(AiDotNet.NeuralNetworks.Layers.LayerBase<T>? Child, AiDotNet.Tensors.LinearAlgebra.TensorShape InputShape)>!
-override AiDotNet.NeuralNetworks.Layers.InteractingLayer<T>.EnsureInitialized() -> void
-override AiDotNet.NeuralNetworks.Layers.InteractingLayer<T>.GetSubLayers() -> System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.ILayer<T>!>!
-override AiDotNet.NeuralNetworks.Layers.InteractingLayer<T>.HasDeclaredSubLayerStructure.get -> bool
-static AiDotNet.Helpers.LayerHelper<T>.CreateDefaultAutoIntLayers(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, AiDotNet.Models.Options.AutoIntOptions<T>? options = null) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
-*REMOVED*AiDotNet.NeuralNetworks.Tabular.GANDALFBase<T>
-*REMOVED*AiDotNet.NeuralNetworks.Tabular.GANDALFBase<T>.Engine.get -> AiDotNet.Tensors.Engines.IEngine!
-*REMOVED*AiDotNet.NeuralNetworks.Tabular.GANDALFBase<T>.ForwardBackbone(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! features) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
-*REMOVED*AiDotNet.NeuralNetworks.Tabular.GANDALFBase<T>.GANDALFBase(int numFeatures, AiDotNet.Models.Options.GANDALFOptions<T>? options = null) -> void
-*REMOVED*AiDotNet.NeuralNetworks.Tabular.GANDALFBase<T>.GetFeatureImportance(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! features) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
-*REMOVED*readonly AiDotNet.NeuralNetworks.Tabular.GANDALFBase<T>.NumFeatures -> int
-*REMOVED*readonly AiDotNet.NeuralNetworks.Tabular.GANDALFBase<T>.NumOps -> AiDotNet.Tensors.Interfaces.INumericOperations<T>!
-*REMOVED*readonly AiDotNet.NeuralNetworks.Tabular.GANDALFBase<T>.Options -> AiDotNet.Models.Options.GANDALFOptions<T>!
-*REMOVED*virtual AiDotNet.NeuralNetworks.Tabular.GANDALFBase<T>.GetExtraTrainableLayers() -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.IParameterSource<T>!>!
-*REMOVED*virtual AiDotNet.NeuralNetworks.Tabular.GANDALFBase<T>.GetParameters() -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
-*REMOVED*virtual AiDotNet.NeuralNetworks.Tabular.GANDALFBase<T>.ParameterCount.get -> long
-*REMOVED*virtual AiDotNet.NeuralNetworks.Tabular.GANDALFBase<T>.ResetState() -> void
-*REMOVED*virtual AiDotNet.NeuralNetworks.Tabular.GANDALFBase<T>.SetParameters(AiDotNet.Tensors.LinearAlgebra.Vector<T>! parameters) -> void
-*REMOVED*virtual AiDotNet.NeuralNetworks.Tabular.GANDALFBase<T>.UpdateParameters(T learningRate) -> void
-*REMOVED*AiDotNet.NeuralNetworks.Tabular.GANDALFClassifier<T>
-*REMOVED*AiDotNet.NeuralNetworks.Tabular.GANDALFClassifier<T>.ComputeAccuracy(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! features, AiDotNet.Tensors.LinearAlgebra.Vector<int>! targets) -> T
-*REMOVED*AiDotNet.NeuralNetworks.Tabular.GANDALFClassifier<T>.ComputeCrossEntropyLoss(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! probabilities, AiDotNet.Tensors.LinearAlgebra.Vector<int>! targets) -> T
-*REMOVED*AiDotNet.NeuralNetworks.Tabular.GANDALFClassifier<T>.Forward(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! features) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
-*REMOVED*AiDotNet.NeuralNetworks.Tabular.GANDALFClassifier<T>.GANDALFClassifier(int numFeatures, int numClasses, AiDotNet.Models.Options.GANDALFOptions<T>? options = null) -> void
-*REMOVED*AiDotNet.NeuralNetworks.Tabular.GANDALFClassifier<T>.NumClasses.get -> int
-*REMOVED*AiDotNet.NeuralNetworks.Tabular.GANDALFClassifier<T>.Predict(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! features) -> AiDotNet.Tensors.LinearAlgebra.Vector<int>!
-*REMOVED*AiDotNet.NeuralNetworks.Tabular.GANDALFClassifier<T>.PredictProbabilities(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! features) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
-*REMOVED*AiDotNet.NeuralNetworks.Tabular.GANDALFClassifier<T>.TrainStep(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! features, AiDotNet.Tensors.LinearAlgebra.Vector<int>! targets, T learningRate) -> T
-*REMOVED*override AiDotNet.NeuralNetworks.Tabular.GANDALFClassifier<T>.ResetState() -> void
-*REMOVED*override AiDotNet.NeuralNetworks.Tabular.GANDALFClassifier<T>.UpdateParameters(T learningRate) -> void
-*REMOVED*AiDotNet.NeuralNetworks.Tabular.GANDALFRegression<T>
-*REMOVED*AiDotNet.NeuralNetworks.Tabular.GANDALFRegression<T>.ComputeMAELoss(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! predictions, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! targets) -> T
-*REMOVED*AiDotNet.NeuralNetworks.Tabular.GANDALFRegression<T>.ComputeMSELoss(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! predictions, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! targets) -> T
-*REMOVED*AiDotNet.NeuralNetworks.Tabular.GANDALFRegression<T>.ComputeR2Score(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! features, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! targets) -> T
-*REMOVED*AiDotNet.NeuralNetworks.Tabular.GANDALFRegression<T>.ComputeRMSE(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! features, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! targets) -> T
-*REMOVED*AiDotNet.NeuralNetworks.Tabular.GANDALFRegression<T>.Forward(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! features) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
-*REMOVED*AiDotNet.NeuralNetworks.Tabular.GANDALFRegression<T>.GANDALFRegression() -> void
-*REMOVED*AiDotNet.NeuralNetworks.Tabular.GANDALFRegression<T>.GANDALFRegression(int numFeatures, int outputDimension = 1, AiDotNet.Models.Options.GANDALFOptions<T>? options = null) -> void
-*REMOVED*AiDotNet.NeuralNetworks.Tabular.GANDALFRegression<T>.OutputDimension.get -> int
-*REMOVED*AiDotNet.NeuralNetworks.Tabular.GANDALFRegression<T>.Predict(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! features) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
-*REMOVED*AiDotNet.NeuralNetworks.Tabular.GANDALFRegression<T>.TrainStep(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! features, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! targets, T learningRate) -> T
-*REMOVED*override AiDotNet.NeuralNetworks.Tabular.GANDALFRegression<T>.ResetState() -> void
-*REMOVED*override AiDotNet.NeuralNetworks.Tabular.GANDALFRegression<T>.UpdateParameters(T learningRate) -> void
-*REMOVED*AiDotNet.Models.Options.GANDALFOptions<T>.GatingHiddenDimension.get -> int
-*REMOVED*AiDotNet.Models.Options.GANDALFOptions<T>.GatingHiddenDimension.set -> void
-*REMOVED*AiDotNet.Models.Options.GANDALFOptions<T>.LeafDimension.get -> int
-*REMOVED*AiDotNet.Models.Options.GANDALFOptions<T>.LeafDimension.set -> void
-*REMOVED*AiDotNet.Models.Options.GANDALFOptions<T>.NumGatingLayers.get -> int
-*REMOVED*AiDotNet.Models.Options.GANDALFOptions<T>.NumGatingLayers.set -> void
-*REMOVED*AiDotNet.Models.Options.GANDALFOptions<T>.NumTrees.get -> int
-*REMOVED*AiDotNet.Models.Options.GANDALFOptions<T>.NumTrees.set -> void
-*REMOVED*AiDotNet.Models.Options.GANDALFOptions<T>.Temperature.get -> double
-*REMOVED*AiDotNet.Models.Options.GANDALFOptions<T>.Temperature.set -> void
-*REMOVED*AiDotNet.Models.Options.GANDALFOptions<T>.TreeDepth.get -> int
-*REMOVED*AiDotNet.Models.Options.GANDALFOptions<T>.TreeDepth.set -> void
-*REMOVED*AiDotNet.Models.Options.GANDALFOptions<T>.UseBatchNorm.get -> bool
-*REMOVED*AiDotNet.Models.Options.GANDALFOptions<T>.UseBatchNorm.set -> void
-*REMOVED*AiDotNet.Models.Options.GANDALFOptions<T>.WeightDecay.get -> double
-*REMOVED*AiDotNet.Models.Options.GANDALFOptions<T>.WeightDecay.set -> void
-*REMOVED*AiDotNet.NeuralNetworks.Layers.GandalfGFLULayer<T>.GandalfGFLULayer(int numFeatures, int numStages = 6) -> void
-*REMOVED*AiDotNet.NeuralNetworks.Tabular.GANDALFNetwork<T>.NumTrees.get -> int
-*REMOVED*AiDotNet.NeuralNetworks.Tabular.GANDALFNetwork<T>.TreeDepth.get -> int
-*REMOVED*override AiDotNet.NeuralNetworks.Layers.GandalfGFLULayer<T>.UpdateParameters(T learningRate) -> void
-AiDotNet.Models.Options.GANDALFOptions<T>.NumStages.get -> int
-AiDotNet.Models.Options.GANDALFOptions<T>.NumStages.set -> void
-AiDotNet.Models.Options.GANDALFOptions<T>.InitialFeatureSparsity.get -> double
-AiDotNet.Models.Options.GANDALFOptions<T>.InitialFeatureSparsity.set -> void
-AiDotNet.Models.Options.GANDALFOptions<T>.LearnSparsity.get -> bool
-AiDotNet.Models.Options.GANDALFOptions<T>.LearnSparsity.set -> void
-AiDotNet.Models.Options.GANDALFOptions<T>.UseInputBatchNorm.get -> bool
-AiDotNet.Models.Options.GANDALFOptions<T>.UseInputBatchNorm.set -> void
-AiDotNet.Models.Options.GANDALFOptions<T>.VirtualBatchSize.get -> int?
-AiDotNet.Models.Options.GANDALFOptions<T>.VirtualBatchSize.set -> void
-AiDotNet.Models.Options.GANDALFOptions<T>.CategoricalEmbeddingDimensions.get -> int[]?
-AiDotNet.Models.Options.GANDALFOptions<T>.CategoricalEmbeddingDimensions.set -> void
-AiDotNet.Models.Options.GANDALFOptions<T>.EmbeddingDropoutRate.get -> double
-AiDotNet.Models.Options.GANDALFOptions<T>.EmbeddingDropoutRate.set -> void
-AiDotNet.Models.Options.GANDALFOptions<T>.StartFromTargetMean.get -> bool
-AiDotNet.Models.Options.GANDALFOptions<T>.StartFromTargetMean.set -> void
-AiDotNet.Models.Options.GANDALFOptions<T>.LearningRate.get -> double
-AiDotNet.Models.Options.GANDALFOptions<T>.LearningRate.set -> void
-AiDotNet.Models.Options.GANDALFOptions<T>.GANDALFOptions(AiDotNet.Models.Options.GANDALFOptions<T>! other) -> void
-AiDotNet.Models.Options.GANDALFOptions<T>.Clone() -> AiDotNet.Models.Options.GANDALFOptions<T>!
-override AiDotNet.Models.Options.GANDALFOptions<T>.Validate(int columnCount) -> void
-AiDotNet.NeuralNetworks.Tabular.GANDALFNetwork<T>.NumStages.get -> int
-override AiDotNet.NeuralNetworks.Tabular.GANDALFNetwork<T>.OnTrainingStepStarting(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! target) -> void
-override AiDotNet.NeuralNetworks.Tabular.GANDALFNetwork<T>.TrainWithGradientAccumulation(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! target, int batchSize) -> void
-static AiDotNet.Helpers.LayerHelper<T>.CreateDefaultGANDALFLayers(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, AiDotNet.Models.Options.GANDALFOptions<T>? options = null) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
-AiDotNet.NeuralNetworks.Layers.GandalfGFLULayer<T>.GandalfGFLULayer(int numFeatures, int numStages = 6, double dropoutRate = 0, double initialFeatureSparsity = 0.3, bool learnSparsity = true) -> void
-AiDotNet.NeuralNetworks.Layers.TabularFeatureEncoderLayer<T>
-AiDotNet.NeuralNetworks.Layers.TabularFeatureEncoderLayer<T>.TabularFeatureEncoderLayer(int columnCount, int[]? categoricalColumns = null, int[]? categoricalCardinalities = null, int[]? embeddingDimensions = null, bool normalizeNumbers = true, int virtualBatchSize = 0, double dropoutRate = 0) -> void
-AiDotNet.NeuralNetworks.Layers.TabularFeatureEncoderLayer<T>.OutputAxesFor(int inputRank) -> System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.OutputAxisContract>?
-AiDotNet.NeuralNetworks.Layers.OutputOffsetLayer<T>
-AiDotNet.NeuralNetworks.Layers.OutputOffsetLayer<T>.OutputOffsetLayer(int outputCount) -> void
-override AiDotNet.NeuralNetworks.Layers.OutputOffsetLayer<T>.IsShapePreserving.get -> bool
-AiDotNet.NeuralNetworks.Layers.OutputOffsetLayer<T>.OutputAxesFor(int inputRank) -> System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.OutputAxisContract>?
-override AiDotNet.NeuralNetworks.Layers.OutputOffsetLayer<T>.AppendDeclaredParameterComponents(System.Collections.Generic.List<AiDotNet.NeuralNetworks.Layers.LayerBase<T>.DeclaredParameterComponent>! components) -> void
-override AiDotNet.NeuralNetworks.Layers.OutputOffsetLayer<T>.DeclaredParameterTensors() -> System.Collections.Generic.IReadOnlyList<(AiDotNet.Tensors.LinearAlgebra.Tensor<T>? Tensor, AiDotNet.Tensors.Engines.PersistentTensorRole Role)>!
-override AiDotNet.NeuralNetworks.Layers.OutputOffsetLayer<T>.ForwardTraced(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
-override AiDotNet.NeuralNetworks.Layers.OutputOffsetLayer<T>.GetTrainableParameters() -> System.Collections.Generic.IReadOnlyList<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!
-override AiDotNet.NeuralNetworks.Layers.OutputOffsetLayer<T>.GetTrainableParametersUnmaterialized() -> System.Collections.Generic.IReadOnlyList<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!
-override AiDotNet.NeuralNetworks.Layers.OutputOffsetLayer<T>.HasCompleteConstructionObjectState.get -> bool
-override AiDotNet.NeuralNetworks.Layers.OutputOffsetLayer<T>.ResetState() -> void
-override AiDotNet.NeuralNetworks.Layers.OutputOffsetLayer<T>.ReturnPooledParameters() -> void
-override AiDotNet.NeuralNetworks.Layers.OutputOffsetLayer<T>.SetTrainableParameters(System.Collections.Generic.IReadOnlyList<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>! parameters) -> void
-override AiDotNet.NeuralNetworks.Layers.OutputOffsetLayer<T>.SupportsTraining.get -> bool
-override AiDotNet.NeuralNetworks.Layers.OutputOffsetLayer<T>.WriteConstructionObjects(System.Collections.Generic.Dictionary<string!, object!>! __values) -> void
-override AiDotNet.NeuralNetworks.Layers.OutputOffsetLayer<T>.WriteConstructionState(System.Collections.Generic.Dictionary<string!, string!>! __metadata) -> void
-override AiDotNet.NeuralNetworks.Layers.OutputOffsetLayer<T>.ZeroGrad() -> void
-virtual AiDotNet.NeuralNetworks.Layers.OutputOffsetLayer<T>.GetParameterRoles() -> System.Collections.Generic.Dictionary<string!, string!>!
-override AiDotNet.NeuralNetworks.Layers.TabularFeatureEncoderLayer<T>.AppendDeclaredParameterComponents(System.Collections.Generic.List<AiDotNet.NeuralNetworks.Layers.LayerBase<T>.DeclaredParameterComponent>! components) -> void
-override AiDotNet.NeuralNetworks.Layers.TabularFeatureEncoderLayer<T>.EnsureInitialized() -> void
-override AiDotNet.NeuralNetworks.Layers.TabularFeatureEncoderLayer<T>.ForwardTraced(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
-override AiDotNet.NeuralNetworks.Layers.TabularFeatureEncoderLayer<T>.GetSubLayers() -> System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.ILayer<T>!>!
-override AiDotNet.NeuralNetworks.Layers.TabularFeatureEncoderLayer<T>.HasCompleteConstructionObjectState.get -> bool
-override AiDotNet.NeuralNetworks.Layers.TabularFeatureEncoderLayer<T>.HasDeclaredSubLayerStructure.get -> bool
-override AiDotNet.NeuralNetworks.Layers.TabularFeatureEncoderLayer<T>.ResetState() -> void
-override AiDotNet.NeuralNetworks.Layers.TabularFeatureEncoderLayer<T>.SupportsTraining.get -> bool
-override AiDotNet.NeuralNetworks.Layers.TabularFeatureEncoderLayer<T>.WriteConstructionObjects(System.Collections.Generic.Dictionary<string!, object!>! __values) -> void
-override AiDotNet.NeuralNetworks.Layers.TabularFeatureEncoderLayer<T>.WriteConstructionState(System.Collections.Generic.Dictionary<string!, string!>! __metadata) -> void
-AiDotNet.Kernels.IColumnKernel<T>
-AiDotNet.Kernels.IColumnKernel<T>.SelectColumns(int[]! active, int inputFeatures) -> AiDotNet.Interfaces.IKernelFunction<T>!
-AiDotNet.Models.Results.AiModelResult<T, TInput, TOutput>.EagerTrainingReason.get -> string?
-AiDotNet.Models.Results.AiModelResult<T, TInput, TOutput>.EagerTrainingStepCount.get -> int
-*REMOVED*virtual AiDotNet.NeuralNetworks.NeuralNetworkBase<T>.TrainBatchGpuDeferred(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! target, AiDotNet.Interfaces.IGpuOptimizerConfig! config, AiDotNet.Tensors.Engines.Gpu.GpuExecutionOptions? options = null) -> T
-*REMOVED*virtual AiDotNet.NeuralNetworks.NeuralNetworkBase<T>.TrainBatchGpuDeferredAsync(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! target, AiDotNet.Interfaces.IGpuOptimizerConfig! config, AiDotNet.Tensors.Engines.Gpu.GpuExecutionOptions? options = null, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<T>!
-*REMOVED*abstract AiDotNet.GaussianProcesses.GaussianProcessBase<T>.Fit(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! X, AiDotNet.Tensors.LinearAlgebra.Vector<T>! y) -> void
-*REMOVED*abstract AiDotNet.GaussianProcesses.GaussianProcessBase<T>.Predict(AiDotNet.Tensors.LinearAlgebra.Vector<T>! x) -> (T mean, T variance)
-*REMOVED*override AiDotNet.GaussianProcesses.DeepGaussianProcess<T>.Fit(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! X, AiDotNet.Tensors.LinearAlgebra.Vector<T>! y) -> void
-*REMOVED*override AiDotNet.GaussianProcesses.DeepGaussianProcess<T>.Predict(AiDotNet.Tensors.LinearAlgebra.Vector<T>! x) -> (T mean, T variance)
-*REMOVED*override AiDotNet.GaussianProcesses.GPWithMCMC<T>.Fit(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! X, AiDotNet.Tensors.LinearAlgebra.Vector<T>! y) -> void
-*REMOVED*override AiDotNet.GaussianProcesses.GPWithMCMC<T>.Predict(AiDotNet.Tensors.LinearAlgebra.Vector<T>! x) -> (T mean, T variance)
-*REMOVED*override AiDotNet.GaussianProcesses.HeteroscedasticGaussianProcess<T>.Fit(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! X, AiDotNet.Tensors.LinearAlgebra.Vector<T>! y) -> void
-*REMOVED*override AiDotNet.GaussianProcesses.HeteroscedasticGaussianProcess<T>.Predict(AiDotNet.Tensors.LinearAlgebra.Vector<T>! x) -> (T mean, T variance)
-*REMOVED*override AiDotNet.GaussianProcesses.MultiOutputGaussianProcess<T>.Fit(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! X, AiDotNet.Tensors.LinearAlgebra.Vector<T>! y) -> void
-*REMOVED*override AiDotNet.GaussianProcesses.MultiOutputGaussianProcess<T>.Predict(AiDotNet.Tensors.LinearAlgebra.Vector<T>! x) -> (T mean, T variance)
-*REMOVED*override AiDotNet.GaussianProcesses.MultiTaskGaussianProcess<T>.Fit(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! X, AiDotNet.Tensors.LinearAlgebra.Vector<T>! y) -> void
-*REMOVED*override AiDotNet.GaussianProcesses.MultiTaskGaussianProcess<T>.Predict(AiDotNet.Tensors.LinearAlgebra.Vector<T>! x) -> (T mean, T variance)
-*REMOVED*override AiDotNet.GaussianProcesses.SparseGaussianProcess<T>.Fit(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! X, AiDotNet.Tensors.LinearAlgebra.Vector<T>! y) -> void
-*REMOVED*override AiDotNet.GaussianProcesses.SparseGaussianProcess<T>.Predict(AiDotNet.Tensors.LinearAlgebra.Vector<T>! x) -> (T mean, T variance)
-*REMOVED*override AiDotNet.GaussianProcesses.SparseVariationalGaussianProcess<T>.Fit(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! X, AiDotNet.Tensors.LinearAlgebra.Vector<T>! y) -> void
-*REMOVED*override AiDotNet.GaussianProcesses.SparseVariationalGaussianProcess<T>.Predict(AiDotNet.Tensors.LinearAlgebra.Vector<T>! x) -> (T mean, T variance)
-*REMOVED*override AiDotNet.GaussianProcesses.StandardGaussianProcess<T>.Fit(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! X, AiDotNet.Tensors.LinearAlgebra.Vector<T>! y) -> void
-*REMOVED*override AiDotNet.GaussianProcesses.StandardGaussianProcess<T>.Predict(AiDotNet.Tensors.LinearAlgebra.Vector<T>! x) -> (T mean, T variance)
-*REMOVED*override AiDotNet.GaussianProcesses.StudentTGaussianProcess<T>.Fit(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! X, AiDotNet.Tensors.LinearAlgebra.Vector<T>! y) -> void
-*REMOVED*override AiDotNet.GaussianProcesses.StudentTGaussianProcess<T>.Predict(AiDotNet.Tensors.LinearAlgebra.Vector<T>! x) -> (T mean, T variance)
-*REMOVED*override AiDotNet.GaussianProcesses.VariationalGaussianProcess<T>.Fit(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! X, AiDotNet.Tensors.LinearAlgebra.Vector<T>! y) -> void
-*REMOVED*override AiDotNet.GaussianProcesses.VariationalGaussianProcess<T>.Predict(AiDotNet.Tensors.LinearAlgebra.Vector<T>! x) -> (T mean, T variance)
-*REMOVED*AiDotNet.Finance.Volatility.ClassicalVolatilityModelBase<T>.GetActiveFeatureIndices() -> System.Collections.Generic.IEnumerable<int>!
-*REMOVED*AiDotNet.Finance.Volatility.ClassicalVolatilityModelBase<T>.IsFeatureUsed(int featureIndex) -> bool
-*REMOVED*AiDotNet.Finance.Volatility.ClassicalVolatilityModelBase<T>.SetActiveFeatureIndices(System.Collections.Generic.IEnumerable<int>! featureIndices) -> void
-*REMOVED*AiDotNet.ModelLoading.Pretrained.OnnxFullModelAdapter<T>.GetActiveFeatureIndices() -> System.Collections.Generic.IEnumerable<int>!
-*REMOVED*AiDotNet.ModelLoading.Pretrained.OnnxFullModelAdapter<T>.IsFeatureUsed(int featureIndex) -> bool
-*REMOVED*AiDotNet.ModelLoading.Pretrained.OnnxFullModelAdapter<T>.SetActiveFeatureIndices(System.Collections.Generic.IEnumerable<int>! featureIndices) -> void
-*REMOVED*virtual AiDotNet.Diffusion.DiffusionModelBase<T>.GetActiveFeatureIndices() -> System.Collections.Generic.IEnumerable<int>!
-*REMOVED*virtual AiDotNet.Diffusion.DiffusionModelBase<T>.IsFeatureUsed(int featureIndex) -> bool
-*REMOVED*virtual AiDotNet.Diffusion.DiffusionModelBase<T>.SetActiveFeatureIndices(System.Collections.Generic.IEnumerable<int>! featureIndices) -> void
-*REMOVED*virtual AiDotNet.Diffusion.NoisePredictors.NoisePredictorBase<T>.GetActiveFeatureIndices() -> System.Collections.Generic.IEnumerable<int>!
-*REMOVED*virtual AiDotNet.Diffusion.NoisePredictors.NoisePredictorBase<T>.IsFeatureUsed(int featureIndex) -> bool
-*REMOVED*virtual AiDotNet.Diffusion.NoisePredictors.NoisePredictorBase<T>.SetActiveFeatureIndices(System.Collections.Generic.IEnumerable<int>! featureIndices) -> void
-*REMOVED*virtual AiDotNet.Diffusion.VAE.VAEModelBase<T>.GetActiveFeatureIndices() -> System.Collections.Generic.IEnumerable<int>!
-*REMOVED*virtual AiDotNet.Diffusion.VAE.VAEModelBase<T>.IsFeatureUsed(int featureIndex) -> bool
-*REMOVED*virtual AiDotNet.Diffusion.VAE.VAEModelBase<T>.SetActiveFeatureIndices(System.Collections.Generic.IEnumerable<int>! featureIndices) -> void
-*REMOVED*virtual AiDotNet.ReinforcementLearning.Agents.ReinforcementLearningAgentBase<T>.GetActiveFeatureIndices() -> System.Collections.Generic.IEnumerable<int>!
-*REMOVED*virtual AiDotNet.ReinforcementLearning.Agents.ReinforcementLearningAgentBase<T>.IsFeatureUsed(int featureIndex) -> bool
-*REMOVED*virtual AiDotNet.ReinforcementLearning.Agents.ReinforcementLearningAgentBase<T>.SetActiveFeatureIndices(System.Collections.Generic.IEnumerable<int>! indices) -> void
-*REMOVED*override AiDotNet.NeuralNetworks.SuperNet<T>.SetActiveFeatureIndices(System.Collections.Generic.IEnumerable<int>! featureIndices) -> void
-AiDotNet.GaussianProcesses.GaussianProcessBase<T>.Fit(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! X, AiDotNet.Tensors.LinearAlgebra.Vector<T>! y) -> void
-AiDotNet.GaussianProcesses.GaussianProcessBase<T>.Predict(AiDotNet.Tensors.LinearAlgebra.Vector<T>! x) -> (T mean, T variance)
-abstract AiDotNet.GaussianProcesses.GaussianProcessBase<T>.FitCore(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! X, AiDotNet.Tensors.LinearAlgebra.Vector<T>! y) -> void
-abstract AiDotNet.GaussianProcesses.GaussianProcessBase<T>.PredictCore(AiDotNet.Tensors.LinearAlgebra.Vector<T>! x) -> (T mean, T variance)
-override AiDotNet.GaussianProcesses.GaussianProcessBase<T>.GetActiveFeatureIndices() -> System.Collections.Generic.IEnumerable<int>!
-override AiDotNet.GaussianProcesses.GaussianProcessBase<T>.IsFeatureUsed(int featureIndex) -> bool
-override AiDotNet.GaussianProcesses.GaussianProcessBase<T>.RegisterGeneratedState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
-override AiDotNet.GaussianProcesses.GaussianProcessBase<T>.SetActiveFeatureIndices(System.Collections.Generic.IEnumerable<int>! featureIndices) -> void
-override AiDotNet.GaussianProcesses.DeepGaussianProcess<T>.FitCore(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! X, AiDotNet.Tensors.LinearAlgebra.Vector<T>! y) -> void
-override AiDotNet.GaussianProcesses.DeepGaussianProcess<T>.PredictCore(AiDotNet.Tensors.LinearAlgebra.Vector<T>! x) -> (T mean, T variance)
-override AiDotNet.GaussianProcesses.GPWithMCMC<T>.FitCore(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! X, AiDotNet.Tensors.LinearAlgebra.Vector<T>! y) -> void
-override AiDotNet.GaussianProcesses.GPWithMCMC<T>.PredictCore(AiDotNet.Tensors.LinearAlgebra.Vector<T>! x) -> (T mean, T variance)
-override AiDotNet.GaussianProcesses.HeteroscedasticGaussianProcess<T>.FitCore(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! X, AiDotNet.Tensors.LinearAlgebra.Vector<T>! y) -> void
-override AiDotNet.GaussianProcesses.HeteroscedasticGaussianProcess<T>.PredictCore(AiDotNet.Tensors.LinearAlgebra.Vector<T>! x) -> (T mean, T variance)
-override AiDotNet.GaussianProcesses.MultiOutputGaussianProcess<T>.FitCore(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! X, AiDotNet.Tensors.LinearAlgebra.Vector<T>! y) -> void
-override AiDotNet.GaussianProcesses.MultiOutputGaussianProcess<T>.PredictCore(AiDotNet.Tensors.LinearAlgebra.Vector<T>! x) -> (T mean, T variance)
-override AiDotNet.GaussianProcesses.MultiTaskGaussianProcess<T>.FitCore(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! X, AiDotNet.Tensors.LinearAlgebra.Vector<T>! y) -> void
-override AiDotNet.GaussianProcesses.MultiTaskGaussianProcess<T>.PredictCore(AiDotNet.Tensors.LinearAlgebra.Vector<T>! x) -> (T mean, T variance)
-override AiDotNet.GaussianProcesses.SparseGaussianProcess<T>.FitCore(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! X, AiDotNet.Tensors.LinearAlgebra.Vector<T>! y) -> void
-override AiDotNet.GaussianProcesses.SparseGaussianProcess<T>.PredictCore(AiDotNet.Tensors.LinearAlgebra.Vector<T>! x) -> (T mean, T variance)
-override AiDotNet.GaussianProcesses.SparseVariationalGaussianProcess<T>.FitCore(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! X, AiDotNet.Tensors.LinearAlgebra.Vector<T>! y) -> void
-override AiDotNet.GaussianProcesses.SparseVariationalGaussianProcess<T>.PredictCore(AiDotNet.Tensors.LinearAlgebra.Vector<T>! x) -> (T mean, T variance)
-override AiDotNet.GaussianProcesses.StandardGaussianProcess<T>.FitCore(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! X, AiDotNet.Tensors.LinearAlgebra.Vector<T>! y) -> void
-override AiDotNet.GaussianProcesses.StandardGaussianProcess<T>.PredictCore(AiDotNet.Tensors.LinearAlgebra.Vector<T>! x) -> (T mean, T variance)
-override AiDotNet.GaussianProcesses.StudentTGaussianProcess<T>.FitCore(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! X, AiDotNet.Tensors.LinearAlgebra.Vector<T>! y) -> void
-override AiDotNet.GaussianProcesses.StudentTGaussianProcess<T>.PredictCore(AiDotNet.Tensors.LinearAlgebra.Vector<T>! x) -> (T mean, T variance)
-override AiDotNet.GaussianProcesses.VariationalGaussianProcess<T>.FitCore(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! X, AiDotNet.Tensors.LinearAlgebra.Vector<T>! y) -> void
-override AiDotNet.GaussianProcesses.VariationalGaussianProcess<T>.PredictCore(AiDotNet.Tensors.LinearAlgebra.Vector<T>! x) -> (T mean, T variance)
-override AiDotNet.Classification.TimeSeries.RocketClassifier<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
-AiDotNet.Models.Options.ExponentialSmoothingOptions<T>.FitHorizon.get -> int
-AiDotNet.Models.Options.ExponentialSmoothingOptions<T>.Seasonality.get -> AiDotNet.Enums.SeasonalComponent?
-*REMOVED*AiDotNet.Models.Options.DynamicRegressionWithARIMAErrorsOptions<T>.DecompositionType.get -> AiDotNet.Enums.MatrixDecompositionType
-*REMOVED*AiDotNet.Models.Options.DynamicRegressionWithARIMAErrorsOptions<T>.DecompositionType.set -> void
-*REMOVED*AiDotNet.Models.Options.DynamicRegressionWithARIMAErrorsOptions<T>.ExternalRegressors.get -> int
-*REMOVED*AiDotNet.Models.Options.DynamicRegressionWithARIMAErrorsOptions<T>.ExternalRegressors.set -> void
-override AiDotNet.TimeSeries.DynamicRegressionWithARIMAErrors<T>.DeserializeCore(System.IO.BinaryReader! reader) -> void
-override AiDotNet.TimeSeries.DynamicRegressionWithARIMAErrors<T>.Forecast(AiDotNet.Tensors.LinearAlgebra.Vector<T>! history, int steps) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
-override AiDotNet.TimeSeries.DynamicRegressionWithARIMAErrors<T>.SerializeCore(System.IO.BinaryWriter! writer) -> void
-AiDotNet.Enums.TrendComponent
-AiDotNet.Enums.TrendComponent.None = 0 -> AiDotNet.Enums.TrendComponent
-AiDotNet.Enums.TrendComponent.Additive = 1 -> AiDotNet.Enums.TrendComponent
-AiDotNet.Enums.TrendComponent.Multiplicative = 2 -> AiDotNet.Enums.TrendComponent
-AiDotNet.TimeSeries.TimeSeriesFitStatistics
-AiDotNet.TimeSeries.TimeSeriesFitStatistics.LogLikelihood.get -> double
-AiDotNet.TimeSeries.TimeSeriesFitStatistics.Aic.get -> double
-AiDotNet.TimeSeries.TimeSeriesFitStatistics.Aicc.get -> double
-AiDotNet.TimeSeries.TimeSeriesFitStatistics.Bic.get -> double
-AiDotNet.TimeSeries.TimeSeriesFitStatistics.Hqic.get -> double
-AiDotNet.Models.Options.ExponentialSmoothingOptions<T>.TrendComponent.get -> AiDotNet.Enums.TrendComponent
-AiDotNet.Models.Options.ExponentialSmoothingOptions<T>.TrendComponent.set -> void
-AiDotNet.Models.Options.ExponentialSmoothingOptions<T>.DampedTrend.get -> bool
-AiDotNet.Models.Options.ExponentialSmoothingOptions<T>.DampedTrend.set -> void
-AiDotNet.Models.Options.ExponentialSmoothingOptions<T>.UseBoxCox.get -> bool
-AiDotNet.Models.Options.ExponentialSmoothingOptions<T>.UseBoxCox.set -> void
-AiDotNet.Models.Options.ExponentialSmoothingOptions<T>.BoxCoxLambda.get -> double?
-AiDotNet.Models.Options.ExponentialSmoothingOptions<T>.BoxCoxLambda.set -> void
-AiDotNet.TimeSeries.ExponentialSmoothingModel<T>.GetFitStatistics() -> AiDotNet.TimeSeries.TimeSeriesFitStatistics!
-AiDotNet.TimeSeries.ExponentialSmoothingModel<T>.PredictWithIntervals(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! input, double confidence = 0.95) -> (AiDotNet.Tensors.LinearAlgebra.Vector<T>! Predictions, AiDotNet.Tensors.LinearAlgebra.Vector<T>! LowerBound, AiDotNet.Tensors.LinearAlgebra.Vector<T>! UpperBound)
-*REMOVED*AiDotNet.Models.Options.ExponentialSmoothingOptions<T>.UseTrend.get -> bool
-*REMOVED*AiDotNet.Models.Options.ExponentialSmoothingOptions<T>.UseTrend.set -> void
-*REMOVED*AiDotNet.Models.Options.ExponentialSmoothingOptions<T>.UseSeasonal.get -> bool
-*REMOVED*AiDotNet.Models.Options.ExponentialSmoothingOptions<T>.UseSeasonal.set -> void
-AiDotNet.Models.Options.ARIMAOptions<T>.ExogenousCount.get -> int
-AiDotNet.Models.Options.ARIMAOptions<T>.ExogenousCount.set -> void
-AiDotNet.TimeSeries.ARIMAModel<T>.GetFitStatistics() -> AiDotNet.TimeSeries.TimeSeriesFitStatistics!
-AiDotNet.TimeSeries.ARIMAModel<T>.PredictWithIntervals(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! input, double confidence = 0.95) -> (AiDotNet.Tensors.LinearAlgebra.Vector<T>! Predictions, AiDotNet.Tensors.LinearAlgebra.Vector<T>! LowerBound, AiDotNet.Tensors.LinearAlgebra.Vector<T>! UpperBound)
-AiDotNet.Models.Options.SARIMAOptions<T>.ExogenousCount.get -> int
-AiDotNet.Models.Options.SARIMAOptions<T>.ExogenousCount.set -> void
-AiDotNet.TimeSeries.SARIMAModel<T>.GetFitStatistics() -> AiDotNet.TimeSeries.TimeSeriesFitStatistics!
-AiDotNet.TimeSeries.SARIMAModel<T>.PredictWithIntervals(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! input, double confidence = 0.95) -> (AiDotNet.Tensors.LinearAlgebra.Vector<T>! Predictions, AiDotNet.Tensors.LinearAlgebra.Vector<T>! LowerBound, AiDotNet.Tensors.LinearAlgebra.Vector<T>! UpperBound)
-*REMOVED*AiDotNet.Models.Options.ARIMAOptions<T>.FitIntercept.get -> bool
-*REMOVED*AiDotNet.Models.Options.ARIMAOptions<T>.FitIntercept.set -> void
-*REMOVED*AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.ApplyTransformation.get -> bool
-*REMOVED*AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.ApplyTransformation.set -> void
-*REMOVED*AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.ComputePredictionIntervals.get -> bool
-*REMOVED*AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.ComputePredictionIntervals.set -> void
-*REMOVED*AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.DailySeasonality.get -> bool
-*REMOVED*AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.ForecastHorizon.get -> int
-*REMOVED*AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.ForecastHorizon.set -> void
-*REMOVED*AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.FourierOrder.get -> int
-*REMOVED*AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.FourierOrder.set -> void
-*REMOVED*AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.Holidays.get -> System.Collections.Generic.List<System.DateTime>!
-*REMOVED*AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.InitialChangepointValue.get -> double
-*REMOVED*AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.InitialChangepointValue.set -> void
-*REMOVED*AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.InitialTrendValue.get -> double
-*REMOVED*AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.InitialTrendValue.set -> void
-*REMOVED*AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.OptimizeParameters.get -> bool
-*REMOVED*AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.OptimizeParameters.set -> void
-*REMOVED*AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.Optimizer.get -> AiDotNet.Interfaces.IOptimizer<T, AiDotNet.Tensors.LinearAlgebra.Matrix<T>!, AiDotNet.Tensors.LinearAlgebra.Vector<T>!>?
-*REMOVED*AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.Optimizer.set -> void
-*REMOVED*AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.RegressorCount.get -> int
-*REMOVED*AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.RegressorCount.set -> void
-*REMOVED*AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.SeasonalPeriods.get -> System.Collections.Generic.List<int>!
-*REMOVED*AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.SeasonalPeriods.set -> void
-*REMOVED*AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.TransformPrediction.get -> System.Func<T, T>!
-*REMOVED*AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.TransformPrediction.set -> void
-*REMOVED*AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.WeeklySeasonality.get -> bool
-*REMOVED*AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.YearlySeasonality.get -> bool
-*REMOVED*AiDotNet.TimeSeries.ProphetModel<T, TInput, TOutput>.IsOptimized.get -> bool
-*REMOVED*override AiDotNet.TimeSeries.ProphetModel<T, TInput, TOutput>.ApplyParameters(AiDotNet.Tensors.LinearAlgebra.Vector<T>! parameters) -> void
-AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.Growth.get -> AiDotNet.Enums.ProphetGrowth
-AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.Growth.set -> void
-AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.Capacity.get -> double?
-AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.Capacity.set -> void
-AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.CapacityColumn.get -> int?
-AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.CapacityColumn.set -> void
-AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.Floor.get -> double
-AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.Floor.set -> void
-AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.FloorColumn.get -> int?
-AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.FloorColumn.set -> void
-AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.Scaling.get -> AiDotNet.Enums.ProphetScaling
-AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.Scaling.set -> void
-AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.ChangepointCount.get -> int
-AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.ChangepointCount.set -> void
-AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.ChangepointRange.get -> double
-AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.ChangepointRange.set -> void
-AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.YearlySeasonality.get -> bool?
-AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.WeeklySeasonality.get -> bool?
-AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.DailySeasonality.get -> bool?
-AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.ProphetOptions(AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>! other) -> void
-AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.YearlyFourierOrder.get -> int?
-AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.YearlyFourierOrder.set -> void
-AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.WeeklyFourierOrder.get -> int
-AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.WeeklyFourierOrder.set -> void
-AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.DailyFourierOrder.get -> int
-AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.DailyFourierOrder.set -> void
-AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.SeasonalityMode.get -> AiDotNet.Enums.ProphetComponentMode
-AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.SeasonalityMode.set -> void
-AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.Seasonalities.get -> System.Collections.Generic.List<AiDotNet.Models.Options.ProphetSeasonality!>!
-AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.Seasonalities.set -> void
-AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.Holidays.get -> System.Collections.Generic.List<AiDotNet.Models.Options.ProphetHoliday!>!
-AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.CountryHolidays.get -> string?
-AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.CountryHolidays.set -> void
-AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.HolidaysMode.get -> AiDotNet.Enums.ProphetComponentMode?
-AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.HolidaysMode.set -> void
-AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.Regressors.get -> System.Collections.Generic.List<AiDotNet.Models.Options.ProphetRegressor!>!
-AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.Regressors.set -> void
-AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.IncludeCurveUncertainty.get -> bool?
-AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.IncludeCurveUncertainty.set -> void
-AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.MatchProphetPredictions.get -> bool
-AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.MatchProphetPredictions.set -> void
-AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.McmcSamples.get -> int
-AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.McmcSamples.set -> void
-AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.UncertaintySamples.get -> int
-AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.UncertaintySamples.set -> void
-AiDotNet.Enums.ProphetGrowth
-AiDotNet.Enums.ProphetGrowth.Linear = 0 -> AiDotNet.Enums.ProphetGrowth
-AiDotNet.Enums.ProphetGrowth.Logistic = 1 -> AiDotNet.Enums.ProphetGrowth
-AiDotNet.Enums.ProphetGrowth.Flat = 2 -> AiDotNet.Enums.ProphetGrowth
-AiDotNet.Enums.ProphetComponentMode
-AiDotNet.Enums.ProphetComponentMode.Additive = 0 -> AiDotNet.Enums.ProphetComponentMode
-AiDotNet.Enums.ProphetComponentMode.Multiplicative = 1 -> AiDotNet.Enums.ProphetComponentMode
-AiDotNet.Enums.ProphetScaling
-AiDotNet.Enums.ProphetScaling.AbsMax = 0 -> AiDotNet.Enums.ProphetScaling
-AiDotNet.Enums.ProphetScaling.MinMax = 1 -> AiDotNet.Enums.ProphetScaling
-AiDotNet.Models.Options.ProphetSeasonality
-AiDotNet.Models.Options.ProphetSeasonality.ProphetSeasonality() -> void
-AiDotNet.Models.Options.ProphetSeasonality.Name.get -> string!
-AiDotNet.Models.Options.ProphetSeasonality.Name.set -> void
-AiDotNet.Models.Options.ProphetSeasonality.Period.get -> double
-AiDotNet.Models.Options.ProphetSeasonality.Period.set -> void
-AiDotNet.Models.Options.ProphetSeasonality.FourierOrder.get -> int
-AiDotNet.Models.Options.ProphetSeasonality.FourierOrder.set -> void
-AiDotNet.Models.Options.ProphetSeasonality.PriorScale.get -> double?
-AiDotNet.Models.Options.ProphetSeasonality.PriorScale.set -> void
-AiDotNet.Models.Options.ProphetSeasonality.Mode.get -> AiDotNet.Enums.ProphetComponentMode?
-AiDotNet.Models.Options.ProphetSeasonality.Mode.set -> void
-AiDotNet.Models.Options.ProphetSeasonality.ConditionColumn.get -> int?
-AiDotNet.Models.Options.ProphetSeasonality.ConditionColumn.set -> void
-AiDotNet.Models.Options.ProphetHoliday
-AiDotNet.Models.Options.ProphetHoliday.ProphetHoliday() -> void
-AiDotNet.Models.Options.ProphetHoliday.Name.get -> string!
-AiDotNet.Models.Options.ProphetHoliday.Name.set -> void
-AiDotNet.Models.Options.ProphetHoliday.Date.get -> System.DateTime
-AiDotNet.Models.Options.ProphetHoliday.Date.set -> void
-AiDotNet.Models.Options.ProphetHoliday.LowerWindow.get -> int
-AiDotNet.Models.Options.ProphetHoliday.LowerWindow.set -> void
-AiDotNet.Models.Options.ProphetHoliday.UpperWindow.get -> int
-AiDotNet.Models.Options.ProphetHoliday.UpperWindow.set -> void
-AiDotNet.Models.Options.ProphetHoliday.PriorScale.get -> double?
-AiDotNet.Models.Options.ProphetHoliday.PriorScale.set -> void
-AiDotNet.Models.Options.ProphetRegressor
-AiDotNet.Models.Options.ProphetRegressor.ProphetRegressor() -> void
-AiDotNet.Models.Options.ProphetRegressor.PriorScale.get -> double?
-AiDotNet.Models.Options.ProphetRegressor.PriorScale.set -> void
-AiDotNet.Models.Options.ProphetRegressor.Standardize.get -> bool?
-AiDotNet.Models.Options.ProphetRegressor.Standardize.set -> void
-AiDotNet.Models.Options.ProphetRegressor.Mode.get -> AiDotNet.Enums.ProphetComponentMode?
-AiDotNet.Models.Options.ProphetRegressor.Mode.set -> void
-override AiDotNet.TimeSeries.ProphetModel<T, TInput, TOutput>.SerializeCore(System.IO.BinaryWriter! writer) -> void
-override AiDotNet.TimeSeries.ProphetModel<T, TInput, TOutput>.DeserializeCore(System.IO.BinaryReader! reader) -> void
-override AiDotNet.TimeSeries.ARIMAModel<T>.OnParametersRestored() -> void
-override AiDotNet.TimeSeries.SARIMAModel<T>.OnParametersRestored() -> void
-override AiDotNet.TimeSeries.SARIMAModel<T>.Reset() -> void
-override AiDotNet.TimeSeries.ExponentialSmoothingModel<T>.ValidateTrainingInputs(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! x, AiDotNet.Tensors.LinearAlgebra.Vector<T>! y) -> void
-*REMOVED*override AiDotNet.TimeSeries.ProphetModel<T, TInput, TOutput>.OnParametersRestored() -> void
 *REMOVED*AiDotNet.Models.Options.CCDMOptions<T>.DropoutRate.get -> double
 *REMOVED*AiDotNet.Models.Options.CCDMOptions<T>.DropoutRate.set -> void
 *REMOVED*AiDotNet.Models.Options.CSDIOptions<T>.DropoutRate.get -> double
@@ -33288,6 +33143,151 @@ override AiDotNet.Finance.Forecasting.Foundation.MOMENT<T>.DefineTrainingObjecti
 override AiDotNet.Finance.Forecasting.Foundation.TimesFM<T>.TryGetArchitectureInputShape() -> int[]?
 override AiDotNet.Finance.Forecasting.Foundation.GPT4TS<T>.SelectTrainableParametersForTraining(System.Collections.Generic.IReadOnlyList<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>! parameters) -> System.Collections.Generic.IReadOnlyList<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!
 *REMOVED*AiDotNet.Finance.Forecasting.Foundation.Timer<T>.GenerationTemperature.get -> double
+override AiDotNet.TimeSeries.ARIMAModel<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
+override AiDotNet.TimeSeries.ProphetModel<T, TInput, TOutput>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
+override AiDotNet.TimeSeries.ARIMAModel<T>.Reset() -> void
+override AiDotNet.TimeSeries.ProphetModel<T, TInput, TOutput>.Reset() -> void
+*REMOVED*AiDotNet.Models.Options.BetaRegressionOptions.Seed.get -> int?
+*REMOVED*AiDotNet.Models.Options.BetaRegressionOptions.Seed.set -> void
+*REMOVED*AiDotNet.Models.Options.DARTOptions.Seed.get -> int?
+*REMOVED*AiDotNet.Models.Options.DARTOptions.Seed.set -> void
+*REMOVED*AiDotNet.Models.Options.SuperLearnerOptions.Seed.get -> int?
+*REMOVED*AiDotNet.Models.Options.SuperLearnerOptions.Seed.set -> void
+*REMOVED*AiDotNet.Models.Options.ZeroInflatedRegressionOptions.Seed.get -> int?
+*REMOVED*AiDotNet.Models.Options.ZeroInflatedRegressionOptions.Seed.set -> void
+override AiDotNet.Regression.BetaRegression<T>.GetOptions() -> AiDotNet.Models.Options.ModelOptions!
+override AiDotNet.Regression.DARTRegression<T>.GetOptions() -> AiDotNet.Models.Options.ModelOptions!
+override AiDotNet.Regression.SuperLearner<T>.GetOptions() -> AiDotNet.Models.Options.ModelOptions!
+override AiDotNet.Regression.ZeroInflatedRegression<T>.GetOptions() -> AiDotNet.Models.Options.ModelOptions!
+*REMOVED*AiDotNet.Diffusion.StyleTransfer.UniVSTAdaInStylization<T>.UniVSTAdaInStylization(AiDotNet.Diffusion.StyleTransfer.UniVSTOptions? options = null) -> void
+*REMOVED*AiDotNet.Diffusion.StyleTransfer.UniVSTConsistentSmoothing<T>.UniVSTConsistentSmoothing(AiDotNet.Diffusion.StyleTransfer.UniVSTOptions? options = null) -> void
+*REMOVED*AiDotNet.Diffusion.StyleTransfer.UniVSTModel<T>.UniVSTModel(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>? architecture = null, AiDotNet.Models.Options.DiffusionModelOptions<T>? options = null, AiDotNet.Diffusion.StyleTransfer.UniVSTOptions? univstOptions = null, AiDotNet.Interfaces.INoiseScheduler<T>? scheduler = null, AiDotNet.Diffusion.NoisePredictors.UNetNoisePredictor<T>? predictor = null, AiDotNet.Diffusion.VAE.StandardVAE<T>? vae = null, AiDotNet.Interfaces.IConditioningModule<T>? conditioner = null, int? seed = null) -> void
+*REMOVED*AiDotNet.Diffusion.StyleTransfer.UniVSTModel<T>.UniVSTOptions.get -> AiDotNet.Diffusion.StyleTransfer.UniVSTOptions!
+*REMOVED*AiDotNet.Diffusion.StyleTransfer.UniVSTOptions
+*REMOVED*AiDotNet.Diffusion.StyleTransfer.UniVSTOptions.BetaAtRampEnd.get -> double
+*REMOVED*AiDotNet.Diffusion.StyleTransfer.UniVSTOptions.BetaAtRampEnd.set -> void
+*REMOVED*AiDotNet.Diffusion.StyleTransfer.UniVSTOptions.BetaAtRampStart.get -> double
+*REMOVED*AiDotNet.Diffusion.StyleTransfer.UniVSTOptions.BetaAtRampStart.set -> void
+*REMOVED*AiDotNet.Diffusion.StyleTransfer.UniVSTOptions.DdimSteps.get -> int
+*REMOVED*AiDotNet.Diffusion.StyleTransfer.UniVSTOptions.DdimSteps.set -> void
+*REMOVED*AiDotNet.Diffusion.StyleTransfer.UniVSTOptions.KeyValueAdaInEndFraction.get -> double
+*REMOVED*AiDotNet.Diffusion.StyleTransfer.UniVSTOptions.KeyValueAdaInEndFraction.set -> void
+*REMOVED*AiDotNet.Diffusion.StyleTransfer.UniVSTOptions.KeyValueAdaInStartFraction.get -> double
+*REMOVED*AiDotNet.Diffusion.StyleTransfer.UniVSTOptions.KeyValueAdaInStartFraction.set -> void
+*REMOVED*AiDotNet.Diffusion.StyleTransfer.UniVSTOptions.LatentAdaInEndFraction.get -> double
+*REMOVED*AiDotNet.Diffusion.StyleTransfer.UniVSTOptions.LatentAdaInEndFraction.set -> void
+*REMOVED*AiDotNet.Diffusion.StyleTransfer.UniVSTOptions.LatentAdaInStartFraction.get -> double
+*REMOVED*AiDotNet.Diffusion.StyleTransfer.UniVSTOptions.LatentAdaInStartFraction.set -> void
+*REMOVED*AiDotNet.Diffusion.StyleTransfer.UniVSTOptions.MaskAnchorHistory.get -> int
+*REMOVED*AiDotNet.Diffusion.StyleTransfer.UniVSTOptions.MaskAnchorHistory.set -> void
+*REMOVED*AiDotNet.Diffusion.StyleTransfer.UniVSTOptions.MaskDownsampleRate.get -> double
+*REMOVED*AiDotNet.Diffusion.StyleTransfer.UniVSTOptions.MaskDownsampleRate.set -> void
+*REMOVED*AiDotNet.Diffusion.StyleTransfer.UniVSTOptions.MaskFeatureTimestepFraction.get -> double
+*REMOVED*AiDotNet.Diffusion.StyleTransfer.UniVSTOptions.MaskFeatureTimestepFraction.set -> void
+*REMOVED*AiDotNet.Diffusion.StyleTransfer.UniVSTOptions.MaskFeatureUpBlockIndex.get -> int
+*REMOVED*AiDotNet.Diffusion.StyleTransfer.UniVSTOptions.MaskFeatureUpBlockIndex.set -> void
+*REMOVED*AiDotNet.Diffusion.StyleTransfer.UniVSTOptions.MaskMatchNeighbors.get -> int
+*REMOVED*AiDotNet.Diffusion.StyleTransfer.UniVSTOptions.MaskMatchNeighbors.set -> void
+*REMOVED*AiDotNet.Diffusion.StyleTransfer.UniVSTOptions.NumFrames.get -> int
+*REMOVED*AiDotNet.Diffusion.StyleTransfer.UniVSTOptions.NumFrames.set -> void
+*REMOVED*AiDotNet.Diffusion.StyleTransfer.UniVSTOptions.QueryBlendGamma.get -> double
+*REMOVED*AiDotNet.Diffusion.StyleTransfer.UniVSTOptions.QueryBlendGamma.set -> void
+*REMOVED*AiDotNet.Diffusion.StyleTransfer.UniVSTOptions.SmoothingEndFraction.get -> double
+*REMOVED*AiDotNet.Diffusion.StyleTransfer.UniVSTOptions.SmoothingEndFraction.set -> void
+*REMOVED*AiDotNet.Diffusion.StyleTransfer.UniVSTOptions.SmoothingHalfWindow.get -> int
+*REMOVED*AiDotNet.Diffusion.StyleTransfer.UniVSTOptions.SmoothingHalfWindow.set -> void
+*REMOVED*AiDotNet.Diffusion.StyleTransfer.UniVSTOptions.SmoothingStartFraction.get -> double
+*REMOVED*AiDotNet.Diffusion.StyleTransfer.UniVSTOptions.SmoothingStartFraction.set -> void
+*REMOVED*AiDotNet.Diffusion.StyleTransfer.UniVSTOptions.UniVSTOptions() -> void
+*REMOVED*AiDotNet.Diffusion.StyleTransfer.UniVSTOptions.Validate() -> void
+AiDotNet.Diffusion.StyleTransfer.UniVSTAdaInStylization<T>.UniVSTAdaInStylization(AiDotNet.Diffusion.StyleTransfer.UniVSTOptions<T>? options = null) -> void
+AiDotNet.Diffusion.StyleTransfer.UniVSTConsistentSmoothing<T>.UniVSTConsistentSmoothing(AiDotNet.Diffusion.StyleTransfer.UniVSTOptions<T>? options = null) -> void
+AiDotNet.Diffusion.StyleTransfer.UniVSTModel<T>.UniVSTModel(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>? architecture = null, AiDotNet.Diffusion.StyleTransfer.UniVSTOptions<T>? options = null, AiDotNet.Interfaces.INoiseScheduler<T>? scheduler = null, AiDotNet.Diffusion.NoisePredictors.UNetNoisePredictor<T>? predictor = null, AiDotNet.Diffusion.VAE.StandardVAE<T>? vae = null, AiDotNet.Interfaces.IConditioningModule<T>? conditioner = null, int? seed = null) -> void
+AiDotNet.Diffusion.StyleTransfer.UniVSTModel<T>.UniVSTOptions.get -> AiDotNet.Diffusion.StyleTransfer.UniVSTOptions<T>!
+AiDotNet.Diffusion.StyleTransfer.UniVSTOptions<T>
+AiDotNet.Diffusion.StyleTransfer.UniVSTOptions<T>.BetaAtRampEnd.get -> double
+AiDotNet.Diffusion.StyleTransfer.UniVSTOptions<T>.BetaAtRampEnd.set -> void
+AiDotNet.Diffusion.StyleTransfer.UniVSTOptions<T>.BetaAtRampStart.get -> double
+AiDotNet.Diffusion.StyleTransfer.UniVSTOptions<T>.BetaAtRampStart.set -> void
+AiDotNet.Diffusion.StyleTransfer.UniVSTOptions<T>.DdimSteps.get -> int
+AiDotNet.Diffusion.StyleTransfer.UniVSTOptions<T>.DdimSteps.set -> void
+AiDotNet.Diffusion.StyleTransfer.UniVSTOptions<T>.KeyValueAdaInEndFraction.get -> double
+AiDotNet.Diffusion.StyleTransfer.UniVSTOptions<T>.KeyValueAdaInEndFraction.set -> void
+AiDotNet.Diffusion.StyleTransfer.UniVSTOptions<T>.KeyValueAdaInStartFraction.get -> double
+AiDotNet.Diffusion.StyleTransfer.UniVSTOptions<T>.KeyValueAdaInStartFraction.set -> void
+AiDotNet.Diffusion.StyleTransfer.UniVSTOptions<T>.LatentAdaInEndFraction.get -> double
+AiDotNet.Diffusion.StyleTransfer.UniVSTOptions<T>.LatentAdaInEndFraction.set -> void
+AiDotNet.Diffusion.StyleTransfer.UniVSTOptions<T>.LatentAdaInStartFraction.get -> double
+AiDotNet.Diffusion.StyleTransfer.UniVSTOptions<T>.LatentAdaInStartFraction.set -> void
+AiDotNet.Diffusion.StyleTransfer.UniVSTOptions<T>.MaskAnchorHistory.get -> int
+AiDotNet.Diffusion.StyleTransfer.UniVSTOptions<T>.MaskAnchorHistory.set -> void
+AiDotNet.Diffusion.StyleTransfer.UniVSTOptions<T>.MaskDownsampleRate.get -> double
+AiDotNet.Diffusion.StyleTransfer.UniVSTOptions<T>.MaskDownsampleRate.set -> void
+AiDotNet.Diffusion.StyleTransfer.UniVSTOptions<T>.MaskFeatureTimestepFraction.get -> double
+AiDotNet.Diffusion.StyleTransfer.UniVSTOptions<T>.MaskFeatureTimestepFraction.set -> void
+AiDotNet.Diffusion.StyleTransfer.UniVSTOptions<T>.MaskFeatureUpBlockIndex.get -> int
+AiDotNet.Diffusion.StyleTransfer.UniVSTOptions<T>.MaskFeatureUpBlockIndex.set -> void
+AiDotNet.Diffusion.StyleTransfer.UniVSTOptions<T>.MaskMatchNeighbors.get -> int
+AiDotNet.Diffusion.StyleTransfer.UniVSTOptions<T>.MaskMatchNeighbors.set -> void
+AiDotNet.Diffusion.StyleTransfer.UniVSTOptions<T>.NumFrames.get -> int
+AiDotNet.Diffusion.StyleTransfer.UniVSTOptions<T>.NumFrames.set -> void
+AiDotNet.Diffusion.StyleTransfer.UniVSTOptions<T>.QueryBlendGamma.get -> double
+AiDotNet.Diffusion.StyleTransfer.UniVSTOptions<T>.QueryBlendGamma.set -> void
+AiDotNet.Diffusion.StyleTransfer.UniVSTOptions<T>.SmoothingEndFraction.get -> double
+AiDotNet.Diffusion.StyleTransfer.UniVSTOptions<T>.SmoothingEndFraction.set -> void
+AiDotNet.Diffusion.StyleTransfer.UniVSTOptions<T>.SmoothingHalfWindow.get -> int
+AiDotNet.Diffusion.StyleTransfer.UniVSTOptions<T>.SmoothingHalfWindow.set -> void
+AiDotNet.Diffusion.StyleTransfer.UniVSTOptions<T>.SmoothingStartFraction.get -> double
+AiDotNet.Diffusion.StyleTransfer.UniVSTOptions<T>.SmoothingStartFraction.set -> void
+AiDotNet.Diffusion.StyleTransfer.UniVSTOptions<T>.UniVSTOptions() -> void
+AiDotNet.Diffusion.StyleTransfer.UniVSTOptions<T>.Validate() -> void
+AiDotNet.Diffusion.StyleTransfer.UniVSTOptions<T>.UniVSTOptions(AiDotNet.Diffusion.StyleTransfer.UniVSTOptions<T>! other) -> void
+*REMOVED*AiDotNet.PhysicsInformed.Interfaces.MultiScaleTrainingOptions<T>
+*REMOVED*AiDotNet.PhysicsInformed.Interfaces.MultiScaleTrainingOptions<T>.CouplingWeight.get -> T?
+*REMOVED*AiDotNet.PhysicsInformed.Interfaces.MultiScaleTrainingOptions<T>.CouplingWeight.set -> void
+*REMOVED*AiDotNet.PhysicsInformed.Interfaces.MultiScaleTrainingOptions<T>.ManualScaleWeights.get -> T[]?
+*REMOVED*AiDotNet.PhysicsInformed.Interfaces.MultiScaleTrainingOptions<T>.ManualScaleWeights.set -> void
+*REMOVED*AiDotNet.PhysicsInformed.Interfaces.MultiScaleTrainingOptions<T>.MultiScaleTrainingOptions() -> void
+*REMOVED*AiDotNet.PhysicsInformed.Interfaces.MultiScaleTrainingOptions<T>.ScalePretrainingEpochs.get -> int
+*REMOVED*AiDotNet.PhysicsInformed.Interfaces.MultiScaleTrainingOptions<T>.ScalePretrainingEpochs.set -> void
+*REMOVED*AiDotNet.PhysicsInformed.Interfaces.MultiScaleTrainingOptions<T>.UseAdaptiveScaleWeighting.get -> bool
+*REMOVED*AiDotNet.PhysicsInformed.Interfaces.MultiScaleTrainingOptions<T>.UseAdaptiveScaleWeighting.set -> void
+*REMOVED*AiDotNet.PhysicsInformed.Interfaces.MultiScaleTrainingOptions<T>.UseSequentialScaleTraining.get -> bool
+*REMOVED*AiDotNet.PhysicsInformed.Interfaces.MultiScaleTrainingOptions<T>.UseSequentialScaleTraining.set -> void
+*REMOVED*AiDotNet.PhysicsInformed.PINNs.MultiScalePINN<T>.MultiScalePINN(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, AiDotNet.PhysicsInformed.Interfaces.IMultiScalePDE<T>! multiScalePDE, AiDotNet.PhysicsInformed.Interfaces.IBoundaryCondition<T>![]! boundaryConditions, AiDotNet.PhysicsInformed.Interfaces.IInitialCondition<T>? initialCondition = null, AiDotNet.PhysicsInformed.Interfaces.MultiScaleTrainingOptions<T>? trainingOptions = null, AiDotNet.Interfaces.IGradientBasedOptimizer<T, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>? optimizer = null, AiDotNet.PhysicsInformed.Options.MultiScalePINNOptions? options = null) -> void
+*REMOVED*AiDotNet.PointCloud.Models.PointNet<T>.PointNet(AiDotNet.Models.Options.PointNetOptions! options, AiDotNet.Interfaces.ILossFunction<T>? lossFunction = null, AiDotNet.PointCloud.Options.PointNetOptions? modelOptions = null) -> void
+*REMOVED*AiDotNet.PointCloud.Models.PointNetPlusPlus<T>.PointNetPlusPlus(AiDotNet.Models.Options.PointNetPlusPlusOptions! options, AiDotNet.Interfaces.ILossFunction<T>? lossFunction = null, AiDotNet.PointCloud.Options.PointNetPlusPlusOptions? modelOptions = null, AiDotNet.Interfaces.IGradientBasedOptimizer<T, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>? optimizer = null) -> void
+*REMOVED*AiDotNet.PointCloud.Options.PointNetOptions
+*REMOVED*AiDotNet.PointCloud.Options.PointNetOptions.PointNetOptions() -> void
+*REMOVED*AiDotNet.PointCloud.Options.PointNetPlusPlusOptions
+*REMOVED*AiDotNet.PointCloud.Options.PointNetPlusPlusOptions.PointNetPlusPlusOptions() -> void
+*REMOVED*AiDotNet.Regression.StepwiseRegression<T>.StepwiseRegression(AiDotNet.Models.Options.StepwiseRegressionOptions<T>? options = null, AiDotNet.Models.PredictionStatsOptions? predictionOptions = null, AiDotNet.Interfaces.IFitnessCalculator<T, AiDotNet.Tensors.LinearAlgebra.Matrix<T>!, AiDotNet.Tensors.LinearAlgebra.Vector<T>!>? fitnessCalculator = null, AiDotNet.Interfaces.IRegularization<T, AiDotNet.Tensors.LinearAlgebra.Matrix<T>!, AiDotNet.Tensors.LinearAlgebra.Vector<T>!>? regularization = null) -> void
+AiDotNet.PhysicsInformed.Options.MultiScalePINNOptions.CouplingWeight.get -> double
+AiDotNet.PhysicsInformed.Options.MultiScalePINNOptions.CouplingWeight.set -> void
+AiDotNet.PhysicsInformed.Options.MultiScalePINNOptions.ManualScaleWeights.get -> double[]?
+AiDotNet.PhysicsInformed.Options.MultiScalePINNOptions.ManualScaleWeights.set -> void
+AiDotNet.PhysicsInformed.Options.MultiScalePINNOptions.ScalePretrainingEpochs.get -> int
+AiDotNet.PhysicsInformed.Options.MultiScalePINNOptions.ScalePretrainingEpochs.set -> void
+AiDotNet.PhysicsInformed.Options.MultiScalePINNOptions.UseAdaptiveScaleWeighting.get -> bool
+AiDotNet.PhysicsInformed.Options.MultiScalePINNOptions.UseAdaptiveScaleWeighting.set -> void
+AiDotNet.PhysicsInformed.Options.MultiScalePINNOptions.UseSequentialScaleTraining.get -> bool
+AiDotNet.PhysicsInformed.Options.MultiScalePINNOptions.UseSequentialScaleTraining.set -> void
+AiDotNet.PhysicsInformed.PINNs.MultiScalePINN<T>.MultiScalePINN(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, AiDotNet.PhysicsInformed.Interfaces.IMultiScalePDE<T>! multiScalePDE, AiDotNet.PhysicsInformed.Interfaces.IBoundaryCondition<T>![]! boundaryConditions, AiDotNet.PhysicsInformed.Interfaces.IInitialCondition<T>? initialCondition = null, AiDotNet.Interfaces.IGradientBasedOptimizer<T, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>? optimizer = null, AiDotNet.PhysicsInformed.Options.MultiScalePINNOptions? options = null) -> void
+AiDotNet.PointCloud.Models.PointNet<T>.PointNet(AiDotNet.Models.Options.PointNetOptions! options, AiDotNet.Interfaces.ILossFunction<T>? lossFunction = null) -> void
+AiDotNet.PointCloud.Models.PointNetPlusPlus<T>.PointNetPlusPlus(AiDotNet.Models.Options.PointNetPlusPlusOptions! options, AiDotNet.Interfaces.ILossFunction<T>? lossFunction = null, AiDotNet.Interfaces.IGradientBasedOptimizer<T, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>? optimizer = null) -> void
+AiDotNet.Regression.StepwiseRegression<T>.StepwiseRegression(AiDotNet.Models.Options.StepwiseRegressionOptions<T>? options = null, AiDotNet.Interfaces.IFitnessCalculator<T, AiDotNet.Tensors.LinearAlgebra.Matrix<T>!, AiDotNet.Tensors.LinearAlgebra.Vector<T>!>? fitnessCalculator = null, AiDotNet.Interfaces.IRegularization<T, AiDotNet.Tensors.LinearAlgebra.Matrix<T>!, AiDotNet.Tensors.LinearAlgebra.Vector<T>!>? regularization = null) -> void
+*REMOVED*AiDotNet.Diffusion.StyleTransfer.UniVSTMaskPropagation<T>.UniVSTMaskPropagation(int neighbors = 10, int anchorHistory = 9, double downsampleRate = 0.5, int? seed = null) -> void
+AiDotNet.Diffusion.StyleTransfer.UniVSTMaskPropagation<T>.UniVSTMaskPropagation(int neighbors = 15, int anchorHistory = 9, double downsampleRate = 0.3, int? seed = null) -> void
+*REMOVED*AiDotNet.NER.Options.SpanBasedNEROptions.NegativeSpanSampleRatio.get -> int
+*REMOVED*AiDotNet.NER.Options.SpanBasedNEROptions.NegativeSpanSampleRatio.set -> void
+*REMOVED*AiDotNet.NER.Options.SpanBasedNEROptions.UseNegativeSampling.get -> bool
+AiDotNet.NER.Options.SpanBasedNEROptions.NegativeSpansPerSentence.get -> int
+AiDotNet.NER.Options.SpanBasedNEROptions.NegativeSpansPerSentence.set -> void
+AiDotNet.NER.Options.SpanBasedNEROptions.UseNegativeSampling.get -> bool?
+AiDotNet.Diffusion.StyleTransfer.UniVSTModel<T>.PropagateMask(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! frames, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! mask, int maskFrame = 0) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+AiDotNet.Interfaces.IVideoMaskPropagation<T>
+AiDotNet.Interfaces.IVideoMaskPropagation<T>.PropagateMask(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! frames, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! mask, int maskFrame = 0) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+AiDotNet.Models.Results.AiModelResult<T, TInput, TOutput>.PropagateMask(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! frames, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! mask, int maskFrame = 0) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
 AiDotNet.Attributes.NoPaperDefaultsAttribute
 AiDotNet.Attributes.NoPaperDefaultsAttribute.NoPaperDefaultsAttribute(string! reason) -> void
 AiDotNet.Attributes.NoPaperDefaultsAttribute.Reason.get -> string!
