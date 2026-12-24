@@ -33,6 +33,18 @@ namespace AiDotNet.Attributes
         public object Value { get; }
         public string Source { get; set; } = string.Empty;
     }
+    [AttributeUsage(AttributeTargets.Class, AllowMultiple = false, Inherited = false)]
+    public sealed class NoPaperDefaultsAttribute : Attribute
+    {
+        public NoPaperDefaultsAttribute(string reason) { Reason = reason; }
+        public string Reason { get; }
+    }
+    [AttributeUsage(AttributeTargets.Class)]
+    public sealed class ResearchPaperAttribute : Attribute { }
+}
+namespace AiDotNet.Interfaces
+{
+    public interface IFullModel<T, TInput, TOutput> { }
 }
 namespace AiDotNet.Models.Options
 {
@@ -57,8 +69,10 @@ namespace AiDotNet.Models.Options
         return references.ToImmutableArray();
     }
 
-    // Only ADNOPT003: the analyzer's baselines name types this small compilation does not have.
-    private static async Task<string[]> Adnopt003(string source)
+    private static Task<string[]> Adnopt003(string source) => Messages("ADNOPT003", source);
+
+    // Only the asked rule: the analyzer's baselines name types this small compilation does not have.
+    private static async Task<string[]> Messages(string rule, string source)
     {
         var compilation = CSharpCompilation.Create("AiDotNet",
             new[] { CSharpSyntaxTree.ParseText(Infrastructure), CSharpSyntaxTree.ParseText(source) },
@@ -67,7 +81,7 @@ namespace AiDotNet.Models.Options
         Assert.True(compileErrors.Length == 0, string.Join("\n", compileErrors.Select(d => d.ToString())));
         var diagnostics = await compilation.WithAnalyzers(ImmutableArray.Create<DiagnosticAnalyzer>(new OptionsFidelityAnalyzer()))
             .GetAnalyzerDiagnosticsAsync();
-        return diagnostics.Where(d => d.Id == "ADNOPT003").Select(d => d.GetMessage()).ToArray();
+        return diagnostics.Where(d => d.Id == rule).Select(d => d.GetMessage()).ToArray();
     }
 
     private static string Options(string attributes, string members = "") => $@"
@@ -123,6 +137,49 @@ public class SubjectOptions : SequenceOptions
         var messages = await Adnopt003(Options("",
             @"[PaperDefault(""MaxLength"", 256, Source = ""Sec. 4"")] public int MaxLength { get; set; } = 256;"));
         Assert.Contains(messages, m => m.Contains("SubjectOptions.MaxLength") && m.Contains("takes only the value"));
+    }
+
+    // ---- [NoPaperDefaults] ----
+
+    private const string PaperModel = @"
+[AiDotNet.Attributes.ResearchPaper]
+public class SubjectModel : AiDotNet.Interfaces.IFullModel<double, double, double>
+{
+    public SubjectModel(SubjectOptions options) { }
+}";
+
+    [Fact(Timeout = 60000)]
+    public async Task PaperModel_WithoutAnyDeclaration_IsReported()
+    {
+        var messages = await Messages("ADNOPT002", Options("") + PaperModel);
+        Assert.Contains(messages, m => m.Contains("SubjectOptions") && m.Contains("[NoPaperDefaults]"));
+    }
+
+    [Fact(Timeout = 60000)]
+    public async Task NoPaperDefaults_WithAReason_IsAccepted()
+    {
+        string source = Options(@"[NoPaperDefaults(""Full text read: no settings."")]") + PaperModel;
+        Assert.Empty(await Messages("ADNOPT002", source));
+        Assert.Empty(await Messages("ADNOPT003", source));
+        Assert.Empty(await Messages("ADNOPT004", source));
+    }
+
+    [Theory(Timeout = 60000)]
+    [InlineData("")]
+    [InlineData("  ")]
+    public async Task NoPaperDefaults_WithABlankReason_IsReported(string reason)
+    {
+        var messages = await Messages("ADNOPT004", Options($@"[NoPaperDefaults(""{reason}"")]"));
+        Assert.Contains(messages, m => m.Contains("[NoPaperDefaults] on 'SubjectOptions'") && m.Contains("blank reason"));
+    }
+
+    [Theory(Timeout = 60000)]
+    [InlineData(@"[PaperDefault(nameof(VocabSize), 65024, Source = ""Table 1"")]", "")]
+    [InlineData("", @"[PaperDefault(256, Source = ""Sec. 4"")] public int MaxLength { get; set; } = 256;")]
+    public async Task NoPaperDefaults_TogetherWithAPaperDefault_IsReported(string attribute, string member)
+    {
+        var messages = await Adnopt003(Options(@"[NoPaperDefaults(""Full text read: no settings."")]" + attribute, member));
+        Assert.Contains(messages, m => m.Contains("SubjectOptions") && m.Contains("contradicts [NoPaperDefaults]"));
     }
 
     // ---- the harness ----

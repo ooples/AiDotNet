@@ -611,7 +611,7 @@ public partial class RecurrentLayer<T> : LayerBase<T>, IShapeContract
         if (_inputWeightsGradient == null || _hiddenWeightsGradient == null || _biasesGradient == null)
             throw new InvalidOperationException("Backward pass must be called before updating parameters.");
 
-        if (Engine is DirectGpuTensorEngine gpuEngine)
+        if (DeviceKernelEngine is { } gpuEngine)
         {
             float lr = (float)NumOps.ToDouble(learningRate);
 

@@ -214,7 +214,7 @@ public partial class TestScaffoldGenerator
                 .Where(property => !property.IsStatic && !property.IsIndexer
                     && property.DeclaredAccessibility == Accessibility.Public
                     && property.SetMethod is { DeclaredAccessibility: Accessibility.Public }
-                    && seen.Add(property.Name) && HasGenericPerturbation(property.Type)))
+                    && seen.Add(property.Name) && (HasGenericPerturbation(property.Type) || IsSettingsGroup(property.Type))))
             {
                 string? skip = null;
                 var exemption = property.GetAttributes().FirstOrDefault(a =>
@@ -234,7 +234,20 @@ public partial class TestScaffoldGenerator
                         + OptionsFidelityAnalyzer.PropertyKey(property) + ", so perturbing it cannot change behaviour.";
                 }
 
-                cases.Add(new OptionSensitivityCase(property.Name, skip));
+                if (!IsSettingsGroup(property.Type))
+                {
+                    cases.Add(new OptionSensitivityCase(property.Name, skip));
+                    continue;
+                }
+
+                // A group of settings held by the options (ChronosT5Settings): one case per setting, named "Group.Setting".
+                foreach (var setting in property.Type.GetMembers().OfType<IPropertySymbol>()
+                    .Where(p => !p.IsStatic && !p.IsIndexer && p.DeclaredAccessibility == Accessibility.Public
+                        && p.SetMethod is { DeclaredAccessibility: Accessibility.Public } && HasGenericPerturbation(p.Type))
+                    .OrderBy(p => p.Name, System.StringComparer.Ordinal))
+                {
+                    cases.Add(new OptionSensitivityCase(property.Name + "." + setting.Name, skip));
+                }
             }
 
             if (walk.ToDisplayString() == ModelOptionsDisplayName) break;
@@ -249,6 +262,15 @@ public partial class TestScaffoldGenerator
             if (SymbolEqualityComparer.Default.Equals(scope.OriginalDefinition, current.OriginalDefinition)) return true;
         return false;
     }
+
+    /// <summary>
+    /// Whether an options property holds a group of settings: a <c>*Settings</c> class of the options namespace. The
+    /// harness names its members "Group.Setting".
+    /// </summary>
+    private static bool IsSettingsGroup(ITypeSymbol type)
+        => type is INamedTypeSymbol { TypeKind: TypeKind.Class, IsAbstract: false, IsGenericType: false } group
+            && group.Name.EndsWith("Settings", System.StringComparison.Ordinal)
+            && group.ContainingNamespace.ToDisplayString() == "AiDotNet.Models.Options";
 
     /// <summary>Whether the runtime harness has a generic valid perturbation for a property of this type.</summary>
     private static bool HasGenericPerturbation(ITypeSymbol type)

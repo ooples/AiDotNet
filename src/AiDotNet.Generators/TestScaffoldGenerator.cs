@@ -9893,9 +9893,10 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                     "inputType: AiDotNet.Enums.InputType.OneDimensional, " +
                     "taskType: AiDotNet.Enums.NeuralNetworkTaskType.Regression, " +
                     "inputSize: 64, outputSize: 8), " +
-                    "new AiDotNet.Models.Options.ChronosFinanceOptions<double> { ContextLength = 64, " +
+                    "new AiDotNet.Models.Options.ChronosFinanceOptions<double> { DropoutRate = 0.0, " +
+                    "T5 = new AiDotNet.Models.Options.ChronosT5Settings { ContextLength = 64, " +
                     "PredictionLength = 8, NumTokens = 64, ModelDim = 16, FeedForwardDim = 32, KeyValueDim = 8, " +
-                    "NumHeads = 2, NumLayers = 2, NumSamples = 2, DropoutRate = 0.0, LearningRate = 0.03 })";
+                    "NumHeads = 2, NumLayers = 2, NumSamples = 2, LearningRate = 0.03 } })";
             }
             else if (model.ClassName == "LLMTime" && model.TypeParameterCount == 1)
             {
@@ -9943,7 +9944,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                     "new AiDotNet.Models.Options.SundialOptions<double> { ContextLength = 64, " +
                     "ForecastHorizon = 8, PatchLength = 8, HiddenDimension = 32, " +
                     "NumLayers = 2, NumHeads = 4, IntermediateSize = 64, " +
-                    "NumQuantiles = 3, DropoutRate = 0.0, UseFlashAttention = true })";
+                    "NumQuantiles = 3, DropoutRate = 0.0 })";
             }
             else if (model.ClassName == "TimeGPT" && model.TypeParameterCount == 1)
             {
@@ -9977,6 +9978,16 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                     "ForecastHorizon = 4, EmbeddingDim = 32, FeedForwardDim = 64, NumEncoderLayers = 1, " +
                     "NumDecoderLayers = 1, NumAttentionHeads = 4, MovingAverageKernel = 3, " +
                     "AutoCorrelationFactor = 2, DropoutRate = 0.0, LearningRate = 0.0001 })";
+            }
+            else if (model.ClassName == "DeepFactor" && model.TypeParameterCount == 1
+                     && typeName.StartsWith("AiDotNet.Finance.", System.StringComparison.Ordinal))
+            {
+                // One feature per step and the paper's sizes. The family's fallback architecture (inputSize: 512) means 512
+                // features per step here.
+                constructorExpr = $"new {typeName}<double>(new AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<double>(" +
+                    "inputType: AiDotNet.Enums.InputType.OneDimensional, " +
+                    "taskType: AiDotNet.Enums.NeuralNetworkTaskType.TimeSeriesForecasting, " +
+                    "inputSize: 1, outputSize: 24))";
             }
             else if (model.ClassName == "DeepAR" && model.TypeParameterCount == 1
                      && typeName.StartsWith("AiDotNet.Finance.", System.StringComparison.Ordinal))
@@ -12286,7 +12297,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                     "new AiDotNet.Models.Options.GPT4TSOptions<double> { " +
                     "ContextLength = 64, ForecastHorizon = 8, PatchLength = 8, " +
                     "HiddenDimension = 32, NumLayers = 1, NumHeads = 4, " +
-                    "DropoutRate = 0.0, FreezeBackbone = true })";
+                    "DropoutRate = 0.0 })";
             }
             else if (model.ClassName == "TEST" && model.TypeParameterCount == 1)
             {
@@ -23540,7 +23551,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
             "Crossformer" or "FEDformer" or "ITransformer" or "NonStationaryTransformer" or "PatchTST" or "TSMixer" => 96,
             "DCRNN" or "GraphWaveNet" or "MTGNN" or "RelationalGCN" or "STGNN" or "TemporalGCN" => 12,
             "CSDI" => 100,
-            "CCDM" or "ScoreGrad" or "TimeDiff" => 168,
+            "CCDM" or "DeepFactor" or "ScoreGrad" or "TimeDiff" => 168,
             "TSDiff" => 192,
             "TS2Vec" => 200,
             "S4" => 1024,
@@ -23574,6 +23585,9 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
             // both return [1, forecastHorizon, 1]. MOIRAIOptions default
             // ForecastHorizon=96.
             "MOIRAI" => "1, 96, 1",
+
+            // DeepFactor keeps the batch axis: [batch, ForecastHorizon = 24].
+            "DeepFactor" => "1, 24",
 
             // LagLlama distribution head outputs 3 params per forecast step
             // (student-t mu, sigma, nu). ForecastHorizon=24.
@@ -23715,6 +23729,9 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
             // (univariate by default, CovariateSize = 0). A 1-D default shape
             // tripped ValidateInputShape.
             "DeepAR" => $"1, {ctx}, 1",
+
+            // DeepFactor (Wang et al. 2019) reads a window [batch, steps, features] of one feature by default.
+            "DeepFactor" => $"1, {ctx}, 1",
 
             // Autoformer (Wu et al. 2021) RevIN/attention needs rank-3
             // [batch, seqLen, features] with seqLen == LookbackWindow (96) and
