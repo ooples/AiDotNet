@@ -35,6 +35,7 @@ public static class AiModelResultDiffusionExtensions
         int? seed = null)
     {
         var model = RequireDiffusion(result, nameof(Generate));
+        using var modelEngineScope = result.EnterModelEngine();
         if (shape is null) throw new ArgumentNullException(nameof(shape));
         if (numInferenceSteps is <= 0) throw new ArgumentOutOfRangeException(nameof(numInferenceSteps));
         return AiModelResultInferenceTelemetry.TimeAndLog(
@@ -55,6 +56,7 @@ public static class AiModelResultDiffusionExtensions
         int timestep)
     {
         var model = RequireDiffusion(result, nameof(PredictNoise));
+        using var modelEngineScope = result.EnterModelEngine();
         if (noisySample is null) throw new ArgumentNullException(nameof(noisySample));
         if (timestep < 0) throw new ArgumentOutOfRangeException(nameof(timestep));
         return model.PredictNoise(noisySample, timestep);
@@ -71,6 +73,7 @@ public static class AiModelResultDiffusionExtensions
         bool sampleMode = true)
     {
         var model = RequireLatentDiffusion(result, nameof(EncodeToLatent));
+        using var modelEngineScope = result.EnterModelEngine();
         if (image is null) throw new ArgumentNullException(nameof(image));
         return model.EncodeToLatent(image, sampleMode);
     }
@@ -84,6 +87,7 @@ public static class AiModelResultDiffusionExtensions
         Tensor<T> latent)
     {
         var model = RequireLatentDiffusion(result, nameof(DecodeFromLatent));
+        using var modelEngineScope = result.EnterModelEngine();
         if (latent is null) throw new ArgumentNullException(nameof(latent));
         return model.DecodeFromLatent(latent);
     }
@@ -108,6 +112,7 @@ public static class AiModelResultDiffusionExtensions
         if (numInferenceSteps is <= 0) throw new ArgumentOutOfRangeException(nameof(numInferenceSteps));
         return Task.Run(() =>
         {
+            using var modelEngineScope = result.EnterModelEngine();
             cancellationToken.ThrowIfCancellationRequested();
             progress?.Report(0.0);
             var output = AiModelResultInferenceTelemetry.TimeAndLog(
@@ -135,6 +140,7 @@ public static class AiModelResultDiffusionExtensions
         int[]? seeds = null)
     {
         var model = RequireDiffusion(result, nameof(GenerateBatch));
+        using var modelEngineScope = result.EnterModelEngine();
         if (shape is null) throw new ArgumentNullException(nameof(shape));
         if (batchCount <= 0) throw new ArgumentOutOfRangeException(nameof(batchCount));
         if (numInferenceSteps is <= 0) throw new ArgumentOutOfRangeException(nameof(numInferenceSteps));

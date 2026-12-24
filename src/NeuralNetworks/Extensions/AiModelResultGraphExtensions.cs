@@ -34,6 +34,7 @@ public static class AiModelResultGraphExtensions
         Tensor<T> nodeFeatures)
     {
         var graph = RequireGraphModel(result, nameof(PredictOnGraph));
+        using var modelEngineScope = result.EnterModelEngine();
         if (adjacencyMatrix is null) throw new ArgumentNullException(nameof(adjacencyMatrix));
         if (nodeFeatures is null) throw new ArgumentNullException(nameof(nodeFeatures));
 
@@ -76,6 +77,7 @@ public static class AiModelResultGraphExtensions
         LinkScorer scorer = LinkScorer.SigmoidDot)
     {
         var graph = RequireGraphModel(result, nameof(PredictLink));
+        using var modelEngineScope = result.EnterModelEngine();
         if (adjacencyMatrix is null) throw new ArgumentNullException(nameof(adjacencyMatrix));
         if (nodeFeatures is null) throw new ArgumentNullException(nameof(nodeFeatures));
         if (sourceNode < 0 || targetNode < 0)
@@ -164,6 +166,7 @@ public static class AiModelResultGraphExtensions
         // not the wrapper's identity).
         return Task.Run(() =>
         {
+            using var modelEngineScope = result.EnterModelEngine();
             cancellationToken.ThrowIfCancellationRequested();
             lock (GraphInferenceLocks.GetLock(graph))
             {
@@ -194,6 +197,7 @@ public static class AiModelResultGraphExtensions
         IEnumerable<(Tensor<T> Adjacency, Tensor<T> NodeFeatures)> graphs)
     {
         var graph = RequireGraphModel(result, nameof(PredictOnGraphBatch));
+        using var modelEngineScope = result.EnterModelEngine();
         if (graphs is null) throw new ArgumentNullException(nameof(graphs));
         var list = new List<(Tensor<T>, Tensor<T>)>(graphs);
         var outputs = new Tensor<T>[list.Count];

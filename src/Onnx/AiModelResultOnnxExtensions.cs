@@ -52,6 +52,7 @@ public static class AiModelResultOnnxExtensions
     {
         if (result is null) throw new ArgumentNullException(nameof(result));
         if (stream is null) throw new ArgumentNullException(nameof(stream));
+        using var modelEngineScope = result.EnterModelEngine();
 
         // The model card configured with ConfigureExport fills whatever the caller's options leave unset.
         options = OnnxModelCard.WithModelCard(options, result.DeploymentConfiguration?.Export, typeof(T));
@@ -124,6 +125,7 @@ public static class AiModelResultOnnxExtensions
         this AiModelResult<T, TInput, TOutput> result)
     {
         if (result is null) throw new ArgumentNullException(nameof(result));
+        using var modelEngineScope = result.EnterModelEngine();
 
         if (result.Model is IOnnxExportableModel selfDescribing)
         {

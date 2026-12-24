@@ -63,6 +63,7 @@ public static class AiModelResultRadianceFieldExtensions
         T focalLength)
     {
         var field = RequireRadianceField(result, nameof(RenderImage));
+        using var modelEngineScope = result.EnterModelEngine();
         if (cameraPosition is null) throw new ArgumentNullException(nameof(cameraPosition));
         if (cameraRotation is null) throw new ArgumentNullException(nameof(cameraRotation));
         if (imageWidth <= 0) throw new ArgumentOutOfRangeException(nameof(imageWidth));
@@ -95,6 +96,7 @@ public static class AiModelResultRadianceFieldExtensions
         T farBound)
     {
         var field = RequireRadianceField(result, nameof(RenderRays));
+        using var modelEngineScope = result.EnterModelEngine();
         if (rayOrigins is null) throw new ArgumentNullException(nameof(rayOrigins));
         if (rayDirections is null) throw new ArgumentNullException(nameof(rayDirections));
         if (numSamples <= 0) throw new ArgumentOutOfRangeException(nameof(numSamples));
@@ -116,6 +118,7 @@ public static class AiModelResultRadianceFieldExtensions
         Tensor<T> viewingDirections)
     {
         var field = RequireRadianceField(result, nameof(QueryField));
+        using var modelEngineScope = result.EnterModelEngine();
         if (positions is null) throw new ArgumentNullException(nameof(positions));
         if (viewingDirections is null) throw new ArgumentNullException(nameof(viewingDirections));
         return field.QueryField(positions, viewingDirections);
@@ -147,6 +150,7 @@ public static class AiModelResultRadianceFieldExtensions
         if (imageHeight <= 0) throw new ArgumentOutOfRangeException(nameof(imageHeight));
         return Task.Run(() =>
         {
+            using var modelEngineScope = result.EnterModelEngine();
             cancellationToken.ThrowIfCancellationRequested();
             return field.RenderImage(cameraPosition, cameraRotation, imageWidth, imageHeight, focalLength);
         }, cancellationToken);
@@ -164,6 +168,7 @@ public static class AiModelResultRadianceFieldExtensions
         IEnumerable<(Vector<T> Position, Matrix<T> Rotation, int Width, int Height, T FocalLength)> views)
     {
         var field = RequireRadianceField(result, nameof(RenderImageBatch));
+        using var modelEngineScope = result.EnterModelEngine();
         if (views is null) throw new ArgumentNullException(nameof(views));
 
         var list = new List<(Vector<T>, Matrix<T>, int, int, T)>(views);

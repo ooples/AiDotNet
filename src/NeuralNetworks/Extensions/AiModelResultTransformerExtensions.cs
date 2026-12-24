@@ -87,6 +87,8 @@ public static class AiModelResultTransformerExtensions
     {
         if (startTokens is null) throw new ArgumentNullException(nameof(startTokens));
         if (maxNewTokens <= 0) throw new ArgumentOutOfRangeException(nameof(maxNewTokens), "Must be positive.");
+        // Entered here, so every overload and the workers of the async and batched ones run on the model's engine.
+        using var modelEngineScope = result.EnterModelEngine();
         if (startTokens.Shape.Length != 2)
         {
             throw new ArgumentException(
@@ -297,6 +299,7 @@ public static class AiModelResultTransformerExtensions
         if (startTokensPerPrompt is null) throw new ArgumentNullException(nameof(startTokensPerPrompt));
         if (maxNewTokens <= 0) throw new ArgumentOutOfRangeException(nameof(maxNewTokens), "Must be positive.");
         RequireTransformerCapability(result, nameof(GenerateGreedyBatch));
+        using var modelEngineScope = result.EnterModelEngine();
         var outputs = new Tensor<T>[startTokensPerPrompt.Length];
         System.Threading.Tasks.Parallel.For(0, startTokensPerPrompt.Length, i =>
         {

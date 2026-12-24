@@ -11,11 +11,27 @@ using AiDotNet.Models.Options;
 using AiDotNet.NeuralNetworks;
 using AiDotNet.NeuralNetworks.Layers;
 using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.DirectGpu;
 using AiDotNet.Tensors.Engines.DirectGpu.CUDA;
+using AiDotNet.Tensors.Engines.DirectGpu.OpenCL;
 using AiDotNet.Tensors.LinearAlgebra;
 using Xunit;
 using System.Threading;
 using AiDotNet.Models.Results;
+#if NET
+using System.Collections.Concurrent;
+using System.IO;
+using System.Linq;
+using System.Reflection;
+using System.Runtime.CompilerServices;
+using AiDotNet.Diffusion.Extensions;
+using AiDotNet.Graphs.Extensions;
+using AiDotNet.NeuralRadianceFields.Extensions;
+using AiDotNet.NeuralRadianceFields.Interfaces;
+using AiDotNet.Onnx;
+using AiDotNet.Tensors.Helpers;
+using AiDotNet.Transformers.Extensions;
+#endif
 using AiDotNet.Tensors.Engines.Gpu;
 using AiDotNet.Tests.Helpers;
 
@@ -162,6 +178,47 @@ public class GpuDeviceIndexSelectionTests
         }
         finally
         {
+            Environment.SetEnvironmentVariable("AIDOTNET_DISABLE_GPU", disabled);
+        }
+    }
+
+    [SkippableTheory]
+    [InlineData(GpuDeviceType.Auto, 0, GpuBackendType.None)]
+    [InlineData(GpuDeviceType.CUDA, 0, GpuBackendType.None)]
+    [InlineData(GpuDeviceType.CUDA, 1, GpuBackendType.None)]
+    [InlineData(GpuDeviceType.OpenCL, 0, GpuBackendType.None)]
+    [InlineData(GpuDeviceType.Auto, 0, GpuBackendType.Cuda)]
+    [InlineData(GpuDeviceType.Auto, 0, GpuBackendType.OpenCl)]
+    public void PredictionIsReadableAfterItsResultIsDisposed(GpuDeviceType type, int index, GpuBackendType required)
+    {
+        bool openCl = type == GpuDeviceType.OpenCL || required == GpuBackendType.OpenCl;
+        Skip.If(!openCl && !CudaBackend.IsCudaAvailable, "Needs CUDA.");
+        Skip.If(openCl && !OpenClBackend.IsOpenClAvailable, "Needs OpenCL.");
+        Skip.If(index == 1 && !HasSecondCudaDevice(), "Needs two CUDA devices.");
+        var disabled = Environment.GetEnvironmentVariable("AIDOTNET_DISABLE_GPU");
+        var previous = GpuBackendOptions.RequiredBackend;
+        try
+        {
+            Environment.SetEnvironmentVariable("AIDOTNET_DISABLE_GPU", null);
+            if (required != GpuBackendType.None) GpuBackendOptions.RequiredBackend = required;
+            using var model = Model();
+            using var result = new AiModelBuilder<float, Tensor<float>, Tensor<float>>()
+                .ConfigureModel(model)
+                .ConfigureGpuAcceleration(new GpuAccelerationConfig
+                {
+                    UsageLevel = GpuUsageLevel.AlwaysGpu, DeviceType = type, DeviceIndex = index
+                })
+                .BuildForInference();
+            var input = new Tensor<float>(new[] { 1, 3 }, new Vector<float>(new float[] { 0.3f, -0.2f, 0.9f }));
+            var expected = result.Predict(input).ToArray();
+            var output = result.Predict(input);
+            result.Dispose();
+            Assert.Equal(expected, output.ToArray());
+        }
+        finally
+        {
+            GpuBackendOptions.RequiredBackend = previous;
+            AiDotNetEngine.CancelDeferredGpuAutoDetection();
             Environment.SetEnvironmentVariable("AIDOTNET_DISABLE_GPU", disabled);
         }
     }
@@ -411,3 +468,152 @@ public class ModelEngineLeaseTests
         Assert.Equal(0, engine.DisposeCount);
     }
 }
+
+#if NET
+/// <summary>The engine a result was built on serves every way to reach its model, and its outputs outlive it.</summary>
+[Collection("EngineCurrentGlobalState")]
+public class ModelEngineOutputAndExtensionTests
+{
+    // Stands in for a GPU: hands out data until it is disposed, as a real device does.
+    public class DeviceDouble : DispatchProxy
+    {
+        internal bool Disposed { get; private set; }
+
+        protected override object? Invoke(MethodInfo? method, object?[]? args)
+        {
+            switch (method?.Name)
+            {
+                case "get_IsAvailable": return !Disposed;
+                case "Dispose": Disposed = true; return null;
+                case "DownloadBuffer" when Disposed: throw new ObjectDisposedException(nameof(DeviceDouble));
+                case "DownloadBuffer" when method.ReturnType == typeof(float[]): return new float[] { 1, 2, 3 };
+                default: return Default(method);
+            }
+        }
+    }
+
+    internal static object? Default(MethodInfo? method)
+        => method is { ReturnType: { IsValueType: true } type } && type != typeof(void) ? Activator.CreateInstance(type) : null;
+
+    [Fact]
+    public void OutputStillOnTheDeviceIsReadableAfterItsResultIsDisposed()
+    {
+        var backend = DispatchProxy.Create<IDirectGpuBackend, DeviceDouble>();
+        var buffer = DispatchProxy.Create<IGpuBuffer, DeviceDouble>();
+        var device = new DirectGpuEngine(backend);
+        using var lease = GpuDeviceSelection.CreateLease(new DirectGpuTensorEngine(device), device, null);
+        var output = Tensor<double>.CreateGpuResident(new[] { 3 });
+        HostSync.Register(output.DataVector, _ => output.DataVector.MaterializeBacking(
+            Array.ConvertAll(backend.DownloadBuffer(buffer), value => (double)value)));
+        using var result = new AiModelResult<double, Matrix<double>, Vector<double>> { Model = new MockFullModel(_ => output.DataVector) };
+        result.BindModelEngine(lease);
+        lease.Dispose();
+
+        result.Predict(new Matrix<double>(3, 5));
+        Assert.True(HostSync.IsPending(output.DataVector));
+        result.Dispose();
+
+        Assert.Equal(new double[] { 1, 2, 3 }, output.ToArray());
+    }
+
+    // One model that every extension accepts, and that notes the engine each call ran on.
+    public interface IEveryModel : ILatentDiffusionModel<float>, IRadianceField<float>, ILanguageModel<float>,
+        IGraphInferenceModel<float>, IOnnxExportableModel
+    {
+    }
+
+    public class ModelDouble : DispatchProxy
+    {
+        internal ConcurrentQueue<(string Method, IEngine Engine)> Calls { get; } = new();
+
+        protected override object? Invoke(MethodInfo? method, object?[]? args)
+        {
+            string name = method?.Name ?? string.Empty;
+            if (name is "get_OnnxInputFeatureCount") return 1;
+            if (name is not ("Generate" or "PredictNoise" or "EncodeToLatent" or "DecodeFromLatent" or "RenderImage" or "RenderRays"
+                or "QueryField" or "ForwardLogits" or "ForwardOnGraph" or "ConvertToOnnx")) return Default(method);
+            Calls.Enqueue((name, AiDotNetEngine.Current));
+            return name switch
+            {
+                "QueryField" => (new Tensor<float>(new[] { 1, 3 }), new Tensor<float>(new[] { 1, 1 })),
+                "ForwardLogits" when args?[0] is Tensor<float> tokens => new Tensor<float>(new[] { 1, tokens.Shape[1], 4 }),
+                "ConvertToOnnx" => new OnnxLayerOutputs("input"),
+                _ => new Tensor<float>(new[] { 2, 2 })
+            };
+        }
+    }
+
+    private static readonly Tensor<float> Square = new(new[] { 2, 2 });
+    private static readonly Tensor<float> Tokens = new(new[] { 1, 2 });
+
+    private static readonly Dictionary<string, Func<AiModelResult<float, Tensor<float>, Tensor<float>>, Task>> Extensions = new()
+    {
+        ["Generate"] = result => Run(() => result.Generate(new[] { 2, 2 })),
+        ["GenerateAsync"] = result => result.GenerateAsync(new[] { 2, 2 }),
+        ["GenerateBatch"] = result => Run(() => result.GenerateBatch(new[] { 2, 2 }, 2)),
+        ["PredictNoise"] = result => Run(() => result.PredictNoise(Square, 1)),
+        ["EncodeToLatent"] = result => Run(() => result.EncodeToLatent(Square)),
+        ["DecodeFromLatent"] = result => Run(() => result.DecodeFromLatent(Square)),
+        ["GenerateGreedy"] = result => Run(() => result.GenerateGreedy(Tokens, 2)),
+        ["GenerateSampled"] = result => Run(() => result.GenerateSampled(Tokens, 2, 1f, seed: 1)),
+        ["GenerateGreedyAsync"] = result => result.GenerateGreedyAsync(Tokens, 2),
+        ["GenerateGreedyBatch"] = result => Run(() => result.GenerateGreedyBatch(new[] { Tokens, Tokens, Tokens }, 2)),
+        ["PredictOnGraph"] = result => Run(() => result.PredictOnGraph(Square, Square)),
+        ["PredictOnGraphAsync"] = result => result.PredictOnGraphAsync(Square, Square),
+        ["PredictOnGraphBatch"] = result => Run(() => result.PredictOnGraphBatch(new[] { (Square, Square) })),
+        ["PredictLink"] = result => Run(() => result.PredictLink(Square, Square, 0, 1)),
+        ["RenderImage"] = result => Run(() => result.RenderImage(new Vector<float>(3), new Matrix<float>(3, 3), 2, 2, 1f)),
+        ["RenderImageAsync"] = result => result.RenderImageAsync(new Vector<float>(3), new Matrix<float>(3, 3), 2, 2, 1f),
+        ["RenderImageBatch"] = result => Run(() => result.RenderImageBatch(new[] { (new Vector<float>(3), new Matrix<float>(3, 3), 2, 2, 1f) })),
+        ["RenderRays"] = result => Run(() => result.RenderRays(Square, Square, 2, 0f, 1f)),
+        ["QueryField"] = result => Run(() => result.QueryField(Square, Square)),
+        ["ExportToOnnx"] = result => Run(() => { result.ExportToOnnx(new MemoryStream()); return 0; }),
+        ["CanExportToOnnx"] = result => Run(() => result.CanExportToOnnx()),
+    };
+
+    private static Task Run<TResult>(Func<TResult> call)
+    {
+        call();
+        return Task.CompletedTask;
+    }
+
+    public static IEnumerable<object[]> ExtensionNames() => Extensions.Keys.Select(name => new object[] { name });
+
+    [Theory]
+    [MemberData(nameof(ExtensionNames))]
+    public async Task ExtensionRunsOnTheEngineOfItsResult(string name)
+    {
+        var caller = AiDotNetEngine.Current;
+        var engine = new CpuEngine();
+        using var lease = ModelEngineLease.Create(engine, ownsEngine: false);
+        var model = DispatchProxy.Create<IEveryModel, ModelDouble>();
+        using var result = new AiModelResult<float, Tensor<float>, Tensor<float>> { Model = model };
+        result.BindModelEngine(lease);
+
+        await Extensions[name](result);
+
+        var calls = ((ModelDouble)(object)model).Calls;
+        Assert.NotEmpty(calls);
+        Assert.All(calls, call => Assert.Same(engine, call.Engine));
+        Assert.Same(caller, AiDotNetEngine.Current);
+
+        result.Dispose();
+        await Assert.ThrowsAsync<ObjectDisposedException>(async () => await Extensions[name](result));
+    }
+
+    // A new extension of AiModelResult has to join the list above, unless it only reads a report or calls Predict.
+    [Fact]
+    public void EveryExtensionThatRunsTheModelIsCovered()
+    {
+        var covered = Extensions.Keys.Concat(new[] { "GetTrainingRecipe", "DescribeTrainingRecipe", "TrainsExactlyAsPublished" });
+        var found = typeof(AiModelResult<,,>).Assembly.GetExportedTypes()
+            .Where(type => type.IsAbstract && type.IsSealed)
+            .SelectMany(type => type.GetMethods(BindingFlags.Public | BindingFlags.Static))
+            .Where(method => method.IsDefined(typeof(ExtensionAttribute), false)
+                && method.GetParameters()[0].ParameterType is { IsGenericType: true } first
+                && first.GetGenericTypeDefinition() == typeof(AiModelResult<,,>))
+            .Select(method => method.Name).Distinct();
+        Assert.Empty(found.Except(covered));
+    }
+}
+#endif
