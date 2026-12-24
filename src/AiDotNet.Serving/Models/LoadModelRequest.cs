@@ -43,16 +43,24 @@ public class LoadModelRequest
     public bool QuantizeKvCacheWeights { get; set; }
 
     /// <summary>
-    /// Gets or sets whether to enable paged KV cache allocation when
-    /// <see cref="EnableTextGeneration"/> is <c>true</c>. Default is <c>true</c>.
+    /// Gets or sets whether to enable paged KV cache allocation. Incremental text generation
+    /// requires this to be <c>true</c> (the default).
     /// </summary>
     public bool EnablePagedKvCache { get; set; } = true;
 
     /// <summary>
     /// Gets or sets the paged KV cache block size (in tokens) when
     /// <see cref="EnableTextGeneration"/> and <see cref="EnablePagedKvCache"/> are <c>true</c>.
-    /// Default is 16.
+    /// Must be positive. Default is 16.
     /// </summary>
     public int PagedKvCacheBlockSize { get; set; } = 16;
+
+    internal static string? ValidateGenerationCache(bool enableTextGeneration, bool paged, int blockSize)
+    {
+        if (!enableTextGeneration) return null;
+        if (!paged) return "EnablePagedKvCache must be true when EnableTextGeneration is enabled.";
+        if (blockSize <= 0) return "PagedKvCacheBlockSize must be positive when EnableTextGeneration is enabled.";
+        return null;
+    }
 }
 

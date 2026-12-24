@@ -21,6 +21,35 @@ namespace AiDotNet.Serving.Tests.Controllers;
 public sealed class ModelFileLoadingTests
 {
     [Theory]
+    [InlineData(false, 16, "EnablePagedKvCache")]
+    [InlineData(true, 0, "PagedKvCacheBlockSize")]
+    [InlineData(true, -1, "PagedKvCacheBlockSize")]
+    public async Task InvalidGenerationCacheIsRejectedBeforeLoading(bool paged, int blockSize, string setting)
+    {
+        var options = Options.Create(new ServingOptions());
+        var repository = new ModelRepository();
+        var controller = new ModelsController(repository, NullLogger<ModelsController>.Instance, options,
+            Unused<ITierResolver>(), Unused<ITierPolicyProvider>(), Unused<IModelArtifactService>(),
+            Unused<IAttestationVerifier>(), Unused<ITokenizerRegistry>());
+        var response = Assert.IsType<BadRequestObjectResult>(controller.LoadModel(new LoadModelRequest
+        {
+            Name = "lm", Path = "lm.bin", EnableTextGeneration = true,
+            EnablePagedKvCache = paged, PagedKvCacheBlockSize = blockSize
+        }));
+        Assert.Contains(setting, Assert.IsType<LoadModelResponse>(response.Value).Error);
+
+        options.Value.StartupModels.Add(new StartupModel
+        {
+            Name = "lm", Path = "lm.bin", EnableTextGeneration = true,
+            EnablePagedKvCache = paged, PagedKvCacheBlockSize = blockSize
+        });
+        var service = new ModelStartupService(repository, NullLogger<ModelStartupService>.Instance, options);
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(() => service.StartAsync(CancellationToken.None));
+        Assert.Contains(setting, error.Message);
+        Assert.False(repository.ModelExists("lm"));
+    }
+
+    [Theory]
     [InlineData(false, false)]
     [InlineData(false, true)]
     [InlineData(true, false)]

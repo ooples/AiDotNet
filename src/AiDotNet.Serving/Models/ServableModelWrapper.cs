@@ -942,30 +942,48 @@ public class ServableModelWrapper<T> : IServableModel<T>, IServableModelInferenc
                 SingleWriter = false
             });
 
-        request.OnTokenGenerated = token => channel.Writer.TryWrite(token);
-
-        var task = batcher.GenerateAsync(request, cancellationToken);
-        _ = task.ContinueWith(
-            t =>
-            {
-                if (t.IsFaulted)
-                {
-                    channel.Writer.TryComplete(t.Exception?.GetBaseException());
-                }
-                else
-                {
-                    channel.Writer.TryComplete();
-                }
-            },
-            System.Threading.Tasks.TaskScheduler.Default);
-
-        await foreach (var token in channel.Reader.ReadAllAsync(cancellationToken).ConfigureAwait(false))
+        cancellationToken.ThrowIfCancellationRequested();
+        using var lifetime = System.Threading.CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        var onToken = request.OnTokenGenerated;
+        request.OnTokenGenerated = token =>
         {
-            if (token == eosTokenId || (request.StopTokenIds is { } stopTokenIds && stopTokenIds.Contains(token)))
+            channel.Writer.TryWrite(token);
+            onToken?.Invoke(token);
+        };
+
+        async Task ProduceAsync()
+        {
+            try
             {
-                yield break;
+                var result = await batcher.GenerateAsync(request, lifetime.Token).ConfigureAwait(false);
+                if (result.FinishReason == AiDotNet.Serving.ContinuousBatching.StopReason.Error)
+                    throw new InvalidOperationException(result.Error ?? "Text generation failed.");
+                channel.Writer.TryComplete();
             }
-            yield return token;
+            catch (Exception ex)
+            {
+                channel.Writer.TryComplete(ex);
+            }
+        }
+
+        var producer = ProduceAsync();
+        try
+        {
+            await foreach (var token in channel.Reader.ReadAllAsync(cancellationToken).ConfigureAwait(false))
+            {
+                if (token == eosTokenId || (request.StopTokenIds is { } stopTokenIds && stopTokenIds.Contains(token)))
+                    yield break;
+                yield return token;
+            }
+        }
+        finally
+        {
+            try { await lifetime.CancelAsync().ConfigureAwait(false); }
+            finally
+            {
+                await producer.ConfigureAwait(false);
+                request.OnTokenGenerated = onToken;
+            }
         }
     }
 
