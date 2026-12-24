@@ -483,9 +483,11 @@ public partial class NewtonMethodOptimizer<T, TInput, TOutput> : GradientBasedOp
             d[param] = new Tensor<T>(param._shape);
             if (negGrad.TryGetValue(param, out var ng))
             {
-                // r and p start equal but are updated separately, so p must be its own tensor: sharing one made
-                // every in-place residual update overwrite the search direction as well.
-                r[param] = ng;
+                // r and p start equal but are updated separately, so each is its own tensor. r can't be the negated
+                // gradient itself: a Hessian-vector product hands the arena's tensors out again.
+                var rInit = new Tensor<T>(param._shape);
+                Engine.TensorCopy(ng, rInit);
+                r[param] = rInit;
                 var pInit = new Tensor<T>(param._shape);
                 Engine.TensorCopy(ng, pInit);
                 p[param] = pInit;
