@@ -42,7 +42,7 @@ public class ForecasterLoadIntoOtherSizesTests
             SequenceLength = Window, PredictionHorizon = Horizon, NumFeatures = 2, FeedForwardDimension = larger ? 6 : 4,
             NumBlocks = larger ? 3 : 1, Dropout = larger ? 0.1 : 0, UseRevIN = true, UseAffineRevIN = larger, Seed = 3,
         }),
-        "PatchTST" => new PatchTST<double>(Arch(2), new PatchTSTOptions<double>
+        "PatchTST" => new PatchTST<double>(Arch(2), options: new PatchTSTOptions<double>
         {
             SequenceLength = Window, PredictionHorizon = Horizon, NumFeatures = 2, PatchSize = 4, Stride = 2, NumLayers = larger ? 3 : 1,
             NumHeads = 2, ModelDimension = larger ? 8 : 4, FeedForwardDimension = 8, UseAffineScaling = larger,
