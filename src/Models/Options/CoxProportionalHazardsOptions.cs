@@ -7,6 +7,10 @@ namespace AiDotNet.Models.Options;
 /// The settings of <see cref="AiDotNet.SurvivalAnalysis.CoxProportionalHazards{T}"/>, the Cox model.
 /// </summary>
 /// <remarks>
+/// <para><b>Reference:</b> Cox (1972), <see href="https://doi.org/10.1111/j.2517-6161.1972.tb00899.x">Regression Models and Life-Tables</see>.</para>
+/// <para>The model fits one log hazard ratio per feature and estimates a baseline cumulative hazard at each
+/// distinct event time. The iteration limit, tolerance and penalty retain AiDotNet's constructor defaults
+/// from <c>CoxProportionalHazards.cs</c> at revision <c>f471433315</c>.</para>
 /// <para>
 /// <b>For Beginners:</b> The defaults suit most data. Raise <see cref="L2Penalty"/> if there are many features and few events.
 /// </para>
@@ -35,16 +39,20 @@ public class CoxProportionalHazardsOptions : SurvivalModelOptions
     /// <summary>
     /// Gets or sets the most Newton steps the fit may take.
     /// </summary>
-    /// <value>100 by default. A fit usually converges in about ten.</value>
+    /// <value>The AiDotNet default is 100 Newton steps.</value>
+    /// <remarks>
+    /// <para><b>For Beginners:</b> Raise this limit if the fit stops while the coefficients are still changing.</para>
+    /// </remarks>
     public int MaxIterations { get; set; } = 100;
 
     /// <summary>
     /// Gets or sets the size of a step below which the fit has converged.
     /// </summary>
-    /// <value>1e-6 by default.</value>
+    /// <value>The AiDotNet default is 1e-6.</value>
     /// <remarks>
     /// Measured in units of each coefficient's curvature, so it doesn't depend on the units of the features. 0 runs until no
     /// step improves the fit any more.
+    /// <para><b>For Beginners:</b> A smaller tolerance asks for finer adjustments and can require more steps.</para>
     /// </remarks>
     public double Tolerance { get; set; } = 1e-6;
 
@@ -54,6 +62,7 @@ public class CoxProportionalHazardsOptions : SurvivalModelOptions
     /// <value>0 by default: no penalty.</value>
     /// <remarks>
     /// The fit maximizes the partial log-likelihood minus <c>L2Penalty / 2</c> times the sum of the squared coefficients.
+    /// <para><b>For Beginners:</b> Increasing the penalty shrinks the estimated effects of features toward zero.</para>
     /// </remarks>
     public double L2Penalty { get; set; }
 
@@ -64,6 +73,7 @@ public class CoxProportionalHazardsOptions : SurvivalModelOptions
     /// <remarks>
     /// <see cref="CoxTieMethod.Breslow"/> matches the default of statsmodels <c>PHReg</c>. The baseline hazard is Breslow's
     /// estimator either way, as in lifelines.
+    /// <para><b>For Beginners:</b> If several events occur on the same day, this setting controls how the fit accounts for their unknown order.</para>
     /// </remarks>
     public CoxTieMethod Ties { get; set; } = CoxTieMethod.Efron;
 

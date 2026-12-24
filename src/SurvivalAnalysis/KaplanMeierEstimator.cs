@@ -170,6 +170,17 @@ public partial class KaplanMeierEstimator<T> : SurvivalModelBase<T>
         _numberAtRisk = atRisk.Cast<int>().ToVector();
         _numberEvents = deaths.Cast<int>().ToVector();
 
+        // Without censoring the product telescopes. Divide the exact remaining counts once,
+        // so a curve reaching one half does not round just above the requested median.
+        if (engine.TensorSum(deaths) == times.Length)
+        {
+            var total = Tensor<double>.CreateDefault(new[] { numTimes }, (double)times.Length);
+            _survivalProbabilities = engine.TensorDivide(
+                engine.TensorSubtract(total, engine.TensorCumSum(deaths, 0)), total).Cast<T>().ToVector();
+            BaselineSurvivalFunction = _survivalProbabilities;
+            return;
+        }
+
         // Kaplan-Meier product-limit estimator; a time with nobody at risk leaves the curve unchanged.
         var survivalFraction = engine.TensorWhere(
             engine.TensorGreaterThan(atRisk, 0.0),

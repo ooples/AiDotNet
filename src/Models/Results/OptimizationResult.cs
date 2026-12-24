@@ -758,6 +758,7 @@ public class OptimizationResult<T, TInput, TOutput>
         /// <summary>
         /// The scores of a survival model on these rows, or null for other models.
         /// </summary>
+        [Newtonsoft.Json.JsonProperty]
         internal SurvivalStats? SurvivalStats { get; set; }
 
         /// <summary>

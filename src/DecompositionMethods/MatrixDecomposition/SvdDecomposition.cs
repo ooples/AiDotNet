@@ -390,13 +390,29 @@ public class SvdDecomposition<T> : MatrixDecompositionBase<T>
 
         if (scale == 0.0)
         {
-            return ComputeSvdGolubReinsch(matrix);
+            // Any orthonormal bases work. Construct only the k directions used by the thin factors.
+            var zeroU = new Matrix<T>(matrix.Rows, k);
+            var zeroVt = new Matrix<T>(k, matrix.Columns);
+            for (int i = 0; i < k; i++)
+            {
+                zeroU[i, i] = NumOps.One;
+                zeroVt[i, i] = NumOps.One;
+            }
+            return (zeroU, new Vector<T>(k), zeroVt);
         }
 
         // The projection works on the tall orientation, so the test matrix has the smaller dimension.
         // Dividing by the largest entry keeps the squares in the QR steps in range.
         bool transposed = matrix.Rows < matrix.Columns;
-        var a = Engine.TensorMultiplyScalar(Tensor<T>.FromMatrix(matrix).Cast<double>(), 1.0 / scale);
+        var a = Tensor<T>.FromMatrix(matrix).Cast<double>();
+        // A subnormal maximum can have an infinite reciprocal. Keep scale for restoring the singular values.
+        double divisor = scale;
+        if (divisor < 1e-300)
+        {
+            a = Engine.TensorMultiplyScalar(a, 1e300);
+            divisor *= 1e300;
+        }
+        a = Engine.TensorMultiplyScalar(a, 1.0 / divisor);
         if (transposed)
         {
             a = Engine.TensorTranspose(a);

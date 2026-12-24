@@ -8,6 +8,11 @@ namespace AiDotNet.Models.Options;
 /// <c>Predict</c> returns, and the times that scores look at.
 /// </summary>
 /// <remarks>
+/// <para><b>Reference:</b> Klein and Moeschberger (2003), <see href="https://doi.org/10.1007/b97377">Survival
+/// Analysis: Techniques for Censored and Truncated Data</see>.</para>
+/// <para>These settings describe the data and the prediction to return. The model determines the number of fitted
+/// parameters. A Kaplan-Meier curve has one step per distinct event time, while a Cox model also fits one coefficient
+/// per feature.</para>
 /// <para>
 /// The event column is used by <c>Train(x, y)</c>, where <c>y</c> holds the times. Events passed separately, as in
 /// <c>Build(features, times, events)</c> or <c>FitSurvival(x, times, events)</c>, are used as they are.
@@ -67,9 +72,11 @@ public class SurvivalModelOptions : ModelOptions
     /// <summary>
     /// Whether <see cref="EventColumn"/> was set, so that its default doesn't contradict <see cref="EventColumnName"/>.
     /// </summary>
+    /// <value>False until the caller sets <see cref="EventColumn"/>, even if the assigned value is null.</value>
     /// <remarks>
     /// Json.NET leaves <see cref="EventColumn"/> out while this is false and sets it when it reads the column: it looks
     /// for a member with this exact name, so renaming it would break that.
+    /// <para><b>For Beginners:</b> This flag distinguishes the default first column from an explicit choice of the first column.</para>
     /// </remarks>
     [JsonIgnore]
     internal bool EventColumnSpecified { get; set; }
@@ -81,6 +88,7 @@ public class SurvivalModelOptions : ModelOptions
     /// <remarks>
     /// The name is looked up in the model's <c>FeatureNames</c>, which must then name every column of <c>x</c>, the
     /// event column included. If <see cref="EventColumn"/> is set too, both must mean the same column.
+    /// <para><b>For Beginners:</b> Use the column name when your data source can change the order of columns.</para>
     /// </remarks>
     public string? EventColumnName { get; set; }
 
@@ -105,6 +113,9 @@ public class SurvivalModelOptions : ModelOptions
     /// <value>
     /// Null by default. Needed with <see cref="SurvivalPredictionType.SurvivalProbability"/>, and refused without it.
     /// </value>
+    /// <remarks>
+    /// <para><b>For Beginners:</b> If you train with times in months, use 12 to predict the probability of remaining event-free for one year.</para>
+    /// </remarks>
     public double? PredictionTime { get; set; }
 
     /// <summary>
@@ -119,6 +130,7 @@ public class SurvivalModelOptions : ModelOptions
     /// infinite. It is used with <see cref="SurvivalPredictionType.SurvivalTime"/> only, and any other value than 0.5 is
     /// refused without it. <c>PredictMedianSurvivalTime</c> always uses 0.5.
     /// </para>
+    /// <para><b>For Beginners:</b> Use 0.5 for the median or 0.75 to find when three out of four subjects are still event-free.</para>
     /// </remarks>
     public double PredictionSurvivalShare { get; set; } = 0.5;
 

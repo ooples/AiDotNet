@@ -65,6 +65,7 @@ public class SavedDiffusionModelTests
         var target = Create(family, seed: 2);
         Assert.NotEqual(expected, target.Predict(x).ToArray());
         target.LoadState(new MemoryStream(InReleasedLayout(source)));
+        Assert.Equal(source.UsedSeed, target.UsedSeed);
         Assert.Equal(source.GetParameterChunks().Select(c => c.ToArray()), target.GetParameterChunks().Select(c => c.ToArray()));
         Assert.Equal(expected, target.Predict(x).ToArray());
     }
@@ -135,6 +136,8 @@ public class SavedDiffusionModelTests
             foreach (float value in chunk) writer.Write((double)value);
         }
 
+        writer.Write(model.UsedSeed.HasValue);
+        if (model.UsedSeed is int seed) writer.Write(seed);
         writer.Flush();
         return released.ToArray();
     }

@@ -6,6 +6,12 @@ namespace AiDotNet.Models.Options;
 /// The settings of <see cref="AiDotNet.SurvivalAnalysis.WeibullAFT{T}"/>, the Weibull accelerated failure time model.
 /// </summary>
 /// <remarks>
+/// <para><b>Reference:</b> Klein and Moeschberger (2003), <see href="https://doi.org/10.1007/b97377">Survival
+/// Analysis: Techniques for Censored and Truncated Data</see>.</para>
+/// <para>The model fits log survival time with extreme-value errors. With p features it estimates p coefficients,
+/// one intercept and one scale parameter. The Newton settings retain the AiDotNet defaults in
+/// <see href="https://github.com/ooples/AiDotNet/blob/f471433315fcab9586f586408af3c3b7c56fde15/src/SurvivalAnalysis/WeibullAFT.cs">the earlier WeibullAFT constructor</see>.
+/// The book's full text was unavailable, so its numerical settings remain unverified.</para>
 /// <para>
 /// <b>For Beginners:</b> The defaults suit most data; the fit reports an error if the data give no usable result.
 /// </para>
@@ -32,16 +38,20 @@ public class WeibullAFTOptions : SurvivalModelOptions
     /// <summary>
     /// Gets or sets the most Newton steps the fit may take.
     /// </summary>
-    /// <value>100 by default. A fit usually converges in about ten.</value>
+    /// <value>The AiDotNet default is 100 Newton steps.</value>
+    /// <remarks>
+    /// <para><b>For Beginners:</b> Raise this limit if the fit stops while the coefficients are still changing.</para>
+    /// </remarks>
     public int MaxIterations { get; set; } = 100;
 
     /// <summary>
     /// Gets or sets the size of a step below which the fit has converged.
     /// </summary>
-    /// <value>1e-6 by default.</value>
+    /// <value>The AiDotNet default is 1e-6.</value>
     /// <remarks>
     /// Measured in units of each coefficient's curvature, so it doesn't depend on the units of the features. 0 runs until no
     /// step improves the fit any more.
+    /// <para><b>For Beginners:</b> A smaller tolerance asks for finer adjustments and can require more steps.</para>
     /// </remarks>
     public double Tolerance { get; set; } = 1e-6;
 

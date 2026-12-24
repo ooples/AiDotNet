@@ -235,7 +235,8 @@ public class NestedCrossValidator<T, TInput, TOutput> : CrossValidatorBase<T, TI
             // tensors went through one Predict call each, OOM-prone on NN
             // models. NeuralBatchHelper dispatches NN -> PredictInBatches,
             // everything else -> Predict unchanged.
-            var validationPredictions = NeuralBatchHelper.PredictMaybeBatched(bestModel, SelectedColumns(prepared.Features(outerValidationX), selectedFeatures));
+            var validationFeatures = SelectedColumns(prepared.Features(outerValidationX), selectedFeatures);
+            var validationPredictions = NeuralBatchHelper.PredictMaybeBatched(bestModel, validationFeatures);
 
             // Get feature importance from the best model
             var featureImportance = bestModel.GetModelMetadata().FeatureImportance;
@@ -270,6 +271,10 @@ public class NestedCrossValidator<T, TInput, TOutput> : CrossValidatorBase<T, TI
             {
                 Preparation = prepared,
                 SelectedFeatures = selectedFeatures?.ToList(),
+                SurvivalStats = bestModel is AiDotNet.SurvivalAnalysis.SurvivalModelBase<T>
+                    ? SurvivalStats.TryScore(bestModel, validationFeatures,
+                        prepared.Targets(InputHelper<T, TOutput>.GetBatch(y, validationIndices)), validationPredictions)?.SurvivalStats
+                    : null,
             };
 
             nestedResults.Add(adjustedFoldResult);

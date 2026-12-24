@@ -298,12 +298,10 @@ public partial class WeibullAFT<T> : SurvivalModelBase<T>
 
         var coefficients = Coefficients ?? throw new InvalidOperationException("Model has not been fitted: Coefficients is null.");
         var engine = AiDotNetEngine.Current;
-        T shape = NumOps.Divide(NumOps.One, Scale);
-
-        // S(t) = share at t = scale * (-ln(share))^(1/shape)
-        T factor = NumOps.Power(NumOps.FromDouble(-Math.Log(share)), NumOps.Divide(NumOps.One, shape));
-        var scale = engine.TensorExp(LinearPredictor(Tensor<T>.FromMatrix(features), coefficients, Intercept));
-        return engine.TensorMultiplyScalar(scale, factor).ToVector();
+        // Combine the scale and quantile before exponentiating so neither factor overflows on its own.
+        var location = LinearPredictor(Tensor<T>.FromMatrix(features), coefficients, Intercept);
+        T offset = NumOps.Multiply(Scale, NumOps.FromDouble(Math.Log(-Math.Log(share))));
+        return engine.TensorExp(engine.TensorAddScalar(location, offset)).ToVector();
     }
 
     /// <inheritdoc />

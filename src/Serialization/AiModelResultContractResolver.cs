@@ -15,6 +15,7 @@ namespace AiDotNet.Serialization;
 internal sealed class AiModelResultContractResolver : DefaultContractResolver
 {
     private readonly bool _hasFactoryModel;
+    internal bool HasDiffusionContract { get; private set; }
 
     internal AiModelResultContractResolver(bool hasFactoryModel = false)
         => _hasFactoryModel = hasFactoryModel;
@@ -46,6 +47,8 @@ internal sealed class AiModelResultContractResolver : DefaultContractResolver
         // the sizes that happen to be public, from which loading would build them a second time, wrongly or not at all.
         if (ImplementsRawGeneric(type, typeof(IDiffusionModel<>)))
         {
+            // Track constructor failures only on the per-load resolver, never on the shared serialization cache.
+            if (!ReferenceEquals(this, Instance)) HasDiffusionContract = true;
             properties = properties
                 .Where(p => p.PropertyType is null || !DiffusionParts.Any(part => ImplementsRawGeneric(p.PropertyType, part)))
                 .ToList();
