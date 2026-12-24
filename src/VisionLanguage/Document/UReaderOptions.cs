@@ -1,57 +1,36 @@
+using AiDotNet.Attributes;
+
 namespace AiDotNet.VisionLanguage.Document;
 
-/// <summary>
-/// Configuration options for UReader: universal OCR-free visually-situated language model.
-/// </summary>
+/// <summary>Settings for UReader's shape-adaptive document reader.</summary>
 /// <remarks>
-/// <para><b>For Beginners:</b> These options configure the UReader model. Default values follow the original paper settings.</para>
+/// Each region uses a 224 by 224 image and contributes 65 tokens to the 2048-token context.
+/// MaxPages counts the supplied images before cropping. Configure the
+/// tokenizer paired with the language model to generate answers in text.
 /// </remarks>
-public class UReaderOptions : DocumentVLMOptions
+public class UReaderOptions : MPLUGDocOwlOptions
 {
-    /// <summary>Initializes a new instance by copying from another instance.</summary>
-    /// <param name="other">The options instance to copy from.</param>
-    /// <exception cref="ArgumentNullException">Thrown when other is null.</exception>
-    public UReaderOptions(UReaderOptions other)
+    /// <summary>Copies the model configuration and snapshots the normalization arrays.</summary>
+    public UReaderOptions(UReaderOptions other) : base(other)
     {
-        if (other == null)
-            throw new ArgumentNullException(nameof(other));
-
-        Seed = other.Seed;
-        ImageSize = other.ImageSize;
-        VisionDim = other.VisionDim;
-        DecoderDim = other.DecoderDim;
-        NumVisionLayers = other.NumVisionLayers;
-        NumDecoderLayers = other.NumDecoderLayers;
-        NumHeads = other.NumHeads;
-        VocabSize = other.VocabSize;
-        MaxSequenceLength = other.MaxSequenceLength;
-        MaxGenerationLength = other.MaxGenerationLength;
-        DropoutRate = other.DropoutRate;
-        ArchitectureType = other.ArchitectureType;
-        ImageMean = other.ImageMean;
-        ImageStd = other.ImageStd;
-        ModelPath = other.ModelPath;
-        OnnxOptions = other.OnnxOptions;
-        LearningRate = other.LearningRate;
-        WeightDecay = other.WeightDecay;
-        IsOcrFree = other.IsOcrFree;
-        MaxPages = other.MaxPages;
-        MaxOutputTokens = other.MaxOutputTokens;
         EnableShapeAdaptiveCropping = other.EnableShapeAdaptiveCropping;
     }
 
-    /// <summary>Initializes a new instance with default values.</summary>
+    internal UReaderOptions(MPLUGDocOwlOptions checkpoint) : base(checkpoint) { }
+
+    /// <summary>Uses the UReader v1 release dimensions.</summary>
     public UReaderOptions()
     {
-        VisionDim = 1024;
-        DecoderDim = 4096;
-        NumVisionLayers = 24;
-        NumDecoderLayers = 32;
-        NumHeads = 32;
-        ImageSize = 448;
-        VocabSize = 32000;
+        ImageSize = 224;
+        MaxSequenceLength = 2048;
+        LearningRate = 1e-4;
+        DropoutRate = 0;
     }
 
-    /// <summary>Gets or sets whether to use shape-adaptive cropping for varied document layouts.</summary>
+    /// <summary>
+    /// When enabled, prepend a page overview and use the best-fitting released crop grid.
+    /// Disable for a single image with the origin position, as in DocNoCutProcessor.
+    /// </summary>
+    [PaperDefault(true, Source = "X-PLUG/mPLUG-DocOwl f91a7685, UReader/configs/sft/release.yaml: DocNewMultiScaleSFTProcessor")]
     public bool EnableShapeAdaptiveCropping { get; set; } = true;
 }

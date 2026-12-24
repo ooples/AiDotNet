@@ -34,7 +34,7 @@ def fill(model, prefix=""):
         parameter_tensor.copy_(parameter(prefix + key, *parameter_tensor.shape))
 
 
-def abstractor(features, intermediate=32):
+def abstractor(features, intermediate=32, offset=None):
     prefix = "abstractor.encoder.layers.0.crossattention."
 
     def norm(x, key, eps=1e-5):
@@ -58,6 +58,8 @@ def abstractor(features, intermediate=32):
     x = norm(residual, "output.norm2")
     gate = F.silu(linear(x, "output.mlp.w1", intermediate)) * linear(x, "output.mlp.w3", intermediate)
     y = residual + linear(norm(gate, "output.mlp.ffn_ln", 1e-6), "output.mlp.w2")
+    if offset is not None:
+        y = y + offset
     z = F.linear(y, parameter("abstractor.visual_fc.weight", 8, 8), parameter("abstractor.visual_fc.bias", 8))
     return torch.cat((z, parameter("abstractor.vit_eos", 1, 1, 8)), dim=1)
 
@@ -84,7 +86,7 @@ def softmax(input, dim=None, **kwargs):
 @patch.object(LlamaRMSNorm, "forward", rms)
 @patch.object(LlamaRotaryEmbedding, "forward", rotary)
 @patch.object(F, "softmax", softmax)
-def reference():
+def reference(tiles=None):
     torch.set_num_threads(1)
     torch.set_default_dtype(torch.float64)
     vision = CLIPVisionModel(CLIPVisionConfig(image_size=28, patch_size=14, hidden_size=8,
@@ -95,11 +97,19 @@ def reference():
                              rms_norm_eps=1e-6, attn_implementation="eager")).double().eval()
     fill(vision, "vision_model.")
     fill(decoder, "language_model.")
-    x = (torch.arange(3 * 28 * 28) % 256).reshape(1, 3, 28, 28) / 255
+    if tiles is None:
+        x = (torch.arange(3 * 28 * 28) % 256).reshape(1, 3, 28, 28) / 255
+        offsets = [None]
+    else:
+        x, offsets = tiles()
     mean = torch.tensor([0.48145466, 0.4578275, 0.40821073]).view(1, 3, 1, 1)
     std = torch.tensor([0.26862954, 0.26130258, 0.27577711]).view(1, 3, 1, 1)
     hidden = vision(pixel_values=(x - mean) / std).last_hidden_state
-    visual = abstractor(vision.post_layernorm(hidden))
+    def encode(width):
+        return torch.cat([abstractor(vision.post_layernorm(features), width, position)
+                          for features, position in zip(hidden.split(1), offsets, strict=True)], dim=1)
+
+    visual = encode(32)
     embed = decoder.get_input_embeddings()
     prefix = torch.cat((embed(torch.tensor([[1]])), visual), dim=1)
     rows = []
@@ -113,7 +123,7 @@ def reference():
         prefix = torch.cat((prefix, embed(token)), dim=1)
     # The published base checkpoint uses a 2816-wide FFN at hidden width 1024.
     # Exercise that same 2.75 ratio for the strict checkpoint-reader test.
-    released = abstractor(vision.post_layernorm(hidden), intermediate=22)
+    released = encode(22)
     prefix = torch.cat((embed(torch.tensor([[1]])), released), dim=1)
     pretrained = decoder(inputs_embeds=prefix, use_cache=False).logits[:, -1]
     return {"visual": visual.flatten().tolist(), "logits": rows, "pretrained": pretrained.flatten().tolist()}

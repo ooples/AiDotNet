@@ -119,7 +119,6 @@ internal static class ModelDefectBaselines
             "AiDotNet.VisionLanguage.Document.MPLUGDocOwl2<T>",
             "AiDotNet.VisionLanguage.Document.Surya<T>",
             "AiDotNet.VisionLanguage.Document.TextMonkey<T>",
-            "AiDotNet.VisionLanguage.Document.UReader<T>",
             "AiDotNet.VisionLanguage.Encoders.BiomedCLIP<T>",
             "AiDotNet.VisionLanguage.Encoders.CLIPA<T>",
             "AiDotNet.VisionLanguage.Encoders.DeCLIP<T>",

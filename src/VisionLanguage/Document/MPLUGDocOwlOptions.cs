@@ -92,6 +92,8 @@ public class MPLUGDocOwlOptions : DocumentVLMOptions
     // A published checkpoint carries its own abstractor MLP width. In particular, the
     // released 7B model uses 2816, whereas the reference class defaults to four times the width.
     internal int? AbstractorIntermediate { get; set; }
+    internal int IntermediateWidth => AbstractorIntermediate
+        ?? (this is UReaderOptions && AbstractorDim == 1024 ? 2816 : checked(4 * AbstractorDim));
     internal int VisualHeads => Math.Min(16, NumHeads);
     internal int DecoderIntermediate => checked(((8 * DecoderDim / 3 + 255) / 256) * 256);
 
@@ -109,8 +111,10 @@ public class MPLUGDocOwlOptions : DocumentVLMOptions
             throw new ArgumentException("Each of the visual, abstractor and language stacks needs a positive layer count.");
         if (NumHeads <= 0 || DecoderDim % NumHeads != 0 || DecoderDim / NumHeads % 2 != 0)
             throw new ArgumentException("DecoderDim must give an even width per rotary attention head.", nameof(NumHeads));
-        if (MaxSequenceLength <= DocOwlNetwork<float>.QueryCount + 2)
-            throw new ArgumentException("The context needs room for BOS, the 65 visual tokens and a reply.", nameof(MaxSequenceLength));
+        int regions = this is UReaderOptions { EnableShapeAdaptiveCropping: true } ? 2 : 1;
+        int shortestPrefix = regions * (DocOwlNetwork<float>.QueryCount + 1);
+        if (MaxSequenceLength < shortestPrefix + 2)
+            throw new ArgumentException($"The context needs room for BOS, at least {shortestPrefix} visual tokens and a reply.", nameof(MaxSequenceLength));
         if (!(DropoutRate >= 0 && DropoutRate < 1)) throw new ArgumentOutOfRangeException(nameof(DropoutRate));
         if (ImageMean is not { Length: 3 } || ImageMean.Any(x => double.IsNaN(x) || double.IsInfinity(x)))
             throw new ArgumentException("ImageMean requires three finite values.", nameof(ImageMean));

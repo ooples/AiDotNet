@@ -1627,7 +1627,6 @@ internal static class OptionsFidelityBaselines
             "AiDotNet.VisionLanguage.Document.MPLUGDocOwl2Options",
             "AiDotNet.VisionLanguage.Document.SuryaOptions",
             "AiDotNet.VisionLanguage.Document.TextMonkeyOptions",
-            "AiDotNet.VisionLanguage.Document.UReaderOptions",
             "AiDotNet.VisionLanguage.Editing.EmuEditOptions",
             "AiDotNet.VisionLanguage.Editing.MGIEOptions",
             "AiDotNet.VisionLanguage.Editing.SmartEditOptions",

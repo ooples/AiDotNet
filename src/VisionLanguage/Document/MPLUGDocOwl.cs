@@ -70,6 +70,12 @@ public partial class MPLUGDocOwl<T> : VisionLanguageModelBase<T>, IDocumentUnder
     private DocOwlNetwork<T>? _network;
     private ITokenizer? _savedTokenizer;
 
+    // A UReaderOptions passed to plain DocOwl must not change its checkpoint layout.
+    private MPLUGDocOwlOptions Snapshot(MPLUGDocOwlOptions? options) =>
+        this is UReader<T> && options is UReaderOptions reader
+            ? new UReaderOptions(reader)
+            : new MPLUGDocOwlOptions(options ?? new MPLUGDocOwlOptions());
+
     /// <summary>Uses a single-input ONNX graph. Generation expects [batch, tokens, vocabulary] logits.</summary>
     public MPLUGDocOwl(
         NeuralNetworkArchitecture<T> architecture,
@@ -78,7 +84,7 @@ public partial class MPLUGDocOwl<T> : VisionLanguageModelBase<T>, IDocumentUnder
     )
         : base(architecture)
     {
-        _options = new MPLUGDocOwlOptions(options ?? new MPLUGDocOwlOptions());
+        _options = Snapshot(options);
         Options = _options;
         _useNativeMode = false;
         _ = _options.AnswerLength;
@@ -106,7 +112,7 @@ public partial class MPLUGDocOwl<T> : VisionLanguageModelBase<T>, IDocumentUnder
         IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer, TorchTensorSource? weights)
         : base(architecture)
     {
-        _options = new MPLUGDocOwlOptions(options ?? new MPLUGDocOwlOptions());
+        _options = Snapshot(options);
         Options = _options;
         _useNativeMode = true;
         if (Architecture.Layers is { Count: > 0 }) PromptVocabularySize = _options.VocabSize;

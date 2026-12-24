@@ -33338,3 +33338,20 @@ AiDotNet.VisionLanguage.Document.MPLUGDocOwlOptions.Tokenizer.get -> AiDotNet.To
 AiDotNet.VisionLanguage.Document.MPLUGDocOwlOptions.Tokenizer.set -> void
 override AiDotNet.VisionLanguage.Document.MPLUGDocOwl<T>.GetNamedLayerActivations(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> System.Collections.Generic.Dictionary<string!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!
 override AiDotNet.VisionLanguage.Document.MPLUGDocOwl<T>.RebindLayerAliases(System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.ILayer<T>!>! previousLayers, System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.ILayer<T>!>! replacementLayers) -> void
+*REMOVED*AiDotNet.VisionLanguage.Document.UReader<T>.AnswerDocumentQuestion(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! documentImage, string! question) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*AiDotNet.VisionLanguage.Document.UReader<T>.DecoderEmbeddingDim.get -> int
+*REMOVED*AiDotNet.VisionLanguage.Document.UReader<T>.EmbeddingDimension.get -> int
+*REMOVED*AiDotNet.VisionLanguage.Document.UReader<T>.EncodeImage(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! image) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*AiDotNet.VisionLanguage.Document.UReader<T>.ExtractText(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! documentImage) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*AiDotNet.VisionLanguage.Document.UReader<T>.GenerateFromImage(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! image, string? prompt = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*AiDotNet.VisionLanguage.Document.UReader<T>.IsOcrFree.get -> bool
+*REMOVED*AiDotNet.VisionLanguage.Document.UReader<T>.MaxGenerationLength.get -> int
+*REMOVED*override AiDotNet.VisionLanguage.Document.UReader<T>.Dispose(bool disposing) -> void
+*REMOVED*override AiDotNet.VisionLanguage.Document.UReader<T>.InitializeLayers() -> void
+*REMOVED*override AiDotNet.VisionLanguage.Document.UReader<T>.PostprocessOutput(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! output) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*override AiDotNet.VisionLanguage.Document.UReader<T>.PredictCore(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*override AiDotNet.VisionLanguage.Document.UReader<T>.PreprocessImage(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! image) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*override AiDotNet.VisionLanguage.Document.UReader<T>.SupportsParameterMutation.get -> bool
+*REMOVED*override AiDotNet.VisionLanguage.Document.UReader<T>.ThrowIfCannotTrain() -> void
+*REMOVED*override AiDotNet.VisionLanguage.Document.UReader<T>.TrainingOptimizer.get -> AiDotNet.Interfaces.IGradientBasedOptimizer<T, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>?
+*REMOVED*override AiDotNet.VisionLanguage.Document.UReader<T>.TrainingUnavailableReason.get -> string?

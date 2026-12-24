@@ -10,8 +10,8 @@ using AiDotNet.TextToSpeech.CodecBased;
 namespace AiDotNet.VisionLanguage.Document;
 
 /// <summary>
-/// The single-resolution mPLUG-DocOwl bridge (Ye et al., 2023, section 3): a CLIP ViT, the
-/// mPLUG-Owl visual abstractor and a causal LLaMA. The later UReader crop grid is not used.
+/// Shared mPLUG-Owl bridge comprising a CLIP ViT, a visual abstractor and a causal LLaMA.
+/// DocOwl uses a single image. UReader adds learned row and column embeddings after the abstractor.
 /// See X-PLUG/mPLUG-Owl, revision 0f3068f, modeling_mplug_owl.py and processing_mplug_owl.py.
 /// </summary>
 internal sealed class DocOwlNetwork<T> : ILayerAliasOwner<T>
@@ -24,6 +24,8 @@ internal sealed class DocOwlNetwork<T> : ILayerAliasOwner<T>
     private readonly ClipVisionNetwork<T> _vision;
     private readonly DenseLayer<T>? _visionProjection;
     private readonly BiasFreeLinearLayer<T> _queries;
+    private readonly BiasFreeLinearLayer<T>? _rowPositions;
+    private readonly BiasFreeLinearLayer<T>? _columnPositions;
     private readonly BiasFreeLinearLayer<T> _visualEnd;
     private readonly DenseLayer<T> _projection;
     private readonly List<Block> _blocks = new();
@@ -58,11 +60,16 @@ internal sealed class DocOwlNetwork<T> : ILayerAliasOwner<T>
         // The published image and abstractor widths are equal. An explicitly narrower
         // abstractor needs a projection before it can attend to the image and itself.
         if (options.VisionDim != h) _visionProjection = Linear(h);
-        int ffn = options.AbstractorIntermediate ?? checked(4 * h);
+        int ffn = options.IntermediateWidth;
         _queries = Add(new BiasFreeLinearLayer<T>(1, QueryCount * h));
         for (int i = 0; i < options.NumAbstractorLayers; i++)
             _blocks.Add(new Block(Norm(), Norm(), Linear(h), Linear(h), Linear(h), Linear(h), Norm(),
                 Linear(ffn), Linear(ffn), Add(new LayerNormalizationLayer<T>(ffn, 1e-6)), Linear(h)));
+        if (options is UReaderOptions)
+        {
+            _rowPositions = Add(new BiasFreeLinearLayer<T>(1, UReaderGrid.Positions * h));
+            _columnPositions = Add(new BiasFreeLinearLayer<T>(1, UReaderGrid.Positions * h));
+        }
         _projection = Linear(options.DecoderDim);
         _visualEnd = Add(new BiasFreeLinearLayer<T>(1, options.DecoderDim));
         int width = options.DecoderDim;
@@ -87,13 +94,43 @@ internal sealed class DocOwlNetwork<T> : ILayerAliasOwner<T>
             throw new ArgumentException("Expected a nonempty RGB page [3, height, width].", nameof(image));
         int size = _options.ImageSize;
         var batch = _engine.Reshape(image, new[] { 1, 3, image.Shape[1], image.Shape[2] });
-        var bytes = VisualPixels<T>.Resize(VisualPixels<T>.Bytes(_engine, batch), size, size);
+        var bytes = VisualPixels<T>.Bytes(_engine, batch);
+        var page = VisualPixels<T>.Resize(bytes, size, size);
+        if (_options is not UReaderOptions { EnableShapeAdaptiveCropping: true })
+            return EncodeTile(page, 0, 0);
+
+        var (rows, columns) = UReaderGrid.Select(image.Shape[1], image.Shape[2], size);
+        var tokens = new Tensor<T>[1 + rows * columns];
+        tokens[0] = EncodeTile(page, UReaderGrid.Overview, UReaderGrid.Overview);
+        // Resize once before slicing, retaining the separate overview even on a 1x1 grid.
+        var grid = rows == 1 && columns == 1 ? page : VisualPixels<T>.Resize(bytes, rows * size, columns * size);
+        for (int row = 0; row < rows; row++)
+        {
+            var strip = _engine.TensorNarrow(grid, 2, row * size, size);
+            for (int column = 0; column < columns; column++)
+                tokens[1 + row * columns + column] = EncodeTile(
+                    _engine.TensorNarrow(strip, 3, column * size, size), row, column);
+        }
+        return _engine.TensorConcatenate(tokens, 0);
+    }
+
+    private Tensor<T> EncodeTile(Tensor<T> bytes, int row, int column)
+    {
         var pixels = VisualPixels<T>.Normalize(_engine, bytes, _options.ImageMean, _options.ImageStd);
         var encoded = _vision.Forward(pixels)[^1];
         var rows = _vision.PostNorm.Forward(_engine.Reshape(encoded, new[] { _vision.Patches + 1, _options.VisionDim }));
         if (_visionProjection is not null) rows = _visionProjection.Forward(rows);
         var queries = _engine.Reshape(LlamaNetwork<T>.Paged(_queries.Weights), new[] { QueryCount, _options.AbstractorDim });
         foreach (var block in _blocks) queries = Attend(block, queries, rows);
+        if (_rowPositions is not null && _columnPositions is not null)
+        {
+            Tensor<T> Position(BiasFreeLinearLayer<T> table, int index) => _engine.TensorNarrow(
+                _engine.Reshape(LlamaNetwork<T>.Paged(table.Weights), new[] { UReaderGrid.Positions, _options.AbstractorDim }),
+                0, index, 1);
+            var coordinate = _engine.TensorAdd(Position(_rowPositions, row), Position(_columnPositions, column));
+            var offset = _engine.TensorMultiplyScalar(coordinate, MathHelper.GetNumericOperations<T>().FromDouble(0.5));
+            queries = _engine.TensorAdd(queries, _engine.TensorBroadcastTo(offset, queries.Shape.ToArray()));
+        }
         return _engine.TensorConcatenate(new[] { _projection.Forward(queries), LlamaNetwork<T>.Paged(_visualEnd.Weights) }, 0);
     }
 
@@ -137,7 +174,7 @@ internal sealed class DocOwlNetwork<T> : ILayerAliasOwner<T>
     {
         _vision.LoadTorchWeights(source);
         int h = _options.AbstractorDim;
-        int ffn = _options.AbstractorIntermediate ?? checked(4 * h);
+        int ffn = _options.IntermediateWidth;
         void Dense(DenseLayer<T> layer, int inputs, int outputs, string name) =>
             TorchParameters.Linear(_engine, layer, inputs, outputs, source, name + ".weight", name + ".bias");
         void Norm(LayerNormalizationLayer<T> layer, string name) =>
@@ -159,6 +196,12 @@ internal sealed class DocOwlNetwork<T> : ILayerAliasOwner<T>
             Dense(b.Up, h, ffn, prefix + "output.mlp.w3");
             Norm(b.FfnNorm, prefix + "output.mlp.ffn_ln");
             Dense(b.Down, ffn, h, prefix + "output.mlp.w2");
+        }
+        if (_rowPositions is not null && _columnPositions is not null)
+        {
+            int[] shape = { UReaderGrid.Positions, h };
+            TorchParameters.Linear(_rowPositions, 1, UReaderGrid.Positions * h, source, UReaderGrid.RowWeight, shape);
+            TorchParameters.Linear(_columnPositions, 1, UReaderGrid.Positions * h, source, UReaderGrid.ColumnWeight, shape);
         }
         Dense(_projection, h, _options.DecoderDim, "abstractor.visual_fc");
         TorchParameters.Linear(_visualEnd, 1, _options.DecoderDim, source, "abstractor.vit_eos", new[] { 1, 1, _options.DecoderDim });

@@ -7,10 +7,9 @@ using Newtonsoft.Json.Linq;
 namespace AiDotNet.ModelLoading.Pretrained;
 
 /// <summary>
-/// Reader for the single-grid LLaMA variant of MplugOwlForConditionalGeneration used by
-/// mPLUG-DocOwl. See X-PLUG/mPLUG-Owl 0f3068f, mplug_owl/modeling_mplug_owl.py and
-/// MAGAer13/mplug-owl-llama-7b config.json (057b5231). Cropped UReader and DocOwl 1.5/2
-/// use different networks. Do not discard unmatched weights to load those as this model.
+/// Reader for the LLaMA variants of MplugOwlForConditionalGeneration. See
+/// MAGAer13/mplug-owl-llama-7b 057b5231 and Mizukiluke/ureader-v1 98c86812.
+/// Both declare mplug-owl. Only the UReader weights contain learned crop positions.
 /// </summary>
 internal static class DocOwlCheckpoint<T>
 {
@@ -22,10 +21,11 @@ internal static class DocOwlCheckpoint<T>
         string? architectureOverride, Func<ShardedSafetensorsSource> open)
     {
         // Leave unrelated decoders and explicit overrides on their original loader.
+        bool requireCrops = string.Equals(architectureOverride, "UReader", StringComparison.OrdinalIgnoreCase);
         if (architectureOverride is null
             ? json.IndexOf("mplug-owl", StringComparison.OrdinalIgnoreCase) < 0 &&
               json.IndexOf("MplugOwlForConditionalGeneration", StringComparison.OrdinalIgnoreCase) < 0
-            : !Matches(architectureOverride)) return null;
+            : !requireCrops && !Matches(architectureOverride)) return null;
         JObject root;
         try { root = JObject.Parse(json); }
         catch (Newtonsoft.Json.JsonException ex) { throw new InvalidDataException("Invalid checkpoint config.json.", ex); }
@@ -33,7 +33,7 @@ internal static class DocOwlCheckpoint<T>
         var names = (root["architectures"] as JArray)?.Values<string>().ToArray() ?? Array.Empty<string>();
         if (architectureOverride is null && !Matches(type) && !names.Any(Matches)) return null;
         if ((!string.IsNullOrEmpty(type) && !Matches(type)) || names.Any(n => !Matches(n)))
-            throw new NotSupportedException("The checkpoint must declare a single-grid mplug-owl architecture.");
+            throw new NotSupportedException("The checkpoint must declare an mplug-owl architecture.");
 
         JObject Block(string name) => root[name] as JObject
             ?? throw new InvalidDataException($"The mplug-owl config is missing {name}.");
@@ -91,10 +91,17 @@ internal static class DocOwlCheckpoint<T>
 
         using var weights = open();
         var source = new Weights(weights, options.VisualHeads);
+        bool rows = source.Contains(UReaderGrid.RowWeight);
+        bool columns = source.Contains(UReaderGrid.ColumnWeight);
+        if (rows != columns || (requireCrops && !rows))
+            throw new InvalidDataException($"UReader requires both '{UReaderGrid.RowWeight}' and '{UReaderGrid.ColumnWeight}'.");
+        if (rows) source.ValidateRotaryFrequencies(decoder);
         var architecture = new NeuralNetworkArchitecture<T>(inputType: InputType.ThreeDimensional,
             taskType: NeuralNetworkTaskType.TextGeneration, inputHeight: options.ImageSize,
             inputWidth: options.ImageSize, inputDepth: 3, outputSize: options.VocabSize);
-        var model = new MPLUGDocOwl<T>(architecture, options, optimizer: null, weights: source);
+        MPLUGDocOwl<T> model = rows
+            ? new UReader<T>(architecture, new UReaderOptions(options), source)
+            : new MPLUGDocOwl<T>(architecture, options, optimizer: null, weights: source);
         try
         {
             source.RequireAllUsed();
@@ -163,6 +170,30 @@ internal static class DocOwlCheckpoint<T>
             for (int head = 0; head < _heads; head++)
                 sink(head * perHead, file.ReadAsDouble(key, (3L * head + part) * perHead, perHead));
             return (long)perHead * _heads;
+        }
+
+        // UReader's archive stores LLaMA's derived RoPE buffers. Modern conversions may omit
+        // them. Check any supplied vectors before relying on the decoder's generated table.
+        internal void ValidateRotaryFrequencies(HuggingFaceConfig decoder)
+        {
+            int width = decoder.HeadDim / 2;
+            for (int layer = 0; layer < decoder.NumHiddenLayers; layer++)
+            {
+                string key = $"language_model.model.layers.{layer}.self_attn.rotary_emb.inv_freq";
+                if (_source.FileOf(key) is not { } file) continue;
+                if (file.Get(key) is not { } tensor || !tensor.Shape.SequenceEqual(new[] { (long)width }))
+                    throw new InvalidDataException($"Expected '{key}' with shape [{width}].");
+                var values = file.ReadAsDouble(key, 0, width);
+                // Buffers originate in float32 and may have been rounded to the model's dtype.
+                double relative = tensor.DataType switch { "BF16" => 0.004, "F16" => 0.0005, _ => 2e-7 };
+                for (int i = 0; i < width; i++)
+                {
+                    double expected = Math.Pow(decoder.RopeTheta, -(double)i / width);
+                    if (!(Math.Abs(values[i] - expected) <= relative * expected))
+                        throw new InvalidDataException($"Unexpected rotary frequency in '{key}' at index {i}.");
+                }
+                _remaining.Remove(key);
+            }
         }
 
         internal void RequireAllUsed()

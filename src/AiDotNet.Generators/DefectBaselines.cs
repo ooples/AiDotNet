@@ -1473,7 +1473,6 @@ internal static class DefectBaselines
             "global::AiDotNet.VisionLanguage.Document.MPLUGDocOwl2<T>",
             "global::AiDotNet.VisionLanguage.Document.Surya<T>",
             "global::AiDotNet.VisionLanguage.Document.TextMonkey<T>",
-            "global::AiDotNet.VisionLanguage.Document.UReader<T>",
             "global::AiDotNet.VisionLanguage.Editing.EmuEdit<T>",
             "global::AiDotNet.VisionLanguage.Editing.MGIE<T>",
             "global::AiDotNet.VisionLanguage.Editing.SmartEdit<T>",

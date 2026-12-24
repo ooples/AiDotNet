@@ -40,7 +40,7 @@ public sealed class MPLUGDocOwlPaperTests
 
     // Parameter rule shared with tools/reference-data/mplug_docowl_reference.py. The independent
     // implementation recomputes the full sequence at each step, without a KV cache.
-    private static double[] Parameter(string name, int[] shape)
+    internal static double[] Parameter(string name, int[] shape)
     {
         int key = name.Select((c, i) => (i + 1) * c).Sum();
         double scale = name.Contains("norm") && name.EndsWith("weight", StringComparison.Ordinal) ? 1 : 0;
@@ -264,17 +264,7 @@ public sealed class MPLUGDocOwlPaperTests
         Assert.Throws<InvalidOperationException>(() => result.AnswerQuestion(Page(), "Date?"));
 
         // An explicit companion tokenizer is routed through the existing builder, with no model-specific entry point.
-        string tokenizer = Path.Combine(source.Locator, "tokenizer.json");
-        File.WriteAllText(tokenizer, new JObject
-        {
-            ["model"] = new JObject
-            {
-                ["type"] = "WordLevel", ["unk_token"] = "<unk>",
-                ["vocab"] = new JObject { ["<unk>"] = 0, ["<s>"] = 1, ["</s>"] = 2, ["Human:"] = 3, ["AI:"] = 4, ["Date?"] = 5 },
-            },
-        }.ToString());
-        File.WriteAllText(Path.Combine(source.Locator, "tokenizer_config.json"),
-            new JObject { ["unk_token"] = "<unk>", ["bos_token"] = "<s>", ["eos_token"] = "</s>" }.ToString());
+        string tokenizer = CompanionTokenizer(source);
         var reader = new AiModelBuilder<double, Tensor<double>, Tensor<double>>()
             .ConfigureModel(source.WithTokenizer(tokenizer)).BuildForInference();
         var answer = Assert.Single(reader.AnswerQuestionAlternatives(Page(), "Date?", 1,
@@ -315,7 +305,23 @@ public sealed class MPLUGDocOwlPaperTests
         Assert.Contains("lm_head", Assert.Throws<InvalidDataException>(() => Load(fixture.Checkpoint())).Message);
     }
 
-    private static VisualChatReference Checkpoint()
+    internal static string CompanionTokenizer(PretrainedSource source)
+    {
+        string tokenizer = Path.Combine(source.Locator, "tokenizer.json");
+        File.WriteAllText(tokenizer, new JObject
+        {
+            ["model"] = new JObject
+            {
+                ["type"] = "WordLevel", ["unk_token"] = "<unk>",
+                ["vocab"] = new JObject { ["<unk>"] = 0, ["<s>"] = 1, ["</s>"] = 2, ["Human:"] = 3, ["AI:"] = 4, ["Date?"] = 5 },
+            },
+        }.ToString());
+        File.WriteAllText(Path.Combine(source.Locator, "tokenizer_config.json"),
+            new JObject { ["unk_token"] = "<unk>", ["bos_token"] = "<s>", ["eos_token"] = "</s>" }.ToString());
+        return tokenizer;
+    }
+
+    internal static VisualChatReference Checkpoint()
     {
         var fixture = new VisualChatReference("mplug_docowl_reference.json");
         // The released 7B checkpoint has an abstractor FFN width of 2816 at hidden = 1024.

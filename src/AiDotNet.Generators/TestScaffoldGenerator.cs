@@ -13431,7 +13431,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                     "VocabSize = 64, MaxSequenceLength = 160, " +
                     "MaxGenerationLength = 4, DropoutRate = 0.0 }) { TrainOnFirstTokenScores = true }";
             }
-            else if (model.ClassName == "MPLUGDocOwl" && model.TypeParameterCount == 1
+            else if ((model.ClassName is "MPLUGDocOwl" or "UReader") && model.TypeParameterCount == 1
                      && typeName.StartsWith("AiDotNet.VisionLanguage.Document.", System.StringComparison.Ordinal))
             {
                 // A 2 x 2 grid, the original 64 queries and image end token, and one block per stack.
@@ -13439,16 +13439,16 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                     "inputType: AiDotNet.Enums.InputType.ThreeDimensional, " +
                     "taskType: AiDotNet.Enums.NeuralNetworkTaskType.TextGeneration, " +
                     "inputHeight: 28, inputWidth: 28, inputDepth: 3, outputSize: 64), " +
-                    "new AiDotNet.VisionLanguage.Document.MPLUGDocOwlOptions { ImageSize = 28, VisionDim = 16, " +
+                    $"new AiDotNet.VisionLanguage.Document.{model.ClassName}Options {{ ImageSize = 28, VisionDim = 16, " +
                     "AbstractorDim = 16, DecoderDim = 16, NumHeads = 2, NumVisionLayers = 1, NumAbstractorLayers = 1, " +
                     "NumDecoderLayers = 1, VocabSize = 64, MaxSequenceLength = 160, MaxGenerationLength = 4, DropoutRate = 0.0, Seed = 42 })";
             }
             else if ((model.ClassName is "Surya" or "MPLUGDocOwl15"
-                          or "MPLUGDocOwl2" or "TextMonkey" or "UReader" or "DocPedia")
+                          or "MPLUGDocOwl2" or "TextMonkey" or "DocPedia")
                      && typeName.StartsWith(
                          "AiDotNet.VisionLanguage.Document.", System.StringComparison.Ordinal))
             {
-                // Document OCR models (Surya, mPLUG-DocOwl family, TextMonkey, UReader,
+                // Document OCR models (Surya, mPLUG-DocOwl 1.5 and 2, TextMonkey,
                 // DocPedia) built from CreateDefaultDocumentOCRLayers: a ViT/Swin vision encoder ->
                 // projection -> decoder. After restoring the paper's RESIDUAL transformer encoder
                 // blocks they are correct, but the paper-scale 12+(6/12)-layer / 768-dim stack overruns
@@ -15044,13 +15044,13 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
         sb.AppendLine("{");
         sb.AppendLine($"    public {testClassName}() => global::AiDotNet.Tests.Helpers.GeneratedTestContext.Enter(typeof({testClassName}));");
 
-        if (model.ClassName == "MPLUGDocOwl" && typeName.StartsWith("AiDotNet.VisionLanguage.Document.", System.StringComparison.Ordinal))
+        if ((model.ClassName is "MPLUGDocOwl" or "UReader") && typeName.StartsWith("AiDotNet.VisionLanguage.Document.", System.StringComparison.Ordinal))
         {
             // First-token scores cannot expose how many pages the model accepts or how many tokens it writes.
             sb.AppendLine("    protected override void AssertOptionChangesObservableBehaviour(string option)");
             sb.AppendLine("    {");
             sb.AppendLine($"        if (!AiDotNet.Tests.VisionLanguage.VisualChatReference.CheckGeneratedOption(GetType(), typeof({typeName}<>), option,");
-            sb.AppendLine("                AiDotNet.Tests.VisionLanguage.MPLUGDocOwlPaperTests.CheckVisualOption))");
+            sb.AppendLine($"                AiDotNet.Tests.VisionLanguage.{model.ClassName}PaperTests.CheckVisualOption))");
             sb.AppendLine("            base.AssertOptionChangesObservableBehaviour(option);");
             sb.AppendLine("    }");
         }
