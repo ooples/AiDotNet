@@ -1029,7 +1029,6 @@ internal static class DefectBaselines
             "global::AiDotNet.NeuralNetworks.Tasks.Graph.NodeClassificationModel<T>",
             "global::AiDotNet.NeuralNetworks.Transformer<T>",
             "global::AiDotNet.NeuralNetworks.TransformerEmbeddingNetwork<T>",
-            "global::AiDotNet.NeuralNetworks.UNet3D<T>",
             "global::AiDotNet.NeuralNetworks.UnifiedMultimodalNetwork<T>",
             "global::AiDotNet.NeuralNetworks.VGGNetwork<T>",
             "global::AiDotNet.NeuralNetworks.VariationalAutoencoder<T>",

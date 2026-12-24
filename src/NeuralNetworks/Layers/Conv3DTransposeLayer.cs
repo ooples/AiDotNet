@@ -56,6 +56,7 @@ public partial class Conv3DTransposeLayer<T> : LayerBase<T>, IShapeContract
     private readonly int _outputChannels;
     private readonly int _kernelSize;
     private readonly int _stride;
+    private readonly bool _useBias;
 
     private Tensor<T> _kernels;
     private Tensor<T> _biases;
@@ -63,7 +64,7 @@ public partial class Conv3DTransposeLayer<T> : LayerBase<T>, IShapeContract
     /// <summary>The kernel, <c>[outputChannels · s³, inputChannels, 1, 1, 1]</c>: channel <c>((o·s + w)·s + h)·s + d</c> is output channel <c>o</c> at block position <c>(d, h, w)</c> (empty until the first forward resolves the input width).</summary>
     internal Tensor<T> GetKernelTensor() => _kernels;
 
-    /// <summary>The bias, one per kernel row (empty until the first forward).</summary>
+    /// <summary>The bias, one per kernel row (empty until the first forward, and for a layer without a bias).</summary>
     internal Tensor<T> GetBiasTensor() => _biases;
 
     /// <inheritdoc/>
@@ -80,6 +81,7 @@ public partial class Conv3DTransposeLayer<T> : LayerBase<T>, IShapeContract
     /// <param name="stride">Spatial expansion factor. The 3D U-Net uses 2.</param>
     /// <param name="activation">Optional scalar activation.</param>
     /// <param name="initializationStrategy">Optional weight initialization (defaults to He).</param>
+    /// <param name="useBias">Whether a bias is added to the output. Default: true.</param>
     /// <exception cref="ArgumentOutOfRangeException">
     /// Thrown when a dimension is not positive, or when the stride differs from the kernel size.
     /// </exception>
@@ -88,7 +90,8 @@ public partial class Conv3DTransposeLayer<T> : LayerBase<T>, IShapeContract
         [LayerState] int kernelSize = 2,
         [LayerState] int stride = 2,
         IActivationFunction<T>? activation = null,
-        IInitializationStrategy<T>? initializationStrategy = null)
+        IInitializationStrategy<T>? initializationStrategy = null,
+        [LayerState] bool useBias = true)
         : base(new[] { -1, -1, -1, -1 }, new[] { outputChannels, -1, -1, -1 },
                activation ?? new AiDotNet.ActivationFunctions.IdentityActivation<T>())
     {
@@ -111,6 +114,7 @@ public partial class Conv3DTransposeLayer<T> : LayerBase<T>, IShapeContract
         _outputChannels = outputChannels;
         _kernelSize = kernelSize;
         _stride = stride;
+        _useBias = useBias;
 
         _kernels = new Tensor<T>([0, 0, 0, 0, 0]);
         _biases = new Tensor<T>([0]);
@@ -165,11 +169,14 @@ public partial class Conv3DTransposeLayer<T> : LayerBase<T>, IShapeContract
         if (!WeightsAlreadyAllocated(_kernels, projected, cIn, 1, 1, 1))
         {
             _kernels = AllocateLazyWeight([projected, cIn, 1, 1, 1]);
-            _biases = AllocateLazyWeight([projected]);
             InitializeLayerWeights(_kernels, cIn, projected);
-            InitializeLayerBiases(_biases);
             RegisterTrainableParameter(_kernels, PersistentTensorRole.Weights);
-            RegisterTrainableParameter(_biases, PersistentTensorRole.Biases);
+            if (_useBias)
+            {
+                _biases = AllocateLazyWeight([projected]);
+                InitializeLayerBiases(_biases);
+                RegisterTrainableParameter(_biases, PersistentTensorRole.Biases);
+            }
         }
 
         int sd = rank == 5 ? input.Shape[2] : input.Shape[1];
@@ -205,9 +212,9 @@ public partial class Conv3DTransposeLayer<T> : LayerBase<T>, IShapeContract
         // within the s x s x s block).
         var projected = Engine.Conv3D(input, _kernels, [1, 1, 1], [0, 0, 0], [1, 1, 1]);
 
-        var biasReshaped = Engine.Reshape(_biases, new[] { 1, _outputChannels * s * s * s, 1, 1, 1 });
-        var withBias = Engine.TensorAdd(projected, biasReshaped);
-        var activated = ApplyActivation(withBias);
+        if (_useBias)
+            projected = Engine.TensorAdd(projected, Engine.Reshape(_biases, new[] { 1, _outputChannels * s * s * s, 1, 1, 1 }));
+        var activated = ApplyActivation(projected);
 
         // Depth-to-space, one axis at a time. Each stage peels the next factor of s off the
         // channel axis and interleaves it into a spatial axis.
@@ -252,6 +259,7 @@ public partial class Conv3DTransposeLayer<T> : LayerBase<T>, IShapeContract
         metadata["OutputChannels"] = _outputChannels.ToString();
         metadata["KernelSize"] = _kernelSize.ToString();
         metadata["Stride"] = _stride.ToString();
+        metadata["UseBias"] = _useBias.ToString();
         if (_inputChannels > 0)
             metadata["InputChannels"] = _inputChannels.ToString();
         if (ScalarActivation is not null)

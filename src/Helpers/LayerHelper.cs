@@ -4718,172 +4718,72 @@ public static partial class LayerHelper<T>
     }
 
     /// <summary>
-    /// Creates default layers for a 3D U-Net architecture for volumetric segmentation.
+    /// Creates the layers of the 3D U-Net (Çiçek et al. 2016).
     /// </summary>
-    /// <param name="architecture">The neural network architecture specification.</param>
-    /// <param name="voxelResolution">The resolution of the voxel grid (e.g., 32 for 32x32x32). Default is 32.</param>
-    /// <param name="numEncoderBlocks">The number of encoder blocks. Default is 4.</param>
-    /// <param name="baseFilters">The number of filters in the first convolutional layer. Doubles with each block. Default is 32.</param>
-    /// <returns>A collection of layers configured for 3D volumetric segmentation.</returns>
+    /// <param name="architecture">The neural network architecture specification; its output size is the number of classes.</param>
+    /// <param name="options">The sizes of the network; null for the defaults.</param>
+    /// <returns>The layers in the order in which <see cref="UNet3D{T}"/> runs them.</returns>
     /// <remarks>
     /// <para>
-    /// <b>For Beginners:</b> A 3D U-Net is like a specialized 3D image processor that can identify
-    /// different parts of a 3D volume (like organs in a CT scan or objects in a point cloud).
+    /// The way down has two 3x3x3 convolutions per resolution, each with batch normalization and a ReLU; the second one
+    /// doubles the channels, and a 2x2x2 maximum pooling halves the volume. The way up starts each resolution with a 2x2x2
+    /// up-convolution that keeps the number of channels, joins the feature maps of the same resolution from the way down, and
+    /// applies two more convolutions. A 1x1x1 convolution gives one score per class and voxel. With three input channels
+    /// and three classes this is the paper's network of 19,069,955 parameters (it doesn't count those of the batch
+    /// normalization; the up-convolutions have no bias).
     /// </para>
     /// <para>
-    /// The U-shape architecture:
-    /// - Encoder: Progressively downsamples to capture context (like zooming out)
-    /// - Bottleneck: Smallest representation capturing global features
-    /// - Decoder: Progressively upsamples to restore resolution (like zooming in)
-    /// - Skip connections: Link encoder to decoder to preserve fine details
-    /// </para>
-    /// <para>
-    /// Applications include:
-    /// - 3D semantic segmentation of point clouds
-    /// - Medical image segmentation (organs, tumors in CT/MRI)
-    /// - Part segmentation of 3D shapes
+    /// <b>For Beginners:</b> A 3D U-Net labels every small cube (voxel) of a volume, such as each point of a CT scan. It
+    /// looks at the volume at several sizes, and copies fine detail from the way down to the way up.
     /// </para>
     /// </remarks>
-    /// <exception cref="InvalidOperationException">Thrown when the architecture has invalid dimensions.</exception>
-    public static IEnumerable<ILayer<T>> CreateDefaultUNet3DLayers(
-        NeuralNetworkArchitecture<T> architecture,
-        int voxelResolution = 32,
-        int numEncoderBlocks = 4,
-        int baseFilters = 32)
+    /// <exception cref="InvalidOperationException">Thrown when the architecture has no outputs.</exception>
+    /// <exception cref="ArgumentException">Thrown when an option is out of range.</exception>
+    public static IEnumerable<ILayer<T>> CreateDefaultUNet3DLayers(NeuralNetworkArchitecture<T> architecture, UNet3DOptions? options = null)
     {
+        if (architecture is null) throw new ArgumentNullException(nameof(architecture));
+        options ??= new UNet3DOptions();
+        options.Validate();
         if (architecture.OutputSize <= 0)
-        {
             throw new InvalidOperationException("Output size (number of segmentation classes) must be greater than 0.");
-        }
-
-        if (voxelResolution <= 0)
-        {
-            throw new ArgumentException("Voxel resolution must be positive.", nameof(voxelResolution));
-        }
-
-        // Verify resolution is sufficient for the number of encoder blocks
-        int minResolution = 1 << numEncoderBlocks; // 2^numEncoderBlocks
-        if (voxelResolution < minResolution)
-        {
-            throw new ArgumentOutOfRangeException(nameof(voxelResolution),
-                $"VoxelResolution must be at least {minResolution} for {numEncoderBlocks} encoder blocks.");
-        }
-
-        int numClasses = architecture.OutputSize;
-        int currentResolution = voxelResolution;
-        int inputChannels = 1; // Typically single-channel occupancy grid
-
-        // Track encoder output filter counts for skip connections
-        var encoderFilters = new int[numEncoderBlocks];
-
-        // ============== ENCODER PATH ==============
-        // Each encoder block: Conv3D -> Conv3D -> MaxPool3D
-        for (int block = 0; block < numEncoderBlocks; block++)
-        {
-            int outputFilters = baseFilters * (1 << block); // Double filters each block
-            int inChannels = block == 0 ? inputChannels : encoderFilters[block - 1];
-            encoderFilters[block] = outputFilters;
-
-            // First Conv3D in block
-            foreach (var unit in UNet3DConvUnit(outputFilters)) yield return unit;
-
-            // Second Conv3D in block
-            foreach (var unit in UNet3DConvUnit(outputFilters)) yield return unit;
-
-            // MaxPool3D to downsample (except last encoder block)
-            if (block < numEncoderBlocks - 1)
-            {
-                yield return new MaxPool3DLayer<T>(
-                    poolSize: 2,
-                    stride: 2);
-                currentResolution /= 2;
-            }
-        }
-
-        // ============== BOTTLENECK ==============
-        // Additional convolutions at the bottleneck
-        int bottleneckFilters = baseFilters * (1 << (numEncoderBlocks - 1)) * 2;
-        foreach (var unit in UNet3DConvUnit(bottleneckFilters)) yield return unit;
-
-        // ============== DECODER PATH ==============
-        // Each decoder block: Upsample3D -> Conv3D -> Conv3D
-        //
-        // Cicek et al. (2016) decoder: a 2x2x2 up-convolution that doubles the resolution AND
-        // HALVES the channel count, then a channel-wise concatenation of the encoder tap at the
-        // matching resolution, then two convolutions. UNet3D.Forward performs the concatenation;
-        // the halving happens here.
-        //
-        // The halving is what makes the skip affordable. Concatenating onto a non-halved upsample
-        // gave the first decoder block 512 + 128 = 640 input channels, and an 8^3 convolution at
-        // that width ran the suite past its 120 s budget. Halving first gives 256 + 128 = 384,
-        // which is the arithmetic the paper specifies.
-        for (int block = numEncoderBlocks - 2; block >= 0; block--)
-        {
-            int outputFilters = encoderFilters[block];
-            int inChannels = block == numEncoderBlocks - 2 ? bottleneckFilters : encoderFilters[block + 1];
-
-            // Up-convolution: 2x resolution, half the channels.
-            yield return new Conv3DTransposeLayer<T>(
-                outputChannels: inChannels / 2,
-                kernelSize: 2,
-                stride: 2);
-            currentResolution *= 2;
-
-            // First Conv3D, fed by the concatenation of the up-convolved features
-            // (inChannels / 2) with this level's encoder tap (encoderFilters[block]).
-            foreach (var unit in UNet3DConvUnit(outputFilters)) yield return unit;
-
-            // Second Conv3D in decoder block
-            foreach (var unit in UNet3DConvUnit(outputFilters)) yield return unit;
-        }
-
-        // ============== OUTPUT LAYER ==============
-        // 1x1x1 convolution to produce per-voxel class predictions.
-        //
-        // The activation is selected from the TASK TYPE, matching
-        // CreateDefaultVoxelCNNLayers just above. Selecting it from numClasses alone -- which
-        // this did, giving Sigmoid whenever numClasses == 1 -- puts a bounded (0, 1) head on a
-        // regression task whose targets are not bounded that way. UNet3D's parameterless
-        // constructor declares Regression with outputSize 1, so it took that branch: chasing a
-        // target of -1 drives the pre-activation toward negative infinity, and once it passes
-        // about -88 the float32 sigmoid underflows to EXACTLY zero for every input. The network
-        // then returns all-zeros regardless of what it is shown, which is the uniform-output
-        // collapse DifferentInputs_AfterTraining_ShouldProduceDifferentOutputs reports as an
-        // L2 distance of exactly 0. Identity leaves the regression head unbounded, so the
-        // gradient keeps depending on the input.
-        //
-        // Multi-class is left as raw logits here: a layer activation normalizes the LAST axis, which on
-        // the [B, C, D, H, W] output is W, not the class channels. UNet3D.Forward applies the softmax
-        // over the class axis (axis 1, torch.softmax(logits, dim=1) as in Cicek et al. 2016).
-        IActivationFunction<T> outputActivation = architecture.TaskType == NeuralNetworkTaskType.BinaryClassification
-            ? new SigmoidActivation<T>()
-            : new IdentityActivation<T>();
-
-        yield return new Conv3DLayer<T>(
-            outputChannels: numClasses,
-            kernelSize: 1,
-            stride: 1,
-            padding: 0,
-            activationFunction: outputActivation);
+        return UNet3DLayers(architecture.OutputSize, options.NumEncoderBlocks, options.BaseFilters, options.UsePadding ? 1 : 0);
     }
 
-    /// <summary>
-    /// One 3x3x3 convolution of the 3D U-Net: the convolution, batch normalization, then ReLU. Çiçek et al. (2016),
-    /// Sec. 2: "we introduce batch normalization before each ReLU". The stack had none, so a full-resolution grid
-    /// trained through eight plain ReLU convolutions at Adam's 1e-3 and barely moved in a nightly's step budget.
-    /// The normalization is given its channel count, so it allocates at the right width up front.
-    /// </summary>
-    private static IEnumerable<ILayer<T>> UNet3DConvUnit(int outputChannels)
+    private static IEnumerable<ILayer<T>> UNet3DLayers(int classes, int steps, int filters, int padding)
     {
-        yield return new Conv3DLayer<T>(
-            outputChannels: outputChannels,
-            kernelSize: 3,
-            stride: 1,
-            padding: 1,
-            activationFunction: new IdentityActivation<T>());
+        for (int step = 0; step < steps; step++)
+        {
+            foreach (var layer in UNet3DConvUnit(filters << step, padding)) yield return layer;
+            foreach (var layer in UNet3DConvUnit(filters << (step + 1), padding)) yield return layer;
+            if (step < steps - 1) yield return new MaxPool3DLayer<T>(poolSize: 2, stride: 2);
+        }
+
+        for (int step = steps - 2; step >= 0; step--)
+        {
+            yield return new Conv3DTransposeLayer<T>(filters << (step + 2), kernelSize: 2, stride: 2, useBias: false);
+            foreach (var layer in UNet3DConvUnit(filters << (step + 1), padding)) yield return layer;
+            foreach (var layer in UNet3DConvUnit(filters << (step + 1), padding)) yield return layer;
+        }
+
+        // Scores: the network applies the softmax over the class axis or the sigmoid itself.
+        yield return UNet3DConvolution(classes, 1, 0);
+    }
+
+    // Convolution, batch normalization, ReLU.
+    private static IEnumerable<ILayer<T>> UNet3DConvUnit(int outputChannels, int padding)
+    {
+        yield return UNet3DConvolution(outputChannels, 3, padding);
         yield return new BatchNormalizationLayer<T>(outputChannels);
         yield return new ActivationLayer<T>(new ReLUActivation<T>() as IActivationFunction<T>);
     }
+
+    // The U-Net's starting weights: N(0, 2 / incoming connections).
+    private static Conv3DLayer<T> UNet3DConvolution(int outputChannels, int kernelSize, int padding) =>
+        new(outputChannels, kernelSize, 1, padding, new IdentityActivation<T>() as IActivationFunction<T>)
+        {
+            InitializationStrategy = InitializationStrategies<T>.He
+        };
+
     /// <summary>
     /// Creates default layers for a MeshCNN architecture for mesh classification/segmentation.
     /// </summary>

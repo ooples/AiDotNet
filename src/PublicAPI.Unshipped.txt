@@ -32045,3 +32045,18 @@ AiDotNet.Clustering.Options.ClusteringOptions<T>.SaveTrainingRows.get -> bool
 AiDotNet.Clustering.Options.ClusteringOptions<T>.SaveTrainingRows.set -> void
 AiDotNet.Models.Options.ModelSaveOptions.MaxRowsForDynamicTimeWarping.get -> int
 AiDotNet.Models.Options.ModelSaveOptions.MaxRowsForDynamicTimeWarping.set -> void
+*REMOVED*AiDotNet.NeuralNetworks.Layers.Conv3DTransposeLayer<T>.Conv3DTransposeLayer(int outputChannels, int kernelSize = 2, int stride = 2, AiDotNet.Interfaces.IActivationFunction<T>? activation = null, AiDotNet.Initialization.IInitializationStrategy<T>? initializationStrategy = null) -> void
+AiDotNet.NeuralNetworks.Layers.Conv3DTransposeLayer<T>.Conv3DTransposeLayer(int outputChannels, int kernelSize = 2, int stride = 2, AiDotNet.Interfaces.IActivationFunction<T>? activation = null, AiDotNet.Initialization.IInitializationStrategy<T>? initializationStrategy = null, bool useBias = true) -> void
+*REMOVED*static AiDotNet.Helpers.LayerHelper<T>.CreateDefaultUNet3DLayers(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, int voxelResolution = 32, int numEncoderBlocks = 4, int baseFilters = 32) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
+static AiDotNet.Helpers.LayerHelper<T>.CreateDefaultUNet3DLayers(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, AiDotNet.NeuralNetworks.Options.UNet3DOptions? options = null) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
+AiDotNet.NeuralNetworks.Options.UNet3DOptions.InputChannels.get -> int
+AiDotNet.NeuralNetworks.Options.UNet3DOptions.InputChannels.set -> void
+AiDotNet.NeuralNetworks.Options.UNet3DOptions.UsePadding.get -> bool
+AiDotNet.NeuralNetworks.Options.UNet3DOptions.UsePadding.set -> void
+AiDotNet.NeuralNetworks.Options.UNet3DOptions.NormalizeWithCurrentStatistics.get -> bool
+AiDotNet.NeuralNetworks.Options.UNet3DOptions.NormalizeWithCurrentStatistics.set -> void
+AiDotNet.NeuralNetworks.Options.UNet3DOptions.ClassWeights.get -> double[]?
+AiDotNet.NeuralNetworks.Options.UNet3DOptions.ClassWeights.set -> void
+AiDotNet.NeuralNetworks.Options.UNet3DOptions.IgnoredLabel.get -> int?
+AiDotNet.NeuralNetworks.Options.UNet3DOptions.IgnoredLabel.set -> void
+override AiDotNet.NeuralNetworks.UNet3D<T>.PrepareTrainingPair(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input, AiDotNet.Tensors.LinearAlgebra.Tensor<T>? target, long draw) -> (AiDotNet.Tensors.LinearAlgebra.Tensor<T>! Input, AiDotNet.Tensors.LinearAlgebra.Tensor<T>? Target)

@@ -538,6 +538,14 @@ public partial class Conv3DLayer<T> : LayerBase<T>, IShapeContract
     /// </remarks>
     private void InitializeWeights()
     {
+        if (InitializationStrategy is not null)
+        {
+            int receptive = KernelSize * KernelSize * KernelSize;
+            InitializeLayerWeights(_kernels, InputChannels * receptive, OutputChannels * receptive);
+            Engine.TensorFill(_biases, NumOps.Zero);
+            return;
+        }
+
         // === Vectorized: He initialization using TensorRandomUniformRange (Phase C: New IEngine methods) ===
         int fanIn = InputChannels * KernelSize * KernelSize * KernelSize;
         T scale = NumOps.Sqrt(NumericalStabilityHelper.SafeDiv(

@@ -147,7 +147,7 @@ internal sealed class UNetLayerFactory<T>
             throw new ArgumentException($"{rows} projection rows do not split into stride {stride} blocks.", nameof(stride));
         int s = stride, outputChannels = rows / (s * s * s);
         var weight = source.Read(prefix + ".weight", new[] { input, outputChannels, s, s, s });
-        var bias = source.Read(prefix + ".bias", new[] { outputChannels });
+        var bias = biases.Length == 0 ? new double[outputChannels] : source.Read(prefix + ".bias", new[] { outputChannels });
         var projected = new double[rows * input];
         var projectedBias = new double[rows];
         for (int o = 0; o < outputChannels; o++)
@@ -161,7 +161,7 @@ internal sealed class UNetLayerFactory<T>
                             projected[row * input + i] = weight[(((i * outputChannels + o) * s + d) * s + h) * s + w];
                     }
         Write(projected, kernels);
-        Write(projectedBias, biases);
+        if (biases.Length > 0) Write(projectedBias, biases);
     }
 
     internal static void Write(double[] values, Tensor<T> destination)

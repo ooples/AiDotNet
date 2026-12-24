@@ -36,6 +36,7 @@ public class VoxelCNNOptions : VoxelModelOptions
         VoxelResolution = other.VoxelResolution;
         NumConvBlocks = other.NumConvBlocks;
         BaseFilters = other.BaseFilters;
+        LearningRate = other.LearningRate;
         MaxGradNorm = other.MaxGradNorm;
     }
 

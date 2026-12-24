@@ -1,7 +1,13 @@
+using AiDotNet.ActivationFunctions;
 using AiDotNet.Attributes;
+using AiDotNet.ComputerVision.Segmentation.Common;
+using AiDotNet.ComputerVision.Segmentation.Medical;
 using AiDotNet.Enums;
 using AiDotNet.Helpers;
+using AiDotNet.Interfaces;
+using AiDotNet.LossFunctions;
 using AiDotNet.Models.Options;
+using AiDotNet.NeuralNetworks.Layers;
 using AiDotNet.NeuralNetworks.Options;
 
 namespace AiDotNet.NeuralNetworks;
@@ -35,14 +41,18 @@ namespace AiDotNet.NeuralNetworks;
 /// </remarks>
 /// <example>
 /// <code>
-/// var architecture = new NeuralNetworkArchitecture&lt;float&gt;(inputFeatures: 8, outputSize: 4);
-/// var volume = Tensor&lt;float&gt;.CreateRandom(new[] { 1, 1, 64, 64, 64 });
-/// var trainX = Tensor&lt;float&gt;.CreateRandom(4, 8);
-/// var trainY = Tensor&lt;float&gt;.CreateRandom(4, 2);
-/// var result = new AiModelBuilder&lt;float, Tensor&lt;float&gt;, Tensor&lt;float&gt;&gt;()
-///     .ConfigureModel(new UNet3D&lt;float&gt;(architecture))
-///     .Build(trainX, trainY);
-/// var segmented = result.Predict(volume);
+/// // Which of 3 structures does each voxel of a 32x32x32 scan belong to?
+/// var architecture = new NeuralNetworkArchitecture&lt;float&gt;(
+///     InputType.ThreeDimensional, NeuralNetworkTaskType.MultiClassClassification,
+///     inputDepth: 32, inputHeight: 32, inputWidth: 32, outputSize: 3);
+/// var options = new UNet3DOptions { ClassWeights = new[] { 1.0, 1.0, 0.2 }, IgnoredLabel = 3 };
+/// var scans = new Tensor&lt;float&gt;(new[] { 8, 1, 32, 32, 32 });
+/// var labels = new Tensor&lt;float&gt;(new[] { 8, 32, 32, 32 });    // 0, 1, 2, or 3 where nobody labeled the voxel
+/// var result = await new AiModelBuilder&lt;float, Tensor&lt;float&gt;, Tensor&lt;float&gt;&gt;()
+///     .ConfigureModel(new UNet3D&lt;float&gt;(architecture, options: options))
+///     .ConfigureDataLoader(DataLoaders.FromTensors(scans, labels))
+///     .BuildAsync();
+/// var probabilities = result.Predict(scans);                  // [8, 3, 32, 32, 32]
 /// </code>
 /// </example>
 [ModelDomain(ModelDomain.Vision)]
@@ -53,8 +63,12 @@ namespace AiDotNet.NeuralNetworks;
 [ModelComplexity(ModelComplexity.High)]
 [ModelInput(typeof(Tensor<>), typeof(Tensor<>))]
 [ResearchPaper("3D U-Net: Learning Dense Volumetric Segmentation from Sparse Annotation", "https://arxiv.org/abs/1606.06650", Year = 2016, Authors = "Ozgun Cicek, Ahmed Abdulkadir, Soeren S. Lienkamp, Thomas Brox, Olaf Ronneberger")]
+[PaperOptimizer(OptimizerKind.SgdMomentum, LearningRate = 1e-3, Momentum = 0.99,
+                Source = "Cicek et al. 2016, Section 3.2: Caffe's stochastic gradient descent. The momentum is that of the U-Net it extends (Ronneberger et al. 2015, Section 3); neither paper states the learning rate, so 1e-3 is this library's.")]
 public partial class UNet3D<T> : VolumetricModelLayoutBase<T>
 {
+    private const double DefaultLearningRate = 1e-3;
+
     private readonly UNet3DOptions _options;
 
     /// <summary>
@@ -74,7 +88,7 @@ public partial class UNet3D<T> : VolumetricModelLayoutBase<T>
     /// <para>
     /// The voxel resolution determines the spatial dimensions of the input and output 3D grids.
     /// A resolution of 32 means the network processes 32×32×32 voxel grids.
-    /// Input and output have the same spatial resolution (dense prediction).
+    /// Volumes of another size work as well, as long as every side can be halved at each step.
     /// </para>
     /// </remarks>
     public int VoxelResolution { get; private set; }
@@ -84,8 +98,8 @@ public partial class UNet3D<T> : VolumetricModelLayoutBase<T>
     /// </summary>
     /// <remarks>
     /// <para>
-    /// Each encoder block consists of two Conv3D layers followed by a MaxPool3D layer
-    /// (except the last encoder block). More blocks allow deeper feature extraction
+    /// Each encoder block consists of two 3x3x3 convolutions, followed by a maximum pooling
+    /// except in the last block. More blocks allow deeper feature extraction
     /// but require higher input resolution and more computation.
     /// </para>
     /// </remarks>
@@ -96,8 +110,8 @@ public partial class UNet3D<T> : VolumetricModelLayoutBase<T>
     /// </summary>
     /// <remarks>
     /// <para>
-    /// This value doubles with each encoder block. For example, with baseFilters=32
-    /// and 4 blocks, the filter counts will be 32, 64, 128, 256.
+    /// The second convolution of a block has twice as many, and so does every next block. With 32
+    /// and 4 blocks, the filter counts are 32-64, 64-128, 128-256 and 256-512.
     /// </para>
     /// </remarks>
     public int BaseFilters { get; private set; }
@@ -119,9 +133,9 @@ public partial class UNet3D<T> : VolumetricModelLayoutBase<T>
     public UNet3D()
         : this(new NeuralNetworkArchitecture<T>(
             inputType: Enums.InputType.ThreeDimensional,
-            taskType: Enums.NeuralNetworkTaskType.Regression,
+            taskType: Enums.NeuralNetworkTaskType.MultiClassClassification,
             inputHeight: 32, inputWidth: 32, inputDepth: 32,
-            outputSize: 1))
+            outputSize: 3))
     {
     }
 
@@ -129,12 +143,10 @@ public partial class UNet3D<T> : VolumetricModelLayoutBase<T>
     /// Initializes a new instance of the <see cref="UNet3D{T}"/> class.
     /// </summary>
     /// <param name="architecture">The architecture defining the structure of the neural network.</param>
-    /// <param name="voxelResolution">The resolution of the voxel grid (e.g., 32 for 32x32x32). Default is 32.</param>
-    /// <param name="numEncoderBlocks">Number of encoder blocks. Default is 4.</param>
-    /// <param name="baseFilters">Base number of filters in first encoder block. Default is 32.</param>
-    /// <param name="optimizer">The optimizer for training. Defaults to Adam if not specified.</param>
-    /// <param name="lossFunction">The loss function. Defaults based on task type if not specified.</param>
-    /// <param name="maxGradNorm">Maximum gradient norm for clipping. Defaults to 1.0.</param>
+    /// <param name="optimizer">The optimizer; null for stochastic gradient descent with momentum 0.99 at the options' learning rate.</param>
+    /// <param name="lossFunction">The loss; null for the weighted softmax cross-entropy of a network with several classes, the
+    /// binary cross-entropy for yes/no labels, and the squared error for regression.</param>
+    /// <param name="options">The sizes of the network and the settings of its loss; null for the defaults.</param>
     public UNet3D(
         NeuralNetworkArchitecture<T> architecture,
         IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null,
@@ -159,32 +171,69 @@ public partial class UNet3D<T> : VolumetricModelLayoutBase<T>
         NeuralNetworkArchitecture<T> architecture,
         IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer,
         ILossFunction<T>? lossFunction)
-        : base(architecture, lossFunction ?? NeuralNetworkHelper<T>.GetDefaultLossFunction(architecture.TaskType), options.MaxGradNorm)
+        : base(architecture ?? throw new ArgumentNullException(nameof(architecture)), lossFunction = ResolveLoss(architecture, options, lossFunction), options.MaxGradNorm)
     {
-        // Every dimension check the constructor used to make now lives on the options, including
-        // the cross-field resolution-vs-blocks rule.
         options.Validate();
-        _options = options;
+        _options = new UNet3DOptions(options);
         Options = _options;
-
-        if (architecture == null)
-            throw new ArgumentNullException(nameof(architecture));
 
         VoxelResolution = options.VoxelResolution;
         NumEncoderBlocks = options.NumEncoderBlocks;
         BaseFilters = options.BaseFilters;
         NumClasses = architecture.OutputSize;
-        _lossFunction = lossFunction ?? NeuralNetworkHelper<T>.GetDefaultLossFunction(architecture.TaskType);
-        // Built from the options rather than bare: a bare AdamOptimizer trains at its own
-        // default and silently ignores anything the caller configured.
-        _optimizer = optimizer ?? new AdamOptimizer<T, Tensor<T>, Tensor<T>>(
-            this,
-            new AdamOptimizerOptions<T, Tensor<T>, Tensor<T>>
-            {
-                InitialLearningRate = options.LearningRate
-            });
+        _lossFunction = lossFunction;
+        _optimizer = optimizer ?? PublishedRecipe();
 
         InitializeLayers();
+    }
+
+    private IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> PublishedRecipe()
+    {
+        var optimizer = Optimizers.PaperOptimizerFactory.CreateFor<T, Tensor<T>, Tensor<T>>(this,
+            learningRateOverride: _options.LearningRate == DefaultLearningRate ? null : _options.LearningRate)
+            ?? throw new InvalidOperationException("The network declares its training recipe.");
+        // MaxGradNorm of the options decides about clipping.
+        if (optimizer.GetOptions() is GradientBasedOptimizerOptions<T, Tensor<T>, Tensor<T>> settings)
+            settings.EnableGradientClipping = false;
+        return optimizer;
+    }
+
+    // What the network's outputs are: one class per voxel, independent labels, or plain numbers.
+    private static bool UsesSoftmax(NeuralNetworkArchitecture<T> architecture) =>
+        architecture.OutputSize > 1 && architecture.TaskType is NeuralNetworkTaskType.MultiClassClassification or NeuralNetworkTaskType.ImageSegmentation;
+
+    private static bool UsesSigmoid(NeuralNetworkArchitecture<T> architecture) =>
+        architecture.TaskType is NeuralNetworkTaskType.BinaryClassification or NeuralNetworkTaskType.MultiLabelClassification
+        || (architecture.OutputSize == 1 && architecture.TaskType is NeuralNetworkTaskType.MultiClassClassification or NeuralNetworkTaskType.ImageSegmentation);
+
+    private static ILossFunction<T> ResolveLoss(NeuralNetworkArchitecture<T> architecture, UNet3DOptions options, ILossFunction<T>? loss)
+    {
+        if (architecture.Layers is { Count: > 0 })
+            return options.ClassWeights is null && options.IgnoredLabel is null
+                ? loss ?? NeuralNetworkHelper<T>.GetDefaultLossFunction(architecture.TaskType)
+                : throw new ArgumentException("ClassWeights and IgnoredLabel belong to the loss of the generated network, not to custom layers.", nameof(options));
+        bool softmax = UsesSoftmax(architecture);
+        if (!softmax && (options.ClassWeights is not null || options.IgnoredLabel is not null))
+            throw new ArgumentException("ClassWeights and IgnoredLabel need a network with several exclusive classes.", nameof(options));
+        if (loss is null)
+            return softmax ? new VoxelCrossEntropyLoss<T>(architecture.OutputSize, options.ClassWeights, options.IgnoredLabel)
+                : UsesSigmoid(architecture) ? new BinaryCrossEntropyWithLogitsLoss<T>()
+                : NeuralNetworkHelper<T>.GetDefaultLossFunction(architecture.TaskType);
+        if (!softmax || loss is VoxelCrossEntropyLoss<T>) return loss;
+        if (options.ClassWeights is not null)
+            throw new ArgumentException("ClassWeights belong to the default loss. Give your own loss its weights, or leave lossFunction out.", nameof(options));
+        // These read the classes from the last axis, which is the width of a volume.
+        if (loss is CategoricalCrossEntropyLoss<T> or CrossEntropyWithLogitsLoss<T> or CrossEntropyLoss<T>)
+            loss = new ClassAxisLastLoss<T>((LossFunctionBase<T>)loss);
+        return IgnoreIndexMaskedLoss<T>.Apply(loss, options.IgnoredLabel, 3) ?? loss;
+    }
+
+    private bool TrainsOnProbabilities()
+    {
+        var loss = LossFunction;
+        if (loss is IgnoreIndexMaskedLoss<T> masked) loss = masked.Inner;
+        if (loss is ClassAxisLastLoss<T> rows) loss = rows.Inner;
+        return ClassificationHeadContract.RequiresProbabilities(loss);
     }
 
     /// <summary>
@@ -205,141 +254,145 @@ public partial class UNet3D<T> : VolumetricModelLayoutBase<T>
         }
         else
         {
-            Layers.AddRange(LayerHelper<T>.CreateDefaultUNet3DLayers(
-                Architecture,
-                VoxelResolution,
-                NumEncoderBlocks,
-                BaseFilters));
+            Layers.AddRange(LayerHelper<T>.CreateDefaultUNet3DLayers(Architecture, _options));
         }
     }
 
     /// <summary>
-    /// Performs a forward pass through the network.
+    /// Labels every voxel of a volume.
     /// </summary>
-    /// <param name="input">
-    /// The input voxel grid tensor with shape [batch, channels, depth, height, width]
-    /// or [channels, depth, height, width] for single samples.
-    /// </param>
+    /// <param name="input">One volume <c>[channels, depth, height, width]</c> or a batch <c>[batch, channels, depth, height, width]</c>.</param>
     /// <returns>
-    /// The output segmentation map with shape [batch, numClasses, depth, height, width]
-    /// or [numClasses, depth, height, width] for single samples.
+    /// <c>[classes, depth, height, width]</c>, with the batch axis if the input has one: the probability of each class for a
+    /// network with several classes (they add up to 1 at each voxel) or with yes/no labels, and the plain outputs for
+    /// regression. Without padding (<see cref="UNet3DOptions.UsePadding"/>) the output covers the center of the volume.
     /// </returns>
-    /// <remarks>
-    /// <para>
-    /// The forward pass sequentially applies each layer's transformation to the input,
-    /// producing per-voxel class predictions for 3D semantic segmentation.
-    /// </para>
-    /// </remarks>
-    public Tensor<T> Forward(Tensor<T> input)
+    public Tensor<T> Forward(Tensor<T> input) => UsesCallerLayers ? RunCallerLayers(input) : Run(input, probabilities: true);
+
+    /// <inheritdoc/>
+    /// <remarks>Returns the scores before the softmax or sigmoid, unless the loss takes probabilities.</remarks>
+    public override Tensor<T> ForwardForTraining(Tensor<T> input) =>
+        UsesCallerLayers ? RunCallerLayers(input) : Run(input, TrainsOnProbabilities());
+
+    // Custom layers have no way down and up to join, so they run in order.
+    private Tensor<T> RunCallerLayers(Tensor<T> input)
     {
-        // A caller-supplied layer list has no encoder/decoder split to tap, so run it as given -- whatever its length:
-        // one that happens to have the generated layer count is still not the generated topology. The count check
-        // only guards the generated path against a layer list that no longer has the generated shape.
-        if (UsesCallerLayers || Layers.Count != ExpectedGeneratedLayerCount(NumEncoderBlocks))
-        {
-            Tensor<T> sequential = input;
-            foreach (var layer in Layers)
-            {
-                sequential = layer.Forward(sequential);
-            }
-
-            return sequential;
-        }
-
-        // Batch normalization reads the channel axis from rank (axis 1 at rank 4 and up), so an unbatched
-        // [C, D, H, W] grid would normalize over depth. Lift it to a batch of one and drop the axis on the way out.
-        bool unbatched = input.Rank == 4;
-        const int channelAxis = 1;
-        var features = unbatched
-            ? Engine.Reshape(input, new[] { 1, input.Shape[0], input.Shape[1], input.Shape[2], input.Shape[3] })
-            : input;
-        int li = 0;
-
-        // One 3x3x3 convolution unit: convolution, batch normalization, ReLU (LayerHelper.UNet3DConvUnit).
-        Tensor<T> ConvUnit(Tensor<T> x)
-        {
-            x = Layers[li++].Forward(x);
-            x = Layers[li++].Forward(x);
-            return Layers[li++].Forward(x);
-        }
-        var taps = new Tensor<T>[NumEncoderBlocks];
-
-        // Encoder: two convolutions per block, tapped before the pool that follows it.
-        for (int block = 0; block < NumEncoderBlocks; block++)
-        {
-            features = ConvUnit(features);
-            features = ConvUnit(features);
-            taps[block] = features;
-
-            if (block < NumEncoderBlocks - 1)
-            {
-                features = Layers[li++].Forward(features);
-            }
-        }
-
-        // Bottleneck.
-        features = ConvUnit(features);
-
-        // Decoder: up-convolve (2x resolution, half the channels), concatenate the encoder tap
-        // now at the matching resolution, then two convolutions.
-        for (int block = NumEncoderBlocks - 2; block >= 0; block--)
-        {
-            features = Layers[li++].Forward(features);
-            features = Engine.TensorConcatenate(new[] { features, taps[block] }, axis: channelAxis);
-            features = ConvUnit(features);
-            features = ConvUnit(features);
-        }
-
-        // 1x1x1 output projection.
-        features = Layers[li++].Forward(features);
-
-        // Multi-class segmentation: per-voxel class probabilities, softmax over the class channels
-        // (axis 1 of [B, C, D, H, W], torch.softmax(logits, dim=1)). The projection emits logits because
-        // a layer activation would normalize the last (W) axis instead.
-        if (Architecture.TaskType == NeuralNetworkTaskType.MultiClassClassification)
-        {
-            features = Engine.Softmax(features, channelAxis);
-        }
-
-        return unbatched
-            ? Engine.Reshape(features, new[] { features.Shape[1], features.Shape[2], features.Shape[3], features.Shape[4] })
-            : features;
+        foreach (var layer in Layers) input = layer.Forward(input);
+        return input;
     }
 
-    /// <summary>
-    /// Training must take the same skip path as inference.
-    /// </summary>
-    /// <param name="input">The input voxel grid tensor.</param>
-    /// <returns>The network output.</returns>
-    /// <remarks>
-    /// <para>
-    /// The decoder convolutions resolve their input channel count lazily, from whatever they are
-    /// first handed. A plain sequential training pass would resolve them against NON-concatenated
-    /// features and then mismatch on the first real forward, so the two paths cannot diverge.
-    /// </para>
-    /// </remarks>
-    public override Tensor<T> ForwardForTraining(Tensor<T> input) => Forward(input);
+    private Tensor<T> Run(Tensor<T> input, bool probabilities)
+    {
+        if (input is null) throw new ArgumentNullException(nameof(input));
+        bool single = input.Rank == 4;
+        if ((!single && input.Rank != 5) || input.Shape[input.Rank - 4] != _options.InputChannels)
+            throw new TensorShapeMismatchException(
+                $"The network takes volumes [{_options.InputChannels}, depth, height, width] or a batch of them, not [{string.Join(", ", input.Shape.ToArray())}].");
+        for (int axis = input.Rank - 3; axis < input.Rank; axis++)
+            if (_options.OutputSide(input.Shape[axis]) is null)
+                throw new TensorShapeMismatchException(_options.UnfittingSide(input.Shape[axis]));
 
-    /// <summary>
-    /// The number of layers <see cref="LayerHelper{T}.CreateDefaultUNet3DLayers"/> emits.
-    /// </summary>
-    /// <param name="numEncoderBlocks">The configured encoder block count.</param>
-    /// <returns>The expected layer count.</returns>
+        // Files of release 0.236.1 hold that release's network: narrower, with one more convolution at the lowest
+        // resolution, biases in the up-convolutions, and the averages of the training for normalization.
+        bool old = Layers.Count == GeneratedLayerCount(NumEncoderBlocks) + 3;
+        if (!old && Layers.Count != GeneratedLayerCount(NumEncoderBlocks))
+            throw new InvalidOperationException(
+                $"The network has {Layers.Count} layers, not the {GeneratedLayerCount(NumEncoderBlocks)} of a 3D U-Net with {NumEncoderBlocks} resolution steps.");
+        bool ownStatistics = !IsTrainingMode && !old && _options.NormalizeWithCurrentStatistics;
+
+        var x = single ? Engine.Reshape(input, new[] { 1 }.Concat(input.Shape.ToArray()).ToArray()) : input;
+        int next = 0;
+        void Convolve()
+        {
+            x = Layers[next++].Forward(x);
+            var norm = (BatchNormalizationLayer<T>)Layers[next++];
+            x = ownStatistics ? NormalizeEachVolume(norm, x) : norm.Forward(x);
+            x = Layers[next++].Forward(x);
+        }
+
+        var skips = new Tensor<T>[NumEncoderBlocks];
+        for (int step = 0; step < NumEncoderBlocks; step++)
+        {
+            Convolve();
+            Convolve();
+            skips[step] = x;
+            if (step < NumEncoderBlocks - 1) x = Layers[next++].Forward(x);
+        }
+        if (old) Convolve();
+        for (int step = NumEncoderBlocks - 2; step >= 0; step--)
+        {
+            x = Layers[next++].Forward(x);
+            x = Engine.TensorConcatenate(new[] { x, Center(skips[step], x.Shape.ToArray()) }, axis: 1);
+            Convolve();
+            Convolve();
+        }
+
+        x = Scores((Conv3DLayer<T>)Layers[next], x);
+        if (probabilities)
+            x = UsesSoftmax(Architecture) ? Engine.Softmax(x, 1) : UsesSigmoid(Architecture) ? Engine.Sigmoid(x) : x;
+        return single ? Engine.Reshape(x, x.Shape.ToArray().Skip(1).ToArray()) : x;
+    }
+
+    // The last layer of a file of release 0.236.1 has an activation of its own: a sigmoid, or a softmax over the width
+    // instead of the classes. Its scores are what this network needs.
+    private Tensor<T> Scores(Conv3DLayer<T> layer, Tensor<T> x)
+    {
+        if (layer.VectorActivation is null && layer.ScalarActivation is null or IdentityActivation<T>) return layer.Forward(x);
+        var biases = layer.GetBiases();
+        return Engine.TensorBroadcastAdd(
+            Engine.Conv3D(x, layer.GetFilters(), new[] { 1, 1, 1 }, new[] { 0, 0, 0 }, new[] { 1, 1, 1 }),
+            Engine.Reshape(biases, new[] { 1, biases.Length, 1, 1, 1 }));
+    }
+
+    // Batch normalization with the mean and variance of each volume alone, as in a batch of one.
+    private Tensor<T> NormalizeEachVolume(BatchNormalizationLayer<T> norm, Tensor<T> x)
+    {
+        int channels = x.Shape[1];
+        var flat = Engine.Reshape(x, new[] { x.Shape[0], channels, x.Shape[2] * x.Shape[3] * x.Shape[4], 1 });
+        return Engine.Reshape(
+            Engine.GroupNorm(flat, channels, norm.GetGamma(), norm.GetBeta(), NumOps.ToDouble(norm.GetEpsilon()), out _, out _),
+            x.Shape.ToArray());
+    }
+
+    // The part of a [batch, channels, depth, height, width] tensor around its center that has the size of shape.
+    private Tensor<T> Center(Tensor<T> x, int[] shape)
+    {
+        var from = x.Shape.ToArray();
+        if (from[2] == shape[2] && from[3] == shape[3] && from[4] == shape[4]) return x;
+        return Engine.TensorSlice(x,
+            new[] { 0, 0, (from[2] - shape[2]) / 2, (from[3] - shape[3]) / 2, (from[4] - shape[4]) / 2 },
+            new[] { from[0], from[1], shape[2], shape[3], shape[4] });
+    }
+
+    /// <inheritdoc/>
     /// <remarks>
-    /// <para>
-    /// Two convolution units per encoder block, a pool after all but the last, one bottleneck
-    /// unit, an up-convolution plus two units per decoder block, and the output projection. A
-    /// unit is three layers: convolution, batch normalization and ReLU. Forward compares against this so a caller-supplied architecture falls back to a
-    /// sequential pass instead of indexing into a layout it does not have.
-    /// </para>
+    /// Adds the batch axis to a single volume and its target, the channel axis to the labels of a network with one output,
+    /// and takes the center of a target with the size of the input when the convolutions don't pad.
     /// </remarks>
-    /// <summary>True when the architecture supplied the layers; false when <see cref="InitializeLayers"/> generated the
-    /// encoder/decoder topology. Read from the architecture, the same test InitializeLayers makes, so it holds however the
-    /// network was built (constructor, clone or deserialization).</summary>
+    protected override (Tensor<T> Input, Tensor<T>? Target) PrepareTrainingPair(Tensor<T> input, Tensor<T>? target, long draw)
+    {
+        if (UsesCallerLayers) return base.PrepareTrainingPair(input, target, draw);
+        if (input.Rank == 4)
+        {
+            input = Engine.Reshape(input, new[] { 1 }.Concat(input.Shape.ToArray()).ToArray());
+            if (target is { Rank: < 5 }) target = Engine.Reshape(target, new[] { 1 }.Concat(target.Shape.ToArray()).ToArray());
+        }
+        if (target is null || input.Rank != 5) return (input, target);
+        if (target.Rank == 4)   // [batch, depth, height, width]
+            target = Engine.Reshape(target, new[] { target.Shape[0], 1, target.Shape[1], target.Shape[2], target.Shape[3] });
+        if (_options.UsePadding || target.Rank != 5) return (input, target);
+        var size = target.Shape.ToArray();
+        for (int axis = 2; axis < 5; axis++)
+        {
+            if (size[axis] != input.Shape[axis]) return (input, target);   // already the size of the output
+            size[axis] = _options.OutputSide(size[axis]) ?? throw new TensorShapeMismatchException(_options.UnfittingSide(size[axis]));
+        }
+        return (input, Center(target, size));
+    }
+
     private bool UsesCallerLayers => Architecture.Layers != null && Architecture.Layers.Count > 0;
 
-    private static int ExpectedGeneratedLayerCount(int numEncoderBlocks)
-        => (3 * 2 * numEncoderBlocks) + (numEncoderBlocks - 1) + 3 + (7 * (numEncoderBlocks - 1)) + 1;
+    private static int GeneratedLayerCount(int steps) => (6 * steps) + (steps - 1) + (7 * (steps - 1)) + 1;
 
     /// <summary>Latches the one-time lazy shape resolution.</summary>
     private bool _lazyShapesResolved;
@@ -368,26 +421,15 @@ public partial class UNet3D<T> : VolumetricModelLayoutBase<T>
 
         using (InferenceMode.Enter())
         {
-            Forward(new Tensor<T>([1, VoxelResolution, VoxelResolution, VoxelResolution]));
+            Forward(new Tensor<T>([_options.InputChannels, VoxelResolution, VoxelResolution, VoxelResolution]));
         }
 
         _lazyShapesResolved = true;
     }
 
-    /// <summary>
-    /// Generates predictions for the given input.
-    /// </summary>
-    /// <param name="input">The input voxel grid tensor.</param>
-    /// <returns>The predicted segmentation map.</returns>
-    /// <inheritdoc />
-    /// <summary>
-    /// Routes inference through <see cref="NeuralNetworkBase{T}.PredictCompiled"/> for
-    /// compiled-plan replay; <see cref="Forward"/> remains the eager fallback.
-    /// </summary>
+    /// <inheritdoc/>
     protected override Tensor<T> PredictEager(Tensor<T> input) => Forward(input);
 
-    // UpdateParameters re-sliced the flat vector across Layers by hand -- the base walks
-    // exactly the same enumeration, so this said nothing the base does not already say.
     /// <summary>
     /// Gets metadata about this model for serialization and inspection.
     /// </summary>
@@ -412,17 +454,31 @@ public partial class UNet3D<T> : VolumetricModelLayoutBase<T>
         };
     }
 
-    /// <summary>
-    /// Serializes network-specific data to a binary stream.
-    /// </summary>
-    /// <param name="writer">The binary writer to serialize to.</param>
-    /// <inheritdoc />
-
-
-    /// <summary>
-    /// Deserializes network-specific data from a binary stream.
-    /// </summary>
-    /// <param name="reader">The binary reader to deserialize from.</param>
-    /// <inheritdoc />
-
+    // Weights by PyTorch's conventions: encoder.{step}.{0|1}.conv/norm, up.{i}, decoder.{i}.{0|1}.conv/norm, head.
+    internal void LoadTorchWeights(ModelLoading.TorchTensorSource source)
+    {
+        if (UsesCallerLayers) throw new InvalidOperationException("The weights of a 3D U-Net don't fit custom layers.");
+        ResolveLazyLayerShapes();
+        int next = 0;
+        void Read(string name)
+        {
+            UNetLayerFactory<T>.LoadConvolution(source, (LayerBase<T>)Layers[next++], name + ".conv");
+            var norm = (BatchNormalizationLayer<T>)Layers[next++];
+            TextToSpeech.CodecBased.TorchParameters.BatchNorm(norm, source, name + ".norm.", norm.GetGamma().Length);
+            next++;
+        }
+        for (int step = 0; step < NumEncoderBlocks; step++)
+        {
+            Read($"encoder.{step}.0");
+            Read($"encoder.{step}.1");
+            if (step < NumEncoderBlocks - 1) next++;
+        }
+        for (int i = 0; i < NumEncoderBlocks - 1; i++)
+        {
+            UNetLayerFactory<T>.LoadConvolution(source, (LayerBase<T>)Layers[next++], $"up.{i}");
+            Read($"decoder.{i}.0");
+            Read($"decoder.{i}.1");
+        }
+        UNetLayerFactory<T>.LoadConvolution(source, (LayerBase<T>)Layers[next], "head");
+    }
 }
