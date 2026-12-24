@@ -54,8 +54,9 @@ public class FireRedTtsTextTests
 
         Assert.Contains("Predict", Assert.Throws<NotSupportedException>(() => model.TextToTokens("Hello.")).Message);
         Assert.Contains("Predict", Assert.Throws<NotSupportedException>(() => model.Synthesize("Hello.")).Message);
-        Assert.Throws<ArgumentNullException>(() => model.TextToTokens(null!));
-        Assert.Throws<ArgumentNullException>(() => model.Synthesize(null!));
+        string missing = new string[1].Single(); // null, as code without nullable checks can pass it
+        Assert.Throws<ArgumentNullException>(() => model.TextToTokens(missing));
+        Assert.Throws<ArgumentNullException>(() => model.Synthesize(missing));
     }
 
     [Fact]

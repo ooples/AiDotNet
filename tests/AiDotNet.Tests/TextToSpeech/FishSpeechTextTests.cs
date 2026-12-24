@@ -8,6 +8,7 @@ using AiDotNet.NeuralNetworks;
 using AiDotNet.NeuralNetworks.Layers;
 using AiDotNet.TextToSpeech.CodecBased;
 using AiDotNet.TextToSpeech.FrontEnd;
+using AiDotNet.Tests.Helpers;
 using Newtonsoft.Json.Linq;
 using Xunit;
 
@@ -53,10 +54,32 @@ public class FishSpeechTextTests
             layers: new List<ILayer<double>> { new InputLayer<double>(3), new DenseLayer<double>(3) });
         using var model = new FishSpeech<double>(architecture);
 
-        Assert.Throws<ArgumentNullException>(() => model.TextToTokens(null!));
+        string missing = new string[1].Single(); // null, as code without nullable checks can pass it
+        Assert.Throws<ArgumentNullException>(() => model.TextToTokens(missing));
         var error = Assert.Throws<NotSupportedException>(() => model.TextToTokens("Hello."));
         Assert.Contains("Predict", error.Message);
         Assert.Throws<NotSupportedException>(() => model.Tokenize("Hello."));
+    }
+
+    [Fact]
+    public void Version14WithOnnxModel_RejectsRawTextBeforeRunningIt()
+    {
+        // A small graph that returns its token ids, so text that got through would give an output and no error.
+        using var fixture = new OnnxVisionLanguageFixture();
+        string path = fixture.WriteEncoder(OnnxVisionLanguageFixture.EncoderKind.Text, dynamicInputs: true,
+            outputKind: OnnxVisionLanguageFixture.OutputKind.TokenSequence,
+            textInputKind: OnnxVisionLanguageFixture.TextInputKind.TokensOnly);
+        var architecture = new NeuralNetworkArchitecture<double>(
+            InputType.OneDimensional, NeuralNetworkTaskType.Regression, inputSize: 3, outputSize: 3);
+        using var model = new FishSpeech<double>(architecture, path);
+
+        Assert.True(model.IsOnnxMode);
+        foreach (var call in new Action[] { () => model.Synthesize("Hello."), () => model.TextToTokens("Hello.") })
+        {
+            var error = Assert.Throws<NotSupportedException>(call);
+            Assert.Contains("Fish Speech 1.4's text cleaning", error.Message);
+            Assert.Contains("Predict", error.Message);
+        }
     }
 
     [Fact]

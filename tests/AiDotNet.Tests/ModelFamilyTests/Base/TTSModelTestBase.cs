@@ -398,8 +398,11 @@ public abstract class TTSModelTestBase<T> : NeuralNetworkModelTestBase<T>
     /// with a <see cref="NotSupportedException"/>.</summary>
     protected virtual bool SynthesisNeedsUnavailableText => false;
 
-    private void RequireSynthesisOutput() => Skip.If(SynthesisNeedsUnavailableText,
-        "Text conversion is unavailable. Synthesize_ShouldProduceFiniteNonEmptyOutput checks the refusal.");
+    private static void AssertSynthesisIsRefused(ITtsModel<T> tts, string text)
+    {
+        var error = Assert.Throws<NotSupportedException>(() => tts.Synthesize(text));
+        Assert.Contains("is not available in this version", error.Message);
+    }
 
     private ITtsModel<T> RequireTtsModel(object network)
     {
@@ -417,8 +420,7 @@ public abstract class TTSModelTestBase<T> : NeuralNetworkModelTestBase<T>
         var tts = RequireTtsModel(CreateNetwork());
         if (SynthesisNeedsUnavailableText)
         {
-            var error = Assert.Throws<NotSupportedException>(() => tts.Synthesize(SynthesisText));
-            Assert.Contains("is not available in this version", error.Message);
+            AssertSynthesisIsRefused(tts, SynthesisText);
             return;
         }
 
@@ -436,9 +438,15 @@ public abstract class TTSModelTestBase<T> : NeuralNetworkModelTestBase<T>
     public async Task Synthesize_IsDeterministic()
     {
         await Task.Yield();
-        RequireSynthesisOutput();
         using var _arena = TensorArena.Create();
         var tts = RequireTtsModel(CreateNetwork());
+        if (SynthesisNeedsUnavailableText)
+        {
+            // A refusal must not leave state behind that lets the next call through.
+            AssertSynthesisIsRefused(tts, SynthesisText);
+            AssertSynthesisIsRefused(tts, SynthesisText);
+            return;
+        }
 
         var first = tts.Synthesize(SynthesisText);
         var second = tts.Synthesize(SynthesisText);
@@ -452,12 +460,17 @@ public abstract class TTSModelTestBase<T> : NeuralNetworkModelTestBase<T>
     public virtual async Task Synthesize_DifferentText_DifferentOutput()
     {
         await Task.Yield();
-        RequireSynthesisOutput();
+        const string otherText = "a completely different sentence";
         using var _arena = TensorArena.Create();
         var tts = RequireTtsModel(CreateNetwork());
+        if (SynthesisNeedsUnavailableText)
+        {
+            AssertSynthesisIsRefused(tts, otherText);
+            return;
+        }
 
         var a = tts.Synthesize(SynthesisText);
-        var b = tts.Synthesize("a completely different sentence");
+        var b = tts.Synthesize(otherText);
 
         bool differs = a.Length != b.Length;
         for (int i = 0; !differs && i < a.Length; i++)
