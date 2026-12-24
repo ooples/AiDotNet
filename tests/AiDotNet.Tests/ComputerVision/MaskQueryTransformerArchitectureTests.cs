@@ -1179,6 +1179,40 @@ public class MaskQueryTransformerArchitectureTests
         Assert.Equal(expected, optimizer.TapeStepGradientClipNorm, 12);
         Assert.Equal(expected, NeuralNetworkBase<double>.EffectiveGlobalGradNormClip(optimizer, model.MaxGradNormValue), 12);
     }
+
+    /// <summary>
+    /// ODISE's paper states no gradient clipping and its official code is not readable here (non-commercial licence),
+    /// so the library's 1.0 stays; the network and the default optimizer both clip at <c>MaxGradNorm</c>, so a user's
+    /// value (0 turns clipping off) reaches both, for the panoptic model and the shared semantic network.
+    /// </summary>
+    [Theory]
+    [InlineData(null, 1.0)]
+    [InlineData(0.25, 0.25)]
+    [InlineData(0.0, 0.0)]
+    public void ODISE_GradientClip_IsOneNormOnTheNetworkAndTheOptimizer(double? userNorm, double expected)
+    {
+        var panoptic = ODISEAndOMGLLaVAArchitectureTests.TinyPanopticODISE(3);
+        var semantic = ODISEAndOMGLLaVAArchitectureTests.TinyODISE(3);
+        if (userNorm is { } norm)
+        {
+            panoptic.MaxGradNorm = norm;
+            semantic.MaxGradNorm = norm;
+        }
+
+        var architecture = new NeuralNetworkArchitecture<double>(InputType.ThreeDimensional, NeuralNetworkTaskType.MultiClassClassification,
+            inputHeight: 32, inputWidth: 32, inputDepth: 3, outputSize: 3);
+        using var odise = new ODISE<double>(architecture, new AiDotNet.Tests.Helpers.DeterministicTextEncoder<double>(16),
+            new AiDotNet.Tests.Helpers.DeterministicVisualEncoder<double>(16), options: panoptic);
+        using var segmentation = new ODISESegmentation<double>(architecture, options: semantic);
+        foreach (SegmentationModelBase<double> model in new SegmentationModelBase<double>[] { odise, segmentation })
+        {
+            var optimizer = model.TrainingOptimizer as AiDotNet.Optimizers.GradientBasedOptimizerBase<double, Tensor<double>, Tensor<double>>
+                ?? throw new InvalidOperationException("The model built no gradient-based optimizer.");
+            Assert.Equal(expected, model.MaxGradNormValue, 12);
+            Assert.Equal(expected, optimizer.TapeStepGradientClipNorm, 12);
+            Assert.Equal(expected, NeuralNetworkBase<double>.EffectiveGlobalGradNormClip(optimizer, model.MaxGradNormValue), 12);
+        }
+    }
 }
 
 public class SegmentationHeadOptionsTests
