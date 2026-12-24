@@ -1636,14 +1636,18 @@ class Wav2Vec2BaseCtc(nn.Module):
         self.conv_norm.requires_grad_(False)
 
     def time_mask(self, batch: int, frames: int, device: torch.device) -> torch.Tensor:
-        """transformers' _compute_mask_indices: per utterance floor(p * L / M + U(0, 1)) spans of M frames, at least
-        two, with starts drawn without replacement."""
+        """Draw spans independently, then retain the same random count of masked frames per utterance."""
         span = 10
         mask = torch.zeros(batch, frames, dtype=torch.bool, device=device)
         for row in range(batch):
             spans = max(2, int(0.05 * frames / span + random.random()))
             starts = torch.randperm(frames - span + 1, device=device)[:spans]
             mask[row, (starts[:, None] + torch.arange(span, device=device)).flatten()] = True
+        if batch > 1:
+            # Rank masked frames randomly. Unmasked positions always sort last.
+            order = torch.rand(mask.shape, device=device).masked_fill_(~mask, 2.0).argsort(dim=1)
+            keep = torch.arange(frames, device=device) < mask.sum(dim=1).min()
+            mask.scatter_(1, order, keep.expand_as(mask))
         return mask
 
     def logits(self, x: torch.Tensor) -> torch.Tensor:

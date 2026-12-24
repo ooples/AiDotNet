@@ -161,6 +161,33 @@ public class Wav2Vec2ModelPaperTests
         Assert.Throws<InvalidOperationException>(() => model.Transcribe(Recording(1, 3200)));
     }
 
+    [Fact]
+    public void EncoderCheckpoint_UsesBareNamesAndPreservesSingletonBatch()
+    {
+        using var model = Create(load: false);
+        int reads = 0;
+        model.LoadEncoderWeights((name, shape) =>
+        {
+            Assert.DoesNotMatch(@"^(wav2vec2|lm_head|quantizer|project_q|project_hid)\.", name);
+            reads++;
+            return Weight("wav2vec2." + name, shape.Aggregate(1, (a, b) => a * b));
+        });
+        Assert.True(reads > 0);
+        var audio = Recording(1, 3200);
+        var batch = new Tensor<double>(audio.ToArray(), new[] { 1, 3200 });
+        foreach (var extract in new Func<Tensor<double>, Tensor<double>>[]
+        {
+            model.ExtractEmbeddings, x => model.ExtractLayerFeatures(x), x => model.ExtractWeightedFeatures(x)
+        })
+        {
+            var single = extract(audio);
+            var grouped = extract(batch);
+            Assert.Equal(2, single.Rank);
+            Assert.Equal(new[] { 1, single.Shape[0], single.Shape[1] }, grouped.Shape.ToArray());
+            Assert.Equal(single.ToArray(), grouped.ToArray());
+        }
+    }
+
     /// <summary>fairseq's require_same_masks: the utterances of a batch have as many masked frames, and channels, as each other.</summary>
     [Fact]
     public void Masks_CoverAsMuchOfEveryUtterance()
