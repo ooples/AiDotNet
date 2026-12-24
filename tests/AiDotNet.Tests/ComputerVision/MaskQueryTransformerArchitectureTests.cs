@@ -1212,6 +1212,23 @@ public class MaskQueryTransformerArchitectureTests
         Assert.Equal(Trained(evaluate: false), Trained(evaluate: true));
     }
 
+    // Supplied whole-network layers build no native network, so the set-prediction rule steps aside and the standard step
+    // trains the layers. Before the owner's c0ee09d4a1, LearningRuleTakesStep still reported the rule on supplied layers
+    // and the step refused to train them.
+    [Theory]
+    [InlineData("MaskDINO")]
+    [InlineData("MixedQueryTransformer")]
+    [InlineData("UNINEXT")]
+    public void SuppliedWholeNetworkLayers_TrainWithTheStandardStep(string name)
+    {
+        using var model = ClipModel(name, null, suppliedLayers: true);
+        var before = model.GetParameters().ToArray();
+        model.Train(Image(3), Target());
+        var after = model.GetParameters().ToArray();
+        Assert.All(after, v => Assert.False(double.IsNaN(v) || double.IsInfinity(v)));
+        Assert.NotEqual(before, after);
+    }
+
     /// <summary>A model of the family with every dropout off (the deformable layers' and UNINEXT's fusion dropout) and
     /// no gradient clip, so two training paths differ only in the gradient they compute.</summary>
     private static SegmentationModelBase<double> DropoutFreeModel(string name)
