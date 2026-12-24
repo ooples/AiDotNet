@@ -23,6 +23,34 @@ public enum RcnnPreset
 /// </remarks>
 public sealed class RcnnOptions
 {
+    /// <summary>Creates the options with every setting left to its published value.</summary>
+    public RcnnOptions()
+    {
+    }
+
+    /// <summary>Copies every setting, null ones included.</summary>
+    /// <param name="other">The options to copy.</param>
+    /// <exception cref="ArgumentNullException"><paramref name="other"/> is null.</exception>
+    public RcnnOptions(RcnnOptions other)
+    {
+        if (other is null) throw new ArgumentNullException(nameof(other));
+        Preset = other.Preset;
+        TrainingProposals = other.TrainingProposals;
+        InferenceProposals = other.InferenceProposals;
+        ProposalNmsThreshold = other.ProposalNmsThreshold;
+        AnchorSizes = other.AnchorSizes?.ToArray();
+        AnchorAspectRatios = other.AnchorAspectRatios?.ToArray();
+        SmoothL1Beta = other.SmoothL1Beta;
+        ProposalSmoothL1Beta = other.ProposalSmoothL1Beta;
+        RoiSamplingRatio = other.RoiSamplingRatio;
+        AlignedRoiPooling = other.AlignedRoiPooling;
+        DownsampleInFirstConvolution = other.DownsampleInFirstConvolution;
+        BgrInput = other.BgrInput;
+        ScaleStageGradients = other.ScaleStageGradients;
+        TrainBackboneNormWeights = other.TrainBackboneNormWeights;
+        IgnoreAnchorsOutsideImage = other.IgnoreAnchorsOutsideImage;
+    }
+
     /// <summary>
     /// The project whose values, checkpoint names and details the model follows. Null: the model's own published values,
     /// torchvision's for Faster and Mask R-CNN and MMDetection's for Cascade R-CNN.
