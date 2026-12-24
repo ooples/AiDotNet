@@ -260,7 +260,7 @@ public class ClosureObjectiveFusedTrainingTests
         AdamOptimizer<double, Tensor<double>, Tensor<double>> optimizer, Func<Tensor<double>> objective,
         double clip = 0, bool declaredBreak = false, bool allowBreak = false,
         Action<IReadOnlyDictionary<Tensor<double>, Tensor<double>>>? onGradients = null,
-        bool excludesDecay = false)
+        bool excludesDecay = false, Func<IReadOnlyList<Tensor<double>>>? stepState = null)
     {
         var placeholder = new Tensor<double>(new[] { 1 });
         return new FusedTrainingStepRequest<double>
@@ -271,6 +271,7 @@ public class ClosureObjectiveFusedTrainingTests
             Forward = static input => input,
             ComputeLoss = (_, _) => objective(),
             ClosureObjective = objective,
+            StepState = stepState,
             Optimizer = optimizer,
             ExtraParameters = weights,
             ModelGradientClip = clip,
@@ -279,6 +280,46 @@ public class ClosureObjectiveFusedTrainingTests
             OnGradients = onGradients,
             ExcludesParametersFromWeightDecay = () => excludesDecay,
         };
+    }
+
+    [Fact]
+    public void DeclinedFirstTrace_RestoresRunningStateAndDiscardsUnusedDraws()
+    {
+        var original = TensorCodecOptions.Current;
+        try
+        {
+            TensorCodecOptions.SetCurrent(new TensorCodecOptions { EnableCompilation = true });
+            var optimizer = Adam();
+            var weights = InitialWeights();
+            var state = new Tensor<double>(new[] { 1 });
+            var inner = Objective(weights, () => 0, _ => 8);
+            int calls = 0;
+            ulong counter = 0;
+            var observed = new List<ulong>();
+            Tensor<double> Forward()
+            {
+                state[0] += 1;
+                observed.Add(CompiledStepRandom<double>.StepCounter(() => ++counter));
+                if (++calls == 1) CompiledStepRandom<double>.StepCounter(() => ++counter);
+                var loss = inner();
+                _ = loss.ToArray()[0]; // An undeclared host read prevents a reusable trace.
+                return loss;
+            }
+            var request = ClosureRequest(weights, optimizer, Forward, stepState: () => new[] { state });
+            var stepper = TapeTrainingStepper<double>.ForOwner(optimizer);
+            Assert.False(stepper.TryFusedStep(request, out _));
+            Assert.Equal(0.0, state[0]);
+            TapeTrainingStepper<double>.EagerStep(request);
+            Assert.Equal(1.0, state[0]);
+            Assert.Equal(new ulong[] { 1, 1 }, observed);
+            Assert.Equal(3UL, CompiledStepRandom<double>.StepCounter(() => ++counter));
+            Assert.Null(request.BeginEagerRetry());
+        }
+        finally
+        {
+            TensorCodecOptions.SetCurrent(original);
+            CompiledTapeTrainingStep<double>.Invalidate();
+        }
     }
 
     /// <summary>

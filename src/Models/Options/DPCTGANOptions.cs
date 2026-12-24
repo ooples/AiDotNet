@@ -1,36 +1,28 @@
 namespace AiDotNet.Models.Options;
 
 /// <summary>
-/// Configuration options for DP-CTGAN, a differentially private version of CTGAN that provides
-/// formal privacy guarantees while generating synthetic tabular data.
+/// Configuration options for DP-CTGAN, CTGAN trained with clipped and noised critic gradients.
 /// </summary>
 /// <typeparam name="T">The numeric type.</typeparam>
 /// <remarks>
 /// <para>
-/// DP-CTGAN adds differential privacy to CTGAN through:
-/// - <b>Per-sample gradient clipping</b>: Bounds the sensitivity of each training sample
-/// - <b>Gaussian noise injection</b>: Adds calibrated noise to clipped gradients
-/// - <b>Privacy accountant</b>: Tracks cumulative privacy loss (epsilon)
+/// DP-CTGAN trains CTGAN's critic with:
+/// - <b>Per-example gradient clipping</b>: bounds the influence of each critic example
+/// - <b>Gaussian noise injection</b>: adds noise to the clipped gradients
 /// </para>
 /// <para>
-/// <b>For Beginners:</b> DP-CTGAN generates fake data while mathematically guaranteeing
-/// that the synthetic data doesn't reveal too much about any individual in the real data.
-///
-/// Think of it like CTGAN with a "privacy filter":
-/// 1. During training, gradients are clipped (bounded) so no single person's data
-///    has too much influence on the model
-/// 2. Random noise is added to further obscure individual contributions
-/// 3. A "privacy budget" (epsilon) tracks how much privacy has been spent
-///
-/// Lower epsilon = more privacy but lower data quality.
-/// Typical values: epsilon 1-10 for reasonable utility.
+/// <b>Not differentially private yet.</b> No valid privacy accounting exists for this implementation, so fitting throws
+/// unless <see cref="AllowNonPrivateTraining"/> is set, and no epsilon is reported.
+/// </para>
+/// <para>
+/// <b>For Beginners:</b> DP-CTGAN generates fake data while adding noise during training. Do not rely on it to protect
+/// real people: how much it protects has not been established.
 ///
 /// Example:
 /// <code>
 /// var options = new DPCTGANOptions&lt;double&gt;
 /// {
-///     Epsilon = 3.0,        // Privacy budget
-///     Delta = 1e-5,         // Failure probability
+///     AllowNonPrivateTraining = true,   // no privacy guarantee
 ///     ClipNorm = 1.0,       // Gradient clip bound
 ///     Epochs = 300
 /// };
@@ -67,32 +59,30 @@ public class DPCTGANOptions<T> : SyntheticDataGeneratorOptions<T>
         DiscriminatorDropout = other.DiscriminatorDropout;
         GumbelTemperature = other.GumbelTemperature;
         DiscriminatorSteps = other.DiscriminatorSteps;
+        AllowNonPrivateTraining = other.AllowNonPrivateTraining;
     }
 
     /// <summary>
-    /// Gets or sets the total privacy budget (epsilon) for the training process.
+    /// Gets or sets the epsilon the noise level is derived from when <see cref="NoiseMultiplier"/> is 0.
     /// </summary>
     /// <value>The epsilon value, defaulting to 3.0.</value>
     /// <remarks>
     /// <para>
-    /// <b>For Beginners:</b> Epsilon controls the privacy-utility tradeoff:
-    /// - Lower epsilon (0.1-1.0) = strong privacy, lower quality
-    /// - Medium epsilon (1.0-10.0) = good balance
-    /// - Higher epsilon (10.0+) = weak privacy, high quality
-    /// A value of 3.0 provides reasonable privacy for most applications.
+    /// This only sets how much noise is added. It is not a privacy guarantee: see <see cref="AllowNonPrivateTraining"/>.
+    /// </para>
+    /// <para>
+    /// <b>For Beginners:</b> A lower value adds more noise and lowers the quality of the generated data.
     /// </para>
     /// </remarks>
     public double Epsilon { get; set; } = 3.0;
 
     /// <summary>
-    /// Gets or sets the delta parameter for (epsilon, delta)-differential privacy.
+    /// Gets or sets the delta the noise level is derived from when <see cref="NoiseMultiplier"/> is 0.
     /// </summary>
     /// <value>The delta value, defaulting to 1e-5.</value>
     /// <remarks>
     /// <para>
-    /// <b>For Beginners:</b> Delta is the probability that the privacy guarantee fails.
-    /// Should be much smaller than 1/n where n is the dataset size.
-    /// Default of 1e-5 is safe for datasets up to ~100,000 rows.
+    /// <b>For Beginners:</b> A smaller delta adds slightly more noise. Like <see cref="Epsilon"/> it states no guarantee.
     /// </para>
     /// </remarks>
     public double Delta { get; set; } = 1e-5;
@@ -104,7 +94,7 @@ public class DPCTGANOptions<T> : SyntheticDataGeneratorOptions<T>
     /// <remarks>
     /// <para>
     /// <b>For Beginners:</b> This limits how much any single training sample can
-    /// influence the model. Lower values = more privacy but slower learning.
+    /// influence the model. Lower values mean slower learning.
     /// </para>
     /// </remarks>
     public double ClipNorm { get; set; } = 1.0;
@@ -200,4 +190,17 @@ public class DPCTGANOptions<T> : SyntheticDataGeneratorOptions<T>
     /// <value>Discriminator steps, defaulting to 1.</value>
     public int DiscriminatorSteps { get; set; } = 1;
 
+    /// <summary>
+    /// Gets or sets whether to train even though the output will not be differentially private.
+    /// </summary>
+    /// <value>Defaults to <c>false</c>: fitting throws instead of returning data that only looks protected.</value>
+    /// <remarks>
+    /// <para>DP-CTGAN clips and noises the critic's gradients, but its privacy accounting is not valid yet and its encoder
+    /// is fitted on the raw data, so no epsilon can be stated for its output.</para>
+    /// <para>
+    /// <b>For Beginners:</b> Leave this off when the data describes real people. Turn it on only for data that needs no
+    /// protection, and never describe the result as private.
+    /// </para>
+    /// </remarks>
+    public bool AllowNonPrivateTraining { get; set; }
 }
