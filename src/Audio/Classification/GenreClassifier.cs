@@ -246,7 +246,7 @@ public partial class GenreClassifier<T> : AudioClassifierBase<T>, IGenreClassifi
             // Section IV: one Gaussian mixture with diagonal covariance per genre over the 30 features.
             var mixtures = new AiDotNet.NeuralNetworks.Layers.GaussianMixtureClassifierLayer<T>(
                 ClassLabels.Count, _options.MixtureComponents, MusicalSurfaceFeatures.Length);
-            mixtures.InitializeMeans(_options.Seed is int seed
+            mixtures.InitializeMeans(UsedSeed is int seed
                 ? AiDotNet.Tensors.Helpers.RandomHelper.CreateSeededRandom(seed)
                 : AiDotNet.Tensors.Helpers.RandomHelper.CreateSecureRandom());
             Layers.Add(mixtures);
@@ -591,7 +591,7 @@ public partial class GenreClassifier<T> : AudioClassifierBase<T>, IGenreClassifi
             vectors.Add(vector);
             labels.Add(label);
         }
-        layer.Fit(vectors, labels, _options.EmIterations, _options.Seed ?? 0);
+        layer.Fit(vectors, labels, _options.EmIterations, UsedSeed ?? 0);
         return true;
     }
 
