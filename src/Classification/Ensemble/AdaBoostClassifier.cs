@@ -376,7 +376,10 @@ public partial class AdaBoostClassifier<T> : EnsembleClassifierBase<T>
         base.RegisterState(state);
         state.DeclareLayoutVersion("AdaBoostClassifier.$votes", 1, saved =>
         {
-            if (saved < 1) _countsVotes = true;
+            // 0.236.1 used votes for either setting. Weights that are all exactly 1 are SAMME.R's, from a later version.
+            if (saved < 1)
+                _countsVotes = Options.Algorithm != AdaBoostAlgorithm.SAMME_R || _estimatorWeights is not { Length: > 0 } weights
+                    || weights.ToArray().Any(weight => !NumOps.Equals(weight, NumOps.One));
         });
     }
 

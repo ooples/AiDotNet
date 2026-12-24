@@ -23070,6 +23070,7 @@ AiDotNet.Regression.ExtremelyRandomizedTreesRegression<T>.ExtremelyRandomizedTre
 *REMOVED*AiDotNet.Regression.GradientBoostingRegression<T>.GradientBoostingRegression(AiDotNet.Models.Options.GradientBoostingRegressionOptions? options = null, AiDotNet.Interfaces.IRegularization<T, AiDotNet.Tensors.LinearAlgebra.Matrix<T>!, AiDotNet.Tensors.LinearAlgebra.Vector<T>!>? regularization = null) -> void
 AiDotNet.Regression.GradientBoostingRegression<T>.GradientBoostingRegression(AiDotNet.Models.Options.GradientBoostingRegressionOptions? options = null) -> void
 *REMOVED*AiDotNet.Regression.NGBoostRegression<T>.NGBoostRegression(AiDotNet.Models.Options.NGBoostRegressionOptions<T>? options = null, AiDotNet.Interfaces.IRegularization<T, AiDotNet.Tensors.LinearAlgebra.Matrix<T>!, AiDotNet.Tensors.LinearAlgebra.Vector<T>!>? regularization = null) -> void
+override AiDotNet.Regression.NGBoostRegression<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
 AiDotNet.Regression.NGBoostRegression<T>.NGBoostRegression(AiDotNet.Models.Options.NGBoostRegressionOptions<T>? options = null) -> void
 *REMOVED*AiDotNet.Regression.QuantileRegressionForests<T>.QuantileRegressionForests(AiDotNet.Models.Options.QuantileRegressionForestsOptions! options, AiDotNet.Interfaces.IRegularization<T, AiDotNet.Tensors.LinearAlgebra.Matrix<T>!, AiDotNet.Tensors.LinearAlgebra.Vector<T>!>? regularization = null) -> void
 AiDotNet.Regression.QuantileRegressionForests<T>.QuantileRegressionForests(AiDotNet.Models.Options.QuantileRegressionForestsOptions! options) -> void
