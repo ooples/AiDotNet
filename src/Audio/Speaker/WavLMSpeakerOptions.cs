@@ -98,6 +98,16 @@ public class WavLMSpeakerOptions : ModelOptions
     public int[] DelayWidths { get; set; } = [512, 512, 512, 512, 1500];
 
     /// <summary>
+    /// Gets or sets how many speakers the training data has, or 0 to train without speaker labels.
+    /// </summary>
+    /// <remarks>
+    /// With speakers, a training target holds one row per recording with a one at its speaker, <c>[B, NumTrainingSpeakers]</c>.
+    /// The model then learns to tell them apart with transformers' margin loss (AM-Softmax). With 0, the target is the
+    /// embedding itself. Prediction gives the embedding either way.
+    /// </remarks>
+    public int NumTrainingSpeakers { get; set; }
+
+    /// <summary>
     /// Gets or sets how often training skips a transformer layer.
     /// </summary>
     [AiDotNet.Attributes.OptionBehaviourExempt("A few steps of a small network rarely show it. WavLMSpeakerPaperTests.Training_UpdatesEveryTensor checks it.")]

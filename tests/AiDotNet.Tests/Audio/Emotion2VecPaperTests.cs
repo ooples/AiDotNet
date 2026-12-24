@@ -1,6 +1,7 @@
 using System;
 using System.Linq;
 using AiDotNet.Audio.Emotion;
+using AiDotNet.Interfaces;
 using AiDotNet.NeuralNetworks;
 using AiDotNet.NeuralNetworks.Layers;
 using AiDotNet.Tensors.Engines.Autodiff;
@@ -21,14 +22,16 @@ public class Emotion2VecPaperTests
         2.1260528059774253, -0.18318618471766152, 0.8216319676996477, 2.0713814764534906, -1.1619437443672453,
     };
 
-    internal static Emotion2Vec<double> Create(params (string Option, object Value)[] changes) => new(
+    internal static Emotion2Vec<double> Create(params (string Option, object Value)[] changes) => Create(null, changes);
+
+    private static Emotion2Vec<double> Create(IGradientBasedOptimizer<double, Tensor<double>, Tensor<double>>? optimizer, params (string Option, object Value)[] changes) => new(
         new NeuralNetworkArchitecture<double>(inputFeatures: 1, outputSize: 5),
         BandSplitRNNReference.Changed(new Emotion2VecOptions
         {
             TransformerDim = 16, NumTransformerLayers = 2, NumAttentionHeads = 4, FeedForwardDim = 20, NumUtteranceTokens = 3, NumClasses = 5,
             EmotionLabels = new[] { "angry", "happy", "neutral", "sad", "other" }, ConvChannels = new[] { 8, 8 }, ConvKernels = new[] { 10, 3 },
             ConvStrides = new[] { 5, 2 }, NormalizeWaveform = false, DropoutRate = 0, LayerDropRate = 0, PositionalKernelSize = 3, PositionalGroups = 4,
-        }, changes));
+        }, changes), optimizer);
 
     private static Tensor<double> Clips(int batch = 2)
     {
@@ -133,6 +136,24 @@ public class Emotion2VecPaperTests
         var gradients = tape.ComputeGradients(loss, sources: expected.Select(e => e.Weight).ToArray());
         for (int i = 0; i < expected.Length; i++)
             Assert.True(Math.Abs((Math.Sqrt(gradients[expected[i].Weight].ToArray().Sum(g => g * g)) / expected[i].Norm) - 1) < 1e-5, $"gradient {i}");
+    }
+
+    [Fact]
+    public void TrainingSteps_MatchPyTorch()
+    {
+        // The loss before each of three AdamW steps (learning rate 1e-3, weight decay 0.01) and after the last one.
+        double[] expected = { 2.960518860971791, 2.543712468727093, 2.1822636544152108, 1.8850742527180242 };
+        // The recipe's warmup and cosine decay are left out, so an optimizer with a fixed rate is given.
+        using var model = Create(new AiDotNet.Optimizers.AdamWOptimizer<double, Tensor<double>, Tensor<double>>(null,
+            new AiDotNet.Models.Options.AdamWOptimizerOptions<double, Tensor<double>, Tensor<double>>
+            { InitialLearningRate = 1e-3, WeightDecay = 0.01, EnableGradientClipping = false }));
+        model.LoadTorchWeights(Weight, audioEncoderLayers: 1);
+        for (int i = 0; i < expected.Length; i++)
+        {
+            double loss = model.DefaultLossFunction.ComputeTapeLoss(model.Predict(Clips()), Labels()).ToArray()[0];
+            Assert.True(Math.Abs(loss - expected[i]) < 1e-6, $"step {i}: {loss}, expected {expected[i]}");
+            model.Train(Clips(), Labels());
+        }
     }
 
     [Fact]
