@@ -13,11 +13,31 @@ internal sealed class MeanReductionRecord<T>
         Layout = layout;
     }
 
-    /// <summary>The loss that scored the objective.</summary>
-    internal LossFunctionBase<T> Loss { get; }
+    // An objective normalized by counts summed over every process (see DistributedTraining.ObjectiveNormalizers): each
+    // process weighs the same in the total loss, whatever its rows.
+    private MeanReductionRecord(long processWeight)
+    {
+        ProcessWeight = processWeight;
+        Layout = processWeight;
+    }
+
+    /// <summary>
+    /// The record of an objective normalized over the counts of every process: its process weighs
+    /// <paramref name="processWeight"/> in the total loss (up to a factor common to every process).
+    /// </summary>
+    internal static MeanReductionRecord<T> OfProcessWeight(long processWeight) => new(processWeight);
+
+    /// <summary>The loss that scored the objective (null for a record of a process weight).</summary>
+    internal LossFunctionBase<T>? Loss { get; }
 
     /// <summary>The layout it scored, as that loss records it (see <see cref="LossFunctionBase{T}.CountMeanReductionElements(Tensor{T}, object?)"/>).</summary>
     internal object Layout { get; }
+
+    /// <summary>
+    /// This process's weight in the total loss when the objective divides by counts summed over every process (the
+    /// same on every process), instead of by a count of its own targets; null otherwise.
+    /// </summary>
+    internal long? ProcessWeight { get; }
 }
 
 /// <summary>
@@ -38,6 +58,16 @@ internal static class MeanReductionCapture<T>
     {
         if (t_current is { Captured: null } scope)
             scope.Captured = new MeanReductionRecord<T>(loss, layout);
+    }
+
+    /// <summary>
+    /// Called by an objective that divides by counts summed over every process: the innermost open scope keeps that each
+    /// process weighs the same (1) in the total loss.
+    /// </summary>
+    internal static void RecordProcessWeight()
+    {
+        if (t_current is { Captured: null } scope)
+            scope.Captured = MeanReductionRecord<T>.OfProcessWeight(1L);
     }
 
     internal sealed class Scope : System.IDisposable

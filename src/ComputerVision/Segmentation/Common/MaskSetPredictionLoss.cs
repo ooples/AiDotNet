@@ -271,11 +271,15 @@ internal static class MaskSetPredictionLoss
             weightedNll ?? throw new InvalidOperationException("The batch is empty."),
             weightSum ?? throw new InvalidOperationException("The batch is empty."));
         var total = engine.TensorMultiplyScalar(classLoss, ops.FromDouble(Mask2FormerClassWeight));
+        // num_masks: the matched masks of every process of a distributed step, all-reduced, divided by the processes and
+        // clamped to at least 1 (detectron2's SetCriterion; with fewer masks than processes this differs from one step
+        // on the whole batch); in one process max(masks, 1). Every process sums, a process without masks too. The class
+        // term stays the weighted mean over this process's queries, as in the reference.
+        double masks = DistributedTraining.ObjectiveNormalizerScope<T>.Reduce(new long[] { matchedTotal }, Array.Empty<long>(), 0).Divisor(0);
         if (maskCrossEntropy is not null && maskDice is not null)
         {
             // weight / num_masks is formed in double and rounded to T once; rounding 1 / num_masks first and then
             // multiplying in T rounds twice (float: 5 * (1/3) is 1.6666667461 where 5/3 is 1.6666666269).
-            double masks = Math.Max(1, matchedTotal);
             total = engine.TensorAdd(total, engine.TensorAdd(
                 engine.TensorMultiplyScalar(maskCrossEntropy, ops.FromDouble(Mask2FormerMaskWeight / masks)),
                 engine.TensorMultiplyScalar(maskDice, ops.FromDouble(Mask2FormerDiceWeight / masks))));

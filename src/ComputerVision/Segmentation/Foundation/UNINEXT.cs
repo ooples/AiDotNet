@@ -597,6 +597,13 @@ public partial class UNINEXT<T> : Common.PanopticSegmentationBase<T>, AiDotNet.I
 
     private protected override bool SplitsDeclaredObjectiveOverBatch => _usesSetPredictionLoss && _network is not null;
 
+    // The set-prediction loss divides by the segments of every process (detectron2's all-reduced num_masks).
+    private protected override bool NormalizesObjectiveOverProcesses => _usesSetPredictionLoss && _network is not null;
+
+    private protected override void JoinObjectiveNormalizersWithoutRows()
+        => Common.MaskDinoSetLoss.JoinWithoutRows(_network ?? throw new InvalidOperationException("The native network is not initialized."),
+            Common.MaskDinoLossWeights.Uninext);
+
     // Under gradient accumulation each part's share of the whole batch's set-prediction loss (MaskDinoSetLoss.Shares).
     private protected override Func<Tensor<T>>? DeclaredMicroBatchObjective(Tensor<T> input, Tensor<T> target)
         => !LearningRuleTakesStep(input, target) ? null

@@ -114,9 +114,7 @@ internal static class MaskDinoSetLoss
         var random = network.TrainingRandom;
         var offsets = new int[parts.Count + 1];
         for (int k = 0; k < parts.Count; k++) offsets[k + 1] = offsets[k] + parts[k].Image.Shape[0];
-        var seeds = new int[offsets[parts.Count]];
-        for (int i = 0; i < seeds.Length; i++) seeds[i] = random.Next();
-        int segments = 0, largest = 0;
+        long segments = 0, largest = 0;
         foreach (var (image, target) in parts)
             foreach (int count in SegmentCounts(target, classes, image.Shape[0], ignoreIndex))
             {
@@ -124,8 +122,17 @@ internal static class MaskDinoSetLoss
                 largest = Math.Max(largest, count);
             }
 
-        var whole = new Normalizers(Math.Max(1, segments), largest);
-        bool countPairs = parts.Count > 1 && (weights.SimOta || weights.IouWeight != 0);
+        // The segments of every part on every process (detectron2's all-reduced num_masks), the largest image of all of
+        // them, and this process's first image among them; in one process this process's own.
+        var reduced = DistributedTraining.ObjectiveNormalizerScope<T>.Reduce(new[] { segments }, new[] { largest }, offsets[parts.Count]);
+        // One seed per image of the whole step, drawn on every process, so an image draws the same values however the
+        // batch is split over parts and processes, and every process's generator moves on alike.
+        var seeds = Seeds(random, reduced);
+        var whole = new Normalizers(reduced.Divisor(0), checked((int)reduced.Max(0)), reduced.Processes);
+        bool pairs = CountsPairs(weights);
+        bool countPairs = parts.Count > 1 && pairs;
+        // A single part across processes counts its pairs from the training pass itself and sums them before scaling.
+        whole.DefersPairs = !countPairs && pairs && DistributedTraining.ObjectiveNormalizerScope<T>.AcrossProcesses;
         Tensor<T> Part(int k, Normalizers normalizers)
         {
             var (image, target) = parts[k];
@@ -146,7 +153,7 @@ internal static class MaskDinoSetLoss
                 {
                     for (int p = 0; p < parts.Count; p++)
                     {
-                        var recorder = new Normalizers(whole.Segments, whole.LargestImage) { Recorded = new List<int>() };
+                        var recorder = new Normalizers(whole.Segments, whole.LargestImage, whole.Processes) { Recorded = new List<int>() };
                         Part(p, recorder);
                         var recorded = recorder.Recorded ?? throw new InvalidOperationException("The pass recorded no pairs.");
                         if (p > 0 && recorded.Count != totals.Count)
@@ -159,11 +166,41 @@ internal static class MaskDinoSetLoss
                     }
                 }
 
-                whole.PairTotals = totals.ToArray();
+                // Summed over every process (each process's parts give the same predictions).
+                var summed = DistributedTraining.ObjectiveNormalizerScope<T>.Reduce(totals.Select(t => (long)t).ToArray(), Array.Empty<long>(), 0);
+                whole.PairTotals = Enumerable.Range(0, summed.SumCount).Select(j => summed.Sum(j) == 0 ? 0.0 : summed.Divisor(j)).ToArray();
             }
 
             return Part(k, whole.Restart());
         };
+    }
+
+    // Whether the loss divides terms by each prediction's matched pairs (UNINEXT's OTA, or an IoU-score term).
+    private static bool CountsPairs(MaskDinoLossWeights weights) => weights.SimOta || weights.IouWeight != 0;
+
+    // The seeds of the whole step's images, this process's first; every process draws all of them.
+    private static int[] Seeds(Random random, DistributedTraining.ObjectiveNormalizers reduced)
+    {
+        var all = new int[checked((int)reduced.Examples)];
+        for (int i = 0; i < all.Length; i++) all[i] = random.Next();
+        int offset = checked((int)reduced.ExampleOffset);
+        if (offset == 0) return all;
+        var own = new int[all.Length - offset];
+        Array.Copy(all, offset, own, 0, own.Length);
+        return own;
+    }
+
+    /// <summary>
+    /// The part of a distributed step a process with no rows takes in <see cref="Shares"/>: it sums empty counts with
+    /// the other processes (as many times, in the same order) and draws the step's seeds, so its generator moves on as
+    /// theirs do. Every process with rows evaluates <see cref="Shares"/> once in that step.
+    /// </summary>
+    internal static void JoinWithoutRows<T>(MaskDinoNetwork<T> network, MaskDinoLossWeights weights)
+    {
+        var reduced = DistributedTraining.ObjectiveNormalizerScope<T>.Reduce(Array.Empty<long>(), Array.Empty<long>(), 0);
+        Seeds(network.TrainingRandom, reduced);
+        if (CountsPairs(weights))
+            DistributedTraining.ObjectiveNormalizerScope<T>.Reduce(Array.Empty<long>(), Array.Empty<long>(), 0);
     }
 
     /// <summary>A training pair with its batch axis: an unbatched image <c>[C, H, W]</c> and its target get one.</summary>
@@ -247,20 +284,36 @@ internal static class MaskDinoSetLoss
     {
         private int _call;
 
-        internal Normalizers(double segments, int largestImage)
+        private List<int>? _deferredPairs;
+        private List<object?>? _deferredTerms;
+
+        internal Normalizers(double segments, int largestImage, int processes)
         {
             Segments = segments;
             LargestImage = largestImage;
+            Processes = processes;
         }
 
-        /// <summary>The whole batch's segments (at least 1).</summary>
+        /// <summary>What the whole batch's segments divide by: <c>max(segments / processes, 1)</c>.</summary>
         internal double Segments { get; }
+
+        /// <summary>The processes the counts were summed over.</summary>
+        internal int Processes { get; }
+
+        /// <summary>
+        /// Whether the pair-normalized terms are handed to <see cref="Defer{T}"/> and scaled by
+        /// <see cref="ResolveDeferred{T}"/> once every process's pairs are summed (one part across processes).
+        /// </summary>
+        internal bool DefersPairs { get; set; }
 
         /// <summary>The largest segment count of an image of the whole batch (the denoising groups' slots).</summary>
         internal int LargestImage { get; }
 
-        /// <summary>The whole batch's matched pairs of each prediction, in the order the loss scores them.</summary>
-        internal int[]? PairTotals { get; set; }
+        /// <summary>
+        /// What each prediction's pair-normalized terms divide by over the whole batch, in the order the loss scores
+        /// them: 0 when no pair matched, else <c>max(pairs / processes, 1)</c>.
+        /// </summary>
+        internal double[]? PairTotals { get; set; }
 
         /// <summary>Set to collect the part's own matched pairs of each prediction instead.</summary>
         internal List<int>? Recorded { get; set; }
@@ -268,16 +321,43 @@ internal static class MaskDinoSetLoss
         internal Normalizers Restart()
         {
             _call = 0;
+            _deferredPairs = null;
+            _deferredTerms = null;
             return this;
         }
 
         // The matched pairs a prediction divides by: the whole batch's when counted, the part's own otherwise.
-        internal int Pairs(int own)
+        internal double Pairs(int own)
         {
             Recorded?.Add(own);
             if (PairTotals is not { } totals) return own;
             if (_call >= totals.Length) throw new InvalidOperationException("The part scored more predictions than the batch.");
             return totals[_call++];
+        }
+
+        // A prediction's own matched pairs and its terms that divide by the pairs (null: none), scaled later.
+        internal void Defer<T>(int own, Tensor<T>? perPair)
+        {
+            (_deferredPairs ??= new List<int>()).Add(own);
+            (_deferredTerms ??= new List<object?>()).Add(perPair);
+        }
+
+        // The deferred terms, each divided by its prediction's pairs summed over every process (zero when none matched).
+        internal Tensor<T>? ResolveDeferred<T>(IEngine engine)
+        {
+            var own = _deferredPairs ?? new List<int>();
+            var terms = _deferredTerms ?? new List<object?>();
+            var summed = DistributedTraining.ObjectiveNormalizerScope<T>.Reduce(own.Select(p => (long)p).ToArray(), Array.Empty<long>(), 0);
+            var ops = MathHelper.GetNumericOperations<T>();
+            Tensor<T>? total = null;
+            for (int j = 0; j < terms.Count; j++)
+            {
+                if (terms[j] is not Tensor<T> term) continue;
+                double scale = summed.Sum(j) == 0 ? 0.0 : 1.0 / summed.Divisor(j);
+                total = Add(engine, total, engine.TensorMultiplyScalar(term, ops.FromDouble(scale)));
+            }
+
+            return total;
         }
     }
 
@@ -308,6 +388,8 @@ internal static class MaskDinoSetLoss
                 total = Add(engine, total, PredictionLoss(engine, known, truth, count * denoising.Groups, weights, denoising.Pairs, draws, tokens, whole));
         }
 
+        if (total is not null && whole is { DefersPairs: true } && whole.ResolveDeferred<T>(engine) is { } perPair)
+            total = engine.TensorAdd(total, perPair);
         return total ?? throw new InvalidOperationException("The decoder produced no prediction.");
     }
 
@@ -562,8 +644,10 @@ internal static class MaskDinoSetLoss
         }
 
         if (classLoss is null) throw new ArgumentException("The prediction has no image.", nameof(prediction));
+        if (whole is { DefersPairs: true })
+            return DeferPairTerms(engine, ops, w, count, pairTotal, classLoss, iouLoss, maskLoss, diceLoss, l1Loss, giouLoss, whole);
         // The matched pairs over the whole batch when this is a part of one (its own otherwise).
-        int pairNorm = whole?.Pairs(pairTotal) ?? pairTotal;
+        double pairNorm = whole?.Pairs(pairTotal) ?? pairTotal;
         if (w.SimOta)
         {
             // With OTA every term divides by the prediction's matched pairs (len(idx[0])); none matched gives a zero loss.
@@ -587,6 +671,42 @@ internal static class MaskDinoSetLoss
         }
 
         return total;
+    }
+
+    // PredictionLoss's terms when the pairs are summed over every process after the pass: the terms that divide by the
+    // segments are returned, those that divide by the pairs are handed to whole (all of them with OTA, else the IoU term).
+    private static Tensor<T> DeferPairTerms<T>(IEngine engine, INumericOperations<T> ops, MaskDinoLossWeights w, double count, int pairTotal,
+        Tensor<T> classLoss, Tensor<T>? iouLoss, Tensor<T>? maskLoss, Tensor<T>? diceLoss, Tensor<T>? l1Loss, Tensor<T>? giouLoss, Normalizers whole)
+    {
+        Tensor<T> Weighted(Tensor<T> term, double weight, double divisor) => engine.TensorMultiplyScalar(term, ops.FromDouble(weight / divisor));
+        Tensor<T> Sum(double divisor, bool withIou)
+        {
+            var total = Weighted(classLoss, w.ClassWeight, divisor);
+            if (withIou && iouLoss is not null) total = engine.TensorAdd(total, Weighted(iouLoss, w.IouWeight, 1.0));
+            if (maskLoss is not null && diceLoss is not null)
+            {
+                total = engine.TensorAdd(total, Weighted(maskLoss, w.MaskWeight, divisor));
+                total = engine.TensorAdd(total, Weighted(diceLoss, w.DiceWeight, divisor));
+            }
+
+            if (l1Loss is not null && giouLoss is not null)
+            {
+                total = engine.TensorAdd(total, Weighted(l1Loss, w.BoxWeight, divisor));
+                total = engine.TensorAdd(total, Weighted(giouLoss, w.GIoUWeight, divisor));
+            }
+
+            return total;
+        }
+
+        if (w.SimOta)
+        {
+            // With OTA every term divides by the prediction's matched pairs.
+            whole.Defer(pairTotal, Sum(1.0, withIou: true));
+            return engine.TensorMultiplyScalar(classLoss, ops.Zero);
+        }
+
+        whole.Defer(pairTotal, iouLoss is null ? null : Weighted(iouLoss, w.IouWeight, 1.0));
+        return Sum(count, withIou: false);
     }
 
     private static Func<double> Uniform(Draws? draws, int image)

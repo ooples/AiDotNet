@@ -9020,7 +9020,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
             // A declared objective normalized over the whole batch: each micro-batch's share, weighted as this step
             // weights its micro-batches.
             AccumulatingBatch = BeginAccumulatedBatch(null, preparedMicroBatches,
-                k => DistributedTraining.DistributedTapeCoordinator<T>.CountValidElements(preparedMicroBatches[k].Target, loss));
+                k => AccumulationWeight(preparedMicroBatches[k].Target, loss));
             // That share is evaluated on the host (its whole-batch normalizers and per-image draws); a compiled plan
             // would replay the first micro-batch's.
             if (AccumulatingBatch is null
@@ -9080,7 +9080,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
             var (lastLossTensor, lastAlignedTarget) = ComputeAccumulationMicroBatchObjective(
                 lastMb.Input, lastMb.Target, loss);
 
-            long lastTokens = DistributedTraining.DistributedTapeCoordinator<T>.CountValidElements(lastAlignedTarget, loss);
+            long lastTokens = AccumulationWeight(lastAlignedTarget, loss);
             double lastUnscaledLoss = ReadScalarLossAsDouble(lastLossTensor);
             if (lastTokens > 0)
             {
@@ -9204,7 +9204,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
                 }
 
                 lastAlignedTarget = alignedTarget;
-                long tokens = DistributedTraining.DistributedTapeCoordinator<T>.CountValidElements(alignedTarget, loss);
+                long tokens = AccumulationWeight(alignedTarget, loss);
                 if (tokens <= 0) continue;
                 accumState.LocalTotalTokens += tokens;
                 accumState.LocalWeightedUnscaledLossSum += ReadScalarLossAsDouble(lossTensor) * tokens;
@@ -9278,7 +9278,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         Action? restoreFp32Masters,
         bool gradientsPersist)
     {
-        var (rankWeight, globalLoss, _) = activeCoord.SynchronizeStepMetadata(localTotalTokens, localMeanUnscaledLoss);
+        var (rankWeight, globalLoss, _) = activeCoord.SynchronizeStepMetadata(ProcessTokenCount(localTotalTokens), localMeanUnscaledLoss);
         T globalLossT = NumOps.FromDouble(globalLoss);
         LastLoss = globalLossT;
         activeCoord.BeginBackwardStep(selectedParameters, rankWeight);
@@ -9392,7 +9392,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
             var (mbInput, mbTarget) = preparedMicroBatches[i];
             _accumulationMicroBatchBinder?.Invoke(i);
             var (lossTensor, alignedTarget) = ComputeAccumulationMicroBatchObjective(mbInput, mbTarget, loss);
-            long mbTokens = DistributedTraining.DistributedTapeCoordinator<T>.CountValidElements(alignedTarget, loss);
+            long mbTokens = AccumulationWeight(alignedTarget, loss);
             if (mbTokens <= 0) continue;
             totalTokens += mbTokens;
             weightedLossSum += ReadScalarLossAsDouble(lossTensor) * mbTokens;
@@ -9400,7 +9400,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
 
         double localMean = totalTokens > 0 ? weightedLossSum / totalTokens : 0.0;
         double finalLoss = coord is not null
-            ? coord.SynchronizeStepMetadata(totalTokens, localMean).GlobalLoss
+            ? coord.SynchronizeStepMetadata(ProcessTokenCount(totalTokens), localMean).GlobalLoss
             : localMean;
         return new Tensor<T>(new[] { 1 }, new Vector<T>(new[] { NumOps.FromDouble(finalLoss) }));
     }
@@ -9554,7 +9554,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         using var mbScope = TensorScope.Begin();
         using var tape = new GradientTape<T>(Training.TrainingTapeOptions.Step);
         var (lossTensor, alignedTarget) = ComputeAccumulationMicroBatchObjective(mbInput, mbTarget, loss);
-        long mbTokens = DistributedTraining.DistributedTapeCoordinator<T>.CountValidElements(alignedTarget, loss);
+        long mbTokens = AccumulationWeight(alignedTarget, loss);
         if (mbTokens <= 0) return;
 
         double mbUnscaledLoss = ReadScalarLossAsDouble(lossTensor);
@@ -10021,7 +10021,8 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         IReadOnlyList<Tensor<T>> selectedParameters)
     {
         distCoord.EnsureInitialParametersSynchronized(selectedParameters, InvalidateLayerWeightCaches);
-        var (_, globalLoss, _) = distCoord.SynchronizeStepMetadata(0L, 0.0);
+        JoinIdleObjectiveNormalizers();
+        var (_, globalLoss, _) = distCoord.SynchronizeStepMetadata(IdleProcessWeight, 0.0);
         LastLoss = NumOps.FromDouble(globalLoss);
         distCoord.BeginBackwardStep(selectedParameters, 0.0);
 
@@ -16263,6 +16264,51 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
     private protected virtual bool SplitsDeclaredObjectiveOverBatch => false;
 
     /// <summary>
+    /// Whether this model's training objective divides by counts summed over every process of a distributed step
+    /// (<see cref="DistributedTraining.ObjectiveNormalizers"/>; detectron2's all-reduced <c>num_masks</c>). Every
+    /// process then weighs the same in the total loss: an accumulated step weighs each of its micro-batches 1, the
+    /// step reports this process's weight as 1 (idle processes too), and a process with no rows takes part in the
+    /// objective's exchanges through <see cref="JoinObjectiveNormalizersWithoutRows"/>.
+    /// </summary>
+    private protected virtual bool NormalizesObjectiveOverProcesses => false;
+
+    /// <summary>
+    /// The part a process with no rows takes in the exchanges this model's objective makes when it evaluates
+    /// (<see cref="NormalizesObjectiveOverProcesses"/>): the same exchanges, in the same order, with empty counts.
+    /// </summary>
+    private protected virtual void JoinObjectiveNormalizersWithoutRows()
+    {
+    }
+
+    // Whether this step's objective is normalized over the counts of more than one process.
+    private bool ProcessNormalizedStep => NormalizesObjectiveOverProcesses && _distributedCoordinator is { WorldSize: > 1 };
+
+    /// <summary>
+    /// What a process with no rows reports as its weight in the total loss: 1 when every process weighs the same
+    /// (<see cref="NormalizesObjectiveOverProcesses"/>), so the processes with rows keep weight 1 / WorldSize; 0 otherwise.
+    /// </summary>
+    internal long IdleProcessWeight => ProcessNormalizedStep ? 1L : 0L;
+
+    /// <summary>A process with no rows takes part in the exchanges of the step's objective (see <see cref="JoinObjectiveNormalizersWithoutRows"/>).</summary>
+    internal void JoinIdleObjectiveNormalizers()
+    {
+        if (!ProcessNormalizedStep) return;
+        using (DistributedTraining.ObjectiveNormalizerScope<T>.Begin(_distributedCoordinator))
+            JoinObjectiveNormalizersWithoutRows();
+    }
+
+    // A micro-batch's weight in its accumulated step: the elements its loss averages over, or 1 when the objective is
+    // normalized over every process (its share is then scaled by the number of micro-batches, so the step's mean is
+    // the sum of the shares). The BatchNorm backward of a synchronized step weighs a process by the same number, which
+    // is its weight in the total loss up to a factor common to every process.
+    private long AccumulationWeight(Tensor<T> alignedTarget, LossFunctions.LossFunctionBase<T> loss)
+        => ProcessNormalizedStep ? 1L : DistributedTraining.DistributedTapeCoordinator<T>.CountValidElements(alignedTarget, loss);
+
+    // This process's weight in the total loss for SynchronizeStepMetadata: 1 when every process weighs the same
+    // (whatever its micro-batches), else its elements.
+    private long ProcessTokenCount(long localTokens) => ProcessNormalizedStep && localTokens > 0 ? 1L : localTokens;
+
+    /// <summary>
     /// The accumulated step in progress while a model that splits its declared objective over the batch trains one
     /// (<see cref="SplitsDeclaredObjectiveOverBatch"/>); null otherwise.
     /// </summary>
@@ -17224,14 +17270,20 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
     {
         private readonly NeuralNetworkBase<T> _owner;
         private readonly NeuralNetworkBase<T>? _previousActiveNetwork;
+        private readonly IDisposable _normalizerScope;
         internal TrainSentinel(NeuralNetworkBase<T> owner)
         {
             _owner = owner;
             _previousActiveNetwork = t_activeTrainingNetwork;
             t_activeTrainingNetwork = owner;
+            // A model whose objective divides by counts summed over every process sums them over this step's
+            // processes; any other model's losses keep their own counts (its idle processes take no part in them).
+            _normalizerScope = DistributedTraining.ObjectiveNormalizerScope<T>.Begin(
+                owner.NormalizesObjectiveOverProcesses ? owner._distributedCoordinator : null);
         }
         public void Dispose()
         {
+            _normalizerScope.Dispose();
             t_activeTrainingNetwork = _previousActiveNetwork;
             Volatile.Write(ref _owner._trainInFlight, 0);
         }
@@ -21760,6 +21812,9 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         // A closure step ignores the request's graph-break reason (its guard covers per-step host state), but no guard
         // makes a plan leave a skipped layer's parameters unstepped.
         if (TrainingForwardSkipsLayersPerStep) return false;
+        // An objective normalized over every process exchanges its counts on the host each evaluation; a plan's replay
+        // would skip the exchange.
+        if (ProcessNormalizedStep) return false;
         if (!AiDotNet.Tensors.Engines.Optimization.TensorCodecOptions.Current.EnableCompilation)
             return false;
         // A model that opts out of fused compiled training is not offered to the closure session either. The session

@@ -1243,7 +1243,10 @@ internal sealed class TapeTrainingStepper<T>
             var idleParameters = parameterProvider()
                 ?? throw new InvalidOperationException("A training step's parameter provider returned null.");
             distCoord.EnsureInitialParametersSynchronized(idleParameters, distNet.InvalidateLayerWeightCaches);
-            var (_, idleGlobalLoss, _) = distCoord.SynchronizeStepMetadata(0L, 0.0);
+            // An objective normalized over every process: this process answers its exchanges and weighs as much as
+            // the others (see NeuralNetworkBase.NormalizesObjectiveOverProcesses).
+            distNet.JoinIdleObjectiveNormalizers();
+            var (_, idleGlobalLoss, _) = distCoord.SynchronizeStepMetadata(distNet.IdleProcessWeight, 0.0);
             T idleLossT = NumOps.FromDouble(idleGlobalLoss);
             distNet.SetLastLossFromStepper(idleLossT);
             distCoord.BeginBackwardStep(idleParameters, 0.0);

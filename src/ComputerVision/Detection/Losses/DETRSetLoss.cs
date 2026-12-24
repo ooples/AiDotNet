@@ -173,9 +173,14 @@ public class DETRSetLoss<T> : LossFunctionBase<T>
     {
         int batch = classLogits.Shape[0];
         int queries = classLogits.Shape[1];
+        // num_boxes: the target boxes of every process of a distributed step, all-reduced, divided by the processes and
+        // clamped to at least 1, as DETR's SetCriterion does (with fewer boxes than processes this differs from one
+        // step on the whole batch, which divides by max(boxes, 1)); in one process max(boxes, 1).
+        double numBoxes = DistributedTraining.ObjectiveNormalizerScope<T>.Reduce(new long[] { targets.TargetCount }, Array.Empty<long>(), batch)
+            .Divisor(0);
         var classification = UsesNoObjectClass
             ? SoftmaxClassification(classLogits, boxes, fixedAssignments, targets)
-            : SigmoidClassification(classLogits, boxes, fixedAssignments, targets);
+            : SigmoidClassification(classLogits, boxes, fixedAssignments, targets, numBoxes);
 
         if (targets.TargetCount == 0)
         {
@@ -218,8 +223,8 @@ public class DETRSetLoss<T> : LossFunctionBase<T>
         var l1Sum = Engine.ReduceSum(Engine.TensorAbs(Engine.TensorSubtract(matchedBoxes, actualBoxes)), null);
         var giouSum = Engine.ReduceSum(
             Engine.TensorGIoULoss(ToCorners(matchedBoxes), ToCorners(actualBoxes)), null);
-        var weightedL1 = Engine.TensorMultiplyScalar(l1Sum, NumOps.FromDouble(_options.L1LossWeight / targets.TargetCount));
-        var weightedGIoU = Engine.TensorMultiplyScalar(giouSum, NumOps.FromDouble(_options.GIoULossWeight / targets.TargetCount));
+        var weightedL1 = Engine.TensorMultiplyScalar(l1Sum, NumOps.FromDouble(_options.L1LossWeight / numBoxes));
+        var weightedGIoU = Engine.TensorMultiplyScalar(giouSum, NumOps.FromDouble(_options.GIoULossWeight / numBoxes));
         return Engine.TensorAdd(classification, Engine.TensorAdd(weightedL1, weightedGIoU));
     }
 
@@ -259,7 +264,7 @@ public class DETRSetLoss<T> : LossFunctionBase<T>
     }
 
     private Tensor<T> SigmoidClassification(Tensor<T> classLogits, Tensor<T> boxes,
-        int[][]? fixedAssignments, DetectionTrainingBatch<T> targets)
+        int[][]? fixedAssignments, DetectionTrainingBatch<T> targets, double numBoxes)
     {
         int batch = classLogits.Shape[0];
         int queries = classLogits.Shape[1];
@@ -285,7 +290,7 @@ public class DETRSetLoss<T> : LossFunctionBase<T>
 
         // Deformable DETR, DINO and RT-DETR sum the per-element loss over queries and classes and
         // divide by the number of target boxes (at least one).
-        double scale = _options.ClassLossWeight / Math.Max(1, targets.TargetCount);
+        double scale = _options.ClassLossWeight / numBoxes;
         var isPositive = Engine.Reshape(Engine.TensorSlice(packed, new[] { 0, 0 }, new[] { 1, length }), shape);
         var targetTensor = Engine.Reshape(Engine.TensorSlice(packed, new[] { 1, 0 }, new[] { 1, length }), shape);
         var complement = Engine.ScalarMinusTensor(NumOps.One, targetTensor);

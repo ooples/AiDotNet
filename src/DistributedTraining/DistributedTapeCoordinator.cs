@@ -420,6 +420,91 @@ internal sealed class DistributedTapeCoordinator<T> : IDisposable
     }
 
     /// <summary>
+    /// The counts a training objective divides by, summed (<paramref name="localSums"/>) and maxed
+    /// (<paramref name="localMaxima"/>) over every rank, with this rank's first example among the
+    /// <paramref name="localExamples"/> of every rank in rank order. Every rank must call it at the same point of a
+    /// step; a rank with no rows passes empty counts and learns the others' lengths. Values are exchanged as 7-bit
+    /// chunks in a slot per rank, so the result is exact in any element type.
+    /// </summary>
+    [AiDotNet.Attributes.ScalarKernel("Exchanges an objective's normalizing counts across ranks as 7-bit chunks")]
+    internal ObjectiveNormalizers ReduceObjectiveNormalizers(long[] localSums, long[] localMaxima, long localExamples)
+    {
+        if (localSums is null) throw new ArgumentNullException(nameof(localSums));
+        if (localMaxima is null) throw new ArgumentNullException(nameof(localMaxima));
+        if (localExamples < 0) throw new ArgumentOutOfRangeException(nameof(localExamples), localExamples, "The count cannot be negative.");
+        foreach (long value in localSums)
+            if (value < 0) throw new ArgumentOutOfRangeException(nameof(localSums), value, "A count cannot be negative.");
+        foreach (long value in localMaxima)
+            if (value < 0) throw new ArgumentOutOfRangeException(nameof(localMaxima), value, "A count cannot be negative.");
+        ThrowIfDisposed();
+        if (WorldSize <= 1) return ObjectiveNormalizers.Local(localSums, localMaxima, localExamples);
+        EnsureBackendInitialized();
+
+        // The lengths first: a rank with no rows has nothing to count. Every rank sees the same lengths, so a mismatch
+        // throws on every rank alike.
+        var lengths = GatherAcrossRanks(new long[] { localSums.Length, localMaxima.Length });
+        int sums = 0, maxima = 0;
+        for (int r = 0; r < WorldSize; r++)
+        {
+            sums = Math.Max(sums, checked((int)lengths[r * 2]));
+            maxima = Math.Max(maxima, checked((int)lengths[(r * 2) + 1]));
+        }
+
+        for (int r = 0; r < WorldSize; r++)
+            if ((lengths[r * 2] != 0 && lengths[r * 2] != sums) || (lengths[(r * 2) + 1] != 0 && lengths[(r * 2) + 1] != maxima))
+                throw new InvalidOperationException(
+                    $"The ranks' objectives count different numbers of normalizers (rank {r}: {lengths[r * 2]} sums and {lengths[(r * 2) + 1]} maxima; others {sums} and {maxima}).");
+
+        int width = checked(1 + sums + maxima);
+        var local = new long[width];
+        local[0] = localExamples;
+        Array.Copy(localSums, 0, local, 1, localSums.Length);
+        Array.Copy(localMaxima, 0, local, 1 + sums, localMaxima.Length);
+        var all = GatherAcrossRanks(local);
+
+        var totalSums = new long[sums];
+        var totalMaxima = new long[maxima];
+        long examples = 0, offset = 0;
+        for (int r = 0; r < WorldSize; r++)
+        {
+            int row = r * width;
+            if (r == Rank) offset = examples;
+            examples = checked(examples + all[row]);
+            for (int i = 0; i < sums; i++) totalSums[i] = checked(totalSums[i] + all[row + 1 + i]);
+            for (int i = 0; i < maxima; i++) totalMaxima[i] = Math.Max(totalMaxima[i], all[row + 1 + sums + i]);
+        }
+
+        return new ObjectiveNormalizers(totalSums, totalMaxima, offset, examples, WorldSize);
+    }
+
+    // Every rank's local values, in rank order: each rank writes its values as 7-bit chunks into its own slot of one
+    // Sum all-reduce, so every slot holds one rank's chunks exactly.
+    private long[] GatherAcrossRanks(long[] local)
+    {
+        const int Chunks = 9;   // 63 bits, 7 per chunk
+        int n = local.Length;
+        var exchange = new Vector<T>(checked(WorldSize * n * Chunks));
+        Span<T> w = exchange.AsWritableSpan();
+        for (int i = 0; i < w.Length; i++) w[i] = NumOps.Zero;
+        int start = Rank * n * Chunks;
+        for (int i = 0; i < n; i++)
+            for (int c = 0; c < Chunks; c++)
+                w[start + (i * Chunks) + c] = NumOps.FromDouble((double)((local[i] >> (7 * c)) & 0x7FL));
+        Backend.AllReduce(exchange, ReductionOperation.Sum);
+        ReadOnlySpan<T> read = exchange.AsSpan();
+        var all = new long[WorldSize * n];
+        for (int j = 0; j < all.Length; j++)
+        {
+            long value = 0;
+            for (int c = 0; c < Chunks; c++)
+                value = checked(value + ((long)Math.Round(NumOps.ToDouble(read[(j * Chunks) + c])) << (7 * c)));
+            all[j] = value;
+        }
+
+        return all;
+    }
+
+    /// <summary>
     /// Whether every rank holds the same <paramref name="values"/>. Each value is exchanged as 7-bit chunks, which any
     /// element type represents exactly (a float holds integers exactly only up to 2^24, so a gradient of 16,777,217
     /// elements compared as one float would disagree with itself).
@@ -614,11 +699,14 @@ internal sealed class DistributedTapeCoordinator<T> : IDisposable
     /// objective: <paramref name="scored"/> is what that loss reported while the objective was scored (or traced, for a
     /// compiled plan), so the rank weight describes the same reduction as the gradient it scales. With no report the
     /// objective's loss averages over every target element (no loss that leaves targets out of its mean scored it).
+    /// An objective that divides by counts summed over every process reports its process weight instead (see
+    /// <see cref="ObjectiveNormalizers"/>): each process then weighs the same, and the rank weight is 1 / WorldSize.
     /// </summary>
     internal static long CountValidElements(Tensor<T>? targetBatch, LossFunctions.MeanReductionRecord<T>? scored)
     {
+        if (scored?.ProcessWeight is long processWeight) return processWeight;
         if (targetBatch is null || targetBatch.Length == 0) return 0L;
-        return scored is not null && scored.Loss.CountMeanReductionElements(targetBatch, scored.Layout) is long counted
+        return scored?.Loss is { } scoredLoss && scoredLoss.CountMeanReductionElements(targetBatch, scored.Layout) is long counted
             ? counted
             : targetBatch.Length;
     }
