@@ -4,7 +4,7 @@ using AiDotNet.AnomalyDetection.Statistical;
 namespace AiDotNet.Helpers;
 
 /// <summary>
-/// The removed model classes whose saved files another class reads, for finding the type of a saved file.
+/// The removed model classes whose saved files another class reads, for finding the type of a saved model.
 /// </summary>
 /// <remarks>
 /// The table is fixed: an entry is an exact old full name and a type written here. Nothing in a file can choose another type, and
@@ -20,7 +20,7 @@ internal static class ReplacedModelTypes
     };
 
     /// <summary>The class that reads the files of a removed one, or null when the name is not in the table.</summary>
-    /// <param name="assemblyQualifiedName">The assembly-qualified name in the file.</param>
+    /// <param name="assemblyQualifiedName">The full or assembly-qualified name in the file.</param>
     internal static Type? Find(string? assemblyQualifiedName)
     {
         if (assemblyQualifiedName is null) return null;

@@ -3,6 +3,8 @@ using System.Collections.Generic;
 using System.Linq;
 using AiDotNet.Attributes;
 using AiDotNet.Enums;
+using AiDotNet.Helpers;
+using Newtonsoft.Json;
 using Newtonsoft.Json.Serialization;
 
 namespace AiDotNet.Serialization;
@@ -83,7 +85,17 @@ public class SafeSerializationBinder : ISerializationBinder
     public Type BindToType(string? assemblyName, string typeName)
     {
         // Resolve the type first using the default binder
-        var resolvedType = _defaultBinder.BindToType(assemblyName, typeName);
+        Type resolvedType;
+        try
+        {
+            resolvedType = _defaultBinder.BindToType(assemblyName, typeName);
+        }
+        catch (JsonSerializationException) when (ReplacedTypeName(typeName) is not null)
+        {
+            // The name of a removed class that another one reads: only the class changes. Its type arguments are resolved
+            // from the file and everything is validated below, as for any other type.
+            resolvedType = _defaultBinder.BindToType(assemblyName, ReplacedTypeName(typeName) ?? typeName);
+        }
 
         // Then validate the resolved type recursively
         if (!IsAllowedType(resolvedType))
@@ -105,6 +117,15 @@ public class SafeSerializationBinder : ISerializationBinder
     public void BindToName(Type serializedType, out string? assemblyName, out string? typeName)
     {
         _defaultBinder.BindToName(serializedType, out assemblyName, out typeName);
+    }
+
+    // The same name with the class that replaced a removed one, or null when it is not one of those.
+    private static string? ReplacedTypeName(string typeName)
+    {
+        int arguments = typeName.IndexOf('[');
+        return arguments > 0 && ReplacedModelTypes.Find(typeName)?.FullName is { } replacement
+            ? replacement + typeName.Substring(arguments)
+            : null;
     }
 
     /// <summary>

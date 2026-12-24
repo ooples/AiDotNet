@@ -17,8 +17,10 @@ using AiDotNet.Enums;
 using AiDotNet.Helpers;
 using AiDotNet.Interfaces;
 using AiDotNet.Models.Results;
+using AiDotNet.Serialization;
 using AiDotNet.Tensors.LinearAlgebra;
 using Xunit;
+using JsonSerializationException = Newtonsoft.Json.JsonSerializationException;
 
 namespace AiDotNet.Tests.UnitTests.AnomalyDetection;
 
@@ -245,6 +247,88 @@ public class OldDetectorFilesTests
         Assert.Equal(detector.ScoreAnomalies(moved).ToArray(), again.ScoreAnomalies(moved).ToArray());
     }
 
+    /// <summary>The cut-off is not in the file of the detector: the default comes with a notice, and the caller's own value stays.</summary>
+    [Fact(Timeout = 120000)]
+    public async Task OldModifiedZScore_SaysThatTheCutoffIsMissing()
+    {
+        await Task.Yield();
+        var (rows, _) = Expected("ModifiedZScoreDetector");
+        var detector = new MADDetector<double>();
+        detector.Deserialize(Saved("ModifiedZScoreDetector"));
+        string notice = Assert.Single(Notices(detector));
+        Assert.Contains("does not contain the cut-off; 3.5 is used", notice);
+        Assert.Contains("madThreshold", notice);
+
+        var again = new MADDetector<double>();
+        again.Deserialize(detector.Serialize());
+        Assert.Equal(notice, Assert.Single(Notices(again)));
+        detector.Fit(rows);
+        Assert.Empty(Notices(detector));
+
+        var own = new MADDetector<double>(madThreshold: 1.2);
+        own.Deserialize(Saved("ModifiedZScoreDetector"));
+        Assert.Equal(1.2, own.MADThreshold);
+        Assert.Equal(1.2, own.Threshold);
+        Assert.Empty(Notices(own));
+        double[] scores = own.ScoreAnomalies(rows).ToArray();
+        Assert.Equal(scores.Select(score => score > 1.2 ? -1.0 : 1.0), own.Predict(rows).ToArray());
+        Assert.Contains(-1.0, own.Predict(rows).ToArray());
+    }
+
+    /// <summary>
+    /// Whole results that SerializeModel of 0.236.1 wrote. They name the class in their JSON, which also has the cut-off of the
+    /// modified Z-score.
+    /// </summary>
+    [Theory(Timeout = 120000)]
+    [InlineData("MCDDetector", typeof(EllipticEnvelopeDetector<double>))]
+    [InlineData("ESDDetector", typeof(GESDDetector<double>))]
+    [InlineData("ModifiedZScoreDetector", typeof(MADDetector<double>))]
+    [InlineData("ModifiedZScoreDetector-1.2", typeof(MADDetector<double>))]
+    public async Task ResultWithARemovedDetector_LoadsWithItsReplacement(string name, Type replacement)
+    {
+        await Task.Yield();
+        var expected = Fixtures.Value.GetProperty("Result of " + name);
+        double[] expectedLabels = expected.GetProperty("Labels").EnumerateArray().Select(label => label.GetDouble()).ToArray();
+        double[] expectedScores = expected.GetProperty("Scores").EnumerateArray().Select(score => score.GetDouble()).ToArray();
+        var rows = Rows(2);
+
+        var builder = new AiModelBuilder<double, Matrix<double>, Vector<double>>();
+        var result = builder.DeserializeModel(Saved("Result of " + name));
+        var again = builder.DeserializeModel(builder.SerializeModel(result));
+
+        foreach (var loaded in new[] { result, again })
+        {
+            var detector = Assert.IsAssignableFrom<AnomalyDetectorBase<double>>(loaded.Model);
+            Assert.IsType(replacement, detector);
+            Assert.Equal(expectedLabels, loaded.Predict(rows).ToArray());
+            double[] scores = detector.ScoreAnomalies(rows).ToArray();
+            Assert.Equal(expectedScores.Length, scores.Length);
+            for (int i = 0; i < scores.Length; i++) Assert.Equal(expectedScores[i], scores[i], 1e-12 * (1 + expectedScores[i]));
+            Assert.Empty(loaded.TrainingNotices);
+        }
+    }
+
+    [Theory]
+    [InlineData("AiDotNet.AnomalyDetection.Linear.MCDDetectors`1[[System.Double, mscorlib]]")]
+    [InlineData("AiDotNet.AnomalyDetection.Linear.mcddetector`1[[System.Double, mscorlib]]")]
+    [InlineData("AiDotNet.AnomalyDetection.Statistical.MCDDetector`1[[System.Double, mscorlib]]")]
+    [InlineData("AiDotNet.AnomalyDetection.Linear.MCDDetector`1")]
+    [InlineData("AiDotNet.AnomalyDetection.Linear.NoSuchDetector`1[[System.Double, mscorlib]]")]
+    public void AnUnknownOrSimilarName_IsRefusedInAResult(string typeName)
+        => Assert.Throws<JsonSerializationException>(() => new SafeSerializationBinder().BindToType("AiDotNet", typeName));
+
+    /// <summary>The type argument comes from the file and is checked as for every other type.</summary>
+    [Fact]
+    public void TypeArgumentOfARemovedDetector_IsStillChecked()
+    {
+        const string Name = "AiDotNet.AnomalyDetection.Linear.MCDDetector`1";
+        var binder = new SafeSerializationBinder();
+
+        Assert.Equal(typeof(EllipticEnvelopeDetector<float>), binder.BindToType("AiDotNet", Name + "[[System.Single, mscorlib]]"));
+        Assert.Throws<InvalidOperationException>(() => binder.BindToType("AiDotNet", Name + "[[System.IO.FileInfo, mscorlib]]"));
+        Assert.Throws<JsonSerializationException>(() => binder.BindToType("AiDotNet.Tests", Name + "[[System.Double, mscorlib]]"));
+    }
+
     [Theory(Timeout = 120000)]
     [InlineData("MCDDetector", "EllipticEnvelopeDetector")]
     [InlineData("ESDDetector", "GESDDetector")]
@@ -425,7 +509,8 @@ public class OldDetectorFilesTests
         return copy;
     }
 
-    private static IReadOnlyList<string> Notices(FairCutForest<double> forest) => ((ITrainingNoticeSource)forest).TrainingNotices;
+    private static IReadOnlyList<string> Notices(AnomalyDetectorBase<double> detector) =>
+        Assert.IsAssignableFrom<ITrainingNoticeSource>(detector).TrainingNotices;
 
     private static AnomalyDetectorBase<double> Create(string name) => name switch
     {
@@ -511,9 +596,9 @@ public class OldDetectorFilesTests
     private static byte[] Saved(string name)
     {
         var data = Fixtures.Value.GetProperty(name).GetProperty("Gzip").GetBytesFromBase64();
-        using var file = new GZipStream(new MemoryStream(data, writable: false), CompressionMode.Decompress);
+        using var stream = new GZipStream(new MemoryStream(data, writable: false), CompressionMode.Decompress);
         using var bytes = new MemoryStream();
-        file.CopyTo(bytes);
+        stream.CopyTo(bytes);
         return bytes.ToArray();
     }
 

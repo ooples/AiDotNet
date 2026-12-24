@@ -3,6 +3,7 @@ using AiDotNet.Enums;
 using AiDotNet.Helpers;
 using AiDotNet.Interfaces;
 using AiDotNet.Tensors.LinearAlgebra;
+using Newtonsoft.Json;
 
 namespace AiDotNet.AnomalyDetection.Statistical;
 
@@ -46,7 +47,7 @@ namespace AiDotNet.AnomalyDetection.Statistical;
 [ModelComplexity(ModelComplexity.Low)]
 [ModelInput(typeof(Matrix<>), typeof(Vector<>))]
 [ResearchPaper("Detecting outliers: Do not use standard deviation around the mean, use absolute deviation around the median", "https://doi.org/10.1016/j.jesp.2013.03.013", Year = 2013, Authors = "Christophe Leys, Christophe Ley, Olivier Klein, Philippe Bernard, Laurent Licata")]
-public partial class MADDetector<T> : AnomalyDetectorBase<T>
+public partial class MADDetector<T> : AnomalyDetectorBase<T>, ITrainingNoticeSource
 {
     private protected override bool HasOwnThreshold => true;
 
@@ -64,6 +65,7 @@ public partial class MADDetector<T> : AnomalyDetectorBase<T>
     private protected override void AdoptOldFile(int savedVersion)
     {
         _releaseFactor = 1.0;
+        _assumesCutoff = false;
         AllowForRounding();
     }
 
@@ -75,15 +77,44 @@ public partial class MADDetector<T> : AnomalyDetectorBase<T>
     /// <inheritdoc/>
     /// <remarks>
     /// Its score was 0.6745 |x - median| / MAD, and it labelled by its own cut-off instead of the threshold in the file. The file
-    /// does not contain that cut-off: <see cref="MADThreshold"/> applies, which has the same default of 3.5.
+    /// does not contain that cut-off: <see cref="MADThreshold"/> applies, which has the same default of 3.5. A notice says so when it
+    /// is the default. A whole result does contain the cut-off, in the description of the detector.
     /// </remarks>
     private protected override void AdoptReplacedFile()
     {
         _releaseFactor = 0.6745;
         _threshold = NumOps.FromDouble(_madThreshold);
+        _assumesCutoff = !_hasReleaseCutoff && _madThreshold == DefaultThreshold;
     }
 
-    private readonly double _madThreshold;
+    IReadOnlyList<string> ITrainingNoticeSource.TrainingNotices => _assumesCutoff
+        ? new[]
+        {
+            "This detector was saved as a ModifiedZScoreDetector by an older version. The file does not contain the cut-off; 3.5 is " +
+            "used. Set madThreshold if the detector was trained with another value.",
+        }
+        : Array.Empty<string>();
+
+    // The cut-off of a ModifiedZScoreDetector under its old name, in a result saved by a release up to 0.237.1. Read only.
+    [JsonProperty("ModifiedZThreshold")]
+    private double ReleaseCutoff
+    {
+        set
+        {
+            RequirePositive(value, "ModifiedZThreshold", "Recommended is 3.5.");
+            _madThreshold = value;
+            _hasReleaseCutoff = true;
+        }
+    }
+
+    private const double DefaultThreshold = 3.5;
+
+    // Not readonly: a file keeps it, and a result of a release sets it under its old name
+    private double _madThreshold;
+    [AiDotNet.Attributes.Scratch]
+    private bool _hasReleaseCutoff;
+    // True for a file of a ModifiedZScoreDetector whose cut-off is unknown
+    private bool _assumesCutoff;
     private readonly double _scaleFactor;
     [Buffer]
     private Vector<T>? _medians;
@@ -143,6 +174,7 @@ public partial class MADDetector<T> : AnomalyDetectorBase<T>
         _medians = medians.ToVector();
         _mads = AnomalyTensorOps.ColumnMads(data, medians).ToVector();
         _releaseFactor = 0.0;
+        _assumesCutoff = false;
 
         // Calculate scores for training data to set threshold
         var trainingScores = ScoreAnomaliesInternal(X);
