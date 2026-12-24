@@ -98,8 +98,8 @@ class MedicalSam2Bench(nn.Module):
         image = (((13 * x + 7 * y + 29 * channels) & 127) + 128 * inside) / 256
         return image.unsqueeze(0).to(device), inside.unsqueeze(0).to(device)
 
-    def make_optimizer(self):
-        return torch.optim.SGD(self.parameters(), lr=1e-4)
+    def make_optimizer(self, *, fused=None):
+        return torch.optim.SGD(self.parameters(), lr=1e-4, fused=fused)
 
     def _features(self, image):
         vision = self.network.get_image_features((image - self.mean) / self.std, return_dict=True)

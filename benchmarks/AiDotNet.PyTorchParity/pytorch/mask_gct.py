@@ -78,7 +78,6 @@ class MaskGctBench(nn.Module):
         self.phone = nn.Embedding(self.vocab, width)
         self.input, self.output = nn.Linear(1, width), nn.Linear(width, 1)
         self.backbone = _Backbone(width, layers, heads)
-        self.optimizer = None
         with torch.no_grad():
             for name, parameter in self.named_parameters():
                 if name.endswith(".bias"):
@@ -127,12 +126,6 @@ class MaskGctBench(nn.Module):
         predicted = self._velocity(ids, xt, 0.5)[self.prompt:]
         return F.mse_loss(predicted, (x1 - noise)[self.prompt:].float())
 
-    def train_step(self, x, y):
-        if self.optimizer is None:
-            self.optimizer = torch.optim.AdamW(self.parameters(), lr=1e-4, betas=(0.9, 0.999), eps=1e-8,
-                                               weight_decay=0.01)
-        self.optimizer.zero_grad(set_to_none=True)
-        loss = self.training_loss(x, y)
-        loss.backward()
-        self.optimizer.step()
-        return loss.detach()
+    def make_optimizer(self, *, fused=None):
+        return torch.optim.AdamW(self.parameters(), lr=1e-4, betas=(0.9, 0.999), eps=1e-8,
+                                 weight_decay=0.01, fused=fused)

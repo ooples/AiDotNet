@@ -57,14 +57,15 @@ FAMILIES = {
 }
 # The signing step and the model-record verifier read these same scopes and batch sizes.
 PILOTS = json.loads((HERE.parents[1] / "tools/ModelDone/speed-sources.json").read_text(encoding="utf-8-sig"))["pilots"]
-PILOT_ROWS = {item["row"] for item in PILOTS.values()}
+PILOT_ROWS = {item["row"]: item for item in PILOTS.values()}
 if len(PILOT_ROWS) != len(PILOTS) or any(item["scope"] not in ("model", "stage") for item in PILOTS.values()):
     raise ValueError("Each pilot requires its own benchmark row and an explicit model or stage scope.")
-FAMILIES.update({item["row"]: {key: item[key] for key in ("family", "batch", "inference", "train_batches", "iterations")}
-                 for item in PILOTS.values()})
+# MODELS and "all" are the 19-row RTX qualification protocol. A pilot requires an explicit request.
 MODELS = CORE_MODELS + list(FAMILIES)
-# --models accepts these group names as well as row names.
-GROUPS = {"core": CORE_MODELS, "families": list(FAMILIES), "all": MODELS}
+if PILOT_ROWS.keys() & set(MODELS):
+    raise ValueError("A pilot cannot replace a qualification row.")
+SELECTABLE_MODELS = MODELS + list(PILOT_ROWS)
+GROUPS = {"core": CORE_MODELS, "families": list(FAMILIES), "all": MODELS, "pilots": list(PILOT_ROWS)}
 DEFAULT_LAUNCHES = 9
 # The PyTorch configurations AiDotNet is compared against. Each row's bar is the fastest of those run on its device.
 ARMS = {
@@ -535,7 +536,7 @@ def clock_lock_path(gpu_id):
 
 def row_arguments(model, smoke, batch_size=None, inference_batches=None):
     """The benchmark arguments for one row: the core rows' shared schedule, or a family row's own shape."""
-    spec = FAMILIES.get(model, {})
+    spec = FAMILIES.get(model, PILOT_ROWS.get(model, {}))
     batch = spec.get("batch", 64) if batch_size is None else batch_size
     inference = spec.get("inference", BATCHES) if inference_batches is None else inference_batches
     epochs, batches, iters, warm = (2, 2, 3, 1) if smoke else (3, spec.get("train_batches", 20), spec.get("iterations", 100), 10)
@@ -703,7 +704,7 @@ def summarize(rows, launches):
             torch_first_loss=losses.get("torch_first_loss"), torch_last_loss=losses.get("torch_last_loss"),
             sm_mhz_median=quantile(clocks, 0.5) if clocks else None,
             flags=";".join(sorted(flags))))
-    order = {m: i for i, m in enumerate(MODELS)}
+    order = {m: i for i, m in enumerate(SELECTABLE_MODELS)}
     summary.sort(key=lambda s: (s["device"] != "cuda", order.get(s["model"], 99), s["operation"] != "train", s["batch"]))
     return summary
 
@@ -1059,9 +1060,9 @@ def require_cpp_tools(parser, classical):
 def parse_arguments(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--devices", nargs="+", choices=["cuda", "cpu"], default=["cuda", "cpu"])
-    parser.add_argument("--models", nargs="+", choices=MODELS + list(GROUPS), default=["core"],
+    parser.add_argument("--models", nargs="+", choices=SELECTABLE_MODELS + list(GROUPS), default=["core"],
                         help="Rows or groups: core (the 11 original rows, the default), families (the A-6 rows: "
-                             + ", ".join(FAMILIES) + ") or all")
+                             + ", ".join(FAMILIES) + "), all (core and families), or pilots (opt-in)")
     parser.add_argument("--batch-size", type=int, help="Training batch size for a single explicitly selected model")
     parser.add_argument("--inference-batches", metavar="B1,B2,...",
                         help="Comma-separated inference batch sizes for a single explicitly selected model")
@@ -1111,7 +1112,10 @@ def parse_arguments(argv=None):
         if args.batch_size is not None and args.batch_size < 1:
             parser.error("--batch-size must be positive.")
         model = args.models[0]
-        if model in ("hifigan-v1", "gat", "faster-rcnn") and args.batch_size is not None and args.batch_size > 1:
+        single = model in PILOT_ROWS and PILOT_ROWS[model]["batch"] == 1
+        if model == "deep-coral" and args.batch_size is not None and args.batch_size < 31:
+            parser.error("Deep CORAL requires all 31 source classes in each training batch.")
+        if (single or model in ("hifigan-v1", "gat", "faster-rcnn")) and args.batch_size is not None and args.batch_size > 1:
             parser.error(f"{model} supports training only at batch size 1.")
         if args.inference_batches is not None:
             try:
@@ -1120,7 +1124,7 @@ def parse_arguments(argv=None):
                 parser.error("--inference-batches requires comma-separated integers.")
             if min(args.inference_batches) < 1 or len(set(args.inference_batches)) != len(args.inference_batches):
                 parser.error("--inference-batches requires distinct positive sizes.")
-            if model in ("gat", "faster-rcnn") and max(args.inference_batches) > 1:
+            if (single or model in ("gat", "faster-rcnn")) and max(args.inference_batches) > 1:
                 parser.error(f"{model} supports inference only at batch size 1.")
     if (args.slot_end is None) != (args.hold_file is None) or (args.slot_end and args.slot_end.tzinfo is None):
         parser.error("--slot-end needs an offset and --hold-file, and the other way round.")
@@ -1191,7 +1195,7 @@ def main():
         print(f"Results: {dest}", flush=True)
         info = dict(started=now(), models=args.models, devices=args.devices, launches=launches, smoke=args.smoke, common=common,
                     rowArguments={m: row_arguments(m, args.smoke, args.batch_size, args.inference_batches) for m in args.models},
-                    families={m: FAMILIES[m]["family"] for m in args.models if m in FAMILIES},
+                    families={m: spec["family"] for m in args.models if (spec := FAMILIES.get(m, PILOT_ROWS.get(m)))},
                     scale=scale, gpuClockLock=args.gpu_clock_lock,
                     threads=THREADS, referenceModels=[m for m in REFERENCE if m in args.models],
                     torchConfigurations={d: arms[d] for d in args.devices},

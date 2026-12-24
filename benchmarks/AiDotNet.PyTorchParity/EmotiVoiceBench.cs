@@ -118,7 +118,7 @@ internal sealed class EmotiVoiceBench : IBenchmarkModel
         }
         var loss = engine.TensorAdd(engine.TensorAdd(Loss(0), Loss(1)), engine.TensorAdd(Loss(2), Loss(3)));
         var gradients = tape.ComputeGradients(loss, _parameters);
-        float value = loss.AsSpan()[0];
+        float value = loss.ToArray()[0];
         _optimizer.Step(new TapeStepContext<float>(_parameters, gradients, value));
         LastLoss = value;
     }

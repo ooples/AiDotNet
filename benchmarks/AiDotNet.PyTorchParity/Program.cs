@@ -372,6 +372,8 @@ internal sealed class BenchmarkRunner(BenchmarkOptions options)
             var pilot = modelName.ToLowerInvariant() switch
             {
                 "deep-coral" => "DeepCoralClassifier",
+                "emoti-voice-style" => "emoti-voice-style (stage)",
+                "mask-gct-duration" => "mask-gct-duration (stage)",
                 "vevo-text-to-content-style" => "vevo-text-to-content-style (stage)",
                 "pheme-text-to-semantic" => "pheme-text-to-semantic (stage)",
                 "medical-sam2" => "MedicalSAM2",
@@ -687,6 +689,8 @@ internal sealed class AiDotNetTensorBackend(int seed, HifiBenchmarkFixture? hifi
         // + mean over nodes + Linear(64, 10). Input [B, 32 nodes, 16 features].
         "gcn" => new AiDotNetGcnModel(seed),
         "deep-coral" => new DeepCoralBench(seed),
+        "emoti-voice-style" => new EmotiVoiceBench(seed),
+        "mask-gct-duration" => new MaskGctBench(seed),
         "vevo-text-to-content-style" => new VevoBench(seed),
         "pheme-text-to-semantic" => new PhemeBench(seed),
         "medical-sam2" => new MedicalSam2Bench(seed),

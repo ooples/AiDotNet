@@ -38,10 +38,16 @@ class MaskGctBenchTests(unittest.TestCase):
         torch.testing.assert_close(torch.cat((durations[:4], durations[-4:])), expected, rtol=1e-5, atol=1e-6)
         self.assertAlmostEqual(durations.sum().item(), 51.72874586, delta=1e-4)
         model.train()
-        first = model.train_step(x, y)
-        second = model.train_step(x, y)
+        optimizer = model.make_optimizer()
+        losses = []
+        for _ in range(2):
+            optimizer.zero_grad(set_to_none=True)
+            loss = model.training_loss(x, y)
+            loss.backward()
+            optimizer.step()
+            losses.append(loss.detach())
         expected_losses = torch.tensor([5.09295273, 2.63507652])
-        torch.testing.assert_close(torch.stack((first, second)), expected_losses, rtol=1e-4, atol=1e-5)
+        torch.testing.assert_close(torch.stack(losses), expected_losses, rtol=1e-4, atol=1e-5)
 
 
 if __name__ == "__main__":

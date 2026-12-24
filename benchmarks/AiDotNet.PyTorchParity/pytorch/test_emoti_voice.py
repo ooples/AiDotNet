@@ -35,10 +35,16 @@ class EmotiVoiceBenchTests(unittest.TestCase):
         torch.testing.assert_close(torch.cat((pooled[0, :4], pooled[0, -4:])), expected, rtol=1e-4, atol=3e-5)
         self.assertAlmostEqual(pooled.double().square().sum().item(), 133.26484013, delta=0.003)
         model.train()
-        first = model.train_step(x, y)
-        second = model.train_step(x, y)
+        optimizer = model.make_optimizer()
+        losses = []
+        for _ in range(2):
+            optimizer.zero_grad(set_to_none=True)
+            loss = model.training_loss(x, y)
+            loss.backward()
+            optimizer.step()
+            losses.append(loss.detach())
         expected_losses = torch.tensor([4.71570873, 2.76871204])
-        torch.testing.assert_close(torch.stack((first, second)), expected_losses, rtol=1e-4, atol=1e-5)
+        torch.testing.assert_close(torch.stack(losses), expected_losses, rtol=1e-4, atol=1e-5)
 
 
 if __name__ == "__main__":

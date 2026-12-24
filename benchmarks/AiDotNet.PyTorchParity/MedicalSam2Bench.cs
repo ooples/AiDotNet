@@ -75,10 +75,8 @@ internal sealed class MedicalSam2Bench : IBenchmarkModel
     public void LoadSyntheticBatch(int batchSize)
     {
         if (batchSize != 1) throw new ArgumentOutOfRangeException(nameof(batchSize), "One image per set is required.");
-        var input = new Tensor<float>(new[] { 1, 3, Side, Side });
-        var mask = new Tensor<float>(new[] { 1, Side, Side });
-        var pixels = input.AsWritableSpan();
-        var labels = mask.AsWritableSpan();
+        var pixels = new float[3 * Side * Side];
+        var labels = new float[Side * Side];
         for (int i = 0; i < labels.Length; i++)
         {
             int y = i / Side, x = i % Side;
@@ -87,7 +85,7 @@ internal sealed class MedicalSam2Bench : IBenchmarkModel
             for (int c = 0; c < 3; c++)
                 pixels[c * labels.Length + i] = (((13 * x + 7 * y + 29 * c) & 127) + (inside ? 128 : 0)) / 256f;
         }
-        CurrentBatch = (input, mask);
+        CurrentBatch = (new Tensor<float>(pixels, [1, 3, Side, Side]), new Tensor<float>(labels, [1, Side, Side]));
     }
 
     public void Forward() => _lastMask = _model.Predict(CurrentBatch.Input);
@@ -98,7 +96,6 @@ internal sealed class MedicalSam2Bench : IBenchmarkModel
         {
             // Sam2Runtime.Train uses the same trainer and eager objective step, but draws
             // a random click from its own thresholded logits instead of replaying annotations.
-            using var scope = AiDotNet.Tensors.Helpers.TensorArena.Suspend();
             var frame = _model.Network.Normalize(CurrentBatch.Input);
             double[] mask = Array.ConvertAll(CurrentBatch.Label.ToArray(), x => (double)x);
             var initial = new Sam2Prompt<float>(

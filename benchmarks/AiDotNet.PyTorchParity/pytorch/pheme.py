@@ -65,5 +65,5 @@ class PhemeBench(nn.Module):
         logits = self(x)
         return F.cross_entropy(logits.flatten(0, 1), y.flatten())
 
-    def make_optimizer(self):
-        return torch.optim.SGD(self.parameters(), lr=1e-4)
+    def make_optimizer(self, *, fused=None):
+        return torch.optim.SGD(self.parameters(), lr=1e-4, fused=fused)

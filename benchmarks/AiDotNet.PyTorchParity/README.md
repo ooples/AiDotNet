@@ -23,6 +23,31 @@ python benchmarks/AiDotNet.PyTorchParity/run_matrix.py
 
 The full run takes several hours on a laptop. For a quick execution check, run `python benchmarks/AiDotNet.PyTorchParity/run_matrix.py --models cnn --devices cpu --smoke`. Smoke timings are not measurements.
 
+### Six opt-in pilot workloads
+
+All six pilots remain **unverified for speed**. Each row compares its own C# implementation and PyTorch counterpart using deterministic FP32 inputs, seed 1234 and production dimensions. Unit tests can use smaller fixtures for fast numerical checks. The benchmark always uses the dimensions below.
+
+| Matrix row | Measured workload | Coverage limit |
+| --- | --- | --- |
+| `deep-coral` | DeepCoralClassifier, 4,096 inputs → 32 hidden units → 31 classes. Each update uses 32 labeled source and 32 unlabeled target rows, with momentum SGD, classification loss and covariance alignment. | Fits one pair of synthetic domains. Training uses one continuous fit so optimizer and shuffle state survive the timing boundaries. Inference batches are 1, 8 and 32. |
+| `medical-sam2` | MedicalSAM2 Small on one 256×256 RGB image and one mask. Training uses the production loss, memory encoder, one fixed click and seven annotated corrections with plain SGD at 0.0001. Inference calls `Predict`. | The first frame starts with an empty bank. This excludes multi-frame attention and volume propagation. Drop path is off and both sides replay identical clicks to prevent threshold rounding from changing the workload. |
+| `pheme-text-to-semantic` | Pheme's six-encoder, six-decoder T5 stage with tied embeddings. Teacher-forced logits and cross-entropy on 16 source IDs and 16 semantic IDs. | Stage only. Excludes the acoustic model, codec and end-to-end synthesis. |
+| `vevo-text-to-content-style` | Vevo's 12-layer, 1,920-wide Llama stage. Teacher-forced logits and causal loss on 16 source IDs and 16 content-style IDs plus boundary markers. | Stage only. Excludes voice conditioning, acoustic prediction and waveform decoding. |
+| `mask-gct-duration` | MaskGCT's 12-layer, 768-wide duration predictor with 64 synthetic phone IDs, a 16-position prompt and four midpoint integration steps. Flow loss at fixed time 0.5 with AdamW at 0.0001 and no warmup. | Stage only. Excludes semantic and acoustic prediction and decoding. |
+| `emoti-voice-style` | EmotiVoice's 12-layer SimBERT style encoder and pooler over 64 token IDs. Training sums four classification losses and applies Adam at 0.0000125. | Stage only. Encoder dropout is disabled and the pooled vector uses a fixed inverted dropout mask. Excludes acoustic and vocoder stages. |
+
+The five single-image or single-sequence APIs take batch 1. Pheme and Vevo use SGD at 0.0001 with global gradient norm clipping at 1. All four speech-model rows use synthetic numerical tensors without producing audio. They require separate end-to-end workloads and their own signed GPU checks before any full-model verification.
+
+Install the versions in [pytorch/requirements.txt](pytorch/requirements.txt), including `transformers==5.24.1`. To exercise one row from the repository root, substitute its matrix name in this CPU smoke command.
+
+```shell
+python benchmarks/AiDotNet.PyTorchParity/run_matrix.py --models deep-coral --devices cpu --torch-configurations torch-compile --smoke
+```
+
+`--models pilots` selects all six. The `core`, `families` and `all` groups retain the existing 19-row qualification protocol. Vevo alone has 743,303,040 trainable parameters. Allow space for gradients and temporary buffers in addition to weights.
+
+[The shared manifest](../../tools/ModelDone/speed-sources.json) specifies each row's source dependencies, schedule and scope. Only DeepCoralClassifier and the MedicalSAM2 single-image workload have model-level rows. The speed slot requires nine clean CUDA launches of the exact training and inference batches, matching parameter counts and paired first and last losses, followed by the normal signing and model-record checks. CPU runs, smoke timings and stage measurements cannot promote a model. Each model's verification record stays unchanged until its own evidence passes.
+
 ### What it measures
 
 For one explicitly named model, set the training batch with `--batch-size` and the inference batches with `--inference-batches`. For example, `python benchmarks/AiDotNet.PyTorchParity/run_matrix.py --models mobilenetv2 --devices cuda --batch-size 32 --inference-batches 1,8,32` measures both frameworks with those sizes. Each omitted option keeps the model's usual sizes. Resuming or summarizing uses the sizes saved in `protocol.json`.

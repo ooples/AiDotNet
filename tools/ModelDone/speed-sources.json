@@ -19,6 +19,23 @@
     "benchmarks/AiDotNet.PyTorchParity/*.py"
   ],
   "models": {
+    "EmotiVoice": [
+      "src/TextToSpeech/StyleEmotion/EmotiVoice*.cs",
+      "src/NeuralNetworks/BertNetwork.cs",
+      "src/TextToSpeech/StyleEmotion/StyleTtsModules.cs",
+      "src/TextToSpeech/CodecBased/SoundStormConformer.cs",
+      "src/Models/Options/Adam*OptimizerOptions.cs",
+      "benchmarks/AiDotNet.PyTorchParity/pytorch/emoti_voice.py",
+      "benchmarks/AiDotNet.PyTorchParity/pytorch/pilot_weights.py"
+    ],
+    "MaskGCT": [
+      "src/TextToSpeech/FlowDiffusion/MaskGct*.cs",
+      "src/TextToSpeech/FlowDiffusion/MaskGCT*.cs",
+      "src/TextToSpeech/CodecBased/SoundStormConformer.cs",
+      "src/Models/Options/Adam*OptimizerOptions.cs",
+      "benchmarks/AiDotNet.PyTorchParity/pytorch/mask_gct.py",
+      "benchmarks/AiDotNet.PyTorchParity/pytorch/pilot_weights.py"
+    ],
     "Vevo": [
       "src/TextToSpeech/CodecBased/Vevo*.cs",
       "src/TextToSpeech/CodecBased/SoundStormConformer.cs",
@@ -111,6 +128,28 @@
       "row": "vevo-text-to-content-style",
       "scope": "stage",
       "family": "Vevo text-to-content-style (stage)",
+      "batch": 1,
+      "inference": [
+        1
+      ],
+      "train_batches": 5,
+      "iterations": 10
+    },
+    "AiDotNet.TextToSpeech.FlowDiffusion.MaskGCT`1": {
+      "row": "mask-gct-duration",
+      "scope": "stage",
+      "family": "MaskGCT duration predictor (stage)",
+      "batch": 1,
+      "inference": [
+        1
+      ],
+      "train_batches": 5,
+      "iterations": 10
+    },
+    "AiDotNet.TextToSpeech.StyleEmotion.EmotiVoice`1": {
+      "row": "emoti-voice-style",
+      "scope": "stage",
+      "family": "EmotiVoice style encoder (stage)",
       "batch": 1,
       "inference": [
         1

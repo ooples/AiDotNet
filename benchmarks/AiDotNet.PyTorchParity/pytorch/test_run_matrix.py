@@ -112,6 +112,9 @@ class ScheduleTests(unittest.TestCase):
             ["--models", "cnn", "vit", "--batch-size", "32"], ["--models", "vit", "--batch-size", "0"],
             *[["--models", model, "--batch-size", "2"] for model in ("hifigan-v1", "gat", "faster-rcnn")],
             ["--models", "faster-rcnn", "--inference-batches", "1,2"],
+            ["--models", "deep-coral", "--batch-size", "30"],
+            *[["--models", name, option, "2"] for name in rm.PILOT_ROWS if name != "deep-coral"
+              for option in ("--batch-size", "--inference-batches")],
             *[["--models", "vit", "--inference-batches", value] for value in ("1,1", "1,0", "1,x", "")],
             *[["--models", "cnn", "--batch-size", "32", mode, "."] for mode in ("--resume", "--summarize", "--scale")],
             ["--models", "cnn", "--batch-size", "32", "--classical"],
@@ -144,7 +147,22 @@ class ScheduleTests(unittest.TestCase):
         self.assertEqual(rm.DEFAULT_LAUNCHES, 9)
 
 
-class DeepCoralTests(unittest.TestCase):
+class PilotTests(unittest.TestCase):
+    def test_pilot_group_leaves_the_rtx_qualification_protocol_unchanged(self):
+        self.assertEqual(19, len(rm.GROUPS["all"]))
+        self.assertEqual(list(rm.PILOT_ROWS), rm.GROUPS["pilots"])
+        self.assertTrue(set(rm.PILOT_ROWS).isdisjoint(rm.GROUPS["all"]))
+        self.assertEqual([], rm.uncovered_pairs(["cpu", "cuda"], rm.GROUPS["pilots"], list(rm.ARMS)))
+
+    def test_each_single_sequence_or_image_row_uses_its_own_schedule(self):
+        for row in ("medical-sam2", "pheme-text-to-semantic", "vevo-text-to-content-style",
+                    "mask-gct-duration", "emoti-voice-style"):
+            with self.subTest(row=row):
+                self.assertIn(row, rm.PILOT_ROWS)
+                self.assertEqual(rm.schedule(rm.row_arguments(row, smoke=False)),
+                                 (3, 5, [("train", 1), ("inference", 1)]))
+                self.assertNotIn(row, rm.CROSS_ENTROPY_MODELS)
+
     def test_default_fit_has_one_full_batch_per_update_and_both_domains(self):
         self.assertEqual(rm.schedule(rm.row_arguments("deep-coral", smoke=False)), (
             3, 20, [("train", 32), ("inference", 1), ("inference", 8), ("inference", 32)]))
@@ -156,7 +174,6 @@ class DeepCoralTests(unittest.TestCase):
         self.assertNotIn("objective-mismatch", rm.summarize(rows, 9)[0]["flags"])
         rows[-1]["last_loss"] = 1.1
         self.assertIn("objective-mismatch", rm.summarize(rows, 9)[0]["flags"])
-
 
     def test_one_changed_weight_count_in_a_later_launch_invalidates_a_pilot(self):
         rows = (launch_rows("medical-sam2", "aidotnet", [1] * 9, batch=1)

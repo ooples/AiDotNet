@@ -268,7 +268,11 @@ class TransformerClassifier(nn.Module):
 # default resetAfter: true). nn.GRU also carries a recurrent bias b_hh; AiDotNet's GRULayer has one bias per gate.
 GRU_NOTE = ("Same reset-after recurrence and weight shapes; nn.GRU has a second (recurrent) bias per gate that "
             "AiDotNet's GRULayer folds into one, so a timing comparison rather than bitwise parity.")
+PILOT_MODELS = ("deep-coral", "medical-sam2", "pheme-text-to-semantic", "vevo-text-to-content-style",
+                "mask-gct-duration", "emoti-voice-style")
 MODEL_NOTES = {
+    "emoti-voice-style": "Only the production SimBERT style encoder and four classifiers. Synthetic IDs. No full-model receipt.",
+    "mask-gct-duration": "Only the production duration predictor, full 768x12 widths and four midpoint steps on synthetic numbers. No full-model receipt.",
     "vevo-text-to-content-style": "Only the production text-to-content-style stage. Teacher-forced numeric ID logits and causal loss with SGD. No full-model receipt.",
     "pheme-text-to-semantic": "Only the production T5 text-to-semantic stage on synthetic IDs. SGD with global clipping. No full-model receipt.",
     "medical-sam2": "Medical SAM 2 Small on one image. Seven annotated refinements and SGD. This row excludes volume propagation.",
@@ -1983,6 +1987,12 @@ def make_model(name: str) -> tuple[nn.Module, tuple[int, ...]]:
     if name == "vevo-text-to-content-style":
         from vevo import VevoBench
         return VevoBench(torch.initial_seed()), (32,)
+    if name == "mask-gct-duration":
+        from mask_gct import MaskGctBench
+        return MaskGctBench(torch.initial_seed()), (64, 3)
+    if name == "emoti-voice-style":
+        from emoti_voice import EmotiVoiceBench
+        return EmotiVoiceBench(torch.initial_seed()), (64,)
     if name == "deep-coral":
         from deep_coral import DeepCoral, FEATURES
         return DeepCoral(torch.initial_seed()), (FEATURES,)
@@ -2084,6 +2094,7 @@ def benchmark_training(model: nn.Module, shape: tuple[int, ...], device: torch.d
     if model_name == "deep-coral":
         model.prepare_fit(batch_size, device, fused=optimizer_impl == "fused")
     optimizer = (None if hasattr(model, "train_step")
+                 else model.make_optimizer(**adamw_options) if model_name in PILOT_MODELS
                  else model.make_optimizer() if hasattr(model, "make_optimizer")
                  else torch.optim.AdamW(model.parameters(), **getattr(model, "optimizer_settings", {"lr": 1e-3}), **adamw_options))
     epoch_seconds: list[float] = []
@@ -2370,7 +2381,7 @@ def _run(args: argparse.Namespace) -> dict[str, object]:
         dataset = scale_data.ScaleDataset(args.data)
     for name in [item.strip() for item in args.models.split(",") if item.strip()]:
         mark_phase(name, "construction")
-        if name in ("deep-coral", "vevo-text-to-content-style", "pheme-text-to-semantic", "medical-sam2",) and (args.precision != "fp32" or not 0 <= args.seed <= 2147483647):
+        if name in PILOT_MODELS and (args.precision != "fp32" or not 0 <= args.seed <= 2147483647):
             raise ValueError(f"{name} requires FP32 and a nonnegative 32-bit seed")
         model, shape = make_model(name)
         model.to(device)

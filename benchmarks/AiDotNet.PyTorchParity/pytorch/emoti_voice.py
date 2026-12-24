@@ -59,7 +59,6 @@ class EmotiVoiceBench(nn.Module):
         self.encoder = nn.ModuleDict({"layer": nn.ModuleList(_BertLayer(width, heads, intermediate) for _ in range(layers))})
         self.pooler = nn.Linear(width, width)
         self.heads = nn.ModuleList(nn.Linear(width, n) for n in self.classes)
-        self.optimizer = None
         # Deterministic replay: no encoder dropout, one shared fixed inverted mask at the classifier input.
         mask = values(seed, "pooled-mask", (1, width), 1.0 / 65536)
         self.register_buffer("classifier_mask", torch.where(mask < -0.4, 0.0, 1 / 0.9))
@@ -94,11 +93,5 @@ class EmotiVoiceBench(nn.Module):
         p, s, e, m = [F.cross_entropy(head(pooled), labels[:, i]) for i, head in enumerate(self.heads)]
         return (p + s) + (e + m)
 
-    def train_step(self, x, y):
-        if self.optimizer is None:
-            self.optimizer = torch.optim.Adam(self.parameters(), lr=1.25e-5, betas=(0.5, 0.9), eps=1e-8)
-        self.optimizer.zero_grad(set_to_none=True)
-        loss = self.training_loss(x, y)
-        loss.backward()
-        self.optimizer.step()
-        return loss.detach()
+    def make_optimizer(self, *, fused=None):
+        return torch.optim.Adam(self.parameters(), lr=1.25e-5, betas=(0.5, 0.9), eps=1e-8, fused=fused)

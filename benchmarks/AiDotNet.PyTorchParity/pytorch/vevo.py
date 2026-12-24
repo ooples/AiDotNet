@@ -58,5 +58,5 @@ class VevoBench(nn.Module):
         scores = logits[:, TOKENS + 1:-1]
         return F.cross_entropy(scores.reshape(-1, scores.shape[-1]), labels.reshape(-1))
 
-    def make_optimizer(self):
-        return torch.optim.SGD(self.parameters(), lr=1e-4)
+    def make_optimizer(self, *, fused=None):
+        return torch.optim.SGD(self.parameters(), lr=1e-4, fused=fused)

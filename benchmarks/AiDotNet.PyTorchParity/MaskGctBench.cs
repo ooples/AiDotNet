@@ -111,7 +111,7 @@ internal sealed class MaskGctBench : IBenchmarkModel
         using var tape = new GradientTape<float>();
         var loss = _predictor.Loss(ids, durations, Prompt, 0.5, noise);
         var gradients = tape.ComputeGradients(loss, _parameters);
-        float value = loss.AsSpan()[0];
+        float value = loss.ToArray()[0];
         _optimizer.Step(new TapeStepContext<float>(_parameters, gradients, value));
         LastLoss = value;
     }

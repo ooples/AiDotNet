@@ -102,6 +102,7 @@ def receipt(model, directory):
         spec = run_matrix.PILOTS[model]
         expected = {("train", spec["batch"]), *(("inference", n) for n in spec["inference"])}
         if (info.get("devices") != ["cuda"] or any(r["device"] != "cuda" for r in rows)
+                or info.get("rowArguments", {}).get(spec["row"]) != run_matrix.row_arguments(spec["row"], smoke=False)
                 or len(measurements) != len(expected)
                 or any(item["row"] != spec["row"] or item["launches"] != run_matrix.DEFAULT_LAUNCHES for item in measurements)
                 or {(item["operation"], item["batch"]) for item in measurements} != expected):
