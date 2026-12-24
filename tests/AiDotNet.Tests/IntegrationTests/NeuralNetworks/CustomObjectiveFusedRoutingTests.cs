@@ -246,11 +246,16 @@ public class CustomObjectiveFusedRoutingTests
         Assert.Equal(reaches ? 0 : 2, log.StepsOfTrainingWithoutGradient);
     }
 
-    /// <summary>One rank whose loss reaches a weight is enough, and every rank records the same answer.</summary>
+    /// <summary>
+    /// One rank whose loss reaches a weight is enough, and every rank records the same answer. The gradients are zero in every
+    /// case, and a compiled plan holds zeros for a weight its loss does not reach as well.
+    /// </summary>
     [Theory(Timeout = 120000)]
-    [InlineData(true)]
-    [InlineData(false)]
-    public async System.Threading.Tasks.Task DistributedSteps_AgreeOnWhetherTheLossReachesAWeight(bool reachesOnTheSecondRank)
+    [InlineData(true, false)]
+    [InlineData(false, false)]
+    [InlineData(true, true)]
+    [InlineData(false, true)]
+    public async System.Threading.Tasks.Task DistributedSteps_AgreeOnWhetherTheLossReachesAWeight(bool reachesOnTheSecondRank, bool compiled)
     {
         await System.Threading.Tasks.Task.Yield();
         string session = "reach_" + Guid.NewGuid().ToString("N");
@@ -261,17 +266,31 @@ public class CustomObjectiveFusedRoutingTests
             {
                 backends[rank].Initialize();
                 using var coordinator = new DistributedTapeCoordinator<float>(backends[rank], DistributedStrategy.DDP);
-                var model = new ObjectiveNetwork(NewOptimizer());
+                bool reaches = rank == 1 && reachesOnTheSecondRank;
+                var model = new ObjectiveNetwork(NewOptimizer(), new ZeroGradientLoss(reaches));
                 model.Predict(Batch(0, 4, 6, 1.0));
                 model.DistributedCoordinator = coordinator;
+                var options = AiDotNet.Tensors.Engines.Optimization.TensorCodecOptions.Current;
+                bool saved = options.EnableCompilation;
                 try
                 {
+                    options.EnableCompilation = compiled;
                     var log = EagerTrainingLog.Collect();
                     for (int s = 0; s < 2; s++)
-                        model.SummedStep(Batch(s, 4, 6, 1.0), Batch(s + 100, 4, 2, 0.5), rank == 1 && reachesOnTheSecondRank);
+                    {
+                        var (x, y) = (Batch(s, 4, 6, 1.0), Batch(s + 100, 4, 2, 0.5));
+                        if (compiled) model.Train(x, y);
+                        else model.SummedStep(x, y, reaches);
+                    }
+
+                    Assert.True(!compiled || log.StepCount == 0, $"{log.StepCount} steps ran on the eager tape: {log.Reason}");
                     return log.StepsOfTrainingWithoutGradient;
                 }
-                finally { model.DistributedCoordinator = null; }
+                finally
+                {
+                    options.EnableCompilation = saved;
+                    model.DistributedCoordinator = null;
+                }
             })).ToArray();
             int[] withoutGradient = await System.Threading.Tasks.Task.WhenAll(ranks);
             int expected = reachesOnTheSecondRank ? 0 : 2;

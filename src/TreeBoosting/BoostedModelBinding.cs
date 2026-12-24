@@ -118,7 +118,8 @@ internal static class BoostedModelBinding
                 nodes.Add(made);
                 if (node.Left is null && node.Right is null) return index;
                 if (node.Left is not { } left || node.Right is not { } right) throw Broken("holds a split with one side");
-                if (node.FeatureIndex < 0 || node.FeatureIndex >= edges.Length || edges[node.FeatureIndex] is not { } of)
+                if (node.FeatureIndex < 0 || node.FeatureIndex >= edges.Length || edges[node.FeatureIndex] is not { } of
+                    || (!classifier && of.Length == 0)) // a missing vector is read as an empty one; the regressor never split a feature without edges
                     throw Broken($"splits on feature {node.FeatureIndex}, for which it holds no bins");
                 if (node.BinThreshold < 0) throw Broken($"holds the bin threshold {node.BinThreshold}");
                 bool all = node.BinThreshold >= of.Length;

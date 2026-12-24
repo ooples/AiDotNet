@@ -290,6 +290,28 @@ public class TreeRegressionReferenceTests
         Assert.Contains(reason, error.Message);
     }
 
+    /// <summary>The first feature's bins are missing: every row used to go left at its splits.</summary>
+    [Fact]
+    public void A_histogram_boosting_regressor_of_0_236_1_without_a_features_bins_is_refused()
+    {
+        byte[] file = Unzip(Reference.Value.Released["HistGradientBoostingRegression"].File);
+        byte[] name = System.Text.Encoding.UTF8.GetBytes("HistGradientBoostingRegression._binThresholds");
+        int at = Enumerable.Range(0, file.Length - name.Length).First(i => file.AsSpan(i, name.Length).SequenceEqual(name))
+            + name.Length + sizeof(int);
+        Assert.Equal(2, BitConverter.ToInt32(file, at));
+
+        // [2, n0, values, n1, values] becomes [2, -1, n0 + n1, values, values], which has the same length.
+        int first = at + sizeof(int), n0 = BitConverter.ToInt32(file, first);
+        int second = first + sizeof(int) + n0 * sizeof(double), n1 = BitConverter.ToInt32(file, second);
+        byte[] values = file.Skip(first + sizeof(int)).Take(n0 * sizeof(double)).ToArray();
+        BitConverter.GetBytes(-1).CopyTo(file, first);
+        BitConverter.GetBytes(n0 + n1).CopyTo(file, first + sizeof(int));
+        values.CopyTo(file, first + 2 * sizeof(int));
+
+        var error = Assert.Throws<InvalidDataException>(() => CreateReleased("HistGradientBoostingRegression").Deserialize(file));
+        Assert.Contains("for which it holds no bins", error.Message);
+    }
+
     /// <summary>The refusal comes while the file is read; the model used to lose its training targets by then.</summary>
     [Fact]
     public async Task A_quantile_forest_that_refuses_a_file_of_0_236_1_still_predicts()

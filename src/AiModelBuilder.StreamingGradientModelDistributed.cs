@@ -238,22 +238,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             }
 
             Vector<T> runningSum = gradientSum ?? new Vector<T>(parameterCount);
-            for (int turn = 0; turn < distBackend.WorldSize; turn++)
-            {
-                if (turn == distBackend.Rank)
-                {
-                    foreach (var (gradient, loss) in evaluated)
-                    {
-                        runningSum = runningSum.Add(gradient);
-                        lossSum = AddLossScalars(lossSum, loss);
-                    }
-                }
-
-                (runningSum, lossSum, state.AnyGradient) =
-                    BroadcastRunningSums(distBackend, turn, runningSum, lossSum, state.AnyGradient);
-            }
-
-            gradientSum = runningSum;
+            (gradientSum, lossSum, state.AnyGradient) =
+                AddInRankOrder(distBackend, evaluated, runningSum, lossSum, state.AnyGradient);
         }
         else
         {
@@ -294,6 +280,36 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         IGradientPresenceSource { LastGradientRuns: { } runs } => runs.Any(run => run.HasGradient),
         _ => true,
     };
+
+    /// <summary>
+    /// Adds every rank's samples to the running sums in rank order. <paramref name="reachedHere"/> is what this rank saw:
+    /// it joins the shared answer on the rank's own turn, since the turns before it overwrite the shared one.
+    /// </summary>
+    internal static (Vector<T> GradientSum, T LossSum, bool AnyGradient) AddInRankOrder(
+        DistributedTraining.ICommunicationBackend<T> backend,
+        IReadOnlyList<(Vector<T> Gradient, T Loss)> evaluated,
+        Vector<T> gradientSum,
+        T lossSum,
+        bool reachedHere)
+    {
+        bool anyGradient = false;
+        for (int turn = 0; turn < backend.WorldSize; turn++)
+        {
+            if (turn == backend.Rank)
+            {
+                anyGradient = anyGradient || reachedHere;
+                foreach (var (gradient, loss) in evaluated)
+                {
+                    gradientSum = gradientSum.Add(gradient);
+                    lossSum = AddLossScalars(lossSum, loss);
+                }
+            }
+
+            (gradientSum, lossSum, anyGradient) = BroadcastRunningSums(backend, turn, gradientSum, lossSum, anyGradient);
+        }
+
+        return (gradientSum, lossSum, anyGradient);
+    }
 
     /// <summary>
     /// Hands the running gradient and loss sums, and whether any gradient reached a weight so far, from the rank whose
