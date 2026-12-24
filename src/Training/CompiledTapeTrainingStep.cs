@@ -3248,6 +3248,8 @@ public static partial class CompiledTapeTrainingStep<T>
             distNet.SetLastLossFromStepper(globalLossT);
             distCoord.BeginBackwardStep(parameters, rankWeight);
 
+            // Before the exchange, which can scale and reduce the plan's gradients in place.
+            bool reaches = LossReachesAWeight(distCoord, plan, parameters, input, target, forward, computeLoss);
             var gradMap = PopulateDistributedPlanGradients(distCoord, parameters, plan.Gradients);
             distNet.MarkDistributedMutationStarted();
             bool stepped = distCoord.SynchronizeUnscaleClipAndStep(
@@ -3260,7 +3262,8 @@ public static partial class CompiledTapeTrainingStep<T>
                 regularizeGradients: null,
                 distNet.MaxGradNormValue,
                 ctx => ApplyCompiledSgdContextUpdate(ctx, learningRate, engine),
-                distNet.InvalidateLayerWeightCaches);
+                distNet.InvalidateLayerWeightCaches,
+                reaches);
             if (stepped)
                 distNet.FinalizeDistributedStepPostUpdate(null);
 
@@ -3354,6 +3357,7 @@ public static partial class CompiledTapeTrainingStep<T>
                 lossValue = RunDistributedCompiledUpdate(distNet, distCoord, idlePlan, parameters, eagerOptimizer,
                     fusedConfig, mixedPrecision, maxGradNorm, localTokens: 0, verifyDistributedReplay, distributedEagerReplayLoss,
                     distributedReplayTolerance, onGradients);
+                distCoord.RecordWhetherAWeightWasReached(reachedHere: false);
                 CurrentState.planOptimizerStep = -2;
                 _fusedStepCount++;
                 return true;
@@ -3477,6 +3481,8 @@ public static partial class CompiledTapeTrainingStep<T>
                     lossValue = RunDistributedCompiledUpdate(distNet, distCoord, plan, parameters, eagerOptimizer,
                         fusedConfig, mixedPrecision, maxGradNorm, tokens, verifyDistributedReplay, distributedEagerReplayLoss,
                         distributedReplayTolerance, onGradients);
+                    distCoord.RecordWhetherAWeightWasReached(
+                        LossReachesAWeight(distCoord, plan, parameters, input, target, forward, computeLoss));
                     _configuredPlan = plan;
                     CurrentState.planOptimizerStep = -2;
                     _fusedStepCount++;
@@ -3510,6 +3516,8 @@ public static partial class CompiledTapeTrainingStep<T>
             distNet.SetLastLossFromStepper(globalLossT);
             distCoord.BeginBackwardStep(parameters, rankWeight);
 
+            // Before the exchange, which can scale and reduce the plan's gradients in place.
+            bool reaches = LossReachesAWeight(distCoord, plan, parameters, input, target, forward, computeLoss);
             var gradMap = PopulateDistributedPlanGradients(distCoord, parameters, plan.Gradients);
             distNet.MarkDistributedMutationStarted();
             bool stepped = distCoord.SynchronizeUnscaleClipAndStep(
@@ -3522,7 +3530,8 @@ public static partial class CompiledTapeTrainingStep<T>
                 distNet.GetDistributedOptimizerRegularizer(eagerOptimizer),
                 maxGradNorm,
                 ctx => distNet.ExecuteDistributedOptimizerContextStep(ctx, eagerOptimizer, parameters),
-                distNet.InvalidateLayerWeightCaches);
+                distNet.InvalidateLayerWeightCaches,
+                reaches);
             if (stepped)
                 distNet.FinalizeDistributedStepPostUpdate(eagerOptimizer);
 
@@ -3767,6 +3776,27 @@ public static partial class CompiledTapeTrainingStep<T>
         Array.Copy(targetShape, 0, compositeKey, inputShape.Length + 1, targetShape.Length);
         CurrentState.cachedCompositeShapeKey = compositeKey;
         return compositeKey;
+    }
+
+    // A plan has a buffer of zeros for a weight its loss does not reach, so only the eager tape can tell that from a zero
+    // gradient. Asked only while no rank has reached a weight and every gradient of this step is zero.
+    private static bool LossReachesAWeight(
+        DistributedTraining.DistributedTapeCoordinator<T> distCoord,
+        ICompiledTrainingPlan<T> plan,
+        Tensor<T>[] parameters,
+        Tensor<T> input,
+        Tensor<T> target,
+        Func<Tensor<T>, Tensor<T>> forward,
+        Func<Tensor<T>, Tensor<T>, Tensor<T>> computeLoss)
+    {
+        if (distCoord.AGradientReachedAWeight) return true;
+        if (plan.Gradients is { } planned && FusedTrainingSession<T>.AnyGradientNonZero(planned)) return true;
+
+        using var noDraws = CompiledStepRandom<T>.SuppressDraws();
+        using var tape = new AiDotNet.Tensors.Engines.Autodiff.GradientTape<T>();
+        var loss = computeLoss(forward(input), target);
+        var gradients = tape.ComputeGradients(loss, parameters);
+        return parameters.Any(gradients.ContainsKey);
     }
 
     private static Dictionary<Tensor<T>, Tensor<T>> PopulateDistributedPlanGradients(

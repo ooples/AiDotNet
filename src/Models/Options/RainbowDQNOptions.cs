@@ -1,110 +1,150 @@
-using AiDotNet.Interfaces;
-using AiDotNet.LinearAlgebra;
+using AiDotNet.Attributes;
 using AiDotNet.LossFunctions;
-using AiDotNet.ReinforcementLearning.Agents;
 
 namespace AiDotNet.Models.Options;
 
-/// <summary>
-/// Configuration options for Rainbow DQN agent.
-/// </summary>
+/// <summary>Configures the components of a Rainbow deep Q-network.</summary>
 /// <typeparam name="T">The numeric type used for calculations.</typeparam>
 /// <remarks>
-/// Rainbow DQN combines six extensions to DQN:
-/// 1. Double Q-learning: Reduces overestimation bias
-/// 2. Dueling networks: Separates value and advantage streams
-/// 3. Prioritized replay: Samples important experiences more frequently
-/// 4. Multi-step learning: Uses n-step returns for better credit assignment
-/// 5. Distributional RL: Learns full distribution of returns (C51)
-/// 6. Noisy networks: Parameter noise for exploration
+/// <para><b>For Beginners:</b> Rainbow combines Double Q-learning, dueling streams, prioritized replay, multi-step
+/// returns, a distribution over possible returns and noisy weights for exploration.</para>
+/// <para><b>Architecture:</b> The shared layer and the hidden layer in each stream have 128 units each by default. The
+/// distributional head predicts 51 probabilities per action.</para>
+/// <para><b>Reference:</b> Hessel et al. (2018), Rainbow: Combining Improvements in Deep Reinforcement Learning, Table
+/// 1.</para>
 /// </remarks>
-public class RainbowDQNOptions<T> : ReinforcementLearningOptions<T>
+[PaperDefault(nameof(LearningRate), 6.25e-05, Source = "Hessel et al. 2018, Table 1")]
+[PaperDefault(nameof(WarmupSteps), 20000, Source = "Hessel et al. 2018, Table 1: 80K frames of 4 steps")]
+[PaperDefault(nameof(TargetUpdateFrequency), 8000, Source = "Hessel et al. 2018, Table 1: 32K frames of 4 steps")]
+[PaperDefault(nameof(NoisyNetSigma), 0.5, Source = "Hessel et al. 2018, Table 1")]
+[PaperDefault(nameof(PriorityAlpha), 0.5, Source = "Hessel et al. 2018, Table 1")]
+[PaperDefault(nameof(PriorityBeta), 0.4, Source = "Hessel et al. 2018, Table 1")]
+[PaperDefault(nameof(NSteps), 3, Source = "Hessel et al. 2018, Table 1")]
+[PaperDefault(nameof(NumAtoms), 51, Source = "Hessel et al. 2018, Table 1")]
+[PaperDefault(nameof(VMin), -10.0, Source = "Hessel et al. 2018, Table 1")]
+[PaperDefault(nameof(VMax), 10.0, Source = "Hessel et al. 2018, Table 1")]
+public class RainbowDQNOptions<T> : DeepQOptions<T>
 {
-    /// <summary>Number of features in one observation of the environment state.</summary>
-    public int StateSize { get; init; }
-    /// <summary>Number of discrete actions, or the dimension of the action vector for a continuous action space.</summary>
-    public int ActionSize { get; init; }
-    /// <summary>Whether to explore with noisy linear layers instead of epsilon-greedy.</summary>
-    public bool UseNoisyNetworks { get; init; } = true;
+    /// <summary>Initializes the options with the paper's values (Hessel et al. 2018, Table 1), counted in agent steps.</summary>
+    public RainbowDQNOptions()
+    {
+        LearningRate = MathHelper.GetNumericOperations<T>().FromDouble(0.0000625);
+        LossFunction = new HuberLoss<T>();
+        SumLossOverBatch = false;
+        MaxGradientNorm = 10.0;
+        WarmupSteps = 20_000;
+        TargetUpdateFrequency = 8_000;
+        EpsilonEnd = 0.01;
+        EpsilonDecaySteps = 62_500;
+        UsePrioritizedReplay = true;
+        PriorityAlpha = 0.5;
+        PriorityBetaSteps = 50_000_000;
+    }
 
-    // Dueling network architecture
-    /// <summary>Hidden layer sizes of the shared trunk that feeds both streams.</summary>
-    public List<int> SharedLayers { get; init; } = new List<int> { 128 };
+    /// <summary>Copies every option from <paramref name="other"/>.</summary>
+    public RainbowDQNOptions(RainbowDQNOptions<T> other) : base(other)
+    {
+        UseNoisyNetworks = other.UseNoisyNetworks;
+        NoisyNetSigma = other.NoisyNetSigma;
+        SharedLayers = new List<int>(other.SharedLayers);
+        ValueStreamLayers = new List<int>(other.ValueStreamLayers);
+        AdvantageStreamLayers = new List<int>(other.AdvantageStreamLayers);
+        SharedGradientScale = other.SharedGradientScale;
+        NSteps = other.NSteps;
+        UseDistributional = other.UseDistributional;
+        NumAtoms = other.NumAtoms;
+        VMin = other.VMin;
+        VMax = other.VMax;
+    }
 
     /// <summary>
-    /// Gets or sets the widths of the value stream's hidden ReLU layers, between the shared trunk and V(s).
+    /// Whether the agent explores through noise in the weights of both streams instead of random actions. The epsilon
+    /// settings then have no effect, as in the paper, where epsilon is 0.
     /// </summary>
-    /// <value>One width per hidden layer, in order; empty for a value head straight off the trunk. Default: { 128 }.</value>
+    /// <value>Defaults to <see langword="true"/>.</value>
     /// <remarks>
-    /// <para>The dueling network (Wang et al. 2016, Fig. 1) gives the value and advantage streams their own fully
-    /// connected layers after the shared trunk. With distributional RL the value stream ends in one output per atom.</para>
-    /// <para><b>For Beginners:</b> How big the part of the network is that judges "how good is this state".</para>
+    /// <para><b>For Beginners:</b> The agent explores by varying network weights. Turn this off to use the epsilon
+    /// schedule for random actions.</para>
     /// </remarks>
-    public List<int> ValueStreamLayers { get; init; } = new List<int> { 128 };
+    public bool UseNoisyNetworks { get; set; } = true;
 
-    /// <summary>
-    /// Gets or sets the widths of the advantage stream's hidden ReLU layers, between the shared trunk and A(s, a).
-    /// </summary>
-    /// <value>One width per hidden layer, in order; empty for an advantage head straight off the trunk. Default: { 128 }.</value>
+    /// <summary>The initial noise scale sigma_0 of the noisy layers.</summary>
+    /// <value>Defaults to 0.5.</value>
     /// <remarks>
-    /// <para>The advantage stream (Wang et al. 2016, Fig. 1) is combined with the value stream as
-    /// Q = V + (A − mean over actions of A); with distributional RL the mean is taken per atom.</para>
-    /// <para><b>For Beginners:</b> How big the part of the network is that judges "how much better is each action
-    /// than average".</para>
+    /// <para><b>For Beginners:</b> This sets how much the noisy weights can vary at the start of training. A larger
+    /// scale produces more exploration.</para>
     /// </remarks>
-    public List<int> AdvantageStreamLayers { get; init; } = new List<int> { 128 };
+    public double NoisyNetSigma { get; set; } = 0.5;
 
-    // Prioritized experience replay parameters (base has UsePrioritizedReplay)
-    /// <summary>Prioritization exponent of the replay buffer: how strongly TD error shapes sampling (0 samples uniformly).</summary>
-    public double PriorityAlpha { get; init; } = 0.6;
-    /// <summary>Initial importance-sampling exponent that corrects the bias of prioritized replay.</summary>
-    public double PriorityBeta { get; init; } = 0.4;
-    /// <summary>Amount added to <see cref="PriorityBeta"/> after each sample, annealing it toward 1.</summary>
-    public double PriorityBetaIncrement { get; init; } = 0.001;
-    /// <summary>Small constant added to each priority so no transition has zero probability of being replayed.</summary>
-    public double PriorityEpsilon { get; init; } = 1e-6;
-
-    // Multi-step learning parameters
-    /// <summary>Number of rewards (n) accumulated in the multi-step return before bootstrapping.</summary>
-    public int NSteps { get; init; } = 3;
-
-    // Distributional RL (C51) parameters
-    /// <summary>Whether to learn the full return distribution (C51) instead of its mean.</summary>
-    public bool UseDistributional { get; init; } = true;
-    /// <summary>Number of atoms of the categorical return distribution (51 in C51 and Rainbow).</summary>
-    public int NumAtoms { get; init; } = 51;
-    /// <summary>Smallest return represented by the distributional support.</summary>
-    public double VMin { get; init; } = -10.0;
-    /// <summary>Largest return represented by the distributional support.</summary>
-    public double VMax { get; init; } = 10.0;
-
-    // Noisy networks parameters
-    /// <summary>
-    /// Initial noise scale sigma_0 of the factorised noisy layer (Fortunato et al. 2018, section 3.2): each noise weight
-    /// starts at sigma_0 / sqrt(p) for a layer with p inputs.
-    /// </summary>
-    public double NoisyNetSigma { get; init; } = 0.5;
-
-    /// <summary>
-    /// Gets or sets a factory for the optimizer each of this agent's networks trains with.
-    /// </summary>
+    /// <summary>The widths of the ReLU layers both streams share.</summary>
+    /// <value>Defaults to <c>[128]</c>.</value>
     /// <remarks>
-    /// <para>
-    /// When this is <c>null</c>, the networks train with Adam at the agent's learning rate, with ε = 1e-8.
-    /// Hessel et al. 2018 used ε = 1.5e-4; supply a factory to train with the paper's ε.
-    /// </para>
-    /// <para>
-    /// The agent invokes the factory once for every network it builds, so the factory must create a new
-    /// optimizer instance on each call. A shared instance would share its step counter, and Adam's bias
-    /// correction would then advance on every network's step instead of only on that network's own.
-    /// </para>
-    /// <para><b>For Beginners:</b> The optimizer is the rule that turns each network's gradients into weight
-    /// changes. Leave this unset to get Adam at the learning rate above; supply a factory such as
-    /// <c>() =&gt; new AdamOptimizer&lt;T, Tensor&lt;T&gt;, Tensor&lt;T&gt;&gt;(null, myOptions)</c> to choose a
-    /// different optimizer or its settings. Return a new optimizer from every call.
-    /// </para>
+    /// <para><b>For Beginners:</b> Both streams read the same features from these layers. Each entry specifies the
+    /// number of units in one layer before the split.</para>
     /// </remarks>
-    /// <value>A delegate that returns a new optimizer on each call, or <c>null</c> (the default) for Adam at the
-    /// agent's learning rate.</value>
-    public Func<IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>>? OptimizerFactory { get; init; }
+    public List<int> SharedLayers { get; set; } = new List<int> { 128 };
+
+    /// <summary>The widths of the ReLU layers of the state-value stream.</summary>
+    /// <value>Defaults to <c>[128]</c>.</value>
+    /// <remarks>
+    /// <para><b>For Beginners:</b> These layers estimate how promising the state is overall, independently of the next
+    /// action.</para>
+    /// </remarks>
+    public List<int> ValueStreamLayers { get; set; } = new List<int> { 128 };
+
+    /// <summary>The widths of the ReLU layers of the advantage stream.</summary>
+    /// <value>Defaults to <c>[128]</c>.</value>
+    /// <remarks>
+    /// <para><b>For Beginners:</b> These layers estimate how much better or worse each action is than the alternatives
+    /// in the same state.</para>
+    /// </remarks>
+    public List<int> AdvantageStreamLayers { get; set; } = new List<int> { 128 };
+
+    /// <summary>What the gradient from both streams into the shared layers is multiplied by (Wang et al., 2016).</summary>
+    /// <value>Defaults to <c>1 / sqrt(2)</c>, about 0.707.</value>
+    /// <remarks>
+    /// <para><b>For Beginners:</b> The shared layers receive updates from both streams. This factor reduces the
+    /// combined update so that the shared layers learn at a comparable pace.</para>
+    /// </remarks>
+    public double SharedGradientScale { get; set; } = 1.0 / Math.Sqrt(2.0);
+
+    /// <summary>The number of rewards summed before the value of the state reached is added.</summary>
+    /// <value>Defaults to 3 steps.</value>
+    /// <remarks>
+    /// <para><b>For Beginners:</b> The update combines up to three observed rewards before estimating the rest of the
+    /// return. Use one for a single-step target.</para>
+    /// </remarks>
+    public int NSteps { get; set; } = 3;
+
+    /// <summary>Whether the agent learns the distribution of the return (C51) instead of its mean.</summary>
+    /// <value>Defaults to <see langword="true"/>.</value>
+    /// <remarks>
+    /// <para><b>For Beginners:</b> The agent learns the chance of each possible return on a fixed grid. Turning this
+    /// off makes it predict one average return per action.</para>
+    /// </remarks>
+    public bool UseDistributional { get; set; } = true;
+
+    /// <summary>The number of values the return distribution is spread over.</summary>
+    /// <value>Defaults to 51.</value>
+    /// <remarks>
+    /// <para><b>For Beginners:</b> Each atom is one point on the return grid. More atoms give finer resolution between
+    /// the lower and upper bounds.</para>
+    /// </remarks>
+    public int NumAtoms { get; set; } = 51;
+
+    /// <summary>The lowest return the distribution can express.</summary>
+    /// <value>Defaults to -10.</value>
+    /// <remarks>
+    /// <para><b>For Beginners:</b> Returns below this lower bound are represented at the first point on the
+    /// distributional grid.</para>
+    /// </remarks>
+    public double VMin { get; set; } = -10.0;
+
+    /// <summary>The highest return the distribution can express.</summary>
+    /// <value>Defaults to 10.</value>
+    /// <remarks>
+    /// <para><b>For Beginners:</b> Returns above this upper bound are represented at the last point on the
+    /// distributional grid.</para>
+    /// </remarks>
+    public double VMax { get; set; } = 10.0;
 }

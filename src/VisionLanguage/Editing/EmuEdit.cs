@@ -226,9 +226,9 @@ public partial class EmuEdit<T> : LatentDiffusionModelBase<T>, IImageEditingVLM<
     /// tokenizes, and so edits, exactly as this one does.
     /// </summary>
     /// <remarks>
-    /// The tokenizer is saved as its vocabulary, special tokens and settings, so it must be a
-    /// <c>WordPieceTokenizer</c>, <c>SentencePieceTokenizer</c> or <c>CharacterTokenizer</c>; any other type is
-    /// rejected when set, rather than saved in a form that could not be restored.
+    /// The tokenizer is saved as the files it was read from, or as its vocabulary, special tokens and settings, so it must
+    /// be one of the library's own; any other type is rejected when set, rather than saved in a form that could not be
+    /// restored.
     /// </remarks>
     /// <exception cref="NotSupportedException">The tokenizer's type cannot be saved with the model.</exception>
     public ITokenizer? InstructionTokenizer
@@ -240,7 +240,7 @@ public partial class EmuEdit<T> : LatentDiffusionModelBase<T>, IImageEditingVLM<
         }
         set
         {
-            _instructionTokenizerState = value is null ? null : InstructionTokenizerState.From(value);
+            _instructionTokenizerState = value is null ? null : Tokenization.TokenizerState.From(value);
             _guidance.Tokenizer = value;
             _appliedTokenizerState = _instructionTokenizerState;
         }
@@ -248,12 +248,12 @@ public partial class EmuEdit<T> : LatentDiffusionModelBase<T>, IImageEditingVLM<
 
     // The saved form of InstructionTokenizer: carried by the generated model state, so it travels with Serialize,
     // Deserialize and Clone.
-    private InstructionTokenizerState? _instructionTokenizerState;
+    private Tokenization.TokenizerState? _instructionTokenizerState;
 
     // The state the guidance's tokenizer was built from; a restore replaces _instructionTokenizerState, and the next
     // use rebuilds the tokenizer from it.
     [Scratch]
-    private InstructionTokenizerState? _appliedTokenizerState;
+    private Tokenization.TokenizerState? _appliedTokenizerState;
 
     private void SyncInstructionTokenizer()
     {

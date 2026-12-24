@@ -43,6 +43,8 @@
        (BSD-2-Clause, see NOTICE) and the letter-to-sound rules of NRL Report 7948 (a US Government work). -->
   <ItemGroup>
     <EmbeddedResource Include="..\TextToSpeech\FrontEnd\Resources\maskgct_mandarin.json.gz" LogicalName="AiDotNet.TextToSpeech.FrontEnd.maskgct_mandarin.json.gz" />
+    <EmbeddedResource Include="..\TextToSpeech\FrontEnd\Resources\f5tts_pinyin_vocabulary.txt.gz" LogicalName="AiDotNet.TextToSpeech.FrontEnd.f5tts_pinyin_vocabulary.txt.gz" />
+    <EmbeddedResource Include="..\TextToSpeech\FrontEnd\Resources\cmudict_tacotron_changes.tsv.gz" LogicalName="AiDotNet.TextToSpeech.FrontEnd.cmudict_tacotron_changes.tsv.gz" />
     <EmbeddedResource Include="..\TextToSpeech\FrontEnd\Resources\maskgct_vocab.json.gz" LogicalName="AiDotNet.TextToSpeech.FrontEnd.maskgct_vocab.json.gz" />
     <EmbeddedResource Include="..\TextToSpeech\FrontEnd\Resources\openjtalk_rules.json.gz" LogicalName="AiDotNet.TextToSpeech.FrontEnd.openjtalk_rules.json.gz" />
     <EmbeddedResource Include="..\TextToSpeech\FrontEnd\Resources\ftfy_tables.json.gz" LogicalName="AiDotNet.TextToSpeech.FrontEnd.ftfy_tables.json.gz" />

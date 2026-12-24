@@ -1751,12 +1751,6 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
             // rule identical to the inline one it replaces, which compared via IsBetterFitness.
             higherIsBetter: FitnessCalculator.IsHigherScoreBetter);
 
-    /// <inheritdoc/>
-    private protected override void RenewOwnSchedule()
-    {
-        if (_adaptiveSchedulerStepsOnFitness) _learningRateScheduler = AdaptiveSchedule(GradientOptions);
-    }
-
     /// <summary>
     /// Trains at a constant rate, without a schedule, until the returned action puts the rate and the schedule back.
     /// </summary>
@@ -3508,8 +3502,9 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
         // own epoch and refreshes its own anchor, as a fresh optimizer does.
         ResetVarianceReduction();
 
-        // Reset learning rate scheduler state
-        _learningRateScheduler?.Reset();
+        // A schedule made from the options starts again from their present values; one that the caller configured keeps its own.
+        if (_adaptiveSchedulerStepsOnFitness) _learningRateScheduler = AdaptiveSchedule(GradientOptions);
+        else _learningRateScheduler?.Reset();
         _currentStep = 0;
         _currentEpoch = 0;
 

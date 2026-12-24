@@ -43,11 +43,14 @@ public class MatchaTTSOptions : EndToEndTtsOptions
         Temperature = other.Temperature;
         LengthScale = other.LengthScale;
         SamplingSeed = other.SamplingSeed;
+        TextSymbols = (string[]?)other.TextSymbols?.Clone();
+        TextPhonemizer = other.TextPhonemizer;
     }
 
     /// <summary>Creates the paper's configuration.</summary>
     public MatchaTTSOptions()
     {
+        VocabSize = 178; // the 178 symbols of shivammehta25/Matcha-TTS
         NumFlowSteps = 10;
         NumEncoderLayers = 6;
         NumHeads = 2;
@@ -117,4 +120,22 @@ public class MatchaTTSOptions : EndToEndTtsOptions
 
     /// <summary>Gets or sets the seed of the training draws and the inference noise, for repeatable runs.</summary>
     public int SamplingSeed { get; set; }
+
+    /// <summary>The symbols the model reads, in the order of their ids; null for Matcha-TTS's punctuation, letters and IPA.
+    /// <see cref="TtsModelOptions.VocabSize"/> must be their number.</summary>
+    /// <remarks>A binary model file does not hold this table: set it again on the options a model is loaded with.</remarks>
+    public string[]? TextSymbols { get; set; }
+
+    /// <summary>Turns text into the phonemes the model was trained on. Speaking text needs it; token ids do not.</summary>
+    /// <remarks>
+    /// <para>The official code calls a phonemizer for US English with stress marks, keeping the punctuation. The text it gets is in ASCII and lower case, with abbreviations in words.</para>
+    /// <para>The function is not saved with a model: set it again after loading one.</para>
+    /// <para><b>For Beginners:</b> This model reads sounds, not letters. Connect a phonemizer that is installed on your
+    /// computer, for example by starting its program and returning what it prints:</para>
+    /// <code>
+    /// options.TextPhonemizer = text =&gt; RunMyPhonemizer(text);   // "hello" -&gt; "həlˈoʊ"
+    /// </code>
+    /// </remarks>
+    [Newtonsoft.Json.JsonIgnore]
+    public Func<string, string>? TextPhonemizer { get; set; }
 }

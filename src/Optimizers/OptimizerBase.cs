@@ -2128,16 +2128,7 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IRecordsUsedSeed, IOpt
     internal void RestartWithItsOptions()
     {
         UpdateOptions(GetOptions());
-        RenewOwnSchedule();
         Reset();
-    }
-
-    /// <summary>
-    /// Builds the learning-rate schedule that the optimizer made from its options again from their present values. One that
-    /// the caller configured stays.
-    /// </summary>
-    private protected virtual void RenewOwnSchedule()
-    {
     }
 
     /// <summary>

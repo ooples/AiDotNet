@@ -21,6 +21,7 @@ using AiDotNet.LoRA;
 using AiDotNet.LossFunctions;
 using AiDotNet.Models;
 using AiDotNet.Models.Options;
+using AiDotNet.Models.Results;
 using AiDotNet.NeuralNetworks;
 using AiDotNet.NeuralNetworks.Layers;
 using AiDotNet.Optimizers;
@@ -539,6 +540,52 @@ public sealed class DefaultNetworkTrainingTests : IDisposable
         ((AdamOptions)configured.GetOptions()).InitialLearningRate = 0.005;
         configured.RestartWithItsOptions();
         Assert.Equal(0.02, configured.GetCurrentLearningRate(), 12);
+    }
+
+    [Fact]
+    public void Reset_StartsTheAdaptiveScheduleAtThePresentRate()
+    {
+        var adaptive = new Adam(null, new AdamOptions { InitialLearningRate = 0.02, UseAdaptiveLearningRate = true });
+        ((AdamOptions)adaptive.GetOptions()).InitialLearningRate = 0.005;
+        adaptive.Reset();
+        Assert.Equal(0.005, adaptive.GetCurrentLearningRate(), 12);
+
+        var configured = Optimizer(rate: 0.02);
+        ((AdamOptions)configured.GetOptions()).InitialLearningRate = 0.005;
+        configured.Reset();
+        Assert.Equal(0.02, configured.GetCurrentLearningRate(), 12);
+    }
+
+    /// <summary>What only the second rank saw survives the first rank's turn, also when its gradient is zero.</summary>
+    [Theory(Timeout = 120000)]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task StreamedGradients_KeepWhatALaterRankReached(bool reachesOnTheSecondRank)
+    {
+        string session = "rank-order-" + Guid.NewGuid().ToString("N");
+        var backends = Enumerable.Range(0, 2).Select(r => new InMemoryCommunicationBackend<float>(r, 2, session)).ToArray();
+        try
+        {
+            var sums = await Task.WhenAll(Enumerable.Range(0, 2).Select(rank => Task.Run(() =>
+            {
+                backends[rank].Initialize();
+                var evaluated = new[] { (new Vector<float>(3), rank + 1f) };
+                return Builder.AddInRankOrder(backends[rank], evaluated, new Vector<float>(3), 0f, rank == 1 && reachesOnTheSecondRank);
+            })));
+            Assert.All(sums, sum =>
+            {
+                Assert.Equal(reachesOnTheSecondRank, sum.AnyGradient);
+                Assert.Equal(3f, sum.LossSum);
+                Assert.Equal(new float[3], sum.GradientSum.ToArray());
+            });
+        }
+        finally
+        {
+            foreach (var backend in backends)
+            {
+                if (backend.IsInitialized) backend.Shutdown();
+            }
+        }
     }
 
     [Fact(Timeout = 120000)]

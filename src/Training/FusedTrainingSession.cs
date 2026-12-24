@@ -614,7 +614,7 @@ internal sealed class FusedTrainingSession<T>
         {
             // Only the numeric check reads whether the gradients were nonzero (a reduction per gradient on the device).
             gradientsObserved = true;
-            gradientNonZero = AnyGradientNonZero(gradients);
+            gradientNonZero = AnyGradientNonZero(gradients.Values);
             request.OnGradients?.Invoke(gradients);
         }
 
@@ -1173,7 +1173,7 @@ internal sealed class FusedTrainingSession<T>
         var loss = request.ComputeLoss(request.Forward(request.Input), request.Target);
         var parameters = ((IEnumerable<Tensor<T>>?)request.Selection ?? EnumerateLiveParameters(request)).ToArray();
         var gradients = tape.ComputeGradients(loss, parameters);
-        return (parameters.Any(gradients.ContainsKey), AnyGradientNonZero(gradients));
+        return (parameters.Any(gradients.ContainsKey), AnyGradientNonZero(gradients.Values));
     }
 
     // A host-resident gradient is scanned in place, and its first nonzero element answers. A device gradient is reduced
@@ -1181,11 +1181,11 @@ internal sealed class FusedTrainingSession<T>
     // first nonzero one answers - usually the first gradient, so one readback. Squaring every gradient with
     // TensorMultiply kept a gradient-sized product per parameter alive until its finalizer ran: 36 MB on the GPU
     // ResNet-50 at its peak, about 30 MB on a 7.2M-parameter N-BEATS. A small gradient also squared to zero in float.
-    private static bool AnyGradientNonZero(IReadOnlyDictionary<Tensor<T>, Tensor<T>> gradients)
+    internal static bool AnyGradientNonZero(IEnumerable<Tensor<T>?> gradients)
     {
         var engine = AiDotNetEngine.Current;
         using var noGrad = new NoGradScope<T>();
-        foreach (var gradient in gradients.Values)
+        foreach (var gradient in gradients)
         {
             if (gradient is null || gradient.Length == 0) continue;
             if (gradient is not SparseTensor<T> && !gradient.HasPendingGpuData && gradient.TryGetGpuBuffer() is null)

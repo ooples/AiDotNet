@@ -104,7 +104,7 @@ public class ClassificationLabelInvarianceTests
         [Name(typeof(LabelPropagation<>))] = new(() => new LabelPropagation<double>()),
         [Name(typeof(LabelSpreading<>))] = new(() => new LabelSpreading<double>()),
         [Name(typeof(LinearDiscriminantAnalysis<>))] = new(() => new LinearDiscriminantAnalysis<double>()),
-        [Name(typeof(LinearSupportVectorClassifier<>))] = new(() => new LinearSupportVectorClassifier<double>(new SVMOptions<double> { Seed = 7 }),
+        [Name(typeof(LinearSupportVectorClassifier<>))] = new(() => new LinearSupportVectorClassifier<double>(),
             shiftExclusion: "liblinear penalizes the intercept with the weights (intercept_scaling), so an offset changes the fit"),
         [Name(typeof(MiniRocketClassifier<>))] = new(() => new MiniRocketClassifier<double>(new MiniRocketOptions<double> { Seed = 7, NumFeatures = 840 }), DataKind.Series,
             shiftExclusion: "its bias quantiles and positive-proportion features are taken from padded convolutions, which an offset changes at the edges"),
@@ -112,7 +112,7 @@ public class ClassificationLabelInvarianceTests
         [Name(typeof(MultinomialNaiveBayes<>))] = new(() => new MultinomialNaiveBayes<double>(),
             shiftExclusion: "features are counts whose relative frequencies an offset changes"),
         [Name(typeof(NGBoostClassifier<>))] = new(() => new NGBoostClassifier<double>(new NGBoostClassifierOptions<double> { Seed = 7 })),
-        [Name(typeof(NuSupportVectorClassifier<>))] = new(() => new NuSupportVectorClassifier<double>(new SVMOptions<double> { Seed = 7 })),
+        [Name(typeof(NuSupportVectorClassifier<>))] = new(() => new NuSupportVectorClassifier<double>(new SVMOptions<double> { Probability = true, Seed = 7 })),
         [Name(typeof(OneVsOneClassifier<>))] = new(() => new OneVsOneClassifier<double>()),
         [Name(typeof(OneVsRestClassifier<>))] = new(() => new OneVsRestClassifier<double>()),
         [Name(typeof(OnlineNaiveBayesClassifier<>))] = new(() => new OnlineNaiveBayesClassifier<double>(new OnlineNaiveBayesOptions<double> { Seed = 7 })),
@@ -133,7 +133,7 @@ public class ClassificationLabelInvarianceTests
         [Name(typeof(StackingClassifier<>))] = new(() => new StackingClassifier<double>(
             new IClassifier<double>[] { new GaussianNaiveBayes<double>(), new DecisionTreeClassifier<double>(new DecisionTreeClassifierOptions<double> { Seed = 7 }) },
             () => new GaussianNaiveBayes<double>(), new StackingClassifierOptions<double> { Seed = 7 })),
-        [Name(typeof(SupportVectorClassifier<>))] = new(() => new SupportVectorClassifier<double>(new SVMOptions<double> { Seed = 7 })),
+        [Name(typeof(SupportVectorClassifier<>))] = new(() => new SupportVectorClassifier<double>(new SVMOptions<double> { Probability = true, Seed = 7 })),
         [Name(typeof(TimeSeriesForestClassifier<>))] = new(() => new TimeSeriesForestClassifier<double>(new TimeSeriesForestOptions<double> { Seed = 7, NumTrees = 30 }), DataKind.Series),
         [Name(typeof(VotingClassifier<>))] = new(() => new VotingClassifier<double>(new IClassifier<double>[]
         {
@@ -180,6 +180,37 @@ public class ClassificationLabelInvarianceTests
         }
     }
 
+    [Fact]
+    public void SupportVectorClassifiersKeepAdjacentLabelsBeyondDoublePrecision()
+    {
+        const decimal lower = 9007199254740992m, upper = lower + 1;
+        var x = new Matrix<decimal>(new decimal[,] { { -3 }, { -2 }, { -1 }, { 1 }, { 2 }, { 3 } });
+        var y = new Vector<decimal>(new[] { lower, lower, lower, upper, upper, upper });
+        IClassifier<decimal>[] classifiers =
+        {
+            new LinearSupportVectorClassifier<decimal>(),
+            new SupportVectorClassifier<decimal>(),
+            new NuSupportVectorClassifier<decimal>(),
+        };
+        foreach (var classifier in classifiers)
+        {
+            using (classifier)
+            {
+                classifier.Train(x, y);
+                Assert.Equal(new[] { lower, upper }, classifier.ClassLabels!.ToArray());
+                Assert.Equal(y.ToArray(), classifier.Predict(x).ToArray());
+            }
+        }
+
+        var weights = new SVMOptions<decimal>
+        {
+            ClassWeightMode = AiDotNet.Enums.ClassWeightMode.Custom,
+            ClassWeights = new Dictionary<double, double> { [(double)lower] = 2.0 },
+        };
+        using var ambiguous = new SupportVectorClassifier<decimal>(weights);
+        Assert.Throws<ArgumentException>("y", () => ambiguous.Train(x, y));
+    }
+
     /// <summary>
     /// Training with the labels {1, 5, 9} in place of {0, 1, 2} gives the same predictions renamed, the same
     /// probabilities column for column, and ClassLabels {1, 5, 9} in sorted order.
@@ -224,9 +255,21 @@ public class ClassificationLabelInvarianceTests
                 }
             }
 
-            // Each row's largest probability is in the predicted class's column (ClassLabels order). A hard-voting
-            // ensemble (the VotingClassifier case uses the default hard voting) predicts the majority vote, which need
-            // not be the class of the largest averaged probability.
+            // The two kernel SVMs learn probability calibration separately from pairwise votes.
+            // The predicted class can differ from the largest calibrated probability.
+            if (relabeled is SupportVectorClassifier<double> or NuSupportVectorClassifier<double>)
+            {
+                Assert.Equal(classes, q.Columns);
+                for (int i = 0; i < q.Rows; i++)
+                {
+                    var row = q.GetRow(i).ToArray();
+                    Assert.All(row, value => Assert.InRange(value, 0.0, 1.0));
+                    Assert.Equal(1.0, row.Sum(), 9);
+                }
+                return;
+            }
+
+            // Hard voting can also disagree with the largest averaged probability.
             bool hardVote = relabeled is VotingClassifier<double>;
             for (int i = 0; i < q.Rows && !hardVote; i++)
             {

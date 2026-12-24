@@ -108,8 +108,6 @@ internal sealed class AveragedPerceptronTagger
 /// tagger, then per word its homograph pronunciation for the tagged part of speech, else its CMU dictionary (0.7b)
 /// pronunciation, else the prediction of g2p_en's GRU encoder–decoder.
 /// </summary>
-/// <remarks>MeloTTS calls it on one word at a time (a BERT word without the word pieces' "##"), where NLTK's word
-/// tokenizer leaves the word whole; <see cref="Word"/> is that use.</remarks>
 internal sealed class G2pEn
 {
     private static readonly Lazy<G2pEn> Shared = new(() => new G2pEn());
@@ -182,18 +180,34 @@ internal sealed class G2pEn
     /// </summary>
     public bool TryGetCmu(string word, out string[] phones) => _cmu.TryGetValue(word, out phones!);
 
-    /// <summary>
-    /// <c>G2p()(word)</c> for text that NLTK's word tokenizer keeps as one token or none (MeloTTS's case): the
-    /// pronunciation's phones (ARPAbet with stress), or the text itself when it has no letter.
-    /// </summary>
-    public List<string> Word(string text)
+    // After g2p_en removes everything except a-z, space and '.,?!-, TweetTokenizer can
+    // recognize only bare domains, hyphenated or apostrophized words, plain words, ellipses
+    // and single marks. Its repeated-punctuation guard runs before tokenization.
+    private static readonly Regex RepeatMark = new(@"([^a-z])\1{3,}", RegexOptions.CultureInvariant);
+    private static readonly Regex TweetToken = new(
+        @"[a-z]+(?:[.-][a-z]+){0,126}\.[a-z]{2,13}\b|[a-z][a-z'-]+[a-z]|[a-z]+|\.(?: *\.)+|\S",
+        RegexOptions.CultureInvariant);
+
+    internal static string[] SentenceTokens(string text)
+    {
+        string normalized = RepeatMark.Replace(Normalize(text), "$1$1$1");
+        return TweetToken.Matches(normalized).Cast<Match>().Select(match => match.Value).ToArray();
+    }
+
+    /// <summary><c>G2p()(text)</c> of g2p_en 2.1.0, for a word or a sentence: the pronunciation's phones (ARPAbet with
+    /// stress), a token without letters as itself, and a space between tokens.</summary>
+    public List<string> Word(string text) => Words(SentenceTokens(text));
+
+    /// <summary>g2p_en 2.1.0 over the full sentence, including the context used to tag homographs.</summary>
+    internal List<string> Sentence(string text) => Word(text);
+
+    private static string Normalize(string text)
     {
         text = G2pEnNumbers.Normalize(text);
         text = new string(text.Normalize(NormalizationForm.FormD)
             .Where(c => System.Globalization.CharUnicodeInfo.GetUnicodeCategory(c) != System.Globalization.UnicodeCategory.NonSpacingMark).ToArray());
         text = Keep.Replace(text.ToLowerInvariant(), "");
-        text = text.Replace("i.e.", "that is").Replace("e.g.", "for example");
-        return Words(NltkWordTokens(text));
+        return text.Replace("i.e.", "that is").Replace("e.g.", "for example");
     }
 
     /// <summary>
@@ -218,53 +232,6 @@ internal sealed class G2pEn
         }
         if (prons.Count > 0) prons.RemoveAt(prons.Count - 1);
         return prons;
-    }
-
-    // nltk.word_tokenize for one word at a time (MeloTTS's BERT tokens, EmotiVoice's words): no spaces inside a word, so
-    // splitting at spaces and splitting off a final period, comma, question or exclamation mark (the Treebank tokenizer's
-    // rules for a single token) covers the punctuation; then NLTKWordTokenizer's quote and contraction rules: a leading
-    // apostrophe before a word ("'tis" excepted), a final 's, 'm, 'd, ', 'll, 're, 've or n't, and MacIntyre's
-    // contractions (can|not, gon|na, ...).
-    private static readonly Regex StartingQuote = new(@"(?<!\w)(')(?!(?:re|ve|ll|m|t|s|d|n)\b)(?=\w)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
-    private static readonly Regex[] EndingQuotes =
-    {
-        new(@"([^' ])('[sS]|'[mM]|'[dD]|') ", RegexOptions.CultureInvariant),
-        new(@"([^' ])('ll|'LL|'re|'RE|'ve|'VE|n't|N'T) ", RegexOptions.CultureInvariant),
-    };
-    private static readonly Regex[] Contractions =
-    {
-        new(@"\b(can)(not)\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant),
-        new(@"\b(d)('ye)\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant),
-        new(@"\b(gim)(me)\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant),
-        new(@"\b(gon)(na)\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant),
-        new(@"\b(got)(ta)\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant),
-        new(@"\b(lem)(me)\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant),
-        new(@"\b(more)('n)\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant),
-        new(@"\b(wan)(na)(?=\s)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant),
-        new(@" ('t)(is)\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant),
-        new(@" ('t)(was)\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant),
-    };
-
-    private static List<string> NltkWordTokens(string text)
-    {
-        var tokens = new List<string>();
-        foreach (var raw in text.Split(new[] { ' ' }, StringSplitOptions.RemoveEmptyEntries))
-        {
-            string piece = StartingQuote.Replace(raw, "$1 ");
-            string? mark = null;
-            if (piece.Length > 1 && (piece.EndsWith(".", StringComparison.Ordinal) || piece.EndsWith(",", StringComparison.Ordinal)
-                || piece.EndsWith("?", StringComparison.Ordinal) || piece.EndsWith("!", StringComparison.Ordinal)))
-            {
-                mark = piece.Substring(piece.Length - 1);
-                piece = piece.Substring(0, piece.Length - 1);
-            }
-            piece = " " + piece + " ";
-            foreach (var rule in EndingQuotes) piece = rule.Replace(piece, "$1 $2 ");
-            foreach (var rule in Contractions) piece = rule.Replace(piece, " $1 $2 ");
-            tokens.AddRange(piece.Split(new[] { ' ' }, StringSplitOptions.RemoveEmptyEntries));
-            if (mark is not null) tokens.Add(mark);
-        }
-        return tokens;
     }
 
     private float[] W(string name) => _w[name];
