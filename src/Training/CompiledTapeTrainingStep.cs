@@ -135,6 +135,9 @@ public static partial class CompiledTapeTrainingStep<T>
         internal bool lastFallbackUnreplayableClosureStep;
         // Unexpected replay-contract failures are surfaced without an automatic eager route.
         internal List<(Tensor<T> Input, Tensor<T> Target)>? persistentByShape;
+        // The tensors Step's plans read, one pair per batch shape, and the forward and loss those plans were traced from.
+        internal List<(Tensor<T> Input, Tensor<T> Target)>? stepPairs;
+        internal (System.Reflection.MethodInfo Forward, System.Reflection.MethodInfo Loss)? stepObjective;
         internal int[]? cachedCompositeShapeKey;
         [AiDotNet.Attributes.Scratch] internal Dictionary<Tensor<T>, Tensor<T>>? distributedGradMap;
         internal string? distributedReplayDisagreementReason;
@@ -1202,6 +1205,17 @@ public static partial class CompiledTapeTrainingStep<T>
             // the caller's.
             InvalidateIfLayerSetChanged(layers);   // caches cleared; cache field rebound below
             InvalidateIfSelectionChanged(null);
+            // The key below holds shapes only, so a plan of another forward or loss must not survive.
+            var objective = (forward.Method, computeLoss.Method);
+            if (CurrentState.stepObjective is { } traced && !traced.Equals(objective))
+                Invalidate();
+            CurrentState.stepObjective = objective;
+
+            // The plan reads the tensors it was traced on, so it is traced on its own pair and each step copies its batch
+            // in. Traced on the caller's tensors, every later step of the same shape trained on the first batch again.
+            var (planInput, planTarget) = StepPairFor(input._shape, target._shape);
+            CopyStepData(input, planInput);
+            CopyStepData(target, planTarget);
             var cache = _cache ??= new CompiledModelCache<T>();
 
             // Force layer initialization before collecting parameters.
@@ -1253,8 +1267,8 @@ public static partial class CompiledTapeTrainingStep<T>
                         // Func<Tensor<T>> — the trace lambda must return the
                         // scalar output (loss) so the compile-graph has a single
                         // terminal node to differentiate from.
-                        var predicted = forward(input);
-                        return computeLoss(predicted, target);
+                        var predicted = forward(planInput);
+                        return computeLoss(predicted, planTarget);
                     },
                     parameters);
                 if (compiledNow)
@@ -1279,8 +1293,29 @@ public static partial class CompiledTapeTrainingStep<T>
     }
 
     /// <summary>
-    /// Invalidates the compiled plan cache. Call when model structure changes.
+    /// The input and target tensors <see cref="Step"/>'s plan reads for this batch shape, created on first sight. Past
+    /// <see cref="MaxBatchShapesPerLifecycle"/> shapes the plans and their pairs are dropped together.
     /// </summary>
+    private static (Tensor<T> Input, Tensor<T> Target) StepPairFor(int[] inputShape, int[] targetShape)
+    {
+        var pairs = CurrentState.stepPairs ??= new List<(Tensor<T> Input, Tensor<T> Target)>();
+        foreach (var pair in pairs)
+        {
+            if (ShapesEqual(pair.Input._shape, inputShape) && ShapesEqual(pair.Target._shape, targetShape))
+                return pair;
+        }
+
+        if (pairs.Count >= MaxBatchShapesPerLifecycle)
+        {
+            _cache?.Invalidate();
+            pairs.Clear();
+        }
+
+        var created = (new Tensor<T>((int[])inputShape.Clone()), new Tensor<T>((int[])targetShape.Clone()));
+        pairs.Add(created);
+        return created;
+    }
+
     /// <summary>
     /// AiDotNet#1406: invalidates the per-thread compiled-plan cache when the
     /// supplied trainable-layer set is not the same one that produced the
@@ -1507,6 +1542,8 @@ public static partial class CompiledTapeTrainingStep<T>
         _persistentInput = null;
         _persistentTarget = null;
         _persistentByShape = null;
+        CurrentState.stepPairs = null;
+        CurrentState.stepObjective = null;
         CurrentState.cachedCompositeShapeKey = null;
         CurrentState.distributedGradMap = null;
         CurrentState.distributedReplayDisagreementReason = null;

@@ -374,7 +374,8 @@ public abstract partial class NoisePredictorBase<T> : INoisePredictor<T>, IModel
     /// <param name="input">Shape key for the compile cache.</param>
     /// <param name="eagerFallback">The eager forward pass (traced, replayed, or fallback). It must read its input only
     /// from its argument: the compiled trace runs it on a host-owned copy, so <paramref name="input"/> is never written
-    /// to by a later replay.</param>
+    /// to by a later replay. Any other value it reads (a time step, conditioning) is fixed in the plan, so a value that
+    /// changes between calls must be an input of <see cref="PredictCompiledMulti"/> instead.</param>
     protected Tensor<T> PredictCompiled(Tensor<T> input, Func<Tensor<T>, Tensor<T>> eagerFallback)
     {
         if (eagerFallback is null) throw new ArgumentNullException(nameof(eagerFallback));
@@ -669,8 +670,9 @@ public abstract partial class NoisePredictorBase<T> : INoisePredictor<T>, IModel
     /// on the same thread (no work transfer cost); GPU engines wrap their
     /// stream completion event as a polling task that does not block a
     /// threadpool worker for the GPU's tail kernels. Concrete noise
-    /// predictors call this from <see cref="PredictNoiseAsync"/> overrides
-    /// to expose the same trace-and-replay benefit on their async surface.
+    /// predictors may call this for a forward that depends only on its argument:
+    /// the plan fixes every other value the forward reads, such as a time step or
+    /// conditioning, and replays it for each later call of the same shape.
     /// </summary>
     protected async System.Threading.Tasks.ValueTask<Tensor<T>> PredictCompiledAsync(
         Tensor<T> input,
@@ -2265,19 +2267,15 @@ public abstract partial class NoisePredictorBase<T> : INoisePredictor<T>, IModel
 
     /// <summary>
     /// Async overload of <see cref="PredictNoise(Tensor{T}, int, Tensor{T})"/>.
-    /// Routes the forward through <see cref="CompiledModelHost{T}.PredictAsync"/>
-    /// so the underlying compiled plan's <c>ExecuteAsync</c> path is taken,
-    /// allowing per-step noise predictions in a denoising loop to overlap
-    /// host-side scheduler work with the backend's tail kernels.
+    /// The base implementation runs <see cref="PredictNoise(Tensor{T}, int, Tensor{T})"/> on the calling thread and
+    /// returns a completed task.
     /// </summary>
     /// <remarks>
     /// <para>
-    /// Concrete noise predictors are encouraged to override this to expose
-    /// their own compile-host-aware async path. The base implementation
-    /// falls back to running the sync <see cref="PredictNoise"/> on the
-    /// threadpool — which is no worse than the prior all-sync surface — so
-    /// that callers in async pipelines never have to add a Task.Run wrapper
-    /// at the call site even before each predictor migrates.
+    /// A compiled plan keeps every value its trace read that is not a declared input. This method sees the time step and
+    /// the conditioning only as arguments of <c>PredictNoise</c>, so it can't declare them; the predictor's own forward
+    /// can, and compiles with them as inputs where it supports that. An override with an asynchronous compiled path must
+    /// do the same.
     /// </para>
     /// </remarks>
     public virtual System.Threading.Tasks.ValueTask<Tensor<T>> PredictNoiseAsync(
@@ -2288,20 +2286,9 @@ public abstract partial class NoisePredictorBase<T> : INoisePredictor<T>, IModel
     {
         ThrowIfDisposed();
         cancellationToken.ThrowIfCancellationRequested();
-        // Route through the compile host's async path. The compile cache
-        // is keyed on (shape, structureVersion); after the first call at
-        // each shape, replays go through plan.ExecuteAsync, which on CPU
-        // completes synchronously on the same thread (zero overhead vs
-        // sync) and on GPU returns a ValueTask that polls the stream
-        // completion event without blocking a threadpool worker.
-        //
-        // We close over (timestep, conditioning) for the eager-fallback
-        // capture so the trace-time lambda matches what PredictNoise would
-        // do for the same args; the host's shape key is just `noisySample`.
-        return PredictCompiledAsync(
-            noisySample,
-            sample => PredictNoise(sample, timestep, conditioning),
-            cancellationToken);
+        // Not one plan around PredictNoise: it would keep the first call's time step and conditioning and replay them
+        // for every later call of the same shape.
+        return new System.Threading.Tasks.ValueTask<Tensor<T>>(PredictNoise(noisySample, timestep, conditioning));
     }
 
     /// <inheritdoc />
