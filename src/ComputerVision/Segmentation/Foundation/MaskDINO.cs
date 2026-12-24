@@ -327,15 +327,31 @@ public partial class MaskDINO<T> : Common.PanopticSegmentationBase<T>, AiDotNet.
         return true;
     }
 
+    /// <inheritdoc />
+    /// <remarks>The rule's own condition: on supplied whole-network layers there is no native network, and the standard
+    /// step trains them.</remarks>
+    private protected override bool LearningRuleTakesStep(Tensor<T> input, Tensor<T> target)
+        => _usesSetPredictionLoss && _network is not null;
+
     /// <summary>The set-prediction loss of one training batch, recomputed from the input.</summary>
-    internal Tensor<T> SetPredictionLoss(Tensor<T> input, Tensor<T> expected)
+    internal Tensor<T> SetPredictionLoss(Tensor<T> input, Tensor<T> expected) => SetPredictionShares(new[] { (input, expected) })(0);
+
+    /// <inheritdoc />
+    /// <remarks>Gradient accumulation trains the set-prediction loss too: each part's share is normalized by the segments
+    /// of the whole batch, as one step on it is.</remarks>
+    private protected override Func<int, Tensor<T>>? AccumulatedObjective(IReadOnlyList<(Tensor<T> Input, Tensor<T> Target)> parts)
+    {
+        if (parts.Count == 0 || !LearningRuleTakesStep(parts[0].Input, parts[0].Target)) return null;
+        if (!_useNativeMode) throw new NotSupportedException("Training is not supported in ONNX inference mode.");
+        return SetPredictionShares(parts);
+    }
+
+    // The set-prediction loss of a batch given in parts, as each part's share (MaskDinoSetLoss.Shares).
+    private Func<int, Tensor<T>> SetPredictionShares(IReadOnlyList<(Tensor<T> Input, Tensor<T> Target)> parts)
     {
         var network = _network ?? throw new InvalidOperationException("The native network is not initialized.");
-        bool hasBatch = input.Rank == 4;
-        var batched = hasBatch ? input : AddBatchDimension(input);
-        var target = hasBatch ? expected : Engine.Reshape(expected, new[] { 1 }.Concat(expected.Shape.ToArray()).ToArray());
-        return Common.MaskDinoSetLoss.Loss(network, batched, target, _options.NumClasses, _options.IgnoreIndex,
-            Common.MaskDinoLossWeights.MaskDino, training: IsTrainingMode);
+        return Common.MaskDinoSetLoss.Shares(network, parts.Select(Common.MaskDinoSetLoss.Batched).ToList(), _options.NumClasses,
+            _options.IgnoreIndex, Common.MaskDinoLossWeights.MaskDino, _ => null, _ => null, () => IsTrainingMode, BeginObjectiveEvaluation);
     }
 
     /// <inheritdoc/>
@@ -348,8 +364,7 @@ public partial class MaskDINO<T> : Common.PanopticSegmentationBase<T>, AiDotNet.
     T AiDotNet.Interfaces.ITrainingObjectiveProvider<T>.EvaluateTrainingObjective(Tensor<T> input, Tensor<T> target)
     {
         if (!_usesSetPredictionLoss || _network is null || !_useNativeMode) return EvaluateTrainingObjective(input, target);
-        using var noGrad = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
-        return SetPredictionLoss(input, target).ToArray()[0];
+        return EvaluateOwnObjectiveOutsideStep(() => SetPredictionLoss(input, target));
     }
 
     /// <summary>
