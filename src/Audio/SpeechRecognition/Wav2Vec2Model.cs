@@ -392,6 +392,16 @@ public partial class Wav2Vec2Model<T> : AudioNeuralNetworkBase<T>, ISpeechRecogn
         Layers.AddRange(_stack.Layers);
     }
 
+    /// <summary>Loads the unprefixed encoder weights of a transformers <c>Wav2Vec2Model</c> checkpoint.</summary>
+    /// <remarks>The CTC or pretraining head keeps its current weights. Use <c>LoadTorchWeights</c>
+    /// to load a checkpoint that includes a head.</remarks>
+    public void LoadEncoderTorchWeights(Func<string, int[], double[]> read)
+    {
+        ThrowIfDisposed();
+        var encoder = Encoder ?? throw new InvalidOperationException("Encoder weights require a native Wav2Vec2 model.");
+        encoder.LoadTorchWeights(read);
+    }
+
     /// <summary>Loads a transformers <c>Wav2Vec2ForCTC</c> state dict (<c>wav2vec2.*</c> and <c>lm_head.*</c>), or a
     /// <c>Wav2Vec2ForPreTraining</c> one when <see cref="Wav2Vec2ModelOptions.Pretraining"/> is set.</summary>
     public void LoadTorchWeights(Func<string, int[], double[]> read) => LoadTorchWeights(AiDotNet.ModelLoading.TorchTensorSource.From(read));
@@ -503,7 +513,7 @@ public partial class Wav2Vec2Model<T> : AudioNeuralNetworkBase<T>, ISpeechRecogn
         ThrowIfDisposed();
         if (!_useNativeMode) return Predict(audio);
         var waveform = PreprocessAudio(audio);
-        return Unbatch(waveform, Encode(waveform).Hidden);
+        return Unbatch(audio, Encode(waveform).Hidden);
     }
 
     /// <inheritdoc />
@@ -520,7 +530,7 @@ public partial class Wav2Vec2Model<T> : AudioNeuralNetworkBase<T>, ISpeechRecogn
             throw new ArgumentOutOfRangeException(nameof(layerIndex),
                 $"Layer index {layerIndex} is out of range. Valid range: [{-NumLayers}, {NumLayers - 1}].");
         var waveform = PreprocessAudio(audio);
-        return Unbatch(waveform, Encode(waveform).LayerStates[target + 1]);
+        return Unbatch(audio, Encode(waveform).LayerStates[target + 1]);
     }
 
     /// <inheritdoc />
@@ -535,7 +545,7 @@ public partial class Wav2Vec2Model<T> : AudioNeuralNetworkBase<T>, ISpeechRecogn
         T Weight(int layer) => layerWeights is null ? NumOps.FromDouble(1.0 / NumLayers) : layerWeights[layer];
         var sum = Engine.TensorMultiplyScalar(states[1], Weight(0));
         for (int i = 1; i < NumLayers; i++) sum = Engine.TensorAdd(sum, Engine.TensorMultiplyScalar(states[i + 1], Weight(i)));
-        return Unbatch(waveform, sum);
+        return Unbatch(audio, sum);
     }
 
     private Audio.Foundations.Wav2Vec2Network<T>.Output Encode(Tensor<T> waveform)
@@ -761,7 +771,8 @@ public partial class Wav2Vec2Model<T> : AudioNeuralNetworkBase<T>, ISpeechRecogn
         if (_pretraining is not null) return Pretrain(PreprocessAudio(input));
         if (!_useNativeMode || _stack is null || target.Rank != input.Rank || target.Rank > 2) return false;
         var labels = Transcripts(input, target);
-        TrainWithCustomLoss(input, logits => TranscriptLoss(logits, labels), _optimizer);
+        TrainWithCustomLossCore(input, logits => TranscriptLoss(logits, labels), _optimizer,
+            clipCustomObjective: EffectiveMaxGradNormValue > 0.0);
         return true;
     }
 

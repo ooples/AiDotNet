@@ -101,6 +101,55 @@ public class Wav2Vec2ModelPaperTests
         AssertClose(Values(expected.GetProperty("logits")), logits.ToArray(), 1e-9);
     }
 
+    [Theory(Timeout = 120000)]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task EncoderCheckpoint_NeedsNeitherPrefixNorHead(bool pretraining)
+    {
+        await Task.Yield();
+        void Configure(Wav2Vec2ModelOptions options)
+        {
+            options.FeatureEncoderDim = 8;
+            if (pretraining)
+                options.Pretraining = new Wav2Vec2PretrainingOptions
+                {
+                    QuantizationCodebookSize = 8, CodevectorDim = 8, ProjectedCodevectorDim = 8,
+                };
+        }
+
+        using var complete = Create(change: Configure);
+        using var encoderOnly = Create(change: Configure, load: false);
+        var head = encoderOnly.Layers.Last().GetParameters().ToArray();
+        encoderOnly.LoadEncoderTorchWeights((name, shape) =>
+        {
+            Assert.DoesNotContain("wav2vec2.", name);
+            Assert.DoesNotContain("lm_head.", name);
+            Assert.DoesNotContain("quantizer.", name);
+            return Weight("wav2vec2." + name, shape.Aggregate(1, (a, b) => a * b));
+        });
+        var audio = Recording(1, 3200);
+        AssertClose(complete.ExtractEmbeddings(audio).ToArray(), encoderOnly.ExtractEmbeddings(audio).ToArray(), 1e-9);
+        Assert.Equal(head, encoderOnly.Layers.Last().GetParameters().ToArray());
+    }
+
+    [Theory(Timeout = 120000)]
+    [InlineData(0.0)]
+    [InlineData(1e-5)]
+    public async Task TranscriptStep_UsesConfiguredModelClipWithDefaultOptimizer(double limit)
+    {
+        await Task.Yield();
+        using var model = Create(change: options =>
+        {
+            options.FeatureEncoderDim = 8;
+            options.MaxGradNorm = limit;
+            options.LayerDrop = 0.05; // Exercise the eager step, which reports the pre-clip norm.
+        });
+        var labels = new Tensor<double>(new double[] { 11, 5, 15, 15, 8, 7, 20, -100, -100, -100 }, new[] { 2, 5 });
+        model.Train(Recording(2, 3200), labels);
+        Assert.Equal(limit > 0 ? 1L : 0L, model.GradientClipCount);
+        if (limit > 0) Assert.True(model.TryGetLastGradientNorm(allowDeviceRead: true) > limit);
+    }
+
     [Theory(Timeout = 240000)]
     [InlineData(0)]
     [InlineData(1)]
