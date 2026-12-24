@@ -115,23 +115,32 @@ internal sealed class PretrainedFiles
     /// <summary>The tokenizer published with <paramref name="source"/>: the one its <c>WithTokenizer</c> names, the model's
     /// own, or for a pipeline's <c>text_encoder</c> folder the matching <c>tokenizer</c> folder.</summary>
     /// <exception cref="FileNotFoundException">There is none.</exception>
-    public static ITokenizer OpenTokenizer(PretrainedSource source)
+    public static ITokenizer OpenTokenizer(PretrainedSource source, HttpMessageHandler? handler = null)
     {
         if (source.TokenizerLocator is { } locator)
         {
             if (File.Exists(locator)) return HuggingFaceTokenizerLoader.LoadFromTokenizerJson(locator);
             if (System.IO.Directory.Exists(locator)) return HuggingFaceTokenizerLoader.LoadFromDirectory(locator);
-            var tokenizer = PretrainedSource.HuggingFace(locator).WithRevision(source.Revision);
-            if (source.CacheDirectory is { } cache) tokenizer = tokenizer.WithCacheDirectory(cache);
-            return HuggingFaceTokenizerLoader.LoadFromDirectory(new PretrainedFiles(tokenizer).FetchTokenizer());
+            if (Path.IsPathRooted(locator) || locator.StartsWith(".", StringComparison.Ordinal))
+                throw new FileNotFoundException($"The tokenizer path '{locator}' does not exist.", locator);
+
+            // A separate repository has its own revision history. Share only the cache location.
+            var tokenizer = PretrainedSource.HuggingFace(locator);
+            if (source.CacheDirectory is { } cache) tokenizer.WithCacheDirectory(cache);
+            source = tokenizer;
         }
 
-        var files = new PretrainedFiles(source);
+        var files = new PretrainedFiles(source, handler: handler);
+        if (HasTokenizer(files.Directory)) return HuggingFaceTokenizerLoader.LoadFromDirectory(files.FetchTokenizer());
+        var sibling = files.TokenizerSibling();
+        if (sibling is not null && HasTokenizer(sibling.Directory))
+            return HuggingFaceTokenizerLoader.LoadFromDirectory(sibling.Directory);
+
         string directory = files.FetchTokenizer();
-        if (!HasTokenizer(directory) && files.TokenizerSibling() is { } sibling) directory = sibling.FetchTokenizer();
+        if (!HasTokenizer(directory) && sibling is not null) directory = sibling.FetchTokenizer();
         if (!HasTokenizer(directory))
             throw new FileNotFoundException($"'{source}' has no tokenizer files. Pass a tokenizer, or name one with WithTokenizer.", directory);
-        return AutoTokenizer.FromPretrained(directory);
+        return HuggingFaceTokenizerLoader.LoadFromDirectory(directory);
     }
 
     /// <summary>Fetches the first of <paramref name="names"/> that exists and returns it, or null.</summary>

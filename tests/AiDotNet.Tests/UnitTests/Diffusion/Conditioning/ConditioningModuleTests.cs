@@ -209,16 +209,16 @@ public class ConditioningModuleTests
 
     #endregion
 
-    #region FromPretrained Tokenizer Wiring (network — opt-in)
+    #region Pretrained Tokenizer Wiring (network — opt-in)
 
     /// <summary>
-    /// Verifies that <see cref="CLIPTextConditioner{T}.FromPretrained"/> wires
+    /// Verifies that <see cref="CLIPTextConditionerOptions.Pretrained"/> wires
     /// a real HuggingFace tokenizer (network I/O on first call, cached
     /// afterwards). Skipped by default so CI doesn't depend on hub
     /// availability — opt in by setting <c>AIDOTNET_RUN_NETWORK_TESTS=1</c>.
     /// </summary>
     [Fact(Timeout = 120000)]
-    public async Task CLIPConditioner_FromPretrained_LoadsRealHuggingFaceTokenizer()
+    public async Task CLIPConditioner_Pretrained_LoadsRealHuggingFaceTokenizer()
     {
         if (Environment.GetEnvironmentVariable("AIDOTNET_RUN_NETWORK_TESTS") != "1")
         {
@@ -226,7 +226,10 @@ public class ConditioningModuleTests
             return;
         }
 
-        var clip = CLIPTextConditioner<double>.FromPretrained(CLIPVariant.ViTL14);
+        var clip = new CLIPTextConditioner<float>(options: new CLIPTextConditionerOptions
+        {
+            Pretrained = AiDotNet.ModelLoading.Pretrained.PretrainedSource.HuggingFace("openai/clip-vit-large-patch14"),
+        });
         Assert.NotNull(clip);
         Assert.Equal(77, clip.MaxSequenceLength);
         Assert.Equal(768, clip.EmbeddingDimension);
@@ -289,8 +292,7 @@ public class ConditioningModuleTests
     [Fact(Timeout = 300000)]
     public async Task T5Conditioner_EncodeText_ProducesFiniteEmbeddings()
     {
-        // T5 exercises the T5RelativeBiasAttentionLayer + PreLNTransformerBlock
-        // path. Uses T5-Small so per-iter cost stays inside the test timeout.
+        // T5 runs its own encoder layer. Uses T5-Small so per-iter cost stays inside the test timeout.
         var t5 = NewT5(T5Variant.Small);
         var tokens = t5.Tokenize("a serene mountain lake");
         var embeddings = t5.EncodeText(tokens);
