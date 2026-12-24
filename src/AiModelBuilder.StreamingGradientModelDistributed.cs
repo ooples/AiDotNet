@@ -289,10 +289,13 @@ public partial class AiModelBuilder<T, TInput, TOutput>
 
     private static bool HasNonZero(Vector<T> values)
     {
-        var numOps = MathHelper.GetNumericOperations<T>();
+        // Compare in the native element type, as the eager tape does for host gradients.
+        // Squaring a tiny, nonzero gradient for a norm could underflow to zero.
+        var comparer = EqualityComparer<T>.Default;
+        T zero = MathHelper.GetNumericOperations<T>().Zero;
         foreach (T value in values.AsSpan())
         {
-            if (!numOps.Equals(value, numOps.Zero)) return true;
+            if (!comparer.Equals(value, zero)) return true;
         }
 
         return false;
