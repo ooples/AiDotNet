@@ -605,7 +605,7 @@ public static partial class CompiledTapeTrainingStep<T>
 
         // The plan's parameter groups (null: every parameter alike) and what they were resolved from.
         internal FusedParameterGroups? Groups { get; private set; }
-        internal (double, bool, bool, double, long)? GroupKey { get; private set; }
+        internal FusedParameterGroupPolicy<T>.CacheKey? GroupKey { get; private set; }
 
         /// <summary>Records groups with the same partition whose rate factors or policy changed.</summary>
         internal void AdoptGroups(OptimizerContract current)

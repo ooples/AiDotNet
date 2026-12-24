@@ -50,6 +50,8 @@ public class LayerwiseLearningRateDecayTests
         }
 
         public override double MaxGradNormValue => 0.0;
+        public bool CanCompile { get; set; } = true;
+        protected override bool SupportsFusedCompiledTraining => CanCompile;
     }
 
     private static AdamWOptimizerOptions<double, Tensor<double>, Tensor<double>> Options(bool scheduled = true) => new()
@@ -235,6 +237,47 @@ public class LayerwiseLearningRateDecayTests
         AssertPath(compile);
     });
 
+    [Fact]
+    public void LosingFusedSupportAfterCommit_RejectsAnEagerUpdate() => Run(true, () =>
+    {
+        var model = Twin(null, AdamW());
+        var (x, y) = Batch(model, 0);
+        model.Train(x, y);
+        AssertPath(true);
+        var before = Weights(model);
+        model.CanCompile = false;
+        var error = Assert.Throws<InvalidOperationException>(() => model.Train(x, y));
+        Assert.Contains("optimizer moments", error.Message);
+        AssertClose(before, Weights(model), 0.0);
+    });
+
+    [Fact]
+    public void GroupedL2_ChangingTheBiasExemptionChangesThePlanKeyAndTheDecay()
+    {
+        var options = Options(scheduled: false);
+        options.LayerwiseLearningRateDecay = 1.0;
+        options.ExcludeBiasAndNormFromWeightDecay = false;
+        var optimizer = new AdamWOptimizer<double, Tensor<double>, Tensor<double>>(null, options);
+        using var model = WithoutDepthGroups(optimizer);
+        model.Predict(Filled(1, 3, 4));
+        var tensors = model.CollectModelTrainableTensors();
+        var parameters = new[] { tensors.First(t => t.Rank == 1), tensors.First(t => t.Rank == 2) };
+        FusedParameterGroupPolicy<double> Policy() =>
+            FusedParameterGroupPolicy<double>.Create(optimizer, model, WeightDecay, gradientDecay: true)!;
+
+        var initial = Policy();
+        Assert.Equal(initial.Key, Policy().Key);
+        options.ExcludeBiasAndNormFromWeightDecay = true;
+        var changed = Policy();
+        Assert.NotEqual(initial.Key, changed.Key);
+        // Both policies resolve after mutation, so the old one must still apply its saved rule.
+        var before = initial.Resolve(parameters)!;
+        Assert.Equal(WeightDecay, before.WeightDecays[before.Assignments[0]]);
+        var after = changed.Resolve(parameters)!;
+        Assert.Equal(0.0, after.WeightDecays[after.Assignments[0]]);
+        Assert.Equal(WeightDecay, after.WeightDecays[after.Assignments[1]]);
+    }
+
     /// <summary>L2 regularization that spares biases and norms compiles, and trains as on the eager tape.</summary>
     [Fact]
     public void L2WithExemptParameters_CompilesToTheEagerResult()
@@ -385,6 +428,29 @@ public class LayerwiseLearningRateDecayTests
     });
 
     [Fact]
+    public void DirectOptimize_RejectsUnsupportedLayerDecayBeforeChangingWeights()
+    {
+        var model = WithoutDepthGroups(AdamW());
+        var x = Filled(1, 3, 4);
+        var y = Filled(2, 3, 2);
+        model.Predict(x);
+        var before = model.GetParameters().ToArray();
+        var options = new ADMMOptimizerOptions<double, Tensor<double>, Tensor<double>>
+        {
+            LayerwiseLearningRateDecay = LayerDecay, MaxIterations = 1,
+        };
+        var optimizer = new ADMMOptimizer<double, Tensor<double>, Tensor<double>>(model, options);
+        var data = new AiDotNet.Models.Inputs.OptimizationInputData<double, Tensor<double>, Tensor<double>>
+        {
+            XTrain = x, XValidation = x, XTest = x,
+            YTrain = y, YValidation = y, YTest = y,
+        };
+        var error = Assert.Throws<InvalidOperationException>(() => optimizer.Optimize(data));
+        Assert.Contains("LayerwiseLearningRateDecay", error.Message);
+        Assert.Equal(before, model.GetParameters().ToArray());
+    }
+
+    [Fact]
     public void Options_RefuseADecayOutsideTheRange_AndKeepTheOldValue()
     {
         var options = Options();
@@ -515,22 +581,36 @@ public class LayerwiseLearningRateDecayTests
             _ => new SmallMplugOwl2(0.0),
         };
 
-        // Materialize lazy parameters using token IDs for FinBERT and embedded vision tokens for the VLMs.
-        if (model is SmallFinBert)
-            model.Predict(new Tensor<double>(new[] { 1, 8 }));
-        else if (model is SmallQwenVL or SmallMplugOwl2)
-            model.Predict(new Tensor<double>(new[] { 1, 4, 8 }));
-
         Assert.Equal(decay, PaperOptimizerFactory.Find(model)?.LayerwiseLearningRateDecay);
+        // The text encoder consumes integer token ids, while the two vision stacks start
+        // with a lazy projection of already embedded image patches.
+        if (model is SmallFinBert)
+            model.Predict(new Tensor<double>(new double[] { 1, 2, 3, 4, 5, 6, 7, 8 }, new[] { 1, 8 }));
+        else if (model is SmallQwenVL or SmallMplugOwl2)
+            model.Predict(Filled(7, 1, 4, 8));
+        else
+            model.MaterializeParameters();
         var groups = ((IDepthGroups)model).Groups();
         Assert.Equal(blocks + 1, groups.Count);
-        Assert.All(groups, group => Assert.NotEmpty(group));
+        Assert.All(groups, group =>
+        {
+            Assert.NotEmpty(group);
+            Assert.Contains(group, parameter => parameter.Length > 0);
+        });
 
         var factors = model.LearningRateDepthFactors(decay)
             ?? throw new InvalidOperationException($"{name} declares no depth groups.");
         Assert.All(factors.Values, factor => Assert.InRange(factor, Math.Pow(decay, blocks + 1) * (1 - 1e-12), decay * (1 + 1e-12)));
         Assert.Equal(blocks + 1, factors.Values.Distinct().Count());
+        for (int depth = 0; depth < groups.Count; depth++)
+        {
+            double expected = Math.Pow(decay, groups.Count - depth);
+            Assert.All(groups[depth], parameter => Assert.Equal(expected, factors[parameter], 12));
+        }
         if (name is "SAM" or "SAM encoder" or "VisionMamba")
+        {
+            // These models also expose neck and head parameters outside the scaled backbone.
             Assert.True(factors.Count < model.Layers.SelectMany(TensorsOf).Count());
+        }
     }
 }
