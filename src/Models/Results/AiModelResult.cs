@@ -187,6 +187,19 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
     public Interfaces.IEmbeddingModel<T>? EmbeddingModel { get; private set; }
 
     /// <summary>
+    /// Gets how training went, for a model that trains in rounds and reports it: how many rounds it took, whether it
+    /// converged, why it stopped and how its objective changed. Null for every other model.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// This is the trained model's own report. The model saves it, so it is the same after this result is saved and
+    /// loaded.
+    /// </para>
+    /// </remarks>
+    [JsonIgnore]
+    public Interfaces.IFitReport<T>? FitReport => Model as Interfaces.IFitReport<T>;
+
+    /// <summary>
     /// Gets the options used to create this model result.
     /// </summary>
     /// <remarks>
@@ -2542,6 +2555,51 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
     }
 
     /// <summary>
+    /// Forecasts quantiles of the <paramref name="steps"/> values after <paramref name="history"/>: the model's own up to
+    /// its horizon, and past it the quantiles over sampled futures.
+    /// </summary>
+    /// <param name="history">The series so far, oldest value first, in the target's original units.</param>
+    /// <param name="steps">The number of steps to forecast.</param>
+    /// <param name="quantiles">The levels to return, each one the model was trained on; null for all of them.</param>
+    /// <param name="sampling">Settings for this call; null for the ones saved with the model.</param>
+    /// <param name="exogenousVariables">
+    /// For a model trained with covariates, one column for each: a row per forecast step when the history is the training series,
+    /// and otherwise a row per value of the history followed by those.
+    /// </param>
+    /// <returns>One row per step and one column per level.</returns>
+    /// <exception cref="NotSupportedException">The built model does not forecast these quantiles.</exception>
+    public Matrix<T> ForecastQuantiles(
+        Vector<T> history, int steps, double[]? quantiles = null, AiDotNet.Models.Options.ForecastSamplingOptions? sampling = null,
+        Matrix<T>? exogenousVariables = null)
+    {
+        if (history is null) throw new ArgumentNullException(nameof(history));
+        if (EnsureModel is not IQuantileTimeSeriesModel<T> model)
+            throw new NotSupportedException(
+                $"ForecastQuantiles requires a forecaster used through AsTimeSeriesModel(); the built model is {EnsureModel.GetType().Name}.");
+
+        var forecast = model.ForecastQuantiles(ScaledHistory(history), steps, quantiles, sampling, ScaledFeatures(exogenousVariables));
+        for (int level = 0; level < forecast.Columns; level++)
+        {
+            if (forecast.GetColumn(level) is TOutput column && FinishForecast(column, true) is Vector<T> finished)
+                forecast.SetColumn(level, finished);
+        }
+
+        return forecast;
+    }
+
+    // A history or covariates in original units as the model was trained on them.
+    private Vector<T> ScaledHistory(Vector<T> history)
+        => PreprocessingInfo?.IsTargetFitted == true && PreprocessingInfo.TargetPipeline is { } pipeline
+            && history is TOutput output && pipeline.Transform(output) is Vector<T> scaled
+                ? scaled
+                : history;
+
+    private Matrix<T>? ScaledFeatures(Matrix<T>? features)
+        => features is TInput input && PreprocessingInfo?.IsFitted == true && PreprocessingInfo.TransformFeatures(input) is Matrix<T> scaled
+            ? scaled
+            : features;
+
+    /// <summary>
     /// Forecasts the conditional variance of the next <paramref name="steps"/> observations past the end of the
     /// training series, for a model with a variance equation (GARCH). <see cref="Predict(TInput)"/> stays the
     /// conditional-mean forecast; this is how uncertain each of those steps is.
@@ -2640,6 +2698,14 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
             throw new ArgumentException(
                 $"Forecast horizon must be positive (the input matrix has {horizon} rows). " +
                 "Pass an N-row matrix to request an N-step forecast.", nameof(newData));
+        }
+
+        // The rows are the covariates of the steps to forecast.
+        if (model is AiDotNet.Finance.Base.ForecasterTimeSeriesView<T> { CovariateCount: > 0 } view
+            && (object?)newData is Matrix<T> covariates && view.ForecastWithCovariates(ScaledFeatures(covariates) ?? covariates) is TOutput continued)
+        {
+            LastForecastShape = null;
+            return continued;
         }
 
         // Exogenous models (ARIMAX, dynamic regression): the input matrix's CONTENTS are the
@@ -6506,6 +6572,9 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
                     // need the original components when their dimensions differ from the defaults.
                     using (AiDotNet.NeuralNetworks.SerializedArchitectureAdoption.Begin())
                         Model.Deserialize(modelBytes);
+                    // A model can have something to say about an older file it just loaded
+                    if (Model is ITrainingNoticeSource source)
+                        TrainingNotices = TrainingNotices.Union(source.TrainingNotices).ToArray();
                 }
 
                 if (Model != null)
@@ -6551,6 +6620,11 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
             {
                 throw new InvalidOperationException("Deserialization resulted in a null object.");
             }
+        }
+        catch (JsonException ex) when (ex.InnerException is InvalidOperationException reason)
+        {
+            // The serializer only says which type name it could not use; the binder says why.
+            throw new InvalidOperationException($"Failed to deserialize the model: {reason.Message}", ex);
         }
         catch (Exception ex)
         {

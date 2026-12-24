@@ -10,19 +10,24 @@ namespace AiDotNet.Tests.UnitTests.AnomalyDetection;
 /// Issue #2973 section 6: scikit-learn's EllipticEnvelope is MinCovDet (FastMCD raw estimate, consistency
 /// correction, reweighting) with offset_ = percentile(-d^2, 100 contamination). EllipticEnvelopeDetector ran a single
 /// C-step chain from the coordinate-wise median and kept the raw h-subset estimate (divisor h - 1), so on UCI Seeds
-/// its distances were up to 37% off sqrt(MinCovDet(support_fraction=0.5).mahalanobis(X)). It now shares
-/// MCDDetector's FastMCD estimate (which matches MinCovDet to 5e-12).
+/// its distances were up to 37% off sqrt(MinCovDet(support_fraction=0.5).mahalanobis(X)). It now uses
+/// the FastMCD estimate that matches MinCovDet to 5e-12.
 /// </summary>
 public class EllipticEnvelopeDetectorReferenceTests
 {
     private static readonly double[] Query = { 17.0, 15.5, 0.87, 6.0, 3.6, 8.0, 5.5 };
 
     /// <summary>
-    /// The same 30 FastMCD starts as CovarianceRidgeReferenceTests.MCD_Seeds_SameStarts_MatchesScikitLearnMinCovDet
-    /// (subset t = first 105 entries of i -> (a_t i + t) mod 210), whose scikit-learn MinCovDet distances are the
-    /// expected values; the threshold is scikit-learn EllipticEnvelope's, sqrt(-offset_) with
-    /// offset_ = np.percentile(-m.mahalanobis(X), 10). Oracle (scikit-learn 1.10, Starts as in that test):
+    /// Use the same 30 FastMCD starts on both sides. Subset t contains the first 105 entries of
+    /// i -> (a_t i + t) mod 210, where a_t is the t-th smallest integer coprime to 210.
+    /// The expected threshold is sqrt(-offset_) with offset_ = np.percentile(-ee.mahalanobis(X), 10).
+    /// Oracle (scikit-learn 1.10):
     /// <code>
+    /// A = [a for a in range(1,210) if np.gcd(a,210)==1][:30]
+    /// perms = [np.array([(a * i + t) % 210 for i in range(210)]) for t, a in enumerate(A)]
+    /// class Starts(np.random.RandomState):
+    ///     def __init__(self): super().__init__(0); self.calls = 0
+    ///     def permutation(self, x): p = perms[self.calls]; self.calls += 1; return p
     /// ee = EllipticEnvelope(support_fraction=0.5, contamination=0.1, random_state=Starts()).fit(X)
     /// dist = np.sqrt(ee.mahalanobis(X)); threshold = np.sqrt(-ee.offset_)   # 16.003192730046333, 21 outliers
     /// </code>
@@ -33,7 +38,7 @@ public class EllipticEnvelopeDetectorReferenceTests
     {
         await Task.Yield();
         var x = ScikitLearnDefaultsParityTests.ReferenceDataset.Load("seeds.csv").TrainX;
-        var detector = new EllipticEnvelopeDetector<double>();
+        var detector = new EllipticEnvelopeDetector<double>(supportFraction: 0.5);
         detector.FitFromStarts(x, SeedsStarts());
 
         int[] rows = { 0, 7, 50, 100, 112, 150, 203, 209 };
@@ -69,35 +74,38 @@ public class EllipticEnvelopeDetectorReferenceTests
         Assert.Equal(21, outliers);
     }
 
-    /// <summary>
-    /// With random starts and the same seed, EllipticEnvelope and MCDDetector run the same FastMCD and so report
-    /// the same distances.
-    /// </summary>
-    [Fact(Timeout = 120000)]
-    public async Task Seeds_SameSeed_EqualsMcdDetector()
+    [Theory(Timeout = 120000)]
+    [InlineData(0.0)]
+    [InlineData(2.0)]
+    public async Task AssumeCentered_KeepsTheOffsetOfAnAffineSubspace(double slope)
     {
         await Task.Yield();
-        var x = ScikitLearnDefaultsParityTests.ReferenceDataset.Load("seeds.csv").TrainX;
-        foreach (double supportFraction in new[] { 0.5, 0.75 })
+        var x = new Matrix<double>(5, 2);
+        for (int i = 0; i < 5; i++)
         {
-            var envelope = new EllipticEnvelopeDetector<double>(supportFraction, randomSeed: 7);
-            var mcd = new MCDDetector<double>(supportFraction, randomSeed: 7);
-            envelope.Fit(x);
-            mcd.Fit(x);
-
-            var a = envelope.ScoreAnomalies(x);
-            var b = mcd.ScoreAnomalies(x);
-            for (int i = 0; i < x.Rows; i++)
-            {
-                Assert.True(Math.Abs(a[i] - b[i]) <= 1e-10 * Math.Max(1.0, Math.Abs(b[i])),
-                    $"supportFraction {supportFraction} row {i}: EllipticEnvelope {a[i]:R}, MCD {b[i]:R}");
-            }
+            x[i, 0] = i - 2;
+            x[i, 1] = 1.0 + slope * (i - 2);
         }
+
+        var detector = new EllipticEnvelopeDetector<double>(supportFraction: 1.0, assumeCentered: true);
+        detector.Fit(x);
+        var scores = detector.ScoreAnomalies(new Matrix<double>(new[,]
+        {
+            { 0.0, 0.0 }, { 0.0, 1.0 }, { 0.0, 100.0 }, { 1.0, 1.0 + slope }
+        }));
+
+        // In coordinates (x, y - slope*x) the raw second moment is diag(2, 1). All five rows
+        // survive reweighting. The squared distances scale by CDF_4(quantile_2(.975)) / .975.
+        double scale = Math.Sqrt((1 - 0.025 * (1 - Math.Log(0.025))) / 0.975);
+        Assert.Equal(0.0, scores[0]);
+        AssertRelative(new[] { scale, 100 * scale, Math.Sqrt(1.5) * scale }, new[] { 1, 2, 3 }, scores, 1e-9,
+            "zero-location envelope distance");
     }
 
     private static int[][] SeedsStarts()
     {
         int[] a = { 1, 11, 13, 17, 19, 23, 29, 31, 37, 41, 43, 47, 53, 59, 61, 67, 71, 73, 79, 83, 89, 97, 101, 103, 107, 109, 113, 121, 127, 131 };
+        Assert.Equal(MinimumCovarianceDeterminant.CandidateCount, a.Length);
         var starts = new int[a.Length][];
         for (int t = 0; t < a.Length; t++)
         {

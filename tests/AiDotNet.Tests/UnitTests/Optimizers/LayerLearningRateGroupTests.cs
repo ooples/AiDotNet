@@ -50,8 +50,9 @@ public class LayerLearningRateGroupTests
         scaled.Predict(x);
         scaled.SetParameters(reference.GetParameters()); // same start, separate optimizers
 
-        // Both take the eager per-group step: a policy whose factor is 1 on the reference, 0.5 on the other.
+        // Both take the eager per-group step, which a rate cap needs: its factor is 1 on the reference, 0.5 on the other.
         ((LayerBase<double>)reference.Layers[0]).MaxLearningRate = 1e9;
+        ((LayerBase<double>)scaled.Layers[0]).MaxLearningRate = 1e9;
         ((LayerBase<double>)scaled.Layers[0]).LearningRateScale = 0.5;
 
         var start = Params(reference);

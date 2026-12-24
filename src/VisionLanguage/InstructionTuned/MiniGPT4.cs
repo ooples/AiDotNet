@@ -116,8 +116,8 @@ public partial class MiniGPT4<T> : VisionLanguageModelBase<T>, IInstructionTuned
                 this,
                 new AdamWOptimizerOptions<T, Tensor<T>, Tensor<T>>
                 {
-                    InitialLearningRate = _options.LearningRate,
-                    WeightDecay = _options.WeightDecay,
+                    InitialLearningRate = PaperOptimizerFactory.LearningRateFor(this, _options),
+                    WeightDecay = PaperOptimizerFactory.WeightDecayFor(this, _options),
                     // The official training runner does not clip gradients.
                     EnableGradientClipping = false,
                 }));

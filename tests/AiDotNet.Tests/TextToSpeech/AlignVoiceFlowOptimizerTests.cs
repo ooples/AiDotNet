@@ -123,7 +123,7 @@ public class AlignVoiceFlowOptimizerTests
         Assert.Equal(24, embedding.GetType().GetField("_embeddingDimension", flags)!.GetValue(embedding));
         Assert.Equal(16, estimator.GetType().GetField("_dim", flags)!.GetValue(estimator));
         Assert.NotEqual(control.GetParameters().Length, variant.GetParameters().Length);
-        var mel = variant.Synthesize("hi");
+        var mel = variant.Predict(new Tensor<double>(new[] { 2 }, new Vector<double>(new double[] { 3, 5 })));
         Assert.Equal(8, mel.Shape[1]);
         Assert.All(mel, value => Assert.True(TtsPaperNumerics.IsFinite(value)));
     }

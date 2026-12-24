@@ -181,8 +181,8 @@ public partial class OpenCLIP<T> : VisionLanguageModelBase<T>, IContrastiveVisio
                 this,
                 new AdamWOptimizerOptions<T, Tensor<T>, Tensor<T>>
                 {
-                    InitialLearningRate = _options.LearningRate,
-                    WeightDecay = _options.WeightDecay,
+                    InitialLearningRate = PaperOptimizerFactory.LearningRateFor(this, _options),
+                    WeightDecay = PaperOptimizerFactory.WeightDecayFor(this, _options),
                     // open_clip trains without gradient clipping (--grad-clip-norm defaults to None).
                     EnableGradientClipping = false,
                 }));
