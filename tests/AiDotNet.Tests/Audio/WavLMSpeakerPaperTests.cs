@@ -139,6 +139,47 @@ public class WavLMSpeakerPaperTests
         Assert.Equal(second, Query(1));
     }
 
+    private static Tensor<double> Speakers()
+    {
+        var y = new Tensor<double>(new[] { 2, 3 });
+        y[0, 1] = y[1, 2] = 1;
+        return y;
+    }
+
+    [Fact]
+    public void TrainingSteps_MatchPyTorch()
+    {
+        // WavLMForXVector's own loss before each of three AdamW steps (learning rate 1e-3, weight decay 0.01) and after the last.
+        double[] expected = { 13.34096892654616, 11.520009872275745, 10.159337513578922, 10.419786884324115 };
+        using var model = Create(("LearningRate", 1e-3), ("WeightDecay", 0.01), ("NumTrainingSpeakers", 3));
+        model.LoadTorchWeights(Weight);
+        for (int i = 0; i < expected.Length; i++)
+        {
+            double loss = model.Head.SpeakerLoss(model.ForwardForTraining(Clips()), Speakers()).ToArray()[0];
+            Assert.True(Math.Abs(loss - expected[i]) < 1e-6, $"step {i}: {loss}, expected {expected[i]}");
+            model.Train(Clips(), Speakers());
+        }
+    }
+
+    [Fact]
+    public void SpeakerLabels_TrainOneRecordingAndSurviveACopy()
+    {
+        using var model = Create(("Seed", 3), ("NumTrainingSpeakers", 3));
+        var clip = new Tensor<double>(new[] { 6000 });
+        var clips = Clips(1);
+        for (int t = 0; t < 6000; t++) clip[t] = clips[0, t];
+        var speaker = new Tensor<double>(new[] { 3 });
+        speaker[1] = 1;
+        var before = model.Head.Speakers!.Weights.ToArray();
+        model.Train(clip, speaker);
+        Assert.NotEqual(before, model.Head.Speakers!.Weights.ToArray());
+        Assert.Contains(First(model.Head.SpeakerMap!).ToArray(), w => w != 0);
+        Assert.Equal(new[] { 5 }, model.Predict(clip).Shape.ToArray());
+        using var copy = Assert.IsType<WavLMSpeaker<double>>(model.DeepCopy());
+        Assert.Equal(model.Head.Speakers!.Weights.ToArray(), copy.Head.Speakers!.Weights.ToArray());
+        Assert.Throws<ArgumentOutOfRangeException>(() => Create(("NumTrainingSpeakers", -1)));
+    }
+
     [Theory]
     [InlineData(1)]
     [InlineData(2)]
