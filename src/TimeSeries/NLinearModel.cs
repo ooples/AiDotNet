@@ -358,6 +358,9 @@ public partial class NLinearModel<T> : TimeSeriesModelBase<T>
         };
     }
 
+    /// <inheritdoc/>
+    private protected override bool BuildsNetworkFromOptions => true;
+
     /// <inheritdoc />
     protected override IFullModel<T, Matrix<T>, Vector<T>> CreateInstance()
         => new NLinearModel<T>(new NLinearOptions<T>(_options));

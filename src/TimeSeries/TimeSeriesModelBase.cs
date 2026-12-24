@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Threading;
+using Newtonsoft.Json;
 using AiDotNet.Helpers;
 using AiDotNet.Interfaces;
 using AiDotNet.Tensors.Engines.Autodiff;
@@ -88,7 +89,7 @@ public abstract partial class TimeSeriesModelBase<T> : IRecordsUsedSeed, ITimeSe
     // than one hierarchy; the logic itself lives once in ModelStateRegistry/ModelStateEnvelope.
 
     /// <summary>State that is not a parameter vector, declared once and persisted by this base.</summary>
-    private readonly AiDotNet.Models.ModelStateRegistry<T> _declaredState = new();
+    private AiDotNet.Models.ModelStateRegistry<T> _declaredState = new();
     private bool _declaredStateRegistered;
 
     /// <summary>
@@ -100,7 +101,33 @@ public abstract partial class TimeSeriesModelBase<T> : IRecordsUsedSeed, ITimeSe
     protected virtual void RegisterState(AiDotNet.Models.ModelStateRegistry<T> state)
     {
         AiDotNet.Helpers.FitSeed.Declare(state, nameof(UsedSeed), () => UsedSeed, seed => UsedSeed = seed);
+        if (!ListSettings(Options).Any()) return;
+        state.DeclareSetting(
+            "TimeSeriesModelBase.ListSettings",
+            () => ListSettings(Options).ToDictionary(
+                property => property.Name, property => JsonConvert.SerializeObject(property.GetValue(Options))),
+            values =>
+            {
+                foreach (var property in ListSettings(Options))
+                {
+                    if (values.TryGetValue(property.Name, out var json))
+                        property.SetValue(Options, JsonConvert.DeserializeObject(json, property.PropertyType));
+                }
+            });
     }
+
+    /// <summary>The settings that hold several numbers, names or enum values, such as the kernel size of every stack.</summary>
+    private static IEnumerable<System.Reflection.PropertyInfo> ListSettings(object options)
+        => options.GetType().GetProperties(System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Instance)
+            .Where(property => property.GetGetMethod() is not null && property.GetSetMethod() is not null
+                && property.GetIndexParameters().Length == 0
+                && (property.PropertyType.IsArray
+                    ? property.PropertyType.GetElementType()
+                    : property.PropertyType.IsGenericType && property.PropertyType.GetGenericTypeDefinition() == typeof(List<>)
+                        ? property.PropertyType.GetGenericArguments()[0]
+                        : null) is { } element
+                && (element.IsPrimitive || element.IsEnum || element == typeof(string)));
+
     /// <summary>Generated state declarations for fields declared across this model's hierarchy.</summary>
     /// <param name="state">The registry to declare into.</param>
     /// <remarks>
@@ -1976,6 +2003,12 @@ public abstract partial class TimeSeriesModelBase<T> : IRecordsUsedSeed, ITimeSe
     /// and then calls the model-specific deserialization method to handle specialized data.
     /// </para>
     /// <para>
+    /// The settings in the file win: when they differ from the options this model was created with, they replace them, and a
+    /// network that the options describe is rebuilt in the saved size. The model stays the same object. What the file does
+    /// not contain, such as callbacks, the loss function or an optimizer, is kept. When loading fails, the model stays as it
+    /// was.
+    /// </para>
+    /// <para>
     /// <b>For Beginners:</b>
     /// Deserialization is the process of loading a previously saved model from a byte array.
     ///
@@ -1997,19 +2030,113 @@ public abstract partial class TimeSeriesModelBase<T> : IRecordsUsedSeed, ITimeSe
     /// </remarks>
     public virtual void Deserialize(byte[] data)
     {
+        if (data is null) throw new ArgumentNullException(nameof(data), "Serialized data cannot be null.");
+        ModelPersistenceGuard.EnforceBeforeDeserialize();
+        // One load, counted above; the instance built below is not a further one.
+        using var loading = ModelPersistenceGuard.InternalOperation();
+
+        byte[] settingsBefore = DeclaredState.WriteSettings();
+        try
+        {
+            bool hasSettings = AiDotNet.Models.ModelStateEnvelope.RestoreSettings(DeclaredState, data);
+            // The file goes into a new instance of the saved size, which this model takes over only once it is complete.
+            var loaded = CreateFromSettings();
+            if (loaded.GetType() != GetType())
+            {
+                // CreateInstance is not overridden in this type, so the instance lacks the type's own state.
+                Restore(data);
+                return;
+            }
+
+            loaded.Restore(data);
+            if (!hasSettings && loaded.IsTrained && BuildsNetworkFromOptions)
+            {
+                throw new InvalidOperationException(
+                    $"This {GetType().Name} checkpoint does not say which settings its network was built with. It was probably " +
+                    "saved by an earlier version. Retrain the model and save it again.");
+            }
+
+            TakeOver(loaded);
+        }
+        catch
+        {
+            using var settings = new BinaryReader(new MemoryStream(settingsBefore), System.Text.Encoding.UTF8);
+            DeclaredState.ReadSettings(settings);
+            throw;
+        }
+    }
+
+    /// <summary>
+    /// Whether the constructor builds a network from the options. A file whose network differs from the one its settings
+    /// describe is then refused instead of leaving part of the network at its random start.
+    /// </summary>
+    private protected virtual bool BuildsNetworkFromOptions => false;
+
+    private TimeSeriesModelBase<T> CreateFromSettings()
+    {
+        try
+        {
+            var created = (TimeSeriesModelBase<T>)CreateInstance();
+            // Some models hand only part of their options to a new instance.
+            AiDotNet.Models.ModelStateRegistry<T>.CopySettings(Options, created.Options);
+            return created;
+        }
+        catch (Exception ex)
+        {
+            throw new InvalidOperationException(
+                $"This {GetType().Name} checkpoint cannot be loaded: no model can be built with its settings. {ex.Message}", ex);
+        }
+    }
+
+    /// <summary>Makes everything <paramref name="loaded"/> holds this model's own, except for what the caller supplied.</summary>
+    private void TakeOver(TimeSeriesModelBase<T> loaded)
+    {
+        const System.Reflection.BindingFlags Declared = System.Reflection.BindingFlags.Instance
+            | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.DeclaredOnly;
+        bool disposed = _disposed;
+        for (Type? type = GetType(); type is not null && type != typeof(object); type = type.BaseType)
+        {
+            foreach (var field in type.GetFields(Declared))
+            {
+                object? own = field.GetValue(this);
+                object? other = field.GetValue(loaded);
+                if (own is ModelOptions options)
+                {
+                    // The caller may hold the options object, so it stays and only its settings change.
+                    if (other is not null) AiDotNet.Models.ModelStateRegistry<T>.CopySettings(other, options);
+                }
+                else if (own is null || !IsSuppliedByCaller(own))
+                {
+                    field.SetValue(this, other);
+                }
+            }
+        }
+
+        _disposed = disposed;
+        // These refer to the parts of the instance they were made for; both are filled again on first use.
+        _declaredState = new();
+        _declaredStateRegistered = false;
+        _parameterRegistry = new();
+        _componentsRegistered = false;
+        _legacyModelParametersRegistered = false;
+        _ = Components;
+        Training.CompiledTapeTrainingStep<T>.Forget(this);
+    }
+
+    private static bool IsSuppliedByCaller(object value)
+        => value is Delegate or ILossFunction<T> or CancellationToken
+            || value.GetType().GetInterfaces().Any(type => type.IsGenericType && type.GetGenericTypeDefinition() == typeof(IOptimizer<,,>));
+
+    private void Restore(byte[] data)
+    {
         // Strips and applies any declared-state trailer, so the body below reads the payload
         // exactly as it did before this existed.
         byte[] envelopedData = data;
-        ModelPersistenceGuard.EnforceBeforeDeserialize();
         ClearStateBeforeRestore();
         // A checkpoint that does not carry the feature width (one saved before it existed) leaves it unknown rather
         // than this instance's previous fit; one that carries it restores it below.
         _trainedFeatureColumns = UnknownFeatureWidth;
         data = AiDotNet.Models.ModelStateEnvelope.ExtractOwnedBeforeParameters(DeclaredState, data);
-        if (data == null)
-        {
-            throw new ArgumentNullException(nameof(data), "Serialized data cannot be null.");
-        }
 
         try
         {
@@ -2167,6 +2294,7 @@ public abstract partial class TimeSeriesModelBase<T> : IRecordsUsedSeed, ITimeSe
                 }
                 else
                 {
+                    if (BuildsNetworkFromOptions) RequireSameNetwork(checkpointLayout);
                     _parameterRegistry.SetMatchingParameters(parameterSnapshot, checkpointLayout, RequiresEveryParameterSlotOnRestore);
                 }
             }
@@ -2194,6 +2322,33 @@ public abstract partial class TimeSeriesModelBase<T> : IRecordsUsedSeed, ITimeSe
             throw new InvalidOperationException(
                 $"This {GetType().Name} checkpoint is marked trained but lacks {missing}, which the model needs to " +
                 "predict; it was probably saved by an earlier version. Retrain the model and save it again.");
+        }
+    }
+
+    /// <summary>Refuses a file that lacks weights of this model's network, or holds weights the network has no place for.</summary>
+    /// <remarks>Only weights count: earlier versions kept some fitted statistics in the parameter vector too.</remarks>
+    private void RequireSameNetwork(AiDotNet.Models.Parameters.ParameterLayoutSnapshot saved)
+    {
+        static Dictionary<string, AiDotNet.Models.Parameters.ParameterSlotDescriptor> Weights(
+            AiDotNet.Models.Parameters.ParameterLayoutSnapshot layout)
+            => layout.Slots
+                .Where(slot => slot.Role == AiDotNet.Models.Parameters.ParameterSlotRole.Trainable
+                    && slot.ParameterCount != 0 && slot.StableId != PackedParametersId)
+                .ToDictionary(slot => slot.StableId, StringComparer.Ordinal);
+
+        var own = Weights(_parameterRegistry.ParameterLayout);
+        var found = Weights(saved);
+        var different = own.Where(slot => !found.TryGetValue(slot.Key, out var other)
+                || (slot.Value.ParameterCount.HasValue && (slot.Value.ParameterCount != other.ParameterCount
+                    || !AiDotNet.Models.Parameters.ParameterShapeComparer.AreEqual(slot.Value.Shape, other.Shape))))
+            .Select(slot => slot.Key)
+            .Concat(found.Keys.Where(id => !own.ContainsKey(id)))
+            .ToList();
+        if (different.Count > 0)
+        {
+            throw new InvalidDataException(
+                $"its weights do not fit the network that its settings describe ({string.Join(", ", different)}). " +
+                "Retrain the model and save it again.");
         }
     }
 
@@ -2518,7 +2673,8 @@ public abstract partial class TimeSeriesModelBase<T> : IRecordsUsedSeed, ITimeSe
     // and remains the surface for any model that registers nothing -- so an unconverted model
     // behaves exactly as it did.
 
-    private readonly AiDotNet.Models.Parameters.ParameterComponentRegistry<T> _parameterRegistry = new();
+    private AiDotNet.Models.Parameters.ParameterComponentRegistry<T> _parameterRegistry = new();
+    private const string PackedParametersId = "AiDotNet.TimeSeries.TimeSeriesModelBase::model-parameters";
     private bool _componentsRegistered;
     private bool _legacyModelParametersRegistered;
 
@@ -2589,7 +2745,7 @@ public abstract partial class TimeSeriesModelBase<T> : IRecordsUsedSeed, ITimeSe
                     && !_parameterRegistry.HasPrimaryParameterComponents)
                 {
                     _parameterRegistry.Register(
-                        "AiDotNet.TimeSeries.TimeSeriesModelBase::model-parameters",
+                        PackedParametersId,
                         new AiDotNet.Models.Parameters.VectorFieldParameterSource<T>(
                             () => ModelParameters,
                             value => ModelParameters = value),

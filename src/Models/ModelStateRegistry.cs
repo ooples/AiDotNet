@@ -276,6 +276,19 @@ public static class ModelStateEnvelope
     internal static byte[] ExtractOwnedAfterParameters<T>(ModelStateRegistry<T> state, byte[] payload)
         => Extract(state, payload, restoreAfterParameters: true);
 
+    /// <summary>Restores only the settings from a payload that carries declared state.</summary>
+    /// <returns>Whether the payload holds any of this model's settings.</returns>
+    internal static bool RestoreSettings<T>(ModelStateRegistry<T> state, byte[] payload)
+    {
+        if (payload.Length < TrailerLength || BitConverter.ToInt32(payload, payload.Length - sizeof(int)) != Magic) return false;
+        int blockLength = BitConverter.ToInt32(payload, payload.Length - TrailerLength);
+        int innerLength = payload.Length - TrailerLength - blockLength;
+        if (blockLength < 0 || innerLength < 0) return false;
+        using var buffer = new MemoryStream(payload, innerLength, blockLength);
+        using var reader = new BinaryReader(buffer, System.Text.Encoding.UTF8, leaveOpen: true);
+        return state.ReadSettings(reader);
+    }
+
     private static byte[] WithoutBlock<T>(ModelStateRegistry<T> state, byte[] payload, bool? restoreAfterParameters)
     {
         state?.RestoreAbsent(restoreAfterParameters);
@@ -2721,6 +2734,66 @@ public sealed class ModelStateRegistry<T>
     /// </remarks>
     public void DeclareOptions<TOptions>(string name, Func<TOptions?> get)
         where TOptions : class
+    {
+        AddOptions(name, get);
+        _settings.Add(name);
+    }
+
+    /// <summary>
+    /// Declares settings that <see cref="DeclareOptions"/> does not carry, such as arrays.
+    /// </summary>
+    internal void DeclareSetting<TState>(string name, Func<TState?> get, Action<TState> set)
+        where TState : class
+    {
+        DeclareObject<TState>(name, get, value => { if (value is not null) set(value); });
+        _settings.Add(name);
+    }
+
+    // The entries that hold settings: a model of another size has to be rebuilt from them before anything else is restored.
+    private readonly HashSet<string> _settings = new(StringComparer.Ordinal);
+
+    /// <summary>Writes only the settings, in the format of <see cref="WriteAll"/>.</summary>
+    internal byte[] WriteSettings()
+    {
+        using var stream = new MemoryStream();
+        using (var writer = new BinaryWriter(stream, System.Text.Encoding.UTF8, leaveOpen: true))
+            Write(writer, _entries.Where(entry => _settings.Contains(entry.Name)).ToList());
+        return stream.ToArray();
+    }
+
+    /// <summary>Restores only the settings. Nothing is installed when one of them cannot be read.</summary>
+    /// <returns>Whether there were any.</returns>
+    internal bool ReadSettings(BinaryReader reader)
+    {
+        var commits = new List<Action>();
+        int count = reader.ReadInt32();
+        for (int i = 0; i < count; i++)
+        {
+            string name = reader.ReadString();
+            int length = reader.ReadInt32();
+            if (length < 0)
+                throw new InvalidDataException($"State '{name}' declares a negative length {length}.");
+            var bytes = reader.ReadBytes(length);
+            if (bytes.Length != length)
+                throw new InvalidDataException($"State '{name}' is truncated: expected {length} bytes, got {bytes.Length}.");
+            if (!_settings.Contains(name) || _entries.Find(candidate => candidate.Name == name) is not { } entry) continue;
+            using var inner = new BinaryReader(new MemoryStream(bytes), System.Text.Encoding.UTF8);
+            commits.Add(entry.Stage(inner));
+        }
+
+        foreach (var commit in commits) commit();
+        return commits.Count > 0;
+    }
+
+    /// <summary>Copies the settings that <see cref="DeclareOptions"/> carries between two options of the same type.</summary>
+    internal static void CopySettings(object from, object to)
+    {
+        if (ReferenceEquals(from, to) || from.GetType() != to.GetType()) return;
+        foreach (var property in ScalarOptionProperties(from.GetType())) property.SetValue(to, property.GetValue(from));
+    }
+
+    private void AddOptions<TOptions>(string name, Func<TOptions?> get)
+        where TOptions : class
         => Add(name,
             w =>
             {
@@ -3275,16 +3348,14 @@ public sealed class ModelStateRegistry<T>
     /// </remarks>
     public void WriteAll(BinaryWriter writer)
     {
-        int written = 0;
-        foreach (var entry in _entries)
-        {
-            if (!entry.IsLeftOut) written++;
-        }
-        writer.Write(written);
+        Write(writer, _entries.Where(entry => !entry.IsLeftOut).ToList());
+    }
 
-        foreach (var entry in _entries)
+    private static void Write(BinaryWriter writer, List<Entry> entries)
+    {
+        writer.Write(entries.Count);
+        foreach (var entry in entries)
         {
-            if (entry.IsLeftOut) continue;
             writer.Write(entry.Name);
 
             using var buffer = new MemoryStream();

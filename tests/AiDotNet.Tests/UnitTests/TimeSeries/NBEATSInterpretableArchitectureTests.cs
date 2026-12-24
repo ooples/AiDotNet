@@ -204,11 +204,10 @@ public class NBEATSInterpretableArchitectureTests
     }
 
     [Fact]
-    public void InterpretableCheckpoint_WithAnotherSeasonalityWidth_IsRejectedWithARetrainMessage()
+    public void InterpretableCheckpoint_WithAnotherSeasonalityWidth_RebuildsTheModel()
     {
-        // The seasonality theta width depends on the basis (harmonics 1 and 2 give 2 and 3 frequencies at H = 4),
-        // as it changed between versions: a checkpoint whose seasonality slots have another width than this model's
-        // cannot be restored, and must be refused instead of leaving those stacks at their initialization.
+        // The seasonality theta width depends on the basis (harmonics 1 and 2 give 2 and 3 frequencies at H = 4). The
+        // settings in the checkpoint win, so those stacks are rebuilt instead of staying at their initialization.
         Assert.NotEqual(
             AiDotNet.TimeSeries.NBEATSBlock<double>.SeasonalityThetaSize(1, 4),
             AiDotNet.TimeSeries.NBEATSBlock<double>.SeasonalityThetaSize(2, 4));
@@ -216,9 +215,9 @@ public class NBEATSInterpretableArchitectureTests
         var saved = new NBEATSModel<double>(CheckpointOptions(harmonics: 1));
         saved.Train(x, y);
 
-        var ex = Assert.ThrowsAny<Exception>(() => new NBEATSModel<double>(CheckpointOptions(harmonics: 2)).Deserialize(saved.Serialize()));
-        var messages = new System.Text.StringBuilder();
-        for (Exception? e = ex; e is not null; e = e.InnerException) messages.Append(e.Message).Append(' ');
-        Assert.Contains("retrain", messages.ToString(), StringComparison.OrdinalIgnoreCase);
+        var restored = new NBEATSModel<double>(CheckpointOptions(harmonics: 2));
+        restored.Deserialize(saved.Serialize());
+        var window = new Vector<double>(Enumerable.Range(70, 8).Select(t => y[t]).ToArray());
+        Assert.Equal(saved.Predict(window, 4).ToArray(), restored.Predict(window, 4).ToArray());
     }
 }
