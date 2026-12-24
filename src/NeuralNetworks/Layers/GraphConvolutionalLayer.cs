@@ -1104,7 +1104,7 @@ public partial class GraphConvolutionalLayer<T> : LayerBase<T>, IAuxiliaryLossLa
         if (_weightsGradient == null || (_useBias && _biasGradient == null))
             throw new InvalidOperationException("Backward pass must be called before updating parameters.");
 
-        if (Engine is DirectGpuTensorEngine gpuEngine)
+        if (DeviceKernelEngine is { } gpuEngine)
         {
             float lr = (float)NumOps.ToDouble(learningRate);
 

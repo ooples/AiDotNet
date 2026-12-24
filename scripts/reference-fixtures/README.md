@@ -165,6 +165,7 @@ reference or exemption, and when a stored case is checked by no test.
 
 `mixed_effects_robust_errors.py` prints the standard errors in `UnitTests/Regression/MixedEffectsRobustErrorTests.cs`.
 
+<<<<<<< HEAD
 ## Prophet: `prophet_forecasts.py` and `country_holidays.py`
 
 `prophet_forecasts.py` writes `prophet_reference.json` next to the file above, for `ProphetReferenceTests`: prophet 1.6.0 at the
@@ -179,6 +180,15 @@ python scripts/reference-fixtures/country_holidays.py
 ```
 
 To bring the holidays up to date, raise the pinned `holidays` version in both scripts, run both and commit the files.
+=======
+## Decompositions
+
+`decompositions.py` writes
+`tests/AiDotNet.Tests/IntegrationTests/DecompositionMethods/ReferenceData/decompositions.json`: hard
+matrices (zero columns, low rank, repeated singular values, bad scaling, 1x1, wide, tall) with NumPy's
+singular values, ranks in double and float, and least-squares solutions. It needs numpy 2.5.5.
+A solution is stored as null when the condition number is 1e11 or more. Read by `SvdReferenceTests`.
+>>>>>>> origin/master
 
 ## Scalers saved by a published release
 

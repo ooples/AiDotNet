@@ -103,5 +103,10 @@ public enum FitnessCalculatorType
     /// <summary>
     /// A custom loss function or fitness calculator defined by the user.
     /// </summary>
-    Custom
+    Custom,
+
+    /// <summary>
+    /// For survival models: ranks the rows by risk. Higher is better, and the default for these models.
+    /// </summary>
+    ConcordanceIndex
 }
