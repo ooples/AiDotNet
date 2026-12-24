@@ -37,7 +37,12 @@ public class ClassicalEstimatorReferenceTests
         _output = output;
     }
 
-    // scikit-learn Lasso(alpha=1): coef_ and intercept_
+    // scikit-learn 1.10.0 Lasso(alpha=1): coef_ and intercept_ with the default tol=1e-4, which stops after 8 rounds
+    private static readonly double[] LassoDefaultCoefficients =
+        { 0, 0, 413.43184792314196, 34.830515180609865, 0, 0, 0, 0, 258.152893631246, 0 };
+    private const double LassoDefaultIntercept = 152.6639595689638;
+
+    // scikit-learn Lasso(alpha=1, tol=1e-12): the optimum of the same objective
     private static readonly double[] LassoCoefficients =
         { 0, 0, 413.4357585598, 34.838571826, 0, 0, 0, 0, 258.1480186783, 0 };
     private const double LassoIntercept = 152.66394920775372;
@@ -68,16 +73,29 @@ public class ClassicalEstimatorReferenceTests
         "222222222222222222221212222222111121110000000000000000000000000000000000000001000000000000000000010100000000";
 
     [Fact(Timeout = 120000)]
-    public async Task Lasso_DefaultAlpha_MatchesScikitLearnObjective()
+    public async Task Lasso_Defaults_StopWhereScikitLearnStops()
     {
         await Task.Yield();
         var data = ScikitLearnDefaultsParityTests.ReferenceDataset.Load("diabetes.csv");
-        var model = new LassoRegression<double>(new LassoRegressionOptions<double> { Alpha = 1.0 });
+        var model = new LassoRegression<double>();
         model.Train(data.TrainX, data.TrainY);
 
-        AssertClose(LassoCoefficients, model.Coefficients, 1e-3, "coefficient");
-        Assert.Equal(LassoIntercept, model.Intercept, 1e-3);
-        AssertClose(LassoPredictions, model.Predict(data.TestX), 1e-3, "prediction");
+        AssertClose(LassoDefaultCoefficients, model.Coefficients, 1e-8, "coefficient");
+        Assert.Equal(LassoDefaultIntercept, model.Intercept, 1e-8);
+        Assert.Equal(8, model.IterationsUsed);
+    }
+
+    [Fact(Timeout = 120000)]
+    public async Task Lasso_Converged_MatchesScikitLearnOptimum()
+    {
+        await Task.Yield();
+        var data = ScikitLearnDefaultsParityTests.ReferenceDataset.Load("diabetes.csv");
+        var model = new LassoRegression<double>(new LassoRegressionOptions<double> { Alpha = 1.0, Tolerance = 1e-12 });
+        model.Train(data.TrainX, data.TrainY);
+
+        AssertClose(LassoCoefficients, model.Coefficients, 1e-6, "coefficient");
+        Assert.Equal(LassoIntercept, model.Intercept, 1e-6);
+        AssertClose(LassoPredictions, model.Predict(data.TestX), 1e-6, "prediction");
     }
 
     [Fact(Timeout = 120000)]
