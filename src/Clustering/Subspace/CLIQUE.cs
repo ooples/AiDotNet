@@ -148,10 +148,14 @@ public partial class CLIQUE<T> : ClusteringBase<T>
         var level = Enumerable.Range(0, d)
             .Select(column => DenseUnits(cells, n, d, new[] { column }, new int[n], densityThreshold))
             .Where(subspace => subspace.Units.Count > 0).ToList();
+        int found = 0;
         for (int k = 1; level.Count > 0; k++)
         {
+            found += level.Count;
+            RequireSubspaceLimit(found);
+            if (_options.PruneSubspaces) level = PruneByDescriptionLength(level);
             allDenseUnits.AddRange(level.SelectMany(subspace => subspace.Units));
-            level = k < maxDim ? NextLevel(cells, n, d, level, densityThreshold) : new List<Subspace>();
+            level = k < maxDim ? NextLevel(cells, n, d, level, densityThreshold, found) : new List<Subspace>();
         }
 
         // Group dense units into clusters
@@ -283,6 +287,63 @@ public partial class CLIQUE<T> : ClusteringBase<T>
         public int[] UnitOf { get; }
     }
 
+    private void RequireSubspaceLimit(int found)
+    {
+        if (_options.MaxSubspaces == 0 || found <= _options.MaxSubspaces) return;
+        throw new InvalidOperationException(
+            $"CLIQUE found more than {_options.MaxSubspaces} subspaces with dense units (MaxSubspaces). Set MaxSubspaceDimensions, " +
+            "raise DensityThreshold, turn on PruneSubspaces or raise MaxSubspaces.");
+    }
+
+    // Section 3.1.2 of the paper: sort by the rows in dense units, and cut where the description of the kept and the dropped part
+    // (each its rounded mean and the distances from it, in bits) is shortest. At the first of equal cuts, fewer are kept.
+    private static List<Subspace> PruneByDescriptionLength(List<Subspace> level)
+    {
+        if (level.Count < 2) return level;
+        var sorted = level.Select(subspace => (Subspace: subspace, Rows: subspace.Units.Sum(unit => (long)unit.Count)))
+            .OrderByDescending(item => item.Rows)
+            .ThenBy(item => item.Subspace.Dimensions, Comparer<int[]>.Create(CompareDimensions)).ToArray();
+
+        // Only distinct coverages need a logarithm, so a cut costs at most one step per distinct value.
+        var counts = sorted.GroupBy(item => item.Rows).Select(group => (Rows: group.Key, Count: group.Count())).ToArray();
+        double total = sorted.Sum(item => (double)item.Rows);
+        double keptSum = 0, shortest = double.PositiveInfinity;
+        int best = 1;
+        for (int cut = 1; cut < sorted.Length; cut++)
+        {
+            keptSum += sorted[cut - 1].Rows;
+            double keptMean = Math.Ceiling(keptSum / cut);
+            double droppedMean = Math.Ceiling((total - keptSum) / (sorted.Length - cut));
+            double length = Bits(keptMean) + Bits(droppedMean);
+            int left = cut;
+            foreach (var (rows, count) in counts)
+            {
+                int kept = Math.Min(left, count);
+                left -= kept;
+                length += kept * Bits(Math.Abs(rows - keptMean)) + (count - kept) * Bits(Math.Abs(rows - droppedMean));
+            }
+
+            if (length >= shortest - 1e-9) continue; // equal cuts can differ by rounding
+            shortest = length;
+            best = cut;
+        }
+
+        return sorted.Take(best).Select(item => item.Subspace).ToList();
+    }
+
+    // The bits of a number; 0 and 1 take none.
+    private static double Bits(double value) => value > 1 ? Math.Log(value) / Math.Log(2) : 0;
+
+    private static int CompareDimensions(int[] left, int[] right)
+    {
+        for (int i = 0; i < left.Length; i++)
+        {
+            if (left[i] != right[i]) return left[i].CompareTo(right[i]);
+        }
+
+        return 0;
+    }
+
     // Splits the units of the subspace without its last column by the cells of that column. parent has each row's unit there.
     private Subspace DenseUnits(int[] cells, int n, int d, int[] dimensions, int[] parent, int densityThreshold)
     {
@@ -311,7 +372,7 @@ public partial class CLIQUE<T> : ClusteringBase<T>
         return new Subspace(dimensions, units, unitOf);
     }
 
-    private List<Subspace> NextLevel(int[] cells, int n, int d, List<Subspace> level, int densityThreshold)
+    private List<Subspace> NextLevel(int[] cells, int n, int d, List<Subspace> level, int densityThreshold, int found)
     {
         static string Key(IEnumerable<int> dimensions) => string.Join(",", dimensions);
         var known = new HashSet<string>(level.Select(subspace => Key(subspace.Dimensions)));
@@ -327,7 +388,9 @@ public partial class CLIQUE<T> : ClusteringBase<T>
                     var joined = members[i].Dimensions.Concat(members[j].Dimensions.Skip(members[j].Dimensions.Length - 1)).ToArray();
                     if (!joined.All(left => known.Contains(Key(joined.Where(column => column != left))))) continue;
                     var subspace = DenseUnits(cells, n, d, joined, members[i].UnitOf, densityThreshold);
-                    if (subspace.Units.Count > 0) next.Add(subspace);
+                    if (subspace.Units.Count == 0) continue;
+                    next.Add(subspace);
+                    RequireSubspaceLimit(found + next.Count);
                 }
             }
         }
@@ -486,6 +549,11 @@ public partial class CLIQUE<T> : ClusteringBase<T>
         if (_options.MaxSubspaceDimensions < 0)
         {
             throw new ArgumentException($"MaxSubspaceDimensions must be 0 (no limit) or more, not {_options.MaxSubspaceDimensions}.");
+        }
+
+        if (_options.MaxSubspaces < 0)
+        {
+            throw new ArgumentException($"MaxSubspaces must be 0 (no limit) or more, not {_options.MaxSubspaces}.");
         }
 
         if (!(_options.MinLabelCoverage >= 0 && _options.MinLabelCoverage <= 1))

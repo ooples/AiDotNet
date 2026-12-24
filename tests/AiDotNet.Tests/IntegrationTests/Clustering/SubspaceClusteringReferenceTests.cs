@@ -102,6 +102,44 @@ public class SubspaceClusteringReferenceTests
     }
 
     [Fact(Timeout = 120000)]
+    public async Task Clique_PruningKeepsTheSubspacesOfThePapersRule()
+    {
+        await Task.Yield();
+        // The data and both results are those of scripts/reference-fixtures/clique_pruning.py.
+        var data = new Matrix<double>(90, 7);
+        var centers = new[] { 0, 4, 9 };
+        for (int i = 0; i < 90; i++)
+        {
+            for (int j = 0; j < 7; j++)
+            {
+                data[i, j] = j < 4 && i % (3 * j + 4) != 0
+                    ? centers[i % 3] + i * (j + 3) % 7 * 0.13
+                    : i * (6 * j + 5) % 62 * 0.151;
+            }
+        }
+
+        string[] Subspaces(CLIQUEOptions<double> options)
+        {
+            options.MinPoints = 8;
+            var model = new CLIQUE<double>(options);
+            model.Train(data);
+            var clusters = model.SubspaceClusters ?? throw new InvalidOperationException("No subspace clusters.");
+            return clusters.Select(cluster => string.Join(",", cluster.Dimensions)).Distinct()
+                .OrderBy(name => name.Length).ThenBy(name => name, StringComparer.Ordinal).ToArray();
+        }
+
+        Assert.Equal(new[] { "1", "2", "3", "4", "5", "2,3" }, Subspaces(new CLIQUEOptions<double> { PruneSubspaces = true }));
+        Assert.Equal(new[] { 7, 6, 4, 1 }, Subspaces(new CLIQUEOptions<double>())
+            .GroupBy(name => name.Length).OrderBy(group => group.Key).Select(group => group.Count()));
+
+        // 18 subspaces have dense units.
+        Assert.Equal(18, Subspaces(new CLIQUEOptions<double> { MaxSubspaces = 18 }).Length);
+        var error = Assert.Throws<InvalidOperationException>(() => Subspaces(new CLIQUEOptions<double> { MaxSubspaces = 17 }));
+        Assert.Contains("MaxSubspaceDimensions", error.Message);
+        Assert.Contains("PruneSubspaces", error.Message);
+    }
+
+    [Fact(Timeout = 120000)]
     public async Task Clique_ThresholdIsAFractionOfTheRows_AndRowsOutsideTheGridAreNoise()
     {
         await Task.Yield();
@@ -161,6 +199,7 @@ public class SubspaceClusteringReferenceTests
         Rejects(new CLIQUE<double>(new() { DensityThreshold = double.NaN }));
         Rejects(new CLIQUE<double>(new() { MinPoints = -1 }));
         Rejects(new CLIQUE<double>(new() { MaxSubspaceDimensions = -1 }));
+        Rejects(new CLIQUE<double>(new() { MaxSubspaces = -1 }));
         Rejects(new CLIQUE<double>(new() { MinLabelCoverage = -0.1 }));
         Rejects(new CLIQUE<double>(new() { MinLabelCoverage = 1.1 }));
         Rejects(new CLIQUE<double>(new() { MinLabelCoverage = double.NaN }));

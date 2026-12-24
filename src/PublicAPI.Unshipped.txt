@@ -32046,8 +32046,12 @@ AiDotNet.Clustering.Options.ClusteringOptions<T>.NumPredictionPoints.get -> int
 AiDotNet.Clustering.Options.ClusteringOptions<T>.NumPredictionPoints.set -> void
 AiDotNet.Clustering.Options.ClusteringOptions<T>.PredictionRule.get -> AiDotNet.Clustering.Options.ClusterPredictionRule?
 AiDotNet.Clustering.Options.ClusteringOptions<T>.PredictionRule.set -> void
+AiDotNet.Clustering.Options.CLIQUEOptions<T>.MaxSubspaces.get -> int
+AiDotNet.Clustering.Options.CLIQUEOptions<T>.MaxSubspaces.set -> void
 AiDotNet.Clustering.Options.CLIQUEOptions<T>.MinLabelCoverage.get -> double
 AiDotNet.Clustering.Options.CLIQUEOptions<T>.MinLabelCoverage.set -> void
+AiDotNet.Clustering.Options.CLIQUEOptions<T>.PruneSubspaces.get -> bool
+AiDotNet.Clustering.Options.CLIQUEOptions<T>.PruneSubspaces.set -> void
 AiDotNet.Clustering.Options.ClusterPredictionRule
 AiDotNet.Clustering.Options.ClusterPredictionRule.RepresentativePoints = 0 -> AiDotNet.Clustering.Options.ClusterPredictionRule
 AiDotNet.Clustering.Options.ClusterPredictionRule.NearestCenter = 1 -> AiDotNet.Clustering.Options.ClusterPredictionRule

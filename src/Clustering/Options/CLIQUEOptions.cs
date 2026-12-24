@@ -46,7 +46,8 @@ public class CLIQUEOptions<T> : ClusteringOptions<T>
     /// - Higher threshold = only very crowded regions become clusters
     /// - Lower threshold = more regions qualify as clusters
     /// Start with 0.005 and adjust based on results. With many features a low threshold finds clusters in very many
-    /// combinations of them: raise it or set MaxSubspaceDimensions if the training takes too long.
+    /// combinations of them: raise it, or set MaxSubspaceDimensions or PruneSubspaces, if the training stops at MaxSubspaces.
+    /// With fewer than 200 rows, 0.5% is less than one row, so every cell with a row counts as dense: set MinPoints for such data.
     /// </para>
     /// </remarks>
     [PaperDefault(0.005, Source = "Agrawal et al. 1998, section 5: density threshold 0.5%")]
@@ -101,4 +102,34 @@ public class CLIQUEOptions<T> : ClusteringOptions<T>
     /// </para>
     /// </remarks>
     public double MinLabelCoverage { get; set; } = 0.5;
+
+    /// <summary>
+    /// Gets or sets whether each round keeps only the subspaces whose dense units hold many rows.
+    /// </summary>
+    /// <value>Default is false, which searches every subspace that can have dense units.</value>
+    /// <remarks>
+    /// <para>
+    /// This is the pruning of section 3.1.2 of the paper. The subspaces of one size are sorted by the rows in their dense
+    /// units and cut in two where the description of both parts is shortest. It makes training on many features much faster,
+    /// but can miss clusters, as the paper also says.
+    /// </para>
+    /// <para><b>For Beginners:</b> Turn this on if your data has more than about 12 features and training is too slow.
+    /// </para>
+    /// </remarks>
+    public bool PruneSubspaces { get; set; } = false;
+
+    /// <summary>
+    /// Gets or sets how many subspaces with dense units training may find before it stops with an error.
+    /// </summary>
+    /// <value>Default is 20000. 0 means no limit.</value>
+    /// <remarks>
+    /// <para>
+    /// The number of subspaces can double with every feature, and each one takes time and memory for all rows. Without a limit,
+    /// training on many features can run for hours or use up the memory.
+    /// </para>
+    /// <para><b>For Beginners:</b> If you see this error, limit the search with MaxSubspaceDimensions, raise DensityThreshold or
+    /// turn on PruneSubspaces. Raise this limit only if you have the time and memory for a longer search.
+    /// </para>
+    /// </remarks>
+    public int MaxSubspaces { get; set; } = 20000;
 }
