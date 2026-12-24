@@ -55,8 +55,11 @@ namespace AiDotNet.TimeSeries;
 [ResearchPaper("Multiple Time Series", "https://doi.org/10.1002/0471667196", Year = 2005, Authors = "Helmut Lütkepohl")]
 public partial class VectorAutoRegressionModel<T> : TimeSeriesModelBase<T>, IMultivariateForecastModel<T>
 {
+    // How many series the data had; the option says it only until training.
+    private int _variables;
+
     /// <summary>The number of interrelated series this model forecasts (the VAR output dimension).</summary>
-    public int VariableCount => _varOptions.OutputDimension;
+    public int VariableCount => _variables;
 
     /// <summary>
     /// Forecasts <paramref name="horizon"/> steps for all variables from the multivariate
@@ -129,6 +132,7 @@ public partial class VectorAutoRegressionModel<T> : TimeSeriesModelBase<T>, IMul
     public VectorAutoRegressionModel(VARModelOptions<T> options) : base(options)
     {
         _varOptions = options;
+        _variables = options.OutputDimension;
         _coefficients = new Matrix<T>(options.OutputDimension, options.OutputDimension * options.Lag);
         _intercepts = new Vector<T>(options.OutputDimension);
         _residuals = new Matrix<T>(0, options.OutputDimension);
@@ -180,10 +184,10 @@ public partial class VectorAutoRegressionModel<T> : TimeSeriesModelBase<T>, IMul
         {
             // Trained on several series: the rows are observations of them, and each gets the first series'
             // one-step prediction from the rows before it. (Every row got a value of the training target.)
-            if (input.Columns != _varOptions.OutputDimension)
+            if (input.Columns != _variables)
             {
                 throw new ArgumentException(
-                    $"Input has {input.Columns} column(s); the model was trained on {_varOptions.OutputDimension} series.", nameof(input));
+                    $"Input has {input.Columns} column(s); the model was trained on {_variables} series.", nameof(input));
             }
 
             double[][] predicted = PredictRows(RowsOf(input), 0);
@@ -219,10 +223,10 @@ public partial class VectorAutoRegressionModel<T> : TimeSeriesModelBase<T>, IMul
             throw new ArgumentNullException(nameof(history), "History cannot be null.");
         }
 
-        if (_varOptions.OutputDimension != 1)
+        if (_variables != 1)
         {
             throw new NotSupportedException(
-                $"The model was trained on {_varOptions.OutputDimension} series; one history is not an observation of them. " +
+                $"The model was trained on {_variables} series; one history is not an observation of them. " +
                 "Use Forecast(Matrix, int) with one column per series.");
         }
 
@@ -580,13 +584,13 @@ public partial class VectorAutoRegressionModel<T> : TimeSeriesModelBase<T>, IMul
             y.AsSpan().CopyTo(observations.AsWritableSpan());
         }
 
-        // Auto-configure OutputDimension from the data if it doesn't match.
-        if (observations.Columns != _varOptions.OutputDimension)
+        // The data decide how many series there are.
+        if (observations.Columns != _variables)
         {
-            _varOptions.OutputDimension = observations.Columns;
-            _coefficients = new Matrix<T>(_varOptions.OutputDimension, _varOptions.OutputDimension * _varOptions.Lag);
-            _intercepts = new Vector<T>(_varOptions.OutputDimension);
-            _residuals = new Matrix<T>(0, _varOptions.OutputDimension);
+            _variables = observations.Columns;
+            _coefficients = new Matrix<T>(_variables, _variables * _varOptions.Lag);
+            _intercepts = new Vector<T>(_variables);
+            _residuals = new Matrix<T>(0, _variables);
         }
 
         // Use observations instead of x for the rest of training
@@ -649,9 +653,9 @@ public partial class VectorAutoRegressionModel<T> : TimeSeriesModelBase<T>, IMul
         catch (Exception ex)
         {
             // Reset model state on failure
-            _coefficients = new Matrix<T>(_varOptions.OutputDimension, _varOptions.OutputDimension * _varOptions.Lag);
-            _intercepts = new Vector<T>(_varOptions.OutputDimension);
-            _residuals = new Matrix<T>(0, _varOptions.OutputDimension);
+            _coefficients = new Matrix<T>(_variables, _variables * _varOptions.Lag);
+            _intercepts = new Vector<T>(_variables);
+            _residuals = new Matrix<T>(0, _variables);
 
             throw new InvalidOperationException("VAR model training failed: " + ex.Message, ex);
         }
@@ -706,13 +710,13 @@ public partial class VectorAutoRegressionModel<T> : TimeSeriesModelBase<T>, IMul
 
         // The layout is checked before the last element is read as an index: a history of values passed here (as
         // other models' PredictSingle takes one) used to be reported as an out-of-range variable index.
-        int lagged = _varOptions.OutputDimension * _varOptions.Lag;
+        int lagged = _variables * _varOptions.Lag;
         int expectedLength = lagged + 1;
         if (input.Length != expectedLength)
         {
             throw new ArgumentException(
                 $"Input vector length ({input.Length}) does not match expected length ({expectedLength}): PredictSingle takes " +
-                $"the lagged values of all {_varOptions.OutputDimension} variables ({_varOptions.Lag} lag(s) each, {lagged} values) " +
+                $"the lagged values of all {_variables} variables ({_varOptions.Lag} lag(s) each, {lagged} values) " +
                 "followed by the index of the variable to predict. To forecast from a history, use Forecast.",
                 nameof(input));
         }
@@ -720,10 +724,10 @@ public partial class VectorAutoRegressionModel<T> : TimeSeriesModelBase<T>, IMul
         // Which variable to predict: the last element, a whole number in range.
         double indexValue = NumOps.ToDouble(input[input.Length - 1]);
         if (double.IsNaN(indexValue) || indexValue != Math.Floor(indexValue)
-            || indexValue < 0 || indexValue > _varOptions.OutputDimension - 1)
+            || indexValue < 0 || indexValue > _variables - 1)
         {
             throw new ArgumentException(
-                $"The last input element ({indexValue}) must be the index of the variable to predict, a whole number in [0, {_varOptions.OutputDimension - 1}].",
+                $"The last input element ({indexValue}) must be the index of the variable to predict, a whole number in [0, {_variables - 1}].",
                 nameof(input));
         }
 
@@ -825,9 +829,9 @@ public partial class VectorAutoRegressionModel<T> : TimeSeriesModelBase<T>, IMul
         }
 
         // Validate input dimensions
-        if (historyMatrix.Columns != _varOptions.OutputDimension)
+        if (historyMatrix.Columns != _variables)
         {
-            throw new ArgumentException($"History matrix columns ({historyMatrix.Columns}) must match the number of variables ({_varOptions.OutputDimension}).");
+            throw new ArgumentException($"History matrix columns ({historyMatrix.Columns}) must match the number of variables ({_variables}).");
         }
 
         // Validate steps
@@ -844,7 +848,7 @@ public partial class VectorAutoRegressionModel<T> : TimeSeriesModelBase<T>, IMul
 
         int horizon = ArimaEstimation.EnsureHorizon(steps);
         double[][] all = PredictRows(RowsOf(historyMatrix), horizon);
-        var forecasts = new Matrix<T>(horizon, _varOptions.OutputDimension);
+        var forecasts = new Matrix<T>(horizon, _variables);
         for (int h = 0; h < horizon; h++) forecasts.SetRow(h, ArimaEstimation.ToVector<T>(all[historyMatrix.Rows + h]));
         return forecasts;
     }
@@ -896,7 +900,7 @@ public partial class VectorAutoRegressionModel<T> : TimeSeriesModelBase<T>, IMul
 
         var engine = AiDotNetEngine.Current;
         Dictionary<string, Matrix<T>> impulseResponses = new Dictionary<string, Matrix<T>>();
-        int k = _varOptions.OutputDimension;
+        int k = _variables;
         int kp = k * _varOptions.Lag;
 
         // Estimate residual covariance matrix
@@ -1023,7 +1027,7 @@ public partial class VectorAutoRegressionModel<T> : TimeSeriesModelBase<T>, IMul
     private Matrix<T> ConstructVARMatrix()
     {
         var engine = AiDotNetEngine.Current;
-        int k = _varOptions.OutputDimension;
+        int k = _variables;
         int p = _varOptions.Lag;
         int kp = k * p;
 
@@ -1141,9 +1145,10 @@ public partial class VectorAutoRegressionModel<T> : TimeSeriesModelBase<T>, IMul
     {
         base.Reset();
 
-        _coefficients = new Matrix<T>(_varOptions.OutputDimension, _varOptions.OutputDimension * _varOptions.Lag);
-        _intercepts = new Vector<T>(_varOptions.OutputDimension);
-        _residuals = new Matrix<T>(0, _varOptions.OutputDimension);
+        _variables = _varOptions.OutputDimension;
+        _coefficients = new Matrix<T>(_variables, _variables * _varOptions.Lag);
+        _intercepts = new Vector<T>(_variables);
+        _residuals = new Matrix<T>(0, _variables);
     }
 
     /// <summary>
@@ -1181,7 +1186,7 @@ public partial class VectorAutoRegressionModel<T> : TimeSeriesModelBase<T>, IMul
                 { "Residuals", _residuals },
             
                 // Include model configuration
-                { "OutputDimension", _varOptions.OutputDimension },
+                { "OutputDimension", _variables },
                 { "Lag", _varOptions.Lag },
                 { "DecompositionType", _varOptions.DecompositionType },
                 { "Estimator", EstimatorName },
@@ -1189,7 +1194,7 @@ public partial class VectorAutoRegressionModel<T> : TimeSeriesModelBase<T>, IMul
                 // Include model statistics
                 { "HasTrainingData", _residuals.Rows > 0 },
                 { "NumberOfObservations", _residuals.Rows + _varOptions.Lag },
-                { "NumberOfParameters", _varOptions.OutputDimension * (_varOptions.OutputDimension * _varOptions.Lag + 1) }
+                { "NumberOfParameters", _variables * (_variables * _varOptions.Lag + 1) }
             },
             ModelDataProvider = () => SerializeForMetadata()
         };
@@ -1198,7 +1203,7 @@ public partial class VectorAutoRegressionModel<T> : TimeSeriesModelBase<T>, IMul
         if (_residuals.Rows > 0)
         {
             // Calculate residual statistics for each variable
-            for (int i = 0; i < _varOptions.OutputDimension; i++)
+            for (int i = 0; i < _variables; i++)
             {
                 Vector<T> variableResiduals = _residuals.GetColumn(i);
 

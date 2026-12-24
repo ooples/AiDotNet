@@ -303,7 +303,7 @@ public partial class VARMAModel<T> : VectorAutoRegressionModel<T>
     public override void Reset()
     {
         base.Reset();
-        _maCoefficients = new Matrix<T>(_varmaOptions.OutputDimension, _varmaOptions.OutputDimension * Math.Max(0, _varmaOptions.MaLag));
+        _maCoefficients = new Matrix<T>(VariableCount, VariableCount * Math.Max(0, _varmaOptions.MaLag));
         _residuals = Matrix<T>.Empty();
         _innovationCovariance = Matrix<T>.Empty();
     }

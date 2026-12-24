@@ -1,4 +1,6 @@
 using System;
+using System.Linq;
+using AiDotNet.Interfaces;
 using AiDotNet.Models.Options;
 using AiDotNet.Tensors.LinearAlgebra;
 using AiDotNet.TimeSeries;
@@ -100,5 +102,43 @@ public class VectorAutoRegressionReferenceTests
                 Assert.Equal(shock1[h, v], responses["Variable_1"][h, v], Tolerance);
             }
         }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    [Trait("category", "unit")]
+    public void The_number_of_series_is_learned_by_the_model_and_not_written_to_the_options(bool movingAverage)
+    {
+        VARModelOptions<double> Options() => movingAverage ? new VARMAModelOptions<double> { MaLag = 1 } : new VARModelOptions<double>();
+        VectorAutoRegressionModel<double> New(VARModelOptions<double> options) =>
+            options is VARMAModelOptions<double> varma ? new VARMAModel<double>(varma) : new VectorAutoRegressionModel<double>(options);
+        string Settings(VARModelOptions<double> options) => string.Join("|", options.GetType().GetProperties()
+            .Where(property => property.GetIndexParameters().Length == 0).Select(property => $"{property.Name}={property.GetValue(options)}"));
+
+        Matrix<double> two = Series();
+        var one = new Matrix<double>(40, 1);
+        for (int t = 0; t < 40; t++) one[t, 0] = two[t, 1];
+        Matrix<double> Fitted(VectorAutoRegressionModel<double> model, Matrix<double> y)
+        {
+            model.Train(y, y.GetColumn(0));
+            Assert.Equal(y.Columns, model.VariableCount);
+            return model.Forecast(y, 3);
+        }
+
+        double[] expectedTwo = Fitted(New(Options()), two).ToArray();
+        double[] expectedOne = Fitted(New(Options()), one).ToArray();
+
+        VARModelOptions<double> shared = Options();
+        string before = Settings(shared);
+        VectorAutoRegressionModel<double> first = New(shared), second = New(shared);
+        Assert.Equal(expectedTwo, Fitted(first, two).ToArray());
+        Assert.Equal(expectedOne, Fitted(second, one).ToArray());
+        Assert.Equal(expectedTwo, first.Forecast(two, 3).ToArray());
+
+        var copy = Assert.IsAssignableFrom<VectorAutoRegressionModel<double>>(((IFullModel<double, Matrix<double>, Vector<double>>)first).DeepCopy());
+        Assert.Equal(expectedTwo, copy.Forecast(two, 3).ToArray());
+        Assert.Equal(expectedOne, Fitted(first, one).ToArray());
+        Assert.Equal(before, Settings(shared));
     }
 }
