@@ -295,6 +295,13 @@ public partial class BarkModel<T> : TtsModelBase<T>
 
         var prompt = BuildSemanticPrompt(textTokenIds, history);
         int maxNewTokens = generationOptions.MaxSemanticTokens ?? _options.MaxSemanticNewTokens;
+        // The first prediction needs only the prompt and inference marker. A second prediction
+        // must also condition on the preceding token, even when the cache is disabled.
+        if (maxNewTokens > 1 && _options.Semantic.BlockSize - prompt.Text.Count <= 1)
+            throw new ArgumentException(
+                "Multi-token semantic generation requires room for a previous token. Increase Semantic.BlockSize or request one token.",
+                nameof(generationOptions));
+
         var generated = new List<int>(maxNewTokens);
         Vector<T>? nextLogits = null;
 

@@ -137,6 +137,35 @@ public class TtsStartingWeightTests
         AssertRecurrentStart(layer.GetSubLayers().OfType<LayerBase<float>>(), 1.0 / Math.Sqrt(400));
     }
 
+    [Theory]
+    [InlineData(RecurrentCellType.Lstm, true)]
+    [InlineData(RecurrentCellType.Lstm, false)]
+    [InlineData(RecurrentCellType.Gru, true)]
+    [InlineData(RecurrentCellType.Gru, false)]
+    public void BidirectionalClones_KeepBothCellStartsBeforeTheFirstDraw(RecurrentCellType cell, bool architectureOnly)
+    {
+        var source = TorchStart<float>.Recurrent(new BidirectionalRecurrentLayer<float>(5, 8, cell));
+        var options = architectureOnly ? AiDotNet.Models.CloneOptions.Architecture : AiDotNet.Models.CloneOptions.Full;
+        var clone = Assert.IsType<BidirectionalRecurrentLayer<float>>(source.Clone(options));
+        var original = source.GetSubLayers();
+        var copied = clone.GetSubLayers();
+        Assert.Equal(2, original.Count);
+        Assert.Equal(2, copied.Count);
+        for (int i = 0; i < original.Count; i++)
+        {
+            Assert.NotSame(original[i], copied[i]);
+            Assert.NotNull(Start(original[i]));
+            Assert.Same(Start(original[i]), Start(copied[i]));
+        }
+
+        static object? Start(AiDotNet.Interfaces.ILayer<float> direction) => direction switch
+        {
+            GRULayer<float> gru => gru.CellStart,
+            LSTMLayer<float> lstm => lstm.CellStart,
+            _ => null,
+        };
+    }
+
     [Fact]
     public void ArchitectureClones_KeepInitializationSettingsBeforeTheFirstDraw()
     {

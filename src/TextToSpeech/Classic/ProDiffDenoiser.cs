@@ -36,15 +36,25 @@ internal sealed class ProDiffDenoiser<T>
         _channels = channels;
         _melChannels = melChannels;
         IActivationFunction<T> identity = new IdentityActivation<T>();
+        // These projections consume the diffusion step, independently of the
+        // convolution immediately before them in the flat parameter walk. Resolve
+        // their widths before a fresh student imports a trained teacher's vector.
+        DenseLayer<T> StepProjection(int inputs, int outputs)
+        {
+            var projection = Add(new DenseLayer<T>(outputs, identity));
+            projection.ResolveShapesOnly(new[] { 1, inputs });
+            return projection;
+        }
+
         _inputProjection = Add(new KaimingConv1DLayer<T>(melChannels, channels, 1, 1, 0, false));
-        _stepMlp1 = Add(new DenseLayer<T>(4 * channels, identity));
-        _stepMlp2 = Add(new DenseLayer<T>(channels, identity));
+        _stepMlp1 = StepProjection(channels, 4 * channels);
+        _stepMlp2 = StepProjection(4 * channels, channels);
         for (int i = 0; i < layers; i++)
         {
             int dilation = 1 << (i % Math.Max(1, dilationCycle));
             _blocks.Add((
                 Add(new KaimingConv1DLayer<T>(channels, 2 * channels, 3, 1, dilation, false, dilation)),
-                Add(new DenseLayer<T>(channels, identity)),
+                StepProjection(channels, channels),
                 Add(new KaimingConv1DLayer<T>(conditionChannels, 2 * channels, 1, 1, 0, false)),
                 Add(new KaimingConv1DLayer<T>(channels, 2 * channels, 1, 1, 0, false))));
         }

@@ -142,11 +142,29 @@ public class NonAttentiveTacotronOptions : AcousticModelOptions
     /// <summary>Gets or sets the pace control applied to predicted durations (1; §4.2 divides durations by a factor).</summary>
     public double DurationScale { get; set; } = 1.0;
 
-    /// <summary>Gets or sets the lowest frequency of the mel bands, in Hz (20).</summary>
-    public double MelMinFrequency { get; set; } = 20;
+    private double _melMinFrequency = 20;
+    private double _melMaxFrequency = 12000;
 
-    /// <summary>Gets or sets the highest frequency of the mel bands, in Hz (12,000), at most half the sample rate.</summary>
-    public double MelMaxFrequency { get; set; } = 12000;
+    /// <summary>Gets or sets the finite lower limit of the mel bands in Hz (20).</summary>
+    public double MelMinFrequency
+    {
+        get => _melMinFrequency;
+        set => _melMinFrequency = FiniteFrequency(value, nameof(MelMinFrequency));
+    }
+
+    /// <summary>Gets or sets the finite upper limit in Hz (12,000). The filter bank caps it at half the sample rate.</summary>
+    public double MelMaxFrequency
+    {
+        get => _melMaxFrequency;
+        set => _melMaxFrequency = FiniteFrequency(value, nameof(MelMaxFrequency));
+    }
+
+    private static double FiniteFrequency(double value, string name)
+    {
+        if (double.IsNaN(value) || double.IsInfinity(value))
+            throw new ArgumentOutOfRangeException(name, value, "Mel frequency limits must be finite.");
+        return value;
+    }
 
     private double _melLogOffset = 0.001;
 

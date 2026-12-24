@@ -43,6 +43,8 @@ public class SpeechModelsSavedByOlderReleaseTests
         var tokens = Numbers(entry, "tokens");
         var actual = model.Predict(new Tensor<double>(tokens, [tokens.Length]));
         var expected = Numbers(entry, "mel");
+        Assert.NotEmpty(expected);
+        Assert.Equal(actual.Length, expected.Length);
         Assert.Equal(entry["shape"]?.ToObject<int[]>(), actual.Shape.ToArray());
         for (int i = 0; i < expected.Length; i++) Assert.Equal(expected[i], actual[i], 9);
     }

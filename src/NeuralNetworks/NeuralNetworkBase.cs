@@ -24381,26 +24381,26 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
 
         ModelPersistenceGuard.EnforceBeforeDeserialize();
         ValidateCheckpointBeforeRestore(source);
-        var finishRebuild = BeginCheckpointGraphRebuild();
+        var rebuild = BeginCheckpointGraphRebuild();
         try
         {
-            DeserializeInternalUnchecked(source);
+            DeserializeInternalUnchecked(source, rebuild?.Prepare);
             _ = ModelStateEnvelope.ReadOwned(DeclaredState, source, restoreAfterParameters: true);
             OnMutableConstructorConfigurationRestored();
             InvalidateWeightCachesAfterSuccessfulWeightUpdate();
         }
         catch
         {
-            finishRebuild?.Invoke(false);
+            rebuild?.Finish(false);
             throw;
         }
-        finishRebuild?.Invoke(true);
+        rebuild?.Finish(true);
     }
 
-    /// <summary>Models that may replace their graph when saved options are read can keep the
-    /// old graph alive until the entire checkpoint has been read. The returned callback commits
-    /// the replacement on success or rolls it back on failure.</summary>
-    private protected virtual Action<bool>? BeginCheckpointGraphRebuild() => null;
+    /// <summary>Capture the live state before any options are read. Prepare runs once with
+    /// the saved options, before any in-place layer restore. Finish commits the replacement
+    /// or rolls back the whole read, including failures before Prepare or in the final trailer.</summary>
+    private protected virtual (Action Prepare, Action<bool> Finish)? BeginCheckpointGraphRebuild() => null;
 
     /// <summary>Rejects incompatible files after authorization and before any saved state is applied.
     /// The standard reader rewinds the payload when validation succeeds.</summary>
@@ -24411,7 +24411,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
     /// framework call sites such as <see cref="DeepCopy"/>. Users cannot
     /// call this and cannot override it.
     /// </summary>
-    private void DeserializeInternalUnchecked(Stream payload)
+    private void DeserializeInternalUnchecked(Stream payload, Action? prepareGraph = null)
     {
         const int headerLength = 2 * sizeof(int);
         var header = new byte[headerLength];
@@ -24447,6 +24447,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         int layerCount = reader.ReadInt32();
         if (layerCount < 0) throw new InvalidDataException("Serialized network declares a negative layer count.");
 
+        prepareGraph?.Invoke();
         // A model that builds its layers on first use builds them first, so the restore reuses (and its own fields
         // keep pointing at) those layer instances instead of a later build appending a second set.
         EnsureParametersReady();

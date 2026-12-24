@@ -32,18 +32,41 @@ public class ProDiffReferenceTests
         return TorchTensorSource.From((string key) => state[key] is { } values ? Numbers(values) : null);
     }
 
+    private static NeuralNetworkArchitecture<double> SmallArchitecture() =>
+        new(InputType.OneDimensional, NeuralNetworkTaskType.Regression, inputSize: 8, outputSize: 8) { RandomSeed = 11 };
+
+    private static ProDiffOptions SmallOptions() => new()
+    {
+        EncoderDim = 6, HiddenDim = 6, NumHeads = 2, NumEncoderLayers = 1, FftFilterSize = 8, PrenetLayers = 1, DropoutRate = 0,
+        VariancePredictorFilterSize = 8, VariancePredictorDropout = 0, NumPitchBins = 8, NumEnergyBins = 8, DenoiserLayers = 2,
+        DenoiserChannels = 8, MelChannels = 8, FftSize = 64, HopSize = 16, SampleRate = 8000,
+    };
+
     private static ProDiff<double> Create(ProDiffNoiseSchedule schedule = ProDiffNoiseSchedule.VpSde,
         ProDiffRecipe recipe = ProDiffRecipe.Released, double minBeta = 0.1, double maxBeta = 40.0,
-        int teacherSteps = 4, double cosineOffset = 0.008, int studentSteps = 2) => new(
-        new NeuralNetworkArchitecture<double>(InputType.OneDimensional, NeuralNetworkTaskType.Regression, inputSize: 8, outputSize: 8) { RandomSeed = 11 },
-        new ProDiffOptions
+        int teacherSteps = 4, double cosineOffset = 0.008, int studentSteps = 2)
+    {
+        var options = SmallOptions();
+        options.NoiseSchedule = schedule;
+        options.Recipe = recipe;
+        options.MinBeta = minBeta;
+        options.MaxBeta = maxBeta;
+        options.CosineScheduleOffset = cosineOffset;
+        options.TeacherDiffusionSteps = teacherSteps;
+        options.NumDiffusionSteps = studentSteps;
+        return new ProDiff<double>(SmallArchitecture(), options);
+    }
+
+    private sealed class RejectingProDiff() : ProDiff<double>(SmallArchitecture(), SmallOptions())
+    {
+        public bool RejectAfterRead { get; set; }
+
+        protected override void DeserializeNetworkSpecificData(BinaryReader reader)
         {
-            EncoderDim = 6, HiddenDim = 6, NumHeads = 2, NumEncoderLayers = 1, FftFilterSize = 8, PrenetLayers = 1, DropoutRate = 0,
-            VariancePredictorFilterSize = 8, VariancePredictorDropout = 0, NumPitchBins = 8, NumEnergyBins = 8, DenoiserLayers = 2,
-            DenoiserChannels = 8, MelChannels = 8, FftSize = 64, HopSize = 16, SampleRate = 8000, NoiseSchedule = schedule, Recipe = recipe,
-            MinBeta = minBeta, MaxBeta = maxBeta, CosineScheduleOffset = cosineOffset,
-            TeacherDiffusionSteps = teacherSteps, NumDiffusionSteps = studentSteps,
-        });
+            base.DeserializeNetworkSpecificData(reader);
+            if (RejectAfterRead) throw new InvalidDataException("Rejected after component restore.");
+        }
+    }
 
     private static ProDiffDenoiser<double> Denoiser(ProDiff<double> model) => PrivateState.NotNull(model.Denoiser, "the denoiser");
 
@@ -145,8 +168,83 @@ public class ProDiffReferenceTests
     {
         using var model = Create(studentSteps: 1);
         using var teacher = Create(cosineOffset: 0.1);
+        Denoiser(teacher).LoadTorchWeights(Weights("teacher_weights"));
+        var expected = teacher.GetParameters().ToArray();
+        Assert.NotEqual(expected, model.GetParameters().ToArray());
+
         model.BeginDistillation(teacher);
+
         Assert.Equal(ProDiffTrainingPhase.Distillation, model.CurrentPhase);
+        Assert.Equal(expected, model.GetParameters().ToArray());
+        Denoiser(teacher).LoadTorchWeights(Weights("student_weights"));
+        Assert.Equal(expected, model.GetParameters().ToArray());
+
+        // A one-step student uses time 0 for the prediction at t = 4. With the
+        // same weights and noise, a two-step student uses time 2 instead.
+        using var twoSteps = Teacher();
+        twoSteps.BeginDistillation();
+        double Loss(ProDiff<double> student) => student.DenoisingLoss(Matrix("condition"), Matrix("mel"), 4, new StoredDraws())[0];
+        Assert.NotEqual(Loss(twoSteps), Loss(model));
+        Assert.Equal(expected, model.GetParameters().ToArray());
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void RejectedSameRecipeCheckpoint_PreservesLiveGraphAndSchedule(bool rejectAfterRead)
+    {
+        using var model = new RejectingProDiff { RejectAfterRead = rejectAfterRead };
+        Denoiser(model).LoadTorchWeights(Weights("student_weights"));
+        model.BeginDistillation();
+        model.SetTrainingMode(true);
+        var options = Assert.IsType<ProDiffOptions>(model.GetOptions());
+        var layers = model.Layers.ToArray();
+        var denoiser = Denoiser(model);
+        var before = model.GetParameters().ToArray();
+        var schedule = model.CumulativeAlphas();
+        double Loss() => model.DenoisingLoss(Matrix("condition"), Matrix("mel"), 4, new StoredDraws())[0];
+        double beforeLoss = Loss();
+
+        using var source = Create(ProDiffNoiseSchedule.Cosine, maxBeta: 20, teacherSteps: 8, cosineOffset: 0.1);
+        Denoiser(source).LoadTorchWeights(Weights("teacher_weights"));
+        var embedding = source.Layers[0].GetParameters();
+        embedding[0] += 1;
+        source.Layers[0].SetParameters(embedding);
+        Assert.NotEqual(layers[0].GetParameters().ToArray(), source.Layers[0].GetParameters().ToArray());
+        var checkpoint = source.Serialize();
+        if (rejectAfterRead)
+        {
+            var error = Assert.Throws<InvalidDataException>(() => model.Deserialize(checkpoint));
+            Assert.Contains("Rejected after component restore", error.Message);
+        }
+        else
+        {
+            // Corrupt only the second layer's type name. The options trailer and
+            // first layer are still readable, so this fails during a partial restore.
+            var corrupt = (byte[])checkpoint.Clone();
+            string name = AiDotNet.Helpers.DeserializationHelper.GetLayerTypeIdentity(source.Layers[1].GetType().GetGenericTypeDefinition());
+            int offset = corrupt.AsSpan().IndexOf(System.Text.Encoding.UTF8.GetBytes(name));
+            Assert.True(offset > 0);
+            corrupt[offset] = (byte)'!';
+            var error = Assert.Throws<NotSupportedException>(() => model.Deserialize(corrupt));
+            Assert.Contains(name.Substring(1), error.Message);
+        }
+
+        Assert.Same(options, model.GetOptions());
+        Assert.Equal(40.0, options.MaxBeta);
+        Assert.Equal(schedule, model.CumulativeAlphas());
+        Assert.Equal(ProDiffTrainingPhase.Distillation, model.CurrentPhase);
+        Assert.True(model.IsTrainingMode);
+        Assert.Same(denoiser, model.Denoiser);
+        Assert.Equal(layers.Length, model.Layers.Count);
+        for (int i = 0; i < layers.Length; i++) Assert.Same(layers[i], model.Layers[i]);
+        Assert.Equal(before, model.GetParameters().ToArray());
+        Assert.Equal(beforeLoss, Loss());
+
+        model.RejectAfterRead = false;
+        model.Deserialize(checkpoint);
+        Assert.Equal(source.CumulativeAlphas(), model.CumulativeAlphas());
+        Assert.Equal(source.GetParameters().ToArray(), model.GetParameters().ToArray());
     }
 
     [Fact]

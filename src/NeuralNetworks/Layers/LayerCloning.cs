@@ -91,10 +91,7 @@ public static class LayerCloning
             newEmbedding.TableStart = embedding.TableStart;
         if (source is LearnedPositionalEmbeddingLayer<T> positions && clone is LearnedPositionalEmbeddingLayer<T> newPositions)
             newPositions.PositionTable.TableStart = positions.PositionTable.TableStart;
-        if (source is GRULayer<T> gru && clone is GRULayer<T> newGru)
-            newGru.CellStart = gru.CellStart;
-        if (source is LSTMLayer<T> lstm && clone is LSTMLayer<T> newLstm)
-            newLstm.CellStart = lstm.CellStart;
+        CopyRecurrentStarts(source, clone);
 
         // Post-construction configuration that changes the parameter layout must be on the clone before the
         // tensors are installed, or the clone is one weight short of the original.
@@ -136,6 +133,26 @@ public static class LayerCloning
         CopyRandomState(source, clone, settings.ShareRandomState);
 
         return clone;
+    }
+
+    // Bidirectional layers configure both direction cells after construction. Pair registered
+    // children in the same order as CopyChildren before any lazy cell can initialize its weights.
+    private static void CopyRecurrentStarts<T>(LayerBase<T> source, LayerBase<T> clone)
+    {
+        if (source is GRULayer<T> gru && clone is GRULayer<T> newGru)
+            newGru.CellStart = gru.CellStart;
+        if (source is LSTMLayer<T> lstm && clone is LSTMLayer<T> newLstm)
+            newLstm.CellStart = lstm.CellStart;
+
+        var children = source.GetSubLayers();
+        if (children is null || children.Count == 0) return;
+        var copies = clone.GetSubLayers();
+        if (copies is null || children.Count != copies.Count) return;
+        for (int i = 0; i < children.Count; i++)
+        {
+            if (children[i] is LayerBase<T> child && copies[i] is LayerBase<T> copy)
+                CopyRecurrentStarts(child, copy);
+        }
     }
 
     private static void CopyHostedCausalMasks<T>(LayerBase<T> source, ILayer<T> clone)

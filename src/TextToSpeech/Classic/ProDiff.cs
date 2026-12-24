@@ -235,6 +235,11 @@ public partial class ProDiff<T> : VarianceAdaptorTtsModelBase<T>, IAcousticModel
             return;
         }
 
+        InitializePaperLayers();
+    }
+
+    private void InitializePaperLayers()
+    {
         var o = _options;
         _builtForRelease = FollowsRelease;
         // The released encoder scales its looked-up symbols by √width; the paper does not mention it.
@@ -259,17 +264,17 @@ public partial class ProDiff<T> : VarianceAdaptorTtsModelBase<T>, IAcousticModel
         ComponentLayers.AddRange(_denoiser.Layers);
     }
 
-    [AiDotNet.Attributes.Scratch] private bool _loading;
     [AiDotNet.Attributes.Scratch] private bool _builtForRelease;
 
     /// <inheritdoc />
-    private protected override Action<bool>? BeginCheckpointGraphRebuild()
+    private protected override (Action Prepare, Action<bool> Finish)? BeginCheckpointGraphRebuild()
     {
-        if (!HasPaperLayers) return null;
-
-        // A recipe switch builds fresh layers. Keep the complete old graph and its optimizer
-        // alive until the base reader has accepted the layers, components and final state trailer.
         var restoreOptions = AiDotNet.Models.ModelStateRegistry<T>.CaptureOptionsRollback(_options);
+        if (!HasPaperLayers)
+            return (() => { }, accepted => { if (!accepted) restoreOptions(); });
+
+        // Both the main stack and the denoiser components restore in place. Even a file with
+        // the same recipe must write into its own graph until the last trailer is accepted.
         var previous = Layers.ToArray();
         var components = ComponentLayers.ToArray();
         int split = EncoderLayerCount;
@@ -277,49 +282,50 @@ public partial class ProDiff<T> : VarianceAdaptorTtsModelBase<T>, IAcousticModel
         var teacher = _teacher;
         var phase = CurrentPhase;
         bool released = _builtForRelease, training = IsTrainingMode;
-        _loading = true;
-        return accepted =>
-        {
-            _loading = false;
-            bool switched = _builtForRelease != released;
-            if (accepted)
-            {
-                if (switched)
-                {
-                    _optimizer?.Reset();
-                    foreach (var layer in previous.Concat(components).OfType<IDisposable>()) layer.Dispose();
-                }
-                return;
-            }
+        HashSet<ILayer<T>>? staged = null;
+        return (Prepare, Finish);
 
-            if (switched || FollowsRelease != released) restoreOptions();
-            if (!switched) return;
-            var discarded = Layers.Concat(ComponentLayers).OfType<IDisposable>().ToArray();
+        void Prepare()
+        {
+            ValidateOptions(_options);
+            staged = new HashSet<ILayer<T>>(ReferenceEqualityComparer<ILayer<T>>.Instance);
             ClearLayers();
             ComponentLayers.Clear();
-            AddEncoderDecoderLayers(previous.Take(split), previous.Skip(split));
-            ComponentLayers.AddRange(components);
-            _denoiser = denoiser;
-            _teacher = teacher;
-            CurrentPhase = phase;
-            _builtForRelease = released;
-            SetTrainingMode(training);
-            foreach (var layer in discarded) layer.Dispose();
-        };
-    }
+            BuildFromConstructionSequence("ProDiff.Checkpoint", InitializePaperLayers);
+            // The base reader clears Layers before restoring the first layer. Retain even
+            // unvisited layers for disposal on a short read, and any that it replaces.
+            staged.UnionWith(Layers);
+            staged.UnionWith(ComponentLayers);
+        }
 
-    /// <inheritdoc />
-    /// <remarks>A file's options are restored before its weights. If they name the other recipe, the network is built again,
-    /// since the two scale the looked-up symbols differently.</remarks>
-    protected override void EnsureParametersReady()
-    {
-        base.EnsureParametersReady();
-        if (!_loading || !HasPaperLayers || _builtForRelease == FollowsRelease) return;
-        // Mark the transition before allocating anything so even a failed rebuild rolls back.
-        _builtForRelease = FollowsRelease;
-        ClearLayers();
-        ComponentLayers.Clear();
-        InitializeLayers();
+        void Finish(bool accepted)
+        {
+            if (!accepted) restoreOptions();
+            if (staged is null) return;
+            if (accepted)
+            {
+                if (_builtForRelease != released) _optimizer?.Reset();
+                staged.UnionWith(previous);
+                staged.UnionWith(components);
+            }
+            else
+            {
+                staged.UnionWith(Layers);
+                staged.UnionWith(ComponentLayers);
+                ClearLayers();
+                ComponentLayers.Clear();
+                AddEncoderDecoderLayers(previous.Take(split), previous.Skip(split));
+                ComponentLayers.AddRange(components);
+                _denoiser = denoiser;
+                _teacher = teacher;
+                CurrentPhase = phase;
+                _builtForRelease = released;
+                SetTrainingMode(training);
+            }
+            staged.ExceptWith(Layers);
+            staged.ExceptWith(ComponentLayers);
+            foreach (var layer in staged.OfType<IDisposable>()) layer.Dispose();
+        }
     }
 
     private bool HasPaperLayers => _denoiser is not null;

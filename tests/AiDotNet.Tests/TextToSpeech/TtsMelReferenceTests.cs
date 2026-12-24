@@ -170,6 +170,21 @@ public class TtsMelReferenceTests
         AssertMatches("CosyVoice2", model.MelSpectrogram(Recording()));
     }
 
+    [Theory]
+    [InlineData(double.NaN)]
+    [InlineData(double.PositiveInfinity)]
+    [InlineData(double.NegativeInfinity)]
+    public void NonAttentiveTacotron_RejectsNonFiniteMelLimitsWithoutChangingThem(double invalid)
+    {
+        var options = new NonAttentiveTacotronOptions { MelMinFrequency = 0, MelMaxFrequency = 16000 };
+        var lower = Assert.Throws<ArgumentOutOfRangeException>(() => options.MelMinFrequency = invalid);
+        var upper = Assert.Throws<ArgumentOutOfRangeException>(() => options.MelMaxFrequency = invalid);
+        Assert.Equal(nameof(options.MelMinFrequency), lower.ParamName);
+        Assert.Equal(nameof(options.MelMaxFrequency), upper.ParamName);
+        Assert.Equal(0, options.MelMinFrequency);
+        Assert.Equal(16000, options.MelMaxFrequency);
+    }
+
     [Fact]
     public void MelOffsetsAndFailedFilterRebuilds_NeverSilentlyProduceInvalidTargets()
     {
