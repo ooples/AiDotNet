@@ -1301,7 +1301,7 @@ public partial class ProphetModel<T, TInput, TOutput> : TimeSeriesModelBase<T>
         {
             metadata.AdditionalInfo[$"SeasonalPeriod_{i}"] = _prophetOptions.SeasonalPeriods[i];
         }
-        metadata.AdditionalInfo["FourierOrder"] = _fittedFourierOrder;
+        metadata.AdditionalInfo["FourierOrder"] = IsTrained ? _fittedFourierOrder : _prophetOptions.FourierOrder;
         metadata.AdditionalInfo["SeasonalComponentsCount"] = _seasonalComponents.Length;
 
         // Add holiday information
