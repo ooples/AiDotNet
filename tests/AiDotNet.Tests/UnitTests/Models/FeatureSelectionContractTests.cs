@@ -6,6 +6,7 @@ using System.Reflection;
 using AiDotNet.AnomalyDetection.Statistical;
 using AiDotNet.AutoML;
 using AiDotNet.Enums;
+using AiDotNet.Extensions;
 using AiDotNet.GaussianProcesses;
 using AiDotNet.Interfaces;
 using AiDotNet.Kernels;
@@ -36,7 +37,7 @@ public class FeatureSelectionContractTests
     // The classes that follow it: they use the selection, pass it to the model they wrap, or refuse it.
     private static readonly string[] Done =
     {
-        "AutoMLEnsembleModel`1", "DefendedModel`3", "FSDPModel`3", "GaussianProcessBase`1", "LinearEmbeddingModel",
+        "AudioNeuralNetworkBase`1", "AutoMLEnsembleModel`1", "DefendedModel`3", "FSDPModel`3", "GaussianProcessBase`1", "LinearEmbeddingModel",
         "LinearVectorModel", "ModelBase`3", "ModelIndividual`4", "ModelWrapperBase`3", "MultiOutputRegressor`1",
         "PreprocessingFullModel", "ShardedModelBase`3", "VectorModel`1",
     };
@@ -143,7 +144,12 @@ public class FeatureSelectionContractTests
         model.Fit(full, y);
         var before = model.Predict(full).ToArray();
 
-        model.SetActiveFeatureIndices(new[] { 2, 0, 1, 3 });
+        // Full-width inputs cannot disambiguate reordered columns from an already-selected matrix.
+        Assert.Throws<ArgumentException>(() => model.SetActiveFeatureIndices(new[] { 2, 0, 1, 3 }));
+        Assert.Equal(new[] { 0, 1, 2, 3 }, model.GetActiveFeatureIndices());
+        Assert.Equal(before, model.Predict(full).ToArray());
+
+        model.SetActiveFeatureIndices(new[] { 0, 1, 2, 3 });
         Assert.Equal(before, model.Predict(full).ToArray());
 
         model.SetActiveFeatureIndices(new[] { 3, 1 });
@@ -156,6 +162,15 @@ public class FeatureSelectionContractTests
         using var reference = new StandardGaussianProcess<double>(new GaussianKernel<double>(2.0));
         reference.Fit(cut, y);
         Assert.Equal(reference.Predict(cut).ToArray(), model.Predict(full).ToArray());
+
+        // A proper subset keeps the caller's order. Repeating it reuses the fit, reversing it invalidates it.
+        model.SetActiveFeatureIndices(new[] { 3, 1 });
+        Assert.Equal(reference.Predict(cut).ToArray(), model.Predict(full).ToArray());
+        model.SetActiveFeatureIndices(new[] { 1, 3 });
+        Assert.Equal(new[] { 1, 3 }, model.GetActiveFeatureIndices());
+        Assert.Throws<InvalidOperationException>(() => model.Predict(full));
+        model.Fit(full, y);
+        Assert.Equal(model.Predict(full).ToArray(), model.Predict(cut.GetColumns(new[] { 1, 0 })).ToArray());
     }
 
     public static IEnumerable<object[]> KernelsForFourFeatures()

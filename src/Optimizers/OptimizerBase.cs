@@ -533,6 +533,11 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IRecordsUsedSeed, IOpt
         if (model is IRadianceField<T>)
             return true;
 
+        // A waveform is a sequence even when its first layer advertises a flat shape.
+        // Never sample its time positions as tabular features or cut the input to those positions.
+        if (model is AiDotNet.Audio.AudioNeuralNetworkBase<T> { Layers.Count: > 0 })
+            return true;
+
         return model is NeuralNetworks.NeuralNetworkBase<T> nn
             && nn.Layers.Count > 0
             && nn.Layers[0].GetInputShape() is { Length: > 1 };
