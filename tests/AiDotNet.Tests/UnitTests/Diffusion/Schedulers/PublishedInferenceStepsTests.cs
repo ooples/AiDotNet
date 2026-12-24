@@ -4,6 +4,7 @@ using System.Linq;
 using AiDotNet.Diffusion;
 using AiDotNet.Diffusion.Audio;
 using AiDotNet.Diffusion.Control;
+using AiDotNet.Diffusion.Extensions;
 using AiDotNet.Diffusion.FastGeneration;
 using AiDotNet.Diffusion.ImageEditing;
 using AiDotNet.Diffusion.NoisePredictors;
@@ -14,7 +15,9 @@ using AiDotNet.Diffusion.VAE;
 using AiDotNet.Enums;
 using AiDotNet.Interfaces;
 using AiDotNet.Models.Options;
+using AiDotNet.Models.Results;
 using AiDotNet.Tensors.LinearAlgebra;
+using Moq;
 using Xunit;
 
 namespace AiDotNet.Tests.UnitTests.Diffusion.Schedulers;
@@ -110,6 +113,52 @@ public class PublishedInferenceStepsTests
         Assert.Equal(expected, model.Predictor.Timesteps.Count);
     }
 
+    [Theory]
+    [InlineData(null, 0, 3)]
+    [InlineData(null, 5, 5)]
+    [InlineData(2, 5, 2)]
+    public async System.Threading.Tasks.Task FacadeUsesTheModelsScheduleForGenerationAndTelemetry(
+        int? requested, int configured, int expected)
+    {
+        var options = new DiffusionModelOptions<double> { DefaultInferenceSteps = configured };
+        using var model = new ThreeStepModel(options, new DDIMScheduler<double>(SchedulerConfig<double>.CreateStableDiffusion()));
+        var monitor = new Mock<ITrainingMonitor<double>>();
+        var result = new AiModelResult<double, Tensor<double>, Tensor<double>>(
+            new AiModelResultOptions<double, Tensor<double>, Tensor<double>>
+            {
+                OptimizationResult = new OptimizationResult<double, Tensor<double>, Tensor<double>> { BestSolution = model },
+                TrainingMonitor = monitor.Object
+            });
+        var progress = new ProgressRecorder();
+        int[] shape = [1, 4, 4, 4];
+        if (requested is int count)
+        {
+            result.Generate(shape, count);
+            await result.GenerateAsync(shape, count, progress: progress);
+            result.GenerateBatch(shape, 2, count);
+        }
+        else
+        {
+            result.Generate(shape);
+            await result.GenerateAsync(shape, progress: progress);
+            result.GenerateBatch(shape, 2);
+        }
+        Assert.Equal(new[] { 0.0, 1.0 }, progress.Reports);
+        Assert.Equal(4, model.CoreCalls.Count);
+        Assert.All(model.CoreCalls, call => Assert.Equal(expected, call.Steps));
+        foreach (string operation in new[] { "Generate", "GenerateAsync", "GenerateBatch" })
+        {
+            monitor.Verify(m => m.LogMetrics("inference",
+                It.Is<Dictionary<string, double>>(metrics => metrics.ContainsKey(operation + ".result_count") && metrics[operation + ".result_count"] == expected), 0), Times.Once);
+        }
+    }
+
+    private sealed class ProgressRecorder : IProgress<double>
+    {
+        public List<double> Reports { get; } = new();
+        public void Report(double value) => Reports.Add(value);
+    }
+
     [Fact]
     public void GenerateAndPredictDispatchToTheProtectedCoreWithResolvedSteps()
     {
@@ -140,6 +189,7 @@ public class PublishedInferenceStepsTests
         Check(typeof(IAudioDiffusionModel<double>), nameof(IAudioDiffusionModel<double>.GenerateMusic));
         Check(typeof(AudioDiffusionModelBase<double>), nameof(AudioDiffusionModelBase<double>.GenerateMusic));
         Check(typeof(AudioLDMModel<double>), nameof(AudioLDMModel<double>.GenerateMusic));
+        Check(typeof(AudioLDMModel<double>), nameof(AudioLDMModel<double>.GenerateAudio));
         Check(typeof(AudioLDM2Model<double>), nameof(AudioLDM2Model<double>.GenerateMusic));
         Check(typeof(StableCascadeModel<double>), nameof(StableCascadeModel<double>.Generate));
         Check(typeof(StableCascadeModel<double>), nameof(StableCascadeModel<double>.GenerateAsync));
