@@ -163,6 +163,16 @@ public class FluxDoubleStreamPredictorPaperTests
     [Theory]
     [InlineData("flux_dev")]
     [InlineData("flux_schnell")]
+    public void ABatchWithATimestepPerImage_EqualsEachImageAlone(string name)
+    {
+        using var reference = new DiffusionTransformerReference(name);
+        using var model = Load(name, reference.Checkpoint());
+        reference.CheckEachImageAlone(model);
+    }
+
+    [Theory]
+    [InlineData("flux_dev")]
+    [InlineData("flux_schnell")]
     public void SaveLoadAndClone_KeepThePrediction(string name)
     {
         using var reference = new DiffusionTransformerReference(name);

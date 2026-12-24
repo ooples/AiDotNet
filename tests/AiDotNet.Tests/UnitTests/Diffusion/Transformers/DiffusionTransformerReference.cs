@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Text;
+using AiDotNet.Diffusion.Conditioning;
 using AiDotNet.Diffusion.NoisePredictors;
 using AiDotNet.ModelLoading.Pretrained;
 using AiDotNet.Tensors.Engines;
@@ -137,6 +138,46 @@ internal sealed class DiffusionTransformerReference : IDisposable
     }
 
     public static void Same(double[] expected, Tensor<double> actual, string what) => TextEncoderReference.Same(expected, actual, what, Tolerance);
+
+    /// <summary>
+    /// Requires that a batch whose images have different timesteps gives each image what it gets alone, and that each image reads
+    /// its own timestep: exchanging the two changes both.
+    /// </summary>
+    public void CheckEachImageAlone(NoisePredictorBase<double> model)
+    {
+        Assert.True(model.SupportsBatchedTimeEmbedding);
+        var sample = Input("sample");
+        var text = Input("text");
+        var pooled = _case["inputs"]?["pooled"] is null ? null : Input("pooled");
+        var steps = Input("timesteps").ToArray();
+        int batch = steps.Length;
+        Assert.Equal(batch, steps.Distinct().Count());
+
+        Tensor<double> Predict(Tensor<double> image, double[] timesteps, Tensor<double> states, Tensor<double>? pooledText)
+        {
+            if (pooledText is not null) PooledText<double>.Attach(states, pooledText);
+            return model.PredictNoiseWithEmbedding(
+                image, model.GetTimestepEmbedding(new Tensor<double>(timesteps, new[] { timesteps.Length })), states);
+        }
+
+        var together = Predict(sample, steps, text, pooled).ToArray();
+        int width = together.Length / batch;
+        var exchanged = Predict(sample, steps.AsEnumerable().Reverse().ToArray(), text, pooled).ToArray();
+        for (int b = 0; b < batch; b++)
+        {
+            var image = together.Skip(b * width).Take(width).ToArray();
+            Same(image, Predict(Row(sample, b), new[] { steps[b] }, Row(text, b), pooled is null ? null : Row(pooled, b)), $"image {b} alone");
+            Assert.True(image.Zip(exchanged.Skip(b * width), (x, y) => Math.Abs(x - y)).Max() > 1e-6, $"image {b} ignores its timestep");
+        }
+    }
+
+    private static Tensor<double> Row(Tensor<double> batch, int index)
+    {
+        var shape = batch.Shape.ToArray();
+        int width = batch.Length / shape[0];
+        shape[0] = 1;
+        return new Tensor<double>(batch.ToArray().Skip(index * width).Take(width).ToArray(), shape);
+    }
 
     private static void Near(double expected, double actual, string what) =>
         Assert.True(Math.Abs(expected - actual) < Tolerance, $"{what}: expected {expected:R}, got {actual:R}");

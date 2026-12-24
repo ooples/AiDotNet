@@ -129,6 +129,17 @@ public class MMDiTNoisePredictorPaperTests
     [Theory]
     [InlineData("sd3_medium")]
     [InlineData("sd35_medium")]
+    [InlineData("sd35_large")]
+    public void ABatchWithATimestepPerImage_EqualsEachImageAlone(string name)
+    {
+        using var reference = new DiffusionTransformerReference(name);
+        using var model = Load(name, reference.Checkpoint());
+        reference.CheckEachImageAlone(model);
+    }
+
+    [Theory]
+    [InlineData("sd3_medium")]
+    [InlineData("sd35_medium")]
     public void SaveLoadAndClone_KeepThePrediction(string name)
     {
         using var reference = new DiffusionTransformerReference(name);
