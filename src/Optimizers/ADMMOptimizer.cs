@@ -149,6 +149,10 @@ public partial class ADMMOptimizer<T, TInput, TOutput> : GradientBasedOptimizerB
         _z = new Vector<T>(parameters.Length);
         _u = new Vector<T>(parameters.Length);
 
+        var features = ConversionsHelper.ConvertToMatrix<T, TInput>(inputData.XTrain);
+        int penalized = features.Columns;
+        var design = DesignMatrix(features, parameters.Length);
+
         var bestStepData = new OptimizationStepData<T, TInput, TOutput>();
         var previousStepData = new OptimizationStepData<T, TInput, TOutput>();
 
@@ -160,9 +164,9 @@ public partial class ADMMOptimizer<T, TInput, TOutput> : GradientBasedOptimizerB
             _iteration++;
 
             // ADMM steps - operates on full dataset for linear system solving
-            currentSolution = UpdateX(currentSolution, inputData.XTrain, inputData.YTrain);
+            currentSolution = UpdateX(currentSolution, design, inputData.YTrain, penalized);
             parameters = InterfaceGuard.Parameterizable(currentSolution).GetParameters();
-            UpdateZ(parameters);
+            UpdateZ(parameters, penalized);
             UpdateU(parameters);
 
             var currentStepData = EvaluateSolution(currentSolution, inputData);
@@ -187,26 +191,55 @@ public partial class ADMMOptimizer<T, TInput, TOutput> : GradientBasedOptimizerB
     }
 
     /// <summary>
+    /// The matrix whose columns belong to the parameters: the features, and for a model with an intercept a last column of
+    /// ones. Linear models keep their intercept behind the coefficients.
+    /// </summary>
+    /// <exception cref="ArgumentException">The model is not linear in the features with at most an intercept.</exception>
+    private Matrix<T> DesignMatrix(Matrix<T> features, int parameterCount)
+    {
+        int columns = features.Columns;
+        if (parameterCount == columns) return features;
+        if (parameterCount != columns + 1)
+        {
+            throw new ArgumentException(
+                $"ADMM solves a linear model with one coefficient per feature and at most one intercept. The training data has {columns} " +
+                $"features, so the model needs {columns} or {columns + 1} parameters, but it has {parameterCount}. " +
+                "Use a gradient-based optimizer such as Adam for other models.");
+        }
+
+        var design = new Matrix<T>(features.Rows, columns + 1);
+        for (int row = 0; row < features.Rows; row++)
+        {
+            for (int column = 0; column < columns; column++) design[row, column] = features[row, column];
+            design[row, columns] = NumOps.One;
+        }
+
+        return design;
+    }
+
+    /// <summary>
     /// Updates the primal variable x in the ADMM algorithm.
     /// </summary>
     /// <param name="currentSolution">The current solution being optimized.</param>
-    /// <param name="X">The input matrix.</param>
+    /// <param name="design">The matrix from <see cref="DesignMatrix"/>.</param>
     /// <param name="y">The target vector.</param>
+    /// <param name="penalized">The number of coefficients; an intercept after them has no split variable, so no rho term.</param>
     /// <returns>A new solution with updated coefficients.</returns>
     /// <remarks>
     /// <para><b>For Beginners:</b> This step solves a linear system to update the main variable (x) in the optimization problem.
     /// It's like finding the best compromise between fitting the data and satisfying the constraints.
     /// </para>
     /// </remarks>
-    private IFullModel<T, TInput, TOutput> UpdateX(IFullModel<T, TInput, TOutput> currentSolution, TInput X, TOutput y)
+    private IFullModel<T, TInput, TOutput> UpdateX(
+        IFullModel<T, TInput, TOutput> currentSolution, Matrix<T> design, TOutput y, int penalized)
     {
         // === Partially Vectorized X Update using IEngine (Phase B: US-GPU-015) ===
         // Solve (X^T X + rho I)x = X^T y + rho(z - u)
 
-        var matrix = ConversionsHelper.ConvertToMatrix<T, TInput>(X);
-        var XTranspose = matrix.Transpose();
-        var XTX = XTranspose.Multiply(matrix);
+        var XTranspose = design.Transpose();
+        var XTX = XTranspose.Multiply(design);
         var rhoI = Matrix<T>.CreateIdentity(XTX.Rows).Multiply(NumOps.FromDouble(_options.Rho));
+        for (int i = penalized; i < rhoI.Rows; i++) rhoI[i, i] = NumOps.Zero;
         var leftSide = XTX.Add(rhoI);
 
         var XTy = XTranspose.Multiply(ConversionsHelper.ConvertToVector<T, TOutput>(y));
@@ -215,6 +248,7 @@ public partial class ADMMOptimizer<T, TInput, TOutput> : GradientBasedOptimizerB
         var zMinusU = (Vector<T>)Engine.Subtract(_z, _u);
         var rho = NumOps.FromDouble(_options.Rho);
         var rhoZMinusU = (Vector<T>)Engine.Multiply(zMinusU, rho);
+        for (int i = penalized; i < rhoZMinusU.Length; i++) rhoZMinusU[i] = NumOps.Zero;
         var rightSide = XTy.Add(rhoZMinusU);
 
         var newCoefficients = MatrixSolutionHelper.SolveLinearSystem(leftSide, rightSide, _options.DecompositionType);
@@ -226,6 +260,7 @@ public partial class ADMMOptimizer<T, TInput, TOutput> : GradientBasedOptimizerB
     /// Updates the auxiliary variable z in the ADMM algorithm.
     /// </summary>
     /// <param name="x">The current primal variable.</param>
+    /// <param name="penalized">The number of coefficients; an intercept after them is not shrunk.</param>
     /// <remarks>
     /// <para>
     /// Boyd et al. (2011): <c>z = argmin_z ( g(z) + (rho/2)·‖x - z + u‖² ) = prox_{g/rho}(x + u)</c>.
@@ -249,10 +284,26 @@ public partial class ADMMOptimizer<T, TInput, TOutput> : GradientBasedOptimizerB
     /// It's like smoothing out the solution to prevent overfitting.
     /// </para>
     /// </remarks>
-    private void UpdateZ(Vector<T> x)
+    private void UpdateZ(Vector<T> x, int penalized)
     {
-        var xPlusU = (Vector<T>)Engine.Add(x, _u);
+        if (x.Length > penalized)
+        {
+            // An unpenalized intercept: z equals x there, so its dual stays zero. The regularizer sees only the coefficients.
+            var coefficients = new Vector<T>(penalized);
+            for (int i = 0; i < penalized; i++) coefficients[i] = NumOps.Add(x[i], _u[i]);
+            var shrunk = Shrink(coefficients);
+            var z = x.Clone();
+            for (int i = 0; i < penalized; i++) z[i] = shrunk[i];
+            _z = z;
+            return;
+        }
 
+        _z = Shrink((Vector<T>)Engine.Add(x, _u));
+    }
+
+    /// <summary>The proximal operator of the penalty divided by rho, applied to <paramref name="xPlusU"/>.</summary>
+    private Vector<T> Shrink(Vector<T> xPlusU)
+    {
         // L2 needs its proximal operator computed here rather than borrowed from the regularizer.
         //
         // The penalty is fixed by this library's own L2 gradient, which is grad + Strength*w
@@ -278,11 +329,10 @@ public partial class ADMMOptimizer<T, TInput, TOutput> : GradientBasedOptimizerB
             double rho = _options.Rho;
             double strength = _regularization.GetOptions().Strength;
             double scaled = (rho > 0.0 && !double.IsInfinity(rho)) ? strength / rho : strength;
-            _z = (Vector<T>)Engine.Multiply(xPlusU, NumOps.FromDouble(1.0 / (1.0 + scaled)));
-            return;
+            return (Vector<T>)Engine.Multiply(xPlusU, NumOps.FromDouble(1.0 / (1.0 + scaled)));
         }
 
-        _z = ProximalOperator.Regularize(xPlusU);
+        return ProximalOperator.Regularize(xPlusU);
     }
 
     /// <summary>
@@ -480,6 +530,9 @@ public partial class ADMMOptimizer<T, TInput, TOutput> : GradientBasedOptimizerB
         var updated = SolverStep(context.GetFlatParameters(), context.GetFlatGradients());
         context.SetFlatParameters(updated);
     }
+
+    /// <summary>The split variable z of the last run: the penalized solution, with exact zeros under an L1 penalty.</summary>
+    internal Vector<T> SplitVariable => _z;
 
     /// <inheritdoc />
     private protected override void ResetSolverState()

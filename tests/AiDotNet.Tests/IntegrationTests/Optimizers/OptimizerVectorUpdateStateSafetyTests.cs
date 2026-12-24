@@ -140,15 +140,14 @@ public class OptimizerVectorUpdateStateSafetyTests
             string first, second, separate, another;
             try
             {
-                var model = ModelFor(name);
-                var parameters = (IParameterizable<double, Matrix<double>, Vector<double>>)model;
-                Vector<double> start = parameters.GetParameters().Clone();
+                var model = new AiDotNet.Tests.IntegrationTests.MetaLearning.LinearVectorModel(4);
+                Vector<double> start = model.GetParameters();
                 first = RunOnce(reused, model);
-                parameters.SetParameters(start);
+                model.SetParameters(start);
                 second = RunOnce(reused, model);
 
-                separate = RunOnce(create(), ModelFor(name));
-                another = RunOnce(create(), ModelFor(name));
+                separate = RunOnce(create(), new AiDotNet.Tests.IntegrationTests.MetaLearning.LinearVectorModel(4));
+                another = RunOnce(create(), new AiDotNet.Tests.IntegrationTests.MetaLearning.LinearVectorModel(4));
             }
             catch (Exception ex)
             {
@@ -184,14 +183,6 @@ public class OptimizerVectorUpdateStateSafetyTests
 
         Assert.Equal(discovered, covered);
     }
-
-    /// <summary>
-    /// A linear model of four inputs with an intercept. ADMM gets one without: it solves for exactly one coefficient per
-    /// input column.
-    /// </summary>
-    private static IFullModel<double, Matrix<double>, Vector<double>> ModelFor(string optimizer) => optimizer == "ADMM"
-        ? new VectorModel<double>(new Vector<double>(new[] { 0.01, 0.02, 0.03, 0.04 }))
-        : new AiDotNet.Tests.IntegrationTests.MetaLearning.LinearVectorModel(4);
 
     private static string RunOnce(
         IOptimizer<double, Matrix<double>, Vector<double>> created, IFullModel<double, Matrix<double>, Vector<double>> model)
