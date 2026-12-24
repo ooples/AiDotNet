@@ -113,7 +113,6 @@ public class OptimizationAlgorithmOptions<T, TInput, TOutput> : ModelOptions, IC
     /// </summary>
     /// <value>True to use early stopping (default), false otherwise.</value>
     /// <remarks>
-    /// <para>When this is off, every configured epoch runs: neither the patience nor <see cref="Tolerance"/> ends training.</para>
     /// <para><b>For Beginners:</b> Early stopping is like knowing when to stop studying - if your performance
     /// isn't improving anymore, it's time to stop. This prevents the model from memorizing the training data
     /// (overfitting) instead of learning general patterns.</para>
@@ -402,7 +401,6 @@ public class OptimizationAlgorithmOptions<T, TInput, TOutput> : ModelOptions, IC
     /// becomes smaller than this value, the algorithm will stop, assuming it has converged to a solution.
     /// When the score is the validation loss, the default for neural networks, the change is measured relative to the
     /// loss, so the scale of the targets does not matter.
-    /// Gradient-based optimizers ignore it when <see cref="UseEarlyStopping"/> is false.
     /// </para>
     /// <para>
     /// The rule applies only while <see cref="UseEarlyStopping"/> is on. A score that does not change at all does not
