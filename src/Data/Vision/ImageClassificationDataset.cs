@@ -14,6 +14,10 @@ namespace AiDotNet.Data.Vision;
 /// Use this when you already have image data as tensors and want to attach a transform pipeline.
 /// For loading from disk, use <see cref="ImageFolderDataset{T}"/> instead.
 /// </para>
+/// <para>
+/// The transform belongs to the dataset. A model built from it does not apply the transform in <c>Predict</c>, so give new
+/// images the same transform first.
+/// </para>
 /// <para><b>For Beginners:</b> If you have images already loaded as arrays/tensors and want
 /// to apply normalization or other transforms:
 /// <code>
@@ -33,6 +37,9 @@ public class ImageClassificationDataset<T> : InputOutputDataLoaderBase<T, Tensor
     private readonly int _imageWidth;
     private readonly int _channels;
     private readonly ITransform<T[], T[]>? _transform;
+
+    /// <summary>Whether images are transformed while they load. A model trained on them does not repeat that.</summary>
+    internal bool HasTransform => _transform is not null;
     private int _numClasses;
 
     /// <inheritdoc/>
