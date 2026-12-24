@@ -5,10 +5,12 @@ using AiDotNet.Enums;
 using AiDotNet.FitnessCalculators;
 using AiDotNet.Models;
 using AiDotNet.Models.Results;
+using AiDotNet.Serialization;
 using AiDotNet.Statistics;
 using AiDotNet.SurvivalAnalysis;
 using AiDotNet.Tensors.LinearAlgebra;
 using AiDotNet.Tests.IntegrationTests.SurvivalAnalysis;
+using Newtonsoft.Json;
 using Xunit;
 
 namespace AiDotNet.Tests.UnitTests.SurvivalAnalysis;
@@ -47,6 +49,39 @@ public class SurvivalScoreReportTests
         }
 
         return joined;
+    }
+
+    [Fact]
+    public void SavedDatasetDiagnosticsRestoreTheScoreOrItsUnavailableReason()
+    {
+        var settings = new JsonSerializerSettings
+        {
+            ContractResolver = new AiModelResultContractResolver(),
+            Converters = JsonConverterRegistry.GetAllConverters(),
+            TypeNameHandling = TypeNameHandling.Auto,
+            SerializationBinder = new SafeSerializationBinder()
+        };
+        var optimization = new OptimizationResult<double, Matrix<double>, Vector<double>>();
+        optimization.TrainingResult.SurvivalStats = new SurvivalStats(() => 0.75);
+        optimization.TestResult.SurvivalStats = new SurvivalStats("No comparable pairs.");
+
+        SurvivalStats Restore(OptimizationResult<double, Matrix<double>, Vector<double>>.DatasetResult rows)
+        {
+            var json = JsonConvert.SerializeObject(rows, settings);
+            var restored = JsonConvert.DeserializeObject<OptimizationResult<double, Matrix<double>, Vector<double>>.DatasetResult>(json, settings);
+            Assert.NotNull(restored);
+            return Assert.IsType<SurvivalStats>(restored.SurvivalStats);
+        }
+
+        Assert.Equal(0.75, Restore(optimization.TrainingResult).Require(MetricType.ConcordanceIndex));
+        var unavailable = Restore(optimization.TestResult);
+        Assert.Null(unavailable.ConcordanceIndex);
+        Assert.Contains("No comparable pairs.", Assert.Throws<InvalidOperationException>(
+            () => unavailable.Require(MetricType.ConcordanceIndex)).Message);
+
+        var reduced = optimization.WithoutTrainingData(keepForecastFeatures: false, keepForecastTarget: false);
+        Assert.DoesNotContain("SurvivalStats", JsonConvert.SerializeObject(reduced.TrainingResult, settings));
+        Assert.DoesNotContain("SurvivalStats", JsonConvert.SerializeObject(reduced.TestResult, settings));
     }
 
     private static void AssertOrdinaryScoresDoNotApply(ErrorStats<double> errors, PredictionStats<double> predictions)

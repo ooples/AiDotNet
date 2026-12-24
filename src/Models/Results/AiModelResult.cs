@@ -6342,9 +6342,21 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
 
                 if (Model != null && modelBytes.Length > 0)
                 {
-                    // Model is the JSON skeleton built from the type's defaults, so it adopts the saved architecture.
-                    using (AiDotNet.NeuralNetworks.SerializedArchitectureAdoption.Begin())
-                        Model.Deserialize(modelBytes);
+                    // Neural network descriptors can restore the architecture. Diffusion checkpoints
+                    // contain the weights, but cannot reconstruct injected component constructors.
+                    try
+                    {
+                        using (AiDotNet.NeuralNetworks.SerializedArchitectureAdoption.Begin())
+                            Model.Deserialize(modelBytes);
+                    }
+                    catch (InvalidOperationException ex) when (!hasFactoryModel && Model is IDiffusionModel<T>
+                        && ex.InnerException is ArgumentException)
+                    {
+                        throw new InvalidOperationException(
+                            "The saved diffusion weights do not fit the default components. Use "
+                            + "AiModelResult.LoadModel(filePath, modelFactory) and recreate the original noise predictor, "
+                            + "VAE and conditioner with their training dimensions in the factory.", ex);
+                    }
                     OptimizationResult.BestSolution = Model;
                 }
 

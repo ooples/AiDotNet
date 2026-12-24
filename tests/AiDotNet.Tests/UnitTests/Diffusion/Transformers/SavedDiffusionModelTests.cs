@@ -65,8 +65,40 @@ public class SavedDiffusionModelTests
         var target = Create(family, seed: 2);
         Assert.NotEqual(expected, target.Predict(x).ToArray());
         target.LoadState(new MemoryStream(InReleasedLayout(source)));
+        Assert.Equal(source.UsedSeed, target.UsedSeed);
         Assert.Equal(source.GetParameterChunks().Select(c => c.ToArray()), target.GetParameterChunks().Select(c => c.ToArray()));
         Assert.Equal(expected, target.Predict(x).ToArray());
+    }
+
+    [Fact]
+    public void FactoryFreeLoadOfInjectedComponents_RequiresTheFactoryOverload()
+    {
+        using var model = Create("flagdit");
+        // Supply a small JSON skeleton to exercise the factory-free path without allocating the
+        // full-size default network. Its dimensions differ from those of the injected predictor.
+        var skeleton = new Dictionary<string, object>
+        {
+            ["$type"] = model.GetType().AssemblyQualifiedName!,
+            ["options"] = new DiffusionModelOptions<float>
+            {
+                NoisePredictor = new DiffusionNoisePredictorOptions
+                {
+                    HiddenSize = 64, NumLayers = 2, NumHeads = 2, NumKeyValueHeads = 1
+                },
+                Vae = new DiffusionVaeOptions { BaseChannels = 8, NumResBlocksPerLevel = 1 }
+            }
+        };
+        var json = JsonConvert.SerializeObject(new
+        {
+            OptimizationResult = new { BestSolution = skeleton },
+            SerializedModelData = model.Serialize()
+        });
+
+        var result = new AiModelResult<float, Tensor<float>, Tensor<float>>();
+        var error = Assert.Throws<InvalidOperationException>(() => result.Deserialize(System.Text.Encoding.UTF8.GetBytes(json)));
+        Assert.Contains("LoadModel(filePath, modelFactory)", error.Message);
+        Assert.Contains("noise predictor", error.Message);
+        Assert.Contains("do not fit this LuminaImage2Model", error.ToString());
     }
 
     [Fact]
@@ -93,6 +125,7 @@ public class SavedDiffusionModelTests
 
         var same = Create("flagdit", seed: 2, scheduler: new DDIMScheduler<float>(SchedulerConfig<float>.CreateStableDiffusion()));
         same.LoadState(new MemoryStream(state));
+        Assert.Equal(former.UsedSeed, same.UsedSeed);
         Assert.Equal(former.Predict(Latents("flagdit")).ToArray(), same.Predict(Latents("flagdit")).ToArray());
     }
 
@@ -119,15 +152,19 @@ public class SavedDiffusionModelTests
     {
         using var current = new MemoryStream();
         model.SaveState(current);
-        var bytes = current.ToArray();
-        int at = Enumerable.Range(0, bytes.Length - 3)
-            .First(i => BitConverter.ToInt32(bytes, i) == ChunkedParameterPayload<float>.Marker);
+        current.Position = 0;
+        using var reader = new BinaryReader(current);
+        Assert.Equal(3, reader.ReadInt32());
+        _ = DiffusionSchedulerCheckpoint<float>.ReadAndResolve(reader, model.Scheduler);
+        int headerLength = checked((int)current.Position);
+        Assert.Equal(ChunkedParameterPayload<float>.Marker, reader.ReadInt32());
+        var chunks = ChunkedParameterPayload<float>.ReadAfterMarker(reader)
+            .Select(chunk => chunk.ToArray()).ToList();
 
         using var released = new MemoryStream();
         using var writer = new BinaryWriter(released);
-        writer.Write(bytes, 0, at);
+        writer.Write(current.GetBuffer(), 0, headerLength);
         writer.Write(ChunkedParameterPayload<float>.ReleasedMarker);
-        var chunks = model.GetParameterChunks().Select(chunk => chunk.ToArray()).ToList();
         writer.Write(chunks.Count);
         foreach (var chunk in chunks)
         {
@@ -136,6 +173,8 @@ public class SavedDiffusionModelTests
         }
 
         writer.Flush();
+        // Only the weight encoding changed. Preserve the version 3 seed flag and optional seed verbatim.
+        current.CopyTo(released);
         return released.ToArray();
     }
 
