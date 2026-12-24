@@ -1,3 +1,5 @@
+using AiDotNet.Attributes;
+
 namespace AiDotNet.Models.Options;
 
 /// <summary>
@@ -88,4 +90,18 @@ public class PartialLeastSquaresRegressionOptions<T> : RegressionOptions<T>
     /// </para>
     /// </remarks>
     public int NumComponents { get; set; } = 2;
+
+    /// <summary>
+    /// Gets or sets whether each feature is divided by its standard deviation before the components are found.
+    /// </summary>
+    /// <value>True (default) to scale the features, false to keep their units.</value>
+    /// <remarks>
+    /// <para>
+    /// The standard deviation divides by rows - 1. Without an intercept nothing is centred, and the scale is taken around zero.
+    /// </para>
+    /// <para><b>For Beginners:</b> With scaling, a length counts the same whether it is given in metres or in millimetres. Turn
+    /// it off when all features have the same unit and larger differences should count more.</para>
+    /// </remarks>
+    [PaperDefault(true, Source = "Wold, Sjostrom and Eriksson 2001: each variable is centred and scaled to unit variance")]
+    public bool ScaleFeatures { get; set; } = true;
 }

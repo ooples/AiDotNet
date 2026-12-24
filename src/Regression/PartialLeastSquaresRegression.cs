@@ -119,7 +119,7 @@ public partial class PartialLeastSquaresRegression<T> : RegressionBase<T>
     /// The standard deviation of the target variable used for scaling.
     /// </summary>
     /// <value>
-    /// The standard deviation value of the target variable.
+    /// Always 1: the target is not scaled. Kept so that saved models keep their layout.
     /// </value>
     private T _yStd;
 
@@ -161,234 +161,103 @@ public partial class PartialLeastSquaresRegression<T> : RegressionBase<T>
         _xStd = new Vector<T>(0);
     }
 
+    /// <summary>PLS doesn't benefit from optimizer parameter injection.</summary>
+    public override bool SupportsParameterInitialization => false;
+
+    /// <inheritdoc/>
+    public override bool SupportsSampleWeights => true;
+
     /// <summary>
-    /// Trains the partial least squares regression model on the provided data.
+    /// Trains the model with NIPALS, the algorithm that defines PLS.
     /// </summary>
     /// <param name="x">The input features matrix where each row is a training example and each column is a feature.</param>
     /// <param name="y">The target values vector corresponding to each training example.</param>
     /// <remarks>
     /// <para>
-    /// This method performs the following steps:
-    /// 1. Validates the input data
-    /// 2. Centers and scales the data
-    /// 3. Extracts the specified number of components using the NIPALS algorithm
-    /// 4. Calculates the regression coefficients
-    /// 5. Adjusts the coefficients for the scaling
-    /// 6. Calculates the intercept
-    /// 7. Applies regularization to the model matrices
+    /// The features are centred and scaled. Each component is then the direction with the largest covariance with what is
+    /// left of the target, and the target is regressed on the components' scores. Without a penalty that is scikit-learn's
+    /// PLSRegression; with one it is PLSRegression followed by Ridge, Lasso or ElasticNet on its scores.
     /// </para>
-    /// <para>
-    /// For Beginners:
-    /// Training is the process where the model learns from your data. The PLS algorithm first centers and scales
-    /// your data (makes all variables have similar ranges), then finds the most important patterns (components)
-    /// that explain both the variation in your input features and their relationship with the target variable.
-    /// These components are then used to build a regression model that can predict the target variable from
-    /// new input features.
-    /// </para>
+    /// <para><b>For Beginners:</b> The model combines your features into a few new ones that go together with the target as
+    /// closely as possible, and fits a straight line to those. This works even when features say nearly the same thing or
+    /// when there are more features than rows.</para>
     /// </remarks>
-    /// <summary>PLS doesn't benefit from optimizer parameter injection.</summary>
-        /// <remarks>
-    /// Expressed as a capability, not as a count. A zero ParameterCount also suppresses
-    /// injection -- that is why this was written that way -- but it overloads a COUNT to carry
-    /// a CAPABILITY: the model does have parameters (the base getter returns its coefficients
-    /// and intercept), so the count contradicted the vector and anything pairing the two by
-    /// length saw parameters the model claimed not to have.
-    /// </remarks>
-    public override bool SupportsParameterInitialization => false;
+    public override void Train(Matrix<T> x, Vector<T> y) => TrainWeighted(x, y, null);
 
-    /// <summary>
-    /// Fits the model with NIPALS, the algorithm PLS is defined by.
-    /// </summary>
+    /// <inheritdoc/>
     /// <remarks>
-    /// <para>
-    /// This used to run ordinary least squares -- its own comment said "Use OLS for reliable
-    /// predictions" -- and left every PLS-specific field at the 0x0 value the constructor gave it,
-    /// while still serializing, cloning and reporting them. CalculateFeatureImportances bailed on
-    /// <c>_scores.Rows == 0</c> and returned its fallback on every call.
-    /// </para>
-    /// <para>
-    /// PLS exists for the cases OLS cannot handle: collinear predictors, and more features than
-    /// samples. It regresses on a small number of latent components chosen for covariance with the
-    /// target rather than on the predictors directly. Producing OLS answers under this name gave
-    /// neither the algorithm nor its failure modes.
-    /// </para>
+    /// The weights count in the means, the scaling, the covariances and the final regression, so a weight of 2 gives every
+    /// component the same direction as having the row twice.
     /// </remarks>
-    public override void Train(Matrix<T> x, Vector<T> y)
+    protected override void TrainWeighted(Matrix<T> x, Vector<T> y, Vector<T>? sampleWeights)
     {
-        ValidateInputs(x, y);
-        TrainingFeatureCount = x.Columns;
+        if (_options.NumComponents < 1)
+        {
+            throw new InvalidOperationException($"{nameof(_options.NumComponents)} must be at least 1, not {_options.NumComponents}.");
+        }
 
+        var (l1, l2) = GetPenalty();
+        var data = ComponentRegression.Prepare(
+            x, y, _options, _options.ScaleFeatures, sampleWeights, sampleDeviation: true, GetType().Name);
         int n = x.Rows;
         int p = x.Columns;
-        int components = Math.Max(1, Math.Min(_options.NumComponents, Math.Min(n - 1, p)));
+        TrainingFeatureCount = p;
+        int components = Math.Min(_options.NumComponents, Math.Min(_options.UseIntercept ? Math.Max(1, n - 1) : n, p));
 
-        // Centre X and y. PLS is defined on centred data: the components are directions of
-        // covariance, and an uncentred mean would dominate the first one.
-        var xTensor = Tensor<T>.FromMatrix(x);
-        var meanRow = Engine.TensorDivideScalar(
-            Engine.ReduceSum(xTensor, new[] { 0 }, keepDims: true), NumOps.FromDouble(n));
-        _xMean = meanRow.Reshape(new[] { p }).ToVector();
-
-        T ySum = Engine.Sum(y);
-        _yMean = NumOps.Divide(ySum, NumOps.FromDouble(n));
-
-        // Scale every column to unit variance before extracting components, as the class documents and as
-        // scikit-learn's PLSRegression(scale=True) does: PLS directions maximise covariance, so without this a
-        // feature measured in large units dominates the first component. (The deflation used to run on the
-        // unscaled residuals, which is PLSRegression(scale=False).) The response needs no scaling: with a
-        // single target the weight directions are proportional to X'y, so its scale cancels.
-        var centred = Engine.TensorSubtract(xTensor, Engine.TensorBroadcastTo(meanRow, new[] { n, p }));
-        var variance = Engine.TensorDivideScalar(
-            Engine.ReduceSum(Engine.TensorSquare(centred), new[] { 0 }, keepDims: false),
-            NumOps.FromDouble(Math.Max(1, n - 1)));
-        var sd = Engine.TensorSqrt(variance).ToVector();
-        _xStd = Engine.TensorWhere(
-            RegressionEngineOps.LessOrEqualMask(sd, NumOps.FromDouble(1e-12)),
-            Tensor<T>.FromVector(Engine.Fill(p, NumOps.One)),
-            Tensor<T>.FromVector(sd)).ToVector();
-        _yStd = NumOps.One;
-
-        var e = Engine.TensorDivide(
-            centred, Engine.TensorBroadcastTo(Tensor<T>.FromVector(_xStd).Reshape(new[] { 1, p }), new[] { n, p })).ToMatrix();
-        var f = Engine.Subtract(y, Engine.Fill(n, _yMean));
-
-        var weightColumns = new List<Vector<T>>(components);   // weights
-        var scoreColumns = new List<Vector<T>>(components);    // scores
-        var loadingColumns = new List<Vector<T>>(components);  // X-loadings
-        var yLoadings = new List<T>(components);               // y-loadings
-
+        var engine = Engine;
+        var residual = data.Features;
+        var target = data.Target;
+        double featureNorm = Math.Sqrt(engine.TensorSum(engine.TensorSquare(Tensor<double>.FromMatrix(residual))));
+        double targetNorm = Math.Sqrt(engine.DotProduct(target, target));
+        var weights = new List<Vector<double>>(components);
+        var directions = new List<Vector<double>>(components);
+        var loadings = new List<Vector<double>>(components);
+        var scores = new List<Vector<double>>(components);
         for (int k = 0; k < components; k++)
         {
-            var component = ExtractComponent(e, f);
-            if (component is null)
+            var transposed = engine.MatrixTranspose(residual);
+            var weight = engine.MatrixVectorMultiply(transposed, target);
+            double norm = Math.Sqrt(engine.DotProduct(weight, weight));
+
+            // Nothing is left that goes together with the target: another component would be rounding noise.
+            if (norm <= NoiseLevel * featureNorm * targetNorm) break;
+            weight = engine.Divide(weight, norm);
+            var score = engine.MatrixVectorMultiply(residual, weight);
+            double size = engine.DotProduct(score, score);
+            var loading = engine.Divide(engine.MatrixVectorMultiply(transposed, score), size);
+
+            // The direction that gives this score from the features before anything was taken out of them.
+            var direction = weight;
+            for (int j = 0; j < k; j++)
             {
-                // No covariance (or no score variance) left with the target: further components
-                // would be noise.
-                components = k;
-                break;
+                direction = engine.Subtract(direction, engine.Multiply(directions[j], engine.DotProduct(loadings[j], weight)));
             }
 
-            var (wk, tk, pk, ck) = component.Value;
-
-            // Deflate: E -= t_k p_k',  f -= t_k c_k
-            e = Engine.TensorSubtract(Tensor<T>.FromMatrix(e), OuterProduct(tk, pk)).ToMatrix();
-            f = Engine.Subtract(f, Engine.Multiply(tk, ck));
-
-            weightColumns.Add(wk);
-            scoreColumns.Add(tk);
-            loadingColumns.Add(pk);
-            yLoadings.Add(ck);
+            target = engine.Subtract(target, engine.Multiply(score, engine.DotProduct(target, score) / size));
+            residual = engine.MatrixSubtract(residual, engine.MatrixMultiply(
+                ComponentRegression.Stack(new[] { score }, n), engine.MatrixTranspose(ComponentRegression.Stack(new[] { loading }, p))));
+            weights.Add(weight);
+            directions.Add(direction);
+            loadings.Add(loading);
+            scores.Add(score);
         }
 
-        // Trim to the components actually extracted -- an early break above means the rest would be
-        // zero columns, and keeping them would report parameters that carry no information.
-        var w = StackColumns(weightColumns, p);
-        var pl = StackColumns(loadingColumns, p);
-        _weights = Tensor<T>.FromMatrix(w);
-        _loadings = pl;
-        _scores = StackColumns(scoreColumns, n);
-        _yLoadings = new Vector<T>(yLoadings);
-
-        // B = W (P'W)^-1 c, mapping back to the original variables.
-        Vector<T> beta;
-        if (components == 0)
-        {
-            SolveSystem(new Matrix<T>(0, 0), _yLoadings);
-            beta = new Vector<T>(p);
-        }
-        else
-        {
-            var ptw = Engine.MatrixMultiply(Engine.MatrixTranspose(pl), w);
-            ptw = Engine.MatrixAdd(ptw, Matrix<T>.CreateDiagonal(Engine.Fill(components, NumOps.FromDouble(1e-12))));
-
-            var alpha = SolveSystem(ptw, _yLoadings);
-            beta = Engine.MatrixVectorMultiply(w, alpha);
-        }
-
-        // Back to the original feature units.
-        Coefficients = Engine.Divide(beta, _xStd);
-
-        Intercept = NumOps.Subtract(_yMean, Engine.DotProduct(Coefficients, _xMean));
+        var allScores = ComponentRegression.Stack(scores, n);
+        var (scoreCoefficients, fit) = ComponentRegression.Regress(
+            data, ComponentRegression.Stack(directions, p), allScores, l1, l2, _options.UseIntercept);
+        _weights = Tensor<double>.FromMatrix(ComponentRegression.Stack(weights, p)).Cast<T>();
+        _loadings = Tensor<double>.FromMatrix(ComponentRegression.Stack(loadings, p)).Cast<T>().ToMatrix();
+        _scores = Tensor<double>.FromMatrix(allScores).Cast<T>().ToMatrix();
+        _yLoadings = new Vector<T>(scoreCoefficients.Select(NumOps.FromDouble).ToArray());
+        _xMean = data.Means.AsTensor().Cast<T>().ToVector();
+        _xStd = data.Scale.AsTensor().Cast<T>().ToVector();
+        _yMean = NumOps.FromDouble(data.TargetMean);
+        _yStd = NumOps.One;
+        SetLeastSquaresFit(fit);
     }
 
-    /// <summary>
-    /// One NIPALS step on the residuals: w = E'f / |E'f|, t = E w, p = E't / t't, c = f't / t't.
-    /// Returns null when |E'f| or t't is at or below 1e-12 (nothing left to extract).
-    /// </summary>
-    private (Vector<T> Weight, Vector<T> Score, Vector<T> Loading, T YLoading)? ExtractComponent(Matrix<T> e, Vector<T> f)
-    {
-        T tolerance = NumOps.FromDouble(1e-12);
-        var eTranspose = Engine.MatrixTranspose(e);
-
-        var wk = Engine.MatrixVectorMultiply(eTranspose, f);
-        T norm = NumOps.Sqrt(Engine.DotProduct(wk, wk));
-        if (NumOps.LessThanOrEquals(norm, tolerance))
-        {
-            return null;
-        }
-
-        wk = Engine.Divide(wk, norm);
-
-        var tk = Engine.MatrixVectorMultiply(e, wk);
-        T tt = Engine.DotProduct(tk, tk);
-        if (NumOps.LessThanOrEquals(tt, tolerance))
-        {
-            return null;
-        }
-
-        var pk = Engine.Divide(Engine.MatrixVectorMultiply(eTranspose, tk), tt);
-        T ck = NumOps.Divide(Engine.DotProduct(f, tk), tt);
-        return (wk, tk, pk, ck);
-    }
-
-    /// <summary>
-    /// Outer product left * right' as a [left.Length, right.Length] tensor.
-    /// </summary>
-    private Tensor<T> OuterProduct(Vector<T> left, Vector<T> right)
-    {
-        return Tensor<T>.FromMatrix(Engine.MatrixMultiply(
-            new Tensor<T>(new[] { left.Length, 1 }, left).ToMatrix(),
-            new Tensor<T>(new[] { 1, right.Length }, right).ToMatrix()));
-    }
-
-    /// <summary>
-    /// Stacks the vectors as the columns of a [rows, columns.Count] matrix.
-    /// </summary>
-    private Matrix<T> StackColumns(List<Vector<T>> columns, int rows)
-    {
-        if (columns.Count == 0)
-        {
-            return new Matrix<T>(rows, 0);
-        }
-
-        var columnTensors = columns.Select(column => new Tensor<T>(new[] { rows, 1 }, column)).ToArray();
-        return Engine.TensorConcatenate(columnTensors, 1).ToMatrix();
-    }
-
-    /// <summary>
-    /// Validates the input data before training.
-    /// </summary>
-    /// <param name="x">The input features matrix.</param>
-    /// <param name="y">The target values vector.</param>
-    /// <exception cref="ArgumentException">Thrown when the number of rows in x doesn't match the length of y.</exception>
-    /// <remarks>
-    /// <para>
-    /// This method checks that the input data is valid before proceeding with training.
-    /// </para>
-    /// <para>
-    /// For Beginners:
-    /// This method makes sure your data is in the correct format before training begins.
-    /// It checks that you have the same number of target values as you have examples in your input data.
-    /// If not, it will raise an error to let you know there's a mismatch.
-    /// </para>
-    /// </remarks>
-    private void ValidateInputs(Matrix<T> x, Vector<T> y)
-    {
-        if (x.Rows != y.Length)
-        {
-            throw new ArgumentException("Number of rows in x must match the length of y.");
-        }
-    }
+    /// <summary>A covariance this small next to the sizes of the features and the target is rounding noise.</summary>
+    private const double NoiseLevel = 1e-13;
 
     /// <summary>
     /// Makes predictions for the given input data.
@@ -414,97 +283,44 @@ public partial class PartialLeastSquaresRegression<T> : RegressionBase<T>
         return Engine.Add(predictions, Engine.Fill(predictions.Length, Intercept));
     }
 
-    /// <summary>
-    /// Gets metadata about the model.
-    /// </summary>
-    /// <returns>A ModelMetadata object containing information about the model.</returns>
-    /// <remarks>
-    /// <para>
-    /// This method returns metadata about the model, including its type, coefficients, loadings, scores, weights,
-    /// number of components, and feature importance.
-    /// </para>
-    /// <para>
-    /// For Beginners:
-    /// Model metadata provides information about the model itself, rather than the predictions it makes.
-    /// This includes details about how the model is configured (like how many components it uses) and
-    /// information about the importance of different features. This can help you understand which input
-    /// variables are most influential in making predictions.
-    /// </para>
-    /// </remarks>
+    /// <inheritdoc/>
     public override ModelMetadata<T> GetModelMetadata()
     {
-        return new ModelMetadata<T>
-        {
-            AdditionalInfo = new Dictionary<string, object>
-        {
-            { "Coefficients", Coefficients },
-            { "Loadings", _loadings },
-            { "Scores", _scores },
-            { "Weights", _weights },
-            { "NumComponents", _options.NumComponents },
-            { "FeatureImportance", CalculateFeatureImportances() }
-        }
-        };
+        var metadata = base.GetModelMetadata();
+        metadata.AdditionalInfo["Coefficients"] = Coefficients;
+        metadata.AdditionalInfo["Loadings"] = _loadings;
+        metadata.AdditionalInfo["Scores"] = _scores;
+        metadata.AdditionalInfo["Weights"] = _weights;
+        metadata.AdditionalInfo["NumComponents"] = _yLoadings.Length;
+        metadata.AdditionalInfo["FeatureImportance"] = CalculateFeatureImportances();
+        return metadata;
     }
 
     /// <summary>
-    /// Gets the type of the model.
+    /// Calculates each feature's variable importance in projection (VIP).
     /// </summary>
-    /// <returns>The model type identifier for partial least squares regression.</returns>
+    /// <returns>One value per feature, never negative; their mean square is 1.</returns>
     /// <remarks>
     /// <para>
-    /// This method is used for model identification and serialization purposes.
+    /// VIP_j = sqrt(p * sum_a s_a * w_ja^2 / sum_a s_a), with w_a the weights of component a and s_a the part of the target's
+    /// sum of squares that it explains (Wold, Sjostrom and Eriksson 2001).
     /// </para>
-    /// <para>
-    /// For Beginners:
-    /// This method simply returns an identifier that indicates this is a partial least squares regression model.
-    /// It's used internally by the library to keep track of different types of models.
-    /// </para>
-    /// </remarks>
-
-    /// <summary>
-    /// Calculates the importance of each feature in the model.
-    /// </summary>
-    /// <returns>A vector containing the importance score for each feature.</returns>
-    /// <remarks>
-    /// <para>
-    /// This method calculates the Variable Importance in Projection (VIP) scores, which measure the contribution
-    /// of each variable to the model based on the variance explained by each PLS component and the weights
-    /// of each variable in those components.
-    /// </para>
-    /// <para>
-    /// For Beginners:
-    /// Feature importance tells you which input variables have the most influence on the predictions.
-    /// In PLS regression, this is calculated using a measure called VIP (Variable Importance in Projection),
-    /// which considers both how much each component explains the variation in the data and how much each
-    /// variable contributes to those components. Higher values indicate more important variables.
+    /// <para><b>For Beginners:</b> A value above 1 marks a feature that matters more than the average one for the prediction.
     /// </para>
     /// </remarks>
     protected override Vector<T> CalculateFeatureImportances()
     {
-        // When using OLS (no PLS decomposition), use absolute coefficient values
-        if (_scores.Rows == 0 || _weights.Shape[0] == 0)
-        {
-            return Engine.Abs(Coefficients);
-        }
+        int components = _yLoadings.Length;
+        int features = Coefficients.Length;
+        if (components == 0 || features == 0) return new Vector<T>(features);
 
-        // VIP (Variable Importance in Projection) scores:
-        // vip_j = sqrt(P * sum_a w[j,a]^2 t_a / ssY) * beta_j, with t_a = |scores[:, a]|^2 and
-        // ssY = trace(S'S) = sum_a t_a. Components beyond the extracted ones are zero columns and
-        // contribute nothing, so the sum runs over the stored weight columns.
-        int componentCount = Math.Min(_options.NumComponents, Math.Min(_weights.Shape[1], _scores.Columns));
-        if (componentCount == 0 || Coefficients.Length == 0)
-        {
-            return new Vector<T>(Coefficients.Length);
-        }
-
-        var scores = Tensor<T>.FromMatrix(_scores.GetSubMatrix(0, 0, _scores.Rows, componentCount));
-        var componentVariance = Engine.ReduceSum(Engine.TensorSquare(scores), new[] { 0 }, keepDims: false).ToVector();
-        T ssY = Engine.Sum(componentVariance);
-
-        var weights = Tensor<T>.FromMatrix(_weights.ToMatrix().GetSubMatrix(0, 0, Coefficients.Length, componentCount));
-        var score = Engine.MatrixVectorMultiply(Engine.TensorSquare(weights).ToMatrix(), componentVariance);
-        var ratio = Engine.Multiply(Engine.Divide(score, ssY), NumOps.FromDouble(Coefficients.Length));
-        return Engine.Multiply(Engine.Sqrt(ratio), Coefficients);
+        var squaredScores = Engine.ReduceSum(
+            Engine.TensorSquare(Tensor<T>.FromMatrix(_scores).Cast<double>()), new[] { 0 }, keepDims: false).ToVector();
+        var slopes = _yLoadings.AsTensor().Cast<double>().ToVector();
+        var explained = Engine.Multiply(squaredScores, Engine.Multiply(slopes, slopes));
+        double total = Engine.Sum(explained);
+        if (total == 0.0) return new Vector<T>(features);
+        var shares = Engine.MatrixVectorMultiply(Engine.TensorSquare(_weights.Cast<double>()).ToMatrix(), explained);
+        return Engine.Sqrt(Engine.Multiply(shares, features / total)).AsTensor().Cast<T>().ToVector();
     }
 }

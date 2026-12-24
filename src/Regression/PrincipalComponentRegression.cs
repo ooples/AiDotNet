@@ -1,4 +1,5 @@
 ﻿using AiDotNet.Attributes;
+using AiDotNet.DecompositionMethods.MatrixDecomposition;
 using AiDotNet.Enums;
 
 namespace AiDotNet.Regression;
@@ -135,113 +136,43 @@ public partial class PrincipalComponentRegression<T> : RegressionBase<T>
         _yStd = NumOps.Zero;
     }
 
+    /// <summary>PCR doesn't benefit from optimizer parameter injection.</summary>
+    public override bool SupportsParameterInitialization => false;
+
+    /// <inheritdoc/>
+    public override bool SupportsSampleWeights => true;
+
     /// <summary>
-    /// Trains the principal component regression model on the provided data.
+    /// Trains the model: finds the principal components of the features and regresses the target on their scores.
     /// </summary>
     /// <param name="x">The input features matrix where each row is a training example and each column is a feature.</param>
     /// <param name="y">The target values vector corresponding to each training example.</param>
     /// <remarks>
     /// <para>
-    /// This method performs the following steps:
-    /// 1. Validates the input data
-    /// 2. Centers and scales the data
-    /// 3. Performs principal component analysis (PCA) on the predictor variables
-    /// 4. Selects the appropriate number of principal components
-    /// 5. Projects the data onto the selected principal components
-    /// 6. Performs linear regression on the projected data
-    /// 7. Transforms the coefficients back to the original space
-    /// 8. Applies regularization to the coefficients
-    /// 9. Adjusts for scaling and calculates the intercept
+    /// This is scikit-learn's StandardScaler, PCA and LinearRegression in a row. With a penalty the last step is Ridge, Lasso or
+    /// ElasticNet: the penalty is on the coefficients of the component scores.
     /// </para>
-    /// <para>
-    /// <b>For Beginners:</b> Training is the process where the model learns from your data. The PCR algorithm first centers and scales
-    /// your data (makes all variables have similar ranges), then finds the most important patterns (principal components)
-    /// in your input features. It selects a subset of these patterns based on your settings, and uses them to build
-    /// a regression model. Finally, it converts the model back to work with your original variables.
-    /// </para>
+    /// <para><b>For Beginners:</b> The model first looks for the few directions in which your features vary most, and then fits a
+    /// straight line to those directions instead of to the features themselves.</para>
     /// </remarks>
-    /// <summary>PCR doesn't benefit from optimizer parameter injection.</summary>
-        /// <remarks>
-    /// Expressed as a capability, not as a count. A zero ParameterCount also suppresses
-    /// injection -- that is why this was written that way -- but it overloads a COUNT to carry
-    /// a CAPABILITY: the model does have parameters (the base getter returns its coefficients
-    /// and intercept), so the count contradicted the vector and anything pairing the two by
-    /// length saw parameters the model claimed not to have.
-    /// </remarks>
-    public override bool SupportsParameterInitialization => false;
+    public override void Train(Matrix<T> x, Vector<T> y) => TrainWeighted(x, y, null);
 
-    /// <inheritdoc />
-    public override void Train(Matrix<T> x, Vector<T> y)
+    /// <inheritdoc/>
+    /// <remarks>
+    /// The weights count in the means, the scaling, the components and the regression, so a weight of 2 is the same as having the
+    /// row twice.
+    /// </remarks>
+    protected override void TrainWeighted(Matrix<T> x, Vector<T> y, Vector<T>? sampleWeights)
     {
-        ValidateInputs(x, y);
-        TrainingFeatureCount = x.Columns;
-
-        // This method previously fitted ORDINARY LEAST SQUARES and returned immediately. The
-        // guard that followed it was written as a condition but is always true for any real
-        // problem, so it acted as an unconditional return and left the real estimation below
-        // unreachable: callers received a plain linear least-squares fit from a model named for a
-        // different algorithm. The real estimation now runs.
-
-        // PCA path (not used in standard regression mode)
-        // Center and scale the data
-        (Matrix<T> xScaled, Vector<T> yScaled, _xMean, _xStd, _yMean, _yStd) = RegressionHelper<T>.CenterAndScale(x, y);
-
-        bool hasVaryingFeature = Engine.TensorCountNonzero(Tensor<T>.FromMatrix(xScaled)) > 0;
-
-        if (!hasVaryingFeature)
+        if (_options.NumComponents < 0)
         {
-            throw new ArgumentException(
-                "Principal component regression requires at least one feature with non-zero variance.",
-                nameof(x));
+            throw new InvalidOperationException($"{nameof(_options.NumComponents)} must not be negative, but is {_options.NumComponents}.");
         }
 
-        // Perform PCA
-        (Matrix<T> components, Vector<T> explainedVariance) = PerformPCA(xScaled);
-
-        // Select number of components
-        int numComponents = SelectNumberOfComponents(explainedVariance);
-        _components = components.Submatrix(0, 0, components.Rows, numComponents);
-
-        // Project data onto principal components
-        Matrix<T> xProjected = xScaled.Multiply(_components);
-
-        // Perform linear regression on projected data
-        Vector<T> coefficients = SolveSystem(xProjected, yScaled);
-
-        // Transform coefficients back to original space
-        Coefficients = _components.Multiply(coefficients);
-
-        // Apply regularization to coefficients
-        Coefficients = Regularization.Regularize(Coefficients);
-
-        // Adjust for scaling
-        Coefficients = Engine.Divide(Engine.Multiply(Coefficients, _yStd), _xStd);
-
-        // Calculate intercept
-        Intercept = NumOps.Subtract(_yMean, Coefficients.DotProduct(_xMean));
-    }
-
-    /// <summary>
-    /// Validates the input data before training.
-    /// </summary>
-    /// <param name="x">The input features matrix.</param>
-    /// <param name="y">The target values vector.</param>
-    /// <exception cref="ArgumentException">Thrown when the number of rows in x doesn't match the length of y.</exception>
-    /// <remarks>
-    /// <para>
-    /// This method checks that the input data is valid before proceeding with training.
-    /// </para>
-    /// <para>
-    /// <b>For Beginners:</b> This method makes sure your data is in the correct format before training begins.
-    /// It checks that you have the same number of target values as you have examples in your input data.
-    /// If not, it will raise an error to let you know there's a mismatch.
-    /// </para>
-    /// </remarks>
-    private void ValidateInputs(Matrix<T> x, Vector<T> y)
-    {
-        if (x.Rows != y.Length)
+        if (_options.NumComponents == 0 && !(_options.ExplainedVarianceRatio > 0.0 && _options.ExplainedVarianceRatio <= 1.0))
         {
-            throw new ArgumentException("Number of rows in x must match the length of y.");
+            throw new InvalidOperationException(
+                $"{nameof(_options.ExplainedVarianceRatio)} must be above 0 and at most 1, not {_options.ExplainedVarianceRatio}.");
         }
 
         if (x.Rows < 2 || x.Columns == 0)
@@ -249,76 +180,53 @@ public partial class PrincipalComponentRegression<T> : RegressionBase<T>
             throw new ArgumentException(
                 "Principal component regression requires at least two rows and one feature.", nameof(x));
         }
+
+        var (l1, l2) = GetPenalty();
+        var data = ComponentRegression.Prepare(
+            x, y, _options, _options.ScaleFeatures, sampleWeights, sampleDeviation: false, GetType().Name);
+        TrainingFeatureCount = x.Columns;
+        var components = FindComponents(data.Features);
+        var (_, fit) = ComponentRegression.Regress(
+            data, components, data.Features.Multiply(components), l1, l2, _options.UseIntercept);
+        _components = Tensor<double>.FromMatrix(components).Cast<T>().ToMatrix();
+        _xMean = data.Means.AsTensor().Cast<T>().ToVector();
+        _xStd = data.Scale.AsTensor().Cast<T>().ToVector();
+        _yMean = NumOps.FromDouble(data.TargetMean);
+        _yStd = NumOps.One;
+        SetLeastSquaresFit(fit);
     }
 
-    /// <summary>
-    /// Performs Principal Component Analysis (PCA) on the input data.
-    /// </summary>
-    /// <param name="x">The centered and scaled input features matrix.</param>
-    /// <returns>A tuple containing the principal components matrix and the explained variance vector.</returns>
-    /// <remarks>
-    /// <para>
-    /// This method performs Singular Value Decomposition (SVD) on the input matrix to extract the principal components
-    /// and calculate the explained variance for each component.
-    /// </para>
-    /// <para>
-    /// <b>For Beginners:</b> PCA is a technique that finds the most important patterns (principal components) in your data.
-    /// These components are directions in the data space where the data varies the most. The method uses
-    /// a mathematical technique called Singular Value Decomposition (SVD) to find these components and
-    /// calculate how much of the total variation each component explains.
-    /// </para>
-    /// </remarks>
-    private (Matrix<T>, Vector<T>) PerformPCA(Matrix<T> x)
+    /// <summary>The chosen principal components, one per column, those with the largest variance first.</summary>
+    private Matrix<double> FindComponents(Matrix<double> features)
     {
-        // Perform SVD
-        var svd = new SvdDecomposition<T>(x);
-        (Matrix<T> u, Vector<T> s, Matrix<T> vt) = (svd.U, svd.S, svd.Vt);
+        var svd = new SvdDecomposition<double>(features);
+        double[] singular = svd.S.ToArray();
 
-        // Components are the right singular vectors (rows of vt)
-        Matrix<T> components = vt.Transpose();
-
-        // Calculate explained variance
-        Vector<T> explainedVariance = s.Transform(val => NumOps.Multiply(val, val));
-        T totalVariance = explainedVariance.Sum();
-        explainedVariance = explainedVariance.Transform(val => NumOps.Divide(val, totalVariance));
-
-        return (components, explainedVariance);
-    }
-
-    /// <summary>
-    /// Selects the appropriate number of principal components to use in the regression model.
-    /// </summary>
-    /// <param name="explainedVariance">The explained variance vector for each principal component.</param>
-    /// <returns>The number of principal components to use.</returns>
-    /// <remarks>
-    /// <para>
-    /// This method selects the number of components based on either a fixed number specified in the options
-    /// or a threshold for the cumulative explained variance ratio.
-    /// </para>
-    /// <para>
-    /// <b>For Beginners:</b> This method decides how many principal components to keep for the regression model. It can either use
-    /// a fixed number that you specify, or it can select enough components to explain a certain percentage of
-    /// the total variation in your data (e.g., keep enough components to explain 95% of the variance).
-    /// </para>
-    /// </remarks>
-    private int SelectNumberOfComponents(Vector<T> explainedVariance)
-    {
+        // Components without variance hold only rounding noise.
+        double noise = Math.Max(features.Rows, features.Columns) * 2.220446049250313e-16 * singular[0];
+        int count = singular.Count(value => value > noise);
         if (_options.NumComponents > 0)
         {
-            return Math.Min(_options.NumComponents, explainedVariance.Length);
+            count = Math.Min(count, _options.NumComponents);
         }
-
-        if (explainedVariance.Length == 0)
+        else if (_options.ExplainedVarianceRatio < 1.0)
         {
-            return 0;
+            // As scikit-learn's PCA: the fewest components that together explain more than the given share.
+            double total = singular.Sum(value => value * value);
+            double explained = 0.0;
+            count = Math.Min(count, 1 + singular.TakeWhile(
+                value => (explained += value * value / total) <= _options.ExplainedVarianceRatio).Count());
         }
 
-        // First prefix whose running sum reaches the target ratio.
-        var cumulative = Engine.TensorCumSum(explainedVariance.AsTensor(), 0);
-        var target = Engine.Fill(explainedVariance.Length, NumOps.FromDouble(_options.ExplainedVarianceRatio)).AsTensor();
-        var reached = Engine.TensorGreaterEqual(cumulative, target);
-        int first = Engine.TensorArgMax(reached, 0).ToArray()[0];
-        return NumOps.Equals(reached[first], NumOps.Zero) ? explainedVariance.Length : first + 1;
+        // The sign of a component is arbitrary; its entry of largest size is made positive.
+        return ComponentRegression.Stack(
+            Enumerable.Range(0, count).Select(k =>
+            {
+                var component = svd.Vt.GetRow(k);
+                double low = component.Min();
+                return -low > component.Max() ? Engine.Multiply(component, -1.0) : component;
+            }).ToList(),
+            features.Columns);
     }
 
     /// <inheritdoc />
@@ -328,66 +236,20 @@ public partial class PrincipalComponentRegression<T> : RegressionBase<T>
         return base.Predict(input);
     }
 
-    /// <summary>
-    /// Gets metadata about the model.
-    /// </summary>
-    /// <returns>A ModelMetadata object containing information about the model.</returns>
-    /// <remarks>
-    /// <para>
-    /// This method returns metadata about the model, including its type, coefficients, principal components,
-    /// number of components used, and feature importance.
-    /// </para>
-    /// <para>
-    /// <b>For Beginners:</b> Model metadata provides information about the model itself, rather than the predictions it makes.
-    /// This includes details about how the model is configured (like how many components it uses) and
-    /// information about the importance of different features. This can help you understand which input
-    /// variables are most influential in making predictions.
-    /// </para>
-    /// </remarks>
+    /// <inheritdoc/>
     public override ModelMetadata<T> GetModelMetadata()
     {
-        return new ModelMetadata<T>
-        {
-            AdditionalInfo = new Dictionary<string, object>
-        {
-            { "Coefficients", Coefficients },
-            { "Components", _components },
-            { "NumComponents", _components.Columns },
-            { "FeatureImportance", CalculateFeatureImportances() }
-        }
-        };
+        var metadata = base.GetModelMetadata();
+        metadata.AdditionalInfo["Coefficients"] = Coefficients;
+        metadata.AdditionalInfo["Components"] = _components;
+        metadata.AdditionalInfo["NumComponents"] = _components.Columns;
+        metadata.AdditionalInfo["FeatureImportance"] = CalculateFeatureImportances();
+        return metadata;
     }
 
     /// <summary>
-    /// Gets the type of the model.
+    /// Calculates each feature's importance: the absolute value of its coefficient.
     /// </summary>
-    /// <returns>The model type identifier for principal component regression.</returns>
-    /// <remarks>
-    /// <para>
-    /// This method is used for model identification and serialization purposes.
-    /// </para>
-    /// <para>
-    /// <b>For Beginners:</b> This method simply returns an identifier that indicates this is a principal component regression model.
-    /// It's used internally by the library to keep track of different types of models.
-    /// </para>
-    /// </remarks>
-
-    /// <summary>
-    /// Calculates the importance of each feature in the model.
-    /// </summary>
-    /// <returns>A vector containing the importance score for each feature.</returns>
-    /// <remarks>
-    /// <para>
-    /// This method calculates feature importances based on the absolute values of the regression coefficients.
-    /// Larger absolute values indicate more important features.
-    /// </para>
-    /// <para>
-    /// <b>For Beginners:</b> Feature importance tells you which input variables have the most influence on the predictions.
-    /// In PCR, this is calculated based on the magnitude (absolute value) of each coefficient in the model.
-    /// Features with larger coefficient magnitudes have a stronger effect on the predictions and are considered
-    /// more important.
-    /// </para>
-    /// </remarks>
     protected override Vector<T> CalculateFeatureImportances()
     {
         // Feature importances are based on the magnitude of the coefficients

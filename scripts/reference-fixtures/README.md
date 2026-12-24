@@ -61,6 +61,10 @@ general-purpose optimizers. `OrthogonalRegressionPaperTests` reads it.
 
 ## Generalized linear models
 
+`component_regression.py` writes `ModelFamilyTests/Regression/ReferenceData/component_regression.json`: scikit-learn 1.10.0's
+`PLSRegression`, and `PCA` followed by `LinearRegression`, `Ridge` or `Lasso`, with their settings; numpy for the fits without an
+intercept.
+
 `generalized_linear_models.py` writes `ModelFamilyTests/Regression/ReferenceData/generalized_linear_models.json`:
 scikit-learn 1.10.0's `PoissonRegressor`, `GammaRegressor` and `TweedieRegressor`, and statsmodels 0.15.0's `GLM` with every
 link, its L1 penalty and `NegativeBinomial`, each with and without an intercept and row weights.

@@ -1,3 +1,5 @@
+using AiDotNet.Attributes;
+
 namespace AiDotNet.Models.Options;
 
 /// <summary>
@@ -134,4 +136,18 @@ public class PrincipalComponentRegressionOptions<T> : RegressionOptions<T>
     /// </para>
     /// </remarks>
     public double ExplainedVarianceRatio { get; set; } = 0.95;
+
+    /// <summary>
+    /// Gets or sets whether each feature is divided by its standard deviation before the components are found.
+    /// </summary>
+    /// <value>True (default) to scale the features, false to keep their units.</value>
+    /// <remarks>
+    /// <para>
+    /// The standard deviation divides by the number of rows. Without an intercept nothing is centred, and the scale is taken around zero.
+    /// </para>
+    /// <para><b>For Beginners:</b> With scaling, a length counts the same whether it is given in metres or in millimetres. Turn
+    /// it off when all features have the same unit and larger differences should count more.</para>
+    /// </remarks>
+    [PaperDefault(true, Source = "Jolliffe 1986, Sec. 2.3: components of the correlation matrix, that is of standardized variables")]
+    public bool ScaleFeatures { get; set; } = true;
 }

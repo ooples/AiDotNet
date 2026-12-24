@@ -132,6 +132,10 @@ AiDotNet.ModelLoading.ModelInfo.Revision.get -> string!
 override AiDotNet.Finance.Forecasting.Foundation.TEST<T>.DefineTrainingObjectives(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! expectedOutput) -> System.Collections.Generic.IReadOnlyList<AiDotNet.Training.TrainingObjective<T>!>?
 override AiDotNet.NeuralNetworks.Layers.GraphConvolutionalLayer<T>.Dispose(bool disposing) -> void
 virtual AiDotNet.Optimizers.GradientBasedOptimizerBase<T, TInput, TOutput>.ReportsRetainedOutputUpdateOutcome.get -> bool
+AiDotNet.Models.Options.PartialLeastSquaresRegressionOptions<T>.ScaleFeatures.get -> bool
+AiDotNet.Models.Options.PartialLeastSquaresRegressionOptions<T>.ScaleFeatures.set -> void
+AiDotNet.Models.Options.PrincipalComponentRegressionOptions<T>.ScaleFeatures.get -> bool
+AiDotNet.Models.Options.PrincipalComponentRegressionOptions<T>.ScaleFeatures.set -> void
 AiDotNet.Optimizers.GradientBasedOptimizerBase<T, TInput, TOutput>.ReportRetainedOutputUpdateAccepted() -> void
 AiDotNet.Optimizers.GradientBasedOptimizerBase<T, TInput, TOutput>.ReportRetainedOutputUpdateRejected() -> void
 override AiDotNet.Optimizers.AdamOptimizer<T, TInput, TOutput>.ReportsRetainedOutputUpdateOutcome.get -> bool
@@ -139,6 +143,10 @@ override AiDotNet.Optimizers.AdamWOptimizer<T, TInput, TOutput>.ReportsRetainedO
 AiDotNet.Audio.Features.AudioFeatureExtractorBase<T>.ExtractSpectrogramBatch<TSpec>(AiDotNet.Tensors.LinearAlgebra.Tensor<TSpec>! spectrogram, System.Func<int, AiDotNet.Tensors.LinearAlgebra.Tensor<TSpec>!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>! extract2D) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
 AiDotNet.TextToSpeech.TtsModelBase<T>.DetachTensor(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! tensor) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
 virtual AiDotNet.TextToSpeech.Vocoders.GanVocoderBase<T>.RequiresRetainedGeneration.get -> bool
+override AiDotNet.Regression.PartialLeastSquaresRegression<T>.SupportsSampleWeights.get -> bool
+override AiDotNet.Regression.PartialLeastSquaresRegression<T>.TrainWeighted(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! x, AiDotNet.Tensors.LinearAlgebra.Vector<T>! y, AiDotNet.Tensors.LinearAlgebra.Vector<T>? sampleWeights) -> void
+override AiDotNet.Regression.PrincipalComponentRegression<T>.SupportsSampleWeights.get -> bool
+override AiDotNet.Regression.PrincipalComponentRegression<T>.TrainWeighted(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! x, AiDotNet.Tensors.LinearAlgebra.Vector<T>! y, AiDotNet.Tensors.LinearAlgebra.Vector<T>? sampleWeights) -> void
 override AiDotNet.TextToSpeech.Vocoders.UnivNet<T>.RequiresRetainedGeneration.get -> bool
 *REMOVED*override AiDotNet.MetaLearning.MetaLearnerBase<T, TInput, TOutput>.RegisterGeneratedParameterComponents(AiDotNet.Models.Parameters.ParameterComponentRegistry<T>! registry) -> void
 *REMOVED*override AiDotNet.TimeSeries.ARIMAXModel<T>.ApplyParameters(AiDotNet.Tensors.LinearAlgebra.Vector<T>! parameters) -> void
