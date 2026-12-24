@@ -141,9 +141,11 @@ public partial class OrthogonalRegression<T> : RegressionBase<T>
         T scaleY = NumOps.One;
         if (_options.ScaleVariables)
         {
-            // Per-column standard deviation; a zero-deviation column is left unscaled (divided by 1)
+            // Penalized TLS uses sample standard deviations. A common scaling changes the size of the
+            // residual relative to the penalty, even though it cancels in the unpenalized fit.
+            T correction = l2 > 0.0 && n > 1 ? NumOps.FromDouble((double)n / (n - 1)) : NumOps.One;
             var columnVariances = new Vector<T>(centeredX.Transpose().GetRows().Select(column => column.Variance()));
-            scaleX = Engine.Sqrt(columnVariances);
+            scaleX = Engine.Sqrt(Engine.Multiply(columnVariances, correction));
             var scaleTensor = Tensor<T>.FromVector(scaleX);
             var divisors = Engine.TensorWhere(
                 Engine.TensorEquals(scaleTensor, NumOps.Zero),
@@ -154,7 +156,7 @@ public partial class OrthogonalRegression<T> : RegressionBase<T>
                 Engine.TensorBroadcastTo(divisors.Reshape(new[] { 1, p }), new[] { n, p })).ToMatrix();
 
             // Scale Y as well to keep the augmented matrix in consistent units
-            T yVariance = centeredY.Variance();
+            T yVariance = NumOps.Multiply(centeredY.Variance(), correction);
             scaleY = NumOps.Sqrt(yVariance);
             if (!NumOps.Equals(scaleY, NumOps.Zero))
             {

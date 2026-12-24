@@ -82,6 +82,45 @@ public class OrthogonalRegressionPaperTests
     public void PenalizedFit_IsTheMinimumOfThePenalizedObjective_InSinglePrecision() => Check<float>(1e-3);
 
     [Fact]
+    public void TwoRows_UseSampleStandardDeviationsForThePenalizedFit()
+    {
+        var model = new OrthogonalRegression<double>(
+            new OrthogonalRegressionOptions<double> { ScaleVariables = true }, L2<double>(0.96));
+        model.Train(new Matrix<double>(new double[,] { { -1 }, { 1 } }), new Vector<double>(new[] { -2.0, 2.0 }));
+
+        // At unit sample variance the optimum is b = 1/2 in standardized units.
+        Assert.Equal(1.0, model.Coefficients[0], 9);
+    }
+
+    [Theory]
+    [InlineData(0.1)]
+    [InlineData(5.0)]
+    public void ZeroTargetProjection_OptimizesTheCoefficientLengthAtTheBoundary(double penalty)
+    {
+        var model = new OrthogonalRegression<double>(
+            new OrthogonalRegressionOptions<double> { ScaleVariables = false }, L2<double>(penalty));
+        model.Train(new Matrix<double>(new double[,] { { -1 }, { 0 }, { 1 } }),
+            new Vector<double>(new[] { 1.0, -2.0, 1.0 }));
+
+        double expectedSquared = Math.Max(0.0, Math.Sqrt((6.0 - 2.0) / penalty) - 1.0);
+        Assert.Equal(expectedSquared, model.Coefficients[0] * model.Coefficients[0], 9);
+    }
+
+    [Fact]
+    public void ZeroProjectionOnWeakAxis_PreservesTheOtherCoordinatesAtTheBoundary()
+    {
+        var model = new OrthogonalRegression<double>(
+            new OrthogonalRegressionOptions<double> { ScaleVariables = false }, L2<double>(0.1));
+        model.Train(new Matrix<double>(new double[,] { { -1, 0 }, { 0, -2 }, { 1, 0 }, { 0, 2 } }),
+            new Vector<double>(new[] { 3.0, -4.0, 3.0, -2.0 }));
+
+        // The Gram matrix is diag(2, 8), with X'y = (0, 4). At mu = -2 the second coefficient is 4/6.
+        Assert.Equal(2.0 / 3.0, model.Coefficients[1], 9);
+        double expectedSquared = Math.Sqrt((38.0 - 2.0 - 16.0 / 6.0) / 0.1) - 1.0 - 4.0 / 9.0;
+        Assert.Equal(expectedSquared, model.Coefficients[0] * model.Coefficients[0], 9);
+    }
+
+    [Fact]
     public void VanishingPenalty_GivesTotalLeastSquares()
     {
         var data = LinearData.Value.GetProperty("uncentred");
