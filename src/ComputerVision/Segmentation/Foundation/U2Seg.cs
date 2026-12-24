@@ -289,6 +289,17 @@ public partial class U2Seg<T> : Common.PanopticSegmentationBase<T>, IPredictionT
     }
 
     /// <inheritdoc/>
+    protected override (Tensor<T> Input, Tensor<T>? Target) PrepareTrainingPair(Tensor<T> input, Tensor<T>? target, long draw)
+    {
+        var pair = base.PrepareTrainingPair(input, target, draw);
+        if (_network?.InstanceHead is not null || pair.Target is null) return pair;
+        return (pair.Input, ((IPredictionTargetProjection<T>)this).PredictionTarget(pair.Target));
+    }
+
+    private protected override Func<Tensor<T>>? DeclaredMicroBatchObjective(Tensor<T> input, Tensor<T> target)
+        => LearningRuleTakesStep(input, target) ? () => PanopticLoss(input, target) : null;
+
+    /// <inheritdoc/>
     private protected override bool LearningRuleTakesStep(Tensor<T> input, Tensor<T> target)
         => _network?.InstanceHead is not null && _useNativeMode && input is not null && target is not null
             && target.Rank is 3 or 4 && target.Shape[target.Rank - 3] == _numClasses + 2;

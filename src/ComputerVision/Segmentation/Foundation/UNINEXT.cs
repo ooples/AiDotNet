@@ -131,6 +131,9 @@ public partial class UNINEXT<T> : Common.PanopticSegmentationBase<T>, AiDotNet.I
     // The class prompts [K, Dl]: the text encoder's encodings of the class names (model state); with a token-level encoder
     // the caption's token features [L, Dl].
     private Tensor<T>? _classPrompts;
+    // Snapshot the layout at construction. Later caller edits must not relabel existing prompt rows.
+    [Scratch]
+    private string? _classPromptLayout;
     // With a token-level encoder: the caption's valid-token mask [L] and its class map [L, K] (re-derived from the encoder
     // at construction); null for pooled prompts.
     private Tensor<T>? _classMask;
@@ -178,7 +181,7 @@ public partial class UNINEXT<T> : Common.PanopticSegmentationBase<T>, AiDotNet.I
         IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null,
         ILossFunction<T>? lossFunction = null,
         UNINEXTOptions? options = null)
-        : this(options ?? new UNINEXTOptions(), architecture, optimizer, lossFunction, null)
+        : this(options ?? new UNINEXTOptions(), architecture, null, optimizer, lossFunction)
     {
     }
 #pragma warning restore RS0027
@@ -199,17 +202,19 @@ public partial class UNINEXT<T> : Common.PanopticSegmentationBase<T>, AiDotNet.I
         IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer,
         ILossFunction<T>? lossFunction,
         UNINEXTOptions? options)
-        : this(options ?? new UNINEXTOptions(), architecture, optimizer, lossFunction,
-               textEncoder ?? throw new ArgumentNullException(nameof(textEncoder)))
+        : this(options ?? new UNINEXTOptions(), architecture,
+               textEncoder ?? throw new ArgumentNullException(nameof(textEncoder)), optimizer, lossFunction)
     {
     }
 
-    private UNINEXT(
+    // The clone generator can replay this constructor even before lazy optimizer creation and
+    // when the default set-prediction loss is represented by a null loss function.
+    internal UNINEXT(
         UNINEXTOptions options,
         NeuralNetworkArchitecture<T> architecture,
-        IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer,
-        ILossFunction<T>? lossFunction,
-        ITextEncoder<T>? textEncoder)
+        ITextEncoder<T>? textEncoder,
+        IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null,
+        ILossFunction<T>? lossFunction = null)
 
         // The base resolves options.NumClasses/native-mode, and defaults `optimizer` LAZILY via
         // CreateDefaultOptimizer() - which is why null is passed straight through instead of
@@ -581,11 +586,17 @@ public partial class UNINEXT<T> : Common.PanopticSegmentationBase<T>, AiDotNet.I
     /// </summary>
     protected override bool TryApplyLearningRule(Tensor<T> input, Tensor<T> expected)
     {
-        if (!_usesSetPredictionLoss || _network is null) return false;
+        if (!LearningRuleTakesStep(input, expected)) return false;
         if (!_useNativeMode) throw new NotSupportedException("Training is not supported in ONNX inference mode.");
         TrainWithCustomObjective(input, expected, SetPredictionLoss, Optimizer);
         return true;
     }
+
+    private protected override bool LearningRuleTakesStep(Tensor<T> input, Tensor<T> target)
+        => _usesSetPredictionLoss && _network is not null;
+
+    private protected override Func<Tensor<T>>? DeclaredMicroBatchObjective(Tensor<T> input, Tensor<T> target)
+        => LearningRuleTakesStep(input, target) ? () => SetPredictionLoss(input, target) : null;
 
     /// <summary>The set-prediction loss of one training batch, recomputed from the input.</summary>
     internal Tensor<T> SetPredictionLoss(Tensor<T> input, Tensor<T> expected)
@@ -609,6 +620,7 @@ public partial class UNINEXT<T> : Common.PanopticSegmentationBase<T>, AiDotNet.I
     {
         if (!_usesSetPredictionLoss || _network is null || !_useNativeMode) return EvaluateTrainingObjective(input, target);
         using var noGrad = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
+        using var evaluation = BeginObjectiveEvaluation();
         return SetPredictionLoss(input, target).ToArray()[0];
     }
 
@@ -731,6 +743,15 @@ public partial class UNINEXT<T> : Common.PanopticSegmentationBase<T>, AiDotNet.I
                 var table = OMGSegNetwork<T>.FixedClassEmbeddings(_numClasses, textDim, random);
                 _classPrompts = Engine.TensorTranspose(Engine.TensorSlice(table, new[] { 0, 0 }, new[] { textDim, _numClasses }));
             }
+
+            _classPromptLayout = System.Text.Json.JsonSerializer.Serialize(new
+            {
+                ClassNames = names,
+                Shape = _classPrompts.Shape.ToArray(),
+                TokenIds = _captionIds,
+                Mask = _classMask?.Cast<double>().ToArray(),
+                ClassMap = _classMap?.Cast<double>().ToArray(),
+            });
         }
     }
 
@@ -738,6 +759,13 @@ public partial class UNINEXT<T> : Common.PanopticSegmentationBase<T>, AiDotNet.I
     protected override void RegisterState(AiDotNet.Models.ModelStateRegistry<T> state)
     {
         base.RegisterState(state);
+        if (_classPromptLayout is not null)
+        {
+            state.DeclareLayoutString("UNINEXT.PromptLayout", _classPromptLayout,
+                "The saved UNINEXT class names or prompt layout differ. Recreate the model with the original class order and text encoder.",
+                "The saved UNINEXT checkpoint lacks the class names and prompt layout required to restore its prompts safely. "
+                + "Use the original library version with the original class order and text encoder. Retrain before saving with this version.");
+        }
         state.DeclareDoubleVector("UNINEXT.ClassPrompts",
             () => _classPrompts is null ? null : new Vector<double>(_classPrompts.Cast<double>().ToArray()),
             value =>
