@@ -34,7 +34,7 @@ def fill(model, prefix=""):
         parameter_tensor.copy_(parameter(prefix + key, *parameter_tensor.shape))
 
 
-def abstractor(features):
+def abstractor(features, intermediate=32):
     prefix = "abstractor.encoder.layers.0.crossattention."
 
     def norm(x, key, eps=1e-5):
@@ -56,7 +56,7 @@ def abstractor(features):
                                        heads(linear(kv, "attention.value")))
     residual = q + linear(h.transpose(1, 2).reshape(1, 64, 8), "output.out_proj")
     x = norm(residual, "output.norm2")
-    gate = F.silu(linear(x, "output.mlp.w1", 32)) * linear(x, "output.mlp.w3", 32)
+    gate = F.silu(linear(x, "output.mlp.w1", intermediate)) * linear(x, "output.mlp.w3", intermediate)
     y = residual + linear(norm(gate, "output.mlp.ffn_ln", 1e-6), "output.mlp.w2")
     z = F.linear(y, parameter("abstractor.visual_fc.weight", 8, 8), parameter("abstractor.visual_fc.bias", 8))
     return torch.cat((z, parameter("abstractor.vit_eos", 1, 1, 8)), dim=1)
@@ -111,7 +111,12 @@ def reference():
         if token.item() == 2:
             break
         prefix = torch.cat((prefix, embed(token)), dim=1)
-    return {"visual": visual.flatten().tolist(), "logits": rows}
+    # The published base checkpoint uses a 2816-wide FFN at hidden width 1024.
+    # Exercise that same 2.75 ratio for the strict checkpoint-reader test.
+    released = abstractor(vision.post_layernorm(hidden), intermediate=22)
+    prefix = torch.cat((embed(torch.tensor([[1]])), released), dim=1)
+    pretrained = decoder(inputs_embeds=prefix, use_cache=False).logits[:, -1]
+    return {"visual": visual.flatten().tolist(), "logits": rows, "pretrained": pretrained.flatten().tolist()}
 
 
 if __name__ == "__main__":

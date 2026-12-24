@@ -3,6 +3,8 @@ using System.IO;
 using System.Linq;
 using AiDotNet.Enums;
 using AiDotNet.ModelLoading;
+using AiDotNet.ModelLoading.Pretrained;
+using Newtonsoft.Json.Linq;
 using AiDotNet.Models.Results;
 using AiDotNet.NeuralNetworks;
 using AiDotNet.NeuralNetworks.Generation;
@@ -247,5 +249,160 @@ public sealed class MPLUGDocOwlPaperTests
         restored.LoadState(saved);
         Assert.Equal(expected, restored.Predict(page).ToArray());
         Assert.Equal(answer, restored.AnswerQuestion(page, "Name?"));
+    }
+
+    [Fact]
+    public void Builder_ReadsOriginalHeadInterleaving_AndObservedFeedForwardWidth()
+    {
+        using var fixture = Checkpoint();
+        var source = fixture.Checkpoint();
+        var result = new AiModelBuilder<double, Tensor<double>, Tensor<double>>().ConfigureModel(source).BuildForInference();
+        var prediction = result.Predict(Page());
+        VisualChatReference.Same(VisualChatReference.Values(fixture.Fixture, "pretrained"), prediction, "checkpoint first token");
+        Assert.Equal(prediction.ToArray(), result.Clone().Predict(Page()).ToArray());
+        // The model can score a page without a tokenizer. Text must never be silently dropped.
+        Assert.Throws<InvalidOperationException>(() => result.AnswerQuestion(Page(), "Date?"));
+
+        // An explicit companion tokenizer is routed through the existing builder, with no model-specific entry point.
+        string tokenizer = Path.Combine(source.Locator, "tokenizer.json");
+        File.WriteAllText(tokenizer, new JObject
+        {
+            ["model"] = new JObject
+            {
+                ["type"] = "WordLevel", ["unk_token"] = "<unk>",
+                ["vocab"] = new JObject { ["<unk>"] = 0, ["<s>"] = 1, ["</s>"] = 2, ["Human:"] = 3, ["AI:"] = 4, ["Date?"] = 5 },
+            },
+        }.ToString());
+        File.WriteAllText(Path.Combine(source.Locator, "tokenizer_config.json"),
+            new JObject { ["unk_token"] = "<unk>", ["bos_token"] = "<s>", ["eos_token"] = "</s>" }.ToString());
+        var reader = new AiModelBuilder<double, Tensor<double>, Tensor<double>>()
+            .ConfigureModel(source.WithTokenizer(tokenizer)).BuildForInference();
+        var answer = Assert.Single(reader.AnswerQuestionAlternatives(Page(), "Date?", 1,
+            new TextGenerationOptions { MaxNewTokens = 2, StopTokenIds = Array.Empty<int>() }));
+        Assert.Equal(2, answer.TokenCount);
+        var cloned = Assert.IsType<AiModelResult<double, Tensor<double>, Tensor<double>>>(reader.Clone());
+        Assert.Equal(reader.AnswerQuestion(Page(), "Date?"), cloned.AnswerQuestion(Page(), "Date?"));
+        File.WriteAllText(Path.Combine(source.Locator, "tokenizer_config.json"),
+            new JObject { ["unk_token"] = "<unk>", ["bos_token"] = "</s>", ["eos_token"] = "<s>" }.ToString());
+        Assert.Throws<ArgumentException>(() => new AiModelBuilder<double, Tensor<double>, Tensor<double>>().ConfigureModel(source));
+    }
+
+    [Fact]
+    public void Builder_RefusesMissingExtraAndTransposedWeightsAndIncorrectAttention()
+    {
+        using var fixture = Checkpoint();
+        void Load(PretrainedSource source) =>
+            new AiModelBuilder<double, Tensor<double>, Tensor<double>>().ConfigureModel(source);
+        foreach (string remove in new[] { "query_tokens", "language_model.lm_head.weight",
+                     "vision_model.encoder.layers.0.self_attn.query_key_value.weight",
+                     "abstractor.encoder.layers.0.crossattention.output.mlp.w3.weight" })
+        {
+            var source = fixture.Checkpoint(rename: key => key == remove ? null : key);
+            Assert.Throws<InvalidDataException>(() => Load(source));
+        }
+        var incompatible = fixture.Checkpoint(config: config => config["vision_config"]!["num_attention_heads"] = 1);
+        Assert.Throws<NotSupportedException>(() => Load(incompatible));
+
+        var state = (JObject)fixture.Fixture["state"]!;
+        var shapes = (JObject)fixture.Fixture["shapes"]!;
+        const string additional = "abstractor.cut_patch_embedding_h.weight";
+        state[additional] = new JArray(1.0);
+        shapes[additional] = new JArray(1);
+        Assert.Contains(additional, Assert.Throws<InvalidDataException>(() => Load(fixture.Checkpoint())).Message);
+        state.Remove(additional);
+        shapes.Remove(additional);
+        shapes["language_model.lm_head.weight"] = new JArray(8, 32);
+        Assert.Contains("lm_head", Assert.Throws<InvalidDataException>(() => Load(fixture.Checkpoint())).Message);
+    }
+
+    private static VisualChatReference Checkpoint()
+    {
+        var fixture = new VisualChatReference("mplug_docowl_reference.json");
+        // The released 7B checkpoint has an abstractor FFN width of 2816 at hidden = 1024.
+        // Keep that ratio here (22 at hidden = 8). The reference class default would give 32.
+        fixture.Fixture["config"] = new JObject
+        {
+            ["model_type"] = "mplug-owl", ["num_query_tokens"] = 64,
+            ["vision_config"] = new JObject
+            {
+                ["image_size"] = 28, ["patch_size"] = 14, ["hidden_size"] = 8, ["intermediate_size"] = 32,
+                ["num_hidden_layers"] = 1, ["num_attention_heads"] = 2, ["layer_norm_eps"] = 1e-6,
+            },
+            ["visual_abstractor_config"] = new JObject
+            {
+                ["hidden_size"] = 8, ["num_hidden_layers"] = 1, ["intermediate_size"] = 22, ["num_attention_heads"] = 2,
+            },
+            ["text_config"] = new JObject
+            {
+                ["model_type"] = "llama", ["hidden_size"] = 8, ["num_attention_heads"] = 2, ["num_hidden_layers"] = 1,
+                ["intermediate_size"] = 256, ["max_position_embeddings"] = 256, ["vocab_size"] = 32,
+                ["rms_norm_eps"] = 1e-6, ["bos_token_id"] = 1, ["eos_token_id"] = 2,
+            },
+        };
+        var state = new JObject();
+        var shapes = new JObject();
+        void Add(string name, int[] shape, string? reference = null)
+        {
+            shapes[name] = new JArray(shape);
+            state[name] = new JArray(Parameter(reference ?? name, shape));
+        }
+        void Linear(string name, int rows, int columns, string? reference = null)
+        {
+            Add(name + ".weight", new[] { rows, columns }, (reference ?? name) + ".weight");
+            Add(name + ".bias", new[] { rows }, (reference ?? name) + ".bias");
+        }
+        void Norm(string name, string? reference = null, int width = 8)
+        {
+            Add(name + ".weight", new[] { width }, (reference ?? name) + ".weight");
+            Add(name + ".bias", new[] { width }, (reference ?? name) + ".bias");
+        }
+
+        const string e = "vision_model.embeddings.", v = "vision_model.encoder.layers.0.";
+        Add(e + "patch_embed.weight", new[] { 8, 3, 14, 14 }, e + "patch_embedding.weight");
+        Add(e + "cls_token", new[] { 1, 1, 8 }, e + "class_embedding");
+        Add(e + "position_embedding", new[] { 1, 5, 8 }, e + "position_embedding.weight");
+        Norm(e + "pre_layernorm", "vision_model.pre_layrnorm");
+        Norm(v + "input_layernorm", v + "layer_norm1");
+        Norm(v + "post_attention_layernorm", v + "layer_norm2");
+        Norm("vision_model.post_layernorm");
+        foreach (string kind in new[] { "weight", "bias" })
+        {
+            int[] shape = kind == "weight" ? new[] { 8, 8 } : new[] { 8 };
+            string key = v + "self_attn.query_key_value." + kind;
+            var qkv = "qkv".Select(letter => Parameter(v + "self_attn." + letter + "_proj." + kind, shape)).ToArray();
+            int part = qkv[0].Length / 2;
+            state[key] = new JArray(Enumerable.Range(0, 2)
+                .SelectMany(head => qkv.SelectMany(values => values.Skip(head * part).Take(part))));
+            shapes[key] = kind == "weight" ? new JArray(24, 8) : new JArray(24);
+        }
+        Linear(v + "self_attn.dense", 8, 8, v + "self_attn.out_proj");
+        Linear(v + "mlp.fc1", 32, 8);
+        Linear(v + "mlp.fc2", 8, 32);
+
+        const string a = "abstractor.encoder.layers.0.crossattention.";
+        Add("query_tokens", new[] { 1, 64, 8 });
+        foreach (var name in new[] { "norm1", "normk", "output.norm2" }) Norm(a + name);
+        foreach (var name in new[] { "query", "key", "value" }) Linear(a + "attention." + name, 8, 8);
+        Linear(a + "output.out_proj", 8, 8);
+        Linear(a + "output.mlp.w1", 22, 8);
+        Linear(a + "output.mlp.w2", 8, 22);
+        Linear(a + "output.mlp.w3", 22, 8);
+        Norm(a + "output.mlp.ffn_ln", width: 22);
+        Linear("abstractor.visual_fc", 8, 8);
+        Add("abstractor.vit_eos", new[] { 1, 1, 8 });
+
+        const string l = "language_model.model.", layer = l + "layers.0.";
+        Add(l + "embed_tokens.weight", new[] { 32, 8 });
+        Add(layer + "input_layernorm.weight", new[] { 8 });
+        Add(layer + "post_attention_layernorm.weight", new[] { 8 });
+        foreach (char name in "qkvo") Add(layer + "self_attn." + name + "_proj.weight", new[] { 8, 8 });
+        Add(layer + "mlp.gate_proj.weight", new[] { 256, 8 });
+        Add(layer + "mlp.up_proj.weight", new[] { 256, 8 });
+        Add(layer + "mlp.down_proj.weight", new[] { 8, 256 });
+        Add(l + "norm.weight", new[] { 8 });
+        Add("language_model.lm_head.weight", new[] { 32, 8 });
+        fixture.Fixture["state"] = state;
+        fixture.Fixture["shapes"] = shapes;
+        return fixture;
     }
 }

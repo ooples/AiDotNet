@@ -120,7 +120,11 @@ public static class PretrainedLoader<T>
             packageWeights = FindFile("model_weights.bin")
                 ?? throw new FileNotFoundException("Model package weights not found.", Path.Combine(directory, "model_weights.bin"));
         }
-        var config = HuggingFaceConfig.FromFile(configPath);
+        string json = File.ReadAllText(configPath);
+        if (DocOwlCheckpoint<T>.TryLoad(json, source.ArchitectureOverride,
+                () => ShardedSafetensorsSource.Open(directory, verifiedFiles, packageWeights)) is { } document)
+            return document;
+        var config = HuggingFaceConfig.Parse(json);
 
         if (!PretrainedArchitectures<T>.TryResolve(config, source.ArchitectureOverride, out var factory))
         {

@@ -81,7 +81,23 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         else
         {
             (model, eosTokenIds) = PretrainedLoader<T>.LoadWithEosTokenIdsAsync(source).GetAwaiter().GetResult();
-            if (_tokenizer is null)
+            if (model is VisionLanguage.Document.MPLUGDocOwl<T> docOwl)
+            {
+                // A visual question is tokenized inside the network. Share the builder's
+                // explicit tokenizer, or the one resolved next to the checkpoint.
+                try
+                {
+                    var tokenizer = _tokenizer ?? PretrainedLoader<T>.TryLoadTokenizer(source);
+                    if (tokenizer is not null) docOwl.AttachTokenizer(tokenizer);
+                    _tokenizer = tokenizer;
+                }
+                catch
+                {
+                    docOwl.Dispose();
+                    throw;
+                }
+            }
+            else if (_tokenizer is null)
             {
                 _tokenizer = PretrainedLoader<T>.TryLoadTokenizer(source);
             }

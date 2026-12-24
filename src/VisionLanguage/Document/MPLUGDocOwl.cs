@@ -1,6 +1,7 @@
 using AiDotNet.Attributes;
 using AiDotNet.Helpers;
 using AiDotNet.Interfaces;
+using AiDotNet.ModelLoading;
 using AiDotNet.Models.Options;
 using AiDotNet.NeuralNetworks;
 using AiDotNet.NeuralNetworks.Generation;
@@ -34,6 +35,16 @@ namespace AiDotNet.VisionLanguage.Document;
 /// </para>
 /// <para>Reference: <see href="https://arxiv.org/abs/2307.02499">Ye et al., mPLUG-DocOwl (2023)</see>.</para>
 /// </remarks>
+/// <example>
+/// <code>
+/// // The directory contains a single-grid mPLUG-Owl checkpoint with config.json,
+/// // model.safetensors (or indexed shards), and its matching LLaMA tokenizer.
+/// var reader = new AiModelBuilder&lt;float, Tensor&lt;float&gt;, Tensor&lt;float&gt;&gt;()
+///     .ConfigureModel(AiDotNet.ModelLoading.Pretrained.PretrainedSource.Safetensors(directory))
+///     .BuildForInference();
+/// string title = reader.AnswerQuestion(page, "What is the title?");
+/// </code>
+/// </example>
 [ModelDomain(ModelDomain.Vision)]
 [ModelDomain(ModelDomain.Language)]
 [ModelCategory(ModelCategory.Transformer)]
@@ -89,6 +100,10 @@ public partial class MPLUGDocOwl<T> : VisionLanguageModelBase<T>, IDocumentUnder
         MPLUGDocOwlOptions? options = null,
         IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null
     )
+        : this(architecture, options, optimizer, null) { }
+
+    internal MPLUGDocOwl(NeuralNetworkArchitecture<T> architecture, MPLUGDocOwlOptions? options,
+        IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer, TorchTensorSource? weights)
         : base(architecture)
     {
         _options = new MPLUGDocOwlOptions(options ?? new MPLUGDocOwlOptions());
@@ -104,7 +119,7 @@ public partial class MPLUGDocOwl<T> : VisionLanguageModelBase<T>, IDocumentUnder
         base.ImageSize = _options.ImageSize;
         base.ImageChannels = 3;
         base.EmbeddingDim = _options.DecoderDim;
-        InitializeLayers();
+        InitializeNative(weights);
     }
 
     /// <inheritdoc />
@@ -192,6 +207,14 @@ public partial class MPLUGDocOwl<T> : VisionLanguageModelBase<T>, IDocumentUnder
 
     private const string ReadPage = "Read the text in the document.";
     private ITokenizer? Tokenizer => _options.Tokenizer ?? _savedTokenizer;
+    internal void AttachTokenizer(ITokenizer tokenizer)
+    {
+        if (tokenizer.VocabularySize > _options.VocabSize || Special(tokenizer, tokenizer.SpecialTokens.BosToken) != 1 ||
+            Special(tokenizer, tokenizer.SpecialTokens.EosToken) != 2)
+            throw new ArgumentException("mPLUG-Owl requires a matching LLaMA vocabulary with BOS 1 and EOS 2.", nameof(tokenizer));
+        _options.Tokenizer = tokenizer;
+    }
+
     private int EndToken() => Tokenizer is { } tokenizer ? Special(tokenizer, tokenizer.SpecialTokens.EosToken) : 2;
 
     private int Special(ITokenizer tokenizer, string token)
@@ -204,6 +227,8 @@ public partial class MPLUGDocOwl<T> : VisionLanguageModelBase<T>, IDocumentUnder
         return id;
     }
 
+    // The single-image question template follows X-PLUG/mPLUG-DocOwl f91a768,
+    // UReader/pipeline/evaluation.py. Adjacent text pieces are tokenized together.
     // With token labels alone the native path takes a LLaMA BOS and the visual prefix.
     // A caller-provided question must never be silently discarded in that mode.
     private VisualPrompt<T> Prompt(IReadOnlyList<Tensor<T>> images, string? question)
@@ -263,7 +288,9 @@ public partial class MPLUGDocOwl<T> : VisionLanguageModelBase<T>, IDocumentUnder
         "mPLUG-DocOwl text decoding needs the native model. ONNX and custom feature stacks have no native language decoder.");
 
     /// <inheritdoc />
-    protected override void InitializeLayers()
+    protected override void InitializeLayers() => InitializeNative(null);
+
+    private void InitializeNative(TorchTensorSource? weights)
     {
         if (!_useNativeMode || _network is not null || Layers.Count > 0) return;
         if (Architecture.Layers is { Count: > 0 })
@@ -275,7 +302,8 @@ public partial class MPLUGDocOwl<T> : VisionLanguageModelBase<T>, IDocumentUnder
         _options.ValidateNative();
         var layers = new List<LayerBase<T>>();
         var network = new DocOwlNetwork<T>(Engine, layers, _options);
-        network.Initialize(Tensors.Helpers.RandomHelper.CreateSeededRandom(_options.Seed ?? 42));
+        if (weights is null) network.Initialize(Tensors.Helpers.RandomHelper.CreateSeededRandom(_options.Seed ?? 42));
+        else network.LoadWeights(weights);
         _network = network;
         Layers.AddRange(layers);
     }

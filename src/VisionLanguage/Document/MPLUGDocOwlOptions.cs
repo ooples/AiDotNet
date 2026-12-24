@@ -44,6 +44,7 @@ public class MPLUGDocOwlOptions : DocumentVLMOptions
         IsOcrFree = other.IsOcrFree;
         MaxPages = other.MaxPages;
         MaxOutputTokens = other.MaxOutputTokens;
+        AbstractorIntermediate = other.AbstractorIntermediate;
         AbstractorDim = other.AbstractorDim;
         NumAbstractorLayers = other.NumAbstractorLayers;
     }
@@ -87,6 +88,12 @@ public class MPLUGDocOwlOptions : DocumentVLMOptions
             return MaxOutputTokens == 4096 ? MaxGenerationLength : MaxOutputTokens;
         }
     }
+
+    // A published checkpoint carries its own abstractor MLP width. In particular, the
+    // released 7B model uses 2816, whereas the reference class defaults to four times the width.
+    internal int? AbstractorIntermediate { get; set; }
+    internal int VisualHeads => Math.Min(16, NumHeads);
+    internal int DecoderIntermediate => checked(((8 * DecoderDim / 3 + 255) / 256) * 256);
 
     internal void ValidateNative()
     {

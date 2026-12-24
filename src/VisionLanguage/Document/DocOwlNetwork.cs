@@ -40,7 +40,7 @@ internal sealed class DocOwlNetwork<T> : ILayerAliasOwner<T>
         _engine = engine;
         int h = options.AbstractorDim;
         // The published visual paths use 16 heads, the language path uses 32.
-        _heads = Math.Min(16, options.NumHeads);
+        _heads = options.VisualHeads;
         if (h % _heads != 0 || options.VisionDim % _heads != 0)
             throw new ArgumentException($"AbstractorDim and VisionDim must be divisible by {_heads} visual heads.", nameof(options));
         _vision = new ClipVisionNetwork<T>(engine, layers, new ClipVisionConfiguration
@@ -58,17 +58,18 @@ internal sealed class DocOwlNetwork<T> : ILayerAliasOwner<T>
         // The published image and abstractor widths are equal. An explicitly narrower
         // abstractor needs a projection before it can attend to the image and itself.
         if (options.VisionDim != h) _visionProjection = Linear(h);
+        int ffn = options.AbstractorIntermediate ?? checked(4 * h);
         _queries = Add(new BiasFreeLinearLayer<T>(1, QueryCount * h));
         for (int i = 0; i < options.NumAbstractorLayers; i++)
             _blocks.Add(new Block(Norm(), Norm(), Linear(h), Linear(h), Linear(h), Linear(h), Norm(),
-                Linear(4 * h), Linear(4 * h), Add(new LayerNormalizationLayer<T>(4 * h, 1e-6)), Linear(h)));
+                Linear(ffn), Linear(ffn), Add(new LayerNormalizationLayer<T>(ffn, 1e-6)), Linear(h)));
         _projection = Linear(options.DecoderDim);
         _visualEnd = Add(new BiasFreeLinearLayer<T>(1, options.DecoderDim));
         int width = options.DecoderDim;
         Decoder = new LlamaNetwork<T>(engine, layers, new LlamaConfiguration
         {
             VocabSize = options.VocabSize, Hidden = width, Layers = options.NumDecoderLayers, Heads = options.NumHeads,
-            KeyValueHeads = options.NumHeads, Intermediate = ((8 * width / 3 + 255) / 256) * 256,
+            KeyValueHeads = options.NumHeads, Intermediate = options.DecoderIntermediate,
             AttentionDropout = options.DropoutRate, RmsEpsilon = 1e-6,
         });
     }
@@ -136,6 +137,7 @@ internal sealed class DocOwlNetwork<T> : ILayerAliasOwner<T>
     {
         _vision.LoadTorchWeights(source);
         int h = _options.AbstractorDim;
+        int ffn = _options.AbstractorIntermediate ?? checked(4 * h);
         void Dense(DenseLayer<T> layer, int inputs, int outputs, string name) =>
             TorchParameters.Linear(_engine, layer, inputs, outputs, source, name + ".weight", name + ".bias");
         void Norm(LayerNormalizationLayer<T> layer, string name) =>
@@ -153,10 +155,10 @@ internal sealed class DocOwlNetwork<T> : ILayerAliasOwner<T>
             Dense(b.Value, h, h, prefix + "attention.value");
             Dense(b.Output, h, h, prefix + "output.out_proj");
             Norm(b.Norm, prefix + "output.norm2");
-            Dense(b.Gate, h, 4 * h, prefix + "output.mlp.w1");
-            Dense(b.Up, h, 4 * h, prefix + "output.mlp.w3");
+            Dense(b.Gate, h, ffn, prefix + "output.mlp.w1");
+            Dense(b.Up, h, ffn, prefix + "output.mlp.w3");
             Norm(b.FfnNorm, prefix + "output.mlp.ffn_ln");
-            Dense(b.Down, 4 * h, h, prefix + "output.mlp.w2");
+            Dense(b.Down, ffn, h, prefix + "output.mlp.w2");
         }
         Dense(_projection, h, _options.DecoderDim, "abstractor.visual_fc");
         TorchParameters.Linear(_visualEnd, 1, _options.DecoderDim, source, "abstractor.vit_eos", new[] { 1, 1, _options.DecoderDim });
