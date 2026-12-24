@@ -244,7 +244,10 @@ internal static class TensorParallelPartitioner<T>
                 return;
             case GroupedQueryAttentionLayer<T> gqa:
                 qW = gqa.GetQueryWeights(); kW = gqa.GetKeyWeights(); vW = gqa.GetValueWeights(); oW = gqa.GetOutputWeights();
-                oBias = ParamTail(gqa.GetParameters(), gqa.GetOutputWeights().Shape[1]);
+                // A bias-free output projection has no tail to read: the shards carry a zero bias.
+                oBias = gqa.UsesOutputBias
+                    ? ParamTail(gqa.GetParameters(), gqa.GetOutputWeights().Shape[1])
+                    : Zeros(gqa.GetOutputWeights().Shape[1]);
                 return;
             default:
                 throw new System.ArgumentException($"Unsupported attention type {attention.GetType().Name}.");
@@ -294,13 +297,11 @@ internal static class TensorParallelPartitioner<T>
         return t;
     }
 
-    // A DenseLayer bias is the final outDim entries of its parameter vector (after the weight matrix).
-    private static Tensor<T> DenseBias(DenseLayer<T> dense, int outDim)
+    // The shard format always has a bias vector, even when the dense layer has no bias parameters.
+    internal static Tensor<T> DenseBias(DenseLayer<T> dense, int outDim)
     {
-        var p = dense.GetParameters();
-        int start = p.Length - outDim;
-        if (start < 0) return Zeros(outDim);
-        return new Tensor<T>(p.AsSpan().Slice(start, outDim).ToArray(), new[] { outDim });
+        if (!dense.UseBias) return Zeros(outDim);
+        return new Tensor<T>(dense.GetBiases().ToArray(), new[] { outDim });
     }
 
     private static int MaxTokenId(EmbeddingLayer<T> embedding)
