@@ -19,6 +19,22 @@
     "benchmarks/AiDotNet.PyTorchParity/*.py"
   ],
   "models": {
+    "Vevo": [
+      "src/TextToSpeech/CodecBased/Vevo*.cs",
+      "src/TextToSpeech/CodecBased/SoundStormConformer.cs",
+      "src/NeuralNetworks/LlamaNetwork.cs",
+      "src/Models/Options/Gradient*OptimizerOptions.cs",
+      "benchmarks/AiDotNet.PyTorchParity/pytorch/vevo.py",
+      "benchmarks/AiDotNet.PyTorchParity/pytorch/pilot_weights.py"
+    ],
+    "Pheme": [
+      "src/TextToSpeech/CodecBased/Pheme*.cs",
+      "src/TextToSpeech/CodecBased/T5Seq2Seq.cs",
+      "src/TextToSpeech/FrontEnd/LibriTtsPhonemeTable.cs",
+      "src/Models/Options/Gradient*OptimizerOptions.cs",
+      "benchmarks/AiDotNet.PyTorchParity/pytorch/pheme.py",
+      "benchmarks/AiDotNet.PyTorchParity/pytorch/pilot_weights.py"
+    ],
     "MedicalSAM2": [
       "src/ComputerVision/Segmentation/Medical/MedicalSAM2Options.cs",
       "src/ComputerVision/Segmentation/Foundation/Sam2*.cs",
@@ -73,6 +89,28 @@
       "row": "medical-sam2",
       "scope": "model",
       "family": "Medical segmentation",
+      "batch": 1,
+      "inference": [
+        1
+      ],
+      "train_batches": 5,
+      "iterations": 10
+    },
+    "AiDotNet.TextToSpeech.CodecBased.Pheme`1": {
+      "row": "pheme-text-to-semantic",
+      "scope": "stage",
+      "family": "Pheme text-to-semantic (stage)",
+      "batch": 1,
+      "inference": [
+        1
+      ],
+      "train_batches": 5,
+      "iterations": 10
+    },
+    "AiDotNet.TextToSpeech.CodecBased.Vevo`1": {
+      "row": "vevo-text-to-content-style",
+      "scope": "stage",
+      "family": "Vevo text-to-content-style (stage)",
       "batch": 1,
       "inference": [
         1

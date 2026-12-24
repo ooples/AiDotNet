@@ -269,6 +269,8 @@ class TransformerClassifier(nn.Module):
 GRU_NOTE = ("Same reset-after recurrence and weight shapes; nn.GRU has a second (recurrent) bias per gate that "
             "AiDotNet's GRULayer folds into one, so a timing comparison rather than bitwise parity.")
 MODEL_NOTES = {
+    "vevo-text-to-content-style": "Only the production text-to-content-style stage. Teacher-forced numeric ID logits and causal loss with SGD. No full-model receipt.",
+    "pheme-text-to-semantic": "Only the production T5 text-to-semantic stage on synthetic IDs. SGD with global clipping. No full-model receipt.",
     "medical-sam2": "Medical SAM 2 Small on one image. Seven annotated refinements and SGD. This row excludes volume propagation.",
     "deep-coral": "Full-batch SGD with momentum, source classification and target-domain CORAL. "
                   "First and last loss refer to the initial and fitted objective.",
@@ -1975,6 +1977,12 @@ def make_model(name: str) -> tuple[nn.Module, tuple[int, ...]]:
     if name == "medical-sam2":
         from medical_sam2 import MedicalSam2Bench
         return MedicalSam2Bench(torch.initial_seed()), (3, 256, 256)
+    if name == "pheme-text-to-semantic":
+        from pheme import PhemeBench
+        return PhemeBench(torch.initial_seed()), (32,)
+    if name == "vevo-text-to-content-style":
+        from vevo import VevoBench
+        return VevoBench(torch.initial_seed()), (32,)
     if name == "deep-coral":
         from deep_coral import DeepCoral, FEATURES
         return DeepCoral(torch.initial_seed()), (FEATURES,)
@@ -2362,7 +2370,7 @@ def _run(args: argparse.Namespace) -> dict[str, object]:
         dataset = scale_data.ScaleDataset(args.data)
     for name in [item.strip() for item in args.models.split(",") if item.strip()]:
         mark_phase(name, "construction")
-        if name in ("deep-coral", "medical-sam2",) and (args.precision != "fp32" or not 0 <= args.seed <= 2147483647):
+        if name in ("deep-coral", "vevo-text-to-content-style", "pheme-text-to-semantic", "medical-sam2",) and (args.precision != "fp32" or not 0 <= args.seed <= 2147483647):
             raise ValueError(f"{name} requires FP32 and a nonnegative 32-bit seed")
         model, shape = make_model(name)
         model.to(device)
