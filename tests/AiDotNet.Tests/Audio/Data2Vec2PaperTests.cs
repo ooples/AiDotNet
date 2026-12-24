@@ -89,6 +89,35 @@ public class Data2Vec2PaperTests
     }
 
     [Fact]
+    public void LazyTeacher_LeavesTheCallersLayerSeedsAndDeferredSeedIntact()
+    {
+        var training = new Parts().Training;
+        var enclosing = LayerInitializationSeedScope.CaptureScope();
+        try
+        {
+            var caller = new Random(37);
+            var expected = new Random(37);
+            LayerInitializationSeedScope.ResumeSequence(caller);
+            bool applied = false;
+            LayerInitializationSeedScope.DeferToModelSeed(() => applied = true);
+
+            training.AfterUpdate();
+            Assert.False(applied);
+            Assert.Same(caller, LayerInitializationSeedScope.CurrentSequence);
+            Assert.Equal(expected.Next(), LayerInitializationSeedScope.NextSeedOrNull());
+            Assert.True(applied);
+
+            training.ForgetTeacher();
+            training.AfterUpdate();
+            Assert.Equal(expected.Next(), LayerInitializationSeedScope.NextSeedOrNull());
+        }
+        finally
+        {
+            LayerInitializationSeedScope.RestoreScope(enclosing);
+        }
+    }
+
+    [Fact]
     public void Training_MatchesTheReference()
     {
         var parts = new Parts();

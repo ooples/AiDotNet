@@ -987,8 +987,10 @@ public partial class DenseLayer<T> : LayerBase<T>, IAuxiliaryLossLayer<T>, IShap
                     // own generator. Calling the strategy directly ignored the seed, so an explicit strategy on a
                     // cloned architecture (SAC's twin critics) drew from the process-shared generator and two
                     // identically seeded agents started from different weights.
-                    InitializeLayerWeights(_weights, inputSize, outputSize);
-                    if (UseBias) InitializeLayerBiases(_biases);
+                    // Keep the paired bias on the same instance. TorchDefault, for example,
+                    // records the fan-in on the seeded copy while drawing the weights.
+                    var strategy = InitializeLayerWeightsCore(_weights, inputSize, outputSize);
+                    if (UseBias) strategy.InitializeBiases(_biases);
                 }
                 else if (drawInitialValues)
                 {

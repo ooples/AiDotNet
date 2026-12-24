@@ -69,6 +69,8 @@ public partial class TabularFeatureEncoderLayer<T> : LayerBase<T>, IShapeContrac
             + ResolveEmbeddingDimensions(categoricalCardinalities, embeddingDimensions).Sum(),
         })
     {
+        if (!(dropoutRate >= 0 && dropoutRate < 1))
+            throw new ArgumentOutOfRangeException(nameof(dropoutRate), dropoutRate, "A dropout rate is at least 0 and below 1.");
         if (virtualBatchSize < 0) throw new ArgumentOutOfRangeException(nameof(virtualBatchSize));
         _layout = new TabularColumnLayout<T>(columnCount, categoricalColumns, categoricalCardinalities);
         var widths = ResolveEmbeddingDimensions(categoricalCardinalities, embeddingDimensions);

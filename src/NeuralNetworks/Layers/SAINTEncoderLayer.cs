@@ -58,19 +58,19 @@ public partial class SAINTEncoderLayer<T> : LayerBase<T>, IShapeContract
     private readonly TabularColumnLayout<T> _layout;
 
     [TrainableParameter]
-    private readonly Tensor<T> _classVector;
+    private Tensor<T> _classVector;
     [TrainableParameter]
-    private readonly Tensor<T>? _categoryVectors;
+    private Tensor<T>? _categoryVectors;
     [TrainableParameter]
-    private readonly Tensor<T>? _missingNumberVectors;
+    private Tensor<T>? _missingNumberVectors;
     [TrainableParameter]
-    private readonly Tensor<T>? _numberInputWeights;
+    private Tensor<T>? _numberInputWeights;
     [TrainableParameter]
-    private readonly Tensor<T>? _numberInputBias;
+    private Tensor<T>? _numberInputBias;
     [TrainableParameter]
-    private readonly Tensor<T>? _numberOutputWeights;
+    private Tensor<T>? _numberOutputWeights;
     [TrainableParameter]
-    private readonly Tensor<T>? _numberOutputBias;
+    private Tensor<T>? _numberOutputBias;
     private readonly TabularTransformerBlockLayer<T>[] _blocks;
 
     /// <summary>Creates the encoder.</summary>
