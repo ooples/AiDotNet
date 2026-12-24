@@ -5,6 +5,7 @@ using AiDotNet.Diffusion.Conditioning;
 using AiDotNet.Enums;
 using AiDotNet.ModelLoading.Pretrained;
 using AiDotNet.NeuralNetworks;
+using AiDotNet.Tests.ModelFamilyTests.Base;
 using AiDotNet.Training;
 using Xunit;
 
@@ -347,6 +348,32 @@ public class T5TextConditionerPaperTests
 /// <summary>The distilled T5: T5's encoder at half its depth, started from chosen teacher layers.</summary>
 public class DistilledT5TextConditionerPaperTests
 {
+    internal static void AssertTeacherLayerOption<T>(Type fixtureType)
+    {
+        // The generic fixture has no checkpoint. Use one student block and a two-block teacher,
+        // so the default first block and the explicit second block are both valid choices.
+        using var reference = new TextEncoderReference("t5_v11");
+        var teacher = reference.Checkpoint();
+        var ids = reference.Ids.Cast<T>();
+        var probe = new OptionSensitivityProbe<DistilledT5TextConditioner<T>>(
+            () => new DistilledT5TextConditioner<T>(TextEncoderReference.Tokenizer(), options: new DistilledT5TextConditionerOptions
+            {
+                Pretrained = teacher, NumLayers = 1,
+            }),
+            model => OptionSensitivityHarness.Fingerprint(model.EncodeText(ids).Cast<double>().ToArray()),
+            train: null,
+            // Configuration replay leaves weight restoration to the caller. Load the teacher
+            // through each rebuilt student's own mapping before observing its encoded tokens.
+            prepareModel: model =>
+            {
+                using var checkpoint = TextEncoderCheckpoint.OpenWeights((DistilledT5TextConditionerOptions)model.GetOptions(), _ => true)
+                    ?? throw new InvalidOperationException("The teacher checkpoint was lost during student reconstruction.");
+                model.LoadTorchWeights(checkpoint.Weights);
+            },
+            controlGroup: "t5-teacher");
+        OptionSensitivityHarness.AssertChangesObservableBehaviour(fixtureType, nameof(DistilledT5TextConditionerOptions.TeacherLayers), probe);
+    }
+
     private static DistilledT5TextConditioner<double> Create(PretrainedSource source, int layers, int[]? teacherLayers = null) =>
         new(TextEncoderReference.Tokenizer(), options: new DistilledT5TextConditionerOptions
         {
@@ -376,8 +403,11 @@ public class DistilledT5TextConditionerPaperTests
                 : n.StartsWith("encoder.block.", StringComparison.Ordinal) ? null : n);
             return Create(source, 1).EncodeText(reference.Ids).ToArray();
         }
-        Assert.Equal(OnlyBlock(0), Create(teacher, 1).EncodeText(reference.Ids).ToArray());
-        Assert.Equal(OnlyBlock(1), Create(teacher, 1, new[] { 1 }).EncodeText(reference.Ids).ToArray());
+        var first = OnlyBlock(0);
+        var second = OnlyBlock(1);
+        Assert.NotEqual(first, second);
+        Assert.Equal(first, Create(teacher, 1).EncodeText(reference.Ids).ToArray());
+        Assert.Equal(second, Create(teacher, 1, new[] { 1 }).EncodeText(reference.Ids).ToArray());
 
         Assert.Throws<System.IO.InvalidDataException>(() => Create(teacher, 3));
         Assert.Throws<ArgumentException>(() => Create(teacher, 1, new[] { 2 }));
