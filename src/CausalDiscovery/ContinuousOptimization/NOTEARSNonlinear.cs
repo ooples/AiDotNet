@@ -188,16 +188,7 @@ public class NOTEARSNonlinear<T> : ContinuousOptimizationBase<T>
         var (loss, _1, _2, _3, _4) = ComputeAugLagGradient(data, n, d, h, 0, 0);
         _lastLoss = loss;
 
-        var result = ThresholdAndClean(W, WThreshold);
-
-        // Fallback: if thresholding removed all edges (e.g., near-degenerate data where
-        // all MLP weights converge to similar small values), use correlation-based detection.
-        var offDiagonalMagnitude = Engine.TensorMultiply(
-            Engine.TensorAbs(Tensor<T>.FromMatrix(result)), OffDiagonalMask(d));
-        bool hasEdges = Engine.TensorCountNonzero(Engine.TensorGreaterThan(offDiagonalMagnitude, NumOps.Zero)) > 0;
-
-        var candidate = hasEdges ? result : FallbackCorrelationGraph(data);
-        return EnforceAcyclic(candidate);
+        return EnforceAcyclic(ThresholdAndClean(W, WThreshold));
     }
 
     #endregion

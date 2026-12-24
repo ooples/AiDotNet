@@ -569,18 +569,7 @@ public class TCAVExplainer<T> : IGPUAcceleratedExplainer<T>
         double stdDev = Math.Sqrt(variance);
 
         // Two-sided t-test against 0.5 (null hypothesis: concept doesn't matter)
-        double tStatistic = 0;
-        double pValue = 1.0;
-
-        if (stdDev > 1e-10)
-        {
-            double stdError = stdDev / Math.Sqrt(_numCavs);
-            tStatistic = (meanScore - 0.5) / stdError;
-
-            // Approximate p-value using normal distribution for large enough n
-            // For small n, this is approximate; exact t-distribution would be better
-            pValue = 2 * (1 - NormalCDF(Math.Abs(tStatistic)));
-        }
+        double pValue = PValueAgainstChance(tcavScores);
 
         bool isSignificant = pValue < _significanceLevel;
         double meanCavAccuracy = cavAccuracies.Average();
@@ -595,6 +584,19 @@ public class TCAVExplainer<T> : IGPUAcceleratedExplainer<T>
             isSignificant: isSignificant,
             cavAccuracy: meanCavAccuracy,
             cavs: cavs);
+    }
+
+    /// <summary>
+    /// The two-sided p-value of the one-sample t test that the scores' mean is one half.
+    /// </summary>
+    internal static double PValueAgainstChance(double[] scores)
+    {
+        int n = scores.Length;
+        double mean = scores.Average();
+        double deviation = Math.Sqrt(scores.Sum(score => (score - mean) * (score - mean)) / Math.Max(n - 1, 1));
+        return deviation > 1e-10
+            ? 2 * StatisticalSpecialFunctions.StudentTSurvival(Math.Abs(mean - 0.5) * Math.Sqrt(n) / deviation, n - 1)
+            : 1.0;
     }
 
     /// <summary>
@@ -679,18 +681,6 @@ public class TCAVExplainer<T> : IGPUAcceleratedExplainer<T>
             conceptProjection: projectionMagnitude,
             prediction: prediction[targetClass],
             influenceDirection: NumOps.GreaterThan(derivative, NumOps.Zero) ? "positive" : "negative");
-    }
-
-    /// <summary>
-    /// Standard normal CDF approximation.
-    /// </summary>
-    private static double NormalCDF(double x)
-    {
-        // Abramowitz and Stegun approximation
-        double t = 1.0 / (1.0 + 0.2316419 * Math.Abs(x));
-        double d = 0.3989423 * Math.Exp(-x * x / 2);
-        double p = d * t * (0.3193815 + t * (-0.3565638 + t * (1.781478 + t * (-1.821256 + t * 1.330274))));
-        return x > 0 ? 1 - p : p;
     }
 }
 

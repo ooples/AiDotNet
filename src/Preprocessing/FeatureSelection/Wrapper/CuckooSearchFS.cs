@@ -228,8 +228,8 @@ public class CuckooSearchFS<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISupe
     {
         // Mantegna's algorithm for Levy stable distribution
         double sigma = Math.Pow(
-            (SpecialFunctions.Gamma(1.5) * Math.Sin(Math.PI * 0.5 / 2)) /
-            (SpecialFunctions.Gamma(0.75) * 0.5 * Math.Pow(2, 0.25)),
+            (Math.Exp(StatisticalSpecialFunctions.LogGamma(1.5)) * Math.Sin(Math.PI * 0.5 / 2)) /
+            (Math.Exp(StatisticalSpecialFunctions.LogGamma(0.75)) * 0.5 * Math.Pow(2, 0.25)),
             2);
 
         double u = GaussianRandom(random) * sigma;
@@ -243,25 +243,6 @@ public class CuckooSearchFS<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISupe
         double u1 = 1.0 - random.NextDouble();
         double u2 = 1.0 - random.NextDouble();
         return Math.Sqrt(-2.0 * Math.Log(u1)) * Math.Sin(2.0 * Math.PI * u2);
-    }
-
-    private static class SpecialFunctions
-    {
-        public static double Gamma(double x)
-        {
-            // Lanczos approximation
-            double[] g = { 76.18009172947146, -86.50532032941677, 24.01409824083091,
-                          -1.231739572450155, 0.1208650973866179e-2, -0.5395239384953e-5 };
-
-            double y = x;
-            double tmp = x + 5.5;
-            tmp -= (x + 0.5) * Math.Log(tmp);
-            double ser = 1.000000000190015;
-            for (int j = 0; j < 6; j++)
-                ser += g[j] / ++y;
-
-            return Math.Exp(-tmp + Math.Log(2.5066282746310005 * ser / x));
-        }
     }
 
     private T EvaluateFitness(Matrix<T> data, Vector<T> target, bool[] mask)
@@ -303,8 +284,8 @@ public class CuckooSearchFS<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISupe
     }
 
     private static readonly double CachedLevySigma = Math.Pow(
-        (SpecialFunctions.Gamma(1.5) * Math.Sin(Math.PI * 0.5 / 2)) /
-        (SpecialFunctions.Gamma(0.75) * 0.5 * Math.Pow(2, 0.25)),
+        (Math.Exp(StatisticalSpecialFunctions.LogGamma(1.5)) * Math.Sin(Math.PI * 0.5 / 2)) /
+        (Math.Exp(StatisticalSpecialFunctions.LogGamma(0.75)) * 0.5 * Math.Pow(2, 0.25)),
         2);
 
     private void FitCpuFast(Matrix<T> data, Vector<T> target, int p)

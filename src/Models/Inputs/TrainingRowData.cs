@@ -44,6 +44,12 @@ public sealed class TrainingRowData<T, TInput, TOutput>
     /// </summary>
     public Vector<T>? LabelUpperBounds { get; set; }
 
+    /// <summary>
+    /// Who was treated (causal models) or whose event was observed (survival models), 1 or 0 per row, as given to the
+    /// builder's three-argument Build.
+    /// </summary>
+    internal Vector<int>? Indicators { get; set; }
+
     /// <summary>Gets or sets the features of a separate validation set, in the same units as the training features.</summary>
     public TInput? ValidationFeatures { get; set; }
 

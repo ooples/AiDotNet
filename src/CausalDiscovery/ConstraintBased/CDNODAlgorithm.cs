@@ -168,7 +168,7 @@ public class CDNODAlgorithm<T> : ConstraintBasedBase<T>
         for (int i = 0; i < d; i++)
             for (int j = 0; j < d; j++)
                 edgeMask[i * d + j] = adj[i, j] && !oriented[j, i];
-        var W = ApplyEdgeMask(edgeMask, ComputeAbsoluteCorrelationMatrix(data));
+        var W = WeighEdges(data, edgeMask);
 
         return W;
     }
