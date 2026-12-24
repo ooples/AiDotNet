@@ -19,27 +19,12 @@ namespace AiDotNet.Document.VisionLanguage;
 /// <typeparam name="T">The numeric type used for calculations.</typeparam>
 /// <remarks>
 /// <para>
-/// DocOwl is based on the mPLUG-Owl architecture, specifically fine-tuned for document
-/// understanding tasks. It combines a visual encoder with a large language model to
-/// understand and reason about document content.
-/// </para>
-/// <para>
-/// <b>For Beginners:</b> DocOwl brings LLM capabilities to documents:
-/// 1. Understands complex document layouts
-/// 2. Performs multi-page document understanding
-/// 3. Handles diverse document types (forms, tables, charts)
-/// 4. Generates detailed answers about document content
-///
-/// Key features:
-/// - Based on mPLUG-Owl multimodal architecture
-/// - Unified visual and text understanding
-/// - Fine-tuned on document-specific datasets
-/// - Strong generalization to unseen document types
-///
-/// Example usage:
+/// DocOwl adapts the mPLUG-Owl architecture for document understanding.
+/// Use <see cref="EncodeDocument"/> to obtain model output for a page.
+/// This implementation cannot answer questions or locate layout elements.
 /// <code>
-/// var model = new DocOwl&lt;float&gt;(architecture);
-/// var result = model.AnswerQuestion(documentImage, "Summarize this document");
+/// using var model = new DocOwl&lt;float&gt;(architecture);
+/// var output = model.EncodeDocument(documentImage);
 /// </code>
 /// </para>
 /// <para>
@@ -110,18 +95,7 @@ public partial class DocOwl<T> : DocumentNeuralNetworkBase<T>, IDocumentQA<T>, I
     public int VisionNumHeads => _visionNumHeads;
 
     /// <inheritdoc/>
-    public IReadOnlyList<LayoutElementType> SupportedElementTypes { get; } =
-    [
-        LayoutElementType.Text,
-        LayoutElementType.Title,
-        LayoutElementType.List,
-        LayoutElementType.Table,
-        LayoutElementType.Figure,
-        LayoutElementType.Caption,
-        LayoutElementType.Header,
-        LayoutElementType.Footer,
-        LayoutElementType.FormField
-    ];
+    public IReadOnlyList<LayoutElementType> SupportedElementTypes { get; } = Array.Empty<LayoutElementType>();
 
     #endregion
 
