@@ -2757,7 +2757,6 @@ public partial class AiModelBuilder<T, TInput, TOutput>
 
         try
         {
-            RefuseAugmentation();
             result.CrossValidationResult = CrossValidators.CrossValidatorBase<T, TInput, TOutput>.Validate(
                 _crossValidator, untrained, x, y, CreateFoldOptimizer(untrained, optimizer), FoldPreparation(), rowData);
         }
@@ -5759,6 +5758,9 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         _stoppingLossHistory.Clear();
         ResetTrainingReport();
 
+        // Refuse an unsupported validation setup before starting any sessions.
+        if (_crossValidator is not null) RefuseAugmentation();
+
         // Create profiler session if profiling is enabled
         var profilerSession = CreateProfilerSession();
         using var _ = profilerSession?.Scope("BuildSupervisedInternalAsync");
@@ -6601,6 +6603,11 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             // Key metadata tracked: rows, columns, target_length, feature_count, training/validation/test samples.
         }
 
+        // Folds must all start from the same synchronized, untrained model. A failure while
+        // capturing that snapshot must not leave an experiment or monitoring session open.
+        ShareStartingWeights(processes, model);
+        KeepUntrainedModelForFolds();
+
         // Start experiment tracking run
         if (_experimentTracker is not null)
         {
@@ -6675,9 +6682,6 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                     ["start_time"] = trainingStartTime
                 });
         }
-
-        ShareStartingWeights(processes, model);
-        KeepUntrainedModelForFolds();
 
         // ============================================================================
         // Hyperparameter Optimization (if configured)
