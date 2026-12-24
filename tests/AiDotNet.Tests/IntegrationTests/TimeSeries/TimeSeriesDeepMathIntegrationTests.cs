@@ -230,8 +230,7 @@ public class TimeSeriesDeepMathIntegrationTests
         var options = new ExponentialSmoothingOptions<double>
         {
             InitialAlpha = 0.3,
-            UseTrend = false,
-            UseSeasonal = false,
+            TrendComponent = AiDotNet.Enums.TrendComponent.None,
             SeasonalPeriod = 0
         };
         var model = new ExponentialSmoothingModel<double>(options);
@@ -266,8 +265,7 @@ public class TimeSeriesDeepMathIntegrationTests
         {
             InitialAlpha = 0.5,
             InitialBeta = 0.3,
-            UseTrend = true,
-            UseSeasonal = false,
+            TrendComponent = AiDotNet.Enums.TrendComponent.Additive,
             SeasonalPeriod = 0
         };
         var model = new ExponentialSmoothingModel<double>(options);
@@ -300,8 +298,7 @@ public class TimeSeriesDeepMathIntegrationTests
         {
             InitialAlpha = 0.5,
             InitialBeta = 0.5,
-            UseTrend = true,
-            UseSeasonal = false,
+            TrendComponent = AiDotNet.Enums.TrendComponent.Additive,
             SeasonalPeriod = 0
         };
         var model = new ExponentialSmoothingModel<double>(options);
@@ -330,8 +327,7 @@ public class TimeSeriesDeepMathIntegrationTests
         var options = new ExponentialSmoothingOptions<double>
         {
             InitialAlpha = 0.3,
-            UseTrend = true,
-            UseSeasonal = false,
+            TrendComponent = AiDotNet.Enums.TrendComponent.Additive,
             SeasonalPeriod = 0
         };
         var model = new ExponentialSmoothingModel<double>(options);
@@ -371,8 +367,8 @@ public class TimeSeriesDeepMathIntegrationTests
             InitialAlpha = 0.3,
             InitialBeta = 0.1,
             InitialGamma = 0.1,
-            UseTrend = true,
-            UseSeasonal = true,
+            TrendComponent = AiDotNet.Enums.TrendComponent.Additive,
+            Seasonality = AiDotNet.Enums.SeasonalComponent.Auto,
             SeasonalPeriod = 4
         };
         var model = new ExponentialSmoothingModel<double>(options);
@@ -403,8 +399,8 @@ public class TimeSeriesDeepMathIntegrationTests
             InitialAlpha = 0.3,
             InitialBeta = 0.1,
             InitialGamma = 0.3,
-            UseTrend = false,
-            UseSeasonal = true,
+            TrendComponent = AiDotNet.Enums.TrendComponent.None,
+            Seasonality = AiDotNet.Enums.SeasonalComponent.Auto,
             SeasonalPeriod = 4
         };
         var model = new ExponentialSmoothingModel<double>(options);
@@ -433,8 +429,7 @@ public class TimeSeriesDeepMathIntegrationTests
         var options = new ExponentialSmoothingOptions<double>
         {
             InitialAlpha = 0.5,
-            UseTrend = false,
-            UseSeasonal = false,
+            TrendComponent = AiDotNet.Enums.TrendComponent.None,
             SeasonalPeriod = 0
         };
         var model = new ExponentialSmoothingModel<double>(options);
@@ -460,8 +455,7 @@ public class TimeSeriesDeepMathIntegrationTests
         var options = new ExponentialSmoothingOptions<double>
         {
             InitialAlpha = 0.4,
-            UseTrend = true,
-            UseSeasonal = false,
+            TrendComponent = AiDotNet.Enums.TrendComponent.Additive,
             SeasonalPeriod = 0
         };
         var model = new ExponentialSmoothingModel<double>(options);
@@ -489,8 +483,7 @@ public class TimeSeriesDeepMathIntegrationTests
         var options = new ExponentialSmoothingOptions<double>
         {
             InitialAlpha = 0.3,
-            UseTrend = true,
-            UseSeasonal = false,
+            TrendComponent = AiDotNet.Enums.TrendComponent.Additive,
             SeasonalPeriod = 0
         };
         var model = new ExponentialSmoothingModel<double>(options);
@@ -522,8 +515,7 @@ public class TimeSeriesDeepMathIntegrationTests
         var options = new ExponentialSmoothingOptions<double>
         {
             InitialAlpha = 0.3,
-            UseTrend = false,
-            UseSeasonal = false,
+            TrendComponent = AiDotNet.Enums.TrendComponent.None,
             SeasonalPeriod = 0
         };
         var model = new ExponentialSmoothingModel<double>(options);
@@ -592,8 +584,7 @@ public class TimeSeriesDeepMathIntegrationTests
         {
             InitialAlpha = 0.5,
             InitialBeta = 0.3,
-            UseTrend = true,
-            UseSeasonal = false,
+            TrendComponent = AiDotNet.Enums.TrendComponent.Additive,
             SeasonalPeriod = 0
         };
         var model = new ExponentialSmoothingModel<double>(options);

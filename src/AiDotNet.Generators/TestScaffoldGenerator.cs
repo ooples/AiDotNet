@@ -9875,9 +9875,10 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                     "inputType: AiDotNet.Enums.InputType.OneDimensional, " +
                     "taskType: AiDotNet.Enums.NeuralNetworkTaskType.Regression, " +
                     "inputSize: 64, outputSize: 8), " +
-                    "new AiDotNet.Models.Options.ChronosFinanceOptions<double> { ContextLength = 64, " +
+                    "new AiDotNet.Models.Options.ChronosFinanceOptions<double> { DropoutRate = 0.0, " +
+                    "T5 = new AiDotNet.Models.Options.ChronosT5Settings { ContextLength = 64, " +
                     "PredictionLength = 8, NumTokens = 64, ModelDim = 16, FeedForwardDim = 32, KeyValueDim = 8, " +
-                    "NumHeads = 2, NumLayers = 2, NumSamples = 2, DropoutRate = 0.0, LearningRate = 0.03 })";
+                    "NumHeads = 2, NumLayers = 2, NumSamples = 2, LearningRate = 0.03 } })";
             }
             else if (model.ClassName == "LLMTime" && model.TypeParameterCount == 1)
             {
@@ -9925,7 +9926,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                     "new AiDotNet.Models.Options.SundialOptions<double> { ContextLength = 64, " +
                     "ForecastHorizon = 8, PatchLength = 8, HiddenDimension = 32, " +
                     "NumLayers = 2, NumHeads = 4, IntermediateSize = 64, " +
-                    "NumQuantiles = 3, DropoutRate = 0.0, UseFlashAttention = true })";
+                    "NumQuantiles = 3, DropoutRate = 0.0 })";
             }
             else if (model.ClassName == "TimeGPT" && model.TypeParameterCount == 1)
             {
@@ -9959,6 +9960,16 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                     "ForecastHorizon = 4, EmbeddingDim = 32, FeedForwardDim = 64, NumEncoderLayers = 1, " +
                     "NumDecoderLayers = 1, NumAttentionHeads = 4, MovingAverageKernel = 3, " +
                     "AutoCorrelationFactor = 2, DropoutRate = 0.0, LearningRate = 0.0001 })";
+            }
+            else if (model.ClassName == "DeepFactor" && model.TypeParameterCount == 1
+                     && typeName.StartsWith("AiDotNet.Finance.", System.StringComparison.Ordinal))
+            {
+                // One feature per step and the paper's sizes. The family's fallback architecture (inputSize: 512) means 512
+                // features per step here.
+                constructorExpr = $"new {typeName}<double>(new AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<double>(" +
+                    "inputType: AiDotNet.Enums.InputType.OneDimensional, " +
+                    "taskType: AiDotNet.Enums.NeuralNetworkTaskType.TimeSeriesForecasting, " +
+                    "inputSize: 1, outputSize: 24))";
             }
             else if (model.ClassName == "DeepAR" && model.TypeParameterCount == 1
                      && typeName.StartsWith("AiDotNet.Finance.", System.StringComparison.Ordinal))
@@ -12268,7 +12279,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                     "new AiDotNet.Models.Options.GPT4TSOptions<double> { " +
                     "ContextLength = 64, ForecastHorizon = 8, PatchLength = 8, " +
                     "HiddenDimension = 32, NumLayers = 1, NumHeads = 4, " +
-                    "DropoutRate = 0.0, FreezeBackbone = true })";
+                    "DropoutRate = 0.0 })";
             }
             else if (model.ClassName == "TEST" && model.TypeParameterCount == 1)
             {
@@ -22701,13 +22712,23 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
         return false;
     }
 
+    /// <summary>
+    /// Whether <see cref="RenderClosedOptionsType"/> can close the options type: over double alone, or for options that
+    /// follow a <c>Model&lt;T, TInput, TOutput&gt;</c>, over double and the matrix and vector such a model is trained on.
+    /// </summary>
     private static bool CanCloseOptionsWithDouble(INamedTypeSymbol optionsType)
+        => optionsType.Arity >= 1 && optionsType.TypeParameters.All(parameter =>
+            parameter.ConstraintTypes.Length == 0
+            && (optionsType.Arity == 1 || parameter.Name is "T" or "TInput" or "TOutput")
+            && !(ClosingType(parameter) == "double" ? parameter.HasReferenceTypeConstraint : parameter.HasValueTypeConstraint));
+
+    /// <summary>The type a generated test puts in place of a type parameter.</summary>
+    private static string ClosingType(ITypeParameterSymbol parameter) => parameter.Name switch
     {
-        if (optionsType.Arity != 1) return false;
-        var parameter = optionsType.TypeParameters[0];
-        if (parameter.HasReferenceTypeConstraint) return false;
-        return parameter.ConstraintTypes.Length == 0;
-    }
+        "TInput" => "global::AiDotNet.Tensors.LinearAlgebra.Matrix<double>",
+        "TOutput" => "global::AiDotNet.Tensors.LinearAlgebra.Vector<double>",
+        _ => "double",
+    };
 
     private static string ToGeneratedIdentifier(string value)
     {
@@ -22717,7 +22738,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
         return builder.ToString();
     }
 
-    /// <summary>Renders a test-compilable options type, closing generic definitions over double.</summary>
+    /// <summary>Renders a test-compilable options type, closing generic definitions as <see cref="ClosingType"/> says.</summary>
     private static string RenderClosedOptionsType(INamedTypeSymbol optionsType)
     {
         if (!optionsType.IsGenericType)
@@ -22727,7 +22748,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
             ? "global::"
             : "global::" + optionsType.ContainingNamespace.ToDisplayString() + ".";
         return prefix + optionsType.Name + "<"
-            + string.Join(", ", Enumerable.Repeat("double", optionsType.Arity)) + ">";
+            + string.Join(", ", optionsType.TypeParameters.Select(ClosingType)) + ">";
     }
 
     private static string EscapeString(string value)
@@ -23517,7 +23538,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
             "Crossformer" or "FEDformer" or "ITransformer" or "NonStationaryTransformer" or "PatchTST" or "TSMixer" => 96,
             "DCRNN" or "GraphWaveNet" or "MTGNN" or "RelationalGCN" or "STGNN" or "TemporalGCN" => 12,
             "CSDI" => 100,
-            "CCDM" or "ScoreGrad" or "TimeDiff" => 168,
+            "CCDM" or "DeepFactor" or "ScoreGrad" or "TimeDiff" => 168,
             "TSDiff" => 192,
             "TS2Vec" => 200,
             "S4" => 1024,
@@ -23551,6 +23572,9 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
             // both return [1, forecastHorizon, 1]. MOIRAIOptions default
             // ForecastHorizon=96.
             "MOIRAI" => "1, 96, 1",
+
+            // DeepFactor keeps the batch axis: [batch, ForecastHorizon = 24].
+            "DeepFactor" => "1, 24",
 
             // LagLlama distribution head outputs 3 params per forecast step
             // (student-t mu, sigma, nu). ForecastHorizon=24.
@@ -23692,6 +23716,9 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
             // (univariate by default, CovariateSize = 0). A 1-D default shape
             // tripped ValidateInputShape.
             "DeepAR" => $"1, {ctx}, 1",
+
+            // DeepFactor (Wang et al. 2019) reads a window [batch, steps, features] of one feature by default.
+            "DeepFactor" => $"1, {ctx}, 1",
 
             // Autoformer (Wu et al. 2021) RevIN/attention needs rank-3
             // [batch, seqLen, features] with seqLen == LookbackWindow (96) and

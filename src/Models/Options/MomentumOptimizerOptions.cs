@@ -48,6 +48,7 @@ public class MomentumOptimizerOptions<T, TInput, TOutput> : GradientBasedOptimiz
         : base(other ?? throw new ArgumentNullException(nameof(other)))
     {
         BatchSize = other.BatchSize;
+        _velocityIncludesLearningRate = other._velocityIncludesLearningRate;
         LearningRateIncreaseFactor = other.LearningRateIncreaseFactor;
         LearningRateDecreaseFactor = other.LearningRateDecreaseFactor;
     }
@@ -183,4 +184,32 @@ public class MomentumOptimizerOptions<T, TInput, TOutput> : GradientBasedOptimiz
     /// </remarks>
     public double LearningRateDecreaseFactor { get; set; } = 0.95;
 
+    /// <summary>
+    /// Gets or sets whether the velocity carries the learning rate. False (the default) is PyTorch's form,
+    /// <c>v = μ·v + g; θ = θ − η·v</c>; true is the classic form, <c>v = μ·v + η·g; θ = θ − v</c>.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// The two agree while the learning rate is constant. When it changes, PyTorch's form applies the current rate to the
+    /// whole accumulated velocity, so a decay takes effect at once; the classic form keeps every past gradient at the rate it
+    /// arrived with, so a decay takes effect over the next 1/(1 − μ) steps. Caffe and Keras' SGD use the classic form.
+    /// </para>
+    /// <para><b>For Beginners:</b> Leave this off unless you reproduce a result that was trained with one of those
+    /// libraries and a changing learning rate.</para>
+    /// </remarks>
+    public bool VelocityIncludesLearningRate
+    {
+        get => _velocityIncludesLearningRate ?? false;
+        set => _velocityIncludesLearningRate = value;
+    }
+
+    /// <summary>
+    /// Null until something sets the property: options saved by a version without it leave it null, which tells a restore
+    /// to keep the form the optimizer is configured with.
+    /// </summary>
+    private bool? _velocityIncludesLearningRate;
+
+    /// <summary>Takes the velocity form of <paramref name="configured"/> when these restored options don't state one.</summary>
+    internal void KeepVelocityFormOf(MomentumOptimizerOptions<T, TInput, TOutput> configured)
+        => _velocityIncludesLearningRate ??= configured._velocityIncludesLearningRate;
 }

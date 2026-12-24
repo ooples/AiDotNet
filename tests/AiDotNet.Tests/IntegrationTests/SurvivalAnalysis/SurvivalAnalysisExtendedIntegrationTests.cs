@@ -1,3 +1,4 @@
+using AiDotNet.Models.Options;
 using AiDotNet.LinearAlgebra;
 using AiDotNet.SurvivalAnalysis;
 using Xunit;
@@ -372,7 +373,7 @@ public class SurvivalAnalysisExtendedIntegrationTests
         // When higher x1 → shorter survival (higher risk), beta1 should be positive
         var (x, times, events) = CreateCovariateData(100, 0.5, 42);
         var cox = new CoxProportionalHazards<double>(
-            maxIterations: 500, seed: 42);
+            new CoxProportionalHazardsOptions { MaxIterations = 500, Seed = 42 });
         cox.FitSurvival(x, times, events);
 
         var coefficients = cox.GetCoefficients();
@@ -390,7 +391,7 @@ public class SurvivalAnalysisExtendedIntegrationTests
     {
         var (x, times, events) = CreateCovariateData(100, 0.5, 42);
         var cox = new CoxProportionalHazards<double>(
-            maxIterations: 500, seed: 42);
+            new CoxProportionalHazardsOptions { MaxIterations = 500, Seed = 42 });
         cox.FitSurvival(x, times, events);
 
         // Subject with high risk factor
@@ -416,7 +417,7 @@ public class SurvivalAnalysisExtendedIntegrationTests
     {
         var (x, times, events) = CreateCovariateData(100, 0.5, 42);
         var cox = new CoxProportionalHazards<double>(
-            maxIterations: 500, seed: 42);
+            new CoxProportionalHazardsOptions { MaxIterations = 500, Seed = 42 });
         cox.FitSurvival(x, times, events);
 
         var highRisk = new Matrix<double>(1, 2);
@@ -441,7 +442,7 @@ public class SurvivalAnalysisExtendedIntegrationTests
     {
         var (x, times, events) = CreateCovariateData(100, 0.5, 42);
         var cox = new CoxProportionalHazards<double>(
-            maxIterations: 500, seed: 42);
+            new CoxProportionalHazardsOptions { MaxIterations = 500, Seed = 42 });
         cox.FitSurvival(x, times, events);
 
         var coefficients = cox.GetCoefficients();
@@ -462,7 +463,7 @@ public class SurvivalAnalysisExtendedIntegrationTests
     {
         var (x, times, events) = CreateCovariateData(100, 0.5, 42);
         var cox = new CoxProportionalHazards<double>(
-            maxIterations: 500, seed: 42);
+            new CoxProportionalHazardsOptions { MaxIterations = 500, Seed = 42 });
         cox.FitSurvival(x, times, events);
 
         var coefs = cox.GetCoefficients();
@@ -482,11 +483,11 @@ public class SurvivalAnalysisExtendedIntegrationTests
         var (x, times, events) = CreateCovariateData(100, 0.5, 42);
 
         var coxNoReg = new CoxProportionalHazards<double>(
-            maxIterations: 500, l2Penalty: 0.0, seed: 42);
+            new CoxProportionalHazardsOptions { MaxIterations = 500, L2Penalty = 0.0, Seed = 42 });
         coxNoReg.FitSurvival(x, times, events);
 
         var coxReg = new CoxProportionalHazards<double>(
-            maxIterations: 500, l2Penalty: 1.0, seed: 42);
+            new CoxProportionalHazardsOptions { MaxIterations = 500, L2Penalty = 1.0, Seed = 42 });
         coxReg.FitSurvival(x, times, events);
 
         var coefsNoReg = coxNoReg.GetCoefficients();
@@ -514,7 +515,7 @@ public class SurvivalAnalysisExtendedIntegrationTests
     public async Task WeibullAFT_FitDoesNotThrow()
     {
         var (x, times, events) = CreateCovariateData(50, 0.3, 42);
-        var model = new WeibullAFT<double>(maxIterations: 200);
+        var model = new WeibullAFT<double>(new WeibullAFTOptions { MaxIterations = 200 });
 
         var exception = Record.Exception(() => model.FitSurvival(x, times, events));
         Assert.Null(exception);
@@ -525,7 +526,7 @@ public class SurvivalAnalysisExtendedIntegrationTests
     {
         // Shape = 1/Scale
         var (x, times, events) = CreateCovariateData(50, 0.3, 42);
-        var model = new WeibullAFT<double>(maxIterations: 200);
+        var model = new WeibullAFT<double>(new WeibullAFTOptions { MaxIterations = 200 });
         model.FitSurvival(x, times, events);
 
         double scale = model.Scale;
@@ -537,7 +538,7 @@ public class SurvivalAnalysisExtendedIntegrationTests
     public async Task WeibullAFT_SurvivalInZeroOneRange()
     {
         var (x, times, events) = CreateCovariateData(50, 0.3, 42);
-        var model = new WeibullAFT<double>(maxIterations: 200);
+        var model = new WeibullAFT<double>(new WeibullAFTOptions { MaxIterations = 200 });
         model.FitSurvival(x, times, events);
 
         var queryTimes = new Vector<double>(5);
@@ -561,7 +562,7 @@ public class SurvivalAnalysisExtendedIntegrationTests
     public async Task WeibullAFT_SurvivalDecreases_OverTime()
     {
         var (x, times, events) = CreateCovariateData(50, 0.3, 42);
-        var model = new WeibullAFT<double>(maxIterations: 200);
+        var model = new WeibullAFT<double>(new WeibullAFTOptions { MaxIterations = 200 });
         model.FitSurvival(x, times, events);
 
         var queryTimes = new Vector<double>(5);
@@ -585,7 +586,7 @@ public class SurvivalAnalysisExtendedIntegrationTests
     public async Task WeibullAFT_MedianSurvivalTime_IsPositive()
     {
         var (x, times, events) = CreateCovariateData(50, 0.3, 42);
-        var model = new WeibullAFT<double>(maxIterations: 200);
+        var model = new WeibullAFT<double>(new WeibullAFTOptions { MaxIterations = 200 });
         model.FitSurvival(x, times, events);
 
         var features = new Matrix<double>(3, 2);
@@ -606,7 +607,7 @@ public class SurvivalAnalysisExtendedIntegrationTests
     public async Task WeibullAFT_ParameterRoundTrip()
     {
         var (x, times, events) = CreateCovariateData(50, 0.3, 42);
-        var model = new WeibullAFT<double>(maxIterations: 200);
+        var model = new WeibullAFT<double>(new WeibullAFTOptions { MaxIterations = 200 });
         model.FitSurvival(x, times, events);
 
         var parameters = model.GetParameters();
@@ -625,7 +626,7 @@ public class SurvivalAnalysisExtendedIntegrationTests
     public async Task LogNormalAFT_FitDoesNotThrow()
     {
         var (x, times, events) = CreateCovariateData(50, 0.3, 42);
-        var model = new LogNormalAFT<double>(maxIterations: 200);
+        var model = new LogNormalAFT<double>(new LogNormalAFTOptions { MaxIterations = 200 });
 
         var exception = Record.Exception(() => model.FitSurvival(x, times, events));
         Assert.Null(exception);
@@ -635,7 +636,7 @@ public class SurvivalAnalysisExtendedIntegrationTests
     public async Task LogNormalAFT_SurvivalInZeroOneRange()
     {
         var (x, times, events) = CreateCovariateData(50, 0.3, 42);
-        var model = new LogNormalAFT<double>(maxIterations: 200);
+        var model = new LogNormalAFT<double>(new LogNormalAFTOptions { MaxIterations = 200 });
         model.FitSurvival(x, times, events);
 
         var queryTimes = new Vector<double>(5);
@@ -660,7 +661,7 @@ public class SurvivalAnalysisExtendedIntegrationTests
     {
         // For log-normal, median = exp(mu) where mu is the linear predictor
         var (x, times, events) = CreateCovariateData(50, 0.3, 42);
-        var model = new LogNormalAFT<double>(maxIterations: 200);
+        var model = new LogNormalAFT<double>(new LogNormalAFTOptions { MaxIterations = 200 });
         model.FitSurvival(x, times, events);
 
         // Predict for a single subject
@@ -686,7 +687,7 @@ public class SurvivalAnalysisExtendedIntegrationTests
     {
         await Task.Yield();
         var (x, times, events) = CreateCovariateData(50, 0.3, 42);
-        var model = new LogNormalAFT<double>(maxIterations: 200);
+        var model = new LogNormalAFT<double>(new LogNormalAFTOptions { MaxIterations = 200 });
         model.FitSurvival(x, times, events);
 
         var parameters = model.GetParameters();
@@ -699,7 +700,7 @@ public class SurvivalAnalysisExtendedIntegrationTests
     public async Task LogNormalAFT_SurvivalDecreases_LargeTime()
     {
         var (x, times, events) = CreateCovariateData(80, 0.3, 42);
-        var model = new LogNormalAFT<double>(maxIterations: 300);
+        var model = new LogNormalAFT<double>(new LogNormalAFTOptions { MaxIterations = 300 });
         model.FitSurvival(x, times, events);
 
         // Use baseline features (0,0) so the prediction uses just intercept
@@ -726,7 +727,7 @@ public class SurvivalAnalysisExtendedIntegrationTests
     {
         var (x, times, events) = CreateCovariateData(50, 0.3, 42);
         var model = new RandomSurvivalForest<double>(
-            numTrees: 10, maxDepth: 5, minSamplesLeaf: 3, seed: 42);
+            new RandomSurvivalForestOptions { NumTrees = 10, MaxDepth = 5, MinSamplesLeaf = 3, Seed = 42 });
 
         var exception = Record.Exception(() => model.FitSurvival(x, times, events));
         Assert.Null(exception);
@@ -737,7 +738,7 @@ public class SurvivalAnalysisExtendedIntegrationTests
     {
         var (x, times, events) = CreateCovariateData(50, 0.3, 42);
         var model = new RandomSurvivalForest<double>(
-            numTrees: 10, maxDepth: 5, minSamplesLeaf: 3, seed: 42);
+            new RandomSurvivalForestOptions { NumTrees = 10, MaxDepth = 5, MinSamplesLeaf = 3, Seed = 42 });
         model.FitSurvival(x, times, events);
 
         var queryTimes = new Vector<double>(5);
@@ -762,7 +763,7 @@ public class SurvivalAnalysisExtendedIntegrationTests
     {
         var (x, times, events) = CreateCovariateData(50, 0.3, 42);
         var model = new RandomSurvivalForest<double>(
-            numTrees: 10, maxDepth: 5, minSamplesLeaf: 3, seed: 42);
+            new RandomSurvivalForestOptions { NumTrees = 10, MaxDepth = 5, MinSamplesLeaf = 3, Seed = 42 });
         model.FitSurvival(x, times, events);
 
         var queryTimes = new Vector<double>(5);
@@ -788,7 +789,7 @@ public class SurvivalAnalysisExtendedIntegrationTests
         // Unlike KM, RSF should give different curves for different features
         var (x, times, events) = CreateCovariateData(80, 0.5, 42);
         var model = new RandomSurvivalForest<double>(
-            numTrees: 20, maxDepth: 5, minSamplesLeaf: 3, seed: 42);
+            new RandomSurvivalForestOptions { NumTrees = 20, MaxDepth = 5, MinSamplesLeaf = 3, Seed = 42 });
         model.FitSurvival(x, times, events);
 
         var features = new Matrix<double>(2, 2);
@@ -811,21 +812,21 @@ public class SurvivalAnalysisExtendedIntegrationTests
     public async Task RSF_InvalidNumTrees_Throws()
     {
         Assert.Throws<ArgumentOutOfRangeException>(() =>
-            new RandomSurvivalForest<double>(numTrees: 0));
+            new RandomSurvivalForest<double>(new RandomSurvivalForestOptions { NumTrees = 0 }));
     }
 
     [Fact(Timeout = 120000)]
     public async Task RSF_InvalidMaxDepth_Throws()
     {
         Assert.Throws<ArgumentOutOfRangeException>(() =>
-            new RandomSurvivalForest<double>(maxDepth: 0));
+            new RandomSurvivalForest<double>(new RandomSurvivalForestOptions { MaxDepth = 0 }));
     }
 
     [Fact(Timeout = 120000)]
     public async Task RSF_InvalidMinSamplesLeaf_Throws()
     {
         Assert.Throws<ArgumentOutOfRangeException>(() =>
-            new RandomSurvivalForest<double>(minSamplesLeaf: 0));
+            new RandomSurvivalForest<double>(new RandomSurvivalForestOptions { MinSamplesLeaf = 0 }));
     }
 
     [Fact(Timeout = 120000)]
@@ -833,7 +834,7 @@ public class SurvivalAnalysisExtendedIntegrationTests
     {
         var (x, times, events) = CreateCovariateData(50, 0.3, 42);
         var model = new RandomSurvivalForest<double>(
-            numTrees: 10, maxDepth: 5, minSamplesLeaf: 3, seed: 42);
+            new RandomSurvivalForestOptions { NumTrees = 10, MaxDepth = 5, MinSamplesLeaf = 3, Seed = 42 });
         model.FitSurvival(x, times, events);
 
         var features = new Matrix<double>(1, 2);
@@ -873,14 +874,14 @@ public class SurvivalAnalysisExtendedIntegrationTests
 
         // Weibull - parametric model may not converge perfectly with limited iterations
         // so we use a more lenient threshold; the key property is survival should be > 0
-        var weibull = new WeibullAFT<double>(maxIterations: 200);
+        var weibull = new WeibullAFT<double>(new WeibullAFTOptions { MaxIterations = 200 });
         weibull.FitSurvival(x, times, events);
         var wSurv = weibull.PredictSurvivalProbability(features, queryTimes);
         Assert.True(wSurv[0, 0] > 0.0 && wSurv[0, 0] <= 1.0,
             $"Weibull survival at t=0.01 should be in (0,1]: {wSurv[0, 0]}");
 
         // LogNormal
-        var logNorm = new LogNormalAFT<double>(maxIterations: 200);
+        var logNorm = new LogNormalAFT<double>(new LogNormalAFTOptions { MaxIterations = 200 });
         logNorm.FitSurvival(x, times, events);
         var lnSurv = logNorm.PredictSurvivalProbability(features, queryTimes);
         Assert.True(lnSurv[0, 0] > 0.0 && lnSurv[0, 0] <= 1.0,
@@ -929,7 +930,7 @@ public class SurvivalAnalysisExtendedIntegrationTests
         var lateTime = new Vector<double>(1) { [0] = 1000.0 };
 
         // Weibull
-        var weibull = new WeibullAFT<double>(maxIterations: 200);
+        var weibull = new WeibullAFT<double>(new WeibullAFTOptions { MaxIterations = 200 });
         weibull.FitSurvival(x, times, events);
         var wEarly = weibull.PredictSurvivalProbability(features, earlyTime);
         var wLate = weibull.PredictSurvivalProbability(features, lateTime);
@@ -937,7 +938,7 @@ public class SurvivalAnalysisExtendedIntegrationTests
             $"Weibull late ({wLate[0, 0]}) should be < early ({wEarly[0, 0]})");
 
         // LogNormal
-        var logNorm = new LogNormalAFT<double>(maxIterations: 300);
+        var logNorm = new LogNormalAFT<double>(new LogNormalAFTOptions { MaxIterations = 300 });
         logNorm.FitSurvival(x, times, events);
         var lnEarly = logNorm.PredictSurvivalProbability(features, earlyTime);
         var lnLate = logNorm.PredictSurvivalProbability(features, lateTime);
@@ -946,7 +947,7 @@ public class SurvivalAnalysisExtendedIntegrationTests
 
         // RSF
         var rsf = new RandomSurvivalForest<double>(
-            numTrees: 10, maxDepth: 5, minSamplesLeaf: 3, seed: 42);
+            new RandomSurvivalForestOptions { NumTrees = 10, MaxDepth = 5, MinSamplesLeaf = 3, Seed = 42 });
         rsf.FitSurvival(x, times, events);
         var rsfEarly = rsf.PredictSurvivalProbability(features, earlyTime);
         var rsfLate = rsf.PredictSurvivalProbability(features, lateTime);
@@ -1003,7 +1004,7 @@ public class SurvivalAnalysisExtendedIntegrationTests
     public async Task WeibullAFT_Serialize_Roundtrip()
     {
         var (x, times, events) = CreateCovariateData(50, 0.3, 42);
-        var model = new WeibullAFT<double>(maxIterations: 200);
+        var model = new WeibullAFT<double>(new WeibullAFTOptions { MaxIterations = 200 });
         model.FitSurvival(x, times, events);
 
         var serialized = model.Serialize();
@@ -1018,7 +1019,7 @@ public class SurvivalAnalysisExtendedIntegrationTests
     public async Task LogNormalAFT_Serialize_Roundtrip()
     {
         var (x, times, events) = CreateCovariateData(50, 0.3, 42);
-        var model = new LogNormalAFT<double>(maxIterations: 200);
+        var model = new LogNormalAFT<double>(new LogNormalAFTOptions { MaxIterations = 200 });
         model.FitSurvival(x, times, events);
 
         var serialized = model.Serialize();
@@ -1112,7 +1113,7 @@ public class SurvivalAnalysisExtendedIntegrationTests
     {
         var (x, times, events) = CreateCovariateData(50, 0.5, 42);
         var cox = new CoxProportionalHazards<double>(
-            maxIterations: 200, seed: 42);
+            new CoxProportionalHazardsOptions { MaxIterations = 200, Seed = 42 });
         cox.FitSurvival(x, times, events);
 
         // Zero features → linear predictor = 0 → HR = exp(0) = 1

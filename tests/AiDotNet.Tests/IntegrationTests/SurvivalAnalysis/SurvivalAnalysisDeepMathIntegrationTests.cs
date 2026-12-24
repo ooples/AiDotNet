@@ -1,3 +1,4 @@
+using AiDotNet.Models.Options;
 using AiDotNet.LinearAlgebra;
 using AiDotNet.SurvivalAnalysis;
 using Xunit;
@@ -598,7 +599,7 @@ public class SurvivalAnalysisDeepMathIntegrationTests
     public async Task WeibullAFT_SurvivalStartsAtOne()
     {
         // Use zero features to simplify optimization (only intercept and scale)
-        var weibull = new WeibullAFT<double>(maxIterations: 500);
+        var weibull = new WeibullAFT<double>(new WeibullAFTOptions { MaxIterations = 500 });
         var n = 20;
         var features = new Matrix<double>(n, 1);
         var times = new Vector<double>(n);
@@ -625,7 +626,7 @@ public class SurvivalAnalysisDeepMathIntegrationTests
     [Fact(Timeout = 120000)]
     public async Task WeibullAFT_SurvivalApproachesZero_ForLargeTime()
     {
-        var weibull = new WeibullAFT<double>(maxIterations: 500);
+        var weibull = new WeibullAFT<double>(new WeibullAFTOptions { MaxIterations = 500 });
         var n = 20;
         var features = new Matrix<double>(n, 1);
         var times = new Vector<double>(n);
@@ -651,7 +652,7 @@ public class SurvivalAnalysisDeepMathIntegrationTests
     [Fact(Timeout = 120000)]
     public async Task WeibullAFT_SurvivalIsMonotonicallyDecreasing()
     {
-        var weibull = new WeibullAFT<double>(maxIterations: 200);
+        var weibull = new WeibullAFT<double>(new WeibullAFTOptions { MaxIterations = 200 });
         var n = 20;
         var features = new Matrix<double>(n, 1);
         var times = new Vector<double>(n);
@@ -689,7 +690,7 @@ public class SurvivalAnalysisDeepMathIntegrationTests
         // For Weibull: median = scale * (ln2)^(1/shape)
         // After fitting, the Predict method should return median survival times
         // We verify that S(median) ≈ 0.5
-        var weibull = new WeibullAFT<double>(maxIterations: 200);
+        var weibull = new WeibullAFT<double>(new WeibullAFTOptions { MaxIterations = 200 });
         var n = 30;
         var features = new Matrix<double>(n, 1);
         var times = new Vector<double>(n);
@@ -721,7 +722,7 @@ public class SurvivalAnalysisDeepMathIntegrationTests
     [Fact(Timeout = 120000)]
     public async Task WeibullAFT_SurvivalBetweenZeroAndOne()
     {
-        var weibull = new WeibullAFT<double>(maxIterations: 200);
+        var weibull = new WeibullAFT<double>(new WeibullAFTOptions { MaxIterations = 200 });
         var n = 15;
         var features = new Matrix<double>(n, 1);
         var times = new Vector<double>(n);
@@ -756,7 +757,7 @@ public class SurvivalAnalysisDeepMathIntegrationTests
     public async Task WeibullAFT_BaselineSurvival_MatchesPredictionWithZeroFeatures()
     {
         // Baseline survival should match prediction with all-zero features
-        var weibull = new WeibullAFT<double>(maxIterations: 200);
+        var weibull = new WeibullAFT<double>(new WeibullAFTOptions { MaxIterations = 200 });
         var n = 15;
         var features = new Matrix<double>(n, 1);
         var times = new Vector<double>(n);
@@ -792,7 +793,7 @@ public class SurvivalAnalysisDeepMathIntegrationTests
     [Fact(Timeout = 120000)]
     public async Task LogNormalAFT_SurvivalStartsAtOne()
     {
-        var lognormal = new LogNormalAFT<double>(maxIterations: 200);
+        var lognormal = new LogNormalAFT<double>(new LogNormalAFTOptions { MaxIterations = 200 });
         var n = 20;
         var features = new Matrix<double>(n, 1);
         var times = new Vector<double>(n);
@@ -818,7 +819,7 @@ public class SurvivalAnalysisDeepMathIntegrationTests
     [Fact(Timeout = 120000)]
     public async Task LogNormalAFT_SurvivalApproachesZero_ForLargeTime()
     {
-        var lognormal = new LogNormalAFT<double>(maxIterations: 200);
+        var lognormal = new LogNormalAFT<double>(new LogNormalAFTOptions { MaxIterations = 200 });
         var n = 20;
         var features = new Matrix<double>(n, 1);
         var times = new Vector<double>(n);
@@ -846,7 +847,7 @@ public class SurvivalAnalysisDeepMathIntegrationTests
     {
         // For log-normal: median = exp(mu) where mu is the mean of log(T)
         // The Predict method should return exp(intercept + X*beta)
-        var lognormal = new LogNormalAFT<double>(maxIterations: 200);
+        var lognormal = new LogNormalAFT<double>(new LogNormalAFTOptions { MaxIterations = 200 });
         var n = 30;
         var features = new Matrix<double>(n, 1);
         var times = new Vector<double>(n);
@@ -877,7 +878,7 @@ public class SurvivalAnalysisDeepMathIntegrationTests
     [Fact(Timeout = 120000)]
     public async Task LogNormalAFT_SurvivalBetweenZeroAndOne()
     {
-        var lognormal = new LogNormalAFT<double>(maxIterations: 200);
+        var lognormal = new LogNormalAFT<double>(new LogNormalAFTOptions { MaxIterations = 200 });
         var n = 15;
         var features = new Matrix<double>(n, 1);
         var times = new Vector<double>(n);
@@ -924,7 +925,7 @@ public class SurvivalAnalysisDeepMathIntegrationTests
         var timesArray = new double[] { 10, 20, 30, 40, 50 };
 
         // Fit with all events
-        var modelEvents = new LogNormalAFT<double>(maxIterations: 200);
+        var modelEvents = new LogNormalAFT<double>(new LogNormalAFTOptions { MaxIterations = 200 });
         var features = new Matrix<double>(5, 1);
         var times = new Vector<double>(timesArray);
         var allEvents = new Vector<int>(new int[] { 1, 1, 1, 1, 1 });
@@ -934,7 +935,7 @@ public class SurvivalAnalysisDeepMathIntegrationTests
         double interceptEvents = modelEvents.Intercept;
 
         // Fit with all censored
-        var modelCensored = new LogNormalAFT<double>(maxIterations: 200);
+        var modelCensored = new LogNormalAFT<double>(new LogNormalAFTOptions { MaxIterations = 200 });
         var features2 = new Matrix<double>(5, 1);
         var times2 = new Vector<double>(timesArray);
         var allCensored = new Vector<int>(new int[] { 0, 0, 0, 0, 0 });
@@ -955,7 +956,7 @@ public class SurvivalAnalysisDeepMathIntegrationTests
     [Fact(Timeout = 120000)]
     public async Task LogNormalAFT_BaselineSurvival_MatchesPredictionWithZeroFeatures()
     {
-        var lognormal = new LogNormalAFT<double>(maxIterations: 200);
+        var lognormal = new LogNormalAFT<double>(new LogNormalAFTOptions { MaxIterations = 200 });
         var n = 15;
         var features = new Matrix<double>(n, 1);
         var times = new Vector<double>(n);

@@ -51,6 +51,10 @@ public class ForecasterLearningRateTests
         {
             LookbackWindow = 8, ForecastHorizon = 2, HiddenSize = 8, NumLayers = 1, LearningRate = lr
         })), 12);
+        Assert.Equal(lr, OptimizerRate(new DeepFactor<double>(Univariate(2), new DeepFactorOptions<double>
+        {
+            LookbackWindow = 8, ForecastHorizon = 2, LearningRate = lr
+        })), 12);
     }
 
     [Fact]

@@ -18,7 +18,8 @@ internal static class AdamWMomentFormatHeader
         writer.Write(minLength);
     }
 
-    internal static void Validate(BinaryReader reader, OptimizerMomentStorage storage, int blockSize, int minLength)
+    internal static void Validate(BinaryReader reader, OptimizerMomentStorage storage, int blockSize, int minLength,
+        bool subclassDataFollows = false)
     {
         try
         {
@@ -36,7 +37,7 @@ internal static class AdamWMomentFormatHeader
             int savedMinLength = reader.ReadInt32();
             if (savedStorage != storage || savedBlockSize != blockSize || savedMinLength != minLength)
                 throw new InvalidOperationException("AdamW checkpoint moment format does not match the target optimizer options.");
-            if (reader.BaseStream.Position < reader.BaseStream.Length)
+            if (!subclassDataFollows && reader.BaseStream.Position < reader.BaseStream.Length)
                 throw new InvalidOperationException("Unexpected trailing AdamW checkpoint data.");
         }
         catch (IOException error)

@@ -64,6 +64,15 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         if (modelData.Length == 0)
             throw new ArgumentException("Model data cannot be empty.", nameof(modelData));
 
+        using var lease = AcquireInferenceEngine();
+        using var engineScope = lease.Enter();
+        var loaded = DeserializeOnSelectedEngine(modelData);
+        loaded.BindModelEngine(lease);
+        return loaded;
+    }
+
+    private AiModelResult<T, TInput, TOutput> DeserializeOnSelectedEngine(byte[] modelData)
+    {
         ModelPersistenceGuard.EnforceBeforeLoad();
         var result = new AiModelResult<T, TInput, TOutput>();
         using (ModelPersistenceGuard.InternalOperation())

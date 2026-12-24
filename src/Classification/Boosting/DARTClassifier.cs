@@ -105,10 +105,8 @@ public partial class DARTClassifier<T> : EnsembleClassifierBase<T>
     /// Initializes a new instance of DART classifier.
     /// </summary>
     /// <param name="options">Configuration options.</param>
-    /// <param name="regularization">Optional regularization.</param>
-    public DARTClassifier(DARTClassifierOptions<T>? options = null,
-        IRegularization<T, Matrix<T>, Vector<T>>? regularization = null)
-        : base(options ??= new DARTClassifierOptions<T>(), regularization, new CrossEntropyWithLogitsLoss<T>())
+    public DARTClassifier(DARTClassifierOptions<T>? options = null)
+        : base(options ??= new DARTClassifierOptions<T>(), new CrossEntropyWithLogitsLoss<T>())
     {
         _options = options;
         _random = RandomHelper.CreateSecureRandom();
