@@ -32029,6 +32029,7 @@ override AiDotNet.Diffusion.FastGeneration.SiDDiTModel<T>.PublishedInferenceStep
 override AiDotNet.Diffusion.FastGeneration.SiDModel<T>.PublishedInferenceSteps.get -> int
 override AiDotNet.Diffusion.FastGeneration.SwiftBrushModel<T>.PublishedInferenceSteps.get -> int
 override AiDotNet.Diffusion.FastGeneration.TrainingEfficientLCM<T>.PublishedInferenceSteps.get -> int
+override AiDotNet.Diffusion.LatentDiffusionModelBase<T>.PredictTrainingNoise(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! noisySample, int[]! timesteps, bool isBatched, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! expectedOutput) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
 override AiDotNet.Diffusion.ImageEditing.CycleGANTurboModel<T>.PublishedInferenceSteps.get -> int
 override AiDotNet.Diffusion.ImageEditing.ImagicModel<T>.PublishedInferenceSteps.get -> int
 override AiDotNet.Diffusion.ImageEditing.InstructPix2PixModel<T>.PublishedInferenceSteps.get -> int
