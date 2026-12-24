@@ -585,6 +585,87 @@ public class CompiledModelHostTests
         }
     }
 
+    private sealed class ScalingPredictor : AiDotNet.Diffusion.NoisePredictors.NoisePredictorBase<double>
+    {
+        public override int InputChannels => 1;
+        public override int OutputChannels => 1;
+        public override int BaseChannels => 1;
+        public override int TimeEmbeddingDim => 1;
+        public override bool SupportsCFG => false;
+        public override bool SupportsCrossAttention => false;
+        public override int ContextDimension => 0;
+
+        public override Tensor<double> PredictNoise(Tensor<double> noisySample, int timestep, Tensor<double>? conditioning = null)
+        {
+            var engine = AiDotNetEngine.Current;
+            var scaled = engine.TensorMultiplyScalar(noisySample, timestep);
+            return conditioning is null ? scaled : engine.TensorAdd(scaled, conditioning);
+        }
+    }
+
+    private static Tensor<double> FilledDouble(double value)
+    {
+        var tensor = new Tensor<double>(new[] { 2, 4 });
+        for (int i = 0; i < tensor.Length; i++) tensor[i] = value;
+        return tensor;
+    }
+
+    /// <summary>Noise prediction uses each call's time step and conditioning, not those of the first call.</summary>
+    [Fact(Timeout = 60000)]
+    public async Task Async_noise_prediction_uses_each_time_step_and_conditioning()
+    {
+        using var predictor = new ScalingPredictor();
+        TensorCodecOptions.SetCurrent(new TensorCodecOptions { EnableCompilation = true });
+        try
+        {
+            foreach (var (sample, timestep, conditioning) in new[] { (2.0, 3, 10.0), (2.0, 5, 10.0), (2.0, 5, 20.0), (4.0, 5, 20.0) })
+            {
+                var result = await predictor.PredictNoiseAsync(FilledDouble(sample), timestep, FilledDouble(conditioning));
+                Assert.All(result.ToArray(), number => Assert.Equal(sample * timestep + conditioning, number));
+            }
+        }
+        finally
+        {
+            TensorCodecOptions.SetCurrent(null);
+        }
+    }
+
+    /// <summary>A chained stage uses each call's side input, also when only the side input changes.</summary>
+    [Fact(Timeout = 60000)]
+    public async Task A_chained_stage_uses_each_side_input()
+    {
+        using var chain = new ChainedCompiledModelHost<float>(stageCount: 2);
+        var engine = AiDotNetEngine.Current;
+        int sideStageForwards = 0;
+        var stages = new Func<Tensor<float>, Tensor<float>[], Tensor<float>>[]
+        {
+            (x, _) => engine.TensorMultiplyScalar(x, 2f),
+            (x, side) =>
+            {
+                sideStageForwards++;
+                return engine.TensorAdd(x, side[0]);
+            },
+        };
+
+        TensorCodecOptions.SetCurrent(new TensorCodecOptions { EnableCompilation = true });
+        try
+        {
+            foreach (var (value, side) in new[] { (3f, 10f), (3f, 20f), (4f, 20f) })
+            {
+                var result = await chain.PredictAsync(
+                    Filled(value, 2, 4), new[] { 0, 0 },
+                    new[] { Array.Empty<Tensor<float>>(), new[] { Filled(side, 2, 4) } }, stages);
+                Assert.All(result.ToArray(), number => Assert.Equal(2f * value + side, number));
+            }
+
+            Assert.Equal(1, sideStageForwards); // the later calls ran the plan
+        }
+        finally
+        {
+            TensorCodecOptions.SetCurrent(null);
+        }
+    }
+
     /// <summary>The same two models as a single layer that local training runs as a compiled block.</summary>
     [Theory(Timeout = 60000)]
     [InlineData(true)]

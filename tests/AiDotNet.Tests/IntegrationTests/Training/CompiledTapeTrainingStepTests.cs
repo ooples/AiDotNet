@@ -75,6 +75,44 @@ public class CompiledTapeTrainingStepTests
         }
     }
 
+    /// <summary>
+    /// Every step trains on its own batch and with its own loss, although the shapes stay the same: the losses follow the
+    /// eager ones from the same starting weights.
+    /// </summary>
+    [Fact]
+    public void CompiledStep_UsesEachBatchAndLoss_OfTheSameShape()
+    {
+        var originalOptions = TensorCodecOptions.Current;
+        try
+        {
+            TensorCodecOptions.SetCurrent(new TensorCodecOptions { EnableCompilation = true });
+            CompiledTapeTrainingStep<float>.Invalidate();
+            var (eagerLayers, eagerForward) = BuildMLP();
+            var (compiledLayers, compiledForward) = BuildMLP();
+            CopyWeights(eagerLayers, compiledLayers);
+            float lr = _numOps.FromDouble(0.001);
+            var squared = MakeMSELoss();
+            Func<Tensor<float>, Tensor<float>, Tensor<float>> tripled = (pred, tgt) =>
+                AiDotNetEngine.Current.TensorMultiplyScalar(squared(pred, tgt), 3f);
+
+            for (int step = 0; step < 6; step++)
+            {
+                var input = CreateRandomTensor(new[] { 8, 4 }, 100 + step);
+                var target = CreateRandomTensor(new[] { 8, 2 }, 200 + step);
+                var loss = step < 4 ? squared : tripled;
+                float eager = TapeTrainingStep<float>.Step(eagerLayers, input, target, lr, eagerForward, loss);
+                float compiled = CompiledTapeTrainingStep<float>.Step(compiledLayers, input, target, lr, compiledForward, loss);
+                Assert.True(Math.Abs(eager - compiled) <= 1e-4f * Math.Abs(eager),
+                    $"step {step}: eager loss {eager}, compiled loss {compiled}");
+            }
+        }
+        finally
+        {
+            CompiledTapeTrainingStep<float>.Invalidate();
+            TensorCodecOptions.SetCurrent(originalOptions);
+        }
+    }
+
     [Fact]
     public void CompiledStep_HandlesShapeChange_WithoutCrashing()
     {
