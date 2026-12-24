@@ -9,6 +9,7 @@ using AiDotNet.Helpers;
 using AiDotNet.Interfaces;
 using AiDotNet.Models.Options;
 using AiDotNet.Models.Results;
+using AiDotNet.Preprocessing.DataPreparation;
 using AiDotNet.Regression;
 using AiDotNet.Tensors.LinearAlgebra;
 using AiDotNet.Tests.ModelFamilyTests.Base;
@@ -571,10 +572,12 @@ public class LogisticRegressionReferenceTests
     {
         var (x, y) = Data(name);
         var weights = new Vector<double>(Enumerable.Range(0, x.Rows).Select(i => 1.0 + i % 3).ToArray());
-        var data = new RowData { SampleWeights = weights, ValidationFeatures = x, ValidationLabels = y };
         var direct = new LogisticRegression<double>();
-        direct.Train(x, y, weights);
+        // Fit the direct model on the builder's default training rows, with the same weights in the same order.
+        var (train, _, _) = DataSplitter.SplitRows(x.Rows, 0.7, 0.15, shuffle: true, randomSeed: 42, embargo: 0);
+        direct.Train(x.GetRows(train), y.GetElements(train), weights.GetElements(train));
 
+        var data = new RowData { SampleWeights = weights };
         var result = new AiModelBuilder<double, Matrix<double>, Vector<double>>()
             .ConfigureModel(new LogisticRegression<double>())
             .Build(x, y, data);
@@ -585,9 +588,7 @@ public class LogisticRegressionReferenceTests
         Assert.Equal(predicted, restored.Predict(x).ToArray());
         Assert.All(predicted, label => Assert.Contains(label, y.ToArray()));
 
-        // The builder orders the rows its own way, which moves the fit by rounding only.
-        int different = predicted.Zip(direct.Predict(x).ToArray(), (a, b) => a == b ? 0 : 1).Sum();
-        Assert.Equal(0, different);
+        Assert.Equal(direct.Predict(x).ToArray(), predicted);
     }
 
     [Fact]

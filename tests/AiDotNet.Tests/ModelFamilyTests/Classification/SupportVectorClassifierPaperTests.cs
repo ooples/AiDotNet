@@ -10,6 +10,7 @@ using AiDotNet.Enums;
 using AiDotNet.Interfaces;
 using AiDotNet.Models.Options;
 using AiDotNet.Models.Results;
+using AiDotNet.Preprocessing.DataPreparation;
 using AiDotNet.Tensors.LinearAlgebra;
 using AiDotNet.Tests.ModelFamilyTests.Base;
 using Xunit;
@@ -501,10 +502,11 @@ public class SupportVectorClassifierPaperTests
     {
         var (x, y, query, weights) = SvmReference.Data("three");
         var direct = new SupportVectorClassifier<double>(new SVMOptions<double> { Tolerance = 1e-10 });
-        direct.Train(x, y, weights);
+        // Fit the direct model on the builder's default training rows, with the same weights in the same order.
+        var (train, _, _) = DataSplitter.SplitRows(x.Rows, 0.7, 0.15, shuffle: true, randomSeed: 42, embargo: 0);
+        direct.Train(x.GetRows(train), y.GetElements(train), weights.GetElements(train));
 
-        // With validation rows of its own, the builder trains on every row of x.
-        var data = new RowData { SampleWeights = weights, ValidationFeatures = x, ValidationLabels = y };
+        var data = new RowData { SampleWeights = weights };
         var result = new AiModelBuilder<double, Matrix<double>, Vector<double>>()
             .ConfigureModel(new SupportVectorClassifier<double>(new SVMOptions<double> { Tolerance = 1e-10 }))
             .Build(x, y, data);
