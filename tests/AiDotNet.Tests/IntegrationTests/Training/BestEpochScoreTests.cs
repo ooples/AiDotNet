@@ -122,6 +122,28 @@ public sealed class BestEpochScoreTests
         Assert.True(optimizer.GetCurrentLearningRate() < rate);
     }
 
+    /// <summary>The first score of another calculator is not compared with the best of the one before, whose scale differs.</summary>
+    [Fact]
+    public void ScoreOverride_StartsANewBest_AlsoInTheSameDirection()
+    {
+        var optimizer = new ObservedAdam(new AdamOptions
+        {
+            UseAdaptiveLearningRate = true,
+            FitnessCalculator = new MeanSquaredErrorFitnessCalculator<float, Tensor<float>, Tensor<float>>(),
+        });
+        optimizer.Observe(1);
+        double before = optimizer.GetCurrentLearningRate();
+        var restore = optimizer.UseFitnessCalculator(new MeanAbsoluteErrorFitnessCalculator<float, Tensor<float>, Tensor<float>>());
+        optimizer.Observe(50);
+        double after = optimizer.GetCurrentLearningRate();
+        Assert.True(after >= before, $"The first score lowered the rate from {before} to {after}.");
+
+        // Back with the first calculator, its best of 1 counts again.
+        restore();
+        optimizer.Observe(2);
+        Assert.True(optimizer.GetCurrentLearningRate() < after);
+    }
+
     [Fact]
     public void UnchangedZeroLoss_RequiresAPositiveTolerance()
     {
