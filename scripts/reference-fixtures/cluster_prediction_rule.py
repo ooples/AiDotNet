@@ -7,7 +7,8 @@ ClusterPredictionRuleTests. Run with the pinned interpreter (see README.md next 
 
 For each data set and model, averaged over the splits: the share of training rows whose label the rule changes, and the
 adjusted Rand index between the rule's labels of the new rows and the labels of a fit on all rows. The representative
-points start from k-means, so they are measured for several seeds: mean and standard deviation.
+points start from k-means, so they are measured for several seeds: mean and standard deviation. Spectral clustering also
+starts from k-means and some splits have several solutions, so its other numbers are the lowest and highest over the seeds.
 """
 
 import importlib.metadata as metadata
@@ -97,23 +98,29 @@ def main():
     sets, results = [], {}
     for name, x, k, gamma, linkage in datasets():
         x = np.round(x, 5)
-        models = {"spectral": lambda z: SpectralClustering(k, gamma=gamma, random_state=0).fit(z).labels_,
-                  "agglomerative": lambda z: AgglomerativeClustering(k, linkage=linkage).fit(z).labels_}
-        full = {model: fit(x) for model, fit in models.items()}
+        models = {"spectral": lambda z, seed: SpectralClustering(k, gamma=gamma, random_state=seed).fit(z).labels_,
+                  "agglomerative": lambda z, seed: AgglomerativeClustering(k, linkage=linkage).fit(z).labels_}
+        full = {model: fit(x, 0) for model, fit in models.items()}
         splits = [np.random.default_rng(fold).permutation(len(x)) for fold in range(3)]
         cut = len(x) * 3 // 4
         for split in splits:
             train, new = x[split[:cut]], split[cut:]
             for model, fit in models.items():
-                labels = fit(train)
                 cell = results.setdefault(name, {}).setdefault(model, {"changed": [], "center": [], "row": [], "points": []})
-                ids = np.unique(labels)
-                centers = np.vstack([train[labels == g].mean(0) for g in ids])
-                cell["changed"].append(float((nearest(centers, ids, train) != labels).mean()))
-                cell["center"].append(adjusted_rand_score(full[model][new], nearest(centers, ids, x[new])))
-                cell["row"].append(adjusted_rand_score(full[model][new], nearest(train, labels, x[new])))
-                cell["points"].append([adjusted_rand_score(full[model][new], nearest(
-                    *match(train, labels, *inside(train, labels, POINTS, seed)), x[new])) for seed in range(SEEDS)])
+                changed, center, row, points = [], [], [], []
+                for seed in range(SEEDS):
+                    if seed == 0 or model == "spectral":
+                        labels = fit(train, seed)
+                    ids = np.unique(labels)
+                    centers = np.vstack([train[labels == g].mean(0) for g in ids])
+                    changed.append(float((nearest(centers, ids, train) != labels).mean()))
+                    center.append(adjusted_rand_score(full[model][new], nearest(centers, ids, x[new])))
+                    row.append(adjusted_rand_score(full[model][new], nearest(train, labels, x[new])))
+                    points.append(adjusted_rand_score(full[model][new], nearest(
+                        *match(train, labels, *inside(train, labels, POINTS, seed)), x[new])))
+                for key, values in (("changed", changed), ("center", center), ("row", row)):
+                    cell[key].append([min(values), max(values)])
+                cell["points"].append(points)
         sets.append({"name": name, "clusters": k, "gamma": gamma, "linkage": linkage, "rows": x.tolist(),
                      "splits": [s.tolist() for s in splits], "full": {m: l.tolist() for m, l in full.items()}})
         print(name, flush=True)
@@ -123,8 +130,8 @@ def main():
         for model, cell in models.items():
             per_seed = np.mean(cell["points"], axis=0)
             summary[f"{name}.{model}"] = {
-                "changedByCenter": float(np.mean(cell["changed"])), "center": float(np.mean(cell["center"])),
-                "row": float(np.mean(cell["row"])), "points": float(per_seed.mean()), "pointsDeviation": float(per_seed.std(ddof=1))}
+                "changedByCenter": np.mean(cell["changed"], axis=0).tolist(), "center": np.mean(cell["center"], axis=0).tolist(),
+                "row": np.mean(cell["row"], axis=0).tolist(), "points": float(per_seed.mean()), "pointsDeviation": float(per_seed.std(ddof=1))}
             print(name, model, summary[f"{name}.{model}"], flush=True)
     os.makedirs(os.path.dirname(OUTPUT), exist_ok=True)
     with open(OUTPUT, "w", encoding="utf-8", newline="\n") as handle:

@@ -61,7 +61,8 @@ public class ClusterPredictionRuleTests
                     var training = Select(rows, order.Take(cut));
                     var fresh = Select(rows, order.Skip(cut));
                     var expected = order.Skip(cut).Select(row => full[row]).ToArray();
-                    foreach (ClusterPredictionRule rule in Enum.GetValues(typeof(ClusterPredictionRule)))
+                    foreach (var rule in new[]
+                        { ClusterPredictionRule.RepresentativePoints, ClusterPredictionRule.NearestCenter, ClusterPredictionRule.NearestTrainingRow })
                     {
                         var model = ReferenceModel(kind, set, rule);
                         model.Train(training);
@@ -77,15 +78,21 @@ public class ClusterPredictionRuleTests
             }
 
             var reference = Fixture.Value["summary"]?[$"{name}.{kind}"] ?? throw new InvalidOperationException("No such case.");
-            Near("changedByCenter", changed.Average(), 0.005);
-            Near("center", agreement[ClusterPredictionRule.NearestCenter].Average(), 0.01);
-            Near("row", agreement[ClusterPredictionRule.NearestTrainingRow].Average(), 0.01);
+            // Spectral clustering has several solutions for some splits, also in scikit-learn: its lowest and highest number over 20 seeds.
+            Between("changedByCenter", changed.Average(), 0.005);
+            Between("center", agreement[ClusterPredictionRule.NearestCenter].Average(), 0.01);
+            Between("row", agreement[ClusterPredictionRule.NearestTrainingRow].Average(), 0.01);
             // The first points come from k-means with other random starts than the reference's.
-            Near("points", agreement[ClusterPredictionRule.RepresentativePoints].Average(), 4 * Number("pointsDeviation") + 0.01);
+            double points = agreement[ClusterPredictionRule.RepresentativePoints].Average();
+            double mean = Number(reference["points"]), tolerance = 4 * Number(reference["pointsDeviation"]) + 0.01;
+            Assert.True(Math.Abs(points - mean) <= tolerance, $"{name}, {kind}, points: {points:F4}, reference {mean:F4} +- {tolerance:F4}.");
 
-            double Number(string key) => (double?)reference[key] ?? throw new InvalidOperationException($"No {key}.");
-            void Near(string key, double actual, double tolerance) => Assert.True(
-                Math.Abs(actual - Number(key)) <= tolerance, $"{name}, {kind}, {key}: {actual:F4}, reference {Number(key):F4} +- {tolerance:F4}.");
+            double Number(JToken? value) => (double?)value ?? throw new InvalidOperationException("No such number.");
+            void Between(string key, double actual, double rounding)
+            {
+                double low = Number(reference[key]?[0]), high = Number(reference[key]?[1]);
+                Assert.True(actual >= low - rounding && actual <= high + rounding, $"{name}, {kind}, {key}: {actual:F4}, reference {low:F4} to {high:F4}.");
+            }
         }
     }
 
@@ -188,6 +195,25 @@ public class ClusterPredictionRuleTests
         var data = Moons<double>(40, 3);
         Assert.Contains("NumPredictionPoints", Assert.Throws<ArgumentException>(() => Model<double>(name, points: 0).Train(data)).Message);
         Assert.Contains("PredictionRule", Assert.Throws<ArgumentException>(() => Model<double>(name, (ClusterPredictionRule)9).Train(data)).Message);
+    }
+
+    [Fact(Timeout = 120000)]
+    public async Task Model_points_are_the_same_after_loading_and_only_cure_has_them()
+    {
+        await Task.Yield();
+        var data = Moons<double>(120, 3);
+        var fresh = Moons<double>(200, 4);
+        var model = Model<double>("CURE", ClusterPredictionRule.ModelPoints);
+        model.Train(data);
+        var loaded = Model<double>("CURE");
+        loaded.Deserialize(model.Serialize());
+        Assert.Equal(Ints(model.Predict(fresh)), Ints(loaded.Predict(fresh)));
+        Assert.Equal(Ints(model.Predict(data)), Ints(loaded.Predict(data)));
+        foreach (string name in new[] { "Agglomerative", "Spectral", "Consensus" })
+        {
+            var refused = Assert.Throws<ArgumentException>(() => Model<double>(name, ClusterPredictionRule.ModelPoints).Train(data));
+            Assert.Contains("ModelPoints", refused.Message);
+        }
     }
 
     [Fact(Timeout = 120000)]

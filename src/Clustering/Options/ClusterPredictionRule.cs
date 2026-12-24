@@ -33,5 +33,11 @@ public enum ClusterPredictionRule
     /// A row joins the cluster of the nearest training row. This needs <see cref="ClusteringOptions{T}.SaveTrainingRows"/>,
     /// because saved files must contain the training rows. Training refuses this rule without it.
     /// </summary>
-    NearestTrainingRow
+    NearestTrainingRow,
+
+    /// <summary>
+    /// Only the points that the algorithm itself chose, as in its paper: for CURE a row joins the cluster of the nearest
+    /// representative. A training row can get another cluster than its fitted label. Models without such points refuse this rule.
+    /// </summary>
+    ModelPoints
 }

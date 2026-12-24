@@ -77,6 +77,16 @@ public partial class CURE<T> : ClusteringBase<T>, ITrainingNoticeSource
     private int[]? _owners; // the cluster of each representative
     private int _removedRows;
 
+    // Only in files of releases up to 0.236; loading takes the representatives out of it.
+    private List<CureCluster>? _clusters;
+
+    private class CureCluster
+    {
+        public List<int> Points { get; set; } = new List<int>();
+        public Vector<T> Center { get; set; } = new Vector<T>(0);
+        public Matrix<T> Representatives { get; set; } = new Matrix<T>(0, 0);
+    }
+
     /// <summary>
     /// Initializes a new CURE instance.
     /// </summary>
@@ -98,6 +108,23 @@ public partial class CURE<T> : ClusteringBase<T>, ITrainingNoticeSource
 
     /// <inheritdoc />
     public override bool SupportsParameterInitialization => false;
+
+    /// <inheritdoc />
+    private protected override void RegisterOlderFiles(AiDotNet.Models.ModelStateRegistry<T> state)
+    {
+        ClearInOlderFiles(state, "CURE._representatives", () => (_representatives, _owners) = (null, null));
+        state.ResetWhenAbsent("CURE._clusters", () => _clusters = null);
+        state.DeclareLayoutVersion("CURE.Layout", 1, _ => TakeRepresentatives());
+    }
+
+    private void TakeRepresentatives()
+    {
+        if (_clusters is not { Count: > 0 } clusters) return;
+        _clusters = null;
+        _owners = clusters.SelectMany((cluster, index) => Enumerable.Repeat(index, cluster.Representatives.Rows)).ToArray();
+        _representatives = Matrix<T>.FromRows(clusters.SelectMany(cluster => Enumerable.Range(0, cluster.Representatives.Rows)
+            .Select(row => (IEnumerable<T>)cluster.Representatives.GetRow(row))).ToArray());
+    }
 
     /// <inheritdoc />
     public override IFullModel<T, Matrix<T>, Vector<T>> WithParameters(Vector<T> parameters)
@@ -150,6 +177,7 @@ public partial class CURE<T> : ClusteringBase<T>, ITrainingNoticeSource
         ClusterCenters = ClusteringTensorOps.ClusterMeans(x, Labels, NumClusters, out _);
         // The paper's rule is the nearest representative. The points added to them only serve training rows it would move.
         if (Options.PredictionRule is null) FitPredictionRule(x, _representatives, _owners);
+        else if (Options.PredictionRule == ClusterPredictionRule.ModelPoints) FitPredictionRule(x);
         else
         {
             // Another rule does not need the representatives, and the rows they came from could be computed from them.
@@ -250,6 +278,9 @@ public partial class CURE<T> : ClusteringBase<T>, ITrainingNoticeSource
 
     /// <inheritdoc />
     private protected override ClusterPredictionRule? DefaultPredictionRule => ClusterPredictionRule.RepresentativePoints;
+
+    /// <inheritdoc/>
+    private protected override bool HasModelPoints => true;
 
     /// <inheritdoc />
     public override Vector<T> Predict(Matrix<T> x)
