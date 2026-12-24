@@ -5,7 +5,7 @@ namespace AiDotNet.Tests.ModelFamilyTests.Base;
 
 /// <summary>
 /// Trains a network for tables on several rows where one row can't show an option: rows that are normalized together need a
-/// batch to split.
+/// batch to split, and pre-training has settings of its own.
 /// </summary>
 internal static class TabularOptionFixture
 {
@@ -16,11 +16,21 @@ internal static class TabularOptionFixture
     {
         // The table falls into four groups.
         if (option == "VirtualBatchSize") set(option, 4);
+        if (option.StartsWith("Pretraining", StringComparison.Ordinal))
+        {
+            set("PretrainingEpochs", 2);
+            set("PretrainingBatchSize", 8);
+        }
     }
 
     /// <summary>Trains in the way that uses <paramref name="option"/>, or returns false if ordinary training does.</summary>
     internal static bool TryTrain<T>(TabularNeuralNetworkBase<T> network, int columns, string option)
     {
+        if (option.StartsWith("Pretraining", StringComparison.Ordinal) && network is IPretrainsOnRows<T> learner)
+        {
+            learner.Pretrain(Table<T>(columns), epochs: null, batchSize: null);
+            return true;
+        }
         if (!NeedsRows(option)) return false;
         network.Train(Table<T>(columns), Numbers<T>(Rows, network.Architecture.OutputSize, seed: 7));
         return true;
