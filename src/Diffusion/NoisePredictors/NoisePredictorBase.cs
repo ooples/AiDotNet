@@ -1876,6 +1876,13 @@ public abstract partial class NoisePredictorBase<T> : IRecordsUsedSeed, INoisePr
     [Scratch]
     internal Action<Tensor<T>>? PredictionObserver;
 
+    /// <summary>The layers whose weights are this predictor's parameters.</summary>
+    internal IEnumerable<ILayer<T>> ParameterLayers()
+    {
+        _ = ParameterCount; // builds the layers of a predictor that has not run yet
+        return ReflectInstanceLayers(this);
+    }
+
     /// <summary>
     /// Starts a predictor forward that may need transparent weight streaming.
     /// The returned scope registers resolved lazy weights on successful completion
