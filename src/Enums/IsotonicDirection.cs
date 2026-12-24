@@ -12,8 +12,9 @@ public enum IsotonicDirection
     Decreasing,
 
     /// <summary>
-    /// The training data decides: increasing when the rank (Spearman) correlation of input and target is not negative,
-    /// decreasing otherwise. This is scikit-learn's <c>increasing="auto"</c>.
+    /// For one feature, the line increases when the Spearman rank correlation of the positive-weight rows is
+    /// nonnegative and decreases otherwise. For several features the fitted projection already points toward higher
+    /// targets, so the line increases along that projection.
     /// </summary>
     Auto,
 }

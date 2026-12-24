@@ -58,6 +58,8 @@ namespace AiDotNet.Regression;
 [ResearchPaper("The Isotonic Regression Problem and Its Dual", "https://doi.org/10.1080/01621459.1972.10481216")]
 public partial class IsotonicRegression<T> : NonLinearRegressionBase<T>
 {
+    // ModelStateGenerator persists the scalar options, feature count and intercept with the fitted
+    // projection in NonLinearRegressionBase's declared-state envelope.
     private readonly IsotonicRegressionOptions _options;
     private int _trainingFeatureCount;
 
@@ -138,10 +140,11 @@ public partial class IsotonicRegression<T> : NonLinearRegressionBase<T>
     public override void Train(Matrix<T> x, Vector<T> y) => TrainWeighted(x, y, null);
 
     /// <inheritdoc/>
-    /// <remarks>A row of weight 0 is left out, so it does not widen the range of the training inputs either.</remarks>
+    /// <remarks>A zero-weight row affects neither the projection, automatic direction nor the range of training inputs.</remarks>
     protected override void TrainWeighted(Matrix<T> x, Vector<T> y, Vector<T>? sampleWeights)
     {
         ValidateInputs(x, y);
+        if (x.Rows == 0 || x.Columns == 0) throw new ArgumentException("At least one row and feature are required.", nameof(x));
         if (_options.LowerBound is { } lower && double.IsNaN(lower)) throw new ArgumentException("LowerBound is not a number.");
         if (_options.UpperBound is { } upper && double.IsNaN(upper)) throw new ArgumentException("UpperBound is not a number.");
         if (_options.LowerBound > _options.UpperBound)
@@ -153,24 +156,34 @@ public partial class IsotonicRegression<T> : NonLinearRegressionBase<T>
                 "over it. Use Increasing or Auto, or train on one feature.");
         }
 
-        _trainingFeatureCount = x.Columns;
-        _olsCoefficients = null;
-        _olsIntercept = NumOps.Zero;
+        int featureCount = x.Columns;
+        Vector<T>? coefficients = null;
+        T intercept = NumOps.Zero;
         Vector<T> projection;
-        if (x.Columns == 1)
+        if (featureCount == 1)
         {
             projection = x.GetColumn(0);
+            if (!RegressionEngineOps2.AllFinite(projection)) throw new ArgumentException("Features must be finite.", nameof(x));
+            if (!RegressionEngineOps2.AllFinite(y)) throw new ArgumentException("Targets must be finite.", nameof(y));
         }
         else
         {
+            // Prepare validates every feature and target before fitting the projection.
             var fit = PenalizedLeastSquares.Fit(x, y, fitIntercept: true, weights: sampleWeights);
-            _olsIntercept = NumOps.FromDouble(fit.Intercept);
-            _olsCoefficients = new Vector<T>(ConversionsHelper.FromDoubles<T>(fit.Coefficients));
-            projection = ProjectRows(x, _olsCoefficients, x.Columns);
+            intercept = NumOps.FromDouble(fit.Intercept);
+            coefficients = new Vector<T>(ConversionsHelper.FromDoubles<T>(fit.Coefficients));
+            projection = ProjectRows(x, coefficients, intercept);
         }
 
-        FitLine(ConversionsHelper.ToDoubles<T>(projection.ToArray()), ConversionsHelper.ToDoubles<T>(y.ToArray()),
-            sampleWeights is null ? null : ConversionsHelper.ToDoubles<T>(sampleWeights.ToArray()));
+        var (corners, values) = FitLine(ConversionsHelper.ToDoubles<T>(projection.ToArray()), ConversionsHelper.ToDoubles<T>(y.ToArray()),
+            sampleWeights is null ? null : ConversionsHelper.ToDoubles<T>(sampleWeights.ToArray()), featureCount);
+
+        // A failed refit must leave the existing line and its projection together.
+        _trainingFeatureCount = featureCount;
+        _olsCoefficients = coefficients;
+        _olsIntercept = intercept;
+        SupportVectors = corners;
+        Alphas = values;
     }
 
     /// <summary>
@@ -201,23 +214,25 @@ public partial class IsotonicRegression<T> : NonLinearRegressionBase<T>
     protected override void OptimizeModel(Matrix<T> x, Vector<T> y) => TrainWeighted(x, y, null);
 
     /// <summary>Fits the line over one input and keeps its corner points.</summary>
-    private void FitLine(double[] x, double[] y, double[]? weights)
+    private (Matrix<T> Corners, Vector<T> Values) FitLine(double[] x, double[] y, double[]? weights, int featureCount)
     {
+        int[] kept = Enumerable.Range(0, x.Length).Where(i => weights is null || weights[i] > 0.0).ToArray();
         double sign = _options.Direction switch
         {
             IsotonicDirection.Increasing => 1.0,
             IsotonicDirection.Decreasing => -1.0,
-            IsotonicDirection.Auto => RankCovariance(x, y) >= 0.0 ? 1.0 : -1.0,
+            IsotonicDirection.Auto when featureCount > 1 => 1.0,
+            IsotonicDirection.Auto => RankCovariance(kept.Select(i => x[i]).ToArray(), kept.Select(i => y[i]).ToArray()) >= 0.0
+                ? 1.0 : -1.0,
             _ => throw new ArgumentException($"Unknown direction {_options.Direction}."),
         };
 
         // Rows that share an input are one point: their mean, weighted by their total weight (the "secondary" treatment
         // of ties, as in scikit-learn).
         var points = new List<(double X, double Sum, double Weight)>(x.Length);
-        foreach (int i in Enumerable.Range(0, x.Length).OrderBy(i => x[i]))
+        foreach (int i in kept.OrderBy(i => x[i]))
         {
             double weight = weights is null ? 1.0 : weights[i];
-            if (weight == 0.0) continue;
             double sum = sign * weight * y[i];
             if (points.Count > 0 && points[^1].X == x[i])
             {
@@ -262,8 +277,8 @@ public partial class IsotonicRegression<T> : NonLinearRegressionBase<T>
             first = last + 1;
         }
 
-        SupportVectors = RegressionEngineOps2.FromRowMajor(new Vector<T>(ConversionsHelper.FromDoubles<T>(corners.ToArray())), corners.Count, 1);
-        Alphas = new Vector<T>(ConversionsHelper.FromDoubles<T>(values.ToArray()));
+        return (RegressionEngineOps2.FromRowMajor(new Vector<T>(ConversionsHelper.FromDoubles<T>(corners.ToArray())), corners.Count, 1),
+            new Vector<T>(ConversionsHelper.FromDoubles<T>(values.ToArray())));
     }
 
     /// <summary>A number with the sign of the Spearman correlation, with tied values at their mean rank.</summary>
@@ -319,39 +334,31 @@ public partial class IsotonicRegression<T> : NonLinearRegressionBase<T>
     /// </remarks>
     public override Vector<T> Predict(Matrix<T> input)
     {
-        if (Alphas.Length == 0 || input.Rows == 0)
-        {
-            return new Vector<T>(input.Rows);
-        }
-
-        if (_trainingFeatureCount > 0 && input.Columns != _trainingFeatureCount)
-        {
-            throw new ArgumentException(
-                $"The input has {input.Columns} features, but the model was trained on {_trainingFeatureCount}.", nameof(input));
-        }
+        if (Alphas.Length == 0) return new Vector<T>(input.Rows);
+        ValidateFeatureCount(input.Columns, nameof(input));
+        if (input.Rows == 0) return new Vector<T>(0);
 
         // Project every row to 1D using the same OLS projection used during training
         Vector<T> projected = _olsCoefficients is not null
-            ? ProjectRows(input, _olsCoefficients, Math.Min(input.Columns, _olsCoefficients.Length))
+            ? ProjectRows(input, _olsCoefficients, _olsIntercept)
             : AiDotNetEngine.Current.GetColumn(input, 0); // Single-feature fallback
 
         return PredictProjected(projected);
     }
 
-    /// <summary>
-    /// Computes intercept + X[:, 0..featureCount) * coefficients[0..featureCount) for every row.
-    /// </summary>
-    private Vector<T> ProjectRows(Matrix<T> x, Vector<T> coefficients, int featureCount)
+    private void ValidateFeatureCount(int columns, string parameterName)
+    {
+        // Older payloads may carry the projection without its explicit width.
+        int expected = _trainingFeatureCount > 0 ? _trainingFeatureCount : _olsCoefficients?.Length ?? 1;
+        if (columns != expected)
+            throw new ArgumentException($"The input has {columns} features, but the model was trained on {expected}.", parameterName);
+    }
+
+    /// <summary>Computes intercept + X * coefficients for every row.</summary>
+    private static Vector<T> ProjectRows(Matrix<T> x, Vector<T> coefficients, T intercept)
     {
         var engine = AiDotNetEngine.Current;
-        if (featureCount <= 0)
-        {
-            return engine.Fill(x.Rows, _olsIntercept);
-        }
-
-        var features = featureCount == x.Columns ? x : x.GetSubMatrix(0, 0, x.Rows, featureCount);
-        var beta = featureCount == coefficients.Length ? coefficients : coefficients.GetSubVector(0, featureCount);
-        return engine.Add(engine.Fill(x.Rows, _olsIntercept), engine.MatrixVectorMultiply(features, beta));
+        return engine.Add(engine.Fill(x.Rows, intercept), engine.MatrixVectorMultiply(x, coefficients));
     }
 
     /// <summary>
@@ -457,19 +464,10 @@ public partial class IsotonicRegression<T> : NonLinearRegressionBase<T>
             return NumOps.Zero;
 
         // Project input to 1D using the same OLS projection used during training
-        T x;
-        if (_olsCoefficients is not null)
-        {
-            int featureCount = Math.Min(input.Length, _olsCoefficients.Length);
-            x = featureCount <= 0
-                ? _olsIntercept
-                : NumOps.Add(_olsIntercept, AiDotNetEngine.Current.DotProduct(
-                    input.GetSubVector(0, featureCount), _olsCoefficients.GetSubVector(0, featureCount)));
-        }
-        else
-        {
-            x = input[0]; // Single-feature fallback
-        }
+        ValidateFeatureCount(input.Length, nameof(input));
+        T x = _olsCoefficients is null
+            ? input[0]
+            : NumOps.Add(_olsIntercept, AiDotNetEngine.Current.DotProduct(input, _olsCoefficients));
 
         var result = PredictProjected(new Vector<T>(new[] { x }));
         return result[0];
@@ -478,6 +476,6 @@ public partial class IsotonicRegression<T> : NonLinearRegressionBase<T>
     /// <inheritdoc />
     protected override IFullModel<T, Matrix<T>, Vector<T>> CreateInstance()
     {
-        return new IsotonicRegression<T>(_options);
+        return new IsotonicRegression<T>(new IsotonicRegressionOptions(_options));
     }
 }

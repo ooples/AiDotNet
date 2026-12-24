@@ -6,12 +6,31 @@ namespace AiDotNet.Models.Options;
 /// Configuration options for isotonic regression, which fits a line that only goes one way.
 /// </summary>
 /// <remarks>
+/// <para>Reference: Barlow and Brunk (1972), <i>The Isotonic Regression Problem and Its Dual</i>,
+/// <see href="https://doi.org/10.1080/01621459.1972.10481216"/>. The line stores at most one corner per
+/// distinct positive-weight training input, plus one coefficient per feature and an intercept for a projection.</para>
 /// <para><b>For Beginners:</b> Isotonic regression follows your data as closely as it can under one rule: the line may
 /// never turn around. These settings say which way it may go, which values it may not pass, and what to answer for
 /// inputs outside the range it was trained on.</para>
 /// </remarks>
 public class IsotonicRegressionOptions : ModelOptions
 {
+    /// <summary>Creates an increasing, unbounded fit that clips inputs to the training range.</summary>
+    public IsotonicRegressionOptions()
+    {
+    }
+
+    /// <summary>Copies all settings, including the model seed.</summary>
+    /// <param name="other">The settings to copy.</param>
+    /// <exception cref="ArgumentNullException">The source is null.</exception>
+    public IsotonicRegressionOptions(IsotonicRegressionOptions other) : base(other)
+    {
+        Direction = other.Direction;
+        LowerBound = other.LowerBound;
+        UpperBound = other.UpperBound;
+        OutOfRange = other.OutOfRange;
+    }
+
     /// <summary>
     /// Gets or sets which way the fitted line may go.
     /// </summary>
@@ -27,7 +46,7 @@ public class IsotonicRegressionOptions : ModelOptions
     /// <summary>
     /// Gets or sets the lowest value the model may predict, or null for no limit.
     /// </summary>
-    /// <value>The lower bound, defaulting to null.</value>
+    /// <value>Null by default leaves the fit unbounded below, matching scikit-learn's <c>IsotonicRegression(y_min=None)</c>.</value>
     /// <remarks>
     /// <para><b>For Beginners:</b> When you fit probabilities, set this to 0 and <see cref="UpperBound"/> to 1.</para>
     /// </remarks>
@@ -36,7 +55,7 @@ public class IsotonicRegressionOptions : ModelOptions
     /// <summary>
     /// Gets or sets the highest value the model may predict, or null for no limit.
     /// </summary>
-    /// <value>The upper bound, defaulting to null.</value>
+    /// <value>Null by default leaves the fit unbounded above, matching scikit-learn's <c>IsotonicRegression(y_max=None)</c>.</value>
     /// <remarks>
     /// <para><b>For Beginners:</b> See <see cref="LowerBound"/>.</para>
     /// </remarks>
