@@ -112,6 +112,8 @@ public partial class Emotion2Vec<T> : AudioClassifierBase<T>, IEmotionRecognizer
     ?? new AdamWOptimizer<T, Tensor<T>, Tensor<T>>(this,
         new AiDotNet.Models.Options.AdamWOptimizerOptions<T, Tensor<T>, Tensor<T>>
         { InitialLearningRate = _options.LearningRate });
+        // Neither the paper nor released training code gives a clipping norm, so the gradients are not clipped.
+        MaxGradNorm = NumOps.Zero;
         base.SampleRate = _options.SampleRate;
         InitializeLayers();
     }
@@ -337,7 +339,7 @@ public partial class Emotion2Vec<T> : AudioClassifierBase<T>, IEmotionRecognizer
     public override Tensor<T> ForwardForTraining(Tensor<T> input)
     {
         ThrowIfDisposed();
-        return IsOnnxMode && OnnxEncoder is not null ? OnnxEncoder.Run(input) : Scores(input, training: true);
+        return IsOnnxMode && OnnxEncoder is not null ? OnnxEncoder.Run(input) : Scores(input, training: IsTrainingMode);
     }
 
     /// <inheritdoc />
