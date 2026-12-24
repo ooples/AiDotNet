@@ -110,6 +110,16 @@ public partial class LocallyWeightedRegression<T> : NonLinearRegressionBase<T>
     /// </summary>
     private const double MinimumStabilityStrength = 1e-6;
 
+    // Releases up to 0.237.1 added a small ridge to every local fit; their files say nothing about it.
+    private bool _addsStabilityRidge;
+
+    /// <inheritdoc />
+    protected override void RegisterState(AiDotNet.Models.ModelStateRegistry<T> state)
+    {
+        base.RegisterState(state);
+        state.ResetWhenAbsent("LocallyWeightedRegression._addsStabilityRidge", () => _addsStabilityRidge = true);
+    }
+
     /// <summary>
     /// Matrix containing the feature vectors of the training samples.
     /// </summary>
@@ -216,6 +226,7 @@ public partial class LocallyWeightedRegression<T> : NonLinearRegressionBase<T>
         // In LWR, we don't pre-compute a global model. Instead, we store the training data.
         _xTrain = x;
         _yTrain = y;
+        _addsStabilityRidge = false;
 
         // Nothing else to do. The scale of each local fit is decided per query point from the span,
         // in LocalBandwidth, which is where Cleveland and Devlin put it.
@@ -321,7 +332,16 @@ public partial class LocallyWeightedRegression<T> : NonLinearRegressionBase<T>
         // Solve the weighted least squares problem exactly. A ridge added "for stability" used to move every
         // prediction (by 0.04 on Diabetes against statsmodels' lowess); a near-singular neighbourhood -- the
         // tricube kernel zeroes many rows -- is handled by the minimum-norm least-squares fallback instead.
+        // A model saved by a release that added the ridge keeps it, so that its predictions do not change.
         var xTx = weightedX.Transpose().Multiply(weightedX);
+        if (_addsStabilityRidge)
+        {
+            T scale = NumOps.Divide(engine.Sum(engine.Abs(xTx.Diagonal())), NumOps.FromDouble(xTx.Rows));
+            T ridge = NumOps.Multiply(scale, NumOps.FromDouble(1e-6));
+            T minimum = NumOps.FromDouble(MinimumStabilityStrength);
+            xTx = RegressionEngineOps2.AddDiagonal(xTx, NumOps.LessThan(ridge, minimum) ? minimum : ridge);
+        }
+
         var xTy = weightedX.Transpose().Multiply(weightedY);
         Vector<T> coefficients;
         try

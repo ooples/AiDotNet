@@ -85,6 +85,18 @@ public partial class GeneticAlgorithmRegression<T> : RegressionBase<T>
     [FittedParameter]
     private IFullModel<T, Matrix<T>, Vector<T>>? _bestModel;
 
+    // Releases up to 0.237.1 evolved the intercept as the coefficient of a leading column of ones; their files say
+    // nothing about it.
+    private bool _bestModelReadsAColumnOfOnes;
+
+    /// <inheritdoc />
+    protected override void RegisterState(AiDotNet.Models.ModelStateRegistry<T> state)
+    {
+        base.RegisterState(state);
+        state.ResetWhenAbsent(
+            "GeneticAlgorithmRegression._bestModelReadsAColumnOfOnes", () => _bestModelReadsAColumnOfOnes = true);
+    }
+
     /// <summary>
     /// Initializes a new instance of the <see cref="GeneticAlgorithmRegression{T}"/> class.
     /// </summary>
@@ -294,6 +306,7 @@ public partial class GeneticAlgorithmRegression<T> : RegressionBase<T>
         mapped[columns] = intercept;
         _bestModel = new VectorModel<T>(new Vector<T>(columns))
             .WithParameters(new Vector<double>(mapped).AsTensor().Cast<T>().ToVector());
+        _bestModelReadsAColumnOfOnes = false;
         UpdateCoefficientsAndIntercept();
     }
 
@@ -398,7 +411,7 @@ public partial class GeneticAlgorithmRegression<T> : RegressionBase<T>
             return Vector<T>.Empty();
 
         // The model holds the caller-unit coefficients and intercept (zero without one)
-        return _bestModel.Predict(x);
+        return _bestModel.Predict(_bestModelReadsAColumnOfOnes && HasIntercept ? x.AddConstantColumn(NumOps.One) : x);
     }
 
     /// <summary>
