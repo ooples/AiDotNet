@@ -152,6 +152,7 @@ public partial class ARIMAModel<T> : TimeSeriesModelBase<T>, IRegressionErrorMod
         if (_regressionCoefficients.Length == 0 || !(_fitConstant || _fitLinear)) return 0.0;
         double first = NumOps.ToDouble(_regressionCoefficients[0]);
         // A regression constant is the mean of the series; with one difference the slope is the mean of the differences.
+        if (_fitLinear && _fitSeasonalD == 1) first *= _fitPeriod;
         return first * (1.0 - FittedForm().Product(
             ArimaEstimation.ToDoubles(_arCoefficients), ArimaEstimation.ToDoubles(_sarCoefficients), -1.0).Sum());
     }
@@ -501,6 +502,8 @@ public partial class ARIMAModel<T> : TimeSeriesModelBase<T>, IRegressionErrorMod
         // The autoregressive part is the product φ(L) Φ(L^s): every lag of it the input reaches, the value k steps
         // back being input[k - 1].
         if (input is null) throw new ArgumentNullException(nameof(input));
+        if (_trainingRegressors.Columns > 0 || (_fitLinear && _fitConstant))
+            throw new InvalidOperationException("A lag vector cannot supply the time or regressors required by this model. Call Predict instead.");
         double[] weights = FittedForm().Product(
             ArimaEstimation.ToDoubles(_arCoefficients), ArimaEstimation.ToDoubles(_sarCoefficients), -1.0);
         int[] lags = Enumerable.Range(1, weights.Length).Where(lag => weights[lag - 1] != 0.0).ToArray();

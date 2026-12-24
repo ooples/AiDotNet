@@ -303,7 +303,8 @@ public partial class ProphetModel<T, TInput, TOutput> : TimeSeriesModelBase<T>
                 $"This model needs the future values of its other inputs ({needed}), which a history does not give: call Predict with the time and those columns.");
         }
 
-        double[] times = Enumerable.Range(history.Length, steps).Select(step => design.Start + design.Spacing * step).ToArray();
+        double[] times = Enumerable.Range(history.Length, steps)
+            .Select(step => HasTimeAxis ? TimeAxisValueAt(step) : design.Start + design.Spacing * step).ToArray();
         return Guarded(Forecaster(design).Predict(design.Prepare(new[] { times })).Value);
     }
 
@@ -328,9 +329,12 @@ public partial class ProphetModel<T, TInput, TOutput> : TimeSeriesModelBase<T>
     // The threshold is the mean absolute error of the training rows plus the chosen number of its standard deviations.
     private void ComputeAnomalyThresholdFromTraining(Matrix<T> x, Vector<T> y)
     {
-        Vector<T> predictions = Predict(x);
-        // A missing value leaves a residual that is not a number.
-        double[] residuals = Array.FindAll(ArimaEstimation.ToDoubles((Vector<T>)Engine.Subtract(y, predictions)), residual => !double.IsNaN(residual));
+        double[] targets = ArimaEstimation.ToDoubles(y);
+        int[] kept = Enumerable.Range(0, targets.Length).Where(i => !double.IsNaN(targets[i])).ToArray();
+        var observed = new Matrix<T>(kept.Length, x.Columns);
+        for (int i = 0; i < kept.Length; i++) observed.SetRow(i, x.GetRow(kept[i]));
+        double[] predictions = ArimaEstimation.ToDoubles(Predict(observed));
+        double[] residuals = kept.Select((row, i) => targets[row] - predictions[i]).ToArray();
         (_residualMean, _residualStdDev) = AbsoluteResidualStatistics(ArimaEstimation.ToVector<T>(residuals));
         _anomalyThreshold = NumOps.Add(
             _residualMean, NumOps.Multiply(NumOps.FromDouble(_prophetOptions.AnomalyThresholdSigma), _residualStdDev));

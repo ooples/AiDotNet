@@ -60,6 +60,8 @@ internal static class SarimaxEstimation
         int count = form.Coefficients;
         var zero = new double[count];
         SarimaxLikelihood.Point white = At(likelihood, form, zero, out _);
+        if (double.IsNegativeInfinity(white.LogLikelihood) && unknowns == 0)
+            throw new InvalidOperationException("The initial SARIMAX likelihood could not be evaluated.");
         if (white.Regression.Length != unknowns)
         {
             throw new ArgumentException(
@@ -74,6 +76,8 @@ internal static class SarimaxEstimation
         }
 
         SarimaxLikelihood.Point point = At(likelihood, form, best, out SarimaxParameters fitted);
+        if (double.IsNegativeInfinity(point.LogLikelihood) || point.Regression.Length != unknowns)
+            throw new InvalidOperationException("The fitted SARIMAX likelihood could not be evaluated.");
         fitted.Regression = point.Regression.Take(regressors.Length).ToArray();
         for (int k = 0; k < interceptPowers.Length; k++)
         {

@@ -515,6 +515,8 @@ public partial class SARIMAModel<T> : TimeSeriesModelBase<T>, IRegressionErrorMo
         }
 
         // The regular and seasonal polynomials multiply, so the lags reach to p + sP and the errors to q + sQ.
+        if (_trainingRegressors.Columns > 0 || _fitLinear)
+            throw new InvalidOperationException("A lag vector cannot supply the time or regressors required by this model. Call Predict instead.");
         SarimaxForm form = FittedForm();
         int lags = form.P + form.SeasonalP * form.Period;
         int errors = form.Q + form.SeasonalQ * form.Period;

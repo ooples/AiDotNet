@@ -467,6 +467,8 @@ public partial class ExponentialSmoothingModel<T> : TimeSeriesModelBase<T>
 
         double[] values = ArimaEstimation.ToDoubles(history);
         EnsureFinite(values, nameof(history));
+        if (EsOptions.TrendComponent == TrendComponent.Multiplicative) EnsurePositive(values, "A multiplicative trend", nameof(history));
+        if (EsOptions.Seasonality == SeasonalComponent.Multiplicative) EnsurePositive(values, "A multiplicative season", nameof(history));
         if (EsOptions.UseBoxCox) EnsurePositive(values, "The Box-Cox transform", nameof(history));
         HoltWintersForm form = Form(_additiveSeasonal);
         double[] transformed = Transformed(values);

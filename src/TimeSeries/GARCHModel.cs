@@ -1055,8 +1055,10 @@ public partial class GARCHModel<T> : TimeSeriesModelBase<T>
         _residuals = (Vector<T>)Engine.Subtract(y, meanPredictions);
 
         // A mean with differencing does not know the level the series starts from: that is no shock to its variance.
-        int startUp = _meanModel is TimeSeriesModelBase<T> mean ? Math.Min(mean.StartUpRows, _residuals.Length) : 0;
-        _residuals.AsWritableSpan().Slice(0, startUp).Fill(NumOps.Zero);
+        int startUp = _meanModel is TimeSeriesModelBase<T> mean ? mean.StartUpRows : 0;
+        if (_residuals.Length <= startUp)
+            throw new ArgumentException("The mean model's startup period leaves no residuals for estimating variance.", nameof(y));
+        if (startUp > 0) _residuals = new Vector<T>(_residuals.AsWritableSpan().Slice(startUp).ToArray());
 
         // Step 3: Initialize GARCH parameters
         InitializeParameters();
@@ -1126,6 +1128,7 @@ public partial class GARCHModel<T> : TimeSeriesModelBase<T>
     public override T PredictSingle(Vector<T> input)
     {
         // Make sure we have some volatility estimate to work with
+        if (input is null) throw new ArgumentNullException(nameof(input));
         EnsureFitted();
 
         // Get the mean prediction from the mean model

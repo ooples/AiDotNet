@@ -98,6 +98,7 @@ internal static class DynamicRegressionEstimation
         double mean = 0.0;
         for (int round = 0; round < MaxAlternations; round++)
         {
+            double previousMean = mean;
             var before = (double[])slopes.Clone();
             double[][] whitened = Array.ConvertAll(x, column => Whitened(errors, column));
             double[]? whiteOnes = withMean ? Whitened(errors, ones) : null;
@@ -113,10 +114,10 @@ internal static class DynamicRegressionEstimation
             SarimaxParameters fitted = SarimaxEstimation.Fit(
                 form, rest, Array.Empty<double[]>(), Array.Empty<int>(), maxIterations, tolerance, cancellation);
             errors = new SarimaxParameters(stationary) { Ar = fitted.Ar, Ma = fitted.Ma, Variance = fitted.Variance };
-            double moved = 0.0;
+            double moved = whiteOnes is null ? 0.0 : Math.Abs(mean - previousMean) * Norm(whiteOnes);
             for (int k = 0; k < slopes.Length; k++) moved = Math.Max(moved, Math.Abs(slopes[k] - before[k]) * Norm(whitened[k]));
             if (form.Coefficients == 0 || cancellation.IsCancellationRequested) break;
-            if (moved <= 1e-10 * Math.Sqrt(y.Length * Math.Max(fitted.Variance, 1e-300))) break;
+            if (round > 0 && moved <= 1e-10 * Math.Sqrt(y.Length * Math.Max(fitted.Variance, 1e-300))) break;
         }
 
         return (mean, slopes, errors);

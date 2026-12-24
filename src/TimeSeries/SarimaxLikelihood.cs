@@ -10,17 +10,18 @@ namespace AiDotNet.TimeSeries;
 /// per observation, so a season of hundreds of steps stays affordable. The state form is Harvey's, as in statsmodels.
 /// </para>
 /// <para>
-/// A missing observation is an unknown added to the regression: a column that is 1 at its time. Integrating it out turns
-/// the likelihood of the completed series into the exact one of the observed values, through the determinant of those
-/// columns (Gómez, Maravall and Peña 1999).
+/// With gaps the exact diffuse Kalman filter advances past unobserved rows without allocating a design column per gap.
 /// </para>
 /// </remarks>
 internal sealed class SarimaxLikelihood
 {
     private readonly SarimaxForm _form;
-    private readonly int _rows, _missing, _regressors;
+    private readonly int _rows, _regressors;
+    private readonly Dictionary<int, (double[] Gain, double Variance)>? _levels;
+    private readonly double[] _series;
+    private readonly double[][] _inputs;
 
-    // One row per time: the missing-value columns, the regressors, then the series. Differenced.
+    // Differenced regressors and response for the complete-data fast path.
     private readonly double[] _data;
     private readonly int _columns;
 
@@ -36,13 +37,20 @@ internal sealed class SarimaxLikelihood
     internal SarimaxLikelihood(SarimaxForm form, double[] series, double[][] regressors, int[] interceptPowers)
     {
         _form = form;
-        int[] gaps = Enumerable.Range(0, series.Length).Where(t => double.IsNaN(series[t])).ToArray();
-        _missing = gaps.Length;
+        _series = series;
+        _inputs = regressors;
         _regressors = regressors.Length + interceptPowers.Length;
-        _rows = Math.Max(series.Length - form.Degree, 0);
-        _columns = _missing + _regressors + 1;
-        _data = new double[_rows * _columns];
+        _columns = _regressors + 1;
         _interceptPower = Enumerable.Repeat(-1, regressors.Length).Concat(interceptPowers).ToArray();
+        if (Array.Exists(series, double.IsNaN))
+        {
+            _levels = SarimaxFilter.InitialLevels(form, series);
+            _rows = series.Count(value => !double.IsNaN(value)) - _levels.Count;
+            _data = Array.Empty<double>();
+            return;
+        }
+        _rows = Math.Max(series.Length - form.Degree, 0);
+        _data = new double[_rows * _columns];
 
         void Put(int column, double[] values)
         {
@@ -50,19 +58,12 @@ internal sealed class SarimaxLikelihood
             for (int t = 0; t < _rows; t++) _data[t * _columns + column] = differenced[t];
         }
 
-        for (int k = 0; k < gaps.Length; k++)
-        {
-            var unit = new double[series.Length];
-            unit[gaps[k]] = 1.0;
-            Put(k, unit);
-        }
-
-        for (int k = 0; k < regressors.Length; k++) Put(_missing + k, regressors[k]);
-        Put(_columns - 1, Array.ConvertAll(series, value => double.IsNaN(value) ? 0.0 : value));
+        for (int k = 0; k < regressors.Length; k++) Put(k, regressors[k]);
+        Put(_columns - 1, series);
     }
 
     /// <summary>The number of observed values the likelihood is over.</summary>
-    internal int Observed => _rows - _missing;
+    internal int Observed => _rows;
 
     /// <summary>The outcome of one evaluation.</summary>
     internal struct Point
@@ -185,6 +186,12 @@ internal sealed class SarimaxLikelihood
         for (int i = 1; i < r; i++) impulse[i] = ma[i - 1];
         double[]? gain = StationaryColumn(ar, impulse);
         if (gain is null) return failed;
+        if (_levels is not null)
+        {
+            var observed = new double[_rows * columns];
+            double determinant = SarimaxFilter.WhitenObserved(_form, ar, ma, _series, _inputs, _interceptPower, _levels, observed);
+            return double.IsNaN(determinant) ? failed : Regress(observed, determinant);
+        }
 
         double[] data = _data;
         for (int k = 0; k < _regressors; k++)
@@ -192,7 +199,7 @@ internal sealed class SarimaxLikelihood
             if (_interceptPower[k] < 0) continue;
             if (ReferenceEquals(data, _data)) data = (double[])_data.Clone();
             double[] response = InterceptResponse(ar, _interceptPower[k]);
-            for (int t = 0; t < _rows; t++) data[t * columns + _missing + k] = response[t];
+            for (int t = 0; t < _rows; t++) data[t * columns + k] = response[t];
         }
 
         // Chandrasekhar: the predicted covariance starts stationary, so each update of it has rank one.
@@ -240,8 +247,7 @@ internal sealed class SarimaxLikelihood
         return Regress(standard, logs);
     }
 
-    // Least squares of the standardised series on the standardised columns, by modified Gram-Schmidt. The missing-value
-    // columns come first, so the diagonal of the triangular factor gives their determinant on its own.
+    // Least squares of the standardised series on the standardised columns, by modified Gram-Schmidt.
     private Point Regress(double[] z, double logs)
     {
         int columns = _columns, k = columns - 1;
@@ -280,7 +286,6 @@ internal sealed class SarimaxLikelihood
             solution[j] = sum / upper[j, j];
         }
 
-        for (int j = 0; j < _missing; j++) logs += 2.0 * Math.Log(upper[j, j]);
         double variance = upper[k, k] * upper[k, k] / Observed;
         double likelihood = -0.5 * (Observed * (Math.Log(2.0 * Math.PI) + 1.0 + Math.Log(variance)) + logs);
         return new Point
@@ -288,7 +293,7 @@ internal sealed class SarimaxLikelihood
             // A series the regression explains without error has no likelihood to maximise: its density is unbounded.
             LogLikelihood = variance == 0.0 ? double.PositiveInfinity : double.IsNaN(likelihood) ? double.NegativeInfinity : likelihood,
             Variance = variance,
-            Regression = solution.Skip(_missing).ToArray(),
+            Regression = solution,
         };
     }
 }

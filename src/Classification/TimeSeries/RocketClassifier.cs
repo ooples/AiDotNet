@@ -252,7 +252,7 @@ public partial class RocketClassifier<T> : ClassifierBase<T>, ITimeSeriesClassif
         // A model saved by 0.237.1 or earlier after Train(Matrix, Vector): its head has one weight per time step, not two per
         // kernel.
         EnsureKernels();
-        if (NumFeatures != 2 * _kernels.Count)
+        if (NumFeatures != 2 * _kernels.Count * NumChannels)
         {
             return RidgeClassifierCv<T>.PredictTimeSteps(sequences, _internalWeights, ClassLabels ?? ClassIndexLabels(), NumFeatures);
         }
