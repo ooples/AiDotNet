@@ -252,27 +252,16 @@ public partial class GenerativeAdversarialNetwork<T> : ImageGeneratorModelLayout
     /// <summary>
     /// Gets or sets whether feature matching is enabled for generator training.
     /// </summary>
-    /// <value>True if feature matching should be used; false otherwise.</value>
+    /// <value><c>true</c> to enable feature matching. The default is <c>false</c>.</value>
     /// <remarks>
-    /// <para>
-    /// Feature matching is a technique from Salimans et al. (2016) that helps stabilize GAN training
-    /// and prevent mode collapse. Instead of training the generator to fool the discriminator directly,
-    /// it trains the generator to match the statistics of real data features at intermediate layers
-    /// of the discriminator.
-    /// </para>
-    /// <para><b>For Beginners:</b> This enables a more stable way of training the generator.
-    ///
-    /// Instead of just trying to fool the discriminator:
-    /// - The generator learns to match the internal patterns of real images
-    /// - This helps create more diverse and realistic outputs
-    /// - It reduces the risk of mode collapse (generating the same image repeatedly)
-    /// - Training tends to be more stable with this enabled
-    /// </para>
-    /// <para><b>Important:</b> When enabled, batches are stored but ComputeFeatureMatchingLoss()
-    /// must be manually called and added to the generator loss in your training loop.
-    /// The base Train() method does not automatically integrate this loss.
-    /// See ComputeFeatureMatchingLoss() documentation for integration examples.
-    /// </para>
+    /// <para>When this setting and <see cref="UseAuxiliaryLoss"/> are both enabled, the generator
+    /// training step automatically adds the feature-matching term to the adversarial loss.
+    /// It scales this term by <see cref="FeatureMatchingWeight"/> and <see cref="AuxiliaryLossWeight"/>.
+    /// Use <see cref="ComputeFeatureMatchingLoss"/> for diagnostics. Adding its result to the training
+    /// loss would count feature matching twice.</para>
+    /// <para><b>For Beginners</b> Feature matching (Salimans et al., 2016) compares the average patterns
+    /// the discriminator sees in real and generated samples. This gives the generator another way to
+    /// improve even when the discriminator can easily tell the two batches apart.</para>
     /// </remarks>
     public bool UseFeatureMatching { get; set; } = false;
 
@@ -458,15 +447,24 @@ public partial class GenerativeAdversarialNetwork<T> : ImageGeneratorModelLayout
     }
 
     /// <summary>
-    /// Gets or sets whether to use auxiliary losses (gradient penalty, feature matching) during training.
-    /// Default is true for improved training stability.
+    /// Gets or sets whether training applies the enabled auxiliary losses.
     /// </summary>
+    /// <value>The default is <c>true</c>. Enable gradient penalty and feature matching separately
+    /// with <see cref="EnableGradientPenalty(bool)"/> and <see cref="UseFeatureMatching"/>.</value>
     public bool UseAuxiliaryLoss { get; set; } = true;
 
     /// <summary>
-    /// Gets or sets the weight for auxiliary losses (gradient penalty, feature matching).
-    /// Default is 10.0 for gradient penalty (standard for WGAN-GP).
+    /// Gets or sets the shared multiplier for gradient penalty and feature matching during training.
     /// </summary>
+    /// <value>The default is 1.</value>
+    /// <remarks>
+    /// <para>The discriminator multiplies this value by the coefficient configured with
+    /// <see cref="EnableGradientPenalty(bool, double)"/> (default 10). The generator multiplies it
+    /// by <see cref="FeatureMatchingWeight"/> (default 1).</para>
+    /// <para><b>For Beginners</b> With both losses enabled and their individual weights unchanged,
+    /// setting this multiplier to 0.5 gives a gradient penalty weight of 5 and a feature matching
+    /// weight of 0.5.</para>
+    /// </remarks>
     public T AuxiliaryLossWeight { get; set; }
 
     /// <summary>
@@ -1523,8 +1521,8 @@ public partial class GenerativeAdversarialNetwork<T> : ImageGeneratorModelLayout
     /// <param name="enable">Whether to enable feature matching.</param>
     /// <remarks>
     /// <para>
-    /// Feature matching encourages the generator to match the statistics of intermediate layer activations
-    /// of real data, rather than directly maximizing the discriminator output. This can improve training stability.
+    /// Sets <see cref="UseFeatureMatching"/>. When <see cref="UseAuxiliaryLoss"/> is also enabled,
+    /// training adds the feature-matching term to the generator's adversarial loss.
     /// </para>
     /// <para><b>For Beginners:</b> This helps the generator create more realistic data.
     ///
@@ -1543,8 +1541,11 @@ public partial class GenerativeAdversarialNetwork<T> : ImageGeneratorModelLayout
     /// <summary>
     /// Computes the auxiliary loss for the GAN, which includes gradient penalty and feature matching losses.
     /// </summary>
-    /// <returns>The total auxiliary loss value.</returns>
+    /// <returns>The sum of the enabled terms for the last stored batch, or zero when
+    /// <see cref="UseAuxiliaryLoss"/> is disabled or no batch has been stored.</returns>
     /// <remarks>
+    /// <para>This diagnostic includes each term's individual weight and excludes the shared
+    /// <see cref="AuxiliaryLossWeight"/>. Training applies each term in its own network's step.</para>
     /// <para>
     /// This method computes auxiliary losses that improve GAN training stability:
     /// - Gradient Penalty (WGAN-GP): Penalizes deviations from gradient norm of 1
@@ -1781,8 +1782,9 @@ public partial class GenerativeAdversarialNetwork<T> : ImageGeneratorModelLayout
     /// <param name="lambda">The weight of the penalty; 10 in the paper.</param>
     /// <returns>The weighted penalty.</returns>
     /// <remarks>
-    /// The discriminator's own step includes this term after <see cref="EnableGradientPenalty(bool, double)"/>; this method
-    /// only reports it, for the discriminator as it is now.
+    /// Training includes the penalty in the discriminator step when both the penalty and
+    /// <see cref="UseAuxiliaryLoss"/> are enabled. This diagnostic uses the current discriminator
+    /// and the supplied <paramref name="lambda"/>, excluding the shared <see cref="AuxiliaryLossWeight"/>.
     /// <para><b>For Beginners:</b> It measures how abruptly the discriminator changes its mind between a real and a generated
     /// image. Keeping that change even makes training steadier.</para>
     /// </remarks>
@@ -1805,10 +1807,11 @@ public partial class GenerativeAdversarialNetwork<T> : ImageGeneratorModelLayout
     /// The feature-matching loss of the last training batch: the mean squared distance between the discriminator's mean
     /// features of the real and the generated images, times <see cref="FeatureMatchingWeight"/>.
     /// </summary>
-    /// <returns>The loss, or zero before the first training step with feature matching.</returns>
+    /// <returns>The loss, or zero if no batch has been stored.</returns>
     /// <remarks>
-    /// The generator's own step includes this term when <see cref="UseFeatureMatching"/> is on; this method only reports it,
-    /// for the discriminator as it is now.
+    /// Training includes this term in the generator step when <see cref="UseFeatureMatching"/> and
+    /// <see cref="UseAuxiliaryLoss"/> are both enabled. This diagnostic uses the current discriminator
+    /// and excludes the shared <see cref="AuxiliaryLossWeight"/>.
     /// <para><b>For Beginners:</b> It tells you how far the "typical" generated image still is from the typical real one,
     /// seen through the discriminator's eyes.</para>
     /// </remarks>
