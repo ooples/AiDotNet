@@ -196,12 +196,15 @@ public partial class DDPGAgent<T> : ContinuousOffPolicyAgentBase<T>
 
         T criticLoss = TrainCritic(_critic, stateActions, targets, sample.Weights, _options.CriticLossFunction);
         T actorLoss = TrainActorThroughCritic(_actor, _critic, sample.States);
-        if (TargetsFollow(CompletedUpdates + 1))
+        return NumOps.Add(criticLoss, actorLoss);
+    }
+
+    private protected override void AfterUpdate(long updates)
+    {
+        if (TargetsFollow(updates))
         {
             FollowOnline(_actor, _targetActor);
             FollowOnline(_critic, _targetCritic);
         }
-
-        return NumOps.Add(criticLoss, actorLoss);
     }
 }

@@ -217,13 +217,16 @@ public partial class CQLAgent<T> : ContinuousOffPolicyAgentBase<T>
         T criticLoss = NumOps.Add(
             TrainConservativeCritic(_critic1, rows, densities, targets, sample.Weights, scale),
             TrainConservativeCritic(_critic2, rows, densities, targets, sample.Weights, scale));
-        if (TargetsFollow(CompletedUpdates + 1))
+        return NumOps.Add(criticLoss, policyLoss);
+    }
+
+    private protected override void AfterUpdate(long updates)
+    {
+        if (TargetsFollow(updates))
         {
             FollowOnline(_critic1, _targetCritic1);
             FollowOnline(_critic2, _targetCritic2);
         }
-
-        return NumOps.Add(criticLoss, policyLoss);
     }
 
     private int ProposalsPerState => 3 * _options.CQLNumActions;

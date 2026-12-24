@@ -298,7 +298,8 @@ internal sealed class TapeTrainingStepper<T>
         => EagerStep(request, owner: null);
 
     /// <summary>Forward, loss and backward on the tape with explicit owner context for distributed/mixed-precision coordination.</summary>
-    internal static T EagerStep(FusedTrainingStepRequest<T> request, object? owner)
+    internal static T EagerStep(FusedTrainingStepRequest<T> request, object? owner,
+        NeuralNetworks.TapeReachabilityProbe<T>? probe = null)
     {
         Guard.NotNull(request);
         using var replay = request.BeginEagerRetry();
@@ -319,6 +320,16 @@ internal sealed class TapeTrainingStepper<T>
             new EagerStepHooks
             {
                 Owner = owner,
+                // EagerTapeStep filters these observations back to trained parameters before any
+                // gradient publication, regularization, clipping or update.
+                GradientSources = probe is null ? null : parameters =>
+                {
+                    var sources = new List<Tensor<T>>(parameters.Count + probe.Requested.Count);
+                    sources.AddRange(parameters);
+                    sources.AddRange(probe.Requested);
+                    return sources;
+                },
+                OnTapeGradients = probe is null ? null : all => probe.Record(owner!, all),
                 // The tape's gradients, which the clip below rewrites in place: never a plan's referenced buffers.
                 OnGradients = request.OnEagerGradients ?? request.OnGradients,
                 // The fused plan adds the optimizer's L2 on the same side of its clip; the eager step it falls back to

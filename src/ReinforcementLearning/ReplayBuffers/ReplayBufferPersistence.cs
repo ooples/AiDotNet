@@ -59,8 +59,7 @@ internal static class ReplayBufferPersistence
                         throw new InvalidDataException("The saved replay configuration does not match this agent.");
                     if (target is PrioritizedReplayBuffer<T> prioritized && layout[5] == Prioritized)
                     {
-                        prioritized.SetAlpha(priorities[0]);
-                        prioritized.Restore(entries, layout[0], priorities[1]);
+                        prioritized.Restore(entries, layout[0], priorities[1], priorities[0]);
                     }
                     else if (target is UniformReplayBuffer<T, Vector<T>, Vector<T>> uniform
                         && layout[5] == (uniform.SampleWithReplacement ? WithReplacement : Uniform))
