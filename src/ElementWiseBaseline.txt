@@ -997,6 +997,7 @@
 1	ADNELEM001|AiDotNet.ReinforcementLearning.Agents.TabularQLearning.TabularQLearningAgent<T>.VectorToStateKey(AiDotNet.Tensors.LinearAlgebra.Vector<T>)
 2	ADNELEM001|AiDotNet.ReinforcementLearning.Agents.TRPO.TRPOAgent<T>.ArgMax(AiDotNet.Tensors.LinearAlgebra.Vector<T>)
 6	ADNELEM001|AiDotNet.ReinforcementLearning.Agents.TRPO.TRPOAgent<T>.ComputeAdvantages()
+2	ADNELEM001|AiDotNet.ReinforcementLearning.Agents.TRPO.TRPOAgent<T>.ComputeGradients(AiDotNet.Tensors.LinearAlgebra.Vector<T>, AiDotNet.Tensors.LinearAlgebra.Vector<T>, AiDotNet.Interfaces.ILossFunction<T>?)
 1	ADNELEM001|AiDotNet.ReinforcementLearning.Agents.TRPO.TRPOAgent<T>.Distribution(AiDotNet.Tensors.LinearAlgebra.Tensor<T>)
 1	ADNELEM001|AiDotNet.ReinforcementLearning.Agents.TRPO.TRPOAgent<T>.FitBaseline(AiDotNet.Tensors.LinearAlgebra.Tensor<T>, double[])
 1	ADNELEM001|AiDotNet.ReinforcementLearning.Agents.TRPO.TRPOAgent<T>.LogProbability(double[], double[], AiDotNet.Tensors.LinearAlgebra.Vector<T>)
