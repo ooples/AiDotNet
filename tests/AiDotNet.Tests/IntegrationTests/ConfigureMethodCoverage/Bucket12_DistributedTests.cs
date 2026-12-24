@@ -140,58 +140,25 @@ public class Bucket12_DistributedTests : ConfigureMethodTestBase
     }
 
     /// <summary>
-    /// ConfigurePipelineParallelism — verifies the configured pipeline
-    /// strategy reaches the distributed wrap switch when paired with
-    /// <see cref="DistributedStrategy.PipelineParallel"/>.
+    /// Pipeline parallel training does not give the model one process would train, so the build refuses it before it
+    /// changes any weight.
     /// </summary>
     [Fact]
     [Trait("category", "integration-configure-method")]
-    public async Task ConfigurePipelineParallelism_WithDistributedBackend_RoutesToPipelineParallelBranch()
+    public async Task ConfigurePipelineParallelism_WithDistributedBackend_IsRefused()
     {
         var (features, labels) = MakeMemorizationSet();
-        var loader = MakeCanaryLoader(features, labels);
-        var model = MakeCanaryModel();
-
         var backend = new InMemoryCommunicationBackend<float>(rank: 0, worldSize: 1, DistributedEnvironmentId);
         OwnCommunicationBackend(backend);
 
         var builder = new AiModelBuilder<float, Tensor<float>, Tensor<float>>();
-        builder.ConfigureModel(model);
-        builder.ConfigureDataLoader(loader);
+        builder.ConfigureModel(MakeCanaryModel());
+        builder.ConfigureDataLoader(MakeCanaryLoader(features, labels));
         builder.ConfigurePipelineParallelism(microBatchCount: 1);
         builder.ConfigureDistributedTraining(backend, DistributedStrategy.PipelineParallel);
 
-        AiModelResult<float, Tensor<float>, Tensor<float>>? result = null;
-        System.Exception? buildException = null;
-        try
-        {
-            result = await builder.BuildAsync();
-        }
-        catch (System.Exception ex)
-        {
-            buildException = ex;
-        }
-
-        // Observable side-effect: with PipelineParallel strategy + a
-        // backend, the dispatch switch at AiModelBuilder.cs:2612
-        // constructs a PipelineParallelModel wrapper synchronously
-        // BEFORE the optimizer runs. Verify either the wrap survived
-        // to result.Model, OR the build failure originated from inside
-        // the pipeline-parallel code path (which still proves the
-        // routing fired).
-        if (result != null)
-        {
-            Assert.IsAssignableFrom<IShardedModel<float, Tensor<float>, Tensor<float>>>(result.Model);
-        }
-        else
-        {
-            var failure = buildException ?? throw new InvalidOperationException("Build produced neither a result nor an exception.");
-            Assert.True(
-                IsExceptionFromNamespace(failure, "AiDotNet.DistributedTraining"),
-                $"ConfigurePipelineParallelism build failed, but the failure did not originate inside " +
-                $"the AiDotNet.DistributedTraining namespace. Stored-but-not-consumed regression likely. " +
-                $"Original failure: {failure}");
-        }
+        var error = await Assert.ThrowsAsync<NotSupportedException>(() => builder.BuildAsync());
+        Assert.Contains(nameof(DistributedStrategy.PipelineParallel), error.Message);
     }
 
     /// <summary>
