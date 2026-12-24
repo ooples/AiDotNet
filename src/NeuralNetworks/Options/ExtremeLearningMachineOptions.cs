@@ -15,7 +15,7 @@ public class ExtremeLearningMachineOptions : NeuralNetworkOptions
     /// form of Huang et al. 2012. Releases up to 0.237.1 always used 0.01; models they saved keep it when trained again.</para>
     /// <para><b>For Beginners:</b> A larger value keeps the learned weights smaller, which helps with noisy data.</para>
     /// </remarks>
-    public double Regularization { get; set; };
+    public double Regularization { get; set; }
 
     /// <summary>
     /// Throws when a value on this instance cannot produce a working model.
