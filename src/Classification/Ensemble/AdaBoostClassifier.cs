@@ -76,6 +76,12 @@ public partial class AdaBoostClassifier<T> : EnsembleClassifierBase<T>
     private Vector<T>? _estimatorWeights;
 
     /// <summary>
+    /// True for a model saved by 0.236.1 or earlier: whatever its algorithm setting, every stump casts one weighted vote,
+    /// and the probabilities are the shares of the votes.
+    /// </summary>
+    private bool _countsVotes;
+
+    /// <summary>
     /// Random number generator.
     /// </summary>
     private Random? _random;
@@ -119,6 +125,7 @@ public partial class AdaBoostClassifier<T> : EnsembleClassifierBase<T>
             : RandomHelper.CreateSeededRandom(42);
 
         Estimators.Clear();
+        _countsVotes = false;
         int n = x.Rows, classes = NumClasses;
         bool real = Options.Algorithm == AdaBoostAlgorithm.SAMME_R;
         var classIndex = ClassIndexOf(y);
@@ -284,6 +291,7 @@ public partial class AdaBoostClassifier<T> : EnsembleClassifierBase<T>
 
         // softmax(decision / (K - 1)), scikit-learn's AdaBoost probabilities (with K = 2 the same as its binary form).
         var decision = ComputeDecision(input);
+        if (_countsVotes) return decision.ToMatrix();
         if (NumClasses == 1)
         {
             var ones = new Tensor<T>(new[] { input.Rows, 1 });
@@ -302,6 +310,7 @@ public partial class AdaBoostClassifier<T> : EnsembleClassifierBase<T>
     [AiDotNet.Attributes.ScalarKernel("Per-stump vote accumulation in double over a handful of classes.")]
     private Tensor<T> ComputeDecision(Matrix<T> input)
     {
+        if (_countsVotes) return VoteShares(input);
         var weights = _estimatorWeights ?? throw new InvalidOperationException("Model has not been trained.");
         int n = input.Rows, classes = NumClasses, count = Estimators.Count;
         bool real = Options.Algorithm == AdaBoostAlgorithm.SAMME_R;
@@ -337,6 +346,38 @@ public partial class AdaBoostClassifier<T> : EnsembleClassifierBase<T>
             for (int c = 0; c < classes; c++)
                 result[i * classes + c] = NumOps.FromDouble(scale > 0 ? decision[i, c] / scale : 0.0);
         return new Tensor<T>(result, new[] { n, classes });
+    }
+
+    // Each class's share of the stumps' weighted votes; equal shares when no stump carries weight.
+    private Tensor<T> VoteShares(Matrix<T> input)
+    {
+        var weights = (_estimatorWeights ?? throw new InvalidOperationException("Model has not been trained."))
+            .GetSubVector(0, Estimators.Count);
+        T total = Engine.TensorSum(Engine.TensorAbs(weights.AsTensor()));
+        var votes = new Tensor<T>(new[] { input.Rows, NumClasses });
+        if (!NumOps.GreaterThan(total, NumOps.Zero))
+        {
+            Engine.TensorFill(votes, NumOps.Divide(NumOps.One, NumOps.FromDouble(NumClasses)));
+            return votes;
+        }
+
+        for (int m = 0; m < Estimators.Count; m++)
+        {
+            votes = Engine.TensorAdd(votes,
+                Engine.TensorMultiplyScalar(ClassMembership(Estimators[m].Predict(input)), weights[m]));
+        }
+
+        return Engine.TensorClampMin(Engine.TensorDivideScalar(votes, total), NumOps.Zero);
+    }
+
+    /// <inheritdoc/>
+    protected override void RegisterState(AiDotNet.Models.ModelStateRegistry<T> state)
+    {
+        base.RegisterState(state);
+        state.DeclareLayoutVersion("AdaBoostClassifier.$votes", 1, saved =>
+        {
+            if (saved < 1) _countsVotes = true;
+        });
     }
 
     /// <inheritdoc/>

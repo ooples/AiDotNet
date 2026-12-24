@@ -1,3 +1,7 @@
+using System.IO;
+using System.IO.Compression;
+using AiDotNet.Classification.Boosting;
+using AiDotNet.Classification.Ensemble;
 using AiDotNet.Enums;
 using AiDotNet.Helpers;
 using AiDotNet.Interfaces;
@@ -160,7 +164,7 @@ public class TreeRegressionReferenceTests
 
     [Theory]
     [MemberData(nameof(SavedModels))]
-    public void Model_saved_by_an_earlier_version_is_refused_with_the_reason(string kind)
+    public void Payload_without_header_or_state_is_refused_with_the_reason(string kind)
     {
         var (x, y) = Data("plain_data");
         ITreeBasedRegression<double> model = kind == "tree" ? new DecisionTreeRegression<double>() : CreateEnsemble(kind);
@@ -186,6 +190,171 @@ public class TreeRegressionReferenceTests
 
         // The refused load left the fitted model as it was.
         Assert.Equal(expected, model.Predict(x).ToArray());
+    }
+
+    // Explainable boosting models with pairs load, but do not predict: see their own test.
+    public static IEnumerable<object[]> ReleasedModels(bool refused) => Reference.Value.Released.Keys
+        .Where(name => !name.EndsWith("/pairs", StringComparison.Ordinal) && RefusedReleasedModels.Contains(name) == refused).Select(name => new object[] { name });
+
+    // Their scores were wrong in 0.236.1, or the file lacks what the right ones need.
+    private static readonly string[] RefusedReleasedModels =
+    {
+        "DeepHit", "DeepSurv", "GradientBoostingClassifier/three classes", "QuantileRegressionForests",
+    };
+
+    /// <summary>Files written with the published 0.236.1 package predict as they did there, also after saving again.</summary>
+    [Theory]
+    [MemberData(nameof(ReleasedModels), false)]
+    public void Model_saved_by_0_236_1_predicts_as_it_did(string name)
+    {
+        var saved = Reference.Value.Released[name];
+        var x = ReleasedInputs();
+        var loaded = CreateReleased(name);
+        loaded.Deserialize(Unzip(saved.File));
+
+        AssertClose(saved.Expected, loaded.Predict(x), 1e-9, "loaded");
+        AssertClose(saved.Expected, loaded.Clone().Predict(x), 1e-9, "copied");
+        var again = CreateReleased(name);
+        again.Deserialize(loaded.Serialize());
+        AssertClose(saved.Expected, again.Predict(x), 1e-9, "saved again");
+    }
+
+    /// <summary>A load over a trained model leaves nothing of that model behind, and the loaded one can be trained again.</summary>
+    [Theory]
+    [MemberData(nameof(ReleasedModels), false)]
+    public void Model_saved_by_0_236_1_replaces_a_trained_model_and_trains_again(string name)
+    {
+        var saved = Reference.Value.Released[name];
+        var x = ReleasedInputs();
+        bool classifies = name.Contains("Classifier");
+        var y = new Vector<double>(Enumerable.Range(0, x.Rows).Select(i => classifies ? (x[i, 0] > x[i, 1] ? 1 : 0) : x[i, 0] - x[i, 1]).ToArray());
+        var model = CreateReleased(name);
+        model.Train(x, y);
+        model.Deserialize(Unzip(saved.File));
+        AssertClose(saved.Expected, model.Predict(x), 1e-9, "loaded over a trained model");
+
+        model.Train(x, y);
+        double[] retrained = model.Predict(x).ToArray();
+        var copy = CreateReleased(name);
+        copy.Deserialize(model.Serialize());
+        Assert.Equal(retrained, copy.Predict(x).ToArray());
+        Assert.NotEqual(saved.Expected, retrained);
+    }
+
+    [Theory]
+    [MemberData(nameof(ReleasedModels), true)]
+    public void Model_saved_by_0_236_1_that_cannot_predict_right_is_refused_with_the_reason(string name)
+    {
+        var error = Assert.Throws<InvalidDataException>(
+            () => CreateReleased(name).Deserialize(Unzip(Reference.Value.Released[name].File)));
+        Assert.Contains("saved by an earlier AiDotNet version", error.Message);
+        Assert.Contains("Train the model again", error.Message);
+    }
+
+    /// <summary>The release gave distributions of the standardized targets; only the point predictions were right.</summary>
+    [Fact]
+    public async Task NGBoost_saved_by_0_236_1_refuses_distributions_until_trained_again()
+    {
+        var x = ReleasedInputs();
+        var model = new NGBoostRegression<double>(new NGBoostRegressionOptions<double> { NumberOfIterations = 3 });
+        model.Deserialize(Unzip(Reference.Value.Released["NGBoostRegression"].File));
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(() => model.PredictDistributionsAsync(x));
+        Assert.Contains("Train the model again", error.Message);
+
+        model.Train(x, new Vector<double>(Enumerable.Range(0, x.Rows).Select(i => x[i, 0] - x[i, 1]).ToArray()));
+        Assert.Equal(x.Rows, (await model.PredictDistributionsAsync(x)).Length);
+    }
+
+    /// <summary>
+    /// Both explainable boosting models of 0.236.1 left their pairs out of the file. They load, also when saved again, but
+    /// neither predict nor explain until they are trained again.
+    /// </summary>
+    [Theory]
+    [InlineData("ExplainableBoostingClassifier/pairs")]
+    [InlineData("ExplainableBoostingMachineRegression/pairs")]
+    public void Explainable_boosting_saved_by_0_236_1_without_its_pairs_answers_only_after_training_again(string name)
+    {
+        var x = ReleasedInputs();
+        bool classifies = name.Contains("Classifier");
+        void Explain(IFullModel<double, Matrix<double>, Vector<double>> model)
+        {
+            if (model is ExplainableBoostingClassifier<double> classifier) classifier.ExplainPrediction(x.GetRow(0));
+            else Assert.IsType<ExplainableBoostingMachineRegression<double>>(model).GetFeatureContributions(x.GetRow(0));
+        }
+
+        var loaded = CreateReleased(name);
+        loaded.Deserialize(Unzip(Reference.Value.Released[name].File));
+        var again = CreateReleased(name);
+        again.Deserialize(loaded.Serialize());
+        foreach (var model in new[] { loaded, again })
+        {
+            foreach (var use in new Action[] { () => model.Predict(x), () => Explain(model) })
+            {
+                Assert.Contains("left its feature interactions out of the file",
+                    Assert.Throws<InvalidOperationException>(use).Message);
+            }
+
+            model.Train(x, new Vector<double>(Enumerable.Range(0, x.Rows)
+                .Select(i => classifies ? (x[i, 0] > x[i, 1] ? 1 : 0) : x[i, 0] - x[i, 1]).ToArray()));
+            double[] predicted = model.Predict(x).ToArray();
+            Explain(model);
+            var copy = CreateReleased(name);
+            copy.Deserialize(model.Serialize());
+            Assert.Equal(predicted, copy.Predict(x).ToArray());
+        }
+    }
+
+    /// <summary>MaxInteractionBins was the number of pairs in 0.236.1 and is never read as bins.</summary>
+    [Fact]
+    public void Explainable_boosting_saved_by_0_236_1_keeps_its_pair_count_as_pairs()
+    {
+        var options = new ExplainableBoostingMachineOptions();
+        new ExplainableBoostingMachineRegression<double>(options)
+            .Deserialize(Unzip(Reference.Value.Released["ExplainableBoostingMachineRegression"].File));
+        Assert.Equal(64, options.MaxInteractionBins);
+        Assert.Equal(10, options.MaxInteractions);
+    }
+
+    private static IFullModel<double, Matrix<double>, Vector<double>> CreateReleased(string name) => name.Split('/')[0] switch
+    {
+        "AdaBoostClassifier" => new AdaBoostClassifier<double>(),
+        "DARTClassifier" => new DARTClassifier<double>(),
+        "GradientBoostingClassifier" => new GradientBoostingClassifier<double>(),
+        "HistGradientBoostingClassifier" => new HistGradientBoostingClassifier<double>(),
+        "NGBoostClassifier" => new NGBoostClassifier<double>(),
+        "DecisionTreeRegression" => new DecisionTreeRegression<double>(),
+        "DeepHit" => new DeepHit<double>(),
+        "DeepSurv" => new DeepSurv<double>(),
+        "ExplainableBoostingClassifier" => new ExplainableBoostingClassifier<double>(),
+        "ExplainableBoostingMachineRegression" => new ExplainableBoostingMachineRegression<double>(),
+        "GradientBoostingRegression" => new GradientBoostingRegression<double>(new GradientBoostingRegressionOptions()),
+        "HistGradientBoostingRegression" => new HistGradientBoostingRegression<double>(),
+        "M5ModelTree" => new M5ModelTree<double>(),
+        "NGBoostRegression" => new NGBoostRegression<double>(),
+        "QuantileRegressionForests" => new QuantileRegressionForests<double>(new QuantileRegressionForestsOptions()),
+        "RandomForestRegression" => new RandomForestRegression<double>(new RandomForestRegressionOptions()),
+        _ => throw new ArgumentException($"No released model '{name}'.", nameof(name)),
+    };
+
+    // The rows the files were trained on (scripts/reference-fixtures/README.md).
+    private static Matrix<double> ReleasedInputs()
+    {
+        var x = new Matrix<double>(60, 2);
+        for (int i = 0; i < 60; i++)
+        {
+            x[i, 0] = i % 13 * 0.5;
+            x[i, 1] = i * 7 % 17 - 4;
+        }
+
+        return x;
+    }
+
+    private static byte[] Unzip(string packed)
+    {
+        using var zip = new GZipStream(new MemoryStream(Convert.FromBase64String(packed)), CompressionMode.Decompress);
+        using var file = new MemoryStream();
+        zip.CopyTo(file);
+        return file.ToArray();
     }
 
     [Fact]
@@ -335,7 +504,7 @@ public class TreeRegressionReferenceTests
         {
             double allowed = tolerance * Math.Max(1.0, Math.Abs(expected[i]));
             Assert.True(Math.Abs(expected[i] - values[i]) <= allowed,
-                $"{what}, entry {i}: scikit-learn {expected[i]:R}, AiDotNet {values[i]:R}.");
+                $"{what}, entry {i}: expected {expected[i]:R}, AiDotNet {values[i]:R}.");
         }
     }
 
@@ -373,6 +542,8 @@ public class TreeRegressionReferenceTests
 
     private sealed class Fixture
     {
+        public Dictionary<string, ReleasedModel> Released { get; set; } = new();
+
         public List<Case> Trees { get; set; } = new();
 
         public List<Case> Boosting { get; set; } = new();
@@ -397,5 +568,11 @@ public class TreeRegressionReferenceTests
         public double[] Test { get; set; } = Array.Empty<double>();
 
         public double[] Importances { get; set; } = Array.Empty<double>();
+    }
+
+    private sealed class ReleasedModel
+    {
+        public string File { get; set; } = "";
+        public double[] Expected { get; set; } = [];
     }
 }

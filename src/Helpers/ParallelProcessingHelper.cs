@@ -10,6 +10,63 @@ namespace AiDotNet.Helpers;
 /// </remarks>
 public static class ParallelProcessingHelper
 {
+    private static readonly bool HasOneThread = System.Runtime.InteropServices.RuntimeInformation.IsOSPlatform(
+        System.Runtime.InteropServices.OSPlatform.Create("BROWSER"));
+
+    // Lets a test take the single-thread path on its own thread.
+    [ThreadStatic]
+    private static bool t_onCallingThread;
+
+    /// <summary>
+    /// Whether work must run on the calling thread because there is no other one, as on platforms without
+    /// threads (WebAssembly): a thread that waits there for queued work waits for itself.
+    /// </summary>
+    internal static bool RunsOnCallingThread => HasOneThread || t_onCallingThread;
+
+    /// <summary>Takes the single-thread path on this thread until the result is disposed.</summary>
+    internal static IDisposable ForceCallingThread() => new CallingThreadScope();
+
+    /// <summary><see cref="Task.Run{TResult}(Func{TResult})"/>, or the work done now when there is only one thread.</summary>
+    internal static Task<T> Run<T>(Func<T> work)
+    {
+        if (!RunsOnCallingThread) return Task.Run(work);
+        try
+        {
+            return Task.FromResult(work());
+        }
+        catch (Exception ex)
+        {
+            return Task.FromException<T>(ex);
+        }
+    }
+
+    /// <summary><see cref="Task.Run(Action)"/>, or the work done now when there is only one thread.</summary>
+    internal static Task Run(Action work) => Run(() =>
+    {
+        work();
+        return true;
+    });
+
+    /// <summary>
+    /// Waits for asynchronous work without capturing the caller's synchronization context. With only one thread the work
+    /// runs on it, which completes as long as everything it starts goes through this class.
+    /// </summary>
+    internal static T WaitFor<T>(Func<Task<T>> work)
+        => (RunsOnCallingThread ? work() : Task.Run(work)).GetAwaiter().GetResult();
+
+    /// <inheritdoc cref="WaitFor{T}(Func{Task{T}})"/>
+    internal static void WaitFor(Func<Task> work)
+        => (RunsOnCallingThread ? work() : Task.Run(work)).GetAwaiter().GetResult();
+
+    private sealed class CallingThreadScope : IDisposable
+    {
+        private readonly bool _previous = t_onCallingThread;
+
+        internal CallingThreadScope() => t_onCallingThread = true;
+
+        public void Dispose() => t_onCallingThread = _previous;
+    }
+
     /// <summary>
     /// Executes multiple functions in parallel with controlled concurrency.
     /// </summary>
@@ -32,6 +89,8 @@ public static class ParallelProcessingHelper
     {
         var processorCount = maxDegreeOfParallelism ?? Environment.ProcessorCount;
         var allFunctions = taskFunctions.ToList();
+
+        if (RunsOnCallingThread) return allFunctions.Select(function => function()).ToList();
 
         // Use indexed tasks to preserve submission order regardless of completion order
         var indexedTasks = new Task<(int index, T result)>[allFunctions.Count];
