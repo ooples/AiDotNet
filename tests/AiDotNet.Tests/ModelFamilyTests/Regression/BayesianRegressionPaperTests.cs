@@ -85,6 +85,65 @@ public class BayesianRegressionPaperTests
     }
 
     [Fact]
+    public void FractionalWeights_KeepEstimatedNoisePrecisionAndVariancePositive()
+    {
+        var model = new BayesianRegression<double>(new BayesianRegressionOptions<double>
+        {
+            UseIntercept = false, Alpha = 1, Beta = null, MaxIterations = 1
+        });
+        model.Train(new Matrix<double>(new double[,] { { -100 }, { 100 } }),
+            new Vector<double>(new[] { -1.0, 1.0 }), new Vector<double>(new[] { 0.01, 0.01 }));
+
+        double expected = (0.02 + 2e-6) / (0.02 / (201 * 201) + 200.0 / 201 + 2e-6);
+        Assert.True(model.NoisePrecision > 0.0);
+        Close(expected, model.NoisePrecision ?? double.NaN, "EM precision");
+        double variance = model.PredictWithUncertainty(new Matrix<double>(1, 1)).Variance[0];
+        Assert.True(variance > 0.0);
+        Close(1.0 / expected, variance, "noise variance");
+    }
+
+    [Fact]
+    public void LargeCollinearFeatures_RetainPriorVarianceOnTheirDifference()
+    {
+        var model = new BayesianRegression<double>(new BayesianRegressionOptions<double>
+        {
+            UseIntercept = false, Alpha = 1, Beta = null, MaxIterations = 1
+        });
+        model.Train(new Matrix<double>(new double[,] { { -1e6, -1e6 }, { 1e6, 1e6 } }),
+            new Vector<double>(new[] { -1.0, 1.0 }));
+
+        var variances = model.PredictWithUncertainty(new Matrix<double>(new double[,] { { 1, -1 }, { 1, 1 } })).Variance;
+        double noise = 1.0 / (model.NoisePrecision ?? double.NaN);
+        Close(2.0 + noise, variances[0], "null direction");
+        Close(noise, variances[1], "observed direction");
+    }
+
+    [Fact]
+    public void WideDesign_PreservesThePriorOnDirectionsOutsideTheReducedBasis()
+    {
+        var model = new BayesianRegression<double>(new BayesianRegressionOptions<double>
+        {
+            UseIntercept = false, Alpha = 2, Beta = 4
+        });
+        model.Train(new Matrix<double>(new double[,] { { 1, 0, 1 }, { 0, 1, 0 } }),
+            new Vector<double>(new[] { 1.0, 2.0 }));
+        var variance = model.PredictWithUncertainty(new Matrix<double>(new double[,] { { 1, 0, -1 }, { 1, 0, 1 } })).Variance;
+        Close(0.25 + 2.0 / 2.0, variance[0], "unobserved direction");
+        Close(0.25 + 2.0 / (2.0 + 4.0 * 2.0), variance[1], "observed direction");
+    }
+
+    [Fact]
+    public void WellConditionedPosterior_UsesTheRequestedDecomposition()
+    {
+        var model = new BayesianRegression<double>(new BayesianRegressionOptions<double>
+        {
+            UseIntercept = false, Alpha = 1, Beta = 1, DecompositionType = (MatrixDecompositionType)(-1)
+        });
+        Assert.Throws<ArgumentException>(() => model.Train(
+            new Matrix<double>(new double[,] { { 1, 0 }, { 0, 1 } }), new Vector<double>(new[] { 1.0, 2.0 })));
+    }
+
+    [Fact]
     public void SinglePrecision_MatchesTheDoubleReference()
     {
         foreach (var c in Values.Value.GetProperty("bayesian").EnumerateArray().Where(
