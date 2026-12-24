@@ -203,11 +203,15 @@ public partial class GANDALFNetwork<T> : TabularNeuralNetworkBase<T>
         if (Layers.Count < 2 || Layers[0] is not TabularFeatureEncoderLayer<T> encoder || Layers[1] is not GandalfGFLULayer<T> stages)
             throw new InvalidOperationException("The importance of columns can't be read from custom layers.");
         var usage = stages.FeatureImportance().Cast<double>().ToVector().ToArray();
-        return encoder.FeatureColumns
+        var columns = encoder.FeatureColumns
             .Select((column, feature) => (column, value: usage[feature]))
             .GroupBy(entry => entry.column, entry => entry.value)
             .OrderBy(group => group.Key)
-            .ToDictionary(group => $"feature_{group.Key}", group => NumOps.FromDouble(group.Average()));
+            .ToArray();
+        var means = columns.Select(group => group.Average()).ToArray();
+        var importance = Tensor<double>.FromVector(new Vector<double>(means)).Cast<T>().ToVector();
+        return columns.Select((group, index) => (group.Key, Value: importance[index]))
+            .ToDictionary(entry => $"feature_{entry.Key}", entry => entry.Value);
     }
 
     /// <inheritdoc/>
