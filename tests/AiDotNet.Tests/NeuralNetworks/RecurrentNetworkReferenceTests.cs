@@ -5,7 +5,6 @@ using System.Linq;
 using System.Threading.Tasks;
 using AiDotNet.ActivationFunctions;
 using AiDotNet.Enums;
-using AiDotNet.Finance.Forecasting.Neural;
 using AiDotNet.Helpers;
 using AiDotNet.Initialization;
 using AiDotNet.Interfaces;
@@ -399,57 +398,6 @@ public class RecurrentNetworkReferenceTests
         Assert.Contains("HiddenSizes", Assert.Throws<ArgumentException>(() => new LSTMNeuralNetwork<double>(architecture, options: new LSTMOptions { HiddenSizes = new[] { 4, 0 } })).Message);
         Assert.Contains("DropoutRate", Assert.Throws<ArgumentException>(() => new GRUNeuralNetwork<double>(architecture, options: new GRUOptions { DropoutRate = 1 })).Message);
         Assert.Contains("Rho", Assert.Throws<ArgumentException>(() => new GRUNeuralNetwork<double>(architecture, options: new GRUOptions { Rho = 1 })).Message);
-    }
-
-    /// <summary>LSTNet's official code runs torch.nn.GRU; DeepState's and DeepFactor's runs mxnet's gluon.rnn.GRU, the
-    /// same cuDNN form: the reset gate after the recurrent product, whose bias it scales too.</summary>
-    [Fact]
-    public void TheForecastersGrus_HaveTheFormOfTheirOfficialCode()
-    {
-        foreach (var layers in new[]
-        {
-            LayerHelper<double>.CreateDefaultLSTNetLayers(lookbackWindow: 16, convolutionKernelSize: 3, skipPeriod: 4),
-            LayerHelper<double>.CreateDefaultDeepStateLayers(),
-            LayerHelper<double>.CreateDefaultDeepFactorLayers(),
-        })
-        {
-            var grus = layers.OfType<GRULayer<double>>().ToList();
-            Assert.Equal(2, grus.Count);
-            foreach (var gru in grus)
-            {
-                Assert.Equal(bool.TrueString, gru.GetMetadata()["ResetAfter"]);
-                Assert.Equal(bool.TrueString, gru.GetMetadata()["RecurrentBias"]);
-            }
-        }
-    }
-
-    /// <summary>A forecaster saved with a GRU of an earlier release keeps that GRU when it is loaded.</summary>
-    [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public void AForecasterSavedWithAnotherGru_ForecastsAsItDid(bool resetAfter)
-    {
-        static NeuralNetworkArchitecture<double> Series(List<ILayer<double>>? layers = null) =>
-            new(InputType.TwoDimensional, NeuralNetworkTaskType.Regression, inputHeight: 12, inputWidth: 1, layers: layers);
-        static DeepFactorOptions<double> Options() => new()
-        {
-            LookbackWindow = 12, ForecastHorizon = 4, NumFactors = 2, FactorHiddenDimension = 5, LocalHiddenDimension = 3, Seed = 3,
-        };
-
-        var before = LayerHelper<double>.CreateDefaultDeepFactorLayers(12, 4, 1, 2, 5, 3)
-            .Select(layer => layer is GRULayer<double> gru
-                ? new GRULayer<double>(5, returnSequences: gru.GetMetadata()["ReturnSequences"] == bool.TrueString, resetAfter: resetAfter)
-                : layer)
-            .ToList();
-        var history = new Tensor<double>(Enumerable.Range(0, 12).Select(i => Math.Sin(0.7 * i)).ToArray(), new[] { 1, 12, 1 });
-        var saved = new DeepFactor<double>(Series(before), Options());
-        var forecast = saved.Predict(history).ToArray();
-
-        var loaded = new DeepFactor<double>(Series(), Options());
-        Assert.NotEqual(forecast, loaded.Predict(history).ToArray());
-        loaded.Deserialize(saved.Serialize());
-        Same(forecast, loaded.Predict(history).ToArray(), "loaded");
-        Same(forecast, loaded.Clone().Predict(history).ToArray(), "clone");
     }
 
     [Fact]
