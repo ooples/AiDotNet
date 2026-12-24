@@ -81,9 +81,11 @@ public class PointLLMOptions : ModelOptions
     public PointLLMTrainingStage TrainingStage { get; set; } = PointLLMTrainingStage.InstructionTuning;
 
     /// <summary>Gets or sets the most points read (8192); a larger cloud is reduced to this many spread-out points.</summary>
+    [AiDotNet.Attributes.PaperDefault(8192, Source = "Xu et al. 2024, section 5.1, Implementation details, points per cloud (n).")]
     public int MaxPoints { get; set; } = 8192;
 
     /// <summary>Gets or sets the values per point (6: x, y, z, then red, green and blue in 0..1).</summary>
+    [AiDotNet.Attributes.PaperDefault(6, Source = "Xu et al. 2024, section 5.1, Implementation details, input dimensions per point (d).")]
     public int PointChannels { get; set; } = 6;
 
     /// <summary>Gets or sets the groups the cloud is divided into, one token each (512).</summary>
@@ -96,6 +98,7 @@ public class PointLLMOptions : ModelOptions
     public int PointGroupDim { get; set; } = 256;
 
     /// <summary>Gets or sets the point encoder's width (384).</summary>
+    [AiDotNet.Attributes.PaperDefault(384, Source = "Xu et al. 2024, section 5.1, Implementation details, point feature width (c).")]
     public int PointEncoderDim { get; set; } = 384;
 
     /// <summary>Gets or sets the point encoder's layers (12).</summary>
