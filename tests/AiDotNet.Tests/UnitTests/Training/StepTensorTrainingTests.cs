@@ -364,6 +364,119 @@ public class StepTensorTrainingTests
         for (int step = 0; step < expected.Length; step++) Assert.Equal(expected[step], actual[step], 8);
     }
 
+    // The methods every network and every layer inherits that change what the next training step computes.
+    private static readonly Dictionary<string, Action<FeedForwardNeuralNetwork<double>, DropoutLayer<double>>> InheritedChanges = new()
+    {
+        ["Network.SetParameters(Vector)"] = (network, _) => network.SetParameters(Scaled(network.GetParameters(), 0.5)),
+        ["Network.UpdateParameters(Vector)"] = (network, _) => network.UpdateParameters(Scaled(network.GetParameters(), 0.5)),
+        ["Network.SetParameterChunks(IEnumerable)"] = (network, _) => network.SetParameterChunks(
+            network.GetParameterChunks().Select(chunk => AiDotNet.Tensors.Engines.AiDotNetEngine.Current.TensorMultiplyScalar(chunk, 0.5)).ToList()),
+        ["Network.ApplyGradients(Vector, T)"] = (network, _) => network.ApplyGradients(network.GetParameters(), 0.5),
+        ["Network.EnableGradientCheckpointing(Int32)"] = (network, _) => network.EnableGradientCheckpointing(1),
+        ["Network.DisableGradientCheckpointing()"] = (network, _) => network.DisableGradientCheckpointing(),
+        ["Network.EnableMemoryManagement(TrainingMemoryConfig)"] = (network, _) => network.EnableMemoryManagement(),
+        ["Network.DisableMemoryManagement()"] = (network, _) => network.DisableMemoryManagement(),
+        ["Network.EnableInferenceAcceleration(Boolean)"] = (network, _) => network.EnableInferenceAcceleration(),
+        ["Network.SetActiveFeatureIndices(IEnumerable)"] = (network, _) => network.SetActiveFeatureIndices(new[] { 0, 2 }),
+        ["Network.SetCreditRule(ICreditRule, Nullable)"] = (network, _) => network.SetCreditRule(null, 5),
+        ["Network.SetTrainingMode(Boolean)"] = (network, _) => network.SetTrainingMode(false),
+        ["Network.ResetState()"] = (network, _) => network.ResetState(),
+        ["Layer.SetTrainingMode(Boolean)"] = (_, dropout) => dropout.SetTrainingMode(false),
+        ["Layer.SetDeterministicForward(Boolean)"] = (_, dropout) => dropout.SetDeterministicForward(true),
+        ["Layer.SetParameters(Vector)"] = (network, _) => network.Layers[0].SetParameters(Scaled(network.Layers[0].GetParameters(), 0.5)),
+        ["Layer.UpdateParameters(Vector)"] = (network, _) => First(network).UpdateParameters(Scaled(First(network).GetParameters(), 0.5)),
+        ["Layer.SetTrainableParameters(IReadOnlyList)"] = (network, _) => First(network).SetTrainableParameters(
+            First(network).GetTrainableParameters().Select(p => AiDotNet.Tensors.Engines.AiDotNetEngine.Current.TensorMultiplyScalar(p, 0.5)).ToList()),
+        ["Layer.SetParameter(String, Tensor)"] = (network, _) => Assert.True(First(network).SetParameter("weight",
+            AiDotNet.Tensors.Engines.AiDotNetEngine.Current.TensorMultiplyScalar(First(network).GetTrainableParameters()[0], 0.5))),
+        ["Layer.ClearGradients()"] = (network, _) => First(network).ClearGradients(),
+        ["Layer.ResetState()"] = (_, dropout) => dropout.ResetState(),
+    };
+
+    // The remaining ones, by name, each with the reason it is not called above.
+    private static readonly Dictionary<string, string> InheritedNotCalled = new()
+    {
+        ["Network.SetLossFunction(ILossFunction)"] = "refused once training has begun",
+        ["Network.EnableDeterministicMode()"] = "static: changes the whole process",
+        ["Network.UpdateParametersGpu(T, T, T)"] = "needs a GPU",
+        ["Network.UpdateParametersGpu(IGpuOptimizerConfig)"] = "needs a GPU",
+        ["Network.UpdateParametersGpuDeferred"] = "needs a GPU",
+        ["Network.ConfigureWeightStreaming(WeightStreamingConfig)"] = "set up before the first step",
+        ["Network.EnableMethod(InterpretationMethod[])"] = "explanations only",
+        ["Network.ConfigureFairness(Vector, FairnessMetric[])"] = "evaluation only",
+        ["Layer.UpdateParametersGpu(IGpuOptimizerConfig)"] = "needs a GPU",
+        ["Layer.UpdateParameters(T)"] = "does nothing in the base class; layers that override it take an optimizer step of their own",
+    };
+
+    private static LayerBase<double> First(FeedForwardNeuralNetwork<double> network) => (LayerBase<double>)network.Layers[0];
+
+    private static Vector<double> Scaled(Vector<double> values, double factor) => new(values.Select(value => value * factor).ToArray());
+
+    private static string Signature(string owner, MethodInfo method)
+        => $"{owner}.{method.Name}({string.Join(", ", method.GetParameters().Select(p => TypeName(p.ParameterType)))})";
+
+    private static string TypeName(Type type)
+        => type.IsGenericParameter ? type.Name : type.Name.Split('`')[0] + (type.IsArray && !type.Name.EndsWith("[]", StringComparison.Ordinal) ? "[]" : "");
+
+    [Fact]
+    public void EveryInheritedMethodThatChangesAValue_IsCalledOrListed()
+    {
+        var prefixes = new[] { "Set", "Update", "Configure", "Enable", "Disable", "Reset", "Clear", "Apply" };
+        var bases = new (string Owner, Type Type)[]
+        {
+            ("Network", typeof(NeuralNetworkBase<>)), ("Layer", typeof(LayerBase<>)), ("Activation", typeof(ActivationFunctionBase<>)),
+        };
+        var unseen = bases.SelectMany(b => b.Type
+                .GetMethods(BindingFlags.Instance | BindingFlags.Static | BindingFlags.Public | BindingFlags.DeclaredOnly)
+                .Where(method => !method.IsSpecialName && prefixes.Any(prefix => method.Name.StartsWith(prefix, StringComparison.Ordinal)))
+                .Select(method => (Full: Signature(b.Owner, method), Short: b.Owner + "." + method.Name)))
+            .Where(method => !InheritedChanges.ContainsKey(method.Full)
+                && !InheritedNotCalled.ContainsKey(method.Full) && !InheritedNotCalled.ContainsKey(method.Short))
+            .Select(method => method.Full)
+            .ToList();
+        Assert.True(unseen.Count == 0, "Neither called nor listed with a reason: " + string.Join("; ", unseen));
+    }
+
+    [Fact(Timeout = 600000)]
+    public async Task InheritedMethods_ReachTheNextCompiledStep()
+    {
+        await Task.Yield();
+        var failures = new List<string>();
+        foreach (var change in InheritedChanges)
+        {
+            double[] Losses()
+            {
+                var dropout = new DropoutLayer<double>(0.5) { RandomSeed = 7 };
+                var network = Network(6, 2, new DenseLayer<double>(8, (IActivationFunction<double>)new TanhActivation<double>()), dropout,
+                    new DenseLayer<double>(2, (IActivationFunction<double>)new IdentityActivation<double>()));
+                return Enumerable.Range(0, 5).Select(step =>
+                {
+                    if (step == 3) change.Value(network, dropout);
+                    network.Train(Wave<double>(0.3 + step, 4, 6), Wave<double>(0.7 * step, 4, 2));
+                    return network.GetLastLoss();
+                }).ToArray();
+            }
+
+            try
+            {
+                var expected = Compiled(false, Losses);
+                var actual = Compiled(true, Losses);
+                for (int step = 0; step < expected.Length; step++)
+                {
+                    if (Math.Abs(actual[step] - expected[step]) <= 1e-7 * Math.Max(1.0, Math.Abs(expected[step]))) continue;
+                    failures.Add($"{change.Key}: step {step + 1} has loss {actual[step]:G9} with compilation, {expected[step]:G9} without");
+                    break;
+                }
+            }
+            catch (Exception error) when (error is not OutOfMemoryException)
+            {
+                failures.Add($"{change.Key}: {error.GetType().Name}: {error.Message}");
+            }
+        }
+
+        Assert.True(failures.Count == 0, string.Join(Environment.NewLine, failures));
+    }
+
     [Fact(Timeout = 120000)]
     public async Task LearningRateThatChangesEveryStep_CompilesOnce()
     {
