@@ -329,7 +329,13 @@ public static class ValidationHelper<T>
         using var noGrad = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
         var engine = AiDotNetEngine.Current;
         var values = Tensor<T>.FromVector(y);
-        if (engine.TensorCountNonzero(engine.TensorNotEquals(values, engine.TensorRound(values))) > 0)
+        // TensorRound can pass through double. It cannot decide whether 64-bit integers or
+        // decimal labels beyond 2^53 are whole numbers without losing the original value.
+        bool fractional = typeof(T) == typeof(decimal)
+            ? ((Vector<decimal>)(object)y).Any(value => decimal.Truncate(value) != value)
+            : typeof(T) != typeof(long) && typeof(T) != typeof(ulong)
+                && engine.TensorCountNonzero(engine.TensorNotEquals(values, engine.TensorRound(values))) > 0;
+        if (fractional)
         {
             return (TargetKind.Continuous, new List<T>());
         }

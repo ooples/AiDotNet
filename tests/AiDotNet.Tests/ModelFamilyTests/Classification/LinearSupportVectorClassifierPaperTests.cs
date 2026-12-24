@@ -25,6 +25,27 @@ namespace AiDotNet.Tests.ModelFamilyTests.Classification;
 public class LinearSupportVectorClassifierPaperTests
 {
     [Fact]
+    public void CopyKeepsInheritedSettingsAndOwnsTheClassWeights()
+    {
+        var original = new LinearSupportVectorClassifierOptions<double>
+        {
+            Seed = 42, TaskType = ClassificationTaskType.MultiClass, DecisionThreshold = 0.4,
+            C = 3.0, Loss = LinearSvmLoss.Hinge, L1Ratio = 0.2, MultiClass = LinearSvmMultiClass.CrammerSinger,
+            Tolerance = 1e-6, MaxIterations = 20, UseIntercept = false, InterceptScaling = 4,
+            ClassWeightMode = ClassWeightMode.Custom, ClassWeights = new Dictionary<double, double> { [17] = 2 },
+        };
+        var copy = new LinearSupportVectorClassifierOptions<double>(original);
+        original.ClassWeights[17] = 9;
+        Assert.Equal((42, ClassificationTaskType.MultiClass, 0.4), (copy.Seed, copy.TaskType, copy.DecisionThreshold));
+        Assert.Equal((3.0, LinearSvmLoss.Hinge, 0.2, LinearSvmMultiClass.CrammerSinger),
+            (copy.C, copy.Loss, copy.L1Ratio, copy.MultiClass));
+        Assert.Equal((1e-6, 20, false, 4.0), (copy.Tolerance, copy.MaxIterations, copy.UseIntercept, copy.InterceptScaling));
+        Assert.Equal(ClassWeightMode.Custom, copy.ClassWeightMode);
+        Assert.Equal(2.0, copy.ClassWeights![17]);
+        Assert.Throws<ArgumentNullException>("other", () => new LinearSupportVectorClassifierOptions<double>(null!));
+    }
+
+    [Fact]
     public void OneRound_TakesOneNewtonStep()
     {
         var x = new Matrix<double>(new[,] { { -1.0 }, { 1.0 } });

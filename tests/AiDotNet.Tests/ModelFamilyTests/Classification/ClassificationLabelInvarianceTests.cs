@@ -224,9 +224,21 @@ public class ClassificationLabelInvarianceTests
                 }
             }
 
-            // Each row's largest probability is in the predicted class's column (ClassLabels order). A hard-voting
-            // ensemble (the VotingClassifier case uses the default hard voting) predicts the majority vote, which need
-            // not be the class of the largest averaged probability.
+            // The two kernel SVMs learn probability calibration separately from pairwise votes.
+            // The predicted class can differ from the largest calibrated probability.
+            if (relabeled is SupportVectorClassifier<double> or NuSupportVectorClassifier<double>)
+            {
+                Assert.Equal(classes, q.Columns);
+                for (int i = 0; i < q.Rows; i++)
+                {
+                    var row = q.GetRow(i).ToArray();
+                    Assert.All(row, value => Assert.InRange(value, 0.0, 1.0));
+                    Assert.Equal(1.0, row.Sum(), 9);
+                }
+                return;
+            }
+
+            // Hard voting can also disagree with the largest averaged probability.
             bool hardVote = relabeled is VotingClassifier<double>;
             for (int i = 0; i < q.Rows && !hardVote; i++)
             {

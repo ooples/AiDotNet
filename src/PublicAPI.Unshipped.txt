@@ -32200,6 +32200,7 @@ AiDotNet.Classification.SVM.LinearSupportVectorClassifier<T>.TrainingEpochCallba
 AiDotNet.Classification.SVM.LinearSupportVectorClassifier<T>.TrainingEpochCallback.set -> void
 AiDotNet.Models.Options.LinearSupportVectorClassifierOptions<T>
 AiDotNet.Models.Options.LinearSupportVectorClassifierOptions<T>.LinearSupportVectorClassifierOptions() -> void
+AiDotNet.Models.Options.LinearSupportVectorClassifierOptions<T>.LinearSupportVectorClassifierOptions(AiDotNet.Models.Options.LinearSupportVectorClassifierOptions<T>! other) -> void
 AiDotNet.Models.Options.LinearSupportVectorClassifierOptions<T>.Validate() -> void
 AiDotNet.Models.Options.LinearSupportVectorClassifierOptions<T>.C.get -> double
 AiDotNet.Models.Options.LinearSupportVectorClassifierOptions<T>.C.set -> void

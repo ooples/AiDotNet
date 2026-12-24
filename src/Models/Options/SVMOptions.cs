@@ -87,8 +87,9 @@ public class SVMOptions<T> : ClassifierOptions<T>, IClassWeightOptions
     public KernelType Kernel { get; set; } = KernelType.RBF;
 
     /// <summary>
-    /// Gets or sets a kernel of your own, or null (the default) for <see cref="Kernel"/>.
+    /// Gets or sets a kernel of your own.
     /// </summary>
+    /// <value>Null by default, using the built-in <see cref="Kernel"/> selection.</value>
     /// <remarks>
     /// <para>
     /// It replaces <see cref="Kernel"/> and must be symmetric. It is called from one thread at a time. A saved model does
@@ -218,6 +219,8 @@ public class SVMOptions<T> : ClassifierOptions<T>, IClassWeightOptions
     /// </summary>
     /// <value>At least 2. Default is 5, as in LIBSVM and scikit-learn.</value>
     /// <remarks>
+    /// <para><b>For Beginners:</b> Each fold sets aside rows to check how well scores predict the
+    /// observed labels. More folds require more training runs.</para>
     /// Only used with <see cref="Probability"/>. Every machine is trained once more per fold. The rows are dealt into the
     /// folds at random; set <c>Seed</c> to repeat a result. The seed that was used is stored there.
     /// </remarks>
@@ -228,6 +231,8 @@ public class SVMOptions<T> : ClassifierOptions<T>, IClassWeightOptions
     /// </summary>
     /// <value>False (the default, as in scikit-learn) for the first of the tied classes.</value>
     /// <remarks>
+    /// <para><b>For Beginners:</b> Enable this to use the strength of the decisions to settle
+    /// equal vote counts. It does not use calibrated probabilities.</para>
     /// With more than two classes and one machine per pair, several classes can win equally many pairs. Has no effect with
     /// two classes or <see cref="OneVsRest"/>, which always takes the largest decision value.
     /// </remarks>
@@ -238,6 +243,8 @@ public class SVMOptions<T> : ClassifierOptions<T>, IClassWeightOptions
     /// </summary>
     /// <value>Default is <see cref="Enums.ClassWeightMode.None"/>.</value>
     /// <remarks>
+    /// <para><b>For Beginners:</b> Balanced compensates for classes with fewer examples.
+    /// Use Custom to choose the costs yourself in <see cref="ClassWeights"/>.</para>
     /// The weight of its class multiplies the C of a row, so mistakes on a class with a large weight cost more.
     /// <c>Balanced</c> gives a class the weight rows / (classes * rows of the class).
     /// </remarks>
@@ -246,6 +253,11 @@ public class SVMOptions<T> : ClassifierOptions<T>, IClassWeightOptions
     /// <summary>
     /// Gets or sets the weight per class label, for <see cref="Enums.ClassWeightMode.Custom"/>. Unlisted labels weigh 1.
     /// </summary>
+    /// <value>Null by default. Custom weighting requires a nonempty dictionary. Unlisted labels weigh 1.</value>
+    /// <remarks>
+    /// <para><b>For Beginners:</b> A weight of 2 doubles the contribution of rows with that label.
+    /// If you also supply row weights, the two weights multiply.</para>
+    /// </remarks>
     public Dictionary<double, double>? ClassWeights { get; set; }
 
     /// <summary>

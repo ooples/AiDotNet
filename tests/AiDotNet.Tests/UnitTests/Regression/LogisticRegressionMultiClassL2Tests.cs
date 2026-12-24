@@ -15,6 +15,48 @@ namespace AiDotNet.Tests.UnitTests.Regression;
 /// </summary>
 public class LogisticRegressionMultiClassL2Tests
 {
+    [Theory]
+    [InlineData(0.5)]
+    [InlineData(0.6)]
+    public void PredictionsAndGradientsPreserveAdjacentWideLabels(double threshold)
+    {
+        const decimal lower = 9007199254740992m, upper = lower + 1;
+        var x = new Matrix<decimal>(new decimal[,] { { -3 }, { -2 }, { -1 }, { 1 }, { 2 }, { 3 } });
+        var y = new Vector<decimal>(new[] { lower, lower, lower, upper, upper, upper });
+        var options = new LogisticRegressionOptions<decimal> { DecisionThreshold = threshold };
+        var model = new LogisticRegression<decimal>(options);
+        model.Train(x, y);
+        Assert.Equal(new[] { lower, upper }, model.ClassLabels);
+        Assert.Equal(y.ToArray(), model.Predict(x).ToArray());
+
+        var normalized = new Vector<decimal>(new decimal[] { 0, 0, 0, 1, 1, 1 });
+        var reference = new LogisticRegression<decimal>(options);
+        reference.Train(x, normalized);
+        Assert.Equal(reference.ComputeGradients(x, normalized).ToArray(), model.ComputeGradients(x, y).ToArray());
+
+        var custom = new LogisticRegression<decimal>(new LogisticRegressionOptions<decimal>
+        {
+            ClassWeightMode = AiDotNet.Enums.ClassWeightMode.Custom,
+            ClassWeights = new System.Collections.Generic.Dictionary<double, double> { [(double)lower] = 2.0 },
+        });
+        Assert.Throws<ArgumentException>("y", () => custom.Train(x, y));
+
+        y[0] = lower + 0.25m;
+        Assert.Throws<ArgumentException>("target", () => model.ComputeGradients(x, y));
+        Assert.Throws<ArgumentException>("y", () => model.Train(x, y));
+    }
+
+    [Fact]
+    public void LongLabelsBeyondDoublePrecisionRemainDistinct()
+    {
+        const long lower = 9007199254740992L, upper = lower + 1;
+        var x = new Matrix<long>(new long[,] { { -3 }, { -2 }, { -1 }, { 1 }, { 2 }, { 3 } });
+        var y = new Vector<long>(new[] { lower, lower, lower, upper, upper, upper });
+        var model = new LogisticRegression<long>();
+        model.Train(x, y);
+        Assert.Equal(y.ToArray(), model.Predict(x).ToArray());
+    }
+
     [Fact]
     [Trait("category", "unit")]
     public void L2Penalty_ShrinksTheFitToTheRegularizedOptimum()

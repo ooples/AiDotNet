@@ -201,8 +201,12 @@ public partial class LogisticRegression<T> : RegressionBase<T>, IFitReport<T>, I
         int features = x.Columns;
         int[] classOfRow = Array.ConvertAll(DoubleArrays.From(encoded), value => (int)value);
         double[]? given = sampleWeights is null ? null : DoubleArrays.From(sampleWeights);
-        double[] classWeights = TrainingWeights.ForClasses(
-            _options, DoubleArrays.From(new Vector<T>(labels)), classOfRow, given);
+        // Only the optional custom class-weight dictionary uses double keys. Preserve the
+        // trained labels themselves in T for predictions and gradient matching.
+        var weightKeys = DoubleArrays.From(new Vector<T>(labels));
+        if (_options.ClassWeightMode == ClassWeightMode.Custom && weightKeys.Distinct().Count() != labels.Count)
+            throw new ArgumentException("Custom class weights cannot distinguish these labels as double keys.", nameof(y));
+        double[] classWeights = TrainingWeights.ForClasses(_options, weightKeys, classOfRow, given);
         double[]? weights = TrainingWeights.ForRows(given, classWeights, classOfRow, allowNegative: false);
 
         var (l1, l2) = GetPenalty();
@@ -444,8 +448,7 @@ public partial class LogisticRegression<T> : RegressionBase<T>, IFitReport<T>, I
     {
         if (_fittedClasses == 2 && _options.DecisionThreshold != 0.5) return PredictAtThreshold(x);
         var (scores, columns) = Scores(x);
-        double[] labels = DoubleArrays.From(new Vector<T>(_classLabels));
-        var predictions = new double[x.Rows];
+        var predictions = new T[x.Rows];
         for (int i = 0; i < predictions.Length; i++)
         {
             int best = 0;
@@ -461,23 +464,22 @@ public partial class LogisticRegression<T> : RegressionBase<T>, IFitReport<T>, I
                 }
             }
 
-            predictions[i] = labels[best];
+            predictions[i] = _classLabels[best];
         }
 
-        return DoubleArrays.ToVector<T>(predictions);
+        return new Vector<T>(predictions);
     }
 
     private Vector<T> PredictAtThreshold(Matrix<T> x)
     {
-        double[] labels = DoubleArrays.From(new Vector<T>(_classLabels));
         double[] probabilities = Probabilities(x);
-        var predictions = new double[x.Rows];
+        var predictions = new T[x.Rows];
         for (int i = 0; i < predictions.Length; i++)
         {
-            predictions[i] = labels[probabilities[2 * i + 1] >= _options.DecisionThreshold ? 1 : 0];
+            predictions[i] = _classLabels[probabilities[2 * i + 1] >= _options.DecisionThreshold ? 1 : 0];
         }
 
-        return DoubleArrays.ToVector<T>(predictions);
+        return new Vector<T>(predictions);
     }
 
     /// <summary>
@@ -497,8 +499,7 @@ public partial class LogisticRegression<T> : RegressionBase<T>, IFitReport<T>, I
 
         double[] probabilities = Probabilities(input);
         double[] rows = DoubleArrays.From(input);
-        double[] truths = DoubleArrays.From(target);
-        double[] labels = DoubleArrays.From(new Vector<T>(_classLabels));
+        var truths = target.ToArray();
         if (input.Rows != target.Length)
         {
             throw new ArgumentException($"There are {target.Length} labels for {input.Rows} rows.", nameof(target));
@@ -509,7 +510,7 @@ public partial class LogisticRegression<T> : RegressionBase<T>, IFitReport<T>, I
         var sums = new double[outputs * (features + 1)];
         for (int i = 0; i < input.Rows; i++)
         {
-            int truth = Array.IndexOf(labels, truths[i]);
+            int truth = _classLabels.IndexOf(truths[i]);
             if (truth < 0) throw new ArgumentException($"Label {truths[i]} was not seen in training.", nameof(target));
             for (int c = 0; c < outputs; c++)
             {

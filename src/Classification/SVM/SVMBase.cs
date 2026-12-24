@@ -18,6 +18,10 @@ namespace AiDotNet.Classification.SVM;
 /// hyperplane separating classes with maximum margin. This base class provides
 /// common functionality for SVM implementations.
 /// </para>
+/// <para><b>Saved model compatibility.</b> SVC and NuSVC now store support-vector coefficients.
+/// Readers through 0.238.0 expect the original training rows and multipliers. Keep the runtime version
+/// and its matching model artifact together during deployment and rollback. Verify a prediction on a
+/// known input after restoring the pair because an older reader can load a file without restoring the fit.</para>
 /// <para>
 /// <b>For Beginners:</b>
 /// SVMs are like finding the best possible line (or curve) to separate different groups.

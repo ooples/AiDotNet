@@ -94,7 +94,7 @@ public partial class CalibratedClassifier<T> : ProbabilisticClassifierBase<T>,
     /// <summary>
     /// Configuration options.
     /// </summary>
-    private readonly CalibratedClassifierOptions<T> _options;
+    private CalibratedClassifierOptions<T> _options;
 
     /// <summary>
     /// Platt scaling parameters (A, B) for sigmoid calibration.
@@ -210,8 +210,46 @@ public partial class CalibratedClassifier<T> : ProbabilisticClassifierBase<T>,
             throw new ArgumentException("Number of samples in X must match length of y.");
         }
 
-        _trainingNotice = null;
+        // Keep the accepted fit intact while each fold, calibrator and final base fit can still fail.
+        // The caller can change Options for a refit. Inference uses the last successful snapshot.
+        var requested = Options as CalibratedClassifierOptions<T> ?? _options;
+        var settings = new CalibratedClassifierOptions<T>
+        {
+            Seed = requested.Seed,
+            TaskType = requested.TaskType,
+            DecisionThreshold = requested.DecisionThreshold,
+            CalibrationMethod = requested.CalibrationMethod,
+            CrossValidationFolds = requested.CrossValidationFolds,
+            CalibrationSetFraction = requested.CalibrationSetFraction,
+            Ensemble = requested.Ensemble,
+        };
+        var candidate = new CalibratedClassifier<T>(
+            _isTrained ? (IClassifier<T>)_baseClassifier.Clone() : _baseClassifier, settings, Regularization);
+        candidate.Fit(x, y, sampleWeights);
 
+        _options = settings;
+        _trainingNotice = candidate._trainingNotice;
+        ClassLabels = candidate.ClassLabels;
+        NumClasses = candidate.NumClasses;
+        NumFeatures = candidate.NumFeatures;
+        TaskType = candidate.TaskType;
+        _baseClassifier = candidate._baseClassifier;
+        _calibratesDecisions = candidate._calibratesDecisions;
+        _foldModels = candidate._foldModels;
+        _plattA = candidate._plattA;
+        _plattB = candidate._plattB;
+        _betaA = candidate._betaA;
+        _betaB = candidate._betaB;
+        _betaC = candidate._betaC;
+        _temperature = candidate._temperature;
+        _isotonicMapping = candidate._isotonicMapping;
+        _classCalibration = candidate._classCalibration;
+        _classIsotonicMappings = candidate._classIsotonicMappings;
+        _isTrained = true;
+    }
+
+    private void Fit(Matrix<T> x, Vector<T> y, Vector<T>? sampleWeights)
+    {
         // Extract class labels
         ClassLabels = ExtractClassLabels(y);
         NumClasses = ClassLabels.Length;
@@ -222,13 +260,11 @@ public partial class CalibratedClassifier<T> : ProbabilisticClassifierBase<T>,
             && _options.CalibrationMethod is ProbabilityCalibrationMethod.PlattScaling
                 or ProbabilityCalibrationMethod.IsotonicRegression;
 
-        _foldModels = null;
         if (_options.CalibrationMethod == ProbabilityCalibrationMethod.None
             || _options.CalibrationMethod == ProbabilityCalibrationMethod.Auto)
         {
             // No calibration - just train base
             TrainBase(_baseClassifier, x, y, sampleWeights);
-            _isTrained = true;
             return;
         }
 
@@ -237,7 +273,6 @@ public partial class CalibratedClassifier<T> : ProbabilisticClassifierBase<T>,
         if (UsesEnsemble(y))
         {
             TrainEnsemble(x, y, sampleWeights);
-            _isTrained = true;
             return;
         }
 
@@ -282,7 +317,6 @@ public partial class CalibratedClassifier<T> : ProbabilisticClassifierBase<T>,
 
         // Retrain base classifier on all data for final model
         TrainBase(_baseClassifier, x, y, sampleWeights);
-        _isTrained = true;
     }
 
     private static void TrainBase(IClassifier<T> model, Matrix<T> x, Vector<T> y, Vector<T>? sampleWeights)
@@ -299,7 +333,7 @@ public partial class CalibratedClassifier<T> : ProbabilisticClassifierBase<T>,
     {
         if (_options.Ensemble == CalibrationEnsemble.Off) return false;
         int folds = _options.CrossValidationFolds;
-        var rarest = DoubleArrays.From(y).GroupBy(label => label).OrderBy(rows => rows.Count()).First();
+        var rarest = y.ToArray().GroupBy(label => label).OrderBy(rows => rows.Count()).First();
         bool possible = folds >= 2 && rarest.Count() >= folds;
         if (_options.Ensemble == CalibrationEnsemble.Automatic)
         {
@@ -332,7 +366,7 @@ public partial class CalibratedClassifier<T> : ProbabilisticClassifierBase<T>,
 
         // A class goes on where the one before it ended, so the folds stay equally large with many rare classes.
         var foldOf = new int[order.Length];
-        double[] labels = DoubleArrays.From(y);
+        var labels = y.ToArray();
         int next = 0;
         foreach (var rows in order.GroupBy(row => labels[row]).OrderBy(rows => rows.Key))
         {
@@ -533,6 +567,11 @@ public partial class CalibratedClassifier<T> : ProbabilisticClassifierBase<T>,
 
         // Sort by predicted probability
         int[] used = Enumerable.Range(0, n).Where(i => weights is null || weights[i] > 0.0).ToArray();
+        if (used.Length == 0)
+        {
+            throw new ArgumentException("Isotonic calibration needs at least one positive-weight row.", nameof(weights));
+        }
+
         var counted = Array.ConvertAll(used, i => (prob: probs[i], target: targets[i], weight: weights is null ? 1.0 : weights[i]));
         n = counted.Length;
         Array.Sort(counted, (a, b) => NumOps.Compare(a.prob, b.prob));

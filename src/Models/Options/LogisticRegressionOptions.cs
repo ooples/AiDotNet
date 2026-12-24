@@ -81,6 +81,10 @@ public class LogisticRegressionOptions<T> : RegressionOptions<T>, IClassWeightOp
     /// Gets or sets the largest value of each feature's coefficient, or null (the default) for no limit.
     /// </summary>
     /// <value>One number per feature; <see cref="double.PositiveInfinity"/> for no limit.</value>
+    /// <remarks>
+    /// <para><b>For Beginners:</b> An upper bound of zero prevents a feature from increasing a score.
+    /// For multiple classes the same bound applies to each class's coefficient for that feature.</para>
+    /// </remarks>
     public double[]? UpperBounds { get; set; }
 
     /// <summary>
@@ -97,10 +101,20 @@ public class LogisticRegressionOptions<T> : RegressionOptions<T>, IClassWeightOp
     /// </remarks>
     public double DecisionThreshold { get; set; } = 0.5;
 
-    /// <inheritdoc/>
+    /// <summary>Gets or sets the rule for weighting the loss of each class.</summary>
+    /// <value>The default of <see cref="Enums.ClassWeightMode.None"/> gives every class weight 1.</value>
+    /// <remarks>
+    /// <para><b>For Beginners:</b> Choose Balanced to give rare classes more influence, or Custom to
+    /// supply your own costs in <see cref="ClassWeights"/>.</para>
+    /// </remarks>
     public ClassWeightMode ClassWeightMode { get; set; } = ClassWeightMode.None;
 
-    /// <inheritdoc/>
+    /// <summary>Gets or sets the cost multiplier for each original class label.</summary>
+    /// <value>Null by default. Custom weighting requires a nonempty dictionary. Unlisted labels weigh 1.</value>
+    /// <remarks>
+    /// <para><b>For Beginners:</b> A weight of 2 doubles the contribution of rows with that label.
+    /// If you also supply row weights, the two weights multiply.</para>
+    /// </remarks>
     public Dictionary<double, double>? ClassWeights { get; set; }
 
     /// <summary>
@@ -118,6 +132,10 @@ public class LogisticRegressionOptions<T> : RegressionOptions<T>, IClassWeightOp
     /// Gets or sets the step size of <see cref="AiDotNet.Regression.LogisticRegression{T}.CreateGradientDescentSolver"/>.
     /// </summary>
     /// <value>Defaults to 0.01. The built-in solver chooses its own steps and does not use it.</value>
+    /// <remarks>
+    /// <para><b>For Beginners:</b> A smaller step can steady a gradient descent fit. A larger step may
+    /// reach the solution sooner but can overshoot it.</para>
+    /// </remarks>
     [OptionBehaviourExempt("Only the gradient descent solver LogisticRegression.CreateGradientDescentSolver builds uses it; the built-in solver chooses its own steps.")]
     public double LearningRate { get; set; } = 0.01;
 
@@ -146,14 +164,19 @@ public class LogisticRegressionOptions<T> : RegressionOptions<T>, IClassWeightOp
     /// Sag and Saga visit the rows in random order. They take the seed from <see cref="ModelOptions.Seed"/>; when it is
     /// null, training draws one and stores it there, so that the run can be repeated.
     /// </para>
+    /// <para><b>For Beginners:</b> Leave Auto selected for a compatible solver. Choose a specific method
+    /// when comparing how quickly different algorithms reach the same fit.
+    /// </para>
     /// </remarks>
     [OptionBehaviourExempt("Chooses how the minimum is found; every solver reaches the same minimum, so predictions cannot show it.")]
     public LogisticSolverType SolverType { get; set; } = LogisticSolverType.Auto;
 
     /// <summary>
-    /// Gets or sets a solver of your own, or null (the default) for a built-in one.
+    /// Gets or sets a solver of your own.
     /// </summary>
+    /// <value>Null by default. A supplied solver takes precedence over automatic selection.</value>
     /// <remarks>
+    /// <para><b>For Beginners:</b> Supply this only to replace the built-in optimization routine.</para>
     /// <para>
     /// It gets the objective on centred and scaled features, together with <see cref="MaxIterations"/> and
     /// <see cref="Tolerance"/>. To be used with an L1 penalty or bounds it must also implement
