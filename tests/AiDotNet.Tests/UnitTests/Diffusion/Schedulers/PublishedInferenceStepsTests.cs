@@ -153,6 +153,43 @@ public class PublishedInferenceStepsTests
         }
     }
 
+    [Theory]
+    [InlineData(0, 100, 200)]
+    [InlineData(5, 5, 5)]
+    public void AudioLdmReturnsTheAlreadyDecodedResult(int configured, int audioSteps, int musicSteps)
+    {
+        using var model = new AudioLdmProbe(configured);
+        Assert.Same(model.Sentinel, model.GenerateAudio("probe"));
+        Assert.Equal(audioSteps, model.LastSteps);
+        Assert.Same(model.Sentinel, model.GenerateMusic("probe"));
+        Assert.Equal(musicSteps, model.LastSteps);
+        Assert.Same(model.Sentinel, model.GenerateAudio("probe", numInferenceSteps: 7));
+        Assert.Equal(7, model.LastSteps);
+    }
+
+    private sealed class AudioLdmProbe : AudioLDMModel<double>
+    {
+        public AudioLdmProbe(int configured)
+            : base(options: new DiffusionModelOptions<double> { DefaultInferenceSteps = configured },
+                unet: new UNetNoisePredictor<double>(inputChannels: 8, outputChannels: 8, baseChannels: 32,
+                    channelMultipliers: [1, 2], numResBlocks: 1, attentionResolutions: [1], contextDim: 0,
+                    numHeads: 2, inputHeight: 8, seed: 3),
+                audioVAE: new AudioVAE<double>(blockOutChannels: [8, 8], layersPerBlock: 1, normGroups: 4, seed: 3),
+                seed: 3)
+        {
+        }
+
+        public Tensor<double> Sentinel { get; } = new([1, 2]);
+        public int? LastSteps { get; private set; }
+
+        public override Tensor<double> GenerateFromText(string prompt, string? negativePrompt = null,
+            double? durationSeconds = null, int? numInferenceSteps = null, double guidanceScale = 3.0, int? seed = null)
+        {
+            LastSteps = numInferenceSteps;
+            return Sentinel;
+        }
+    }
+
     private sealed class ProgressRecorder : IProgress<double>
     {
         public List<double> Reports { get; } = new();

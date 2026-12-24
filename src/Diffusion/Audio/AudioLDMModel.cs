@@ -316,20 +316,15 @@ public partial class AudioLDMModel<T> : AudioDiffusionModelBase<T>
         double guidanceScale = 3.5,
         int? seed = null)
     {
-        // Generate mel spectrogram in latent space
-        var melLatent = GenerateFromText(
+        // GenerateFromText has already decoded the latent and converted the spectrogram
+        // to [batch, samples]. Passing that result to AudioVAE.Decode would require rank 4.
+        return GenerateFromText(
             prompt,
             negativePrompt,
             durationSeconds,
             InferenceSteps(numInferenceSteps, fallback: 100),
             guidanceScale,
             seed);
-
-        // Decode latent to mel spectrogram
-        var melSpectrogram = _audioVAE.Decode(melLatent);
-
-        // Convert mel spectrogram to audio waveform
-        return _audioVAE.MelSpectrogramToAudio(melSpectrogram, SampleRate, HopLength);
     }
 
     /// <summary>
