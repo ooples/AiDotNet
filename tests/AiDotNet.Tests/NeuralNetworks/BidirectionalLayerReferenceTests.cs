@@ -164,6 +164,7 @@ public class BidirectionalLayerReferenceTests
         var input = Input(name);
         var expected = layer.Forward(input).ToArray();
         layer.ResetState();
+        Same(expected, layer.Forward(engine.Reshape(input, new[] { 1, input.Shape[0], input.Shape[1], input.Shape[2] })).ToArray(), "output");
     }
 
     [Fact]
