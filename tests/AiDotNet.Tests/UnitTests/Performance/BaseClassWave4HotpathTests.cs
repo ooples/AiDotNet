@@ -497,7 +497,7 @@ public class BaseClassWave4HotpathTests
         for (int i = 0; i < cpSpan.Length; i++) cpSpan[i] = rng.NextDouble();
         var ccSpan = cCenters.AsWritableSpan();
         for (int i = 0; i < ccSpan.Length; i++) ccSpan[i] = rng.NextDouble();
-        var clNearest = Measure(() => { for (int i = 0; i < 20; i++) _ = ClusteringTensorOps.NearestRowIndices(cPts, cCenters); });
+        var clNearest = Measure(() => { for (int i = 0; i < 20; i++) _ = ClusteringTensorOps.NearestCenters(new AiDotNet.Clustering.DistanceMetrics.EuclideanDistance<double>(), cPts, cCenters); });
         var clFinite = Measure(() => { for (int i = 0; i < 200; i++) _ = ClusteringTensorOps.ContainsNonFinite(cPts); });
         var clArgMin = Measure(() => { for (int i = 0; i < 20; i++) _ = ClusteringTensorOps.ArgMinRows(sData); });
 
@@ -628,7 +628,7 @@ public class BaseClassWave4HotpathTests
         }
 
         // 3. Clustering: nearest centers, finiteness, NaN-skipping row argmin, sampling, row Euclidean distances.
-        var vNearest = ClusteringTensorOps.NearestRowIndices(cPts, cCenters);
+        var vNearest = ClusteringTensorOps.NearestCenters(new AiDotNet.Clustering.DistanceMetrics.EuclideanDistance<double>(), cPts, cCenters);
         for (int r = 0; r < cPts.Rows; r++)
         {
             int best = -1;
@@ -730,7 +730,7 @@ public class BaseClassWave4HotpathTests
         _output.WriteLine($"BENCH_RESULT|PreprocFirstNonZeroPerRow(20x,2048x32)|{ppFirstNz.MedianMs:F3} ms|{ppFirstNz.AllocBytes:N0} B");
         _output.WriteLine($"BENCH_RESULT|PreprocClassLabels(20x,16K)|{ppLabels.MedianMs:F3} ms|{ppLabels.AllocBytes:N0} B");
         _output.WriteLine($"BENCH_RESULT|PreprocRowNorms(20x,1024x64)|{ppNorms.MedianMs:F3} ms|{ppNorms.AllocBytes:N0} B");
-        _output.WriteLine($"BENCH_RESULT|ClusterNearestRowIndices(20x,256x16x32)|{clNearest.MedianMs:F3} ms|{clNearest.AllocBytes:N0} B");
+        _output.WriteLine($"BENCH_RESULT|ClusterNearestCenters(20x,256x16x32)|{clNearest.MedianMs:F3} ms|{clNearest.AllocBytes:N0} B");
         _output.WriteLine($"BENCH_RESULT|ClusterContainsNonFinite(200x,256x32)|{clFinite.MedianMs:F3} ms|{clFinite.AllocBytes:N0} B");
         _output.WriteLine($"BENCH_RESULT|ClusterArgMinRows(20x,1024x64)|{clArgMin.MedianMs:F3} ms|{clArgMin.AllocBytes:N0} B");
         _output.WriteLine($"BENCH_RESULT|ClusterSamplePropMany(20x,4K,64)|{clSample.MedianMs:F3} ms|{clSample.AllocBytes:N0} B");
