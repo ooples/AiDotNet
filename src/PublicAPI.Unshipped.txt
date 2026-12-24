@@ -32067,6 +32067,9 @@ override AiDotNet.Diffusion.FastGeneration.SiDDiTModel<T>.PublishedInferenceStep
 override AiDotNet.Diffusion.FastGeneration.SiDModel<T>.PublishedInferenceSteps.get -> int
 override AiDotNet.Diffusion.FastGeneration.SwiftBrushModel<T>.PublishedInferenceSteps.get -> int
 override AiDotNet.Diffusion.FastGeneration.TrainingEfficientLCM<T>.PublishedInferenceSteps.get -> int
+override AiDotNet.NeuralNetworks.Layers.GroupedQueryAttentionLayer<T>.ForwardTracedMany(params AiDotNet.Tensors.LinearAlgebra.Tensor<T>![]! inputs) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.NeuralNetworks.Layers.GroupedQueryAttentionLayer<T>.OnRandomSeedAssigned() -> void
+override AiDotNet.NeuralNetworks.Layers.PreLNTransformerBlock<T>.ForwardTracedMany(params AiDotNet.Tensors.LinearAlgebra.Tensor<T>![]! inputs) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
 override AiDotNet.Diffusion.ImageEditing.CycleGANTurboModel<T>.PublishedInferenceSteps.get -> int
 override AiDotNet.Diffusion.ImageEditing.ImagicModel<T>.PublishedInferenceSteps.get -> int
 override AiDotNet.Diffusion.ImageEditing.InstructPix2PixModel<T>.PublishedInferenceSteps.get -> int
