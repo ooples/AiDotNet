@@ -58,7 +58,6 @@ public class TVAEOptions<T> : SyntheticDataGeneratorOptions<T>
         EncoderLayerCount = other.EncoderLayerCount;
         NumFeatures = other.NumFeatures;
         ConfidenceLevel = other.ConfidenceLevel;
-        TimeHorizon = other.TimeHorizon;
         LossFunction = other.LossFunction;
         EncoderDimensions = (int[])other.EncoderDimensions.Clone();
         DecoderDimensions = (int[])other.DecoderDimensions.Clone();

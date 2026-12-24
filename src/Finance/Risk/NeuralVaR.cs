@@ -106,7 +106,7 @@ public partial class NeuralVaR<T> : RiskModelBase<T>
         IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null,
         ILossFunction<T>? lossFunction = null)
         : base(architecture, onnxModelPath, (options ?? DefaultOptionsFor<NeuralVaROptions<T>>(architecture)).NumFeatures,
-               options?.ConfidenceLevel ?? 0.95, options?.TimeHorizon ?? 1)
+               options?.ConfidenceLevel ?? 0.95)
     {
         options ??= DefaultOptionsFor<NeuralVaROptions<T>>(architecture);
         _options = options;
@@ -135,7 +135,7 @@ public partial class NeuralVaR<T> : RiskModelBase<T>
         IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null,
         ILossFunction<T>? lossFunction = null)
         : base(architecture, (options ?? DefaultOptionsFor<NeuralVaROptions<T>>(architecture)).NumFeatures,
-               options?.ConfidenceLevel ?? 0.95, options?.TimeHorizon ?? 1,
+               options?.ConfidenceLevel ?? 0.95,
                ResolveTrainingLoss(options, lossFunction))
     {
         options ??= DefaultOptionsFor<NeuralVaROptions<T>>(architecture);
@@ -423,7 +423,6 @@ public partial class NeuralVaR<T> : RiskModelBase<T>
             {
                 { "ModelType", "NeuralVaR" },
                 { "ConfidenceLevel", _confidenceLevel },
-                { "TimeHorizon", _timeHorizon },
                 { "ParameterCount", GetParameterCount() }
             }
         };

@@ -61,8 +61,6 @@ public class NeuralCVaROptions<T> : RiskModelOptions<T>
     {
         if (ConfidenceLevel <= 0 || ConfidenceLevel >= 1)
             throw new ArgumentException("ConfidenceLevel must be between 0 and 1.", nameof(ConfidenceLevel));
-        if (TimeHorizon < 1)
-            throw new ArgumentException("TimeHorizon must be at least 1.", nameof(TimeHorizon));
         if (NumFeatures < 1)
             throw new ArgumentException("NumFeatures must be at least 1.", nameof(NumFeatures));
         if (HiddenLayers < 1)
