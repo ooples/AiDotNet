@@ -210,17 +210,18 @@ public class DeepFactorReferenceTests
             var input = new Tensor<T>(new[] { 1, 4, 1 });
             var target = new Tensor<T>(new[] { 1, 2 }, new Vector<T>(ConversionsHelper.FromDoubles<T>(new[] { 1.0, 1.0 })));
             var bounds = ConversionsHelper.ToDoubles<T>(model.Forecast(input, new[] { 0.025, 0.975 }).ToArray());
-            Assert.All(bounds, value => Assert.True(double.IsFinite(value)));
+            Assert.All(bounds, value => Assert.True(!double.IsNaN(value) && !double.IsInfinity(value)));
             Assert.True(bounds[0] < 0 && bounds[1] > 0);
             // Inspect the gradient before any optimizer clipping or sanitization. At a regular
             // logit the noise bias must still learn. At the floor its derivative is zero.
             var sources = model.CollectModelTrainableTensors();
             using var tape = new GradientTape<T>();
             var loss = model.TrainingLoss(input, target);
-            Assert.True(double.IsFinite(Convert.ToDouble(loss.GetFlat(0))));
+            double lossValue = Convert.ToDouble(loss.GetFlat(0));
+            Assert.True(!double.IsNaN(lossValue) && !double.IsInfinity(lossValue));
             var gradients = tape.ComputeGradients(loss, sources: sources);
             foreach (var gradient in gradients.Values)
-                Assert.All(ConversionsHelper.ToDoubles<T>(gradient.ToArray()), value => Assert.True(double.IsFinite(value)));
+                Assert.All(ConversionsHelper.ToDoubles<T>(gradient.ToArray()), value => Assert.True(!double.IsNaN(value) && !double.IsInfinity(value)));
             var noiseBias = gradients[sources[sources.Count - 1]];
             Assert.Equal(1, noiseBias.Length);
             double derivative = Convert.ToDouble(noiseBias.GetFlat(0));
