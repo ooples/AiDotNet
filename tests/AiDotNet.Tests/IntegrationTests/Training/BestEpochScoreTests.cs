@@ -355,11 +355,13 @@ public sealed class BestEpochScoreTests
             }),
             "BERT" => new BERTNER<double>(architecture, new TransformerNEROptions
             {
+                LabelNames = new[] { "O", "B-PER", "I-PER", "B-LOC" },
                 HiddenDimension = 8, NumAttentionHeads = 2, NumTransformerLayers = 1, IntermediateDimension = 16,
                 NumLabels = 4, MaxSequenceLength = 6, DropoutRate = 0.0,
             }),
             _ => new SpERTNER<double>(architecture, new SpanBasedNEROptions
             {
+                LabelNames = new[] { "O", "B-PER", "I-PER", "B-LOC" },
                 HiddenDimension = 8, NumAttentionHeads = 2, NumTransformerLayers = 1, IntermediateDimension = 16, NumLabels = 4,
                 MaxSequenceLength = 6, MaxSpanLength = 3, SpanEmbeddingDimension = 8, DropoutRate = 0.0,
             }),
