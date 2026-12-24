@@ -145,10 +145,19 @@ internal static class SvmReference
     }
 
     /// <summary>A loaded older file predicts what the older version did, and has no probabilities.</summary>
-    internal static void CheckOldFile(SVMBase<double> model, string name)
+    internal static void CheckOldFile(SVMBase<double> model, string name, bool trainedBefore)
     {
         var (file, query, labels, decision) = Old(name);
+        if (trainedBefore)
+        {
+            // The file has no gamma of its own, so one left from this training would change every decision.
+            var (x, y, _, _) = Data("two");
+            model.Train(x, y);
+            Assert.NotNull(model.UsedSeed);
+        }
+
         model.Deserialize(file);
+        Assert.Null(model.UsedSeed);
         Assert.Equal(labels, model.Predict(query).ToArray());
         Close(new Vector<double>(decision).AsTensor().Reshape(decision.Length, 1).ToMatrix(), model.DecisionFunction(query), 1e-12);
         Assert.Contains("train again", Assert.Throws<InvalidOperationException>(() => model.PredictProbabilities(query)).Message);
@@ -559,9 +568,12 @@ public class SupportVectorClassifierPaperTests
     }
 
     [Theory]
-    [InlineData("SupportVectorClassifier")]
-    [InlineData("SupportVectorClassifierPolynomial")]
-    public void AFileOf0236_StillPredictsTheSame(string name) => SvmReference.CheckOldFile(new SupportVectorClassifier<double>(), name);
+    [InlineData("SupportVectorClassifier", false)]
+    [InlineData("SupportVectorClassifier", true)]
+    [InlineData("SupportVectorClassifierPolynomial", false)]
+    [InlineData("SupportVectorClassifierPolynomial", true)]
+    public void AFileOf0236_StillPredictsTheSame(string name, bool trainedBefore) => SvmReference.CheckOldFile(
+        new SupportVectorClassifier<double>(new SVMOptions<double> { Probability = true, OneVsRest = true }), name, trainedBefore);
 
     [Theory]
     [InlineData(false)]
@@ -820,7 +832,10 @@ public class NuSupportVectorClassifierPaperTests
         }
     }
 
-    [Fact]
-    public void AFileOf0236_StillPredictsTheSame()
-        => SvmReference.CheckOldFile(new NuSupportVectorClassifier<double>(), "NuSupportVectorClassifier");
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void AFileOf0236_StillPredictsTheSame(bool trainedBefore) => SvmReference.CheckOldFile(
+        new NuSupportVectorClassifier<double>(new SVMOptions<double> { Probability = true, OneVsRest = true }),
+        "NuSupportVectorClassifier", trainedBefore);
 }
