@@ -303,7 +303,7 @@ public class SavedModelLibraryTests : IDisposable
             argument = Activator.CreateInstance(type);
             SetSmallOptions(argument);
             // Chronos keeps its network's size in a group of settings of its own.
-            if (type.GetProperty(nameof(ChronosOptions<double>.T5))?.GetValue(argument) is ChronosT5Settings settings) SetSmallOptions(settings);
+            if (type.GetProperty(nameof(AiDotNet.TimeSeries.ChronosOptions<double>.T5))?.GetValue(argument) is ChronosT5Settings settings) SetSmallOptions(settings);
             return true;
         }
 
