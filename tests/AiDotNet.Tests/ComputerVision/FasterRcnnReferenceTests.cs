@@ -373,9 +373,10 @@ public class FasterRcnnReferenceTests
         var prediction = model.Predict(input).ToArray();
         var result = new AiModelBuilder<double, Tensor<double>, Tensor<double>>().ConfigureModel(model).BuildForInference();
         Assert.Equal(prediction, result.Predict(input).ToArray());
-        var restored = new AiDotNet.Models.Results.AiModelResult<double, Tensor<double>, Tensor<double>>();
+        using var restored = new AiDotNet.Models.Results.AiModelResult<double, Tensor<double>, Tensor<double>>();
         restored.Deserialize(result.Serialize());
         Assert.Equal(prediction, restored.Predict(input).ToArray());
+        AssertSame(expected, restored.Model, "builder");
 
         using var trained = Loaded("published");
         using var built = Loaded("published");
@@ -384,7 +385,7 @@ public class FasterRcnnReferenceTests
         Assert.Equal(trained.GetParameters().ToArray(), built.GetParameters().ToArray());
     }
 
-    private static void AssertSame(List<Detection<double>> expected, object copy, string what)
+    private static void AssertSame(List<Detection<double>> expected, object? copy, string what)
     {
         var detector = Assert.IsType<FasterRCNN<double>>(copy);
         var actual = detector.Detect(Image(0.3)).Detections;

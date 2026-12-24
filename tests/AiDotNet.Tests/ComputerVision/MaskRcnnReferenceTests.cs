@@ -230,9 +230,11 @@ public class MaskRcnnReferenceTests
         var prediction = model.Predict(input).ToArray();
         var result = new AiModelBuilder<double, Tensor<double>, Tensor<double>>().ConfigureModel(model).BuildForInference();
         Assert.Equal(prediction, result.Predict(input).ToArray());
-        var restored = new AiDotNet.Models.Results.AiModelResult<double, Tensor<double>, Tensor<double>>();
+        using var restored = new AiDotNet.Models.Results.AiModelResult<double, Tensor<double>, Tensor<double>>();
         restored.Deserialize(result.Serialize());
         Assert.Equal(prediction, restored.Predict(input).ToArray());
+        // Segment also uses the resize and score settings that a raw tensor prediction skips.
+        AssertInstances("detections", Assert.IsType<MaskRCNN<double>>(restored.Model));
     }
 
     [Fact]
