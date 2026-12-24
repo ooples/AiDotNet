@@ -168,10 +168,10 @@ public partial class MultilayerPerceptronRegression<T> : NonLinearRegressionBase
     /// </para>
     /// </remarks>
     public MultilayerPerceptronRegression(MultilayerPerceptronOptions<T, Matrix<T>, Vector<T>>? options = null, IRegularization<T, Matrix<T>, Vector<T>>? regularization = null)
-        : base(options, regularization)
+        : base(options ??= new MultilayerPerceptronOptions<T, Matrix<T>, Vector<T>>(), regularization)
     {
         _olsIntercept = NumOps.Zero;
-        _options = options ?? new MultilayerPerceptronOptions<T, Matrix<T>, Vector<T>>();
+        _options = options;
         _optimizer = _options.Optimizer ?? new AdamOptimizer<T, Matrix<T>, Vector<T>>(this, new AdamOptimizerOptions<T, Matrix<T>, Vector<T>>
         {
             // The documented LearningRate is the step size of the default Adam optimizer.

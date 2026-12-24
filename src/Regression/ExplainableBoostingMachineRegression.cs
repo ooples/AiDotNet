@@ -141,9 +141,9 @@ public partial class ExplainableBoostingMachineRegression<T> : AsyncDecisionTree
     public ExplainableBoostingMachineRegression(
         ExplainableBoostingMachineOptions? options = null,
         IRegularization<T, Matrix<T>, Vector<T>>? regularization = null)
-        : base(options, regularization)
+        : base(options ??= new ExplainableBoostingMachineOptions(), regularization)
     {
-        _options = options ?? new ExplainableBoostingMachineOptions();
+        _options = options;
         _shapeFunctions = [];
         _binEdges = [];
         _interactionPairs = [];
