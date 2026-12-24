@@ -33,7 +33,7 @@ namespace AiDotNet.Kernels;
 /// market opens, news events, or high volatility periods.
 /// </para>
 /// </remarks>
-public class GibbsKernel<T> : IKernelFunction<T>
+public class GibbsKernel<T> : IKernelFunction<T>, IColumnKernel<T>
 {
     /// <summary>
     /// The function that maps input locations to length scales.
@@ -98,6 +98,11 @@ public class GibbsKernel<T> : IKernelFunction<T>
     /// Gets the signal variance.
     /// </summary>
     public double Variance => _variance;
+
+    /// <inheritdoc/>
+    IKernelFunction<T> IColumnKernel<T>.SelectColumns(int[] active, int inputFeatures)
+        => throw new NotSupportedException(
+            "The length-scale function of GibbsKernel takes all features, so it cannot be used with selected features.");
 
     /// <summary>
     /// Calculates the Gibbs kernel value between two vectors.

@@ -90,7 +90,7 @@ public partial class GeneticAlgorithmOptimizer<T, TInput, TOutput> : OptimizerBa
 
             _geneticAlgorithm = new StandardGeneticAlgorithm<T, TInput, TOutput>(
                 modelFactory,
-                fitnessCalculator ?? new MeanSquaredErrorFitnessCalculator<T, TInput, TOutput>());
+                fitnessCalculator ?? new MeanSquaredErrorFitnessCalculator<T, TInput, TOutput> { IsDefault = true });
         }
         else
         {

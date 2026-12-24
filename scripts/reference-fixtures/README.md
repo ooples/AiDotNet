@@ -165,6 +165,14 @@ reference or exemption, and when a stored case is checked by no test.
 
 `mixed_effects_robust_errors.py` prints the standard errors in `UnitTests/Regression/MixedEffectsRobustErrorTests.cs`.
 
+## Decompositions
+
+`decompositions.py` writes
+`tests/AiDotNet.Tests/IntegrationTests/DecompositionMethods/ReferenceData/decompositions.json`: hard
+matrices (zero columns, low rank, repeated singular values, bad scaling, 1x1, wide, tall) with NumPy's
+singular values, ranks in double and float, and least-squares solutions. It needs numpy 2.5.5.
+A solution is stored as null when the condition number is 1e11 or more. Read by `SvdReferenceTests`.
+
 ## Scalers saved by a published release
 
 `released_scalers/` writes
