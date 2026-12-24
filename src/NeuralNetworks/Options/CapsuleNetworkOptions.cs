@@ -1,3 +1,4 @@
+using AiDotNet.Attributes;
 using AiDotNet.Models.Options;
 
 namespace AiDotNet.NeuralNetworks.Options;
@@ -14,42 +15,54 @@ public class CapsuleNetworkOptions : ModelHyperparameterOptions
     }
 
     /// <summary>Number of filters of the first convolution. Default: 256.</summary>
+    [PaperDefault(256, Source = "Sabour et al. 2017, Sec. 4: Conv1 has 256 convolution kernels")]
     public int ConvolutionFilters { get; set; } = 256;
 
     /// <summary>Kernel size of the first convolution. Default: 9.</summary>
+    [PaperDefault(9, Source = "Sabour et al. 2017, Sec. 4: Conv1 has 9x9 kernels with a stride of 1")]
     public int ConvolutionKernelSize { get; set; } = 9;
 
     /// <summary>Number of primary capsule types at every position. Default: 32.</summary>
+    [PaperDefault(32, Source = "Sabour et al. 2017, Sec. 4: 32 channels of convolutional 8D capsules")]
     public int PrimaryCapsuleChannels { get; set; } = 32;
 
     /// <summary>Length of a primary capsule's vector. Default: 8.</summary>
+    [PaperDefault(8, Source = "Sabour et al. 2017, Sec. 4: 32 channels of convolutional 8D capsules")]
     public int PrimaryCapsuleDimension { get; set; } = 8;
 
     /// <summary>Kernel size of the primary capsules. Default: 9.</summary>
+    [PaperDefault(9, Source = "Sabour et al. 2017, Sec. 4: 8 convolutional units with a 9x9 kernel and a stride of 2")]
     public int PrimaryCapsuleKernelSize { get; set; } = 9;
 
     /// <summary>Stride of the primary capsules. Default: 2.</summary>
+    [PaperDefault(2, Source = "Sabour et al. 2017, Sec. 4: 8 convolutional units with a 9x9 kernel and a stride of 2")]
     public int PrimaryCapsuleStride { get; set; } = 2;
 
     /// <summary>Length of a class capsule's vector. Default: 16.</summary>
+    [PaperDefault(16, Source = "Sabour et al. 2017, Sec. 4: one 16D capsule per digit class")]
     public int ClassCapsuleDimension { get; set; } = 16;
 
     /// <summary>Number of routing iterations between primary and class capsules. Default: 3.</summary>
+    [PaperDefault(3, Source = "Sabour et al. 2017, Fig. 3 caption: a CapsNet with 3 routing iterations")]
     public int RoutingIterations { get; set; } = 3;
 
     /// <summary>The margin loss wants the true class's capsule at least this long. Default: 0.9.</summary>
+    [PaperDefault(0.9, Source = "Sabour et al. 2017, Sec. 3, Eq. 4: m+ = 0.9")]
     public double PositiveMargin { get; set; } = 0.9;
 
     /// <summary>The margin loss wants every other class's capsule at most this long. Default: 0.1.</summary>
+    [PaperDefault(0.1, Source = "Sabour et al. 2017, Sec. 3, Eq. 4: m- = 0.1")]
     public double NegativeMargin { get; set; } = 0.1;
 
     /// <summary>Weight of the margin loss for absent classes. Default: 0.5.</summary>
+    [PaperDefault(0.5, Source = "Sabour et al. 2017, Sec. 3: we use λ = 0.5")]
     public double AbsentClassWeight { get; set; } = 0.5;
 
     /// <summary>Whether the network has a decoder that redraws the image from the true class's capsule. Default: true.</summary>
     public bool UseReconstruction { get; set; } = true;
 
     /// <summary>Weight of the decoder's summed squared error in the training loss. Default: 0.0005.</summary>
+    [PaperDefault(0.0005, Source = "Sabour et al. 2017, Sec. 4.1: the reconstruction loss is scaled down by 0.0005")]
     public double ReconstructionWeight { get; set; } = 0.0005;
 
     /// <summary>Width of the decoder's first hidden layer. Default: 512.</summary>

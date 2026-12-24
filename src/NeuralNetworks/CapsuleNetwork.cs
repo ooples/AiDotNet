@@ -423,6 +423,7 @@ public partial class CapsuleNetwork<T> : ImageClassifierModelLayoutBase<T>, IDia
         return rank == 4 ? input : Engine.Reshape(input, new[] { batch, channels, height, width });
     }
 
+    [AiDotNet.Attributes.ScalarKernel("Checks a batch's labels once per training step: one value per class and image.")]
     private Tensor<T> ToOneHot(Tensor<T> labels, int batch)
     {
         int classes = Architecture.OutputSize;

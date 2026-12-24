@@ -32059,6 +32059,10 @@ AiDotNet.NeuralNetworks.CapsuleNetwork<T>.Reconstruct(AiDotNet.Tensors.LinearAlg
 override AiDotNet.NeuralNetworks.CapsuleNetwork<T>.DefineTrainingObjectives(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! target) -> System.Collections.Generic.IReadOnlyList<AiDotNet.Training.TrainingObjective<T>!>?
 override AiDotNet.NeuralNetworks.CapsuleNetwork<T>.OnMutableConstructorConfigurationRestored() -> void
 override AiDotNet.NeuralNetworks.CapsuleNetwork<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
+override AiDotNet.NeuralNetworks.CapsuleNetwork<T>.GetGeneratedAdditionalLayerGroups() -> System.Collections.Generic.IEnumerable<AiDotNet.NeuralNetworks.NeuralNetworkBase<T>.GeneratedAdditionalLayerGroup!>!
+override AiDotNet.NeuralNetworks.CapsuleNetwork<T>.GetExtraTrainableLayers() -> System.Collections.Generic.IEnumerable<AiDotNet.NeuralNetworks.Layers.LayerBase<T>?>!
+override AiDotNet.NeuralNetworks.CapsuleNetwork<T>.RebindLayerAliases(System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.ILayer<T>!>! previousLayers, System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.ILayer<T>!>! replacementLayers) -> void
+override AiDotNet.NeuralNetworks.CapsuleNetwork<T>.CopyGeneratedLayerAliasesTo(AiDotNet.NeuralNetworks.NeuralNetworkBase<T>! destination) -> void
 AiDotNet.NeuralNetworks.Options.CapsuleNetworkOptions.ConvolutionFilters.get -> int
 AiDotNet.NeuralNetworks.Options.CapsuleNetworkOptions.ConvolutionFilters.set -> void
 AiDotNet.NeuralNetworks.Options.CapsuleNetworkOptions.ConvolutionKernelSize.get -> int
@@ -32147,7 +32151,9 @@ AiDotNet.NeuralNetworks.Options.ConvolutionalNeuralNetworkOptions.Validate() -> 
 AiDotNet.NeuralNetworks.Options.ExtremeLearningMachineOptions.Regularization.get -> double
 AiDotNet.NeuralNetworks.Options.ExtremeLearningMachineOptions.Regularization.set -> void
 AiDotNet.NeuralNetworks.Options.ExtremeLearningMachineOptions.Validate() -> void
-override AiDotNet.NeuralNetworks.ExtremeLearningMachine<T>.OnMutableConstructorConfigurationRestored() -> void
+override AiDotNet.NeuralNetworks.ExtremeLearningMachine<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
+override AiDotNet.NeuralNetworks.GraphSAGENetwork<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
+override AiDotNet.NeuralNetworks.GraphSAGENetwork<T>.OnMutableConstructorConfigurationRestored() -> void
 *REMOVED*AiDotNet.NeuralNetworks.GraphSAGENetwork<T>.TrainOnGraph(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! nodeFeatures, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! adjacencyMatrix, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! labels, bool[]? trainMask = null, int epochs = 200, double learningRate = 0.01) -> void
 AiDotNet.NeuralNetworks.GraphSAGENetwork<T>.TrainOnGraph(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! nodeFeatures, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! adjacencyMatrix, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! labels, bool[]? trainMask = null, int epochs = 200) -> void
 *REMOVED*AiDotNet.NeuralNetworks.GraphSAGENetwork<T>.TrainMiniBatch(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! nodeFeatures, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! adjacencyMatrix, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! labels, int[]! trainIndices, int batchSize = 512, int epochs = 200, double learningRate = 0.01, int numSamples = 25) -> void
