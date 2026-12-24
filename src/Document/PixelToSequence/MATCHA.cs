@@ -19,27 +19,12 @@ namespace AiDotNet.Document.PixelToSequence;
 /// <typeparam name="T">The numeric type used for calculations.</typeparam>
 /// <remarks>
 /// <para>
-/// MATCHA is designed specifically for understanding charts and plots, combining
-/// math-aware pre-training with visual encoding to extract data, answer questions,
-/// and summarize chart content.
-/// </para>
-/// <para>
-/// <b>For Beginners:</b> MATCHA specializes in understanding charts:
-/// 1. Reads bar charts, line graphs, pie charts, scatter plots
-/// 2. Extracts underlying numerical data
-/// 3. Answers questions about chart content
-/// 4. Generates summaries of chart insights
-///
-/// Key features:
-/// - Math-aware pre-training for numerical reasoning
-/// - Pix2Struct-based architecture
-/// - Chart derendering (image to data table)
-/// - Chart QA and summarization
-///
-/// Example usage:
+/// MatCha adapts the Pix2Struct architecture for chart understanding.
+/// Use <see cref="EncodeDocument"/> to obtain model output for a chart.
+/// This implementation cannot answer questions or extract tables.
 /// <code>
-/// var model = new MATCHA&lt;float&gt;(architecture);
-/// var result = model.AnswerQuestion(chartImage, "What is the highest value?");
+/// using var model = new MATCHA&lt;float&gt;(architecture);
+/// var output = model.EncodeDocument(chartImage);
 /// </code>
 /// </para>
 /// <para>
@@ -106,10 +91,10 @@ public partial class MATCHA<T> : DocumentNeuralNetworkBase<T>, IDocumentQA<T>, I
     ];
 
     /// <inheritdoc/>
-    public bool SupportsBorderedTables => true;
+    public bool SupportsBorderedTables => false;
 
     /// <inheritdoc/>
-    public bool SupportsBorderlessTables => true;
+    public bool SupportsBorderlessTables => false;
 
     /// <inheritdoc/>
     public bool SupportsMergedCells => false;

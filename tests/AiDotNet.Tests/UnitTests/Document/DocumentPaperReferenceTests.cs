@@ -332,6 +332,45 @@ public sealed class DocumentPaperReferenceTests
     }
 
     [Fact]
+    public void Trie_DecodesFieldTextByArgmaxOverTheCharacterLogits()
+    {
+        // TRIE's text reading emits per-step logits over its character vocabulary (PAD 0, BOS 1, EOS 2, then
+        // the characters): the key "Ab" (tokens 35, 62) and value "7" (token 26) each end at EOS. The old
+        // parser read one column per character and multiplied it by 255.
+        const int vocabulary = 215, types = 4, keySteps = 32, valueSteps = 64;
+        const int size = 4, width = 1 + types + ((keySteps + valueSteps) * vocabulary) + 4;
+        var head = new AiDotNet.NeuralNetworks.Layers.DenseLayer<double>(width);
+        using var model = new AiDotNet.Document.GraphBased.TRIE<double>(new NeuralNetworkArchitecture<double>(
+            inputType: InputType.ThreeDimensional, taskType: NeuralNetworkTaskType.MultiClassClassification,
+            inputHeight: size, inputWidth: size, inputDepth: 3, outputSize: width,
+            layers: [new AiDotNet.NeuralNetworks.Layers.FlattenLayer<double>(), head]),
+            options: new TRIEOptions { ImageSize = size, VisualDim = 16, TextDim = 16, GraphDim = 16, NumEntityTypes = types, MaxEntities = 8 });
+        var page = ConstantPage(size, 0.5);
+        model.EncodeDocument(page); // Resolve the head's input width before setting its weights and bias.
+        var row = new double[width];
+        row[0] = 0.9;
+        row[1 + 1] = 2.0; // entity type 1 ("name")
+        void Step(int start, int step, int token) => row[start + (step * vocabulary) + token] = 5.0;
+        int key = 1 + types, value = key + (keySteps * vocabulary);
+        Step(key, 0, 35); Step(key, 1, 62); Step(key, 2, 2); Step(key, 3, 40);
+        Step(value, 0, 26); Step(value, 1, 2);
+        row[width - 4] = 0.25; row[width - 3] = 0.5; row[width - 2] = 0.75; row[width - 1] = 1.0;
+        var parameters = new double[head.ParameterCount];
+        row.CopyTo(parameters, parameters.Length - width); // Zero weights and one deterministic row of biases.
+        head.UpdateParameters(new Vector<double>(parameters));
+
+        var field = Assert.Single(model.ExtractFormFields(page).Fields);
+        Assert.Equal("Ab", field.FieldName);
+        Assert.Equal("7", field.FieldValue);
+        Assert.Equal("name", field.FieldType);
+        Assert.Equal(0.9, field.Confidence, 12);
+        Assert.Equal(0.9, field.ConfidenceValue, 12);
+        Assert.Equal(new[] { 1.0, 2.0, 3.0, 4.0 }, field.BoundingBox.ToArray());
+        Assert.Equal("7", model.ExtractKeyValuePairs(page)["Ab"]);
+        Assert.Empty(model.ExtractFormFields(page, 0.95).Fields);
+    }
+
+    [Fact]
     public void Trie_RejectsRowsWithoutTheTextReadingLayout_AndLocatesTextRegionsByTheirBox()
     {
         const int vocabulary = 215, types = 4, keySteps = 32, valueSteps = 64;
@@ -342,6 +381,7 @@ public sealed class DocumentPaperReferenceTests
 
         // The native head's rows are the entity-type scores alone: no text reading, no box.
         var typeScores = new Tensor<double>(new[] { 2, types }, new Vector<double>(new[] { 0.9, 2.0, 0, 0, 0.8, 0, 2.0, 0 }));
+        Assert.Throws<NotSupportedException>(() => model.ParseFormFields(typeScores, 0.5));
         Assert.Throws<NotSupportedException>(() => model.ParseTextRegions(typeScores, 0.5));
 
         // A full row: confidence 0.9 and the normalized box [0.1, 0.2, 0.5, 0.6] in its last four values.
@@ -632,11 +672,32 @@ public sealed class DocumentPaperReferenceTests
     }
 
     [Fact]
+    public void DocOwl_AdvertisesNoLayoutElements()
+    {
+        using var model = SmallModel("DocOwl");
+        var detector = Assert.IsAssignableFrom<AiDotNet.Document.Interfaces.ILayoutDetector<double>>(model);
+        Assert.Empty(detector.SupportedElementTypes);
+    }
+
+    [Fact]
+    public void Pix2Struct_EncodesThePageButCannotParseScreenshots()
+    {
+        using var model = Assert.IsType<AiDotNet.Document.PixelToSequence.Pix2Struct<double>>(SmallModel("Pix2Struct"));
+        var page = ConstantPage(32, 0.5);
+        Assert.True(model.EncodeDocument(page).Length > 0);
+        Assert.Throws<NotSupportedException>(() => model.ParseScreenshot(page));
+        Assert.Throws<NotSupportedException>(() => model.ParseScreenshot(page, "Read the total"));
+    }
+
+    [Fact]
     public void Matcha_RefusesToReadTables()
     {
         // It used to report the whole page as one table with a constant confidence of 0.9.
         using var model = Assert.IsType<AiDotNet.Document.PixelToSequence.MATCHA<double>>(SmallModel("MATCHA"));
         var page = ConstantPage(32, 0.5);
+        Assert.False(model.SupportsBorderedTables);
+        Assert.False(model.SupportsBorderlessTables);
+        Assert.False(model.SupportsMergedCells);
         Assert.Throws<NotSupportedException>(() => model.DetectTables(page));
         Assert.Throws<NotSupportedException>(() => model.RecognizeStructure(page));
         Assert.Throws<NotSupportedException>(() => model.ExtractTableContent(page));

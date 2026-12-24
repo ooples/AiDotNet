@@ -22,21 +22,13 @@ namespace AiDotNet.Document.PixelToSequence;
 /// <typeparam name="T">The numeric type used for calculations.</typeparam>
 /// <remarks>
 /// <para>
-/// Pix2Struct is a visually-situated language model that learns to parse screenshots
-/// into structured outputs. It uses a variable-resolution vision encoder with ViT
-/// and a text decoder to generate structured text from images.
-/// </para>
-/// <para>
-/// <b>For Beginners:</b> Pix2Struct can:
-/// 1. Parse screenshots of web pages, charts, and documents
-/// 2. Extract structured information (tables, code, data)
-/// 3. Answer questions about visual content
-/// 4. Handle images of different sizes without resizing
-///
-/// Example usage:
+/// The Pix2Struct paper describes a model that generates structured text from screenshots.
+/// This implementation exposes the model output through <see cref="EncodeDocument"/>.
+/// It cannot condition on a prompt or decode a screenshot into text, so
+/// <see cref="ParseScreenshot"/> always throws <see cref="NotSupportedException"/>.
 /// <code>
-/// var model = new Pix2Struct&lt;float&gt;(architecture);
-/// var structuredOutput = model.ParseScreenshot(screenshotImage, "Extract the table data");
+/// using var model = new Pix2Struct&lt;float&gt;(architecture);
+/// var output = model.EncodeDocument(screenshotImage);
 /// </code>
 /// </para>
 /// <para>
@@ -296,11 +288,11 @@ public partial class Pix2Struct<T> : DocumentNeuralNetworkBase<T>, IDocumentQA<T
     }
 
     /// <summary>
-    /// Parses a screenshot image and generates structured output.
+    /// Screenshot parsing is unsupported. Use <see cref="EncodeDocument"/> for the model output.
     /// </summary>
     /// <param name="screenshotImage">The screenshot image tensor.</param>
-    /// <param name="prompt">Optional prompt to guide extraction.</param>
-    /// <returns>Structured text output.</returns>
+    /// <param name="prompt">An optional prompt that this implementation cannot process.</param>
+    /// <exception cref="NotSupportedException">Always thrown because the model cannot decode a screenshot into structured text.</exception>
     public string ParseScreenshot(Tensor<T> screenshotImage, string? prompt = null)
     {
         var result = AnswerQuestion(screenshotImage, prompt ?? "Parse this screenshot");
