@@ -7210,6 +7210,7 @@ public abstract class LayerBase<T> : ILayer<T>, ITrainableLayer<T>, IParameterSo
             for (int i = 0; i < count; i++) values[i] = NumOps.FromDouble(reader.ReadDouble());
         }
         SetParameters(Vector<T>.FromArray(values));
+        if (count > 0) OnParameterValuesChanged();
     }
 
     // Bumped 0xA1D07E01 -> 0xA1D07E02 when the resolved input shape joined the payload. A reader
@@ -12096,6 +12097,7 @@ public abstract class LayerBase<T> : ILayer<T>, ITrainableLayer<T>, IParameterSo
 
     #endregion
 
+    /// <summary>Notifies the layer after successfully restoring a nonempty parameter payload.</summary>
     protected virtual void OnParameterValuesChanged()
     {
     }

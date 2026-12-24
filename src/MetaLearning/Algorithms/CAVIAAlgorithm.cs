@@ -501,7 +501,15 @@ public partial class CAVIAAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, TIn
     {
         if (MetaModel is NeuralNetworkBase<T> network && input is Tensor<T> inputTensor && expectedOutput is Tensor<T> target)
         {
-            return InTrainingMode(() => NumOps.ToDouble(network.EvaluateTrainingObjective(inputTensor, target, LossFunction)));
+            // A support step consumes a dropout draw. Its finite differences replay that
+            // draw, just like the analytical body gradient. The side-effect-free evaluator
+            // only peeks at the counter and never records it in the capture scope.
+            using var noGrad = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
+            return InTrainingMode(() =>
+            {
+                var objective = network.BuildTrainingObjective(inputTensor, target, LossFunction);
+                return objective.Length > 0 ? NumOps.ToDouble(objective[0]) : 0.0;
+            });
         }
 
         return NumOps.ToDouble(ComputeLossFromOutput(MetaModel.Predict(input), expectedOutput));

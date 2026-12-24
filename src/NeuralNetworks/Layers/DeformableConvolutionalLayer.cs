@@ -89,6 +89,13 @@ public partial class DeformableConvolutionalLayer<T> : LayerBase<T>, IShapeContr
     #region Fields
 
     private readonly IEngine _engine;
+    private readonly bool _followModelEngine;
+
+    // An explicitly supplied engine stays pinned. For an implicit engine only the current
+    // operation moves devices. Persistent GPU optimizer buffers still belong to their owner.
+    private IEngine ComputationEngine =>
+        _followModelEngine ? AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _engine : _engine;
+
     // Non-readonly: lazy ctor leaves _inputHeight/_inputWidth/_inputChannels
     // = -1 until OnFirstForward observes the runtime input tensor.
     private int _inputHeight;
@@ -243,7 +250,8 @@ public partial class DeformableConvolutionalLayer<T> : LayerBase<T>, IShapeContr
     /// <param name="groups">Number of convolution groups for grouped/depthwise deformable conv, e.g. DCNv3 (default: 1).</param>
     /// <param name="deformGroups">Number of deformable groups (default: 1).</param>
     /// <param name="useModulation">Whether to use modulation mask (DCNv2, default: true).</param>
-    /// <param name="engine">Optional computation engine. If null, uses default CPU engine.</param>
+    /// <param name="engine">Explicit computation engine. If null, use the active model's engine
+    /// or the layer's CPU engine outside a model operation.</param>
     /// <remarks>
     /// Lazy ctor — input height/width/channels come from the first
     /// <see cref="Forward"/> call (<see cref="OnFirstForward"/>); only
@@ -313,6 +321,7 @@ public partial class DeformableConvolutionalLayer<T> : LayerBase<T>, IShapeContr
                 "convolution, so each convolution group maps cleanly onto a deformable group.",
                 nameof(deformGroups));
 
+        _followModelEngine = engine is null;
         _engine = engine ?? new CpuEngine();
         _inputHeight = -1;
         _inputWidth = -1;
@@ -500,7 +509,7 @@ public partial class DeformableConvolutionalLayer<T> : LayerBase<T>, IShapeContr
         // backend launch (one real GPU/CPU kernel pass) instead of per-group composition. It records on
         // the tape (DCN v1 and, when a modulation mask is present, DCN v2/v3) so backward flows to
         // input/weights/offsets/mask, and reduces to plain DeformableConv2D when groups=deformGroups=1.
-        var output = _engine.DeformableConv2DGrouped(
+        var output = ComputationEngine.DeformableConv2DGrouped(
             input4D, _weights, offsets, mask,
             new[] { _stride, _stride }, new[] { _padding, _padding }, new[] { 1, 1 },
             _groups, _deformGroups);
@@ -515,7 +524,7 @@ public partial class DeformableConvolutionalLayer<T> : LayerBase<T>, IShapeContr
     private Tensor<T> PredictOffsetsViaEngine(Tensor<T> input)
     {
         // Use IEngine Conv2D for offset prediction
-        var offsetOutput = _engine.Conv2D(
+        var offsetOutput = ComputationEngine.Conv2D(
             input,
             _offsetWeights,
             new[] { _stride, _stride },
@@ -529,7 +538,7 @@ public partial class DeformableConvolutionalLayer<T> : LayerBase<T>, IShapeContr
     private Tensor<T> PredictMaskViaEngine(Tensor<T> input)
     {
         // Use IEngine Conv2D for mask prediction
-        var maskOutput = _engine.Conv2D(
+        var maskOutput = ComputationEngine.Conv2D(
             input,
             _maskWeights ?? throw new InvalidOperationException("_maskWeights has not been initialized."),
             new[] { _stride, _stride },
@@ -541,7 +550,7 @@ public partial class DeformableConvolutionalLayer<T> : LayerBase<T>, IShapeContr
         maskOutput = AddBiasToTensor(maskOutput, maskBiasVal);
 
         // DCNv2 sigmoid or DCNv3 softmax across the sample points, per the layer's configuration.
-        maskOutput = NormalizeModulation(_engine, maskOutput);
+        maskOutput = NormalizeModulation(ComputationEngine, maskOutput);
 
         return maskOutput;
     }
@@ -557,10 +566,10 @@ public partial class DeformableConvolutionalLayer<T> : LayerBase<T>, IShapeContr
 
         // Adds bias[c] to channel c as a broadcast add recorded on the tape, so the main, offset and
         // mask biases all receive gradient (an in-place write would detach them).
-        var channelBias = _engine.Reshape(
-            _engine.TensorSlice(_engine.Reshape(bias, new[] { bias.Length }), new[] { 0 }, new[] { channels }),
+        var channelBias = ComputationEngine.Reshape(
+            ComputationEngine.TensorSlice(ComputationEngine.Reshape(bias, new[] { bias.Length }), new[] { 0 }, new[] { channels }),
             new[] { 1, channels, 1, 1 });
-        return _engine.TensorAdd(output, channelBias);
+        return ComputationEngine.TensorAdd(output, channelBias);
     }
 
     private static Tensor<T> EnsureBatchDimension(Tensor<T> tensor)
@@ -599,7 +608,7 @@ public partial class DeformableConvolutionalLayer<T> : LayerBase<T>, IShapeContr
 
         var biasGrad = _biasGradients ?? throw new InvalidOperationException("_biasGradients has not been initialized.");
         // Per-channel sums over batch and space, written into the first channels entries.
-        var sums = _engine.ReduceSum(gradOutput, new[] { 0, 2, 3 }, false);
+        var sums = ComputationEngine.ReduceSum(gradOutput, new[] { 0, 2, 3 }, false);
         sums.CopyTo(biasGrad.AsWritableSpan().Slice(0, channels));
     }
 
@@ -611,7 +620,7 @@ public partial class DeformableConvolutionalLayer<T> : LayerBase<T>, IShapeContr
         Tensor<T> biasGrad)
     {
         // Use IEngine for backward convolution
-        var gradInput = _engine.Conv2DBackwardInput(
+        var gradInput = ComputationEngine.Conv2DBackwardInput(
             gradOutput,
             weights,
             inputShape: input._shape,
@@ -620,7 +629,7 @@ public partial class DeformableConvolutionalLayer<T> : LayerBase<T>, IShapeContr
             dilation: new[] { 1, 1 });
 
         // Compute weight gradients
-        var computedWeightGrad = _engine.Conv2DBackwardKernel(
+        var computedWeightGrad = ComputationEngine.Conv2DBackwardKernel(
             gradOutput,
             input,
             kernelShape: weights._shape,
@@ -635,7 +644,7 @@ public partial class DeformableConvolutionalLayer<T> : LayerBase<T>, IShapeContr
         int channels = gradOutput.Shape[1];
         if (channels > 0)
         {
-            var sums = _engine.ReduceSum(gradOutput, new[] { 0, 2, 3 }, false);
+            var sums = ComputationEngine.ReduceSum(gradOutput, new[] { 0, 2, 3 }, false);
             sums.CopyTo(biasGrad.AsWritableSpan().Slice(0, channels));
         }
 
