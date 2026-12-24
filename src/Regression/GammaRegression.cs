@@ -76,14 +76,14 @@ public partial class GammaRegression<T> : RegressionBase<T>
     /// </summary>
     private T _dispersion;
 
-    // Releases up to 0.237.1 predicted the linear predictor, without the inverse link; their files say nothing about it.
+    // Older files can represent either mean or linear predictions. The importer chooses for unmarked files.
     private bool _predictsLinearly;
 
     /// <inheritdoc />
     protected override void RegisterState(AiDotNet.Models.ModelStateRegistry<T> state)
     {
         base.RegisterState(state);
-        state.ResetWhenAbsent("GammaRegression._predictsLinearly", () => _predictsLinearly = true);
+        state.ResetWhenAbsent("GammaRegression._predictsLinearly", () => _predictsLinearly = _options.LegacyLinearPrediction);
     }
 
     /// <summary>

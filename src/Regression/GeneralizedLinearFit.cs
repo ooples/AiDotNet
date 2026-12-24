@@ -175,6 +175,11 @@ internal sealed class GeneralizedLinearFitResult
 internal sealed class GeneralizedLinearFit
 {
     private const int MaxHalvings = 60;
+    private const int MaxInnerIterations = 100000;
+    private const double ObjectiveSlack = 1e-12;
+    private const double StartTolerance = 1e-6;
+    private const double MinimumDualityGap = 1e-15;
+    private const double MaximumDualityGap = 1e-8;
 
     // log(1.6e-38): a mean that is zero for every purpose, and whose linear predictor still fits in a float.
     private const double VanishingLogMean = -87.0;
@@ -236,6 +241,8 @@ internal sealed class GeneralizedLinearFit
         Matrix<T> x, Vector<T> y, bool fitIntercept, double l1, double l2, Vector<T>? weights,
         MatrixDecompositionType decomposition, GeneralizedLinearFamily family, string modelName)
     {
+        PenalizedLeastSquares.RequirePenalty(l1, nameof(l1));
+        PenalizedLeastSquares.RequirePenalty(l2, nameof(l2));
         // Checks the shapes, the values and the weights.
         var (design, target, _, _, _) = PenalizedLeastSquares.Prepare(x, y, fitIntercept: false, weights: null);
         double[]? rowWeights = weights is null
@@ -315,14 +322,14 @@ internal sealed class GeneralizedLinearFit
             throw new ArgumentOutOfRangeException(nameof(tolerance), tolerance, "The tolerance must be positive.");
         }
 
+        if (family.IsBinomial && (AllUsedTargetsAre(0.0) || AllUsedTargetsAre(1.0)))
+            throw new ArgumentException("Binomial regression requires both outcomes among rows with positive weight.");
         bool allZero = family.Power >= 1.0 && _fitIntercept && AllUsedTargetsAre(0.0);
-        if (allZero || (family.IsBinomial && _fitIntercept && AllUsedTargetsAre(1.0)))
+        if (allZero)
         {
             // The likelihood grows without end as the mean goes to 0 (or 1), so the fit is the constant that is 0 (or 1)
             // in practice.
-            double vanishing = link.IsLogit ? (allZero ? VanishingLogMean : -VanishingLogMean)
-                : !allZero ? link.Apply(1.0)
-                : link.Power > 0.0 ? 0.0 : link.Apply(Math.Exp(VanishingLogMean));
+            double vanishing = link.Power > 0.0 ? 0.0 : link.Apply(Math.Exp(VanishingLogMean));
             return new GeneralizedLinearFitResult(
                 new double[_columns], vanishing, Enumerable.Repeat(link.Invert(vanishing), _rows).ToArray(), 0, true);
         }
@@ -346,7 +353,9 @@ internal sealed class GeneralizedLinearFit
         if (objective is null)
         {
             throw new InvalidOperationException(
-                "The fit has no starting point with a valid mean for every row. Fit an intercept or use the log link.");
+                family.IsBinomial
+                    ? "No valid starting probabilities. Fit an intercept and use the Logit link for Binomial regression."
+                    : "The fit has no starting point with a valid mean for every row. Fit an intercept or use the log link.");
         }
 
         var rowWeights = new double[_rows];
@@ -367,7 +376,7 @@ internal sealed class GeneralizedLinearFit
                 return new GeneralizedLinearFitResult(coefficients, intercept, means, iteration, false);
             }
 
-            var (target, targetIntercept) = Solve(response, rowWeights, coefficients, tolerance);
+            var (target, targetIntercept, innerConverged) = Solve(response, rowWeights, coefficients, tolerance);
             var targetEta = Predictor(target, targetIntercept);
             double change = 0.0;
             double size = 0.0;
@@ -378,13 +387,13 @@ internal sealed class GeneralizedLinearFit
                 size += rowWeights[i] * (link.Power == 0.0 ? 1.0 : eta[i] * eta[i]);
             }
 
-            bool small = change <= tolerance * tolerance * size;
+            bool small = innerConverged && change <= tolerance * tolerance * size;
             double[] next = target;
             double nextIntercept = targetIntercept;
             double[] nextEta = targetEta;
             double[] nextMeans = means;
             double? nextObjective = null;
-            double allowed = objective.Value + 1e-12 * Math.Abs(objective.Value);
+            double allowed = objective.Value + ObjectiveSlack * Math.Abs(objective.Value);
             double fraction = 1.0;
             for (int halving = 0; halving <= MaxHalvings; halving++)
             {
@@ -484,22 +493,23 @@ internal sealed class GeneralizedLinearFit
             response[i] = link.Apply(guess);
         }
 
-        return Solve(response, weights, null, 1e-6);
+        var initial = Solve(response, weights, null, StartTolerance);
+        return (initial.Coefficients, initial.Intercept);
     }
 
-    private (double[] Coefficients, double Intercept) Solve(double[] response, double[] weights, double[]? start, double tolerance)
+    private (double[] Coefficients, double Intercept, bool Converged) Solve(double[] response, double[] weights, double[]? start, double tolerance)
     {
         var y = new Vector<double>(response);
         var w = new Vector<double>(weights);
 
         // Coordinate descent stops at a duality gap, which is quadratic in the error.
-        double gap = Math.Max(1e-15, Math.Min(1e-8, tolerance * tolerance));
+        double gap = Math.Max(MinimumDualityGap, Math.Min(MaximumDualityGap, tolerance * tolerance));
         if (_penaltyRows.Length > 0) return SolveWithPenaltyRows(y, w, start, gap);
         if (_solver is null || _l1 > 0.0 || _columns == 0)
         {
             var fit = PenalizedLeastSquares.Fit(
-                _features, y, _fitIntercept, _l1, _l2, w, maxIterations: 100000, tolerance: gap, start: start);
-            return (fit.Coefficients, fit.Intercept);
+                _features, y, _fitIntercept, _l1, _l2, w, maxIterations: MaxInnerIterations, tolerance: gap, start: start);
+            return (fit.Coefficients, fit.Intercept, fit.Converged);
         }
 
         var (design, target, columnMeans, targetMean, _) = PenalizedLeastSquares.Prepare(_features, y, _fitIntercept, w);
@@ -509,11 +519,11 @@ internal sealed class GeneralizedLinearFit
         double[] solution = _solver(gram, transposed.Multiply(new Vector<double>(target))).ToArray();
         double intercept = targetMean;
         for (int j = 0; j < _columns; j++) intercept -= columnMeans[j] * solution[j];
-        return (solution, _fitIntercept ? intercept : 0.0);
+        return (solution, _fitIntercept ? intercept : 0.0, true);
     }
 
     /// <summary>The penalty rows join the centred, weighted features as further rows with a target of 0.</summary>
-    private (double[] Coefficients, double Intercept) SolveWithPenaltyRows(
+    private (double[] Coefficients, double Intercept, bool Converged) SolveWithPenaltyRows(
         Vector<double> y, Vector<double> weights, double[]? start, double gap)
     {
         var (design, target, columnMeans, targetMean, _) = PenalizedLeastSquares.Prepare(_features, y, _fitIntercept, weights);
@@ -525,10 +535,10 @@ internal sealed class GeneralizedLinearFit
         Array.Copy(target, targets, _rows);
         var fit = PenalizedLeastSquares.Fit(
             RegressionEngineOps2.FromRowMajor(new Vector<double>(rows), _rows + extra, _columns), new Vector<double>(targets),
-            fitIntercept: false, _l1, _l2, maxIterations: 100000, tolerance: gap, start: start);
+            fitIntercept: false, _l1, _l2, maxIterations: MaxInnerIterations, tolerance: gap, start: start);
         double intercept = targetMean;
         for (int j = 0; j < _columns; j++) intercept -= columnMeans[j] * fit.Coefficients[j];
-        return (fit.Coefficients, _fitIntercept ? intercept : 0.0);
+        return (fit.Coefficients, _fitIntercept ? intercept : 0.0, fit.Converged);
     }
 
     /// <summary>

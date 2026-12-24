@@ -142,7 +142,10 @@ public partial class OrthogonalRegression<T> : RegressionBase<T>
         if (_options.ScaleVariables)
         {
             // Per-column standard deviation; a zero-deviation column is left unscaled (divided by 1)
-            var columnVariances = new Vector<T>(centeredX.Transpose().GetRows().Select(column => column.Variance()));
+            // Vector.Variance divides by n. Standardize both sides with the sample variance.
+            T correction = n > 1 ? NumOps.FromDouble((double)n / (n - 1)) : NumOps.One;
+            var columnVariances = new Vector<T>(centeredX.Transpose().GetRows().Select(
+                column => NumOps.Multiply(column.Variance(), correction)));
             scaleX = Engine.Sqrt(columnVariances);
             var scaleTensor = Tensor<T>.FromVector(scaleX);
             var divisors = Engine.TensorWhere(
@@ -154,7 +157,7 @@ public partial class OrthogonalRegression<T> : RegressionBase<T>
                 Engine.TensorBroadcastTo(divisors.Reshape(new[] { 1, p }), new[] { n, p })).ToMatrix();
 
             // Scale Y as well to keep the augmented matrix in consistent units
-            T yVariance = centeredY.Variance();
+            T yVariance = NumOps.Multiply(centeredY.Variance(), correction);
             scaleY = NumOps.Sqrt(yVariance);
             if (!NumOps.Equals(scaleY, NumOps.Zero))
             {

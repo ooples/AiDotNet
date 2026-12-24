@@ -19,6 +19,7 @@ import numpy as np
 import sklearn
 import statsmodels
 import statsmodels.api as sm
+from sklearn.exceptions import ConvergenceWarning
 from sklearn.linear_model import GammaRegressor, PoissonRegressor, TweedieRegressor
 
 PINNED = {"sklearn": "1.10.0", "statsmodels": "0.15.0", "numpy": "2.5.5"}
@@ -64,6 +65,7 @@ def main():
     if versions != PINNED:
         sys.exit(f"Pinned versions required {PINNED}; found {versions}")
     warnings.simplefilter("ignore")
+    warnings.simplefilter("error", ConvergenceWarning)
     x, targets, weights = data()
     cases, skipped = [], []
 
@@ -82,7 +84,9 @@ def main():
                         ("InverseGaussian", "positive", 3.0, lambda **k: TweedieRegressor(power=3, link="log", **k)),
                         ("Tweedie", "amounts", 1.5, lambda **k: TweedieRegressor(power=1.5, link="log", **k)),
                         ("Tweedie", "amounts", 0.0, lambda **k: TweedieRegressor(power=0, link="log", **k))):
-                    m = make(alpha=alpha, fit_intercept=intercept, solver="newton-cholesky", tol=1e-13, max_iter=10000)
+                    # Log-linked normal loss can have negative curvature at initialization.
+                    solver = "lbfgs" if power == 0.0 or (power == 3.0 and weighted and not intercept and alpha == 1.0) else "newton-cholesky"
+                    m = make(alpha=alpha, fit_intercept=intercept, solver=solver, tol=1e-13, max_iter=10000)
                     m.fit(x, targets[target], sample_weight=w)
                     cases.append(case(source="sklearn", model=model, target=target, power=power, link="Log", l1=0.0,
                                       l2=alpha * float(w.sum()), weighted=weighted, intercept=intercept, alpha=None,
@@ -108,7 +112,9 @@ def main():
                 try:
                     params, scale = fit_glm(x, targets[target], family, intercept, w)
                 except (AssertionError, ValueError, FloatingPointError, np.linalg.LinAlgError) as error:
-                    skipped.append(f"{name}: {type(error).__name__}")
+                    if not (model == "Tweedie" and power == 1.5 and link == "Identity" and weighted):
+                        raise
+                    skipped.append({"case": name, "reason": type(error).__name__})
                     continue
                 coefficients, value = split(params * factor, intercept)
                 cases.append(case(source="statsmodels", model=model, target=target, power=power, link=link, l1=0.0, l2=0.0,
@@ -146,15 +152,23 @@ def main():
             exog = np.column_stack([np.ones(len(x)), x])
             penalties = np.array([0.0, strength, strength, strength])
             fit = sm.GLM(targets["counts"], exog, family=sm.families.Poisson()).fit_regularized(
-                alpha=penalties, L1_wt=l1_ratio, maxiter=100000, cnvrg_tol=1e-13, zero_tol=1e-10,
+                alpha=penalties, L1_wt=l1_ratio, maxiter=100000, cnvrg_tol=1e-13, zero_tol=0,
                 start_params=np.array([np.log(targets["counts"].mean()), 0.0, 0.0, 0.0]))
+            # KKT conditions for mean Poisson loss plus the elastic net. The intercept has no penalty.
+            gradient = exog.T @ (np.exp(exog @ fit.params) - targets["counts"]) / len(x)
+            gradient += penalties * (1.0 - l1_ratio) * fit.params
+            lasso = penalties * l1_ratio
+            residual = np.where(fit.params == 0, np.maximum(np.abs(gradient) - lasso, 0),
+                                np.abs(gradient + lasso * np.sign(fit.params)))
+            assert residual.max() < 1e-7, (l1_ratio, strength, residual)
             coefficients, value = split(fit.params, True)
             cases.append(case(source="statsmodels", model="Poisson", target="counts", power=1.0, link="Log",
                               l1=len(x) * strength * l1_ratio, l2=len(x) * strength * (1.0 - l1_ratio), weighted=False,
                               intercept=True, alpha=None, coefficients=coefficients, interceptValue=value, dispersion=None))
 
+    assert len(cases) + len(skipped) == 112, (len(cases), skipped)
     out = {"versions": versions, "x": x.tolist(), "weights": weights.tolist(), "repeats": whole.tolist(),
-           "targets": {name: y.tolist() for name, y in targets.items()}, "cases": cases}
+           "targets": {name: y.tolist() for name, y in targets.items()}, "cases": cases, "skipped": skipped}
     with open(OUT, "w", encoding="utf-8", newline="\n") as f:
         json.dump(out, f, indent=1)
         f.write("\n")

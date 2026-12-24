@@ -22,6 +22,36 @@ namespace AiDotNet.Tests.ModelFamilyTests.Regression;
 /// </summary>
 public class GeneralizedLinearModelReferenceTests
 {
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public void UnmarkedPredictionScaleUsesTheImportSetting(bool hasState, bool linear)
+    {
+        var source = new NegativeBinomialRegression<double>();
+        var envelope = Newtonsoft.Json.Linq.JObject.Parse(System.Text.Encoding.UTF8.GetString(source.Serialize()));
+        var data = Newtonsoft.Json.Linq.JObject.Parse(System.Text.Encoding.UTF8.GetString(envelope["ModelData"]!.ToObject<byte[]>()!));
+        data["Coefficients"] = new Newtonsoft.Json.Linq.JArray(0.0);
+        data["Intercept"] = Math.Log(4.0);
+        if (hasState) data["DeclaredState"] = Convert.ToBase64String(new byte[sizeof(int)]); // zero named entries
+        else data.Remove("DeclaredState");
+        envelope["ModelData"] = Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes(data.ToString()));
+        var loaded = new NegativeBinomialRegression<double>(new NegativeBinomialRegressionOptions<double>
+        {
+            LegacyLinearPrediction = linear,
+        });
+        loaded.Deserialize(System.Text.Encoding.UTF8.GetBytes(envelope.ToString()));
+        var x = new Matrix<double>(new double[,] { { 0.0 } });
+        Assert.Equal(linear ? Math.Log(4.0) : 4.0, loaded.Predict(x)[0], 10);
+        var again = new NegativeBinomialRegression<double>(new NegativeBinomialRegressionOptions<double>
+        {
+            LegacyLinearPrediction = !linear,
+        });
+        again.Deserialize(loaded.Serialize());
+        Assert.Equal(loaded.Predict(x)[0], again.Predict(x)[0], 10);
+    }
+
     private const double Tolerance = 1e-7;
 
     private static readonly Lazy<JsonElement> Reference = new(() =>

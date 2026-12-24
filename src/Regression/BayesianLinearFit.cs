@@ -1,4 +1,4 @@
-using AiDotNet.Factories;
+using AiDotNet.Tensors.Engines;
 
 namespace AiDotNet.Regression;
 
@@ -51,7 +51,7 @@ internal sealed class BayesianLinearFit
 
     /// <param name="priorPrecision">The precision of the coefficients' prior, or null to estimate it.</param>
     /// <param name="noisePrecision">The precision of the noise, or null to estimate it.</param>
-    /// <param name="decomposition">How the posterior precision matrix is inverted.</param>
+    /// <param name="decomposition">Retained for callers. Posterior uncertainty uses the same singular basis as the mean.</param>
     public static BayesianLinearFit Fit<T>(Matrix<T> x, Vector<T> y, bool fitIntercept, Vector<T>? weights,
         double? priorPrecision, double? noisePrecision, int maxIterations, double tolerance, MatrixDecompositionType decomposition)
     {
@@ -97,16 +97,29 @@ internal sealed class BayesianLinearFit
             if (priorPrecision is null)
                 prior = (effective + (2 * GammaPrior)) / (coefficients.Sum(value => value * value) + (2 * GammaPrior));
             if (noisePrecision is null)
-                noise = (total - effective + (2 * GammaPrior)) / (errors + (2 * GammaPrior));
+            {
+                double candidate = (total - effective + (2 * GammaPrior)) / (errors + (2 * GammaPrior));
+                // Fractional weights can sum to less than the effective degrees of freedom.
+                // In that case the EM update includes the uncertainty of the fitted mean.
+                noise = candidate > 0.0 ? candidate
+                    : (total + (2 * GammaPrior)) / (errors + effective / noise + (2 * GammaPrior));
+            }
             converged = previous is not null
                 && previous.Zip(coefficients, (before, now) => Math.Abs(before - now)).Sum() < tolerance;
             previous = coefficients;
         }
 
         double[] result = Mean().ToArray();
-        var precision = RegressionEngineOps2.AddDiagonal(transposed.Multiply(matrix).Multiply(noise), prior);
-        var covariance = MatrixHelper<double>.InvertUsingDecomposition(
-            MatrixDecompositionFactory.CreateDecomposition(precision, decomposition));
+        // Add the prior to each eigenvalue directly. In a large, collinear Gram matrix a diagonal
+        // increment can be smaller than one representable step and leave a singular precision.
+        var variances = new Vector<double>(squares.Select(square => 1.0 / (prior + noise * square)).ToArray());
+        var covariance = basisTransposed.Multiply(Matrix<double>.CreateDiagonal(variances)).Multiply(basis);
+        if (squares.Length < columns)
+        {
+            // A reduced SVD omits the remaining null directions. Their projector is I - V V^T.
+            var missing = RegressionEngineOps2.AddDiagonal(basisTransposed.Multiply(basis).Multiply(-1.0 / prior), 1.0 / prior);
+            covariance = AiDotNetEngine.Current.MatrixAdd(covariance, missing);
+        }
         double intercept = fitIntercept ? targetMean - means.Zip(result, (mean, value) => mean * value).Sum() : 0.0;
         return new BayesianLinearFit(result, intercept, means, covariance, prior, noise, iteration, converged);
     }

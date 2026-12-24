@@ -142,6 +142,11 @@ public partial class IsotonicRegression<T> : NonLinearRegressionBase<T>
     protected override void TrainWeighted(Matrix<T> x, Vector<T> y, Vector<T>? sampleWeights)
     {
         ValidateInputs(x, y);
+        if (!RegressionEngineOps2.AllFinite(y))
+            throw new ArgumentException("Targets must be finite.", nameof(y));
+        for (int column = 0; column < x.Columns; column++)
+            if (!RegressionEngineOps2.AllFinite(x.GetColumn(column)))
+                throw new ArgumentException("Features must be finite.", nameof(x));
         if (_options.LowerBound is { } lower && double.IsNaN(lower)) throw new ArgumentException("LowerBound is not a number.");
         if (_options.UpperBound is { } upper && double.IsNaN(upper)) throw new ArgumentException("UpperBound is not a number.");
         if (_options.LowerBound > _options.UpperBound)
@@ -153,9 +158,8 @@ public partial class IsotonicRegression<T> : NonLinearRegressionBase<T>
                 "over it. Use Increasing or Auto, or train on one feature.");
         }
 
-        _trainingFeatureCount = x.Columns;
-        _olsCoefficients = null;
-        _olsIntercept = NumOps.Zero;
+        Vector<T>? coefficients = null;
+        T intercept = NumOps.Zero;
         Vector<T> projection;
         if (x.Columns == 1)
         {
@@ -164,13 +168,16 @@ public partial class IsotonicRegression<T> : NonLinearRegressionBase<T>
         else
         {
             var fit = PenalizedLeastSquares.Fit(x, y, fitIntercept: true, weights: sampleWeights);
-            _olsIntercept = NumOps.FromDouble(fit.Intercept);
-            _olsCoefficients = new Vector<T>(ConversionsHelper.FromDoubles<T>(fit.Coefficients));
-            projection = ProjectRows(x, _olsCoefficients, x.Columns);
+            intercept = NumOps.FromDouble(fit.Intercept);
+            coefficients = new Vector<T>(ConversionsHelper.FromDoubles<T>(fit.Coefficients));
+            projection = ProjectRows(x, coefficients, intercept, x.Columns);
         }
 
         FitLine(ConversionsHelper.ToDoubles<T>(projection.ToArray()), ConversionsHelper.ToDoubles<T>(y.ToArray()),
             sampleWeights is null ? null : ConversionsHelper.ToDoubles<T>(sampleWeights.ToArray()));
+        _trainingFeatureCount = x.Columns;
+        _olsCoefficients = coefficients;
+        _olsIntercept = intercept;
     }
 
     /// <summary>
@@ -207,7 +214,7 @@ public partial class IsotonicRegression<T> : NonLinearRegressionBase<T>
         {
             IsotonicDirection.Increasing => 1.0,
             IsotonicDirection.Decreasing => -1.0,
-            IsotonicDirection.Auto => RankCovariance(x, y) >= 0.0 ? 1.0 : -1.0,
+            IsotonicDirection.Auto => RankCovariance(x, y, weights) >= 0.0 ? 1.0 : -1.0,
             _ => throw new ArgumentException($"Unknown direction {_options.Direction}."),
         };
 
@@ -262,13 +269,21 @@ public partial class IsotonicRegression<T> : NonLinearRegressionBase<T>
             first = last + 1;
         }
 
-        SupportVectors = RegressionEngineOps2.FromRowMajor(new Vector<T>(ConversionsHelper.FromDoubles<T>(corners.ToArray())), corners.Count, 1);
-        Alphas = new Vector<T>(ConversionsHelper.FromDoubles<T>(values.ToArray()));
+        var support = RegressionEngineOps2.FromRowMajor(new Vector<T>(ConversionsHelper.FromDoubles<T>(corners.ToArray())), corners.Count, 1);
+        var fitted = new Vector<T>(ConversionsHelper.FromDoubles<T>(values.ToArray()));
+        SupportVectors = support;
+        Alphas = fitted;
     }
 
     /// <summary>A number with the sign of the Spearman correlation, with tied values at their mean rank.</summary>
-    private static double RankCovariance(double[] x, double[] y)
+    private static double RankCovariance(double[] x, double[] y, double[]? weights)
     {
+        if (weights is not null)
+        {
+            var included = Enumerable.Range(0, x.Length).Where(i => weights[i] > 0.0).ToArray();
+            x = included.Select(i => x[i]).ToArray();
+            y = included.Select(i => y[i]).ToArray();
+        }
         double[] left = Ranks(x), right = Ranks(y);
         double middle = (x.Length + 1) / 2.0;
         return left.Zip(right, (a, b) => (a - middle) * (b - middle)).Sum();
@@ -332,7 +347,7 @@ public partial class IsotonicRegression<T> : NonLinearRegressionBase<T>
 
         // Project every row to 1D using the same OLS projection used during training
         Vector<T> projected = _olsCoefficients is not null
-            ? ProjectRows(input, _olsCoefficients, Math.Min(input.Columns, _olsCoefficients.Length))
+            ? ProjectRows(input, _olsCoefficients, _olsIntercept, Math.Min(input.Columns, _olsCoefficients.Length))
             : AiDotNetEngine.Current.GetColumn(input, 0); // Single-feature fallback
 
         return PredictProjected(projected);
@@ -341,17 +356,17 @@ public partial class IsotonicRegression<T> : NonLinearRegressionBase<T>
     /// <summary>
     /// Computes intercept + X[:, 0..featureCount) * coefficients[0..featureCount) for every row.
     /// </summary>
-    private Vector<T> ProjectRows(Matrix<T> x, Vector<T> coefficients, int featureCount)
+    private Vector<T> ProjectRows(Matrix<T> x, Vector<T> coefficients, T intercept, int featureCount)
     {
         var engine = AiDotNetEngine.Current;
         if (featureCount <= 0)
         {
-            return engine.Fill(x.Rows, _olsIntercept);
+            return engine.Fill(x.Rows, intercept);
         }
 
         var features = featureCount == x.Columns ? x : x.GetSubMatrix(0, 0, x.Rows, featureCount);
         var beta = featureCount == coefficients.Length ? coefficients : coefficients.GetSubVector(0, featureCount);
-        return engine.Add(engine.Fill(x.Rows, _olsIntercept), engine.MatrixVectorMultiply(features, beta));
+        return engine.Add(engine.Fill(x.Rows, intercept), engine.MatrixVectorMultiply(features, beta));
     }
 
     /// <summary>
@@ -478,6 +493,6 @@ public partial class IsotonicRegression<T> : NonLinearRegressionBase<T>
     /// <inheritdoc />
     protected override IFullModel<T, Matrix<T>, Vector<T>> CreateInstance()
     {
-        return new IsotonicRegression<T>(_options);
+        return new IsotonicRegression<T>(new IsotonicRegressionOptions(_options));
     }
 }

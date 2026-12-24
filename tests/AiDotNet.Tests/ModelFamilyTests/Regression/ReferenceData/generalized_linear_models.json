@@ -831,11 +831,11 @@
    "intercept": true,
    "alpha": null,
    "coefficients": [
-    0.887738225583406,
-    -0.02190475695817362,
-    0.23233499498190313
+    0.8877382261918444,
+    -0.02190475677622977,
+    0.23233500064003204
    ],
-   "interceptValue": -0.7294671382394023,
+   "interceptValue": -0.7294671439033482,
    "dispersion": null
   },
   {
@@ -926,11 +926,11 @@
    "intercept": true,
    "alpha": null,
    "coefficients": [
-    0.48187510618179685,
-    -0.02012273179535966,
-    0.003824772804987981
+    0.4818751059632444,
+    -0.0201227318144928,
+    0.003824772855495499
    ],
-   "interceptValue": 0.16101295746648173,
+   "interceptValue": 0.16101295840397586,
    "dispersion": null
   },
   {
@@ -1819,11 +1819,11 @@
    "intercept": true,
    "alpha": null,
    "coefficients": [
-    1.1931564609906706,
-    -0.03559806233967121,
-    1.090026903352051
+    1.1931564581259668,
+    -0.03559806242210414,
+    1.0900269223282224
    ],
-   "interceptValue": -1.0072503969007816,
+   "interceptValue": -1.0072503878243106,
    "dispersion": null
   },
   {
@@ -1914,11 +1914,11 @@
    "intercept": true,
    "alpha": null,
    "coefficients": [
-    0.7507477666525092,
-    -0.033683762837268705,
-    0.016554398637575213
+    0.7507477665007817,
+    -0.0336837618275229,
+    0.01655439931085893
    ],
-   "interceptValue": 0.0926301583002353,
+   "interceptValue": 0.09263013768828995,
    "dispersion": null
   },
   {
@@ -2351,9 +2351,9 @@
    "intercept": false,
    "alpha": null,
    "coefficients": [
-    0.11275613840203343,
-    0.04436002630863533,
-    0.0007790685312673923
+    0.11275613873580864,
+    0.044360026296915496,
+    0.0007790702772385469
    ],
    "interceptValue": 0.0,
    "dispersion": null
@@ -2788,11 +2788,11 @@
    "intercept": true,
    "alpha": null,
    "coefficients": [
-    0.17408011607899793,
-    0.0,
+    0.160266870332823,
+    0.018139600154664454,
     0.0
    ],
-   "interceptValue": 0.5813130457768981,
+   "interceptValue": 0.24833318825435113,
    "dispersion": null
   },
   {
@@ -2832,6 +2832,16 @@
    ],
    "interceptValue": 0.05138321075732292,
    "dispersion": null
+  }
+ ],
+ "skipped": [
+  {
+   "case": "Tweedie 1.5 Identity intercept=True weighted=True",
+   "reason": "ValueError"
+  },
+  {
+   "case": "Tweedie 1.5 Identity intercept=False weighted=True",
+   "reason": "AssertionError"
   }
  ]
 }

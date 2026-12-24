@@ -6,12 +6,28 @@ namespace AiDotNet.Models.Options;
 /// Configuration options for isotonic regression, which fits a line that only goes one way.
 /// </summary>
 /// <remarks>
+/// <para>Reference: Barlow and Brunk (1972), The Isotonic Regression Problem and Its Dual.
+/// The fitted line stores at most one corner per distinct training input. Multiple features also
+/// require one projection coefficient per feature and an intercept.</para>
 /// <para><b>For Beginners:</b> Isotonic regression follows your data as closely as it can under one rule: the line may
 /// never turn around. These settings say which way it may go, which values it may not pass, and what to answer for
 /// inputs outside the range it was trained on.</para>
 /// </remarks>
 public class IsotonicRegressionOptions : ModelOptions
 {
+    /// <summary>Creates an increasing, unbounded fit with clipped extrapolation.</summary>
+    public IsotonicRegressionOptions() { }
+
+    /// <summary>Copies the settings for an independent fit.</summary>
+    /// <param name="other">The settings to copy.</param>
+    public IsotonicRegressionOptions(IsotonicRegressionOptions other) : base(other)
+    {
+        Direction = other.Direction;
+        LowerBound = other.LowerBound;
+        UpperBound = other.UpperBound;
+        OutOfRange = other.OutOfRange;
+    }
+
     /// <summary>
     /// Gets or sets which way the fitted line may go.
     /// </summary>
@@ -27,7 +43,7 @@ public class IsotonicRegressionOptions : ModelOptions
     /// <summary>
     /// Gets or sets the lowest value the model may predict, or null for no limit.
     /// </summary>
-    /// <value>The lower bound, defaulting to null.</value>
+    /// <value>Defaults to null because Barlow and Brunk impose no lower bound.</value>
     /// <remarks>
     /// <para><b>For Beginners:</b> When you fit probabilities, set this to 0 and <see cref="UpperBound"/> to 1.</para>
     /// </remarks>
@@ -36,7 +52,7 @@ public class IsotonicRegressionOptions : ModelOptions
     /// <summary>
     /// Gets or sets the highest value the model may predict, or null for no limit.
     /// </summary>
-    /// <value>The upper bound, defaulting to null.</value>
+    /// <value>Defaults to null because Barlow and Brunk impose no upper bound.</value>
     /// <remarks>
     /// <para><b>For Beginners:</b> See <see cref="LowerBound"/>.</para>
     /// </remarks>

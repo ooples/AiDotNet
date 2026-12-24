@@ -536,6 +536,10 @@ public abstract partial class RegressionBase<T> : IRecordsUsedSeed, IRegression<
             using var stateReader = new BinaryReader(stateStream, Encoding.UTF8, leaveOpen: true);
             State.ReadAll(stateReader);
         }
+        else if (State.Count > 0)
+        {
+            State.RestoreAbsentAfterParameters();
+        }
 
         var coefficientsToken = modelDataObj["Coefficients"];
         var interceptToken = modelDataObj["Intercept"];

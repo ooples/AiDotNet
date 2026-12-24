@@ -43,14 +43,18 @@ internal static class PenalizedTotalLeastSquares
         double cutoff = Math.Max(design.Rows, columns) * MachineEpsilon;
         double largest = svd.S.Max();
 
-        // A direction without variance, or one unrelated to the target, has coefficient zero. Left in, it could only
-        // lower the objective by enlarging 1 + ||b||^2 with a coefficient of arbitrary sign.
+        // At the spectral boundary a component orthogonal to X'y can improve the denominator.
+        // Of those components only the one with the least residual cost per unit norm is needed.
+        Vector<double>? boundaryAxis = null;
+        double boundary = double.PositiveInfinity;
         var directions = new List<(Vector<double> Axis, double Eigenvalue, double Projection)>();
         for (int k = 0; k < Math.Min(svd.S.Length, svd.Vt.Rows); k++)
         {
             double singular = svd.S[k];
             if (singular <= cutoff * largest)
             {
+                boundaryAxis = svd.Vt.GetRow(k);
+                boundary = 0.0;
                 continue;
             }
 
@@ -59,6 +63,51 @@ internal static class PenalizedTotalLeastSquares
             if (Math.Abs(projection) > cutoff * singular * Math.Sqrt(total))
             {
                 directions.Add((axis, singular * singular, projection));
+            }
+            else if (singular * singular < boundary)
+            {
+                boundaryAxis = axis;
+                boundary = singular * singular;
+            }
+        }
+
+        // A thin SVD of a wide matrix omits its null space. Project the best-conditioned
+        // coordinate vector off the row space to get one unit direction in that space.
+        if (boundary > 0.0 && svd.S.Length < columns)
+        {
+            int index = Enumerable.Range(0, columns)
+                .OrderBy(j => Enumerable.Range(0, svd.S.Length).Sum(k => svd.Vt[k, j] * svd.Vt[k, j])).First();
+            var axis = new double[columns];
+            axis[index] = 1.0;
+            for (int k = 0; k < svd.S.Length; k++)
+                for (int j = 0; j < columns; j++) axis[j] -= svd.Vt[k, index] * svd.Vt[k, j];
+            double norm = Math.Sqrt(axis.Sum(v => v * v));
+            boundaryAxis = new Vector<double>(axis.Select(v => v / norm));
+            boundary = 0.0;
+        }
+
+        if (boundaryAxis is not null && directions.All(d => d.Eigenvalue > boundary))
+        {
+            // At mu = -boundary, the other coefficients are determined. Adding squared norm t
+            // along this axis adds boundary*t to the residual. Minimize that scalar ratio exactly.
+            double remaining = total - boundary;
+            double norm = 1.0;
+            foreach (var (_, eigenvalue, projection) in directions)
+            {
+                double value = projection / (eigenvalue - boundary);
+                remaining -= projection * value;
+                norm += value * value;
+            }
+            double extra = Math.Sqrt(Math.Max(0.0, remaining) / l2) - norm;
+            if (extra > 0.0)
+            {
+                for (int j = 0; j < columns; j++) coefficients[j] = Math.Sqrt(extra) * boundaryAxis[j];
+                foreach (var (axis, eigenvalue, projection) in directions)
+                {
+                    double value = projection / (eigenvalue - boundary);
+                    for (int j = 0; j < columns; j++) coefficients[j] += value * axis[j];
+                }
+                return coefficients;
             }
         }
 

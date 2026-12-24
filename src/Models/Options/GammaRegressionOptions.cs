@@ -30,6 +30,33 @@ namespace AiDotNet.Models.Options;
 /// </remarks>
 public class GammaRegressionOptions<T> : RegressionOptions<T>
 {
+    /// <summary>Creates options with the default settings.</summary>
+    public GammaRegressionOptions() { }
+
+    /// <summary>Copies the regression and model settings.</summary>
+    /// <param name="other">The options to copy.</param>
+    public GammaRegressionOptions(GammaRegressionOptions<T> other)
+    {
+        if (other is null) throw new ArgumentNullException(nameof(other));
+        Seed = other.Seed;
+        DecompositionMethod = other.DecompositionMethod;
+        UseIntercept = other.UseIntercept;
+        MaxIterations = other.MaxIterations;
+        Tolerance = other.Tolerance;
+        DecompositionType = other.DecompositionType;
+        LinkFunction = other.LinkFunction;
+        Dispersion = other.Dispersion;
+        LegacyLinearPrediction = other.LegacyLinearPrediction;
+    }
+
+    /// <summary>Returns the linear predictor when importing a checkpoint without a prediction-scale flag.</summary>
+    /// <remarks>
+    /// <para><b>For Beginners:</b> Leave this false for predictions on the response scale. Set it to true
+    /// only to import a known legacy model that returned raw scores, such as log means.</para>
+    /// </remarks>
+    [AiDotNet.Attributes.OptionBehaviourExempt("Controls only the import of checkpoints without a prediction-scale flag.")]
+    public bool LegacyLinearPrediction { get; set; }
+
     /// <summary>
     /// Gets or sets the maximum number of iterations for the IRLS algorithm.
     /// </summary>
