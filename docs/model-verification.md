@@ -14,12 +14,31 @@ Console.WriteLine(result.GetModelMetadata().VerificationStatus);
 | `VerifiedAgainstPaperOnly` | Matches values derived by hand from the paper. |
 | `Approximation` | Our own approximation of a model whose details are not public. |
 
+## Model saves and training checkpoints
+
+The builder check compares weights and predictions after loading and cloning. It also verifies that
+training a restored copy leaves the other copies unchanged. The loaded model and the clone must
+produce identical updates when both start with fresh optimizer state.
+
+To resume an interrupted run, use a training path that supports checkpoints through
+`ConfigureCheckpointManager`. Exact continuation requires the optimizer, scheduler, random streams
+and input position used by that training path. The ordinary model file does not establish this.
+Treat model files as sensitive because they contain learned weights. Keep training checkpoints private.
+
 ## Where the status comes from
 
 Each model that is being verified has a record in `verification/`. The record says which points of the
 [definition of done](https://github.com/ooples/AiDotNet/issues/3182) are proven, and by which tests. A model gets a status
 only when all eight are. Do not edit a record by hand: the `model-done` job reruns the tests, rebuilds the record and fails if
-the committed one differs. The job uploads the rebuilt records as the `model-records` artifact; commit those.
+the committed one differs. The job uploads the rebuilt records as the `model-records` artifact.
+
+## Adding the first record
+
+Add the model to `ModelDoneInventoryTests.Models` and include its reference tests in `Category=ModelDone`.
+CI uses the inventory from that run and the committed records to select the generated option tests. The first
+run reports a missing record. Once the tests have passed, copy the artifact's `model-records/verification/`
+files into `verification/` and commit them on the same pull request. The next run must reproduce those files
+and retain the previously proven points. A missing record still fails the check.
 
 ## Starting weights
 

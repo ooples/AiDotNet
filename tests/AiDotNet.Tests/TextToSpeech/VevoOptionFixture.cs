@@ -65,6 +65,30 @@ internal static class VevoOptionFixture
     {
         var ops = AiDotNet.Tensors.Helpers.MathHelper.GetNumericOperations<T>();
         var options = (VevoOptions)model.GetOptions();
+        // Measure the acoustic path directly. Sampling text without a reference can bypass
+        // the mel frontend, and vocoding can hide small changes in flow velocity.
+        if (option is "MelVariance" or "MelMaxFrequency" or "FlowHeads")
+        {
+            var mel = model.Mel(Recording<T>());
+            if (option != "FlowHeads")
+                return OptionSensitivityHarness.Fingerprint(mel.ToArray().Select(ops.ToDouble));
+
+            var flowCodes = Enumerable.Range(0, mel.Shape[0]).Select(i => i % options.ContentStyleCodes).ToArray();
+            // The tiny float model's initial adaptive RMS scale rounds attention to uniform
+            // weights for every head count. Probe at unit gain, then restore the training state.
+            var bias = model.Flow.Transformer.Layers[0].InputNorm.GetBiases();
+            var original = bias.ToArray();
+            try
+            {
+                for (int i = 0; i < bias.Length; i++) bias[i] = ops.One;
+                var velocity = model.Flow.Velocity(mel, 0.5, model.Flow.Embed(flowCodes));
+                return OptionSensitivityHarness.Fingerprint(velocity.ToArray().Select(ops.ToDouble));
+            }
+            finally
+            {
+                for (int i = 0; i < bias.Length; i++) bias[i] = original[i];
+            }
+        }
         if (option is "HubertHeads" or "NumEncoderLayers")
             return OptionSensitivityHarness.Fingerprint(model.HubertFeatures(model.AtContentRate(Recording<T>())).ToArray().Select(ops.ToDouble));
         if (option is "SampleRate" or "ContentSampleRate" or "HopSize")

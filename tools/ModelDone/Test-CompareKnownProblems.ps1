@@ -10,7 +10,7 @@ $ErrorActionPreference = 'Stop'
 $script = Join-Path $PSScriptRoot 'Compare-KnownProblems.ps1'
 $root = Join-Path ([IO.Path]::GetTempPath()) "known-problems-$([guid]::NewGuid().ToString('N'))"
 $failures = [Collections.Generic.List[string]]::new()
-$pwshPath = (Get-Process -Id $PID).Path
+$pwshPath = (Get-Command pwsh -CommandType Application | Select-Object -First 1).Source
 
 function Invoke-TestGit { & git -C $root -c user.name=test -c user.email=test@example.invalid -c commit.gpgsign=false -c core.autocrlf=false @args | Out-Null; if ($LASTEXITCODE -ne 0) { throw "git $args failed" } }
 function Write-File([string] $Path, [string] $Text) {
@@ -69,7 +69,11 @@ try {
     Assert-Exit 'a moved class keeps its entries' 0 { New-Lists @(($a -replace 'N\.A\.', 'N.B.C.'), ($b -replace 'N\.A\.', 'N.B.C.')) @('global::N.B.C.Bar<T>') "2`tADNELEM001|N.B.C.Foo<T>.Run(int)" }
     Assert-Exit 'a copy in another namespace fails' 1 { New-Lists @($a, $b, ($a -replace 'N\.A\.', 'N.B.')) @('global::N.A.Bar<T>') $counted } 'N.B.Foo`1::Rate'
     Assert-Exit 'a changed outcome is reported' 0 { New-Lists @(($a -replace 'Insensitive', 'OptionsNotHeld'), $b) @('global::N.A.Bar<T>') $counted } 'Changed outcomes: 1'
-    Assert-Exit 'a list in a new file fails' 1 { Write-File 'src/Gen/OtherBaselines.cs' "class O { static HashSet<string> More = new HashSet<string>()`n {`n `"N.A.Foo<T>`",`n };`n}`n" } 'OtherBaselines.cs / More'
+    Assert-Exit 'a list in a new file fails' 1 { Write-File 'src/Gen/OtherBaselines.cs' 'class O { static HashSet<string> More = new HashSet<string>() { "N.A.Foo<T>" }; }' } 'OtherBaselines.cs / More'
+    Assert-Exit 'inline array initializers fail closed' 2 { Write-File 'src/Gen/DefectBaselines.cs' 'class D { static string[] More = { "N.A.Foo<T>" }; }' }
+    Assert-Exit 'another directory cannot hide a new entry' 1 { Write-File 'src/Gen/RuntimeFidelityBaseline.cs' 'class D { static HashSet<string> OptionSensitivity = new() { "Hidden" }; }' } 'src/Gen/RuntimeFidelityBaseline.cs / OptionSensitivity'
+    Assert-Exit 'a verbatim first entry cannot hide a list' 2 { Write-File 'tests/Base/RuntimeFidelityBaseline.cs' 'class D { static string[] OptionSensitivity = { @"Hidden" }; }' } 'unsupported string initializer'
+    Assert-Exit 'an expression-bodied list cannot escape comparison' 2 { Write-File 'tests/Base/RuntimeFidelityBaseline.cs' 'class D { static string[] OptionSensitivity => new[] { "Hidden" }; }' } 'unsupported string initializer'
     Assert-Exit 'an entry the parser cannot read is an error' 2 { Write-File 'src/Gen/DefectBaselines.cs' "class D { static string[] More => [`n  `"N.A.Foo<T>`",`n ];`n}`n" }
     Assert-Exit 'a new known failing test fails' 1 { New-FailingTests @('N.A.FooTests.Runs', 'N.A.FooTests.Stops', 'N.A.FooTests.Waits') } 'FooTests.Waits'
     Assert-Exit 'a swapped failing test fails' 1 { New-FailingTests @('N.A.FooTests.Runs', 'N.A.FooTests.Waits') } 'FooTests.Waits'

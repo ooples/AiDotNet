@@ -36,7 +36,7 @@ def last_start(name):
 
 def clock_under_load(guard):
     guard.require_free()
-    return run_matrix.gpu_clock_probe(os.environ.copy())["medianSmClock"]
+    return run_matrix.gpu_clock_probe(os.environ.copy(), guard)["medianSmClock"]
 
 
 def is_locked(clock, target):
@@ -86,6 +86,8 @@ def verify(guard, tasks, target, lock_result):
     wait_until(second + WAIT + MARGIN, guard)
     after = clock_under_load(guard)
     print(f"After the second wait: {after:.0f} MHz.", flush=True)
+    if last_start(tasks + "Reset") > first:
+        return "the reset task ran after the lock, so the watchdog proves nothing"
     if after <= target * (1 + run_matrix.CLOCK_TOLERANCE):
         return "the watchdog did not release the clock"
     return None

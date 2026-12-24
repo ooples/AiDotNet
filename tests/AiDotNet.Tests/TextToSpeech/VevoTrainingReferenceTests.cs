@@ -21,7 +21,6 @@ public class VevoTrainingReferenceTests
 
     [Fact(Timeout = 600000)]
     [Trait("Category", "ModelDone")]
-    [Covers(typeof(Vevo<>), nameof(Vevo<double>.Train))]
     public async Task EveryStage_MatchesTheReleasedTrainers()
     {
         await Task.Yield();

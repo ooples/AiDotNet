@@ -435,7 +435,7 @@ public class DeepCoralClassifierTests : ClassificationModelTestBase
     [InlineData("OutputInitialDeviation")]
     [InlineData("OutputLearningRateMultiplier")]
     [InlineData("Seed")]
-    [InlineData("UseClassWeights")]
+    [InlineData("ClassWeightMode")]
     [InlineData("WeightDecay")]
     public async Task Options_EachShouldChangeObservableBehaviour(string option)
     {

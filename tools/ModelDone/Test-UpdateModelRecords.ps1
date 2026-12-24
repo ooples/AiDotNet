@@ -10,7 +10,7 @@ $ErrorActionPreference = 'Stop'
 $script = Join-Path $PSScriptRoot 'Update-ModelRecords.ps1'
 $root = Join-Path ([IO.Path]::GetTempPath()) "model-records-$([guid]::NewGuid().ToString('N'))"
 $failures = [Collections.Generic.List[string]]::new()
-$pwshPath = (Get-Process -Id $PID).Path
+$pwshPath = (Get-Command pwsh -CommandType Application | Select-Object -First 1).Source
 $model = 'N.A.Foo`1'
 $recordPath = 'repo/verification/N.A.Foo-1.json'
 
@@ -33,15 +33,15 @@ function New-Evidence {
         @{ check = 'ModelDone'; model = $model; outcome = 'Passed'; point = 'builder'; test = 'N.T.Builder'; quantities = @('train', 'predict', 'saveLoad', 'clone', 'trainAfterLoad') },
         @{ check = 'ModelDoneInventory'; model = $model; test = 'N.T.Inventory'; optionsType = 'N.A.FooOptions'; optionBases = @('N.A.BaseOptions`1')
             options = @(@{ name = 'Rate'; exempt = $false }, @{ name = 'Seed'; exempt = $true }); members = @(@{ name = 'Predict'; tests = @('N.T.Feature') }) },
-        @{ check = 'OptionSensitivity'; model = $model; property = 'Rate'; outcome = 'Sensitive' },
-        @{ check = 'PaperDefaults'; model = $null; property = 'N.A.FooOptions'; outcome = 'Matches' },
+        @{ check = 'OptionSensitivity'; model = $model; property = 'Rate'; outcome = 'Sensitive'; test = 'N.T.Options(option: "Rate")' },
+        @{ check = 'PaperDefaults'; model = $null; property = 'N.A.FooOptions'; outcome = 'Matches'; test = 'N.T.Defaults' },
         ($reference + @{ point = 'start'; test = 'N.T.Start'; quantities = @('weights'); startSource = 'official' }))
 }
 function Write-Run([object[]] $Evidence, [hashtable] $Outcomes = @{}) {
     Write-File 'run/a/results.jsonl' ((($Evidence | ForEach-Object { ConvertTo-Json -InputObject $_ -Compress -Depth 6 }) -join "`n") + "`n")
-    $rows = foreach ($test in 'Output', 'Step', 'Builder', 'Inventory', 'Feature', 'Start') {
+    $rows = foreach ($test in 'Output', 'Step', 'Builder', 'Inventory', 'Feature', 'Start', 'Options(option: "Rate")', 'Options(option: "Depth")', 'Defaults') {
         $outcome = if ($Outcomes.ContainsKey($test)) { $Outcomes[$test] } else { 'Passed' }
-        if ($outcome) { "<UnitTestResult testName=`"N.T.$test`" outcome=`"$outcome`" />" }
+        if ($outcome) { "<UnitTestResult testName=`"N.T.$([Security.SecurityElement]::Escape($test))`" outcome=`"$outcome`" />" }
     }
     Write-File 'run/a/tests.trx' "<TestRun xmlns=`"http://microsoft.com/schemas/VisualStudio/TeamTest/2010`"><Results>$($rows -join '')</Results></TestRun>"
 }
@@ -78,7 +78,10 @@ function Write-Start([string] $Source, [string] $Kind, [string] $Claimed = $Sour
 # Stands in for the GitHub CLI: a signature is good when the file next to it says so.
 function Write-Speed([hashtable] $Change = @{}, [string] $Signature = 'good', [double] $Milliseconds = 1.0) {
     $receipt = @{
-        schema = 1; model = $model; gpu = 'NVIDIA GeForce RTX 3090 Ti'; sources = @{ 'src/Foo.cs' = (Get-Hash $sourceText) }
+        schema = 1; model = $model; gpu = 'NVIDIA GeForce RTX 3090 Ti'; sources = @{
+            'src/Foo.cs' = (Get-Hash $sourceText); 'src/Helper.cs' = (Get-Hash 'class Helper {}')
+            'Directory.Packages.props' = (Get-Hash '<Project />')
+        }
         measurements = @(
             @{ row = 'foo'; operation = 'train'; batch = 64; aiDotNetMs = $Milliseconds; pytorchMs = 2.0 },
             @{ row = 'foo'; operation = 'inference'; batch = 1; aiDotNetMs = 2.0; pytorchMs = 2.0 })
@@ -114,13 +117,61 @@ try {
     Write-File 'bin/gh.ps1' 'if ([IO.File]::ReadAllText($args[$args.IndexOf("--bundle") + 1]) -cne "good" -or "--deny-self-hosted-runners" -notin $args -or $args[$args.IndexOf("--source-ref") + 1] -cne "refs/heads/master") { exit 1 }; exit 0'
     $env:PATH = (Join-Path $root 'bin') + [IO.Path]::PathSeparator + $env:PATH
     Write-File 'repo/src/Foo.cs' $sourceText
+    Write-File 'repo/src/Helper.cs' 'class Helper {}'
+    Write-File 'repo/Directory.Packages.props' '<Project />'
+    Write-File 'repo/tools/ModelDone/speed-sources.json' '{"shared":["Directory.Packages.props"],"models":{"Foo":["src/Helper.cs"]}}'
     Write-File 'repo/tests/foo.json' $fixtureText
     Write-File 'repo/src/DefectBaselines.cs' "class D {`n  // `"global::N.A.Foo<T>`"`n  `"global::N.A.FooBar<T>`",`n}`n"
     Invoke-TestGit add -A
     Write-Run (New-Evidence)
+    $artifact = Join-Path $root 'artifact'
+    $missing = Invoke-Script @('-OutputDirectory', $artifact)
+    if ($missing.Exit -ne 1 -or -not $missing.Output.Contains('N.A.Foo-1.json: missing')) {
+        throw "the first run must fail for a missing record: $($missing.Output)"
+    }
     $first = Invoke-Script @('-Write')
     if ($first.Exit -ne 0) { throw "could not write the first record: $($first.Output)" }
     $good = [IO.File]::ReadAllText((Join-Path $root $recordPath))
+    if ([IO.File]::ReadAllText((Join-Path $artifact 'verification/N.A.Foo-1.json')) -cne $good) {
+        throw 'The first run did not publish the exact record needed for the next run.'
+    }
+
+    # Capture the filter without running a test project. Bar has no committed record, Foo already has one.
+    Write-File 'bin/Capture-Filter.ps1' @'
+$filter = $args[$args.IndexOf('--filter') + 1]
+$directory = $env:AIDOTNET_PAPER_FIDELITY_RESULTS
+if ($filter.Contains('StreamingStepTrainingTests.')) {
+    $cases = @(
+        'StreamingStepTrainingTests.StoppedAndResumedRun_MatchesUninterruptedRun',
+        'StreamingStepTrainingTests.StoppedAndResumedRun_OnTheFusedPath_ContinuesTheOptimizerExactly',
+        'StreamingDistributedEnablersTests.Resume_WithDropout_DrawsTheUninterruptedRunsMasks(worldSize: 1)',
+        'StreamingDistributedEnablersTests.Resume_WithDropout_DrawsTheUninterruptedRunsMasks(worldSize: 2)'
+    )
+    $rows = $cases | ForEach-Object { "<UnitTestResult testName='N.$_' outcome='Passed'/>" }
+    [IO.File]::WriteAllText((Join-Path $directory 'checkpoint-resume.trx'), "<TestRun><Results>$($rows -join '')</Results></TestRun>")
+    exit 0
+}
+if ($filter -ceq 'Category=ModelDone') {
+    [IO.File]::WriteAllText((Join-Path $directory 'inventory.jsonl'), '{"check":"ModelDoneInventory","model":"N.A.Bar`1"}')
+} else {
+    [IO.File]::WriteAllText((Join-Path $directory 'filter.txt'), $filter)
+}
+exit 0
+'@
+    Write-File 'bin/Select-Tests.ps1' @'
+Set-Alias -Name dotnet -Value (Join-Path $PSScriptRoot 'Capture-Filter.ps1')
+& $args[0] -ResultsDirectory $args[1] -RecordDirectory $args[2]
+exit $LASTEXITCODE
+'@
+    $runner = Join-Path $PSScriptRoot 'Invoke-ModelDoneTests.ps1'
+    $selection = Join-Path $root 'selection'
+    & $pwshPath -NoProfile -File (Join-Path $root 'bin/Select-Tests.ps1') $runner $selection (Join-Path $root 'repo/verification')
+    if ($LASTEXITCODE -ne 0) { throw 'Failed to select model option tests.' }
+    $filter = [IO.File]::ReadAllText((Join-Path $selection 'filter.txt'))
+    foreach ($class in 'GeneratedPaperDefaultsTests', 'BarTests', 'FooTests') {
+        if (-not $filter.Contains("FullyQualifiedName~.Generated.$class.")) { throw "$class missing from $filter" }
+    }
+    Write-Host 'ok: first run publishes a missing record and selects new and existing models'
     $parsed = $good | ConvertFrom-Json
     $open = @($parsed.points.PSObject.Properties | Where-Object { -not $_.Value.proven } | ForEach-Object { $_.Name })
     if (($open -join ',') -cne 'speed' -or $parsed.done -or $parsed.status -cne 'NotYetVerified') { $failures.Add("the full run must leave only 'speed' open: $good") }
@@ -143,6 +194,12 @@ try {
     Assert-Lost 'a step without gradients is not a training step' 'trainingStep' { Edit-Evidence { param($e) $e[1].quantities = @('loss', 'weights') } }
     Assert-Lost 'an unknown reference kind is not a reference' 'output' { Edit-Evidence { param($e) $e[0].referenceKind = 'ours' } }
     Assert-Lost 'a dead option is a fault' 'options' { Edit-Evidence { param($e) $e[4].outcome = 'Insensitive' } }
+    Assert-Lost 'sensitivity test failed' 'options' { Write-Run (New-Evidence) @{ 'Options(option: "Rate")' = 'Failed' } }
+    Assert-Lost 'a missing theory case cannot borrow another pass' 'options' { Write-Run (New-Evidence) @{ 'Options(option: "Rate")' = '' } }
+    Assert-Lost 'a skipped defaults test is unproven' 'options' { Write-Run (New-Evidence) @{ Defaults = 'NotExecuted' } }
+    Assert-Lost 'defaults test missing' 'options' { Write-Run (New-Evidence) @{ Defaults = '' } }
+    Assert-Lost 'sensitivity has no test identity' 'options' { Edit-Evidence { param($e) $e[4].Remove('test') } }
+    Assert-Lost 'defaults have no test identity' 'options' { Edit-Evidence { param($e) $e[5].Remove('test') } }
     Assert-Lost 'an option nobody measured is a fault' 'options' { Edit-Evidence { param($e) $e[3].options += @{ name = 'Depth'; exempt = $false } } }
     Assert-Lost 'a default that differs from the paper is a fault' 'options' { Edit-Evidence { param($e) $e[5].outcome = 'Mismatch' } }
     Assert-Lost 'a public member without a test is a fault' 'features' { Edit-Evidence { param($e) $e[3].members += @{ name = 'Export'; tests = @() } } }
@@ -161,12 +218,16 @@ try {
     Assert-Case 'fitted state replaces gradients for a model without them' 0 { Edit-Evidence { param($e) $e[1].quantities = @('fittedState', 'predictions') } }
 
     Assert-Speed 'a fast model with a signed receipt is done' $true { Write-Speed }
+    Assert-Speed 'a dependency version change invalidates the receipt' $false { Write-Speed; Write-File 'repo/Directory.Packages.props' '<Project><ItemGroup /></Project>' } 'Directory.Packages.props'
+    Write-File 'repo/Directory.Packages.props' '<Project />'
     Assert-Speed 'a receipt without a valid signature proves nothing' $false { Write-Speed -Signature 'forged' } 'could not be verified'
     Assert-Speed 'a receipt without a signature proves nothing' $false { Write-Speed; Remove-Item (Join-Path $root 'repo/verification/speed/N.A.Foo-1.sigstore.json') } 'no signed speed receipt'
     Assert-Speed 'a slower model is not done' $false { Write-Speed -Milliseconds 2.1 } 'foo train 64: 2.1 ms'
     Assert-Speed 'the receipt of another model proves nothing' $false { Write-Speed @{ model = 'N.A.Bar`1' } } 'not a receipt for this model'
     Assert-Speed 'another graphics card proves nothing' $false { Write-Speed @{ gpu = 'NVIDIA GeForce RTX 3080' } } 'measured on'
     Assert-Speed 'a receipt without inference is incomplete' $false { Write-Speed @{ measurements = @(@{ row = 'foo'; operation = 'train'; batch = 1; aiDotNetMs = 1.0; pytorchMs = 2.0 }) } } 'not both measured'
+    Assert-Speed 'a changed runtime helper invalidates the receipt' $false { Write-Speed; Write-File 'repo/src/Helper.cs' 'class Helper { int x; }' } 'src/Helper.cs'
+    Write-File 'repo/src/Helper.cs' 'class Helper {}'
     Assert-Speed 'a changed model must be measured again' $false { Write-Speed; Write-File 'repo/src/Foo.cs' "class Foo<T> { int x; }`n" } 'changed since the measurement'
     Assert-Speed 'a new part of the model must be measured' $false { Write-Speed; Write-File 'repo/src/Foo.More.cs' "partial class Foo<T> { }`n"; Invoke-TestGit add -A } 'src/Foo.More.cs'
 }

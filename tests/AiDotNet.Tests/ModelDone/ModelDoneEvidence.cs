@@ -133,8 +133,9 @@ public sealed class ModelDoneEvidence
 
         for (int i = 0; i < expected.Count; i++)
         {
-            // Written so that a NaN on either side fails.
-            if (!(Math.Abs(expected[i] - actual[i]) <= Tolerance * Math.Max(1.0, Math.Abs(expected[i]))))
+            if (double.IsNaN(expected[i]) || double.IsInfinity(expected[i])
+                || double.IsNaN(actual[i]) || double.IsInfinity(actual[i])
+                || Math.Abs(expected[i] - actual[i]) > Tolerance * Math.Max(1.0, Math.Abs(expected[i])))
             {
                 _failures.Add(string.Format(CultureInfo.InvariantCulture, "{0}[{1}]: reference {2:R}, model {3:R}",
                     quantity, i, expected[i], actual[i]));
@@ -200,4 +201,30 @@ public sealed class ModelDoneEvidence
 
         throw new FileNotFoundException($"No fixture {fixture} in a folder above the test output.");
     }
+}
+
+/// <summary>
+/// Names the public members of a model that a test checks against the paper, or whose documented exception it expects.
+/// </summary>
+/// <remarks>
+/// The test needs <c>[Trait("Category", "ModelDone")]</c>, on itself or its class, so the model-done job runs it. A
+/// reviewer still has to judge whether the test asks the right question.
+/// </remarks>
+[AttributeUsage(AttributeTargets.Method, AllowMultiple = true)]
+public sealed class CoversAttribute : Attribute
+{
+    /// <summary>Declares which members the test checks.</summary>
+    /// <param name="model">The model's open type.</param>
+    /// <param name="members">The member names; use <c>nameof</c>.</param>
+    public CoversAttribute(Type model, params string[] members)
+    {
+        Model = model;
+        Members = members;
+    }
+
+    /// <summary>The model's open type.</summary>
+    public Type Model { get; }
+
+    /// <summary>The members the test checks.</summary>
+    public string[] Members { get; }
 }

@@ -116,7 +116,6 @@ public class PhemeTrainingReferenceTests
 
     [Fact(Timeout = 600000)]
     [Trait("Category", "ModelDone")]
-    [Covers(typeof(Pheme<>), nameof(Pheme<double>.Train))]
     [Covers(typeof(Pheme<>), nameof(Pheme<double>.CurrentStage))]
     public async Task BothStages_MatchTheReleasedTrainingCode()
     {

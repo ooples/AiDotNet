@@ -322,10 +322,20 @@ def gpu_clock_low(state):
         return False
 
 
-def gpu_clock_probe(env):
+def gpu_clock_probe(env, guard=None):
     """Run pytorch/gpu_clock_probe.py: the SM clock the GPU sustains under a matrix-multiplication load."""
-    output = subprocess.run([sys.executable, str(HERE / "pytorch/gpu_clock_probe.py")], cwd=HERE, env=env, text=True,
-                            capture_output=True, check=True).stdout
+    command = [sys.executable, str(HERE / "pytorch/gpu_clock_probe.py")]
+    if guard is None:
+        output = subprocess.run(command, cwd=HERE, env=env, text=True, capture_output=True, check=True).stdout
+    else:
+        # Files keep the pipes from filling while the guard polls the child.
+        with tempfile.TemporaryFile(mode="w+t") as stdout, tempfile.TemporaryFile(mode="w+t") as stderr:
+            code = guard.run(command, cwd=HERE, env=env, stdout=stdout, stderr=stderr)
+            stdout.seek(0)
+            output = stdout.read()
+            if code:
+                stderr.seek(0)
+                raise subprocess.CalledProcessError(code, command, output=output, stderr=stderr.read())
     probe = json.loads(output.strip().splitlines()[-1])
     probe["time"] = now()
     return probe
@@ -1237,7 +1247,7 @@ def main():
         # lock does not survive a reboot.
         if GUARD:
             GUARD.require_free()
-        probe = gpu_clock_probe(env)
+        probe = gpu_clock_probe(env, GUARD)
         info.setdefault("gpuClockProbes", []).append(probe)
         save(dest / "protocol.json", info)
         print(f"GPU sustained {probe['medianSmClock']:.0f} of {probe['maxSmClock']:.0f} MHz under load"

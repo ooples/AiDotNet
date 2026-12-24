@@ -1080,6 +1080,7 @@ Assert-Contract ($knownProblemLists.Contains('runs-on: ubuntu-latest') -and
 $modelDone = Get-JobBlock -WorkflowText $validation -Job 'model-done'
 Assert-Contract ($modelDone.Contains('runs-on: ubuntu-latest') -and
     $modelDone.Contains("git show 'HEAD^1:tools/ModelDone/Update-ModelRecords.ps1'") -and
+    (Get-JobBlock -WorkflowText $validation -Job 'validation-gate').Contains('-RequiresModelDone ''${{ github.event_name == ''pull_request'' }}''') -and
     (Get-JobBlock -WorkflowText $validation -Job 'validation-gate').Contains('-ModelDoneResult ''${{ needs.model-done.result }}''')) `
     'the model records must be judged on a hosted runner, with the base commit''s rules, and reach the gate'
 # This mention is what makes Select-Shards treat a records-only change as needing validation.

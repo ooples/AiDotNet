@@ -7,8 +7,7 @@ on:
     inputs:
       models:
         description: Full class names from benchmarks/AiDotNet.PyTorchParity/speed_slot.py, separated by spaces
-        required: false
-        default: ''
+        required: true
         type: string
       minutes:
         description: Length of the slot in minutes (at most 240)
@@ -64,7 +63,9 @@ jobs:
           MODELS: ${{ inputs.models }}
           MINUTES: ${{ inputs.minutes }}
         run: |
-          ./benchmarks/AiDotNet.PyTorchParity/run_speed_slot.ps1 -Models $env:MODELS.Split(' ', [StringSplitOptions]::RemoveEmptyEntries) `
+          $selection = @($env:MODELS -split '\s+' | Where-Object { $_ })
+          if (-not $selection.Count) { throw 'Select at least one model.' }
+          ./benchmarks/AiDotNet.PyTorchParity/run_speed_slot.ps1 -Models $selection `
             -Minutes ([Math]::Min(240, [int] $env:MINUTES)) -ClockMhz $env:SM_CLOCK_MHZ -HoldFile $env:HOLD_FILE `
             -Output (Join-Path $env:RUNNER_TEMP 'speed')
 
