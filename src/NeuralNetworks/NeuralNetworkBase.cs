@@ -19215,17 +19215,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
             Tensor<T> ComputeForward(Tensor<T> inp, Tensor<T> tgt) => GuardedTrainingForward(forwardInput = inp);
 
             Tensor<T> ComputeLossAligned(Tensor<T> pred, Tensor<T> tgt)
-            {
-                if (pred.Rank > tgt.Rank && pred.Shape[0] == 1 && pred.Length == tgt.Length)
-                {
-                    tgt = Engine.Reshape(tgt, pred._shape);
-                }
-                else if (tgt.Rank > pred.Rank && tgt.Shape[0] == 1 && tgt.Length == pred.Length)
-                {
-                    tgt = Engine.Reshape(tgt, pred._shape);
-                }
-                return ApplyCompositeObjective(loss.ComputeTapeLoss(pred, tgt), forwardInput);
-            }
+                => ApplyCompositeObjective(loss.ComputeTapeLoss(pred, AlignTargetToOutputShape(pred, tgt)), forwardInput);
 
             // ---------------- Mixed-precision (#1354) — unscale gradients + overflow check ----------------
             // (a) Divide every gradient (including those for extras) by

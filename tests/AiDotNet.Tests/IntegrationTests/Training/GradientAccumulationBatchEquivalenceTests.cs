@@ -141,4 +141,52 @@ public class GradientAccumulationBatchEquivalenceTests
 
         Assert.Equal(whole.Loss, split.Loss, 9);
     }
+
+    /// <summary>
+    /// L-BFGS evaluates the loss again at every trial point of its line search. One number per row is a [rows] target for a
+    /// [rows, 1] output, and each evaluation has to line the two up, not only the first.
+    /// </summary>
+    [Theory(Timeout = 120000)]
+    [InlineData("in memory")]
+    [InlineData("streaming")]
+    public async Task LineSearch_ReadsRankOneTargetsLikeTheFirstEvaluation(string path)
+    {
+        await Task.Yield();
+        double[] Trained(string route)
+        {
+            var layers = new List<ILayer<double>>
+            {
+                new InputLayer<double>(Features),
+                new DenseLayer<double>(6, activationFunction: new TanhActivation<double>()),
+                new DenseLayer<double>(1, activationFunction: new IdentityActivation<double>()),
+            };
+            var architecture = new NeuralNetworkArchitecture<double>(InputType.OneDimensional, NeuralNetworkTaskType.Regression,
+                inputSize: Features, outputSize: 1, layers: layers);
+            var model = new FeedForwardNeuralNetwork<double>(architecture, lossFunction: new MeanSquaredErrorLoss<double>(),
+                options: new FeedForwardNeuralNetworkOptions { MaxGradNorm = 1e9, Seed = 17 });
+            model.SetBaseTrainOptimizer(new LBFGSOptimizer<double, Tensor<double>, Tensor<double>>(null));
+            var x = Input();
+            var y = new Tensor<double>(new[] { Rows });
+            for (int i = 0; i < Rows; i++) y[i] = Math.Cos(0.9 * i);
+            model.Predict(x);
+            var before = model.GetParameters().ToArray();
+            for (int step = 0; step < 3; step++)
+            {
+                if (route == "whole") model.Train(x, y);
+                else if (route == "in memory") model.TrainWithGradientAccumulation(x, y, MicroBatch);
+                else
+                    model.TrainWithTapeAccumulated(new[] { 0, 3, 6 }
+                        .Select(start => (Part(x, start, Math.Min(MicroBatch, Rows - start)), Part(y, start, Math.Min(MicroBatch, Rows - start))))
+                        .ToList());
+            }
+
+            var after = model.GetParameters().ToArray();
+            Assert.True(after.Zip(before, (a, b) => Math.Abs(a - b)).Max() > 1e-5, $"{route} moved no weight");
+            return after;
+        }
+
+        var whole = Trained("whole");
+        var split = Trained(path);
+        for (int i = 0; i < whole.Length; i++) Assert.Equal(whole[i], split[i], 7);
+    }
 }
