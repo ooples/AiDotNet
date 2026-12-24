@@ -105,6 +105,71 @@ public partial class AiModelResultDerivedCopyDisposalTests
         AssertAllLayersReleased(model, "the wrapped model");
     }
 
+    [Fact]
+    public void Deserialize_releases_replaced_members_but_keeps_the_primary_model()
+    {
+        static NeuralNetwork<float> Network() => new(new NeuralNetworkArchitecture<float>(inputFeatures: 4, outputSize: 2));
+        using var source = CreateResult(Network(), new InferenceOptimizationConfig());
+        var primary = Network();
+        var retired = new CountingNetwork();
+        using var result = CreateResult(primary, new InferenceOptimizationConfig());
+        result.SetDeepEnsembleModels(new List<IFullModel<float, Tensor<float>, Tensor<float>>> { primary, retired, retired });
+
+        result.Deserialize(source.Serialize());
+
+        Assert.Equal(1, retired.DisposeCalls);
+        Assert.Same(primary, result.Model);
+        Assert.NotEmpty(primary.Predict(new Tensor<float>(new[] { 1, 4 })).ToArray());
+    }
+
+    [Fact]
+    public void Ensemble_snapshots_require_both_skeleton_and_state_or_neither()
+    {
+        using var model = new CountingNetwork();
+        var snapshot = new SavedModel<float, Tensor<float>, Tensor<float>>();
+        Assert.Null(snapshot.Restore());
+        var flags = BindingFlags.Instance | BindingFlags.NonPublic;
+        var skeleton = snapshot.GetType().GetProperty(nameof(snapshot.Skeleton), flags)!;
+        var state = snapshot.GetType().GetProperty(nameof(snapshot.State), flags)!;
+        skeleton.SetValue(snapshot, model);
+        Assert.Throws<InvalidOperationException>(() => snapshot.Restore());
+        skeleton.SetValue(snapshot, null);
+        state.SetValue(snapshot, new byte[] { 1 });
+        Assert.Throws<InvalidOperationException>(() => snapshot.Restore());
+    }
+
+    [Fact]
+    public void Ensemble_uses_each_members_ordered_feature_subset_after_copy_and_reload()
+    {
+        static NeuralNetwork<float> Network() => new(new NeuralNetworkArchitecture<float>(
+            inputType: InputType.OneDimensional, taskType: NeuralNetworkTaskType.Regression, inputSize: 2, outputSize: 1));
+        var primary = Network();
+        var member = Network();
+        using var result = CreateResult(primary, new InferenceOptimizationConfig());
+        result.SetUncertaintyQuantificationOptions(new UncertaintyQuantificationOptions
+            { Method = UncertaintyQuantificationMethod.DeepEnsemble, DeepEnsembleSize = 2 });
+        var primaryColumns = new List<int> { 2, 0 };
+        var memberColumns = new List<int> { 1, 2 };
+        result.OptimizationResult.SelectedFeatureIndices = primaryColumns;
+        result.SetDeepEnsembleModels(new List<(IFullModel<float, Tensor<float>, Tensor<float>> Model, List<int>? Features)>
+            { (primary, primaryColumns), (member, memberColumns) });
+        memberColumns.Clear(); // the trained result owns the selection
+        var input = new Tensor<float>(new float[] { 1, 2, 3, 4, 5, 6 }, new[] { 2, 3 });
+        var a = primary.Predict(new Tensor<float>(new float[] { 3, 1, 6, 4 }, new[] { 2, 2 })).ToArray();
+        var b = member.Predict(new Tensor<float>(new float[] { 2, 3, 5, 6 }, new[] { 2, 2 })).ToArray();
+
+        using var copy = Assert.IsType<AiModelResult<float, Tensor<float>, Tensor<float>>>(result.DeepCopy());
+        using var loaded = new AiModelResult<float, Tensor<float>, Tensor<float>>();
+        loaded.Deserialize(result.Serialize());
+        foreach (var candidate in new[] { result, copy, loaded })
+        {
+            var mean = candidate.PredictWithUncertainty(input).Prediction.ToArray();
+            Assert.Equal(a.Length, mean.Length);
+            for (int i = 0; i < mean.Length; i++)
+                Assert.Equal((a[i] + b[i]) / 2.0f, mean[i], 5);
+        }
+    }
+
     private static AiModelResult<float, Tensor<float>, Tensor<float>> CreateMetaLearningResult(
         NeuralNetwork<float> baseModel, NeuralNetwork<float> best)
     {

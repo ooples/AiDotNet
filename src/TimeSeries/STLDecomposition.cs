@@ -87,58 +87,31 @@ public partial class STLDecomposition<T> : TimeSeriesModelBase<T>
         _residual = Vector<T>.Empty();
     }
 
-    /// <summary>
-    /// Performs the standard STL decomposition algorithm.
-    /// </summary>
-    /// <param name="y">The time series data to decompose.</param>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b>
-    /// The standard STL algorithm works in several steps:
-    /// 
-    /// 1. First, it removes any existing trend estimate from the data
-    /// 2. Then it extracts seasonal patterns by looking at values from the same time in different cycles
-    /// 3. It smooths these seasonal patterns to make them more consistent
-    /// 4. It removes the seasonal component from the original data
-    /// 5. It estimates the trend from this deseasonalized data
-    /// 6. Finally, it calculates residuals by subtracting both trend and seasonal components from the original data
-    /// 
-    /// This approach is effective for most time series with clear seasonal patterns.
-    /// </para>
-    /// </remarks>
-    private void PerformStandardSTL(Vector<T> y)
-    {
-        RunCleveland(y, robustPasses: 0);
-    }
-
-    private void PerformRobustSTL(Vector<T> y)
-    {
-        RunCleveland(y, robustPasses: Math.Max(0, _stlOptions.RobustIterations));
-    }
-
     // ---------------------------------------------------------------------------------------------------------
     // Cleveland, Cleveland, McRae and Terpenning (1990), as in their Fortran (netlib stl) and statsmodels' STL:
     // an inner loop of cycle-subseries loess, a low-pass filter of the smoothed subseries, and loess of the
     // deseasonalised series, run `InnerLoopPasses` times; an outer loop re-runs it with bisquare robustness
-    // weights from the residuals. Windows are made odd and at least 3 (the Fortran's rule); the low-pass loess is
-    // local-linear with jump 1 (statsmodels' defaults).
+    // weights from the residuals. Windows are made odd and at least 3 (the Fortran's rule). A setting left null follows
+    // statsmodels: 2 inner and 15 outer passes for a robust fit, 5 and 0 otherwise.
     // ---------------------------------------------------------------------------------------------------------
 
-    private void RunCleveland(Vector<T> series, int robustPasses)
+    private int ResolvedInnerPasses(bool robust)
+        => _stlOptions.SeasonalPeriod < 2 ? 1 : _stlOptions.InnerLoopPasses ?? (robust ? 2 : 5);
+
+    private void RunCleveland(Vector<T> series, bool robust)
     {
+        int robustPasses = _stlOptions.RobustIterations ?? (robust ? 15 : 0);
         double[] y = ArimaEstimation.ToDoubles(series);
         int n = y.Length;
         // A period below two (SeasonalPeriod = 0 means no seasonality) has no cycle to smooth: the seasonal
         // component stays zero and the trend is the loess of the series itself.
         bool hasSeason = _stlOptions.SeasonalPeriod >= 2;
         int np = Math.Max(2, _stlOptions.SeasonalPeriod);
-        int ns = OddWindow(_stlOptions.SeasonalLoessWindow);
-        int nt = OddWindow(_stlOptions.TrendLoessWindow);
-        int nl = OddWindow(_stlOptions.LowPassFilterWindowSize);
+        (int ns, int nt, int nl) = Windows();
         int isdeg = _stlOptions.SeasonalDegree, itdeg = _stlOptions.TrendDegree;
-        int nsjump = Math.Max(1, _stlOptions.SeasonalJump), ntjump = Math.Max(1, _stlOptions.TrendJump);
+        int nsjump = _stlOptions.SeasonalJump, ntjump = _stlOptions.TrendJump;
         // Without a seasonal component every further inner pass would refit the same trend to the same values.
-        int inner = hasSeason ? Math.Max(1, _stlOptions.InnerLoopPasses) : 1;
+        int inner = ResolvedInnerPasses(robust);
         var cancellation = TrainingCancellationToken;
 
         var trend = new double[n];
@@ -164,7 +137,7 @@ public partial class STLDecomposition<T> : TimeSeriesModelBase<T>
                 for (int i = 0; i < n; i++) detrended[i] = y[i] - trend[i];
                 double[] cycle = CycleSubseriesLoess(detrended, np, ns, isdeg, nsjump, userw, rw);
                 double[] lowPass = LoessFit(
-                    MovingAverageValid(MovingAverageValid(MovingAverageValid(cycle, np), np), 3), nl, 1, 1, false, rw);
+                    MovingAverageValid(MovingAverageValid(MovingAverageValid(cycle, np), np), 3), nl, _stlOptions.LowPassDegree, _stlOptions.LowPassJump, false, rw);
                 var deseasonalised = new double[n];
                 for (int i = 0; i < n; i++)
                 {
@@ -188,6 +161,17 @@ public partial class STLDecomposition<T> : TimeSeriesModelBase<T>
         _trend = ArimaEstimation.ToVector<T>(trend);
         _seasonal = ArimaEstimation.ToVector<T>(season);
         _residual = ArimaEstimation.ToVector<T>(residual);
+    }
+
+    /// <summary>The seasonal, trend and low-pass windows in use. By default the trend spans the smallest odd number of points
+    /// at or above 1.5 periods, corrected for the seasonal window, and the low-pass filter the smallest above one period.</summary>
+    private (int Seasonal, int Trend, int LowPass) Windows()
+    {
+        int period = Math.Max(2, _stlOptions.SeasonalPeriod);
+        int seasonal = OddWindow(_stlOptions.SeasonalLoessWindow);
+        return (seasonal,
+            OddWindow(_stlOptions.TrendLoessWindow ?? (int)Math.Ceiling(1.5 * period / (1.0 - 1.5 / seasonal))),
+            OddWindow(_stlOptions.LowPassFilterWindowSize ?? period + 1));
     }
 
     private static int OddWindow(int window)
@@ -431,192 +415,6 @@ public partial class STLDecomposition<T> : TimeSeriesModelBase<T>
     }
 
     /// <summary>
-    /// Performs a faster version of the STL decomposition algorithm.
-    /// </summary>
-    /// <param name="y">The time series data to decompose.</param>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b>
-    /// The fast STL algorithm is a simplified version that trades some precision for speed.
-    /// It's particularly useful for very large datasets where the standard algorithm might be too slow.
-    /// 
-    /// It works by:
-    /// 1. Estimating the trend using a simple moving average
-    /// 2. Removing this trend to find seasonal patterns
-    /// 3. Averaging values from the same season across different cycles
-    /// 4. Smoothing these seasonal patterns
-    /// 5. Removing the seasonal component and re-estimating the trend
-    /// 6. Calculating residuals and normalizing the seasonal component
-    /// 
-    /// While not as precise as the standard algorithm, it often provides good results much faster.
-    /// </para>
-    /// </remarks>
-    private void PerformFastSTL(Vector<T> y)
-    {
-        int n = y.Length;
-        int period = _stlOptions.SeasonalPeriod;
-        int trendWindow = _stlOptions.TrendWindowSize;
-        int seasonalWindow = _stlOptions.SeasonalLoessWindow;
-
-        // Step 1: Initial Trend Estimation (using moving average)
-        _trend = MovingAverage(y, trendWindow);
-
-        // Step 2: Detrending
-        Vector<T> detrended = SubtractVectors(y, _trend);
-
-        // Step 3: Initial Seasonal Estimation: every position gets the mean of its phase
-        var (phaseSums, phaseCounts) = TimeSeriesEngineOps<T>.PhaseSums(detrended, period);
-        _seasonal = phaseSums.Length > 0 && n > 0
-            ? TimeSeriesEngineOps<T>.RepeatPeriodic(
-                Engine.Divide(phaseSums.GetSubVector(0, Math.Min(period, n)), phaseCounts.GetSubVector(0, Math.Min(period, n))), n)
-            : new Vector<T>(n);
-
-        // Step 4: Seasonal Smoothing
-        _seasonal = SmoothSeasonal(_seasonal, period, seasonalWindow);
-
-        // Step 5: Seasonal Adjustment
-        Vector<T> seasonallyAdjusted = SubtractVectors(y, _seasonal);
-
-        // Step 6: Final Trend Estimation
-        _trend = MovingAverage(seasonallyAdjusted, trendWindow);
-
-        // Step 7: Calculation of Residuals
-        _residual = CalculateResiduals(y, _trend, _seasonal);
-
-        // Step 8: Normalize Seasonal Component
-        NormalizeSeasonal();
-    }
-
-    /// <summary>
-    /// Smooths the seasonal component by applying a moving average to each subseries.
-    /// </summary>
-    /// <param name="seasonal">The seasonal component to smooth.</param>
-    /// <param name="period">The seasonal period.</param>
-    /// <param name="window">The window size for smoothing.</param>
-    /// <returns>The smoothed seasonal component.</returns>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b>
-    /// This method makes the seasonal pattern more consistent by smoothing out irregularities.
-    /// It works by:
-    /// 1. Grouping values from the same position in each seasonal cycle (e.g., all Januaries together)
-    /// 2. Applying a moving average to each group
-    /// 3. Putting these smoothed values back in their original positions
-    /// 
-    /// This helps identify the true seasonal pattern by reducing random variations.
-    /// </para>
-    /// </remarks>
-    private Vector<T> SmoothSeasonal(Vector<T> seasonal, int period, int window)
-    {
-        // Moving average of each phase's subseries, written back to the phase positions
-        Vector<T> smoothed = new Vector<T>(seasonal.Length);
-        for (int i = 0; i < Math.Min(period, seasonal.Length); i++)
-        {
-            Vector<T> smoothedSubseries = MovingAverage(Engine.StridedGather(seasonal, i, period), window);
-            Engine.StridedScatter(smoothed, smoothedSubseries, i, period);
-        }
-
-        return smoothed;
-    }
-
-    /// <summary>
-    /// Normalizes the seasonal component to ensure it sums to zero, adjusting the trend accordingly.
-    /// </summary>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b>
-    /// This method ensures that the seasonal component represents only the seasonal variations
-    /// by making it average to zero. Any overall level is moved to the trend component.
-    /// 
-    /// It's like making sure that seasonal adjustments don't change the overall average of the data.
-    /// For example, if we say summer increases sales by 20% and winter decreases them by 20%,
-    /// the average effect should be zero.
-    /// </para>
-    /// </remarks>
-    private void NormalizeSeasonal()
-    {
-        T seasonalMean = Engine.Sum(_seasonal);
-        seasonalMean = NumOps.Divide(seasonalMean, NumOps.FromDouble(_seasonal.Length));
-        _seasonal = _seasonal.Transform(s => NumOps.Subtract(s, seasonalMean));
-        _trend = _trend.Transform(t => NumOps.Add(t, seasonalMean));
-    }
-
-    /// <summary>
-    /// Calculates a moving average of the input data with the specified window size.
-    /// </summary>
-    /// <param name="data">The input data.</param>
-    /// <param name="windowSize">The window size for the moving average.</param>
-    /// <returns>The moving average of the input data.</returns>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b>
-    /// A moving average smooths out data by averaging each point with its neighbors.
-    /// For example, with a window size of 3, each point is replaced by the average of itself
-    /// and the points immediately before and after it.
-    /// 
-    /// This method handles edge cases (points near the beginning or end of the data)
-    /// by using smaller windows when necessary.
-    /// 
-    /// Moving averages help identify trends by reducing short-term fluctuations.
-    /// </para>
-    /// </remarks>
-    private Vector<T> MovingAverage(Vector<T> data, int windowSize)
-    {
-        int n = data.Length;
-        int effectiveWindow = Math.Min(windowSize, n);
-        if (n == 0)
-        {
-            return new Vector<T>(0);
-        }
-
-        if (effectiveWindow <= 0)
-        {
-            // No window: every average divides by a non-positive count and is invalid.
-            return Engine.Fill(n, NumOps.Divide(NumOps.Zero, NumOps.FromDouble(effectiveWindow)));
-        }
-
-        int half = effectiveWindow / 2;
-
-        // Edge positions (i < half or i >= n - half) average the available points of [i - half, i + half].
-        var padded = Vector<T>.Concatenate(new Vector<T>(half), data, new Vector<T>(half));
-        var edgeAverages = Engine.Divide(
-            TimeSeriesEngineOps<T>.WindowSums(padded, 2 * half + 1),
-            TimeSeriesEngineOps<T>.InRangeCounts(n, half));
-
-        // Interior positions average the full window of effectiveWindow points starting at i - half.
-        int interior = n - 2 * half;
-        var interiorAverages = Engine.Divide(
-            TimeSeriesEngineOps<T>.WindowSums(data, effectiveWindow).GetSubVector(0, interior),
-            NumOps.FromDouble(effectiveWindow));
-
-        return Vector<T>.Concatenate(
-            edgeAverages.GetSubVector(0, half), interiorAverages, edgeAverages.GetSubVector(n - half, half));
-    }
-
-    /// <summary>
-    /// Subtracts one vector from another element-wise.
-    /// </summary>
-    /// <param name="a">The first vector.</param>
-    /// <param name="b">The vector to subtract.</param>
-    /// <returns>The result of a - b.</returns>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b>
-    /// This method simply subtracts each element of the second vector from the corresponding element
-    /// of the first vector. For example, if a = [5, 10, 15] and b = [1, 2, 3], then the result
-    /// would be [4, 8, 12].
-    /// 
-    /// In the context of STL decomposition, this is used to remove components (like trend or seasonal)
-    /// from the original time series.
-    /// </para>
-    /// </remarks>
-    private Vector<T> SubtractVectors(Vector<T> a, Vector<T> b)
-    {
-        // VECTORIZED: Use Engine subtraction
-        return (Vector<T>)Engine.Subtract(a, b);
-    }
-
-    /// <summary>
     /// Calculates the residual component by subtracting trend and seasonal components from the original data.
     /// </summary>
     /// <param name="y">The original time series data.</param>
@@ -721,7 +519,7 @@ public partial class STLDecomposition<T> : TimeSeriesModelBase<T>
     /// </remarks>
     public override Vector<T> Predict(Matrix<T> input)
     {
-        if (_trend == null || _seasonal == null || _trend.Length == 0)
+        if (!IsTrained || _trend == null || _seasonal == null || _trend.Length == 0)
             throw new InvalidOperationException("Model has not been trained.");
 
         if (input is null)
@@ -750,7 +548,7 @@ public partial class STLDecomposition<T> : TimeSeriesModelBase<T>
         for (int i = 0; i < values.Length; i++)
         {
             int position = positions[i];
-            values[i] = position < n ? trend[position] + seasonal[position] : ahead[position - n];
+            values[i] = position < n ? (trend[position] + seasonal[position]) * CalendarFactorAt(position) : ahead[position - n];
         }
 
         return ArimaEstimation.ToVector<T>(values);
@@ -785,7 +583,16 @@ public partial class STLDecomposition<T> : TimeSeriesModelBase<T>
 
         double[] seasonal = ArimaEstimation.ToDoubles(_seasonal);
         double[] adjusted = ArimaEstimation.ToDoubles(history);
-        for (int t = 0; t < adjusted.Length; t++) adjusted[t] -= SeasonalAt(seasonal, t);
+        double[] fitted = ArimaEstimation.ToDoubles(_adjusted), trend = ArimaEstimation.ToDoubles(_trend), rest = ArimaEstimation.ToDoubles(_residual);
+        for (int t = 0; t < adjusted.Length; t++)
+        {
+            adjusted[t] /= CalendarFactorAt(t);
+            // An outlier replaced in training stays replaced when the same value comes back in the history.
+            bool replaced = _outliersReplaced > 0 && t < fitted.Length
+                && Math.Abs(adjusted[t] - trend[t] - seasonal[t] - rest[t]) <= 1e-6 * Math.Max(Math.Abs(adjusted[t]), 1.0);
+            adjusted[t] = replaced ? fitted[t] : adjusted[t] - SeasonalAt(seasonal, t);
+        }
+
         return ArimaEstimation.ToVector<T>(AdjustedForecast(adjusted, seasonal, ArimaEstimation.EnsureHorizon(steps)));
     }
 
@@ -794,6 +601,211 @@ public partial class STLDecomposition<T> : TimeSeriesModelBase<T>
     private Vector<T> _adjusted = Vector<T>.Empty();
     [AiDotNet.Attributes.FittedParameter]
     private double[] _adjustedAr = Array.Empty<double>();
+
+    // The dates of the rows (milliseconds, and any future ones given), how they go on, and the calendar factors in use.
+    // Empty or zero without a calendar adjustment.
+    private double[] _rowDates = Array.Empty<double>();
+    private double _stepMilliseconds;
+    private int _stepMonths;
+    private int _stepDayOfMonth;
+    private bool _stepWorkingDays;
+    private double[] _dayOfWeekFactors = Array.Empty<double>();
+    private double[] _monthOfYearFactors = Array.Empty<double>();
+    private double[] _holidayDates = Array.Empty<double>();
+    private double[] _holidayFactors = Array.Empty<double>();
+    private int _outliersReplaced;
+
+    // What the series is divided by at a position counted from the start of training: one without a calendar adjustment.
+    internal double CalendarFactorAt(int position)
+    {
+        if (_rowDates.Length == 0) return 1.0;
+        DateTime date = position < _rowDates.Length
+            ? CalendarAdjustment.FromMilliseconds(_rowDates[position])
+            : CalendarAdjustment.After(
+                CalendarAdjustment.FromMilliseconds(_rowDates[_rowDates.Length - 1]),
+                new CalendarAdjustment.Step(_stepMilliseconds, _stepMonths, _stepDayOfMonth, _stepWorkingDays),
+                position - _rowDates.Length + 1);
+        double factor = HolidayFactor(date);
+        if (_dayOfWeekFactors.Length > 0) factor *= _dayOfWeekFactors[(int)date.DayOfWeek];
+        if (_monthOfYearFactors.Length > 0) factor *= _monthOfYearFactors[date.Month - 1];
+        return factor;
+    }
+
+    private double HolidayFactor(DateTime date)
+    {
+        int index = Array.IndexOf(_holidayDates, CalendarAdjustment.ToMilliseconds(date.Date));
+        return index < 0 ? 1.0 : _holidayFactors[index];
+    }
+
+    private void SetUpCalendar(double[] series)
+    {
+        ClearCalendar();
+        STLDecompositionOptions<T> o = _stlOptions;
+        if (!o.AdjustForDayOfWeek && !o.AdjustForMonthOfYear && !o.AdjustForHolidays) return;
+
+        DateTime[] dates = RowDates(series.Length);
+        if (o.AdjustForHolidays)
+        {
+            if (o.Holidays.Count == 0)
+            {
+                throw new ArgumentException("AdjustForHolidays needs the holidays and their factors in Holidays.");
+            }
+
+            _holidayDates = o.Holidays.Keys.Select(date => CalendarAdjustment.ToMilliseconds(date.Date)).ToArray();
+            _holidayFactors = CheckedFactors(o.Holidays.Values, o.Holidays.Count, nameof(o.Holidays));
+        }
+
+        bool estimateDays = o.AdjustForDayOfWeek && o.DayOfWeekFactors is null;
+        bool estimateMonths = o.AdjustForMonthOfYear && o.MonthOfYearFactors is null;
+        if (o.AdjustForDayOfWeek && o.DayOfWeekFactors is { } days) _dayOfWeekFactors = CheckedFactors(days, 7, nameof(o.DayOfWeekFactors));
+        if (o.AdjustForMonthOfYear && o.MonthOfYearFactors is { } months) _monthOfYearFactors = CheckedFactors(months, 12, nameof(o.MonthOfYearFactors));
+
+        _rowDates = dates.Select(CalendarAdjustment.ToMilliseconds).ToArray();
+        if (estimateDays || estimateMonths)
+        {
+            double[] known = series.Select((value, t) => value / CalendarFactorAt(t)).ToArray();
+            (double[] day, double[] month) = CalendarAdjustment.Estimate(
+                known, dates.Take(series.Length).ToArray(), o.SeasonalPeriod, estimateDays, estimateMonths);
+            if (estimateDays) _dayOfWeekFactors = day;
+            if (estimateMonths) _monthOfYearFactors = month;
+        }
+    }
+
+    private DateTime[] RowDates(int count)
+    {
+        TimeSpan? interval = _stlOptions.Interval;
+        if (interval is { } given && given <= TimeSpan.Zero)
+        {
+            throw new ArgumentException($"Interval must be positive, but is {given}.");
+        }
+
+        DateTime[] dates = _stlOptions.Dates;
+        if (dates.Length == 0)
+        {
+            if (_stlOptions.StartDate is not { } start)
+            {
+                throw new ArgumentException("A calendar adjustment needs the dates of the observations. Set Dates, or StartDate and Interval.");
+            }
+
+            TimeSpan step = interval ?? TimeSpan.FromDays(1);
+            dates = Enumerable.Range(0, count).Select(i => start.AddTicks(step.Ticks * i)).ToArray();
+        }
+
+        if (dates.Length < count)
+        {
+            throw new ArgumentException($"Dates has {dates.Length} entries for {count} observations.");
+        }
+
+        for (int i = 1; i < dates.Length; i++)
+        {
+            if (dates[i] <= dates[i - 1])
+            {
+                throw new ArgumentException($"Dates must increase, but entry {i} ({dates[i]:d}) does not come after entry {i - 1} ({dates[i - 1]:d}).");
+            }
+        }
+
+        CalendarAdjustment.Step next = interval is { } length
+            ? new CalendarAdjustment.Step(length.TotalMilliseconds, 0, 0, false)
+            : CalendarAdjustment.FindStep(dates);
+        _stepMilliseconds = next.Milliseconds;
+        _stepMonths = next.Months;
+        _stepDayOfMonth = next.DayOfMonth;
+        _stepWorkingDays = next.WorkingDays;
+        return dates;
+    }
+
+    private double[] CheckedFactors(IEnumerable<T> factors, int count, string option)
+    {
+        double[] values = factors.Select(NumOps.ToDouble).ToArray();
+        if (values.Length != count)
+        {
+            throw new ArgumentException($"{option} needs {count} factors, but has {values.Length}.");
+        }
+
+        foreach (double value in values)
+        {
+            if (double.IsNaN(value) || double.IsInfinity(value) || value <= 0.0)
+            {
+                throw new ArgumentException($"The factors in {option} multiply the series and must be positive, but one is {value}. A factor of 1 changes nothing.");
+            }
+        }
+
+        return values;
+    }
+
+    private void ClearCalendar()
+    {
+        _rowDates = _dayOfWeekFactors = _monthOfYearFactors = _holidayDates = _holidayFactors = Array.Empty<double>();
+        _stepMilliseconds = 0.0;
+        _stepMonths = _stepDayOfMonth = 0;
+        _stepWorkingDays = false;
+        _outliersReplaced = 0;
+    }
+
+    // The series with its outliers replaced by the trend and season of a robust decomposition. An outlier is a value whose
+    // residual there is far from the others, so a high season or a rising trend is not mistaken for one.
+    private double[] WithoutOutliers(double[] series, OutlierDetectionMethod method)
+    {
+        RunCleveland(ArimaEstimation.ToVector<T>(series), robust: true);
+        double[] trend = ArimaEstimation.ToDoubles(_trend), seasonal = ArimaEstimation.ToDoubles(_seasonal);
+        int n = series.Length;
+        double[] residual = series.Select((value, t) => value - trend[t] - seasonal[t]).ToArray();
+        double mean = residual.Average();
+        double limit = _stlOptions.ZScoreThreshold * Math.Sqrt(residual.Sum(r => (r - mean) * (r - mean)) / Math.Max(n - 1, 1));
+        double[] sorted = residual.OrderBy(r => r).ToArray();
+        double q1 = Quantile(sorted, 0.25), q3 = Quantile(sorted, 0.75), reach = _stlOptions.IQRMultiplier * (q3 - q1);
+        bool useScore = method != OutlierDetectionMethod.IQR, useQuartiles = method != OutlierDetectionMethod.ZScore;
+
+        var clean = (double[])series.Clone();
+        for (int t = 0; t < n; t++)
+        {
+            bool outlier = (useScore && Math.Abs(residual[t] - mean) > limit)
+                || (useQuartiles && (residual[t] < q1 - reach || residual[t] > q3 + reach));
+            if (!outlier) continue;
+            clean[t] = trend[t] + seasonal[t];
+            _outliersReplaced++;
+        }
+
+        return clean;
+    }
+
+    // Linear between the order statistics, as numpy.quantile.
+    private static double Quantile(double[] sorted, double probability)
+    {
+        double at = probability * (sorted.Length - 1);
+        int below = (int)at;
+        return below + 1 < sorted.Length ? sorted[below] + (at - below) * (sorted[below + 1] - sorted[below]) : sorted[below];
+    }
+
+    private void CheckOptions()
+    {
+        STLDecompositionOptions<T> o = _stlOptions;
+        if (o.SeasonalDegree is not (0 or 1) || o.TrendDegree is not (0 or 1) || o.LowPassDegree is not (0 or 1))
+        {
+            throw new ArgumentException($"SeasonalDegree, TrendDegree and LowPassDegree must be 0 or 1, but are {o.SeasonalDegree}, {o.TrendDegree} and {o.LowPassDegree}.");
+        }
+
+        if (o.SeasonalPeriod < 0 || o.RobustIterations < 0)
+        {
+            throw new ArgumentException($"SeasonalPeriod and RobustIterations must not be negative, but are {o.SeasonalPeriod} and {o.RobustIterations}.");
+        }
+
+        if (o.SeasonalLoessWindow < 1 || o.TrendLoessWindow < 1 || o.LowPassFilterWindowSize < 1 || o.InnerLoopPasses < 1)
+        {
+            throw new ArgumentException("SeasonalLoessWindow, TrendLoessWindow, LowPassFilterWindowSize and InnerLoopPasses must be positive. "
+                + "Leave the last three null to let the seasonal period decide.");
+        }
+
+        if (o.SeasonalJump < 1 || o.TrendJump < 1 || o.LowPassJump < 1)
+        {
+            throw new ArgumentException($"SeasonalJump, TrendJump and LowPassJump must be positive, but are {o.SeasonalJump}, {o.TrendJump} and {o.LowPassJump}.");
+        }
+
+        if (o.OutlierDetectionMethod is not null && !(o.ZScoreThreshold > 0.0 && o.IQRMultiplier > 0.0))
+        {
+            throw new ArgumentException($"ZScoreThreshold and IQRMultiplier must be positive, but are {o.ZScoreThreshold} and {o.IQRMultiplier}.");
+        }
+    }
 
     // The differencing polynomial of a series that is not differenced.
     private static readonly double[] NoDifferencing = { 1.0 };
@@ -824,7 +836,7 @@ public partial class STLDecomposition<T> : TimeSeriesModelBase<T>
         for (int h = 0; h < steps; h++)
         {
             int position = adjusted.Length + h;
-            forecast[h] += DeterministicBaselineAt(position) + SeasonalAt(seasonal, position);
+            forecast[h] = (forecast[h] + DeterministicBaselineAt(position) + SeasonalAt(seasonal, position)) * CalendarFactorAt(position);
         }
 
         return forecast;
@@ -935,6 +947,7 @@ public partial class STLDecomposition<T> : TimeSeriesModelBase<T>
     public override void Reset()
     {
         base.Reset();
+        ClearCalendar();
         _adjusted = Vector<T>.Empty();
         _adjustedAr = Array.Empty<double>();
         _trend = Vector<T>.Empty();
@@ -1002,6 +1015,8 @@ public partial class STLDecomposition<T> : TimeSeriesModelBase<T>
     /// </remarks>
     public override ModelMetadata<T> GetModelMetadata()
     {
+        (int seasonalWindow, int trendWindow, int lowPassWindow) = Windows();
+        bool robust = _stlOptions.AlgorithmType == STLAlgorithmType.Robust;
         var metadata = new ModelMetadata<T>
         {
             AdditionalInfo = new Dictionary<string, object>
@@ -1009,11 +1024,14 @@ public partial class STLDecomposition<T> : TimeSeriesModelBase<T>
                 // Include configuration options
                 { "AlgorithmType", _stlOptions.AlgorithmType },
                 { "SeasonalPeriod", _stlOptions.SeasonalPeriod },
-                { "TrendWindowSize", _stlOptions.TrendWindowSize },
-                { "SeasonalLoessWindow", _stlOptions.SeasonalLoessWindow },
-                { "TrendLoessWindow", _stlOptions.TrendLoessWindow },
-                { "LowPassFilterWindowSize", _stlOptions.LowPassFilterWindowSize },
-                { "RobustIterations", _stlOptions.RobustIterations },
+                { "SeasonalLoessWindow", seasonalWindow },
+                { "TrendLoessWindow", trendWindow },
+                { "LowPassFilterWindowSize", lowPassWindow },
+                { "InnerLoopPasses", ResolvedInnerPasses(robust) },
+                { "RobustIterations", _stlOptions.RobustIterations ?? (robust ? 15 : 0) },
+                { "DayOfWeekFactors", (double[])_dayOfWeekFactors.Clone() },
+                { "MonthOfYearFactors", (double[])_monthOfYearFactors.Clone() },
+                { "OutliersReplaced", _outliersReplaced },
             
                 // Include information about decomposed components
                 { "ComponentsAvailable", _trend != null && _seasonal != null && _residual != null },
@@ -1148,10 +1166,13 @@ public partial class STLDecomposition<T> : TimeSeriesModelBase<T>
     /// </remarks>
     protected override void TrainCore(Matrix<T> x, Vector<T> y)
     {
+        IsTrained = false;
+        CheckOptions();
+
         // Validate that we have enough data for the seasonal period
-        if (y.Length < _stlOptions.SeasonalPeriod * 2)
+        if (_stlOptions.SeasonalPeriod > y.Length / 2)
         {
-            throw new ArgumentException($"Time series is too short for the specified seasonal period. Need at least {_stlOptions.SeasonalPeriod * 2} observations for seasonal period {_stlOptions.SeasonalPeriod}, but got {y.Length}.", nameof(y));
+            throw new ArgumentException($"Time series is too short for the specified seasonal period. Need at least {2L * _stlOptions.SeasonalPeriod} observations for seasonal period {_stlOptions.SeasonalPeriod}, but got {y.Length}.", nameof(y));
         }
 
         int n = y.Length;
@@ -1161,129 +1182,48 @@ public partial class STLDecomposition<T> : TimeSeriesModelBase<T>
         _seasonal = new Vector<T>(n);
         _residual = new Vector<T>(n);
 
-        try
+        double[] observed = ArimaEstimation.ToDoubles(y);
+        for (int t = 0; t < n; t++)
         {
-            // Delegate to the appropriate algorithm implementation
-            switch (_stlOptions.AlgorithmType)
+            if (double.IsNaN(observed[t]) || double.IsInfinity(observed[t]))
             {
-                case STLAlgorithmType.Standard:
-                    PerformStandardSTL(y);
-                    break;
-                case STLAlgorithmType.Robust:
-                    PerformRobustSTL(y);
-                    break;
-                case STLAlgorithmType.Fast:
-                    PerformFastSTL(y);
-                    break;
-                default:
-                    throw new ArgumentException($"Unsupported STL algorithm type: {_stlOptions.AlgorithmType}.", nameof(_stlOptions.AlgorithmType));
+                throw new ArgumentException($"STL needs a complete series, but the value at index {t} is missing or infinite.", nameof(y));
             }
-
-            // No normalisation here: STL's seasonal component is not constrained to sum to zero over the series
-            // (the Fast path centres its own).
-
-            // Recalculate residuals to ensure consistency
-            _residual = CalculateResiduals(y, _trend, _seasonal);
-
-            // Perform validation of decomposition results
-            ValidateDecomposition(y);
         }
-        catch (InvalidOperationException ex)
+
+        // Divide the calendar effects out, and leave the outliers out of the fit; both are off unless asked for.
+        SetUpCalendar(observed);
+        double[] series = _rowDates.Length == 0 ? observed : observed.Select((value, t) => value / CalendarFactorAt(t)).ToArray();
+        double[] clean = _stlOptions.OutlierDetectionMethod is { } method ? WithoutOutliers(series, method) : series;
+        Vector<T> fitted = ArimaEstimation.ToVector<T>(clean);
+        switch (_stlOptions.AlgorithmType)
         {
-            // Fail-safe: if the decomposition becomes numerically unstable, fall back to a trivial but valid decomposition.
-            // This avoids breaking downstream workflows (e.g., JIT graph export) on benign inputs.
-            System.Diagnostics.Debug.WriteLine(
-                $"Warning: STL decomposition failed with InvalidOperationException. Falling back to trivial decomposition (trend=series, seasonal=0, residual=0). Error: {ex.Message}");
-            y.AsSpan().Slice(0, n).CopyTo(_trend.AsWritableSpan());
-
-            _seasonal.Fill(NumOps.Zero);
-            _residual.Fill(NumOps.Zero);
+            case STLAlgorithmType.Standard:
+                RunCleveland(fitted, robust: false);
+                break;
+            case STLAlgorithmType.Robust:
+                RunCleveland(fitted, robust: true);
+                break;
+            default:
+                throw new ArgumentException($"Unsupported STL algorithm type: {_stlOptions.AlgorithmType}.", nameof(_stlOptions.AlgorithmType));
         }
-        catch (Exception ex)
+
+        // STL's seasonal component is not constrained to sum to zero over the series. An outlier left out of the fit shows in the residual.
+        _residual = CalculateResiduals(ArimaEstimation.ToVector<T>(series), _trend, _seasonal);
+        if (_trend.Any(IsInvalidValue) || _seasonal.Any(IsInvalidValue) || _residual.Any(IsInvalidValue))
         {
-            // Reset component vectors on failure
-            _trend = Vector<T>.Empty();
-            _seasonal = Vector<T>.Empty();
-            _residual = Vector<T>.Empty();
-
-            // Re-throw with more context
-            throw new InvalidOperationException($"STL decomposition failed: {ex.Message}", ex);
+            throw new InvalidOperationException($"The STL decomposition overflowed {typeof(T).Name}. Rescale the series.");
         }
 
-        // The seasonally adjusted series is what gets forecast (the forecast drew a line through the last two
-        // trend values): a level or a line chosen by the shared baseline, and an autoregression on the rest.
-        double[] adjusted = ArimaEstimation.ToDoubles((Vector<T>)Engine.Subtract(y, _seasonal));
+        // The seasonally adjusted series is what gets forecast: a level or a line chosen by the shared baseline, and an
+        // autoregression on the rest.
+        double[] adjusted = ArimaEstimation.ToDoubles((Vector<T>)Engine.Subtract(fitted, _seasonal));
         _adjusted = ArimaEstimation.ToVector<T>(adjusted);
         double[] ar = ArimaEstimation.FitArma(FitBaselineAndRemove(adjusted, 1), new[] { 1 }, Array.Empty<int>(), constant: false).Ar;
         _adjustedAr = new[] { ar.Length > 0 ? ar[0] : 0.0 };
 
         // The autoregression is the one coefficient a forecast reads; the components are fitted state, not parameters.
         ModelParameters = ArimaEstimation.ToVector<T>(_adjustedAr);
-    }
-
-    /// <summary>
-    /// Validates the decomposition results to ensure they are reasonable.
-    /// </summary>
-    /// <param name="originalSeries">The original time series data.</param>
-    /// <exception cref="InvalidOperationException">Thrown when decomposition results are invalid.</exception>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b>
-    /// This method performs quality checks on the decomposition results to make sure they're valid.
-    /// It verifies that:
-    /// - The trend component isn't all zeros or NaNs
-    /// - The seasonal component shows a regular pattern
-    /// - The components add up to the original data (within a small margin of error)
-    /// 
-    /// These checks help ensure that the decomposition was successful and meaningful.
-    /// </para>
-    /// </remarks>
-    private void ValidateDecomposition(Vector<T> originalSeries)
-    {
-        // Check for NaN or Infinity values in components
-        if (_trend.Any(IsInvalidValue) || _seasonal.Any(IsInvalidValue) || _residual.Any(IsInvalidValue))
-        {
-            throw new InvalidOperationException("Decomposition produced invalid values (NaN or Infinity).");
-        }
-
-        // Check that the sum of components equals original series
-        // VECTORIZED: Use Engine operations to reconstruct series
-        var trendPlusSeasonal = (Vector<T>)Engine.Add(_trend, _seasonal);
-        Vector<T> reconstructed = (Vector<T>)Engine.Add(trendPlusSeasonal, _residual);
-
-        T maxError = NumOps.Zero;
-        if (originalSeries.Length > 0)
-        {
-            var errors = Engine.Abs(Engine.Subtract(originalSeries, reconstructed.GetSubVector(0, originalSeries.Length)));
-            T largest = Engine.TensorMaxValue(errors.AsTensor());
-            if (NumOps.GreaterThan(largest, maxError))
-            {
-                maxError = largest;
-            }
-        }
-
-        // Allow a small numerical error due to floating-point arithmetic
-        T tolerance = NumOps.FromDouble(1e-5);
-        if (NumOps.GreaterThan(maxError, tolerance))
-        {
-            throw new InvalidOperationException($"Decomposition components don't sum to original series. Maximum error: {Convert.ToDouble(maxError)}.");
-        }
-
-        // Check for unreasonable trend (all zeros or constant)
-        T trendVariance = StatisticsHelper<T>.CalculateVariance(_trend);
-        if (NumOps.LessThan(trendVariance, NumOps.FromDouble(1e-10)))
-        {
-            // Not throwing here, just logging a warning since a flat trend could be valid
-            System.Diagnostics.Debug.WriteLine("Warning: Trend component has very low variance. The series might be dominated by seasonality or noise.");
-        }
-
-        // Check that seasonal component has the expected pattern (repeating every period)
-        // This is a simple check that looks at autocorrelation at the seasonal lag
-        T seasonalAutocorrelation = CalculateSeasonalAutocorrelation();
-        if (NumOps.LessThan(seasonalAutocorrelation, NumOps.FromDouble(0.5)))
-        {
-            System.Diagnostics.Debug.WriteLine($"Warning: Seasonal component has low autocorrelation ({Convert.ToDouble(seasonalAutocorrelation)}) at the seasonal lag. The detected seasonal pattern may be weak or inconsistent.");
-        }
     }
 
     /// <summary>
@@ -1314,41 +1254,6 @@ public partial class STLDecomposition<T> : TimeSeriesModelBase<T>
             // If value is too large or small for double, it's invalid
             return true;
         }
-    }
-
-    /// <summary>
-    /// Calculates the autocorrelation of the seasonal component at the seasonal lag.
-    /// </summary>
-    /// <returns>The autocorrelation value.</returns>
-    private T CalculateSeasonalAutocorrelation()
-    {
-        int n = _seasonal.Length;
-        int lag = _stlOptions.SeasonalPeriod;
-
-        if (n <= lag)
-        {
-            return NumOps.One; // Not enough data to calculate
-        }
-
-        T mean = _seasonal.Average();
-        T numerator = NumOps.Zero;
-        T denominator = NumOps.Zero;
-
-        // VECTORIZED: Calculate deviations using Engine operations
-        var deviations = (Vector<T>)Engine.Subtract(_seasonal, Engine.Fill(n, mean));
-
-        // Calculate numerator with lagged products
-        numerator = Engine.DotProduct(deviations.GetSubVector(0, n - lag), deviations.GetSubVector(lag, n - lag));
-
-        // VECTORIZED: Calculate denominator using dot product
-        denominator = Engine.DotProduct(deviations, deviations);
-
-        if (NumOps.LessThanOrEquals(denominator, NumOps.Zero))
-        {
-            return NumOps.One; // No variance, treat as perfect correlation
-        }
-
-        return NumOps.Divide(numerator, denominator);
     }
 
     // Predict(history, horizon) is Forecast(history, horizon): PredictSingle does not take a history (it takes one feature row),
