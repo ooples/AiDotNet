@@ -165,6 +165,9 @@ public class DecisionTreeNode<T>
     /// </summary>
     public T NodeImpurity { get; set; }
 
+    /// <summary>True when a row whose value for the split feature is missing (NaN) goes to the left child.</summary>
+    internal bool MissingGoesLeft { get; set; }
+
     /// <summary>
     /// Gets or sets the numeric operations helper for the generic type T.
     /// </summary>
