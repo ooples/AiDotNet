@@ -1,18 +1,17 @@
 // AiDotNet — QLoRA Fine-Tuning
 //
-// QLoRA = a quantized, frozen base model + trainable LoRA adapters, all wired
-// through the AiModelBuilder facade: ConfigureQuantization quantizes the base
-// weights (shrinking the memory footprint) and ConfigureLoRA trains only the
-// small low-rank matrices on top. The result is an AiModelResult you predict
-// through.
-
+// QLoRA trains small LoRA matrices on top of a frozen base model whose weights
+// are rounded to 4 bits. Here it runs through AiModelBuilder.ConfigureLoRA with a
+// QLoRAAdapter. The rounded weights are still stored at full precision, so the
+// sample shows the effect on accuracy and not a memory saving.
 using AiDotNet;
 using AiDotNet.Data.Loaders;
-using AiDotNet.Deployment.Optimization.Quantization;   // Int4Quantizer
 using AiDotNet.Enums;
 using AiDotNet.LoRA;
 using AiDotNet.NeuralNetworks;
 using AiDotNet.Tensors.LinearAlgebra;
+using AiDotNet.NeuralNetworks.Layers;
+using AiDotNet.LoRA.Adapters;
 
 Console.WriteLine("=== AiDotNet QLoRA Fine-Tuning ===");
 Console.WriteLine("Quantized base model + Low-Rank Adaptation\n");
@@ -27,16 +26,19 @@ Console.WriteLine("Configuration:");
 Console.WriteLine($"  - Input Size: {inputSize}");
 Console.WriteLine($"  - Output Size: {outputSize}");
 Console.WriteLine($"  - LoRA Rank: {loraRank}");
-Console.WriteLine($"  - Quantization: INT4 base weights (16 levels, ~8x smaller than FP32)\n");
+Console.WriteLine("  - Base weights: rounded to 16 levels (NF4)\n");
 
 // ── 1. Base model (the architecture builds a small MLP) ────────────────────
 var model = new NeuralNetwork<double>(new NeuralNetworkArchitecture<double>(
     inputFeatures: inputSize, numClasses: outputSize, complexity: NetworkComplexity.Simple));
 
-// ── 2. QLoRA = quantization config + LoRA config ───────────────────────────
-var quantizer = new Int4Quantizer<double, Tensor<double>, Tensor<double>>();   // true 4-bit base weights — what makes this QLoRA
+// ── 2. LoRA with a 4-bit base ──────────────────────────────────────────────
+// The adapter on this small layer is only an example: every dense layer of the model gets one like it.
+var exampleLayer = new DenseLayer<double>(outputSize);
+exampleLayer.ResolveFromShape(new[] { inputSize });
 var loraConfig = new DefaultLoRAConfiguration<double>(
-    rank: loraRank, alpha: loraAlpha, freezeBaseLayer: true);
+    rank: loraRank, alpha: loraAlpha, freezeBaseLayer: true,
+    loraAdapter: new QLoRAAdapter<double>(exampleLayer, loraRank));
 
 // ── 3. Tiny synthetic memorization task ────────────────────────────────────
 var rng = new Random(42);
@@ -50,50 +52,26 @@ for (int i = 0; i < n; i++)
 }
 
 // ── 4. Fine-tune through the facade ────────────────────────────────────────
-Console.WriteLine("Fine-tuning through AiModelBuilder (ConfigureQuantization + ConfigureLoRA) ...");
+Console.WriteLine("Fine-tuning through AiModelBuilder (ConfigureLoRA with a QLoRAAdapter) ...");
 try
 {
     var result = await new AiModelBuilder<double, Tensor<double>, Tensor<double>>()
         .ConfigureModel(model)
         .ConfigureDataLoader(DataLoaders.FromTensors(trainX, trainY))
-        .ConfigureQuantization(quantizer)
         .ConfigureLoRA(loraConfig)
         .BuildAsync();
 
     Console.WriteLine("  Fine-tuning complete.");
     if (result.TotalTrainableParameters is long trainable)
         Console.WriteLine($"  Trainable parameters (LoRA only): {trainable:N0}");
-    if (result.QuantizationInfo is { } qi)
-    {
-        Console.WriteLine($"  Quantized: {qi.IsQuantized}, Mode: {qi.Mode}, BitWidth: {qi.BitWidth}");
-        if (qi.OriginalSizeBytes > 0)
-            Console.WriteLine($"  Base size: {qi.OriginalSizeBytes:N0} -> {qi.QuantizedSizeBytes:N0} bytes");
-    }
     var prediction = result.Predict(trainX);
     Console.WriteLine($"  Prediction shape: [{string.Join(", ", prediction.Shape)}]");
 }
 catch (Exception ex)
 {
-    // Surface failures so the samples CI catches broken quantization/LoRA wiring.
+    // Surface failures so the samples CI catches broken LoRA wiring.
     Console.Error.WriteLine($"  QLoRA sample failed: {ex.Message}");
     throw;
 }
-
-// ── Why QLoRA: memory footprint of the base weights by precision ───────────
-Console.WriteLine("\n" + new string('=', 60));
-Console.WriteLine("Memory Footprint by Base-Weight Precision");
-Console.WriteLine(new string('=', 60));
-Console.WriteLine("\n| Precision | Bits/Weight | Relative Size | Notes                  |");
-Console.WriteLine("|-----------|-------------|---------------|------------------------|");
-Console.WriteLine("| FP32      |          32 |         1.00x | Full precision base    |");
-Console.WriteLine("| FP16      |          16 |         0.50x | Half precision         |");
-Console.WriteLine("| INT8      |           8 |         0.25x | 8-bit base             |");
-Console.WriteLine("| INT4      |           4 |         0.125x| QLoRA (this sample)    |");
-
-Console.WriteLine(@"
-QLoRA keeps the large base model frozen in low precision (here INT4) and trains
-only the small LoRA adapters in full precision, so fine-tuning fits in a
-fraction of the memory a full fine-tune would need.
-");
 
 Console.WriteLine("=== Sample Complete ===");

@@ -28,7 +28,7 @@ namespace AiDotNet.LoRA;
 /// <para>
 /// <b>Available LoRA Variants:</b> AiDotNet includes 32 cutting-edge LoRA variants for different use cases:
 /// - StandardLoRAAdapter: Generic LoRA for all layer types
-/// - QLoRAAdapter: 4-bit quantization for 75% memory reduction
+/// - QLoRAAdapter: base weights rounded to 4 bits (they are still stored at full precision, so this saves no memory yet)
 /// - DoRAAdapter: Weight decomposition (+3.7% on LLaMA-7B)
 /// - AdaLoRAAdapter: Adaptive rank allocation
 /// - VeRAAdapter: Shared matrices (10x fewer parameters)
@@ -60,8 +60,7 @@ namespace AiDotNet.LoRA;
 /// - LoRETTAAdapter: Tensor-train decomposition
 /// - NOLAAdapter: Random basis (20x compression)
 ///
-/// To use a specific variant, pass a factory function to the constructor.
-/// Example: new DefaultLoRAConfiguration&lt;double&gt;(rank: 8, adapterFactory: (layer, r, a, f) =&gt; new QLoRAAdapter&lt;double&gt;(layer, r, a, f))
+/// To use a specific variant, pass an adapter of that type as <c>loraAdapter</c>. It serves only as an example of the type.
 /// </para>
 /// <para><b>For Beginners:</b> This is a ready-to-use LoRA configuration for most common scenarios.
 ///
@@ -164,8 +163,10 @@ public class DefaultLoRAConfiguration<T> : ILoRAConfiguration<T>
     /// // Standard LoRA (default)
     /// var standard = new DefaultLoRAConfiguration&lt;double&gt;(rank: 8, alpha: 8);
     ///
-    /// // QLoRA for 4-bit quantization (75% memory reduction)
-    /// var qloraAdapter = new QLoRAAdapter&lt;double&gt;(null, 8, 8, true);
+    /// // QLoRA: base weights rounded to 4 bits (no memory saving yet). Any dense layer with a known input size will do.
+    /// var exampleLayer = new DenseLayer&lt;double&gt;(4);
+    /// exampleLayer.ResolveFromShape(new[] { 4 });
+    /// var qloraAdapter = new QLoRAAdapter&lt;double&gt;(exampleLayer, 8);
     /// var qlora = new DefaultLoRAConfiguration&lt;double&gt;(rank: 8, alpha: 8, loraAdapter: qloraAdapter);
     ///
     /// // DoRA for improved weight decomposition (+3.7% accuracy on LLaMA-7B)
