@@ -98,7 +98,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
     private void DropDefaultOptimizerOfAnotherRate()
     {
         if (_baseTrainOptimizer is null || _baseTrainOptimizerExplicitlyConfigured
-            || DefaultLearningRate is not { } rate
+            || DefaultBaseOptimizerLearningRate is not { } rate
             || _baseTrainOptimizerLearningRate is not { } builtAt || builtAt == rate)
         {
             return;
@@ -22754,7 +22754,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         // large models — halving resident moment memory before an OOM ever happens. Per-parameter expansion
         // keeps only one parameter's moments at full precision at a time, so the resident state stays at the
         // compressed width. AIDOTNET_ADAM8BIT=1 / AIDOTNET_BF16_ADAM=1 force a rung for testing; =0 pins it off.
-        if (DefaultLearningRate is { } defaultRate) _baseTrainOptimizerLearningRate = defaultRate;
+        if (DefaultBaseOptimizerLearningRate is { } defaultRate) _baseTrainOptimizerLearningRate = defaultRate;
         if (ShouldUseEightBitOptimizer())
             return _baseTrainOptimizer = DefaultBaseOptimizerLearningRate is { } eightBitRate
                 ? new Adam8BitOptimizer<T, Tensor<T>, Tensor<T>>(
@@ -23511,7 +23511,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
 
     /// <summary>
     /// The rate the persistent optimizer was created with, by the learning-rate overload or from
-    /// <see cref="DefaultLearningRate"/>. Null for a default at Adam's own rate and for an optimizer that was given.
+    /// <see cref="DefaultBaseOptimizerLearningRate"/>. Null for a default at Adam's own rate and for an optimizer that was given.
     /// </summary>
     private double? _baseTrainOptimizerLearningRate;
 

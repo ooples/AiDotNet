@@ -382,10 +382,7 @@ public partial class ExtremeLearningMachine<T> : VectorModelLayoutBase<T>
 
     // The state registry persists double arrays at native precision even for a float model.
     // H'H is [units, units] and H'T is [units, outputs].
-    [Buffer]
     private double[]? _hiddenProducts;
-
-    [Buffer]
     private double[]? _targetProducts;
 
     /// <inheritdoc />
