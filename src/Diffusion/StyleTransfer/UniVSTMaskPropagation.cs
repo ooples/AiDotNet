@@ -64,15 +64,15 @@ public class UniVSTMaskPropagation<T>
     /// <summary>
     /// Creates a mask propagator.
     /// </summary>
-    /// <param name="neighbors">k, the neighbours that vote. Paper: 10.</param>
+    /// <param name="neighbors">k, the neighbours that vote. Paper: 15.</param>
     /// <param name="anchorHistory">Preceding frames used as anchors. Paper: 9.</param>
-    /// <param name="downsampleRate">Anchor-point keep rate in (0, 1]. Paper: 0.5.</param>
+    /// <param name="downsampleRate">Anchor-point keep rate in (0, 1]. Paper: 0.3.</param>
     /// <param name="seed">
     /// Optional seed for the anchor downsampling. Supplied in tests so a propagation run is
     /// reproducible; left null in production so successive runs decorrelate their sampling.
     /// </param>
     public UniVSTMaskPropagation(
-        int neighbors = 10, int anchorHistory = 9, double downsampleRate = 0.5, int? seed = null)
+        int neighbors = 15, int anchorHistory = 9, double downsampleRate = 0.3, int? seed = null)
     {
         if (neighbors <= 0)
             throw new ArgumentOutOfRangeException(nameof(neighbors), neighbors, "neighbors must be positive.");

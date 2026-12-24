@@ -45,18 +45,18 @@ public partial class XTTSv2Clone<T> : XTTSv2<T>, IVoiceCloner<T>
         NeuralNetworkArchitecture<T> architecture,
         string modelPath,
         XTTSv2CloneOptions? options = null)
-        : base(architecture, modelPath, options ?? new XTTSv2CloneOptions())
+        : base(architecture, modelPath, options ??= new XTTSv2CloneOptions())
     {
-        _cloneOptions = options ?? new XTTSv2CloneOptions();
+        _cloneOptions = options;
     }
 
     public XTTSv2Clone(
         NeuralNetworkArchitecture<T> architecture,
         XTTSv2CloneOptions? options = null,
         IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null)
-        : base(architecture, options ?? new XTTSv2CloneOptions(), optimizer)
+        : base(architecture, options ??= new XTTSv2CloneOptions(), optimizer)
     {
-        _cloneOptions = options ?? new XTTSv2CloneOptions();
+        _cloneOptions = options;
     }
 
     /// <inheritdoc/>
