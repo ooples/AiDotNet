@@ -10,6 +10,7 @@ using AiDotNet.Audio.Speaker;
 using AiDotNet.ComputerVision.Segmentation.Common;
 using AiDotNet.ComputerVision.Segmentation.Medical;
 using AiDotNet.ComputerVision.Segmentation.OpenVocabulary;
+using AiDotNet.Configuration;
 using AiDotNet.Enums;
 using AiDotNet.Interfaces;
 using AiDotNet.KnowledgeDistillation;
@@ -241,6 +242,58 @@ public sealed class CompiledStepsFollowTheirBatchTests
         features.Predict(new Tensor<double>(new[] { 1, Outputs }));
         loss.SetFeatureExtractorNetwork(features);
         return loss;
+    }
+
+    private static NeuralNetworkBase<double> ImageFeatures(string network)
+    {
+        const int size = 32, classes = 3;
+        var architecture = new NeuralNetworkArchitecture<double>(InputType.ThreeDimensional,
+            NeuralNetworkTaskType.MultiClassClassification, inputHeight: size, inputWidth: size, inputDepth: 3,
+            outputSize: classes);
+        return network switch
+        {
+            "VGG" => new VGGNetwork<double>(architecture, new VGGConfiguration(VGGVariant.VGG11, classes, size, size)),
+            "ResNet" => new ResNetNetwork<double>(architecture, new ResNetConfiguration(ResNetVariant.ResNet18, classes, size, size)),
+            "MobileNetV2" => new MobileNetV2Network<double>(architecture,
+                new MobileNetV2Configuration(MobileNetV2WidthMultiplier.Alpha035, classes, size, size)),
+            _ => throw new ArgumentOutOfRangeException(nameof(network), network, "Unknown feature network."),
+        };
+    }
+
+    [Theory]
+    [InlineData("VGG")]
+    [InlineData("ResNet")]
+    [InlineData("MobileNetV2")]
+    public void PerceptualLoss_WithAnImageNetwork_GivesThePredictionAGradient(string network)
+    {
+        using var features = ImageFeatures(network);
+        var loss = new PerceptualLoss<double>(_ => new Vector<Vector<double>>(0), new Vector<double>(0));
+        loss.SetFeatureExtractorNetwork(features);
+        var prediction = Fill(new[] { 1, 3, 32, 32 }, i => Wave(i, 0));
+        var target = Fill(new[] { 1, 3, 32, 32 }, i => Wave(i, 1));
+        features.Predict(target);
+
+        using (var direct = new AiDotNet.Tensors.Engines.Autodiff.GradientTape<double>())
+        {
+            var sum = AiDotNet.Tensors.Engines.AiDotNetEngine.Current.ReduceSum(features.PredictWithGradients(prediction), null);
+            Assert.True(direct.ComputeGradients(sum, new[] { prediction }).ContainsKey(prediction),
+                "PredictWithGradients recorded nothing.");
+        }
+
+        using var tape = new AiDotNet.Tensors.Engines.Autodiff.GradientTape<double>();
+        var value = loss.ComputeTapeLoss(prediction, target);
+        var gradients = tape.ComputeGradients(value, new[] { prediction });
+
+        Assert.True(value.ToArray()[0] > 0.0);
+        Assert.True(gradients.TryGetValue(prediction, out var gradient), "The prediction received no gradient.");
+        Assert.Contains(gradient.ToArray(), component => component != 0.0);
+
+        // A plain prediction still records nothing.
+        using var plainTape = new AiDotNet.Tensors.Engines.Autodiff.GradientTape<double>();
+        var plain = AiDotNet.Tensors.Engines.AiDotNetEngine.Current.ReduceSum(features.Predict(prediction), null);
+        var none = plainTape.ComputeGradients(plain, new[] { prediction });
+        if (none.TryGetValue(prediction, out var plainGradient))
+            Assert.All(plainGradient.ToArray(), component => Assert.Equal(0.0, component));
     }
 
     [Theory]
