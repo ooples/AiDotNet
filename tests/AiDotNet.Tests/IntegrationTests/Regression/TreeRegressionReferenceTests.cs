@@ -146,6 +146,27 @@ public class TreeRegressionReferenceTests
     }
 
     [Fact]
+    public void Column_fits_restart_the_seeded_feature_and_threshold_stream()
+    {
+        // Ensembles fit columns directly, bypassing the public matrix-based training methods.
+        var tree = new DecisionTreeRegression<double>(new DecisionTreeOptions
+        {
+            Seed = 17, MaxDepth = 3, MinSamplesSplit = 2, MinSamplesLeaf = 1,
+        }) { UseRandomThresholds = true };
+        double[][] columns = { new[] { 0.0, 1, 2, 3, 4, 5 }, new[] { 1.0, 3, 5, 0, 2, 4 } };
+        double[] targets = { 0, 1, 2, 3, 4, 5 };
+        int[] rows = Enumerable.Range(0, targets.Length).ToArray();
+
+        tree.TrainOnColumns(columns, targets, rows);
+        Assert.Equal(17, tree.UsedSeed);
+        Assert.False(tree.GetRoot()!.IsLeaf);
+        double[] parameters = tree.GetParameters().ToArray();
+
+        tree.TrainOnColumns(columns, targets, rows);
+        Assert.Equal(parameters, tree.GetParameters().ToArray());
+    }
+
+    [Fact]
     public void Boosting_subsample_follows_the_seed()
     {
         var (x, y) = Data("plain_data");

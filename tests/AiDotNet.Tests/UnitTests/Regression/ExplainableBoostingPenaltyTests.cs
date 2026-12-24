@@ -98,7 +98,9 @@ public class ExplainableBoostingPenaltyTests
         var model = new ExplainableBoostingMachineRegression<double>(options);
         model.Train(x, y);
         Vector<double> actual = model.Predict(levels);
-        for (int i = 0; i < expected.Length; i++) Assert.Equal(expected[i], actual[i], 5);
+        // InterpretML accumulates in single precision. Check the absolute error directly because
+        // close predictions can fall on opposite sides of a five-decimal rounding boundary.
+        for (int i = 0; i < expected.Length; i++) Assert.InRange(Math.Abs(expected[i] - actual[i]), 0.0, 1e-6);
     }
 
     /// <summary>Each bin becomes (own + s * left + s * right) / (1 + 2 s), an end bin standing in for a missing neighbour.</summary>

@@ -9,12 +9,13 @@ namespace AiDotNet.Tests.ModelFamilyTests.Classification;
 
 public class HistGradientBoostingClassifierTests : ClassificationModelTestBase
 {
-    protected override string Reference => "sklearn.ensemble.HistGradientBoostingClassifier(max_iter=100, learning_rate=0.1, max_depth=6, max_leaf_nodes=31, min_samples_leaf=20, l2_regularization=0.0, max_bins=255, early_stopping=False)";
+    protected override string Reference => "sklearn.ensemble.HistGradientBoostingClassifier(max_iter=100, learning_rate=0.1, max_depth=6, min_samples_leaf=20, l2_regularization=0.0, max_bins=255, early_stopping=False)";
 
     protected override IFullModel<double, Matrix<double>, Vector<double>> CreateReferenceModel()
         => new HistGradientBoostingClassifier<double>(new HistGradientBoostingClassifierOptions<double>
         {
-            MaxDepth = 6, UseEarlyStopping = false, Seed = 0,
+            // The fixture's sklearn constructor leaves max_leaf_nodes at its default of 31.
+            MaxDepth = 6, MaxLeafNodes = 31, UseEarlyStopping = false, Seed = 0,
         });
 
     protected override IFullModel<double, Matrix<double>, Vector<double>> CreateModel()

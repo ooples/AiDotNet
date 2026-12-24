@@ -48,6 +48,10 @@ public partial class DecisionTreeRegression<T>
                 throw new ArgumentOutOfRangeException(nameof(rows), $"Row {row} is outside the {target.Length} training rows.");
         }
 
+        // Both public fits and ensemble members enter here. Keep one seeded stream for this build only.
+        var random = AiDotNet.Helpers.FitSeed.Start(_options.Seed, out int usedSeed);
+        UsedSeed = usedSeed;
+
         // Rows of weight zero take no part in the fit: they fill no leaf and place no threshold.
         int[] used = weights is null ? (int[])rows.Clone() : Array.FindAll(rows, row => weights[row] > 0.0);
         if (used.Length == 0)
@@ -58,7 +62,7 @@ public partial class DecisionTreeRegression<T>
         }
         else
         {
-            var fit = new TreeFit(columns, target, weights, used, _options.SplitCriterion == SplitCriterion.MeanAbsoluteError)
+            var fit = new TreeFit(columns, target, weights, used, random, _options.SplitCriterion == SplitCriterion.MeanAbsoluteError)
             {
                 Spreads = used.Length == target.Length ? spreads : null,
             };
@@ -83,12 +87,13 @@ public partial class DecisionTreeRegression<T>
     /// <summary>The training data of one fit and the buffers its split searches share, so a node allocates none.</summary>
     private sealed class TreeFit
     {
-        public TreeFit(double[][] columns, double[] target, double[]? weights, int[] rows, bool absoluteError)
+        public TreeFit(double[][] columns, double[] target, double[]? weights, int[] rows, Random random, bool absoluteError)
         {
             Columns = columns;
             Target = target;
             Weights = weights;
             Rows = rows;
+            Random = random;
             int n = rows.Length;
             Keys = new double[n];
             Order = new int[n];
@@ -109,6 +114,7 @@ public partial class DecisionTreeRegression<T>
         public int[] Order { get; }
         public int[] Missing { get; }
         public int[] Right { get; }
+        public Random Random { get; }
         public long[] FeatureKeys { get; }
         public int[] Features { get; }
         public AbsoluteErrorScan? Absolute { get; }
@@ -225,10 +231,10 @@ public partial class DecisionTreeRegression<T>
     /// Draws a uniformly random feature order by sorting random keys; the feature index breaks ties, so the order is
     /// that of a stable sort by key.
     /// </summary>
-    private void DrawFeatures(TreeFit fit)
+    private static void DrawFeatures(TreeFit fit)
     {
         var keys = fit.FeatureKeys;
-        for (int f = 0; f < keys.Length; f++) keys[f] = ((long)_random.Next() << 32) | (uint)f;
+        for (int f = 0; f < keys.Length; f++) keys[f] = ((long)fit.Random.Next() << 32) | (uint)f;
         Array.Sort(keys);
         for (int k = 0; k < keys.Length; k++) fit.Features[k] = (int)(keys[k] & 0xFFFFFFFFL);
     }
@@ -363,8 +369,8 @@ public partial class DecisionTreeRegression<T>
 
         if (missing == rows.Length || (missing == 0 && !(max > min))) return false;
 
-        bool missingLeft = missing > 0 && _random.Next(2) == 1;
-        double threshold = Representable(min + (_random.NextDouble() * (max - min)), min, max);
+        bool missingLeft = missing > 0 && fit.Random.Next(2) == 1;
+        double threshold = Representable(min + (fit.Random.NextDouble() * (max - min)), min, max);
 
         int left = 0, right = 0;
         double leftWeight = 0.0, leftSum = 0.0, leftSquares = 0.0;
