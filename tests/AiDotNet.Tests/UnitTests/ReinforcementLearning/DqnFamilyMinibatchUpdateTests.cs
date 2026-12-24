@@ -1,11 +1,15 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Linq;
 using System.Reflection;
 using AiDotNet.Interfaces;
+using AiDotNet.Models;
 using AiDotNet.Models.Options;
 using AiDotNet.ReinforcementLearning.Agents.DoubleDQN;
 using AiDotNet.ReinforcementLearning.Agents.DQN;
+using AiDotNet.ReinforcementLearning.Agents.Rainbow;
+using AiDotNet.ReinforcementLearning.ReplayBuffers;
 using AiDotNet.Tensors.LinearAlgebra;
 using Xunit;
 
@@ -157,5 +161,154 @@ public class DqnFamilyMinibatchUpdateTests
             Assert.True(Bias(taken) > before[taken] + 1e-9, $"step {step}: the taken action {taken}'s bias did not move");
             Assert.Equal(before[1 - taken], Bias(1 - taken), 12);
         }
+    }
+
+    private static RainbowDQNOptions<double> RainbowOptions() => new()
+    {
+        StateSize = StateSize, ActionSize = ActionSize, BatchSize = 2, ReplayBufferSize = 8, Seed = 3,
+        WarmupSteps = 0, TrainFrequency = 1, TargetUpdateFrequency = 1000, UseNoisyNetworks = false,
+        SharedLayers = [4], ValueStreamLayers = [4], AdvantageStreamLayers = [4],
+        NSteps = 3, UseDistributional = true, NumAtoms = 5, VMin = -2.0, VMax = 2.0,
+    };
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Rainbow_PendingReturnsRespectSaveReplayBuffer(bool saveReplay)
+    {
+        var options = RainbowOptions();
+        options.SaveReplayBuffer = saveReplay;
+        using var agent = new RainbowDQNAgent<double>(options);
+        var action = new Vector<double>(new[] { 1.0, 0.0 });
+        agent.StoreExperience(State(0.3, 0), action, 1.0, State(0.3, 1), false);
+        Assert.Equal(0.0, agent.GetMetrics()["ReplayBufferSize"]);
+        using var clone = (RainbowDQNAgent<double>)agent.Clone();
+        foreach (var current in new[] { agent, clone })
+        {
+            for (int i = 1; i <= 2; i++)
+                current.StoreExperience(State(0.3, i), action, 1.0, State(0.3, i + 1), false);
+        }
+        Assert.Equal(1.0, agent.GetMetrics()["ReplayBufferSize"]);
+        Assert.Equal(saveReplay ? 1.0 : 0.0, clone.GetMetrics()["ReplayBufferSize"]);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Rainbow_DistributionalSumScalesLossAndSgdUpdate(bool prioritized)
+    {
+        static (double Loss, double[] Delta) Step(bool usePriorities, bool sum)
+        {
+            var options = RainbowOptions();
+            options.NSteps = 1;
+            options.SumLossOverBatch = sum;
+            options.UsePrioritizedReplay = usePriorities;
+            options.MaxGradientNorm = 0.0;
+            options.OptimizerFactory = () => new AiDotNet.Optimizers.StochasticGradientDescentOptimizer<double, Tensor<double>, Tensor<double>>(
+                null, new StochasticGradientDescentOptimizerOptions<double, Tensor<double>, Tensor<double>>
+                {
+                    InitialLearningRate = 0.01, UseAdaptiveLearningRate = false, EnableGradientClipping = false,
+                });
+            using var agent = new RainbowDQNAgent<double>(options);
+            LoadQNetworks(agent);
+            var network = (INeuralNetwork<double>)Field(agent, "_onlineNetwork");
+            var before = network.GetParameters().ToArray();
+            var action = new Vector<double>(new[] { 1.0, 0.0 });
+            for (int i = 0; i < options.BatchSize; i++)
+                agent.StoreExperience(State(0.3, 0), action, 1.0, State(0.3, 1), true);
+            double loss = agent.Train();
+            var after = network.GetParameters().ToArray();
+            return (loss, after.Select((value, i) => value - before[i]).ToArray());
+        }
+
+        var mean = Step(prioritized, sum: false);
+        var sum = Step(prioritized, sum: true);
+        Assert.True(mean.Loss > 0.0);
+        Assert.Equal(2.0 * mean.Loss, sum.Loss, 9);
+        Assert.Contains(mean.Delta, change => Math.Abs(change) > 1e-6);
+        Assert.Equal(mean.Delta.Length, sum.Delta.Length);
+        for (int i = 0; i < sum.Delta.Length; i++)
+            Assert.Equal(2.0 * mean.Delta[i], sum.Delta[i], 8);
+    }
+
+    private static Experience<double> Transition() =>
+        new(State(0.3, 0), new Vector<double>(new[] { 1.0, 0.0 }), 1.0, State(0.3, 1), false);
+
+    [Fact]
+    public void PrioritizedReplay_RepeatedRecordKeepsIndependentPrioritiesAcrossRestore()
+    {
+        var buffer = new PrioritizedReplayBuffer<double>(2, seed: 5, alpha: 1.0);
+        var experience = Transition();
+        buffer.Add(experience);
+        buffer.Add(experience);
+        var state = (IReplayBufferState<double, Vector<double>, Vector<double>>)buffer;
+        var original = state.Entries[0];
+        Assert.NotSame(original, state.Entries[1]);
+        buffer.UpdatePriorities([0], [4.0], 0.0);
+        Assert.Equal(1.0, experience.Priority);
+        Assert.Equal(1.0, original.Priority);
+        Assert.Equal(new[] { 4.0, 1.0 }, state.Entries.Select(entry => entry.Priority));
+
+        var restored = new PrioritizedReplayBuffer<double>(2, seed: 5, alpha: 1.0);
+        restored.Restore(state.Entries, state.Cursor, buffer.MaximumPriority);
+        foreach (var replay in new[] { buffer, restored })
+        {
+            var draw = replay.Sample(5, 1.0, 1.0);
+            Assert.Equal(new[] { 0, 0, 0, 0, 1 }, draw.Indices);
+            Assert.Equal(new[] { 0.25, 0.25, 0.25, 0.25, 1.0 }, draw.Weights);
+        }
+    }
+
+    [Theory]
+    [InlineData(1024.0, 2.0)] // Overflow in a leaf.
+    [InlineData(1024.0, 0.25)] // Underflow to zero.
+    [InlineData(1023.0, 2.0)] // Each leaf is finite, but their sum would overflow.
+    public void PrioritizedReplay_InvalidMassRejectsTheEntireUpdate(double alpha, double invalid)
+    {
+        var buffer = new PrioritizedReplayBuffer<double>(2, seed: 5, alpha: alpha);
+        buffer.Add(Transition());
+        buffer.Add(Transition());
+        double first = alpha == 1023.0 ? 2.0 : 1.1;
+        Assert.Throws<ArgumentOutOfRangeException>(() => buffer.UpdatePriorities([0, 1], [first, invalid], 0.0));
+        Assert.Equal(1.0, buffer.MaximumPriority);
+        var draw = buffer.Sample(2, alpha, 1.0);
+        Assert.Equal(new[] { 0, 1 }, draw.Indices);
+        Assert.All(draw.Weights, weight => Assert.Equal(1.0, weight));
+        Assert.All(draw.Batch, entry => Assert.Equal(1.0, entry.Priority));
+    }
+
+    [Fact]
+    public void PrioritizedReplay_InvalidRebuildPreservesLiveState()
+    {
+        var buffer = new PrioritizedReplayBuffer<double>(2, seed: 5, alpha: 1.0);
+        buffer.Add(Transition());
+        buffer.UpdatePriorities([0], [2.0], 0.0);
+        Assert.Throws<ArgumentOutOfRangeException>(() => buffer.SetAlpha(1024.0));
+        Assert.Equal(1.0, buffer.Alpha);
+        Assert.Throws<InvalidDataException>(() =>
+            buffer.Restore([Transition()], 0, maximum: 3.0, alpha: 1024.0));
+        Assert.Equal(1.0, buffer.Alpha);
+        Assert.Equal(2.0, buffer.MaximumPriority);
+        Assert.Equal(2.0, Assert.Single(buffer.Sample(1)).Priority);
+
+        buffer.SetAlpha(1023.0);
+        Assert.Throws<ArgumentOutOfRangeException>(() => buffer.Add(Transition()));
+        Assert.Equal(1, buffer.Count);
+        Assert.Equal(1.0, Assert.Single(buffer.Sample(1, 1023.0, 1.0).Weights));
+
+        // The replacement alpha applies to the incoming entries only, never to the old priority of 2.
+        var incoming = new PrioritizedReplayBuffer<double>(2, seed: 5, alpha: 1024.0);
+        incoming.Add(Transition());
+        var saved = new ModelStateRegistry<double>();
+        var target = new ModelStateRegistry<double>();
+        ReplayBufferPersistence.Declare(saved, "replay", () => incoming);
+        ReplayBufferPersistence.Declare(target, "replay", () => buffer);
+        using var stream = new MemoryStream();
+        using (var writer = new BinaryWriter(stream, System.Text.Encoding.UTF8, leaveOpen: true)) saved.WriteAll(writer);
+        stream.Position = 0;
+        using var reader = new BinaryReader(stream);
+        target.ReadAll(reader);
+        Assert.Equal(1024.0, buffer.Alpha);
+        Assert.Equal(1.0, Assert.Single(buffer.Sample(1)).Priority);
     }
 }

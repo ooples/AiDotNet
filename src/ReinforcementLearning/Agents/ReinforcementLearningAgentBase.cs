@@ -435,6 +435,9 @@ public abstract partial class ReinforcementLearningAgentBase<T> : IRecordsUsedSe
     /// </summary>
     public abstract ModelMetadata<T> GetModelMetadata();
 
+    /// <summary>Width of a discrete replay action when the supervised scores need not cover every action.</summary>
+    private protected virtual int? SupervisedActionCount => null;
+
     /// <summary>
     /// Trains the agent on a single (state, target) supervised pair by translating it into
     /// a one-step RL transition and dispatching through the standard
@@ -453,11 +456,8 @@ public abstract partial class ReinforcementLearningAgentBase<T> : IRecordsUsedSe
     /// <c>ReinforcementLearningTestBase</c> exercise the agent.
     /// </para>
     /// <para>
-    /// Derived classes that want a more sophisticated supervised mapping (e.g. policy
-    /// gradients with the target as a regression label) can override this — the default
-    /// is intentionally a Q-learning transition because every concrete agent in this
-    /// repo (Q-learning, double-Q, SARSA, n-step SARSA, Expected SARSA, etc.) builds
-    /// on a Q-table.
+    /// Deep Q agents accept fewer scores than actions, but reject a winning index outside
+    /// the action space. Continuous agents override this method to construct continuous actions.
     /// </para>
     /// </remarks>
     public virtual void Train(Vector<T> state, Vector<T> target)
@@ -471,22 +471,15 @@ public abstract partial class ReinforcementLearningAgentBase<T> : IRecordsUsedSe
         // target gives the preferred action; the value at that index is its reward.
         int bestIndex = RLTensorOps.ArgMax(target);
         T bestValue = target[bestIndex];
-        // Build a one-hot action vector with the same dimensionality as the target so
-        // discrete agents can decode it via argmax in StoreExperience/SelectAction.
-        var actionVec = new Vector<T>(target.Length);
-        actionVec[bestIndex] = NumOps.One;
+        int? actionCount = SupervisedActionCount;
+        if (actionCount is int width && bestIndex >= width)
+            throw new ArgumentException(
+                $"The preferred action {bestIndex} is outside the agent's {width} actions.", nameof(target));
 
-        // Prime the agent's internal "last action" state by running its actual
-        // policy on this state in training mode. Linear-feature SARSA-style
-        // agents require a previous (state, action) pair before the next
-        // StoreExperience can apply an update — without this, the very first
-        // Train(state, target) call after construction silently returns without
-        // touching weights.
-        var policyAction = SelectAction(state, training: true);
-        // A generic supervised target may have a different width from the action space.
-        // In that case attribute its reward to the valid action already drawn by the policy.
-        if (this is OffPolicyAgentBase<T> && policyAction.Length != actionVec.Length)
-            actionVec = policyAction;
+        // SARSA-style agents need a previous action before their first update. Discrete replay agents
+        // instead store the labelled action directly, without drawing from the exploration policy.
+        if (actionCount is null) SelectAction(state, training: true);
+        var actionVec = RLTensorOps.OneHot<T>(actionCount ?? target.Length, bestIndex);
 
         // Treat as a single terminal transition: nextState = state, done = true. This
         // collapses the Bellman update to Q(s,a) ← Q(s,a) + α·(r − Q(s,a)) which is

@@ -205,13 +205,16 @@ public partial class SACAgent<T> : ContinuousOffPolicyAgentBase<T>
         if (_alphaOptimizer is not null)
             _logAlpha = _alphaOptimizer.Step(_logAlpha, -(meanLogProbability + ResolvedTargetEntropy));
 
-        if (TargetsFollow(CompletedUpdates + 1))
+        return NumOps.Add(criticLoss, actorLoss);
+    }
+
+    private protected override void AfterUpdate(long updates)
+    {
+        if (TargetsFollow(updates))
         {
             FollowOnline(_critic1, _targetCritic1);
             FollowOnline(_critic2, _targetCritic2);
         }
-
-        return NumOps.Add(criticLoss, actorLoss);
     }
 
     /// <summary>Moves the mean action for <paramref name="state"/> towards <paramref name="target"/> by one step.</summary>
