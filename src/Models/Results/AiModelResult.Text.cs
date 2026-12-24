@@ -49,6 +49,7 @@ public partial class AiModelResult<T, TInput, TOutput>
     /// </remarks>
     public TOutput PredictText(IEnumerable<string> documents)
     {
+        using var modelEngineScope = EnterModelEngine();
         if (documents is null)
         {
             throw new ArgumentNullException(nameof(documents));
@@ -101,6 +102,7 @@ public partial class AiModelResult<T, TInput, TOutput>
         IReadOnlyList<string>? stopSequences = null,
         IReadOnlyList<int>? stopTokenIds = null)
     {
+        using var modelEngineScope = EnterModelEngine();
         if (prompt is null)
             throw new ArgumentNullException(nameof(prompt));
         if (maxNewTokens <= 0)
@@ -175,6 +177,7 @@ public partial class AiModelResult<T, TInput, TOutput>
 
     internal (string Word, int FirstTokenId) PredictNextWordWithFirstToken(string prompt, int maxSubwordTokens = 8)
     {
+        using var modelEngineScope = EnterModelEngine();
         if (prompt is null)
             throw new ArgumentNullException(nameof(prompt));
         if (maxSubwordTokens <= 0)
@@ -297,6 +300,7 @@ public partial class AiModelResult<T, TInput, TOutput>
         int maxSteps,
         Func<int, Vector<T>, (int PickedTokenId, bool Continue)> onStep)
     {
+        using var modelEngineScope = EnterModelEngine();
         using var reader = OpenCausalReader();
         var running = new List<int>(promptIds.Count + maxSteps);
         running.AddRange(promptIds);
@@ -475,6 +479,7 @@ public partial class AiModelResult<T, TInput, TOutput>
 
         var ends = ResolveGenerationStopTokenIds(tokenizer, null);
         var decoding = TextDecoding.Resolve(options, DefaultGeneration, ends, count, int.MaxValue, reportsTokens);
+        using var modelEngineScope = EnterModelEngine();
         using var reader = OpenCausalReader();
         var generator = new TextGenerator(new CausalDecodingState(reader, promptIds), decoding, promptIds, ends,
             ids => tokenizer.Decode(ids.ToList(), skipSpecialTokens: true), TextGenerator.RandomFor(decoding.Seed));

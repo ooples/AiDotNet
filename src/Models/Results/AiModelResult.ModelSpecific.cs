@@ -46,6 +46,7 @@ public partial class AiModelResult<T, TInput, TOutput>
     /// </example>
     public Vector<T>? GetClusterLabels()
     {
+        using var modelEngineScope = EnterModelEngine();
         if (EnsureModel is ClusteringBase<T> clustering)
         {
             return clustering.Labels;
@@ -87,6 +88,7 @@ public partial class AiModelResult<T, TInput, TOutput>
     /// </example>
     public MetaAdaptationResult<T> AdaptAndEvaluate(MetaLearningTask<T, TInput, TOutput> task)
     {
+        using var modelEngineScope = EnterModelEngine(training: true);
         if (EnsureModel is MetaLearnerBase<T, TInput, TOutput> metaLearner)
         {
             return metaLearner.AdaptAndEvaluate(task);
@@ -132,6 +134,7 @@ public partial class AiModelResult<T, TInput, TOutput>
         Vector<T>? conditionColumn = null,
         Vector<T>? conditionValue = null)
     {
+        using var modelEngineScope = EnterModelEngine();
         if (EnsureModel is MedGANGenerator<T> generator)
         {
             return generator.Generate(numSamples, conditionColumn, conditionValue);
@@ -168,6 +171,7 @@ public partial class AiModelResult<T, TInput, TOutput>
     /// </example>
     public Architecture<T> DeriveArchitecture()
     {
+        using var modelEngineScope = EnterModelEngine();
         if (EnsureModel is SuperNet<T> superNet)
         {
             return superNet.DeriveArchitecture();
