@@ -136,14 +136,13 @@ internal sealed class MinBpeRegexTokenizer
 
 /// <summary>
 /// minbpe's <c>CodebookTokenizer</c>, MARS5's speech tokenizer: BPE over EnCodec codes, a space-separated code string
-/// merged as one chunk (codes 0 to 1023 the base vocabulary, each rendered " %04d"); special tokens split it first.
+/// merged as one chunk (codes 0 to 1023 the base vocabulary). Turning merged tokens back into codes is not available in
+/// this version.
 /// </summary>
 internal sealed class MinBpeCodebookTokenizer
 {
     private readonly Dictionary<(int, int), int> _merges;
     private readonly Dictionary<string, int> _specials;
-    private readonly Dictionary<int, string> _inverseSpecials;
-    private readonly Dictionary<int, string> _vocab = new();
     private readonly int _codebookSize;
 
     public MinBpeCodebookTokenizer(MinBpeModel model, int codebookSize = 1024)
@@ -151,13 +150,14 @@ internal sealed class MinBpeCodebookTokenizer
         _codebookSize = codebookSize;
         _merges = MinBpe.MergeTable(model, codebookSize);
         _specials = model.Specials.ToDictionary(s => s.Token, s => s.Id, StringComparer.Ordinal);
-        _inverseSpecials = _specials.ToDictionary(kv => kv.Value, kv => kv.Key);
-        for (int i = 0; i < codebookSize; i++) _vocab[i] = " " + i.ToString("0000", System.Globalization.CultureInfo.InvariantCulture);
-        foreach (var kv in _merges.OrderBy(kv => kv.Value)) _vocab[kv.Value] = _vocab[kv.Key.Item1] + _vocab[kv.Key.Item2];
-        foreach (var kv in _specials) _vocab[kv.Value] = kv.Key;
+        VocabSize = codebookSize + _merges.Count + _specials.Values.Distinct().Count(id => id < 0 || id >= codebookSize + _merges.Count);
     }
 
-    public int VocabSize => _vocab.Count;
+    /// <summary>The codes, the merges and the special tokens.</summary>
+    public int VocabSize { get; }
+
+    /// <summary>Whether a token can stand for several codes.</summary>
+    public bool HasMerges => _merges.Count > 0;
 
     public IReadOnlyDictionary<string, int> Specials => _specials;
 
@@ -167,23 +167,4 @@ internal sealed class MinBpeCodebookTokenizer
         if (codes.Any(c => c < 0 || c >= _codebookSize)) throw new ArgumentOutOfRangeException(nameof(codes), $"Codes lie in [0, {_codebookSize}).");
         return codes.Count == 0 ? new List<int>() : MinBpe.EncodeChunk(codes.ToList(), _merges);
     }
-
-    /// <summary><c>decode_int</c>: the codes of token ids, special tokens kept as their strings.</summary>
-    public List<object> DecodeInt(IReadOnlyList<int> ids)
-    {
-        var text = new StringBuilder();
-        foreach (int id in ids)
-        {
-            if (_vocab.TryGetValue(id, out var piece)) text.Append(piece);
-            else if (_inverseSpecials.TryGetValue(id, out var special)) text.Append(special);
-            else throw new ArgumentException($"Invalid token id {id}.", nameof(ids));
-        }
-        string decoded = text.ToString();
-        foreach (var s in _specials.Keys) decoded = decoded.Replace(s, " " + s + " ");
-        return decoded.Trim().Split(' ').Where(t => t.Length > 0)
-            .Select(t => char.IsDigit(t[0]) ? (object)int.Parse(t, System.Globalization.CultureInfo.InvariantCulture) : t).ToList();
-    }
-
-    /// <summary>The codes among <see cref="DecodeInt"/>'s items (the release keeps the integers).</summary>
-    public List<int> DecodeCodes(IReadOnlyList<int> ids) => DecodeInt(ids).OfType<int>().ToList();
 }

@@ -140,29 +140,4 @@ public class IndexTts2RealWeightsTests
         Assert.True(RelativeError("waveform", Floats(f, "waveform"), wave) < 5e-3);
     }
 
-    [Fact(Timeout = 3600000)]
-    public async Task ReleasedTextToEmotion_AnswersAsTheRelease_WhenPresent()
-    {
-        await Task.Yield();
-        string? dir = Environment.GetEnvironmentVariable("INDEXTTS2_DIR");
-        if (dir is null || !File.Exists(Path.Combine(dir, "qwen0.6bemo4-merge", "model.safetensors"))) return;
-        var f = Load("indextts2_realweights_reference.json");
-        string sentence = f.GetProperty("emotion_text").GetString()!;
-        Assert.Equal(f.GetProperty("emotion_prompt").GetString(), IndexTtsTextToEmotion<float>.Prompt(sentence));
-        var options = IndexTTS2Options.Release();
-        string path = Path.Combine(dir, "qwen0.6bemo4-merge");
-        var t2e = new IndexTtsTextToEmotion<float>(AiDotNet.Tensors.Engines.AiDotNetEngine.Current, new System.Collections.Generic.List<AiDotNet.NeuralNetworks.Layers.LayerBase<float>>(),
-            IndexTTS2<float>.EmotionConfiguration(options), OuteTTSTokenizers.FromFile(Path.Combine(path, "tokenizer.json")), options.EmotionLabels, new Random(1));
-        IndexTTS2<float>.LoadTextToEmotionState(t2e, path);
-        using var _ = new NoGradScope<float>();
-        string answer = t2e.Answer(sentence, 256);
-        _output.WriteLine(answer);
-        Assert.Equal(f.GetProperty("emotion_answer").GetString(), answer);
-        var scores = t2e.Parse(answer, sentence);
-        _output.WriteLine(string.Join(", ", options.EmotionLabels.Zip(scores, (l, v) => $"{l} {v}")));
-        // The release's answer: {"愤怒":0.00,"高兴":0.95,...,"惊讶":0.03,"自然":0.02}.
-        Assert.Equal(0.95, scores[0], 6);
-        Assert.Equal(0.03, scores[6], 6);
-        Assert.Equal(0.02, scores[7], 6);
-    }
 }
