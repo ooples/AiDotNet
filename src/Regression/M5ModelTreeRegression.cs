@@ -131,15 +131,18 @@ public partial class M5ModelTree<T> : AsyncDecisionTreeRegressionBase<T>
         NumberLeaves(Root, leaves);
         _leafModels = leaves.OrderBy(leaf => leaf.Value).Select(leaf =>
         {
-            var model = new Vector<T>(FeatureImportances.Length + 1);
-            model[0] = leaf.Key.Prediction;
+            var parameters = new T[FeatureImportances.Length + 1];
             if (_options.UseLinearRegressionAtLeaves && leaf.Key.LinearModel is { } linear)
             {
-                model[0] = linear.Intercept;
-                linear.Coefficients.AsSpan().CopyTo(model.AsWritableSpan().Slice(1));
+                parameters[0] = linear.Intercept;
+                linear.Coefficients.AsSpan().CopyTo(parameters.AsSpan(1));
+            }
+            else
+            {
+                parameters[0] = leaf.Key.Prediction;
             }
 
-            return model;
+            return new Vector<T>(parameters);
         }).ToList();
     }
 

@@ -353,7 +353,8 @@ public partial class AdaBoostClassifier<T> : EnsembleClassifierBase<T>
     {
         var weights = (_estimatorWeights ?? throw new InvalidOperationException("Model has not been trained."))
             .GetSubVector(0, Estimators.Count);
-        T total = Engine.TensorSum(Engine.TensorAbs(weights.AsTensor()));
+        var weightTensor = weights.AsTensor();
+        T total = Engine.TensorSum(Engine.TensorAbs(weightTensor));
         var votes = new Tensor<T>(new[] { input.Rows, NumClasses });
         if (!NumOps.GreaterThan(total, NumOps.Zero))
         {
@@ -363,8 +364,9 @@ public partial class AdaBoostClassifier<T> : EnsembleClassifierBase<T>
 
         for (int m = 0; m < Estimators.Count; m++)
         {
-            votes = Engine.TensorAdd(votes,
-                Engine.TensorMultiplyScalar(ClassMembership(Estimators[m].Predict(input)), weights[m]));
+            var membership = ClassMembership(Estimators[m].Predict(input));
+            var weight = Engine.TensorSlice(weightTensor, new[] { m }, new[] { 1 });
+            votes = Engine.TensorAdd(votes, Engine.TensorMultiply(membership, weight));
         }
 
         return Engine.TensorClampMin(Engine.TensorDivideScalar(votes, total), NumOps.Zero);
