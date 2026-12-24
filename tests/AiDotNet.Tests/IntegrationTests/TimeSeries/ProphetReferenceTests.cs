@@ -658,4 +658,30 @@ public class ProphetReferenceTests
             new ProphetOptions<double, Matrix<double>, Vector<double>> { CountryHolidays = "US" });
         Assert.Contains("1970", Assert.Throws<ArgumentException>(() => years.Train(Days(n, 0.0), WeeklySeries(n, 5))).Message);
     }
+
+    [Fact]
+    public void A_first_month_that_is_missing_does_not_move_the_forecast()
+    {
+        // Months are not evenly spaced, so the forecast steps on from the first row by the usual distance.
+        double[] days = Enumerable.Range(0, 48).Select(month => new DateTime(2020, 1, 1).AddMonths(month).ToOADate()).ToArray();
+        var x = new Matrix<double>(48, 1);
+        for (int i = 0; i < 48; i++) x[i, 0] = days[i];
+        ProphetModel<double, Matrix<double>, Vector<double>> Fitted(Vector<double> y)
+        {
+            var trained = new ProphetModel<double, Matrix<double>, Vector<double>>();
+            trained.Train(x, y);
+            return trained;
+        }
+
+        Vector<double> series = WeeklySeries(48, 10);
+        series[0] = double.NaN;
+        var model = Fitted(series);
+        var next = new Matrix<double>(1, 1);
+        next[0, 0] = days[0] + 48 * 31.0;
+
+        Assert.Equal(model.Predict(next)[0], model.Forecast(series, 1)[0]);
+        var restored = new ProphetModel<double, Matrix<double>, Vector<double>>();
+        restored.Deserialize(model.Serialize());
+        Assert.Equal(model.Predict(next)[0], restored.Forecast(series, 1)[0]);
+    }
 }
