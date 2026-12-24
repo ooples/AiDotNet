@@ -19,6 +19,11 @@ public class ModelEngineLeaseTests
         public void Dispose() => Interlocked.Increment(ref DisposeCount);
     }
 
+    private sealed class ThrowingEngine : CpuEngine, IDisposable
+    {
+        public void Dispose() => throw new InvalidOperationException("engine cleanup failed");
+    }
+
     private static AiModelResult<double, Matrix<double>, Vector<double>> Bind(
         ModelEngineLease handle, Action inspect, bool inference = true)
     {
@@ -93,6 +98,39 @@ public class ModelEngineLeaseTests
         updated.Dispose();
         Assert.Equal(1, engine.DisposeCount);
         Assert.Throws<ObjectDisposedException>(() => lease.Retain());
+    }
+
+    [Fact]
+    public void SequenceRetainsCleanupResourcesButCannotInvokeADisposedResult()
+    {
+        var caller = AiDotNetEngine.Current;
+        var engine = new TrackingEngine();
+        using var lease = ModelEngineLease.Create(engine, ownsEngine: true);
+        using var result = Bind(lease, () => Assert.Same(engine, AiDotNetEngine.Current));
+        using var session = result.BeginInferenceSession();
+        using var sequence = session.CreateSequence();
+        sequence.Predict(new Matrix<double>(1, 5));
+        lease.Dispose();
+        result.Dispose();
+        Assert.Equal(0, engine.DisposeCount);
+        Assert.Throws<ObjectDisposedException>(() => result.BeginInferenceSession());
+        Assert.Throws<ObjectDisposedException>(() => session.CreateSequence());
+        Assert.Throws<ObjectDisposedException>(() => sequence.Predict(new Matrix<double>(1, 5)));
+        Assert.Throws<ObjectDisposedException>(sequence.Reset);
+        sequence.Dispose();
+        sequence.Dispose();
+        Assert.Equal(1, engine.DisposeCount);
+        Assert.Same(caller, AiDotNetEngine.Current);
+    }
+
+    [Fact]
+    public void FailedWrapperCleanupStillReleasesOwnedBackendOnce()
+    {
+        var backend = new TrackingEngine();
+        var lease = ModelEngineLease.Create(new ThrowingEngine(), ownsEngine: true, ownedBackend: backend);
+        Assert.Throws<InvalidOperationException>(lease.Dispose);
+        lease.Dispose();
+        Assert.Equal(1, backend.DisposeCount);
     }
 
     [Fact]

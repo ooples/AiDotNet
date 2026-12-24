@@ -104,9 +104,16 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
 
     private IDisposable? EnterModelEngine(bool training = false)
     {
+        var engine = System.Threading.Volatile.Read(ref _modelEngine);
+        ThrowIfModelDisposed();
         if (!training && _trainingOnlyGpu)
             return AiDotNet.Engines.ModelEngineLease.EnterCpu();
-        return _modelEngine?.Enter();
+        return engine?.Enter();
+    }
+
+    private void ThrowIfModelDisposed()
+    {
+        if (_disposed) throw new ObjectDisposedException(nameof(AiModelResult<T, TInput, TOutput>));
     }
 
     private void CopyModelEngineTo(AiModelResult<T, TInput, TOutput> result)
@@ -3339,6 +3346,7 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
     /// </remarks>
     public InferenceSession BeginInferenceSession()
     {
+        ThrowIfModelDisposed();
         return new InferenceSession(this, InferenceOptimizationConfig);
     }
 
@@ -3477,6 +3485,7 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
             {
                 throw new ObjectDisposedException(nameof(InferenceSession));
             }
+            _result.ThrowIfModelDisposed();
         }
     }
 
@@ -3504,6 +3513,9 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
         private bool _ownsSequenceModel;
         private volatile bool _sequenceInitialized;
         private readonly object _sequenceLock = new();
+        // A sequence can own an optimized model copy. Keep the device available for its cleanup even
+        // when the parent result has already been disposed and can no longer service predictions.
+        private readonly AiDotNet.Engines.ModelEngineLease? _sequenceEngine;
 
         internal InferenceSequence(
             AiModelResult<T, TInput, TOutput> result,
@@ -3514,7 +3526,12 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
             _result = result;
             _config = config;
             _multiLoRATask = multiLoRATask;
+            _sequenceEngine = result._modelEngine?.Retain();
         }
+
+        private IDisposable? EnterSequenceEngine() => _result._trainingOnlyGpu
+            ? AiDotNet.Engines.ModelEngineLease.EnterCpu()
+            : _sequenceEngine?.Enter();
 
         private string? _multiLoRATask;
 
@@ -3536,7 +3553,7 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
         public TOutput Predict(TInput newData)
         {
             ThrowIfDisposed();
-            using var modelEngineScope = _result.EnterModelEngine();
+            using var modelEngineScope = EnterSequenceEngine();
 
             if (_result.Model == null)
             {
@@ -3595,7 +3612,7 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
         public void Reset()
         {
             ThrowIfDisposed();
-            using var modelEngineScope = _result.EnterModelEngine();
+            using var modelEngineScope = EnterSequenceEngine();
             lock (_sequenceLock)
             {
                 _sequenceOptimizer?.ClearCache();
@@ -3606,7 +3623,7 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
         internal void SetMultiLoRATask(string? taskName)
         {
             ThrowIfDisposed();
-            using var modelEngineScope = _result.EnterModelEngine();
+            using var modelEngineScope = EnterSequenceEngine();
             lock (_sequenceLock)
             {
                 if (string.Equals(_multiLoRATask, taskName, StringComparison.Ordinal))
@@ -3636,7 +3653,9 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
             {
                 return;
             }
-            using var modelEngineScope = _result.EnterModelEngine();
+            _disposed = true;
+            using var lease = _sequenceEngine;
+            using var modelEngineScope = EnterSequenceEngine();
 
             // Disposal must not throw, but a failure is still reported. OutOfMemoryException is left to propagate:
             // nothing here can recover from it and swallowing it would hide the process state.
@@ -3661,8 +3680,6 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
                     System.Diagnostics.Trace.TraceWarning($"Inference sequence: releasing its model copy failed: {ex}");
                 }
             }
-
-            _disposed = true;
         }
 
         /// <summary>
@@ -3847,6 +3864,7 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
             {
                 throw new ObjectDisposedException(nameof(InferenceSequence));
             }
+            _result.ThrowIfModelDisposed();
         }
     }
 
