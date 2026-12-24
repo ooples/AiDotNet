@@ -85,6 +85,11 @@ public partial class ProphetModel<T, TInput, TOutput> : TimeSeriesModelBase<T>
     private ProphetDesign? _design;
 
     private T _anomalyThreshold;
+
+    // Whether the threshold was learned or set since the last fit. Files of earlier versions lack it; a threshold there that
+    // is not zero was learned.
+    private bool _anomalyThresholdKnown;
+
     private T _residualStdDev;
     private T _residualMean;
 
@@ -182,7 +187,16 @@ public partial class ProphetModel<T, TInput, TOutput> : TimeSeriesModelBase<T>
             for (int row = 0; row < draws.Length; row++) _draws.SetRow(row, ArimaEstimation.ToVector<T>(draws[row]));
         }
 
+        ForgetAnomalyThreshold();
         if (_prophetOptions.EnableAnomalyDetection) ComputeAnomalyThresholdFromTraining(x, y);
+    }
+
+    private void ForgetAnomalyThreshold()
+    {
+        _anomalyThreshold = NumOps.Zero;
+        _residualStdDev = NumOps.Zero;
+        _residualMean = NumOps.Zero;
+        _anomalyThresholdKnown = false;
     }
 
     private double[] CurrentCoefficients()
@@ -304,7 +318,7 @@ public partial class ProphetModel<T, TInput, TOutput> : TimeSeriesModelBase<T>
         }
 
         double[] times = Enumerable.Range(history.Length, steps)
-            .Select(step => HasTimeAxis ? TimeAxisValueAt(step) : design.Start + design.Spacing * step).ToArray();
+            .Select(step => HasTimeAxis ? TimeAxisValueAt(step) : design.Origin + design.Spacing * step).ToArray();
         return Guarded(Forecaster(design).Predict(design.Prepare(new[] { times })).Value);
     }
 
@@ -338,6 +352,7 @@ public partial class ProphetModel<T, TInput, TOutput> : TimeSeriesModelBase<T>
         (_residualMean, _residualStdDev) = AbsoluteResidualStatistics(ArimaEstimation.ToVector<T>(residuals));
         _anomalyThreshold = NumOps.Add(
             _residualMean, NumOps.Multiply(NumOps.FromDouble(_prophetOptions.AnomalyThresholdSigma), _residualStdDev));
+        _anomalyThresholdKnown = true;
     }
 
     /// <summary>
@@ -395,6 +410,12 @@ public partial class ProphetModel<T, TInput, TOutput> : TimeSeriesModelBase<T>
         }
 
         Design();
+        if (!_anomalyThresholdKnown && NumOps.Equals(_anomalyThreshold, NumOps.Zero))
+        {
+            throw new InvalidOperationException(
+                "Anomaly detection was switched on after training. Train the model again, or call SetAnomalyThreshold.");
+        }
+
         return _anomalyThreshold;
     }
 
@@ -402,7 +423,11 @@ public partial class ProphetModel<T, TInput, TOutput> : TimeSeriesModelBase<T>
     /// Sets the distance from the prediction above which a value counts as an anomaly, in place of the learned one.
     /// </summary>
     /// <param name="threshold">The distance, in the units of the series.</param>
-    public void SetAnomalyThreshold(T threshold) => _anomalyThreshold = threshold;
+    public void SetAnomalyThreshold(T threshold)
+    {
+        _anomalyThreshold = threshold;
+        _anomalyThresholdKnown = true;
+    }
 
     /// <inheritdoc/>
     public override void Reset()
@@ -417,9 +442,7 @@ public partial class ProphetModel<T, TInput, TOutput> : TimeSeriesModelBase<T>
         _noise = 0.0;
         _curvature = Array.Empty<double>();
         _design = null;
-        _anomalyThreshold = NumOps.Zero;
-        _residualStdDev = NumOps.Zero;
-        _residualMean = NumOps.Zero;
+        ForgetAnomalyThreshold();
     }
 
     /// <summary>Writes the settings that are lists and what training learned about the data.</summary>
