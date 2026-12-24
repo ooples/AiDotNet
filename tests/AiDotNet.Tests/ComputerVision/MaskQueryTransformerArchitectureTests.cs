@@ -333,6 +333,51 @@ public class MaskQueryTransformerArchitectureTests
     }
 
     [Fact]
+    public void UninextCloneRetainsExpressionEncoderBeforeAnyOptimizerIsCreated()
+    {
+        using var source = new UNINEXT<double>(Arch(), new AiDotNet.Tests.Helpers.DeterministicTextEncoder<double>(16),
+            null, null, new UNINEXTOptions { NumClasses = Classes, ArchitectureOverride = TinyUninext(), Seed = 7 });
+        using var clone = Assert.IsType<UNINEXT<double>>(source.Clone());
+        var image = Image(5);
+        Assert.Equal(source.SegmentFromExpression(image, "left object").Masks.ToArray(),
+            clone.SegmentFromExpression(image, "left object").Masks.ToArray());
+    }
+
+    [Fact]
+    public void MixedQueryCloneRetainsNondefaultPromptWidth()
+    {
+        using var source = TinyMqFormer(new AiDotNet.Tests.Helpers.DeterministicTextEncoder<double>(10),
+            new[] { "person", "car", "sky" });
+        using var clone = Assert.IsType<MixedQueryTransformer<double>>(source.Clone());
+        Assert.Equal(10, clone.Network?.Configuration.TextDim);
+        var image = Image(4);
+        Assert.Equal(source.Predict(image).ToArray(), clone.Predict(image).ToArray());
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void UninextRejectsReorderedPromptsBeforeRestoringLayers(bool tokenLevel)
+    {
+        UNINEXT<double> Create(string[] names, int seed)
+        {
+            AiDotNet.VisionLanguage.Interfaces.ITextEncoder<double> encoder = tokenLevel
+                ? new AiDotNet.VisionLanguage.Encoders.BertTextEncoder<double>(TinyBertOptions())
+                : new AiDotNet.Tests.Helpers.DeterministicTextEncoder<double>(16);
+            return new UNINEXT<double>(Arch(), encoder, null, null, new UNINEXTOptions
+            {
+                NumClasses = Classes, Seed = seed, ClassNames = names, ArchitectureOverride = TinyUninext(encoder.TextEmbeddingDimension),
+            });
+        }
+        using var source = Create(new[] { "person", "bicycle", "traffic light" }, 7);
+        using var target = Create(new[] { "bicycle", "person", "traffic light" }, 8);
+        var before = target.GetParameters().ToArray();
+        var error = Assert.Throws<InvalidDataException>(() => target.Deserialize(source.Serialize()));
+        Assert.Contains("class names", error.Message);
+        Assert.Equal(before, target.GetParameters().ToArray());
+    }
+
+    [Fact]
     public void UNINEXT_SegmentFromExpression_NeedsATextEncoder()
     {
         var model = new UNINEXT<double>(Arch(), options: new UNINEXTOptions { NumClasses = Classes, ArchitectureOverride = TinyUninext(), Seed = 7 });
@@ -1095,12 +1140,100 @@ public class MaskQueryTransformerArchitectureTests
     [InlineData("MaskDINO")]
     [InlineData("MixedQueryTransformer")]
     [InlineData("UNINEXT")]
+    public void SetPrediction_ReplaysEvaluationAndAccumulatesItsNativeLoss(string name)
+    {
+        using var model = ClipModel(name, null, false);
+        var a = Image(3);
+        var b = Image(4);
+        var y = Target();
+        var objective = (ITrainingObjectiveProvider<double>)model;
+        Assert.Equal(objective.EvaluateTrainingObjective(a, y), objective.EvaluateTrainingObjective(a, y));
+
+        Tensor<double> NativeLoss(Tensor<double> x) => model switch
+        {
+            MaskDINO<double> dino => dino.SetPredictionLoss(x, y),
+            MixedQueryTransformer<double> mixed => mixed.SetPredictionLoss(x, y),
+            UNINEXT<double> uni => uni.SetPredictionLoss(x, y),
+            _ => throw new InvalidOperationException(),
+        };
+        model.SetTrainingMode(true);
+        double expected;
+        using (model.BeginObjectiveEvaluation())
+        using (new NoGradScope<double>())
+            expected = (NativeLoss(a).ToArray()[0] + NativeLoss(b).ToArray()[0]) / 2;
+        var engine = AiDotNetEngine.Current;
+        model.TrainWithGradientAccumulation(engine.TensorConcatenate(new[] { a, b }, 0),
+            engine.TensorConcatenate(new[] { y, y }, 0), batchSize: 1);
+        Assert.Equal(expected, model.GetLastLoss(), 8);
+    }
+
+    [Fact]
+    public void U2Seg_AccumulationUpdatesCascadeAlongsideTheSemanticHead()
+    {
+        using var model = Mask2FormerFamilyReferenceTests.TinyPanopticU2Seg();
+        var head = model.Network?.InstanceHead ?? throw new InvalidOperationException("No cascade head.");
+        var predictor = model.Layers[model.Layers.Count - 1];
+        var before = head.GetParameters().ToArray();
+        var semantic = predictor.GetParameters().ToArray();
+        var y = Mask2FormerFamilyReferenceTests.PanopticTarget();
+        var engine = AiDotNetEngine.Current;
+        var x = engine.TensorConcatenate(new[] { Mask2FormerFamilyReferenceTests.FloatImage(3),
+            Mask2FormerFamilyReferenceTests.FloatImage(4) }, 0);
+        model.TrainWithGradientAccumulation(x, engine.TensorConcatenate(new[] { y, y }, 0), batchSize: 1);
+        Assert.NotEqual(before, head.GetParameters().ToArray());
+        Assert.NotEqual(semantic, predictor.GetParameters().ToArray());
+    }
+
+    private sealed class SemanticPairProbe : U2Seg<double>
+    {
+        public SemanticPairProbe() : base(Arch(), options: new U2SegOptions
+        {
+            NumClasses = Classes, Seed = 13, NumInstanceClasses = 0,
+            ArchitectureOverride = new U2SegConfiguration
+            {
+                Backbone = TinyResNet(), FpnDim = 16, SemanticDim = 8, Groups = 4,
+                SemanticClasses = Classes, InstanceClasses = 0,
+            }
+        }) { }
+
+        public Tensor<double>? Prepare(Tensor<double> input, Tensor<double> target)
+            => PrepareTrainingPair(input, target, 0).Target;
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void U2Seg_SemanticOnlyTrainingDropsJustTheInstancePlanes(bool batched)
+    {
+        using var model = new SemanticPairProbe();
+        var engine = AiDotNetEngine.Current;
+        var semantic = Target();
+        var x = Image(3);
+        var y = engine.TensorConcatenate(new[] { semantic, new Tensor<double>(new[] { 1, 2, Size, Size }) }, 1);
+        if (!batched)
+        {
+            x = engine.Reshape(x, new[] { 3, Size, Size });
+            semantic = engine.Reshape(semantic, new[] { Classes, Size, Size });
+            y = engine.Reshape(y, new[] { Classes + 2, Size, Size });
+        }
+        var prepared = model.Prepare(x, y) ?? throw new InvalidOperationException();
+        Assert.Equal(semantic.Shape.ToArray(), prepared.Shape.ToArray());
+        Assert.Equal(semantic.ToArray(), prepared.ToArray());
+        Assert.Equal(semantic.ToArray(), model.Prepare(x, semantic)?.ToArray());
+    }
+
+    [Theory]
+    [InlineData("MaskDINO")]
+    [InlineData("MixedQueryTransformer")]
+    [InlineData("UNINEXT")]
     public void NativeDecoder_ChecksComponentStateBeforeRestoring(string name)
     {
         using var saved = ClipModel(name, null, false);
         using var restored = ClipModel(name, null, false);
+        saved.Train(Image(3), Target());
         var image = Image(1);
         var expected = saved.Predict(image).ToArray();
+        Assert.NotEqual(expected, restored.Predict(image).ToArray());
         RestoreAfterComponentChecks(restored, saved.Serialize());
         Assert.Equal(expected, restored.Predict(image).ToArray());
     }
@@ -1183,6 +1316,19 @@ public class MaskQueryTransformerArchitectureTests
 
 public class SegmentationHeadOptionsTests
 {
+    [Theory]
+    [InlineData(null, 0.1)]
+    [InlineData(0.25, 0.25)]
+    [InlineData(0.0, 0.0)]
+    public void UninextCopyPreservesGradientClipping(double? norm, double expected)
+    {
+        var original = new UNINEXTOptions();
+        if (norm is { } value) original.MaxGradNorm = value;
+
+        var copy = new UNINEXTOptions(original);
+        Assert.Equal(expected, copy.MaxGradNorm);
+    }
+
     [Theory]
     [InlineData(double.NaN)]
     [InlineData(double.NegativeInfinity)]

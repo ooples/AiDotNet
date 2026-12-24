@@ -3216,6 +3216,18 @@ public sealed class ModelStateRegistry<T>
             w => { var v = get(); w.Write(v is not null); if (v is not null) w.Write(v); },
             r => Assign(set, r.ReadBoolean() ? r.ReadString() : null));
 
+    // Validate constructor-owned layout at staging time, before any setters or layer writes.
+    internal void DeclareLayoutString(string name, string expected, string mismatch, string missing)
+    {
+        Add(name, w => w.Write(expected), r =>
+        {
+            if (!string.Equals(r.ReadString(), expected, StringComparison.Ordinal))
+                throw new InvalidDataException(mismatch);
+            return static () => { };
+        });
+        _entries[_entries.Count - 1].AbsentRefusal = missing;
+    }
+
     /// <summary>
     /// Declares a child model whose own state travels with this one -- an ensemble member, a base
     /// learner, a per-output head.

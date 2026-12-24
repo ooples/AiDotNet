@@ -10918,7 +10918,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
                 (inp, tgt) => (wholeBatchObjective ??= DeclaredMicroBatchObjective(inp, tgt)) is { } whole
                     ? whole()
                     : GuardedTrainingForward(contextInput = inp),
-                (pred, tgt) => AccumulatesDeclaredObjective
+                (pred, tgt) => wholeBatchObjective is not null || AccumulatesDeclaredObjective
                     ? pred
                     : ApplyCompositeObjective(loss.ComputeTapeLoss(pred, tgt), contextInput),
                 parameterBuffer: null);
@@ -16211,7 +16211,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
     // Evaluates the declared objective of one micro-batch on the current tape; null when accumulation does not train it.
     // What the declaration computes (normalized inputs, draws) is the step's data: it stays off the tape and is the same
     // however often the objective is evaluated.
-    private Func<Tensor<T>>? DeclaredMicroBatchObjective(Tensor<T> input, Tensor<T> target)
+    private protected virtual Func<Tensor<T>>? DeclaredMicroBatchObjective(Tensor<T> input, Tensor<T> target)
     {
         if (!AccumulatesDeclaredObjective) return null;
         Training.TrainingObjective<T> objective;

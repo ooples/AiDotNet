@@ -184,12 +184,14 @@ public partial class MixedQueryTransformer<T> : Common.PanopticSegmentationBase<
     {
     }
 
-    private MixedQueryTransformer(
+    // The clone generator can replay this constructor even before lazy optimizer creation and
+    // when the default set-prediction loss is represented by a null loss function.
+    internal MixedQueryTransformer(
         MixedQueryTransformerOptions options,
         NeuralNetworkArchitecture<T> architecture,
         AiDotNet.VisionLanguage.Interfaces.ITextEncoder<T>? textEncoder,
-        IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer,
-        ILossFunction<T>? lossFunction)
+        IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null,
+        ILossFunction<T>? lossFunction = null)
 
         // The base resolves height/width/channels/options.NumClasses/native-mode from the architecture, and
         // defaults `optimizer` LAZILY via CreateDefaultOptimizer() - which is why null is passed
@@ -393,11 +395,17 @@ public partial class MixedQueryTransformer<T> : Common.PanopticSegmentationBase<
     /// </summary>
     protected override bool TryApplyLearningRule(Tensor<T> input, Tensor<T> expected)
     {
-        if (!_usesSetPredictionLoss || _network is null) return false;
+        if (!LearningRuleTakesStep(input, expected)) return false;
         if (!_useNativeMode) throw new NotSupportedException("Training is not supported in ONNX inference mode.");
         TrainWithCustomObjective(input, expected, SetPredictionLoss, Optimizer);
         return true;
     }
+
+    private protected override bool LearningRuleTakesStep(Tensor<T> input, Tensor<T> target)
+        => _usesSetPredictionLoss && _network is not null;
+
+    private protected override Func<Tensor<T>>? DeclaredMicroBatchObjective(Tensor<T> input, Tensor<T> target)
+        => LearningRuleTakesStep(input, target) ? () => SetPredictionLoss(input, target) : null;
 
     /// <summary>The set-prediction loss of one training batch, recomputed from the input.</summary>
     internal Tensor<T> SetPredictionLoss(Tensor<T> input, Tensor<T> expected)
@@ -421,6 +429,7 @@ public partial class MixedQueryTransformer<T> : Common.PanopticSegmentationBase<
     {
         if (!_usesSetPredictionLoss || _network is null || !_useNativeMode) return EvaluateTrainingObjective(input, target);
         using var noGrad = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
+        using var evaluation = BeginObjectiveEvaluation();
         return SetPredictionLoss(input, target).ToArray()[0];
     }
 
