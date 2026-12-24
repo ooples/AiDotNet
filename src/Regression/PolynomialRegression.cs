@@ -53,9 +53,9 @@ public partial class PolynomialRegression<T> : RegressionBase<T>
     /// if you don't have enough data.
     /// </remarks>
     public PolynomialRegression(PolynomialRegressionOptions<T>? options = null, IRegularization<T, Matrix<T>, Vector<T>>? regularization = null)
-        : base(options, regularization)
+        : base(options ??= new PolynomialRegressionOptions<T>(), regularization)
     {
-        _polyOptions = options ?? new PolynomialRegressionOptions<T>();
+        _polyOptions = options;
     }
 
     /// <summary>
