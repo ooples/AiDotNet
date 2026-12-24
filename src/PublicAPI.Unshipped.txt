@@ -4186,6 +4186,218 @@ AiDotNet.SpeechRecognition.NeMo.ParakeetTDTOptions.TimeMaskRatio.get -> double
 AiDotNet.SpeechRecognition.NeMo.ParakeetTDTOptions.Vocabulary.get -> string![]!
 AiDotNet.SpeechRecognition.NeMo.ParakeetTDTOptions.Vocabulary.set -> void
 AiDotNet.SpeechRecognition.LLMIntegrated.SpeechGPT<T>.LoadReleasedWeights(string! directory) -> void
+override AiDotNet.Finance.Forecasting.Neural.DeepAR<T>.OnMutableConstructorConfigurationRestored() -> void
+override AiDotNet.Finance.Forecasting.Neural.DeepAR<T>.GetInputShapeConstraint() -> AiDotNet.NeuralNetworks.ModelInputShapeConstraint
+AiDotNet.Enums.ForecastTailKind
+AiDotNet.Enums.ForecastTailKind.Custom = 5 -> AiDotNet.Enums.ForecastTailKind
+AiDotNet.Enums.ForecastTailKind.Error = 4 -> AiDotNet.Enums.ForecastTailKind
+AiDotNet.Enums.ForecastTailKind.Flat = 3 -> AiDotNet.Enums.ForecastTailKind
+AiDotNet.Enums.ForecastTailKind.GeneralizedPareto = 2 -> AiDotNet.Enums.ForecastTailKind
+AiDotNet.Enums.ForecastTailKind.Normal = 0 -> AiDotNet.Enums.ForecastTailKind
+AiDotNet.Enums.ForecastTailKind.StudentT = 1 -> AiDotNet.Enums.ForecastTailKind
+AiDotNet.Enums.ForecastQuantileInterpolation
+AiDotNet.Enums.ForecastQuantileInterpolation.Linear = 1 -> AiDotNet.Enums.ForecastQuantileInterpolation
+AiDotNet.Enums.ForecastQuantileInterpolation.NormalScale = 0 -> AiDotNet.Enums.ForecastQuantileInterpolation
+AiDotNet.Interfaces.IForecastTail
+AiDotNet.Interfaces.IForecastTail.Quantile(double level, System.Collections.Generic.IReadOnlyList<double>! levels, System.Collections.Generic.IReadOnlyList<double>! values) -> double
+AiDotNet.Models.Options.ForecastSamplingOptions
+AiDotNet.Models.Options.ForecastSamplingOptions.ForecastSamplingOptions() -> void
+AiDotNet.Models.Options.ForecastSamplingOptions.ForecastSamplingOptions(AiDotNet.Models.Options.ForecastSamplingOptions! other) -> void
+AiDotNet.Models.Options.ForecastSamplingOptions.Interpolation.get -> AiDotNet.Enums.ForecastQuantileInterpolation?
+AiDotNet.Models.Options.ForecastSamplingOptions.Interpolation.set -> void
+AiDotNet.Models.Options.ForecastSamplingOptions.LowerTail.get -> AiDotNet.Models.Options.ForecastTailOptions?
+AiDotNet.Models.Options.ForecastSamplingOptions.LowerTail.set -> void
+AiDotNet.Models.Options.ForecastSamplingOptions.MaxPathsPerBatch.get -> int
+AiDotNet.Models.Options.ForecastSamplingOptions.MaxPathsPerBatch.set -> void
+AiDotNet.Models.Options.ForecastSamplingOptions.Samples.get -> int?
+AiDotNet.Models.Options.ForecastSamplingOptions.Samples.set -> void
+AiDotNet.Models.Options.ForecastSamplingOptions.UpperTail.get -> AiDotNet.Models.Options.ForecastTailOptions?
+AiDotNet.Models.Options.ForecastSamplingOptions.UpperTail.set -> void
+AiDotNet.Models.Options.ForecastSamplingOptions.Validate() -> void
+AiDotNet.Models.Options.ForecastTailOptions
+AiDotNet.Models.Options.ForecastTailOptions.CustomTail.get -> AiDotNet.Interfaces.IForecastTail?
+AiDotNet.Models.Options.ForecastTailOptions.CustomTail.set -> void
+AiDotNet.Models.Options.ForecastTailOptions.DegreesOfFreedom.get -> double?
+AiDotNet.Models.Options.ForecastTailOptions.DegreesOfFreedom.set -> void
+AiDotNet.Models.Options.ForecastTailOptions.ForecastTailOptions() -> void
+AiDotNet.Models.Options.ForecastTailOptions.ForecastTailOptions(AiDotNet.Models.Options.ForecastTailOptions! other) -> void
+AiDotNet.Models.Options.ForecastTailOptions.Kind.get -> AiDotNet.Enums.ForecastTailKind
+AiDotNet.Models.Options.ForecastTailOptions.Kind.set -> void
+AiDotNet.Models.Options.ForecastTailOptions.Shape.get -> double?
+AiDotNet.Models.Options.ForecastTailOptions.Shape.set -> void
+AiDotNet.Models.Options.ForecastTailOptions.Validate() -> void
+AiDotNet.Interfaces.IQuantileTimeSeriesModel<T>
+AiDotNet.Interfaces.IQuantileTimeSeriesModel<T>.QuantileLevels.get -> System.Collections.Generic.IReadOnlyList<double>!
+AiDotNet.Interfaces.IQuantileTimeSeriesModel<T>.ForecastSampling.get -> AiDotNet.Models.Options.ForecastSamplingOptions!
+AiDotNet.Interfaces.IQuantileTimeSeriesModel<T>.ForecastSampling.set -> void
+AiDotNet.Interfaces.IQuantileTimeSeriesModel<T>.Forecast(AiDotNet.Tensors.LinearAlgebra.Vector<T>! history, int steps, AiDotNet.Tensors.LinearAlgebra.Matrix<T>? exogenousVariables = null) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
+AiDotNet.Interfaces.IQuantileTimeSeriesModel<T>.PredictQuantiles(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! input, double[]? quantiles = null) -> AiDotNet.Tensors.LinearAlgebra.Matrix<T>!
+AiDotNet.Interfaces.IQuantileTimeSeriesModel<T>.ForecastQuantiles(AiDotNet.Tensors.LinearAlgebra.Vector<T>! history, int steps, double[]? quantiles = null, AiDotNet.Models.Options.ForecastSamplingOptions? sampling = null, AiDotNet.Tensors.LinearAlgebra.Matrix<T>? exogenousVariables = null) -> AiDotNet.Tensors.LinearAlgebra.Matrix<T>!
+AiDotNet.Models.Results.AiModelResult<T, TInput, TOutput>.ForecastQuantiles(AiDotNet.Tensors.LinearAlgebra.Vector<T>! history, int steps, double[]? quantiles = null, AiDotNet.Models.Options.ForecastSamplingOptions? sampling = null, AiDotNet.Tensors.LinearAlgebra.Matrix<T>? exogenousVariables = null) -> AiDotNet.Tensors.LinearAlgebra.Matrix<T>!
+AiDotNet.Finance.Base.ForecastingModelBase<T>.AsTimeSeriesModel(AiDotNet.Models.Options.TimeSeriesRegressionOptions<T>? options = null) -> AiDotNet.Interfaces.IQuantileTimeSeriesModel<T>!
+AiDotNet.AiModelBuilder<T, TInput, TOutput>.ConfigureForecastSampling(AiDotNet.Models.Options.ForecastSamplingOptions! options) -> AiDotNet.Interfaces.IAiModelBuilder<T, TInput, TOutput>!
+AiDotNet.Configuration.YamlModelConfig.ForecastSampling.get -> AiDotNet.Models.Options.ForecastSamplingOptions?
+AiDotNet.Configuration.YamlModelConfig.ForecastSampling.set -> void
+*REMOVED*AiDotNet.Models.Options.STLDecompositionOptions<T>.LowPassBandwidth.get -> double
+*REMOVED*AiDotNet.Models.Options.STLDecompositionOptions<T>.LowPassBandwidth.set -> void
+*REMOVED*AiDotNet.Models.Options.STLDecompositionOptions<T>.SeasonalBandwidth.get -> double
+*REMOVED*AiDotNet.Models.Options.STLDecompositionOptions<T>.SeasonalBandwidth.set -> void
+*REMOVED*AiDotNet.Models.Options.STLDecompositionOptions<T>.TrendBandwidth.get -> double
+*REMOVED*AiDotNet.Models.Options.STLDecompositionOptions<T>.TrendBandwidth.set -> void
+*REMOVED*AiDotNet.Models.Options.STLDecompositionOptions<T>.DayOfWeekFactors.get -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
+AiDotNet.Models.Options.STLDecompositionOptions<T>.DayOfWeekFactors.get -> AiDotNet.Tensors.LinearAlgebra.Vector<T>?
+*REMOVED*AiDotNet.Models.Options.STLDecompositionOptions<T>.MonthOfYearFactors.get -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
+AiDotNet.Models.Options.STLDecompositionOptions<T>.MonthOfYearFactors.get -> AiDotNet.Tensors.LinearAlgebra.Vector<T>?
+*REMOVED*AiDotNet.Models.Options.STLDecompositionOptions<T>.OutlierDetectionMethod.get -> AiDotNet.Enums.OutlierDetectionMethod
+AiDotNet.Models.Options.STLDecompositionOptions<T>.OutlierDetectionMethod.get -> AiDotNet.Enums.OutlierDetectionMethod?
+*REMOVED*AiDotNet.DecompositionMethods.TimeSeriesDecomposition.AdditiveDecomposition<T>.AdditiveDecomposition(AiDotNet.Tensors.LinearAlgebra.Vector<T>! timeSeries, AiDotNet.Enums.AlgorithmTypes.AdditiveDecompositionAlgorithmType algorithm = AiDotNet.Enums.AlgorithmTypes.AdditiveDecompositionAlgorithmType.MovingAverage) -> void
+AiDotNet.DecompositionMethods.TimeSeriesDecomposition.AdditiveDecomposition<T>.AdditiveDecomposition(AiDotNet.Tensors.LinearAlgebra.Vector<T>! timeSeries, AiDotNet.Models.Options.AdditiveDecompositionOptions<T>? options = null) -> void
+AiDotNet.Models.Options.AdditiveDecompositionOptions<T>
+AiDotNet.Models.Options.AdditiveDecompositionOptions<T>.AdditiveDecompositionOptions() -> void
+AiDotNet.Models.Options.AdditiveDecompositionOptions<T>.AdditiveDecompositionOptions(AiDotNet.Models.Options.AdditiveDecompositionOptions<T>! other) -> void
+virtual AiDotNet.Models.Options.AdditiveDecompositionOptions<T>.Validate() -> void
+AiDotNet.Models.Options.AdditiveDecompositionOptions<T>.SeasonalPeriod.get -> int
+AiDotNet.Models.Options.AdditiveDecompositionOptions<T>.SeasonalPeriod.set -> void
+AiDotNet.Models.Options.AdditiveDecompositionOptions<T>.Algorithm.get -> AiDotNet.Enums.AlgorithmTypes.AdditiveDecompositionAlgorithmType
+AiDotNet.Models.Options.AdditiveDecompositionOptions<T>.Algorithm.set -> void
+AiDotNet.Models.Options.AdditiveDecompositionOptions<T>.Filter.get -> AiDotNet.Tensors.LinearAlgebra.Vector<T>?
+AiDotNet.Models.Options.AdditiveDecompositionOptions<T>.Filter.set -> void
+AiDotNet.Models.Options.AdditiveDecompositionOptions<T>.TwoSided.get -> bool
+AiDotNet.Models.Options.AdditiveDecompositionOptions<T>.TwoSided.set -> void
+AiDotNet.Models.Options.AdditiveDecompositionOptions<T>.ExtrapolateTrend.get -> int
+AiDotNet.Models.Options.AdditiveDecompositionOptions<T>.ExtrapolateTrend.set -> void
+*REMOVED*AiDotNet.DecompositionMethods.TimeSeriesDecomposition.MultiplicativeDecomposition<T>.MultiplicativeDecomposition(AiDotNet.Tensors.LinearAlgebra.Vector<T>! timeSeries, AiDotNet.Enums.AlgorithmTypes.MultiplicativeAlgorithmType algorithm = AiDotNet.Enums.AlgorithmTypes.MultiplicativeAlgorithmType.GeometricMovingAverage, int seasonalPeriod = 12) -> void
+AiDotNet.DecompositionMethods.TimeSeriesDecomposition.MultiplicativeDecomposition<T>.MultiplicativeDecomposition(AiDotNet.Tensors.LinearAlgebra.Vector<T>! timeSeries, AiDotNet.Models.Options.MultiplicativeDecompositionOptions<T>? options = null) -> void
+AiDotNet.Models.Options.MultiplicativeDecompositionOptions<T>
+AiDotNet.Models.Options.MultiplicativeDecompositionOptions<T>.MultiplicativeDecompositionOptions() -> void
+AiDotNet.Models.Options.MultiplicativeDecompositionOptions<T>.MultiplicativeDecompositionOptions(AiDotNet.Models.Options.MultiplicativeDecompositionOptions<T>! other) -> void
+virtual AiDotNet.Models.Options.MultiplicativeDecompositionOptions<T>.Validate() -> void
+AiDotNet.Models.Options.MultiplicativeDecompositionOptions<T>.SeasonalPeriod.get -> int
+AiDotNet.Models.Options.MultiplicativeDecompositionOptions<T>.SeasonalPeriod.set -> void
+AiDotNet.Models.Options.MultiplicativeDecompositionOptions<T>.Algorithm.get -> AiDotNet.Enums.AlgorithmTypes.MultiplicativeAlgorithmType
+AiDotNet.Models.Options.MultiplicativeDecompositionOptions<T>.Algorithm.set -> void
+AiDotNet.Models.Options.MultiplicativeDecompositionOptions<T>.Filter.get -> AiDotNet.Tensors.LinearAlgebra.Vector<T>?
+AiDotNet.Models.Options.MultiplicativeDecompositionOptions<T>.Filter.set -> void
+AiDotNet.Models.Options.MultiplicativeDecompositionOptions<T>.TwoSided.get -> bool
+AiDotNet.Models.Options.MultiplicativeDecompositionOptions<T>.TwoSided.set -> void
+AiDotNet.Models.Options.MultiplicativeDecompositionOptions<T>.ExtrapolateTrend.get -> int
+AiDotNet.Models.Options.MultiplicativeDecompositionOptions<T>.ExtrapolateTrend.set -> void
+*REMOVED*AiDotNet.Enums.AlgorithmTypes.MultiplicativeAlgorithmType.GeometricMovingAverage = 0 -> AiDotNet.Enums.AlgorithmTypes.MultiplicativeAlgorithmType
+AiDotNet.Enums.AlgorithmTypes.MultiplicativeAlgorithmType.MovingAverage = 0 -> AiDotNet.Enums.AlgorithmTypes.MultiplicativeAlgorithmType
+*REMOVED*AiDotNet.Enums.AlgorithmTypes.STLAlgorithmType.Fast = 2 -> AiDotNet.Enums.AlgorithmTypes.STLAlgorithmType
+*REMOVED*AiDotNet.DecompositionMethods.TimeSeriesDecomposition.STLTimeSeriesDecomposition<T>.STLTimeSeriesDecomposition(AiDotNet.Tensors.LinearAlgebra.Vector<T>! timeSeries, AiDotNet.Models.Options.STLDecompositionOptions<T>! options, AiDotNet.Enums.AlgorithmTypes.STLAlgorithmType algorithmType = AiDotNet.Enums.AlgorithmTypes.STLAlgorithmType.Standard) -> void
+AiDotNet.DecompositionMethods.TimeSeriesDecomposition.STLTimeSeriesDecomposition<T>.STLTimeSeriesDecomposition(AiDotNet.Tensors.LinearAlgebra.Vector<T>! timeSeries, AiDotNet.Models.Options.STLDecompositionOptions<T>? options = null) -> void
+*REMOVED*AiDotNet.Models.Options.STLDecompositionOptions<T>.InnerLoopPasses.get -> int
+AiDotNet.Models.Options.STLDecompositionOptions<T>.InnerLoopPasses.get -> int?
+*REMOVED*AiDotNet.Models.Options.STLDecompositionOptions<T>.RobustIterations.get -> int
+AiDotNet.Models.Options.STLDecompositionOptions<T>.RobustIterations.get -> int?
+*REMOVED*AiDotNet.Models.Options.STLDecompositionOptions<T>.LowPassFilterWindowSize.get -> int
+AiDotNet.Models.Options.STLDecompositionOptions<T>.LowPassFilterWindowSize.get -> int?
+*REMOVED*AiDotNet.Models.Options.STLDecompositionOptions<T>.TrendLoessWindow.get -> int
+AiDotNet.Models.Options.STLDecompositionOptions<T>.TrendLoessWindow.get -> int?
+*REMOVED*AiDotNet.Models.Options.STLDecompositionOptions<T>.TrendWindowSize.get -> int
+*REMOVED*AiDotNet.Models.Options.STLDecompositionOptions<T>.TrendWindowSize.set -> void
+AiDotNet.Models.Options.STLDecompositionOptions<T>.LowPassDegree.get -> int
+AiDotNet.Models.Options.STLDecompositionOptions<T>.LowPassDegree.set -> void
+AiDotNet.Models.Options.STLDecompositionOptions<T>.LowPassJump.get -> int
+AiDotNet.Models.Options.STLDecompositionOptions<T>.LowPassJump.set -> void
+*REMOVED*AiDotNet.DecompositionMethods.TimeSeriesDecomposition.SSADecomposition<T>.SSADecomposition(AiDotNet.Tensors.LinearAlgebra.Vector<T>! timeSeries, int windowSize, int numberOfComponents, AiDotNet.Enums.AlgorithmTypes.SSAAlgorithmType algorithmType = AiDotNet.Enums.AlgorithmTypes.SSAAlgorithmType.Basic) -> void
+AiDotNet.DecompositionMethods.TimeSeriesDecomposition.SSADecomposition<T>.SSADecomposition(AiDotNet.Tensors.LinearAlgebra.Vector<T>! timeSeries, AiDotNet.Models.Options.SSADecompositionOptions<T>? options = null) -> void
+AiDotNet.DecompositionMethods.TimeSeriesDecomposition.SSADecomposition<T>.SingularValues.get -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
+AiDotNet.DecompositionMethods.TimeSeriesDecomposition.SSADecomposition<T>.Reconstruct(params int[]! components) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
+AiDotNet.Models.Options.SSADecompositionOptions<T>
+AiDotNet.Models.Options.SSADecompositionOptions<T>.SSADecompositionOptions() -> void
+AiDotNet.Models.Options.SSADecompositionOptions<T>.SSADecompositionOptions(AiDotNet.Models.Options.SSADecompositionOptions<T>! other) -> void
+virtual AiDotNet.Models.Options.SSADecompositionOptions<T>.Validate() -> void
+AiDotNet.Models.Options.SSADecompositionOptions<T>.WindowSize.get -> int?
+AiDotNet.Models.Options.SSADecompositionOptions<T>.WindowSize.set -> void
+AiDotNet.Models.Options.SSADecompositionOptions<T>.NumberOfComponents.get -> int?
+AiDotNet.Models.Options.SSADecompositionOptions<T>.NumberOfComponents.set -> void
+AiDotNet.Models.Options.SSADecompositionOptions<T>.Algorithm.get -> AiDotNet.Enums.AlgorithmTypes.SSAAlgorithmType
+AiDotNet.Models.Options.SSADecompositionOptions<T>.Algorithm.set -> void
+AiDotNet.Models.Options.SSADecompositionOptions<T>.TrendComponents.get -> int[]?
+AiDotNet.Models.Options.SSADecompositionOptions<T>.TrendComponents.set -> void
+AiDotNet.Models.Options.SSADecompositionOptions<T>.SeasonalComponents.get -> int[]?
+AiDotNet.Models.Options.SSADecompositionOptions<T>.SeasonalComponents.set -> void
+*REMOVED*AiDotNet.DecompositionMethods.TimeSeriesDecomposition.WaveletDecomposition<T>.WaveletDecomposition(AiDotNet.Tensors.LinearAlgebra.Vector<T>! timeSeries, AiDotNet.Interfaces.IWaveletFunction<T>? wavelet = null, int levels = 3, AiDotNet.Enums.AlgorithmTypes.WaveletAlgorithmType algorithm = AiDotNet.Enums.AlgorithmTypes.WaveletAlgorithmType.DWT, int minimumDecompositionLength = 2) -> void
+AiDotNet.DecompositionMethods.TimeSeriesDecomposition.WaveletDecomposition<T>.WaveletDecomposition(AiDotNet.Tensors.LinearAlgebra.Vector<T>! timeSeries, AiDotNet.Models.Options.WaveletDecompositionOptions<T>? options = null) -> void
+AiDotNet.DecompositionMethods.TimeSeriesDecomposition.WaveletDecomposition<T>.ApproximationCoefficients.get -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
+AiDotNet.DecompositionMethods.TimeSeriesDecomposition.WaveletDecomposition<T>.DetailCoefficients.get -> System.Collections.Generic.IReadOnlyList<AiDotNet.Tensors.LinearAlgebra.Vector<T>!>!
+AiDotNet.DecompositionMethods.TimeSeriesDecomposition.WaveletDecomposition<T>.Reconstruct() -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
+AiDotNet.Models.Options.WaveletDecompositionOptions<T>
+AiDotNet.Models.Options.WaveletDecompositionOptions<T>.WaveletDecompositionOptions() -> void
+AiDotNet.Models.Options.WaveletDecompositionOptions<T>.WaveletDecompositionOptions(AiDotNet.Models.Options.WaveletDecompositionOptions<T>! other) -> void
+virtual AiDotNet.Models.Options.WaveletDecompositionOptions<T>.Validate() -> void
+AiDotNet.Models.Options.WaveletDecompositionOptions<T>.Wavelet.get -> AiDotNet.Interfaces.IWaveletFunction<T>?
+AiDotNet.Models.Options.WaveletDecompositionOptions<T>.Wavelet.set -> void
+AiDotNet.Models.Options.WaveletDecompositionOptions<T>.Levels.get -> int
+AiDotNet.Models.Options.WaveletDecompositionOptions<T>.Levels.set -> void
+AiDotNet.Models.Options.WaveletDecompositionOptions<T>.Algorithm.get -> AiDotNet.Enums.AlgorithmTypes.WaveletAlgorithmType
+AiDotNet.Models.Options.WaveletDecompositionOptions<T>.Algorithm.set -> void
+AiDotNet.Models.Options.WaveletDecompositionOptions<T>.MinimumDecompositionLength.get -> int
+AiDotNet.Models.Options.WaveletDecompositionOptions<T>.MinimumDecompositionLength.set -> void
+*REMOVED*AiDotNet.DecompositionMethods.TimeSeriesDecomposition.EMDDecomposition<T>.EMDDecomposition(AiDotNet.Tensors.LinearAlgebra.Vector<T>! timeSeries, AiDotNet.Interfaces.IInterpolation<T>? interpolation = null, int maxImf = 10, double threshold = 0.05, AiDotNet.Enums.AlgorithmTypes.EMDAlgorithmType algorithm = AiDotNet.Enums.AlgorithmTypes.EMDAlgorithmType.Standard) -> void
+AiDotNet.DecompositionMethods.TimeSeriesDecomposition.EMDDecomposition<T>.EMDDecomposition(AiDotNet.Tensors.LinearAlgebra.Vector<T>! timeSeries, AiDotNet.Models.Options.EMDDecompositionOptions<T>? options = null) -> void
+AiDotNet.DecompositionMethods.TimeSeriesDecomposition.EMDDecomposition<T>.IntrinsicModeFunctions.get -> System.Collections.Generic.IReadOnlyList<AiDotNet.Tensors.LinearAlgebra.Vector<T>!>!
+AiDotNet.DecompositionMethods.TimeSeriesDecomposition.EMDDecomposition<T>.MultivariateIntrinsicModeFunctions.get -> System.Collections.Generic.IReadOnlyList<AiDotNet.Tensors.LinearAlgebra.Matrix<T>!>!
+AiDotNet.Models.Options.EMDDecompositionOptions<T>
+AiDotNet.Models.Options.EMDDecompositionOptions<T>.EMDDecompositionOptions() -> void
+AiDotNet.Models.Options.EMDDecompositionOptions<T>.EMDDecompositionOptions(AiDotNet.Models.Options.EMDDecompositionOptions<T>! other) -> void
+virtual AiDotNet.Models.Options.EMDDecompositionOptions<T>.Validate() -> void
+AiDotNet.Enums.AlgorithmTypes.EMDEnvelopeType
+AiDotNet.Enums.AlgorithmTypes.EMDEnvelopeType.Cubic = 0 -> AiDotNet.Enums.AlgorithmTypes.EMDEnvelopeType
+AiDotNet.Enums.AlgorithmTypes.EMDEnvelopeType.Akima = 1 -> AiDotNet.Enums.AlgorithmTypes.EMDEnvelopeType
+AiDotNet.Enums.AlgorithmTypes.EMDEnvelopeType.Pchip = 2 -> AiDotNet.Enums.AlgorithmTypes.EMDEnvelopeType
+AiDotNet.Enums.AlgorithmTypes.EMDEnvelopeType.CubicHermite = 3 -> AiDotNet.Enums.AlgorithmTypes.EMDEnvelopeType
+AiDotNet.Enums.AlgorithmTypes.EMDEnvelopeType.Linear = 4 -> AiDotNet.Enums.AlgorithmTypes.EMDEnvelopeType
+AiDotNet.Enums.AlgorithmTypes.EMDEnvelopeType.Quadratic = 5 -> AiDotNet.Enums.AlgorithmTypes.EMDEnvelopeType
+AiDotNet.Enums.AlgorithmTypes.EnsembleModeAverage
+AiDotNet.Enums.AlgorithmTypes.EnsembleModeAverage.CopiesWithMode = 0 -> AiDotNet.Enums.AlgorithmTypes.EnsembleModeAverage
+AiDotNet.Enums.AlgorithmTypes.EnsembleModeAverage.AllCopies = 1 -> AiDotNet.Enums.AlgorithmTypes.EnsembleModeAverage
+AiDotNet.Models.Options.EMDDecompositionOptions<T>.Algorithm.get -> AiDotNet.Enums.AlgorithmTypes.EMDAlgorithmType
+AiDotNet.Models.Options.EMDDecompositionOptions<T>.Algorithm.set -> void
+AiDotNet.Models.Options.EMDDecompositionOptions<T>.MaxImf.get -> int?
+AiDotNet.Models.Options.EMDDecompositionOptions<T>.MaxImf.set -> void
+AiDotNet.Models.Options.EMDDecompositionOptions<T>.MaxSiftingIterations.get -> int
+AiDotNet.Models.Options.EMDDecompositionOptions<T>.MaxSiftingIterations.set -> void
+AiDotNet.Models.Options.EMDDecompositionOptions<T>.Envelope.get -> AiDotNet.Enums.AlgorithmTypes.EMDEnvelopeType
+AiDotNet.Models.Options.EMDDecompositionOptions<T>.Envelope.set -> void
+AiDotNet.Models.Options.EMDDecompositionOptions<T>.EnergyRatioThreshold.get -> double
+AiDotNet.Models.Options.EMDDecompositionOptions<T>.EnergyRatioThreshold.set -> void
+AiDotNet.Models.Options.EMDDecompositionOptions<T>.StandardDeviationThreshold.get -> double
+AiDotNet.Models.Options.EMDDecompositionOptions<T>.StandardDeviationThreshold.set -> void
+AiDotNet.Models.Options.EMDDecompositionOptions<T>.ScaledVarianceThreshold.get -> double
+AiDotNet.Models.Options.EMDDecompositionOptions<T>.ScaledVarianceThreshold.set -> void
+AiDotNet.Models.Options.EMDDecompositionOptions<T>.RangeThreshold.get -> double?
+AiDotNet.Models.Options.EMDDecompositionOptions<T>.RangeThreshold.set -> void
+AiDotNet.Models.Options.EMDDecompositionOptions<T>.TotalPowerThreshold.get -> double?
+AiDotNet.Models.Options.EMDDecompositionOptions<T>.TotalPowerThreshold.set -> void
+AiDotNet.Models.Options.EMDDecompositionOptions<T>.EnsembleSize.get -> int
+AiDotNet.Models.Options.EMDDecompositionOptions<T>.EnsembleSize.set -> void
+AiDotNet.Models.Options.EMDDecompositionOptions<T>.ModeAverage.get -> AiDotNet.Enums.AlgorithmTypes.EnsembleModeAverage
+AiDotNet.Models.Options.EMDDecompositionOptions<T>.ModeAverage.set -> void
+AiDotNet.Models.Options.EMDDecompositionOptions<T>.NoiseWidth.get -> double?
+AiDotNet.Models.Options.EMDDecompositionOptions<T>.NoiseWidth.set -> void
+AiDotNet.Models.Options.EMDDecompositionOptions<T>.MultivariateSeries.get -> AiDotNet.Tensors.LinearAlgebra.Matrix<T>?
+AiDotNet.Models.Options.EMDDecompositionOptions<T>.MultivariateSeries.set -> void
+*REMOVED*AiDotNet.DecompositionMethods.TimeSeriesDecomposition.HodrickPrescottDecomposition<T>.HodrickPrescottDecomposition(AiDotNet.Tensors.LinearAlgebra.Vector<T>! timeSeries, double lambda = 1600, AiDotNet.Interfaces.IMatrixDecomposition<T>? decomposition = null, AiDotNet.Enums.AlgorithmTypes.HodrickPrescottAlgorithmType algorithm = AiDotNet.Enums.AlgorithmTypes.HodrickPrescottAlgorithmType.MatrixMethod) -> void
+*REMOVED*AiDotNet.Enums.AlgorithmTypes.HodrickPrescottAlgorithmType.MatrixMethod = 0 -> AiDotNet.Enums.AlgorithmTypes.HodrickPrescottAlgorithmType
+*REMOVED*AiDotNet.Enums.AlgorithmTypes.HodrickPrescottAlgorithmType.IterativeMethod = 1 -> AiDotNet.Enums.AlgorithmTypes.HodrickPrescottAlgorithmType
+*REMOVED*AiDotNet.Enums.AlgorithmTypes.HodrickPrescottAlgorithmType.KalmanFilterMethod = 2 -> AiDotNet.Enums.AlgorithmTypes.HodrickPrescottAlgorithmType
+*REMOVED*AiDotNet.Enums.AlgorithmTypes.HodrickPrescottAlgorithmType.WaveletMethod = 3 -> AiDotNet.Enums.AlgorithmTypes.HodrickPrescottAlgorithmType
+*REMOVED*AiDotNet.Enums.AlgorithmTypes.HodrickPrescottAlgorithmType.FrequencyDomainMethod = 4 -> AiDotNet.Enums.AlgorithmTypes.HodrickPrescottAlgorithmType
+*REMOVED*AiDotNet.Enums.AlgorithmTypes.HodrickPrescottAlgorithmType.StateSpaceMethod = 5 -> AiDotNet.Enums.AlgorithmTypes.HodrickPrescottAlgorithmType
+AiDotNet.DecompositionMethods.TimeSeriesDecomposition.HodrickPrescottDecomposition<T>.HodrickPrescottDecomposition(AiDotNet.Tensors.LinearAlgebra.Vector<T>! timeSeries, AiDotNet.Models.Options.HodrickPrescottDecompositionOptions<T>? options = null) -> void
+AiDotNet.Models.Options.HodrickPrescottDecompositionOptions<T>
+AiDotNet.Models.Options.HodrickPrescottDecompositionOptions<T>.HodrickPrescottDecompositionOptions() -> void
+AiDotNet.Models.Options.HodrickPrescottDecompositionOptions<T>.HodrickPrescottDecompositionOptions(AiDotNet.Models.Options.HodrickPrescottDecompositionOptions<T>! other) -> void
+virtual AiDotNet.Models.Options.HodrickPrescottDecompositionOptions<T>.Validate() -> void
+AiDotNet.Models.Options.HodrickPrescottDecompositionOptions<T>.Lambda.get -> double
+AiDotNet.Models.Options.HodrickPrescottDecompositionOptions<T>.Lambda.set -> void
+AiDotNet.Models.Options.HodrickPrescottDecompositionOptions<T>.Algorithm.get -> AiDotNet.Enums.AlgorithmTypes.HodrickPrescottAlgorithmType
+AiDotNet.Models.Options.HodrickPrescottDecompositionOptions<T>.Algorithm.set -> void
+AiDotNet.Enums.AlgorithmTypes.HodrickPrescottAlgorithmType.TwoSided = 0 -> AiDotNet.Enums.AlgorithmTypes.HodrickPrescottAlgorithmType
+AiDotNet.Enums.AlgorithmTypes.HodrickPrescottAlgorithmType.OneSided = 1 -> AiDotNet.Enums.AlgorithmTypes.HodrickPrescottAlgorithmType
 override AiDotNet.TextToSpeech.EndToEnd.Piper<T>.PrepareTokens(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! tokens) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
 AiDotNet.SpeechRecognition.Foundation.WavLMASROptions.FeedForwardDim.get -> int
 AiDotNet.SpeechRecognition.Foundation.WavLMASROptions.FeedForwardDim.set -> void

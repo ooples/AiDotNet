@@ -133,53 +133,5 @@ public enum STLAlgorithmType
     /// forecasts and pattern recognition.
     /// </para>
     /// </remarks>
-    Robust,
-
-    /// <summary>
-    /// Uses an optimized version of the STL algorithm designed for speed and efficiency.
-    /// </summary>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> The Fast STL algorithm is an optimized version that sacrifices some precision for 
-    /// significant gains in computational speed, making it suitable for large datasets or real-time applications.
-    /// 
-    /// Think of it like using a blender instead of chopping vegetables by hand - you might lose some control 
-    /// over the exact size of the pieces, but you'll finish much faster:
-    /// 
-    /// 1. It may use fewer iterations or simplified calculations
-    /// 
-    /// 2. It might employ approximation techniques to speed up computations
-    /// 
-    /// 3. It could use more efficient data structures or parallel processing
-    /// 
-    /// The Fast approach:
-    /// 
-    /// 1. Is significantly faster than the standard or robust approaches
-    /// 
-    /// 2. Requires less computational resources
-    /// 
-    /// 3. May sacrifice some accuracy or detail in the decomposition
-    /// 
-    /// 4. Is suitable for very large time series or real-time processing
-    /// 
-    /// 5. Often provides "good enough" results for many practical applications
-    /// 
-    /// This method is particularly useful when:
-    /// 
-    /// 1. You're working with very large datasets
-    /// 
-    /// 2. You need real-time or near-real-time processing
-    /// 
-    /// 3. Computational resources are limited
-    /// 
-    /// 4. You're doing exploratory analysis and need quick results
-    /// 
-    /// 5. The slight loss in precision is acceptable for your application
-    /// 
-    /// In machine learning applications, the Fast STL algorithm enables efficient processing of large-scale time 
-    /// series data, making it practical to incorporate time series decomposition into production systems or to 
-    /// quickly analyze multiple time series during model development and feature engineering.
-    /// </para>
-    /// </remarks>
-    Fast
+    Robust
 }

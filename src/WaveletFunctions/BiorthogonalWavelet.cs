@@ -58,6 +58,11 @@ public partial class BiorthogonalWavelet<T> : WaveletFunctionBase<T>
     private readonly int _reconstructionOrder;
 
     /// <summary>
+    /// The wavelet as a function, made at the first call of <see cref="Calculate(T)"/>.
+    /// </summary>
+    private CompactWavelet? _function;
+
+    /// <summary>
     /// Initializes a new instance of the BiorthogonalWavelet class with the specified decomposition and reconstruction orders.
     /// </summary>
     /// <param name="decompositionOrder">The order of the wavelet used for decomposition. Default is 2.</param>
@@ -115,73 +120,28 @@ public partial class BiorthogonalWavelet<T> : WaveletFunctionBase<T>
     }
 
     /// <summary>
-    /// Calculates the value of the biorthogonal wavelet function at point x.
+    /// Calculates the value of the biorthogonal wavelet function that rebuilds a signal at point x.
     /// </summary>
     /// <param name="x">The point at which to evaluate the wavelet function.</param>
-    /// <returns>The value of the wavelet function at point x.</returns>
+    /// <returns>The value of the wavelet function at point x; zero outside the support, which starts at 0.</returns>
     /// <remarks>
     /// <para>
+    /// The wavelet is <c>psi(x) = sqrt(2) * sum_k g[k] * phi(2x - k)</c>, with <c>g</c> the filter of
+    /// <see cref="GetWaveletCoefficients"/> and <c>phi</c> the scaling function that the filter of
+    /// <see cref="GetScalingCoefficients"/> defines. The value is exact up to rounding: it is the function that
+    /// PyWavelets' <c>wavefun</c> (<c>psi_r</c>) approaches when its level grows, except that <c>wavefun</c> turns the sign of
+    /// some biorthogonal wavelets around.
+    /// </para>
+    /// <para>
     /// <b>For Beginners:</b>
-    /// This method gives you the actual value of the wavelet function at a specific point.
-    /// 
-    /// The biorthogonal wavelet is constructed as a linear combination of shifted scaling functions:
-    /// 1. It starts with a basic scaling function (a simple box function in this implementation)
-    /// 2. It shifts this function to different positions
-    /// 3. It multiplies each shifted function by the corresponding coefficient
-    /// 4. It sums these weighted functions to get the final result
-    /// 
-    /// This creates a wavelet function with the desired properties of symmetry and compact support.
-    /// 
-    /// You might use this method to visualize the wavelet or to directly apply the wavelet
-    /// to a signal at specific points.
+    /// This wavelet has no simple formula. It is defined by its filters, and this method works out its height at one
+    /// point from them, for example to draw the wavelet or to use it as a kernel.
     /// </para>
     /// </remarks>
     public override T Calculate(T x)
     {
-        if (_decompositionCoefficients.Length == 0)
-        {
-            return NumOps.Zero;
-        }
-
-        var engine = AiDotNetEngine.Current;
-
-        // sum_k c[k] * phi(x - k) with the box scaling function phi(t) = 1 for 0 <= t < 1, else 0.
-        var shifts = engine.TensorArange<T>(0, _decompositionCoefficients.Length, 1);
-        var shifted = engine.ScalarMinusTensor(x, shifts);
-        var notNegative = engine.ScalarMinusTensor(NumOps.One, engine.TensorLessThan(shifted, NumOps.Zero));
-        var box = engine.TensorMultiply(notNegative, engine.TensorLessThan(shifted, NumOps.One));
-        return engine.TensorSum(engine.TensorMultiply(Tensor<T>.FromVector(_decompositionCoefficients), box));
-    }
-
-    /// <summary>
-    /// Evaluates the basic scaling function at point x.
-    /// </summary>
-    /// <param name="x">The point at which to evaluate the scaling function.</param>
-    /// <returns>The value of the scaling function at point x.</returns>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b>
-    /// The scaling function is the basic building block used to construct the wavelet.
-    /// 
-    /// This implementation uses a simple box function as the scaling function:
-    /// - It equals 1 when x is between 0 and 1
-    /// - It equals 0 everywhere else
-    /// 
-    /// This is the simplest possible scaling function, and it serves as the foundation
-    /// for constructing the more complex biorthogonal wavelets.
-    /// 
-    /// The actual wavelet is created by taking weighted sums of shifted versions of this
-    /// basic scaling function, with the weights determined by the decomposition coefficients.
-    /// </para>
-    /// </remarks>
-    private T ScalingFunction(T x)
-    {
-        if (NumOps.GreaterThanOrEquals(x, NumOps.Zero) && NumOps.LessThan(x, NumOps.One))
-        {
-            return NumOps.One;
-        }
-
-        return NumOps.Zero;
+        _function ??= new CompactWavelet(HostDoubles.Of(GetReconstructionLowPassFilter()), HostDoubles.Of(GetReconstructionHighPassFilter()));
+        return NumOps.FromDouble(_function.Value(Convert.ToDouble(x)));
     }
 
     /// <summary>
@@ -195,7 +155,7 @@ public partial class BiorthogonalWavelet<T> : WaveletFunctionBase<T>
     /// wavelet. The taps are used as published: biorthogonal filters are not unit-norm, and rescaling them would
     /// break perfect reconstruction.
     /// </returns>
-    private (Vector<T> DecLo, Vector<T> DecHi, Vector<T> RecLo, Vector<T> RecHi)? GetFilterTaps(
+    internal static (Vector<T> DecLo, Vector<T> DecHi, Vector<T> RecLo, Vector<T> RecHi)? GetFilterTaps(
         int reconstructionOrder, int decompositionOrder)
     {
         return (reconstructionOrder, decompositionOrder) switch
