@@ -269,7 +269,7 @@ public class AnomalyDetectionDeepMathIntegrationTests
 
     #endregion
 
-    #region ModifiedZScoreDetector Tests
+    #region MADDetector with the 0.6745 scale Tests
 
     [Fact(Timeout = 120000)]
     public async Task ModifiedZScore_HandCalculated_MatchesFormula()
@@ -277,7 +277,7 @@ public class AnomalyDetectionDeepMathIntegrationTests
         // Data: [1,3,5,7,9], Median=5, rawMAD=2
         // ModifiedZ(x) = 0.6745 * |x-5| / 2
         var data = ToMatrix1D([1, 3, 5, 7, 9]);
-        var detector = new ModifiedZScoreDetector<double>(modifiedZThreshold: 3.5, contamination: 0.3);
+        var detector = new MADDetector<double>(madThreshold: 3.5, scaleFactor: 1.0 / 0.6745, contamination: 0.3);
         detector.Fit(data);
 
         var scores = detector.ScoreAnomalies(data);
@@ -292,17 +292,6 @@ public class AnomalyDetectionDeepMathIntegrationTests
     }
 
     [Fact(Timeout = 120000)]
-    public async Task ModifiedZScore_FittedStatistics_MatchExpected()
-    {
-        var data = ToMatrix1D([1, 3, 5, 7, 9]);
-        var detector = new ModifiedZScoreDetector<double>(contamination: 0.3);
-        detector.Fit(data);
-
-        Assert.Equal(5.0, (detector.Medians ?? throw new InvalidOperationException("detector.Medians is null where it is required."))[0], Tolerance);
-        Assert.Equal(2.0, (detector.MADs ?? throw new InvalidOperationException("detector.MADs is null where it is required."))[0], Tolerance);
-    }
-
-    [Fact(Timeout = 120000)]
     public async Task ModifiedZScore_ConstantFeature_Skipped()
     {
         var data = ToMatrix(new double[,]
@@ -313,7 +302,7 @@ public class AnomalyDetectionDeepMathIntegrationTests
             { 7, 5 },
             { 9, 5 }
         });
-        var detector = new ModifiedZScoreDetector<double>(contamination: 0.3);
+        var detector = new MADDetector<double>(scaleFactor: 1.0 / 0.6745, contamination: 0.3);
         detector.Fit(data);
 
         var scores = detector.ScoreAnomalies(data);
@@ -331,7 +320,7 @@ public class AnomalyDetectionDeepMathIntegrationTests
         // ModifiedZ(100) = 0.6745*94.5/2.5 = 25.496 >> 3.5
         // ModifiedZ(5) = 0.6745*0.5/2.5 = 0.135 << 3.5
         var data = ToMatrix1D([1, 2, 3, 4, 5, 6, 7, 8, 9, 100]);
-        var detector = new ModifiedZScoreDetector<double>(modifiedZThreshold: 3.5, contamination: 0.2);
+        var detector = new MADDetector<double>(madThreshold: 3.5, scaleFactor: 1.0 / 0.6745, contamination: 0.2);
         detector.Fit(data);
 
         var predictions = detector.Predict(data);
@@ -591,7 +580,7 @@ public class AnomalyDetectionDeepMathIntegrationTests
         madDet.Fit(data);
         var madScores = madDet.ScoreAnomalies(data);
 
-        var modZDet = new ModifiedZScoreDetector<double>(modifiedZThreshold: 3.5, contamination: 0.2);
+        var modZDet = new MADDetector<double>(madThreshold: 3.5, scaleFactor: 1.0 / 0.6745, contamination: 0.2);
         modZDet.Fit(data);
         var modZScores = modZDet.ScoreAnomalies(data);
 
@@ -638,7 +627,7 @@ public class AnomalyDetectionDeepMathIntegrationTests
         for (int i = 0; i < 5; i++)
             Assert.Equal(0.0, mad.ScoreAnomalies(data)[i], Tolerance);
 
-        var modZ = new ModifiedZScoreDetector<double>(contamination: 0.3);
+        var modZ = new MADDetector<double>(scaleFactor: 1.0 / 0.6745, contamination: 0.3);
         modZ.Fit(data);
         for (int i = 0; i < 5; i++)
             Assert.Equal(0.0, modZ.ScoreAnomalies(data)[i], Tolerance);
@@ -660,7 +649,6 @@ public class AnomalyDetectionDeepMathIntegrationTests
             ("ZScore", new ZScoreDetector<double>(contamination: 0.2)),
             ("IQR", new IQRDetector<double>(contamination: 0.2)),
             ("MAD", new MADDetector<double>(contamination: 0.2)),
-            ("ModifiedZ", new ModifiedZScoreDetector<double>(contamination: 0.2)),
             ("Percentile", new PercentileDetector<double>(contamination: 0.2)),
         };
 
@@ -754,7 +742,6 @@ public class AnomalyDetectionDeepMathIntegrationTests
         Assert.Throws<ArgumentOutOfRangeException>(() => new IQRDetector<double>(multiplier: -1));
         Assert.Throws<ArgumentOutOfRangeException>(() => new MADDetector<double>(madThreshold: 0));
         Assert.Throws<ArgumentOutOfRangeException>(() => new MADDetector<double>(scaleFactor: 0));
-        Assert.Throws<ArgumentOutOfRangeException>(() => new ModifiedZScoreDetector<double>(modifiedZThreshold: 0));
         Assert.Throws<ArgumentOutOfRangeException>(() => new GrubbsTestDetector<double>(alpha: 0));
         Assert.Throws<ArgumentOutOfRangeException>(() => new GrubbsTestDetector<double>(alpha: 1));
     }
@@ -775,7 +762,6 @@ public class AnomalyDetectionDeepMathIntegrationTests
         Assert.Throws<InvalidOperationException>(() => new ZScoreDetector<double>().ScoreAnomalies(data));
         Assert.Throws<InvalidOperationException>(() => new IQRDetector<double>().ScoreAnomalies(data));
         Assert.Throws<InvalidOperationException>(() => new MADDetector<double>().ScoreAnomalies(data));
-        Assert.Throws<InvalidOperationException>(() => new ModifiedZScoreDetector<double>().ScoreAnomalies(data));
         Assert.Throws<InvalidOperationException>(() => new PercentileDetector<double>().ScoreAnomalies(data));
     }
 
@@ -787,7 +773,6 @@ public class AnomalyDetectionDeepMathIntegrationTests
         Assert.Throws<InvalidOperationException>(() => new ZScoreDetector<double>().Predict(data));
         Assert.Throws<InvalidOperationException>(() => new IQRDetector<double>().Predict(data));
         Assert.Throws<InvalidOperationException>(() => new MADDetector<double>().Predict(data));
-        Assert.Throws<InvalidOperationException>(() => new ModifiedZScoreDetector<double>().Predict(data));
         Assert.Throws<InvalidOperationException>(() => new PercentileDetector<double>().Predict(data));
     }
 

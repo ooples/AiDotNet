@@ -61,7 +61,7 @@ public partial class FinancialDQNAgent<T> : TradingAgentBase<T>, IGradientComput
     private readonly INeuralNetwork<T> _qNetwork;
     [Buffer]
     private readonly INeuralNetwork<T> _targetNetwork;
-    private readonly ReplayBuffer<T> ReplayBuffer;
+    private readonly UniformReplayBuffer<T, Vector<T>, Vector<T>> ReplayBuffer;
     private readonly NeuralNetworkArchitecture<T> _architecture;
 
     /// <summary>
@@ -130,7 +130,7 @@ public partial class FinancialDQNAgent<T> : TradingAgentBase<T>, IGradientComput
         _targetNetwork = new NeuralNetwork<T>(architecture.CloneForModelConstruction(), lossFunction: TradingOptions.LossFunction ?? new MeanSquaredErrorLoss<T>());
         Networks.Add(_qNetwork);
         Networks.Add(_targetNetwork);
-        ReplayBuffer = new ReplayBuffer<T>(options.ReplayBufferSize, options.Seed);
+        ReplayBuffer = new UniformReplayBuffer<T, Vector<T>, Vector<T>>(options.ReplayBufferSize, options.Seed, sampleWithReplacement: true);
         UpdateTargetNetwork();
     }
 

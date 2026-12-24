@@ -96,8 +96,9 @@ public class Wav2Vec2ModelOptions : AudioNeuralNetworkOptions
     public void Validate()
     {
         ValidateCore();
+        if (!(LearningRate > 0) || double.IsInfinity(LearningRate))
+            throw new ArgumentOutOfRangeException(nameof(LearningRate), "The peak learning rate must be positive and finite.");
         if (FeatureEncoderDim < 1) throw new ArgumentException("FeatureEncoderDim must be at least 1.");
-        if (!(LearningRate > 0) || double.IsInfinity(LearningRate)) throw new ArgumentException("LearningRate must be positive and finite.");
         Pretraining?.Validate();
         if (MaxAudioLengthSeconds < 1) throw new ArgumentException("MaxAudioLengthSeconds must be at least 1.");
         foreach (var (name, rate) in new[] { (nameof(FinalDropout), FinalDropout), (nameof(HiddenDropout), HiddenDropout), (nameof(AttentionDropout), AttentionDropout),
@@ -146,14 +147,18 @@ public class Wav2Vec2ModelOptions : AudioNeuralNetworkOptions
 
     /// <summary>Gets or sets the share of the encoder input's channels set to zero in training, in spans of 64 channels
     /// (fairseq's <c>mask_channel_prob</c>).</summary>
-    /// <value>Defaults to 0.1 of the channels before spans overlap.</value>
-    /// <remarks><para><b>For Beginners:</b> Hiding some channels encourages the model to use other sound features.</para></remarks>
+    /// <value>A probability between 0 and 1 inclusive. The default is 0.1.</value>
+    /// <remarks><para><b>For Beginners:</b> Training hides groups of channels across every frame so the
+    /// recognizer learns to use the remaining information. Spans may overlap. Set this to zero to turn
+    /// channel masking off.</para></remarks>
     [AiDotNet.Attributes.PaperDefault(0.1, Source = "The authors' base_960h.yaml (fairseq, examples/wav2vec/config/finetuning).")]
     public double MaskFeatureProbability { get; set; } = 0.1;
 
     /// <summary>Gets or sets Adam's peak learning rate.</summary>
-    /// <value>Defaults to 1e-4 for transcription.</value>
-    /// <remarks><para><b>For Beginners:</b> This limits the step size when adapting the encoder to transcripts.</para></remarks>
+    /// <value>A positive, finite rate. The default is 0.0001.</value>
+    /// <remarks><para><b>For Beginners:</b> This sets the largest step size for the built-in optimizer.
+    /// Training starts at 1% of that rate, reaches the peak, then decays to 5% after the hold phase.
+    /// A custom optimizer controls its own rate.</para></remarks>
     [AiDotNet.Attributes.PaperDefault(0.0001, Source = "The authors' base_960h.yaml (fairseq, examples/wav2vec/config/finetuning).")]
     public double LearningRate { get; set; } = 1e-4;
 

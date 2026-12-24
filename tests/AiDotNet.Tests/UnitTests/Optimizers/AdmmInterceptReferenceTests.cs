@@ -1,3 +1,4 @@
+using AiDotNet.Models;
 using AiDotNet.Models.Inputs;
 using AiDotNet.Models.Options;
 using AiDotNet.Optimizers;

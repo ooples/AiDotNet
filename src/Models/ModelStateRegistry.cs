@@ -2820,6 +2820,7 @@ public sealed class ModelStateRegistry<T>
     /// is not the same as dropping state silently: the boundary is a property's type, it is the same
     /// on both sides of the round-trip, and it is stated here rather than discovered from a wrong
     /// prediction.
+    /// The integer arrays marked with <see cref="SavedIntArrayAttribute"/> are written as text, so an older release can skip them.
     /// </para>
     /// </remarks>
     public void DeclareOptions<TOptions>(string name, Func<TOptions?> get)
@@ -2837,6 +2838,8 @@ public sealed class ModelStateRegistry<T>
                 {
                     w.Write(property.Name);
                     if (!MaySave(property)) w.Write(OptionLeftOut);
+                    else if (property.IsDefined(typeof(SavedIntArrayAttribute), inherit: true) && property.GetValue(options) is int[] list)
+                        WriteOption(w, string.Join(",", list.Select(v => v.ToString(System.Globalization.CultureInfo.InvariantCulture))));
                     else WriteOption(w, property.GetValue(options));
                 }
             },
@@ -2853,16 +2856,16 @@ public sealed class ModelStateRegistry<T>
                     : SavedOptionProperties(options.GetType());
                 var assignments = new List<(System.Reflection.PropertyInfo Property, object? Value)>();
                 var notRestored = new List<string>();
+                var savedNames = new HashSet<string>(StringComparer.Ordinal);
 
                 if (marker == NamedOptionsFormat)
                 {
                     int count = r.ReadInt32();
                     var byName = properties.ToDictionary(property => property.Name, StringComparer.Ordinal);
-                    var named = new HashSet<string>(StringComparer.Ordinal);
                     for (int i = 0; i < count; i++)
                     {
                         string propertyName = r.ReadString();
-                        named.Add(propertyName);
+                        savedNames.Add(propertyName);
                         byName.TryGetValue(propertyName, out var target);
                         // Earlier files could encode an excluded null as an ordinary null.
                         bool excluded = target is not null && !MaySave(target);
@@ -2872,7 +2875,7 @@ public sealed class ModelStateRegistry<T>
                     }
 
                     // Files written before arrays were saved do not name them.
-                    notRestored.AddRange(properties.Where(p => p.PropertyType.IsArray && !named.Contains(p.Name)).Select(p => p.Name));
+                    notRestored.AddRange(properties.Where(p => p.PropertyType.IsArray && !savedNames.Contains(p.Name)).Select(p => p.Name));
                 }
                 else
                 {
@@ -2924,6 +2927,7 @@ public sealed class ModelStateRegistry<T>
                 {
                     var live = get() ?? options;   // re-fetched: an earlier entry may have replaced the options object
                     foreach (var (property, value) in assignments) property.SetValue(live, value);
+                    if (live is ISavedOptionsUpgrade older) older.UpgradeSaved(savedNames);
                     if (notRestored.Count > 0) ReportNotRestored(live.GetType().Name, string.Join(", ", notRestored));
                 };
 
@@ -2938,7 +2942,7 @@ public sealed class ModelStateRegistry<T>
                 return new FallibleCommit(commit).Run;
             }).IsConfiguration = true;
 
-    /// <summary>The settable scalar and array settings of an options type, in a stable order.</summary>
+    /// <summary>The settings carried by an options payload in stable name order.</summary>
     /// <param name="type">The options type.</param>
     /// <returns>The properties carried by <see cref="DeclareOptions"/>.</returns>
     /// <remarks>
@@ -3061,6 +3065,14 @@ public sealed class ModelStateRegistry<T>
         };
 
         if (value is null || target is null) return null;
+        if (target == typeof(int[]))
+        {
+            if (value is not string text)
+                throw new InvalidDataException("Expected an integer list in the saved options.");
+            if (text.Length == 0) return Array.Empty<int>();
+            return text.Split(',').Select(item => int.Parse(item, System.Globalization.NumberStyles.Integer,
+                System.Globalization.CultureInfo.InvariantCulture)).ToArray();
+        }
 
         var bare = Nullable.GetUnderlyingType(target) ?? target;
         if (bare.IsEnum)
@@ -3798,4 +3810,19 @@ public sealed class ModelStateRegistry<T>
         for (int i = 0; i < source.Length; i++)
             CopyDoublesInPlace($"{name}[{i}]", destination[i], source[i]);
     }
+}
+
+/// <summary>Options that recognise a file saved by an older release and take over the settings that release used but did not
+/// store, because it had no option for them.</summary>
+internal interface ISavedOptionsUpgrade
+{
+    /// <summary>Called after the saved settings have been applied.</summary>
+    /// <param name="savedNames">The names of every setting in the file, including those that no longer exist.</param>
+    void UpgradeSaved(ICollection<string> savedNames);
+}
+
+/// <summary>Writes an integer array as text in name-tagged option payloads, so older releases can skip it.</summary>
+[AttributeUsage(AttributeTargets.Property)]
+internal sealed class SavedIntArrayAttribute : Attribute
+{
 }

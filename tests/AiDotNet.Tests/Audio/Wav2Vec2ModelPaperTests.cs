@@ -6,6 +6,7 @@ using System.Threading.Tasks;
 using AiDotNet.Audio.Foundations;
 using AiDotNet.Audio.SpeechRecognition;
 using AiDotNet.Enums;
+using AiDotNet.LearningRateSchedulers;
 using AiDotNet.Models.Options;
 using AiDotNet.NeuralNetworks;
 using AiDotNet.Optimizers;
@@ -22,6 +23,27 @@ namespace AiDotNet.Tests.Audio;
 public class Wav2Vec2ModelPaperTests
 {
     private static readonly JsonElement Reference = Load();
+
+    [Fact]
+    public void FineTuningSchedule_MatchesFairseqAtPhaseBoundariesAndMidpoints()
+    {
+        const double peak = 0.002;
+        var scheduler = Wav2Vec2Model<double>.FineTuningSchedule(peak, 100);
+        Assert.True(FusedLrScheduleMapper.TryMap(scheduler, out var fused));
+        Assert.Equal(0.01 * peak, scheduler.CurrentLearningRate, 14);
+        foreach (var (step, scale) in new[] { (0, 0.01), (5, 0.505), (10, 1.0), (49, 1.0), (50, 1.0),
+            (75, Math.Sqrt(0.05)), (100, 0.05), (101, 0.05) })
+        {
+            Assert.Equal(scale * peak, scheduler.GetLearningRateAtStep(step), 14);
+            Assert.Equal(scale * peak, fused!.GetLr(step + 1), 14);
+        }
+
+        scheduler.Step();
+        scheduler.Reset();
+        Assert.Equal(0.01 * peak, scheduler.CurrentLearningRate, 14);
+        var linear = TriStageScheduler.FromFractions(peak, 100, 0.1, 0.4, 0.05 * peak);
+        Assert.Equal(0.525 * peak, linear.GetLearningRateAtStep(75), 14);
+    }
 
     private static JsonElement Load()
     {

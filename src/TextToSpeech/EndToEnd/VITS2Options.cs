@@ -43,6 +43,7 @@ public class VITS2Options : VitsModelOptions
     /// <summary>Creates the paper's configuration.</summary>
     public VITS2Options()
     {
+        VocabSize = 178; // the 178 symbols of p0p4k/vits2_pytorch
         AddBlank = false;
         UpdatesPerEpoch = 49;
     }

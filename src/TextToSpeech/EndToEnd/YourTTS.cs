@@ -81,6 +81,12 @@ public partial class YourTTS<T> : StochasticDurationVitsBase<T>
 
     private YourTTSOptions PaperOptions => (YourTTSOptions)VitsOptions;
 
+    /// <inheritdoc />
+    /// <remarks>YourTTS is multilingual. The phonemizer needs the distinction between words such as avó and avô.</remarks>
+    private protected override List<int> ReadText(string text)
+        => FrontEnd.ModelText.Vits(new FrontEnd.TextTable("YourTTS", PaperOptions.TextSymbols ?? FrontEnd.TextSymbolTables.Vits,
+            PaperOptions.VocabSize, MaxTextTokens), text, PaperOptions.TextPhonemizer, preserveAccents: true);
+
     private static YourTTSOptions Configure(YourTTSOptions? options)
     {
         var configured = options ?? new YourTTSOptions();

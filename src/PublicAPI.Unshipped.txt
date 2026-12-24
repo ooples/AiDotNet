@@ -21418,8 +21418,6 @@ AiDotNet.Safety.WatermarkConfig.ImageWatermarkKey.set -> void
 AiDotNet.Models.Options.A3COptions<T>.OptimizerFactory.get -> System.Func<AiDotNet.Interfaces.IGradientBasedOptimizer<T, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!>?
 AiDotNet.Models.Options.A3COptions<T>.OptimizerFactory.init -> void
 AiDotNet.Models.Options.CQLOptions<T>.TargetEntropy.get -> double?
-AiDotNet.Models.Options.DQNOptions<T>.OptimizerFactory.get -> System.Func<AiDotNet.Interfaces.IGradientBasedOptimizer<T, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!>?
-AiDotNet.Models.Options.DQNOptions<T>.OptimizerFactory.set -> void
 AiDotNet.Models.Options.DreamerOptions<T>.ActorLearningRate.get -> T
 AiDotNet.Models.Options.DreamerOptions<T>.ActorLearningRate.init -> void
 AiDotNet.Models.Options.DreamerOptions<T>.FreeNats.get -> double
@@ -21436,8 +21434,6 @@ AiDotNet.Models.Options.MuZeroOptions<T>.OptimizerFactory.get -> System.Func<AiD
 AiDotNet.Models.Options.MuZeroOptions<T>.OptimizerFactory.init -> void
 AiDotNet.Models.Options.MuZeroOptions<T>.VisitTemperature.get -> double
 AiDotNet.Models.Options.MuZeroOptions<T>.VisitTemperature.init -> void
-AiDotNet.Models.Options.RainbowDQNOptions<T>.OptimizerFactory.get -> System.Func<AiDotNet.Interfaces.IGradientBasedOptimizer<T, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!>?
-AiDotNet.Models.Options.RainbowDQNOptions<T>.OptimizerFactory.init -> void
 AiDotNet.Models.Options.SACOptions<T>.TargetEntropy.get -> double?
 AiDotNet.Models.Options.WorldModelsOptions<T>.ControllerEvaluationRollouts.get -> int
 AiDotNet.Models.Options.WorldModelsOptions<T>.ControllerEvaluationRollouts.init -> void
@@ -21447,7 +21443,6 @@ AiDotNet.Models.Options.WorldModelsOptions<T>.OptimizerFactory.get -> System.Fun
 AiDotNet.Models.Options.WorldModelsOptions<T>.OptimizerFactory.init -> void
 AiDotNet.Models.Options.WorldModelsOptions<T>.RNNSequenceLength.get -> int
 AiDotNet.Models.Options.WorldModelsOptions<T>.RNNSequenceLength.init -> void
-AiDotNet.NeuralNetworks.Layers.DuelingCombinationLayer<T>.DuelingCombinationLayer(int featureDim, int actionSize, int numAtoms = 1, int[]? valueHiddenWidths = null, int[]? advantageHiddenWidths = null, int? seed = null) -> void
 AiDotNet.NeuralNetworks.Layers.MultiHeadAttentionLayer<T>.AttentionDropoutRate.get -> double
 AiDotNet.NeuralNetworks.Layers.MultiHeadAttentionLayer<T>.ConfigureAttentionDropout(double dropoutRate) -> AiDotNet.NeuralNetworks.Layers.MultiHeadAttentionLayer<T>!
 AiDotNet.Optimizers.CMAESGeneration<T>
@@ -22640,7 +22635,6 @@ override AiDotNet.TimeSeries.SARIMAModel<T>.OnParametersRestored() -> void
 override AiDotNet.TimeSeries.SARIMAModel<T>.Reset() -> void
 override AiDotNet.TimeSeries.ExponentialSmoothingModel<T>.ValidateTrainingInputs(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! x, AiDotNet.Tensors.LinearAlgebra.Vector<T>! y) -> void
 *REMOVED*override AiDotNet.TimeSeries.ProphetModel<T, TInput, TOutput>.OnParametersRestored() -> void
-AiDotNet.ReinforcementLearning.ReplayBuffers.PrioritizedReplayBuffer<T>.PrioritizedReplayBuffer(int capacity, int? seed = null) -> void
 override AiDotNet.Models.Options.AMSGradOptimizerOptions<T, TInput, TOutput>.MaxLearningRate.get -> double
 override AiDotNet.Models.Options.AMSGradOptimizerOptions<T, TInput, TOutput>.MaxLearningRate.set -> void
 override AiDotNet.Models.Options.AMSGradOptimizerOptions<T, TInput, TOutput>.MinLearningRate.get -> double
@@ -29627,7 +29621,6 @@ AiDotNet.Models.ModelStateRegistry<T>.DeclareChild<TChild>(string! name, System.
 override AiDotNet.AutoML.NAS.NasAutoMLModelBase<T>.CreateBestModelForRestore(System.Type! recordedType) -> AiDotNet.Interfaces.IFullModel<T, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>?
 virtual AiDotNet.AutoML.AutoMLModelBase<T, TInput, TOutput>.CreateBestModelForRestore(System.Type! recordedType) -> AiDotNet.Interfaces.IFullModel<T, TInput, TOutput>?
 override AiDotNet.AnomalyDetection.TimeSeries.AnomalyTransformerDetector<T>.PrepareFittedShapesForRestore() -> void
-override AiDotNet.AnomalyDetection.Probabilistic.GMMDetector<T>.PrepareFittedShapesForRestore() -> void
 override AiDotNet.AnomalyDetection.TreeBased.ExtendedIsolationForest<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
 override AiDotNet.AnomalyDetection.TreeBased.SCiForest<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
 override AiDotNet.Classification.MultiLabel.BinaryRelevance<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
@@ -33418,3 +33411,1004 @@ override AiDotNet.Finance.Forecasting.Neural.DeepFactor<T>.RegisterState(AiDotNe
 static AiDotNet.Helpers.LayerHelper<T>.CreateDefaultDeepFactorLayers(int numSeries = 1, int seriesEmbeddingDim = 10, int numFactors = 10, int factorHiddenDim = 50, int localHiddenDim = 5, int numFactorLayers = 1, int numLocalLayers = 1, AiDotNet.NeuralNetworks.Layers.RecurrentCellType cellType = AiDotNet.NeuralNetworks.Layers.RecurrentCellType.Lstm, double dropout = 0) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
 *REMOVED*static AiDotNet.Helpers.LayerHelper<T>.CreateDefaultDeepFactorLayers(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, int lookbackWindow = 168, int forecastHorizon = 24, int numFeatures = 1, int numFactors = 10, int factorHiddenDim = 64, int localHiddenDim = 32, int numFactorLayers = 2, int numLocalLayers = 1, double dropout = 0.1) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
 *REMOVED*static AiDotNet.Helpers.LayerHelper<T>.CreateDefaultDeepFactorLayers(int lookbackWindow = 168, int forecastHorizon = 24, int numFeatures = 1, int numFactors = 10, int factorHiddenDim = 64, int localHiddenDim = 32, int numFactorLayers = 2, int numLocalLayers = 1, double dropout = 0.1) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
+*REMOVED*AiDotNet.Configuration.RLEarlyStoppingConfig<T>.RewardThreshold.get -> T?
+*REMOVED*AiDotNet.Configuration.RLTrainingOptions<T>.BatchSize.get -> int
+*REMOVED*AiDotNet.Configuration.RLTrainingOptions<T>.GradientSteps.get -> int
+*REMOVED*AiDotNet.Configuration.RLTrainingOptions<T>.TrainFrequency.get -> int
+*REMOVED*AiDotNet.Configuration.RLTrainingOptions<T>.WarmupSteps.get -> int
+*REMOVED*AiDotNet.Models.Options.CQLOptions<T>.ActionSize.get -> int
+*REMOVED*AiDotNet.Models.Options.CQLOptions<T>.ActionSize.set -> void
+*REMOVED*AiDotNet.Models.Options.CQLOptions<T>.BatchSize.get -> int
+*REMOVED*AiDotNet.Models.Options.CQLOptions<T>.BatchSize.set -> void
+*REMOVED*AiDotNet.Models.Options.CQLOptions<T>.BufferSize.get -> int
+*REMOVED*AiDotNet.Models.Options.CQLOptions<T>.BufferSize.set -> void
+*REMOVED*AiDotNet.Models.Options.CQLOptions<T>.DiscountFactor.get -> T
+*REMOVED*AiDotNet.Models.Options.CQLOptions<T>.DiscountFactor.set -> void
+*REMOVED*AiDotNet.Models.Options.CQLOptions<T>.GradientSteps.get -> int
+*REMOVED*AiDotNet.Models.Options.CQLOptions<T>.GradientSteps.set -> void
+*REMOVED*AiDotNet.Models.Options.CQLOptions<T>.StateSize.get -> int
+*REMOVED*AiDotNet.Models.Options.CQLOptions<T>.StateSize.set -> void
+*REMOVED*AiDotNet.Models.Options.CQLOptions<T>.TargetUpdateTau.get -> T
+*REMOVED*AiDotNet.Models.Options.CQLOptions<T>.TargetUpdateTau.set -> void
+*REMOVED*AiDotNet.Models.Options.DDPGOptions<T>.ActionSize.get -> int
+*REMOVED*AiDotNet.Models.Options.DDPGOptions<T>.ActionSize.set -> void
+*REMOVED*AiDotNet.Models.Options.DDPGOptions<T>.BatchSize.get -> int
+*REMOVED*AiDotNet.Models.Options.DDPGOptions<T>.BatchSize.set -> void
+*REMOVED*AiDotNet.Models.Options.DDPGOptions<T>.DiscountFactor.get -> T
+*REMOVED*AiDotNet.Models.Options.DDPGOptions<T>.DiscountFactor.set -> void
+*REMOVED*AiDotNet.Models.Options.DDPGOptions<T>.ReplayBufferSize.get -> int
+*REMOVED*AiDotNet.Models.Options.DDPGOptions<T>.ReplayBufferSize.set -> void
+*REMOVED*AiDotNet.Models.Options.DDPGOptions<T>.StateSize.get -> int
+*REMOVED*AiDotNet.Models.Options.DDPGOptions<T>.StateSize.set -> void
+*REMOVED*AiDotNet.Models.Options.DDPGOptions<T>.TargetUpdateTau.get -> T
+*REMOVED*AiDotNet.Models.Options.DDPGOptions<T>.TargetUpdateTau.set -> void
+*REMOVED*AiDotNet.Models.Options.DDPGOptions<T>.WarmupSteps.get -> int
+*REMOVED*AiDotNet.Models.Options.DDPGOptions<T>.WarmupSteps.set -> void
+*REMOVED*AiDotNet.Models.Options.DQNOptions<T>.ActionSize.get -> int
+*REMOVED*AiDotNet.Models.Options.DQNOptions<T>.ActionSize.set -> void
+*REMOVED*AiDotNet.Models.Options.DQNOptions<T>.BatchSize.get -> int
+*REMOVED*AiDotNet.Models.Options.DQNOptions<T>.BatchSize.set -> void
+*REMOVED*AiDotNet.Models.Options.DQNOptions<T>.DiscountFactor.get -> T
+*REMOVED*AiDotNet.Models.Options.DQNOptions<T>.DiscountFactor.set -> void
+*REMOVED*AiDotNet.Models.Options.DQNOptions<T>.EpsilonDecay.get -> double
+*REMOVED*AiDotNet.Models.Options.DQNOptions<T>.EpsilonDecay.set -> void
+*REMOVED*AiDotNet.Models.Options.DQNOptions<T>.EpsilonEnd.get -> double
+*REMOVED*AiDotNet.Models.Options.DQNOptions<T>.EpsilonEnd.set -> void
+*REMOVED*AiDotNet.Models.Options.DQNOptions<T>.EpsilonStart.get -> double
+*REMOVED*AiDotNet.Models.Options.DQNOptions<T>.EpsilonStart.set -> void
+*REMOVED*AiDotNet.Models.Options.DQNOptions<T>.LearningRate.get -> T
+*REMOVED*AiDotNet.Models.Options.DQNOptions<T>.LearningRate.set -> void
+*REMOVED*AiDotNet.Models.Options.DQNOptions<T>.LossFunction.get -> AiDotNet.Interfaces.ILossFunction<T>!
+*REMOVED*AiDotNet.Models.Options.DQNOptions<T>.LossFunction.set -> void
+*REMOVED*AiDotNet.Models.Options.DQNOptions<T>.ReplayBufferSize.get -> int
+*REMOVED*AiDotNet.Models.Options.DQNOptions<T>.ReplayBufferSize.set -> void
+*REMOVED*AiDotNet.Models.Options.DQNOptions<T>.StateSize.get -> int
+*REMOVED*AiDotNet.Models.Options.DQNOptions<T>.StateSize.set -> void
+*REMOVED*AiDotNet.Models.Options.DQNOptions<T>.TargetUpdateFrequency.get -> int
+*REMOVED*AiDotNet.Models.Options.DQNOptions<T>.TargetUpdateFrequency.set -> void
+*REMOVED*AiDotNet.Models.Options.DQNOptions<T>.WarmupSteps.get -> int
+*REMOVED*AiDotNet.Models.Options.DQNOptions<T>.WarmupSteps.set -> void
+*REMOVED*AiDotNet.Models.Options.DoubleDQNOptions<T>.ActionSize.get -> int
+*REMOVED*AiDotNet.Models.Options.DoubleDQNOptions<T>.ActionSize.set -> void
+*REMOVED*AiDotNet.Models.Options.DoubleDQNOptions<T>.BatchSize.get -> int
+*REMOVED*AiDotNet.Models.Options.DoubleDQNOptions<T>.BatchSize.set -> void
+*REMOVED*AiDotNet.Models.Options.DoubleDQNOptions<T>.DiscountFactor.get -> T
+*REMOVED*AiDotNet.Models.Options.DoubleDQNOptions<T>.DiscountFactor.set -> void
+*REMOVED*AiDotNet.Models.Options.DoubleDQNOptions<T>.EpsilonDecay.get -> double
+*REMOVED*AiDotNet.Models.Options.DoubleDQNOptions<T>.EpsilonDecay.set -> void
+*REMOVED*AiDotNet.Models.Options.DoubleDQNOptions<T>.EpsilonEnd.get -> double
+*REMOVED*AiDotNet.Models.Options.DoubleDQNOptions<T>.EpsilonEnd.set -> void
+*REMOVED*AiDotNet.Models.Options.DoubleDQNOptions<T>.EpsilonStart.get -> double
+*REMOVED*AiDotNet.Models.Options.DoubleDQNOptions<T>.EpsilonStart.set -> void
+*REMOVED*AiDotNet.Models.Options.DoubleDQNOptions<T>.LearningRate.get -> T
+*REMOVED*AiDotNet.Models.Options.DoubleDQNOptions<T>.LearningRate.set -> void
+*REMOVED*AiDotNet.Models.Options.DoubleDQNOptions<T>.LossFunction.get -> AiDotNet.Interfaces.ILossFunction<T>!
+*REMOVED*AiDotNet.Models.Options.DoubleDQNOptions<T>.LossFunction.set -> void
+*REMOVED*AiDotNet.Models.Options.DoubleDQNOptions<T>.ReplayBufferSize.get -> int
+*REMOVED*AiDotNet.Models.Options.DoubleDQNOptions<T>.ReplayBufferSize.set -> void
+*REMOVED*AiDotNet.Models.Options.DoubleDQNOptions<T>.StateSize.get -> int
+*REMOVED*AiDotNet.Models.Options.DoubleDQNOptions<T>.StateSize.set -> void
+*REMOVED*AiDotNet.Models.Options.DoubleDQNOptions<T>.TargetUpdateFrequency.get -> int
+*REMOVED*AiDotNet.Models.Options.DoubleDQNOptions<T>.TargetUpdateFrequency.set -> void
+*REMOVED*AiDotNet.Models.Options.DoubleDQNOptions<T>.WarmupSteps.get -> int
+*REMOVED*AiDotNet.Models.Options.DoubleDQNOptions<T>.WarmupSteps.set -> void
+*REMOVED*AiDotNet.Models.Options.DuelingDQNOptions<T>.ActionSize.get -> int
+*REMOVED*AiDotNet.Models.Options.DuelingDQNOptions<T>.ActionSize.set -> void
+*REMOVED*AiDotNet.Models.Options.DuelingDQNOptions<T>.BatchSize.get -> int
+*REMOVED*AiDotNet.Models.Options.DuelingDQNOptions<T>.BatchSize.set -> void
+*REMOVED*AiDotNet.Models.Options.DuelingDQNOptions<T>.DiscountFactor.get -> T
+*REMOVED*AiDotNet.Models.Options.DuelingDQNOptions<T>.DiscountFactor.set -> void
+*REMOVED*AiDotNet.Models.Options.DuelingDQNOptions<T>.EpsilonDecay.get -> double
+*REMOVED*AiDotNet.Models.Options.DuelingDQNOptions<T>.EpsilonDecay.set -> void
+*REMOVED*AiDotNet.Models.Options.DuelingDQNOptions<T>.EpsilonEnd.get -> double
+*REMOVED*AiDotNet.Models.Options.DuelingDQNOptions<T>.EpsilonEnd.set -> void
+*REMOVED*AiDotNet.Models.Options.DuelingDQNOptions<T>.EpsilonStart.get -> double
+*REMOVED*AiDotNet.Models.Options.DuelingDQNOptions<T>.EpsilonStart.set -> void
+*REMOVED*AiDotNet.Models.Options.DuelingDQNOptions<T>.LearningRate.get -> T
+*REMOVED*AiDotNet.Models.Options.DuelingDQNOptions<T>.LearningRate.set -> void
+*REMOVED*AiDotNet.Models.Options.DuelingDQNOptions<T>.LossFunction.get -> AiDotNet.Interfaces.ILossFunction<T>!
+*REMOVED*AiDotNet.Models.Options.DuelingDQNOptions<T>.LossFunction.set -> void
+*REMOVED*AiDotNet.Models.Options.DuelingDQNOptions<T>.ReplayBufferSize.get -> int
+*REMOVED*AiDotNet.Models.Options.DuelingDQNOptions<T>.ReplayBufferSize.set -> void
+*REMOVED*AiDotNet.Models.Options.DuelingDQNOptions<T>.StateSize.get -> int
+*REMOVED*AiDotNet.Models.Options.DuelingDQNOptions<T>.StateSize.set -> void
+*REMOVED*AiDotNet.Models.Options.DuelingDQNOptions<T>.TargetUpdateFrequency.get -> int
+*REMOVED*AiDotNet.Models.Options.DuelingDQNOptions<T>.TargetUpdateFrequency.set -> void
+*REMOVED*AiDotNet.Models.Options.DuelingDQNOptions<T>.WarmupSteps.get -> int
+*REMOVED*AiDotNet.Models.Options.DuelingDQNOptions<T>.WarmupSteps.set -> void
+*REMOVED*AiDotNet.Models.Options.IQLOptions<T>.ActionSize.get -> int
+*REMOVED*AiDotNet.Models.Options.IQLOptions<T>.ActionSize.set -> void
+*REMOVED*AiDotNet.Models.Options.IQLOptions<T>.BatchSize.get -> int
+*REMOVED*AiDotNet.Models.Options.IQLOptions<T>.BatchSize.set -> void
+*REMOVED*AiDotNet.Models.Options.IQLOptions<T>.BufferSize.get -> int
+*REMOVED*AiDotNet.Models.Options.IQLOptions<T>.BufferSize.set -> void
+*REMOVED*AiDotNet.Models.Options.IQLOptions<T>.DiscountFactor.get -> T
+*REMOVED*AiDotNet.Models.Options.IQLOptions<T>.DiscountFactor.set -> void
+*REMOVED*AiDotNet.Models.Options.IQLOptions<T>.StateSize.get -> int
+*REMOVED*AiDotNet.Models.Options.IQLOptions<T>.StateSize.set -> void
+*REMOVED*AiDotNet.Models.Options.IQLOptions<T>.TargetUpdateTau.get -> T
+*REMOVED*AiDotNet.Models.Options.IQLOptions<T>.TargetUpdateTau.set -> void
+*REMOVED*AiDotNet.Models.Options.IQLOptions<T>.Validate() -> void
+*REMOVED*AiDotNet.Models.Options.RainbowDQNOptions<T>.ActionSize.get -> int
+*REMOVED*AiDotNet.Models.Options.RainbowDQNOptions<T>.ActionSize.init -> void
+*REMOVED*AiDotNet.Models.Options.RainbowDQNOptions<T>.AdvantageStreamLayers.init -> void
+*REMOVED*AiDotNet.Models.Options.RainbowDQNOptions<T>.NSteps.init -> void
+*REMOVED*AiDotNet.Models.Options.RainbowDQNOptions<T>.NoisyNetSigma.init -> void
+*REMOVED*AiDotNet.Models.Options.RainbowDQNOptions<T>.NumAtoms.init -> void
+*REMOVED*AiDotNet.Models.Options.RainbowDQNOptions<T>.PriorityAlpha.get -> double
+*REMOVED*AiDotNet.Models.Options.RainbowDQNOptions<T>.PriorityAlpha.init -> void
+*REMOVED*AiDotNet.Models.Options.RainbowDQNOptions<T>.PriorityBeta.get -> double
+*REMOVED*AiDotNet.Models.Options.RainbowDQNOptions<T>.PriorityBeta.init -> void
+*REMOVED*AiDotNet.Models.Options.RainbowDQNOptions<T>.PriorityBetaIncrement.get -> double
+*REMOVED*AiDotNet.Models.Options.RainbowDQNOptions<T>.PriorityBetaIncrement.init -> void
+*REMOVED*AiDotNet.Models.Options.RainbowDQNOptions<T>.PriorityEpsilon.get -> double
+*REMOVED*AiDotNet.Models.Options.RainbowDQNOptions<T>.PriorityEpsilon.init -> void
+*REMOVED*AiDotNet.Models.Options.RainbowDQNOptions<T>.SharedLayers.init -> void
+*REMOVED*AiDotNet.Models.Options.RainbowDQNOptions<T>.StateSize.get -> int
+*REMOVED*AiDotNet.Models.Options.RainbowDQNOptions<T>.StateSize.init -> void
+*REMOVED*AiDotNet.Models.Options.RainbowDQNOptions<T>.UseDistributional.init -> void
+*REMOVED*AiDotNet.Models.Options.RainbowDQNOptions<T>.UseNoisyNetworks.init -> void
+*REMOVED*AiDotNet.Models.Options.RainbowDQNOptions<T>.VMax.init -> void
+*REMOVED*AiDotNet.Models.Options.RainbowDQNOptions<T>.VMin.init -> void
+*REMOVED*AiDotNet.Models.Options.RainbowDQNOptions<T>.ValueStreamLayers.init -> void
+*REMOVED*AiDotNet.Models.Options.SACOptions<T>.ActionSize.get -> int
+*REMOVED*AiDotNet.Models.Options.SACOptions<T>.ActionSize.set -> void
+*REMOVED*AiDotNet.Models.Options.SACOptions<T>.BatchSize.get -> int
+*REMOVED*AiDotNet.Models.Options.SACOptions<T>.BatchSize.set -> void
+*REMOVED*AiDotNet.Models.Options.SACOptions<T>.DiscountFactor.get -> T
+*REMOVED*AiDotNet.Models.Options.SACOptions<T>.DiscountFactor.set -> void
+*REMOVED*AiDotNet.Models.Options.SACOptions<T>.GradientSteps.get -> int
+*REMOVED*AiDotNet.Models.Options.SACOptions<T>.GradientSteps.set -> void
+*REMOVED*AiDotNet.Models.Options.SACOptions<T>.ReplayBufferSize.get -> int
+*REMOVED*AiDotNet.Models.Options.SACOptions<T>.ReplayBufferSize.set -> void
+*REMOVED*AiDotNet.Models.Options.SACOptions<T>.StateSize.get -> int
+*REMOVED*AiDotNet.Models.Options.SACOptions<T>.StateSize.set -> void
+*REMOVED*AiDotNet.Models.Options.SACOptions<T>.TargetUpdateTau.get -> T
+*REMOVED*AiDotNet.Models.Options.SACOptions<T>.TargetUpdateTau.set -> void
+*REMOVED*AiDotNet.Models.Options.SACOptions<T>.WarmupSteps.get -> int
+*REMOVED*AiDotNet.Models.Options.SACOptions<T>.WarmupSteps.set -> void
+*REMOVED*AiDotNet.Models.Options.TD3Options<T>.ActionSize.get -> int
+*REMOVED*AiDotNet.Models.Options.TD3Options<T>.ActionSize.init -> void
+*REMOVED*AiDotNet.Models.Options.TD3Options<T>.ActorHiddenLayers.init -> void
+*REMOVED*AiDotNet.Models.Options.TD3Options<T>.ActorLearningRate.init -> void
+*REMOVED*AiDotNet.Models.Options.TD3Options<T>.CriticHiddenLayers.init -> void
+*REMOVED*AiDotNet.Models.Options.TD3Options<T>.CriticLearningRate.init -> void
+*REMOVED*AiDotNet.Models.Options.TD3Options<T>.CriticLossFunction.init -> void
+*REMOVED*AiDotNet.Models.Options.TD3Options<T>.ExplorationNoise.init -> void
+*REMOVED*AiDotNet.Models.Options.TD3Options<T>.PolicyUpdateFrequency.init -> void
+*REMOVED*AiDotNet.Models.Options.TD3Options<T>.StateSize.get -> int
+*REMOVED*AiDotNet.Models.Options.TD3Options<T>.StateSize.init -> void
+*REMOVED*AiDotNet.Models.Options.TD3Options<T>.TargetNoiseClip.init -> void
+*REMOVED*AiDotNet.Models.Options.TD3Options<T>.TargetPolicyNoise.init -> void
+*REMOVED*AiDotNet.Models.Options.TD3Options<T>.TargetUpdateTau.get -> T
+*REMOVED*AiDotNet.Models.Options.TD3Options<T>.TargetUpdateTau.init -> void
+*REMOVED*AiDotNet.ReinforcementLearning.Agents.CQL.CQLAgent<T>.ComputeGradients(AiDotNet.Tensors.LinearAlgebra.Vector<T>! input, AiDotNet.Tensors.LinearAlgebra.Vector<T>! target, AiDotNet.Interfaces.ILossFunction<T>? lossFunction = null) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
+*REMOVED*AiDotNet.ReinforcementLearning.Agents.CQL.CQLAgent<T>.PredictAsync(AiDotNet.Tensors.LinearAlgebra.Vector<T>! input) -> System.Threading.Tasks.Task<AiDotNet.Tensors.LinearAlgebra.Vector<T>!>!
+*REMOVED*AiDotNet.ReinforcementLearning.Agents.CQL.CQLAgent<T>.TrainAsync() -> System.Threading.Tasks.Task!
+*REMOVED*AiDotNet.ReinforcementLearning.Agents.DDPG.DDPGAgent<T>.ComputeGradients(AiDotNet.Tensors.LinearAlgebra.Vector<T>! input, AiDotNet.Tensors.LinearAlgebra.Vector<T>! target, AiDotNet.Interfaces.ILossFunction<T>? lossFunction = null) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
+*REMOVED*AiDotNet.ReinforcementLearning.Agents.DQN.DQNAgent<T>.ComputeGradients(AiDotNet.Tensors.LinearAlgebra.Vector<T>! input, AiDotNet.Tensors.LinearAlgebra.Vector<T>! target, AiDotNet.Interfaces.ILossFunction<T>? lossFunction = null) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
+*REMOVED*AiDotNet.ReinforcementLearning.Agents.DoubleDQN.DoubleDQNAgent<T>.ComputeGradients(AiDotNet.Tensors.LinearAlgebra.Vector<T>! input, AiDotNet.Tensors.LinearAlgebra.Vector<T>! target, AiDotNet.Interfaces.ILossFunction<T>? lossFunction = null) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
+*REMOVED*AiDotNet.ReinforcementLearning.Agents.IQL.IQLAgent<T>.ComputeGradients(AiDotNet.Tensors.LinearAlgebra.Vector<T>! input, AiDotNet.Tensors.LinearAlgebra.Vector<T>! target, AiDotNet.Interfaces.ILossFunction<T>? lossFunction = null) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
+*REMOVED*AiDotNet.ReinforcementLearning.Agents.IQL.IQLAgent<T>.PredictAsync(AiDotNet.Tensors.LinearAlgebra.Vector<T>! input) -> System.Threading.Tasks.Task<AiDotNet.Tensors.LinearAlgebra.Vector<T>!>!
+*REMOVED*AiDotNet.ReinforcementLearning.Agents.IQL.IQLAgent<T>.TrainAsync() -> System.Threading.Tasks.Task!
+*REMOVED*AiDotNet.ReinforcementLearning.Agents.Rainbow.RainbowDQNAgent<T>.ComputeGradients(AiDotNet.Tensors.LinearAlgebra.Vector<T>! input, AiDotNet.Tensors.LinearAlgebra.Vector<T>! target, AiDotNet.Interfaces.ILossFunction<T>? lossFunction = null) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
+*REMOVED*AiDotNet.ReinforcementLearning.Agents.SAC.SACAgent<T>.ComputeGradients(AiDotNet.Tensors.LinearAlgebra.Vector<T>! input, AiDotNet.Tensors.LinearAlgebra.Vector<T>! target, AiDotNet.Interfaces.ILossFunction<T>? lossFunction = null) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
+*REMOVED*AiDotNet.ReinforcementLearning.Agents.TD3.TD3Agent<T>.ComputeGradients(AiDotNet.Tensors.LinearAlgebra.Vector<T>! input, AiDotNet.Tensors.LinearAlgebra.Vector<T>! target, AiDotNet.Interfaces.ILossFunction<T>? lossFunction = null) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
+*REMOVED*AiDotNet.ReinforcementLearning.Agents.TD3.TD3Agent<T>.PredictAsync(AiDotNet.Tensors.LinearAlgebra.Vector<T>! input) -> System.Threading.Tasks.Task<AiDotNet.Tensors.LinearAlgebra.Vector<T>!>!
+*REMOVED*AiDotNet.ReinforcementLearning.Agents.TD3.TD3Agent<T>.TrainAsync() -> System.Threading.Tasks.Task!
+*REMOVED*AiDotNet.ReinforcementLearning.Environments.DeterministicBanditEnvironment<T>.DeterministicBanditEnvironment(int actionSpaceSize = 10, int observationSpaceDimension = 1, int maxSteps = 100, int seed = 42) -> void
+*REMOVED*AiDotNet.ReinforcementLearning.Policies.Exploration.BoltzmannExploration<T>.BoltzmannExploration(double temperatureStart = 1, double temperatureEnd = 0.01, double temperatureDecay = 0.995) -> void
+*REMOVED*AiDotNet.ReinforcementLearning.ReplayBuffers.PrioritizedReplayBuffer<T>.Sample(int batchSize, double alpha, double beta) -> (System.Collections.Generic.List<(AiDotNet.Tensors.LinearAlgebra.Vector<T>! state, AiDotNet.Tensors.LinearAlgebra.Vector<T>! action, T reward, AiDotNet.Tensors.LinearAlgebra.Vector<T>! nextState, bool done)>! batch, System.Collections.Generic.List<int>! indices, System.Collections.Generic.List<double>! weights)
+*REMOVED*AiDotNet.ReinforcementLearning.ReplayBuffers.ReplayBuffer<T>
+*REMOVED*AiDotNet.ReinforcementLearning.ReplayBuffers.ReplayBuffer<T>.Add(AiDotNet.ReinforcementLearning.ReplayBuffers.Experience<T>! experience) -> void
+*REMOVED*AiDotNet.ReinforcementLearning.ReplayBuffers.ReplayBuffer<T>.Clear() -> void
+*REMOVED*AiDotNet.ReinforcementLearning.ReplayBuffers.ReplayBuffer<T>.Count.get -> int
+*REMOVED*AiDotNet.ReinforcementLearning.ReplayBuffers.ReplayBuffer<T>.ReplayBuffer() -> void
+*REMOVED*AiDotNet.ReinforcementLearning.ReplayBuffers.ReplayBuffer<T>.ReplayBuffer(int capacity, int? seed = null) -> void
+*REMOVED*AiDotNet.ReinforcementLearning.ReplayBuffers.ReplayBuffer<T>.Sample(int batchSize) -> System.Collections.Generic.List<AiDotNet.ReinforcementLearning.ReplayBuffers.Experience<T>!>!
+*REMOVED*AiDotNet.ReinforcementLearning.ReplayBuffers.UniformReplayBuffer<T, TState, TAction>.UniformReplayBuffer(int capacity, int? seed = null) -> void
+*REMOVED*override AiDotNet.ReinforcementLearning.Agents.CQL.CQLAgent<T>.ApplyGradients(AiDotNet.Tensors.LinearAlgebra.Vector<T>! gradients, T learningRate) -> void
+*REMOVED*override AiDotNet.ReinforcementLearning.Agents.CQL.CQLAgent<T>.FeatureCount.get -> int
+*REMOVED*override AiDotNet.ReinforcementLearning.Agents.CQL.CQLAgent<T>.GetModelMetadata() -> AiDotNet.Models.ModelMetadata<T>!
+*REMOVED*override AiDotNet.ReinforcementLearning.Agents.CQL.CQLAgent<T>.GetOptions() -> AiDotNet.Models.Options.ModelOptions!
+*REMOVED*override AiDotNet.ReinforcementLearning.Agents.CQL.CQLAgent<T>.LoadModel(string! filepath) -> void
+*REMOVED*override AiDotNet.ReinforcementLearning.Agents.CQL.CQLAgent<T>.Predict(AiDotNet.Tensors.LinearAlgebra.Vector<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
+*REMOVED*override AiDotNet.ReinforcementLearning.Agents.CQL.CQLAgent<T>.RegisterGeneratedParameterComponents(AiDotNet.Models.Parameters.ParameterComponentRegistry<T>! registry) -> void
+*REMOVED*override AiDotNet.ReinforcementLearning.Agents.CQL.CQLAgent<T>.ResetEpisode() -> void
+*REMOVED*override AiDotNet.ReinforcementLearning.Agents.CQL.CQLAgent<T>.SaveModel(string! filepath) -> void
+*REMOVED*override AiDotNet.ReinforcementLearning.Agents.CQL.CQLAgent<T>.StoreExperience(AiDotNet.Tensors.LinearAlgebra.Vector<T>! state, AiDotNet.Tensors.LinearAlgebra.Vector<T>! action, T reward, AiDotNet.Tensors.LinearAlgebra.Vector<T>! nextState, bool done) -> void
+*REMOVED*override AiDotNet.ReinforcementLearning.Agents.CQL.CQLAgent<T>.Train() -> T
+*REMOVED*override AiDotNet.ReinforcementLearning.Agents.DDPG.DDPGAgent<T>.ApplyGradients(AiDotNet.Tensors.LinearAlgebra.Vector<T>! gradients, T learningRate) -> void
+*REMOVED*override AiDotNet.ReinforcementLearning.Agents.DDPG.DDPGAgent<T>.FeatureCount.get -> int
+*REMOVED*override AiDotNet.ReinforcementLearning.Agents.DDPG.DDPGAgent<T>.GetMetrics() -> System.Collections.Generic.Dictionary<string!, T>!
+*REMOVED*override AiDotNet.ReinforcementLearning.Agents.DDPG.DDPGAgent<T>.GetModelMetadata() -> AiDotNet.Models.ModelMetadata<T>!
+*REMOVED*override AiDotNet.ReinforcementLearning.Agents.DDPG.DDPGAgent<T>.GetOptions() -> AiDotNet.Models.Options.ModelOptions!
+*REMOVED*override AiDotNet.ReinforcementLearning.Agents.DDPG.DDPGAgent<T>.LoadModel(string! filepath) -> void
+*REMOVED*override AiDotNet.ReinforcementLearning.Agents.DDPG.DDPGAgent<T>.RegisterGeneratedParameterComponents(AiDotNet.Models.Parameters.ParameterComponentRegistry<T>! registry) -> void
+*REMOVED*override AiDotNet.ReinforcementLearning.Agents.DDPG.DDPGAgent<T>.SaveModel(string! filepath) -> void
+*REMOVED*override AiDotNet.ReinforcementLearning.Agents.DDPG.DDPGAgent<T>.StoreExperience(AiDotNet.Tensors.LinearAlgebra.Vector<T>! state, AiDotNet.Tensors.LinearAlgebra.Vector<T>! action, T reward, AiDotNet.Tensors.LinearAlgebra.Vector<T>! nextState, bool done) -> void
+*REMOVED*override AiDotNet.ReinforcementLearning.Agents.DDPG.DDPGAgent<T>.Train() -> T
+*REMOVED*override AiDotNet.ReinforcementLearning.Agents.DDPG.DDPGAgent<T>.Train(AiDotNet.Tensors.LinearAlgebra.Vector<T>! state, AiDotNet.Tensors.LinearAlgebra.Vector<T>! target) -> void
+*REMOVED*override AiDotNet.ReinforcementLearning.Agents.DQN.DQNAgent<T>.ApplyGradients(AiDotNet.Tensors.LinearAlgebra.Vector<T>! gradients, T learningRate) -> void
+*REMOVED*override AiDotNet.ReinforcementLearning.Agents.DQN.DQNAgent<T>.FeatureCount.get -> int
+*REMOVED*override AiDotNet.ReinforcementLearning.Agents.DQN.DQNAgent<T>.GetMetrics() -> System.Collections.Generic.Dictionary<string!, T>!
+*REMOVED*override AiDotNet.ReinforcementLearning.Agents.DQN.DQNAgent<T>.GetModelMetadata() -> AiDotNet.Models.ModelMetadata<T>!
+*REMOVED*override AiDotNet.ReinforcementLearning.Agents.DQN.DQNAgent<T>.GetOptions() -> AiDotNet.Models.Options.ModelOptions!
+*REMOVED*override AiDotNet.ReinforcementLearning.Agents.DQN.DQNAgent<T>.LoadModel(string! filepath) -> void
+*REMOVED*override AiDotNet.ReinforcementLearning.Agents.DQN.DQNAgent<T>.OnParametersRestored() -> void
+*REMOVED*override AiDotNet.ReinforcementLearning.Agents.DQN.DQNAgent<T>.RegisterComponents() -> void
+*REMOVED*override AiDotNet.ReinforcementLearning.Agents.DQN.DQNAgent<T>.RegisterGeneratedParameterComponents(AiDotNet.Models.Parameters.ParameterComponentRegistry<T>! registry) -> void
+*REMOVED*override AiDotNet.ReinforcementLearning.Agents.DQN.DQNAgent<T>.SaveModel(string! filepath) -> void
+*REMOVED*override AiDotNet.ReinforcementLearning.Agents.DQN.DQNAgent<T>.SelectAction(AiDotNet.Tensors.LinearAlgebra.Vector<T>! state, bool training = true) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
+*REMOVED*override AiDotNet.ReinforcementLearning.Agents.DQN.DQNAgent<T>.StoreExperience(AiDotNet.Tensors.LinearAlgebra.Vector<T>! state, AiDotNet.Tensors.LinearAlgebra.Vector<T>! action, T reward, AiDotNet.Tensors.LinearAlgebra.Vector<T>! nextState, bool done) -> void
+*REMOVED*override AiDotNet.ReinforcementLearning.Agents.DQN.DQNAgent<T>.Train() -> T
+*REMOVED*override AiDotNet.ReinforcementLearning.Agents.DoubleDQN.DoubleDQNAgent<T>.ApplyGradients(AiDotNet.Tensors.LinearAlgebra.Vector<T>! gradients, T learningRate) -> void
+*REMOVED*override AiDotNet.ReinforcementLearning.Agents.DoubleDQN.DoubleDQNAgent<T>.FeatureCount.get -> int
+*REMOVED*override AiDotNet.ReinforcementLearning.Agents.DoubleDQN.DoubleDQNAgent<T>.GetMetrics() -> System.Collections.Generic.Dictionary<string!, T>!
+*REMOVED*override AiDotNet.ReinforcementLearning.Agents.DoubleDQN.DoubleDQNAgent<T>.GetModelMetadata() -> AiDotNet.Models.ModelMetadata<T>!
+*REMOVED*override AiDotNet.ReinforcementLearning.Agents.DoubleDQN.DoubleDQNAgent<T>.GetOptions() -> AiDotNet.Models.Options.ModelOptions!
+*REMOVED*override AiDotNet.ReinforcementLearning.Agents.DoubleDQN.DoubleDQNAgent<T>.LoadModel(string! filepath) -> void
+*REMOVED*override AiDotNet.ReinforcementLearning.Agents.DoubleDQN.DoubleDQNAgent<T>.OnParametersRestored() -> void
+*REMOVED*override AiDotNet.ReinforcementLearning.Agents.DoubleDQN.DoubleDQNAgent<T>.RegisterComponents() -> void
+*REMOVED*override AiDotNet.ReinforcementLearning.Agents.DoubleDQN.DoubleDQNAgent<T>.RegisterGeneratedParameterComponents(AiDotNet.Models.Parameters.ParameterComponentRegistry<T>! registry) -> void
+*REMOVED*override AiDotNet.ReinforcementLearning.Agents.DoubleDQN.DoubleDQNAgent<T>.SaveModel(string! filepath) -> void
+*REMOVED*override AiDotNet.ReinforcementLearning.Agents.DoubleDQN.DoubleDQNAgent<T>.SelectAction(AiDotNet.Tensors.LinearAlgebra.Vector<T>! state, bool training = true) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
+*REMOVED*override AiDotNet.ReinforcementLearning.Agents.DoubleDQN.DoubleDQNAgent<T>.StoreExperience(AiDotNet.Tensors.LinearAlgebra.Vector<T>! state, AiDotNet.Tensors.LinearAlgebra.Vector<T>! action, T reward, AiDotNet.Tensors.LinearAlgebra.Vector<T>! nextState, bool done) -> void
+*REMOVED*override AiDotNet.ReinforcementLearning.Agents.DoubleDQN.DoubleDQNAgent<T>.Train() -> T
+*REMOVED*override AiDotNet.ReinforcementLearning.Agents.DuelingDQN.DuelingDQNAgent<T>.Dispose() -> void
+*REMOVED*override AiDotNet.ReinforcementLearning.Agents.DuelingDQN.DuelingDQNAgent<T>.FeatureCount.get -> int
+*REMOVED*override AiDotNet.ReinforcementLearning.Agents.DuelingDQN.DuelingDQNAgent<T>.GetMetrics() -> System.Collections.Generic.Dictionary<string!, T>!
+*REMOVED*override AiDotNet.ReinforcementLearning.Agents.DuelingDQN.DuelingDQNAgent<T>.GetModelMetadata() -> AiDotNet.Models.ModelMetadata<T>!
+*REMOVED*override AiDotNet.ReinforcementLearning.Agents.DuelingDQN.DuelingDQNAgent<T>.GetOptions() -> AiDotNet.Models.Options.ModelOptions!
+*REMOVED*override AiDotNet.ReinforcementLearning.Agents.DuelingDQN.DuelingDQNAgent<T>.LoadModel(string! filepath) -> void
+*REMOVED*override AiDotNet.ReinforcementLearning.Agents.DuelingDQN.DuelingDQNAgent<T>.RegisterComponents() -> void
+*REMOVED*override AiDotNet.ReinforcementLearning.Agents.DuelingDQN.DuelingDQNAgent<T>.RegisterGeneratedParameterComponents(AiDotNet.Models.Parameters.ParameterComponentRegistry<T>! registry) -> void
+*REMOVED*override AiDotNet.ReinforcementLearning.Agents.DuelingDQN.DuelingDQNAgent<T>.SaveModel(string! filepath) -> void
+*REMOVED*override AiDotNet.ReinforcementLearning.Agents.DuelingDQN.DuelingDQNAgent<T>.SelectAction(AiDotNet.Tensors.LinearAlgebra.Vector<T>! state, bool training = true) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
+*REMOVED*override AiDotNet.ReinforcementLearning.Agents.DuelingDQN.DuelingDQNAgent<T>.StoreExperience(AiDotNet.Tensors.LinearAlgebra.Vector<T>! state, AiDotNet.Tensors.LinearAlgebra.Vector<T>! action, T reward, AiDotNet.Tensors.LinearAlgebra.Vector<T>! nextState, bool done) -> void
+*REMOVED*override AiDotNet.ReinforcementLearning.Agents.DuelingDQN.DuelingDQNAgent<T>.Train() -> T
+*REMOVED*override AiDotNet.ReinforcementLearning.Agents.IQL.IQLAgent<T>.ApplyGradients(AiDotNet.Tensors.LinearAlgebra.Vector<T>! gradients, T learningRate) -> void
+*REMOVED*override AiDotNet.ReinforcementLearning.Agents.IQL.IQLAgent<T>.FeatureCount.get -> int
+*REMOVED*override AiDotNet.ReinforcementLearning.Agents.IQL.IQLAgent<T>.GetMetrics() -> System.Collections.Generic.Dictionary<string!, T>!
+*REMOVED*override AiDotNet.ReinforcementLearning.Agents.IQL.IQLAgent<T>.GetModelMetadata() -> AiDotNet.Models.ModelMetadata<T>!
+*REMOVED*override AiDotNet.ReinforcementLearning.Agents.IQL.IQLAgent<T>.GetOptions() -> AiDotNet.Models.Options.ModelOptions!
+*REMOVED*override AiDotNet.ReinforcementLearning.Agents.IQL.IQLAgent<T>.LoadModel(string! filepath) -> void
+*REMOVED*override AiDotNet.ReinforcementLearning.Agents.IQL.IQLAgent<T>.Predict(AiDotNet.Tensors.LinearAlgebra.Vector<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
+*REMOVED*override AiDotNet.ReinforcementLearning.Agents.IQL.IQLAgent<T>.RegisterGeneratedParameterComponents(AiDotNet.Models.Parameters.ParameterComponentRegistry<T>! registry) -> void
+*REMOVED*override AiDotNet.ReinforcementLearning.Agents.IQL.IQLAgent<T>.ResetEpisode() -> void
+*REMOVED*override AiDotNet.ReinforcementLearning.Agents.IQL.IQLAgent<T>.SaveModel(string! filepath) -> void
+*REMOVED*override AiDotNet.ReinforcementLearning.Agents.IQL.IQLAgent<T>.StoreExperience(AiDotNet.Tensors.LinearAlgebra.Vector<T>! state, AiDotNet.Tensors.LinearAlgebra.Vector<T>! action, T reward, AiDotNet.Tensors.LinearAlgebra.Vector<T>! nextState, bool done) -> void
+*REMOVED*override AiDotNet.ReinforcementLearning.Agents.IQL.IQLAgent<T>.Train() -> T
+*REMOVED*override AiDotNet.ReinforcementLearning.Agents.Rainbow.RainbowDQNAgent<T>.ApplyGradients(AiDotNet.Tensors.LinearAlgebra.Vector<T>! gradients, T learningRate) -> void
+*REMOVED*override AiDotNet.ReinforcementLearning.Agents.Rainbow.RainbowDQNAgent<T>.FeatureCount.get -> int
+*REMOVED*override AiDotNet.ReinforcementLearning.Agents.Rainbow.RainbowDQNAgent<T>.GetMetrics() -> System.Collections.Generic.Dictionary<string!, T>!
+*REMOVED*override AiDotNet.ReinforcementLearning.Agents.Rainbow.RainbowDQNAgent<T>.GetModelMetadata() -> AiDotNet.Models.ModelMetadata<T>!
+*REMOVED*override AiDotNet.ReinforcementLearning.Agents.Rainbow.RainbowDQNAgent<T>.LoadModel(string! filepath) -> void
+*REMOVED*override AiDotNet.ReinforcementLearning.Agents.Rainbow.RainbowDQNAgent<T>.OnParametersRestored() -> void
+*REMOVED*override AiDotNet.ReinforcementLearning.Agents.Rainbow.RainbowDQNAgent<T>.RegisterComponents() -> void
+*REMOVED*override AiDotNet.ReinforcementLearning.Agents.Rainbow.RainbowDQNAgent<T>.RegisterGeneratedParameterComponents(AiDotNet.Models.Parameters.ParameterComponentRegistry<T>! registry) -> void
+*REMOVED*override AiDotNet.ReinforcementLearning.Agents.Rainbow.RainbowDQNAgent<T>.SaveModel(string! filepath) -> void
+*REMOVED*override AiDotNet.ReinforcementLearning.Agents.Rainbow.RainbowDQNAgent<T>.SelectAction(AiDotNet.Tensors.LinearAlgebra.Vector<T>! state, bool training = true) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
+*REMOVED*override AiDotNet.ReinforcementLearning.Agents.Rainbow.RainbowDQNAgent<T>.StoreExperience(AiDotNet.Tensors.LinearAlgebra.Vector<T>! state, AiDotNet.Tensors.LinearAlgebra.Vector<T>! action, T reward, AiDotNet.Tensors.LinearAlgebra.Vector<T>! nextState, bool done) -> void
+*REMOVED*override AiDotNet.ReinforcementLearning.Agents.Rainbow.RainbowDQNAgent<T>.Train() -> T
+*REMOVED*override AiDotNet.ReinforcementLearning.Agents.SAC.SACAgent<T>.ApplyGradients(AiDotNet.Tensors.LinearAlgebra.Vector<T>! gradients, T learningRate) -> void
+*REMOVED*override AiDotNet.ReinforcementLearning.Agents.SAC.SACAgent<T>.FeatureCount.get -> int
+*REMOVED*override AiDotNet.ReinforcementLearning.Agents.SAC.SACAgent<T>.GetModelMetadata() -> AiDotNet.Models.ModelMetadata<T>!
+*REMOVED*override AiDotNet.ReinforcementLearning.Agents.SAC.SACAgent<T>.GetOptions() -> AiDotNet.Models.Options.ModelOptions!
+*REMOVED*override AiDotNet.ReinforcementLearning.Agents.SAC.SACAgent<T>.LoadModel(string! filepath) -> void
+*REMOVED*override AiDotNet.ReinforcementLearning.Agents.SAC.SACAgent<T>.RegisterGeneratedParameterComponents(AiDotNet.Models.Parameters.ParameterComponentRegistry<T>! registry) -> void
+*REMOVED*override AiDotNet.ReinforcementLearning.Agents.SAC.SACAgent<T>.SaveModel(string! filepath) -> void
+*REMOVED*override AiDotNet.ReinforcementLearning.Agents.SAC.SACAgent<T>.StoreExperience(AiDotNet.Tensors.LinearAlgebra.Vector<T>! state, AiDotNet.Tensors.LinearAlgebra.Vector<T>! action, T reward, AiDotNet.Tensors.LinearAlgebra.Vector<T>! nextState, bool done) -> void
+*REMOVED*override AiDotNet.ReinforcementLearning.Agents.SAC.SACAgent<T>.Train() -> T
+*REMOVED*override AiDotNet.ReinforcementLearning.Agents.TD3.TD3Agent<T>.ApplyGradients(AiDotNet.Tensors.LinearAlgebra.Vector<T>! gradients, T learningRate) -> void
+*REMOVED*override AiDotNet.ReinforcementLearning.Agents.TD3.TD3Agent<T>.FeatureCount.get -> int
+*REMOVED*override AiDotNet.ReinforcementLearning.Agents.TD3.TD3Agent<T>.GetMetrics() -> System.Collections.Generic.Dictionary<string!, T>!
+*REMOVED*override AiDotNet.ReinforcementLearning.Agents.TD3.TD3Agent<T>.GetModelMetadata() -> AiDotNet.Models.ModelMetadata<T>!
+*REMOVED*override AiDotNet.ReinforcementLearning.Agents.TD3.TD3Agent<T>.LoadModel(string! filepath) -> void
+*REMOVED*override AiDotNet.ReinforcementLearning.Agents.TD3.TD3Agent<T>.Predict(AiDotNet.Tensors.LinearAlgebra.Vector<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
+*REMOVED*override AiDotNet.ReinforcementLearning.Agents.TD3.TD3Agent<T>.ResetEpisode() -> void
+*REMOVED*override AiDotNet.ReinforcementLearning.Agents.TD3.TD3Agent<T>.SaveModel(string! filepath) -> void
+*REMOVED*override AiDotNet.ReinforcementLearning.Agents.TD3.TD3Agent<T>.StoreExperience(AiDotNet.Tensors.LinearAlgebra.Vector<T>! state, AiDotNet.Tensors.LinearAlgebra.Vector<T>! action, T reward, AiDotNet.Tensors.LinearAlgebra.Vector<T>! nextState, bool done) -> void
+*REMOVED*override AiDotNet.ReinforcementLearning.Agents.TD3.TD3Agent<T>.Train() -> T
+*REMOVED*override AiDotNet.ReinforcementLearning.Agents.TD3.TD3Agent<T>.Train(AiDotNet.Tensors.LinearAlgebra.Vector<T>! state, AiDotNet.Tensors.LinearAlgebra.Vector<T>! target) -> void
+AiDotNet.Configuration.RLCheckpointConfig.ResumeFromLatest.get -> bool
+AiDotNet.Configuration.RLCheckpointConfig.ResumeFromLatest.set -> void
+AiDotNet.Configuration.RLEarlyStoppingConfig<T>.RewardThreshold.get -> double?
+AiDotNet.Configuration.RLEpisodeMetrics<T>.EvaluationReward.get -> double?
+AiDotNet.Configuration.RLEpisodeMetrics<T>.EvaluationReward.init -> void
+AiDotNet.Configuration.RLTrainingOptions<T>.BatchSize.get -> int?
+AiDotNet.Configuration.RLTrainingOptions<T>.GradientSteps.get -> int?
+AiDotNet.Configuration.RLTrainingOptions<T>.KeepBestPolicy.get -> bool
+AiDotNet.Configuration.RLTrainingOptions<T>.KeepBestPolicy.set -> void
+AiDotNet.Configuration.RLTrainingOptions<T>.ObservationLimits.get -> double[]?
+AiDotNet.Configuration.RLTrainingOptions<T>.ObservationLimits.set -> void
+AiDotNet.Configuration.RLTrainingOptions<T>.RewardScale.get -> double
+AiDotNet.Configuration.RLTrainingOptions<T>.RewardScale.set -> void
+AiDotNet.Configuration.RLTrainingOptions<T>.TrainFrequency.get -> int?
+AiDotNet.Configuration.RLTrainingOptions<T>.WarmupSteps.get -> int?
+AiDotNet.Models.Options.CQLOptions<T>.BehaviorCloningSteps.get -> int
+AiDotNet.Models.Options.CQLOptions<T>.BehaviorCloningSteps.set -> void
+AiDotNet.Models.Options.CQLOptions<T>.CQLOptions(AiDotNet.Models.Options.CQLOptions<T>! other) -> void
+AiDotNet.Models.Options.DDPGOptions<T>.CriticWeightDecay.get -> double
+AiDotNet.Models.Options.DDPGOptions<T>.CriticWeightDecay.set -> void
+AiDotNet.Models.Options.DDPGOptions<T>.DDPGOptions(AiDotNet.Models.Options.DDPGOptions<T>! other) -> void
+AiDotNet.Models.Options.DDPGOptions<T>.ExplorationNoiseTheta.get -> double
+AiDotNet.Models.Options.DDPGOptions<T>.ExplorationNoiseTheta.set -> void
+AiDotNet.Models.Options.DDPGOptions<T>.ExplorationNoiseTimeStep.get -> double
+AiDotNet.Models.Options.DDPGOptions<T>.ExplorationNoiseTimeStep.set -> void
+AiDotNet.Models.Options.DDPGOptions<T>.OutputWeightRange.get -> double
+AiDotNet.Models.Options.DDPGOptions<T>.OutputWeightRange.set -> void
+AiDotNet.Models.Options.DeepQOptions<T>
+AiDotNet.Models.Options.DeepQOptions<T>.DeepQOptions() -> void
+AiDotNet.Models.Options.DeepQOptions<T>.DeepQOptions(AiDotNet.Models.Options.DeepQOptions<T>! other) -> void
+AiDotNet.Models.Options.DeepQOptions<T>.EpsilonDecay.get -> double?
+AiDotNet.Models.Options.DeepQOptions<T>.EpsilonDecay.set -> void
+AiDotNet.Models.Options.DeepQOptions<T>.EpsilonDecaySteps.get -> int
+AiDotNet.Models.Options.DeepQOptions<T>.EpsilonDecaySteps.set -> void
+AiDotNet.Models.Options.DeepQOptions<T>.EpsilonDecayType.get -> AiDotNet.Configuration.ExplorationDecayType
+AiDotNet.Models.Options.DeepQOptions<T>.EpsilonDecayType.set -> void
+AiDotNet.Models.Options.DeepQOptions<T>.EpsilonEnd.get -> double
+AiDotNet.Models.Options.DeepQOptions<T>.EpsilonEnd.set -> void
+AiDotNet.Models.Options.DeepQOptions<T>.EpsilonStart.get -> double
+AiDotNet.Models.Options.DeepQOptions<T>.EpsilonStart.set -> void
+AiDotNet.Models.Options.DeepQOptions<T>.LearningRate.get -> T
+AiDotNet.Models.Options.DeepQOptions<T>.LearningRate.set -> void
+AiDotNet.Models.Options.DeepQOptions<T>.LossFunction.get -> AiDotNet.Interfaces.ILossFunction<T>!
+AiDotNet.Models.Options.DeepQOptions<T>.LossFunction.set -> void
+AiDotNet.Models.Options.DeepQOptions<T>.MaxGradientNorm.get -> double
+AiDotNet.Models.Options.DeepQOptions<T>.MaxGradientNorm.set -> void
+AiDotNet.Models.Options.DeepQOptions<T>.OptimizerFactory.get -> System.Func<AiDotNet.Interfaces.IGradientBasedOptimizer<T, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!>?
+AiDotNet.Models.Options.DeepQOptions<T>.OptimizerFactory.set -> void
+AiDotNet.Models.Options.DeepQOptions<T>.SumLossOverBatch.get -> bool
+AiDotNet.Models.Options.DeepQOptions<T>.SumLossOverBatch.set -> void
+AiDotNet.Models.Options.DeepQOptions<T>.TargetUpdateFrequency.get -> int
+AiDotNet.Models.Options.DeepQOptions<T>.TargetUpdateFrequency.set -> void
+AiDotNet.Models.Options.DoubleDQNOptions<T>.DoubleDQNOptions(AiDotNet.Models.Options.DoubleDQNOptions<T>! other) -> void
+AiDotNet.Models.Options.DuelingDQNOptions<T>.DuelingDQNOptions(AiDotNet.Models.Options.DuelingDQNOptions<T>! other) -> void
+AiDotNet.Models.Options.DuelingDQNOptions<T>.SharedGradientScale.get -> double
+AiDotNet.Models.Options.DuelingDQNOptions<T>.SharedGradientScale.set -> void
+AiDotNet.Models.Options.IQLOptions<T>.IQLOptions(AiDotNet.Models.Options.IQLOptions<T>! other) -> void
+AiDotNet.Models.Options.IQLOptions<T>.MaxAdvantageWeight.get -> double
+AiDotNet.Models.Options.IQLOptions<T>.MaxAdvantageWeight.set -> void
+AiDotNet.Models.Options.IQLOptions<T>.PolicyDecaySteps.get -> int
+AiDotNet.Models.Options.IQLOptions<T>.PolicyDecaySteps.set -> void
+AiDotNet.Models.Options.OffPolicyAgentOptions<T>
+AiDotNet.Models.Options.OffPolicyAgentOptions<T>.ActionSize.get -> int
+AiDotNet.Models.Options.OffPolicyAgentOptions<T>.ActionSize.set -> void
+AiDotNet.Models.Options.OffPolicyAgentOptions<T>.BatchSize.get -> int
+AiDotNet.Models.Options.OffPolicyAgentOptions<T>.BatchSize.set -> void
+AiDotNet.Models.Options.OffPolicyAgentOptions<T>.DiscountFactor.get -> T
+AiDotNet.Models.Options.OffPolicyAgentOptions<T>.DiscountFactor.set -> void
+AiDotNet.Models.Options.OffPolicyAgentOptions<T>.GradientSteps.get -> int
+AiDotNet.Models.Options.OffPolicyAgentOptions<T>.GradientSteps.set -> void
+AiDotNet.Models.Options.OffPolicyAgentOptions<T>.OffPolicyAgentOptions() -> void
+AiDotNet.Models.Options.OffPolicyAgentOptions<T>.OffPolicyAgentOptions(AiDotNet.Models.Options.OffPolicyAgentOptions<T>! other) -> void
+AiDotNet.Models.Options.OffPolicyAgentOptions<T>.PriorityAlpha.get -> double
+AiDotNet.Models.Options.OffPolicyAgentOptions<T>.PriorityAlpha.set -> void
+AiDotNet.Models.Options.OffPolicyAgentOptions<T>.PriorityBeta.get -> double
+AiDotNet.Models.Options.OffPolicyAgentOptions<T>.PriorityBeta.set -> void
+AiDotNet.Models.Options.OffPolicyAgentOptions<T>.PriorityBetaFinal.get -> double
+AiDotNet.Models.Options.OffPolicyAgentOptions<T>.PriorityBetaFinal.set -> void
+AiDotNet.Models.Options.OffPolicyAgentOptions<T>.PriorityBetaSteps.get -> int
+AiDotNet.Models.Options.OffPolicyAgentOptions<T>.PriorityBetaSteps.set -> void
+AiDotNet.Models.Options.OffPolicyAgentOptions<T>.PriorityEpsilon.get -> double
+AiDotNet.Models.Options.OffPolicyAgentOptions<T>.PriorityEpsilon.set -> void
+AiDotNet.Models.Options.OffPolicyAgentOptions<T>.RandomWarmupActions.get -> bool
+AiDotNet.Models.Options.OffPolicyAgentOptions<T>.RandomWarmupActions.set -> void
+AiDotNet.Models.Options.OffPolicyAgentOptions<T>.ReplayBufferSize.get -> int
+AiDotNet.Models.Options.OffPolicyAgentOptions<T>.ReplayBufferSize.set -> void
+AiDotNet.Models.Options.OffPolicyAgentOptions<T>.SampleWithReplacement.get -> bool
+AiDotNet.Models.Options.OffPolicyAgentOptions<T>.SampleWithReplacement.set -> void
+AiDotNet.Models.Options.OffPolicyAgentOptions<T>.SaveReplayBuffer.get -> bool
+AiDotNet.Models.Options.OffPolicyAgentOptions<T>.SaveReplayBuffer.set -> void
+AiDotNet.Models.Options.OffPolicyAgentOptions<T>.StateSize.get -> int
+AiDotNet.Models.Options.OffPolicyAgentOptions<T>.StateSize.set -> void
+AiDotNet.Models.Options.OffPolicyAgentOptions<T>.TargetUpdateTau.get -> T
+AiDotNet.Models.Options.OffPolicyAgentOptions<T>.TargetUpdateTau.set -> void
+AiDotNet.Models.Options.OffPolicyAgentOptions<T>.TrainFrequency.get -> int
+AiDotNet.Models.Options.OffPolicyAgentOptions<T>.TrainFrequency.set -> void
+AiDotNet.Models.Options.OffPolicyAgentOptions<T>.UsePrioritizedReplay.get -> bool
+AiDotNet.Models.Options.OffPolicyAgentOptions<T>.UsePrioritizedReplay.set -> void
+AiDotNet.Models.Options.OffPolicyAgentOptions<T>.WarmupSteps.get -> int
+AiDotNet.Models.Options.OffPolicyAgentOptions<T>.WarmupSteps.set -> void
+AiDotNet.Models.Options.RainbowDQNOptions<T>.AdvantageStreamLayers.set -> void
+AiDotNet.Models.Options.RainbowDQNOptions<T>.NSteps.set -> void
+AiDotNet.Models.Options.RainbowDQNOptions<T>.NoisyNetSigma.set -> void
+AiDotNet.Models.Options.RainbowDQNOptions<T>.NumAtoms.set -> void
+AiDotNet.Models.Options.RainbowDQNOptions<T>.RainbowDQNOptions(AiDotNet.Models.Options.RainbowDQNOptions<T>! other) -> void
+AiDotNet.Models.Options.RainbowDQNOptions<T>.SharedGradientScale.get -> double
+AiDotNet.Models.Options.RainbowDQNOptions<T>.SharedGradientScale.set -> void
+AiDotNet.Models.Options.RainbowDQNOptions<T>.SharedLayers.set -> void
+AiDotNet.Models.Options.RainbowDQNOptions<T>.UseDistributional.set -> void
+AiDotNet.Models.Options.RainbowDQNOptions<T>.UseNoisyNetworks.set -> void
+AiDotNet.Models.Options.RainbowDQNOptions<T>.VMax.set -> void
+AiDotNet.Models.Options.RainbowDQNOptions<T>.VMin.set -> void
+AiDotNet.Models.Options.RainbowDQNOptions<T>.ValueStreamLayers.set -> void
+AiDotNet.Models.Options.SACOptions<T>.SACOptions(AiDotNet.Models.Options.SACOptions<T>! other) -> void
+AiDotNet.Models.Options.TD3Options<T>.ActorHiddenLayers.set -> void
+AiDotNet.Models.Options.TD3Options<T>.ActorLearningRate.set -> void
+AiDotNet.Models.Options.TD3Options<T>.CriticHiddenLayers.set -> void
+AiDotNet.Models.Options.TD3Options<T>.CriticLearningRate.set -> void
+AiDotNet.Models.Options.TD3Options<T>.CriticLossFunction.set -> void
+AiDotNet.Models.Options.TD3Options<T>.ExplorationNoise.set -> void
+AiDotNet.Models.Options.TD3Options<T>.PolicyUpdateFrequency.set -> void
+AiDotNet.Models.Options.TD3Options<T>.TD3Options(AiDotNet.Models.Options.TD3Options<T>! other) -> void
+AiDotNet.Models.Options.TD3Options<T>.TargetNoiseClip.set -> void
+AiDotNet.Models.Options.TD3Options<T>.TargetPolicyNoise.set -> void
+AiDotNet.NeuralNetworks.Layers.DuelingCombinationLayer<T>.DuelingCombinationLayer(int featureDim, int actionSize, int numAtoms = 1, int[]? valueHiddenWidths = null, int[]? advantageHiddenWidths = null, int? seed = null, double? noisySigma = null, double sharedGradientScale = 1) -> void
+AiDotNet.ReinforcementLearning.Agents.ContinuousOffPolicyAgentBase<T>
+AiDotNet.ReinforcementLearning.Agents.DeepQAgentBase<T>
+AiDotNet.ReinforcementLearning.Agents.OffPolicyAgentBase<T>
+AiDotNet.ReinforcementLearning.Environments.DeterministicBanditEnvironment<T>.DeterministicBanditEnvironment(int actionSpaceSize = 10, int observationSpaceDimension = 1, int maxSteps = 100) -> void
+AiDotNet.ReinforcementLearning.Policies.Exploration.BoltzmannExploration<T>.BoltzmannExploration(double temperatureStart = 1, double temperatureEnd = 0.01, double temperatureDecay = 0.995, bool continuousActions = false) -> void
+AiDotNet.ReinforcementLearning.Policies.Exploration.IActionValueExploration
+AiDotNet.ReinforcementLearning.Policies.Exploration.IActionValueExploration.UsesActionValues.get -> bool
+AiDotNet.ReinforcementLearning.Policies.Exploration.IEpisodeAwareExploration
+AiDotNet.ReinforcementLearning.Policies.Exploration.IEpisodeAwareExploration.StartEpisode() -> void
+AiDotNet.ReinforcementLearning.Policies.Exploration.IRewardAwareExploration<T>
+AiDotNet.ReinforcementLearning.Policies.Exploration.IRewardAwareExploration<T>.ObserveReward(AiDotNet.Tensors.LinearAlgebra.Vector<T>! action, T reward) -> void
+AiDotNet.ReinforcementLearning.ReplayBuffers.Experience<T, TState, TAction>.Steps.get -> int
+AiDotNet.ReinforcementLearning.ReplayBuffers.Experience<T, TState, TAction>.Steps.init -> void
+AiDotNet.ReinforcementLearning.ReplayBuffers.Experience<T, TState, TAction>.Truncated.get -> bool
+AiDotNet.ReinforcementLearning.ReplayBuffers.Experience<T, TState, TAction>.Truncated.init -> void
+AiDotNet.ReinforcementLearning.ReplayBuffers.PrioritizedReplayBuffer<T>.Add(AiDotNet.ReinforcementLearning.ReplayBuffers.Experience<T, AiDotNet.Tensors.LinearAlgebra.Vector<T>!, AiDotNet.Tensors.LinearAlgebra.Vector<T>!>! experience) -> void
+AiDotNet.ReinforcementLearning.ReplayBuffers.PrioritizedReplayBuffer<T>.CanSample(int batchSize) -> bool
+AiDotNet.ReinforcementLearning.ReplayBuffers.PrioritizedReplayBuffer<T>.Capacity.get -> int
+AiDotNet.ReinforcementLearning.ReplayBuffers.PrioritizedReplayBuffer<T>.Clear() -> void
+AiDotNet.ReinforcementLearning.ReplayBuffers.PrioritizedReplayBuffer<T>.PrioritizedReplayBuffer(int capacity, int? seed = null, double alpha = 0.6) -> void
+AiDotNet.ReinforcementLearning.ReplayBuffers.PrioritizedReplayBuffer<T>.Sample(int batchSize) -> System.Collections.Generic.List<AiDotNet.ReinforcementLearning.ReplayBuffers.Experience<T, AiDotNet.Tensors.LinearAlgebra.Vector<T>!, AiDotNet.Tensors.LinearAlgebra.Vector<T>!>!>!
+AiDotNet.ReinforcementLearning.ReplayBuffers.PrioritizedReplayBuffer<T>.Sample(int batchSize, double alpha, double beta) -> (System.Collections.Generic.List<AiDotNet.ReinforcementLearning.ReplayBuffers.Experience<T, AiDotNet.Tensors.LinearAlgebra.Vector<T>!, AiDotNet.Tensors.LinearAlgebra.Vector<T>!>!>! Batch, System.Collections.Generic.List<int>! Indices, System.Collections.Generic.List<double>! Weights)
+AiDotNet.ReinforcementLearning.ReplayBuffers.UniformReplayBuffer<T, TState, TAction>.UniformReplayBuffer(int capacity, int? seed = null, bool sampleWithReplacement = false) -> void
+override AiDotNet.ReinforcementLearning.Agents.CQL.CQLAgent<T>.OnParametersRestored() -> void
+override AiDotNet.ReinforcementLearning.Agents.CQL.CQLAgent<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
+override AiDotNet.ReinforcementLearning.Agents.SAC.SACAgent<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
+override AiDotNet.ReinforcementLearning.Agents.ContinuousOffPolicyAgentBase<T>.ApplyGradients(AiDotNet.Tensors.LinearAlgebra.Vector<T>! gradients, T learningRate) -> void
+override AiDotNet.ReinforcementLearning.Agents.ContinuousOffPolicyAgentBase<T>.Train(AiDotNet.Tensors.LinearAlgebra.Vector<T>! state, AiDotNet.Tensors.LinearAlgebra.Vector<T>! target) -> void
+override AiDotNet.ReinforcementLearning.Agents.DDPG.DDPGAgent<T>.ResetEpisode() -> void
+override AiDotNet.ReinforcementLearning.Agents.DeepQAgentBase<T>.GetMetrics() -> System.Collections.Generic.Dictionary<string!, T>!
+override AiDotNet.ReinforcementLearning.Agents.DeepQAgentBase<T>.SelectAction(AiDotNet.Tensors.LinearAlgebra.Vector<T>! state, bool training = true) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
+override AiDotNet.ReinforcementLearning.Agents.DeepQAgentBase<T>.Train() -> T
+override AiDotNet.ReinforcementLearning.Agents.IQL.IQLAgent<T>.OnParametersRestored() -> void
+override AiDotNet.ReinforcementLearning.Agents.MADDPG.MADDPGAgent<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
+override AiDotNet.ReinforcementLearning.Agents.OffPolicyAgentBase<T>.FeatureCount.get -> int
+override AiDotNet.ReinforcementLearning.Agents.OffPolicyAgentBase<T>.GetMetrics() -> System.Collections.Generic.Dictionary<string!, T>!
+override AiDotNet.ReinforcementLearning.Agents.OffPolicyAgentBase<T>.GetModelMetadata() -> AiDotNet.Models.ModelMetadata<T>!
+override AiDotNet.ReinforcementLearning.Agents.OffPolicyAgentBase<T>.GetOptions() -> AiDotNet.Models.Options.ModelOptions!
+override AiDotNet.ReinforcementLearning.Agents.OffPolicyAgentBase<T>.StoreExperience(AiDotNet.Tensors.LinearAlgebra.Vector<T>! state, AiDotNet.Tensors.LinearAlgebra.Vector<T>! action, T reward, AiDotNet.Tensors.LinearAlgebra.Vector<T>! nextState, bool done) -> void
+override AiDotNet.ReinforcementLearning.Agents.OffPolicyAgentBase<T>.StoreExperience(AiDotNet.Tensors.LinearAlgebra.Vector<T>! state, AiDotNet.Tensors.LinearAlgebra.Vector<T>! action, T reward, AiDotNet.Tensors.LinearAlgebra.Vector<T>! nextState, bool terminated, bool truncated) -> void
+override AiDotNet.ReinforcementLearning.Agents.OffPolicyAgentBase<T>.Train() -> T
+override AiDotNet.ReinforcementLearning.Agents.QMIX.QMIXAgent<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
+override AiDotNet.ReinforcementLearning.Agents.Rainbow.RainbowDQNAgent<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
+override AiDotNet.ReinforcementLearning.Agents.TD3.TD3Agent<T>.OnParametersRestored() -> void
+override AiDotNet.ReinforcementLearning.Policies.Exploration.BoltzmannExploration<T>.UsesActionValues.get -> bool
+AiDotNet.ReinforcementLearning.Policies.Exploration.OrnsteinUhlenbeckNoise<T>.StartEpisode() -> void
+AiDotNet.ReinforcementLearning.Policies.Exploration.ThompsonSamplingExploration<T>.ObserveReward(AiDotNet.Tensors.LinearAlgebra.Vector<T>! action, T reward) -> void
+override AiDotNet.ReinforcementLearning.Policies.Exploration.UpperConfidenceBoundExploration<T>.UsesActionValues.get -> bool
+virtual AiDotNet.ReinforcementLearning.Agents.DeepQAgentBase<T>.ComputeGradients(AiDotNet.Tensors.LinearAlgebra.Vector<T>! input, AiDotNet.Tensors.LinearAlgebra.Vector<T>! target, AiDotNet.Interfaces.ILossFunction<T>? lossFunction = null) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
+virtual AiDotNet.ReinforcementLearning.Policies.Exploration.ExplorationStrategyBase<T>.UsesActionValues.get -> bool
+*REMOVED*AiDotNet.AnomalyDetection.Linear.MCDDetector<T>
+*REMOVED*AiDotNet.AnomalyDetection.Linear.MCDDetector<T>.MCDDetector(double supportFraction = 0.5, double contamination = 0.1, int randomSeed = 42) -> void
+*REMOVED*AiDotNet.AnomalyDetection.Linear.MCDDetector<T>.SupportFraction.get -> double
+*REMOVED*override AiDotNet.AnomalyDetection.Linear.MCDDetector<T>.Fit(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! X) -> void
+*REMOVED*override AiDotNet.AnomalyDetection.Linear.MCDDetector<T>.RegisterGeneratedParameterComponents(AiDotNet.Models.Parameters.ParameterComponentRegistry<T>! registry) -> void
+*REMOVED*override AiDotNet.AnomalyDetection.Linear.MCDDetector<T>.RegisterGeneratedState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
+*REMOVED*override AiDotNet.AnomalyDetection.Linear.MCDDetector<T>.ScoreAnomalies(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! X) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
+*REMOVED*AiDotNet.AnomalyDetection.Statistical.ESDDetector<T>
+*REMOVED*AiDotNet.AnomalyDetection.Statistical.ESDDetector<T>.Alpha.get -> double
+*REMOVED*AiDotNet.AnomalyDetection.Statistical.ESDDetector<T>.CriticalValue.get -> T
+*REMOVED*AiDotNet.AnomalyDetection.Statistical.ESDDetector<T>.ESDDetector(double alpha = 0.05, int? maxOutliers = null, double contamination = 0.1, int randomSeed = 42) -> void
+*REMOVED*AiDotNet.AnomalyDetection.Statistical.ESDDetector<T>.MaxOutliers.get -> int?
+*REMOVED*override AiDotNet.AnomalyDetection.Statistical.ESDDetector<T>.Fit(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! X) -> void
+*REMOVED*override AiDotNet.AnomalyDetection.Statistical.ESDDetector<T>.RegisterGeneratedParameterComponents(AiDotNet.Models.Parameters.ParameterComponentRegistry<T>! registry) -> void
+*REMOVED*override AiDotNet.AnomalyDetection.Statistical.ESDDetector<T>.RegisterGeneratedState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
+*REMOVED*override AiDotNet.AnomalyDetection.Statistical.ESDDetector<T>.ScoreAnomalies(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! X) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
+*REMOVED*AiDotNet.AnomalyDetection.Statistical.ModifiedZScoreDetector<T>
+*REMOVED*AiDotNet.AnomalyDetection.Statistical.ModifiedZScoreDetector<T>.MADs.get -> AiDotNet.Tensors.LinearAlgebra.Vector<T>?
+*REMOVED*AiDotNet.AnomalyDetection.Statistical.ModifiedZScoreDetector<T>.Medians.get -> AiDotNet.Tensors.LinearAlgebra.Vector<T>?
+*REMOVED*AiDotNet.AnomalyDetection.Statistical.ModifiedZScoreDetector<T>.ModifiedZScoreDetector(double modifiedZThreshold = 3.5, double contamination = 0.1, int randomSeed = 42) -> void
+*REMOVED*AiDotNet.AnomalyDetection.Statistical.ModifiedZScoreDetector<T>.ModifiedZThreshold.get -> double
+*REMOVED*override AiDotNet.AnomalyDetection.Statistical.ModifiedZScoreDetector<T>.Fit(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! X) -> void
+*REMOVED*override AiDotNet.AnomalyDetection.Statistical.ModifiedZScoreDetector<T>.RegisterGeneratedParameterComponents(AiDotNet.Models.Parameters.ParameterComponentRegistry<T>! registry) -> void
+*REMOVED*override AiDotNet.AnomalyDetection.Statistical.ModifiedZScoreDetector<T>.RegisterGeneratedState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
+*REMOVED*override AiDotNet.AnomalyDetection.Statistical.ModifiedZScoreDetector<T>.ScoreAnomalies(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! X) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
+*REMOVED*AiDotNet.AnomalyDetection.AnomalyDetectorBase<T>.AnomalyDetectorBase(double contamination = 0.1, int randomSeed = 42) -> void
+*REMOVED*AiDotNet.AnomalyDetection.TreeBased.IsolationForest<T>.IsolationForest(int numTrees = 100, int maxSamples = 256, double contamination = 0.1, int randomSeed = 42) -> void
+*REMOVED*AiDotNet.AnomalyDetection.DistanceBased.LocalOutlierFactor<T>.LocalOutlierFactor(int numNeighbors = 20, double contamination = 0.1, int randomSeed = 42) -> void
+*REMOVED*AiDotNet.AnomalyDetection.DistanceBased.KNNDetector<T>.KNNDetector(int k = 5, double contamination = 0.1, int randomSeed = 42) -> void
+*REMOVED*AiDotNet.AnomalyDetection.Linear.EllipticEnvelopeDetector<T>.EllipticEnvelopeDetector(double supportFraction = 0.5, double contamination = 0.1, int randomSeed = 42) -> void
+*REMOVED*AiDotNet.AnomalyDetection.Linear.EllipticEnvelopeDetector<T>.SupportFraction.get -> double
+*REMOVED*AiDotNet.AnomalyDetection.Statistical.ChiSquareDetector<T>.ChiSquareDetector(double alpha = 0.05, double contamination = 0.1, int randomSeed = 42) -> void
+*REMOVED*AiDotNet.AnomalyDetection.Statistical.DixonQTestDetector<T>.DixonQTestDetector(double alpha = 0.05, double contamination = 0.1, int randomSeed = 42) -> void
+*REMOVED*AiDotNet.AnomalyDetection.Statistical.GESDDetector<T>.GESDDetector(int maxOutliers = 10, double alpha = 0.05, double contamination = 0.1, int randomSeed = 42) -> void
+*REMOVED*AiDotNet.AnomalyDetection.Statistical.GrubbsTestDetector<T>.GrubbsTestDetector(double alpha = 0.05, double contamination = 0.1, int randomSeed = 42) -> void
+*REMOVED*AiDotNet.AnomalyDetection.Statistical.HampelDetector<T>.HampelDetector(int windowSize = 7, double threshold = 3, double scaleFactor = 1.4826, double contamination = 0.1, int randomSeed = 42) -> void
+*REMOVED*AiDotNet.AnomalyDetection.Statistical.IQRDetector<T>.IQRDetector(double multiplier = 1.5, double contamination = 0.1, int randomSeed = 42) -> void
+*REMOVED*AiDotNet.AnomalyDetection.Statistical.MADDetector<T>.MADDetector(double madThreshold = 3.5, double scaleFactor = 1.4826, double contamination = 0.1, int randomSeed = 42) -> void
+*REMOVED*AiDotNet.AnomalyDetection.Statistical.PercentileDetector<T>.PercentileDetector(double lowPercentile = 5, double highPercentile = 95, double contamination = 0.1, int randomSeed = 42) -> void
+*REMOVED*AiDotNet.AnomalyDetection.Statistical.ZScoreDetector<T>.ZScoreDetector(double zThreshold = 3, double contamination = 0.1, int randomSeed = 42) -> void
+*REMOVED*AiDotNet.AnomalyDetection.Probabilistic.GMMDetector<T>.GMMDetector(int nComponents = 3, int maxIterations = 100, double contamination = 0.1, int randomSeed = 42) -> void
+*REMOVED*override AiDotNet.AnomalyDetection.Probabilistic.GMMDetector<T>.RegisterGeneratedParameterComponents(AiDotNet.Models.Parameters.ParameterComponentRegistry<T>! registry) -> void
+AiDotNet.AnomalyDetection.AnomalyDetectorBase<T>.AnomalyDetectorBase(double? contamination = 0.1, int randomSeed = 42) -> void
+AiDotNet.AnomalyDetection.AnomalyDetectorBase<T>.TrainingScores.get -> AiDotNet.Tensors.LinearAlgebra.Vector<T>?
+AiDotNet.AnomalyDetection.AnomalyDetectorBase<T>.TrainingLabels.get -> AiDotNet.Tensors.LinearAlgebra.Vector<T>?
+AiDotNet.AnomalyDetection.TreeBased.IsolationForest<T>.IsolationForest(int numTrees = 100, int maxSamples = 256, double? contamination = null, int randomSeed = 42, double maxFeatures = 1, bool bootstrap = false, double? maxSamplesFraction = null) -> void
+AiDotNet.AnomalyDetection.TreeBased.IsolationForest<T>.MaxFeatures.get -> double
+AiDotNet.AnomalyDetection.TreeBased.IsolationForest<T>.Bootstrap.get -> bool
+AiDotNet.AnomalyDetection.TreeBased.IsolationForest<T>.MaxSamplesFraction.get -> double?
+AiDotNet.AnomalyDetection.DistanceBased.LocalOutlierFactor<T>.LocalOutlierFactor(int numNeighbors = 20, double? contamination = null, int randomSeed = 42, AiDotNet.Enums.DistanceMetricType metric = AiDotNet.Enums.DistanceMetricType.Euclidean) -> void
+AiDotNet.AnomalyDetection.DistanceBased.LocalOutlierFactor<T>.Metric.get -> AiDotNet.Enums.DistanceMetricType
+AiDotNet.AnomalyDetection.DistanceBased.KNNDetector<T>.KNNDetector(int k = 5, double contamination = 0.1, int randomSeed = 42, AiDotNet.Enums.KNNScoreMethod method = AiDotNet.Enums.KNNScoreMethod.Largest, AiDotNet.Enums.DistanceMetricType metric = AiDotNet.Enums.DistanceMetricType.Euclidean) -> void
+override AiDotNet.AnomalyDetection.DistanceBased.KNNDetector<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
+AiDotNet.AnomalyDetection.DistanceBased.KNNDetector<T>.Metric.get -> AiDotNet.Enums.DistanceMetricType
+AiDotNet.AnomalyDetection.DistanceBased.KNNDetector<T>.Method.get -> AiDotNet.Enums.KNNScoreMethod
+AiDotNet.Enums.KNNScoreMethod
+AiDotNet.Enums.KNNScoreMethod.Largest = 0 -> AiDotNet.Enums.KNNScoreMethod
+AiDotNet.Enums.KNNScoreMethod.Mean = 1 -> AiDotNet.Enums.KNNScoreMethod
+AiDotNet.Enums.KNNScoreMethod.Median = 2 -> AiDotNet.Enums.KNNScoreMethod
+AiDotNet.AnomalyDetection.Linear.EllipticEnvelopeDetector<T>.EllipticEnvelopeDetector(double? supportFraction = null, double contamination = 0.1, int randomSeed = 42, bool assumeCentered = false) -> void
+AiDotNet.AnomalyDetection.Linear.EllipticEnvelopeDetector<T>.SupportFraction.get -> double?
+AiDotNet.AnomalyDetection.Linear.EllipticEnvelopeDetector<T>.AssumeCentered.get -> bool
+AiDotNet.AnomalyDetection.Statistical.ChiSquareDetector<T>.ChiSquareDetector(double alpha = 0.05, double? contamination = null, int randomSeed = 42) -> void
+AiDotNet.AnomalyDetection.Statistical.DixonQTestDetector<T>.DixonQTestDetector(double alpha = 0.05, double? contamination = null, int randomSeed = 42) -> void
+AiDotNet.AnomalyDetection.Statistical.GESDDetector<T>.GESDDetector(int? maxOutliers = 10, double alpha = 0.05, double? contamination = null, int randomSeed = 42) -> void
+AiDotNet.AnomalyDetection.Statistical.GrubbsTestDetector<T>.GrubbsTestDetector(double alpha = 0.05, double? contamination = null, int randomSeed = 42) -> void
+AiDotNet.AnomalyDetection.Statistical.HampelDetector<T>.HampelDetector(int windowSize = 7, double threshold = 3, double scaleFactor = 1.4826, double? contamination = null, int randomSeed = 42) -> void
+AiDotNet.AnomalyDetection.Statistical.IQRDetector<T>.IQRDetector(double multiplier = 1.5, double? contamination = null, int randomSeed = 42) -> void
+AiDotNet.AnomalyDetection.Statistical.MADDetector<T>.MADDetector(double madThreshold = 3.5, double scaleFactor = 1.4826, double? contamination = null, int randomSeed = 42) -> void
+AiDotNet.AnomalyDetection.Statistical.PercentileDetector<T>.PercentileDetector(double lowPercentile = 5, double highPercentile = 95, double? contamination = null, int randomSeed = 42) -> void
+AiDotNet.AnomalyDetection.Statistical.ZScoreDetector<T>.ZScoreDetector(double zThreshold = 3, double? contamination = null, int randomSeed = 42) -> void
+AiDotNet.AnomalyDetection.Probabilistic.GMMDetector<T>.GMMDetector(int nComponents = 1, int maxIterations = 100, double contamination = 0.1, int randomSeed = 42, AiDotNet.Clustering.Options.CovarianceType covarianceType = AiDotNet.Clustering.Options.CovarianceType.Full, double tolerance = 0.001, double regCovar = 1E-06, int nInit = 1) -> void
+override AiDotNet.AnomalyDetection.Probabilistic.GMMDetector<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
+AiDotNet.AnomalyDetection.Probabilistic.GMMDetector<T>.CovarianceType.get -> AiDotNet.Clustering.Options.CovarianceType
+AiDotNet.AnomalyDetection.Probabilistic.GMMDetector<T>.Tolerance.get -> double
+AiDotNet.AnomalyDetection.Probabilistic.GMMDetector<T>.RegCovar.get -> double
+AiDotNet.AnomalyDetection.Probabilistic.GMMDetector<T>.NInit.get -> int
+AiDotNet.AnomalyDetection.Probabilistic.HBOSDetector<T>
+AiDotNet.AnomalyDetection.Probabilistic.HBOSDetector<T>.HBOSDetector(int? nBins = 10, double alpha = 0.1, double tolerance = 0.5, double contamination = 0.1, int randomSeed = 42) -> void
+AiDotNet.AnomalyDetection.Probabilistic.HBOSDetector<T>.NBins.get -> int?
+AiDotNet.AnomalyDetection.Probabilistic.HBOSDetector<T>.Alpha.get -> double
+AiDotNet.AnomalyDetection.Probabilistic.HBOSDetector<T>.Tolerance.get -> double
+override AiDotNet.AnomalyDetection.Probabilistic.HBOSDetector<T>.Fit(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! X) -> void
+override AiDotNet.AnomalyDetection.Probabilistic.HBOSDetector<T>.RegisterGeneratedState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
+override AiDotNet.AnomalyDetection.Probabilistic.HBOSDetector<T>.ScoreAnomalies(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! X) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
+override AiDotNet.AnomalyDetection.TimeSeries.MovingAverageDetector<T>.RegisterGeneratedState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
+*REMOVED*AiDotNet.Enums.AnomalyDetectorType.ESD = 5 -> AiDotNet.Enums.AnomalyDetectorType
+*REMOVED*AiDotNet.Enums.AnomalyDetectorType.MCD = 32 -> AiDotNet.Enums.AnomalyDetectorType
+*REMOVED*AiDotNet.Enums.AnomalyDetectorType.ModifiedZScore = 1 -> AiDotNet.Enums.AnomalyDetectorType
+AiDotNet.Enums.AnomalyDetectorType.HBOS = 62 -> AiDotNet.Enums.AnomalyDetectorType
+AiDotNet.AnomalyDetection.Statistical.MADDetector<T>.Medians.get -> AiDotNet.Tensors.LinearAlgebra.Vector<T>?
+AiDotNet.AnomalyDetection.Statistical.MADDetector<T>.MADs.get -> AiDotNet.Tensors.LinearAlgebra.Vector<T>?
+AiDotNet.AnomalyDetection.Statistical.GESDDetector<T>.CriticalValue.get -> T
+*REMOVED*AiDotNet.AnomalyDetection.Statistical.GESDDetector<T>.MaxOutliersCount.get -> int
+AiDotNet.AnomalyDetection.Statistical.GESDDetector<T>.MaxOutliersCount.get -> int?
+*REMOVED*AiDotNet.AnomalyDetection.DistanceBased.COFDetector<T>.COFDetector(int k = 20, double contamination = 0.1, int randomSeed = 42) -> void
+AiDotNet.AnomalyDetection.DistanceBased.COFDetector<T>.COFDetector(int k = 20, double contamination = 0.1, int randomSeed = 42, AiDotNet.Enums.DistanceMetricType metric = AiDotNet.Enums.DistanceMetricType.Euclidean, bool greedyPath = true) -> void
+AiDotNet.AnomalyDetection.DistanceBased.COFDetector<T>.Metric.get -> AiDotNet.Enums.DistanceMetricType
+AiDotNet.AnomalyDetection.DistanceBased.COFDetector<T>.GreedyPath.get -> bool
+*REMOVED*AiDotNet.AnomalyDetection.DistanceBased.INFLODetector<T>.INFLODetector(int k = 10, double contamination = 0.1, int randomSeed = 42) -> void
+AiDotNet.AnomalyDetection.DistanceBased.INFLODetector<T>.INFLODetector(int k = 10, double contamination = 0.1, int randomSeed = 42, AiDotNet.Enums.DistanceMetricType metric = AiDotNet.Enums.DistanceMetricType.Euclidean) -> void
+AiDotNet.AnomalyDetection.DistanceBased.INFLODetector<T>.Metric.get -> AiDotNet.Enums.DistanceMetricType
+*REMOVED*AiDotNet.AnomalyDetection.DistanceBased.LoOPDetector<T>.LoOPDetector(int k = 10, double lambda = 3, double contamination = 0.1, int randomSeed = 42) -> void
+AiDotNet.AnomalyDetection.DistanceBased.LoOPDetector<T>.LoOPDetector(int k = 10, double lambda = 3, double contamination = 0.1, int randomSeed = 42, AiDotNet.Enums.DistanceMetricType metric = AiDotNet.Enums.DistanceMetricType.Euclidean) -> void
+AiDotNet.AnomalyDetection.DistanceBased.LoOPDetector<T>.Metric.get -> AiDotNet.Enums.DistanceMetricType
+*REMOVED*AiDotNet.AnomalyDetection.DistanceBased.SOSDetector<T>.SOSDetector(double perplexity = 30, double contamination = 0.1, int randomSeed = 42) -> void
+AiDotNet.AnomalyDetection.DistanceBased.SOSDetector<T>.SOSDetector(double perplexity = 4.5, double contamination = 0.1, int randomSeed = 42, AiDotNet.Enums.DistanceMetricType metric = AiDotNet.Enums.DistanceMetricType.Euclidean, double tolerance = 1E-05, bool squaredDistances = true) -> void
+AiDotNet.AnomalyDetection.DistanceBased.SOSDetector<T>.Metric.get -> AiDotNet.Enums.DistanceMetricType
+AiDotNet.AnomalyDetection.DistanceBased.SOSDetector<T>.Tolerance.get -> double
+AiDotNet.AnomalyDetection.DistanceBased.SOSDetector<T>.SquaredDistances.get -> bool
+*REMOVED*AiDotNet.AnomalyDetection.DistanceBased.LOCIDetector<T>.LOCIDetector(double alpha = 0.5, int kMax = 20, double contamination = 0.1, int randomSeed = 42) -> void
+AiDotNet.AnomalyDetection.DistanceBased.LOCIDetector<T>.LOCIDetector(double alpha = 0.5, int minNeighbors = 20, double? contamination = null, int randomSeed = 42, double deviations = 3, bool allRadii = true) -> void
+*REMOVED*AiDotNet.AnomalyDetection.DistanceBased.LOCIDetector<T>.KMax.get -> int
+AiDotNet.AnomalyDetection.DistanceBased.LOCIDetector<T>.MinNeighbors.get -> int
+AiDotNet.AnomalyDetection.DistanceBased.LOCIDetector<T>.Deviations.get -> double
+AiDotNet.AnomalyDetection.DistanceBased.LOCIDetector<T>.AllRadii.get -> bool
+*REMOVED*AiDotNet.AnomalyDetection.AngleBased.FastABODDetector<T>.FastABODDetector(int k = 10, double contamination = 0.1, int randomSeed = 42) -> void
+AiDotNet.AnomalyDetection.AngleBased.FastABODDetector<T>.FastABODDetector(int k = 5, double contamination = 0.1, int randomSeed = 42, bool distanceWeighted = false) -> void
+AiDotNet.AnomalyDetection.AngleBased.FastABODDetector<T>.DistanceWeighted.get -> bool
+*REMOVED*AiDotNet.AnomalyDetection.AngleBased.ABODDetector<T>.ABODDetector(double contamination = 0.1, int randomSeed = 42) -> void
+AiDotNet.AnomalyDetection.AngleBased.ABODDetector<T>.ABODDetector(double contamination = 0.1, int randomSeed = 42, bool distanceWeighted = false) -> void
+AiDotNet.AnomalyDetection.AngleBased.ABODDetector<T>.DistanceWeighted.get -> bool
+*REMOVED*AiDotNet.AnomalyDetection.ClusterBased.CBLOFDetector<T>.Beta.get -> int
+*REMOVED*AiDotNet.AnomalyDetection.ClusterBased.CBLOFDetector<T>.CBLOFDetector(int nClusters = 8, double alpha = 0.9, int beta = 5, double contamination = 0.1, int randomSeed = 42) -> void
+*REMOVED*AiDotNet.AnomalyDetection.ClusterBased.DBSCANDetector<T>.DBSCANDetector(double? epsilon = null, int? minPts = null, double contamination = 0.1, int randomSeed = 42) -> void
+*REMOVED*AiDotNet.AnomalyDetection.ClusterBased.HDBSCANDetector<T>.HDBSCANDetector(int minClusterSize = 5, int minSamples = 5, double contamination = 0.1, int randomSeed = 42) -> void
+*REMOVED*AiDotNet.AnomalyDetection.ClusterBased.HDBSCANDetector<T>.MinSamples.get -> int
+*REMOVED*AiDotNet.AnomalyDetection.ClusterBased.KMeansDetector<T>.KMeansDetector(int k = 8, int maxIterations = 100, double contamination = 0.1, int randomSeed = 42) -> void
+AiDotNet.AnomalyDetection.ClusterBased.CBLOFDetector<T>.CBLOFDetector(int nClusters = 8, double alpha = 0.9, double beta = 5, double contamination = 0.1, int randomSeed = 42, bool useWeights = true, int nInit = 10, bool firstBoundary = true) -> void
+AiDotNet.AnomalyDetection.ClusterBased.CBLOFDetector<T>.Beta.get -> double
+AiDotNet.AnomalyDetection.ClusterBased.CBLOFDetector<T>.UseWeights.get -> bool
+AiDotNet.AnomalyDetection.ClusterBased.CBLOFDetector<T>.NInit.get -> int
+AiDotNet.AnomalyDetection.ClusterBased.CBLOFDetector<T>.FirstBoundary.get -> bool
+AiDotNet.AnomalyDetection.ClusterBased.KMeansDetector<T>.KMeansDetector(int k = 8, int maxIterations = 100, double contamination = 0.1, int randomSeed = 42, int nInit = 10) -> void
+AiDotNet.AnomalyDetection.ClusterBased.KMeansDetector<T>.NInit.get -> int
+AiDotNet.AnomalyDetection.ClusterBased.DBSCANDetector<T>.DBSCANDetector(double? epsilon = null, int? minPts = null, double? contamination = null, int randomSeed = 42) -> void
+AiDotNet.AnomalyDetection.ClusterBased.HDBSCANDetector<T>.HDBSCANDetector(int minClusterSize = 5, int? minSamples = null, double contamination = 0.1, int randomSeed = 42, AiDotNet.Enums.DistanceMetricType metric = AiDotNet.Enums.DistanceMetricType.Euclidean, double alpha = 1) -> void
+AiDotNet.AnomalyDetection.ClusterBased.HDBSCANDetector<T>.MinSamples.get -> int?
+AiDotNet.AnomalyDetection.ClusterBased.HDBSCANDetector<T>.Metric.get -> AiDotNet.Enums.DistanceMetricType
+AiDotNet.AnomalyDetection.ClusterBased.HDBSCANDetector<T>.Alpha.get -> double
+AiDotNet.AnomalyDetection.DistanceBased.LDCOFDetector<T>.NInit.get -> int
+AiDotNet.Models.Options.LDCOFDetectorOptions.NInit.get -> int
+AiDotNet.Models.Options.LDCOFDetectorOptions.NInit.set -> void
+AiDotNet.AnomalyDetection.Linear.PCADetector<T>.PCADetector(int? nComponents = null, int? nSelectedComponents = null, double contamination = 0.1, int randomSeed = 42, bool weighted = true, bool standardize = true, bool projectionDistance = true) -> void
+AiDotNet.AnomalyDetection.Linear.PCADetector<T>.NComponents.get -> int?
+AiDotNet.AnomalyDetection.Linear.PCADetector<T>.NSelectedComponents.get -> int?
+AiDotNet.AnomalyDetection.Linear.PCADetector<T>.Weighted.get -> bool
+AiDotNet.AnomalyDetection.Linear.PCADetector<T>.Standardize.get -> bool
+AiDotNet.AnomalyDetection.Linear.PCADetector<T>.ProjectionDistance.get -> bool
+AiDotNet.AnomalyDetection.Linear.KernelPCADetector<T>.KernelPCADetector(int? nComponents = null, AiDotNet.Enums.KernelType kernel = AiDotNet.Enums.KernelType.RBF, double? gamma = null, double contamination = 0.1, int randomSeed = 42, int degree = 3, double coef0 = 1, double? explainedVariance = null) -> void
+AiDotNet.AnomalyDetection.Linear.KernelPCADetector<T>.NComponents.get -> int?
+AiDotNet.AnomalyDetection.Linear.KernelPCADetector<T>.Kernel.get -> AiDotNet.Enums.KernelType
+AiDotNet.AnomalyDetection.Linear.KernelPCADetector<T>.Gamma.get -> double?
+AiDotNet.AnomalyDetection.Linear.KernelPCADetector<T>.Degree.get -> int
+AiDotNet.AnomalyDetection.Linear.KernelPCADetector<T>.Coef0.get -> double
+AiDotNet.AnomalyDetection.Linear.KernelPCADetector<T>.ExplainedVariance.get -> double
+AiDotNet.AnomalyDetection.Linear.RobustPCADetector<T>.RobustPCADetector(double? lambda = null, int maxIterations = 1000, double tolerance = 1E-07, double contamination = 0.1, int randomSeed = 42, bool center = false) -> void
+AiDotNet.AnomalyDetection.Linear.RobustPCADetector<T>.Center.get -> bool
+AiDotNet.AnomalyDetection.Linear.RobustPCADetector<T>.Lambda.get -> double?
+AiDotNet.AnomalyDetection.Linear.RobustPCADetector<T>.Tolerance.get -> double
+AiDotNet.AnomalyDetection.Probabilistic.BayesianDetector<T>.BayesianDetector(double priorStrength = 0.01, double? priorDegreesOfFreedom = null, AiDotNet.Tensors.LinearAlgebra.Vector<T>? priorMean = null, AiDotNet.Tensors.LinearAlgebra.Matrix<T>? priorCovariance = null, double alpha = 0.05, double? contamination = null, int randomSeed = 42) -> void
+AiDotNet.AnomalyDetection.Probabilistic.BayesianDetector<T>.PriorDegreesOfFreedom.get -> double?
+AiDotNet.AnomalyDetection.Probabilistic.BayesianDetector<T>.PriorMean.get -> AiDotNet.Tensors.LinearAlgebra.Vector<T>?
+AiDotNet.AnomalyDetection.Probabilistic.BayesianDetector<T>.PriorCovariance.get -> AiDotNet.Tensors.LinearAlgebra.Matrix<T>?
+AiDotNet.AnomalyDetection.Probabilistic.BayesianDetector<T>.Alpha.get -> double
+*REMOVED*AiDotNet.AnomalyDetection.Linear.KernelPCADetector<T>.Gamma.get -> double
+*REMOVED*AiDotNet.AnomalyDetection.Linear.KernelPCADetector<T>.Kernel.get -> AiDotNet.AnomalyDetection.Linear.KernelPCADetector<T>.KernelType
+*REMOVED*AiDotNet.AnomalyDetection.Linear.KernelPCADetector<T>.KernelPCADetector(double gamma = -1, double varianceRatio = 0.95, AiDotNet.AnomalyDetection.Linear.KernelPCADetector<T>.KernelType kernel = AiDotNet.AnomalyDetection.Linear.KernelPCADetector<T>.KernelType.RBF, double contamination = 0.1, int randomSeed = 42) -> void
+*REMOVED*AiDotNet.AnomalyDetection.Linear.KernelPCADetector<T>.KernelType
+*REMOVED*AiDotNet.AnomalyDetection.Linear.KernelPCADetector<T>.KernelType.Linear = 2 -> AiDotNet.AnomalyDetection.Linear.KernelPCADetector<T>.KernelType
+*REMOVED*AiDotNet.AnomalyDetection.Linear.KernelPCADetector<T>.KernelType.Polynomial = 1 -> AiDotNet.AnomalyDetection.Linear.KernelPCADetector<T>.KernelType
+*REMOVED*AiDotNet.AnomalyDetection.Linear.KernelPCADetector<T>.KernelType.RBF = 0 -> AiDotNet.AnomalyDetection.Linear.KernelPCADetector<T>.KernelType
+*REMOVED*AiDotNet.AnomalyDetection.Linear.PCADetector<T>.NComponents.get -> int
+*REMOVED*AiDotNet.AnomalyDetection.Linear.PCADetector<T>.PCADetector(int? nComponents = null, double varianceThreshold = 0.95, double contamination = 0.1, int randomSeed = 42) -> void
+*REMOVED*AiDotNet.AnomalyDetection.Linear.PCADetector<T>.VarianceThreshold.get -> double
+*REMOVED*AiDotNet.AnomalyDetection.Linear.RobustPCADetector<T>.Lambda.get -> double
+*REMOVED*AiDotNet.AnomalyDetection.Linear.RobustPCADetector<T>.RobustPCADetector(double lambda = -1, int maxIterations = 1000, double tolerance = 1E-07, double contamination = 0.1, int randomSeed = 42) -> void
+*REMOVED*AiDotNet.AnomalyDetection.Probabilistic.BayesianDetector<T>.BayesianDetector(double priorStrength = 0.01, double contamination = 0.1, int randomSeed = 42) -> void
+override AiDotNet.AnomalyDetection.AnomalyDetectorBase<T>.SetParameters(AiDotNet.Tensors.LinearAlgebra.Vector<T>! parameters) -> void
+override AiDotNet.AnomalyDetection.TreeBased.FairCutForest<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
+override AiDotNet.AnomalyDetection.NeuralNetwork.AutoencoderDetector<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
+override AiDotNet.ComputerVision.Segmentation.InstanceSegmentation.MaskRCNN<T>.RegisterComponents() -> void
+*REMOVED*AiDotNet.Models.Options.ObjectDetectionOptions<T>.Backbone.get -> AiDotNet.Models.Options.BackboneType
+*REMOVED*AiDotNet.Models.Options.ObjectDetectionOptions<T>.ConfidenceThreshold.get -> double
+*REMOVED*AiDotNet.Models.Options.ObjectDetectionOptions<T>.InputSize.get -> int[]!
+*REMOVED*AiDotNet.Models.Options.ObjectDetectionOptions<T>.MaxDetections.get -> int
+*REMOVED*AiDotNet.Models.Options.ObjectDetectionOptions<T>.Neck.get -> AiDotNet.Models.Options.NeckType
+*REMOVED*AiDotNet.Models.Options.ObjectDetectionOptions<T>.Neck.set -> void
+*REMOVED*AiDotNet.Models.Options.ObjectDetectionOptions<T>.NmsThreshold.get -> double
+*REMOVED*AiDotNet.Models.Options.ObjectDetectionOptions<T>.UsePretrained.get -> bool
+*REMOVED*AiDotNet.Models.Options.ObjectDetectionOptions<T>.UsePretrained.set -> void
+AiDotNet.Models.Options.ObjectDetectionOptions<T>.Backbone.get -> AiDotNet.Models.Options.BackboneType?
+AiDotNet.Models.Options.ObjectDetectionOptions<T>.ConfidenceThreshold.get -> double?
+AiDotNet.Models.Options.ObjectDetectionOptions<T>.NmsThreshold.get -> double?
+AiDotNet.Models.Options.ObjectDetectionOptions<T>.MaxDetections.get -> int?
+AiDotNet.Models.Options.ObjectDetectionOptions<T>.InputSize.get -> int[]?
+AiDotNet.Models.Options.ObjectDetectionOptions<T>.ResizeMode.get -> AiDotNet.Models.Options.ImageResizeMode?
+AiDotNet.Models.Options.ObjectDetectionOptions<T>.ResizeMode.set -> void
+AiDotNet.Models.Options.ObjectDetectionOptions<T>.PaddingValue.get -> double?
+AiDotNet.Models.Options.ObjectDetectionOptions<T>.PaddingValue.set -> void
+AiDotNet.Models.Options.ObjectDetectionOptions<T>.ImageMean.get -> double[]?
+AiDotNet.Models.Options.ObjectDetectionOptions<T>.ImageMean.set -> void
+AiDotNet.Models.Options.ObjectDetectionOptions<T>.ImageStd.get -> double[]?
+AiDotNet.Models.Options.ObjectDetectionOptions<T>.ImageStd.set -> void
+AiDotNet.Models.Options.ImageResizeMode
+AiDotNet.Models.Options.ImageResizeMode.Stretch = 0 -> AiDotNet.Models.Options.ImageResizeMode
+AiDotNet.Models.Options.ImageResizeMode.ShortestEdge = 1 -> AiDotNet.Models.Options.ImageResizeMode
+*REMOVED*AiDotNet.Models.Options.NeckType
+*REMOVED*AiDotNet.Models.Options.NeckType.BiFPN = 2 -> AiDotNet.Models.Options.NeckType
+*REMOVED*AiDotNet.Models.Options.NeckType.FPN = 0 -> AiDotNet.Models.Options.NeckType
+*REMOVED*AiDotNet.Models.Options.NeckType.PANet = 1 -> AiDotNet.Models.Options.NeckType
+*REMOVED*AiDotNet.ComputerVision.Detection.ObjectDetection.RCNN.FasterRCNN<T>.FasterRCNN(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, AiDotNet.Models.Options.ModelSize size = AiDotNet.Models.Options.ModelSize.Small, int numClasses = 80) -> void
+AiDotNet.ComputerVision.Detection.ObjectDetection.RCNN.FasterRCNN<T>.FasterRCNN(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, AiDotNet.Models.Options.ModelSize size = AiDotNet.Models.Options.ModelSize.Medium, int numClasses = 80) -> void
+AiDotNet.Models.Options.DetrOptions
+AiDotNet.Models.Options.DetrOptions.DetrOptions() -> void
+AiDotNet.Models.Options.DetrOptions.DetrOptions(AiDotNet.Models.Options.DetrOptions! other) -> void
+AiDotNet.Models.Options.DetrOptions.Validate() -> void
+AiDotNet.Models.Options.DetrOptions.AttentionHeads.get -> int?
+AiDotNet.Models.Options.DetrOptions.AttentionHeads.set -> void
+AiDotNet.Models.Options.DetrOptions.AuxiliaryLosses.get -> bool?
+AiDotNet.Models.Options.DetrOptions.AuxiliaryLosses.set -> void
+AiDotNet.Models.Options.DetrOptions.BackboneLearningRate.get -> double?
+AiDotNet.Models.Options.DetrOptions.BackboneLearningRate.set -> void
+AiDotNet.Models.Options.DetrOptions.DecoderLayers.get -> int?
+AiDotNet.Models.Options.DetrOptions.DecoderLayers.set -> void
+AiDotNet.Models.Options.DetrOptions.Dropout.get -> double?
+AiDotNet.Models.Options.DetrOptions.Dropout.set -> void
+AiDotNet.Models.Options.DetrOptions.EncoderLayers.get -> int?
+AiDotNet.Models.Options.DetrOptions.EncoderLayers.set -> void
+AiDotNet.Models.Options.DetrOptions.FeedForwardDimension.get -> int?
+AiDotNet.Models.Options.DetrOptions.FeedForwardDimension.set -> void
+AiDotNet.Models.Options.DetrOptions.HiddenDimension.get -> int?
+AiDotNet.Models.Options.DetrOptions.HiddenDimension.set -> void
+AiDotNet.Models.Options.DetrOptions.LearnedPositionEmbedding.get -> bool?
+AiDotNet.Models.Options.DetrOptions.LearnedPositionEmbedding.set -> void
+AiDotNet.Models.Options.DetrOptions.MaxGradientNorm.get -> double?
+AiDotNet.Models.Options.DetrOptions.MaxGradientNorm.set -> void
+AiDotNet.Models.Options.DetrOptions.PreNorm.get -> bool?
+AiDotNet.Models.Options.DetrOptions.PreNorm.set -> void
+AiDotNet.Models.Options.DetrOptions.Queries.get -> int?
+AiDotNet.Models.Options.DetrOptions.Queries.set -> void
+AiDotNet.Models.Options.ObjectDetectionOptions<T>.Detr.get -> AiDotNet.Models.Options.DetrOptions?
+AiDotNet.Models.Options.ObjectDetectionOptions<T>.Detr.set -> void
+AiDotNet.Models.Options.ObjectDetectionOptions<T>.Rcnn.get -> AiDotNet.Models.Options.RcnnOptions?
+AiDotNet.Models.Options.ObjectDetectionOptions<T>.Rcnn.set -> void
+AiDotNet.Models.Options.ObjectDetectionOptions<T>.TrainableBackboneLayers.get -> int?
+AiDotNet.Models.Options.ObjectDetectionOptions<T>.TrainableBackboneLayers.set -> void
+AiDotNet.Models.Options.RcnnOptions
+AiDotNet.Models.Options.RcnnOptions.RcnnOptions() -> void
+AiDotNet.Models.Options.RcnnOptions.RcnnOptions(AiDotNet.Models.Options.RcnnOptions! other) -> void
+AiDotNet.Models.Options.RcnnOptions.AnchorAspectRatios.get -> double[]?
+AiDotNet.Models.Options.RcnnOptions.AnchorAspectRatios.set -> void
+AiDotNet.Models.Options.RcnnOptions.AnchorSizes.get -> double[]?
+AiDotNet.Models.Options.RcnnOptions.AnchorSizes.set -> void
+AiDotNet.Models.Options.RcnnOptions.InferenceProposals.get -> int?
+AiDotNet.Models.Options.RcnnOptions.InferenceProposals.set -> void
+AiDotNet.Models.Options.RcnnOptions.ProposalNmsThreshold.get -> double?
+AiDotNet.Models.Options.RcnnOptions.ProposalNmsThreshold.set -> void
+AiDotNet.Models.Options.RcnnOptions.SmoothL1Beta.get -> double?
+AiDotNet.Models.Options.RcnnOptions.SmoothL1Beta.set -> void
+AiDotNet.Models.Options.RcnnOptions.TrainingProposals.get -> int?
+AiDotNet.Models.Options.RcnnOptions.TrainingProposals.set -> void
+AiDotNet.ComputerVision.Segmentation.InstanceSegmentation.InstanceSegmentationOptions<T>.Rcnn.get -> AiDotNet.Models.Options.RcnnOptions?
+AiDotNet.ComputerVision.Segmentation.InstanceSegmentation.InstanceSegmentationOptions<T>.Rcnn.set -> void
+AiDotNet.Models.Options.RcnnPreset
+AiDotNet.Models.Options.RcnnPreset.Detectron2 = 2 -> AiDotNet.Models.Options.RcnnPreset
+AiDotNet.Models.Options.RcnnPreset.MMDetection = 1 -> AiDotNet.Models.Options.RcnnPreset
+AiDotNet.Models.Options.RcnnPreset.Torchvision = 0 -> AiDotNet.Models.Options.RcnnPreset
+AiDotNet.Models.Options.RcnnOptions.AlignedRoiPooling.get -> bool?
+AiDotNet.Models.Options.RcnnOptions.AlignedRoiPooling.set -> void
+AiDotNet.Models.Options.RcnnOptions.BgrInput.get -> bool?
+AiDotNet.Models.Options.RcnnOptions.BgrInput.set -> void
+AiDotNet.Models.Options.RcnnOptions.DownsampleInFirstConvolution.get -> bool?
+AiDotNet.Models.Options.RcnnOptions.DownsampleInFirstConvolution.set -> void
+AiDotNet.Models.Options.RcnnOptions.IgnoreAnchorsOutsideImage.get -> bool?
+AiDotNet.Models.Options.RcnnOptions.IgnoreAnchorsOutsideImage.set -> void
+AiDotNet.Models.Options.RcnnOptions.Preset.get -> AiDotNet.Models.Options.RcnnPreset?
+AiDotNet.Models.Options.RcnnOptions.Preset.set -> void
+AiDotNet.Models.Options.RcnnOptions.ProposalSmoothL1Beta.get -> double?
+AiDotNet.Models.Options.RcnnOptions.ProposalSmoothL1Beta.set -> void
+AiDotNet.Models.Options.RcnnOptions.RoiSamplingRatio.get -> int?
+AiDotNet.Models.Options.RcnnOptions.RoiSamplingRatio.set -> void
+AiDotNet.Models.Options.RcnnOptions.TrainBackboneNormWeights.get -> bool?
+AiDotNet.Models.Options.RcnnOptions.TrainBackboneNormWeights.set -> void
+override AiDotNet.ComputerVision.Detection.ObjectDetection.DETR.DETR<T>.RegisterGeneratedState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
+override AiDotNet.ComputerVision.Detection.ObjectDetection.RCNN.FasterRCNN<T>.RegisterGeneratedState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
+*REMOVED*AiDotNet.Models.Options.MultinomialLogisticRegressionOptions<T>
+*REMOVED*AiDotNet.Models.Options.MultinomialLogisticRegressionOptions<T>.DecompositionType.get -> AiDotNet.Enums.MatrixDecompositionType
+*REMOVED*AiDotNet.Models.Options.MultinomialLogisticRegressionOptions<T>.DecompositionType.set -> void
+*REMOVED*AiDotNet.Models.Options.MultinomialLogisticRegressionOptions<T>.MaxIterations.get -> int
+*REMOVED*AiDotNet.Models.Options.MultinomialLogisticRegressionOptions<T>.MaxIterations.set -> void
+*REMOVED*AiDotNet.Models.Options.MultinomialLogisticRegressionOptions<T>.MultinomialLogisticRegressionOptions() -> void
+*REMOVED*AiDotNet.Models.Options.MultinomialLogisticRegressionOptions<T>.Tolerance.get -> double
+*REMOVED*AiDotNet.Models.Options.MultinomialLogisticRegressionOptions<T>.Tolerance.set -> void
+*REMOVED*AiDotNet.Regression.MultinomialLogisticRegression<T>
+*REMOVED*AiDotNet.Regression.MultinomialLogisticRegression<T>.ClassLabels.get -> System.Collections.Generic.IReadOnlyList<T>!
+*REMOVED*AiDotNet.Regression.MultinomialLogisticRegression<T>.MultinomialLogisticRegression(AiDotNet.Models.Options.MultinomialLogisticRegressionOptions<T>? options = null, AiDotNet.Interfaces.IRegularization<T, AiDotNet.Tensors.LinearAlgebra.Matrix<T>!, AiDotNet.Tensors.LinearAlgebra.Vector<T>!>? regularization = null) -> void
+*REMOVED*AiDotNet.Regression.MultinomialLogisticRegression<T>.PredictProbabilities(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! x) -> AiDotNet.Tensors.LinearAlgebra.Matrix<T>!
+*REMOVED*override AiDotNet.Regression.MultinomialLogisticRegression<T>.GetOptions() -> AiDotNet.Models.Options.ModelOptions!
+*REMOVED*override AiDotNet.Regression.MultinomialLogisticRegression<T>.Predict(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! x) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
+*REMOVED*override AiDotNet.Regression.MultinomialLogisticRegression<T>.RegisterGeneratedParameterComponents(AiDotNet.Models.Parameters.ParameterComponentRegistry<T>! registry) -> void
+*REMOVED*override AiDotNet.Regression.MultinomialLogisticRegression<T>.RegisterGeneratedState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
+*REMOVED*override AiDotNet.Regression.MultinomialLogisticRegression<T>.SupportsParameterInitialization.get -> bool
+*REMOVED*override AiDotNet.Regression.MultinomialLogisticRegression<T>.Train(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! x, AiDotNet.Tensors.LinearAlgebra.Vector<T>! y) -> void
+AiDotNet.Models.Options.LogisticRegressionOptions<T>.Alpha.get -> double
+AiDotNet.Models.Options.LogisticRegressionOptions<T>.Alpha.set -> void
+AiDotNet.Models.Options.LogisticRegressionOptions<T>.LogisticRegressionOptions(AiDotNet.Models.Options.LogisticRegressionOptions<T>! other) -> void
+AiDotNet.Models.Options.LogisticRegressionOptions<T>.L1Ratio.get -> double
+AiDotNet.Models.Options.LogisticRegressionOptions<T>.L1Ratio.set -> void
+AiDotNet.Models.Options.LogisticRegressionOptions<T>.ClassWeightMode.get -> AiDotNet.Enums.ClassWeightMode
+AiDotNet.Models.Options.LogisticRegressionOptions<T>.ClassWeightMode.set -> void
+AiDotNet.Models.Options.LogisticRegressionOptions<T>.ClassWeights.get -> System.Collections.Generic.Dictionary<double, double>?
+AiDotNet.Models.Options.LogisticRegressionOptions<T>.ClassWeights.set -> void
+AiDotNet.Models.Options.LogisticRegressionOptions<T>.Validate() -> void
+AiDotNet.Regression.LogisticRegression<T>.PredictProbabilities(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! x) -> AiDotNet.Tensors.LinearAlgebra.Matrix<T>!
+AiDotNet.Regression.LogisticRegression<T>.DecisionFunction(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! x) -> AiDotNet.Tensors.LinearAlgebra.Matrix<T>!
+AiDotNet.Regression.LogisticRegression<T>.ClassCoefficients.get -> AiDotNet.Tensors.LinearAlgebra.Matrix<T>!
+AiDotNet.Regression.LogisticRegression<T>.ClassIntercepts.get -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
+override AiDotNet.Regression.LogisticRegression<T>.SupportsSampleWeights.get -> bool
+override AiDotNet.Regression.LogisticRegression<T>.TrainWeighted(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! x, AiDotNet.Tensors.LinearAlgebra.Vector<T>! y, AiDotNet.Tensors.LinearAlgebra.Vector<T>? sampleWeights) -> void
+override AiDotNet.Regression.LogisticRegression<T>.ComputeGradients(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! input, AiDotNet.Tensors.LinearAlgebra.Vector<T>! target, AiDotNet.Interfaces.ILossFunction<T>? lossFunction = null) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
+override AiDotNet.Regression.LogisticRegression<T>.WithParameters(AiDotNet.Tensors.LinearAlgebra.Vector<T>! parameters) -> AiDotNet.Interfaces.IFullModel<T, AiDotNet.Tensors.LinearAlgebra.Matrix<T>!, AiDotNet.Tensors.LinearAlgebra.Vector<T>!>!
+override AiDotNet.Regression.LogisticRegression<T>.RegisterGeneratedParameterComponents(AiDotNet.Models.Parameters.ParameterComponentRegistry<T>! registry) -> void
+AiDotNet.Enums.LogisticSolverType
+AiDotNet.Enums.LogisticSolverType.Auto = 0 -> AiDotNet.Enums.LogisticSolverType
+AiDotNet.Enums.LogisticSolverType.Lbfgs = 1 -> AiDotNet.Enums.LogisticSolverType
+AiDotNet.Enums.LogisticSolverType.NewtonCholesky = 2 -> AiDotNet.Enums.LogisticSolverType
+AiDotNet.Enums.LogisticSolverType.CoordinateDescent = 3 -> AiDotNet.Enums.LogisticSolverType
+AiDotNet.Enums.LogisticSolverType.Sag = 4 -> AiDotNet.Enums.LogisticSolverType
+AiDotNet.Enums.LogisticSolverType.Saga = 5 -> AiDotNet.Enums.LogisticSolverType
+AiDotNet.Enums.LogisticSolverType.Custom = 6 -> AiDotNet.Enums.LogisticSolverType
+AiDotNet.Models.Options.LogisticRegressionOptions<T>.SolverType.get -> AiDotNet.Enums.LogisticSolverType
+AiDotNet.Models.Options.LogisticRegressionOptions<T>.SolverType.set -> void
+AiDotNet.Regression.LogisticRegression<T>.SolverUsed.get -> AiDotNet.Enums.LogisticSolverType
+AiDotNet.Regression.LogisticRegression<T>.Converged.get -> bool?
+AiDotNet.Interfaces.IConstrainedFunctionOptimizer<T>
+AiDotNet.Interfaces.IConstrainedFunctionOptimizer<T>.SupportsL1Penalty.get -> bool
+AiDotNet.Interfaces.IConstrainedFunctionOptimizer<T>.SupportsBounds.get -> bool
+AiDotNet.Models.Options.LogisticRegressionOptions<T>.PenaltyFactors.get -> double[]?
+AiDotNet.Models.Options.LogisticRegressionOptions<T>.PenaltyFactors.set -> void
+AiDotNet.Models.Options.LogisticRegressionOptions<T>.LowerBounds.get -> double[]?
+AiDotNet.Models.Options.LogisticRegressionOptions<T>.LowerBounds.set -> void
+AiDotNet.Models.Options.LogisticRegressionOptions<T>.UpperBounds.get -> double[]?
+AiDotNet.Models.Options.LogisticRegressionOptions<T>.UpperBounds.set -> void
+AiDotNet.Models.Options.LogisticRegressionOptions<T>.DecisionThreshold.get -> double
+AiDotNet.Models.Options.LogisticRegressionOptions<T>.DecisionThreshold.set -> void
+AiDotNet.Interfaces.IConstrainedFunctionOptimizer<T>.Minimize(AiDotNet.Tensors.LinearAlgebra.Vector<T>! initialParameters, System.Func<AiDotNet.Tensors.LinearAlgebra.Vector<T>!, (T objective, AiDotNet.Tensors.LinearAlgebra.Vector<T>! gradient)>! smoothObjectiveAndGradient, AiDotNet.Tensors.LinearAlgebra.Vector<T>! l1Penalties, AiDotNet.Tensors.LinearAlgebra.Vector<T>? lowerBounds, AiDotNet.Tensors.LinearAlgebra.Vector<T>? upperBounds, int maxIterations, T tolerance, System.Func<int, T, bool>? onIteration = null) -> AiDotNet.Models.Results.FunctionMinimizationResult<T>!
+AiDotNet.Models.Results.FunctionMinimizationResult<T>
+AiDotNet.Models.Results.FunctionMinimizationResult<T>.Parameters.get -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
+AiDotNet.Models.Results.FunctionMinimizationResult<T>.Iterations.get -> int?
+AiDotNet.Models.Results.FunctionMinimizationResult<T>.Converged.get -> bool?
+AiDotNet.Regression.LogisticRegression<T>.IterationCount.get -> int?
+AiDotNet.Enums.SolverStopReason
+AiDotNet.Enums.SolverStopReason.Unknown = 0 -> AiDotNet.Enums.SolverStopReason
+AiDotNet.Enums.SolverStopReason.Converged = 1 -> AiDotNet.Enums.SolverStopReason
+AiDotNet.Enums.SolverStopReason.IterationLimit = 2 -> AiDotNet.Enums.SolverStopReason
+AiDotNet.Enums.SolverStopReason.NoProgress = 3 -> AiDotNet.Enums.SolverStopReason
+AiDotNet.Enums.SolverStopReason.SolverSpecific = 4 -> AiDotNet.Enums.SolverStopReason
+AiDotNet.Interfaces.IFitReport<T>
+AiDotNet.Interfaces.IFitReport<T>.IterationCount.get -> int?
+AiDotNet.Interfaces.IFitReport<T>.Converged.get -> bool?
+AiDotNet.Interfaces.IFitReport<T>.StopReason.get -> AiDotNet.Enums.SolverStopReason?
+AiDotNet.Interfaces.IFitReport<T>.StopMessage.get -> string?
+AiDotNet.Interfaces.IFitReport<T>.ObjectiveHistory.get -> AiDotNet.Tensors.LinearAlgebra.Vector<T>?
+AiDotNet.Enums.SolverStopReason.StoppedByCallback = 5 -> AiDotNet.Enums.SolverStopReason
+AiDotNet.Regression.LogisticRegression<T>.TrainingEpochCallback.get -> System.Func<AiDotNet.Interfaces.TrainingProgress<T>!, bool>?
+AiDotNet.Regression.LogisticRegression<T>.TrainingEpochCallback.set -> void
+AiDotNet.Models.Results.AiModelResult<T, TInput, TOutput>.FitReport.get -> AiDotNet.Interfaces.IFitReport<T>?
+AiDotNet.Models.Results.FunctionMinimizationResult<T>.FunctionMinimizationResult(AiDotNet.Tensors.LinearAlgebra.Vector<T>! parameters, int? iterations = null, bool? converged = null, AiDotNet.Enums.SolverStopReason? stopReason = null, string? stopMessage = null, AiDotNet.Tensors.LinearAlgebra.Vector<T>? objectiveHistory = null) -> void
+AiDotNet.Models.Results.FunctionMinimizationResult<T>.StopReason.get -> AiDotNet.Enums.SolverStopReason?
+AiDotNet.Models.Results.FunctionMinimizationResult<T>.StopMessage.get -> string?
+AiDotNet.Models.Results.FunctionMinimizationResult<T>.ObjectiveHistory.get -> AiDotNet.Tensors.LinearAlgebra.Vector<T>?
+AiDotNet.Regression.LogisticRegression<T>.StopReason.get -> AiDotNet.Enums.SolverStopReason?
+AiDotNet.Regression.LogisticRegression<T>.StopMessage.get -> string?
+AiDotNet.Regression.LogisticRegression<T>.ObjectiveHistory.get -> AiDotNet.Tensors.LinearAlgebra.Vector<T>?
+AiDotNet.Classification.SVM.SVMBase<T>.SVMBase(AiDotNet.Models.Options.SVMOptions<T>? options = null) -> void
+AiDotNet.Classification.SVM.SupportVectorClassifier<T>.SupportVectorClassifier(AiDotNet.Models.Options.SVMOptions<T>? options = null) -> void
+*REMOVED*AiDotNet.Classification.Calibration.CalibratedClassifier<T>.BaseClassifier.get -> AiDotNet.Interfaces.IProbabilisticClassifier<T>!
+AiDotNet.Classification.Calibration.CalibratedClassifier<T>.BaseClassifier.get -> AiDotNet.Interfaces.IClassifier<T>!
+*REMOVED*AiDotNet.Classification.Calibration.CalibratedClassifier<T>.CalibratedClassifier(AiDotNet.Interfaces.IProbabilisticClassifier<T>! baseClassifier, AiDotNet.Models.Options.CalibratedClassifierOptions<T>? options = null, AiDotNet.Interfaces.IRegularization<T, AiDotNet.Tensors.LinearAlgebra.Matrix<T>!, AiDotNet.Tensors.LinearAlgebra.Vector<T>!>? regularization = null) -> void
+AiDotNet.Classification.Calibration.CalibratedClassifier<T>.CalibratedClassifier(AiDotNet.Interfaces.IClassifier<T>! baseClassifier, AiDotNet.Models.Options.CalibratedClassifierOptions<T>? options = null, AiDotNet.Interfaces.IRegularization<T, AiDotNet.Tensors.LinearAlgebra.Matrix<T>!, AiDotNet.Tensors.LinearAlgebra.Vector<T>!>? regularization = null) -> void
+AiDotNet.Enums.CalibrationEnsemble
+AiDotNet.Enums.CalibrationEnsemble.Automatic = 0 -> AiDotNet.Enums.CalibrationEnsemble
+AiDotNet.Enums.CalibrationEnsemble.On = 1 -> AiDotNet.Enums.CalibrationEnsemble
+AiDotNet.Enums.CalibrationEnsemble.Off = 2 -> AiDotNet.Enums.CalibrationEnsemble
+AiDotNet.Models.Options.CalibratedClassifierOptions<T>.Ensemble.get -> AiDotNet.Enums.CalibrationEnsemble
+AiDotNet.Models.Options.CalibratedClassifierOptions<T>.Ensemble.set -> void
+override AiDotNet.Classification.Calibration.CalibratedClassifier<T>.SupportsSampleWeights.get -> bool
+override AiDotNet.Classification.Calibration.CalibratedClassifier<T>.TrainWeighted(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! x, AiDotNet.Tensors.LinearAlgebra.Vector<T>! y, AiDotNet.Tensors.LinearAlgebra.Vector<T>? sampleWeights) -> void
+override AiDotNet.Classification.Calibration.CalibratedClassifier<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
+AiDotNet.Classification.SVM.LinearSupportVectorClassifier<T>.LinearSupportVectorClassifier(AiDotNet.Models.Options.LinearSupportVectorClassifierOptions<T>? options = null) -> void
+*REMOVED*override AiDotNet.Classification.SVM.LinearSupportVectorClassifier<T>.PredictProbabilities(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Matrix<T>!
+*REMOVED*override AiDotNet.Classification.SVM.LinearSupportVectorClassifier<T>.DecisionFunction(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Matrix<T>!
+AiDotNet.Classification.SVM.LinearSupportVectorClassifier<T>.DecisionFunction(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Matrix<T>!
+override AiDotNet.Classification.SVM.LinearSupportVectorClassifier<T>.SupportsSampleWeights.get -> bool
+override AiDotNet.Classification.SVM.LinearSupportVectorClassifier<T>.TrainWeighted(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! x, AiDotNet.Tensors.LinearAlgebra.Vector<T>! y, AiDotNet.Tensors.LinearAlgebra.Vector<T>? sampleWeights) -> void
+override AiDotNet.Classification.SVM.LinearSupportVectorClassifier<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
+AiDotNet.Classification.SVM.LinearSupportVectorClassifier<T>.IterationCount.get -> int?
+AiDotNet.Classification.SVM.LinearSupportVectorClassifier<T>.Converged.get -> bool?
+AiDotNet.Classification.SVM.LinearSupportVectorClassifier<T>.StopReason.get -> AiDotNet.Enums.SolverStopReason?
+AiDotNet.Classification.SVM.LinearSupportVectorClassifier<T>.StopMessage.get -> string?
+AiDotNet.Classification.SVM.LinearSupportVectorClassifier<T>.ObjectiveHistory.get -> AiDotNet.Tensors.LinearAlgebra.Vector<T>?
+AiDotNet.Classification.SVM.LinearSupportVectorClassifier<T>.TrainingEpochCallback.get -> System.Func<AiDotNet.Interfaces.TrainingProgress<T>!, bool>?
+AiDotNet.Classification.SVM.LinearSupportVectorClassifier<T>.TrainingEpochCallback.set -> void
+AiDotNet.Models.Options.LinearSupportVectorClassifierOptions<T>
+AiDotNet.Models.Options.LinearSupportVectorClassifierOptions<T>.LinearSupportVectorClassifierOptions() -> void
+AiDotNet.Models.Options.LinearSupportVectorClassifierOptions<T>.LinearSupportVectorClassifierOptions(AiDotNet.Models.Options.LinearSupportVectorClassifierOptions<T>! other) -> void
+AiDotNet.Models.Options.LinearSupportVectorClassifierOptions<T>.Validate() -> void
+AiDotNet.Models.Options.LinearSupportVectorClassifierOptions<T>.C.get -> double
+AiDotNet.Models.Options.LinearSupportVectorClassifierOptions<T>.C.set -> void
+AiDotNet.Models.Options.LinearSupportVectorClassifierOptions<T>.Loss.get -> AiDotNet.Enums.LinearSvmLoss
+AiDotNet.Models.Options.LinearSupportVectorClassifierOptions<T>.Loss.set -> void
+AiDotNet.Models.Options.LinearSupportVectorClassifierOptions<T>.L1Ratio.get -> double
+AiDotNet.Models.Options.LinearSupportVectorClassifierOptions<T>.L1Ratio.set -> void
+AiDotNet.Models.Options.LinearSupportVectorClassifierOptions<T>.MultiClass.get -> AiDotNet.Enums.LinearSvmMultiClass
+AiDotNet.Models.Options.LinearSupportVectorClassifierOptions<T>.MultiClass.set -> void
+AiDotNet.Models.Options.LinearSupportVectorClassifierOptions<T>.Tolerance.get -> double
+AiDotNet.Models.Options.LinearSupportVectorClassifierOptions<T>.Tolerance.set -> void
+AiDotNet.Models.Options.LinearSupportVectorClassifierOptions<T>.MaxIterations.get -> int
+AiDotNet.Models.Options.LinearSupportVectorClassifierOptions<T>.MaxIterations.set -> void
+AiDotNet.Models.Options.LinearSupportVectorClassifierOptions<T>.UseIntercept.get -> bool
+AiDotNet.Models.Options.LinearSupportVectorClassifierOptions<T>.UseIntercept.set -> void
+AiDotNet.Models.Options.LinearSupportVectorClassifierOptions<T>.InterceptScaling.get -> double
+AiDotNet.Models.Options.LinearSupportVectorClassifierOptions<T>.InterceptScaling.set -> void
+AiDotNet.Models.Options.LinearSupportVectorClassifierOptions<T>.ClassWeightMode.get -> AiDotNet.Enums.ClassWeightMode
+AiDotNet.Models.Options.LinearSupportVectorClassifierOptions<T>.ClassWeightMode.set -> void
+AiDotNet.Models.Options.LinearSupportVectorClassifierOptions<T>.ClassWeights.get -> System.Collections.Generic.Dictionary<double, double>?
+AiDotNet.Models.Options.LinearSupportVectorClassifierOptions<T>.ClassWeights.set -> void
+AiDotNet.Enums.LinearSvmLoss
+AiDotNet.Enums.LinearSvmLoss.SquaredHinge = 0 -> AiDotNet.Enums.LinearSvmLoss
+AiDotNet.Enums.LinearSvmLoss.Hinge = 1 -> AiDotNet.Enums.LinearSvmLoss
+AiDotNet.Enums.LinearSvmMultiClass
+AiDotNet.Enums.LinearSvmMultiClass.OneVsRest = 0 -> AiDotNet.Enums.LinearSvmMultiClass
+AiDotNet.Enums.LinearSvmMultiClass.CrammerSinger = 1 -> AiDotNet.Enums.LinearSvmMultiClass
+AiDotNet.Classification.SVM.NuSupportVectorClassifier<T>.NuSupportVectorClassifier(AiDotNet.Models.Options.SVMOptions<T>? options = null, double nu = 0.5) -> void
+override AiDotNet.Classification.SVM.SVMBase<T>.DeepCopy() -> AiDotNet.Interfaces.IFullModel<T, AiDotNet.Tensors.LinearAlgebra.Matrix<T>!, AiDotNet.Tensors.LinearAlgebra.Vector<T>!>!
+override AiDotNet.Classification.SVM.SVMBase<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
+AiDotNet.Classification.SVM.SVMBase<T>.IterationCount.get -> int?
+AiDotNet.Classification.SVM.SVMBase<T>.Converged.get -> bool?
+AiDotNet.Classification.SVM.SVMBase<T>.StopReason.get -> AiDotNet.Enums.SolverStopReason?
+AiDotNet.Classification.SVM.SVMBase<T>.StopMessage.get -> string?
+AiDotNet.Classification.SVM.SVMBase<T>.ObjectiveHistory.get -> AiDotNet.Tensors.LinearAlgebra.Vector<T>?
+AiDotNet.Classification.SVM.SVMBase<T>.TrainingEpochCallback.get -> System.Func<AiDotNet.Interfaces.TrainingProgress<T>!, bool>?
+AiDotNet.Classification.SVM.SVMBase<T>.TrainingEpochCallback.set -> void
+override AiDotNet.Classification.SVM.SupportVectorClassifier<T>.SupportsSampleWeights.get -> bool
+override AiDotNet.Classification.SVM.SupportVectorClassifier<T>.TrainWeighted(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! x, AiDotNet.Tensors.LinearAlgebra.Vector<T>! y, AiDotNet.Tensors.LinearAlgebra.Vector<T>? sampleWeights) -> void
+override AiDotNet.Classification.SVM.NuSupportVectorClassifier<T>.SupportsSampleWeights.get -> bool
+override AiDotNet.Classification.SVM.NuSupportVectorClassifier<T>.TrainWeighted(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! x, AiDotNet.Tensors.LinearAlgebra.Vector<T>! y, AiDotNet.Tensors.LinearAlgebra.Vector<T>? sampleWeights) -> void
+override AiDotNet.Classification.SVM.SupportVectorClassifier<T>.Predict(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
+AiDotNet.Models.Options.SVMOptions<T>.BreakTies.get -> bool
+AiDotNet.Models.Options.SVMOptions<T>.BreakTies.set -> void
+AiDotNet.Models.Options.SVMOptions<T>.CalibrationFolds.get -> int
+AiDotNet.Models.Options.SVMOptions<T>.CalibrationFolds.set -> void
+AiDotNet.Models.Options.SVMOptions<T>.ClassWeightMode.get -> AiDotNet.Enums.ClassWeightMode
+AiDotNet.Models.Options.SVMOptions<T>.ClassWeightMode.set -> void
+AiDotNet.Models.Options.SVMOptions<T>.ClassWeights.get -> System.Collections.Generic.Dictionary<double, double>?
+AiDotNet.Models.Options.SVMOptions<T>.ClassWeights.set -> void
+AiDotNet.Models.Options.SVMOptions<T>.CustomKernel.get -> AiDotNet.Interfaces.IKernelFunction<T>?
+AiDotNet.Models.Options.SVMOptions<T>.CustomKernel.set -> void
+AiDotNet.Models.Options.SVMOptions<T>.Validate() -> void
+*REMOVED*AiDotNet.Classification.SVM.SVMBase<T>.SVMBase(AiDotNet.Models.Options.SVMOptions<T>? options = null, AiDotNet.Interfaces.IRegularization<T, AiDotNet.Tensors.LinearAlgebra.Matrix<T>!, AiDotNet.Tensors.LinearAlgebra.Vector<T>!>? regularization = null) -> void
+*REMOVED*AiDotNet.Classification.SVM.SupportVectorClassifier<T>.SupportVectorClassifier(AiDotNet.Models.Options.SVMOptions<T>? options = null, AiDotNet.Interfaces.IRegularization<T, AiDotNet.Tensors.LinearAlgebra.Matrix<T>!, AiDotNet.Tensors.LinearAlgebra.Vector<T>!>? regularization = null) -> void
+*REMOVED*AiDotNet.Classification.SVM.LinearSupportVectorClassifier<T>.LinearSupportVectorClassifier(AiDotNet.Models.Options.SVMOptions<T>? options = null, AiDotNet.Interfaces.IRegularization<T, AiDotNet.Tensors.LinearAlgebra.Matrix<T>!, AiDotNet.Tensors.LinearAlgebra.Vector<T>!>? regularization = null) -> void
+*REMOVED*AiDotNet.Classification.SVM.NuSupportVectorClassifier<T>.NuSupportVectorClassifier(AiDotNet.Models.Options.SVMOptions<T>? options = null, AiDotNet.Interfaces.IRegularization<T, AiDotNet.Tensors.LinearAlgebra.Matrix<T>!, AiDotNet.Tensors.LinearAlgebra.Vector<T>!>? regularization = null, double nu = 0.5) -> void
+*REMOVED*override AiDotNet.Classification.SVM.SupportVectorClassifier<T>.RegisterGeneratedState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
+*REMOVED*override AiDotNet.Classification.SVM.SupportVectorClassifier<T>.RegisterGeneratedParameterComponents(AiDotNet.Models.Parameters.ParameterComponentRegistry<T>! registry) -> void
+*REMOVED*override AiDotNet.Classification.SVM.NuSupportVectorClassifier<T>.RegisterGeneratedParameterComponents(AiDotNet.Models.Parameters.ParameterComponentRegistry<T>! registry) -> void
+override AiDotNet.TextToSpeech.Vocoders.GanVocoderBase<T>.Deserialize(System.IO.Stream! source) -> void
+override AiDotNet.TextToSpeech.Vocoders.GanVocoderBase<T>.EnsureParametersReady() -> void
+AiDotNet.TextToSpeech.Classic.DeepVoice3Options.TextCleaner.get -> AiDotNet.TextToSpeech.TextCleaner
+AiDotNet.TextToSpeech.Classic.DeepVoice3Options.TextCleaner.set -> void
+AiDotNet.TextToSpeech.Classic.DeepVoice3Options.UsePronunciationDictionary.get -> bool
+AiDotNet.TextToSpeech.Classic.DeepVoice3Options.UsePronunciationDictionary.set -> void
+AiDotNet.TextToSpeech.Classic.ForwardTacotronOptions.TextPhonemizer.get -> System.Func<string!, string!>?
+AiDotNet.TextToSpeech.Classic.ForwardTacotronOptions.TextPhonemizer.set -> void
+AiDotNet.TextToSpeech.Classic.ForwardTacotronOptions.TextSymbols.get -> string![]?
+AiDotNet.TextToSpeech.Classic.ForwardTacotronOptions.TextSymbols.set -> void
+AiDotNet.TextToSpeech.Classic.GlowTTSOptions.AddBlank.get -> bool
+AiDotNet.TextToSpeech.Classic.GlowTTSOptions.AddBlank.set -> void
+AiDotNet.TextToSpeech.Classic.GlowTTSOptions.TextCleaner.get -> AiDotNet.TextToSpeech.TextCleaner
+AiDotNet.TextToSpeech.Classic.GlowTTSOptions.TextCleaner.set -> void
+AiDotNet.TextToSpeech.Classic.GlowTTSOptions.UsePronunciationDictionary.get -> bool
+AiDotNet.TextToSpeech.Classic.GlowTTSOptions.UsePronunciationDictionary.set -> void
+AiDotNet.TextToSpeech.Classic.GradTTSOptions.AddBlank.get -> bool
+AiDotNet.TextToSpeech.Classic.GradTTSOptions.AddBlank.set -> void
+AiDotNet.TextToSpeech.Classic.GradTTSOptions.TextCleaner.get -> AiDotNet.TextToSpeech.TextCleaner
+AiDotNet.TextToSpeech.Classic.GradTTSOptions.TextCleaner.set -> void
+AiDotNet.TextToSpeech.Classic.GradTTSOptions.UsePronunciationDictionary.get -> bool
+AiDotNet.TextToSpeech.Classic.GradTTSOptions.UsePronunciationDictionary.set -> void
+AiDotNet.TextToSpeech.Classic.Tacotron2Options.TextCleaner.get -> AiDotNet.TextToSpeech.TextCleaner
+AiDotNet.TextToSpeech.Classic.Tacotron2Options.TextCleaner.set -> void
+AiDotNet.TextToSpeech.Classic.Tacotron2Options.UsePronunciationDictionary.get -> bool
+AiDotNet.TextToSpeech.Classic.Tacotron2Options.UsePronunciationDictionary.set -> void
+AiDotNet.TextToSpeech.Classic.TacotronOptions.TextCleaner.get -> AiDotNet.TextToSpeech.TextCleaner
+AiDotNet.TextToSpeech.Classic.TacotronOptions.TextCleaner.set -> void
+AiDotNet.TextToSpeech.Classic.TacotronOptions.UsePronunciationDictionary.get -> bool
+AiDotNet.TextToSpeech.Classic.TacotronOptions.UsePronunciationDictionary.set -> void
+AiDotNet.TextToSpeech.Classic.TransformerTTSOptions.TextCleaner.get -> AiDotNet.TextToSpeech.TextCleaner
+AiDotNet.TextToSpeech.Classic.TransformerTTSOptions.TextCleaner.set -> void
+AiDotNet.TextToSpeech.Classic.TransformerTTSOptions.UsePronunciationDictionary.get -> bool
+AiDotNet.TextToSpeech.Classic.TransformerTTSOptions.UsePronunciationDictionary.set -> void
+AiDotNet.TextToSpeech.EndToEnd.VitsModelOptions.TextPhonemizer.get -> System.Func<string!, string!>?
+AiDotNet.TextToSpeech.EndToEnd.VitsModelOptions.TextPhonemizer.set -> void
+AiDotNet.TextToSpeech.EndToEnd.VitsModelOptions.TextSymbols.get -> string![]?
+AiDotNet.TextToSpeech.EndToEnd.VitsModelOptions.TextSymbols.set -> void
+AiDotNet.TextToSpeech.FlowDiffusion.CoMoSpeechOptions.AddBlank.get -> bool
+AiDotNet.TextToSpeech.FlowDiffusion.CoMoSpeechOptions.AddBlank.set -> void
+AiDotNet.TextToSpeech.FlowDiffusion.CoMoSpeechOptions.TextCleaner.get -> AiDotNet.TextToSpeech.TextCleaner
+AiDotNet.TextToSpeech.FlowDiffusion.CoMoSpeechOptions.TextCleaner.set -> void
+AiDotNet.TextToSpeech.FlowDiffusion.CoMoSpeechOptions.TextSymbols.get -> string![]?
+AiDotNet.TextToSpeech.FlowDiffusion.CoMoSpeechOptions.TextSymbols.set -> void
+AiDotNet.TextToSpeech.FlowDiffusion.CoMoSpeechOptions.UsePronunciationDictionary.get -> bool
+AiDotNet.TextToSpeech.FlowDiffusion.CoMoSpeechOptions.UsePronunciationDictionary.set -> void
+AiDotNet.TextToSpeech.FlowDiffusion.E2TTSOptions.TextSymbols.get -> string![]?
+AiDotNet.TextToSpeech.FlowDiffusion.E2TTSOptions.TextSymbols.set -> void
+AiDotNet.TextToSpeech.FlowDiffusion.F5TTSOptions.TextSymbols.get -> string![]?
+AiDotNet.TextToSpeech.FlowDiffusion.F5TTSOptions.TextSymbols.set -> void
+AiDotNet.TextToSpeech.FlowDiffusion.MatchaTTSOptions.TextPhonemizer.get -> System.Func<string!, string!>?
+AiDotNet.TextToSpeech.FlowDiffusion.MatchaTTSOptions.TextPhonemizer.set -> void
+AiDotNet.TextToSpeech.FlowDiffusion.MatchaTTSOptions.TextSymbols.get -> string![]?
+AiDotNet.TextToSpeech.FlowDiffusion.MatchaTTSOptions.TextSymbols.set -> void
+AiDotNet.TextToSpeech.TextCleaner
+AiDotNet.TextToSpeech.TextCleaner.Basic = 1 -> AiDotNet.TextToSpeech.TextCleaner
+AiDotNet.TextToSpeech.TextCleaner.English = 3 -> AiDotNet.TextToSpeech.TextCleaner
+AiDotNet.TextToSpeech.TextCleaner.None = 0 -> AiDotNet.TextToSpeech.TextCleaner
+AiDotNet.TextToSpeech.TextCleaner.Transliteration = 2 -> AiDotNet.TextToSpeech.TextCleaner

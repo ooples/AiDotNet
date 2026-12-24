@@ -30,6 +30,7 @@ public class ForwardTacotronPaperTests
             inputSize: 8, outputSize: MelBins) { RandomSeed = 11 },
         new ForwardTacotronOptions
         {
+            TextPhonemizer = text => text,
             MelChannels = MelBins, EmbeddingDim = 16, SeriesEmbeddingDim = 8, DurationConvDim = 8, DurationRnnDim = 4,
             PitchConvDim = 8, PitchRnnDim = 4, EnergyConvDim = 8, EnergyRnnDim = 4, DurationDropout = 0.0, PitchDropout = 0.0,
             EnergyDropout = 0.0, PrenetDim = 8, PrenetBankSize = 3, PrenetDropout = 0.0, RnnDim = 8, PostnetChannels = 8,
