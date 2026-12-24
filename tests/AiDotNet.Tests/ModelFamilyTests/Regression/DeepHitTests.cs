@@ -271,11 +271,6 @@ public class DeepHitTests : RegressionModelTestBase
     /// No shared or cause-specific layers, one risk, no ranking term, every subject an event: the network is a single
     /// linear softmax over 5 time bins trained on the bins' log-likelihood, i.e. multinomial logistic regression.
     /// </summary>
-    /// <remarks>
-    /// The chance of having no event, which the expected time counts at the end of the grid, is zero at the maximum only.
-    /// Adam approaches it slowly: with torch, 5000 epochs leave 5.6e-4 of it at a rate of 0.01, which moves the expected time
-    /// by up to 7.8e-4, and 5.7e-5 at a rate of 0.05, which moves it by up to 7.5e-5, relative.
-    /// </remarks>
     protected override IFullModel<double, Matrix<double>, Vector<double>> CreateReferenceModel(RegressionReference reference, int featureCount)
         => new DeepHit<double>(new DeepHitOptions<double>
         {
@@ -289,7 +284,7 @@ public class DeepHitTests : RegressionModelTestBase
             UseBatchNormalization = false,
             BatchSize = 100000,
             Epochs = 5000,
-            LearningRate = 0.05,
+            LearningRate = 0.01,
             EarlyStoppingPatience = null,
             Seed = 0
         });
