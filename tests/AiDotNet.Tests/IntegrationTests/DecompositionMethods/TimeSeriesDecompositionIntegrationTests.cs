@@ -64,6 +64,24 @@ public class TimeSeriesDecompositionIntegrationTests
         return new Vector<double>(data);
     }
 
+    /// <summary>
+    /// Creates a series without a fixed level, which the Beveridge-Nelson method is made for. It refuses a wave that repeats
+    /// for ever, because its far forecast never settles.
+    /// </summary>
+    private static Vector<double> CreateWanderingTimeSeries()
+    {
+        var random = new Random(5);
+        var data = new double[80];
+        double change = 0.0;
+        for (int i = 1; i < data.Length; i++)
+        {
+            change = 0.5 * change + random.NextDouble() - 0.5;
+            data[i] = data[i - 1] + 0.2 + change;
+        }
+
+        return new Vector<double>(data);
+    }
+
     #region AdditiveDecomposition Tests
 
     [Fact(Timeout = 120000)]
@@ -255,7 +273,7 @@ public class TimeSeriesDecompositionIntegrationTests
     [Fact(Timeout = 120000)]
     public async Task BeveridgeNelson_Construction_DoesNotThrow()
     {
-        var ts = CreateSimpleTimeSeries();
+        var ts = CreateWanderingTimeSeries();
         var decomp = new BeveridgeNelsonDecomposition<double>(ts);
         Assert.NotNull(decomp);
     }
@@ -263,7 +281,7 @@ public class TimeSeriesDecompositionIntegrationTests
     [Fact(Timeout = 120000)]
     public async Task BeveridgeNelson_GetComponents_ReturnsComponents()
     {
-        var ts = CreateSimpleTimeSeries();
+        var ts = CreateWanderingTimeSeries();
         var decomp = new BeveridgeNelsonDecomposition<double>(ts);
         var components = decomp.GetComponents();
         Assert.NotNull(components);
@@ -294,116 +312,6 @@ public class TimeSeriesDecompositionIntegrationTests
 
     #endregion
 
-    #region SEATSDecomposition Tests
-
-    [Fact(Timeout = 120000)]
-    public async Task SEATS_Construction_DoesNotThrow()
-    {
-        var ts = CreateSeasonalTimeSeries();
-        var decomp = new SEATSDecomposition<double>(ts);
-        Assert.NotNull(decomp);
-    }
-
-    [Fact(Timeout = 120000)]
-    public async Task SEATS_GetComponents_ReturnsComponents()
-    {
-        var ts = CreateSeasonalTimeSeries();
-        var decomp = new SEATSDecomposition<double>(ts);
-        var components = decomp.GetComponents();
-        Assert.NotNull(components);
-        Assert.True(components.Count > 0, "SEATS should produce components");
-    }
-
-    [Theory]
-    [InlineData(1)]
-    [InlineData(0)]
-    public void SEATS_CanonicalSeasonalFilter_NoSeasonalFrequencies_IsZeroNotNaN(int seasonalPeriod)
-    {
-        // With s < 2 the sum over seasonal frequencies j = 1 .. s - 1 is empty, so the filter is
-        // zero; scaling it by 1 / (s - 1) gave 0 * Infinity = NaN for s = 1.
-        var decomp = new SEATSDecomposition<double>(
-            CreateSeasonalTimeSeries(),
-            new SARIMAOptions<double> { SeasonalPeriod = seasonalPeriod },
-            SEATSAlgorithmType.Canonical);
-        var model = decomp.CreateSarimaModel();
-        var design = typeof(SEATSDecomposition<double>).GetMethod(
-            "DesignCanonicalSeasonalFilter",
-            System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
-        Assert.NotNull(design);
-
-        var filter = Assert.IsType<Vector<double>>(design.Invoke(decomp, new object[] { model }));
-
-        Assert.True(filter.Length > 0);
-        for (int i = 0; i < filter.Length; i++)
-        {
-            Assert.Equal(0.0, filter[i]);
-        }
-
-        // A series with no seasonal frequencies decomposes into trend and irregular only.
-        var seasonal = decomp.GetComponentAsVector(DecompositionComponentType.Seasonal);
-        for (int i = 0; i < seasonal.Length; i++)
-        {
-            Assert.Equal(0.0, seasonal[i]);
-        }
-    }
-
-    [Fact]
-    public void SEATS_ApplyFilter_EmptyFilter_ReturnsZeroSignalOfSameLength()
-    {
-        // A Burman seasonal filter has length 0 when the seasonal period is 0; filtering with it
-        // must give a zero component of the signal length instead of a Conv1D shape error.
-        var decomp = new SEATSDecomposition<double>(CreateSeasonalTimeSeries());
-        var apply = typeof(SEATSDecomposition<double>).GetMethod(
-            "ApplyFilter",
-            System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
-        Assert.NotNull(apply);
-        var signal = new Vector<double>(new[] { 1.0, 2.0, 3.0, 4.0 });
-
-        var filtered = Assert.IsType<Vector<double>>(apply.Invoke(decomp, new object[] { signal, new Vector<double>(0) }));
-
-        Assert.Equal(4, filtered.Length);
-        for (int i = 0; i < filtered.Length; i++)
-        {
-            Assert.Equal(0.0, filtered[i]);
-        }
-    }
-
-    #endregion
-
-    #region X11Decomposition Tests
-
-    [Theory]
-    [InlineData(0)]
-    [InlineData(11)]
-    public void X11_SeriesShorterThanOneSeasonalPeriod_ThrowsArgumentException(int length)
-    {
-        // Seasonal normalisation needs one full cycle; a partial cycle must be rejected up front.
-        var ts = new Vector<double>(Enumerable.Range(0, length).Select(i => 1.0 + i).ToArray());
-
-        var ex = Assert.Throws<ArgumentException>(() => new X11Decomposition<double>(ts, seasonalPeriod: 12));
-        Assert.Equal("timeSeries", ex.ParamName);
-    }
-
-    [Fact(Timeout = 120000)]
-    public async Task X11_Construction_DoesNotThrow()
-    {
-        var ts = CreateSeasonalTimeSeries();
-        var decomp = new X11Decomposition<double>(ts, seasonalPeriod: 12);
-        Assert.NotNull(decomp);
-    }
-
-    [Fact(Timeout = 120000)]
-    public async Task X11_GetComponents_ReturnsComponents()
-    {
-        var ts = CreateSeasonalTimeSeries();
-        var decomp = new X11Decomposition<double>(ts, seasonalPeriod: 12);
-        var components = decomp.GetComponents();
-        Assert.NotNull(components);
-        Assert.True(components.Count > 0, "X11 should produce components");
-    }
-
-    #endregion
-
     #region Cross-Decomposition Tests
 
     [Fact(Timeout = 120000)]
@@ -419,7 +327,7 @@ public class TimeSeriesDecompositionIntegrationTests
             new HodrickPrescottDecomposition<double>(ts),
             new WaveletDecomposition<double>(ts, new WaveletDecompositionOptions<double> { Levels = 2 }),
             new EMDDecomposition<double>(ts, new EMDDecompositionOptions<double> { MaxImf = 3 }),
-            new X11Decomposition<double>(ts, seasonalPeriod: 12),
+            new X11Decomposition<double>(posTs),
         };
 
         foreach (var decomp in decompositions)

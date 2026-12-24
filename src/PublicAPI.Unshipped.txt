@@ -31697,3 +31697,80 @@ AiDotNet.Models.Options.HodrickPrescottDecompositionOptions<T>.Algorithm.get -> 
 AiDotNet.Models.Options.HodrickPrescottDecompositionOptions<T>.Algorithm.set -> void
 AiDotNet.Enums.AlgorithmTypes.HodrickPrescottAlgorithmType.TwoSided = 0 -> AiDotNet.Enums.AlgorithmTypes.HodrickPrescottAlgorithmType
 AiDotNet.Enums.AlgorithmTypes.HodrickPrescottAlgorithmType.OneSided = 1 -> AiDotNet.Enums.AlgorithmTypes.HodrickPrescottAlgorithmType
+*REMOVED*AiDotNet.DecompositionMethods.TimeSeriesDecomposition.BeveridgeNelsonDecomposition<T>.BeveridgeNelsonDecomposition(AiDotNet.Tensors.LinearAlgebra.Vector<T>! timeSeries, AiDotNet.Enums.AlgorithmTypes.BeveridgeNelsonAlgorithmType algorithm = AiDotNet.Enums.AlgorithmTypes.BeveridgeNelsonAlgorithmType.Standard, AiDotNet.Models.Options.ARIMAOptions<T>? arimaOptions = null, int forecastHorizon = 100, AiDotNet.Tensors.LinearAlgebra.Matrix<T>? multivariateSeries = null) -> void
+AiDotNet.DecompositionMethods.TimeSeriesDecomposition.BeveridgeNelsonDecomposition<T>.BeveridgeNelsonDecomposition(AiDotNet.Tensors.LinearAlgebra.Vector<T>! timeSeries, AiDotNet.Models.Options.BeveridgeNelsonDecompositionOptions<T>? options = null) -> void
+AiDotNet.DecompositionMethods.TimeSeriesDecomposition.BeveridgeNelsonDecomposition<T>.MultivariateTrend.get -> AiDotNet.Tensors.LinearAlgebra.Matrix<T>!
+AiDotNet.DecompositionMethods.TimeSeriesDecomposition.BeveridgeNelsonDecomposition<T>.MultivariateCycle.get -> AiDotNet.Tensors.LinearAlgebra.Matrix<T>!
+AiDotNet.Models.Options.BeveridgeNelsonDecompositionOptions<T>
+AiDotNet.Models.Options.BeveridgeNelsonDecompositionOptions<T>.BeveridgeNelsonDecompositionOptions() -> void
+AiDotNet.Models.Options.BeveridgeNelsonDecompositionOptions<T>.BeveridgeNelsonDecompositionOptions(AiDotNet.Models.Options.BeveridgeNelsonDecompositionOptions<T>! other) -> void
+virtual AiDotNet.Models.Options.BeveridgeNelsonDecompositionOptions<T>.Validate() -> void
+AiDotNet.Models.Options.BeveridgeNelsonDecompositionOptions<T>.Algorithm.get -> AiDotNet.Enums.AlgorithmTypes.BeveridgeNelsonAlgorithmType
+AiDotNet.Models.Options.BeveridgeNelsonDecompositionOptions<T>.Algorithm.set -> void
+AiDotNet.Models.Options.BeveridgeNelsonDecompositionOptions<T>.ArimaOptions.get -> AiDotNet.Models.Options.ARIMAOptions<T>?
+AiDotNet.Models.Options.BeveridgeNelsonDecompositionOptions<T>.ArimaOptions.set -> void
+AiDotNet.Models.Options.BeveridgeNelsonDecompositionOptions<T>.MultivariateSeries.get -> AiDotNet.Tensors.LinearAlgebra.Matrix<T>?
+AiDotNet.Models.Options.BeveridgeNelsonDecompositionOptions<T>.MultivariateSeries.set -> void
+*REMOVED*AiDotNet.DecompositionMethods.TimeSeriesDecomposition.X11Decomposition<T>.X11Decomposition(AiDotNet.Tensors.LinearAlgebra.Vector<T>! timeSeries, int seasonalPeriod = 12, int trendCycleMovingAverageWindow = 13, AiDotNet.Enums.AlgorithmTypes.X11AlgorithmType algorithmType = AiDotNet.Enums.AlgorithmTypes.X11AlgorithmType.Standard) -> void
+*REMOVED*AiDotNet.Enums.AlgorithmTypes.X11AlgorithmType.Standard = 0 -> AiDotNet.Enums.AlgorithmTypes.X11AlgorithmType
+AiDotNet.DecompositionMethods.TimeSeriesDecomposition.X11Decomposition<T>.X11Decomposition(AiDotNet.Tensors.LinearAlgebra.Vector<T>! timeSeries, AiDotNet.Models.Options.X11DecompositionOptions<T>? options = null) -> void
+AiDotNet.DecompositionMethods.TimeSeriesDecomposition.X11Decomposition<T>.SeasonallyAdjusted.get -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
+AiDotNet.Enums.AlgorithmTypes.X11AlgorithmType.AdditiveAdjustment = 0 -> AiDotNet.Enums.AlgorithmTypes.X11AlgorithmType
+AiDotNet.Enums.AlgorithmTypes.X11AlgorithmType.Auto = 3 -> AiDotNet.Enums.AlgorithmTypes.X11AlgorithmType
+AiDotNet.Enums.AlgorithmTypes.X11SeasonalFilter
+AiDotNet.Models.Options.X11DecompositionOptions<T>
+AiDotNet.Models.Options.X11DecompositionOptions<T>.X11DecompositionOptions() -> void
+AiDotNet.Models.Options.X11DecompositionOptions<T>.X11DecompositionOptions(AiDotNet.Models.Options.X11DecompositionOptions<T>! other) -> void
+virtual AiDotNet.Models.Options.X11DecompositionOptions<T>.Validate() -> void
+AiDotNet.Enums.AlgorithmTypes.X11SeasonalFilter.Auto = 0 -> AiDotNet.Enums.AlgorithmTypes.X11SeasonalFilter
+AiDotNet.Enums.AlgorithmTypes.X11SeasonalFilter.S3x1 = 1 -> AiDotNet.Enums.AlgorithmTypes.X11SeasonalFilter
+AiDotNet.Enums.AlgorithmTypes.X11SeasonalFilter.S3x3 = 2 -> AiDotNet.Enums.AlgorithmTypes.X11SeasonalFilter
+AiDotNet.Enums.AlgorithmTypes.X11SeasonalFilter.S3x5 = 3 -> AiDotNet.Enums.AlgorithmTypes.X11SeasonalFilter
+AiDotNet.Enums.AlgorithmTypes.X11SeasonalFilter.S3x9 = 4 -> AiDotNet.Enums.AlgorithmTypes.X11SeasonalFilter
+AiDotNet.Enums.AlgorithmTypes.X11SeasonalFilter.S3x15 = 5 -> AiDotNet.Enums.AlgorithmTypes.X11SeasonalFilter
+AiDotNet.Enums.AlgorithmTypes.X11SeasonalFilter.Stable = 6 -> AiDotNet.Enums.AlgorithmTypes.X11SeasonalFilter
+AiDotNet.Models.Options.X11DecompositionOptions<T>.SeasonalPeriod.get -> int
+AiDotNet.Models.Options.X11DecompositionOptions<T>.SeasonalPeriod.set -> void
+AiDotNet.Models.Options.X11DecompositionOptions<T>.AlgorithmType.get -> AiDotNet.Enums.AlgorithmTypes.X11AlgorithmType
+AiDotNet.Models.Options.X11DecompositionOptions<T>.AlgorithmType.set -> void
+AiDotNet.Models.Options.X11DecompositionOptions<T>.TrendWindow.get -> int?
+AiDotNet.Models.Options.X11DecompositionOptions<T>.TrendWindow.set -> void
+AiDotNet.Models.Options.X11DecompositionOptions<T>.SeasonalFilter.get -> AiDotNet.Enums.AlgorithmTypes.X11SeasonalFilter
+AiDotNet.Models.Options.X11DecompositionOptions<T>.SeasonalFilter.set -> void
+AiDotNet.Models.Options.X11DecompositionOptions<T>.LowerSigma.get -> double
+AiDotNet.Models.Options.X11DecompositionOptions<T>.LowerSigma.set -> void
+AiDotNet.Models.Options.X11DecompositionOptions<T>.UpperSigma.get -> double
+AiDotNet.Models.Options.X11DecompositionOptions<T>.UpperSigma.set -> void
+AiDotNet.Models.Options.X11DecompositionOptions<T>.CarryOverTrendEndRatio.get -> bool
+AiDotNet.Models.Options.X11DecompositionOptions<T>.CarryOverTrendEndRatio.set -> void
+AiDotNet.Models.Options.X11DecompositionOptions<T>.LogAdditiveBiasCorrection.get -> bool
+AiDotNet.Models.Options.X11DecompositionOptions<T>.LogAdditiveBiasCorrection.set -> void
+AiDotNet.Models.Options.X11DecompositionOptions<T>.FirstSeason.get -> int
+AiDotNet.Models.Options.X11DecompositionOptions<T>.FirstSeason.set -> void
+*REMOVED*AiDotNet.DecompositionMethods.TimeSeriesDecomposition.SEATSDecomposition<T>.SEATSDecomposition(AiDotNet.Tensors.LinearAlgebra.Vector<T>! timeSeries, AiDotNet.Models.Options.SARIMAOptions<T>? sarimaOptions = null, AiDotNet.Enums.AlgorithmTypes.SEATSAlgorithmType algorithm = AiDotNet.Enums.AlgorithmTypes.SEATSAlgorithmType.Standard, int forecastHorizon = 10) -> void
+*REMOVED*AiDotNet.Enums.AlgorithmTypes.SEATSAlgorithmType
+*REMOVED*AiDotNet.Enums.AlgorithmTypes.SEATSAlgorithmType.Burman = 2 -> AiDotNet.Enums.AlgorithmTypes.SEATSAlgorithmType
+*REMOVED*AiDotNet.Enums.AlgorithmTypes.SEATSAlgorithmType.Canonical = 1 -> AiDotNet.Enums.AlgorithmTypes.SEATSAlgorithmType
+*REMOVED*AiDotNet.Enums.AlgorithmTypes.SEATSAlgorithmType.Standard = 0 -> AiDotNet.Enums.AlgorithmTypes.SEATSAlgorithmType
+AiDotNet.DecompositionMethods.TimeSeriesDecomposition.SEATSDecomposition<T>.SEATSDecomposition(AiDotNet.Tensors.LinearAlgebra.Vector<T>! timeSeries, AiDotNet.Models.Options.SEATSDecompositionOptions<T>? options = null) -> void
+AiDotNet.DecompositionMethods.TimeSeriesDecomposition.SEATSDecomposition<T>.SeasonallyAdjusted.get -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
+AiDotNet.DecompositionMethods.TimeSeriesDecomposition.SEATSDecomposition<T>.GetForecast(AiDotNet.Enums.DecompositionComponentType componentType) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
+AiDotNet.Enums.DecompositionComponentType.Transitory = 7 -> AiDotNet.Enums.DecompositionComponentType
+AiDotNet.Enums.AlgorithmTypes.SEATSTransformation
+AiDotNet.Enums.AlgorithmTypes.SEATSTransformation.None = 0 -> AiDotNet.Enums.AlgorithmTypes.SEATSTransformation
+AiDotNet.Enums.AlgorithmTypes.SEATSTransformation.Log = 1 -> AiDotNet.Enums.AlgorithmTypes.SEATSTransformation
+AiDotNet.Enums.AlgorithmTypes.SEATSTransformation.Auto = 2 -> AiDotNet.Enums.AlgorithmTypes.SEATSTransformation
+AiDotNet.Models.Options.SEATSDecompositionOptions<T>
+AiDotNet.Models.Options.SEATSDecompositionOptions<T>.SEATSDecompositionOptions() -> void
+AiDotNet.Models.Options.SEATSDecompositionOptions<T>.SEATSDecompositionOptions(AiDotNet.Models.Options.SEATSDecompositionOptions<T>! other) -> void
+virtual AiDotNet.Models.Options.SEATSDecompositionOptions<T>.Validate() -> void
+AiDotNet.Models.Options.SEATSDecompositionOptions<T>.SarimaOptions.get -> AiDotNet.Models.Options.SARIMAOptions<T>?
+AiDotNet.Models.Options.SEATSDecompositionOptions<T>.SarimaOptions.set -> void
+AiDotNet.Models.Options.SEATSDecompositionOptions<T>.Transformation.get -> AiDotNet.Enums.AlgorithmTypes.SEATSTransformation
+AiDotNet.Models.Options.SEATSDecompositionOptions<T>.Transformation.set -> void
+AiDotNet.Models.Options.SEATSDecompositionOptions<T>.ForecastHorizon.get -> int
+AiDotNet.Models.Options.SEATSDecompositionOptions<T>.ForecastHorizon.set -> void
+AiDotNet.Models.Options.SEATSDecompositionOptions<T>.RootLimit.get -> double
+AiDotNet.Models.Options.SEATSDecompositionOptions<T>.RootLimit.set -> void
+AiDotNet.Models.Options.SEATSDecompositionOptions<T>.SeasonalFrequencyTolerance.get -> double
+AiDotNet.Models.Options.SEATSDecompositionOptions<T>.SeasonalFrequencyTolerance.set -> void

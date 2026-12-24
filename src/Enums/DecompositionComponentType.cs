@@ -171,5 +171,20 @@ public enum DecompositionComponentType
     /// This approach is more advanced but can reveal patterns that traditional decomposition methods might miss.
     /// </para>
     /// </remarks>
-    IMF
+    IMF,
+
+    /// <summary>
+    /// The transitory component: movements that last a little longer than noise, but belong neither to the trend nor to the season.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// Only SEATS gives it, and only for some ARIMA models. It isn't the business cycle, which the Hodrick-Prescott filter calls
+    /// <see cref="Cycle"/>. Together with the irregular component it is what trend and season leave.
+    /// </para>
+    /// <para>
+    /// <b>For Beginners:</b> A strike or a cold month can push sales for a few months before things are back to normal. That is
+    /// neither pure chance nor a new trend.
+    /// </para>
+    /// </remarks>
+    Transitory
 }

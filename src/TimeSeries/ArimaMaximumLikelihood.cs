@@ -784,6 +784,34 @@ internal static class ArimaMaximumLikelihood
     }
 
     /// <summary>
+    /// For every value of <paramref name="w"/>, the sum of the forecasts of all later values made at that time, each less the
+    /// mean. Returns null where <see cref="Forecast"/> does.
+    /// </summary>
+    /// <remarks>
+    /// In the filter's form of the model the elements of the state add up to the sum of all forecasts times 1 - Î£ Ï†: one step
+    /// forward lowers their total by that share of the forecast.
+    /// </remarks>
+    internal static double[]? SumsAhead(ArmaFit fit, double[] w)
+    {
+        var (a, b) = Dense(fit);
+        double arSum = a.Sum();
+        if (Math.Abs(1.0 - arSum) < 1e-10) return null;
+        var totals = new double[w.Length];
+        if (RunFilter(a, b, w, fit.Constant / (1.0 - arSum), withOnes: false, CancellationToken.None, null, null, null, null, totals) is null) return null;
+
+        // Every phase goes on from its own last state.
+        int phases = Reduce(a, b).Period;
+        var sums = new double[w.Length];
+        for (int t = 0; t < w.Length; t++)
+        {
+            for (int back = 0; back < phases && back <= t; back++) sums[t] += totals[t - back];
+            sums[t] /= 1.0 - arSum;
+        }
+
+        return sums;
+    }
+
+    /// <summary>
     /// The one-step prediction of every value of <paramref name="w"/> from the values before it, from the same
     /// Kalman filter <see cref="Forecast"/> continues: the first is the stationary mean, each later one the filtered
     /// state before that value is observed. So the prediction of <c>w[t]</c> equals the one-step forecast from the
@@ -885,12 +913,12 @@ internal static class ArimaMaximumLikelihood
 
     // Filters x - level (and, with withOnes, a column of ones sharing the gains) through the exact filter of the
     // recursion (a, b), phase by phase (see Reduce). Fills the innovations, their variances and the one-step
-    // predictions of x - level where arrays are given, and returns the filtered phases for forecasting; null when the
+    // predictions of x - level where arrays are given (and the total of each phase's state after every value), and returns the filtered phases for forecasting; null when the
     // filter cannot run (no stationary distribution, or a state larger than MaxStateDimension, which is checked before
     // anything is allocated).
     private static PhaseStates? RunFilter(
         double[] a, double[] b, double[] x, double level, bool withOnes, CancellationToken cancellationToken,
-        double[]? innovations, double[]? onesInnovations, double[]? variances, double[]? predictions)
+        double[]? innovations, double[]? onesInnovations, double[]? variances, double[]? predictions, double[]? stateTotals = null)
     {
         var (g, ra, rb) = Reduce(a, b);
         int dimension = Math.Max(Math.Max(ra.Length, rb.Length + 1), 1);
@@ -919,6 +947,7 @@ internal static class ArimaMaximumLikelihood
                 if (innovations is not null) innovations[t] = v;
                 if (onesInnovations is not null) onesInnovations[t] = v1;
                 if (variances is not null) variances[t] = f;
+                if (stateTotals is not null) stateTotals[t] = state.Sum();
             }
 
             phases.Filters[phase] = filter;

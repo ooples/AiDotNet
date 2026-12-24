@@ -181,6 +181,11 @@ generated series and their components by statsmodels `seasonal_decompose` and `S
 PyWavelets 1.10.0.
 `hodrick_prescott.py` writes `hodrick_prescott.json` for `HodrickPrescottDecompositionTests`, with numpy 2.5.5 and
 statsmodels 0.15.0.
+`beveridge_nelson.py` writes `beveridge_nelson.json` for `BeveridgeNelsonDecompositionTests`, with the same versions and
+scipy 1.18.1.
+`x11.py` writes `x11.json` for `X11DecompositionTests`, with numpy 2.5.5 and the Census Bureau's program X-13ARIMA-SEATS 1.1
+build 62, whose path it reads from the environment variable `X13AS`.
+`seats.py` writes `seats.json` for `SEATSDecompositionTests` with the same program.
 `emd.py` writes `emd.json` for `EMDDecompositionTests`, with numpy 2.5.5, scipy 1.18.1 and EMD-signal 1.10.16.
 
 ## Scalers saved by a published release

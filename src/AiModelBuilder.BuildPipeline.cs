@@ -2558,8 +2558,15 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             return values is not null && multiplicative ? Array.ConvertAll(values, Math.Log) : values;
         }
 
+        // SEATS keeps short-lived movements apart from the noise; the residual here is all that trend and season leave.
+        double[]? residual = Part(DecompositionComponentType.Residual, DecompositionComponentType.Irregular);
+        if (residual is not null && Part(DecompositionComponentType.Transitory) is { } transitory)
+        {
+            residual = residual.Zip(transitory, (a, b) => a + b).ToArray();
+        }
+
         return (Part(DecompositionComponentType.Trend, DecompositionComponentType.TrendCycle), Part(DecompositionComponentType.Seasonal),
-            Part(DecompositionComponentType.Residual, DecompositionComponentType.Irregular), multiplicative);
+            residual, multiplicative);
     }
 
     private static double[]? GetComponentArray(

@@ -1,368 +1,289 @@
 using AiDotNet.Attributes;
 using AiDotNet.Enums;
+using AiDotNet.TimeSeries;
 
 namespace AiDotNet.DecompositionMethods.TimeSeriesDecomposition;
 
 /// <summary>
-/// Implements the Beveridge-Nelson decomposition method for time series analysis.
+/// Splits a time series that wanders without a fixed level into a permanent and a passing part, after Beveridge and Nelson.
 /// </summary>
-/// <typeparam name="T">The numeric type used for calculations (e.g., double, float)</typeparam>
+/// <typeparam name="T">The numeric type used for calculations.</typeparam>
 /// <remarks>
-/// <b>For Beginners:</b> The Beveridge-Nelson decomposition separates a time series into two components:
-/// 1. A permanent component (trend) - the long-term path the data would follow if there were no temporary fluctuations
-/// 2. A temporary component (cycle) - short-term fluctuations that eventually fade away
-/// 
-/// This is useful for understanding which changes in your data (like stock prices or economic indicators)
-/// are likely to persist versus which are temporary fluctuations.
+/// <para>
+/// A model of the changes from one time to the next is fitted. The trend at a time is the forecast for the far future that the
+/// model makes at that time, less the average growth until then. The cycle is the rest, so the two add up to the series. The
+/// trend uses only the past, apart from the coefficients of the model. The far future is summed exactly, not step by step.
+/// </para>
+/// <para>
+/// <b>For Beginners:</b> Some changes of a series stay, others fade away. The trend holds the changes that stay. The cycle shows
+/// how far the series is above or below the level it is heading for.
+/// </para>
 /// </remarks>
 [ModelDomain(ModelDomain.MachineLearning)]
 [ModelDomain(ModelDomain.TimeSeries)]
+[ModelDomain(ModelDomain.Finance)]
 [ModelCategory(ModelCategory.TimeSeriesModel)]
 [ModelCategory(ModelCategory.Statistical)]
 [ModelTask(ModelTask.DimensionalityReduction)]
 [ModelComplexity(ModelComplexity.Medium)]
 [ModelInput(typeof(Vector<>), typeof(Vector<>))]
 [ResearchPaper("A New Approach to Decomposition of Economic Time Series into Permanent and Transitory Components", "https://doi.org/10.1016/0304-3932(81)90040-4", Year = 1981, Authors = "Stephen Beveridge, Charles R. Nelson")]
-public partial class BeveridgeNelsonDecomposition<T> : TimeSeriesDecompositionBase<T>
+public class BeveridgeNelsonDecomposition<T> : TimeSeriesDecompositionBase<T>
 {
-    private readonly BeveridgeNelsonAlgorithmType _algorithm;
-    private readonly ARIMAOptions<T> _arimaOptions;
-    private readonly int _forecastHorizon;
-    [AiDotNet.Attributes.TrainableParameter]
-    private readonly Matrix<T> _multivariateSeries;
+    private readonly BeveridgeNelsonDecompositionOptions<T> _options;
 
     /// <summary>
-    /// Initializes a new instance of the Beveridge-Nelson decomposition.
+    /// Decomposes a series.
     /// </summary>
-    /// <param name="timeSeries">The time series data to decompose</param>
-    /// <param name="algorithm">The algorithm type to use for decomposition</param>
-    /// <param name="arimaOptions">Options for the ARIMA model if using ARIMA-based decomposition</param>
-    /// <param name="forecastHorizon">Number of periods to forecast for trend calculation</param>
-    /// <param name="multivariateSeries">Additional time series data for multivariate decomposition</param>
+    /// <param name="timeSeries">The series, without a missing value.</param>
+    /// <param name="options">The settings. Null uses the defaults.</param>
+    /// <exception cref="ArgumentException">A setting does not fit the series, a value is missing or infinite, or the changes of the
+    /// series do not settle around an average, so that there is no forecast for the far future.</exception>
     /// <remarks>
-    /// <b>For Beginners:</b> This constructor sets up the decomposition with your time series data.
-    /// - Standard algorithm: Simple approach that works well for most cases
-    /// - ARIMA algorithm: More advanced approach that can handle more complex patterns
-    /// - Multivariate algorithm: Used when you have multiple related time series
+    /// <para><b>For Beginners:</b> The decomposition is ready when the object is created. Read the trend and the cycle with
+    /// <see cref="TimeSeriesDecompositionBase{T}.GetComponentAsVector"/>. Remove a regular season from the series first.</para>
     /// </remarks>
-    public BeveridgeNelsonDecomposition(Vector<T> timeSeries,
-        BeveridgeNelsonAlgorithmType algorithm = BeveridgeNelsonAlgorithmType.Standard,
-        ARIMAOptions<T>? arimaOptions = null,
-        int forecastHorizon = 100,
-        Matrix<T>? multivariateSeries = null)
+    public BeveridgeNelsonDecomposition(Vector<T> timeSeries, BeveridgeNelsonDecompositionOptions<T>? options = null)
         : base(timeSeries)
     {
-        _algorithm = algorithm;
-        _arimaOptions = arimaOptions ?? new ARIMAOptions<T> { P = 1, D = 1, Q = 1 };
-        _forecastHorizon = forecastHorizon;
-        _multivariateSeries = multivariateSeries ?? new Matrix<T>(TimeSeries.Length, 1);
-        DecomposeInternal();
+        _options = options is null ? new BeveridgeNelsonDecompositionOptions<T>() : new BeveridgeNelsonDecompositionOptions<T>(options);
+        _options.Validate();
+        MultivariateTrend = MultivariateCycle = new Matrix<T>(0, 0);
+        Decompose();
     }
 
-    /// <summary>
-    /// Performs the decomposition based on the selected algorithm.
-    /// </summary>
-    /// <remarks>
-    /// This method selects and executes the appropriate decomposition algorithm.
-    /// </remarks>
-    protected override void Decompose() => DecomposeInternal();
+    // The other series of the multivariate variant belong to the times of the configured series, so another length is refused.
+    internal override ITimeSeriesDecomposition<T> OnSeries(Vector<T> series) => new BeveridgeNelsonDecomposition<T>(series, _options);
 
-    private void DecomposeInternal()
+    /// <summary>
+    /// Gets the permanent parts of all series, for the multivariate variant.
+    /// </summary>
+    /// <value>One row for each time. The first column belongs to the main series, the others to
+    /// <see cref="BeveridgeNelsonDecompositionOptions{T}.MultivariateSeries"/>. Empty for the other variants.</value>
+    /// <remarks>
+    /// <para><b>For Beginners:</b> Each column is the level that one of the series is heading for.</para>
+    /// </remarks>
+    public Matrix<T> MultivariateTrend { get; private set; }
+
+    /// <summary>
+    /// Gets the passing parts of all series, for the multivariate variant.
+    /// </summary>
+    /// <value>Arranged as <see cref="MultivariateTrend"/>; the two add up to the series. Empty for the other variants.</value>
+    /// <remarks>
+    /// <para><b>For Beginners:</b> Each column shows how far one of the series is from the level it is heading for.</para>
+    /// </remarks>
+    public Matrix<T> MultivariateCycle { get; private set; }
+
+    /// <inheritdoc/>
+    protected override void Decompose()
     {
-        switch (_algorithm)
+        double[] series = CompleteSeries(0);
+        double[] cycle;
+        if (_options.Algorithm == BeveridgeNelsonAlgorithmType.Multivariate)
         {
-            case BeveridgeNelsonAlgorithmType.Standard:
-                DecomposeStandard();
-                break;
-            case BeveridgeNelsonAlgorithmType.ARIMA:
-                DecomposeARIMA();
-                break;
-            case BeveridgeNelsonAlgorithmType.Multivariate:
-                DecomposeMultivariate();
-                break;
-            default:
-                throw new ArgumentOutOfRangeException(nameof(_algorithm), _algorithm, $"Beveridge-Nelson decomposition algorithm {_algorithm} is not supported.");
+            double[][] all = AllSeries(series);
+            double[][] cycles = AutoregressiveCycles(all);
+            MultivariateTrend = Columns(all.Select((values, c) => Less(values, cycles[c])));
+            MultivariateCycle = Columns(cycles);
+            cycle = cycles[0];
         }
-    }
-
-    /// <summary>
-    /// Performs the standard Beveridge-Nelson decomposition.
-    /// </summary>
-    /// <remarks>
-    /// <b>For Beginners:</b> This method uses a straightforward approach to separate your data into:
-    /// - Trend: The long-term direction your data is moving
-    /// - Cycle: Short-term ups and downs around the trend
-    /// </remarks>
-    private void DecomposeStandard()
-    {
-        // Implement standard Beveridge-Nelson decomposition
-        Vector<T> trend = CalculateStandardTrend();
-        Vector<T> cycle = CalculateStandardCycle(trend);
-
-        AddComponent(DecompositionComponentType.Trend, trend);
-        AddComponent(DecompositionComponentType.Cycle, cycle);
-    }
-
-    /// <summary>
-    /// Performs the ARIMA-based Beveridge-Nelson decomposition.
-    /// </summary>
-    /// <remarks>
-    /// <b>For Beginners:</b> This method uses a more sophisticated statistical model (ARIMA) to:
-    /// 1. Learn patterns in your data (like how values depend on previous values)
-    /// 2. Use these patterns to separate the permanent trend from temporary fluctuations
-    /// 
-    /// ARIMA stands for "AutoRegressive Integrated Moving Average" - it's a powerful
-    /// forecasting method that can capture complex patterns in time series data.
-    /// </remarks>
-    private void DecomposeARIMA()
-    {
-        // Implement ARIMA-based Beveridge-Nelson decomposition
-        var arimaModel = new ARIMAModel<T>(_arimaOptions);
-        arimaModel.Train(new Matrix<T>(TimeSeries.Length, 1), TimeSeries);
-
-        Vector<T> trend = CalculateARIMATrend(arimaModel);
-        Vector<T> cycle = CalculateARIMACycle(trend);
-
-        AddComponent(DecompositionComponentType.Trend, trend);
-        AddComponent(DecompositionComponentType.Cycle, cycle);
-    }
-
-    /// <summary>
-    /// Performs the multivariate Beveridge-Nelson decomposition.
-    /// </summary>
-    /// <remarks>
-    /// <b>For Beginners:</b> This method is used when you have multiple related time series.
-    /// For example, if you're analyzing both unemployment rates and GDP growth,
-    /// this method can find connections between them and provide a more accurate
-    /// decomposition by considering how they influence each other.
-    /// 
-    /// It uses a Vector AutoRegression (VAR) model, which is like ARIMA but for
-    /// multiple time series at once.
-    /// </remarks>
-    private void DecomposeMultivariate()
-    {
-        int n = _multivariateSeries.Rows;
-        int m = _multivariateSeries.Columns;
-
-        // Step 1: Estimate VAR model
-        var varOptions = new VARModelOptions<T> { Lag = 1, OutputDimension = m }; // Assuming first-order VAR
-        var varModel = new VectorAutoRegressionModel<T>(varOptions);
-        varModel.Train(_multivariateSeries, Vector<T>.Empty()); // Passing an empty vector as y since it's not used in VAR
-
-        // Step 2: Calculate long-run impact matrix
-        Matrix<T> longRunImpact = CalculateLongRunImpactMatrix(varModel, varOptions);
-
-        // Step 3: Calculate permanent component
-        Matrix<T> permanent = new Matrix<T>(n, m);
-        for (int i = 0; i < n; i++)
+        else
         {
-            Vector<T> cumSum = new Vector<T>(m);
-            for (int j = 0; j <= i; j++)
+            cycle = _options.Algorithm == BeveridgeNelsonAlgorithmType.ARIMA ? ArimaCycle(series) : AutoregressiveCycles(new[] { series })[0];
+        }
+
+        AddComponent(DecompositionComponentType.Trend, ArimaEstimation.ToVector<T>(Less(series, cycle)));
+        AddComponent(DecompositionComponentType.Cycle, ArimaEstimation.ToVector<T>(cycle));
+    }
+
+    private double[][] AllSeries(double[] series)
+    {
+        Matrix<T> others = _options.MultivariateSeries ?? throw new InvalidOperationException("The multivariate variant has no other series.");
+        if (others.Rows != series.Length || others.Columns == 0)
+        {
+            throw new ArgumentException($"MultivariateSeries must have one row for each of the {series.Length} observations and at least one column, but is {others.Rows} x {others.Columns}.");
+        }
+
+        double[][] all = new[] { series }.Concat(Enumerable.Range(0, others.Columns).Select(c => ArimaEstimation.ToDoubles(others.GetColumn(c)))).ToArray();
+        if (all.Any(values => values.Any(v => double.IsNaN(v) || double.IsInfinity(v))))
+        {
+            throw new ArgumentException("MultivariateSeries has a missing or infinite value.");
+        }
+
+        return all;
+    }
+
+    private static Matrix<T> Columns(IEnumerable<double[]> columns) => Matrix<T>.FromColumns(columns.Select(ArimaEstimation.ToVector<T>).ToArray());
+
+    private static double[] Less(double[] a, double[] b) => a.Zip(b, (x, y) => x - y).ToArray();
+
+    /// <summary>Whether the changes differ only by the rounding of the series, so that nothing passes.</summary>
+    private static bool GrowsEvenly(double[] series, double[] changes)
+        => changes.Length == 0 || changes.Max() - changes.Min() <= 1e-15 * series.Max(Math.Abs) * 4;
+
+    /// <summary>The cycle under an ARIMA model fitted by exact maximum likelihood.</summary>
+    private double[] ArimaCycle(double[] series)
+    {
+        ARIMAOptions<T> o = _options.ArimaOptions ?? new ARIMAOptions<T>();
+        double[] changes = ArimaEstimation.Difference(series, 1);
+        if (GrowsEvenly(series, changes)) return new double[series.Length];
+        (int period, _, _) = ArimaEstimation.ResolveOrders(series, o.SeasonalPeriod, o.AutoDetectSeasonality, 1, false, 0, false);
+        int needed = o.P + o.Q + (period >= 2 ? period * Math.Max(o.SeasonalP, o.SeasonalQ) : 0) + 3;
+        if (series.Length < needed)
+        {
+            throw new ArgumentException($"The ARIMA model needs at least {needed} observations, but the series has {series.Length}.");
+        }
+
+        ArmaFit fit = ArimaMaximumLikelihood.FitSeasonal(
+            changes, o.P, o.Q, o.SeasonalP, o.SeasonalQ, period, o.FitIntercept, o.MaxIterations, o.Tolerance).Recursion;
+        double[] ahead = ArimaMaximumLikelihood.SumsAhead(fit, changes) ?? throw NoFarFuture();
+        return new[] { 0.0 }.Concat(ahead.Select(sum => -sum)).ToArray();
+    }
+
+    /// <summary>
+    /// The cycles under an autoregression of the changes of all series together, by least squares. Changes from before the
+    /// start count as the average change.
+    /// </summary>
+    /// <remarks>
+    /// With x the changes less their average and A1, A2, ... the coefficients, the sum S of all later forecasts obeys
+    /// (I - A1 - A2 - ...) S = (A1 + A2 + ...) x[t] + (A2 + A3 + ...) x[t-1] + ..., and the cycle is -S.
+    /// </remarks>
+    private static double[][] AutoregressiveCycles(double[][] series)
+    {
+        int count = series.Length, n = series[0].Length - 1;
+        double[][] cycles = series.Select(values => new double[values.Length]).ToArray();
+        double[][] changes = series.Select(values => ArimaEstimation.Difference(values, 1)).ToArray();
+        if (series.Zip(changes, GrowsEvenly).All(even => even)) return cycles;
+
+        int order = ChooseOrder(changes);
+        if (order == 0) return cycles;
+        double[][] fit = FitAutoregression(changes, order, order).Coefficients;
+        if (!Settles(fit, order)) throw NoFarFuture();
+
+        // The matrix I - A1 - A2 - ..., by columns.
+        double[][] rest = Enumerable.Range(0, count).Select(c => Enumerable.Range(0, count)
+            .Select(r => (r == c ? 1.0 : 0.0) - Enumerable.Range(0, order).Sum(lag => fit[r][1 + lag * count + c])).ToArray()).ToArray();
+        double[] average = ArimaEstimation.LeastSquares(rest, fit.Select(row => row[0]).ToArray());
+        for (int t = 0; t < n; t++)
+        {
+            var known = new double[count];
+            for (int r = 0; r < count; r++)
             {
-                cumSum = cumSum.Add(longRunImpact.Multiply(_multivariateSeries.GetRow(j)));
+                for (int c = 0; c < count; c++)
+                {
+                    double tail = 0.0;
+                    for (int lag = order - 1; lag >= 0; lag--)
+                    {
+                        tail += fit[r][1 + lag * count + c];
+                        if (t >= lag) known[r] += tail * (changes[c][t - lag] - average[c]);
+                    }
+                }
             }
 
-            permanent.SetRow(i, cumSum);
+            double[] ahead = ArimaEstimation.LeastSquares(rest, known);
+            for (int c = 0; c < count; c++) cycles[c][t + 1] = -ahead[c];
         }
 
-        // Step 4: Calculate transitory component
-        Matrix<T> transitory = _multivariateSeries.Subtract(permanent);
-
-        // Add components
-        AddComponent(DecompositionComponentType.Trend, permanent.GetColumn(0));
-        AddComponent(DecompositionComponentType.Cycle, transitory.GetColumn(0));
-
-        // If there are additional series, add them as separate components
-        for (int i = 1; i < m; i++)
-        {
-            AddComponent((DecompositionComponentType)((int)DecompositionComponentType.Trend + i), permanent.GetColumn(i));
-            AddComponent((DecompositionComponentType)((int)DecompositionComponentType.Cycle + i), transitory.GetColumn(i));
-        }
+        return cycles;
     }
 
-    /// <summary>
-    /// Calculates the long-run impact matrix for multivariate decomposition.
-    /// </summary>
-    /// <param name="varModel">The trained Vector AutoRegression model</param>
-    /// <param name="varOptions">Options used for the VAR model</param>
-    /// <returns>The long-run impact matrix</returns>
-    /// <remarks>
-    /// <b>For Beginners:</b> This matrix shows how changes in one variable permanently affect
-    /// all variables in the system. For example, how a permanent change in interest rates
-    /// might affect GDP, inflation, and unemployment in the long run.
-    /// </remarks>
-    private Matrix<T> CalculateLongRunImpactMatrix(VectorAutoRegressionModel<T> varModel, VARModelOptions<T> varOptions)
+    /// <summary>The number of lags with the smallest BIC; all are compared on the same times, as statsmodels does.</summary>
+    private static int ChooseOrder(double[][] changes)
     {
-        int m = _multivariateSeries.Columns;
-        Matrix<T> identity = Matrix<T>.CreateIdentity(m);
-        Matrix<T> coeffSum = new Matrix<T>(m, m);
-
-        // Assuming Coefficients is a single matrix representing all lags
-        Matrix<T> coefficients = varModel.Coefficients;
-
-        // Sum up the coefficient matrices for each lag
-        for (int i = 0; i < varOptions.Lag; i++)
+        int count = changes.Length, n = changes[0].Length;
+        int most = Math.Min((int)Math.Round(12.0 * Math.Pow(n / 100.0, 0.25)), (n - count - 1) / (1 + count));
+        int best = 0;
+        double lowest = double.PositiveInfinity, none = 0.0;
+        for (int order = 0; order <= most; order++)
         {
-            int startRow = i * m;
-            Matrix<T> lagCoeff = coefficients.Slice(startRow, m);
-            coeffSum = coeffSum.Add(lagCoeff);
+            double spread = LogDeterminant(FitAutoregression(changes, order, most).Residuals);
+            if (order == 0) none = spread;
+            // Nothing is left to explain, so more lags would only fit rounding errors.
+            if (spread < none - 60.0 * count) return order;
+            double score = spread + Math.Log(n - most) / (n - most) * count * (1 + order * count);
+            if (score < lowest) (lowest, best) = (score, order);
         }
 
-        return identity.Subtract(coeffSum).Inverse();
+        return best;
     }
 
-    /// <summary>
-    /// Calculates the trend component using the standard Beveridge-Nelson method.
-    /// </summary>
-    /// <returns>A vector containing the trend component of the time series</returns>
-    /// <remarks>
-    /// <b>For Beginners:</b> This method extracts the long-term trend from your data by:
-    /// 1. Finding how your data changes from one point to the next (differences)
-    /// 2. Calculating the average change and how these changes relate to each other over time
-    /// 3. Using this information to separate what's likely to be permanent (trend) from what's temporary
-    /// 
-    /// The trend represents the "permanent" part of your data - the path it would follow
-    /// if there were no temporary fluctuations.
-    /// </remarks>
-    private Vector<T> CalculateStandardTrend()
+    /// <summary>One row of coefficients for each series: the constant, then for each lag one for each series.</summary>
+    private static (double[][] Coefficients, double[][] Residuals) FitAutoregression(double[][] changes, int order, int first)
     {
-        int n = TimeSeries.Length;
-        if (n <= 1)
+        int n = changes[0].Length;
+        var columns = new List<double[]> { Enumerable.Repeat(1.0, n - first).ToArray() };
+        for (int lag = 1; lag <= order; lag++)
         {
-            // No first differences: the whole series is trend.
-            return TimeSeries.Clone();
+            foreach (double[] values in changes) columns.Add(values.Skip(first - lag).Take(n - first).ToArray());
         }
 
-        // Calculate first differences
-        Vector<T> differenced = Engine.Subtract(AiDotNet.Regression.RegressionEngineOps2.Slice(TimeSeries, 1, n - 1), TimeSeries.GetSubVector(0, n - 1));
-
-        // Calculate mean of differenced series
-        T meanDiff = StatisticsHelper<T>.CalculateMean(differenced);
-
-        int m = n - 1;
-
-        // Autocovariance of the differenced series for every lag k in [0, m): the zero-padded
-        // self-correlation of the centred series puts lag k at output position m - 1 - k.
-        var centered = Engine.TensorSubtractScalar(Tensor<T>.FromVector(differenced), meanDiff);
-        var signal = centered.Reshape(new[] { 1, 1, m });
-        var correlation = Engine.Conv1D(signal, signal, 1, m - 1).Reshape(new[] { 2 * m - 1 });
-        var lagSums = Engine.TensorFlip(Engine.TensorSlice(correlation, new[] { 0 }, new[] { m }), new[] { 0 });
-        var pairCounts = Engine.ScalarMinusTensor(NumOps.FromDouble(m), Engine.TensorArange<T>(0, m, 1));
-        var autocovariance = DivideElementwise(lagSums, pairCounts);
-
-        // Long-run variance = gamma_0 + 2 * sum_{k >= 1} gamma_k
-        T gamma0 = Engine.TensorSum(Engine.TensorSlice(autocovariance, new[] { 0 }, new[] { 1 }));
-        if (NumOps.Equals(gamma0, NumOps.Zero))
-        {
-            // Constant first differences (a linear or constant series, or any two-point series):
-            // there is no transitory variance to separate, so the series is all trend.
-            return TimeSeries.Clone();
-        }
-
-        T longRunVariance = NumOps.Subtract(
-            NumOps.Multiply(NumOps.FromDouble(2), Engine.TensorSum(autocovariance)), gamma0);
-
-        // trend[i] = x[i] + i * (longRunVariance / gamma_0) * meanDiff
-        var steps = Engine.TensorArange<T>(0, n, 1);
-        var adjustment = Engine.TensorMultiplyScalar(
-            Engine.TensorMultiplyScalar(steps, NumOps.Divide(longRunVariance, gamma0)), meanDiff);
-        return Engine.TensorAdd(Tensor<T>.FromVector(TimeSeries), adjustment).ToVector();
+        double[][] regressors = columns.ToArray();
+        double[][] targets = changes.Select(values => values.Skip(first).ToArray()).ToArray();
+        double[][] coefficients = targets.Select(target => ArimaEstimation.LeastSquares(regressors, target)).ToArray();
+        double[][] residuals = targets.Select((target, r) => target
+            .Select((value, t) => value - regressors.Select((column, k) => coefficients[r][k] * column[t]).Sum()).ToArray()).ToArray();
+        return (coefficients, residuals);
     }
 
-    /// <summary>
-    /// Calculates the cyclical component using the standard Beveridge-Nelson method.
-    /// </summary>
-    /// <param name="trend">The previously calculated trend component</param>
-    /// <returns>A vector containing the cyclical component of the time series</returns>
-    /// <remarks>
-    /// <b>For Beginners:</b> This method extracts the temporary ups and downs in your data.
-    /// It simply subtracts the trend (long-term path) from your original data,
-    /// leaving only the short-term fluctuations that tend to disappear over time.
-    /// 
-    /// These fluctuations are called the "cycle" because they often show patterns
-    /// of ups and downs around the trend line.
-    /// </remarks>
-    private Vector<T> CalculateStandardCycle(Vector<T> trend)
+    /// <summary>The logarithm of the determinant of the covariance matrix, by orthogonalising the rows.</summary>
+    private static double LogDeterminant(double[][] residuals)
     {
-        // Calculate cycle as the difference between the time series and the trend
-        return TimeSeries.Subtract(trend);
+        double sum = 0.0;
+        var done = new List<double[]>();
+        foreach (double[] row in residuals)
+        {
+            double[] left = (double[])row.Clone();
+            foreach (double[] other in done)
+            {
+                double share = left.Zip(other, (a, b) => a * b).Sum() / other.Sum(v => v * v);
+                left = left.Zip(other, (a, b) => a - share * b).ToArray();
+            }
+
+            double square = left.Sum(v => v * v);
+            if (square == 0.0) return double.NegativeInfinity;
+            sum += Math.Log(square / row.Length);
+            done.Add(left);
+        }
+
+        return sum;
     }
 
-    /// <summary>
-    /// Calculates the trend component using an ARIMA model-based Beveridge-Nelson method.
-    /// </summary>
-    /// <param name="model">The trained ARIMA model</param>
-    /// <returns>A vector containing the trend component of the time series</returns>
-    /// <remarks>
-    /// <b>For Beginners:</b> This method uses a statistical model called ARIMA to find patterns in your data.
-    /// ARIMA (AutoRegressive Integrated Moving Average) is like a smart pattern-finder that:
-    /// 
-    /// 1. Looks at how past values influence current values (AutoRegressive part)
-    /// 2. Handles data that needs to be "differenced" to become stable (Integrated part)
-    /// 3. Considers how past random fluctuations affect current values (Moving Average part)
-    /// 
-    /// Using these patterns, the method calculates what your data would look like in the
-    /// very long run - this becomes your trend component.
-    /// </remarks>
-    private Vector<T> CalculateARIMATrend(ARIMAModel<T> model)
+    /// <summary>Whether the effect of a change fades: the largest eigenvalue of the companion matrix is below 1, by repeated squaring.</summary>
+    private static bool Settles(double[][] fit, int order)
     {
-        int n = TimeSeries.Length;
-        Vector<T> trend = new Vector<T>(n);
-
-        // Calculate input dimension based on ARIMA order
-        int inputDimension = Math.Max(_arimaOptions.P, _arimaOptions.Q + 1);
-        if (_arimaOptions.SeasonalPeriod > 0)
+        int count = fit.Length, size = count * order;
+        var power = new double[size, size];
+        for (int r = 0; r < count; r++)
         {
-            inputDimension = Math.Max(inputDimension,
-                Math.Max(_arimaOptions.P + _arimaOptions.SeasonalP * _arimaOptions.SeasonalPeriod,
-                         _arimaOptions.Q + _arimaOptions.SeasonalQ * _arimaOptions.SeasonalPeriod + 1));
+            for (int c = 0; c < size; c++) power[r, c] = fit[r][1 + c];
         }
 
-        if (n == 0)
+        for (int r = count; r < size; r++) power[r, r - count] = 1.0;
+        double growth = 0.0, weight = 1.0;
+        for (int step = 0; step < 30; step++)
         {
-            return trend;
+            double largest = power.Cast<double>().Max(v => Math.Abs(v));
+            if (largest == 0.0) return true;
+            growth += weight * Math.Log(largest);
+            weight /= 2.0;
+            var square = new double[size, size];
+            for (int i = 0; i < size; i++)
+            {
+                for (int k = 0; k < size; k++)
+                {
+                    double value = power[i, k] / largest;
+                    if (value == 0.0) continue;
+                    for (int j = 0; j < size; j++) square[i, j] += value * (power[k, j] / largest);
+                }
+            }
+
+            power = square;
         }
 
-        // Series with inputDimension - 1 leading zeros: the input row for time i is the reversed
-        // window padded[i .. i + inputDimension - 1] = (x[i], x[i - 1], ..., 0 for negative lags).
-        var padded = Engine.TensorConstantPad(Tensor<T>.FromVector(TimeSeries), new[] { inputDimension - 1, 0 }, NumOps.Zero);
-        var trendValues = new Tensor<T>[n];
-
-        // Calculate the long-run forecast for each time point
-        for (int i = 0; i < n; i++)
-        {
-            var window = Engine.TensorSlice(padded, new[] { i }, new[] { inputDimension });
-            Matrix<T> input = Engine.TensorFlip(window, new[] { 0 }).Reshape(new[] { 1, inputDimension }).ToMatrix();
-
-            // Predict future values
-            var forecast = Tensor<T>.FromVector(model.Predict(input));
-
-            // Long-run forecast (Beveridge-Nelson trend): f[0] + sum_k (f[k] - f[k - 1])
-            var first = Engine.TensorSlice(forecast, new[] { 0 }, new[] { 1 });
-            trendValues[i] = forecast.Length > 1
-                ? Engine.TensorAddScalar(first, Engine.TensorSum(Engine.TensorDiff(forecast)))
-                : first;
-        }
-
-        return Engine.TensorConcatenate(trendValues, 0).ToVector();
+        return growth < -1e-6;
     }
 
-    /// <summary>
-    /// Calculates the cyclical component using the ARIMA-based Beveridge-Nelson method.
-    /// </summary>
-    /// <param name="trend">The previously calculated trend component</param>
-    /// <returns>A vector containing the cyclical component of the time series</returns>
-    /// <remarks>
-    /// <b>For Beginners:</b> After finding the long-term trend using the ARIMA model,
-    /// this method simply subtracts that trend from your original data.
-    /// 
-    /// What remains is the cyclical component - the temporary ups and downs
-    /// that don't persist in the long run. These might represent short-term
-    /// economic cycles, seasonal patterns, or other temporary influences on your data.
-    /// </remarks>
-    private Vector<T> CalculateARIMACycle(Vector<T> trend)
-    {
-        // Calculate cycle as the difference between the time series and the trend
-        return TimeSeries.Subtract(trend);
-    }
+    private static ArgumentException NoFarFuture() => new(
+        "The changes of the series do not settle around an average, so it has no forecast for the far future to use as the trend. " +
+        "Remove a regular season first, take logarithms if the growth speeds up, or ask for fewer lags.");
 }

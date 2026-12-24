@@ -215,6 +215,23 @@ public class TimeSeriesDecompositionTests
         Assert.True(report.ForecastSkill > 0.8, $"Forecast skill {report.ForecastSkill}");
     }
 
+    [Theory(Timeout = 120000)]
+    [InlineData(X11AlgorithmType.MultiplicativeAdjustment)]
+    [InlineData(X11AlgorithmType.AdditiveAdjustment)]
+    [InlineData(X11AlgorithmType.LogAdditiveAdjustment)]
+    [InlineData(X11AlgorithmType.Auto)]
+    public async Task X11_IsGradedWithItsOwnSettings(X11AlgorithmType algorithm)
+    {
+        Vector<double> y = FiveDayWeeks(120);
+
+        var report = await Report(new X11Decomposition<double>(y, new X11DecompositionOptions<double> { SeasonalPeriod = 5, AlgorithmType = algorithm }), y);
+
+        Assert.Equal(DecompositionAnalysisSource.TargetSeries, report.AnalyzedSeries);
+        Assert.True(report.ReconstructionError < 1e-10, $"reconstruction error {report.ReconstructionError}");
+        Assert.True(report.SeasonalStrength > 0.9, $"seasonal strength {report.SeasonalStrength}");
+        Assert.True(report.ForecastEvaluated && report.ForecastSkill > 0.5, $"Forecast skill {report.ForecastSkill}");
+    }
+
     [Fact(Timeout = 120000)]
     public async Task SettingsThatDoNotFitTheTarget_GradeTheConfiguredInstance()
     {
