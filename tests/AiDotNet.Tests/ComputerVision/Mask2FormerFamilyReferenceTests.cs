@@ -850,7 +850,7 @@ public class Mask2FormerFamilyReferenceTests
     }
 
     // A U2Seg with the cascade branch: the library's cascade head reads 256-channel FPN levels, the rest is reduced.
-    private static U2Seg<float> TinyPanopticU2Seg() => new(new NeuralNetworkArchitecture<float>(
+    internal static U2Seg<float> TinyPanopticU2Seg() => new(new NeuralNetworkArchitecture<float>(
             inputType: InputType.ThreeDimensional, taskType: NeuralNetworkTaskType.ImageSegmentation,
             inputHeight: Size, inputWidth: Size, inputDepth: 3, outputSize: Classes),
         options: new U2SegOptions
@@ -868,7 +868,7 @@ public class Mask2FormerFamilyReferenceTests
             },
         });
 
-    private static Tensor<float> FloatImage(int seed)
+    internal static Tensor<float> FloatImage(int seed)
     {
         var random = new Random(seed);
         var x = new Tensor<float>(new[] { 1, 3, Size, Size });
@@ -880,7 +880,7 @@ public class Mask2FormerFamilyReferenceTests
     /// A panoptic target <c>[1, Classes + 2, H, W]</c>: two touching objects (instance ids 1 and 2, cluster classes 0
     /// and 1) on semantic class 0 ("things"), stuff classes 1 (top) and 2 (bottom) elsewhere.
     /// </summary>
-    private static Tensor<float> PanopticTarget()
+    internal static Tensor<float> PanopticTarget()
     {
         var y = new Tensor<float>(new[] { 1, Classes + 2, Size, Size });
         for (int r = 0; r < Size; r++)
