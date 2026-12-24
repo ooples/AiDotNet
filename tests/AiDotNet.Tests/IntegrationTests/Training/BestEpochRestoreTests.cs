@@ -39,7 +39,7 @@ public sealed class BestEpochRestoreTests
     private class GivenWeightsLayer : DenseLayer<float>
     {
         public GivenWeightsLayer(Tensor<float> weights, Tensor<float> bias)
-            : base(weights.Shape[1], new TanhActivation<float>(), AiDotNet.Initialization.InitializationStrategies<float>.Eager)
+            : base(weights.Shape[1], (IActivationFunction<float>)new TanhActivation<float>(), AiDotNet.Initialization.InitializationStrategies<float>.Eager)
         {
             _ = Forward(new Tensor<float>(new[] { 1, weights.Shape[0] }));
             SetTrainableParameters(new[] { weights, bias });
