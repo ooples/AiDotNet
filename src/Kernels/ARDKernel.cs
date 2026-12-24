@@ -38,7 +38,7 @@ namespace AiDotNet.Kernels;
 /// - Features with large optimized length scales can be pruned
 /// </para>
 /// </remarks>
-public class ARDKernel<T> : IKernelFunction<T>
+public class ARDKernel<T> : IKernelFunction<T>, IColumnKernel<T>
 {
     /// <summary>
     /// The length scales for each input dimension.
@@ -153,6 +153,13 @@ public class ARDKernel<T> : IKernelFunction<T>
         _numOps = MathHelper.GetNumericOperations<T>();
         _lengthScales = Vector<T>.CreateDefault(numDimensions, _numOps.FromDouble(lengthScale));
         _variance = variance;
+    }
+
+    /// <inheritdoc/>
+    IKernelFunction<T> IColumnKernel<T>.SelectColumns(int[] active, int inputFeatures)
+    {
+        KernelColumnSelection.RequireFullWidth(this, _lengthScales.Length, active, inputFeatures);
+        return new ARDKernel<T>(_lengthScales.GetElements(active), _variance);
     }
 
     /// <summary>

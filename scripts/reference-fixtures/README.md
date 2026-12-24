@@ -61,11 +61,72 @@ exact results option by option (given centers for k-means, every metric for DBSC
 PCA, both weight priors of the Bayesian mixture), and the inertias of 1000 k-means seeds. It needs scikit-learn, scipy and
 numpy at the versions above.
 
+## Anomaly detection: `anomaly_detectors.py`
+
+Writes `tests/AiDotNet.Tests/UnitTests/AnomalyDetection/ReferenceData/anomaly_detector_reference.json`: thresholds,
+scores and labels of the tabular detectors from scikit-learn, PyOD, SciPy and numpy (the papers' definitions where no
+library follows them: COF, SOS, LOCI, INFLO, LoOP and the weighted ABOD), on plain, constant-column,
+duplicated, high-dimensional and missing-value data. The isolation forest is stored as the mean and standard deviation of
+each row's score over 50 seeds. `AnomalyDetectorLibraryReferenceTests` compares every case.
+
+```sh
+python -m venv .venv-anomaly
+.venv-anomaly/Scripts/pip install numpy==2.5.5 scipy==1.18.1 scikit-learn==1.10.0 pyod==3.6.10 hdbscan==0.8.44
+.venv-anomaly/Scripts/python -I scripts/reference-fixtures/anomaly_detectors.py --write   # rewrite the JSON (minutes)
+.venv-anomaly/Scripts/python -I scripts/reference-fixtures/anomaly_detectors.py           # verify the stored JSON
+```
+
 ## Clustering evaluation
 
 `clustering_evaluation.py` writes `clustering_evaluation_reference.json` to
 `tests/AiDotNet.Tests/IntegrationTests/Clustering/ReferenceData`: scikit-learn's comparisons of labels with true classes, and
 the gap statistic by its definition. It needs scikit-learn 1.10.0, scipy 1.18.1 and numpy 2.3.5.
+
+## Regression trees, option by option
+
+`tree_regression.py` writes
+`tests/AiDotNet.Tests/IntegrationTests/Regression/ReferenceData/tree_regression_reference.json`: scikit-learn's
+predictions and importances for `DecisionTreeRegressor` and `GradientBoostingRegressor`, one option at a time, on data
+with ties, a constant feature, missing values and sample weights. A case is stored only when 25 random states give the
+same answer, so no test depends on how scikit-learn breaks a tie between features.
+
+```sh
+python -m venv .venv-ref
+.venv-ref/Scripts/pip install scikit-learn==1.10.0 numpy==2.5.5
+.venv-ref/Scripts/python -I scripts/reference-fixtures/tree_regression.py
+```
+
+## Histogram gradient boosting, option by option
+
+`hist_gradient_boosting.py` (which also needs lightgbm 4.7.0) writes
+`tests/AiDotNet.Tests/IntegrationTests/Regression/ReferenceData/hist_gradient_boosting_reference.json`: scikit-learn's
+raw scores for `HistGradientBoostingRegressor` and `HistGradientBoostingClassifier`, one option at a time, with missing
+values, categories, ties, sample weights and constraints. Feature sampling and held-out rows are random, so for those it
+stores the mean and spread of the error over 40 random states. It uses the same environment as the regression trees:
+
+```sh
+.venv-ref/Scripts/python -I scripts/reference-fixtures/hist_gradient_boosting.py
+```
+
+## Explainable boosting penalties
+
+`explainable_boosting_penalties.py` needs `interpret-core==0.7.8` in an environment of its own. It prints the L1 and L2
+tables of `tests/AiDotNet.Tests/UnitTests/Regression/ExplainableBoostingPenaltyTests.cs`:
+
+```bash
+.venv-interpret/Scripts/python -I scripts/reference-fixtures/explainable_boosting_penalties.py
+```
+
+## Beta and zero-inflated regression penalties
+
+`statistical_regression_penalties.py` prints the L1 and L2 tables of
+`tests/AiDotNet.Tests/UnitTests/Regression/StatisticalRegressionPenaltyTests.cs`: the minimum of the penalized negative
+log-likelihood found with SciPy, compared with statsmodels' `fit_regularized` where that offers the same penalty. It uses
+the environment of `regression.py`:
+
+```bash
+.venv/Scripts/python -I scripts/reference-fixtures/statistical_regression_penalties.py
+```
 
 ## Classification
 
@@ -137,6 +198,21 @@ numpy 2.5.5, scipy 1.18.1 and statsmodels 0.15.0 from the environment above:
 .venv/Scripts/python -I scripts/reference-fixtures/ordinal_logit.py
 ```
 
+## Prophet: `prophet_forecasts.py` and `country_holidays.py`
+
+`prophet_forecasts.py` writes `prophet_reference.json` next to the file above, for `ProphetReferenceTests`: prophet 1.6.0 at the
+maximum of its own posterior density (its optimiser stops a little before it), certified by Stan's log density and gradient, plus
+the means and spreads of an MCMC run. `country_holidays.py` writes the holiday calendar that ships in the library
+(`src/TimeSeries/Data/`) from the `holidays` package, with its licence.
+
+```sh
+pip install numpy==2.5.5 prophet==1.6.0 holidays==0.111
+python scripts/reference-fixtures/prophet_forecasts.py
+python scripts/reference-fixtures/country_holidays.py
+```
+
+To bring the holidays up to date, raise the pinned `holidays` version in both scripts, run both and commit the files.
+
 ## Time series: `timeseries.py`
 
 Writes `tests/AiDotNet.Tests/ModelFamilyTests/TimeSeries/ReferenceData/timeseries_reference.json`.
@@ -165,20 +241,13 @@ reference or exemption, and when a stored case is checked by no test.
 
 `mixed_effects_robust_errors.py` prints the standard errors in `UnitTests/Regression/MixedEffectsRobustErrorTests.cs`.
 
-## Anomaly detection: `anomaly_detectors.py`
+## Decompositions
 
-Writes `tests/AiDotNet.Tests/UnitTests/AnomalyDetection/ReferenceData/anomaly_detector_reference.json`: thresholds,
-scores and labels of the tabular detectors from scikit-learn, PyOD, SciPy and numpy (the papers' definitions where no
-library follows them: COF, SOS, LOCI, INFLO, LoOP and the weighted ABOD), on plain, constant-column,
-duplicated, high-dimensional and missing-value data. The isolation forest is stored as the mean and standard deviation of
-each row's score over 50 seeds. `AnomalyDetectorLibraryReferenceTests` compares every case.
-
-```sh
-python -m venv .venv-anomaly
-.venv-anomaly/Scripts/pip install numpy==2.5.5 scipy==1.18.1 scikit-learn==1.10.0 pyod==3.6.10 hdbscan==0.8.44
-.venv-anomaly/Scripts/python -I scripts/reference-fixtures/anomaly_detectors.py --write   # rewrite the JSON (minutes)
-.venv-anomaly/Scripts/python -I scripts/reference-fixtures/anomaly_detectors.py           # verify the stored JSON
-```
+`decompositions.py` writes
+`tests/AiDotNet.Tests/IntegrationTests/DecompositionMethods/ReferenceData/decompositions.json`: hard
+matrices (zero columns, low rank, repeated singular values, bad scaling, 1x1, wide, tall) with NumPy's
+singular values, ranks in double and float, and least-squares solutions. It needs numpy 2.5.5.
+A solution is stored as null when the condition number is 1e11 or more. Read by `SvdReferenceTests`.
 
 ## Scalers saved by a published release
 

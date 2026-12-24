@@ -27,7 +27,7 @@ namespace AiDotNet.Kernels;
 /// This ensures smooth wrapping at boundaries (e.g., 359° is close to 1°).
 /// </para>
 /// </remarks>
-public class CylindricalKernel<T> : IKernelFunction<T>
+public class CylindricalKernel<T> : IKernelFunction<T>, IColumnKernel<T>
 {
     /// <summary>
     /// The kernel for regular (non-periodic) dimensions.
@@ -146,6 +146,27 @@ public class CylindricalKernel<T> : IKernelFunction<T>
     /// Gets the angular dimension indices.
     /// </summary>
     public int[] AngularDims => (int[])_angularDims.Clone();
+
+    /// <inheritdoc/>
+    IKernelFunction<T> IColumnKernel<T>.SelectColumns(int[] active, int inputFeatures)
+    {
+        var regular = KernelColumnSelection.SelectGroup(this, _regularDims, active, inputFeatures);
+        var angular = KernelColumnSelection.SelectGroup(this, _angularDims, active, inputFeatures);
+        if (regular.Columns.Length == 0 && angular.Columns.Length == 0) throw KernelColumnSelection.NothingLeft(this);
+        var regularKernel = regular.Columns.Length > 0
+            ? _regularKernel.SelectColumns(regular.Members, _regularDims.Length)
+            : _regularKernel;
+
+        // Without an angular feature only the regular part is left, as a group of its own.
+        if (angular.Columns.Length == 0)
+        {
+            return new ProductStructureKernel<T>(new[] { regularKernel }, new[] { regular.Columns });
+        }
+
+        return new CylindricalKernel<T>(
+            regularKernel, regular.Columns, angular.Columns,
+            _periods.GetElements(angular.Members), _angularLengthScales.GetElements(angular.Members));
+    }
 
     /// <summary>
     /// Calculates the cylindrical kernel value.

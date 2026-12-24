@@ -43,13 +43,14 @@ namespace AiDotNet.Models.Options;
 /// https://arxiv.org/abs/2401.03955
 /// </para>
 /// </remarks>
-public class TinyTimeMixersOptions<T> : TimeSeriesRegressionOptions<T>
+public class TinyTimeMixersOptions<T> : TimeSeriesFoundationModelOptions
 {
     /// <summary>
     /// Initializes a new instance with default values.
     /// </summary>
     public TinyTimeMixersOptions()
     {
+        DropoutRate = 0.1;
     }
 
     /// <summary>
@@ -57,26 +58,28 @@ public class TinyTimeMixersOptions<T> : TimeSeriesRegressionOptions<T>
     /// </summary>
     /// <param name="other">The options instance to copy from.</param>
     /// <exception cref="ArgumentNullException">Thrown when other is null.</exception>
-    public TinyTimeMixersOptions(TinyTimeMixersOptions<T> other)
+    public TinyTimeMixersOptions(TinyTimeMixersOptions<T> other) : base(other)
     {
-        if (other == null)
-            throw new ArgumentNullException(nameof(other));
-
-        // Seed is declared on ModelOptions rather than in this file, so a copy constructor
-        // written from the local declarations alone misses it. Losing it on a clone silently
-        // changes deterministic initialization.
-        Seed = other.Seed;
         ContextLength = other.ContextLength;
         ForecastHorizon = other.ForecastHorizon;
         PatchLength = other.PatchLength;
         HiddenDimension = other.HiddenDimension;
         NumMixerLayers = other.NumMixerLayers;
         ExpansionFactor = other.ExpansionFactor;
-        DropoutRate = other.DropoutRate;
         ModelSize = other.ModelSize;
         UseAdaptivePatching = other.UseAdaptivePatching;
         NumFeatures = other.NumFeatures;
     }
+
+    /// <summary>
+    /// Gets or sets the number of input features (variables) per time step.
+    /// </summary>
+    /// <value>The number of features, defaulting to 1 (a univariate series).</value>
+    /// <remarks>
+    /// <para><b>For Beginners:</b> How many values the model reads at each time step: 1 for a single series, more when
+    /// several related series are forecast together.</para>
+    /// </remarks>
+    public int NumFeatures { get; set; } = 1;
 
     /// <summary>
     /// Gets or sets the context length (input sequence length).
@@ -144,12 +147,6 @@ public class TinyTimeMixersOptions<T> : TimeSeriesRegressionOptions<T>
     public int ExpansionFactor { get; set; } = 4;
 
     /// <summary>
-    /// Gets or sets the dropout rate for regularization.
-    /// </summary>
-    /// <value>Defaults to 0.1.</value>
-    public double DropoutRate { get; set; } = 0.1;
-
-    /// <summary>
     /// Gets or sets the model size variant.
     /// </summary>
     /// <value>Defaults to <see cref="FoundationModelSize.Tiny"/>.</value>
@@ -163,13 +160,13 @@ public class TinyTimeMixersOptions<T> : TimeSeriesRegressionOptions<T>
     /// <summary>
     /// Gets or sets whether to use adaptive patching.
     /// </summary>
-    /// <value>Defaults to null (auto-detect based on data characteristics).</value>
+    /// <value>Defaults to null, which like false uses one patch size, the default of the published configuration.</value>
     /// <remarks>
-    /// <para><b>For Beginners:</b> When enabled, TTM automatically adjusts the patch size
-    /// based on the input data frequency. When null (default), the model decides based
-    /// on the data characteristics. Set to true to force adaptive patching or false to
-    /// use the fixed <see cref="PatchLength"/>.
-    /// </para>
+    /// <para>When true, the mixers form three levels, as in the released models: they read four times, twice and once as
+    /// many patches, each correspondingly narrower. Every level has <see cref="NumMixerLayers"/> mixers, so the model is
+    /// three times as deep, and <see cref="HiddenDimension"/> must be divisible by 4.</para>
+    /// <para><b>For Beginners:</b> Short patches show fine detail and long ones the broader shape. Adaptive patching
+    /// looks at the series at several patch sizes, one after the other.</para>
     /// </remarks>
     public bool? UseAdaptivePatching { get; set; }
 

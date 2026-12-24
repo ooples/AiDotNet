@@ -94,6 +94,13 @@ public partial class RandomForestRegression<T> : AsyncDecisionTreeRegressionBase
     /// </value>
     public override int NumberOfTrees => _options.NumberOfTrees;
 
+    /// <summary>Member trees are DecisionTreeRegression built from these options, so they predict as soft trees when
+    /// UseSoftTree is set.</summary>
+    private protected override bool SupportsSoftTree => true;
+
+    /// <inheritdoc/>
+    private protected override IEnumerable<DecisionTreeRegression<T>> FittedMemberTrees => _trees;
+
     /// <summary>
     /// Gets the maximum depth of the trees in the forest.
     /// </summary>
@@ -103,10 +110,9 @@ public partial class RandomForestRegression<T> : AsyncDecisionTreeRegressionBase
     public override int MaxDepth => _options.MaxDepth;
 
     /// <summary>
-    /// Initializes a new instance of the RandomForestRegression class with the specified options and regularization.
+    /// Initializes a new instance of the RandomForestRegression class with the specified options.
     /// </summary>
     /// <param name="options">Configuration options for the Random Forest regression model.</param>
-    /// <param name="regularization">Regularization method to prevent overfitting. If null, no regularization will be applied.</param>
     /// <remarks>
     /// <para>
     /// The constructor initializes the model with the provided options and sets up the random number generator.
@@ -115,17 +121,19 @@ public partial class RandomForestRegression<T> : AsyncDecisionTreeRegressionBase
     /// <b>For Beginners:</b>
     /// This constructor sets up the Random Forest model with your specified settings. The options control things
     /// like how many trees to build, how deep each tree can be, and how many features to consider at each split.
-    /// Regularization is an optional technique to prevent the model from becoming too complex and overfitting
-    /// to the training data.
     /// </para>
     /// </remarks>
-    public RandomForestRegression(RandomForestRegressionOptions options, IRegularization<T, Matrix<T>, Vector<T>>? regularization = null)
-        : base(options, regularization)
+    public RandomForestRegression(RandomForestRegressionOptions options)
+        : base(options)
     {
         _options = options;
         _trees = new List<DecisionTreeRegression<T>>();
         _random = _options.Seed.HasValue ? RandomHelper.CreateSeededRandom(_options.Seed.Value) : RandomHelper.CreateSecureRandom();
     }
+
+    private protected override IReadOnlyList<DecisionTreeNode<T>> FittedTrees => RootsOf(_trees);
+
+    private protected override void ReplaceFittedTrees(IReadOnlyList<DecisionTreeNode<T>> roots) => ReplaceRoots(_trees, roots);
 
     /// <summary>
     /// Asynchronously trains the Random Forest regression model on the provided data.
@@ -165,38 +173,29 @@ public partial class RandomForestRegression<T> : AsyncDecisionTreeRegressionBase
         _trees.Clear();
         var numFeatures = x.Columns;
         var numSamples = x.Rows;
-        var featuresToConsider = (int)Math.Max(1, Math.Round(_options.MaxFeatures * numFeatures));
 
         // Pre-generate seeds for reproducibility (calling _random.Next() in parallel is non-deterministic)
         var seeds = Enumerable.Range(0, _options.NumberOfTrees).Select(_ => _random.Next()).ToArray();
         var bootstrapSamples = Enumerable.Range(0, _options.NumberOfTrees)
             .Select(_ => GetBootstrapSampleIndices(numSamples)).ToArray();
 
-        // The variance-reduction trees train on the forest's own double columns over their bootstrap rows,
-        // converted once here: copying a bootstrap matrix per tree and converting it again inside the tree
-        // was most of the forest's allocation, and its contention on the allocator most of its stall.
-        var columns = _options.SplitCriterion == SplitCriterion.VarianceReduction ? DecisionTreeRegression<T>.ToColumns(x) : null;
-        var target = columns is null ? null : DecisionTreeRegression<T>.ToDoubles(y);
+        // The trees train on the forest's own double columns over their bootstrap rows, converted once here: copying a
+        // bootstrap matrix per tree and converting it again inside the tree was most of the forest's allocation, and
+        // its contention on the allocator most of its stall.
+        var columns = DecisionTreeRegression<T>.ToColumns(x);
+        var target = DecisionTreeRegression<T>.ToDoubles(y);
 
         var treeTasks = Enumerable.Range(0, _options.NumberOfTrees).Select(i => Task.Run(() =>
         {
-            var treeOptions = _options.CreateMemberTreeOptions(seeds[i]);
-            treeOptions.MaxFeatures = featuresToConsider / (double)numFeatures;
-            var tree = new DecisionTreeRegression<T>(treeOptions, Regularization);
-            if (columns is not null && target is not null)
-            {
-                tree.TrainOnColumns(columns, target, bootstrapSamples[i]);
-            }
-            else
-            {
-                tree.Train(x.GetRows(bootstrapSamples[i]), y.GetElements(bootstrapSamples[i]));
-            }
+            var tree = new DecisionTreeRegression<T>(_options.CreateMemberTreeOptions(seeds[i]));
+            tree.TrainOnColumns(columns, target, bootstrapSamples[i]);
 
             return tree;
         }));
 
         _trees = await ParallelProcessingHelper.ProcessTasksInParallel(treeTasks).ConfigureAwait(false);
 
+        RecordColumnSpreads(columns);
         await CalculateFeatureImportancesAsync(x.Columns).ConfigureAwait(false);
     }
 
@@ -209,10 +208,8 @@ public partial class RandomForestRegression<T> : AsyncDecisionTreeRegressionBase
     /// <para>
     /// This method makes predictions by averaging the predictions from all trees in the forest.
     /// The steps are:
-    /// 1. Apply regularization to the input matrix
-    /// 2. Get predictions from all trees in parallel
-    /// 3. Average the predictions for each input example
-    /// 4. Apply regularization to the averaged predictions
+    /// 1. Get predictions from all trees in parallel
+    /// 2. Average the predictions for each input example
     /// </para>
     /// <para>
     /// <b>For Beginners:</b>
@@ -224,13 +221,6 @@ public partial class RandomForestRegression<T> : AsyncDecisionTreeRegressionBase
     /// </remarks>
     public override async Task<Vector<T>> PredictAsync(Matrix<T> input)
     {
-        // Note: Tree-based methods handle regularization through tree structure parameters
-        // (MaxDepth, MinSamplesSplit, etc.), not through data transformation
-        //
-        // Each row walks every tree and sums their outputs in tree order, so the result is the same as the
-        // per-tree prediction vectors added up row by row. A task and a prediction vector per tree per call
-        // were most of the cost when a permutation-importance loop predicts a small test block once per
-        // feature; rows are split into blocks across threads only when there is enough work to pay for it.
         var result = new T[input.Rows];
         var divisor = NumOps.FromDouble(_trees.Count);
         const int RowsPerBlock = 64;
@@ -270,7 +260,7 @@ public partial class RandomForestRegression<T> : AsyncDecisionTreeRegressionBase
     /// <remarks>
     /// <para>
     /// This method returns metadata about the model, including its type, number of trees, maximum depth,
-    /// minimum samples to split, maximum features, feature importances, and regularization type.
+    /// minimum samples to split, maximum features, and feature importances.
     /// </para>
     /// <para>
     /// <b>For Beginners:</b>
@@ -290,8 +280,7 @@ public partial class RandomForestRegression<T> : AsyncDecisionTreeRegressionBase
                 { "MaxDepth", _options.MaxDepth },
                 { "MinSamplesSplit", _options.MinSamplesSplit },
                 { "MaxFeatures", _options.MaxFeatures },
-                { "FeatureImportances", FeatureImportances },
-                { "RegularizationType", Regularization.GetType().Name }
+                { "FeatureImportances", FeatureImportances }
             }
         };
     }

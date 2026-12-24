@@ -1342,6 +1342,12 @@ public enum MetricType
     /// - Any scenario where uncertainty quantification matters
     /// </para>
     /// </remarks>
-    CRPS
+    CRPS,
+
+    /// <summary>
+    /// For survival models: how often the model gives the higher risk to the one of two rows that had the event first.
+    /// </summary>
+    /// <remarks>Higher is better. The default score of survival models.</remarks>
+    ConcordanceIndex
 }
 

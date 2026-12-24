@@ -214,6 +214,12 @@ public partial class VariationalGaussianProcess<T> : GaussianProcessBase<T>
         _LK = Matrix<T>.Empty();
     }
 
+    /// <inheritdoc/>
+    private protected override void ValidateKernelSelection(int[] active, int width)
+    {
+        Kernels.KernelColumnSelection.SelectColumns(_kernel, active, width);
+    }
+
     /// <summary>
     /// Trains the VGP model using variational inference.
     /// </summary>
@@ -235,7 +241,7 @@ public partial class VariationalGaussianProcess<T> : GaussianProcessBase<T>
     /// For other likelihoods, we use gradient-based optimization.
     /// </para>
     /// </remarks>
-    public override void Fit(Matrix<T> X, Vector<T> y)
+    protected override void FitCore(Matrix<T> X, Vector<T> y)
     {
         // Invalidate the Gaussian posterior cache up front. Predict reuses
         // _KPlusNoise / _alpha whenever they are non-null; if a retrain mutates
@@ -513,7 +519,7 @@ public partial class VariationalGaussianProcess<T> : GaussianProcessBase<T>
     }
 
     /// <inheritdoc/>
-    public override (T mean, T variance) Predict(Vector<T> x)
+    protected override (T mean, T variance) PredictCore(Vector<T> x)
     {
         if (_X.IsEmpty || _variationalMean.IsEmpty)
         {
@@ -522,7 +528,7 @@ public partial class VariationalGaussianProcess<T> : GaussianProcessBase<T>
 
         // Compute kernel vector between test point and training points
         var kStar = CalculateKernelVector(_X, x);
-        T kStarStar = _kernel.Calculate(x, x);
+        T kStarStar = OnSelection(_kernel).Calculate(x, x);
 
         // For a Gaussian likelihood the variational posterior is exactly the GP
         // posterior, so use the numerically stable standard GP-regression form:
@@ -573,10 +579,11 @@ public partial class VariationalGaussianProcess<T> : GaussianProcessBase<T>
     /// <inheritdoc/>
     public override void UpdateKernel(IKernelFunction<T> kernel)
     {
+        ResetSelectedKernels();
         _kernel = kernel;
-        if (!_X.IsEmpty && !_y.IsEmpty)
+        if (TrainingDataIsCurrent && !_X.IsEmpty && !_y.IsEmpty)
         {
-            Fit(_X, _y);
+            FitCore(_X, _y);
         }
     }
 
@@ -596,6 +603,7 @@ public partial class VariationalGaussianProcess<T> : GaussianProcessBase<T>
     /// </remarks>
     public T ComputeELBO()
     {
+        EnsureFitIsCurrent();
         if (_X.IsEmpty)
             return _numOps.Zero;
 
@@ -686,11 +694,12 @@ public partial class VariationalGaussianProcess<T> : GaussianProcessBase<T>
     private Matrix<T> CalculateKernelMatrix(Matrix<T> X1, Matrix<T> X2)
     {
         var K = new Matrix<T>(X1.Rows, X2.Rows);
+        var selectedKernel = OnSelection(_kernel);
         for (int i = 0; i < X1.Rows; i++)
         {
             for (int j = 0; j < X2.Rows; j++)
             {
-                K[i, j] = _kernel.Calculate(X1.GetRow(i), X2.GetRow(j));
+                K[i, j] = selectedKernel.Calculate(X1.GetRow(i), X2.GetRow(j));
             }
         }
         return K;
@@ -702,9 +711,10 @@ public partial class VariationalGaussianProcess<T> : GaussianProcessBase<T>
     private Vector<T> CalculateKernelVector(Matrix<T> X, Vector<T> x)
     {
         var k = new Vector<T>(X.Rows);
+        var selectedKernel = OnSelection(_kernel);
         for (int i = 0; i < X.Rows; i++)
         {
-            k[i] = _kernel.Calculate(X.GetRow(i), x);
+            k[i] = selectedKernel.Calculate(X.GetRow(i), x);
         }
         return k;
     }

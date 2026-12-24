@@ -1,6 +1,3 @@
-using System;
-using AiDotNet.Enums;
-
 namespace AiDotNet.Models.Options;
 
 /// <summary>
@@ -30,31 +27,28 @@ namespace AiDotNet.Models.Options;
 /// <b>Reference:</b> Fan et al., "MG-TSD: Multi-Granularity Time Series Diffusion Models with Guided Learning Process", ICLR 2024.
 /// </para>
 /// </remarks>
-public class MGTSDOptions<T> : TimeSeriesRegressionOptions<T>
+public class MGTSDOptions<T> : TimeSeriesFoundationModelOptions
 {
     /// <summary>
     /// Initializes a new instance with default values.
     /// </summary>
-    public MGTSDOptions() { }
+    public MGTSDOptions()
+    {
+        DropoutRate = 0.1;
+    }
 
     /// <summary>
     /// Initializes a new instance by copying from another instance.
     /// </summary>
     /// <param name="other">The instance to copy from.</param>
-    public MGTSDOptions(MGTSDOptions<T> other)
+    public MGTSDOptions(MGTSDOptions<T> other) : base(other)
     {
-        if (other == null) throw new ArgumentNullException(nameof(other));
-        // Seed is declared on ModelOptions rather than in this file, so a copy constructor
-        // written from the local declarations alone misses it. Losing it on a clone silently
-        // changes deterministic initialization.
-        Seed = other.Seed;
         ContextLength = other.ContextLength;
         ForecastHorizon = other.ForecastHorizon;
         HiddenDimension = other.HiddenDimension;
         NumLayers = other.NumLayers;
         NumHeads = other.NumHeads;
         DiffusionSteps = other.DiffusionSteps;
-        DropoutRate = other.DropoutRate;
         BetaStart = other.BetaStart;
         BetaEnd = other.BetaEnd;
         NumGranularities = other.NumGranularities;
@@ -118,15 +112,6 @@ public class MGTSDOptions<T> : TimeSeriesRegressionOptions<T>
     /// inference time. Values between 50-200 are typical.</para>
     /// </remarks>
     public int DiffusionSteps { get; set; } = 100;
-
-    /// <summary>
-    /// Gets or sets the dropout rate for regularization.
-    /// </summary>
-    /// <value>Defaults to 0.1 (10%).</value>
-    /// <remarks>
-    /// <para><b>For Beginners:</b> Randomly drops connections during training to prevent overfitting.</para>
-    /// </remarks>
-    public double DropoutRate { get; set; } = 0.1;
 
     /// <summary>
     /// Gets or sets the starting beta value for the noise schedule.
