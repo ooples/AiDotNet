@@ -103,13 +103,48 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         /// </summary>
         public bool OnEpoch(int epoch, int totalEpochs, T epochLoss, IReadOnlyDictionary<string, T>? extraMetrics)
         {
+            return OnEpoch(epoch, totalEpochs, epochLoss, extraMetrics, noLossReason: null);
+        }
+
+        /// <summary>Why the training had no loss, or null when it had one.</summary>
+        public string? NoLossReason { get; private set; }
+
+        /// <summary>
+        /// Reports the training of a model without scores as one epoch. No loss is logged, and the callbacks get the reason.
+        /// </summary>
+        public bool OnTrainedWithoutScores(string reason)
+        {
+            NoLossReason = reason;
+            return OnEpoch(0, 1, NoLoss(), null, reason);
+        }
+
+        // Not a number, and the largest value of types that don't have it, such as decimal: never the best loss.
+        private static T NoLoss()
+        {
+            var ops = MathHelper.GetNumericOperations<T>();
+            try
+            {
+                var value = ops.FromDouble(double.NaN);
+                if (double.IsNaN(ops.ToDouble(value))) return value;
+            }
+            catch (OverflowException)
+            {
+                // The type has no such value.
+            }
+
+            return ops.MaxValue;
+        }
+
+        private bool OnEpoch(
+            int epoch, int totalEpochs, T epochLoss, IReadOnlyDictionary<string, T>? extraMetrics, string? noLossReason)
+        {
             LastEpoch = epoch;
             LastLoss = epochLoss;
             EpochsObserved++;
             int effectiveTotal = totalEpochs > 0 ? totalEpochs : _totalEpochs;
             bool shouldContinue = _owner.InvokeTrainingEpoch(
                 epoch, effectiveTotal, epochLoss, _monitorSessionId, Elapsed, _cancellationToken, out var reason,
-                extraMetrics: extraMetrics);
+                extraMetrics: extraMetrics, noLossReason: noLossReason);
             if (!shouldContinue)
             {
                 EarlyStopTriggered = true;
@@ -155,6 +190,12 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         if (_configuredRegressionMetric is null && _configuredClassificationMetric is null
             && _configuredDistanceMetric is null && _configuredSimilarityMetric is null)
         {
+            return;
+        }
+
+        if (testResult.NoScoreReason is { } noScoreReason)
+        {
+            ReportMissing("The configured metric", noScoreReason, result);
             return;
         }
 
@@ -390,6 +431,13 @@ public partial class AiModelBuilder<T, TInput, TOutput>
     {
         if (_configuredDriftDetector is null)
         {
+            return;
+        }
+
+        // The detector watches the errors, which a model without scores doesn't have.
+        if (optimizationResult.TrainingResult.NoScoreReason is { } noScoreReason)
+        {
+            ReportMissing("The drift monitoring", noScoreReason, result);
             return;
         }
 
@@ -2788,10 +2836,18 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         TrainingRowData<T, TInput, TOutput>? rowData)
     {
         var untrained = _untrainedForFolds ?? _model;
+        var indicators = _indicatorsForFolds;
         _untrainedForFolds = null;
+        _indicatorsForFolds = null;
         if (_crossValidator is null || untrained is null || optimizer is null)
         {
             return;
+        }
+
+        if (indicators is not null)
+        {
+            rowData = rowData is null ? new TrainingRowData<T, TInput, TOutput>() : TrainingRows.Copy(rowData);
+            rowData.Indicators = indicators;
         }
 
         try
@@ -2814,10 +2870,18 @@ public partial class AiModelBuilder<T, TInput, TOutput>
     // that fits completely in Train starts over each time and needs no copy.
     private IFullModel<T, TInput, TOutput>? _untrainedForFolds;
 
+    // Who was treated or whose event was observed. The final training uses them up, and copies of the model don't have them.
+    private Vector<int>? _indicatorsForFolds;
+
     private void KeepUntrainedModelForFolds()
-        => _untrainedForFolds = _crossValidator is not null && _model is not null and not IDirectFitModel { FitsInTrain: true }
+    {
+        _untrainedForFolds = _crossValidator is not null && _model is not null and not IDirectFitModel { FitsInTrain: true }
             ? _model.DeepCopy()
             : null;
+        _indicatorsForFolds = _crossValidator is not null && _model is IRowIndicatorModel receiver
+            ? receiver.GetWaitingIndicators()
+            : null;
+    }
 
     /// <summary>
     /// A copy of the optimizer with a trial's values. They are set before it is built, because some optimizers read their
@@ -3285,7 +3349,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
     /// Invokes <see cref="ITrainingCallback{T}.OnTrainEnd"/> on every registered training
     /// callback, once, after a supervised training run finishes (completed or aborted).
     /// </summary>
-    private void InvokeTrainingCallbacksEnd(int lastEpoch, int totalEpochs, T lastLoss, TimeSpan elapsed)
+    private void InvokeTrainingCallbacksEnd(
+        int lastEpoch, int totalEpochs, T lastLoss, TimeSpan elapsed, string? noLossReason = null)
     {
         if (_trainingCallbacks.Count == 0)
         {
@@ -3298,7 +3363,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             loss: lastLoss,
             metrics: null,
             elapsed: elapsed,
-            stepsPerSecond: null);
+            stepsPerSecond: null) { NoLossReason = noLossReason };
         foreach (var callback in _trainingCallbacks)
         {
             callback.OnTrainEnd(progress);
@@ -3322,6 +3387,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
     /// <param name="stepProgressReported">True when a step reporter already published optimizer-step progress at this
     /// epoch boundary; the epoch-count progress write is then skipped so it does not overwrite the step counts.</param>
     /// <param name="extraMetrics">Metrics beyond the loss for this epoch, or null.</param>
+    /// <param name="noLossReason">Why this epoch has no loss to report, or null when it has one.</param>
     /// <returns><c>true</c> to continue training; <c>false</c> to abort.</returns>
     private bool InvokeTrainingEpoch(
         int epoch,
@@ -3332,7 +3398,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         CancellationToken cancellationToken,
         out string? stopReason,
         bool stepProgressReported = false,
-        IReadOnlyDictionary<string, T>? extraMetrics = null)
+        IReadOnlyDictionary<string, T>? extraMetrics = null,
+        string? noLossReason = null)
     {
         stopReason = null;
         double? stepsPerSecond = elapsed.TotalSeconds > 0 ? (epoch + 1) / elapsed.TotalSeconds : (double?)null;
@@ -3341,7 +3408,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         // per-epoch time-series (not just a single end-of-training snapshot).
         if (_trainingMonitor is not null && monitorSessionId is not null)
         {
-            _trainingMonitor.LogMetric(monitorSessionId, "loss", epochLoss, epoch);
+            if (noLossReason is null) _trainingMonitor.LogMetric(monitorSessionId, "loss", epochLoss, epoch);
             if (extraMetrics is not null)
             {
                 foreach (var metric in extraMetrics)
@@ -3359,7 +3426,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         bool shouldContinue = true;
         if (_trainingCallbacks.Count > 0)
         {
-            var metrics = new Dictionary<string, T> { ["loss"] = epochLoss };
+            var metrics = new Dictionary<string, T>();
+            if (noLossReason is null) metrics["loss"] = epochLoss;
             if (extraMetrics is not null)
             {
                 foreach (var metric in extraMetrics)
@@ -3371,7 +3439,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 loss: epochLoss,
                 metrics: metrics,
                 elapsed: elapsed,
-                stepsPerSecond: stepsPerSecond);
+                stepsPerSecond: stepsPerSecond) { NoLossReason = noLossReason };
 
             foreach (var callback in _trainingCallbacks)
             {
@@ -3383,8 +3451,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             }
         }
 
-        // (c) Consult a configured stopping criterion.
-        if (_configuredStoppingCriterion is not null)
+        // (c) Consult a configured stopping criterion, which decides from the losses.
+        if (_configuredStoppingCriterion is not null && noLossReason is null)
         {
             _stoppingLossHistory.Add(epochLoss);
 
@@ -5880,6 +5948,17 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             return SurvivalDatasetResult(survivalSet);
         }
 
+        if ((MissingScores.ReasonFor(model) ?? MissingScores.ReasonFor(_model)) is { } noScoreReason)
+        {
+            return new OptimizationResult<T, TInput, TOutput>.DatasetResult
+            {
+                X = dataX,
+                Y = dataY,
+                Predictions = predictions,
+                NoScoreReason = noScoreReason
+            };
+        }
+
         Vector<T> predictedVec;
         Vector<T> actualVec;
         try
@@ -5950,7 +6029,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
 
             Add("concordance_index", survival.ConcordanceIndex);
         }
-        else if (result.ErrorStats is { } errors)
+        else if (result is { NoScoreReason: null, ErrorStats: { } errors })
         {
             metrics[$"{partition}_rmse"] = errors.RMSE;
             metrics[$"{partition}_mae"] = errors.MAE;
@@ -6211,6 +6290,9 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         // Validate model is set (either by user, agent, or AutoML)
         if (_model == null)
             throw new InvalidOperationException("Model implementation must be specified. Use ConfigureModel() to set a model, ConfigureAutoML() for automatic model selection, or enable agent assistance.");
+
+        if (_hyperparameterOptimizer is not null && _hyperparameterSearchSpace is not null)
+            MissingScores.RefuseRanking(_model, "The hyperparameter search");
 
         // ============================================================================
         // SELF-SUPERVISED LEARNING PRETRAINING (#1361 #4) — runs BEFORE main training.
@@ -6765,49 +6847,32 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         CausalDiscovery.CausalDiscoveryResult<T>? causalDiscoveryResult = null;
         if (_causalDiscoveryOptions != null)
         {
-            try
+            var cdStopwatch = System.Diagnostics.Stopwatch.StartNew();
+
+            // Select algorithm: user-specified or auto-select based on data characteristics
+            var algorithmType = _causalDiscoveryOptions.Algorithm
+                ?? AutoSelectCausalAlgorithm(convertedX.Columns);
+
+            var algorithm = CausalDiscovery.CausalDiscoveryAlgorithmFactory<T>.Create(
+                algorithmType, _causalDiscoveryOptions);
+
+            // Run causal discovery with target variable for supervised context
+            var causalGraph = algorithm.DiscoverStructure(
+                convertedX, convertedY, _causalDiscoveryOptions.FeatureNames);
+
+            cdStopwatch.Stop();
+
+            var category = CausalDiscovery.CausalDiscoveryAlgorithmFactory<T>.GetCategory(algorithmType);
+
+            causalDiscoveryResult = new CausalDiscovery.CausalDiscoveryResult<T>(
+                graph: causalGraph,
+                algorithmUsed: algorithmType,
+                category: category,
+                elapsedTime: cdStopwatch.Elapsed)
             {
-                var cdStopwatch = System.Diagnostics.Stopwatch.StartNew();
-
-                // Select algorithm: user-specified or auto-select based on data characteristics
-                var algorithmType = _causalDiscoveryOptions.Algorithm
-                    ?? AutoSelectCausalAlgorithm(convertedX.Columns);
-
-                var algorithm = CausalDiscovery.CausalDiscoveryAlgorithmFactory<T>.Create(
-                    algorithmType, _causalDiscoveryOptions);
-
-                // Use feature names from options, or generate defaults
-                var featureNames = _causalDiscoveryOptions.FeatureNames;
-                if ((featureNames == null || featureNames.Length != convertedX.Columns) && convertedX.Columns > 0)
-                {
-                    featureNames = new string[convertedX.Columns];
-                    for (int fi = 0; fi < convertedX.Columns; fi++)
-                        featureNames[fi] = $"X{fi}";
-                }
-
-                // Run causal discovery with target variable for supervised context
-                var causalGraph = algorithm.DiscoverStructure(convertedX, convertedY, featureNames);
-
-                cdStopwatch.Stop();
-
-                var category = CausalDiscovery.CausalDiscoveryAlgorithmFactory<T>.GetCategory(algorithmType);
-
-                causalDiscoveryResult = new CausalDiscovery.CausalDiscoveryResult<T>(
-                    graph: causalGraph,
-                    algorithmUsed: algorithmType,
-                    category: category,
-                    elapsedTime: cdStopwatch.Elapsed)
-                {
-                    LaggedGraph = algorithm is CausalDiscovery.TimeSeries.TimeSeriesCausalBase<T> timeSeries
-                        ? timeSeries.LaggedGraph
-                        : null
-                };
-            }
-            catch (Exception ex)
-            {
-                System.Diagnostics.Trace.TraceWarning(
-                    $"Causal discovery failed: {ex.Message}");
-            }
+                LaggedGraph = (algorithm as CausalDiscovery.TimeSeries.TimeSeriesCausalBase<T>)?.LaggedGraph
+                    ?? (algorithm as CausalDiscovery.Functional.VARLiNGAMAlgorithm<T>)?.LaggedGraph
+            };
         }
 
         // ============================================================================
@@ -7395,22 +7460,37 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 // Compute evaluation metrics
                 int inputSize = InputHelper<T, TInput>.GetInputSize(directX);
                 TOutput trainPredOutput = model.Predict(directX);
-                var trainPredVec = ConversionsHelper.ConvertToVector<T, TOutput>(trainPredOutput);
-                var trainActual = ConversionsHelper.ConvertToVector<T, TOutput>(directY);
-
                 var survivalTraining = SurvivalStats.TryScore(model, directX, directY, trainPredOutput);
-                var trainErrorStats = survivalTraining?.ErrorStats ?? new ErrorStats<T>(new ErrorStatsInputs<T>
+                var directTrainingResult = new OptimizationResult<T, TInput, TOutput>.DatasetResult
                 {
-                    Actual = trainActual,
-                    Predicted = trainPredVec,
-                    FeatureCount = inputSize
-                });
-                var trainPredStats = survivalTraining?.PredictionStats ?? new PredictionStats<T>(new PredictionStatsInputs<T>
+                    X = directX,
+                    Y = directY,
+                    Predictions = trainPredOutput,
+                    SurvivalStats = survivalTraining?.SurvivalStats,
+                    NoScoreReason = MissingScores.ReasonFor(model) ?? MissingScores.ReasonFor(_model)
+                };
+                if (survivalTraining is not null)
                 {
-                    Actual = trainActual,
-                    Predicted = trainPredVec,
-                    NumberOfParameters = inputSize
-                });
+                    directTrainingResult.ErrorStats = survivalTraining.ErrorStats;
+                    directTrainingResult.PredictionStats = survivalTraining.PredictionStats;
+                }
+                else if (directTrainingResult.NoScoreReason is null)
+                {
+                    var trainPredVec = ConversionsHelper.ConvertToVector<T, TOutput>(trainPredOutput);
+                    var trainActual = ConversionsHelper.ConvertToVector<T, TOutput>(directY);
+                    directTrainingResult.ErrorStats = new ErrorStats<T>(new ErrorStatsInputs<T>
+                    {
+                        Actual = trainActual,
+                        Predicted = trainPredVec,
+                        FeatureCount = inputSize
+                    });
+                    directTrainingResult.PredictionStats = new PredictionStats<T>(new PredictionStatsInputs<T>
+                    {
+                        Actual = trainActual,
+                        Predicted = trainPredVec,
+                        NumberOfParameters = inputSize
+                    });
+                }
 
                 // Models that train opaquely report nothing, so drive the per-epoch callbacks/monitor
                 // once for them: this path still streams metrics and honors abort/cancellation signals
@@ -7420,22 +7500,13 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 if (epochBridge is { EpochsObserved: 0 })
                 {
                     // A survival model reports 1 minus its concordance index: it has no squared error.
-                    epochBridge.OnEpoch(0, survivalTraining?.SurvivalStats is { } survivalScores
-                        ? MathHelper.GetNumericOperations<T>().FromDouble(survivalScores.Loss)
-                        : trainErrorStats.MSE);
+                    if (directTrainingResult.NoScoreReason is { } noLossReason)
+                        epochBridge.OnTrainedWithoutScores(noLossReason);
+                    else if (survivalTraining?.SurvivalStats is { } survivalScores)
+                        epochBridge.OnEpoch(0, MathHelper.GetNumericOperations<T>().FromDouble(survivalScores.Loss));
+                    else
+                        epochBridge.OnEpoch(0, directTrainingResult.ErrorStats.MSE);
                 }
-
-                // trainPredOutput is already TOutput from model.Predict
-
-                var directTrainingResult = new OptimizationResult<T, TInput, TOutput>.DatasetResult
-                {
-                    X = directX,
-                    Y = directY,
-                    Predictions = trainPredOutput,
-                    ErrorStats = trainErrorStats,
-                    PredictionStats = trainPredStats,
-                    SurvivalStats = survivalTraining?.SurvivalStats
-                };
 
                 // Populate TestResult on the direct-training path too: without it, configured test metrics
                 // (ConfigureRegressionMetric/ConfigureClassificationMetric) have nothing to evaluate and the
@@ -7606,8 +7677,10 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 }
                 else if (trainRowData is not null)
                 {
+                    var missingScores = MissingScores.ReasonFor(model) ?? MissingScores.ReasonFor(_model);
                     optimizationResult = TrainWithRowData(
-                        model, trainRowData, XTrain, yTrain, XVal, yVal, XTest, yTest, epochBridge);
+                        model, trainRowData, XTrain, yTrain, XVal, yVal, XTest, yTest, missingScores is null ? epochBridge : null);
+                    if (missingScores is not null) epochBridge?.OnTrainedWithoutScores(missingScores);
                 }
                 else if (ShouldUseDirectSupervisedNeuralTraining(model)
                     && model is IOwnTrainingSetup<T> neuralNetwork
@@ -7683,7 +7756,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 {
                     earlyStopTriggered = epochBridge.EarlyStopTriggered;
                     stopReason = epochBridge.StopReason;
-                    InvokeTrainingCallbacksEnd(epochBridge.LastEpoch, totalPlannedEpochs, epochBridge.LastLoss, epochBridge.Elapsed);
+                    InvokeTrainingCallbacksEnd(
+                        epochBridge.LastEpoch, totalPlannedEpochs, epochBridge.LastLoss, epochBridge.Elapsed, epochBridge.NoLossReason);
                 }
                 trainEndCallbacksCompleted = true;
             }
@@ -7731,6 +7805,15 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         // Finalize Training Infrastructure (after optimization)
         // ============================================================================
 
+        // Every partition of a model without scores says why, also one that was never evaluated and would read as 0.
+        var noScoreReason = MissingScores.ReasonFor(model) ?? MissingScores.ReasonFor(_model);
+        if (noScoreReason is not null)
+        {
+            optimizationResult.TrainingResult.NoScoreReason = noScoreReason;
+            optimizationResult.ValidationResult.NoScoreReason = noScoreReason;
+            optimizationResult.TestResult.NoScoreReason = noScoreReason;
+        }
+
         // Collect final metrics from optimization result
         var finalMetrics = new Dictionary<string, T>();
         AddFinalMetrics(finalMetrics, "training", optimizationResult.TrainingResult);
@@ -7741,6 +7824,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         if (experimentRun is not null)
         {
             experimentRun.LogMetrics(finalMetrics, step: 1);
+            if (noScoreReason is not null)
+                experimentRun.LogParameter("no_score_reason", noScoreReason);
             experimentRun.LogParameter("training_duration_seconds", trainingDuration.TotalSeconds);
             experimentRun.Complete();
         }
