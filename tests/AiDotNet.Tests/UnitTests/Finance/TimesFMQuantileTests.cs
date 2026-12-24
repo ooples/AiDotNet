@@ -161,4 +161,30 @@ public class TimesFMQuantileTests
         var clone = Assert.IsType<TimesFM<double>>(model.Clone());
         Assert.Equal(expected, clone.Forecast(input, Levels).ToArray());
     }
+    [Fact]
+    public void OutputPatchesLongerThanTheContext_ReachTheHorizon_ButNotInOneOnnxPass()
+    {
+        var architecture = new NeuralNetworkArchitecture<double>(
+            InputType.OneDimensional, NeuralNetworkTaskType.Regression, inputSize: Context, outputSize: 32) { RandomSeed = 5 };
+        var options = new TimesFMOptions<double>
+        {
+            ContextLength = Context, MaxContextLength = 4, PatchLength = 4, OutputPatchLength = 16, ForecastHorizon = 32,
+            HiddenDimension = 8, NumLayers = 1, NumHeads = 2, DropoutRate = 0, Seed = 3, NumQuantiles = 0,
+        };
+        var (input, _) = Batch(new Random(4), 2, 32);
+        var forecast = new TimesFM<double>(architecture, options).Predict(input);
+        Assert.Equal(new[] { 2, 32 }, forecast.Shape.ToArray());
+        Assert.DoesNotContain(forecast.ToArray(), value => double.IsNaN(value) || double.IsInfinity(value));
+
+        string file = Path.GetTempFileName();
+        try
+        {
+            Assert.Contains("too small to cover ForecastHorizon",
+                Assert.Throws<ArgumentException>(() => new TimesFM<double>(architecture, file, options)).Message);
+        }
+        finally
+        {
+            File.Delete(file);
+        }
+    }
 }
