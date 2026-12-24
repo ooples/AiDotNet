@@ -1238,6 +1238,8 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
     /// </remarks>
     private Tensor<T> ClipTensorGradient(Tensor<T> gradient, T maxNorm)
     {
+        if (!NumOps.GreaterThan(maxNorm, NumOps.Zero)) return gradient;
+
         // Compute L2 norm using vectorized operations: sqrt(sum(gradient^2))
         var gradSquared = Engine.TensorMultiply(gradient, gradient);
         T totalNormSquared = Engine.TensorSum(gradSquared);
