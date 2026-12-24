@@ -30,11 +30,10 @@ namespace AiDotNet.TextToSpeech.CodecBased;
 /// ECAPA-TDNN speaker embedding); the GPT (§3.2, the release's XTTS-style model, <see cref="FireRedTtsGpt{T}"/>); the
 /// flow-matching Mel decoder (§3.3.1, <see cref="FireRedTtsFlow{T}"/>); and BigVGAN-v2 at 24 kHz (the release) or the
 /// paper's 48 kHz (<see cref="FireRedTTSOptions.Vocoder"/>).</para>
-/// <para>Synthesis runs the release's <c>synthesize</c>: the text split (<c>text_split</c>), each piece normalized and
-/// tokenized, seven token sequences sampled and the second shortest kept, the flow and the vocoder, the pieces joined.
-/// Instruction tuning (§4.2) is opt-in (<see cref="FireRedTTSOptions.InstructionTuning"/>): an emotion and paralinguistic
-/// markup (<see cref="SynthesizeInstruction"/>).</para>
-/// <para><b>For Beginners:</b> give FireRedTTS a few seconds of someone speaking and it reads new text in that voice.</para>
+/// <para>Split, normalize and tokenize text with the release's tokenizer. Pass each piece's token IDs to
+/// <c>Predict</c>. The built-in text entry points cannot perform these steps in this version.</para>
+/// <para><b>For Beginners:</b> the tokenizer converts the words to numbers. The model uses those numbers and a short
+/// recording of the speaker to generate speech in that voice.</para>
 /// </remarks>
 /// <example>
 /// <code>
@@ -44,7 +43,8 @@ namespace AiDotNet.TextToSpeech.CodecBased;
 /// var model = new FireRedTTS&lt;float&gt;(architecture, new FireRedTTSOptions());
 /// model.LoadReferenceWeights("FireRedTTS");          // fireredtts_gpt.pt, fireredtts_token2wav.pt, fireredtts_speaker.bin
 /// model.Voice = model.CreateVoice(promptAudio, promptSampleRate);
-/// var audio = model.Synthesize("小红书，是中国大陆的网络购物和社交平台。");   // 24 kHz
+/// var ids = new Tensor&lt;float&gt;(new[] { 2 }, new Vector&lt;float&gt;(new[] { 262f, 2068f })); // example tokenizer output
+/// var audio = model.Predict(ids);   // 24 kHz
 /// </code>
 /// </example>
 [ModelDomain(ModelDomain.Audio)]
@@ -280,6 +280,9 @@ public partial class FireRedTTS<T> : TtsModelBase<T>, ICodecTts<T>
     private const string PassTokenIds = "Tokenize the text with the FireRedTTS release's own tokenizer and pass the ids to Predict "
         + "(or, for training, in TtsTrainingSample.Tokens with Text left null).";
 
+    private static NotSupportedException TextUnavailable() =>
+        UnavailableTextStep.Error("FireRedTTS's text normalization and tokenization", PassTokenIds);
+
     /// <summary>The release's text pieces (<c>text_split</c>; its dropped last piece kept unless
     /// <see cref="FireRedTTSOptions.ReleaseTextSplit"/>).</summary>
     /// <exception cref="NotSupportedException">Always: the text splitter is not available in this version.</exception>
@@ -297,15 +300,15 @@ public partial class FireRedTTS<T> : TtsModelBase<T>, ICodecTts<T>
     {
         if (text is null) throw new ArgumentNullException(nameof(text));
         if (language is not ("zh" or "en" or "auto")) throw new ArgumentException("The language is zh, en or auto.", nameof(language));
-        throw UnavailableTextStep.Error("FireRedTTS's text normalization and tokenization", PassTokenIds);
+        throw TextUnavailable();
     }
 
     /// <inheritdoc />
-    /// <remarks>The text's token ids (<see cref="TokenizeText"/>) as one piece.</remarks>
+    /// <remarks>Caller-supplied layers and ONNX models also require the release's token IDs.</remarks>
     protected override Tensor<T> PreprocessText(string text)
     {
-        if (!HasPaperLayers) return base.PreprocessText(text);
-        return IndexTtsOps.Ids<T>(TokenizeText(text));
+        if (text is null) throw new ArgumentNullException(nameof(text));
+        throw TextUnavailable();
     }
 
     private int[] TextIds(Tensor<T> tensor, string name)
@@ -474,11 +477,7 @@ public partial class FireRedTTS<T> : TtsModelBase<T>, ICodecTts<T>
     {
         ThrowIfDisposed();
         if (text is null) throw new ArgumentNullException(nameof(text));
-        if (IsOnnxMode && OnnxModel is not null) return OnnxModel.Run(PreprocessText(text));
-        if (!HasPaperLayers) return base.Synthesize(text);
-        var pieces = SplitText(text);
-        if (pieces.Count == 0) throw new ArgumentException("The text has nothing to speak.", nameof(text));
-        return Run(random => pieces.Select(piece => (TokenizeText(piece), (int[]?)null)).ToList(), null);
+        throw TextUnavailable();
     }
 
     /// <summary>
@@ -495,7 +494,7 @@ public partial class FireRedTTS<T> : TtsModelBase<T>, ICodecTts<T>
         if (text is null) throw new ArgumentNullException(nameof(text));
         if (!_options.InstructionTuning) throw new InvalidOperationException("Enable FireRedTTSOptions.InstructionTuning.");
         if (!HasPaperLayers) throw NotNative();
-        throw UnavailableTextStep.Error("FireRedTTS's text normalization and tokenization", PassTokenIds);
+        throw TextUnavailable();
     }
 
     /// <inheritdoc />

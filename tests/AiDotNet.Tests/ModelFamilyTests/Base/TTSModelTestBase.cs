@@ -398,13 +398,8 @@ public abstract class TTSModelTestBase<T> : NeuralNetworkModelTestBase<T>
     /// with a <see cref="NotSupportedException"/>.</summary>
     protected virtual bool SynthesisNeedsUnavailableText => false;
 
-    private bool SynthesisIsRefused(ITtsModel<T> tts)
-    {
-        if (!SynthesisNeedsUnavailableText) return false;
-        var error = Assert.Throws<NotSupportedException>(() => tts.Synthesize(SynthesisText));
-        Assert.Contains("is not available in this version", error.Message);
-        return true;
-    }
+    private void RequireSynthesisOutput() => Skip.If(SynthesisNeedsUnavailableText,
+        "Text conversion is unavailable. Synthesize_ShouldProduceFiniteNonEmptyOutput checks the refusal.");
 
     private ITtsModel<T> RequireTtsModel(object network)
     {
@@ -420,7 +415,12 @@ public abstract class TTSModelTestBase<T> : NeuralNetworkModelTestBase<T>
         await Task.Yield();
         using var _arena = TensorArena.Create();
         var tts = RequireTtsModel(CreateNetwork());
-        if (SynthesisIsRefused(tts)) return;
+        if (SynthesisNeedsUnavailableText)
+        {
+            var error = Assert.Throws<NotSupportedException>(() => tts.Synthesize(SynthesisText));
+            Assert.Contains("is not available in this version", error.Message);
+            return;
+        }
 
         var output = tts.Synthesize(SynthesisText);
 
@@ -436,9 +436,9 @@ public abstract class TTSModelTestBase<T> : NeuralNetworkModelTestBase<T>
     public async Task Synthesize_IsDeterministic()
     {
         await Task.Yield();
+        RequireSynthesisOutput();
         using var _arena = TensorArena.Create();
         var tts = RequireTtsModel(CreateNetwork());
-        if (SynthesisIsRefused(tts)) return;
 
         var first = tts.Synthesize(SynthesisText);
         var second = tts.Synthesize(SynthesisText);
@@ -452,9 +452,9 @@ public abstract class TTSModelTestBase<T> : NeuralNetworkModelTestBase<T>
     public virtual async Task Synthesize_DifferentText_DifferentOutput()
     {
         await Task.Yield();
+        RequireSynthesisOutput();
         using var _arena = TensorArena.Create();
         var tts = RequireTtsModel(CreateNetwork());
-        if (SynthesisIsRefused(tts)) return;
 
         var a = tts.Synthesize(SynthesisText);
         var b = tts.Synthesize("a completely different sentence");
