@@ -1,4 +1,5 @@
 ﻿using AiDotNet.Helpers;
+using AiDotNet.Attributes;
 using AiDotNet.Interfaces;
 using AiDotNet.LossFunctions;
 using AiDotNet.Models;
@@ -60,15 +61,7 @@ public abstract partial class AnomalyDetectorBase<T> : ModelBase<T, Matrix<T>, V
     protected override void RegisterState(AiDotNet.Models.ModelStateRegistry<T> state)
     {
         base.RegisterState(state);
-        state.DeclareAfterRestore("AnomalyDetectorBase.$fittedShapes", () =>
-        {
-            // The restored generator already holds the saved continuation; weight allocation below may draw
-            // from it, and those draws are thrown away when the saved parameters are poured in. Put the
-            // continuation back so a fresh load and a load into a fitted instance continue identically.
-            var restoreContinuation = AiDotNet.Models.ModelStateRegistry<T>.PreserveRandomContinuation(_random);
-            PrepareFittedShapesForRestore();
-            restoreContinuation();
-        });
+        state.DeclareAfterRestore(FittedShapesStateName, RestoreFittedShapes);
 
         if (ScoringVersion > 0)
         {
@@ -77,6 +70,17 @@ public abstract partial class AnomalyDetectorBase<T> : ModelBase<T, Matrix<T>, V
             state.DeclareInt32(ScoringVersionStateName, () => ScoringVersion, _ => { });
         }
     }
+
+    private void RestoreFittedShapes()
+    {
+        // Allocating weights can draw from the restored generator. Keep its continuation unchanged.
+        var restoreContinuation = AiDotNet.Models.ModelStateRegistry<T>.PreserveRandomContinuation(_random);
+        try { PrepareFittedShapesForRestore(); }
+        finally { restoreContinuation(); }
+    }
+
+    // Written since 0.238.0; a file without it comes from a release up to 0.237.1
+    private const string FittedShapesStateName = "AnomalyDetectorBase.$fittedShapes";
 
     private const string ScoringVersionStateName = "AnomalyDetectorBase.$scoringVersion";
 
@@ -87,40 +91,141 @@ public abstract partial class AnomalyDetectorBase<T> : ModelBase<T, Matrix<T>, V
     /// <remarks>
     /// A detector whose scores change meaning (a different algorithm, or fitted state that now means something
     /// else) raises this, and a checkpoint written with another version, or with none, is refused on load instead of
-    /// comparing the new scores against a threshold the old ones calibrated.
+    /// comparing the new scores against a threshold the old ones calibrated, unless <see cref="CanLoad"/> accepts it.
     /// </remarks>
     private protected virtual int ScoringVersion => 0;
+
+    /// <summary>
+    /// Whether a file with an older scoring version still scores as it did when it was saved. Version 0 is a file without one.
+    /// </summary>
+    private protected virtual bool CanLoad(int savedVersion) => false;
+
+    /// <summary>
+    /// What was wrong with the scores of an older scoring version, in past tense, for the message that refuses the file, or null.
+    /// </summary>
+    private protected virtual string? RetrainReason(int savedVersion) => null;
+
+    /// <summary>
+    /// Completes a detector after a file of an older scoring version that <see cref="CanLoad"/> accepts was read, for one whose
+    /// fitted state has changed since. All of that state was saved by name, so the file's parameter vector, which has the older
+    /// layout, is left out for the detectors that override <see cref="ReadsOldFilesByName"/>.
+    /// </summary>
+    private protected virtual void AdoptOldFile(int savedVersion)
+    {
+    }
+
+    /// <summary>The removed detector whose files this one reads as well, or null.</summary>
+    private protected virtual ReplacedDetector? Replaces => null;
+
+    /// <summary>As <see cref="AdoptOldFile"/>, after a file of the detector in <see cref="Replaces"/> was read.</summary>
+    private protected virtual void AdoptReplacedFile()
+    {
+    }
+
+    /// <summary>Whether the parameter vector of an older file has another layout than today's.</summary>
+    private protected virtual bool ReadsOldFilesByName => false;
+
+    /// <summary>
+    /// Moves the threshold of an older file up by a rounding error. The threshold can be the score of a training row, which
+    /// must stay on the same side when today's code computes that score in another order.
+    /// </summary>
+    private protected void AllowForRounding()
+    {
+        double threshold = NumOps.ToDouble(_threshold);
+        _threshold = NumOps.FromDouble(threshold + Math.Abs(threshold) * (typeof(T) == typeof(double) ? 1e-12 : 1e-6));
+    }
+
+    private bool _skipsParameters;
+
+    /// <summary>The parameter vector of an older file that was left out, while <see cref="AdoptOldFile"/> runs.</summary>
+    private protected Vector<T>? OldParameters { get; private set; }
+
+    /// <inheritdoc/>
+    public override void SetParameters(Vector<T> parameters)
+    {
+        if (_skipsParameters)
+        {
+            OldParameters = parameters;
+            return;
+        }
+
+        // A release file has no $fittedShapes entry to trigger the callback. The named dimensions
+        // are now available, and the parameter vector still needs its destination slots.
+        if (LoadedFromRelease) RestoreFittedShapes();
+        base.SetParameters(parameters);
+    }
+
+    /// <summary>
+    /// Whether the file being loaded was written by a release up to 0.237.1, where some detectors labelled rows by another
+    /// cut-off than their threshold.
+    /// </summary>
+    private protected bool LoadedFromRelease { get; private set; }
+
+    /// <summary>The scoring version of the file being loaded, for state that older files lack.</summary>
+    private protected int LoadedScoringVersion { get; private set; }
 
     /// <inheritdoc/>
     /// <remarks>
     /// For a detector that versions its scoring, a checkpoint whose scoring version differs from the current one
     /// (including a checkpoint saved before the version was recorded) is refused with an
     /// <see cref="System.IO.InvalidDataException"/> before any state is restored: its threshold was calibrated on
-    /// scores the current algorithm no longer computes, so the detector must be refitted.
+    /// scores the current algorithm no longer computes, so the detector must be refitted. The message says what was wrong.
+    /// Older files whose scores are still computed the same way load.
     /// </remarks>
     public override void Deserialize(byte[] data)
     {
+        string liveType = GetType().FullName ?? GetType().Name;
+        byte[]? replaced = data is null ? null : Replaces?.Convert(data, ModelSerializationMagic, liveType);
+        if (replaced is not null) data = replaced;
         if (data is not null && ScoringVersion > 0)
         {
-            int? saved = SavedScoringVersion(data, GetType().FullName ?? GetType().Name, out bool isThisModelsState);
-            if (isThisModelsState && saved != ScoringVersion)
+            int? saved = SavedScoringVersion(data, liveType, out bool isThisModelsState, out bool isRelease);
+            int version = saved ?? 0;
+            if (isThisModelsState && version != ScoringVersion && (version > ScoringVersion || !CanLoad(version)))
             {
+                string? reason = version < ScoringVersion ? RetrainReason(version) : null;
                 throw new System.IO.InvalidDataException(
-                    $"{GetType().Name}: this checkpoint was saved with scoring version {saved ?? 0}, and this version " +
-                    $"scores with version {ScoringVersion}. Its threshold was calibrated on scores that are no longer " +
-                    "computed, so it would mislabel points. Refit the detector on the training data and save it again.");
+                    $"{GetType().Name.Split('`')[0]}: this checkpoint was saved with scoring version {version}, and this version " +
+                    $"scores with version {ScoringVersion}. {(reason is null ? "" : reason + " ")}Its threshold was calibrated on " +
+                    "scores that are no longer computed, so it would mislabel points. Refit the detector on the training data and " +
+                    "save it again.");
             }
+
+            LoadedFromRelease = isRelease;
+            LoadedScoringVersion = version;
         }
 
-        base.Deserialize(data!);
+        bool isOld = LoadedScoringVersion < ScoringVersion;
+        _skipsParameters = replaced is not null || (isOld && ReadsOldFilesByName);
+        try
+        {
+            base.Deserialize(data!);
+            if (replaced is not null) AdoptReplacedFile();
+            else if (isOld) AdoptOldFile(LoadedScoringVersion);
+        }
+        finally
+        {
+            _skipsParameters = false;
+            LoadedFromRelease = false;
+            OldParameters = null;
+        }
+
+        if (_isFitted && double.IsNaN(NumOps.ToDouble(_threshold)))
+        {
+            _isFitted = false;
+            throw new System.IO.InvalidDataException(
+                $"{GetType().Name.Split('`')[0]}: the threshold in this file is not a number, so the saved detector would never " +
+                "flag a row. Train the detector again and save it.");
+        }
     }
 
     // The scoring version a payload written by ModelBase.Serialize records, or null when it records none. Reads the
     // layout only (magic, type name, parameter count, parameters, then the name-framed state block); whether the
     // payload is this model's state at all is left to ModelBase.Deserialize, which reports a mismatch itself.
-    private static int? SavedScoringVersion(byte[] data, string liveType, out bool isThisModelsState)
+    private static int? SavedScoringVersion(byte[] data, string liveType, out bool isThisModelsState, out bool isRelease)
     {
         isThisModelsState = false;
+        isRelease = true;
         try
         {
             using var stream = new System.IO.MemoryStream(data, writable: false);
@@ -140,6 +245,7 @@ public abstract partial class AnomalyDetectorBase<T> : ModelBase<T, Matrix<T>, V
                 string name = reader.ReadString();
                 int length = reader.ReadInt32();
                 if (length < 0) return null;
+                if (string.Equals(name, FittedShapesStateName, StringComparison.Ordinal)) isRelease = false;
                 if (string.Equals(name, ScoringVersionStateName, StringComparison.Ordinal))
                     return length >= sizeof(int) ? reader.ReadInt32() : null;
                 stream.Position += length;
@@ -199,6 +305,12 @@ public abstract partial class AnomalyDetectorBase<T> : ModelBase<T, Matrix<T>, V
     /// </summary>
     protected T _threshold;
 
+    // True when the caller asked for the method's own cut-off instead of a share of the training rows.
+    private readonly bool _useOwnThreshold;
+
+    [TrainingRows]
+    private Vector<T>? _trainingScores;
+
     /// <summary>
     /// Indicates whether the detector has been fitted to data.
     /// </summary>
@@ -210,6 +322,8 @@ public abstract partial class AnomalyDetectorBase<T> : ModelBase<T, Matrix<T>, V
     /// <param name="contamination">
     /// The expected proportion of anomalies in the training data (between 0 and 0.5).
     /// Default is 0.1 (10%), which is the industry standard for most anomaly detection scenarios.
+    /// Null uses the method's own cut-off (a test's critical value, or scikit-learn's 'auto'); a detector that has
+    /// none refuses it.
     /// </param>
     /// <param name="randomSeed">
     /// Random seed for reproducibility. Default is 42.
@@ -226,16 +340,24 @@ public abstract partial class AnomalyDetectorBase<T> : ModelBase<T, Matrix<T>, V
     /// <exception cref="ArgumentOutOfRangeException">
     /// Thrown when contamination is not between 0 (exclusive) and 0.5 (inclusive).
     /// </exception>
-    protected AnomalyDetectorBase(double contamination = 0.1, int randomSeed = 42)
+    protected AnomalyDetectorBase(double? contamination = 0.1, int randomSeed = 42)
     {
-        if (contamination <= 0 || contamination > 0.5)
+        if (contamination is null && !HasOwnThreshold)
+        {
+            throw new ArgumentNullException(nameof(contamination),
+                $"{GetType().Name} has no cut-off of its own, so it needs the expected proportion of anomalies.");
+        }
+
+        double share = contamination ?? 0.1;
+        if (!(share > 0 && share <= 0.5))
         {
             throw new ArgumentOutOfRangeException(nameof(contamination),
                 "Contamination must be between 0 (exclusive) and 0.5 (inclusive). " +
                 "A value of 0.1 means you expect about 10% of your data to be anomalies.");
         }
 
-        _contamination = contamination;
+        _contamination = share;
+        _useOwnThreshold = contamination is null;
         _randomSeed = randomSeed;
         _random = RandomHelper.CreateSeededRandom(randomSeed);
         _threshold = NumOps.Zero;
@@ -247,6 +369,45 @@ public abstract partial class AnomalyDetectorBase<T> : ModelBase<T, Matrix<T>, V
 
     /// <inheritdoc/>
     public bool IsFitted => _isFitted;
+
+    /// <summary>
+    /// Gets the anomaly score of every training row, or null before fitting (PyOD's <c>decision_scores_</c>).
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// A neighbour-based detector leaves each training row out of its own neighbourhood here, while
+    /// <see cref="ScoreAnomalies"/> treats every row as new data and finds the row itself at distance zero. These are
+    /// the scores the threshold was computed from.
+    /// </para>
+    /// <para><b>For Beginners:</b> Use this, not a second pass over the same data, to rank the rows you fitted on.</para>
+    /// </remarks>
+    /// <exception cref="InvalidOperationException">The detector was loaded from a file that leaves the scores out.</exception>
+    public Vector<T>? TrainingScores => RecordedTrainingScores()?.Clone();
+
+    /// <summary>
+    /// Gets the label of every training row, -1 for an anomaly and 1 for a normal row, or null before fitting
+    /// (PyOD's <c>labels_</c>, scikit-learn's <c>fit_predict</c>).
+    /// </summary>
+    /// <exception cref="InvalidOperationException">The detector was loaded from a file that leaves the scores out.</exception>
+    public Vector<T>? TrainingLabels
+        => RecordedTrainingScores() is { } scores ? AnomalyTensorOps.LabelsFromThreshold(scores, _threshold) : null;
+
+    private Vector<T>? RecordedTrainingScores()
+        => _trainingScores is null && _isFitted
+            ? throw new InvalidOperationException(
+                "TrainingScores holds one score per training row, which saved files leave out. Fit the model again, or save " +
+                "a result with ModelSaveOptions.IncludeTrainingData. The threshold is in the file.")
+            : _trainingScores;
+
+    // Whether the method defines a cut-off itself. Read by the constructor, so overrides return a constant.
+    private protected virtual bool HasOwnThreshold => false;
+
+    // The method's cut-off on the scale of its scores, read once the fitted state it depends on is in place.
+    private protected virtual double OwnThreshold
+        => throw new NotSupportedException($"{GetType().Name} has no cut-off of its own.");
+
+    // For a detector that computes its threshold itself: records what TrainingScores reports.
+    private protected void SetTrainingScores(Vector<T> scores) => _trainingScores = scores;
 
     /// <inheritdoc/>
     public abstract void Fit(Matrix<T> X);
@@ -304,7 +465,8 @@ public abstract partial class AnomalyDetectorBase<T> : ModelBase<T, Matrix<T>, V
     /// </summary>
     /// <param name="scores">The anomaly scores from the training data.</param>
     /// <remarks>
-    /// Sets the threshold at the (1 - contamination) percentile of the training scores with linear
+    /// With contamination null, sets the method's own cut-off. Otherwise sets the threshold at the
+    /// (1 - contamination) percentile of the training scores with linear
     /// interpolation between order statistics (numpy <c>percentile</c>, as pyod's
     /// <c>threshold_ = percentile(decision_scores_, 100 * (1 - contamination))</c>). Because
     /// <see cref="Predict"/> labels <c>score &gt; threshold</c> strictly, so (with distinct scores) the
@@ -313,7 +475,19 @@ public abstract partial class AnomalyDetectorBase<T> : ModelBase<T, Matrix<T>, V
     /// </remarks>
     protected void SetThresholdFromContamination(Vector<T> scores)
     {
+        // Every comparison with NaN is false, so a NaN score or threshold would silently flag nothing
+        if (scores.Length > 0 && Engine.TensorCountNonzero(Engine.TensorIsNan(scores.AsTensor())) != 0)
+            throw InvalidScore();
+        if (_useOwnThreshold)
+        {
+            T own = UsableThreshold(OwnThreshold);
+            _trainingScores = scores;
+            _threshold = own;
+            return;
+        }
+
         var sortedScores = scores.ToArray();
+        _trainingScores = scores;
         Array.Sort(sortedScores, (a, b) => NumOps.LessThan(a, b) ? -1 : (NumOps.GreaterThan(a, b) ? 1 : 0));
         int n = sortedScores.Length;
         if (n == 0)
@@ -338,7 +512,37 @@ public abstract partial class AnomalyDetectorBase<T> : ModelBase<T, Matrix<T>, V
 
         double lo = NumOps.ToDouble(sortedScores[lower]);
         double hi = NumOps.ToDouble(sortedScores[upper]);
-        _threshold = NumOps.FromDouble(lo + fraction * (hi - lo));
+        // Opposite finite extremes can overflow when subtracted. A typed bound may also round out of
+        // range on a double round trip, even for two identical scores.
+        double threshold = lo < 0 && hi > 0 ? (1 - fraction) * lo + fraction * hi : lo + fraction * (hi - lo);
+        _threshold = UsableThreshold(threshold);
+    }
+
+    /// <summary>A threshold in the numeric type, kept within its range.</summary>
+    /// <exception cref="InvalidOperationException">The value is NaN, which would flag nothing without an error.</exception>
+    private protected T UsableThreshold(double value)
+        => double.IsNaN(value) ? throw InvalidScore() : AnomalyTensorOps.SaturatingFromDouble<T>(value);
+
+    private InvalidOperationException InvalidScore() => new(
+        $"{GetType().Name.Split('`')[0]}: a training score or the threshold is not a number, so rows cannot be labelled. " +
+        "Check the training data for extreme values and rescale them.");
+
+    /// <summary>Checks a setting that has to be a positive finite number.</summary>
+    private protected static void RequirePositive(double value, string name, string advice)
+    {
+        if (!(value > 0.0) || double.IsInfinity(value))
+        {
+            throw new ArgumentOutOfRangeException(name, $"{name} must be a positive finite number, got {value}. {advice}");
+        }
+    }
+
+    /// <summary>Checks a significance level, which lies between 0 and 1, both exclusive.</summary>
+    private protected static void RequireSignificance(double alpha, string name)
+    {
+        if (!(alpha > 0.0 && alpha < 1.0))
+        {
+            throw new ArgumentOutOfRangeException(name, $"{name} must be between 0 and 1, got {alpha}. Recommended value is 0.05.");
+        }
     }
 
     // === ModelBase abstract implementations ===

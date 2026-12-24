@@ -1,6 +1,8 @@
 using System;
 using System.Linq;
+using AiDotNet.Classification;
 using AiDotNet.Classification.Ensemble;
+using AiDotNet.Interfaces;
 using AiDotNet.Classification.SVM;
 using AiDotNet.Models.Options;
 using AiDotNet.Tensors.LinearAlgebra;
@@ -104,7 +106,7 @@ public class IrisMultiClassReferenceTests
     [Fact]
     public void Linear_support_vector_classifier_learns_every_class()
     {
-        // scikit-learn's LinearSVC scores 0.933 here; a different solver, so the bar is the accuracy.
+        // scikit-learn's LinearSVC scores 0.933 here.
         var (trainX, trainY, testX, testY) = Split();
         var model = new LinearSupportVectorClassifier<double>();
         model.Train(trainX, trainY);
@@ -129,15 +131,14 @@ public class IrisMultiClassReferenceTests
     [Theory]
     [InlineData("svc")]
     [InlineData("nu")]
-    [InlineData("linear")]
-    public void Probabilities_cover_every_class_sum_to_one_and_agree_with_predict(string name)
+    public void Probabilities_cover_every_class_and_sum_to_one(string name)
     {
-        var (trainX, trainY, testX, _) = Split();
+        var (trainX, trainY, testX, testY) = Split();
         var model = Create(name, oneVsRest: false);
         model.Train(trainX, trainY);
 
-        var probabilities = model.PredictProbabilities(testX);
-        var predicted = model.Predict(testX);
+        var probabilities = Assert.IsAssignableFrom<IProbabilisticClassifier<double>>(model).PredictProbabilities(testX);
+        var likeliest = new double[testX.Rows];
 
         Assert.Equal(3, probabilities.Columns);
         for (int i = 0; i < probabilities.Rows; i++)
@@ -151,8 +152,11 @@ public class IrisMultiClassReferenceTests
             }
 
             Assert.Equal(1.0, total, 9);
-            Assert.Equal((double)best, predicted[i]);
+            likeliest[i] = best;
         }
+
+        // The likeliest class can differ from Predict close to a boundary: scikit-learn's Platt scaling does too.
+        Assert.True(Accuracy(likeliest, testY) >= 0.9);
     }
 
     [Theory]
@@ -165,7 +169,7 @@ public class IrisMultiClassReferenceTests
         model.Train(trainX, trainY);
 
         Assert.True(Accuracy(model.Predict(testX).ToArray(), testY) >= 0.9);
-        Assert.Equal(3, model.DecisionFunction(testX).Columns);
+        Assert.Equal(3, Scores(model).DecisionFunction(testX).Columns);
     }
 
     [Theory]
@@ -177,14 +181,14 @@ public class IrisMultiClassReferenceTests
         var (trainX, trainY, testX, _) = Split();
         var model = Create(name, oneVsRest: false);
         model.Train(trainX, trainY);
-        var expected = model.DecisionFunction(testX);
+        var expected = Scores(model).DecisionFunction(testX);
 
         var restored = Create(name, oneVsRest: false);
         restored.Deserialize(model.Serialize());
-        AssertSame(expected, restored.DecisionFunction(testX));
+        AssertSame(expected, Scores(restored).DecisionFunction(testX));
 
         model.SetParameters(model.GetParameters());
-        AssertSame(expected, model.DecisionFunction(testX));
+        AssertSame(expected, Scores(model).DecisionFunction(testX));
     }
 
     [Theory]
@@ -203,18 +207,21 @@ public class IrisMultiClassReferenceTests
 
         reused.Train(trainX, binary);
 
-        Assert.Equal(1, reused.DecisionFunction(testX).Columns);
+        Assert.Equal(1, Scores(reused).DecisionFunction(testX).Columns);
         Assert.Equal(fresh.Predict(testX).ToArray(), reused.Predict(testX).ToArray());
     }
 
-    private static SVMBase<double> Create(string name, bool oneVsRest)
+    private static IDecisionFunctionClassifier<double> Scores(ClassifierBase<double> model)
+        => Assert.IsAssignableFrom<IDecisionFunctionClassifier<double>>(model);
+
+    private static ClassifierBase<double> Create(string name, bool oneVsRest)
     {
-        var options = new SVMOptions<double> { OneVsRest = oneVsRest, Seed = 1 };
+        var options = new SVMOptions<double> { OneVsRest = oneVsRest, Probability = true, Seed = 1 };
         return name switch
         {
             "svc" => new SupportVectorClassifier<double>(options),
             "nu" => new NuSupportVectorClassifier<double>(options),
-            "linear" => new LinearSupportVectorClassifier<double>(options),
+            "linear" => new LinearSupportVectorClassifier<double>(),
             _ => throw new ArgumentException($"Unknown model '{name}'.", nameof(name)),
         };
     }

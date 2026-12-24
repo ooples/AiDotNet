@@ -47,6 +47,7 @@ public class F5TTSOptions : TtsModelOptions
         TotalSteps = other.TotalSteps;
         MaxGradientNorm = other.MaxGradientNorm;
         SamplingSeed = other.SamplingSeed;
+        TextSymbols = (string[]?)other.TextSymbols?.Clone();
     }
 
     /// <summary>Creates F5-TTS Base.</summary>
@@ -122,4 +123,9 @@ public class F5TTSOptions : TtsModelOptions
 
     /// <summary>Gets or sets the seed of the training draws and the sampling noise, for repeatable runs.</summary>
     public int SamplingSeed { get; set; }
+
+    /// <summary>The symbols the model reads, in the order of their ids; null for the released models' 2545 characters and pinyin syllables.
+    /// <see cref="TtsModelOptions.VocabSize"/> must be their number.</summary>
+    /// <remarks>A binary model file does not hold this table: set it again on the options a model is loaded with.</remarks>
+    public string[]? TextSymbols { get; set; }
 }

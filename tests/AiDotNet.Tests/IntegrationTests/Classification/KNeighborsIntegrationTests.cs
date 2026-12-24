@@ -926,7 +926,7 @@ public class KNeighborsIntegrationTests
         }
 
         var options = new AiDotNet.Models.Options.SVMOptions<Half> { Kernel = AiDotNet.Enums.KernelType.Linear, MaxIterations = 50, Seed = 42 };
-        var nuSvc = new AiDotNet.Classification.SVM.NuSupportVectorClassifier<Half>(options, null, nu: 0.0001);
+        var nuSvc = new AiDotNet.Classification.SVM.NuSupportVectorClassifier<Half>(options, nu: 0.0001);
 
         // Act
         nuSvc.Train(x, y);

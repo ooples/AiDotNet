@@ -141,8 +141,8 @@ public partial class SwinUNETR<T> : Common.MedicalSegmentationBase<T>
                 ?? DefaultTrainingLoss(options),
             (options = Snapshot(options)).NumClasses, ModalitiesSupported)
     {
-        // GetOptions() returns a copy: the model runs on the validated snapshot, which callers cannot edit.
-        _options = options; Options = new SwinUNETROptions(_options);
+        // The model keeps a validated copy of the caller's options and reports that copy.
+        _options = options; Options = _options;
         // Swin UNETR defaults to 96x96 crops, not the base's 512x512, so the fallback stays here.
         _height = architecture.InputHeight > 0 ? architecture.InputHeight : 96;
         _width = architecture.InputWidth > 0 ? architecture.InputWidth : 96;
@@ -208,8 +208,8 @@ public partial class SwinUNETR<T> : Common.MedicalSegmentationBase<T>
         // The options are checked before the base opens the session, so invalid options never leave one open.
         : base(architecture, onnxModelPath, (options = Snapshot(options)).NumClasses, ModalitiesSupported)
     {
-        // GetOptions() returns a copy: the model runs on the validated snapshot, which callers cannot edit.
-        _options = options; Options = new SwinUNETROptions(_options);
+        // The model keeps a validated copy of the caller's options and reports that copy.
+        _options = options; Options = _options;
         _height = architecture.InputHeight > 0 ? architecture.InputHeight : 96;
         _width = architecture.InputWidth > 0 ? architecture.InputWidth : 96;
         _modelSize = _options.ModelSize;

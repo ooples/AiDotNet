@@ -34,6 +34,7 @@ public class SpeedySpeechOptions : AcousticModelOptions
     /// <summary>Creates the paper's LJSpeech configuration.</summary>
     public SpeedySpeechOptions()
     {
+        VocabSize = 78; // the 78 phonemes of janvainer/speedyspeech
         EncoderDim = 128;
         DecoderDim = 80;
         HiddenDim = 128;

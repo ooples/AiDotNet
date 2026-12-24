@@ -37,7 +37,7 @@ public sealed class CvInputBoundaryReviewTests
     public void Detector_RejectsInvalidConfiguredDimensionsBeforeForward(
         int[] shape, DetectorEntryPoint entryPoint)
     {
-        var options = new ObjectDetectionOptions<double> { InputSize = shape, UsePretrained = false };
+        var options = new ObjectDetectionOptions<double> { InputSize = shape };
         using var model = new DetectorProbe(options);
 
         var error = Assert.Throws<ArgumentException>(() => InvokeDetector(model, entryPoint));
@@ -46,22 +46,14 @@ public sealed class CvInputBoundaryReviewTests
         Assert.Equal(0, model.ForwardCalls);
     }
 
-    [Theory]
-    [InlineData(DetectorEntryPoint.Serialization)]
-    [InlineData(DetectorEntryPoint.Preprocessing)]
-    public void Detector_RejectsNullConfigurationFromExternalBinding(DetectorEntryPoint entryPoint)
+    [Fact]
+    public void Detector_WithoutAnInputSize_UsesThePublishedOne()
     {
-        var options = new ObjectDetectionOptions<double> { UsePretrained = false };
-        // External binding can assign null despite the non-nullable public declaration.
-        var property = typeof(ObjectDetectionOptions<double>).GetProperty(nameof(options.InputSize))
-            ?? throw new InvalidOperationException("The public input-size property is missing.");
-        property.SetValue(options, null);
-        using var model = new DetectorProbe(options);
+        using var model = new DetectorProbe(new ObjectDetectionOptions<double>());
 
-        var error = Assert.Throws<ArgumentException>(() => InvokeDetector(model, entryPoint));
+        Assert.NotEmpty(model.Serialize());
 
-        Assert.Equal(nameof(options.InputSize), error.ParamName);
-        Assert.Equal(0, model.ForwardCalls);
+        Assert.Equal(new[] { 1, 3, 640, 640 }, model.LastInputShape);
     }
 
     [Theory]
@@ -71,7 +63,7 @@ public sealed class CvInputBoundaryReviewTests
     {
         var options = new ObjectDetectionOptions<double>
         {
-            InputSize = new[] { height, width }, UsePretrained = false
+            InputSize = new[] { height, width }
         };
         using var model = new DetectorProbe(options);
 
@@ -84,7 +76,7 @@ public sealed class CvInputBoundaryReviewTests
     [Fact]
     public void Detector_ResolvedSerializationDoesNotReenterDeferredProbe()
     {
-        var options = new ObjectDetectionOptions<double> { InputSize = new[] { 2, 3 }, UsePretrained = false };
+        var options = new ObjectDetectionOptions<double> { InputSize = new[] { 2, 3 } };
         using var model = new DetectorProbe(options);
         model.Predict(new Tensor<double>(new[] { 2, 3, 2, 3 }));
         options.InputSize = Array.Empty<int>();
