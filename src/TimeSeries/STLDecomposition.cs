@@ -704,6 +704,19 @@ public partial class STLDecomposition<T> : TimeSeriesModelBase<T>
             }
         }
 
+        // The dates are kept in whole milliseconds, so finer ones would move and could fall on another day.
+        const string Finer = "is finer than a millisecond, which a calendar adjustment cannot keep. Round it to milliseconds.";
+        if (interval is { } spacing && spacing.Ticks % TimeSpan.TicksPerMillisecond != 0)
+        {
+            throw new ArgumentException($"Interval ({spacing}) {Finer}");
+        }
+
+        int fine = Array.FindIndex(dates, date => date.Ticks % TimeSpan.TicksPerMillisecond != 0);
+        if (fine >= 0)
+        {
+            throw new ArgumentException($"The date of observation {fine} ({dates[fine]:O}) {Finer}");
+        }
+
         CalendarAdjustment.Step next = interval is { } length
             ? new CalendarAdjustment.Step(length.TotalMilliseconds, 0, 0, false)
             : CalendarAdjustment.FindStep(dates);

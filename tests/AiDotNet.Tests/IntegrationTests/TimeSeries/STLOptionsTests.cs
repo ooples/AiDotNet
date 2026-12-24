@@ -286,6 +286,8 @@ public class STLOptionsTests
         Assert.Contains("must be positive", Message(o => { o.StartDate = Start; o.AdjustForDayOfWeek = true; o.DayOfWeekFactors = new Vector<double>(7); }));
         Assert.Contains("needs 7 factors", Message(o => { o.StartDate = Start; o.AdjustForDayOfWeek = true; o.DayOfWeekFactors = new Vector<double>(6); }));
         Assert.Contains("Dates has 3 entries", Message(o => { o.AdjustForDayOfWeek = true; o.Dates = Enumerable.Range(0, 3).Select(i => Start.AddDays(i)).ToArray(); }));
+        Assert.Contains("finer than a millisecond", Message(o => { o.StartDate = new DateTime(2020, 1, 2).AddTicks(-24000); o.Interval = TimeSpan.FromTicks(1000); o.AdjustForDayOfWeek = true; }));
+        Assert.Contains("observation 0", Message(o => { o.StartDate = Start.AddTicks(1); o.AdjustForDayOfWeek = true; }));
         Vector<double> low = Series();
         low[4] = 0.0;
         Assert.Contains("index 4", Message(o => { o.StartDate = Start; o.AdjustForDayOfWeek = true; }, low));
