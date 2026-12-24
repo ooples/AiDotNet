@@ -33,7 +33,7 @@ using AiDotNet.TestImpact.TypeImpact;
 const string UnreadableConst = "<unreadable const>";
 var options = Options.Parse(args);
 var clock = Stopwatch.StartNew();
-var index = AssemblyIndex.Load(options.Bins, options.Repo);
+var index = AssemblyIndex.Load(options.Bins, options.Repo, inventoryOnly: options.Inventory);
 Console.WriteLine($"indexed {index.Nodes.Count} types in {index.AssemblyNames.Count} assemblies in {clock.Elapsed.TotalSeconds:F1}s");
 if (options.Inventory)
 {

@@ -44,7 +44,8 @@ internal sealed record InformerConfiguration(
 internal sealed class InformerNetwork<T>
 {
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
-    private readonly IEngine _engine;
+    private readonly IEngine _constructionEngine;
+    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
 
     /// <summary>The seeds an owner uses for the initialization and for ProbSparse key sampling and dropout, so every
     /// owner configured with the same seed builds and runs the same network.</summary>
@@ -59,7 +60,7 @@ internal sealed class InformerNetwork<T>
 
     public InformerNetwork(IEngine engine, List<LayerBase<T>> layers, InformerConfiguration configuration)
     {
-        _engine = engine;
+        _constructionEngine = engine;
         Configuration = configuration;
         var c = configuration;
         if (c.ModelDim % c.Heads != 0)
