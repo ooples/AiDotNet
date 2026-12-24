@@ -36,8 +36,12 @@ public class OrpheusTTSModelTests
     private static string? Voice(JsonElement e) => e.GetProperty("voice").ValueKind == JsonValueKind.Null ? null : e.GetProperty("voice").GetString();
 
     // canopylabs/orpheus-3b-0.1-ft's tokenizer.json, where AIDOTNET_TOKENIZER_DIR has it as orpheus/tokenizer.json.
-    private static ByteLevelBpeTokenizer? ReleaseTokenizer() =>
-        SmallLlamaTokenizer.ReleaseFile("orpheus/tokenizer.json") is { } path ? ByteLevelBpeTokenizer.FromJson(File.ReadAllText(path)) : null;
+    private static ByteLevelBpeTokenizer ReleaseTokenizer()
+    {
+        var path = SmallLlamaTokenizer.ReleaseFile("orpheus/tokenizer.json");
+        Skip.If(path is null, "Set AIDOTNET_TOKENIZER_DIR to a directory containing orpheus/tokenizer.json.");
+        return ByteLevelBpeTokenizer.FromJson(File.ReadAllText(path!));
+    }
 
     [Fact(Timeout = 120000)]
     public async Task PromptAndTrainingSequence_WrapTheText()
@@ -92,11 +96,11 @@ public class OrpheusTTSModelTests
         Assert.Equal(expected, restored.Synthesize("Hello there.").ToArray());
     }
 
-    [Fact(Timeout = 120000)]
+    [SkippableFact(Timeout = 120000)]
     public async Task Tokenizer_MatchesOrpheus()
     {
         await Task.Yield();
-        if (ReleaseTokenizer() is not { } tokenizer) return;
+        var tokenizer = ReleaseTokenizer();
         foreach (var c in Load("llama3_tokenizer_reference.json").GetProperty("cases").EnumerateArray())
         {
             var text = c.GetProperty("text").GetString() ?? "";
@@ -105,11 +109,11 @@ public class OrpheusTTSModelTests
         }
     }
 
-    [Fact(Timeout = 120000)]
+    [SkippableFact(Timeout = 120000)]
     public async Task TrainingSequences_MatchTheNotebook()
     {
         await Task.Yield();
-        if (ReleaseTokenizer() is not { } tokenizer) return;
+        var tokenizer = ReleaseTokenizer();
         foreach (var c in Load("orpheus_reference.json").GetProperty("training").EnumerateArray())
         {
             var codes = c.GetProperty("codes").EnumerateArray().Select(Ints).ToArray();
@@ -120,11 +124,11 @@ public class OrpheusTTSModelTests
         }
     }
 
-    [Fact(Timeout = 120000)]
+    [SkippableFact(Timeout = 120000)]
     public async Task Prompts_MatchThePackage()
     {
         await Task.Yield();
-        if (ReleaseTokenizer() is not { } tokenizer) return;
+        var tokenizer = ReleaseTokenizer();
         foreach (var c in Load("orpheus_reference.json").GetProperty("prompts").EnumerateArray())
             Assert.Equal(Ints(c.GetProperty("ids")), OrpheusTokens.Prompt(tokenizer, c.GetProperty("text").GetString() ?? "", Voice(c)));
     }

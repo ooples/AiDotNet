@@ -34,6 +34,8 @@ public class OuteTTSIntegerTokenTests
 
         // The test tokenizer has "Hello" at an odd id that Half cannot hold.
         int hello = model.Tokenizer.TokenId("Hello"), rounded = (int)(Half)hello;
+        Assert.Equal(2049, hello);
+        Assert.Equal(2048, rounded);
         Assert.NotEqual(hello, rounded);
         Assert.Equal(new[] { hello }, ids.ToArray());
         Assert.Equal("Hello", model.TextFromTokenIds(ids));

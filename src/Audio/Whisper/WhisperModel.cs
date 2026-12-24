@@ -289,7 +289,9 @@ public partial class WhisperModel<T> : AudioNeuralNetworkBase<T>, ISpeechRecogni
     public bool Translate => _translate;
 
     /// <summary>
-    /// Gets the maximum audio length in seconds.
+    /// Gets the duration of one encoder window in seconds. Transcription processes the entire
+    /// recording, including later windows. Hosts that require an input limit should check the
+    /// recording duration before submitting it.
     /// </summary>
     public int MaxAudioLengthSeconds => _maxAudioLengthSeconds;
 
@@ -301,7 +303,9 @@ public partial class WhisperModel<T> : AudioNeuralNetworkBase<T>, ISpeechRecogni
     /// Creates a Whisper network using pretrained ONNX models.
     /// </summary>
     /// <param name="architecture">The neural network architecture configuration.</param>
-    /// <param name="encoderPath">Path to the encoder ONNX model.</param>
+    /// <param name="encoderPath">Path to an ONNX encoder with input [1, frames, mels] or [1, mels, frames].
+    /// When both feature axes are dynamic, the original frame-major layout is used. To select mel-major
+    /// in that case, export the encoder with a fixed mel dimension.</param>
     /// <param name="decoderPath">Path to the decoder ONNX model.</param>
     /// <param name="options">The checkpoint, the audio it is given and how text is decoded.</param>
     /// <param name="onnxOptions">ONNX runtime options.</param>
@@ -600,13 +604,15 @@ public partial class WhisperModel<T> : AudioNeuralNetworkBase<T>, ISpeechRecogni
     /// Transcribes a recording of any length (openai-whisper's <c>transcribe</c>), or translates it to English when
     /// <see cref="Translate"/> is set.
     /// </summary>
-    /// <param name="audio">The mono recording at the configured sample rate.</param>
+    /// <param name="audio">One mono recording at the configured sample rate, shaped <c>[samples]</c>
+    /// or <c>[1, samples]</c>. Call this method separately for each row of a batch.</param>
     /// <param name="language">The language spoken; null uses the configured language, or detects it.</param>
     /// <param name="includeTimestamps">Return word timings when the decoder exposes alignment heads,
     /// or segment timings otherwise. A null value uses the configured default.</param>
     public TranscriptionResult<T> Transcribe(Tensor<T> audio, string? language = null, bool? includeTimestamps = null)
     {
         ThrowIfDisposed();
+        RequireSingleRecording(audio);
         bool timestamps = ResolveReturnTimestamps(includeTimestamps);
         var result = Recognizer.Transcribe(ExtractHostAudioSamples(AtWhisperRate(audio)), language ?? _language,
             wordTimestamps: timestamps && SupportsWordTimestamps, Temperatures());
@@ -624,6 +630,13 @@ public partial class WhisperModel<T> : AudioNeuralNetworkBase<T>, ISpeechRecogni
     private double[] Temperatures() =>
         Enumerable.Range(0, 6).Select(i => _temperature + 0.2 * i).Where(t => t < 1.0 + 1e-6).ToArray();
 
+    private static void RequireSingleRecording(Tensor<T> audio)
+    {
+        if (audio is null) throw new ArgumentNullException(nameof(audio));
+        if (audio.Rank != 1 && (audio.Rank != 2 || audio.Shape[0] != 1))
+            throw new ArgumentException("Expected one mono recording [samples] or [1, samples]. Process each recording separately.", nameof(audio));
+    }
+
     private Tensor<T> AtWhisperRate(Tensor<T> audio)
     {
         if (SampleRate == WhisperSampleRate) return audio;
@@ -636,7 +649,8 @@ public partial class WhisperModel<T> : AudioNeuralNetworkBase<T>, ISpeechRecogni
     }
 
     /// <summary>
-    /// Transcribes audio to text asynchronously.
+    /// Transcribes one entire recording asynchronously. Cancellation prevents work from starting
+    /// when requested before execution, and does not interrupt an in-progress transcription.
     /// </summary>
     public Task<TranscriptionResult<T>> TranscribeAsync(
         Tensor<T> audio,
@@ -653,6 +667,7 @@ public partial class WhisperModel<T> : AudioNeuralNetworkBase<T>, ISpeechRecogni
     public string DetectLanguage(Tensor<T> audio)
     {
         ThrowIfDisposed();
+        RequireSingleRecording(audio);
         return DetectNativeWhisperLanguage(AtWhisperRate(audio), Recognizer);
     }
 
@@ -662,6 +677,7 @@ public partial class WhisperModel<T> : AudioNeuralNetworkBase<T>, ISpeechRecogni
     public IReadOnlyDictionary<string, T> DetectLanguageProbabilities(Tensor<T> audio)
     {
         ThrowIfDisposed();
+        RequireSingleRecording(audio);
         return DetectNativeWhisperLanguageProbabilities(AtWhisperRate(audio), Recognizer);
     }
 
@@ -707,7 +723,8 @@ public partial class WhisperModel<T> : AudioNeuralNetworkBase<T>, ISpeechRecogni
     /// </summary>
     /// <remarks>
     /// The input is a waveform, or log-mel features <c>[.., frames, mels]</c>. The start tokens name the language and the
-    /// task; <see cref="Transcribe"/> is the call that returns text.
+    /// task. When upgrading from the single-token prompt, read row 3 (the final row) for the next-token
+    /// distribution after the full prompt. <see cref="Transcribe"/> returns the text of a single recording.
     /// </remarks>
     protected override Tensor<T> PredictCore(Tensor<T> input) => PromptLogits(EnsureMelFeatures(input));
 
@@ -812,7 +829,7 @@ public partial class WhisperModel<T> : AudioNeuralNetworkBase<T>, ISpeechRecogni
             FeatureCount = SampleRate * _maxAudioLengthSeconds,
             Complexity = (int)_modelSize
         };
-        metadata.AdditionalInfo["InputFormat"] = $"Audio ({SampleRate}Hz, {_maxAudioLengthSeconds}s max)";
+        metadata.AdditionalInfo["InputFormat"] = $"Audio ({SampleRate}Hz, {_maxAudioLengthSeconds}s windows)";
         metadata.AdditionalInfo["OutputFormat"] = "Transcription";
         metadata.AdditionalInfo["Mode"] = _useNativeMode ? "Native" : "ONNX";
         return metadata;
@@ -832,11 +849,28 @@ public partial class WhisperModel<T> : AudioNeuralNetworkBase<T>, ISpeechRecogni
 
     #region Private Methods
 
-    // The audio features of a [1, mels, frames] window from the exported encoder, or from the supplied layers, which read [1, frames, mels].
+    internal static bool IsFrameMajorEncoder(int[] shape, int mels, int frames)
+    {
+        static bool Fits(int declared, int value) => declared < 0 || declared == value;
+        if (shape.Length == 3 && Fits(shape[0], 1))
+        {
+            // Keep the original frame-major convention when metadata permits either layout.
+            if (Fits(shape[1], frames) && Fits(shape[2], mels)) return true;
+            if (Fits(shape[1], mels) && Fits(shape[2], frames)) return false;
+        }
+        throw new InvalidOperationException($"Whisper encoder input [{string.Join(", ", shape)}] must accept [1, {frames}, {mels}] or [1, {mels}, {frames}].");
+    }
+
+    // The recognizer supplies a [1, mels, frames] window. Supplied native layers read [1, frames, mels].
     private Tensor<T> EncodeWindow(Tensor<T> mel)
     {
         if (!_useNativeMode)
-            return (OnnxEncoder ?? throw new InvalidOperationException("Encoder not loaded.")).Run(mel.Contiguous());
+        {
+            var encoder = OnnxEncoder ?? throw new InvalidOperationException("Encoder not loaded.");
+            if (IsFrameMajorEncoder(encoder.Metadata.Inputs.First().Shape, mel.Shape[1], mel.Shape[2]))
+                mel = Engine.TensorPermute(mel, new[] { 0, 2, 1 });
+            return encoder.Run(mel.Contiguous());
+        }
 
         var current = Engine.TensorPermute(mel, new[] { 0, 2, 1 });
         for (int i = 0; i < _decoderStartIndex && i < Layers.Count; i++) current = Layers[i].Forward(current);

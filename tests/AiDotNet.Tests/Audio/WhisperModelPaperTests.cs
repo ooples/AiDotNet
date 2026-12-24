@@ -211,6 +211,35 @@ public class WhisperModelPaperTests
     private static WhisperModel<double> Small(WhisperOptions options, NeuralNetworkArchitecture<double>? architecture = null) =>
         new(architecture ?? Architecture(), options, _ => new WhisperDimensions(80, 100, 16, 2, 1, 51865, 448, 16, 2, 1));
 
+    [Theory]
+    [InlineData(3000, 80, true)]
+    [InlineData(80, 3000, false)]
+    [InlineData(-1, 80, true)]
+    [InlineData(80, -1, false)]
+    [InlineData(-1, -1, true)]
+    public void OnnxEncoder_UsesTheExportedLayout(int first, int second, bool frameMajor)
+    {
+        Assert.Equal(frameMajor, WhisperModel<double>.IsFrameMajorEncoder(new[] { -1, first, second }, 80, 3000));
+    }
+
+    [Fact]
+    public void OnnxEncoder_RefusesIncompatibleWindowDimensions()
+    {
+        Assert.Throws<InvalidOperationException>(() => WhisperModel<double>.IsFrameMajorEncoder(new[] { 1, 80, 1600 }, 80, 3000));
+        Assert.Throws<InvalidOperationException>(() => WhisperModel<double>.IsFrameMajorEncoder(new[] { 2, 3000, 80 }, 80, 3000));
+    }
+
+    [Fact]
+    public void SingleRecordingCalls_RejectMultipleRows_WhilePredictKeepsThemSeparate()
+    {
+        using var model = Small(new WhisperOptions { Language = "en", Seed = 4 });
+        var rows = new Tensor<double>(new[] { 2, 1600 });
+        Assert.Throws<ArgumentException>(() => model.Transcribe(rows));
+        Assert.Throws<ArgumentException>(() => model.DetectLanguage(rows));
+        Assert.Throws<ArgumentException>(() => model.DetectLanguageProbabilities(rows));
+        Assert.Equal(new[] { 2, 4, 51865 }, model.Predict(rows).Shape.ToArray());
+    }
+
     [Fact]
     public void TimestampFilters_RespectTheEncoderWindowAfterTheFirstToken()
     {

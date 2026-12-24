@@ -246,8 +246,11 @@ public partial class CSM<T>
     }
 
     /// <inheritdoc />
-    /// <remarks><paramref name="input"/> is a text's token ids (<see cref="PreprocessText"/>); the waveform
-    /// <see cref="Synthesize"/> makes of their text.</remarks>
+    /// <remarks>With a tokenizer, <paramref name="input"/> contains the text's standalone token ids
+    /// (<see cref="PreprocessText"/>). For tokenizer-free prediction, encode the speaker tag and text together.
+    /// Supply 128000, the ids of <c>[speaker]text</c>, then 128001. The encoded speaker takes precedence.
+    /// Existing callers passing standalone ids must call <see cref="LoadTokenizer"/> first or re-encode each turn,
+    /// including any reference transcript, since a token can straddle the boundary after the tag.</remarks>
     protected override Tensor<T> PredictCore(Tensor<T> input)
     {
         ThrowIfDisposed();

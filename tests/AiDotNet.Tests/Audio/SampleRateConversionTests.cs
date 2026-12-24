@@ -58,6 +58,31 @@ public class SampleRateConversionTests
     public void Length_IsTheDurationAtTheNewRate(int from, int to, int samples, int expected) =>
         Assert.Equal(expected, AudioHelper<double>.ResampleSamples(new double[samples], from, to).Length);
 
+    [Theory]
+    [InlineData(44100, 16000)]
+    [InlineData(44101, 16000)]
+    [InlineData(48000, 24000)]
+    [InlineData(48001, 24000)]
+    [InlineData(48001, 16000)]
+    [InlineData(16000, 44101)]
+    public void ShortImpulse_MatchesTheKaiserKernelEvenForCoprimeRates(int from, int to)
+    {
+        const int position = 17;
+        var input = new double[37];
+        input[position] = 1.0;
+        var result = AudioHelper<double>.ResampleSamples(input, from, to);
+        Assert.Equal((int)Math.Ceiling((double)input.Length * to / from), result.Length);
+        double scale = Math.Min(1.0, (double)to / from) * 0.917347;
+        for (int i = 0; i < result.Length; i++)
+        {
+            double t = (position - (double)i * from / to) * scale;
+            double window = AudioHelper<double>.BesselI0(12.9846 * Math.Sqrt(1 - t * t / 2500)) / AudioHelper<double>.BesselI0(12.9846);
+            double x = Math.PI * t;
+            double expected = scale * window * (x == 0 ? 1.0 : Math.Sin(x) / x);
+            Assert.Equal(expected, result[i], 12);
+        }
+    }
+
     [Fact]
     public void AnImpulse_StaysAtItsTime()
     {

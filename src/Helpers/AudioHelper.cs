@@ -516,9 +516,56 @@ public static class AudioHelper<T>
     /// delay.</summary>
     internal static double[] ResampleSamples(double[] samples, int from, int to)
     {
+        if (from <= 0 || to <= 0) throw new ArgumentOutOfRangeException(nameof(from), "Sample rates must be positive.");
+        if (samples.Length == 0) return Array.Empty<double>();
+        if (from == to) return (double[])samples.Clone();
+
+        // Keep the tensor convolution for small phase banks. With coprime rates
+        // even a one-sample input could otherwise allocate several GiB of zeros.
+        const int maxKernelElements = 1 << 20;
+        int divisor = Gcd(from, to), orig = from / divisor, target = to / divisor;
+        double cutoff = Math.Min(orig, target) * 0.917347;
+        long width = (long)Math.Ceiling(50.0 * orig / cutoff);
+        if (2 * width + orig > maxKernelElements / target)
+            return ResampleActiveTaps(samples, orig, target, cutoff, width);
+
         using var _ = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<double>();
         return AudioHelper<double>.ResampleKaiser(AiDotNet.Tensors.Engines.AiDotNetEngine.Current,
             new Tensor<double>(new[] { samples.Length }, new Vector<double>(samples)), from, to).ToArray();
+    }
+
+    // The same Kaiser filter as ResampleSinc, evaluated phase by phase. Each tap
+    // contributes to sample block*orig + offset at output block*target + phase.
+    // Compute its coefficient once and reuse it across blocks without a dense bank.
+    private static double[] ResampleActiveTaps(double[] samples, int orig, int target, double cutoff, long width)
+    {
+        const double beta = 12.9846;
+        double normalizer = BesselI0(beta);
+        int length = checked((int)(((long)samples.Length * target + orig - 1) / orig));
+        var result = new double[length];
+        for (int phase = 0; phase < Math.Min(target, length); phase++)
+        {
+            double fraction = (double)phase / target;
+            long center = (long)phase * orig / target;
+            long lastBlock = (length - 1 - phase) / target;
+            long first = Math.Max(-lastBlock * orig, center - width);
+            long last = Math.Min(samples.Length - 1L, center + width + 1);
+            for (long offset = first; offset <= last; offset++)
+            {
+                long block = offset < 0 ? (-offset + orig - 1) / orig : 0;
+                long input = block * orig + offset;
+                if (input >= samples.Length) continue;
+                double t = ((double)offset / orig - fraction) * cutoff;
+                if (Math.Abs(t) >= 50.0) continue;
+                double scaled = t / 50.0;
+                double window = BesselI0(beta * Math.Sqrt(Math.Max(0, 1 - scaled * scaled))) / normalizer;
+                double x = Math.PI * t;
+                double coefficient = (x == 0 ? 1.0 : Math.Sin(x) / x) * window * cutoff / orig;
+                for (long output = block * target + phase; output < length && input < samples.Length; output += target, input += orig)
+                    result[output] += coefficient * samples[input];
+            }
+        }
+        return result;
     }
 
     // The modified Bessel function of the first kind of order 0, by its power series (|x| up to ~700 converges in double).
