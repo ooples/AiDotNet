@@ -46,6 +46,9 @@ public abstract partial class ReinforcementLearningAgentBase<T> : IRecordsUsedSe
     /// </remarks>
     public int? UsedSeed { get; private protected set; }
 
+    /// <summary>The scaling of observations and rewards this agent was trained with, or null for none.</summary>
+    internal TrainingScaling? Scaling { get; set; }
+
     /// <summary>Streams state in manifest order without flattening tensor-backed components.</summary>
     public virtual IEnumerable<Tensor<T>> GetParameterChunks()
         => GetParameterStateChunks().Select(chunk => chunk.Tensor);
@@ -75,6 +78,10 @@ public abstract partial class ReinforcementLearningAgentBase<T> : IRecordsUsedSe
     protected virtual void RegisterState(AiDotNet.Models.ModelStateRegistry<T> state)
     {
         AiDotNet.Helpers.FitSeed.Declare(state, nameof(UsedSeed), () => UsedSeed, seed => UsedSeed = seed);
+        state.DeclareByteVector(
+            nameof(Scaling),
+            () => Scaling is { } scaling ? new Vector<byte>(scaling.ToBytes()) : null,
+            value => Scaling = value is null ? null : TrainingScaling.FromBytes(value.ToArray()));
     }
     /// <summary>Generated state declarations for fields declared across this model's hierarchy.</summary>
     /// <param name="state">The registry to declare into.</param>
