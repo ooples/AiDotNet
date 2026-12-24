@@ -1636,14 +1636,29 @@ class Wav2Vec2BaseCtc(nn.Module):
         self.conv_norm.requires_grad_(False)
 
     def time_mask(self, batch: int, frames: int, device: torch.device) -> torch.Tensor:
-        """transformers' _compute_mask_indices: per utterance floor(p * L / M + U(0, 1)) spans of M frames, at least
-        two, with starts drawn without replacement."""
+        """Match Wav2Vec2Network.DrawMask, including fairseq's require_same_masks thinning."""
         span = 10
-        mask = torch.zeros(batch, frames, dtype=torch.bool, device=device)
+        padded = torch.zeros(batch, frames + 1, dtype=torch.bool, device=device)
+        mask = padded[:, :frames]
+        if not batch or not frames:
+            return mask
+        offsets = torch.arange(span, device=device)
         for row in range(batch):
             spans = max(2, int(0.05 * frames / span + random.random()))
-            starts = torch.randperm(frames - span + 1, device=device)[:spans]
-            mask[row, (starts[:, None] + torch.arange(span, device=device)).flatten()] = True
+            starts = torch.randperm(max(frames - span, spans + 1), device=device)[:spans]
+            # Discard out-of-range positions via a sentinel so short recordings need no GPU-to-host sync.
+            positions = (starts[:, None] + offsets).flatten()
+            padded[row, positions.clamp_max(frames)] = True
+
+        # Give masked frames random priorities ahead of all unmasked frames. Keeping the smallest count
+        # in each row also leaves one visible frame for short recordings where every span covers the input.
+        fewest = mask.sum(dim=1).min()
+        if frames > 1:
+            fewest = fewest.clamp_max(frames - 1)
+        order = torch.rand(mask.shape, device=device).masked_fill_(~mask, 2.0).argsort(dim=1)
+        keep = torch.arange(frames, device=device) < fewest
+        mask.scatter_(1, order, keep.expand_as(mask))
+        torch._assert_async((mask.sum(dim=1) == fewest).all(), "Unequal Wav2Vec2 time mask counts")
         return mask
 
     def logits(self, x: torch.Tensor) -> torch.Tensor:

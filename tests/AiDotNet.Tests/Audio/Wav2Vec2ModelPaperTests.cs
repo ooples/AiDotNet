@@ -101,6 +101,55 @@ public class Wav2Vec2ModelPaperTests
         AssertClose(Values(expected.GetProperty("logits")), logits.ToArray(), 1e-9);
     }
 
+    [Theory(Timeout = 120000)]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task EncoderCheckpoint_NeedsNeitherPrefixNorHead(bool pretraining)
+    {
+        await Task.Yield();
+        void Configure(Wav2Vec2ModelOptions options)
+        {
+            options.FeatureEncoderDim = 8;
+            if (pretraining)
+                options.Pretraining = new Wav2Vec2PretrainingOptions
+                {
+                    QuantizationCodebookSize = 8, CodevectorDim = 8, ProjectedCodevectorDim = 8,
+                };
+        }
+
+        using var complete = Create(change: Configure);
+        using var encoderOnly = Create(change: Configure, load: false);
+        var head = encoderOnly.Layers.Last().GetParameters().ToArray();
+        encoderOnly.LoadEncoderWeights((name, shape) =>
+        {
+            Assert.DoesNotContain("wav2vec2.", name);
+            Assert.DoesNotContain("lm_head.", name);
+            Assert.DoesNotContain("quantizer.", name);
+            return Weight("wav2vec2." + name, shape.Aggregate(1, (a, b) => a * b));
+        });
+        var audio = Recording(1, 3200);
+        AssertClose(complete.ExtractEmbeddings(audio).ToArray(), encoderOnly.ExtractEmbeddings(audio).ToArray(), 1e-9);
+        Assert.Equal(head, encoderOnly.Layers.Last().GetParameters().ToArray());
+    }
+
+    [Theory(Timeout = 120000)]
+    [InlineData(0.0)]
+    [InlineData(1e-5)]
+    public async Task TranscriptStep_UsesConfiguredModelClipWithDefaultOptimizer(double limit)
+    {
+        await Task.Yield();
+        using var model = Create(change: options =>
+        {
+            options.FeatureEncoderDim = 8;
+            options.MaxGradNorm = limit;
+            options.LayerDrop = 0.05; // Exercise the eager step, which reports the pre-clip norm.
+        });
+        var labels = new Tensor<double>(new double[] { 11, 5, 15, 15, 8, 7, 20, -100, -100, -100 }, new[] { 2, 5 });
+        model.Train(Recording(2, 3200), labels);
+        Assert.Equal(limit > 0 ? 1L : 0L, model.GradientClipCount);
+        if (limit > 0) Assert.True(model.TryGetLastGradientNorm(allowDeviceRead: true) > limit);
+    }
+
     [Theory(Timeout = 240000)]
     [InlineData(0)]
     [InlineData(1)]
@@ -159,6 +208,33 @@ public class Wav2Vec2ModelPaperTests
         Assert.NotNull(kept);
         kept.MaxAudioLengthSeconds = 0;
         Assert.Throws<InvalidOperationException>(() => model.Transcribe(Recording(1, 3200)));
+    }
+
+    [Fact]
+    public void EncoderCheckpoint_UsesBareNamesAndPreservesSingletonBatch()
+    {
+        using var model = Create(load: false);
+        int reads = 0;
+        model.LoadEncoderWeights((name, shape) =>
+        {
+            Assert.DoesNotMatch(@"^(wav2vec2|lm_head|quantizer|project_q|project_hid)\.", name);
+            reads++;
+            return Weight("wav2vec2." + name, shape.Aggregate(1, (a, b) => a * b));
+        });
+        Assert.True(reads > 0);
+        var audio = Recording(1, 3200);
+        var batch = new Tensor<double>(audio.ToArray(), new[] { 1, 3200 });
+        foreach (var extract in new Func<Tensor<double>, Tensor<double>>[]
+        {
+            model.ExtractEmbeddings, x => model.ExtractLayerFeatures(x), x => model.ExtractWeightedFeatures(x)
+        })
+        {
+            var single = extract(audio);
+            var grouped = extract(batch);
+            Assert.Equal(2, single.Rank);
+            Assert.Equal(new[] { 1, single.Shape[0], single.Shape[1] }, grouped.Shape.ToArray());
+            Assert.Equal(single.ToArray(), grouped.ToArray());
+        }
     }
 
     /// <summary>fairseq's require_same_masks: the utterances of a batch have as many masked frames, and channels, as each other.</summary>
