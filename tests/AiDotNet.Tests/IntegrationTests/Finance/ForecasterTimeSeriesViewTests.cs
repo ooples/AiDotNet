@@ -389,6 +389,23 @@ public class ForecasterTimeSeriesViewTests
     }
 
     [Fact]
+    public void TheNetworksSeed_OrdersTheWindows_UnlessTheSeriesSettingsHaveTheirOwn()
+    {
+        var (times, series) = Data();
+        double[] Forecast(int? seed)
+        {
+            var model = Network(epochs: 1).AsTimeSeriesModel(new TimeSeriesRegressionOptions<double> { Seed = seed });
+            model.Train(times, series);
+            return model.Forecast(series, 5).ToArray();
+        }
+
+        double[] unset = Forecast(null);
+        Assert.Equal(unset, Forecast(null));
+        Assert.Equal(Forecast(11), Forecast(11));
+        Assert.NotEqual(unset, Forecast(11));
+    }
+
+    [Fact]
     public void ASeasonalPeriod_ChangesTheFittedTrend_AndIsRefusedWithoutOne()
     {
         var (times, series) = Data();
