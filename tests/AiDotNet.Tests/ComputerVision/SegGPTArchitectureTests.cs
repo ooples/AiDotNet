@@ -199,6 +199,24 @@ public class SegGPTArchitectureTests
         Assert.Equal(score, scorer.Score(predicted, unbatched));
     }
 
+    // An evaluation sample whose loss cannot be scored fails the evaluation naming its index (the second target here does
+    // not match the prediction's canvas). On c0ee09d4a1 the scorer's ArgumentException escaped without the sample.
+    [Fact]
+    public void ActiveLearnerEvaluation_NamesTheSampleWhoseLossCannotBeScored()
+    {
+        using var model = new SegGPT<double>(Architecture(64, 32), options: Small());
+        var learner = new AiDotNet.ActiveLearning.Core.ActiveLearner<double, Tensor<double>, Tensor<double>>(model,
+            new AiDotNet.ActiveLearning.Strategies.Hybrid.BADGEStrategy<double, Tensor<double>, Tensor<double>>(2));
+        var input = Canvas(1, 3, 64, 32);
+        var data = new AiDotNet.ActiveLearning.Data.InMemoryDataset<double, Tensor<double>, Tensor<double>>(
+            new[] { input, input }, new[] { model.Predict(input), new Tensor<double>(new[] { 1, 3, 32, 32 }) });
+
+        var error = Assert.Throws<InvalidOperationException>(() => learner.Evaluate(data));
+
+        Assert.Contains("test sample 1 of 2", error.Message);
+        Assert.IsType<ArgumentException>(error.InnerException);
+    }
+
     [Fact]
     public void SegmentInContext_UsesThePatchSizeAtConstruction()
     {

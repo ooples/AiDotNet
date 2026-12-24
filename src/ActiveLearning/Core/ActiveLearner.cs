@@ -421,8 +421,17 @@ public class ActiveLearner<T, TInput, TOutput> : IActiveLearner<T, TInput, TOutp
                 correct++;
             }
 
-            // A partial sum divided by the full sample count would understate the loss.
-            sampleLosses.Add(ComputeSampleLoss(predicted, expected));
+            // A partial sum divided by the full sample count would understate the loss, so a sample that cannot be scored
+            // fails the evaluation, naming the sample.
+            try
+            {
+                sampleLosses.Add(ComputeSampleLoss(predicted, expected));
+            }
+            catch (Exception failure) when (failure is ArgumentException or InvalidOperationException or NotSupportedException)
+            {
+                throw new InvalidOperationException(
+                    $"The loss of test sample {i} of {testData.Count} could not be computed: {failure.Message}", failure);
+            }
         }
 
         T totalLoss = AiDotNetEngine.Current.Sum(Vector<T>.FromList(sampleLosses));
@@ -663,10 +672,10 @@ public class ActiveLearner<T, TInput, TOutput> : IActiveLearner<T, TInput, TOutp
             predictedVector = ConversionsHelper.ConvertToVector<T, TOutput>(predicted);
             expectedVector = ConversionsHelper.ConvertToVector<T, TOutput>(expected);
         }
-        catch (InvalidOperationException) when (predicted is T && expected is T)
+        catch (InvalidOperationException) when (predicted is T scalarPredicted && expected is T scalarExpected)
         {
             // Retain the scalar fallback only for conversion failures.
-            var diff = NumOps.Subtract((T)(object)predicted!, (T)(object)expected!);
+            var diff = NumOps.Subtract(scalarPredicted, scalarExpected);
             return NumOps.Multiply(diff, diff);
         }
 
