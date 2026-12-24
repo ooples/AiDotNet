@@ -796,6 +796,20 @@ public partial class CalibratedClassifier<T> : ProbabilisticClassifierBase<T>,
         double[] x = Tensor<T>.FromMatrix(design).Contiguous().Cast<double>().ToArray();
         double[] y = targets.AsTensor().Contiguous().Cast<double>().ToArray();
         double[] w = initial.AsTensor().Contiguous().Cast<double>().ToArray();
+        if (weights is not null)
+        {
+            // Platt's smoothed targets already used the original counts. Only the
+            // optimizer needs unit mean weight so its stopping tests are invariant
+            // to the units of the counts. Scale by the maximum first to avoid
+            // overflowing the sum or taking a reciprocal of a subnormal weight.
+            double maximum = weights.Max();
+            if (maximum <= 0.0)
+                throw new ArgumentException("Logistic calibration needs at least one positive-weight row.", nameof(weights));
+            weights = Array.ConvertAll(weights, value => value / maximum);
+            double mean = weights.Sum() / n;
+            for (int i = 0; i < n; i++) weights[i] /= mean;
+        }
+
         double loss = LogisticNegativeLogLikelihood(x, y, w, n, p, weights);
         var gradient = new double[p];
         var hessian = new double[p * p];

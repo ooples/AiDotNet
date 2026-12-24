@@ -7,9 +7,17 @@ using Newtonsoft.Json;
 namespace AiDotNet.Models.Options;
 
 /// <summary>
-/// Options for <see cref="AiDotNet.Regression.LogisticRegression{T}"/>. The defaults are scikit-learn's.
+/// Options for <see cref="AiDotNet.Regression.LogisticRegression{T}"/>. The statistical defaults follow
+/// scikit-learn's LogisticRegression. AiDotNet selects a compatible solver automatically.
 /// </summary>
 /// <remarks>
+/// <para><b>Reference:</b> Hosmer and Lemeshow,
+/// <a href="https://doi.org/10.1002/0471722146">Applied Logistic Regression</a>.
+/// The numerical references in <c>scripts/reference-fixtures/logistic.py</c> use scikit-learn 1.10.0.</para>
+/// <para>With <c>p</c> features, the binary model learns one row of <c>p</c> coefficients and an optional
+/// intercept for the larger label. The other label has score zero. A multinomial model fits one such row
+/// for each of its <c>K</c> classes and normalizes their scores with softmax. With 20 features and intercepts,
+/// the binary model uses 21 fitted numbers and a five-class model uses 105.</para>
 /// <para>
 /// Training minimizes, for <c>n</c> rows,
 /// <c>(sum of log losses + Alpha * L1Ratio * |b|_1 + Alpha * (1 - L1Ratio) / 2 * |b|_2^2) / n</c>, where <c>b</c> are
@@ -24,10 +32,37 @@ namespace AiDotNet.Models.Options;
 /// <typeparam name="T">The numeric type used for calculations.</typeparam>
 public class LogisticRegressionOptions<T> : RegressionOptions<T>, IClassWeightOptions
 {
+    /// <summary>Initializes the default logistic regression settings.</summary>
+    public LogisticRegressionOptions() { }
+
+    /// <summary>Copies the settings, including independent penalty, bound and class-weight containers.</summary>
+    /// <param name="other">The settings to copy. Injected solver and decomposition instances are shared.</param>
+    /// <exception cref="ArgumentNullException"><paramref name="other"/> is null.</exception>
+    public LogisticRegressionOptions(LogisticRegressionOptions<T> other)
+    {
+        if (other is null) throw new ArgumentNullException(nameof(other));
+        Seed = other.Seed;
+        UseIntercept = other.UseIntercept;
+        DecompositionMethod = other.DecompositionMethod;
+        Alpha = other.Alpha;
+        L1Ratio = other.L1Ratio;
+        PenaltyFactors = other.PenaltyFactors?.ToArray();
+        LowerBounds = other.LowerBounds?.ToArray();
+        UpperBounds = other.UpperBounds?.ToArray();
+        DecisionThreshold = other.DecisionThreshold;
+        ClassWeightMode = other.ClassWeightMode;
+        ClassWeights = other.ClassWeights is { } weights ? new Dictionary<double, double>(weights, weights.Comparer) : null;
+        MaxIterations = other.MaxIterations;
+        LearningRate = other.LearningRate;
+        Tolerance = other.Tolerance;
+        SolverType = other.SolverType;
+        Solver = other.Solver;
+    }
+
     /// <summary>
     /// Gets or sets the strength of the penalty on the coefficients.
     /// </summary>
-    /// <value>Zero or more, defaulting to 1.0. Zero fits without a penalty.</value>
+    /// <value>Zero or more, with scikit-learn's default strength of 1.0. Zero fits without a penalty.</value>
     /// <remarks>
     /// <para>
     /// This is scikit-learn's <c>alpha</c>, the inverse of its former <c>C</c>. The penalty acts on the coefficients as
@@ -43,7 +78,7 @@ public class LogisticRegressionOptions<T> : RegressionOptions<T>, IClassWeightOp
     /// <summary>
     /// Gets or sets the share of the penalty that is L1.
     /// </summary>
-    /// <value>Between 0 and 1, defaulting to 0 (a pure L2 penalty). 1 is a pure L1 penalty.</value>
+    /// <value>Between 0 and 1. The scikit-learn default of 0 gives pure L2. A value of 1 gives pure L1.</value>
     /// <remarks>
     /// <para><b>For Beginners:</b> An L1 penalty sets the coefficients of unhelpful features to exactly zero, so the
     /// model also picks its features. Values between 0 and 1 mix both penalties (elastic net).
@@ -54,7 +89,7 @@ public class LogisticRegressionOptions<T> : RegressionOptions<T>, IClassWeightOp
     /// <summary>
     /// Gets or sets a multiplier for the penalty of each feature, or null (the default) for 1 everywhere.
     /// </summary>
-    /// <value>One non-negative number per feature.</value>
+    /// <value>One non-negative number per feature. Null reproduces scikit-learn's uniform penalty.</value>
     /// <remarks>
     /// <para>
     /// This is glmnet's <c>penalty.factor</c>, except that the factors are used as given and not rescaled.
@@ -68,7 +103,8 @@ public class LogisticRegressionOptions<T> : RegressionOptions<T>, IClassWeightOp
     /// <summary>
     /// Gets or sets the smallest value of each feature's coefficient, or null (the default) for no limit.
     /// </summary>
-    /// <value>One number per feature; <see cref="double.NegativeInfinity"/> for no limit.</value>
+    /// <value>One number per feature, with <see cref="double.NegativeInfinity"/> for no limit.
+    /// Null follows scikit-learn's unconstrained fit.</value>
     /// <remarks>
     /// <para>With more than two classes the limit applies to the feature's coefficient of every class.</para>
     /// <para><b>For Beginners:</b> A lower limit of 0 makes sure that a feature can only raise the probability of the
@@ -80,7 +116,8 @@ public class LogisticRegressionOptions<T> : RegressionOptions<T>, IClassWeightOp
     /// <summary>
     /// Gets or sets the largest value of each feature's coefficient, or null (the default) for no limit.
     /// </summary>
-    /// <value>One number per feature; <see cref="double.PositiveInfinity"/> for no limit.</value>
+    /// <value>One number per feature, with <see cref="double.PositiveInfinity"/> for no limit.
+    /// Null follows scikit-learn's unconstrained fit.</value>
     /// <remarks>
     /// <para><b>For Beginners:</b> An upper bound of zero prevents a feature from increasing a score.
     /// For multiple classes the same bound applies to each class's coefficient for that feature.</para>
@@ -90,7 +127,7 @@ public class LogisticRegressionOptions<T> : RegressionOptions<T>, IClassWeightOp
     /// <summary>
     /// Gets or sets how probable the second class must be to be predicted. Used for two classes only.
     /// </summary>
-    /// <value>Between 0 and 1, defaulting to 0.5.</value>
+    /// <value>Between 0 and 1. The default of 0.5 follows scikit-learn's binary decision rule.</value>
     /// <remarks>
     /// <para>
     /// The second class is the larger label. Training with more than two classes throws when this is not 0.5, because
@@ -102,7 +139,7 @@ public class LogisticRegressionOptions<T> : RegressionOptions<T>, IClassWeightOp
     public double DecisionThreshold { get; set; } = 0.5;
 
     /// <summary>Gets or sets the rule for weighting the loss of each class.</summary>
-    /// <value>The default of <see cref="Enums.ClassWeightMode.None"/> gives every class weight 1.</value>
+    /// <value>Scikit-learn's unweighted default, <see cref="Enums.ClassWeightMode.None"/>, gives every class weight 1.</value>
     /// <remarks>
     /// <para><b>For Beginners:</b> Choose Balanced to give rare classes more influence, or Custom to
     /// supply your own costs in <see cref="ClassWeights"/>.</para>
@@ -110,7 +147,8 @@ public class LogisticRegressionOptions<T> : RegressionOptions<T>, IClassWeightOp
     public ClassWeightMode ClassWeightMode { get; set; } = ClassWeightMode.None;
 
     /// <summary>Gets or sets the cost multiplier for each original class label.</summary>
-    /// <value>Null by default. Custom weighting requires a nonempty dictionary. Unlisted labels weigh 1.</value>
+    /// <value>Null follows scikit-learn's unweighted default. Custom weighting requires a nonempty dictionary.
+    /// Unlisted labels weigh 1.</value>
     /// <remarks>
     /// <para><b>For Beginners:</b> A weight of 2 doubles the contribution of rows with that label.
     /// If you also supply row weights, the two weights multiply.</para>
@@ -120,7 +158,7 @@ public class LogisticRegressionOptions<T> : RegressionOptions<T>, IClassWeightOp
     /// <summary>
     /// Gets or sets the most iterations the solver may take.
     /// </summary>
-    /// <value>At least 1, defaulting to 100.</value>
+    /// <value>At least 1, with scikit-learn's <c>max_iter</c> default of 100.</value>
     /// <remarks>
     /// <para><b>For Beginners:</b> Training normally stops long before this limit. A warning is written to the trace
     /// output when it does not.
@@ -131,7 +169,7 @@ public class LogisticRegressionOptions<T> : RegressionOptions<T>, IClassWeightOp
     /// <summary>
     /// Gets or sets the step size of <see cref="AiDotNet.Regression.LogisticRegression{T}.CreateGradientDescentSolver"/>.
     /// </summary>
-    /// <value>Defaults to 0.01. The built-in solver chooses its own steps and does not use it.</value>
+    /// <value>AiDotNet's gradient descent helper defaults to 0.01. The built-in solvers choose their own steps.</value>
     /// <remarks>
     /// <para><b>For Beginners:</b> A smaller step can steady a gradient descent fit. A larger step may
     /// reach the solution sooner but can overshoot it.</para>
@@ -143,7 +181,7 @@ public class LogisticRegressionOptions<T> : RegressionOptions<T>, IClassWeightOp
     /// Gets or sets how close to the minimum training must get.
     /// </summary>
     /// <value>
-    /// The largest violation of the optimality conditions accepted, measured on scaled features. Defaults to 1e-4.
+    /// The largest accepted optimality violation on scaled features. The default of 1e-4 matches scikit-learn's <c>tol</c>.
     /// </value>
     /// <remarks>
     /// <para><b>For Beginners:</b> Smaller values give a more exact solution for a little more time.
@@ -154,7 +192,7 @@ public class LogisticRegressionOptions<T> : RegressionOptions<T>, IClassWeightOp
     /// <summary>
     /// Gets or sets which solver finds the coefficients.
     /// </summary>
-    /// <value>Defaults to <see cref="LogisticSolverType.Auto"/>, which uses <see cref="Solver"/> when that is set.</value>
+    /// <value>AiDotNet defaults to <see cref="LogisticSolverType.Auto"/>, which uses <see cref="Solver"/> when supplied.</value>
     /// <remarks>
     /// <para>
     /// A solver that cannot handle the penalty or the bounds throws in training and names the ones that can.
@@ -174,7 +212,7 @@ public class LogisticRegressionOptions<T> : RegressionOptions<T>, IClassWeightOp
     /// <summary>
     /// Gets or sets a solver of your own.
     /// </summary>
-    /// <value>Null by default. A supplied solver takes precedence over automatic selection.</value>
+    /// <value>Null selects AiDotNet's built-in solvers by default. A supplied solver takes precedence over automatic selection.</value>
     /// <remarks>
     /// <para><b>For Beginners:</b> Supply this only to replace the built-in optimization routine.</para>
     /// <para>

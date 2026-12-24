@@ -433,6 +433,45 @@ public class LinearSupportVectorClassifierPaperTests
         Assert.Throws<InvalidOperationException>(() => new LinearSupportVectorClassifier<double>(options).Train(x, y));
     }
 
+    [Theory]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public void CallbackChangesDoNotAffectTheFittedIntercept(bool initial, bool replacement)
+    {
+        var x = new Matrix<double>(new[,] { { 0.0 }, { 1.0 }, { 2.0 }, { 3.0 } });
+        var y = new Vector<double>(new[] { 0.0, 0.0, 1.0, 1.0 });
+        var options = new LinearSupportVectorClassifierOptions<double> { UseIntercept = initial, InterceptScaling = 2 };
+        var expected = new LinearSupportVectorClassifier<double>(new LinearSupportVectorClassifierOptions<double>(options));
+        expected.Train(x, y);
+        var model = new LinearSupportVectorClassifier<double>(options)
+        {
+            TrainingEpochCallback = _ =>
+            {
+                options.UseIntercept = replacement;
+                options.InterceptScaling = 10;
+                return true;
+            },
+        };
+
+        model.Train(x, y);
+        Assert.Equal(10.0, options.InterceptScaling);
+        SvmReference.Close(expected.DecisionFunction(x), model.DecisionFunction(x), 1e-12);
+    }
+
+    [Fact]
+    public void DecisionOverflowFromFiniteFeaturesIsANumericalFailure()
+    {
+        var model = new LinearSupportVectorClassifier<double>(
+            new LinearSupportVectorClassifierOptions<double> { C = 100, UseIntercept = false });
+        model.Train(new Matrix<double>(new[,] { { -0.1 }, { 0.1 } }), new Vector<double>(new[] { 0.0, 1.0 }));
+        var large = new Matrix<double>(new[,] { { 1e308 } });
+        Assert.Throws<ArithmeticException>(() => model.DecisionFunction(large));
+        Assert.Throws<ArithmeticException>(() => model.Predict(large));
+        var invalid = new Matrix<double>(new[,] { { double.PositiveInfinity } });
+        Assert.Throws<ArgumentException>(() => model.DecisionFunction(invalid));
+    }
+
     [Fact]
     public void UnusableData_IsRefused()
     {

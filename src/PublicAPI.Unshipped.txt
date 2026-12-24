@@ -32101,6 +32101,7 @@ virtual AiDotNet.Diffusion.Audio.AudioLDM2Model<T>.GenerateAudio(string! prompt,
 *REMOVED*override AiDotNet.Regression.MultinomialLogisticRegression<T>.Train(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! x, AiDotNet.Tensors.LinearAlgebra.Vector<T>! y) -> void
 AiDotNet.Models.Options.LogisticRegressionOptions<T>.Alpha.get -> double
 AiDotNet.Models.Options.LogisticRegressionOptions<T>.Alpha.set -> void
+AiDotNet.Models.Options.LogisticRegressionOptions<T>.LogisticRegressionOptions(AiDotNet.Models.Options.LogisticRegressionOptions<T>! other) -> void
 AiDotNet.Models.Options.LogisticRegressionOptions<T>.L1Ratio.get -> double
 AiDotNet.Models.Options.LogisticRegressionOptions<T>.L1Ratio.set -> void
 AiDotNet.Models.Options.LogisticRegressionOptions<T>.ClassWeightMode.get -> AiDotNet.Enums.ClassWeightMode
@@ -32229,6 +32230,7 @@ AiDotNet.Enums.LinearSvmMultiClass
 AiDotNet.Enums.LinearSvmMultiClass.OneVsRest = 0 -> AiDotNet.Enums.LinearSvmMultiClass
 AiDotNet.Enums.LinearSvmMultiClass.CrammerSinger = 1 -> AiDotNet.Enums.LinearSvmMultiClass
 AiDotNet.Classification.SVM.NuSupportVectorClassifier<T>.NuSupportVectorClassifier(AiDotNet.Models.Options.SVMOptions<T>? options = null, double nu = 0.5) -> void
+override AiDotNet.Classification.SVM.SVMBase<T>.DeepCopy() -> AiDotNet.Interfaces.IFullModel<T, AiDotNet.Tensors.LinearAlgebra.Matrix<T>!, AiDotNet.Tensors.LinearAlgebra.Vector<T>!>!
 override AiDotNet.Classification.SVM.SVMBase<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
 AiDotNet.Classification.SVM.SVMBase<T>.IterationCount.get -> int?
 AiDotNet.Classification.SVM.SVMBase<T>.Converged.get -> bool?

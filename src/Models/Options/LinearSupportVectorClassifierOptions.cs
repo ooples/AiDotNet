@@ -190,6 +190,8 @@ public class LinearSupportVectorClassifierOptions<T> : ClassifierOptions<T>, ICl
                 "DecisionThreshold is a probability, and this model has none. Leave it at 0.5.");
         }
 
+        if (!Enum.IsDefined(typeof(ClassWeightMode), ClassWeightMode))
+            throw new InvalidOperationException($"Unknown ClassWeightMode {ClassWeightMode}.");
         TrainingWeights.ValidateOptions(this);
     }
 }

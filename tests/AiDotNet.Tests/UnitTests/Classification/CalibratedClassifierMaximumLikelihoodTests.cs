@@ -64,6 +64,37 @@ public class CalibratedClassifierMaximumLikelihoodTests
         Assert.Equal(-0.28761846608626973, Info(model, "BetaC"), 5);
     }
 
+    [Theory]
+    [InlineData(1e-14, 1.0, 0.75)]
+    [InlineData(1.0, 1.0, 0.75)]
+    [InlineData(1e-14, 2.0, 0.6)]
+    [InlineData(1e100, 2.0, 0.6)]
+    public void WeightedPlattScaling_FitsTheWeightedPositiveFraction(double scale, double negativeWeight, double expected)
+    {
+        var model = new CalibratedClassifier<double>(new FixedScoreClassifier(),
+            new CalibratedClassifierOptions<double>
+            {
+                CalibrationMethod = ProbabilityCalibrationMethod.PlattScaling,
+                Ensemble = CalibrationEnsemble.Off,
+                CrossValidationFolds = 3,
+                Seed = 1,
+            });
+        var x = new Matrix<double>(12, 1);
+        var y = new Vector<double>(12);
+        var weights = new Vector<double>(12);
+        for (int i = 0; i < 12; i++)
+        {
+            x[i, 0] = 0.75;
+            y[i] = i < 9 ? 1.0 : 0.0;
+            weights[i] = scale * (i < 9 ? 1.0 : negativeWeight);
+        }
+
+        var original = weights.ToArray();
+        model.Train(x, y, weights);
+        Assert.Equal(original, weights.ToArray());
+        Assert.Equal(expected, model.PredictProbabilities(x)[0, 1], 6);
+    }
+
     [Fact]
     public void FailedRefitKeepsTheEnsembleUntilAnotherFitSucceeds()
     {

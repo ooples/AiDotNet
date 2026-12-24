@@ -170,8 +170,10 @@ public class SVMOptions<T> : ClassifierOptions<T>, IClassWeightOptions
     /// The maximum number of steps, or -1 (the default) for no limit.
     /// </value>
     /// <remarks>
-    /// A step changes two training rows, so a fit usually needs more steps than there are rows. When the limit is reached
-    /// the model works but is not the best one, and its <c>Converged</c> is false.
+    /// A step changes two training rows, so a fit usually needs more steps than there are rows.
+    /// <para><b>For Beginners:</b> This setting limits how much work training can do. Leave it at -1 to let the
+    /// solver run without a step limit. A positive limit can stop training before the requested accuracy is reached.
+    /// In that case the model can still predict, and <c>Converged</c> is false.</para>
     /// </remarks>
     public int MaxIterations { get; set; } = -1;
 
@@ -320,6 +322,8 @@ public class SVMOptions<T> : ClassifierOptions<T>, IClassWeightOptions
             throw new InvalidOperationException($"DecisionThreshold must be between 0 and 1, but is {DecisionThreshold}.");
         if (DecisionThreshold != 0.5 && !Probability)
             throw new InvalidOperationException("DecisionThreshold is a probability, so it needs Probability set to true.");
+        if (!Enum.IsDefined(typeof(ClassWeightMode), ClassWeightMode))
+            throw new InvalidOperationException($"Unknown ClassWeightMode {ClassWeightMode}.");
         TrainingWeights.ValidateOptions(this);
     }
 }
