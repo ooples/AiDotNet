@@ -311,7 +311,8 @@ public partial class ProgressiveGAN<T> : GenerativeAdversarialNetwork<T>
         int[] shape = realImages._shape;
         int length = realImages.Length;
         var body = DiscriminatorBody();
-        return Step(Discriminator, StepInputPacking<T>.Pack(realImages, fakeImages, alpha), data =>
+        return Step(Discriminator, StepInputPacking<T>.Pack(realImages, fakeImages, alpha,
+            StepInputPacking<T>.Weight(NumOps.FromDouble(_options.DriftPenalty))), data =>
         {
             var real = StepInputPacking<T>.Slice(data, 0, shape);
             var fake = StepInputPacking<T>.Slice(data, length, shape);
@@ -323,8 +324,8 @@ public partial class ProgressiveGAN<T> : GenerativeAdversarialNetwork<T>
                 ? Engine.TensorSubtract(Mean(fakeScores), Mean(realScores))
                 : Engine.TensorAdd(AdversarialLoss(realScores, targetIsReal: true), AdversarialLoss(fakeScores, targetIsReal: false));
             if (_options.DriftPenalty > 0.0)
-                loss = Engine.TensorAdd(loss, Engine.TensorMultiplyScalar(Mean(Engine.TensorMultiply(realScores, realScores)),
-                    NumOps.FromDouble(_options.DriftPenalty)));
+                loss = Engine.TensorAdd(loss, StepInputPacking<T>.Scale(Mean(Engine.TensorMultiply(realScores, realScores)),
+                    StepInputPacking<T>.Slice(data, 2 * length + 1, [1])));
             return WithGradientPenalty(loss, real, fake, Critic);
         });
     }
@@ -337,7 +338,7 @@ public partial class ProgressiveGAN<T> : GenerativeAdversarialNetwork<T>
         int noiseLength = noise.Length;
         var generator = GeneratorBody(Generator);
         var discriminator = DiscriminatorBody();
-        var data = matchFeatures ? StepInputPacking<T>.Pack(noise, alpha, realImages) : StepInputPacking<T>.Pack(noise, alpha);
+        var data = matchFeatures ? StepInputPacking<T>.Pack(noise, alpha, realImages, FeatureMatchingScale()) : StepInputPacking<T>.Pack(noise, alpha);
         return Step(Generator, data, packed =>
         {
             var fade = StepInputPacking<T>.Slice(packed, noiseLength, [1]);
@@ -351,7 +352,8 @@ public partial class ProgressiveGAN<T> : GenerativeAdversarialNetwork<T>
             try
             {
                 return WithFeatureMatching(loss, StepInputPacking<T>.Slice(packed, noiseLength + 1, imageShape),
-                    maps.Where((_, index) => Array.IndexOf(layers, index) >= 0).ToList());
+                    maps.Where((_, index) => Array.IndexOf(layers, index) >= 0).ToList(),
+                    StepInputPacking<T>.Slice(packed, noiseLength + 1 + realImages.Length, [1]));
             }
             finally
             {
@@ -364,7 +366,7 @@ public partial class ProgressiveGAN<T> : GenerativeAdversarialNetwork<T>
 
     // Each size, with and without fading, has its own compiled steps.
     private T Step(NeuralNetworkBase<T> network, Tensor<T> data, Func<Tensor<T>, Tensor<T>> loss)
-        => TrainAdversarialStep(network, data, loss, CurrentResolutionLevel, _alpha < 1.0, _options.DriftPenalty);
+        => TrainAdversarialStep(network, data, loss, $"{CurrentResolutionLevel} {_alpha < 1.0} {_options.DriftPenalty > 0.0}");
 
     /// <summary>Generates images of the final size, at the detail the networks have grown to.</summary>
     /// <param name="input">The noise, [batch, <see cref="LatentSize"/>] or one row.</param>

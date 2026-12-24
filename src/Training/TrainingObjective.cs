@@ -79,19 +79,13 @@ public sealed class TrainingObjective<T>
     public Func<IReadOnlyList<Tensor<T>>, Tensor<T>> Loss { get; }
 
     /// <summary>
-    /// The settings that <see cref="Loss"/> reads, from <see cref="SettingsKey"/>. A compiled plan freezes them, so every
-    /// combination gets a plan of its own, which goes on with the optimizer's moments. Null when no setting can change.
+    /// The settings that choose what <see cref="Loss"/> computes, such as the kind of loss or the layers it reads. A
+    /// compiled plan freezes them, so every combination gets a plan of its own, which goes on with the optimizer's
+    /// moments. A weight that only scales a term belongs in <see cref="Data"/> instead (see
+    /// <see cref="StepInputPacking{T}.Weight"/>): it can then change at every step without a new plan. Null when nothing
+    /// can change.
     /// </summary>
     internal string? Settings { get; init; }
-
-    /// <summary>One text for the given values of settings: equal for equal values, arrays by their contents.</summary>
-    internal static string SettingsKey(params object?[] values) => string.Join("|", values.Select(value => value switch
-    {
-        double number => number.ToString("R", System.Globalization.CultureInfo.InvariantCulture),
-        int[] numbers => string.Join(",", numbers),
-        IFormattable other => other.ToString(null, System.Globalization.CultureInfo.InvariantCulture),
-        _ => value?.ToString() ?? string.Empty,
-    }));
 
     /// <summary>Why this loss must run on the tape even if its optimizer already owns a compiled plan.</summary>
     internal string? EagerReason { get; init; }

@@ -32,6 +32,15 @@ internal static class StepInputPacking<T>
         return new Tensor<T>(new[] { 1, total }, new Vector<T>(data));
     }
 
+    /// <summary>
+    /// A loss weight as a part of the step's data, so that a compiled plan reads its value at every step.
+    /// </summary>
+    public static Tensor<T> Weight(T value) => new(new[] { 1 }, new Vector<T>(new[] { value }));
+
+    /// <summary>A loss term of one element times a <see cref="Weight"/> sliced from the step's data.</summary>
+    public static Tensor<T> Scale(Tensor<T> term, Tensor<T> weight)
+        => Engine.TensorMultiply(term, Engine.Reshape(weight, term._shape));
+
     /// <summary>The part of <paramref name="packed"/> starting at <paramref name="offset"/>, as <paramref name="shape"/>.</summary>
     public static Tensor<T> Slice(Tensor<T> packed, int offset, int[] shape)
     {

@@ -339,7 +339,7 @@ public partial class BigGAN<T> : GenerativeAdversarialNetwork<T>
         var labels = Engine.TensorConcatenate(new[] { fakeLabels, realLabels }, 0);
         int[] imageShape = images._shape, labelShape = labels._shape;
         var body = DiscriminatorBody;
-        return Step(Discriminator, StepInputPacking<T>.Pack(images, labels), data =>
+        return Step(Discriminator, StepInputPacking<T>.Pack(images, labels, PenaltyWeight(_options.DiscriminatorOrthogonalPenalty)), data =>
         {
             var both = StepInputPacking<T>.Slice(data, 0, imageShape);
             var classes = StepInputPacking<T>.Slice(data, images.Length, labelShape);
@@ -361,7 +361,8 @@ public partial class BigGAN<T> : GenerativeAdversarialNetwork<T>
             var loss = _lossFunction is null
                 ? Engine.TensorAdd(Mean(Hinge(Engine.TensorNegate(realScores))), Mean(Hinge(fakeScores)))
                 : Engine.TensorAdd(AdversarialLoss(realScores, targetIsReal: true), AdversarialLoss(fakeScores, targetIsReal: false));
-            loss = WithOrthogonalPenalty(loss, Discriminator, _options.DiscriminatorOrthogonalPenalty);
+            loss = WithOrthogonalPenalty(loss, Discriminator, _options.DiscriminatorOrthogonalPenalty > 0.0,
+                StepInputPacking<T>.Slice(data, images.Length + labels.Length, [1]));
             var realClasses = Engine.TensorNarrow(classes, 0, batch, batch);
             return WithGradientPenalty(loss, real, fake, points => body.Forward(points, realClasses));
         });
@@ -372,18 +373,23 @@ public partial class BigGAN<T> : GenerativeAdversarialNetwork<T>
         bool matchFeatures = MatchesFeatures;
         int[] rowShape = rows._shape, imageShape = realImages._shape;
         var body = DiscriminatorBody;
-        return Step(Generator, matchFeatures ? StepInputPacking<T>.Pack(rows, realImages) : StepInputPacking<T>.Pack(rows), data =>
+        var penalty = PenaltyWeight(_options.GeneratorOrthogonalPenalty);
+        var packed = matchFeatures
+            ? StepInputPacking<T>.Pack(rows, penalty, realImages, FeatureMatchingScale())
+            : StepInputPacking<T>.Pack(rows, penalty);
+        return Step(Generator, packed, data =>
         {
             var latent = StepInputPacking<T>.Slice(data, 0, rowShape);
             var maps = new List<Tensor<T>>();
             var generated = Generator.ForwardForTraining(latent);
             var scores = body.Score(generated, Engine.TensorNarrow(latent, 1, LatentSize, NumClasses), matchFeatures ? maps : null);
             var loss = _lossFunction is null ? Engine.TensorNegate(Mean(scores)) : AdversarialLoss(scores, targetIsReal: true);
-            loss = WithOrthogonalPenalty(loss, Generator, _options.GeneratorOrthogonalPenalty);
+            loss = WithOrthogonalPenalty(loss, Generator, _options.GeneratorOrthogonalPenalty > 0.0, StepInputPacking<T>.Slice(data, rows.Length, [1]));
             if (!matchFeatures) return loss;
             var layers = FeatureLayers();
-            return WithFeatureMatching(loss, StepInputPacking<T>.Slice(data, rows.Length, imageShape),
-                maps.Where((_, block) => Array.IndexOf(layers, block) >= 0).ToList());
+            return WithFeatureMatching(loss, StepInputPacking<T>.Slice(data, rows.Length + 1, imageShape),
+                maps.Where((_, block) => Array.IndexOf(layers, block) >= 0).ToList(),
+                StepInputPacking<T>.Slice(data, rows.Length + 1 + realImages.Length, [1]));
         });
     }
 
@@ -393,21 +399,23 @@ public partial class BigGAN<T> : GenerativeAdversarialNetwork<T>
 
     // Section 3.1, equation 3: the squared products of different rows of a weight. The authors' code adds the gradient
     // 2 (W W^T * (1 - I)) W, which is that of half their sum.
-    private Tensor<T> WithOrthogonalPenalty(Tensor<T> loss, NeuralNetworkBase<T> network, double strength)
+    private Tensor<T> WithOrthogonalPenalty(Tensor<T> loss, NeuralNetworkBase<T> network, bool penalize, Tensor<T> weightOfPenalty)
     {
-        if (strength <= 0.0) return loss;
+        if (!penalize) return loss;
         foreach (var weight in SpectralMaps(network.Layers[0]).Select(map => map.Weights))
         {
             int rows = weight.Shape[0];
             var matrix = Engine.Reshape(weight, [rows, weight.Length / rows]);
             var products = Engine.TensorMatMul(matrix, Engine.TensorTranspose(matrix));
             var others = Engine.TensorMultiply(products, Engine.TensorSubtract(Ones(rows), Engine.TensorEye<T>(rows)));
-            loss = Engine.TensorAdd(loss, Engine.TensorMultiplyScalar(
-                Engine.ReduceSum(Engine.TensorMultiply(others, others), [0, 1], keepDims: false), NumOps.FromDouble(0.5 * strength)));
+            loss = Engine.TensorAdd(loss, StepInputPacking<T>.Scale(
+                Engine.ReduceSum(Engine.TensorMultiply(others, others), [0, 1], keepDims: false), weightOfPenalty));
         }
 
         return loss;
     }
+
+    private Tensor<T> PenaltyWeight(double strength) => StepInputPacking<T>.Weight(NumOps.FromDouble(0.5 * strength));
 
     private Tensor<T> Ones(int size)
     {
@@ -424,7 +432,7 @@ public partial class BigGAN<T> : GenerativeAdversarialNetwork<T>
 
     private T Step(NeuralNetworkBase<T> network, Tensor<T> data, Func<Tensor<T>, Tensor<T>> loss)
         => TrainAdversarialStep(network, data, loss,
-            _options.SplitDiscriminatorBatch, _options.DiscriminatorOrthogonalPenalty, _options.GeneratorOrthogonalPenalty);
+            $"{_options.SplitDiscriminatorBatch} {_options.DiscriminatorOrthogonalPenalty > 0.0} {_options.GeneratorOrthogonalPenalty > 0.0}");
 
     /// <inheritdoc/>
     protected override Tensor<T> PredictCore(Tensor<T> input)

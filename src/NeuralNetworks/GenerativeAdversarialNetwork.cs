@@ -1022,16 +1022,16 @@ public partial class GenerativeAdversarialNetwork<T> : ImageGeneratorModelLayout
     internal string? GradientPenaltyEagerReason => UseAuxiliaryLoss && _useGradientPenalty
         ? "Gradient penalty differentiates a nested tape (createGraph: true)." : null;
 
-    // A compiled step freezes the settings its objective reads, so each combination has its own plan (see
-    // ObjectiveTarget). The generator's step also reads those of feature matching.
+    // A compiled step freezes the settings that choose what its objective computes, so each combination has its own plan
+    // (see ObjectiveTarget). Weights are part of the data instead. The generator's step also reads feature matching.
     // The penalized critic needs a live tape for its inner derivative, even in models that
     // assemble their own objectives. Its optimizer keeps the moments of earlier compiled steps.
     internal T TrainAdversarialStep(NeuralNetworkBase<T> network, Tensor<T> data,
-        Func<Tensor<T>, Tensor<T>> objective, params object?[] settings)
+        Func<Tensor<T>, Tensor<T>> objective, string? settings = null)
         => ReferenceEquals(network, Discriminator) && GradientPenaltyEagerReason is { } reason
             ? network.TrainObjectiveFused(data, objective, eagerReason: reason)
-            : network.TrainCustomTapeStep(data, network.ObjectiveTarget(Training.TrainingObjective<T>.SettingsKey(settings)
-                + "/" + (ReferenceEquals(network, Generator) ? FeatureMatchingSettings : string.Empty)),
+            : network.TrainCustomTapeStep(data, network.ObjectiveTarget(settings + "/" + (
+                ReferenceEquals(network, Generator) ? FeatureMatchingSettings : string.Empty)),
                 objective, static (value, _) => value);
 
     private Tensor<T> DiscriminatorLoss(Tensor<T> realImages, Tensor<T> fakeImages)
@@ -1076,11 +1076,12 @@ public partial class GenerativeAdversarialNetwork<T> : ImageGeneratorModelLayout
         bool matchFeatures = MatchesFeatures;
         int[] noiseShape = noise._shape, realShape = realImages._shape;
         var deferred = Generator.TrainCustomTapeStepDeferred(
-            matchFeatures ? StepInputPacking<T>.Pack(noise, realImages) : noise,
+            matchFeatures ? StepInputPacking<T>.Pack(noise, realImages, FeatureMatchingScale()) : noise,
             Generator.ObjectiveTarget(FeatureMatchingSettings),
             data => matchFeatures
-                ? GeneratorLoss(StepInputPacking<T>.Slice(data, 0, noiseShape), realShape, StepInputPacking<T>.Slice(data, noise.Length, realShape))
-                : GeneratorLoss(data, realShape, null),
+                ? GeneratorLoss(StepInputPacking<T>.Slice(data, 0, noiseShape), realShape, StepInputPacking<T>.Slice(data, noise.Length, realShape),
+                    StepInputPacking<T>.Slice(data, noise.Length + realImages.Length, [1]))
+                : GeneratorLoss(data, realShape, null, null),
             static (loss, _) => loss,
             out T loss);
         _lastGeneratorLoss = loss;
@@ -1099,36 +1100,37 @@ public partial class GenerativeAdversarialNetwork<T> : ImageGeneratorModelLayout
 
     // The non-saturating loss -mean log D(G(z)) (Goodfellow et al. 2014, section 3), with the distance between the mean
     // features of real and generated images when that is switched on (Salimans et al. 2016, section 3.1).
-    private Tensor<T> GeneratorLoss(Tensor<T> noise, int[] realShape, Tensor<T>? realImages)
+    private Tensor<T> GeneratorLoss(Tensor<T> noise, int[] realShape, Tensor<T>? realImages, Tensor<T>? matchingScale)
     {
         var generated = Generator.ForwardForTraining(noise);
         if (generated.Rank != realShape.Length) generated = Engine.Reshape(generated, realShape);
-        if (realImages is null) return AdversarialLoss(Discriminator.ForwardForTraining(generated), targetIsReal: true);
+        if (realImages is null || matchingScale is null) return AdversarialLoss(Discriminator.ForwardForTraining(generated), targetIsReal: true);
 
         var layers = FeatureLayers();
         var (scores, fakeFeatures) = DiscriminatorFeatures(generated, layers);
-        return WithFeatureMatching(AdversarialLoss(scores, targetIsReal: true), realImages, fakeFeatures);
+        return WithFeatureMatching(AdversarialLoss(scores, targetIsReal: true), realImages, fakeFeatures, matchingScale);
     }
 
     /// <summary>A generator loss with the distance between real and generated features added when it is switched on.</summary>
-    internal Tensor<T> WithFeatureMatching(Tensor<T> loss, Tensor<T> realImages, List<Tensor<T>> fakeFeatures)
+    /// <param name="scale">The part of the step's data that <see cref="FeatureMatchingScale"/> gave.</param>
+    internal Tensor<T> WithFeatureMatching(Tensor<T> loss, Tensor<T> realImages, List<Tensor<T>> fakeFeatures, Tensor<T> scale)
     {
         if (!MatchesFeatures) return loss;
         // The real-image pass only supplies a reference. It must not advance the discriminator's
         // running statistics a second time or change the features used in the next iteration.
         using var hold = CompiledStepRandom<T>.HoldStepState();
         var (_, realFeatures) = DiscriminatorFeatures(realImages, FeatureLayers());
-        return Engine.TensorAdd(loss, Engine.TensorMultiplyScalar(
-            FeatureDistance(realFeatures, fakeFeatures),
-            NumOps.Multiply(AuxiliaryLossWeight, NumOps.FromDouble(FeatureMatchingWeight))));
+        return Engine.TensorAdd(loss, StepInputPacking<T>.Scale(FeatureDistance(realFeatures, fakeFeatures), scale));
     }
 
     internal bool MatchesFeatures => UseAuxiliaryLoss && UseFeatureMatching;
 
-    /// <summary>What the generator's loss reads of feature matching; empty when it is off.</summary>
-    internal string FeatureMatchingSettings => MatchesFeatures
-        ? Training.TrainingObjective<T>.SettingsKey(FeatureMatchingWeight, NumOps.ToDouble(AuxiliaryLossWeight), FeatureLayers())
-        : string.Empty;
+    /// <summary>The weight of feature matching as a part of the generator step's data.</summary>
+    internal Tensor<T> FeatureMatchingScale()
+        => StepInputPacking<T>.Weight(NumOps.Multiply(AuxiliaryLossWeight, NumOps.FromDouble(FeatureMatchingWeight)));
+
+    /// <summary>The layers the generator's loss matches; empty when feature matching is off.</summary>
+    internal string FeatureMatchingSettings => MatchesFeatures ? "features " + string.Join(",", FeatureLayers()) : string.Empty;
 
     /// <summary>The number of feature maps <see cref="FeatureMatchingLayers"/> can choose from.</summary>
     internal virtual int FeatureLayerCount => Discriminator.Layers.Count;

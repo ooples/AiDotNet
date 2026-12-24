@@ -212,23 +212,22 @@ public partial class Pix2Pix<T> : ImageTranslationModelLayoutBase<T>
                     NumOps.FromDouble(0.5)))
             {
                 Network = Discriminator,
-                Settings = TrainingObjective<T>.SettingsKey(_options.AdversarialLoss),
+                Settings = _options.AdversarialLoss.ToString(),
                 Optimizer = _discriminatorOptimizer,
                 OnLoss = loss => _lastDiscriminatorLoss = loss,
             },
             new TrainingObjective<T>(
-                new[] { source, wanted },
+                new[] { source, wanted, StepInputPacking<T>.Weight(NumOps.FromDouble(_options.L1Lambda)) },
                 data =>
                 {
                     var translated = Generator.ForwardForTraining(data[0]);
                     return Engine.TensorAdd(
                         Judge(Pair(data[0], translated), targetIsReal: true),
-                        Engine.TensorMultiplyScalar(ImageTranslationNetworks<T>.MeanAbsoluteError(translated, data[1]),
-                            NumOps.FromDouble(_options.L1Lambda)));
+                        StepInputPacking<T>.Scale(ImageTranslationNetworks<T>.MeanAbsoluteError(translated, data[1]), data[2]));
                 })
             {
                 Network = Generator,
-                Settings = TrainingObjective<T>.SettingsKey(_options.AdversarialLoss, _options.L1Lambda),
+                Settings = _options.AdversarialLoss.ToString(),
                 Optimizer = _generatorOptimizer,
                 OnLoss = loss => { _lastGeneratorLoss = loss; LastLoss = loss; },
             },

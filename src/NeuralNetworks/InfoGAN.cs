@@ -161,23 +161,6 @@ public partial class InfoGAN<T> : ImageGeneratorModelLayoutBase<T>
     private int _latentCodeSize;
 
     /// <summary>
-    /// The coefficient for the mutual information loss.
-    /// </summary>
-    /// <remarks>
-    /// <para>
-    /// Controls the trade-off between the standard GAN objective and the mutual information
-    /// objective. A typical value is 1.0. Higher values enforce stronger disentanglement.
-    /// </para>
-    /// <para><b>For Beginners:</b> How important is the feature learning vs image quality.
-    ///
-    /// - Higher (e.g., 2.0): prioritize learning clear features
-    /// - Lower (e.g., 0.5): prioritize image quality
-    /// - Default (1.0): balanced approach
-    /// </para>
-    /// </remarks>
-    private T _mutualInfoCoefficient;
-
-    /// <summary>
     /// Gets the generator network.
     /// </summary>
     public NeuralNetworkBase<T> Generator { get; private set; }
@@ -354,7 +337,6 @@ public partial class InfoGAN<T> : ImageGeneratorModelLayoutBase<T>
             throw new ArgumentOutOfRangeException(nameof(_options.MutualInfoCoefficient), _options.MutualInfoCoefficient, "Mutual information coefficient must be non-negative.");
 
         _latentCodeSize = latentCodeSize;
-        _mutualInfoCoefficient = NumOps.FromDouble(_options.MutualInfoCoefficient);
 
         Generator = CreateBackboneForArchitecture(generatorArchitecture);
         Discriminator = CreateBackboneForArchitecture(discriminatorArchitecture);
@@ -467,7 +449,7 @@ public partial class InfoGAN<T> : ImageGeneratorModelLayoutBase<T>
                 OnLoss = loss => _lastDiscriminatorLoss = loss,
             },
             new Training.TrainingObjective<T>(
-                new[] { generatorInput },
+                new[] { generatorInput, Training.StepInputPacking<T>.Weight(NumOps.FromDouble(_options.MutualInfoCoefficient)) },
                 data =>
                 {
                     var codes = Engine.TensorSlice(data[0], new[] { 0, noiseWidth }, new[] { batch, _latentCodeSize });
@@ -476,7 +458,7 @@ public partial class InfoGAN<T> : ImageGeneratorModelLayoutBase<T>
                         Discriminator.ForwardFrozenOnTape(generated), targetIsReal: true);
                     return Engine.TensorAdd(
                         adversarialLoss,
-                        Engine.TensorMultiplyScalar(CodeLoss(QNetwork.ForwardForTraining(generated), codes), _mutualInfoCoefficient));
+                        Training.StepInputPacking<T>.Scale(CodeLoss(QNetwork.ForwardForTraining(generated), codes), data[1]));
                 })
             {
                 Network = Generator,
@@ -497,8 +479,7 @@ public partial class InfoGAN<T> : ImageGeneratorModelLayoutBase<T>
     }
 
     // What CodeLoss reads of the options.
-    private string CodeSettings => Training.TrainingObjective<T>.SettingsKey(
-        _options.NumCategoricalCodes, _options.CategoricalCodeDimension, _options.NumContinuousCodes);
+    private string CodeSettings => $"{_options.NumCategoricalCodes} {_options.CategoricalCodeDimension} {_options.NumContinuousCodes}";
 
     /// <summary>
     /// The negative of InfoGAN's mutual-information lower bound, as a loss: the cross-entropy of each
@@ -824,7 +805,7 @@ public partial class InfoGAN<T> : ImageGeneratorModelLayoutBase<T>
                 { "NumCategoricalCodes", _options.NumCategoricalCodes },
                 { "CategoricalCodeDimension", _options.CategoricalCodeDimension },
                 { "NumContinuousCodes", _options.NumContinuousCodes },
-                { "MutualInfoCoefficient", NumOps.ToDouble(_mutualInfoCoefficient) }
+                { "MutualInfoCoefficient", _options.MutualInfoCoefficient }
             },
             ModelDataProvider = () => SerializeForMetadata()
         };
