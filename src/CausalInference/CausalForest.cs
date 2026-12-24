@@ -126,7 +126,8 @@ public partial class CausalForest<T> : CausalModelBase<T>
     /// <summary>
     /// Random number generator for reproducibility.
     /// </summary>
-    private Random _random = null!;
+    // Started again by every fit. Samples can also be drawn before the first one.
+    private Random _random;
 
     /// <summary>
     /// The trained causal trees.
@@ -211,6 +212,7 @@ public partial class CausalForest<T> : CausalModelBase<T>
         _honest = honest;
         _honestFraction = honestFraction;
         _sampleFraction = sampleFraction;
+        _random = AiDotNet.Helpers.FitSeed.Start(seed, out _);
     }
 
     /// <summary>
