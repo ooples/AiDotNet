@@ -69,7 +69,7 @@ public class FoldResult<T, TInput, TOutput>
     public TimeSpan EvaluationTime { get; }
 
     /// <summary>
-    /// Gets the trained model instance for this fold.
+    /// Gets the trained model instance for this fold. Use <see cref="Predict"/> for raw input rows.
     /// </summary>
     /// <remarks>
     /// <para>
@@ -81,6 +81,25 @@ public class FoldResult<T, TInput, TOutput>
     /// </para>
     /// </remarks>
     public IFullModel<T, TInput, TOutput>? Model { get; }
+
+    /// <summary>What the fold learned to prepare its rows with. <see cref="Model"/> expects features prepared by it.</summary>
+    internal AiDotNet.CrossValidators.PreparedFold<T, TInput, TOutput>? Preparation { get; set; }
+
+    internal List<int>? SelectedFeatures { get; set; }
+
+    /// <summary>Predicts from raw rows with this fold's fitted transformations and selected features.</summary>
+    /// <param name="input">Rows in the same format as the original cross-validation input.</param>
+    /// <returns>Predictions in the same units as <see cref="PredictedValues"/>.</returns>
+    /// <exception cref="InvalidOperationException">This result has no trained model.</exception>
+    public TOutput Predict(TInput input)
+    {
+        var model = Model ?? throw new InvalidOperationException("This fold has no trained model.");
+        var preparation = Preparation;
+        var features = preparation is null ? input : preparation.Features(input);
+        var selected = AiDotNet.CrossValidators.CrossValidatorBase<T, TInput, TOutput>.SelectedColumns(features, SelectedFeatures);
+        var predictions = AiDotNet.NeuralNetworks.NeuralBatchHelper.PredictMaybeBatched(model, selected);
+        return preparation is null ? predictions : preparation.ScoredPredictions(predictions);
+    }
 
     /// <summary>
     /// Gets the clustering quality metrics for this fold, if applicable.
