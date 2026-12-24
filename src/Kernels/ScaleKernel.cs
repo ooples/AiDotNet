@@ -33,7 +33,7 @@ namespace AiDotNet.Kernels;
 /// - ScaleKernel(maternKernel, outputScale: 1.0) and optimize the scale
 /// </para>
 /// </remarks>
-public class ScaleKernel<T> : IKernelFunction<T>
+public class ScaleKernel<T> : IKernelFunction<T>, IColumnKernel<T>
 {
     /// <summary>
     /// The base kernel being scaled.
@@ -100,6 +100,10 @@ public class ScaleKernel<T> : IKernelFunction<T>
             _outputScale = value;
         }
     }
+
+    /// <inheritdoc/>
+    IKernelFunction<T> IColumnKernel<T>.SelectColumns(int[] active, int inputFeatures)
+        => new ScaleKernel<T>(_baseKernel.SelectColumns(active, inputFeatures), _outputScale);
 
     /// <summary>
     /// Calculates the scaled kernel value between two vectors.

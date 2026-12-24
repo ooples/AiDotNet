@@ -95,6 +95,7 @@ public partial class AiModelResult<T, TInput, TOutput>
             NoScoreReason = datasetResult.NoScoreReason,
             ActualBasicStats = datasetResult.ActualBasicStats ?? BasicStats<T>.Empty(),
             PredictedBasicStats = datasetResult.PredictedBasicStats ?? BasicStats<T>.Empty(),
+            SurvivalStats = datasetResult.SurvivalStats,
             IsDataProvided = hasData
         };
         if (datasetResult.NoScoreReason is null)
@@ -271,6 +272,12 @@ public partial class AiModelResult<T, TInput, TOutput>
         }
 
         var predictions = Model.Predict(X);
+        if (SurvivalStats.TryScore(Model, X, y, predictions) is { } survivalSet)
+        {
+            TryPopulateUncertaintyStatsInternal(survivalSet, X);
+            return survivalSet;
+        }
+
         var inputSize = InputHelper<T, TInput>.GetInputSize(X);
 
         if (MissingScores.ReasonFor(Model) is { } noScoreReason)

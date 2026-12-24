@@ -88,15 +88,18 @@ public class ChronosPredictRawSeriesTests
                 inputSize: 1, outputSize: 4),
             new ChronosFinanceOptions<double>
             {
-                ContextLength = ChronosFamilySeries.Length,
-                PredictionLength = 4,
-                ModelDim = 16,
-                FeedForwardDim = 32,
-                KeyValueDim = 8,
-                NumHeads = 2,
-                NumLayers = 1,
-                NumSamples = 3,
                 DropoutRate = 0.0,
+                T5 = new ChronosT5Settings
+                {
+                    ContextLength = ChronosFamilySeries.Length,
+                    PredictionLength = 4,
+                    ModelDim = 16,
+                    FeedForwardDim = 32,
+                    KeyValueDim = 8,
+                    NumHeads = 2,
+                    NumLayers = 1,
+                    NumSamples = 3,
+                },
             });
         var input = ChronosFamilySeries.Batch(0, 1);
 

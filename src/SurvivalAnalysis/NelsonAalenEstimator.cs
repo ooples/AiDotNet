@@ -3,6 +3,7 @@ using AiDotNet.Attributes;
 using AiDotNet.Enums;
 using AiDotNet.Interfaces;
 using Newtonsoft.Json;
+using AiDotNet.Models.Options;
 
 namespace AiDotNet.SurvivalAnalysis;
 
@@ -62,9 +63,11 @@ namespace AiDotNet.SurvivalAnalysis;
 [ModelTask(ModelTask.Regression)]
 [ModelComplexity(ModelComplexity.Low)]
 [ModelInput(typeof(Matrix<>), typeof(Vector<>))]
-[ResearchPaper("Theory of Counting Processes", "https://doi.org/10.1007/978-1-4612-4532-4")]
+[ResearchPaper("Nonparametric Inference for a Family of Counting Processes", "https://doi.org/10.1214/aos/1176344247", Year = 1978, Authors = "Odd Aalen")]
 public partial class NelsonAalenEstimator<T> : SurvivalModelBase<T>
 {
+    private readonly NelsonAalenEstimatorOptions _options;
+
     /// <summary>
     /// The cumulative hazard values at each event time.
     /// </summary>
@@ -90,8 +93,12 @@ public partial class NelsonAalenEstimator<T> : SurvivalModelBase<T>
     /// <summary>
     /// Creates a new Nelson-Aalen estimator.
     /// </summary>
-    public NelsonAalenEstimator() : base()
+    /// <param name="options">The model's settings. The model keeps this object; null means the defaults.</param>
+    /// <exception cref="ArgumentException">A setting is out of range.</exception>
+    public NelsonAalenEstimator(NelsonAalenEstimatorOptions? options = null)
+        : base(options ?? new NelsonAalenEstimatorOptions())
     {
+        _options = (NelsonAalenEstimatorOptions)SurvivalOptions;
     }
 
     /// <summary>
@@ -175,6 +182,9 @@ public partial class NelsonAalenEstimator<T> : SurvivalModelBase<T>
         return EvaluateStepFunction(queryTimes, TrainedEventTimes, _cumulativeHazard, NumOps.Zero);
     }
 
+    /// <inheritdoc/>
+    private protected override bool UsesCovariates => false;
+
     /// <summary>
     /// Returns hazard ratios (all 1s for non-parametric estimator).
     /// </summary>
@@ -196,23 +206,17 @@ public partial class NelsonAalenEstimator<T> : SurvivalModelBase<T>
     }
 
     /// <summary>
-    /// Predicts survival probability at median event time.
+    /// Predicts what <see cref="SurvivalModelOptions.PredictionType"/> asks for: the median survival time by default.
     /// </summary>
-    public override Vector<T> Predict(Matrix<T> input)
-    {
-        EnsureFitted();
-
-        if (TrainedEventTimes is null || TrainedEventTimes.Length == 0)
-            return new Vector<T>(input.Rows);
-
-        // Use median survival as prediction
-        return PredictMedianSurvivalTime(input);
-    }
+    /// <remarks>
+    /// <para>There is one curve for all subjects, so every row gets the same value.</para>
+    /// </remarks>
+    public override Vector<T> Predict(Matrix<T> input) => PredictAsConfigured(input);
 
     /// <inheritdoc />
     public override IFullModel<T, Matrix<T>, Vector<T>> WithParameters(Vector<T> parameters)
     {
-        var copy = new NelsonAalenEstimator<T>();
+        var copy = new NelsonAalenEstimator<T>(new NelsonAalenEstimatorOptions(_options));
         copy.SetParameters(parameters);
         return copy;
     }

@@ -824,7 +824,7 @@ public class OptimizationResult<T, TInput, TOutput>
         /// Why there are no scores, or <c>null</c> when there are.
         /// </summary>
         /// <remarks>
-        /// <para>The predictions of causal and survival models cannot be compared with the targets. For them
+        /// <para>The predictions of causal models cannot be compared with the targets. For them
         /// <see cref="ErrorStats"/> and <see cref="PredictionStats"/> throw an error with this text. Check this
         /// property first to avoid the error.</para>
         /// <para><b>For Beginners:</b> If this has a text, the usual scores don't exist for your model, and the text says what
@@ -919,6 +919,12 @@ public class OptimizationResult<T, TInput, TOutput>
                 ReadStatistic(ref _predictionStats, PredictionStats<T>.Empty), NoScoreReason, "PredictionStats");
             set => System.Threading.Volatile.Write(ref _predictionStats, value);
         }
+
+        /// <summary>
+        /// The scores of a survival model on these rows, or null for other models.
+        /// </summary>
+        [JsonProperty(NullValueHandling = NullValueHandling.Ignore)]
+        internal SurvivalStats? SurvivalStats { get; set; }
 
         /// <summary>
         /// Gets or sets the basic descriptive statistics for the actual target values.

@@ -2165,7 +2165,8 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
         // Try to use explicit gradient computation if available (more efficient and accurate)
         if (solution is IGradientComputable<T, TInput, TOutput> gradientComputable)
         {
-            gradient = gradientComputable.ComputeGradients(X, y, LossFunction);
+            using (RecordEagerNetworkGradient(solution))
+                gradient = gradientComputable.ComputeGradients(X, y, LossFunction);
             gradientIsAlreadyMeanScaled = true;
         }
         else
@@ -2602,6 +2603,7 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
 
             if (SatisfiesArmijo(newValue, initialValue, c1, alpha, initialSlope))
             {
+                using var trial = Training.EagerTrainingLog.Trial();
                 var newGradient = CalculateGradient(newSolution, xTrain, yTrain);
                 var newSlope = newGradient.DotProduct(direction);
 
@@ -2777,10 +2779,19 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
         var yBatch = InputHelper<T, TOutput>.GetBatch(yTrain, batchIndices);
 
         RequireObjectiveIsTrained(solution, xBatch, yBatch);
+        using var eagerStep = RecordEagerNetworkGradient(solution);
         var gradient = gradientComputable.ComputeGradients(xBatch, yBatch, LossFunction);
         _lastComputedGradients = gradient;
         return gradient;
     }
+
+    // A network's ComputeGradients always runs on the eager tape. Models without a compiled form have nothing to report.
+    private static Training.EagerTrainingLog.StepScope RecordEagerNetworkGradient(object solution)
+        => solution is NeuralNetworks.NeuralNetworkBase<T>
+            ? Training.EagerTrainingLog.Step(AiDotNet.Tensors.Engines.Optimization.TensorCodecOptions.Current.EnableCompilation
+                ? "the optimizer takes the network's gradients from the eager tape"
+                : Training.EagerTrainingLog.CompilationTurnedOff)
+            : default;
 
     /// <summary>
     /// Updates the current solution based on the calculated gradient.

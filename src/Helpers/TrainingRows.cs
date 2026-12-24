@@ -59,7 +59,7 @@ internal static class MissingScores
         {
             throw new NotSupportedException(
                 $"{search} compares models by their score, and these have none: {string.Join(", ", without)}. Their " +
-                "predictions are effects, risks or survival times, which cannot be compared with the targets.");
+                "predictions are effects or chances of treatment, which cannot be compared with the targets.");
         }
     }
 

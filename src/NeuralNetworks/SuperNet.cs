@@ -1424,8 +1424,6 @@ namespace AiDotNet.NeuralNetworks
         public override IEnumerable<int> GetActiveFeatureIndices() => Enumerable.Range(0, _inputSize);
         /// <inheritdoc />
         public override bool IsFeatureUsed(int featureIndex) => featureIndex >= 0 && featureIndex < _inputSize;
-        /// <inheritdoc />
-        public override void SetActiveFeatureIndices(IEnumerable<int> featureIndices) { }
 
         #region IInterpretableModel Implementation
 

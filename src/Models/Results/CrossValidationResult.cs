@@ -32,7 +32,7 @@ public class CrossValidationResult<T, TInput, TOutput>
     /// Why there are no scores, or <c>null</c> when there are.
     /// </summary>
     /// <remarks>
-    /// <para>The predictions of causal and survival models cannot be compared with the targets. For them
+    /// <para>The predictions of causal models cannot be compared with the targets. For them
     /// <see cref="R2Stats"/>, <see cref="RMSEStats"/>, <see cref="MAEStats"/> and <see cref="GetMetricStats"/> throw an
     /// error with this text. Check this property first to avoid the error.</para>
     /// <para><b>For Beginners:</b> If this has a text, the usual scores don't exist for your model, and the text says what
@@ -127,6 +127,12 @@ public class CrossValidationResult<T, TInput, TOutput>
     public BasicStats<T>? AdjustedRandIndexStats { get; }
 
     /// <summary>
+    /// Gets the statistics of the concordance index over the folds that allow it.
+    /// </summary>
+    /// <value>Null for models other than survival models, and when no fold allows this score.</value>
+    public BasicStats<T>? ConcordanceIndexStats { get; }
+
+    /// <summary>
     /// Gets the average time taken to train the model across all folds.
     /// </summary>
     [JsonIgnore] // the constructor computes it from the folds
@@ -176,6 +182,8 @@ public class CrossValidationResult<T, TInput, TOutput>
 
         // Aggregate feature importance scores across folds
         FeatureImportanceStats = AggregateFeatureImportance(foldResults);
+
+        ConcordanceIndexStats = SurvivalStatsOver(foldResults, MetricType.ConcordanceIndex);
 
         // Aggregate clustering metrics if available
         var foldsWithClustering = foldResults.Where(r => r.ClusteringMetrics != null).ToList();
@@ -286,6 +294,12 @@ public class CrossValidationResult<T, TInput, TOutput>
         MissingScores.Read(metricType, NoScoreReason, $"The metric {metricType}");
         try
         {
+            if (SurvivalStats.Has(metricType))
+            {
+                return SurvivalStatsOver(FoldResults, metricType)
+                    ?? throw new ArgumentException($"Metric '{metricType}' not found in fold results", nameof(metricType));
+            }
+
             var values = FoldResults.Select(fold =>
             {
                 // Try to get the metric from ValidationPredictionStats
@@ -342,9 +356,19 @@ public class CrossValidationResult<T, TInput, TOutput>
         }
 
         report.AppendLine("Performance Metrics (Mean ± Standard Deviation):");
-        report.AppendLine($"R² Score: {R2Stats.Mean} ± {R2Stats.StandardDeviation}");
-        report.AppendLine($"RMSE: {RMSEStats.Mean} ± {RMSEStats.StandardDeviation}");
-        report.AppendLine($"MAE: {MAEStats.Mean} ± {MAEStats.StandardDeviation}");
+        if (FoldResults.Any(fold => fold.SurvivalStats is not null))
+        {
+            void AppendScore(string name, BasicStats<T>? score) => report.AppendLine(
+                score is null ? $"{name}: not available for these folds" : $"{name}: {score.Mean} ± {score.StandardDeviation}");
+            AppendScore("Concordance index", ConcordanceIndexStats);
+        }
+        else
+        {
+            report.AppendLine($"R² Score: {R2Stats.Mean} ± {R2Stats.StandardDeviation}");
+            report.AppendLine($"RMSE: {RMSEStats.Mean} ± {RMSEStats.StandardDeviation}");
+            report.AppendLine($"MAE: {MAEStats.Mean} ± {MAEStats.StandardDeviation}");
+        }
+
         report.AppendLine();
 
         // Add other metrics that might be of interest
@@ -380,6 +404,17 @@ public class CrossValidationResult<T, TInput, TOutput>
                 report.AppendLine($"- {feature}: {stats.Mean:F4} ± {stats.StandardDeviation:F4}");
             }
         }
+    }
+
+    /// <summary>
+    /// The statistics of one survival score over the folds that have it, or null when none has.
+    /// </summary>
+    private static BasicStats<T>? SurvivalStatsOver(List<FoldResult<T, TInput, TOutput>> folds, MetricType metric)
+    {
+        double[] values = folds.Select(fold => fold.SurvivalStats?.Get(metric)).OfType<double>().ToArray();
+        return values.Length == 0
+            ? null
+            : new BasicStats<T>(new BasicStatsInputs<T> { Values = new Vector<T>(ConversionsHelper.FromDoubles<T>(values)) });
     }
 
     /// <summary>
