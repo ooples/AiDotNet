@@ -2651,6 +2651,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
     /// </remarks>
     public virtual async Task<Tensor<T>> ForwardDeferredAsync(Tensor<T> input, CancellationToken cancellationToken = default)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         // Check if we have a DirectGpuTensorEngine
         if (Engine is not DirectGpuTensorEngine gpuEngine || GpuTensorHelper.NarrowsToSinglePrecision<T>())
         {
@@ -10594,7 +10595,6 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
 
     private void TrainWithGradientAccumulationStep(Tensor<T> input, Tensor<T> target, int batchSize)
     {
-        using var eagerStep = Training.EagerTrainingLog.Step("gradient accumulation runs on the eager tape");
         var accumulatedPair = PrepareTrainingPair(input, target, _trainingPairDraws++);
         input = accumulatedPair.Input;
         target = accumulatedPair.Target ?? throw new InvalidOperationException(
@@ -10625,6 +10625,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
             return;
         }
 
+        using var eagerStep = Training.EagerTrainingLog.Step("gradient accumulation runs on the eager tape");
         var loss = LossFunction as LossFunctions.LossFunctionBase<T>
             ?? throw new InvalidOperationException(
                 "TrainWithGradientAccumulation requires a LossFunctionBase<T> for ComputeTapeLoss.");

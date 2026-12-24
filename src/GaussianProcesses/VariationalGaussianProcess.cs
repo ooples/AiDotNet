@@ -214,6 +214,12 @@ public partial class VariationalGaussianProcess<T> : GaussianProcessBase<T>
         _LK = Matrix<T>.Empty();
     }
 
+    /// <inheritdoc/>
+    private protected override void ValidateKernelSelection(int[] active, int width)
+    {
+        Kernels.KernelColumnSelection.SelectColumns(_kernel, active, width);
+    }
+
     /// <summary>
     /// Trains the VGP model using variational inference.
     /// </summary>
@@ -573,6 +579,7 @@ public partial class VariationalGaussianProcess<T> : GaussianProcessBase<T>
     /// <inheritdoc/>
     public override void UpdateKernel(IKernelFunction<T> kernel)
     {
+        ResetSelectedKernels();
         _kernel = kernel;
         if (TrainingDataIsCurrent && !_X.IsEmpty && !_y.IsEmpty)
         {
@@ -687,11 +694,12 @@ public partial class VariationalGaussianProcess<T> : GaussianProcessBase<T>
     private Matrix<T> CalculateKernelMatrix(Matrix<T> X1, Matrix<T> X2)
     {
         var K = new Matrix<T>(X1.Rows, X2.Rows);
+        var selectedKernel = OnSelection(_kernel);
         for (int i = 0; i < X1.Rows; i++)
         {
             for (int j = 0; j < X2.Rows; j++)
             {
-                K[i, j] = OnSelection(_kernel).Calculate(X1.GetRow(i), X2.GetRow(j));
+                K[i, j] = selectedKernel.Calculate(X1.GetRow(i), X2.GetRow(j));
             }
         }
         return K;
@@ -703,9 +711,10 @@ public partial class VariationalGaussianProcess<T> : GaussianProcessBase<T>
     private Vector<T> CalculateKernelVector(Matrix<T> X, Vector<T> x)
     {
         var k = new Vector<T>(X.Rows);
+        var selectedKernel = OnSelection(_kernel);
         for (int i = 0; i < X.Rows; i++)
         {
-            k[i] = OnSelection(_kernel).Calculate(X.GetRow(i), x);
+            k[i] = selectedKernel.Calculate(X.GetRow(i), x);
         }
         return k;
     }

@@ -182,11 +182,8 @@ public partial class VectorModel<T> : ModelBase<T, Matrix<T>, Vector<T>>, IInter
             _model.Intercept = parameters[parameters.Length - 1];
             _model._cachedFeatureImportance = null;
 
-            // A discarded fit is all zeros, also when it is loaded; any other values are a model again.
-            if (_model._fitDiscarded && _model.Engine.TensorCountNonzero(Tensor<T>.FromVector(parameters)) > 0)
-            {
-                _model._fitDiscarded = false;
-            }
+            // Even an all-zero vector is an explicit replacement model.
+            _model._fitDiscarded = false;
         }
     }
     // The columns in use, in the order given, or null for all. The coefficients of the others are zero, and their columns
@@ -197,6 +194,14 @@ public partial class VectorModel<T> : ModelBase<T, Matrix<T>, Vector<T>>, IInter
     // such a fit, after which the model needs training or new parameters.
     private bool _isFitted;
     private bool _fitDiscarded;
+
+    /// <inheritdoc/>
+    private protected override void RestoreCheckpointParameters(Vector<T> parameters)
+    {
+        bool discarded = _fitDiscarded;
+        base.RestoreCheckpointParameters(parameters);
+        _fitDiscarded = discarded;
+    }
 
     private void EnsureFitIsCurrent()
     {
@@ -1084,7 +1089,10 @@ public partial class VectorModel<T> : ModelBase<T, Matrix<T>, Vector<T>>, IInter
             };
         }
 
-        return new VectorModel<T>(parameters);
+        return new VectorModel<T>(parameters)
+        {
+            _activeFeatures = parameters.Length == FeatureCount ? (int[]?)_activeFeatures?.Clone() : null
+        };
     }
 
     /// <summary>
@@ -1142,16 +1150,21 @@ public partial class VectorModel<T> : ModelBase<T, Matrix<T>, Vector<T>>, IInter
     /// <see cref="Coefficients"/> keeps one value per feature, and those of the features left out are 0. A different
     /// selection discards the fit of a trained model, so train it again before predicting. Coefficients that you gave to a
     /// model that was never trained are kept for the selected features. Methods accept data with all columns, or with just
-    /// the selected ones in this order. The selection is saved and copied with the model.
+    /// the selected ones in this order. Full-width selections require the original order. The selection is saved
+    /// and copied with the model.
     /// </para>
     /// </remarks>
     public override void SetActiveFeatureIndices(IEnumerable<int> featureIndices)
+        => SelectFeatures(featureIndices, retainParameters: false);
+
+    // A parameter-search optimizer owns the current candidate and skips fitting during evaluation.
+    internal void SelectFeatures(IEnumerable<int> featureIndices, bool retainParameters)
     {
         int[] selection = InputFeatureSelection.Validate(featureIndices, FeatureCount);
         if (InputFeatureSelection.IsCurrent(selection, _activeFeatures, FeatureCount)) return;
         _activeFeatures = FeatureCount > 0 && selection.Length == FeatureCount ? null : selection;
 
-        if (_isFitted)
+        if (_isFitted && !retainParameters)
         {
             // The coefficients were fitted together, so the rest would predict wrongly without the dropped ones.
             Coefficients = new Vector<T>(FeatureCount);

@@ -344,10 +344,25 @@ public sealed partial class AutoMLEnsembleModel<T> : ModelBase<T, Matrix<T>, Vec
         }
 
         int[] selection = InputFeatureSelection.Validate(featureIndices, 0);
-        foreach (var member in Members)
+        // Only publish a new set of members once every model has accepted the same selection.
+        var staged = new List<IFullModel<T, Matrix<T>, Vector<T>>>(Members.Count);
+        try
         {
-            InterfaceGuard.FeatureAware(member).SetActiveFeatureIndices(selection);
+            foreach (var member in Members)
+            {
+                var copy = member.DeepCopy();
+                if (ReferenceEquals(copy, member))
+                    throw new NotSupportedException("A feature selection requires independent ensemble member copies.");
+                staged.Add(copy);
+                InterfaceGuard.FeatureAware(copy).SetActiveFeatureIndices(selection);
+            }
         }
+        catch
+        {
+            foreach (var copy in staged) copy.Dispose();
+            throw;
+        }
+        SetMembers(staged);
     }
 
     /// <inheritdoc />

@@ -277,7 +277,8 @@ public partial class LinearEmbeddingModel : ModelBase<double, Matrix<double>, Te
     /// <remarks>
     /// A different selection discards the fit: the parameters go back to the values of a new model, so train again after
     /// changing it. Their number stays the same; those of the features left out have no effect and a gradient of zero.
-    /// Methods accept data with all columns, or with just the selected ones in this order. The selection is saved and
+    /// Full-width selections require the original order. Methods accept all columns or just the selected ones in order.
+    /// The selection is saved and
     /// copied with the model.
     /// </remarks>
     public override void SetActiveFeatureIndices(IEnumerable<int> featureIndices)

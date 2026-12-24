@@ -6,13 +6,20 @@ namespace AiDotNet.Kernels;
 /// A kernel with settings that belong to columns of the data, such as one length scale per feature, or that wraps kernels
 /// that may have them.
 /// </summary>
-internal interface IColumnKernel<T>
+/// <typeparam name="T">The numeric type of the kernel inputs.</typeparam>
+/// <remarks>
+/// Implement this alongside <see cref="IKernelFunction{T}"/> when the kernel has settings indexed by input column.
+/// A kernel independent of the original columns can implement <see cref="IKernelFunction{T}"/> alone.
+/// </remarks>
+public interface IColumnKernel<T>
 {
     /// <summary>
     /// The same kernel for data that holds only some of the columns.
     /// </summary>
     /// <param name="active">The columns that are left, in the order the data has them.</param>
     /// <param name="inputFeatures">The number of columns of the full data, or 0 when it is not known.</param>
+    /// <returns>A kernel for the selected input, leaving the original kernel unchanged.</returns>
+    /// <exception cref="NotSupportedException">This kernel cannot represent the requested subset.</exception>
     IKernelFunction<T> SelectColumns(int[] active, int inputFeatures);
 }
 
@@ -21,7 +28,11 @@ internal static class KernelColumnSelection
 {
     /// <summary>The kernel to use on data cut to <paramref name="active"/>.</summary>
     public static IKernelFunction<T> SelectColumns<T>(this IKernelFunction<T> kernel, int[] active, int inputFeatures)
-        => kernel is IColumnKernel<T> withSettings ? withSettings.SelectColumns(active, inputFeatures) : kernel;
+    {
+        if (kernel is not IColumnKernel<T> withSettings) return kernel;
+        if (active.Length == inputFeatures && active.SequenceEqual(Enumerable.Range(0, inputFeatures))) return kernel;
+        return withSettings.SelectColumns((int[])active.Clone(), inputFeatures);
+    }
 
     /// <summary>Checks that a kernel has settings for every column of the full data.</summary>
     public static void RequireFullWidth(object kernel, int settings, int[] active, int inputFeatures)

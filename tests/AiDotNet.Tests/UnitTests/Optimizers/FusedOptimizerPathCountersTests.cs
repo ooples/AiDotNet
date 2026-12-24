@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Threading;
 using System.Threading.Tasks;
 using AiDotNet.ActivationFunctions;
 using AiDotNet.Configuration;
@@ -241,6 +242,42 @@ public class FusedOptimizerPathCountersTests : IDisposable
     }
 
     /// <summary>The build's log names each reason once, counts every eager step and stays empty for compiled ones.</summary>
+    [Fact]
+    public async Task ForwardDeferred_HonorsCancellationBeforeSynchronousFallback()
+    {
+        using var network = Network(unsupportedOp: false);
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+            network.ForwardDeferredAsync(new Tensor<float>(new[] { 1, 4 }), new CancellationToken(canceled: true)));
+    }
+
+    [Fact]
+    public async Task TheBuildLog_SeparatesNestedBuildsAndExcludesLineSearchTrials()
+    {
+        var outer = EagerTrainingLog.Collect();
+        Task<EagerTrainingLog> childBuild;
+        using (EagerTrainingLog.Step("outer"))
+        {
+            childBuild = BuildSynchronously();
+            using (EagerTrainingLog.Step("outer stepper")) { }
+        }
+        using (EagerTrainingLog.Trial())
+        using (EagerTrainingLog.Step("line search")) { }
+        var child = await childBuild;
+        Assert.Equal(1, child.StepCount);
+        Assert.Equal("child", child.Reason);
+        Assert.Equal(2, outer.StepCount);
+        Assert.Equal("outer; child", outer.Reason);
+
+        static async Task<EagerTrainingLog> BuildSynchronously()
+        {
+            var log = EagerTrainingLog.Collect();
+            using (EagerTrainingLog.Step("child"))
+            using (EagerTrainingLog.Step("child stepper")) { }
+            await Task.CompletedTask;
+            return log;
+        }
+    }
+
     [Fact]
     public async Task TheBuildLog_CountsEagerSteps_AndNamesEachReasonOnce()
     {

@@ -23248,6 +23248,8 @@ AiDotNet.Audio.MusicAnalysis.MusicTaggingTransformer<T>.PredictTagsAsync(AiDotNe
 *REMOVED*AiDotNet.Audio.MusicAnalysis.BeatTrackingResult.Tempo.set -> void
 *REMOVED*AiDotNet.Kernels.ARDKernel<T>.ARDKernel(double[]! lengthScales, double variance = 1) -> void
 *REMOVED*AiDotNet.Kernels.ARDKernel<T>.GetLengthScales() -> double[]!
+AiDotNet.Kernels.IColumnKernel<T>
+AiDotNet.Kernels.IColumnKernel<T>.SelectColumns(int[]! active, int inputFeatures) -> AiDotNet.Interfaces.IKernelFunction<T>!
 AiDotNet.Kernels.ARDKernel<T>.ARDKernel(AiDotNet.Tensors.LinearAlgebra.Vector<T>! lengthScales) -> void
 AiDotNet.Kernels.ARDKernel<T>.ARDKernel(AiDotNet.Tensors.LinearAlgebra.Vector<T>! lengthScales, double variance) -> void
 AiDotNet.Kernels.ARDKernel<T>.GetLengthScales() -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!

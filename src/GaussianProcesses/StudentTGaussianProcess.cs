@@ -251,6 +251,12 @@ public partial class StudentTGaussianProcess<T> : GaussianProcessBase<T>
         return engine.TensorNonzero(belowThreshold).AsSpan().ToArray();
     }
 
+    /// <inheritdoc/>
+    private protected override void ValidateKernelSelection(int[] active, int width)
+    {
+        Kernels.KernelColumnSelection.SelectColumns(_kernel, active, width);
+    }
+
     /// <summary>
     /// Trains the Student-t GP using Expectation Propagation.
     /// </summary>
@@ -682,10 +688,11 @@ public partial class StudentTGaussianProcess<T> : GaussianProcessBase<T>
             new[] { 0 }, keepDims: false);
 
         var selfKernel = new Vector<T>(XNew.Rows);
+        var selectedKernel = OnSelection(_kernel);
         for (int ri = 0; ri < XNew.Rows; ri++)
         {
             var rowA = XNew.GetRow(ri);
-            selfKernel[ri] = OnSelection(_kernel).Calculate(rowA, rowA);
+            selfKernel[ri] = selectedKernel.Calculate(rowA, rowA);
         }
 
         var kStarStar = Tensor<T>.FromVector(selfKernel);
@@ -708,13 +715,14 @@ public partial class StudentTGaussianProcess<T> : GaussianProcessBase<T>
     private Matrix<T> ComputeKernelMatrix(Matrix<T> X1, Matrix<T> X2)
     {
         var K = new Matrix<T>(X1.Rows, X2.Rows);
+        var selectedKernel = OnSelection(_kernel);
         for (int i = 0; i < X1.Rows; i++)
         {
             var xi = GetRow(X1, i);
             for (int j = 0; j < X2.Rows; j++)
             {
                 var xj = GetRow(X2, j);
-                K[i, j] = OnSelection(_kernel).Calculate(xi, xj);
+                K[i, j] = selectedKernel.Calculate(xi, xj);
             }
         }
         return K;

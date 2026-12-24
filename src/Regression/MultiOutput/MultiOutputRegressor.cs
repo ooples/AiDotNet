@@ -55,17 +55,27 @@ public sealed class MultiOutputRegressor<T>
             throw new ArgumentException("Multi-output target must have at least one column.", nameof(expectedOutput));
         }
 
-        var selected = InputFeatureSelection.Cut(input, _activeFeatures, 0);
-        _inputFeatures = InputFeatureSelection.InputWidth(_activeFeatures, input.Columns);
-        _heads.Clear();
-        for (var j = 0; j < expectedOutput.Columns; j++)
+        if (input is null) throw new ArgumentNullException(nameof(input));
+        int width = InputFeatureSelection.InputWidth(_activeFeatures, input.Columns, _inputFeatures);
+        var selected = InputFeatureSelection.Cut(input, _activeFeatures, width);
+        var trained = new List<IFullModel<T, Matrix<T>, Vector<T>>>();
+        try
         {
-            var yj = AiDotNetEngine.Current.GetColumn(expectedOutput, j);
-
-            var head = _baseFactory();
-            head.Train(selected, yj);
-            _heads.Add(head);
+            for (var j = 0; j < expectedOutput.Columns; j++)
+            {
+                var head = _baseFactory();
+                trained.Add(head);
+                head.Train(selected, AiDotNetEngine.Current.GetColumn(expectedOutput, j));
+            }
         }
+        catch
+        {
+            foreach (var head in trained) head.Dispose();
+            throw;
+        }
+        RetireHeads();
+        _heads.AddRange(trained);
+        _inputFeatures = width;
     }
 
     /// <inheritdoc />
@@ -242,7 +252,7 @@ public sealed class MultiOutputRegressor<T>
     /// <param name="featureIndices">Column numbers, starting at 0: at least one, and none twice.</param>
     /// <remarks>
     /// A different selection discards the trained heads, so train again after changing it. Selecting every column of the
-    /// training data changes nothing. Methods accept data with all columns, or with just the selected ones in this order.
+    /// training data requires the original order. Methods accept all columns or just the selected ones in this order.
     /// The selection is saved and copied with the model.
     /// </remarks>
     public void SetActiveFeatureIndices(IEnumerable<int> featureIndices)
@@ -250,7 +260,7 @@ public sealed class MultiOutputRegressor<T>
         int[] selection = InputFeatureSelection.Validate(featureIndices, _inputFeatures);
         if (InputFeatureSelection.IsCurrent(selection, _activeFeatures, _inputFeatures)) return;
         _activeFeatures = selection;
-        _heads.Clear();
+        RetireHeads();
     }
 
     /// <inheritdoc />
@@ -303,32 +313,54 @@ public sealed class MultiOutputRegressor<T>
     {
         using var ms = new MemoryStream(data);
         using var r = new BinaryReader(ms);
-        var count = r.ReadInt32();
-        _heads.Clear();
-        for (var j = 0; j < count; j++)
+        var loaded = new List<IFullModel<T, Matrix<T>, Vector<T>>>();
+        int[]? selection = null;
+        int width = 0;
+        try
         {
-            var len = r.ReadInt32();
-            var bytes = r.ReadBytes(len);
-            var head = _baseFactory();
-            head.Deserialize(bytes);
-            _heads.Add(head);
-        }
-
-        // A file without a selection ends here.
-        _activeFeatures = null;
-        _inputFeatures = 0;
-        if (ms.Position < ms.Length && r.ReadInt32() == SelectionMarker)
-        {
-            int inputFeatures = r.ReadInt32();
-            var active = new int[r.ReadInt32()];
-            for (var k = 0; k < active.Length; k++)
+            int count = r.ReadInt32();
+            if (count < 0 || count > (ms.Length - ms.Position) / sizeof(int))
+                throw new InvalidDataException("Invalid saved number of output heads.");
+            for (int j = 0; j < count; j++)
             {
-                active[k] = r.ReadInt32();
+                int length = r.ReadInt32();
+                if (length < 0 || length > ms.Length - ms.Position)
+                    throw new InvalidDataException("Invalid saved output head length.");
+                var head = _baseFactory();
+                loaded.Add(head);
+                head.Deserialize(r.ReadBytes(length));
             }
 
-            _activeFeatures = InputFeatureSelection.Validate(active, inputFeatures);
-            _inputFeatures = inputFeatures;
+            // A legacy model without a selection ends after the heads.
+            if (ms.Position < ms.Length)
+            {
+                if (r.ReadInt32() != SelectionMarker) throw new InvalidDataException("Invalid saved selection marker.");
+                width = r.ReadInt32();
+                int size = r.ReadInt32();
+                if (width < 0 || size <= 0 || (width > 0 && size > width) || (long)size * sizeof(int) != ms.Length - ms.Position)
+                    throw new InvalidDataException("Invalid saved selection size.");
+                var active = new int[size];
+                for (int k = 0; k < active.Length; k++) active[k] = r.ReadInt32();
+                try
+                {
+                    selection = InputFeatureSelection.Validate(active, width);
+                }
+                catch (ArgumentException e)
+                {
+                    throw new InvalidDataException("Invalid saved selection of input features.", e);
+                }
+            }
         }
+        catch (Exception e)
+        {
+            foreach (var head in loaded) head.Dispose();
+            if (e is EndOfStreamException) throw new InvalidDataException("Truncated multi-output model.", e);
+            throw;
+        }
+        RetireHeads();
+        _heads.AddRange(loaded);
+        _activeFeatures = selection;
+        _inputFeatures = width;
     }
 
     /// <inheritdoc />
@@ -376,7 +408,9 @@ public sealed class MultiOutputRegressor<T>
     /// <inheritdoc />
     public IFullModel<T, Matrix<T>, Matrix<T>> DeepCopy() => Clone();
 
-    public void Dispose()
+    public void Dispose() => RetireHeads();
+
+    private void RetireHeads()
     {
         foreach (var head in _heads)
         {

@@ -116,6 +116,38 @@ public class FloatLossOnGpuEngineTests
             $"gradient CPU {string.Join(" ", expected)}{Environment.NewLine}gradient GPU {string.Join(" ", actual)}");
     }
 
+    [SkippableTheory]
+    [InlineData("Hinge")]
+    [InlineData("Huber")]
+    [InlineData("LogCosh")]
+    [InlineData("MeanAbsoluteError")]
+    [InlineData("MeanSquaredError")]
+    [InlineData("Poisson")]
+    [InlineData("SquaredHinge")]
+    public void FloatScalarOutput_PairsTargetsByRow(string name)
+    {
+        using var gpu = new DirectGpuTensorEngine();
+        Skip.IfNot(gpu.IsGpuAvailable, "No GPU.");
+        var backend = gpu.GetBackend();
+        Skip.If(backend is null, "No GPU backend.");
+        if (backend is null) return;
+
+        var shape = new[] { 2, 1 };
+        Tensor<float> Predictions() => new(new[] { 0.2f, 0.8f }, shape);
+        Tensor<float> Targets(int[] dimensions) => new(new[] { 1f, name == "Poisson" ? 0f : -1f }, dimensions);
+        var expected = On(new CpuEngine(), () => Losses[name]().ComputeLossAndGradient(Predictions(), Targets(shape)));
+        if (name == "Hinge") Assert.True(Close(1.3f, expected.Loss));
+        foreach (var dimensions in new[] { new[] { 2 }, shape })
+        {
+            var actual = On(gpu, () => Losses[name]().CalculateLossAndGradientGpu(
+                GpuTensorHelper.UploadToGpu<float>(backend, Predictions(), GpuTensorRole.Input),
+                GpuTensorHelper.UploadToGpu<float>(backend, Targets(dimensions), GpuTensorRole.Input)));
+            Assert.Equal(shape, actual.Gradient.Shape.ToArray());
+            Assert.True(Close(expected.Loss, actual.Loss));
+            Assert.True(expected.Gradient.ToArray().Zip(actual.Gradient.ToArray(), Close).All(equal => equal));
+        }
+    }
+
     private static bool Close(float expected, float actual) =>
         Math.Abs((double)expected - actual) <= 1e-5 * Math.Max(1.0, Math.Abs((double)expected));
 }

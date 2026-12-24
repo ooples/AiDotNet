@@ -52,10 +52,12 @@ public abstract partial class GaussianProcessBase<T> : ModelBase<T, Matrix<T>, V
     /// <summary>Cuts the training data to the selected features, fits, and then records the width of the data.</summary>
     private protected void FitSelected(Matrix<T> X, Action<Matrix<T>> fit)
     {
-        var selected = InputFeatureSelection.Cut(X, _activeFeatures, 0);
+        if (X is null) throw new ArgumentNullException(nameof(X));
         int previousWidth = _inputFeatures;
-        _inputFeatures = InputFeatureSelection.InputWidth(_activeFeatures, X.Columns);
-        _kernelsOnSelection.Clear();
+        int width = InputFeatureSelection.InputWidth(_activeFeatures, X.Columns, previousWidth);
+        var selected = InputFeatureSelection.Cut(X, _activeFeatures, width);
+        _inputFeatures = width;
+        ResetSelectedKernels();
         try
         {
             fit(selected);
@@ -63,7 +65,7 @@ public abstract partial class GaussianProcessBase<T> : ModelBase<T, Matrix<T>, V
         catch
         {
             _inputFeatures = previousWidth;
-            _kernelsOnSelection.Clear();
+            ResetSelectedKernels();
             throw;
         }
 
@@ -79,9 +81,17 @@ public abstract partial class GaussianProcessBase<T> : ModelBase<T, Matrix<T>, V
     /// data, so this picks those of the features in use.
     /// </summary>
     private protected IKernelFunction<T> OnSelection(IKernelFunction<T> kernel)
-        => _activeFeatures is { } active && active.Length != _inputFeatures
-            ? _kernelsOnSelection.GetOrAdd(kernel, full => full.SelectColumns(active, _inputFeatures))
-            : kernel;
+    {
+        if (_activeFeatures is not { } active || active.Length == _inputFeatures) return kernel;
+        if (_kernelsOnSelection.TryGetValue(kernel, out var selected)) return selected;
+        return _kernelsOnSelection.GetOrAdd(kernel, kernel.SelectColumns(active, _inputFeatures));
+    }
+
+    /// <summary>Discard projections of kernels whose settings may have changed, including in-place updates.</summary>
+    private protected void ResetSelectedKernels() => _kernelsOnSelection.Clear();
+
+    /// <summary>Reject incompatible input kernels before discarding the current fit.</summary>
+    private protected virtual void ValidateKernelSelection(int[] active, int width) { }
 
     /// <summary>The values of a point that the fit uses.</summary>
     private protected Vector<T> SelectInput(Vector<T> x)
@@ -127,12 +137,13 @@ public abstract partial class GaussianProcessBase<T> : ModelBase<T, Matrix<T>, V
     /// <para>
     /// Write kernel settings for the full data: one length scale per column for <see cref="Kernels.ARDKernel{T}"/>, and
     /// column numbers of the full data in feature groups. The model picks out those of the selected features. Settings for
-    /// another number of features are an error. A kernel of your own only sees the selected columns, in the order given
-    /// here.
+    /// another number of features are an error. A custom kernel with per-column settings should implement
+    /// <see cref="Kernels.IColumnKernel{T}"/> to project them. Other kernels receive the selected columns directly.
     /// </para>
     /// <para>
     /// A different selection discards the fit, so fit again after changing it. Selecting every column of the data the
-    /// process was fitted on changes nothing. The selection is saved and copied with the model.
+    /// process was fitted on requires the original order, since full and selected input have equal width.
+    /// The selection is saved and copied with the model.
     /// </para>
     /// <para><b>For Beginners:</b> Use this to leave out columns that do not help. You can keep passing the full table: the
     /// model picks out the columns you chose.</para>
@@ -141,8 +152,9 @@ public abstract partial class GaussianProcessBase<T> : ModelBase<T, Matrix<T>, V
     {
         int[] selection = InputFeatureSelection.Validate(featureIndices, _inputFeatures);
         if (InputFeatureSelection.IsCurrent(selection, _activeFeatures, _inputFeatures)) return;
+        if (selection.Length < _inputFeatures) ValidateKernelSelection(selection, _inputFeatures);
         _activeFeatures = selection;
-        _kernelsOnSelection.Clear();
+        ResetSelectedKernels();
         _fitDiscarded = true;
     }
 

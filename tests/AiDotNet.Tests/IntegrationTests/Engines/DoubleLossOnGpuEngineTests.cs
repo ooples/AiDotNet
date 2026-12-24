@@ -1,4 +1,5 @@
 using System.Linq;
+using AiDotNet.Helpers;
 using AiDotNet.Interfaces;
 using AiDotNet.LossFunctions;
 using AiDotNet.Tensors.Engines;
@@ -83,6 +84,65 @@ public class DoubleLossOnGpuEngineTests
         Assert.Contains(actual.Gradient, g => g != 0);
     }
 
+    [Theory]
+    [InlineData("Hinge")]
+    [InlineData("Huber")]
+    [InlineData("LogCosh")]
+    [InlineData("MeanAbsoluteError")]
+    [InlineData("MeanSquaredError")]
+    [InlineData("Poisson")]
+    [InlineData("SquaredHinge")]
+    public void DoubleScalarOutput_PairsTargetsByRow(string name)
+    {
+        var shape = new[] { 2, 1 };
+        Tensor<double> Predictions() => new(new[] { 0.2, 0.8 }, shape);
+        Tensor<double> Targets(int[] dimensions) => new(new[] { 1.0, name == "Poisson" ? 0.0 : -1.0 }, dimensions);
+        var expected = On(new CpuEngine(), () => Read(Losses[name]().ComputeLossAndGradient(Predictions(), Targets(shape))));
+        if (name == "Hinge") Assert.Equal(1.3, expected.Loss, 12);
+        using var gpu = new DirectGpuTensorEngine();
+        foreach (var dimensions in new[] { new[] { 2 }, shape })
+        {
+            var actual = On(gpu, () => Losses[name]().CalculateLossAndGradientGpu(Predictions(), Targets(dimensions)));
+            Assert.Equal(shape, actual.Gradient.Shape.ToArray());
+            Assert.Equal(expected.Loss, actual.Loss, 12);
+            var gradient = actual.Gradient.ToArray();
+            for (int i = 0; i < gradient.Length; i++) Assert.Equal(expected.Gradient[i], gradient[i], 12);
+        }
+    }
+
+    [Fact]
+    public void PerfectCrossEntropy_IsNonNegativeOnBothTapePaths()
+    {
+        Tensor<double> Scores() => new(new[] { 1.0, 0.0 }, new[] { 1, 2 });
+        var expected = On(new CpuEngine(), () => new CrossEntropyLoss<double>().CalculateLoss(
+            new Vector<double>(Scores().ToArray()), new Vector<double>(Scores().ToArray())));
+        var direct = On(new CpuEngine(), () => new CrossEntropyLoss<double>().ComputeTapeLoss(Scores(), Scores()).ToArray().Single());
+        using var gpu = new DirectGpuTensorEngine();
+        var actual = On(gpu, () => new CrossEntropyLoss<double>().CalculateLossAndGradientGpu(Scores(), Scores()));
+        Assert.True(actual.Loss >= 0.0);
+        Assert.Equal(expected, direct, 15);
+        Assert.Equal(expected, actual.Loss, 15);
+    }
+
+    [Theory]
+    [InlineData(0.0)]
+    [InlineData(NumericalStabilityHelper.SmallEpsilon)]
+    [InlineData(1e-7)]
+    public void Poisson_OnlyFloorsTheLogarithm(double prediction)
+    {
+        Tensor<double> Value(double x) => new(new[] { x }, new[] { 1 });
+        var expected = On(new CpuEngine(), () => new PoissonLoss<double>().CalculateLoss(
+            new Vector<double>(new[] { prediction }), new Vector<double>(new[] { 1.0 })));
+        var direct = On(new CpuEngine(), () => new PoissonLoss<double>().ComputeTapeLoss(Value(prediction), Value(1)).ToArray().Single());
+        using var gpu = new DirectGpuTensorEngine();
+        var actual = On(gpu, () => new PoissonLoss<double>().CalculateLossAndGradientGpu(Value(prediction), Value(1)));
+        Assert.Equal(expected, direct, 12);
+        Assert.Equal(expected, actual.Loss, 12);
+        // ClampMin passes the derivative through at the boundary.
+        double derivative = prediction < NumericalStabilityHelper.SmallEpsilon ? 1.0 : 1.0 - 1.0 / prediction;
+        Assert.Equal(1.0, actual.Gradient.ToArray().Single() / derivative, 12);
+    }
+
     private const int Batch = 3, Features = 4;
 
     private static double[] Embeddings(int seed)
@@ -140,9 +200,26 @@ public class DoubleLossOnGpuEngineTests
         AssertIsTheDerivative(CpuLoss, inputs, loss, gradients);
     }
 
+    [Theory]
+    [InlineData(1e-6, 1.0)]
+    [InlineData(0.0, 0.0)]
+    public void Triplet_PreservesNearCoincidentDistances(double positive, double positiveGradient)
+    {
+        Matrix<double> Row(double x) => new(new double[,] { { x } });
+        Tensor<double> Sample(double x) => new(new[] { x }, new[] { 1, 1 });
+        var expected = On(new CpuEngine(), () => new TripletLoss<double>().CalculateLoss(Row(0), Row(positive), Row(2e-6)));
+        using var gpu = new DirectGpuTensorEngine();
+        var actual = On(gpu, () => new TripletLoss<double>().CalculateLossAndGradientGpu(Sample(0), Sample(positive), Sample(2e-6)));
+        Assert.Equal(1.0 + positive - 2e-6, expected, 12);
+        Assert.Equal(expected, actual.Loss, 12);
+        Assert.Equal(positiveGradient, actual.PositiveGradient.ToArray().Single(), 12);
+        Assert.Equal(-1.0, actual.NegativeGradient.ToArray().Single(), 12);
+        Assert.Equal(1.0 - positiveGradient, actual.AnchorGradient.ToArray().Single(), 12);
+    }
+
     private static void AssertIsTheDerivative(Func<double[][], double> loss, double[][] inputs, double actualLoss, double[][] gradients)
     {
-        // The tape adds 1e-12 under the root of a distance, so the values agree to about that, not to the last bit.
+        // Other distance-based losses (contrastive) can include a small offset in the tape norm.
         Assert.Equal(loss(inputs), actualLoss, 10);
         Assert.Contains(gradients, g => g.Any(v => v != 0));
         const double step = 1e-5;

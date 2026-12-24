@@ -253,6 +253,12 @@ public partial class DeepGaussianProcess<T> : GaussianProcessBase<T>
         _layers[0].KernelOnSelection = OnSelection;
     }
 
+    /// <inheritdoc/>
+    private protected override void ValidateKernelSelection(int[] active, int width)
+    {
+        Kernels.KernelColumnSelection.SelectColumns(_layers[0].InputKernel, active, width);
+    }
+
     /// <summary>
     /// Trains the Deep GP using variational inference.
     /// </summary>
@@ -520,6 +526,7 @@ public partial class DeepGaussianProcess<T> : GaussianProcessBase<T>
     /// <inheritdoc/>
     public override void UpdateKernel(IKernelFunction<T> kernel)
     {
+        ResetSelectedKernels();
         // Update all layers with the new kernel
         foreach (var layer in _layers)
         {
@@ -737,6 +744,8 @@ internal class DGPLayer<T>
     /// </summary>
     internal Func<IKernelFunction<T>, IKernelFunction<T>>? KernelOnSelection { get; set; }
 
+    internal IKernelFunction<T> InputKernel => _kernel;
+
     private IKernelFunction<T> ActiveKernel => KernelOnSelection is null ? _kernel : KernelOnSelection(_kernel);
     private readonly int _outputDim;
     private readonly int _numInducingPoints;
@@ -851,12 +860,13 @@ internal class DGPLayer<T>
     {
         // Kernel matrix of the inducing inputs k(z_i, z_j)
         var kernelUU = new Matrix<T>(_inducingInputs.Rows, _inducingInputs.Rows);
+        var selectedKernel = ActiveKernel;
         for (int i = 0; i < _inducingInputs.Rows; i++)
         {
             var ai = _inducingInputs.GetRow(i);
             for (int j = 0; j < _inducingInputs.Rows; j++)
             {
-                kernelUU[i, j] = ActiveKernel.Calculate(ai, _inducingInputs.GetRow(j));
+                kernelUU[i, j] = selectedKernel.Calculate(ai, _inducingInputs.GetRow(j));
             }
         }
 
@@ -868,12 +878,13 @@ internal class DGPLayer<T>
     {
         // Compute kernel between input and inducing points
         var Kxu = new Matrix<T>(input.Rows, _inducingInputs.Rows);
+        var selectedKernel = ActiveKernel;
         for (int i = 0; i < input.Rows; i++)
         {
             var ai = input.GetRow(i);
             for (int j = 0; j < _inducingInputs.Rows; j++)
             {
-                Kxu[i, j] = ActiveKernel.Calculate(ai, _inducingInputs.GetRow(j));
+                Kxu[i, j] = selectedKernel.Calculate(ai, _inducingInputs.GetRow(j));
             }
         }
 
@@ -887,7 +898,7 @@ internal class DGPLayer<T>
             var ai = _inducingInputs.GetRow(r);
             for (int j = 0; j < _inducingInputs.Rows; j++)
             {
-                kernelUU[r, j] = ActiveKernel.Calculate(ai, _inducingInputs.GetRow(j));
+                kernelUU[r, j] = selectedKernel.Calculate(ai, _inducingInputs.GetRow(j));
             }
         }
 
@@ -956,12 +967,13 @@ internal class DGPLayer<T>
 
         // Compute Kuf (kernel between inducing and input points)
         var Kuf = new Matrix<T>(_inducingInputs.Rows, layerInput.Rows);
+        var selectedKernel = ActiveKernel;
         for (int i = 0; i < _inducingInputs.Rows; i++)
         {
             var ai = _inducingInputs.GetRow(i);
             for (int j = 0; j < layerInput.Rows; j++)
             {
-                Kuf[i, j] = ActiveKernel.Calculate(ai, layerInput.GetRow(j));
+                Kuf[i, j] = selectedKernel.Calculate(ai, layerInput.GetRow(j));
             }
         }
 
@@ -995,12 +1007,13 @@ internal class DGPLayer<T>
         var engine = AiDotNetEngine.Current;
         // Kernel between input and inducing points
         var Kxu = new Matrix<T>(input.Rows, _inducingInputs.Rows);
+        var selectedKernel = ActiveKernel;
         for (int i = 0; i < input.Rows; i++)
         {
             var ai = input.GetRow(i);
             for (int j = 0; j < _inducingInputs.Rows; j++)
             {
-                Kxu[i, j] = ActiveKernel.Calculate(ai, _inducingInputs.GetRow(j));
+                Kxu[i, j] = selectedKernel.Calculate(ai, _inducingInputs.GetRow(j));
             }
         }
 

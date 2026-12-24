@@ -2603,6 +2603,7 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
 
             if (SatisfiesArmijo(newValue, initialValue, c1, alpha, initialSlope))
             {
+                using var trial = Training.EagerTrainingLog.Trial();
                 var newGradient = CalculateGradient(newSolution, xTrain, yTrain);
                 var newSlope = newGradient.DotProduct(direction);
 

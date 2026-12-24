@@ -35,7 +35,15 @@ internal static class InputFeatureSelection
             }
         }
 
+        EnsureUnambiguousOrder(selection, inputFeatures);
         return selection;
+    }
+
+    // Full and already-selected input have the same width here. There is no way to infer which order it uses.
+    private static void EnsureUnambiguousOrder(int[] active, int inputFeatures)
+    {
+        if (active.Length == inputFeatures && !active.SequenceEqual(Enumerable.Range(0, inputFeatures)))
+            throw new ArgumentException("Selecting every feature requires the original column order.", nameof(active));
     }
 
     /// <summary>
@@ -54,7 +62,12 @@ internal static class InputFeatureSelection
     /// <param name="inputFeatures">The number of columns the full data must have, or 0 when it is not known.</param>
     public static bool NeedsCut(int[]? active, int columns, int inputFeatures)
     {
-        if (active is null || columns == active.Length) return false;
+        if (active is null) return false;
+        if (columns == active.Length)
+        {
+            EnsureUnambiguousOrder(active, inputFeatures);
+            return false;
+        }
         if (columns <= active.Max() || (inputFeatures > 0 && columns != inputFeatures))
         {
             throw new ArgumentException(
@@ -87,11 +100,15 @@ internal static class InputFeatureSelection
         => AiDotNetEngine.Current.TensorIndexSelect(data, new Tensor<int>((int[])active.Clone(), new[] { active.Length }), 1);
 
     /// <summary>
-    /// The number of columns of the full data that <paramref name="columns"/> columns show, or 0 when the data was already
-    /// cut to a selection from wider data.
+    /// The full width of the input. Reuse a previously known width for preselected data,
+    /// or return zero when the selected indices show the original data was wider but its width is unknown.
     /// </summary>
-    public static int InputWidth(int[]? active, int columns)
-        => active is null || columns > active.Length || active.Max() < columns ? columns : 0;
+    public static int InputWidth(int[]? active, int columns, int previousWidth)
+    {
+        if (active is null || columns != active.Length) return columns;
+        if (previousWidth > columns) return previousWidth;
+        return active.Max() < columns ? columns : 0;
+    }
 
     /// <summary>
     /// Puts values computed for the selected columns back in the places of those columns; the other places hold zero.

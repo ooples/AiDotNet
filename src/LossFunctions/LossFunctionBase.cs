@@ -149,6 +149,17 @@ public abstract class LossFunctionBase<T> : ILossFunction<T>
         if (predicted is null) throw new ArgumentNullException(nameof(predicted));
         if (actual is null) throw new ArgumentNullException(nameof(actual));
 
+        // Each output has one target. Broadcasting [N, 1] against [N] would instead pair
+        // every output with every example. Leave class-index and structured losses alone.
+        if ((this is HingeLoss<T> or HuberLoss<T> or LogCoshLoss<T> or MeanAbsoluteErrorLoss<T>
+            or PoissonLoss<T> or SquaredHingeLoss<T> or MeanSquaredErrorLoss<T>)
+            && predicted._shape.Length == actual._shape.Length + 1
+            && predicted._shape[predicted._shape.Length - 1] == 1
+            && predicted.Length == actual.Length)
+        {
+            actual = Engine.Reshape(actual, predicted._shape);
+        }
+
         // The upload below would reduce a double gradient to single precision, so it stays where it was computed.
         if (GpuTensorHelper.NarrowsToSinglePrecision<T>())
             return LossFunctionExtensions.ComputeLossAndGradient<T>(this, predicted, actual);

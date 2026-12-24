@@ -57,7 +57,7 @@ public class CrossEntropyLoss<T> : LossFunctionBase<T>
 
         if (predicted.Length > 0 && CanUseDirectCpu())
         {
-            return ComputeMeanDirectCpu(predicted.AsSpan(), actual.AsSpan(), NumericalStabilityHelper.SmallEpsilon, additiveEps: false);
+            return ComputeMeanDirectCpu(predicted.AsSpan(), actual.AsSpan());
         }
 
         // Clamp predicted values into [eps, 1 - eps] to prevent log(0)
@@ -98,14 +98,15 @@ public class CrossEntropyLoss<T> : LossFunctionBase<T>
             && !target.HasPendingGpuData
             && predicted._shape.AsSpan().SequenceEqual(target._shape.AsSpan()))
         {
-            T val = ComputeMeanDirectCpu(predicted.AsSpan(), target.AsSpan(), 1e-7, additiveEps: true);
+            T val = ComputeMeanDirectCpu(predicted.AsSpan(), target.AsSpan());
             var scalar = TensorAllocator.Rent<T>(Array.Empty<int>());
             MemoryMarshal.GetReference(scalar.AsWritableSpan()) = val;
             return scalar;
         }
 
-        // CE = -mean(target * log(predicted + eps))
-        var safePred = Engine.TensorAddScalar(predicted, NumOps.FromDouble(1e-7));
+        // Clamp exactly as in CalculateLoss, so log(1) can never become positive.
+        var eps = NumOps.FromDouble(NumericalStabilityHelper.SmallEpsilon);
+        var safePred = Engine.TensorClamp(predicted, eps, NumOps.Subtract(NumOps.One, eps));
         var logP = Engine.TensorLog(safePred);
         var product = Engine.TensorMultiply(target, logP);
         var allAxes = Enumerable.Range(0, product.Shape.Length).ToArray();
@@ -121,8 +122,9 @@ public class CrossEntropyLoss<T> : LossFunctionBase<T>
             && (typeof(T) == typeof(double) || typeof(T) == typeof(float));
     }
 
-    private static T ComputeMeanDirectCpu(ReadOnlySpan<T> pSpan, ReadOnlySpan<T> ySpan, double eps, bool additiveEps)
+    private static T ComputeMeanDirectCpu(ReadOnlySpan<T> pSpan, ReadOnlySpan<T> ySpan)
     {
+        const double eps = NumericalStabilityHelper.SmallEpsilon;
         int n = pSpan.Length;
         double sum = 0.0;
         if (typeof(T) == typeof(double))
@@ -133,9 +135,7 @@ public class CrossEntropyLoss<T> : LossFunctionBase<T>
             for (int i = 0; i < n; i++)
             {
                 double p = Unsafe.Add(ref pRef, i);
-                double pSafe = additiveEps
-                    ? p + eps
-                    : (p < eps ? eps : (p > oneMinusEps ? oneMinusEps : p));
+                double pSafe = p < eps ? eps : (p > oneMinusEps ? oneMinusEps : p);
                 sum += Unsafe.Add(ref yRef, i) * Math.Log(pSafe);
             }
 
@@ -151,9 +151,7 @@ public class CrossEntropyLoss<T> : LossFunctionBase<T>
             for (int i = 0; i < n; i++)
             {
                 float p = Unsafe.Add(ref pRef, i);
-                double pSafe = additiveEps
-                    ? (double)(p + epsF)
-                    : (double)(p < epsF ? epsF : (p > oneMinusEpsF ? oneMinusEpsF : p));
+                double pSafe = p < epsF ? epsF : (p > oneMinusEpsF ? oneMinusEpsF : p);
                 sum += Unsafe.Add(ref yRef, i) * Math.Log(pSafe);
             }
 

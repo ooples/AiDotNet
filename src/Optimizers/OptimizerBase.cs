@@ -462,6 +462,7 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IRecordsUsedSeed, IOpt
 
         var selectedFeatures = new List<int>();
         int numFeatures = Random.Next(min, max + 1);
+        if (numFeatures == totalFeatures) return Enumerable.Range(0, totalFeatures).ToList();
 
         while (selectedFeatures.Count < numFeatures)
         {
@@ -556,6 +557,13 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IRecordsUsedSeed, IOpt
         // exceed the first layer's input-shape axis (#1113 / #1468).
         if (IsEmbeddingBasedModel(model) || HasNonFlatNeuralInput(model))
             return;
+
+        // Direct parameter searches evaluate their current candidate without calling Train.
+        if (SkipTrainingInEvaluation && model is AiDotNet.Models.VectorModel<T> vector)
+        {
+            vector.SelectFeatures(selectedFeatures, retainParameters: true);
+            return;
+        }
 
         // Apply features if model supports it
         if (model is IFeatureAware featureAwareModel)

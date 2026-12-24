@@ -4,11 +4,14 @@ using System.IO;
 using System.Linq;
 using System.Reflection;
 using AiDotNet.AnomalyDetection.Statistical;
+using AiDotNet.AutoML;
+using AiDotNet.Enums;
 using AiDotNet.GaussianProcesses;
 using AiDotNet.Interfaces;
 using AiDotNet.Kernels;
 using AiDotNet.MetaLearning.Models;
 using AiDotNet.Models;
+using AiDotNet.Optimizers;
 using AiDotNet.Regression;
 using AiDotNet.Regression.MultiOutput;
 using AiDotNet.Tensors.LinearAlgebra;
@@ -246,6 +249,94 @@ public class FeatureSelectionContractTests
     }
 
     [Fact]
+    public void RefittingOnLeadingColumns_KeepsTheKnownFullWidth()
+    {
+        var (_, cut, y) = Data();
+        var full = new Matrix<double>(cut.Rows, 5);
+        for (int i = 0; i < cut.Rows; i++)
+        {
+            full[i, 0] = cut[i, 0];
+            full[i, 1] = cut[i, 1];
+        }
+        using var process = new StandardGaussianProcess<double>(
+            new ARDKernel<double>(new Vector<double>(new[] { 2.0, 3.0, 5.0, 7.0, 11.0 })));
+        process.Fit(full, y);
+        process.SetActiveFeatureIndices(new[] { 0, 1 });
+        process.Fit(cut, y);
+        using var reference = new StandardGaussianProcess<double>(
+            new ARDKernel<double>(new Vector<double>(new[] { 2.0, 3.0 })));
+        reference.Fit(cut, y);
+        AssertClose(reference.Predict(cut).ToArray(), process.Predict(full).ToArray());
+        AssertClose(reference.Predict(cut).ToArray(), process.Predict(cut).ToArray());
+
+        using var heads = MultiOutput();
+        heads.SetActiveFeatureIndices(new[] { 0, 1 });
+        heads.Train(full, Targets(y));
+        heads.Train(cut, Targets(y));
+        Assert.Equal(heads.Predict(cut).ToArray(), heads.Predict(full).ToArray());
+        Assert.Throws<ArgumentException>(() => heads.Predict(new Matrix<double>(1, 4)));
+    }
+
+    [Fact]
+    public void UnsupportedSelection_PreservesTheExistingFit()
+    {
+        var (full, _, y) = Data(fill: 0.5);
+        var kernel = new GibbsKernel<double>(_ => 1.0);
+        Assert.Same(kernel, kernel.SelectColumns(new[] { 0, 1, 2, 3 }, 4));
+        using var process = new StandardGaussianProcess<double>(kernel);
+        process.Fit(full, y);
+        var before = process.Predict(full).ToArray();
+        Assert.Throws<NotSupportedException>(() => process.SetActiveFeatureIndices(new[] { 3, 1 }));
+        Assert.Equal(new[] { 0, 1, 2, 3 }, process.GetActiveFeatureIndices());
+        Assert.Equal(before, process.Predict(full).ToArray());
+    }
+
+    [Fact]
+    public void UpdatingTheSameKernelInstance_ReplacesTheSelectedKernel()
+    {
+        var (full, cut, y) = Data();
+        var scale = new ScaleKernel<double>(new ARDKernel<double>(4));
+        using var process = new StandardGaussianProcess<double>(scale);
+        process.SetActiveFeatureIndices(new[] { 3, 1 });
+        process.Fit(full, y);
+        scale.OutputScale = 5.0;
+        process.UpdateKernel(scale);
+        using var reference = new StandardGaussianProcess<double>(new ScaleKernel<double>(new ARDKernel<double>(2), 5.0));
+        reference.Fit(cut, y);
+        AssertClose(reference.Predict(cut).ToArray(), process.Predict(full).ToArray());
+    }
+
+    [Fact]
+    public void SelectedProcesses_OnlyExposeCurrentTrainingResults()
+    {
+        var (full, _, y) = Data();
+        var kernel = new GaussianKernel<double>(1.0);
+        using var sparse = new SparseVariationalGaussianProcess<double>(kernel, numInducingPoints: 2, maxIterations: 1);
+        sparse.SetActiveFeatureIndices(new[] { 3, 1 });
+        Assert.Throws<InvalidOperationException>(() => sparse.ComputeELBO());
+        sparse.Fit(full, y);
+        double elbo = sparse.ComputeELBO();
+        Assert.False(double.IsNaN(elbo) || double.IsInfinity(elbo));
+
+        using var noisy = new HeteroscedasticGaussianProcess<double>(kernel, maxIterations: 1);
+        noisy.SetActiveFeatureIndices(new[] { 3, 1 });
+        Assert.Null(noisy.GetNoiseVariances());
+        noisy.Fit(full, y);
+        Assert.NotNull(noisy.GetNoiseVariances());
+        noisy.SetActiveFeatureIndices(new[] { 1 });
+        Assert.Throws<InvalidOperationException>(() => noisy.GetNoiseVariances());
+
+        using var sampled = new GPWithMCMC<double>(kernel, numSamples: 2, burnIn: 1, thinning: 1, seed: 123);
+        sampled.SetActiveFeatureIndices(new[] { 3, 1 });
+        sampled.Fit(full, y);
+        Assert.True(sampled.IsTrained);
+        Assert.Equal(2, sampled.NumStoredSamples);
+        sampled.SetActiveFeatureIndices(new[] { 1 });
+        Assert.False(sampled.IsTrained);
+        Assert.Equal(0, sampled.NumStoredSamples);
+    }
+
+    [Fact]
     public void LengthScalesForTheSelectedColumnsOnly_AreRefused()
     {
         var (full, cut, y) = Data();
@@ -307,10 +398,23 @@ public class FeatureSelectionContractTests
             var active = model.GetActiveFeatureIndices().ToArray();
             Assert.Throws<ArgumentException>(() => model.SetActiveFeatureIndices(Array.Empty<int>()));
             Assert.Throws<ArgumentException>(() => model.SetActiveFeatureIndices(new[] { 1, 1 }));
+            Assert.Throws<ArgumentException>(() => model.SetActiveFeatureIndices(new[] { 3, 2, 1, 0 }));
             Assert.Throws<ArgumentOutOfRangeException>(() => model.SetActiveFeatureIndices(new[] { -1 }));
             Assert.Throws<ArgumentOutOfRangeException>(() => model.SetActiveFeatureIndices(new[] { 4 }));
             Assert.Equal(active, model.GetActiveFeatureIndices());
         }
+    }
+
+    [Fact]
+    public void FullWidthPermutationBeforeTheFirstFit_IsRejectedWhenWidthBecomesKnown()
+    {
+        var (full, _, y) = Data(fill: 0.5);
+        using var process = Process("Standard");
+        using var heads = MultiOutput();
+        process.SetActiveFeatureIndices(new[] { 3, 2, 1, 0 });
+        heads.SetActiveFeatureIndices(new[] { 3, 2, 1, 0 });
+        Assert.Throws<ArgumentException>(() => process.Fit(full, y));
+        Assert.Throws<ArgumentException>(() => heads.Train(full, Targets(y)));
     }
 
     [Fact]
@@ -347,6 +451,10 @@ public class FeatureSelectionContractTests
         Assert.Equal(expected, model.Predict(cut).ToArray());
         Assert.Equal(expected, ((VectorModel<double>)model.DeepCopy()).Predict(full).ToArray());
         Assert.Equal(expected, model.WithParameters(model.GetParameters()).Predict(full).ToArray());
+        using var replacement = model.WithParameters(new Vector<double>(new[] { 99.0, 2.0, 99.0, 4.0 }));
+        var predictions = replacement.Predict(full).ToArray();
+        Assert.Equal(replacement.Predict(cut).ToArray(), predictions);
+        Assert.Equal(4.0 * cut[0, 0] + 2.0 * cut[0, 1], predictions[0], 12);
         Assert.Equal(expected[2], model.Evaluate(full.GetRow(2)), 12);
 
         var gradient = model.ComputeGradients(full, new Vector<double>(6)).ToArray();
@@ -410,6 +518,94 @@ public class FeatureSelectionContractTests
         RoundTrip(model, loaded);
         Assert.Equal(new[] { 3, 1 }, loaded.GetActiveFeatureIndices());
         AssertClose(expected, loaded.Predict(full).ToArray());
+    }
+
+    private sealed class SelectionOptimizer : GradientDescentOptimizer<double, Matrix<double>, Vector<double>>
+    {
+        internal SelectionOptimizer(VectorModel<double> model) : base(model) { }
+
+        internal void Select(VectorModel<double> model) => ApplyFeatureSelection(model, new List<int> { 1 });
+    }
+
+    [Fact]
+    public void OptimizerSelection_PreservesCurrentParametersAndAcceptsExplicitZeros()
+    {
+        var (_, cut, y) = Data();
+        using var vector = new VectorModel<double>(new Vector<double>(2));
+        vector.Train(cut, y);
+        double coefficient = vector.Coefficients[1], intercept = vector.Intercept;
+        new SelectionOptimizer(vector).Select(vector);
+        var prediction = vector.Predict(cut);
+        for (int i = 0; i < cut.Rows; i++) Assert.Equal(coefficient * cut[i, 1] + intercept, prediction[i], 10);
+        vector.SetActiveFeatureIndices(new[] { 0 });
+        Assert.Throws<InvalidOperationException>(() => vector.Predict(cut));
+        vector.SetParameters(new Vector<double>(3));
+        Assert.Equal(new double[cut.Rows], vector.Predict(cut).ToArray());
+    }
+
+    private sealed class TrackedVector : VectorModel<double>
+    {
+        internal TrackedVector(int width) : base(new Vector<double>(Enumerable.Repeat(1.0, width).ToArray())) { }
+        internal TrackedVector? Copy { get; private set; }
+        internal bool Disposed { get; private set; }
+        public override IFullModel<double, Matrix<double>, Vector<double>> DeepCopy() => Copy = new TrackedVector(FeatureCount);
+        protected override void Dispose(bool disposing)
+        {
+            Disposed |= disposing;
+            base.Dispose(disposing);
+        }
+    }
+
+    [Fact]
+    public void Ensemble_RejectsInvalidSelectionWithoutChangingAnyMember()
+    {
+        using var first = new TrackedVector(4);
+        using var second = new TrackedVector(2);
+        using var ensemble = new AutoMLEnsembleModel<double>(new[] { first, second }, PredictionType.Regression);
+        Assert.Throws<ArgumentOutOfRangeException>(() => ensemble.SetActiveFeatureIndices(new[] { 3 }));
+        Assert.Same(first, ensemble.Members[0]);
+        Assert.Same(second, ensemble.Members[1]);
+        Assert.Equal(new[] { 0, 1, 2, 3 }, first.GetActiveFeatureIndices());
+        Assert.True(first.Copy?.Disposed);
+        Assert.True(second.Copy?.Disposed);
+        Assert.False(first.Disposed || second.Disposed);
+    }
+
+    [Fact]
+    public void MultiOutputRegressor_RetiresHeadsOnSelectionChange()
+    {
+        var (_, cut, y) = Data();
+        var heads = new List<TrackedVector>();
+        using var model = new MultiOutputRegressor<double>(() =>
+        {
+            var head = new TrackedVector(2);
+            heads.Add(head);
+            return head;
+        });
+        model.Train(cut, Targets(y));
+        Assert.Equal(2, heads.Count);
+        model.SetActiveFeatureIndices(new[] { 1 });
+        Assert.All(heads, head => Assert.True(head.Disposed));
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(-1)]
+    [InlineData(3)]
+    [InlineData(int.MaxValue)]
+    public void MultiOutputRegressor_RejectsInvalidSavedSelectionCounts(int count)
+    {
+        using var model = MultiOutput();
+        model.SetActiveFeatureIndices(new[] { 1 });
+        using var payload = new MemoryStream();
+        using var writer = new BinaryWriter(payload);
+        writer.Write(0); // no heads
+        writer.Write(0x4C455346); // selection marker
+        writer.Write(2); // full input width
+        writer.Write(count);
+        writer.Write(1);
+        Assert.Throws<InvalidDataException>(() => model.Deserialize(payload.ToArray()));
+        Assert.Equal(new[] { 1 }, model.GetActiveFeatureIndices());
     }
 
     [Fact]

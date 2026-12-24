@@ -34,7 +34,7 @@ internal sealed class EagerTrainingLog
 
     // A step runs on one thread from start to end. An eager step inside another one is part of that step.
     [ThreadStatic]
-    private static int t_openSteps;
+    private static EagerTrainingLog? t_openStep;
 
     private readonly object _gate = new();
     private readonly EagerTrainingLog? _outer;
@@ -64,14 +64,15 @@ internal sealed class EagerTrainingLog
     /// <summary>Records one eager step, which lasts until the returned scope is disposed.</summary>
     internal static StepScope Step(string? reason)
     {
-        if (t_openSteps++ == 0)
-        {
-            string described = Describe(reason);
-            for (var log = s_current.Value; log is not null; log = log._outer) log.Add(described);
-        }
-
-        return new StepScope(true);
+        var current = s_current.Value;
+        if (current is null || ReferenceEquals(current, t_openStep)) return default;
+        string described = Describe(reason);
+        for (var log = current; log is not null; log = log._outer) log.Add(described);
+        return new StepScope(current);
     }
+
+    /// <summary>Line search probes are part of the optimizer's update, even when they evaluate another gradient.</summary>
+    internal static StepScope Trial() => s_current.Value is { } current ? new StepScope(current) : default;
 
     private void Add(string reason)
     {
@@ -98,13 +99,19 @@ internal sealed class EagerTrainingLog
     internal readonly struct StepScope : IDisposable
     {
         private readonly bool _open;
+        private readonly EagerTrainingLog? _previous;
 
-        internal StepScope(bool open) => _open = open;
+        internal StepScope(EagerTrainingLog current)
+        {
+            _open = true;
+            _previous = t_openStep;
+            t_openStep = current;
+        }
 
         /// <inheritdoc/>
         public void Dispose()
         {
-            if (_open) t_openSteps--;
+            if (_open) t_openStep = _previous;
         }
     }
 }
