@@ -1,4 +1,119 @@
 #nullable enable
+override AiDotNet.ComputerVision.Segmentation.Semantic.DiffCut<T>.OnMutableConstructorConfigurationRestored() -> void
+override AiDotNet.ComputerVision.Segmentation.Semantic.DiffSeg<T>.OnMutableConstructorConfigurationRestored() -> void
+*REMOVED*static AiDotNet.Helpers.LayerHelper<T>.ComputeProprietaryAPIEncoderBoundary(int numVisionLayers, double dropoutRate) -> int
+*REMOVED*static AiDotNet.Helpers.LayerHelper<T>.CreateDefaultProprietaryAPILayers(int visionDim = 768, int decoderDim = 768, int numVisionLayers = 6, int numDecoderLayers = 4, int numHeads = 12, double dropoutRate = 0.1) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
+*REMOVED*AiDotNet.VisionLanguage.Interfaces.IProprietaryVLM<T>
+*REMOVED*AiDotNet.VisionLanguage.Interfaces.IProprietaryVLM<T>.Chat(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! image, string! prompt) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*AiDotNet.VisionLanguage.Interfaces.IProprietaryVLM<T>.LanguageModelName.get -> string!
+*REMOVED*AiDotNet.VisionLanguage.Interfaces.IProprietaryVLM<T>.Provider.get -> string!
+*REMOVED*AiDotNet.VisionLanguage.Proprietary.ClaudeVision<T>
+*REMOVED*AiDotNet.VisionLanguage.Proprietary.ClaudeVision<T>.Chat(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! image, string! prompt) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*AiDotNet.VisionLanguage.Proprietary.ClaudeVision<T>.ClaudeVision(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, AiDotNet.VisionLanguage.Proprietary.ClaudeVisionOptions? options = null, AiDotNet.Interfaces.IGradientBasedOptimizer<T, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>? optimizer = null) -> void
+*REMOVED*AiDotNet.VisionLanguage.Proprietary.ClaudeVision<T>.ClaudeVision(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, string! modelPath, AiDotNet.VisionLanguage.Proprietary.ClaudeVisionOptions? options = null) -> void
+*REMOVED*AiDotNet.VisionLanguage.Proprietary.ClaudeVision<T>.DecoderEmbeddingDim.get -> int
+*REMOVED*AiDotNet.VisionLanguage.Proprietary.ClaudeVision<T>.EmbeddingDimension.get -> int
+*REMOVED*AiDotNet.VisionLanguage.Proprietary.ClaudeVision<T>.EncodeImage(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! image) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*AiDotNet.VisionLanguage.Proprietary.ClaudeVision<T>.GenerateFromImage(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! image, string? prompt = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*AiDotNet.VisionLanguage.Proprietary.ClaudeVision<T>.LanguageModelName.get -> string!
+*REMOVED*AiDotNet.VisionLanguage.Proprietary.ClaudeVision<T>.MaxGenerationLength.get -> int
+*REMOVED*AiDotNet.VisionLanguage.Proprietary.ClaudeVision<T>.Provider.get -> string!
+*REMOVED*AiDotNet.VisionLanguage.Proprietary.ClaudeVisionOptions
+*REMOVED*AiDotNet.VisionLanguage.Proprietary.ClaudeVisionOptions.ClaudeVisionOptions() -> void
+*REMOVED*AiDotNet.VisionLanguage.Proprietary.ClaudeVisionOptions.ClaudeVisionOptions(AiDotNet.VisionLanguage.Proprietary.ClaudeVisionOptions! other) -> void
+*REMOVED*AiDotNet.VisionLanguage.Proprietary.ClaudeVisionOptions.ExtendedThinking.get -> bool
+*REMOVED*AiDotNet.VisionLanguage.Proprietary.ClaudeVisionOptions.ExtendedThinking.set -> void
+*REMOVED*AiDotNet.VisionLanguage.Proprietary.GeminiVision<T>
+*REMOVED*AiDotNet.VisionLanguage.Proprietary.GeminiVision<T>.Chat(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! image, string! prompt) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*AiDotNet.VisionLanguage.Proprietary.GeminiVision<T>.DecoderEmbeddingDim.get -> int
+*REMOVED*AiDotNet.VisionLanguage.Proprietary.GeminiVision<T>.EmbeddingDimension.get -> int
+*REMOVED*AiDotNet.VisionLanguage.Proprietary.GeminiVision<T>.EncodeImage(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! image) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*AiDotNet.VisionLanguage.Proprietary.GeminiVision<T>.GeminiVision(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, AiDotNet.VisionLanguage.Proprietary.GeminiVisionOptions? options = null, AiDotNet.Interfaces.IGradientBasedOptimizer<T, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>? optimizer = null) -> void
+*REMOVED*AiDotNet.VisionLanguage.Proprietary.GeminiVision<T>.GeminiVision(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, string! modelPath, AiDotNet.VisionLanguage.Proprietary.GeminiVisionOptions? options = null) -> void
+*REMOVED*AiDotNet.VisionLanguage.Proprietary.GeminiVision<T>.GenerateFromImage(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! image, string? prompt = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*AiDotNet.VisionLanguage.Proprietary.GeminiVision<T>.LanguageModelName.get -> string!
+*REMOVED*AiDotNet.VisionLanguage.Proprietary.GeminiVision<T>.MaxGenerationLength.get -> int
+*REMOVED*AiDotNet.VisionLanguage.Proprietary.GeminiVision<T>.Provider.get -> string!
+*REMOVED*AiDotNet.VisionLanguage.Proprietary.GeminiVisionOptions
+*REMOVED*AiDotNet.VisionLanguage.Proprietary.GeminiVisionOptions.GeminiVisionOptions() -> void
+*REMOVED*AiDotNet.VisionLanguage.Proprietary.GeminiVisionOptions.GeminiVisionOptions(AiDotNet.VisionLanguage.Proprietary.GeminiVisionOptions! other) -> void
+*REMOVED*AiDotNet.VisionLanguage.Proprietary.GeminiVisionOptions.MaxContextTokens.get -> int
+*REMOVED*AiDotNet.VisionLanguage.Proprietary.GeminiVisionOptions.MaxContextTokens.set -> void
+*REMOVED*AiDotNet.VisionLanguage.Proprietary.GeminiVisionOptions.NumExperts.get -> int
+*REMOVED*AiDotNet.VisionLanguage.Proprietary.GeminiVisionOptions.NumExperts.set -> void
+*REMOVED*AiDotNet.VisionLanguage.Proprietary.GrokVision<T>
+*REMOVED*AiDotNet.VisionLanguage.Proprietary.GrokVision<T>.Chat(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! image, string! prompt) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*AiDotNet.VisionLanguage.Proprietary.GrokVision<T>.DecoderEmbeddingDim.get -> int
+*REMOVED*AiDotNet.VisionLanguage.Proprietary.GrokVision<T>.EmbeddingDimension.get -> int
+*REMOVED*AiDotNet.VisionLanguage.Proprietary.GrokVision<T>.EncodeImage(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! image) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*AiDotNet.VisionLanguage.Proprietary.GrokVision<T>.GenerateFromImage(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! image, string? prompt = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*AiDotNet.VisionLanguage.Proprietary.GrokVision<T>.GrokVision(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, AiDotNet.VisionLanguage.Proprietary.GrokVisionOptions? options = null, AiDotNet.Interfaces.IGradientBasedOptimizer<T, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>? optimizer = null) -> void
+*REMOVED*AiDotNet.VisionLanguage.Proprietary.GrokVision<T>.GrokVision(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, string! modelPath, AiDotNet.VisionLanguage.Proprietary.GrokVisionOptions? options = null) -> void
+*REMOVED*AiDotNet.VisionLanguage.Proprietary.GrokVision<T>.LanguageModelName.get -> string!
+*REMOVED*AiDotNet.VisionLanguage.Proprietary.GrokVision<T>.MaxGenerationLength.get -> int
+*REMOVED*AiDotNet.VisionLanguage.Proprietary.GrokVision<T>.Provider.get -> string!
+*REMOVED*AiDotNet.VisionLanguage.Proprietary.GrokVisionOptions
+*REMOVED*AiDotNet.VisionLanguage.Proprietary.GrokVisionOptions.GrokVisionOptions() -> void
+*REMOVED*AiDotNet.VisionLanguage.Proprietary.GrokVisionOptions.GrokVisionOptions(AiDotNet.VisionLanguage.Proprietary.GrokVisionOptions! other) -> void
+*REMOVED*AiDotNet.VisionLanguage.Proprietary.GrokVisionOptions.RealTimeAccess.get -> bool
+*REMOVED*AiDotNet.VisionLanguage.Proprietary.GrokVisionOptions.RealTimeAccess.set -> void
+*REMOVED*AiDotNet.VisionLanguage.Proprietary.ProprietaryVLMOptions
+*REMOVED*AiDotNet.VisionLanguage.Proprietary.ProprietaryVLMOptions.LanguageModelName.get -> string!
+*REMOVED*AiDotNet.VisionLanguage.Proprietary.ProprietaryVLMOptions.LanguageModelName.set -> void
+*REMOVED*AiDotNet.VisionLanguage.Proprietary.ProprietaryVLMOptions.MaxContextLength.get -> int
+*REMOVED*AiDotNet.VisionLanguage.Proprietary.ProprietaryVLMOptions.MaxContextLength.set -> void
+*REMOVED*AiDotNet.VisionLanguage.Proprietary.ProprietaryVLMOptions.ProprietaryVLMOptions() -> void
+*REMOVED*AiDotNet.VisionLanguage.Proprietary.ProprietaryVLMOptions.ProprietaryVLMOptions(AiDotNet.VisionLanguage.Proprietary.ProprietaryVLMOptions! other) -> void
+*REMOVED*AiDotNet.VisionLanguage.Proprietary.ProprietaryVLMOptions.Provider.get -> string!
+*REMOVED*AiDotNet.VisionLanguage.Proprietary.ProprietaryVLMOptions.Provider.set -> void
+*REMOVED*AiDotNet.VisionLanguage.Reasoning.ReasoningVLMOptions.MaxReasoningTokens.get -> int
+*REMOVED*AiDotNet.VisionLanguage.Reasoning.ReasoningVLMOptions.MaxReasoningTokens.set -> void
+*REMOVED*AiDotNet.VisionLanguage.Robotics.PiZeroOptions.NumFlowSteps.get -> int
+*REMOVED*AiDotNet.VisionLanguage.Robotics.PiZeroOptions.NumFlowSteps.set -> void
+*REMOVED*AiDotNet.VisionLanguage.Robotics.ThreeDVLAOptions.WorldModelDim.get -> int
+*REMOVED*AiDotNet.VisionLanguage.Robotics.ThreeDVLAOptions.WorldModelDim.set -> void
+*REMOVED*AiDotNet.VisionLanguage.Robotics.VisionLanguageActionOptions.ObservationHistory.get -> int
+*REMOVED*AiDotNet.VisionLanguage.Robotics.VisionLanguageActionOptions.ObservationHistory.set -> void
+*REMOVED*AiDotNet.VisionLanguage.ThreeD.SceneLLMOptions.VoxelResolution.get -> int
+*REMOVED*AiDotNet.VisionLanguage.ThreeD.SceneLLMOptions.VoxelResolution.set -> void
+*REMOVED*AiDotNet.VisionLanguage.ThreeD.ThreeDGraphLLMOptions.MaxGraphNodes.get -> int
+*REMOVED*AiDotNet.VisionLanguage.ThreeD.ThreeDGraphLLMOptions.MaxGraphNodes.set -> void
+*REMOVED*AiDotNet.VisionLanguage.ThreeD.ThreeDLLMOptions.NumViews.get -> int
+*REMOVED*AiDotNet.VisionLanguage.ThreeD.ThreeDLLMOptions.NumViews.set -> void
+*REMOVED*override AiDotNet.VisionLanguage.Proprietary.ClaudeVision<T>.Dispose(bool disposing) -> void
+*REMOVED*override AiDotNet.VisionLanguage.Proprietary.ClaudeVision<T>.GetModelMetadata() -> AiDotNet.Models.ModelMetadata<T>!
+*REMOVED*override AiDotNet.VisionLanguage.Proprietary.ClaudeVision<T>.InitializeLayers() -> void
+*REMOVED*override AiDotNet.VisionLanguage.Proprietary.ClaudeVision<T>.PostprocessOutput(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! output) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*override AiDotNet.VisionLanguage.Proprietary.ClaudeVision<T>.PredictCore(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*override AiDotNet.VisionLanguage.Proprietary.ClaudeVision<T>.PreprocessImage(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! image) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*override AiDotNet.VisionLanguage.Proprietary.ClaudeVision<T>.RegisterGeneratedState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
+*REMOVED*override AiDotNet.VisionLanguage.Proprietary.ClaudeVision<T>.SupportsParameterMutation.get -> bool
+*REMOVED*override AiDotNet.VisionLanguage.Proprietary.ClaudeVision<T>.ThrowIfCannotTrain() -> void
+*REMOVED*override AiDotNet.VisionLanguage.Proprietary.ClaudeVision<T>.TrainingOptimizer.get -> AiDotNet.Interfaces.IGradientBasedOptimizer<T, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>?
+*REMOVED*override AiDotNet.VisionLanguage.Proprietary.ClaudeVision<T>.TrainingUnavailableReason.get -> string?
+*REMOVED*override AiDotNet.VisionLanguage.Proprietary.GeminiVision<T>.Dispose(bool disposing) -> void
+*REMOVED*override AiDotNet.VisionLanguage.Proprietary.GeminiVision<T>.GetModelMetadata() -> AiDotNet.Models.ModelMetadata<T>!
+*REMOVED*override AiDotNet.VisionLanguage.Proprietary.GeminiVision<T>.InitializeLayers() -> void
+*REMOVED*override AiDotNet.VisionLanguage.Proprietary.GeminiVision<T>.PostprocessOutput(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! output) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*override AiDotNet.VisionLanguage.Proprietary.GeminiVision<T>.PredictCore(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*override AiDotNet.VisionLanguage.Proprietary.GeminiVision<T>.PreprocessImage(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! image) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*override AiDotNet.VisionLanguage.Proprietary.GeminiVision<T>.RegisterGeneratedState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
+*REMOVED*override AiDotNet.VisionLanguage.Proprietary.GeminiVision<T>.SupportsParameterMutation.get -> bool
+*REMOVED*override AiDotNet.VisionLanguage.Proprietary.GeminiVision<T>.ThrowIfCannotTrain() -> void
+*REMOVED*override AiDotNet.VisionLanguage.Proprietary.GeminiVision<T>.TrainingOptimizer.get -> AiDotNet.Interfaces.IGradientBasedOptimizer<T, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>?
+*REMOVED*override AiDotNet.VisionLanguage.Proprietary.GeminiVision<T>.TrainingUnavailableReason.get -> string?
+*REMOVED*override AiDotNet.VisionLanguage.Proprietary.GrokVision<T>.Dispose(bool disposing) -> void
+*REMOVED*override AiDotNet.VisionLanguage.Proprietary.GrokVision<T>.EstimateStructuralParameterCount() -> long
+*REMOVED*override AiDotNet.VisionLanguage.Proprietary.GrokVision<T>.GetModelMetadata() -> AiDotNet.Models.ModelMetadata<T>!
+*REMOVED*override AiDotNet.VisionLanguage.Proprietary.GrokVision<T>.InitializeLayers() -> void
+*REMOVED*override AiDotNet.VisionLanguage.Proprietary.GrokVision<T>.PostprocessOutput(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! output) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*override AiDotNet.VisionLanguage.Proprietary.GrokVision<T>.PredictCore(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*override AiDotNet.VisionLanguage.Proprietary.GrokVision<T>.PreprocessImage(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! image) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*override AiDotNet.VisionLanguage.Proprietary.GrokVision<T>.RegisterGeneratedState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
+*REMOVED*override AiDotNet.VisionLanguage.Proprietary.GrokVision<T>.SupportsParameterMutation.get -> bool
+*REMOVED*override AiDotNet.VisionLanguage.Proprietary.GrokVision<T>.ThrowIfCannotTrain() -> void
+*REMOVED*override AiDotNet.VisionLanguage.Proprietary.GrokVision<T>.TrainingOptimizer.get -> AiDotNet.Interfaces.IGradientBasedOptimizer<T, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>?
+*REMOVED*override AiDotNet.VisionLanguage.Proprietary.GrokVision<T>.TrainingUnavailableReason.get -> string?
 *REMOVED*AiDotNet.Models.Options.GANDALFOptions<T>.NumInternalNodes.get -> int
 *REMOVED*AiDotNet.Models.Options.GANDALFOptions<T>.NumLeaves.get -> int
 *REMOVED*AiDotNet.Models.Options.TabNetOptions<T>.HiddenDimension.get -> int
@@ -4619,20 +4734,6 @@ AiDotNet.SpeechRecognition.LLMIntegrated.SeedASROptions.Vocabulary.get -> string
 AiDotNet.TextToSpeech.Classic.ProDiffOptions.TeacherDiffusionSteps.get -> int
 AiDotNet.TextToSpeech.Classic.ProDiffOptions.TeacherDiffusionSteps.set -> void
 AiDotNet.TextToSpeech.Classic.ProDiffOptions.CosineScheduleOffset.get -> double
-AiDotNet.TextToSpeech.Classic.ProDiffRecipe
-AiDotNet.TextToSpeech.Classic.ProDiffRecipe.Released = 0 -> AiDotNet.TextToSpeech.Classic.ProDiffRecipe
-AiDotNet.TextToSpeech.Classic.ProDiffRecipe.Paper = 1 -> AiDotNet.TextToSpeech.Classic.ProDiffRecipe
-AiDotNet.TextToSpeech.Classic.ProDiffNoiseSchedule
-AiDotNet.TextToSpeech.Classic.ProDiffNoiseSchedule.VpSde = 0 -> AiDotNet.TextToSpeech.Classic.ProDiffNoiseSchedule
-AiDotNet.TextToSpeech.Classic.ProDiffNoiseSchedule.Cosine = 1 -> AiDotNet.TextToSpeech.Classic.ProDiffNoiseSchedule
-AiDotNet.TextToSpeech.Classic.ProDiffOptions.Recipe.get -> AiDotNet.TextToSpeech.Classic.ProDiffRecipe
-AiDotNet.TextToSpeech.Classic.ProDiffOptions.Recipe.set -> void
-AiDotNet.TextToSpeech.Classic.ProDiffOptions.NoiseSchedule.get -> AiDotNet.TextToSpeech.Classic.ProDiffNoiseSchedule
-AiDotNet.TextToSpeech.Classic.ProDiffOptions.NoiseSchedule.set -> void
-AiDotNet.TextToSpeech.Classic.ProDiffOptions.MinBeta.get -> double
-AiDotNet.TextToSpeech.Classic.ProDiffOptions.MinBeta.set -> void
-AiDotNet.TextToSpeech.Classic.ProDiffOptions.MaxBeta.get -> double
-AiDotNet.TextToSpeech.Classic.ProDiffOptions.MaxBeta.set -> void
 AiDotNet.TextToSpeech.Classic.ProDiffOptions.CosineScheduleOffset.set -> void
 AiDotNet.TextToSpeech.Classic.ProDiffOptions.PrenetLayers.get -> int
 AiDotNet.TextToSpeech.Classic.ProDiffOptions.PrenetLayers.set -> void
@@ -31386,171 +31487,6 @@ AiDotNet.Audio.Classification.PANNsOptions.TimeMaskWidth.set -> void
 *REMOVED*AiDotNet.Audio.MusicAnalysis.CREPEOptions.HopLength.set -> void
 *REMOVED*AiDotNet.Audio.Foundations.Data2Vec2Options.SampleRate.get -> int
 *REMOVED*AiDotNet.Audio.Foundations.Data2Vec2Options.SampleRate.set -> void
-AiDotNet.TextToSpeech.Classic.GradTTSOptions.MelMaxFrequency.get -> double
-AiDotNet.TextToSpeech.Classic.GradTTSOptions.MelMaxFrequency.set -> void
-AiDotNet.TextToSpeech.Classic.GradTTSOptions.MelMinFrequency.get -> double
-AiDotNet.TextToSpeech.Classic.GradTTSOptions.MelMinFrequency.set -> void
-AiDotNet.TextToSpeech.Classic.NonAttentiveTacotronOptions.MelLogOffset.get -> double
-AiDotNet.TextToSpeech.Classic.NonAttentiveTacotronOptions.MelLogOffset.set -> void
-AiDotNet.TextToSpeech.Classic.NonAttentiveTacotronOptions.MelMaxFrequency.get -> double
-AiDotNet.TextToSpeech.Classic.NonAttentiveTacotronOptions.MelMaxFrequency.set -> void
-AiDotNet.TextToSpeech.Classic.NonAttentiveTacotronOptions.MelMinFrequency.get -> double
-AiDotNet.TextToSpeech.Classic.NonAttentiveTacotronOptions.MelMinFrequency.set -> void
-AiDotNet.TextToSpeech.FlowDiffusion.CoMoSpeechOptions.MelMaxFrequency.get -> double
-AiDotNet.TextToSpeech.FlowDiffusion.CoMoSpeechOptions.MelMaxFrequency.set -> void
-AiDotNet.TextToSpeech.FlowDiffusion.CoMoSpeechOptions.MelMinFrequency.get -> double
-AiDotNet.TextToSpeech.FlowDiffusion.CoMoSpeechOptions.MelMinFrequency.set -> void
-AiDotNet.TextToSpeech.FlowDiffusion.E2TTSOptions.MelSpectrogramType.get -> AiDotNet.TextToSpeech.FlowDiffusion.MelSpectrogramType
-AiDotNet.TextToSpeech.FlowDiffusion.E2TTSOptions.MelSpectrogramType.set -> void
-AiDotNet.TextToSpeech.FlowDiffusion.F5TTSOptions.MelSpectrogramType.get -> AiDotNet.TextToSpeech.FlowDiffusion.MelSpectrogramType
-AiDotNet.TextToSpeech.FlowDiffusion.F5TTSOptions.MelSpectrogramType.set -> void
-AiDotNet.TextToSpeech.FlowDiffusion.MatchaTTSOptions.MelMaxFrequency.get -> double
-AiDotNet.TextToSpeech.FlowDiffusion.MatchaTTSOptions.MelMaxFrequency.set -> void
-AiDotNet.TextToSpeech.FlowDiffusion.MatchaTTSOptions.MelMinFrequency.get -> double
-AiDotNet.TextToSpeech.FlowDiffusion.MatchaTTSOptions.MelMinFrequency.set -> void
-AiDotNet.TextToSpeech.FlowDiffusion.MelSpectrogramType
-AiDotNet.TextToSpeech.FlowDiffusion.MelSpectrogramType.BigVgan = 1 -> AiDotNet.TextToSpeech.FlowDiffusion.MelSpectrogramType
-AiDotNet.TextToSpeech.FlowDiffusion.MelSpectrogramType.Vocos = 0 -> AiDotNet.TextToSpeech.FlowDiffusion.MelSpectrogramType
-AiDotNet.TextToSpeech.StyleEmotion.StyleTTSOptions.WavePadding.get -> int
-AiDotNet.TextToSpeech.StyleEmotion.StyleTTSOptions.WavePadding.set -> void
-AiDotNet.TextToSpeech.StyleEmotion.StyleTtsBaseOptions.MelFilterSampleRate.get -> int
-AiDotNet.TextToSpeech.StyleEmotion.StyleTtsBaseOptions.MelFilterSampleRate.set -> void
-override AiDotNet.TextToSpeech.Classic.GradTTS<T>.TargetFftSize.get -> int
-override AiDotNet.TextToSpeech.FlowDiffusion.CoMoSpeech<T>.TargetFftSize.get -> int
-override AiDotNet.TextToSpeech.FlowDiffusion.MatchaTTS<T>.TargetFftSize.get -> int
-override AiDotNet.TextToSpeech.FlowDiffusion.F5TTS<T>.TargetFftSize.get -> int
-override AiDotNet.TextToSpeech.FlowDiffusion.E2TTS<T>.TargetFftSize.get -> int
-override AiDotNet.TextToSpeech.Classic.ProDiff<T>.Deserialize(System.IO.Stream! source) -> void
-override AiDotNet.TextToSpeech.CodecBased.BarkModel<T>.Deserialize(System.IO.Stream! source) -> void
-AiDotNet.TextToSpeech.Classic.SpeedySpeechOptions.PhonemeLocalPositions.get -> bool
-AiDotNet.TextToSpeech.Classic.SpeedySpeechOptions.PhonemeLocalPositions.set -> void
-AiDotNet.TextToSpeech.Classic.SpeedySpeechOptions.PlateauFactor.get -> double
-AiDotNet.TextToSpeech.Classic.SpeedySpeechOptions.PlateauFactor.set -> void
-AiDotNet.TextToSpeech.Classic.SpeedySpeechOptions.PlateauPatience.get -> int
-AiDotNet.TextToSpeech.Classic.SpeedySpeechOptions.PlateauPatience.set -> void
-AiDotNet.TextToSpeech.Classic.SpeedySpeech<T>.EndEpoch(double validationLoss) -> void
-AiDotNet.TextToSpeech.CodecBased.TortoiseTTSOptions.ClvpBatchSize.get -> int
-AiDotNet.TextToSpeech.CodecBased.TortoiseTTSOptions.ClvpBatchSize.set -> void
-AiDotNet.TextToSpeech.CodecBased.CosyVoice2Options.MelMaxFrequency.get -> double
-AiDotNet.TextToSpeech.CodecBased.CosyVoice2Options.MelMaxFrequency.set -> void
-AiDotNet.TextToSpeech.FlowDiffusion.DiTToTTSOptions.MelMaxFrequency.get -> double
-AiDotNet.TextToSpeech.FlowDiffusion.DiTToTTSOptions.MelMaxFrequency.set -> void
-override AiDotNet.TextToSpeech.CodecBased.CosyVoice2<T>.MelMaximumFrequency.get -> double
-override AiDotNet.ComputerVision.Segmentation.Semantic.DiffCut<T>.OnMutableConstructorConfigurationRestored() -> void
-override AiDotNet.ComputerVision.Segmentation.Semantic.DiffSeg<T>.OnMutableConstructorConfigurationRestored() -> void
-*REMOVED*static AiDotNet.Helpers.LayerHelper<T>.ComputeProprietaryAPIEncoderBoundary(int numVisionLayers, double dropoutRate) -> int
-*REMOVED*static AiDotNet.Helpers.LayerHelper<T>.CreateDefaultProprietaryAPILayers(int visionDim = 768, int decoderDim = 768, int numVisionLayers = 6, int numDecoderLayers = 4, int numHeads = 12, double dropoutRate = 0.1) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
-*REMOVED*AiDotNet.VisionLanguage.Interfaces.IProprietaryVLM<T>
-*REMOVED*AiDotNet.VisionLanguage.Interfaces.IProprietaryVLM<T>.Chat(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! image, string! prompt) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
-*REMOVED*AiDotNet.VisionLanguage.Interfaces.IProprietaryVLM<T>.LanguageModelName.get -> string!
-*REMOVED*AiDotNet.VisionLanguage.Interfaces.IProprietaryVLM<T>.Provider.get -> string!
-*REMOVED*AiDotNet.VisionLanguage.Proprietary.ClaudeVision<T>
-*REMOVED*AiDotNet.VisionLanguage.Proprietary.ClaudeVision<T>.Chat(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! image, string! prompt) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
-*REMOVED*AiDotNet.VisionLanguage.Proprietary.ClaudeVision<T>.ClaudeVision(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, AiDotNet.VisionLanguage.Proprietary.ClaudeVisionOptions? options = null, AiDotNet.Interfaces.IGradientBasedOptimizer<T, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>? optimizer = null) -> void
-*REMOVED*AiDotNet.VisionLanguage.Proprietary.ClaudeVision<T>.ClaudeVision(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, string! modelPath, AiDotNet.VisionLanguage.Proprietary.ClaudeVisionOptions? options = null) -> void
-*REMOVED*AiDotNet.VisionLanguage.Proprietary.ClaudeVision<T>.DecoderEmbeddingDim.get -> int
-*REMOVED*AiDotNet.VisionLanguage.Proprietary.ClaudeVision<T>.EmbeddingDimension.get -> int
-*REMOVED*AiDotNet.VisionLanguage.Proprietary.ClaudeVision<T>.EncodeImage(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! image) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
-*REMOVED*AiDotNet.VisionLanguage.Proprietary.ClaudeVision<T>.GenerateFromImage(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! image, string? prompt = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
-*REMOVED*AiDotNet.VisionLanguage.Proprietary.ClaudeVision<T>.LanguageModelName.get -> string!
-*REMOVED*AiDotNet.VisionLanguage.Proprietary.ClaudeVision<T>.MaxGenerationLength.get -> int
-*REMOVED*AiDotNet.VisionLanguage.Proprietary.ClaudeVision<T>.Provider.get -> string!
-*REMOVED*AiDotNet.VisionLanguage.Proprietary.ClaudeVisionOptions
-*REMOVED*AiDotNet.VisionLanguage.Proprietary.ClaudeVisionOptions.ClaudeVisionOptions() -> void
-*REMOVED*AiDotNet.VisionLanguage.Proprietary.ClaudeVisionOptions.ClaudeVisionOptions(AiDotNet.VisionLanguage.Proprietary.ClaudeVisionOptions! other) -> void
-*REMOVED*AiDotNet.VisionLanguage.Proprietary.ClaudeVisionOptions.ExtendedThinking.get -> bool
-*REMOVED*AiDotNet.VisionLanguage.Proprietary.ClaudeVisionOptions.ExtendedThinking.set -> void
-*REMOVED*AiDotNet.VisionLanguage.Proprietary.GeminiVision<T>
-*REMOVED*AiDotNet.VisionLanguage.Proprietary.GeminiVision<T>.Chat(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! image, string! prompt) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
-*REMOVED*AiDotNet.VisionLanguage.Proprietary.GeminiVision<T>.DecoderEmbeddingDim.get -> int
-*REMOVED*AiDotNet.VisionLanguage.Proprietary.GeminiVision<T>.EmbeddingDimension.get -> int
-*REMOVED*AiDotNet.VisionLanguage.Proprietary.GeminiVision<T>.EncodeImage(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! image) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
-*REMOVED*AiDotNet.VisionLanguage.Proprietary.GeminiVision<T>.GeminiVision(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, AiDotNet.VisionLanguage.Proprietary.GeminiVisionOptions? options = null, AiDotNet.Interfaces.IGradientBasedOptimizer<T, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>? optimizer = null) -> void
-*REMOVED*AiDotNet.VisionLanguage.Proprietary.GeminiVision<T>.GeminiVision(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, string! modelPath, AiDotNet.VisionLanguage.Proprietary.GeminiVisionOptions? options = null) -> void
-*REMOVED*AiDotNet.VisionLanguage.Proprietary.GeminiVision<T>.GenerateFromImage(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! image, string? prompt = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
-*REMOVED*AiDotNet.VisionLanguage.Proprietary.GeminiVision<T>.LanguageModelName.get -> string!
-*REMOVED*AiDotNet.VisionLanguage.Proprietary.GeminiVision<T>.MaxGenerationLength.get -> int
-*REMOVED*AiDotNet.VisionLanguage.Proprietary.GeminiVision<T>.Provider.get -> string!
-*REMOVED*AiDotNet.VisionLanguage.Proprietary.GeminiVisionOptions
-*REMOVED*AiDotNet.VisionLanguage.Proprietary.GeminiVisionOptions.GeminiVisionOptions() -> void
-*REMOVED*AiDotNet.VisionLanguage.Proprietary.GeminiVisionOptions.GeminiVisionOptions(AiDotNet.VisionLanguage.Proprietary.GeminiVisionOptions! other) -> void
-*REMOVED*AiDotNet.VisionLanguage.Proprietary.GeminiVisionOptions.MaxContextTokens.get -> int
-*REMOVED*AiDotNet.VisionLanguage.Proprietary.GeminiVisionOptions.MaxContextTokens.set -> void
-*REMOVED*AiDotNet.VisionLanguage.Proprietary.GeminiVisionOptions.NumExperts.get -> int
-*REMOVED*AiDotNet.VisionLanguage.Proprietary.GeminiVisionOptions.NumExperts.set -> void
-*REMOVED*AiDotNet.VisionLanguage.Proprietary.GrokVision<T>
-*REMOVED*AiDotNet.VisionLanguage.Proprietary.GrokVision<T>.Chat(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! image, string! prompt) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
-*REMOVED*AiDotNet.VisionLanguage.Proprietary.GrokVision<T>.DecoderEmbeddingDim.get -> int
-*REMOVED*AiDotNet.VisionLanguage.Proprietary.GrokVision<T>.EmbeddingDimension.get -> int
-*REMOVED*AiDotNet.VisionLanguage.Proprietary.GrokVision<T>.EncodeImage(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! image) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
-*REMOVED*AiDotNet.VisionLanguage.Proprietary.GrokVision<T>.GenerateFromImage(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! image, string? prompt = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
-*REMOVED*AiDotNet.VisionLanguage.Proprietary.GrokVision<T>.GrokVision(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, AiDotNet.VisionLanguage.Proprietary.GrokVisionOptions? options = null, AiDotNet.Interfaces.IGradientBasedOptimizer<T, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>? optimizer = null) -> void
-*REMOVED*AiDotNet.VisionLanguage.Proprietary.GrokVision<T>.GrokVision(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, string! modelPath, AiDotNet.VisionLanguage.Proprietary.GrokVisionOptions? options = null) -> void
-*REMOVED*AiDotNet.VisionLanguage.Proprietary.GrokVision<T>.LanguageModelName.get -> string!
-*REMOVED*AiDotNet.VisionLanguage.Proprietary.GrokVision<T>.MaxGenerationLength.get -> int
-*REMOVED*AiDotNet.VisionLanguage.Proprietary.GrokVision<T>.Provider.get -> string!
-*REMOVED*AiDotNet.VisionLanguage.Proprietary.GrokVisionOptions
-*REMOVED*AiDotNet.VisionLanguage.Proprietary.GrokVisionOptions.GrokVisionOptions() -> void
-*REMOVED*AiDotNet.VisionLanguage.Proprietary.GrokVisionOptions.GrokVisionOptions(AiDotNet.VisionLanguage.Proprietary.GrokVisionOptions! other) -> void
-*REMOVED*AiDotNet.VisionLanguage.Proprietary.GrokVisionOptions.RealTimeAccess.get -> bool
-*REMOVED*AiDotNet.VisionLanguage.Proprietary.GrokVisionOptions.RealTimeAccess.set -> void
-*REMOVED*AiDotNet.VisionLanguage.Proprietary.ProprietaryVLMOptions
-*REMOVED*AiDotNet.VisionLanguage.Proprietary.ProprietaryVLMOptions.LanguageModelName.get -> string!
-*REMOVED*AiDotNet.VisionLanguage.Proprietary.ProprietaryVLMOptions.LanguageModelName.set -> void
-*REMOVED*AiDotNet.VisionLanguage.Proprietary.ProprietaryVLMOptions.MaxContextLength.get -> int
-*REMOVED*AiDotNet.VisionLanguage.Proprietary.ProprietaryVLMOptions.MaxContextLength.set -> void
-*REMOVED*AiDotNet.VisionLanguage.Proprietary.ProprietaryVLMOptions.ProprietaryVLMOptions() -> void
-*REMOVED*AiDotNet.VisionLanguage.Proprietary.ProprietaryVLMOptions.ProprietaryVLMOptions(AiDotNet.VisionLanguage.Proprietary.ProprietaryVLMOptions! other) -> void
-*REMOVED*AiDotNet.VisionLanguage.Proprietary.ProprietaryVLMOptions.Provider.get -> string!
-*REMOVED*AiDotNet.VisionLanguage.Proprietary.ProprietaryVLMOptions.Provider.set -> void
-*REMOVED*AiDotNet.VisionLanguage.Reasoning.ReasoningVLMOptions.MaxReasoningTokens.get -> int
-*REMOVED*AiDotNet.VisionLanguage.Reasoning.ReasoningVLMOptions.MaxReasoningTokens.set -> void
-*REMOVED*AiDotNet.VisionLanguage.Robotics.PiZeroOptions.NumFlowSteps.get -> int
-*REMOVED*AiDotNet.VisionLanguage.Robotics.PiZeroOptions.NumFlowSteps.set -> void
-*REMOVED*AiDotNet.VisionLanguage.Robotics.ThreeDVLAOptions.WorldModelDim.get -> int
-*REMOVED*AiDotNet.VisionLanguage.Robotics.ThreeDVLAOptions.WorldModelDim.set -> void
-*REMOVED*AiDotNet.VisionLanguage.Robotics.VisionLanguageActionOptions.ObservationHistory.get -> int
-*REMOVED*AiDotNet.VisionLanguage.Robotics.VisionLanguageActionOptions.ObservationHistory.set -> void
-*REMOVED*AiDotNet.VisionLanguage.ThreeD.SceneLLMOptions.VoxelResolution.get -> int
-*REMOVED*AiDotNet.VisionLanguage.ThreeD.SceneLLMOptions.VoxelResolution.set -> void
-*REMOVED*AiDotNet.VisionLanguage.ThreeD.ThreeDGraphLLMOptions.MaxGraphNodes.get -> int
-*REMOVED*AiDotNet.VisionLanguage.ThreeD.ThreeDGraphLLMOptions.MaxGraphNodes.set -> void
-*REMOVED*AiDotNet.VisionLanguage.ThreeD.ThreeDLLMOptions.NumViews.get -> int
-*REMOVED*AiDotNet.VisionLanguage.ThreeD.ThreeDLLMOptions.NumViews.set -> void
-*REMOVED*override AiDotNet.VisionLanguage.Proprietary.ClaudeVision<T>.Dispose(bool disposing) -> void
-*REMOVED*override AiDotNet.VisionLanguage.Proprietary.ClaudeVision<T>.GetModelMetadata() -> AiDotNet.Models.ModelMetadata<T>!
-*REMOVED*override AiDotNet.VisionLanguage.Proprietary.ClaudeVision<T>.InitializeLayers() -> void
-*REMOVED*override AiDotNet.VisionLanguage.Proprietary.ClaudeVision<T>.PostprocessOutput(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! output) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
-*REMOVED*override AiDotNet.VisionLanguage.Proprietary.ClaudeVision<T>.PredictCore(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
-*REMOVED*override AiDotNet.VisionLanguage.Proprietary.ClaudeVision<T>.PreprocessImage(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! image) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
-*REMOVED*override AiDotNet.VisionLanguage.Proprietary.ClaudeVision<T>.RegisterGeneratedState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
-*REMOVED*override AiDotNet.VisionLanguage.Proprietary.ClaudeVision<T>.SupportsParameterMutation.get -> bool
-*REMOVED*override AiDotNet.VisionLanguage.Proprietary.ClaudeVision<T>.ThrowIfCannotTrain() -> void
-*REMOVED*override AiDotNet.VisionLanguage.Proprietary.ClaudeVision<T>.TrainingOptimizer.get -> AiDotNet.Interfaces.IGradientBasedOptimizer<T, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>?
-*REMOVED*override AiDotNet.VisionLanguage.Proprietary.ClaudeVision<T>.TrainingUnavailableReason.get -> string?
-*REMOVED*override AiDotNet.VisionLanguage.Proprietary.GeminiVision<T>.Dispose(bool disposing) -> void
-*REMOVED*override AiDotNet.VisionLanguage.Proprietary.GeminiVision<T>.GetModelMetadata() -> AiDotNet.Models.ModelMetadata<T>!
-*REMOVED*override AiDotNet.VisionLanguage.Proprietary.GeminiVision<T>.InitializeLayers() -> void
-*REMOVED*override AiDotNet.VisionLanguage.Proprietary.GeminiVision<T>.PostprocessOutput(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! output) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
-*REMOVED*override AiDotNet.VisionLanguage.Proprietary.GeminiVision<T>.PredictCore(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
-*REMOVED*override AiDotNet.VisionLanguage.Proprietary.GeminiVision<T>.PreprocessImage(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! image) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
-*REMOVED*override AiDotNet.VisionLanguage.Proprietary.GeminiVision<T>.RegisterGeneratedState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
-*REMOVED*override AiDotNet.VisionLanguage.Proprietary.GeminiVision<T>.SupportsParameterMutation.get -> bool
-*REMOVED*override AiDotNet.VisionLanguage.Proprietary.GeminiVision<T>.ThrowIfCannotTrain() -> void
-*REMOVED*override AiDotNet.VisionLanguage.Proprietary.GeminiVision<T>.TrainingOptimizer.get -> AiDotNet.Interfaces.IGradientBasedOptimizer<T, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>?
-*REMOVED*override AiDotNet.VisionLanguage.Proprietary.GeminiVision<T>.TrainingUnavailableReason.get -> string?
-*REMOVED*override AiDotNet.VisionLanguage.Proprietary.GrokVision<T>.Dispose(bool disposing) -> void
-*REMOVED*override AiDotNet.VisionLanguage.Proprietary.GrokVision<T>.EstimateStructuralParameterCount() -> long
-*REMOVED*override AiDotNet.VisionLanguage.Proprietary.GrokVision<T>.GetModelMetadata() -> AiDotNet.Models.ModelMetadata<T>!
-*REMOVED*override AiDotNet.VisionLanguage.Proprietary.GrokVision<T>.InitializeLayers() -> void
-*REMOVED*override AiDotNet.VisionLanguage.Proprietary.GrokVision<T>.PostprocessOutput(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! output) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
-*REMOVED*override AiDotNet.VisionLanguage.Proprietary.GrokVision<T>.PredictCore(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
-*REMOVED*override AiDotNet.VisionLanguage.Proprietary.GrokVision<T>.PreprocessImage(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! image) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
-*REMOVED*override AiDotNet.VisionLanguage.Proprietary.GrokVision<T>.RegisterGeneratedState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
-*REMOVED*override AiDotNet.VisionLanguage.Proprietary.GrokVision<T>.SupportsParameterMutation.get -> bool
-*REMOVED*override AiDotNet.VisionLanguage.Proprietary.GrokVision<T>.ThrowIfCannotTrain() -> void
-*REMOVED*override AiDotNet.VisionLanguage.Proprietary.GrokVision<T>.TrainingOptimizer.get -> AiDotNet.Interfaces.IGradientBasedOptimizer<T, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>?
-*REMOVED*override AiDotNet.VisionLanguage.Proprietary.GrokVision<T>.TrainingUnavailableReason.get -> string?
 *REMOVED*AiDotNet.Diffusion.Conditioning.CLIPTextConditioner<T>.CLIPTextConditioner(AiDotNet.Tokenization.Interfaces.ITokenizer! tokenizer, AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>? architecture = null, AiDotNet.Diffusion.Conditioning.CLIPTextConditionerOptions? options = null) -> void
 *REMOVED*AiDotNet.Diffusion.Conditioning.DistilledT5TextConditioner<T>.DistilledT5TextConditioner(AiDotNet.Tokenization.Interfaces.ITokenizer! tokenizer, AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>? architecture = null, AiDotNet.Diffusion.Conditioning.DistilledT5TextConditionerOptions? options = null) -> void
 *REMOVED*AiDotNet.Diffusion.Conditioning.SigLIP2TextConditioner<T>.SigLIP2TextConditioner(AiDotNet.Tokenization.Interfaces.ITokenizer! tokenizer, AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>? architecture = null, AiDotNet.Diffusion.Conditioning.SigLIP2TextConditionerOptions? options = null) -> void
@@ -32103,3 +32039,71 @@ override AiDotNet.Diffusion.TextToImage.StableCascadeModel<T>.PublishedInference
 override AiDotNet.Diffusion.TextToImage.StableDiffusion35Model<T>.PublishedInferenceSteps.get -> int
 override AiDotNet.Diffusion.TextToImage.StableDiffusion3Model<T>.PublishedInferenceSteps.get -> int
 override AiDotNet.Diffusion.Video.LuminaT2XModel<T>.PublishedInferenceSteps.get -> int
+AiDotNet.Clustering.Options.ClusteringOptions<T>.SaveTrainingRows.get -> bool
+AiDotNet.Clustering.Options.ClusteringOptions<T>.SaveTrainingRows.set -> void
+AiDotNet.Models.Options.ModelSaveOptions.MaxRowsForDynamicTimeWarping.get -> int
+AiDotNet.Models.Options.ModelSaveOptions.MaxRowsForDynamicTimeWarping.set -> void
+AiDotNet.TextToSpeech.Classic.ProDiffRecipe
+AiDotNet.TextToSpeech.Classic.ProDiffRecipe.Released = 0 -> AiDotNet.TextToSpeech.Classic.ProDiffRecipe
+AiDotNet.TextToSpeech.Classic.ProDiffRecipe.Paper = 1 -> AiDotNet.TextToSpeech.Classic.ProDiffRecipe
+AiDotNet.TextToSpeech.Classic.ProDiffNoiseSchedule
+AiDotNet.TextToSpeech.Classic.ProDiffNoiseSchedule.VpSde = 0 -> AiDotNet.TextToSpeech.Classic.ProDiffNoiseSchedule
+AiDotNet.TextToSpeech.Classic.ProDiffNoiseSchedule.Cosine = 1 -> AiDotNet.TextToSpeech.Classic.ProDiffNoiseSchedule
+AiDotNet.TextToSpeech.Classic.ProDiffOptions.Recipe.get -> AiDotNet.TextToSpeech.Classic.ProDiffRecipe
+AiDotNet.TextToSpeech.Classic.ProDiffOptions.Recipe.set -> void
+AiDotNet.TextToSpeech.Classic.ProDiffOptions.NoiseSchedule.get -> AiDotNet.TextToSpeech.Classic.ProDiffNoiseSchedule
+AiDotNet.TextToSpeech.Classic.ProDiffOptions.NoiseSchedule.set -> void
+AiDotNet.TextToSpeech.Classic.ProDiffOptions.MinBeta.get -> double
+AiDotNet.TextToSpeech.Classic.ProDiffOptions.MinBeta.set -> void
+AiDotNet.TextToSpeech.Classic.ProDiffOptions.MaxBeta.get -> double
+AiDotNet.TextToSpeech.Classic.ProDiffOptions.MaxBeta.set -> void
+AiDotNet.TextToSpeech.Classic.GradTTSOptions.MelMaxFrequency.get -> double
+AiDotNet.TextToSpeech.Classic.GradTTSOptions.MelMaxFrequency.set -> void
+AiDotNet.TextToSpeech.Classic.GradTTSOptions.MelMinFrequency.get -> double
+AiDotNet.TextToSpeech.Classic.GradTTSOptions.MelMinFrequency.set -> void
+AiDotNet.TextToSpeech.Classic.NonAttentiveTacotronOptions.MelLogOffset.get -> double
+AiDotNet.TextToSpeech.Classic.NonAttentiveTacotronOptions.MelLogOffset.set -> void
+AiDotNet.TextToSpeech.Classic.NonAttentiveTacotronOptions.MelMaxFrequency.get -> double
+AiDotNet.TextToSpeech.Classic.NonAttentiveTacotronOptions.MelMaxFrequency.set -> void
+AiDotNet.TextToSpeech.Classic.NonAttentiveTacotronOptions.MelMinFrequency.get -> double
+AiDotNet.TextToSpeech.Classic.NonAttentiveTacotronOptions.MelMinFrequency.set -> void
+AiDotNet.TextToSpeech.FlowDiffusion.CoMoSpeechOptions.MelMaxFrequency.get -> double
+AiDotNet.TextToSpeech.FlowDiffusion.CoMoSpeechOptions.MelMaxFrequency.set -> void
+AiDotNet.TextToSpeech.FlowDiffusion.CoMoSpeechOptions.MelMinFrequency.get -> double
+AiDotNet.TextToSpeech.FlowDiffusion.CoMoSpeechOptions.MelMinFrequency.set -> void
+AiDotNet.TextToSpeech.FlowDiffusion.E2TTSOptions.MelSpectrogramType.get -> AiDotNet.TextToSpeech.FlowDiffusion.MelSpectrogramType
+AiDotNet.TextToSpeech.FlowDiffusion.E2TTSOptions.MelSpectrogramType.set -> void
+AiDotNet.TextToSpeech.FlowDiffusion.F5TTSOptions.MelSpectrogramType.get -> AiDotNet.TextToSpeech.FlowDiffusion.MelSpectrogramType
+AiDotNet.TextToSpeech.FlowDiffusion.F5TTSOptions.MelSpectrogramType.set -> void
+AiDotNet.TextToSpeech.FlowDiffusion.MatchaTTSOptions.MelMaxFrequency.get -> double
+AiDotNet.TextToSpeech.FlowDiffusion.MatchaTTSOptions.MelMaxFrequency.set -> void
+AiDotNet.TextToSpeech.FlowDiffusion.MatchaTTSOptions.MelMinFrequency.get -> double
+AiDotNet.TextToSpeech.FlowDiffusion.MatchaTTSOptions.MelMinFrequency.set -> void
+AiDotNet.TextToSpeech.FlowDiffusion.MelSpectrogramType
+AiDotNet.TextToSpeech.FlowDiffusion.MelSpectrogramType.BigVgan = 1 -> AiDotNet.TextToSpeech.FlowDiffusion.MelSpectrogramType
+AiDotNet.TextToSpeech.FlowDiffusion.MelSpectrogramType.Vocos = 0 -> AiDotNet.TextToSpeech.FlowDiffusion.MelSpectrogramType
+AiDotNet.TextToSpeech.StyleEmotion.StyleTTSOptions.WavePadding.get -> int
+AiDotNet.TextToSpeech.StyleEmotion.StyleTTSOptions.WavePadding.set -> void
+AiDotNet.TextToSpeech.StyleEmotion.StyleTtsBaseOptions.MelFilterSampleRate.get -> int
+AiDotNet.TextToSpeech.StyleEmotion.StyleTtsBaseOptions.MelFilterSampleRate.set -> void
+override AiDotNet.TextToSpeech.Classic.GradTTS<T>.TargetFftSize.get -> int
+override AiDotNet.TextToSpeech.FlowDiffusion.CoMoSpeech<T>.TargetFftSize.get -> int
+override AiDotNet.TextToSpeech.FlowDiffusion.MatchaTTS<T>.TargetFftSize.get -> int
+override AiDotNet.TextToSpeech.FlowDiffusion.F5TTS<T>.TargetFftSize.get -> int
+override AiDotNet.TextToSpeech.FlowDiffusion.E2TTS<T>.TargetFftSize.get -> int
+override AiDotNet.TextToSpeech.Classic.ProDiff<T>.Deserialize(System.IO.Stream! source) -> void
+override AiDotNet.TextToSpeech.CodecBased.BarkModel<T>.Deserialize(System.IO.Stream! source) -> void
+AiDotNet.TextToSpeech.Classic.SpeedySpeechOptions.PhonemeLocalPositions.get -> bool
+AiDotNet.TextToSpeech.Classic.SpeedySpeechOptions.PhonemeLocalPositions.set -> void
+AiDotNet.TextToSpeech.Classic.SpeedySpeechOptions.PlateauFactor.get -> double
+AiDotNet.TextToSpeech.Classic.SpeedySpeechOptions.PlateauFactor.set -> void
+AiDotNet.TextToSpeech.Classic.SpeedySpeechOptions.PlateauPatience.get -> int
+AiDotNet.TextToSpeech.Classic.SpeedySpeechOptions.PlateauPatience.set -> void
+AiDotNet.TextToSpeech.Classic.SpeedySpeech<T>.EndEpoch(double validationLoss) -> void
+AiDotNet.TextToSpeech.CodecBased.TortoiseTTSOptions.ClvpBatchSize.get -> int
+AiDotNet.TextToSpeech.CodecBased.TortoiseTTSOptions.ClvpBatchSize.set -> void
+AiDotNet.TextToSpeech.CodecBased.CosyVoice2Options.MelMaxFrequency.get -> double
+AiDotNet.TextToSpeech.CodecBased.CosyVoice2Options.MelMaxFrequency.set -> void
+AiDotNet.TextToSpeech.FlowDiffusion.DiTToTTSOptions.MelMaxFrequency.get -> double
+AiDotNet.TextToSpeech.FlowDiffusion.DiTToTTSOptions.MelMaxFrequency.set -> void
+override AiDotNet.TextToSpeech.CodecBased.CosyVoice2<T>.MelMaximumFrequency.get -> double
