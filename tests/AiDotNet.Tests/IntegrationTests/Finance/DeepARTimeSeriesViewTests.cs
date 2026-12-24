@@ -139,7 +139,48 @@ public class DeepARTimeSeriesViewTests
         Assert.Equal(Medians(40, 64, 1), Medians(40, 40, 1));
         Assert.NotEqual(Medians(40, 64, 1), Medians(40, 64, 2));
         Assert.NotEqual(Medians(40, 64, 1), Medians(41, 64, 1));
-        Assert.All(Medians(40, 7, 1), value => Assert.InRange(value, 0, 60));
+    }
+
+    /// <summary>Counts are read raw, so the network's input can be written down here from the table.</summary>
+    [Theory(Timeout = 120000)]
+    [InlineData(64)]
+    [InlineData(7)]
+    public async Task AQuantile_IsTheNetworksForTheSameWindowAgeAndCovariates(int perBatch)
+    {
+        await Task.Yield();
+        const int steps = 2 * Horizon + 1;
+        var counts = new Vector<double>(Enumerable.Range(0, Length).Select(i => Math.Round(8 + 3 * Math.Sin(0.6 * i) + (i % 5 == 0 ? 6 : 0))).ToArray());
+        var network = Network(2, likelihood: "NegativeBinomial");
+        var view = network.AsTimeSeriesModel();
+        var x = Covariates(0, Length + steps);
+        view.Train(Covariates(0, Length), counts);
+        var sampling = new ForecastSamplingOptions { Samples = 40, MaxPathsPerBatch = perBatch, Seed = 3 };
+
+        // Per step the count (0 when unknown), the age and the covariates, standardized over the training rows.
+        double[] Standardized(Func<int, double> value)
+        {
+            double[] trained = Enumerable.Range(0, Length).Select(value).ToArray();
+            double mean = trained.Average(), deviation = Math.Sqrt(trained.Average(v => (v - mean) * (v - mean)));
+            return Enumerable.Range(0, Length + steps).Select(t => (value(t) - mean) / deviation).ToArray();
+        }
+
+        double[][] columns = { Standardized(t => t), Standardized(t => x[t, 0]), Standardized(t => x[t, 1]) };
+        var input = new Tensor<double>(new[] { 1, Lookback + steps, 4 });
+        for (int i = 0; i < Lookback + steps; i++)
+        {
+            int time = Length - Lookback + i;
+            input[0, i, 0] = time < Length ? counts[time] : 0;
+            for (int c = 0; c < 3; c++) input[0, i, c + 1] = columns[c][time];
+        }
+
+        double[] levels = { 0.1, 0.5, 0.9 };
+        double[] expected = network.SampleQuantiles(input, steps, levels, sampling).ToArray();
+
+        var actual = view.ForecastQuantiles(counts, steps, levels, sampling, Covariates(Length, steps));
+
+        Assert.Equal(steps * levels.Length, expected.Length);
+        for (int h = 0; h < steps; h++)
+            for (int q = 0; q < levels.Length; q++) Assert.Equal(expected[h * levels.Length + q], actual[h, q], 9);
     }
 
     [Fact(Timeout = 120000)]

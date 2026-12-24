@@ -99,7 +99,13 @@ public sealed class DeepARForecasterCovariateTests
     {
         using var model = Model(1, 2, true);
 
-        Assert.Equal(model.Forecast(Input(1, 2)).ToArray(), model.Forecast(Input(1, 2, unknown: 1e6)).ToArray());
+        double[] forecast = model.Forecast(Input(1, 2)).ToArray();
+        Assert.Equal(forecast, model.Forecast(Input(1, 2, unknown: 1e6)).ToArray());
+
+        // It does read the series before them.
+        var otherHistory = Input(1, 2);
+        otherHistory[0, Length - 1, 0] += 2;
+        Assert.NotEqual(forecast, model.Forecast(otherHistory).ToArray());
     }
 
     [Fact]

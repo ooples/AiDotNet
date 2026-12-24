@@ -213,6 +213,7 @@ public class ForecasterTimeSeriesViewTests
 
         Assert.NotEqual(before, network.GetParameters().ToArray());
         double[] expected = result.Predict(Times(20, 40)).ToArray();
+        Assert.Equal(40, expected.Length);
         Assert.All(expected, value => Assert.InRange(value, 0, 200));
 
         var loaded = new AiModelBuilder<double, Matrix<double>, Vector<double>>().DeserializeModel(result.Serialize());
