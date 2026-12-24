@@ -112,6 +112,8 @@ public class BayesianRegressionPaperTests
         model.Train(new Matrix<double>(new double[,] { { -1e6, -1e6 }, { 1e6, 1e6 } }),
             new Vector<double>(new[] { -1.0, 1.0 }));
 
+        Close(0.5e-6, model.Coefficients[0], "first duplicate", 1e-12);
+        Close(0.5e-6, model.Coefficients[1], "second duplicate", 1e-12);
         var variances = model.PredictWithUncertainty(new Matrix<double>(new double[,] { { 1, -1 }, { 1, 1 } })).Variance;
         double noise = 1.0 / (model.NoisePrecision ?? double.NaN);
         Close(2.0 + noise, variances[0], "null direction");
