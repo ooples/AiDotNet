@@ -321,6 +321,8 @@ internal sealed class BoostedTreeModel
         if (count <= 0 || count > (reader.BaseStream.Length - reader.BaseStream.Position) / bytesPerNode)
             throw new InvalidDataException("Invalid boosted tree node count.");
         var nodes = new BoostedTree.Node[count];
+        var reached = new bool[count];
+        reached[0] = true;
         for (int i = 0; i < nodes.Length; i++)
         {
             nodes[i] = new BoostedTree.Node
@@ -335,11 +337,14 @@ internal sealed class BoostedTreeModel
                 Rows = reader.ReadInt32(),
             };
             var node = nodes[i];
+            if (!reached[i]) throw new InvalidDataException($"Unreachable boosted tree node {i}.");
             if (node.Feature == -1) continue;
             // The grower writes parents before children. Forward edges rule out every cycle.
             if (node.Feature < 0 || node.Feature >= categories.Length || node.Left <= i || node.Left >= count
-                || node.Right <= i || node.Right >= count || node.Left == node.Right)
+                || node.Right <= i || node.Right >= count || node.Left == node.Right
+                || reached[node.Left] || reached[node.Right])
                 throw new InvalidDataException($"Invalid feature or child reference at boosted tree node {i}.");
+            reached[node.Left] = reached[node.Right] = true;
         }
 
         int setCount = reader.ReadInt32();

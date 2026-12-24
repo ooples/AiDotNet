@@ -69,6 +69,7 @@ internal static class PenalizedNormalEquations
             if (change <= 1e-14 * largest) return b;
         }
 
-        throw new InvalidOperationException($"Coordinate descent failed to converge after {MaxPasses} passes.");
+        throw new InvalidOperationException(
+            $"Coordinate descent did not converge after {MaxPasses} passes. Check for collinear features or increase the L2 penalty.");
     }
 }

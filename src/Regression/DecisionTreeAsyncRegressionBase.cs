@@ -887,6 +887,7 @@ public abstract partial class AsyncDecisionTreeRegressionBase<T> : IRecordsUsedS
         T splitValue = parameters[currentIndex++];
         T prediction = parameters[currentIndex++];
         int kind = NumOps.ToInt32(parameters[currentIndex++]);
+        if (kind is < 0 or > 2) throw new ArgumentException("Unknown tree node type.", nameof(parameters));
         bool isLeaf = kind == 1;
 
         // Create the node

@@ -56,7 +56,8 @@ public partial class HistGradientBoostingRegression<T> : ModelBase<T, Matrix<T>,
     [Scratch]
     private BoostedTreeModel? _model;
 
-    [Scratch] // Persisted alongside the fitted trees in RegisterState.
+    // Prediction must keep using the objective of the successful fit, even when the options change.
+    [Scratch]
     private HistGradientBoostingLoss? _fittedLoss;
 
     /// <summary>Creates the model.</summary>
@@ -81,7 +82,7 @@ public partial class HistGradientBoostingRegression<T> : ModelBase<T, Matrix<T>,
     public override bool SupportsParameterInitialization => false;
 
     // The gamma and Poisson trees add up to the logarithm of the prediction.
-    private bool PredictsLogarithm => (_fittedLoss ?? _options.Loss) is HistGradientBoostingLoss.Gamma or HistGradientBoostingLoss.Poisson;
+    private bool PredictsLogarithm => _fittedLoss is HistGradientBoostingLoss.Gamma or HistGradientBoostingLoss.Poisson;
 
     /// <summary>Trains the model, replacing any earlier fit.</summary>
     /// <param name="x">The features, one row per sample; NaN marks a missing value.</param>
@@ -94,8 +95,7 @@ public partial class HistGradientBoostingRegression<T> : ModelBase<T, Matrix<T>,
 
         double[] targets = y.Select(NumOps.ToDouble).ToArray();
         var loss = _options.Loss;
-        var fitted = HistogramBooster.Fit(DecisionTreeRegression<T>.ToColumns(x), targets, null, Objective(targets), Settings(), stratify: false);
-        _model = fitted;
+        _model = HistogramBooster.Fit(DecisionTreeRegression<T>.ToColumns(x), targets, null, Objective(targets, loss), Settings(), stratify: false);
         _fittedLoss = loss;
     }
 
@@ -163,7 +163,9 @@ public partial class HistGradientBoostingRegression<T> : ModelBase<T, Matrix<T>,
     protected override void RegisterState(ModelStateRegistry<T> state)
     {
         base.RegisterState(state);
-        state.DeclareInt32("fitted-loss", () => (int)(_fittedLoss ?? _options.Loss), value => _fittedLoss = (HistGradientBoostingLoss)value);
+        state.DeclareInt32("fitted-loss", () => (int)(_fittedLoss ?? _options.Loss),
+            value => _fittedLoss = (HistGradientBoostingLoss)value);
+        state.ResetWhenAbsent("fitted-loss", () => _fittedLoss = _options.Loss);
         BoostedModelBinding.Declare(state, GetType(), () => _model, model => _model = model,
             () => _options.CategoricalFeatures, value => _options.CategoricalFeatures = value,
             () => _options.MonotonicConstraints, value => _options.MonotonicConstraints = value,
@@ -177,16 +179,16 @@ public partial class HistGradientBoostingRegression<T> : ModelBase<T, Matrix<T>,
         RegisterParameterComponent(BoostedModelBinding.Parameters<T>(GetType(), () => _model, model => _model = model));
     }
 
-    private BoostingObjective Objective(double[] targets)
+    private BoostingObjective Objective(double[] targets, HistGradientBoostingLoss loss)
     {
-        if (_options.Quantile.HasValue != (_options.Loss == HistGradientBoostingLoss.Quantile))
+        if (_options.Quantile.HasValue != (loss == HistGradientBoostingLoss.Quantile))
         {
             throw new InvalidOperationException(_options.Quantile.HasValue
-                ? $"Quantile is set but Loss is {_options.Loss}. Set Loss to Quantile to use it."
+                ? $"Quantile is set but Loss is {loss}. Set Loss to Quantile to use it."
                 : "The quantile loss needs a Quantile between 0 and 1.");
         }
 
-        switch (_options.Loss)
+        switch (loss)
         {
             case HistGradientBoostingLoss.SquaredError:
                 return new SquaredErrorObjective();
@@ -207,7 +209,7 @@ public partial class HistGradientBoostingRegression<T> : ModelBase<T, Matrix<T>,
 
                 return new PoissonObjective();
             default:
-                throw new InvalidOperationException($"Unknown loss {_options.Loss}.");
+                throw new InvalidOperationException($"Unknown loss {loss}.");
         }
     }
 

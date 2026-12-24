@@ -14,6 +14,19 @@ namespace AiDotNet.Tests.UnitTests.Regression;
 /// </summary>
 public class StatisticalRegressionPenaltyTests
 {
+    [Fact]
+    public void Nearly_collinear_coordinate_descent_reports_nonconvergence()
+    {
+        var gram = new Matrix<double>(3, 3);
+        gram[0, 0] = 4;
+        gram[1, 1] = gram[2, 2] = 1;
+        gram[1, 2] = gram[2, 1] = 0.999999;
+        var moments = new Vector<double>(new[] { 0.0, 2, 2 });
+        var error = Assert.Throws<InvalidOperationException>(() =>
+            PenalizedNormalEquations.Solve(gram, moments, 1, 0, (_, _) => throw new InvalidOperationException("Unexpected fallback")));
+        Assert.Contains("did not converge", error.Message);
+    }
+
     private const int Rows = 80;
 
     /// <summary>L1 and L2 of the mean, L1 and L2 of the precision, then both intercepts with their coefficients.</summary>

@@ -3,6 +3,7 @@ using AiDotNet.Helpers;
 using AiDotNet.Interfaces;
 using AiDotNet.Models.Options;
 using AiDotNet.Regression;
+using AiDotNet.Onnx;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
 using Xunit;
@@ -52,6 +53,48 @@ public class TreeRegressionReferenceTests
         AssertClose(reference.Train, model.Predict(ToMatrix<double>(reference.X)), 1e-9, "training rows");
         AssertClose(reference.Test, model.Predict(ToMatrix<double>(reference.XTest)), 1e-9, "held-out rows");
         AssertClose(reference.Importances, model.FeatureImportances, 1e-9, "importances");
+    }
+
+    [Fact]
+    public void Boosting_uses_the_stored_float_baseline_for_its_residuals()
+    {
+        var x = new Matrix<float>(2, 1);
+        x[1, 0] = 1;
+        var model = new GradientBoostingRegression<float>(new GradientBoostingRegressionOptions
+        {
+            NumberOfTrees = 1, MaxDepth = 1, MinSamplesLeaf = 1, MinSamplesSplit = 2, LearningRate = 1.0,
+        });
+        var y = new Vector<float>(new[] { 100000000f, 100000008f });
+        model.Train(x, y);
+        Assert.Equal(y.ToArray(), model.Predict(x).ToArray());
+    }
+
+    [Fact]
+    public void Parameter_reader_cannot_borrow_children_from_the_next_tree()
+    {
+        var model = new GradientBoostingRegression<double>();
+        var invalid = new Vector<double>(new[] { 1.0, 0, 0, 0, 0, 1, 0, 0, 0, 1 });
+        Assert.Throws<ArgumentException>(() => model.WithParameters(invalid));
+    }
+
+    [Fact]
+    public void Onnx_ensemble_keeps_each_trees_missing_direction()
+    {
+        var trees = new OnnxTreeEnsemble();
+        foreach (bool missingLeft in new[] { true, false })
+        {
+            trees.Add(new AiDotNet.LinearAlgebra.DecisionTreeNode<double>
+            {
+                FeatureIndex = 0, SplitValue = 1, MissingGoesLeft = missingLeft, IsLeaf = false,
+                Left = new AiDotNet.LinearAlgebra.DecisionTreeNode<double> { IsLeaf = true, Prediction = 2 },
+                Right = new AiDotNet.LinearAlgebra.DecisionTreeNode<double> { IsLeaf = true, Prediction = 3 },
+            }, 0.5);
+        }
+        var builder = new OnnxGraphBuilder(new OnnxExportOptions());
+        OnnxClassicalModelWriter.TreeEnsemble(builder, "x", 1, trees, 0);
+        var attributes = Assert.Single(builder.GraphForTesting.Node).Attribute;
+        var missing = attributes.Single(a => a.Name == "nodes_missing_value_tracks_true");
+        Assert.Equal(new long[] { 1, 0, 0, 0, 0, 0 }, missing.Ints.ToArray());
     }
 
     [Fact]

@@ -117,6 +117,41 @@ public class SurvivalBatchNormTests
         }
     }
 
+    [Fact(Timeout = 60000)]
+    [Trait("category", "unit")]
+    public async Task Normalized_DeepHit_promotes_singleton_batches_and_refuses_a_single_training_row()
+    {
+        var (x, times, events) = Data();
+        DeepHit<double> Model(int batch) => new(new DeepHitOptions<double>
+        {
+            NumSharedLayers = 1, NumCauseLayers = 1, HiddenLayerSize = 4, BatchSize = batch, Epochs = 2,
+            Seed = 2, DropoutRate = 0, UseBatchNormalization = true,
+        });
+        var single = Model(1);
+        var pair = Model(2);
+        await single.TrainAsync(x, times, events);
+        await pair.TrainAsync(x, times, events);
+        Assert.Equal(pair.PredictPMF(x).ToArray(), single.PredictPMF(x).ToArray());
+        await Assert.ThrowsAsync<InvalidOperationException>(() => Model(1).TrainAsync(Row(x, 0),
+            new Vector<double>(new[] { 1.0 }), new Vector<double>(new[] { 1.0 })));
+    }
+
+    [Fact(Timeout = 60000)]
+    [Trait("category", "unit")]
+    public async Task Restricted_mean_ends_at_the_largest_observation()
+    {
+        var (x, _, _) = Data();
+        var times = new Vector<double>(Enumerable.Range(0, Rows).Select(i => i == 0 ? 1.0 : 10.0).ToArray());
+        var censored = new Vector<double>(Rows);
+        var model = new DeepHit<double>(new DeepHitOptions<double>
+        {
+            NumTimeBins = 2, HiddenLayerSize = 4, Epochs = 50, Seed = 2, LearningRate = 0.05,
+            DropoutRate = 0, EarlyStoppingPatience = null,
+        });
+        await model.TrainAsync(x, times, censored);
+        Assert.All(model.PredictExpectedTime(x).ToArray(), value => Assert.InRange(value, 1.0, 10.0));
+    }
+
     [Theory(Timeout = 60000)]
     [InlineData(0.25)]
     [InlineData(0.75)]
@@ -143,6 +178,7 @@ public class SurvivalBatchNormTests
         var loaded = DeepHit(normalize: true);
         loaded.Deserialize(model.Serialize());
         Assert.Equal(model.PredictPMF(x).ToArray(), loaded.PredictPMF(x).ToArray());
+        Assert.Equal(model.PredictExpectedTime(x).ToArray(), loaded.PredictExpectedTime(x).ToArray());
         Assert.Equal(model.PredictPMF(x).ToArray(), ((DeepHit<double>)model.Clone()).PredictPMF(x).ToArray());
     }
 

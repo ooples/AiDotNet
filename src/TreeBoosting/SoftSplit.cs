@@ -15,6 +15,7 @@ internal static class SoftSplit
     /// <param name="x">The row's value of the split feature.</param>
     /// <param name="temperature">The gate's temperature. At 0, a column without spread, the split is hard.</param>
     /// <param name="missingGoesLeft">The side the hard split sends a missing value (NaN) to; it goes there whole.</param>
+    /// <param name="inclusive">Whether the hard split includes a tied value on the left.</param>
     internal static double LeftWeight(double threshold, double x, double temperature, bool missingGoesLeft, bool inclusive = false)
     {
         if (double.IsNaN(x))

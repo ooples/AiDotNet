@@ -32065,6 +32065,7 @@ AiDotNet.Models.Options.HistGradientBoostingOptions.Quantile.get -> double?
 AiDotNet.Models.Options.HistGradientBoostingOptions.Quantile.set -> void
 AiDotNet.Models.Options.HistGradientBoostingClassifierOptions<T>
 AiDotNet.Models.Options.HistGradientBoostingClassifierOptions<T>.HistGradientBoostingClassifierOptions() -> void
+AiDotNet.Models.Options.HistGradientBoostingClassifierOptions<T>.HistGradientBoostingClassifierOptions(AiDotNet.Models.Options.HistGradientBoostingClassifierOptions<T>! other) -> void
 AiDotNet.Models.Options.HistGradientBoostingClassifierOptions<T>.CategoricalFeatures.get -> int[]?
 AiDotNet.Models.Options.HistGradientBoostingClassifierOptions<T>.CategoricalFeatures.set -> void
 AiDotNet.Models.Options.HistGradientBoostingClassifierOptions<T>.EarlyStoppingRounds.get -> int

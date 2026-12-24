@@ -377,8 +377,9 @@ public partial class DeepHit<T> : AsyncDecisionTreeRegressionBase<T>
         // The rest of the probability is that of having no event by the end of the training data. Dividing by totalProb
         // instead would give the time of those who do have one, and rank subjects without regard to how many that is.
         T last = _timeBinEdges is Vector<T> edges ? edges[edges.Length - 1] : centers[centers.Length - 1];
-        return Engine.TensorAdd(weighted,
-            Engine.TensorMultiplyScalar(Engine.ScalarMinusTensor(NumOps.One, totalProb), last)).ToVector();
+        var expected = Engine.TensorAdd(weighted,
+            Engine.TensorMultiplyScalar(Engine.ScalarMinusTensor(NumOps.One, totalProb), last));
+        return Engine.TensorClamp(expected, NumOps.Zero, last).ToVector();
     }
 
     /// <summary>

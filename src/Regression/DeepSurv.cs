@@ -723,15 +723,12 @@ public partial class DeepSurv<T> : AsyncDecisionTreeRegressionBase<T>
             order = ShuffleArray(order);
             var batchLosses = new List<T>();
 
-            for (int start = 0; start < n; start += batchSize)
+            int count;
+            for (int start = 0; start < n; start += count)
             {
-                int count = Math.Min(batchSize, n - start);
-                if (count < 2)
-                {
-                    // A single-subject risk set carries no information: the partial likelihood term is
-                    // log(exp(r)/exp(r)) = 0 for it. Skip rather than emit a zero-variance update.
-                    continue;
-                }
+                count = Math.Min(batchSize, n - start);
+                // A singleton carries no Cox comparison. Keep its event in the preceding risk set.
+                if (n - start - count == 1) count++;
 
                 var batchIndices = new int[count];
                 Array.Copy(order, start, batchIndices, 0, count);

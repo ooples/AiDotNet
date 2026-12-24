@@ -244,4 +244,40 @@ public class HistGradientBoostingClassifierOptions<T> : ClassifierOptions<T>
     /// tasks.</para>
     /// </remarks>
     public int NJobs { get; set; } = -1;
+
+    /// <summary>Creates options with the default classifier settings.</summary>
+    public HistGradientBoostingClassifierOptions() { }
+
+    /// <summary>Copies the training and prediction settings, including each feature group.</summary>
+    /// <param name="other">The settings to copy.</param>
+    /// <exception cref="ArgumentNullException"><paramref name="other"/> is null.</exception>
+    public HistGradientBoostingClassifierOptions(HistGradientBoostingClassifierOptions<T> other)
+    {
+        if (other is null) throw new ArgumentNullException(nameof(other));
+
+        Seed = other.Seed;
+        TaskType = other.TaskType;
+        DecisionThreshold = other.DecisionThreshold;
+        MaxBins = other.MaxBins;
+        NumberOfIterations = other.NumberOfIterations;
+        LearningRate = other.LearningRate;
+        MaxDepth = other.MaxDepth;
+        MaxLeafNodes = other.MaxLeafNodes;
+        MinSamplesLeaf = other.MinSamplesLeaf;
+        L1Regularization = other.L1Regularization;
+        L2Regularization = other.L2Regularization;
+        MaxFeatures = other.MaxFeatures;
+        CategoricalFeatures = (int[]?)other.CategoricalFeatures?.Clone();
+        MonotonicConstraints = (int[]?)other.MonotonicConstraints?.Clone();
+        InteractionConstraints = other.InteractionConstraints?.Select(group => (int[])group.Clone()).ToArray();
+        UseEarlyStopping = other.UseEarlyStopping;
+        ValidationFraction = other.ValidationFraction;
+        EarlyStoppingRounds = other.EarlyStoppingRounds;
+        Tolerance = other.Tolerance;
+        NJobs = other.NJobs;
+        UseSoftTree = other.UseSoftTree;
+        SoftTreeTemperature = other.SoftTreeTemperature;
+        ScaleSoftTreeTemperature = other.ScaleSoftTreeTemperature;
+        SoftTreeSpread = other.SoftTreeSpread;
+    }
 }

@@ -1,3 +1,4 @@
+using System.IO;
 using System.Reflection;
 using AiDotNet.Classification.Boosting;
 using AiDotNet.Data.Loaders;
@@ -30,6 +31,140 @@ public class HistGradientBoostingReferenceTests
     public static IEnumerable<object[]> Distributions() => Reference.Value.Distributions.Select(d => new object[] { d.Name });
 
     public static IEnumerable<object[]> Kinds() => new[] { new object[] { false }, new object[] { true } };
+
+    [Theory]
+    [InlineData(-1)]
+    [InlineData(2)]
+    [InlineData(int.MaxValue)]
+    public void Saved_interaction_groups_reject_invalid_lengths(int length)
+    {
+        Assert.Throws<InvalidDataException>(() => BoostedModelBinding.ReadInteractionGroups(new[] { 1, 3, length, 2 }));
+    }
+
+    [Fact]
+    public void Saved_interaction_groups_keep_empty_groups_and_their_order()
+    {
+        Assert.Null(BoostedModelBinding.ReadInteractionGroups(null));
+        var groups = BoostedModelBinding.ReadInteractionGroups(new[] { 0, 2, 3, 1, 1, 0 });
+        Assert.Equal(new[] { Array.Empty<int>(), new[] { 3, 1 }, new[] { 0 } }, groups);
+    }
+
+    [Theory]
+    [InlineData(0, 0)]
+    [InlineData(-1, 2)]
+    [InlineData(1, 1)]
+    [InlineData(1, 3)]
+    public void Saved_boosted_trees_require_distinct_forward_children(int left, int right)
+    {
+        var tree = new BoostedTree(new[]
+        {
+            new BoostedTree.Node { Feature = 0, Left = left, Right = right, CategorySet = -1 },
+            new BoostedTree.Node { Feature = -1, Value = 2 },
+            new BoostedTree.Node { Feature = -1, Value = 3 },
+        }, Array.Empty<ulong[]>());
+        var model = new BoostedTreeModel(1, new[] { 0.0 }, new List<BoostedTree[]> { new[] { tree } },
+            new double[]?[] { null }, ColumnSpreads.Empty(1));
+        Assert.Throws<InvalidDataException>(() => BoostedTreeModel.FromBytes(model.ToBytes()));
+    }
+
+    [Theory]
+    [InlineData(double.PositiveInfinity, 1.0)]
+    [InlineData(4.0, 0.0)]
+    public void Soft_boosted_tree_keeps_inclusive_hard_boundaries(double threshold, double temperature)
+    {
+        var tree = new BoostedTree(new[]
+        {
+            new BoostedTree.Node { Feature = 0, Value = threshold, Left = 1, Right = 2, CategorySet = -1 },
+            new BoostedTree.Node { Feature = -1, Value = 2 },
+            new BoostedTree.Node { Feature = -1, Value = 3 },
+        }, Array.Empty<ulong[]>());
+        double[][] x = { new[] { threshold } };
+        double[]?[] categories = { null };
+        Assert.Equal(2.0, tree.Predict(x, categories, 0));
+        Assert.Equal(2.0, tree.PredictSoft(x, categories, 0, new GateTemperatures(temperature, null)));
+        Assert.Equal(0.0, SoftSplit.LeftWeight(threshold, threshold, temperature, missingGoesLeft: false));
+    }
+
+    [Fact]
+    public void Extreme_finite_values_keep_distinct_bins_and_finite_spreads()
+    {
+        double Edges(double[] column, int bins, double[]? weights = null) => Assert.Single(
+            BinnedData.Create(new[] { column }, weights, bins, new[] { false }, new Random(1),
+                new ParallelOptions { MaxDegreeOfParallelism = 1 }).Features[0].Edges);
+
+        Assert.InRange(Edges(new[] { -1.6e308, -1.2e308 }, 2), -1.41e308, -1.39e308);
+        Assert.InRange(Edges(new[] { 1.2e308, 1.6e308 }, 2), 1.39e308, 1.41e308);
+        Assert.Equal(0, Edges(new[] { -1.4e308, -1e308, 1e308, 1.4e308 }, 2));
+        Assert.InRange(Edges(new[] { -1.7e308, -1.6e308, -1.2e308, -1e308 }, 2, new[] { 1.0, 1, 1, 1 }), -1.41e308, -1.39e308);
+        var endpoints = new[] { -1e308, 1e308 };
+        var sorted = ColumnSpreads.Empty(1);
+        sorted.SetFromSorted(0, endpoints);
+        foreach (var spreads in new[] { sorted, ColumnSpreads.Measure(new[] { endpoints }) })
+        {
+            Assert.InRange(spreads.Of(SoftTreeSpread.InterquartileRange)[0], 7.4e307, 7.5e307);
+        }
+    }
+
+    [Theory]
+    [InlineData(2, 1.0)]
+    [InlineData(3, 1.0)]
+    [InlineData(3, 0.2)]
+    public void Median_renewal_respects_monotone_bounds_at_the_leaf_limit(int limit, double rate)
+    {
+        var columns = new[] { new[] { 0.0, 0, 0, 0, 1, 1 }, new[] { 0.0, 1, 1, 1, 0, 1 } };
+        var settings = new HistogramBoostingSettings
+        {
+            Seed = 1, NumberOfIterations = 1, LearningRate = rate, MaxLeafNodes = limit, MaxBins = 255,
+            MinSamplesLeaf = 1, MaxFeatures = 1, NJobs = 1, EarlyStoppingRounds = 1, MonotonicConstraints = new[] { 1, 0 },
+        };
+        var fit = HistogramBooster.Fit(columns, new[] { 10.0, -10, -10, -10, 1, 2 }, null,
+            QuantileObjective.AbsoluteError(), settings, stratify: false);
+        var scores = fit.RawScores(columns, 6, new ParallelOptions { MaxDegreeOfParallelism = 1 })[0];
+        Assert.True(scores[0] <= scores[4]);
+        Assert.True(scores[1] <= scores[5]);
+    }
+
+    [Fact]
+    public void Classifier_preserves_labels_that_share_a_double_representation()
+    {
+        void Check<T>(T first, T second)
+        {
+            var model = new HistGradientBoostingClassifier<T>(new HistGradientBoostingClassifierOptions<T>
+            {
+                NumberOfIterations = 1, MinSamplesLeaf = 1, NJobs = 1,
+            });
+            var x = new Matrix<T>(4, 1);
+            model.Train(x, new Vector<T>(new[] { second, first, first, second }));
+            Assert.Equal(new[] { first, second }, model.ClassLabels?.ToArray());
+        }
+
+        Check(9007199254740992L, 9007199254740993L);
+        Check(1m, 1.0000000000000000001m);
+    }
+
+    [Theory]
+    [InlineData(HistGradientBoostingLoss.Poisson)]
+    [InlineData(HistGradientBoostingLoss.Gamma)]
+    public void Changing_options_or_failing_a_refit_keeps_the_prediction_link(HistGradientBoostingLoss loss)
+    {
+        var options = new HistGradientBoostingOptions { Loss = loss, NumberOfIterations = 1 };
+        var model = new HistGradientBoostingRegression<double>(options);
+        var x = new Matrix<double>(4, 1);
+        var y = new Vector<double>(new[] { 2.0, 2, 2, 2 });
+        model.Train(x, y);
+        double[] expected = model.Predict(x).ToArray();
+        Assert.All(expected, value => Assert.Equal(2.0, value, 10));
+        options.Loss = HistGradientBoostingLoss.SquaredError;
+        Assert.Equal(expected, model.Predict(x).ToArray());
+        options.MaxBins = 1;
+        Assert.ThrowsAny<ArgumentException>(() => model.Train(x, y));
+        Assert.Equal(expected, model.Predict(x).ToArray());
+        Assert.Equal(loss.ToString(), model.GetModelMetadata().AdditionalInfo["Loss"]);
+        options.MaxBins = 255;
+        var loaded = new HistGradientBoostingRegression<double>();
+        loaded.Deserialize(model.Serialize());
+        Assert.Equal(expected, loaded.Predict(x).ToArray());
+    }
 
     /// <summary>The raw scores, sample weights included, before a model turns them into predictions or labels.</summary>
     [Theory]
@@ -381,7 +516,14 @@ public class HistGradientBoostingReferenceTests
             .ConfigureModel(Create<double>(classify, new JObject { ["NumberOfIterations"] = 20 }))
             .ConfigureDataLoader(new InMemoryDataLoader<double, Matrix<double>, Vector<double>>(x, y))
             .BuildAsync();
-        double[] expected = result.Predict(x).ToArray();
+        // The default facade validates all numeric inputs. Exercise it on the complete rows,
+        // and verify the fitted model's missing-value routes separately on every training row.
+        var complete = ToMatrix<double>(Reference.Value.Matrices["missing"].Where(row => row.All(v => v.HasValue)).ToArray());
+        Assert.True(complete.Rows > 0);
+        Assert.Contains("InvalidValue", Assert.Throws<InvalidOperationException>(() => result.Predict(x)).Message);
+        double[] expected = result.Predict(complete).ToArray();
+        Assert.NotNull(result.Model);
+        double[] includingMissing = result.Model.Predict(x).ToArray();
         Assert.True(expected.Distinct().Count() > 1);
 
         string path = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N") + ".aimodel");
@@ -390,7 +532,9 @@ public class HistGradientBoostingReferenceTests
             result.SaveModel(path);
             var loaded = new AiModelResult<double, Matrix<double>, Vector<double>>();
             loaded.LoadFromFile(path);
-            Assert.Equal(expected, loaded.Predict(x).ToArray());
+            Assert.Equal(expected, loaded.Predict(complete).ToArray());
+            Assert.NotNull(loaded.Model);
+            Assert.Equal(includingMissing, loaded.Model.Predict(x).ToArray());
         }
         finally
         {

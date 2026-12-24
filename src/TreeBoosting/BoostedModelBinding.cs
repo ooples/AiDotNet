@@ -1,3 +1,4 @@
+using System.IO;
 using AiDotNet.Models;
 using AiDotNet.Models.Parameters;
 
@@ -28,7 +29,7 @@ internal static class BoostedModelBinding
         state.Declare("categorical-features", getCategorical, setCategorical);
         state.Declare("monotonic-constraints", getMonotonic, setMonotonic);
         state.Declare("interaction-constraints",
-            new Func<int[]?>(() => Flatten(getInteractions())), new Action<int[]?>(data => setInteractions(Unflatten(data))));
+            new Func<int[]?>(() => Flatten(getInteractions())), new Action<int[]?>(data => setInteractions(ReadInteractionGroups(data))));
     }
 
     /// <summary>
@@ -88,20 +89,25 @@ internal static class BoostedModelBinding
     private static int[]? Flatten(int[][]? groups)
         => groups?.SelectMany(group => new[] { group.Length }.Concat(group)).ToArray();
 
-    private static int[][]? Unflatten(int[]? data)
+    internal static int[][]? ReadInteractionGroups(int[]? data)
     {
         if (data is null) return null;
         var groups = new List<int[]>();
-        for (int i = 0; i < data.Length;)
+        int offset = 0;
+        while (offset < data.Length)
         {
-            int count = data[i++];
-            if (count < 0 || count > data.Length - i)
-                throw new InvalidDataException("Invalid interaction group length.");
-            var group = new int[count];
-            Array.Copy(data, i, group, 0, count);
+            int length = data[offset++];
+            if (length < 0 || length > data.Length - offset)
+            {
+                throw new InvalidDataException("Invalid interaction group length in the saved histogram boosting model.");
+            }
+
+            var group = new int[length];
+            Array.Copy(data, offset, group, 0, length);
             groups.Add(group);
-            i += count;
+            offset += length;
         }
+
         return groups.ToArray();
     }
 }
