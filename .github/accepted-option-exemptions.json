@@ -1,1 +1,17 @@
-[]
+[
+  {
+    "exemption": "AudioNeuralNetworkOptions.ReturnTimestamps for Wav2Vec2Model<>",
+    "reason": "ReturnTimestamps chooses whether Transcribe returns segments; Predict returns the CTC logits. Covered by Wav2Vec2ModelPaperTests.Transcribe_ReadsLongRecordingsInWindows.",
+    "acceptedBecause": "The option adds segments to the result of Transcribe. Predict returns logits, so it cannot show it. The owner accepted this exemption on Dec 24, 2026."
+  },
+  {
+    "exemption": "NeuralNetworkOptions.EncoderLayerCount for Wav2Vec2Model<>",
+    "reason": "wav2vec 2.0 is an encoder with a linear head, so there is no decoder for an encoder/decoder split to separate; its depth is Wav2Vec2ModelOptions.NumTransformerLayers.",
+    "acceptedBecause": "The option is inherited from the shared base class, and this network has no decoder it could split off. The owner accepted this exemption on Dec 24, 2026."
+  },
+  {
+    "exemption": "Wav2Vec2ModelOptions.Pretraining",
+    "reason": "Unset by default; setting it builds the pre-training network. Covered by Wav2Vec2PretrainingReferenceTests.Pretraining_SettingsChangeTheObjective.",
+    "acceptedBecause": "The option builds the pre-training network, whose objective is tested on its own. The option test only builds the network for speech recognition. The owner accepted this exemption on Dec 24, 2026."
+  }
+]
