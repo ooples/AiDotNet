@@ -18,6 +18,8 @@ namespace AiDotNet.Serialization;
 
 internal sealed class AiModelResultContractResolver : DefaultContractResolver
 {
+    internal bool HasDiffusionContract { get; private set; }
+
     // Results whose properties have private setters. Without this they were written to the file and came back as zeros.
     private static readonly HashSet<Type> RestoredThroughPrivateSetters = new()
     {
@@ -122,6 +124,18 @@ internal sealed class AiModelResultContractResolver : DefaultContractResolver
                 .ToList();
         }
 
+        // SerializedModelData holds the diffusion weights. JSON cannot reconstruct injected networks
+        // from their public properties. LoadModel(filePath, modelFactory) supplies them, and a
+        // factory-free restore must report incompatible dimensions instead of guessing a network.
+        if (ImplementsRawGeneric(type, typeof(IDiffusionModel<>)))
+        {
+            // Track constructor failures only on the per-load resolver, never on the shared serialization cache.
+            if (!ReferenceEquals(this, Instance)) HasDiffusionContract = true;
+            properties = properties
+                .Where(p => p.PropertyType is null || !DiffusionParts.Any(part => ImplementsRawGeneric(p.PropertyType, part)))
+                .ToList();
+        }
+
         if (type.GetInterfaces().Any(implemented => implemented.IsGenericType
             && implemented.GetGenericTypeDefinition() == typeof(IDataTransformer<,,>)))
         {
@@ -140,6 +154,27 @@ internal sealed class AiModelResultContractResolver : DefaultContractResolver
 
         return properties;
     }
+
+    // Files written before the parts were left out still hold them, under names that match the constructor's parameters.
+    protected override IList<JsonProperty> CreateConstructorParameters(System.Reflection.ConstructorInfo constructor, JsonPropertyCollection memberProperties)
+    {
+        var parameters = base.CreateConstructorParameters(constructor, memberProperties);
+        if (constructor.DeclaringType is Type type && ImplementsRawGeneric(type, typeof(IDiffusionModel<>)))
+        {
+            foreach (var parameter in parameters)
+            {
+                if (parameter.PropertyType is Type part && DiffusionParts.Any(raw => ImplementsRawGeneric(part, raw))) parameter.Ignored = true;
+            }
+        }
+
+        return parameters;
+    }
+
+    private static readonly Type[] DiffusionParts = { typeof(INoisePredictor<>), typeof(IVAEModel<>), typeof(IConditioningModule<>) };
+
+    private static bool ImplementsRawGeneric(Type type, Type rawInterface) =>
+        type.GetInterfaces().Append(type).Any(i => i.IsGenericType && i.GetGenericTypeDefinition() == rawInterface);
+
 
     /// <summary>
     /// Refuses to save a transformer's field that loading could not restore. The JSON library would fail on some of
