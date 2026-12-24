@@ -67,6 +67,52 @@ numpy at the versions above.
 `tests/AiDotNet.Tests/IntegrationTests/Clustering/ReferenceData`: scikit-learn's comparisons of labels with true classes, and
 the gap statistic by its definition. It needs scikit-learn 1.10.0, scipy 1.18.1 and numpy 2.3.5.
 
+## Regression trees, option by option
+
+`tree_regression.py` writes
+`tests/AiDotNet.Tests/IntegrationTests/Regression/ReferenceData/tree_regression_reference.json`: scikit-learn's
+predictions and importances for `DecisionTreeRegressor` and `GradientBoostingRegressor`, one option at a time, on data
+with ties, a constant feature, missing values and sample weights. A case is stored only when 25 random states give the
+same answer, so no test depends on how scikit-learn breaks a tie between features.
+
+```sh
+python -m venv .venv-ref
+.venv-ref/Scripts/pip install scikit-learn==1.10.0 numpy==2.5.5
+.venv-ref/Scripts/python -I scripts/reference-fixtures/tree_regression.py
+```
+
+## Histogram gradient boosting, option by option
+
+`hist_gradient_boosting.py` (which also needs lightgbm 4.7.0) writes
+`tests/AiDotNet.Tests/IntegrationTests/Regression/ReferenceData/hist_gradient_boosting_reference.json`: scikit-learn's
+raw scores for `HistGradientBoostingRegressor` and `HistGradientBoostingClassifier`, one option at a time, with missing
+values, categories, ties, sample weights and constraints. Feature sampling and held-out rows are random, so for those it
+stores the mean and spread of the error over 40 random states. It uses the same environment as the regression trees:
+
+```sh
+.venv-ref/Scripts/python -I scripts/reference-fixtures/hist_gradient_boosting.py
+```
+
+## Explainable boosting penalties
+
+`explainable_boosting_penalties.py` needs `interpret-core==0.7.8` in an environment of its own. It prints the L1 and L2
+tables of `tests/AiDotNet.Tests/UnitTests/Regression/ExplainableBoostingPenaltyTests.cs`:
+
+```bash
+.venv-interpret/Scripts/python -I scripts/reference-fixtures/explainable_boosting_penalties.py
+```
+
+## Beta and zero-inflated regression penalties
+
+`statistical_regression_penalties.py` prints the L1 and L2 tables of
+`tests/AiDotNet.Tests/UnitTests/Regression/StatisticalRegressionPenaltyTests.cs`: the minimum of the penalized negative
+log-likelihood found with SciPy, compared with statsmodels' `fit_regularized` where that offers the same penalty. It uses
+the environment of `regression.py`:
+
+```bash
+.venv/Scripts/python -I scripts/reference-fixtures/statistical_regression_penalties.py
+```
+
 ## Classification
 
 `classification.py` writes the expected answers that the classification model-family tests compare against. It writes them to `tests/AiDotNet.Tests/ModelFamilyTests/Classification/ReferenceData/`:

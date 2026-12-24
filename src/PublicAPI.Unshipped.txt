@@ -22264,8 +22264,6 @@ AiDotNet.Clustering.Options.KMeansOptions<T>.KMeansPlusPlusLocalTrials.set -> vo
 AiDotNet.Models.Options.LogisticRegressionOptions<T>.Solver.get -> AiDotNet.Interfaces.IFunctionOptimizer<T>?
 AiDotNet.Models.Options.LogisticRegressionOptions<T>.Solver.set -> void
 AiDotNet.Regression.LogisticRegression<T>.CreateGradientDescentSolver() -> AiDotNet.Interfaces.IFunctionOptimizer<T>!
-AiDotNet.Classification.Boosting.HistGradientBoostingClassifier<T>.NJobs.get -> int
-AiDotNet.Classification.Boosting.HistGradientBoostingClassifier<T>.NJobs.set -> void
 override AiDotNet.Classification.Ensemble.RandomForestClassifier<T>.PredictProbabilities(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Matrix<T>!
 override AiDotNet.Audio.Fingerprinting.CLAPModel<T>.ForwardForTraining(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
 override AiDotNet.NeuralNetworks.WGANGP<T>.ForwardForTraining(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
@@ -22697,6 +22695,243 @@ AiDotNet.TextToSpeech.VoiceCloning.ChatterboxOptions.ReferenceLoudness.set -> vo
 AiDotNet.TextToSpeech.VoiceCloning.ChatterboxVariant.Nano = 4 -> AiDotNet.TextToSpeech.VoiceCloning.ChatterboxVariant
 AiDotNet.TextToSpeech.VoiceCloning.ChatterboxVariant.Turbo = 3 -> AiDotNet.TextToSpeech.VoiceCloning.ChatterboxVariant
 override AiDotNet.TextToSpeech.VoiceCloning.Chatterbox<T>.FlowTrainingLoss(System.Collections.Generic.IReadOnlyList<int>! speech, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! target, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! xvector, bool training, System.Random! random) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+AiDotNet.Models.Options.HistGradientBoostingOptions.CategoricalFeatures.get -> int[]?
+AiDotNet.Models.Options.HistGradientBoostingOptions.CategoricalFeatures.set -> void
+AiDotNet.Models.Options.HistGradientBoostingOptions.InteractionConstraints.get -> int[]![]?
+AiDotNet.Models.Options.HistGradientBoostingOptions.InteractionConstraints.set -> void
+AiDotNet.Models.Options.HistGradientBoostingOptions.MaxDepth.get -> int?
+AiDotNet.Models.Options.HistGradientBoostingOptions.MaxFeatures.get -> double
+AiDotNet.Models.Options.HistGradientBoostingOptions.MaxFeatures.set -> void
+AiDotNet.Models.Options.HistGradientBoostingOptions.MonotonicConstraints.get -> int[]?
+AiDotNet.Models.Options.HistGradientBoostingOptions.MonotonicConstraints.set -> void
+AiDotNet.Models.Options.HistGradientBoostingOptions.NJobs.get -> int
+AiDotNet.Models.Options.HistGradientBoostingOptions.NJobs.set -> void
+AiDotNet.Models.Options.HistGradientBoostingOptions.Tolerance.get -> double
+AiDotNet.Models.Options.HistGradientBoostingOptions.Tolerance.set -> void
+AiDotNet.Models.Options.HistGradientBoostingOptions.UseEarlyStopping.get -> bool?
+AiDotNet.Models.Options.HistGradientBoostingOptions.ValidationFraction.get -> double
+AiDotNet.Models.Options.HistGradientBoostingOptions.ValidationFraction.set -> void
+AiDotNet.Models.Options.HistGradientBoostingOptions.Loss.get -> AiDotNet.Enums.HistGradientBoostingLoss
+AiDotNet.Models.Options.HistGradientBoostingOptions.Loss.set -> void
+AiDotNet.Models.Options.HistGradientBoostingOptions.Quantile.get -> double?
+AiDotNet.Models.Options.HistGradientBoostingOptions.Quantile.set -> void
+AiDotNet.Models.Options.HistGradientBoostingClassifierOptions<T>
+AiDotNet.Models.Options.HistGradientBoostingClassifierOptions<T>.HistGradientBoostingClassifierOptions() -> void
+AiDotNet.Models.Options.HistGradientBoostingClassifierOptions<T>.HistGradientBoostingClassifierOptions(AiDotNet.Models.Options.HistGradientBoostingClassifierOptions<T>! other) -> void
+AiDotNet.Models.Options.HistGradientBoostingClassifierOptions<T>.CategoricalFeatures.get -> int[]?
+AiDotNet.Models.Options.HistGradientBoostingClassifierOptions<T>.CategoricalFeatures.set -> void
+AiDotNet.Models.Options.HistGradientBoostingClassifierOptions<T>.EarlyStoppingRounds.get -> int
+AiDotNet.Models.Options.HistGradientBoostingClassifierOptions<T>.EarlyStoppingRounds.set -> void
+AiDotNet.Models.Options.HistGradientBoostingClassifierOptions<T>.InteractionConstraints.get -> int[]![]?
+AiDotNet.Models.Options.HistGradientBoostingClassifierOptions<T>.InteractionConstraints.set -> void
+AiDotNet.Models.Options.HistGradientBoostingClassifierOptions<T>.L2Regularization.get -> double
+AiDotNet.Models.Options.HistGradientBoostingClassifierOptions<T>.L2Regularization.set -> void
+AiDotNet.Models.Options.HistGradientBoostingClassifierOptions<T>.LearningRate.get -> double
+AiDotNet.Models.Options.HistGradientBoostingClassifierOptions<T>.LearningRate.set -> void
+AiDotNet.Models.Options.HistGradientBoostingClassifierOptions<T>.MaxBins.get -> int
+AiDotNet.Models.Options.HistGradientBoostingClassifierOptions<T>.MaxBins.set -> void
+AiDotNet.Models.Options.HistGradientBoostingClassifierOptions<T>.MaxDepth.get -> int?
+AiDotNet.Models.Options.HistGradientBoostingClassifierOptions<T>.MaxDepth.set -> void
+AiDotNet.Models.Options.HistGradientBoostingClassifierOptions<T>.MaxFeatures.get -> double
+AiDotNet.Models.Options.HistGradientBoostingClassifierOptions<T>.MaxFeatures.set -> void
+AiDotNet.Models.Options.HistGradientBoostingClassifierOptions<T>.MaxLeafNodes.get -> int?
+AiDotNet.Models.Options.HistGradientBoostingClassifierOptions<T>.MaxLeafNodes.set -> void
+AiDotNet.Models.Options.HistGradientBoostingClassifierOptions<T>.MinSamplesLeaf.get -> int
+AiDotNet.Models.Options.HistGradientBoostingClassifierOptions<T>.MinSamplesLeaf.set -> void
+AiDotNet.Models.Options.HistGradientBoostingClassifierOptions<T>.MonotonicConstraints.get -> int[]?
+AiDotNet.Models.Options.HistGradientBoostingClassifierOptions<T>.MonotonicConstraints.set -> void
+AiDotNet.Models.Options.HistGradientBoostingClassifierOptions<T>.NJobs.get -> int
+AiDotNet.Models.Options.HistGradientBoostingClassifierOptions<T>.NJobs.set -> void
+AiDotNet.Models.Options.HistGradientBoostingClassifierOptions<T>.NumberOfIterations.get -> int
+AiDotNet.Models.Options.HistGradientBoostingClassifierOptions<T>.NumberOfIterations.set -> void
+AiDotNet.Models.Options.HistGradientBoostingClassifierOptions<T>.Tolerance.get -> double
+AiDotNet.Models.Options.HistGradientBoostingClassifierOptions<T>.Tolerance.set -> void
+AiDotNet.Models.Options.HistGradientBoostingClassifierOptions<T>.UseEarlyStopping.get -> bool?
+AiDotNet.Models.Options.HistGradientBoostingClassifierOptions<T>.UseEarlyStopping.set -> void
+AiDotNet.Models.Options.HistGradientBoostingClassifierOptions<T>.ValidationFraction.get -> double
+AiDotNet.Models.Options.HistGradientBoostingClassifierOptions<T>.ValidationFraction.set -> void
+AiDotNet.Enums.HistGradientBoostingLoss
+AiDotNet.Enums.HistGradientBoostingLoss.SquaredError = 0 -> AiDotNet.Enums.HistGradientBoostingLoss
+AiDotNet.Enums.HistGradientBoostingLoss.AbsoluteError = 1 -> AiDotNet.Enums.HistGradientBoostingLoss
+AiDotNet.Enums.HistGradientBoostingLoss.Gamma = 2 -> AiDotNet.Enums.HistGradientBoostingLoss
+AiDotNet.Enums.HistGradientBoostingLoss.Poisson = 3 -> AiDotNet.Enums.HistGradientBoostingLoss
+AiDotNet.Enums.HistGradientBoostingLoss.Quantile = 4 -> AiDotNet.Enums.HistGradientBoostingLoss
+AiDotNet.Classification.Boosting.HistGradientBoostingClassifier<T>.HistGradientBoostingClassifier(AiDotNet.Models.Options.HistGradientBoostingClassifierOptions<T>? options = null) -> void
+override AiDotNet.Classification.Boosting.HistGradientBoostingClassifier<T>.GetActiveFeatureIndices() -> System.Collections.Generic.IEnumerable<int>!
+override AiDotNet.Classification.Boosting.HistGradientBoostingClassifier<T>.IsFeatureUsed(int featureIndex) -> bool
+override AiDotNet.Classification.Boosting.HistGradientBoostingClassifier<T>.RegisterComponents() -> void
+override AiDotNet.Classification.Boosting.HistGradientBoostingClassifier<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
+override AiDotNet.Regression.HistGradientBoostingRegression<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
+*REMOVED*AiDotNet.Classification.Boosting.HistGradientBoostingClassifier<T>.HistGradientBoostingClassifier(int maxBins = 256, int maxDepth = 6, int nEstimators = 100, double learningRate = 0.1, int minSamplesLeaf = 20, double l2Regularization = 0, int? seed = null) -> void
+*REMOVED*AiDotNet.Models.Options.HistGradientBoostingOptions.ColsampleByTree.get -> double
+*REMOVED*AiDotNet.Models.Options.HistGradientBoostingOptions.ColsampleByTree.set -> void
+*REMOVED*AiDotNet.Models.Options.HistGradientBoostingOptions.MaxDepth.get -> int
+*REMOVED*AiDotNet.Models.Options.HistGradientBoostingOptions.MinGainToSplit.get -> double
+*REMOVED*AiDotNet.Models.Options.HistGradientBoostingOptions.MinGainToSplit.set -> void
+*REMOVED*AiDotNet.Models.Options.HistGradientBoostingOptions.SubsampleRatio.get -> double
+*REMOVED*AiDotNet.Models.Options.HistGradientBoostingOptions.SubsampleRatio.set -> void
+*REMOVED*AiDotNet.Models.Options.HistGradientBoostingOptions.UseEarlyStopping.get -> bool
+*REMOVED*override AiDotNet.Classification.Boosting.HistGradientBoostingClassifier<T>.WithParameters(AiDotNet.Tensors.LinearAlgebra.Vector<T>! parameters) -> AiDotNet.Interfaces.IFullModel<T, AiDotNet.Tensors.LinearAlgebra.Matrix<T>!, AiDotNet.Tensors.LinearAlgebra.Vector<T>!>!
+*REMOVED*override AiDotNet.Regression.HistGradientBoostingRegression<T>.ApplyGradients(AiDotNet.Tensors.LinearAlgebra.Vector<T>! gradients, T learningRate) -> void
+*REMOVED*override AiDotNet.Regression.HistGradientBoostingRegression<T>.ComputeGradients(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! input, AiDotNet.Tensors.LinearAlgebra.Vector<T>! target, AiDotNet.Interfaces.ILossFunction<T>? lossFunction = null) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
+*REMOVED*override AiDotNet.Regression.HistGradientBoostingRegression<T>.LoadModel(string! filePath) -> void
+*REMOVED*override AiDotNet.Regression.HistGradientBoostingRegression<T>.LoadState(System.IO.Stream! stream) -> void
+*REMOVED*override AiDotNet.Regression.HistGradientBoostingRegression<T>.SaveModel(string! filePath) -> void
+*REMOVED*override AiDotNet.Regression.HistGradientBoostingRegression<T>.SaveState(System.IO.Stream! stream) -> void
+*REMOVED*override AiDotNet.Regression.HistGradientBoostingRegression<T>.SetActiveFeatureIndices(System.Collections.Generic.IEnumerable<int>! featureIndices) -> void
+override AiDotNet.Classification.Boosting.HistGradientBoostingClassifier<T>.PredictProbabilities(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Matrix<T>!
+override AiDotNet.Classification.Boosting.HistGradientBoostingClassifier<T>.PredictLogProbabilities(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Matrix<T>!
+AiDotNet.Models.Options.HistGradientBoostingOptions.L1Regularization.get -> double
+AiDotNet.Models.Options.HistGradientBoostingOptions.L1Regularization.set -> void
+AiDotNet.Models.Options.HistGradientBoostingClassifierOptions<T>.L1Regularization.get -> double
+AiDotNet.Models.Options.HistGradientBoostingClassifierOptions<T>.L1Regularization.set -> void
+*REMOVED*AiDotNet.Classification.Boosting.DARTClassifier<T>.DARTClassifier(AiDotNet.Models.Options.DARTClassifierOptions<T>? options = null, AiDotNet.Interfaces.IRegularization<T, AiDotNet.Tensors.LinearAlgebra.Matrix<T>!, AiDotNet.Tensors.LinearAlgebra.Vector<T>!>? regularization = null) -> void
+AiDotNet.Classification.Boosting.DARTClassifier<T>.DARTClassifier(AiDotNet.Models.Options.DARTClassifierOptions<T>? options = null) -> void
+*REMOVED*AiDotNet.Classification.Boosting.ExplainableBoostingClassifier<T>.ExplainableBoostingClassifier(AiDotNet.Models.Options.ExplainableBoostingClassifierOptions<T>? options = null, AiDotNet.Interfaces.IRegularization<T, AiDotNet.Tensors.LinearAlgebra.Matrix<T>!, AiDotNet.Tensors.LinearAlgebra.Vector<T>!>? regularization = null) -> void
+AiDotNet.Classification.Boosting.ExplainableBoostingClassifier<T>.ExplainableBoostingClassifier(AiDotNet.Models.Options.ExplainableBoostingClassifierOptions<T>? options = null) -> void
+*REMOVED*AiDotNet.Classification.Boosting.NGBoostClassifier<T>.NGBoostClassifier(AiDotNet.Models.Options.NGBoostClassifierOptions<T>? options = null, AiDotNet.Interfaces.IRegularization<T, AiDotNet.Tensors.LinearAlgebra.Matrix<T>!, AiDotNet.Tensors.LinearAlgebra.Vector<T>!>? regularization = null) -> void
+AiDotNet.Classification.Boosting.NGBoostClassifier<T>.NGBoostClassifier(AiDotNet.Models.Options.NGBoostClassifierOptions<T>? options = null) -> void
+*REMOVED*AiDotNet.Classification.Ensemble.AdaBoostClassifier<T>.AdaBoostClassifier(AiDotNet.Models.Options.AdaBoostClassifierOptions<T>? options = null, AiDotNet.Interfaces.IRegularization<T, AiDotNet.Tensors.LinearAlgebra.Matrix<T>!, AiDotNet.Tensors.LinearAlgebra.Vector<T>!>? regularization = null) -> void
+AiDotNet.Classification.Ensemble.AdaBoostClassifier<T>.AdaBoostClassifier(AiDotNet.Models.Options.AdaBoostClassifierOptions<T>? options = null) -> void
+*REMOVED*AiDotNet.Classification.Ensemble.EnsembleClassifierBase<T>.EnsembleClassifierBase(AiDotNet.Models.Options.ClassifierOptions<T>? options = null, AiDotNet.Interfaces.IRegularization<T, AiDotNet.Tensors.LinearAlgebra.Matrix<T>!, AiDotNet.Tensors.LinearAlgebra.Vector<T>!>? regularization = null, AiDotNet.Interfaces.ILossFunction<T>? lossFunction = null) -> void
+AiDotNet.Classification.Ensemble.EnsembleClassifierBase<T>.EnsembleClassifierBase(AiDotNet.Models.Options.ClassifierOptions<T>? options = null, AiDotNet.Interfaces.ILossFunction<T>? lossFunction = null) -> void
+*REMOVED*AiDotNet.Classification.Ensemble.ExtraTreesClassifier<T>.ExtraTreesClassifier(AiDotNet.Models.Options.ExtraTreesClassifierOptions<T>? options = null, AiDotNet.Interfaces.IRegularization<T, AiDotNet.Tensors.LinearAlgebra.Matrix<T>!, AiDotNet.Tensors.LinearAlgebra.Vector<T>!>? regularization = null) -> void
+AiDotNet.Classification.Ensemble.ExtraTreesClassifier<T>.ExtraTreesClassifier(AiDotNet.Models.Options.ExtraTreesClassifierOptions<T>? options = null) -> void
+*REMOVED*AiDotNet.Classification.Ensemble.GradientBoostingClassifier<T>.GradientBoostingClassifier(AiDotNet.Models.Options.GradientBoostingClassifierOptions<T>? options = null, AiDotNet.Interfaces.IRegularization<T, AiDotNet.Tensors.LinearAlgebra.Matrix<T>!, AiDotNet.Tensors.LinearAlgebra.Vector<T>!>? regularization = null) -> void
+AiDotNet.Classification.Ensemble.GradientBoostingClassifier<T>.GradientBoostingClassifier(AiDotNet.Models.Options.GradientBoostingClassifierOptions<T>? options = null) -> void
+*REMOVED*AiDotNet.Classification.Ensemble.RandomForestClassifier<T>.RandomForestClassifier(AiDotNet.Models.Options.RandomForestClassifierOptions<T>? options = null, AiDotNet.Interfaces.IRegularization<T, AiDotNet.Tensors.LinearAlgebra.Matrix<T>!, AiDotNet.Tensors.LinearAlgebra.Vector<T>!>? regularization = null) -> void
+AiDotNet.Classification.Ensemble.RandomForestClassifier<T>.RandomForestClassifier(AiDotNet.Models.Options.RandomForestClassifierOptions<T>? options = null) -> void
+*REMOVED*AiDotNet.Classification.Trees.DecisionTreeClassifier<T>.DecisionTreeClassifier(AiDotNet.Models.Options.DecisionTreeClassifierOptions<T>? options = null, AiDotNet.Interfaces.IRegularization<T, AiDotNet.Tensors.LinearAlgebra.Matrix<T>!, AiDotNet.Tensors.LinearAlgebra.Vector<T>!>? regularization = null) -> void
+AiDotNet.Classification.Trees.DecisionTreeClassifier<T>.DecisionTreeClassifier(AiDotNet.Models.Options.DecisionTreeClassifierOptions<T>? options = null) -> void
+*REMOVED*AiDotNet.Regression.AdaBoostR2Regression<T>.AdaBoostR2Regression(AiDotNet.Models.Options.AdaBoostR2RegressionOptions! options, AiDotNet.Interfaces.IRegularization<T, AiDotNet.Tensors.LinearAlgebra.Matrix<T>!, AiDotNet.Tensors.LinearAlgebra.Vector<T>!>? regularization = null) -> void
+AiDotNet.Regression.AdaBoostR2Regression<T>.AdaBoostR2Regression(AiDotNet.Models.Options.AdaBoostR2RegressionOptions! options) -> void
+*REMOVED*AiDotNet.Regression.AsyncDecisionTreeRegressionBase<T>.AsyncDecisionTreeRegressionBase(AiDotNet.Models.Options.DecisionTreeOptions? options, AiDotNet.Interfaces.IRegularization<T, AiDotNet.Tensors.LinearAlgebra.Matrix<T>!, AiDotNet.Tensors.LinearAlgebra.Vector<T>!>? regularization, AiDotNet.Interfaces.ILossFunction<T>? lossFunction = null) -> void
+AiDotNet.Regression.AsyncDecisionTreeRegressionBase<T>.AsyncDecisionTreeRegressionBase(AiDotNet.Models.Options.DecisionTreeOptions? options, AiDotNet.Interfaces.ILossFunction<T>? lossFunction = null) -> void
+*REMOVED*AiDotNet.Regression.AsyncDecisionTreeRegressionBase<T>.Regularization.get -> AiDotNet.Interfaces.IRegularization<T, AiDotNet.Tensors.LinearAlgebra.Matrix<T>!, AiDotNet.Tensors.LinearAlgebra.Vector<T>!>!
+*REMOVED*AiDotNet.Regression.ConditionalInferenceTreeRegression<T>.ConditionalInferenceTreeRegression(AiDotNet.Models.Options.ConditionalInferenceTreeOptions! options, AiDotNet.Interfaces.IRegularization<T, AiDotNet.Tensors.LinearAlgebra.Matrix<T>!, AiDotNet.Tensors.LinearAlgebra.Vector<T>!>? regularization = null) -> void
+AiDotNet.Regression.ConditionalInferenceTreeRegression<T>.ConditionalInferenceTreeRegression(AiDotNet.Models.Options.ConditionalInferenceTreeOptions! options) -> void
+*REMOVED*AiDotNet.Regression.DARTRegression<T>.DARTRegression(AiDotNet.Models.Options.DARTOptions? options = null, AiDotNet.Interfaces.IRegularization<T, AiDotNet.Tensors.LinearAlgebra.Matrix<T>!, AiDotNet.Tensors.LinearAlgebra.Vector<T>!>? regularization = null) -> void
+AiDotNet.Regression.DARTRegression<T>.DARTRegression(AiDotNet.Models.Options.DARTOptions? options = null) -> void
+*REMOVED*AiDotNet.Regression.DecisionTreeRegression<T>.DecisionTreeRegression(AiDotNet.Models.Options.DecisionTreeOptions? options = null, AiDotNet.Interfaces.IRegularization<T, AiDotNet.Tensors.LinearAlgebra.Matrix<T>!, AiDotNet.Tensors.LinearAlgebra.Vector<T>!>? regularization = null) -> void
+AiDotNet.Regression.DecisionTreeRegression<T>.DecisionTreeRegression(AiDotNet.Models.Options.DecisionTreeOptions? options = null) -> void
+*REMOVED*AiDotNet.Regression.DecisionTreeRegressionBase<T>.DecisionTreeRegressionBase(AiDotNet.Models.Options.DecisionTreeOptions? options, AiDotNet.Interfaces.IRegularization<T, AiDotNet.Tensors.LinearAlgebra.Matrix<T>!, AiDotNet.Tensors.LinearAlgebra.Vector<T>!>? regularization, AiDotNet.Interfaces.ILossFunction<T>? lossFunction = null) -> void
+AiDotNet.Regression.DecisionTreeRegressionBase<T>.DecisionTreeRegressionBase(AiDotNet.Models.Options.DecisionTreeOptions? options, AiDotNet.Interfaces.ILossFunction<T>? lossFunction = null) -> void
+*REMOVED*AiDotNet.Regression.DecisionTreeRegressionBase<T>.Regularization.get -> AiDotNet.Interfaces.IRegularization<T, AiDotNet.Tensors.LinearAlgebra.Matrix<T>!, AiDotNet.Tensors.LinearAlgebra.Vector<T>!>!
+*REMOVED*AiDotNet.Regression.ExplainableBoostingMachineRegression<T>.ExplainableBoostingMachineRegression(AiDotNet.Models.Options.ExplainableBoostingMachineOptions? options = null, AiDotNet.Interfaces.IRegularization<T, AiDotNet.Tensors.LinearAlgebra.Matrix<T>!, AiDotNet.Tensors.LinearAlgebra.Vector<T>!>? regularization = null) -> void
+AiDotNet.Regression.ExplainableBoostingMachineRegression<T>.ExplainableBoostingMachineRegression(AiDotNet.Models.Options.ExplainableBoostingMachineOptions? options = null) -> void
+*REMOVED*AiDotNet.Regression.ExtremelyRandomizedTreesRegression<T>.ExtremelyRandomizedTreesRegression(AiDotNet.Models.Options.ExtremelyRandomizedTreesRegressionOptions! options, AiDotNet.Interfaces.IRegularization<T, AiDotNet.Tensors.LinearAlgebra.Matrix<T>!, AiDotNet.Tensors.LinearAlgebra.Vector<T>!>? regularization = null) -> void
+AiDotNet.Regression.ExtremelyRandomizedTreesRegression<T>.ExtremelyRandomizedTreesRegression(AiDotNet.Models.Options.ExtremelyRandomizedTreesRegressionOptions! options) -> void
+*REMOVED*AiDotNet.Regression.GradientBoostingRegression<T>.GradientBoostingRegression(AiDotNet.Models.Options.GradientBoostingRegressionOptions? options = null, AiDotNet.Interfaces.IRegularization<T, AiDotNet.Tensors.LinearAlgebra.Matrix<T>!, AiDotNet.Tensors.LinearAlgebra.Vector<T>!>? regularization = null) -> void
+AiDotNet.Regression.GradientBoostingRegression<T>.GradientBoostingRegression(AiDotNet.Models.Options.GradientBoostingRegressionOptions? options = null) -> void
+*REMOVED*AiDotNet.Regression.NGBoostRegression<T>.NGBoostRegression(AiDotNet.Models.Options.NGBoostRegressionOptions<T>? options = null, AiDotNet.Interfaces.IRegularization<T, AiDotNet.Tensors.LinearAlgebra.Matrix<T>!, AiDotNet.Tensors.LinearAlgebra.Vector<T>!>? regularization = null) -> void
+AiDotNet.Regression.NGBoostRegression<T>.NGBoostRegression(AiDotNet.Models.Options.NGBoostRegressionOptions<T>? options = null) -> void
+*REMOVED*AiDotNet.Regression.QuantileRegressionForests<T>.QuantileRegressionForests(AiDotNet.Models.Options.QuantileRegressionForestsOptions! options, AiDotNet.Interfaces.IRegularization<T, AiDotNet.Tensors.LinearAlgebra.Matrix<T>!, AiDotNet.Tensors.LinearAlgebra.Vector<T>!>? regularization = null) -> void
+AiDotNet.Regression.QuantileRegressionForests<T>.QuantileRegressionForests(AiDotNet.Models.Options.QuantileRegressionForestsOptions! options) -> void
+*REMOVED*AiDotNet.Regression.RandomForestRegression<T>.RandomForestRegression(AiDotNet.Models.Options.RandomForestRegressionOptions! options, AiDotNet.Interfaces.IRegularization<T, AiDotNet.Tensors.LinearAlgebra.Matrix<T>!, AiDotNet.Tensors.LinearAlgebra.Vector<T>!>? regularization = null) -> void
+AiDotNet.Regression.RandomForestRegression<T>.RandomForestRegression(AiDotNet.Models.Options.RandomForestRegressionOptions! options) -> void
+*REMOVED*AiDotNet.TransferLearning.Algorithms.TransferRandomForest<T>.TransferRandomForest(AiDotNet.Models.Options.RandomForestRegressionOptions! options, AiDotNet.Interfaces.IRegularization<T, AiDotNet.Tensors.LinearAlgebra.Matrix<T>!, AiDotNet.Tensors.LinearAlgebra.Vector<T>!>? regularization = null) -> void
+AiDotNet.TransferLearning.Algorithms.TransferRandomForest<T>.TransferRandomForest(AiDotNet.Models.Options.RandomForestRegressionOptions! options) -> void
+*REMOVED*AiDotNet.Regression.BetaRegression<T>.BetaRegression(AiDotNet.Models.Options.BetaRegressionOptions? options = null, AiDotNet.Interfaces.IRegularization<T, AiDotNet.Tensors.LinearAlgebra.Matrix<T>!, AiDotNet.Tensors.LinearAlgebra.Vector<T>!>? regularization = null) -> void
+AiDotNet.Regression.BetaRegression<T>.BetaRegression(AiDotNet.Models.Options.BetaRegressionOptions? options = null) -> void
+*REMOVED*AiDotNet.Regression.ZeroInflatedRegression<T>.ZeroInflatedRegression(AiDotNet.Models.Options.ZeroInflatedRegressionOptions? options = null, AiDotNet.Interfaces.IRegularization<T, AiDotNet.Tensors.LinearAlgebra.Matrix<T>!, AiDotNet.Tensors.LinearAlgebra.Vector<T>!>? regularization = null) -> void
+AiDotNet.Regression.ZeroInflatedRegression<T>.ZeroInflatedRegression(AiDotNet.Models.Options.ZeroInflatedRegressionOptions? options = null) -> void
+AiDotNet.Models.Options.ExplainableBoostingMachineOptions.OuterBags.get -> int
+AiDotNet.Models.Options.ExplainableBoostingMachineOptions.OuterBags.set -> void
+AiDotNet.Models.Options.ExplainableBoostingClassifierOptions<T>.L1Regularization.get -> double
+AiDotNet.Models.Options.ExplainableBoostingClassifierOptions<T>.L1Regularization.set -> void
+AiDotNet.Models.Options.ExplainableBoostingClassifierOptions<T>.ShapeSmoothing.get -> double
+AiDotNet.Models.Options.ExplainableBoostingClassifierOptions<T>.ShapeSmoothing.set -> void
+AiDotNet.Models.Options.DecisionTreeOptions.ScaleSoftTreeTemperature.get -> bool
+AiDotNet.Models.Options.DecisionTreeOptions.ScaleSoftTreeTemperature.set -> void
+AiDotNet.Models.Options.HistGradientBoostingClassifierOptions<T>.ScaleSoftTreeTemperature.get -> bool
+AiDotNet.Models.Options.HistGradientBoostingClassifierOptions<T>.ScaleSoftTreeTemperature.set -> void
+AiDotNet.Models.Options.HistGradientBoostingOptions.ScaleSoftTreeTemperature.get -> bool
+AiDotNet.Models.Options.HistGradientBoostingOptions.ScaleSoftTreeTemperature.set -> void
+AiDotNet.Regression.DecisionTreeRegressionBase<T>.ScaleSoftTreeTemperature.get -> bool
+AiDotNet.Regression.DecisionTreeRegressionBase<T>.ScaleSoftTreeTemperature.set -> void
+AiDotNet.Regression.AsyncDecisionTreeRegressionBase<T>.ScaleSoftTreeTemperature.get -> bool
+AiDotNet.Regression.AsyncDecisionTreeRegressionBase<T>.ScaleSoftTreeTemperature.set -> void
+AiDotNet.Models.Options.DARTOptions.ScaleSoftTreeTemperature.get -> bool
+AiDotNet.Models.Options.DARTOptions.ScaleSoftTreeTemperature.set -> void
+AiDotNet.Models.Options.DARTOptions.SoftTreeTemperature.get -> double
+AiDotNet.Models.Options.DARTOptions.SoftTreeTemperature.set -> void
+AiDotNet.Models.Options.DARTOptions.UseSoftTree.get -> bool
+AiDotNet.Models.Options.DARTOptions.UseSoftTree.set -> void
+AiDotNet.Enums.SoftTreeSpread
+AiDotNet.Enums.SoftTreeSpread.StandardDeviation = 0 -> AiDotNet.Enums.SoftTreeSpread
+AiDotNet.Enums.SoftTreeSpread.InterquartileRange = 1 -> AiDotNet.Enums.SoftTreeSpread
+AiDotNet.Models.Options.DecisionTreeOptions.SoftTreeSpread.get -> AiDotNet.Enums.SoftTreeSpread
+AiDotNet.Models.Options.DecisionTreeOptions.SoftTreeSpread.set -> void
+AiDotNet.Models.Options.HistGradientBoostingClassifierOptions<T>.SoftTreeSpread.get -> AiDotNet.Enums.SoftTreeSpread
+AiDotNet.Models.Options.HistGradientBoostingClassifierOptions<T>.SoftTreeSpread.set -> void
+AiDotNet.Models.Options.HistGradientBoostingOptions.SoftTreeSpread.get -> AiDotNet.Enums.SoftTreeSpread
+AiDotNet.Models.Options.HistGradientBoostingOptions.SoftTreeSpread.set -> void
+AiDotNet.Regression.DecisionTreeRegressionBase<T>.SoftTreeSpread.get -> AiDotNet.Enums.SoftTreeSpread
+AiDotNet.Regression.DecisionTreeRegressionBase<T>.SoftTreeSpread.set -> void
+AiDotNet.Regression.AsyncDecisionTreeRegressionBase<T>.SoftTreeSpread.get -> AiDotNet.Enums.SoftTreeSpread
+AiDotNet.Regression.AsyncDecisionTreeRegressionBase<T>.SoftTreeSpread.set -> void
+AiDotNet.Models.Options.DARTOptions.SoftTreeSpread.get -> AiDotNet.Enums.SoftTreeSpread
+AiDotNet.Models.Options.DARTOptions.SoftTreeSpread.set -> void
+AiDotNet.Models.Options.HistGradientBoostingClassifierOptions<T>.SoftTreeTemperature.get -> double
+AiDotNet.Models.Options.HistGradientBoostingClassifierOptions<T>.SoftTreeTemperature.set -> void
+AiDotNet.Models.Options.HistGradientBoostingClassifierOptions<T>.UseSoftTree.get -> bool
+AiDotNet.Models.Options.HistGradientBoostingClassifierOptions<T>.UseSoftTree.set -> void
+AiDotNet.Models.Options.HistGradientBoostingOptions.SoftTreeTemperature.get -> double
+AiDotNet.Models.Options.HistGradientBoostingOptions.SoftTreeTemperature.set -> void
+AiDotNet.Models.Options.HistGradientBoostingOptions.UseSoftTree.get -> bool
+AiDotNet.Models.Options.HistGradientBoostingOptions.UseSoftTree.set -> void
+*REMOVED*AiDotNet.Models.Options.ExplainableBoostingMachineOptions.RegularizationStrength.get -> double
+*REMOVED*AiDotNet.Models.Options.ExplainableBoostingMachineOptions.RegularizationStrength.set -> void
+AiDotNet.Models.Options.ExplainableBoostingMachineOptions.L1Regularization.get -> double
+AiDotNet.Models.Options.ExplainableBoostingMachineOptions.L1Regularization.set -> void
+AiDotNet.Models.Options.ExplainableBoostingMachineOptions.L2Regularization.get -> double
+AiDotNet.Models.Options.ExplainableBoostingMachineOptions.L2Regularization.set -> void
+AiDotNet.Models.Options.ExplainableBoostingMachineOptions.ShapeSmoothing.get -> double
+AiDotNet.Models.Options.ExplainableBoostingMachineOptions.ShapeSmoothing.set -> void
+*REMOVED*AiDotNet.Models.Options.BetaRegressionOptions.RegularizationStrength.get -> double
+*REMOVED*AiDotNet.Models.Options.BetaRegressionOptions.RegularizationStrength.set -> void
+*REMOVED*AiDotNet.Models.Options.BetaRegressionOptions.UseRegularization.get -> bool
+*REMOVED*AiDotNet.Models.Options.BetaRegressionOptions.UseRegularization.set -> void
+AiDotNet.Models.Options.BetaRegressionOptions.L1Regularization.get -> double
+AiDotNet.Models.Options.BetaRegressionOptions.L1Regularization.set -> void
+AiDotNet.Models.Options.BetaRegressionOptions.L2Regularization.get -> double
+AiDotNet.Models.Options.BetaRegressionOptions.L2Regularization.set -> void
+AiDotNet.Models.Options.BetaRegressionOptions.PrecisionL1Regularization.get -> double
+AiDotNet.Models.Options.BetaRegressionOptions.PrecisionL1Regularization.set -> void
+AiDotNet.Models.Options.BetaRegressionOptions.PrecisionL2Regularization.get -> double
+AiDotNet.Models.Options.BetaRegressionOptions.PrecisionL2Regularization.set -> void
+*REMOVED*AiDotNet.Models.Options.ZeroInflatedRegressionOptions.RegularizationStrength.get -> double
+*REMOVED*AiDotNet.Models.Options.ZeroInflatedRegressionOptions.RegularizationStrength.set -> void
+*REMOVED*AiDotNet.Models.Options.ZeroInflatedRegressionOptions.UseRegularization.get -> bool
+*REMOVED*AiDotNet.Models.Options.ZeroInflatedRegressionOptions.UseRegularization.set -> void
+AiDotNet.Models.Options.ZeroInflatedRegressionOptions.CountL1Regularization.get -> double
+AiDotNet.Models.Options.ZeroInflatedRegressionOptions.CountL1Regularization.set -> void
+AiDotNet.Models.Options.ZeroInflatedRegressionOptions.CountL2Regularization.get -> double
+AiDotNet.Models.Options.ZeroInflatedRegressionOptions.CountL2Regularization.set -> void
+AiDotNet.Models.Options.ZeroInflatedRegressionOptions.ZeroInflationL1Regularization.get -> double
+AiDotNet.Models.Options.ZeroInflatedRegressionOptions.ZeroInflationL1Regularization.set -> void
+AiDotNet.Models.Options.ZeroInflatedRegressionOptions.ZeroInflationL2Regularization.get -> double
+AiDotNet.Models.Options.ZeroInflatedRegressionOptions.ZeroInflationL2Regularization.set -> void
+AiDotNet.Models.Options.DeepHitOptions<T>.OutputL1Regularization.get -> double
+AiDotNet.Models.Options.DeepHitOptions<T>.OutputL1Regularization.set -> void
+AiDotNet.Models.Options.DeepHitOptions<T>.OutputL2Regularization.get -> double?
+AiDotNet.Models.Options.DeepHitOptions<T>.OutputL2Regularization.set -> void
+AiDotNet.Models.Options.DeepHitOptions<T>.ValidationFraction.get -> double
+AiDotNet.Models.Options.DeepHitOptions<T>.ValidationFraction.set -> void
+AiDotNet.Models.Options.DeepSurvOptions<T>.L1Regularization.get -> double
+AiDotNet.Models.Options.DeepSurvOptions<T>.L1Regularization.set -> void
+AiDotNet.Models.Options.DeepSurvOptions<T>.ValidationFraction.get -> double
+AiDotNet.Models.Options.DeepSurvOptions<T>.ValidationFraction.set -> void
+*REMOVED*AiDotNet.Models.Options.DeepHitOptions<T>.Seed.get -> int?
+*REMOVED*AiDotNet.Models.Options.DeepHitOptions<T>.Seed.set -> void
+*REMOVED*AiDotNet.Models.Options.DeepSurvOptions<T>.Seed.get -> int?
+*REMOVED*AiDotNet.Models.Options.DeepSurvOptions<T>.Seed.set -> void
+override AiDotNet.Regression.DeepHit<T>.GetOptions() -> AiDotNet.Models.Options.ModelOptions!
+override AiDotNet.Regression.DeepSurv<T>.GetOptions() -> AiDotNet.Models.Options.ModelOptions!
+*REMOVED*AiDotNet.Regression.DeepHit<T>.DeepHit(AiDotNet.Models.Options.DeepHitOptions<T>? options = null, AiDotNet.Interfaces.IRegularization<T, AiDotNet.Tensors.LinearAlgebra.Matrix<T>!, AiDotNet.Tensors.LinearAlgebra.Vector<T>!>? regularization = null) -> void
+AiDotNet.Regression.DeepHit<T>.DeepHit(AiDotNet.Models.Options.DeepHitOptions<T>? options = null) -> void
+*REMOVED*AiDotNet.Regression.DeepSurv<T>.DeepSurv(AiDotNet.Models.Options.DeepSurvOptions<T>? options = null, AiDotNet.Interfaces.IRegularization<T, AiDotNet.Tensors.LinearAlgebra.Matrix<T>!, AiDotNet.Tensors.LinearAlgebra.Vector<T>!>? regularization = null) -> void
+AiDotNet.Regression.DeepSurv<T>.DeepSurv(AiDotNet.Models.Options.DeepSurvOptions<T>? options = null) -> void
 static AiDotNet.TextToSpeech.VoiceCloning.ChatterboxOptions.Turbo(bool nano = false) -> AiDotNet.TextToSpeech.VoiceCloning.ChatterboxOptions!
 override AiDotNet.TextToSpeech.MultiModal.Moshi<T>.MaxGradNormValue.get -> double
 override AiDotNet.SpeechRecognition.Streaming.Moshi<T>.MaxGradNormValue.get -> double
@@ -24372,6 +24607,61 @@ AiDotNet.Preprocessing.FeatureSelection.Filter.SelectFPR<T>.ScoreFunction.get ->
 *REMOVED*AiDotNet.Preprocessing.FeatureSelection.Filter.Univariate.SelectFdr<T>.SelectFdr(double alpha = 0.05, AiDotNet.Preprocessing.FeatureSelection.Filter.Univariate.SelectKBestScoreFunc scoringFunction = AiDotNet.Preprocessing.FeatureSelection.Filter.Univariate.SelectKBestScoreFunc.FRegression, int[]? columnIndices = null) -> void
 AiDotNet.Preprocessing.FeatureSelection.Filter.Univariate.SelectFdr<T>.SelectFdr(double alpha = 0.05, AiDotNet.Preprocessing.FeatureSelection.Filter.Univariate.SelectKBestScoreFunc scoringFunction = AiDotNet.Preprocessing.FeatureSelection.Filter.Univariate.SelectKBestScoreFunc.FClassif, int[]? columnIndices = null) -> void
 *REMOVED*AiDotNet.Preprocessing.FeatureSelection.Filter.Univariate.SelectFpr<T>.SelectFpr(double alpha = 0.05, AiDotNet.Preprocessing.FeatureSelection.Filter.Univariate.SelectKBestScoreFunc scoringFunction = AiDotNet.Preprocessing.FeatureSelection.Filter.Univariate.SelectKBestScoreFunc.FRegression, int[]? columnIndices = null) -> void
+AiDotNet.ModelFactoryBuilderExtensions
+static AiDotNet.ModelFactoryBuilderExtensions.ConfigureModelFactory<T, TInput, TOutput>(this AiDotNet.Interfaces.IAiModelBuilder<T, TInput, TOutput>! builder, System.Func<AiDotNet.Interfaces.IFullModel<T, TInput, TOutput>!>! factory) -> AiDotNet.Interfaces.IAiModelBuilder<T, TInput, TOutput>!
+AiDotNet.Models.Options.RootMeanSquarePropagationOptimizerOptions<T, TInput, TOutput>.UsePyTorchFormula.get -> bool
+AiDotNet.Models.Options.RootMeanSquarePropagationOptimizerOptions<T, TInput, TOutput>.UsePyTorchFormula.set -> void
+AiDotNet.Models.Options.MuonOptimizerOptions<T, TInput, TOutput>.OrthogonalizeEmbeddingAndHead.get -> bool
+AiDotNet.Models.Options.MuonOptimizerOptions<T, TInput, TOutput>.OrthogonalizeEmbeddingAndHead.set -> void
+AiDotNet.NeuralNetworks.Layers.GroupedQueryAttentionLayer<T>.GroupedQueryAttentionLayer(int sequenceLength, int embeddingDimension, int numHeads, int numKVHeads, AiDotNet.Interfaces.IActivationFunction<T>? activationFunction, AiDotNet.Initialization.IInitializationStrategy<T>? initializationStrategy, bool deferAllocation, int? headDimension, bool useProjectionBias, double attnLogitSoftcap, bool useCausalMask, int slidingWindowSize, bool useOutputBias) -> void
+AiDotNet.NeuralNetworks.Layers.PreLNTransformerBlock<T>.PreLNTransformerBlock(int hiddenSize, int ffnDim, AiDotNet.NeuralNetworks.Layers.LayerBase<T>! attention, AiDotNet.Interfaces.IActivationFunction<T>? ffnActivation, bool gated, AiDotNet.Enums.BiasMode ffnBiasMode) -> void
+AiDotNet.Models.Options.ExactWriteOptimizerOptions<T, TInput, TOutput>
+AiDotNet.Models.Options.ExactWriteOptimizerOptions<T, TInput, TOutput>.Eta.get -> double
+AiDotNet.Models.Options.ExactWriteOptimizerOptions<T, TInput, TOutput>.Eta.set -> void
+AiDotNet.Models.Options.ExactWriteOptimizerOptions<T, TInput, TOutput>.ExactWriteOptimizerOptions() -> void
+AiDotNet.Models.Options.ExactWriteOptimizerOptions<T, TInput, TOutput>.ExactWriteOptimizerOptions(AiDotNet.Models.Options.ExactWriteOptimizerOptions<T, TInput, TOutput>! other) -> void
+AiDotNet.Models.Options.ExactWriteOptimizerOptions<T, TInput, TOutput>.FactorRefreshEvery.get -> int
+AiDotNet.Models.Options.ExactWriteOptimizerOptions<T, TInput, TOutput>.FactorRefreshEvery.set -> void
+AiDotNet.Models.Options.ExactWriteOptimizerOptions<T, TInput, TOutput>.PriorSteps.get -> double
+AiDotNet.Models.Options.ExactWriteOptimizerOptions<T, TInput, TOutput>.PriorSteps.set -> void
+AiDotNet.Models.Options.ExactWriteOptimizerOptions<T, TInput, TOutput>.StatSubsample.get -> double
+AiDotNet.Models.Options.ExactWriteOptimizerOptions<T, TInput, TOutput>.StatSubsample.set -> void
+AiDotNet.Models.Options.ExactWriteOptimizerOptions<T, TInput, TOutput>.TransportEvery.get -> int
+AiDotNet.Models.Options.ExactWriteOptimizerOptions<T, TInput, TOutput>.TransportEvery.set -> void
+AiDotNet.Models.Options.ExactWriteOptimizerOptions<T, TInput, TOutput>.TrustRegion.get -> double
+AiDotNet.Models.Options.ExactWriteOptimizerOptions<T, TInput, TOutput>.TrustRegion.set -> void
+AiDotNet.Models.Options.ExactWriteOptimizerOptions<T, TInput, TOutput>.Validate() -> void
+AiDotNet.Optimizers.ExactWriteOptimizer<T, TInput, TOutput>
+AiDotNet.Optimizers.ExactWriteOptimizer<T, TInput, TOutput>.ExactWriteOptimizer(AiDotNet.Interfaces.IFullModel<T, TInput, TOutput>? model = null, AiDotNet.Models.Options.ExactWriteOptimizerOptions<T, TInput, TOutput>? options = null) -> void
+AiDotNet.Optimizers.GradientBasedOptimizerBase<T, TInput, TOutput>.ResetLayerStatistics() -> void
+override AiDotNet.Optimizers.ExactWriteOptimizer<T, TInput, TOutput>.CreateLayerStatisticsCapture() -> AiDotNet.Tensors.Engines.Autodiff.LayerStatisticsCapture<T>!
+override AiDotNet.Optimizers.ExactWriteOptimizer<T, TInput, TOutput>.OnLayerStatisticsStepBegin(AiDotNet.Tensors.Engines.Autodiff.LayerStatisticsCapture<T>! capture) -> void
+override AiDotNet.Optimizers.ExactWriteOptimizer<T, TInput, TOutput>.RequiresLayerStatistics.get -> bool
+override AiDotNet.Optimizers.ExactWriteOptimizer<T, TInput, TOutput>.Reset() -> void
+override AiDotNet.Optimizers.ExactWriteOptimizer<T, TInput, TOutput>.StepCore(AiDotNet.Tensors.Engines.Autodiff.TapeStepContext<T>! context) -> void
+override AiDotNet.Optimizers.ExactWriteOptimizer<T, TInput, TOutput>.UpdateOptions(AiDotNet.Models.Options.OptimizationAlgorithmOptions<T, TInput, TOutput>! options) -> void
+virtual AiDotNet.Optimizers.GradientBasedOptimizerBase<T, TInput, TOutput>.CreateLayerStatisticsCapture() -> AiDotNet.Tensors.Engines.Autodiff.LayerStatisticsCapture<T>!
+virtual AiDotNet.Optimizers.GradientBasedOptimizerBase<T, TInput, TOutput>.OnLayerStatisticsStepBegin(AiDotNet.Tensors.Engines.Autodiff.LayerStatisticsCapture<T>! capture) -> void
+virtual AiDotNet.Optimizers.GradientBasedOptimizerBase<T, TInput, TOutput>.RequiresLayerStatistics.get -> bool
+override AiDotNet.Optimizers.ExactWriteOptimizer<T, TInput, TOutput>.ValidateRestoredOptions(AiDotNet.Models.Options.OptimizationAlgorithmOptions<T, TInput, TOutput>! options) -> void
+override AiDotNet.Optimizers.MomentumOptimizer<T, TInput, TOutput>.ValidateRestoredOptions(AiDotNet.Models.Options.OptimizationAlgorithmOptions<T, TInput, TOutput>! options) -> void
+override AiDotNet.Optimizers.RootMeanSquarePropagationOptimizer<T, TInput, TOutput>.ValidateRestoredOptions(AiDotNet.Models.Options.OptimizationAlgorithmOptions<T, TInput, TOutput>! options) -> void
+AiDotNet.Models.Options.GradientBasedOptimizerOptions<T, TInput, TOutput>.VarianceReduction.get -> AiDotNet.Models.Options.VarianceReductionOptions?
+AiDotNet.Models.Options.GradientBasedOptimizerOptions<T, TInput, TOutput>.VarianceReduction.set -> void
+AiDotNet.Models.Options.VarianceReductionOptions
+AiDotNet.Models.Options.VarianceReductionOptions.RefreshEveryEpochs.get -> int
+AiDotNet.Models.Options.VarianceReductionOptions.RefreshEveryEpochs.set -> void
+AiDotNet.Models.Options.VarianceReductionOptions.StartEpoch.get -> int
+AiDotNet.Models.Options.VarianceReductionOptions.StartEpoch.set -> void
+AiDotNet.Models.Options.VarianceReductionOptions.Validate() -> void
+AiDotNet.Models.Options.VarianceReductionOptions.VarianceReductionOptions() -> void
+AiDotNet.Models.Options.VarianceReductionOptions.VarianceReductionOptions(AiDotNet.Models.Options.VarianceReductionOptions! other) -> void
+AiDotNet.Attributes.PaperOptimizerAttribute.VelocityIncludesLearningRate.get -> bool
+AiDotNet.Attributes.PaperOptimizerAttribute.VelocityIncludesLearningRate.set -> void
+AiDotNet.Models.Options.MomentumOptimizerOptions<T, TInput, TOutput>.VelocityIncludesLearningRate.get -> bool
+AiDotNet.Models.Options.MomentumOptimizerOptions<T, TInput, TOutput>.VelocityIncludesLearningRate.set -> void
+AiDotNet.Models.Options.RootMeanSquarePropagationOptimizerOptions<T, TInput, TOutput>.VelocityIncludesLearningRate.get -> bool
+AiDotNet.Models.Options.RootMeanSquarePropagationOptimizerOptions<T, TInput, TOutput>.VelocityIncludesLearningRate.set -> void
 AiDotNet.Preprocessing.FeatureSelection.Filter.Univariate.SelectFpr<T>.SelectFpr(double alpha = 0.05, AiDotNet.Preprocessing.FeatureSelection.Filter.Univariate.SelectKBestScoreFunc scoringFunction = AiDotNet.Preprocessing.FeatureSelection.Filter.Univariate.SelectKBestScoreFunc.FClassif, int[]? columnIndices = null) -> void
 *REMOVED*AiDotNet.Preprocessing.FeatureSelection.Filter.Univariate.SelectFwe<T>.SelectFwe(double alpha = 0.05, AiDotNet.Preprocessing.FeatureSelection.Filter.Univariate.SelectKBestScoreFunc scoringFunction = AiDotNet.Preprocessing.FeatureSelection.Filter.Univariate.SelectKBestScoreFunc.FRegression, int[]? columnIndices = null) -> void
 AiDotNet.Preprocessing.FeatureSelection.Filter.Univariate.SelectFwe<T>.SelectFwe(double alpha = 0.05, AiDotNet.Preprocessing.FeatureSelection.Filter.Univariate.SelectKBestScoreFunc scoringFunction = AiDotNet.Preprocessing.FeatureSelection.Filter.Univariate.SelectKBestScoreFunc.FClassif, int[]? columnIndices = null) -> void

@@ -13,11 +13,9 @@ using Xunit;
 namespace AiDotNetTests.IntegrationTests.Optimizers;
 
 /// <summary>
-/// SGD momentum with a learning-rate schedule on the fused compiled step. MomentumOptimizer's velocity carries the
-/// learning rate (v = mu*v + lr_t*g; p -= v); the classical fused kernel applies the current rate to the whole
-/// accumulated velocity (v = mu*v + g; p -= lr_t*v), which differs as soon as the rate moves. So every scheduled
-/// momentum optimizer declined the fused path: ResNet, VGG, YOLOv9 and the other paper-scheduled models trained
-/// eagerly. The fused step now uses the learning-rate-in-velocity form.
+/// SGD momentum with a learning-rate schedule on the fused compiled step, in both velocity forms: PyTorch's
+/// (v = mu*v + g; p -= lr_t*v), the default, and the classic one that keeps the rate in the velocity
+/// (v = mu*v + lr_t*g; p -= v). The compiled and the eager step run the same form and can hand the velocity to each other.
 /// </summary>
 [Collection("FusedTrainingSerial")]
 public class FusedScheduledMomentumParityTests
@@ -40,19 +38,21 @@ public class FusedScheduledMomentumParityTests
         return (x, y);
     }
 
-    private static MomentumOptimizer<float, Tensor<float>, Tensor<float>> Momentum(ILearningRateScheduler? scheduler) =>
+    private static MomentumOptimizer<float, Tensor<float>, Tensor<float>> Momentum(
+        ILearningRateScheduler? scheduler, bool velocityIncludesLearningRate = false) =>
         new(null, new MomentumOptimizerOptions<float, Tensor<float>, Tensor<float>>
         {
             InitialLearningRate = 0.05,
             InitialMomentum = 0.9,
             UseAdaptiveLearningRate = false,
             UseAdaptiveMomentum = false,
+            VelocityIncludesLearningRate = velocityIncludesLearningRate,
             LearningRateScheduler = scheduler,
             SchedulerStepMode = SchedulerStepMode.StepPerBatch,
         });
 
     private static (Vector<float> Parameters, long FusedSteps) Run(
-        Func<MomentumOptimizer<float, Tensor<float>, Tensor<float>>> factory, Vector<float> init, bool compiled)
+        Func<MomentumOptimizer<float, Tensor<float>, Tensor<float>>> factory, Vector<float> init, bool compiled, int switchAt = -1)
     {
         var optimizer = factory();
         var model = new FeedForwardNeuralNetwork<float>(MakeArch(), optimizer, new MeanSquaredErrorLoss<float>());
@@ -65,7 +65,11 @@ public class FusedScheduledMomentumParityTests
             options.EnableCompilation = compiled;
             CompiledTapeTrainingStep<float>.Invalidate();
             CompiledTapeTrainingStep<float>.ResetFusedStepCount();
-            for (int s = 0; s < Steps; s++) model.Train(x, y);
+            for (int s = 0; s < Steps; s++)
+            {
+                if (s == switchAt) options.EnableCompilation = !compiled;
+                model.Train(x, y);
+            }
             return (model.GetParameters(), CompiledTapeTrainingStep<float>.GetFusedStepCount());
         }
         finally
@@ -83,13 +87,18 @@ public class FusedScheduledMomentumParityTests
         return max;
     }
 
-    [Fact(Timeout = 120000)]
-    public async System.Threading.Tasks.Task ScheduledMomentum_TrainsFused_AndMatchesEager()
+    private static ILearningRateScheduler WarmupThenCosine() =>
+        new WarmupStableDecayScheduler(0.05, 4, 4, 8, WarmupStableDecayScheduler.DecayShape.Cosine);
+
+    [Theory(Timeout = 120000)]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async System.Threading.Tasks.Task ScheduledMomentum_TrainsFused_AndMatchesEager(bool velocityIncludesLearningRate)
     {
         await System.Threading.Tasks.Task.CompletedTask;
         // A rate that moves every step: warm up over 4 steps, then cosine decay over the next 8.
         Func<MomentumOptimizer<float, Tensor<float>, Tensor<float>>> scheduled =
-            () => Momentum(new WarmupStableDecayScheduler(0.05, 4, 4, 8, WarmupStableDecayScheduler.DecayShape.Cosine));
+            () => Momentum(WarmupThenCosine(), velocityIncludesLearningRate);
         Func<MomentumOptimizer<float, Tensor<float>, Tensor<float>>> constant = () => Momentum(null);
         var init = new FeedForwardNeuralNetwork<float>(MakeArch(), lossFunction: new MeanSquaredErrorLoss<float>()).GetParameters();
 
@@ -103,5 +112,80 @@ public class FusedScheduledMomentumParityTests
         double divergence = MaxAbsDifference(fused.Parameters, eager.Parameters);
         Assert.True(divergence <= 4 * Math.Max(floor, 1e-6),
             $"scheduled momentum: fused diverged from eager by {divergence:E3}; constant-rate momentum drifts {floor:E3}.");
+        // The two forms are different trainings once the rate moves.
+        double forms = MaxAbsDifference(eager.Parameters,
+            Run(() => Momentum(WarmupThenCosine(), !velocityIncludesLearningRate), init, compiled: false).Parameters);
+        Assert.True(forms > 1e-3, $"the two velocity forms differ by only {forms:E3} under a changing rate.");
+    }
+
+    /// <summary>
+    /// Training that starts eagerly and moves to the compiled plan hands its velocity over. The eager velocity used to
+    /// carry the learning rate and the plan's did not, so the handed-over momentum was too small by that factor.
+    /// </summary>
+    [Theory(Timeout = 120000)]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async System.Threading.Tasks.Task EagerThenCompiled_KeepsTheMomentum(bool velocityIncludesLearningRate, bool scheduled)
+    {
+        await System.Threading.Tasks.Task.CompletedTask;
+        Func<MomentumOptimizer<float, Tensor<float>, Tensor<float>>> factory =
+            () => Momentum(scheduled ? WarmupThenCosine() : null, velocityIncludesLearningRate);
+        var init = new FeedForwardNeuralNetwork<float>(MakeArch(), lossFunction: new MeanSquaredErrorLoss<float>()).GetParameters();
+
+        var eager = Run(factory, init, compiled: false);
+        var mixed = Run(factory, init, compiled: false, switchAt: 5);
+
+        Assert.Equal(Steps - 5, mixed.FusedSteps);
+        double divergence = MaxAbsDifference(mixed.Parameters, eager.Parameters);
+        Assert.True(divergence <= 1e-5, $"switching to the compiled step moved the result by {divergence:E3}.");
+    }
+
+    /// <summary>
+    /// A compiled run with a schedule saved by 0.236.1 kept the rate inside the plan's velocity. Restored into today's
+    /// default it continues: the next step is the one the saved run would have taken, compiled or eager.
+    /// </summary>
+    [Theory(Timeout = 120000)]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async System.Threading.Tasks.Task ScheduledPlanStateOfAnEarlierVersion_Continues(bool resumeCompiled)
+    {
+        await System.Threading.Tasks.Task.CompletedTask;
+        var (x, y) = MakeData();
+        var options = AiDotNet.Tensors.Engines.Optimization.TensorCodecOptions.Current;
+        bool saved = options.EnableCompilation;
+        try
+        {
+            options.EnableCompilation = true;
+            CompiledTapeTrainingStep<float>.Invalidate();
+            var source = Momentum(WarmupThenCosine(), velocityIncludesLearningRate: true);
+            var sourceModel = new FeedForwardNeuralNetwork<float>(MakeArch(), source, new MeanSquaredErrorLoss<float>());
+            for (int s = 0; s < 6; s++) sourceModel.Train(x, y);
+            var checkpointed = sourceModel.GetParameters();
+            byte[] state = AiDotNet.Tests.UnitTests.Optimizers.MomentumVelocityFormTests.AsWrittenBy0236(source.Serialize());
+            sourceModel.Train(x, y);
+            var expected = sourceModel.GetParameters();
+
+            CompiledTapeTrainingStep<float>.Invalidate();
+            options.EnableCompilation = resumeCompiled;
+            var restored = Momentum(WarmupThenCosine());
+            var resumed = new FeedForwardNeuralNetwork<float>(MakeArch(), restored, new MeanSquaredErrorLoss<float>());
+            resumed.UpdateParameters(checkpointed);
+            restored.Deserialize(state);
+            CompiledTapeTrainingStep<float>.ResetFusedStepCount();
+            resumed.Train(x, y);
+
+            Assert.Equal(resumeCompiled ? 1 : 0, CompiledTapeTrainingStep<float>.GetFusedStepCount());
+            Assert.True(MaxAbsDifference(expected, checkpointed) > 1e-3, "the resumed step did not move the parameters.");
+            double divergence = MaxAbsDifference(resumed.GetParameters(), expected);
+            Assert.True(divergence <= 1e-6, $"the resumed step differs from the saved run's by {divergence:E3}.");
+        }
+        finally
+        {
+            options.EnableCompilation = saved;
+            CompiledTapeTrainingStep<float>.Invalidate();
+            CompiledTapeTrainingStep<float>.ResetFusedStepCount();
+        }
     }
 }
