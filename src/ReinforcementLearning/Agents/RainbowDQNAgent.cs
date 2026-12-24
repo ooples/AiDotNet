@@ -84,6 +84,17 @@ public partial class RainbowDQNAgent<T> : DeepQAgentBase<T>
         _options = options;
     }
 
+    /// <inheritdoc/>
+    protected override void RegisterState(AiDotNet.Models.ModelStateRegistry<T> state)
+    {
+        base.RegisterState(state);
+        // Both heads draw noise while computing the training targets, from independent streams.
+        OnlineNetwork.Layers.OfType<DuelingCombinationLayer<T>>().Single()
+            .RegisterNoiseState(state, "RainbowDQNAgent.onlineNoise");
+        TargetNetwork.Layers.OfType<DuelingCombinationLayer<T>>().Single()
+            .RegisterNoiseState(state, "RainbowDQNAgent.targetNoise");
+    }
+
     private static RainbowDQNOptions<T> Validated(RainbowDQNOptions<T> options)
     {
         if (options is null) throw new ArgumentNullException(nameof(options));

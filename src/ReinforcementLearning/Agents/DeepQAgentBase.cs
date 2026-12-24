@@ -17,13 +17,15 @@ namespace AiDotNet.ReinforcementLearning.Agents;
 public abstract partial class DeepQAgentBase<T> : OffPolicyAgentBase<T>, IActionValueProvider<T>, IGradientComputable<T, Vector<T>, Vector<T>>
 {
     private const string OnlineNetworkId = "deep-q/online-network";
+    // Preserve the ID and position previously assigned by the generated buffer registration.
+    private const string TargetNetworkId = "AiDotNet.ReinforcementLearning.Agents.DeepQAgentBase<T>::_targetNetwork";
 
     private readonly DeepQOptions<T> _qOptions;
 
     [ParameterAlias(OnlineNetworkId)]
     private readonly NeuralNetwork<T> _onlineNetwork;
-    [Buffer]
-    private readonly INeuralNetwork<T> _targetNetwork;
+    [ParameterAlias(TargetNetworkId)]
+    private readonly NeuralNetwork<T> _targetNetwork;
 
     private int _targetUpdateFrequency;
     private double _epsilonStart;
@@ -52,15 +54,19 @@ public abstract partial class DeepQAgentBase<T> : OffPolicyAgentBase<T>, IAction
 
     private protected NeuralNetwork<T> OnlineNetwork => _onlineNetwork;
 
-    // The registry discovers the buffer through INeuralNetwork. The factory always builds
-    // a NeuralNetwork, whose training-mode forward Rainbow needs for noisy evaluation.
-    private protected NeuralNetwork<T> TargetNetwork => (NeuralNetwork<T>)_targetNetwork;
+    private protected NeuralNetwork<T> TargetNetwork => _targetNetwork;
 
     /// <summary>Whether the online network picks the next action the target network values (van Hasselt et al., 2016).</summary>
     private protected virtual bool UsesDoubleQ => false;
 
     /// <inheritdoc/>
-    protected override void RegisterComponents() => RegisterParameterComponent(OnlineNetworkId, _onlineNetwork);
+    protected override void RegisterComponents()
+    {
+        // The agent saves both networks in its parameter vector. A target is a buffer, so the
+        // optimizer sees only the online network and declared state never saves a second copy.
+        RegisterParameterComponent(TargetNetworkId, _targetNetwork, AiDotNet.Models.Parameters.ParameterSlotRole.Buffer);
+        RegisterParameterComponent(OnlineNetworkId, _onlineNetwork);
+    }
 
     /// <inheritdoc/>
     protected override void OnParametersRestored()
