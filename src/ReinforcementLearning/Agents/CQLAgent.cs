@@ -449,10 +449,6 @@ public partial class CQLAgent<T> : DeepReinforcementLearningAgentBase<T>, IGradi
         int actionSize = _options.ActionSize;
         T alpha = _alpha;
         var trainableActor = (NeuralNetworkBase<T>)_policyNetwork;
-        // A learned temperature changes on every step. As a tensor it is this step's data, which a compiled step takes in;
-        // as a scalar it would be part of the plan and each new value would compile another one.
-        var temperature = new Tensor<T>([1]);
-        temperature[0] = alpha;
         return trainableActor.TrainWithCustomLoss(batchStates, actorOutput =>
         {
             var means = Engine.TensorSlice(actorOutput, [0, 0], [n, actionSize]);
@@ -471,7 +467,7 @@ public partial class CQLAgent<T> : DeepReinforcementLearningAgentBase<T>, IGradi
                 ((NeuralNetworkBase<T>)_q1Network).ForwardForTraining(stateAction),
                 ((NeuralNetworkBase<T>)_q2Network).ForwardForTraining(stateAction));
             var objective = Engine.TensorSubtract(
-                Engine.TensorBroadcastMultiply(logProbs, temperature),
+                Engine.TensorMultiplyScalar(logProbs, alpha),
                 Engine.ReduceSum(minQ, [1], keepDims: false));
             return Engine.ReduceMean(objective, [0], keepDims: false);
         });
