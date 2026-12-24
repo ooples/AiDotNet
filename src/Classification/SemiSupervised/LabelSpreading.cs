@@ -126,12 +126,6 @@ public partial class LabelSpreading<T> : SemiSupervisedClassifierBase<T>, IProba
     private T _alpha;
 
     /// <summary>
-    /// The symmetrically normalized affinity matrix (Laplacian-style normalization).
-    /// </summary>
-    [AiDotNet.Attributes.FittedParameter]
-    private Matrix<T> _normalizedAffinity = new Matrix<T>(0, 0);
-
-    /// <summary>
     /// The combined feature matrix (labeled + unlabeled) after training.
     /// </summary>
     [AiDotNet.Attributes.FittedParameter]
@@ -142,12 +136,6 @@ public partial class LabelSpreading<T> : SemiSupervisedClassifierBase<T>, IProba
     /// </summary>
     [AiDotNet.Attributes.FittedParameter]
     private Matrix<T> _labelDistributions = new Matrix<T>(0, 0);
-
-    /// <summary>
-    /// The initial label distributions (before propagation).
-    /// </summary>
-    [AiDotNet.Attributes.FittedParameter]
-    private Matrix<T> _initialDistributions = new Matrix<T>(0, 0);
 
     /// <summary>
     /// Number of labeled samples stored during training.
@@ -267,14 +255,14 @@ public partial class LabelSpreading<T> : SemiSupervisedClassifierBase<T>, IProba
 
         // Build and normalize affinity matrix using symmetric normalization
         var affinity = BuildAffinityMatrix(_allFeatures);
-        _normalizedAffinity = SymmetricNormalize(affinity);
+        var normalizedAffinity = SymmetricNormalize(affinity);
 
         // Initialize label distributions
-        _initialDistributions = InitializeLabelDistributions(labeledY, totalSamples);
-        _labelDistributions = _initialDistributions.Clone();
+        var initialDistributions = InitializeLabelDistributions(labeledY, totalSamples);
+        _labelDistributions = initialDistributions.Clone();
 
         // Spread labels
-        SpreadLabels();
+        SpreadLabels(normalizedAffinity, initialDistributions);
 
         // Extract pseudo-labels for unlabeled data
         ExtractPseudoLabels();
@@ -296,13 +284,13 @@ public partial class LabelSpreading<T> : SemiSupervisedClassifierBase<T>, IProba
         _numLabeled = x.Rows;
         _allFeatures = x;
         var affinity = BuildAffinityMatrix(x);
-        _normalizedAffinity = SymmetricNormalize(affinity);
-        _initialDistributions = InitializeLabelDistributions(y, x.Rows);
-        _labelDistributions = _initialDistributions.Clone();
+        var normalizedAffinity = SymmetricNormalize(affinity);
+        var initialDistributions = InitializeLabelDistributions(y, x.Rows);
+        _labelDistributions = initialDistributions.Clone();
 
         // Label spreading does not clamp labelled points (Zhou et al. 2004): with every point labelled the labels
         // still spread over the graph, as scikit-learn's LabelSpreading.fit does (issue #2831)
-        SpreadLabels();
+        SpreadLabels(normalizedAffinity, initialDistributions);
     }
 
     #endregion
@@ -434,13 +422,13 @@ public partial class LabelSpreading<T> : SemiSupervisedClassifierBase<T>, IProba
     /// labels, while still allowing information to flow through the graph.
     /// </para>
     /// </remarks>
-    private void SpreadLabels()
+    private void SpreadLabels(Matrix<T> normalizedAffinity, Matrix<T> initialDistributions)
     {
         var engine = Engine;
         T oneMinusAlpha = NumOps.Subtract(NumOps.One, _alpha);
-        var affinity = Tensor<T>.FromMatrix(_normalizedAffinity);
+        var affinity = Tensor<T>.FromMatrix(normalizedAffinity);
         // Zhou et al. (2004): F <- alpha S F + (1 - alpha) Y, alpha the share taken from the neighbours.
-        var clamped = engine.TensorMultiplyScalar(Tensor<T>.FromMatrix(_initialDistributions), oneMinusAlpha);
+        var clamped = engine.TensorMultiplyScalar(Tensor<T>.FromMatrix(initialDistributions), oneMinusAlpha);
 
         for (int iter = 0; iter < _maxIterations; iter++)
         {
