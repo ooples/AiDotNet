@@ -39,6 +39,18 @@ public class QuantileForecastResultIntervalTests
     }
 
     [Fact]
+    public void WithoutALevel_TheIntervalIsThe95PercentOne()
+    {
+        var forecast = Forecast(0.025, 0.5, 0.975);
+
+        var (low, high) = forecast.GetPredictionInterval();
+
+        Assert.Equal(2.5, low[0], 10);
+        Assert.Equal(97.5, high[0], 10);
+        Assert.Throws<ArgumentOutOfRangeException>(() => Forecast(Deciles).GetPredictionInterval());
+    }
+
+    [Fact]
     public void UnevenLevels_AreWeightedByTheirDistance()
     {
         var forecast = new QuantileForecastResult<double>(new Tensor<double>(new[] { 0.0 }, new[] { 1 }),

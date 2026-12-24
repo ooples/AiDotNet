@@ -29780,6 +29780,8 @@ AiDotNet.Enums.S4HippoMethod.Fourier = 3 -> AiDotNet.Enums.S4HippoMethod
 AiDotNet.Enums.S4Discretization
 AiDotNet.Enums.S4Discretization.Bilinear = 0 -> AiDotNet.Enums.S4Discretization
 AiDotNet.Enums.S4Discretization.ZOH = 1 -> AiDotNet.Enums.S4Discretization
+*REMOVED*AiDotNet.Finance.Forecasting.QuantileForecastResult<T>.GetPredictionInterval(double confidenceLevel = 0.9) -> (AiDotNet.Tensors.LinearAlgebra.Tensor<T>! Lower, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! Upper)
+AiDotNet.Finance.Forecasting.QuantileForecastResult<T>.GetPredictionInterval(double confidenceLevel = 0.95) -> (AiDotNet.Tensors.LinearAlgebra.Tensor<T>! Lower, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! Upper)
 *REMOVED*AiDotNet.Finance.Forecasting.StateSpace.S4<T>.HippoMethod.get -> string!
 AiDotNet.Finance.Forecasting.StateSpace.S4<T>.HippoMethod.get -> AiDotNet.Enums.S4HippoMethod
 *REMOVED*AiDotNet.Models.Options.S4Options<T>.HippoMethod.get -> string!

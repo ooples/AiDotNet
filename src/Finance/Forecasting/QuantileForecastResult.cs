@@ -172,7 +172,7 @@ public class QuantileForecastResult<T>
     /// <summary>
     /// Gets the central prediction interval at the specified confidence level.
     /// </summary>
-    /// <param name="confidenceLevel">Confidence level (e.g., 0.9 for the 90% interval).</param>
+    /// <param name="confidenceLevel">Confidence level (0.95, the default, for the 95% interval).</param>
     /// <returns>Tuple of (lower bound tensor, upper bound tensor) each of shape [horizon].</returns>
     /// <remarks>
     /// <para>
@@ -190,7 +190,7 @@ public class QuantileForecastResult<T>
     /// The level is not between 0 and 1, or the interval reaches beyond the forecast quantiles.
     /// </exception>
     /// <exception cref="InvalidOperationException">The result holds no quantiles.</exception>
-    public (Tensor<T> Lower, Tensor<T> Upper) GetPredictionInterval(double confidenceLevel = 0.9)
+    public (Tensor<T> Lower, Tensor<T> Upper) GetPredictionInterval(double confidenceLevel = 0.95)
     {
         // Written so that NaN is refused too.
         if (!(confidenceLevel > 0.0 && confidenceLevel < 1.0))
