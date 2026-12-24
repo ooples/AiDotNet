@@ -62,7 +62,9 @@ public partial class LSTMDetector<T> : AnomalyDetectorBase<T>
 
     // The normalized training series and the normalization parameters, kept so Predict can
     // produce in-sample one-step-ahead forecasts and score new data against the learned model.
-    [Buffer]
+    // Conditional: a file without the training rows has no series, and the detector still scores.
+    [Buffer(Availability = AiDotNet.Models.Parameters.ParameterAvailability.Conditional)]
+    [TrainingRows]
     private Matrix<T>? _normalizedSeries;
     [Buffer]
     private Vector<T>? _dataMeans;
@@ -143,10 +145,18 @@ public partial class LSTMDetector<T> : AnomalyDetectorBase<T>
     /// is derived from.
     /// </summary>
     /// <param name="steps">Number of leading series positions to forecast.</param>
+    /// <exception cref="InvalidOperationException">The model was loaded from a file that leaves the training series out.</exception>
     public Vector<T> Forecast(int steps)
     {
         EnsureFitted();
         if (steps < 1) throw new ArgumentOutOfRangeException(nameof(steps), "steps must be at least 1.");
+        if (_normalizedSeries is null)
+        {
+            throw new InvalidOperationException(
+                "Forecast needs the series the model was trained on, which saved files leave out. Fit the model again, " +
+                "or save a result with ModelSaveOptions.IncludeTrainingData. Scoring new data works without it.");
+        }
+
         return ForecastInSample(steps);
     }
 
