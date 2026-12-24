@@ -85,6 +85,31 @@ public class EMDDecompositionTests
         Assert.Equal(First(noise), First(new double[series.Length], noise));
     }
 
+    [Fact]
+    public void With_all_copies_a_mode_counts_by_its_share_and_the_parts_add_up()
+    {
+        double[] line = Enumerable.Range(0, 7).Select(t => (double)t).ToArray();
+        double[][] noise = { new double[line.Length], new double[] { -1, 1, -1, 1, -1, 1, -1 } };
+        Assert.Equal(EnsembleModeAverage.CopiesWithMode, new EMDDecompositionOptions<double>().ModeAverage);
+        Assert.Throws<ArgumentOutOfRangeException>(() => new EMDDecompositionOptions<double> { ModeAverage = (EnsembleModeAverage)9 }.Validate());
+
+        foreach (var algorithm in new[] { EMDAlgorithmType.Ensemble, EMDAlgorithmType.CompleteEnsemble })
+        {
+            // Only the second copy has an oscillation.
+            EMDDecomposition<double> With(EnsembleModeAverage average) => new(new Vector<double>(line), new EMDDecompositionOptions<double>(
+                new EMDDecompositionOptions<double> { Algorithm = algorithm, NoiseWidth = 2.0, MaxImf = 1, ModeAverage = average }), noise);
+            EMDDecomposition<double> having = With(EnsembleModeAverage.CopiesWithMode), all = With(EnsembleModeAverage.AllCopies);
+            double[] full = Assert.Single(having.IntrinsicModeFunctions).ToArray(), share = Assert.Single(all.IntrinsicModeFunctions).ToArray();
+            Assert.True(full.Max(Math.Abs) > 0.1);
+            Assert.True(Gap(full.Select(v => 0.5 * v).ToArray(), share) < 1e-12);
+            foreach (var decomposition in new[] { having, all })
+            {
+                double[] trend = Part(decomposition, DecompositionComponentType.Trend), mode = decomposition.IntrinsicModeFunctions[0].ToArray();
+                Assert.True(Gap(line, trend.Zip(mode, (slow, fast) => slow + fast).ToArray()) < 1e-12);
+            }
+        }
+    }
+
     [Theory]
     [InlineData(1e200)]
     [InlineData(1e-200)]
@@ -125,7 +150,7 @@ public class EMDDecompositionTests
 
     public static IEnumerable<object[]> All()
         => from index in Enumerable.Range(0, 4)
-           from setting in new[] { "Cubic", "Akima", "Pchip", "CubicHermite", "Linear", "Quadratic", "one", "strict", "few", "ensemble", "complete" }
+           from setting in new[] { "Cubic", "Akima", "Pchip", "CubicHermite", "Linear", "Quadratic", "one", "strict", "few", "ensemble", "ensemble_all", "complete" }
            // PyEMD itself finds 5 or 6 oscillations here when the series is multiplied by 1.1 and by 1 / 1.1 first: straight lines
            // through whole numbers have ties that rounding decides.
            where !(index == 2 && setting == "Linear")
@@ -155,9 +180,10 @@ public class EMDDecompositionTests
                 (options.RangeThreshold, options.TotalPowerThreshold) = (0.5, 0.0);
             }
 
-            if (setting is "ensemble" or "complete")
+            if (setting is "ensemble" or "ensemble_all" or "complete")
             {
-                options.Algorithm = setting == "ensemble" ? EMDAlgorithmType.Ensemble : EMDAlgorithmType.CompleteEnsemble;
+                options.Algorithm = setting == "complete" ? EMDAlgorithmType.CompleteEnsemble : EMDAlgorithmType.Ensemble;
+                if (setting == "ensemble_all") options.ModeAverage = EnsembleModeAverage.AllCopies;
                 noise = test.GetProperty("noise").EnumerateArray().Select(Numbers).ToArray();
             }
         }

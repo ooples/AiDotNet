@@ -126,6 +126,7 @@ public class EMDDecomposition<T> : TimeSeriesDecompositionBase<T>
         var method = new EmpiricalModes
         {
             Envelope = _options.Envelope,
+            ModeAverage = _options.ModeAverage,
             MaxSifting = _options.MaxSiftingIterations,
             EnergyRatio = _options.EnergyRatioThreshold,
             StandardDeviation = _options.StandardDeviationThreshold,

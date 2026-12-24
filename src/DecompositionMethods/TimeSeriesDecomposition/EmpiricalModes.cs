@@ -20,6 +20,7 @@ internal sealed class EmpiricalModes
     public double ScaledVariance { get; init; }
     public double Range { get; init; }
     public double TotalPower { get; init; }
+    public EnsembleModeAverage ModeAverage { get; init; }
 
     /// <summary>The oscillations, the fastest first, and what is left.</summary>
     public (List<double[]> Modes, double[] Remainder) Standard(double[] series, int most)
@@ -48,7 +49,7 @@ internal sealed class EmpiricalModes
         var trials = new List<double[]>[noise.Length];
         // The remainder is a trend, even when another trial has an IMF at the same row.
         Parallel.For(0, noise.Length, trial => trials[trial] = Standard(Plus(series, noise[trial], 1.0), most).Modes);
-        var modes = Mean(trials, divideByAll: false);
+        var modes = Mean(trials, ModeAverage == EnsembleModeAverage.AllCopies);
         double[] rest = (double[])series.Clone();
         foreach (double[] mode in modes) rest = Less(rest, mode);
         return (modes, rest);
@@ -68,7 +69,7 @@ internal sealed class EmpiricalModes
         var first = new List<double[]>[noise.Length];
         // Rows also includes the remainder, which is not an IMF when a trial has no extrema.
         Parallel.For(0, noise.Length, trial => first[trial] = Standard(Plus(series, noises[trial][0], width), 1).Modes);
-        List<double[]> modes = Mean(first, divideByAll: false);
+        List<double[]> modes = Mean(first, ModeAverage == EnsembleModeAverage.AllCopies);
         if (modes.Count == 0) return (modes, (double[])series.Clone());
         double[] rest = Less(series, modes[0]);
         while (modes.Count < Math.Min(most, 101) && Rows(rest, 1).Count > 1 && !IsSmall(rest, range, power))
