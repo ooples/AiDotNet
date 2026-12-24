@@ -80,15 +80,16 @@ public class PointLLMOptions : ModelOptions
     public int VocabSize { get; set; } = 32003;
 
     /// <summary>Gets or sets which of the paper's two stages training runs, which decides the parts that learn and the
-    /// learning rate (2e-3, then 2e-5).</summary>
+    /// learning rate (2e-3, then 2e-5). PointLLM fixes the optimizer and trainable layers at construction.
+    /// For a different stage, create a new model with the desired stage and transfer the learned weights.</summary>
     public PointLLMTrainingStage TrainingStage { get; set; } = PointLLMTrainingStage.InstructionTuning;
 
     /// <summary>Gets or sets the most points read (8192); a larger cloud is reduced to this many spread-out points.</summary>
-    [PaperDefault(8192, Source = Implementation + ": n = 8192 points per cloud")]
+    [PaperDefault(8192, Source = "Xu et al. 2024, section 5.1, Implementation details, points per cloud (n).")]
     public int MaxPoints { get; set; } = 8192;
 
     /// <summary>Gets or sets the values per point (6: x, y, z, then red, green and blue in 0..1).</summary>
-    [PaperDefault(6, Source = Implementation + ": d = 6 dimensions per point")]
+    [PaperDefault(6, Source = "Xu et al. 2024, section 5.1, Implementation details, input dimensions per point (d).")]
     public int PointChannels { get; set; } = 6;
 
     /// <summary>Gets or sets the groups the cloud is divided into, one token each (512).</summary>
@@ -102,7 +103,7 @@ public class PointLLMOptions : ModelOptions
     public int PointGroupDim { get; set; } = 256;
 
     /// <summary>Gets or sets the point encoder's width (384).</summary>
-    [PaperDefault(384, Source = Implementation + ": the point encoder outputs features of c = 384 dimensions")]
+    [PaperDefault(384, Source = "Xu et al. 2024, section 5.1, Implementation details, point feature width (c).")]
     public int PointEncoderDim { get; set; } = 384;
 
     /// <summary>Gets or sets the point encoder's layers (12).</summary>
