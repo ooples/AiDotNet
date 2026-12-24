@@ -9023,10 +9023,10 @@ AiDotNet.TextToSpeech.CodecBased.FishSpeechFamilyOptions.CodecPostKernel.get -> 
 AiDotNet.TextToSpeech.CodecBased.FishSpeechFamilyOptions.CodecPostKernel.set -> void
 AiDotNet.TextToSpeech.CodecBased.FishSpeechFamilyOptions.TokenizerPath.set -> void
 AiDotNet.TextToSpeech.CodecBased.FishSpeechFamilyOptions.TokenizerPath.get -> string?
-AiDotNet.TextToSpeech.CodecBased.FishSpeechFamilyOptions.NormalizeChineseText.get -> bool
-AiDotNet.TextToSpeech.CodecBased.FishSpeechFamilyOptions.NormalizeChineseText.set -> void
-AiDotNet.TextToSpeech.CodecBased.FishSpeechFamilyOptions.ChunkLength.get -> int
-AiDotNet.TextToSpeech.CodecBased.FishSpeechFamilyOptions.ChunkLength.set -> void
+AiDotNet.TextToSpeech.CodecBased.FishSpeechV15Options.NormalizeChineseText.get -> bool
+AiDotNet.TextToSpeech.CodecBased.FishSpeechV15Options.NormalizeChineseText.set -> void
+AiDotNet.TextToSpeech.CodecBased.FishSpeechV15Options.ChunkLength.get -> int
+AiDotNet.TextToSpeech.CodecBased.FishSpeechV15Options.ChunkLength.set -> void
 AiDotNet.TextToSpeech.CodecBased.FishSpeechFamilyOptions.MaxNewTokens.get -> int
 AiDotNet.TextToSpeech.CodecBased.FishSpeechFamilyOptions.MaxNewTokens.set -> void
 AiDotNet.TextToSpeech.CodecBased.FishSpeechFamilyOptions.Temperature.get -> double
@@ -9036,9 +9036,9 @@ AiDotNet.TextToSpeech.CodecBased.FishSpeechFamilyOptions.TopP.set -> void
 AiDotNet.TextToSpeech.CodecBased.FishSpeechFamilyOptions.RepetitionPenalty.set -> void
 AiDotNet.TextToSpeech.CodecBased.FishSpeechFamilyOptions.RepetitionPenalty.get -> double
 override AiDotNet.TextToSpeech.CodecBased.IndexTTS<T>.TrainOnSample(AiDotNet.TextToSpeech.TtsTrainingSample<T>! sample) -> T
-AiDotNet.TextToSpeech.CodecBased.FishSpeechFamilyOptions.ContextLength.get -> int
+AiDotNet.TextToSpeech.CodecBased.FishSpeechV15Options.ContextLength.get -> int
 AiDotNet.TextToSpeech.CodecBased.FishSpeechFamilyOptions.ConstrainToSemanticTokens.get -> bool
-AiDotNet.TextToSpeech.CodecBased.FishSpeechFamilyOptions.ContextLength.set -> void
+AiDotNet.TextToSpeech.CodecBased.FishSpeechV15Options.ContextLength.set -> void
 AiDotNet.TextToSpeech.CodecBased.FishSpeechFamilyOptions.ConstrainToSemanticTokens.set -> void
 AiDotNet.TextToSpeech.CodecBased.FishSpeechFamilyOptions.SamplingSeed.get -> int
 AiDotNet.TextToSpeech.CodecBased.FishSpeechFamilyOptions.SamplingSeed.set -> void
