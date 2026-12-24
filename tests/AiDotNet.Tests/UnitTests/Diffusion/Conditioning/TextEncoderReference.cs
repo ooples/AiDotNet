@@ -179,6 +179,8 @@ internal sealed class TextEncoderReference : IDisposable
         // Loading a Gemma norm adds one to what is stored, here to its gradient.
         bool normAddsOne = (string?)Required<JObject>(Case, "config")["model_type"] == "gemma";
         Assert.Equal(parameters.Count, expectedGradients.Count);
+        // The Python reference records gradients in eval() mode. T5's published dropout is otherwise active on the tape.
+        model.SetTrainingMode(false);
         using (var tape = new GradientTape<double>())
         {
             var loss = Loss();
@@ -187,7 +189,7 @@ internal sealed class TextEncoderReference : IDisposable
             for (int p = 0; p < parameters.Count; p++)
             {
                 Assert.True(gradients.TryGetValue(parameters[p], out var gradient), $"parameter {p} has no gradient");
-                if (gradient is null) continue;
+                Assert.NotNull(gradient);
                 double offset = normAddsOne && parameters[p].Rank == 1 ? 1.0 : 0.0;
                 Same(expectedGradients[p].ToArray().Select(v => v - offset).ToArray(), gradient, $"gradient {p}");
                 for (int i = 0; i < gradient.Length; i++) parameters[p][i] -= 0.05 * gradient[i];

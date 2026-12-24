@@ -279,7 +279,7 @@ public partial class SDTurboModel<T> : LatentDiffusionModelBase<T>
 
     #region Generation Methods
 
-    // The published model samples in one step.
+    // num_inference_steps of the published model card.
     /// <inheritdoc />
     protected override int PublishedInferenceSteps => 1;
 

@@ -195,6 +195,10 @@ public partial class EDiffIModel<T> : LatentDiffusionModelBase<T>
 
     #region Generation Methods
 
+    // The base model's 25 sampler steps in the paper's hyperparameter tables.
+    /// <inheritdoc />
+    protected override int PublishedInferenceSteps => 25;
+
     /// <inheritdoc />
     public override Tensor<T> GenerateFromText(
         string prompt,

@@ -48,6 +48,51 @@ public sealed class HuggingFaceIntegrityTests : IDisposable
 
     private static HttpResponseMessage Data(byte[] bytes) => new(HttpStatusCode.OK) { Content = new ByteArrayContent(bytes) };
 
+    private const string TokenizerJson = """
+        {"model":{"type":"WordPiece","vocab":{"[PAD]":0,"[UNK]":1,"[CLS]":2,"[SEP]":3,"[MASK]":4,"cat":5}}}
+        """;
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void SeparateHubTokenizerUsesItsOwnRevisionAndTheConfiguredCache(bool local)
+    {
+        var source = (local ? PretrainedSource.Safetensors(_root) : PretrainedSource.HuggingFace("org/model"))
+            .WithRevision("model-only").WithCacheDirectory(_root).WithTokenizer("org/tokenizer");
+        var json = Encoding.UTF8.GetBytes(TokenizerJson);
+        var config = Encoding.UTF8.GetBytes("{}");
+        using var handler = new Handler((request, _) =>
+        {
+            string path = request.RequestUri!.AbsolutePath;
+            Assert.Contains("/org/tokenizer/", path);
+            Assert.Contains("/main", path);
+            return Task.FromResult(path.Contains("/resolve/")
+                ? Data(path.EndsWith("/tokenizer.json", StringComparison.Ordinal) ? json : config)
+                : Listing(Entry("tokenizer.json", false, json), Entry("tokenizer_config.json", false, config)));
+        });
+        Assert.Equal(6, PretrainedFiles.OpenTokenizer(source, handler).VocabularySize);
+        Assert.Equal("model-only", source.Revision);
+        using var offline = new Handler((_, _) => throw new HttpRequestException("unexpected request"));
+        Assert.Equal(6, PretrainedFiles.OpenTokenizer(source, offline).VocabularySize);
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("_2")]
+    public void PipelineChecksItsCachedSiblingTokenizerBeforeRequestingEncoderFiles(string suffix)
+    {
+        var source = PretrainedSource.HuggingFace("org/pipeline/text_encoder" + suffix)
+            .WithRevision("pipeline-v1").WithCacheDirectory(_root);
+        var repository = PretrainedSource.HuggingFace("org/pipeline")
+            .WithRevision(source.Revision).WithCacheDirectory(_root);
+        string directory = new PretrainedFiles(repository).Folder("tokenizer" + suffix).Directory;
+        Directory.CreateDirectory(directory);
+        File.WriteAllText(Path.Combine(directory, "tokenizer.json"), TokenizerJson);
+        File.WriteAllText(Path.Combine(directory, "tokenizer_config.json"), "{}");
+        using var offline = new Handler((_, _) => throw new HttpRequestException("unexpected request"));
+        Assert.Equal(6, PretrainedFiles.OpenTokenizer(source, offline).VocabularySize);
+    }
+
     [Fact]
     public async Task FromPretrainedDownloadsConvertedPackageAndReusesVerifiedWeights()
     {

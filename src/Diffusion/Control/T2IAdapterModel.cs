@@ -287,6 +287,10 @@ public partial class T2IAdapterModel<T> : LatentDiffusionModelBase<T>
 
     #region Generation Methods
 
+    // num_inference_steps of the official test.py.
+    /// <inheritdoc />
+    protected override int PublishedInferenceSteps => 30;
+
     /// <inheritdoc />
     public override Tensor<T> GenerateFromText(
         string prompt,

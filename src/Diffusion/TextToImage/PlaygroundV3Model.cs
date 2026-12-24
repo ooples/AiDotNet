@@ -226,6 +226,7 @@ public partial class PlaygroundV3Model<T> : LatentDiffusionModelBase<T>
     #region Generation Methods
 
     /// <inheritdoc />
+    /// <remarks>No published source was found for this number.</remarks>
     protected override int PublishedInferenceSteps => PG3_DEFAULT_STEPS;
 
     /// <inheritdoc />

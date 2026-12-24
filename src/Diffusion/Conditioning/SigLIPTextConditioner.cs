@@ -28,7 +28,7 @@ namespace AiDotNet.Diffusion.Conditioning;
     "https://arxiv.org/abs/2303.15343",
     Year = 2023,
     Authors = "Xiaohua Zhai, Basil Mustafa, Alexander Kolesnikov, Lucas Beyer")]
-public class SigLIPTextConditioner<T> : TextConditioningBase<T>
+public partial class SigLIPTextConditioner<T> : TextConditioningBase<T>
 {
     /// <summary>The sizes the encoder is built with: the variant's published ones or the checkpoint's, then the options'.</summary>
     private readonly ClipTextConfiguration _configuration;
@@ -65,8 +65,12 @@ public class SigLIPTextConditioner<T> : TextConditioningBase<T>
         // The stack is built here because CreateDefaultLayers reads this class's fields. Its weights are allocated when
         // first used, so a large variant costs nothing yet.
         InitializeLayers();
-        using var checkpoint = TextEncoderCheckpoint.OpenWeights(options, name => name.StartsWith("text_model.", StringComparison.Ordinal));
-        if (checkpoint is not null) LoadTorchWeights(checkpoint.Weights);
+        using var checkpoint = TextEncoderCheckpoint.OpenWeights(options, TextEncoderCheckpoint.IsClipTextTensor);
+        if (checkpoint is not null)
+        {
+            LoadTorchWeights(checkpoint.Weights);
+            checkpoint.RequireAllUsed(TextEncoderCheckpoint.IsPositionBuffer);
+        }
     }
 
     /// <summary>Loads a Hugging Face SigLIP state dict: the text model, or a whole SigLIP.</summary>

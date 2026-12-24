@@ -279,7 +279,7 @@ public partial class DallE2Model<T> : LatentDiffusionModelBase<T>
 
     #region Generation Methods
 
-    // This model's former default; there is no official code.
+    // The sampling steps of the paper's diffusion prior; it gives none for the decoder.
     /// <inheritdoc />
     protected override int PublishedInferenceSteps => 64;
 

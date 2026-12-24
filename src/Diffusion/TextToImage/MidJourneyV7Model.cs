@@ -181,6 +181,7 @@ public partial class MidJourneyV7Model<T> : LatentDiffusionModelBase<T>
     #region Generation Methods
 
     /// <inheritdoc />
+    /// <remarks>No published source was found for this number.</remarks>
     protected override int PublishedInferenceSteps => MJ7_DEFAULT_STEPS;
 
     /// <inheritdoc />

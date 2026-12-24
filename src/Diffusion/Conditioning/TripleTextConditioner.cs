@@ -81,9 +81,10 @@ public class TripleTextConditioner<T> : CompositeConditioningBase<T>
     public override bool ProducesPooledOutput => true;
 
     /// <summary>
-    /// Gets the maximum sequence length (uses T5's longer sequence length).
+    /// Gets the number of token IDs in one padded row across all active encoders.
     /// </summary>
-    public override int MaxSequenceLength => _t5Length;
+    public override int MaxSequenceLength => (_clipLEncoder?.MaxSequenceLength ?? 0)
+        + (_clipGEncoder?.MaxSequenceLength ?? 0) + (_t5Encoder is null ? 0 : _t5Length);
 
     /// <summary>
     /// Gets the first CLIP encoder's embedding dimension (768 for ViT-L/14).
@@ -176,12 +177,12 @@ public class TripleTextConditioner<T> : CompositeConditioningBase<T>
     public override Tensor<T> EncodeText(Tensor<T> tokenIds, Tensor<T>? attentionMask = null)
     {
         Guard.NotNull(tokenIds);
-        if (attentionMask is not null && attentionMask.ToArray().Any(value => NumOps.Equals(value, NumOps.Zero)))
+        if (attentionMask is not null && TextEncoderMath<T>.HidesAny(attentionMask))
             throw new NotSupportedException("Stable Diffusion 3 has no text mask: its transformer reads the padding tokens too. Pass no mask.");
         int first = _clipLEncoder?.MaxSequenceLength ?? 0, second = _clipGEncoder?.MaxSequenceLength ?? 0;
         int third = _t5Encoder is null ? 0 : _t5Length;
         var ids = tokenIds.Rank == 1 ? Engine.Reshape(tokenIds, new[] { 1, tokenIds.Length }) : tokenIds;
-        if (ids.Rank != 2 || ids.Shape[1] != first + second + third)
+        if (ids.Rank != 2 || ids.Shape[1] != MaxSequenceLength)
             throw new ArgumentException(
                 $"EncodeText needs the {first} CLIP-L, {second} CLIP-G and {third} T5 token ids of Tokenize in each row; got " +
                 $"[{string.Join(", ", tokenIds.Shape.ToArray())}].", nameof(tokenIds));

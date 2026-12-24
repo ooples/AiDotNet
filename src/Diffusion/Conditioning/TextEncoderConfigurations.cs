@@ -33,7 +33,7 @@ internal sealed record ClipTextConfiguration(
     {
         var text = root["text_config"] as JObject ?? root;
         string type = (string?)root["model_type"] ?? string.Empty;
-        if (type is not ("siglip" or "siglip_text_model"))
+        if (type is not ("siglip" or "siglip_text_model" or "siglip2" or "siglip2_text_model"))
             throw new NotSupportedException($"A SigLIP text encoder cannot load a checkpoint of model_type '{type}'.");
         string activation = (string?)text["hidden_act"] ?? "gelu_pytorch_tanh";
         if (activation != "gelu_pytorch_tanh")

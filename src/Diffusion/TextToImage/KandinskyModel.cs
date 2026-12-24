@@ -288,9 +288,10 @@ public partial class KandinskyModel<T> : LatentDiffusionModelBase<T>
 
     #region Generation Methods
 
-    // diffusers' KandinskyPipeline and KandinskyV22Pipeline default.
+    // Kandinsky 2.2 uses 100 steps in the official README. Kandinsky 3's official
+    // text-to-image pipeline defaults to 50 steps.
     /// <inheritdoc />
-    protected override int PublishedInferenceSteps => 100;
+    protected override int PublishedInferenceSteps => _version == KandinskyVersion.V2_2 ? 100 : 50;
 
     /// <inheritdoc />
     public override Tensor<T> GenerateFromText(

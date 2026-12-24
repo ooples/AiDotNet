@@ -15,9 +15,6 @@ import os
 import sys
 import tempfile
 
-import transformers
-from huggingface_hub import hf_hub_download
-
 FIXTURE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "tests", "AiDotNet.Tests",
                        "NeuralNetworks", "ReferenceData", "siglip_tokenizer_reference.json")
 REPOSITORIES = {
@@ -77,6 +74,9 @@ def tokenizer(cls, tokenizer_json, config):
 
 
 def compute():
+    import transformers
+    from huggingface_hub import hf_hub_download
+
     result = {"length": LENGTH, "prompts": PROMPTS}
     for name, (repository, revision) in REPOSITORIES.items():
         def read(file):
@@ -107,8 +107,9 @@ def compute():
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--write", action="store_true")
+    args = parser.parse_args()
     result = compute()
-    if parser.parse_args().write:
+    if args.write:
         with open(FIXTURE, "w", encoding="utf-8", newline="\n") as file:
             json.dump(result, file, separators=(",", ":"))
             file.write("\n")

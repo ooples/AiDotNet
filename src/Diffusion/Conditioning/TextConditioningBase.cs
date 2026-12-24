@@ -164,7 +164,7 @@ public abstract partial class TextConditioningBase<T> : NeuralNetworkBase<T>, IC
         if (attentionMask.Length != tokenIds.Length)
             throw new ArgumentException(
                 $"The attention mask holds {attentionMask.Length} values for {tokenIds.Length} token ids.", nameof(attentionMask));
-        return attentionMask.ToArray().Any(value => NumOps.ToDouble(value) == 0.0);
+        return TextEncoderMath<T>.HidesAny(attentionMask);
     }
 
     /// <summary>

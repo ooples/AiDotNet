@@ -235,6 +235,10 @@ public partial class ControlNetUnionModel<T> : LatentDiffusionModelBase<T>, AiDo
 
     #region Generation Methods
 
+    // num_inference_steps of the official controlnet_union_test_*.py.
+    /// <inheritdoc />
+    protected override int PublishedInferenceSteps => 30;
+
     /// <inheritdoc />
     public override Tensor<T> GenerateFromText(string prompt, string? negativePrompt = null,
         int width = DefaultWidth, int height = DefaultHeight, int? numInferenceSteps = null,

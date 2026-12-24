@@ -223,6 +223,7 @@ public partial class Imagen3Model<T> : LatentDiffusionModelBase<T>
     #region Generation Methods
 
     /// <inheritdoc />
+    /// <remarks>No published source was found for this number.</remarks>
     protected override int PublishedInferenceSteps => IMAGEN3_DEFAULT_STEPS;
 
     /// <inheritdoc />

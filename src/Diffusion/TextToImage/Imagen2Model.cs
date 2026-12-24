@@ -218,6 +218,10 @@ public partial class Imagen2Model<T> : LatentDiffusionModelBase<T>
     #region Generation Methods
 
     /// <inheritdoc />
+    /// <remarks>No published source was found for this number.</remarks>
+    protected override int PublishedInferenceSteps => 50;
+
+    /// <inheritdoc />
     public override Tensor<T> GenerateFromText(
         string prompt,
         string? negativePrompt = null,

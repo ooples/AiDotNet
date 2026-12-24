@@ -114,7 +114,7 @@ public partial class BrushNetModel<T> : LatentDiffusionModelBase<T>, IConfigurat
             throw new ArgumentException(
                 $"The text-to-image U-Net reads only the noisy latent, {LATENT_CHANNELS} channels; got one for {_predictor.InputChannels}. "
                 + "The model adds the network that reads the mask itself.", nameof(predictor));
-        _denoiser = new BrushNetNoisePredictor<T>(_predictor, new BrushNetBranch<T>(_predictor),
+        _denoiser = new BrushNetNoisePredictor<T>(_predictor,
             DiffusionOptions as BrushNetOptions<T> ?? new BrushNetOptions<T>(DiffusionOptions));
     }
 

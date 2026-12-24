@@ -14,12 +14,26 @@ namespace AiDotNet.Serialization;
 
 internal sealed class AiModelResultContractResolver : DefaultContractResolver
 {
+    private readonly bool _hasFactoryModel;
+
+    internal AiModelResultContractResolver(bool hasFactoryModel = false)
+        => _hasFactoryModel = hasFactoryModel;
+
     /// <summary>A shared resolver: it keeps the contracts it has built, and is safe to use from several threads.</summary>
     internal static AiModelResultContractResolver Instance { get; } = new();
 
     protected override IList<JsonProperty> CreateProperties(Type type, MemberSerialization memberSerialization)
     {
         var properties = base.CreateProperties(type, memberSerialization);
+        // LoadModel(path, factory) restores the factory model from SerializedModelData, then assigns
+        // BestSolution to that instance. The duplicate JSON object may have no JSON constructor.
+        if (_hasFactoryModel && type.IsGenericType
+            && type.GetGenericTypeDefinition() == typeof(AiDotNet.Models.Results.OptimizationResult<,,>))
+        {
+            foreach (var property in properties)
+                if (property.UnderlyingName == "BestSolution")
+                    property.ShouldDeserialize = _ => false;
+        }
 
         if (IsNeuralNetworkArchitecture(type) || IsOrDerivesFromRawGeneric(type, typeof(NeuralNetworkBase<>)))
         {

@@ -82,7 +82,7 @@ public partial class TrainingEfficientLCM<T> : LatentDiffusionModelBase<T>
 
     #region Properties
 
-    // This class's documented number; not checked against official code.
+    // The four steps of the cited latent consistency paper.
     /// <inheritdoc />
     protected override int PublishedInferenceSteps => 4;
 

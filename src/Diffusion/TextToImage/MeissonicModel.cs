@@ -78,7 +78,7 @@ namespace AiDotNet.Diffusion.TextToImage;
 ///     prompt: "A vibrant sunset over a calm ocean with sailing boats",
 ///     width: 1024,
 ///     height: 1024,
-///     numInferenceSteps: 18,
+///     numInferenceSteps: 64,
 ///     guidanceScale: 9.0,
 ///     seed: 42);
 /// </code>
@@ -121,7 +121,7 @@ public partial class MeissonicModel<T> : LatentDiffusionModelBase<T>
     private const int MEISSONIC_NUM_HEADS = 16;
     private const int MEISSONIC_CONTEXT_DIM = 768;
     private const double MEISSONIC_DEFAULT_GUIDANCE = 9.0;
-    private const int MEISSONIC_DEFAULT_STEPS = 18;
+    private const int MEISSONIC_DEFAULT_STEPS = 64;
 
     #endregion
 
@@ -230,6 +230,7 @@ public partial class MeissonicModel<T> : LatentDiffusionModelBase<T>
 
     #region Generation Methods
 
+    // steps of the official inference.py.
     /// <inheritdoc />
     protected override int PublishedInferenceSteps => MEISSONIC_DEFAULT_STEPS;
 

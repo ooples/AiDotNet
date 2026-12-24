@@ -185,7 +185,7 @@ public partial class IPAdapterFaceIDModel<T> : LatentDiffusionModelBase<T>
 
     #region Generation Methods
 
-    // This model's former default; not checked against an official script.
+    // num_inference_steps of the published model card.
     /// <inheritdoc />
     protected override int PublishedInferenceSteps => 30;
 
