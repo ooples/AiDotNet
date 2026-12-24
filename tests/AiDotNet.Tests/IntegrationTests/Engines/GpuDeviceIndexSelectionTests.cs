@@ -16,12 +16,18 @@ using AiDotNet.Models.Options;
 using AiDotNet.NeuralNetworks;
 using AiDotNet.NeuralNetworks.Layers;
 using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.DirectGpu;
 using AiDotNet.Tensors.Engines.DirectGpu.CUDA;
-using GpuLaunchProbe = AiDotNet.Tensors.Engines.DirectGpu.GpuLaunchProbe;
+using AiDotNet.Tensors.Engines.DirectGpu.OpenCL;
+using AiDotNet.Tensors.Engines.DevicePrimitives;
 using AiDotNet.Tensors.LinearAlgebra;
 using Xunit;
 using System.Threading;
 using AiDotNet.Models.Results;
+#if NET
+using System.Reflection;
+using AiDotNet.Tensors.Helpers;
+#endif
 using AiDotNet.Tensors.Engines.Gpu;
 using AiDotNet.Tests.Helpers;
 
@@ -318,7 +324,7 @@ public class GpuDeviceIndexSelectionTests
         first.Dispose();
         Assert.Same(zero.DeviceEngine, zero.DisposedOn);
         Assert.True(zero.DeviceEngine.IsDisposed);
-        Assert.False(firstBackend.IsAvailable);
+        Assert.True(firstBackend.IsAvailable, "A selected device stays open, so results still on it can be read.");
         second.Dispose();
         Assert.Same(one.DeviceEngine, one.DisposedOn);
         Assert.False(one.DeviceEngine.IsDisposed);
@@ -327,7 +333,7 @@ public class GpuDeviceIndexSelectionTests
         copy.Dispose();
         Assert.Same(one.DeviceEngine, clone.DisposedOn);
         Assert.True(one.DeviceEngine.IsDisposed);
-        Assert.False(secondBackend.IsAvailable);
+        Assert.True(secondBackend.IsAvailable);
         Assert.Same(caller, AiDotNetEngine.Current);
     }
 
@@ -373,6 +379,104 @@ public class GpuDeviceIndexSelectionTests
                 new GpuAccelerationConfig { DeviceIndex = 64, DeviceType = GpuDeviceType.CUDA });
             using (selected.Enter()) Assert.Equal(0, GpuDeviceSelection.CurrentCudaDeviceOrdinal());
             Assert.Same(caller, AiDotNetEngine.Current);
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("AIDOTNET_DISABLE_GPU", disabled);
+        }
+    }
+
+    [SkippableTheory]
+    [InlineData(GpuDeviceType.Auto, 0, GpuBackendType.None)]
+    [InlineData(GpuDeviceType.CUDA, 0, GpuBackendType.None)]
+    [InlineData(GpuDeviceType.CUDA, 1, GpuBackendType.None)]
+    [InlineData(GpuDeviceType.Auto, 0, GpuBackendType.Cuda)]
+    public void PredictionIsReadableAfterItsResultIsDisposed(GpuDeviceType type, int index, GpuBackendType required)
+        => VerifyPredictionOutlivesItsResult(type, index, required);
+
+    internal static void VerifyPredictionOutlivesItsResult(GpuDeviceType type, int index, GpuBackendType required)
+    {
+        bool openCl = type == GpuDeviceType.OpenCL || required == GpuBackendType.OpenCl;
+        var disabled = Environment.GetEnvironmentVariable("AIDOTNET_DISABLE_GPU");
+        var previous = GpuBackendOptions.RequiredBackend;
+        try
+        {
+            Environment.SetEnvironmentVariable("AIDOTNET_DISABLE_GPU", null);
+            Skip.If(!openCl && !CudaBackend.IsCudaAvailable, "Needs CUDA.");
+            Skip.If(openCl && !OpenClBackend.IsOpenClAvailable, "Needs OpenCL.");
+            Skip.If(index == 1 && !HasSecondCudaDevice(), "Needs two CUDA devices.");
+            if (required != GpuBackendType.None) GpuBackendOptions.RequiredBackend = required;
+            using var model = Model();
+            using var result = new AiModelBuilder<float, Tensor<float>, Tensor<float>>()
+                .ConfigureModel(model)
+                .ConfigureGpuAcceleration(new GpuAccelerationConfig
+                {
+                    UsageLevel = GpuUsageLevel.AlwaysGpu, DeviceType = type, DeviceIndex = index
+                })
+                .BuildForInference();
+            var input = new Tensor<float>(new[] { 1, 3 }, new Vector<float>(new float[] { 0.3f, -0.2f, 0.9f }));
+            var expected = result.Predict(input).ToArray();
+            var output = result.Predict(input);
+            result.Dispose();
+            Assert.Equal(expected, output.ToArray());
+        }
+        finally
+        {
+            GpuBackendOptions.RequiredBackend = previous;
+            AiDotNetEngine.CancelDeferredGpuAutoDetection();
+            Environment.SetEnvironmentVariable("AIDOTNET_DISABLE_GPU", disabled);
+        }
+    }
+
+    // Only the connection and its base memory may outlive the models. No collection is forced: what a model holds
+    // has to go with its result, not with a finalizer.
+    [SkippableTheory]
+    [InlineData(0, false)]
+    [InlineData(0, true)]
+    [InlineData(1, false)]
+    [InlineData(1, true)]
+    public async Task ModelsOnOneDeviceShareItsConnectionAndLeaveNoMemoryBehind(int index, bool train)
+    {
+        var disabled = Environment.GetEnvironmentVariable("AIDOTNET_DISABLE_GPU");
+        try
+        {
+            Environment.SetEnvironmentVariable("AIDOTNET_DISABLE_GPU", null);
+            Skip.IfNot(CudaBackend.IsCudaAvailable, "Needs CUDA.");
+            Skip.If(index == 1 && !HasSecondCudaDevice(), "Needs two CUDA devices.");
+            var config = new GpuAccelerationConfig
+            {
+                UsageLevel = GpuUsageLevel.AlwaysGpu, DeviceType = GpuDeviceType.CUDA, DeviceIndex = index
+            };
+            CudaBackend? connection = null;
+            var allocated = new List<long>();
+            var reserved = new List<long>();
+            for (int i = 0; i < 12; i++)
+            {
+                using (var model = Model())
+                using (var result = train
+                    ? await Build(model, config, () => Task.CompletedTask).BuildAsync()
+                    : new AiModelBuilder<float, Tensor<float>, Tensor<float>>()
+                        .ConfigureModel(model).ConfigureGpuAcceleration(config).BuildForInference())
+                using (var input = new Tensor<float>(new[] { 1, 3 }, new Vector<float>(new float[] { 0.3f, -0.2f, 0.9f })))
+                using (var output = result.Predict(input))
+                {
+                    Assert.Equal(2, output.ToArray().Length);
+                    using var scope = result.EnterModelEngine();
+                    var backend = Assert.IsType<CudaBackend>(Assert.IsType<DirectGpuTensorEngine>(AiDotNetEngine.Current).GetBackend());
+                    Assert.Equal(index, backend.DeviceOrdinal);
+                    Assert.Same(connection ??= backend, backend);
+                }
+
+                Assert.NotNull(connection);
+                var account = ((IDeviceMemoryAccounted)connection).MemoryAccount;
+                allocated.Add(account.AllocatedBytes);
+                reserved.Add(account.ReservedBytes);
+            }
+
+            // The first model also brings what the connection itself keeps.
+            string levels = $"allocated {string.Join(", ", allocated)}; reserved {string.Join(", ", reserved)}";
+            for (int i = 2; i < allocated.Count; i++)
+                Assert.True(allocated[i] == allocated[1] && reserved[i] <= reserved[1], levels);
         }
         finally
         {
@@ -829,3 +933,59 @@ public class ModelEngineLeaseTests
         Assert.Equal(0, engine.DisposeCount);
     }
 }
+
+#if NET
+/// <summary>The outputs of a result outlive it.</summary>
+[Collection("EngineCurrentGlobalState")]
+public class ModelEngineOutputTests
+{
+    // Stands in for a GPU: hands out data until it is disposed, as a real device does.
+    public class DeviceDouble : DispatchProxy
+    {
+        internal bool Disposed { get; private set; }
+
+        protected override object? Invoke(MethodInfo? method, object?[]? args)
+        {
+            switch (method?.Name)
+            {
+                case "get_IsAvailable": return !Disposed;
+                case "Dispose": Disposed = true; return null;
+                case "DownloadBuffer" when Disposed: throw new ObjectDisposedException(nameof(DeviceDouble));
+                case "DownloadBuffer" when method.ReturnType == typeof(float[]): return new float[] { 1, 2, 3 };
+                default: return Default(method);
+            }
+        }
+    }
+
+    internal static object? Default(MethodInfo? method)
+        => method is { ReturnType: { IsValueType: true } type } && type != typeof(void) ? Activator.CreateInstance(type) : null;
+
+    // Here and not beside the CUDA cases: the two-card CI job fails when a test of that class is skipped.
+    [SkippableTheory]
+    [InlineData(GpuDeviceType.OpenCL, GpuBackendType.None)]
+    [InlineData(GpuDeviceType.Auto, GpuBackendType.OpenCl)]
+    public void OpenClPredictionIsReadableAfterItsResultIsDisposed(GpuDeviceType type, GpuBackendType required)
+        => GpuDeviceIndexSelectionTests.VerifyPredictionOutlivesItsResult(type, 0, required);
+
+    [Fact]
+    public void OutputStillOnTheDeviceIsReadableAfterItsResultIsDisposed()
+    {
+        var backend = DispatchProxy.Create<IDirectGpuBackend, DeviceDouble>();
+        var buffer = DispatchProxy.Create<IGpuBuffer, DeviceDouble>();
+        var device = new DirectGpuEngine(backend);
+        using var lease = GpuDeviceSelection.CreateLease(new DirectGpuTensorEngine(device), device, null);
+        var output = Tensor<double>.CreateGpuResident(new[] { 3 });
+        HostSync.Register(output.DataVector, _ => output.DataVector.MaterializeBacking(
+            Array.ConvertAll(backend.DownloadBuffer(buffer), value => (double)value)));
+        using var result = new AiModelResult<double, Matrix<double>, Vector<double>> { Model = new MockFullModel(_ => output.DataVector) };
+        result.BindModelEngine(lease);
+        lease.Dispose();
+
+        result.Predict(new Matrix<double>(3, 5));
+        Assert.True(HostSync.IsPending(output.DataVector));
+        result.Dispose();
+
+        Assert.Equal(new double[] { 1, 2, 3 }, output.ToArray());
+    }
+}
+#endif

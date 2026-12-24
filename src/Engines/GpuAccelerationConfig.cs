@@ -567,21 +567,13 @@ internal static class GpuDeviceSelection
 
     private static ModelEngineLease Open(GpuBackendType backend, int index, GpuExecutionOptions? options)
     {
-        // The wrapper borrows an explicitly supplied DirectGpuEngine, so the lease must own both.
-        DirectGpuEngine? device = null;
+        var device = backend is GpuBackendType.Cuda or GpuBackendType.OpenCl ? OpenDevice(backend, index) : null;
         DirectGpuTensorEngine? engine = null;
         try
         {
-            device = backend switch
-            {
-                GpuBackendType.Cuda => new DirectGpuEngine(new CudaBackend(index)),
-                GpuBackendType.OpenCl => new DirectGpuEngine(new OpenClBackend()),
-                _ => null
-            };
             engine = device is null ? new DirectGpuTensorEngine() : new DirectGpuTensorEngine(device);
             if (!engine.SupportsGpu)
-                throw new InvalidOperationException((device?.Backend as CudaBackend)?.InitializationError
-                    ?? "No compatible GPU was detected.");
+                throw new InvalidOperationException("No compatible GPU was detected.");
 
             // Match the correctness check in Tensors' process-wide detection before accepting the device.
             using (AiDotNetEngine.UseInCurrentContext(engine))
@@ -595,13 +587,57 @@ internal static class GpuDeviceSelection
                     throw new InvalidOperationException("GPU matrix multiplication failed its correctness check.");
             }
 
-            return ModelEngineLease.Create(engine, ownsEngine: true, ownedBackend: device, options: options);
+            return CreateLease(engine, device, options);
         }
         catch
         {
-            try { engine?.Dispose(); }
-            finally { device?.Dispose(); }
+            engine?.Dispose();
             throw;
+        }
+    }
+
+    // An engine that detected its own device moves the results callers still hold to the host when it closes. One on a
+    // supplied device doesn't: it relies on that device staying open. So a selected device is opened once and stays
+    // open for the process, and every model on it gets its own engine. A prediction can then still be read after its
+    // result was disposed, with no copy per call, and a second model on the device opens no second connection.
+    private static readonly Dictionary<(GpuBackendType Backend, int Index), DirectGpuEngine> OpenDevices = new();
+
+    private static DirectGpuEngine OpenDevice(GpuBackendType backend, int index)
+    {
+        lock (OpenDevices)
+        {
+            if (OpenDevices.TryGetValue((backend, index), out var open) && open.Backend is { IsAvailable: true }) return open;
+
+            var device = new DirectGpuEngine(backend == GpuBackendType.Cuda ? new CudaBackend(index) : new OpenClBackend());
+            if (!device.IsAvailable)
+            {
+                string reason = (device.Backend as CudaBackend)?.InitializationError ?? "No compatible GPU was detected.";
+                device.Dispose();
+                throw new InvalidOperationException(reason);
+            }
+
+            OpenDevices[(backend, index)] = device;
+            return device;
+        }
+    }
+
+    /// <summary>
+    /// Creates the lease for an engine. On a shared <paramref name="device"/>, the last release closes the engine and
+    /// frees the device memory nothing uses; the device itself stays open.
+    /// </summary>
+    internal static ModelEngineLease CreateLease(DirectGpuTensorEngine engine, DirectGpuEngine? device, GpuExecutionOptions? options)
+        => ModelEngineLease.Create(engine, ownsEngine: true,
+            ownedBackend: device is null ? null : new IdleDeviceMemory(device), options: options);
+
+    private sealed class IdleDeviceMemory : IDisposable
+    {
+        private readonly DirectGpuEngine _device;
+        internal IdleDeviceMemory(DirectGpuEngine device) => _device = device;
+
+        public void Dispose()
+        {
+            if (!AiDotNetEngine.GpuCircuitBroken && _device.Backend is { IsAvailable: true } and IDeviceMemoryPressure memory)
+                memory.ReleaseCachedBuffers();
         }
     }
 

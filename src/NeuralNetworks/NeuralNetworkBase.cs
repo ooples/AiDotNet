@@ -9434,8 +9434,9 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         Tensor<T> lossForBackward,
         IReadOnlyList<Tensor<T>> selectedParameters)
     {
+        // An armed probe (tests only) asks about tensors outside the selection, so only then every gradient is computed.
         var probe = TapeReachabilityProbe<T>.Current;
-        var allGrads = tape.ComputeGradients(lossForBackward, sources: null);
+        var allGrads = tape.ComputeGradients(lossForBackward, probe is null ? selectedParameters : null);
         probe?.Record(this, allGrads);
         var filtered = new Dictionary<Tensor<T>, Tensor<T>>(
             selectedParameters.Count,
@@ -9979,10 +9980,11 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         }
         else
         {
+            var probe = TapeReachabilityProbe<T>.Current;
             var allGrads = creditGrads
                 ?? (stepTape ?? throw new InvalidOperationException("GradientTape is required when creditGrads is null."))
-                    .ComputeGradients(lossForBackward, sources: null);
-            TapeReachabilityProbe<T>.Current?.Record(this, allGrads);
+                    .ComputeGradients(lossForBackward, probe is null ? selectedParameters : null);
+            probe?.Record(this, allGrads);
             for (int i = 0; i < selectedParameters.Count; i++)
             {
                 var param = selectedParameters[i];
