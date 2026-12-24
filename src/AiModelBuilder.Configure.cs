@@ -3033,7 +3033,10 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         {
             ModelLoader.SaveEncryptedWithMetadata(serializer, filePath, resolvedKey, inputShape, outputShape,
                 SerializationFormat.Binary, dynamicShapeInfo: null, decryptionToken,
-                ModelFileMetadata.FromExportConfig(_exportConfig, typeof(T)));
+                ModelFileMetadata.FromExportConfig(_exportConfig, typeof(T)),
+                // The complete result, not only the model: without the preprocessing and the target scaling the
+                // loaded model would answer from unscaled inputs, or on the scaled target.
+                payload: ModelResultPayload.Wrap(modelResult.Serialize()));
         }
 
         // Record trial operation only after save succeeded
