@@ -193,6 +193,7 @@ public partial class NVLM<T> : VisionLanguageModelBase<T>, IInstructionTunedVLM<
                 )
             );
         }
+        CaptureEncoderBoundary();
     }
 
     /// <inheritdoc />

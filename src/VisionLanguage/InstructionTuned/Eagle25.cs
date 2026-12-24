@@ -193,6 +193,7 @@ public partial class Eagle25<T> : VisionLanguageModelBase<T>, IInstructionTunedV
                 )
             );
         }
+        CaptureEncoderBoundary();
     }
 
     /// <inheritdoc />

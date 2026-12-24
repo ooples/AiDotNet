@@ -207,6 +207,7 @@ public partial class Mantis<T> : VisionLanguageModelBase<T>, IInstructionTunedVL
                 )
             );
         }
+        CaptureEncoderBoundary();
     }
 
     /// <inheritdoc />

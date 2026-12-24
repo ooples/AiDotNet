@@ -194,6 +194,7 @@ public partial class MiniCPMo<T> : VisionLanguageModelBase<T>, IInstructionTuned
                 )
             );
         }
+        CaptureEncoderBoundary();
     }
 
     /// <inheritdoc />
