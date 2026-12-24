@@ -280,6 +280,33 @@ public class FoundationModelTaskTests
         Assert.Equal(model.DetectAnomalies(input).ToArray(), copy.DetectAnomalies(input).ToArray());
     }
 
+    [Theory]
+    [InlineData(nameof(GPT4TSOptions<double>.PatchLength))]
+    [InlineData(nameof(GPT4TSOptions<double>.NumHeads))]
+    [InlineData(nameof(GPT4TSOptions<double>.ContextLength))]
+    [InlineData(nameof(GPT4TSOptions<double>.HiddenDimension))]
+    [InlineData(nameof(GPT4TSOptions<double>.NumFeatures))]
+    public void TaskOptions_RejectZeroSizesBeforeComputingShapes(string name)
+    {
+        TimeSeriesFoundationModelOptions[] options = { new MOMENTOptions<double>(), new GPT4TSOptions<double>() };
+        foreach (var settings in options)
+        {
+            var property = settings.GetType().GetProperty(name) ?? throw new MissingMemberException(name);
+            property.SetValue(settings, 0);
+            Assert.ThrowsAny<ArgumentException>(() => settings.Validate());
+        }
+    }
+
+    [Fact]
+    public void TaskOptions_RejectUnknownTasksAndInvalidProbabilities()
+    {
+        var unknown = (TimeSeriesFoundationModelTask)99;
+        Assert.ThrowsAny<ArgumentException>(() => new GPT4TSOptions<double> { Task = unknown }.Validate());
+        Assert.ThrowsAny<ArgumentException>(() => new MOMENTOptions<double> { Task = unknown }.Validate());
+        Assert.ThrowsAny<ArgumentException>(() => new MOMENTOptions<double> { MaskRatio = double.NaN }.Validate());
+        Assert.ThrowsAny<ArgumentException>(() => new MOMENTOptions<double> { DropoutRate = double.NaN }.Validate());
+    }
+
     [Fact]
     public void ModelsRefuseTasksTheyHaveNoHeadFor()
     {

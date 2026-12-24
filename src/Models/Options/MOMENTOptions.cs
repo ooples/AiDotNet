@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using AiDotNet.Enums;
 
 namespace AiDotNet.Models.Options;
@@ -212,4 +213,42 @@ public class MOMENTOptions<T> : TimeSeriesFoundationModelOptions
     /// </para>
     /// </remarks>
     public double MaskRatio { get; set; } = 0.3;
+
+    /// <inheritdoc/>
+    /// <exception cref="ArgumentException">Thrown when the model dimensions, mask ratio or task are invalid.</exception>
+    public override void Validate()
+    {
+        base.Validate();
+        var errors = new List<string>();
+
+        if (ContextLength < 1)
+            errors.Add("ContextLength must be at least 1.");
+        if (NumFeatures < 1)
+            errors.Add("NumFeatures must be at least 1.");
+        if (ForecastHorizon < 1)
+            errors.Add("ForecastHorizon must be at least 1.");
+        if (PatchLength < 1)
+            errors.Add("PatchLength must be at least 1.");
+        else if (ContextLength % PatchLength != 0)
+            errors.Add("ContextLength must be divisible by PatchLength.");
+        if (HiddenDimension < 1)
+            errors.Add("HiddenDimension must be at least 1.");
+        if (NumLayers < 1)
+            errors.Add("NumLayers must be at least 1.");
+        if (NumHeads < 1)
+            errors.Add("NumHeads must be at least 1.");
+        else if (HiddenDimension % NumHeads != 0)
+            errors.Add("HiddenDimension must be divisible by NumHeads.");
+        if (IntermediateSize < 1)
+            errors.Add("IntermediateSize must be at least 1.");
+        if (!(MaskRatio >= 0 && MaskRatio < 1))
+            errors.Add("MaskRatio must be in [0, 1).");
+        if (!Enum.IsDefined(typeof(TimeSeriesFoundationModelTask), Task))
+            errors.Add("Unknown MOMENT task.");
+        if (NumClasses is < 2 || (Task == TimeSeriesFoundationModelTask.Classification && NumClasses is null))
+            errors.Add("Classification requires NumClasses. When supplied, it must be at least 2.");
+
+        if (errors.Count > 0)
+            throw new ArgumentException($"Invalid MOMENT options: {string.Join(", ", errors)}");
+    }
 }

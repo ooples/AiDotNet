@@ -237,7 +237,7 @@ public partial class MOMENT<T> : TimeSeriesFoundationModelBase<T>
         options ??= new MOMENTOptions<T>();
         _options = options;
         Options = _options;
-        ValidateOptions(options);
+        options.Validate();
 
         _useNativeMode = false;
         OnnxModelPath = onnxModelPath;
@@ -273,7 +273,7 @@ public partial class MOMENT<T> : TimeSeriesFoundationModelBase<T>
         options ??= new MOMENTOptions<T>();
         _options = options;
         Options = _options;
-        ValidateOptions(options);
+        options.Validate();
 
         _useNativeMode = true;
         OnnxSession = null;
@@ -416,41 +416,6 @@ public partial class MOMENT<T> : TimeSeriesFoundationModelBase<T>
                 "MOMENT requires at least 4 layers (patch embed, transformer, norm, forecast head).",
                 nameof(layers));
         }
-    }
-
-    private static void ValidateOptions(MOMENTOptions<T> options)
-    {
-        var errors = new List<string>();
-
-        if (options.ContextLength < 1)
-            errors.Add("ContextLength must be at least 1.");
-        if (options.NumFeatures < 1)
-            errors.Add("NumFeatures must be at least 1.");
-        if (options.ForecastHorizon < 1)
-            errors.Add("ForecastHorizon must be at least 1.");
-        if (options.PatchLength < 1)
-            errors.Add("PatchLength must be at least 1.");
-        if (options.ContextLength % options.PatchLength != 0)
-            errors.Add("ContextLength must be divisible by PatchLength.");
-        if (options.HiddenDimension < 1)
-            errors.Add("HiddenDimension must be at least 1.");
-        if (options.NumLayers < 1)
-            errors.Add("NumLayers must be at least 1.");
-        if (options.NumHeads < 1)
-            errors.Add("NumHeads must be at least 1.");
-        if (options.HiddenDimension % options.NumHeads != 0)
-            errors.Add("HiddenDimension must be divisible by NumHeads.");
-        if (options.IntermediateSize < 1)
-            errors.Add("IntermediateSize must be at least 1.");
-        if (options.DropoutRate < 0 || options.DropoutRate >= 1)
-            errors.Add("DropoutRate must be between 0 and 1 (exclusive).");
-        if (options.MaskRatio < 0 || options.MaskRatio >= 1)
-            errors.Add("MaskRatio must be between 0 and 1 (exclusive).");
-        if (options.Task == TimeSeriesFoundationModelTask.Classification && (options.NumClasses == null || options.NumClasses < 2))
-            errors.Add("NumClasses must be at least 2 when using classification task.");
-
-        if (errors.Count > 0)
-            throw new ArgumentException($"Invalid MOMENT options: {string.Join(", ", errors)}");
     }
 
     #endregion

@@ -32233,6 +32233,7 @@ AiDotNet.Models.Options.GPT4TSOptions<T>.NumFeatures.set -> void
 AiDotNet.Models.Options.MOMENTOptions<T>.NumFeatures.get -> int
 AiDotNet.Models.Options.MOMENTOptions<T>.NumFeatures.set -> void
 override AiDotNet.Models.Options.GPT4TSOptions<T>.Validate() -> void
+override AiDotNet.Models.Options.MOMENTOptions<T>.Validate() -> void
 override AiDotNet.Finance.Forecasting.Foundation.GPT4TS<T>.Classify(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! series, int numClasses) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
 override AiDotNet.Finance.Forecasting.Foundation.GPT4TS<T>.CurrentTask.get -> AiDotNet.Enums.TimeSeriesFoundationModelTask
 override AiDotNet.Finance.Forecasting.Foundation.GPT4TS<T>.DetectAnomalies(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! series, double? threshold = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
