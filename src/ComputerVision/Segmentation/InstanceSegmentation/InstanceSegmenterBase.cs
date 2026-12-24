@@ -184,14 +184,16 @@ public class InstanceSegmentationOptions<T>
         set
         {
             _inputSize = value;
-            HasInputSize = true;
+            _inputSizeSet = true;
         }
     }
 
-    private int[] _inputSize = { 640, 640 };
+    private const int DefaultSide = 640;
+    private int[] _inputSize = { DefaultSide, DefaultSide };
+    private bool _inputSizeSet;
 
-    /// <summary>Whether <see cref="InputSize"/> was set.</summary>
-    internal bool HasInputSize { get; private set; }
+    /// <summary>Whether the caller assigned <see cref="InputSize"/> or edited either dimension in place.</summary>
+    internal bool HasInputSize => _inputSizeSet || _inputSize[0] != DefaultSide || _inputSize[1] != DefaultSide;
 
     /// <summary>
     /// Whether to use pretrained weights.

@@ -109,6 +109,15 @@ internal sealed record RcnnSettings
             throw new ArgumentException($"AnchorSizes needs {Levels} positive values, one per pyramid level.", nameof(options));
         if (settings.AspectRatios.Length == 0 || !settings.AspectRatios.All(IsPositive))
             throw new ArgumentException("AnchorAspectRatios needs at least one value, and only positive ones.", nameof(options));
+        foreach (double size in settings.AnchorSizes)
+        {
+            foreach (double ratio in settings.AspectRatios)
+            {
+                var (halfWidth, halfHeight) = RcnnBoxes.AnchorHalfExtents(size, ratio, settings.TorchvisionAnchors);
+                if (!IsPositive(2 * halfWidth) || !IsPositive(2 * halfHeight))
+                    throw new ArgumentException("Anchor sizes and ratios must produce finite, positive dimensions after rounding.", nameof(options));
+            }
+        }
         if (!IsBeta(settings.BoxBeta))
             throw new ArgumentOutOfRangeException(nameof(options), settings.BoxBeta, "SmoothL1Beta must be a finite number of at least 0.");
         if (!IsBeta(settings.ProposalBeta))
