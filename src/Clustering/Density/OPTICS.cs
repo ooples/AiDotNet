@@ -515,8 +515,8 @@ public partial class OPTICS<T> : ClusteringBase<T>, ITrainingNoticeSource
 
         if (_clusterPoints is null && _clusteredRows is not null)
         {
-            if (_featureMeans is not null && _featureStds is not null) x = ClusteringTensorOps.Standardize(x, _featureMeans, _featureStds);
-            return ClusteringTensorOps.FromIntArray<T>(AssignByCoreReach(x));
+            return PredictKeepingTrainingLabels(x, rows => AssignByCoreReach(
+                _featureMeans is not null && _featureStds is not null ? ClusteringTensorOps.Standardize(rows, _featureMeans, _featureStds) : rows));
         }
 
         if (_clusterPoints is null) return PredictByCenters(x, _featureMeans, _featureStds, _normalizedClusterCenters);
