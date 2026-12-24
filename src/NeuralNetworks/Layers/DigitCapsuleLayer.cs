@@ -606,7 +606,7 @@ public partial class DigitCapsuleLayer<T> : LayerBase<T>, IShapeContract
 
             // activation - SquashActivation expects 2D [numCapsules, capsuleDim]
             // weightedSum is [B, C, outDim], reshape to [B*C, outDim] for activation
-            if (biasExpanded is not null) weightedSum = Engine.TensorBroadcastAdd(weightedSum, biasExpanded);
+            if (biasExpanded is not null) weightedSum = Engine.TensorAdd(weightedSum, Engine.TensorBroadcastTo(biasExpanded, weightedSum.Shape.ToArray()));
             var flatWeightedSum = Engine.Reshape(weightedSum, [batchSize * _numClasses, _outputCapsuleDimension]);
             var flatActivated = ApplyActivation(flatWeightedSum);
             var activated = Engine.Reshape(flatActivated, [batchSize, _numClasses, _outputCapsuleDimension]);
