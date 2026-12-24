@@ -3,7 +3,7 @@
     python -I scripts/reference-fixtures/emd.py
 
 Writes tests/AiDotNet.Tests/IntegrationTests/DecompositionMethods/ReferenceData/emd.json: series of standard deviation 1,
-their oscillations by EMD, EEMD and CEEMDAN, and the noise the last two were given. The script refuses to run against
+their oscillations by EMD, ensemble EMD and CEEMDAN, and the noise the last two were given. The script refuses to run against
 other versions.
 """
 
@@ -28,14 +28,21 @@ def standard(x, max_imf=-1, **settings):
     return {"modes": modes.tolist(), "trend": rest.tolist()}
 
 
-def ensemble(x, noise, **settings):
-    # EEMD normally mixes the remainder of shorter trials into an IMF row.
-    # Average the actual IMFs returned by each PyEMD run, then recover the trend.
-    width = 0.05 * np.ptp(x)
-    trials = [standard(x + width * row, **settings)["modes"] for row in noise]
-    modes = [np.mean([trial[i] for trial in trials if i < len(trial)], axis=0)
-             for i in range(max(map(len, trials)))]
-    return {"modes": [mode.tolist() for mode in modes], "trend": (x - sum(modes)).tolist()}
+def ensemble(x, noise):
+    """The mean of PyEMD's decompositions of the noisy copies, as Wu and Huang (2009) define it.
+
+    PyEMD's own EEMD averages what is left of one copy with the oscillations of others, so its trend is near zero.
+    """
+    width = 0.05 * (x.max() - x.min())
+    modes = []
+    for row in noise:
+        method = EMD()
+        method.emd(x + width * row)
+        modes.append(method.get_imfs_and_residue()[0])
+    mean = np.zeros((max(map(len, modes)), len(x)))
+    for found in modes:
+        mean[: len(found)] += found / len(noise)
+    return {"modes": mean.tolist(), "trend": (x - mean.sum(axis=0)).tolist()}
 
 
 def complete(x, noise, **settings):
