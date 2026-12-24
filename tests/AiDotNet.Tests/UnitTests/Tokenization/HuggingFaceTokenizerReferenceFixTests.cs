@@ -553,13 +553,151 @@ public class HuggingFaceTokenizerReferenceFixTests : IDisposable
         Assert.Equal(new List<int> { 1, 4 }, tokenizer.Encode("\u1100\u1161").TokenIds);
     }
 
+    [Theory(Timeout = 60000)]
+    [InlineData("MergedWithPrevious", "-|ab-|-|c-|d")]
+    [InlineData("MergedWithNext", "-ab|-|-c|-d")]
+    [InlineData("Isolated", "-|ab|-|-|c|-|d")]
+    [InlineData("Contiguous", "-|ab|--|c|-|d")]
+    [InlineData("Removed", "ab|c|d")]
+    public async Task SplitOnAString_CutsAsTheTokenizersLibrary(string behavior, string words)
+    {
+        await Task.Yield();
+        // Every pair merges, so the tokens are the words themselves. Expected values: tokenizers' Split on "-ab--c-d".
+        var expected = words.Split('|');
+        var vocab = new JObject { ["<unk>"] = 0 };
+        var merges = new JArray();
+        foreach (var word in expected)
+            for (int end = 1; end <= word.Length; end++)
+            {
+                if (vocab[word.Substring(end - 1, 1)] is null) vocab[word.Substring(end - 1, 1)] = vocab.Count;
+                if (end == 1 || vocab[word.Substring(0, end)] is not null) continue;
+                vocab[word.Substring(0, end)] = vocab.Count;
+                merges.Add(new JArray(word.Substring(0, end - 1), word.Substring(end - 1, 1)));
+            }
+        string path = WriteCharBpeJson("split-" + behavior, vocab, merges, JValue.CreateNull(), JValue.CreateNull(), false);
+        var json = JObject.Parse(File.ReadAllText(path));
+        json["pre_tokenizer"] = new JObject
+        {
+            ["type"] = "Split", ["pattern"] = new JObject { ["String"] = "-" }, ["behavior"] = behavior, ["invert"] = false,
+        };
+        File.WriteAllText(path, json.ToString());
+        Assert.Equal(expected, HuggingFaceTokenizerLoader.LoadFromTokenizerJson(path).Encode("-ab--c-d").Tokens);
+    }
+
+    [Theory(Timeout = 60000)]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ClipSuffix_IsPartOfTheLastSymbolBeforeMerging(bool byteLevel)
+    {
+        await Task.Yield();
+        // The published CLIP vocabulary distinguishes "a" (64) from word-final "a</w>" (320).
+        var vocab = new JObject { ["<unk>"] = 0, ["a"] = 64, ["a</w>"] = 320, ["d</w>"] = 323, ["ad</w>"] = 500 };
+        var path = WriteCharBpeJson("clip", vocab, new JArray("a d</w>"), JValue.CreateNull(), JValue.CreateNull(), false);
+        var json = JObject.Parse(File.ReadAllText(path));
+        var stages = new JArray(new JObject
+        {
+            ["type"] = "Split", ["pattern"] = new JObject { ["Regex"] = @"\p{L}+" }, ["behavior"] = "Removed", ["invert"] = true,
+        });
+        if (byteLevel)
+            stages.Add(new JObject { ["type"] = "ByteLevel", ["add_prefix_space"] = false, ["use_regex"] = false });
+        json["pre_tokenizer"] = new JObject { ["type"] = "Sequence", ["pretokenizers"] = stages };
+        var model = Assert.IsType<JObject>(json["model"]);
+        model["end_of_word_suffix"] = "</w>";
+        File.WriteAllText(path, json.ToString());
+
+        var tokenizer = HuggingFaceTokenizerLoader.LoadFromTokenizerJson(path);
+        var result = tokenizer.Encode("a ad", new EncodingOptions { ReturnOffsets = true });
+        Assert.Equal(new[] { 320, 500 }, result.TokenIds);
+        Assert.Equal(new[] { (0, 1), (2, 4) }, result.Offsets);
+    }
+
+    [Fact(Timeout = 60000)]
+    public async Task SplitSequence_RefinesEachSpanWithoutCrossBoundaryMerges()
+    {
+        await Task.Yield();
+        var vocab = new JObject
+        {
+            ["<unk>"] = 0, ["a"] = 1, ["b"] = 2, ["1"] = 3, ["2"] = 4, ["-"] = 5,
+            ["ab"] = 6, ["ab1"] = 7, ["ab12"] = 8, ["12"] = 9,
+        };
+        var path = WriteCharBpeJson("split-sequence", vocab, new JArray("a b", "ab 1", "ab1 2", "1 2"),
+            JValue.CreateNull(), JValue.CreateNull(), false);
+        var json = JObject.Parse(File.ReadAllText(path));
+        json["pre_tokenizer"] = new JObject
+        {
+            ["type"] = "Sequence",
+            ["pretokenizers"] = new JArray(
+                new JObject { ["type"] = "Split", ["pattern"] = new JObject { ["String"] = "-" }, ["behavior"] = "Isolated" },
+                new JObject { ["type"] = "Split", ["pattern"] = new JObject { ["Regex"] = "[A-Za-z]+|[0-9]" }, ["behavior"] = "Isolated" }),
+        };
+        File.WriteAllText(path, json.ToString());
+
+        var tokenizer = HuggingFaceTokenizerLoader.LoadFromTokenizerJson(path);
+        var result = tokenizer.Encode("ab12-ab", new EncodingOptions { ReturnOffsets = true });
+        Assert.Equal(new[] { "ab", "1", "2", "-", "ab" }, result.Tokens);
+        Assert.Equal(new[] { (0, 2), (2, 3), (3, 4), (4, 5), (5, 7) }, result.Offsets);
+    }
+
+    [Fact(Timeout = 60000)]
+    public async Task Unigram_NormalizationAndByteFallback_PreserveOffsetsAndDecodeInSequence()
+    {
+        await Task.Yield();
+        var metaspace = new JObject { ["type"] = "Metaspace", ["replacement"] = Sp, ["prepend_scheme"] = "always", ["split"] = true };
+        var json = new JObject
+        {
+            ["normalizer"] = new JObject { ["type"] = "Replace", ["pattern"] = new JObject { ["String"] = "x" }, ["content"] = "a" },
+            ["pre_tokenizer"] = metaspace,
+            ["decoder"] = new JObject
+            {
+                ["type"] = "Sequence", ["decoders"] = new JArray(new JObject { ["type"] = "ByteFallback" }, metaspace.DeepClone()),
+            },
+            ["model"] = new JObject
+            {
+                ["type"] = "Unigram", ["unk_id"] = 0, ["byte_fallback"] = true,
+                ["vocab"] = new JArray(new JArray("<unk>", 0), new JArray("a", -1), new JArray("x", -1),
+                    new JArray(Sp, -1), new JArray("<0xC3>", -1), new JArray("<0xA9>", -1)),
+            },
+        };
+        var path = Path.Combine(NewDir("unigram-offsets"), "tokenizer.json");
+        File.WriteAllText(path, json.ToString());
+
+        // tokenizers fuses the adjacent unknowns before byte fallback. Each of the four bytes covers both characters.
+        var tokenizer = HuggingFaceTokenizerLoader.LoadFromTokenizerJson(path);
+        var result = tokenizer.Encode("xéé x", new EncodingOptions { ReturnOffsets = true });
+        Assert.Equal(new[] { 3, 1, 4, 5, 4, 5, 3, 1 }, result.TokenIds);
+        Assert.Equal(new[] { (0, 1), (0, 1), (1, 3), (1, 3), (1, 3), (1, 3), (3, 4), (4, 5) }, result.Offsets);
+        Assert.Equal("aéé a", tokenizer.Decode(result.TokenIds));
+    }
+
+    [Theory(Timeout = 60000)]
+    [InlineData(0, true, true)]
+    [InlineData(2, true, false)]
+    [InlineData(3, true, false)]
+    [InlineData(0, false, false)]
+    public async Task Precompiled_RequiresAddressableZeroTerminatedReplacements(int offset, bool terminated, bool valid)
+    {
+        await Task.Yield();
+        // A one-rule SentencePiece trie. From the root, 'x' visits unit 1, whose leaf value is in unit 2.
+        var units = new uint[] { 12, ('x' ^ 1u) << 10, 'x' | (1u << 8) | (3u << 10), (1u << 31) | (uint)offset };
+        var map = new byte[16 + (terminated ? 2 : 1)];
+        Buffer.BlockCopy(units, 0, map, 0, 16);
+        map[16] = (byte)'a';
+        var normalizer = new JObject { ["type"] = "Precompiled", ["precompiled_charsmap"] = Convert.ToBase64String(map) };
+        var path = WriteCharBpeJson("charsmap", new JObject { ["<unk>"] = 0, ["a"] = 1 }, new JArray(), normalizer, JValue.CreateNull(), false);
+        var tokenizer = HuggingFaceTokenizerLoader.LoadFromTokenizerJson(path);
+        if (valid)
+            Assert.Equal(new[] { 1 }, tokenizer.Encode("x").TokenIds);
+        else
+            Assert.Throws<InvalidDataException>(() => tokenizer.Encode("x"));
+    }
+
     [Fact(Timeout = 60000)]
     public async Task UnsupportedOrInvalidStages_AreRejected_NotSilentlyDropped()
     {
         await Task.Yield();
         var vocab = new JObject { ["<unk>"] = 0, ["a"] = 1 };
         var precompiled = new JObject { ["type"] = "Precompiled", ["precompiled_charsmap"] = "" };
-        Assert.Throws<NotSupportedException>(() => HuggingFaceTokenizerLoader.LoadFromTokenizerJson(
+        Assert.Throws<InvalidDataException>(() => HuggingFaceTokenizerLoader.LoadFromTokenizerJson(
             WriteCharBpeJson("precompiled", vocab, new JArray(), precompiled, JValue.CreateNull(), false)));
 
         var badRegex = new JObject { ["type"] = "Replace", ["pattern"] = new JObject { ["Regex"] = "(" }, ["content"] = "" };

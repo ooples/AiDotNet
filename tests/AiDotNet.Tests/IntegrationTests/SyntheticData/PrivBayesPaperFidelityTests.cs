@@ -106,6 +106,7 @@ public class PrivBayesPaperFidelityTests
         var generator = new BayesianNetworkSynthGenerator<double>(new BayesianNetworkSynthOptions<double>
         {
             Seed = 17,
+            AllowNonPrivateTraining = true, // the categories are the observed values
             MaxParents = 2,
             UsefulnessThreshold = 0.0
         });
@@ -133,6 +134,7 @@ public class PrivBayesPaperFidelityTests
         var generator = new BayesianNetworkSynthGenerator<double>(new BayesianNetworkSynthOptions<double>
         {
             Seed = 3,
+            AllowNonPrivateTraining = true, // the categories are the observed values
             MaxParents = 2,
             UsefulnessThreshold = 0.0,
             PrivacyBudget = 1e9
@@ -151,7 +153,7 @@ public class PrivBayesPaperFidelityTests
     public void CategoricalColumns_GenerateCategoryValues()
     {
         var (data, columns) = CategoricalData(200, 3);
-        var generator = new BayesianNetworkSynthGenerator<double>(new BayesianNetworkSynthOptions<double> { Seed = 9 });
+        var generator = new BayesianNetworkSynthGenerator<double>(new BayesianNetworkSynthOptions<double> { Seed = 9, AllowNonPrivateTraining = true });
         generator.Fit(data, columns, 1);
         var m = generator.Generate(150);
 
