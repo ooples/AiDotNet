@@ -84,7 +84,7 @@ public partial class DCGAN<T> : GenerativeAdversarialNetwork<T>
             generatorOptimizer,
             discriminatorOptimizer,
             lossFunction,
-            new GenerativeAdversarialNetworkOptions { MaxGradNorm = options.MaxGradNorm, DiscriminatorSteps = options.CriticIterations },
+            new GenerativeAdversarialNetworkOptions { MaxGradNorm = options.MaxGradNorm, DiscriminatorSteps = options.CriticIterations, Seed = options.Seed },
             OptimizerOptions(options),
             OptimizerOptions(options))
     {
@@ -136,6 +136,9 @@ public partial class DCGAN<T> : GenerativeAdversarialNetwork<T>
 
     // train_uncond_dcgan.py, gen: a projection of the noise and transposed convolutions of stride 2, all without bias.
     private static NeuralNetworkArchitecture<T> GeneratorArchitecture(DCGANOptions options)
+        => GanArchitectureSeed.Build(options.Seed, "generator", () => CreateGeneratorArchitecture(options));
+
+    private static NeuralNetworkArchitecture<T> CreateGeneratorArchitecture(DCGANOptions options)
     {
         int stages = Stages(options);
         int channels = options.GeneratorChannels << (stages - 1);
@@ -165,6 +168,9 @@ public partial class DCGAN<T> : GenerativeAdversarialNetwork<T>
     // train_uncond_dcgan.py, discrim: convolutions of stride 2 and one weight per remaining feature, all without bias. The
     // authors' final sigmoid is part of the loss here.
     private static NeuralNetworkArchitecture<T> DiscriminatorArchitecture(DCGANOptions options)
+        => GanArchitectureSeed.Build(options.Seed, "discriminator", () => CreateDiscriminatorArchitecture(options));
+
+    private static NeuralNetworkArchitecture<T> CreateDiscriminatorArchitecture(DCGANOptions options)
     {
         int stages = Stages(options);
         var layers = new List<ILayer<T>>();

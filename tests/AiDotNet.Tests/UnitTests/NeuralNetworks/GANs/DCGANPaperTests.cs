@@ -32,6 +32,28 @@ public class DCGANPaperTests
     private static double[] Weights(NeuralNetworkBase<double> network) =>
         network.CollectTrainableParameters().SelectMany(parameter => parameter.ToArray()).ToArray();
 
+    [Fact]
+    public void Seed_ReproducesBothNetworksAcrossUnrelatedConstructions()
+    {
+        static (double[] Generator, double[] Discriminator) Untrained(int seed)
+        {
+            var options = Small();
+            options.Seed = seed;
+            var model = new DCGAN<double>(options);
+            model.Generator.MaterializeParameters();
+            model.Discriminator.MaterializeParameters();
+            return (Weights(model.Generator), Weights(model.Discriminator));
+        }
+
+        var first = Untrained(17);
+        var other = Untrained(42);
+        var repeat = Untrained(17);
+        Assert.Equal(first.Generator, repeat.Generator);
+        Assert.Equal(first.Discriminator, repeat.Discriminator);
+        Assert.NotEqual(first.Generator, other.Generator);
+        Assert.NotEqual(first.Discriminator, other.Discriminator);
+    }
+
     private static void SetTrainableWeights(NeuralNetworkBase<double> network, JsonElement weights)
     {
         network.MaterializeParameters();

@@ -88,7 +88,7 @@ internal sealed partial class SpectralMapLayer<T> : LayerBase<T>, IShapeContract
         if (useBias) RegisterTrainableParameter(_biases, PersistentTensorRole.Biases);
 
         _singularVector = new Tensor<T>(new[] { 1, _weights.Shape[0] });
-        new NormalInitializationStrategy<T>(0.0, 1.0).InitializeWeights(_singularVector, 1, _weights.Shape[0]);
+        new NormalInitializationStrategy<T>(Random, 0.0, 1.0).InitializeWeights(_singularVector, 1, _weights.Shape[0]);
         RegisterBuffer(_singularVector, "singular_vector");
     }
 

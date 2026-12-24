@@ -10,6 +10,33 @@ using System.Linq;
 
 namespace AiDotNet.NeuralNetworks;
 
+/// <summary>Gives each GAN component its own stream before its first layer allocates weights.</summary>
+internal static class GanArchitectureSeed
+{
+    internal static int? Component(int? seed, string name) =>
+        seed is int value ? AiDotNet.Helpers.FitSeed.Derive(value, name) : null;
+
+    internal static NeuralNetworkArchitecture<T> Build<T>(int? seed, string name, Func<NeuralNetworkArchitecture<T>> build)
+    {
+        if (Component(seed, name) is not int derived) return build();
+
+        // Constructor arguments build the eager layers before the parent network can read its
+        // options. The wrapper also needs the same seed when it later resolves lazy layers.
+        var previous = Layers.LayerInitializationSeedScope.CaptureScope();
+        Layers.LayerInitializationSeedScope.ResumeSequence(RandomHelper.CreateSeededRandom(derived));
+        try
+        {
+            var architecture = build();
+            architecture.RandomSeed = derived;
+            return architecture;
+        }
+        finally
+        {
+            Layers.LayerInitializationSeedScope.RestoreScope(previous);
+        }
+    }
+}
+
 /// <summary>
 /// Represents a Generative Adversarial Network (GAN), a deep learning architecture that consists of two neural networks
 /// (a generator and a discriminator) competing against each other in a zero-sum game.
@@ -569,8 +596,10 @@ public partial class GenerativeAdversarialNetwork<T> : ImageGeneratorModelLayout
         // though every other piece of plumbing in this file is wired
         // correctly. Pass the user-supplied loss to the Discriminator's
         // CNN ctor so its TrainWithTape sees the right criterion.
-        Generator = CreateNetworkForInputType(generatorArchitecture, null, _options.MaxGradNorm);
-        Discriminator = CreateNetworkForInputType(discriminatorArchitecture, lossFunction, _options.MaxGradNorm);
+        Generator = CreateNetworkForInputType(generatorArchitecture, null, _options.MaxGradNorm,
+            GanArchitectureSeed.Component(_options.Seed, "generator"));
+        Discriminator = CreateNetworkForInputType(discriminatorArchitecture, lossFunction, _options.MaxGradNorm,
+            GanArchitectureSeed.Component(_options.Seed, "discriminator"));
 
         // The generator is a subgraph of the adversarial generator update (TrainCustomTapeStep runs the frozen
         // discriminator on its tape), so it never trains standalone. The discriminator update IS a standalone
@@ -646,12 +675,12 @@ public partial class GenerativeAdversarialNetwork<T> : ImageGeneratorModelLayout
 
     /// <summary>The network for an architecture's input: convolutional for images, fully connected otherwise.</summary>
     private static NeuralNetworkBase<T> CreateNetworkForInputType(
-        NeuralNetworkArchitecture<T> architecture, ILossFunction<T>? lossFunction, double maxGradNorm)
+        NeuralNetworkArchitecture<T> architecture, ILossFunction<T>? lossFunction, double maxGradNorm, int? seed)
         => architecture.InputType == InputType.ThreeDimensional
             ? new ConvolutionalNeuralNetwork<T>(architecture, lossFunction: lossFunction,
-                options: new ConvolutionalNeuralNetworkOptions { MaxGradNorm = maxGradNorm })
+                options: new ConvolutionalNeuralNetworkOptions { MaxGradNorm = maxGradNorm, Seed = seed })
             : new FeedForwardNeuralNetwork<T>(architecture, lossFunction: lossFunction,
-                options: new FeedForwardNeuralNetworkOptions { MaxGradNorm = maxGradNorm });
+                options: new FeedForwardNeuralNetworkOptions { MaxGradNorm = maxGradNorm, Seed = seed });
 
     /// <summary>
     /// Performs one step of training for both the generator and discriminator using tensor batches.

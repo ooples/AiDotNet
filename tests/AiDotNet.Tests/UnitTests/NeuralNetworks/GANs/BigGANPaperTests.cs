@@ -278,7 +278,9 @@ public class BigGANPaperTests
             var options = Small();
             options.Seed = seed;
             var model = new BigGAN<double>(options);
-            return Flat(model.Generator).Concat(Flat(model.Discriminator)).ToArray();
+            var weights = Flat(model.Generator).Concat(Flat(model.Discriminator));
+            var buffers = model.Generator.CollectRegisteredBuffers().Concat(model.Discriminator.CollectRegisteredBuffers());
+            return weights.Concat(buffers.SelectMany(t => t.ToArray())).ToArray();
         }
 
         Assert.Equal(Untrained(4), Untrained(4));

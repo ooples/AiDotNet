@@ -104,7 +104,7 @@ public partial class BigGAN<T> : GenerativeAdversarialNetwork<T>
             generatorOptimizer,
             discriminatorOptimizer,
             lossFunction,
-            new GenerativeAdversarialNetworkOptions { MaxGradNorm = options.MaxGradNorm, DiscriminatorSteps = options.CriticIterations },
+            new GenerativeAdversarialNetworkOptions { MaxGradNorm = options.MaxGradNorm, DiscriminatorSteps = options.CriticIterations, Seed = options.Seed },
             OptimizerOptions(options, options.InitialLearningRate),
             OptimizerOptions(options, options.DiscriminatorLearningRate))
     {
@@ -136,6 +136,9 @@ public partial class BigGAN<T> : GenerativeAdversarialNetwork<T>
     private static int PowerIterations(BigGANOptions options) => options.UseSpectralNormalization ? options.PowerIterations : 0;
 
     private static NeuralNetworkArchitecture<T> GeneratorArchitecture(BigGANOptions options)
+        => GanArchitectureSeed.Build(options.Seed, "generator", () => CreateGeneratorArchitecture(options));
+
+    private static NeuralNetworkArchitecture<T> CreateGeneratorArchitecture(BigGANOptions options)
     {
         options.Validate();
         var body = new BigGanGeneratorBody<T>(options.LatentSize, options.NumClasses, options.ClassEmbeddingDim, options.ImageChannels,
@@ -147,6 +150,9 @@ public partial class BigGAN<T> : GenerativeAdversarialNetwork<T>
     }
 
     private static NeuralNetworkArchitecture<T> DiscriminatorArchitecture(BigGANOptions options)
+        => GanArchitectureSeed.Build(options.Seed, "discriminator", () => CreateDiscriminatorArchitecture(options));
+
+    private static NeuralNetworkArchitecture<T> CreateDiscriminatorArchitecture(BigGANOptions options)
     {
         var body = new BigGanDiscriminatorBody<T>(options.ImageChannels, options.ImageHeight, options.ImageWidth,
             options.DiscriminatorChannels, options.NumClasses, AttentionResolutions(options), options.UseWideDiscriminator,

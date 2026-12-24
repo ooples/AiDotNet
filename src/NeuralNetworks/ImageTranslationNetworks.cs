@@ -20,7 +20,11 @@ internal static class ImageTranslationNetworks<T>
     private static IEngine Engine => AiDotNetEngine.Current;
 
     /// <summary>The published generator for images with the given channels.</summary>
-    internal static NeuralNetworkArchitecture<T> Generator(ImageTranslationGanOptions options, int inputChannels, int outputChannels)
+    internal static NeuralNetworkArchitecture<T> Generator(ImageTranslationGanOptions options, int inputChannels, int outputChannels,
+        string component = "generator")
+        => GanArchitectureSeed.Build(options.Seed, component, () => CreateGenerator(options, inputChannels, outputChannels));
+
+    private static NeuralNetworkArchitecture<T> CreateGenerator(ImageTranslationGanOptions options, int inputChannels, int outputChannels)
     {
         LayerBase<T> body;
         if (options.Generator == ImageTranslationGeneratorType.ResNet)
@@ -44,7 +48,11 @@ internal static class ImageTranslationNetworks<T>
     }
 
     /// <summary>The published discriminator for images with <paramref name="channels"/> channels.</summary>
-    internal static NeuralNetworkArchitecture<T> Discriminator(ImageTranslationGanOptions options, int channels)
+    internal static NeuralNetworkArchitecture<T> Discriminator(ImageTranslationGanOptions options, int channels,
+        string component = "discriminator")
+        => GanArchitectureSeed.Build(options.Seed, component, () => CreateDiscriminator(options, channels));
+
+    private static NeuralNetworkArchitecture<T> CreateDiscriminator(ImageTranslationGanOptions options, int channels)
     {
         int layers = options.Discriminator == ImageTranslationDiscriminatorType.Pixel ? 0 : options.DiscriminatorLayers;
         int height = PatchDiscriminatorBody<T>.ScoreSize(options.ImageHeight, layers);

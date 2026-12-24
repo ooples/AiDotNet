@@ -122,7 +122,7 @@ public partial class ProgressiveGAN<T> : GenerativeAdversarialNetwork<T>
             generatorOptimizer,
             discriminatorOptimizer,
             lossFunction,
-            new GenerativeAdversarialNetworkOptions { MaxGradNorm = options.MaxGradNorm, DiscriminatorSteps = options.CriticIterations },
+            new GenerativeAdversarialNetworkOptions { MaxGradNorm = options.MaxGradNorm, DiscriminatorSteps = options.CriticIterations, Seed = options.Seed },
             OptimizerOptions(options),
             OptimizerOptions(options))
     {
@@ -143,6 +143,9 @@ public partial class ProgressiveGAN<T> : GenerativeAdversarialNetwork<T>
     }
 
     private static NeuralNetworkArchitecture<T> GeneratorArchitecture(ProgressiveGANOptions options)
+        => GanArchitectureSeed.Build(options.Seed, "generator", () => CreateGeneratorArchitecture(options));
+
+    private static NeuralNetworkArchitecture<T> CreateGeneratorArchitecture(ProgressiveGANOptions options)
     {
         options.Validate();
         var body = new ProgressiveGeneratorBody<T>(options.LatentSize, options.ImageChannels, options.MaxResolutionLevel,
@@ -154,6 +157,9 @@ public partial class ProgressiveGAN<T> : GenerativeAdversarialNetwork<T>
     }
 
     private static NeuralNetworkArchitecture<T> DiscriminatorArchitecture(ProgressiveGANOptions options)
+        => GanArchitectureSeed.Build(options.Seed, "discriminator", () => CreateDiscriminatorArchitecture(options));
+
+    private static NeuralNetworkArchitecture<T> CreateDiscriminatorArchitecture(ProgressiveGANOptions options)
     {
         var body = new ProgressiveDiscriminatorBody<T>(options.ImageChannels, options.MaxResolutionLevel, options.DiscriminatorChannels,
             options.ChannelBudget, options.LeakySlope, options.UseMinibatchStdDev, options.MinibatchStdDevGroupSize, options.UseEqualizedLearningRate);

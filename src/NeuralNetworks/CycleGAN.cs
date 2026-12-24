@@ -116,10 +116,10 @@ public partial class CycleGAN<T> : ImageTranslationModelLayoutBase<T>
         CycleGANOptions? options,
         IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? generatorOptimizer,
         IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? discriminatorOptimizer)
-        : this(PublishedGenerator(options ??= new CycleGANOptions(), options.InputChannels, options.OutputChannels),
-            PublishedGenerator(options, options.OutputChannels, options.InputChannels),
-            ImageTranslationNetworks<T>.Discriminator(options, options.InputChannels),
-            ImageTranslationNetworks<T>.Discriminator(options, options.OutputChannels),
+        : this(PublishedGenerator(options ??= new CycleGANOptions(), options.InputChannels, options.OutputChannels, "generatorAtoB"),
+            PublishedGenerator(options, options.OutputChannels, options.InputChannels, "generatorBtoA"),
+            ImageTranslationNetworks<T>.Discriminator(options, options.InputChannels, "discriminatorA"),
+            ImageTranslationNetworks<T>.Discriminator(options, options.OutputChannels, "discriminatorB"),
             InputType.ThreeDimensional, options, generatorOptimizer, discriminatorOptimizer)
     {
     }
@@ -181,14 +181,15 @@ public partial class CycleGAN<T> : ImageTranslationModelLayoutBase<T>
         InitializeLayers();
     }
 
-    private static NeuralNetworkArchitecture<T> PublishedGenerator(CycleGANOptions options, int inputChannels, int outputChannels)
+    private static NeuralNetworkArchitecture<T> PublishedGenerator(CycleGANOptions options, int inputChannels, int outputChannels,
+        string component)
     {
         options.Validate();
         if (options.IdentityWeight > 0.0 && inputChannels != outputChannels)
             throw new ArgumentException(
                 $"The identity loss compares images of both domains, which have {inputChannels} and {outputChannels} channels. "
                 + "Set IdentityWeight to 0 or use the same number of channels.", nameof(options));
-        return ImageTranslationNetworks<T>.Generator(options, inputChannels, outputChannels);
+        return ImageTranslationNetworks<T>.Generator(options, inputChannels, outputChannels, component);
     }
 
     /// <summary>Takes one training step on a batch of images from each domain.</summary>
