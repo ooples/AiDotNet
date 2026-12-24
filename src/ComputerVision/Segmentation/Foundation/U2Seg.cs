@@ -323,6 +323,21 @@ public partial class U2Seg<T> : Common.PanopticSegmentationBase<T>, IPredictionT
             + "loss of one part of the batch depends on the images of the other parts. Train the batch in one step.");
     }
 
+    /// <inheritdoc/>
+    /// <remarks>
+    /// Without the instance head the model trains its semantic branch alone (see the class remarks), so a batched
+    /// panoptic target <c>[N, K + 2, H, W]</c> is narrowed to its K semantic planes, the ones the K class logits are
+    /// scored against. A model with the instance head reads the whole target, and any other target is unchanged.
+    /// </remarks>
+    protected override (Tensor<T> Input, Tensor<T>? Target) PrepareTrainingPair(Tensor<T> input, Tensor<T>? target, long draw)
+    {
+        var (preparedInput, preparedTarget) = base.PrepareTrainingPair(input, target, draw);
+        if (_network?.InstanceHead is null && preparedTarget is not null && preparedTarget.Rank == 4
+            && preparedTarget.Shape[1] == _numClasses + 2)
+            preparedTarget = Engine.TensorNarrow(preparedTarget, 1, 0, _numClasses);
+        return (preparedInput, preparedTarget);
+    }
+
     /// <summary>
     /// A panoptic target's semantic planes (the first K of K + 2), which <c>Predict</c>'s K class planes are scored
     /// against; any other target unchanged. Training still reads the whole target.

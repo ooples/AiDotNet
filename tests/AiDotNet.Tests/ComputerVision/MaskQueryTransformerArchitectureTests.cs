@@ -795,6 +795,109 @@ public class MaskQueryTransformerArchitectureTests
     }
 
     [Fact]
+    public void TextEncoderModels_CloneAndRoundTrip_KeepTheirTextEncoder()
+    {
+        // Built with a text encoder and no loss function or optimizer, the clone used to fall back to the encoder-free
+        // constructor and lose the encoder (SegmentFromExpression then refuses).
+        var image = Image(5);
+        var encoder = new AiDotNet.Tests.Helpers.DeterministicTextEncoder<double>(16);
+        UNINEXT<double> Uninext() => new(Arch(), encoder, options: new UNINEXTOptions
+        {
+            NumClasses = Classes, ClassNames = new[] { "left", "right", "bottom" }, ArchitectureOverride = TinyUninext(), Seed = 7,
+        });
+        using var uninext = Uninext();
+        uninext.SetTrainingMode(false);
+        var referred = uninext.SegmentFromExpression(image, "the object on the left");
+        var prediction = uninext.Predict(image).ToArray();
+        using var uninextClone = Assert.IsType<UNINEXT<double>>(uninext.Clone());
+        uninextClone.SetTrainingMode(false);
+        var cloneReferred = uninextClone.SegmentFromExpression(image, "the object on the left");
+        Assert.Equal(referred.Masks.ToArray(), cloneReferred.Masks.ToArray());
+        Assert.Equal(referred.Confidence, cloneReferred.Confidence);
+        Assert.Equal(prediction, uninextClone.Predict(image).ToArray());
+        Assert.NotNull(EncoderOf(uninextClone));
+        using var uninextLoaded = Uninext();
+        uninextLoaded.Deserialize(uninext.Serialize());
+        uninextLoaded.SetTrainingMode(false);
+        Assert.Equal(referred.Masks.ToArray(), uninextLoaded.SegmentFromExpression(image, "the object on the left").Masks.ToArray());
+        Assert.Equal(prediction, uninextLoaded.Predict(image).ToArray());
+
+        using var mq = TinyMqFormer(new AiDotNet.Tests.Helpers.DeterministicTextEncoder<double>(10), new[] { "person", "car", "sky" });
+        mq.SetTrainingMode(false);
+        var mqPrediction = mq.Predict(image).ToArray();
+        using var mqClone = Assert.IsType<MixedQueryTransformer<double>>(mq.Clone());
+        mqClone.SetTrainingMode(false);
+        Assert.NotNull(mqClone.Network?.TextClassifier);
+        Assert.Equal(mqPrediction, mqClone.Predict(image).ToArray());
+        Assert.NotNull(EncoderOf(mq));
+        Assert.NotNull(EncoderOf(mqClone));
+    }
+
+    // The text encoder a model was built with (null without one).
+    private static object? EncoderOf(object model)
+        => model.GetType().GetField("_textEncoder", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)?.GetValue(model);
+
+    [Fact]
+    public void UNINEXT_SavedPrompts_DoNotLoadIntoAnotherClassList()
+    {
+        // The same number of classes and prompt values: only the names differ. The prompts used to load by length alone
+        // and pair with this model's class order.
+        UNINEXT<double> Build(string[] names) => new(Arch(), new AiDotNet.Tests.Helpers.DeterministicTextEncoder<double>(16),
+            options: new UNINEXTOptions { NumClasses = Classes, ClassNames = names, ArchitectureOverride = TinyUninext(), Seed = 7 });
+        using var saved = Build(new[] { "left", "right", "bottom" });
+        using var other = Build(new[] { "left", "bottom", "right" });
+        var image = Image(5);
+        var before = other.Predict(image).ToArray();
+        Assert.NotEqual(saved.Predict(image).ToArray(), before);
+        var error = Assert.ThrowsAny<Exception>(() => other.Deserialize(saved.Serialize()));
+        Assert.Contains("this model's classes are [left, bottom, right]", Messages(error));
+        Assert.Equal(before, other.Predict(image).ToArray());
+
+        // The same names restore.
+        using var same = Build(new[] { "left", "right", "bottom" });
+        same.Deserialize(saved.Serialize());
+        Assert.Equal(saved.Predict(image).ToArray(), same.Predict(image).ToArray());
+    }
+
+    [Fact]
+    public void UNINEXT_PromptsSavedWithoutClassNames_AreRefused()
+    {
+        // A file written before the class names were saved: the two entries renamed, so the loader does not see them.
+        // Its prompts used to load by length alone, whatever this model's classes are.
+        UNINEXT<double> Build(string[] names) => new(Arch(), new AiDotNet.Tests.Helpers.DeterministicTextEncoder<double>(16),
+            options: new UNINEXTOptions { NumClasses = Classes, ClassNames = names, ArchitectureOverride = TinyUninext(), Seed = 7 });
+        using var saved = Build(new[] { "left", "right", "bottom" });
+        var payload = saved.Serialize();
+        foreach (var name in new[] { "UNINEXT.ClassNames", "UNINEXT.$promptLayout" })
+        {
+            var from = System.Text.Encoding.UTF8.GetBytes(name);
+            var to = System.Text.Encoding.UTF8.GetBytes("X" + name.Substring(1));
+            int found = 0;
+            for (int i = 0; i + from.Length <= payload.Length; i++)
+            {
+                if (!payload.Skip(i).Take(from.Length).SequenceEqual(from)) continue;
+                Array.Copy(to, 0, payload, i, to.Length);
+                found++;
+            }
+            Assert.Equal(1, found);
+        }
+
+        using var other = Build(new[] { "left", "bottom", "right" });
+        var image = Image(5);
+        var before = other.Predict(image).ToArray();
+        var error = Assert.ThrowsAny<Exception>(() => other.Deserialize(payload));
+        Assert.Contains("prompt layout version 0", Messages(error));
+        Assert.Equal(before, other.Predict(image).ToArray());
+    }
+
+    private static string Messages(Exception error)
+    {
+        var text = new System.Text.StringBuilder();
+        for (Exception? e = error; e is not null; e = e.InnerException) text.Append(e.Message).Append(" | ");
+        return text.ToString();
+    }
+
+    [Fact]
     public void UniVS_TinyConfiguration_CountShapeAndTraining()
     {
         var configuration = new Mask2FormerNetworkConfiguration
@@ -1097,11 +1200,17 @@ public class MaskQueryTransformerArchitectureTests
     [InlineData("UNINEXT")]
     public void NativeDecoder_ChecksComponentStateBeforeRestoring(string name)
     {
+        // Both models start from the same seed, so the restore is checked on trained weights: a loader that validated the
+        // checkpoint but kept the initialized decoder would still match an untrained source.
         using var saved = ClipModel(name, null, false);
         using var restored = ClipModel(name, null, false);
+        saved.Train(Image(3), Target());
         var image = Image(1);
         var expected = saved.Predict(image).ToArray();
+        Assert.NotEqual(saved.GetParameters().ToArray(), restored.GetParameters().ToArray());
+        Assert.NotEqual(expected, restored.Predict(image).ToArray());
         RestoreAfterComponentChecks(restored, saved.Serialize());
+        Assert.Equal(saved.GetParameters().ToArray(), restored.GetParameters().ToArray());
         Assert.Equal(expected, restored.Predict(image).ToArray());
     }
 

@@ -421,22 +421,27 @@ public class ActiveLearner<T, TInput, TOutput> : IActiveLearner<T, TInput, TOutp
                 correct++;
             }
 
-            // Compute loss using model's loss function
+            // Every sample must contribute to the average loss: a sample the loss cannot score is an error that
+            // names it, never a silent zero that lowers the reported loss.
+            T sampleLoss;
             try
             {
-                sampleLosses.Add(ComputeSampleLoss(predicted, expected));
+                sampleLoss = ComputeSampleLoss(predicted, expected);
             }
-            catch
+            catch (Exception ex) when (ex is ArgumentException || ex is InvalidOperationException || ex is NotSupportedException)
             {
-                // Loss computation may not be available for all model types
+                throw new InvalidOperationException(
+                    $"Evaluation could not compute the loss of test sample {i}: {ex.Message}", ex);
             }
+
+            sampleLosses.Add(sampleLoss);
         }
 
         T totalLoss = sampleLosses.Count > 0
             ? AiDotNetEngine.Current.Sum(Vector<T>.FromList(sampleLosses))
             : NumOps.Zero;
         var accuracy = NumOps.FromDouble((double)correct / testData.Count);
-        var avgLoss = NumOps.Divide(totalLoss, NumOps.FromDouble(testData.Count));
+        var avgLoss = NumOps.Divide(totalLoss, NumOps.FromDouble(sampleLosses.Count));
 
         return new EvaluationMetrics<T>
         {
@@ -661,13 +666,14 @@ public class ActiveLearner<T, TInput, TOutput> : IActiveLearner<T, TInput, TOutp
 
     private T ComputeSampleLoss(TOutput predicted, TOutput expected)
     {
+        // A tensor-aware loss scores the sample as it is; its errors reach the caller.
+        if (_model.DefaultLossFunction is AiDotNet.Interfaces.ITensorSampleLoss<T> tensorLoss &&
+            predicted is Tensor<T> predictedTensor && expected is Tensor<T> targetTensor)
+            return tensorLoss.Score(predictedTensor, targetTensor);
+
         // Use the model's loss function for proper loss computation
         try
         {
-            if (_model.DefaultLossFunction is AiDotNet.Interfaces.ITensorSampleLoss<T> tensorLoss &&
-                predicted is Tensor<T> predictedTensor && expected is Tensor<T> targetTensor)
-                return tensorLoss.Score(predictedTensor, targetTensor);
-
             // Vector-based losses use flattened samples.
             var predictedVector = ConversionsHelper.ConvertToVector<T, TOutput>(predicted);
             var expectedVector = ConversionsHelper.ConvertToVector<T, TOutput>(expected);
@@ -675,18 +681,12 @@ public class ActiveLearner<T, TInput, TOutput> : IActiveLearner<T, TInput, TOutp
             // Use the model's default loss function for consistent loss computation
             return _model.DefaultLossFunction.CalculateLoss(predictedVector, expectedVector);
         }
-        catch (InvalidOperationException)
+        catch (InvalidOperationException) when (predicted is T numPred && expected is T numExp)
         {
-            // Fallback: For scalar types that can't be converted to vectors,
-            // compute MSE directly
-            if (predicted is T numPred && expected is T numExp)
-            {
-                var diff = NumOps.Subtract(numPred, numExp);
-                return NumOps.Multiply(diff, diff);
-            }
+            // Fallback: scalar outputs, which do not convert to vectors, use the squared error.
+            var diff = NumOps.Subtract(numPred, numExp);
+            return NumOps.Multiply(diff, diff);
         }
-
-        return NumOps.Zero;
     }
 
     protected virtual void OnIterationCompleted(ActiveLearningIterationResult<T> result)

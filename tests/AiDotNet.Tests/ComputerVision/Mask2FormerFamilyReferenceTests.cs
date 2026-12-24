@@ -849,6 +849,35 @@ public class Mask2FormerFamilyReferenceTests
         Assert.NotEqual(semanticWeights, predictor.GetParameters().ToArray());
     }
 
+    [Fact]
+    public void U2Seg_WithoutAnInstanceHead_TrainsAPanopticTargetOnItsSemanticPlanes()
+    {
+        // The K + 2-plane target used to reach the K-plane cross-entropy unchanged, which cannot broadcast and throws.
+        U2Seg<float> Build() => new(new NeuralNetworkArchitecture<float>(
+                inputType: InputType.ThreeDimensional, taskType: NeuralNetworkTaskType.ImageSegmentation,
+                inputHeight: Size, inputWidth: Size, inputDepth: 3, outputSize: Classes),
+            options: new U2SegOptions
+            {
+                NumClasses = Classes,
+                Seed = 13,
+                ArchitectureOverride = new U2SegConfiguration
+                {
+                    Backbone = TinyResNet(), FpnDim = 16, SemanticDim = 8, Groups = 4, SemanticClasses = Classes, InstanceClasses = 0,
+                },
+            });
+        using var panoptic = Build();
+        using var semantic = Build();
+        Assert.Null(panoptic.Network?.InstanceHead);
+        var target = PanopticTarget();
+        var semanticTarget = new Tensor<float>(target.ToArray().Take(Classes * Size * Size).ToArray(), new[] { 1, Classes, Size, Size });
+        panoptic.Train(FloatImage(3), target);
+        semantic.Train(FloatImage(3), semanticTarget);
+        Assert.Equal(semantic.GetParameters().ToArray(), panoptic.GetParameters().ToArray());
+        Assert.Equal(semantic.Predict(FloatImage(5)).ToArray(), panoptic.Predict(FloatImage(5)).ToArray());
+        using var untrained = Build();
+        Assert.NotEqual(untrained.GetParameters().ToArray(), panoptic.GetParameters().ToArray());
+    }
+
     // A U2Seg with the cascade branch: the library's cascade head reads 256-channel FPN levels, the rest is reduced.
     private static U2Seg<float> TinyPanopticU2Seg() => new(new NeuralNetworkArchitecture<float>(
             inputType: InputType.ThreeDimensional, taskType: NeuralNetworkTaskType.ImageSegmentation,

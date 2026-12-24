@@ -495,22 +495,23 @@ internal static class MaskDinoSetLoss
 
             int pairs = segment.Length;
             pairTotal += pairs;
-            var querySelect = engine.TensorOneHot<T>(new Tensor<int>(matched, new[] { pairs }), n);
+            // Indexed gathers of the matched rows (the gradient scatters back to the gathered queries).
+            var queryRows = new Tensor<int>(matched, new[] { pairs });
             if (masks is not null && points is not null)
             {
-                sampledRows.Add(engine.TensorMatMul(querySelect, masks));                                // [P, HW]
+                sampledRows.Add(engine.TensorIndexSelectDiff(masks, queryRows, 0));                       // [P, HW]
                 foreach (int s in segment) sampledTruth.Add((i, s));
             }
             else if (masks is not null)
             {
-                var segmentSelect = engine.TensorOneHot<T>(new Tensor<int>(segment, new[] { pairs }), m);
-                var (mask, dice) = MaskTerms(engine, engine.TensorMatMul(querySelect, masks), engine.TensorMatMul(segmentSelect, segments[i].Masks),
+                var (mask, dice) = MaskTerms(engine, engine.TensorIndexSelectDiff(masks, queryRows, 0),
+                    engine.TensorIndexSelect(segments[i].Masks, new Tensor<int>(segment, new[] { pairs }), 0),
                     hw, w.FocalMaskLoss);
                 maskLoss = Add(engine, maskLoss, mask);
                 diceLoss = Add(engine, diceLoss, dice);
             }
 
-            var predictedBoxes = engine.TensorMatMul(querySelect, box);                                   // [P, 4]
+            var predictedBoxes = engine.TensorIndexSelectDiff(box, queryRows, 0);                        // [P, 4]
             var truthBoxes = new double[pairs * 4];
             for (int p = 0; p < pairs; p++) Array.Copy(truth.Boxes[i], segment[p] * 4, truthBoxes, p * 4, 4);
             var truthTensor = new Tensor<double>(truthBoxes, new[] { pairs, 4 }).Cast<T>();
@@ -519,8 +520,8 @@ internal static class MaskDinoSetLoss
             if (w.IouWeight != 0 && prediction.IouLogits is { } iouLogits)
             {
                 // loss_boxes' loss_boxiou: BCE of the matched IoU logits against the detached matched-box IoUs.
-                var logits = engine.TensorMatMul(querySelect, engine.Reshape(engine.TensorSlice(iouLogits, new[] { i, 0, 0 }, new[] { 1, n, 1 }),
-                    new[] { n, 1 }));                                                                                     // [P, 1]
+                var logits = engine.TensorIndexSelectDiff(engine.Reshape(engine.TensorSlice(iouLogits, new[] { i, 0, 0 }, new[] { 1, n, 1 }),
+                    new[] { n, 1 }), queryRows, 0);                                                                                     // [P, 1]
                 var iouTargets = new Tensor<double>(BoxIous(predictedBoxes.Cast<double>().ToArray(), truthBoxes, pairs), new[] { pairs, 1 }).Cast<T>();
                 iouLoss = Add(engine, iouLoss, engine.ReduceSum(engine.TensorSubtract(engine.Softplus(logits), engine.TensorMultiply(logits, iouTargets)), null));
             }
