@@ -7,11 +7,13 @@ using System.Threading.Tasks;
 using AiDotNet.ComputerVision.Detection.TextDetection;
 using AiDotNet.ComputerVision.OCR.EndToEnd;
 using AiDotNet.Enums;
+using AiDotNet.Metrics;
 using AiDotNet.ModelLoading;
 using AiDotNet.Models.Options;
 using AiDotNet.Models.Parameters;
 using AiDotNet.Tensors.Engines.Autodiff;
 using AiDotNet.Tensors.LinearAlgebra;
+using AiDotNet.Tests.ModelFamilyTests.Base;
 using Xunit;
 
 namespace AiDotNet.Tests.ComputerVision;
@@ -33,19 +35,25 @@ public class AbcNetReferenceTests
 
     private static int Int(string name) => Data.Value.GetProperty(name).GetInt32();
 
-    private static double Factor(string table, string name, double otherwise)
-        => Data.Value.GetProperty(table).TryGetProperty(name, out var factor) ? factor.GetDouble() : otherwise;
+    private static double Factor(JsonElement table, string name, double otherwise)
+        => table.TryGetProperty(name, out var factor) ? factor.GetDouble() : otherwise;
 
     private static double[] Weights(string name, int[] shape)
+    {
+        var values = Weights(Data.Value, string.Empty, name, shape);
+        if (name != "head.regression_head.bezier.bias") return values;
+        return values.Zip(Doubles(Data.Value.GetProperty("curve_shift")), (value, more) => value + more).ToArray();
+    }
+
+    // The reference's fill() with the gain, the spreads and the shifts of one part of its data.
+    private static double[] Weights(JsonElement part, string salt, string name, int[] shape)
     {
         // One-dimensional weights are normalization scales.
         string role = shape.Length == 1 && name.EndsWith(".weight", StringComparison.Ordinal)
             ? name.Substring(0, name.Length - "weight".Length) + "bn.weight"
             : name;
-        double spread = Factor("spread", name, 1.0), shift = Factor("shift", name, 0.0);
-        var values = YoloSegmentationReferenceTests.Weights(role, shape, Data.Value.GetProperty("gain").GetDouble()).Select(v => (v * spread) + shift).ToArray();
-        if (name != "head.regression_head.bezier.bias") return values;
-        return values.Zip(Doubles(Data.Value.GetProperty("curve_shift")), (value, more) => value + more).ToArray();
+        double spread = Factor(part.GetProperty("spread"), name, 1.0), shift = Factor(part.GetProperty("shift"), name, 0.0);
+        return YoloSegmentationReferenceTests.Weights(salt + role, shape, part.GetProperty("gain").GetDouble()).Select(v => (v * spread) + shift).ToArray();
     }
 
     /// <summary>The reference's settings.</summary>
@@ -190,6 +198,60 @@ public class AbcNetReferenceTests
             AssertClose(loss, model.GetLastLoss(), 1e-5, $"loss of step {++step}");
         }
         AssertSampled(expected.GetProperty("values"), model.Predict(Images(0.3)).ToArray(), 1e-4, "outputs after training");
+    }
+
+    /// <summary>
+    /// The shared overfit test's image, from the same weights as the reference. Training from random weights magnifies rounding: in the
+    /// reference, weights changed by 1e-10 of themselves move the loss by less than 1e-6 during the first 10 steps and by several percent
+    /// after 20. The losses are therefore compared over these 10 steps. After all steps both must have found the two words and nothing
+    /// else, which the reference also does from the changed weights. What it reads by then still changes from step to step;
+    /// <see cref="Detect_OnANonSquareImage_FindsAndReadsTheReferencesTexts"/> compares the reading.
+    /// </summary>
+    [Fact]
+    public void LearningTwoWords_FollowsTheReferencesLossesAndFindsTheSameWords()
+    {
+        var expected = Data.Value.GetProperty("learning");
+        int side = expected.GetProperty("side").GetInt32();
+        var options = new ABCNetOptions<double>
+        {
+            Backbone = BackboneType.ResNet18,
+            FeatureChannels = expected.GetProperty("channels").GetInt32(),
+            RecognitionHiddenSize = expected.GetProperty("hidden").GetInt32(),
+            Characters = expected.GetProperty("characters").GetString(),
+            InputSize = new[] { side, side },
+        };
+        using var model = new ABCNet<double>(options);
+        string salt = expected.GetProperty("salt").GetString() ?? string.Empty;
+        model.LoadTorchWeights(TorchTensorSource.From((name, shape) => Weights(expected, salt, name, shape)));
+        var image = new Tensor<double>(new[] { 1, 3, side, side });
+        var boxes = new[] { SyntheticTextImages.Draw(image, 0, "HI", 6, 6, 3, 255), SyntheticTextImages.Draw(image, 0, "TEL", 8, 38, 3, 255) };
+        var words = new TextDetectionTrainingBatch(new[]
+        {
+            boxes.Select((b, i) => new TextPolygonTarget(
+                new[] { (b.Left, b.Top), (b.Right, b.Top), (b.Right, b.Bottom), (b.Left, b.Bottom) }, i == 0 ? "HI" : "TEL")).ToArray(),
+        });
+
+        var losses = Doubles(expected.GetProperty("losses"));
+        for (int step = 0; step < losses.Length; step++)
+        {
+            model.TrainTextDetections(image, words);
+            if (step < 10) AssertClose(losses[step], model.GetLastLoss(), 1e-6, $"loss of step {step + 1}");
+        }
+
+        double HMean(List<TextRegion<double>> found) => new TextDetectionMetrics<double>().Evaluate(new[] { found }, new[]
+        {
+            boxes.Select(b => TextRegion<double>.FromPolygon(new List<(double X, double Y)>
+            {
+                (b.Left, b.Top), (b.Right, b.Top), (b.Right, b.Bottom), (b.Left, b.Bottom),
+            }, 1.0)).ToList(),
+        }).HMean;
+        var reference = expected.GetProperty("found").EnumerateArray().Select(text => Doubles(text.GetProperty("points")))
+            .Select(p => TextRegion<double>.FromPolygon(new List<(double X, double Y)>
+            {
+                (p[0], p[1]), (p[6], p[7]), (p[14], p[15]), (p[8], p[9]),
+            }, 1.0)).ToList();
+        Assert.Equal(1.0, HMean(reference));
+        Assert.Equal(1.0, HMean(model.Detect(image).TextRegions));
     }
 
     private static ABCNetOptions<double> DetectionOptions(JsonElement settings)

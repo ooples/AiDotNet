@@ -11,10 +11,12 @@ unchanged:
 
 Every state-dict tensor is filled from the hash formula of yolo_seg_reference.py, and in float64 on the CPU this records the outputs, the
 targets, the loss of two images with sums over its gradients for several sets of settings, the losses of STEPS steps of SGD with
-momentum, weight decay and a learning rate that falls at MILESTONES, and the texts found in a resized image.
+momentum, weight decay and a learning rate that falls at MILESTONES, and the texts found in a resized image. The part "learning" gives the
+weights the sizes the network starts from, and trains on the image of the shared overfit test until both of its words are found.
 
 python tools/reference-data/abcnet_reference.py [--write]
 """
+import math
 import os
 import sys
 
@@ -53,6 +55,12 @@ LOSSES = {
     "DetectorAlone": {"recognition_weight": 0.0},
     "NoText": {"no_text": True},
 }
+
+# The common start of the learning test: the first one tried, which finds both words and nothing else within these steps. Its reading changes from step to step.
+# None of the starts tried read a word correctly: eight with a recognizer of 16 units in 160 steps, two with 64 units in 300.
+LEARNING = {"salt": "0:", "channels": 64, "hidden": 64, "characters": "HITEL", "side": 64, "steps": 50, "gain": 2 ** 0.5}
+GLYPHS = {"H": [17, 17, 17, 31, 17, 17, 17], "I": [31, 4, 4, 4, 4, 4, 31], "T": [31, 4, 4, 4, 4, 4, 4],
+          "E": [31, 16, 16, 30, 16, 16, 31], "L": [16, 16, 16, 16, 16, 16, 31]}
 
 
 class Recognizer(nn.Module):
@@ -214,21 +222,26 @@ def detect(model, picture, threshold=0.2, overlap=0.6, candidates=1000, limit=10
     return texts
 
 
-def build():
-    model = ABCNet().double()
+def fill(model, gain, spread, shift, salt=""):
     with torch.no_grad():
         for name, tensor in model.state_dict().items():
             if tensor.is_floating_point():
                 # One-dimensional weights are the scales of a normalization.
                 role = name[:-len("weight")] + "bn.weight" if name.endswith(".weight") and tensor.dim() == 1 else name
-                tensor.copy_((shared.value(role, list(tensor.shape), GAIN) * SPREAD.get(name, 1.0)) + SHIFT.get(name, 0.0))
-        model.head.regression_head.bezier.bias.add_(torch.tensor(CURVE_SHIFT, dtype=torch.float64))
+                tensor.copy_((shared.value(salt + role, list(tensor.shape), gain) * spread.get(name, 1.0)) + shift.get(name, 0.0))
         # PyTorch's LSTM adds two biases where the equations have one, and so learns their sum twice as fast. One of them holds the sum here.
         for name, bias in model.recognition.lstm.named_parameters():
             if name.startswith("bias_hh"):
                 getattr(model.recognition.lstm, name.replace("bias_hh", "bias_ih")).add_(bias)
                 bias.zero_()
                 bias.requires_grad_(False)
+    return model
+
+
+def build():
+    model = fill(ABCNet().double(), GAIN, SPREAD, SHIFT)
+    with torch.no_grad():
+        model.head.regression_head.bezier.bias.add_(torch.tensor(CURVE_SHIFT, dtype=torch.float64))
     return model
 
 
@@ -273,6 +286,50 @@ def train():
     return {"losses": losses, "values": predict(model)["values"]}
 
 
+def words():
+    """The image of TextDetectionTestBase's overfit test: HI and TEL in white on black, each letter's dots three pixels wide."""
+    side = LEARNING["side"]
+    image, texts = torch.zeros(side, side, dtype=torch.float64), []
+    for text, left, top in (("HI", 6, 6), ("TEL", 8, 38)):
+        for position, letter in enumerate(text):
+            for row in range(7):
+                for column in range(5):
+                    if GLYPHS[letter][row] >> (4 - column) & 1:
+                        x, y = left + 18 * position + 3 * column, top + 3 * row
+                        image[y:y + 3, x:x + 3] = 255
+        right, bottom = left + 18 * (len(text) - 1) + 15, top + 21
+        texts.append({"points": [[left, top], [right, top], [right, bottom], [left, bottom]], "text": text})
+    return image.expand(3, side, side).contiguous(), texts
+
+
+def learn(change=0.0):
+    """The losses of every step and the words found after the last. change multiplies every weight by up to 1 +- change."""
+    side = LEARNING["side"]
+    model = ABCNet("resnet18", LEARNING["channels"], LEARNING["hidden"], LEARNING["characters"], (8, 32), (side, side)).double()
+    # FCOS starts its head's convolutions with a deviation of 0.01 and its text scores at 1 in 100, the rest starts at He's sizes.
+    spread = {name: 0.01 * math.sqrt(tensor[0].numel()) / LEARNING["gain"] for name, tensor in model.state_dict().items()
+              if name.startswith("head.") and tensor.dim() == 4}
+    shift = {"head.classification_head.cls_logits.bias": -math.log(99)}
+    fill(model, LEARNING["gain"], spread, shift, LEARNING["salt"]).train()
+    if change:
+        noise = torch.Generator().manual_seed(1)
+        with torch.no_grad():
+            for tensor in model.state_dict().values():
+                if tensor.is_floating_point():
+                    tensor.mul_(1 + change * (2 * torch.rand(tensor.shape, generator=noise, dtype=tensor.dtype) - 1))
+    image, texts = words()
+    x = model.rules[0].transform([image / 255])[0].tensors
+    optimizer = torch.optim.SGD([p for p in model.parameters() if p.requires_grad], lr=0.01, momentum=0.9, weight_decay=0.0001)
+    losses = []
+    for _ in range(LEARNING["steps"]):
+        total, _, _ = loss_of(model, x, [texts], {})
+        optimizer.zero_grad()
+        total.backward()
+        optimizer.step()
+        losses.append(float(total))
+    return {**LEARNING, "spread": spread, "shift": shift, "losses": losses, "found": detect(model.eval(), image)}
+
+
 def compute():
     model, image = build().eval(), picture(*IMAGE, 0.3)
     cases = {"Default": {}, "Threshold": {"threshold": 0.45}, "Overlap": {"overlap": 0.3}, "Candidates": {"candidates": 3}, "Limit": {"limit": 5}}
@@ -284,11 +341,12 @@ def compute():
             "hidden": HIDDEN, "characters": CHARACTERS, "sample": list(SAMPLE), "milestones": MILESTONES,
             "texts": [[{**t, "points": np.asarray(t["points"], float).tolist()} for t in image] for image in TEXTS],
             "curves": [[np.asarray(p, float).tolist(), c] for image in curves for p, c in image], "network": predict(model),
-            "losses": {name: gradients(settings) for name, settings in LOSSES.items()}, "training": train(),
+            "losses": {name: gradients(settings) for name, settings in LOSSES.items()}, "training": train(), "learning": learn(),
             "detections": {name: {"settings": cases[name], "count": len(found[name]), "first": found[name][:25]} for name in cases}}
     for name in LOSSES:
         print(name, data["losses"][name]["loss"], data["losses"][name]["parts"], [sum(m >= 0 for m in ms) for ms in data["losses"][name]["matches"]])
     print("training", data["training"]["losses"])
+    print("learning", data["learning"]["losses"][::10], [(round(t["score"], 3), t["text"]) for t in data["learning"]["found"]])
     for name in cases:
         print(name, len(found[name]), [(round(t["score"], 3), t["text"]) for t in found[name][:6]])
     return data
