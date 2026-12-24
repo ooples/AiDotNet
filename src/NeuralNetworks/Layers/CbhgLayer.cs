@@ -172,6 +172,13 @@ public partial class CbhgLayer<T> : LayerBase<T>, IShapeContract
         _backwardGru = new GRULayer<T>(gruUnits, returnSequences: true, resetAfter: false);
         RegisterSubLayer(_forwardGru);
         RegisterSubLayer(_backwardGru);
+        if (variant != CbhgVariant.ForwardTacotron) return;
+
+        AiDotNet.TextToSpeech.TorchStart<T>.Convolutions(_bank.Append(_projection1).Append(_projection2));
+        if (_highwayInputBiasFree is not null)
+            AiDotNet.TextToSpeech.TorchStart<T>.Redraw(_highwayInputBiasFree, new AiDotNet.Initialization.TorchDefaultInitializationStrategy<T>());
+        foreach (var highway in _highways) highway.StartAsTorch();
+        _forwardGru.CellStart = _backwardGru.CellStart = new AiDotNet.Initialization.TorchRecurrentInitializationStrategy<T>(gruUnits);
     }
 
     /// <summary>Width of the output (both GRU directions).</summary>

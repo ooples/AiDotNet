@@ -1,47 +1,45 @@
+using System.Collections.Generic;
+using System.Linq;
 using AiDotNet.Attributes;
 using AiDotNet.Enums;
 using AiDotNet.Interfaces;
-using AiDotNet.LossFunctions;
 using AiDotNet.Models;
+using AiDotNet.Models.Options;
 using AiDotNet.NeuralNetworks.Layers;
 using AiDotNet.NeuralNetworks.Options;
+using AiDotNet.Training;
 
 namespace AiDotNet.NeuralNetworks;
 
 /// <summary>
-/// BigGAN (Brock et al. 2018) — a large-scale GAN for high-fidelity image generation.
-///
-/// For Beginners:
-/// BigGAN scales up GAN training (very large batches, high model capacity, class
-/// conditioning) to produce extremely high-quality images. As in every GAN, the
-/// generator's input is a 1D latent noise vector z, which a first dense layer
-/// projects and reshapes into a small spatial feature map before transposed
-/// convolutions upsample it to a full image (Brock et al. 2018: "the first linear
-/// layer projects z … then reshapes into a spatial feature map"; Goodfellow 2014 §3).
-///
-/// This implementation derives from <see cref="GenerativeAdversarialNetwork{T}"/>,
-/// which supplies the proven tape-based adversarial training, and builds a
-/// paper-faithful DCGAN-style backbone (1D-latent generator, strided-conv
-/// discriminator). The generator is class-conditional: a shared class embedding feeds
-/// conditional batch normalization, and the discriminator is a projection discriminator.
-/// Weights are spectrally normalized and both networks carry a self-attention block.
-/// Pass the class with <see cref="GenerateConditional"/> and <see cref="TrainStep"/>;
-/// bare noise generates without a class.
-///
-/// Based on "Large Scale GAN Training for High Fidelity Natural Image Synthesis"
-/// by Brock et al. (2019).
+/// BigGAN (Brock et al. 2019): a class-conditional GAN of residual networks with spectral normalization, self-attention and
+/// noise that enters at every resolution.
 /// </summary>
+/// <remarks>
+/// <para>
+/// The networks, their starting weights and the training step follow the authors' PyTorch code (BigGAN-PyTorch). The
+/// generator reads rows of noise followed by a one-hot class; the discriminator scores an image together with its class.
+/// Images are generated with an average of the generator's weights over the training steps.
+/// </para>
+/// <para><b>Reference:</b> Brock, Donahue and Simonyan, <i>Large Scale GAN Training for High Fidelity Natural
+/// Image Synthesis</i>, ICLR 2019. <see href="https://arxiv.org/abs/1809.11096">Paper</see>.</para>
+/// <para><b>For Beginners:</b> You tell BigGAN which kind of picture you want, such as "cat" or "dog", and it invents one.
+/// Train it with pictures and their classes through <see cref="TrainStep(Tensor{T}, Tensor{T}, Tensor{T}, Tensor{T})"/>, or
+/// give the builder rows made by <see cref="JoinNoiseAndClasses"/> as the inputs and the pictures as the targets.</para>
+/// </remarks>
 /// <example>
 /// <code>
-/// var noise = Tensor&lt;float&gt;.CreateRandom(new[] { 1, 120 });
-/// var trainX = Tensor&lt;float&gt;.CreateRandom(4, 8);
-/// var trainY = Tensor&lt;float&gt;.CreateRandom(4, 2);
+/// var model = new BigGAN&lt;float&gt;(new BigGANOptions
+/// {
+///     NumClasses = 10, ImageHeight = 32, ImageWidth = 32, LatentSize = 128, GeneratorChannels = 64, DiscriminatorChannels = 64,
+/// });
+/// // Real images in [-1, 1] of class 3, and as many rows of noise with that class.
+/// var images = Tensor&lt;float&gt;.CreateRandom(16, 3, 32, 32);
+/// var inputs = model.JoinNoiseAndClasses(model.GenerateRandomNoiseTensor(16, 128), model.CreateOneHotLabels(16, 3));
 /// var result = new AiModelBuilder&lt;float, Tensor&lt;float&gt;, Tensor&lt;float&gt;&gt;()
-///     .ConfigureModel(new BigGAN&lt;float&gt;(
-///         latentSize: 128, numClasses: 10, classEmbeddingDim: 128,
-///         imageChannels: 3, imageHeight: 64, imageWidth: 64))
-///     .Build(trainX, trainY);
-/// var generated = result.Predict(noise);
+///     .ConfigureModel(model)
+///     .Build(inputs, images);
+/// var generated = result.Predict(inputs);
 /// </code>
 /// </example>
 /// <typeparam name="T">The numeric type for computations (e.g., double, float).</typeparam>
@@ -56,404 +54,404 @@ namespace AiDotNet.NeuralNetworks;
 public partial class BigGAN<T> : GenerativeAdversarialNetwork<T>
 {
     private readonly BigGANOptions _options;
-    private readonly int _latentSize;
-    private readonly int _numClasses;
-    private readonly int _classEmbeddingDim;
-    private readonly int _imageChannels;
+    private readonly ILossFunction<T>? _lossFunction;
     private readonly int _imageHeight;
     private readonly int _imageWidth;
-    private readonly int _generatorChannels;
-    private readonly int _discriminatorChannels;
+    private int _generatorSteps;
 
-    /// <summary>Gets the size of the latent (noise) vector input to the generator.</summary>
-    public int LatentSize => _latentSize;
+    /// <summary>
+    /// Gets the network that holds the average of the generator's weights and generates the images, or null when
+    /// <see cref="BigGANOptions.AverageDecay"/> is 0.
+    /// </summary>
+    public NeuralNetworkBase<T>? AveragedGenerator { get; private set; }
 
-    /// <summary>Gets the number of classes for conditional generation.</summary>
-    public int NumClasses => _numClasses;
+    /// <summary>Gets the length of the noise.</summary>
+    public int LatentSize { get; }
 
-    /// <summary>Gets the dimensionality of the class embedding.</summary>
-    public int ClassEmbeddingDim => _classEmbeddingDim;
+    /// <summary>Gets the number of classes.</summary>
+    public int NumClasses { get; }
 
-    /// <summary>Gets or sets the truncation threshold for the truncation trick.</summary>
-    public double TruncationThreshold { get; set; }
-
-    /// <summary>Gets or sets whether the truncation trick is applied at generation time.</summary>
+    /// <summary>
+    /// Gets or sets whether noise values further from 0 than <see cref="TruncationThreshold"/> are drawn again when the model
+    /// draws the noise. Starts with <see cref="BigGANOptions.UseTruncation"/>.
+    /// </summary>
     public bool UseTruncation { get; set; }
 
     /// <summary>
-    /// Gets whether the generator's and discriminator's weights are spectrally normalized (Miyato et al. 2018), as set
-    /// by <see cref="BigGANOptions.UseSpectralNormalization"/> when the networks were built.
+    /// Gets or sets the largest noise value of the truncation trick (Brock et al. 2019, section 3.1). Starts with
+    /// <see cref="BigGANOptions.TruncationThreshold"/>.
     /// </summary>
-    public bool UseSpectralNormalization { get; }
+    /// <remarks>
+    /// <para><b>For Beginners:</b> A smaller value gives better-looking but more similar pictures.</para>
+    /// </remarks>
+    public double TruncationThreshold { get; set; }
 
-    /// <summary>
-    /// Gets whether the networks contain a self-attention block (Zhang et al. 2019), as set by
-    /// <see cref="BigGANOptions.UseSelfAttention"/> when the networks were built.
-    /// </summary>
-    public bool UseSelfAttention { get; }
-
-    /// <summary>
-    /// Initializes a BigGAN with paper-faithful architectures built from the image
-    /// dimensions and latent size. This is the primary constructor; the generator
-    /// takes a 1D latent vector (Brock et al. 2018 / Goodfellow 2014).
-    /// </summary>
-    /// <param name="latentSize">Size of the latent (noise) vector input to the generator.</param>
-    /// <param name="numClasses">Number of classes for conditional generation.</param>
-    /// <param name="classEmbeddingDim">Dimensionality of the class embedding.</param>
-    /// <param name="imageChannels">Number of image channels (1 grayscale, 3 RGB).</param>
-    /// <param name="imageHeight">Height of generated images.</param>
-    /// <param name="imageWidth">Width of generated images.</param>
-    /// <param name="generatorChannels">Base feature maps in the generator (default 96).</param>
-    /// <param name="discriminatorChannels">Base feature maps in the discriminator (default 96).</param>
-    /// <param name="lossFunction">Optional loss; defaults to BCE-with-logits for stable training.</param>
-    /// <param name="options">Optional BigGAN options.</param>
+    /// <summary>Creates a BigGAN.</summary>
+    /// <param name="options">The settings; those of the authors' 128x128 ImageNet model when null.</param>
+    /// <param name="generatorOptimizer">The generator's optimizer; Adam with the configured rates when null.</param>
+    /// <param name="discriminatorOptimizer">The discriminator's optimizer; Adam with the configured rates when null.</param>
+    /// <param name="lossFunction">
+    /// The loss of the discriminator's scores against 1 for real and 0 for generated images; the hinge loss when null. The
+    /// scores are logits.
+    /// </param>
+    /// <exception cref="ArgumentException">Thrown when a setting is out of its range or the settings do not fit together.</exception>
     public BigGAN(
-        int latentSize,
-        int numClasses,
-        int classEmbeddingDim,
-        int imageChannels,
-        int imageHeight,
-        int imageWidth,
         BigGANOptions? options = null,
+        IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? generatorOptimizer = null,
+        IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? discriminatorOptimizer = null,
         ILossFunction<T>? lossFunction = null)
-        : base(
-            CreateBigGANGeneratorArchitecture(latentSize, numClasses, classEmbeddingDim, imageChannels, imageHeight, imageWidth,
-                options?.GeneratorChannels ?? 96, options?.UseSpectralNormalization ?? true, options?.UseSelfAttention ?? true),
-            CreateBigGANDiscriminatorArchitecture(imageChannels, imageHeight, imageWidth, options?.DiscriminatorChannels ?? 96,
-                numClasses, options?.UseSpectralNormalization ?? true, options?.UseSelfAttention ?? true),
+        : base(GeneratorArchitecture(options ??= new BigGANOptions()),
+            DiscriminatorArchitecture(options),
             InputType.ThreeDimensional,
-            generatorOptimizer: null,
-            discriminatorOptimizer: null,
-            lossFunction ?? new BinaryCrossEntropyWithLogitsLoss<T>(),
-            options: null,
-            defaultGeneratorOptimizerOptions: CreateAdamOptimizerOptions(0.0001, 0.0, 0.999),
-            defaultDiscriminatorOptimizerOptions: CreateAdamOptimizerOptions(0.0004, 0.0, 0.999))
+            generatorOptimizer,
+            discriminatorOptimizer,
+            lossFunction,
+            new GenerativeAdversarialNetworkOptions { MaxGradNorm = options.MaxGradNorm, DiscriminatorSteps = options.CriticIterations, Seed = options.Seed },
+            OptimizerOptions(options, options.InitialLearningRate),
+            OptimizerOptions(options, options.DiscriminatorLearningRate))
     {
-        _options = options ?? new BigGANOptions();
-        _options.Validate();
-        if (latentSize <= 0)
-            throw new ArgumentOutOfRangeException(nameof(latentSize), latentSize, "Latent size must be positive.");
-        if (numClasses <= 0)
-            throw new ArgumentOutOfRangeException(nameof(numClasses), numClasses, "Number of classes must be positive.");
-        if (classEmbeddingDim <= 0)
-            throw new ArgumentOutOfRangeException(nameof(classEmbeddingDim), classEmbeddingDim, "Class embedding dimension must be positive.");
-
+        _options = options;
+        LatentSize = options.LatentSize;
+        NumClasses = options.NumClasses;
+        _imageHeight = options.ImageHeight;
+        _imageWidth = options.ImageWidth;
         Options = _options;
-        _latentSize = latentSize;
-        _numClasses = numClasses;
-        _classEmbeddingDim = classEmbeddingDim;
-        _imageChannels = imageChannels;
-        _imageHeight = imageHeight;
-        _imageWidth = imageWidth;
-        _generatorChannels = _options.GeneratorChannels;
-        _discriminatorChannels = _options.DiscriminatorChannels;
-        TruncationThreshold = 1.0;
-        UseTruncation = false;
-        UseSpectralNormalization = _options.UseSpectralNormalization;
-        UseSelfAttention = _options.UseSelfAttention;
+        _lossFunction = lossFunction;
+        UseTruncation = options.UseTruncation;
+        TruncationThreshold = options.TruncationThreshold;
+        if (options.AverageDecay > 0.0) AveragedGenerator = GeneratorAverage<T>.Create(GeneratorArchitecture(options), Generator);
 
-        // The generator takes bare noise [latent] (its architecture's input) or noise and a one-hot class
-        // [latent + classes] (GenerateConditional, Brock et al.'s G(z, y)): the network must accept both.
-        if (Generator is FeedForwardNeuralNetwork<T> generator)
-            generator.AcceptAdditionalInputShape(new[] { latentSize + numClasses });
+        // The same bodies accept plain noise and noise with a one-hot class appended.
+        int[] conditionalShape = [LatentSize + NumClasses];
+        if (Generator is FeedForwardNeuralNetwork<T> generator) generator.AcceptAdditionalInputShape(conditionalShape);
+        if (AveragedGenerator is FeedForwardNeuralNetwork<T> average) average.AcceptAdditionalInputShape(conditionalShape);
     }
 
-    /// <summary>
-    /// Backward-compatible constructor that accepts explicit generator/discriminator
-    /// architectures. The architectures are used only to derive image dimensions (a
-    /// GAN generator always consumes a 1D latent, so the paper-faithful generator and
-    /// discriminator are built internally from latentSize / image dimensions).
-    /// </summary>
-    /// <param name="generatorArchitecture">Generator architecture (image-dimension fallback only).</param>
-    /// <param name="discriminatorArchitecture">Discriminator architecture (image-dimension fallback only).</param>
-    /// <param name="latentSize">Size of the latent vector.</param>
-    /// <param name="numClasses">Number of classes for conditional generation.</param>
-    /// <param name="classEmbeddingDim">Dimensionality of the class embedding.</param>
-    /// <param name="imageChannels">Number of image channels.</param>
-    /// <param name="imageHeight">Height of generated images.</param>
-    /// <param name="imageWidth">Width of generated images.</param>
-    /// <param name="generatorChannels">Base feature maps in the generator.</param>
-    /// <param name="discriminatorChannels">Base feature maps in the discriminator.</param>
-    /// <param name="inputType">Retained for API compatibility (unused — the generator is 1D-latent).</param>
-    /// <param name="lossFunction">Optional loss function.</param>
-    /// <param name="initialLearningRate">Retained for API compatibility (the base GAN configures its optimizers).</param>
-    /// <param name="options">Optional BigGAN options.</param>
-    public BigGAN(
-        NeuralNetworkArchitecture<T> generatorArchitecture,
-        NeuralNetworkArchitecture<T> discriminatorArchitecture,
-        BigGANOptions? options = null,
-        ILossFunction<T>? lossFunction = null)
-        : this((options?.LatentSize ?? 120), (options?.NumClasses ?? 1000), (options?.ClassEmbeddingDim ?? 128),
-               (options?.ImageChannels ?? 3) > 0 ? (options?.ImageChannels ?? 3) : (discriminatorArchitecture.InputDepth > 0 ? discriminatorArchitecture.InputDepth : 3),
-               (options?.ImageHeight ?? 128) > 0 ? (options?.ImageHeight ?? 128) : (discriminatorArchitecture.InputHeight > 0 ? discriminatorArchitecture.InputHeight : 128),
-               (options?.ImageWidth ?? 128) > 0 ? (options?.ImageWidth ?? 128) : (discriminatorArchitecture.InputWidth > 0 ? discriminatorArchitecture.InputWidth : 128), lossFunction: lossFunction, options: options)
+    private static AdamOptimizerOptions<T, Tensor<T>, Tensor<T>> OptimizerOptions(BigGANOptions options, double rate)
     {
+        var adam = CreateAdamOptimizerOptions(rate, options.Beta1, options.Beta2);
+        adam.Epsilon = options.AdamEpsilon;
+        adam.UseAdaptiveBetas = false;
+        return adam;
     }
 
-    /// <summary>
-    /// Builds the class-conditional generator (Brock et al. 2019): a shared class embedding, conditional batch norm
-    /// driven by [z, embedding(y)], spectrally normalized weights and a self-attention block.
-    /// </summary>
-    private static NeuralNetworkArchitecture<T> CreateBigGANGeneratorArchitecture(
-        int latentSize,
-        int numClasses,
-        int classEmbeddingDim,
-        int imageChannels,
-        int imageHeight,
-        int imageWidth,
-        int featureMaps,
-        bool spectralNormalization,
-        bool selfAttention)
+    private static int[] AttentionResolutions(BigGANOptions options) => options.UseSelfAttention ? options.AttentionResolutions : Array.Empty<int>();
+
+    private static int PowerIterations(BigGANOptions options) => options.UseSpectralNormalization ? options.PowerIterations : 0;
+
+    private static NeuralNetworkArchitecture<T> GeneratorArchitecture(BigGANOptions options)
+        => GanArchitectureSeed.Build(options.Seed, "generator", () => CreateGeneratorArchitecture(options));
+
+    private static NeuralNetworkArchitecture<T> CreateGeneratorArchitecture(BigGANOptions options)
     {
-        ValidateSizes(latentSize, numClasses, classEmbeddingDim);
-        int imageSize = Math.Min(imageHeight, imageWidth);
-        var body = new BigGanGeneratorBody<T>(latentSize, numClasses, classEmbeddingDim, imageChannels, imageSize,
-            featureMaps, spectralNormalization, selfAttention);
-        return new NeuralNetworkArchitecture<T>(
-            InputType.OneDimensional,
-            NeuralNetworkTaskType.Generative,
-            NetworkComplexity.Medium,
-            inputSize: latentSize,
-            outputSize: imageChannels * imageHeight * imageWidth,
+        options.Validate();
+        var body = new BigGanGeneratorBody<T>(options.LatentSize, options.NumClasses, options.ClassEmbeddingDim, options.ImageChannels,
+            options.ImageHeight, options.ImageWidth, options.GeneratorChannels, AttentionResolutions(options),
+            options.UseHierarchicalLatent, PowerIterations(options), options.SpectralEpsilon, options.NormalizationEpsilon, options.Initialization);
+        return new NeuralNetworkArchitecture<T>(InputType.OneDimensional, NeuralNetworkTaskType.Generative, NetworkComplexity.Medium,
+            inputSize: options.LatentSize, outputSize: options.ImageChannels * options.ImageHeight * options.ImageWidth,
             layers: new List<ILayer<T>> { body });
     }
 
-    /// <summary>
-    /// Builds the projection discriminator (Miyato and Koyama 2018; Brock et al. 2019): spectrally normalized strided
-    /// convolutions with a self-attention block, sum-pooled features φ(x), and the logit ψ(φ(x)) + ⟨embed(y), φ(x)⟩
-    /// (the class term only when the class is given).
-    /// </summary>
-    private static NeuralNetworkArchitecture<T> CreateBigGANDiscriminatorArchitecture(
-        int imageChannels,
-        int imageHeight,
-        int imageWidth,
-        int featureMaps,
-        int numClasses,
-        bool spectralNormalization,
-        bool selfAttention)
-    {
-        int imageSize = Math.Min(imageHeight, imageWidth);
-        var body = new BigGanDiscriminatorBody<T>(imageChannels, imageSize, featureMaps, Math.Max(1, numClasses),
-            spectralNormalization, selfAttention);
-        return new NeuralNetworkArchitecture<T>(
-            InputType.ThreeDimensional,
-            NeuralNetworkTaskType.BinaryClassification,
-            NetworkComplexity.Medium,
-            inputDepth: imageChannels,
-            inputHeight: imageHeight,
-            inputWidth: imageWidth,
-            outputSize: 1,
-            layers: new List<ILayer<T>> { body });
-    }
+    private static NeuralNetworkArchitecture<T> DiscriminatorArchitecture(BigGANOptions options)
+        => GanArchitectureSeed.Build(options.Seed, "discriminator", () => CreateDiscriminatorArchitecture(options));
 
-    private static void ValidateSizes(int latentSize, int numClasses, int classEmbeddingDim)
+    private static NeuralNetworkArchitecture<T> CreateDiscriminatorArchitecture(BigGANOptions options)
     {
-        if (latentSize <= 0)
-            throw new ArgumentOutOfRangeException(nameof(latentSize), latentSize, "Latent size must be positive.");
-        if (numClasses <= 0)
-            throw new ArgumentOutOfRangeException(nameof(numClasses), numClasses, "Number of classes must be positive.");
-        if (classEmbeddingDim <= 0)
-            throw new ArgumentOutOfRangeException(nameof(classEmbeddingDim), classEmbeddingDim, "Class embedding dimension must be positive.");
+        var body = new BigGanDiscriminatorBody<T>(options.ImageChannels, options.ImageHeight, options.ImageWidth,
+            options.DiscriminatorChannels, options.NumClasses, AttentionResolutions(options), options.UseWideDiscriminator,
+            PowerIterations(options), options.SpectralEpsilon, options.Initialization);
+        return new NeuralNetworkArchitecture<T>(InputType.ThreeDimensional, NeuralNetworkTaskType.BinaryClassification,
+            NetworkComplexity.Medium, inputDepth: options.ImageChannels, inputHeight: options.ImageHeight, inputWidth: options.ImageWidth,
+            outputSize: 1, layers: new List<ILayer<T>> { body });
     }
 
     private BigGanDiscriminatorBody<T> DiscriminatorBody => (BigGanDiscriminatorBody<T>)Discriminator.Layers[0];
 
-    /// <summary>
-    /// Generates images of the given classes.
-    /// </summary>
-    /// <param name="noise">The latent rows, [batch, LatentSize].</param>
-    /// <param name="classLabels">One-hot classes, [batch, NumClasses].</param>
-    /// <returns>The generated images.</returns>
-    public Tensor<T> GenerateConditional(Tensor<T> noise, Tensor<T> classLabels)
+    internal override int FeatureLayerCount => DiscriminatorBody.BlockCount;
+
+    internal override (Tensor<T> Scores, List<Tensor<T>> Features) DiscriminatorFeatures(Tensor<T> images, int[] layers)
     {
-        ValidateLabels(classLabels, noise.Shape[0], nameof(classLabels));
-        Generator.SetTrainingMode(false);
-        return Generator.Predict(Engine.TensorConcatenate(new[] { noise, classLabels }, axis: 1));
+        var maps = new List<Tensor<T>>();
+        var scores = DiscriminatorBody.Score(images, null, maps);
+        return (scores, maps.Where((_, block) => Array.IndexOf(layers, block) >= 0).ToList());
     }
 
-    /// <summary>
-    /// The projection discriminator's logits for images paired with their classes.
-    /// </summary>
-    /// <param name="images">The images, [batch, channels, height, width].</param>
-    /// <param name="classLabels">One-hot classes, [batch, NumClasses].</param>
-    /// <returns>The logits ψ(φ(x)) + ⟨embed(y), φ(x)⟩, [batch, 1].</returns>
+    /// <summary>Draws standard normal noise, truncated when <see cref="UseTruncation"/> is on.</summary>
+    /// <param name="batchSize">The number of rows.</param>
+    /// <param name="noiseSize">The length of a row; the model's latent size.</param>
+    /// <returns>The noise, [batchSize, noiseSize].</returns>
+    /// <exception cref="ArgumentOutOfRangeException">Thrown when a size is not positive.</exception>
+    public override Tensor<T> GenerateRandomNoiseTensor(int batchSize, int noiseSize)
+        => UseTruncation ? TruncatedNoise(batchSize, noiseSize) : base.GenerateRandomNoiseTensor(batchSize, noiseSize);
+
+    // Values beyond the threshold are drawn again. Below 1 that would reject most draws, so uniform values are accepted in
+    // proportion to the normal density instead, which gives the same distribution.
+    private Tensor<T> TruncatedNoise(int batchSize, int noiseSize)
+    {
+        if (batchSize <= 0) throw new ArgumentOutOfRangeException(nameof(batchSize), batchSize, "Batch size must be positive.");
+        if (noiseSize <= 0) throw new ArgumentOutOfRangeException(nameof(noiseSize), noiseSize, "Noise size must be positive.");
+        double threshold = TruncationThreshold;
+        if (!(threshold > 0.0)) throw new InvalidOperationException($"TruncationThreshold must be positive; got {threshold}.");
+        var noise = new Tensor<T>([batchSize, noiseSize]);
+        var random = Random;
+        ConversionsHelper.FillFromSamples(noise.AsWritableSpan(), () =>
+        {
+            while (true)
+            {
+                double value = threshold < 1.0 ? (2.0 * random.NextDouble() - 1.0) * threshold : random.NextGaussian();
+                bool accepted = threshold < 1.0 ? random.NextDouble() < Math.Exp(-0.5 * value * value) : Math.Abs(value) <= threshold;
+                if (accepted) return value;
+            }
+        });
+        return noise;
+    }
+
+    /// <summary>Joins rows of noise and one-hot classes into the generator's input.</summary>
+    /// <param name="noise">The noise, [batch, <see cref="LatentSize"/>].</param>
+    /// <param name="classLabels">The one-hot classes, [batch, <see cref="NumClasses"/>].</param>
+    /// <returns>The rows, [batch, LatentSize + NumClasses].</returns>
+    /// <exception cref="ArgumentException">Thrown when a shape does not fit.</exception>
+    public Tensor<T> JoinNoiseAndClasses(Tensor<T> noise, Tensor<T> classLabels)
+    {
+        Guard.NotNull(noise);
+        if (noise.Rank != 2 || noise.Shape[1] != LatentSize)
+            throw new ArgumentException($"noise must be [batch, {LatentSize}]; got [{string.Join(", ", noise._shape)}].", nameof(noise));
+        ValidateLabels(classLabels, noise.Shape[0], nameof(classLabels));
+        return Engine.TensorConcatenate(new[] { noise, classLabels }, axis: 1);
+    }
+
+    /// <summary>Generates an image of the given class from every row of noise.</summary>
+    /// <param name="noise">The noise, [batch, <see cref="LatentSize"/>].</param>
+    /// <param name="classLabels">The one-hot classes, [batch, <see cref="NumClasses"/>].</param>
+    /// <returns>The images, in [-1, 1].</returns>
+    /// <exception cref="ArgumentException">Thrown when a shape does not fit.</exception>
+    public Tensor<T> GenerateConditional(Tensor<T> noise, Tensor<T> classLabels) => Predict(JoinNoiseAndClasses(noise, classLabels));
+
+    /// <summary>Scores how real images look for their classes.</summary>
+    /// <param name="images">The images.</param>
+    /// <param name="classLabels">The one-hot classes, [batch, <see cref="NumClasses"/>].</param>
+    /// <returns>One logit per image.</returns>
+    /// <exception cref="ArgumentException">Thrown when a shape does not fit.</exception>
     public Tensor<T> DiscriminateConditional(Tensor<T> images, Tensor<T> classLabels)
     {
+        Guard.NotNull(images);
         ValidateLabels(classLabels, images.Rank == 3 ? 1 : images.Shape[0], nameof(classLabels));
         Discriminator.SetTrainingMode(false);
-        using (new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>())
-            return DiscriminatorBody.Forward(images, classLabels);
+        using var noGradient = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
+        return DiscriminatorBody.Forward(images, classLabels);
     }
 
-    /// <summary>
-    /// Creates one-hot class labels, [batchSize, NumClasses], all naming <paramref name="classIndex"/>.
-    /// </summary>
+    /// <summary>Makes rows that all name one class.</summary>
+    /// <param name="batchSize">The number of rows.</param>
+    /// <param name="classIndex">The class, from 0.</param>
+    /// <returns>The one-hot rows, [batchSize, <see cref="NumClasses"/>].</returns>
+    /// <exception cref="ArgumentOutOfRangeException">Thrown when an argument is out of its range.</exception>
     public Tensor<T> CreateOneHotLabels(int batchSize, int classIndex)
     {
         if (batchSize <= 0)
             throw new ArgumentOutOfRangeException(nameof(batchSize), batchSize, "Batch size must be positive.");
-        if (classIndex < 0 || classIndex >= _numClasses)
+        if (classIndex < 0 || classIndex >= NumClasses)
             throw new ArgumentOutOfRangeException(nameof(classIndex), classIndex,
-                $"Class index must be between 0 and {_numClasses - 1} (inclusive).");
-        var classIndices = new Tensor<int>(new[] { batchSize });
+                $"Class index must be between 0 and {NumClasses - 1} (inclusive).");
+        var classIndices = new Tensor<int>([batchSize]);
         classIndices.Fill(classIndex);
-        return Engine.TensorOneHot<T>(classIndices, _numClasses);
+        return Engine.TensorOneHot<T>(classIndices, NumClasses);
     }
 
-    /// <summary>
-    /// Performs one class-conditional training step with the hinge loss of Brock et al. 2019 (section 3): the
-    /// discriminator on mean relu(1 − D(x, y)) + mean relu(1 + D(G(z, y'), y')), then the generator on
-    /// −mean D(G(z, y'), y') with the discriminator fixed.
-    /// </summary>
-    /// <param name="realImages">Real images, [batch, channels, height, width].</param>
-    /// <param name="realLabels">One-hot classes of the real images, [batch, NumClasses].</param>
-    /// <param name="noise">Latent rows, [batch, LatentSize].</param>
-    /// <param name="fakeLabels">One-hot classes to generate, [batch, NumClasses].</param>
-    /// <returns>The discriminator and generator losses.</returns>
-    public (T discriminatorLoss, T generatorLoss) TrainStep(
-        Tensor<T> realImages,
-        Tensor<T> realLabels,
-        Tensor<T> noise,
-        Tensor<T> fakeLabels)
+    /// <summary>Runs one training iteration on images with their classes.</summary>
+    /// <param name="realImages">The real images.</param>
+    /// <param name="realLabels">Their one-hot classes.</param>
+    /// <param name="noise">As many rows of noise.</param>
+    /// <param name="fakeLabels">The one-hot classes to generate.</param>
+    /// <returns>The losses of the last discriminator step and of the generator step, each before its update.</returns>
+    /// <exception cref="ArgumentException">Thrown when a shape does not fit.</exception>
+    public (T discriminatorLoss, T generatorLoss) TrainStep(Tensor<T> realImages, Tensor<T> realLabels, Tensor<T> noise, Tensor<T> fakeLabels)
     {
         Guard.NotNull(realImages);
-        Guard.NotNull(realLabels);
-        Guard.NotNull(noise);
-        Guard.NotNull(fakeLabels);
-        int batchSize = realImages.Shape[0];
-        if (noise.Rank != 2 || noise.Shape[0] != batchSize || noise.Shape[1] != _latentSize)
-            throw new ArgumentException(
-                $"noise must be [{batchSize},{_latentSize}], got [{string.Join(",", noise._shape)}].", nameof(noise));
-        ValidateLabels(realLabels, batchSize, nameof(realLabels));
-        ValidateLabels(fakeLabels, batchSize, nameof(fakeLabels));
-
-        _pendingStep = (realImages, realLabels, noise, fakeLabels);
+        ValidateLabels(realLabels, realImages.Shape[0], nameof(realLabels));
+        _pendingRealLabels = realLabels;
         try
         {
-            Train(noise, realImages);
+            return TrainStep(realImages, JoinNoiseAndClasses(noise, fakeLabels));
         }
         finally
         {
-            _pendingStep = null;
+            _pendingRealLabels = null;
         }
-
-        return (_lastConditionalDiscriminatorLoss, _lastConditionalGeneratorLoss);
     }
 
-    private (Tensor<T> RealImages, Tensor<T> RealLabels, Tensor<T> Noise, Tensor<T> FakeLabels)? _pendingStep;
-    private T _lastConditionalDiscriminatorLoss = MathHelper.GetNumericOperations<T>().Zero;
-    private T _lastConditionalGeneratorLoss = MathHelper.GetNumericOperations<T>().Zero;
+    [Scratch]
+    private Tensor<T>? _pendingRealLabels;
 
     private void ValidateLabels(Tensor<T> labels, int batchSize, string name)
     {
-        Guard.NotNull(labels);
-        if (labels.Rank != 2 || labels.Shape[0] != batchSize || labels.Shape[1] != _numClasses)
+        Guard.NotNull(labels, name);
+        if (labels.Rank != 2 || labels.Shape[0] != batchSize || labels.Shape[1] != NumClasses)
             throw new ArgumentException(
-                $"{name} must be one-hot [{batchSize},{_numClasses}], got [{string.Join(",", labels._shape)}].", name);
+                $"{name} must be one-hot [{batchSize}, {NumClasses}]; got [{string.Join(", ", labels._shape)}].", name);
     }
 
-    /// <inheritdoc/>
-    /// <remarks>
-    /// A <see cref="TrainStep"/> call trains the class-conditional hinge objectives below. A plain
-    /// <c>Train(noise, images)</c> carries no classes and takes the base GAN's unconditional step.
-    /// </remarks>
-    protected override IReadOnlyList<Training.TrainingObjective<T>>? DefineTrainingObjectives(Tensor<T> input, Tensor<T> expectedOutput)
+    /// <summary>Runs the authors' training step: the discriminator steps, the generator step and the weight average.</summary>
+    /// <param name="input">Rows of noise, each followed by its one-hot class; without a class the images count as unlabelled.</param>
+    /// <param name="expectedOutput">As many real images, of the classes in <paramref name="input"/>.</param>
+    /// <returns>Always true: the iteration is this model's training step.</returns>
+    /// <exception cref="ArgumentException">Thrown when a shape does not fit.</exception>
+    protected override bool TryApplyLearningRule(Tensor<T> input, Tensor<T> expectedOutput)
     {
-        if (_pendingStep is not { } step) return null;
+        var rows = WithBatchAxis(input, InputType.OneDimensional);
+        var realImages = WithBatchAxis(expectedOutput, InputType.ThreeDimensional);
+        int batch = rows.Shape[0];
+        if (rows.Shape[1] != LatentSize && rows.Shape[1] != LatentSize + NumClasses)
+            throw new ArgumentException(
+                $"The input must be [batch, {LatentSize}] or [batch, {LatentSize + NumClasses}]; got [{string.Join(", ", rows._shape)}].", nameof(input));
+        if (realImages.Shape[0] != batch)
+            throw new ArgumentException($"Got {batch} rows of noise and {realImages.Shape[0]} images; they must be as many.", nameof(expectedOutput));
+
+        // Classes of zeros leave the class out of the generator and the score.
+        var fakeLabels = rows.Shape[1] == LatentSize ? new Tensor<T>([batch, NumClasses]) : Engine.TensorNarrow(rows, 1, LatentSize, NumClasses);
+        if (rows.Shape[1] == LatentSize) rows = Engine.TensorConcatenate(new[] { rows, fakeLabels }, 1);
+        var realLabels = _pendingRealLabels ?? fakeLabels;
 
         Generator.SetTrainingMode(true);
         Discriminator.SetTrainingMode(true);
-        var body = DiscriminatorBody;
-        var generatorInput = Engine.TensorConcatenate(new[] { step.Noise, step.FakeLabels }, axis: 1);
-        var fakeImages = Generator.ForwardForTrainingDetached(generatorInput);
-
-        return new[]
+        T discriminatorLoss = NumOps.Zero;
+        for (int step = 0; step < _options.CriticIterations; step++)
         {
-            new Training.TrainingObjective<T>(
-                new[] { step.RealImages, step.RealLabels, fakeImages, step.FakeLabels },
-                data => Engine.TensorAdd(
-                    HingeMean(body.Forward(data[0], data[1]), real: true),
-                    HingeMean(body.Forward(data[2], data[3]), real: false)))
-            {
-                Network = Discriminator,
-                Optimizer = DiscriminatorOptimizer,
-                OnLoss = loss => _lastConditionalDiscriminatorLoss = loss,
-            },
-            new Training.TrainingObjective<T>(
-                () => { Generator.SetTrainingMode(true); return new[] { generatorInput }; },
-                data =>
-                {
-                    var classes = Engine.TensorSlice(data[0], new[] { 0, _latentSize },
-                        new[] { data[0].Shape[0], _numClasses });
-                    var generated = Generator.ForwardForTraining(data[0]);
-                    // The discriminator scores the samples with its weights fixed (inference mode: its running
-                    // statistics and power-iteration vectors stay as the discriminator step left them).
-                    bool discriminatorWasTraining = Discriminator.IsTrainingMode;
-                    Discriminator.SetTrainingMode(false);
-                    try
-                    {
-                        var scores = body.Forward(generated, classes);
-                        return Engine.TensorNegate(Engine.ReduceMean(scores, new[] { 0, 1 }, keepDims: false));
-                    }
-                    finally
-                    {
-                        Discriminator.SetTrainingMode(discriminatorWasTraining);
-                    }
-                })
-            {
-                Network = (NeuralNetworkBase<T>)Generator,
-                Optimizer = GeneratorOptimizer,
-                OnLoss = loss =>
-                {
-                    _lastConditionalGeneratorLoss = loss;
-                    LastLoss = loss;
-                },
-            },
-        };
+            var stepRows = step == 0 ? rows : JoinNoiseAndClasses(base.GenerateRandomNoiseTensor(batch, LatentSize), fakeLabels);
+            discriminatorLoss = StepDiscriminator(realImages, realLabels, stepRows, fakeLabels);
+        }
+
+        T generatorLoss = StepGenerator(realImages, rows);
+        RecordLosses(discriminatorLoss, generatorLoss);
+        _generatorSteps++;
+        if (AveragedGenerator is { } average)
+            GeneratorAverage<T>.Update(average, Generator, _generatorSteps < _options.AverageStart ? 0.0 : _options.AverageDecay);
+        return true;
     }
 
-    /// <summary>The hinge terms: mean relu(1 − s) for real samples, mean relu(1 + s) for generated ones.</summary>
-    private Tensor<T> HingeMean(Tensor<T> scores, bool real)
+    private T StepDiscriminator(Tensor<T> realImages, Tensor<T> realLabels, Tensor<T> rows, Tensor<T> fakeLabels)
     {
-        var margin = real ? Engine.TensorNegate(scores) : scores;
-        var hinge = Engine.ReLU(Engine.TensorAddScalar(margin, NumOps.One));
-        return Engine.ReduceMean(hinge, new[] { 0, 1 }, keepDims: false);
+        int batch = realImages.Shape[0];
+        // A training pass like any other, except that nothing is recorded: as in the authors' code it advances the
+        // generator's running statistics and singular vectors.
+        Tensor<T> fakeImages;
+        using (new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>())
+            fakeImages = Engine.StopGradient(Generator.ForwardForTraining(rows));
+        RememberBatch(realImages, fakeImages);
+        var images = Engine.TensorConcatenate(new[] { fakeImages, realImages }, 0);
+        var labels = Engine.TensorConcatenate(new[] { fakeLabels, realLabels }, 0);
+        int[] imageShape = images._shape, labelShape = labels._shape;
+        var body = DiscriminatorBody;
+        return Step(Discriminator, StepInputPacking<T>.Pack(images, labels, PenaltyWeight(_options.DiscriminatorOrthogonalPenalty)), data =>
+        {
+            var both = StepInputPacking<T>.Slice(data, 0, imageShape);
+            var classes = StepInputPacking<T>.Slice(data, images.Length, labelShape);
+            var fake = Engine.TensorNarrow(both, 0, 0, batch);
+            var real = Engine.TensorNarrow(both, 0, batch, batch);
+            Tensor<T> fakeScores, realScores;
+            if (_options.SplitDiscriminatorBatch)
+            {
+                fakeScores = body.Forward(fake, Engine.TensorNarrow(classes, 0, 0, batch));
+                realScores = body.Forward(real, Engine.TensorNarrow(classes, 0, batch, batch));
+            }
+            else
+            {
+                var scores = body.Forward(both, classes);
+                fakeScores = Engine.TensorNarrow(scores, 0, 0, batch);
+                realScores = Engine.TensorNarrow(scores, 0, batch, batch);
+            }
+
+            var loss = _lossFunction is null
+                ? Engine.TensorAdd(Mean(Hinge(Engine.TensorNegate(realScores))), Mean(Hinge(fakeScores)))
+                : Engine.TensorAdd(AdversarialLoss(realScores, targetIsReal: true), AdversarialLoss(fakeScores, targetIsReal: false));
+            loss = WithOrthogonalPenalty(loss, Discriminator, _options.DiscriminatorOrthogonalPenalty > 0.0,
+                StepInputPacking<T>.Slice(data, images.Length + labels.Length, [1]));
+            var realClasses = Engine.TensorNarrow(classes, 0, batch, batch);
+            return WithGradientPenalty(loss, real, fake, points => body.Forward(points, realClasses));
+        });
     }
 
+    private T StepGenerator(Tensor<T> realImages, Tensor<T> rows)
+    {
+        bool matchFeatures = MatchesFeatures;
+        int[] rowShape = rows._shape, imageShape = realImages._shape;
+        var body = DiscriminatorBody;
+        var penalty = PenaltyWeight(_options.GeneratorOrthogonalPenalty);
+        var packed = matchFeatures
+            ? StepInputPacking<T>.Pack(rows, penalty, realImages, FeatureMatchingScale())
+            : StepInputPacking<T>.Pack(rows, penalty);
+        return Step(Generator, packed, data =>
+        {
+            var latent = StepInputPacking<T>.Slice(data, 0, rowShape);
+            var maps = new List<Tensor<T>>();
+            var generated = Generator.ForwardForTraining(latent);
+            var scores = body.Score(generated, Engine.TensorNarrow(latent, 1, LatentSize, NumClasses), matchFeatures ? maps : null);
+            var loss = _lossFunction is null ? Engine.TensorNegate(Mean(scores)) : AdversarialLoss(scores, targetIsReal: true);
+            loss = WithOrthogonalPenalty(loss, Generator, _options.GeneratorOrthogonalPenalty > 0.0, StepInputPacking<T>.Slice(data, rows.Length, [1]));
+            if (!matchFeatures) return loss;
+            var layers = FeatureLayers();
+            return WithFeatureMatching(loss, StepInputPacking<T>.Slice(data, rows.Length + 1, imageShape),
+                maps.Where((_, block) => Array.IndexOf(layers, block) >= 0).ToList(),
+                StepInputPacking<T>.Slice(data, rows.Length + 1 + realImages.Length, [1]));
+        });
+    }
+
+    private Tensor<T> Hinge(Tensor<T> margin) => Engine.ReLU(Engine.TensorAddScalar(margin, NumOps.One));
+
+    private Tensor<T> Mean(Tensor<T> values) => Engine.ReduceMean(values, Enumerable.Range(0, values.Rank).ToArray(), keepDims: false);
+
+    // Section 3.1, equation 3: the squared products of different rows of a weight. The authors' code adds the gradient
+    // 2 (W W^T * (1 - I)) W, which is that of half their sum.
+    private Tensor<T> WithOrthogonalPenalty(Tensor<T> loss, NeuralNetworkBase<T> network, bool penalize, Tensor<T> weightOfPenalty)
+    {
+        if (!penalize) return loss;
+        foreach (var weight in SpectralMaps(network.Layers[0]).Select(map => map.Weights))
+        {
+            int rows = weight.Shape[0];
+            var matrix = Engine.Reshape(weight, [rows, weight.Length / rows]);
+            var products = Engine.TensorMatMul(matrix, Engine.TensorTranspose(matrix));
+            var others = Engine.TensorMultiply(products, Engine.TensorSubtract(Ones(rows), Engine.TensorEye<T>(rows)));
+            loss = Engine.TensorAdd(loss, TrainingObjective<T>.Scale(
+                Engine.ReduceSum(Engine.TensorMultiply(others, others), [0, 1], keepDims: false), weightOfPenalty));
+        }
+
+        return loss;
+    }
+
+    private Tensor<T> PenaltyWeight(double strength) => TrainingObjective<T>.Weight(NumOps.FromDouble(0.5 * strength));
+
+    private Tensor<T> Ones(int size)
+    {
+        var ones = new Tensor<T>([size, size]);
+        Engine.TensorFill(ones, NumOps.One);
+        return ones;
+    }
+
+    // Every normalized weight. The class embedding is left out, as in the authors' code.
+    private static IEnumerable<SpectralMapLayer<T>> SpectralMaps(ILayer<T> layer)
+        => layer is SpectralMapLayer<T> map
+            ? new[] { map }
+            : layer.GetSubLayers().Where(part => layer is not BigGanGeneratorBody<T> body || !ReferenceEquals(part, body.ClassEmbedding)).SelectMany(SpectralMaps);
+
+    private T Step(NeuralNetworkBase<T> network, Tensor<T> data, Func<Tensor<T>, Tensor<T>> loss)
+        => TrainAdversarialStep(network, data, loss,
+            $"{_options.SplitDiscriminatorBatch} {_options.DiscriminatorOrthogonalPenalty > 0.0} {_options.GeneratorOrthogonalPenalty > 0.0}");
+
+    /// <inheritdoc/>
+    protected override Tensor<T> PredictCore(Tensor<T> input)
+        => ImageTranslationNetworks<T>.Translate(AveragedGenerator ?? Generator, WithBatchAxis(input, InputType.OneDimensional), _options.EvaluationMode);
 
     /// <inheritdoc/>
     public override ModelMetadata<T> GetModelMetadata()
     {
-        var metadata = new ModelMetadata<T>
-        {
-            Name = "BigGAN",
-            Version = "1.0",
-            AdditionalInfo = new Dictionary<string, object>
-            {
-                ["ModelType"] = "BigGAN",
-                ["LatentSize"] = _latentSize,
-                ["NumClasses"] = _numClasses,
-                ["ClassEmbeddingDim"] = _classEmbeddingDim,
-                ["ImageChannels"] = _imageChannels,
-                ["ImageHeight"] = _imageHeight,
-                ["ImageWidth"] = _imageWidth,
-                ["GeneratorChannels"] = _generatorChannels,
-                ["DiscriminatorChannels"] = _discriminatorChannels,
-                ["UseTruncation"] = UseTruncation,
-                ["UseSpectralNormalization"] = UseSpectralNormalization,
-                ["UseSelfAttention"] = UseSelfAttention
-            }
-        };
-
+        var metadata = base.GetModelMetadata();
+        metadata.Name = "BigGAN";
         metadata.SetProperty("ModelType", "BigGAN");
-        metadata.SetProperty("LatentSize", _latentSize);
-        metadata.SetProperty("NumClasses", _numClasses);
-        metadata.SetProperty("ClassEmbeddingDim", _classEmbeddingDim);
-        metadata.SetProperty("ImageChannels", _imageChannels);
+        metadata.SetProperty("LatentSize", LatentSize);
+        metadata.SetProperty("NumClasses", NumClasses);
         metadata.SetProperty("ImageHeight", _imageHeight);
         metadata.SetProperty("ImageWidth", _imageWidth);
-        metadata.SetProperty("TruncationThreshold", TruncationThreshold);
-
         return metadata;
     }
 }

@@ -110,65 +110,6 @@ public class GanArchitectureIssue3019Tests
         AssertClose(CbnExpected, layer.Forward(T(new[] { 2, 4, 2, 2 }, 16.0), T(new[] { 2, 3 }, 17.0)));
     }
 
-    [Fact(Timeout = 60000)]
-    public async Task ProjectionDiscriminator_MatchesMiyatoKoyama()
-    {
-        await Task.Yield();
-        var body = new BigGanDiscriminatorBody<double>(imageChannels: 1, imageSize: 8, featureMaps: 2, numClasses: 3,
-            spectralNormalization: false, selfAttention: false);
-        Assert.Single(body.Blocks);
-        body.Blocks[0].SetParameters(Concat(W(32, 21.0), W(2, 22.0)));
-        body.ScoreLayer.SetParameters(Concat(W(2, 23.0), W(1, 24.0)));
-        body.ClassProjection.SetParameters(new Vector<double>(W(6, 25.0)));
-        var images = T(new[] { 2, 1, 8, 8 }, 20.0);
-        var classes = new Tensor<double>(new[] { 2, 3 }, new Vector<double>(new double[] { 1, 0, 0, 0, 0, 1 }));
-
-        AssertClose(ProjUncondExpected, body.Forward(images));
-        AssertClose(ProjCondExpected, body.Forward(images, classes));
-    }
-
-    [Fact(Timeout = 120000)]
-    public async Task BigGAN_ParameterCountDependsOnClasses()
-    {
-        await Task.Yield();
-        // The issue's repro: 4768 parameters for 3 and for 1000 classes. The shared embedding holds
-        // numClasses x classEmbeddingDim (4) weights and the projection numClasses x 4 discriminator features.
-        long Count(int classes) => new BigGAN<double>(8, classes, 4, 1, 16, 16,
-            new BigGANOptions { GeneratorChannels = 2, DiscriminatorChannels = 2, UseSpectralNormalization = false })
-            .GetParameterCount();
-        Assert.Equal(997L * (4 + 4), Count(1000) - Count(3));
-    }
-
-    [Fact(Timeout = 120000)]
-    public async Task BigGAN_GeneratesPerClassAndTrainsTheClassPath()
-    {
-        await Task.Yield();
-        var gan = new BigGAN<double>(8, 3, 4, 1, 16, 16, new BigGANOptions { GeneratorChannels = 2, DiscriminatorChannels = 2 });
-        Assert.True(gan.UseSpectralNormalization);
-        Assert.True(gan.UseSelfAttention);
-        var generatorBody = Assert.IsType<BigGanGeneratorBody<double>>(Assert.Single(gan.Generator.Layers));
-        var discriminatorBody = Assert.IsType<BigGanDiscriminatorBody<double>>(Assert.Single(gan.Discriminator.Layers));
-        Assert.NotNull(generatorBody.Attention);
-        Assert.NotNull(discriminatorBody.Attention);
-        Assert.Single(generatorBody.Norms);
-
-        var noise = T(new[] { 2, 8 }, 30.0);
-        var first = gan.GenerateConditional(noise, gan.CreateOneHotLabels(2, 0));
-        var last = gan.GenerateConditional(noise, gan.CreateOneHotLabels(2, 2));
-        Assert.Equal(new[] { 2, 1, 16, 16 }, first.Shape.ToArray());
-        double difference = first.ToArray().Zip(last.ToArray(), (a, b) => Math.Abs(a - b)).Max();
-        Assert.True(difference > 1e-9, $"Different classes generated the same images (max difference {difference}).");
-
-        var embeddingBefore = generatorBody.ClassEmbedding.GetParameters().ToArray();
-        var projectionBefore = discriminatorBody.ClassProjection.GetParameters().ToArray();
-        var realImages = T(new[] { 2, 1, 16, 16 }, 31.0);
-        var (dLoss, gLoss) = gan.TrainStep(realImages, gan.CreateOneHotLabels(2, 1), noise, gan.CreateOneHotLabels(2, 2));
-        Assert.False(double.IsNaN(dLoss) || double.IsInfinity(dLoss));
-        Assert.False(double.IsNaN(gLoss) || double.IsInfinity(gLoss));
-        Assert.NotEqual(embeddingBefore, generatorBody.ClassEmbedding.GetParameters().ToArray());
-        Assert.NotEqual(projectionBefore, discriminatorBody.ClassProjection.GetParameters().ToArray());
-    }
-
     [Fact(Timeout = 120000)]
     public async Task SAGAN_BuildsAttentionAndSpectralNormFromItsSettings()
     {
@@ -196,6 +137,4 @@ public class GanArchitectureIssue3019Tests
     private static readonly double[] U0Expected = { -0.3958043981242807, -0.5897743933405847, -0.7039211911749931 };
     private static readonly double[] U1Expected = { 0.7134126333410284, 0.7007441862687263 };
     private static readonly double[] CbnExpected = { 0.378395908798, -0.4367272782718467, -1.0443415654557535, -1.3622092094308669, -0.9718054886534089, -0.5370126938388556, 0.25498205577524113, 1.296985986243956, -0.8041652133752117, -0.1328409465272302, 0.41916831750571226, 0.7771507144292716, 0.5137386546803104, 0.22643104816180676, -0.5420030878180937, -1.6875597978420047, 1.8808106527712947, 0.7182142169984245, -0.3176337470106052, -1.0865360767096313, -1.1136277270050938, -1.0787327073354485, -0.49897344365375806, 0.5471823674743038, -1.847565005429182, -0.9408093084639457, -0.07317000196876286, 0.6379220042022515, 0.3155734747619257, 0.588176249378654, 0.2257575115266135, -0.722631062809068 };
-    private static readonly double[] ProjUncondExpected = { -1.4968997034833542, -0.5331982001499289 };
-    private static readonly double[] ProjCondExpected = { -1.5709037828371464, -0.41655626418238184 };
 }

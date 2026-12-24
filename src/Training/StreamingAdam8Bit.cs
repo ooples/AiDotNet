@@ -41,7 +41,8 @@ internal class StreamingAdam8Bit<T> : BlockQuantizedStreamingOptimizer<T>, IDisp
     private readonly double _beta1;
     private readonly double _beta2;
     private readonly double _epsilon;
-    private readonly double _weightDecay;
+    private readonly double _configuredWeightDecay;
+    private double _weightDecay => ParameterWeightDecay(_configuredWeightDecay);
     private readonly bool _decoupledWeightDecay;
     // The path each parameter's moments live on, fixed by its first step. The GPU state and the base class's CPU state
     // are separate representations, so a parameter that switched paths would continue from moments that miss every
@@ -73,7 +74,7 @@ internal class StreamingAdam8Bit<T> : BlockQuantizedStreamingOptimizer<T>, IDisp
         _beta1 = beta1;
         _beta2 = beta2;
         _epsilon = epsilon;
-        _weightDecay = weightDecay;
+        _configuredWeightDecay = weightDecay;
         _decoupledWeightDecay = decoupledWeightDecay;
     }
 

@@ -23,6 +23,31 @@ python benchmarks/AiDotNet.PyTorchParity/run_matrix.py
 
 The full run takes several hours on a laptop. For a quick execution check, run `python benchmarks/AiDotNet.PyTorchParity/run_matrix.py --models cnn --devices cpu --smoke`. Smoke timings are not measurements.
 
+### Six opt-in pilot workloads
+
+All six pilots remain **unverified for speed**. Each row compares its own C# implementation and PyTorch counterpart using deterministic FP32 inputs, seed 1234 and production dimensions. Unit tests can use smaller fixtures for fast numerical checks. The benchmark always uses the dimensions below.
+
+| Matrix row | Measured workload | Coverage limit |
+| --- | --- | --- |
+| `deep-coral` | DeepCoralClassifier, 4,096 inputs → 32 hidden units → 31 classes. Each update uses 32 labeled source and 32 unlabeled target rows, with momentum SGD, classification loss and covariance alignment. | Fits one pair of synthetic domains. Training uses one continuous fit so optimizer and shuffle state survive the timing boundaries. Inference batches are 1, 8 and 32. |
+| `medical-sam2` | MedicalSAM2 Small on one 256×256 RGB image and one mask. Training uses the production loss, memory encoder, one fixed click and seven annotated corrections with plain SGD at 0.0001. Inference calls `Predict`. | The first frame starts with an empty bank. This excludes multi-frame attention and volume propagation. Drop path is off and both sides replay identical clicks to prevent threshold rounding from changing the workload. |
+| `pheme-text-to-semantic` | Pheme's T5 stage with six encoder layers, six decoder layers, tied embeddings and dropout disabled. Each source and target sequence has 16 IDs. Teacher-forced cross-entropy scores the begin token, speaker token, 13 semantic IDs and end token. | Stage only. Excludes the acoustic model, codec and end-to-end synthesis. |
+| `vevo-text-to-content-style` | Vevo's 12-layer, 1,920-wide Llama stage. Teacher-forced logits on 36 positions. Causal loss scores the output begin token, 16 content-style IDs and the output end token. The 16 source IDs and their two boundary markers are unscored. | Stage only. Excludes voice conditioning, acoustic prediction and waveform decoding. |
+| `mask-gct-duration` | MaskGCT's 12-layer, 768-wide duration predictor with 64 synthetic phone IDs, a 16-position prompt and four midpoint integration steps. Flow loss at fixed time 0.5 with AdamW at 0.0001 and no warmup. | Stage only. Excludes semantic and acoustic prediction and decoding. |
+| `emoti-voice-style` | EmotiVoice's 12-layer SimBERT style encoder and pooler over 64 token IDs. Training sums four classification losses and applies Adam at 0.0000125. | Stage only. Encoder dropout is disabled and the pooled vector uses a fixed inverted dropout mask. Excludes acoustic and vocoder stages. |
+
+The five single-image or single-sequence APIs take batch 1. Pheme and Vevo use SGD at 0.0001 with global gradient norm clipping at 1. All four speech-model rows use synthetic numerical tensors without producing audio. They require separate end-to-end workloads and their own signed GPU checks before any full-model verification.
+
+Install the versions in [pytorch/requirements.txt](pytorch/requirements.txt), including `transformers==5.24.1`. To exercise one row from the repository root, substitute its matrix name in this CPU smoke command.
+
+```shell
+python benchmarks/AiDotNet.PyTorchParity/run_matrix.py --models deep-coral --devices cpu --torch-configurations torch-compile --smoke
+```
+
+`--models pilots` selects all six. The `core`, `families` and `all` groups retain the existing 19-row qualification protocol. Vevo alone has 743,303,040 trainable parameters. Allow space for gradients and temporary buffers in addition to weights.
+
+[The shared manifest](../../tools/ModelDone/speed-sources.json) specifies each row's source dependencies, schedule and scope. Only DeepCoralClassifier and the MedicalSAM2 single-image workload have model-level rows. The speed slot requires nine clean CUDA launches of the exact training and inference batches, matching parameter counts and paired first and last losses, followed by the normal signing and model-record checks. CPU runs, smoke timings and stage measurements cannot promote a model. Each model's verification record stays unchanged until its own evidence passes.
+
 ### What it measures
 
 For one explicitly named model, set the training batch with `--batch-size` and the inference batches with `--inference-batches`. For example, `python benchmarks/AiDotNet.PyTorchParity/run_matrix.py --models mobilenetv2 --devices cuda --batch-size 32 --inference-batches 1,8,32` measures both frameworks with those sizes. Each omitted option keeps the model's usual sizes. Resuming or summarizing uses the sizes saved in `protocol.json`.
@@ -430,7 +455,10 @@ Four more rows wrap shipped model classes (`MoreFamilyRows.cs`), each against a 
 | `efficientnet-b0` | `EfficientNetNetwork` (B0 scaling) | CIFAR `[3, 32, 32]`, 10 classes | 4,020,358 |
 | `vae` | `VariationalAutoencoder` | MNIST 784 -> 400 -> 20 -> 400 -> 784 | 652,824 |
 | `gat` | `GraphAttentionNetwork` | Cora-sized graph: 2,708 nodes, 1,433 features, 8x8 heads, 7 classes | 92,373 |
-| `dcgan` | `DCGAN` | 64x64 images, latent 100, one D + one G update per step | 6,350,852 |
+| `dcgan` | `DCGAN` | 64x64 images, latent 100, one D + one G update per step. Generator batch normalization requires at least 2 training examples per batch. | 6,357,632 |
+
+`dcgan` normalizes batches with the authors' epsilon of 1e-8 on both sides. Results taken before 2026-12-24 were measured with
+different settings, 1e-5 in the PyTorch twin and 1e-8 in AiDotNet, so don't compare them with newer ones.
 
 `gat` treats the whole graph as one sample: run it with `--batch-size 1 --inference-batches 1` on both sides. Both sides evaluate attention over the graph's 13,540 stored entries: AiDotNet's layer through its CSR kernel, the twin through `EdgeGATLayer` (gather, per-row softmax by scatter, aggregation by `index_add`, as PyG's `GATConv`). `test_gat_twin.py` checks the edge layer's outputs and gradients against the dense masked reference. The first A-6 run used that dense reference as the twin, which computed every one of the 2,708² node pairs (542x the attention work), and reported a 45.5x training ratio that measured dense against sparse. The gat rows above are a re-run on 2026-11-25 with the edge twin (flagged `busy-cpu`: other processes held the CPU during some launches; no CI job ran). Under
 `--compile`, a twin with its own objective (`training_loss`, or the GAN's `train_step` networks) is compiled too, so

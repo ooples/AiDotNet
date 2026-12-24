@@ -62,11 +62,19 @@ TABULAR = {
     "autoint": dict(family="tabular (attention)", batch=256, inference=[1, 256, 1024]),
     "gandalf": dict(family="tabular (gated features)", batch=256, inference=[1, 256, 1024]),
 }
+# The signing step and the model-record verifier read these same scopes and batch sizes.
+PILOTS = json.loads((HERE.parents[1] / "tools/ModelDone/speed-sources.json").read_text(encoding="utf-8-sig"))["pilots"]
+PILOT_ROWS = {item["row"]: item for item in PILOTS.values()}
+if len(PILOT_ROWS) != len(PILOTS) or any(item["scope"] not in ("model", "stage") for item in PILOTS.values()):
+    raise ValueError("Each pilot requires its own benchmark row and an explicit model or stage scope.")
+# MODELS and "all" are the 19-row RTX qualification protocol. DCGAN and the pilots are opt-in.
 MODELS = CORE_MODELS + list(FAMILIES)
-ROWS = MODELS + list(TABULAR)
-SPECS = {**FAMILIES, **TABULAR}
+if PILOT_ROWS.keys() & {*MODELS, *TABULAR, "dcgan"}:
+    raise ValueError("A pilot cannot replace a qualification row, a tabular row or DCGAN.")
+SELECTABLE_MODELS = MODELS + ["dcgan"] + list(TABULAR) + list(PILOT_ROWS)
+SPECS = {**FAMILIES, **TABULAR, **PILOT_ROWS}
 # --models accepts these group names as well as row names.
-GROUPS = {"core": CORE_MODELS, "families": list(FAMILIES), "tabular": list(TABULAR), "all": MODELS}
+GROUPS = {"core": CORE_MODELS, "families": list(FAMILIES), "tabular": list(TABULAR), "all": MODELS, "pilots": list(PILOT_ROWS)}
 DEFAULT_LAUNCHES = 9
 # The PyTorch configurations AiDotNet is compared against. Each row's bar is the fastest of those run on its device.
 ARMS = {
@@ -682,7 +690,7 @@ def summarize(rows, launches):
             flags.add("missing-launches")
         ai_params = next(iter(ai.values()))["parameters"]
         torch_params = next(iter(by_side[best].values()))["parameters"]
-        if ai_params != torch_params:
+        if ai_params != torch_params or (model in PILOT_ROWS and any(i["parameters"] != ai_params for i in items)):
             flags.add("parameters-differ")
         losses = {}
         if operation == "train":
@@ -692,6 +700,11 @@ def summarize(rows, launches):
                 losses.update({f"{name}_first_loss": first, f"{name}_last_loss": last})
                 if not last < first:
                     flags.add("loss-not-falling")
+            if model in PILOT_ROWS and any(
+                not math.isclose(ai[i["launch"]][field], i[field], rel_tol=1e-4, abs_tol=1e-5)
+                for i in items if i["launch"] in ai for field in ("first_loss", "last_loss")
+            ):
+                flags.add("objective-mismatch")
         clocks = [i["sm_mhz"] for i in items if i.get("sm_mhz")]
         ratio = spread(ratios) if ratios else {}
         summary.append(dict(
@@ -709,7 +722,7 @@ def summarize(rows, launches):
             torch_first_loss=losses.get("torch_first_loss"), torch_last_loss=losses.get("torch_last_loss"),
             sm_mhz_median=quantile(clocks, 0.5) if clocks else None,
             flags=";".join(sorted(flags))))
-    order = {m: i for i, m in enumerate(ROWS)}
+    order = {m: i for i, m in enumerate(SELECTABLE_MODELS)}
     summary.sort(key=lambda s: (s["device"] != "cuda", order.get(s["model"], 99), s["operation"] != "train", s["batch"]))
     return summary
 
@@ -1065,9 +1078,10 @@ def require_cpp_tools(parser, classical):
 def parse_arguments(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--devices", nargs="+", choices=["cuda", "cpu"], default=["cuda", "cpu"])
-    parser.add_argument("--models", nargs="+", choices=ROWS + list(GROUPS), default=["core"],
+    parser.add_argument("--models", nargs="+", choices=SELECTABLE_MODELS + list(GROUPS), default=["core"],
                         help="Rows or groups: core (the 11 original rows, the default), families (the A-6 rows: "
-                             + ", ".join(FAMILIES) + "), tabular (" + ", ".join(TABULAR) + ") or all (core and families)")
+                             + ", ".join(FAMILIES) + "), all (core and families), dcgan (opt-in), "
+                             + "tabular (opt-in: " + ", ".join(TABULAR) + ") or pilots (opt-in)")
     parser.add_argument("--batch-size", type=int, help="Training batch size for a single explicitly selected model")
     parser.add_argument("--inference-batches", metavar="B1,B2,...",
                         help="Comma-separated inference batch sizes for a single explicitly selected model")
@@ -1121,7 +1135,12 @@ def parse_arguments(argv=None):
         if args.batch_size is not None and args.batch_size < 1:
             parser.error("--batch-size must be positive.")
         model = args.models[0]
-        if model in ("hifigan-v1", "gat", "faster-rcnn") and args.batch_size is not None and args.batch_size > 1:
+        if model == "dcgan" and args.batch_size == 1:
+            parser.error("The DCGAN projection uses BatchNorm1d during training. Use --batch-size 2 or larger.")
+        single = model in PILOT_ROWS and PILOT_ROWS[model]["batch"] == 1
+        if model == "deep-coral" and args.batch_size is not None and args.batch_size < 31:
+            parser.error("Deep CORAL requires all 31 source classes in each training batch.")
+        if (single or model in ("hifigan-v1", "gat", "faster-rcnn")) and args.batch_size is not None and args.batch_size > 1:
             parser.error(f"{model} supports training only at batch size 1.")
         if args.inference_batches is not None:
             try:
@@ -1130,7 +1149,7 @@ def parse_arguments(argv=None):
                 parser.error("--inference-batches requires comma-separated integers.")
             if min(args.inference_batches) < 1 or len(set(args.inference_batches)) != len(args.inference_batches):
                 parser.error("--inference-batches requires distinct positive sizes.")
-            if model in ("gat", "faster-rcnn") and max(args.inference_batches) > 1:
+            if (single or model in ("gat", "faster-rcnn")) and max(args.inference_batches) > 1:
                 parser.error(f"{model} supports inference only at batch size 1.")
     if (args.slot_end is None) != (args.hold_file is None) or (args.slot_end and args.slot_end.tzinfo is None):
         parser.error("--slot-end needs an offset and --hold-file, and the other way round.")

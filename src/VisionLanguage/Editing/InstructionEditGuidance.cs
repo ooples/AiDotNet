@@ -10,15 +10,14 @@ using AiDotNet.Tokenization;
 namespace AiDotNet.VisionLanguage.Editing;
 
 /// <summary>
-/// The instruction path and source-image conditioning shared by the InstructPix2Pix-style editors (Emu Edit,
-/// SmartEdit): the instruction is tokenized and embedded as <c>CrossAttentionDim</c>-wide tokens, the edit stage
-/// (Emu Edit's edit head, SmartEdit's bidirectional interaction module) runs over those tokens, and every denoising
-/// step concatenates the encoded source latent to the noisy latent and cross-attends to the guidance tokens.
+/// The instruction path and source-image conditioning of Emu Edit: the instruction is tokenized and embedded as
+/// <c>CrossAttentionDim</c>-wide tokens, the edit head runs over those tokens, and every denoising step concatenates the
+/// encoded source latent to the noisy latent and cross-attends to the guidance tokens.
 /// </summary>
 /// <remarks>
 /// <para>
-/// Brooks et al. 2023 (InstructPix2Pix, Sec. 3.2), Sheynin et al. 2024 (Emu Edit, Sec. 3) and Huang et al. 2024
-/// (SmartEdit, Sec. 3) all condition the denoiser on both inputs: the source image as extra U-Net input channels and
+/// Brooks et al. 2023 (InstructPix2Pix, Sec. 3.2) and Sheynin et al. 2024 (Emu Edit, Sec. 3) both condition the
+/// denoiser on both inputs: the source image as extra U-Net input channels and
 /// the encoded instruction through cross-attention. Classifier-free guidance follows InstructPix2Pix's
 /// text-and-image branch against the image-only branch (null instruction tokens), scaled by <c>GuidanceScale</c>.
 /// </para>
@@ -129,7 +128,7 @@ internal sealed class InstructionEditGuidance<T>
     {
         if (string.IsNullOrWhiteSpace(instruction))
             throw new ArgumentException("An editing instruction cannot be empty.", nameof(instruction));
-        var ids = Tokenizer is { } tokenizer ? tokenizer.Encode(instruction).TokenIds : ByteIds(instruction);
+        var ids = Tokenizer is { } tokenizer ? tokenizer.Encode(instruction).TokenIds : (IReadOnlyList<int>)ByteIds(instruction, _vocabSize);
         int count = Math.Min(ids.Count, _maxTokens);
         if (count == 0) throw new ArgumentException("The instruction produced no tokens.", nameof(instruction));
         var tokens = new int[count];
@@ -143,12 +142,13 @@ internal sealed class InstructionEditGuidance<T>
         return tokens;
     }
 
-    private IReadOnlyList<int> ByteIds(string instruction)
+    /// <summary>The ids of the default tokenizer: UTF-8 byte b is id b + 1.</summary>
+    internal static int[] ByteIds(string instruction, int vocabSize)
     {
-        if (_vocabSize < ByteVocabularySize)
+        if (vocabSize < ByteVocabularySize)
             throw new InvalidOperationException(
                 $"The default byte tokenizer needs a vocabulary of at least {ByteVocabularySize} ids; VocabSize is " +
-                $"{_vocabSize}. Raise VocabSize or set the editor's InstructionTokenizer to the tokenizer the embeddings use.");
+                $"{vocabSize}. Raise VocabSize or set the editor's InstructionTokenizer to the tokenizer the embeddings use.");
         var bytes = System.Text.Encoding.UTF8.GetBytes(instruction);
         var ids = new int[bytes.Length];
         for (int i = 0; i < bytes.Length; i++) ids[i] = bytes[i] + ByteIdOffset;
@@ -211,6 +211,26 @@ internal sealed class InstructionEditGuidance<T>
             ? batched
             : engine.Interpolate(batched, new[] { outputSize, outputSize }, InterpolateMode.Bilinear, alignCorners: false);
         return vae.Encode(resized, sampleMode: false);
+    }
+
+    /// <summary>The clean latents noised to one timestep per row.</summary>
+    public static Tensor<T> AddNoise(IEngine engine, INoiseScheduler<T> noising, Tensor<T> clean, Tensor<T> noise, int[] timesteps)
+    {
+        if (noising is AiDotNet.Diffusion.Schedulers.NoiseSchedulerBase<T> scheduler)
+            return scheduler.AddNoiseBatched(clean, noise, timesteps);
+
+        int rowCount = timesteps.Length;
+        int perRow = clean.Length / rowCount;
+        var cleanRows = clean.Reshape([rowCount, perRow]);
+        var noiseRows = noise.Reshape([rowCount, perRow]);
+        var noisyRows = new Tensor<T>[rowCount];
+        for (int row = 0; row < rowCount; row++)
+        {
+            var cleanRow = engine.TensorSlice(cleanRows, [row, 0], [1, perRow]).ToVector();
+            var noiseRow = engine.TensorSlice(noiseRows, [row, 0], [1, perRow]).ToVector();
+            noisyRows[row] = Tensor<T>.FromVector(noising.AddNoise(cleanRow, noiseRow, timesteps[row]), [1, perRow]);
+        }
+        return engine.TensorConcatenate(noisyRows, 0).Reshape(clean.Shape.ToArray());
     }
 
     /// <summary>

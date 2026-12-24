@@ -31,6 +31,8 @@ public class SAGANOptions : GanOptions
         ImageChannels = 3;
         ImageHeight = 64;
         ImageWidth = 64;
+        CriticIterations = 1;
+        MaxGradNorm = 0.0;
         InitialLearningRate = 0.0001;
     }
 

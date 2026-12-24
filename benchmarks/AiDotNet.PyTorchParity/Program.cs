@@ -369,6 +369,18 @@ internal sealed class BenchmarkRunner(BenchmarkOptions options)
         using var dataset = options.DataDir is null ? null : new ScaleDataset(options.DataDir);
         foreach (var modelName in options.Models)
         {
+            var pilot = modelName.ToLowerInvariant() switch
+            {
+                "deep-coral" => "DeepCoralClassifier",
+                "emoti-voice-style" => "emoti-voice-style (stage)",
+                "mask-gct-duration" => "mask-gct-duration (stage)",
+                "vevo-text-to-content-style" => "vevo-text-to-content-style (stage)",
+                "pheme-text-to-semantic" => "pheme-text-to-semantic (stage)",
+                "medical-sam2" => "MedicalSAM2",
+                _ => null,
+            };
+            if (pilot is not null && (options.Seed < 0 || options.Precision != "fp32" || dataset is not null))
+                throw new ArgumentException($"{modelName} requires a nonnegative seed, FP32, and its paired numeric fixture.");
             if (dataset is not null)
             {
                 Console.WriteLine($"[bench] {modelName}: building network…");
@@ -408,7 +420,8 @@ internal sealed class BenchmarkRunner(BenchmarkOptions options)
             BenchmarkPhaseTelemetry.Mark(modelName, "complete");
             modelStart.Stop();
             Console.WriteLine($"[bench] {modelName}: complete in {modelStart.Elapsed.TotalSeconds:F2}s");
-            results.Add(new ModelReport(modelName, "AiDotNetNeuralNetwork", BenchStats.DeviceName, model.ParameterCount, training, inference));
+            results.Add(new ModelReport(modelName, pilot ?? "AiDotNetNeuralNetwork",
+                BenchStats.DeviceName, model.ParameterCount, training, inference));
         }
 
         sharedFixture?.Complete();
@@ -423,6 +436,8 @@ internal sealed class BenchmarkRunner(BenchmarkOptions options)
 
     private TrainingReport BenchmarkTraining(IBenchmarkModel model, string modelName)
     {
+        if (model is DeepCoralBench coral) return coral.Train(options, modelName);
+
         // Track per-epoch duration plus the synthetic data-loading and gradient
         // phases, while a background monitor samples process resources.
         var epochSeconds = new List<double>();
@@ -673,6 +688,12 @@ internal sealed class AiDotNetTensorBackend(int seed, HifiBenchmarkFixture? hifi
         // Graph classification over one fixed 32-node graph (benchmark.py's kipf_graph): 2x GCN(16->64->64, ReLU)
         // + mean over nodes + Linear(64, 10). Input [B, 32 nodes, 16 features].
         "gcn" => new AiDotNetGcnModel(seed),
+        "deep-coral" => new DeepCoralBench(seed),
+        "emoti-voice-style" => new EmotiVoiceBench(seed),
+        "mask-gct-duration" => new MaskGctBench(seed),
+        "vevo-text-to-content-style" => new VevoBench(seed),
+        "pheme-text-to-semantic" => new PhemeBench(seed),
+        "medical-sam2" => new MedicalSam2Bench(seed),
         // A small causal decoder LM: Embedding(512, 128) + 2x pre-RMSNorm block (causal MHA 4 heads, GELU FFN 512) +
         // RMSNorm + Linear(128, 512), next-token loss over 64 positions.
         "decoder-lm" => new AiDotNetDecoderLmModel(seed),

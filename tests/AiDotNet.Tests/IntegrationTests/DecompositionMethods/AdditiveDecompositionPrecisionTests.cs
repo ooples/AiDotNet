@@ -13,10 +13,29 @@ namespace AiDotNet.Tests.IntegrationTests.DecompositionMethods;
 /// </summary>
 public class AdditiveDecompositionPrecisionTests
 {
+    private sealed class CustomAdditive : AdditiveDecomposition<double>
+    {
+        public CustomAdditive(Vector<double> values) : base(values) => Input = values;
+        internal Vector<double> Input { get; }
+        protected override void Decompose() { }
+    }
+
+    [Fact]
+    public void ReportRecreatesTheConfiguredSubclassForTheNewSeries()
+    {
+        var builder = typeof(AiModelBuilder<double, Matrix<double>, Vector<double>>);
+        var recreate = builder.GetMethod("TryRedecompose",
+            System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static);
+        var source = new CustomAdditive(new Vector<double>(30));
+        var target = new Vector<double>(33);
+        var rebuilt = Assert.IsType<CustomAdditive>(recreate!.Invoke(null, new object[] { source, target }));
+        Assert.Same(target, rebuilt.Input);
+    }
+
     [Fact(Timeout = 120000)]
     public async Task STL_TwoFullSeasons_ProducesFiniteComponents()
     {
-        // STL uses a fixed seasonal period of 12, so 24 points give exactly 2 points per cycle-subseries.
+        // With the default seasonal period, 12, 24 points give exactly 2 points per cycle-subseries.
         int n = 24;
         var data = new double[n];
         for (int i = 0; i < n; i++)
@@ -24,7 +43,8 @@ public class AdditiveDecompositionPrecisionTests
             data[i] = 10.0 + 0.5 * i + 5.0 * Math.Sin(2.0 * Math.PI * i / 12.0);
         }
 
-        var decomposition = new AdditiveDecomposition<double>(new Vector<double>(data), AdditiveDecompositionAlgorithmType.STL);
+        var decomposition = new AdditiveDecomposition<double>(new Vector<double>(data),
+            new AiDotNet.Models.Options.AdditiveDecompositionOptions<double> { Algorithm = AdditiveDecompositionAlgorithmType.STL });
 
         foreach (var component in new[] { DecompositionComponentType.Trend, DecompositionComponentType.Seasonal, DecompositionComponentType.Residual })
         {

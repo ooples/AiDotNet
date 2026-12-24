@@ -22,14 +22,15 @@ public class FlowFormerPlusPlusOptions : VideoHyperparameterOptions
     /// changed in one place.
     /// </para>
     /// <para>
-    /// Carried over unchanged. Whether each matches the published paper is verified, and
-    /// corrected where it does not, in a later phase of issue #2090.
+    /// The published FlowFormer++ values (FlyingThings configuration): decoder hidden width 128, cost
+    /// encoder depth 3 (<c>NumLayers</c>) and 12 decoder refinements.
     /// </para>
     /// </remarks>
     public FlowFormerPlusPlusOptions()
     {
-        NumFeatures = 64;
-        NumLayers = 8;
+        NumFeatures = 128;
+        NumLayers = 3;
+        NumIterations = 12;
     }
 
 
