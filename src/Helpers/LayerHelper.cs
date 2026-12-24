@@ -13143,7 +13143,8 @@ public static partial class LayerHelper<T>
             hiddenSize: hiddenRecurrentSize,
             returnSequences: false,
             activation: (IActivationFunction<T>?)null,
-            recurrentActivation: null);
+            recurrentActivation: null,
+            recurrentBias: true);
 
         if (dropout > 0)
         {
@@ -13160,7 +13161,8 @@ public static partial class LayerHelper<T>
                 hiddenSize: hiddenSkipSize,
                 returnSequences: false,
                 activation: (IActivationFunction<T>?)null,
-                recurrentActivation: null);
+                recurrentActivation: null,
+                recurrentBias: true);
 
             if (dropout > 0)
             {
@@ -13689,7 +13691,8 @@ public static partial class LayerHelper<T>
                     hiddenSize: hiddenDimension,
                     returnSequences: true,
                     activation: (IActivationFunction<T>?)null,
-                    recurrentActivation: null);
+                    recurrentActivation: null,
+                    recurrentBias: true);
 
                 if (dropout > 0)
                 {
@@ -13780,7 +13783,8 @@ public static partial class LayerHelper<T>
                 hiddenSize: factorHiddenDim,
                 returnSequences: returnSeqs,
                 activation: (IActivationFunction<T>?)null,
-                recurrentActivation: null);
+                recurrentActivation: null,
+                recurrentBias: true);
 
             if (dropout > 0)
             {
