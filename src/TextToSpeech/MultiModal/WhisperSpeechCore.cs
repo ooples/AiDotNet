@@ -129,7 +129,7 @@ internal sealed class WhisperSpeechCore<T>
     public double SemanticRate => 50.0 / _o.VqDownsample;
 
     /// <summary>The transcript tokenizer of the Whisper the semantic tokenizer trains through.</summary>
-    public OpenAiWhisperTranscriber<T> Transcriber => _transcriber ??= new OpenAiWhisperTranscriber<T>(_engine, Whisper);
+    public OpenAiWhisperTranscriber<T> Transcriber => _transcriber ??= new OpenAiWhisperTranscriber<T>(_constructionEngine, Whisper);
 
     /// <summary>A language code's row (<c>languages.to_id</c>: its index among Whisper's languages).</summary>
     public static int LanguageId(string code)

@@ -118,7 +118,7 @@ internal sealed class ZonosSpeakerEncoder<T>
     {
         if (audio.Rank == 2) audio = _engine.ReduceMean(audio, new[] { 0 }, keepDims: false);
         if (sampleRate == 16000) return _engine.Reshape(audio, new[] { audio.Length });
-        if (!_resamplers.TryGetValue(sampleRate, out var resampler)) _resamplers[sampleRate] = resampler = new TorchaudioResample<T>(_engine, sampleRate, 16000);
+        if (!_resamplers.TryGetValue(sampleRate, out var resampler)) _resamplers[sampleRate] = resampler = new TorchaudioResample<T>(_constructionEngine, sampleRate, 16000);
         return resampler.Forward(audio);
     }
 

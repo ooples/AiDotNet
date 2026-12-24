@@ -37,7 +37,7 @@ public sealed class CosyVoiceToken2TextReward<T> : ICosyVoiceTokenReward<T>
         _speechEmbedding = new TiedEmbeddingLayer<T>(speechVocabulary, modelDim);
         _layers.Add(_speechEmbedding);
         _speechEmbedding.Reinitialize(() => Math.Sqrt(-2 * Math.Log(1 - random.NextDouble())) * Math.Cos(2 * Math.PI * random.NextDouble()));
-        _network = new T5Seq2Seq<T>(_engine, _layers, new T5Configuration(textVocabulary, modelDim,
+        _network = new T5Seq2Seq<T>(_constructionEngine, _layers, new T5Configuration(textVocabulary, modelDim,
             feedForwardDim, modelDim / heads, heads, encoderLayers, decoderLayers, Dropout: 0,
             DecoderStartTokenId: decoderStartTokenId));
         _network.InitializeLikeHuggingFace(random);

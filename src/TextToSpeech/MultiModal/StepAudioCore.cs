@@ -235,10 +235,10 @@ internal sealed class StepAudioCore<T>
         using var _ = new NoGradScope<T>();
         var (ids, _, _) = AudioTokens(recording, sampleRate);
         var at22 = Resample(recording, sampleRate, Options.SampleRate);
-        _mel ??= new DifferentiableMel<T>(_engine, Options.SampleRate, 1024, 256, 1024, Options.MelChannelCount, 0, 8000);
+        _mel ??= new DifferentiableMel<T>(_constructionEngine, Options.SampleRate, 1024, 256, 1024, Options.MelChannelCount, 0, 8000);
         var mel = _mel.Forward(at22);                                                                    // [frames, mels]
         var at16 = Resample(recording, sampleRate, TokenizerRate);
-        _speakerFbank ??= new KaldiFbank<T>(_engine, TokenizerRate, 80, WindowType.Povey);
+        _speakerFbank ??= new KaldiFbank<T>(_constructionEngine, TokenizerRate, 80, WindowType.Povey);
         var features = _speakerFbank.Forward(at16);
         features = _engine.TensorSubtract(features, _engine.TensorBroadcastTo(_engine.ReduceMean(features, new[] { 0 }, true), features.Shape.ToArray()));
         var embedding = _engine.Reshape(Speaker.Forward(_engine.Reshape(features, new[] { 1, features.Shape[0], features.Shape[1] })),
