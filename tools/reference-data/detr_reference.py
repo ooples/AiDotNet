@@ -77,7 +77,8 @@ CASES = {"Default": {}, "PreNorm": {"pre_norm": True}, "LearnedPositions": {"lea
          "NoEncoder": {"encoder": 0}, "OtherSizes": {"hidden": 24, "heads": 3, "encoder": 1, "decoder": 1, "feed_forward": 40, "queries": 9}}
 # Two images: (class, pixel x1, y1, x2, y2) per object.
 OBJECTS = [[(1, 6, 10, 38, 42), (3, 50, 22, 88, 54)], [(0, 14, 6, 46, 38)]]
-MEAN, STD = torch.tensor([0.485, 0.456, 0.406]).double(), torch.tensor([0.229, 0.224, 0.225]).double()
+MEAN = torch.tensor([0.485, 0.456, 0.406], dtype=torch.float64)
+STD = torch.tensor([0.229, 0.224, 0.225], dtype=torch.float64)
 
 
 def network(name, classes, s):
