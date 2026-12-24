@@ -12804,6 +12804,19 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
                 $"ConsumeAuxiliaryTapeLoss must return a scalar loss; {GetType().Name} returned {term.Length} values.");
     }
 
+    // Most segment losses add directly. Models with a global normalization can
+    // instead export additive statistics, then reduce the sum on the outer tape.
+    internal virtual Tensor<T>? ConsumeCheckpointAuxiliary(out double count)
+    {
+        count = 0;
+        var term = ConsumeAuxiliaryTapeLoss();
+        if (term is null) return null;
+        RequireScalarAuxiliary(term);
+        return Engine.Reshape(term, [1]);
+    }
+
+    internal virtual Tensor<T> FinalizeCheckpointAuxiliary(Tensor<T> total, double count) => total;
+
     private static Tensor<T> AllocateOwnedCheckpointAccumulator(Tensor<T> source, IEngine engine)
     {
         using var suspendScope = TensorScope.Suspend();
@@ -12832,6 +12845,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         out Tensor<T>? auxiliaryLoss)
     {
         auxiliaryLoss = null;
+        double totalCount = 0;
         if (functions.Count == 0) return input;
         var tape = AiDotNet.Tensors.Engines.Autodiff.GradientTape<T>.Current;
         if (tape is null)
@@ -12918,6 +12932,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
             }
             Tensor<T> segmentOutput;
             Tensor<T>? segmentAuxiliary = null;
+            double segmentCount;
             IReadOnlyList<Tensor<T>> selected;
             using (var segmentGpuScope = TensorScope.Begin())
             using (AiDotNet.Tensors.Helpers.TensorArena.Create(poolWhenNested: true))
@@ -12931,9 +12946,9 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
                     segmentOutput = functions[i](segmentOutput);
                 segmentOutput = segmentGpuScope.Keep(CloneCheckpointBoundary(segmentOutput, engine));
 
-                if (ConsumeAuxiliaryTapeLoss() is { } term)
+                if (ConsumeCheckpointAuxiliary(out segmentCount) is { } term)
                 {
-                    RequireScalarAuxiliary(term);
+                    totalCount += segmentCount;
                     segmentAuxiliary = segmentGpuScope.Keep(CloneCheckpointBoundary(term, engine));
                 }
 
@@ -12961,7 +12976,8 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
             int capturedStart = startIdx;
             int capturedEnd = endIdx;
             var capturedFunctions = functions;
-            bool capturedHasAuxiliary = segmentAuxiliary is not null;
+            int? capturedAuxiliaryLength = segmentAuxiliary?.Length;
+            bool capturedHasAuxiliary = capturedAuxiliaryLength.HasValue;
             var auxiliaryGradient = new Tensor<T>?[1];
 
             AiDotNet.Tensors.Engines.Autodiff.BackwardFunction<T> backward = (gradOutput, inputs, output, savedState, eng, grads) =>
@@ -12983,7 +12999,11 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
                         {
                             for (int i = capturedStart; i < capturedEnd; i++)
                                 reOutput = capturedFunctions[i](reOutput);
-                            reAuxiliary = ConsumeAuxiliaryTapeLoss();
+                            reAuxiliary = ConsumeCheckpointAuxiliary(out double replayCount);
+                            if (reAuxiliary is not null && capturedHasAuxiliary &&
+                                (segmentCount != replayCount || reAuxiliary.Length != capturedAuxiliaryLength))
+                                throw new InvalidOperationException(
+                                    $"Checkpoint segment {capturedSeg} changed the size or count of its auxiliary term on replay.");
                         }
                         if ((reAuxiliary is not null) != capturedHasAuxiliary)
                             throw new InvalidOperationException(
@@ -13231,8 +13251,8 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
                 AiDotNet.Tensors.Engines.Autodiff.DifferentiableOps.RecordIfActive<T>(
                     $"Checkpoint_seg{seg}_auxiliary", segmentAuxiliary, new[] { segmentOutput }, auxiliaryBackward);
                 auxiliaryLoss = auxiliaryLoss is null
-                    ? Engine.Reshape(segmentAuxiliary, [1])
-                    : Engine.TensorAdd(auxiliaryLoss, Engine.Reshape(segmentAuxiliary, [1]));
+                    ? segmentAuxiliary
+                    : Engine.TensorAdd(auxiliaryLoss, segmentAuxiliary);
             }
             current = segmentOutput;
         }
@@ -13243,6 +13263,11 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
             RebuildCheckpointParameterMetadata(layerCount, segmentSize);
         }
 
+        if (auxiliaryLoss is not null)
+        {
+            auxiliaryLoss = FinalizeCheckpointAuxiliary(auxiliaryLoss, totalCount);
+            RequireScalarAuxiliary(auxiliaryLoss);
+        }
         return current;
     }
 
@@ -23162,6 +23187,32 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
     // Instance identity through object: the optimizer is interface-typed, and ReferenceEquals on an interface that a
     // struct could implement is always false for boxed copies (CodeQL cs/reference-equality-on-valuetypes).
     private static bool IsSameInstance(object? left, object? right) => ReferenceEquals(left, right);
+
+    /// <summary>Runs a stage with its own optimizer and restores both optimizer ownership and scheduling.</summary>
+    private protected void WithTemporaryTrainOptimizer(
+        Func<IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>> create, Action train)
+    {
+        // Swapping optimizers invalidates the compiled plan. Its moments live in the plan itself.
+        if (_fusedSession is { IsCommitted: true } || ObjectiveSessionCommitted)
+            throw new InvalidOperationException(
+                "Cannot switch optimizers after fused training has committed. Discarding the plan's optimizer " +
+                "moments would change the training trajectory. Run fine-tuning before the first fused training step.");
+
+        var previous = _baseTrainOptimizer;
+        bool explicitlyConfigured = _baseTrainOptimizerExplicitlyConfigured;
+        var learningRate = _baseTrainOptimizerLearningRate;
+        try
+        {
+            SetBaseTrainOptimizer(create());
+            train();
+        }
+        finally
+        {
+            SetBaseTrainOptimizer(previous);
+            _baseTrainOptimizerExplicitlyConfigured = explicitlyConfigured;
+            _baseTrainOptimizerLearningRate = learningRate;
+        }
+    }
 
     internal virtual void SetBaseTrainOptimizer(IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer)
     {

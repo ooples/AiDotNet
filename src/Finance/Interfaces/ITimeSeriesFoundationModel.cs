@@ -73,17 +73,6 @@ public interface ITimeSeriesFoundationModel<T> : IForecastingModel<T>
     /// </remarks>
     TimeSeriesFoundationModelTask CurrentTask { get; }
 
-    /// <summary>
-    /// Gets the size variant of this foundation model.
-    /// </summary>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> Foundation models come in different sizes (Tiny, Small, Base,
-    /// Large, etc.). Larger models are generally more accurate but require more memory
-    /// and computation time.
-    /// </para>
-    /// </remarks>
-    FoundationModelSize ModelSize { get; }
 
     /// <summary>
     /// Gets the maximum context length (number of input time steps) the model can process.
