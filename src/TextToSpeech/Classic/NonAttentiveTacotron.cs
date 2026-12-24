@@ -212,12 +212,16 @@ public partial class NonAttentiveTacotron<T> : TtsModelBase<T>, IAcousticModel<T
             _prenet.Add(new DropoutLayer<T>(o.PrenetDropout));
         }
         int upsampledWidth = encoderWidth + o.PositionalEmbeddingDim;
-        _decoderLstm1 = new LSTMCellLayer<T>(o.PrenetSizes[^1] + upsampledWidth, o.DecoderLstmDim, o.LstmCellClip);
-        _decoderLstm2 = new LSTMCellLayer<T>(o.DecoderLstmDim, o.DecoderLstmDim, o.LstmCellClip);
-        _frameProjection = new DenseLayer<T>(o.MelChannels * o.OutputsPerStep, identity);
+        // Table 6: the decoder LSTMs, the projection and the post-net start uniform in ±0.1.
+        var uniform = new AiDotNet.Initialization.UniformInitializationStrategy<T>(0.1);
+        _decoderLstm1 = TorchStart<T>.Recurrent(
+            new LSTMCellLayer<T>(o.PrenetSizes[^1] + upsampledWidth, o.DecoderLstmDim, o.LstmCellClip), uniform);
+        _decoderLstm2 = TorchStart<T>.Recurrent(new LSTMCellLayer<T>(o.DecoderLstmDim, o.DecoderLstmDim, o.LstmCellClip), uniform);
+        _frameProjection = new DenseLayer<T>(o.MelChannels * o.OutputsPerStep, identity, uniform);
         var postnetChannels = Enumerable.Repeat(o.PostnetDim, o.PostnetLayers - 1).Append(o.MelChannels).ToArray();
         _postnet = new ConvBatchNormStackLayer<T>(o.MelChannels, postnetChannels, o.PostnetKernelSize, useTanh: true,
             linearLast: true, o.PostnetDropout);
+        foreach (var convolution in _postnet.GetSubLayers().OfType<Conv1DLayer<T>>()) TorchStart<T>.Redraw(convolution, uniform);
 
         var encoder = new List<ILayer<T>> { _embedding };
         foreach (var (dropout, norm, conv) in _encoderConvs)
@@ -434,6 +438,17 @@ public partial class NonAttentiveTacotron<T> : TtsModelBase<T>, IAcousticModel<T
         => RequiredSupervision != TtsSupervision.None;
 
     /// <inheritdoc />
+    /// <remarks>The mel spectrogram of the paper's Table 6.</remarks>
+    private protected override Tensor<T> TargetMel(Tensor<T> audio, Tensor<T> magnitude, TacotronSpectrogram spectrogram)
+    {
+        // Table 6: 20 Hz to 12 kHz, log(x + 0.001).
+        double top = Math.Min(_options.MelMaxFrequency, SampleRate / 2.0);
+        var bands = new TacotronSpectrogram(SampleRate, TargetFftSize, HopSize, TargetWindowSize, MelChannels, _options.MelMinFrequency, top);
+        var mel = Engine.TensorMatMul(magnitude, Engine.TensorTranspose(AiDotNet.Audio.Features.EngineStft<T>.Table(bands.MelBasis)));
+        return Engine.TensorLog(Engine.TensorAddScalar(mel, NumOps.FromDouble(_options.MelLogOffset)));
+    }
+
+    /// <inheritdoc />
     protected override T TrainOnSample(TtsTrainingSample<T> sample)
     {
         ThrowIfDisposed();
@@ -480,6 +495,8 @@ public partial class NonAttentiveTacotron<T> : TtsModelBase<T>, IAcousticModel<T
         int melChannels = _options.MelChannels, melStride = targets.Mel.Shape[1];
         var melSource = targets.Mel.ToArray();
         var paddedValues = new T[steps * r * melChannels];
+        if (steps * r > frames)
+            SilentFrames(steps * r - frames, melChannels, _options.MelLogOffset).ToArray().CopyTo(paddedValues, frames * melChannels);
         for (int f = 0; f < frames; f++) Array.Copy(melSource, f * melStride, paddedValues, f * melChannels, melChannels);
         var padded = new Tensor<T>(paddedValues, new[] { steps * r, melChannels });
         double secondsPerFrame = (double)_options.HopSize / _options.SampleRate;

@@ -17,6 +17,7 @@ public partial class MGIE<T>
     /// instruction loss trains the language model to produce it; otherwise only the edit loss applies.
     /// </param>
     /// <returns>The total objective before the update.</returns>
+    /// <exception cref="InvalidOperationException">The language model training scope changed after construction.</exception>
     /// <remarks>
     /// <para>
     /// The objective is L_all = L_ins + 0.5 L_edit (Fu et al. 2024, Eq. 5). The MLLM reads the image, the instruction
@@ -40,6 +41,9 @@ public partial class MGIE<T>
         if (instructionTokenIds is null) throw new ArgumentNullException(nameof(instructionTokenIds));
         if (instructionTokenIds.Count == 0)
             throw new ArgumentException("An editing instruction needs at least one token.", nameof(instructionTokenIds));
+        if (_instructionEncoder.TrainableScope != _editOptions.TrainableLanguageModelScope)
+            throw new InvalidOperationException(
+                "TrainableLanguageModelScope is fixed when MGIE builds its encoder. Create a new model to change the scope.");
         var source = NormalizeImageLayout(sourceImage);
         var target = NormalizeImageLayout(editedImage);
         if (!source.Shape.ToArray().SequenceEqual(target.Shape.ToArray()))
@@ -84,7 +88,8 @@ public partial class MGIE<T>
         var noise = new Tensor<T>(targetLatent.Shape.ToArray());
         var noiseSpan = noise.AsWritableSpan();
         AiDotNet.Helpers.SeededNoiseTensors.WriteNextGaussian(noiseSpan, RandomGenerator);
-        var noisyTarget = AddTrainingNoise(targetLatent, noise, timesteps);
+        var noisyTarget = InstructionEditGuidance<T>.AddNoise(Engine, Scheduler, targetLatent, noise, timesteps);
+        var editTarget = new Tensor<T>(targetLatent.Shape.ToArray(), ComputeTrainingTargetBatch(targetLatent, noise.ToVector(), timesteps));
         var sourceBranches = SelectRows(sourceLatent, new Tensor<T>(sourceLatent.Shape.ToArray()), dropSource);
 
         int visualCount = _instructionEncoder.JointVisualTokenCount;
@@ -132,31 +137,12 @@ public partial class MGIE<T>
                 rows[row] = _unet.PredictNoise(Engine.TensorNarrow(input, 0, row, 1), timesteps[row],
                     Engine.TensorNarrow(context, 0, row, 1));
             var predicted = rows.Length == 1 ? rows[0] : Engine.TensorConcatenate(rows, axis: 0);
-            var difference = Engine.TensorSubtract(predicted, noise);
+            var difference = Engine.TensorSubtract(predicted, editTarget);
             var editLoss = Engine.TensorMultiplyScalar(
                 Engine.ReduceSum(Engine.TensorMultiply(difference, difference), null),
                 NumOps.FromDouble(_editOptions.EditLossWeight / difference.Length));
             return loss is null ? editLoss : Engine.TensorAdd(loss, editLoss);
         });
-    }
-
-    private Tensor<T> AddTrainingNoise(Tensor<T> clean, Tensor<T> noise, int[] timesteps)
-    {
-        if (Scheduler is NoiseSchedulerBase<T> scheduler)
-            return scheduler.AddNoiseBatched(clean, noise, timesteps);
-
-        int rowCount = timesteps.Length;
-        int perRow = clean.Length / rowCount;
-        var cleanRows = clean.Reshape([rowCount, perRow]);
-        var noiseRows = noise.Reshape([rowCount, perRow]);
-        var noisyRows = new Tensor<T>[rowCount];
-        for (int row = 0; row < rowCount; row++)
-        {
-            var cleanRow = Engine.TensorSlice(cleanRows, [row, 0], [1, perRow]).ToVector();
-            var noiseRow = Engine.TensorSlice(noiseRows, [row, 0], [1, perRow]).ToVector();
-            noisyRows[row] = Tensor<T>.FromVector(Scheduler.AddNoise(cleanRow, noiseRow, timesteps[row]), [1, perRow]);
-        }
-        return Engine.TensorConcatenate(noisyRows, 0).Reshape(clean.Shape.ToArray());
     }
 
     /// <summary>Row-wise choice between two equally shaped batches, keeping the tape connection of both.</summary>

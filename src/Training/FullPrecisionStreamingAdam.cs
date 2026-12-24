@@ -21,7 +21,8 @@ internal sealed class FullPrecisionStreamingAdam<T> : FullPrecisionStreamingOpti
     private readonly double _beta1;
     private readonly double _beta2;
     private readonly double _epsilon;
-    private readonly double _weightDecay;
+    private readonly double _configuredWeightDecay;
+    private double _weightDecay => ParameterWeightDecay(_configuredWeightDecay);
     private readonly Dictionary<Tensor<T>, bool> _keepsMomentsOnGpu =
         new(TensorReferenceComparer<Tensor<T>>.Instance);
     private readonly Dictionary<Tensor<float>, (Tensor<float> M, Tensor<float> V)> _gpuState =
@@ -38,7 +39,7 @@ internal sealed class FullPrecisionStreamingAdam<T> : FullPrecisionStreamingOpti
         _beta1 = beta1;
         _beta2 = beta2;
         _epsilon = epsilon;
-        _weightDecay = weightDecay;
+        _configuredWeightDecay = weightDecay;
     }
 
     public override void Apply(Tensor<T> param, Tensor<T> grad)

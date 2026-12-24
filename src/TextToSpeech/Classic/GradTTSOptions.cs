@@ -13,8 +13,21 @@ namespace AiDotNet.TextToSpeech.Classic;
 /// <para><b>For Beginners:</b> These options configure the GradTTS model. Default values follow the original paper settings.</para>
 /// </remarks>
 [Newtonsoft.Json.JsonConverter(typeof(ClassicFlowOptionsConverter))]
-public class GradTTSOptions : AcousticModelOptions
+public class GradTTSOptions : AcousticModelOptions, IMelHistory, AiDotNet.Models.ISavedOptionsUpgrade
 {
+    private bool _trainedOnOlderMel;
+
+    bool IMelHistory.TrainedOnOlderMel => _trainedOnOlderMel;
+
+    string? AiDotNet.Models.IPendingOptionsMigration.PendingMigrationKey => _trainedOnOlderMel ? MelHistory.OlderNote : null;
+
+    /// <summary>A file that does not name <see cref="MelMaxFrequency"/> was trained on the mel spectrogram of an older release.</summary>
+    void AiDotNet.Models.ISavedOptionsUpgrade.UpgradeSaved(ICollection<string> savedNames)
+    {
+        if (savedNames is null) throw new ArgumentNullException(nameof(savedNames));
+        _trainedOnOlderMel = !savedNames.Contains(nameof(MelMaxFrequency)) || savedNames.Contains(MelHistory.OlderNote);
+    }
+
     /// <summary>The text encoder's actual hidden width (192 in the released configuration).</summary>
     public override int EncoderDim { get => HiddenDim; set => HiddenDim = value; }
 
@@ -56,6 +69,9 @@ public class GradTTSOptions : AcousticModelOptions
         Temperature = other.Temperature;
         LengthScale = other.LengthScale;
         SamplingSeed = other.SamplingSeed;
+        MelMinFrequency = other.MelMinFrequency;
+        MelMaxFrequency = other.MelMaxFrequency;
+        _trainedOnOlderMel = other._trainedOnOlderMel;
         TextCleaner = other.TextCleaner;
         UsePronunciationDictionary = other.UsePronunciationDictionary;
         AddBlank = other.AddBlank;
@@ -128,6 +144,12 @@ public class GradTTSOptions : AcousticModelOptions
 
     /// <summary>Gets or sets the seed of the training draws and the inference sample, for repeatable runs.</summary>
     public int SamplingSeed { get; set; }
+
+    /// <summary>Gets or sets the lowest frequency of the mel bands, in Hz (0).</summary>
+    public double MelMinFrequency { get; set; }
+
+    /// <summary>Gets or sets the highest frequency of the mel bands, in Hz (8,000), at most half the sample rate.</summary>
+    public double MelMaxFrequency { get; set; } = 8000;
 
     /// <summary>How text is prepared before its characters are looked up (<see cref="TextCleaner.English"/>, as in the
     /// official training configuration).</summary>

@@ -2,6 +2,7 @@ using AiDotNet.Audio.Pitch;
 using AiDotNet.Interfaces;
 using AiDotNet.NeuralNetworks;
 using AiDotNet.NeuralNetworks.Layers;
+using AiDotNet.Tensors.Engines.Autodiff;
 
 namespace AiDotNet.TextToSpeech;
 
@@ -47,6 +48,10 @@ public abstract class VarianceAdaptorTtsModelBase<T> : TtsModelBase<T>
     /// unweighted; ProDiff sets all three to 0.1 (Huang et al. 2022 §4.5).
     /// </summary>
     protected virtual double VarianceLossWeight => 1.0;
+
+    /// <summary>Whether a step trains the phoneme encoder and the variance adaptor. When it does not, their losses still count
+    /// in the reported value but reach no weight.</summary>
+    private protected virtual bool TrainsEncoderAndAdaptor => true;
 
     /// <summary>
     /// The mel term of the objective for the expanded (length-regulated) hidden sequence: by default the decoder layers
@@ -245,12 +250,30 @@ public abstract class VarianceAdaptorTtsModelBase<T> : TtsModelBase<T>
 
         Tensor<T> Objective(Tensor<T> tokens, Tensor<T> mel)
         {
+            if (!TrainsEncoderAndAdaptor)
+            {
+                Tensor<T> expanded, fixedLoss;
+                Tensor<T>? decoderCondition;
+                using (new NoGradScope<T>())
+                {
+                    var frozen = EncodeForTraining(tokens, sample, mel, durations);
+                    var frozenAdapted = VarianceAdaptor.Adapt(frozen.Hidden, adaptorTargets);
+                    expanded = DetachTensor(frozenAdapted.Expanded);
+                    decoderCondition = frozen.DecoderCondition is null ? null : DetachTensor(frozen.DecoderCondition);
+                    fixedLoss = DetachTensor(VarianceObjective(frozenAdapted, frozen.AuxiliaryLoss));
+                }
+                return Engine.TensorAdd(MelObjective(expanded, decoderCondition, mel), fixedLoss);
+            }
+
             var conditioned = EncodeForTraining(tokens, sample, mel, durations);
             var adapted = VarianceAdaptor.Adapt(conditioned.Hidden, adaptorTargets);
+            return Engine.TensorAdd(MelObjective(adapted.Expanded, conditioned.DecoderCondition, mel),
+                VarianceObjective(adapted, conditioned.AuxiliaryLoss));
+        }
 
-            var loss = MelObjective(adapted.Expanded, conditioned.DecoderCondition, mel);
-            if (conditioned.AuxiliaryLoss is not null)
-                loss = Engine.TensorAdd(loss, conditioned.AuxiliaryLoss);
+        // The duration, pitch and energy losses, and the model's auxiliary loss if it has one.
+        Tensor<T> VarianceObjective(VarianceAdaptation<T> adapted, Tensor<T>? auxiliary)
+        {
             var variance = MeanSquaredError(adapted.LogDuration, logDurationTarget);
             if (adapted.PitchSpectrogram is not null && adapted.PitchStatistics is not null && pitchTarget is not null && statisticsTarget is not null)
             {
@@ -259,9 +282,10 @@ public abstract class VarianceAdaptorTtsModelBase<T> : TtsModelBase<T>
             }
             if (adapted.Energy is not null && energyTarget is not null)
                 variance = Engine.TensorAdd(variance, MeanSquaredError(adapted.Energy, energyTarget));
-            return Engine.TensorAdd(loss, VarianceLossWeight == 1.0
+            var weighted = VarianceLossWeight == 1.0
                 ? variance
-                : Engine.TensorMultiplyScalar(variance, NumOps.FromDouble(VarianceLossWeight)));
+                : Engine.TensorMultiplyScalar(variance, NumOps.FromDouble(VarianceLossWeight));
+            return auxiliary is null ? weighted : Engine.TensorAdd(auxiliary, weighted);
         }
 
         return (sample.Tokens, targets.Mel, Objective);

@@ -1,3 +1,7 @@
+using AiDotNet.Tensors.LinearAlgebra;
+using AiDotNet.Attributes;
+using System.Collections.Generic;
+using System;
 using AiDotNet.Enums;
 using AiDotNet.NeuralNetworks.Options;
 using AiDotNet.Interfaces;
@@ -149,11 +153,7 @@ public class GenerativeAdversarialNetworkTests
     public async Task DCGAN_Constructor_WithValidParameters_InitializesCorrectly()
     {
         // Arrange & Act
-        var dcgan = new DCGAN<double>(
-            latentSize: 100,
-            imageChannels: 3,
-            imageHeight: 64,
-            imageWidth: 64);
+        var dcgan = new DCGAN<double>();
 
         // Assert
         Assert.NotNull(dcgan);
@@ -165,7 +165,7 @@ public class GenerativeAdversarialNetworkTests
     public async Task DCGAN_Constructor_WithCustomFeatureMaps_InitializesCorrectly()
     {
         // Arrange & Act
-        var dcgan = new DCGAN<double>(latentSize: 128, imageChannels: 1, imageHeight: 32, imageWidth: 32, options: new DCGANOptions { GeneratorChannels = 128, DiscriminatorChannels = 128 });
+        var dcgan = new DCGAN<double>(new DCGANOptions { LatentSize = 128, ImageChannels = 1, ImageHeight = 32, ImageWidth = 32, GeneratorChannels = 32, DiscriminatorChannels = 16 });
 
         // Assert
         Assert.NotNull(dcgan);
@@ -177,7 +177,7 @@ public class GenerativeAdversarialNetworkTests
     public async Task DCGAN_GenerateRandomNoiseTensor_ReturnsCorrectShape()
     {
         // Arrange
-        var dcgan = new DCGAN<double>(100, 3, 32, 32);
+        var dcgan = new DCGAN<double>(new DCGANOptions { ImageHeight = 32, ImageWidth = 32 });
 
         // Act
         var noise = dcgan.GenerateRandomNoiseTensor(8, 100);
@@ -192,7 +192,7 @@ public class GenerativeAdversarialNetworkTests
     public async Task DCGAN_GetModelMetadata_ReturnsValidMetadata()
     {
         // Arrange
-        var dcgan = new DCGAN<double>(100, 3, 32, 32);
+        var dcgan = new DCGAN<double>(new DCGANOptions { ImageHeight = 32, ImageWidth = 32 });
 
         // Act
         var metadata = dcgan.GetModelMetadata();
@@ -734,7 +734,7 @@ public class GenerativeAdversarialNetworkTests
         var discBArch = CreateThreeDimensionalDiscriminatorArchitecture();
 
         // Act
-        var cyclegan = new CycleGAN<double>(generatorAtoB: genAtoBArch, generatorBtoA: genBtoAArch, discriminatorA: discAArch, discriminatorB: discBArch, inputType: InputType.ThreeDimensional, options: new CycleGANOptions { CycleConsistencyLambda = 15.0, IdentityLambda = 7.5 });
+        var cyclegan = new CycleGAN<double>(generatorAtoB: genAtoBArch, generatorBtoA: genBtoAArch, discriminatorA: discAArch, discriminatorB: discBArch, inputType: InputType.ThreeDimensional, options: new CycleGANOptions { CycleWeightA = 15.0, CycleWeightB = 12.0, IdentityWeight = 0.25 });
 
         // Assert
         Assert.NotNull(cyclegan);
@@ -875,21 +875,7 @@ public class GenerativeAdversarialNetworkTests
     public async Task BigGAN_Constructor_WithValidParameters_InitializesCorrectly()
     {
         // Arrange
-        var genArch = CreateThreeDimensionalGeneratorArchitecture();
-        var discArch = CreateThreeDimensionalDiscriminatorArchitecture();
-
-        // Act - use OneDimensional input type to avoid height/width validation in base class
-        var biggan = new BigGAN<double>(
-            generatorArchitecture: genArch,
-            discriminatorArchitecture: discArch,
-            options: new BigGANOptions
-            {
-                LatentSize = 128,
-                NumClasses = 100,
-                ImageChannels = 3,
-                ImageHeight = 32,
-                ImageWidth = 32,
-            });
+        var biggan = new BigGAN<double>(new BigGANOptions { LatentSize = 128, NumClasses = 100, ImageHeight = 32, ImageWidth = 32, GeneratorChannels = 8, DiscriminatorChannels = 8 });
 
         // Assert
         Assert.NotNull(biggan);
@@ -901,9 +887,7 @@ public class GenerativeAdversarialNetworkTests
     public async Task BigGAN_GetModelMetadata_ReturnsValidMetadata()
     {
         // Arrange
-        var genArch = CreateThreeDimensionalGeneratorArchitecture();
-        var discArch = CreateThreeDimensionalDiscriminatorArchitecture();
-        var biggan = new BigGAN<double>(genArch, discArch, new BigGANOptions { LatentSize = 128, NumClasses = 100, ClassEmbeddingDim = 128, ImageChannels = 3, ImageHeight = 32, ImageWidth = 32 });
+        var biggan = new BigGAN<double>(new BigGANOptions { LatentSize = 128, NumClasses = 100, ImageHeight = 32, ImageWidth = 32, GeneratorChannels = 8, DiscriminatorChannels = 8 });
 
         // Act
         var metadata = biggan.GetModelMetadata();
@@ -920,14 +904,7 @@ public class GenerativeAdversarialNetworkTests
     public async Task ProgressiveGAN_Constructor_WithValidParameters_InitializesCorrectly()
     {
         // Arrange
-        var genArch = CreateThreeDimensionalGeneratorArchitecture();
-        var discArch = CreateThreeDimensionalDiscriminatorArchitecture();
-
-        // Act
-        var proggan = new ProgressiveGAN<double>(
-            generatorArchitecture: genArch,
-            discriminatorArchitecture: discArch,
-            options: new ProgressiveGANOptions { LatentSize = 512, ImageChannels = 3 });
+        var proggan = new ProgressiveGAN<double>(new ProgressiveGANOptions { MaxResolutionLevel = 3, GeneratorChannels = 16, DiscriminatorChannels = 16 });
 
         // Assert
         Assert.NotNull(proggan);
@@ -939,9 +916,7 @@ public class GenerativeAdversarialNetworkTests
     public async Task ProgressiveGAN_GetModelMetadata_ReturnsValidMetadata()
     {
         // Arrange
-        var genArch = CreateThreeDimensionalGeneratorArchitecture();
-        var discArch = CreateThreeDimensionalDiscriminatorArchitecture();
-        var proggan = new ProgressiveGAN<double>(genArch, discArch, new ProgressiveGANOptions { LatentSize = 512, ImageChannels = 3 });
+        var proggan = new ProgressiveGAN<double>(new ProgressiveGANOptions { MaxResolutionLevel = 3, GeneratorChannels = 16, DiscriminatorChannels = 16 });
 
         // Act
         var metadata = proggan.GetModelMetadata();
@@ -1008,7 +983,7 @@ public class GenerativeAdversarialNetworkTests
     public async Task DCGAN_WithFloatType_InitializesCorrectly()
     {
         // Arrange & Act
-        var dcgan = new DCGAN<float>(100, 3, 32, 32);
+        var dcgan = new DCGAN<float>(new DCGANOptions { ImageHeight = 32, ImageWidth = 32 });
 
         // Assert
         Assert.NotNull(dcgan);
@@ -1157,4 +1132,70 @@ public class GenerativeAdversarialNetworkTests
     }
 
     #endregion
+
+    [Theory]
+    [InlineData(0.0)]
+    [InlineData(-1.0)]
+    public void ClipHelpers_WithZeroOrLess_ReturnTheGradientsUnchanged(double maxNorm)
+    {
+        using var network = new ClippingNetwork(maxNorm);
+        Assert.Equal(new[] { 3.0, 4.0 }, network.Clip(Gradient()).ToArray());
+        Assert.Equal(new[] { 3.0, 4.0 }, network.Clip(new Vector<double>(new[] { 3.0, 4.0 })).ToArray());
+        Assert.Equal(new[] { 3.0, 4.0 }, network.ClipAll(Gradient()).ToArray());
+    }
+
+    [Fact]
+    public void ClipHelpers_WithAMaximum_ScaleTheGradientsToIt()
+    {
+        using var network = new ClippingNetwork(1.0);
+        foreach (var clipped in new[]
+        {
+            network.Clip(Gradient()).ToArray(), network.Clip(new Vector<double>(new[] { 3.0, 4.0 })).ToArray(),
+            network.ClipAll(Gradient()).ToArray(),
+        })
+        {
+            Assert.Equal(0.6, clipped[0], 12);
+            Assert.Equal(0.8, clipped[1], 12);
+        }
+    }
+
+    [Theory]
+    [InlineData(double.NaN)]
+    [InlineData(double.PositiveInfinity)]
+    [InlineData(double.NegativeInfinity)]
+    public void ClipHelpers_WithoutAFiniteMaximum_Throw(double maxNorm)
+    {
+        using var network = new ClippingNetwork(maxNorm);
+        Assert.Contains("MaxGradNorm", Assert.Throws<ArgumentException>(() => network.Clip(Gradient())).Message);
+        Assert.Contains("MaxGradNorm", Assert.Throws<ArgumentException>(() => network.Clip(new Vector<double>(new[] { 3.0, 4.0 }))).Message);
+        Assert.Contains("MaxGradNorm", Assert.Throws<ArgumentException>(() => network.ClipAll(Gradient())).Message);
+    }
+
+    // Norm 5.
+    private static Tensor<double> Gradient() => new(new[] { 2 }, new Vector<double>(new[] { 3.0, 4.0 }));
+
+    // Opens the protected helpers. It has no layers, so an input comes back as it is.
+    [TensorLayout(TensorAxis.Batch, TensorAxis.Features, BatchOptional = true, Direction = TensorLayoutDirection.Input)]
+    [TensorLayout(TensorAxis.Batch, TensorAxis.Features, BatchOptional = true, Direction = TensorLayoutDirection.Output)]
+    private sealed class ClippingNetwork : NeuralNetworkBase<double>
+    {
+        internal ClippingNetwork(double maxGradNorm) : base(new NeuralNetworkArchitecture<double>(
+            inputType: InputType.OneDimensional, taskType: NeuralNetworkTaskType.Regression, inputSize: 2, outputSize: 2),
+            new MeanSquaredErrorLoss<double>(), maxGradNorm) { }
+
+        internal Tensor<double> Clip(Tensor<double> gradient) => ClipGradient(gradient);
+
+        internal Vector<double> Clip(Vector<double> gradient) => ClipGradient(gradient);
+
+        internal Tensor<double> ClipAll(Tensor<double> gradient)
+        {
+            var gradients = new List<Tensor<double>> { gradient };
+            ClipGradients(gradients);
+            return gradients[0];
+        }
+
+        protected override void InitializeLayers() { }
+
+        public override AiDotNet.Models.ModelMetadata<double> GetModelMetadata() => new() { Name = nameof(ClippingNetwork) };
+    }
 }

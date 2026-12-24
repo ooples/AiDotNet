@@ -110,8 +110,8 @@ public partial class Gemma3<T> : VisionLanguageModelBase<T>, IInstructionTunedVL
             this,
             new AdamWOptimizerOptions<T, Tensor<T>, Tensor<T>>
             {
-                InitialLearningRate = _options.LearningRate,
-                WeightDecay = _options.WeightDecay,
+                InitialLearningRate = PaperOptimizerFactory.LearningRateFor(this, _options),
+                WeightDecay = PaperOptimizerFactory.WeightDecayFor(this, _options),
             });
         base.ImageSize = _options.ImageSize;
         base.ImageChannels = 3;

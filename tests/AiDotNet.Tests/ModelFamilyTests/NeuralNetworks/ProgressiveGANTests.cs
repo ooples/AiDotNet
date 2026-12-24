@@ -19,5 +19,8 @@ public class ProgressiveGANTests : GANModelTestBase<float>
     protected override int[] OutputShape => [1, 8, 8];
 
     protected override INeuralNetworkModel<float> CreateNetwork()
-        => new ProgressiveGAN<float>(latentSize: 16, imageChannels: 1, options: new ProgressiveGANOptions { MaxResolutionLevel = 1, GeneratorChannels = 8 });
+        => new ProgressiveGAN<float>(new ProgressiveGANOptions
+        {
+            LatentSize = 16, ImageChannels = 1, MaxResolutionLevel = 1, StartResolutionLevel = 1, GeneratorChannels = 8, DiscriminatorChannels = 8,
+        });
 }
