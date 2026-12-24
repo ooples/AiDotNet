@@ -158,6 +158,22 @@ public partial class ARIMAModel<T> : TimeSeriesModelBase<T>, IRegressionErrorMod
         ArimaEstimation.ToDoubles(_maCoefficients), _seasonalMaCoefficients,
         NumOps.ToDouble(_constant), _fitPeriod, _multiplicativeRecursion);
 
+    /// <inheritdoc/>
+    protected override void RegisterState(AiDotNet.Models.ModelStateRegistry<T> state)
+    {
+        base.RegisterState(state);
+        // A file saved before the flag existed must not inherit a previous fit's threshold.
+        state.ResetWhenAbsent("ARIMAModel._hasAnomalyThreshold", () => _hasAnomalyThreshold = false);
+    }
+
+    /// <inheritdoc/>
+    public override void Reset()
+    {
+        base.Reset();
+        _hasAnomalyThreshold = false;
+        _anomalyThreshold = _residualMean = _residualStdDev = NumOps.Zero;
+    }
+
     /// <summary>Writes the state-format marker after the base payload.</summary>
     protected override void SerializeCore(BinaryWriter writer)
     {
@@ -173,7 +189,6 @@ public partial class ARIMAModel<T> : TimeSeriesModelBase<T>, IRegressionErrorMod
     /// <exception cref="InvalidDataException">The payload is not in the current state format.</exception>
     protected override void DeserializeCore(BinaryReader reader)
     {
-        _hasAnomalyThreshold = false;
         int format = 0;
         if (reader.BaseStream.Length - reader.BaseStream.Position >= 2 * sizeof(int) && reader.ReadInt32() == StateFormatMarker)
         {
@@ -419,7 +434,6 @@ public partial class ARIMAModel<T> : TimeSeriesModelBase<T>, IRegressionErrorMod
         _constant = NumOps.FromDouble(intercept);
 
         // Step 4: If anomaly detection is enabled, compute threshold from the one-step innovations
-        _hasAnomalyThreshold = false;
         if (_arimaOptions.EnableAnomalyDetection)
         {
             int warmup = fit.ArLags.Length == 0 ? 0 : fit.ArLags.Max();
