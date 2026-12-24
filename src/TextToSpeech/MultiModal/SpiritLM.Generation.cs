@@ -1,5 +1,4 @@
 using AiDotNet.NeuralNetworks;
-using AiDotNet.Tensors.Engines.Autodiff;
 using AiDotNet.TextToSpeech.FrontEnd;
 using AiDotNet.TextToSpeech.Latest;
 
@@ -7,26 +6,6 @@ namespace AiDotNet.TextToSpeech.MultiModal;
 
 public partial class SpiritLM<T>
 {
-    private TResult Inference<TResult>(Func<TResult> run)
-    {
-        ThrowIfDisposed();
-        bool wasTraining = IsTrainingMode;
-        var outer = _samplingRandom;
-        SetTrainingMode(false);
-        // Each call samples from a generator seeded afresh, so a call depends on its input and the seed only.
-        _samplingRandom = AiDotNet.Tensors.Helpers.RandomHelper.CreateSeededRandom(SeedValue);
-        try
-        {
-            using var _ = new NoGradScope<T>();
-            return run();
-        }
-        finally
-        {
-            _samplingRandom = outer;
-            SetTrainingMode(wasTraining);
-        }
-    }
-
     /// <summary>
     /// The prompt of interleaved inputs (the release's <c>_build_prompt</c>): each run of a modality opened by its marker,
     /// speech as its token string, and the output modality's marker when the last input differs.
@@ -36,7 +15,7 @@ public partial class SpiritLM<T>
     public string Prompt(IReadOnlyList<SpiritLmContent<T>> inputs, SpiritLmModality output)
     {
         if (inputs is null) throw new ArgumentNullException(nameof(inputs));
-        throw UnavailableTextStep.Error("Writing a SpiritLM prompt of text and speech tokens", UseAnotherModel);
+        throw PromptUnavailable();
     }
 
     private Tensor<T> Row(Tensor<T> logits)
@@ -88,41 +67,26 @@ public partial class SpiritLM<T>
         _ => lastInputIsSpeech ? _options.MaxNewSpeechTokensFromSpeech : _options.MaxNewSpeechTokensFromText,
     };
 
-    /// <summary>
-    /// Generates <paramref name="output"/> after interleaved text and speech (the release's <c>Spiritlm.generate</c>): the
-    /// prompt built, the other modality's tokens forbidden unless the output is arbitrary, and the result decoded — text as
-    /// it is, speech voiced. An arbitrary generation is split into its text and speech runs; a speech run continuing the
-    /// prompt's last speech is voiced with that speech as context and the context's share of the audio cut, and speech runs
-    /// of fewer than 25 units are dropped, as the release does.
-    /// </summary>
+    /// <summary>Generation from interleaved inputs requires SpiritLM's unavailable prompt builder.</summary>
     /// <exception cref="NotSupportedException">Always, once the arguments are valid: generation needs speech-token steps that
     /// are not available in this version.</exception>
     public IReadOnlyList<SpiritLmContent<T>> Generate(IReadOnlyList<SpiritLmContent<T>> inputs, SpiritLmModality output)
     {
         ThrowIfDisposed();
         if (inputs is null || inputs.Count == 0) throw new ArgumentException("Give at least one input.", nameof(inputs));
-        string prompt = Prompt(inputs, output);
-        return Inference(() => GenerateFrom(prompt, output, MaxNewTokens(output, inputs[inputs.Count - 1].IsSpeech)));
+        throw PromptUnavailable();
     }
 
-    /// <summary>Generates after a prompt already written as a string (<c>[Text]…</c>, <c>[Speech][Hu…]…</c>).</summary>
+    /// <summary>Generates after a prompt already written as a string.</summary>
+    /// <exception cref="NotSupportedException">SpiritLM output restrictions and splitting are unavailable.</exception>
     public IReadOnlyList<SpiritLmContent<T>> Generate(string prompt, SpiritLmModality output, int maxNewTokens)
     {
         ThrowIfDisposed();
         if (prompt is null) throw new ArgumentNullException(nameof(prompt));
         if (maxNewTokens <= 0) throw new ArgumentOutOfRangeException(nameof(maxNewTokens));
-        return Inference(() => GenerateFrom(prompt, output, maxNewTokens));
-    }
-
-    private IReadOnlyList<SpiritLmContent<T>> GenerateFrom(string prompt, SpiritLmModality output, int maxNewTokens)
-    {
         if (output == SpiritLmModality.Arbitrary)
             throw UnavailableTextStep.Error("Splitting SpiritLM's output into text and speech", UseAnotherModel);
-        var ids = GenerateIds(Encode(prompt), Forbidden(output), maxNewTokens, SamplingRandom());
-        string fresh = Decode(ids).Trim();
-        return output == SpiritLmModality.Text
-            ? new[] { SpiritLmContent<T>.FromText(fresh) }
-            : new[] { new SpiritLmContent<T> { SpeechTokens = fresh, Audio = Speak(fresh) } };
+        throw UnavailableTextStep.Error("Restricting SpiritLM's output to text or speech", UseAnotherModel);
     }
 
     // ---------------------------------------------------------------- TTS
@@ -148,16 +112,14 @@ public partial class SpiritLM<T>
         return IndexTtsOps.Ids<T>(ids);
     }
 
-    private int[] TokenIds(Tensor<T> tensor, string name)
+    private void ValidateTokenIds(Tensor<T> tensor, string name)
     {
-        var ids = new int[tensor.Length];
         var values = ConversionsHelper.ToDoubles<T>(tensor.ToArray());
-        for (int i = 0; i < ids.Length; i++)
+        foreach (double value in values)
         {
-            ids[i] = (int)Math.Round(values[i]);
-            if (ids[i] < 0 || ids[i] >= _options.VocabSize) throw new ArgumentOutOfRangeException(name, $"Token ids lie in [0, {_options.VocabSize}).");
+            int id = (int)Math.Round(value);
+            if (id < 0 || id >= _options.VocabSize) throw new ArgumentOutOfRangeException(name, $"Token ids lie in [0, {_options.VocabSize}).");
         }
-        return ids;
     }
 
     /// <inheritdoc />
@@ -168,9 +130,8 @@ public partial class SpiritLM<T>
         ThrowIfDisposed();
         if (IsOnnxMode && OnnxModel is not null) return OnnxModel.Run(input);
         if (!HasPaperLayers) return base.PredictCore(input);
-        string text = Decode(TokenIds(input, nameof(input)));
-        var result = Generate(new[] { SpiritLmContent<T>.FromText(text) }, SpiritLmModality.Speech);
-        return result[0].Audio ?? new Tensor<T>(new[] { 0 });
+        ValidateTokenIds(input, nameof(input));
+        throw PromptUnavailable();
     }
 
     /// <inheritdoc />

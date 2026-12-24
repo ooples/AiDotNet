@@ -115,7 +115,6 @@ public partial class SpiritLM<T> : TtsModelBase<T>
     private readonly List<LayerBase<T>> _styleLayers = new();
     private readonly List<LayerBase<T>> _vocoderLayers = new();
     private readonly List<LayerBase<T>> _discriminatorLayers = new();
-    private Random? _samplingRandom;
 
     private static readonly INumericOperations<T> Ops = MathHelper.GetNumericOperations<T>();
 
@@ -303,23 +302,9 @@ public partial class SpiritLM<T> : TtsModelBase<T>
     /// <summary>The token ids of <paramref name="text"/> (no <c>&lt;s&gt;</c>).</summary>
     public int[] TokenizeText(string text) => Encode(text, addBos: false);
 
-    private int Piece(string piece)
-    {
-        int id = Tokenizer.PieceToId(piece);
-        if (id == Tokenizer.UnknownId) throw new InvalidOperationException($"The tokenizer has no piece '{piece}'.");
-        return id;
-    }
-
-    /// <summary>The ids the release forbids when generating <paramref name="modality"/> (<c>get_forbidden_tokens</c>): the
-    /// markers, and every id below <c>[Text]</c> for speech, or every speech token (with pitch and style for Expressive)
-    /// for text.</summary>
-    internal HashSet<int> Forbidden(SpiritLmModality modality)
-    {
-        if (modality == SpiritLmModality.Arbitrary) return new HashSet<int>();
-        throw UnavailableTextStep.Error("Restricting SpiritLM's output to text or speech", UseAnotherModel);
-    }
-
-    private const string TextMarker = "[Text]", SpeechMarker = "[Speech]";
+    private const string TextMarker = "[Text]";
+    private static NotSupportedException PromptUnavailable() =>
+        UnavailableTextStep.Error("Writing a SpiritLM prompt of text and speech tokens", UseAnotherModel);
     private const string UseAnotherModel = "Use another text-to-speech model, such as MeloTTS or Chatterbox.";
     private const string TrainOnOwnSequence = "Write the token sequence yourself and pass it to TrainSequence.";
 
@@ -388,11 +373,7 @@ public partial class SpiritLM<T> : TtsModelBase<T>
     /// <summary>The speech-token string of 16 kHz audio (the release's <c>encode_string</c>).</summary>
     /// <exception cref="NotSupportedException">Always, once the arguments are valid: writing speech-token strings is not
     /// available in this version.</exception>
-    public string SpeechString(Tensor<T> recording)
-    {
-        if (recording is null) throw new ArgumentNullException(nameof(recording));
-        throw UnavailableTextStep.Error("Writing SpiritLM speech units as speech tokens", TrainOnOwnSequence);
-    }
+    public string SpeechString(Tensor<T> recording) => throw SpeechTokensUnavailable(recording);
 
     /// <summary>
     /// The speech of a token string (the release's <c>decode</c>): its HuBERT units, with the pitch and style each carries,
@@ -405,17 +386,6 @@ public partial class SpiritLM<T> : TtsModelBase<T>
     {
         ThrowIfDisposed();
         if (speechTokens is null) throw new ArgumentNullException(nameof(speechTokens));
-        var (hubert, pitch, style) = UnitsOf(speechTokens);
-        if (hubert.Length == 0) return new Tensor<T>(new[] { 0 });
-        if (IsExpressive && (pitch is null || style is null))
-            throw new ArgumentException("SpiritLM Expressive's vocoder reads pitch and style tokens; the string has none.", nameof(speechTokens));
-        using var _ = new NoGradScope<T>();
-        return Vocoder.Forward(hubert, durationPrediction: true, speaker ?? _options.Speaker,
-            IsExpressive || _options.VocoderStyles == 0 ? null : _options.VocoderStyle, IsExpressive ? pitch : null, IsExpressive ? style : null);
-    }
-
-    private static (int[] Hubert, int[]? Pitch, int[]? Style) UnitsOf(string speechTokens) =>
         throw UnavailableTextStep.Error($"Reading the {speechTokens.Length}-character SpiritLM speech-token string as speech units", UseAnotherModel);
-
-    private Random SamplingRandom() => _samplingRandom ?? AiDotNet.Tensors.Helpers.RandomHelper.CreateSeededRandom(SeedValue);
+    }
 }

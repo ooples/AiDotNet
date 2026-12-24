@@ -88,6 +88,14 @@ internal static class SpiritLmFixture
         var ops = MathHelper.GetNumericOperations<T>();
         long Fingerprint(Tensor<T> values) => ModelFamilyTests.Base.OptionSensitivityHarness.Fingerprint(values.Select(ops.ToDouble));
         using var scope = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
+        if (option is "VocoderLearningRate" or "VocoderLearningRateDecay" or "VocoderUpdatesPerEpoch")
+        {
+            // Probe the trained generator directly with fixed, frame-aligned HuBERT, pitch and style IDs.
+            model.SetTrainingMode(false);
+            int[] units = { 1, 2, 3, 4 };
+            var conditioning = new int[units.Length];
+            return Fingerprint(model.Vocoder.SynthesizeFrameCodes(units, 0, null, conditioning, conditioning));
+        }
         if (option == "VocoderSegmentSize")
             return Fingerprint(model.VocoderTrainingSegment(Tones<T>(1.0), Enumerable.Range(0, 25).Select(i => i % Units).ToArray(),
                 null, null, new Random(1337)).Recording);
@@ -95,8 +103,12 @@ internal static class SpiritLmFixture
             return Fingerprint(model.UnitExtractor.Network.Forward(Tones<T>(0.25), model.UnitExtractor.Layer)[model.UnitExtractor.Layer]);
         if (option == "StyleEncoderHeads")
             return Fingerprint(model.StyleEncoder.Logits(Tones<double>(0.25).ToArray()));
-        if (option == "SpeechPropHeads")
+        if (option is "SpeechPropHeads" or "SpeechPropLearningRate" or "DropoutRate")
+        {
+            // Both style classification and SONAR fine-tuning update the SpeechProp encoder.
+            model.SetTrainingMode(false);
             return Fingerprint(model.SpeechPropStyleFeatures(Tones<T>(0.25)));
+        }
         if (option == "SonarHeads")
             return Fingerprint(model.SonarEmbedding("the cat sat", "eng_Latn"));
         if (option is "MaxNewTextTokens" or "MaxNewSpeechTokensFromSpeech" or "MaxTextLength")

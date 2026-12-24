@@ -77,9 +77,15 @@ public class SpiritLmTaskTests
     public async Task ClonesKeepThePitchCodebook()
     {
         await Task.Yield();
-        var model = SpiritLmFixture.Tts<double>(SpiritLmFixture.Options(expressive: true));
+        using var model = SpiritLmFixture.Tts<double>(SpiritLmFixture.Options(expressive: true));
         var speech = SpiritLmFixture.Tones<double>(1.0);
-        var clone = (SpiritLM<double>)model.Clone();
+        var codebook = model.PitchQuantizer.Codebook;
+        codebook[0, 0] = 1.25;
+        codebook[1, 1] = -0.75;
+        using var clone = (SpiritLM<double>)model.Clone();
+        Assert.NotSame(codebook, clone.PitchQuantizer.Codebook);
+        Assert.Equal(1.25, clone.PitchQuantizer.Codebook[0, 0]);
+        Assert.Equal(-0.75, clone.PitchQuantizer.Codebook[1, 1]);
         Assert.Equal(model.SpeechUnits(speech).Pitch, clone.SpeechUnits(speech).Pitch);
     }
 

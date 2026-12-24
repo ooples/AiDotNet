@@ -58,64 +58,29 @@ public partial class SpiritLM<T>
     /// <summary>A text-only training sequence (§3.1): <c>[Text]{text}</c>.</summary>
     public string TextSequence(string text) => TextMarker + (text ?? throw new ArgumentNullException(nameof(text)));
 
-    /// <summary>A speech-only training sequence (§3.1): <c>[Speech]{speech tokens}</c>.</summary>
-    public string SpeechSequence(Tensor<T> recording) => SpeechMarker + SpeechString(recording);
-
-    /// <summary>The time-stamped speech tokens of a recording.</summary>
-    internal List<(string Token, double Time)> TimedSpeechTokens(Tensor<T> recording)
+    private static NotSupportedException SpeechTokensUnavailable(Tensor<T> recording)
     {
         if (recording is null) throw new ArgumentNullException(nameof(recording));
-        throw UnavailableTextStep.Error("Writing SpiritLM speech units as speech tokens", TrainOnOwnSequence);
+        return UnavailableTextStep.Error("Writing SpiritLM speech units as speech tokens", TrainOnOwnSequence);
     }
 
-    /// <summary>
-    /// An interleaved training sequence (§3.1, App. A): the transcript cut at word boundaries into spans that alternate
-    /// between modalities, starting with either, text spans of <see cref="SpiritLMOptions.MinTextSpanWords"/>–
-    /// <see cref="SpiritLMOptions.MaxTextSpanWords"/> words and speech spans of
-    /// <see cref="SpiritLMOptions.MinSpeechSpanWords"/>–<see cref="SpiritLMOptions.MaxSpeechSpanWords"/>; a speech span is
-    /// the recording's speech tokens timed from its first word's start to its last word's end, each run opened by its marker:
-    /// <c>[Text]the cat [Speech][Hu3][Hu7]…[Text]the mat</c>.
-    /// </summary>
+    /// <summary>Speech-only training sequences require the unavailable speech-token writer.</summary>
+    public string SpeechSequence(Tensor<T> recording) => throw SpeechTokensUnavailable(recording);
+
+    /// <summary>Word-aligned interleaving requires the unavailable speech-token writer.</summary>
     public string InterleavedSequence(Tensor<T> recording, IReadOnlyList<SpiritLmWord> words, Random random)
     {
         if (words is null || words.Count == 0) throw new ArgumentException("The transcript has no words.", nameof(words));
         if (random is null) throw new ArgumentNullException(nameof(random));
-        var timed = TimedSpeechTokens(recording);
-        var o = _options;
-        var sb = new System.Text.StringBuilder();
-        bool speech = random.Next(2) == 1;
-        for (int at = 0; at < words.Count; speech = !speech)
-        {
-            int span = speech ? random.Next(o.MinSpeechSpanWords, o.MaxSpeechSpanWords + 1) : random.Next(o.MinTextSpanWords, o.MaxTextSpanWords + 1);
-            int end = Math.Min(words.Count, at + span);
-            if (speech)
-            {
-                double from = words[at].Start, to = words[end - 1].End;
-                sb.Append(SpeechMarker);
-                foreach (var (token, time) in timed)
-                    if (time >= from && time < to) sb.Append(token);
-            }
-            else
-            {
-                sb.Append(TextMarker);
-                sb.Append(string.Join(" ", words.Skip(at).Take(end - at).Select(w => w.Text)));
-                if (end < words.Count) sb.Append(' ');
-            }
-            at = end;
-        }
-        return sb.ToString();
+        throw SpeechTokensUnavailable(recording);
     }
 
-    /// <summary>The TTS step's sequence: the text, then its speech, <c>[Text]{text}[Speech]{speech tokens}</c> — the
-    /// interleaving of an aligned pair with one switch.</summary>
-    internal string TtsSequence(TtsTrainingSample<T> sample)
+    private NotSupportedException SpeechTrainingUnavailable(TtsTrainingSample<T> sample)
     {
         Validation.Guard.NotNull(sample);
-        string text = Decode(TokenIds(sample.Tokens, nameof(sample)));
+        ValidateTokenIds(sample.Tokens, nameof(sample));
         var audio = sample.Audio ?? throw new ArgumentException($"{GetType().Name} trains on the recording; set Audio.", nameof(sample));
-        string speech = SpeechString(audio);
-        if (speech.Length == 0) throw new ArgumentException("The recording gives no speech tokens.", nameof(sample));
-        return TextSequence(text) + SpeechMarker + speech;
+        return SpeechTokensUnavailable(audio);
     }
 
     // ---------------------------------------------------------------- the language model
@@ -151,8 +116,7 @@ public partial class SpiritLM<T>
         }, LanguageModelOptimizer());
     }
 
-    /// <summary>One continued pre-training step on a sequence (<see cref="TextSequence"/>, <see cref="SpeechSequence"/>,
-    /// <see cref="InterleavedSequence"/>), tokenized with <c>&lt;s&gt;</c>.</summary>
+    /// <summary>One continued pre-training step on a caller-written sequence, tokenized with <c>&lt;s&gt;</c>.</summary>
     public T TrainSequence(string sequence)
     {
         ThrowIfDisposed();
@@ -164,11 +128,14 @@ public partial class SpiritLM<T>
     public T TrainText(string text) => TrainSequence(TextSequence(text));
 
     /// <summary>One step on speech alone (§3.1's speech-only data).</summary>
-    public T TrainSpeech(Tensor<T> recording) => TrainSequence(SpeechSequence(recording));
+    public T TrainSpeech(Tensor<T> recording) => throw SpeechTokensUnavailable(recording);
 
     /// <summary>One step on an aligned recording interleaved at word boundaries (§3.1's speech+text data).</summary>
-    public T TrainInterleaved(Tensor<T> recording, IReadOnlyList<SpiritLmWord> words) =>
-        TrainSequence(InterleavedSequence(recording, words, TrainingRandom));
+    public T TrainInterleaved(Tensor<T> recording, IReadOnlyList<SpiritLmWord> words)
+    {
+        if (words is null || words.Count == 0) throw new ArgumentException("The transcript has no words.", nameof(words));
+        throw SpeechTokensUnavailable(recording);
+    }
 
     /// <inheritdoc />
     /// <remarks>One step on the text followed by its speech (<c>[Text]…[Speech]…</c>).</remarks>
@@ -177,8 +144,7 @@ public partial class SpiritLM<T>
         ThrowIfDisposed();
         if (IsOnnxMode) throw new NotSupportedException("Training is not supported in ONNX mode.");
         if (!HasPaperLayers) throw new NotSupportedException("The objective needs the paper's networks; this model was built from caller-supplied layers.");
-        var ids = Encode(TtsSequence(sample));
-        return TrainIds(sample.Tokens, ids);
+        throw SpeechTrainingUnavailable(sample);
     }
 
     /// <inheritdoc />
@@ -187,18 +153,7 @@ public partial class SpiritLM<T>
     {
         ThrowIfDisposed();
         if (!HasPaperLayers) throw new NotSupportedException("The objective needs the paper's networks; this model was built from caller-supplied layers.");
-        var ids = Encode(TtsSequence(sample));
-        bool wasTraining = IsTrainingMode;
-        SetTrainingMode(false);
-        try
-        {
-            using var _ = new NoGradScope<T>();
-            return Loss(ids)[0];
-        }
-        finally
-        {
-            SetTrainingMode(wasTraining);
-        }
+        throw SpeechTrainingUnavailable(sample);
     }
 
     private IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> LanguageModelOptimizer()
@@ -313,32 +268,21 @@ public partial class SpiritLM<T>
         return (Cut(codes), framePitch is null ? null : Cut(framePitch), frameStyle is null ? null : Cut(frameStyle), real);
     }
 
-    /// <summary>
-    /// One step of SpiritLM Expressive's F0 VQ-VAE (§3.2) on 16 kHz speech: its F0 by pYAAPT (the paper's extractor for this
-    /// model; <paramref name="extractor"/> to change it), interpolated and normalized by the voiced mean, with the voicing,
-    /// cut to a multiple of 16 frames; the weighted L1 reconstruction and the commitment loss, the codebook moved by its
-    /// moving averages. Returns the loss.
-    /// </summary>
+    /// <summary>Pitch-codebook training is unavailable. Expressive models can load a trained pitch tokenizer.</summary>
     /// <exception cref="NotSupportedException">Always, once the arguments are valid: training the codebook is not available in
     /// this version.</exception>
     public T TrainPitchQuantizer(Tensor<T> recording, SpiritLmPitchExtractor extractor = SpiritLmPitchExtractor.Yaapt)
     {
         ThrowIfDisposed();
         if (recording is null) throw new ArgumentNullException(nameof(recording));
-        var quantizer = PitchQuantizer;
-        quantizer.RequireCodebookTraining();
-        var (f0, voiced) = F0Of(Samples(recording), extractor);
-        int multiple = 1 << quantizer.Configuration.Downsamplings, frames = f0.Length / multiple * multiple;
-        if (frames == 0) throw new ArgumentException("The recording is too short for a pitch token.", nameof(recording));
-        var normalized = NormalizeF0(f0, voiced).Take(frames).ToArray();
-        var x = quantizer.Input(normalized, voiced.Take(frames).ToArray());
-        _trainedGroup = "pitch";
-        return TrainWithCustomObjective(x, x, (_, _) => quantizer.TrainingLoss(x), SpeechOptimizer("pitch"));
+        _ = PitchQuantizer; // Preserve the native Expressive model requirement.
+        throw UnavailableTextStep.Error("Training SpiritLM's pitch codebook",
+            "Load a trained pitch tokenizer, or use SpiritLmVariant.Base, which has no pitch tokens.");
     }
 
     private Tensor<T> Mean(Tensor<T> x) => Engine.ReduceMean(x, Enumerable.Range(0, x.Rank).ToArray(), keepDims: false);
 
-    // The vocoder's, its discriminators' and the pitch VQ-VAE's AdamW (0.8, 0.99) at 2e-4, decayed by 0.999 per epoch.
+    // AdamW for the vocoder and its discriminators, decayed once per epoch.
     private IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> SpeechOptimizer(string group)
     {
         if (_optimizers.TryGetValue(group, out var existing)) return existing;
@@ -354,8 +298,7 @@ public partial class SpiritLM<T>
     }
 
     /// <inheritdoc />
-    /// <remarks>A language-model step updates LLaMA; a vocoder step the vocoder or, on their turn, the discriminators; a
-    /// pitch step the VQ-VAE's convolutions; the HuBERT, FCPE and style tokenizers stay frozen.</remarks>
+    /// <remarks>Each step updates the selected group. The pitch tokenizer stays frozen.</remarks>
     protected override IReadOnlyList<Tensor<T>> SelectTrainableParametersForTraining(IReadOnlyList<Tensor<T>> parameters)
     {
         if (!HasPaperLayers) return parameters;
@@ -363,7 +306,6 @@ public partial class SpiritLM<T>
         {
             "vocoder" => _vocoderLayers,
             "discriminator" => _discriminatorLayers,
-            "pitch" => _pitchLayers,
             _ => _lmLayers,
         };
         var trained = new HashSet<Tensor<T>>(Training.TapeTrainingStep<T>.CollectParameters(layers.Cast<ILayer<T>>().ToList(), -1),

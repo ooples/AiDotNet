@@ -210,7 +210,8 @@ public class VoiceCraftPaperTests
         Assert.Equal(0, model.PhoneVocabularySize);
         var error = Assert.Throws<NotSupportedException>(() => model.TokenizeText("hello"));
         Assert.Contains("SetPhoneVocabulary", error.Message);
-        var vocabulary = PhoneVocabulary();
+        int lastId = SmallOptions().TextVocabularySize - 1;
+        var vocabulary = PhoneVocabulary().ToDictionary(pair => pair.Key, pair => lastId - pair.Value, StringComparer.Ordinal);
         int size = vocabulary.Count;
         int[] expected = RecordedPhones("hello").Select(phone => vocabulary[phone]).ToArray();
         model.SetPhoneVocabulary(vocabulary);

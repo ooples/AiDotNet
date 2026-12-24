@@ -125,8 +125,12 @@ public class SpiritLmSpeechReferenceTests
     public async Task Yaapt_TracksAHarmonicTone()
     {
         await Task.Yield();
-        var audio = Enumerable.Range(0, 16000).Select(i => Enumerable.Range(1, 5).Sum(h => 0.15 / h * Math.Sin(2 * Math.PI * 200 * h * i / 16000.0))).ToArray();
+        // Align the harmonics at a crest so their cross terms reinforce the fundamental
+        // when YAAPT squares the signal for spectral tracking.
+        var audio = Enumerable.Range(0, 16000).Select(i => Enumerable.Range(1, 5).Sum(h => 0.15 / h * Math.Cos(2 * Math.PI * 200 * h * i / 16000.0))).ToArray();
         var track = YaaptPitchTracker.Run(audio, 16000, YaaptParameters.SpiritLm);
+        Assert.Equal(196, track.Pitch.Length);
+        Assert.Equal(track.Pitch.Length, track.Voiced.Length);
         var middle = track.Pitch.Skip(20).Take(track.Pitch.Length - 40).ToArray();
         Assert.All(middle, f0 => Assert.InRange(f0, 196.0, 204.0));
         Assert.All(track.Voiced.Skip(20).Take(middle.Length), Assert.True);

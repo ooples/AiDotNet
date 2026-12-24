@@ -50,6 +50,19 @@ public class SpiritLMTests
         }
     }
 
+    [Fact]
+    public void UnavailableSteps_ValidateArgumentsBeforeReportingAvailability()
+    {
+        using var model = SpiritLmFixture.Tts<double>();
+        var words = SpiritLmFixture.Words("the cat", 0.5);
+        Assert.Throws<ArgumentNullException>(() => model.Generate(null!, SpiritLmModality.Text, 1));
+        Assert.Throws<ArgumentOutOfRangeException>(() => model.Generate("prompt", SpiritLmModality.Text, 0));
+        Assert.Throws<ArgumentException>(() => model.Generate(Array.Empty<SpiritLmContent<double>>(), SpiritLmModality.Speech));
+        Assert.Throws<ArgumentNullException>(() => model.Speak(null!));
+        Assert.Throws<ArgumentNullException>(() => model.InterleavedSequence(null!, words, new Random(1)));
+        Assert.Throws<ArgumentNullException>(() => model.TrainPitchQuantizer(null!));
+    }
+
     [Fact(Timeout = 120000)]
     public async Task PitchCodebookTraining_GivesAClearError()
     {
