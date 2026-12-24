@@ -423,7 +423,7 @@ public partial class XMem<T> : NeuralNetworkBase<T>, AiDotNet.Interfaces.IVideoM
         void Record(int layerIndex, Tensor<T> value) =>
             activations[$"Layer_{layerIndex}_{Layers[layerIndex].GetType().Name}"] = value.Clone();
 
-        var queryFeatures = frame;
+        var queryFeatures = ComputerVision.Segmentation.Common.VideoMaskOps.PadToStride(frame);
         for (int i = 0; i < 4 && i < Layers.Count; i++)
         {
             queryFeatures = Layers[i].Forward(queryFeatures);
@@ -498,7 +498,7 @@ public partial class XMem<T> : NeuralNetworkBase<T>, AiDotNet.Interfaces.IVideoM
             var longTermResponse = ReadMemoryBranch(queryFeatures, _longTermMemory, 8, 10);
 
             var fused = FuseMemoryResponses(sensoryResponse, workingResponse, longTermResponse);
-            return DecodeMask(fused, frame.Shape[2], frame.Shape[3]);
+            return ComputerVision.Segmentation.Common.VideoMaskOps.CropFromStride(DecodeMask(fused), frame.Shape[2], frame.Shape[3]);
         }
         else
         {
@@ -528,7 +528,7 @@ public partial class XMem<T> : NeuralNetworkBase<T>, AiDotNet.Interfaces.IVideoM
     private void UpdateMemoryHierarchy(Tensor<T> frame, Tensor<T> mask, int frameIndex)
     {
         var features = EncodeFrame(frame);
-        var maskedFeatures = CreateMaskedFeatures(features, mask);
+        var maskedFeatures = CreateMaskedFeatures(features, ComputerVision.Segmentation.Common.VideoMaskOps.PadToStride(mask));
 
         _sensoryMemory.Add((features, maskedFeatures));
 
@@ -554,7 +554,7 @@ public partial class XMem<T> : NeuralNetworkBase<T>, AiDotNet.Interfaces.IVideoM
 
     private Tensor<T> EncodeFrame(Tensor<T> frame)
     {
-        var features = frame;
+        var features = ComputerVision.Segmentation.Common.VideoMaskOps.PadToStride(frame);
         for (int i = 0; i < 4 && i < Layers.Count; i++)
         {
             features = Layers[i].Forward(features);
@@ -665,9 +665,9 @@ public partial class XMem<T> : NeuralNetworkBase<T>, AiDotNet.Interfaces.IVideoM
     /// climb the paper describes ("iteratively upsamples by 2x at a time"), ending in a 1-channel
     /// sigmoid mask head. This method additionally called Upsample2x once per layer on top of that, so
     /// the mask was upsampled twice over and a 32x32 clip decoded to 2048x2048. Let the layers do the
-    /// upsampling they were built to do, then trim any padding introduced by the encoder's strides.
+    /// upsampling they were built to do; the caller cuts the padding off again.
     /// </remarks>
-    private Tensor<T> DecodeMask(Tensor<T> features, int height, int width)
+    private Tensor<T> DecodeMask(Tensor<T> features)
     {
         var decoded = features;
         // Decoder begins at 11. UpsamplingLayer instances in the layer list perform
@@ -677,11 +677,7 @@ public partial class XMem<T> : NeuralNetworkBase<T>, AiDotNet.Interfaces.IVideoM
             decoded = Layers[i].Forward(decoded);
         }
 
-        // A 480 x 854 frame produces a 30 x 54 feature map and a 480 x 864 decoder output.
-        // Trim bottom/right padding before the mask enters memory or is stacked with the prompt.
-        if (decoded.Shape[2] > height) decoded = Engine.TensorNarrow(decoded, 2, 0, height);
-        if (decoded.Shape[3] > width) decoded = Engine.TensorNarrow(decoded, 3, 0, width);
-        return decoded.Contiguous();
+        return decoded;
     }
 
     private Tensor<T> ConcatenateChannels(Tensor<T> a, Tensor<T> b)

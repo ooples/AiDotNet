@@ -39,6 +39,35 @@ internal static class VideoMaskOps
             mask.Rank == 3 ? new[] { count, objects, height, width } : new[] { count, height, width });
     }
 
+    /// <summary>The networks of Cutie and XMem halve a picture four times, so its sides must be multiples of this.</summary>
+    private const int Stride = 16;
+
+    /// <summary>Pads <c>[batch, channels, height, width]</c> with zeros on both sides to multiples of 16, the odd pixel
+    /// at the end, as the official Cutie and XMem do.</summary>
+    internal static Tensor<T> PadToStride<T>(Tensor<T> picture)
+    {
+        int height = picture.Shape[2], width = picture.Shape[3], rows = Padded(height) - height, columns = Padded(width) - width;
+        return rows == 0 && columns == 0
+            ? picture
+            : AiDotNetEngine.Current.TensorConstantPad(picture,
+                new[] { columns / 2, columns - (columns / 2), rows / 2, rows - (rows / 2) }, MathHelper.GetNumericOperations<T>().Zero);
+    }
+
+    /// <summary>Cuts what <see cref="PadToStride"/> added off again, so the result has the size of the original picture.</summary>
+    internal static Tensor<T> CropFromStride<T>(Tensor<T> padded, int height, int width)
+    {
+        if (padded.Shape[2] != Padded(height) || padded.Shape[3] != Padded(width))
+            throw new InvalidOperationException(
+                $"The decoder returned {padded.Shape[2]}x{padded.Shape[3]} for a picture padded to {Padded(height)}x{Padded(width)}.");
+        var engine = AiDotNetEngine.Current;
+        if (padded.Shape[2] != height) padded = engine.TensorNarrow(padded, 2, (padded.Shape[2] - height) / 2, height);
+        if (padded.Shape[3] != width) padded = engine.TensorNarrow(padded, 3, (padded.Shape[3] - width) / 2, width);
+        return padded;
+    }
+
+    /// <summary>The next multiple of 16.</summary>
+    internal static int Padded(int side) => (side + Stride - 1) / Stride * Stride;
+
     /// <summary>Follows the regions one at a time and puts each frame's results together.</summary>
     internal static IReadOnlyList<Tensor<T>> EachObject<T>(int frames, Tensor<T> regions, Func<Tensor<T>, IReadOnlyList<Tensor<T>>> follow)
     {
