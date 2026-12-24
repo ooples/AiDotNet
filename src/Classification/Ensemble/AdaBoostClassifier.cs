@@ -361,10 +361,11 @@ public partial class AdaBoostClassifier<T> : EnsembleClassifierBase<T>
             return votes;
         }
 
+        T[] estimatorWeights = weights.ToArray();
         for (int m = 0; m < Estimators.Count; m++)
         {
             votes = Engine.TensorAdd(votes,
-                Engine.TensorMultiplyScalar(ClassMembership(Estimators[m].Predict(input)), weights[m]));
+                Engine.TensorMultiplyScalar(ClassMembership(Estimators[m].Predict(input)), estimatorWeights[m]));
         }
 
         return Engine.TensorClampMin(Engine.TensorDivideScalar(votes, total), NumOps.Zero);
@@ -379,7 +380,7 @@ public partial class AdaBoostClassifier<T> : EnsembleClassifierBase<T>
             // 0.236.1 used votes for either setting. Weights that are all exactly 1 are SAMME.R's, from a later version.
             if (saved < 1)
                 _countsVotes = Options.Algorithm != AdaBoostAlgorithm.SAMME_R || _estimatorWeights is not { Length: > 0 } weights
-                    || weights.ToArray().Any(weight => !NumOps.Equals(weight, NumOps.One));
+                    || ConversionsHelper.ToDoubles<T>(weights.AsSpan()).Any(weight => weight != 1.0);
         });
     }
 

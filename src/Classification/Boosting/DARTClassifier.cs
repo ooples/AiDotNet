@@ -541,11 +541,12 @@ public partial class DARTClassifier<T> : EnsembleClassifierBase<T>
         // The starting score comes first, as a tree of one leaf.
         var roots = new List<int> { 0 };
         var scales = new List<double> { 1.0 };
+        double[] treeWeights = ConversionsHelper.ToDoubles<T>(weights.ToArray());
         for (int t = 0; t < trees.Count; t++)
         {
             var root = trees[t].GetRoot() ?? throw new InvalidDataException($"Tree {t} of the saved DART model is empty.");
             roots.Add(Append(root));
-            scales.Add(NumOps.ToDouble(weights[t]) * _options.LearningRate);
+            scales.Add(treeWeights[t] * _options.LearningRate);
         }
 
         _nodeFeature = feature.ToArray();

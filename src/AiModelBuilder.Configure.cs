@@ -1500,7 +1500,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             // The model is the caller's and stays usable; only the result's hold on the engine ends here.
             result.ReleaseModelEngine();
             throw new InvalidOperationException(
-                $"{ModelName(_model)} was not trained: none of its weights got a gradient in {steps} training steps. Check " +
+                $"{(_model is null ? "The model" : ModelName(_model))} was not trained: none of its weights got a gradient in {steps} training steps. Check " +
                 "that the training rows have the shape the model expects, and that not all of its weights are frozen.");
         }
 
