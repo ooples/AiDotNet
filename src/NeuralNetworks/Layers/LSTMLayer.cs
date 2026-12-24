@@ -1777,8 +1777,8 @@ public partial class LSTMLayer<T> : LayerBase<T>, IShapeContract
     /// </remarks>
     public override void UpdateParameters(T learningRate)
     {
-        bool useGpu = Engine is DirectGpuTensorEngine;
-        DirectGpuTensorEngine? gpuEngine = useGpu ? (DirectGpuTensorEngine)Engine : null;
+        DirectGpuTensorEngine? gpuEngine = DeviceKernelEngine;
+        bool useGpu = gpuEngine is not null;
         float lr = useGpu ? (float)NumOps.ToDouble(learningRate) : 0.0f;
 
         foreach (var kvp in Gradients)
