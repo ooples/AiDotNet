@@ -649,6 +649,96 @@ public sealed class BestEpochScoreTests
         Assert.Equal(new[] { 2, 2, 1 }, batches.Select(batch => batch.X.Shape[0]).ToArray());
     }
 
+    private sealed class ChunkedAdam(int chunk) : Adam(null, new AdamOptions())
+    {
+        protected override int EvaluationBatchSize => chunk;
+    }
+
+    /// <summary>A plain network that records how many rows a forward takes and has memory for <c>limit</c> of them.</summary>
+    private sealed class LimitedNetwork(int limit) : NeuralNetwork<float>(
+        new NeuralNetworkArchitecture<float>(InputType.OneDimensional, NeuralNetworkTaskType.MultiClassClassification,
+            inputSize: Classes, outputSize: Classes, layers: new List<ILayer<float>>
+            {
+                new DenseLayer<float>(Classes, activationFunction: new SigmoidActivation<float>()),
+            }) { RandomSeed = 5 },
+        lossFunction: new CrossEntropyWithLogitsLoss<float>())
+    {
+        public List<int> ForwardRows { get; } = new();
+
+        public override Tensor<float> ForwardForTraining(Tensor<float> input)
+        {
+            ForwardRows.Add(input.Shape[0]);
+            if (input.Shape[0] > limit) throw new OutOfMemoryException();
+            return base.ForwardForTraining(input);
+        }
+    }
+
+    public static TheoryData<string> HeldOutLosses => new()
+    {
+        "MeanSquaredError", "MeanAbsoluteError", "RootMeanSquaredError", "CrossEntropyWithLogits", "KullbackLeibler",
+        "CosineSimilarity", "Dice", "ElasticNet", "CrossEntropyAndDice",
+    };
+
+    private static LossFunctionBase<float> HeldOutLoss(string name) => name switch
+    {
+        "MeanSquaredError" => new MeanSquaredErrorLoss<float>(),
+        "MeanAbsoluteError" => new MeanAbsoluteErrorLoss<float>(),
+        "RootMeanSquaredError" => new RootMeanSquaredErrorLoss<float>(),
+        "CrossEntropyWithLogits" => new CrossEntropyWithLogitsLoss<float>(),
+        "KullbackLeibler" => new KullbackLeiblerDivergence<float>(),
+        "CosineSimilarity" => new CosineSimilarityLoss<float>(),
+        "Dice" => new DiceLoss<float>(),
+        "ElasticNet" => new ElasticNetLoss<float>(),
+        "CrossEntropyAndDice" => new CompositeLoss<float>((new CrossEntropyWithLogitsLoss<float>(), 1.0), (new DiceLoss<float>(), 1.0)),
+        _ => throw new ArgumentOutOfRangeException(nameof(name)),
+    };
+
+    /// <summary>
+    /// A score taken in chunks is that of the whole set: also with a last chunk of another size, and for a loss that is a
+    /// sum, a root, a ratio of sums or couples the samples in another way.
+    /// </summary>
+    [Theory]
+    [MemberData(nameof(HeldOutLosses))]
+    public void HeldOutLoss_IsThatOfTheWholeSet_WhateverTheChunk(string name)
+    {
+        var loss = HeldOutLoss(name);
+        using var network = new LimitedNetwork(limit: Rows);
+        var (x, y) = Labelled(indices: false, noise: 0.5);
+        float whole = network.EvaluateHeldOutLoss(x, y, loss);
+        Assert.False(float.IsNaN(whole));
+        foreach (int chunk in new[] { 1, 7, Rows })
+        {
+            network.ForwardRows.Clear();
+            float score = new ChunkedAdam(chunk).MeanHeldOutLoss(network, loss, x, y);
+            Assert.InRange(score, whole - (1e-5f * (1 + Math.Abs(whole))), whole + (1e-5f * (1 + Math.Abs(whole))));
+            Assert.All(network.ForwardRows, rows => Assert.InRange(rows, 1, chunk));
+        }
+    }
+
+    /// <summary>Held-out data that do not fit in memory at once are scored in smaller chunks, now and in later epochs.</summary>
+    [Theory]
+    [InlineData("CrossEntropyWithLogits")]
+    [InlineData("RootMeanSquaredError")]
+    public void HeldOutLoss_RetriesWithSmallerChunks_WhenMemoryRunsOut(string name)
+    {
+        var loss = HeldOutLoss(name);
+        var (x, y) = Labelled(indices: false, noise: 0.5);
+        using var enough = new LimitedNetwork(limit: Rows);
+        using var little = new LimitedNetwork(limit: 8);
+        enough.Predict(x);
+        little.Predict(x);
+        little.SetParameters(enough.GetParameters());
+        var optimizer = new ChunkedAdam(256);
+
+        float score = optimizer.MeanHeldOutLoss(little, loss, x, y);
+        Assert.Equal(enough.EvaluateHeldOutLoss(x, y, loss), score, 5);
+        Assert.Contains(Rows, little.ForwardRows);
+
+        little.ForwardRows.Clear();
+        Assert.Equal(score, optimizer.MeanHeldOutLoss(little, loss, x, y), 6);
+        Assert.All(little.ForwardRows, rows => Assert.InRange(rows, 1, 8));
+    }
+
     /// <summary>A classifier with dropout and batch norm, whose training a stray forward would change.</summary>
     private sealed class WatchedNetwork(Adam own) : NeuralNetwork<float>(
         new NeuralNetworkArchitecture<float>(InputType.OneDimensional, NeuralNetworkTaskType.MultiClassClassification,

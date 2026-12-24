@@ -28452,9 +28452,11 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
     {
         var alignedTarget = AlignTargetToOutputShape(prediction, target);
         var resolved = lossFunction ?? LossFunction;
-        return resolved is LossFunctions.LossFunctionBase<T> tapeLoss
-            ? ApplyCompositeObjective(tapeLoss.ComputeTapeLoss(prediction, alignedTarget), input)
-            : resolved.ComputeTapeLoss(prediction, alignedTarget);
+        var value = resolved.ComputeTapeLoss(prediction, alignedTarget);
+        if (resolved is not LossFunctions.LossFunctionBase<T>) return value;
+        var composed = ApplyCompositeObjective(value, input);
+        HeldOutLossHasOwnTerms = !ReferenceEquals(composed, value);
+        return composed;
     }
 
     /// <summary>
@@ -28482,7 +28484,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         var trainingInput = ForwardForTrainingOwnsPublicInputPreparation()
             ? pair.Input
             : PrepareInputForTraining(pair.Input);
-        var prediction = AdaptedTrainingForward(trainingInput);
+        var prediction = EvaluationForward(trainingInput);
         var objective = ComputeObjectiveFromPrediction(pair.Input, prediction, pairedTarget, lossFunction);
         return objective.Length > 0 ? objective[0] : NumOps.Zero;
     }
