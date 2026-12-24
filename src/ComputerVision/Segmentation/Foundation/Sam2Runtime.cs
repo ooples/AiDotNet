@@ -357,6 +357,51 @@ internal sealed class Sam2Runtime<T>
         return tracker.Propagate(frames.Count, t => Network.EncodeFeatures(Preprocess(frames[t], video: true)), prompts, freshReverse);
     }
 
+    /// <summary>Follows regions <c>[objects, H, W]</c> of one frame through a video, forwards and backwards; each frame's
+    /// probabilities <c>[objects, H, W]</c>.</summary>
+    public IReadOnlyList<Tensor<T>> Follow(IReadOnlyList<Tensor<T>> frames, Tensor<T> regions, int maskFrame, bool freshReverse = false)
+    {
+        if (frames.Count == 0) throw new ArgumentException("No frames.", nameof(frames));
+        if (maskFrame < 0 || maskFrame >= frames.Count) throw new ArgumentOutOfRangeException(nameof(maskFrame));
+        bool training = Network.Training;
+        try
+        {
+            Network.Training = false;
+            using var arena = AiDotNet.Tensors.Helpers.TensorArena.Suspend();
+            using var noGrad = new NoGradScope<T>();
+            int objects = regions.Shape[0], height = regions.Shape[1], width = regions.Shape[2];
+            var trackers = Enumerable.Range(0, objects)
+                .Select(_ => new Sam2VideoTracker<T>(_engine, Network) { Frames = frames.Count }).ToArray();
+            var masks = new Tensor<T>[frames.Count];
+            masks[maskFrame] = regions;
+
+            // Encode each frame once and retain only each object's tracking memory between frames.
+            void Run(int t)
+            {
+                var features = EncodeVideoFrame(frames[t]);
+                var rows = new Tensor<T>[objects];
+                for (int i = 0; i < objects; i++)
+                {
+                    var prompt = t == maskFrame ? MaskPrompt(_engine.TensorNarrow(regions, 0, i, 1), height, width) : null;
+                    var output = trackers[i].TrackFrame(t, t == maskFrame, features, prompt, reverse: t < maskFrame);
+                    if (t != maskFrame)
+                        rows[i] = _engine.Reshape(VideoProbabilities(output, height, width), new[] { 1, height, width });
+                }
+                if (t != maskFrame) masks[t] = _engine.TensorConcatenate(rows, 0);
+            }
+
+            for (int t = maskFrame; t < frames.Count; t++) Run(t);
+            if (freshReverse && maskFrame > 0)
+                foreach (var tracker in trackers) tracker.Tracked.Clear();
+            for (int t = maskFrame - 1; t >= 0; t--) Run(t);
+            return masks;
+        }
+        finally
+        {
+            Network.Training = training;
+        }
+    }
+
     /// <summary>Segments one object through a set of images <c>[1, 3, H, W]</c> as a pseudo-video conditioned on a fresh
     /// self-sorting memory bank (Medical SAM 2), its draws seeded by <paramref name="seed"/>; every image's output.</summary>
     public Sam2FrameOutput<T>[] TrackImageSet(IReadOnlyList<Tensor<T>> images, IReadOnlyDictionary<int, Sam2Prompt<T>> prompts, int seed)
