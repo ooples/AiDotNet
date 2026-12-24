@@ -19,6 +19,10 @@ namespace AiDotNet.Diffusion.Video;
 /// <typeparam name="T">The numeric type used for calculations.</typeparam>
 /// <remarks>
 /// <para>
+/// <b>Not yet verified, and not the published network yet:</b> the motion modules are not implemented. The image network
+/// reads each frame on its own, and fixed weights and smoothing over the frames stand in for them.
+/// </para>
+/// <para>
 /// AnimateDiff extends Stable Diffusion with motion modules that enable temporal consistency
 /// in video generation. Unlike SVD which is trained end-to-end for video, AnimateDiff adds
 /// motion modules to existing text-to-image models, making it highly flexible.

@@ -964,12 +964,14 @@ public abstract partial class VideoDiffusionModelBase<T> : LatentDiffusionModelB
     }
 
     /// <summary>
-    /// Interpolates frames using optical flow (simplified).
+    /// Interpolates frames using optical flow. Not implemented yet.
     /// </summary>
+    /// <exception cref="NotSupportedException">Always, unless a derived class implements it.</exception>
     protected virtual Tensor<T> InterpolateFramesOpticalFlow(Tensor<T> video, int targetFrames)
     {
-        // Simplified: fall back to blend for now
-        return InterpolateFramesBlend(video, targetFrames);
+        throw new NotSupportedException(
+            $"{GetType().Name.Split('`')[0]} can't interpolate frames with optical flow. Not implemented: the flow estimation. " +
+            "Use FrameInterpolationMethod.Blend to mix the neighbouring frames instead.");
     }
 
     /// <summary>

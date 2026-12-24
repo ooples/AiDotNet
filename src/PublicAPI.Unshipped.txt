@@ -1,6 +1,22 @@
 #nullable enable
 override AiDotNet.ComputerVision.Segmentation.Semantic.DiffCut<T>.OnMutableConstructorConfigurationRestored() -> void
 override AiDotNet.ComputerVision.Segmentation.Semantic.DiffSeg<T>.OnMutableConstructorConfigurationRestored() -> void
+*REMOVED*AiDotNet.Diffusion.ThreeD.MeshyModel<T>
+*REMOVED*AiDotNet.Diffusion.ThreeD.MeshyModel<T>.MeshyModel(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>? architecture = null, AiDotNet.Models.Options.DiffusionModelOptions<T>? options = null, AiDotNet.Interfaces.INoiseScheduler<T>? scheduler = null, AiDotNet.Diffusion.NoisePredictors.UNetNoisePredictor<T>? unet = null, AiDotNet.Diffusion.VAE.StandardVAE<T>? vae = null, AiDotNet.Interfaces.IConditioningModule<T>? conditioner = null, int defaultPointCount = 8192, int? seed = null) -> void
+*REMOVED*override AiDotNet.Diffusion.ThreeD.MeshyModel<T>.Conditioner.get -> AiDotNet.Interfaces.IConditioningModule<T>?
+*REMOVED*override AiDotNet.Diffusion.ThreeD.MeshyModel<T>.GenerateMesh(string! prompt, string? negativePrompt = null, int resolution = 256, int numInferenceSteps = 50, double guidanceScale = 7.5, int? seed = null) -> AiDotNet.Interfaces.Mesh3D<T>!
+*REMOVED*override AiDotNet.Diffusion.ThreeD.MeshyModel<T>.GeneratePointCloud(string! prompt, string? negativePrompt = null, int? numPoints = null, int numInferenceSteps = 50, double guidanceScale = 7.5, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*override AiDotNet.Diffusion.ThreeD.MeshyModel<T>.GetModelMetadata() -> AiDotNet.Models.ModelMetadata<T>!
+*REMOVED*override AiDotNet.Diffusion.ThreeD.MeshyModel<T>.LatentChannels.get -> int
+*REMOVED*override AiDotNet.Diffusion.ThreeD.MeshyModel<T>.NoisePredictor.get -> AiDotNet.Interfaces.INoisePredictor<T>!
+*REMOVED*override AiDotNet.Diffusion.ThreeD.MeshyModel<T>.RegisterComponents() -> void
+*REMOVED*override AiDotNet.Diffusion.ThreeD.MeshyModel<T>.RegisterGeneratedParameterComponents(AiDotNet.Models.Parameters.ParameterComponentRegistry<T>! registry) -> void
+*REMOVED*override AiDotNet.Diffusion.ThreeD.MeshyModel<T>.SupportsMesh.get -> bool
+*REMOVED*override AiDotNet.Diffusion.ThreeD.MeshyModel<T>.SupportsNovelView.get -> bool
+*REMOVED*override AiDotNet.Diffusion.ThreeD.MeshyModel<T>.SupportsPointCloud.get -> bool
+*REMOVED*override AiDotNet.Diffusion.ThreeD.MeshyModel<T>.SupportsScoreDistillation.get -> bool
+*REMOVED*override AiDotNet.Diffusion.ThreeD.MeshyModel<T>.SupportsTexture.get -> bool
+*REMOVED*override AiDotNet.Diffusion.ThreeD.MeshyModel<T>.VAE.get -> AiDotNet.Interfaces.IVAEModel<T>!
 *REMOVED*static AiDotNet.Helpers.LayerHelper<T>.ComputeProprietaryAPIEncoderBoundary(int numVisionLayers, double dropoutRate) -> int
 *REMOVED*static AiDotNet.Helpers.LayerHelper<T>.CreateDefaultProprietaryAPILayers(int visionDim = 768, int decoderDim = 768, int numVisionLayers = 6, int numDecoderLayers = 4, int numHeads = 12, double dropoutRate = 0.1) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
 *REMOVED*AiDotNet.VisionLanguage.Interfaces.IProprietaryVLM<T>
@@ -32103,8 +32119,6 @@ virtual AiDotNet.Diffusion.Audio.AudioLDM2Model<T>.GenerateAudio(string! prompt,
 *REMOVED*override AiDotNet.Diffusion.ThreeD.LGMModel<T>.GenerateMesh(string! prompt, string? negativePrompt = null, int resolution = 256, int numInferenceSteps = 1, double guidanceScale = 1, int? seed = null) -> AiDotNet.Interfaces.Mesh3D<T>!
 *REMOVED*override AiDotNet.Diffusion.ThreeD.LGMModel<T>.GeneratePointCloud(string! prompt, string? negativePrompt = null, int? numPoints = null, int numInferenceSteps = 1, double guidanceScale = 1, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
 *REMOVED*override AiDotNet.Diffusion.ThreeD.MVDreamModel<T>.ImageTo3D(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! inputImage, int numViews = 4, int numInferenceSteps = 50, double guidanceScale = 3, int? seed = null) -> AiDotNet.Interfaces.Mesh3D<T>!
-*REMOVED*override AiDotNet.Diffusion.ThreeD.MeshyModel<T>.GenerateMesh(string! prompt, string? negativePrompt = null, int resolution = 256, int numInferenceSteps = 50, double guidanceScale = 7.5, int? seed = null) -> AiDotNet.Interfaces.Mesh3D<T>!
-*REMOVED*override AiDotNet.Diffusion.ThreeD.MeshyModel<T>.GeneratePointCloud(string! prompt, string? negativePrompt = null, int? numPoints = null, int numInferenceSteps = 50, double guidanceScale = 7.5, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
 *REMOVED*override AiDotNet.Diffusion.ThreeD.One2345Model<T>.GenerateMesh(string! prompt, string? negativePrompt = null, int resolution = 256, int numInferenceSteps = 50, double guidanceScale = 3, int? seed = null) -> AiDotNet.Interfaces.Mesh3D<T>!
 *REMOVED*override AiDotNet.Diffusion.ThreeD.One2345Model<T>.GeneratePointCloud(string! prompt, string? negativePrompt = null, int? numPoints = null, int numInferenceSteps = 50, double guidanceScale = 3, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
 *REMOVED*override AiDotNet.Diffusion.ThreeD.PointEModel<T>.GeneratePointCloud(string! prompt, string? negativePrompt = null, int? numPoints = null, int numInferenceSteps = 64, double guidanceScale = 3, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!

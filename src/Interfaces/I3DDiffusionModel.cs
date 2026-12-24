@@ -205,6 +205,7 @@ public interface I3DDiffusionModel<T> : IDiffusionModel<T>
     /// <param name="pointCloud">Point cloud [batch, numPoints, 3].</param>
     /// <param name="method">Surface reconstruction method.</param>
     /// <returns>Reconstructed mesh.</returns>
+    /// <exception cref="NotSupportedException">The method is not implemented; the models in this library implement none yet.</exception>
     Mesh3D<T> PointCloudToMesh(Tensor<T> pointCloud, SurfaceReconstructionMethod method = SurfaceReconstructionMethod.Poisson);
 
     /// <summary>

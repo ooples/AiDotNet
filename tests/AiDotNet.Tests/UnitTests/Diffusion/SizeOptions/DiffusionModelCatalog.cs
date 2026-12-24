@@ -448,7 +448,6 @@ internal static class DiffusionModelCatalog
         // Unverified: the default build's count; no reference config has been checked for this model.
         ["AiDotNet.Diffusion.ThreeD.Magic3DModel"] = 1524262830L,
         // Unverified: the default build's count. SDXL base's U-Net layout (transformer_layers_per_block [1, 2, 10], add-embedding 2816) with 1024-wide cross-attention, + the SDXL VAE; no reference config has been checked.
-        ["AiDotNet.Diffusion.ThreeD.MeshyModel"] = 2480723947L,
         // diffusers 0.43 from_config: UNet2DConditionModel from the timbrooks/instruct-pix2pix unet config (in_channels 8) (859,532,484) + AutoencoderKL from the stable-diffusion-v1-5/stable-diffusion-v1-5 vae config (83,653,863).
         ["AiDotNet.Diffusion.ThreeD.One2345Model"] = 943186347L,
         // Unverified: the default build's count; no reference config has been checked for this model.

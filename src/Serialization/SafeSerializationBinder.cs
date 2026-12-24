@@ -83,7 +83,17 @@ public class SafeSerializationBinder : ISerializationBinder
     public Type BindToType(string? assemblyName, string typeName)
     {
         // Resolve the type first using the default binder
-        var resolvedType = _defaultBinder.BindToType(assemblyName, typeName);
+        Type resolvedType;
+        try
+        {
+            resolvedType = _defaultBinder.BindToType(assemblyName, typeName);
+        }
+        catch (Newtonsoft.Json.JsonSerializationException error)
+            when (AiDotNet.Helpers.RemovedModels.Advice(typeName) is string)
+        {
+            throw new Newtonsoft.Json.JsonSerializationException(
+                AiDotNet.Helpers.RemovedModels.Advice(typeName) ?? error.Message, error);
+        }
 
         // Then validate the resolved type recursively
         if (!IsAllowedType(resolvedType))

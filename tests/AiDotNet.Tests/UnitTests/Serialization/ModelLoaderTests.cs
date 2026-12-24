@@ -298,12 +298,47 @@ public class ModelLoaderTests
     [InlineData("ClaudeVision`1", "AnthropicChatClient")]
     [InlineData("AiDotNet.VisionLanguage.Proprietary.GeminiVision`1[[System.Double]]", "GeminiChatClient")]
     [InlineData("GrokVision", "OpenAIChatClient")]
+    [InlineData("AiDotNet.Diffusion.ThreeD.MeshyModel`1[[System.Single]]", "ShapEModel")]
     public void ARemovedModel_IsNamedWithItsReplacement(string savedName, string replacement)
     {
         string? advice = RemovedModels.Advice(savedName);
 
         Assert.Contains(replacement, advice);
         Assert.Contains("trained again", advice);
+    }
+
+    /// <summary>Same length as the removed MeshyModel, so the name in a file can be replaced in place.</summary>
+    private sealed class XeshyModel : StubModelSerializer
+    {
+    }
+
+    [Fact]
+    public void AFileOfARemovedModel_NamesTheReplacement()
+    {
+        byte[] file = ModelFileHeader.WrapWithHeader(
+            new byte[] { 1, 2, 3 }, new XeshyModel(), new[] { 4 }, new[] { 1 }, SerializationFormat.Binary);
+        byte[] name = Encoding.UTF8.GetBytes("XeshyModel");
+        int replaced = 0;
+        for (int i = 0; i + name.Length <= file.Length; i++)
+        {
+            if (!file.AsSpan(i, name.Length).SequenceEqual(name)) continue;
+            file[i] = (byte)'M';
+            replaced++;
+        }
+
+        Assert.True(replaced > 0);
+        var error = Assert.Throws<InvalidOperationException>(() => ModelLoader.LoadFromBytes<double>(file));
+        Assert.Contains("MeshyModel was removed", error.Message);
+        Assert.Contains("ShapEModel<T>", error.Message);
+    }
+
+    [Fact]
+    public void ASavedResultOfARemovedModel_NamesTheReplacement()
+    {
+        var binder = new AiDotNet.Serialization.SafeSerializationBinder();
+        var error = Assert.Throws<Newtonsoft.Json.JsonSerializationException>(() => binder.BindToType(
+            "AiDotNet", "AiDotNet.Diffusion.ThreeD.MeshyModel`1[[System.Single, System.Private.CoreLib]]"));
+        Assert.Contains("ShapEModel<T>", error.Message);
     }
 
     [Theory]

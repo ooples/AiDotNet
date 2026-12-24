@@ -35,7 +35,6 @@ public class ThreeDGeneratingMethodsTests
         "DreamGaussianModel" => new DreamGaussianModel<double>(unet: UNet(), vae: Vae(), conditioner: new WaveText(768)),
         "Instant3DModel" => new Instant3DModel<double>(unet: UNet(context: 1024), vae: Vae(), conditioner: new WaveText(1024)),
         "LGMModel" => new LGMModel<double>(unet: UNet(16, 14), vae: Vae(), conditioner: new WaveText(768)),
-        "MeshyModel" => new MeshyModel<double>(unet: UNet(context: 1024), vae: Vae(), conditioner: new WaveText(1024)),
         "One2345Model" => new One2345Model<double>(unet: UNet(8), vae: Vae(), conditioner: new WaveText(768)),
         "SyncDreamerModel" => new SyncDreamerModel<double>(unet: UNet(), vae: Vae(), conditioner: new WaveText(768)),
         "TripoSRModel" => new TripoSRModel<double>(transformer: DiT(4, 768), vae: Vae(), conditioner: new WaveText(768)),
@@ -58,7 +57,6 @@ public class ThreeDGeneratingMethodsTests
         ["DreamGaussianModel"] = new[] { "ScoreDistillation" },
         ["Instant3DModel"] = Array.Empty<string>(),
         ["LGMModel"] = Array.Empty<string>(),
-        ["MeshyModel"] = Array.Empty<string>(),
         ["One2345Model"] = Array.Empty<string>(),
         ["SyncDreamerModel"] = Array.Empty<string>(),
         ["TripoSRModel"] = Array.Empty<string>(),
@@ -138,7 +136,6 @@ public class ThreeDGeneratingMethodsTests
     [InlineData("DreamGaussianModel", "renderer")]
     [InlineData("Instant3DModel", "reconstruction network")]
     [InlineData("LGMModel", "four-view input")]
-    [InlineData("MeshyModel", "closed product")]
     [InlineData("One2345Model", "surface reconstruction")]
     [InlineData("SyncDreamerModel", "multi-view volume")]
     [InlineData("TripoSRModel", "triplane decoder")]
@@ -152,20 +149,39 @@ public class ThreeDGeneratingMethodsTests
     }
 
     [Fact]
-    public void MVDream_ImageTo3D_ReturnsAShapeOrSaysItFoundNone()
+    public void MVDream_NewViews_ComeFromTheNetwork_AndNoShapeIsMadeUp()
     {
         using var model = (MVDreamModel<double>)Create("MVDreamModel");
         var image = Wave(1, 3, 128, 128); // its flattened latent has the network's context width, 1024
         foreach (var view in model.GenerateNovelViewsFromImage(image, 2, 1, 1.0, 3)) AssertNotConstant(view.ToArray());
 
-        try
-        {
-            AssertNotConstant(model.ImageTo3D(image, 2, 1, 1.0, 3).Vertices.ToArray());
-        }
-        catch (InvalidOperationException error)
-        {
-            Assert.Contains("found no object", error.Message);
-        }
+        var error = Assert.Throws<NotSupportedException>(() => model.ImageTo3D(image, 2, 1, 1.0, 3));
+        Assert.Contains("ShapEModel.ImageTo3D", error.Message);
+        Assert.False(model.SupportsMesh);
+    }
+
+    [Theory]
+    [InlineData(SurfaceReconstructionMethod.Poisson)]
+    [InlineData(SurfaceReconstructionMethod.BallPivoting)]
+    [InlineData(SurfaceReconstructionMethod.MarchingCubes)]
+    [InlineData(SurfaceReconstructionMethod.AlphaShape)]
+    public void PointCloudToMesh_SaysTheMethodIsNotImplemented(SurfaceReconstructionMethod method)
+    {
+        using var model = Create("PointEModel");
+        var error = Assert.Throws<NotSupportedException>(() => model.PointCloudToMesh(Wave(1, 8, 3), method));
+        Assert.Contains(method.ToString(), error.Message);
+        Assert.Contains("ShapEModel.GenerateMesh", error.Message);
+    }
+
+    [Fact]
+    public void OpticalFlowInterpolation_SaysItIsNotImplemented()
+    {
+        using var model = new AiDotNet.Diffusion.Video.AnimateDiffModel<double>(unet: UNet(), vae: Vae());
+        var video = Wave(1, 2, 3, 8, 8);
+        var error = Assert.Throws<NotSupportedException>(
+            () => model.InterpolateFrames(video, 30, FrameInterpolationMethod.OpticalFlow));
+        Assert.Contains("Blend", error.Message);
+        Assert.True(model.InterpolateFrames(video, 30, FrameInterpolationMethod.Blend).Shape[1] > 2);
     }
 
     [Fact]

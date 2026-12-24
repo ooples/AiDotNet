@@ -76266,6 +76266,27 @@
     <IsBaselineSuppression>true</IsBaselineSuppression>
   </Suppression>
   <Suppression>
+    <DiagnosticId>CP0001</DiagnosticId>
+    <Target>T:AiDotNet.Diffusion.ThreeD.MeshyModel`1</Target>
+    <Left>lib/net10.0/AiDotNet.dll</Left>
+    <Right>lib/net10.0/AiDotNet.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0001</DiagnosticId>
+    <Target>T:AiDotNet.Diffusion.ThreeD.MeshyModel`1</Target>
+    <Left>lib/net471/AiDotNet.dll</Left>
+    <Right>lib/net471/AiDotNet.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0001</DiagnosticId>
+    <Target>T:AiDotNet.Diffusion.ThreeD.MeshyModel`1</Target>
+    <Left>lib/net8.0/AiDotNet.dll</Left>
+    <Right>lib/net8.0/AiDotNet.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
     <DiagnosticId>CP0002</DiagnosticId>
     <Target>M:AiDotNet.Audio.Classification.AudioSepOptions.get_DropoutRate</Target>
     <Left>lib/net10.0/AiDotNet.dll</Left>
@@ -80398,48 +80419,6 @@
   <Suppression>
     <DiagnosticId>CP0002</DiagnosticId>
     <Target>M:AiDotNet.Diffusion.ThreeD.MVDreamModel`1.ImageTo3D(AiDotNet.Tensors.LinearAlgebra.Tensor{`0},System.Int32,System.Int32,System.Double,System.Nullable{System.Int32})</Target>
-    <Left>lib/net8.0/AiDotNet.dll</Left>
-    <Right>lib/net8.0/AiDotNet.dll</Right>
-    <IsBaselineSuppression>true</IsBaselineSuppression>
-  </Suppression>
-  <Suppression>
-    <DiagnosticId>CP0002</DiagnosticId>
-    <Target>M:AiDotNet.Diffusion.ThreeD.MeshyModel`1.GenerateMesh(System.String,System.String,System.Int32,System.Int32,System.Double,System.Nullable{System.Int32})</Target>
-    <Left>lib/net10.0/AiDotNet.dll</Left>
-    <Right>lib/net10.0/AiDotNet.dll</Right>
-    <IsBaselineSuppression>true</IsBaselineSuppression>
-  </Suppression>
-  <Suppression>
-    <DiagnosticId>CP0002</DiagnosticId>
-    <Target>M:AiDotNet.Diffusion.ThreeD.MeshyModel`1.GenerateMesh(System.String,System.String,System.Int32,System.Int32,System.Double,System.Nullable{System.Int32})</Target>
-    <Left>lib/net471/AiDotNet.dll</Left>
-    <Right>lib/net471/AiDotNet.dll</Right>
-    <IsBaselineSuppression>true</IsBaselineSuppression>
-  </Suppression>
-  <Suppression>
-    <DiagnosticId>CP0002</DiagnosticId>
-    <Target>M:AiDotNet.Diffusion.ThreeD.MeshyModel`1.GenerateMesh(System.String,System.String,System.Int32,System.Int32,System.Double,System.Nullable{System.Int32})</Target>
-    <Left>lib/net8.0/AiDotNet.dll</Left>
-    <Right>lib/net8.0/AiDotNet.dll</Right>
-    <IsBaselineSuppression>true</IsBaselineSuppression>
-  </Suppression>
-  <Suppression>
-    <DiagnosticId>CP0002</DiagnosticId>
-    <Target>M:AiDotNet.Diffusion.ThreeD.MeshyModel`1.GeneratePointCloud(System.String,System.String,System.Nullable{System.Int32},System.Int32,System.Double,System.Nullable{System.Int32})</Target>
-    <Left>lib/net10.0/AiDotNet.dll</Left>
-    <Right>lib/net10.0/AiDotNet.dll</Right>
-    <IsBaselineSuppression>true</IsBaselineSuppression>
-  </Suppression>
-  <Suppression>
-    <DiagnosticId>CP0002</DiagnosticId>
-    <Target>M:AiDotNet.Diffusion.ThreeD.MeshyModel`1.GeneratePointCloud(System.String,System.String,System.Nullable{System.Int32},System.Int32,System.Double,System.Nullable{System.Int32})</Target>
-    <Left>lib/net471/AiDotNet.dll</Left>
-    <Right>lib/net471/AiDotNet.dll</Right>
-    <IsBaselineSuppression>true</IsBaselineSuppression>
-  </Suppression>
-  <Suppression>
-    <DiagnosticId>CP0002</DiagnosticId>
-    <Target>M:AiDotNet.Diffusion.ThreeD.MeshyModel`1.GeneratePointCloud(System.String,System.String,System.Nullable{System.Int32},System.Int32,System.Double,System.Nullable{System.Int32})</Target>
     <Left>lib/net8.0/AiDotNet.dll</Left>
     <Right>lib/net8.0/AiDotNet.dll</Right>
     <IsBaselineSuppression>true</IsBaselineSuppression>

@@ -20,7 +20,7 @@ namespace AiDotNet.Diffusion.ThreeD;
 /// <remarks>
 /// <para>
 /// <b>Not yet verified, and no 3D output yet:</b> The optimization of a shape against the multi-view prior is not implemented.
-/// <c>GeneratePointCloud</c> and <c>GenerateMesh</c> throw <see cref="NotSupportedException"/>.
+/// <c>GeneratePointCloud</c>, <c>GenerateMesh</c> and <c>ImageTo3D</c> throw <see cref="NotSupportedException"/>.
 /// </para>
 /// <para>
 /// MVDream is a multi-view diffusion model that generates 3D-consistent images
@@ -184,7 +184,7 @@ public partial class MVDreamModel<T> : ThreeDDiffusionModelBase<T>
     public override bool SupportsPointCloud => false;
 
     /// <inheritdoc />
-    public override bool SupportsMesh => true;
+    public override bool SupportsMesh => false;
 
     /// <inheritdoc />
     public override bool SupportsTexture => false;
@@ -440,6 +440,8 @@ public partial class MVDreamModel<T> : ThreeDDiffusionModelBase<T>
         double guidanceScale = 3.0,
         int? seed = null)
     {
+        RequireSupport(CanReconstructSurface, "generate a mesh from an image", "Use ShapEModel.ImageTo3D instead.");
+
         // Generate novel views from input image
         var views = GenerateNovelViewsFromImage(
             inputImage,

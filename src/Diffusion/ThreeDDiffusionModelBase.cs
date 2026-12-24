@@ -96,7 +96,12 @@ public abstract partial class ThreeDDiffusionModelBase<T> : LatentDiffusionModel
     private const string NewViewsInstead =
         "Use Zero123Model.GenerateNovelView or MVDreamModel.GenerateNovelViewsFromImage instead.";
 
-    private void RequireSupport(bool supported, string operation, string instead)
+    /// <summary>
+    /// Whether <see cref="PointCloudToMesh"/> can build a surface. False until the reconstruction methods are implemented.
+    /// </summary>
+    private protected virtual bool CanReconstructSurface => false;
+
+    private protected void RequireSupport(bool supported, string operation, string instead)
     {
         if (supported) return;
         string name = GetType().Name.Split('`')[0];
@@ -566,38 +571,36 @@ public abstract partial class ThreeDDiffusionModelBase<T> : LatentDiffusionModel
     #region Surface Reconstruction Methods
 
     /// <summary>
-    /// Converts point cloud to mesh using Poisson surface reconstruction.
+    /// Converts a point cloud to a mesh with Poisson surface reconstruction. Not implemented yet.
     /// </summary>
+    /// <exception cref="NotSupportedException">Always, unless a derived class implements it.</exception>
     protected virtual Mesh3D<T> PointCloudToMeshPoisson(Tensor<T> pointCloud)
-    {
-        // Simplified Poisson reconstruction
-        // Real implementation would use proper octree and Poisson solver
-        return CreateSimpleMeshFromPoints(pointCloud);
-    }
+        => throw NoSurfaceFrom(SurfaceReconstructionMethod.Poisson);
 
     /// <summary>
-    /// Converts point cloud to mesh using ball pivoting algorithm.
+    /// Converts a point cloud to a mesh with the ball pivoting algorithm. Not implemented yet.
     /// </summary>
+    /// <exception cref="NotSupportedException">Always, unless a derived class implements it.</exception>
     protected virtual Mesh3D<T> PointCloudToMeshBallPivoting(Tensor<T> pointCloud)
-    {
-        return CreateSimpleMeshFromPoints(pointCloud);
-    }
+        => throw NoSurfaceFrom(SurfaceReconstructionMethod.BallPivoting);
 
     /// <summary>
-    /// Converts point cloud to mesh using marching cubes on a voxel grid.
+    /// Converts a point cloud to a mesh with marching cubes on a voxel grid. Not implemented yet.
     /// </summary>
+    /// <exception cref="NotSupportedException">Always, unless a derived class implements it.</exception>
     protected virtual Mesh3D<T> PointCloudToMeshMarchingCubes(Tensor<T> pointCloud)
-    {
-        return CreateSimpleMeshFromPoints(pointCloud);
-    }
+        => throw NoSurfaceFrom(SurfaceReconstructionMethod.MarchingCubes);
 
     /// <summary>
-    /// Converts point cloud to mesh using alpha shape algorithm.
+    /// Converts a point cloud to a mesh with alpha shapes. Not implemented yet.
     /// </summary>
+    /// <exception cref="NotSupportedException">Always, unless a derived class implements it.</exception>
     protected virtual Mesh3D<T> PointCloudToMeshAlphaShape(Tensor<T> pointCloud)
-    {
-        return CreateSimpleMeshFromPoints(pointCloud);
-    }
+        => throw NoSurfaceFrom(SurfaceReconstructionMethod.AlphaShape);
+
+    private NotSupportedException NoSurfaceFrom(SurfaceReconstructionMethod method) => new(
+        $"{GetType().Name.Split('`')[0]} can't turn a point cloud into a mesh. Not implemented: {method} surface reconstruction. " +
+        "Use ShapEModel.GenerateMesh or ShapEModel.ImageTo3D instead, which extract the surface of a shape directly.");
 
     /// <summary>
     /// Creates a simple triangulated mesh from point cloud using nearest neighbors.
