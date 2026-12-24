@@ -63,7 +63,7 @@ namespace AiDotNet.Finance.Forecasting.Foundation;
 [ModelCategory(ModelCategory.FoundationModel)]
 [ModelTask(ModelTask.Forecasting)]
 [ModelComplexity(ModelComplexity.High)]
-[ResearchPaper("VisionTS: Visual Masked Autoencoders as Zero-Shot Time Series Forecasters", "https://arxiv.org/abs/2408.17253")]
+[ResearchPaper("VisionTS: Visual Masked Autoencoders Are Free-Lunch Zero-Shot Time Series Forecasters", "https://arxiv.org/abs/2408.17253", Year = 2024, Authors = "Mouxiang Chen, Lefei Shen, Zhuo Li, Xiaoyun Joy Wang, Jianling Sun, Chenghao Liu")]
     [ModelInput(typeof(Tensor<>), typeof(Tensor<>))]
 public partial class VisionTS<T> : TimeSeriesFoundationModelBase<T>
 {
@@ -84,7 +84,6 @@ public partial class VisionTS<T> : TimeSeriesFoundationModelBase<T>
     private int _intermediateSize;
     private double _dropout;
     private FoundationModelSize _modelSize;
-    private double _maskRatio;
 
     // RevIN (reversible instance normalization, Kim et al. 2022) statistics.
     // VisionTS normalizes each input series before the ViT and restores the level
@@ -112,8 +111,8 @@ public partial class VisionTS<T> : TimeSeriesFoundationModelBase<T>
     public override bool IsChannelIndependent => true;
     /// <inheritdoc/>
     public override bool UseNativeMode => _useNativeMode;
-    /// <inheritdoc/>
-    public override FoundationModelSize ModelSize => _modelSize;
+    /// <summary>The published size this model is configured as.</summary>
+    public FoundationModelSize ModelSize => _modelSize;
     /// <inheritdoc/>
     public override int MaxContextLength => _contextLength;
     /// <inheritdoc/>
@@ -208,7 +207,6 @@ public partial class VisionTS<T> : TimeSeriesFoundationModelBase<T>
         _intermediateSize = options.IntermediateSize;
         _dropout = options.DropoutRate;
         _modelSize = options.ModelSize;
-        _maskRatio = options.MaskRatio;
     }
 
     private IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> CreatePaperOptimizer(VisionTSOptions<T> options)
@@ -309,7 +307,6 @@ public partial class VisionTS<T> : TimeSeriesFoundationModelBase<T>
                 { "HiddenDimension", _hiddenDimension },
                 { "NumLayers", _numLayers },
                 { "ModelSize", _modelSize.ToString() },
-                { "MaskRatio", _maskRatio },
                 { "UseNativeMode", _useNativeMode },
                 { "ParameterCount", GetParameterCount() }
             },
