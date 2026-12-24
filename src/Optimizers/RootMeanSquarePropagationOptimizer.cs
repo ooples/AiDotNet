@@ -48,8 +48,9 @@ public partial class RootMeanSquarePropagationOptimizer<T, TInput, TOutput> : Gr
     bool Fused.IFusedOptimizerSpec.TryGetFusedOptimizerConfig(out Fused.FusedOptimizerConfig config)
     {
         config = default;
-        // The fused kernel's mean-square state starts at zero.
-        if (_options.UseAdaptiveLearningRate || RequiresExtendedState || _options.InitialMeanSquare > 0.0)
+        // The fused kernel's mean-square state starts at zero, and it has no momentum on the raw gradient.
+        if (_options.UseAdaptiveLearningRate || RequiresExtendedState || _options.InitialMeanSquare > 0.0
+            || ActiveLoopMomentum != 0.0)
         {
             return false;
         }
@@ -115,6 +116,7 @@ public partial class RootMeanSquarePropagationOptimizer<T, TInput, TOutput> : Gr
         IEngine? engine = null)
         : base(model, options ?? new())
     {
+        ThrowIfNotPyTorchFormula(_options);
         CurrentMomentum = NumOps.FromDouble(_options.InitialMomentum);
     }
 
@@ -145,17 +147,31 @@ public partial class RootMeanSquarePropagationOptimizer<T, TInput, TOutput> : Gr
     private RootMeanSquarePropagationOptimizer(RootMeanSquarePropagationOptimizerOptions<T, TInput, TOutput>? options)
         : base(null, options ?? new())
     {
+        ThrowIfNotPyTorchFormula(_options);
         CurrentMomentum = NumOps.FromDouble(_options.InitialMomentum);
+    }
+
+    private static void ThrowIfNotPyTorchFormula(RootMeanSquarePropagationOptimizerOptions<T, TInput, TOutput> options)
+    {
+        if (!options.UsePyTorchFormula) return;
+        if (options.VelocityIncludesLearningRate)
+            throw new ArgumentException("UsePyTorchFormula and VelocityIncludesLearningRate exclude each other. "
+                + "PyTorch applies the learning rate after accumulating momentum.", nameof(options));
+        if (options.EpsilonInsideRoot)
+            throw new ArgumentException("UsePyTorchFormula and EpsilonInsideRoot exclude each other: PyTorch adds epsilon "
+                + "outside the square root. Turn one of them off.", nameof(options));
+        if (options.InitialMomentum != 0.0)
+            throw new ArgumentException("UsePyTorchFormula and a non-zero InitialMomentum exclude each other: PyTorch "
+                + "applies momentum to the scaled step. Set Momentum instead and leave InitialMomentum at 0.", nameof(options));
     }
 
 
     /// <inheritdoc />
-    protected override bool SupportsModelOwnStep =>
-        _options.Centered
-        || (!_options.UseAdaptiveMomentum
-            && Math.Abs(_options.InitialMomentum) == 0.0);
+    protected override bool SupportsModelOwnStep => true;
 
-    private protected override bool AppliesMomentumInLoop => !SupportsModelOwnStep;
+    /// <summary>The training loop adds InitialMomentum to the raw gradient of the uncentered update; the centered one
+    /// applies it to the scaled step instead (<see cref="ActiveMomentum"/>).</summary>
+    private protected override double TrainingLoopMomentum => _options.Centered ? 0.0 : _options.InitialMomentum;
 
     /// <summary>
     /// Performs the RMSProp optimization to find the best solution for the given input data.
@@ -210,11 +226,7 @@ public partial class RootMeanSquarePropagationOptimizer<T, TInput, TOutput> : Gr
 
             foreach (var (xBatch, yBatch, batchIndices) in batcher.GetBatches())
             {
-                if (TryModelOwnStep(currentSolution, xBatch, yBatch)) continue;
-                var gradient = CalculateGradient(currentSolution, xBatch, yBatch);
-                if (!_options.Centered)
-                    gradient = ApplyMomentum(gradient);
-                currentSolution = UpdateSolution(currentSolution, gradient);
+                currentSolution = TrainBatch(currentSolution, xBatch, yBatch);
             }
 
             var currentStepData = EvaluateSolution(currentSolution, inputData);
@@ -247,7 +259,7 @@ public partial class RootMeanSquarePropagationOptimizer<T, TInput, TOutput> : Gr
     /// <summary>
     /// Updates the squared-gradient average (and, when <paramref name="meanGradient"/> is given, the centered mean
     /// gradient) in place and returns the RMSProp denominator: sqrt(max(E[g^2] - E[g]^2, 0) + eps) when centered,
-    /// sqrt(E[g^2]) + eps otherwise.
+    /// sqrt(E[g^2]) + eps otherwise. PyTorch's form keeps eps outside the root in both.
     /// </summary>
     private Tensor<T> UpdateSecondMomentsAndDenominator(
         Tensor<T> gradient, Tensor<T> squaredGradient, Tensor<T>? meanGradient, T decay, T oneMinusDecay, T epsilon)
@@ -267,7 +279,9 @@ public partial class RootMeanSquarePropagationOptimizer<T, TInput, TOutput> : Gr
         var mean = engine.TensorAddScaled(meanGradient, gradient, decay, oneMinusDecay);
         engine.TensorCopy(mean, meanGradient);
         var variance = engine.TensorMax(engine.TensorSubtract(squared, engine.TensorMultiply(mean, mean)), NumOps.Zero);
-        return engine.TensorSqrt(engine.TensorAddScalar(variance, epsilon));
+        return _options.UsePyTorchFormula
+            ? engine.TensorAddScalar(engine.TensorSqrt(variance), epsilon)
+            : engine.TensorSqrt(engine.TensorAddScalar(variance, epsilon));
     }
 
     /// <summary>Centering, momentum or the TensorFlow epsilon need the explicit per-parameter update; the GPU and
@@ -276,14 +290,35 @@ public partial class RootMeanSquarePropagationOptimizer<T, TInput, TOutput> : Gr
     private bool RequiresExtendedState => _options.Centered || _options.Momentum != 0 || _options.EpsilonInsideRoot;
 
     /// <summary>The centered update's momentum is the optimizer's InitialMomentum (its historical behaviour); the
-    /// uncentered update's is <see cref="RootMeanSquarePropagationOptimizerOptions{T, TInput, TOutput}.Momentum"/>.</summary>
-    private T ActiveMomentum => _options.Centered ? CurrentMomentum : NumOps.FromDouble(_options.Momentum);
+    /// uncentered update's, and both in PyTorch's form, is
+    /// <see cref="RootMeanSquarePropagationOptimizerOptions{T, TInput, TOutput}.Momentum"/>.</summary>
+    private T ActiveMomentum => _options.Centered && !_options.UsePyTorchFormula
+        ? CurrentMomentum
+        : NumOps.FromDouble(_options.Momentum);
 
     // Per-parameter state for tape-based training. These dictionaries are also
     // captured by the optimizer's tape-state serializer.
     private readonly ConcurrentDictionary<Tensor<T>, Tensor<T>> _tapeSqGrad = new(TensorReferenceComparer<Tensor<T>>.Instance);
     private readonly ConcurrentDictionary<Tensor<T>, Tensor<T>> _tapeMeanGrad = new(TensorReferenceComparer<Tensor<T>>.Instance);
-    private readonly ConcurrentDictionary<Tensor<T>, Tensor<T>> _tapeVelocity = new(TensorReferenceComparer<Tensor<T>>.Instance);
+    private readonly ConcurrentDictionary<Tensor<T>, Tensor<T>> _tapeMomentum = new(TensorReferenceComparer<Tensor<T>>.Instance);
+
+    /// <inheritdoc />
+    private protected override (string SavedAs, string Field)? RateScaledVelocityOfEarlierVersions
+        => ("_tapeVelocity", nameof(_tapeMomentum));
+
+    /// <inheritdoc />
+    private protected override bool VelocityCarriesLearningRate => _options.VelocityIncludesLearningRate;
+
+    /// <inheritdoc />
+    protected override void ValidateRestoredOptions(OptimizationAlgorithmOptions<T, TInput, TOutput> options)
+    {
+        base.ValidateRestoredOptions(options);
+        if (options is RootMeanSquarePropagationOptimizerOptions<T, TInput, TOutput> restored)
+        {
+            restored.KeepVelocityFormOf(_options);
+            ThrowIfNotPyTorchFormula(restored);
+        }
+    }
 
     /// <inheritdoc />
     protected override void StepCore(TapeStepContext<T> context)
@@ -364,18 +399,21 @@ public partial class RootMeanSquarePropagationOptimizer<T, TInput, TOutput> : Gr
                     _tapeMeanGrad[param] = meanGrad;
                 }
 
-                if (!_tapeVelocity.TryGetValue(param, out var velocity))
+                if (!_tapeMomentum.TryGetValue(param, out var velocity))
                 {
                     velocity = new Tensor<T>(param._shape);
-                    _tapeVelocity[param] = velocity;
+                    _tapeMomentum[param] = velocity;
                 }
 
                 var denominator = UpdateSecondMomentsAndDenominator(
                     grad, sqGrad, _options.Centered ? meanGrad : null, decay, oneMinusDecay, epsilon);
-                var normalizedStep = Engine.TensorDivide(Engine.TensorMultiplyScalar(grad, CurrentLearningRate), denominator);
+                bool rateInVelocity = _options.VelocityIncludesLearningRate;
+                var normalizedStep = Engine.TensorDivide(
+                    rateInVelocity ? Engine.TensorMultiplyScalar(grad, CurrentLearningRate) : grad, denominator);
                 var nextVelocity = Engine.TensorAdd(Engine.TensorMultiplyScalar(velocity, momentum), normalizedStep);
                 Engine.TensorCopy(nextVelocity, velocity);
-                Engine.TensorSubtractInPlace(param, velocity);
+                Engine.TensorSubtractInPlace(
+                    param, rateInVelocity ? velocity : Engine.TensorMultiplyScalar(velocity, CurrentLearningRate));
 
                 continue;
             }
@@ -462,7 +500,8 @@ public partial class RootMeanSquarePropagationOptimizer<T, TInput, TOutput> : Gr
     protected override string GenerateGradientCacheKey(IFullModel<T, TInput, TOutput> model, TInput X, TOutput y)
     {
         var baseKey = base.GenerateGradientCacheKey(model, X, y);
-        return $"{baseKey}_RMSprop_{CurrentLearningRate}_{CurrentMomentum}_{_options.Decay}_{_options.Epsilon}_{_options.Centered}";
+        return $"{baseKey}_RMSprop_{CurrentLearningRate}_{CurrentMomentum}_{_options.Decay}_{_options.Epsilon}_{_options.Centered}_{_options.UsePyTorchFormula}"
+            + $"_{_options.Momentum}_{_options.EpsilonInsideRoot}_{_options.VelocityIncludesLearningRate}_{_options.InitialMeanSquare}";
     }
 
     /// <summary>
@@ -490,7 +529,7 @@ public partial class RootMeanSquarePropagationOptimizer<T, TInput, TOutput> : Gr
         base.Reset();
         _tapeSqGrad.Clear();
         _tapeMeanGrad.Clear();
-        _tapeVelocity.Clear();
+        _tapeMomentum.Clear();
         CurrentMomentum = NumOps.FromDouble(_options.InitialMomentum);
     }
 

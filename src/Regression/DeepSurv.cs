@@ -102,6 +102,9 @@ public partial class DeepSurv<T> : AsyncDecisionTreeRegressionBase<T>
     /// </summary>
     private readonly DeepSurvOptions<T> _options;
 
+    /// <inheritdoc/>
+    public override ModelOptions GetOptions() => _options;
+
     /// <summary>
     /// Random number generator.
     /// </summary>
@@ -167,12 +170,14 @@ public partial class DeepSurv<T> : AsyncDecisionTreeRegressionBase<T>
     /// Initializes a new instance of DeepSurv.
     /// </summary>
     /// <param name="options">Configuration options.</param>
-    /// <param name="regularization">Optional regularization.</param>
-    public DeepSurv(DeepSurvOptions<T>? options = null, IRegularization<T, Matrix<T>, Vector<T>>? regularization = null)
-        : base(null, regularization)
+    public DeepSurv(DeepSurvOptions<T>? options = null)
+        : base(null)
     {
         _maxObservedTime = NumOps.One;
         _options = options ?? new DeepSurvOptions<T>();
+        AiDotNet.TreeBoosting.AdditiveShapes.RequireStrength(_options.L1Regularization, nameof(_options.L1Regularization));
+        AiDotNet.TreeBoosting.AdditiveShapes.RequireStrength(_options.L2Regularization, nameof(_options.L2Regularization));
+        SurvivalNetworkOps.RequireValidationFraction(_options.ValidationFraction);
         _weights = [];
         _biases = [];
         _numFeatures = 0;
@@ -199,6 +204,7 @@ public partial class DeepSurv<T> : AsyncDecisionTreeRegressionBase<T>
     /// </remarks>
     public override async Task TrainAsync(Matrix<T> x, Vector<T> y)
     {
+        ThrowIfSoftTreeUnsupported(Options.UseSoftTree);
         var events = Vector<T>.CreateDefault(y.Length, NumOps.One);
         await TrainAsync(x, y, events).ConfigureAwait(false);
     }
@@ -512,10 +518,9 @@ public partial class DeepSurv<T> : AsyncDecisionTreeRegressionBase<T>
     {
         int n = indices.Length;
         var cache = new ForwardCache();
-        bool useBatchNorm = _options.UseBatchNormalization && n > 1;
-        T epsilon = NumOps.FromDouble(1e-5);
-        T momentum = NumOps.FromDouble(0.9);
-        T oneMinusMomentum = NumOps.FromDouble(0.1);
+        // One row has no batch statistics to train on. A prediction always normalizes, or a single row would get another
+        // score than the same row among others.
+        bool useBatchNorm = _options.UseBatchNormalization && (n > 1 || !training);
         T dropoutRate = NumOps.FromDouble(_options.DropoutRate);
         T keepScale = NumOps.Divide(NumOps.One, NumOps.Subtract(NumOps.One, dropoutRate));
 
@@ -531,30 +536,10 @@ public partial class DeepSurv<T> : AsyncDecisionTreeRegressionBase<T>
             var normalized = preActivation;
             if (useBatchNorm)
             {
-                var mean = Engine.ReduceMean(preActivation, new[] { 0 }, keepDims: false).ToVector();
-                var centered = Engine.TensorSubtract(preActivation, SurvivalNetworkOps.BroadcastRow(mean, n));
-                var variance = Engine.ReduceMean(Engine.TensorSquare(centered), new[] { 0 }, keepDims: false).ToVector();
-
-                Vector<T> useMean = training ? mean : _bnRunningMean[layer];
-                Vector<T> useVariance = training ? variance : _bnRunningVariance[layer];
-
-                var zhat = Standardize(preActivation, n, useMean, useVariance, epsilon);
-                normalized = Engine.TensorAdd(
-                    Engine.TensorMultiply(zhat, SurvivalNetworkOps.BroadcastRow(_bnGamma[layer], n)),
-                    SurvivalNetworkOps.BroadcastRow(_bnBeta[layer], n));
-
-                if (training)
-                {
-                    // Running estimates for inference, exponential moving average with momentum 0.9,
-                    // written into the existing storage rather than rebinding it to an engine result.
-                    Engine.Add(Engine.Multiply(_bnRunningMean[layer], momentum), Engine.Multiply(mean, oneMinusMomentum))
-                        .AsSpan().CopyTo(_bnRunningMean[layer].AsWritableSpan());
-                    Engine.Add(Engine.Multiply(_bnRunningVariance[layer], momentum), Engine.Multiply(variance, oneMinusMomentum))
-                        .AsSpan().CopyTo(_bnRunningVariance[layer].AsWritableSpan());
-                }
-
-                cache.BatchMean.Add(training ? mean : _bnRunningMean[layer]);
-                cache.BatchVariance.Add(training ? variance : _bnRunningVariance[layer]);
+                (normalized, var mean, var variance) = SurvivalNetworkOps.BatchNormalize(
+                    preActivation, n, _bnGamma[layer], _bnBeta[layer], _bnRunningMean[layer], _bnRunningVariance[layer], training);
+                cache.BatchMean.Add(mean);
+                cache.BatchVariance.Add(variance);
             }
 
             var activated = _options.Activation.Activate(normalized);
@@ -580,17 +565,6 @@ public partial class DeepSurv<T> : AsyncDecisionTreeRegressionBase<T>
 
         cache.Inputs.Add(current);
         return (riskScores, cache);
-    }
-
-    /// <summary>
-    /// (z - mean) / sqrt(variance + epsilon) for every row of an [n, width] tensor.
-    /// </summary>
-    private Tensor<T> Standardize(Tensor<T> values, int n, Vector<T> mean, Vector<T> variance, T epsilon)
-    {
-        var std = Engine.Sqrt(Engine.Add(variance, Engine.Fill(variance.Length, epsilon)));
-        return Engine.TensorDivide(
-            Engine.TensorSubtract(values, SurvivalNetworkOps.BroadcastRow(mean, n)),
-            SurvivalNetworkOps.BroadcastRow(std, n));
     }
 
     /// <summary>
@@ -724,7 +698,11 @@ public partial class DeepSurv<T> : AsyncDecisionTreeRegressionBase<T>
     /// </remarks>
     private void FitNetwork(Matrix<T> x, Vector<T> times, Vector<T> events)
     {
-        int n = x.Rows;
+        var (order, heldOut) = SurvivalNetworkOps.HoldOut(events, _options.ValidationFraction, _random);
+        if (order.Length < 2 || heldOut.Length == 1)
+            throw new InvalidOperationException("Cox loss needs at least two rows in training and in each enabled validation partition.");
+        var heldOutSelector = heldOut.Length > 0 ? new Tensor<int>(heldOut, new[] { heldOut.Length }) : null;
+        int n = order.Length;
         int batchSize = Math.Max(2, Math.Min(_options.BatchSize, n));
         var adam = CreateAdamState();
         var timeTensor = Tensor<T>.FromVector(times);
@@ -740,22 +718,17 @@ public partial class DeepSurv<T> : AsyncDecisionTreeRegressionBase<T>
         List<Vector<T>>? bestBnRunningMean = null;
         List<Vector<T>>? bestBnRunningVariance = null;
 
-        var order = Enumerable.Range(0, n).ToArray();
-
         for (int epoch = 0; epoch < _options.Epochs; epoch++)
         {
             order = ShuffleArray(order);
             var batchLosses = new List<T>();
 
-            for (int start = 0; start < n; start += batchSize)
+            int count;
+            for (int start = 0; start < n; start += count)
             {
-                int count = Math.Min(batchSize, n - start);
-                if (count < 2)
-                {
-                    // A single-subject risk set carries no information: the partial likelihood term is
-                    // log(exp(r)/exp(r)) = 0 for it. Skip rather than emit a zero-variance update.
-                    continue;
-                }
+                count = Math.Min(batchSize, n - start);
+                // A singleton carries no Cox comparison. Keep its event in the preceding risk set.
+                if (n - start - count == 1) count++;
 
                 var batchIndices = new int[count];
                 Array.Copy(order, start, batchIndices, 0, count);
@@ -782,7 +755,12 @@ public partial class DeepSurv<T> : AsyncDecisionTreeRegressionBase<T>
                 continue;
             }
 
-            T meanLoss = Engine.Mean(new Vector<T>(batchLosses));
+            T meanLoss = heldOutSelector is not null
+                ? ComputeCoxLossAndGradients(
+                    ForwardPass(x, heldOut, training: false).RiskScores,
+                    Engine.TensorIndexSelect(timeTensor, heldOutSelector, 0).ToVector(),
+                    Engine.TensorIndexSelect(eventTensor, heldOutSelector, 0).ToVector()).loss
+                : Engine.Mean(new Vector<T>(batchLosses));
 
             if (IsImprovement(meanLoss, bestLoss))
             {
@@ -873,8 +851,6 @@ public partial class DeepSurv<T> : AsyncDecisionTreeRegressionBase<T>
         int layerCount = _weights.Count;
         int n = riskGradients.Length;
         bool useBatchNorm = _options.UseBatchNormalization && cache.BatchMean.Count > 0;
-        T epsilon = NumOps.FromDouble(1e-5);
-        T batchCount = NumOps.FromDouble(n);
 
         var weightGradients = new Matrix<T>[layerCount];
         var biasGradients = new Vector<T>[layerCount];
@@ -902,29 +878,8 @@ public partial class DeepSurv<T> : AsyncDecisionTreeRegressionBase<T>
             var dPre = dNorm;
             if (useBatchNorm)
             {
-                var variance = cache.BatchVariance[layer];
-                var zhat = Standardize(cache.PreActivations[layer], n, cache.BatchMean[layer], variance, epsilon);
-
-                // dL/dgamma and dL/dbeta accumulate over the batch.
-                gammaGradients[layer] = Engine.ReduceSum(
-                    Engine.TensorMultiply(dNorm, zhat), new[] { 0 }, keepDims: false).ToVector();
-                betaGradients[layer] = Engine.ReduceSum(dNorm, new[] { 0 }, keepDims: false).ToVector();
-
-                // dL/dz = gamma/(N*std) * (N*dzhat - sum(dzhat) - zhat * sum(dzhat*zhat))
-                var dzhat = Engine.TensorMultiply(dNorm, SurvivalNetworkOps.BroadcastRow(_bnGamma[layer], n));
-                var sumDzhat = Engine.ReduceSum(dzhat, new[] { 0 }, keepDims: false).ToVector();
-                var sumDzhatZhat = Engine.ReduceSum(
-                    Engine.TensorMultiply(dzhat, zhat), new[] { 0 }, keepDims: false).ToVector();
-
-                var inner = Engine.TensorSubtract(
-                    Engine.TensorSubtract(
-                        Engine.TensorMultiplyScalar(dzhat, batchCount),
-                        SurvivalNetworkOps.BroadcastRow(sumDzhat, n)),
-                    Engine.TensorMultiply(zhat, SurvivalNetworkOps.BroadcastRow(sumDzhatZhat, n)));
-
-                var std = Engine.Sqrt(Engine.Add(variance, Engine.Fill(outputSize, epsilon)));
-                var invNStd = Engine.Reciprocal(Engine.Multiply(std, batchCount));
-                dPre = Engine.TensorMultiply(inner, SurvivalNetworkOps.BroadcastRow(invNStd, n));
+                (gammaGradients[layer], betaGradients[layer], dPre) = SurvivalNetworkOps.BatchNormBackward(
+                    cache.PreActivations[layer], n, dNorm, _bnGamma[layer], cache.BatchMean[layer], cache.BatchVariance[layer]);
             }
             else if (layer < gammaGradients.Length)
             {
@@ -965,7 +920,7 @@ public partial class DeepSurv<T> : AsyncDecisionTreeRegressionBase<T>
 
         for (int layer = 0; layer < _weights.Count; layer++)
         {
-            SurvivalNetworkOps.AdamStep(_weights[layer], grads.Weights[layer],
+            SurvivalNetworkOps.AdamStep(_weights[layer], SurvivalNetworkOps.AddL1(grads.Weights[layer], _weights[layer], _options.L1Regularization),
                 adam.WeightM[layer], adam.WeightV[layer], coefficients, applyL2: true);
             SurvivalNetworkOps.AdamStep(_biases[layer], grads.Biases[layer],
                 adam.BiasM[layer], adam.BiasV[layer], coefficients, applyL2: false);
