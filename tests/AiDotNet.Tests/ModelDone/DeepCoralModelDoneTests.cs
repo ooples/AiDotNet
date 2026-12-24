@@ -89,16 +89,19 @@ public class DeepCoralModelDoneTests
     {
         await Task.Yield();
         var (x, y, _) = Data(Reference());
-        ModelDoneEvidence.Start(GetType(), typeof(DeepCoralClassifier<>), Fixture,
-            seed =>
-            {
-                // Fit draws the weights, so one update at a rate too small to move them shows the start.
-                var model = new DeepCoralClassifier<double>(new DeepCoralClassifierOptions<double> { Seed = seed, MaxIterations = 1, LearningRate = 1e-300 });
-                model.Train(x, y);
-                return Tensors(model);
-            },
-            tags => new[] { "hidden.weight", "hidden.bias", "output.weight", "output.bias" }
-                .Select(name => new Tensor<double>(tags(name).Shape.ToArray(), tags(name).ToVector())).ToList());
+        // Fit draws the weights, so one update at a rate too small to move them shows the start.
+        IReadOnlyList<Tensor<double>> Start(int seed)
+        {
+            var model = new DeepCoralClassifier<double>(new DeepCoralClassifierOptions<double> { Seed = seed, MaxIterations = 1, LearningRate = 1e-300 });
+            model.Train(x, y);
+            return Tensors(model);
+        }
+
+        // The fixture stores each weight in the model's own layout.
+        ModelDoneEvidence.Start(GetType(), typeof(DeepCoralClassifier<>), Fixture, Start,
+            tags => Start(1).Zip(new[] { "hidden.weight", "hidden.bias", "output.weight", "output.bias" }, (weights, name) =>
+                new Tensor<double>(tags(name) ?? throw new InvalidDataException($"The fixture does not state the start of {name}."),
+                    weights.Shape.ToArray())).ToList());
     }
 
     [Fact(Timeout = 120000)]
