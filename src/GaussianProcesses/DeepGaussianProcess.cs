@@ -46,6 +46,8 @@ namespace AiDotNet.GaussianProcesses;
 /// performance, consider using specialized DGP libraries or extending this implementation
 /// with proper doubly-stochastic variational inference.
 /// </para>
+/// <para><b>Privacy:</b> a saved file contains all training rows and their targets,
+/// because predictions compare new rows with every training row. Do not share the file if the data is private.</para>
 /// </remarks>
 [ModelDomain(ModelDomain.MachineLearning)]
 [ModelCategory(ModelCategory.Bayesian)]
