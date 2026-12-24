@@ -84,16 +84,14 @@ public partial class AdaBoostClassifier<T> : EnsembleClassifierBase<T>
     /// Initializes a new instance of the AdaBoostClassifier class.
     /// </summary>
     /// <param name="options">Configuration options for AdaBoost.</param>
-    /// <param name="regularization">Optional regularization strategy.</param>
-    public AdaBoostClassifier(AdaBoostClassifierOptions<T>? options = null,
-        IRegularization<T, Matrix<T>, Vector<T>>? regularization = null)
+    public AdaBoostClassifier(AdaBoostClassifierOptions<T>? options = null)
         // PR #1404 review: AdaBoostClassifier outputs probabilities via
         // PredictProbabilities() (weighted normalized votes). Pass the
         // probability-input cross-entropy so any future code path that
         // evaluates DefaultLossFunction against the classifier's outputs
         // gets the right gradient. AdaBoost's own training doesn't consume
         // this loss but design-time consistency matters.
-        : base(options ?? new AdaBoostClassifierOptions<T>(), regularization, new CrossEntropyLoss<T>())
+        : base(options ?? new AdaBoostClassifierOptions<T>(), new CrossEntropyLoss<T>())
     {
     }
 
