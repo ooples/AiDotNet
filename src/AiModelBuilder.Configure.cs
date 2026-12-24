@@ -1494,7 +1494,17 @@ public partial class AiModelBuilder<T, TInput, TOutput>
     private async Task<AiModelResult<T, TInput, TOutput>> BuildReportingEagerStepsAsync(CancellationToken cancellationToken)
     {
         var eagerSteps = Training.EagerTrainingLog.Collect();
-        var result = await BuildCoreAsync(cancellationToken).ConfigureAwait(false);
+        using var cancellation = Helpers.BuildCancellation.Enter(cancellationToken);
+        AiModelResult<T, TInput, TOutput> result;
+        try
+        {
+            result = await BuildCoreAsync(cancellationToken).ConfigureAwait(false);
+        }
+        catch (AggregateException error) when (Helpers.BuildCancellation.Caused(error, cancellationToken))
+        {
+            throw new OperationCanceledException("The build was cancelled.", error, cancellationToken);
+        }
+
         result.EagerTrainingReason = eagerSteps.Reason;
         result.EagerTrainingStepCount = eagerSteps.StepCount;
         return result;

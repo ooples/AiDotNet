@@ -1,0 +1,92 @@
+using AiDotNet.Helpers;
+using AiDotNet.Models.Options;
+using AiDotNet.Regression;
+using AiDotNet.Tensors.LinearAlgebra;
+using Xunit;
+
+namespace AiDotNet.Tests.UnitTests.Helpers;
+
+/// <summary>A cancelled build ends inside the training of a model whose Train method takes no token.</summary>
+public class BuildCancellationTests
+{
+    private static Matrix<double> Rows(int rows, int columns)
+    {
+        var random = new Random(5);
+        var x = new Matrix<double>(rows, columns);
+        for (int r = 0; r < rows; r++)
+            for (int c = 0; c < columns; c++) x[r, c] = random.NextDouble() + (r % 3 * 4);
+        return x;
+    }
+
+    private static Vector<double> Targets(Matrix<double> x)
+    {
+        var y = new Vector<double>(x.Rows);
+        for (int r = 0; r < x.Rows; r++) y[r] = x[r, 0] - (2 * x[r, 1]);
+        return y;
+    }
+
+    [Fact]
+    public void TrainingStopsWhenTheBuildIsCancelled()
+    {
+        var x = Rows(60, 3);
+        new MultilayerPerceptronRegression<double>().Train(x, Targets(x)); // outside a build nothing stops it
+
+        using var source = new CancellationTokenSource();
+        source.Cancel();
+        using var scope = BuildCancellation.Enter(source.Token);
+        AssertCancelled(() => new MultilayerPerceptronRegression<double>().Train(x, Targets(x)), source.Token);
+    }
+
+    [Fact]
+    public void LocallyWeightedPredictionsStopWhenTheBuildIsCancelled()
+    {
+        var x = Rows(60, 3);
+        var model = new LocallyWeightedRegression<double>();
+        model.Train(x, Targets(x));
+
+        using var source = new CancellationTokenSource();
+        source.Cancel();
+        using var scope = BuildCancellation.Enter(source.Token);
+        AssertCancelled(() => model.Predict(x), source.Token);
+    }
+
+    [Fact]
+    public void TheTokenOfAnOuterScopeComesBack()
+    {
+        using var outer = new CancellationTokenSource();
+        using var inner = new CancellationTokenSource();
+        using (BuildCancellation.Enter(outer.Token))
+        {
+            using (BuildCancellation.Enter(inner.Token)) Assert.Equal(inner.Token, BuildCancellation.Token);
+            Assert.Equal(outer.Token, BuildCancellation.Token);
+        }
+
+        Assert.False(BuildCancellation.Token.CanBeCanceled);
+    }
+
+    [Fact(Timeout = 120000)]
+    public async Task ACancelledBuildEndsInTheMiddleOfTraining()
+    {
+        var x = Rows(200, 3);
+        var options = new MultilayerPerceptronOptions<double, Matrix<double>, Vector<double>>
+        {
+            LayerSizes = [3, 8, 1],
+            MaxEpochs = int.MaxValue // without the cancellation this never ends
+        };
+        using var source = new CancellationTokenSource(TimeSpan.FromSeconds(1));
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => Task.Run(() =>
+            new AiModelBuilder<double, Matrix<double>, Vector<double>>()
+                .ConfigureModel(new MultilayerPerceptronRegression<double>(options))
+                .BuildAsync(x, Targets(x), source.Token)));
+
+        Assert.False(BuildCancellation.Token.CanBeCanceled);
+    }
+
+    private static void AssertCancelled(Action action, CancellationToken token)
+    {
+        var error = Record.Exception(action);
+        Assert.True(error is OperationCanceledException || (error is AggregateException many && BuildCancellation.Caused(many, token)),
+            $"expected a cancellation, got {error?.GetType().Name ?? "no exception"}: {error?.Message}");
+    }
+}
