@@ -482,4 +482,24 @@ public class ArimaReferenceTests
         rising.Train(Times(0, n), new Vector<double>(y));
         Assert.Contains("linear trend", Assert.Throws<InvalidOperationException>(() => rising.PredictSingle(none)).Message);
     }
+
+    [Fact]
+    public void Anomalies_need_a_threshold_from_the_last_fit_or_from_the_caller()
+    {
+        var y = new Vector<double>(AutoRegression(80, 0.5, 14));
+        var model = new ARIMAModel<double>(new ARIMAOptions<double> { P = 1, EnableAnomalyDetection = true });
+        var options = Assert.IsType<ARIMAOptions<double>>(model.GetOptions());
+        model.Train(Times(0, 80), y);
+        Assert.True(model.GetAnomalyThreshold() > 0.0);
+
+        options.EnableAnomalyDetection = false;
+        model.Train(Times(0, 80), y);
+        options.EnableAnomalyDetection = true;
+
+        Assert.Throws<InvalidOperationException>(() => model.DetectAnomalies(y));
+        Assert.Throws<InvalidOperationException>(() => model.DetectAnomaliesDetailed(y));
+        Assert.Throws<InvalidOperationException>(() => model.GetAnomalyThreshold());
+        model.SetAnomalyThreshold(100.0);
+        Assert.DoesNotContain(true, model.DetectAnomalies(y));
+    }
 }
