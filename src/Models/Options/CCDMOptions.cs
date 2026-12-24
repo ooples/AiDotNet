@@ -49,7 +49,7 @@ public class CCDMOptions<T> : TimeSeriesRegressionOptions<T>
     /// Initializes a new instance by copying from another instance.
     /// </summary>
     /// <param name="other">The instance to copy from.</param>
-    public CCDMOptions(CCDMOptions<T> other)
+    public CCDMOptions(CCDMOptions<T> other) : base(other)
     {
         if (other == null) throw new ArgumentNullException(nameof(other));
 

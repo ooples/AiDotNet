@@ -69,6 +69,7 @@ public class DeepFactorOptions<T> : TimeSeriesRegressionOptions<T>
     /// </para>
     /// </remarks>
     public DeepFactorOptions(DeepFactorOptions<T> other)
+        : base(other)
     {
         if (other == null)
             throw new ArgumentNullException(nameof(other));

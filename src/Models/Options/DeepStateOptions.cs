@@ -69,6 +69,7 @@ public class DeepStateOptions<T> : TimeSeriesRegressionOptions<T>
     /// </para>
     /// </remarks>
     public DeepStateOptions(DeepStateOptions<T> other)
+        : base(other)
     {
         if (other == null)
             throw new ArgumentNullException(nameof(other));

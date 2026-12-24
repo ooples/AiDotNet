@@ -61,7 +61,7 @@ public class MOIRAIOptions<T> : TimeSeriesRegressionOptions<T>
     /// <para><b>For Beginners:</b> Creates a copy of existing options.
     /// </para>
     /// </remarks>
-    public MOIRAIOptions(MOIRAIOptions<T> other)
+    public MOIRAIOptions(MOIRAIOptions<T> other) : base(other)
     {
         if (other == null)
             throw new ArgumentNullException(nameof(other));

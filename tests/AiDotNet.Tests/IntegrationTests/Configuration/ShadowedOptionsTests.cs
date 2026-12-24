@@ -8,6 +8,7 @@ using AiDotNet.Clustering.Options;
 using AiDotNet.Models;
 using AiDotNet.Models.Options;
 using AiDotNet.ReinforcementLearning.Agents;
+using AiDotNet.Tensors.LinearAlgebra;
 using Xunit;
 
 namespace AiDotNet.Tests.IntegrationTests.Configuration;
@@ -145,6 +146,118 @@ public class ShadowedOptionsTests
     private static object?[] Case<TBase>(TBase options, string property, object? expectedDefault, object written)
         where TBase : class
         => new object?[] { $"{options.GetType().Name}.{property}", options, typeof(TBase), property, expectedDefault, written };
+
+    /// <summary>
+    /// A copy constructor written by hand misses the settings that are inherited or added later, and a copied model then
+    /// runs with their defaults.
+    /// </summary>
+    [Fact(Timeout = 120000)]
+    public async Task CopyingTimeSeriesOptions_KeepsEverySetting()
+    {
+        await Task.Yield();
+        var lost = new List<string>();
+        int copied = 0;
+        foreach (var definition in SafeTypes(typeof(ModelOptions).Assembly).Where(t => t.IsClass && !t.IsAbstract && t.IsPublic))
+        {
+            if (!BaseTypes(definition).Any(t => t.IsGenericType && t.GetGenericTypeDefinition() == typeof(TimeSeriesRegressionOptions<>))) continue;
+            Type type = definition;
+            if (definition.IsGenericTypeDefinition)
+            {
+                Type[] arguments = { typeof(double), typeof(Matrix<double>), typeof(Vector<double>) };
+                type = definition.MakeGenericType(arguments.Take(definition.GetGenericArguments().Length).ToArray());
+            }
+
+            var copy = type.GetConstructor(new[] { type });
+            var create = type.GetConstructor(Type.EmptyTypes);
+            if (copy is null || create is null) continue;
+            copied++;
+            foreach (var property in type.GetProperties(BindingFlags.Public | BindingFlags.Instance))
+            {
+                if (property.GetSetMethod() is null || property.GetGetMethod() is null || property.GetIndexParameters().Length > 0) continue;
+                object original = create.Invoke(null);
+                object? start = property.GetValue(original);
+                foreach (object value in OtherValues(property.PropertyType, start))
+                {
+                    try { property.SetValue(original, value); }
+                    catch (TargetInvocationException) { continue; } // the setter refuses this value
+                    if (!Same(property.GetValue(original), start)) break;
+                }
+
+                object? set = property.GetValue(original);
+                if (Same(set, start)) lost.Add($"{type.Name}.{property.Name}: the test knows no other value of a {property.PropertyType.Name}");
+                else if (!Same(property.GetValue(copy.Invoke(new[] { original })), set)) lost.Add($"{type.Name}.{property.Name} is not copied");
+            }
+        }
+
+        Assert.True(copied > 60, $"Only {copied} options classes were found.");
+        Assert.True(lost.Count == 0, "Settings a copy constructor loses:\n  " + string.Join("\n  ", lost));
+    }
+
+    private static IEnumerable<Type> BaseTypes(Type type)
+    {
+        for (var ancestor = type.BaseType; ancestor is not null; ancestor = ancestor.BaseType) yield return ancestor;
+    }
+
+    // Values to try for a setting, so that it differs from what it starts with.
+    private static IEnumerable<object> OtherValues(Type type, object? start)
+    {
+        type = Nullable.GetUnderlyingType(type) ?? type;
+        if (type == typeof(bool)) return new object[] { start is not true, start is true };
+        if (type == typeof(string)) return new object[] { start + "x" };
+        if (type.IsEnum) return Enum.GetValues(type).Cast<object>();
+        if (type.IsPrimitive)
+        {
+            double number = start is null ? 0.0 : Convert.ToDouble(start);
+            return new[] { number + 1.0, number * 0.5, 2.0, 0.25 }.Select(other => Convert.ChangeType(other, type));
+        }
+
+        if (type.IsArray)
+        {
+            Type element = type.GetElementType() ?? typeof(object);
+            var array = Array.CreateInstance(element, 1);
+            array.SetValue(OtherValues(element, null).First(), 0);
+            return new object[] { array };
+        }
+
+        if (type.IsGenericType && typeof(System.Collections.IEnumerable).IsAssignableFrom(type) && type.GetGenericArguments().Length == 1)
+        {
+            Type element = type.GetGenericArguments()[0];
+            var list = (System.Collections.IList?)Activator.CreateInstance(typeof(List<>).MakeGenericType(element));
+            list?.Add(OtherValues(element, null).First());
+            return list is null ? Array.Empty<object>() : new object[] { list };
+        }
+
+        if (type == typeof(TimeSpan)) return new object[] { TimeSpan.FromSeconds(7) };
+        if (type == typeof(DateTime)) return new object[] { new DateTime(2020, 1, 2) };
+
+        // An object: any implementation that can be made without arguments, other than the one it has.
+        return SafeTypes(typeof(ModelOptions).Assembly)
+            .Where(t => t.IsClass && !t.IsAbstract)
+            .Select(t => t.IsGenericTypeDefinition && t.GetGenericArguments().Length == 1 && type.IsGenericType ? Closed(t) : t)
+            .Where(t => t is not null && !t.ContainsGenericParameters && type.IsAssignableFrom(t) && t != start?.GetType()
+                && t.GetConstructor(Type.EmptyTypes) is not null)
+            .Cast<Type>().Take(1).Select(t => Activator.CreateInstance(t)).OfType<object>();
+    }
+
+    private static Type? Closed(Type definition)
+    {
+        try { return definition.MakeGenericType(typeof(double)); }
+        catch (ArgumentException) { return null; }
+    }
+
+    // Collections are the same when their elements are; a copy may hold a copied object in place of the original.
+    private static bool Same(object? a, object? b)
+    {
+        if (a is null || b is null) return a is null && b is null;
+        if (Equals(a, b)) return true;
+        if (a is System.Collections.IEnumerable first && b is System.Collections.IEnumerable second)
+        {
+            object?[] x = first.Cast<object?>().ToArray(), y = second.Cast<object?>().ToArray();
+            return x.Length == y.Length && x.Zip(y, Same).All(same => same);
+        }
+
+        return !a.GetType().IsValueType && a is not string && a.GetType() == b.GetType();
+    }
 
     private static IEnumerable<Type> SafeTypes(Assembly assembly)
     {

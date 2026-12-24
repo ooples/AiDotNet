@@ -41,6 +41,7 @@ public class TimeSeriesIsolationForestOptions<T> : TimeSeriesRegressionOptions<T
     /// Creates a copy of the specified options.
     /// </summary>
     public TimeSeriesIsolationForestOptions(TimeSeriesIsolationForestOptions<T> other)
+        : base(other)
     {
         if (other == null) throw new ArgumentNullException(nameof(other));
         // Seed is declared on ModelOptions rather than in this file, so a copy constructor

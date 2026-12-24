@@ -41,7 +41,7 @@ public class KairosOptions<T> : TimeSeriesRegressionOptions<T>
     /// <summary>
     /// Initializes a new instance by copying from another instance.
     /// </summary>
-    public KairosOptions(KairosOptions<T> other)
+    public KairosOptions(KairosOptions<T> other) : base(other)
     {
         if (other == null)
             throw new ArgumentNullException(nameof(other));

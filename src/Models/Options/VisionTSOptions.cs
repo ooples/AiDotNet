@@ -43,7 +43,7 @@ public class VisionTSOptions<T> : TimeSeriesRegressionOptions<T>
     /// <summary>
     /// Initializes a new instance by copying from another instance.
     /// </summary>
-    public VisionTSOptions(VisionTSOptions<T> other)
+    public VisionTSOptions(VisionTSOptions<T> other) : base(other)
     {
         if (other == null)
             throw new ArgumentNullException(nameof(other));

@@ -61,7 +61,7 @@ public class TimeLLMOptions<T> : TimeSeriesRegressionOptions<T>
     /// <para><b>For Beginners:</b> Creates a copy of existing options.
     /// </para>
     /// </remarks>
-    public TimeLLMOptions(TimeLLMOptions<T> other)
+    public TimeLLMOptions(TimeLLMOptions<T> other) : base(other)
     {
         if (other == null)
             throw new ArgumentNullException(nameof(other));

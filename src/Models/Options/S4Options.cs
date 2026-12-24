@@ -65,6 +65,7 @@ public class S4Options<T> : TimeSeriesRegressionOptions<T>
     /// <param name="other">The options instance to copy from.</param>
     /// <exception cref="ArgumentNullException">Thrown when other is null.</exception>
     public S4Options(S4Options<T> other)
+        : base(other)
     {
         if (other == null)
             throw new ArgumentNullException(nameof(other));
@@ -85,6 +86,7 @@ public class S4Options<T> : TimeSeriesRegressionOptions<T>
         UseLowRankCorrection = other.UseLowRankCorrection;
         LowRankRank = other.LowRankRank;
         LearningRate = other.LearningRate;
+        HippoMaxLearningRate = other.HippoMaxLearningRate;
         WarmupSteps = other.WarmupSteps;
     }
 

@@ -43,7 +43,7 @@ public class FlowStateOptions<T> : TimeSeriesRegressionOptions<T>
     /// <summary>
     /// Initializes a new instance by copying from another instance.
     /// </summary>
-    public FlowStateOptions(FlowStateOptions<T> other)
+    public FlowStateOptions(FlowStateOptions<T> other) : base(other)
     {
         if (other == null)
             throw new ArgumentNullException(nameof(other));

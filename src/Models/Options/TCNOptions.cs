@@ -63,6 +63,7 @@ public class TCNOptions<T> : TimeSeriesRegressionOptions<T>
     /// </para>
     /// </remarks>
     public TCNOptions(TCNOptions<T> other)
+        : base(other)
     {
         if (other == null)
             throw new ArgumentNullException(nameof(other));

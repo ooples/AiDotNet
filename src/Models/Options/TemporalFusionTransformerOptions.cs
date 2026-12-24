@@ -36,6 +36,7 @@ public class TemporalFusionTransformerOptions<T> : TimeSeriesRegressionOptions<T
     /// Initializes a new instance by copying from another instance.
     /// </summary>
     public TemporalFusionTransformerOptions(TemporalFusionTransformerOptions<T> other)
+        : base(other)
     {
         if (other == null)
             throw new ArgumentNullException(nameof(other));

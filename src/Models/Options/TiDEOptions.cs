@@ -124,6 +124,7 @@ public class TiDEOptions<T> : TimeSeriesRegressionOptions<T>
     /// <param name="other">The options instance to copy.</param>
     /// <exception cref="ArgumentNullException">Thrown when <paramref name="other"/> is null.</exception>
     public TiDEOptions(TiDEOptions<T> other)
+        : base(other)
     {
         if (other == null) { throw new ArgumentNullException(nameof(other)); }
 

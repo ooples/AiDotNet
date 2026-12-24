@@ -44,6 +44,7 @@ public class RWKVForecastingOptions<T> : TimeSeriesRegressionOptions<T>
     /// <param name="other">The options instance to copy from.</param>
     /// <exception cref="ArgumentNullException">Thrown when other is null.</exception>
     public RWKVForecastingOptions(RWKVForecastingOptions<T> other)
+        : base(other)
     {
         if (other == null)
             throw new ArgumentNullException(nameof(other));

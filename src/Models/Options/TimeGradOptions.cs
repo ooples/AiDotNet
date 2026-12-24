@@ -53,7 +53,7 @@ public class TimeGradOptions<T> : TimeSeriesRegressionOptions<T>
     }
 
     /// <summary>Copies every setting of <paramref name="other"/>.</summary>
-    public TimeGradOptions(TimeGradOptions<T> other)
+    public TimeGradOptions(TimeGradOptions<T> other) : base(other)
     {
         if (other == null)
             throw new ArgumentNullException(nameof(other));

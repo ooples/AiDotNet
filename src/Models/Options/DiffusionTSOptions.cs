@@ -55,6 +55,7 @@ public class DiffusionTSOptions<T> : TimeSeriesRegressionOptions<T>
 
     /// <summary>Copies every setting of <paramref name="other"/>.</summary>
     public DiffusionTSOptions(DiffusionTSOptions<T> other)
+        : base(other)
     {
         if (other == null)
             throw new ArgumentNullException(nameof(other));

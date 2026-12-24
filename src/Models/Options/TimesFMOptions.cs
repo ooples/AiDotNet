@@ -72,7 +72,7 @@ public class TimesFMOptions<T> : TimeSeriesRegressionOptions<T>
     /// <para><b>For Beginners:</b> Creates a copy of existing options.
     /// </para>
     /// </remarks>
-    public TimesFMOptions(TimesFMOptions<T> other)
+    public TimesFMOptions(TimesFMOptions<T> other) : base(other)
     {
         if (other == null)
             throw new ArgumentNullException(nameof(other));

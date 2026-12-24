@@ -51,6 +51,7 @@ public class LSTNetOptions<T> : TimeSeriesRegressionOptions<T>
     /// </para>
     /// </remarks>
     public LSTNetOptions(LSTNetOptions<T> other)
+        : base(other)
     {
         if (other == null)
             throw new ArgumentNullException(nameof(other));

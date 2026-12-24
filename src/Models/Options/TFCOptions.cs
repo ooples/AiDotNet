@@ -24,7 +24,7 @@ public class TFCOptions<T> : TimeSeriesRegressionOptions<T>
 
     /// <summary>Creates a copy of another options instance.</summary>
     /// <param name="other">The options to copy.</param>
-    public TFCOptions(TFCOptions<T> other)
+    public TFCOptions(TFCOptions<T> other) : base(other)
     {
         if (other == null) throw new ArgumentNullException(nameof(other));
         // Seed is declared on ModelOptions rather than in this file, so a copy constructor

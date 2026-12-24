@@ -68,6 +68,7 @@ public class MQCNNOptions<T> : TimeSeriesRegressionOptions<T>
     /// </para>
     /// </remarks>
     public MQCNNOptions(MQCNNOptions<T> other)
+        : base(other)
     {
         if (other == null)
             throw new ArgumentNullException(nameof(other));

@@ -45,7 +45,7 @@ public class ChronosBoltOptions<T> : TimeSeriesRegressionOptions<T>
     /// <summary>
     /// Initializes a new instance by copying from another instance.
     /// </summary>
-    public ChronosBoltOptions(ChronosBoltOptions<T> other)
+    public ChronosBoltOptions(ChronosBoltOptions<T> other) : base(other)
     {
         if (other == null)
             throw new ArgumentNullException(nameof(other));
