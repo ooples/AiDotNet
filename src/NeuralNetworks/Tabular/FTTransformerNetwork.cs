@@ -113,7 +113,7 @@ public partial class FTTransformerNetwork<T> : TabularNeuralNetworkBase<T>
         FTTransformerOptions<T>? options = null,
         IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null,
         ILossFunction<T>? lossFunction = null)
-        : base(architecture, lossFunction ??= NeuralNetworkHelper<T>.GetDefaultLossFunction(architecture.TaskType), (options ??= new FTTransformerOptions<T>()).MaxGradNorm)
+        : base(architecture, lossFunction ??= NeuralNetworkHelper<T>.GetDefaultLossFunction(architecture.TaskType), options ??= new FTTransformerOptions<T>())
     {
         options.Validate(architecture.CalculatedInputSize);
         _options = options;

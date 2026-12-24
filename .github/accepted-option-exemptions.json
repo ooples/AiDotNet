@@ -1,1 +1,7 @@
-[]
+[
+  {
+    "exemption": "NeuralNetworkOptions.EncoderLayerCount for TabularNeuralNetworkBase<>",
+    "reason": "A network for tables ends in a prediction head, not a decoder; its custom-layer path runs the supplied layers in sequence, so no layer index marks an encoder end.",
+    "acceptedBecause": "These networks are an encoder with a prediction head. There is no second part that an encoder's end could separate, so no value of the setting can change anything."
+  }
+]

@@ -306,6 +306,31 @@ public class FTTransformerNetworkPaperTests
     }
 
     [Fact(Timeout = 120000)]
+    public async Task MaxGradNormOfOne_ClipsAlsoWhenTheOptimizerDoesNot()
+    {
+        await Task.Yield();
+        var (x, _) = Table(6);
+        var y = new Tensor<double>(Enumerable.Repeat(1e4, 6).ToArray(), [6, 1]);
+        Assert.True(StepLength(0.0) > 10);
+        Assert.InRange(StepLength(1.0), 0.99, 1.0 + 1e-9);
+
+        // With a rate of 1, a step of plain gradient descent is as long as the clipped gradient.
+        double StepLength(double norm)
+        {
+            var options = Small();
+            options.MaxGradNorm = norm;
+            var network = new FTTransformerNetwork<double>(Architecture(NeuralNetworkTaskType.Regression, x.Shape[1], 1), options,
+                new StochasticGradientDescentOptimizer<double, Tensor<double>, Tensor<double>>(null,
+                    new StochasticGradientDescentOptimizerOptions<double, Tensor<double>, Tensor<double>>
+                    { InitialLearningRate = 1.0, UseAdaptiveLearningRate = false, EnableGradientClipping = false }));
+            network.Predict(x);
+            var before = network.GetParameters().ToArray();
+            network.Train(x, y);
+            return Math.Sqrt(before.Zip(network.GetParameters().ToArray(), (a, b) => (a - b) * (a - b)).Sum());
+        }
+    }
+
+    [Fact(Timeout = 120000)]
     public async Task Builder_TrainsPredictsSavesLoadsAndClones()
     {
         var (x, y) = Table(24);
