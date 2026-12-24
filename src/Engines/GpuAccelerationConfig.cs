@@ -168,9 +168,9 @@ public class GpuAccelerationConfig
     /// </summary>
     /// <value>A nonnegative CUDA device ordinal. Zero selects the first device.</value>
     /// <remarks>
-    /// <para>Device selection changes the process-wide engine and persists after the build. Switching devices
-    /// also affects existing models that consult the current engine. Finish outstanding work before switching.
-    /// Use separate processes for concurrent jobs that require independent CUDA devices.</para>
+    /// <para>The selected device applies to this build, its asynchronous work and the returned model's operations.
+    /// Other builds can select different devices concurrently. The caller's engine is restored on success,
+    /// cancellation or failure. Dispose the result when its device resources are no longer needed.</para>
     /// <para><b>For Beginners:</b> Select 0 for the first GPU or 1 for the second. If a requested CUDA device
     /// is unavailable, the builder tries the first one. Other backends use their default device.</para>
     /// </remarks>

@@ -192,7 +192,6 @@ public partial class AiModelBuilder<T, TInput, TOutput>
 
         var profilerSession = CreateProfilerSession();
         using var profilerScope = profilerSession?.Scope(nameof(TrainOnSampleObjective));
-        ApplyGpuConfiguration();
         ApplyMemoryConfiguration();
 
         var numOps = MathHelper.GetNumericOperations<T>();

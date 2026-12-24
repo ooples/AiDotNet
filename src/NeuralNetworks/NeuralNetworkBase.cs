@@ -2680,7 +2680,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         }
 
         // Try to use deferred scope for batched execution with optimization
-        var deferredScope = gpuEngine.BeginDeferredScope();
+        var deferredScope = gpuEngine.BeginDeferredScope(AiDotNet.Engines.ModelEngineLease.CurrentOptions);
         if (deferredScope != null)
         {
             try
@@ -2798,7 +2798,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         }
 
         // Try to use deferred scope with async execution
-        var deferredScope = gpuEngine.BeginDeferredScope();
+        var deferredScope = gpuEngine.BeginDeferredScope(AiDotNet.Engines.ModelEngineLease.CurrentOptions);
         if (deferredScope != null)
         {
             try
