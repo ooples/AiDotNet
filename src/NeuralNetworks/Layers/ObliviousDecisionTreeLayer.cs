@@ -455,8 +455,8 @@ public partial class ObliviousDecisionTreeLayer<T> : LayerBase<T>, IShapeContrac
             int width = 1 << level;
             var right = Engine.TensorNarrow(splitDecisions, dim: 1, start: level, length: 1);
             var left = Engine.TensorNegate(Engine.TensorSubtractScalar(right, NumOps.One));
-            var toLeft = Engine.Reshape(Engine.TensorBroadcastMultiply(paths, left), [batchSize, width, 1]);
-            var toRight = Engine.Reshape(Engine.TensorBroadcastMultiply(paths, right), [batchSize, width, 1]);
+            var toLeft = Engine.Reshape(Engine.TensorMultiply(paths, left), [batchSize, width, 1]);
+            var toRight = Engine.Reshape(Engine.TensorMultiply(paths, right), [batchSize, width, 1]);
             paths = Engine.Reshape(Engine.TensorConcatenate([toLeft, toRight], axis: 2), [batchSize, 2 * width]);
         }
 
