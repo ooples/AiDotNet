@@ -62,7 +62,7 @@ public sealed class TrainingProgress<T>
     /// Gets why there is no loss, or <c>null</c> when there is one.
     /// </summary>
     /// <remarks>
-    /// <para>Causal and survival models have none. <see cref="Loss"/> is then not a number, or the largest value of a type
+    /// <para>Causal models have none. <see cref="Loss"/> is then not a number, or the largest value of a type
     /// that has no such value, so it never counts as the best loss, and <see cref="Metrics"/> has no "loss".</para>
     /// <para><b>For Beginners:</b> Check this before you use <see cref="Loss"/> in a callback of your own.</para>
     /// </remarks>
