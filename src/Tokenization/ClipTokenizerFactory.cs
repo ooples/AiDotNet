@@ -1,11 +1,15 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
+using System.Reflection;
+using AiDotNet.Helpers;
+using AiDotNet.Interfaces;
+using AiDotNet.Models.Options;
 using AiDotNet.Tokenization.Algorithms;
 using AiDotNet.Tokenization.Interfaces;
 using AiDotNet.Tokenization.Models;
 using AiDotNet.Tokenization.Vocabulary;
-using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
 
 namespace AiDotNet.Tokenization;
@@ -105,30 +109,7 @@ public static class ClipTokenizerFactory
         if (!File.Exists(mergesPath))
             throw new FileNotFoundException($"Merges file not found: {mergesPath}");
 
-        // Load vocabulary
-        var vocabJson = File.ReadAllText(vocabPath);
-        var vocabDict = JsonConvert.DeserializeObject<Dictionary<string, int>>(vocabJson);
-        if (vocabDict == null)
-            throw new InvalidOperationException("Failed to parse vocabulary file.");
-
-        var vocabulary = new Vocabulary.Vocabulary("<|endoftext|>");
-        foreach (var kvp in vocabDict)
-        {
-            vocabulary.AddToken(kvp.Key);
-        }
-
-        // Load merges
-        var mergesText = File.ReadAllLines(mergesPath);
-
-        // Process merges, skipping header lines and empty lines
-        var merges = mergesText
-            .Where(line => !line.StartsWith("#") && !string.IsNullOrWhiteSpace(line))
-            .Select(line => line.Split(' '))
-            .Where(parts => parts.Length == 2)
-            .Select((parts, rank) => new { Parts = parts, Rank = rank })
-            .ToDictionary(x => (x.Parts[0], x.Parts[1]), x => x.Rank);
-
-        return new BpeTokenizer(vocabulary, merges, SpecialTokens.Clip(), ClipPattern);
+        return HuggingFace.HuggingFaceTokenizerLoader.LoadClipTokenizer(vocabPath, mergesPath);
     }
 
     /// <summary>
@@ -274,5 +255,76 @@ public static class ClipTokenizerFactory
             return false;
 
         return true;
+    }
+}
+
+/// <summary>
+/// Says, when a model saved by an earlier version is loaded, that text it reads through CLIP's vocabulary gets other token
+/// ids than when it was saved.
+/// </summary>
+/// <remarks>
+/// Earlier versions did not read the <c>&lt;/w&gt;</c> that ends a word in CLIP's vocabulary. A saved model does not hold its
+/// tokenizer, so what decides is the tokenizer of the loading model and whether the file's header carries
+/// <see cref="ModelFileMetadata.ReadsClipWordEnds"/>, which every file written since then does.
+/// </remarks>
+internal static class ClipTokenIdNotice
+{
+    internal const string Text =
+        "[AiDotNet] This model was saved by a version that split words wrongly with CLIP's published vocabulary. It loads as " +
+        "before, but its text now gets the token ids of the original CLIP tokenizer. Published CLIP weights become more " +
+        "accurate. If you trained the text side with the earlier version, train it again; if you stored text embeddings, " +
+        "compute them again. Saving the model with this version ends this notice.";
+
+    /// <summary>Writes the notice when <paramref name="file"/> is an earlier version's and a tokenizer of
+    /// <paramref name="model"/>, or <paramref name="attached"/>, reads CLIP's vocabulary.</summary>
+    public static void AfterLoading(object model, ModelFileMetadata file, ITokenizer? attached = null)
+    {
+        if (file.ReadsClipWordEnds) return;
+        if (IsAffected(attached) || HoldsAffected(model, new HashSet<object>(ReferenceComparer.Instance)))
+            System.Diagnostics.Trace.TraceWarning(Text);
+    }
+
+    /// <inheritdoc cref="AfterLoading(object, ModelFileMetadata, ITokenizer?)"/>
+    public static void AfterLoading(object model, string filePath)
+    {
+        using var file = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.Read);
+        AfterLoading(model, ModelFileHeader.ReadHeaderFromStream(file).Metadata);
+    }
+
+    // Several text encoders in one, which are not a model themselves.
+    private static bool IsConditioner(object part) => part.GetType().GetInterfaces()
+        .Any(type => type.IsGenericType && type.GetGenericTypeDefinition() == typeof(IConditioningModule<>));
+
+    private static bool IsAffected(ITokenizer? tokenizer) => tokenizer is BpeTokenizer { MarksWordEnds: true };
+
+    // The tokenizers of a model are fields of the model, of its options, or of a text encoder it holds.
+    private static bool HoldsAffected(object owner, HashSet<object> seen)
+    {
+        if (!seen.Add(owner)) return false;
+        for (var type = owner.GetType(); type is not null && type != typeof(object); type = type.BaseType)
+        {
+            foreach (var field in type.GetFields(BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly))
+            {
+                if (field.FieldType.IsValueType || field.FieldType == typeof(string)) continue;
+                switch (field.GetValue(owner))
+                {
+                    case ITokenizer tokenizer when IsAffected(tokenizer):
+                        return true;
+                    case { } part when part is IModelSerializer or ModelOptions || IsConditioner(part):
+                        if (HoldsAffected(part, seen)) return true;
+                        break;
+                }
+            }
+        }
+        return false;
+    }
+
+    private sealed class ReferenceComparer : IEqualityComparer<object>
+    {
+        public static readonly ReferenceComparer Instance = new();
+
+        bool IEqualityComparer<object>.Equals(object? x, object? y) => ReferenceEquals(x, y);
+
+        int IEqualityComparer<object>.GetHashCode(object obj) => System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(obj);
     }
 }
