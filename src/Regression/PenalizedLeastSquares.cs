@@ -157,7 +157,7 @@ internal static class PenalizedLeastSquares
         return (design, target, means, targetMean, rowWeights);
     }
 
-    private static void RequirePenalty(double value, string name)
+    internal static void RequirePenalty(double value, string name)
     {
         if (double.IsNaN(value) || double.IsInfinity(value) || value < 0.0)
         {

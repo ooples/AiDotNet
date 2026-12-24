@@ -219,6 +219,63 @@ public class GeneralizedLinearModelReferenceTests
             new Matrix<double>(new double[,] { { 1.0 }, { 2.0 }, { 4.0 } }), new Vector<double>(new[] { 1.0, 2.0, 3.0 })));
     }
 
+    [Theory]
+    [InlineData(-1.0)]
+    [InlineData(double.NaN)]
+    [InlineData(double.PositiveInfinity)]
+    public void InvalidPenalties_AreRefusedBeforeTheNormalEquations(double value)
+    {
+        var x = new Matrix<double>(new double[,] { { 1.0 }, { 2.0 } });
+        var y = new Vector<double>(new[] { 1.0, 2.0 });
+        GeneralizedLinearFit CreateProblem(double l1, double l2) => GeneralizedLinearFit.Create(
+            x, y, false, l1, l2, null, MatrixDecompositionType.Cholesky, GeneralizedLinearFamily.Tweedie(1.0), "Poisson");
+        Assert.Equal("l1", Assert.Throws<ArgumentOutOfRangeException>(() => CreateProblem(value, 0.0)).ParamName);
+        Assert.Equal("l2", Assert.Throws<ArgumentOutOfRangeException>(() => CreateProblem(0.0, value)).ParamName);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void CollinearFeatures_RequireAConvergedInnerFit(bool extraPenaltyRows)
+    {
+        // Starting at (0.9, 0), coordinate descent transfers weight to the almost identical second
+        // column. The first 100,000 passes move the predictor by < 0.001 but leave a duality gap.
+        var x = new Matrix<double>(new double[,] { { 1.0, 1.0 }, { 0.0, 0.001 } });
+        var y = new Vector<double>(new[] { 1.0, 0.001 });
+        var family = GeneralizedLinearFamily.Tweedie(0.0);
+        var problem = GeneralizedLinearFit.Create(x, y, false, 0.1, 0.0, null, MatrixDecompositionType.Qr, family, "Normal");
+        if (extraPenaltyRows) problem.SetQuadraticPenalty(new[] { 0.0, 0.0 });
+        var start = new GeneralizedLinearFitResult(new[] { 0.9, 0.0 }, 0.0, new[] { 0.9, 0.0 }, 0, false);
+        var fit = problem.Fit(family, GeneralizedLinearLink.Identity, maxIterations: 1, tolerance: 0.001, start: start);
+        Assert.InRange(fit.Coefficients[1], 0.09, 0.10);
+        Assert.False(fit.Converged);
+    }
+
+    [Fact]
+    public void BinomialLogLink_WithoutIntercept_StartsInsideTheProbabilityRange()
+    {
+        var x = new Matrix<double>(new double[,] { { 1.0 }, { 1.0 }, { 1.0 }, { 1.0 } });
+        var y = new Vector<double>(new[] { 0.0, 1.0, 1.0, 1.0 });
+        var family = GeneralizedLinearFamily.Binomial;
+        var problem = GeneralizedLinearFit.Create(x, y, false, 0.0, 0.0, null, MatrixDecompositionType.Qr, family, "Binomial");
+        var fit = problem.Fit(family, GeneralizedLinearLink.Log, maxIterations: 50, tolerance: 1e-9);
+        Assert.True(fit.Converged);
+        Assert.Equal(0.0, fit.Intercept);
+        Assert.All(fit.Means, mean => Assert.Equal(0.75, mean, 7));
+    }
+
+    [Theory]
+    [InlineData(0.0)]
+    [InlineData(1.0)]
+    public void SingleClassBinomialTargets_NameTheCause(double label)
+    {
+        var x = new Matrix<double>(new double[,] { { 0.0 }, { 1.0 }, { 2.0 }, { 3.0 } });
+        var y = new Vector<double>(new[] { label, label, label, label });
+        var model = new GeneralizedAdditiveModel<double>(new() { Distribution = AdditiveModelDistribution.Binomial, NumSplines = 4 });
+        var error = Assert.Throws<ArgumentException>(() => model.Train(x, y));
+        Assert.Contains("Single-class binomial", error.Message);
+    }
+
     [Fact]
     public void CountsThatAreAllZero_PredictZero()
     {
