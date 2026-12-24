@@ -263,13 +263,9 @@ public partial class ProDiff<T> : VarianceAdaptorTtsModelBase<T>, IAcousticModel
     [AiDotNet.Attributes.Scratch] private bool _builtForRelease;
 
     /// <inheritdoc />
-    public override void Deserialize(Stream source)
+    private protected override Action<bool>? BeginCheckpointGraphRebuild()
     {
-        if (!HasPaperLayers)
-        {
-            base.Deserialize(source);
-            return;
-        }
+        if (!HasPaperLayers) return null;
 
         // A recipe switch builds fresh layers. Keep the complete old graph and its optimizer
         // alive until the base reader has accepted the layers, components and final state trailer.
@@ -282,37 +278,34 @@ public partial class ProDiff<T> : VarianceAdaptorTtsModelBase<T>, IAcousticModel
         var phase = CurrentPhase;
         bool released = _builtForRelease, training = IsTrainingMode;
         _loading = true;
-        try
+        return accepted =>
         {
-            base.Deserialize(source);
-        }
-        catch
-        {
+            _loading = false;
             bool switched = _builtForRelease != released;
-            if (switched || FollowsRelease != released) restoreOptions();
-            if (switched)
+            if (accepted)
             {
-                var discarded = Layers.Concat(ComponentLayers).OfType<IDisposable>().ToArray();
-                ClearLayers();
-                ComponentLayers.Clear();
-                AddEncoderDecoderLayers(previous.Take(split), previous.Skip(split));
-                ComponentLayers.AddRange(components);
-                _denoiser = denoiser;
-                _teacher = teacher;
-                CurrentPhase = phase;
-                _builtForRelease = released;
-                SetTrainingMode(training);
-                foreach (var layer in discarded) layer.Dispose();
+                if (switched)
+                {
+                    _optimizer?.Reset();
+                    foreach (var layer in previous.Concat(components).OfType<IDisposable>()) layer.Dispose();
+                }
+                return;
             }
-            throw;
-        }
-        finally { _loading = false; }
 
-        if (_builtForRelease != released)
-        {
-            _optimizer?.Reset();
-            foreach (var layer in previous.Concat(components).OfType<IDisposable>()) layer.Dispose();
-        }
+            if (switched || FollowsRelease != released) restoreOptions();
+            if (!switched) return;
+            var discarded = Layers.Concat(ComponentLayers).OfType<IDisposable>().ToArray();
+            ClearLayers();
+            ComponentLayers.Clear();
+            AddEncoderDecoderLayers(previous.Take(split), previous.Skip(split));
+            ComponentLayers.AddRange(components);
+            _denoiser = denoiser;
+            _teacher = teacher;
+            CurrentPhase = phase;
+            _builtForRelease = released;
+            SetTrainingMode(training);
+            foreach (var layer in discarded) layer.Dispose();
+        };
     }
 
     /// <inheritdoc />

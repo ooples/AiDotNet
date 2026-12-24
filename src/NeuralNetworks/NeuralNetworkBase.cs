@@ -24381,11 +24381,26 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
 
         ModelPersistenceGuard.EnforceBeforeDeserialize();
         ValidateCheckpointBeforeRestore(source);
-        DeserializeInternalUnchecked(source);
-        _ = ModelStateEnvelope.ReadOwned(DeclaredState, source, restoreAfterParameters: true);
-        OnMutableConstructorConfigurationRestored();
-        InvalidateWeightCachesAfterSuccessfulWeightUpdate();
+        var finishRebuild = BeginCheckpointGraphRebuild();
+        try
+        {
+            DeserializeInternalUnchecked(source);
+            _ = ModelStateEnvelope.ReadOwned(DeclaredState, source, restoreAfterParameters: true);
+            OnMutableConstructorConfigurationRestored();
+            InvalidateWeightCachesAfterSuccessfulWeightUpdate();
+        }
+        catch
+        {
+            finishRebuild?.Invoke(false);
+            throw;
+        }
+        finishRebuild?.Invoke(true);
     }
+
+    /// <summary>Models that may replace their graph when saved options are read can keep the
+    /// old graph alive until the entire checkpoint has been read. The returned callback commits
+    /// the replacement on success or rolls it back on failure.</summary>
+    private protected virtual Action<bool>? BeginCheckpointGraphRebuild() => null;
 
     /// <summary>Rejects incompatible files after authorization and before any saved state is applied.
     /// The standard reader rewinds the payload when validation succeeds.</summary>
