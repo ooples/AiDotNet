@@ -381,6 +381,8 @@ public class DqnFamilyMinibatchUpdateTests
     [InlineData("DuelingDQN", "_onlineNetwork", StateSize, ActionSize)]
     [InlineData("Rainbow", "_onlineNetwork", StateSize, ActionSize)]
     [InlineData("QMIX", "_mixingNetwork", 2 + 4, 1)]
+    [InlineData("TRPO", "_policyNetwork", StateSize, ActionSize)]
+    [InlineData("TRPO continuous", "_policyNetwork", StateSize, ActionSize)]
     public void AppliedGradients_MoveTheirOwnNetworkOnly(string name, string trained, int inputs, int outputs)
     {
         Check<double>(1e-10);
