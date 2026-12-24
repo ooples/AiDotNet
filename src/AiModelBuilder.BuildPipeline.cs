@@ -2971,8 +2971,60 @@ public partial class AiModelBuilder<T, TInput, TOutput>
     }
 
     /// <summary>Whether the data are one sequence <c>[time, features]</c> for the network, which is cut in time order.</summary>
-    private bool IsOneSeries(TInput x)
-        => _model is NeuralNetworks.NeuralNetworkBase<T> network && x is Tensor<T> { Rank: 2 } series && network.IsOneSample(series);
+    private bool IsOneSeries(TInput x) => ReadsAsOneSeries(_model, x);
+
+    private static bool ReadsAsOneSeries(IFullModel<T, TInput, TOutput>? model, TInput x)
+        => model is NeuralNetworks.NeuralNetworkBase<T> network && x is Tensor<T> { Rank: 2 } series && network.IsOneSample(series);
+
+    /// <summary>Refuses, before anything is trained, folds that would train on steps after the ones they score.</summary>
+    private void RequireTimeOrderedFolds()
+    {
+        if (_crossValidator is CrossValidators.CrossValidatorBase<T, TInput, TOutput> { KeepsTimeOrder: false })
+        {
+            throw new InvalidOperationException(
+                $"{ModelName(_crossValidator)} mixes the steps of the data, but the model reads them as one sequence. Use "
+                + "TimeSeriesCrossValidator or PurgedWalkForwardCrossValidator, which score only steps after the ones they "
+                + "train on, or pass several sequences as [sequences, time, features].");
+        }
+    }
+
+    /// <summary>Refuses parts of one sequence that are not runs of its steps, one after the other.</summary>
+    private void RequireTimeOrder(TInput whole, TInput?[] parts)
+    {
+        if (whole is not Tensor<T> series) return;
+        int steps = series.Shape[0], width = steps == 0 ? 0 : series.Length / steps;
+        T[] values = series.ToArray();
+        var same = EqualityComparer<T>.Default;
+        int next = 0;
+        foreach (var data in parts)
+        {
+            if (data is not Tensor<T> part || part.Shape[0] == 0) continue;
+            T[] run = part.ToArray();
+            int start = next;
+            while (start + part.Shape[0] <= steps && !RunsFrom(start)) start++;
+            if (start + part.Shape[0] > steps)
+            {
+                throw new InvalidOperationException(
+                    $"The splitter '{_configuredDataSplitter?.Description}' takes the steps of the data out of their order or "
+                    + "trains on steps after held-out ones, but the model reads them as one sequence. Use a splitter that "
+                    + "keeps the time order, such as WalkForwardSplitter, or remove ConfigureDataSplitter: the build then "
+                    + "holds out the last steps. To mix whole sequences, pass them as [sequences, time, features].");
+            }
+
+            next = start + part.Shape[0];
+
+            bool RunsFrom(int step)
+            {
+                if (run.Length != part.Shape[0] * width) return false;
+                for (int i = 0; i < run.Length; i++)
+                {
+                    if (!same.Equals(run[i], values[(step * width) + i])) return false;
+                }
+
+                return true;
+            }
+        }
+    }
 
     /// <summary>Refuses one sequence whose target cannot be cut with it.</summary>
     private static void RequireTargetPerStep(TInput x, TOutput y)
@@ -5820,6 +5872,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         int xSamples = ConversionsHelper.GetSampleCount<T, TInput>(x);
         int ySamples = ConversionsHelper.GetSampleCount<T, TOutput>(y);
 
+        if (IsOneSeries(x)) RequireTargetPerStep(x, y);
         if (xSamples != ySamples)
             throw new ArgumentException("Number of rows in features must match length of actual values", nameof(x));
 
@@ -5868,109 +5921,145 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 _autoMLModel.SetSearchSpace(hpSpace);
             }
 
-            // Step 1: Split data FIRST to prevent data leakage
-            TInput autoMLPreparedX = x;
-            TOutput autoMLPreparedY = y;
-
-            bool shuffleBeforeSplit = !(_autoMLOptions?.TaskFamilyOverride == AutoMLTaskFamily.TimeSeriesForecasting
-                || _autoMLOptions?.TaskFamilyOverride == AutoMLTaskFamily.TimeSeriesAnomalyDetection);
-
-            var splitResult = DataSplitter.Split<T, TInput, TOutput>(
-                autoMLPreparedX, autoMLPreparedY, trainRatio: 0.7, validationRatio: 0.15, shuffle: shuffleBeforeSplit);
-            var autoMLXTrain = splitResult.XTrain;
-            var autoMLYTrain = splitResult.yTrain;
-            var autoMLXVal = splitResult.XVal;
-            var autoMLYVal = splitResult.yVal;
-
-            // Step 2: Apply data preparation (SMOTE, outlier removal) to training data ONLY after split.
-            // Applying before split would leak test/validation information via synthetic samples.
-            if (_dataPreparationPipeline != null && _dataPreparationPipeline.Count > 0)
+            // Only a candidate can tell whether it reads the data as one sequence. The first one that does ends a search on
+            // shuffled steps, and the search starts again on parts in time order.
+            bool keepTimeOrder = _autoMLOptions?.TaskFamilyOverride == AutoMLTaskFamily.TimeSeriesForecasting
+                || _autoMLOptions?.TaskFamilyOverride == AutoMLTaskFamily.TimeSeriesAnomalyDetection;
+            bool mixesFolds = _autoMLModel is AutoML.SupervisedAutoMLModelBase<T, TInput, TOutput> { CrossValidationOptions: not null };
+            while (true)
             {
-                if (autoMLXTrain is Matrix<T> xMatrix && autoMLYTrain is Vector<T> yVector)
+                // Step 1: Split data FIRST to prevent data leakage
+                TInput autoMLPreparedX = x;
+                TOutput autoMLPreparedY = y;
+
+                bool readsOneSeries = false;
+                using var search = new CancellationTokenSource();
+
+                var splitResult = DataSplitter.Split<T, TInput, TOutput>(
+                    autoMLPreparedX, autoMLPreparedY, trainRatio: 0.7, validationRatio: 0.15, shuffle: !keepTimeOrder);
+                var autoMLXTrain = splitResult.XTrain;
+                var autoMLYTrain = splitResult.yTrain;
+                var autoMLXVal = splitResult.XVal;
+                var autoMLYVal = splitResult.yVal;
+
+                // Step 2: Apply data preparation (SMOTE, outlier removal) to training data ONLY after split.
+                // Applying before split would leak test/validation information via synthetic samples.
+                if (_dataPreparationPipeline != null && _dataPreparationPipeline.Count > 0)
                 {
-                    var (prepX, prepY) = _dataPreparationPipeline.FitResample(xMatrix, yVector);
-                    autoMLXTrain = (TInput)(object)prepX;
-                    autoMLYTrain = (TOutput)(object)prepY;
+                    if (autoMLXTrain is Matrix<T> xMatrix && autoMLYTrain is Vector<T> yVector)
+                    {
+                        var (prepX, prepY) = _dataPreparationPipeline.FitResample(xMatrix, yVector);
+                        autoMLXTrain = (TInput)(object)prepX;
+                        autoMLYTrain = (TOutput)(object)prepY;
+                    }
+                    else if (autoMLXTrain is Tensor<T> xTensor && autoMLYTrain is Tensor<T> yTensor)
+                    {
+                        var (prepX, prepY) = _dataPreparationPipeline.FitResampleTensor(xTensor, yTensor);
+                        autoMLXTrain = (TInput)(object)prepX;
+                        autoMLYTrain = (TOutput)(object)prepY;
+                    }
                 }
-                else if (autoMLXTrain is Tensor<T> xTensor && autoMLYTrain is Tensor<T> yTensor)
+
+                // Step 3: Apply preprocessing pipeline (scaling, encoding, etc.) to training only
+                if (_preprocessingPipeline != null)
                 {
-                    var (prepX, prepY) = _dataPreparationPipeline.FitResampleTensor(xTensor, yTensor);
-                    autoMLXTrain = (TInput)(object)prepX;
-                    autoMLYTrain = (TOutput)(object)prepY;
+                    autoMLXTrain = _preprocessingPipeline.FitTransform(autoMLXTrain);
+                    autoMLXVal = _preprocessingPipeline.Transform(autoMLXVal);
                 }
-            }
 
-            // Step 3: Apply preprocessing pipeline (scaling, encoding, etc.) to training only
-            if (_preprocessingPipeline != null)
-            {
-                autoMLXTrain = _preprocessingPipeline.FitTransform(autoMLXTrain);
-                autoMLXVal = _preprocessingPipeline.Transform(autoMLXVal);
-            }
-
-            if (searchSpace is not null || _autoMLOptions?.TaskFamilyOverride is not null)
-            {
-                int featureCount = InputHelper<T, TInput>.GetInputSize(autoMLXTrain);
-                var resolvedTaskFamily = _autoMLOptions?.TaskFamilyOverride
-                    ?? AutoMLTaskFamilyInference.InferFromTargets<T, TOutput>(autoMLYTrain);
-                var budgetPreset = _autoMLOptions?.Budget.Preset ?? AutoMLBudgetPreset.Standard;
-                var defaultCandidates = AutoMLDefaultCandidateModelsPolicy.GetDefaultCandidates(
-                    resolvedTaskFamily,
-                    featureCount,
-                    budgetPreset);
-                var effectiveCandidates = searchSpace?.ResolveCandidates(defaultCandidates)
-                    ?? defaultCandidates.ToList();
-                if (effectiveCandidates.Count > 0)
+                if (searchSpace is not null || _autoMLOptions?.TaskFamilyOverride is not null)
                 {
-                    _autoMLModel.SetCandidateModels(effectiveCandidates);
+                    int featureCount = InputHelper<T, TInput>.GetInputSize(autoMLXTrain);
+                    var resolvedTaskFamily = _autoMLOptions?.TaskFamilyOverride
+                        ?? AutoMLTaskFamilyInference.InferFromTargets<T, TOutput>(autoMLYTrain);
+                    var budgetPreset = _autoMLOptions?.Budget.Preset ?? AutoMLBudgetPreset.Standard;
+                    var defaultCandidates = AutoMLDefaultCandidateModelsPolicy.GetDefaultCandidates(
+                        resolvedTaskFamily,
+                        featureCount,
+                        budgetPreset);
+                    var effectiveCandidates = searchSpace?.ResolveCandidates(defaultCandidates)
+                        ?? defaultCandidates.ToList();
+                    if (effectiveCandidates.Count > 0)
+                    {
+                        _autoMLModel.SetCandidateModels(effectiveCandidates);
+                    }
                 }
-            }
 
-            if (_autoMLOptions?.TaskFamilyOverride is AutoMLTaskFamily taskFamilyOverride)
-            {
-                if (!_autoMLOptions.OptimizationMetricOverride.HasValue)
+                if (_autoMLOptions?.TaskFamilyOverride is AutoMLTaskFamily taskFamilyOverride)
                 {
-                    var (metric, maximize) = AutoMLDefaultMetricPolicy.GetDefault(taskFamilyOverride);
-                    _autoMLModel.SetOptimizationMetric(metric, maximize);
+                    if (!_autoMLOptions.OptimizationMetricOverride.HasValue)
+                    {
+                        var (metric, maximize) = AutoMLDefaultMetricPolicy.GetDefault(taskFamilyOverride);
+                        _autoMLModel.SetOptimizationMetric(metric, maximize);
+                    }
                 }
-            }
 
-            // Wire the per-candidate hook so the user's WeightStreamingConfig
-            // (force-on, force-off, or threshold override) applies to every
-            // candidate the search instantiates — not just the post-search
-            // winner. Without this, large neural candidates run with the
-            // env-var/default threshold during the search itself, so a 562B
-            // model can OOM during candidate evaluation even though the
-            // caller configured force-on streaming. Subscribe BEFORE
-            // SearchAsync, unsubscribe AFTER (search-scoped) so the hook
-            // doesn't leak into a follow-up SearchAsync on the same
-            // _autoMLModel instance with a different builder's config.
-            void OnAutoMLCandidate(IFullModel<T, TInput, TOutput> candidate)
-            {
-                if (candidate is NeuralNetworks.NeuralNetworkBase<T> nnCandidate)
+                // Wire the per-candidate hook so the user's WeightStreamingConfig
+                // (force-on, force-off, or threshold override) applies to every
+                // candidate the search instantiates — not just the post-search
+                // winner. Without this, large neural candidates run with the
+                // env-var/default threshold during the search itself, so a 562B
+                // model can OOM during candidate evaluation even though the
+                // caller configured force-on streaming. Subscribe BEFORE
+                // SearchAsync, unsubscribe AFTER (search-scoped) so the hook
+                // doesn't leak into a follow-up SearchAsync on the same
+                // _autoMLModel instance with a different builder's config.
+                void OnAutoMLCandidate(IFullModel<T, TInput, TOutput> candidate)
                 {
-                    ApplyWeightStreamingConfigTo(nnCandidate);
+                    if (ReadsAsOneSeries(candidate, x))
+                    {
+                        readsOneSeries = true;
+                        if (!keepTimeOrder || mixesFolds) search.Cancel();
+                    }
+
+                    if (candidate is NeuralNetworks.NeuralNetworkBase<T> nnCandidate)
+                    {
+                        ApplyWeightStreamingConfigTo(nnCandidate);
+                    }
                 }
-            }
-            _autoMLModel.OnCandidateCreated += OnAutoMLCandidate;
+                _autoMLModel.OnCandidateCreated += OnAutoMLCandidate;
 
-            IFullModel<T, TInput, TOutput> bestModel;
-            try
-            {
-                // Run AutoML search to find the best model
-                bestModel = await _autoMLModel.SearchAsync(
-                    autoMLXTrain,
-                    autoMLYTrain,
-                    autoMLXVal,
-                    autoMLYVal,
-                    _autoMLModel.TimeLimit,
-                    CancellationToken.None).ConfigureAwait(false);
-            }
-            finally
-            {
-                _autoMLModel.OnCandidateCreated -= OnAutoMLCandidate;
+                IFullModel<T, TInput, TOutput>? bestModel;
+                try
+                {
+                    // Run AutoML search to find the best model
+                    bestModel = await _autoMLModel.SearchAsync(
+                        autoMLXTrain,
+                        autoMLYTrain,
+                        autoMLXVal,
+                        autoMLYVal,
+                        _autoMLModel.TimeLimit,
+                        search.Token).ConfigureAwait(false);
+                }
+                catch (Exception) when (search.IsCancellationRequested)
+                {
+                    bestModel = null;
+                }
+                finally
+                {
+                    _autoMLModel.OnCandidateCreated -= OnAutoMLCandidate;
+                }
+
+                // An engine that announces no candidates shows only its winner.
+                readsOneSeries |= ReadsAsOneSeries(bestModel, x);
+                if (readsOneSeries && mixesFolds)
+                {
+                    throw new InvalidOperationException(
+                        "The AutoML search reads the data as one sequence, but its CrossValidationOptions train on steps after the "
+                        + "ones they score. Remove them: the search then holds out the last steps in time order. To "
+                        + "cross-validate, pass several sequences as [sequences, time, features].");
+                }
+
+                if (readsOneSeries && !keepTimeOrder)
+                {
+                    keepTimeOrder = true;
+                    continue;
+                }
+
+                _model = bestModel;
+                break;
             }
 
-            _model = bestModel;
             // Re-apply checkpointing config now that AutoML has selected the
             // model — the BuildAsync entry-point applied it once against the
             // pre-AutoML _model (often null), so the AutoML-chosen model would
@@ -6334,7 +6423,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             // Disable shuffling for time-series models to preserve chronological ordering.
             // Random shuffling destroys the sequential dependencies that TS models rely on.
             bool isOneSeries = IsOneSeries(preparedX);
-            if (isOneSeries) RequireTargetPerStep(preparedX, preparedY);
+            if (isOneSeries) RequireTimeOrderedFolds();
             bool isTimeSeriesModel = isOneSeries || _model is TimeSeries.TimeSeriesModelBase<T>
                 || _autoMLOptions?.TaskFamilyOverride == AutoMLTaskFamily.TimeSeriesForecasting
                 || _autoMLOptions?.TaskFamilyOverride == AutoMLTaskFamily.TimeSeriesAnomalyDetection;
@@ -6376,6 +6465,12 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                     embargo: splitEmbargo);
             }
 
+            if (isOneSeries && _configuredDataSplitter is not null)
+            {
+                // A given validation set is no part of the sequence, and a small split can validate on its test part.
+                bool ownValidation = rowData?.ValidationFeatures is null && !ReferenceEquals(XVal, XTest);
+                RequireTimeOrder(preparedX, ownValidation ? new[] { XTrain, XVal, XTest } : new[] { XTrain, XTest });
+            }
             if (isOneSeries) RequireReadableParts(preparedX, ("training", XTrain), ("validation", XVal), ("test", XTest));
 
             // Privileged features ride as the last columns, so the split kept them on their rows. They are removed

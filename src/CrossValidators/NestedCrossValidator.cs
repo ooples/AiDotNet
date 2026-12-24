@@ -63,6 +63,19 @@ public class NestedCrossValidator<T, TInput, TOutput> : CrossValidatorBase<T, TI
     private int? _runningOuterFold;
 
     /// <inheritdoc/>
+    internal override bool? KeepsTimeOrder
+    {
+        get
+        {
+            bool? outer = Of(_outerValidator), inner = Of(_innerValidator);
+            return outer == false || inner == false ? false : outer & inner;
+
+            static bool? Of(ICrossValidator<T, TInput, TOutput> validator)
+                => (validator as CrossValidatorBase<T, TInput, TOutput>)?.KeepsTimeOrder;
+        }
+    }
+
+    /// <inheritdoc/>
     internal override string? RunningFold
     {
         get

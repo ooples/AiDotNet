@@ -93,6 +93,9 @@ public class TimeSeriesCrossValidator<T, TInput, TOutput> : CrossValidatorBase<T
         _step = step;
     }
 
+    /// <inheritdoc/>
+    internal override bool? KeepsTimeOrder => true;
+
     /// <summary>
     /// Performs the time series cross-validation process on the given model using the provided data and optimizer.
     /// </summary>

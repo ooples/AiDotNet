@@ -168,7 +168,16 @@ public partial class LARSOptimizer<T, TInput, TOutput> : GradientBasedOptimizerB
             var batcher = CreateBatcher(inputData, _options.BatchSize, epoch);
 
             // The warm-up lasts as many steps as its epochs take: a dropped last batch is no step, one sequence is one.
-            if (epoch == 0) _warmupSteps = _options.WarmupEpochs * batcher.NumBatches;
+            if (epoch == 0)
+            {
+                _warmupSteps = _options.WarmupEpochs * batcher.NumBatches;
+                if (_warmupSteps > 0 && (long)_options.MaxIterations * batcher.NumBatches == 1)
+                {
+                    throw new InvalidOperationException(
+                        "The run has a single step, and the warm-up gives the first step a learning rate of zero, so training "
+                        + "would change nothing. Set WarmupEpochs to 0, or train for more epochs or on smaller batches.");
+                }
+            }
 
             foreach (var (xBatch, yBatch, batchIndices) in batcher.GetBatches())
             {

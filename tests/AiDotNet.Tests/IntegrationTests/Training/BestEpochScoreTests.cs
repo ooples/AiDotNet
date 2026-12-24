@@ -777,12 +777,17 @@ public sealed class BestEpochScoreTests
         }
     }
 
-    private static async Task BuildOnOneSequence(int steps, int declaredSteps, params ILayer<float>[] layers)
-    {
-        var loss = new TargetLog();
-        var network = new NeuralNetwork<float>(new NeuralNetworkArchitecture<float>(InputType.TwoDimensional,
+    private static NeuralNetwork<float> SequenceNetwork(int declaredSteps, params ILayer<float>[] layers)
+        => new(new NeuralNetworkArchitecture<float>(InputType.TwoDimensional,
             NeuralNetworkTaskType.Regression, inputHeight: declaredSteps, inputWidth: 2, outputSize: 1, layers: layers.ToList()),
-            lossFunction: loss);
+            lossFunction: new TargetLog());
+
+    private static NeuralNetwork<float> RecurrentNetwork()
+        => SequenceNetwork(40, new LSTMLayer<float>(4), new DenseLayer<float>(1, activationFunction: new IdentityActivation<float>()));
+
+    // The target of a step is its number.
+    private static (Tensor<float> X, Tensor<float> Y) OneSequence(int steps)
+    {
         var x = new Tensor<float>(new[] { steps, 2 });
         var y = new Tensor<float>(new[] { steps, 1 });
         for (int t = 0; t < steps; t++)
@@ -792,9 +797,15 @@ public sealed class BestEpochScoreTests
             y[t, 0] = t;
         }
 
-        await new Builder().ConfigureModel(network)
+        return (x, y);
+    }
+
+    private static IAiModelBuilder<float, Tensor<float>, Tensor<float>> SequenceBuild(NeuralNetwork<float> network, int steps)
+    {
+        var (x, y) = OneSequence(steps);
+        return new Builder().ConfigureModel(network)
             .ConfigureOptimizer(new Adam(network, new AdamOptions { MaxIterations = 2, BatchSize = 8 }))
-            .ConfigureDataLoader(DataLoaders.FromTensors(x, y)).BuildAsync();
+            .ConfigureDataLoader(DataLoaders.FromTensors(x, y));
     }
 
     /// <summary>One sequence is cut in time order by a build: no part is shuffled, and training sees the earliest steps.</summary>
@@ -802,9 +813,13 @@ public sealed class BestEpochScoreTests
     public async Task ABuildOnOneSequence_KeepsItsOrder()
     {
         TargetLog.Take();
-        await BuildOnOneSequence(40, 40, new LSTMLayer<float>(4), new DenseLayer<float>(1, activationFunction: new IdentityActivation<float>()));
+        await SequenceBuild(RecurrentNetwork(), 40).BuildAsync();
 
-        float[][] seen = TargetLog.Take();
+        AssertRunsOfSteps(TargetLog.Take());
+    }
+
+    private static void AssertRunsOfSteps(float[][] seen)
+    {
         Assert.NotEmpty(seen);
         Assert.All(seen, part => Assert.Equal(Enumerable.Range(0, part.Length).Select(i => part[0] + i), part));
         Assert.Contains(seen, part => part[0] == 0f && part.Length > 20);
@@ -815,9 +830,120 @@ public sealed class BestEpochScoreTests
     [Fact(Timeout = 120000)]
     public async Task ABuildOnOneSequence_RefusesPartsShorterThanTheWindow()
     {
-        var error = await Assert.ThrowsAsync<ArgumentException>(() => BuildOnOneSequence(12, 12,
-            new FlattenLayer<float>(), new DenseLayer<float>(1, activationFunction: new IdentityActivation<float>())));
+        var network = SequenceNetwork(12, new FlattenLayer<float>(), new DenseLayer<float>(1, activationFunction: new IdentityActivation<float>()));
+        var error = await Assert.ThrowsAsync<ArgumentException>(() => SequenceBuild(network, 12).BuildAsync());
         Assert.Contains("windows of 12 steps", error.Message);
+    }
+
+    /// <summary>Hands its data over unchecked, as a loader of the caller's own can.</summary>
+    private sealed class UncheckedLoader(Tensor<float> x, Tensor<float> y) : InputOutputDataLoaderBase<float, Tensor<float>, Tensor<float>>
+    {
+        public override string Name => "UncheckedLoader";
+        public override int TotalCount => x.Shape[0];
+        public override int FeatureCount => x.Shape[1];
+        public override int OutputDimension => 1;
+
+        protected override Task LoadDataCoreAsync(System.Threading.CancellationToken cancellationToken)
+        {
+            LoadedFeatures = x;
+            LoadedLabels = y;
+            InitializeIndices(x.Shape[0]);
+            return Task.CompletedTask;
+        }
+
+        protected override void UnloadDataCore() { }
+
+        public override (IInputOutputDataLoader<float, Tensor<float>, Tensor<float>> Train,
+            IInputOutputDataLoader<float, Tensor<float>, Tensor<float>> Validation,
+            IInputOutputDataLoader<float, Tensor<float>, Tensor<float>> Test) Split(
+            double trainRatio = 0.7, double validationRatio = 0.15, int? seed = null) => throw new NotSupportedException();
+
+        protected override (Tensor<float> Features, Tensor<float> Labels) ExtractBatch(int[] indices) => throw new NotSupportedException();
+    }
+
+    /// <summary>One target for a whole sequence cannot be divided between its parts.</summary>
+    [Fact(Timeout = 120000)]
+    public async Task ABuildOnOneSequence_RefusesATargetWithoutAnEntryPerStep()
+    {
+        var (x, _) = OneSequence(40);
+        var network = RecurrentNetwork();
+        var error = await Assert.ThrowsAsync<ArgumentException>(() => new Builder().ConfigureModel(network)
+            .ConfigureOptimizer(new Adam(network, new AdamOptions { MaxIterations = 2 }))
+            .ConfigureDataLoader(new UncheckedLoader(x, new Tensor<float>(new[] { 1, 1 }))).BuildAsync());
+        Assert.Contains("one entry per step", error.Message);
+    }
+
+    /// <summary>A splitter that shuffles is refused for one sequence; one that keeps the time order is used.</summary>
+    [Fact(Timeout = 120000)]
+    public async Task ABuildOnOneSequence_TakesOnlySplittersInTimeOrder()
+    {
+        TargetLog.Take();
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(() => SequenceBuild(RecurrentNetwork(), 40)
+            .ConfigureDataSplitter(new AiDotNet.Preprocessing.DataPreparation.Splitting.Basic.TrainTestSplitter<float>()).BuildAsync());
+        Assert.Contains("WalkForwardSplitter", error.Message);
+        Assert.Empty(TargetLog.Take());
+
+        await SequenceBuild(RecurrentNetwork(), 40).ConfigureDataSplitter(
+            new AiDotNet.Preprocessing.DataPreparation.Splitting.Basic.TrainTestSplitter<float>(testSize: 0.2, shuffle: false)).BuildAsync();
+        AssertRunsOfSteps(TargetLog.Take());
+    }
+
+    /// <summary>Folds around a held-out middle are refused for one sequence before training; time-ordered folds run.</summary>
+    [Fact(Timeout = 120000)]
+    public async Task ABuildOnOneSequence_TakesOnlyFoldsInTimeOrder()
+    {
+        foreach (bool shuffle in new[] { true, false })
+        {
+            TargetLog.Take();
+            var error = await Assert.ThrowsAsync<InvalidOperationException>(() => SequenceBuild(RecurrentNetwork(), 40)
+                .ConfigureCrossValidation(new AiDotNet.CrossValidators.KFoldCrossValidator<float, Tensor<float>, Tensor<float>>(
+                    new CrossValidationOptions { NumberOfFolds = 4, ShuffleData = shuffle })).BuildAsync());
+            Assert.Contains("TimeSeriesCrossValidator", error.Message);
+            Assert.Empty(TargetLog.Take());
+        }
+
+        var result = await SequenceBuild(RecurrentNetwork(), 40).ConfigureCrossValidation(
+            new AiDotNet.CrossValidators.TimeSeriesCrossValidator<float, Tensor<float>, Tensor<float>>(20, 8, 8)).BuildAsync();
+        Assert.Equal(2, result.CrossValidationResult?.FoldResults.Count);
+        AssertRunsOfSteps(TargetLog.Take());
+    }
+
+    /// <summary>A search over one network that notes the targets it is given.</summary>
+    private sealed class NetworkSearch : AiDotNet.AutoML.AutoMLModelBase<float, Tensor<float>, Tensor<float>>
+    {
+        public List<(float[] Training, float[] Validation)> Given { get; } = new();
+
+        public override async Task<IFullModel<float, Tensor<float>, Tensor<float>>> SearchAsync(
+            Tensor<float> inputs, Tensor<float> targets, Tensor<float> validationInputs, Tensor<float> validationTargets,
+            TimeSpan timeLimit, System.Threading.CancellationToken cancellationToken = default)
+        {
+            Given.Add((targets.ToArray(), validationTargets.ToArray()));
+            var model = await CreateModelWithHookAsync(typeof(NeuralNetwork<float>), new Dictionary<string, object>());
+            cancellationToken.ThrowIfCancellationRequested();
+            BestModel = model;
+            return model;
+        }
+
+        public override Task<Dictionary<string, object>> SuggestNextTrialAsync() => Task.FromResult(new Dictionary<string, object>());
+
+        protected override Task<IFullModel<float, Tensor<float>, Tensor<float>>> CreateModelAsync(Type modelType, Dictionary<string, object> parameters)
+            => Task.FromResult<IFullModel<float, Tensor<float>, Tensor<float>>>(RecurrentNetwork());
+
+        protected override Dictionary<string, AiDotNet.AutoML.ParameterRange> GetDefaultSearchSpace(Type modelType) => new();
+    }
+
+    /// <summary>A search whose candidate reads the data as one sequence starts again on parts in time order.</summary>
+    [Fact(Timeout = 120000)]
+    public async Task ASearchOnOneSequence_GetsPartsInTimeOrder()
+    {
+        var (x, y) = OneSequence(40);
+        var search = new NetworkSearch();
+        await new Builder().ConfigureAutoML(search).ConfigureDataLoader(DataLoaders.FromTensors(x, y)).BuildAsync();
+
+        Assert.Equal(2, search.Given.Count);
+        var (training, validation) = search.Given[1];
+        Assert.Equal(Enumerable.Range(0, training.Length).Select(t => (float)t), training);
+        Assert.Equal(Enumerable.Range(training.Length, validation.Length).Select(t => (float)t), validation);
     }
 
     private static readonly List<double> WarmupRates = new();
@@ -872,6 +998,30 @@ public sealed class BestEpochScoreTests
         Assert.Equal(3 * perEpoch, WarmupRates.Count);
         for (int step = 0; step < WarmupRates.Count; step++)
             Assert.Equal(step < warmup ? 0.6 * step / warmup : 0.6, WarmupRates[step], 12);
+    }
+
+    /// <summary>A run whose only step is the first of the warm-up, at rate zero, would return the model untrained.</summary>
+    [Theory]
+    [InlineData("LAMB")]
+    [InlineData("LARS")]
+    public void Warmup_OfARunWithASingleStep_IsRefused(string name)
+    {
+        var x = new Matrix<double>(4, 2);
+        for (int i = 0; i < 4; i++) (x[i, 0], x[i, 1]) = (Math.Sin(i), Math.Cos(i));
+        var y = new Vector<double>(new[] { 1.0, 2.0, 3.0, 4.0 });
+        var data = new OptimizationInputData<double, Matrix<double>, Vector<double>>
+        {
+            XTrain = x, YTrain = y, XValidation = x, YValidation = y, XTest = x, YTest = y,
+        };
+        void Run(int epochs, int warmupEpochs)
+        {
+            if (name == "LAMB") new RateLoggingLamb(new() { BatchSize = 4, WarmupEpochs = warmupEpochs, MaxIterations = epochs }).Optimize(data);
+            else new RateLoggingLars(new() { BatchSize = 4, WarmupEpochs = warmupEpochs, MaxIterations = epochs }).Optimize(data);
+        }
+
+        Assert.Contains("WarmupEpochs", Assert.Throws<InvalidOperationException>(() => Run(1, 1)).Message);
+        Run(1, 0);
+        Run(2, 1);
     }
 
     /// <summary>A classifier with dropout and batch norm, whose training a stray forward would change.</summary>

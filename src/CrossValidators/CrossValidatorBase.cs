@@ -111,6 +111,33 @@ public abstract class CrossValidatorBase<T, TInput, TOutput> : IRecordsUsedSeed,
 
     private int? _runningFold;
 
+    /// <summary>
+    /// Whether every fold trains on a run of steps and scores later ones, which one sequence needs. Null for a validator
+    /// from outside this library, whose folds are looked at when they run.
+    /// </summary>
+    internal virtual bool? KeepsTimeOrder => GetType().Assembly == typeof(CrossValidatorBase<T, TInput, TOutput>).Assembly ? false : null;
+
+    private static void RequireTimeOrder(IFullModel<T, TInput, TOutput> model, TInput X, int[] training, int[] validation)
+    {
+        if (model is not NeuralNetworkBase<T> network || X is not Tensor<T> { Rank: 2 } series || !network.IsOneSample(series)) return;
+        if (IsRun(training) && IsRun(validation)
+            && (training.Length == 0 || validation.Length == 0 || training[training.Length - 1] < validation[0])) return;
+        throw new InvalidOperationException(
+            "The fold takes steps out of their order or trains on steps after the ones it scores, but the model reads the "
+            + "data as one sequence. Use TimeSeriesCrossValidator or PurgedWalkForwardCrossValidator, or pass several "
+            + "sequences as [sequences, time, features].");
+
+        static bool IsRun(int[] steps)
+        {
+            for (int i = 1; i < steps.Length; i++)
+            {
+                if (steps[i] != steps[i - 1] + 1) return false;
+            }
+
+            return true;
+        }
+    }
+
     /// <summary>The fold that is running, or that failed the last run, counted from 1; null outside the folds.</summary>
     internal virtual string? RunningFold => _runningFold is { } fold ? $"fold {fold}" : null;
 
@@ -275,6 +302,7 @@ public abstract class CrossValidatorBase<T, TInput, TOutput> : IRecordsUsedSeed,
         foreach (var (trainIndices, validationIndices) in folds)
         {
             _runningFold = foldIndex + 1;
+            RequireTimeOrder(model, X, trainIndices, validationIndices);
 
             // Reset optimizer state before each fold to ensure independent evaluations
             // This prevents state contamination (accumulated fitness lists, cache, learning rates)

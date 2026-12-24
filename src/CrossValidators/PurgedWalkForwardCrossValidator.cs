@@ -83,6 +83,9 @@ public class PurgedWalkForwardCrossValidator<T, TInput, TOutput> : CrossValidato
         _expanding = expanding;
     }
 
+    /// <inheritdoc/>
+    internal override bool? KeepsTimeOrder => true;
+
     /// <inheritdoc />
     public override CrossValidationResult<T, TInput, TOutput> Validate(
         IFullModel<T, TInput, TOutput> model, TInput X, TOutput y,
