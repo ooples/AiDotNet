@@ -180,6 +180,37 @@ public class ClassificationLabelInvarianceTests
         }
     }
 
+    [Fact]
+    public void SupportVectorClassifiersKeepAdjacentLabelsBeyondDoublePrecision()
+    {
+        const decimal lower = 9007199254740992m, upper = lower + 1;
+        var x = new Matrix<decimal>(new decimal[,] { { -3 }, { -2 }, { -1 }, { 1 }, { 2 }, { 3 } });
+        var y = new Vector<decimal>(new[] { lower, lower, lower, upper, upper, upper });
+        IClassifier<decimal>[] classifiers =
+        {
+            new LinearSupportVectorClassifier<decimal>(),
+            new SupportVectorClassifier<decimal>(),
+            new NuSupportVectorClassifier<decimal>(),
+        };
+        foreach (var classifier in classifiers)
+        {
+            using (classifier)
+            {
+                classifier.Train(x, y);
+                Assert.Equal(new[] { lower, upper }, classifier.ClassLabels!.ToArray());
+                Assert.Equal(y.ToArray(), classifier.Predict(x).ToArray());
+            }
+        }
+
+        var weights = new SVMOptions<decimal>
+        {
+            ClassWeightMode = AiDotNet.Enums.ClassWeightMode.Custom,
+            ClassWeights = new Dictionary<double, double> { [(double)lower] = 2.0 },
+        };
+        using var ambiguous = new SupportVectorClassifier<decimal>(weights);
+        Assert.Throws<ArgumentException>("y", () => ambiguous.Train(x, y));
+    }
+
     /// <summary>
     /// Training with the labels {1, 5, 9} in place of {0, 1, 2} gives the same predictions renamed, the same
     /// probabilities column for column, and ClassLabels {1, 5, 9} in sorted order.

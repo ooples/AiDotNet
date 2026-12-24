@@ -166,7 +166,7 @@ public abstract partial class SVMBase<T> : ProbabilisticClassifierBase<T>, IDeci
                 $"A precomputed kernel must be a square matrix of the training rows, but is {x.Rows} by {x.Columns}.", nameof(x));
         }
 
-        var data = SvmTrainingRows.Create(x, y, sampleWeights, Options, balanceBySampleWeight: false);
+        var data = SvmTrainingRows<T>.Create(x, y, sampleWeights, Options, balanceBySampleWeight: false);
         int classes = data.Labels.Length;
         if (classes > 2 && threshold != 0.5)
         {
@@ -200,7 +200,7 @@ public abstract partial class SVMBase<T> : ProbabilisticClassifierBase<T>, IDeci
             });
 
         NumFeatures = x.Columns;
-        ClassLabels = DoubleArrays.ToVector<T>(data.Labels);
+        ClassLabels = new Vector<T>(data.Labels);
         NumClasses = classes;
         TaskType = InferTaskType(y);
         _fitKernel = (int)kernelType;
@@ -284,7 +284,7 @@ public abstract partial class SVMBase<T> : ProbabilisticClassifierBase<T>, IDeci
             ? kernel.Points(DoubleArrays.From(vectors), NumFeatures, Enumerable.Range(0, size).ToArray())
             : kernel.Points(Array.Empty<double>(), NumFeatures, _supportRows);
         return KernelClassifierFit.Decide(
-            SvmTrainingRows.Finite(input, nameof(input)), input.Rows, NumFeatures, support, kernel,
+            SvmTrainingRows<T>.Finite(input, nameof(input)), input.Rows, NumFeatures, support, kernel,
             DoubleArrays.From(_dualCoef), DoubleArrays.From(_intercept));
     }
 
@@ -325,8 +325,8 @@ public abstract partial class SVMBase<T> : ProbabilisticClassifierBase<T>, IDeci
             winners = KernelClassifierFit.PairwiseVotes(decisions, rows, classes);
         }
 
-        double[] labels = ClassLabels is { } known ? DoubleArrays.From(known) : Array.Empty<double>();
-        return DoubleArrays.ToVector<T>(Array.ConvertAll(winners, winner => labels[winner]));
+        var labels = ClassLabels?.ToArray() ?? throw new InvalidOperationException("Missing fitted class labels.");
+        return new Vector<T>(Array.ConvertAll(winners, winner => labels[winner]));
     }
 
     private protected Matrix<T> KernelProbabilities(Matrix<T> input)

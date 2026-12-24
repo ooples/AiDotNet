@@ -123,7 +123,7 @@ public partial class LinearSupportVectorClassifier<T> : ClassifierBase<T>, IDeci
     protected override void TrainWeighted(Matrix<T> x, Vector<T> y, Vector<T>? sampleWeights)
     {
         Options.Validate();
-        var data = SvmTrainingRows.Create(x, y, sampleWeights, Options, balanceBySampleWeight: true);
+        var data = SvmTrainingRows<T>.Create(x, y, sampleWeights, Options, balanceBySampleWeight: true);
         int rows = x.Rows, features = x.Columns, columns = features + (Options.UseIntercept ? 1 : 0);
         double[] values = data.Values;
         if (Options.UseIntercept)
@@ -160,7 +160,7 @@ public partial class LinearSupportVectorClassifier<T> : ClassifierBase<T>, IDeci
         }
 
         NumFeatures = features;
-        ClassLabels = DoubleArrays.ToVector<T>(data.Labels);
+        ClassLabels = new Vector<T>(data.Labels);
         NumClasses = data.Labels.Length;
         TaskType = InferTaskType(y);
         _coefficients = DoubleArrays.ToMatrix<T>(coefficients, fit.Machines, features);
@@ -210,7 +210,7 @@ public partial class LinearSupportVectorClassifier<T> : ClassifierBase<T>, IDeci
         }
 
         // An input that is not finite always shows in the product, so only then the input itself is searched.
-        if (!finite) SvmTrainingRows.Finite(input, nameof(input));
+        if (!finite) SvmTrainingRows<T>.Finite(input, nameof(input));
         return decisions;
     }
 
@@ -230,8 +230,9 @@ public partial class LinearSupportVectorClassifier<T> : ClassifierBase<T>, IDeci
     /// <inheritdoc/>
     public override Vector<T> Predict(Matrix<T> input)
     {
-        double[] decisions = Decisions(input), labels = ClassLabels is { } known ? DoubleArrays.From(known) : Array.Empty<double>();
-        var predicted = new double[input.Rows];
+        double[] decisions = Decisions(input);
+        var labels = ClassLabels?.ToArray() ?? throw new InvalidOperationException("Missing fitted class labels.");
+        var predicted = new T[input.Rows];
         for (int i = 0; i < predicted.Length; i++)
         {
             int best = 0;
@@ -244,7 +245,7 @@ public partial class LinearSupportVectorClassifier<T> : ClassifierBase<T>, IDeci
             predicted[i] = labels[best];
         }
 
-        return DoubleArrays.ToVector<T>(predicted);
+        return new Vector<T>(predicted);
     }
 
     /// <inheritdoc/>

@@ -1,13 +1,13 @@
 namespace AiDotNet.Classification.SVM;
 
 /// <summary>The checked training data of a support vector classifier.</summary>
-internal sealed class SvmTrainingRows
+internal sealed class SvmTrainingRows<T>
 {
     /// <summary>The rows of the input, one after another.</summary>
     internal double[] Values { get; private set; } = Array.Empty<double>();
 
     /// <summary>The distinct labels in ascending order.</summary>
-    internal double[] Labels { get; private set; } = Array.Empty<double>();
+    internal T[] Labels { get; private set; } = Array.Empty<T>();
 
     /// <summary>The position of the label of every row in <see cref="Labels"/>.</summary>
     internal int[] ClassOfRow { get; private set; } = Array.Empty<int>();
@@ -23,20 +23,25 @@ internal sealed class SvmTrainingRows
     /// Whether balanced class weights count the row weights, as scikit-learn does for linear machines, or the rows, as it
     /// does for kernel machines.
     /// </param>
-    internal static SvmTrainingRows Create<T>(
+    internal static SvmTrainingRows<T> Create(
         Matrix<T> x, Vector<T> y, Vector<T>? sampleWeights, IClassWeightOptions options, bool balanceBySampleWeight)
     {
         ValidationHelper<T>.ValidateInputData(x, y);
-        double[] values = Finite(x, nameof(x)), targets = DoubleArrays.From(y);
-        if (!targets.All(IsFinite)) throw new ArgumentException("The labels must not be NaN or infinite.", nameof(y));
-
-        double[] labels = targets.Distinct().OrderBy(label => label).ToArray();
+        double[] values = Finite(x, nameof(x));
+        // The solver takes integer class indices. Retain the exact label type for grouping, sorting and prediction.
+        var targets = y.ToArray();
+        var order = Comparer<T>.Create(MathHelper.GetNumericOperations<T>().Compare);
+        var labels = targets.Distinct().OrderBy(label => label, order).ToArray();
+        var weightKeys = DoubleArrays.From(new Vector<T>(labels));
+        if (!weightKeys.All(IsFinite)) throw new ArgumentException("The labels must not be NaN or infinite.", nameof(y));
         if (labels.Length < 2) throw new ArgumentException("A support vector classifier needs at least two classes.", nameof(y));
+        if (options.ClassWeightMode == ClassWeightMode.Custom && weightKeys.Distinct().Count() != labels.Length)
+            throw new ArgumentException("Custom class weights cannot distinguish these labels as double keys.", nameof(y));
 
-        int[] classOfRow = Array.ConvertAll(targets, value => Array.BinarySearch(labels, value));
+        int[] classOfRow = Array.ConvertAll(targets, value => Array.BinarySearch(labels, value, order));
         double[]? given = sampleWeights is null ? null : TrainingWeights.Validate(sampleWeights, x.Rows, allowNegative: false);
         double[]? weights = TrainingWeights.ForRows(
-            given, TrainingWeights.ForClasses(options, labels, classOfRow, balanceBySampleWeight ? given : null), classOfRow,
+            given, TrainingWeights.ForClasses(options, weightKeys, classOfRow, balanceBySampleWeight ? given : null), classOfRow,
             allowNegative: false);
         for (int c = 0; c < labels.Length && weights is not null; c++)
         {
@@ -46,11 +51,11 @@ internal sealed class SvmTrainingRows
             }
         }
 
-        return new SvmTrainingRows { Values = values, Labels = labels, ClassOfRow = classOfRow, Weights = weights };
+        return new SvmTrainingRows<T> { Values = values, Labels = labels, ClassOfRow = classOfRow, Weights = weights };
     }
 
     /// <summary>The entries of a matrix, row by row; throws when one is not a finite number.</summary>
-    internal static double[] Finite<T>(Matrix<T> matrix, string name)
+    internal static double[] Finite(Matrix<T> matrix, string name)
     {
         double[] values = DoubleArrays.From(matrix);
         foreach (double value in values)
