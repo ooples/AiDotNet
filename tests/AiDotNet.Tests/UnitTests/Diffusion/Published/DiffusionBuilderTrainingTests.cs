@@ -28,8 +28,8 @@ public class DiffusionBuilderTrainingTests
 {
     private const int Samples = 4;
 
-    private static StableDiffusion15Model<double> Model() => new(
-        options: new DiffusionModelOptions<double> { Seed = 5 },
+    private static StableDiffusion15Model<double> Model(AdamOptimizer<double, Tensor<double>, Tensor<double>>? own = null) => new(
+        options: new DiffusionModelOptions<double> { Seed = 5, OptimizerFactory = own is null ? null : () => own },
         unet: new UNetNoisePredictor<double>(
             inputChannels: 4, outputChannels: 4, baseChannels: 32, channelMultipliers: [1, 2], numResBlocks: 1,
             attentionResolutions: [1], contextDim: 0, numHeads: 2, inputHeight: 8, seed: 42),
@@ -157,6 +157,20 @@ public class DiffusionBuilderTrainingTests
         var uneven = await Build(Adam(batchSize: 3), streaming, streamBatch: 3);
         Assert.Equal((1, 2, 2), (Steps(whole), Steps(halves), Steps(uneven)));
         Assert.True(Distance(Weights(whole), Weights(halves)) > 1e-6);
+    }
+
+    [Fact(Timeout = 600000)]
+    public async Task TheModelsOwnOptimizer_SetsBatchesAndEpochsWithoutAConfiguredOne()
+    {
+        await Task.Yield();
+        var model = Model(own: Adam(batchSize: 2, epochs: 3));
+        await new AiModelBuilder<double, Tensor<double>, Tensor<double>>()
+            .ConfigureModel(model)
+            .ConfigureDataLoader(DataLoaders.FromTensors(Latents(0, 1, 2, 3), Latents(0, 1, 2, 3)))
+            .BuildAsync();
+        var configured = await Build(Adam(batchSize: 2, epochs: 3), streaming: false);
+        Assert.Equal(6, Steps(model));
+        Assert.Equal(Weights(configured), Weights(model));
     }
 
     [Theory(Timeout = 600000)]
