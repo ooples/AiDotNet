@@ -364,9 +364,8 @@ jobs:
     env:
       MSBUILDDISABLENODEREUSE: '1'
       UseSharedCompilation: 'false'
-    # The analyzer-heavy net10 compiler exhausted memory on the shared CPU pool.
-    # Give it an isolated VM. Compatibility and test jobs retain their own routing.
-    runs-on: ubuntu-latest
+    # Use the runtime routing decision, falling back to a fresh hosted VM.
+    runs-on: ${{ fromJSON(needs.select-shards.outputs.build_runs_on || '"ubuntu-latest"') }}
     needs: [validation-source, select-shards]
     outputs:
       artifact_id: ${{ steps.upload-build-artifact.outputs.artifact-id }}
@@ -1032,7 +1031,9 @@ jobs:
       # '[]' on every other event and whenever the flag is off.
       coverage_rolling: ${{ steps.select.outputs.coverage_rolling }}
       # Where build and build-compat run: JSON runs-on values (Resolve-ControlRunsOn.ps1 -Kind Build), hosted when unset.
-      build_runs_on: ${{ steps.build-route.outputs.build_runs_on }}
+      # Full dispatches need an isolated VM for the analyzer-heavy net10 build.
+      # Other events and the compatibility build keep their normal routing.
+      build_runs_on: ${{ github.event_name == 'workflow_dispatch' && '"ubuntu-latest"' || steps.build-route.outputs.build_runs_on }}
       build_compat_runs_on: ${{ steps.build-route.outputs.build_compat_runs_on }}
     steps:
       - name: Checkout code
