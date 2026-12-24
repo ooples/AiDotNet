@@ -222,7 +222,34 @@ public sealed class SkyworkR1VPaperTests : IDisposable
         Refused<NotSupportedException>("v1", c => c["ps_version"] = "v1");
         Refused<NotSupportedException>("InternViT-6B", c => VisualChatReference.Get<JObject>(c, "vision_config")["norm_type"] = "layer_norm");
         Refused<NotSupportedException>("llava", c => c["model_type"] = "llava");
-        Assert.Throws<InvalidDataException>(() => Create(Small(_reference.Checkpoint(rename: name => name == "mlp1.0.bias" ? null : name))));
+    }
+
+    [Fact(Timeout = 600000)]
+    public async Task MissingOrUnfittingWeights_AreNamed()
+    {
+        await Task.Yield();
+        string Error(SkyworkR1VOptions options) => Assert.Throws<InvalidDataException>(() => Create(options)).Message;
+        Assert.Contains("mlp1.0.bias", Error(Small(_reference.Checkpoint(rename: name => name == "mlp1.0.bias" ? null : name))));
+        var wider = Small(_reference.Checkpoint());
+        wider.VisionFfnDim = 24;
+        Assert.Contains("mlp.fc1", Error(wider));
+        // A tensor the network has no place for.
+        Part(_reference, "state")["mlp1.4.weight"] = new JArray(1.0);
+        Part(_reference, "shapes")["mlp1.4.weight"] = new JArray(1);
+        Assert.Contains("mlp1.4.weight", Error(Small(_reference.Checkpoint())));
+
+        string directory = Path.Combine(Path.GetTempPath(), "aidn_skywork_" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(directory);
+        try
+        {
+            File.WriteAllText(Path.Combine(directory, "config.json"), Part(_reference, "config").ToString());
+            var error = Assert.Throws<FileNotFoundException>(() => Create(Small(PretrainedSource.Safetensors(directory))));
+            Assert.Contains("model.safetensors", error.Message);
+        }
+        finally
+        {
+            Directory.Delete(directory, recursive: true);
+        }
     }
 
     [Fact]
