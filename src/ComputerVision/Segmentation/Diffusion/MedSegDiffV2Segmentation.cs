@@ -86,8 +86,8 @@ public partial class MedSegDiffV2Segmentation<T> : Common.MedicalSegmentationBas
         : base(architecture, optimizer, lossFunction ?? new MeanSquaredErrorLoss<T>(),
             (options = Snapshot(options)).NumClasses, ModalitiesSupported)
     {
-        // GetOptions() returns a copy: the model runs on the validated snapshot, which callers cannot edit.
-        _options = options; Options = new MedSegDiffV2SegmentationOptions(_options);
+        // The model keeps a validated copy of the caller's options and reports that copy.
+        _options = options; Options = _options;
         _height = architecture.InputHeight > 0 ? architecture.InputHeight : 256;
         _width = architecture.InputWidth > 0 ? architecture.InputWidth : 256;
         InitializeLayers();
@@ -108,8 +108,8 @@ public partial class MedSegDiffV2Segmentation<T> : Common.MedicalSegmentationBas
         // The options are checked before the base opens the session.
         : base(architecture, onnxModelPath, (options = Snapshot(options)).NumClasses, ModalitiesSupported)
     {
-        // GetOptions() returns a copy: the model runs on the validated snapshot, which callers cannot edit.
-        _options = options; Options = new MedSegDiffV2SegmentationOptions(_options);
+        // The model keeps a validated copy of the caller's options and reports that copy.
+        _options = options; Options = _options;
         _height = architecture.InputHeight > 0 ? architecture.InputHeight : 256;
         _width = architecture.InputWidth > 0 ? architecture.InputWidth : 256;
         InitializeLayers();
