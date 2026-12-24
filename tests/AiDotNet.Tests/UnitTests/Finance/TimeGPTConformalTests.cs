@@ -164,6 +164,18 @@ public class TimeGPTConformalTests
     }
 
     [Fact]
+    public void LoadingAFileWithoutALevel_GivesTheDefaultOfItsTime()
+    {
+        // A payload ends with its declared state, [block][block length][marker]; without it, no level is stored.
+        byte[] payload = Model(confidence: 0.8).Serialize();
+        Assert.Equal(unchecked((int)0xA1D057A7), BitConverter.ToInt32(payload, payload.Length - 4));
+        int block = BitConverter.ToInt32(payload, payload.Length - 8);
+        var loaded = Model();
+        loaded.Deserialize(payload.Take(payload.Length - 8 - block).ToArray());
+        Assert.Equal(0.9, loaded.ConfidenceLevel);
+    }
+
+    [Fact]
     public void SaveLoadAndClone_KeepTheCalibration()
     {
         var levels = new[] { 0.2, 0.5, 0.8 };

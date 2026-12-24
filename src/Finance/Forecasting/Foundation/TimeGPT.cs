@@ -806,6 +806,14 @@ public partial class TimeGPT<T> : ForecastingModelBase<T>
                     nameof(quantiles));
     }
 
+    /// <inheritdoc/>
+    private protected override void RegisterInternalState(AiDotNet.Models.ModelStateRegistry<T> state)
+    {
+        base.RegisterInternalState(state);
+        // The default was 0.90 when files without this entry were written.
+        state.ResetWhenAbsent("TimeGPT._confidenceLevel", () => _confidenceLevel = 0.90);
+    }
+
     private static double RequireLevel(double confidenceLevel)
         => confidenceLevel > 0.0 && confidenceLevel < 1.0
             ? confidenceLevel
