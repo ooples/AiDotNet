@@ -54,6 +54,47 @@ public sealed class BestEpochRestoreTests
     }
 
     [Fact]
+    public void Restore_RepairsOrdinaryStateBeforeParameterDependentHelpers()
+    {
+        using var network = Network();
+        var declarations = network.TrainedStateDeclarations;
+        float value = 3, derived = 0, final = 0;
+        var visits = new List<string>();
+        declarations.DeclareScalar("source", () => value, v => value = v);
+        declarations.DeclareAfterParameterRestore("final", () => { visits.Add("parameters"); final = derived + 1; });
+        declarations.DeclareAfterRestore("derived", () => { visits.Add("state"); derived = 2 * value; });
+        var copy = new TrainedStateCopy<float>(network);
+        copy.Capture();
+        Assert.Empty(visits);
+
+        value = 10;
+        derived = 20;
+        copy.Restore();
+
+        Assert.Equal(3f, value);
+        Assert.Equal(6f, derived);
+        Assert.Equal(7f, final);
+        Assert.Equal(new[] { "state", "parameters" }, visits);
+    }
+
+    [Fact]
+    public void Restore_RejectsAChangedDeclaredAliasBeforeWritingWeights()
+    {
+        var layer = new GivenWeightsLayer(Filled(1, 0.1, Hidden, Hidden), Filled(2, 0.1, Hidden));
+        using var network = Network(layer);
+        var weight = layer.GetTrainableParameters()[0];
+        Tensor<float>? alias = weight;
+        network.TrainedStateDeclarations.Declare("shared", () => alias, value => alias = value);
+        var copy = new TrainedStateCopy<float>(network);
+        copy.Capture();
+        alias = Filled(3, 0.1, Hidden, Hidden);
+        weight[0] = 123f;
+        var error = Assert.Throws<InvalidOperationException>(copy.Restore);
+        Assert.Contains("shared", error.Message);
+        Assert.Equal(123f, weight[0]);
+    }
+
+    [Fact]
     public void Restore_WritesInputSizedStateIntoItsReplacement()
     {
         var layer = new CarriedStateLayer(Filled(1, 0.1, Hidden, Hidden), Filled(2, 0.1, Hidden));
