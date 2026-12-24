@@ -458,7 +458,7 @@ public class LayerwiseLearningRateDecayTests
 
     private sealed class SmallFinBert() : AiDotNet.Finance.NLP.FinBERT<double>(
         new NeuralNetworkArchitecture<double>(
-            InputType.OneDimensional, NeuralNetworkTaskType.MultiClassClassification, inputSize: 4, outputSize: 3),
+            InputType.OneDimensional, NeuralNetworkTaskType.MultiClassClassification, inputSize: 8, outputSize: 3),
         new FinBERTOptions<double>
         {
             MaxSequenceLength = 8, VocabularySize = 16, HiddenDimension = 8, NumAttentionHeads = 2, IntermediateDimension = 16,
@@ -517,7 +517,7 @@ public class LayerwiseLearningRateDecayTests
 
         // Materialize lazy parameters using token IDs for FinBERT and embedded vision tokens for the VLMs.
         if (model is SmallFinBert)
-            model.Predict(new Tensor<double>(new[] { 1, 4 }));
+            model.Predict(new Tensor<double>(new[] { 1, 8 }));
         else if (model is SmallQwenVL or SmallMplugOwl2)
             model.Predict(new Tensor<double>(new[] { 1, 4, 8 }));
 
