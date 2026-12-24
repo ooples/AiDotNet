@@ -418,6 +418,9 @@ public partial class AutoformerModel<T> : TimeSeriesModelBase<T>, ISupportsLossF
         };
     }
 
+    /// <inheritdoc/>
+    private protected override bool BuildsNetworkFromOptions => true;
+
     /// <inheritdoc />
     protected override IFullModel<T, Matrix<T>, Vector<T>> CreateInstance()
         => new AutoformerModel<T>(new AutoformerOptions<T>(_options));

@@ -97,10 +97,10 @@ public class TftParameterRoundTripTests
     }
 
     [Fact]
-    public void Checkpoint_WithMoreLayersThanTheModel_IsRejectedNamingTheExtraSlot()
+    public void Checkpoint_WithMoreLayersThanTheModel_RebuildsTheModel()
     {
         // A 3-layer checkpoint loaded into a 2-layer model: every live slot has a saved match, but the saved third
-        // layer has no place here. It must not be dropped silently; the load is refused naming its slots.
+        // layer has no place here. It must not be dropped silently; the model takes the saved number of layers.
         TemporalFusionTransformerOptions<double> Options(int layers) => new()
         {
             LookbackWindow = 10, HiddenSize = 8, NumAttentionHeads = 2, ForecastHorizon = 2, Epochs = 1,
@@ -122,9 +122,8 @@ public class TftParameterRoundTripTests
             .ToList();
         Assert.NotEmpty(extra);
 
-        var ex = Assert.ThrowsAny<Exception>(() => twoLayers.Deserialize(threeLayers.Serialize()));
-        var messages = new System.Text.StringBuilder();
-        for (Exception? e = ex; e is not null; e = e.InnerException) messages.Append(e.Message).Append(' ');
-        Assert.Contains(extra[0], messages.ToString());
+        twoLayers.Deserialize(threeLayers.Serialize());
+        Assert.Contains(extra[0], ((AiDotNet.Models.Parameters.IParameterManifestProvider)twoLayers).ParameterLayout.Slots.Select(slot => slot.StableId));
+        Assert.Equal(threeLayers.Predict(x).ToArray(), twoLayers.Predict(x).ToArray());
     }
 }

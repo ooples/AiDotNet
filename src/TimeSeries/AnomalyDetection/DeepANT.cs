@@ -343,6 +343,9 @@ public partial class DeepANT<T> : TimeSeriesModelBase<T>
     }
 
     /// <inheritdoc/>
+    private protected override bool BuildsNetworkFromOptions => true;
+
+    /// <inheritdoc/>
     protected override IFullModel<T, Matrix<T>, Vector<T>> CreateInstance()
         => new DeepANT<T>(new DeepANTOptions<T>(_options));
 

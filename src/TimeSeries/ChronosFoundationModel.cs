@@ -236,6 +236,9 @@ public partial class ChronosFoundationModel<T> : TimeSeriesModelBase<T>
     }
 
     /// <inheritdoc/>
+    private protected override bool BuildsNetworkFromOptions => true;
+
+    /// <inheritdoc/>
     protected override IFullModel<T, Matrix<T>, Vector<T>> CreateInstance()
         => new ChronosFoundationModel<T>(new ChronosOptions<T>(_options));
 

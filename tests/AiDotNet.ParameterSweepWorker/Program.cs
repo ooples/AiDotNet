@@ -7,7 +7,22 @@ return args.Length > 0 && string.Equals(args[0], "shape", StringComparison.Ordin
     ? ShapeConformanceWorker.Run(args.Skip(1).ToArray())
     : args.Length > 0 && string.Equals(args[0], "observe", StringComparison.Ordinal)
         ? ShapeObservationWorker.Run(args.Skip(1).ToArray())
-        : ParameterSweepWorker.Run(args);
+        : args.Length > 0 && string.Equals(args[0], "call", StringComparison.Ordinal)
+            ? CallWorker.Run(args.Skip(1).ToArray())
+            : ParameterSweepWorker.Run(args);
+
+/// <summary>Runs a static method of the test assembly in this new process and prints the text it returns.</summary>
+internal static class CallWorker
+{
+    public static int Run(string[] args)
+    {
+        var type = Assembly.LoadFrom(args[0]).GetType(args[1], throwOnError: true);
+        var method = type?.GetMethod(args[2], BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic)
+            ?? throw new MissingMethodException(args[1], args[2]);
+        Console.WriteLine(method.Invoke(null, args.Skip(3).ToArray<object>()));
+        return 0;
+    }
+}
 
 internal static class ParameterSweepWorker
 {

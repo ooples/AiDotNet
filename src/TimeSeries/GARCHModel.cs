@@ -969,7 +969,10 @@ public partial class GARCHModel<T> : TimeSeriesModelBase<T>
     /// </remarks>
     protected override IFullModel<T, Matrix<T>, Vector<T>> CreateInstance()
     {
-        return new GARCHModel<T>(_garchOptions);
+        var model = new GARCHModel<T>(_garchOptions);
+        // Training or loading the new instance must not change the caller's mean model.
+        if (_garchOptions.MeanModel?.Clone() is ITimeSeriesModel<T> mean) model._meanModel = mean;
+        return model;
     }
 
     /// <summary>

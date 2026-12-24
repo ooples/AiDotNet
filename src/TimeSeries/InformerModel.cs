@@ -409,6 +409,9 @@ public partial class InformerModel<T> : TimeSeriesModelBase<T>, ISupportsLossFun
         };
     }
 
+    /// <inheritdoc/>
+    private protected override bool BuildsNetworkFromOptions => true;
+
     /// <inheritdoc />
     protected override IFullModel<T, Matrix<T>, Vector<T>> CreateInstance()
         => new InformerModel<T>(new InformerOptions<T>(_options));

@@ -663,14 +663,15 @@ public partial class StateSpaceModel<T> : TimeSeriesModelBase<T>
     /// </remarks>
     protected override IFullModel<T, Matrix<T>, Vector<T>> CreateInstance()
     {
-        // Create options based on the current model's configuration
+        // From the options, which a load has already set to the saved sizes when it asks for a new instance.
+        var current = (StateSpaceModelOptions<T>)Options;
         var options = new StateSpaceModelOptions<T>
         {
-            StateSize = _stateSize,
-            ObservationSize = _observationSize,
-            LearningRate = _learningRate,
-            MaxIterations = _maxIterations,
-            Tolerance = _tolerance
+            StateSize = current.StateSize,
+            ObservationSize = current.ObservationSize,
+            LearningRate = current.LearningRate,
+            MaxIterations = current.MaxIterations,
+            Tolerance = current.Tolerance
         };
 
         // Create and return a new instance with the same options

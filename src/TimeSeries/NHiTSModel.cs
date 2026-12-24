@@ -597,6 +597,9 @@ public partial class NHiTSModel<T> : TimeSeriesModelBase<T>, ISupportsLossFuncti
         };
     }
 
+    /// <inheritdoc/>
+    private protected override bool BuildsNetworkFromOptions => true;
+
     /// <inheritdoc />
     protected override IFullModel<T, Matrix<T>, Vector<T>> CreateInstance()
     {
