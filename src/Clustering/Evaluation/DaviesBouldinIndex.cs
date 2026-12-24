@@ -60,6 +60,9 @@ public class DaviesBouldinIndex<T> : IClusterMetric<T>
     /// <inheritdoc />
     public string Name => "Davies-Bouldin Index";
 
+    /// <summary>Gets a value indicating whether a higher value means better clusters.</summary>
+    public bool HigherIsBetter => false;
+
     /// <inheritdoc />
     public double Compute(Matrix<T> data, Vector<T> labels)
     {
@@ -81,7 +84,7 @@ public class DaviesBouldinIndex<T> : IClusterMetric<T>
         int k = uniqueLabels.Count;
         if (k < 2)
         {
-            return 0; // Need at least 2 clusters
+            return double.NaN; // not defined for fewer than two clusters
         }
 
         var engine = AiDotNetEngine.Current;

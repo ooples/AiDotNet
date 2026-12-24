@@ -36,6 +36,23 @@ namespace AiDotNet.Tests.IntegrationTests.Regression;
 /// </summary>
 public class SavedModelRowsTests
 {
+    [Fact]
+    public void Reduced_result_drops_row_keyed_detector_scores_but_keeps_scalar_statistics()
+    {
+        var result = new OptimizationResult<double, Matrix<double>, Vector<double>>();
+        var scores = new Dictionary<string, double> { ["row-0"] = 0.25, ["row-1"] = 0.75 };
+        result.FitDetectionResult.AdditionalInfo = new Dictionary<string, object>
+        {
+            ["scores"] = scores,
+            ["mean"] = 0.5
+        };
+
+        var reduced = result.WithoutTrainingData(keepForecastFeatures: false, keepForecastTarget: false);
+        Assert.DoesNotContain("scores", reduced.FitDetectionResult.AdditionalInfo.Keys);
+        Assert.Equal(0.5, Assert.IsType<double>(reduced.FitDetectionResult.AdditionalInfo["mean"]));
+        Assert.Same(scores, result.FitDetectionResult.AdditionalInfo["scores"]);
+    }
+
     public static IEnumerable<object[]> ClusterersWithoutRows() => new[]
     {
         "KMeans", "Spectral", "Agglomerative", "Bisecting", "Cure", "Consensus", "FuzzyCMeans", "GaussianMixture"
@@ -151,7 +168,7 @@ public class SavedModelRowsTests
                 new CrossValidationOptions { NumberOfFolds = 3, ShuffleData = false }))
             .Build(data, targets);
         var folds = result.CrossValidationResult?.FoldResults
-            ?? throw new InvalidOperationException("No folds.", result.CrossValidationError);
+            ?? throw new InvalidOperationException("No folds.");
 
         byte[] file = result.Serialize(new ModelSaveOptions { IncludeTrainingData = includeTrainingData });
         var settings = new JsonSerializerSettings { ContractResolver = new AiDotNet.Serialization.AiModelResultContractResolver() };
@@ -277,6 +294,44 @@ public class SavedModelRowsTests
         // Fitted already: loading a file without the rows must not keep those of the earlier fit.
         model.Deserialize(model.Serialize());
         Assert.Throws<InvalidOperationException>(() => model.UpdateKernel(kernel));
+    }
+
+    private sealed class DetectorWrapper : AiDotNet.Models.ModelBase<double, Matrix<double>, Vector<double>>
+    {
+        public LSTMDetector<double> Detector { get; } = new(hiddenDim: 4, seqLength: 5, epochs: 2);
+
+        protected override void RegisterComponents() => RegisterParameterComponent("DetectorWrapper::Detector", Detector);
+        protected override void RegisterState(AiDotNet.Models.ModelStateRegistry<double> state)
+            => state.DeclareChild("DetectorWrapper.Detector", () => Detector);
+
+        public override ILossFunction<double> DefaultLossFunction => Detector.DefaultLossFunction;
+        public override Vector<double> Predict(Matrix<double> input) => Detector.ScoreAnomalies(input);
+        public override void Train(Matrix<double> input, Vector<double> expectedOutput) => Detector.Fit(input);
+        public override IFullModel<double, Matrix<double>, Vector<double>> WithParameters(Vector<double> parameters)
+            => throw new NotSupportedException();
+    }
+
+    [Fact(Timeout = 120000)]
+    public async Task Wrapped_detector_omits_its_series_from_both_state_and_parent_parameters()
+    {
+        await Task.Yield();
+        var series = new Matrix<double>(40, 1);
+        for (int i = 0; i < 40; i++) series[i, 0] = Math.Sin(i * 0.4) * 3 + i * 0.01;
+        var model = new DetectorWrapper();
+        model.Detector.Fit(series);
+
+        var loaded = new DetectorWrapper();
+        loaded.Deserialize(model.Serialize());
+        Assert.Equal(model.GetParameters().Length - series.Rows, loaded.GetParameters().Length);
+        Assert.Equal(model.Predict(series).ToArray(), loaded.Predict(series).ToArray());
+        Assert.Throws<InvalidOperationException>(() => loaded.Detector.Forecast(3));
+
+        byte[] file;
+        using (AiDotNet.Helpers.SavedTrainingRows.Include()) file = model.Serialize();
+        var complete = new DetectorWrapper();
+        complete.Deserialize(file);
+        Assert.Equal(model.GetParameters().ToArray(), complete.GetParameters().ToArray());
+        Assert.Equal(model.Detector.Forecast(3).ToArray(), complete.Detector.Forecast(3).ToArray());
     }
 
     [Fact(Timeout = 120000)]

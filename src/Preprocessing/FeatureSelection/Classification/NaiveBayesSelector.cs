@@ -1,4 +1,10 @@
+using System.Buffers;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using AiDotNet.Helpers;
+using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Tensors.Engines.Compilation;
 using AiDotNet.Tensors.LinearAlgebra;
 using AiDotNet.Enums;
 using AiDotNet.Attributes;
@@ -65,6 +71,16 @@ public class NaiveBayesSelector<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, I
         int n = data.Rows;
         int p = data.Columns;
 
+        if (n > 0 && p > 0 &&
+            Engine.GetType() == typeof(CpuEngine) &&
+            !GraphMode.IsActive &&
+            GradientTape<T>.Current is null &&
+            (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            FitDirectCpu(data, target, n, p);
+            return;
+        }
+
         var X = Tensor<T>.FromMatrix(data);
         PreprocessingTensorOps.ClassLabels(target, out var classes, out var classIndex);
         int k = classes.Length;
@@ -86,6 +102,194 @@ public class NaiveBayesSelector<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, I
         }
 
         IsFitted = true;
+    }
+
+    private void FitDirectCpu(Matrix<T> data, Vector<T> target, int n, int p)
+    {
+        bool isDouble = typeof(T) == typeof(double);
+        var dataSpan = data.AsSpan();
+        var targetSpan = target.AsSpan();
+        ref double dData = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(dataSpan));
+        ref float fData = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(dataSpan));
+        ref double dTarget = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(targetSpan));
+        ref float fTarget = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(targetSpan));
+
+        int[] rawLabels = ArrayPool<int>.Shared.Rent(n);
+        int[] uniqueBuf = ArrayPool<int>.Shared.Rent(n);
+        int[] classIndex = ArrayPool<int>.Shared.Rent(n);
+        double[] power = ArrayPool<double>.Shared.Rent(p);
+
+        try
+        {
+            Array.Clear(power, 0, p);
+            for (int i = 0; i < n; i++)
+            {
+                double v = isDouble ? Unsafe.Add(ref dTarget, i) : Unsafe.Add(ref fTarget, i);
+                int lbl = (int)Math.Round(v);
+                rawLabels[i] = lbl;
+                uniqueBuf[i] = lbl;
+            }
+            Array.Sort(uniqueBuf, 0, n);
+            int k = 0;
+            for (int i = 0; i < n; i++)
+            {
+                if (i == 0 || uniqueBuf[i] != uniqueBuf[i - 1])
+                    uniqueBuf[k++] = uniqueBuf[i];
+            }
+
+            if (k >= 2)
+            {
+                int[] counts = ArrayPool<int>.Shared.Rent(k);
+                double[] means = ArrayPool<double>.Shared.Rent(k * p);
+                double[] vars = ArrayPool<double>.Shared.Rent(k * p);
+                try
+                {
+                    Array.Clear(counts, 0, k);
+                    Array.Clear(means, 0, k * p);
+                    Array.Clear(vars, 0, k * p);
+
+                    for (int i = 0; i < n; i++)
+                    {
+                        int c = Array.BinarySearch(uniqueBuf, 0, k, rawLabels[i]);
+                        classIndex[i] = c;
+                        counts[c]++;
+                        int rowOff = i * p;
+                        int mOff = c * p;
+                        if (isDouble)
+                        {
+                            for (int j = 0; j < p; j++)
+                                means[mOff + j] += Unsafe.Add(ref dData, rowOff + j);
+                        }
+                        else
+                        {
+                            for (int j = 0; j < p; j++)
+                                means[mOff + j] += Unsafe.Add(ref fData, rowOff + j);
+                        }
+                    }
+
+                    for (int c = 0; c < k; c++)
+                    {
+                        if (counts[c] > 0)
+                        {
+                            double invC = 1.0 / counts[c];
+                            int mOff = c * p;
+                            for (int j = 0; j < p; j++)
+                                means[mOff + j] *= invC;
+                        }
+                    }
+
+                    for (int i = 0; i < n; i++)
+                    {
+                        int c = classIndex[i];
+                        int rowOff = i * p;
+                        int mOff = c * p;
+                        if (isDouble)
+                        {
+                            for (int j = 0; j < p; j++)
+                            {
+                                double diff = Unsafe.Add(ref dData, rowOff + j) - means[mOff + j];
+                                vars[mOff + j] += diff * diff;
+                            }
+                        }
+                        else
+                        {
+                            for (int j = 0; j < p; j++)
+                            {
+                                double diff = Unsafe.Add(ref fData, rowOff + j) - means[mOff + j];
+                                vars[mOff + j] += diff * diff;
+                            }
+                        }
+                    }
+
+                    for (int c = 0; c < k; c++)
+                    {
+                        double invC = counts[c] > 0 ? 1.0 / counts[c] : 0.0;
+                        int mOff = c * p;
+                        for (int j = 0; j < p; j++)
+                        {
+                            double vr = vars[mOff + j] * invC;
+                            vars[mOff + j] = vr > 1e-10 ? vr : 1e-10;
+                        }
+                    }
+
+                    for (int c1 = 0; c1 < k - 1; c1++)
+                    {
+                        int off1 = c1 * p;
+                        for (int c2 = c1 + 1; c2 < k; c2++)
+                        {
+                            int off2 = c2 * p;
+                            for (int j = 0; j < p; j++)
+                            {
+                                double m1 = means[off1 + j];
+                                double m2 = means[off2 + j];
+                                double v1 = vars[off1 + j];
+                                double v2 = vars[off2 + j];
+                                double dmSq = (m1 - m2) * (m1 - m2);
+                                // Symmetric Gaussian KL: 0.25 * (v1/v2 + v2/v1 + dmSq*(1/v1 + 1/v2) - 2)
+                                double kl12 = 0.5 * (Math.Log(v2 / v1) + v1 / v2 + dmSq / v2 - 1.0);
+                                double kl21 = 0.5 * (Math.Log(v1 / v2) + v2 / v1 + dmSq / v1 - 1.0);
+                                power[j] += 0.5 * (kl12 + kl21);
+                            }
+                        }
+                    }
+
+                    double invPairs = 1.0 / (k * ((k - 1) * 0.5));
+                    for (int j = 0; j < p; j++)
+                        power[j] *= invPairs;
+                }
+                finally
+                {
+                    ArrayPool<int>.Shared.Return(counts);
+                    ArrayPool<double>.Shared.Return(means);
+                    ArrayPool<double>.Shared.Return(vars);
+                }
+            }
+
+            var scoreVec = new Vector<T>(p);
+            var scoreSpan = scoreVec.AsWritableSpan();
+            if (isDouble)
+            {
+                ref double dst = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(scoreSpan));
+                for (int j = 0; j < p; j++)
+                    Unsafe.Add(ref dst, j) = power[j];
+            }
+            else
+            {
+                ref float dst = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(scoreSpan));
+                for (int j = 0; j < p; j++)
+                    Unsafe.Add(ref dst, j) = (float)power[j];
+            }
+            _discriminativePower = scoreVec;
+
+            int numToSelect = Math.Min(_nFeaturesToSelect, p);
+            int[] order = ArrayPool<int>.Shared.Rent(p);
+            try
+            {
+                for (int j = 0; j < p; j++) order[j] = j;
+                Array.Sort(order, 0, p, Comparer<int>.Create((aIdx, bIdx) =>
+                {
+                    int cmp = power[bIdx].CompareTo(power[aIdx]);
+                    return cmp != 0 ? cmp : aIdx.CompareTo(bIdx);
+                }));
+                var selected = new int[numToSelect];
+                Array.Copy(order, 0, selected, 0, numToSelect);
+                Array.Sort(selected);
+                _selectedIndices = selected;
+            }
+            finally
+            {
+                ArrayPool<int>.Shared.Return(order);
+            }
+
+            IsFitted = true;
+        }
+        finally
+        {
+            ArrayPool<int>.Shared.Return(rawLabels);
+            ArrayPool<int>.Shared.Return(uniqueBuf);
+            ArrayPool<int>.Shared.Return(classIndex);
+            ArrayPool<double>.Shared.Return(power);
+        }
     }
 
     /// <summary>
@@ -160,6 +364,50 @@ public class NaiveBayesSelector<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, I
     {
         if (_selectedIndices is null)
             throw new InvalidOperationException("NaiveBayesSelector has not been fitted.");
+
+        if (Engine.GetType() == typeof(CpuEngine) &&
+            !GraphMode.IsActive &&
+            GradientTape<T>.Current is null &&
+            (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            int n = data.Rows;
+            int p = data.Columns;
+            int k = _selectedIndices.Length;
+            foreach (int index in _selectedIndices)
+            {
+                if ((uint)index >= (uint)p)
+                    throw new ArgumentOutOfRangeException(
+                        nameof(data), "A selected column is outside the input matrix.");
+            }
+            var result = new Matrix<T>(n, k);
+            var srcSpan = data.AsSpan();
+            var dstSpan = result.AsWritableSpan();
+            if (typeof(T) == typeof(double))
+            {
+                ref double src = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(srcSpan));
+                ref double dst = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(dstSpan));
+                for (int i = 0; i < n; i++)
+                {
+                    int sRow = i * p;
+                    int dRow = i * k;
+                    for (int c = 0; c < k; c++)
+                        Unsafe.Add(ref dst, dRow + c) = Unsafe.Add(ref src, sRow + _selectedIndices[c]);
+                }
+            }
+            else
+            {
+                ref float src = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(srcSpan));
+                ref float dst = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(dstSpan));
+                for (int i = 0; i < n; i++)
+                {
+                    int sRow = i * p;
+                    int dRow = i * k;
+                    for (int c = 0; c < k; c++)
+                        Unsafe.Add(ref dst, dRow + c) = Unsafe.Add(ref src, sRow + _selectedIndices[c]);
+                }
+            }
+            return result;
+        }
 
         return PreprocessingTensorOps.SelectColumns(data, _selectedIndices);
     }

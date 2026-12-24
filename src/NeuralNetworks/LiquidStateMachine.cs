@@ -440,6 +440,11 @@ public partial class LiquidStateMachine<T> : SequenceModelLayoutBase<T>
         return true;
     }
 
+    /// <inheritdoc />
+    // The rule above is the standard step; the reservoir starts every training step from its zero state on both paths.
+    private protected override bool LearningRuleTakesStep(Tensor<T> input, Tensor<T> expectedOutput)
+        => false;
+
     /// <summary>
     /// Core training step with explicit reservoir-reset control. Public
     /// <see cref="Train"/> always resets (the historical Maass 2002 contract);

@@ -71,7 +71,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             result.Deserialize(modelData);
         }
         // After the model is deserialized: the loss-attribution report measures it.
-        AttachDiagnostics(result);
+        AttachDiagnostics(result, trained: false);
 
         // Automatically reattach Graph RAG components if they were configured on this builder
         // Graph RAG components cannot be serialized (file handles, WAL, etc.), so we reattach
@@ -999,7 +999,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         };
     }
 
-    private static bool IsHigherBetter(MetricType metric)
+    internal static bool IsHigherBetter(MetricType metric)
     {
         return metric switch
         {
@@ -1017,6 +1017,28 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             MetricType.BIC => false,
             MetricType.AICAlt => false,
             MetricType.Perplexity => false,
+            MetricType.MeanAbsolutePercentageError => false,
+            MetricType.MedianAbsoluteError => false,
+            MetricType.MaxError => false,
+            MetricType.TheilUStatistic => false,
+            MetricType.SampleStandardError => false,
+            MetricType.PopulationStandardError => false,
+            MetricType.CRPS => false,
+            MetricType.BrierScore => false,
+            MetricType.CalibrationError => false,
+            MetricType.KLDivergence => false,
+            MetricType.LevenshteinDistance => false,
+            MetricType.BhattacharyyaDistance => false,
+            MetricType.EuclideanDistance => false,
+            MetricType.ManhattanDistance => false,
+            MetricType.HammingDistance => false,
+            MetricType.MahalanobisDistance => false,
+            MetricType.VariationOfInformation => false,
+            MetricType.DaviesBouldinIndex => false,
+            MetricType.ChamferDistance => false,
+            MetricType.EarthMoversDistance => false,
+            MetricType.LPIPS => false,
+            MetricType.AbsoluteRelativeError => false,
             _ => true
         };
     }

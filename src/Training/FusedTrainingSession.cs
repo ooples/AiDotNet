@@ -44,6 +44,16 @@ internal enum ClosureGraphBreakPolicy
 /// <summary>One training step as the fused session sees it: what to train, on what, and how.</summary>
 internal sealed class FusedTrainingStepRequest<T>
 {
+    // A rejected closure's draws belong only to this request's immediate eager retry.
+    internal CompiledStepRandom<T>.CaptureScope? RetryDraws { get; set; }
+
+    internal IDisposable? BeginEagerRetry()
+    {
+        var draws = RetryDraws;
+        RetryDraws = null;
+        return draws is null ? null : CompiledStepRandom<T>.ReplayDraws(draws);
+    }
+
     public required IReadOnlyList<ITrainableLayer<T>> Layers { get; init; }
 
     /// <summary>
@@ -380,6 +390,7 @@ internal sealed class FusedTrainingSession<T>
     public FusedStepOutcome TryStep(FusedTrainingStepRequest<T> request, out T loss, out Tensor<T>? lossTensor)
     {
         Guard.NotNull(request);
+        request.RetryDraws = null;
         // Mixed precision rides the compiled plan (PyTorch's autocast + GradScaler): every matmul of the step -- the
         // trace, the replay and the replay-agreement forward -- multiplies in the configured precision, and the plan
         // scales and unscales the loss gradient itself. The FP32 master weights are the plan's parameters.
@@ -664,7 +675,12 @@ internal sealed class FusedTrainingSession<T>
         deferredLoss.Value = null;
         // A step that may be undone keeps its per-step draws and seed counters, so the eager step that then runs the
         // same batch reuses them instead of consuming the generators a second time.
-        var stepDraws = !isDistributed && (trace is not null || snapshot is not null) ? CompiledStepRandom<T>.CaptureDraws() : null;
+        // A closure objective's first step may prove unsignable after its trace has drawn, so it keeps them too.
+        bool firstClosureStep = request.ClosureObjective is not null && !IsCommitted;
+        // The trace may update running buffers before the signature check rejects it.
+        var closureState = firstClosureStep ? Capture(LiveStepState(request, LiveTrainedTensors(request))) : null;
+        var stepDraws = !isDistributed && (trace is not null || snapshot is not null || firstClosureStep)
+            ? CompiledStepRandom<T>.CaptureDraws() : null;
         var stepArena = TensorArena.Create(poolWhenNested: true);
         try
         {
@@ -703,6 +719,12 @@ internal sealed class FusedTrainingSession<T>
                 closureObjective: request.ClosureObjective,
                 mixedPrecision: _mixedPrecision,
                 layersAfterLazyInitialization: request.LayersAfterLazyInitialization);
+            if (!ran && firstClosureStep && stepDraws is not null)
+            {
+                // Copy before releasing the trace arena. The caller can have an outer arena too.
+                using var suspend = TensorArena.Suspend();
+                request.RetryDraws = stepDraws.Detached();
+            }
         }
         finally
         {
@@ -712,6 +734,7 @@ internal sealed class FusedTrainingSession<T>
 
         if (!ran)
         {
+            if (closureState is { Length: > 0 }) RestoreTrainedTensors(closureState);
             if (isDistributed && CompiledTapeTrainingStep<T>.TryConsumeDistributedReplayDisagreement(out string? disagreeReason))
             {
                 Warn(disagreeReason);
@@ -720,8 +743,6 @@ internal sealed class FusedTrainingSession<T>
             }
 
             LastFallbackException = CompiledTapeTrainingStep<T>.GetLastFallbackException();
-            if (CompiledTapeTrainingStep<T>.LastFallbackWasUnreplayableClosureStep)
-                return FusedStepOutcome.CommittedFailure;
             // The first replay after the trace could not run (a closure objective whose next step no guarded plan can
             // replay): the traced step is undone and redone eagerly, as for a disagreeing replay.
             if (IsCommitted && _pendingTrace is not null)
@@ -729,6 +750,7 @@ internal sealed class FusedTrainingSession<T>
                     + (LastFallbackException?.Message ?? "no reason") + ")");
             if (IsCommitted)
                 return FusedStepOutcome.CommittedFailure;
+            // Nothing has trained compiled yet, so the whole run can still train on the eager tape.
             IsDisabled = true;
             return Decline("compiled plan declined the step ("
                 + (LastFallbackException is null ? "no exception" : LastFallbackException.GetType().Name + ": " + LastFallbackException.Message)
@@ -1007,6 +1029,7 @@ internal sealed class FusedTrainingSession<T>
         out Optimizers.Fused.FusedOptimizerConfig config)
     {
         config = default;
+        if (optimizer is Optimizers.GradientBasedOptimizerBase<T, Tensor<T>, Tensor<T>> { RequiresEagerStep: true }) return false;
         return optimizer is Optimizers.Fused.IFusedOptimizerSpec spec
             && spec.TryGetFusedOptimizerConfig(out config);
     }

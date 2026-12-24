@@ -3141,6 +3141,18 @@ public sealed class ModelStateRegistry<T>
             w => w.Write(Ops.ToDouble(get())),
             r => Assign(set, Ops.FromDouble(r.ReadDouble())));
 
+    // Keep the original nullable-string wire format. Parse during staging, before any setters run.
+    internal void DeclareSeed(string name, Func<int?> get, Action<int?> set)
+        => Add(name,
+            w =>
+            {
+                var value = get();
+                w.Write(value.HasValue);
+                if (value.HasValue) w.Write(value.Value.ToString(System.Globalization.CultureInfo.InvariantCulture));
+            },
+            r => Assign<int?>(set, r.ReadBoolean()
+                ? int.Parse(r.ReadString(), System.Globalization.CultureInfo.InvariantCulture) : null));
+
     /// <summary>Declares a string, such as a fitted category name or a chosen kernel.</summary>
     /// <param name="name">A stable name, unique within the model.</param>
     /// <param name="get">Reads the current value.</param>

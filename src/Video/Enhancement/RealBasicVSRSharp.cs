@@ -341,6 +341,10 @@ public partial class RealBasicVSRSharp<T> : VideoSuperResolutionBase<T>
     }
 
     /// <inheritdoc />
+    // Prediction uses the average of the trained weights.
+    private protected override bool StepHooksChangeTraining => !_usingCustomLayers && _average is not null;
+
+    /// <inheritdoc />
     protected override IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> GetOrCreateBaseOptimizer()
         => _useNativeMode && !_usingCustomLayers ? BuildPaperOptimizer() : base.GetOrCreateBaseOptimizer();
 

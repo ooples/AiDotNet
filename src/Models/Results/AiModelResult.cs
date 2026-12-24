@@ -607,14 +607,6 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
     public CrossValidationResult<T, TInput, TOutput>? CrossValidationResult { get; internal set; }
 
     /// <summary>
-    /// The error that occurred if a configured cross-validation ran but failed, or <c>null</c> when
-    /// cross-validation succeeded or was never configured. Lets callers tell a genuine "not performed"
-    /// (<see cref="CrossValidationResult"/> null and this null) apart from a failed run (this non-null),
-    /// rather than reading both as "not performed".
-    /// </summary>
-    public Exception? CrossValidationError { get; internal set; }
-
-    /// <summary>
     /// Values of the metrics supplied to <c>ConfigureRegressionMetric</c> /
     /// <c>ConfigureClassificationMetric</c>, keyed by metric name.
     /// </summary>
@@ -1535,7 +1527,7 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
     /// planned epoch — because a callback asked it to stop, the run was cancelled, or a health
     /// check detected a problem. Read <see cref="StopReason"/> to find out exactly why.</para>
     /// </remarks>
-    public bool EarlyStopTriggered { get; private set; }
+    public bool EarlyStopTriggered { get; internal set; }
 
     /// <summary>
     /// Gets a human-readable explanation of why training stopped early, or <c>null</c> when
@@ -1546,7 +1538,7 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
     /// explaining why training did not run all the way to the end. It is <c>null</c> when
     /// training finished normally.</para>
     /// </remarks>
-    public string? StopReason { get; private set; }
+    public string? StopReason { get; internal set; }
 
     /// <summary>
     /// Gets whether mixed-precision (FP16) training actually engaged during this run.
@@ -1979,6 +1971,7 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
     /// </remarks>
     public ModelMetadata<T> GetModelMetadata()
     {
+        ModelMetaData.ReadVerificationStatus((Model ?? OptimizationResult?.BestSolution)?.GetType());
         return ModelMetaData;
     }
 
@@ -3068,15 +3061,17 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
     private volatile int _featureSelectionState;
 
     private TInput ApplySelectedFeaturesForPrediction(TInput input)
+        => ApplySelectedFeaturesForPrediction(input, OptimizationResult?.SelectedFeatureIndices, cachePrimary: true);
+
+    private TInput ApplySelectedFeaturesForPrediction(TInput input, List<int>? featureIndices, bool cachePrimary)
     {
-        var featureIndices = OptimizationResult?.SelectedFeatureIndices;
         if (featureIndices is null || featureIndices.Count == 0)
         {
             return input;
         }
 
         // Use cached identity check result if available (thread-safe via volatile int)
-        int state = _featureSelectionState;
+        int state = cachePrimary ? _featureSelectionState : 0;
         if (state == 1) // identity — skip selection
         {
             return input;
@@ -3102,7 +3097,7 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
 
             if (isIdentity)
             {
-                _featureSelectionState = 1;
+                if (cachePrimary) _featureSelectionState = 1;
                 return input;
             }
 
@@ -3116,7 +3111,7 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
                 }
             }
 
-            _featureSelectionState = 2;
+            if (cachePrimary) _featureSelectionState = 2;
         }
 
         // Rank-1 single feature vector: SelectFeatures' tensor path requires
@@ -4320,6 +4315,8 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
         var updated = new AiModelResult<T, TInput, TOutput>(options);
         CopyRobustnessStateTo(updated);
         CopyMissingComponentsTo(updated);
+        updated.ReturnedEpoch = ReturnedEpoch;
+        updated.TrainingNotices = TrainingNotices;
         return updated;
     }
 
@@ -6069,6 +6066,8 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
         CopyRobustnessStateTo(copy);
         CopyUncertaintyStateTo(copy);
         copy._clusteringScores = _clusteringScores;
+        copy.ReturnedEpoch = ReturnedEpoch;
+        copy.TrainingNotices = TrainingNotices;
         return copy;
     }
 
@@ -6282,7 +6281,9 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
     /// This method will throw an exception if the deserialization process fails for any component.
     /// </para>
     /// </remarks>
-    public void Deserialize(byte[] data)
+    public void Deserialize(byte[] data) => DeserializeCore(data, hasFactoryModel: false);
+
+    private void DeserializeCore(byte[] data, bool hasFactoryModel)
     {
         if (data is null || data.Length == 0)
             throw new ArgumentException("Deserialization data cannot be null or empty.", nameof(data));
@@ -6300,7 +6301,7 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
                 TypeNameHandling = TypeNameHandling.Auto,
                 SerializationBinder = new SafeSerializationBinder(),
                 Converters = JsonConverterRegistry.GetAllConverters(),
-                ContractResolver = new AiModelResultContractResolver(skipsModel: Model is not null)
+                ContractResolver = new AiModelResultContractResolver(skipsModel: hasFactoryModel || Model is not null)
             };
 
             // Deserialize the object
@@ -6309,6 +6310,7 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
             if (deserializedObject != null)
             {
                 OptimizationResult = deserializedObject.OptimizationResult;
+                _featureSelectionState = 0;
                 _cachedEvaluation = null;
                 _clusteringScores = deserializedObject._clusteringScores;
                 PreprocessingInfo = deserializedObject.PreprocessingInfo;
@@ -6346,6 +6348,8 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
                 // when the model was first built. Closes review-comment
                 // #1271.rT-I (data-loss bug: was being silently dropped).
                 WeightStreamingReport = deserializedObject.WeightStreamingReport;
+                ReturnedEpoch = deserializedObject.ReturnedEpoch;
+                TrainingNotices = deserializedObject.TrainingNotices ?? Array.Empty<string>();
 
                 // The certified defense and the inference-time certification settings, so PredictCertified and
                 // certified PredictWithDefense behave as they did before the save.
@@ -6583,8 +6587,8 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
             Model = model
         };
 
-        // Deserialize the data
-        result.Deserialize(data);
+        // Use the factory instance for the model-owned bytes, including networks without a JSON constructor.
+        result.DeserializeCore(data, hasFactoryModel: true);
 
         return result;
     }
@@ -8182,9 +8186,9 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
 
             if (_deepEnsembleModels is not null)
             {
-                foreach (var member in _deepEnsembleModels.Where(member => !ReferenceEquals(member, Model)))
+                foreach (var member in _deepEnsembleModels.Where(member => !ReferenceEquals(member.Model, Model)))
                 {
-                    owned.Add(member);
+                    owned.Add(member.Model);
                 }
             }
 

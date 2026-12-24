@@ -30,10 +30,18 @@ namespace AiDotNet.Models;
 /// only needs to implement its core prediction and training logic.
 /// </para>
 /// </remarks>
-public abstract partial class ModelBase<T, TInput, TOutput> : IFullModel<T, TInput, TOutput>,
+public abstract partial class ModelBase<T, TInput, TOutput> : IRecordsUsedSeed, IFullModel<T, TInput, TOutput>,
     IParameterizable<T, TInput, TOutput>, IFeatureAware, IGradientComputable<T, TInput, TOutput>,
-    IParameterManifestProvider, IParameterChunkSource<T>
+    IParameterManifestProvider, IParameterChunkSource<T>, ITrainingRowSlotOwner
 {
+    /// <summary>
+    /// Gets the seed the last random draws came from, or null when nothing was drawn or no seed was recorded.
+    /// </summary>
+    /// <remarks>
+    /// With no seed set, a random one is drawn and kept here. Setting the seed to this value repeats the run. It is saved and loaded with the rest of the state.
+    /// </remarks>
+    public int? UsedSeed { get; private protected set; }
+
     /// <summary>Restores tensor-backed chunks on their device and retains custom-setter semantics.</summary>
     public virtual void SetParameterChunks(IEnumerable<Tensor<T>> chunks)
     {
@@ -172,6 +180,7 @@ public abstract partial class ModelBase<T, TInput, TOutput> : IFullModel<T, TInp
     /// </remarks>
     protected virtual void RegisterState(ModelStateRegistry<T> state)
     {
+        AiDotNet.Helpers.FitSeed.Declare(state, nameof(UsedSeed), () => UsedSeed, seed => UsedSeed = seed);
     }
 
     /// <summary>
@@ -539,6 +548,20 @@ public abstract partial class ModelBase<T, TInput, TOutput> : IFullModel<T, TInp
         return stream.ToArray();
     }
 
+    void ITrainingRowSlotOwner.CollectTrainingRowSlots(string prefix, HashSet<string> omitted)
+    {
+        _ = Components;
+        _parameterRegistry.CollectTrainingRowSlots(State, prefix, omitted);
+    }
+
+    private static bool IsOmittedSlot(string id, HashSet<string> omitted)
+    {
+        if (omitted.Contains(id)) return true;
+        for (int end = id.IndexOf('/'); end >= 0; end = id.IndexOf('/', end + 1))
+            if (omitted.Contains(id.Substring(0, end))) return true;
+        return false;
+    }
+
     /// <summary>
     /// The parameter vector without the training rows this save leaves out. A model that keeps rows in a persisted
     /// buffer has them in its vector as well as in its declared state. A load restores the declared state first, so
@@ -546,14 +569,17 @@ public abstract partial class ModelBase<T, TInput, TOutput> : IFullModel<T, TInp
     /// </summary>
     private Vector<T> WithoutTrainingRows(Vector<T> parameters)
     {
-        if (State.Count == 0 || Components.Count == 0) return parameters;
+        if (SavedTrainingRows.Included || Components.Count == 0) return parameters;
+        var omitted = new HashSet<string>(StringComparer.Ordinal);
+        _parameterRegistry.CollectTrainingRowSlots(State, string.Empty, omitted);
+        if (omitted.Count == 0) return parameters;
 
         var kept = new List<(int Start, int Length)>();
         int position = 0, keptLength = 0;
         foreach (var slot in _parameterRegistry.ParameterLayout.Slots)
         {
             int length = checked((int)(slot.ParameterCount ?? 0));
-            if (!State.LeavesOutParameterSlot(slot.StableId))
+            if (!IsOmittedSlot(slot.StableId, omitted))
             {
                 kept.Add((position, length));
                 keptLength += length;

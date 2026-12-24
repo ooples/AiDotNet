@@ -94,7 +94,7 @@ public partial class ARModel<T> : TimeSeriesModelBase<T>
     /// <summary>
     /// The time series values from training, used for in-sample predictions via Predict(Matrix).
     /// </summary>
-    [Buffer]
+    [AiDotNet.Attributes.FittedParameter(InputSized = true)]
     private Vector<T> _trainedSeries;
 
     // The deterministic terms of the regression, δ (_trendSlope) and s (_seasonalEffects, s[0] = 0), with t counted
