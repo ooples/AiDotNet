@@ -107,12 +107,6 @@ public partial class LabelPropagation<T> : SemiSupervisedClassifierBase<T>, IPro
     private T _tolerance;
 
     /// <summary>
-    /// The affinity matrix representing pairwise similarities between all samples.
-    /// </summary>
-    [AiDotNet.Attributes.FittedParameter]
-    private Matrix<T> _affinityMatrix = new Matrix<T>(0, 0);
-
-    /// <summary>
     /// The combined feature matrix (labeled + unlabeled) after training.
     /// </summary>
     [AiDotNet.Attributes.FittedParameter]
@@ -227,10 +221,10 @@ public partial class LabelPropagation<T> : SemiSupervisedClassifierBase<T>, IPro
         _allFeatures = CombineData(labeledX, unlabeledX);
 
         // Build affinity matrix
-        _affinityMatrix = BuildAffinityMatrix(_allFeatures);
+        var affinity = BuildAffinityMatrix(_allFeatures);
 
         // Normalize the affinity matrix to create transition probabilities
-        var transitionMatrix = NormalizeAffinity(_affinityMatrix);
+        var transitionMatrix = NormalizeAffinity(affinity);
 
         // Initialize label distributions
         _labelDistributions = InitializeLabelDistributions(labeledY, totalSamples);
@@ -263,7 +257,6 @@ public partial class LabelPropagation<T> : SemiSupervisedClassifierBase<T>, IPro
     {
         _numLabeled = x.Rows;
         _allFeatures = x;
-        _affinityMatrix = BuildAffinityMatrix(x);
         _labelDistributions = InitializeLabelDistributions(y, x.Rows);
     }
 
