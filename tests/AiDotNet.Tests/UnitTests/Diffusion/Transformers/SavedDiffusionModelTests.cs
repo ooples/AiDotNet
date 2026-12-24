@@ -65,6 +65,7 @@ public class SavedDiffusionModelTests
         var target = Create(family, seed: 2);
         Assert.NotEqual(expected, target.Predict(x).ToArray());
         target.LoadState(new MemoryStream(InReleasedLayout(source)));
+        Assert.Equal(source.UsedSeed, target.UsedSeed);
         Assert.Equal(source.GetParameterChunks().Select(c => c.ToArray()), target.GetParameterChunks().Select(c => c.ToArray()));
         Assert.Equal(expected, target.Predict(x).ToArray());
     }
@@ -97,6 +98,7 @@ public class SavedDiffusionModelTests
         {
             var error = Assert.Throws<InvalidOperationException>(() => Create("flagdit").LoadState(new MemoryStream(state)));
             Assert.Contains(advice, error.Message);
+            Assert.Contains("model's constructor through its scheduler argument", error.Message);
 
             var same = Create("flagdit", seed: 2, scheduler: new DDIMScheduler<float>(SchedulerConfig<float>.CreateStableDiffusion()));
             same.LoadState(new MemoryStream(state));
@@ -157,6 +159,8 @@ public class SavedDiffusionModelTests
             foreach (float value in chunk) writer.Write((double)value);
         }
 
+        writer.Write(model.UsedSeed.HasValue);
+        if (model.UsedSeed is int seed) writer.Write(seed);
         writer.Flush();
         return released.ToArray();
     }

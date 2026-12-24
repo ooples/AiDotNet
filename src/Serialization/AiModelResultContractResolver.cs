@@ -24,6 +24,9 @@ internal sealed class AiModelResultContractResolver : DefaultContractResolver
         typeof(ErrorStats<>), typeof(PredictionStats<>), typeof(BasicStats<>), typeof(FoldResult<,,>)
     };
 
+    /// <summary>Whether a load met a diffusion model, so an error can say how to load one with injected components.</summary>
+    internal bool HasDiffusionContract { get; private set; }
+
     private readonly bool _skipsModel;
 
     /// <param name="skipsModel">
@@ -126,6 +129,8 @@ internal sealed class AiModelResultContractResolver : DefaultContractResolver
         // the sizes that happen to be public, from which loading would build them a second time, wrongly or not at all.
         if (ImplementsRawGeneric(type, typeof(IDiffusionModel<>)))
         {
+            // Track constructor failures only on the per-load resolver, never on the shared serialization cache.
+            if (!ReferenceEquals(this, Instance)) HasDiffusionContract = true;
             properties = properties
                 .Where(p => p.PropertyType is null || !DiffusionParts.Any(part => ImplementsRawGeneric(p.PropertyType, part)))
                 .ToList();

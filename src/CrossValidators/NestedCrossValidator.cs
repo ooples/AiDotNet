@@ -270,9 +270,12 @@ public class NestedCrossValidator<T, TInput, TOutput> : CrossValidatorBase<T, TI
                 validationIndices  // Pass the validation indices from outer fold
             )
             {
-                SurvivalStats = SurvivalStats.TryScore(bestModel, validationFeatures, outerValidationY, validationPredictions)?.SurvivalStats,
                 Preparation = prepared,
                 SelectedFeatures = selectedFeatures?.ToList(),
+                SurvivalStats = bestModel is AiDotNet.SurvivalAnalysis.SurvivalModelBase<T>
+                    ? SurvivalStats.TryScore(bestModel, validationFeatures,
+                        prepared.Targets(outerValidationY), validationPredictions)?.SurvivalStats
+                    : null,
             };
 
             nestedResults.Add(adjustedFoldResult);

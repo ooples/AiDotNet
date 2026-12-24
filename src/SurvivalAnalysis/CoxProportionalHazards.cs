@@ -329,6 +329,37 @@ public partial class CoxProportionalHazards<T> : SurvivalModelBase<T>
     /// </remarks>
     public override Vector<T> Predict(Matrix<T> x) => PredictAsConfigured(x);
 
+    /// <inheritdoc/>
+    private protected override Vector<T>? TimeFromFormula(Matrix<T> features, double share)
+    {
+        var times = TrainedEventTimes;
+        if (times is null || times.Length == 0) return null;
+
+        // S(t | x) <= share exactly when log H0(t) >= log(-log(share)) - x beta.
+        // Search the sorted baseline once per subject without expanding a rows-by-times grid.
+        var engine = AiDotNetEngine.Current;
+        var logHazard = _logBaselineCumulativeHazard;
+        if (logHazard is null)
+        {
+            // Earlier checkpoints saved survival probabilities instead of log cumulative hazards.
+            var baseline = GetBaselineSurvival(times).AsTensor().Cast<double>();
+            logHazard = engine.TensorLog(engine.TensorNegate(engine.TensorLog(baseline))).ToArray();
+        }
+
+        var threshold = engine.TensorAddScalar(engine.TensorNegate(WideLinearPredictor(features)), Math.Log(-Math.Log(share)));
+        var positions = engine.TensorSearchSorted(new Vector<double>(logHazard).AsTensor(), threshold, right: false);
+        if (positions.ToArray().Any(index => index == times.Length))
+        {
+            var padded = engine.TensorConcatenate(new[]
+            {
+                times.AsTensor(), Tensor<T>.CreateDefault(new[] { 1 }, NeverReached(share))
+            }, 0);
+            return engine.TensorGather(padded, positions, 0).ToVector();
+        }
+
+        return engine.TensorGather(times.AsTensor(), positions, 0).ToVector();
+    }
+
     /// <summary>
     /// Gets the estimated coefficients (log hazard ratios).
     /// </summary>

@@ -20,6 +20,28 @@ namespace AiDotNet.Tests.IntegrationTests.DecompositionMethods;
 /// </remarks>
 public class SvdReferenceTests
 {
+    [Theory]
+    [InlineData(4, 3)]
+    [InlineData(3, 4)]
+    public void Randomized_ZeroMatrix_ReturnsThinFactors(int rows, int columns)
+    {
+        var svd = new SvdDecomposition<double>(new Matrix<double>(rows, columns), SvdAlgorithmType.Randomized);
+        int k = Math.Min(rows, columns);
+        Assert.Equal((rows, k), (svd.U.Rows, svd.U.Columns));
+        Assert.Equal((k, columns), (svd.Vt.Rows, svd.Vt.Columns));
+        Assert.Equal(k, svd.S.Length);
+        for (int i = 0; i < k; i++) Assert.Equal(0.0, svd.S[i]);
+    }
+
+    [Fact]
+    public void Randomized_SubnormalMaximum_PreservesSingularValue()
+    {
+        var matrix = new Matrix<double>(1, 1);
+        matrix[0, 0] = 1e-310;
+        var svd = new SvdDecomposition<double>(matrix, SvdAlgorithmType.Randomized);
+        Assert.InRange(svd.S[0] / 1e-310, 0.999999999, 1.000000001);
+    }
+
     private const double DoubleTolerance = 1e-12;
     private const double SingleTolerance = 2e-6;
 

@@ -408,7 +408,9 @@ public abstract class CrossValidatorBase<T, TInput, TOutput> : IRecordsUsedSeed,
                 SelectedFeatures = selectedFeatures?.ToList(),
             };
 
-            foldResult.SurvivalStats = SurvivalStats.TryScore(foldModel, validationFeatures, yValidation, validationPredictions)?.SurvivalStats;
+            if (foldModel is AiDotNet.SurvivalAnalysis.SurvivalModelBase<T>)
+                foldResult.SurvivalStats = SurvivalStats.TryScore(foldModel, validationFeatures,
+                    prepared.Targets(yValidation), validationPredictions)?.SurvivalStats;
             foldResults.Add(foldResult);
             foldIndex++;
         }
