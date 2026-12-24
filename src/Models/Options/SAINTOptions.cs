@@ -145,54 +145,45 @@ public class SAINTOptions<T> : TabularNetworkOptions
 
     /// <summary>Gets or sets how often pre-training goes through the rows.</summary>
     /// <value>50 by default.</value>
-    [AiDotNet.Attributes.OptionBehaviourExempt("The generated test trains with answers; this setting belongs to SAINTNetwork.Pretrain, which SAINTNetworkPaperTests covers.")]
     [AiDotNet.Attributes.PaperDefault(50, Source = "Somepalli et al. 2021, Sec. 4 and the authors' training script")]
     public int PretrainingEpochs { get; set; } = 50;
 
     /// <summary>Gets or sets the number of rows in one pre-training step.</summary>
     /// <value>256 by default. The contrastive part compares each row with the others of its batch, so more rows make it harder.</value>
-    [AiDotNet.Attributes.OptionBehaviourExempt("The generated test trains with answers; this setting belongs to SAINTNetwork.Pretrain, which SAINTNetworkPaperTests covers.")]
     [AiDotNet.Attributes.PaperDefault(256, Source = "Somepalli et al. 2021, Sec. 4 and the authors' training script")]
     public int PretrainingBatchSize { get; set; } = 256;
 
     /// <summary>Gets or sets the share of cells that pre-training replaces with the same column of another row (CutMix).</summary>
     /// <value>0.3 by default.</value>
-    [AiDotNet.Attributes.OptionBehaviourExempt("The generated test trains with answers; this setting belongs to SAINTNetwork.Pretrain, which SAINTNetworkPaperTests covers.")]
     [AiDotNet.Attributes.PaperDefault(0.3, Source = "Somepalli et al. 2021, Sec. 4 and the authors' training script")]
     public double PretrainingReplacementRate { get; set; } = 0.3;
 
     /// <summary>Gets or sets the weight of a row in its mixture with another row (mixup). The other row gets the rest.</summary>
     /// <value>0.2 by default. 1 mixes nothing.</value>
-    [AiDotNet.Attributes.OptionBehaviourExempt("The generated test trains with answers; this setting belongs to SAINTNetwork.Pretrain, which SAINTNetworkPaperTests covers.")]
     [AiDotNet.Attributes.PaperDefault(0.2, Source = "Somepalli et al. 2021, Sec. 4 and the authors' training script")]
     public double PretrainingMixupWeight { get; set; } = 0.2;
 
     /// <summary>Gets or sets what the similarities of the contrastive loss are divided by.</summary>
     /// <value>0.7 by default.</value>
-    [AiDotNet.Attributes.OptionBehaviourExempt("The generated test trains with answers; this setting belongs to SAINTNetwork.Pretrain, which SAINTNetworkPaperTests covers.")]
     [AiDotNet.Attributes.PaperDefault(0.7, Source = "Somepalli et al. 2021, Sec. 4 and the authors' training script")]
     public double PretrainingTemperature { get; set; } = 0.7;
 
     /// <summary>Gets or sets the projections of the two views in the contrastive loss.</summary>
     /// <value><see cref="ContrastiveProjection.Separate"/> by default.</value>
-    [AiDotNet.Attributes.OptionBehaviourExempt("The generated test trains with answers; this setting belongs to SAINTNetwork.Pretrain, which SAINTNetworkPaperTests covers.")]
     public ContrastiveProjection PretrainingProjection { get; set; } = ContrastiveProjection.Separate;
 
     /// <summary>Gets or sets the weight of the contrastive loss.</summary>
     /// <value>0.5 by default, as in the authors' code. 0 leaves it out.</value>
-    [AiDotNet.Attributes.OptionBehaviourExempt("The generated test trains with answers; this setting belongs to SAINTNetwork.Pretrain, which SAINTNetworkPaperTests covers.")]
     [AiDotNet.Attributes.PaperDefault(0.5, Source = "Somepalli et al. 2021, Sec. 4 and the authors' training script")]
     public double PretrainingContrastiveWeight { get; set; } = 0.5;
 
     /// <summary>Gets or sets the weight of recovering the original categories.</summary>
     /// <value>1 by default, as in the authors' code. 0 leaves it out.</value>
-    [AiDotNet.Attributes.OptionBehaviourExempt("The generated test trains with answers; this setting belongs to SAINTNetwork.Pretrain, which SAINTNetworkPaperTests covers.")]
     [AiDotNet.Attributes.PaperDefault(1.0, Source = "Somepalli et al. 2021, Sec. 4 and the authors' training script")]
     public double PretrainingCategoryWeight { get; set; } = 1.0;
 
     /// <summary>Gets or sets the weight of recovering the original numbers.</summary>
     /// <value>10 by default, as in the paper and the authors' code. 0 leaves it out.</value>
-    [AiDotNet.Attributes.OptionBehaviourExempt("The generated test trains with answers; this setting belongs to SAINTNetwork.Pretrain, which SAINTNetworkPaperTests covers.")]
     [AiDotNet.Attributes.PaperDefault(10.0, Source = "Somepalli et al. 2021, Sec. 4 and the authors' training script")]
     public double PretrainingNumberWeight { get; set; } = 10.0;
 
