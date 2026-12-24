@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Linq;
 using System.Reflection;
 using System.Text.Json;
@@ -9,6 +10,9 @@ using AiDotNet.ComputerVision.Detection.ObjectDetection.RCNN;
 using AiDotNet.ComputerVision.Detection.ObjectDetection.YOLO;
 using AiDotNet.ComputerVision.Weights;
 using AiDotNet.Models.Options;
+using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Tensors.Helpers;
 using AiDotNet.Tensors.LinearAlgebra;
 using Xunit;
 
@@ -137,6 +141,29 @@ public class DetectionSharedReferenceTests
 
         Assert.Equal(freeze, before.SequenceEqual(State()));
         Assert.False(all.SequenceEqual(model.GetParameters().ToArray()));
+    }
+
+    [Fact]
+    public void SgdVelocity_SurvivesTheArenaOfTheStepThatMadeIt()
+    {
+        var parameter = new Tensor<double>(new[] { 64 });
+        var gradient = new Tensor<double>(new[] { 64 });
+        gradient.Fill(1.0);
+        var optimizer = new ReferenceSgdOptimizer<double>(null, learningRate: 1.0, momentum: 0.9, weightDecay: 0.0);
+        void Step() => optimizer.Step(new TapeStepContext<double>(new[] { parameter },
+            new Dictionary<Tensor<double>, Tensor<double>> { [parameter] = gradient }, 0.0));
+
+        using (var arena = TensorArena.Create())
+        {
+            Step();
+            arena.Reset();
+            // The next step's own tensors take the buffers the first step gave back.
+            for (int i = 0; i < 8; i++) AiDotNetEngine.Current.TensorMultiplyScalar(gradient, 1000.0);
+            Step();
+        }
+
+        // Velocities 1 and 0.9 + 1.
+        Assert.All(parameter.ToArray(), value => Assert.Equal(-2.9, value, 12));
     }
 
     [Fact]

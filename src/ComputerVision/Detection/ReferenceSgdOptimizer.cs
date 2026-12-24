@@ -20,7 +20,7 @@ internal sealed class ReferenceSgdOptimizer<T> : MomentumOptimizer<T, Tensor<T>,
     /// <param name="learningRate">The learning rate.</param>
     /// <param name="momentum">The momentum.</param>
     /// <param name="weightDecay">The L2 coefficient added to the gradient.</param>
-    internal ReferenceSgdOptimizer(IFullModel<T, Tensor<T>, Tensor<T>> model, double learningRate, double momentum, double weightDecay)
+    internal ReferenceSgdOptimizer(IFullModel<T, Tensor<T>, Tensor<T>>? model, double learningRate, double momentum, double weightDecay)
         : base(model, new MomentumOptimizerOptions<T, Tensor<T>, Tensor<T>>
         {
             InitialLearningRate = learningRate,
