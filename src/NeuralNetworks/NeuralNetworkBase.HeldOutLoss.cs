@@ -35,9 +35,13 @@ public abstract partial class NeuralNetworkBase<T>
             using var noGradient = new NoGradScope<T>();
 
             // Only a number leaves this method. Device results are freed here unless a layer or the loss keeps one.
-            using var results = ReleasesPredictResults && loss is LossFunctionBase<T> { KeepsResultsBetweenCalls: false }
-                ? TensorScope.Begin()
-                : null;
+            if (!ReleasesPredictResults || loss is not LossFunctionBase<T> { KeepsResultsBetweenCalls: false })
+            {
+                // The caller's scope must not reclaim results a layer or the loss keeps for its next call.
+                using var suspend = TensorScope.Suspend();
+                return HeldOutObjective(input, target, loss);
+            }
+            using var results = TensorScope.Begin();
             return HeldOutObjective(input, target, loss);
         }
         finally

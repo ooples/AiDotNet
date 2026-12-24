@@ -444,10 +444,8 @@ public sealed class ModelStateRegistry<T>
         public Action<IReadOnlyList<Tensor<T>>>? InstallTensors;
         // Settings, which training does not learn.
         public bool IsConfiguration;
-        // Rebuilds what the model derives from its parameters; the entry itself carries nothing.
+        // Rebuilds what the model derives from ordinary state or parameters; the entry itself carries nothing.
         public Action? RefreshDerived;
-        // Rebuilds what a freshly constructed model lacks; the entry itself carries nothing.
-        public bool IsRepair;
         // Training rows can be read from it: written only when the caller asks for the training data.
         public bool HoldsTrainingRows;
 
@@ -510,9 +508,6 @@ public sealed class ModelStateRegistry<T>
         /// <summary>The tensor, the list of tensors, or the nested models and layers; null for any other state.</summary>
         internal object? Object => _entry.Live?.Invoke();
 
-        /// <summary>Rebuilds what the model derives from its parameters, or null when the entry is state.</summary>
-        internal Action? RefreshDerived => _entry.RefreshDerived;
-
         /// <summary>Replaces the tensors of a tensor entry.</summary>
         internal void Install(IReadOnlyList<Tensor<T>> tensors)
             => (_entry.InstallTensors ?? throw new InvalidOperationException($"State '{Name}' does not hold tensors."))(tensors);
@@ -545,8 +540,18 @@ public sealed class ModelStateRegistry<T>
     {
         foreach (var entry in _entries)
         {
-            if (!entry.ReadOnly && !entry.IsConfiguration && !entry.IsRepair) yield return new LiveState(entry);
+            if (!entry.ReadOnly && !entry.IsConfiguration && entry.RefreshDerived is null) yield return new LiveState(entry);
         }
+    }
+
+    /// <summary>Repairs a live copy after all values have been restored, in the same two phases as a load.</summary>
+    internal void RefreshAfterLiveRestore()
+    {
+        // A parameter-aware repair can depend on an ordinary repair even if it was registered first.
+        foreach (var entry in _entries)
+            if (!entry.RestoreAfterParameters) entry.RefreshDerived?.Invoke();
+        foreach (var entry in _entries)
+            if (entry.RestoreAfterParameters) entry.RefreshDerived?.Invoke();
     }
 
     /// <summary>
@@ -870,7 +875,7 @@ public sealed class ModelStateRegistry<T>
     public void DeclareAfterRestore(string name, Action restore)
     {
         if (restore is null) throw new ArgumentNullException(nameof(restore));
-        Add(name, _ => { }, _ => new FallibleCommit(restore).Run).IsRepair = true;
+        Add(name, _ => { }, _ => new FallibleCommit(restore).Run).RefreshDerived = restore;
     }
 
     /// <summary>

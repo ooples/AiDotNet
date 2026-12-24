@@ -356,7 +356,7 @@ public partial class StableCascadeModel<T> : LatentDiffusionModelBase<T>
     /// <c>ceil(size / 42.67)</c> grid and decodes it through Stage B and the VAE to [batch, 3, height, width]; a
     /// Stage C latent shape returns the Stage C latent.
     /// </remarks>
-    public override Tensor<T> Generate(int[] shape, int numInferenceSteps = 50, int? seed = null)
+    public override Tensor<T> Generate(int[] shape, int? numInferenceSteps = null, int? seed = null)
     {
         if (shape is null) throw new ArgumentNullException(nameof(shape));
         if (shape.Length < 4 || shape[1] == CASCADE_LATENT_CHANNELS)
@@ -368,10 +368,10 @@ public partial class StableCascadeModel<T> : LatentDiffusionModelBase<T>
     }
 
     /// <inheritdoc />
-    /// <remarks>The asynchronous form of <see cref="Generate(int[], int, int?)"/>, with the same shapes.</remarks>
+    /// <remarks>The asynchronous form of <see cref="Generate(int[], int?, int?)"/>, with the same shapes.</remarks>
     public override async System.Threading.Tasks.ValueTask<Tensor<T>> GenerateAsync(
         int[] shape,
-        int numInferenceSteps = 50,
+        int? numInferenceSteps = null,
         int? seed = null,
         System.Threading.CancellationToken cancellationToken = default)
     {
