@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Threading.Tasks;
+using AiDotNet.Agentic.Models;
 using AiDotNet.Data.Loaders;
 using AiDotNet.Enums;
 using AiDotNet.ModelLoading.Pretrained;
@@ -59,6 +60,17 @@ public class VideoLLaMA2PaperTests
         int size = 3 * Side * Side;
         return Enumerable.Range(0, Frames).Select(f => new Tensor<double>(values.Skip(f * size).Take(size).ToArray(), new[] { 3, Side, Side })).ToList();
     }
+
+    // The two videos and their captions, one sample each.
+    private static StreamingDataLoader<double, Tensor<double>, Tensor<double>> TwoVideos(TextEncoderReference reference) =>
+        DataLoaders.Streaming<double, Tensor<double>, Tensor<double>>(2, (index, _) =>
+        {
+            var videos = Videos(reference).ToArray();
+            var captions = Captions(reference).ToArray();
+            int size = videos.Length / 2;
+            return Task.FromResult((new Tensor<double>(videos.Skip(index * size).Take(size).ToArray(), new[] { Frames, 3, Side, Side }),
+                new Tensor<double>(captions.Skip(index * 3).Take(3).ToArray(), new[] { 3 })));
+        }, batchSize: 2);
 
     private static List<double[]> Connector(VideoLLaMA2<double> model) =>
         model.Network.TrainableLayers().SelectMany(layer => AiDotNet.Training.TapeTrainingStep<double>.CollectParameters(new[] { layer }))
@@ -155,16 +167,62 @@ public class VideoLLaMA2PaperTests
         var frames = FirstVideo(reference);
 
         // Six tokens, none of them the end of the sequence.
-        var ids = model.GenerateFromVideo(frames, "What happens?");
-        Assert.Equal(TextEncoderReference.Values(reference.Case, "answer"), ids.ToArray());
+        var ids = TextEncoderReference.Values(reference.Case, "answer").Select(id => (int)id).ToArray();
+        var answer = model.AnswerAlternatives(frames, "What happens?", 1)[0];
+        Assert.Equal(ids, answer.Tokens.Select(token => token.Id));
         Assert.Equal(new[] { " [INST] Be brief.\n\n", "\nWhat happens? [/INST]" }, tokenizer.Texts);
-        Assert.Equal(tokenizer.Decode(ids.ToArray().Select(id => (int)id).ToList()), model.Answer(frames, "What happens?"));
+        Assert.Equal(tokenizer.Decode(ids.ToList()), answer.Text);
+        Assert.Equal(answer.Text, model.Answer(frames, "What happens?"));
 
         // Stopping: make the second token of the answer the end of the sequence.
-        int end = (int)ids[1];
-        tokenizer.End = end;
-        var stopped = model.GenerateFromVideo(frames, "What happens?");
-        Assert.Equal(ids.ToArray().TakeWhile(id => (int)id != end).Count() + 1, stopped.Length);
+        tokenizer.End = ids[1];
+        var stopped = model.AnswerAlternatives(frames, "What happens?", 1)[0];
+        Assert.Equal(ids.TakeWhile(id => id != ids[1]).Count() + 1, stopped.Tokens.Count);
+    }
+
+    [Fact(Timeout = 600000)]
+    public async Task AConversation_FollowsThePublishedTemplate()
+    {
+        await Task.Yield();
+        var tokenizer = new PromptTokenizer();
+        var options = Small();
+        options.Tokenizer = tokenizer;
+        using var model = Create(options);
+        var one = new ChatOptions { MaxOutputTokens = 1 };
+
+        // Text alone has no visual tokens, so the prompt is encoded as one text; a later message gets no line break of its own.
+        await model.GetResponseAsync(new[]
+        {
+            ChatMessage.System("Be brief."), ChatMessage.User("Hello"), ChatMessage.Assistant("Hi"), ChatMessage.User("Who are you?"),
+        }, one);
+        Assert.Equal(new[] { " [INST] Be brief.\n\n\nHello [/INST] Hit15 [INST] Who are you? [/INST]" }, tokenizer.Texts);
+
+        await Assert.ThrowsAsync<ArgumentException>(() => model.GetResponseAsync(new[] { ChatMessage.User("A"), ChatMessage.User("B") }, one));
+        await Assert.ThrowsAsync<ArgumentException>(() => model.GetResponseAsync(new[] { ChatMessage.User("A"), ChatMessage.Assistant("B") }, one));
+    }
+
+    [Fact(Timeout = 600000)]
+    public async Task ABuiltModel_AnswersAsTheModelItself()
+    {
+        await Task.Yield();
+        using var reference = new TextEncoderReference("videollama2_stc");
+        VideoLLaMA2Options WithTokenizer()
+        {
+            var options = Small(source: reference.Checkpoint());
+            options.Tokenizer = new PromptTokenizer();
+            return options;
+        }
+
+        using var direct = Create(WithTokenizer());
+        using var model = Create(WithTokenizer());
+        var result = await new AiModelBuilder<double, Tensor<double>, Tensor<double>>()
+            .ConfigureModel(model)
+            .ConfigureOptimizer(new StochasticGradientDescentOptimizer<double, Tensor<double>, Tensor<double>>(null,
+                new StochasticGradientDescentOptimizerOptions<double, Tensor<double>, Tensor<double>> { InitialLearningRate = 1e-12, MaxIterations = 1, BatchSize = 2 }))
+            .ConfigureDataLoader(TwoVideos(reference))
+            .BuildAsync();
+        var frames = FirstVideo(reference);
+        Assert.Equal(direct.Answer(frames, "What happens?"), result.AnswerQuestion(frames, "What happens?"));
     }
 
     [Fact(Timeout = 600000)]
@@ -173,7 +231,6 @@ public class VideoLLaMA2PaperTests
         await Task.Yield();
         using var model = Create(Small());
         var image = new Tensor<double>(new[] { 3, Side, Side });
-        Assert.Contains("needs a tokenizer", Assert.Throws<InvalidOperationException>(() => model.GenerateFromImage(image, "What is this?")).Message);
         Assert.Contains("needs a tokenizer", Assert.Throws<InvalidOperationException>(() => model.Answer(new[] { image }, "What is this?")).Message);
     }
 
@@ -231,14 +288,7 @@ public class VideoLLaMA2PaperTests
             .ConfigureModel(model)
             .ConfigureOptimizer(new StochasticGradientDescentOptimizer<double, Tensor<double>, Tensor<double>>(null,
                 new StochasticGradientDescentOptimizerOptions<double, Tensor<double>, Tensor<double>> { InitialLearningRate = 0.05, MaxIterations = 1, BatchSize = 2 }))
-            .ConfigureDataLoader(DataLoaders.Streaming<double, Tensor<double>, Tensor<double>>(2, (index, _) =>
-            {
-                var videos = Videos(reference).ToArray();
-                var captions = Captions(reference).ToArray();
-                int size = videos.Length / 2;
-                return Task.FromResult((new Tensor<double>(videos.Skip(index * size).Take(size).ToArray(), new[] { Frames, 3, Side, Side }),
-                    new Tensor<double>(captions.Skip(index * 3).Take(3).ToArray(), new[] { 3 })));
-            }, batchSize: 2))
+            .ConfigureDataLoader(TwoVideos(reference))
             .BuildAsync();
         var expected = Connector(direct);
         var actual = Connector(model);

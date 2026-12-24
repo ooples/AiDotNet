@@ -24035,20 +24035,6 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         }
     }
 
-    private const int SerializationMagic = 0x4E444941; // "AIDN" (little-endian int)
-    // The reader and writer use the same version for the complete neural-network state.
-    private const int SerializationVersion = 10;
-
-    /// <summary>How the parameter values of a serialized network are stored.</summary>
-    private enum SerializedParameterEncoding : byte
-    {
-        /// <summary>8-byte IEEE doubles, used for every T other than float.</summary>
-        Float64 = 0,
-
-        /// <summary>4-byte IEEE floats, exact for a float network.</summary>
-        Float32 = 1,
-    }
-
     private static SerializedParameterEncoding ParameterEncodingForT
         => typeof(T) == typeof(float) ? SerializedParameterEncoding.Float32 : SerializedParameterEncoding.Float64;
 
@@ -24167,8 +24153,8 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         var encoding = ParameterEncodingForT;
         using var writer = new BinaryWriter(destination, System.Text.Encoding.UTF8, leaveOpen: true);
 
-        writer.Write(SerializationMagic);
-        writer.Write(SerializationVersion);
+        writer.Write(SavedNetworkHeader.Magic);
+        writer.Write(SavedNetworkHeader.Version);
         writer.Write((byte)encoding);
 
         // v10: the architecture that describes these layers, so a restore reproduces the model's input and
@@ -24393,21 +24379,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
     /// </summary>
     private void DeserializeInternalUnchecked(Stream payload)
     {
-        const int headerLength = 2 * sizeof(int);
-        var header = new byte[headerLength];
-        payload.Position = 0;
-        int headerRead = 0;
-        while (headerRead < headerLength)
-        {
-            int n = payload.Read(header, headerRead, headerLength - headerRead);
-            if (n == 0) break;
-            headerRead += n;
-        }
-        if (headerRead < headerLength || System.Buffers.Binary.BinaryPrimitives.ReadInt32LittleEndian(header) != SerializationMagic)
-            throw new InvalidDataException("Expected a versioned AIDN neural-network payload.");
-        int version = System.Buffers.Binary.BinaryPrimitives.ReadInt32LittleEndian(header.AsSpan(sizeof(int)));
-        if (version != SerializationVersion)
-            throw new InvalidDataException($"Serialized network format version {version} is unsupported. Expected {SerializationVersion}.");
+        long headerLength = SavedNetworkHeader.ReadPrefix(payload);
 
         // Declared state can change the live model. Check its payload version before installing any state.
         long innerLength = ModelStateEnvelope.ReadOwned(DeclaredState, payload, restoreAfterParameters: false);
@@ -24415,17 +24387,10 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         // subclass reading optional trailing data still sees the payload end exactly where it did.
         using var ms = new AiDotNet.Helpers.PayloadWindowStream(payload, 0, innerLength) { Position = headerLength };
         using var reader = new BinaryReader(ms);
-        var encoding = (SerializedParameterEncoding)reader.ReadByte();
-        if (encoding != SerializedParameterEncoding.Float64 && encoding != SerializedParameterEncoding.Float32)
-            throw new InvalidDataException($"Serialized network declares unknown parameter encoding {(byte)encoding}.");
-
         // Only skeletons adopt the saved descriptor. Lazy layers use it when resolving symbolic shapes.
         bool adopt = SerializedArchitectureAdoption.IsActive;
-        Architecture.ReadAndRestoreDescriptor(reader, apply: adopt);
-        int mirrorCount = reader.ReadInt32();
+        var (encoding, mirrorCount, layerCount) = SavedNetworkHeader.ReadDescriptor(Architecture, reader, adopt);
         int architectureLayerMirrorCount = adopt ? mirrorCount : -1;
-        int layerCount = reader.ReadInt32();
-        if (layerCount < 0) throw new InvalidDataException("Serialized network declares a negative layer count.");
 
         // A model that builds its layers on first use builds them first, so the restore reuses (and its own fields
         // keep pointing at) those layer instances instead of a later build appending a second set.
@@ -25179,6 +25144,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
                 "create an independent parameterized clone of",
                 sourceLayout);
         }
+        parameters = UpgradeParameters(parameters);
         long sourceParameterCount = ParameterCount;
         if (parameters.Length != sourceParameterCount)
         {
@@ -27646,6 +27612,12 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
     }
 
     /// <summary>
+    /// A parameter vector of an earlier release in this model's layout, or <paramref name="parameters"/> itself when there is
+    /// nothing to change. A model whose list of parameters has grown overrides it, so that vectors saved before still load.
+    /// </summary>
+    private protected virtual Vector<T> UpgradeParameters(Vector<T> parameters) => parameters;
+
+    /// <summary>
     /// Sets the parameters of the neural network.
     /// </summary>
     /// <param name="parameters">The parameters to set.</param>
@@ -27666,6 +27638,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
 
         // Restore must see the same model the count and the vector saw.
         EnsureParametersReady();
+        parameters = UpgradeParameters(parameters);
 
         // Capture the restore manifest from the exact vectors GetParameters emits. ParameterCount
         // is metadata and may deliberately describe construction-sized weights that have not been

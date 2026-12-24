@@ -5,12 +5,14 @@ using AiDotNet.NeuralNetworks.Layers;
 using AiDotNet.ModelLoading.Pretrained;
 using AiDotNet.LearningRateSchedulers;
 using AiDotNet.Enums;
+using AiDotNet.Agentic.Models;
 using AiDotNet.Attributes;
 using AiDotNet.Extensions;
 using AiDotNet.Helpers;
 using AiDotNet.Interfaces;
 using AiDotNet.Models.Options;
 using AiDotNet.NeuralNetworks;
+using AiDotNet.NeuralNetworks.Generation;
 using AiDotNet.Onnx;
 using AiDotNet.Optimizers;
 using AiDotNet.Tokenization;
@@ -80,21 +82,13 @@ namespace AiDotNet.VisionLanguage.VideoLanguage;
                 ReferenceBatchSize = 2048, Phase = TrainingPhase.FineTuning,
                 Source = "Cheng et al. 2024, Sec. 4: fine-tuning uses a global batch size of 2,048 and "
                         + "a learning rate of 2e-5.")]
-public partial class VideoLLaMA2<T> : VisionLanguageModelBase<T>, IVideoLanguageModel<T>
+public partial class VideoLLaMA2<T> : VisualChatModelBase<T>, IVisualEncoder<T>
 {
     private readonly VideoLLaMA2Options _options;
 
     private IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? _optimizer;
-    private ITokenizer? _tokenizer;
     private VideoLLaMA2Network<T>? _network;
     private bool _useNativeMode;
-    private bool _disposed;
-
-    // The STC connector contains a composite reshape/permute/Conv3D graph whose backward is not
-    // currently safe to capture and replay as one fused training plan. The eager tape executes the
-    // same paper architecture and optimizer without poisoning the model's parameters on step one.
-    /// <inheritdoc />
-    protected override bool SupportsFusedCompiledTraining => false;
 
     public VideoLLaMA2(
         NeuralNetworkArchitecture<T> architecture,
@@ -156,40 +150,38 @@ public partial class VideoLLaMA2<T> : VisionLanguageModelBase<T>, IVideoLanguage
         InitializeLayers();
     }
 
-    /// <inheritdoc />
+    /// <summary>The width of the visual tokens.</summary>
     public int EmbeddingDimension => _options.DecoderDim;
     int IVisualEncoder<T>.ImageSize => _options.ImageSize;
     int IVisualEncoder<T>.ImageChannels => 3;
-    /// <inheritdoc />
+    /// <summary>The most tokens an answer has unless the caller sets another number.</summary>
     public int MaxGenerationLength => _options.MaxGenerationLength;
-    /// <inheritdoc />
-    public int DecoderEmbeddingDim => _options.DecoderDim;
-    /// <inheritdoc />
+
+    /// <summary>The language model's name.</summary>
     public string LanguageModelName => _options.LanguageModelName;
-    /// <inheritdoc />
+
+    /// <summary>How many frames of a video are read, spread evenly over it.</summary>
     public int MaxFrames => _options.MaxFrames;
 
     internal VideoLLaMA2Network<T> Network => _network ?? throw new NotSupportedException("VideoLLaMA2 has no native network in ONNX mode.");
 
-    // The published chat tokenizer, opened when a question is first asked.
-    private ITokenizer Tokenizer => _tokenizer ??= OpenTokenizer();
+    private protected override LlamaNetwork<T> Decoder => Network.Llm;
+    private protected override ITokenizer? ConfiguredTokenizer => _options.Tokenizer;
+    private protected override PretrainedSource? PretrainedSource => _options.Pretrained;
+    private protected override int ContextLength => _options.MaxSequenceLength;
 
-    private ITokenizer OpenTokenizer()
+    // The authors' mm_infer: greedy, and when sampling is asked for a temperature of 0.2 and top-p 0.9; top-k 50 is the
+    // default of Hugging Face's generate, which it calls.
+    private protected override TextGenerationOptions PublishedGeneration => new()
     {
-        var tokenizer = _options.Tokenizer
-            ?? (_options.Pretrained is { } source ? PretrainedFiles.OpenTokenizer(source) : null)
-            ?? throw new InvalidOperationException(
-                $"VideoLLaMA2 needs a tokenizer to answer: set {nameof(VideoLLaMA2Options)}.{nameof(VideoLLaMA2Options.Pretrained)} or "
-                + $"{nameof(VideoLLaMA2Options)}.{nameof(VideoLLaMA2Options.Tokenizer)}.");
-        if (tokenizer.VocabularySize > _options.VocabSize)
-            throw new InvalidOperationException($"The tokenizer has {tokenizer.VocabularySize} tokens, but the model reads {_options.VocabSize}.");
-        return tokenizer;
-    }
+        MaxNewTokens = _options.MaxGenerationLength, Sample = false, Temperature = 0.2, TopP = 0.9, TopK = 50,
+    };
 
-    private static int TokenId(ITokenizer tokenizer, string token, string role) =>
-        !string.IsNullOrEmpty(token) && tokenizer.Vocabulary.ContainsToken(token)
-            ? tokenizer.Vocabulary.GetTokenId(token)
-            : throw new InvalidOperationException($"The tokenizer has no {role} token.");
+    // The authors hand generate embeddings instead of ids, so its repetition rules never see the prompt.
+    private protected override bool RepetitionCountsPrompt => false;
+
+    // The authors' first training stage updates the connector only.
+    private protected override IReadOnlyList<LayerBase<T>>? TrainableLayers => _network?.TrainableLayers().ToList();
 
     /// <inheritdoc />
     /// <remarks>The connector's visual tokens <c>[tokens, DecoderDim]</c> for the image, repeated as a still video of
@@ -201,56 +193,12 @@ public partial class VideoLLaMA2<T> : VisionLanguageModelBase<T>, IVideoLanguage
             return OnnxModel.Run(PreprocessImage(image));
         SetTrainingMode(false);
         using var _ = new Tensors.Engines.Autodiff.NoGradScope<T>();
-        var tokens = Network.Encode(Videos(image));
-        return Engine.Reshape(tokens, new[] { tokens.Shape[1], tokens.Shape[2] });
-    }
-
-    /// <summary>The token ids <c>[n]</c> of the model's answer to <paramref name="prompt"/> about an image, up to and including
-    /// the end-of-sequence token.</summary>
-    public Tensor<T> GenerateFromImage(Tensor<T> image, string? prompt = null)
-    {
-        ThrowIfDisposed();
-        if (image is null) throw new ArgumentNullException(nameof(image));
-        if (IsOnnxMode && OnnxModel is not null)
-            return OnnxModel.Run(PreprocessImage(image));
-        return TokenTensor(Generate(Videos(image), prompt));
-    }
-
-    /// <summary>The token ids <c>[n]</c> of the model's answer to <paramref name="prompt"/> about a video, up to and including
-    /// the end-of-sequence token.</summary>
-    /// <param name="frames">All frames of the video, <c>[3, height, width]</c> each with values in 0..1.
-    /// <see cref="MaxFrames"/> of them, spread evenly, are read.</param>
-    /// <param name="prompt">The question or instruction.</param>
-    public Tensor<T> GenerateFromVideo(IReadOnlyList<Tensor<T>> frames, string? prompt = null)
-    {
-        ThrowIfDisposed();
-        var video = Sampled(frames);
-        if (IsOnnxMode && OnnxModel is not null)
-            return OnnxModel.Run(PreprocessImage(video));
-        return TokenTensor(Generate(Videos(video), prompt));
-    }
-
-    /// <summary>The model's answer to a question about a video, or about an image given as one frame.</summary>
-    /// <param name="frames">All frames of the video, <c>[3, height, width]</c> each with values in 0..1.
-    /// <see cref="MaxFrames"/> of them, spread evenly, are read.</param>
-    /// <param name="prompt">The question or instruction.</param>
-    /// <returns>The answer, decoded greedily.</returns>
-    /// <exception cref="NotSupportedException">The model runs an ONNX file.</exception>
-    /// <exception cref="InvalidOperationException">There is no tokenizer.</exception>
-    public string Answer(IReadOnlyList<Tensor<T>> frames, string prompt)
-    {
-        ThrowIfDisposed();
-        if (string.IsNullOrWhiteSpace(prompt)) throw new ArgumentException("A question is required.", nameof(prompt));
-        _ = Network;
-        var ids = Generate(Videos(Sampled(frames)), prompt);
-        return Tokenizer.Decode(ids, skipSpecialTokens: true).Trim();
+        return VisualTokens(image);
     }
 
     // The frames stacked to [frames, 3, height, width].
     private Tensor<T> Sampled(IReadOnlyList<Tensor<T>> frames)
     {
-        if (frames is null) throw new ArgumentNullException(nameof(frames));
-        if (frames.Count == 0) throw new ArgumentException("At least one frame is required.", nameof(frames));
         return Engine.TensorStack(FrameIndices(frames.Count).Select(i => frames[i]).ToArray(), axis: 0);
     }
 
@@ -287,41 +235,47 @@ public partial class VideoLLaMA2<T> : VisionLanguageModelBase<T>, IVideoLanguage
     }
 
     /// <summary>
-    /// The published chat prompt around the visual tokens. The text before and after the tag is encoded on its own, as the
-    /// authors' <c>tokenizer_multimodal_token</c> does.
+    /// The published tokenizer's chat template. The images of the first user message are the frames of one video, whose visual
+    /// tokens come before the message's text; the text on either side of them is encoded on its own, as the authors'
+    /// <c>tokenizer_multimodal_token</c> does.
     /// </summary>
-    internal (List<int> Before, List<int> After) Prompt(string? prompt)
+    private protected override void WritePrompt(VisualPrompt<T> prompt, IReadOnlyList<VisualChatTurn<T>> turns)
     {
-        var tokenizer = Tokenizer;
-        var plain = new EncodingOptions { AddSpecialTokens = false };
-        string system = string.IsNullOrEmpty(_options.SystemPrompt) ? string.Empty : _options.SystemPrompt + "\n\n";
-        var before = new List<int> { TokenId(tokenizer, tokenizer.SpecialTokens.BosToken, "beginning-of-sequence") };
-        before.AddRange(tokenizer.Encode(" [INST] " + system, plain).TokenIds);
-        return (before, tokenizer.Encode("\n" + prompt + " [/INST]", plain).TokenIds.ToList());
+        bool hasSystem = turns.Count > 0 && turns[0].Role == ChatRole.System;
+        string system = hasSystem ? turns[0].Text : _options.SystemPrompt ?? string.Empty;
+        if (hasSystem && turns[0].Images.Count > 0) throw OnlyInTheFirstMessage();
+        var messages = turns.Skip(hasSystem ? 1 : 0).ToList();
+        if (messages.Count == 0 || messages.Count % 2 == 0 || messages.Where((turn, i) => turn.Role != (i % 2 == 0 ? ChatRole.User : ChatRole.Assistant)).Any())
+            throw new ArgumentException("VideoLLaMA2 reads messages of the user and the assistant in turn, beginning and ending with the user, after at most one system message.", nameof(turns));
+        prompt.Token(Tokenizer.SpecialTokens.BosToken);
+        for (int i = 0; i < messages.Count; i++)
+        {
+            var turn = messages[i];
+            if (i > 0 && turn.Images.Count > 0) throw OnlyInTheFirstMessage();
+            if (turn.Role == ChatRole.Assistant)
+            {
+                prompt.Text(" " + turn.Text + Tokenizer.SpecialTokens.EosToken);
+                continue;
+            }
+            prompt.Text(" [INST] ");
+            if (i == 0)
+            {
+                if (system.Length > 0) prompt.Text(system + "\n\n");
+                if (turn.Images.Count > 0) prompt.Features(VisualTokens(Sampled(turn.Images)));
+                prompt.Text("\n");
+            }
+            prompt.Text(turn.Text + " [/INST]");
+        }
+
+        static NotSupportedException OnlyInTheFirstMessage() =>
+            new("VideoLLaMA2 reads one image or the frames of one video, in the user's first message.");
     }
 
-    private List<int> Generate(Tensor<T> video, string? prompt)
+    // The visual tokens [tokens, DecoderDim] of one image or video.
+    private Tensor<T> VisualTokens(Tensor<T> input)
     {
-        var network = Network;
-        var (before, after) = Prompt(prompt);
-        int end = TokenId(Tokenizer, Tokenizer.SpecialTokens.EosToken, "end-of-sequence");
-        SetTrainingMode(false);
-        using var _ = new Tensors.Engines.Autodiff.NoGradScope<T>();
-        var input = network.Prompt(before, network.Encode(video), after);
-        int limit = Math.Min(_options.MaxGenerationLength, _options.MaxSequenceLength - input.Shape[1]);
-        if (limit <= 0)
-            throw new ArgumentException($"The prompt's {input.Shape[1]} positions leave no room for an answer in MaxSequenceLength ({_options.MaxSequenceLength}).", nameof(prompt));
-        var cache = new LlamaCache<T>();
-        var answer = new List<int>();
-        while (true)
-        {
-            var logits = network.Llm.Forward(input, attentionMask: null, positionIds: null, cache, lastLogitsOnly: true).Logits
-                ?? throw new InvalidOperationException("The decoder has no language-model head.");
-            int next = GreedyToken(Engine.Reshape(logits, new[] { 1, _options.VocabSize }), 0);
-            answer.Add(next);
-            if (next == end || answer.Count >= limit) return answer;
-            input = network.Llm.Embed(VideoLLaMA2Network<T>.Row(new[] { next }));
-        }
+        var tokens = Network.Encode(Videos(input));
+        return Engine.Reshape(tokens, new[] { tokens.Shape[1], tokens.Shape[2] });
     }
 
     /// <inheritdoc />
@@ -362,40 +316,6 @@ public partial class VideoLLaMA2<T> : VisionLanguageModelBase<T>, IVideoLanguage
         opened.RequireAllUsed();
     }
 
-    /// <inheritdoc />
-    /// <remarks>Training updates the connector, as the authors' first stage does; the vision tower and the language model stay as
-    /// they are.</remarks>
-    protected override IReadOnlyList<Tensor<T>> SelectTrainableParametersForTraining(IReadOnlyList<Tensor<T>> candidates)
-    {
-        if (_network is null) return candidates;
-        var trained = new HashSet<Tensor<T>>(AiDotNet.Training.TapeTrainingStep<T>.CollectParameters(_network.TrainableLayers().ToList()),
-            TensorReferenceComparer<Tensor<T>>.Instance);
-        return candidates.Where(trained.Contains).ToList();
-    }
-
-    /// <inheritdoc />
-    protected override AiDotNet.Models.Parameters.ParameterSlotRole ResolveLayerParameterRole(
-        int layerIndex, AiDotNet.Models.Parameters.ParameterSlotRole declared) =>
-        declared != AiDotNet.Models.Parameters.ParameterSlotRole.Trainable || _network is null
-            || _network.TrainableLayers().Any(layer => ReferenceEquals(layer, Layers[layerIndex]))
-            ? declared
-            : AiDotNet.Models.Parameters.ParameterSlotRole.Frozen;
-
-    /// <inheritdoc />
-    public override void SetTrainingMode(bool isTraining)
-    {
-        base.SetTrainingMode(isTraining);
-        if (_network is not null) _network.Llm.Training = isTraining;
-    }
-
-    /// <inheritdoc />
-    protected override void ResolveLazyLayerShapes()
-    {
-    }
-
-    /// <inheritdoc />
-    public override Dictionary<string, Tensor<T>> GetNamedLayerActivations(Tensor<T> input) => ObservedLayerActivations(input);
-
     // The scores [videos, VocabSize] of the first token of each video's caption.
     private Tensor<T> FirstTokenLogits(Tensor<T> input)
     {
@@ -407,7 +327,7 @@ public partial class VideoLLaMA2<T> : VisionLanguageModelBase<T>, IVideoLanguage
 
     /// <inheritdoc />
     /// <remarks>The scores <c>[videos, VocabSize]</c> of the first token after the visual tokens, the input the authors'
-    /// first training stage uses. To ask a question, use <see cref="Answer"/>.</remarks>
+    /// first training stage uses. To ask a question, use <see cref="VisualChatModelBase{T}.Answer"/>.</remarks>
     protected override Tensor<T> PredictCore(Tensor<T> input)
     {
         ThrowIfDisposed();
@@ -512,16 +432,6 @@ public partial class VideoLLaMA2<T> : VisionLanguageModelBase<T>, IVideoLanguage
         return m;
     }
 
-
-
-
-
-    private void ThrowIfDisposed()
-    {
-        if (_disposed)
-            throw new ObjectDisposedException(GetType().FullName ?? nameof(VideoLLaMA2<T>));
-    }
-
     private static void ValidateOptions(VideoLLaMA2Options options)
     {
         if (options.ImageSize <= 0) throw new ArgumentOutOfRangeException(nameof(options.ImageSize));
@@ -562,13 +472,4 @@ public partial class VideoLLaMA2<T> : VisionLanguageModelBase<T>, IVideoLanguage
                 InitialLearningRate = _options.LearningRate,
                 WeightDecay = _options.WeightDecay
             });
-
-    /// <inheritdoc />
-    protected override void Dispose(bool disposing)
-    {
-        if (_disposed)
-            return;
-        _disposed = true;
-        base.Dispose(disposing);
-    }
 }

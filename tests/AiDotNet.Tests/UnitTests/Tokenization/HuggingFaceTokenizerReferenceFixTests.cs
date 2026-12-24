@@ -697,6 +697,7 @@ public class HuggingFaceTokenizerReferenceFixTests : IDisposable
         await Task.Yield();
         var vocab = new JObject { ["<unk>"] = 0, ["a"] = 1 };
         var precompiled = new JObject { ["type"] = "Precompiled", ["precompiled_charsmap"] = "" };
+        // The stage is supported, but an empty character map is damaged.
         Assert.Throws<InvalidDataException>(() => HuggingFaceTokenizerLoader.LoadFromTokenizerJson(
             WriteCharBpeJson("precompiled", vocab, new JArray(), precompiled, JValue.CreateNull(), false)));
 

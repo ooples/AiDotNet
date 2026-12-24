@@ -230,7 +230,10 @@ public partial class LISA<T> : Common.ReferringSegmentationBase<T>
     /// <summary>
     /// The mask logits <c>[B, K, H, W]</c> of the K class names: each runs as a referring expression.
     /// </summary>
-    protected override Tensor<T> Forward(Tensor<T> input)
+    protected override Tensor<T> Forward(Tensor<T> input) => Forward(input, null);
+
+    // clip: the images already resized and normalized for CLIP, when the caller did that.
+    private Tensor<T> Forward(Tensor<T> input, Tensor<T>? clip)
     {
         bool hasBatch = input.Rank == 4; if (!hasBatch) input = AddBatchDimension(input);
         var names = _options.ResolveClassNames();
@@ -238,12 +241,39 @@ public partial class LISA<T> : Common.ReferringSegmentationBase<T>
         for (int b = 0; b < input.Shape[0]; b++)
         {
             var image = Engine.TensorSlice(input, new[] { b, 0, 0, 0 }, new[] { 1, input.Shape[1], input.Shape[2], input.Shape[3] });
-            perImage.Add(MaskLogits(image, names.Select(QuestionIds).ToList()));
+            var ready = clip is null ? null : Engine.TensorSlice(clip, new[] { b, 0, 0, 0 }, new[] { 1, clip.Shape[1], clip.Shape[2], clip.Shape[3] });
+            perImage.Add(MaskLogits(image, names.Select(QuestionIds).ToList(), ready));
         }
         var logits = perImage.Count == 1 ? perImage[0] : Engine.TensorConcatenate(perImage.ToArray(), 0);
         // A recorded reshape, so an unbatched output stays on the autodiff tape.
         return hasBatch ? logits : Engine.Reshape(logits, logits.Shape.ToArray().Skip(1).ToArray());
     }
+
+    [Scratch]
+    private bool _resizesInForward;
+
+    /// <inheritdoc/>
+    /// <remarks>Off only for a step that resizes images for CLIP inside its forward (gradient accumulation, for one): see
+    /// <see cref="LisaNetwork{T}.ResizesForClip"/>. An ordinary step resizes them before its plan runs.</remarks>
+    protected override bool SupportsFusedCompiledTraining => !_resizesInForward;
+
+    /// <inheritdoc/>
+    protected override void OnTrainingStepStarting(Tensor<T> input, Tensor<T> target)
+    {
+        base.OnTrainingStepStarting(input, target);
+        _resizesInForward = _useNativeMode && Network.ResizesForClip(input.Shape[input.Rank - 2], input.Shape[input.Rank - 1]);
+    }
+
+    /// <inheritdoc/>
+    private protected override Tensor<T>? PrepareOnHost(Tensor<T> input)
+    {
+        if (!_useNativeMode || !Network.ResizesForClip(input.Shape[input.Rank - 2], input.Shape[input.Rank - 1])) return null;
+        _resizesInForward = false;
+        return Network.ClipInput(input.Rank == 4 ? input : AddBatchDimension(input));
+    }
+
+    /// <inheritdoc/>
+    private protected override Tensor<T> ForwardPrepared(Tensor<T> input, Tensor<T> prepared) => Forward(input, prepared);
 
     /// <inheritdoc />
     public override Tensor<T> ForwardForTraining(Tensor<T> input) => Forward(input);
@@ -252,11 +282,11 @@ public partial class LISA<T> : Common.ReferringSegmentationBase<T>
     public override Tensor<T> ForwardGpu(Tensor<T> input) => Forward(input);
 
     /// <summary>The mask logits <c>[1, E, H, W]</c> of one image <c>[1, C, H, W]</c> for each prompt.</summary>
-    private Tensor<T> MaskLogits(Tensor<T> image, IReadOnlyList<(int[] Before, int[] After)> prompts)
+    private Tensor<T> MaskLogits(Tensor<T> image, IReadOnlyList<(int[] Before, int[] After)> prompts, Tensor<T>? clip = null)
     {
         var network = Network;
         int h = image.Shape[2], w = image.Shape[3];
-        var tokens = network.ImageTokens(network.ClipInput(image));
+        var tokens = network.ImageTokens(clip ?? network.ClipInput(image));
         var (samInput, inputH, inputW) = network.SamInput(image);
         var embedding = network.Sam.EncodeImage(samInput);
         var masks = new Tensor<T>[prompts.Count];
