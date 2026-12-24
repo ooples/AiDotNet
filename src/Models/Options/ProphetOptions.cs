@@ -43,7 +43,7 @@ public class ProphetOptions<T, TInput, TOutput> : TimeSeriesRegressionOptions<T>
         YearlySeasonality = other.YearlySeasonality;
         WeeklySeasonality = other.WeeklySeasonality;
         DailySeasonality = other.DailySeasonality;
-        YearlyFourierOrder = other.YearlyFourierOrder;
+        _yearlyFourierOrder = other._yearlyFourierOrder;
         WeeklyFourierOrder = other.WeeklyFourierOrder;
         DailyFourierOrder = other.DailyFourierOrder;
         SeasonalityMode = other.SeasonalityMode;
@@ -185,11 +185,20 @@ public class ProphetOptions<T, TInput, TOutput> : TimeSeriesRegressionOptions<T>
     /// Gets or sets the number of sine and cosine pairs of the yearly pattern. Default is 10.
     /// </summary>
     /// <remarks>
-    /// <para>The default is lowered for rows too far apart to tell so many apart (6 for monthly data), as prophet does; any other
-    /// number is used as given.</para>
+    /// <para>Left alone, it is lowered for rows too far apart to tell so many apart (6 for monthly data), as prophet does; a number
+    /// you set, 10 included, is used as given.</para>
     /// </remarks>
     [PaperDefault(10, Source = "prophet 1.6.0, Prophet(): yearly_seasonality='auto' has 10 terms")]
-    public int YearlyFourierOrder { get; set; } = 10;
+    public int YearlyFourierOrder
+    {
+        get => _yearlyFourierOrder ?? 10;
+        set => _yearlyFourierOrder = value;
+    }
+
+    /// <summary>Gets the yearly order if one was set.</summary>
+    internal int? ChosenYearlyFourierOrder => _yearlyFourierOrder;
+
+    private int? _yearlyFourierOrder;
 
     /// <summary>
     /// Gets or sets the number of sine and cosine pairs of the weekly pattern. Default is 3.

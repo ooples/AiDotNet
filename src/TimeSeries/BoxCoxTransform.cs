@@ -4,11 +4,27 @@ namespace AiDotNet.TimeSeries;
 internal static class BoxCoxTransform
 {
     internal static double Forward(double value, double lambda)
-        => lambda == 0.0 ? Math.Log(value) : (Math.Exp(lambda * Math.Log(value)) - 1.0) / lambda;
+        => lambda == 0.0 ? Math.Log(value) : ExpMinusOne(lambda * Math.Log(value)) / lambda;
 
     /// <summary>The inverse; not a number for a value no positive number transforms to.</summary>
     internal static double Inverse(double value, double lambda)
-        => lambda == 0.0 ? Math.Exp(value) : Math.Exp(Math.Log(1.0 + lambda * value) / lambda);
+        => lambda == 0.0 ? Math.Exp(value) : Math.Exp(LogOnePlus(lambda * value) / lambda);
+
+    // e^x - 1 and log(1 + x) without losing the digits of a small x, which .NET Framework has no functions for (Kahan's
+    // forms: the rounding of the first result cancels in the quotient).
+    private static double ExpMinusOne(double x)
+    {
+        double power = Math.Exp(x);
+        if (Math.Abs(x) > 0.5) return power - 1.0;
+        return power == 1.0 ? x : (power - 1.0) * (x / Math.Log(power));
+    }
+
+    private static double LogOnePlus(double x)
+    {
+        double sum = 1.0 + x;
+        if (Math.Abs(x) > 0.5) return Math.Log(sum);
+        return sum == 1.0 ? x : Math.Log(sum) * (x / (sum - 1.0));
+    }
 
     internal static double[] Forward(double[] values, double lambda) => Array.ConvertAll(values, v => Forward(v, lambda));
 

@@ -505,6 +505,10 @@ internal static class HoltWintersEstimation
     /// The lower and upper quantiles of simulated futures, for a model that is not linear in its state: each path adds
     /// normal errors of standard deviation <paramref name="sigma"/> and feeds them back through the recursion.
     /// </summary>
+    /// <remarks>
+    /// A multiplicative trend is defined for a level and a growth factor above zero only. An error large enough to push one of
+    /// them below ends that path's level at zero, where the errors that follow start it again.
+    /// </remarks>
     internal static (double[] Lower, double[] Upper) SimulateIntervals(
         HoltWintersForm form, HoltWintersPoint state, int observed, int steps, double sigma, double confidence, int seed)
     {
@@ -522,8 +526,11 @@ internal static class HoltWintersEstimation
                 double value = Predict(form, level, trend, state.Phi, seasonal, offset + h) + sigma * NormalDistribution.Sample(random);
                 values[h][path] = value;
                 Step(form, state, value, offset + h, ref level, ref trend, seasonal);
+                if (form.MultiplicativeTrend) (level, trend) = (Within(level), Within(trend));
             }
         }
+
+        static double Within(double value) => Math.Min(Math.Max(value, 0.0), 1e150);
 
         var lower = new double[steps];
         var upper = new double[steps];

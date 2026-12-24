@@ -211,4 +211,29 @@ public class DynamicRegressionReferenceTests
         Assert.Throws<ArgumentException>(() => model.Predict(future));
         Assert.Throws<NotSupportedException>(() => model.Forecast(new Vector<double>(y), 3));
     }
+
+    [Fact]
+    public void The_mean_is_fitted_under_the_error_model_when_the_penalty_removes_every_slope()
+    {
+        JsonElement c = Cases.Value["(1,0,0) one column"];
+        double[] y = Values(c, "series");
+        Matrix<double> x = Rows(c, 0, y.Length, value => value);
+        var model = new DynamicRegressionWithARIMAErrors<double>(new DynamicRegressionWithARIMAErrorsOptions<double>
+        {
+            AROrder = 1, DifferenceOrder = 0, MAOrder = 0,
+            Regularization = new L1Regularization<double, Matrix<double>, Vector<double>>(
+                new RegularizationOptions { Type = RegularizationType.L1, Strength = 1e6, L1Ratio = 1.0 }),
+        });
+        model.Train(x, new Vector<double>(y));
+        var alone = new ARIMAModel<double>(new ARIMAOptions<double> { P = 1 });
+        alone.Train(x, new Vector<double>(y));
+
+        // Without slopes this is the autoregression around a mean, whose parameters are the coefficient and the mean.
+        var info = model.GetModelMetadata().AdditionalInfo;
+        double[] expected = alone.GetParameters().ToArray();
+        Assert.All(Assert.IsType<Vector<double>>(info["RegressionCoefficients"]).ToArray(), slope => Assert.Equal(0.0, slope));
+        Assert.Equal(expected[0], Assert.IsType<Vector<double>>(info["ARCoefficients"])[0], 5);
+        Assert.Equal(expected[1], Assert.IsType<double>(info["Intercept"]), 5);
+        Assert.True(Math.Abs(y.Average() - expected[1]) > 1e-4);
+    }
 }

@@ -28,12 +28,16 @@ internal sealed class SarimaxFilter
     private int _time;
 
     private SarimaxFilter(SarimaxParameters model)
+        : this(model, model.ArWeights(), model.MaWeights())
+    {
+    }
+
+    private SarimaxFilter(SarimaxParameters model, double[] ar, double[] ma)
     {
         _model = model;
         _form = model.Form;
-        _ar = model.ArWeights();
+        _ar = ar;
         _lags = Enumerable.Range(0, _ar.Length).Where(i => _ar[i] != 0.0).ToArray();
-        double[] ma = model.MaWeights();
         int r = _form.States;
         _impulse = new double[r];
         _impulse[0] = 1.0;
@@ -118,6 +122,73 @@ internal sealed class SarimaxFilter
         return (means, variances);
     }
 
+    /// <summary>
+    /// The one-step errors of several columns at the observed times, each over its standard deviation at unit innovation
+    /// variance. One row per observed time: a column for each level the differencing needs before the first time (its response
+    /// to that level being 1), then the given columns.
+    /// </summary>
+    /// <param name="form">The orders.</param>
+    /// <param name="ar">The autoregressive weights, multiplied out; they must be stationary.</param>
+    /// <param name="ma">The moving-average weights, multiplied out.</param>
+    /// <param name="data">The columns by row: regressors, then the series.</param>
+    /// <param name="seen">For every time, whether the series has a value.</param>
+    /// <param name="interceptPower">For each regressor, the state intercept it stands for (0 constant, 1 time), or -1.</param>
+    /// <param name="logs">The sum of the logarithms of the variances.</param>
+    internal static double[] Standardised(
+        SarimaxForm form, double[] ar, double[] ma, double[] data, bool[] seen, int[] interceptPower, out double logs)
+    {
+        var filter = new SarimaxFilter(new SarimaxParameters(form) { Variance = 1.0 }, ar, ma);
+        int levels = form.Degree, width = interceptPower.Length + 1, columns = levels + width;
+        for (int i = 0; i < levels; i++) filter._covariance[i, i] = 0.0;
+        int PowerOf(int column) => column < levels || column == columns - 1 ? -1 : interceptPower[column - levels];
+        var states = new double[columns][];
+        for (int c = 0; c < columns; c++)
+        {
+            states[c] = new double[filter._size];
+            if (c < levels) states[c][c] = 1.0;
+            else if (PowerOf(c) >= 0) filter.StartAtMean(states[c], 1.0);
+        }
+
+        var standard = new double[seen.Count(value => value) * columns];
+        var gain = new double[filter._size];
+        var heads = new double[columns];
+        logs = 0.0;
+        int row = 0;
+        for (int t = 0; t < seen.Length; t++)
+        {
+            filter.Observe(gain, out double variance);
+            if (seen[t])
+            {
+                logs += Math.Log(variance);
+                double scale = 1.0 / Math.Sqrt(variance);
+                for (int c = 0; c < columns; c++)
+                {
+                    bool given = c >= levels && PowerOf(c) < 0;
+                    double error = (given ? data[t * width + c - levels] : 0.0) - filter.Combine(states[c], filter._stateAt);
+                    // A column that is a response of the state enters the regression with its own sign, a given one with the
+                    // error it leaves.
+                    standard[row * columns + c] = (given ? error : -error) * scale;
+                    filter.Move(states[c], gain, error / variance);
+                }
+
+                filter.ReduceCovariance(gain, variance);
+                row++;
+            }
+
+            for (int c = 0; c < columns; c++) heads[c] = filter.SumLevels(states[c]);
+            filter.Shift(filter._stateAt);
+            for (int c = 0; c < columns; c++)
+            {
+                int power = PowerOf(c);
+                filter.Regress(states[c], heads[c], power < 0 ? 0.0 : power == 0 ? 1.0 : t + 1.0);
+            }
+
+            filter.AdvanceCovariance();
+        }
+
+        return standard;
+    }
+
     private double RegressionAt(double[][] regressors, int row)
     {
         double sum = 0.0;
@@ -151,14 +222,20 @@ internal sealed class SarimaxFilter
             }
         }
 
-        double mean = InterceptAt(0) / (1.0 - _ar.Sum()), tail = 0.0;
-        for (int i = r - 1; i > 0; i--)
+        StartAtMean(_state, InterceptAt(0));
+    }
+
+    // The mean the first intercept would keep the ARMA part at.
+    private void StartAtMean(double[] state, double intercept)
+    {
+        double mean = intercept / (1.0 - _ar.Sum()), tail = 0.0;
+        for (int i = _form.States - 1; i > 0; i--)
         {
             tail += _ar[i] * mean;
-            _state[_arma + i] = tail;
+            state[_arma + i] = tail;
         }
 
-        _state[_arma] = mean;
+        state[_arma] = mean;
     }
 
     // The innovation variance; a series fitted without error gets the smallest one that still can be divided by.
@@ -188,9 +265,11 @@ internal sealed class SarimaxFilter
         return sum;
     }
 
-    private void MoveState(double[] gain, double step)
+    private void MoveState(double[] gain, double step) => Move(_state, gain, step);
+
+    private void Move(double[] state, double[] gain, double step)
     {
-        for (int i = 0; i < _size; i++) _state[_stateAt[i]] += gain[_at[i]] * step;
+        for (int i = 0; i < _size; i++) state[_stateAt[i]] += gain[_at[i]] * step;
     }
 
     // What is already known has no gain, which with a long season is most of the state.
@@ -222,7 +301,15 @@ internal sealed class SarimaxFilter
     // order matters only while the prior does, in the first d + sD predictions.
     private void AdvanceState()
     {
-        double[] x = _state;
+        double head = SumLevels(_state);
+        Shift(_stateAt);
+        Regress(_state, head, InterceptAt(_time));
+        _time++;
+    }
+
+    // The lagged levels take in the ARMA value, which is returned; its place is cleared for the one that comes in.
+    private double SumLevels(double[] x)
+    {
         int[] at = _stateAt;
         double head = x[at[_arma]], value = head;
         for (int j = _form.SeasonalD; j >= 1; j--)
@@ -233,10 +320,13 @@ internal sealed class SarimaxFilter
 
         for (int k = _form.D - 1; k >= 0; k--) value = x[at[k]] += value;
         x[at[_arma]] = 0.0;
-        Shift(at);
-        foreach (int lag in _lags) x[at[_arma + lag]] += _ar[lag] * head;
-        x[at[_arma]] += InterceptAt(_time);
-        _time++;
+        return head;
+    }
+
+    private void Regress(double[] x, double head, double intercept)
+    {
+        foreach (int lag in _lags) x[_stateAt[_arma + lag]] += _ar[lag] * head;
+        x[_stateAt[_arma]] += intercept;
     }
 
     // The ARMA elements move up one place and the lagged levels of each seasonal difference down one; the element that drops

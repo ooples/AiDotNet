@@ -379,4 +379,107 @@ public class ArimaReferenceTests
         restored.Deserialize(result.Serialize());
         Assert.Equal(forecast, restored.Predict(Times(y.Length, 24)).ToArray());
     }
+
+    // Both ways to compute the likelihood of a series with missing values: an unknown per missing value, and a filter that
+    // steps over them. They may differ by a constant only where the values do not determine every level.
+    [Theory]
+    [InlineData(1, 0, 1, 0, 0, 0, 0)]
+    [InlineData(2, 1, 1, 0, 0, 0, 0)]
+    [InlineData(1, 2, 0, 0, 0, 0, 0)]
+    [InlineData(1, 1, 1, 1, 1, 1, 4)]
+    [InlineData(0, 0, 2, 0, 1, 0, 3)]
+    public void The_likelihood_with_missing_values_is_the_same_in_both_forms(int p, int d, int q, int sp, int sd, int sq, int period)
+    {
+        const int n = 80;
+        double[] y = AutoRegression(n, 0.5, 11);
+        for (int t = 1; t < n; t++) y[t] += 0.3 * t;
+        foreach (int gap in new[] { 0, 7, 8, 9, 30, 41, 42, 43, 44, 79 }) y[gap] = double.NaN;
+        double[][] regressors = { Enumerable.Range(0, n).Select(t => 100.0 + Math.Sin(0.7 * t)).ToArray() };
+        var form = new SarimaxForm(p, d, q, sp, sd, sq, period);
+        double[] ar = form.Product(new[] { 0.5, -0.2 }.Take(p).ToArray(), new[] { 0.3 }.Take(sp).ToArray(), -1.0);
+        double[] ma = form.Product(new[] { 0.4, 0.1 }.Take(q).ToArray(), new[] { -0.3 }.Take(sq).ToArray(), 1.0);
+        foreach (int[] intercepts in new[] { Array.Empty<int>(), new[] { 0, 1 } })
+        {
+            SarimaxLikelihood.Point unknowns = new SarimaxLikelihood(form, y, regressors, intercepts, filterLevels: false).Evaluate(ar, ma);
+            SarimaxLikelihood.Point filtered = new SarimaxLikelihood(form, y, regressors, intercepts, filterLevels: true).Evaluate(ar, ma);
+
+            Assert.Equal(1 + intercepts.Length, unknowns.Regression.Length);
+            AssertClose(unknowns.Regression, filtered.Regression, 1e-6, "regression");
+            Assert.Equal(unknowns.Variance, filtered.Variance, 9);
+            Assert.Equal(unknowns.LogLikelihood, filtered.LogLikelihood, 7);
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void A_season_that_is_never_observed_does_not_stop_the_fit(bool filterLevels)
+    {
+        double[] y = { double.NaN, 1, double.NaN, 4, double.NaN, 2, double.NaN, 8, double.NaN, 5, double.NaN, 9 };
+        var form = new SarimaxForm(0, 0, 0, 0, 1, 0, 2);
+        var likelihood = new SarimaxLikelihood(form, y, Array.Empty<double[]>(), Array.Empty<int>(), filterLevels);
+
+        // The seasonal differences that are observed: 3, -2, 6, -3 and 4.
+        Assert.Equal(5, likelihood.Observed);
+        Assert.Equal((9.0 + 4.0 + 36.0 + 9.0 + 16.0) / 5.0, likelihood.Evaluate(new double[1], new double[1]).Variance, 9);
+
+        var model = new SARIMAModel<double>(new SARIMAOptions<double> { P = 0, SeasonalD = 1, SeasonalPeriod = 2 });
+        model.Train(Times(0, y.Length), new Vector<double>(y));
+        Assert.Equal(14.8, Assert.IsType<double>(model.GetModelMetadata().AdditionalInfo["InnovationVariance"]), 6);
+    }
+
+    [Fact]
+    public void A_long_series_with_many_missing_values_is_fitted()
+    {
+        const int n = 20000;
+        double[] y = AutoRegression(n, 0.6, 12);
+        for (int t = 5; t < n; t += 10) y[t] = double.NaN;
+        var model = new ARIMAModel<double>(new ARIMAOptions<double> { P = 1 });
+        model.Train(Times(0, n), new Vector<double>(y));
+
+        double[] parameters = model.GetParameters().ToArray();
+        Assert.InRange(parameters[0], 0.57, 0.63);
+        Assert.InRange(parameters[1], 19.9, 20.1);
+    }
+
+    [Fact]
+    public void A_series_fitted_without_error_has_an_unbounded_likelihood()
+    {
+        var model = new ARIMAModel<double>();
+        model.Train(Times(0, 4), new Vector<double>(new[] { 2.0, 2.0, 2.0, 2.0 }));
+
+        Assert.Equal(double.PositiveInfinity, model.GetFitStatistics().LogLikelihood);
+        Assert.Equal(double.NegativeInfinity, model.GetFitStatistics().Aic);
+        Assert.Equal(2.0, model.Predict(Times(4, 1))[0], 9);
+    }
+
+    [Fact]
+    public void Single_steps_include_a_seasonal_drift_and_refuse_what_the_lags_do_not_give()
+    {
+        double[] line = Enumerable.Range(1, 20).Select(t => (double)t).ToArray();
+        var drift = new ARIMAModel<double>(new ARIMAOptions<double>
+        {
+            SeasonalD = 1, SeasonalPeriod = 4, Trend = AutoRegressiveTrend.ConstantAndLinear,
+        });
+        drift.Train(Times(0, 20), new Vector<double>(line));
+        Assert.Equal(4.0, drift.PredictSingle(new Vector<double>(0)), 9);
+
+        const int n = 60;
+        double[] y = AutoRegression(n, 0.5, 13);
+        double[][] driver = { Enumerable.Range(0, n).Select(t => Math.Sin(0.4 * t)).ToArray() };
+        var none = new Vector<double>(0);
+        var arima = new ARIMAModel<double>(new ARIMAOptions<double> { ExogenousCount = 1 });
+        arima.Train(Input(0, n, driver, value => value), new Vector<double>(y));
+        Assert.Contains("regressors", Assert.Throws<InvalidOperationException>(() => arima.PredictSingle(none)).Message);
+        var sloped = new ARIMAModel<double>(new ARIMAOptions<double> { Trend = AutoRegressiveTrend.ConstantAndLinear });
+        sloped.Train(Times(0, n), new Vector<double>(y));
+        Assert.Contains("linear trend", Assert.Throws<InvalidOperationException>(() => sloped.PredictSingle(none)).Message);
+
+        var sarima = new SARIMAModel<double>(new SARIMAOptions<double> { P = 0, ExogenousCount = 1 });
+        sarima.Train(Input(0, n, driver, value => value), new Vector<double>(y));
+        Assert.Contains("regressors", Assert.Throws<InvalidOperationException>(() => sarima.PredictSingle(none)).Message);
+        var rising = new SARIMAModel<double>(new SARIMAOptions<double> { P = 0, Trend = AutoRegressiveTrend.ConstantAndLinear });
+        rising.Train(Times(0, n), new Vector<double>(y));
+        Assert.Contains("linear trend", Assert.Throws<InvalidOperationException>(() => rising.PredictSingle(none)).Message);
+    }
 }

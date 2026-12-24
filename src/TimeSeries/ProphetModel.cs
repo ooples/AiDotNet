@@ -127,7 +127,7 @@ public partial class ProphetModel<T, TInput, TOutput> : TimeSeriesModelBase<T>
         Yearly = _prophetOptions.YearlySeasonality,
         Weekly = _prophetOptions.WeeklySeasonality,
         Daily = _prophetOptions.DailySeasonality,
-        YearlyOrder = _prophetOptions.YearlyFourierOrder,
+        YearlyOrder = _prophetOptions.ChosenYearlyFourierOrder,
         WeeklyOrder = _prophetOptions.WeeklyFourierOrder,
         DailyOrder = _prophetOptions.DailyFourierOrder,
         SeasonalityMode = _prophetOptions.SeasonalityMode,
@@ -303,7 +303,7 @@ public partial class ProphetModel<T, TInput, TOutput> : TimeSeriesModelBase<T>
                 $"This model needs the future values of its other inputs ({needed}), which a history does not give: call Predict with the time and those columns.");
         }
 
-        double[] times = Enumerable.Range(history.Length, steps).Select(step => design.Start + design.Spacing * step).ToArray();
+        double[] times = Enumerable.Range(history.Length, steps).Select(step => design.Origin + design.Spacing * step).ToArray();
         return Guarded(Forecaster(design).Predict(design.Prepare(new[] { times })).Value);
     }
 
@@ -328,9 +328,13 @@ public partial class ProphetModel<T, TInput, TOutput> : TimeSeriesModelBase<T>
     // The threshold is the mean absolute error of the training rows plus the chosen number of its standard deviations.
     private void ComputeAnomalyThresholdFromTraining(Matrix<T> x, Vector<T> y)
     {
-        Vector<T> predictions = Predict(x);
-        // A missing value leaves a residual that is not a number.
-        double[] residuals = Array.FindAll(ArimaEstimation.ToDoubles((Vector<T>)Engine.Subtract(y, predictions)), residual => !double.IsNaN(residual));
+        // A row without a value was left out of the fit, so its other columns may be missing too.
+        double[] series = ArimaEstimation.ToDoubles(y);
+        int[] observed = Enumerable.Range(0, series.Length).Where(i => !double.IsNaN(series[i])).ToArray();
+        double[][] columns = Array.ConvertAll(Columns(x), column => Array.ConvertAll(observed, i => column[i]));
+        ProphetDesign design = Design();
+        double[] predictions = ArimaEstimation.ToDoubles(Guarded(Forecaster(design).Predict(design.Prepare(columns)).Value));
+        double[] residuals = observed.Zip(predictions, (i, prediction) => series[i] - prediction).ToArray();
         (_residualMean, _residualStdDev) = AbsoluteResidualStatistics(ArimaEstimation.ToVector<T>(residuals));
         _anomalyThreshold = NumOps.Add(
             _residualMean, NumOps.Multiply(NumOps.FromDouble(_prophetOptions.AnomalyThresholdSigma), _residualStdDev));

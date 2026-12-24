@@ -1075,6 +1075,8 @@ public partial class GARCHModel<T> : TimeSeriesModelBase<T>
         // Make sure we have some volatility estimate to work with
         EnsureFitted();
 
+        if (input is null) throw new ArgumentNullException(nameof(input));
+
         // Get the mean prediction from the mean model
         // A constant mean, the default, uses no past values.
         T meanPrediction = _meanModel.PredictSingle(_meanModel is ARIMAModel<T> { IsConstant: true } ? new Vector<T>(0) : input);

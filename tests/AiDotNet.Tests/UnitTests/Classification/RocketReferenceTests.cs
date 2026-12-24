@@ -772,4 +772,21 @@ public class RocketReferenceTests
             ? transform.FittedBiases.Count
             : ((RocketClassifier<double>)loaded).KernelSpecifications.Count);
     }
+
+    [Fact]
+    public void Rocket_trained_on_two_channels_predicts_them_after_saving()
+    {
+        var (x, y) = TwoChannelPanel();
+        var options = new RocketOptions<double> { NumKernels = 40, Seed = 5 };
+        var classifier = new RocketClassifier<double>(options);
+        classifier.TrainOnSequences(x, y);
+        Vector<double> expected = classifier.PredictSequences(x);
+
+        var restored = new RocketClassifier<double>(options);
+        restored.Deserialize(classifier.Serialize());
+
+        Assert.Equal(2, restored.NumChannels);
+        Assert.Equal(expected.ToArray(), restored.PredictSequences(x).ToArray());
+        Assert.True(expected.ToArray().Zip(y.ToArray(), (a, b) => a == b).Count(same => same) > 0.9 * y.Length);
+    }
 }
