@@ -24,6 +24,8 @@ Writes tests/AiDotNet.Tests/ReinforcementLearning/ReferenceData/deep_rl_referenc
 import json
 import math
 import os
+import tempfile
+from pathlib import Path
 
 import torch
 
@@ -452,13 +454,25 @@ def iql():
     return case.result()
 
 
+def write_fixture(path, cases):
+    """Publish only a complete JSON fixture, even if serialization is interrupted."""
+    temporary = tempfile.NamedTemporaryFile(
+        mode="w", encoding="utf-8", newline="\n", dir=os.path.dirname(path), delete=False
+    )
+    try:
+        with temporary:
+            json.dump(cases, temporary)
+        os.replace(temporary.name, path)
+    finally:
+        Path(temporary.name).unlink(missing_ok=True)
+
+
 def main():
     cases = {"dqn": q_learning("dqn", False), "double": q_learning("double", True), "dueling": dueling(), "rainbow": rainbow(),
              "ddpg": ddpg(), "td3": td3(), "sac": sac(), "cql": cql(False), "cql_lagrange": cql(True), "iql": iql()}
     path = os.path.join(os.path.dirname(__file__), "..", "..", "tests", "AiDotNet.Tests", "ReinforcementLearning",
                         "ReferenceData", "deep_rl_reference.json")
-    with open(path, "w", encoding="utf-8", newline="\n") as handle:
-        json.dump(cases, handle)
+    write_fixture(path, cases)
     for name, case in cases.items():
         print(name, case["losses"])
 
