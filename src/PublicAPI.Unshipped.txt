@@ -23033,10 +23033,12 @@ AiDotNet.Models.Options.HistGradientBoostingClassifierOptions<T>.L1Regularizatio
 AiDotNet.Classification.Boosting.DARTClassifier<T>.DARTClassifier(AiDotNet.Models.Options.DARTClassifierOptions<T>? options = null) -> void
 *REMOVED*AiDotNet.Classification.Boosting.ExplainableBoostingClassifier<T>.ExplainableBoostingClassifier(AiDotNet.Models.Options.ExplainableBoostingClassifierOptions<T>? options = null, AiDotNet.Interfaces.IRegularization<T, AiDotNet.Tensors.LinearAlgebra.Matrix<T>!, AiDotNet.Tensors.LinearAlgebra.Vector<T>!>? regularization = null) -> void
 AiDotNet.Classification.Boosting.ExplainableBoostingClassifier<T>.ExplainableBoostingClassifier(AiDotNet.Models.Options.ExplainableBoostingClassifierOptions<T>? options = null) -> void
+override AiDotNet.Classification.Boosting.ExplainableBoostingClassifier<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
 *REMOVED*AiDotNet.Classification.Boosting.NGBoostClassifier<T>.NGBoostClassifier(AiDotNet.Models.Options.NGBoostClassifierOptions<T>? options = null, AiDotNet.Interfaces.IRegularization<T, AiDotNet.Tensors.LinearAlgebra.Matrix<T>!, AiDotNet.Tensors.LinearAlgebra.Vector<T>!>? regularization = null) -> void
 AiDotNet.Classification.Boosting.NGBoostClassifier<T>.NGBoostClassifier(AiDotNet.Models.Options.NGBoostClassifierOptions<T>? options = null) -> void
 *REMOVED*AiDotNet.Classification.Ensemble.AdaBoostClassifier<T>.AdaBoostClassifier(AiDotNet.Models.Options.AdaBoostClassifierOptions<T>? options = null, AiDotNet.Interfaces.IRegularization<T, AiDotNet.Tensors.LinearAlgebra.Matrix<T>!, AiDotNet.Tensors.LinearAlgebra.Vector<T>!>? regularization = null) -> void
 AiDotNet.Classification.Ensemble.AdaBoostClassifier<T>.AdaBoostClassifier(AiDotNet.Models.Options.AdaBoostClassifierOptions<T>? options = null) -> void
+override AiDotNet.Classification.Ensemble.AdaBoostClassifier<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
 *REMOVED*AiDotNet.Classification.Ensemble.EnsembleClassifierBase<T>.EnsembleClassifierBase(AiDotNet.Models.Options.ClassifierOptions<T>? options = null, AiDotNet.Interfaces.IRegularization<T, AiDotNet.Tensors.LinearAlgebra.Matrix<T>!, AiDotNet.Tensors.LinearAlgebra.Vector<T>!>? regularization = null, AiDotNet.Interfaces.ILossFunction<T>? lossFunction = null) -> void
 AiDotNet.Classification.Ensemble.EnsembleClassifierBase<T>.EnsembleClassifierBase(AiDotNet.Models.Options.ClassifierOptions<T>? options = null, AiDotNet.Interfaces.ILossFunction<T>? lossFunction = null) -> void
 *REMOVED*AiDotNet.Classification.Ensemble.ExtraTreesClassifier<T>.ExtraTreesClassifier(AiDotNet.Models.Options.ExtraTreesClassifierOptions<T>? options = null, AiDotNet.Interfaces.IRegularization<T, AiDotNet.Tensors.LinearAlgebra.Matrix<T>!, AiDotNet.Tensors.LinearAlgebra.Vector<T>!>? regularization = null) -> void
@@ -23132,6 +23134,22 @@ AiDotNet.Models.Options.ExplainableBoostingMachineOptions.L2Regularization.get -
 AiDotNet.Models.Options.ExplainableBoostingMachineOptions.L2Regularization.set -> void
 AiDotNet.Models.Options.ExplainableBoostingMachineOptions.ShapeSmoothing.get -> double
 AiDotNet.Models.Options.ExplainableBoostingMachineOptions.ShapeSmoothing.set -> void
+AiDotNet.Models.Options.ExplainableBoostingMachineOptions.SmoothingRounds.get -> int
+AiDotNet.Models.Options.ExplainableBoostingMachineOptions.SmoothingRounds.set -> void
+AiDotNet.Models.Options.ExplainableBoostingMachineOptions.InteractionSmoothingRounds.get -> int
+AiDotNet.Models.Options.ExplainableBoostingMachineOptions.InteractionSmoothingRounds.set -> void
+AiDotNet.Models.Options.ExplainableBoostingMachineOptions.GreedyRatio.get -> double
+AiDotNet.Models.Options.ExplainableBoostingMachineOptions.GreedyRatio.set -> void
+AiDotNet.Models.Options.ExplainableBoostingMachineOptions.CyclicProgress.get -> double
+AiDotNet.Models.Options.ExplainableBoostingMachineOptions.CyclicProgress.set -> void
+AiDotNet.Models.Options.ExplainableBoostingMachineOptions.MaxLeaves.get -> int
+AiDotNet.Models.Options.ExplainableBoostingMachineOptions.MaxLeaves.set -> void
+AiDotNet.Models.Options.ExplainableBoostingMachineOptions.EarlyStoppingTolerance.get -> double
+AiDotNet.Models.Options.ExplainableBoostingMachineOptions.EarlyStoppingTolerance.set -> void
+AiDotNet.Models.Options.ExplainableBoostingMachineOptions.MaxInteractions.get -> int?
+AiDotNet.Models.Options.ExplainableBoostingMachineOptions.MaxInteractions.set -> void
+AiDotNet.Models.Options.ExplainableBoostingMachineOptions.InteractionsPerFeature.get -> double
+AiDotNet.Models.Options.ExplainableBoostingMachineOptions.InteractionsPerFeature.set -> void
 *REMOVED*AiDotNet.Models.Options.BetaRegressionOptions.RegularizationStrength.get -> double
 *REMOVED*AiDotNet.Models.Options.BetaRegressionOptions.RegularizationStrength.set -> void
 *REMOVED*AiDotNet.Models.Options.BetaRegressionOptions.UseRegularization.get -> bool
@@ -28177,6 +28195,7 @@ virtual AiDotNet.Classification.Ensemble.EnsembleClassifierBase<T>.NEstimators.g
 AiDotNet.Models.Options.DecisionTreeOptions.MinImpurityDecrease.set -> void
 AiDotNet.Models.Options.DecisionTreeOptions.MinImpurityDecrease.get -> double
 override AiDotNet.Classification.Ensemble.GradientBoostingClassifier<T>.NEstimators.get -> int
+override AiDotNet.Classification.Ensemble.GradientBoostingClassifier<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
 AiDotNet.Regression.NeuralNetworkRegression<T>.ConvertToOnnx(AiDotNet.Onnx.OnnxGraphBuilder! builder, AiDotNet.Onnx.OnnxLayerInputs! inputs) -> AiDotNet.Onnx.OnnxLayerOutputs!
 AiDotNet.Regression.RandomForestRegression<T>.OnnxInputFeatureCount.get -> int
 AiDotNet.Regression.DecisionTreeRegression<T>.ConvertToOnnx(AiDotNet.Onnx.OnnxGraphBuilder! builder, AiDotNet.Onnx.OnnxLayerInputs! inputs) -> AiDotNet.Onnx.OnnxLayerOutputs!
@@ -29366,6 +29385,16 @@ AiDotNet.Models.Options.ExplainableBoostingClassifierOptions<T>.SmoothingRounds.
 AiDotNet.Models.Options.ExplainableBoostingClassifierOptions<T>.SmoothingRounds.set -> void
 AiDotNet.Models.Options.ExplainableBoostingClassifierOptions<T>.ValidationSize.get -> double
 AiDotNet.Models.Options.ExplainableBoostingClassifierOptions<T>.ValidationSize.set -> void
+AiDotNet.Models.Options.ExplainableBoostingClassifierOptions<T>.InteractionSmoothingRounds.get -> int
+AiDotNet.Models.Options.ExplainableBoostingClassifierOptions<T>.InteractionSmoothingRounds.set -> void
+AiDotNet.Models.Options.ExplainableBoostingClassifierOptions<T>.CyclicProgress.get -> double
+AiDotNet.Models.Options.ExplainableBoostingClassifierOptions<T>.CyclicProgress.set -> void
+AiDotNet.Models.Options.ExplainableBoostingClassifierOptions<T>.MaxLeaves.get -> int
+AiDotNet.Models.Options.ExplainableBoostingClassifierOptions<T>.MaxLeaves.set -> void
+AiDotNet.Models.Options.ExplainableBoostingClassifierOptions<T>.InteractionsPerFeature.get -> double
+AiDotNet.Models.Options.ExplainableBoostingClassifierOptions<T>.InteractionsPerFeature.set -> void
+*REMOVED*AiDotNet.Models.Options.ExplainableBoostingClassifierOptions<T>.MaxInteractions.get -> int
+AiDotNet.Models.Options.ExplainableBoostingClassifierOptions<T>.MaxInteractions.get -> int?
 AiDotNet.Models.Options.DARTClassifierOptions<T>.MaxBins.get -> int
 AiDotNet.Models.Options.DARTClassifierOptions<T>.MaxBins.set -> void
 AiDotNet.Models.Options.DARTClassifierOptions<T>.MaxDrop.get -> int
@@ -29378,6 +29407,7 @@ AiDotNet.Models.Options.DARTClassifierOptions<T>.SkipDropRate.get -> double
 AiDotNet.Models.Options.DARTClassifierOptions<T>.SkipDropRate.set -> void
 AiDotNet.Models.Options.DARTDropoutType.Weighted = 2 -> AiDotNet.Models.Options.DARTDropoutType
 *REMOVED*override AiDotNet.Classification.Boosting.DARTClassifier<T>.RegisterGeneratedParameterComponents(AiDotNet.Models.Parameters.ParameterComponentRegistry<T>! registry) -> void
+override AiDotNet.Classification.Boosting.DARTClassifier<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
 AiDotNet.Classification.TimeSeries.RocketOptions<T>.Normalize.get -> bool
 AiDotNet.Classification.TimeSeries.RocketOptions<T>.Normalize.set -> void
 AiDotNet.Models.Options.TimeSeriesForestOptions<T>.MinIntervalLength.get -> int

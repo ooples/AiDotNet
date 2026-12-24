@@ -1,3 +1,4 @@
+using System.IO;
 using AiDotNet.Attributes;
 using AiDotNet.Classification.Ensemble;
 using AiDotNet.Classification.Trees;
@@ -96,10 +97,14 @@ public partial class DARTClassifier<T> : EnsembleClassifierBase<T>
     /// </summary>
     private int _outputs;
 
+    // A model saved by 0.236.1 or earlier: values strictly below the threshold go left and missing ones right, and the
+    // first tree is its starting score.
+    private bool _earlierSplits;
+
     /// <summary>
     /// Gets the number of trees in the ensemble.
     /// </summary>
-    public int NumberOfTrees => _treeRoots.Length;
+    public int NumberOfTrees => _treeRoots.Length - (_earlierSplits ? 1 : 0);
 
     /// <summary>
     /// Initializes a new instance of DART classifier.
@@ -151,6 +156,7 @@ public partial class DARTClassifier<T> : EnsembleClassifierBase<T>
 
         int classes = NumClasses;
         _outputs = classes > 2 ? classes : 1;
+        _earlierSplits = false;
         int outputs = _outputs;
 
         // target[k][i] is 1 where row i belongs to output k's class (the last class for a binary task).
@@ -475,11 +481,95 @@ public partial class DARTClassifier<T> : EnsembleClassifierBase<T>
         return score;
     }
 
+    /// <inheritdoc/>
+    protected override void RegisterState(AiDotNet.Models.ModelStateRegistry<T> state)
+    {
+        base.RegisterState(state);
+        const string startEntry = "DARTClassifier._initPrediction";
+        const string treesEntry = "DARTClassifier._trees";
+        const string weightsEntry = "DARTClassifier._treeWeights";
+        double start = 0;
+        List<DecisionTreeRegression<T>>? trees = null;
+        List<T>? weights = null;
+        state.DeclareScalar(startEntry, () => NumOps.Zero, value => start = NumOps.ToDouble(value));
+        state.ReadOnlyFromLegacyPayloads(startEntry);
+        state.DeclareChildList(treesEntry, () => trees, value => trees = value);
+        state.ReadOnlyFromLegacyPayloads(treesEntry);
+        state.ResetWhenAbsent(treesEntry, () => trees = null);
+        state.DeclareObject(weightsEntry, () => weights, value => weights = value);
+        state.ReadOnlyFromLegacyPayloads(weightsEntry);
+        state.ResetWhenAbsent(weightsEntry, () => weights = null);
+        state.DeclareLayoutVersion("DARTClassifier.$forest", 1, saved =>
+        {
+            if (saved < 1 && trees is not null && weights is not null) StoreEarlierForest(start, trees, weights);
+            trees = null;
+            weights = null;
+        });
+    }
+
+    // Models saved by 0.236.1 and earlier: two classes, one regression tree with a weight per round, and a starting score.
+    private void StoreEarlierForest(double start, List<DecisionTreeRegression<T>> trees, List<T> weights)
+    {
+        if (trees.Count != weights.Count)
+        {
+            throw new InvalidDataException($"The saved DART model holds {trees.Count} trees and {weights.Count} weights.");
+        }
+
+        var feature = new List<int> { -1 };
+        var threshold = new List<double> { 0.0 };
+        var left = new List<int> { -1 };
+        var right = new List<int> { -1 };
+        var value = new List<double> { start };
+        int Append(DecisionTreeNode<T> node)
+        {
+            int index = feature.Count;
+            bool split = !node.IsLeaf && node.Left is not null && node.Right is not null;
+            feature.Add(split ? node.FeatureIndex : -1);
+            threshold.Add(NumOps.ToDouble(node.SplitValue));
+            left.Add(-1);
+            right.Add(-1);
+            value.Add(NumOps.ToDouble(node.Prediction));
+            if (split && node.Left is { } l && node.Right is { } r)
+            {
+                left[index] = Append(l);
+                right[index] = Append(r);
+            }
+
+            return index;
+        }
+
+        // The starting score comes first, as a tree of one leaf.
+        var roots = new List<int> { 0 };
+        var scales = new List<double> { 1.0 };
+        for (int t = 0; t < trees.Count; t++)
+        {
+            var root = trees[t].GetRoot() ?? throw new InvalidDataException($"Tree {t} of the saved DART model is empty.");
+            roots.Add(Append(root));
+            scales.Add(NumOps.ToDouble(weights[t]) * _options.LearningRate);
+        }
+
+        _nodeFeature = feature.ToArray();
+        _nodeThreshold = threshold.ToArray();
+        _nodeLeft = left.ToArray();
+        _nodeRight = right.ToArray();
+        _nodeValue = value.ToArray();
+        _treeRoots = roots.ToArray();
+        _roundScales = scales.ToArray();
+        _outputs = 1;
+        _earlierSplits = true;
+    }
+
     private double PredictTree(int node, double[][] columns, int row)
     {
         while (_nodeFeature[node] >= 0)
         {
             double value = columns[_nodeFeature[node]][row];
+            if (_earlierSplits)
+            {
+                node = value < _nodeThreshold[node] ? _nodeLeft[node] : _nodeRight[node];
+                continue;
+            }
+
             if (double.IsNaN(value)) value = 0.0;
             node = value <= _nodeThreshold[node] ? _nodeLeft[node] : _nodeRight[node];
         }

@@ -132,6 +132,11 @@ public partial class QuantileRegressionForests<T> : AsyncDecisionTreeRegressionB
     private protected override bool SupportsSoftTree => true;
 
     /// <inheritdoc/>
+    private protected override string? EarlierVersionProblem =>
+        "Its quantiles were those of the trees' averages, far too narrow; the right ones need the training targets in every " +
+        "leaf, which the file does not hold.";
+
+    /// <inheritdoc/>
     private protected override IEnumerable<DecisionTreeRegression<T>> FittedMemberTrees => _trees;
 
     /// <summary>
