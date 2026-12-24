@@ -57,7 +57,6 @@ public class CausalDiscoveryOptionTests
         await Task.Yield();
         var cases = Item(Fixture.Value, "graphs").ToList();
         Assert.Equal(12, cases.Count);
-        var endpoints = new[] { EdgeEndpoint.None, EdgeEndpoint.Tail, EdgeEndpoint.Arrow, EdgeEndpoint.Circle };
         foreach (var testCase in cases)
         {
             var options = new CausalDiscoveryOptions
@@ -73,27 +72,14 @@ public class CausalDiscoveryOptionTests
                 => isPc ? new PCAlgorithm<double>(chosen) : new FCIAlgorithm<double>(chosen);
             var data = ToMatrix(Rows(testCase));
 
-            AssertMarks(Read<int[][]>(testCase, "marks"), Method(options).DiscoverStructure(data), name);
-            AssertMarks(Read<int[][]>(testCase, "default"), Method(null).DiscoverStructure(data), name + " by default");
+            CausalDiscoveryReferenceTests.AssertMarks(Read<int[][]>(testCase, "marks"),
+                Method(options).DiscoverStructure(data), name);
+            CausalDiscoveryReferenceTests.AssertMarks(Read<int[][]>(testCase, "default"),
+                Method(null).DiscoverStructure(data), name + " by default");
         }
 
         // Without this the options could be ignored and still match.
         Assert.All(cases, c => Assert.False(JToken.DeepEquals(Item(c, "marks"), Item(c, "default"))));
-
-        void AssertMarks(int[][] marks, CausalGraph<double> graph, string name)
-        {
-            for (int i = 0; i < marks.Length; i++)
-            {
-                for (int j = i + 1; j < marks.Length; j++)
-                {
-                    // A directed edge is stored from its cause only.
-                    var (from, to) = marks[i][j] == 1 && marks[j][i] == 2 ? (j, i) : (i, j);
-                    var expected = (endpoints[marks[to][from]], endpoints[marks[from][to]]);
-                    Assert.True(expected == graph.GetEndpoints(from, to),
-                        $"{name}, edge {from}-{to}: {graph.GetEndpoints(from, to)}, reference {expected}");
-                }
-            }
-        }
     }
 
     /// <summary>causal-learn drops small eigenvalues in the kernel test, which moves its p-value by up to about 3e-5.</summary>

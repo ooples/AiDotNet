@@ -202,17 +202,28 @@ public class CausalDiscoveryReferenceTests
             var graph = method.DiscoverStructure(Data(cases[k]));
 
             var marks = Item(cases[k], "marks").ToObject<int[][]>() ?? throw new InvalidDataException("No marks.");
-            var endpoints = new[] { EdgeEndpoint.None, EdgeEndpoint.Tail, EdgeEndpoint.Arrow, EdgeEndpoint.Circle };
-            for (int i = 0; i < marks.Length; i++)
+            AssertMarks(marks, graph, $"{algorithm} case {k}");
+        }
+    }
+
+    internal static void AssertMarks(int[][] marks, CausalGraph<double> graph, string name)
+    {
+        var endpoints = new[] { EdgeEndpoint.None, EdgeEndpoint.Tail, EdgeEndpoint.Arrow, EdgeEndpoint.Circle };
+        Assert.Equal(marks.Length, graph.FeatureNames.Length);
+        for (int from = 0; from < marks.Length; from++)
+        {
+            for (int to = 0; to < marks.Length; to++)
             {
-                for (int j = i + 1; j < marks.Length; j++)
-                {
-                    // A directed edge is stored from its cause only.
-                    var (from, to) = marks[i][j] == 1 && marks[j][i] == 2 ? (j, i) : (i, j);
-                    var expected = (endpoints[marks[to][from]], endpoints[marks[from][to]]);
-                    Assert.True(expected == graph.GetEndpoints(from, to),
-                        $"{algorithm} case {k}, edge {from}-{to}: {graph.GetEndpoints(from, to)}, reference {expected}");
-                }
+                if (from == to) continue;
+                // Pair marks describe both ends. A directed edge has only a cause-to-effect
+                // entry in CausalGraph. Check both slots, even for an expected absent edge,
+                // so an unexpected edge in the reverse slot cannot escape the comparison.
+                var pair = (endpoints[marks[to][from]], endpoints[marks[from][to]]);
+                var expected = pair == (EdgeEndpoint.Arrow, EdgeEndpoint.Tail)
+                    ? (EdgeEndpoint.None, EdgeEndpoint.None)
+                    : pair;
+                var actual = graph.GetEndpoints(from, to);
+                Assert.True(expected == actual, $"{name}, slot [{from},{to}] has {actual}, expected {expected}");
             }
         }
     }
