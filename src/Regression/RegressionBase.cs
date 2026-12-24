@@ -45,7 +45,11 @@ public abstract partial class RegressionBase<T> : IRecordsUsedSeed, IRegression<
     /// <inheritdoc/>
     public virtual bool FitsInTrain => true;
 
+    // Registry callbacks belong to this instance. A restored copy must register its own fields,
+    // even if the writer had already accessed its parameter layout before saving.
+    [AiDotNet.Attributes.Scratch]
     private readonly ParameterComponentRegistry<T> _additionalParameterRegistry = new();
+    [AiDotNet.Attributes.Scratch]
     private bool _additionalParametersRegistered;
 
     /// <summary>Registers an exceptional parameter component not discovered from a field.</summary>
@@ -414,7 +418,9 @@ public abstract partial class RegressionBase<T> : IRecordsUsedSeed, IRegression<
     /// same interfaces -- so the registry wiring is repeated here while the logic itself lives once
     /// in <see cref="ModelStateRegistry{T}"/>.
     /// </remarks>
+    [AiDotNet.Attributes.Scratch]
     private readonly ModelStateRegistry<T> _stateRegistry = new();
+    [AiDotNet.Attributes.Scratch]
     private bool _stateRegistered;
 
     /// <summary>
@@ -549,6 +555,9 @@ public abstract partial class RegressionBase<T> : IRecordsUsedSeed, IRegression<
         var declaredState = modelDataObj["DeclaredState"]?.ToObject<string>();
         if (string.IsNullOrEmpty(declaredState))
         {
+            // A model with declared state always writes the block. Without it, state that is required is reported as
+            // missing instead of leaving a half-restored model, and the rest goes back to its absent value.
+            State.RequireNothingMissing();
             State.RestoreAbsent(restoreAfterParameters: null);
         }
         else if (State.Count > 0)
@@ -1364,9 +1373,9 @@ public abstract partial class RegressionBase<T> : IRecordsUsedSeed, IRegression<
     /// </remarks>
     public virtual void ApplyGradients(Vector<T> gradients, T learningRate)
     {
-        if (gradients.Length != ExpectedParameterCount)
+        if (gradients.Length != ParameterCount)
         {
-            throw new ArgumentException($"Expected {ExpectedParameterCount} gradients, but got {gradients.Length}", nameof(gradients));
+            throw new ArgumentException($"Expected {ParameterCount} gradients, but got {gradients.Length}", nameof(gradients));
         }
 
         // ComputeGradients returns only coefficients and the optional intercept.

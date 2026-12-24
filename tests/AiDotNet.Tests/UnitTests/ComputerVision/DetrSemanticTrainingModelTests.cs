@@ -40,10 +40,7 @@ public sealed class DetrSemanticTrainingModelTests
     public async Task ActualFloatDetr_UpdatesBothHeadsWithTheSameObjective()
     {
         await Task.Yield();
-        using var model = new DETR<float>(new ObjectDetectionOptions<float>
-        {
-            InputSize = new[] { 64, 64 }, Size = ModelSize.Nano, NumClasses = 2
-        });
+        using var model = new DETR<float>(ObjectDetectionPositiveFixture<float>.CreateDetrOptions());
         ObjectDetectionTestBase<float>.VerifyDetrSemanticStep(model, emptyTargets: false);
     }
 
@@ -189,13 +186,18 @@ public sealed class DetrSemanticTrainingModelTests
 
     private sealed class ObservedDetr : DETR<double>
     {
-        internal ObservedDetr() : base(ObjectDetectionPositiveFixture<double>.CreateOptions()) { }
+        internal ObservedDetr() : base(ObjectDetectionPositiveFixture<double>.CreateDetrOptions()) { }
         internal List<bool> ForwardModes { get; } = new();
         internal bool TrainingMode => IsTrainingMode;
         protected override List<Tensor<double>> Forward(Tensor<double> input)
         {
             ForwardModes.Add(IsTrainingMode);
             return base.Forward(input); // Observe the real numerical path; do not replace its outputs.
+        }
+        internal override List<Tensor<double>> ForwardTrainingLayers(Tensor<double> input)
+        {
+            ForwardModes.Add(IsTrainingMode);
+            return base.ForwardTrainingLayers(input);
         }
     }
 }

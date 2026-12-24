@@ -4091,7 +4091,7 @@
   },
   {
    "reference": "statsmodels.MNLogit(bins [100, 200]) [labels]",
-   "model": "MultinomialLogisticRegression",
+   "model": "LogisticRegression",
    "dataset": "diabetes",
    "features": null,
    "target": {
@@ -4201,7 +4201,7 @@
   },
   {
    "reference": "statsmodels.MNLogit(bins [100, 200]) [P(class 0)]",
-   "model": "MultinomialLogisticRegression",
+   "model": "LogisticRegression",
    "dataset": "diabetes",
    "features": null,
    "target": {
@@ -4311,7 +4311,7 @@
   },
   {
    "reference": "statsmodels.MNLogit(bins [100, 200]) [P(class 1)]",
-   "model": "MultinomialLogisticRegression",
+   "model": "LogisticRegression",
    "dataset": "diabetes",
    "features": null,
    "target": {
@@ -4421,7 +4421,7 @@
   },
   {
    "reference": "statsmodels.MNLogit(bins [100, 200]) [P(class 2)]",
-   "model": "MultinomialLogisticRegression",
+   "model": "LogisticRegression",
    "dataset": "diabetes",
    "features": null,
    "target": {

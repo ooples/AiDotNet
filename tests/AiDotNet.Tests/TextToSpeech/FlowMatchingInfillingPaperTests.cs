@@ -28,12 +28,14 @@ public class FlowMatchingInfillingPaperTests
 
     private static F5TTS<double> CreateF5() => new(Architecture(), new F5TTSOptions
     {
+        TextSymbols = TinyTextTable.Letters(32),
         HiddenDim = 16, NumHeads = 2, HeadDim = 8, NumLayers = 2, TextDim = 8, TextConvLayers = 1, VocabSize = 32,
         MelChannels = MelBins, DropoutRate = 0.0, NumFunctionEvaluations = 4,
     }, new AiDotNet.Optimizers.AdamOptimizer<double, Tensor<double>, Tensor<double>>(null));
 
     private static E2TTS<double> CreateE2() => new(Architecture(), new E2TTSOptions
     {
+        TextSymbols = TinyTextTable.Letters(32),
         HiddenDim = 16, NumHeads = 2, HeadDim = 8, NumLayers = 2, VocabSize = 32, MelChannels = MelBins, DropoutRate = 0.0,
         NumFunctionEvaluations = 4,
     }, new AiDotNet.Optimizers.AdamOptimizer<double, Tensor<double>, Tensor<double>>(null));

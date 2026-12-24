@@ -41,6 +41,25 @@ namespace AiDotNet.AnomalyDetection.Statistical;
 [ResearchPaper("Contributions to the Mathematical Theory of Evolution", "https://doi.org/10.1098/rsta.1900.0009")]
 public partial class ChiSquareDetector<T> : AnomalyDetectorBase<T>
 {
+    // Version 1: a file of version 0 can come from a release that labelled rows by the cut-off of the test, not by the
+    // threshold it saved.
+    private protected override int ScoringVersion => 1;
+
+    /// <inheritdoc/>
+    private protected override bool CanLoad(int savedVersion) => true;
+
+    /// <inheritdoc/>
+    /// <remarks>The file contains the critical value.</remarks>
+    private protected override void AdoptOldFile(int savedVersion)
+    {
+        if (LoadedFromRelease) _threshold = _chiSquareCritical;
+    }
+
+    private protected override bool HasOwnThreshold => true;
+
+    // The chi-square critical value at the configured significance level.
+    private protected override double OwnThreshold => NumOps.ToDouble(_chiSquareCritical);
+
     private readonly double _alpha;
     [Buffer]
     private Vector<T>? _mean;
@@ -58,9 +77,7 @@ public partial class ChiSquareDetector<T> : AnomalyDetectorBase<T>
 
     /// <summary>
     /// Gets the Chi-Square critical value based on the fitted degrees of freedom (number of features) and alpha.
-    /// It is reported for reference only (compare ScoreAnomalies with it for the fixed-alpha test):
-    /// <see cref="AnomalyDetectorBase{T}.Predict"/> flags the scores above <see cref="AnomalyDetectorBase{T}.Threshold"/>,
-    /// which Fit sets from the contamination.
+    /// Predict flags the rows above it unless a contamination was given.
     /// </summary>
     public T ChiSquareCritical => _chiSquareCritical;
 
@@ -71,20 +88,16 @@ public partial class ChiSquareDetector<T> : AnomalyDetectorBase<T>
     /// The significance level for the test. Default is 0.05 (5%).
     /// </param>
     /// <param name="contamination">
-    /// The expected proportion of anomalies in the data. Default is 0.1 (10%).
+    /// The share of training rows to flag. Null (the default) flags by the critical value at <paramref name="alpha"/> instead.
     /// </param>
     /// <param name="randomSeed">
     /// Random seed for reproducibility. Default is 42.
     /// </param>
-    public ChiSquareDetector(double alpha = 0.05, double contamination = 0.1, int randomSeed = 42)
+    public ChiSquareDetector(double alpha = 0.05, double? contamination = null, int randomSeed = 42)
         : base(contamination, randomSeed)
     {
         _chiSquareCritical = NumOps.Zero;
-        if (alpha <= 0 || alpha >= 1)
-        {
-            throw new ArgumentOutOfRangeException(nameof(alpha),
-                "Alpha must be between 0 and 1. Recommended value is 0.05.");
-        }
+        RequireSignificance(alpha, nameof(alpha));
 
         _alpha = alpha;
     }
@@ -117,8 +130,8 @@ public partial class ChiSquareDetector<T> : AnomalyDetectorBase<T>
         // Exact inverse of the covariance (no ridge; throws when it is singular)
         _covarianceInverse = AnomalyTensorOps.InvertCovariance(covariance, nameof(ChiSquareDetector<T>)).ToMatrix();
 
-        // Get Chi-Square critical value (approximation)
-        _chiSquareCritical = NumOps.FromDouble(GetChiSquareCritical(p, 1 - _alpha));
+        // Exact chi-square quantile (a gamma distribution with shape p / 2 and scale 2)
+        _chiSquareCritical = NumOps.FromDouble(AnomalyTensorOps.ChiSquareQuantile(p, 1 - _alpha));
 
         // Calculate scores for training data to set threshold
         var trainingScores = ScoreAnomaliesInternal(X);
@@ -157,10 +170,5 @@ public partial class ChiSquareDetector<T> : AnomalyDetectorBase<T>
         // Mahalanobis distance squared: D^2 = (x - mean)' * Cov^(-1) * (x - mean)
         var centered = AnomalyTensorOps.SubtractRow(AnomalyTensorOps.ToTensor(X), mean.AsTensor());
         return AnomalyTensorOps.MahalanobisSquared(centered, AnomalyTensorOps.ToTensor(covarianceInverse)).ToVector();
-    }
-
-    private double GetChiSquareCritical(int df, double p)
-    {
-        return 2.0 * StatisticalSpecialFunctions.InverseRegularizedGammaP(0.5 * df, p);
     }
 }

@@ -179,7 +179,6 @@ public class DetectionHeadNeckReferenceTests
         Size = ModelSize.Nano,
         NumClasses = 5,
         InputSize = new[] { 64, 64 },
-        UsePretrained = false,
         AgnosticNms = agnostic,
     };
 

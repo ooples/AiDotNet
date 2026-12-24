@@ -79,6 +79,8 @@ public partial class RTDETR<T> : ObjectDetectorBase<T>, IDetectionTrainingModel<
         if (_rtdetr.NumQueries <= 0) throw new ArgumentException("NumQueries must be positive.", nameof(options));
 
         var size = SizeConfig(options.Size);
+        if (options.Backbone is { } named && ResNetBackboneSelection.ResolveOptional(named, "RT-DETR") != size.Backbone)
+            throw new ArgumentException($"RT-DETR at size {options.Size} is defined on {size.Backbone}, not {named}; choose the backbone with Size.", nameof(options));
         Backbone = new ResNet<T>(options: new ResNetBackboneOptions { Variant = size.Backbone });
         var channels = BackboneTaps.Select(tap => Backbone.OutputChannels[tap]).ToArray();
         _encoder = new RtdetrHybridEncoder<T>(channels, size.EncoderHidden, _rtdetr.NumHeads, size.EncoderFeedForward,
@@ -254,7 +256,7 @@ public partial class RTDETR<T> : ObjectDetectorBase<T>, IDetectionTrainingModel<
         // RTDETRPostProcessor: sigmoid scores over every (query, class) pair, top-K, no NMS.
         var detections = DetrHeads<T>.TopKSigmoid(outputs[0], outputs[1], imageWidth, imageHeight, confidenceThreshold, ClassNames);
         var kept = ApplyNms(detections, EffectiveNmsThreshold(nmsThreshold));
-        return kept.Count > Options.MaxDetections ? kept.Take(Options.MaxDetections).ToList() : kept;
+        return kept.Count > MaxDetections ? kept.Take(MaxDetections).ToList() : kept;
     }
 
     /// <inheritdoc/>

@@ -39,6 +39,7 @@ public class PiperOptions : VITSOptions
     /// <summary>Creates Piper's medium configuration.</summary>
     public PiperOptions()
     {
+        VocabSize = 256; // piper_train's num_symbols; the symbol table has 159
         SpeakerEmbeddingDim = 512;
         ResblockType = 2;
         ResblockKernelSizes = [3, 5, 7];
