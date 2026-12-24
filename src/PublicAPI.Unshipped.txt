@@ -2843,6 +2843,7 @@ override AiDotNet.ComputerVision.Segmentation.Mamba.VisionMamba<T>.TryApplyLearn
 override AiDotNet.ComputerVision.Segmentation.Mamba.VisionMamba<T>.ResolveLazyLayerShapes() -> void
 override AiDotNet.ComputerVision.Segmentation.Mamba.VisionMamba<T>.GetNamedLayerActivations(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> System.Collections.Generic.Dictionary<string!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!
 override AiDotNet.ComputerVision.Segmentation.InstanceSegmentation.MaskRCNN<T>.DataOutputIndices.get -> System.Collections.Generic.IReadOnlyCollection<int>!
+override AiDotNet.ComputerVision.Segmentation.InstanceSegmentation.MaskRCNN<T>.RegisterComponents() -> void
 AiDotNet.Tokenization.Specialized.T5TextTokenizer.T5TextTokenizer() -> void
 AiDotNet.Tokenization.Specialized.T5TextTokenizer.T5TextTokenizer(AiDotNet.Tokenization.Algorithms.SentencePieceModel! model) -> void
 AiDotNet.Tokenization.Specialized.T5TextTokenizer.VocabularySize.get -> int
@@ -32145,8 +32146,6 @@ AiDotNet.Models.Options.RcnnOptions.ProposalSmoothL1Beta.get -> double?
 AiDotNet.Models.Options.RcnnOptions.ProposalSmoothL1Beta.set -> void
 AiDotNet.Models.Options.RcnnOptions.RoiSamplingRatio.get -> int?
 AiDotNet.Models.Options.RcnnOptions.RoiSamplingRatio.set -> void
-AiDotNet.Models.Options.RcnnOptions.ScaleStageGradients.get -> bool?
-AiDotNet.Models.Options.RcnnOptions.ScaleStageGradients.set -> void
 AiDotNet.Models.Options.RcnnOptions.TrainBackboneNormWeights.get -> bool?
 AiDotNet.Models.Options.RcnnOptions.TrainBackboneNormWeights.set -> void
 override AiDotNet.ComputerVision.Detection.ObjectDetection.DETR.DETR<T>.RegisterGeneratedState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void

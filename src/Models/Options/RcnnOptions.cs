@@ -6,55 +6,54 @@ public enum RcnnPreset
     /// <summary>torchvision 0.29 (<c>fasterrcnn_resnet50_fpn</c>, <c>maskrcnn_resnet50_fpn</c>). It has no Cascade R-CNN.</summary>
     Torchvision = 0,
 
-    /// <summary>MMDetection 3 (<c>faster-rcnn_r50_fpn</c>, <c>mask-rcnn_r50_fpn</c>, <c>cascade-rcnn_r50_fpn</c>).</summary>
+    /// <summary>MMDetection 3 (<c>faster-rcnn_r50_fpn</c>, <c>mask-rcnn_r50_fpn</c>).</summary>
     MMDetection = 1,
 
-    /// <summary>Detectron2 (<c>faster_rcnn_R_50_FPN</c>, <c>mask_rcnn_R_50_FPN</c>, <c>CascadeROIHeads</c>).</summary>
+    /// <summary>Detectron2 (<c>faster_rcnn_R_50_FPN</c>, <c>mask_rcnn_R_50_FPN</c>).</summary>
     Detectron2 = 2,
 }
 
-/// <summary>Region-proposal, pooling, backbone and box-loss settings of the two-stage (R-CNN family) detectors.</summary>
+/// <summary>Proposal, region pooling, backbone and box loss settings for Faster R-CNN and Mask R-CNN.</summary>
 /// <remarks>
-/// <para>A setting left null takes the value of <see cref="Preset"/>, and a setting with a value wins over it. A model that
-/// does not read these settings refuses them when it is built.</para>
-/// <para><b>For Beginners:</b> a two-stage detector first proposes boxes that may hold an object and then classifies them.
-/// These settings decide where it looks for proposals and how many of them it keeps. The defaults suit photographs;
-/// smaller <see cref="AnchorSizes"/> help with tiny objects.</para>
+/// <para><b>Reference:</b> Ren et al., <i>Faster R-CNN: Towards Real-Time Object Detection with Region Proposal
+/// Networks</i> (2015), Lin et al., <i>Feature Pyramid Networks for Object Detection</i> (2017), and He et al.,
+/// <i>Mask R-CNN</i> (2017).</para>
+/// <para>A typical ResNet-50 feature pyramid processes an image resized to an 800-pixel short side with a
+/// 1333-pixel maximum long side. The five levels use square anchors from 32 to 512 pixels. The proposal network
+/// supplies up to 1000 candidate boxes per image at inference and the detector returns up to 100 detections.</para>
+/// <para>Explicit overrides take precedence over <see cref="Preset"/>. <see cref="ModelOptions.Seed"/> overrides
+/// the parent seed for weight initialization only. The parent seed still controls training samples.</para>
+/// <para><b>For Beginners:</b> The first stage proposes boxes that may contain objects. The second stage classifies
+/// them and improves their positions. Mask R-CNN also predicts which pixels belong to each object.</para>
 /// </remarks>
-public sealed class RcnnOptions
+public sealed class RcnnOptions : ModelOptions
 {
-    /// <summary>Creates the options with every setting left to its published value.</summary>
-    public RcnnOptions()
-    {
-    }
+    /// <summary>Creates R-CNN options with all overrides unset.</summary>
+    public RcnnOptions() { }
 
-    /// <summary>Copies every setting, null ones included.</summary>
+    /// <summary>Copies the seed and all overrides, preserving unset values and copying both anchor arrays.</summary>
     /// <param name="other">The options to copy.</param>
     /// <exception cref="ArgumentNullException"><paramref name="other"/> is null.</exception>
-    public RcnnOptions(RcnnOptions other)
+    public RcnnOptions(RcnnOptions other) : base(other)
     {
-        if (other is null) throw new ArgumentNullException(nameof(other));
         Preset = other.Preset;
         TrainingProposals = other.TrainingProposals;
         InferenceProposals = other.InferenceProposals;
         ProposalNmsThreshold = other.ProposalNmsThreshold;
-        AnchorSizes = other.AnchorSizes?.ToArray();
-        AnchorAspectRatios = other.AnchorAspectRatios?.ToArray();
+        AnchorSizes = (double[]?)other.AnchorSizes?.Clone();
+        AnchorAspectRatios = (double[]?)other.AnchorAspectRatios?.Clone();
         SmoothL1Beta = other.SmoothL1Beta;
         ProposalSmoothL1Beta = other.ProposalSmoothL1Beta;
         RoiSamplingRatio = other.RoiSamplingRatio;
         AlignedRoiPooling = other.AlignedRoiPooling;
         DownsampleInFirstConvolution = other.DownsampleInFirstConvolution;
         BgrInput = other.BgrInput;
-        ScaleStageGradients = other.ScaleStageGradients;
         TrainBackboneNormWeights = other.TrainBackboneNormWeights;
         IgnoreAnchorsOutsideImage = other.IgnoreAnchorsOutsideImage;
     }
 
-    /// <summary>
-    /// The project whose values, checkpoint names and details the model follows. Null: the model's own published values,
-    /// torchvision's for Faster and Mask R-CNN and MMDetection's for Cascade R-CNN.
-    /// </summary>
+    /// <summary>Gets or sets which project's configuration and checkpoint names the model follows.</summary>
+    /// <value>A supported project, or <see langword="null"/> for torchvision.</value>
     /// <remarks>
     /// <para>The values for Faster and Mask R-CNN on a ResNet-50 feature pyramid. A row that names no option has no setting of
     /// its own and always follows the preset.</para>
@@ -102,85 +101,121 @@ public sealed class RcnnOptions
     /// </remarks>
     public RcnnPreset? Preset { get; set; }
 
-    /// <summary>
-    /// Proposals kept per pyramid level before, and per image after, non-maximum suppression while training. Null: 2000 with
-    /// torchvision, 2000 before and 1000 after with MMDetection and Detectron2.
-    /// </summary>
+    /// <summary>Gets or sets how many region proposals survive during training.</summary>
+    /// <value>A positive count before suppression per pyramid level and after suppression per image. With
+    /// <see langword="null"/>, torchvision keeps 2000 at each step. MMDetection and Detectron2 keep 2000 before
+    /// and 1000 after.</value>
+    /// <remarks>
+    /// <para><b>For Beginners:</b> Proposals mark likely objects. Keeping more of them can help find crowded
+    /// objects at the cost of more work per training step.</para>
+    /// </remarks>
     public int? TrainingProposals { get; set; }
 
-    /// <summary>
-    /// Proposals kept per pyramid level before, and per image after, non-maximum suppression at inference. Null: 1000.
-    /// Fewer are faster and may miss objects.
-    /// </summary>
+    /// <summary>Gets or sets how many proposals survive during prediction.</summary>
+    /// <value>A positive count per level before suppression and per image afterwards, or <see langword="null"/>
+    /// for 1000.</value>
+    /// <remarks>
+    /// <para><b>For Beginners:</b> A lower limit saves time, but a true object may drop out before the model can
+    /// classify it.</para>
+    /// </remarks>
     public int? InferenceProposals { get; set; }
 
-    /// <summary>
-    /// Overlap (IoU) above which the lower-scored of two proposals of one pyramid level is dropped. Null: 0.7.
-    /// </summary>
+    /// <summary>Gets or sets the overlap threshold for suppressing duplicate proposals on each pyramid level.</summary>
+    /// <value>An intersection-over-union fraction from 0 to 1 inclusive, or <see langword="null"/> for 0.7.</value>
+    /// <remarks>
+    /// <para><b>For Beginners:</b> When two boxes overlap more than this amount, the lower-scoring box is dropped.
+    /// Reduce the threshold to remove more duplicates.</para>
+    /// </remarks>
     public double? ProposalNmsThreshold { get; set; }
 
-    /// <summary>
-    /// Side in network-input pixels of the square anchor of each pyramid level, finest first: one value for each of the five
-    /// levels. Null: 32, 64, 128, 256, 512.
-    /// </summary>
+    /// <summary>Gets or sets the side lengths of the square reference boxes on the five pyramid levels.</summary>
+    /// <value>Five finite positive lengths in input pixels, finest level first, or <see langword="null"/> for 32,
+    /// 64, 128, 256 and 512.</value>
+    /// <remarks>
+    /// <para><b>For Beginners:</b> The model adjusts these boxes to fit the objects it sees. Smaller anchors can
+    /// help when most objects occupy only a few pixels.</para>
+    /// </remarks>
     public double[]? AnchorSizes { get; set; }
 
-    /// <summary>
-    /// Height-to-width ratios of the anchors at every position. Their number sets the size of the proposal head, so
-    /// published weights load only with three. Null: 0.5, 1, 2.
-    /// </summary>
+    /// <summary>Gets or sets the height-to-width ratios of the anchors at each position.</summary>
+    /// <value>One or more finite positive ratios, or <see langword="null"/> for 0.5, 1 and 2.</value>
+    /// <remarks>
+    /// <para><b>For Beginners:</b> A ratio of 2 describes a box twice as tall as it is wide. The number of ratios
+    /// determines the size of the proposal head. Published weights require three.</para>
+    /// </remarks>
     public double[]? AnchorAspectRatios { get; set; }
 
-    /// <summary>
-    /// Error below which the box losses are quadratic instead of linear; 0 makes them plain L1. Null: 1/9 with torchvision, 0
-    /// with MMDetection and Detectron2.
-    /// </summary>
+    /// <summary>Gets or sets the box error at which the smooth L1 loss changes from quadratic to linear.</summary>
+    /// <value>A finite nonnegative threshold, or <see langword="null"/> for 1/9 with torchvision and 0 with
+    /// MMDetection or Detectron2.</value>
+    /// <remarks>
+    /// <para><b>For Beginners:</b> Smoothing reduces the influence of small box errors during training. Zero uses
+    /// the absolute error directly.</para>
+    /// </remarks>
     public double? SmoothL1Beta { get; set; }
 
-    /// <summary>
-    /// <see cref="SmoothL1Beta"/> for the proposal network alone. Null: <see cref="SmoothL1Beta"/>, or the preset's value when
-    /// that is null too.
-    /// </summary>
+    /// <summary>Gets or sets the smooth L1 threshold for the proposal network alone.</summary>
+    /// <value>A finite nonnegative threshold, or <see langword="null"/> to follow <see cref="SmoothL1Beta"/> and
+    /// its preset default.</value>
+    /// <remarks>
+    /// <para><b>For Beginners:</b> Set this separately to change how the first stage learns to place boxes without
+    /// changing the second stage.</para>
+    /// </remarks>
     public double? ProposalSmoothL1Beta { get; set; }
 
-    /// <summary>
-    /// Samples per side of each pooled cell; 0 takes as many as the region has feature cells there. Null: 2 with torchvision,
-    /// 0 with MMDetection and Detectron2.
-    /// </summary>
+    /// <summary>Gets or sets the number of samples per side of each pooled region cell.</summary>
+    /// <value>A nonnegative count, or <see langword="null"/> for 2 with torchvision and 0 with MMDetection or
+    /// Detectron2.</value>
+    /// <remarks>
+    /// <para><b>For Beginners:</b> A value of 2 averages four samples per output cell. Zero adapts the number of
+    /// samples to the size of the region.</para>
+    /// </remarks>
     public int? RoiSamplingRatio { get; set; }
 
-    /// <summary>
-    /// Whether region pooling shifts its samples by half a feature cell, onto the cells' centres. Null: no with torchvision,
-    /// yes with MMDetection and Detectron2.
-    /// </summary>
+    /// <summary>Gets or sets whether region pooling shifts sample positions by half a feature cell.</summary>
+    /// <value><see langword="null"/> uses false for torchvision and true for MMDetection or Detectron2. An
+    /// explicit value overrides the preset.</value>
+    /// <remarks>
+    /// <para><b>For Beginners:</b> Alignment places samples at the centres of feature cells. Use the convention
+    /// that was used to train the weights.</para>
+    /// </remarks>
     public bool? AlignedRoiPooling { get; set; }
 
-    /// <summary>
-    /// Whether a bottleneck block of the backbone halves the resolution in its first (1x1) convolution instead of its second
-    /// (3x3). Null: yes with Detectron2, no otherwise. ResNet-18 and 34 have no bottleneck blocks and refuse the setting.
-    /// </summary>
+    /// <summary>Gets or sets whether a ResNet bottleneck downsamples in its first 1×1 convolution.</summary>
+    /// <value><see langword="true"/> selects the 1×1 convolution and <see langword="false"/> selects the 3×3
+    /// convolution. With <see langword="null"/>, only Detectron2 uses the first convolution.</value>
+    /// <remarks>
+    /// <para><b>For Beginners:</b> The layer that halves the image resolution affects which details survive.
+    /// ResNet-18 and ResNet-34 lack bottleneck blocks and reject an explicit value.</para>
+    /// </remarks>
     public bool? DownsampleInFirstConvolution { get; set; }
 
-    /// <summary>
-    /// Whether the network reads the channels as blue, green, red. Images are given in red, green, blue order either way, and so
-    /// are their mean and standard deviation. Null: yes with Detectron2, no otherwise.
-    /// </summary>
+    /// <summary>Gets or sets whether the network reads blue, green and red channels in that order.</summary>
+    /// <value><see langword="true"/> selects BGR and <see langword="false"/> selects RGB. With
+    /// <see langword="null"/>, only Detectron2 uses BGR.</value>
+    /// <remarks>
+    /// <para><b>For Beginners:</b> Supply images, means and standard deviations in RGB order either way. The
+    /// detector handles the conversion for its weights.</para>
+    /// </remarks>
     public bool? BgrInput { get; set; }
 
-    /// <summary>
-    /// Whether each stage of a cascade passes only its share, one over the number of stages, of its gradient on to the feature
-    /// pyramid. Models without stages refuse the setting.
-    /// </summary>
-    public bool? ScaleStageGradients { get; set; }
-
-    /// <summary>
-    /// Whether the scale and shift of the backbone's batch norms train after published weights were loaded; their statistics stay
-    /// fixed either way. Null: yes with MMDetection, no otherwise. A model trained from random weights always trains them.
-    /// </summary>
+    /// <summary>Gets or sets whether to train the scale and shift of backbone batch normalization after loading
+    /// published weights.</summary>
+    /// <value><see langword="null"/> uses true for MMDetection and false for the other presets. An explicit value
+    /// overrides this choice.</value>
+    /// <remarks>
+    /// <para><b>For Beginners:</b> The stored averages stay fixed for published weights. This setting lets the
+    /// model adjust how it scales and shifts normalized features in trainable layers. Training from scratch learns
+    /// both parameters.</para>
+    /// </remarks>
     public bool? TrainBackboneNormWeights { get; set; }
 
-    /// <summary>
-    /// Whether training leaves out the anchors that reach over the image's border. Null: no for Faster and Mask R-CNN.
-    /// </summary>
+    /// <summary>Gets or sets whether training excludes anchors that cross an image border.</summary>
+    /// <value><see langword="true"/> excludes those anchors, <see langword="false"/> keeps them, and
+    /// <see langword="null"/> keeps them in every preset.</value>
+    /// <remarks>
+    /// <para><b>For Beginners:</b> Keeping these anchors lets the model learn from candidate boxes that extend
+    /// beyond the visible part of the picture.</para>
+    /// </remarks>
     public bool? IgnoreAnchorsOutsideImage { get; set; }
 }

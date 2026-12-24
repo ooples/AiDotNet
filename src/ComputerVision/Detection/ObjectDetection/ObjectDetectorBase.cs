@@ -34,6 +34,9 @@ public abstract partial class ObjectDetectorBase<T> : VisionTaskModelBase<T>
     /// <summary>
     /// Configuration options for this detector.
     /// </summary>
+    // The result facade saves only members that match constructor parameters. Rebuilding the correct
+    // topology requires these options before the detector can read its saved parameter vector.
+    [Newtonsoft.Json.JsonProperty]
     protected readonly ObjectDetectionOptions<T> Options;
 
     /// <summary>
@@ -133,21 +136,7 @@ public abstract partial class ObjectDetectorBase<T> : VisionTaskModelBase<T>
     /// <param name="options">Configuration options for the detector.</param>
     protected ObjectDetectorBase(ObjectDetectionOptions<T> options)
     {
-        Options = options;
-        // Arm the per-layer initialization seed scope before the derived constructor builds any layer
-        // (the same root-model contract DiffusionModelBase follows). Every layer, the BackboneLayerShims
-        // adapters' inner layers, and the necks and query tables that draw from the scope then take a
-        // deterministic seed, so two models built from equal options start from equal weights (#2201).
-        // A null seed leaves the scope unarmed and initialization stays unseeded.
-        AiDotNet.NeuralNetworks.Layers.LayerInitializationSeedScope.ResetForModelConstruction(options.Seed);
-        AiDotNet.NeuralNetworks.Layers.LayerInitializationSeedScope.OfferSeedToNestedBackbone();
-        Nms = new NMS<T>();
-        WeightDownloader = new WeightDownloader();
-        IsTrainingMode = false;
-
-        // Initialize class names (default to COCO classes)
-        ClassNames = options.ClassNames ?? GetCocoClassNames();
-
+        Options = options ?? throw new ArgumentNullException(nameof(options));
         if (options.Rcnn is not null && !SupportsRcnnOptions)
             throw new NotSupportedException($"{GetType().Name} does not read ObjectDetectionOptions.Rcnn; leave it null.");
         if (options.Detr is not null && !SupportsDetrOptions)
@@ -155,6 +144,15 @@ public abstract partial class ObjectDetectorBase<T> : VisionTaskModelBase<T>
         if (options.TrainableBackboneLayers is not null && !SupportsTrainableBackboneLayers)
             throw new NotSupportedException($"{GetType().Name} does not read ObjectDetectionOptions.TrainableBackboneLayers; leave it null.");
         _ = TrainableBackboneLayers;
+
+        // Reject unsupported options before changing the seed scope. A family seed overrides initialization
+        // for all layers, including the backbone, while the parent seed still controls training samples.
+        AiDotNet.NeuralNetworks.Layers.LayerInitializationSeedScope.ResetForModelConstruction(options.InitializationSeed);
+        AiDotNet.NeuralNetworks.Layers.LayerInitializationSeedScope.OfferSeedToNestedBackbone();
+        Nms = new NMS<T>();
+        WeightDownloader = new WeightDownloader();
+        IsTrainingMode = false;
+        ClassNames = options.ClassNames ?? GetCocoClassNames();
     }
 
     /// <summary>Whether the detector reads <see cref="ObjectDetectionOptions{T}.Rcnn"/>.</summary>

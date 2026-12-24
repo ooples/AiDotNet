@@ -20,7 +20,7 @@ internal sealed class ReferenceSgdOptimizer<T> : MomentumOptimizer<T, Tensor<T>,
     /// <param name="learningRate">The learning rate.</param>
     /// <param name="momentum">The momentum.</param>
     /// <param name="weightDecay">The L2 coefficient added to the gradient.</param>
-    internal ReferenceSgdOptimizer(IFullModel<T, Tensor<T>, Tensor<T>>? model, double learningRate, double momentum, double weightDecay)
+    internal ReferenceSgdOptimizer(IFullModel<T, Tensor<T>, Tensor<T>> model, double learningRate, double momentum, double weightDecay)
         : base(model, new MomentumOptimizerOptions<T, Tensor<T>, Tensor<T>>
         {
             InitialLearningRate = learningRate,
@@ -44,19 +44,25 @@ internal sealed class ReferenceSgdOptimizer<T> : MomentumOptimizer<T, Tensor<T>,
     protected override void StepCore(TapeStepContext<T> context)
     {
         PrepareTapeState(context);
-        // The velocities outlive the training step, whose arena hands its tensors out again with other shapes.
-        using var noArena = Tensors.Helpers.TensorArena.Suspend();
         foreach (var parameter in context.Parameters)
         {
             if (!context.Gradients.TryGetValue(parameter, out var gradient)) continue;
             if (_weightDecay != 0)
                 gradient = Engine.TensorAdd(gradient, Engine.TensorMultiplyScalar(parameter, NumOps.FromDouble(_weightDecay)));
 
-            // From zero, the first step's velocity is the gradient itself.
+            // Only the scratch tensors can belong to this step's arena. The velocity survives its rewind.
             if (!_velocity.TryGetValue(parameter, out var velocity))
-                _velocity[parameter] = velocity = new Tensor<T>(parameter.Shape.ToArray());
-            Engine.TensorMultiplyScalarInPlace(velocity, CurrentMomentum);
-            Engine.TensorAddInPlace(velocity, gradient);
+            {
+                using (TensorArena.Suspend())
+                    velocity = CreateOptimizerStateTensor(parameter.Shape.ToArray(),
+                        typeof(T) == typeof(float) && Engine is DirectGpuTensorEngine);
+                _velocity.Add(parameter, velocity);
+                Engine.TensorCopy(gradient, velocity);
+            }
+            else
+            {
+                Engine.TensorCopy(Engine.TensorAdd(Engine.TensorMultiplyScalar(velocity, CurrentMomentum), gradient), velocity);
+            }
 
             Engine.TensorSubtractInPlace(parameter, Engine.TensorMultiplyScalar(velocity, CurrentLearningRate));
         }

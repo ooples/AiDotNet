@@ -20,9 +20,17 @@ internal static class DetectorCheckpoint
             && !pathOrUrl.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
             return pathOrUrl;
 
-        // The whole address names the cached file, so two releases' files of one name do not collide; the extension stays last.
-        var name = new string(pathOrUrl.Select(ch => char.IsLetterOrDigit(ch) || ch == '.' || ch == '-' ? ch : '_').ToArray());
-        return await downloader.DownloadIfNeededAsync(pathOrUrl, name, cancellationToken: cancellationToken).ConfigureAwait(false);
+        return await downloader.DownloadIfNeededAsync(pathOrUrl, CacheName(pathOrUrl), cancellationToken: cancellationToken).ConfigureAwait(false);
+    }
+
+    // Hash the entire address (including query parameters), but keep a short file-type suffix for the loader.
+    internal static string CacheName(string address)
+    {
+        var extension = Path.GetExtension(new Uri(address, UriKind.Absolute).AbsolutePath);
+        if (extension.Length > 16 || !extension.Skip(1).All(char.IsLetterOrDigit)) extension = string.Empty;
+        using var hash = System.Security.Cryptography.SHA256.Create();
+        var digest = hash.ComputeHash(System.Text.Encoding.UTF8.GetBytes(address));
+        return BitConverter.ToString(digest).Replace("-", string.Empty) + extension;
     }
 
     /// <summary>
