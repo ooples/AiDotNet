@@ -9,6 +9,14 @@ namespace AiDotNet.Models.Options;
 /// <remarks>
 /// <para><b>For Beginners:</b> The defaults are those of PyEMD. Usually only <see cref="Algorithm"/> needs a decision: the
 /// ensemble variants take longer, but keep oscillations of different speed apart better.</para>
+/// <para>Reference: N. E. Huang et al. (1998), "The empirical mode decomposition and the Hilbert spectrum for nonlinear and
+/// non-stationary time series analysis", Proceedings of the Royal Society A 454, 903-995.</para>
+/// <para><b>Key architecture details and typical model sizes:</b> there are no trained weights. The number of oscillations
+/// follows from the data and grows with the logarithm of the length, often 5 to 10 for some hundred to some thousand
+/// observations. The ensemble variants repeat the work for every one of <see cref="EnsembleSize"/> noisy copies.</para>
+/// <para>Where the defaults come from: the limits that end the sifting, the envelope and the ensemble are PyEMD 1.10.16's, not the
+/// paper's. <see cref="MaxImf"/> has no limit, as there. The multivariate variant is not part of PyEMD; it follows Rehman and
+/// Mandic (2010).</para>
 /// </remarks>
 public class EMDDecompositionOptions<T> : ModelOptions
 {
@@ -159,6 +167,16 @@ public class EMDDecompositionOptions<T> : ModelOptions
     /// <exception cref="ArgumentException">A setting is out of range, or does not go with the variant.</exception>
     public virtual void Validate()
     {
+        if (!Enum.IsDefined(typeof(EMDAlgorithmType), Algorithm))
+        {
+            throw new ArgumentOutOfRangeException(nameof(Algorithm), Algorithm, "Unknown EMD algorithm.");
+        }
+
+        if (!Enum.IsDefined(typeof(EMDEnvelopeType), Envelope))
+        {
+            throw new ArgumentOutOfRangeException(nameof(Envelope), Envelope, "Unknown envelope.");
+        }
+
         if (MaxImf < 1)
         {
             throw new ArgumentOutOfRangeException(nameof(MaxImf), MaxImf, "At least 1 oscillation must be allowed.");

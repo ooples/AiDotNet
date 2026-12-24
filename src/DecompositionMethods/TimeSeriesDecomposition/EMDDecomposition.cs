@@ -22,6 +22,10 @@ namespace AiDotNet.DecompositionMethods.TimeSeriesDecomposition;
 /// and 0.05 to 0.08 with the average used here.
 /// </para>
 /// <para>
+/// The CompleteEnsemble variant differs from PyEMD's CEEMDAN for a series that has no oscillation, or in which no noisy copy
+/// shows one: the whole series is then the trend. PyEMD calls it the first oscillation and leaves a trend of about zero.
+/// </para>
+/// <para>
 /// <b>For Beginners:</b> Think of a slowly rising sea with long waves and ripples on them. EMD first takes away the ripples, then
 /// the waves, and what remains is the level of the sea. <see cref="IntrinsicModeFunctions"/> gives each of them.
 /// </para>
@@ -173,12 +177,17 @@ public class EMDDecomposition<T> : TimeSeriesDecompositionBase<T>
             throw new ArgumentException("MultivariateSeries has a missing or infinite value.");
         }
 
-        // Each series is divided by its standard deviation, so that its unit does not matter.
-        double[] sizes = channels.Select(channel => EmpiricalModes.Deviation(channel) is var d && d > 1e-15 * channel.Max(Math.Abs) ? d : 1.0).ToArray();
-        (List<double[][]> modes, double[][] rest) = MultivariateModes.Decompose(channels.Select((channel, c) => channel.Select(v => v / sizes[c]).ToArray()).ToArray(),
+        // Each series loses its mean and is divided by its standard deviation, so that its unit and its level do not matter: a
+        // large level would hide the oscillations of the other series in the weighted sums of all of them. A constant series is
+        // left out by a size of 0.
+        double[] sizes = channels.Select(channel => EmpiricalModes.Deviation(channel) is var d && d > 1e-15 * channel.Max(Math.Abs) ? d : 0.0).ToArray();
+        double[] levels = channels.Select(channel => channel.Sum(v => v / channel.Length)).ToArray();
+        (List<double[][]> modes, double[][] rest) = MultivariateModes.Decompose(
+            channels.Select((channel, c) => channel.Select(v => sizes[c] > 0.0 ? (v - levels[c]) / sizes[c] : 0.0).ToArray()).ToArray(),
             _options.Envelope, _options.MaxSiftingIterations, _options.MaxImf ?? int.MaxValue, _options.RangeThreshold ?? 0.001);
         double[][][] scaled = modes.Select(mode => mode.Select((channel, c) => channel.Select(v => v * sizes[c]).ToArray()).ToArray()).ToArray();
         MultivariateIntrinsicModeFunctions = scaled.Select(mode => Matrix<T>.FromColumns(mode.Select(ArimaEstimation.ToVector<T>).ToArray())).ToArray();
-        return (scaled.Select(mode => mode[0]).ToList(), rest[0].Select(v => v * sizes[0]).ToArray());
+        double[] trend = sizes[0] > 0.0 ? rest[0].Select(v => v * sizes[0] + levels[0]).ToArray() : series;
+        return (scaled.Select(mode => mode[0]).ToList(), trend);
     }
 }

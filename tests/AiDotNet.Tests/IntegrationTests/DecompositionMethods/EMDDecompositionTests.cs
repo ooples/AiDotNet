@@ -194,6 +194,41 @@ public class EMDDecompositionTests
         }
     }
 
+    [Theory]
+    [InlineData(null)]
+    [InlineData(0.0)]
+    public void The_complete_ensemble_finds_no_oscillation_in_a_steep_line(double? noiseWidth)
+    {
+        foreach (double[] y in new[] { Enumerable.Range(0, 30).Select(t => 0.5 * t), Enumerable.Range(0, 300).Select(t => (double)t) }.Select(v => v.ToArray()))
+        {
+            var decomposition = new EMDDecomposition<double>(new Vector<double>(y),
+                new EMDDecompositionOptions<double> { Algorithm = EMDAlgorithmType.CompleteEnsemble, NoiseWidth = noiseWidth, Seed = 1 });
+            Assert.Empty(decomposition.IntrinsicModeFunctions);
+            Assert.True(Gap(y, Part(decomposition, DecompositionComponentType.Trend)) < 1e-12 * y.Max());
+        }
+    }
+
+    [Theory]
+    [InlineData(1e200, 0.0)]
+    [InlineData(1e6, 1.0)]
+    public void The_level_of_another_series_hides_nothing(double level, double swing)
+    {
+        double[] y = Enumerable.Range(0, 41).Select(t => 5.0 + 2 * (t % 2)).ToArray();
+        EMDDecomposition<double> With(double offset) => new(new Vector<double>(y), new EMDDecompositionOptions<double>
+        {
+            Algorithm = EMDAlgorithmType.Multivariate,
+            MaxImf = 1,
+            MultivariateSeries = Matrix<double>.FromColumns(y.Select((_, t) => offset + swing * Math.Cos(2.0 * t)).ToArray()),
+        });
+
+        EMDDecomposition<double> near = With(0.0), far = With(level);
+        double[] mode = Assert.Single(far.IntrinsicModeFunctions).ToArray();
+        Assert.True(Gap(Assert.Single(near.IntrinsicModeFunctions).ToArray(), mode) < 1e-6);
+        double[] trend = Part(far, DecompositionComponentType.Trend);
+        Assert.InRange(trend.Average(), 5.5, 6.5);
+        Assert.True(Gap(y, trend.Zip(mode, (slow, fast) => slow + fast).ToArray()) < 1e-12);
+    }
+
     /// <remarks>
     /// Averaging an oscillation only over the copies that have it gives errors of 0.20 to 0.27, 0.78 to 1.22 and 0.16 to 0.22: one
     /// found in few copies then counts in full and is missing from the trend.
@@ -280,6 +315,10 @@ public class EMDDecompositionTests
             return Assert.ThrowsAny<ArgumentException>(() => new EMDDecomposition<double>(new Vector<double>(Enumerable.Range(0, n).Select(t => Math.Sin(t)).ToArray()), options)).Message;
         }
 
+        // A constant series needs no envelope, so only the check of the settings can notice an unknown one.
+        var constant = new Vector<double>(new[] { 4.0, 4.0, 4.0 });
+        Assert.Throws<ArgumentOutOfRangeException>(() => new EMDDecomposition<double>(constant, new EMDDecompositionOptions<double> { Algorithm = (EMDAlgorithmType)99 }));
+        Assert.Throws<ArgumentOutOfRangeException>(() => new EMDDecomposition<double>(constant, new EMDDecompositionOptions<double> { Envelope = (EMDEnvelopeType)99 }));
         Assert.Contains("At least 1 oscillation", Message(o => o.MaxImf = 0));
         Assert.Contains("At least 2 rounds", Message(o => o.MaxSiftingIterations = 1));
         Assert.Contains("At least 1 copy", Message(o => o.EnsembleSize = 0));

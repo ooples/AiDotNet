@@ -5,8 +5,8 @@ namespace AiDotNet.DecompositionMethods.TimeSeriesDecomposition;
 /// through the minima is taken away until an oscillation around zero is left.
 /// </summary>
 /// <remarks>
-/// The rules for the ends of the series and for stopping, and the two ensemble variants, are those of PyEMD 1.10
-/// (Dawid Laszuk, Apache License 2.0). The series must have a standard deviation of about 1, because some limits are absolute.
+/// The rules for the ends of the series and for stopping are those of PyEMD 1.10 (Dawid Laszuk, Apache License 2.0). So is the
+/// complete ensemble for a series with oscillations; <see cref="Ensemble"/> and a series without them follow the papers. The series must have a standard deviation of about 1, because some limits are absolute.
 /// </remarks>
 internal sealed class EmpiricalModes
 {
@@ -60,6 +60,12 @@ internal sealed class EmpiricalModes
     /// <summary>Colominas, Schlotthauer and Torres (2014): each oscillation is averaged before the next one is looked for.</summary>
     public (List<double[]> Modes, double[] Remainder) CompleteEnsemble(double[] series, double[][] noise, double width, double range, double power, int most)
     {
+        // What does not oscillate is the residue, not a mode, however many noisy copies of it do. Huang et al. (1998), section 5,
+        // stop "when the residue, rn, becomes a monotonic function from which no more IMF can be extracted"; Torres et al. (2011),
+        // section 2.2, when "the residue does not have at least two extrema". PyEMD applies this only after its first mode.
+        (int[] maxima, int[] minima) = Extrema(series);
+        if (maxima.Length + minima.Length < 2) return (new List<double[]>(), series);
+
         var noises = new List<double[]>[noise.Length];
         Parallel.For(0, noise.Length, trial =>
         {
