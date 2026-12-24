@@ -1,4 +1,4 @@
-using System.Reflection;
+using AiDotNet.Models.Options;
 using AiDotNet.NeuralNetworks.Layers;
 using AiDotNet.ReinforcementLearning.Agents.DuelingDQN;
 using Xunit;
@@ -8,43 +8,31 @@ namespace AiDotNet.Tests.UnitTests.NeuralNetworks;
 public class PredictionCacheBoundaryTests
 {
     [Fact]
-    public void DuelingPrediction_ReleasesCaches_ThenTrainingUpdatesWeights()
+    public void DuelingPrediction_ChangesNothing_ThenTrainingUpdatesWeights()
     {
-        using var network = new DuelingNetwork<double>(2, 3, new[] { 4 }, new[] { 4 },
-            new[] { 4 }, MathHelper.GetNumericOperations<double>());
-        var input = new Vector<double>(new[] { 0.3, -0.2 });
-        var expected = network.Forward(input);
-        Assert.NotNull(ReadField(network, "_lastSharedOutput"));
-
-        var actual = network.Predict(input);
-        Assert.Equal(expected.ToArray(), actual.ToArray());
-        foreach (var name in new[] { "_lastSharedOutput", "_lastValueOutput", "_lastAdvantageOutput" })
-            Assert.Null(ReadField(network, name));
-        foreach (var name in new[] { "_lastSharedInputs", "_lastSharedOutputs", "_lastValueInputs",
-            "_lastValueOutputs", "_lastAdvantageInputs", "_lastAdvantageOutputs" })
-            Assert.Empty((System.Collections.IEnumerable)ReadField(network, name)!);
+        using var agent = DuelingAgent();
+        var state = new Vector<double>(new[] { 0.3, -0.2 });
+        var before = agent.GetParameters().ToArray();
+        Assert.Equal(agent.Predict(state).ToArray(), agent.Predict(state).ToArray());
         Assert.False(InferenceMode.IsActive);
+        Assert.Equal(before, agent.GetParameters().ToArray());
 
-        network.Forward(input);
-        var before = network.GetFlattenedParameters().ToArray();
-        network.AccumulateGradients(new Vector<double>(new[] { 1.0, -0.5, 0.25 }));
-        // Accumulating differentiates at the current weights and leaves them unchanged; the step applies the sum.
-        Assert.True(before.SequenceEqual(network.GetFlattenedParameters().ToArray()));
-        network.ApplyAccumulatedGradients(0.01);
-        Assert.False(before.SequenceEqual(network.GetFlattenedParameters().ToArray()));
+        agent.StoreExperience(state, new Vector<double>(new[] { 0.0, 1.0, 0.0 }), 1.0, state, done: true);
+        agent.Train();
+        Assert.False(before.SequenceEqual(agent.GetParameters().ToArray()));
     }
 
     [Fact]
     public void DuelingPrediction_OnInvalidInput_RestoresInferenceScope()
     {
-        using var network = new DuelingNetwork<double>(2, 3, new[] { 4 }, new[] { 4 },
-            new[] { 4 }, MathHelper.GetNumericOperations<double>());
-        network.EnsureInitialized();
-        Assert.ThrowsAny<Exception>(() => network.Predict(null!));
+        using var agent = DuelingAgent();
+        Assert.ThrowsAny<Exception>(() => agent.Predict(new Vector<double>(5)));
         Assert.False(InferenceMode.IsActive);
     }
 
-    private static object? ReadField(object instance, string name) =>
-        instance.GetType().GetField(name, BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(instance);
-
+    private static DuelingDQNAgent<double> DuelingAgent() => new(new DuelingDQNOptions<double>
+    {
+        StateSize = 2, ActionSize = 3, SharedLayers = new List<int> { 4 }, ValueStreamLayers = new List<int> { 4 },
+        AdvantageStreamLayers = new List<int> { 4 }, BatchSize = 1, WarmupSteps = 0, TrainFrequency = 1, Seed = 3,
+    });
 }

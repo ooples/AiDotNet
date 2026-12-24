@@ -92,6 +92,10 @@ public partial class ARIMADetector<T> : AnomalyDetectorBase<T>
     // refused on load.
     private protected override int ScoringVersion => 1;
 
+    /// <inheritdoc/>
+    private protected override string? RetrainReason(int savedVersion) =>
+        "The coefficients came from a simplified estimate that the corrected score does not use.";
+
     /// <summary>
     /// Creates a new ARIMA anomaly detector.
     /// </summary>

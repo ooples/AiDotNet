@@ -140,7 +140,21 @@ public class InstanceSegmentationOptions<T>
     /// <summary>
     /// Confidence threshold for detection.
     /// </summary>
-    public T ConfidenceThreshold { get; set; } = NumOps.FromDouble(0.5);
+    /// <remarks>Left unset, Mask R-CNN uses torchvision's 0.05.</remarks>
+    public T ConfidenceThreshold
+    {
+        get => _confidenceThreshold;
+        set
+        {
+            _confidenceThreshold = value;
+            HasConfidenceThreshold = true;
+        }
+    }
+
+    private T _confidenceThreshold = NumOps.FromDouble(0.5);
+
+    /// <summary>Whether <see cref="ConfidenceThreshold"/> was set.</summary>
+    internal bool HasConfidenceThreshold { get; private set; }
 
     /// <summary>
     /// NMS threshold for suppression.
@@ -160,7 +174,31 @@ public class InstanceSegmentationOptions<T>
     /// <summary>
     /// Input image size [height, width].
     /// </summary>
-    public int[] InputSize { get; set; } = new[] { 640, 640 };
+    /// <remarks>
+    /// For Mask R-CNN the two values are the shortest and the longest side an image is resized to; left unset, they are
+    /// torchvision's 800 and 1333.
+    /// </remarks>
+    public int[] InputSize
+    {
+        get => _inputSize;
+        set
+        {
+            _inputSize = value;
+            _inputSizeSet = true;
+        }
+    }
+
+    private const int DefaultSide = 640;
+    private int[] _inputSize = { DefaultSide, DefaultSide };
+    private bool _inputSizeSet;
+
+    /// <summary>Whether the caller assigned <see cref="InputSize"/> or edited either dimension in place.</summary>
+    internal bool HasInputSize => _inputSizeSet || _inputSize[0] != DefaultSide || _inputSize[1] != DefaultSide;
+
+    // Json.NET's <property>Specified convention omits an unset override. Writing the getters' fallback
+    // values instead would select 640 × 640 and 0.5 over Mask R-CNN's published settings on reload.
+    private bool InputSizeSpecified => HasInputSize;
+    private bool ConfidenceThresholdSpecified => HasConfidenceThreshold;
 
     /// <summary>
     /// Whether to use pretrained weights.
@@ -178,9 +216,13 @@ public class InstanceSegmentationOptions<T>
     public T MaskThreshold { get; set; } = NumOps.FromDouble(0.5);
 
     /// <summary>
-    /// Seed for the training draws (RoI and anchor sampling), for reproducible training. Null draws
-    /// from a secure random source.
+    /// Gets or sets the seed for region and anchor sampling and the default seed for weight initialization.
     /// </summary>
+    /// <value>An integer (42 by default), or <see langword="null"/> for unseeded training draws.</value>
+    /// <remarks>
+    /// <para><b>For Beginners:</b> Reuse a seed to repeat the same sampling decisions. To start Mask R-CNN
+    /// with different weights while keeping the sampling seed, set the seed on <see cref="Rcnn"/>.</para>
+    /// </remarks>
     public int? RandomSeed { get; set; } = 42;
 
     /// <summary>
@@ -188,6 +230,18 @@ public class InstanceSegmentationOptions<T>
     /// models trained with the R-CNN objectives, such as Mask R-CNN. Null uses the published settings.
     /// </summary>
     public AiDotNet.ComputerVision.Detection.Losses.TwoStageDetectionLossOptions? TwoStageLoss { get; set; }
+
+    /// <summary>
+    /// Gets or sets proposal, anchor and initialization settings for Mask R-CNN.
+    /// </summary>
+    /// <value>Overrides for Mask R-CNN, or <see langword="null"/> for its published defaults.</value>
+    /// <remarks>
+    /// <para><b>For Beginners:</b> The seed here takes precedence over <see cref="RandomSeed"/> for weight
+    /// initialization only. Other instance segmenters reject these settings.</para>
+    /// </remarks>
+    public AiDotNet.Models.Options.RcnnOptions? Rcnn { get; set; }
+
+    internal int? InitializationSeed => Rcnn?.Seed ?? RandomSeed;
 }
 
 /// <summary>
@@ -218,6 +272,8 @@ public abstract partial class InstanceSegmenterBase<T> : ModelBase<T, Tensor<T>,
     // Engine and NumOps are inherited from ModelBase, which also gives every instance segmenter the
     // shared parameter surface (count, flat vector, chunks, serialization, cloning) and the tape-based
     // training step. As a plain class this base had none of it, so no instance segmenter could train.
+    // Match the constructor parameter in the result facade's JSON so the right heads exist before loading weights.
+    [Newtonsoft.Json.JsonProperty]
     protected readonly InstanceSegmentationOptions<T> Options;
 
     /// <summary>
@@ -231,14 +287,31 @@ public abstract partial class InstanceSegmenterBase<T> : ModelBase<T, Tensor<T>,
     protected InstanceSegmenterBase(InstanceSegmentationOptions<T> options)
     {
         Options = options ?? throw new ArgumentNullException(nameof(options));
+        if (options.Rcnn is not null && !SupportsRcnnOptions)
+            throw new NotSupportedException($"{GetType().Name} does not read InstanceSegmentationOptions.Rcnn; leave it null.");
         // Arm the per-layer initialization seed scope before the derived constructor builds any layer
         // (the same root-model contract ObjectDetectorBase, TextDetectorBase and OCRBase follow). Every
         // layer, the BackboneLayerShims adapters' inner layers, and the necks and heads that draw from
         // the scope then take a deterministic seed, so two models built from equal options start from
         // equal weights (#2201). A null seed leaves the scope unarmed unless AmbientFallbackSeed is set.
-        AiDotNet.NeuralNetworks.Layers.LayerInitializationSeedScope.ResetForModelConstruction(Options.RandomSeed);
+        AiDotNet.NeuralNetworks.Layers.LayerInitializationSeedScope.ResetForModelConstruction(Options.InitializationSeed);
         AiDotNet.NeuralNetworks.Layers.LayerInitializationSeedScope.OfferSeedToNestedBackbone();
     }
+
+    /// <summary>Whether the model reads <see cref="InstanceSegmentationOptions{T}.Rcnn"/>.</summary>
+    private protected virtual bool SupportsRcnnOptions => false;
+
+    /// <summary>The trainable tensors a training step leaves as they are. None by default.</summary>
+    internal virtual IEnumerable<Tensor<T>> FrozenTensors() => Array.Empty<Tensor<T>>();
+
+    /// <summary>The model's own training optimizer. Null, the default, is plain SGD at <see cref="TrainingLearningRate"/>.</summary>
+    private protected virtual IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? CreateTrainingOptimizer() => null;
+
+    // Kept for the life of the model, so its momentum carries from step to step; a rebuilt copy starts fresh.
+    [AiDotNet.Attributes.Scratch]
+    private IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? _trainingOptimizer;
+
+    private IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? TrainingOptimizer => _trainingOptimizer ??= CreateTrainingOptimizer();
 
     [AiDotNet.Attributes.Scratch]
     private protected bool IsTrainingMode;
@@ -310,7 +383,8 @@ public abstract partial class InstanceSegmenterBase<T> : ModelBase<T, Tensor<T>,
                         x, Forward, DataOutputIndices, expectedOutput, out predictionCount)
                     : CvTensorOps<T>.ConcatenateTrainableOutputs(
                         Forward(x), DataOutputIndices, expectedOutput, out predictionCount),
-                (predicted, target) => CvTensorOps<T>.MeanSquaredErrorOverPredictions(predicted, target, predictionCount)));
+                (predicted, target) => CvTensorOps<T>.MeanSquaredErrorOverPredictions(predicted, target, predictionCount),
+                TrainingOptimizer));
         }
         finally
         {
@@ -333,7 +407,7 @@ public abstract partial class InstanceSegmenterBase<T> : ModelBase<T, Tensor<T>,
         try
         {
             RecordTrainingLoss(TensorModelTrainer<T>.StepWithTargets(
-                this, input, targets, NumOps.FromDouble(TrainingLearningRate), forward, loss));
+                this, input, targets, NumOps.FromDouble(TrainingLearningRate), forward, loss, TrainingOptimizer));
         }
         finally
         {

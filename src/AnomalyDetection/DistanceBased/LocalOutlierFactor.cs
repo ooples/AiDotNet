@@ -32,11 +32,15 @@ namespace AiDotNet.AnomalyDetection.DistanceBased;
 /// <para>
 /// <b>Industry Standard Defaults:</b>
 /// - Number of neighbors (k): 20 (good balance between local and global detection)
-/// - Contamination: 0.1 (10%)
+/// - Contamination: none, so the method's own cut-off labels the rows
 /// </para>
 /// <para>
 /// Reference: Breunig, M. M., Kriegel, H. P., Ng, R. T., and Sander, J. (2000).
 /// "LOF: Identifying Density-Based Local Outliers." ACM SIGMOD Record.
+/// </para>
+/// <para>
+/// <b>Saved files contain the training rows:</b> new rows are compared with them, so the detector cannot score without
+/// them. Do not share a saved detector when its training data is private.
 /// </para>
 /// </remarks>
 [ModelDomain(ModelDomain.MachineLearning)]
@@ -47,20 +51,62 @@ namespace AiDotNet.AnomalyDetection.DistanceBased;
 [ResearchPaper("LOF: Identifying Density-Based Local Outliers", "https://doi.org/10.1145/335191.335388", Year = 2000, Authors = "Markus M. Breunig, Hans-Peter Kriegel, Raymond T. Ng, Joerg Sander")]
 public partial class LocalOutlierFactor<T> : AnomalyDetectorBase<T>
 {
+    private protected override bool HasOwnThreshold => true;
+
+    // scikit-learn's contamination='auto': offset_ = -1.5.
+    private protected override double OwnThreshold => 1.5;
+
     // Not readonly: an ensemble builds this detector in Fit, so a fresh instance must learn its configuration from the saved state.
     private int _numNeighbors;
+    private DistanceMetricType _metric;
     [Buffer]
     private Matrix<T>? _trainingData;
+    // Distance from every training row to its k-th nearest other training row
     [Buffer]
-    private Vector<T>[]? _kDistances;
-    private int[][]? _neighborIndices;
+    private Vector<T>? _neighborhoodRadii;
     [Buffer]
     private Vector<T>? _lrd;
+
+    // scikit-learn's guard in the reachability density: it keeps the density of a point with k exact duplicates finite.
+    private const double DensityGuard = 1e-10;
+    // 0 for a file of version 0, which had no guard
+    private double _densityGuard = DensityGuard;
+    // The distances to the k nearest rows in a file of version 0, null otherwise
+    private Vector<T>[]? _kDistances;
+
+    // Version 1: the density guard replaced an unbounded density for duplicated rows, so older thresholds do not apply.
+    private protected override int ScoringVersion => 1;
+
+    private protected override bool ReadsOldFilesByName => true;
+
+    /// <inheritdoc/>
+    private protected override bool CanLoad(int savedVersion) => true;
+
+    /// <inheritdoc/>
+    /// <remarks>The factor is the same but for the guard, which these files are scored without.</remarks>
+    private protected override void AdoptOldFile(int savedVersion)
+    {
+        var saved = _kDistances;
+        if (saved is not { Length: > 0 } || saved[0] is not { Length: > 0 })
+            throw new System.IO.InvalidDataException("LocalOutlierFactor: the file has no neighbour distances.");
+        int neighbors = saved[0].Length;
+        if (saved.Any(row => row is null || row.Length != neighbors))
+            throw new System.IO.InvalidDataException("LocalOutlierFactor: the rows have inconsistent neighbour counts.");
+        _numNeighbors = neighbors;
+        _neighborhoodRadii = new Vector<T>(saved.Select(row => row.AsSpan()[neighbors - 1]).ToArray());
+        _kDistances = null;
+        _densityGuard = 0.0;
+        _metric = DistanceMetricType.Euclidean;
+        AllowForRounding();
+    }
 
     /// <summary>
     /// Gets the number of neighbors used for LOF computation.
     /// </summary>
     public int NumNeighbors => _numNeighbors;
+
+    /// <summary>Gets the distance between rows.</summary>
+    public DistanceMetricType Metric => _metric;
 
     /// <summary>
     /// Creates a new Local Outlier Factor detector.
@@ -72,11 +118,13 @@ public partial class LocalOutlierFactor<T> : AnomalyDetectorBase<T>
     /// Common values: 5-50 depending on use case.
     /// </param>
     /// <param name="contamination">
-    /// The expected proportion of anomalies in the data. Default is 0.1 (10%).
-    /// Used to set the decision threshold after fitting.
+    /// The share of training rows to flag. Null (the default) flags by LOF above 1.5, scikit-learn's 'auto', instead.
     /// </param>
     /// <param name="randomSeed">
     /// Random seed for reproducibility. Default is 42.
+    /// </param>
+    /// <param name="metric">
+    /// The distance between rows. Default is Euclidean. Mahalanobis uses the covariance of the training rows.
     /// </param>
     /// <remarks>
     /// <para>
@@ -91,8 +139,9 @@ public partial class LocalOutlierFactor<T> : AnomalyDetectorBase<T>
     /// </exception>
     public LocalOutlierFactor(
         int numNeighbors = 20,
-        double contamination = 0.1,
-        int randomSeed = 42)
+        double? contamination = null,
+        int randomSeed = 42,
+        DistanceMetricType metric = DistanceMetricType.Euclidean)
         : base(contamination, randomSeed)
     {
         if (numNeighbors < 1)
@@ -101,7 +150,13 @@ public partial class LocalOutlierFactor<T> : AnomalyDetectorBase<T>
                 "Number of neighbors must be at least 1. Recommended value is 20.");
         }
 
+        if (!Enum.IsDefined(typeof(DistanceMetricType), metric))
+        {
+            throw new ArgumentOutOfRangeException(nameof(metric), "Unknown distance metric.");
+        }
+
         _numNeighbors = numNeighbors;
+        _metric = metric;
     }
 
     /// <inheritdoc/>
@@ -109,93 +164,78 @@ public partial class LocalOutlierFactor<T> : AnomalyDetectorBase<T>
     {
         ValidateInput(X);
 
-        if (X.Rows <= _numNeighbors)
+        int n = X.Rows;
+        if (n < 2)
         {
             throw new ArgumentException(
-                $"Number of samples ({X.Rows}) must be greater than number of neighbors ({_numNeighbors}).",
+                "Local Outlier Factor needs at least 2 samples: with one there is no neighbour to compare with.",
                 nameof(X));
         }
 
-        _trainingData = X;
-        int n = X.Rows;
-        int k = _numNeighbors;
+        _densityGuard = DensityGuard;
+        int k = NeighborCount(n);
+        var distances = AnomalyTensorOps.NearestNeighbors(X, X, k, true, _metric, out var neighbors);
+        var kDistances = Engine.TensorSliceAxis(distances, 1, k - 1);
+        var lrd = ReachabilityDensity(distances, neighbors, kDistances);
 
-        // Find k-nearest neighbors and k-distances for each point
-        var data = AnomalyTensorOps.ToTensor(X);
-        var distances = AnomalyTensorOps.NearestNeighbors(data, data, k, true, out var neighbors);
-        _neighborIndices = AnomalyTensorOps.ToJagged(neighbors);
-        _kDistances = AnomalyTensorOps.RowVectors(distances);
+        // Each training row is scored on its neighbourhood without itself (scikit-learn's negative_outlier_factor_)
+        var trainingScores = OutlierFactor(lrd, neighbors, lrd);
 
-        // Compute Local Reachability Density (LRD) for each training point
-        _lrd = ComputeLRD(distances, neighbors, Engine.TensorSliceAxis(distances, 1, k - 1)).ToVector();
-
-        // Calculate LOF scores for training data to set threshold
-        var trainingScores = ScoreAnomaliesInternal(X, true);
+        // A copy: changing the caller's matrix afterwards must not change the fitted model
+        _trainingData = X.Clone();
+        _neighborhoodRadii = kDistances.ToVector();
+        _lrd = lrd.ToVector();
         SetThresholdFromContamination(trainingScores);
-
         _isFitted = true;
     }
 
     /// <inheritdoc/>
+    /// <remarks>
+    /// Every row is scored as new data, so a training row passed back in counts itself among its neighbours, as in
+    /// scikit-learn's <c>score_samples</c> with <c>novelty=True</c>.
+    /// </remarks>
     public override Vector<T> ScoreAnomalies(Matrix<T> X)
     {
         EnsureFitted();
-        return ScoreAnomaliesInternal(X, false);
-    }
-
-    private Vector<T> ScoreAnomaliesInternal(Matrix<T> X, bool isTrainingData)
-    {
         ValidateInput(X);
 
-        var kDistances = _kDistances;
-        var neighborIndices = _neighborIndices;
-        var lrd = _lrd;
-        var trainingData = _trainingData;
-        if (kDistances == null || neighborIndices == null || lrd == null || trainingData == null)
+        var kDistances = _neighborhoodRadii ?? throw new InvalidOperationException("Model not properly fitted.");
+        var lrd = _lrd ?? throw new InvalidOperationException("Model not properly fitted.");
+        var trainingData = _trainingData ?? throw new InvalidOperationException("Model not properly fitted.");
+        if (X.Columns != trainingData.Columns)
         {
-            throw new InvalidOperationException("Model not properly fitted.");
+            throw new ArgumentException(
+                $"Input has {X.Columns} features, but model was fitted with {trainingData.Columns} features.",
+                nameof(X));
         }
 
-        var engine = Engine;
-        int k = _numNeighbors;
-        var lrdTensor = lrd.AsTensor();
-
-        // Use precomputed neighbourhoods for training data, otherwise find them in the training data
-        Tensor<T> pointLrd;
-        Tensor<int> neighbors;
-        if (isTrainingData)
-        {
-            neighbors = AnomalyTensorOps.FromJagged(neighborIndices, k);
-            pointLrd = lrdTensor;
-        }
-        else
-        {
-            var distances = AnomalyTensorOps.NearestNeighbors(
-                AnomalyTensorOps.ToTensor(X), AnomalyTensorOps.ToTensor(trainingData), k, false, out neighbors);
-            var trainingKDistances = engine.TensorSliceAxis(AnomalyTensorOps.StackRows(kDistances), 1, k - 1);
-            pointLrd = ComputeLRD(distances, neighbors, trainingKDistances);
-        }
-
-        // LOF = average of lrd(neighbor) / lrd(point); the ratios count only when lrd(point) > 0.
-        // LOF > 1 indicates anomaly, higher = more anomalous
-        var ratios = AnomalyTensorOps.DivideColumn(AnomalyTensorOps.GatherByIndex(lrdTensor, neighbors), pointLrd);
-        var lofSum = engine.TensorWhere(
-            engine.TensorGreaterThan(pointLrd, NumOps.Zero),
-            engine.ReduceSum(ratios, new[] { 1 }, false),
-            Tensor<T>.CreateZeros(new[] { X.Rows }));
-        return engine.TensorDivideScalar(lofSum, NumOps.FromDouble(k)).ToVector();
+        var distances = AnomalyTensorOps.NearestNeighbors(X, trainingData, NeighborCount(trainingData.Rows), false,
+            _metric, out var neighbors);
+        return OutlierFactor(ReachabilityDensity(distances, neighbors, kDistances.AsTensor()), neighbors, lrd.AsTensor());
     }
 
-    // Local reachability density of points from their k neighbour distances ([m, k]) and indices:
-    // k / sum_j max(k-distance(neighbor_j), d(point, neighbor_j)), or MaxValue when that sum is 0.
-    private Tensor<T> ComputeLRD(Tensor<T> distances, Tensor<int> neighbors, Tensor<T> referenceKDistances)
+    // scikit-learn: n_neighbors_ = max(1, min(n_neighbors, n_samples - 1))
+    private int NeighborCount(int trainingRows) => Math.Max(1, Math.Min(_numNeighbors, trainingRows - 1));
+
+    // LOF: the mean of lrd(neighbour) / lrd(point); about 1 for an inlier, larger for an anomaly.
+    private Vector<T> OutlierFactor(Tensor<T> pointDensity, Tensor<int> neighbors, Tensor<T> trainingDensity)
     {
         var engine = Engine;
-        int m = distances.Shape[0];
-        var reachDist = engine.TensorMax(AnomalyTensorOps.GatherByIndex(referenceKDistances, neighbors), distances);
-        var reachabilitySum = engine.ReduceSum(reachDist, new[] { 1 }, false);
-        var lrd = engine.TensorDivide(
-            engine.Fill(m, NumOps.FromDouble(_numNeighbors)).AsTensor(), reachabilitySum);
-        return engine.TensorWhere(engine.TensorGreaterThan(reachabilitySum, NumOps.Zero), lrd, engine.Fill(m, NumOps.MaxValue).AsTensor());
+        var ratios = AnomalyTensorOps.DivideColumn(
+            AnomalyTensorOps.GatherByIndex(trainingDensity, neighbors), pointDensity);
+        return engine.TensorDivideScalar(
+            engine.ReduceSum(ratios, new[] { 1 }, false), NumOps.FromDouble(neighbors.Shape[1])).ToVector();
+    }
+
+    // Local reachability density 1 / (mean over the neighbours of max(k-distance(neighbour), distance) + guard).
+    private Tensor<T> ReachabilityDensity(Tensor<T> distances, Tensor<int> neighbors, Tensor<T> trainingKDistances)
+    {
+        var engine = Engine;
+        var reach = engine.TensorMax(AnomalyTensorOps.GatherByIndex(trainingKDistances, neighbors), distances);
+        var mean = engine.TensorDivideScalar(
+            engine.ReduceSum(reach, new[] { 1 }, false), NumOps.FromDouble(distances.Shape[1]));
+        return _densityGuard > 0.0
+            ? engine.TensorReciprocal(engine.TensorAddScalar(mean, NumericTolerance.Of<T>(_densityGuard)))
+            : engine.TensorMin(engine.TensorReciprocal(mean), NumOps.MaxValue);
     }
 }
