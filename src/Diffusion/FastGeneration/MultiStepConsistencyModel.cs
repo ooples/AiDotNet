@@ -31,7 +31,7 @@ namespace AiDotNet.Diffusion.FastGeneration;
 /// might do a rough sketch first, then add details in subsequent passes.
 /// </para>
 /// <para>
-/// Reference: Based on Consistency Models (Song et al., 2023) with multi-step extensions
+/// Reference: Multistep Consistency Models (Heek et al., 2024)
 /// </para>
 /// </remarks>
 /// <example>
