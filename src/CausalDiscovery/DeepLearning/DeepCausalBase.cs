@@ -75,6 +75,7 @@ public abstract class DeepCausalBase<T> : CausalDiscoveryBase<T>
     /// </summary>
     protected void ApplyDeepOptions(Models.Options.CausalDiscoveryOptions? options)
     {
+        RejectForeignOptions(options);
         if (options == null) return;
         if (options.MaxIterations.HasValue) MaxEpochs = options.MaxIterations.Value;
         if (options.MaxEpochs.HasValue) MaxEpochs = options.MaxEpochs.Value;

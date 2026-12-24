@@ -41,6 +41,7 @@ public abstract class BayesianCausalBase<T> : CausalDiscoveryBase<T>
     /// </summary>
     protected void ApplyBayesianOptions(Models.Options.CausalDiscoveryOptions? options)
     {
+        RejectForeignOptions(options);
         if (options == null) return;
         if (options.MaxIterations.HasValue) NumSamples = options.MaxIterations.Value;
         if (options.Seed.HasValue) Seed = options.Seed.Value;

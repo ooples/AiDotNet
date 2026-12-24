@@ -133,12 +133,12 @@ public class CPCAlgorithm<T> : ConstraintBasedBase<T>
         ApplyMeekRules(adj, oriented, d);
 
         // Build weighted adjacency matrix
-        // Oriented i→j or unoriented edges keep |corr|; j→i edges are skipped.
+        // Oriented i→j or unoriented edges are kept; j→i edges are skipped.
         var edgeMask = new bool[d * d];
         for (int i = 0; i < d; i++)
             for (int j = 0; j < d; j++)
                 edgeMask[i * d + j] = adj[i, j] && (oriented[i, j] || !oriented[j, i]);
-        var W = ApplyEdgeMask(edgeMask, ComputeAbsoluteCorrelationMatrix(data));
+        var W = WeighEdges(data, edgeMask);
 
         return W;
     }

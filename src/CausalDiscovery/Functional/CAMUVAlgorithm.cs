@@ -103,6 +103,7 @@ public class CAMUVAlgorithm<T> : FunctionalBase<T>
 
     public CAMUVAlgorithm(CausalDiscoveryOptions? options = null)
     {
+        RejectForeignOptions(options);
         if (options?.EdgeThreshold.HasValue == true)
             _threshold = Math.Max(0, options.EdgeThreshold.Value);
         if (options?.SignificanceLevel is double alpha)
