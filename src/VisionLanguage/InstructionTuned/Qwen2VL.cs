@@ -106,8 +106,8 @@ public partial class Qwen2VL<T> : VisualChatModelBase<T>, IVisualEncoder<T>
         base.EmbeddingDim = _options.DecoderDim;
         _optimizer = optimizer ?? new AdamWOptimizer<T, Tensor<T>, Tensor<T>>(this, new AdamWOptimizerOptions<T, Tensor<T>, Tensor<T>>
         {
-            InitialLearningRate = _options.LearningRate,
-            WeightDecay = _options.WeightDecay,
+            InitialLearningRate = PaperOptimizerFactory.LearningRateFor(this, _options),
+            WeightDecay = PaperOptimizerFactory.WeightDecayFor(this, _options),
         });
         InitializeLayers();
     }
@@ -244,8 +244,9 @@ public partial class Qwen2VL<T> : VisualChatModelBase<T>, IVisualEncoder<T>
         Positive(options.SpatialMergeSize, nameof(options.SpatialMergeSize));
         Positive(options.MinPixels, nameof(options.MinPixels));
         Positive(options.RoPETheta, nameof(options.RoPETheta));
-        Positive(options.LearningRate, nameof(options.LearningRate));
-        if (!(options.WeightDecay >= 0) || double.IsInfinity(options.WeightDecay))
+        // Null uses the paper's value.
+        if (options.LearningRate is { } rate) Positive(rate, nameof(options.LearningRate));
+        if (options.WeightDecay is { } decay && (!(decay >= 0) || double.IsInfinity(decay)))
             throw new ArgumentOutOfRangeException(nameof(options.WeightDecay), options.WeightDecay, "WeightDecay must not be negative.");
         if (!(options.DropoutRate >= 0 && options.DropoutRate < 1))
             throw new ArgumentOutOfRangeException(nameof(options.DropoutRate), options.DropoutRate, "DropoutRate must be at least 0 and below 1.");
