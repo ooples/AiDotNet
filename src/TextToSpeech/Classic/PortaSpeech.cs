@@ -255,7 +255,11 @@ public partial class PortaSpeech<T> : TtsModelBase<T>, IAcousticModel<T>
         if (symbols.Length != _options.VocabSize)
             throw new InvalidOperationException($"PortaSpeech needs to know where words end, but PortaSpeechOptions.VocabSize is {_options.VocabSize} and "
                 + $"the published symbol table has {symbols.Length} symbols, so the ids of spaces and punctuation are unknown. Set TextSymbols to the "
-                + "symbols the model was trained on, in the order of their ids; for training, WordLengths in the sample is enough.");
+                + $"{_options.VocabSize} symbols the model was trained on, in the order of their ids, in the options you build the model with or, after "
+                + "loading a file, with ((PortaSpeechOptions)model.GetOptions()).TextSymbols = symbols. A model that release 0.236 or older trained on "
+                + "character codes ended words at the space only. This table does the same: Enumerable.Range(0, "
+                + $"{_options.VocabSize}).Select(id => id == {' ' % Math.Max(1, _options.VocabSize)} ? \" \" : \"c\" + id).ToArray(). "
+                + "To train, WordLengths in the sample is enough.");
         var isSeparator = ids.Select(id => id >= 0 && id < symbols.Length && FrontEnd.NatSpeechFrontEnd.IsSilence(symbols[id])).ToArray();
         var words = new List<int>();
         int run = 0;

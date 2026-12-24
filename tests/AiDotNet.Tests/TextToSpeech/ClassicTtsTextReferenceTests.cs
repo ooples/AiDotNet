@@ -153,6 +153,22 @@ public sealed class ClassicTtsTextReferenceTests
         Assert.Contains("TextSymbols", error.Message);
         Assert.Contains("40", error.Message);
         Assert.Equal(new[] { 3, 1 }, unknown.ResolveWords(tokens, new[] { 3, 1 }));
+
+        // A model of character codes: the table the error names can be set on a loaded model.
+        string path = Path.Combine(Path.GetTempPath(), $"aidn-{Guid.NewGuid():N}.bin");
+        using var saved = Create(null, 256);
+        using var loaded = Create(null, 256);
+        try
+        {
+            saved.SaveModel(path);
+            loaded.LoadModel(path);
+        }
+        finally { File.Delete(path); }
+        var codes = new Tensor<double>("ab c.d".Select(c => (double)c).ToArray(), new[] { 6 });
+        Assert.Throws<InvalidOperationException>(() => loaded.Predict(codes));
+        Assert.IsType<PortaSpeechOptions>(loaded.GetOptions()).TextSymbols = Enumerable.Range(0, 256).Select(id => id == 32 ? " " : "c" + id).ToArray();
+        Assert.Equal(new[] { 2, 1, 3 }, loaded.ResolveWords(codes, null));
+        Assert.Equal(8, loaded.Predict(codes).Shape[1]);
     }
 
     [Fact]
