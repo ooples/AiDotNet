@@ -54,6 +54,26 @@ public class Emotion2VecPaperTests
             Assert.Equal(new[] { 1.5, 2.0 }, model.Clip(gradient).ToArray());
     }
 
+    /// <summary>The optimizer the model builds for itself does not clip either; one that the caller hands over keeps its setting.</summary>
+    [Fact]
+    public void DefaultOptimizer_DoesNotClip()
+    {
+        static bool Clips(Emotion2Vec<double> model)
+        {
+            var field = typeof(Emotion2Vec<double>).GetField("_optimizer",
+                System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+            var optimizer = Assert.IsAssignableFrom<IGradientBasedOptimizer<double, Tensor<double>, Tensor<double>>>(field?.GetValue(model));
+            return Assert.IsAssignableFrom<GradientBasedOptimizerOptions<double, Tensor<double>, Tensor<double>>>(optimizer.GetOptions())
+                .EnableGradientClipping;
+        }
+
+        using var own = Create();
+        Assert.False(Clips(own));
+        using var given = Create(new AdamWOptimizer<double, Tensor<double>, Tensor<double>>(null,
+            new AdamWOptimizerOptions<double, Tensor<double>, Tensor<double>> { EnableGradientClipping = true }));
+        Assert.True(Clips(given));
+    }
+
     private static Tensor<double> Clips(int batch = 2)
     {
         var x = new Tensor<double>(new[] { batch, 128 });
