@@ -155,21 +155,23 @@ public class FusedSpecMatchesEagerBehaviourTests
     }
 
     /// <summary>
-    /// Momentum adapting during training cannot be baked into a plan built once, so an adaptive
-    /// instance must decline.
+    /// An adaptive instance fuses with the momentum in force now; the running plan takes over each later value
+    /// (FacadeModelOwnStepTests compares the trained parameters with the eager and flat paths).
     /// </summary>
     [Fact]
-    public void Momentum_WithAdaptiveMomentum_DeclinesFusion()
+    public void Momentum_WithAdaptiveMomentum_FusesWithTheCurrentMomentum()
     {
         var options = new MomentumOptimizerOptions<double, Matrix<double>, Vector<double>>
         {
+            InitialMomentum = 0.8,
             UseAdaptiveMomentum = true,
             UseAdaptiveLearningRate = false,
         };
         var optimizer = new MomentumOptimizer<double, Matrix<double>, Vector<double>>(null, options);
 
-        Assert.False(TryGetConfig(optimizer, out _),
-            "MomentumOptimizer fused despite adapting its momentum, which the plan bakes in at build time.");
+        Assert.True(TryGetConfig(optimizer, out var config));
+        Assert.Equal(Tensors.Engines.Compilation.OptimizerType.SGDMomentum, config.Type);
+        Assert.Equal(0.8, config.Beta1, 6);
     }
 
     // ── CoordinateDescent → SGDMomentum ──────────────────────────────────────
@@ -271,24 +273,16 @@ public class FusedSpecMatchesEagerBehaviourTests
     }
 
     /// <summary>
-    /// Momentum stores <c>lr_t * grad</c> in its velocity while the classical kernel stores the raw gradient and
-    /// applies the rate at the parameter write, so a moving rate separates the two. Under a schedule the spec selects
-    /// the kernel's learning-rate-in-velocity form instead of declining (see FusedScheduledMomentumParityTests for the
-    /// trajectory parity).
+    /// The compiled plan runs the velocity form the eager step runs, whether or not the rate changes: the two hand the
+    /// velocity to each other, so it must mean the same thing in both (see FusedScheduledMomentumParityTests for the
+    /// trajectories).
     /// </summary>
-    /// <remarks>
-    /// <para>
-    /// Constant lr makes the two identical because it factors out of the whole recurrence, so a constant-rate spec
-    /// keeps the classical kernel. Under a schedule the classical kernel would re-scale the ENTIRE accumulated history
-    /// by the current rate, while the eager path keeps each gradient at the rate that was in force when it arrived.
-    /// </para>
-    /// <para>
-    /// NAG is unaffected: its eager step already stores the unscaled gradient
-    /// (<c>v = mu*v + g; p -= lr*(g + mu*v)</c>), which is the classical kernel's convention exactly.
-    /// </para>
-    /// </remarks>
-    [Fact]
-    public void Momentum_OnANonConstantSchedule_FusesWithTheLearningRateInTheVelocity()
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public void Momentum_FusesWithTheVelocityFormOfItsOptions(bool velocityIncludesLearningRate, bool scheduled)
     {
         var optimizer = new MomentumOptimizer<double, Matrix<double>, Vector<double>>(
             null,
@@ -297,25 +291,15 @@ public class FusedSpecMatchesEagerBehaviourTests
                 InitialLearningRate = 0.05,
                 UseAdaptiveLearningRate = false,
                 UseAdaptiveMomentum = false,
-                LearningRateScheduler = new AiDotNet.LearningRateSchedulers.ExponentialLRScheduler(0.05, 0.95),
+                VelocityIncludesLearningRate = velocityIncludesLearningRate,
+                LearningRateScheduler = scheduled
+                    ? new AiDotNet.LearningRateSchedulers.ExponentialLRScheduler(0.05, 0.95)
+                    : null,
             });
 
-        Assert.True(TryGetConfig(optimizer, out var scheduled));
-        Assert.Equal(Tensors.Engines.Compilation.OptimizerType.SGDMomentum, scheduled.Type);
-        Assert.True(scheduled.Extras is { VelocityIncludesLearningRate: true },
-            "a scheduled momentum spec must select the learning-rate-in-velocity kernel form.");
-
-        var constant = new MomentumOptimizer<double, Matrix<double>, Vector<double>>(
-            null,
-            new MomentumOptimizerOptions<double, Matrix<double>, Vector<double>>
-            {
-                InitialLearningRate = 0.05,
-                UseAdaptiveLearningRate = false,
-                UseAdaptiveMomentum = false,
-            });
-        Assert.True(TryGetConfig(constant, out var config));
+        Assert.True(TryGetConfig(optimizer, out var config));
         Assert.Equal(Tensors.Engines.Compilation.OptimizerType.SGDMomentum, config.Type);
-        Assert.False(config.Extras is { VelocityIncludesLearningRate: true });
+        Assert.Equal(velocityIncludesLearningRate, config.Extras is { VelocityIncludesLearningRate: true });
     }
 
     // ── NesterovAcceleratedGradient → SGDMomentum + Nesterov ─────────────────

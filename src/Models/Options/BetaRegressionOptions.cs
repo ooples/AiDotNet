@@ -1,3 +1,5 @@
+using AiDotNet.Attributes;
+
 namespace AiDotNet.Models.Options;
 
 /// <summary>
@@ -25,7 +27,7 @@ namespace AiDotNet.Models.Options;
 /// - Handles skewed proportions well
 /// </para>
 /// </remarks>
-public class BetaRegressionOptions
+public class BetaRegressionOptions : ModelOptions
 {
     /// <summary>
     /// Gets or sets the maximum number of iterations for optimization.
@@ -54,6 +56,7 @@ public class BetaRegressionOptions
     /// Otherwise, keep it false for simpler models.
     /// </para>
     /// </remarks>
+    [PaperDefault(false, Source = "Ferrari and Cribari-Neto 2004, Sec. 2: one precision parameter phi for all observations")]
     public bool ModelVariablePrecision { get; set; }
 
     /// <summary>
@@ -64,6 +67,7 @@ public class BetaRegressionOptions
     /// The link function transforms the bounded (0,1) response to the unbounded
     /// real line for linear modeling.
     /// </remarks>
+    [PaperDefault(BetaLinkFunction.Logit, Source = "Ferrari and Cribari-Neto 2004, Sec. 2: the logit link")]
     public BetaLinkFunction LinkFunction { get; set; } = BetaLinkFunction.Logit;
 
     /// <summary>
@@ -73,21 +77,58 @@ public class BetaRegressionOptions
     public double LearningRate { get; set; } = 0.5;
 
     /// <summary>
-    /// Gets or sets whether to use regularization.
+    /// Gets or sets the L1 penalty on the coefficients of the mean model: large enough, it sets coefficients to exactly 0.
     /// </summary>
-    /// <value>Default is false, as in statsmodels and R's betareg.</value>
-    public bool UseRegularization { get; set; }
+    /// <value>Default is 0. Negative, NaN and infinite values are refused at training.</value>
+    /// <remarks>
+    /// <para>The fit minimizes the negative log-likelihood + w * (L1 * sum|b| + L2 / 2 * sum b^2), without the intercept. w is
+    /// the mean Fisher weight of the rows at the solution, so a strength is relative to one average row and does not
+    /// depend on how precise the data are.</para>
+    /// <para><b>For Beginners:</b> Raise this to make the model ignore features that help little. Put the features on
+    /// similar scales first, because the penalty compares the sizes of their coefficients.</para>
+    /// </remarks>
+    public double L1Regularization { get; set; }
 
     /// <summary>
-    /// Gets or sets the regularization strength.
+    /// Gets or sets the L2 penalty on the coefficients of the mean model, which shrinks them all towards 0.
     /// </summary>
-    /// <value>Default is 0.01.</value>
-    public double RegularizationStrength { get; set; } = 0.01;
+    /// <value>Default is 0 for plain maximum likelihood. Negative, NaN and infinite values are refused at
+    /// training.</value>
+    /// <remarks>
+    /// <para>The fit minimizes the negative log-likelihood + w * (L1 * sum|b| + L2 / 2 * sum b^2), without the intercept. w is
+    /// the mean Fisher weight of the rows at the solution, so a strength is relative to one average row and does not
+    /// depend on how precise the data are.</para>
+    /// <para><b>For Beginners:</b> Raise this if the model fits the training data much better than new data.</para>
+    /// </remarks>
+    public double L2Regularization { get; set; }
 
     /// <summary>
-    /// Gets or sets the random seed for reproducibility.
+    /// Gets or sets the L1 penalty on the coefficients of the precision model: large enough, it sets coefficients to exactly 0.
     /// </summary>
-    public int? Seed { get; set; }
+    /// <value>Default is 0. Negative, NaN and infinite values are refused at training.</value>
+    /// <remarks>
+    /// <para>Has no effect unless <see cref="ModelVariablePrecision"/> is set: a constant precision has no coefficients.</para>
+    /// <para>The fit minimizes the negative log-likelihood + w * (L1 * sum|b| + L2 / 2 * sum b^2), without the intercept. w is
+    /// the mean Fisher weight of the rows at the solution, so a strength is relative to one average row and does not
+    /// depend on how precise the data are.</para>
+    /// <para><b>For Beginners:</b> Raise this to make the model ignore features that help little. Put the features on
+    /// similar scales first, because the penalty compares the sizes of their coefficients.</para>
+    /// </remarks>
+    public double PrecisionL1Regularization { get; set; }
+
+    /// <summary>
+    /// Gets or sets the L2 penalty on the coefficients of the precision model, which shrinks them all towards 0.
+    /// </summary>
+    /// <value>Default is 0 for plain maximum likelihood. Negative, NaN and infinite values are refused at
+    /// training.</value>
+    /// <remarks>
+    /// <para>Has no effect unless <see cref="ModelVariablePrecision"/> is set: a constant precision has no coefficients.</para>
+    /// <para>The fit minimizes the negative log-likelihood + w * (L1 * sum|b| + L2 / 2 * sum b^2), without the intercept. w is
+    /// the mean Fisher weight of the rows at the solution, so a strength is relative to one average row and does not
+    /// depend on how precise the data are.</para>
+    /// <para><b>For Beginners:</b> Raise this if the model fits the training data much better than new data.</para>
+    /// </remarks>
+    public double PrecisionL2Regularization { get; set; }
 
     /// <summary>
     /// When true, target values of exactly 0 or 1 are compressed into the open interval (0,1) using the

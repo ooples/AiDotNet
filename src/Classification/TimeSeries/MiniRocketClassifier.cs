@@ -266,9 +266,18 @@ public partial class MiniRocketClassifier<T> : ClassifierBase<T>, ITimeSeriesCla
             throw new InvalidOperationException("Model must be trained before prediction.");
         }
 
+        if (HeadReadsTimeSteps)
+        {
+            return RidgeClassifierCv<T>.PredictTimeSteps(sequences, _weights, ClassLabels ?? ClassIndexLabels(), NumFeatures);
+        }
+
         var transformed = Transform(sequences);
         return RidgeClassifierCv<T>.Predict(transformed, _weights, ClassLabels ?? ClassIndexLabels(), NumFeatures);
     }
+
+    // A model saved by 0.237.1 or earlier after Train(Matrix, Vector): its head has one weight per time step, not one per
+    // feature of the transform.
+    private bool HeadReadsTimeSteps => NumFeatures != KernelPatterns.Length * (_featuresPerDilation?.Sum() ?? 0);
 
     /// <summary>
     /// Predicts class probabilities for time series sequences.

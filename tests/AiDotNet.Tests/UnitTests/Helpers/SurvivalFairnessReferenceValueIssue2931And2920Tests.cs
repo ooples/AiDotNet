@@ -1,3 +1,4 @@
+using AiDotNet.Models.Options;
 using AiDotNet.Evaluation.Engines;
 using AiDotNet.SurvivalAnalysis;
 using AiDotNet.Tensors.LinearAlgebra;
@@ -21,7 +22,8 @@ public class SurvivalFairnessReferenceValueIssue2931And2920Tests
         for (int i = 0; i < 8; i++) x[i, 0] = xs[i];
 
         // One Newton step from zero: beta > 0, so the risk order is the x order.
-        var cox = new CoxProportionalHazards<double>(1, 1e-9, 0, 1);
+        var cox = new CoxProportionalHazards<double>(
+            new CoxProportionalHazardsOptions { MaxIterations = 1, Tolerance = 1e-9, L2Penalty = 0, Seed = 1 });
         cox.FitSurvival(x, t, e);
 
         // lifelines concordance_index(t, -x, e) = 17.5 / 20.

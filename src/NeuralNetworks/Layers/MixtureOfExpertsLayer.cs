@@ -4,6 +4,7 @@ using AiDotNet.Tensors.Engines;
 using AiDotNet.Tensors.Engines.DirectGpu;
 using AiDotNet.Tensors.Engines.Gpu;
 using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Training.Memory;
 
 namespace AiDotNet.NeuralNetworks.Layers;
 
@@ -465,6 +466,19 @@ public partial class MixtureOfExpertsLayer<T> : LayerBase<T>, IAuxiliaryLossLaye
     }
 
     /// <summary>
+    /// Hands over the latest training forward's routing in place of its own balance term, for a model that balances all
+    /// its mixture layers together: the full router softmax (tape-connected) and the 1/0 top-K selection, both
+    /// [tokens, experts]. Null when no training forward with top-K routing and load balancing ran since the last call.
+    /// </summary>
+    internal (Tensor<T> Probabilities, Tensor<T> Selection)? TakeRouting()
+    {
+        if (TakeSequenceBalanceLoss() is null) return null;
+        return _lastRouterProbabilities is { } probabilities && _lastTopKMask is { } selection
+            ? (probabilities, selection)
+            : null;
+    }
+
+    /// <summary>
     /// The Switch Transformer (Fedus et al. 2021, eqs. 4-6) / GShard load-balancing loss
     /// <c>N · Σ_i f_i · P_i</c>, as a tape-connected [1] tensor.
     /// </summary>
@@ -858,7 +872,13 @@ public partial class MixtureOfExpertsLayer<T> : LayerBase<T>, IAuxiliaryLossLaye
             // A Random re-seeded with 42 on every call made the "noise" the same tensor at every step,
             // a fixed bias rather than the exploration noise of Shazeer et al. 2017 §3.2. It is a per-step draw,
             // so a compiled training step redraws it on every replay instead of freezing the first.
-            var noise = AiDotNet.Training.CompiledStepRandom<T>.StandardNormal(routingLogits._shape.ToArray(), Random);
+            // An eager checkpoint replay differentiates this same routing decision, so it must use the
+            // original noise. A fresh step still draws fresh noise, including on compiled replay.
+            if (!GradientCheckpointingContext.TryRecall(this, out Tensor<T> noise))
+            {
+                noise = AiDotNet.Training.CompiledStepRandom<T>.StandardNormal(routingLogits._shape.ToArray(), Random);
+                GradientCheckpointingContext.Preserve(this, noise);
+            }
             routingLogits = Engine.TensorAdd(routingLogits, Engine.TensorMultiply(noise, noiseScale));
         }
 

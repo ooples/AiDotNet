@@ -6,7 +6,7 @@ namespace AiDotNet.TextToSpeech.FrontEnd;
 /// </summary>
 internal sealed class SpacyTok2Vec
 {
-    private static readonly IEngine Engine = AiDotNetEngine.Current;
+    private static IEngine Engine => AiDotNetEngine.Current;
     private const double LayerNormEpsilon = 1e-8;
     private const int EncoderPadding = 4;
 
