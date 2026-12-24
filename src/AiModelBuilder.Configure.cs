@@ -2340,7 +2340,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
 
         // Without a configured optimizer the epochs are those of the model's own, or of its paper.
         AdoptModelOptimizer();
-        long? maxSteps = ApplyTrainingLength(_optimizer?.GetOptions(), samples.Count, lengthSetElsewhere: false);
+        long? maxSteps = ApplyTrainingLength(_optimizer, samples.Count, lengthSetElsewhere: false);
         int epochs = _optimizer is not null
             ? Math.Max(1, _optimizer.GetOptions().MaxIterations)
             : 100;

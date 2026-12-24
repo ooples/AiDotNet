@@ -181,7 +181,7 @@ public partial class ProximalGradientDescentOptimizer<T, TInput, TOutput> : Grad
     /// Adjusting these settings can help the algorithm work better for different types of problems.
     /// </para>
     /// </remarks>
-    private ProximalGradientDescentOptimizerOptions<T, TInput, TOutput> _options;
+    private ProximalGradientDescentOptimizerOptions<T, TInput, TOutput> _options => (ProximalGradientDescentOptimizerOptions<T, TInput, TOutput>)Options;
 
     /// <summary>
     /// The current iteration count of the optimization process.
@@ -296,7 +296,6 @@ public partial class ProximalGradientDescentOptimizer<T, TInput, TOutput> : Grad
         IEngine? engine = null)
         : base(model, options ?? new())
     {
-        _options = options ?? new ProximalGradientDescentOptimizerOptions<T, TInput, TOutput>();
         _regularization = BuildProximalOperator(_options);
 
         InitializeAdaptiveParameters();
@@ -328,7 +327,6 @@ public partial class ProximalGradientDescentOptimizer<T, TInput, TOutput> : Grad
     private ProximalGradientDescentOptimizer(ProximalGradientDescentOptimizerOptions<T, TInput, TOutput>? options)
         : base(null, options ?? new())
     {
-        _options = options ?? new ProximalGradientDescentOptimizerOptions<T, TInput, TOutput>();
         _regularization = BuildProximalOperator(_options);
 
         InitializeAdaptiveParameters();
@@ -616,7 +614,7 @@ public partial class ProximalGradientDescentOptimizer<T, TInput, TOutput> : Grad
     {
         if (options is ProximalGradientDescentOptimizerOptions<T, TInput, TOutput> pgdOptions)
         {
-            _options = pgdOptions;
+            Options = pgdOptions;
             // The proximal operator is derived from the options, so it has to be re-derived with them —
             // otherwise a reconfigured optimizer keeps running the regularizer it was constructed with.
             _regularization = BuildProximalOperator(_options);

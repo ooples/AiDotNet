@@ -203,6 +203,40 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IRecordsUsedSeed, IOpt
         set => _initialLearningRateOverride = value;
     }
 
+    // The options this optimizer was given, while a run uses a copy of them; null otherwise.
+    [AiDotNet.Attributes.NotSavedWithModel("holds only until the build that asked for the copy ends")]
+    private OptimizationAlgorithmOptions<T, TInput, TOutput>? _givenOptions;
+
+    /// <summary>
+    /// The options of the current run, which a build may change: a copy that belongs to this optimizer alone. The options
+    /// it was given may serve other optimizers and are put back by <see cref="EndRunOptions"/>.
+    /// </summary>
+    internal OptimizationAlgorithmOptions<T, TInput, TOutput> UseRunOptions()
+    {
+        if (_givenOptions is null)
+        {
+            var given = Options;
+            AdoptOptions(given.CopyForRun());
+            _givenOptions = given;
+        }
+
+        return Options;
+    }
+
+    /// <summary>Puts the given options back after <see cref="UseRunOptions"/>. The training state stays as it is.</summary>
+    internal virtual void EndRunOptions()
+    {
+        if (_givenOptions is not { } given) return;
+        _givenOptions = null;
+        AdoptOptions(given);
+    }
+
+    /// <summary>
+    /// Makes this optimizer read <paramref name="options"/>, which hold the same parts as the current ones, without
+    /// starting anything over.
+    /// </summary>
+    private protected virtual void AdoptOptions(OptimizationAlgorithmOptions<T, TInput, TOutput> options) => Options = options;
+
     /// <summary>The rate training starts at.</summary>
     internal double InitialLearningRateInUse => _initialLearningRateOverride ?? Options.InitialLearningRate;
 

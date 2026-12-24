@@ -28,7 +28,7 @@ public partial class ADMMOptimizer<T, TInput, TOutput> : GradientBasedOptimizerB
     /// <summary>
     /// The options specific to the ADMM optimizer.
     /// </summary>
-    private ADMMOptimizerOptions<T, TInput, TOutput> _options;
+    private ADMMOptimizerOptions<T, TInput, TOutput> _options => (ADMMOptimizerOptions<T, TInput, TOutput>)Options;
 
     /// <summary>
     /// The current iteration count.
@@ -76,7 +76,6 @@ public partial class ADMMOptimizer<T, TInput, TOutput> : GradientBasedOptimizerB
         IEngine? engine = null)
         : base(model, options ?? new())
     {
-        _options = options ?? new ADMMOptimizerOptions<T, TInput, TOutput>();
         _regularization = _options.Regularization;
         _z = Vector<T>.Empty();
         _u = Vector<T>.Empty();
@@ -110,7 +109,6 @@ public partial class ADMMOptimizer<T, TInput, TOutput> : GradientBasedOptimizerB
     private ADMMOptimizer(ADMMOptimizerOptions<T, TInput, TOutput>? options)
         : base(null, options ?? new())
     {
-        _options = options ?? new ADMMOptimizerOptions<T, TInput, TOutput>();
         _regularization = _options.Regularization;
         _z = Vector<T>.Empty();
         _u = Vector<T>.Empty();
@@ -413,7 +411,7 @@ public partial class ADMMOptimizer<T, TInput, TOutput> : GradientBasedOptimizerB
     {
         if (options is ADMMOptimizerOptions<T, TInput, TOutput> admmOptions)
         {
-            _options = admmOptions;
+            Options = admmOptions;
             _adaptedRho = null;
             _regularization = GetRegularizationFromOptions(admmOptions);
         }

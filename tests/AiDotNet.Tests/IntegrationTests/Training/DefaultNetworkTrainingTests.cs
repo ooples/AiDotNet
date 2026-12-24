@@ -266,6 +266,48 @@ public sealed class DefaultNetworkTrainingTests : IDisposable
         if (!setOptions) Assert.Equal(Rate * Math.Pow(0.5, Epochs), own.GetCurrentLearningRate(), 12);
     }
 
+    /// <summary>
+    /// A schedule configured on the builder trains the build in place of the one in the options. The options stay as given,
+    /// so a second build with the same optimizer, or with another one on the same options, gives what fresh ones give.
+    /// </summary>
+    [Theory(Timeout = 120000)]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public async Task ConfiguredSchedule_LeavesTheOptionsToTheNextBuild(bool streaming, bool anotherOptimizer)
+    {
+        static Adam Seeded()
+        {
+            var optimizer = Optimizer();
+            optimizer.GetOptions().Seed = 5;
+            return optimizer;
+        }
+
+        async Task<float[]> TrainAsync(Adam optimizer, ILearningRateScheduler? configured = null)
+        {
+            var network = Network(Optimizer());
+            var builder = (Builder)new Builder().ConfigureModel(network).ConfigureOptimizer(optimizer);
+            if (configured is not null) builder.ConfigureLearningRateScheduler(configured);
+            await Build(builder, streaming);
+            return network.GetParameters().ToArray();
+        }
+
+        float[] expected = await TrainAsync(Seeded());
+
+        var first = Seeded();
+        var options = Assert.IsType<AdamOptions>(first.GetOptions());
+        var given = options.LearningRateScheduler;
+        float[] slower = await TrainAsync(first, new ConstantLRScheduler(Rate / 10));
+        Assert.Equal(Rate / 10, first.GetCurrentLearningRate(), 12);
+        Assert.NotEqual(expected, slower);
+        Assert.Same(options, first.GetOptions());
+        Assert.Same(given, options.LearningRateScheduler);
+        Assert.Equal(0, Assert.IsType<StepLRScheduler>(given).CurrentStep);
+        Assert.Equal(Epochs, options.MaxIterations);
+
+        Assert.Equal(expected, await TrainAsync(anotherOptimizer ? new Adam(null, options) : first));
+    }
+
     [Fact(Timeout = 120000)]
     public async Task Federated_ClientsTrainTheNetworkForTheirLocalEpochs()
     {

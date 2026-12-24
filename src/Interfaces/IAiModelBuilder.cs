@@ -2451,6 +2451,12 @@ public interface IAiModelBuilder<T, TInput, TOutput>
     /// over the course of training. Typically you start with a higher learning rate and reduce it
     /// over time, allowing the model to make large improvements early and fine-tune later.
     /// Common schedulers include StepLR, CosineAnnealing, and ReduceOnPlateau.</para>
+    /// <para>
+    /// The schedule belongs to this builder's builds. There it wins over the
+    /// <c>GradientBasedOptimizerOptions.LearningRateScheduler</c> of the optimizer's options, and the options themselves
+    /// stay as you gave them. After the build the optimizer still reports this schedule and its last rate; the next run
+    /// without the builder uses the schedule of the options again.
+    /// </para>
     /// </remarks>
     /// <param name="scheduler">The learning rate scheduler implementation to use.</param>
     /// <returns>The builder instance for method chaining.</returns>

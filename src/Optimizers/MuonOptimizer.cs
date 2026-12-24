@@ -55,7 +55,7 @@ namespace AiDotNet.Optimizers;
 [PipelineStage(PipelineStage.Training)]
 public class MuonOptimizer<T, TInput, TOutput> : GradientBasedOptimizerBase<T, TInput, TOutput>
 {
-    private MuonOptimizerOptions<T, TInput, TOutput> _options;
+    private MuonOptimizerOptions<T, TInput, TOutput> _options => (MuonOptimizerOptions<T, TInput, TOutput>)Options;
 
     // Tape-path per-parameter state
     private readonly ConcurrentDictionary<Tensor<T>, Tensor<T>> _tapeMuonMomentum = new(TensorReferenceComparer<Tensor<T>>.Instance);
@@ -73,7 +73,6 @@ public class MuonOptimizer<T, TInput, TOutput> : GradientBasedOptimizerBase<T, T
         MuonOptimizerOptions<T, TInput, TOutput>? options = null)
         : base(model, ValidateAndReturn(options ?? new MuonOptimizerOptions<T, TInput, TOutput>()))
     {
-        _options = (MuonOptimizerOptions<T, TInput, TOutput>)Options;
         InitializeAdaptiveParameters();
     }
 
@@ -107,7 +106,7 @@ public class MuonOptimizer<T, TInput, TOutput> : GradientBasedOptimizerBase<T, T
             throw new ArgumentException("Invalid options type. Expected MuonOptimizerOptions.", nameof(options));
 
         muonOptions.Validate();
-        _options = muonOptions;
+        Options = muonOptions;
         InitializeAdaptiveParameters();
     }
 

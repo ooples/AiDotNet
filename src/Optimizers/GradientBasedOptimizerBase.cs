@@ -1636,6 +1636,13 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
         Regularization = options.Regularization;
         RegularizationExplicitlyConfigured = options.RegularizationExplicitlySet;
 
+        InstallScheduleOfOptions(options);
+
+        _schedulerStepMode = options.SchedulerStepMode;
+    }
+
+    private void InstallScheduleOfOptions(GradientBasedOptimizerOptions<T, TInput, TOutput> options)
+    {
         // Initialize learning rate scheduler from options.
         //
         // UseAdaptiveLearningRate is itself a schedule — shrink while improving, grow while stalled
@@ -1645,6 +1652,9 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
         // step). Installing it here means there is exactly one writer, an explicitly configured
         // scheduler simply replaces it, and the flag keeps its existing behavior for callers who
         // never touched schedulers.
+        _scheduleOfRun = false;
+        _scheduleOfEndedRun = false;
+        _adaptiveSchedulerStepsOnFitness = false;
         _learningRateScheduler = options.LearningRateScheduler;
         if (_learningRateScheduler is null && options.UseAdaptiveLearningRate)
         {
@@ -1657,12 +1667,41 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
             _learningRateScheduler = CreateAdaptiveScheduler(options);
         }
 
-        _schedulerStepMode = options.SchedulerStepMode;
-
         // Use scheduler's current learning rate if available, otherwise use initial rate
         // Sync both learning rate fields so derived classes using either will get the correct value
         SetLearningRate(_learningRateScheduler?.CurrentLearningRate
             ?? InitialLearningRateInUse);
+    }
+
+    // Whether the schedule was installed for the current run, and whether it is left over from a run that has ended. Such a
+    // schedule stays readable and can be saved with the optimizer, but the next run uses the one of the options again.
+    [AiDotNet.Attributes.Scratch]
+    private bool _scheduleOfRun;
+    [AiDotNet.Attributes.Scratch]
+    private bool _scheduleOfEndedRun;
+
+    /// <inheritdoc/>
+    private protected override void AdoptOptions(OptimizationAlgorithmOptions<T, TInput, TOutput> options)
+    {
+        base.AdoptOptions(options);
+        if (options is GradientBasedOptimizerOptions<T, TInput, TOutput> gradientOptions) GradientOptions = gradientOptions;
+    }
+
+    /// <inheritdoc/>
+    internal override void EndRunOptions()
+    {
+        base.EndRunOptions();
+        if (!_scheduleOfRun) return;
+        _scheduleOfRun = false;
+        _scheduleOfEndedRun = true;
+    }
+
+    /// <summary>Goes back to the schedule of the options when the current one was installed for a run that has ended.</summary>
+    internal void DropScheduleOfEndedRun()
+    {
+        if (!_scheduleOfEndedRun) return;
+        InstallScheduleOfOptions(GradientOptions);
+        RefreshPendingFusedPlanSchedules();
     }
 
     // The metric fed to the scheduler is this optimizer's fitness score, whose direction depends on the calculator (a
@@ -3563,6 +3602,7 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
         _restoredEagerStateAwaitingEagerPath = false;
 
         // Reset learning rate scheduler state
+        DropScheduleOfEndedRun();
         _learningRateScheduler?.Reset();
         _currentStep = 0;
         _currentEpoch = 0;
@@ -3585,7 +3625,9 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
     }
 
     /// <summary>
-    /// Installs (or clears) the learning-rate scheduler on an already-constructed optimizer.
+    /// Installs (or clears) the learning-rate scheduler on an already-constructed optimizer. It goes into the options of
+    /// the run (<see cref="OptimizerBase{T, TInput, TOutput}.UseRunOptions"/>), so that copies made of this optimizer have
+    /// it too, and never into the options the optimizer was given.
     /// </summary>
     /// <param name="scheduler">The scheduler to drive the learning rate, or <c>null</c> to remove it.</param>
     /// <remarks>
@@ -3602,7 +3644,10 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
     {
         _learningRateScheduler = scheduler;
         _adaptiveSchedulerStepsOnFitness = false;
+        UseRunOptions();
         GradientOptions.LearningRateScheduler = scheduler;
+        _scheduleOfRun = true;
+        _scheduleOfEndedRun = false;
         SetLearningRate(scheduler?.CurrentLearningRate ?? InitialLearningRateInUse);
         RefreshPendingFusedPlanSchedules();
     }
@@ -5359,6 +5404,8 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
         // one step that can still fail, and nothing else has changed yet if it does.
         if (parsed.HasSchedulerSection)
         {
+            // A schedule from a file is not left over from a run.
+            _scheduleOfEndedRun = false;
             if (parsed.Scheduler is { } prepared) ApplyLearningRateScheduler(prepared);
             else
             {

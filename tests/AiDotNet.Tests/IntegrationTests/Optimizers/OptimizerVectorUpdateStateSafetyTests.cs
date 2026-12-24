@@ -368,9 +368,57 @@ public class OptimizerVectorUpdateStateSafetyTests
     }
 
     /// <summary>
+    /// Every optimizer trains with the options of its run while a build has some, and has the given ones back afterwards.
+    /// </summary>
+    [Fact]
+    public void OptionsOfARun_AreReadByEveryOptimizer_AndTheGivenOnesComeBackUnchanged()
+    {
+        foreach (var (name, create) in EveryFactory())
+        {
+            string expected = RunOnce(create(), new AiDotNet.Tests.IntegrationTests.MetaLearning.LinearVectorModel(4));
+
+            var optimizer = (OptimizerBase<double, Matrix<double>, Vector<double>>)create();
+            var given = optimizer.GetOptions();
+            Configure(given);
+            given.MaxIterations = 2;
+            string settings = SettingsOf(given);
+            optimizer.UseRunOptions();
+            Assert.NotSame(given, optimizer.GetOptions());
+            Assert.Same(given.GetType(), optimizer.GetOptions().GetType());
+            string result = RunOnce(optimizer, new AiDotNet.Tests.IntegrationTests.MetaLearning.LinearVectorModel(4));
+            optimizer.EndRunOptions();
+
+            Assert.True(expected == result, $"{name}: {result} instead of {expected}");
+            Assert.True(settings == SettingsOf(given), $"{name}: {SettingsOf(given)} instead of {settings}");
+            Assert.Same(given, optimizer.GetOptions());
+        }
+    }
+
+    /// <summary>A schedule installed for a run leaves the options alone, and the next run has the one of the options.</summary>
+    [Fact]
+    public void ScheduleOfARun_StaysReadableAfterIt_AndIsGoneInTheNext()
+    {
+        var own = new AiDotNet.LearningRateSchedulers.ConstantLRScheduler(0.02);
+        var options = new AdamWOptimizerOptions<double, Matrix<double>, Vector<double>> { LearningRateScheduler = own };
+        var optimizer = new AdamWOptimizer<double, Matrix<double>, Vector<double>>(null, options);
+        var schedule = new AiDotNet.LearningRateSchedulers.ConstantLRScheduler(0.005);
+
+        optimizer.SetLearningRateScheduler(schedule);
+        Assert.Same(own, options.LearningRateScheduler);
+        optimizer.EndRunOptions();
+        Assert.Same(options, optimizer.GetOptions());
+        Assert.Same(schedule, optimizer.LearningRateScheduler);
+        Assert.Equal(0.005, optimizer.GetCurrentLearningRate());
+
+        optimizer.Reset();
+        Assert.Same(own, optimizer.LearningRateScheduler);
+        Assert.Equal(0.02, optimizer.GetCurrentLearningRate());
+    }
+
+    /// <summary>
     /// No optimizer method calls a setter of its options. Read from the compiled methods, because most options are not
-    /// virtual, so no options object could notice the write. Loading a file and installing a schedule may: they change
-    /// the configuration itself.
+    /// virtual, so no options object could notice the write. Loading a file may, because it changes the configuration
+    /// itself, and installing a schedule may, because it writes the options of the run.
     /// </summary>
     [Fact]
     public void NoOptimizerMethod_WritesTheOptions()

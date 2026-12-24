@@ -28,7 +28,7 @@ public partial class BayesianOptimizer<T, TInput, TOutput> : OptimizerBase<T, TI
     /// <summary>
     /// The options for configuring the Bayesian Optimization algorithm.
     /// </summary>
-    private BayesianOptimizerOptions<T, TInput, TOutput> _options;
+    private BayesianOptimizerOptions<T, TInput, TOutput> _options => (BayesianOptimizerOptions<T, TInput, TOutput>)Options;
 
     /// <summary>
     /// A matrix storing the points that have been sampled during the optimization process.
@@ -66,7 +66,6 @@ public partial class BayesianOptimizer<T, TInput, TOutput> : OptimizerBase<T, TI
         IEngine? engine = null)
         : base(model, options ?? new())
     {
-        _options = options ?? new BayesianOptimizerOptions<T, TInput, TOutput>();
         _sampledPoints = Matrix<T>.Empty();
         _sampledValues = Vector<T>.Empty();
         _gaussianProcess = gaussianProcess ?? new StandardGaussianProcess<T>(_options.KernelFunction);
@@ -293,7 +292,7 @@ public partial class BayesianOptimizer<T, TInput, TOutput> : OptimizerBase<T, TI
     {
         if (options is BayesianOptimizerOptions<T, TInput, TOutput> bayesianOptions)
         {
-            _options = bayesianOptions;
+            Options = bayesianOptions;
             _gaussianProcess.UpdateKernel(_options.KernelFunction);
         }
         else

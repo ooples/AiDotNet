@@ -13,7 +13,62 @@ public partial class AiModelBuilder<T, TInput, TOutput>
     // What the current build reports on its result (AiModelResult.ReturnedEpoch and TrainingNotices).
     private int? _returnedEpoch;
     private readonly List<string> _trainingNotices = new();
-    private Action? _restoreTrainingLength;
+
+    // The optimizers whose options this build changes, and what gives each its own options back.
+    private readonly List<(IOptimizer<T, TInput, TOutput> Optimizer, Action End)> _optimizersWithBuildOptions = new();
+
+    /// <summary>
+    /// The options of the optimizer that this build may change. They hold until the build ends; the caller's object is
+    /// never written, because it may serve other optimizers and builds.
+    /// </summary>
+    private OptimizationAlgorithmOptions<T, TInput, TOutput> OptionsForBuild(IOptimizer<T, TInput, TOutput> optimizer)
+    {
+        var known = UnwrapOptimizer(optimizer);
+        bool added = _optimizersWithBuildOptions.Any(entry => ReferenceEquals(entry.Optimizer, optimizer));
+        if (known is not null)
+        {
+            if (!added) _optimizersWithBuildOptions.Add((optimizer, known.EndRunOptions));
+            return known.UseRunOptions();
+        }
+
+        // An optimizer of the caller's own making reads no other object than its options, so their values go back instead.
+        var options = optimizer.GetOptions();
+        if (!added)
+        {
+            int? maxIterations = options.ConfiguredMaxIterations;
+            double learningRate = options.InitialLearningRate;
+            var adam = options as AdamOptimizerOptions<T, TInput, TOutput>;
+            int adamBatchSize = adam?.BatchSize ?? 0;
+            var gradient = options as GradientBasedOptimizerOptions<T, TInput, TOutput>;
+            var schedule = gradient?.LearningRateScheduler;
+            _optimizersWithBuildOptions.Add((optimizer, () =>
+            {
+                options.ConfiguredMaxIterations = maxIterations;
+                options.InitialLearningRate = learningRate;
+                if (adam is not null) adam.BatchSize = adamBatchSize;
+                if (gradient is not null) gradient.LearningRateScheduler = schedule;
+            }));
+        }
+
+        return options;
+    }
+
+    private void EndBuildOptions()
+    {
+        foreach (var (_, end) in _optimizersWithBuildOptions) end();
+        _optimizersWithBuildOptions.Clear();
+    }
+
+    /// <summary>Makes the optimizer follow a schedule until the build ends.</summary>
+    private void InstallScheduleForBuild(
+        IOptimizer<T, TInput, TOutput> optimizer, LearningRateSchedulers.ILearningRateScheduler schedule)
+    {
+        var options = OptionsForBuild(optimizer);
+        if (UnwrapOptimizer(optimizer) is GradientBasedOptimizerBase<T, TInput, TOutput> known)
+            known.SetLearningRateScheduler(schedule);
+        else if (options is GradientBasedOptimizerOptions<T, TInput, TOutput> gradientOptions)
+            gradientOptions.LearningRateScheduler = schedule;
+    }
 
     private static string ModelName(object model) => model.GetType().Name.Split('`')[0];
 
@@ -55,14 +110,15 @@ public partial class AiModelBuilder<T, TInput, TOutput>
     /// Settles how long a model trains: the epochs set on the optimizer's options, by the user or the model, else the
     /// length its paper recipe records, else the general default, which is reported once per build.
     /// </summary>
-    /// <param name="options">The options of the optimizer that trains the model.</param>
+    /// <param name="optimizer">The optimizer that trains the model.</param>
     /// <param name="stepsPerEpoch">The optimizer steps of one epoch, or 0 when unknown.</param>
     /// <param name="lengthSetElsewhere">Whether another setting, such as a step budget, already limits the run.</param>
     /// <returns>The optimizer steps the recipe trains for, or null when epochs decide.</returns>
     private long? ApplyTrainingLength(
-        OptimizationAlgorithmOptions<T, TInput, TOutput>? options, long stepsPerEpoch, bool lengthSetElsewhere)
+        IOptimizer<T, TInput, TOutput>? optimizer, long stepsPerEpoch, bool lengthSetElsewhere)
     {
-        if (options is null || lengthSetElsewhere || options.ConfiguredMaxIterations is not null
+        var options = optimizer?.GetOptions();
+        if (optimizer is null || options is null || lengthSetElsewhere || options.ConfiguredMaxIterations is not null
             || _model is not IOwnTrainingSetup<T>)
         {
             return null;
@@ -79,14 +135,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 : stepsPerEpoch > 0
                     ? (recipe.TrainingSteps + stepsPerEpoch - 1) / stepsPerEpoch
                     : recipe.TrainingSteps;
-            options.ConfiguredMaxIterations = (int)Math.Min(int.MaxValue, Math.Max(1, epochs));
-            var trained = ReferenceEquals(_optimizer?.GetOptions(), options) ? _optimizer : null;
-            _restoreTrainingLength = () =>
-            {
-                options.ConfiguredMaxIterations = null;
-                // A model restored from its saved form has new optimizer options, saved while this length applied.
-                if (trained?.GetOptions() is { } current) current.ConfiguredMaxIterations = null;
-            };
+            OptionsForBuild(optimizer).ConfiguredMaxIterations = (int)Math.Min(int.MaxValue, Math.Max(1, epochs));
             return recipe.Epochs > 0 ? null : recipe.TrainingSteps;
         }
 
@@ -100,19 +149,15 @@ public partial class AiModelBuilder<T, TInput, TOutput>
     }
 
     /// <summary>Lets the paper's schedule span the run instead of the length assumed when its optimizer was built.</summary>
-    private static void FitPaperSchedule(IOptimizer<T, TInput, TOutput>? optimizer, long epochs, long stepsPerEpoch, long? maxSteps)
+    private void FitPaperSchedule(IOptimizer<T, TInput, TOutput>? optimizer, long epochs, long stepsPerEpoch, long? maxSteps)
     {
         long steps = epochs > 0 && stepsPerEpoch > 0
             ? epochs > long.MaxValue / stepsPerEpoch ? long.MaxValue : epochs * stepsPerEpoch
             : 0;
         if (maxSteps is > 0 && (steps == 0 || maxSteps < steps)) steps = maxSteps.Value;
-        (optimizer as GradientBasedOptimizerBase<T, TInput, TOutput>)?.FitPaperScheduleToRun(steps);
-    }
-
-    private void ReleaseTrainingLength()
-    {
-        _restoreTrainingLength?.Invoke();
-        _restoreTrainingLength = null;
+        if (optimizer is not GradientBasedOptimizerBase<T, TInput, TOutput> gradientOptimizer) return;
+        OptionsForBuild(optimizer);
+        gradientOptimizer.FitPaperScheduleToRun(steps);
     }
 
     private static long StepsPerEpoch(long samples, int batchSize)

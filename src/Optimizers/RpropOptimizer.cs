@@ -61,7 +61,7 @@ public partial class RpropOptimizer<T, TInput, TOutput> : GradientBasedOptimizer
     /// <summary>
     /// The options specific to the Rprop optimizer.
     /// </summary>
-    private RpropOptimizerOptions<T, TInput, TOutput> _options;
+    private RpropOptimizerOptions<T, TInput, TOutput> _options => (RpropOptimizerOptions<T, TInput, TOutput>)Options;
 
     /// <summary>
     /// Initializes a new instance of the RpropOptimizer class.
@@ -80,7 +80,6 @@ public partial class RpropOptimizer<T, TInput, TOutput> : GradientBasedOptimizer
         RpropOptimizerOptions<T, TInput, TOutput>? options = null)
         : base(model, options ?? new())
     {
-        _options = options ?? new RpropOptimizerOptions<T, TInput, TOutput>();
 
         ValidateHyperparameters(_options);
         InitializeAdaptiveParameters();
@@ -376,7 +375,7 @@ public partial class RpropOptimizer<T, TInput, TOutput> : GradientBasedOptimizer
         if (options is RpropOptimizerOptions<T, TInput, TOutput> rpropOptions)
         {
             ValidateHyperparameters(rpropOptions);
-            _options = rpropOptions;
+            Options = rpropOptions;
         }
         else
         {

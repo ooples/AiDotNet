@@ -133,6 +133,28 @@ internal static class LearningRateSchedulerCheckpointFactory
     }
 
     /// <summary>
+    /// A schedule of its own with the same settings and progress, or null for one that only its caller can build, such as a
+    /// custom schedule.
+    /// </summary>
+    internal static ILearningRateScheduler? TryCopy(ILearningRateScheduler scheduler)
+    {
+        Guard.NotNull(scheduler);
+        try
+        {
+            EnsureBuiltInScheduler(scheduler);
+        }
+        catch (NotSupportedException)
+        {
+            return null;
+        }
+
+        var state = scheduler.GetState();
+        var copy = BuiltInFactories[scheduler.GetType()](state);
+        copy.LoadState(state);
+        return copy;
+    }
+
+    /// <summary>
     /// Reconstructs an allow-listed built-in scheduler without loading a checkpoint-supplied type.
     /// </summary>
     internal static bool TryCreateBuiltInScheduler(

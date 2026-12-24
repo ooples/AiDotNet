@@ -773,7 +773,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
 
                 if (liveScheduler is not null && _optimizer is GradientBasedOptimizerBase<T, TInput, TOutput> gboSched)
                 {
-                    gboSched.SetLearningRateScheduler(liveScheduler);
+                    InstallScheduleForBuild(gboSched, liveScheduler);
                 }
             }
         }
@@ -1205,7 +1205,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 ? restored.CurrentStep
                 : checked((int)globalStep);
             FastForwardScheduler(configuredScheduler, restoredSchedulerStep);
-            gradientOptimizer.SetLearningRateScheduler(configuredScheduler);
+            InstallScheduleForBuild(gradientOptimizer, configuredScheduler);
         }
     }
 

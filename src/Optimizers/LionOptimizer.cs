@@ -56,7 +56,7 @@ public partial class LionOptimizer<T, TInput, TOutput> : GradientBasedOptimizerB
     /// <summary>
     /// The options specific to the Lion optimizer.
     /// </summary>
-    private LionOptimizerOptions<T, TInput, TOutput> _options;
+    private LionOptimizerOptions<T, TInput, TOutput> _options => (LionOptimizerOptions<T, TInput, TOutput>)Options;
 
     /// <summary>
     /// The current value of beta1 (interpolation momentum).
@@ -86,7 +86,6 @@ public partial class LionOptimizer<T, TInput, TOutput> : GradientBasedOptimizerB
         IEngine? engine = null)
         : base(model, options ?? new())
     {
-        _options = options ?? new();
         _currentBeta1 = NumOps.Zero;
         _currentBeta2 = NumOps.Zero;
 
@@ -382,7 +381,7 @@ public partial class LionOptimizer<T, TInput, TOutput> : GradientBasedOptimizerB
     {
         if (options is LionOptimizerOptions<T, TInput, TOutput> lionOptions)
         {
-            _options = lionOptions;
+            Options = lionOptions;
             InitializeAdaptiveParameters();
         }
         else

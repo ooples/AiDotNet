@@ -95,6 +95,13 @@ public class OptimizationAlgorithmOptions<T, TInput, TOutput> : ModelOptions, IC
     [JsonProperty(nameof(MaxIterations), NullValueHandling = NullValueHandling.Ignore)]
     internal int? ConfiguredMaxIterations { get; set; }
 
+    /// <summary>
+    /// A copy with the same settings and the same parts (schedule, calculators, caches), for a run that needs other
+    /// settings than the ones given.
+    /// </summary>
+    internal OptimizationAlgorithmOptions<T, TInput, TOutput> CopyForRun()
+        => (OptimizationAlgorithmOptions<T, TInput, TOutput>)MemberwiseClone();
+
     /// <summary>A configuration clone assigns <see cref="MaxIterations"/>, which would mark a default as set.</summary>
     void IConfigurationCopyCompletion.CompleteConfigurationCopy(object source) => CompleteConfigurationCopy(source);
 

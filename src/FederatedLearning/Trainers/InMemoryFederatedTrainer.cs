@@ -2299,10 +2299,38 @@ public sealed class InMemoryFederatedTrainer<T, TInput, TOutput> :
         return mu;
     }
 
+    // The schedule of the configured optimizer, and the copy of it that the clients share and advance.
+    private AiDotNet.LearningRateSchedulers.ILearningRateScheduler? _configuredSchedule;
+    private AiDotNet.LearningRateSchedulers.ILearningRateScheduler? _clientSchedule;
+
+    /// <summary>
+    /// The options of one client's optimizer: a copy, because the local epochs, the learning rate and the progress of the
+    /// schedule belong to the federated run. The configured options stay as given, for whatever trains with them next.
+    /// </summary>
+    /// <remarks>A custom schedule cannot be copied, so the clients advance the configured one.</remarks>
+    private OptimizationAlgorithmOptions<T, TInput, TOutput> CopyOptionsForClient()
+    {
+        var options = _optimizerPrototype.GetOptions().CopyForRun();
+        options.ModelCache = options.ModelCache.CreateEmptyCopy();
+        options.ModelCacheSuppliedByCaller = false;
+        if (options is GradientBasedOptimizerOptions<T, TInput, TOutput> { LearningRateScheduler: { } schedule } gradientOptions)
+        {
+            if (!ReferenceEquals(schedule, _configuredSchedule))
+            {
+                _configuredSchedule = schedule;
+                _clientSchedule = AiDotNet.LearningRateSchedulers.LearningRateSchedulerCheckpointFactory.TryCopy(schedule);
+            }
+
+            gradientOptions.LearningRateScheduler = _clientSchedule ?? schedule;
+        }
+
+        return options;
+    }
+
     private IOptimizer<T, TInput, TOutput> CreateOptimizerForModel(IFullModel<T, TInput, TOutput> model)
     {
         var optimizerType = _optimizerPrototype.GetType();
-        var options = _optimizerPrototype.GetOptions();
+        var options = CopyOptionsForClient();
 
         IOptimizer<T, TInput, TOutput> WithBuildSettings(IOptimizer<T, TInput, TOutput> created)
         {

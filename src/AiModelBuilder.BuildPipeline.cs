@@ -2781,7 +2781,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         IOptimizer<T, TInput, TOutput> configured, IFullModel<T, TInput, TOutput> model, Dictionary<string, object> values)
     {
         var draft = CreateFoldOptimizer(model, configured);
-        ApplyTrialHyperparameters(draft.GetOptions(), values);
+        ApplyTrialHyperparameters(ReferenceEquals(draft, configured) ? OptionsForBuild(configured) : draft.GetOptions(), values);
         var searched = ReferenceEquals(draft, configured) ? configured : CreateFoldOptimizer(model, draft);
         searched.Reset();
         searched.SetModel(model);
@@ -2894,7 +2894,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
     /// Gradient optimizers already own scheduler support — they read
     /// <c>GradientBasedOptimizerOptions.LearningRateScheduler</c> on construction and tick it from
     /// <c>OnEpochEnd</c>/<c>OnBatchEnd</c>. So the scheduler is handed to the optimizer's options
-    /// rather than stepped from here. The facade deliberately does not touch the learning rate
+    /// rather than stepped from here. Those are the options of this build: the schedule wins over the one in the
+    /// caller's options, which stay as given. The facade deliberately does not touch the learning rate
     /// itself: an earlier version decayed a facade-local rate per epoch alongside the optimizer's
     /// own schedule and bypassed <c>Step()</c>, which is the duplicate-decay bug documented above
     /// the streaming loop.
@@ -2921,21 +2922,14 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 "gradient-based optimizer, otherwise the scheduler would have no learning rate to drive.");
         }
 
-        if (_optimizer.GetOptions() is not GradientBasedOptimizerOptions<T, TInput, TOutput> gradientOptions)
+        if (_optimizer.GetOptions() is not GradientBasedOptimizerOptions<T, TInput, TOutput>)
         {
             throw new NotSupportedException(
                 $"ConfigureLearningRateScheduler requires a gradient-based optimizer; " +
                 $"'{_optimizer.GetType().Name}' has no learning rate to schedule.");
         }
 
-        gradientOptions.LearningRateScheduler = _configuredLearningRateScheduler;
-
-        // The optimizer copied its scheduler out of the options when it was constructed, so the assignment
-        // above alone never reached training. Install it on the live optimizer.
-        if (_optimizer is Optimizers.GradientBasedOptimizerBase<T, TInput, TOutput> gradientOptimizer)
-        {
-            gradientOptimizer.SetLearningRateScheduler(_configuredLearningRateScheduler);
-        }
+        InstallScheduleForBuild(_optimizer, _configuredLearningRateScheduler);
     }
 
     /// <summary>
@@ -3642,12 +3636,12 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         // Now the facade only owns epoch-count and batch iteration; the
         // model's Train(batch) call dispatches through TrainWithTape →
         // Optimizer.Step(TapeStepContext), which is the supported path.
-        var optimizerOptions = _optimizer?.GetOptions();
         long stepsPerEpoch = StepsPerEpoch(
             StepsPerEpoch(rawLoader.SampleCount, rawLoader.BatchSize),
             Math.Max(1, _streamingTrainingOptions?.GradientAccumulationSteps ?? 1));
         long? recipeSteps = ApplyTrainingLength(
-            optimizerOptions, stepsPerEpoch, lengthSetElsewhere: _streamingTrainingOptions?.MaxSteps is not null);
+            _optimizer, stepsPerEpoch, lengthSetElsewhere: _streamingTrainingOptions?.MaxSteps is not null);
+        var optimizerOptions = _optimizer?.GetOptions();
         int epochs = optimizerOptions?.MaxIterations ?? _knowledgeDistillationOptions?.ConfiguredEpochs ?? 100;
         // Born-again distillation trains the student once per generation, for that many epochs each.
         int distillationGenerations = _knowledgeDistillationOptions?.ResolveGenerations() ?? 1;
@@ -5199,7 +5193,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
     private void AdoptModelOptimizer()
     {
         if (_trainsWithModelOptimizer && ReferenceEquals(_modelOptimizerOwner, _model)) return;
-        ReleaseModelOptimizer();
+        ReleaseAdoptedOptimizer();
+        if (_optimizer is not null) (UnwrapOptimizer(_optimizer) as GradientBasedOptimizerBase<T, TInput, TOutput>)?.DropScheduleOfEndedRun();
         if (_optimizer is not null
             || _model is IDirectFitModel { FitsInTrain: true }
             || _model is not IOwnTrainingSetup<T> network
@@ -5215,39 +5210,28 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             return;
         }
 
-        // Values the build changes on the model's own options (federated training also sets them on the options its
-        // clients share) go back when it ends.
-        var options = own.GetOptions();
-        int? maxIterations = options.ConfiguredMaxIterations;
-        bool useEarlyStopping = options.UseEarlyStopping;
-        var adam = options as AdamOptimizerOptions<T, TInput, TOutput>;
-        int adamBatchSize = adam?.BatchSize ?? 0;
-        Action? restoreLearningRate = null;
-        _restoreModelOptimizer = () =>
-        {
-            restoreLearningRate?.Invoke();
-            options.ConfiguredMaxIterations = maxIterations;
-            options.UseEarlyStopping = useEarlyStopping;
-            if (adam is not null) adam.BatchSize = adamBatchSize;
-        };
+        (UnwrapOptimizer(own) as GradientBasedOptimizerBase<T, TInput, TOutput>)?.DropScheduleOfEndedRun();
 
         // A model without an optimizer of its own declares no batch size either, so the data loader's applies.
-        if (!declaresOptimizer && adam is not null && LoaderBatchSize() is int loaderBatch) adam.BatchSize = loaderBatch;
+        if (!declaresOptimizer && own.GetOptions() is AdamOptimizerOptions<T, TInput, TOutput>
+            && LoaderBatchSize() is int loaderBatch && OptionsForBuild(own) is AdamOptimizerOptions<T, TInput, TOutput> adam)
+        {
+            adam.BatchSize = loaderBatch;
+        }
 
         if (_knowledgeDistillationOptions is { } distillation)
         {
-            if (distillation.ConfiguredEpochs is int epochs) options.MaxIterations = epochs;
+            if (distillation.ConfiguredEpochs is int epochs) OptionsForBuild(own).MaxIterations = epochs;
             if (distillation.ConfiguredLearningRate is double rate)
             {
-                if (own is Optimizers.GradientBasedOptimizerBase<T, TInput, TOutput> gradientOptimizer)
+                // The options of the build say it too, for the copies of this optimizer that folds and trials train with.
+                var options = OptionsForBuild(own);
+                options.InitialLearningRate = rate;
+                if (own is GradientBasedOptimizerBase<T, TInput, TOutput> gradientOptimizer)
                 {
-                    restoreLearningRate = gradientOptimizer.UseConstantLearningRate(rate);
-                }
-                else if (own is OptimizerBase<T, TInput, TOutput> other)
-                {
-                    double? previous = other.InitialLearningRateOverride;
-                    other.InitialLearningRateOverride = rate;
-                    restoreLearningRate = () => other.InitialLearningRateOverride = previous;
+                    if (options is GradientBasedOptimizerOptions<T, TInput, TOutput> gradientOptions)
+                        gradientOptions.LearningRateScheduler = null;
+                    _restoreModelOptimizer = gradientOptimizer.UseConstantLearningRate(rate);
                 }
             }
         }
@@ -5257,10 +5241,17 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         _trainsWithModelOptimizer = true;
     }
 
-    /// <summary>Clears an adopted optimizer: the next build may train another model.</summary>
+    /// <summary>
+    /// Ends a build for its optimizers: their options are the given ones again, and the next build may train another model.
+    /// </summary>
     private void ReleaseModelOptimizer()
     {
-        ReleaseTrainingLength();
+        ReleaseAdoptedOptimizer();
+        EndBuildOptions();
+    }
+
+    private void ReleaseAdoptedOptimizer()
+    {
         _restoreFitnessCalculator?.Invoke();
         _restoreFitnessCalculator = null;
         if (!_trainsWithModelOptimizer) return;
@@ -6204,7 +6195,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         long stepsPerEpoch = StepsPerEpoch(
             (long)(InputHelper<T, TInput>.GetBatchSize(x) * 0.7), ResolveConfiguredDirectBatchSize(32));
         long? recipeSteps = ApplyTrainingLength(
-            optimizer.GetOptions(), stepsPerEpoch, lengthSetElsewhere: _federatedLearningOptions is not null);
+            optimizer, stepsPerEpoch, lengthSetElsewhere: _federatedLearningOptions is not null);
         if (_federatedLearningOptions is null)
             FitPaperSchedule(optimizer, optimizer.GetOptions().MaxIterations, stepsPerEpoch, recipeSteps);
 
@@ -6933,7 +6924,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 // the build reads its options.
                 if (bestHyperparameters is not null)
                 {
-                    ApplyTrialHyperparameters(finalOptimizer.GetOptions(), bestHyperparameters);
+                    ApplyTrialHyperparameters(OptionsForBuild(finalOptimizer), bestHyperparameters);
                     finalOptimizer = CreateSearchedOptimizer(finalOptimizer, model, bestHyperparameters);
                     // Direct steps, batch sizing and checkpoints must all see the same live optimizer.
                     // Leave the adopted optimizer's restore callback in place for ReleaseModelOptimizer.
