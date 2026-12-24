@@ -32,7 +32,7 @@ namespace AiDotNet.Models;
 /// </remarks>
 public abstract partial class ModelBase<T, TInput, TOutput> : IRecordsUsedSeed, IFullModel<T, TInput, TOutput>,
     IParameterizable<T, TInput, TOutput>, IFeatureAware, IGradientComputable<T, TInput, TOutput>,
-    IParameterManifestProvider, IParameterChunkSource<T>
+    IParameterManifestProvider, IParameterChunkSource<T>, ITrainingRowSlotOwner
 {
     /// <summary>
     /// Gets the seed the last random draws came from, or null when nothing was drawn or no seed was recorded.
@@ -450,7 +450,13 @@ public abstract partial class ModelBase<T, TInput, TOutput> : IRecordsUsedSeed, 
     {
         using (ModelPersistenceGuard.InternalOperation())
         {
-            byte[] state = Serialize();
+            byte[] state;
+            // A copy in memory passes nothing on, so it keeps the training rows that a file leaves out.
+            using (SavedTrainingRows.Include())
+            {
+                state = Serialize();
+            }
+
             var copy = (ModelBase<T, TInput, TOutput>)AiDotNet.Models.CloneEngine.CopyConfiguration(this);
             PrepareCopyForStateRestore(copy);
             // Bridging fitted topology needs a count from both sides. A model whose layout is still
@@ -496,7 +502,11 @@ public abstract partial class ModelBase<T, TInput, TOutput> : IRecordsUsedSeed, 
         if (parameters is null) throw new ArgumentNullException(nameof(parameters));
         using (ModelPersistenceGuard.InternalOperation())
         {
-            byte[]? declaredState = State.Count > 0 ? WriteDeclaredState() : null;
+            byte[]? declaredState;
+            using (SavedTrainingRows.Include())
+            {
+                declaredState = State.Count > 0 ? WriteDeclaredState() : null;
+            }
 
             var copy = (ModelBase<T, TInput, TOutput>)AiDotNet.Models.CloneEngine.CopyConfiguration(this);
             PrepareCopyForStateRestore(copy);
@@ -536,6 +546,65 @@ public abstract partial class ModelBase<T, TInput, TOutput> : IRecordsUsedSeed, 
         }
 
         return stream.ToArray();
+    }
+
+    void ITrainingRowSlotOwner.CollectTrainingRowSlots(string prefix, HashSet<string> omitted)
+    {
+        _ = Components;
+        _parameterRegistry.CollectTrainingRowSlots(State, prefix, omitted);
+    }
+
+    private static bool IsOmittedSlot(string id, HashSet<string> omitted)
+    {
+        if (omitted.Contains(id)) return true;
+        for (int end = id.IndexOf('/'); end >= 0; end = id.IndexOf('/', end + 1))
+            if (omitted.Contains(id.Substring(0, end))) return true;
+        return false;
+    }
+
+    /// <summary>
+    /// The parameter vector without the training rows this save leaves out. A model that keeps rows in a persisted
+    /// buffer has them in its vector as well as in its declared state. A load restores the declared state first, so
+    /// the layout then has the rows exactly when the file does, and files that carry them still load.
+    /// </summary>
+    private Vector<T> WithoutTrainingRows(Vector<T> parameters)
+    {
+        if (SavedTrainingRows.Included || Components.Count == 0) return parameters;
+        var omitted = new HashSet<string>(StringComparer.Ordinal);
+        _parameterRegistry.CollectTrainingRowSlots(State, string.Empty, omitted);
+        if (omitted.Count == 0) return parameters;
+
+        var kept = new List<(int Start, int Length)>();
+        int position = 0, keptLength = 0;
+        foreach (var slot in _parameterRegistry.ParameterLayout.Slots)
+        {
+            int length = checked((int)(slot.ParameterCount ?? 0));
+            if (!IsOmittedSlot(slot.StableId, omitted))
+            {
+                kept.Add((position, length));
+                keptLength += length;
+            }
+
+            position += length;
+        }
+
+        if (keptLength == position) return parameters;
+        if (position != parameters.Length)
+        {
+            throw new InvalidOperationException(
+                $"{GetType().Name}: its parameter vector has {parameters.Length} values and its layout {position}, so the "
+                + "training rows cannot be left out of the saved model.");
+        }
+
+        var result = new Vector<T>(keptLength);
+        int target = 0;
+        foreach (var (start, length) in kept)
+        {
+            parameters.AsSpan().Slice(start, length).CopyTo(result.AsWritableSpan().Slice(target, length));
+            target += length;
+        }
+
+        return result;
     }
 
     /// <summary>
@@ -719,7 +788,7 @@ public abstract partial class ModelBase<T, TInput, TOutput> : IRecordsUsedSeed, 
         // suppress the nested call.
         ModelPersistenceGuard.EnforceBeforeSerialize();
 
-        var parameters = GetParameters();
+        var parameters = WithoutTrainingRows(GetParameters());
 
         // Sized exactly, up front: a growing MemoryStream doubles its buffer, holding the old and the new one at
         // once and ending with up to twice the payload, and ToArray then copies it once more. The declared state

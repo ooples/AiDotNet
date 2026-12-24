@@ -34,6 +34,8 @@ namespace AiDotNet.GaussianProcesses;
 /// - Financial modeling with time-varying volatility
 /// - Any regression where uncertainty varies with input
 /// </para>
+/// <para><b>Privacy:</b> a saved file contains all training rows and their targets,
+/// because predictions compare new rows with every training row. Do not share the file if the data is private.</para>
 /// </remarks>
 [ModelDomain(ModelDomain.MachineLearning)]
 [ModelCategory(ModelCategory.Bayesian)]

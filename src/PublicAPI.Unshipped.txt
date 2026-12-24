@@ -32041,6 +32041,10 @@ override AiDotNet.Diffusion.TextToImage.StableCascadeModel<T>.PublishedInference
 override AiDotNet.Diffusion.TextToImage.StableDiffusion35Model<T>.PublishedInferenceSteps.get -> int
 override AiDotNet.Diffusion.TextToImage.StableDiffusion3Model<T>.PublishedInferenceSteps.get -> int
 override AiDotNet.Diffusion.Video.LuminaT2XModel<T>.PublishedInferenceSteps.get -> int
+AiDotNet.Clustering.Options.ClusteringOptions<T>.SaveTrainingRows.get -> bool
+AiDotNet.Clustering.Options.ClusteringOptions<T>.SaveTrainingRows.set -> void
+AiDotNet.Models.Options.ModelSaveOptions.MaxRowsForDynamicTimeWarping.get -> int
+AiDotNet.Models.Options.ModelSaveOptions.MaxRowsForDynamicTimeWarping.set -> void
 AiDotNet.Models.Results.AiModelResult<T, TInput, TOutput>.EagerTrainingReason.get -> string?
 AiDotNet.Models.Results.AiModelResult<T, TInput, TOutput>.EagerTrainingStepCount.get -> int
 *REMOVED*virtual AiDotNet.NeuralNetworks.NeuralNetworkBase<T>.TrainBatchGpuDeferred(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! target, AiDotNet.Interfaces.IGpuOptimizerConfig! config, AiDotNet.Tensors.Engines.Gpu.GpuExecutionOptions? options = null) -> T

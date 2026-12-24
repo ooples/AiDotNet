@@ -29,6 +29,8 @@ namespace AiDotNet.GaussianProcesses;
 /// - Financial data with market anomalies
 /// - Any regression where robustness to bad data points is important
 /// </para>
+/// <para><b>Privacy:</b> a saved file contains all training rows and their targets,
+/// because predictions compare new rows with every training row. Do not share the file if the data is private.</para>
 /// </remarks>
 [ModelDomain(ModelDomain.MachineLearning)]
 [ModelCategory(ModelCategory.Bayesian)]
