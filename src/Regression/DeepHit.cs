@@ -1141,7 +1141,7 @@ public partial class DeepHit<T> : AsyncDecisionTreeRegressionBase<T>
         int n = order.Length;
         if (_options.UseBatchNormalization && n < 2)
             throw new InvalidOperationException("DeepHit batch normalization needs at least two training rows.");
-        int batchSize = Math.Max(_options.UseBatchNormalization ? 2 : 1, Math.Min(_options.BatchSize, n));
+        int batchSize = EffectiveBatchSize(n);
         var (weights, biases) = FlattenParameters();
         var (mW, mB) = AllocateLike(weights, biases);
         var (vW, vB) = AllocateLike(weights, biases);
@@ -1232,12 +1232,16 @@ public partial class DeepHit<T> : AsyncDecisionTreeRegressionBase<T>
         _bnRunningVariance = bestVariance;
     }
 
+    // Use the same minimum for training and validation so a configured batch of one still
+    // admits ranking pairs with batch normalization. A single held-out row can be scored alone.
+    private int EffectiveBatchSize(int rows) => Math.Min(rows, Math.Max(_options.UseBatchNormalization ? 2 : 1, _options.BatchSize));
+
     /// <summary>
     /// The loss on the held-out rows, without dropout and in batches as in training: the ranking term compares pairs.
     /// </summary>
-    private T HeldOutLoss(Matrix<T> x, int[] rows, Tensor<T> timeBins, Tensor<T> eventCodes)
+    internal T HeldOutLoss(Matrix<T> x, int[] rows, Tensor<T> timeBins, Tensor<T> eventCodes)
     {
-        int batchSize = Math.Max(1, _options.BatchSize);
+        int batchSize = EffectiveBatchSize(rows.Length);
         double total = 0.0;
         for (int start = 0; start < rows.Length; start += batchSize)
         {

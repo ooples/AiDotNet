@@ -1,3 +1,4 @@
+using System.IO;
 using AiDotNet.Attributes;
 using AiDotNet.Enums;
 using AiDotNet.Interfaces;
@@ -163,9 +164,16 @@ public partial class HistGradientBoostingRegression<T> : ModelBase<T, Matrix<T>,
     protected override void RegisterState(ModelStateRegistry<T> state)
     {
         base.RegisterState(state);
-        state.DeclareInt32("fitted-loss", () => (int)(_fittedLoss ?? _options.Loss),
-            value => _fittedLoss = (HistGradientBoostingLoss)value);
-        state.ResetWhenAbsent("fitted-loss", () => _fittedLoss = _options.Loss);
+        void RestoreLoss(int value)
+        {
+            var loss = (HistGradientBoostingLoss)value;
+            if (!Enum.IsDefined(typeof(HistGradientBoostingLoss), loss))
+                throw new InvalidDataException($"Unknown fitted-loss value {value} in the saved histogram boosting model.");
+            _fittedLoss = loss;
+        }
+
+        state.DeclareInt32("fitted-loss", () => (int)(_fittedLoss ?? _options.Loss), RestoreLoss);
+        state.ResetWhenAbsent("fitted-loss", () => RestoreLoss((int)_options.Loss));
         BoostedModelBinding.Declare(state, GetType(), () => _model, model => _model = model,
             () => _options.CategoricalFeatures, value => _options.CategoricalFeatures = value,
             () => _options.MonotonicConstraints, value => _options.MonotonicConstraints = value,

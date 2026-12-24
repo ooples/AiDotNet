@@ -5,6 +5,7 @@ using AiDotNet.Data.Loaders;
 using AiDotNet.Enums;
 using AiDotNet.Helpers;
 using AiDotNet.Interfaces;
+using AiDotNet.Models;
 using AiDotNet.Models.Options;
 using AiDotNet.Models.Results;
 using AiDotNet.Regression;
@@ -140,6 +141,42 @@ public class HistGradientBoostingReferenceTests
 
         Check(9007199254740992L, 9007199254740993L);
         Check(1m, 1.0000000000000000001m);
+    }
+
+    private sealed class FittedLossProbe : HistGradientBoostingRegression<double>
+    {
+        public void ReadLoss(int? value)
+        {
+            var source = new ModelStateRegistry<double>();
+            if (value is int code) source.DeclareInt32("fitted-loss", () => code, _ => { });
+            using var stream = new MemoryStream();
+            using (var writer = new BinaryWriter(stream, System.Text.Encoding.UTF8, leaveOpen: true))
+                source.WriteAll(writer);
+
+            var target = new ModelStateRegistry<double>();
+            RegisterState(target);
+            stream.Position = 0;
+            using var reader = new BinaryReader(stream);
+            target.ReadBeforeParameters(reader);
+        }
+    }
+
+    [Fact]
+    public void Fitted_loss_accepts_known_codes_and_rejects_corruption_without_losing_the_link()
+    {
+        using var model = new FittedLossProbe();
+        foreach (HistGradientBoostingLoss loss in Enum.GetValues(typeof(HistGradientBoostingLoss)))
+        {
+            model.ReadLoss((int)loss);
+            Assert.Equal(loss.ToString(), model.GetModelMetadata().AdditionalInfo["Loss"]);
+        }
+
+        model.ReadLoss((int)HistGradientBoostingLoss.Poisson);
+        Assert.Throws<InvalidDataException>(() => model.ReadLoss(-1));
+        Assert.Throws<InvalidDataException>(() => model.ReadLoss(int.MaxValue));
+        Assert.Equal(nameof(HistGradientBoostingLoss.Poisson), model.GetModelMetadata().AdditionalInfo["Loss"]);
+        model.ReadLoss(null);
+        Assert.Equal(nameof(HistGradientBoostingLoss.SquaredError), model.GetModelMetadata().AdditionalInfo["Loss"]);
     }
 
     [Theory]

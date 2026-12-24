@@ -77,20 +77,12 @@ public partial class HistGradientBoostingClassifier<T> : ProbabilisticClassifier
         if (x is null) throw new ArgumentNullException(nameof(x));
         if (y is null) throw new ArgumentNullException(nameof(y));
         if (x.Rows != y.Length) throw new ArgumentException($"There are {x.Rows} rows and {y.Length} labels.");
-        if (!(_options.DecisionThreshold >= 0 && _options.DecisionThreshold <= 1))
-        {
-            throw new InvalidOperationException($"DecisionThreshold must be from 0 to 1; got {_options.DecisionThreshold}.");
-        }
-
         // Class identity belongs to T. Adjacent long or decimal labels may have the same double representation.
         T[] labels = y.ToArray();
         if (AiDotNet.Helpers.NumericalStabilityHelper.ContainsNaN(y)) throw new ArgumentException("The class labels must not be NaN.");
         var comparer = Comparer<T>.Create((a, b) => NumOps.Compare(a, b));
         T[] known = labels.Distinct().OrderBy(label => label, comparer).ToArray();
-        if (known.Length > 2 && _options.DecisionThreshold != 0.5)
-        {
-            throw new InvalidOperationException($"DecisionThreshold needs two classes; the labels have {known.Length}.");
-        }
+        ValidateThreshold(known.Length);
 
         if (known.Length > 2 && _options.MonotonicConstraints?.Any(direction => direction != 0) == true)
         {
@@ -115,10 +107,11 @@ public partial class HistGradientBoostingClassifier<T> : ProbabilisticClassifier
     public override Vector<T> Predict(Matrix<T> input)
     {
         if (input is null) throw new ArgumentNullException(nameof(input));
-        double[][] raw = RawScores(input);
         T[] labels = ClassLabels?.ToArray() ?? throw new InvalidOperationException("Train the model before predicting.");
+        double threshold = ValidateThreshold(labels.Length);
+        double[][] raw = RawScores(input);
         if (raw.Length > 1) return new Vector<T>(Enumerable.Range(0, input.Rows).Select(row => labels[Largest(raw, row)]));
-        return new Vector<T>(raw[0].Select(score => labels[labels.Length > 1 && IsSecondClass(score) ? 1 : 0]));
+        return new Vector<T>(raw[0].Select(score => labels[labels.Length > 1 && IsSecondClass(score, threshold) ? 1 : 0]));
     }
 
     /// <summary>The probability of each class.</summary>
@@ -170,10 +163,21 @@ public partial class HistGradientBoostingClassifier<T> : ProbabilisticClassifier
         RegisterParameterComponent(BoostedModelBinding.Parameters<T>(GetType(), () => _model, model => _model = model));
     }
 
+    // The caller may tune the threshold between predictions. Use one checked value for the entire batch.
+    private double ValidateThreshold(int classCount)
+    {
+        double threshold = _options.DecisionThreshold;
+        if (!(threshold >= 0 && threshold <= 1))
+            throw new InvalidOperationException($"DecisionThreshold must be from 0 to 1; got {threshold}.");
+        if (classCount > 2 && threshold != 0.5)
+            throw new InvalidOperationException($"DecisionThreshold needs two classes; the labels have {classCount}.");
+        return threshold;
+    }
+
     // At the default threshold a tie goes to the first class, as in scikit-learn; a chosen threshold is itself enough.
-    private bool IsSecondClass(double score) => _options.DecisionThreshold == 0.5
+    private static bool IsSecondClass(double score, double threshold) => threshold == 0.5
         ? score > 0
-        : 1 / (1 + Math.Exp(-score)) >= _options.DecisionThreshold;
+        : 1 / (1 + Math.Exp(-score)) >= threshold;
 
     // The first of equal scores wins, as in scikit-learn.
     private static int Largest(double[][] raw, int row)

@@ -114,13 +114,17 @@ internal sealed class ColumnSpreads
         foreach (double value in _interquartileRanges) writer.Write(value);
     }
 
-    public static ColumnSpreads Read(BinaryReader reader)
+    public static ColumnSpreads Read(BinaryReader reader, int? expectedFeatures = null)
     {
-        var spreads = new ColumnSpreads(new double[reader.ReadInt32()], Array.Empty<double>());
-        var ranges = new double[spreads._deviations.Length];
-        for (int f = 0; f < ranges.Length; f++) spreads._deviations[f] = reader.ReadDouble();
+        int count = reader.ReadInt32();
+        if (count < 0 || (expectedFeatures.HasValue && count != expectedFeatures.Value)
+            || count > (reader.BaseStream.Length - reader.BaseStream.Position) / (2 * sizeof(double)))
+            throw new InvalidDataException("Invalid column spread count.");
+        var deviations = new double[count];
+        var ranges = new double[count];
+        for (int f = 0; f < ranges.Length; f++) deviations[f] = reader.ReadDouble();
         for (int f = 0; f < ranges.Length; f++) ranges[f] = reader.ReadDouble();
-        return new ColumnSpreads(spreads._deviations, ranges);
+        return new ColumnSpreads(deviations, ranges);
     }
 
     // A difference of two finite values can overflow; such a column gets the largest finite spread.

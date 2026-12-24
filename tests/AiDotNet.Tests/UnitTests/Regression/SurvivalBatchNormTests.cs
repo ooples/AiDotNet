@@ -138,6 +138,29 @@ public class SurvivalBatchNormTests
 
     [Fact(Timeout = 60000)]
     [Trait("category", "unit")]
+    public async Task Normalized_DeepHit_preserves_ranking_pairs_in_validation_with_a_batch_size_of_one()
+    {
+        var (x, times, events) = Data();
+        using var model = new DeepHit<double>(new DeepHitOptions<double>
+        {
+            NumSharedLayers = 1, NumCauseLayers = 1, HiddenLayerSize = 4, NumTimeBins = 2, Epochs = 1,
+            BatchSize = 1, UseBatchNormalization = true, RankingWeight = 2, ValidationFraction = 0.2,
+            DropoutRate = 0, Seed = 2,
+        });
+        await model.TrainAsync(x, times, events);
+
+        // Identical inputs give identical incidence at the first subject's event time. The one
+        // comparable pair therefore contributes exp(0) * RankingWeight / 2² to their joint loss.
+        var pair = new Matrix<double>(2, Features);
+        var bins = new Tensor<double>(new[] { 0.0, 1.0 }, new[] { 2 });
+        var causes = new Tensor<double>(new[] { 1.0, 1.0 }, new[] { 2 });
+        double Score(params int[] rows) => model.HeldOutLoss(pair, rows, bins, causes);
+        double likelihood = (Score(0) + Score(1)) / 2;
+        Assert.Equal(likelihood + 0.5, Score(0, 1), 10);
+    }
+
+    [Fact(Timeout = 60000)]
+    [Trait("category", "unit")]
     public async Task Restricted_mean_ends_at_the_largest_observation()
     {
         var (x, _, _) = Data();
