@@ -1847,14 +1847,7 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
         int batchSize,
         int epoch = 0)
     {
-        var batcher = new OptimizationDataBatcher<T, TInput, TOutput>(
-            inputData,
-            batchSize,
-            shuffle: GradientOptions.ShuffleData,
-            dropLast: GradientOptions.DropLastBatch,
-            seed: GradientOptions.Seed ?? UsedSeed,
-            sampler: GradientOptions.DataSampler,
-            epoch: epoch);
+        var batcher = NewBatcher(inputData, batchSize, GradientOptions.DataSampler, epoch);
         // The training set the batches come from, for a model whose objective spreads a per-dataset term over it. A new
         // training set starts a new fit, so a data-parallel total derived from it is computed again once.
         object? previousInputData = null;
@@ -1899,15 +1892,23 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
         IDataSampler sampler,
         int epoch = 0)
     {
-        return new OptimizationDataBatcher<T, TInput, TOutput>(
+        return NewBatcher(inputData, batchSize, sampler, epoch);
+    }
+
+    // Several processes walk the same batches: each holds its share of a batch that is larger by the number of processes.
+    private OptimizationDataBatcher<T, TInput, TOutput> NewBatcher(
+        OptimizationInputData<T, TInput, TOutput> inputData, int batchSize, IDataSampler? sampler, int epoch)
+        => new(
             inputData,
-            batchSize,
+            DataParallel?.GlobalBatchSize(batchSize, InputHelper<T, TInput>.GetBatchSize(inputData.XTrain),
+                GradientOptions.DropLastBatch) ?? batchSize,
             shuffle: GradientOptions.ShuffleData,
             dropLast: GradientOptions.DropLastBatch,
-            seed: GradientOptions.Seed ?? UsedSeed,
-            sampler: sampler,
+            seed: DataParallel?.ShuffleSeed ?? GradientOptions.Seed ?? UsedSeed,
+            sampler: DataParallel is { } processes ? processes.ShareOrder(sampler) : sampler,
             epoch: epoch);
-    }
+
+    private protected override int? ShuffleSeed => GradientOptions.Seed ?? UsedSeed;
 
     /// <summary>
     /// Notifies the sampler that a new epoch has started (for epoch-aware samplers).
@@ -2093,8 +2094,11 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
         // The cached gradient is the regularized one, so the key carries the regularization that went into it: two
         // optimizers sharing a cache (copied options) must not hand an unregularized gradient to one that regularizes,
         // nor one regularized at another strength.
-        string cacheKey = GenerateGradientCacheKey(solution, X, y) + RegularizationCacheKeySuffix(applyRegularization);
-        var cachedGradient = GradientCache.GetCachedGradient(cacheKey);
+        // Several processes exchange every gradient: one that found its gradient in the cache would leave the others waiting.
+        string? cacheKey = DataParallel is null
+            ? GenerateGradientCacheKey(solution, X, y) + RegularizationCacheKeySuffix(applyRegularization)
+            : null;
+        var cachedGradient = cacheKey is null ? null : GradientCache.GetCachedGradient(cacheKey);
         if (cachedGradient != null)
         {
             // CRITICAL: Clone the cached gradient to prevent external modifications from corrupting the cache.
@@ -2106,6 +2110,76 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
             return clonedGradient;
         }
 
+        Vector<T> gradient = DataParallel is { } processes
+            ? processes.AverageGradient(solution, X, y, LossFunction, (rows, targets) => MeanGradient(solution, rows, targets))
+            : MeanGradient(solution, X, y);
+
+        // Apply regularization to the gradient. The previous code called the
+        // 1-arg Regularize(Vector<T>) overload on the parameters, then ADDED
+        // its return value to the gradient — but that overload is defined as
+        // "return the regularized COEFFICIENTS" (e.g. L2 returns (1-λ)·params),
+        // not "return the regularization gradient contribution". For default
+        // L2 (strength=0.01) this added 0.99·params to every gradient on
+        // every step, which alone collapsed every weight toward zero and was
+        // the root cause of the residual mode collapse left by PR #1351.
+        //
+        // Correct semantics: the regularization gradient contribution is
+        // d/dθ(R(θ)). For L2 R(θ)=½λ‖θ‖² that's λ·θ; for L1 R(θ)=λ‖θ‖₁ that
+        // is λ·sign(θ). Both can be derived from the 1-arg overload via
+        // `params - Regularize(params)` (= λ·θ for L2; = soft-thresholding
+        // shift for L1), so the gradient contribution is the DIFFERENCE
+        // between params and the regularizer's coefficient transform — the
+        // exact opposite of what the previous code computed.
+        // Use the regularizer's gradient-aware Regularize overload
+        // (Regularize(gradient, coefficients)) which adds the proper
+        // gradient contribution: 2*lambda*p for L2, sign(p)*lambda for
+        // L1 (the SOFT-THRESHOLD identity `params - Regularize(params)`
+        // is WRONG for L1 — it only holds on the convex envelope, not
+        // on individual entries that crossed zero). Each regularizer
+        // already implements its own gradient math via this overload
+        // (see RegularizationBase.Regularize(TOutput, TOutput)) — the
+        // optimizer should ALWAYS go through it instead of
+        // reconstructing the gradient from the prox transform
+        // (review #1364 C4nKJ).
+        var parameters = InterfaceGuard.Parameterizable(solution).GetParameters();
+
+        // `gradient` and the model's flat `parameters` are both
+        // Vector<T> here. Route through the Vector-direct overload on
+        // RegularizationBase when available — bypasses the TOutput
+        // surface entirely and avoids the per-batch
+        // Tensor<T>.ToVector() copy the generic
+        // Regularize(TOutput, TOutput) round-trip would cost when
+        // TOutput is Tensor<T> (the canonical NN optimizer
+        // parameterization). The Vector-direct method is on the base
+        // CLASS — NOT the interface — so external IRegularization
+        // implementers stay binary-compatible. For non-base
+        // implementations we wrap via Tensor<T>.FromVector and call
+        // the TOutput overload (slower but correct).
+        //
+        // Pre-PR-#1381 this site called
+        // `(TOutput)(object)gradient` which threw InvalidCastException
+        // for TOutput = Tensor<T> (Vector<T> doesn't derive from
+        // Tensor<T>) — that exception was the root cause of #1380's
+        // "BuildAsync produces uniform output" symptom (model never
+        // got past its first batch step).
+        Vector<T> Regularize(Vector<T> g) => applyRegularization ? AddRegularizationGradient(g, parameters) : g;
+
+        // Clip if enabled, on the configured side of the regularization (GradientBasedOptimizerOptions.RegularizationOrder).
+        if (!RegularizesAfterClip) gradient = Regularize(gradient);
+        gradient = ApplyGradientClipping(gradient);
+        if (RegularizesAfterClip) gradient = Regularize(gradient);
+
+        if (cacheKey is not null) GradientCache.CacheGradient(cacheKey, new GradientModel<T>(gradient));
+
+        // Store for external access (enables gradient clipping, true DDP, debugging, etc.)
+        _lastComputedGradients = gradient;
+
+        return gradient;
+    }
+
+    /// <summary>The mean gradient of the loss over the given rows, before regularization and clipping.</summary>
+    private Vector<T> MeanGradient(IFullModel<T, TInput, TOutput> solution, TInput X, TOutput y)
+    {
         Vector<T> gradient;
 
         // Track whether the gradient came from the IGradientComputable fast-path
@@ -2201,22 +2275,6 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
             }
         }
 
-        // Apply regularization to the gradient. The previous code called the
-        // 1-arg Regularize(Vector<T>) overload on the parameters, then ADDED
-        // its return value to the gradient — but that overload is defined as
-        // "return the regularized COEFFICIENTS" (e.g. L2 returns (1-λ)·params),
-        // not "return the regularization gradient contribution". For default
-        // L2 (strength=0.01) this added 0.99·params to every gradient on
-        // every step, which alone collapsed every weight toward zero and was
-        // the root cause of the residual mode collapse left by PR #1351.
-        //
-        // Correct semantics: the regularization gradient contribution is
-        // d/dθ(R(θ)). For L2 R(θ)=½λ‖θ‖² that's λ·θ; for L1 R(θ)=λ‖θ‖₁ that
-        // is λ·sign(θ). Both can be derived from the 1-arg overload via
-        // `params - Regularize(params)` (= λ·θ for L2; = soft-thresholding
-        // shift for L1), so the gradient contribution is the DIFFERENCE
-        // between params and the regularizer's coefficient transform — the
-        // exact opposite of what the previous code computed.
         // Scale the gradient by the batch size ONLY for the loss-derivative
         // fallback path. The IGradientComputable fast-path returns a gradient
         // that the loss function's ComputeTapeLoss already averaged over the
@@ -2235,51 +2293,6 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
             int batchSize = InputHelper<T, TInput>.GetBatchSize(X);
             gradient = gradient.Divide(NumOps.FromDouble(batchSize));
         }
-
-        // Use the regularizer's gradient-aware Regularize overload
-        // (Regularize(gradient, coefficients)) which adds the proper
-        // gradient contribution: 2*lambda*p for L2, sign(p)*lambda for
-        // L1 (the SOFT-THRESHOLD identity `params - Regularize(params)`
-        // is WRONG for L1 — it only holds on the convex envelope, not
-        // on individual entries that crossed zero). Each regularizer
-        // already implements its own gradient math via this overload
-        // (see RegularizationBase.Regularize(TOutput, TOutput)) — the
-        // optimizer should ALWAYS go through it instead of
-        // reconstructing the gradient from the prox transform
-        // (review #1364 C4nKJ).
-        var parameters = InterfaceGuard.Parameterizable(solution).GetParameters();
-
-        // `gradient` and the model's flat `parameters` are both
-        // Vector<T> here. Route through the Vector-direct overload on
-        // RegularizationBase when available — bypasses the TOutput
-        // surface entirely and avoids the per-batch
-        // Tensor<T>.ToVector() copy the generic
-        // Regularize(TOutput, TOutput) round-trip would cost when
-        // TOutput is Tensor<T> (the canonical NN optimizer
-        // parameterization). The Vector-direct method is on the base
-        // CLASS — NOT the interface — so external IRegularization
-        // implementers stay binary-compatible. For non-base
-        // implementations we wrap via Tensor<T>.FromVector and call
-        // the TOutput overload (slower but correct).
-        //
-        // Pre-PR-#1381 this site called
-        // `(TOutput)(object)gradient` which threw InvalidCastException
-        // for TOutput = Tensor<T> (Vector<T> doesn't derive from
-        // Tensor<T>) — that exception was the root cause of #1380's
-        // "BuildAsync produces uniform output" symptom (model never
-        // got past its first batch step).
-        Vector<T> Regularize(Vector<T> g) => applyRegularization ? AddRegularizationGradient(g, parameters) : g;
-
-        // Clip if enabled, on the configured side of the regularization (GradientBasedOptimizerOptions.RegularizationOrder).
-        if (!RegularizesAfterClip) gradient = Regularize(gradient);
-        gradient = ApplyGradientClipping(gradient);
-        if (RegularizesAfterClip) gradient = Regularize(gradient);
-
-        var gradientModel = new GradientModel<T>(gradient);
-        GradientCache.CacheGradient(cacheKey, gradientModel);
-
-        // Store for external access (enables gradient clipping, true DDP, debugging, etc.)
-        _lastComputedGradients = gradient;
 
         return gradient;
     }
@@ -3003,7 +3016,10 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
             }
             using var __trainingSet = NeuralNetworks.NeuralNetworkBase<T>.ScopeTrainingSetExamples(_fitTrainingSetExamples, _fitToken, FitTrainingInput);
             _loopMomentumInStep = AppliesMomentumInLoop;
-            network.TrainStepWithOptimizer(xTensor, yTensor, self);
+            if (DataParallel is { } processes)
+                processes.NetworkStep(network, xTensor, yTensor, self);
+            else
+                network.TrainStepWithOptimizer(xTensor, yTensor, self);
         }
         finally
         {

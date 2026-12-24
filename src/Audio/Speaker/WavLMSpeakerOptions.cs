@@ -19,6 +19,9 @@ namespace AiDotNet.Audio.Speaker;
 /// it becomes excellent at recognizing individual voices because it already understands the deep
 /// structure of speech. It works especially well in noisy environments.
 /// </para>
+/// <para>When upgrading, remove <c>NumMels</c>, <c>FftSize</c>, <c>HopLength</c> and <c>PoolingStrategy</c>
+/// from your options. The default <see cref="EmbeddingDim"/> changes from 256 to 512. Enroll every speaker
+/// again and replace stored profiles with the newly enrolled profiles before verifying speakers.</para>
 /// </remarks>
 public class WavLMSpeakerOptions : ModelOptions
 {
@@ -26,15 +29,6 @@ public class WavLMSpeakerOptions : ModelOptions
 
     /// <summary>Gets or sets the expected audio sample rate in Hz.</summary>
     public int SampleRate { get; set; } = 16000;
-
-    /// <summary>Gets or sets the number of mel filterbank channels.</summary>
-    public int NumMels { get; set; } = 80;
-
-    /// <summary>Gets or sets the FFT window size.</summary>
-    public int FftSize { get; set; } = 512;
-
-    /// <summary>Gets or sets the hop length between frames.</summary>
-    public int HopLength { get; set; } = 160;
 
     #endregion
 
@@ -63,10 +57,7 @@ public class WavLMSpeakerOptions : ModelOptions
     #region Embedding
 
     /// <summary>Gets or sets the output speaker embedding dimension.</summary>
-    public int EmbeddingDim { get; set; } = 256;
-
-    /// <summary>Gets or sets the pooling strategy ("mean", "stats", or "attentive").</summary>
-    public string PoolingStrategy { get; set; } = "stats";
+    public int EmbeddingDim { get; set; } = 512;
 
     #endregion
 
@@ -100,6 +91,25 @@ public class WavLMSpeakerOptions : ModelOptions
 
     /// <summary>Gets or sets the dropout rate.</summary>
     public double DropoutRate { get; set; } = 0.1;
+
+    /// <summary>
+    /// Gets or sets the widths of the five time-delay layers.
+    /// </summary>
+    public int[] DelayWidths { get; set; } = [512, 512, 512, 512, 1500];
+
+    /// <summary>
+    /// Gets or sets how often training skips a transformer layer.
+    /// </summary>
+    [AiDotNet.Attributes.OptionBehaviourExempt("A few steps of a small network rarely show it. WavLMSpeakerPaperTests.Training_UpdatesEveryTensor checks it.")]
+    public double LayerDropRate { get; set; } = 0.05;
+
+    /// <summary>
+    /// Gets or sets the target fraction of frames hidden by SpecAugment during training.
+    /// A positive value requests ten-frame spans, with a minimum of two spans when the clip
+    /// allows it. Overlapping spans can reduce the number of distinct masked frames.
+    /// </summary>
+    [AiDotNet.Attributes.OptionBehaviourExempt("A few steps of a small network rarely show it. WavLMSpeakerPaperTests.Training_UpdatesEveryTensor checks it.")]
+    public double MaskTimeProbability { get; set; } = 0.05;
 
     #endregion
 }

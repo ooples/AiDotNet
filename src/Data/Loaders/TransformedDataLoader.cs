@@ -14,6 +14,10 @@ namespace AiDotNet.Data.Loaders;
 /// This wrapper applies an <see cref="ITransform{TInput, TOutput}"/> to every sample's feature
 /// data when batches are retrieved. The underlying loader's data remains unmodified.
 /// </para>
+/// <para>
+/// <c>AiModelBuilder.BuildAsync</c> does not accept this loader, because the built model would not apply the transform to
+/// new rows. Use <c>ConfigurePreprocessing</c> on the builder, which applies to training rows and to new rows alike.
+/// </para>
 /// <para><b>For Beginners:</b> Use this to add normalization, scaling, or other preprocessing
 /// to any existing data loader without modifying the original loader:
 /// <code>
