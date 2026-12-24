@@ -7,7 +7,7 @@ This directory contains examples of fine-tuning large language models with AiDot
 | Sample | Description |
 |--------|-------------|
 | [LoRA](./LoRA/) | Low-Rank Adaptation fine-tuning |
-| [QLoRA](./QLoRA/) | Quantized LoRA for memory efficiency |
+| [QLoRA](./QLoRA/) | LoRA on 4-bit rounded weights |
 
 ## Quick Start
 
@@ -57,7 +57,7 @@ await mergedModel.SaveAsync("fine-tuned-model");
 |--------|-----------------|
 | Full Fine-tune | 28+ GB |
 | LoRA | 8-12 GB |
-| QLoRA (4-bit) | 4-6 GB |
+| QLoRA (4-bit) | not smaller than LoRA yet: the 4-bit weights are stored at full precision |
 
 ## Learn More
 

@@ -82,7 +82,7 @@ dotnet run
 | Sample | Description | Key Features |
 |--------|-------------|--------------|
 | [LoRA](llm-fine-tuning/LoRA/) | Fine-tune with Low-Rank Adaptation | Parameter-efficient training |
-| [QLoRA](llm-fine-tuning/QLoRA/) | 4-bit quantized LoRA fine-tuning | Memory-efficient, INT4 quantization |
+| [QLoRA](llm-fine-tuning/QLoRA/) | LoRA on 4-bit rounded weights | NF4 rounding, frozen base |
 
 ---
 
