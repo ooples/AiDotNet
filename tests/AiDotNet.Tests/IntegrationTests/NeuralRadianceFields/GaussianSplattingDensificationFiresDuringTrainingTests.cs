@@ -118,4 +118,60 @@ public class GaussianSplattingDensificationFiresDuringTrainingTests
 
         Assert.Equal(startCount, model.GaussianCount);
     }
+
+    [Fact]
+    public void A_short_run_followed_by_a_longer_one_trains_like_fresh_models_with_each_runs_window()
+    {
+        static GaussianSplattingOptions Options() => new()
+        {
+            ShDegree = 0, EnableSpatialIndex = false, EnableDensification = true, MaxGaussians = 4096, DensificationInterval = 5,
+            OpacityPruneThreshold = 0.0001, GradientNormThreshold = 1e-12, Seed = 11,
+        };
+        static GaussianSplatting<float> Model(GaussianSplattingOptions options)
+        {
+            var points = new Matrix<float>(4, 3);
+            var colors = new Matrix<float>(4, 3);
+            for (int i = 0; i < 4; i++)
+                for (int j = 0; j < 3; j++) { points[i, j] = j == 2 ? 2f : 0.2f * (i - 1.5f) * (j + 1); colors[i, j] = 0.5f; }
+            return new GaussianSplatting<float>(options, points, colors);
+        }
+        static void Run(GaussianSplatting<float> model, int iterations)
+        {
+            var loader = ImageTrainingDataLoaders.FromViews(BuildViews(), seed: 17);
+            var optimizer = new AiDotNet.Models.Options.OptimizationAlgorithmOptions<float, Tensor<float>, Tensor<float>> { MaxIterations = iterations };
+            for (int step = 0; step < iterations; step++) model.TrainOnImageBatch(loader, raysPerBatch: 4, optimizerOptions: optimizer);
+        }
+        // The same two runs with the windows given by hand: the second one is iterations * 0.85, or the first run's if it sticks.
+        static GaussianSplatting<float> Explicit(int secondEnd)
+        {
+            var options = Options();
+            options.DensificationStartIteration = 1;
+            options.DensificationEndIteration = 8;
+            var model = Model(options);
+            Run(model, 10);
+            options.DensificationEndIteration = secondEnd;
+            Run(model, 30);
+            return model;
+        }
+
+        var shared = Options();
+        string before = OptionsText.Of(shared);
+        var model = Model(shared);
+        Run(model, 10);
+        var fresh = Model(Options());
+        Run(fresh, 10);
+        Assert.Equal(fresh.GetParameters().ToArray(), model.GetParameters().ToArray());
+        Run(model, 30);
+        var expected = Explicit(secondEnd: 25);
+        Assert.Equal(expected.GaussianCount, model.GaussianCount);
+        Assert.Equal(expected.GetParameters().ToArray(), model.GetParameters().ToArray());
+        // With the first run's window the cloud would have stopped growing.
+        Assert.NotEqual(Explicit(secondEnd: 8).GaussianCount, model.GaussianCount);
+
+        // Another model on the same options isn't affected by the first one's runs.
+        var second = Model(shared);
+        Run(second, 10);
+        Assert.Equal(fresh.GetParameters().ToArray(), second.GetParameters().ToArray());
+        Assert.Equal(before, OptionsText.Of(shared));
+    }
 }
