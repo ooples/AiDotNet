@@ -112,7 +112,6 @@ public sealed class DcrnnPaperFidelityContractTests
             NumDecoderLayers = 1,
             DiffusionSteps = 1,
             MaxDiffusionStep = 1,
-            NumSamples = 1,
             Seed = 42,
         };
         var sourceAdjacency = new double[,]
@@ -160,7 +159,6 @@ public sealed class DcrnnPaperFidelityContractTests
             NumDecoderLayers = 1,
             DiffusionSteps = 1,
             MaxDiffusionStep = 1,
-            NumSamples = 1,
             Seed = 42,
         };
 

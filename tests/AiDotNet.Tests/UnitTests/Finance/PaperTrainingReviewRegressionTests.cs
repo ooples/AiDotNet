@@ -68,7 +68,6 @@ public class PaperTrainingReviewRegressionTests
             NumEncoderLayers = 1,
             NumDecoderLayers = 1,
             DiffusionSteps = 1,
-            NumSamples = 1
         };
 
         using var model = new DCRNN<double>(

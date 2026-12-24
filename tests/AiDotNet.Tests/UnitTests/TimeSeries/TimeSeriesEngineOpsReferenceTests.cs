@@ -426,7 +426,7 @@ public class TimeSeriesHalfPrecisionTests
         };
         double[][] Forecasts<T>(IQuantileTimeSeriesModel<T> model, Func<double, T> value)
         {
-            var ops = AiDotNet.Helpers.MathHelper.GetNumericOperations<T>();
+            var ops = AiDotNet.Tensors.Helpers.MathHelper.GetNumericOperations<T>();
             double Single(IQuantileTimeSeriesModel<T> m, double first)
                 => ops.ToDouble(m.Forecast(new Vector<T>(new[] { value(first), value(0), value(0), value(epsilon - first) }), 1)[0]);
             var restored = NLinearTable(Options<T>());

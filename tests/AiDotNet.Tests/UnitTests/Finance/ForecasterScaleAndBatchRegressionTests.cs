@@ -318,7 +318,7 @@ public sealed class ForecasterScaleAndBatchRegressionTests
         var model = new MTGNN<double>(Arch(1, 2), new MTGNNOptions<double>
         {
             SequenceLength = 16, ForecastHorizon = 2, NumNodes = 1, HiddenDimension = 8, NodeEmbeddingDim = 4, NumLayers = 1,
-            DropoutRate = 0, Seed = 3, NumSamples = 2,
+            DropoutRate = 0, Seed = 3,
         });
         model.SetTrainingMode(false);
         var batch = model.Predict(Rows(2, 16, Series));

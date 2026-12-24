@@ -202,7 +202,7 @@ public class ArchitectureAgreementTests
         var options = new DCRNNOptions<double>
         {
             NumNodes = 2, NumFeatures = 1, SequenceLength = 2, ForecastHorizon = 2, HiddenDimension = 2,
-            NumEncoderLayers = 1, NumDecoderLayers = 1, DiffusionSteps = 1, MaxDiffusionStep = 1, NumSamples = 1, Seed = 42,
+            NumEncoderLayers = 1, NumDecoderLayers = 1, DiffusionSteps = 1, MaxDiffusionStep = 1, Seed = 42,
         };
         using var agrees = new AiDotNet.Finance.Graph.DCRNN<double>(Flat(4), options);
         Assert.Null(Record.Exception(() => agrees.Predict(new Tensor<double>(new[] { 2, 2, 1 }))));

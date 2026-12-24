@@ -574,7 +574,7 @@ public class JoinedParameterStepTests
     public async Task Builder_TrainsModelsWithTheirOwnOptimizerThroughTheTapeStep(string name)
     {
         var (x, y) = LinearData(60, name == "nlinear" ? 1 : 3);
-        var steps = new List<Func<int>>();
+        var steps = new List<Func<long>>();
         AdamOptimizer<double, Matrix<double>, Vector<double>> NewOptimizer()
         {
             var optimizer = Adam(0.01);

@@ -55,7 +55,7 @@ public class NLinearPaperTests
         Assert.Empty(options.Validate());
         using var model = new NLinear<double>();
         Assert.Equal(new[] { 2, 96, 1 }, model.Predict(LinearForecasterReference.Window(96, 1)).Shape.ToArray());
-        Assert.IsType<MeanSquaredErrorLoss<double>>(model.LossFunction);
+        Assert.IsType<MeanSquaredErrorLoss<double>>(model.DefaultLossFunction);
     }
 
     [Fact]

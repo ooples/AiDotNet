@@ -175,11 +175,11 @@ public sealed class FinanceRoundFiveRegressionTests
         "CCDM" => (new CCDM<double>(SeqArch(12, 1), new CCDMOptions<double>
             { ContextLength = 12, ForecastHorizon = 4, HiddenDimension = 16, NumLayers = 1, NumHeads = 2, EmbeddingLayers = 1, DiffusionSteps = 5, NumSamples = 2, Seed = seed }), History(12, 1)),
         "MTGNN" => (new MTGNN<double>(SeqArch(12, 1), new MTGNNOptions<double>
-            { SequenceLength = 12, ForecastHorizon = 4, NumNodes = 3, NumFeatures = 1, HiddenDimension = 8, NodeEmbeddingDim = 4, NumLayers = 1, SubgraphSize = 3, NumSamples = 2, Seed = seed }), History(12, 3)),
+            { SequenceLength = 12, ForecastHorizon = 4, NumNodes = 3, NumFeatures = 1, HiddenDimension = 8, NodeEmbeddingDim = 4, NumLayers = 1, SubgraphSize = 3, Seed = seed }), History(12, 3)),
         "STGNN" => (new STGNN<double>(SeqArch(12, 1), new STGNNOptions<double>
-            { SequenceLength = 12, ForecastHorizon = 4, NumNodes = 3, NumFeatures = 1, HiddenDimension = 8, NumSpatialLayers = 1, NumTemporalLayers = 1, NumSamples = 2, Seed = seed }), History(12, 3)),
+            { SequenceLength = 12, ForecastHorizon = 4, NumNodes = 3, NumFeatures = 1, HiddenDimension = 8, NumSpatialLayers = 1, NumTemporalLayers = 1, Seed = seed }), History(12, 3)),
         "TemporalGCN" => (new TemporalGCN<double>(SeqArch(12, 1), new TemporalGCNOptions<double>
-            { SequenceLength = 12, ForecastHorizon = 4, NumNodes = 3, NumFeatures = 1, HiddenDimension = 8, NumGCNLayers = 1, NumSamples = 2, Seed = seed }), History(12, 3)),
+            { SequenceLength = 12, ForecastHorizon = 4, NumNodes = 3, NumFeatures = 1, HiddenDimension = 8, NumGCNLayers = 1, Seed = seed }), History(12, 3)),
         "TimeMoE" => (new TimeMoE<double>(SeqArch(64, 1), new TimeMoEOptions<double>
             { ContextLength = 64, ForecastHorizon = 8, PatchLength = 16, HiddenDimension = 16, NumLayers = 1, NumHeads = 2, IntermediateSize = 32, NumExperts = 2, NumActiveExperts = 1, Seed = seed }), History(64, 1)),
         "TOTO" => (new TOTO<double>(SeqArch(64, 1), new TOTOOptions<double>
