@@ -11,6 +11,12 @@ internal static class TextEncoderMath<T>
     // Two masks can overlap. In Half, two penalties and a bounded score still fit within ±65504.
     private static readonly double MaskPenalty = typeof(T) == typeof(Half) ? -24576.0 : -1e9;
 
+    // Compiled steps record and replay dropout draws without an eager gradient tape. A plain
+    // forward, even before the caller switches the model to inference mode, needs no draws.
+    internal static double TrainingDropout(bool training, double rate) =>
+        training && (GradientTape<T>.Current is not null || AiDotNet.Training.CompiledStepRandom<T>.IsCapturingOrReplaying)
+            ? rate : 0.0;
+
     internal static Tensor<T> BoundMaskedLogits(IEngine engine, Tensor<T> scores) =>
         typeof(T) == typeof(Half)
             ? engine.TensorClamp(scores, NumOps.FromDouble(-4096), NumOps.FromDouble(4096))
