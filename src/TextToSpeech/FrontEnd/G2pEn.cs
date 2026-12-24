@@ -104,12 +104,11 @@ internal sealed class AveragedPerceptronTagger
 
 /// <summary>
 /// g2p_en 2.1.0 (Kyubyong Park; Apache-2.0), the English grapheme-to-phoneme converter MeloTTS falls back on: numbers
-/// spelled out, accents stripped, lower case and only <c>a–z ' . , ? ! -</c> kept, NLTK's tokenizer and part-of-speech
+/// spelled out, accents stripped, lower case and only <c>a–z ' . , ? ! -</c> kept, NLTK's tweet tokenizer and part-of-speech
 /// tagger, then per word its homograph pronunciation for the tagged part of speech, else its CMU dictionary (0.7b)
 /// pronunciation, else the prediction of g2p_en's GRU encoder–decoder.
 /// </summary>
-/// <remarks>MeloTTS calls it on one word at a time (a BERT word without the word pieces' "##"), where NLTK's word
-/// tokenizer leaves the word whole; <see cref="Word"/> is that use.</remarks>
+/// <remarks>The tokenizer is NLTK's TweetTokenizer, as in g2p_en 2.1.0: a word keeps its apostrophes and dashes.</remarks>
 internal sealed class G2pEn
 {
     private static readonly Lazy<G2pEn> Shared = new(() => new G2pEn());
@@ -183,8 +182,8 @@ internal sealed class G2pEn
     public bool TryGetCmu(string word, out string[] phones) => _cmu.TryGetValue(word, out phones!);
 
     /// <summary>
-    /// <c>G2p()(word)</c> for text that NLTK's word tokenizer keeps as one token or none (MeloTTS's case): the
-    /// pronunciation's phones (ARPAbet with stress), or the text itself when it has no letter.
+    /// <c>G2p()(text)</c>: the phones (ARPAbet with stress) of the text's words, separated by " "; a token without a
+    /// letter stays as it is.
     /// </summary>
     public List<string> Word(string text)
     {
@@ -193,7 +192,7 @@ internal sealed class G2pEn
             .Where(c => System.Globalization.CharUnicodeInfo.GetUnicodeCategory(c) != System.Globalization.UnicodeCategory.NonSpacingMark).ToArray());
         text = Keep.Replace(text.ToLowerInvariant(), "");
         text = text.Replace("i.e.", "that is").Replace("e.g.", "for example");
-        return Words(NltkWordTokens(text));
+        return Words(GptSoVitsEnglishFrontEnd.TweetTokenize(text));
     }
 
     /// <summary>
@@ -218,53 +217,6 @@ internal sealed class G2pEn
         }
         if (prons.Count > 0) prons.RemoveAt(prons.Count - 1);
         return prons;
-    }
-
-    // nltk.word_tokenize for one word at a time (MeloTTS's BERT tokens, EmotiVoice's words): no spaces inside a word, so
-    // splitting at spaces and splitting off a final period, comma, question or exclamation mark (the Treebank tokenizer's
-    // rules for a single token) covers the punctuation; then NLTKWordTokenizer's quote and contraction rules: a leading
-    // apostrophe before a word ("'tis" excepted), a final 's, 'm, 'd, ', 'll, 're, 've or n't, and MacIntyre's
-    // contractions (can|not, gon|na, ...).
-    private static readonly Regex StartingQuote = new(@"(?<!\w)(')(?!(?:re|ve|ll|m|t|s|d|n)\b)(?=\w)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
-    private static readonly Regex[] EndingQuotes =
-    {
-        new(@"([^' ])('[sS]|'[mM]|'[dD]|') ", RegexOptions.CultureInvariant),
-        new(@"([^' ])('ll|'LL|'re|'RE|'ve|'VE|n't|N'T) ", RegexOptions.CultureInvariant),
-    };
-    private static readonly Regex[] Contractions =
-    {
-        new(@"\b(can)(not)\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant),
-        new(@"\b(d)('ye)\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant),
-        new(@"\b(gim)(me)\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant),
-        new(@"\b(gon)(na)\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant),
-        new(@"\b(got)(ta)\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant),
-        new(@"\b(lem)(me)\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant),
-        new(@"\b(more)('n)\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant),
-        new(@"\b(wan)(na)(?=\s)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant),
-        new(@" ('t)(is)\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant),
-        new(@" ('t)(was)\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant),
-    };
-
-    private static List<string> NltkWordTokens(string text)
-    {
-        var tokens = new List<string>();
-        foreach (var raw in text.Split(new[] { ' ' }, StringSplitOptions.RemoveEmptyEntries))
-        {
-            string piece = StartingQuote.Replace(raw, "$1 ");
-            string? mark = null;
-            if (piece.Length > 1 && (piece.EndsWith(".", StringComparison.Ordinal) || piece.EndsWith(",", StringComparison.Ordinal)
-                || piece.EndsWith("?", StringComparison.Ordinal) || piece.EndsWith("!", StringComparison.Ordinal)))
-            {
-                mark = piece.Substring(piece.Length - 1);
-                piece = piece.Substring(0, piece.Length - 1);
-            }
-            piece = " " + piece + " ";
-            foreach (var rule in EndingQuotes) piece = rule.Replace(piece, "$1 $2 ");
-            foreach (var rule in Contractions) piece = rule.Replace(piece, " $1 $2 ");
-            tokens.AddRange(piece.Split(new[] { ' ' }, StringSplitOptions.RemoveEmptyEntries));
-            if (mark is not null) tokens.Add(mark);
-        }
-        return tokens;
     }
 
     private float[] W(string name) => _w[name];

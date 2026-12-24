@@ -106,7 +106,8 @@ public class SpeedySpeechPaperTests
         var mel = CreateModel().Synthesize("hello");
         Assert.Equal(2, mel.Rank);
         Assert.Equal(MelBins, mel.Shape[1]);
-        Assert.True(mel.Shape[0] >= 5, $"Every phoneme lasts at least one frame; got {mel.Shape[0]} frames for 5 phonemes.");
+        // "hello" is HH AH0 L OW1.
+        Assert.True(mel.Shape[0] >= 4, $"Every phoneme lasts at least one frame; got {mel.Shape[0]} frames for 4 phonemes.");
         for (int i = 0; i < mel.Length; i++) Assert.True(AiDotNet.Helpers.NumericalStabilityHelper.IsFinite(mel[i]), $"mel[{i}] = {mel[i]}");
     }
 

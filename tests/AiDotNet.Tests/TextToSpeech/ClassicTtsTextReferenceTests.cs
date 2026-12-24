@@ -123,6 +123,16 @@ public sealed class ClassicTtsTextReferenceTests
         return new MatchaTTS<double>(Architecture(), options);
     }
 
+    [Theory]
+    [InlineData("Tacotron")]
+    [InlineData("Tacotron2")]
+    [InlineData("GradTTS")]
+    [InlineData("VITS")]
+    [InlineData("MatchaTTS")]
+    [InlineData("ForwardTacotron")]
+    public void ATextWithoutAnyKnownSymbol_IsRejected_NotReadAsBlanks(string model)
+        => Assert.Throws<ArgumentException>(() => Read(model, "\u4F60\u597D"));
+
     [Fact]
     public void AModelWithoutItsPhonemizer_SaysWhichOptionToSet()
     {

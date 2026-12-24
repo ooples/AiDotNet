@@ -36,12 +36,25 @@ internal sealed class SymbolTextEncoder
                 continue;
             }
             if (unknown is int unknownId) result.Add(unknownId);
-            if (Reported.TryAdd((_model, token), true))
-                Trace.TraceWarning($"{_model}'s symbol table does not have '{token}': the model "
-                    + (unknown is null ? "does not read it." : "reads it as its unknown symbol.") + " This is reported once per symbol.");
+            Report(token, unknown is not null);
         }
         return result;
     }
+
+    private void Report(string token, bool asUnknown)
+    {
+        if (Reported.TryAdd((_model, token), true))
+            Trace.TraceWarning($"{_model}'s symbol table does not have '{token}': the model "
+                + (asUnknown ? "reads it as its unknown symbol." : "does not read it.") + " This is reported once per symbol.");
+    }
+
+    /// <summary><paramref name="text"/> without the characters outside the table.</summary>
+    internal string KnownCharacters(string text) => string.Concat(text.Select(c => c.ToString()).Where(c =>
+    {
+        if (_ids.ContainsKey(c)) return true;
+        Report(c, asUnknown: false);
+        return false;
+    }));
 
     /// <summary>The characters of <paramref name="text"/>, one id each.</summary>
     internal List<int> EncodeCharacters(string text) => Encode(text.Select(c => c.ToString()));

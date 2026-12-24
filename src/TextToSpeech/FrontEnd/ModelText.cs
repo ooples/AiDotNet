@@ -58,9 +58,11 @@ internal static class ModelText
     /// <summary>ForwardTacotron's cleaner: numbers and abbreviations in words, then the phonemes the table has.</summary>
     internal static List<int> ForwardTacotron(TextTable table, string text, Func<string, string>? phonemizer)
     {
-        string phonemes = SymbolTextEncoder.Phonemize(table.Model, phonemizer,
-            EnglishTextCleaner.ExpandAbbreviations(G2pEnNumbers.Normalize(EnglishTextCleaner.ToAscii(text))));
-        return Cut(table.Encoder().EncodeCharacters(EnglishTextCleaner.CollapseWhiteSpace(phonemes).Trim()), table.Maximum);
+        var encoder = table.Encoder();
+        // The official cleaner drops the other characters before it merges and trims the spaces they leave behind.
+        string phonemes = encoder.KnownCharacters(SymbolTextEncoder.Phonemize(table.Model, phonemizer,
+            EnglishTextCleaner.ExpandAbbreviations(G2pEnNumbers.Normalize(EnglishTextCleaner.ToAscii(text)))));
+        return Cut(encoder.EncodeCharacters(EnglishTextCleaner.CollapseWhiteSpace(phonemes).Trim()), table.Maximum);
     }
 
     /// <summary>piper-phonemize's ids: one per code point of the decomposed phonemes. The embedding may have more rows than
@@ -82,7 +84,13 @@ internal static class ModelText
         return Cut(new TextTable(model, symbols, vocabSize, maximum).Encoder().EncodeCharacters(text), maximum);
     }
 
-    private static List<int> Cut(List<int> ids, int maximum) => ids.Count <= maximum ? ids : ids.GetRange(0, maximum);
+    // Checked here, before blanks and an end symbol make a text without a single known symbol look like one that has some.
+    private static List<int> Cut(List<int> ids, int maximum)
+    {
+        if (ids.Count == 0)
+            throw new ArgumentException("The text has no symbol that the model's symbol table contains.", "text");
+        return ids.Count <= maximum ? ids : ids.GetRange(0, maximum);
+    }
 
     private static int? Unknown(TextTable table, string symbol)
         => Array.IndexOf(table.Symbols, symbol) is int id and >= 0 ? id : null;
