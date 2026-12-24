@@ -8,10 +8,5 @@
     "exemption": "NeuralNetworkOptions.EncoderLayerCount for QuantileRiskModelBase<>",
     "reason": "A value-at-risk model for tables ends in a prediction head, not a decoder; its custom-layer path runs the supplied layers in sequence, so no layer index marks an encoder end.",
     "acceptedBecause": "These networks are an encoder with a prediction head. There is no second part that an encoder's end could separate, so no value of the setting can change anything."
-  },
-  {
-    "exemption": "RiskModelOptions.TimeHorizon for QuantileRiskModelBase<>",
-    "reason": "States over how many periods the training losses were measured; the calculation is the same for every horizon.",
-    "acceptedBecause": "The setting states what the losses mean and is kept in the metadata. Scaling the result by it would invent a rule that the papers don't have."
   }
 ]

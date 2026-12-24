@@ -109,7 +109,6 @@ public partial class NeuralCVaR<T> : RiskModelBase<T>, ITrainingObjectiveProvide
             architecture,
             (options ?? DefaultOptionsFor<NeuralCVaROptions<T>>(architecture)).NumFeatures,
             options?.ConfidenceLevel ?? 0.95,
-            options?.TimeHorizon ?? 1,
             lossFunction)
     {
         _options = options ?? DefaultOptionsFor<NeuralCVaROptions<T>>(architecture);
@@ -147,8 +146,7 @@ public partial class NeuralCVaR<T> : RiskModelBase<T>, ITrainingObjectiveProvide
             architecture,
             onnxModelPath,
             (options ?? DefaultOptionsFor<NeuralCVaROptions<T>>(architecture)).NumFeatures,
-            options?.ConfidenceLevel ?? 0.95,
-            options?.TimeHorizon ?? 1)
+            options?.ConfidenceLevel ?? 0.95)
     {
         _options = options ?? DefaultOptionsFor<NeuralCVaROptions<T>>(architecture);
         _options.Validate();

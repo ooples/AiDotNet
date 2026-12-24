@@ -159,7 +159,6 @@ public class TabTransformerPaperTests
         Refused(o => o.ConfidenceLevel = 0);
         Refused(o => o.ConfidenceLevel = 1);
         Refused(o => o.ConfidenceLevel = double.NaN);
-        Refused(o => o.TimeHorizon = 0);
         Refused(o => o.LossFunction = new MeanSquaredErrorLoss<double>());
         Refused(o => o.Network.NumHeads = 3);
         Refused(o => o.Network.CategoricalCardinalities = [2, 2, 2]);

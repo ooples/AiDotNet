@@ -112,7 +112,7 @@ public class SyntheticGeneratorSeedRoutingTests
         };
         SyntheticGanOptionFixture.PrepareOptions(options, "NumFeatures");
         var shared = (SyntheticDataGeneratorOptions<double>)options;
-        shared.NumFeatures = shared.TimeHorizon = metadata;
+        shared.NumFeatures = metadata;
         shared.ConfidenceLevel = metadata == 1 ? .5 : .99;
         shared.EncoderLayerCount = metadata;
         options.Seed = 7;
