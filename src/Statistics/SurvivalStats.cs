@@ -16,34 +16,43 @@ namespace AiDotNet.Statistics;
 /// </remarks>
 public sealed class SurvivalStats
 {
-    private readonly string _reason = string.Empty;
+    private readonly Lazy<(double? Index, string Reason)> _score;
 
-    /// <summary>
-    /// Initializes a score that could not be calculated.
-    /// </summary>
-    internal SurvivalStats(string reason) => _reason = reason;
+    [Newtonsoft.Json.JsonProperty("Reason")]
+    private string Reason => _score.Value.Reason;
 
-    /// <summary>
-    /// Calculates the score.
-    /// </summary>
-    /// <param name="concordanceIndex">Calculates the index, or throws an error that says why these rows do not allow it.</param>
-    internal SurvivalStats(Func<double> concordanceIndex)
+    [Newtonsoft.Json.JsonConstructor]
+    internal SurvivalStats(double? concordanceIndex, string? reason)
+        => _score = new Lazy<(double?, string)>(() => (concordanceIndex, reason ?? string.Empty));
+
+    /// <summary>Initializes a score that could not be calculated.</summary>
+    internal SurvivalStats(string reason) : this(null, reason) { }
+
+    /// <summary>Calculates the index immediately.</summary>
+    internal SurvivalStats(Func<double> concordanceIndex) : this(concordanceIndex, defer: false) { }
+
+    /// <summary>Calculates the index at most once, optionally when first requested.</summary>
+    internal SurvivalStats(Func<double> concordanceIndex, bool defer)
     {
-        try
+        _score = new Lazy<(double?, string)>(() =>
         {
-            ConcordanceIndex = concordanceIndex();
-        }
-        catch (Exception exception) when (exception is InvalidOperationException or ArgumentException)
-        {
-            _reason = exception.Message;
-        }
+            try
+            {
+                return (concordanceIndex(), string.Empty);
+            }
+            catch (Exception exception) when (exception is InvalidOperationException or ArgumentException)
+            {
+                return (null, exception.Message);
+            }
+        });
+        if (!defer) _ = _score.Value;
     }
 
     /// <summary>
     /// Gets how often the model gives the higher risk to the one of two rows that had the event first.
     /// </summary>
-    /// <value>From 0 to 1; higher is better, and 0.5 is no better than chance.</value>
-    public double? ConcordanceIndex { get; }
+    /// <value>From 0 to 1. Higher is better, and 0.5 is no better than chance.</value>
+    public double? ConcordanceIndex => _score.Value.Index;
 
     /// <summary>
     /// Gets 1 minus the concordance index, for code that needs a loss. Rows without an index count as the worst.
@@ -68,7 +77,7 @@ public sealed class SurvivalStats
     /// Returns one score, or throws an error that says why these rows do not allow it.
     /// </summary>
     internal double Require(MetricType metric) => Get(metric) ?? throw new InvalidOperationException(
-        $"{metric} could not be calculated. {_reason}");
+        $"{metric} could not be calculated. {Reason}");
 
     /// <summary>
     /// Scores a survival model on rows it has predicted, or returns null for any other model.
@@ -78,9 +87,10 @@ public sealed class SurvivalStats
     /// censored row is unknown.
     /// </remarks>
     internal static DataSetStats<T, TInput, TOutput>? TryScore<T, TInput, TOutput>(
-        IFullModel<T, TInput, TOutput>? model, TInput x, TOutput y, TOutput predictions)
+        IFullModel<T, TInput, TOutput>? model, TInput x, TOutput y, TOutput predictions, bool deferConcordance = false)
     {
-        if (model is not SurvivalModelBase<T> survival || x is not Matrix<T> rows || y is not Vector<T> times)
+        if (model is not SurvivalModelBase<T> survival || x is not Matrix<T> rows || y is not Vector<T> times
+            || predictions is not Vector<T> predicted)
         {
             return null;
         }
@@ -90,7 +100,8 @@ public sealed class SurvivalStats
             ErrorStats = ErrorStats<T>.NotApplicable(),
             PredictionStats = PredictionStats<T>.NotApplicable(),
             ActualBasicStats = new BasicStats<T>(new BasicStatsInputs<T> { Values = times }),
-            SurvivalStats = survival.Score(rows, times),
+            PredictedBasicStats = new BasicStats<T>(new BasicStatsInputs<T> { Values = predicted }),
+            SurvivalStats = survival.Score(rows, times, deferConcordance),
             Predicted = predictions,
             Features = x,
             Actual = y,

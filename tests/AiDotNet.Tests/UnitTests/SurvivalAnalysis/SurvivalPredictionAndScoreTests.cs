@@ -160,6 +160,67 @@ public class SurvivalPredictionAndScoreTests
     }
 
     [Fact]
+    public void EmptyCurve_StillChecksBothInputLayouts()
+    {
+        var model = new CoxProportionalHazards<double>();
+        model.FitSurvival(new Matrix<double>(3, 2), new Vector<double>(new double[] { 1, 2, 3 }), new Vector<int>(3));
+        Assert.Throws<ArgumentNullException>(() => model.Predict(null!));
+        Assert.Throws<ArgumentException>(() => model.Predict(new Matrix<double>(2, 99)));
+        foreach (int columns in new[] { 2, 3 })
+            Assert.All(model.Predict(new Matrix<double>(2, columns)).ToArray(), x => Assert.Equal(double.PositiveInfinity, x));
+    }
+
+    [Fact]
+    public void SharesOnEitherSideOfAMedianStep_RemainDistinct()
+    {
+        var settings = new KaplanMeierEstimatorOptions();
+        var model = new KaplanMeierEstimator<double>(settings);
+        var x = new Matrix<double>(2, 1);
+        model.FitSurvival(x, new Vector<double>(new double[] { 1, 2 }), new Vector<int>(new[] { 1, 1 }));
+        Assert.Equal(1.0, model.Predict(x)[0]);
+        settings.PredictionSurvivalShare = 0.4999999995;
+        Assert.Equal(2.0, model.Predict(x)[0]);
+    }
+
+    [Fact]
+    public void ScalarTimePredictions_DoNotAllocateTheWholeSurvivalGrid()
+    {
+        var (x, weeks, events) = CensoredRossi<double>(0, 432);
+        foreach (var model in new SurvivalModelBase<double>[] { new CoxWithoutGrid(), new KaplanMeierWithoutGrid() })
+        {
+            model.FitSurvival(x, weeks, events);
+            Assert.Equal(x.Rows, model.Predict(x).Length);
+        }
+    }
+
+    private sealed class CoxWithoutGrid : CoxProportionalHazards<double>
+    {
+        public override Matrix<double> PredictSurvivalProbability(Matrix<double> x, Vector<double> times)
+            => throw new InvalidOperationException("Scalar time lookup expanded the Cox survival grid.");
+    }
+
+    private sealed class KaplanMeierWithoutGrid : KaplanMeierEstimator<double>
+    {
+        public override Matrix<double> PredictSurvivalProbability(Matrix<double> x, Vector<double> times)
+            => throw new InvalidOperationException("Scalar time lookup expanded the Kaplan-Meier survival grid.");
+    }
+
+    [Fact]
+    public void WeibullTime_RemainsFiniteWhenTheSeparatePowerWouldOverflow()
+    {
+        const double share = 1e-20;
+        var (x, weeks, events) = CensoredRossi<double>(0, 432);
+        var model = new WeibullAFT<double>(new WeibullAFTOptions { PredictionSurvivalShare = share });
+        model.FitSurvival(x, weeks, events);
+        var parameters = model.GetParameters();
+        parameters[0] = -100.0;
+        parameters[1] = 200.0;
+        model.SetParameters(parameters);
+        var time = model.Predict(new Matrix<double>(1, x.Columns))[0];
+        Assert.Equal(-100.0 + 200.0 * Math.Log(-Math.Log(share)), Math.Log(time), 9);
+    }
+
+    [Fact]
     public void ShareSettingsOutOfRange_AreRefused()
     {
         foreach (double share in new[] { 0.0, 1.0, -0.5, double.NaN })

@@ -297,11 +297,19 @@ public abstract partial class SurvivalModelBase<T> : IRecordsUsedSeed, ISurvival
     // The rows trained with separately supplied events. Readonly, so that saved files leave them out.
     private readonly SuppliedRows _suppliedRows = new();
 
-    /// <summary>The last training's times and events when the events were not a column of x.</summary>
+    /// <summary>Identifies the exact training cohort when events were supplied separately.</summary>
     private sealed class SuppliedRows
     {
-        public Vector<T>? Times;
+        public T[]? Features;
+        public T[]? Times;
         public Vector<int>? Events;
+
+        public void Clear()
+        {
+            Features = null;
+            Times = null;
+            Events = null;
+        }
     }
 
     /// <summary>The training rows kept in memory to measure the feature importance on.</summary>
@@ -480,23 +488,34 @@ public abstract partial class SurvivalModelBase<T> : IRecordsUsedSeed, ISurvival
             throw new InvalidOperationException("Model has no event times stored.");
         }
 
+        // Check the input layout even when the curve has no steps or ignores the covariates.
+        features = ExtractCovariates(features);
         if (TrainedEventTimes.Length == 0)
         {
             // No event was observed, so the curve stays at 1.
             return Vector<T>.CreateDefault(features.Rows, NeverReached(share));
         }
 
-        var survivalProbs = PredictSurvivalProbability(features, TrainedEventTimes);
         var engine = AiDotNetEngine.Current;
+        if (!UsesCovariates)
+        {
+            // Kaplan-Meier and Nelson-Aalen share one curve. Read its crossing once for the cohort.
+            var baseline = GetBaselineSurvival(TrainedEventTimes);
+            var earlier = engine.TensorGreaterThan(baseline.AsTensor().Cast<double>(), share);
+            int index = checked((int)engine.TensorSum(earlier));
+            var time = index < TrainedEventTimes.Length ? TrainedEventTimes[index] : NeverReached(share);
+            return Vector<T>.CreateDefault(features.Rows, time);
+        }
+
+        var survivalProbs = PredictSurvivalProbability(features, TrainedEventTimes);
         int n = survivalProbs.Rows;
         int m = TrainedEventTimes.Length;
 
         // The time as lifelines defines it (qth_survival_time with q = share): the first event time at which
         // S(t) <= share, with no interpolation, and +infinity when the curve never gets there. The survival curve is
         // non-increasing, so the number of leading points with S(t) > share indexes that time; summing the matching time
-        // steps reads it off per subject. The tolerance is for a curve that reaches the share exactly, such as 12 events
-        // among 24 subjects: its product of fractions can end at 0.5000000000000001, which would give the event after it.
-        var above = engine.TensorGreaterThan(Tensor<T>.FromMatrix(survivalProbs), NumOps.FromDouble(share + 1e-9));
+        // steps reads it off per subject. Compare in the caller's precision so nearby shares stay distinct.
+        var above = engine.TensorGreaterThan(Tensor<T>.FromMatrix(survivalProbs).Cast<double>(), share).Cast<T>();
         var times = TrainedEventTimes.AsTensor();
         var median = Tensor<T>.CreateDefault(new[] { n }, TrainedEventTimes[0]);
         if (m > 1)
@@ -549,7 +568,7 @@ public abstract partial class SurvivalModelBase<T> : IRecordsUsedSeed, ISurvival
     /// <summary>
     /// The time of an event that the survival curve never reaches: infinity.
     /// </summary>
-    private T NeverReached(double share)
+    private protected T NeverReached(double share)
     {
         try
         {
@@ -597,6 +616,7 @@ public abstract partial class SurvivalModelBase<T> : IRecordsUsedSeed, ISurvival
         ValidateSurvivalData(x, times, events);
         NumFeatures = x.Columns;
 
+        _suppliedRows.Clear();
         FitSurvivalCore(x, times, events);
         _covariateSpread = LinearCoefficients is null ? null : ColumnSpread(x);
         KeepImportanceSample(x, times, events);
@@ -830,15 +850,15 @@ public abstract partial class SurvivalModelBase<T> : IRecordsUsedSeed, ISurvival
     {
         EnsureFitted();
 
-        var (comparable, concordant) = CountConcordantPairs(x, times, events);
+        var (comparable, concordant) = CountConcordantPairs(RiskScores(x), times, events);
         return NumOps.FromDouble(comparable == 0 ? 0.5 : concordant / comparable);
     }
 
-    private (double Comparable, double Concordant) CountConcordantPairs(Matrix<T> x, Vector<T> times, Vector<int> events)
+    private static (double Comparable, double Concordant) CountConcordantPairs(
+        Vector<T> riskScores, Vector<T> times, Vector<int> events)
     {
-        var riskScores = RiskScores(x);
         var engine = AiDotNetEngine.Current;
-        int n = x.Rows;
+        int n = riskScores.Length;
 
         // Any nonzero event indicator anchors comparable pairs, preserving the scalar implementation.
         var hadEvent = engine.TensorGreaterThan(
@@ -862,7 +882,7 @@ public abstract partial class SurvivalModelBase<T> : IRecordsUsedSeed, ISurvival
     /// <summary>
     /// Scores rows as they are passed to <see cref="Train"/>: with the event column, if the model was trained with one.
     /// </summary>
-    internal SurvivalStats Score(Matrix<T> x, Vector<T> times)
+    internal SurvivalStats Score(Matrix<T> x, Vector<T> times, bool deferConcordance = false)
     {
         if (!IsFitted)
         {
@@ -877,12 +897,27 @@ public abstract partial class SurvivalModelBase<T> : IRecordsUsedSeed, ISurvival
         }
 
         var covariates = ExtractCovariates(x);
-        return new SurvivalStats(() => ConcordanceOf(covariates, times, events));
+        if (!deferConcordance)
+            return new SurvivalStats(() => ConcordanceOf(RiskScores(covariates), times, events));
+
+        // Optimizers can reuse both the model and its input buffers for the next candidate.
+        // Capture only these three vectors, before that happens, and defer the pairwise work.
+        try
+        {
+            return DeferredScore(RiskScores(covariates).Clone(), times.Clone(), events.Clone());
+        }
+        catch (Exception exception) when (exception is InvalidOperationException or ArgumentException)
+        {
+            return new SurvivalStats(exception.Message);
+        }
     }
 
-    private double ConcordanceOf(Matrix<T> x, Vector<T> times, Vector<int> events)
+    private static SurvivalStats DeferredScore(Vector<T> risk, Vector<T> times, Vector<int> events)
+        => new SurvivalStats(() => ConcordanceOf(risk, times, events), defer: true);
+
+    private static double ConcordanceOf(Vector<T> risk, Vector<T> times, Vector<int> events)
     {
-        var (comparable, concordant) = CountConcordantPairs(x, times, events);
+        var (comparable, concordant) = CountConcordantPairs(risk, times, events);
         return comparable > 0.0
             ? concordant / comparable
             : throw new InvalidOperationException(
@@ -912,8 +947,9 @@ public abstract partial class SurvivalModelBase<T> : IRecordsUsedSeed, ISurvival
             return new Vector<int>(Enumerable.Repeat(1, x.Rows).ToArray());
         }
 
-        return _suppliedRows.Times is Vector<T> trained && _suppliedRows.Events is Vector<int> events
-            && trained.Length == times.Length && trained.ToArray().SequenceEqual(times.ToArray())
+        return _suppliedRows.Times is { } trained && _suppliedRows.Events is Vector<int> events
+            && _suppliedRows.Features is { } features && trained.SequenceEqual(times.ToArray())
+            && features.SequenceEqual(Tensor<T>.FromMatrix(x).ToArray())
             ? events
             : null;
     }
@@ -1020,13 +1056,12 @@ public abstract partial class SurvivalModelBase<T> : IRecordsUsedSeed, ISurvival
         // covariates, and whether the event occurred is the thing being predicted, so a design matrix
         // is not something a caller can produce at predict time.
         var supplied = System.Threading.Interlocked.Exchange(ref _suppliedEvents, null);
-        _suppliedRows.Times = null;
-        _suppliedRows.Events = null;
         if (supplied is not null && supplied.Length == y.Length && x.Rows == y.Length)
         {
             FitSurvival(x, y, supplied);
-            _suppliedRows.Times = y;
-            _suppliedRows.Events = supplied;
+            _suppliedRows.Features = Tensor<T>.FromMatrix(x).ToArray();
+            _suppliedRows.Times = y.ToArray();
+            _suppliedRows.Events = supplied.Clone();
             return;
         }
 
@@ -1365,6 +1400,7 @@ public abstract partial class SurvivalModelBase<T> : IRecordsUsedSeed, ISurvival
     /// </summary>
     private void DeserializeInternalUnchecked(byte[] modelData)
     {
+        _suppliedRows.Clear();
         var jsonString = Encoding.UTF8.GetString(modelData);
         var modelMetadata = JsonConvert.DeserializeObject<ModelMetadata<T>>(jsonString);
 

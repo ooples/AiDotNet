@@ -1169,7 +1169,8 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IRecordsUsedSeed, IOpt
         }
 
         var predictions = PredictForEvaluation(model, X);
-        if (SurvivalStats.TryScore(model, X, y, predictions) is { } survivalSet)
+        // This split does not drive fitness. Keep the candidate scores, but count pairs only on demand.
+        if (SurvivalStats.TryScore(model, X, y, predictions, deferConcordance: true) is { } survivalSet)
         {
             return survivalSet;
         }

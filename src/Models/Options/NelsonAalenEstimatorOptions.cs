@@ -7,11 +7,15 @@ namespace AiDotNet.Models.Options;
 /// </summary>
 /// <remarks>
 /// <para>
-/// <b>For Beginners:</b> This estimate is computed directly from the data, so only the shared settings that say where the events are apply.
+/// <b>For Beginners:</b> Identify the event column and choose the output with <see cref="SurvivalModelOptions.PredictionType"/>.
+/// Use <see cref="SurvivalModelOptions.PredictionTime"/> for a probability at a given time or
+/// <see cref="SurvivalModelOptions.PredictionSurvivalShare"/> for the time at which a given fraction remains event-free.
 /// </para>
+/// <para>The estimator accumulates one hazard increment per distinct event time and has no fitted feature coefficients.</para>
+/// <para><b>Reference:</b> Aalen (1978), <i>Nonparametric Inference for a Family of Counting Processes</i>.</para>
 /// </remarks>
 [NoPaperDefaults(
-    "Aalen 1978: the full text was not accessible, so it was not checked. The only settings here say where the events are in the data.")]
+    "The full text of Aalen (1978) was unavailable for verification. Event column and prediction settings belong to the AiDotNet interface.")]
 public class NelsonAalenEstimatorOptions : SurvivalModelOptions
 {
     /// <summary>Creates the default settings.</summary>
