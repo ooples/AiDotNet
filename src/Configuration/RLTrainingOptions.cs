@@ -196,6 +196,57 @@ public class RLTrainingOptions<T>
     public bool NormalizeRewards { get; set; }
 
     /// <summary>
+    /// Gets or sets the size each observed value is divided by before the agent sees it. Null, the default, leaves the
+    /// observations as they are.
+    /// </summary>
+    /// <remarks>
+    /// <para>Give one positive number per observed value, usually the largest size it takes in normal play. Results beyond
+    /// ten times a limit are cut off there. The scaling belongs to the trained model, so <c>Predict</c> takes raw
+    /// observations. It can't be combined with <see cref="NormalizeObservations"/>, which measures the scale instead.</para>
+    /// <para><b>For Beginners:</b> A network learns slowly when one input is measured in hundredths and another in units.
+    /// For CartPole, <c>[2.4, 3.0, 0.2094, 3.0]</c> (metres, metres per second, radians, radians per second) brings all
+    /// four to about the same size.</para>
+    /// </remarks>
+    public double[]? ObservationLimits { get; set; }
+
+    /// <summary>
+    /// Gets or sets the factor the agent's rewards are multiplied by. Default: 1.
+    /// </summary>
+    /// <remarks>
+    /// <para>It is applied before <see cref="RewardClipping"/>. Reported rewards stay the environment's own. It can't be combined
+    /// with <see cref="NormalizeRewards"/>, which would undo it.</para>
+    /// <para><b>For Beginners:</b> Rewards that add up to hundreds make a value network slow to train. A factor such as 0.1
+    /// keeps the numbers small without changing which behavior is best.</para>
+    /// </remarks>
+    public double RewardScale { get; set; } = 1.0;
+
+    /// <summary>
+    /// Gets or sets whether training returns the agent as it was at its best evaluation instead of as it was at the end.
+    /// Default: false.
+    /// </summary>
+    /// <remarks>
+    /// <para>Needs <see cref="EvaluationConfig"/>; the last episode is then always evaluated. The best agent is kept in memory
+    /// with everything it saves, including its replay buffer unless the agent's options leave that out.</para>
+    /// <para><b>For Beginners:</b> Deep Q-learning can get worse again late in training. This keeps the best version.</para>
+    /// </remarks>
+    public bool KeepBestPolicy { get; set; }
+
+    /// <summary>Throws when a scaling is unusable or two options contradict each other.</summary>
+    internal void Validate()
+    {
+        if (ObservationLimits is { } limits && limits.Any(limit => !(limit > 0.0) || double.IsInfinity(limit)))
+            throw new ArgumentException("Every value of ObservationLimits must be positive and finite.", nameof(ObservationLimits));
+        if (ObservationLimits is not null && NormalizeObservations)
+            throw new ArgumentException("ObservationLimits fixes the scale that NormalizeObservations measures. Set one of them.", nameof(ObservationLimits));
+        if (!(RewardScale > 0.0) || double.IsInfinity(RewardScale))
+            throw new ArgumentOutOfRangeException(nameof(RewardScale), RewardScale, "RewardScale must be positive and finite.");
+        if (NormalizeRewards && RewardScale != 1.0)
+            throw new ArgumentException("NormalizeRewards undoes RewardScale. Set one of them.", nameof(RewardScale));
+        if (KeepBestPolicy && EvaluationConfig is null)
+            throw new ArgumentException("KeepBestPolicy needs an EvaluationConfig to judge the policy with.", nameof(KeepBestPolicy));
+    }
+
+    /// <summary>
     /// Gets or sets the callback invoked after each episode completes.
     /// </summary>
     /// <remarks>

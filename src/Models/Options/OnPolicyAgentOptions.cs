@@ -106,7 +106,10 @@ public abstract class OnPolicyAgentOptions<T> : ModelOptions
     /// <summary>The largest gradient norm of a step; larger gradients are scaled down. 0 turns this off.</summary>
     public double MaxGradNorm { get; set; } = 0.5;
 
-    /// <summary>The number of environment steps collected for each update.</summary>
+    /// <summary>
+    /// The number of environment steps collected for each update. REINFORCE learns from whole episodes only: it updates
+    /// at the end of the episode in which this number is reached, so its default of 1 gives one update per episode.
+    /// </summary>
     public int StepsPerUpdate { get; set; } = 5;
 
     /// <summary>The widths of the policy network's hidden layers.</summary>
