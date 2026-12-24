@@ -23,7 +23,8 @@ public class ZeroInflatedRegressionTests : RegressionModelTestBase
     protected override IFullModel<double, Matrix<double>, Vector<double>> CreateReferenceModel(RegressionReference reference, int featureCount)
         => new ZeroInflatedRegression<double>(new ZeroInflatedRegressionOptions
         {
-            DistributionFamily = ZeroInflatedDistributionFamily.Poisson, ModelZeroInflation = true, UseRegularization = false,
+            DistributionFamily = ZeroInflatedDistributionFamily.Poisson, ModelZeroInflation = true,
+            CountL2Regularization = 0, ZeroInflationL2Regularization = 0,
             MaxIterations = 100000, Tolerance = 1e-12,
         });
 }
@@ -54,6 +55,6 @@ public class ZeroInflatedNegativeBinomialRegressionTests : RegressionModelTestBa
         => new ZeroInflatedRegression<double>(new ZeroInflatedRegressionOptions
         {
             DistributionFamily = ZeroInflatedDistributionFamily.NegativeBinomial, ModelZeroInflation = true,
-            UseRegularization = false, MaxIterations = 100000, Tolerance = 1e-12,
+            CountL2Regularization = 0, ZeroInflationL2Regularization = 0, MaxIterations = 100000, Tolerance = 1e-12,
         });
 }

@@ -1,3 +1,4 @@
+using AiDotNet.Models.Options;
 using AiDotNet.Interfaces;
 using AiDotNet.SurvivalAnalysis;
 using AiDotNet.Tensors.LinearAlgebra;
@@ -29,5 +30,5 @@ namespace AiDotNet.Tests.ModelFamilyTests.Survival;
 public class RandomSurvivalForestTests : SurvivalModelTestBase
 {
     protected override IFullModel<double, Matrix<double>, Vector<double>> CreateModel()
-        => new RandomSurvivalForest<double>(seed: 42);
+        => new RandomSurvivalForest<double>(new RandomSurvivalForestOptions { Seed = 42 });
 }
