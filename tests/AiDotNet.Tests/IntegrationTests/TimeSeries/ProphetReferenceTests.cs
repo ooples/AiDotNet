@@ -684,4 +684,18 @@ public class ProphetReferenceTests
         restored.Deserialize(model.Serialize());
         Assert.Equal(model.Predict(next)[0], restored.Forecast(series, 1)[0]);
     }
+
+    [Fact]
+    public void Training_without_anomaly_detection_drops_a_computed_threshold()
+    {
+        var options = new ProphetOptions<double, Matrix<double>, Vector<double>> { EnableAnomalyDetection = true };
+        var model = new ProphetModel<double, Matrix<double>, Vector<double>>(options);
+        model.Train(Days(60, 0.0), WeeklySeries(60, 5));
+        Assert.True(model.GetAnomalyThreshold() > 0);
+
+        options.EnableAnomalyDetection = false;
+        model.Train(Days(60, 0.0), WeeklySeries(60, 5));
+        options.EnableAnomalyDetection = true;
+        Assert.Throws<InvalidOperationException>(() => model.GetAnomalyThreshold());
+    }
 }
