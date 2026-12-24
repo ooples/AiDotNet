@@ -202,41 +202,17 @@ public partial class OrdinalRidgeRegression<T> : OrdinalClassifierBase<T>,
         int K = NumClasses;
 
         var engine = Engine;
-        var features = Tensor<T>.FromMatrix(x);
-        if (x.Columns != p)
+        // Ridge regression on the labels, with one equation per row or per column, whichever is less.
+        if (n == 0)
         {
-            features = features.Slice(1, 0, p);
+            (_coefficients, _bias) = (new Vector<T>(p), NumOps.Zero);
         }
-
-        // Center data if fitting intercept
-        var featureMeans = new Tensor<T>(new[] { p });
-        T targetMean = NumOps.Zero;
-        var targets = y.AsTensor();
-        if (_fitIntercept && n > 0)
+        else
         {
-            // Divided before summing: the sums overflow Half past 65504
-            T inverseN = NumOps.FromDouble(1.0 / n);
-            featureMeans = engine.ReduceSum(engine.TensorMultiplyScalar(features, inverseN), new[] { 0 }, false);
-            targetMean = engine.TensorSum(engine.TensorMultiplyScalar(targets, inverseN));
-            features = engine.TensorSubtract(features, featureMeans.Reshape(1, p));
-            targets = engine.TensorSubtractScalar(targets, targetMean);
+            var fit = RidgeSystem.Solve(DoubleArrays.From(x), p, DoubleArrays.From(y), 1, null, _alpha, _fitIntercept);
+            _coefficients = DoubleArrays.ToVector<T>(fit.Coefficients);
+            _bias = NumOps.FromDouble(fit.Intercepts[0]);
         }
-
-        // Build X^T X + lambda*I and X^T y, then solve the ridge normal equations. Both sides are divided
-        // by n (X and y scaled by 1/sqrt(n), lambda by 1/n), which leaves the solution unchanged and keeps
-        // the sums of products from overflowing Half
-        T rootScale = NumOps.FromDouble(1.0 / Math.Sqrt(Math.Max(1, n)));
-        var scaledFeatures = engine.TensorMultiplyScalar(features, rootScale);
-        var xT = engine.TensorTranspose(scaledFeatures);
-        var xtx = engine.TensorAdd(engine.TensorMatMul(xT, scaledFeatures),
-            engine.TensorMultiplyScalar(engine.TensorEye<T>(p), NumOps.FromDouble(_alpha / Math.Max(1, n))));
-        var xty = engine.TensorMatMul(xT, engine.TensorMultiplyScalar(targets, rootScale).Reshape(n, 1));
-        _coefficients = p == 0 ? new Vector<T>(0) : SolveSymmetric(xtx, xty);
-
-        // Compute intercept
-        _bias = _fitIntercept
-            ? NumOps.Subtract(targetMean, p == 0 ? NumOps.Zero : engine.DotProduct(_coefficients, featureMeans.ToVector()))
-            : NumOps.Zero;
 
         // Learn thresholds using immediate-threshold method
         // Compute class means in prediction space
@@ -255,15 +231,6 @@ public partial class OrdinalRidgeRegression<T> : OrdinalClassifierBase<T>,
             ? new Vector<T>(0)
             : engine.TensorMultiplyScalar(engine.TensorAdd(classMeans.Slice(0, 0, K - 1), classMeans.Slice(0, 1, K)),
                 NumOps.FromDouble(0.5)).ToVector();
-    }
-
-    /// <summary>
-    /// Solves a x = b by Gaussian elimination with partial pivoting; columns with a pivot of at most
-    /// 1e-10 in magnitude are skipped and get a 0 coefficient.
-    /// </summary>
-    private Vector<T> SolveSymmetric(Tensor<T> a, Tensor<T> b)
-    {
-        return SolveByElimination(a, b.Reshape(b.Length).ToVector(), SmallPivotHandling.SkipColumn);
     }
 
     /// <summary>

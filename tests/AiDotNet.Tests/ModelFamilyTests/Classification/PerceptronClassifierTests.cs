@@ -12,7 +12,7 @@ public class PerceptronClassifierTests : ClassificationModelTestBase
 
     // scikit-learn's Perceptron: eta0=1, no penalty (AiDotNet's defaults are a 0.01 rate and an L2 penalty).
     protected override IFullModel<double, Matrix<double>, Vector<double>> CreateReferenceModel()
-        => new PerceptronClassifier<double>(new LinearClassifierOptions<double>
+        => new PerceptronClassifier<double>(new PerceptronOptions<double>
         {
             LearningRate = 1.0,
             Penalty = LinearPenalty.None,

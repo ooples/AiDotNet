@@ -28945,8 +28945,6 @@ AiDotNet.CurriculumLearning.Schedulers.PolynomialScheduler<T>.PolynomialSchedule
 AiDotNet.CurriculumLearning.Schedulers.StepScheduler<T>.StepScheduler(int totalEpochs, int numSteps = 5, double? minFraction = null, double? maxFraction = null) -> void
 *REMOVED*AiDotNet.UncertaintyQuantification.Calibration.TemperatureScaling<T>.Calibrate(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! logits, AiDotNet.Tensors.LinearAlgebra.Vector<int>! labels, double learningRate = 0.01, int maxIterations = 100) -> void
 AiDotNet.UncertaintyQuantification.Calibration.TemperatureScaling<T>.Calibrate(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! logits, AiDotNet.Tensors.LinearAlgebra.Vector<int>! labels, int maxIterations = 100) -> void
-AiDotNet.Models.Options.LinearClassifierOptions<T>.L1Ratio.get -> double
-AiDotNet.Models.Options.LinearClassifierOptions<T>.L1Ratio.set -> void
 override AiDotNet.Finance.Forecasting.Neural.TCN<T>.GetNamedLayerActivations(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> System.Collections.Generic.Dictionary<string!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!
 override AiDotNet.Finance.Forecasting.Neural.WaveNet<T>.GetNamedLayerActivations(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> System.Collections.Generic.Dictionary<string!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!
 override AiDotNet.Finance.Forecasting.Neural.LSTNet<T>.GetNamedLayerActivations(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> System.Collections.Generic.Dictionary<string!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!
@@ -31137,3 +31135,120 @@ AiDotNet.Models.Options.SVMOptions<T>.GammaMode.get -> AiDotNet.Enums.KernelGamm
 AiDotNet.Models.Options.SVMOptions<T>.GammaMode.set -> void
 AiDotNet.Models.Options.SupportVectorRegressionOptions.GammaMode.get -> AiDotNet.Enums.KernelGammaMode
 AiDotNet.Models.Options.SupportVectorRegressionOptions.GammaMode.set -> void
+*REMOVED*AiDotNet.Classification.Linear.PassiveAggressiveOptions<T>.C.get -> double
+*REMOVED*AiDotNet.Models.Options.LinearClassifierOptions<T>.LearningRate.get -> double
+*REMOVED*AiDotNet.Models.Options.LinearClassifierOptions<T>.LearningRate.set -> void
+*REMOVED*AiDotNet.Models.Options.LinearClassifierOptions<T>.MaxIterations.get -> int
+*REMOVED*AiDotNet.Models.Options.LinearClassifierOptions<T>.MaxIterations.set -> void
+*REMOVED*AiDotNet.Models.Options.LinearClassifierOptions<T>.Tolerance.get -> double
+*REMOVED*AiDotNet.Models.Options.LinearClassifierOptions<T>.Tolerance.set -> void
+*REMOVED*AiDotNet.Models.Options.LinearClassifierOptions<T>.Alpha.get -> double
+*REMOVED*AiDotNet.Models.Options.LinearClassifierOptions<T>.Alpha.set -> void
+*REMOVED*AiDotNet.Models.Options.LinearClassifierOptions<T>.Shuffle.get -> bool
+*REMOVED*AiDotNet.Models.Options.LinearClassifierOptions<T>.Shuffle.set -> void
+*REMOVED*AiDotNet.Models.Options.LinearClassifierOptions<T>.Penalty.get -> AiDotNet.Models.Options.LinearPenalty
+*REMOVED*AiDotNet.Models.Options.LinearClassifierOptions<T>.Penalty.set -> void
+*REMOVED*AiDotNet.Models.Options.LinearClassifierOptions<T>.Loss.get -> AiDotNet.Models.Options.LinearLoss
+*REMOVED*AiDotNet.Models.Options.LinearClassifierOptions<T>.Loss.set -> void
+*REMOVED*AiDotNet.Classification.Linear.LinearClassifierBase<T>.LinearClassifierBase(AiDotNet.Models.Options.LinearClassifierOptions<T>? options = null, AiDotNet.Interfaces.IRegularization<T, AiDotNet.Tensors.LinearAlgebra.Matrix<T>!, AiDotNet.Tensors.LinearAlgebra.Vector<T>!>? regularization = null) -> void
+*REMOVED*AiDotNet.Classification.Linear.RidgeClassifier<T>.RidgeClassifier(AiDotNet.Models.Options.LinearClassifierOptions<T>? options = null, AiDotNet.Interfaces.IRegularization<T, AiDotNet.Tensors.LinearAlgebra.Matrix<T>!, AiDotNet.Tensors.LinearAlgebra.Vector<T>!>? regularization = null) -> void
+*REMOVED*AiDotNet.Classification.Linear.PassiveAggressiveClassifier<T>.PassiveAggressiveClassifier(AiDotNet.Classification.Linear.PassiveAggressiveOptions<T>? options = null, AiDotNet.Interfaces.IRegularization<T, AiDotNet.Tensors.LinearAlgebra.Matrix<T>!, AiDotNet.Tensors.LinearAlgebra.Vector<T>!>? regularization = null) -> void
+*REMOVED*AiDotNet.Classification.Linear.PerceptronClassifier<T>.PerceptronClassifier(AiDotNet.Models.Options.LinearClassifierOptions<T>? options = null, AiDotNet.Interfaces.IRegularization<T, AiDotNet.Tensors.LinearAlgebra.Matrix<T>!, AiDotNet.Tensors.LinearAlgebra.Vector<T>!>? regularization = null) -> void
+*REMOVED*AiDotNet.Classification.Linear.SGDClassifier<T>.SGDClassifier(AiDotNet.Models.Options.LinearClassifierOptions<T>? options = null, AiDotNet.Interfaces.IRegularization<T, AiDotNet.Tensors.LinearAlgebra.Matrix<T>!, AiDotNet.Tensors.LinearAlgebra.Vector<T>!>? regularization = null) -> void
+AiDotNet.Classification.Linear.LinearClassifierBase<T>.LinearClassifierBase(AiDotNet.Models.Options.LinearClassifierOptions<T>? options = null) -> void
+AiDotNet.Classification.Linear.RidgeClassifier<T>.RidgeClassifier(AiDotNet.Classification.Linear.RidgeClassifierOptions<T>? options = null) -> void
+AiDotNet.Classification.Linear.PassiveAggressiveClassifier<T>.PassiveAggressiveClassifier(AiDotNet.Classification.Linear.PassiveAggressiveOptions<T>? options = null) -> void
+AiDotNet.Classification.Linear.PerceptronClassifier<T>.PerceptronClassifier(AiDotNet.Models.Options.PerceptronOptions<T>? options = null) -> void
+AiDotNet.Classification.Linear.SGDClassifier<T>.SGDClassifier(AiDotNet.Models.Options.SGDClassifierOptions<T>? options = null) -> void
+AiDotNet.Models.Options.LinearClassifierOptions<T>.ClassWeightMode.get -> AiDotNet.Enums.ClassWeightMode
+AiDotNet.Models.Options.LinearClassifierOptions<T>.ClassWeightMode.set -> void
+AiDotNet.Models.Options.LinearClassifierOptions<T>.ClassWeights.get -> System.Collections.Generic.Dictionary<double, double>?
+AiDotNet.Models.Options.LinearClassifierOptions<T>.ClassWeights.set -> void
+virtual AiDotNet.Models.Options.LinearClassifierOptions<T>.Validate() -> void
+AiDotNet.Models.Options.StochasticLinearClassifierOptions<T>
+AiDotNet.Models.Options.StochasticLinearClassifierOptions<T>.StochasticLinearClassifierOptions() -> void
+AiDotNet.Models.Options.StochasticLinearClassifierOptions<T>.MaxIterations.get -> int
+AiDotNet.Models.Options.StochasticLinearClassifierOptions<T>.MaxIterations.set -> void
+AiDotNet.Models.Options.StochasticLinearClassifierOptions<T>.Tolerance.get -> double
+AiDotNet.Models.Options.StochasticLinearClassifierOptions<T>.Tolerance.set -> void
+AiDotNet.Models.Options.StochasticLinearClassifierOptions<T>.Shuffle.get -> bool
+AiDotNet.Models.Options.StochasticLinearClassifierOptions<T>.Shuffle.set -> void
+AiDotNet.Models.Options.StochasticLinearClassifierOptions<T>.IterationsWithoutImprovement.get -> int
+AiDotNet.Models.Options.StochasticLinearClassifierOptions<T>.IterationsWithoutImprovement.set -> void
+AiDotNet.Models.Options.StochasticLinearClassifierOptions<T>.EarlyStopping.get -> bool
+AiDotNet.Models.Options.StochasticLinearClassifierOptions<T>.EarlyStopping.set -> void
+AiDotNet.Models.Options.StochasticLinearClassifierOptions<T>.ValidationFraction.get -> double?
+AiDotNet.Models.Options.StochasticLinearClassifierOptions<T>.ValidationFraction.set -> void
+override AiDotNet.Models.Options.StochasticLinearClassifierOptions<T>.Validate() -> void
+AiDotNet.Classification.Linear.RidgeClassifierOptions<T>.Alpha.get -> double
+AiDotNet.Classification.Linear.RidgeClassifierOptions<T>.Alpha.set -> void
+AiDotNet.Classification.Linear.RidgeClassifierOptions<T>.Solver.get -> AiDotNet.Enums.RidgeClassifierSolver
+AiDotNet.Classification.Linear.RidgeClassifierOptions<T>.Solver.set -> void
+AiDotNet.Classification.Linear.RidgeClassifierOptions<T>.Positive.get -> bool
+AiDotNet.Classification.Linear.RidgeClassifierOptions<T>.Positive.set -> void
+AiDotNet.Classification.Linear.RidgeClassifierOptions<T>.MaxIterations.get -> int?
+AiDotNet.Classification.Linear.RidgeClassifierOptions<T>.MaxIterations.set -> void
+AiDotNet.Classification.Linear.RidgeClassifierOptions<T>.Tolerance.get -> double?
+AiDotNet.Classification.Linear.RidgeClassifierOptions<T>.Tolerance.set -> void
+override AiDotNet.Classification.Linear.RidgeClassifierOptions<T>.Validate() -> void
+AiDotNet.Enums.RidgeClassifierSolver
+AiDotNet.Enums.RidgeClassifierSolver.Auto = 0 -> AiDotNet.Enums.RidgeClassifierSolver
+AiDotNet.Enums.RidgeClassifierSolver.Cholesky = 1 -> AiDotNet.Enums.RidgeClassifierSolver
+AiDotNet.Enums.RidgeClassifierSolver.Svd = 2 -> AiDotNet.Enums.RidgeClassifierSolver
+AiDotNet.Enums.RidgeClassifierSolver.ConjugateGradient = 3 -> AiDotNet.Enums.RidgeClassifierSolver
+AiDotNet.Classification.Linear.PassiveAggressiveOptions<T>.C.get -> double?
+AiDotNet.Classification.Linear.PassiveAggressiveOptions<T>.AverageAfterSamples.get -> int?
+AiDotNet.Classification.Linear.PassiveAggressiveOptions<T>.AverageAfterSamples.set -> void
+override AiDotNet.Classification.Linear.PassiveAggressiveOptions<T>.Validate() -> void
+AiDotNet.Models.Options.PerceptronOptions<T>
+AiDotNet.Models.Options.PerceptronOptions<T>.PerceptronOptions() -> void
+AiDotNet.Models.Options.PerceptronOptions<T>.LearningRate.get -> double
+AiDotNet.Models.Options.PerceptronOptions<T>.LearningRate.set -> void
+AiDotNet.Models.Options.PerceptronOptions<T>.Penalty.get -> AiDotNet.Models.Options.LinearPenalty
+AiDotNet.Models.Options.PerceptronOptions<T>.Penalty.set -> void
+AiDotNet.Models.Options.PerceptronOptions<T>.Alpha.get -> double?
+AiDotNet.Models.Options.PerceptronOptions<T>.Alpha.set -> void
+AiDotNet.Models.Options.PerceptronOptions<T>.L1Ratio.get -> double?
+AiDotNet.Models.Options.PerceptronOptions<T>.L1Ratio.set -> void
+override AiDotNet.Models.Options.PerceptronOptions<T>.Validate() -> void
+AiDotNet.Models.Options.SGDClassifierOptions<T>
+AiDotNet.Models.Options.SGDClassifierOptions<T>.SGDClassifierOptions() -> void
+AiDotNet.Models.Options.SGDClassifierOptions<T>.Loss.get -> AiDotNet.Models.Options.LinearLoss
+AiDotNet.Models.Options.SGDClassifierOptions<T>.Loss.set -> void
+AiDotNet.Models.Options.SGDClassifierOptions<T>.LearningRate.get -> double?
+AiDotNet.Models.Options.SGDClassifierOptions<T>.LearningRate.set -> void
+AiDotNet.Models.Options.SGDClassifierOptions<T>.Penalty.get -> AiDotNet.Models.Options.LinearPenalty
+AiDotNet.Models.Options.SGDClassifierOptions<T>.Penalty.set -> void
+AiDotNet.Models.Options.SGDClassifierOptions<T>.Alpha.get -> double?
+AiDotNet.Models.Options.SGDClassifierOptions<T>.Alpha.set -> void
+AiDotNet.Models.Options.SGDClassifierOptions<T>.L1Ratio.get -> double?
+AiDotNet.Models.Options.SGDClassifierOptions<T>.L1Ratio.set -> void
+AiDotNet.Models.Options.SGDClassifierOptions<T>.AverageAfterSamples.get -> int?
+AiDotNet.Models.Options.SGDClassifierOptions<T>.AverageAfterSamples.set -> void
+override AiDotNet.Models.Options.SGDClassifierOptions<T>.Validate() -> void
+AiDotNet.Models.Options.SGDClassifierOptions<T>.LearningRateSchedule.get -> AiDotNet.Enums.SGDLearningRateSchedule
+AiDotNet.Models.Options.SGDClassifierOptions<T>.LearningRateSchedule.set -> void
+AiDotNet.Models.Options.SGDClassifierOptions<T>.PowerT.get -> double?
+AiDotNet.Models.Options.SGDClassifierOptions<T>.PowerT.set -> void
+AiDotNet.Enums.SGDLearningRateSchedule
+AiDotNet.Enums.SGDLearningRateSchedule.Constant = 0 -> AiDotNet.Enums.SGDLearningRateSchedule
+AiDotNet.Enums.SGDLearningRateSchedule.Optimal = 1 -> AiDotNet.Enums.SGDLearningRateSchedule
+AiDotNet.Enums.SGDLearningRateSchedule.InverseScaling = 2 -> AiDotNet.Enums.SGDLearningRateSchedule
+AiDotNet.Enums.SGDLearningRateSchedule.Adaptive = 3 -> AiDotNet.Enums.SGDLearningRateSchedule
+override AiDotNet.Classification.Linear.RidgeClassifier<T>.GetModelMetadata() -> AiDotNet.Models.ModelMetadata<T>!
+override AiDotNet.Classification.Linear.PerceptronClassifier<T>.GetModelMetadata() -> AiDotNet.Models.ModelMetadata<T>!
+override AiDotNet.Classification.Linear.SGDClassifier<T>.GetModelMetadata() -> AiDotNet.Models.ModelMetadata<T>!
+override AiDotNet.Classification.Linear.RidgeClassifier<T>.SupportsSampleWeights.get -> bool
+override AiDotNet.Classification.Linear.RidgeClassifier<T>.TrainWeighted(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! x, AiDotNet.Tensors.LinearAlgebra.Vector<T>! y, AiDotNet.Tensors.LinearAlgebra.Vector<T>? sampleWeights) -> void
+override AiDotNet.Classification.Linear.PassiveAggressiveClassifier<T>.SupportsSampleWeights.get -> bool
+override AiDotNet.Classification.Linear.PassiveAggressiveClassifier<T>.TrainWeighted(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! x, AiDotNet.Tensors.LinearAlgebra.Vector<T>! y, AiDotNet.Tensors.LinearAlgebra.Vector<T>? sampleWeights) -> void
+override AiDotNet.Classification.Linear.PerceptronClassifier<T>.SupportsSampleWeights.get -> bool
+override AiDotNet.Classification.Linear.PerceptronClassifier<T>.TrainWeighted(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! x, AiDotNet.Tensors.LinearAlgebra.Vector<T>! y, AiDotNet.Tensors.LinearAlgebra.Vector<T>? sampleWeights) -> void
+override AiDotNet.Classification.Linear.SGDClassifier<T>.SupportsSampleWeights.get -> bool
+override AiDotNet.Classification.Linear.SGDClassifier<T>.TrainWeighted(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! x, AiDotNet.Tensors.LinearAlgebra.Vector<T>! y, AiDotNet.Tensors.LinearAlgebra.Vector<T>? sampleWeights) -> void
+AiDotNet.Classification.Linear.LinearClassifierBase<T>.IterationCount.get -> int?
+AiDotNet.Classification.Linear.LinearClassifierBase<T>.Converged.get -> bool?
+AiDotNet.Classification.Linear.LinearClassifierBase<T>.StopReason.get -> AiDotNet.Enums.SolverStopReason?
+AiDotNet.Classification.Linear.LinearClassifierBase<T>.StopMessage.get -> string?
+AiDotNet.Classification.Linear.LinearClassifierBase<T>.ObjectiveHistory.get -> AiDotNet.Tensors.LinearAlgebra.Vector<T>?
+override AiDotNet.Classification.Linear.LinearClassifierBase<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void

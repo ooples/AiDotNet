@@ -165,17 +165,8 @@ public partial class LinearDiscriminantAnalysis<T> : ProbabilisticClassifierBase
         // Compute class priors
         _classPriors = ComputeClassPriors(y);
 
-        // Compute pooled within-class covariance
-        _pooledCovariance = ComputePooledCovariance(x, y);
-
-        // Add regularization if specified
-        if (Options.RegularizationParam > 0)
-        {
-            _pooledCovariance = AddRegularization(_pooledCovariance);
-        }
-
-        // Compute inverse of covariance
-        _covarianceInverse = ComputeInverse(_pooledCovariance);
+        // The pooled within-class covariance and its inverse
+        (_pooledCovariance, _covarianceInverse) = ComputePooledCovariance(x, y);
     }
 
     /// <summary>
@@ -214,9 +205,9 @@ public partial class LinearDiscriminantAnalysis<T> : ProbabilisticClassifierBase
     }
 
     /// <summary>
-    /// Computes the pooled within-class covariance matrix.
+    /// Computes the pooled within-class covariance matrix, with the regularization on its diagonal, and its inverse.
     /// </summary>
-    private Matrix<T> ComputePooledCovariance(Matrix<T> x, Vector<T> y)
+    private (Matrix<T> Covariance, Matrix<T> Inverse) ComputePooledCovariance(Matrix<T> x, Vector<T> y)
     {
         if (ClassLabels is null)
         {
@@ -239,35 +230,12 @@ public partial class LinearDiscriminantAnalysis<T> : ProbabilisticClassifierBase
         // (the deviations are scaled by 1 / sqrt(denominator) before the products, so the sums only
         // overflow Half when the covariance itself does)
         var scaled = engine.TensorMultiplyScalar(centered, NumOps.FromDouble(1.0 / Math.Sqrt(Math.Max(1, totalCount - NumClasses))));
-        var covariance = engine.TensorMatMul(engine.TensorTranspose(scaled), scaled);
 
         // Add automatic regularization when samples are insufficient to ensure positive definiteness
-        if (insufficientSamples)
-        {
-            covariance = engine.TensorAdd(covariance,
-                engine.TensorMultiplyScalar(engine.TensorEye<T>(NumFeatures), NumOps.FromDouble(1e-6)));
-        }
-
-        return covariance.ToMatrix();
+        double ridge = Math.Max(0.0, Options.RegularizationParam) + (insufficientSamples ? 1e-6 : 0.0);
+        var (covariance, inverse, _) = CovarianceOf(scaled, ridge);
+        return (covariance, inverse);
     }
-
-    /// <summary>
-    /// Adds regularization to the covariance matrix.
-    /// </summary>
-    private Matrix<T> AddRegularization(Matrix<T> covariance)
-    {
-        T regParam = NumOps.FromDouble(Options.RegularizationParam);
-
-        // Add regularization to diagonal: Sigma + reg * I
-        var engine = Engine;
-        return engine.TensorAdd(Tensor<T>.FromMatrix(covariance),
-            engine.TensorMultiplyScalar(engine.TensorEye<T>(NumFeatures), regParam)).ToMatrix();
-    }
-
-    /// <summary>
-    /// Computes the inverse of a matrix using Gaussian elimination.
-    /// </summary>
-    private Matrix<T> ComputeInverse(Matrix<T> matrix) => InvertMatrix(matrix);
 
     /// <inheritdoc/>
     public override Vector<T> Predict(Matrix<T> input)

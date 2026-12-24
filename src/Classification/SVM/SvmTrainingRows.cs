@@ -1,6 +1,6 @@
 namespace AiDotNet.Classification.SVM;
 
-/// <summary>The checked training data of a support vector classifier.</summary>
+/// <summary>The checked training data of a support vector classifier or another linear classifier.</summary>
 internal sealed class SvmTrainingRows
 {
     /// <summary>The rows of the input, one after another.</summary>
@@ -31,7 +31,7 @@ internal sealed class SvmTrainingRows
         if (!AllFinite(targets, 0, targets.Length)) throw new ArgumentException("The labels must not be NaN or infinite.", nameof(y));
 
         double[] labels = targets.Distinct().OrderBy(label => label).ToArray();
-        if (labels.Length < 2) throw new ArgumentException("A support vector classifier needs at least two classes.", nameof(y));
+        if (labels.Length < 2) throw new ArgumentException("A classifier needs at least two classes.", nameof(y));
 
         int[] classOfRow = Array.ConvertAll(targets, value => Array.BinarySearch(labels, value));
         double[]? given = sampleWeights is null ? null : TrainingWeights.Validate(sampleWeights, x.Rows, allowNegative: false);

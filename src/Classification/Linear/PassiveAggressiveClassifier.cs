@@ -29,6 +29,11 @@ namespace AiDotNet.Classification.Linear;
 /// - Higher C: More aggressive updates (may overfit to noise)
 /// - Lower C: More passive (may underfit)
 /// </para>
+/// <para>
+/// The intercept counts as a column of ones in the size of a step, as in the paper, so a step without a limit puts the row exactly
+/// on the margin. scikit-learn (SGDClassifier with learning_rate "pa1" or "pa2") leaves the intercept out there, so its weights
+/// differ when there is an intercept. Without one they are the same.
+/// </para>
 /// </remarks>
 /// <example>
 /// <code>
@@ -67,159 +72,47 @@ public class PassiveAggressiveClassifier<T> : LinearClassifierBase<T>
     /// Initializes a new instance of the PassiveAggressiveClassifier class.
     /// </summary>
     /// <param name="options">Configuration options for the classifier.</param>
-    /// <param name="regularization">Optional regularization strategy.</param>
-    public PassiveAggressiveClassifier(PassiveAggressiveOptions<T>? options = null,
-        IRegularization<T, Matrix<T>, Vector<T>>? regularization = null)
-        : base(options ?? new PassiveAggressiveOptions<T>(), regularization)
+    public PassiveAggressiveClassifier(PassiveAggressiveOptions<T>? options = null)
+        : base(options ?? new PassiveAggressiveOptions<T>())
     {
     }
 
-    /// <summary>
-    /// Returns the model type identifier for this classifier.
-    /// </summary>
+    /// <inheritdoc/>
+    public override bool SupportsSampleWeights => true;
 
-    /// <summary>
-    /// Trains the Passive-Aggressive classifier on the provided data.
-    /// </summary>
-    public override void Train(Matrix<T> x, Vector<T> y)
+    /// <inheritdoc/>
+    public override void Train(Matrix<T> x, Vector<T> y) => TrainWeighted(x, y, null);
+
+    /// <inheritdoc/>
+    protected override void TrainWeighted(Matrix<T> x, Vector<T> y, Vector<T>? sampleWeights)
     {
-        if (x.Rows != y.Length)
+        TrainRowByRow(x, y, sampleWeights, Options, new SampleBySampleSettings
         {
-            throw new ArgumentException("Number of samples in X must match length of y.");
-        }
-
-        NumFeatures = x.Columns;
-        ClassLabels = ExtractClassLabels(y);
-        NumClasses = ClassLabels.Length;
-        TaskType = InferTaskType(y);
-
-        ClearClassMachines();
-
-        // More than two classes: one machine per class against the rest. Two: the last class against the first.
-        if (NumClasses > 2)
-        {
-            FitOneVsRest(y, signed => FitBinary(x, signed.ToArray()));
-            return;
-        }
-
-        FitBinary(x, SignedBinaryTargets(y).ToArray());
-    }
-
-    // Fits one machine on +1/-1 targets, leaving it in Weights and Intercept.
-    private void FitBinary(Matrix<T> x, T[] yBinary)
-    {
-        InitializeWeights();
-
-        if (Weights is null)
-        {
-            throw new InvalidOperationException("Failed to initialize weights.");
-        }
-
-        T c = NumOps.FromDouble(Options.C);
-
-        // Training loop
-        for (int epoch = 0; epoch < Options.MaxIterations; epoch++)
-        {
-            int[] indices = ShuffleIndices(x.Rows);
-            bool anyUpdate = false;
-
-            foreach (int i in indices)
+            Loss = LinearLoss.Hinge,
+            Step = Options.PAType switch
             {
-                // Hinge-loss violators update w = w + tau * y * x
-                if (PassiveAggressiveStep(GetSample(x, i), yBinary[i], c))
-                {
-                    anyUpdate = true;
-                }
-            }
-
-            // Check for convergence
-            if (!anyUpdate)
-            {
-                break;
-            }
-        }
-    }
-
-    /// <summary>
-    /// Computes the update step tau based on the PA variant.
-    /// </summary>
-    private T ComputeTau(T loss, T squaredNorm, T c)
-    {
-        // Avoid division by zero
-        if (NumOps.Compare(squaredNorm, Tolerance(1e-12)) < 0)
-        {
-            squaredNorm = Tolerance(1e-12);
-        }
-
-        T tau;
-
-        switch (Options.PAType)
-        {
-            case PassiveAggressiveType.PA:
-                // Original PA: tau = loss / ||x||^2
-                tau = NumOps.Divide(loss, squaredNorm);
-                break;
-
-            case PassiveAggressiveType.PA_I:
-                // PA-I: tau = min(C, loss / ||x||^2)
-                T tauI = NumOps.Divide(loss, squaredNorm);
-                tau = NumOps.Compare(tauI, c) < 0 ? tauI : c;
-                break;
-
-            case PassiveAggressiveType.PA_II:
-                // PA-II: tau = loss / (||x||^2 + 1/(2C))
-                T denominator = NumOps.Add(squaredNorm, NumOps.Divide(NumOps.One, NumOps.Multiply(NumOps.FromDouble(2.0), c)));
-                tau = NumOps.Divide(loss, denominator);
-                break;
-
-            default:
-                tau = NumOps.Divide(loss, squaredNorm);
-                break;
-        }
-
-        return tau;
+                PassiveAggressiveType.PA_I => SampleStep.PassiveAggressiveCapped,
+                PassiveAggressiveType.PA_II => SampleStep.PassiveAggressiveSoft,
+                _ => SampleStep.PassiveAggressive,
+            },
+            Rate = Options.C ?? 1.0,
+            AverageAfter = Options.AverageAfterSamples,
+        });
     }
 
     /// <inheritdoc/>
     public override ModelMetadata<T> GetModelMetadata()
     {
         var metadata = base.GetModelMetadata();
-        metadata.AdditionalInfo["C"] = Options.C;
+        if (Options.PAType != PassiveAggressiveType.PA) metadata.AdditionalInfo["C"] = Options.C ?? 1.0;
         metadata.AdditionalInfo["PAType"] = Options.PAType.ToString();
+        metadata.AdditionalInfo["MaxIterations"] = Options.MaxIterations;
         return metadata;
     }
 
-    /// <summary>
-    /// One passive-aggressive update on a single sample; returns true when the weights changed.
-    /// </summary>
-    private bool PassiveAggressiveStep(Vector<T> sample, T target, T c)
+    private protected override void AdaptOlderOptions()
     {
-        // Include bias in norm if fitting intercept
-        T squaredNorm = Engine.DotProduct(sample, sample);
-        if (Options.FitIntercept)
-        {
-            squaredNorm = NumOps.Add(squaredNorm, NumOps.One);
-        }
-
-        // Hinge loss: max(0, 1 - margin)
-        T margin = NumOps.Multiply(target, DecisionFunction(sample));
-        T loss = NumOps.Subtract(NumOps.One, margin);
-        if (NumOps.Compare(loss, NumOps.Zero) <= 0)
-        {
-            // Correct classification with sufficient margin
-            return false;
-        }
-
-        // Compute update step (depends on PA variant)
-        T tau = ComputeTau(loss, squaredNorm, c);
-        T scale = NumOps.Multiply(tau, target);
-        AddScaledSample(sample, scale);
-        if (Options.FitIntercept)
-        {
-            Intercept = NumOps.Add(Intercept, scale);
-        }
-
-        return true;
+        if (Options.PAType == PassiveAggressiveType.PA) Options.C = null;
     }
 }
 
@@ -227,15 +120,14 @@ public class PassiveAggressiveClassifier<T> : LinearClassifierBase<T>
 /// Configuration options for Passive-Aggressive classifier.
 /// </summary>
 /// <typeparam name="T">The data type used for calculations.</typeparam>
-public class PassiveAggressiveOptions<T> : LinearClassifierOptions<T>
+public class PassiveAggressiveOptions<T> : StochasticLinearClassifierOptions<T>
 {
     /// <summary>
-    /// Gets or sets the regularization parameter C.
+    /// Gets or sets how strongly a wrongly classified row may move the weights.
     /// </summary>
-    /// <value>
-    /// Maximum step size for regularized updates. Default is 1.0.
-    /// </value>
-    public double C { get; set; } = 1.0;
+    /// <value>Positive. Null, the default, means 1. Setting it with <see cref="PassiveAggressiveType.PA"/>, which has no limit, is
+    /// an error.</value>
+    public double? C { get; set; }
 
     /// <summary>
     /// Gets or sets the Passive-Aggressive variant type.
@@ -244,6 +136,26 @@ public class PassiveAggressiveOptions<T> : LinearClassifierOptions<T>
     /// The PA variant. Default is PA-I.
     /// </value>
     public PassiveAggressiveType PAType { get; set; } = PassiveAggressiveType.PA_I;
+
+    /// <summary>
+    /// Gets or sets after how many training steps the model starts to average its weights.
+    /// </summary>
+    /// <value>At least 1, which averages from the first step. Null, the default, keeps the last weights.</value>
+    public int? AverageAfterSamples { get; set; }
+
+    /// <inheritdoc/>
+    public override void Validate()
+    {
+        base.Validate();
+        if (!Enum.IsDefined(typeof(PassiveAggressiveType), PAType)) throw new InvalidOperationException($"Unknown PAType {PAType}.");
+        if (C is { } limit)
+        {
+            if (PAType == PassiveAggressiveType.PA) throw new InvalidOperationException("C has no effect with PAType PA. Leave it null, or use PA_I or PA_II.");
+            if (!(limit > 0.0) || double.IsInfinity(limit)) throw new InvalidOperationException($"C must be positive and finite, but is {limit}.");
+        }
+
+        ValidateAverage(AverageAfterSamples);
+    }
 }
 
 /// <summary>

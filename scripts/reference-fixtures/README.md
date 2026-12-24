@@ -86,6 +86,11 @@ were written by the published AiDotNet 0.236.1 package.
 
 ## Linear support vector classifier
 
+`linear_classifiers.py` writes `ModelFamilyTests/Classification/ReferenceData/linear_classifiers.json`: scikit-learn 1.10.0's
+`SGDClassifier` (also as the passive-aggressive models), `Perceptron` and `RidgeClassifier`, every one with the rows in their given
+order. `LinearClassifierReferenceTests` reads it, and `linear-0.236.1.json`, which holds files written by the published AiDotNet
+0.236.1 package and what that version predicted.
+
 `linear_svm.py` writes `ModelFamilyTests/Classification/ReferenceData/linear-svm.json`: scikit-learn 1.10.0's `LinearSVC` with
 both losses, both penalties, sample weights, class weights, the intercept options and Crammer and Singer's method. The hinge
 loss with a penalty on absolute weights and the mixed penalty are not in scikit-learn; SciPy solves those.
