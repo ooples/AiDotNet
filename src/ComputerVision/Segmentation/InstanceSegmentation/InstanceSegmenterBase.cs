@@ -195,6 +195,11 @@ public class InstanceSegmentationOptions<T>
     /// <summary>Whether the caller assigned <see cref="InputSize"/> or edited either dimension in place.</summary>
     internal bool HasInputSize => _inputSizeSet || _inputSize[0] != DefaultSide || _inputSize[1] != DefaultSide;
 
+    // Json.NET's <property>Specified convention omits an unset override. Writing the getters' fallback
+    // values instead would select 640 × 640 and 0.5 over Mask R-CNN's published settings on reload.
+    private bool InputSizeSpecified => HasInputSize;
+    private bool ConfidenceThresholdSpecified => HasConfidenceThreshold;
+
     /// <summary>
     /// Whether to use pretrained weights.
     /// </summary>
@@ -267,6 +272,8 @@ public abstract partial class InstanceSegmenterBase<T> : ModelBase<T, Tensor<T>,
     // Engine and NumOps are inherited from ModelBase, which also gives every instance segmenter the
     // shared parameter surface (count, flat vector, chunks, serialization, cloning) and the tape-based
     // training step. As a plain class this base had none of it, so no instance segmenter could train.
+    // Match the constructor parameter in the result facade's JSON so the right heads exist before loading weights.
+    [Newtonsoft.Json.JsonProperty]
     protected readonly InstanceSegmentationOptions<T> Options;
 
     /// <summary>

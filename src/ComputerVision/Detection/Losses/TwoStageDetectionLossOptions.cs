@@ -66,6 +66,12 @@ public sealed class TwoStageDetectionLossOptions
 
     private double? _roiBackgroundIoULow;
 
+    // Json.NET checks <property>Specified when saving the detector's constructor options. Preserve an
+    // unset choice so Faster and Mask R-CNN still select their own defaults, even in a partial override.
+    private bool RpnRegressionWeightSpecified => ConfiguredRpnRegressionWeight.HasValue;
+    private bool RoiBatchSizePerImageSpecified => _roiBatchSizePerImage.HasValue;
+    private bool RoiBackgroundIoULowSpecified => _roiBackgroundIoULow.HasValue;
+
     /// <summary>Weight of the detection-head box-regression term.</summary>
     /// <remarks><para><b>For Beginners:</b> balances box correction against class scoring in the final head.</para></remarks>
     public double RoiRegressionWeight { get; set; } = 1.0;

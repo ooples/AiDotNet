@@ -96,6 +96,7 @@ public partial class FasterRCNN<T> : ObjectDetectorBase<T>, IDetectionTrainingMo
     /// Detection options. <see cref="ObjectDetectionOptions{T}.Size"/> selects the ResNet's depth (18, 34, 50, 101 or 152
     /// layers) unless <see cref="ObjectDetectionOptions{T}.Backbone"/> does; Medium, ResNet-50, is the published model.
     /// </param>
+    [Newtonsoft.Json.JsonConstructor]
     public FasterRCNN(ObjectDetectionOptions<T> options) : base(options)
     {
         _settings = RcnnSettings.Create(options.Rcnn);
