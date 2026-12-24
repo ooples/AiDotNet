@@ -470,4 +470,57 @@ public class ArimaReferenceTests
         restored.Deserialize(result.Serialize());
         Assert.Equal(forecast, restored.Predict(Times(y.Length, 24)).ToArray());
     }
+
+    // A missing value is the same as any value there with a regressor of its own, which takes up whatever it is.
+    [Theory]
+    [InlineData(1, 0, 1, 0, 0, 0, 0)]
+    [InlineData(2, 1, 1, 0, 0, 0, 0)]
+    [InlineData(1, 2, 0, 0, 0, 0, 0)]
+    [InlineData(1, 1, 1, 1, 1, 1, 4)]
+    [InlineData(0, 0, 2, 0, 1, 0, 3)]
+    public void A_missing_value_counts_as_one_with_a_regressor_of_its_own(int p, int d, int q, int sp, int sd, int sq, int period)
+    {
+        const int n = 80;
+        int[] gaps = { 0, 7, 8, 9, 30, 41, 42, 43, 44, 79 };
+        double[] filled = AutoRegression(n, 0.5, 11);
+        for (int t = 1; t < n; t++) filled[t] += 0.3 * t;
+        double[] y = filled.Select((value, t) => gaps.Contains(t) ? double.NaN : value).ToArray();
+        double[][] regressors = { Enumerable.Range(0, n).Select(t => 100.0 + Math.Sin(0.7 * t)).ToArray() };
+        double[][] marked = regressors
+            .Concat(gaps.Select(gap => Enumerable.Range(0, n).Select(t => t == gap ? 1.0 : 0.0).ToArray())).ToArray();
+        var form = new SarimaxForm(p, d, q, sp, sd, sq, period);
+        double[] ar = form.Product(new[] { 0.5, -0.2 }.Take(p).ToArray(), new[] { 0.3 }.Take(sp).ToArray(), -1.0);
+        double[] ma = form.Product(new[] { 0.4, 0.1 }.Take(q).ToArray(), new[] { -0.3 }.Take(sq).ToArray(), 1.0);
+        foreach (int[] intercepts in new[] { Array.Empty<int>(), new[] { 0, 1 } })
+        {
+            var missing = new SarimaxLikelihood(form, y, regressors, intercepts);
+            var complete = new SarimaxLikelihood(form, filled, marked, intercepts);
+            SarimaxLikelihood.Point actual = missing.Evaluate(ar, ma), expected = complete.Evaluate(ar, ma);
+
+            Assert.Equal(complete.Observed - gaps.Length, missing.Observed);
+            AssertClose(
+                expected.Regression.Take(1).Concat(expected.Regression.Skip(1 + gaps.Length)).ToArray(), actual.Regression, 1e-6, "regression");
+            Assert.Equal(expected.Variance * complete.Observed, actual.Variance * missing.Observed, 7);
+        }
+    }
+
+    [Fact]
+    public void Anomalies_need_a_threshold_from_the_last_fit_or_from_the_caller()
+    {
+        var y = new Vector<double>(AutoRegression(80, 0.5, 14));
+        var model = new ARIMAModel<double>(new ARIMAOptions<double> { P = 1, EnableAnomalyDetection = true });
+        var options = Assert.IsType<ARIMAOptions<double>>(model.GetOptions());
+        model.Train(Times(0, 80), y);
+        Assert.True(model.GetAnomalyThreshold() > 0.0);
+
+        options.EnableAnomalyDetection = false;
+        model.Train(Times(0, 80), y);
+        options.EnableAnomalyDetection = true;
+
+        Assert.Throws<InvalidOperationException>(() => model.DetectAnomalies(y));
+        Assert.Throws<InvalidOperationException>(() => model.DetectAnomaliesDetailed(y));
+        Assert.Throws<InvalidOperationException>(() => model.GetAnomalyThreshold());
+        model.SetAnomalyThreshold(100.0);
+        Assert.DoesNotContain(true, model.DetectAnomalies(y));
+    }
 }
