@@ -45,6 +45,9 @@ public abstract partial class GanVocoderBase<T> : VocoderBase<T>, ITrainingObjec
     private protected int InitializationSeed => unchecked(_samplingSeed + (Options?.Seed ?? 0) * 7919);
     private IReadOnlyList<ILayer<T>>? _trainingLayers;
     private long _trainingSteps;
+    [AiDotNet.Attributes.Scratch] private bool _loading;
+    // What the live layers were built from; loading compares it with the restored options.
+    [AiDotNet.Attributes.Scratch] private string _builtNetwork = string.Empty;
     private readonly List<LayerBase<T>> _generatorLayers = new();
     private readonly List<LayerBase<T>> _discriminatorLayers = new();
     private Tensor<T>? _rememberedGeneration;
@@ -221,10 +224,36 @@ public abstract partial class GanVocoderBase<T> : VocoderBase<T>, ITrainingObjec
             Layers.AddRange(Architecture.Layers);
             return;
         }
+        _builtNetwork = _vocoder.AddedNetworkSettings;
         _generatorLayers.AddRange(CreateGenerator());
         _discriminatorLayers.AddRange(CreateDiscriminators());
         AddEncoderDecoderLayers(_generatorLayers.Cast<ILayer<T>>().ToList(), Array.Empty<ILayer<T>>());
         ComponentLayers.AddRange(_discriminatorLayers);
+    }
+
+    /// <inheritdoc />
+    public override void Deserialize(Stream source)
+    {
+        _loading = true;
+        try { base.Deserialize(source); }
+        finally { _loading = false; }
+    }
+
+    /// <inheritdoc />
+    /// <remarks>While a file is loaded, its options are restored before its weights. If they describe other layers than the
+    /// ones built so far (a file of an older release does), the network is built again for the weights to fit.</remarks>
+    protected override void EnsureParametersReady()
+    {
+        base.EnsureParametersReady();
+        if (!_loading || _generatorLayers.Count == 0 || _builtNetwork == _vocoder.AddedNetworkSettings) return;
+        foreach (var layer in _generatorLayers.Concat(_discriminatorLayers)) layer.Dispose();
+        ClearLayers();
+        _generatorLayers.Clear();
+        _discriminatorLayers.Clear();
+        ComponentLayers.Clear();
+        _optimizers.Clear();
+        _trainingLayers = null;
+        InitializeLayers();
     }
 
     // ---------------------------------------------------------------- synthesis

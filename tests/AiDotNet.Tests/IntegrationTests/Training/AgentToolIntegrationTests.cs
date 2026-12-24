@@ -80,7 +80,7 @@ public class AgentToolIntegrationTests
             => Task.FromResult(ToolInvocationResult.Success(arguments["text"]?.Value<string>() ?? string.Empty));
     }
 
-    private static async Task<Models.Results.AiModelResult<double, Matrix<double>, Vector<double>>> BuildTabularAsync(
+    private static async Task<global::AiDotNet.Models.Results.AiModelResult<double, Matrix<double>, Vector<double>>> BuildTabularAsync(
         params IAgentTool[] tools)
     {
         int rows = 60, cols = 3;

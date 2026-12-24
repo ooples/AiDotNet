@@ -81,6 +81,12 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         /// </summary>
         public bool OnEpoch(int epoch, T epochLoss) => OnEpoch(epoch, 0, epochLoss);
 
+        public void RecordModelStop(int epoch)
+        {
+            EarlyStopTriggered = true;
+            StopReason ??= $"model training callback requested abort at epoch {epoch}";
+        }
+
         /// <summary>
         /// Drives one completed epoch, using the reporter's own epoch budget. A real epoch reporter knows its
         /// total (e.g. a time-series model's configured <c>Epochs</c>); the optimizer-derived <c>_totalEpochs</c>
@@ -3486,6 +3492,11 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             _optimizer.SetModel(streamingModel);
         }
         EnsureStreamingCheckpointsCanBeWritten();
+        int distillationGenerations = _knowledgeDistillationOptions?.ResolveGenerations() ?? 1;
+        bool averagesStudent = _knowledgeDistillationOptions?.UseEMA == true;
+        bool severalGenerations = distillationGenerations > 1;
+        if (_checkpointManager is not null && (averagesStudent || severalGenerations))
+            RequireDistillationCheckpointManager();
         ApplyConfiguredLossFunction();
         ApplyConfiguredLearningRateScheduler();
         ApplyConfiguredCreditRule();
@@ -3574,7 +3585,6 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             lengthSetElsewhere: _streamingTrainingOptions?.MaxSteps is not null);
         int epochs = optimizerOptions?.MaxIterations ?? _knowledgeDistillationOptions?.ConfiguredEpochs ?? 100;
         // Born-again distillation trains the student once per generation, for that many epochs each.
-        int distillationGenerations = _knowledgeDistillationOptions?.ResolveGenerations() ?? 1;
         int generationEpochs = Math.Max(1, epochs);
         epochs = checked(epochs * distillationGenerations);
 
@@ -3893,8 +3903,6 @@ public partial class AiModelBuilder<T, TInput, TOutput>
 
                 _resumedStreamingQatState = null;
                 _activeStreamingQat = streamingQat;
-                bool averagesStudent = _knowledgeDistillationOptions?.UseEMA == true;
-                bool severalGenerations = distillationGenerations > 1;
                 DistillationRunState? resumedDistillation = null;
                 if (globalStep > 0 && (averagesStudent || severalGenerations))
                 {
@@ -3969,11 +3977,9 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 }
 
                 if (globalStep > 0) RestoreStudentWeightAverage(resumedDistillation, distBackend);
-                if ((averagesStudent || severalGenerations)
-                    && _checkpointManager is CheckpointManagement.CheckpointManager<T, TInput, TOutput> stateManager)
-                {
-                    stateManager.TrainingStateWriter = stream => WriteDistillationState(stream, severalGenerations);
-                }
+                Action<Stream>? writeTrainingState = averagesStudent || severalGenerations
+                    ? stream => WriteDistillationState(stream, severalGenerations)
+                    : null;
 
                 InvokeTrainingCallbacksBegin(monitorEpochs);
                 callbacksBegun = true;
@@ -4667,7 +4673,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                             gradientAccumulationSteps,
                             forceSave: false,
                             fitSeed: activeFitSeed,
-                            fitBatchSize: activeFitBatchSize))
+                            fitBatchSize: activeFitBatchSize,
+                            writeTrainingState: writeTrainingState))
                         {
                             lastCheckpointStep = globalStep;
                         }
@@ -4716,7 +4723,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                                 gradientAccumulationSteps,
                                 activeFitSeed,
                                 activeFitBatchSize,
-                                streamingQat).ConfigureAwait(false);
+                                streamingQat,
+                                writeTrainingState).ConfigureAwait(false);
                         flushCompilation.Dispose();
                         (epochLoss, epochBatches, globalStep, lastValidationLoss, hasValidationLoss, lastCheckpointStep, stepBudgetReached) =
                             await flushTask;
@@ -4782,7 +4790,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                             gradientAccumulationSteps,
                             forceSave: false,
                             fitSeed: activeFitSeed,
-                            fitBatchSize: activeFitBatchSize))
+                            fitBatchSize: activeFitBatchSize,
+                            writeTrainingState: writeTrainingState))
                         {
                             lastCheckpointStep = globalStep;
                         }
@@ -4930,7 +4939,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                         gradientAccumulationSteps,
                         forceSave: true,
                         fitSeed: activeFitSeed,
-                        fitBatchSize: activeFitBatchSize);
+                        fitBatchSize: activeFitBatchSize,
+                        writeTrainingState: writeTrainingState);
                 }
 
                 // The averaged weights are the result. Written after the last checkpoint, which holds the trained weights,
@@ -5001,8 +5011,6 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             _generationSample = null;
             _generationStart = null;
             _resumedCheckpointId = null;
-            if (_checkpointManager is CheckpointManagement.CheckpointManager<T, TInput, TOutput> finishedManager)
-                finishedManager.TrainingStateWriter = null;
             if (_model is NeuralNetworks.NeuralNetworkBase<T> cleanupNet
                 && ReferenceEquals(cleanupNet.DistributedCoordinator, distCoordinator))
             {
@@ -7045,12 +7053,14 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         // and (c) abort when a callback returns false, the caller cancels, or the monitor
         // reports a critical issue. The direct-training path (model.Train) fires the same
         // driver once for its single training pass.
-        // The per-epoch observability machinery only runs when the caller configured a training
-        // monitor and/or one or more training callbacks. When neither is present the default
+        // The per-epoch observability machinery only runs when something can watch or stop training: a
+        // monitor, a callback, a stopping criterion or a token that can be cancelled. Without any the default
         // training path is left completely untouched: no bridge allocated, no hook registered,
         // no callbacks invoked, and no per-epoch work — so its behaviour and timing are
         // byte-for-byte identical to a build without this feature.
-        bool trainingObservabilityEnabled = _trainingCallbacks.Count > 0 || _trainingMonitor is not null;
+        bool trainingObservabilityEnabled = _trainingCallbacks.Count > 0 || _trainingMonitor is not null
+            || _configuredStoppingCriterion is not null || cancellationToken.CanBeCanceled
+            || model is ITrainingEpochReporter<T> { TrainingEpochCallback: not null };
         int totalPlannedEpochs = 0;
         EpochProgressBridge? epochBridge = null;
         if (trainingObservabilityEnabled)
@@ -7308,8 +7318,14 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                     previousEpochCallback = epochReporter.TrainingEpochCallback;
                     // Forward the reporter's own epoch budget (progress.TotalEpochs) so the reported total reflects
                     // the model's configured epochs, not the optimizer's unrelated MaxIterations.
-                    epochReporter.TrainingEpochCallback =
-                        progress => epochBridge.OnEpoch(progress.Epoch, progress.TotalEpochs, progress.Loss);
+                    // A callback the caller put on the model keeps its say.
+                    epochReporter.TrainingEpochCallback = progress =>
+                    {
+                        bool wanted = previousEpochCallback is null || previousEpochCallback(progress);
+                        bool keepGoing = epochBridge.OnEpoch(progress.Epoch, progress.TotalEpochs, progress.Loss);
+                        if (!wanted) epochBridge.RecordModelStop(progress.Epoch);
+                        return keepGoing && wanted;
+                    };
                     bridgedEpochCallback = true;
                 }
 
