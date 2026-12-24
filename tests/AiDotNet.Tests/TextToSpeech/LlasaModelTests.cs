@@ -37,8 +37,12 @@ public class LlasaModelTests
     private static int[] Ints(JsonElement e) => e.EnumerateArray().Select(v => v.GetInt32()).ToArray();
 
     // HKUSTAudio/Llasa-1B's tokenizer.json, where AIDOTNET_TOKENIZER_DIR has it as llasa/tokenizer.json.
-    private static ByteLevelBpeTokenizer? ReleaseTokenizer() =>
-        SmallLlamaTokenizer.ReleaseFile("llasa/tokenizer.json") is { } path ? ByteLevelBpeTokenizer.FromJson(File.ReadAllText(path)) : null;
+    private static ByteLevelBpeTokenizer ReleaseTokenizer()
+    {
+        var path = SmallLlamaTokenizer.ReleaseFile("llasa/tokenizer.json");
+        Skip.If(path is null, "Set AIDOTNET_TOKENIZER_DIR to a directory containing llasa/tokenizer.json.");
+        return ByteLevelBpeTokenizer.FromJson(File.ReadAllText(path!));
+    }
 
     [Fact(Timeout = 120000)]
     public async Task PromptAndTrainingRow_WrapTheTextInTheChat()
@@ -75,35 +79,35 @@ public class LlasaModelTests
         Assert.Throws<InvalidDataException>(() => model.LoadTokenizer(SmallLlamaTokenizer.CsmPath));
     }
 
-    [Fact(Timeout = 120000)]
+    [SkippableFact(Timeout = 120000)]
     public async Task Tokenizer_MatchesLlasa()
     {
         await Task.Yield();
         var reference = Load("llasa_reference.json");
         Assert.Equal(reference.GetProperty("base").GetInt32(), LlasaTokens.FirstSpeechToken);
-        if (ReleaseTokenizer() is not { } tokenizer) return;
+        var tokenizer = ReleaseTokenizer();
         foreach (var c in reference.GetProperty("encodings").EnumerateArray())
             Assert.Equal(Ints(c.GetProperty("ids")), tokenizer.Encode(c.GetProperty("text").GetString() ?? ""));
     }
 
-    [Fact(Timeout = 120000)]
+    [SkippableFact(Timeout = 120000)]
     public async Task Prompts_MatchTheModelCard()
     {
         await Task.Yield();
         var reference = Load("llasa_reference.json");
-        if (ReleaseTokenizer() is not { } tokenizer) return;
+        var tokenizer = ReleaseTokenizer();
         string date = reference.GetProperty("date").GetString()!;
         foreach (var c in reference.GetProperty("prompts").EnumerateArray())
             Assert.Equal(Ints(c.GetProperty("ids")),
                 LlasaTokens.Prompt(tokenizer, c.GetProperty("text").GetString() ?? "", date, Ints(c.GetProperty("prefix"))));
     }
 
-    [Fact(Timeout = 120000)]
+    [SkippableFact(Timeout = 120000)]
     public async Task TrainingRows_MatchTheRecipe()
     {
         await Task.Yield();
         var reference = Load("llasa_reference.json");
-        if (ReleaseTokenizer() is not { } tokenizer) return;
+        var tokenizer = ReleaseTokenizer();
         string date = reference.GetProperty("date").GetString()!;
         foreach (var c in reference.GetProperty("training").EnumerateArray())
         {

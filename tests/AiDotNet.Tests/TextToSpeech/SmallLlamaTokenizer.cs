@@ -24,7 +24,7 @@ internal static class SmallLlamaTokenizer
     private static readonly string[] Words =
     {
         "\n\n", ":\n\n", "Cutting", " Knowledge", " Date", " December", "202", "\n", "Today", " Jul", "system", "user", "assistant", "Convert",
-        " the", " text", " to", " speech", "Hello", " there", "General", " Ken", "obi", " Kenobi", "tara", " Hello", "26",
+        " the", " text", " to", " speech", " there", "General", " Ken", "obi", " Kenobi", "tara", " Hello", "26",
     };
 
     private static readonly Lazy<string> Csm = new(() => Write("csm", Array.Empty<string>()));
@@ -80,13 +80,24 @@ internal static class SmallLlamaTokenizer
         string Symbols(string text) => new(System.Text.Encoding.UTF8.GetBytes(text).Select(b => symbols[b]).ToArray());
         var vocabulary = new JObject();
         foreach (var (_, symbol) in bytes) vocabulary[symbol.ToString()] = vocabulary.Count;
-        foreach (string word in Words) vocabulary[Symbols(word)] = vocabulary.Count;
+        foreach (string word in Words)
+        {
+            string key = Symbols(word);
+            if (vocabulary[key] is null) vocabulary[key] = vocabulary.Count;
+        }
         // Every other id is a word of its own, so any id decodes and encodes back to itself.
         for (int i = 0; vocabulary.Count < FirstSpecial; i++)
         {
             var letters = new char[4];
             for (int k = 0, rest = i; k < 4; k++, rest /= 26) letters[k] = (char)('a' + rest % 26);
-            vocabulary[Symbols(" zq" + new string(letters))] = vocabulary.Count;
+            // Keep a release-style speaker-tag merge and a deliberately lossy Half ID.
+            string word = vocabulary.Count switch
+            {
+                933 => "]\n",
+                2049 => "Hello",
+                _ => " zq" + new string(letters),
+            };
+            vocabulary[Symbols(word)] = vocabulary.Count;
         }
         var reserved = Enumerable.Range(0, 256).Select(i => i switch
         {

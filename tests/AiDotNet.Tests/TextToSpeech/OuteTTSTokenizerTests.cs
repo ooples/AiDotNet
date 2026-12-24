@@ -47,7 +47,7 @@ public class OuteTTSTokenizerTests
     // HF tokenizers against OuteAI/Llama-OuteTTS-1.0-1B tokenizer.json, revision 6cb62a5,
     // SHA256 ec54a55e3c6fc7318ea02cbd1a6eb1fb180bff1b58acbf068504a25f1b407b7b;
     // encode(add_special_tokens=False), decode(skip_special_tokens=False).
-    [Theory]
+    [SkippableTheory]
     [InlineData("Hello, world!", new[] { 9906, 11, 1917, 0 })]
     [InlineData("cafe\u0301 / caf\u00e9 / \u4f60\u597d / \ud83d\ude42", new[] { 936, 1897, 54939, 611, 53050, 611, 118195, 53901, 611, 28584 })]
     [InlineData("1234567890", new[] { 4513, 10961, 16474, 15 })]
@@ -57,8 +57,9 @@ public class OuteTTSTokenizerTests
     public void LlamaReleaseTokenizer_MatchesPublishedTokenIds(string text, int[] expected)
     {
         // The release's file, where AIDOTNET_TOKENIZER_DIR has it as outetts-llama/tokenizer.json.
-        if (SmallLlamaTokenizer.ReleaseFile("outetts-llama/tokenizer.json") is not { } path) return;
-        var tokenizer = OuteTTSTokenizers.FromFile(path);
+        var path = SmallLlamaTokenizer.ReleaseFile("outetts-llama/tokenizer.json");
+        Skip.If(path is null, "Set AIDOTNET_TOKENIZER_DIR to a directory containing outetts-llama/tokenizer.json.");
+        var tokenizer = OuteTTSTokenizers.FromFile(path!);
         Assert.Equal(expected, tokenizer.Encode(text));
         Assert.Equal(text, tokenizer.Decode(expected));
     }
